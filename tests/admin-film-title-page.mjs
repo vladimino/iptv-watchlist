@@ -52,6 +52,44 @@ function element(name) {
   return node;
 }
 
+// Enough of a DOM for the queue: the markup the page writes, attribute, tag, class and id selectors, and nodes that keep their identity.
+function miniDom(tag, attrs = {}) {
+  const node = {
+    tag, attrs, children: [], parent: null, value: attrs.value || '', disabled: 'disabled' in attrs, hidden: false,
+    getAttribute: key => attrs[key] ?? null,
+    addEventListener() {},
+    matches: selector => selector[0] === '[' ? selector.slice(1, -1) in attrs : selector[0] === '#' ? attrs.id === selector.slice(1) : selector[0] === '.' ? String(attrs.class).split(' ').includes(selector.slice(1)) : tag === selector,
+    querySelectorAll: selector => node.children.filter(child => typeof child !== 'string').flatMap(child => [...(child.matches(selector) ? [child] : []), ...child.querySelectorAll(selector)]),
+    querySelector: selector => node.querySelectorAll(selector)[0] || null,
+    remove() {node.parent.children.splice(node.parent.children.indexOf(node), 1);},
+    insertAdjacentHTML(where, html) {
+      const inside = where === 'afterbegin', target = inside ? node : node.parent;
+      const at = inside ? 0 : target.children.indexOf(node) + 1;
+      const holder = miniDom('div');
+      holder.innerHTML = html;
+      for (const child of holder.children) child.parent = target;
+      target.children.splice(at, 0, ...holder.children);
+    },
+    get innerHTML() {return node.children.map(child => typeof child === 'string' ? child : `<${child.tag}${Object.entries(child.attrs).map(([key, value]) => ` ${key}="${value}"`).join('')}>${child.innerHTML}${['img', 'input'].includes(child.tag) ? '' : `</${child.tag}>`}`).join('');},
+    set innerHTML(html) {
+      node.children = [];
+      let open = node;
+      for (const [token, close, name, rest] of html.matchAll(/<(\/?)([a-z0-9]+)([^>]*)>|[^<]+/g)) {
+        if (!name) open.children.push(token);
+        else if (close) open = open.parent;
+        else {
+          const child = miniDom(name, Object.fromEntries([...rest.matchAll(/([a-z0-9-]+)(?:="([^"]*)")?/g)].map(match => [match[1], match[2] || ''])));
+          child.parent = open;
+          open.children.push(child);
+          if (name !== 'img' && name !== 'input') open = child;
+        }
+      }
+    },
+    set textContent(text) {node.children = [String(text)];},
+  };
+  return node;
+}
+
 function field(name, attrs) {
   const node = element(name);
   Object.assign(node.attrs, attrs);
@@ -213,8 +251,9 @@ for (const [error, status, words] of [['version_conflict', 409, /уже изме
 {
   const client = fs.readFileSync('src/admin/film-title-client.js', 'utf8');
   const hostForm = {};
-  const host = {innerHTML: '', hidden: true, querySelectorAll: () => [], addEventListener() {}};
-  let calls = [], posts = [], reads = 0, answer, card, reply;
+  const host = miniDom('section');
+  host.hidden = true;
+  let calls = [], posts = [], saves = [], reads = 0, answer, card, reply;
   const queue = vm.createContext({
     Map, Set, Promise, JSON, Math, Date, Array, String, encodeURIComponent, ADMIN_PAGE_LIMIT: 25, crypto: {randomUUID: () => 'req-' + (++reads)},
     document: {activeElement: null, querySelector: selector => selector === '#admin-title-queue' ? host : null},
@@ -222,7 +261,7 @@ for (const [error, status, words] of [['version_conflict', 409, /уже изме
     adminEscape: value => String(value ?? '').replace(/</g, '&lt;'), adminUrl: state => '/admin/films?id=' + state.id, adminState: () => ({view: 'films', q: ''}),
     adminFilmCurrentTitle: review => review.preferred.status === 'missing' ? '' : review.preferred.value,
     adminTitleRequestId: () => 'queue-' + (++reads), adminTitleUnknown: context.adminTitleUnknown, adminTitleRefusalText: context.adminTitleRefusalText, ADMIN_TITLE_UNKNOWN_TEXT: 'Неизвестно, записалось ли название.',
-    adminPlaceCatalog() {queue.adminPlaceTitleQueue(false);}, onAdminRefresh: async () => {},
+    adminPlaceCatalog() {queue.adminPlaceTitleQueue(false);}, onAdminTitleSaved: async ids => {saves.push(ids);},
     adminCall: async (path, params) => {calls.push({path, params}); return path === '/films' ? answer(params) : card;},
     fetch: async (url, init) => {posts.push({url, body: JSON.parse(init.body)}); const result = reply(); if (!result) throw new Error('offline'); return result;},
     ADMIN_API: '/api/admin',
@@ -239,7 +278,8 @@ for (const [error, status, words] of [['version_conflict', 409, /уже изме
   assert.match(host.innerHTML, /Нет названия по-русски <small>1<\/small>/);
   assert.match(host.innerHTML, />One<\/a><span class="title-queue-year">2001</);
   assert.doesNotMatch(host.innerHTML, /Unmapped|localization|title-review/);
-  const type = value => vm.runInContext('adminTitleQueue.drafts.set("film:one", ' + JSON.stringify(value) + ')', queue);
+  const input = id => host.querySelectorAll('[data-title-row]').find(row => row.getAttribute('data-title-row') === id).querySelector('input');
+  const type = value => {vm.runInContext('adminTitleQueue.drafts.set("film:one", ' + JSON.stringify(value) + ')', queue); input('film:one').value = value;};
   const press = () => vm.runInContext('adminTitleQueueSave("film:one")', queue);
 
   await press();
@@ -250,7 +290,7 @@ for (const [error, status, words] of [['version_conflict', 409, /уже изме
   reply = () => null;
   await press();
   assert.match(host.innerHTML, /Нет ответа от сервера/);
-  assert.match(host.innerHTML, /value="Один"/, 'the typed title stays');
+  assert.equal(input('film:one').value, 'Один', 'the typed title stays');
   reply = () => ({ok: false, status: 409, json: async () => ({reason: 'version_conflict'})});
   await press();
   assert.deepEqual(posts[1].body, posts[0].body, 'the unknown command is sent again as it is');
@@ -265,6 +305,27 @@ for (const [error, status, words] of [['version_conflict', 409, /уже изме
   assert.notEqual(posts[2].body.requestId, posts[0].body.requestId);
   assert.doesNotMatch(host.innerHTML, />One</);
   assert.match(host.innerHTML, /Сохранено: «Один»/);
+  assert.equal(JSON.stringify(saves), JSON.stringify([['film:one', 'film:one', 'one']]), 'the page is told which film was saved');
+
+  // A save of one row never replaces another: its input is the same node, with its text, caret and selection.
+  answer = () => page({items: [items[0], {filmId: 'film:two', originalTitle: 'Two'}], nextCursor: null});
+  await render();
+  const other = input('film:two');
+  Object.assign(other, {value: 'Мат', selectionStart: 3, selectionEnd: 3});
+  const kept = other.parent.parent;
+  type('Один');
+  answer = () => page({items: [{filmId: 'film:two', originalTitle: 'Two'}, {filmId: 'film:three', originalTitle: 'Three'}], nextCursor: null});
+  await press();
+  await render();
+  assert.equal(input('film:two'), other);
+  assert.equal(other.parent.parent, kept);
+  assert.deepEqual([other.value, other.selectionStart, other.selectionEnd], ['Мат', 3, 3]);
+  assert.deepEqual(host.querySelectorAll('[data-title-row]').map(row => row.getAttribute('data-title-row')), ['film:two', 'film:three']);
+  answer = () => ({ok: false, error: 'network'});
+  await render();
+  assert.equal(input('film:two'), other, 'a failed read keeps the rows');
+  assert.match(host.innerHTML, /Не удалось прочитать список/);
+  posts.length = 3;
 
   // A title saved elsewhere is not overwritten from the queue.
   answer = () => page({items, nextCursor: null});
@@ -295,6 +356,42 @@ for (const [error, status, words] of [['version_conflict', 409, /уже изме
   queue.adminLive.state = {view: 'films', q: 'one'};
   await queue.adminRenderTitleQueue(queue.adminLive.state);
   assert.equal(host.hidden, true, 'a search hides the queue');
+}
+
+// After a queue save the page is read again. The open card is redrawn only when that cannot cost typed text.
+{
+  let draws = 0, placed = 0, form, redraw;
+  const real = {detail: context.adminDetail, place: context.adminPlaceCatalog, query: document.querySelector};
+  const card = (storedId, filmId, value) => {
+    const input = {value, selectionStart: 2, selectionEnd: 4, selectionDirection: 'forward', focus() {document.activeElement = this;}, setSelectionRange(start, end) {this.selectionStart = start; this.selectionEnd = end;}};
+    const save = {disabled: false, setAttribute() {}, removeAttribute() {}};
+    return {input, dataset: {storedId, filmId, current: 'Старое'}, querySelector: selector => selector === '[data-title-manual]' ? input : selector === '[data-title-save]' ? save : null};
+  };
+  const host = {querySelector: () => form};
+  document.querySelector = selector => selector === '#admin-detail' ? host : real.query.call(document, selector);
+  context.adminDetail = () => {draws++; if (redraw) form = redraw;};
+  context.adminPlaceCatalog = () => {placed++;};
+  const show = (stateId, saved) => context.adminShowDetail({mode: 'ready', entity: {}}, {id: stateId}, saved);
+
+  form = card('c', 'film:c', 'Набра');
+  show('film:c', ['film:b', 'film:b', 'b']);
+  assert.deepEqual([draws, placed, form.input.value], [0, 1, 'Набра'], 'another film\'s card is not redrawn');
+  form = card('b', 'film:b', 'Набра');
+  redraw = card('b', 'film:b', 'Новое');
+  document.activeElement = form.input;
+  show('film:b', ['film:b', 'film:b', 'b']);
+  assert.equal(draws, 1);
+  assert.deepEqual([form.input.value, form.input.selectionStart, form.input.selectionEnd, document.activeElement === form.input], ['Набра', 2, 4, true], 'the saved film\'s card keeps its draft and caret');
+  form = card('b', 'film:b', 'Старое');
+  redraw = card('b', 'film:b', 'Новое');
+  show('film:b', ['film:b']);
+  assert.equal(form.input.value, 'Новое', 'an untouched card shows the new title');
+  show('film:d', ['film:b']);
+  assert.equal(draws, 3, 'a card not yet drawn for the address is drawn');
+  show('film:b', undefined);
+  assert.equal(draws, 4, 'an ordinary read is unchanged');
+  Object.assign(context, {adminDetail: real.detail, adminPlaceCatalog: real.place});
+  document.querySelector = real.query;
 }
 
 {

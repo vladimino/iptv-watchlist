@@ -55,27 +55,46 @@ function adminTitleQueueRow(item){
  const card=adminTitleQueue.cards.get(id);
  const poster=card&&card.poster?`<img src="${adminEscape(card.poster)}" alt="" width="56" height="84" loading="lazy" referrerpolicy="no-referrer">`:'';
  const state=adminLive.state||adminState();
- return `<li class="title-queue-row"><span class="title-queue-poster" data-title-poster="${adminEscape(id)}">${poster}</span><div class="title-queue-body"><a class="title-queue-name" href="${adminEscape(adminUrl({...state,kind:'film',id}))}" data-admin-kind="film" data-admin-id="${adminEscape(id)}">${adminEscape(name)}</a>${item.year?`<span class="title-queue-year">${adminEscape(item.year)}</span>`:''}<form data-title-queue="${adminEscape(id)}"><input type="text" maxlength="200" autocomplete="off" aria-label="${adminEscape('Название по-русски: '+name)}" placeholder="Название по-русски" value="${adminEscape(adminTitleQueue.drafts.get(id)||'')}"><button type="submit"${adminTitleQueue.busy.has(id)?' disabled':''}>Сохранить</button></form><p class="title-queue-note" role="status">${adminEscape(adminTitleQueue.notes.get(id)||'')}</p></div></li>`;
+ return `<li class="title-queue-row" data-title-row="${adminEscape(id)}"><span class="title-queue-poster" data-title-poster="${adminEscape(id)}">${poster}</span><div class="title-queue-body"><a class="title-queue-name" href="${adminEscape(adminUrl({...state,kind:'film',id}))}" data-admin-kind="film" data-admin-id="${adminEscape(id)}">${adminEscape(name)}</a>${item.year?`<span class="title-queue-year">${adminEscape(item.year)}</span>`:''}<form data-title-queue="${adminEscape(id)}"><input type="text" maxlength="200" autocomplete="off" aria-label="${adminEscape('Название по-русски: '+name)}" placeholder="Название по-русски" value="${adminEscape(adminTitleQueue.drafts.get(id)||'')}"><button type="submit"${adminTitleQueue.busy.has(id)?' disabled':''}>Сохранить</button></form><p class="title-queue-note" role="status">${adminEscape(adminTitleQueue.notes.get(id)||'')}</p></div></li>`;
 }
 
+// The list is written once and then patched row by row: a row that stays is never replaced, so its caret, selection and IME composition survive a save of another row.
 function adminPaintTitleQueue(){
  const host=adminTitleQueueHost(),view=adminTitleQueue.view;
  if(!host||!view)return;
- const active=document.activeElement,form=active&&active.closest?active.closest('[data-title-queue]'):null;
- const focused=form?form.getAttribute('data-title-queue'):null,button=focused&&active.type==='submit';
- const saved=adminTitleQueue.saved?`<p class="title-queue-saved" role="status">${adminEscape(adminTitleQueue.saved)}</p>`:'';
- let body,count='';
- if(view.state==='error')body='<p class="admin-state admin-state-error" role="alert">Не удалось прочитать список. Это не значит, что он пуст.</p><button type="button" data-title-queue-retry>Прочитать ещё раз</button>';
- else if(!view.items.length)body='<p class="muted">У всех фильмов программы есть название по-русски.</p>';
- else{count=` <small>${view.items.length}${view.more?'+':''}</small>`;body=`<ul>${view.items.map(adminTitleQueueRow).join('')}</ul>`;}
- host.innerHTML=`<h2 id="admin-title-queue-heading">Нет названия по-русски${count}</h2>${saved}${body}`;
- adminPlaceCatalog();
- if(focused){
-  const next=[...host.querySelectorAll('[data-title-queue]')].find(node=>node.getAttribute('data-title-queue')===focused);
-  const control=next&&next.querySelector(button?'button':'input');
-  if(control)control.focus();
+ let list=host.querySelector('[data-title-queue-list]');
+ if(!list){
+  host.innerHTML='<h2 id="admin-title-queue-heading"></h2><div data-title-queue-status></div><ul data-title-queue-list></ul>';
+  list=host.querySelector('[data-title-queue-list]');
  }
- if(view.state==='ready')for(const item of view.items)adminTitleQueuePoster(item.filmId);
+ const ready=view.state==='ready',items=ready?view.items:[];
+ const saved=adminTitleQueue.saved?`<p class="title-queue-saved" role="status">${adminEscape(adminTitleQueue.saved)}</p>`:'';
+ const note=!ready?'<p class="admin-state admin-state-error" role="alert">Не удалось прочитать список. Это не значит, что он пуст.</p><button type="button" data-title-queue-retry>Прочитать ещё раз</button>':items.length?'':'<p class="muted">У всех фильмов программы есть название по-русски.</p>';
+ host.querySelector('#admin-title-queue-heading').innerHTML='Нет названия по-русски'+(items.length?` <small>${items.length}${view.more?'+':''}</small>`:'');
+ host.querySelector('[data-title-queue-status]').innerHTML=saved+note;
+ // A failed read proves nothing about the rows already shown.
+ if(ready){
+  const rows=new Map([...list.querySelectorAll('[data-title-row]')].map(row=>[row.getAttribute('data-title-row'),row]));
+  const wanted=new Set(items.map(item=>item.filmId));
+  for(const [id,row] of rows)if(!wanted.has(id))row.remove();
+  let after=null;
+  for(const item of items){
+   let row=rows.get(item.filmId);
+   if(!row){
+    if(after)after.insertAdjacentHTML('afterend',adminTitleQueueRow(item));
+    else list.insertAdjacentHTML('afterbegin',adminTitleQueueRow(item));
+    row=adminTitleQueueRowNode(item.filmId);
+   }
+   after=row;
+  }
+ }
+ adminPlaceCatalog();
+ for(const item of items)adminTitleQueuePoster(item.filmId);
+}
+
+function adminTitleQueueRowNode(filmId){
+ const host=adminTitleQueueHost();
+ return host?[...host.querySelectorAll('[data-title-row]')].find(row=>row.getAttribute('data-title-row')===filmId)||null:null;
 }
 
 // The poster is the one the film card shows. A row without it stays usable.
@@ -92,7 +111,14 @@ function adminTitleQueuePoster(filmId){
  });
 }
 
-function adminTitleQueueNote(filmId,text){adminTitleQueue.notes.set(filmId,text);adminPaintTitleQueue();}
+// Only the row's message and button change; its input is the owner's.
+function adminTitleQueueNote(filmId,text){
+ adminTitleQueue.notes.set(filmId,text);
+ const row=adminTitleQueueRowNode(filmId);
+ if(!row)return;
+ row.querySelector('.title-queue-note').textContent=text;
+ row.querySelector('button').disabled=adminTitleQueue.busy.has(filmId);
+}
 
 // One press, one preferred title. The versions come from the film card read just before the write; a command of unknown outcome is sent again as it is.
 async function adminTitleQueueSave(filmId){
@@ -125,8 +151,8 @@ async function adminTitleQueueSave(filmId){
  adminTitleQueue.saved='Сохранено: «'+value+'».';
  if(adminTitleQueue.view&&adminTitleQueue.view.items)adminTitleQueue.view={...adminTitleQueue.view,items:adminTitleQueue.view.items.filter(item=>item.filmId!==filmId)};
  adminPaintTitleQueue();
- // The results, the open card and the queue are read again, so the new title shows everywhere on the page.
- return onAdminRefresh();
+ // The results and the queue are read again, so the new title shows; a card on screen keeps what the owner typed into it.
+ return onAdminTitleSaved([filmId,held.command.filmId,held.storedId]);
 }
 
 function adminBindTitleQueue(){

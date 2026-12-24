@@ -1139,7 +1139,27 @@ async function onAdminNameSubmit(event) {
 }
 
 
-function adminShow(view, state) {
+// After a save from the queue the page is read again. The card on screen is the owner's: another Film's card is left as it is, and text typed into the saved Film's card survives its redraw.
+function adminShowDetail(view, state, saved) {
+  const detail = saved && state.id ? document.querySelector('#admin-detail') : null;
+  const form = detail && detail.querySelector('[data-title-review]');
+  const ids = form ? [form.dataset.storedId, form.dataset.filmId].concat(adminFormNavIds(form)) : [];
+  if (!ids.includes(state.id)) return adminDetail(view);
+  if (view.mode !== 'ready' || !view.entity || !saved.some(id => ids.includes(id)) || form.dataset.busy === '1' || form.dataset.requestId) return adminPlaceCatalog();
+  const input = form.querySelector('[data-title-manual]');
+  const typed = input && input.value !== (form.dataset.current || '') ? {value: input.value, start: input.selectionStart, end: input.selectionEnd, direction: input.selectionDirection, focused: document.activeElement === input} : null;
+  adminDetail(view);
+  const next = typed && detail.querySelector('[data-title-review]');
+  const field = next && next.querySelector('[data-title-manual]');
+  if (!field) return;
+  field.value = typed.value;
+  adminTitleSync(next);
+  if (!typed.focused) return;
+  field.focus();
+  if (field.setSelectionRange) field.setSelectionRange(typed.start, typed.end, typed.direction);
+}
+
+function adminShow(view, state, saved) {
   adminLive.entity = view.entity || null;
   const error = document.querySelector('#admin-error');
   const empty = document.querySelector('#admin-empty');
@@ -1155,14 +1175,14 @@ function adminShow(view, state) {
     adminPlaceTitleQueue(false);
     empty.hidden = true;
     results.innerHTML = '';
-    adminDetail(view);
+    adminShowDetail(view, state, saved);
     return;
   }
   const html = state.view === 'people' ? adminPersonGroup(view.personCanonical, adminLive.next.person, state) : adminGroup('film', view.filmResults, adminLive.next.film, state);
   const partial = view.partial && view.partial.detail ? `<p class="muted" role="status" data-admin-partial>Карточка не прочитана: ${adminEscape(adminErrorText(view.partial.detail))}</p>` : '';
   empty.hidden = Boolean(html);
   results.innerHTML = partial + html;
-  adminDetail(view);
+  adminShowDetail(view, state, saved);
 }
 
 const ADMIN_CHROME = {
@@ -1252,7 +1272,7 @@ function onAdminHealthRefresh() {
 }
 
 // Every render reads the section's list from its first page, and the opened record.
-function adminRender() {
+function adminRender(saved) {
   const state = adminState();
   adminLive.state = state;
   adminShowView(state.view);
@@ -1280,7 +1300,7 @@ function adminRender() {
       adminLive.person = view.personCanonical || null;
       adminLive.personFilms = view.personDetail ? {segment: state.id, detail: view.personDetail.detail, films: view.personDetail.films, shown: view.personDetail.shown, next: view.personDetail.next, busy: false} : null;
     }
-    adminShow(view, state);
+    adminShow(view, state, saved);
     return view;
   });
   adminLive.pending = pending;
@@ -1348,6 +1368,11 @@ function onAdminDetailBack() {
 function onAdminRefresh() {
   adminLive.next = {film: null, person: null};
   return adminRender();
+}
+
+function onAdminTitleSaved(ids) {
+  adminLive.next = {film: null, person: null};
+  return adminRender(ids);
 }
 
 function onAdminMore(kind) {
