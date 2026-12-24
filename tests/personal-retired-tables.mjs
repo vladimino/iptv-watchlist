@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {overlayFactView,overlayView,projectView,readRatingsAuthority,viewItems} from '../src/ratings-d1.js';
+import {casOwned,observeOwned,overlayFactView,overlayView,projectView,putOwned,readOwned,readRatingsAuthority,viewItems} from '../src/ratings-d1.js';
 import {combinedFenceStatements,readHandoverStatus} from '../src/personal-consumer-exits.js';
 import {planLetterboxdClaim} from '../src/canonical-letterboxd-claim.js';
 import {readFilmAggregate} from '../src/film-aggregate.js';
@@ -85,6 +85,20 @@ await assert.rejects(readRatingsAuthority(d1,env),error=>error.code==='ratings_d
  ];
  const answers=[];for(const call of linkCalls())answers.push(await call());
  assert.deepEqual([answers[0].fence.flipped,answers[0].tmdbAlias,answers[1],answers[2].state,answers[3].state],[true,null,'lb-Zz9','linked','complete']);
+ // AIR-1039: the fact keys of the flipped Stage A are absent documents that refuse writes, without either table.
+ const factKeys=['letterboxd/facts/links.json','letterboxd/facts/films/lb-Zz9.json','letterboxd/facts/scans/watchlist.json'];
+ for(const key of factKeys){
+  assert.deepEqual(await readOwned(local,key),{owned:true,value:null,etag:null},key);
+  assert.deepEqual(await observeOwned(local,key),{owned:true,value:null,fence:{key,parts:0,etag:null}},key);
+  assert.deepEqual(await putOwned(local,key,null,{a:1}),{owned:true,saved:null,refused:true},key);
+  await assert.rejects(casOwned(local,key,{},value=>({...value,a:1})),{code:'write_contention'},key);
+ }
+ // A held Stage A refuses the read and the projection; neither falls back to a table.
+ await db.prepare("UPDATE personal_stage SET state='held',generation=generation+1 WHERE stage='A'").run();
+ await assert.rejects(readOwned(local,factKeys[0]),{code:'ratings_domain_unavailable'});
+ await assert.rejects(projectView(local,[{factKey:'k',links:{letterboxd:'movie-1'}}]),{code:'ratings_domain_fence'});
+ assert.deepEqual(await putOwned(local,factKeys[0],null,{a:1}),{owned:true,saved:null,refused:true});
+ await db.prepare("UPDATE personal_stage SET state='open',generation=flip_generation WHERE stage='A'").run();
  // Without the flip the Finds page has no source of consumed facts: a typed refusal, never a page that treats every Film as unconsumed.
  await db.prepare("DELETE FROM personal_stage WHERE stage='A'").run();
  for(const call of linkCalls())await assert.rejects(call(),{code:'stage_a_unavailable'},'before the flip the link writers refuse rather than treat the absent document as empty');

@@ -10,7 +10,9 @@
 // callers keep the R2 objects. Mode d1 with cutover open does not fall back to R2. The view index in R2 is not a rating source
 // once that marker is open: watched, actualRating and watchlist are replaced
 // from ratings_view. A film-record compare-and-swap writes that projection in
-// the same batch. After a recorded Stage C flip, control keys have no ratings_document
+// the same batch. After a recorded Stage A flip neither ratings_view nor ratings_document is read or written for the fact
+// keys: a read answers an absent document (a flipped stage that is not open refuses) and a write is refused (AIR-1039). The
+// SQL over the two tables that remains in this module runs only while no flip is recorded. After a recorded Stage C flip, control keys have no ratings_document
 // fallback; after a recorded Stage B flip, neither have the Diary history, cursor and removal-queue keys. Archive ZIP bytes, HTML snapshots, verified-films and owner-action receipts stay in R2.
 // This module does not import. The Worker bundle wraps it.
 
@@ -253,6 +255,12 @@ async function cDocumentsRetired(env){
  if(route&&typeof route.stageCDocumentsRetired==='function')return route.stageCDocumentsRetired(env);
  return flipRecorded(env,'C');
 }
+// AIR-1039: after a recorded Stage A flip the fact keys have no ratings_document row (they were deleted, AIR-996) and no
+// writer (the slice fence), so a read answers an absent document and a write is refused without touching the table.
+const ABSENT=Object.freeze({value:null,etag:null,text:null,parts:0});
+async function aDocumentsRetired(env,key,admission){
+ return sliceStageOfKey(key,admission)==='A'&&stageAOpen(database(env));
+}
 // AIR-909 / ADR 0246 B G5: after a recorded Stage B flip the Diary history, cursor and removal-queue keys have no
 // ratings_document read or write. A wired Stage B route already answers or fails closed for every B key, so the probe
 // only runs where that route is absent.
@@ -265,6 +273,7 @@ async function retiredDocuments(env,key,admission){
  const slice=sliceStageOfKey(key,admission);
  if(slice==='C')return cDocumentsRetired(env);
  if(slice==='B')return bDocumentsRetired(env);
+ if(slice==='A')return flipRecorded(env,'A');
  return false;
 }
 async function refuseRetiredDocuments(env,key,admission){
@@ -288,6 +297,7 @@ export async function readOwned(env,key,{admission=false}={}){
  if(routedB)return {owned:true,value:routedB.value,etag:routedB.etag};
  const routed=await stageCRead(env,key,admission);
  if(routed)return {owned:true,value:routed.value,etag:routed.etag};
+ if(await aDocumentsRetired(env,key,admission))return {owned:true,value:null,etag:null};
  await refuseRetiredDocuments(env,key,admission);
  const document=await readParts(db,key);
  return {owned:true,value:document.value,etag:document.etag};
@@ -310,8 +320,7 @@ export async function observeOwned(env,key,{admission=false}={}){
   const observed=await route.observeOwned(env,key,{admission});
   if(observed&&observed.handled)return {owned:true,value:observed.value,fence:observed.fence};
  }
- await refuseRetiredDocuments(env,key,admission);
- const document=await readParts(db,key);
+ const document=await aDocumentsRetired(env,key,admission)?ABSENT:(await refuseRetiredDocuments(env,key,admission),await readParts(db,key));
  return {owned:true,value:document.value,fence:{key,parts:document.parts,etag:document.etag}};
 }
 
@@ -444,7 +453,7 @@ export async function casOwned(env,key,empty,apply,{extra:callerExtra=[],admissi
   const base=current.value??clone(empty);
   const next=await apply(clone(base),current.etag);
   if(next==null)return {owned:true,result:{value:base,changed:false}};
-  const extra=[...(key.startsWith('letterboxd/facts/films/')?await viewWrites(gate.db,[next]):[]),...callerExtra];
+  const extra=[...(key.startsWith('letterboxd/facts/films/')&&!await flipRecorded(env,'A')?await viewWrites(gate.db,[next]):[]),...callerExtra];
   const saved=await putOwned(env,key,current.etag,next,{extra,admission});
   if(!saved.owned)throw failed('ratings_domain_not_authoritative');
   if(saved.saved)return {owned:true,result:{value:next,changed:true}};
@@ -497,8 +506,11 @@ async function viewWrites(db,records){
 export async function projectView(env,records,{extra=[]}={}){
  const gate=await requireOpen(env,'d1');
  if(!gate.open)return {owned:false,changed:0};
- // The writer is not stopped here: for a held flipped stage the slice fence refuses its batch.
- if(await stageAOpen(gate.db).catch(()=>false))return {owned:true,changed:0};
+ // AIR-1039: after a recorded flip the view is not read or written. A flipped stage that is not open refuses like the slice fence did.
+ if(await flipRecorded(env,'A')){
+  if(await stageAOpen(gate.db).catch(()=>false))return {owned:true,changed:0};
+  throw failed('ratings_domain_fence');
+ }
  const statements=await viewWrites(gate.db,records);
  if(!statements.length)return {owned:true,changed:0};
  const slice=await sliceFenceStatements(gate.db,'A');

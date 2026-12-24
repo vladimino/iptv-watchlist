@@ -212,25 +212,17 @@ const historyStatement=(fingerprint)=>admissionGuardStatement(operationHistoryCo
  assert.equal(factRow(w.file,'film:c','rating'),undefined);
 }
 {
- const w=world({films:['film:a','film:b']});
+ // AIR-1039: the legacy executor fence names a retired document: a fact batch carrying it is refused whole, matching etag, revision or absence alike
+ const w=world({films:['film:a']});
  const now=clock();
- const etag1=seedExecutor(w.file);
- const write=async(film,value,at,guards)=>writeObservation(w.env,{filmId:film,kind:'rating',observation:await obs('lb-'+film,'rating',value,at,'letterboxd_export'),sourceKey:'lb-'+film,guards,now,attempts:2});
- assert.equal((await write('film:a',4,'2026-12-06T10:00:00.000Z',executorFenceStatements({key:EXECUTOR_KEY,etag:etag1}))).outcome,'new');
- // the executor document moves (an owner mode switch): the admitted etag refuses, in the legacy writer and the new one alike
- const legacyEnv={...w.env,ratingsFence:{key:EXECUTOR_KEY,etag:etag1}};
+ const etag=seedExecutor(w.file);
+ seedSyncMode(w.file,{mode:'external',epoch:3,revision:7});
+ for(const fence of [{etag},{etag,letterboxdRevision:7},{etag:null}])await rejects(writeObservation(w.env,{filmId:'film:a',kind:'rating',observation:await obs('lb-a','rating',3,'2026-12-06T10:00:00.000Z','letterboxd_export'),sourceKey:'lb-a',guards:executorFenceStatements({key:EXECUTOR_KEY,...fence}),now,attempts:2}),'write_contention');
+ assert.equal(factRow(w.file,'film:a','rating'),undefined);
+ // the unflipped legacy document writer still compares the admitted etag
+ const legacyEnv={...w.env,ratingsFence:{key:EXECUTOR_KEY,etag}};
  seedExecutor(w.file,JSON.stringify({mode:'external',epoch:4}));
  assert.equal((await putOwned(legacyEnv,'letterboxd/facts/films/tmdb-9.json',null,{x:1})).refused,true);
- await rejects(write('film:b',3,'2026-12-06T10:00:00.000Z',executorFenceStatements({key:EXECUTOR_KEY,etag:etag1})),'write_contention');
- assert.equal(factRow(w.file,'film:b','rating'),undefined);
- // revision form: the mode row moved past the admitted revision (the legacy executor fences the still-external mode row)
- seedSyncMode(w.file,{mode:'external',epoch:3,revision:7});
- const etag2=seedExecutor(w.file);
- assert.equal((await write('film:b',3,'2026-12-06T10:00:00.000Z',executorFenceStatements({key:EXECUTOR_KEY,etag:etag2,letterboxdRevision:7}))).outcome,'new');
- await rejects(write('film:b',4,'2026-12-06T11:00:00.000Z',executorFenceStatements({key:EXECUTOR_KEY,etag:etag2,letterboxdRevision:6})),'write_contention');
- // absent executor document: etag null asserts exactly that (the initial default)
- const w2=world({films:['film:a']});
- assert.equal((await writeObservation(w2.env,{filmId:'film:a',kind:'watched',observation:await obs('lb-z','watched',true,'2026-12-06T10:00:00.000Z','owner'),sourceKey:'lb-z',guards:executorFenceStatements({key:EXECUTOR_KEY,etag:null}),now:clock()})).outcome,'new');
 }
 
 // ---- F  every guard at once, mixed state: A and C rows, B still documents ----
@@ -385,13 +377,15 @@ const historyStatement=(fingerprint)=>admissionGuardStatement(operationHistoryCo
  assert.equal((await putOwned(w.env,'letterboxd/imports/'+'b'.repeat(64)+'/rated-candidates.json',null,{x:1},{admission:true})).refused,true);
  // P1.1: a recorded flip never permits the legacy writer again, in any later marker state (roll-forward only)
  sql(w.file,`UPDATE personal_stage SET state='held' WHERE stage='A';`);
- assert.equal((await put('letterboxd/facts/films/tmdb-4.json')).refused,true);
+ await rejects(readOwned(w.env,'letterboxd/facts/films/tmdb-4.json'),'ratings_domain_unavailable');
+ const write=key=>putOwned(w.env,key,null,{x:1});
+ assert.equal((await write('letterboxd/facts/films/tmdb-4.json')).refused,true);
  let heldViewError;try{await projectView(w.env,[{factKey:'tmdb-6',links:{tmdb:'6'},rating:{value:3}}]);}catch(error){heldViewError=error;}
  assert.equal(heldViewError?.code,'ratings_domain_fence');
  sql(w.file,`UPDATE personal_stage SET state='closed' WHERE stage='A';`);
- assert.equal((await put('letterboxd/facts/films/tmdb-5.json')).refused,true);
+ assert.equal((await write('letterboxd/facts/films/tmdb-5.json')).refused,true);
  sql(w.file,`UPDATE personal_stage SET state='open',generation=9,flip_generation=1 WHERE stage='A';`);
- assert.equal((await put('letterboxd/facts/films/tmdb-7.json')).refused,true);
+ assert.equal((await write('letterboxd/facts/films/tmdb-7.json')).refused,true);
 }
 {
  // P1.1 permits: no flip recorded yet (absent row, closed with flip_generation NULL, held with flip_generation NULL)
@@ -426,8 +420,8 @@ const historyStatement=(fingerprint)=>admissionGuardStatement(operationHistoryCo
  // before C opens the reservation cannot hold, so nothing commits under it
  await rejects(writeObservation(w.env,{filmId:'film:a',kind:'rating',observation:await obs('lb-a','rating',4,'2026-12-06T10:00:00.000Z','letterboxd_export'),sourceKey:'lb-a',guards:reservation,now}),'write_contention');
  assert.equal((await writeObservation(w.env,{filmId:'film:a',kind:'rating',observation:await obs('lb-a','rating',4,'2026-12-06T10:00:00.000Z','letterboxd_export'),sourceKey:'lb-a',now,attempts:2})).outcome,'new');
- assert.equal((await writeObservation(w.env,{filmId:'film:b',kind:'rating',observation:await obs('lb-b','rating',4,'2026-12-06T10:00:00.000Z','letterboxd_export'),sourceKey:'lb-b',guards:executorFenceStatements({key:EXECUTOR_KEY,etag}),now})).outcome,'new');
- // C flips while the executor document is retained unchanged: its fence now fails closed, atomically
+ await rejects(writeObservation(w.env,{filmId:'film:b',kind:'rating',observation:await obs('lb-b','rating',4,'2026-12-06T10:00:00.000Z','letterboxd_export'),sourceKey:'lb-b',guards:executorFenceStatements({key:EXECUTOR_KEY,etag}),now,attempts:2}),'write_contention');
+ // after C flips it stays refused, atomically
  sql(w.file,markerSql('C'));
  seedReservation(w.file,'check-live-01');
  const g0=generation(w.file);
