@@ -1,4 +1,4 @@
-// AIR-1083 (ADR 0293): the three MCP publications. `/mcp` answers byte for byte what it answered before the split (golden files; regenerate only for an intended change of `/mcp` with
+// AIR-1083 (ADR 0293): the three MCP publications. `/mcp` answers byte for byte its golden files (the Predictions Runner since AIR-1093; regenerate only for an intended change of `/mcp` with
 // UPDATE_MCP_GOLDEN=1 node tests/mcp-publications.mjs). `/mcp/site` and `/mcp/ops` need their own Access audience and the owner, and publish only probe_read plus what a module registers.
 import fs from 'node:fs';
 import os from 'node:os';
@@ -43,7 +43,7 @@ const post=(at,message,{token=tokens[at],environment=env}={})=>context.worker.fe
 const rpc=(id,method,params)=>({jsonrpc:'2.0',id,method,...(params===undefined?{}:{params})});
 const call=async(at,name,args,options)=>(await post(at,rpc(9,'tools/call',{name,arguments:args}),options)).json();
 
-// `/mcp` is byte-identical to the answers before the split.
+// `/mcp` answers byte for byte its golden files: since the AIR-1093 cut, the Predictions Runner only.
 for(const [file,message] of [['initialize',rpc(1,'initialize',{protocolVersion:'2025-11-25'})],['tools-list',rpc(2,'tools/list')]]){
  const at='tests/fixtures/mcp-runner-golden/'+file+'.json',actual=await (await post('/mcp',message)).text();
  if(process.env.UPDATE_MCP_GOLDEN==='1')fs.writeFileSync(at,actual);

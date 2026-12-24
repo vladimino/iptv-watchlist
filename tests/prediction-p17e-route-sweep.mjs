@@ -7,8 +7,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {loadBundle,buildScenario,buildFilmWorld,Probe,effectsOf} from './get-write-audit-lib.mjs';
-import {PREFIX_ROUTES,QUERY,SAMPLES,MCP_READ_TOOLS} from './get-write-baseline.mjs';
+import {loadBundle,buildScenario,buildFilmWorld,Probe,effectsOf,AUD,OWNER} from './get-write-audit-lib.mjs';
+import {PREFIX_ROUTES,QUERY,SAMPLES,MCP_READ_TOOLS,MCP_PUBLICATION_ARGUMENTS} from './get-write-baseline.mjs';
 import {PREDICTION_WIRING_LINE} from '../scripts/bundle-scope.mjs';
 import {LEGACY_TABLES,SEAM_LINE} from './prediction-p17e-bundle-lib.mjs';
 
@@ -52,6 +52,16 @@ async function sweep(target,scenario){
   const read=MCP_READ_TOOLS[tool.name];
   if(!read)continue;
   const result=await probe.run(scenario,null,{mcp:{name:tool.name,arguments:read.arguments||{}}});
+  const reads=legacyReadsOf(result),effects=effectsOf(result);
+  if(reads.length)out['MCP '+tool.name]=reads;
+  if(effects.length)out['MCP '+tool.name+' effects']=effects;
+ }
+ // AIR-1093: the diagnostics moved to /mcp/ops and stay in the sweep.
+ const env={MCP_OPS_ACCESS_AUD:AUD,ADMIN_OWNER_EMAIL:OWNER};
+ const ops=await probe.run(scenario,null,{env,mcp:{path:'/mcp/ops',method:'tools/list'}});
+ for(const tool of JSON.parse(ops.body).result.tools){
+  if(tool.annotations?.readOnlyHint!==true||tool.name==='probe_read')continue;
+  const result=await probe.run(scenario,null,{env,mcp:{path:'/mcp/ops',name:tool.name,arguments:MCP_PUBLICATION_ARGUMENTS['/mcp/ops '+tool.name]||{}}});
   const reads=legacyReadsOf(result),effects=effectsOf(result);
   if(reads.length)out['MCP '+tool.name]=reads;
   if(effects.length)out['MCP '+tool.name+' effects']=effects;

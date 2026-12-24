@@ -1,4 +1,6 @@
+import vm from 'node:vm';
 import assert from 'node:assert/strict';
+import {mcpPublicationSources} from '../scripts/mcp-publication-sources.mjs';
 import {webcrypto} from 'node:crypto';
 import {makeBucket,makeClock,makeNetwork,loadContext,baseEnv,diaryPages,migrated,RUN,SEPARATE,plain,g} from './ratings-harness.mjs';
 
@@ -7,12 +9,15 @@ import {makeBucket,makeClock,makeNetwork,loadContext,baseEnv,diaryPages,migrated
 // POST start and step routes and the MCP tools ratings_sync_start and ratings_sync_step answer a plain 404 and an unknown tool.
 const T0=Date.parse('2026-10-31T08:00:00.000Z');
 const eq=(actual,expected,message)=>assert.deepEqual(plain(actual),plain(expected),message);
+// AIR-1093 (ADR 0293): the moved operators and diagnostics are served by /mcp/ops, under the owner's identity and that path's audience.
+const OPS_TOOLS=new Set(['discovery_workflow_rollover','epg_workflow_rollover','person_search_index_operator','prediction_queue_overview','prediction_pending','prediction_film_diagnostics','epg_status','epg_pipeline_status','ratings_sync_status','feature_flags','film_localization_diagnose']);
+const mcpPath=name=>OPS_TOOLS.has(name)?'/mcp/ops':'/mcp';
 const TEAM='https://probe-team.cloudflareaccess.com',AUD='a1'.repeat(32),SITE='https://iptv.example';
 const signing=await webcrypto.subtle.generateKey({name:'RSASSA-PKCS1-v1_5',modulusLength:2048,publicExponent:new Uint8Array([1,0,1]),hash:'SHA-256'},true,['sign','verify']);
 const publicJwk={...await webcrypto.subtle.exportKey('jwk',signing.publicKey),kid:'kid-1',alg:'RS256',use:'sig'};
 const encode=value=>Buffer.from(JSON.stringify(value)).toString('base64url');
 async function jwt(){
- const now=Math.floor(Date.now()/1000),input=encode({alg:'RS256',kid:'kid-1',typ:'JWT'})+'.'+encode({aud:[AUD],exp:now+300,iat:now,iss:TEAM,sub:'owner-identity',type:'app'});
+ const now=Math.floor(Date.now()/1000),input=encode({alg:'RS256',kid:'kid-1',typ:'JWT'})+'.'+encode({aud:[AUD],exp:now+300,iat:now,iss:TEAM,email:'owner@example.test',sub:'owner-identity',type:'app'});
  return input+'.'+Buffer.from(await webcrypto.subtle.sign('RSASSA-PKCS1-v1_5',signing.privateKey,new TextEncoder().encode(input))).toString('base64url');
 }
 const token=await jwt();
@@ -21,11 +26,12 @@ function setup(extra={}){
  const letterboxd=net.fetch;net.fetch=async url=>String(url)===TEAM+'/cdn-cgi/access/certs'?Response.json({keys:[publicJwk]}):letterboxd(url);
  // The Access JWT carries real seconds; only the storage clock is fixed.
  const ctx=loadContext({net,clock,FakeDate:undefined,crypto});
- const env=baseEnv(bucket,{MCP_ACCESS_TEAM_DOMAIN:TEAM,MCP_ACCESS_AUD:AUD,...extra});
+ vm.runInContext(mcpPublicationSources(),ctx);
+ const env=baseEnv(bucket,{MCP_ACCESS_TEAM_DOMAIN:TEAM,MCP_ACCESS_AUD:AUD,MCP_OPS_ACCESS_AUD:AUD,ADMIN_OWNER_EMAIL:'owner@example.test',...extra});
  const http=async(path,method,body,headers={})=>{const response=await ctx.worker.fetch(new Request(SITE+path,{method,headers:{'Content-Type':'application/json',...headers},body:body===undefined?undefined:typeof body==='string'?body:JSON.stringify(body)}),env,{waitUntil(){}});return {status:response.status,body:await response.json()};};
  const mcp=async(name,args,assertion=token)=>{
   const headers={'Content-Type':'application/json',Accept:'application/json','MCP-Protocol-Version':'2025-11-25',...(assertion?{'Cf-Access-Jwt-Assertion':assertion}:{})};
-  const response=await ctx.worker.fetch(new Request(SITE+'/mcp',{method:'POST',headers,body:JSON.stringify({jsonrpc:'2.0',id:1,method:name==='tools/list'?'tools/list':'tools/call',params:name==='tools/list'?{}:{name,arguments:args}})}),env,{waitUntil(){}});
+  const response=await ctx.worker.fetch(new Request(SITE+(name==='tools/list'?'/mcp/ops':mcpPath(name)),{method:'POST',headers,body:JSON.stringify({jsonrpc:'2.0',id:1,method:name==='tools/list'?'tools/list':'tools/call',params:name==='tools/list'?{}:{name,arguments:args}})}),env,{waitUntil(){}});
   return {status:response.status,body:await response.json()};
  };
  return {clock,net,bucket,ctx,env,http,mcp,R:g(ctx,'LetterboxdRatings')};

@@ -6,6 +6,7 @@ This is the canonical GitHub folder index; `index.md` is a compatibility link. *
 
 | Area | Reports and decisions |
 | --- | --- |
+| [AIR-1092: `/mcp/site` and `/mcp/ops` enabled](air-1092-mcp-publications-enabled-2026-12-24.md) | 24 Dec 2026 16:37 UTC, probes and sample reads only: all three paths answer `probe_read`, unauthenticated `POST` gives path-specific `401`; no write called. |
 | [AIR-1046: production measurement of the «Программа» read routes](guide/air-1046-guide-production-measurement-2026-12-24.md) | 24 Dec 2026, read-only: index wall time 1.3 s median and 2.1 s p95 (69 requests), cards 0.34 s and 1.6 s (117); about 328,000 rows read per index; reconstructed index 2.15 MB, 436 KB gzip; one publication observed, but no real request after it. Not an owner acceptance. |
 | [AIR-1094: removal condition of the two MCP migration operators](air-1094-mcp-operator-removal-2026-12-24.md) | 24 Dec 2026, read-only `status` calls: membership marker `sync`, no open Producer chain; no runbook obligation left. |
 | [AIR-1071: cost and expected volume of one notification pass](air-1071-notification-pass-measurement-2026-12-24.md) | 24 Dec 2026: synthetic production-sized data in local workerd (about 1.5 s wall, 302k rows read, sampled heap floor 38–70 MiB) and SELECT-only production aggregates (58 Films would qualify for `find`, all silent at baseline; about 1.6 a day afterwards). Flag off; no production write |

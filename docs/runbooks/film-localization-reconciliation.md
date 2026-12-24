@@ -1,5 +1,7 @@
 # Film localization reconciliation: the bounded reconciler (code) and its operation contract
 
+> **MCP location ([AIR-1093](https://trello.com/c/NECmexXs)):** `film_localization_diagnose` is on [`/mcp/ops`](../reference/api/mcp.md#mcpops-operators-and-diagnostics) (connector `IPTV MCP Ops`), not on `/mcp`.
+
 Stage 4 of [ADR 0218](../adr/0218-film-lifecycle-dimensions-revision.md) decision 3 ([AIR-663](https://trello.com/c/UP10l6Js), code only). The production operation that runs it is a separate card ([AIR-664](https://trello.com/c/Og9XxXfy)) and needs its own operation-specific owner GO (an L2 contract or an L3 plan). **Delivering this code runs nothing and authorizes nothing.**
 
 ## What it does
