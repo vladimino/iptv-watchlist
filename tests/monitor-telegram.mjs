@@ -222,34 +222,7 @@ const seedRecoveries=(t,count)=>{const doc=t.bucket.value(KEY);doc.outbox=Array.
  assert.equal((source.match(/api\.telegram\.org/g)||[]).length,1,'one fixed Bot API host');assert.doesNotMatch(source,/getUpdates|setWebhook|parse_mode/,'outbound sendMessage only, plain text');
 }
 
-// 13. ADR 0206 rollout over a state document written before it: the stored `needs_owner` is read as degraded and critical, the undelivered message keeps its id
-// and is delivered once, the history is kept, the delivery time becomes the last send, the next reminder comes 6 h after it and one recovery follows.
-{
- const t=setup();healthy(t.bucket);owner(t);
- const day=at(T0).slice(0,10),issue='ratings_quarantined',pendingId=issue+'|reminder|'+at(T0-H);
- t.bucket.set(KEY,{schemaVersion:1,updatedAt:at(T0-H),heartbeatAt:at(T0-H),mode:'on',overall:'needs_owner',
-  streams:[{stream:'ratings',state:'needs_owner',facts:{mode:'cloudflare',health:'quarantined'},issues:[{key:issue,severity:'needs_owner'}]}],
-  alerts:{issues:{[issue]:{severity:'needs_owner',firstSeenAt:at(T0-3*H),seen:3,lastSentAt:at(T0-3*H),sendCount:1,sendDay:day,sendsToday:1}}},
-  outbox:[{kind:'reminder',key:issue,severity:'needs_owner',stream:'ratings',message:'The Ratings run is quarantined (budget_exhausted)',firstSeenAt:at(T0-3*H),id:pendingId,queuedAt:at(T0-H),after:{lastSentAt:at(T0-H),sendCount:2,sendDay:day,sendsToday:2}}],
-  cancelledUndelivered:0,holdUntil:null,lastDeliveryFailure:{at:at(T0-H),reason:'http_500'},predictions:null,epgSeen:null,lastTestAt:null});
- const read=plain(await t.M.status(t.env,T0));
- assert.deepEqual([read.stored,read.overall,read.openIssues],[false,null,[]],'before the import the status shows no stored state (ADR 0272)');
- assert.equal(t.bucket.records.get(KEY).overall,'needs_owner','the status read writes nothing');
- await t.M.run(t.env,{now:T0});
- const sent=tg(t.calls);assert.equal(sent.length,1,'only the undelivered message: no new alert, escalation or recovery because the enum changed');
- const lines=sent[0].body.text.split('\n');assert.equal(lines[0],'🔁 Напоминание · Оценки');assert.equal(lines.at(-1),'Ref: '+pendingId,'the receiver can still drop a repeat by its id');
- const doc=t.bucket.value(KEY);assert.doesNotMatch(JSON.stringify(doc),/needs_owner/,'the next write carries no needs_owner');
- assert.deepEqual(doc.outbox,[]);assert.equal(doc.overall,'degraded');
- assert.deepEqual(doc.alerts.issues[issue],{severity:'degraded',critical:true,firstSeenAt:at(T0-3*H),seen:4,lastSentAt:at(T0),sendCount:2,sendDay:day,sendsToday:2,stream:'ratings',metrics:{reason:'budget_exhausted'},metricsAt:at(T0)},'history kept; the delivery at T0 (not the queue time T0-1h) is the last send');
- for(const hour of [1,2,3,4,5])await t.M.run(t.env,{now:T0+hour*H});
- assert.equal(tg(t.calls).length,1,'no reminder before 6 h after the successful delivery');
- await t.M.run(t.env,{now:T0+6*H});assert.deepEqual(tg(t.calls).slice(1).map(item=>item.body.text.split('\n')[0]),['🔁 Напоминание · Оценки'],'the reminder 6 h after the last delivery');
- t.ctx.model={mode:'cloudflare',health:'healthy',failure:null};
- await t.M.run(t.env,{now:T0+7*H});await t.M.run(t.env,{now:T0+8*H});
- assert.deepEqual(tg(t.calls).slice(2).map(item=>item.body.text.split('\n')[0]),['✅ Проблема снята · Оценки'],'one recovery');
-}
-
-// 14. ADR 0206 settlement: a delayed delivery counts from its successful send, on the UTC day it was sent, never from the time it was queued.
+// 13. ADR 0206 settlement: a delayed delivery counts from its successful send, on the UTC day it was sent, never from the time it was queued.
 {
  const first=lines=>lines.map(item=>item.body.text.split('\n')[0]);
  const issueSends=t=>tg(t.calls).filter(item=>item.body.text.includes('\nRef: ratings_quarantined|'));
@@ -287,4 +260,4 @@ const seedRecoveries=(t,count)=>{const doc=t.bucket.value(KEY);doc.outbox=Array.
 }
 
 
-console.log('Monitor Telegram: fixed endpoint and plain text, ok:false/401/403/429/timeout/malformed/network never count as delivered, retry_after hold without sleeping, fail-closed configuration, no leak, transport choice, off no-op (the retired dry token included), AIR-349 outbox budget and CAS over Telegram, ADR 0206 rollout over a needs_owner state, delivery-time settlement across midnight and long outages passed');
+console.log('Monitor Telegram: fixed endpoint and plain text, ok:false/401/403/429/timeout/malformed/network never count as delivered, retry_after hold without sleeping, fail-closed configuration, no leak, transport choice, off no-op (the retired dry token included), AIR-349 outbox budget and CAS over Telegram, delivery-time settlement across midnight and long outages passed');

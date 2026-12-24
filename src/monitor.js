@@ -6,9 +6,8 @@
 // and sends alerts through the channel MONITOR_TRANSPORT selects. When its own state cannot be read or written it stays silent and does not ping the dead-man
 // URL (owner decision 1): there is no other store and no fallback. Concatenated into the Worker: one global, no exports.
 const Monitor=(()=>{
- // STATE_KEY is the retired R2 document: read only for the one-time import and its mark (ADR 0272 decision 6), removed with node N5.
- const STATE_KEY='monitor/state.json',SCHEMA_VERSION=1,CONTRACT_VERSION=1,SEND_TIMEOUT_MS=10000,TEST_COOLDOWN_MS=10*60000,SEND_BUDGET=5,SEND_FAIL_STOP=2;
- const LEASE_MS=10*60000,IMPORT_ATTEMPTS=3,TEXT_MAX=2000;
+ const CONTRACT_VERSION=1,SEND_TIMEOUT_MS=10000,TEST_COOLDOWN_MS=10*60000,SEND_BUDGET=5,SEND_FAIL_STOP=2;
+ const LEASE_MS=10*60000,TEXT_MAX=2000;
  const policy=()=>MonitorPolicy;
  const iso=ms=>new Date(ms).toISOString();
  const mode=env=>env?.MONITOR==='on'?'on':'off';
@@ -19,7 +18,7 @@ const Monitor=(()=>{
  // ---- the control state in D1 (ADR 0272 decision 2). Every statement is bounded: the one control row by primary key, at most one incident row per issue key.
  // A failure carries one fixed code; nothing of the database error or of a stored value is logged.
  const fault=code=>Object.assign(new Error(code),{monitorCode:code});
- const UNAVAILABLE='monitor_state_unavailable',INVALID='monitor_state_invalid',REFUSED='monitor_import_refused';
+ const UNAVAILABLE='monitor_state_unavailable',INVALID='monitor_state_invalid',NOT_IMPORTED='monitor_not_imported';
  const stamp=value=>{const ms=typeof value==='number'?value:Date.parse(value||'');return Number.isFinite(ms)?new Date(ms).toISOString():null;};
  const isObject=value=>!!value&&typeof value==='object'&&!Array.isArray(value);
  const parsed=(text,check)=>{if(text===null||text===undefined)return null;let value=null;try{value=JSON.parse(text);}catch{throw fault(INVALID);}if(!check(value))throw fault(INVALID);return value;};
@@ -120,66 +119,6 @@ const Monitor=(()=>{
  async function releaseLease(env,token){
   const row=await query(()=>bind(env,'UPDATE monitor_control SET lease_token=NULL, lease_expires_at=NULL WHERE id=1 AND lease_token=? RETURNING id',token).first());
   return !!row;
- }
-
- // ---- the one-time import of the R2 document and its mark (ADR 0272 decision 6). Removed with node N5.
- function importedDocument(doc){
-  const refuse=()=>{throw fault(REFUSED);};
-  if(doc===null)return {alerts:{issues:{}},outbox:[]};
-  const issues=doc.alerts===undefined?{}:doc.alerts?.issues,queued=doc.outbox===undefined?[]:doc.outbox;
-  if(!isObject(issues)||!Array.isArray(queued)||!Object.values(issues).every(isObject))refuse();
-  const alerts={issues:{}};
-  for(const [key,entry] of Object.entries(issues))alerts.issues[key]={...entry,severity:'degraded',critical:policy().isCritical(entry)};
-  const keys=new Set(),outbox=[];let cancelled=0;
-  for(const raw of queued){
-   if(!isObject(raw)||typeof raw.key!=='string'||typeof raw.id!=='string'||!MESSAGE_KINDS.includes(raw.kind)||keys.has(raw.key))refuse();
-   keys.add(raw.key);
-   const item=policy().normalizeMessage(raw),open=Object.prototype.hasOwnProperty.call(alerts.issues,item.key);
-   // As the queue reconciliation of a tick: a recovery of an issue that is open again is dropped, a queued alert with no open incident is cancelled and counted.
-   if(item.kind==='recovery'){if(open)continue;}else if(!open){cancelled++;continue;}
-   outbox.push({...item,queueSeq:outbox.length+1});
-  }
-  return {alerts,outbox,cancelled};
- }
- async function replaceState(env,token,doc,source){
-  const next=importedDocument(doc),rows=toRows(next),clocks=doc||{},predictions=clocks.predictions?.progressBasis==='evidence'?clocks.predictions:{unknownSince:clocks.predictions?.unknownSince};
-  const hold=stamp(clocks.holdUntil),failure=stamp(clocks.lastDeliveryFailure?.at),progress=stamp(predictions.progressAt);
-  const done=await commit(env,token,[bind(env,'DELETE FROM monitor_incident WHERE '+FENCE,...fence(token)),...[...rows.values()].map(row=>upsert(env,token,row)),
-   setControl(env,token,'import_source=?, imported_at=NULL, status_overall=NULL, status_streams=NULL, prediction_progress_at=?, prediction_progress_basis=?, prediction_unknown_since=?, discovery_unknown_since=?, producer_clock=?, ratings_superseded=?, hold_until=?, delivery_failure_at=?, delivery_failure_reason=?, last_test_at=?, cancelled_undelivered=?, queue_sequence=?, heartbeat_at=?',
-    [source,progress,progress?'evidence':null,stamp(predictions.unknownSince),stamp(clocks.discovery?.unknownSince),isObject(clocks.canonicalProducer)?JSON.stringify(clocks.canonicalProducer):null,
-     clocks.legacy?.ratings?.supersededBy==='letterboxd_sync'?1:0,hold,failure,failure?String(clocks.lastDeliveryFailure.reason||'unknown').slice(0,60):null,stamp(clocks.lastTestAt),
-     (Number(clocks.cancelledUndelivered)||0)+(next.cancelled||0),next.outbox.length,stamp(clocks.heartbeatAt)])]);
-  if(!done.held)throw fault(UNAVAILABLE);
- }
- const finishImport=async(env,token,now)=>{if(!(await commit(env,token,[setControl(env,token,'imported_at=coalesce(imported_at,?)',[iso(now)])])).held)throw fault(UNAVAILABLE);};
- // Under the lease, before anything else: the object alone decides.
- async function syncImport(env,token,now){
-  for(let attempt=0;attempt<IMPORT_ATTEMPTS;attempt++){
-   const control=await readControl(env);
-   const object=await query(()=>env.BUCKET.get(STATE_KEY));
-   let doc=null;
-   if(object){
-    try{doc=await object.json();}catch{throw fault(REFUSED);}
-    if(!isObject(doc)||doc.schemaVersion!==SCHEMA_VERSION)throw fault(REFUSED);
-    if(typeof doc.import_source==='string'){
-     // The mark is never imported, so it cannot wipe incidents.
-     if(doc.import_source!==control.import_source)throw fault(REFUSED);
-     if(control.imported_at===null)await finishImport(env,token,now);
-     return;
-    }
-   }else{
-    if(control.imported_at!==null)return;
-    // Nothing was ever imported from an object, or an empty import is repeated. An object that vanished between the two steps of an import is not "absent".
-    if(control.import_source!==null&&control.import_source!=='absent')throw fault(REFUSED);
-   }
-   const source=object?object.etag:'absent';
-   await replaceState(env,token,doc,source);
-   const mark={schemaVersion:SCHEMA_VERSION,import_source:source,updatedAt:iso(now),alerts:{issues:{}},outbox:[],catalogPostersBaselineAt:doc?.catalogPostersBaselineAt??null,catalogPostersSeenAt:doc?.catalogPostersSeenAt??null};
-   const written=await query(()=>env.BUCKET.put(STATE_KEY,JSON.stringify(mark),{httpMetadata:{contentType:'application/json'},onlyIf:object?{etagMatches:object.etag}:{etagDoesNotMatch:'*'}}));
-   if(written){await finishImport(env,token,now);return;}
-   // Refused: the older writer moved the object. Read it again and repeat.
-  }
-  throw fault(REFUSED);
  }
 
  // The stored clocks the Footer reads: one indexed row. Throws when D1 or the state is unreadable; never writes.
@@ -396,11 +335,11 @@ const personEnrichmentFacts=(env,now,catalogEnrichment)=>guarded(async()=>{
   if(current==='off')return {ran:false,reason:'off'};
   let lease=null;
   try{
-   // Validated before the first write: an invalid state is left exactly as it is.
-   await readState(env);
+   // Validated before the first write: an invalid state is left exactly as it is. A row without `imported_at` fails closed too: the one-time import is gone
+   // (ADR 0272 node N5), so such a row is a re-seeded or damaged one and its empty state must not be taken for the stored one.
+   if(!(await readState(env)).control.imported_at)throw fault(NOT_IMPORTED);
    lease=await takeLease(env);
    if(!lease){log({mode:current,error:'monitor_lease_held'});return {ran:false,reason:'lease_held'};}
-   await syncImport(env,lease,now);
    const state=await readState(env),doc=toDocument(state);
    const facts=await collect(env,now,doc);
    // AIR-596: an open predictions_no_progress incident (its alert entry) is passed to the policy, which keeps it open while the verdict cannot be read
@@ -500,7 +439,7 @@ const personEnrichmentFacts=(env,now,catalogEnrichment)=>guarded(async()=>{
    log({mode:'on',overall:evaluation.overall,issues:evaluation.issues.map(item=>item.key),sent:delivered.size,failed:failedIds.size,pending:queued.length-delivered.size,attempts,saved});
    return {ran:true,mode:'on',overall:evaluation.overall,sent:delivered.size,failed:failedIds.size,pending:queued.length-delivered.size,saved};
   }catch(error){
-   const reason={[UNAVAILABLE]:'unavailable',[INVALID]:'invalid_state',[REFUSED]:'import_refused'}[error?.monitorCode]||'error';
+   const reason={[UNAVAILABLE]:'unavailable',[INVALID]:'invalid_state',[NOT_IMPORTED]:'not_imported'}[error?.monitorCode]||'error';
    log({mode:current,error:error?.monitorCode||String(error?.message||'error').slice(0,120)});return {ran:false,reason};
   }finally{
    if(lease)await releaseLease(env,lease).catch(()=>null);
@@ -548,5 +487,5 @@ const personEnrichmentFacts=(env,now,catalogEnrichment)=>guarded(async()=>{
   }
   return {sent:true,at:iso(now)};
  }
- return {STATE_KEY,mode,run,status,test,collect,footerClocks,canonicalProducerFacts,internals:{telegramText}};
+ return {mode,run,status,test,collect,footerClocks,canonicalProducerFacts,internals:{telegramText}};
 })();
