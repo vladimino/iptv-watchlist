@@ -746,7 +746,7 @@ for(const rule of css.match(/[^{}]*\.workspace\.is-catalog[^{]*\{/g)||[])assert.
 }
 // AIR-1035: Watchlist, genre and year filters are the reader's own parameters, kept in the address and restored from it.
 {
- const filters={watchlist:'1',anticipated:'',started:'',genre:'Драма',yearFrom:'1990',yearTo:'1999',seen:'',rate:''};
+ const filters={watchlist:'1',anticipated:'',started:'',archive:'',genre:'Драма',yearFrom:'1990',yearTo:'1999',seen:'',rate:''};
  assert.match(CS.requestPath({query:'',sort:'alphabetical',filters:{rate:'3'}}),/rating_min=3&rating_max=3\.5/);
  assert.match(CS.requestPath({query:'',sort:'alphabetical',filters:{rate:'none',seen:'yes'}}),/watched=true&rated=false/);
  assert.equal(CS.readHref('https://iptv.example/films?cseen=no&crate=junk').filters.seen,'no');
@@ -777,5 +777,16 @@ for(const rule of css.match(/[^{}]*\.workspace\.is-catalog[^{]*\{/g)||[])assert.
  assert.match(presets,/data-from="" data-to="" aria-pressed="true">Любой/,'the broad default is no year filter');
  assert.match(presets,/data-from="1990" data-to="1999"/);
  assert.match(presets,/data-from="2020" data-to="" /,'an open end stays open');
+}
+// AIR-1035: «Есть в архиве» is its own switch; an incomplete programme is said, a refused one is not an empty archive.
+{
+ assert.equal(CS.requestPath({query:'',filters:{archive:'1'}}),'/api/catalog/search?sort=alphabetical&archive=true&limit=25');
+ assert.equal(CS.readHref('https://iptv.example/films?carchive=1').filters.archive,'1');
+ const h=harness({href:'https://iptv.example/films?carchive=1'});
+ queued(h,200,page(['film:a'],{programme:{state:'incomplete'}}));h.controller.start();await h.flush();
+ assert.match(h.list.innerHTML,/film:a/);assert.equal(h.controller.model.incomplete,true);
+ const down=harness({href:'https://iptv.example/films?carchive=1'});
+ queued(down,200,page([],{unavailable:[{kind:'filter',facet:'archive',capability:'unavailable'}]}));down.controller.start();await down.flush();
+ assert.equal(down.status.textContent,'Не удалось прочитать программу. Это не значит, что в архиве ничего нет.');
 }
 console.log('Catalog search UI: request/location/presentation contract, sequential continuation, typed failures, escaping, permalink and return flow passed');
