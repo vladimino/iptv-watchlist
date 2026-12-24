@@ -104,6 +104,7 @@ const INVENTORY = [
   ['scripts/footer-memory-profile.mjs', 'film', 'INSERT INTO', 1, SCRIPT],
   ['scripts/footer-memory-profile.mjs', 'film_dimension', 'INSERT INTO', 1, SCRIPT],
   ['scripts/local-d1.mjs', 'film', 'INSERT INTO', 2, SCRIPT],
+  ['scripts/notification-pass-workerd.mjs', 'film', 'INSERT INTO', 1, SCRIPT],
   ['scripts/air-1035-recent-backfill.mjs', 'film', 'UPDATE', 1, exempt('the AIR-1035 one-off backfill writes film.personal_updated_at only, a display-order timestamp that is no name and no search term')],
   ['src/personal-updated.js', 'film', 'UPDATE', 2, exempt('writes film.personal_updated_at only, a display-order timestamp that is no name and no search term')],
   ['scripts/local-d1.mjs', 'film_dimension', 'INSERT INTO', 2, SCRIPT],
