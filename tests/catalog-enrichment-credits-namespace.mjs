@@ -304,4 +304,25 @@ for(const [label,creditsAnswer] of [['empty',{cast:[],crew:[]}],['unreadable',{c
   assert.ok(lb.every(row=>row.status==='not_applicable'),JSON.stringify(lb));
  }
 }
+// ---- N. Letterboxd 503 for a long time: the TMDB core waits with it instead of being asked on every pick ----
+{
+ const w=world(0);flagOn(w.file);
+ addFilm(w.file,'film:lid:abc',{lid:'abc',tmdb:'603'});
+ const base=upstream();
+ const up=async url=>{if(String(url).includes('letterboxd.com')){up.calls.push(String(url));return res(503);}return base(url);};
+ up.calls=base.calls;
+ for(let i=0;i<5;i++)await drain(w,up);
+ assert.ok(tmdbRequests(up)<=5,'TMDB requests across five drains: '+tmdbRequests(up));
+ assert.ok(tmdbWritten(w.file,'film:lid:abc')>=1,'the credits are written meanwhile');
+}
+// ---- O. a row typed credits_namespace_not_applicable reopens once TMDB is the chosen source ----
+{
+ const w=world(0);flagOn(w.file);
+ addFilm(w.file,'film:lid:abc',{lid:'abc',tmdb:'603',lb:1});
+ insertState(w.file,'film:lid:abc','letterboxd','due',null,T);
+ insertState(w.file,'film:lid:abc','tmdb','not_applicable','credits_namespace_not_applicable');
+ await settle(w,upstream());
+ assert.ok(['complete','complete_with_gaps','due'].includes(credit(w.file,'film:lid:abc','tmdb')[0].status),JSON.stringify(credit(w.file,'film:lid:abc','tmdb')));
+ assert.ok(tmdbWritten(w.file,'film:lid:abc')>=1);
+}
 console.log('catalog-enrichment-credits-namespace: ok');

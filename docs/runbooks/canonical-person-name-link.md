@@ -10,7 +10,7 @@ Operator: [`scripts/canonical-person-name-link-production.mjs`](../../scripts/ca
 
 Operator: [`scripts/canonical-person-name-link-rearm-production.mjs`](../../scripts/canonical-person-name-link-rearm-production.mjs). **Dormant:** `--apply` and `--withdraw` need the owner's operation-specific GO; a dry run is a production read. It makes no Letterboxd or TMDB request.
 
-**Since 2026-12-24** ([ADR 0269 amendment](../adr/0269-c1-owns-automatic-film-credits-and-epg-credits-child-retires.md#amendment-2026-12-24-tmdb-is-the-primary-credits-source)) a re-armed Film is linked only if its Letterboxd credits were written by this producer. A re-armed Film with a TMDB movie id whose Letterboxd rows settled without writing gets TMDB credits instead and is not linked. Count those before any further apply.
+**Since 2026-12-24** ([ADR 0269 amendment](../adr/0269-c1-owns-automatic-film-credits-and-epg-credits-child-retires.md#amendment-2026-12-24-tmdb-is-the-primary-credits-source)) a re-armed Film with a TMDB movie id may get TMDB credits; it is still linked if it stores Letterboxd credits, since the step then asks both sources.
 
 Per selected Film it writes one `enrichment_signal` row: `kind=source_changed`, `subject=<filmId>`, `source=letterboxd`, `part=credits`, `cause_ref=air_1013_name_link`. The drain consumes a signal of a finished Film under its usual guards: the Film's `letterboxd` credits rows become `due` (`refresh_epoch`+1, persisted expected set dropped, `nameLink` cleared, `plan_epoch`+1), the producer fetches the Letterboxd page and the TMDB answer, links the Persons and settles the rows. Stored credits are not removed and stay displayed; a new Letterboxd credit of the live page is added, as in any refresh.
 

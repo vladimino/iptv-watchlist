@@ -181,18 +181,20 @@ Code rollback after step 2 restores EPG emission only for new passes; stored C1 
 Letterboxd remains the credits source:
 
 - where TMDB is not applicable: no TMDB movie id. A TMDB **TV** id is not an enrichment anchor ([ADR 0262](0262-letterboxd-first-admission-may-verify-a-tmdb-tv-id.md), [ADR 0283](0283-a-tmdb-tv-film-links-letterboxd-and-tmdb-persons.md)), so such a Film behaves as before;
-- where Letterboxd has already answered with credits for the Film (a published plan, credits this producer wrote, or a settled row). Nothing is refetched and the choice does not move back;
+- where Letterboxd has already answered with credits for the Film (a published plan, credits this producer wrote, or a settled row beside stored Letterboxd credits). The credits are not replanned and the choice does not move back. A row settled on an empty list is not an answer;
 - where the TMDB answer is a **verified empty** credit list: the TMDB row settles as `complete_with_gaps` / `tmdb_no_credits` and the Letterboxd row reopens. This minimal fallback is an engineering reading of "TMDB not applicable".
 
 An **unreadable** TMDB credit list, a failed answer or a transport failure has no fallback: the TMDB row backs off and is rechecked.
 
-**Rows already typed `not_applicable` / `other_credit_source`.** No migration, manual write or scan. Such a Film is picked through its own due rows (normally the Letterboxd credits row), and that step reopens the TMDB row, epoch-fenced. A Film with no due row is not revisited: its Letterboxd credits are complete and kept. While a Letterboxd transport failure holds the core of a Film with TMDB credits still owed, the TMDB core row waits for the same retry (never for a Watchlist first core), so the core-only turn does not hold the credits back.
+**Rows already typed `not_applicable` / `other_credit_source` or `credits_namespace_not_applicable`.** No migration, manual write or scan. Such a Film is picked through its own due rows (normally the Letterboxd credits row), and that step reopens the TMDB row, epoch-fenced. A Film with no due row is not revisited, whatever its rows say (kept Letterboxd credits, an empty list, or none). While a Letterboxd failure, transport included, holds the core, the TMDB core row waits for the same retry (a transport failure never parks a Watchlist first core), so TMDB is not asked again on every core turn.
 
 **Writes and order.** Add-only, as before. Stored Letterboxd credits stay and keep their ordinals; missing TMDB pairs are appended after the highest ordinal of their role, so legacy entries are listed first.
 
+**Identity risk.** TMDB credits are written on the trusted TMDB id before the Letterboxd page has agreed with it. Writes are add-only, so if a later page answer shows a disagreement, those credits and Persons stay until corrected separately.
+
+**Person linking.** [ADR 0276](0276-same-film-original-name-links-letterboxd-and-tmdb-person.md) also runs when TMDB is the chosen source and the Film already stores Letterboxd credits (or a link is pending): otherwise one human would have two cards on one Film. The step asks the Letterboxd page too, and needs both lists. A page that fails or backs off holds back no TMDB write; the last TMDB credits row stays `due` (`name_link_pending`) and is retried on the ordinary ladder. A permanently missing page is rechecked at most about once a day.
+
 **Consequences.**
 
-- A Person known only from a legacy Letterboxd credit and the same human in the TMDB cast are two Persons until linked, so duplicate cards can appear.
-- [ADR 0276](0276-same-film-original-name-links-letterboxd-and-tmdb-person.md) links only when Letterboxd is the chosen source. Its condition is unchanged, so it no longer runs for a movie whose credits come from TMDB. A re-arm of a Film whose Letterboxd rows settled without this producer writing a credit drops the only trace of that answer, so its credits then come from TMDB and nothing is linked. Extending the link to TMDB credits is not decided here.
+- A Person known only from a Letterboxd credit on another Film and the same human in a TMDB cast are two Persons until a link finds them, so duplicate cards can appear. A Film with no stored Letterboxd credit is not linked.
 - Full TMDB casts add many Persons, which then enter Person enrichment.
-
