@@ -474,20 +474,21 @@ assert.deepEqual([pending().Cls1.attempts, pending().Cls1.reason], [0, 'deferred
  reset(); await seed('Rac4', 3); add('Rac4', 'fixture-rac4-2000', '900301', 'Fixture Rac4', 2000); putDoc({Rac4: entryOf(0, {reason: 'forbidden', class: 'transport', slug: 'fixture-rac4-2000', streak: 1, nextAttemptAt: '2026-11-10T00:00:00.000Z'})});
  {let refused = null; const applyOriginal = ctx.CanonicalRatedAdmission.applyRatedAdmissionRetention;
   ctx.CanonicalRatedAdmission.applyRatedAdmissionRetention = async (envArg, input) => {refused = await ownerAct('dismiss', 'Rac4'); return applyOriginal(envArg, input);};
+  const linkOriginal = Facts.bridgeDiaryFilm; let guard = null; Facts.bridgeDiaryFilm = async (...args) => {Facts.bridgeDiaryFilm = linkOriginal; guard = args[0].effectGuard; return linkOriginal(...args);};
   await Identity.resolve(env, [], opts()); ctx.CanonicalRatedAdmission.applyRatedAdmissionRetention = applyOriginal;
-  assert.equal(refused.state, 'check_in_flight', 'refused after the intent and before the canonical batch'); assert.equal(pending().Rac4, undefined); assert.equal(recordOf('Rac4').links.tmdb, '900301', 'the in-flight admission and link completed under their reservation');}
+  assert.ok(guard, 'the final link carries the check reservation'); assert.equal(refused.state, 'check_in_flight', 'refused after the intent and before the canonical batch'); assert.equal(pending().Rac4, undefined); assert.equal(recordOf('Rac4').links.tmdb, '900301', 'the in-flight admission and link completed under their reservation');}
  reset(); await seed('Rac7', 3); add('Rac7', 'fixture-rac7-2000', '900303', 'Fixture Rac7', 2000); putDoc({Rac7: entryOf(0, {reason: 'forbidden', class: 'transport', slug: 'fixture-rac7-2000', streak: 1, nextAttemptAt: '2026-11-10T00:00:00.000Z'})});
  {const handler7 = net.handler; net.handler = async (url, init) => {const result = await handler7(url, init); if (url.includes('api.themoviedb.org')) putDoc({Rac7: entryOf(0, {reason: 'owner_dismissed', class: 'settled', nextAttemptAt: null})}); return result;};
   const appliedBefore = canonical.applied.length; await Identity.resolve(env, [], opts());
   net.handler = handler7; assert.equal(canonical.applied.length, appliedBefore, 'no admission over an entry a foreign writer changed during the check'); assert.equal(pending().Rac7.reason, 'owner_dismissed');}
  // a trusted-bridge repair is reserved too: an owner action during its local link is refused
  reset(); await seed('Rac8', 3); canonical.bridge.Rac8 = {state: 'ok', filmId: 'film:tmdb:900304', tmdb: '900304', lid: 'Rac8'}; putDoc({Rac8: entryOf(0, {reason: 'forbidden', class: 'transport', slug: 'rac8', streak: 1, nextAttemptAt: '2026-11-10T00:00:00.000Z'})});
- {let refused = null; const original = Facts.bridgeDiaryFilm; Facts.bridgeDiaryFilm = async (...args) => {Facts.bridgeDiaryFilm = original; refused = await ownerAct('requeue', 'Rac8'); return original(...args);};
-  await Identity.resolve(env, [], opts()); assert.equal(refused.state, 'check_in_flight'); assert.equal(recordOf('Rac8').links.tmdb, '900304');}
+ {let refused = null, guard = null; const original = Facts.bridgeDiaryFilm; Facts.bridgeDiaryFilm = async (...args) => {Facts.bridgeDiaryFilm = original; guard = args[0].effectGuard; refused = await ownerAct('requeue', 'Rac8'); return original(...args);};
+  await Identity.resolve(env, [], opts()); assert.ok(guard, 'the trusted-bridge link carries the check reservation'); assert.equal(refused.state, 'check_in_flight'); assert.equal(recordOf('Rac8').links.tmdb, '900304');}
  // a confirmed-admission link repair (`link_failed`) is reserved as well: an owner action during its local link is refused
  reset(); await seed('Rac9', 3); putDoc({Rac9: entryOf(0, {reason: 'link_failed', class: 'intent', tmdb: '900305', slug: 'rac9', nextAttemptAt: '2026-11-10T00:00:00.000Z'})});
- {let refused = null; const original = Facts.bridgeDiaryFilm; Facts.bridgeDiaryFilm = async (...args) => {Facts.bridgeDiaryFilm = original; refused = await ownerAct('dismiss', 'Rac9'); return original(...args);};
-  await Identity.resolve(env, [], opts()); assert.equal(refused.state, 'check_in_flight'); assert.equal(recordOf('Rac9').links.tmdb, '900305');}
+ {let refused = null, guard = null; const original = Facts.bridgeDiaryFilm; Facts.bridgeDiaryFilm = async (...args) => {Facts.bridgeDiaryFilm = original; guard = args[0].effectGuard; refused = await ownerAct('dismiss', 'Rac9'); return original(...args);};
+  await Identity.resolve(env, [], opts()); assert.ok(guard, 'the link completion carries the check reservation'); assert.equal(refused.state, 'check_in_flight'); assert.equal(recordOf('Rac9').links.tmdb, '900305');}
 }
 // P4: an id refused at the cap keeps the attempts of its Watchlist row; the other caller materializes the entry with them, not with 0.
 {
