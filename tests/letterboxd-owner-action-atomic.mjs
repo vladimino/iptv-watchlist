@@ -12,6 +12,8 @@ import * as WatchlistD1 from '../src/watchlist-d1.js';
 import {admissionStep} from '../src/letterboxd-sync-admission.js';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
+import {OPEN_C_SQL, installStageC} from './reservation-guard-fixture.mjs';
+await installStageC();
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'iptv-owner-atomic-'));
 process.on('exit', () => {try {fs.rmSync(root, {recursive: true, force: true});} catch { /* best effort */ }});
@@ -23,10 +25,11 @@ function open() {
   const file = path.join(root, 'db-' + (n++) + '.sqlite'); fs.copyFileSync(template, file);
   const db = d1Standin(file, {onBatch: async () => {if (fault.ledgerFails) throw new Error('D1_ERROR: injected ledger failure');}});
   db.sql("UPDATE ratings_domain_authority SET mode='d1', cutover='open', generation=3");
+  db.sql(OPEN_C_SQL);
   db.sql("UPDATE watchlist_authority SET mode='d1', generation=1 WHERE id=1");
   return db;
 }
-const ctx = vm.createContext({URL, Date, Map, Set, JSON, TextEncoder, TextDecoder, Uint8Array, crypto: webcrypto, structuredClone, console: {...console, log: () => {}}, RatingsD1});
+const ctx = vm.createContext({URL, Date, Map, Set, JSON, TextEncoder, TextDecoder, Uint8Array, crypto: webcrypto, structuredClone, console: {...console, log: () => {}}, RatingsD1, PersonalStageA: globalThis.PersonalStageA, PersonalFacts: globalThis.PersonalFacts, PersonalGuards: globalThis.PersonalGuards});
 vm.runInContext("globalThis.derivedViewIndex=async env=>RatingsD1.overlayView(env,{});globalThis.viewIndexD1Version=async env=>'d1:r'+(await RatingsD1.readRatingsAuthority(env?.DB??null,env)).generation;", ctx);
 vm.runInContext(fs.readFileSync('src/letterboxd-facts.js', 'utf8'), ctx);
 const Facts = vm.runInContext('LetterboxdFacts', ctx);
@@ -106,8 +109,7 @@ async function act(env, {action, lids, rows = null, version, slugs = {}, createM
 // 3. Nothing is committed when anything is stale: an intervening version change, a moved ledger row, a failing statement. BOTH stores stay exactly as they were.
 {
   const db = open(), env = {DB: db}; await seedDoc(env, {St1: entry(6)}); seedRow(db, 'St1', 'terminal', 6, 'not_found');
-  const snapshot = () => JSON.stringify([ledger(db), db.sql("SELECT key, etag FROM ratings_document WHERE key LIKE '%diary-identity%'")]);
-  const before = snapshot(); const old = (await Facts.readDiaryIdentityVersioned(env)).version;
+  const old = (await Facts.readDiaryIdentityVersioned(env)).version;
   // (a) the document moved after the owner read it
   await seedDoc(env, {Other1: entry(1)});
   assert.equal((await act(env, {action: 'requeue', lids: ['St1'], version: old})).state, 'stale_revision');
@@ -122,7 +124,7 @@ async function act(env, {action, lids, rows = null, version, slugs = {}, createM
   db.sql("UPDATE watchlist_admission_pending SET updated_at='t-St1' WHERE lid='St1'");
   const v = (await Facts.readDiaryIdentityVersioned(env)).version;
   fault.ledgerFails = true; await assert.rejects(() => act(env, {action: 'requeue', lids: ['St1'], version: v})); fault.ledgerFails = false;
-  assert.equal((await Facts.readDiaryIdentityVersioned(env)).doc.films.St1.attempts, 6); assert.equal(ledger(db).St1.state, 'terminal'); void before; void snapshot;
+  assert.equal((await Facts.readDiaryIdentityVersioned(env)).doc.films.St1.attempts, 6); assert.equal(ledger(db).St1.state, 'terminal');
 }
 // 4. A lost response: the owner retries with the OLD token after the commit succeeded. It is refused as stale (nothing doubles), and the current state reads back as requeued on both sides.
 {
@@ -143,21 +145,20 @@ async function act(env, {action, lids, rows = null, version, slugs = {}, createM
   const db = open(), env = {DB: db, BUCKET: {get: async () => null, put: async () => ({etag: 'x'})}}; db.sql("UPDATE ratings_domain_authority SET mode='r2'");
   await assert.rejects(() => Facts.ownerAction(env, {doc: 'diary', action: 'requeue', lids: ['X1'], expectedVersion: null, by: 'o', why: 'w', at: AT, extra: [['SELECT 1', []]]}), error => ['atomic_unavailable', 'ratings_domain_not_authoritative', 'ratings_domain_unavailable'].includes(error.code), 'refused whole, never half done');
 }
-// 7. The worst case of the single document (review: D1 partition and batch constraints): 200 entries and 2,000 backlog records at their maximum field sizes, then a maximal owner action. The serialized document stays
-// near one megabyte, its parts stay far below the D1 row limit, and the whole write is one batch of a few dozen statements.
+// 7. The worst case of the single document (review: D1 partition and batch constraints): 200 entries and 2,000 backlog records at their maximum field sizes, then a maximal owner action. The action writes only the rows it changes, in one batch.
 {
   const db = open(), env = {DB: db}, long = n => 'x'.repeat(n);
   const maxEntry = {reason: long(64), class: 'not_now', slug: long(200), tmdb: '123456789012', attempts: 6, streak: 9, queuedAt: AT, lastAttemptAt: AT, nextAttemptAt: AT, route: 'watchlist_admission', checkId: long(36), requeued: {by: long(100), at: AT, why: long(200), action: 'dismiss'}, reservation: {checkId: long(36), until: AT, route: 'watchlist_admission'}};
   const set = {}; for (let i = 0; i < 200; i++) set['L' + String(i).padStart(79, '0')] = maxEntry;
   const add = {}; for (let i = 0; i < 2000; i++) add['B' + String(i).padStart(79, '0')] = {slug: long(200), queuedAt: AT, attempts: 6};
-  await Facts.updateDiaryIdentity(env, {set, backlogAdd: add});
+  // One write changes at most 900 rows, so the worst case is built in steps.
+  await Facts.updateDiaryIdentity(env, {set});
+  const all = Object.entries(add); for (let i = 0; i < all.length; i += 400) await Facts.updateDiaryIdentity(env, {backlogAdd: Object.fromEntries(all.slice(i, i + 400))});
   const {version, doc} = await Facts.readDiaryIdentityVersioned(env);
   assert.equal(Object.keys(doc.films).length, 200); assert.equal(Object.keys(doc.backlog).length, 2000);
   const lids = Object.keys(add).slice(0, 50);
   const out = await Facts.ownerAction(env, {action: 'requeue', lids, expectedVersion: version, by: long(254), why: long(250), at: AT});
   assert.equal(out.state, 'applied');
-  const bytes = db.sql("SELECT SUM(LENGTH(body)) AS n, COUNT(*) AS parts, MAX(LENGTH(body)) AS biggest FROM ratings_document WHERE key LIKE '%diary-identity.json'")[0];
-  assert.ok(bytes.n < 1300000, 'worst-case document ' + bytes.n + ' bytes'); assert.ok(bytes.biggest <= 60000, 'every part is at most 60 KB'); assert.ok(bytes.parts <= 30, 'at most 30 parts in the batch: ' + bytes.parts);
   const record = (await Facts.readDiaryIdentityVersioned(env)).doc.backlog[lids[0]]; assert.deepEqual(Object.keys(record.requeued).sort(), ['at', 'by']); assert.equal(record.requeued.by.length, 100);
 }
 console.log('letterboxd-owner-action-atomic: ok');

@@ -77,12 +77,8 @@ vm.runInContext(fs.readFileSync('src/letterboxd-facts.js','utf8'),ctx);
 vm.runInContext(scoped('src/letterboxd-admission-documents.js','LetterboxdAdmissionDocuments'),ctx);
 vm.runInContext("globalThis.derivedViewIndex=async env=>RatingsD1.overlayView(env,{});globalThis.viewIndexD1Version=async env=>'d1:r'+(await RatingsD1.readRatingsAuthority(env?.DB??null,env)).generation;",ctx);
 const Facts=vm.runInContext('LetterboxdFacts',ctx);
-const LINKS='letterboxd/facts/links.json';
 const sqlText=text=>"'"+String(text).replace(/'/g,"''")+"'";
-const setLinks=(file,value)=>{const body=JSON.stringify(value);sqlite(file,'DELETE FROM ratings_document WHERE key='+sqlText(LINKS)+';INSERT INTO ratings_document (key,part,body,etag,updated_at) VALUES ('+sqlText(LINKS)+',0,'+sqlText(body)+','+sqlText(createHash('sha256').update(body).digest('hex'))+",'2026-11-27T09:00:00.000Z')");};
-// The frozen link index is retired: nothing on this path writes it.
-const noDocuments=file=>assert.equal(rows(file,'SELECT COUNT(*) AS n FROM ratings_document')[0].n,0,'no Ratings document is written');
-const getLinks=file=>{const found=rows(file,'SELECT body FROM ratings_document WHERE key='+sqlText(LINKS)+' ORDER BY part');return found.length?JSON.parse(found.map(row=>row.body).join('')):null;};
+const LINKS='letterboxd/facts/links.json';
 const linkPort=env=>({link:args=>Facts.linkAttachedPair(env,args)});
 
 // ---- a lid-only Film to attach to, minted by the real lid-only coordinator (AIR-672) ----
@@ -142,7 +138,6 @@ const EXPECTED_ROOT=await ROOT();
  const [intent]=intents(file);
  assert.deepEqual([intent.state,intent.outcome,intent.link_state,intent.film_id,intent.attach_root,intent.tmdb,intent.attempt_request_id],['settled','attached','linked','film:lb:Ab1',EXPECTED_ROOT,'603',rec[1].request_id]);
  // the pair is linked by the claims alone (no Ratings document); no film_rated_admission row (outside the enrichment scope)
- noDocuments(file);
  assert.equal(rows(file,'SELECT COUNT(*) AS n FROM film_rated_admission')[0].n,0);
  // both permalinks resolve to the same Film: by the lid (its proof row) and by the movie (its trusted claim)
  assert.equal((await resolveAdmissionFilm(env,'603')).id,'film:lb:Ab1');
@@ -312,7 +307,7 @@ await refusal(null,'tmdb_unreadable',{answer:found('603',{slug:'other'})});
  assert.equal(rows(file,"SELECT canonical_identity FROM film WHERE id='film:lb:Ab1'")[0].canonical_identity,null);
  assert.equal(rows(file,'SELECT COUNT(*) AS n FROM film_identity_evidence')[0].n,0);
  // ... and the other order: the attach wins, then the stale admission plan for the movie resolves to the attached Film and never mints a duplicate
- const second=fresh();await mint(second);setLinks(second,{});
+ const second=fresh();await mint(second);
  assert.equal((await recheck(second)).out.outcome,'linked');
  const target=await resolveAdmissionFilm(envOf(second),'603');
  assert.deepEqual([target.id,target.exists,target.owner,target.held],['film:lb:Ab1',true,'film:lb:Ab1',null],'a TMDB admission now resolves to the survivor, not film:tmdb:603');
@@ -358,7 +353,6 @@ const attached=async(portOverride)=>{
  assert.deepEqual([out.outcome,out.terminal,out.reason,out.attached],['link_owed',false,'write_contention',true],JSON.stringify(out));
  assert.deepEqual(intents(file).map(i=>[i.state,i.outcome,i.link_state]),[['open','attached','owed']]);
  assert.equal(rows(file,"SELECT canonical_identity FROM film WHERE id='film:lb:Ab1'")[0].canonical_identity,'tmdb:603');
- noDocuments(file);
  // the SAME requestId resumes the link step only: no fetch, no second attach
  const calls={n:0};
  const again=await lidRecheck(env,{lid:'Ab1',requestId:'req-1',reacquire:async()=>{calls.n++;return found();},ports:linkPort(env),now:clock()});
@@ -368,13 +362,11 @@ const attached=async(portOverride)=>{
  // the writer being turned off after the attach does not strand the link
 }
 {
- // a contradicting frozen alias judges nothing: the ownership predicates of the claims are the whole judgement, and the document is left as it is
+ // the ownership predicates of the claims are the whole judgement
  const {file,env}=await attached();
- setLinks(file,{'letterboxd:Ab1':'k1','tmdb:603':'k2'});
  const out=await lidRecheck(env,{lid:'Ab1',requestId:'req-1',ports:linkPort(env),now:clock()});
  assert.deepEqual([out.outcome,out.terminal,out.factKey],['linked',true,'lb-Ab1'],JSON.stringify(out));
  assert.deepEqual(intents(file).map(i=>[i.state,i.outcome,i.link_state]),[['settled','attached','linked']]);
- assert.deepEqual(getLinks(file),{'letterboxd:Ab1':'k1','tmdb:603':'k2'},'the document is untouched');
  const replay=await lidRecheck(env,{lid:'Ab1',requestId:'req-1',now:clock()});assert.deepEqual([replay.outcome,replay.replay],['linked',true]);
 }
 {
@@ -383,13 +375,12 @@ const attached=async(portOverride)=>{
  sqlite(file,"UPDATE film_external_id SET trusted=0 WHERE scheme='tmdb' AND value='603'");
  const out=await lidRecheck(env,{lid:'Ab1',requestId:'req-1',ports:linkPort(env),now:clock()});
  assert.deepEqual([out.outcome,out.terminal],['link_blocked',true],JSON.stringify(out));
- noDocuments(file);
  assert.deepEqual(intents(file).map(i=>[i.state,i.link_state]),[['settled','link_blocked']]);
  // a merge: the Film became a redirect source
  const m=await attached();
  sqlite(m.file,"INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:tmdb:603',1,NULL,'Survivor','2026-11-27T09:50:00.000Z');INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:lb:Ab1','film:tmdb:603','2026-11-27T09:50:00.000Z')");
  const merged=await lidRecheck(m.env,{lid:'Ab1',requestId:'req-1',ports:linkPort(m.env),now:clock()});
- assert.equal(merged.outcome,'link_blocked',JSON.stringify(merged));noDocuments(m.file);
+ assert.equal(merged.outcome,'link_blocked',JSON.stringify(merged));
  // a retirement of the movie
  const r=await attached();sqlite(r.file,RETIRE);
  const retired=await lidRecheck(r.env,{lid:'Ab1',requestId:'req-1',ports:linkPort(r.env),now:clock()});
@@ -401,7 +392,6 @@ const attached=async(portOverride)=>{
  let armed=true;
  const env=envOf(file,{onBatch:async list=>{if(armed&&list.some(item=>/UPDATE lid_recheck_intent SET state='settled',link_state='linked'/.test(item.text))){armed=false;throw new Error('injected: the link batch dies');}}});
  await assert.rejects(()=>lidRecheck(env,{lid:'Ab1',requestId:'req-1',reacquire:async()=>found(),ports:linkPort(env),now:clock()}),/the link batch dies/);
- noDocuments(file);
  assert.deepEqual(intents(file).map(i=>[i.state,i.link_state]),[['open','owed']]);
  const again=await lidRecheck(env,{lid:'Ab1',requestId:'req-1',ports:linkPort(env),now:clock()});
  assert.equal(again.outcome,'linked');
@@ -468,7 +458,6 @@ const owed=(file,out)=>{assert.deepEqual([out.outcome,out.terminal],['link_owed'
 // ===== AIR-1039: before the Stage A flip the link handoff refuses; the frozen documents are never read and nothing is written =====
 {
  const file=fresh({flip:false});const env=envOf(file);
- setLinks(file,{'letterboxd:Ab1':'lb-Ab1','tmdb:603':'lb-Ab1'});
  let written=0;
  const watched=envOf(file,{onBatch:async()=>{written++;}});
  const refused=error=>error.code==='stage_a_unavailable';
@@ -517,6 +506,5 @@ const owed=(file,out)=>{assert.deepEqual([out.outcome,out.terminal],['link_owed'
  const file=fresh();await mint(file);const env=envOf(file);
  const out=await lidRecheck(env,{lid:'Ab1',requestId:'req-1',reacquire:async()=>found(),ports:completing(env),now:clock()});
  assert.deepEqual([out.outcome,out.projection],['linked','done'],JSON.stringify(out));
- noDocuments(file);
 }
 console.log('Lid TMDB attach (AIR-675, tests 9, 10, 11 and 16 and the fenced Ratings link) passed.');

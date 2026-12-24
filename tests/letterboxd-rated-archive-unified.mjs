@@ -160,7 +160,7 @@ const admit=(env,over={},options=fenced)=>admitRatedArchiveUnified(env,{item:ite
  assert.deepEqual(list.map(row=>[row.operation_key,row.state,row.target_id]),[['admission:lid:1Vuo','applied',FID],['admission:tmdb:10750','applied',FID]],'both keys applied in the same batch');
  assert.equal(new Set(list.map(row=>row.origin)).size,1,'one origin for both keys');
  assert.equal(Number(rows(f.file,"SELECT revision FROM canonical_revision WHERE kind='film' AND id='"+FID+"'")[0]?.revision??0),1,'one revision bump');
- assert.equal(Number(rows(f.file,'SELECT COUNT(*) AS n FROM ratings_view')[0].n),0,'no rating fact is written by admission');
+ assert.equal(Number(rows(f.file,'SELECT COUNT(*) AS n FROM personal_fact')[0].n),0,'no rating fact is written by admission');
  const before=snapshot(f.file);
  const again=await admit(f.env);
  assert.deepEqual([again.outcome,again.id],['present',FID],'a lost reply replays as present, proven from current state');

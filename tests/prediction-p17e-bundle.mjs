@@ -127,7 +127,7 @@ const CLOCK=new Set(['generatedAt','evaluatedAt','observedAt','checkedAt','nextS
  // Personal-only: ratings and watched facts, a legacy pointer, no relational pointer. Typed absence, no phantom holder, the Personal facts kept.
  {
   const file=L.blank();
-  L.film(file,'film:tmdb:5',[['tmdb','5'],['letterboxd','l5']]);L.putLinks(file,{'tmdb:5':'tmdb-5','letterboxd:l5':'tmdb-5'});L.putRecord(file,'tmdb-5',{letterboxd:'l5',tmdb:'5'});
+  L.film(file,'film:tmdb:5',[['tmdb','5'],['letterboxd','l5']]);
   L.sqlite(file,STAGE_A_OPEN_SQL+ratedFactSql('film:tmdb:5',4));L.legacyPointer(file,'l5',1);
   const a=await call(seam,file,agg('tmdb_5'));
   assert.equal(predictions(a).status,'absent');assert.deepEqual(predictions(a).current,[]);assert.deepEqual(a.legacy,[]);
@@ -290,7 +290,7 @@ const CLOCK=new Set(['generatedAt','evaluatedAt','observedAt','checkedAt','nextS
  const seamOf=(extra={})=>L.loadBundle('seam',{seam:{route:async()=>({route:'film_id',token:'t1'}),recovery:async()=>RECOVERY,...extra}});
  const file=await L.publishWorld(await L.baseWorld());
  // Personal-only: ratings facts under l9, a Film without any prediction row.
- L.film(file,'film:tmdb:9',[['tmdb','9'],['letterboxd','l9']]);L.putLinks(file,{'tmdb:5':'tmdb-5','letterboxd:l5':'tmdb-5','tmdb:9':'tmdb-9','letterboxd:l9':'tmdb-9'});L.putRecord(file,'tmdb-9',{letterboxd:'l9',tmdb:'9'});
+ L.film(file,'film:tmdb:9',[['tmdb','9'],['letterboxd','l9']]);
  // AIR-1039: the Finds page reads consumed facts from the Stage A rows only, so Personal facts come from `personal_fact` after the flip.
  L.sqlite(file,STAGE_A_OPEN_SQL+ratedFactSql('film:tmdb:5',4)+ratedFactSql('film:tmdb:9',5));
  // Prediction-only: a relational Film with a TMDB id and no Personal row. No-holder: a relational Film without any external id. Conflict: a conflicted relational Film.

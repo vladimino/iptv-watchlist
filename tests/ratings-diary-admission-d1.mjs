@@ -57,8 +57,8 @@ async function world(file){
   net.fetches.pop();return base(input,init);
  };
  const ctx=loadContext({net,clock,FakeDate,crypto,extra:{RatingsD1}});
- // As in the generated Worker, the vm sees the Stage C router: without it the Diary identity compare would use the pre-flip document text.
- ctx.PersonalStageC=globalThis.PersonalStageC;
+ // As in the generated Worker, the vm sees the flipped Personal routers.
+ for(const name of ['PersonalStageA','PersonalStageB','PersonalStageC','PersonalFacts','PersonalGuards','PersonalControl'])ctx[name]=globalThis[name];
  // The published EPG is not under test and its real authority would need its own marker: an empty stand-in (the Ratings run checks `typeof PublishedEpg.currentGeneration` before it uses it).
  vm.runInContext('const PublishedEpg={};',ctx);
  // The scoped canonical chain of the generated bundle, block by block (the slice also holds raw Worker files, which this context loads itself from the same sources and which would collide).
@@ -74,7 +74,8 @@ async function world(file){
  // the supported storage (ADR 0161) lives in the Ratings D1 store here: a version 2 removal queue and a merge-form Diary cursor
  await RatingsD1.putOwned(env,QUEUE,null,{schemaVersion:2,films:{},droppedRefs:0,migratedAt:'2026-10-31T00:00:00.000Z'});
  await RatingsD1.putOwned(env,CURSOR,null,{schemaVersion:2,coverage:{newestWatchedDate:null,oldestWatchedDate:null,reachedEnd:false},resumePage:null,writer:{runId:'ratings-storage-migrate',step:'migrate'}});
- const add=(lid,slug,tmdb,title,year)=>{web.set(lid,{slug,html:filmPage({lid,slug,title,year,tmdb})});movies.set(tmdb,JSON.stringify({id:Number(tmdb),title,original_title:title,release_date:year+'-05-01'}));};
+ // The feed resolver names a Film the store holds (a bare row, no claims): the Diary check below is what gives the lid its identity.
+ const add=(lid,slug,tmdb,title,year)=>{sqlite(file,"INSERT INTO film (id,contract_version,updated_at) VALUES ('film:"+lid+"',1,'2026-10-01T00:00:00.000Z')");web.set(lid,{slug,html:filmPage({lid,slug,title,year,tmdb})});movies.set(tmdb,JSON.stringify({id:Number(tmdb),title,original_title:title,release_date:year+'-05-01'}));};
  return {clock,net,bucket,env,add,web,R:g(ctx,'LetterboxdRatings')};
 }
 async function runOnce(R,env,clock){
@@ -99,8 +100,7 @@ const page=(...rs)=>diaryPage(rs);
  assert.deepEqual(receipts(file).map(row=>[row.state,row.operation_key]),[['applied','admission:lid:vMEO']]);
  assert.equal(w.bucket.records.has('letterboxd/admissions/verified-films.json'),false,'no R2 admissions object at d1');
  const run=(await RatingsD1.readOwned(w.env,'letterboxd/ratings/run.json')).value;
- const added=run.diary.pageChanges['1'].added[0];
- assert.deepEqual([added.id,added.title,added.tmdb],['vMEO','Fixture Alpha','900001'],'the label is on the planned film before the event is finalised');
+ assert.equal(run.diary.facts.unresolved,1,'no Film claims the lid yet: the rating is kept as a source observation, not a change');
  assert.equal(run.diary.identity.verified,1);
 }
 
@@ -114,7 +114,7 @@ const page=(...rs)=>diaryPage(rs);
  assert.equal(admissionRows(file).length,0);assert.equal(evidence(file).length,0);
  assert.equal(w.net.fetches.filter(url=>url.includes('boxd.it')||url.includes('themoviedb')).length,0,'no source request under closed');
  const run=(await RatingsD1.readOwned(w.env,'letterboxd/ratings/run.json')).value;
- assert.equal(run.diary.pageChanges['1'].added[0].title,null,'the rating is honest without a title');
+ assert.equal(run.diary.facts.unresolved,1,'the rating is kept without an identity');
 }
 
 // ===== 3. at r2: the delivered legacy path (R2 receipt entry, no evidence row, no keyed receipt) =====

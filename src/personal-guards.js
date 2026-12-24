@@ -8,8 +8,8 @@
 //
 // The predicates read the REAL schema: the I5b `personal_diary_identity` rows (the reservation; the C-open predicate refuses
 // it until the Stage C marker is open at its flip generation), `canonical_write_receipt` + `film_person_cas`,
-// `letterboxd_sync_mode` + `letterboxd_sync_fence`, and, for the external executor fence only, the executor document in
-// `ratings_document`. The document forms of the reservation and of the candidate fence are retired (AIR-1039).
+// `letterboxd_sync_mode` + `letterboxd_sync_fence`. The document forms of the reservation, the candidate fence and the
+// external executor fence are retired (AIR-1039): an executor fence refuses the batch whole.
 // Contract: docs/reference/integrations/letterboxd-user-facts.md ("Relational Personal facts"), docs/reference/data/d1-schema.md.
 
 export class PersonalGuardError extends Error{
