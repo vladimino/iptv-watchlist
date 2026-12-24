@@ -191,13 +191,16 @@ function mcpBatchCandidate(item,index){
  const report=mcpCandidateReport(item.fingerprint,item.prediction,item.metadata,item.assessment);
  return {...out,valid:report.valid,fingerprint:report.fingerprint,prediction:report.prediction,assessment:report.assessment};
 }
+function mcpProbeRead(serverInfo,protocolVersion){
+ const report={status:'ok',server:serverInfo.name,version:serverInfo.version,transport:'streamable-http',protocolVersion,authorization:'cloudflare-access-jwt-verified',storage:'not_accessed',sideEffects:'none',time:new Date().toISOString()};
+ return {result:{content:[{type:'text',text:JSON.stringify(report)}],structuredContent:report}};
+}
 async function mcpCallTool(params,protocolVersion,env,execution){
  const args=params.arguments===undefined?{}:params.arguments;
  if(!mcpIsObject(args))return {error:'Invalid params: arguments must be an object'};
  if(params.name==='probe_read'){
   if(Object.keys(args).length)return {result:mcpToolError('probe_read takes no arguments.')};
-  const report={status:'ok',server:MCP_SERVER_INFO.name,version:MCP_SERVER_INFO.version,transport:'streamable-http',protocolVersion,authorization:'cloudflare-access-jwt-verified',storage:'not_accessed',sideEffects:'none',time:new Date().toISOString()};
-  return {result:{content:[{type:'text',text:JSON.stringify(report)}],structuredContent:report}};
+  return mcpProbeRead(MCP_SERVER_INFO,protocolVersion);
  }
  if(!MCP_TOOLS.some(tool=>tool.name===params.name))return {error:'Unknown tool'};
  if(params.name==='feature_flags'){
@@ -385,39 +388,41 @@ async function mcpCallTool(params,protocolVersion,env,execution){
 // AIR-579. One structured log line per authorized `tools/call`, so a later read of the Worker logs can attribute D1 and R2 load to MCP tools (the request log names only `POST /mcp`).
 // The line carries the tool NAME, the outcome and the elapsed time, and nothing else: never an argument, a result, an identity or a header. A name that is not a registered tool is logged as
 // `unregistered`, never as the caller's string. It runs after Access verification (an unauthenticated call logs nothing), it never throws into the call and it changes no response.
-function mcpLogToolCall(name,outcome,started){
+function mcpLogToolCall(name,outcome,started,publication){
  try{
-  const registered=MCP_TOOLS.some(tool=>tool.name===name);
+  const registered=publication.tools.some(tool=>tool.name===name);
   const kind=outcome===null?'failed':outcome.error?'rejected':outcome.result?.isError===true?'tool_error':'ok';
-  console.log(JSON.stringify({event:'mcp_tool_call',tool:registered?name:'unregistered',outcome:kind,ms:Math.max(0,Date.now()-started)}));
+  console.log(JSON.stringify({event:'mcp_tool_call',tool:registered?name:'unregistered',outcome:kind,ms:Math.max(0,Date.now()-started),...(publication.key?{publication:publication.key}:{})}));
  }catch{/* a log line is never part of the call */}
 }
-async function mcpDispatch(message,protocolVersion,env,execution){
+// AIR-1083 (ADR 0293): the publication of the exact path `/mcp`. `/mcp/site` and `/mcp/ops` are built by src/mcp-publications.js; the transport below serves all three.
+const MCP_RUNNER={key:null,info:MCP_SERVER_INFO,instructions:MCP_INSTRUCTIONS,tools:MCP_TOOLS,authorize:(request,env)=>mcpVerifyAccess(request,env),call:(params,protocolVersion,env,execution)=>mcpCallTool(params,protocolVersion,env,execution)};
+async function mcpDispatch(message,protocolVersion,env,execution,publication=MCP_RUNNER,access=null){
  const {id,method}=message,params=message.params===undefined?{}:message.params;
  const ok=result=>({jsonrpc:'2.0',id,result}),fail=(code,text)=>({jsonrpc:'2.0',id,error:{code,message:text}});
  if(!mcpIsObject(params))return fail(-32602,'Invalid params');
  if(method==='initialize'){
   if(typeof params.protocolVersion!=='string')return fail(-32602,'Invalid params: protocolVersion is required');
   const negotiated=MCP_PROTOCOL_VERSIONS.includes(params.protocolVersion)?params.protocolVersion:MCP_PROTOCOL_VERSIONS[0];
-  return ok({protocolVersion:negotiated,capabilities:{tools:{listChanged:true}},serverInfo:MCP_SERVER_INFO,instructions:MCP_INSTRUCTIONS});
+  return ok({protocolVersion:negotiated,capabilities:{tools:{listChanged:true}},serverInfo:publication.info,instructions:publication.instructions});
  }
  if(method==='ping')return ok({});
- if(method==='tools/list')return ok({tools:MCP_TOOLS});
+ if(method==='tools/list')return ok({tools:publication.tools});
  if(method==='tools/call'){
   if(typeof params.name!=='string'||!params.name)return fail(-32602,'Invalid params: tool name is required');
   const started=Date.now();
   let outcome;
-  try{outcome=await mcpCallTool(params,protocolVersion,env,execution);}
-  catch(error){mcpLogToolCall(params.name,null,started);throw error;}
-  mcpLogToolCall(params.name,outcome,started);
+  try{outcome=await publication.call(params,protocolVersion,env,execution,access);}
+  catch(error){mcpLogToolCall(params.name,null,started,publication);throw error;}
+  mcpLogToolCall(params.name,outcome,started,publication);
   return outcome.error?fail(-32602,outcome.error):ok(outcome.result);
  }
  return fail(-32601,'Method not found');
 }
-async function mcpRoute(request,env,execution){
+async function mcpRoute(request,env,execution,publication=MCP_RUNNER){
  try{
   // Authorization runs first so that unauthenticated callers learn nothing else.
-  const access=await mcpVerifyAccess(request,env);
+  const access=await publication.authorize(request,env);
   if(!access.ok)return mcpError(null,access.status===403?-32001:-32603,access.message,access.status);
   if(request.method!=='POST')return mcpError(null,-32000,'Method not allowed',405,{Allow:'POST'});
   const origin=request.headers.get('Origin');
@@ -439,6 +444,6 @@ async function mcpRoute(request,env,execution){
   const protocolVersion=request.headers.get('MCP-Protocol-Version');
   if(message.method!=='initialize'&&!MCP_PROTOCOL_VERSIONS.includes(protocolVersion))return mcpError(notification?null:message.id,-32600,(protocolVersion===null?'Missing':'Unsupported')+' MCP-Protocol-Version header. Supported: '+MCP_PROTOCOL_VERSIONS.join(', '),400);
   if(notification)return new Response(null,{status:202,headers:{'Cache-Control':'no-store'}});
-  return mcpJson(await mcpDispatch(message,protocolVersion,env,execution));
+  return mcpJson(await mcpDispatch(message,protocolVersion,env,execution,publication,access));
  }catch{return mcpError(null,-32603,'Internal error',500);}
 }

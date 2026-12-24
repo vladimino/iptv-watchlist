@@ -16,6 +16,21 @@ Claude Code cloud sessions reach `/mcp` through a claude.ai custom connector, no
 
 The repository's `.claude/settings.json` pre-approves only `probe_read` from this server for cloud sessions; every other tool call still prompts the owner. The same file pre-approves read-only tools of the official Cloudflare MCP servers (`https://mcp.cloudflare.com/mcp` and `https://observability.mcp.cloudflare.com/mcp`) used to verify live Worker, Access and log state; the Cloudflare API `execute` tool, which can write, is deliberately not on that list.
 
+## Enabling `/mcp/site` and `/mcp/ops` (AIR-1092)
+
+Owner-performed Access, variable and connector changes ([ADR 0293](../adr/0293-three-mcp-publications-and-target-tool-contract.md)); each needs its own owner authorization. **Nothing in this section has been performed or verified live.** Until step 3 both paths refuse every request with `503`.
+
+Basis: Cloudflare's [application paths](https://developers.cloudflare.com/cloudflare-one/access-controls/policies/app-paths/) documentation says a subpath without its own application inherits the parent path's, and a more specific application takes precedence. So until step 1, `/mcp/site` and `/mcp/ops` are expected to fall under `IPTV MCP` (unverified), whose audience the Worker refuses on these paths.
+
+1. Zero Trust → Access controls → Applications: add two self-hosted applications, `IPTV MCP Site` with destination `iptv.vladimino.workers.dev/mcp/site` and `IPTV MCP Ops` with `iptv.vladimino.workers.dev/mcp/ops`. Copy the settings of `IPTV MCP`: owner-only Allow policy (no Bypass, Everyone or service token), Managed OAuth on, the same token and session lifetimes. Allowed redirect URIs: `https://claude.ai/api/mcp/auth_callback` for a Claude connector; `https://chatgpt.com/connector/oauth/*` only if ChatGPT will connect. Two applications give two audiences; do not add the paths to `IPTV MCP`, which would share its audience with the Prediction client. Do not edit `IPTV MCP` or `All Workers`.
+2. Copy each application's Application Audience (AUD) tag.
+3. Workers & Pages → `iptv` → Settings → Variables and Secrets, as plain text: `MCP_SITE_ACCESS_AUD` (tag of `IPTV MCP Site`) and `MCP_OPS_ACCESS_AUD` (tag of `IPTV MCP Ops`). Confirm that `ADMIN_OWNER_EMAIL` and `MCP_ACCESS_TEAM_DOMAIN` are present; `ADMIN_OWNER_EMAIL` must be the email of the identity you use at the Access login. Saving publishes a new Worker version.
+4. Without credentials, run the `curl` of step 1 of the [safe verification procedure](#safe-verification-procedure) against each new URL. Expect `401` with a `resource_metadata` whose `resource` is exactly that URL. Which application serves the well-known metadata of a path-scoped application is unverified; an HTML page, `302` or `403` means stop.
+5. claude.ai → Settings → Connectors → Add custom connector: `IPTV MCP Site` with `https://iptv.vladimino.workers.dev/mcp/site`, and `IPTV MCP Ops` with `https://iptv.vladimino.workers.dev/mcp/ops`; empty client ID and secret. Do not add them to the Prediction Scheduled Tasks. Reconnect running sessions.
+6. Call `probe_read` on each. Expect `status: ok`, `storage: not_accessed` and `server` `iptv-watchlist-site` / `iptv-watchlist-ops`; `tools/list` shows only `probe_read` until later cards deliver tools. Call `probe_read` on the existing `IPTV MCP` connector too: `server` stays `iptv-watchlist-probe`.
+
+Results: `503` "not configured" means a variable is missing or malformed; `403` means the audience or identity does not match. To close a path again, remove its audience variable (`503`); this publishes a version and needs approval.
+
 ## Safe verification procedure
 
 These checks contact production only through Cloudflare Access and the two probes. None of them reaches R2. They are standing-authorized L0 when the documented side-effect-free probes and Access identity are used; no extra owner prompt is needed. Never paste tokens, JWTs, or cookies into logs, issues, or chats.

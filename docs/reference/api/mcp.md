@@ -6,9 +6,34 @@ Publishing this Worker does not start sync or prediction and does not enable Sch
 
 The endpoint lives in the existing Worker. There is no second Worker, no new binding, no Durable Object, and no KV namespace.
 
-## Target contract (not delivered)
+## Publications
 
-[ADR 0293](../../adr/0293-three-mcp-publications-and-target-tool-contract.md) (**Accepted**, not delivered) splits this endpoint into `/mcp` (Predictions Runner), `/mcp/site` and `/mcp/ops`. Everything below describes the one `/mcp` endpoint that exists.
+[ADR 0293](../../adr/0293-three-mcp-publications-and-target-tool-contract.md) (**Accepted**, delivered in slices) splits MCP into `/mcp` (Predictions Runner), `/mcp/site` and `/mcp/ops`. The cut that reduces `/mcp` is **not** delivered: everything below this section describes `/mcp`, which still serves its whole tool list unchanged (`tests/mcp-publications.mjs` compares `initialize` and `tools/list` byte for byte with golden files).
+
+`/mcp/site` and `/mcp/ops` exist in the Worker and are inert until the owner configures them ([owner steps](../../runbooks/mcp-connectivity.md#enabling-mcpsite-and-mcpops-air-1092)). Today each publishes only `probe_read` (server names `iptv-watchlist-site` and `iptv-watchlist-ops`). Transport rules are those of `/mcp`. Authorization differs:
+
+- the JWT is verified as for `/mcp`, but for the path's own audience (`MCP_SITE_ACCESS_AUD`, `MCP_OPS_ACCESS_AUD`), and its `email` must equal `ADMIN_OWNER_EMAIL` (trimmed, case-insensitive), else `403`;
+- a missing or malformed audience, owner or team domain answers `503` "MCP authorization is not configured" to every request. An unset audience never falls back to `MCP_ACCESS_AUD`.
+
+Their `mcp_tool_call` log line adds `"publication":"site"|"ops"`; the `/mcp` line is unchanged.
+
+### Adding a tool to `/mcp/site` or `/mcp/ops`
+
+Add one file `src/mcp-tools/<domain>.js`. `build.mjs` and the tests bundle the directory in name order ([sources](../../../scripts/mcp-publication-sources.mjs)), so registering a module changes no shared line. Two shared lists remain and can conflict between parallel cards: the entry of a new test in `scripts/test-classification.mjs`, and `MCP_PUBLICATION_ARGUMENTS` in `tests/get-write-baseline.mjs` for a read tool with required arguments. The file is a plain script (no `import`/`export`) in its own function scope; it may use Worker globals inside handlers.
+
+```js
+mcpPublish('/mcp/ops',{instructions:'One or two sentences appended to the server instructions.',tools:[
+ {definition:{name:'x_status',title:'…',description:'…',inputSchema:{type:'object',properties:{},additionalProperties:false},annotations:MCP_READ},
+  handler:async(args,{env,execution,protocolVersion,principal})=>mcpPayload(200,await readSomething(env))},
+]});
+```
+
+- `handler` returns what `mcpCallTool` returns: `{result}` (for example from `mcpPayload`, `mcpDomain`, `mcpToolError` wrapped in `{result}`) or `{error}`. `principal` is the verified `{email, subject}`.
+- The registry refuses a duplicate name, an open `inputSchema` or a missing annotation at load. It refuses argument keys outside `properties`; the handler still validates types and values.
+- A tool name is unique per publication and callable only where published. `probe_read` is already on both.
+- To publish an existing `/mcp` tool on `/mcp/ops` under the same name, reuse its `MCP_TOOLS` definition and delegate to `mcpCallTool({name,arguments:args},protocolVersion,env,execution)`.
+- A tool annotated `readOnlyHint: true` is called by `tests/get-write-audit.mjs` and must have no effect; put required arguments in `MCP_PUBLICATION_ARGUMENTS`.
+- Test the module in its own `tests/*.mjs` and register it in `scripts/test-classification.mjs`.
 
 ## Architecture
 
@@ -196,8 +221,11 @@ If `IPTV MCP` is disabled or deleted, `/mcp` falls under `All Workers`. That app
 | --- | --- | --- |
 | `MCP_ACCESS_TEAM_DOMAIN` | `https://<team>.cloudflareaccess.com`, the Zero Trust team domain | No |
 | `MCP_ACCESS_AUD` | Application Audience (AUD) tag of Access application `IPTV MCP` (Zero Trust → Access controls → Applications → `IPTV MCP`) | No |
+| `MCP_SITE_ACCESS_AUD` | AUD tag of the Access application that covers `/mcp/site` | No |
+| `MCP_OPS_ACCESS_AUD` | AUD tag of the Access application that covers `/mcp/ops` | No |
+| `ADMIN_OWNER_EMAIL` | Existing owner variable; also required by `/mcp/site` and `/mcp/ops` | No |
 
-Set both as plain-text variables on Worker `iptv` (Workers & Pages → `iptv` → Settings → Variables and Secrets). They are not committed, following the repository rule that runtime values live in Cloudflare. `wrangler.jsonc` has `keep_vars: true`, so a GitHub deploy keeps dashboard variables. Until both are set, `/mcp` returns `503` behind Access.
+Set them as plain-text variables on Worker `iptv` (Workers & Pages → `iptv` → Settings → Variables and Secrets). They are not committed, following the repository rule that runtime values live in Cloudflare. `wrangler.jsonc` has `keep_vars: true`, so a GitHub deploy keeps dashboard variables. Until `MCP_ACCESS_TEAM_DOMAIN` and `MCP_ACCESS_AUD` are set, `/mcp` returns `503` behind Access; `/mcp/site` and `/mcp/ops` also need their audience and `ADMIN_OWNER_EMAIL`.
 
 Saving a variable publishes a new Worker version. That is a production environment change and needs the owner's explicit approval. No other configuration is involved: the R2 binding `BUCKET` is unchanged, and no secret is added. The probe tools ignore `BUCKET`. The EPG and prediction tools use it only when called.
 

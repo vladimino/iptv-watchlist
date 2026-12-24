@@ -25,6 +25,9 @@ export const PREFIX_ROUTES={
  '/api/admin/letterboxd-archive/identity-retry':[],
  '/api/catalog/watched':['/api/catalog/watched'],
  '/api/anticipated':['/api/anticipated'],
+ '/api/notifications':['/api/notifications'], // AIR-1072: answers 404 while NOTIFICATIONS is off; the flag-on reads are held to no write by tests/notification-api.mjs
+ '/api/notifications/':['/api/notifications/1/read','/api/notifications/read-all'],
+ '/api/notification-settings':['/api/notification-settings'],
  '/api/d1/':['/api/d1/status','/api/d1/persons','/api/d1/persons/review','/api/d1/films/w1','/api/d1/persons/actor/one','/api/d1/persons/actor/one/identity'],
  '/api/enrichment/':[],
  // AIR-648: the internal FilmAggregateV1 read (path-only route behind the Worker-side Access check; the generic audit asks it without a credential, so it must answer 403 and touch nothing; the credentialed GET/HEAD, every verdict and every storage world are audited by tests/film-aggregate-route-audit.mjs).
@@ -43,6 +46,9 @@ export const PAGES=['/','/admin','/admin/health','/admin/limb','/admin/limbo','/
 export const MCP_READ_TOOLS={
  probe_read:{},feature_flags:{},epg_status:{},epg_pipeline_status:{},enrichment_schema:{},enrichment_profile:{},enrichment_runner:{},enrichment_queue:{},enrichment_status:{},
  prediction_queue_overview:{},prediction_film_diagnostics:{arguments:{filmId:'w1'}},prediction_batch_validate:{arguments:{items:[{filmId:'w1',prediction:{}}]}},prediction_pending:{},film_localization_diagnose:{},prediction_batch_manifest:{arguments:{runId:'w1'}},ratings_sync_status:{},
+};
+// Arguments of the /mcp/site and /mcp/ops read tools that need them, keyed "<path> <tool>".
+export const MCP_PUBLICATION_ARGUMENTS={
 };
 export const MCP_WRITE_TOOLS=['prediction_batch_start','prediction_batch_submit','prediction_batch_hold','prediction_heartbeat','prediction_complete','discovery_workflow_rollover','epg_workflow_rollover','watchlist_membership_operator','producer_chain_operator','person_search_index_operator'];
 

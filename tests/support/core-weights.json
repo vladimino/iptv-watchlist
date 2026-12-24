@@ -239,6 +239,7 @@
  "migration-0098-person-key-claim-by-person.mjs": 8,
  "d1-migration-window-v97.mjs": 22,
   "anticipation-events.mjs": 8,
+  "notification-api.mjs": 8,
  "prediction-shadow-ack-candidate.mjs": 7,
  "event-authority.mjs": 7,
  "events-history-command-deadline.mjs": 2,

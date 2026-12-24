@@ -337,7 +337,7 @@ Only `mode` `d1` with `cutover` `open` is served ([ADR 0162](../../adr/0162-d1-o
 
 ## Notification Center tables (migration 0099, applied 24 Dec 2026)
 
-[`migrations/0099_notification_center.sql`](../../../migrations/0099_notification_center.sql) (AIR-1068; [ADR 0291](../../adr/0291-notification-center-reconciles-one-notification-per-film-episode.md) section 7, Accepted) adds the five stage 1 tables, all STRICT and empty, and follows a complete version 98. The only runtime code over them is the hourly reconciling step behind `NOTIFICATIONS` (default off, AIR-1070). It was applied on 24 Dec 2026 under its own owner GO ([plan](../../runbooks/notification-center-0099-apply.md)). Timestamps are 24-character UTC ISO strings. No table has a foreign key to `film` or `person`: merges are resolved through the redirects. `kind` has no value list. `person_subscription` is stage 2 and does not exist.
+[`migrations/0099_notification_center.sql`](../../../migrations/0099_notification_center.sql) (AIR-1068; [ADR 0291](../../adr/0291-notification-center-reconciles-one-notification-per-film-episode.md) section 7, Accepted) adds the five stage 1 tables, all STRICT and empty, and follows a complete version 98. The runtime code over them is behind `NOTIFICATIONS` (default off): the hourly reconciling step (AIR-1070) and the [API routes](../api/notifications.md) (AIR-1072), which write only `notification.read_at` and `notification_setting`. It was applied on 24 Dec 2026 under its own owner GO ([plan](../../runbooks/notification-center-0099-apply.md)). Timestamps are 24-character UTC ISO strings. No table has a foreign key to `film` or `person`: merges are resolved through the redirects. `kind` has no value list. `person_subscription` is stage 2 and does not exist.
 
 | Table | Key | Other columns | Meaning |
 | --- | --- | --- | --- |
@@ -1189,9 +1189,9 @@ Migration `0065_person_enrichment.sql` ([AIR-756](https://trello.com/b/HODRHtcO/
 - **Writers.** `POST /api/anticipated`, the manual watched mark (delete, same batch as the fact) and `mergeFilms` (moves the row to the survivor). Before the table exists the mark and merges behave as before and the [route](../api/anticipated.md) answers `503`.
 - **Code rollback.** The table stays, unread. A merge run by older code is refused by the foreign key if the retired Film has a row.
 
-## Letterboxd archive import (migration 0101, not applied)
+## Letterboxd archive import (migration 0101, applied 24 Dec 2026)
 
-[`migrations/0101_letterboxd_archive_import.sql`](../../../migrations/0101_letterboxd_archive_import.sql) (AIR-1077; [ADR 0292](../../adr/0292-letterboxd-archive-import-is-one-server-side-job.md), Accepted) adds five STRICT tables and two indexes, follows a complete version 100 and is not applied ([plan](../../runbooks/letterboxd-archive-import-0101-apply.md)). No runtime code reads or writes them yet. Timestamps are 24-character UTC ISO strings. No table has a foreign key to `film`: a reader of a stored `film_id` resolves merges through `film_redirect`.
+[`migrations/0101_letterboxd_archive_import.sql`](../../../migrations/0101_letterboxd_archive_import.sql) (AIR-1077; [ADR 0292](../../adr/0292-letterboxd-archive-import-is-one-server-side-job.md), Accepted) adds five STRICT tables and two indexes, follows a complete version 100; it was applied on 24 Dec 2026 under its own owner GO ([plan](../../runbooks/letterboxd-archive-import-0101-apply.md)). No runtime code reads or writes them yet. Timestamps are 24-character UTC ISO strings. No table has a foreign key to `film`: a reader of a stored `film_id` resolves merges through `film_redirect`.
 
 | Table | Key | Contents | Lifetime |
 | --- | --- | --- | --- |
