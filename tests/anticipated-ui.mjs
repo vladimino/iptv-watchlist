@@ -226,6 +226,14 @@ for(const before of [[],[ITEM]]){
   data:{state:'ok',filmId:'film:tmdb:603',title:'Матрица',links:{state:'present',tmdbId:'603'},credits:{state:'absent'}}});
  const guide=vm.runInContext('guideCard(data,show,show.start)',ctx);
  assert.doesNotMatch(guide,/anticipated/,'ADR 0285 amendment 4: a show already in the programme needs no bell');
+ // The corner shows one badge: my rating, else the forecast with its confidence, else nothing.
+ ctx.PersonPage={badgeHTML:({value})=>`<b class="mine">${value}</b>`};
+ const forecast={state:'present',value:{predictedRating:3.8,probability4Plus:.55,confidence:'medium'}},base=ctx.data;
+ const corner=extra=>{ctx.data2={...base,...extra};return vm.runInContext('guideCard(data2,show,show.start)',ctx);};
+ assert.match(corner({prediction:forecast}),/guide-forecast[^>]*aria-label="Прогноз 3,8 из 5, уверенность средняя"/);
+ assert.doesNotMatch(corner({prediction:forecast,personal:{state:'present',rating:4}}),/guide-forecast/);
+ assert.match(corner({prediction:{state:'present',value:{...forecast.value,stale:true}}}),/ждёт пересчёта/);
+ assert.doesNotMatch(corner({}),/guide-mine/);
 }
 // The guide keeps its filter when a channel is chosen on it; a link from another screen starts without it.
 {
