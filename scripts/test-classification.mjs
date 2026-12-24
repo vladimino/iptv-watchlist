@@ -420,42 +420,6 @@ export const FILES={
  "claim-ledger-veto.mjs": {
   "suite": "core"
  },
- "historical-inferred-claim.mjs": {
-  "suite": "core"
- },
- "historical-inferred-claim-bundle.mjs": {
-  "suite": "split",
-  "kind": "performance",
-  "note": "AIR-948 CI-3: depth limit, the original bundle cohort and a six-film same-year resume stay in core. The cap-plus-three same-year cohort is nightly."
- },
- "historical-inferred-claim-correction.mjs": {
-  "suite": "core"
- },
- "historical-inferred-claim-fresh-witness.mjs": {
-  "suite": "core"
- },
- "historical-inferred-claim-races.mjs": {
-  "suite": "core"
- },
- "historical-inferred-claim-runner.mjs": {
-  "suite": "split",
-  "kind": "performance",
-  "note": "AIR-948 CI-3: gates, drift, lost response and a cap-plus-one resume stay in core. The cap-plus-five cohort is nightly."
- },
- "historical-inferred-claim-runner-bounds.mjs": {
-  "suite": "core",
-  "note": "AIR-948 CI-3: retain. The N=12 linear statement bound is the cost contract, not a benchmark. H930_SCALE stays opt-in."
- },
- "historical-inferred-claim-recovery.mjs": {
-  "suite": "core"
- },
- "historical-inferred-claim-scope.mjs": {
-  "suite": "core"
- },
- "historical-inferred-claim-support.mjs": {
-  "suite": "support",
-  "note": "AIR-930 library: real migration chain on the sqlite D1 stand-in (exprDepth 100) and the synthetic fixtures shared by the historical-inferred-claim*.mjs tests. Executing this file runs no check."
- },
  "migration-window-v47-runtime-compat.mjs": {
   "suite": "core"
  },

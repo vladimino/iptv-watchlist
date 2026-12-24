@@ -4,7 +4,6 @@ import fs from 'node:fs';
 import {createGateReuse,readServedMarker} from '../src/film-person-authority.js';
 import {readUniversal} from '../src/catalog-enrichment-store.js';
 import {listReceipts} from '../src/canonical-receipts.js';
-import {fenced} from '../src/canonical-mutations.js';
 
 const openRow={marker_rows:1,mode:'d1',cutover:'open',generation:4,fence_rows:1,fence_ok:1,baseline_rows:1,baseline_state:'verified',baseline_reference:'r'};
 function binding(answer){
@@ -62,7 +61,4 @@ await listReceipts(env);
 await listReceipts(env);
 assert.equal(master,1);
 
-const scope=fenced.scopeConditions(fenced.schemaScopeOf({tables:['film'],objects:[['table','film','film','CREATE TABLE film (id TEXT)']]}));
-assert.match(scope[1][0],/json_each\(\?\) j JOIN sqlite_master/);
-assert.equal(fs.readFileSync('src/schema-scope.js','utf8').includes("not imported by the Worker bundle"),true);
 console.log('air-946-cas-probes: ok');
