@@ -238,6 +238,22 @@ AIR-1089 ([ADR 0293](../../adr/0293-three-mcp-publications-and-target-tool-contr
 
 The group confirmation's `idempotencyKey` must also match the group key pattern. `queue_unreconciled` from the policy exclusion means the exclusion is durable and the queue is not reconciled yet: repeat the same `run`.
 
+### Film and Person actions
+
+AIR-1090, [`src/mcp-tools/admin-subjects.js`](../../../src/mcp-tools/admin-subjects.js), acceptance `tests/mcp-admin-subjects.mjs`. The writers are `filmTitleApply`, `filmMetaExecute` and `adminOwnerEditor`, the same functions the Admin routes call after their Origin, header and Access checks. None of them issues an expiring confirmation, so the framework does (ten minutes).
+
+| Action | Preview arguments | Confirm arguments | Compare-and-swap at run | Proof of own execution |
+| --- | --- | --- | --- | --- |
+| `film_title_review` | `canonicalFilmId` | `canonicalFilmId`, `titleValue`, `titleMode`, `titleVersion`, `titleEffect?`, `titleBasis?` | title version and the owner-review revision ([route](admin.md#film-title-review-post-apiadminfilmsstoredidtitle-review)) | review audit entry with `requestId` = `idempotencyKey` |
+| `film_metadata` | `canonicalFilmId` | `canonicalFilmId`, `metaOperation`, `expectedRevision`, `metaField?`, `metaValue?` (JSON text), `historyRef?`, `expectedRows?` (the preview's `core` rows, for `refresh`) | Film revision, or the core rows of a refresh | `film_metadata_owner_command` row with that request id and digest |
+| `person_owner_command` | `personId`, `ownerOperation`, `revision`, then `ownerValue?`, `recordId?`, `keyScheme?`, `recordIds?` | the same | preview digest (the confirmation `pin`) and Person revision | the framework's `executedAt` mark |
+| `person_merge` | `personIds`, `revisions` | the same | preview digest and every revision | `executedAt` |
+| `person_merge_undo` | `personId` alone (lists the merges), then `revision`, `mergeId` | `personId`, `revision`, `mergeId` | preview digest and the restored revisions | `executedAt` |
+
+The Person actions keep the Person Enrichment scope gate, the canonical authority gate and the typed refusals of the card (`refusal` repeats `error`; `progress` reports what a partly applied merge or undo stored). Only the writer states `applied`, `replayed` and `noop` are success and set `executedAt`. `skipped` (the writer route is not open) is `writer_not_open`; `unknown`, `pending`, `abandoned`, `absent` or any other state is `not_proven`. A `reject`, `reverse` or `detach` may by then have registered its decision, which the domain's own receipt settlement may still apply. After the expiry a Person confirmation with no `executedAt` mark is `confirmation_expired` even when the same effect exists: confirm again.
+
+Not published, stay UI-only: the legacy snapshot name review and the `ownerDecision` variant of the name-review route. Neither has a preview. The first is retired in canonical authority mode, where `prefer` and `add_alias` set names; `reject`, `reverse` and `detach` above cover the second.
+
 ### Stored confirmations: owner and retention
 
 `admin/actions/mcp/v1/<idempotencyKey>.json` is owned by the framework (`src/mcp-admin-actions.js`), which alone writes and reads it: one object per successful confirm, with the action, arguments, issued confirmation and, for framework-issued ones, `executedAt`. It is owner action data, not a projector input or a domain authority. There is no expiry or automatic deletion: objects are kept as the replay and audit record. Deleting them is a separate owner-approved operation; after deletion a `run` answers `confirmation_missing`, and no applied write is reverted.
