@@ -3239,6 +3239,9 @@ export const FILES={
  "match-hint.mjs": {
   "suite": "core"
  },
+ "mcp-admin-actions.mjs": {
+  "suite": "core"
+ },
  "mcp-admin-reads.mjs": {
   "suite": "core"
  },
@@ -3246,6 +3249,13 @@ export const FILES={
   "suite": "core"
  },
  "mcp-publications.mjs": {
+  "suite": "core"
+ },
+ "mcp-site-films.mjs": {
+  "suite": "core",
+  "note": "AIR-1086: the Film, Person and taste tools of /mcp/site through the built Worker: parity with the site reads, the unwatched 4+ scenario, typed refusals, no write."
+ },
+ "mcp-site-status.mjs": {
   "suite": "core"
  },
  "mcp-tool-call-log.mjs": {
