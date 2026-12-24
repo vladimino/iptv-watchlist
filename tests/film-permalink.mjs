@@ -155,13 +155,32 @@ assert.match(html('#film-screen-availability'),/Показов в програм
 assert.doesNotMatch(html('#film-screen-availability'),/Осталось показов/);
 assert.match(html('#film-screen-synopsis'),/Синопсис не сохранён/);
 assert.equal(html('#film-compare-result'),'','no compare result');
-assert.equal(query('#film-screen-compare-link').hidden,true,'the comparison link is hidden');
+assert.equal(query('#film-screen-compare-link').hidden,false,'a catalog film can be compared too');
 assert.doesNotMatch(html('#film-screen-actions'),/data-started-id|Начал/,'no started control');
 assert.match(html('#film-screen-actions'),/class="letterboxd-link" href="https:\/\/letterboxd\.com\/tmdb\/50"/,'the AIR-384 redirect for a verified catalog film');
 assert.doesNotMatch(html('#film-screen-actions'),/themoviedb\.org/,'the TMDB url is never the Letterboxd link');
 assert.equal(run('currentFilm().catalogRoute'),true);
 // A second open is served from the session cache.
 await open('tmdb_50');assert.equal(fetches.length,1,'the keyed read is not repeated for the same film and programme run');
+
+// Comparison on a catalog-only film: its column comes from its own typed read, the picks stay programme films, and it never joins them.
+{
+ setFilms([lid('plain','77',undefined)]);
+ const listed=run('JSON.stringify(films.map(film=>film.id))');
+ const compare=()=>run('typedFilmReads.set("film:tmdb:51",{state:"found",body:{filmId:"film:tmdb:51",verdict:"found",display:{state:"resolved",title:{value:"Другой"}},sections:{predictions:{state:"present",prediction:{predictedRating:3.1}}},claims:[]}});filmCompareIds=["film:tmdb:51"];filmCompare(currentFilm())');
+ let table=compare();
+ assert.match(table,/film-compare-score">4\.6/,'the forecast of the typed read');
+ assert.match(table,/film-compare-score">3\.1/,'the chosen catalog film');
+ assert.doesNotMatch(table,/data-compare-open="film:tmdb:50"/,'the page film is not a choice');
+ assert.equal(run('JSON.stringify(films.map(film=>film.id))'),listed,'no catalog entry in the programme list');
+ // A failed or unread domain is never «нет данных»; proven absence is.
+ const read=state=>run(`var keep=currentFilm;var page={...keep(),prediction:null,fingerprint:null,read:{...keep().read,predictions:{state:'${state}'}}};filmCompare(page)`);
+ assert.match(read('unavailable'),/прочитать не удалось/);assert.doesNotMatch(read('unavailable'),/нет данных/);
+ assert.match(read('unknown'),/неизвестно/);
+ assert.match(read('absent'),/нет данных/);
+ assert.match(run('filmCompare({...currentFilm(),read:undefined,prediction:null,fingerprint:null})'),/Загружаем…/);
+ run('filmCompareIds=[];filmCompareById.clear()');
+}
 
 // AIR-935: a canonical `film:` permalink reads its own sections; it needs no TMDB claim and no second read.
 {

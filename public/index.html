@@ -122,7 +122,10 @@
       </section>
       <section id="film-screen" class="film-screen" hidden aria-labelledby="film-screen-title">
         <div class="film-hero">
-          <div id="film-poster"></div>
+          <div class="film-poster-column">
+            <div id="film-poster"></div>
+            <p id="film-screen-watchlist" class="film-watchlist" hidden><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6 3h12v18l-6-4.5L6 21z"/></svg>В watchlist</p>
+          </div>
           <div class="film-hero-copy">
             <div class="film-title-row">
               <h1 id="film-screen-title" tabindex="-1">Фильм</h1>
@@ -134,7 +137,6 @@
               <p id="film-screen-meta"></p>
               <p id="film-screen-genres"></p>
             </div>
-            <p id="film-screen-watchlist" class="film-watchlist" hidden><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6 3h12v18l-6-4.5L6 21z"/></svg>В watchlist</p>
             <p id="film-screen-status" role="status"></p>
             <button type="button" id="film-screen-retry" class="film-retry" hidden>Повторить</button>
             <div id="film-screen-chips" class="film-chips"></div>
