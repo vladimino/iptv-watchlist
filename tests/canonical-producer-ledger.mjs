@@ -12,7 +12,6 @@ import {migratedCopyOf,migrationNames} from './schema-template.mjs';
 import * as Fence from '../src/canonical-producer-fence.js';
 import * as Chain from '../src/canonical-producer-chain.js';
 import {stopRecovery} from '../src/canonical-producer-events.js';
-import {operatorReads,PRODUCER_OPEN_CHAINS_SQL,producerOpenChainsSql} from '../src/watchlist-membership.js';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-producer-ledger-'));
 process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{}});
@@ -80,10 +79,6 @@ const run=(file,epoch,passNo,a,b,c)=>{
  assert.equal(Fence.ledgerAllowsProofRestart({ledger_schema:'new',identity_restarts:5}),false,'the sixth proof restart is vetoed');
  assert.equal(Fence.ledgerAllowsProofRestart({ledger_schema:'new',identity_restarts:'4'}),false,'a malformed count is refused');
  assert.equal(Fence.ledgerAllowsProofRestart({ledger_schema:'invalid',identity_restarts:0}),false);
- assert.equal(Fence.proofGatedOpenSql('old'),Fence.PROOF_GATED_OPEN_SQL);
- assert.match(Fence.proofGatedOpenSql('new'),/identity_restarts<5/);
- assert.equal(Fence.proofGatedOpenSql('invalid'),'(0)');
- for(const unknown of [undefined,null,'',{},'OLD','maybe'])assert.equal(Fence.proofGatedOpenSql(unknown),'(0)','an unknown state never falls back to the legacy predicate');
  for(const [label,base,expected] of [['new',NEW,'new'],['old',OLD,'old']]){
   const w=world(base);
   const chain=await launchAndClaim(w);
@@ -118,23 +113,7 @@ for(const [label,mutate] of [
  assert.deepEqual([out.state,out.code],['held','progress_schema_invalid']);
  assert.equal(JSON.stringify(chainRow(w.file)),before,'an invalid schema writes nothing');
  assert.equal(stopRecovery({recoveryClass:'fail_closed',stoppedBy:IDENTITY,attempts:0,at:at(1),epoch:1,caps:{attempts:5,epochCap:64},ledger:'invalid'}),'owner','the stop of an invalid schema is not promised a recovery');
- const operator=Chain.producerChainOperator({held:()=>true});
- const status=await operator(w.env,{mode:'status'});
- assert.ok(status.body,'the operator answers');
 }
-{
- // an unreadable schema probe: the consumers read it as invalid
- assert.equal(await Fence.readLedgerState(async()=>{throw new Error('D1_ERROR');}),'invalid');
- assert.equal(await Fence.readLedgerState(async()=>null),'invalid');
- assert.equal(await Fence.readLedgerState(async()=>({ledger_schema:'garbage'})),'invalid');
- assert.equal(await Fence.readLedgerState(async()=>({ledger_schema:'new'})),'new');
- const reads=operatorReads({held:()=>true});
- const w=world(NEW,{onQuery:text=>{if(/canonical_producer_chain_identity_ledger/.test(text))throw new Error('D1_ERROR: unreadable');}});
- const gate=await reads.producerState(w.env);
- assert.equal(gate.ok,false,'an unreadable probe is NOT a proven zero: the switch gate refuses');
- assert.equal(gate.reason,'progress_schema_invalid');
-}
-
 // ---- old: behaviour unchanged ----------------------------------------------------------------------------------------------
 {
  const w=world(OLD);
@@ -150,7 +129,6 @@ for(const [label,mutate] of [
  assert.ok(!('identity_restarts' in row));
  assert.equal(stopRecovery({recoveryClass:'fail_closed',stoppedBy:IDENTITY,attempts:4,at:at(1),epoch:1,caps:{attempts:5,epochCap:64}}),'eligible','the old stopRecovery is unchanged');
  assert.equal(stopRecovery({recoveryClass:'fail_closed',stoppedBy:IDENTITY,attempts:5,at:at(1),epoch:1,caps:{attempts:5,epochCap:64}}),'owner');
- assert.equal(PRODUCER_OPEN_CHAINS_SQL,producerOpenChainsSql('old'));
 }
 
 // ---- new: baseline seeding at claim, handoff, restart and rebase -----------------------------------------------------------
@@ -232,24 +210,13 @@ async function claimNext(w,restarted,i,generation=G){
  const out=await Chain.recoverIdentityChain(w.env,{chain:sixth,generation:G,at:at(101),nowMs:Date.parse(at(101))});
  assert.equal(out.state,'held','no sixth proof restart through the code');
  assert.equal(chainRow(w.file).identity_restarts,5);
- // the SQL predicates and the operator and the switch gate agree: the chain is no longer open
- const count=(sql)=>Number(rows(w.file,sql)[0].n);
- assert.equal(count('SELECT COUNT(*) AS n FROM canonical_producer_chain WHERE '+Chain.producerOpenChainPredicate('new')),0,'the SQL predicate vetoes at 5');
- assert.equal(count(producerOpenChainsSql('new')),0,'the switch gate vetoes at 5');
- assert.equal(Number((await operatorReads({held:()=>true}).producerState(w.env)).nonTerminal),0,'the switch gate reads the schema state itself');
- // the ledger is the stronger bound once the old counter can be reset (stage 3): with recovery_attempts back at 2 the old text counts the chain, the veto does not
+ // the ledger is the stronger bound once the old counter can be reset (stage 3): with recovery_attempts back at 2 the veto stays
  sqlite(w.file,"UPDATE canonical_producer_chain SET recovery_attempts=2,revision=revision+1,updated_at='"+at(102)+"' WHERE programme_run_id='"+P+"'");
- assert.equal(count('SELECT COUNT(*) AS n FROM canonical_producer_chain WHERE '+Chain.PRODUCER_OPEN_CHAIN_PREDICATE),1,'the old predicate text would count it (why the veto exists)');
- assert.equal(count('SELECT COUNT(*) AS n FROM canonical_producer_chain WHERE '+Chain.producerOpenChainPredicate('new')),0);
- assert.equal(Number((await operatorReads({held:()=>true}).producerState(w.env)).nonTerminal),0);
  const reset=await Chain.readChain(w.env,P);
  assert.equal(Fence.proofGatedRecoverable(reset,G),false,'the JS predicate vetoes at 5 although recovery_attempts is 2');
  const heldOut=await Chain.recoverIdentityChain(w.env,{chain:reset,generation:G,at:at(103),nowMs:Date.parse(at(103))});
  assert.equal(heldOut.state,'held');
  assert.equal(chainRow(w.file).owner_state,'stopped');
- const operator=Chain.producerChainOperator({held:()=>true});
- const status=await operator(w.env,{mode:'status'});
- assert.deepEqual(status.body.chains?.items??[],[],'the operator no longer lists the vetoed chain as open');
  // the monitor input: the same JS predicate
  assert.equal(Fence.proofGatedRecoverable(sixth,G),false);
  assert.equal(Fence.proofGatedRecoverable({...sixth,identity_restarts:4,recovery_attempts:4},G),true);
@@ -378,16 +345,10 @@ for(const [label,base,mutate] of [
  const out=await Chain.recoverIdentityChain(w.env,{chain:stoppedRow,generation:G,at:at(2),nowMs:Date.parse(at(2))});
  assert.deepEqual([out.state,out.code],['held','progress_schema_invalid'],label);
  assert.equal(chainRow(w.file).revision,revision,label+': no write');
- const reads=operatorReads({held:()=>true});
- const gate=await reads.producerState(w.env);
- assert.deepEqual([gate.ok,gate.reason],[false,'progress_schema_invalid'],label+': the switch gate refuses, it does not report zero');
- const status=await Chain.producerChainOperator({held:()=>true})(w.env,{mode:'status'});
- assert.equal(status.body.ledgerSchema,'invalid');
- assert.equal(status.body.blocked,'progress_schema_invalid');
  void chain;
 }
 
-// ---- real reconcile, switch gate and operator on a proof-gated stop ---------------------------------------------------------------
+// ---- the real reconcile, supersede and Monitor on a proof-gated stop ---------------------------------------------------------------
 {
  const {reconcileProducerChain}=await import('../src/canonical-producer-workflow.js');
 
@@ -446,39 +407,12 @@ for(const [label,base,mutate] of [
   assert.deepEqual([chainRow(w.file).owner_state,chainRow(w.file).recovery_attempts,chainRow(w.file).identity_restarts],['stopped',1,5]);
   void chain;
  }
- // the same proof-stop supersede on the OLD schema is delivered too (200, persisted superseded, stop evidence kept), and a ledger-capped stop under `new` is NOT listed eligible
- {
-  const {w}=await make(OLD,{outcomes:true});
-  sqlite(w.file,"UPDATE published_epg_authority SET programme_run_id='run-q',generation=11 WHERE id=1");
-  const operator=Chain.producerChainOperator({held:()=>true,now:()=>Date.parse(AT)+3600000});
-  const item=(await operator(w.env,{mode:'status'})).body.chains.items.find(entry=>entry.programmeRunId===P);
-  assert.ok(item&&item.eligible===true,'old: the proof stop is listed eligible');
-  const evidence=rows(w.file,"SELECT * FROM canonical_producer_outcome WHERE outcome='stopped'");
-  assert.equal(evidence.length,1,'old: a real stop outcome exists');
-  const done=await operator(w.env,{mode:'supersede',confirmGo:true,...item.expect});
-  assert.equal(done.status,200,JSON.stringify(done.body));
-  assert.deepEqual([chainRow(w.file).owner_state,chainRow(w.file).stopped_by],['superseded',null]);
-  assert.deepEqual(rows(w.file,"SELECT * FROM canonical_producer_outcome WHERE outcome='stopped'"),evidence);
-  const capped=await make(NEW);
-  sqlite(capped.w.file,"UPDATE published_epg_authority SET programme_run_id='run-q',generation=11 WHERE id=1;DROP TRIGGER "+Fence.LEDGER_TRIGGER+";UPDATE canonical_producer_chain SET identity_restarts=5,revision=revision+1;"+Fence.LEDGER_TRIGGER_SQL+';');
-  const status=await Chain.producerChainOperator({held:()=>true,now:()=>Date.parse(AT)+3600000})(capped.w.env,{mode:'status'});
-  const cappedItem=status.body.chains.items.find(entry=>entry.programmeRunId===P);
-  assert.ok(!cappedItem||cappedItem.eligible!==true,'a ledger-capped proof stop is not advertised as an eligible action: '+JSON.stringify(cappedItem));
- }
- // a HISTORICAL stop without its immutable outcome (pre-activation): never advertised eligible, refused with a typed reason, nothing written, the only stored cause kept
+ // a HISTORICAL stop without its immutable outcome (pre-activation): the batch itself refuses to clear it, nothing is written, the only stored cause is kept
  for(const [label,base] of [['new',NEW],['old',OLD]]){
   const {w}=await make(base);
   sqlite(w.file,"UPDATE published_epg_authority SET programme_run_id='run-q',generation=11 WHERE id=1");
   assert.equal(Number(rows(w.file,"SELECT COUNT(*) AS n FROM canonical_producer_outcome")[0].n),0,'no stop outcome exists for this historical stop');
-  const operator=Chain.producerChainOperator({held:()=>true,now:()=>Date.parse(AT)+3600000});
-  const item=(await operator(w.env,{mode:'status'})).body.chains.items.find(entry=>entry.programmeRunId===P);
-  assert.equal(item.eligible,false,label+': not advertised eligible');
-  assert.equal(item.reason,'stop_evidence_unproven');
   const before=chainRow(w.file);
-  const refused=await operator(w.env,{mode:'supersede',confirmGo:true,expectedProgrammeRunId:P,expectedRevision:Number(before.revision)});
-  assert.deepEqual([refused.status,refused.body.reason,refused.body.writes],[409,'stop_evidence_unproven',0]);
-  assert.deepEqual(chainRow(w.file),before,label+': no write, stopped_by intact');
-  // the batch itself refuses too (the atomic guard), e.g. when the evidence vanished between the read and the write
   await assert.rejects(Chain.supersedeChain(w.env,{chain:await Chain.readChain(w.env,P),at:at(5),clearStop:true,guards:[]}));
   assert.deepEqual(chainRow(w.file),before,label+': the in-batch guard wrote nothing');
  }
@@ -504,63 +438,6 @@ for(const [label,base,mutate] of [
   const legacy=await facts(old.w);
   assert.equal(legacy.chain.ledger_schema,'old');
   assert.equal(legacy.proofGated,true,'old: unchanged');
- }
- // the full membership switch gate with otherwise-valid pins: an invalid schema refuses even though every other pin holds
- {
-  const {w}=await make(NEW);
-  sqlite(w.file,'DROP TRIGGER '+Fence.LEDGER_TRIGGER+';'+WEAK_TRIGGER);
-  const reads=operatorReads({held:()=>true});
-  const state=await reads.producerState(w.env);
-  assert.deepEqual([state.ok,state.reason],[false,'progress_schema_invalid'],'the switch gate reports the typed refusal');
- }
- // the switch gate on a proven new schema counts an otherwise-open proof stop, and refuses on an unreadable probe
- {
-  const {w}=await make(NEW);
-  const reads=operatorReads({held:()=>true});
-  const proven=await reads.producerState(w.env);
-  assert.deepEqual([proven.ok,proven.nonTerminal],[true,1],'a proven new schema counts the open proof stop');
-  const base=w.env.DB;
-  const unreadable={DB:{prepare:sql=>{if(/canonical_producer_chain_identity_ledger/.test(sql))throw new Error('D1_ERROR');return base.prepare(sql);},batch:x=>base.batch(x)}};
-  const refused=await reads.producerState(unreadable);
-  assert.equal(refused.ok,false,'an unreadable probe is not a proven zero although a proof stop is open');
- }
- // operator: a positive status and supersede on the proven new schema (eligible proof stop of a non-current run)
- {
-  const {w,chain}=await make(NEW,{outcomes:true});
-  sqlite(w.file,"UPDATE published_epg_authority SET programme_run_id='run-q',generation=11 WHERE id=1");
-  const operator=Chain.producerChainOperator({held:()=>true,now:()=>Date.parse(AT)+3600000,supersede:async(...args)=>{try{return await Chain.supersedeChain(...args);}catch(error){globalThis.__lastCause=String(error?.cause?.message||error?.message);throw error;}}});
-  const status=await operator(w.env,{mode:'status'});
-  assert.equal(status.body.ledgerSchema,'new');
-  const item=status.body.chains.items.find(entry=>entry.programmeRunId===P);
-  assert.ok(item&&item.eligible===true,'the proof stop is listed eligible under the proven new schema: '+JSON.stringify(status.body.chains));
-  // the revalidation re-read agrees with the listing, and the actual proof-stop supersede is delivered: 200, persisted `superseded`, the stop evidence (outcome row) preserved
-  const stopOutcomes=()=>rows(w.file,"SELECT * FROM canonical_producer_outcome WHERE outcome='stopped' ORDER BY id");
-  const stopEvidence=stopOutcomes();
-  assert.equal(stopEvidence.length,1,'a real, non-empty immutable stop outcome exists before the supersede');
-  assert.equal(stopEvidence[0].stopped_by,IDENTITY,'and it names the stop cause');
-  const done=await operator(w.env,{mode:'supersede',confirmGo:true,...item.expect});
-  assert.equal(done.status,200,JSON.stringify(done.body));
-  assert.notEqual(done.body.reason,'chain_not_open','listing and revalidation use one coherent read');
-  const after=chainRow(w.file);
-  assert.equal(after.owner_state,'superseded','the proof stop is persisted as superseded');
-  assert.equal(after.stopped_by,null,'the stored CHECK holds: stopped_by is cleared with the state');
-  assert.deepEqual(stopOutcomes(),stopEvidence,'the immutable stop outcome payload is byte-for-byte unchanged');
-  const again=await operator(w.env,{mode:'supersede',confirmGo:true,...item.expect});
-  assert.notEqual(again.status,200,'a second supersede is refused');
-  // a positive supersede of an eligible non-current chain under the proven new schema (expired lease, owner pins)
-  const pending=world(NEW);
-  await Chain.launchChain(pending.env,{programmeRunId:P,generation:G,at:AT,nowMs:Date.parse(AT)});
-  sqlite(pending.file,"UPDATE published_epg_authority SET programme_run_id='run-q',generation=11 WHERE id=1");
-  const later=Date.parse(AT)+3600000;
-  const op2=Chain.producerChainOperator({held:()=>true,now:()=>later});
-  const status2=await op2(pending.env,{mode:'status'});
-  assert.equal(status2.body.ledgerSchema,'new');
-  const item2=status2.body.chains.items.find(entry=>entry.programmeRunId===P);
-  assert.equal(item2.eligible,true);
-  const done2=await op2(pending.env,{mode:'supersede',confirmGo:true,...item2.expect});
-  assert.equal(done2.status,200,JSON.stringify(done2.body));
-  assert.equal(chainRow(pending.file).owner_state,'superseded');
-  void chain;
  }
 }
 
@@ -657,11 +534,9 @@ for(const [label,base,mutate] of [
   await Chain.stopChain(w.env,{fence:fenceOf(claimed),revision:claimed.revision,at:at(1),stoppedBy:IDENTITY,recoveryClass:'fail_closed'});
   const stopped=await Chain.readChain(w.env,P);
   await Chain.recoverIdentityChain(w.env,{chain:stopped,generation:G,at:at(2),nowMs:Date.parse(at(2))});
-  await Chain.producerChainOperator({held:()=>true})(w.env,{mode:'status'});
   counts[label]=w.queries.length;
  }
- // the operator adds exactly its one schema probe read in both states; nothing else differs
- assert.equal(counts.new,counts.old,'launch, claim, stop, readback, restart and operator status issue the same number of statements in old and new: '+JSON.stringify(counts));
+ assert.equal(counts.new,counts.old,'launch, claim, stop, readback, restart issue the same number of statements in old and new: '+JSON.stringify(counts));
 }
 
 // ---- stage 3: the mixed real-row sequence and the consumer agreement (ADR 0238 decisions 4, 5, 7) -----------------------------------
@@ -672,12 +547,9 @@ for(const [label,base,mutate] of [
  let chain=await launchAndClaim(w);
  const hour=k=>Date.parse(AT)+k*3*3600000;
  const count=sql=>Number(rows(w.file,sql)[0].n);
- const open=state=>count('SELECT COUNT(*) AS n FROM canonical_producer_chain WHERE '+Chain.producerOpenChainPredicate(state));
  const agree=(stopped,label)=>{
-  const g=Fence.proofGatedRecoverable(stopped,G);
   const outcome=stopRecovery({recoveryClass:stopped.recovery_class,stoppedBy:stopped.stopped_by,attempts:stopped.recovery_attempts,at:stopped.updated_at,epoch:stopped.owner_epoch,caps:{attempts:5,windowMs:3600000,epochCap:64},ledger:Fence.ledgerStateOf(stopped),identityRestarts:stopped.identity_restarts});
-  const sqlOpen=open('new')===1,gate=count(producerOpenChainsSql('new'))===1;
-  assert.deepEqual([outcome==='eligible',sqlOpen,gate],[true,true,true],label+': stop outcome, SQL predicate and switch gate agree it is open (proof-gated predicate '+g+')');
+  assert.equal(outcome,'eligible',label+': the stop outcome says it is open');
  };
  for(let k=1;k<=20;k++){
   const stopped=(await Chain.stopChain(w.env,{fence:fenceOf(chain),revision:chain.revision,at:new Date(hour(k)).toISOString(),stoppedBy:'producer_timeout',recoveryClass:'transient'})).chain;
@@ -704,8 +576,6 @@ for(const [label,base,mutate] of [
  const sixth=await stopIdentity(w,chain,20000);
  assert.equal(sixth.identity_restarts,5);
  assert.equal((await Chain.recoverIdentityChain(w.env,{chain:sixth,generation:G,at:at(20001),nowMs:Date.parse(at(20001))})).state,'held');
- assert.equal(open('new'),0,'at five the SQL predicate, the switch gate and the operator agree: closed');
- assert.equal(count(producerOpenChainsSql('new')),0);
  assert.equal(stopRecovery({recoveryClass:'fail_closed',stoppedBy:IDENTITY,attempts:sixth.recovery_attempts,at:at(20000),epoch:sixth.owner_epoch,caps:{attempts:5,epochCap:64},ledger:'new',identityRestarts:5}),'owner');
  // the ordinary streak is back at zero (a credited reset): the ledger, not the shared counter, is the bound, so the sixth proof-gated restart stays refused with `recovery_attempts` 0
  assert.equal(sqliteRaw(w.file,"UPDATE canonical_producer_chain SET recovery_attempts=0,revision=revision+1,updated_at='"+at(20002)+"' WHERE programme_run_id='"+P+"'").status,0);
@@ -718,8 +588,7 @@ for(const [label,base,mutate] of [
  const preLedger=sqliteRaw(w.file,restartSql('recovery_attempts=recovery_attempts+1,'));
  assert.match(String(preLedger.stderr),/producer_identity_ledger_refused/,'the pre-ledger writer is refused');
  assert.equal(chainRow(w.file).owner_state,'stopped');assert.equal(chainRow(w.file).identity_restarts,5);
- // the same real row is read by every consumer: the SQL open-chain predicate and the switch gate stay closed with recovery_attempts 0, and the stop outcome stays `owner`
- assert.equal(open('new'),0);assert.equal(count(producerOpenChainsSql('new')),0);
+ // with recovery_attempts 0 the stop outcome stays `owner`
  assert.equal(stopRecovery({recoveryClass:'fail_closed',stoppedBy:IDENTITY,attempts:0,at:at(20000),epoch:sixth.owner_epoch,caps:{attempts:5,epochCap:64},ledger:'new',identityRestarts:5}),'owner');
  // forward: reading the same row again changes nothing (the ledger and the trigger stay correct)
  assert.equal(Fence.proofGatedRecoverable(await Chain.readChain(w.env,P),G),false);

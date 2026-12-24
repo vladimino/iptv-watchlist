@@ -3764,17 +3764,6 @@ function letterboxdPorts(env){
  };
  return {mirror:{reconcile:(e,arg)=>WatchlistMirror.reconcileMirror(e||env,{...arg,deps:{WatchlistD1,PublishedEpg}})},handover:e=>letterboxdHandover(e||env),handoverGuards:(e,handover)=>letterboxdHandoverGuards(e||env,handover),effects:e=>letterboxdEffectsState(e||env),ratings:LetterboxdSyncRatings.ratingsSlotPhase({ratings:LetterboxdRatings,fenceGuard,phase:'diary'}),reconcile:LetterboxdSyncRatings.ratingsSlotPhase({ratings:LetterboxdRatings,fenceGuard,phase:'removal'}),watchlist:LetterboxdSyncWatchlist.watchlistPhase({repository,scanOpen:e=>LetterboxdSync.scanOpen(e),fetchPage:(coordination=>url=>getHTML(url,coordination))(upstreamCoordinator(env,'letterboxd-watchlist-scan')),parse:parseWatchlist,firstUrl:sources.watchlist,username:sources.letterboxdUsername,describe:describeFilms})};
 }
-// AIR-572 / ADR 0203: the owner-only operator of the membership baseline and the writer switch (MCP tool watchlist_membership_operator). The same ports as the `membership` effect (identity resolver, version-fenced
-// Film writer, Letterboxd Sync epoch fence), plus bounded reads of the Sync epoch and of the Producer's non-terminal chains. Nothing calls it but the owner's tool call.
-async function handleWatchlistMembershipOperatorTool(env,args){
- const reads=WatchlistMembership.operatorReads({held:()=>CanonicalProducerWorkflow.PRODUCER_DELIVERY_HOLD});
- return WatchlistMembership.membershipOperator({repository:WatchlistD1,resolve:(e,lids)=>CanonicalProducerWorkflow.resolveSourceIdentitiesEach(e,lids),setMembership:(e,input)=>CanonicalFilmWriters.setFilmMembership(e,input),
-  epochGuard:epoch=>[LetterboxdSync.FENCE_GUARD_SQL,[epoch]],fenceEnv:(e,epoch)=>LetterboxdSync.fencedEnv(e,epoch),...reads})(env,args);
-}
-// AIR-572: the owner-only terminalization of a stale Producer chain (MCP tool producer_chain_operator): the existing `supersedeChain`, only while the static delivery hold is on. Nothing calls it but the owner's tool call.
-async function handleProducerChainOperatorTool(env,args){
- return CanonicalProducerChain.producerChainOperator({held:()=>CanonicalProducerWorkflow.PRODUCER_DELIVERY_HOLD})(env,args);
-}
 // AIR-982: the owner-only operator of the derived Person search index (MCP tool person_search_index_operator). Nothing calls it but the owner's tool call.
 async function handlePersonSearchIndexOperatorTool(env,args){
  return PersonSearchIndexOperator.personSearchIndexOperator()(env,args);

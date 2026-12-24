@@ -649,9 +649,6 @@ async function stopIdentityFailClosed(env){
  const stopped=await stopIdentityFailClosed(env);
  assert.equal(stopped.stopped_by,'producer_identity_unresolved');
  assert.equal(one(file,"SELECT recovery FROM canonical_producer_outcome WHERE id LIKE '%-e1-stopped'"),'eligible','a new proof-gated stop is eligible for the automatic restart');
- assert.equal(Number(one(file,"SELECT COUNT(*) FROM canonical_producer_chain WHERE "+Chain.PRODUCER_OPEN_CHAIN_PREDICATE)),1,'the operator predicate counts the proof-gated stop as open');
- const {PRODUCER_OPEN_CHAINS_SQL}=await import('../src/watchlist-membership.js');
- assert.equal(Number(one(file,PRODUCER_OPEN_CHAINS_SQL)),1,'the switch gate agrees');
  const base=Date.parse(AT)+3*3600000;
  const rev=()=>one(file,'SELECT revision FROM canonical_producer_chain');
  const state=()=>[one(file,'SELECT owner_state FROM canonical_producer_chain'),Number(one(file,'SELECT owner_epoch FROM canonical_producer_chain')),Number(one(file,'SELECT recovery_attempts FROM canonical_producer_chain'))];

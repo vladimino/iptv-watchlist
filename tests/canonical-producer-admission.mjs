@@ -103,12 +103,6 @@ const run=(over={})=>({pass_no:1,n_applied:60,n_noop:30,n_kept:10,n_failed:0,...
  assert.equal(Fence.proofGatedRecoverable(gated({ledger_schema:'old',owner_epoch:Fence.CHAIN_EPOCH_CAP,identity_restarts:undefined})),false,'old: the epoch cap still applies');
  assert.equal(Fence.proofGatedRecoverable(gated({ledger_schema:'old',recovery_attempts:4,owner_epoch:63,identity_restarts:undefined})),true);
  assert.equal(Fence.proofGatedRecoverable(gated({input_generation:11}),10),false,'another generation');
- const sqlNew=Fence.proofGatedOpenSql('new'),sqlOld=Fence.proofGatedOpenSql('old');
- assert.match(sqlNew,/identity_restarts<5/);
- assert.doesNotMatch(sqlNew,/owner_epoch|recovery_attempts/,'the new predicate names neither the epoch nor the shared streak counter');
- assert.match(sqlOld,/recovery_attempts<5 AND owner_epoch<64/);
- assert.equal(Fence.proofGatedOpenSql('invalid'),'(0)');
- assert.equal(Fence.PROOF_GATED_OPEN_SQL,sqlOld);
 }
 
 // ---- 3.4 the handoff admission ---------------------------------------------------------------------------------------------------------------------------------

@@ -3676,9 +3676,6 @@ export const FILES={
  "producer-outcome-0038-production.mjs": {
   "suite": "core"
  },
- "producer-chain-operator.mjs": {
-  "suite": "core"
- },
  "programme-freshness.mjs": {
   "suite": "core"
  },
