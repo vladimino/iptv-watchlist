@@ -74,7 +74,7 @@ Accepted with the GO, because after the deletion these live only in the before-i
 Tools that lose their input. Do not run them after this slice, or first make them refuse:
 
 - `letterboxd-claim-producer-status.mjs`: at deletion time its `producerWrites` planned from `links.json` and the record (a false `ratings_link_absent` alarm); since AIR-1039 the planner proves over Stage A lineage and the identity ledger;
-- `historical-inferred-runner.mjs`: the retained pairs of the completed historical apply are its source, which is gone for good;
+- `historical-inferred-runner.mjs`: removed by AIR-1039 together with its correction capability ([retired runbook](historical-inferred-claims.md));
 - `letterboxd-admission-freeze-audit.mjs` and `letterboxd-admission-cutover-production.mjs`, which consumes it;
 - `letterboxd-frozen-pair-claim.mjs`, `letterboxd-inferred-pair-repair.mjs`, `letterboxd-reconcile.mjs`, `prediction-alias-census.mjs`, `film-aggregate-activation-preflight-production.mjs`;
 - the `personal-baseline-*` and `personal-stage-a-*` freeze and package tools.
