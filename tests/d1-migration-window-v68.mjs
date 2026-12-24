@@ -72,7 +72,7 @@ const OLD_SHOW='programme_run_id, film_id, channel_id, start_ms, end_ms, channel
  assert.throws(()=>Op.parseArgs(A(...good.slice(0,-2))),error=>error.reason==='usage','the flag-off proof expiry is required');
  assert.throws(()=>Op.parseArgs(A(...swap('--confirm','yes'))),error=>error.reason==='confirm');
  assert.equal(Op.parseArgs(A('--target','iptv','--window','v68')).params.window,'v68');
- assert.throws(()=>Op.parseArgs(A('--target','iptv','--window','v99')),error=>error.reason==='usage');
+ assert.throws(()=>Op.parseArgs(A('--target','iptv','--window','v999')),error=>error.reason==='usage');
  assert.throws(()=>Op.parseArgs(A(...swap('--window','v67'))),error=>error.reason==='usage','the flag-off proof belongs to v68 only');
  assert.throws(()=>Op.parseArgs(A(...swap('--target','other'))),error=>error.reason==='target_invalid');
 }

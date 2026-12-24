@@ -417,7 +417,7 @@ const STREAMS=Object.freeze({
 //   fresh  no retry time: the oldest `due_since` first. The retry column is a constant here, so the key and the cursor drop it (with it the planner sorts the whole range);
 //   ripe   a retry time that has passed: the earliest retry first. The cursor starts at '0', above the empty key and below every ISO time. The planner takes no lower bound from a row value that starts with an indexed
 //          expression, so the bound on the retry column is stated on its own; without it every page would walk the whole fresh range first.
-// The occupancy stream has no partial index and its terminal rows carry no retry time (`deferFilm` and the source outcomes write it only on due rows), so it stays one scan.
+// The occupancy stream's terminal rows carry no retry time (`deferFilm` and the source outcomes write it only on due rows), so it stays one range; its partial index is migration 0100 (AIR-946), without it the pick scans the table.
 const RETRY_KEY="COALESCE(s.retry_at,'')";
 const RANGES=Object.freeze({
  fresh:{where:RETRY_KEY+"=''",bounds:()=>[],key:stream=>stream.key.slice(RETRY_KEY.length+1),start:stream=>stream.cursor.slice(1),at:cursor=>cursor.slice(1)},
