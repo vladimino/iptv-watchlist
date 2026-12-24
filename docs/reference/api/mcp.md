@@ -187,9 +187,9 @@ Retired (AIR-537 slice 2, 18 Nov 2026): the owner-only `film_person_open_handoff
 
 **Predictions route (AIR-921, dormant).** The read tools that wrap the enrichment and prediction diagnostics (`enrichment_status`, `enrichment_queue`, `epg_pipeline_status`, `prediction_queue_overview`, `prediction_film_diagnostics`, `prediction_pending`) follow the bundle's one Predictions route. It answers `legacy` until P11. Under any other route none of them reads the old authority: each answers the computed or typed-refused result of its REST route. This is proven for every MCP read tool by `tests/prediction-p17e-route-sweep.mjs` ([evidence](../../evidence/prediction/air-921-p17e-bundle-integration-2026-12-13.md)).
 
-### Retired tools (AIR-971)
-
 `watchlist_membership_operator` and `producer_chain_operator` ([AIR-1094](https://trello.com/c/kLLo6i0Y), [ADR 0293](../../adr/0293-three-mcp-publications-and-target-tool-contract.md#mcpops)) are on no publication: a call answers JSON-RPC `-32602` `Unknown tool` before any handler. Their removal condition was read on 24 December 2026 ([evidence](../../evidence/air-1094-mcp-operator-removal-2026-12-24.md)).
+
+### Retired tools (AIR-971)
 
 The owner removed these tools from `tools/list` and from dispatch on 20 December 2026 ([AIR-971](https://trello.com/c/z5CFPMnS)). A call answers JSON-RPC `-32602` `Unknown tool` before any handler runs. That removal left 25 tools; `person_search_index_operator` was added later, so the registry holds 26.
 
