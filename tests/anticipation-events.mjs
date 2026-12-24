@@ -152,8 +152,7 @@ const subscriptions = file => sql(file, 'SELECT * FROM film_anticipation ORDER B
   assert.deepEqual(sql(file, 'SELECT * FROM event_ref ORDER BY event_id'), stored);
   // The toast opens the same page on click; Escape only closes it.
   const opened = [];
-  ctx.window = {location: {assign: url => opened.push(url)}};
-  ctx.filmHref = id => '/film/' + encodeURIComponent(id);
+  ctx.openFilm = id => opened.push(id);
   ctx.canonicalFilmId = id => id?.startsWith('film:') ? id : null;
   vm.runInContext('toastQueue.push(...queued); pumpToasts();', Object.assign(ctx, {queued: served}));
   const toasts = [...region.children];
@@ -163,7 +162,8 @@ const subscriptions = file => sql(file, 'SELECT * FROM film_anticipation ORDER B
   assert.deepEqual(opened, []);
   toasts[1].click();
   assert.equal(opened.length, 1);
-  assert.match(opened[0], /^\/film\/film%3A[abt]$/);
+  assert.match(opened[0], /^film:[abt]$/);
+  assert.equal(region.children.length, 2, 'the other toasts stay');
   // Without a usable `filmId` the stored reference is linked as before; other types never take it.
   const ref = {id: 'lidA', title: 'Film a', year: null, tmdb: '10'};
   for (const filmId of [undefined, 'tmdb_10']) assert.deepEqual(hrefs(card({id: 'x', type: 'anticipated', at: T, film: ref, filmId})), ['/film/tmdb_10']);

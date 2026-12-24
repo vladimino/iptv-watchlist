@@ -694,6 +694,7 @@ function openFilm(id){
  window.history.pushState({iptvFilm:filmId,iptvHome:fromHome?target:null,...(fromFilms?{iptvFromFilms:true}:{})},'',ReturnHome.withReturn(filmHref(filmId),target));
  applyPersonScreen(null);
  applyGuideScreen(false);
+ if(eventsScreen)applyEventsScreen(false);
  applyFilmScreen(filmId);
 }
 function plainFilmActivation(event){
@@ -4184,7 +4185,7 @@ function pumpToasts(){
   // AIR-1075: a bell toast also opens its Film, by the canonical id. Escape only closes it.
   const film=(event.type==='anticipated'||event.type==='unanticipated')&&canonicalFilmId(event.filmId);
   node.setAttribute('aria-label',`${title}${detail?': '+detail:''}${badge?', '+badge.label:''}. ${film?'Открыть фильм':'Закрыть'}`);
-  node.addEventListener('click',()=>{closeToast(event.id);if(film)window.location.assign(filmHref(film));});
+  node.addEventListener('click',()=>{closeToast(event.id);if(film)openFilm(film);});
   node.addEventListener('keydown',e=>{if(e.key==='Escape')closeToast(event.id);});
   region.appendChild(node);
   // Never show a toast the region would clip: it waits at the head of the queue (nothing is dropped) until room is freed. One toast is always shown.
