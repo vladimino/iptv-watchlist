@@ -979,6 +979,10 @@ export const FILES={
   "suite": "core",
   "note": "AIR-1057. Numbered 0097 Discovery archive head columns: design DDL equality, pin, refusals (version 95, partial schema, repeat, missing trigger, table, marker row or 0096 object), populated marker preserved, constraints, defaults r2, no downgrade. Assignment is not an apply GO."
  },
+ "migration-0099-notification-center.mjs": {
+  "suite": "core",
+  "note": "AIR-1068. Numbered 0099 Notification Center stage 1 tables: refusals (version 97, missing contract or trigger, taken name, repeat), five STRICT tables and two indexes only, constraints, no person_subscription, no downgrade. Assignment is not an apply GO."
+ },
  "anticipation-events.mjs": {
   "suite": "core",
   "note": "AIR-1066. One Event per bell change in the same D1 batch: repeats, automatic removal and a lost reply publish nothing more; an Event failure changes nothing."
