@@ -327,6 +327,6 @@ A bell click that changes the subscription also writes its [Event](../reference/
 A `film_anticipation` row keyed by `film.id` (migration 0095, [applied](../evidence/d1-migration/air-1048-0095-apply-2026-12-23.md)) holds the subscription epoch and its Europe/Madrid date; the [API contract](../reference/api/anticipated.md) serves it. It owns the owner's intent only. A subscription is active unless `personal_viewing` holds a viewing of that Film dated after that date and first observed after the epoch; this one predicate is computed at read time and no viewing writer changes the row. The manual watched mark deletes the row in the same batch as the fact it writes, and `mergeFilms` moves the row to the survivor. An absent table or failed read is unavailable, not empty.
 
 
-## Proposed (not accepted, not implemented): Notification Center ([ADR 0291](../adr/0291-notification-center-reconciles-one-notification-per-film-episode.md))
+## Accepted, not implemented: Notification Center ([ADR 0291](../adr/0291-notification-center-reconciles-one-notification-per-film-episode.md))
 
 Additive D1 tables for one episode row per Film, notifications, reasons, type settings and the last successful pass time; a second stage adds Person subscriptions in its own migration. No foreign key to Film or Person; redirects are resolved by the reader and the reconciling step. No migration number is assigned.

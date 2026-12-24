@@ -731,6 +731,6 @@ The post-commit wake classifier would gain a Film-insert token and a Watchlist-m
 
 Current: the hourly `reconcilePredictionOrdering` writer, the EPG commit tail, `epg_scan`, profile publication and the resolver checkpoint write the stored prediction queue document. Accepted target (not delivered): none of them writes Predictions state; selection is computed at batch start from indexed facts, so the hourly ordering writer and the queue writes of the EPG commit and the profile publication retire after a fenced cutover. The four standing hourly Tasks, their labels and the runner lease are unchanged. The current schedule contract above remains the runtime contract until the delivery cards change it; acceptance creates or changes no Scheduled Task.
 
-## Proposed (not accepted, not implemented): Notification Center ([ADR 0291](../adr/0291-notification-center-reconciles-one-notification-per-film-episode.md))
+## Accepted, not implemented: Notification Center ([ADR 0291](../adr/0291-notification-center-reconciles-one-notification-per-film-episode.md))
 
 One level-triggered step, `reconcileNotifications`, as an independent promise on the existing hourly cron, inert behind a temporary flag. No new cron, Scheduled Task, queue or writer hook.

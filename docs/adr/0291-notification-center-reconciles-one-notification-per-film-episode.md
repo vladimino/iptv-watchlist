@@ -1,9 +1,9 @@
 # ADR 0291: Notification Center records one notification per Film availability episode, produced by one reconciling step on the hourly tick
 
-**Status:** Proposed  
-**Original decision date:** none (not accepted)  
+**Status:** Accepted  
+**Original decision date:** 2026-12-24  
 **Recorded at:** 2026-12-24  
-**Approval source:** pending Product Owner decision on this ADR  
+**Approval source:** [Product Owner decision](https://github.com/vladimino/iptv-watchlist/pull/2106#issuecomment-8028313110) (2026-12-24, Europe/Madrid; selected option: the record as written at `6d7f6360`, amended so that the header entry point is a mailbox (inbox) icon and the bell stays only the subscription control)  
 **Related work:** [AIR-1012](https://trello.com/c/FnrrjF0f); [ADR 0285](0285-anticipated-films-are-a-separate-owner-preference.md) («Особо жду»), [ADR 0114](0114-film-availability-lifecycle.md), [ADR 0248](0248-availability-is-the-published-generation-related-to-film-id-at-write-and-read-by-film-id.md), [ADR 0267](0267-finds-keep-the-last-replayed-discovery-slots-until-the-pinned-run-replays.md), [ADR 0236](0236-canonical-person-lifecycle-and-person-enrichment.md), [ADR 0186](0186-letterboxd-sync-and-independent-watchlist-authority.md), [ADR 0246](0246-personal-facts-are-d1-native-relational-facts-by-film-id.md), [ADR 0107](0107-get-head-read-side-effect-boundary.md)  
 **Supersedes:** None  
 **Superseded by:** None
@@ -22,6 +22,8 @@ Facts verified on `main` while writing:
 - `mergeFilms` (`src/canonical-mutations.js`) deletes the retired Film row, so a foreign key to `film` from new tables would need a merge hook.
 
 ## Decision
+
+Accepted for implementation of this scope; it authorizes no production operation (migration apply, flag activation or data write).
 
 **Delivery stages (owner direction, 24 December 2026).** Notifications for already built components come first. **Person subscriptions do not exist today: they are new functionality**, designed in this record and delivered second.
 
@@ -122,7 +124,7 @@ Delivery is inert: a temporary Worker flag `NOTIFICATIONS` (default off, registe
 
 Read state is per notification, stored in D1, shared by all devices. Only an explicit action changes it: mark read, mark unread, mark all read (bounded by the newest notification the client has seen). Opening the dropdown or a Film changes nothing. A reason appended to a read notification leaves it read and is shown as «добавлено позже» (owner decision).
 
-The badge counts unread notifications, not Films, shows or reasons.
+The header entry point is a **mailbox (inbox) icon**, right of the top menu; its badge counts unread notifications, not Films, shows or reasons. A bell means only the subscription control (Film «Особо жду», and in stage 2 a Person).
 
 ### 7. Persistence
 
@@ -137,7 +139,7 @@ Additive tables; no migration number is assigned by this record. Names are indic
 | `notification_pass` | one row; `baseline_at`, `last_success_at` | Baseline marker and pause detection; no other fact records that the step ran |
 | `person_subscription` (stage 2) | `person_id`; `subscribed_at` | Owner intent |
 
-No foreign key to `film` or `person`. **Merges** need no hook: the pass and the readers resolve `film_redirect` and `person_redirect` (bounded) and look up episode rows and notifications across the retired ids, so a merge does not reopen an episode or repeat a reason. **Two episode rows** of one surviving Film are combined by the pass, in one batch, into **one effective current episode** on the survivor's row, and the retired rows are deleted. `last_show_start_ms` is the maximum; `episode_at` and `silent` come from the row that held that maximum (on a tie, silent wins, then the earlier time). The other rows' `episode_at` values are kept in `merged_episode_ats` on the survivor's row. A reason is appended to, and never repeated across, the family's notifications for `episode_at` or any of those values. **Opening the next episode clears `merged_episode_ats`**, so a retired episode never suppresses a later one. Two notifications that already existed for two ids stay as history. A Person split leaves the subscription with the surviving id. **Publications** that replace or delete show rows do not touch any of these tables. If a pruning writer for old generations is ever added, it must keep at least the gap window.
+No foreign key to `film` or `person`. **Merges** need no hook: the pass and the readers resolve `film_redirect` and `person_redirect` (bounded) and look up episode rows and notifications across the retired ids, so a merge does not reopen an episode or repeat a reason. **Two episode rows** of one surviving Film are combined by the pass, in one batch, into **one effective current episode** on the survivor's row, and the retired rows are deleted. `last_show_start_ms` is the maximum; `episode_at` and `silent` come from the row that held that maximum (on a tie, silent wins, then the earlier time). The other rows' `episode_at` values are kept in `merged_episode_ats` on the survivor's row, together with any values those rows already carried (a chained merge keeps the union). A reason is appended to, and never repeated across, the family's notifications for `episode_at` or any of those values. **Opening the next episode clears `merged_episode_ats`**, so a retired episode never suppresses a later one. Two notifications that already existed for two ids stay as history. A Person split leaves the subscription with the surviving id. **Publications** that replace or delete show rows do not touch any of these tables. If a pruning writer for old generations is ever added, it must keep at least the gap window.
 
 Rows grow with Films ever seen (tens of thousands) and notifications (a few a day at most expected, not measured).
 
@@ -161,10 +163,10 @@ All routes are owner-only behind the existing Access boundary. GET and HEAD stay
 
 Parts marked «stage 2» do not exist in stage 1.
 
-Desktop header, the bell to the right of the navigation:
+Desktop header, the mailbox icon to the right of the navigation:
 
 ```text
-▶ в эфире   Главная  Программа  Фильмы  Люди  События        [Свежесть]  [🔔 ②]
+▶ в эфире   Главная  Программа  Фильмы  Люди  События        [Свежесть]  [📥 ②]
                                                         ┌──────────────────────────────┐
                                                         │ Уведомления     Все прочитать│
                                                         │ ● Дюна: часть третья         │
@@ -208,11 +210,11 @@ Settings (a section of the history page):
 [✓] Любимые персоны          (stage 2)
 ```
 
-Mobile: the bell and badge stay in the header; a tap opens the list as a full-width sheet, one column, the same actions.
+Mobile: the mailbox icon and badge stay in the header; a tap opens the list as a full-width sheet, one column, the same actions.
 
 ```text
 ┌───────────────────────┐   ┌───────────────────────┐
-│ ▶ в эфире      [🔔 ②] │   │ Уведомления        ✕  │
+│ ▶ в эфире      [📥 ②] │   │ Уведомления        ✕  │
 │ Главная Программа …   │   │ ● Дюна: часть третья  │
 │                       │   │   Особо жду · Скоро   │
 │                       │   │              [✓]      │
@@ -273,7 +275,7 @@ Stage 1 runs every row without its Person cases, and checks that no Person kind,
 
 **Stage 2 (new functionality)**
 
-7. Additive migration for `person_subscription`, numbered and applied separately. While the table is absent the Person routes answer unavailable, no bell is shown and the pass skips the kind; a deploy activates nothing.
+7. Additive migration for `person_subscription`, numbered and applied separately. While the table is absent the Person routes answer unavailable, no bell is shown and the pass skips the kind; a deploy activates nothing while the table is absent. A code deploy **after** the stage 2 migration is applied exposes the Person bell; that is harmless without subscriptions.
 8. Person subscription routes, the `person` reason and the POST step, with the Person tests.
 9. Person bell and the settings entry.
 
@@ -283,7 +285,7 @@ Stage 2 cannot flood when enabled: the table starts empty, so no `person` reason
 
 ## Owner decisions
 
-Product Owner, 24 December 2026 (decisions on the design, not the ADR-specific acceptance):
+Product Owner, 24 December 2026:
 
 1. A new episode after 14 days without a known show in successfully published programmes.
 2. A Person notification is about the Film being in the programme, and subscribing to a Person notifies at once about their Films already there. The Film bell stays silent for shows already listed.
@@ -293,10 +295,11 @@ Product Owner, 24 December 2026 (decisions on the design, not the ADR-specific a
 6. Exceptional find: rating ≥ 4.5, or 4.0 with high confidence.
 7. Rare guest: designed now, enabled later.
 8. Notifications for already built components come first; Person subscriptions are new functionality and follow in stage 2.
+9. ADR accepted, with the header entry point a mailbox (inbox) icon instead of a bell ([approval](https://github.com/vladimino/iptv-watchlist/pull/2106#issuecomment-8028313110)).
 
 ## Evidence
 
-- **Original decision:** pending; inputs are listed under Owner decisions.
+- **Original decision:** [Product Owner acceptance, 24 December 2026](https://github.com/vladimino/iptv-watchlist/pull/2106#issuecomment-8028313110).
 - **Implementation:** none.
 - **Dated verification:** read-only measurement of 24 December 2026, as reported by the Coordinator: 7,431 Films in the current run, 734 with a prediction, 634 eligible (unwatched, not in the Watchlist); 0 eligible at ≥ 4.5, 4 at 4.0 high, 27 at 4.0 medium; 13 Films at ≥ 4.5 in the whole store.
 - **Uncertainty:** notification volume, pass cost, and the adequacy of 14 days are not measured.
