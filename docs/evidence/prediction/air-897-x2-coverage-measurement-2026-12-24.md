@@ -24,6 +24,8 @@ A random sample of 25 Cyrillic unproven titles held at least 15 that are Russian
 
 So the G2 residual is not only missing proof: the stored **material** value is wrong for a part of it. AIR-933 is Done and no open card was found that owns the residual re-arm. The mechanism is already specified in the [AIR-933 evidence](../catalog-enrichment/air-933-g2-original-title-tmdb-core-2026-12-12.md#residual-population-not-closed-by-this-card).
 
+Update, 24 Dec 2026: the Product Owner chose (executor session choice) to correct the residual before P10. The work is tracked in [AIR-1101](https://trello.com/c/H9Oyrhcp). This records the decision only; it does not authorize the re-arm or any other production write, and does not by itself accept X2.
+
 ## Credits
 
 | State | Films | Watchlist | With `prediction_current` |
