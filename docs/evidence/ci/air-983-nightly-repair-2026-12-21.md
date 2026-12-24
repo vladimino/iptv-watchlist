@@ -141,3 +141,11 @@ The legacy footer and `/view` of the same fixtures give the same collection, sta
 **Cause, test coverage only.** The rule that an accepted name below the external tier reads as `provisional` was covered by one Person whose accepted name was a dictionary-era row. [#1857](https://github.com/vladimino/iptv-watchlist/pull/1857) (`952ffda8`, AIR-980) retired that tier, so the Person now reads as `missing` and no fixture Person had an accepted provisional name. The product rule is unchanged and still needed for validated AI names.
 
 **Fix.** `tests/admin-live-reader.mjs` has one Person with a validated AI name and requires its value and the `provisional` status; the mutant is renamed to what it now checks. All 20 mutants are killed. The mutation text and the mutant list are otherwise unchanged. The anchor preflight cannot see this class: the anchor was present, only its coverage was gone.
+
+## Green manual run and the new schedule (addendum, 24 Dec 2026)
+
+The manual run [51596644180](https://github.com/vladimino/iptv-watchlist/actions/runs/51596644180) on `41d68ba7` is green: performance 37 of 37, mutation 44 of 44, rehearsal 2 of 2; the longest group took 709 s.
+
+The scheduled runs of 22, 23 and 24 December were red for different causes, each merged since the last green state; 92 commits lay between `af1ba894` and `ce5c337c`. The owner decided on 24 December 2026 to run the same set every 4 hours (`17 */4 * * *`) instead of once a day. The set, limits and gates are unchanged. This narrows the search after a failure; it does not prevent one.
+
+The eight scheduled runs of 17 to 24 December started between 10:04 and 11:52 UTC for the 04:17 slot, so real start times and the number of runs per day have to be observed.
