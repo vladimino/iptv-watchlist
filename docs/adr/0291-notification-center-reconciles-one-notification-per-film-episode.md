@@ -14,8 +14,8 @@ The owner wants a personal feed of viewing opportunities, separate from Events a
 
 Facts verified on `main` while writing:
 
-- A published run moves `published_epg_authority.programme_run_id` only for phase `published` (`commitPublish`, `src/published-epg.js`); a withheld run does not. Discovery rows arrive after publication, and the write-once mark `published_epg_generation.discovery_replayed_at` records that the pinned run completed its replay lap (`markRunReplayed`, `src/discovery-authority.js`).
-- Show rows carry a nullable `canonical_film_id`, attached only since the ADR 0248 E3 activation on 8 December 2026; rows are never re-pointed on a Film merge, and a stale attachment must be excluded at read. `readAvailabilityWindow` (`src/availability-reader.js`) already applies these rules.
+- A published run moves `published_epg_authority.programme_run_id` only for phase `published` (`commitPublish`, `src/published-epg.js`); a withheld run does not. Discovery rows arrive after publication, and the write-once mark `published_epg_generation.discovery_replayed_at` records that the pinned run completed its replay lap (`markRunReplayed`, `src/discovery-authority.js`). The column exists only since migration 0091, so earlier generations carry no mark.
+- Show rows carry a nullable `canonical_film_id`, attached only since the ADR 0248 E3 activation on 8 December 2026; rows are never re-pointed on a Film merge, and a stale attachment must be excluded at read. `readGuideWindow` (`src/availability-reader.js`, the «Программа» window, `guide: true`) applies these rules over the 7-day future and the ADR 0267 carried rows.
 - The publish commit deletes show rows only when it replaces the programme of the same run. No writer prunes earlier generations today, and no contract promises that they stay.
 - «Особо жду» has one shared active predicate, `ACTIVE_ANTICIPATION_SQL` (`src/film-anticipation.js`); consumption is derived at read time.
 - `film_person_credit_record.observed_at` is source evidence time and is not a reliable "new credit" marker.
@@ -31,7 +31,7 @@ A notification belongs to one Film and one episode. Reasons are rows under it an
 
 `reconcileNotifications` runs as an independent promise with its own catch on the existing hourly cron (`0 * * * *`). It adds no cron, Scheduled Task, queue, EPG producer or hook in any writer. Each pass reads the current facts and inserts what is missing; unique keys make repeats, retries, restarts and overlapping passes harmless. A missed pass is repaired by the next one.
 
-Input is the ADR 0248 window reader (validated shows by surviving `film.id`), over every known show of the publication from `now − 72 h` to the stored future (7 days, the «Программа» horizon), including the ADR 0267 carried rows. A future show is enough.
+Input is `readGuideWindow` (`guide: true`; validated shows by surviving `film.id`): every known show of the publication from `now − 72 h` to the stored future (7 days, the «Программа» horizon), including the ADR 0267 carried rows. The 24-hour `readAvailabilityWindow` default is not the input. A future show is enough.
 
 ```mermaid
 flowchart LR
@@ -47,10 +47,18 @@ flowchart LR
 
 ### 3. Episodes: "no known show", never "absent"
 
-A new episode opens for a Film with a known show when **both** hold:
+`last_show_start_ms` is the latest known show start of the Film. Every successful pass (not only publications) sets it to the maximum of its stored value and the starts of the Film's accepted shows in the window, **future shows included**. It never moves back.
 
-1. no accepted attached show of the Film (or of a Film merged into it) is stored between its last known show and the earliest current one (indexed probe on `published_epg_show_by_film`, so an outage of the reconciler does not create a gap); and
-2. at least **14 covered Madrid days** lie between them (owner decision). A day is covered when it has a generation with phase `published` and a non-null `discovery_replayed_at`. Failed, withheld and not yet replayed runs do not count.
+A new episode opens when the earliest current show starts later than `last_show_start_ms` and **both** hold:
+
+1. no accepted attached show of the Film (or of a Film merged into it) is stored between the two (indexed probe on `published_epg_show_by_film`); and
+2. at least **14 covered Madrid days** lie strictly between their Madrid days (owner decision: 14 days without a known show, counted by successfully published programmes).
+
+**Covered days are the days a successful programme spans, not the days it was published on.** A generation counts when its phase is `published` and `discovery_replayed_at` is set. It covers every day from the day of `published_at − 72 h` to the day of its latest show start (read from `published_epg_show_by_generation`; the stored future is at most 7 days). A day is covered when any counted generation covers it. A failed, withheld or not yet replayed run adds nothing, and one missed day is normally covered by its neighbours. Generations from before migration 0091 carry no mark and count for nothing, which errs towards silence.
+
+Example: the last show is on 1 January, and the publication of 9 January lists a show on 16 January. Daily publications cover 2 to 15 January, so the gap is 14 covered days and the episode opens on 9 January, although no publication exists yet for 10 to 15 January.
+
+A new episode's `opened_at` is the `published_at` (else `created_at`) of the pinned generation in which the pass first sees it, **not the pass time**. A bell or Person subscription set after that publication therefore never notifies about it, even if it was set before the next tick. The residual: a show assigned or attached late in that same generation is also silent for a subscription set in between.
 
 A Film with no episode row is checked the same way against stored history. With no earlier attached show it opens its first episode; history before 8 December 2026 is unknown, so "first" means first known.
 
@@ -65,7 +73,7 @@ stateDiagram-v2
   Open --> Open: 14 covered days with no known show, next episode
 ```
 
-`Silent` is a row with `opened_at` null: it never produces a notification.
+`Silent` is a row with `opened_at` null: it never produces a notification. An open episode whose `opened_at` is not later than a type's enabled time produces none of that type.
 
 ### 4. Reasons
 
@@ -85,11 +93,17 @@ A reason is added to the current episode only while the Film has a known show, a
 - **Consumption and unsubscribe.** A new viewing or a removed subscription stops new reasons at the next pass. Existing notifications and reasons stay. A new subscription has a new epoch and never notifies about an already open episode.
 - **Disable and re-enable** a type: no reasons while disabled; re-enabling moves its enabled time to now, so nothing is backfilled.
 
-### 5. First launch
+### 5. First launch and pauses
 
-The first pass records every Film with a known show as `Silent` and only then writes the four setting rows with their enabled time. No notification can exist before that. The measured 4 eligible "4.0 high" Films of 24 December are therefore not announced. A Film that was already in the programme at launch gets no notification from a later prediction or credit until a new episode.
+**Baseline precondition:** the pinned run is marked replayed and the window reader answers `ok` or `partial`. `partial` is accepted: `ok` requires every row of the run to be attached and will practically never occur. An `unavailable` answer writes nothing.
 
-Delivery is inert: a temporary Worker flag `NOTIFICATIONS` (default off, registered with its removal card) gates the step and the UI, after the schema apply. Turning it on again after a long pause is a rebaseline decision in the runbook, not an automatic burst.
+The baseline pass records every Film with a known show as `Silent`, then writes the setting rows with their enabled time and the pass time. No notification can exist before that. The measured 4 eligible "4.0 high" Films of 24 December are therefore not announced. A Film that was already in the programme at launch gets no notification from a later prediction or credit until a new episode. Rows attached later within the baseline generation are silent too, because that generation was published before the enabled time.
+
+**Accepted leak:** a Film that was in the programme at launch but stayed unattached or stale through that generation has no row. When a later generation shows it attached, it looks like a first episode and can notify once, only if it also has a reason. How many such Films exist is not measured. Holding back all first episodes for 14 days would silence real ones, so this record does not.
+
+**Pause (flag off, outage, reader unavailable):** `notification_pass` stores the time of the last successful pass. If it is older than **48 hours** (provisional), the next pass is a silent rebaseline: it advances `last_show_start_ms`, sets `opened_at` to null for every Film with a current show, creates missing rows as `Silent`, writes no notification or reason, and stores the pass time, all only when the baseline precondition holds. Turning the flag on again cannot flood. The cost: appearances that happened during the pause are never announced, and existing open episodes stop collecting reasons.
+
+Delivery is inert: a temporary Worker flag `NOTIFICATIONS` (default off, registered with its removal card) gates the step and the UI, after the schema apply.
 
 ### 6. Read state
 
@@ -108,8 +122,9 @@ Additive tables; no migration number is assigned by this record. Names are indic
 | `notification_reason` | (`notification_id`, `kind`, `subject_id`); `added_at`, `details_json` | Historical truth: the person, the rating and confidence, the first known show at that moment |
 | `person_subscription` | `person_id`; `subscribed_at` | Owner intent |
 | `notification_setting` | `kind`; `enabled`, `enabled_at` | Owner intent; also the baseline marker |
+| `notification_pass` | one row; `last_success_at` | Pause detection; no other fact records that the step ran |
 
-No foreign key to `film` or `person`. **Merges** need no hook: the pass and the readers resolve `film_redirect` and `person_redirect` (bounded) and look up episode rows and notifications across the retired ids, so a merge does not reopen an episode or repeat a reason. Two notifications that already existed for two ids stay as history. A Person split leaves the subscription with the surviving id. **Publications** that replace or delete show rows do not touch any of these tables. If a pruning writer for old generations is ever added, it must keep at least the gap window.
+No foreign key to `film` or `person`. **Merges** need no hook: the pass and the readers resolve `film_redirect` and `person_redirect` (bounded) and look up episode rows and notifications across the retired ids, so a merge does not reopen an episode or repeat a reason. **Two episode rows** of one surviving Film combine into the survivor's row: `last_show_start_ms` is the maximum, and `opened_at` comes from the row that held that maximum (on a tie, null wins, then the earlier time). The retired row stays and changes nothing afterwards, because the maximum already includes it. Two notifications that already existed for two ids stay as history. A Person split leaves the subscription with the surviving id. **Publications** that replace or delete show rows do not touch any of these tables. If a pruning writer for old generations is ever added, it must keep at least the gap window.
 
 Rows grow with Films ever seen (tens of thousands) and notifications (a few a day at most expected, not measured).
 
@@ -205,7 +220,7 @@ Mobile: the bell and badge stay in the header; a tap opens the list as a full-wi
 
 ## Consequences
 
-One pass an hour reads the whole programme window and resolves its identities: up to an hour of delay, and a D1 read and subrequest cost inside the hourly invocation that is **not measured**. The implementation card measures it before activation; if the window reader answers `unavailable` (row cap or budget) the pass writes nothing and logs a typed outcome. No existing reader, writer or table is replaced, so nothing is retired.
+One pass an hour reads the whole programme window and resolves its identities: up to an hour of delay, and a D1 read and subrequest cost inside the hourly invocation that is **not measured**. The implementation card measures it before activation; if the window reader answers `unavailable` (row cap or budget) the pass writes nothing and logs a typed outcome; 48 hours of that ends in a silent rebaseline. No existing reader, writer or table is replaced, so nothing is retired.
 
 ## Failure, idempotency and recovery
 
@@ -219,8 +234,9 @@ One pass an hour reads the whole programme window and resolves its identities: u
 
 | Area | Cases |
 | --- | --- |
-| Episode | future show first; repeat sync; new generation; 13 and 14 covered days; failed, withheld, unreplayed days; reconciler outage with stored shows; late binding; stale attachment; DST day boundary |
-| Baseline | first pass emits nothing; late prediction on a baseline Film; disable and re-enable |
+| Episode | future show first; last show 1 January and a 9 January publication listing 16 January opens one; 13 and 14 covered days; failed, withheld, unreplayed and pre-0091 generations; repeat sync; stored show inside the gap; late binding; stale attachment; subscription between publication and tick; merged rows; DST day boundary |
+| Baseline | first pass emits nothing on a `partial` window; `unavailable` writes nothing; late prediction and late attachment in the baseline generation; the accepted leak; disable and re-enable |
+| Pause | pass older than 48 h rebaselines silently after flag off and on, outage and unavailable reader; 47 h does not |
 | Reasons | several in one pass; appended later; 4.5 medium, 4.0 high, 4.0 medium; late prediction; late credit; actor and director; find once ever; rare never fires |
 | Personal | historically watched with bell (rewatch) notifies; new viewing stops; re-subscribe race; unknown watched state; authority unavailable |
 | Identity | Film merge and Person merge or split before and after a notification |
@@ -228,8 +244,8 @@ One pass an hour reads the whole programme window and resolves its identities: u
 
 ## Implementation plan (atomic; no cards are created by this record)
 
-1. Migration and schema contract for the five tables (number assigned by the owner; apply is a separate operation).
-2. Episode and reason engine, offline and inert behind the flag, with the episode and reason tests.
+1. Migration and schema contract for the six tables (number assigned by the owner; apply is a separate operation).
+2. Episode and reason engine, offline and inert behind the flag, including the silent rebaseline after a pause, with the episode, reason and pause tests.
 3. Cost measurement of one pass on a safe copy and a read-only estimate of expected volume.
 4. Read and mutation routes, GET audit, API reference.
 5. Inbox, history page and settings UI.

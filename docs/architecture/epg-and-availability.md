@@ -298,4 +298,4 @@ The programme document stays the sealed record of one publication and the source
 
 ## Proposed (not accepted, not implemented): Notification Center ([ADR 0291](../adr/0291-notification-center-reconciles-one-notification-per-film-episode.md))
 
-A consumer of the published window by `film.id`, not a second producer or availability authority. An availability episode opens after at least 14 covered days (published and Discovery-replayed generations) with no known show. It states "no known show", never absence.
+A consumer of the published window by `film.id`, not a second producer or availability authority. An availability episode opens after at least 14 days with no known show that are spanned by published and Discovery-replayed generations. It states "no known show", never absence.

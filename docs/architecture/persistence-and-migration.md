@@ -329,4 +329,4 @@ A `film_anticipation` row keyed by `film.id` (migration 0095, [applied](../evide
 
 ## Proposed (not accepted, not implemented): Notification Center ([ADR 0291](../adr/0291-notification-center-reconciles-one-notification-per-film-episode.md))
 
-Additive D1 tables for one episode row per Film, notifications, reasons, Person subscriptions and type settings. No foreign key to Film or Person; redirects are resolved by the reader and the reconciling step. No migration number is assigned.
+Additive D1 tables for one episode row per Film, notifications, reasons, Person subscriptions, type settings and the last successful pass time. No foreign key to Film or Person; redirects are resolved by the reader and the reconciling step. No migration number is assigned.
