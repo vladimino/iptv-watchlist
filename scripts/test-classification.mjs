@@ -3273,7 +3273,7 @@ export const FILES={
  },
  "mcp-site-analytics.mjs": {
   "suite": "core",
-  "note": "AIR-1127: catalog_stats of /mcp/site through the built Worker: counts agree with film_search and person_filmography, unknown apart from zero, redirects counted once, no write."
+  "note": "AIR-1127: analytics_query of /mcp/site through the built Worker: prediction outcomes before the Madrid day, exclusions, unknown apart from zero, accuracy parity, closed contract, no write."
  },
  "mcp-site-films.mjs": {
   "suite": "core",

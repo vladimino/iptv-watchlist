@@ -134,26 +134,30 @@ Two differences from the Person page:
 - While Predictions answer from the `legacy` route the page shows no prediction. The tool reads the stored prediction pointers of the Film's trusted ids (one claims read and one batch per page, the Film page's reader and key precedence) and marks them `state: "stored"`: freshness is not decided there; `film_prediction` decides it for one Film. `none` means no stored pointer, `unavailable` means it cannot be told; neither is a low rating.
 - `minPredictedRating` filters on the server over whole source pages, at most 6 per call. `scanned` counts the films read, those `withoutPrediction` and those `predictionUnavailable`. A page may be short or empty while `next` is present; no match is skipped. A `stored` rating that passes the filter may be stale: confirm with `film_prediction`. `programme.state` is `incomplete` when any source page of the call was. `status: "unmarked"` means no watched mark, not proven unwatched (`watched.coverage`).
 
-### Catalog statistics on `/mcp/site`
+### Analytics on `/mcp/site`
 
-AIR-1127, module `src/mcp-tools/analytics.js`. `catalog_stats` is read only and compute-first: every call reads the owning D1 facts and derives the answer; no table, projection or cache is added. Arguments, all optional: `groupBy` (`year`, `decade`, `genre`, `director`, `actor`, `my_rating`), `watched`, `rated`, `ratingMin`, `ratingMax`, `watchlist`, `available`, `yearMin`, `yearMax`, `limit` (1-200, default 25; at most 50 for `director` and `actor`).
+AIR-1127, module `src/mcp-tools/analytics.js`. `analytics_query` is one read-only tool with a closed, allowlisted contract; the caller sends no SQL. Every call reads the owning D1 facts and derives the rows: no table, projection or cache is added.
 
-- **Universe.** Every `film` row that is not a `film_redirect` source, so a merged Film counts once, under its survivor.
-- **Facts.** Year and genres from `film_metadata` (genre spellings grouped as in `film_search`); own rating and watched mark from `personal_fact` (watched = a watched mark or a rating); membership from `watchlist_film`; `available` = the programme read's «archive» state; directors and actors from `film_person_credit_record`, names by the Person search hierarchy.
-- **Average prediction.** The stored predicted rating through the site's own readers on the served route: the Film page's legacy row reader by trusted id today, the pinned view reader at the `film_id` route (its cost is not measured and `work.rowsRead` omits it). Freshness is not checked. Without prediction authority the figures are `null` with `predictions.state: unavailable`, never zero.
-- **Unknown and coverage.** `matched` holds the totals, each average next to the count it covers. `coverage` counts the matched Films with each fact, and separates `markedNotWatched` from `noWatchFact`: `watched: false` and `rated: false` mean no stored mark, as in `film_search`, not proof. `unknownFilms` have no value for the grouping and are in no group; a year filter drops Films without a year and reports `excludedUnknownYear`. A Film counts in each of its genres and Persons, so group sizes can add up to more than `matched.films`. `totalGroups` shows how many groups `limit` cut from.
-- **Refusals.** `film_catalog_unavailable`, `personal_unavailable`, `watchlist_unavailable`, `availability_unavailable`, `availability_incomplete` (`available: false` needs a complete window; with `true`, `availability.state: incomplete` means the counts are a lower bound), `facts_moved`, `too_many_films`, `catalog_stats_unavailable`.
-- **Country is not supported:** no country fact is stored for a Film.
+**Arguments.** `dataset` (required, `prediction_outcomes`), `filters` (up to 10 of `{field, op, value}`), `groupBy` (up to 2 fields), `metrics` (up to 10 of `{op, field?}`, default `count`), `having` (up to 5 of `{metric, op, value}`), `sort` (up to 3 of `{by, dir}`, default `n` descending), `limit` (groups, 1-200, default 50). A field, operator or metric outside the allowlist refuses with `invalid_arguments`.
 
-**Measured cost.** Local workerd D1 (Miniflare) over the current migration chain, synthetic data of production shape (15,994 Films as of 23 Dec 2026, 116,650 credit records, 3,000 rated, 600 on the Watchlist, a legacy prediction for every Film and no stored fingerprint features), `meta.rows_read`:
+- **Operators.** `eq`, `ne`, `in`; numbers and dates also `gt`, `gte`, `lt`, `lte`; dates also `lastDays` (today and the previous N-1 Madrid days). A row whose value is unknown matches no filter on that field, `ne` included, and is counted in `unknown.filters`.
+- **Metrics.** `count`; `countDistinct`, `distribution` (any field); `avg`, `min`, `max` (numeric fields); `mae`, `bias`, `exactMatchRate`, `calibration` (no field). `error` is actual minus predicted, so a positive `bias` means the prediction was too low. `calibration` is the Brier score and five P(4+) bins of the accuracy diagnostics, `null` under 30 outcomes. A metric is named `op` or `op_field` in `having` and `sort`, next to `n`.
+- **Groups.** Every group carries its `n`. A multi-valued field (genre, mood, plot mechanic) counts a row in each value. A row with an unknown value is in no group and counted in `unknown.groupBy`. `totalGroups` shows how many groups `limit` cut from.
 
-| Call | Rows read |
-| --- | --- |
-| Totals, or group by year, decade, genre, my rating | about 127,000 |
-| Group by director | about 271,000 |
-| Group by actor | about 566,000 |
+**Dataset `prediction_outcomes`.** One row per first dated viewing of a Film that has a rating and a stored prediction made before it.
 
-The `available` filter adds one programme window read. `work.rowsRead` in the answer reports the live figure.
+- The actual rating is the Diary rating (`personal_viewing.rating_at_entry`), otherwise the current personal rating.
+- The prediction is the latest kept version (current or lineage) generated strictly before `watched_date` starts in Europe/Madrid; a version from the same day does not count. At most 80 replaced versions are kept per Film, so an older one may be gone.
+- Excluded and counted in `exclusions`: `rewatchViewings` (every later viewing, and a first known viewing the Diary marks as a rewatch), `undatedViewings`, `undatedRatings` (rated Films with no dated viewing), `noRating`, `noPrediction`, `noPredictionBeforeWatch`. A viewing whose rewatch mark is unknown is kept and counted in `coverage.rewatchUnknown`.
+- `coverage` also gives the rating source split, the outcomes with fingerprint traits and the Diary's date range; `dataSince` gives the earliest kept prediction of a viewed Film and the earliest outcome.
+- **Fields.** `filmId`, `watchedDate`, `watchedMonth`, `watchedYear`, `actualRating`, `ratingSource` (`diary`, `current`), `predictedRating`, `probability4Plus`, `error`, `absError`, `genre`, `profileVersion`, `confidence`, `mood`, `plotMechanic`, `execution.*`. The three trait kinds are known only when the current fingerprint has the hash the version was made from.
+- **`sourceBasis` is not a field:** it is stored only in the immutable fingerprint body in R2, not in an indexed D1 column, and this read does not fetch a body per Film.
+- **Authority.** The history is read from `prediction_pointer` and `prediction_lineage`, the authority of the served route. At the `film_id` route the dataset refuses with `prediction_history_unavailable`: it does not read the relational prediction tables ([ADR 0245](../../adr/0245-relational-prediction-domain.md)).
+- **Refusals.** `film_catalog_unavailable`, `personal_unavailable` (a closed personal or Diary stage), `prediction_history_unavailable`, `facts_moved`, `result_too_large`, `analytics_unavailable`.
+
+A further dataset is an entry of `DATASETS` in the module: its field types and a row loader.
+
+**Measured cost.** Local workerd D1 (Miniflare) over the current migration chain, synthetic data: 15,994 Films each with a current prediction and a fingerprint, 32,000 replaced versions, 3,000 rated Films with one dated viewing each. The dataset statements read about 99,000 rows (`meta.rows_read`) in under a second; the authority reads are not included. The cost grows with the number of viewed Films, not with the catalog. `work.rowsRead` in the answer reports the live figure of the dataset statements.
 
 ## Architecture
 

@@ -1,177 +1,264 @@
-// AIR-1127: catalog_stats of /mcp/site. Counts of the Film catalog, filtered and grouped by ONE dimension. Compute-first: each call reads the owning D1 facts and derives the
-// answer; nothing is stored, nothing is written, no provider is called (ADR 0107). Contract and measured cost: docs/reference/api/mcp.md "Catalog statistics on /mcp/site".
-// Universe: every `film` row that is not a redirect source, so a merged Film counts once, under its survivor. An absent fact is `unknown`, never zero or a group of its own.
-const DIMENSIONS=['year','decade','genre','director','actor','my_rating'];
-const PERSON_DIMENSIONS=['director','actor'];
-const GROUPS_DEFAULT=25,GROUPS_MAX=200,PERSON_GROUPS_MAX=50;
-// D1 binds one string of at most 2 000 000 bytes: the matched set of a director/actor grouping travels as one JSON string.
-const BOUND_MAX_BYTES=1900000;
-const FILMS_SQL='SELECT f.id AS id,m.year AS year,m.genres_json AS genres FROM film f LEFT JOIN film_metadata m ON m.film_id=f.id WHERE NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=f.id)';
-const FACTS_SQL='SELECT film_id,kind,value FROM personal_fact';
-// The trusted ids that key a stored prediction, in the Film page's order (tmdb, then Letterboxd): the first key with a prediction answers for its Film.
-const CLAIMS_SQL="SELECT film_id,scheme,value FROM film_external_id WHERE trusted=1 AND conflicting=0 AND scheme IN ('tmdb','letterboxd') ORDER BY film_id,scheme DESC,value";
-// The legacy rows carry the fingerprint features beside the prediction, so they are read in pages and only the number is kept.
-const PREDICTION_PAGE=1000;
-// DISTINCT (person, Film): one Film counts once for a Person however many sources or records credit it. json_each is the outer table, so only the credits of matched Films are read.
-const PERSON_PAIRS="WITH pairs AS (SELECT DISTINCT c.person_id AS person_id,c.film_id AS film_id,json_extract(j.value,'$[1]') AS mine,json_extract(j.value,'$[2]') AS predicted FROM json_each(?) j CROSS JOIN film_person_credit_record c ON c.film_id=json_extract(j.value,'$[0]') AND c.role=?)";
-const PERSON_GROUPS_SQL=PERSON_PAIRS+' SELECT person_id,COUNT(*) AS films,COUNT(mine) AS rated,AVG(mine) AS averageRating,COUNT(predicted) AS predicted,AVG(predicted) AS averagePrediction,COUNT(*) OVER () AS total FROM pairs GROUP BY person_id ORDER BY films DESC,person_id LIMIT ?';
-const PERSON_KNOWN_SQL="SELECT COUNT(*) AS n FROM json_each(?) j WHERE EXISTS (SELECT 1 FROM film_person_credit_record c WHERE c.film_id=json_extract(j.value,'$[0]') AND c.role=?)";
+// AIR-1127: analytics_query of /mcp/site. One declarative, allowlisted query over a named dataset; no SQL comes from the caller. Compute-first: each call reads the owning D1 facts and
+// derives the rows in memory; nothing is stored or written and no provider is called (ADR 0107). Contract and measured cost: docs/reference/api/mcp.md "Analytics on /mcp/site".
+// Two parts: the engine (filters, grouping, metrics over plain rows) knows no domain; a dataset declares its fields and loads its rows. A new dataset is one more entry of DATASETS.
 
-const reply=payload=>({result:{content:[{type:'text',text:JSON.stringify(payload)}],structuredContent:payload}});
-const refuse=(reason,extra={})=>({result:{content:[{type:'text',text:JSON.stringify({error:reason,...extra})}],structuredContent:{error:reason,...extra},isError:true}});
+// ---- engine --------------------------------------------------------------------------------------------------------------------------------------------------------------------
+const LIMIT_DEFAULT=50,LIMIT_MAX=200,FILTERS_MAX=10,GROUPS_BY_MAX=2,METRICS_MAX=10,HAVING_MAX=5,SORT_MAX=3,IN_MAX=50,CALIBRATION_MIN=30,RESULT_MAX_BYTES=256*1024;
+const COMPARE=['gt','gte','lt','lte'];
+// Filter operators by field type.
+const FILTER_OPS={number:['eq','ne','in',...COMPARE],string:['eq','ne','in'],date:['eq','ne',...COMPARE,'lastDays']};
+const METRIC_OPS=['count','countDistinct','avg','min','max','mae','bias','exactMatchRate','distribution','calibration'];
+const ERROR_METRICS=['mae','bias','exactMatchRate'];
+const DATE_VALUE=/^\d{4}-\d{2}-\d{2}$/;
+class QueryInvalid extends Error{}
+const must=(ok,message)=>{if(!ok)throw new QueryInvalid(message);};
+const plain=value=>value!==null&&typeof value==='object'&&!Array.isArray(value);
+const listOf=(value,name,max,keys)=>{
+ if(value===undefined)return [];
+ must(Array.isArray(value)&&value.length<=max,name+' must be a list of at most '+max+'.');
+ for(const item of value)must(keys===null||plain(item)&&Object.keys(item).every(key=>keys.includes(key)),name+' items take only '+(keys||[]).join(', ')+'.');
+ return value;
+};
+const round=value=>value===null?null:Math.round(value*10000)/10000;
+const known=(row,field)=>{const value=row[field];return Array.isArray(value)?value.length>0:value!==null&&value!==undefined;};
 
-// The stored genre names of one Film as group keys (one genre has several stored spellings: the groups of film_search). Empty means unknown.
+function parseQuery(args,fields){
+ const field=(name,where)=>{must(typeof name==='string'&&Object.hasOwn(fields,name),where+': unknown field "'+name+'". Fields: '+Object.keys(fields).join(', ')+'.');return fields[name];};
+ const filters=listOf(args.filters,'filters',FILTERS_MAX,['field','op','value']).map(item=>{
+  const {type}=field(item.field,'filters');
+  must(FILTER_OPS[type].includes(item.op),'filters: "'+item.field+'" takes '+FILTER_OPS[type].join(', ')+'.');
+  const scalar=value=>item.op==='lastDays'?Number.isInteger(value)&&value>=1&&value<=36500:type==='number'?Number.isFinite(value):type==='date'?typeof value==='string'&&DATE_VALUE.test(value):typeof value==='string'&&value.length>0&&value.length<=100;
+  must(item.op==='in'?Array.isArray(item.value)&&item.value.length>0&&item.value.length<=IN_MAX&&item.value.every(scalar):scalar(item.value),'filters: bad value for "'+item.field+'" '+item.op+'.');
+  return item;
+ });
+ const groupBy=listOf(args.groupBy,'groupBy',GROUPS_BY_MAX,null);
+ for(const name of groupBy)field(name,'groupBy');
+ must(new Set(groupBy).size===groupBy.length,'groupBy must not repeat a field.');
+ const metrics=listOf(args.metrics,'metrics',METRICS_MAX,['op','field']).map(item=>{
+  must(METRIC_OPS.includes(item.op),'metrics: op must be one of '+METRIC_OPS.join(', ')+'.');
+  if(['countDistinct','avg','min','max','distribution'].includes(item.op)){
+   const {type}=field(item.field,'metrics '+item.op);
+   must(!['avg','min','max'].includes(item.op)||type==='number','metrics: '+item.op+' needs a numeric field.');
+  }else must(item.field===undefined,'metrics: '+item.op+' takes no field.');
+  return {...item,name:item.field===undefined?item.op:item.op+'_'+item.field};
+ });
+ if(!metrics.length)metrics.push({op:'count',name:'count'});
+ const scalarNames=metrics.filter(item=>item.op!=='distribution'&&item.op!=='calibration').map(item=>item.name);
+ const having=listOf(args.having,'having',HAVING_MAX,['metric','op','value']).map(item=>{
+  must(item.metric==='n'||scalarNames.includes(item.metric),'having: metric must be n or one of the requested scalar metrics.');
+  must(['eq',...COMPARE].includes(item.op)&&Number.isFinite(item.value),'having: op eq, gt, gte, lt or lte with a number.');
+  return item;
+ });
+ const sort=listOf(args.sort,'sort',SORT_MAX,['by','dir']).map(item=>{
+  must(item.by==='n'||scalarNames.includes(item.by)||groupBy.includes(item.by),'sort: by must be n, a requested scalar metric or a groupBy field.');
+  must(item.dir===undefined||item.dir==='asc'||item.dir==='desc','sort: dir is asc or desc.');
+  return {by:item.by,dir:item.dir??'desc'};
+ });
+ const limit=args.limit??LIMIT_DEFAULT;
+ must(Number.isInteger(limit)&&limit>=1&&limit<=LIMIT_MAX,'limit must be an integer from 1 to '+LIMIT_MAX+'.');
+ return {filters,groupBy,metrics,having,sort,limit};
+}
+
+function compare(value,op,wanted){
+ if(op==='eq')return value===wanted;
+ if(op==='gt')return value>wanted;
+ if(op==='gte'||op==='lastDays')return value>=wanted;
+ if(op==='lt')return value<wanted;
+ return value<=wanted;
+}
+// A row with an unknown value matches no filter on that field (`ne` included) and is counted.
+function applyFilters(rows,filters,today){
+ const unknown={};
+ const prepared=filters.map(item=>item.op==='lastDays'?{...item,value:today(item.value)}:item);
+ const kept=rows.filter(row=>prepared.every(({field,op,value})=>{
+  if(!known(row,field)){unknown[field]=(unknown[field]||0)+1;return false;}
+  const values=Array.isArray(row[field])?row[field]:[row[field]];
+  if(op==='in')return values.some(item=>value.includes(item));
+  if(op==='ne')return !values.includes(value);
+  return values.some(item=>compare(item,op,value));
+ }));
+ return {kept,unknown};
+}
+
+const mean=values=>values.length?values.reduce((sum,value)=>sum+value,0)/values.length:null;
+const valuesOf=(rows,field)=>rows.flatMap(row=>Array.isArray(row[field])?row[field]:row[field]===null||row[field]===undefined?[]:[row[field]]);
+// The math of the accuracy diagnostics (accuracyMetrics of src/enrichment.js): error = actual - predicted; calibration only from 30 outcomes, in five probability bins.
+function metric(rows,{op,field}){
+ if(op==='count')return rows.length;
+ if(op==='countDistinct')return new Set(valuesOf(rows,field)).size;
+ if(op==='avg')return round(mean(valuesOf(rows,field)));
+ if(op==='min'||op==='max'){const values=valuesOf(rows,field);return values.length?values.reduce((a,b)=>Math[op](a,b)):null;}
+ if(op==='distribution'){const counts={};for(const value of valuesOf(rows,field))counts[value]=(counts[value]||0)+1;return {values:Object.fromEntries(Object.entries(counts).sort((a,b)=>b[1]-a[1]).slice(0,IN_MAX)),distinct:Object.keys(counts).length,unknown:rows.filter(row=>!known(row,field)).length};}
+ if(ERROR_METRICS.includes(op)){
+  const errors=rows.map(row=>row.actualRating-row.predictedRating);
+  return round(mean(op==='mae'?errors.map(Math.abs):op==='bias'?errors:errors.map(error=>Number(error===0))));
+ }
+ const scored=rows.filter(row=>typeof row.probability4Plus==='number'),n=scored.length;
+ if(n<CALIBRATION_MIN)return {n,minimumN:CALIBRATION_MIN,brier:null,bins:null};
+ const actual=row=>Number(row.actualRating>=4);
+ return {n,minimumN:CALIBRATION_MIN,brier:round(mean(scored.map(row=>(row.probability4Plus-actual(row))**2))),bins:[0,.2,.4,.6,.8].map((from,i)=>{const items=scored.filter(row=>row.probability4Plus>=from&&(i===4?row.probability4Plus<=1:row.probability4Plus<from+.2));return {from,to:round(from+.2),count:items.length,meanPrediction:round(mean(items.map(row=>row.probability4Plus))),observed4Plus:round(mean(items.map(actual)))};})};
+}
+const measured=(rows,metrics)=>({n:rows.length,metrics:Object.fromEntries(metrics.map(item=>[item.name,metric(rows,item)]))});
+
+// A row counts in every value of a multi-valued dimension; a row with an unknown dimension is in no group and counted per dimension.
+function grouped(rows,{groupBy,metrics,having,sort,limit}){
+ const unknown={},groups=new Map();
+ for(const row of rows){
+  const missing=groupBy.filter(field=>!known(row,field));
+  if(missing.length){for(const field of missing)unknown[field]=(unknown[field]||0)+1;continue;}
+  let keys=[[]];
+  for(const field of groupBy)keys=keys.flatMap(key=>[].concat(row[field]).map(value=>[...key,value]));
+  for(const key of keys){const id=JSON.stringify(key);if(!groups.has(id))groups.set(id,{key,rows:[]});groups.get(id).rows.push(row);}
+ }
+ const read=(group,by)=>by==='n'?group.n:Object.hasOwn(group.metrics,by)?group.metrics[by]:group.key[by];
+ const order=sort.length?sort:[{by:'n',dir:'desc'}];
+ const all=[...groups.values()].map(group=>({key:Object.fromEntries(groupBy.map((field,i)=>[field,group.key[i]])),...measured(group.rows,metrics)}))
+  .filter(group=>having.every(item=>{const value=read(group,item.metric);return value!==null&&compare(value,item.op,item.value);}))
+  .sort((a,b)=>{
+   for(const {by,dir} of order){
+    const left=read(a,by),right=read(b,by);
+    if(left===right)continue;
+    if(left===null||right===null)return left===null?1:-1;
+    return (left<right?-1:1)*(dir==='asc'?1:-1);
+   }
+   return JSON.stringify(a.key)<JSON.stringify(b.key)?-1:1;
+  });
+ return {groups:all.slice(0,limit),totalGroups:all.length,unknown};
+}
+
+// ---- dataset prediction_outcomes ------------------------------------------------------------------------------------------------------------------------------------------------
+// One row per first dated viewing of a Film that has a rating and a prediction generated strictly before that day began in Madrid.
+const STAGE_B_SQL="SELECT state,generation,flip_generation AS flip FROM personal_stage WHERE stage='B'";
+const VIEWINGS_SQL='SELECT film_id,watched_date,viewings,rating_at_entry,rewatch,rewatch_rows FROM personal_viewing ORDER BY film_id,watched_date,viewing_key';
+const RATINGS_SQL="SELECT film_id,value FROM personal_fact WHERE kind='rating' AND value IS NOT NULL";
+const CLAIMS_SQL="SELECT film_id,scheme,value FROM film_external_id WHERE film_id IN (SELECT value FROM json_each(?)) AND trusted=1 AND conflicting=0 AND scheme IN ('tmdb','letterboxd') ORDER BY film_id,scheme DESC,value";
+const GENRES_SQL='SELECT film_id,genres_json FROM film_metadata WHERE film_id IN (SELECT value FROM json_each(?))';
+const DIARY_SQL='SELECT newest_watched_date AS newest,oldest_watched_date AS oldest,reached_end AS reachedEnd FROM personal_diary_cursor WHERE id=1';
+// One genre has several stored spellings (the groups of film_search).
 const SYNONYMS=[['история','исторический','history'],['музыка','музыкальный','music'],['телевизионный фильм','телефильм','tv movie']];
 function genresOf(json){
  let list;
  try{list=JSON.parse(json||'[]');}catch{return [];}
- const keys=(Array.isArray(list)?list:[]).map(item=>FilmSearch.normalizeFilmSearchText(typeof item==='string'?item:item?.name??'')).filter(Boolean);
- return [...new Set(keys.map(name=>SYNONYMS.find(group=>group.includes(name))?.[0]??name))];
+ const names=(Array.isArray(list)?list:[]).map(item=>FilmSearch.normalizeFilmSearchText(typeof item==='string'?item:item?.name??'')).filter(Boolean);
+ return [...new Set(names.map(name=>SYNONYMS.find(group=>group.includes(name))?.[0]??name))];
 }
-
-const average=(sum,count)=>count?Math.round(sum/count*100)/100:null;
-const newGroup=()=>({films:0,rated:0,ratingSum:0,predicted:0,predictionSum:0});
-function add(group,film){
- group.films++;
- if(film.rating!==null){group.rated++;group.ratingSum+=film.rating;}
- if(film.prediction!==null){group.predicted++;group.predictionSum+=film.prediction;}
+const EXECUTION_TRAITS=['plot_engine','pace','stakes','decision_logic','protagonist_competence','opposition_competence','problem_solving','plan_counterplan_strength','multi_party_goals','chemistry','payoff','ending_quality','technical_plausibility','action_readability','hero_vulnerability'];
+const numberField={type:'number'},stringField={type:'string'};
+const OUTCOME_FIELDS={
+ filmId:stringField,watchedDate:{type:'date'},watchedMonth:stringField,watchedYear:numberField,actualRating:numberField,ratingSource:stringField,predictedRating:numberField,probability4Plus:numberField,error:numberField,absError:numberField,
+ genre:stringField,profileVersion:numberField,confidence:stringField,mood:stringField,plotMechanic:stringField,...Object.fromEntries(EXECUTION_TRAITS.map(name=>['execution.'+name,stringField])),
+};
+function traitsOf(features){
+ const traits={mood:[...canonicalMoodFacet(features).moodIds],plotMechanic:Array.isArray(features?.plotMechanics)?features.plotMechanics:[]};
+ for(const name of EXECUTION_TRAITS){const value=features?.execution?.[name];traits['execution.'+name]=typeof value==='string'&&value!=='unknown'?value:null;}
+ return traits;
 }
-const shown=(key,group,predictionsKnown)=>({key,films:group.films,rated:group.rated,averageRating:average(group.ratingSum,group.rated),predicted:predictionsKnown?group.predicted:null,averagePrediction:predictionsKnown?average(group.predictionSum,group.predicted):null});
+const NO_TRAITS=()=>({mood:[],plotMechanic:[],...Object.fromEntries(EXECUTION_TRAITS.map(name=>['execution.'+name,null]))});
+const storageKey=claim=>claim.scheme==='tmdb'?(/^[1-9]\d{0,11}$/.test(claim.value)?'tmdb_'+claim.value:null):claim.value;
+const grouping=(rows,key)=>{const out=new Map();for(const row of rows){if(!out.has(row[key]))out.set(row[key],[]);out.get(row[key]).push(row);}return out;};
+const stageOpen=row=>!!row&&row.state==='open'&&row.flip!=null&&Number(row.generation)===Number(row.flip);
 
-// Map(filmId -> stored predicted rating), or null without prediction authority.
-async function storedPredictions(env,run){
- const scope=await viewPredictionSelect(env),[headSql,headParams]=PredictionD1.filmPredictionHeadStatement();
- if(!PredictionD1.filmPredictionHead((await run(headSql,headParams))[0]).authoritative)return null;
- const claims=[];
- for(const claim of await run(CLAIMS_SQL)){
-  const key=claim.scheme==='tmdb'?(/^[1-9]\d{0,11}$/.test(claim.value)?'tmdb_'+claim.value:null):claim.value;
-  if(key)claims.push({filmId:claim.film_id,key});
- }
- const keys=[...new Set(claims.map(claim=>claim.key))],ratings=new Map();
- const keep=(key,item)=>{const value=item?.prediction?.predictedRating;if(typeof value==='number')ratings.set(key,value);};
- if(scope){
-  // The `film_id` route: the pinned view reader. A key counts only for the Film it resolves to.
-  const {byKey}=await scope.read(keys);
-  await scope.still();
-  const owned=new Set(claims.filter(claim=>byKey[claim.key]?.filmId===claim.filmId).map(claim=>claim.key));
-  for(const key of owned)keep(key,byKey[key].entry);
- }else for(let at=0;at<keys.length;at+=PREDICTION_PAGE){
-  const [sql,params]=PredictionD1.filmPredictionRowsStatement(keys.slice(at,at+PREDICTION_PAGE));
-  for(const {storageId,item} of PredictionD1.filmPredictionItems(await run(sql,params),canonicalMoodFacet))keep(storageId,item);
- }
- const byFilm=new Map();
- for(const {filmId,key} of claims)if(!byFilm.has(filmId)&&ratings.has(key))byFilm.set(filmId,ratings.get(key));
- return byFilm;
-}
-
-async function catalogStats(args,{env}){
- const groupBy=args.groupBy??null;
- if(groupBy!==null&&!DIMENSIONS.includes(groupBy))return refuse('invalid_arguments',{message:'groupBy must be one of '+DIMENSIONS.join(', ')+'.'});
- for(const name of ['watched','rated','watchlist','available'])if(args[name]!==undefined&&typeof args[name]!=='boolean')return refuse('invalid_arguments',{message:name+' must be true or false.'});
- for(const name of ['yearMin','yearMax'])if(args[name]!==undefined&&!(Number.isInteger(args[name])&&args[name]>=0&&args[name]<=9999))return refuse('invalid_arguments',{message:name+' must be an integer from 0 to 9999.'});
- for(const name of ['ratingMin','ratingMax'])if(args[name]!==undefined&&!(typeof args[name]==='number'&&args[name]>=0.5&&args[name]<=5))return refuse('invalid_arguments',{message:name+' must be a number from 0.5 to 5.'});
- const persons=PERSON_DIMENSIONS.includes(groupBy),most=persons?PERSON_GROUPS_MAX:GROUPS_MAX,limit=args.limit??GROUPS_DEFAULT;
- if(!Number.isInteger(limit)||limit<1||limit>most)return refuse('invalid_arguments',{message:'limit must be an integer from 1 to '+most+' for this grouping.'});
-
+async function loadPredictionOutcomes(env,run){
  const gate=await FilmPersonAuthority.readAuthority(env);
- if(gate?.state!=='open')return refuse('film_catalog_unavailable');
+ if(gate?.state!=='open')return {refused:'film_catalog_unavailable'};
  const authorities=await PersonFilmFacts.readFactAuthorities(env);
- if(!authorities.personal.ok)return refuse('personal_unavailable',{reason:authorities.personal.reason});
- if(args.watchlist!==undefined&&!authorities.watchlist.ok)return refuse('watchlist_unavailable');
- let programme=null;
- if(args.available!==undefined){
-  programme=await PersonFilmFacts.readProgrammeSet(env,{nowMs:Date.now()});
-  // Only a complete window proves that a Film is NOT available.
-  if(programme.state==='unavailable'||(programme.state!=='complete'&&args.available===false))return refuse('availability_'+programme.state,{reason:programme.reason});
+ const diaryStage=(await run(STAGE_B_SQL))[0];
+ if(!authorities.personal.ok||!stageOpen(diaryStage))return {refused:'personal_unavailable'};
+ // Version history is read by the legacy storage ids. The `film_id` route keeps it in the relational tables, which this reader does not read (ADR 0245): it refuses there.
+ if(await viewPredictionSelect(env))return {refused:'prediction_history_unavailable'};
+ const [headSql,headParams]=PredictionD1.filmPredictionHeadStatement();
+ if(!PredictionD1.filmPredictionHead((await run(headSql,headParams))[0]).authoritative)return {refused:'prediction_history_unavailable'};
+
+ const viewings=grouping(await run(VIEWINGS_SQL),'film_id');
+ const ratings=new Map((await run(RATINGS_SQL)).map(row=>[row.film_id,Number(row.value)]));
+ const ids=JSON.stringify([...viewings.keys()]);
+ const keys=new Map();
+ for(const claim of await run(CLAIMS_SQL,[ids])){const key=storageKey(claim);if(key)keys.set(claim.film_id,[...(keys.get(claim.film_id)||[]),key]);}
+ const storageIds=[...new Set([...keys.values()].flat())];
+ const versions=grouping(await run(...PredictionD1.predictionVersionsStatement(storageIds)),'storageId');
+ const fingerprints=new Map((await run(...PredictionD1.predictionFingerprintsStatement(storageIds))).map(row=>[row.storageId,row]));
+ const genres=new Map((await run(GENRES_SQL,[ids])).map(row=>[row.film_id,genresOf(row.genres_json)]));
+ // Earliest kept version of a viewed Film, out of the rows already read.
+ const since=[...versions.values()].flat().reduce((min,item)=>Number.isFinite(Date.parse(item.generatedAt))&&(min===null||item.generatedAt<min)?item.generatedAt:min,null);
+ const diary=(await run(DIARY_SQL))[0]??null;
+ if(!PersonFilmFacts.sameFactAuthorities(authorities,await PersonFilmFacts.readFactAuthorities(env)))return {refused:'facts_moved'};
+
+ const excluded={rewatchViewings:0,undatedViewings:0,undatedRatings:0,noRating:0,noPrediction:0,noPredictionBeforeWatch:0};
+ const rows=[],coverage={firstViewings:0,ratingFromDiary:0,ratingFromCurrent:0,rewatchUnknown:0,withTraits:0};
+ const datedFilms=new Set();
+ for(const [filmId,list] of viewings){
+  const dated=list.filter(item=>item.watched_date);
+  excluded.undatedViewings+=list.reduce((sum,item)=>sum+(item.watched_date?0:item.viewings),0);
+  if(!dated.length)continue;
+  datedFilms.add(filmId);
+  const [first,...later]=dated;
+  excluded.rewatchViewings+=later.reduce((sum,item)=>sum+item.viewings,0);
+  // A first known viewing that the Diary itself calls a rewatch is not a first viewing.
+  if(first.rewatch==='true'&&!(first.rewatch_rows!=null&&first.rewatch_rows<first.viewings)){excluded.rewatchViewings+=first.viewings;continue;}
+  excluded.rewatchViewings+=first.viewings-1;
+  coverage.firstViewings++;
+  const actual=first.rating_at_entry??ratings.get(filmId)??null;
+  if(actual===null){excluded.noRating++;continue;}
+  const all=(keys.get(filmId)||[]).flatMap(key=>versions.get(key)||[]).filter(item=>typeof item.predictedRating==='number'&&Number.isFinite(Date.parse(item.generatedAt)));
+  if(!all.length){excluded.noPrediction++;continue;}
+  const dayStart=OrchestrationPolicy.madridInstant(first.watched_date,0,0);
+  let version=null;
+  for(const item of all){const at=Date.parse(item.generatedAt);if(at<dayStart&&(!version||at>Date.parse(version.generatedAt)))version=item;}
+  if(!version){excluded.noPredictionBeforeWatch++;continue;}
+  // Traits describe the version only when the current fingerprint is the one it was made from.
+  const fingerprint=(keys.get(filmId)||[]).map(key=>fingerprints.get(key)).find(item=>item&&version.fingerprintHash&&item.fingerprintHash===version.fingerprintHash);
+  let features=null;
+  try{features=fingerprint?JSON.parse(fingerprint.features):null;}catch{features=null;}
+  if(features)coverage.withTraits++;
+  if(first.rewatch==='unknown')coverage.rewatchUnknown++;
+  coverage[first.rating_at_entry===null?'ratingFromCurrent':'ratingFromDiary']++;
+  const error=Number(actual)-version.predictedRating;
+  rows.push({filmId,watchedDate:first.watched_date,watchedMonth:first.watched_date.slice(0,7),watchedYear:Number(first.watched_date.slice(0,4)),actualRating:Number(actual),ratingSource:first.rating_at_entry===null?'current':'diary',
+   predictedRating:version.predictedRating,probability4Plus:typeof version.probability4Plus==='number'?version.probability4Plus:null,error,absError:Math.abs(error),
+   genre:genres.get(filmId)||[],profileVersion:version.profileVersion??null,confidence:version.confidence??null,...(features?traitsOf(features):NO_TRAITS())});
  }
+ for(const filmId of ratings.keys())if(!datedFilms.has(filmId))excluded.undatedRatings++;
+ return {rows,meta:{coverage:{outcomes:rows.length,...coverage,diary:diary&&{newestWatchedDate:diary.newest,oldestWatchedDate:diary.oldest,reachedEnd:Number(diary.reachedEnd)===1}},dataSince:{predictions:since,outcomes:rows.reduce((min,row)=>min===null||row.watchedDate<min?row.watchedDate:min,null)},exclusions:excluded}};
+}
+
+const DATASETS={prediction_outcomes:{fields:OUTCOME_FIELDS,load:loadPredictionOutcomes}};
+
+// ---- tool -----------------------------------------------------------------------------------------------------------------------------------------------------------------------
+const reply=payload=>({result:{content:[{type:'text',text:JSON.stringify(payload)}],structuredContent:payload}});
+const refuse=(reason,extra={})=>({result:{content:[{type:'text',text:JSON.stringify({error:reason,...extra})}],structuredContent:{error:reason,...extra},isError:true}});
+
+async function analyticsQuery(args,{env}){
+ const dataset=Object.hasOwn(DATASETS,args.dataset)?DATASETS[args.dataset]:null;
+ if(!dataset)return refuse('invalid_arguments',{message:'dataset must be one of '+Object.keys(DATASETS).join(', ')+'.'});
+ let query;
+ try{query=parseQuery(args,dataset.fields);}catch(error){if(error instanceof QueryInvalid)return refuse('invalid_arguments',{message:error.message});throw error;}
  const db=FilmPersonAuthority.database(env);
  let rowsRead=0;
- const run=async(sql,params=[])=>{const answer=await db.prepare(sql).bind(...params).all();if(!answer||answer.success===false||!Array.isArray(answer.results))throw new Error('catalog_stats_read_failed');rowsRead+=Number(answer.meta?.rows_read)||0;return answer.results;};
-
- // Predictions through the site's own readers on the served route. Absent authority means "no prediction figures", never zero predictions.
- let predictions=null;
- try{predictions=await storedPredictions(env,run);}catch{predictions=null;}
-
- const catalog=await run(FILMS_SQL);
- const facts=new Map();
- for(const row of await run(FACTS_SQL)){
-  const fact=facts.get(row.film_id)||{watched:null,rating:null};
-  if(row.kind==='rating'&&row.value!==null){fact.rating=Number(row.value);fact.watched=true;}
-  if(row.kind==='watched')fact.watched=fact.watched===true||Number(row.value)===1;
-  facts.set(row.film_id,fact);
- }
- const members=args.watchlist===undefined?null:new Set((await run(PersonFilmFacts.WATCHLIST_FILM_IDS_SQL)).map(row=>row.film_id));
- const available=programme&&new Set([...programme.marks].filter(([,mark])=>mark==='archive').map(([id])=>id));
- if(!PersonFilmFacts.sameFactAuthorities(authorities,await PersonFilmFacts.readFactAuthorities(env)))return refuse('facts_moved',{message:'Stored facts changed during the read: call again.'});
-
- const excludedUnknownYear=args.yearMin!==undefined||args.yearMax!==undefined;
- let unknownYear=0;
- const matched=[],coverage={year:0,genres:0,rating:0,prediction:0,watched:0,notWatched:0,noWatchFact:0};
- for(const row of catalog){
-  const fact=facts.get(row.id),film={id:row.id,year:Number.isInteger(row.year)?row.year:null,genres:genresOf(row.genres),rating:fact?.rating??null,prediction:predictions?.get(row.id)??null};
-  if(args.watched!==undefined&&(fact?.watched===true)!==args.watched)continue;
-  if(args.rated!==undefined&&(film.rating!==null)!==args.rated)continue;
-  if(args.ratingMin!==undefined&&!(film.rating!==null&&film.rating>=args.ratingMin))continue;
-  if(args.ratingMax!==undefined&&!(film.rating!==null&&film.rating<=args.ratingMax))continue;
-  if(members&&members.has(film.id)!==args.watchlist)continue;
-  if(available&&available.has(film.id)!==args.available)continue;
-  if(excludedUnknownYear){
-   if(film.year===null){unknownYear++;continue;}
-   if(args.yearMin!==undefined&&film.year<args.yearMin||args.yearMax!==undefined&&film.year>args.yearMax)continue;
-  }
-  matched.push(film);
-  if(film.year!==null)coverage.year++;
-  if(film.genres.length)coverage.genres++;
-  if(film.rating!==null)coverage.rating++;
-  if(film.prediction!==null)coverage.prediction++;
-  coverage[fact?.watched===true?'watched':fact?.watched===false?'notWatched':'noWatchFact']++;
- }
- const total=newGroup();
- for(const film of matched)add(total,film);
- const {key,...totals}=shown(null,total,!!predictions);
- const body={catalogFilms:catalog.length,matched:totals,
-  coverage:{withYear:coverage.year,withGenres:coverage.genres,withMyRating:coverage.rating,withPrediction:predictions?coverage.prediction:null,watched:coverage.watched,markedNotWatched:coverage.notWatched,noWatchFact:coverage.noWatchFact},
-  predictions:predictions?{state:'stored'}:{state:'unavailable'},
-  ...(programme?{availability:{state:programme.state}}:{}),
-  ...(excludedUnknownYear?{excludedUnknownYear:unknownYear}:{})};
-
- if(persons){
-  const set=JSON.stringify(matched.map(film=>[film.id,film.rating,film.prediction]));
-  if(new TextEncoder().encode(set).length>BOUND_MAX_BYTES)return refuse('too_many_films',{message:'Narrow the filters to group by '+groupBy+'.'});
-  const rows=await run(PERSON_GROUPS_SQL,[set,groupBy,limit]);
-  const known=Number((await run(PERSON_KNOWN_SQL,[set,groupBy]))[0]?.n)||0;
-  const cards=await PersonSearchReader.hydratePersonCards(PersonSearchReader.personSearchContext(env,{}),rows.map(row=>row.person_id));
-  const round=value=>value===null?null:Math.round(value*100)/100;
-  body.groups=rows.map(row=>{const card=cards.get(row.person_id);return {key:row.person_id,name:card?.name.value??card?.original??null,films:row.films,rated:row.rated,averageRating:round(row.averageRating),predicted:predictions?row.predicted:null,averagePrediction:predictions?round(row.averagePrediction):null};});
-  body.totalGroups=Number(rows[0]?.total)||0;
-  body.unknownFilms=matched.length-known;
- }else if(groupBy){
-  const groups=new Map();
-  let unknown=0;
-  for(const film of matched){
-   const keys=groupBy==='genre'?film.genres:groupBy==='my_rating'?(film.rating===null?[]:[film.rating]):film.year===null?[]:[groupBy==='decade'?film.year-film.year%10:film.year];
-   if(!keys.length)unknown++;
-   for(const name of keys){if(!groups.has(name))groups.set(name,newGroup());add(groups.get(name),film);}
-  }
-  // Time and rating read newest or highest first; genres by size.
-  const order=groupBy==='genre'?(a,b)=>b[1].films-a[1].films||a[0].localeCompare(b[0],'ru'):(a,b)=>b[0]-a[0];
-  body.groups=[...groups].sort(order).slice(0,limit).map(([name,group])=>shown(name,group,!!predictions));
-  body.totalGroups=groups.size;
-  body.unknownFilms=unknown;
- }
- return reply({...(groupBy?{groupBy}:{}),...body,work:{rowsRead}});
+ const run=async(sql,params=[])=>{const answer=await db.prepare(sql).bind(...params).all();if(!answer||answer.success===false||!Array.isArray(answer.results))throw new Error('analytics_read_failed');rowsRead+=Number(answer.meta?.rows_read)||0;return answer.results;};
+ const loaded=await dataset.load(env,run);
+ if(loaded.refused)return refuse(loaded.refused);
+ const {kept,unknown}=applyFilters(loaded.rows,query.filters,days=>OrchestrationPolicy.madridDayKey(Date.now()-(days-1)*86400000));
+ const result=query.groupBy.length?grouped(kept,query):null;
+ const body={dataset:args.dataset,total:measured(kept,query.metrics),...(result?{groups:result.groups,totalGroups:result.totalGroups}:{}),unknown:{filters:unknown,...(result?{groupBy:result.unknown}:{})},...loaded.meta,work:{rowsRead}};
+ if(new TextEncoder().encode(JSON.stringify(body)).length>RESULT_MAX_BYTES)return refuse('result_too_large',{message:'Use a smaller limit or fewer metrics.'});
+ return reply(body);
 }
 
-const flag=description=>({type:'boolean',description});
-const year=description=>({type:'integer',minimum:0,maximum:9999,description});
-const rating=description=>({type:'number',minimum:0.5,maximum:5,description});
+const items=(properties,required,maxItems)=>({type:'array',maxItems,items:{type:'object',properties,required,additionalProperties:false}});
+const fieldNames=[...new Set(Object.values(DATASETS).flatMap(dataset=>Object.keys(dataset.fields)))];
+const fieldName={type:'string',enum:fieldNames};
 mcpPublish('/mcp/site',{tools:[{
- definition:{name:'catalog_stats',title:'Catalog statistics',
-  description:'Counts over the whole film catalog, optionally filtered and grouped by one of year, decade, genre, director, actor, my_rating, with the average own rating and average stored prediction (freshness unchecked). A film counts in each of its genres and persons; `unknownFilms` have no value for the grouping and are in no group. watched=false and rated=false mean no stored mark (coverage.noWatchFact), not proof. `available` means in the archive now. Grouping by country is not supported: no country fact is stored. averageRating covers `rated` films only, averagePrediction `predicted` films only.',
+ definition:{name:'analytics_query',title:'Analytics query',
+  description:'Read-only statistics over a named dataset: filter, group by up to two fields, compute metrics. Dataset prediction_outcomes: the first dated viewing of each film against the latest prediction generated before that day (Europe/Madrid); rewatches and ratings without a date are excluded and counted in `exclusions`. error = actual minus predicted, so positive `bias` means the prediction was too low. A rating is the Diary rating, else the current one. Fingerprint fields (mood, plotMechanic, execution.*) are unknown unless the current fingerprint is the one the prediction used. Every group has its n; small n proves little. Unknown values are in no group and counted under `unknown`; a filter drops them. Filter ops: eq, ne, in; numbers and dates also gt, gte, lt, lte; dates also lastDays. calibration needs 30 outcomes. Metric names in having and sort: the op, or op_field (avg_actualRating), and n.',
   inputSchema:{type:'object',properties:{
-   groupBy:{type:'string',enum:DIMENSIONS,description:'Dimension; omit for totals only.'},watched:flag('Watched mark or rating stored, or not.'),rated:flag('Own rating stored, or not.'),ratingMin:rating('Own rating from.'),ratingMax:rating('Own rating to.'),
-   watchlist:flag('Watchlist members or non-members.'),available:flag('In the archive now, or not.'),yearMin:year('Year from.'),yearMax:year('Year to.'),limit:{type:'integer',minimum:1,maximum:GROUPS_MAX,description:'Groups returned, default 25; at most 50 for director and actor.'},
-  },additionalProperties:false},
+   dataset:{type:'string',enum:Object.keys(DATASETS)},
+   filters:items({field:fieldName,op:{type:'string',enum:['eq','ne','in',...COMPARE,'lastDays']},value:{}},['field','op','value'],FILTERS_MAX),
+   groupBy:{type:'array',maxItems:GROUPS_BY_MAX,items:fieldName},
+   metrics:items({op:{type:'string',enum:METRIC_OPS},field:fieldName},['op'],METRICS_MAX),
+   having:items({metric:{type:'string'},op:{type:'string',enum:['eq',...COMPARE]},value:{type:'number'}},['metric','op','value'],HAVING_MAX),
+   sort:items({by:{type:'string'},dir:{type:'string',enum:['asc','desc']}},['by'],SORT_MAX),
+   limit:{type:'integer',minimum:1,maximum:LIMIT_MAX,description:'Groups returned, default 50.'},
+  },required:['dataset'],additionalProperties:false},
   annotations:MCP_READ},
- handler:async(args,context)=>{try{return await catalogStats(args,context);}catch{return refuse('catalog_stats_unavailable');}},
+ handler:async(args,context)=>{try{return await analyticsQuery(args,context);}catch{return refuse('analytics_unavailable');}},
 }]});

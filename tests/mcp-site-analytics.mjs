@@ -1,5 +1,5 @@
-// AIR-1127 (ADR 0293): catalog_stats of /mcp/site through the REAL built Worker, over the full migration chain (sqlite D1 stand-in that throws on any write).
-// Every count is checked against the existing reads of the same Worker (film_search, person_filmography). Synthetic data only; no network, no provider.
+// AIR-1127 (ADR 0293): analytics_query of /mcp/site through the REAL built Worker, over the full migration chain (sqlite D1 stand-in that throws on any write).
+// Dataset prediction_outcomes: the before-the-day rule in Madrid time, exclusions, unknown apart from zero, the engine's grouping and metrics, parity with the accuracy math. Synthetic data only.
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import vm from 'node:vm';
@@ -51,62 +51,67 @@ const ok=async(name,args)=>{const result=await call(name,args);assert.ok(!result
 const http=async path=>(await bundle.worker.fetch(new Request(HOST+path),env,{waitUntil(){}})).json();
 const same=(mcp,site)=>{const {httpStatus,...body}=mcp;assert.equal(httpStatus,200);assert.deepEqual(body,site);};
 
-// A rating, a Watchlist member, a second genre spelling and a merged (redirected) Film that must not be counted.
-sqlite(file,`INSERT INTO personal_fact (film_id,kind,value,observed_at,source,source_key,observation_id,rev,updated_at) VALUES (${q(F(1))},'rating',4,${q(AT)},'owner','k1','${'e'.repeat(64)}',1,${q(AT)}),(${q(F(2))},'watched',0,${q(AT)},'owner','k2','${'f'.repeat(64)}',1,${q(AT)});`
- +`INSERT INTO watchlist_film (film_id,updated_at) VALUES (${q(F(1))},${q(AT)}),(${q(F(4))},${q(AT)});UPDATE film_metadata SET genres_json='["история","Drama"]' WHERE film_id=${q(F(2))};`
- +`UPDATE film_metadata SET year=NULL,genres_json='[]' WHERE film_id=${q(F(6))};`
- );
-L.film(file,F(7),[]);
-sqlite(file,`INSERT INTO film_redirect (from_id,to_film_id,at) VALUES (${q(F(7))},${q(F(1))},${q(AT)});`);
-const stats=args=>ok('catalog_stats',args);
-const searchCount=async args=>{let n=0,cursor;do{const page=await ok('film_search',{limit:50,...args,...(cursor?{cursor}:{})});assert.deepEqual(page.unavailable??[],[]);n+=page.items.length;cursor=page.next;}while(cursor);return n;};
+// Viewings, a replaced prediction and the fingerprint. F1: two versions before the day (the later one counts), one after. F2: only a same-Madrid-day version. F3: rated, no date. F4: no prediction.
+// F6: watched twice; the Diary has no rating, the current one stands in.
+const day='2026-03-10';
+const version=(rating,probability,at,extra={})=>JSON.stringify({predictedRating:rating,probability4Plus:probability,confidence:'high',generatedAt:at,...extra});
+const lineage=(key,rating,at,display)=>`INSERT INTO prediction_lineage (film_id,replaced_at,predicted_rating,taste_profile_version,fingerprint_hash,r2_key,content_sha256,display_json) VALUES (${q(key)},${q(at)},${rating},7,'f-old','old-${key}-${at}','${'9'.repeat(64)}',${q(display)});`;
+const current=(key,rating,at)=>`UPDATE prediction_pointer SET predicted_rating=${rating},taste_profile_version=8,fingerprint_hash='f1',display_json=${q(version(rating,0.7,at))} WHERE film_id=${q(key)};`;
+const viewing=(n,date,rating,rewatch='false')=>`INSERT INTO personal_viewing (film_id,viewing_key,key_basis,viewing_id,watched_date,viewings,viewings_certain,rating_at_entry,ratings_at_entry_json,rewatch,aliases_json,changes_json,first_observed_at,observed_at,page,rev,updated_at) VALUES (${q(F(n))},'v${n}-${date}','viewing_id','${n}${String(date).slice(-2)}',${q(date)},1,1,${rating},'[]',${q(rewatch)},'[]','[]',${q(AT)},${q(AT)},1,1,${q(AT)});`;
+const rated=(n,value)=>`INSERT INTO personal_fact (film_id,kind,value,observed_at,source,source_key,observation_id,rev,updated_at) VALUES (${q(F(n))},'rating',${value},${q(AT)},'owner','r${n}','${String(n).repeat(64)}',1,${q(AT)});`;
+sqlite(file,"INSERT OR REPLACE INTO personal_stage (stage,state,generation,flip_generation,updated_at) VALUES ('B','open',1,1,"+q(AT)+');'
+ // 23:30 Madrid on the 9th counts; 00:30 Madrid on the 10th does not (CET, UTC+1).
+ +current('tmdb_1',5,'2026-03-20T00:00:00.000Z')+lineage('tmdb_1',2,'2026-03-01T00:00:00.000Z',version(2,0.1,'2026-03-01T00:00:00.000Z'))+lineage('tmdb_1',3.5,'2026-03-02T00:00:00.000Z',version(3.5,0.4,'2026-03-09T22:30:00.000Z'))
+ +current('tmdb_2',4,'2026-03-09T23:30:00.000Z')+current('tmdb_6',4,'2026-03-01T00:00:00.000Z')
+ +viewing(1,day,4.5)+viewing(2,day,4)+viewing(5,'2026-03-11',3)+viewing(6,'2026-03-12','NULL','unknown')+viewing(6,'2026-04-01',5,'true')
+ +rated(1,3)+rated(3,4)+rated(6,3)
+ +`INSERT INTO prediction_fingerprint (film_id,fingerprint_hash,schema_version,prompt_version,r2_key,content_sha256,features_json) VALUES ('tmdb_6','f1',1,1,'fp6','${'8'.repeat(64)}','{"plotMechanics":["heist"],"moodLabels":[],"execution":{"pace":"fast","stakes":"unknown"}}'),('tmdb_1','f1',1,1,'fp1','${'7'.repeat(64)}','{"plotMechanics":["siege"],"execution":{"pace":"slow"}}');`);
+L.film(file,'film:tmdb:8',[]);
 
-const all=await stats({});
-assert.equal(all.catalogFilms,6,'the redirect source is not a Film');
-assert.equal(all.matched.films,await searchCount({}));
-assert.equal(all.groups,undefined);
-assert.deepEqual(all.coverage,{withYear:5,withGenres:5,withMyRating:1,withPrediction:4,watched:2,markedNotWatched:1,noWatchFact:3});
-assert.deepEqual([all.matched.rated,all.matched.averageRating,all.matched.predicted,all.matched.averagePrediction],[1,4,4,4]);
-for(const args of [{watched:true},{watched:false},{rated:true},{rated:false},{ratingMin:4},{watchlist:true},{watchlist:false},{yearMin:2002,yearMax:2004},{watched:false,watchlist:true}])
- assert.equal((await stats(args)).matched.films,await searchCount(args),JSON.stringify(args));
-assert.equal((await stats({yearMin:2000})).excludedUnknownYear,1);
+const query=args=>ok('analytics_query',{dataset:'prediction_outcomes',...args});
+const metrics=[{op:'count'},{op:'mae'},{op:'bias'},{op:'exactMatchRate'},{op:'avg',field:'actualRating'},{op:'min',field:'predictedRating'},{op:'max',field:'predictedRating'},{op:'countDistinct',field:'genre'},{op:'distribution',field:'ratingSource'},{op:'calibration'}];
+const all=await query({metrics});
+// F1: actual 4.5 (Diary, not the current 3) against 3.5. F6: actual 3 (current) against 4.
+assert.deepEqual(all.total,{n:2,metrics:{count:2,mae:1,bias:0,exactMatchRate:0,avg_actualRating:3.75,min_predictedRating:3.5,max_predictedRating:4,countDistinct_genre:1,distribution_ratingSource:{values:{diary:1,current:1},distinct:2,unknown:0},calibration:{n:2,minimumN:30,brier:null,bins:null}}});
+assert.deepEqual(all.exclusions,{rewatchViewings:1,undatedViewings:0,undatedRatings:1,noRating:0,noPrediction:1,noPredictionBeforeWatch:1});
+assert.deepEqual([all.coverage.outcomes,all.coverage.ratingFromDiary,all.coverage.ratingFromCurrent,all.coverage.rewatchUnknown,all.coverage.withTraits],[2,1,1,1,1]);
+assert.deepEqual(all.dataSince,{predictions:'2026-03-01T00:00:00.000Z',outcomes:day});
 
-const years=await stats({groupBy:'year'});
-assert.deepEqual(years.groups.map(group=>[group.key,group.films]),[[2005,1],[2004,1],[2003,1],[2002,1],[2001,1]]);
-assert.equal(years.unknownFilms,1);
-for(const group of years.groups)assert.equal(group.films,await searchCount({yearMin:group.key,yearMax:group.key}));
-assert.deepEqual(years.groups.at(-1),{key:2001,films:1,rated:1,averageRating:4,predicted:1,averagePrediction:4.5});
-assert.deepEqual(years.groups[0],{key:2005,films:1,rated:0,averageRating:null,predicted:0,averagePrediction:null});
-assert.deepEqual((await stats({groupBy:'decade'})).groups.map(group=>[group.key,group.films]),[[2000,5]]);
+// Traits only from the matching fingerprint: F1's old version has another hash, so it is unknown, not the current 'slow'.
+const traits=await query({groupBy:['execution.pace','plotMechanic']});
+assert.deepEqual(traits.groups.map(group=>[group.key,group.n]),[[{'execution.pace':'fast',plotMechanic:'heist'},1]]);
+assert.deepEqual(traits.unknown.groupBy,{'execution.pace':1,plotMechanic:1});
+assert.deepEqual((await query({groupBy:['execution.stakes']})).unknown.groupBy,{'execution.stakes':2});
 
-const genres=await stats({groupBy:'genre'});
-assert.deepEqual(genres.groups.map(group=>[group.key,group.films]),[['drama',5],['история',1]]);
-assert.equal(genres.unknownFilms,1);
-assert.equal(genres.groups[0].films,await searchCount({genre:'Drama'}));
+const versions=await query({groupBy:['profileVersion'],metrics:[{op:'bias'}],sort:[{by:'bias',dir:'desc'}]});
+assert.deepEqual(versions.groups,[{key:{profileVersion:7},n:1,metrics:{bias:1}},{key:{profileVersion:8},n:1,metrics:{bias:-1}}]);
+assert.equal((await query({groupBy:['profileVersion'],metrics:[{op:'bias'}],having:[{metric:'bias',op:'gt',value:0}]})).totalGroups,1);
+assert.equal((await query({groupBy:['profileVersion'],limit:1})).groups.length,1);
+assert.deepEqual((await query({groupBy:['genre','confidence']})).groups,[{key:{genre:'drama',confidence:'high'},n:2,metrics:{count:2}}]);
+for(const [filters,n] of [[[{field:'watchedDate',op:'gte',value:'2026-03-11'}],1],[[{field:'watchedDate',op:'lastDays',value:1}],0],[[{field:'watchedDate',op:'lastDays',value:36500}],2],[[{field:'genre',op:'eq',value:'drama'}],2],[[{field:'profileVersion',op:'in',value:[7]}],1],[[{field:'confidence',op:'ne',value:'high'}],0]])
+ assert.equal((await query({filters})).total.n,n,JSON.stringify(filters));
+assert.deepEqual((await query({filters:[{field:'execution.pace',op:'eq',value:'fast'}]})).unknown.filters,{'execution.pace':1});
 
-const mine=await stats({groupBy:'my_rating'});
-assert.deepEqual([mine.groups.map(group=>[group.key,group.films]),mine.unknownFilms],[[[4,1]],5]);
+// Parity with the accuracy math at 30+ outcomes.
+const rows=Array.from({length:40},(_,i)=>({actualRating:(i%10+1)/2,predictedRating:((i*3)%10+1)/2,probability4Plus:(i%11)/10}));
+const engine=vm.runInContext(`(()=>{const rows=${JSON.stringify(rows)};return JSON.stringify(accuracyMetrics(rows.map(r=>({probability4Plus:r.probability4Plus,actual4Plus:r.actualRating>=4,predicted4Plus:false,exactHit:r.actualRating===r.predictedRating,absoluteError:Math.abs(r.actualRating-r.predictedRating),signedError:r.actualRating-r.predictedRating}))));})()`,bundle.world);
+const site=JSON.parse(engine);
+sqlite(file,'DELETE FROM personal_viewing;DELETE FROM prediction_lineage;DELETE FROM prediction_pointer;'+rows.map((row,i)=>{const id='film:tmdb:'+(100+i);return `INSERT INTO film (id,contract_version,updated_at) VALUES (${q(id)},1,${q(AT)});INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES (${q(id)},'tmdb','${100+i}',1,0);`
+ +`INSERT INTO prediction_pointer (film_id,predicted_rating,r2_key,content_sha256,updated_at,display_json) VALUES ('tmdb_${100+i}',${row.predictedRating},'p${i}','${'6'.repeat(64)}',${q(AT)},${q(version(row.predictedRating,row.probability4Plus,'2026-01-01T00:00:00.000Z'))});`
+ +`INSERT INTO personal_viewing (film_id,viewing_key,key_basis,viewing_id,watched_date,viewings,viewings_certain,rating_at_entry,ratings_at_entry_json,rewatch,aliases_json,changes_json,first_observed_at,observed_at,page,rev,updated_at) VALUES (${q(id)},'p${i}','viewing_id','${900+i}','2026-02-01',1,1,${row.actualRating},'[]','false','[]','[]',${q(AT)},${q(AT)},1,1,${q(AT)});`;}).join(''));
+const many=(await query({metrics:[{op:'mae'},{op:'bias'},{op:'exactMatchRate'},{op:'calibration'}]})).total.metrics;
+const close=(a,b)=>assert.ok(a===b||Math.abs(a-b)<1e-3,a+' '+b);
+close(many.mae,site.MAE);close(many.bias,site.bias);close(many.exactMatchRate,site.exactHitRate);close(many.calibration.brier,site.calibration.brier);
+assert.deepEqual(many.calibration.bins.map(bin=>bin.count),site.calibration.bins.map(bin=>bin.count));
 
-const actors=await stats({groupBy:'actor'});
-const filmography=await ok('person_filmography',{personId:ACTOR});
-assert.deepEqual(actors.groups.map(group=>[group.key,group.name,group.films]),[[ACTOR,'Клинт Иствуд',filmography.films.length]]);
-assert.deepEqual([actors.totalGroups,actors.unknownFilms,actors.groups[0].rated,actors.groups[0].predicted],[1,0,1,4]);
-const listed=await stats({groupBy:'actor',watchlist:true});
-assert.equal(listed.groups[0].films,(await ok('person_filmography',{personId:ACTOR,watchlist:true})).films.length);
-const directors=await stats({groupBy:'director'});
-assert.deepEqual([directors.groups,directors.totalGroups,directors.unknownFilms],[[],0,6]);
-
-assert.equal((await stats({available:true})).matched.films,(await ok('film_search',{available:true})).items.length);
-
-for(const args of [{groupBy:'country'},{limit:201},{groupBy:'actor',limit:51},{ratingMin:6},{yearMin:1.5},{watched:'1'},{extra:1}])assert.equal((await call('catalog_stats',args)).isError,true,JSON.stringify(args));
-// The `film_id` prediction route (unreachable in production today): the relational prediction answers, never the legacy one.
-await L.relational(file,F(1),{rating:2});
+// Closed contract.
+for(const args of [{},{dataset:'films'},{filters:[{field:'sourceBasis',op:'eq',value:'mixed'}]},{filters:[{field:'genre',op:'gt',value:'a'}]},{filters:[{field:'genre',op:'eq',value:'a',sql:'1'}]},{groupBy:['genre','confidence','mood']},{metrics:[{op:'avg',field:'genre'}]},{metrics:[{op:'mae',field:'genre'}]},{sort:[{by:'mae'}]},{having:[{metric:'x',op:'gt',value:1}]},{limit:201},{sql:'SELECT 1'}])
+ assert.equal((await call('analytics_query',{...(Object.keys(args).length?{dataset:'prediction_outcomes'}:{}),...args})).isError,true,JSON.stringify(args));
+// The `film_id` prediction route keeps history in the relational tables: the dataset refuses there.
 const routed=L.loadBundle('seam',{seam:{route:async()=>({route:'film_id',token:'t1'}),planner:null,context:null,recovery:null}});
 routed.world.AbortSignal=AbortSignal;routed.world.fetch=bundle.world.fetch;
-const relationalAnswer=await (await routed.worker.fetch(new Request(HOST+'/mcp/site',{method:'POST',headers:{'Content-Type':'application/json',Accept:'application/json','MCP-Protocol-Version':'2025-11-25','Cf-Access-Jwt-Assertion':token},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'catalog_stats',arguments:{}}})}),env,{waitUntil(){}})).json();
-assert.deepEqual([relationalAnswer.result.structuredContent.matched.predicted,relationalAnswer.result.structuredContent.matched.averagePrediction],[1,2]);
-
-sqlite(file,"UPDATE personal_stage SET state='closed' WHERE stage='A';");
-const refusedRead=await call('catalog_stats',{});
-assert.equal(refusedRead.isError,true);assert.equal(refusedRead.structuredContent.error,'personal_unavailable');
-console.log('mcp-site-analytics: catalog statistics on /mcp/site agree with the existing reads, unknown apart from zero, redirects counted once, no write');
+const elsewhere=await (await routed.worker.fetch(new Request(HOST+'/mcp/site',{method:'POST',headers:{'Content-Type':'application/json',Accept:'application/json','MCP-Protocol-Version':'2025-11-25','Cf-Access-Jwt-Assertion':token},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'analytics_query',arguments:{dataset:'prediction_outcomes'}}})}),env,{waitUntil(){}})).json();
+assert.equal(elsewhere.result.structuredContent.error,'prediction_history_unavailable');
+sqlite(file,"UPDATE personal_stage SET state='closed' WHERE stage='B';");
+assert.equal((await call('analytics_query',{dataset:'prediction_outcomes'})).structuredContent.error,'personal_unavailable');
+console.log('mcp-site-analytics: analytics_query prediction_outcomes on /mcp/site: before-the-day rule, exclusions, unknown, engine metrics and accuracy parity, no write');
