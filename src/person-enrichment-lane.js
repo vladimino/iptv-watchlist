@@ -27,10 +27,14 @@ export async function personExecutorSelected(env){
  const row=await one(database(env),'SELECT outcome FROM projection_run WHERE projection=?',[OWNER_PROJECTION]);
  return row?.outcome==='executor';
 }
-export async function setPersonExecutor(env,{on,by,at}){
- await database(env).prepare('INSERT INTO projection_run (projection,finished_at,outcome,summary_json) VALUES (?,?,?,?) ON CONFLICT(projection) DO UPDATE SET finished_at=excluded.finished_at,outcome=excluded.outcome,summary_json=excluded.summary_json')
-  .bind(OWNER_PROJECTION,at,on?'executor':'drain',JSON.stringify({by})).run();
- return {executor:await personExecutorSelected(env)};
+// With `expected` (a boolean) the switch is a compare-and-swap on the selection the caller saw: `changed:false` when it moved, and nothing is written.
+export async function setPersonExecutor(env,{on,by,at,expected}){
+ const fenced=typeof expected==='boolean';
+ const statement=database(env).prepare('INSERT INTO projection_run (projection,finished_at,outcome,summary_json) VALUES (?,?,?,?) ON CONFLICT(projection) DO UPDATE SET finished_at=excluded.finished_at,outcome=excluded.outcome,summary_json=excluded.summary_json'+(fenced?" WHERE (projection_run.outcome='executor') IS ? RETURNING projection":''))
+  .bind(OWNER_PROJECTION,at,on?'executor':'drain',JSON.stringify({by}),...(fenced?[expected?1:0]:[]));
+ const written=fenced?await statement.first():await statement.run();
+ const executor=await personExecutorSelected(env);
+ return fenced?{executor,changed:Boolean(written)}:{executor};
 }
 // -> number of signals consumed. `canStart` is the drain's own statement-budget predicate, asked before EVERY consume (a consume is one guarded batch).
 export async function consumeSignals(env,{scope,generation,leaseId,now,canStart,limit=50}){

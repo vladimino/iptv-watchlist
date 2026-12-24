@@ -143,4 +143,4 @@ The manifest part readback and the outbox status read the auxiliary D1 tables on
 
 The `/mcp/site` tools `admin_inventory` and `admin_settings` run those same admin read handlers, plus the `writes:false` status handler of the Letterboxd identity step (one candidate document read). They have no write and no outbound request beyond the Access signing keys; `tests/mcp-admin-reads.mjs` requires no effect for every view, and the GET write audit calls both tools.
 
-`admin_preview` (AIR-1089) runs the read-only preview handler of the chosen [admin action](admin-actions.md#mcp-admin_preview-and-admin_execute) and writes nothing; `tests/mcp-admin-actions.mjs` requires unchanged D1 and R2 around every preview. `admin_execute` is a write tool and is not part of the read baseline.
+`admin_preview` (AIR-1089) runs the read-only preview handler of the chosen [admin action](admin-actions.md#mcp-admin_preview-and-admin_execute) and writes nothing; `tests/mcp-admin-actions.mjs` and `tests/mcp-admin-settings-actions.mjs` require unchanged stored state around every preview. `admin_execute` is a write tool and is not part of the read baseline.

@@ -3254,6 +3254,10 @@ export const FILES={
  "mcp-admin-subjects.mjs": {
   "suite": "core"
  },
+ "mcp-admin-settings-actions.mjs": {
+  "suite": "core",
+  "note": "AIR-1091: the channel, Catalog Enrichment, identity-work and lid re-check actions of /mcp/site through the built Worker: browser parity, stale, expired and unauthorised calls change nothing."
+ },
  "mcp-admin-reads.mjs": {
   "suite": "core"
  },
