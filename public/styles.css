@@ -223,7 +223,7 @@ html.film-screen .status-footer,html.events-screen .status-footer{margin-top:28p
 .history-action{margin-top:10px;min-height:36px;padding:6px 14px;border:1px solid #465044;border-radius:8px;background:var(--surface);color:var(--text);font:inherit;font-size:14px;cursor:pointer}.history-action:hover{border-color:var(--lime);color:var(--lime)}.history-action:focus-visible{outline:2px solid var(--lime);outline-offset:2px}
 .history-list{list-style:none;margin:0;padding:0}
 .history-event{display:grid;grid-template-columns:64px 34px minmax(0,1fr);column-gap:12px}
-.history-when{padding-top:6px;text-align:right;white-space:nowrap;color:var(--muted);font-size:12px;line-height:1.35}.history-when small{display:block;font-size:11px}
+.history-when{padding-top:6px;text-align:right;white-space:nowrap;color:var(--muted);font-size:12px;line-height:1.35}.history-when small{display:block;font-size:11px}.history-unknown{display:block;white-space:normal}
 .history-rail{position:relative;display:flex;justify-content:center}.history-rail::before{content:"";position:absolute;top:0;bottom:0;width:2px;background:var(--line)}
 .history-list>li:first-child>.history-rail::before{top:16px}.history-list>li:last-child>.history-rail::before{bottom:auto;height:16px}
 .history-icon{position:relative;display:grid;place-items:center;width:32px;height:32px;box-sizing:border-box;border:2px solid currentColor;border-radius:50%;background:var(--bg);font-size:15px;line-height:1}

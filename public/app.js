@@ -1562,7 +1562,6 @@ function filmPeopleBlock(film,block){
  else{
   if(!people.length)notes.push(block.empty);
   if(!role)notes.push('Список может быть неполным');
-  if(role?.unnamed)notes.push(`${people.length?'Ещё ':''}${role.unnamed} без имени`);
   if(role?.truncated)notes.push('Показаны не все участники');
  }
  const tiles=!!role&&detail.canonical&&typeof PersonCard!=='undefined';
@@ -1767,7 +1766,7 @@ const HISTORY_TYPES={prediction:['Прогноз','◎'],rating:['Оценка',
 // A date column: day and month, the year under it. The time of an instant is its title.
 function historyWhen(event){
  const day=event.atPrecision==='day',ms=day?Date.parse(/^\d{4}-\d{2}-\d{2}$/.test(event.at)?event.at+'T12:00:00Z':''):Date.parse(event.at);
- if(!Number.isFinite(ms))return day?'дата неизвестна':'время неизвестно';
+ if(!Number.isFinite(ms))return `<span class="history-unknown">${day?'дата неизвестна':'время неизвестно'}</span>`;
  const full=day?'':madridStamp(ms,{day:'numeric',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'});
  return `<time datetime="${escapeHTML(day?event.at:new Date(ms).toISOString())}"${full?` title="${escapeHTML(full)}"`:''}>${escapeHTML(madridStamp(ms,{day:'numeric',month:'short'}))} <small>${escapeHTML(madridStamp(ms,{year:'numeric'}).replace(/[^\d]/g,''))}</small></time>`;
 }
@@ -1856,7 +1855,9 @@ function historyGapNotes(data,events){
 // Newest first; the older events are folded under the list.
 function filmHistoryBody(){
  const {events,data}=filmHistory,{marks,notes}=historyCurrentMarks(events,data.current||{});
- const items=historyRows(events).map(row=>historyEventHTML(row,marks)).filter(Boolean).reverse(),hidden=Math.max(0,items.length-FILM_HISTORY_VISIBLE);
+ // Newest first; events without a time are not the newest, so they stay at the end.
+ const rows=historyRows(events),ordered=[...rows.filter(row=>row.event.at).reverse(),...rows.filter(row=>!row.event.at)];
+ const items=ordered.map(row=>historyEventHTML(row,marks)).filter(Boolean),hidden=Math.max(0,items.length-FILM_HISTORY_VISIBLE);
  const failed=historyFailedText(data),gaps=[...notes,...historyGapNotes(data,events)];
  const list=!items.length?(data.partial?(failed||gaps.length?'':'<p class="film-missing">Сведения об истории неизвестны</p>'):'<p class="film-missing">Событий в истории нет</p>')
   :`<ol class="history-list">${items.slice(0,FILM_HISTORY_VISIBLE).join('')}</ol>${hidden?`<details class="history-earlier"><summary>Ранние события · ${hidden}</summary><ol class="history-list">${items.slice(FILM_HISTORY_VISIBLE).join('')}</ol></details>`:''}`;
