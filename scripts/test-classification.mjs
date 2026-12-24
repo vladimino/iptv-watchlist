@@ -962,6 +962,14 @@ export const FILES={
   "suite": "core",
   "note": "AIR-1057. Numbered 0097 Discovery archive head columns: design DDL equality, pin, refusals (version 95, partial schema, repeat, missing trigger, table, marker row or 0096 object), populated marker preserved, constraints, defaults r2, no downgrade. Assignment is not an apply GO."
  },
+ "d1-migration-window-v102.mjs": {
+  "suite": "core",
+  "note": "AIR-1040. The shared operator window v102 to v103 for numbered 0103 (retire the empty ratings_view and ratings_document; 0102 must already be applied): pins and reference, status, one atomic apply, refusals before any write including a non-empty table, a row arriving after preflight, lost-response classification."
+ },
+ "migration-0103-retire-ratings-document-view.mjs": {
+  "suite": "core",
+  "note": "AIR-1040. Numbered 0103: refusals (wrong version, missing predecessor, non-empty table, other referencing objects, repeat), only the two tables and their indexes dropped, no other row changed, no downgrade. Assignment is not an apply GO."
+ },
  "d1-migration-window-v101.mjs": {
   "suite": "core",
   "note": "AIR-1096. The shared operator window v101 to v102 for numbered 0102 (owner favourite channels, assigned, not applied; 0101 must already be applied): pins and reference, status, one atomic apply, refusals before any write, lost-response classification."
