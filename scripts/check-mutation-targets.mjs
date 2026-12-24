@@ -34,6 +34,7 @@ const HARNESSES=[
  harness('admin-live-review-mutation',FIXED('src/admin-live-reader.js')),
  harness('admin-live-health-mutation',FIXED('src/admin/health.js')),
  harness('admin-live-limbo-mutation',FIXED('src/admin/limbo.js')),
+ harness('letterboxd-archive-import-mutation',FIXED('src/domain/letterboxd-archive-import.js')),
  harness('admin-person-merge-mutation',PATH_FIRST),
  harness('admin-person-queue-mutation',PATH_FIRST),
  harness('person-search-index-inputs-golden-mutation',PATH_FIRST),

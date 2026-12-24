@@ -22,7 +22,7 @@ Compatible additive with a bounded index build over a populated table. No table 
 
 - **Size.** `catalog_enrichment_state` held 89,961 rows when AIR-946 measured it, with 0 rows matching the index predicate; read the present count before the GO.
 - **Build.** One pass over the table and one index entry per matching row. The batch holds the database writer while it builds, so concurrent writes wait or fail and follow their ordinary retry. The duration on D1 is not measured. No pipeline is paused and no quiet window is required.
-- **Standing cost.** A write of a row that matches the predicate also writes one index entry.
+- **Standing cost.** One index entry is written when a row enters or leaves the predicate, is deleted while in it, or has an indexed column updated.
 - **Effect.** The occupancy pick of [`src/catalog-enrichment-drain.js`](../../src/catalog-enrichment-drain.js) (and the occupancy arm of the Monitor count) reads the index instead of the table (AIR-946 measured about 217 million rows read in half a day). The reduction in production is accepted only from the live metrics after the apply.
 - **Predicate coupling.** The planner uses the index only while the query carries the terms of the index `WHERE`; a change of `OCCUPANCY_PART_WHERE` needs a new migration. `tests/migration-0100-catalog-enrichment-occupancy-index.mjs` checks the match.
 

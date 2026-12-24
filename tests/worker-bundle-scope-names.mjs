@@ -24,7 +24,7 @@ process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/*
 
 // ---- the real bundle ----
 // Names still missing, each outside the Catalog Enrichment Producer and older than this test. The list may only shrink: fix the export (a destructured `export const {a}=…`, a renamed `export {a as b}`, or a name that no longer exists) and remove the entry.
-const KNOWN=['CanonicalPersonAdapters.CREDITS_PER_UNIT_MAX','CanonicalPersonReader.FILMOGRAPHY_MAX_LIMIT','PersonalFacts.applyObservation','PersonalFacts.compareObservations','PersonalFacts.observe','PersonalFacts.validValue'];
+const KNOWN=['CanonicalPersonAdapters.CREDITS_PER_UNIT_MAX','CanonicalPersonReader.FILMOGRAPHY_MAX_LIMIT'];
 {
  const bundle=workerBundle(),text=fs.readFileSync(bundle.index,'utf8');
  const taken=new Set();
