@@ -1,11 +1,11 @@
 # ADR 0295: The separate Letterboxd claim producer is retired; unified admission writes the `letterboxd` claim
 
-**Status:** Proposed  
-**Original decision date:** unknown (no decision yet)  
+**Status:** Accepted  
+**Original decision date:** 2026-12-24  
 **Recorded at:** 2026-12-24  
-**Approval source:** not documented  
+**Approval source:** [Product Owner decision, recorded by the Controller](https://github.com/vladimino/iptv-watchlist/pull/2179#issuecomment-8041110989), 2026-12-24.  
 **Related work:** [AIR-559](https://trello.com/c/733sRAxu), [AIR-549](https://trello.com/c/BgwRv3uw), [AIR-624](https://trello.com/c/g3Ka7qFa)  
-**Supersedes:** [ADR 0184](0184-ratings-confirmed-letterboxd-claim-on-existing-film.md) (only once this record is Accepted)  
+**Supersedes:** [ADR 0184](0184-ratings-confirmed-letterboxd-claim-on-existing-film.md)   
 **Superseded by:** None
 
 ## Context
@@ -25,7 +25,7 @@ The producer is switched on (`LETTERBOXD_CLAIM_ACTIVATED=true`), so its callers 
 
 ## Decision
 
-Proposed:
+Accepted by the Product Owner on 24 December 2026:
 
 1. **Retire the separate claim producer.** ADR 0184, including its producer rule, backfill, `addOnly` repair write and its AIR-624 planner amendment, is superseded. No replacement repair path is built and the lineage rows are not backfilled to revive it.
 2. **One writer of new admission-time lid claims.** A lid is claimed by the unified admission commit (ADR 0241) from a Letterboxd-first proof. It reuses the one existing owner of the verified `tmdb` claim and adds the missing `letterboxd` claim, with all of ADR 0241's refusals.
@@ -70,11 +70,11 @@ Code removal only; it is reversible by restoring the code. No migration, flag, T
 
 ## Evidence
 
-- **Original decision:** not yet taken.
+- **Original decision:** Accepted 2026-12-24 ([decision record](https://github.com/vladimino/iptv-watchlist/pull/2179#issuecomment-8041110989)).
 - **Implementation:** none.
 - **Dated verification:** the 24 December 2026 diagnosis counts above; code statements read on `main` at `00b09322`.
 - **Uncertainty:** the counts are a dated observation; whether any current client marks a Film started by lid was not checked here.
 
 ## Follow-ups
 
-Owner decision on this record; then the inventory above under its own card.
+The inventory above under its own card.
