@@ -74,7 +74,7 @@ In the whole prediction store 212 pointers are at ≥ 4.5 and 481 qualify. The A
 
 Now covered by `tests/notification-reconciler.mjs`: 2,100 Films (inserts, then updates, in two statements of one batch); 50 new finds as 150 statements in batches of 90 and 60; the second batch fails. The pass answers `failed`, `last_success_at` does not move, every Film of the first batch has its episode, notification and reason, no Film of the second has any; the next pass writes the remaining 20 and repeats nothing. No behaviour changed.
 
-### Owner decision: a late attachment after a silent rebaseline (§4 and §5)
+### A late attachment after a silent rebaseline (§4 and §5): accepted
 
 ADR 0291 §5 says appearances during a pause are not announced by the bell or as finds. The rebaseline silences only Films with a known show at that moment. A Film that was unattached then, and is attached later in a generation published during the pause, gets its first episode with `episode_at` = that publication. The enabled floor of §4 is the *baseline* time and the setting's `enabled_at`, not the rebaseline, so the episode is not silent and can notify. Reproduced offline on 24 December by an ad hoc run, not a committed test (pause, rebaseline, then an attachment: one `find`). The first baseline has no such case, because that generation was published before `baseline_at`.
 
@@ -82,11 +82,11 @@ It needs all of: a pause over 48 hours, a Film unattached or stale at the rebase
 
 | Option | Effect | Cost |
 | --- | --- | --- |
-| **A. Accept and record it (recommended)** | Same class as the accepted launch leak of §5; at most a few notifications after an outage | None |
+| **A. Accept and record it (chosen)** | Same class as the accepted launch leak of §5; at most a few notifications after an outage | None |
 | B. Store the last rebaseline time and make it part of the enabled floor | Closes the case | One additive column (migration number, apply) and an ADR amendment |
 | C. Move `baseline_at` to the rebaseline time | Closes the case without a schema change | Changes what `baseline_at` means, and removes §5's allowance for a Film with no show at the rebaseline to collect reasons when it returns within the same episode; ADR amendment |
 
-Behaviour is unchanged until the owner decides.
+The Product Owner chose A on 24 December 2026: the case is accepted and the behaviour stays unchanged.
 
 ## Reproduce
 
