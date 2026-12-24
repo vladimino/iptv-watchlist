@@ -45,17 +45,6 @@ const CONFIRM=q(JSON.stringify({by:'owner',at:AT,source:'synthetic'}));
 let request=0;
 const retire=(file,filmId,movie,tv,lid)=>sqlite(file,`INSERT INTO tmdb_retirement_decision (request_id,film_id,kind,lid,movie_id,tv_id,evidence_json,confirmation_json,origin,payload_json,recorded_at) VALUES ('r${request++}',${q(filmId)},'retire',${q(lid)},${q(movie)},${q(tv)},'{}',${CONFIRM},'owner_request','{}',${q(AT)})`);
 const sha256=text=>crypto.createHash('sha256').update(text).digest('hex');
-// An owned ratings document, split as src/ratings-d1.js splits it (the etag is the SHA-256 of the joined text).
-function putDocument(file,key,value,{partBytes=60000}={}){
- const text=JSON.stringify(value),etag=sha256(text),parts=[];
- for(let at=0;at<text.length;at+=partBytes)parts.push(text.slice(at,at+partBytes));
- if(!parts.length)parts.push('');
- sqlite(file,`DELETE FROM ratings_document WHERE key=${q(key)};`+parts.map((body,part)=>`INSERT INTO ratings_document (key,part,body,etag,updated_at) VALUES (${q(key)},${part},${q(body)},${q(etag)},${q(AT)});`).join(''));
-}
-const record=(factKey,links,extra={})=>({schemaVersion:1,factKey,links:{letterboxd:links.letterboxd??null,tmdb:links.tmdb??null},redirectTo:null,migrating:null,...extra});
-const putRecord=(file,factKey,links,extra)=>putDocument(file,'letterboxd/facts/films/'+factKey+'.json',record(factKey,links,extra));
-const putLinks=(file,index)=>putDocument(file,'letterboxd/facts/links.json',index);
-const view=(file,alias,factKey,{watched=null,rating=null,known=0}={})=>sqlite(file,`INSERT OR REPLACE INTO ratings_view (alias_id,fact_key,watched,actual_rating,watchlist,rating_known,updated_at) VALUES (${q(alias)},${q(factKey)},${q(watched)},${q(rating)},NULL,${known},${q(AT)})`);
 const pointer=(file,storageId,rating,{sha='c'.repeat(64)}={})=>sqlite(file,`INSERT OR REPLACE INTO prediction_pointer (film_id,taste_profile_version,taste_profile_hash,fingerprint_hash,fingerprint_schema_version,prediction_prompt_version,predicted_rating,r2_key,content_sha256,updated_at,display_json) VALUES (${q(storageId)},3,'h','f',1,1,${q(rating)},${q('enrichment/films/'+storageId+'/predictions/x.json')},${q(sha)},${q(AT)},'{"band":"x"}')`);
 const show=(file,storageId,start,channel='ch1')=>sqlite(file,`INSERT INTO published_epg_show (programme_run_id,film_id,channel_id,start_ms,end_ms,channel,epg_title,basis,match_reason) VALUES ('${RUN}',${q(storageId)},${q(channel)},${start},${start+5400000},'Channel','T','programme',NULL)`);
 let snapshotVersion=0;
@@ -82,11 +71,6 @@ const fileSha=file=>sha256(fs.readFileSync(file));
 function world({lids=['l5'],links=null,records=true}={}){
  const file=blank();
  film(file,'film:tmdb:5',[['tmdb','5'],...lids.map(l=>['letterboxd',l])]);
- const index=links??Object.fromEntries([['tmdb:5','tmdb-5'],...lids.map(l=>['letterboxd:'+l,'tmdb-5'])]);
- putLinks(file,index);
- if(records)putRecord(file,'tmdb-5',{letterboxd:lids[0],tmdb:'5'});
- view(file,'tmdb_5','tmdb-5',{watched:1,rating:4,known:1});
- for(const l of lids)view(file,l,'tmdb-5',{watched:1,rating:4,known:1});
  return file;
 }
 
@@ -110,9 +94,6 @@ const readWith=async(file,id,predictionRead,options={})=>{const e=envOf(file,opt
 const worldOf=({lids=['l5'],ratings=true}={})=>{
  const file=blank();
  film(file,'film:tmdb:5',[['tmdb','5'],...lids.map(l=>['letterboxd',l])]);
- putLinks(file,Object.fromEntries([['tmdb:5','tmdb-5'],...lids.map(l=>['letterboxd:'+l,'tmdb-5'])]));
- putRecord(file,'tmdb-5',{letterboxd:lids[0],tmdb:'5'});
- if(ratings){view(file,'tmdb_5','tmdb-5',{watched:1,rating:4,known:1});for(const l of lids)view(file,l,'tmdb-5',{watched:1,rating:4,known:1});}
  return file;
 };
 

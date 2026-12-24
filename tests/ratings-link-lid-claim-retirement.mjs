@@ -72,7 +72,6 @@ const sha=c=>c.repeat(64);
 const evidence=()=>planIdentityEvidence({subject:{kind:'letterboxd_lid',value:'Ab1'},relation:'same_work',object:{kind:'tmdb_movie',value:'603'},polarity:'asserts',route:'ratings_diary',method:'page_check',sourceRoot:sha('e'),sourceRef:'check:Ab1',observedAt:STAMP});
 {
  const file=open(),env={DB:d1Standin(file,{exprDepth:100})};
- assert.equal(rows(file,"SELECT COUNT(*) AS n FROM ratings_document")[0].n,0,'no Ratings documents');
  const out=await admitUnified(env,{pair:{lid:'Ab1',tmdb:'603',kind:'page_check',proofDigest:sha('e'),title:'The Matrix',year:1999},evidence:await evidence(),now:()=>new Date().toISOString()});
  assert.deepEqual([out.outcome,out.id,out.added],['admitted','film:tmdb:603',['tmdb','letterboxd']],JSON.stringify(out));
  assert.deepEqual(rows(file,'SELECT scheme,value,trusted FROM film_external_id ORDER BY scheme'),[{scheme:'letterboxd',value:'Ab1',trusted:1},{scheme:'tmdb',value:'603',trusted:1}]);
@@ -80,7 +79,6 @@ const evidence=()=>planIdentityEvidence({subject:{kind:'letterboxd_lid',value:'A
  assert.equal(bridge.state,'ok',JSON.stringify(bridge));
  assert.equal(bridge.lid,'Ab1');
  assert.equal(bridge.tmdb,'603');
- assert.equal(rows(file,"SELECT COUNT(*) AS n FROM ratings_document")[0].n,0,'admission wrote no Ratings document');
 }
 
 console.log('ratings-link-lid-claim-retirement: ok');

@@ -61,7 +61,6 @@ const sqliteVersion=rows(schema,'SELECT sqlite_version() AS v')[0].v;
  const file=database();
  film(file,'film:tmdb:7',[['tmdb','7'],['letterboxd','lid7']]);
  film(file,'film:old:7');redirect(file,'film:old:7','film:tmdb:7');
- sqlite(file,"INSERT INTO ratings_view (alias_id,fact_key,watched,actual_rating,watchlist,rating_known,updated_at) VALUES ('tmdb_7','k',1,4.5,1,1,"+q(AT)+")");
  const before=JSON.stringify(counts(file));
  const world=env(file);
  const byId=await resolveFilmIdentity(world,'film:tmdb:7');

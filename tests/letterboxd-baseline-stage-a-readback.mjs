@@ -60,18 +60,15 @@ const OPEN = "INSERT INTO personal_stage (stage,state,generation,flip_generation
 const origin = (sha, at) => ({archiveSha256: sha, generatedAt: at, generatedAtSource: 'archive_name'});
 const item = (facts) => ({lid: 'a1', tmdb: '101', facts, effectiveOn: {}});
 const factRows = file => rows(file, "SELECT kind,observation_id,observed_at FROM personal_fact WHERE film_id='film:tmdb:101' ORDER BY kind");
-const factDoc = file => rows(file, "SELECT COUNT(*) AS n FROM ratings_document WHERE key='letterboxd/facts/films/tmdb-101.json'")[0].n;
 
 const open = setup(OPEN);
 const sha = 'a'.repeat(64);
 loseReceipt = true;
 await assert.rejects(() => Facts.commitBaselineChunk(open.env, {origin: origin(sha, '2026-11-01T00:00:00.000Z'), chunk: 0, items: [item({watched: true, rating: 4})]}), error => error.message === 'injected receipt loss');
 assert.equal(factRows(open.file).length, 2, 'the relational rows landed before the lost receipt');
-assert.equal(factDoc(open.file), 0, 'the legacy fact document was not written');
 const committed = await Facts.commitBaselineChunk(open.env, {origin: origin(sha, '2026-11-01T00:00:00.000Z'), chunk: 0, items: [item({watched: true, rating: 4})]});
 assert.equal(committed.replay, false);
 assert.equal(committed.entries[0].relational, true);
-assert.equal(factDoc(open.file), 0);
 const replay = await Facts.commitBaselineChunk(open.env, {origin: origin(sha, '2026-11-01T00:00:00.000Z'), chunk: 0, items: [item({watched: true, rating: 4})]});
 assert.equal(replay.replay, true);
 assert.equal(factRows(open.file).length, 2);
@@ -93,7 +90,6 @@ await assert.rejects(() => Facts.commitBaselineChunk(mismatch.env, {origin: orig
 const moved = setup(OPEN);
 holdBeforeReadback = true;
 await assert.rejects(() => Facts.commitBaselineChunk(moved.env, {origin: origin('f'.repeat(64), '2026-11-01T00:00:00.000Z'), chunk: 0, items: [item({watched: true, rating: 4})]}), error => error.code === 'readback_failed');
-assert.equal(rows(moved.file, "SELECT COUNT(*) AS n FROM ratings_document WHERE key LIKE 'letterboxd/imports/%receipt.json'")[0].n, 0);
 assert.equal(rows(moved.file, "SELECT state FROM personal_stage WHERE stage='A'")[0].state, 'held');
 
 const raised = setup(OPEN);
