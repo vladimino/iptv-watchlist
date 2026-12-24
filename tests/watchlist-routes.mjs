@@ -1051,12 +1051,14 @@ await nonFunctional('watchlist-cast-cohort',async()=>{
  };
  const prepare=async mode=>{
   const made=await arrange({typed:true,cohort:cohortSize,admitted:400,canonical:'trusted',storedCast:true});
-  made.db.sql(castSql(mode));
+  // The production state the Finds page needs (AIR-1039): Stage A open at its flip, and below the listing evidence sealed at the last published list.
+  made.db.sql(STAGE_A_OPEN_SQL+castSql(mode));
   await grow(made,900);
   await grow(made,cohortSize);
   await settle(made);
   const pending=Number(made.db.sql("SELECT COUNT(*) AS n FROM watchlist_admission_pending WHERE state='pending'")[0].n);
   assert.equal(pending,0,'every cohort admission is settled');
+  made.db.sql(LISTING_SEALED_SQL);
   const start=NOW-3600000,end=NOW+3600000;
   const offer={id:'tmdb_91',tmdbId:'91',canonicalIdentity:'tmdb:91',title:'Off List',original:'Off List',year:2020,runtime:100,genres:[],directors:[{id:'actor/old',name:'Legacy'}],actors:[{id:'actor/old2',name:'Stored'}],shows:[{channelId:'c1',channel:'Ch 1',start,end}],showsProgrammeRunId:RUN2};
   const profileBody=JSON.parse(made.bucket.objects.get('enrichment/profile/current.json').text);

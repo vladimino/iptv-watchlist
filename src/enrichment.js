@@ -2904,12 +2904,20 @@ async function footerViewIndex(env,docs){
  if(!stillOpen){const error=new Error('footer_index_authority_moved');error.code='footer_index_authority_moved';throw error;}
  return footerIndexProjection(Object.fromEntries(Object.entries(derived).map(([id,item])=>[id,footerPick(item,FOOTER_INDEX_FIELDS)])));
 }
+// The Personal keys and facts of the `film_id` readers (footer index, enrichment view): the watched and rated Films of the relational Personal facts under their trusted keys, from the reader the legacy footer uses
+// (`RatingsD1.overlayFactView`, pages of 300). `derivedViewIndex({ratingsOnly:true})` holds no fact: it is the gate, asked before and after the pages, so a Ratings domain that is not open or a recorded Stage A
+// flip that is not open refuses with its typed code and is never counted as "no facts".
+async function personalFactIndex(env){
+ const index=await RatingsD1.overlayFactView(env,await derivedViewIndex(env,{ratingsOnly:true}));
+ await derivedViewIndex(env,{ratingsOnly:true});
+ return index;
+}
 // AIR-921 (ADR 0245 P17e): the footer's view index at the `film_id` route. The candidates are the published programme, catalog and watchlist ids (with each catalog Film's TMDB key) and every Personal key;
 // their prediction facts are read through the view scope (the shared identity proof, the 0064 tables by canonical film.id, one route observation) and the Personal facts come from the Ratings domain. A key with
 // neither fact is not listed. The projection is the legacy footer projection, so every block reads the same fields on both routes.
 async function canonicalFooterIndex(env,scope,documents,stages=null){
  const started=Date.now(),timings={};
- const personal=await derivedViewIndex(env,{ratingsOnly:true});
+ const personal=await personalFactIndex(env);
  if(stages)stages.index_personal=Date.now()-started;
  const keys=new Set([...canonicalIdentityIds(documents),...Object.keys(personal||{})]);
  for(const doc of documents)if(doc&&typeof doc==='object'&&!Array.isArray(doc.films))for(const item of Object.values(doc))if(/^[1-9]\d{0,11}$/.test(String(item?.tmdbId??'')))keys.add('tmdb_'+item.tmdbId);
@@ -4966,7 +4974,7 @@ async function canonicalEnrichmentView(env,scope){
  await scope.still();
  return body;
 }
-async function personalViewIndex(env){return overlayRatingsSeed(await derivedViewIndex(env,{ratingsOnly:true}));}
+async function personalViewIndex(env){return overlayRatingsSeed(await personalFactIndex(env));}
 const predictionBenchmarkKey=id=>ENRICHMENT_KEY+'benchmarks/'+encodeURIComponent(id)+'.json';
 async function predictionBenchmarkStart(env){
  const [profile,index,report,catalog]=await Promise.all([loadJSON(env,profileKey),loadJSON(env,ENRICHMENT_KEY+'view-index.json'),loadJSON(env,'programme.json'),loadJSON(env,'epg/discovered-films.json')]);if(!profile)return json({error:'No profile'},409);
