@@ -118,6 +118,21 @@ Each Film carries `availability`, `coverage` and its own `reasons`; these follow
 
 The content digest in the Admin `pin` covers the published document only: a show assigned within one generation does not make an open page stale (no 409). A failed read of the assigned shows does not close Admin with a 503. Nothing else changes. Rollback is a code revert; no data or flag is involved. Test: `tests/admin-availability-consumer.mjs`; [measured cost](../../evidence/availability-admin-consumer-air-857-2026-12-22.md).
 
+**Temporary bridges: retirement status (AIR-858, [ADR 0248](../../adr/0248-availability-is-the-published-generation-related-to-film-id-at-write-and-read-by-film-id.md) decision 14).** Each bridge is removed only when nothing reaches it.
+
+| Bridge | State | Why it remains |
+| --- | --- | --- |
+| `storageIds` showing statement of the Film aggregate | Retired (E5a) | Storage-id spellings stay for predictions, history and aliases, which are not availability |
+| `PublishedEpg.memberTmdbOwners` and its cache | Retired (AIR-858); `tests/film-search-s10-retirement.mjs` fails if it returns | Its trust rule stays in `memberSourceRefs`, which the publisher uses for typed source references |
+| Admin snapshot decoding of shows | Retired (E5e) | |
+| `completedShowsByTmdb` / `withCompletedShows` | Live | Finds, the Prediction queue, the footer and coverage reads still use them |
+| Show decoding in the Prediction queue (`src/enrichment.js`) | Live | The `film.id` relations (E5b) are dormant; the cutover is AIR-891 |
+| Show reads of Discovery's Hot rows (`nextHotRows`) and `sealedMemberTmdb` as a binding input | Live | Not retired by this step |
+| `scripts/availability-parity.mjs` and its test | Kept | It compares the live legacy answers with the `film.id` read; it goes with the last of them |
+| `discovery_admission` show fields; v1 tables `film_show`, `film_generation`, `film_epg_last_airing` | Not traced by this step | The tables are still named by `src/epg-repository.js`, `src/generation-stage.js` and `src/canonical-mutations.js` |
+
+Permanent, never part of this retirement: the programme view composer, the publisher's own sealed reads and mirror repair.
+
 **The «Программа» window (AIR-1041; [ADR 0284](../../adr/0284-programme-section-choose-films-by-tv-channel.md)). Served by [`GET /api/guide/index`](../api/guide.md).** `readGuideWindow(env, {nowMs})` is the same read over `[now − 72 h, now + 168 h)` (`availabilityWindowRange(asOf, {futureMs})`; every other caller keeps 24 hours), with the same states, reasons, row cap, gate and batch of 9 statements, and `no_published_generation` for an open marker with no pinned run. Its rows are the effective rows of [ADR 0267](../../adr/0267-finds-keep-the-last-replayed-discovery-slots-until-the-pinned-run-replays.md), by the shared text of `src/published-epg.js`: every row of the pinned run and, until that run is marked replayed, the carried `discovery` rows of the newest earlier marked run, the pair of runs taken by subquery inside the batch. The answer adds `shows` (`{filmId, channelId, channel, startMs, endMs, matchReason, basis}`, one per start, channel and survivor, ordered by start, channel, Film; accepted rows only), limits `films` to those with a show, and adds `epoch`, an opaque string of pinned run, generation, carry run and replay mark. `readGuideEpoch(env)` reads the epoch alone in one statement. Channel names and categories of the channel catalog are not joined here. Tests: `tests/guide-window.mjs`.
 
 ### Availability of a list, for the search

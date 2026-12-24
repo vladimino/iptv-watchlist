@@ -82,8 +82,8 @@ const member=id=>({id,title:'T '+id,original:'T '+id,year:2001,runtime:100,genre
   for(const migration of names)db.sql(fs.readFileSync('migrations/'+migration+'.sql','utf8'));
   return {db,statementsSeen};
  };
- // AIR-940: this harness loads worker.js without FilmDetailRoute, so every HTML `/film/<id>` fails closed as 200. Membership and memberTmdbOwners are not the HTTP decision.
- // Identity HTML status against a published generation is tests/film-detail-route.mjs. memberTmdbOwners stays for EPG.
+ // AIR-940: this harness loads worker.js without FilmDetailRoute, so every HTML `/film/<id>` fails closed as 200. Membership is not the HTTP decision.
+ // Identity HTML status against a published generation is tests/film-detail-route.mjs.
  {
   const {db:docDb,statementsSeen:docSeen}=mkdb('published-doc');
   docDb.sql("UPDATE published_epg_authority SET mode='d1' WHERE id=1");
@@ -108,7 +108,7 @@ const member=id=>({id,title:'T '+id,original:'T '+id,year:2001,runtime:100,genre
     assert.equal((await doc(id,method)).status,200,method+': '+id+' fails closed as 200 without FilmDetailRoute');
    }
   }
-  // EPG still pins the snapshot and fences a stale generation. HTML status does not follow the owner map.
+  // A replacement in the same run advances the generation, and HTML status does not follow membership.
   {
    const PE=vm.runInContext('PublishedEpg',world),env={DB:docDb,BUCKET:docBucket};
    const linked=(id,t)=>({...member(id),tmdbId:t,tmdbLink:{status:'resolved',link:{type:'movie',id:t}}});
@@ -122,8 +122,6 @@ const member=id=>({id,title:'T '+id,original:'T '+id,year:2001,runtime:100,genre
    await PE.saveWatchlist(env,watch([member('only-watchlist'),member('tmdb_556'),linked('twin-7a','7'),linked('twin-7b','7')]),{now});
    assert.equal((await doc('tmdb_7')).status,200,'two owners and a catalog hit still fail closed as 200 here');
    await PE.saveWatchlist(env,watch([member('only-watchlist'),member('tmdb_556')]),{now});
-   const live=await PE.currentGeneration(env);
-   await assert.rejects(()=>PE.memberTmdbOwners(env,live.programmeRunId,live.generation-1),/published_epg_fence/,'a stale generation is fenced');
   }
   assert.ok((await doc('heat-1995')).text.includes('shell'),'the shell is still served on GET');
   {

@@ -250,8 +250,8 @@ const resolvedDisplay=async ids=>({titles:new Map(ids.map(id=>[id,{value:'Жар
 }
 
 // ---- AIR-940 (S10): live HTML `/film/<id>` status is the identity verdict's htmlStatus once FilmDetailRoute
-//      is scoped. Without it the Worker fails closed as HTML 200 (absence is not proven). Membership and
-//      memberTmdbOwners are not the HTTP decision. Bases: ADR 0243 decision 5. ----
+//      is scoped. Without it the Worker fails closed as HTML 200 (absence is not proven). Membership of a
+//      published generation is not the HTTP decision. Bases: ADR 0243 decision 5. ----
 {
  const G='22222222-2222-4222-8222-222222222222';
  const mem=new Map();

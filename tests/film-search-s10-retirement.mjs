@@ -1,7 +1,8 @@
 // AIR-940 (ADR 0243 S10): inventory that the leftover search/status dual paths are gone.
 // Zero hits: private Latin NFD folds in Main and Admin, consumer constants, Admin `?search=canonical` dual path,
 // document-based HTML status. Retained on purpose: Finds `findsTitleKey`, queue snapshot `AdminQuery.searchFilms`,
-// EPG `memberTmdbOwners`, programme browsing.
+// programme browsing. The EPG owner map
+// `memberTmdbOwners` and its cache are retired (AIR-858, ADR 0248 decision 14) and must not return.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -163,7 +164,11 @@ const leftoverAppVm = walk('tests').filter(file => {
   return false;
 });
 assert.deepEqual(leftoverAppVm, [], 'app.js VMs must load FilmSearch first: ' + leftoverAppVm.join('; '));
-assert.match(read('src/published-epg.js'), /export async function memberTmdbOwners/, 'EPG owner map is retained');
+// AIR-858 exit proof: no runtime file may define, call or name the retired document-decoding owner map or its cache.
+const ownerMap = walk('src').concat(walk('public')).filter(file => /memberTmdb(Owners|Cache)/.test(read(file)));
+assert.deepEqual(ownerMap, [], 'the retired EPG owner map is back: ' + ownerMap.join('; '));
+// The trust rule it shared with the publisher stays on the typed source reference.
+assert.match(read('src/published-epg.js'), /export function memberSourceRefs\(film\)\{[\s\S]*?link\?\.status==='resolved'&&link\.link\?\.type==='movie'/, 'publisher source refs keep the trust rule');
 
 const adminRead = read('src/admin/read.js');
 assert.match(adminRead, /if\(queue===null\)return adminError\('invalid_query',400\)/, 'GET /api/admin/films?q= without a queue is refused before any read');
