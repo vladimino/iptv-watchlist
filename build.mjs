@@ -113,6 +113,7 @@ writeAtomic('dist/server/index.js',[
  // AIR-1035: film.personal_updated_at; the writers below use it.
  scopedImports('src/personal-updated.js','PersonalUpdated','const {database}=FilmPersonAuthority;'),
  // ADR 0285: the «Особо жду» preference; canonical-mutations (merge) and letterboxd-facts (manual mark) below use it.
+ scopedImports('src/channel-favourites.js','ChannelFavourites','const {database}=FilmPersonAuthority;'),
  scopedImports('src/film-anticipation.js','FilmAnticipation','const {database,many,one}=FilmPersonAuthority;\nconst madridDayKey=(...args)=>OrchestrationPolicy.madridDayKey(...args);'),
  scopedImports('src/prediction-lid-only-exclusion.js','PredictionLidOnly','const {database,failed,many}=FilmPersonAuthority;'),
  scoped('src/catalog-enrichment-plan.js','CatalogEnrichmentPlan'),

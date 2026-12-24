@@ -128,8 +128,8 @@ await browser(web.env,'/api/admin/settings/catalog-enrichment','catalog_enrichme
 
 const failed=await preview(env,{action:'catalog_enrichment_retry',enrichmentFilmId:'film:a'});
 const expectedRows=failed.rows.map(({reason,...row})=>row);
-await refused(env,()=>confirm(env,'catalog_enrichment_retry',{enrichmentFilmId:'film:a',expectedRows:[{...expectedRows[0],updatedAt:'2026-01-01T00:00:00.000Z'}]}),'stale_rows');
-const retried=await done(env,'catalog_enrichment_retry',{enrichmentFilmId:'film:a',expectedRows});
+await refused(env,()=>confirm(env,'catalog_enrichment_retry',{enrichmentFilmId:'film:a',enrichmentRows:[{...expectedRows[0],updatedAt:'2026-01-01T00:00:00.000Z'}]}),'stale_rows');
+const retried=await done(env,'catalog_enrichment_retry',{enrichmentFilmId:'film:a',enrichmentRows:expectedRows});
 assert.equal(retried.result.data.outcome,'applied');
 assert.equal((await unchanged(env,()=>run(env,'catalog_enrichment_retry',retried.confirmation))).data.replayed,true);
 await browser(web.env,'/api/admin/settings/catalog-enrichment','catalog_enrichment_settings',{action:'retry',filmId:'film:a',expectedRows,requestId:'web-request-6'});

@@ -4,10 +4,10 @@
 const text=max=>({type:'string',minLength:1,maxLength:max});
 const objects=max=>({type:'array',maxItems:max,items:{type:'object'}});
 const properties={
- groups:objects(100),entries:objects(4000),sourceSha256:{type:'string',pattern:'^[0-9a-f]{64}$'},expectedRevision:{type:'integer',minimum:0,maximum:1000000000},
+ groups:objects(100),entries:objects(4000),sourceSha256:{type:'string',pattern:'^[0-9a-f]{64}$'},expectedRevision:{type:'integer',minimum:0,maximum:Number.MAX_SAFE_INTEGER},
  channelId:text(200),policy:{type:'string',enum:['deny_all','discover','known_only','']},categoryKey:{type:'string',maxLength:160},note:{type:'string',maxLength:500},
  enrichmentControl:{type:'string',enum:['pause','resume']},enrichmentFilmId:{type:'string',pattern:'^film:[A-Za-z0-9:._-]{1,190}$'},enrichmentPart:{type:'string',enum:['core','credits','localization']},
- enrichmentSource:{type:'string',enum:['letterboxd','tmdb','wikidata']},expectedRows:objects(60),personExecutor:{type:'string',enum:['on','off']},
+ enrichmentSource:{type:'string',enum:['letterboxd','tmdb','wikidata']},enrichmentRows:objects(60),personExecutor:{type:'string',enum:['on','off']},
  lane:{type:'string',enum:['diary_identity','diary_backlog','watchlist_admission']},lids:{type:'array',minItems:1,maxItems:50,items:{type:'string',pattern:'^[A-Za-z0-9_-]{1,80}$'}},
  ownerDecision:{type:'string',enum:['requeue','dismiss']},why:text(200),checkVersion:text(200),ledgerRows:objects(50),slugs:{type:'object'},lid:{type:'string',pattern:'^[A-Za-z0-9_-]{1,80}$'},
 };
@@ -101,11 +101,11 @@ const enrichmentRows=async(filmId,env)=>{
  const rows=(await env.DB.prepare('SELECT part,source,slot,status,reason,updated_at FROM catalog_enrichment_state WHERE film_id=? ORDER BY part,source,slot').bind(filmId).all()).results||[];
  return Response.json({filmId,rows:rows.map(row=>({part:row.part,source:row.source,slot:Number(row.slot),status:row.status,reason:row.reason,updatedAt:row.updated_at}))});
 };
-const retryInput=(args,requestId)=>catalogEnrichmentRequest({action:'retry',filmId:args.enrichmentFilmId,part:args.enrichmentPart,source:args.enrichmentSource,expectedRows:args.expectedRows,requestId});
+const retryInput=(args,requestId)=>catalogEnrichmentRequest({action:'retry',filmId:args.enrichmentFilmId,part:args.enrichmentPart,source:args.enrichmentSource,expectedRows:args.enrichmentRows,requestId});
 register({
- name:'catalog_enrichment_retry',summary:'retry the failed Catalog Enrichment rows of one Film (enrichmentFilmId; expectedRows are the preview rows)',
+ name:'catalog_enrichment_retry',summary:'retry the failed Catalog Enrichment rows of one Film (enrichmentFilmId; enrichmentRows are the preview rows)',
  preview:{required:['enrichmentFilmId'],read:({enrichmentFilmId},env)=>enrichmentRows(enrichmentFilmId,env)},
- confirm:{required:['enrichmentFilmId','expectedRows'],optional:['enrichmentPart','enrichmentSource']},
+ confirm:{required:['enrichmentFilmId','enrichmentRows'],optional:['enrichmentPart','enrichmentSource']},
  capability:capability('catalog_enrichment_retry',10),
  async observe(args,env){
   const input=retryInput(args,args.idempotencyKey);
