@@ -1592,10 +1592,13 @@ function epgPolicyEventFields(report){
  else if(registration&&!registration.ok)fields.warning={code:'channel_registration_failed',reason:registration.reason??null};
  return fields;
 }
-// AIR-1108: the programme horizon of the published films, earliest show start to latest show end (start when it has no end). Omitted without shows.
+// AIR-1108: the programme horizon. The scan already measures the whole feed (earliest and latest programme start); a report without those two facts falls back to
+// the shows of the published films (earliest start to latest end). Omitted when neither is known.
 function epgHorizonFields(report){
  let from=Infinity,to=-Infinity;
- for(const film of report.films)for(const show of film.shows||[]){const start=Number(show.start),end=Number(show.end);if(!Number.isFinite(start))continue;from=Math.min(from,start);to=Math.max(to,Number.isFinite(end)&&end>start?end:start);}
+ const feedFrom=report.stats?.epgStart,feedTo=report.stats?.epgEnd;
+ if(Number.isFinite(feedFrom)&&Number.isFinite(feedTo)&&feedFrom<=feedTo){from=feedFrom;to=feedTo;}
+ else for(const film of report.films)for(const show of film.shows||[]){const start=Number(show.start),end=Number(show.end);if(!Number.isFinite(start))continue;from=Math.min(from,start);to=Math.max(to,Number.isFinite(end)&&end>start?end:start);}
  return Number.isFinite(from)?{programmeFrom:new Date(from).toISOString(),programmeTo:new Date(to).toISOString()}:{};
 }
 function epgEvent(report,id){const cutoff=Date.parse(report.updatedAt);const archive=f=>f.shows.some(s=>s.start>=cutoff-72*3600000&&s.start<cutoff),future=f=>f.shows.some(s=>s.start>=cutoff&&s.start<cutoff+24*3600000);return {id,type:'epg',at:report.updatedAt,films:report.stats.uniqueFilms??report.films.filter(f=>f.shows?.length).length,archive:report.films.filter(archive).length,future:report.films.filter(future).length,broadcasts:report.films.reduce((n,f)=>n+f.shows.length,0),...epgHorizonFields(report),...epgPolicyEventFields(report)};}

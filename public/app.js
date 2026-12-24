@@ -4014,7 +4014,20 @@ function catalogEnrichmentEpisodeCard(event){
  if(counts.errors==null&&observed('errors')!=null)rows.push(['Наблюдались ошибки обогащения (неполный шаг)',num(observed('errors'))]);
  const notes=event.report==='progress'?[]:[`Причина остановки: ${stop?`<code>${stop}</code>${stops[stop]?` — ${stops[stop]}`:''}`:'не указана'}.`,...enrichmentSourceNotes(event,num)];
  if(event.report==='progress')notes.push(...enrichmentSourceNotes(event,num));
- return {title,lines:enrichmentProblemLines(counts),rows,notes};
+ if(rows.some(([label])=>label==='Обработок фильма'))notes.push(event.report==='progress'?'«Обработок фильма» — сумма шагов за завершённый час UTC, не число разных фильмов и не итог эпизода.':event.report==='transition'?'«Обработок фильма» — шаги тика первого наблюдения, не число разных фильмов и не итог эпизода.':'«Обработок фильма» — сумма шагов за эпизод, не число разных фильмов.');
+ if(event.report==='transition')notes.push('Это первое наблюдение проблемы в эпизоде, а не итог эпизода.');
+ if(person)notes.push('Персоны: это подтверждённые записи за час, не число изменённых Персон — запись могла совпасть с прежним значением.');
+ return {title,lines:[enrichmentScopeLine(event),...enrichmentProblemLines(counts)],rows,notes};
+}
+// What the card covers, visible up front: a completed hour, the whole work, or the first observation of a problem.
+function enrichmentScopeLine(event){
+ if(event.report==='final')return 'Итог работы';
+ if(event.report==='transition')return 'Первое наблюдение';
+ const key=/^(\d{4})(\d{2})(\d{2})t(\d{2})$/.exec(typeof event.hour==='string'?event.hour:'');
+ const from=Number.isFinite(Date.parse(event.from))?Date.parse(event.from):key?Date.UTC(+key[1],key[2]-1,+key[3],+key[4]):NaN;
+ if(!Number.isFinite(from))return 'За час';
+ const until=Number.isFinite(Date.parse(event.until))?Date.parse(event.until):from+3600000,time=ms=>madridStamp(ms,{hour:'2-digit',minute:'2-digit'});
+ return `За час, ${time(from)}–${time(until)}`;
 }
 function catalogEnrichmentCard(event){
  if(event.report==='transition'||event.report==='final'||event.report==='progress')return catalogEnrichmentEpisodeCard(event);
@@ -4028,6 +4041,7 @@ function catalogEnrichmentCard(event){
  if(eventInt(event.durationMs)){const seconds=Math.round(event.durationMs/1000);rows.push(['Длительность',seconds>=60?`${Math.floor(seconds/60)} мин ${seconds%60} с`:`${seconds} с`]);}
  const prov=event.provenance&&typeof event.provenance==='object'?event.provenance:null;
  const notes=[`Причина остановки: ${stop?`<code>${stop}</code>${stops[stop]?` — ${stops[stop]}`:''}`:'не указана'}.`,`Операций SQL: ${num(counts.statements)} · шагов: ${num(counts.steps)} · записано сразу: ${num(counts.committedLive)} · фоном: ${num(counts.committedBackground)} · уступок: ${num(counts.yields)} · расхождений: ${num(counts.disagreements)}.`,...enrichmentSourceNotes(event,num)];
+ notes.push('«Единицы» — записанные единицы работы; «обработки фильма» — шаги этого запуска, не обязательно разные фильмы, и они не складываются в итог цепочки.');
  if(prov)notes.push(`Происхождение полей: предложено ${num(prov.offered)}, заполнено ${num(prov.fills)}, принято ${num(prov.adoptions)}, заменено ${num(prov.replacements)}, согласовано ${num(prov.agreed)}.`);
  return {title,lines:enrichmentProblemLines(counts),rows,notes};
 }
@@ -4061,9 +4075,12 @@ function canonicalProducerCard(event){
  if(event.runRecorded===false)notes.push('Проход остановился до записи прогона: числа неизвестны.');
  if(outcome==='stopped'){
   notes.push(`Код остановки: ${reason?`<code>${reason}</code>`:'не указан'}${klass?` · класс: <code>${klass}</code>`:''}.`);
-  notes.push(event.recovery==='eligible'?'На момент остановки допускала повтор с сохранённого места (в пределах лимита попыток и окна повторов). Это не обещание.':event.recovery==='owner'?'Автоматически не продолжится.':'Возможность восстановления не определена.');
+  notes.push(event.recovery==='eligible'?'На момент остановки допускала повтор с сохранённого места (в пределах лимита попыток и окна повторов). Это не обещание: если часовой запуск откажет в повторе этой программы, будет отдельное событие; программа, вытесненная новой публикацией, не повторяется и отдельного события не получает.':event.recovery==='owner'?'Автоматически не продолжится.':'Возможность восстановления не определена.');
  }
  if(outcome==='held')notes.push(`Остановка ${reason?`<code>${reason}</code> `:''}больше не повторяется автоматически: лимит попыток или окно повторов исчерпаны.${klass?` Класс: <code>${klass}</code>.`:''}`);
+ if(eventInt(event.passNo)&&event.passNo>1)notes.push('Счётчики включают более ранние проходы этого поколения.');
+ if(outcome==='superseded')notes.push('Цепочка этой программы закрыта; работу продолжит цепочка новой программы.');
+ if(outcome==='repaired')notes.push('Один отчёт за завершённый проход восстановления. Ноль оставшихся источников этого поколения не означает, что весь каталог актуален: это видно только по «Открыто покрытие».');
  notes.push(`Эпоха: ${num(chain.epoch)} · передачи: ${num(chain.handoffs)} · перехваты: ${num(chain.takeovers)} · перезапуски: ${num(chain.relaunches)} · переоткрытия: ${num(chain.reopens)} · попытки восстановления: ${num(chain.recoveryAttempts)}.`);
  return {title,lines,rows,notes};
 }
@@ -4101,7 +4118,7 @@ function discoveryCard(event){
   const num=v=>eventCount(v),incomplete=event.incomplete===true||!eventInt(event.checked)||!eventInt(event.added);
   const empty=event.queueEmpty===true&&!incomplete,queue=empty?'пуста':eventInt(event.remaining)?String(event.remaining):event.queueUnreadable===true?'не удалось прочитать':'неизвестно';
   const status=event.status,added=incomplete?null:event.added,checked=incomplete?null:event.checked;
-  const title=incomplete?'Отчёт за час неполный'
+  const state=incomplete?'Отчёт за час неполный'
    :status==='failed'?'Discovery остановлен после повторных ошибок'
    :status==='stalled'?'Discovery остановлен: восстановление просрочено, очередь не разобрана'
    :status==='waiting'?'Discovery ждёт повтора'
@@ -4110,7 +4127,6 @@ function discoveryCard(event){
    :status==='interrupted'?'Discovery прерван и сам не продолжится'
    :status==='empty'||empty?'Очередь Discovery пуста'
    :status==='idle'?'Discovery не работает: запуска не требовалось'
-   :added>0?foundTitle(added)
    :checked>0?'Новых фильмов не найдено'
    :status==='running'?'Discovery запущен, полезного прогресса за час нет'
    :'Новых результатов за час нет';
@@ -4119,7 +4135,9 @@ function discoveryCard(event){
   const rows=[['Новых фильмов',num(added)],['Разобрано наблюдений',num(checked)],['Осталось в очереди',queue]];
   if(!incomplete)rows.push(['Повторно использовано',num(event.reused)],['Отсеяно',num(event.screenedOut)],['Запросов к TMDB',num(event.tmdbCalls)]);
   if(from)rows.push(['Период с',from]);
-  return {title,lines:[line,!incomplete&&added>0&&!title.startsWith('Найден')?foundTitle(added):null],rows,notes:!incomplete&&event.queueUnreadable===true&&!empty?['Остаток очереди сейчас прочитать не удалось; найденное за период посчитано.']:[]};
+  // Films found are the news; a problem state of the same hour moves to the second line. «Новых фильмов не найдено» is never said beside a find.
+  const found=added>0,title=found?foundTitle(added):state,problem=found&&['failed','stalled','waiting','blocked','interrupted'].includes(status)?state:null;
+  return {title,lines:[problem,line],rows,notes:!incomplete&&event.queueUnreadable===true&&!empty?['Остаток очереди сейчас прочитать не удалось; найденное за период посчитано.']:[]};
  }
  if(event.kind==='resumed'){
   // ADR 0239: the start of a work episode. The remaining count is shown only when it is a strict non-negative integer. A start record without `status=running` confirms no start.
@@ -4137,16 +4155,16 @@ function discoveryCard(event){
   return {title:paused?DISCOVERY_EPG_PAUSE_TITLE:'Отчёт за час не удалось сформировать',lines:[state?`${state}.`:null,paused?fault:null],notes:[paused?'Пауза снимается, когда обновление программы опубликовано и подтверждено как завершённое. Если за этот период что-то было найдено, оно войдёт в следующий отчёт.':'Если за этот период что-то было найдено, оно войдёт в следующий успешный отчёт.']};
  }
  const known=eventInt(event.remaining),empty=event.queueEmpty===true,added=eventInt(event.added)?event.added:null,checked=eventInt(event.checked)?event.checked:null;
- const title=event.kind==='empty'?'Очередь Discovery пуста'
+ const state=event.kind==='empty'?'Очередь Discovery пуста'
   :event.status==='superseded'?'Прогон Discovery прерван: вышла новая программа'
   :event.status==='failed'?'Прогон Discovery остановлен после повторных ошибок'
   :event.status==='stopped'?'Прогон Discovery остановлен'
-  :added>0?foundTitle(added)
   :checked>0?'Новых фильмов не найдено'
   :empty?'Очередь Discovery пуста':'Новых изменений нет';
  const rows=[['Новых фильмов',eventCount(added)],['Разобрано наблюдений',eventCount(checked)],['Осталось в очереди',empty?'пуста':known?String(event.remaining):'неизвестен']];
  if(event.kind!=='empty')rows.push(['Повторно использовано',eventCount(event.reused)],['Отсеяно',eventCount(event.screenedOut)],['Запросов к TMDB',eventCount(event.tmdbCalls)]);
- return {title,lines:[event.kind==='empty'?'Новых изменений нет.':checked!==null?`${checkedText(checked)}, ${empty?'очередь пуста':known?`в очереди ${event.remaining}`:'остаток очереди неизвестен'}`:null],rows};
+ const found=added>0,title=found?foundTitle(added):state,problem=found&&['superseded','failed','stopped'].includes(event.status)?state:null;
+ return {title,lines:[problem,event.kind==='empty'&&!found?'Новых изменений нет.':checked!==null?`${checkedText(checked)}, ${empty?'очередь пуста':known?`в очереди ${event.remaining}`:'остаток очереди неизвестен'}`:null],rows};
 }
 // AIR-543 (ADR 0179): the weekly catalog poster report. Fixed text chosen by `outcome`: a deferred report is never shown as a final success.
 function postersCard(event){

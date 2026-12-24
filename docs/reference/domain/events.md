@@ -28,11 +28,12 @@ The per-type sections below define what each event states. Where they quote an o
 
 | Card | Visible |
 | --- | --- |
-| EPG | «N фильмов из watchlist в программе», «Программа с D по D месяц», «A в архиве · F в ближайшие сутки». `programmeFrom` / `programmeTo` are the earliest show start and the latest show end of the published report; a stored event without them shows no horizon line |
+| EPG | «N фильмов из watchlist в программе», «Программа с D по D месяц», «A в архиве · F в ближайшие сутки». `programmeFrom` / `programmeTo` are the earliest and latest programme start of the whole scanned feed (`stats.epgStart` / `epgEnd`; without them, the shows of the published films); a stored event without them shows no horizon line |
 | Predictions | Every predicted film with its predicted rating (number first, «4 ★»); sources and failures are folded |
 | Watchlist | «Просмотрен» (with rating), «Удалён из списка», «Добавлены», and the total |
 | Ratings | New and changed ratings; «3 → 4,5 ★» only when the old value is stored. Views without a rating and ratings written to a removal event are folded |
-| Discovery | Counts only, no film list |
+| Discovery | «Найдено N новых фильмов» whenever films were found (a problem state and the queue follow), no film list |
+| Metadata | The scope up front: «За час, HH:MM–HH:MM», «Итог работы» or «Первое наблюдение» |
 | Catalog update | «Обновлено N записей каталога», «Проверено M за H ч M мин» |
 
 ## Taste-profile publication

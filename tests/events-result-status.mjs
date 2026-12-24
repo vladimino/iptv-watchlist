@@ -370,6 +370,18 @@ assert.equal(run("withEventResult('/events?result=error&result=warning','success
  const fields=horizon({films:[{shows:[{start:at('2026-12-23T20:00:00Z'),end:at('2026-12-23T22:00:00Z')}]},{shows:[{start:at('2026-12-21T10:00:00Z')},{start:at('2026-12-31T18:00:00Z'),end:at('2026-12-31T20:00:00Z')}]}]});
  assert.equal(fields.programmeFrom,'2026-12-21T10:00:00.000Z');assert.equal(fields.programmeTo,'2026-12-31T20:00:00.000Z');
  assert.equal(Object.keys(horizon({films:[{shows:[]},{}]})).length,0,'no shows, no horizon');
+ const feed=horizon({stats:{epgStart:at('2026-12-18T00:00:00Z'),epgEnd:at('2027-01-03T12:00:00Z')},films:[{shows:[{start:at('2026-12-23T20:00:00Z')}]}]});
+ assert.equal(feed.programmeFrom+' '+feed.programmeTo,'2026-12-18T00:00:00.000Z 2027-01-03T12:00:00.000Z','the whole feed wins over the matched films');
+ assert.equal(horizon({stats:{epgStart:null,epgEnd:null},films:[{shows:[{start:at('2026-12-23T20:00:00Z')}]}]}).programmeFrom,'2026-12-23T20:00:00.000Z');
+ const found=card=>{ctx.ev={id:'d',type:'discovery',kind:'hour',at:'2026-12-20T10:00:00Z',checked:5,added:2,remaining:3,...card};return run('eventHTML(ev)');};
+ for(const status of ['running','failed','waiting','interrupted','idle'])assert.match(found({status}),/<p class="event-title">Найдено 2 новых фильма<\/p>/,'finds are the headline: '+status);
+ assert.match(found({status:'failed'}),/<p class="event-title">[^<]*<\/p><p class="event-line">Discovery остановлен после повторных ошибок<\/p><p class="event-line">Разобрано 5 наблюдений, в очереди 3<\/p>/);
+ const producer=over=>{ctx.ev={id:'c',type:'canonical_producer',at:'2026-12-20T10:00:00Z',chain:{},...over};return run('eventHTML(ev)');};
+ assert.match(producer({outcome:'passed',passNo:2,applied:1}),/Счётчики включают более ранние проходы этого поколения/);
+ assert.doesNotMatch(producer({outcome:'passed',passNo:1,applied:1}),/более ранние проходы/);
+ assert.match(producer({outcome:'superseded'}),/работу продолжит цепочка новой программы/);
+ assert.match(producer({outcome:'repaired',coverageOpen:2}),/не означает, что весь каталог актуален/);
+ assert.match(producer({outcome:'stopped',recovery:'eligible'}),/будет отдельное событие; программа, вытесненная новой публикацией, не повторяется и отдельного события не получает/);
  const card=event=>{ctx.ev=event;return run('eventHTML(ev)');};
  const epg={id:'h',type:'epg',at:'2026-12-20T10:00:00Z',films:21,archive:2,future:3,broadcasts:40};
  const html=card({...epg,...fields});
