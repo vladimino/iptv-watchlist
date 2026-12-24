@@ -953,9 +953,11 @@ async function viewWatchlistOverlayFilms(env,box=null){
 async function overlayViewFactPredictions(env,{pageFilms,watchlistFilms}={}){
  return overlayFindsRatings(env,{catalog:{},programme:{films:pageFilms||[]},watchlist:{films:watchlistFilms||[]},metadata:{}});
 }
-async function catalogAvailableRoute(env,request){
+// AIR-1087: `options.pageLimit` raises the D1 page to that many Films (the SQL cap still applies) and `options.observe.capped` says whether the page reached its limit, so a paged consumer never cuts silently.
+async function catalogAvailableRoute(env,request,options={}){
  const now=Date.now();
  const query=availablePageQuery(request);
+ if(options.pageLimit)query.pageLimit=options.pageLimit;
  const wbox={};
  let publication,pinnedRunId,watchlistLoad,programme,catalog,watchlist,index,profile,metadata,titleExclusion,metaGate=null,predictionScope=null,programmeRead,others,findsStage='catalog';const routeObservation={legacy:null};
  try{
@@ -1014,6 +1016,7 @@ async function catalogAvailableRoute(env,request){
    }
    try{
     const page=await PublishedEpg.readFindsPage(env,findsPageInput(publication,query,now,predictionScope));
+    if(options.observe)options.observe.capped=new Set(page.shows.map(show=>show.film_id)).size>=availablePageSqlLimit(query);
     logFindsStage(findsStage,'end');
     findsStage=null;
     pageTmdbIds=page.tmdbIds;
@@ -1304,6 +1307,8 @@ function availableCreditNeedles(ids){
 }
 function availablePageSqlLimit(query){
  if(!query)return AVAILABLE_PAGE_LIMIT;
+ // AIR-1087: set only by an in-process caller of the route; `availablePageQuery` never takes it from the URL.
+ if(query.pageLimit)return query.pageLimit;
  if(query.search||query.mechanics.length||query.moods.length||query.execution.length||query.from!==1900||query.to!=null||query.maxRuntime!=null)return AVAILABLE_PAGE_CAP;
  return AVAILABLE_PAGE_LIMIT;
 }

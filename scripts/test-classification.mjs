@@ -3251,6 +3251,10 @@ export const FILES={
  "mcp-publications.mjs": {
   "suite": "core"
  },
+ "mcp-site-programme.mjs": {
+  "suite": "core",
+  "note": "AIR-1087 (ADR 0293). programme_search, watchlist_get, finds_search, events_search on /mcp/site through the built Worker: Madrid evening across DST, paging, negative cases, database unchanged."
+ },
  "mcp-site-films.mjs": {
   "suite": "core",
   "note": "AIR-1086: the Film, Person and taste tools of /mcp/site through the built Worker: parity with the site reads, the unwatched 4+ scenario, typed refusals, no write."
