@@ -45,29 +45,43 @@ function normalizeRow(kind,col,width,cells){
  const row={uri,code:match[1],name,year:yearText?Number(yearText):null};
  if(kind==='watched'&&date)row.watchedDate=date;
  if(kind==='ratings'){const rating=parseRating(get('Rating'));if(rating===null)return {reason:'invalid_rating'};row.rating=rating;}
- if(kind==='diary'){const watched=get('Watched Date');if(watched&&!validDate(watched))return {reason:'invalid_date'};if(get('Rating')&&parseRating(get('Rating'))===null)return {reason:'invalid_rating'};}
+ if(kind==='diary'){const watched=get('Watched Date');if(watched&&!validDate(watched))return {reason:'invalid_date'};if(get('Rating')&&parseRating(get('Rating'))===null)return {reason:'invalid_rating'};
+  row.watchedDate=watched||null;row.rating=parseRating(get('Rating'));
+  // `Rewatch` is not a required column: without it the mark is unknown, never "no".
+  const mark=col.Rewatch===undefined?null:get('Rewatch');row.rewatch=mark==='Yes'?true:mark===''?false:'unknown';}
  return {row};
 }
 
-// One file: header check, row validation and per-code de-duplication. A repeated identical row is a duplicate;
-// a repeated code with a different rating, name or year is a conflict and the code is withheld from that file.
-function readFile(kind,text){
- const stats={present:true,records:0,valid:0,invalid:{},duplicates:0,conflicts:0,missingYear:0},invalidRows=[],rows=new Map(),conflicted=new Set();
+// One file as rows: header check and row validation, no de-duplication. A malformed CSV or a missing column throws.
+export function readExportRows(kind,text){
  let table;
  try{table=parseCsv(text);}catch(error){throw error instanceof CsvError?new CsvError(EXPORT_FILES[kind]+': '+error.message,error.record):error;}
  if(!table.length)throw new CsvError(EXPORT_FILES[kind]+' has no header',1);
  const header=table[0].map(cell=>cell.trim()),col={};
  for(const name of COLUMNS[kind]){const at=header.indexOf(name);if(at<0)throw new CsvError(EXPORT_FILES[kind]+' lacks the column '+name,1);col[name]=at;}
+ if(kind==='diary'&&header.includes('Rewatch'))col.Rewatch=header.indexOf('Rewatch');
+ const rows=[],invalidRows=[];
  table.slice(1).forEach((cells,index)=>{
-  stats.records++;const record=index+2,{row,reason}=normalizeRow(kind,col,header.length,cells);
-  if(!row){stats.invalid[reason]=(stats.invalid[reason]||0)+1;invalidRows.push({file:EXPORT_FILES[kind],record,reason});return;}
-  stats.valid++;if(row.year===null)stats.missingYear++;
-  if(kind==='diary')return;
-  const previous=rows.get(row.code);
-  if(!previous){rows.set(row.code,row);return;}
-  if(previous.name===row.name&&previous.year===row.year&&previous.rating===row.rating){stats.duplicates++;return;}
-  stats.conflicts++;conflicted.add(row.code);
+  const record=index+2,{row,reason}=normalizeRow(kind,col,header.length,cells);
+  if(row)rows.push({record,...row});else invalidRows.push({file:EXPORT_FILES[kind],record,reason});
  });
+ return {rows,invalidRows};
+}
+
+// One file: header check, row validation and per-code de-duplication. A repeated identical row is a duplicate;
+// a repeated code with a different rating, name or year is a conflict and the code is withheld from that file.
+function readFile(kind,text){
+ const {rows:valid,invalidRows}=readExportRows(kind,text),rows=new Map(),conflicted=new Set();
+ const stats={present:true,records:valid.length+invalidRows.length,valid:valid.length,invalid:{},duplicates:0,conflicts:0,missingYear:0};
+ for(const {reason} of invalidRows)stats.invalid[reason]=(stats.invalid[reason]||0)+1;
+ for(const {record,...row} of valid){
+  if(row.year===null)stats.missingYear++;
+  if(kind==='diary')continue;
+  const previous=rows.get(row.code);
+  if(!previous){rows.set(row.code,row);continue;}
+  if(previous.name===row.name&&previous.year===row.year&&previous.rating===row.rating){stats.duplicates++;continue;}
+  stats.conflicts++;conflicted.add(row.code);
+ }
  for(const code of conflicted)rows.delete(code);
  return {stats,invalidRows,rows};
 }

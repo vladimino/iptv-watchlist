@@ -25,6 +25,14 @@ export const FILES={
  "activity.mjs": {
   "suite": "core"
  },
+ "letterboxd-archive-import.mjs": {
+  "suite": "core"
+ },
+ "letterboxd-archive-import-mutation.mjs": {
+  "suite": "non-functional",
+  "kind": "mutation",
+  "note": "AIR-1076: one-rule mutants of the archive import engine in the built bundle; each is killed by letterboxd-archive-import."
+ },
  "admin-actions-presentation.mjs": {
   "suite": "core"
  },
