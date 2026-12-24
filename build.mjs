@@ -492,6 +492,14 @@ writeAtomic('dist/server/index.js',[
   'const {stageBMarker,readOwned:readStageBOwned}=PersonalStageB;\n'),
  scopedImports('src/prediction-aux-d1.js','PredictionAux','const {writerGuardStatement,commitHeadStatement,eventStatements}=PredictionMigrationControl;'),
  scopedPredictionReaders(),
+ // AIR-1070 (ADR 0291): the reconciling step of the Notification Center; inert unless NOTIFICATIONS is on.
+ scopedImports('src/notification-reconciler.js','NotificationReconciler','const {database,many,one}=FilmPersonAuthority;\n'+
+  'const {IDENTITY_MAX_REDIRECT_HOPS}=FilmAggregateResolver;\n'+
+  'const {readGuideWindow}=AvailabilityReader;\n'+
+  'const {anticipationPresent,listAnticipated}=FilmAnticipation;\n'+
+  'const {readFactAuthorities,watchedFilmSql}=PersonFilmFacts;\n'+
+  'const {createPredictionReadFacade,DORMANT_ROUTE,MAX_FILMS_PER_CALL}=FilmPredictionReadFacade;\n'+
+  'const madridDayKey=(...args)=>OrchestrationPolicy.madridDayKey(...args);'),
  scopedImports('src/film-page-sections.js','FilmPageSections','const {database,readBatch}=FilmPersonAuthority;\n'+
   'const {identityFenceStatement}=FilmAggregateResolver;\n'+
   'const {aliases}=FilmAggregate;\n'+
