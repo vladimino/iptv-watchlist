@@ -131,7 +131,8 @@ export async function commitMarkVisible(env,{previous=null,mark,filmId,legacyWri
  // A film id of this transition for the very film the earlier witness already proved differently is a contradiction, never a silent replacement.
  if(filmId!=null&&sameAsEarlier&&earlier.filmId!=null&&earlier.filmId!==filmId)return refusal('input','mark_event_film_id_mismatch');
  const proof=filmId!==undefined?filmId:(sameAsEarlier?earlier.filmId:null);
- const witness=witnessOf(mark.lastEvent,proof);
+ // A mark without an Event (the automatic removal of a finished mark) stores no witness: the earlier one is still delivered first, and nothing can be republished afterwards.
+ const witness=mark.lastEvent?witnessOf(mark.lastEvent,proof):null;
  // A preflight only: an Events marker that cannot be read refuses BEFORE anything is committed, so no mark is left waiting for a route nobody can name. It is not the route of any delivery
  // (each delivery reads it fresh again) and it never defaults to the legacy journal.
  try{await (ports.route||eventRouteNow)(env);}catch(error){return refusal('route',codeOf(error));}
@@ -141,6 +142,7 @@ export async function commitMarkVisible(env,{previous=null,mark,filmId,legacyWri
  }
  const committed=await commit(env,{expectedRev:previous?previous.rev:0,mark:{...mark,lastEvent:witness}});
  if(!committed.ok)return {ok:false,stage:'commit',reason:committed.reason,retryable:true};
+ if(!witness)return {ok:true,rev:committed.rev,delivered:null};
  const delivered=await deliverMarkEvent(env,witness,{legacyWrite,ports});
  if(!delivered.ok)return {...delivered,committed:true,rev:committed.rev};
  return {ok:true,rev:committed.rev,delivered};
