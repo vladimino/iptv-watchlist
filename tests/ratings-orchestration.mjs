@@ -260,10 +260,6 @@ const modeDoc=world=>world.bucket.value(MODE);
   const generation=Number(one(db,'SELECT generation FROM ratings_domain_authority'));
   await RatingsD1.putOwned(fenced,CONTROL,ok.saved.etag,{schemaVersion:1,n:3});
   assert.equal(Number(one(db,'SELECT generation FROM ratings_domain_authority')),generation,'a refused batch does not bump the generation');
-  // The view projection is fenced the same way, and an unfenced env is unaffected.
-  await assert.rejects(RatingsD1.projectView(fenced,[{factKey:'f',links:{letterboxd:'abc'},watched:{value:true}}]),error=>error.code==='ratings_domain_fence');
-  assert.equal(Number(one(db,"SELECT COUNT(*) FROM ratings_view")),0);
-  assert.equal((await RatingsD1.projectView(env,[{factKey:'f',links:{letterboxd:'abc'},watched:{value:true}}])).changed,1);
   // A fence with no etag is a refusal, not an unfenced write.
   assert.equal((await RatingsD1.putOwned({DB:db,ratingsFence:{key:MODE,etag:''}},'letterboxd/ratings/orchestration.json',(await RatingsD1.readOwned(env,CONTROL)).etag,{x:1})).saved,null);
   assert.equal((await RatingsD1.readOwned(env,CONTROL)).value.x,undefined);

@@ -47,7 +47,7 @@ function recordLifecycle(run,path,mode,count){if(!run||(mode!=='on'&&mode!=='sha
 // `item` returns for each (AIR-342): the document is never held whole as text and tree. Any other key, a D1-routed
 // read, or an object without a readable body is parsed as before.
 // ADR 0183, selector retired in AIR-558: the view index is always derived from D1 (prediction_pointer, prediction_fingerprint,
-// ratings_view, then the compiled seed where the reader applies it). The raw R2 object `enrichment/view-index.json` is neither read nor written by the Worker.
+// personal facts, then the compiled seed where the reader applies it). The raw R2 object `enrichment/view-index.json` is neither read nor written by the Worker.
 const VIEW_INDEX_KEY='enrichment/view-index.json';
 function viewIndexRefusal(code){const error=new Error(code);error.code=code;return error;}
 // The D1 view index. `ratingsOnly` is the Letterboxd facts reader, which has only ever applied the ratings overlay. Fail closed: a prediction domain that
@@ -780,7 +780,7 @@ function programmeCatalogProjection(entries){
  // AIR-993: the same ids also narrow the Discovery statement (`onlyTmdbIds`), so the read is the programme's own films and not the whole current catalog.
  return {project:film=>film&&typeof film==='object'&&film.tmdbId!=null&&wanted.has(String(film.tmdbId))?film:undefined,onlyTmdbIds:[...wanted]};
 }
-// AIR-903. GET /api/catalog/available must not page `ratings_view`
+// AIR-903. GET /api/catalog/available must not page every Personal key
 // (`alias_id>? ORDER BY alias_id LIMIT 300`). Production is DORMANT_SEAM (`PredictionViewRead.select`
 // answers `{legacy:true}`), so `predictionScope` is null and the live path is this overlay, not the
 // scoped `ratingsOnly` branch. The Film page already reads facts with `RatingsD1.viewItems` and
@@ -903,7 +903,7 @@ async function viewWatchlistOverlayFilms(env,box=null){
 // keys) UNION current Watchlist lids (indexed snapshot, plus verified movie TMDB holders
 // of those lids so AIR-697 alias copy still has a source). It does not IN sealed programme
 // members, does not dump epg/discovered-films.json, does not overlay the completed
-// assigned-show dump, and does not page overlayFactView of every fact-bearing ratings_view
+// assigned-show dump, and does not page overlayFactView of every fact-bearing Personal key
 // row. The footer still uses overlayFactView for collection totals. Catalog-only prediction
 // keys drop from the view body. Finds still overlays its catalog page.
 async function overlayViewFactPredictions(env,{pageFilms,watchlistFilms}={}){

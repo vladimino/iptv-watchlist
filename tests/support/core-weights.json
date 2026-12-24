@@ -537,7 +537,6 @@
  "catalog-enrichment-monitor.mjs": 3,
  "d1-lookup-indexes-0036-production.mjs": 3,
  "discovery-production.mjs": 3,
- "watchlist-card-rating.mjs": 3,
  "epg-event-publication.mjs": 3,
  "prediction-lid-only-merge.mjs": 3,
  "person-enrichment-store.mjs": 3,

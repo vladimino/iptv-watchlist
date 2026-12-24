@@ -3,7 +3,7 @@
 // not re-enter currentGeneration for programme/watchlist after publication is degraded, and on the live
 // Ratings overlay it must not page derivedViewIndex / overlayViewRows of every alias. Collection
 // Personal keys that are not in the published documents come from overlayFactView (fact-bearing
-// ratings_view rows only).
+// `personal_fact` rows only).
 import fs from 'node:fs';
 import assert from 'node:assert/strict';
 
@@ -32,9 +32,7 @@ assert.ok(collection.includes('footerPlainObject(index)'),'collection facts stay
 
 assert.ok(ratings.includes('export async function overlayFactView'),'RatingsD1 exposes overlayFactView');
 assert.ok(ratings.includes('personal_fact'),'AIR-905: after Stage A open, overlayFactView pages personal_fact');
-assert.ok(ratings.includes('watched=1 OR rating_known=1 OR watchlist IS NOT NULL'),'pre-flip overlayFactView pages fact-bearing ratings_view rows');
-assert.ok(ratings.includes("WHERE alias_id>? ORDER BY alias_id LIMIT ?"),'overlayViewRows of every alias stays for the remaining whole-index readers');
-assert.equal((ratings.match(/watched=1 OR rating_known=1 OR watchlist IS NOT NULL/g)||[]).length,1);
-assert.ok(ratings.includes('stageAOpen'),'G5 skips leftover ratings_view readers when Stage A is open');
+assert.equal(/ratings_view\b/.test(ratings.replace(/^\/\/.*$/gm,'')),false,'AIR-1039: the ratings domain runs no ratings_view statement');
+assert.ok(ratings.includes('stageAOpen'),'a recorded Stage A flip that is not open refuses the overlay');
 
-console.log('Footer status overlay: pin failure stays 200, programme/watchlist are not re-pinned, live overlay is PK IN plus fact-bearing ratings_view (personal_fact after Stage A open), fixture seam keeps derivedViewIndex');
+console.log('Footer status overlay: pin failure stays 200, programme/watchlist are not re-pinned, live overlay is PK IN plus personal_fact, fixture seam keeps derivedViewIndex');

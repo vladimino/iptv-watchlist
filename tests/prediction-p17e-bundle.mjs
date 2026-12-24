@@ -128,7 +128,7 @@ const CLOCK=new Set(['generatedAt','evaluatedAt','observedAt','checkedAt','nextS
  {
   const file=L.blank();
   L.film(file,'film:tmdb:5',[['tmdb','5'],['letterboxd','l5']]);L.putLinks(file,{'tmdb:5':'tmdb-5','letterboxd:l5':'tmdb-5'});L.putRecord(file,'tmdb-5',{letterboxd:'l5',tmdb:'5'});
-  L.view(file,'l5','tmdb-5',{watched:1,rating:4,known:1,watchlist:1});L.legacyPointer(file,'l5',1);
+  L.sqlite(file,STAGE_A_OPEN_SQL+ratedFactSql('film:tmdb:5',4));L.legacyPointer(file,'l5',1);
   const a=await call(seam,file,agg('tmdb_5'));
   assert.equal(predictions(a).status,'absent');assert.deepEqual(predictions(a).current,[]);assert.deepEqual(a.legacy,[]);
   const dormant=await call(L.loadBundle('dormant'),file,agg('tmdb_5'));
@@ -291,7 +291,6 @@ const CLOCK=new Set(['generatedAt','evaluatedAt','observedAt','checkedAt','nextS
  const file=await L.publishWorld(await L.baseWorld());
  // Personal-only: ratings facts under l9, a Film without any prediction row.
  L.film(file,'film:tmdb:9',[['tmdb','9'],['letterboxd','l9']]);L.putLinks(file,{'tmdb:5':'tmdb-5','letterboxd:l5':'tmdb-5','tmdb:9':'tmdb-9','letterboxd:l9':'tmdb-9'});L.putRecord(file,'tmdb-9',{letterboxd:'l9',tmdb:'9'});
- L.view(file,'l9','tmdb-9',{watched:1,rating:5,known:1});
  // AIR-1039: the Finds page reads consumed facts from the Stage A rows only, so Personal facts come from `personal_fact` after the flip.
  L.sqlite(file,STAGE_A_OPEN_SQL+ratedFactSql('film:tmdb:5',4)+ratedFactSql('film:tmdb:9',5));
  // Prediction-only: a relational Film with a TMDB id and no Personal row. No-holder: a relational Film without any external id. Conflict: a conflicted relational Film.
@@ -311,7 +310,7 @@ const CLOCK=new Set(['generatedAt','evaluatedAt','observedAt','checkedAt','nextS
  // The same world on the legacy route lists the legacy holders only: the visible difference is the authority of the prediction facts, not the Personal facts.
  const old=await call(L.loadBundle('dormant'),file,(b,env)=>b.enrichmentView(env));
  assert.equal(old.error,null,String(old.error));
- assert.equal(old.out.films.tmdb_5,undefined,'legacy view does not dump ratings_view keys outside the sealed programme and current Watchlist');
+ assert.equal(old.out.films.tmdb_5,undefined,'legacy view does not dump Personal keys outside the sealed programme and current Watchlist');
  assert.equal(old.out.films.l5,undefined,'the Letterboxd alias is off the page without membership');
  assert.equal(old.out.films.tmdb_6,undefined,'legacy cannot see the relational-only Film');
  assert.equal(old.out.films.l9,undefined,'Personal-only is not listed on the page-bounded overlay');

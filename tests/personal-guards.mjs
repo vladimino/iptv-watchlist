@@ -380,8 +380,9 @@ const historyStatement=(fingerprint)=>admissionGuardStatement(operationHistoryCo
  await rejects(readOwned(w.env,'letterboxd/facts/films/tmdb-4.json'),'ratings_domain_unavailable');
  const write=key=>putOwned(w.env,key,null,{x:1});
  assert.equal((await write('letterboxd/facts/films/tmdb-4.json')).refused,true);
- let heldViewError;try{await projectView(w.env,[{factKey:'tmdb-6',links:{tmdb:'6'},rating:{value:3}}]);}catch(error){heldViewError=error;}
- assert.equal(heldViewError?.code,'ratings_domain_fence');
+ const gHeld=generation(w.file);
+ assert.deepEqual(await projectView(w.env,[{factKey:'tmdb-6',links:{tmdb:'6'},rating:{value:3}}]),{owned:true,changed:0},'AIR-1039: the retired projection writes nothing for a held stage either');
+ assert.equal(generation(w.file),gHeld);
  sql(w.file,`UPDATE personal_stage SET state='closed' WHERE stage='A';`);
  assert.equal((await write('letterboxd/facts/films/tmdb-5.json')).refused,true);
  sql(w.file,`UPDATE personal_stage SET state='open',generation=9,flip_generation=1 WHERE stage='A';`);

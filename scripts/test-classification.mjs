@@ -4013,9 +4013,6 @@ export const FILES={
  "viewing.mjs": {
   "suite": "core"
  },
- "watchlist-card-rating.mjs": {
-  "suite": "core"
- },
  "watchlist-chance.mjs": {
   "suite": "core"
  },

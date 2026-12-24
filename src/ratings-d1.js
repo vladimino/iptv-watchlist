@@ -8,11 +8,10 @@
 // domain tables fails closed too; without it (local development and the test
 // harness, the domain's explicit stand-in) the domain is not installed and the
 // callers keep the R2 objects. Mode d1 with cutover open does not fall back to R2. The view index in R2 is not a rating source
-// once that marker is open: watched, actualRating and watchlist are replaced
-// from ratings_view. A film-record compare-and-swap writes that projection in
-// the same batch. After a recorded Stage A flip neither ratings_view nor ratings_document is read or written for the fact
-// keys: a read answers an absent document (a flipped stage that is not open refuses) and a write is refused (AIR-1039). The
-// SQL over the two tables that remains in this module runs only while no flip is recorded. After a recorded Stage C flip, control keys have no ratings_document
+// once that marker is open: watched, actualRating and watchlist of the given index are dropped, and after the Stage A flip they
+// come from `personal_fact`. `ratings_view` is neither read nor written (AIR-1039). After a recorded Stage A flip `ratings_document`
+// is not read or written for the fact keys: a read answers an absent document (a flipped stage that is not open refuses) and a
+// write is refused. The SQL over `ratings_document` that remains in this module runs only while no flip is recorded. After a recorded Stage C flip, control keys have no ratings_document
 // fallback; after a recorded Stage B flip, neither have the Diary history, cursor and removal-queue keys. Archive ZIP bytes, HTML snapshots, verified-films and owner-action receipts stay in R2.
 // This module does not import. The Worker bundle wraps it.
 
@@ -22,7 +21,7 @@ export const CONTRACT=10;
 export const RATINGS_OVERLAY_PAGE=300;
 export const RATINGS_OVERLAY_ROWS=20000;
 const FENCE_SQL='UPDATE ratings_domain_cas SET ok=changes() WHERE id=1';
-// AIR-1039: the domain is its marker and its CAS row. `ratings_document` and `ratings_view` are empty and are going to be dropped, so their presence says nothing about it.
+// AIR-1039: the domain is its marker and its CAS row. `ratings_document` is empty and `ratings_view` is unused, both are going to be dropped, so their presence says nothing about it.
 const TABLES=['ratings_domain_authority','ratings_domain_cas'];
 const EXACT=new Set([
  'letterboxd/facts/links.json',
@@ -76,9 +75,8 @@ async function sliceFenceStatements(db,stage){
  if(!present.length)return [];
  return [sliceFenceStatement(stage)];
 }
-// AIR-905 / ADR 0246 G5: leftover `ratings_view` readers and the projection writer succeed until this
-// predicate. After Stage A is open at its flip generation they skip the table; I2 / `personal_fact` serve.
-// AIR-996: false only when no flip is recorded. A marker that cannot be read, or a recorded flip that is not open, is a typed refusal, never the frozen table.
+// AIR-905 / ADR 0246 G5: true once Stage A is open at its flip generation; `personal_fact` serves the personal facts.
+// AIR-996: false only when no flip is recorded. A marker that cannot be read, or a recorded flip that is not open, is a typed refusal.
 async function stageAOpen(db){
  if(!db)return false;
  let row;
@@ -453,8 +451,7 @@ export async function casOwned(env,key,empty,apply,{extra:callerExtra=[],admissi
   const base=current.value??clone(empty);
   const next=await apply(clone(base),current.etag);
   if(next==null)return {owned:true,result:{value:base,changed:false}};
-  const extra=[...(key.startsWith('letterboxd/facts/films/')&&!await flipRecorded(env,'A')?await viewWrites(gate.db,[next]):[]),...callerExtra];
-  const saved=await putOwned(env,key,current.etag,next,{extra,admission});
+  const saved=await putOwned(env,key,current.etag,next,{extra:callerExtra,admission});
   if(!saved.owned)throw failed('ratings_domain_not_authoritative');
   if(saved.saved)return {owned:true,result:{value:next,changed:true}};
   // A refused batch whose document did not move was refused by an operation-history assertion: retrying cannot help, the caller replans (only for a caller that passed such assertions).
@@ -466,96 +463,13 @@ export async function casOwned(env,key,empty,apply,{extra:callerExtra=[],admissi
  throw failed('write_contention');
 }
 
-function projectionRow(record){
- const row={fact_key:record.factKey,watched:null,actual_rating:null,watchlist:null,rating_known:0,present:{watched:false,rating:false,watchlist:false}};
- if(record.watched){row.watched=record.watched.value===true?1:0;row.present.watched=true;}
- if(record.watchlist){row.watchlist=record.watchlist.value===true?1:0;row.present.watchlist=true;}
- if(record.rating){row.rating_known=1;row.actual_rating=record.rating.value??null;row.present.rating=true;}
- return row;
-}
-function projectionIds(links={}){
- return [...(links.letterboxd?[String(links.letterboxd)]:[]),...(links.tmdb?['tmdb_'+links.tmdb]:[])];
+// AIR-1039: the `ratings_view` projection is retired. The D1 domain owns the projection and there is nothing to write: the answer only tells
+// the facts pipeline that no other projection applies. The personal facts are read from `personal_fact`.
+export async function projectView(env){
+ const gate=await requireOpen(env);
+ return {owned:gate.open,changed:0};
 }
 
-async function viewWrites(db,records){
- const list=(records||[]).filter(record=>record&&record.factKey&&record.links);
- if(!list.length)return [];
- const wanted=new Map();
- for(const record of list){
-  const row=projectionRow(record);
-  for(const id of projectionIds(record.links))wanted.set(id,{...row,alias_id:id});
- }
- if(!wanted.size)return [];
- if(wanted.size>200)throw failed('ratings_domain_unavailable');
- const ids=[...wanted.keys()];
- const existing=new Map((await many(db,'SELECT alias_id, fact_key, watched, actual_rating, watchlist, rating_known FROM ratings_view WHERE alias_id IN ('+ids.map(()=>'?').join(',')+')',ids)).map(row=>[row.alias_id,row]));
- const now=new Date().toISOString();
- const statements=[];
- for(const [id,row] of wanted){
-  const prior=existing.get(id);
-  const watched=row.present.watched?row.watched:(prior?prior.watched:null);
-  const watchlist=row.present.watchlist?row.watchlist:(prior?prior.watchlist:null);
-  const ratingKnown=row.present.rating?1:(prior?Number(prior.rating_known):0);
-  const actual=row.present.rating?row.actual_rating:(prior?prior.actual_rating:null);
-  if(prior&&prior.fact_key===row.fact_key&&(prior.watched??null)===(watched??null)&&(prior.watchlist??null)===(watchlist??null)&&Number(prior.rating_known)===ratingKnown&&(prior.actual_rating??null)===(actual??null))continue;
-  statements.push(['INSERT INTO ratings_view (alias_id, fact_key, watched, actual_rating, watchlist, rating_known, updated_at) VALUES (?,?,?,?,?,?,?) ON CONFLICT(alias_id) DO UPDATE SET fact_key=excluded.fact_key, watched=excluded.watched, actual_rating=excluded.actual_rating, watchlist=excluded.watchlist, rating_known=excluded.rating_known, updated_at=excluded.updated_at',[id,row.fact_key,watched,actual,watchlist,ratingKnown,now]]);
- }
- return statements;
-}
-
-export async function projectView(env,records,{extra=[]}={}){
- const gate=await requireOpen(env,'d1');
- if(!gate.open)return {owned:false,changed:0};
- // AIR-1039: after a recorded flip the view is not read or written. A flipped stage that is not open refuses like the slice fence did.
- if(await flipRecorded(env,'A')){
-  if(await stageAOpen(gate.db).catch(()=>false))return {owned:true,changed:0};
-  throw failed('ratings_domain_fence');
- }
- const statements=await viewWrites(gate.db,records);
- if(!statements.length)return {owned:true,changed:0};
- const slice=await sliceFenceStatements(gate.db,'A');
- const batch=[["UPDATE ratings_domain_authority SET generation=generation WHERE id=1 AND mode='d1' AND cutover='open'",[]],[FENCE_SQL,[]],...slice,...(await resolvedEpochFence(env)),...(extra||[]),...statements,["UPDATE ratings_domain_authority SET generation=generation+1 WHERE id=1 AND mode='d1' AND cutover='open'",[]]];
- await fenced(gate.db,batch);
- return {owned:true,changed:statements.length};
-}
-
-async function overlayViewRows(db){
- const rows=[];let after='',total=0;
- for(;;){
-  const page=await many(db,'SELECT alias_id, watched, actual_rating, watchlist, rating_known FROM ratings_view WHERE alias_id>? ORDER BY alias_id LIMIT ?',[after,RATINGS_OVERLAY_PAGE]);
-  total+=page.length;
-  if(total>RATINGS_OVERLAY_ROWS)throw failed('ratings_domain_unavailable');
-  rows.push(...page);
-  if(page.length<RATINGS_OVERLAY_PAGE)return rows;
-  after=page[page.length-1].alias_id;
- }
-}
-// AIR-903. Fact-bearing `ratings_view` rows only (watched, a known rating, or a watchlist boolean).
-// Empty shells stay out of the Worker. The footer collection union needs Personal keys that are not
-// in the published programme/catalog/watchlist; Finds/view do not. Same page/cap as overlayViewRows.
-// Not `alias_id>?` of every row. Read only; the Ratings overlay never pages a Personal-domain table.
-const RATINGS_FACT_VIEW_SQL='SELECT alias_id, watched, actual_rating, watchlist, rating_known FROM ratings_view WHERE alias_id>? AND (watched=1 OR rating_known=1 OR watchlist IS NOT NULL) ORDER BY alias_id LIMIT ?';
-async function overlayFactRows(db){
- const rows=[];let after='',total=0;
- for(;;){
-  const page=await many(db,RATINGS_FACT_VIEW_SQL,[after,RATINGS_OVERLAY_PAGE]);
-  total+=page.length;
-  if(total>RATINGS_OVERLAY_ROWS)throw failed('ratings_domain_unavailable');
-  rows.push(...page);
-  if(page.length<RATINGS_OVERLAY_PAGE)return rows;
-  after=page[page.length-1].alias_id;
- }
-}
-function applyRatingsViewRow(item,row){
- const next={...(item||{})};
- if(row.watched===0||row.watched===1||row.watched==='0'||row.watched==='1')next.watched=Number(row.watched)===1;
- else delete next.watched;
- if(row.watchlist===0||row.watchlist===1||row.watchlist==='0'||row.watchlist==='1')next.watchlist=Number(row.watchlist)===1;
- else delete next.watchlist;
- if(Number(row.rating_known)===1)next.actualRating=row.actual_rating==null?null:Number(row.actual_rating);
- else delete next.actualRating;
- return next;
-}
 const PERSONAL_FACT_IDS_SQL="SELECT DISTINCT film_id FROM personal_fact WHERE film_id>? AND ((kind='watched' AND CAST(value AS INTEGER)=1) OR (kind='rating' AND value IS NOT NULL)) ORDER BY film_id LIMIT ?";
 async function overlayFactViewFromPersonal(db,index){
  const next={...(index&&typeof index==='object'&&!Array.isArray(index)?index:{})};
@@ -596,11 +510,7 @@ export async function overlayFactView(env,index){
  const authority=await readRatingsAuthority(db,env);
  if(authority.tables&&!authority.ready)throw failed('ratings_domain_not_authoritative');
  if(!authority.ready)return index;
- if(await stageAOpen(db))return overlayFactViewFromPersonal(db,index);
- const rows=await overlayFactRows(db);
- const next={...(index&&typeof index==='object'&&!Array.isArray(index)?index:{})};
- for(const row of rows)next[row.alias_id]=applyRatingsViewRow(next[row.alias_id],row);
- return next;
+ return await stageAOpen(db)?overlayFactViewFromPersonal(db,index):index;
 }
 export async function overlayView(env,index){
  const db=database(env);
@@ -611,26 +521,14 @@ export async function overlayView(env,index){
  const base=index&&typeof index==='object'&&!Array.isArray(index)?index:{};
  const next={};
  for(const [id,item] of Object.entries(base))next[id]=stripPersonalFields(item);
- if(await stageAOpen(db))return next;
- const rows=await overlayViewRows(db);
- for(const row of rows){
-  const item={...(next[row.alias_id]||{})};
-  if(row.watched===0||row.watched===1||row.watched==='0'||row.watched==='1')item.watched=Number(row.watched)===1;
-  else delete item.watched;
-  if(row.watchlist===0||row.watchlist===1||row.watchlist==='0'||row.watchlist==='1')item.watchlist=Number(row.watchlist)===1;
-  else delete item.watchlist;
-  if(Number(row.rating_known)===1)item.actualRating=row.actual_rating==null?null:Number(row.actual_rating);
-  else delete item.actualRating;
-  next[row.alias_id]=item;
- }
+ await stageAOpen(db);
  return next;
 }
 
-// AIR-475 (review of the production acceptance fix): the owner's watched mark and rating of the given ids from D1 `ratings_view`, with no dependence on the R2 view index holding the key. `base` is
-// {id: entry} for exactly `ids`; the answer lays the D1 facts over each entry (its own watched, rating and watchlist facts are dropped first: D1 is the only source while the domain is d1 and open),
-// is `base` unchanged for the uninstalled local domain, and a refusal for a held cutover or any other marker (ADR 0162). One indexed statement; nothing is written; an id with no D1 row has no rating and no mark.
+// AIR-475: the given ids of `base` with their personal fields dropped (D1 is the only source while the domain is d1 and open; a caller lays the `personal_fact` answer over them), `base` unchanged for the
+// uninstalled local domain, and a refusal for a held cutover, any other marker (ADR 0162) or a recorded Stage A flip that is not open. Nothing is read per id and nothing is written.
 // `shared` (optional, one request's loop over chunks of ids): the authority verdict and the Stage A probe are read once by the first chunk and reused by the following ones, instead of
-// five extra D1 invocations per chunk (the Finds overlay of an 11,000-id catalog read them about 144 times and exceeded D1's 1,000 invocations per request). A default parameter keeps `length` 3.
+// several extra D1 invocations per chunk (the Finds overlay of an 11,000-id catalog read them about 144 times and exceeded D1's 1,000 invocations per request). A default parameter keeps `length` 3.
 export async function viewItems(env,ids,base,shared={}){
  const db=database(env);
  const authority=await (shared.authority??=readRatingsAuthority(db,env));
@@ -640,16 +538,7 @@ export async function viewItems(env,ids,base,shared={}){
  if(!list.length)return base;
  const next={...(base||{})};
  for(const id of list)next[id]=stripPersonalFields(next[id]);
- if(await (shared.stageA??=stageAOpen(db)))return next;
- let rows;
- try{rows=await many(db,'SELECT alias_id, watched, actual_rating, watchlist, rating_known FROM ratings_view WHERE alias_id IN ('+list.map(()=>'?').join(',')+')',list);}
- catch(error){throw failed('ratings_domain_unavailable',error);}
- for(const row of rows){
-  const item=next[row.alias_id];
-  if(row.watched===0||row.watched===1||row.watched==='0'||row.watched==='1')item.watched=Number(row.watched)===1;
-  if(row.watchlist===0||row.watchlist===1||row.watchlist==='0'||row.watchlist==='1')item.watchlist=Number(row.watchlist)===1;
-  if(Number(row.rating_known)===1)item.actualRating=row.actual_rating==null?null:Number(row.actual_rating);
- }
+ await (shared.stageA??=stageAOpen(db));
  return next;
 }
 
