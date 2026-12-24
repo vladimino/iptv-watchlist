@@ -2559,20 +2559,22 @@ async function copyEpgGeneration(env,runId){
 // a time, writes the departures as new write-once segment versions and a manifest, and swaps the archive pointer only while
 // the published pointer, the lease and the commit's run are unchanged. Any fence loss throws before anything is published.
 // `timing`, when given, receives the milliseconds of the bucket put alone (AIR-444): the fence and the serialization are not in it.
-async function writeLedgerSegment(env,key,value,fence,timing=null){
+async function writeLedgerSegment(env,key,value,fence,timing=null,storeChecked=false){
  // AIR-917: the body is encoded ONCE and these same bytes are hashed, stored and counted. Before, the JSON text was encoded for the digest, encoded again for its length and converted a third
  // time by the bucket, three transient copies of every archive segment (about 1.5 MB each, 64 per commit) that the isolate holds until a collection. The stored object, its sha256 and
  // its byte length are exactly what they were.
  await fence();const bytes=new TextEncoder().encode(JSON.stringify(value));
+ // AIR-1059: with the head in D1 the store verifies the payload it received (the R2 `sha256` put option).
+ const digest=storeChecked?await bytesSha256(bytes):null;
  const putAt=Date.now();
- const saved=await env.BUCKET.put(key,bytes,{onlyIf:{etagDoesNotMatch:'*'},httpMetadata:{contentType:'application/json'}});
+ const saved=await env.BUCKET.put(key,bytes,{onlyIf:{etagDoesNotMatch:'*'},httpMetadata:{contentType:'application/json'},...(digest?{sha256:digest}:{})});
  if(timing)timing.putMs+=Date.now()-putAt;
  if(saved===null)throw new Error('Discovery archive version already exists');
- return {sha256:await bytesSha256(bytes),bytes:bytes.byteLength};
+ return {sha256:digest??await bytesSha256(bytes),bytes:bytes.byteLength};
 }
 // AIR-1056: the archive is read fail-closed. Something the pointer or a manifest NAMES and that is absent, unreadable or different from its recorded sha256 is a typed failure, never an empty
 // archive or segment: the next version of a segment is built from the one read here, so an empty stand-in would drop the older records. Only a proven absent pointer means an empty archive.
-const LEDGER_INTEGRITY_MESSAGES={pointer_unreadable:'Discovery archive pointer has no readable manifestId',manifest_missing:'Discovery archive manifest missing',manifest_invalid:'Discovery archive manifest is invalid',segment_missing:'Discovery archive segment missing',segment_corrupt:'Discovery archive segment differs from its recorded sha256',segment_invalid:'Discovery archive segment is invalid'};
+const LEDGER_INTEGRITY_MESSAGES={pointer_unreadable:'Discovery archive pointer has no readable manifestId',manifest_missing:'Discovery archive manifest missing',manifest_invalid:'Discovery archive manifest is invalid',segment_missing:'Discovery archive segment missing',segment_corrupt:'Discovery archive segment differs from its recorded sha256',segment_invalid:'Discovery archive segment is invalid',manifest_corrupt:'Discovery archive manifest differs from the sha256 the D1 head records',head_behind:'Discovery archive head is behind the manifest the published ledger names'};
 function ledgerIntegrityError(reason,segment=null){return Object.assign(new Error(LEDGER_INTEGRITY_MESSAGES[reason]+(segment===null?'':' (segment '+segment+')')),{code:'discovery_archive_integrity',reason,segment});}
 async function readLedgerPointer(env){
  const object=await env.BUCKET.get(LEDGER_ARCHIVE_POINTER);
@@ -2581,11 +2583,34 @@ async function readLedgerPointer(env){
  if(typeof value?.manifestId!=='string'||!value.manifestId)throw ledgerIntegrityError('pointer_unreadable');
  return {etag:object.etag??null,manifestId:value.manifestId};
 }
-// No digest of a manifest is recorded anywhere, so it is checked for identity and shape: an entry that lost its object or its digest would otherwise read as an empty segment.
+// AIR-1059: which owner the archive has. `r2` reads the pointer object, `d1` the head row; a failed head read never selects R2, and `held` refuses the plan.
+async function readLedgerBase(env){
+ const head=await discoveryArchiveHead(env);
+ if(head.state==='held')throw Object.assign(new Error('Discovery archive head is held for the cutover'),{code:'discovery_archive_held'});
+ if(head.state==='d1')return {arm:'d1',etag:null,manifestId:head.manifestId,sha256:head.sha256,revision:head.revision};
+ return {arm:'r2',...await readLedgerPointer(env),sha256:null,revision:null};
+}
+// The stored bytes of a manifest with their digest; null when the object is absent.
+async function readLedgerManifestBytes(env,manifestId){
+ const object=await env.BUCKET.get(ledgerArchiveManifestKey(manifestId));
+ if(!object)return null;
+ const bytes=await object.arrayBuffer();
+ return {bytes,sha256:await bytesSha256(bytes)};
+}
+// Only the D1 head records a digest of a manifest (`sha256`); without one it is checked for identity and shape: an entry that lost its object or its digest would otherwise read as an empty segment.
 // Returns null only when the manifest object is absent; the caller decides what that means.
-async function readLedgerManifest(env,manifestId){
+async function readLedgerManifest(env,manifestId,sha256=null){
  if(!manifestId)return null;
- let manifest;try{manifest=await loadJSON(env,ledgerArchiveManifestKey(manifestId));}catch(error){if(error?.name==='SyntaxError')throw ledgerIntegrityError('manifest_invalid');throw error;}
+ let manifest;
+ try{
+  if(sha256===null)manifest=await loadJSON(env,ledgerArchiveManifestKey(manifestId));
+  else{
+   const stored=await readLedgerManifestBytes(env,manifestId);
+   if(!stored)return null;
+   if(stored.sha256!==sha256)throw ledgerIntegrityError('manifest_corrupt');
+   manifest=JSON.parse(new TextDecoder().decode(stored.bytes));
+  }
+ }catch(error){if(error?.name==='SyntaxError')throw ledgerIntegrityError('manifest_invalid');throw error;}
  if(manifest===null||manifest===undefined)return null;
  const count=manifest.segmentCount,segments=manifest.segments;
  const valid=manifest.manifestId===manifestId&&Number.isSafeInteger(count)&&count>0&&Array.isArray(segments)&&segments.length===count
@@ -2871,6 +2896,7 @@ function archiveCounters(tally,startedAt){return {elapsedMs:Date.now()-startedAt
 // A closed vocabulary for the error marker; never the message of the error.
 function archiveStopReason(error){
  if(error?.code==='discovery_archive_integrity')return error.reason;
+ if(error?.code==='archive_head_fence'||error?.code==='archive_head_unknown')return error.code;
  if(error?.code==='epg_step_fenced')return error.detail==='lease_expired'?'step_lease_expired':'step_fenced';
  const message=String(error?.message||'');
  if(/fence lost: lease/i.test(message))return 'discovery_lease';
@@ -2885,7 +2911,13 @@ async function planDiscoveryLedger(env,{runId,latest,mode,lease,pointerEtag,publ
  const planClock={startedAt:Date.now()};const planMark=name=>{planClock[name]=Date.now();};
  epgBoundary(runId,'seal_stage_plan_view','enter');
  const view=await readLedgerView(env,()=>epgBoundary(runId,'seal_stage_plan_locate','exit',{elapsedMs:Date.now()-planClock.startedAt}));planMark('view');epgBoundary(runId,'seal_stage_plan_view','exit',{elapsedMs:Date.now()-planClock.startedAt,count:view.prevKeys?.size,items:view.backlog?.size});
- const {etag:archiveEtag,manifestId:startId}=await readLedgerPointer(env);
+ const base=await readLedgerBase(env),{etag:archiveEtag,manifestId:startId}=base,owned=base.arm==='d1';
+ // The published generation and run the head advance is bound to, read at the start.
+ let headPublished=null;
+ if(owned){
+  headPublished=typeof PublishedEpg!=='undefined'?await PublishedEpg.currentGeneration(env):null;
+  if(!headPublished||headPublished.fence!==pointerEtag)throw new Error('Discovery archive fence lost: published generation changed');
+ }
  // Without an archive, `frozen` (and `full`) is the single growing ledger. Once an archive exists, `full` acts as `frozen`:
  // the full ledger is never rebuilt inside the Worker (ADR 0034, rollback R1).
  const effective=mode==='bounded'?'bounded':startId?'frozen':'full';
@@ -2916,7 +2948,7 @@ async function planDiscoveryLedger(env,{runId,latest,mode,lease,pointerEtag,publ
  let lastFenceAt=0,sinceFence=Infinity;
  const segmentFence=async(writes=1)=>{if(sinceFence+writes<=ARCHIVE_SEGMENT_FENCE_EVERY&&Date.now()-lastFenceAt<ARCHIVE_SEGMENT_FENCE_MS){sinceFence+=writes;tally.skipped+=writes;return;}await fence();tally.skipped+=writes-1;sinceFence=writes;};
  const prevKeys=view.prevKeys;
- const start=await readLedgerManifest(env,startId);
+ const start=await readLedgerManifest(env,startId,owned?base.sha256:null);
  if(startId&&!start)throw ledgerIntegrityError('manifest_missing');
  planMark('manifest');epgBoundary(runId,'seal_stage_plan_manifest','exit',{elapsedMs:Date.now()-planClock.startedAt,segments:start?.segmentCount});
  // Re-entry: keys of the new scan that are not in P's active ledger, read from the segments the starting manifest names.
@@ -2945,10 +2977,14 @@ async function planDiscoveryLedger(env,{runId,latest,mode,lease,pointerEtag,publ
  // in P's active ledger (a writer that swapped the archive pointer and died before publishing) are added from the manifests'
  // upsertedKeys, walking back from the starting manifest; a long or broken chain is recounted one segment at a time.
  const also=new Set(view.archive?.alsoArchived||[]),named=view.archive?.manifestId||null;
+ // AIR-1059: with the head in D1 the published ledger's manifest must be the head or an ancestor of it. A chain that provably ends without it fails closed;
+ // a longer or broken chain is recounted below, which verifies every segment.
+ if(owned&&!start&&named)throw ledgerIntegrityError('head_behind');
  if(start&&startId!==named){
-  let current=start,steps=0;
-  while(current&&current.manifestId!==named&&steps<LEDGER_ARCHIVE_CHAIN_LIMIT){for(const key of current.upsertedKeys||[])if(prevKeys.has(key))also.add(key);current=current.parentManifestId?await readLedgerManifest(env,current.parentManifestId):null;steps++;}
+  let current=start,steps=0,rooted=false;
+  while(current&&current.manifestId!==named&&steps<LEDGER_ARCHIVE_CHAIN_LIMIT){for(const key of current.upsertedKeys||[])if(prevKeys.has(key))also.add(key);if(!current.parentManifestId)rooted=true;current=current.parentManifestId?await readLedgerManifest(env,current.parentManifestId):null;steps++;}
   const reached=current?current.manifestId===named:named===null&&steps<=LEDGER_ARCHIVE_CHAIN_LIMIT;
+  if(owned&&!reached&&rooted&&!current)throw ledgerIntegrityError('head_behind');
   if(!reached){also.clear();for(let segment=0;segment<start.segmentCount;segment++){const segmentItems=await readLedgerSegment(env,start,segment);verified.add(segment);for(const key of Object.keys(segmentItems))if(prevKeys.has(key))also.add(key);}}
  }
  planMark('merge');epgBoundary(runId,'seal_stage_plan_chain','exit',{elapsedMs:Date.now()-planClock.startedAt,count:also.size});
@@ -2990,7 +3026,7 @@ async function planDiscoveryLedger(env,{runId,latest,mode,lease,pointerEtag,publ
   const archiveSegment=async([segment,records])=>{
    const readAt=Date.now(),segmentItems=await readLedgerSegment(env,start,segment);tally.readMs+=Date.now()-readAt;
    for(const record of records){const payload=JSON.parse(record.json);if(archivedPayloadNewer(payload,segmentItems[payload.key]?.payload))segmentItems[payload.key]={payload,envelope:{archivedAt:at,archivedFromProgrammeRunId:publishedRunId,archiveWriteId:writeId}};}
-   const object=ledgerArchiveSegmentKey(segment,writeId),written=await writeLedgerSegment(env,object,{schemaVersion:1,segment,writeId,items:segmentItems},putGuard,tally);
+   const object=ledgerArchiveSegmentKey(segment,writeId),written=await writeLedgerSegment(env,object,{schemaVersion:1,segment,writeId,items:segmentItems},putGuard,tally,owned);
    tally.segments++;if(tally.segments%4===0)epgBoundary(runId,'seal_stage_archive_segments','exit',{segments:tally.segments,count:bySegment.size,elapsedMs:Date.now()-archiveStarted});tally.bytes+=written.bytes;
    segments[segment]={segment,object,sha256:written.sha256,items:Object.keys(segmentItems).length,bytes:written.bytes};
   };
@@ -3007,11 +3043,16 @@ async function planDiscoveryLedger(env,{runId,latest,mode,lease,pointerEtag,publ
   }
   manifestId=crypto.randomUUID();
   manifest={schemaVersion:1,manifestId,parentManifestId:startId,segmentCount:count,hash:'fnv1a32-utf8',segments,totals:{items:segments.reduce((n,entry)=>n+entry.items,0),bytes:segments.reduce((n,entry)=>n+entry.bytes,0)},upsertedKeys:departures.map(record=>record.key).sort(),writer:{runId,kind,basedOnProgrammeRunId:publishedRunId,basedOnPointerEtag:pointerEtag,leaseId:lease.id,writtenAt:at}};
-  await writeLedgerSegment(env,ledgerArchiveManifestKey(manifestId),manifest,fence);
+  const stored=await writeLedgerSegment(env,ledgerArchiveManifestKey(manifestId),manifest,fence,null,owned);
+  // AIR-1059: the head records the manifest's digest, so what the store holds is read back before the head names it.
+  if(owned&&!await readLedgerManifest(env,manifestId,stored.sha256))throw ledgerIntegrityError('manifest_missing');
   // The archive's commit point: the pointer moves only while every fence still holds.
   await fence();
-  const swapped=await env.BUCKET.put(LEDGER_ARCHIVE_POINTER,JSON.stringify({manifestId}),{onlyIf:archiveEtag?{etagMatches:archiveEtag}:{etagDoesNotMatch:'*'},httpMetadata:{contentType:'application/json'}});
-  if(swapped===null)throw new Error('Discovery archive fence lost: archive pointer changed');
+  if(owned)await DiscoveryAuthority.advanceArchiveHead(env,{expectedRevision:base.revision,manifestId,manifestSha:stored.sha256,leaseId:lease.id,publishedGeneration:headPublished.generation,programmeRunId:headPublished.programmeRunId});
+  else{
+   const swapped=await env.BUCKET.put(LEDGER_ARCHIVE_POINTER,JSON.stringify({manifestId}),{onlyIf:archiveEtag?{etagMatches:archiveEtag}:{etagDoesNotMatch:'*'},httpMetadata:{contentType:'application/json'}});
+   if(swapped===null)throw new Error('Discovery archive fence lost: archive pointer changed');
+  }
   }catch(error){epgPhase(runId,'seal_stage_archive','error',{...archiveCounters(tally,archiveStarted),reason:archiveStopReason(error)});throw error;}
  }
  if(departures.length)epgPhase(runId,'seal_stage_archive','exit',archiveCounters(tally,archiveStarted));
@@ -3785,6 +3826,87 @@ function letterboxdPorts(env){
   return {added:added.map(film=>eventFilm(known(film))),removed:rated?.event?.removed||removed.map(film=>eventRemovedFilm(known(film)))};
  };
  return {mirror:{reconcile:(e,arg)=>WatchlistMirror.reconcileMirror(e||env,{...arg,deps:{WatchlistD1,PublishedEpg}})},handover:e=>letterboxdHandover(e||env),handoverGuards:(e,handover)=>letterboxdHandoverGuards(e||env,handover),effects:e=>letterboxdEffectsState(e||env),ratings:LetterboxdSyncRatings.ratingsSlotPhase({ratings:LetterboxdRatings,fenceGuard,phase:'diary'}),reconcile:LetterboxdSyncRatings.ratingsSlotPhase({ratings:LetterboxdRatings,fenceGuard,phase:'removal'}),watchlist:LetterboxdSyncWatchlist.watchlistPhase({repository,scanOpen:e=>LetterboxdSync.scanOpen(e),fetchPage:(coordination=>url=>getHTML(url,coordination))(upstreamCoordinator(env,'letterboxd-watchlist-scan')),parse:parseWatchlist,firstUrl:sources.watchlist,username:sources.letterboxdUsername,describe:describeFilms})};
+}
+// AIR-1059: the owner-only operator of the archive head cutover (MCP tool discovery_archive_head_operator, docs/reference/data/discovery-archive-head.md).
+// Nothing but the owner's call reaches it. `status` and `dry_run` write nothing. `apply` performs exactly ONE step, pinned to what a dry run returned; between any two
+// steps every writer fails closed. `release` aborts a held cutover before the tombstone. `current.json` is replaced, never deleted.
+const ARCHIVE_TOMBSTONE_MANIFEST='retired-d1-head';
+async function archiveHeadPointer(env){
+ const object=await env.BUCKET.get(LEDGER_ARCHIVE_POINTER);
+ if(!object)return {present:false,etag:null,manifestId:null};
+ let value=null;try{value=await object.json();}catch(error){if(error?.name!=='SyntaxError')throw error;}
+ const manifestId=typeof value?.manifestId==='string'&&value.manifestId?value.manifestId:null;
+ return {present:true,etag:object.etag??null,manifestId,unreadable:manifestId===null,tombstone:manifestId===ARCHIVE_TOMBSTONE_MANIFEST};
+}
+// The manifest and EVERY segment it names, one at a time.
+async function verifyLedgerBaseline(env,manifestId){
+ const stored=await readLedgerManifestBytes(env,manifestId);
+ if(!stored)throw ledgerIntegrityError('manifest_missing');
+ const manifest=await readLedgerManifest(env,manifestId,stored.sha256);
+ let segments=0;
+ for(let segment=0;segment<manifest.segmentCount;segment++)if(await readLedgerSegmentBytes(env,manifest,segment)!==null)segments++;
+ return {sha256:stored.sha256,segments,items:manifest.totals?.items??null};
+}
+function archiveHeadNextStep(head,pointer){
+ if(head.state==='d1')return 'none';
+ if(head.state==='r2')return 'hold';
+ if(pointer.tombstone)return 'activate';
+ return pointer.manifestId===head.manifestId&&!pointer.unreadable?'tombstone':'release';
+}
+async function handleDiscoveryArchiveHeadOperatorTool(env,args){
+ const mode=args?.mode||'status';
+ const reply=(status,body)=>({status,body:{mode,...body}});
+ const refuse=(reason,extra={})=>reply(409,{ok:false,reason,...extra});
+ if(!['status','dry_run','apply','release'].includes(mode))return refuse('unknown_mode');
+ if(!env?.BUCKET||typeof DiscoveryAuthority==='undefined')return refuse('storage_unavailable');
+ const head=await discoveryArchiveHead(env);
+ if(!head.present)return refuse('archive_head_schema_absent');
+ const pointer=await archiveHeadPointer(env),nextStep=archiveHeadNextStep(head,pointer);
+ const facts={state:head.state,revision:head.revision,manifestId:head.manifestId,pointer:!pointer.present?'absent':pointer.unreadable?'unreadable':pointer.tombstone?'tombstone':pointer.manifestId,nextStep,
+  expect:{expectedState:head.state,expectedRevision:head.revision,expectedPointer:pointer.manifestId}};
+ if(mode==='status')return reply(200,{ok:true,...facts});
+ const blockers=[];
+ if(head.mode!=='d1'||head.cutover!=='open')blockers.push('discovery_marker_not_open');
+ const published=typeof PublishedEpg!=='undefined'?await PublishedEpg.currentGeneration(env):null;
+ if(!published?.programmeRunId)blockers.push('published_epg_not_d1');
+ // Only the baseline asks for a quiet publication: from `held` on every writer fails closed, and a commit that did so must not block the next step.
+ if(nextStep==='hold'){
+  const seal=await DiscoveryAuthority.sealState(env),run=await loadJSON(env,'sync.json');
+  if((seal.supported&&['items','archive'].includes(seal.phase))||['epg','seal'].includes(run?.stage))blockers.push('epg_seal_running');
+  if(pointer.unreadable||pointer.tombstone)blockers.push('archive_pointer_unreadable');
+ }
+ let baseline=null;
+ const baselineId=nextStep==='hold'?pointer.manifestId:nextStep==='tombstone'||nextStep==='activate'?head.manifestId:null;
+ if(baselineId&&baselineId!==ARCHIVE_TOMBSTONE_MANIFEST){
+  try{baseline=await verifyLedgerBaseline(env,baselineId);if(head.state==='held'&&baseline.sha256!==head.sha256)blockers.push('manifest_corrupt');}
+  catch(error){if(error?.code!=='discovery_archive_integrity')throw error;blockers.push(error.reason);}
+ }
+ if(mode==='dry_run')return reply(200,{ok:true,...facts,blockers,baseline});
+ if(args.confirmGo!==true)return refuse('confirm_required');
+ if(typeof args.requestId!=='string'||!/^[A-Za-z0-9_-]{8,64}$/.test(args.requestId))return refuse('invalid_request_id');
+ if(args.expectedState!==head.state||args.expectedRevision!==head.revision||(args.expectedPointer??null)!==pointer.manifestId)return refuse('expect_pins_moved',facts);
+ const step=mode==='release'?'release':nextStep;
+ if(mode==='release'&&(head.state!=='held'||pointer.tombstone))return refuse('release_not_allowed',facts);
+ if(step==='none')return reply(200,{ok:true,...facts,step:'none'});
+ // An abort needs no verified archive and no published generation: it restores the state every current writer already runs in.
+ const blocking=step==='release'?blockers.filter(item=>item==='discovery_marker_not_open'):blockers;
+ if(blocking.length)return refuse('blocked',{...facts,blockers:blocking});
+ let outcome={recovered:false};
+ try{
+  if(step==='hold')outcome=await DiscoveryAuthority.holdArchiveHead(env,{manifestId:pointer.manifestId,sha256:baseline?.sha256??null,revision:head.revision});
+  else if(step==='release')outcome=await DiscoveryAuthority.releaseArchiveHead(env,{revision:head.revision});
+  else if(step==='tombstone'){
+   const saved=await env.BUCKET.put(LEDGER_ARCHIVE_POINTER,JSON.stringify({manifestId:ARCHIVE_TOMBSTONE_MANIFEST}),{onlyIf:pointer.present?{etagMatches:pointer.etag}:{etagDoesNotMatch:'*'},httpMetadata:{contentType:'application/json'}});
+   if(saved===null)return refuse('pointer_changed',facts);
+   if(!(await archiveHeadPointer(env)).tombstone)return refuse('tombstone_not_read_back',facts);
+  }else outcome=await DiscoveryAuthority.activateArchiveHead(env,{manifestId:head.manifestId,revision:head.revision});
+ }catch(error){
+  if(error?.code!=='archive_head_fence'&&error?.code!=='archive_head_unknown')throw error;
+  return refuse(error.code,facts);
+ }
+ const after=await discoveryArchiveHead(env);
+ console.log(JSON.stringify({event:'discovery_archive_head_operator',requestId:args.requestId,step,state:after.state,revision:after.revision,recovered:outcome.recovered}));
+ return reply(200,{ok:true,step,recovered:outcome.recovered,state:after.state,revision:after.revision,manifestId:after.manifestId});
 }
 // AIR-982: the owner-only operator of the derived Person search index (MCP tool person_search_index_operator). Nothing calls it but the owner's tool call.
 async function handlePersonSearchIndexOperatorTool(env,args){

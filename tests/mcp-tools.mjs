@@ -12,7 +12,7 @@ import {withTaskId,labelledApi} from './prediction-task-id-lib.mjs';
 labelStarts();// ADR 0195: the runs of this test are started as a standing Task starts them, with its label
 
 // AIR-1093 (ADR 0293): the moved operators and diagnostics are served by /mcp/ops, under the owner's identity and that path's audience.
-const OPS_TOOLS=new Set(['discovery_workflow_rollover','epg_workflow_rollover','person_search_index_operator','prediction_queue_overview','prediction_pending','prediction_film_diagnostics','epg_status','epg_pipeline_status','ratings_sync_status','feature_flags','film_localization_diagnose']);
+const OPS_TOOLS=new Set(['discovery_workflow_rollover','epg_workflow_rollover','person_search_index_operator','discovery_archive_head_operator','prediction_queue_overview','prediction_pending','prediction_film_diagnostics','epg_status','epg_pipeline_status','ratings_sync_status','feature_flags','film_localization_diagnose']);
 const mcpPath=name=>OPS_TOOLS.has(name)?'/mcp/ops':'/mcp';
 const TEAM='https://probe-team.cloudflareaccess.com';
 const AUD='a1'.repeat(32);

@@ -160,7 +160,7 @@ for(const [label,options] of denied){
 assert.equal((await mcp(undefined,{method:'GET',jwt:null})).status,403);
 assert.equal((await mcp('{broken',{jwt:null})).status,403);
 // AIR-1093: the operators and diagnostics moved to /mcp/ops (tests/mcp-ops-tools.mjs holds their guards). `/mcp` neither lists nor runs them: the owner gets Unknown tool before any handler.
-const MOVED={discovery_workflow_rollover:'handleDiscoveryRolloverTool',epg_workflow_rollover:'handleEpgRolloverTool',person_search_index_operator:'handlePersonSearchIndexOperatorTool'};
+const MOVED={discovery_workflow_rollover:'handleDiscoveryRolloverTool',epg_workflow_rollover:'handleEpgRolloverTool',person_search_index_operator:'handlePersonSearchIndexOperatorTool',discovery_archive_head_operator:'handleDiscoveryArchiveHeadOperatorTool'};
 let operatorCalls=0;for(const handler of Object.values(MOVED))context[handler]=async()=>{operatorCalls++;return {status:200,body:{ok:true}};};
 for(const name of [...Object.keys(MOVED),'prediction_queue_overview','prediction_pending','prediction_film_diagnostics','epg_status','epg_pipeline_status','ratings_sync_status','feature_flags','film_localization_diagnose']){
  assert.deepEqual((await expectError(await mcp(rpc(28,'tools/call',{name,arguments:{mode:'dry_run'}})),200,-32602)).error,{code:-32602,message:'Unknown tool'},name);

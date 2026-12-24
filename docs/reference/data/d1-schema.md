@@ -321,7 +321,7 @@ The production entry is `scripts/ratings-domain-production.mjs`. The default is 
 | `discovery_decision` | The current decision, including `decision_hash` of the canonical JSON. |
 | `discovery_decision_history` | One row per committed hash for that observation. |
 | `discovery_admission` | Catalog admission, not a Film. `state` is `current`, `pending` or `superseded`. Unique on `(media_kind, tmdb_id)`. `media_kind` is `movie` or `tv`. |
-| `discovery_segment` | An imported archive segment: source key, SHA-256, item count, optional R2 key. It is not the current pointer of the R2 archive; that is still `epg/discovery-archive/v1/current.json` ([D1 head design](discovery-archive-head.md); columns added by 0097, applied, not used by code). |
+| `discovery_segment` | An imported archive segment: source key, SHA-256, item count, optional R2 key. It is not the current pointer of the R2 archive; that is still `epg/discovery-archive/v1/current.json` ([D1 head design](discovery-archive-head.md); columns added by 0097; read by the writer, used as the pointer only after the owner cutover). |
 | `discovery_score` | The score preview for the current programme. `observation_key` is the primary key. Each write replaces the whole table (stale rows of a previous `programme_run_id` included), then inserts this chunk; a same-batch duplicate key is still `discovery_conflict` / `unique.discovery_score`. |
 | `discovery_intent` | One owner action: `reconsider`, `identity_assign`, `identity_reject` or (schema 27) `identity_revoke`. `state` is `approved`, `running` or `receipt`. |
 
@@ -329,7 +329,7 @@ Only `mode` `d1` with `cutover` `open` is served ([ADR 0162](../../adr/0162-d1-o
 
 ## Discovery archive head columns (migration 0097, applied 24 Dec 2026)
 
-[`migrations/0097_discovery_archive_head.sql`](../../../migrations/0097_discovery_archive_head.sql) ([AIR-1057](https://trello.com/c/TThdTDQ7); [design](discovery-archive-head.md)) adds four columns to `discovery_authority`: `archive_head_state` (`r2` by default, `held` or `d1`), `archive_manifest_id` (null in state `d1` is a proven empty archive), `archive_manifest_sha256` (present exactly when the id is) and `archive_revision` (from 0). No runtime code reads or writes them, so the R2 object `current.json` stays the authority. It follows a complete version 96; it was applied to production on 24 Dec 2026 under its own owner GO ([plan](../../runbooks/discovery-archive-head-0097-apply.md), [evidence](../../evidence/d1-migration/air-1058-0097-apply-2026-12-24.md)).
+[`migrations/0097_discovery_archive_head.sql`](../../../migrations/0097_discovery_archive_head.sql) ([AIR-1057](https://trello.com/c/TThdTDQ7); [design](discovery-archive-head.md)) adds four columns to `discovery_authority`: `archive_head_state` (`r2` by default, `held` or `d1`), `archive_manifest_id` (null in state `d1` is a proven empty archive), `archive_manifest_sha256` (present exactly when the id is) and `archive_revision` (from 0). The writer, the two `409` guards and the owner operator select by `archive_head_state` ([contract](discovery-archive-head.md)); while it is `r2` the R2 object `current.json` stays the authority. It follows a complete version 96; it was applied to production on 24 Dec 2026 under its own owner GO ([plan](../../runbooks/discovery-archive-head-0097-apply.md), [evidence](../../evidence/d1-migration/air-1058-0097-apply-2026-12-24.md)).
 
 ## Enrichment occupancy stream index (migration 0100, applied 24 Dec 2026)
 

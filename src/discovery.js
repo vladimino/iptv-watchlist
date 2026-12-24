@@ -339,6 +339,18 @@ function scorePreviewSummary(preview,currentProgrammeRunId){
  return {mode:'on',programmeRunId:previewRun,currentProgrammeRunId:current,stale,rows:items.length,outcomes,reasons,needsConfirmation:outcomes.needs_verification,cutover:'on'};
 }
 async function saveScorePreview(env,source,preview,fence=null){if(fence)await fence();await saveJSON(env,DISCOVERY_SCORE_PREVIEW_KEY,{schemaVersion:1,mode:'on',programmeRunId:source.programmeRunId||null,items:preview});}
+// AIR-1059: who owns the Discovery archive pointer. `r2` also covers proven absence of the columns (migration 0097 not applied).
+async function discoveryArchiveHead(env){
+ if(typeof DiscoveryAuthority==='undefined')return {present:false,state:'r2'};
+ return DiscoveryAuthority.readArchiveHead(env);
+}
+// The existence guard of the routes that are not archive-aware: `held` answers as present, `d1` with no manifest is a proven empty archive.
+async function discoveryArchivePresent(env){
+ const head=await discoveryArchiveHead(env);
+ if(head.state==='held')return true;
+ if(head.state==='d1')return head.manifestId!==null;
+ return !!await env.BUCKET.get(LEDGER_ARCHIVE_POINTER);
+}
 // `takeDiscoveryLease` answers the lease and, when none was taken, why (a typed busy). `acquireDiscoveryLease`
 // keeps its old shape (the lease or null) for every caller that treats a missing lease as busy.
 async function takeDiscoveryLease(env,role=null){
