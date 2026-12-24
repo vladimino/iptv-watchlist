@@ -50,6 +50,10 @@ async function filmTitleReviewRoute(request,env,url){
  if(text.length>8192)return json({error:'invalid_command',reason:'invalid_command'},400);
  let command;try{command=JSON.parse(text);}catch{return json({error:'invalid_command',reason:'invalid_command'},400);}
  if(!command||typeof command!=='object'||Array.isArray(command))return json({error:'invalid_command',reason:'invalid_command'},400);
+ return filmTitleApply(env,storedId,command);
+}
+// AIR-1090: the writer behind the route and admin_execute. The caller has authorized the owner and resolved the stored member key.
+async function filmTitleApply(env,storedId,command){
  const bucket=env.BUCKET;
  for(let attempt=0;attempt<2;attempt++){
   let subject;
