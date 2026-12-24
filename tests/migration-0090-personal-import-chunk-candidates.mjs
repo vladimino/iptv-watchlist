@@ -68,7 +68,7 @@ refuse(copyOf(full), 'second apply');
 
 {
  const chain = migrated();
- assert.equal(version(chain), 96);
+ assert.equal(version(chain), 97);
  assert.equal(sql(chain, "SELECT COUNT(*) AS n FROM sqlite_master WHERE name='personal_import_chunk_candidates'")[0].n, 1);
 }
 

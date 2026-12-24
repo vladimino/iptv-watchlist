@@ -970,6 +970,14 @@ export const FILES={
   "suite": "core",
   "note": "AIR-1047. Numbered 0095 film anticipation: refusals (wrong predecessor, partial schema, repeat, missing trigger, incomplete 0094), no existing object changed, constraints, no backfill, no downgrade. Assignment is not an apply GO."
  },
+ "d1-migration-window-v96.mjs": {
+  "suite": "core",
+  "note": "AIR-1057. The shared operator window v96 to v97 for numbered 0097 (Discovery archive head columns, assigned, not applied; 0096 must already be applied): pins and reference, status, one atomic apply, refusals before any write, lost-response classification."
+ },
+ "migration-0097-discovery-archive-head.mjs": {
+  "suite": "core",
+  "note": "AIR-1057. Numbered 0097 Discovery archive head columns: design DDL equality, pin, refusals (version 95, partial schema, repeat, missing trigger, table, marker row or 0096 object), populated marker preserved, constraints, defaults r2, no downgrade. Assignment is not an apply GO."
+ },
  "anticipation-events.mjs": {
   "suite": "core",
   "note": "AIR-1066. One Event per bell change in the same D1 batch: repeats, automatic removal and a lost reply publish nothing more; an Event failure changes nothing."

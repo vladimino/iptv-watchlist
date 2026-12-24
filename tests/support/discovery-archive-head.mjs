@@ -1,13 +1,13 @@
 // AIR-870. Offline reference model of the proposed D1 ownership of the Discovery archive pointer
-// (docs/reference/data/discovery-archive-head.md). It is test support only: nothing in src/ imports it, no numbered
-// migration carries its DDL and no runtime path uses it. The successor implementation card ports it into src/.
+// (docs/reference/data/discovery-archive-head.md). It is test support only: nothing in src/ imports it and no runtime
+// path uses it. Its DDL is the body of migrations/0097_discovery_archive_head.sql. The successor implementation card ports it into src/.
 import {createHash} from 'node:crypto';
 
 export const POINTER='epg/discovery-archive/v1/current.json';
 export const manifestKey=id=>'epg/discovery-archive/v1/manifests/'+id+'.json';
 export const TOMBSTONE_MANIFEST='retired-d1-head';
 
-// Proposed additive columns on the existing Discovery authority row. Not a migration and not a reserved number.
+// Additive columns on the existing Discovery authority row, the same statements as the numbered 0097 file.
 export const PROPOSED_DDL=`
 ALTER TABLE discovery_authority ADD COLUMN archive_head_state TEXT NOT NULL DEFAULT 'r2' CHECK (archive_head_state IN ('r2','held','d1'));
 ALTER TABLE discovery_authority ADD COLUMN archive_manifest_id TEXT CHECK (archive_manifest_id IS NULL OR length(archive_manifest_id) BETWEEN 1 AND 80);
