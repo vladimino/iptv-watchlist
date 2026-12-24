@@ -11,6 +11,9 @@ import {d1Standin} from './d1-standin.mjs';
 import {workerBundle} from './worker-bundle.mjs';
 import {ALL_ACTIVE} from './personal-g1-numbered.mjs';
 import {filmSql,markerSql} from './personal-facts-support.mjs';
+import {OPEN_C_SQL,EMPTY_MANIFEST_SQL,installStageC,seedAdmissionDoc,readAdmissionDoc} from './reservation-guard-fixture.mjs';
+// The candidate documents are Stage C rows (AIR-1039): seeded and read through the Ratings store.
+await installStageC();
 
 const source=fs.readFileSync(workerBundle().index,'utf8')
  .replace(/^export default /m,'globalThis.__default=').replace(/^export \{[^}]*\};?/gm,'')
@@ -22,7 +25,7 @@ const Candidates=vm.runInContext('LetterboxdRatedCandidates',context),Facts=vm.r
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-stage-a-lid-only-'));
 process.on('exit',()=>fs.rmSync(root,{recursive:true,force:true}));
-const SHA='e'.repeat(64),KEY='letterboxd/imports/'+SHA+'/rated-candidates.json',LINKS='letterboxd/facts/links.json',MANIFEST='letterboxd/imports/documents-manifest.json';
+const SHA='e'.repeat(64),KEY='letterboxd/imports/'+SHA+'/rated-candidates.json',LINKS='letterboxd/facts/links.json';
 const STAMP='2026-11-25T10:00:00.000Z',OBSERVED='2026-11-20T10:00:00.000Z';
 const EMPTY='4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
 const RULES={eligibleTypes:['video.movie'],idBlockMarker:'<section class="film-ids">'};
@@ -36,7 +39,7 @@ const template=path.join(root,'template.sqlite');
   +"INSERT INTO canonical_receipt_watermark (id,marker_generation,entries,film_count,film_max_revision,person_count,person_max_revision,taken_at) VALUES (1,2,0,0,0,0,0,'"+STAMP+"');INSERT INTO canonical_receipt_baseline_seal (id,film_digest,person_digest,sealed_at) VALUES (1,'"+EMPTY+"','"+EMPTY+"','"+STAMP+"');"
   +"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1;UPDATE watchlist_authority SET mode='d1',generation=1 WHERE id=1;UPDATE ratings_domain_authority SET mode='d1',cutover='open',generation=3;UPDATE prediction_domain_authority SET mode='d1',writes='open' WHERE id=1;"
   +"UPDATE letterboxd_admission_authority SET mode='closed',generation=1;UPDATE letterboxd_admission_authority SET mode='d1',generation=2,activated_at='"+STAMP+"';"
-  +documentSql(MANIFEST,{schemaVersion:1,complete:true,count:0,keys:[],inventorySha256:digest('[]')}));
+  +OPEN_C_SQL+EMPTY_MANIFEST_SQL);
 }
 
 // The pages of the fixture site: `movie` / `tv` name a TMDB id, `none` proves (under the test rules) that the page names none.
@@ -53,15 +56,15 @@ const fetchOf=(lid,kind)=>async url=>{
 };
 
 let counter=0;
-function world({lid,flip=true,linked=false,onBatch=null,onQuery=null}){
+async function world({lid,flip=true,linked=false,onBatch=null,onQuery=null}){
  const file=path.join(root,'w'+(counter++)+'.sqlite');fs.copyFileSync(template,file);
  const raw=d1Standin(file),row={code:lid,state:'pending',reason:null,rating:4,observedAt:OBSERVED,name:'Fixture',year:1999,historicalTmdb:null,tmdb:null,chunk:0,registeredAt:OBSERVED,enrichment:null};
- raw.sql(documentSql(KEY,{schemaVersion:1,archiveSha256:SHA,generatedAt:OBSERVED,candidates:{[lid]:row},checkpoint:{cursor:null,stopped:null}}));
+ await seedAdmissionDoc(file,KEY,{schemaVersion:1,archiveSha256:SHA,generatedAt:OBSERVED,candidates:{[lid]:row},checkpoint:{cursor:null,stopped:null}});
  raw.sql(documentSql(LINKS,typeof linked==='object'?linked:linked?{['letterboxd:'+lid]:'lb-'+lid}:{'letterboxd:other':'lb-other'}));
  if(flip)raw.sql(markerSql('A'));
  const env={DB:d1Standin(file,{onBatch:onBatch?statements=>onBatch(statements.map(item=>item.text),raw):null,onQuery:onQuery?text=>onQuery(text,raw):null}),RATINGS_DB_REQUIRED:'on',TMDB_API_READ_ACCESS_TOKEN:'fixture',BUCKET:{get:async()=>null,put:async()=>{throw new Error('unexpected R2 write');}}};
  const all=async sql=>(await raw.prepare(sql).all()).results;
- return {env,raw,all,
+ return {env,raw,all,file,
   facts:async()=>(await all('SELECT film_id,kind,value FROM personal_fact ORDER BY film_id,kind')).map(item=>[item.film_id,item.kind,item.value].join(' ')),
   row:async()=>(await Candidates.readDoc(env,KEY)).value.candidates[lid],
   links:async()=>JSON.stringify((await Ratings.readOwned(env,LINKS)).value)};
@@ -72,7 +75,7 @@ const written=id=>[id+' rating 4',id+' watched 1'];
 
 // Every kind of Film, for an id that is in the frozen links document and one that is not. After the flip the step verifies the candidate, the facts are rows and the document is not written.
 for(const kind of ['none','tv','movie'])for(const linked of [false,true]){
- const name=JSON.stringify({kind,linked}),w=world({lid:LID,linked}),frozen=await w.links();
+ const name=JSON.stringify({kind,linked}),w=await world({lid:LID,linked}),frozen=await w.links();
  const out=await step(w,LID,kind);
  assert.equal(out.verified,true,name+JSON.stringify(out));assert.equal(out.filmId,FILM[kind],name);
  assert.deepEqual({...out.rating},{watched:'new',rating:'new'},name);
@@ -82,7 +85,7 @@ for(const kind of ['none','tv','movie'])for(const linked of [false,true]){
 }
 // AIR-1039: before the flip the lid-only and Letterboxd-first TV paths refuse: no fact row, no fact document, the links document untouched and the row not verified.
 for(const kind of ['none','tv'])for(const linked of [false,true]){
- const name=JSON.stringify({kind,linked}),w=world({lid:LID,flip:false,linked}),frozen=await w.links();
+ const name=JSON.stringify({kind,linked}),w=await world({lid:LID,flip:false,linked}),frozen=await w.links();
  if(kind==='tv')await assert.rejects(step(w,LID,kind),{code:'stage_a_unavailable'},name);
  else{const out=await step(w,LID,kind);assert.equal(out.verified,false,name+JSON.stringify(out));assert.equal((await w.all('SELECT COUNT(*) AS n FROM film_lid_admission'))[0].n,0,name);}
  assert.notEqual((await w.row()).state,'verified',name);
@@ -92,24 +95,23 @@ for(const kind of ['none','tv'])for(const linked of [false,true]){
 
 // A movie Film's rated path is not part of this retirement: before the flip it still verifies and writes its fact document, with no fact row.
 for(const linked of [false,true]){
- const name='movie pre-flip '+linked,w=world({lid:LID,flip:false,linked}),out=await step(w,LID,'movie');
+ const name='movie pre-flip '+linked,w=await world({lid:LID,flip:false,linked}),out=await step(w,LID,'movie');
  assert.equal(out.verified,true,name+JSON.stringify(out));assert.equal((await w.row()).state,'verified',name);assert.deepEqual(await w.facts(),[],name);
  assert.equal((await w.all("SELECT COUNT(*) AS n FROM ratings_document WHERE key LIKE 'letterboxd/facts/films/%'"))[0].n,1,name);
 }
 
 // A change that lands between the admission and the fact batch. `when` fires once, on the first fact write of the step.
-const racing=(change,options={})=>{let armed=true;return world({lid:LID,...options,onBatch:async(texts,raw)=>{if(armed&&texts.some(text=>/INTO personal_fact /.test(text))){armed=false;await change(raw);}}});};
-const document=async raw=>JSON.parse((await raw.prepare("SELECT body FROM ratings_document WHERE key='"+KEY+"'").all()).results[0].body);
+const racing=async(change,options={})=>{let armed=true,held=null;held=await world({lid:LID,...options,onBatch:async(texts,raw)=>{if(armed&&texts.some(text=>/INTO personal_fact /.test(text))){armed=false;await change(raw,held.file);}}});return held;};
 // The candidate row is replaced: nothing is written for the row that was read, and the new row is left alone.
 {
- const w=racing(async raw=>{const doc=await document(raw);doc.candidates[LID]={...doc.candidates[LID],rating:2};raw.sql(documentSql(KEY,doc));});
+ const w=await racing(async(raw,file)=>{const doc=await readAdmissionDoc(file,KEY);doc.candidates[LID]={...doc.candidates[LID],rating:2};await seedAdmissionDoc(file,KEY,doc);});
  const out=await step(w,LID,'none');
  assert.equal(out.verified,false);assert.equal(out.reason,'claim_changed',JSON.stringify(out));
  assert.deepEqual(await w.facts(),[]);assert.deepEqual([(await w.row()).state,(await w.row()).rating],['admitting',2]);
 }
 // Another candidate of the document changes: the snapshot is read again and this row is settled.
 {
- const w=racing(async raw=>{const doc=await document(raw);doc.candidates.Zz9={...doc.candidates[LID],code:'Zz9',state:'removed'};raw.sql(documentSql(KEY,doc));});
+ const w=await racing(async(raw,file)=>{const doc=await readAdmissionDoc(file,KEY);doc.candidates.Zz9={...doc.candidates[LID],code:'Zz9',state:'removed'};await seedAdmissionDoc(file,KEY,doc);});
  assert.equal((await step(w,LID,'none')).verified,true);assert.deepEqual(await w.facts(),written(FILM.none));
 }
 // The Film loses the id, or its claim becomes contested: no fact, and the row waits.
@@ -117,56 +119,55 @@ for(const [name,sql] of [
  ['moved to another Film',filmSql('film:other')+"UPDATE film_external_id SET film_id='film:other' WHERE scheme='letterboxd' AND value='"+LID+"';"],
  ['contested',"UPDATE film_external_id SET conflicting=1 WHERE scheme='letterboxd' AND value='"+LID+"';"],
 ]){
- const w=racing(async raw=>{raw.sql(sql);}),out=await step(w,LID,'none');
+ const w=await racing(async raw=>{raw.sql(sql);}),out=await step(w,LID,'none');
  assert.equal(out.verified,false,name);assert.equal(out.reason,'ownership_changed',name+JSON.stringify(out));
  assert.deepEqual(await w.facts(),[],name);assert.equal((await w.row()).state,'admitting',name);
 }
 // The claim is lost just before the fact writer resolves it: its typed refusal is the same lost ownership.
 for(const change of ['DELETE FROM film_external_id',"UPDATE film_external_id SET conflicting=1"]){
  let linked=false,armed=true;
- const w=world({lid:LID,onBatch:texts=>{if(texts.some(text=>/film_lid_admission WHERE lid=/.test(text)&&/^INSERT INTO film_person_cas/.test(text)))linked=true;},
+ const w=await world({lid:LID,onBatch:texts=>{if(texts.some(text=>/film_lid_admission WHERE lid=/.test(text)&&/^INSERT INTO film_person_cas/.test(text)))linked=true;},
   onQuery:(text,raw)=>{if(linked&&armed&&/^SELECT film_id AS filmId,trusted,conflicting/.test(text)){armed=false;raw.sql(change+" WHERE scheme='letterboxd' AND value='"+LID+"'");}}});
  const out=await step(w,LID,'none');
  assert.equal(armed,false);assert.equal(out.reason,'ownership_changed',change+JSON.stringify(out));assert.deepEqual(await w.facts(),[]);
 }
 // The same loss for a TV Film refuses its fact batch too.
 {
- const w=racing(async raw=>{raw.sql(filmSql('film:other')+"UPDATE film_external_id SET film_id='film:other' WHERE scheme='letterboxd' AND value='"+LID+"';");});
- await assert.rejects(step(w,LID,'tv'),{code:'write_contention'});assert.deepEqual(await w.facts(),[]);assert.equal((await w.row()).state,'admitting');
+ const w=await racing(async raw=>{raw.sql(filmSql('film:other')+"UPDATE film_external_id SET film_id='film:other' WHERE scheme='letterboxd' AND value='"+LID+"';");});
+ const out=await step(w,LID,'tv');assert.deepEqual([out.verified,out.reason],[false,'deferred'],JSON.stringify(out));assert.deepEqual(await w.facts(),[]);assert.equal((await w.row()).state,'admitting');
 }
 // An alias the frozen index still holds for the id judges nothing for an admitted TV Film: nobody can correct it any more.
 for(const alias of [{['letterboxd:'+LID]:'tmdb-5','tmdb:5':'tmdb-5'},{['letterboxd:'+LID]:'lb-'+LID,'tmdb:5':'lb-'+LID}]){
- const w=world({lid:LID,linked:alias}),frozen=await w.links(),out=await step(w,LID,'tv');
+ const w=await world({lid:LID,linked:alias}),frozen=await w.links(),out=await step(w,LID,'tv');
  assert.equal(out.verified,true,JSON.stringify(out));assert.deepEqual(await w.facts(),written(FILM.tv));assert.equal(await w.links(),frozen);
  // A lid-only admission does not read the frozen index either (ADR 0274): the alias judges nothing and the Film is created.
- const admitted=world({lid:LID,linked:alias}),kept=await admitted.links(),answer=await step(admitted,LID,'none');
+ const admitted=await world({lid:LID,linked:alias}),kept=await admitted.links(),answer=await step(admitted,LID,'none');
  assert.equal(answer.verified,true,JSON.stringify(answer));assert.deepEqual(await admitted.facts(),written(FILM.none));assert.equal(await admitted.links(),kept);
 }
 // The id moves to another Film after the admission and before the fact writer resolves it: the facts of this TV Film are not written to that one.
 {
  let admitted=false,armed=true;
- const w=world({lid:LID,onBatch:texts=>{if(texts.some(text=>/INTO film_external_id/.test(text)))admitted=true;},
+ const w=await world({lid:LID,onBatch:texts=>{if(texts.some(text=>/INTO film_external_id/.test(text)))admitted=true;},
   onQuery:(text,raw)=>{if(admitted&&armed&&/^SELECT film_id AS filmId,trusted,conflicting/.test(text)){armed=false;raw.sql(filmSql('film:other')+"UPDATE film_external_id SET film_id='film:other' WHERE scheme='letterboxd' AND value='"+LID+"';");}}});
- await assert.rejects(step(w,LID,'tv'),{code:'write_contention'});
+ const out=await step(w,LID,'tv');assert.deepEqual([out.verified,out.reason],[false,'deferred'],JSON.stringify(out));// the row-fenced write is refused and the step defers
  assert.equal(armed,false);assert.deepEqual(await w.facts(),[]);assert.equal((await w.row()).state,'admitting');
 }
-// Stage C flips between the read and the write: the version of the retired candidate document proves nothing any more, so nothing is written.
+// Stage C is held between the read and the write: the candidate row can be neither proved nor settled, so nothing is written.
 {
- const w=racing(async raw=>{raw.sql(markerSql('C'));});
- const out=await step(w,LID,'none');
- assert.deepEqual([out.verified,out.reason],[false,'claim_missing'],JSON.stringify(out));
+ const w=await racing(async raw=>{raw.sql("UPDATE personal_stage SET state='held' WHERE stage='C'");});
+ await assert.rejects(step(w,LID,'none'),{code:'ratings_domain_unavailable'});
  assert.deepEqual(await w.facts(),[]);
 }
 // A recorded Stage A flip that is not open stops the step before any Film or fact (AIR-996: no reader of it falls back to the frozen documents); the row waits.
 {
- const w=world({lid:LID,flip:false});w.raw.sql(markerSql('A',{state:'held'}));
+ const w=await world({lid:LID,flip:false});w.raw.sql(markerSql('A',{state:'held'}));
  await assert.rejects(step(w,LID,'none'),{code:'stage_a_unavailable'});
  assert.equal((await w.all('SELECT COUNT(*) AS n FROM film_lid_admission'))[0].n,0);
  assert.deepEqual(await w.facts(),[]);assert.equal((await w.row()).state,'pending');
 }
 // A refused guard is a typed error in the bundle, not a TypeError.
 {
- const w=world({lid:LID}),Guards=vm.runInContext('PersonalGuards',context);
+ const w=await world({lid:LID}),Guards=vm.runInContext('PersonalGuards',context);
  w.raw.sql(filmSql('film:x')+"INSERT INTO film_external_id VALUES ('film:x','letterboxd','x1',1,0,NULL);");
  assert.throws(()=>Guards.validateGuardStatements([['DELETE FROM film',[]]]),{code:'invalid_guard'});
  const observation=await Facts.observation({factKey:'lb-x1',fact:'rating',value:4,observedAt:OBSERVED,source:'letterboxd_export',sourceRef:SHA});

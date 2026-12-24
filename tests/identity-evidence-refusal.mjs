@@ -486,14 +486,14 @@ const write=(f,input,over={})=>{let result=null;return hold(f.env,input.proposit
 
  // P1.3 residual (5): a bound EFFECT guard (the check reservation of a Letterboxd identity effect) that moves between the lost batch and the readback
  {
-  const {guardOf,splitRows,DIARY_KEY}=await import('./reservation-guard-fixture.mjs');
-  const insertDoc=rowsOf=>rowsOf.map(([key,part,body,etag,at])=>"INSERT INTO ratings_document (key,part,body,etag,updated_at) VALUES ('"+key+"',"+part+",'"+body+"','"+etag+"','"+at+"');").join('\n');
+  const {guardOf,reserveSql,releaseSql}=await import('./reservation-guard-fixture.mjs');
+globalThis.PersonalGuards=await import('../src/personal-guards.js');
   for(const [label,unchanged] of [['unchanged reservation settles by readback',true],['released reservation does not',false]]){
    const eg=fresh();
-   sqlite(eg.file,insertDoc(splitRows('c-live-0001',20,STAMP)));
+   sqlite(eg.file,reserveSql('c-live-0001'));
    const env={...eg.env,effectGuard:guardOf('c-live-0001')};
    await write({...eg,env},REFUSED());
-   const seen=intercept(eg,{before:()=>{if(!unchanged)sqlite(eg.file,"DELETE FROM ratings_document WHERE key='"+DIARY_KEY+"'");},lose:true});
+   const seen=intercept(eg,{before:()=>{if(!unchanged)sqlite(eg.file,releaseSql);},lose:true});
    await scoped(env,TMDB,async mark=>{
     if(unchanged){const out=await recordRefusal(env,{...REFUSED(),mark,now});assert.deepEqual([out.state,out.reconciled,out.own],['recorded',true,false],label);}
     else await assert.rejects(()=>recordRefusal(env,{...REFUSED(),mark,now}),code('film_person_unavailable'),label);

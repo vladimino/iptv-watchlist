@@ -7,6 +7,7 @@
 // cross-route envelope separation (a Watchlist envelope is deferred unchanged by the Diary route and vice versa),
 // present-from-D1 actual-owner/authoritative intent comparison with zero fetches, a review-shaped 503 stopping the
 // pass, the Diary route unchanged, and the Sync admission step carrying the ledger occurrence into the check item.
+import {OPEN_C_SQL} from './reservation-guard-fixture.mjs';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
@@ -44,6 +45,7 @@ const rows = (file, text) => {const r = sqliteSync(['-json', '-bail', file], {in
 const files = fs.readdirSync('migrations').filter(name => /^\d{4}_.*\.sql$/.test(name)).sort();
 const template = path.join(root, 'template.sqlite');
 sqlite(template, files.map(name => fs.readFileSync('migrations/' + name, 'utf8')).join('\n'));
+sqlite(template,OPEN_C_SQL);
 sqlite(template,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
 const EMPTY = '4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
 const OPEN = "UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;"
@@ -839,7 +841,7 @@ const OCC = {firstSeenSnapshotId: 'snap-9', firstSeenVersion: 4, queuedAt: STAMP
 // ===== 25. AIR-1008: the same step after the Stage C flip, when an entry is a row and a read returns its stored columns, not the text this step wrote =====
 {
   // both stages, as in production: the links are the canonical claims (A), the check document is the rows (C)
-  const FLIP = ['A', 'C'].map(stage => "INSERT INTO personal_stage (stage,state,generation,flip_generation,updated_at) VALUES ('" + stage + "','open',1,1,'" + STAMP + "');").join('');
+  const FLIP = ['A', 'C'].map(stage => "INSERT OR IGNORE INTO personal_stage (stage,state,generation,flip_generation,updated_at) VALUES ('" + stage + "','open',1,1,'" + STAMP + "');").join('');
   const flipped = () => {const f = fresh(); sqlite(f.file, FLIP); return f;};
   const entryRows = f => rows(f.file, 'SELECT lid,reason,class,attempts,next_attempt_at,reservation_check_id FROM personal_diary_identity ORDER BY lid');
   const stuck = (lid, slug) => "INSERT INTO personal_diary_identity (lid,slug,reason,class,attempts,streak,queued_at,next_attempt_at,route,reservation_check_id,reservation_until,rev,updated_at) VALUES ('" + lid + "','" + slug
@@ -894,7 +896,7 @@ const OCC = {firstSeenSnapshotId: 'snap-9', firstSeenVersion: 4, queuedAt: STAMP
 {
   resetNet();
   const f = fresh();
-  sqlite(f.file, ['A', 'C'].map(stage => "INSERT INTO personal_stage (stage,state,generation,flip_generation,updated_at) VALUES ('" + stage + "','open',1,1,'" + STAMP + "');").join(''));
+  sqlite(f.file, ['A', 'C'].map(stage => "INSERT OR IGNORE INTO personal_stage (stage,state,generation,flip_generation,updated_at) VALUES ('" + stage + "','open',1,1,'" + STAMP + "');").join(''));
   await Facts.updateDiaryIdentity(f.env, {backlogAdd: {W26a: {slug: 'fixture-w26a-2026', queuedAt: STAMP}}});
   await Facts.applyDiaryEvidence(f.env, [{lid: 'W26a', watchedDate: '2026-12-07', rating: 4, ratingState: 'rated', sourceRef: 'diary:viewing:26'}]);
   add('W26a', 'fixture-w26a-2026', '900261', 'Fixture W26a', 2026);

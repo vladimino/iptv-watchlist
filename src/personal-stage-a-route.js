@@ -3,7 +3,7 @@
 // A recorded flip that is not open fails closed and does not fall back to documents. Stages B and C are untouched.
 import {database} from './film-person-authority.js';
 import {writeObservation,publishFloor,rowObservation} from './personal-facts.js';
-import {guardsFromEnv,stageCReservationGuard,ALIAS_OWNER_GUARD_SQL} from './personal-guards.js';
+import {guardsFromEnv,ALIAS_OWNER_GUARD_SQL} from './personal-guards.js';
 
 const STAGE_SQL="SELECT state,generation,flip_generation AS flip FROM personal_stage WHERE stage='A'";
 const CLAIM_SQL="SELECT film_id AS filmId,trusted,conflicting FROM film_external_id WHERE scheme=? AND value=?";
@@ -78,7 +78,7 @@ export async function writeObservations(env,{factKey,links,observations,floors,e
  const sourceKey=links?.letterboxd?'letterboxd:'+links.letterboxd:'tmdb:'+links.tmdb;
  const ownerGuard=(scheme,value)=>[ALIAS_OWNER_GUARD_SQL,[filmId,scheme,String(value)]];
  const ownerGuards=[...(links?.letterboxd?[ownerGuard('letterboxd',links.letterboxd)]:[]),...(links?.tmdb!=null?[ownerGuard('tmdb',links.tmdb)]:[])];
- const envGuards=guardsFromEnv(env.effectGuard?{...env,effectGuard:await stageCReservationGuard(database(env),env.effectGuard)}:env);
+ const envGuards=guardsFromEnv(env);
  const guards=[...envGuards,...ownerGuards,...(extra||[])];
  if(!personal.length){
   if(watchlist.length)return {handled:false};

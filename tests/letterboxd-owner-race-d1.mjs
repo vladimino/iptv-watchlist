@@ -11,9 +11,10 @@ import * as RatingsD1 from '../src/ratings-d1.js';
 import * as WatchlistD1 from '../src/watchlist-d1.js';
 import {admissionStep} from '../src/letterboxd-sync-admission.js';
 import {d1Standin} from './d1-standin.mjs';
-import {RESERVATION_SQL, DIARY_KEY, guardOf, splitRows} from './reservation-guard-fixture.mjs';
+import {OPEN_C_SQL, RESERVATION_SQL, guardOf, installStageC, releaseSql, reserveSql} from './reservation-guard-fixture.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {scoped, scopedReplacing} from '../scripts/bundle-scope.mjs';
+await installStageC();
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'iptv-owner-race-'));
 process.on('exit', () => {try {fs.rmSync(root, {recursive: true, force: true});} catch { /* best effort */ }});
@@ -25,6 +26,7 @@ function open() {
   const file = path.join(root, 'db-' + (n++) + '.sqlite'); fs.copyFileSync(template, file);
   const db = d1Standin(file);
   db.sql("UPDATE ratings_domain_authority SET mode='d1', cutover='open', generation=3");
+  db.sql(OPEN_C_SQL);
   db.sql("UPDATE watchlist_authority SET mode='d1', generation=1 WHERE id=1");
   return db;
 }
@@ -35,8 +37,10 @@ const fetchMock = async url => {calls.push(String(url)); return {status: 404, ok
 const ctx = vm.createContext({URL, Date, Map, Set, JSON, TextEncoder, TextDecoder, Uint8Array, AbortSignal, crypto: webcrypto, structuredClone, console: {...console, log: () => {}}, RatingsD1, fetch: fetchMock,
   CanonicalCatalogReader: {catalogReaderGate: async () => ({mode: 'd1', state: 'open', generation: 2}), catalogFilmIdentityBridge: async (e, lid) => bridgeState[lid] || {state: 'absent'}, catalogTitlesFromD1: async () => ({})},
   CanonicalRatedAdmission: {applyRatedAdmissionRetention: async () => ({state: 'complete', applied: 1, failed: 0, unknown: 0, preflightFailed: 0, deferred: 0, refused: 0, units: [{kind: 'film_admission', state: 'applied'}]})}});
+Object.assign(ctx,{PersonalStageC:globalThis.PersonalStageC});
 for (const file of ['src/domain/tmdb-tv-identity.js', 'src/sources.js']) vm.runInContext(fs.readFileSync(file, 'utf8'), ctx);
 vm.runInContext(scoped('src/letterboxd-match.js', 'LetterboxdMatch') + '\n' + scopedReplacing('src/letterboxd-identity.js', 'LetterboxdIdentity', 'const normTitle=LetterboxdMatch.normTitle;\n') + '\n' + scoped('src/domain/letterboxd-rated-admission.js', 'LetterboxdRatedAdmission'), ctx);
+if(vm.runInContext('typeof PersonalGuards',ctx)==='undefined')vm.runInContext((await import('../scripts/bundle-scope.mjs')).scopedImports('src/personal-guards.js','PersonalGuards','',{extra:['PersonalGuardError']}),ctx);
 for (const file of ['src/letterboxd-facts.js', 'src/letterboxd-rated-candidates.js', process.env.DIARY_IDENTITY_SRC || 'src/letterboxd-diary-identity.js']) vm.runInContext(fs.readFileSync(file, 'utf8'), ctx);
 vm.runInContext("globalThis.derivedViewIndex=async env=>RatingsD1.overlayView(env,{});globalThis.viewIndexD1Version=async env=>'d1:r'+(await RatingsD1.readRatingsAuthority(env?.DB??null,env)).generation;", ctx);
 const Facts = vm.runInContext('LetterboxdFacts', ctx), Identity = vm.runInContext('LetterboxdDiaryIdentity', ctx);
@@ -130,29 +134,26 @@ async function paused(kind = 'bridge') {
 }
 await paused();
 await paused('link_failed');
-// Sixth review: the reservation fence on the REAL D1 path when the reservation text is cut by the 60,000-byte part boundary of the stored check document. A live reservation permits the Ratings link; a replaced or removed
+// Sixth review: the reservation fence on the REAL D1 path, over the Stage C row that holds the reservation. A live reservation permits the Ratings link; a replaced or removed
 // reservation refuses it. The contract text is pinned to the one the canonical writer is tested with (canonical-rated-admission-producer).
 {
   const built = Facts.reservationGuard('c-live-0001');
   assert.deepEqual(JSON.parse(JSON.stringify(built)), guardOf('c-live-0001'), 'one fence contract'); assert.equal(built.sql, RESERVATION_SQL);
   assert.equal(Facts.reservationGuard('bad id'), null);
-  const rows = (checkId, offset) => splitRows(checkId, offset, AT).map(([key, part, body, etag, at]) => `INSERT INTO ratings_document (key, part, body, etag, updated_at) VALUES ('${key}', ${part}, '${body}', '${etag}', '${at}');`).join('\n');
   const db = open(), env = {DB: db}; currentDb = db;
-  for (const offset of [1, 20, 38]) {
-    db.sql(`DELETE FROM ratings_document WHERE key='${DIARY_KEY}'`); db.sql(rows('c-live-0001', offset));
-    assert.equal(db.sql(`SELECT length(CAST(body AS BLOB)) AS n FROM ratings_document WHERE key='${DIARY_KEY}' AND part=0`)[0].n, 60000, 'the needle is cut at byte 60000');
-    const lid = 'Bd' + offset, tmdb = String(900700 + offset);
-    await Facts.applyDiaryEvidence(env, [{lid, watchedDate: '2026-11-17', rating: 3, ratingState: 'rated', sourceRef: 'diary:viewing:' + offset}]);
-    // another holder: refused
-    await assert.rejects(() => Facts.bridgeDiaryFilm({...env, effectGuard: guardOf('c-gone-0002')}, {lid, tmdb}), error => error.code === 'write_contention');
-    assert.equal(((await RatingsD1.readOwned(env, 'letterboxd/facts/links.json')).value || {})['tmdb:' + tmdb], undefined, 'a foreign reservation links nothing');
-    // the live reservation (cut by the boundary): permitted
-    const linked = await Facts.bridgeDiaryFilm({...env, effectGuard: guardOf('c-live-0001')}, {lid, tmdb});
-    assert.equal(linked.state, 'linked', 'a live reservation across the boundary permits the link (offset ' + offset + ')');
-  }
+  const links = async () => (await RatingsD1.readOwned(env, 'letterboxd/facts/links.json')).value || {};
+  db.sql(reserveSql('c-live-0001', AT));
+  await Facts.applyDiaryEvidence(env, [{lid: 'Bd1', watchedDate: '2026-11-17', rating: 3, ratingState: 'rated', sourceRef: 'diary:viewing:1'}]);
+  // another holder: refused
+  await assert.rejects(() => Facts.bridgeDiaryFilm({...env, effectGuard: guardOf('c-gone-0002')}, {lid: 'Bd1', tmdb: '900701'}), error => error.code === 'write_contention');
+  assert.equal((await links())['tmdb:900701'], undefined, 'a foreign reservation links nothing');
+  // the live reservation: permitted
+  const linked = await Facts.bridgeDiaryFilm({...env, effectGuard: guardOf('c-live-0001')}, {lid: 'Bd1', tmdb: '900701'});
+  assert.equal(linked.state, 'linked', 'a live reservation permits the link');
   // removed: refused
-  db.sql(`DELETE FROM ratings_document WHERE key='${DIARY_KEY}'`);
+  db.sql(releaseSql);
   await Facts.applyDiaryEvidence(env, [{lid: 'Bd99', watchedDate: '2026-11-17', rating: 3, ratingState: 'rated', sourceRef: 'diary:viewing:99'}]);
-  await assert.rejects(() => Facts.bridgeDiaryFilm({...env, effectGuard: guardOf('c-live-0001')}, {lid: 'Bd99', tmdb: '900799'}));
+  await assert.rejects(() => Facts.bridgeDiaryFilm({...env, effectGuard: guardOf('c-live-0001')}, {lid: 'Bd99', tmdb: '900799'}), error => error.code === 'write_contention');
+  assert.equal((await links())['tmdb:900799'], undefined, 'a removed reservation links nothing');
 }
 console.log('letterboxd-owner-race-d1: ok');

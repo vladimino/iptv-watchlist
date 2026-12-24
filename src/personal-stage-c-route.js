@@ -26,7 +26,7 @@ const EVIDENCE_MAX=16000,PROOF_MAX=4000,REASONS_MAX=1000;
 const TMDB_ID=/^[1-9][0-9]{0,11}$/,HEX64=/^[0-9a-f]{64}$/;
 const STAGE_OPEN="EXISTS (SELECT 1 FROM personal_stage WHERE stage='C' AND state='open' AND generation=flip_generation)";
 
-// The condition a fact batch asserts over one candidate row (`lidOnlyDocumentFence`, accepted by personal-guards.js): the revision the attempt read, with Stage C open.
+// The condition a fact batch asserts over one candidate row (`lidOnlyRowFence`, accepted by personal-guards.js): the revision the attempt read, with Stage C open.
 const CANDIDATE_ROW_CONDITION="EXISTS (SELECT 1 FROM personal_rated_candidate WHERE archive_sha256=? AND code=? AND rev=?) AND EXISTS (SELECT 1 FROM personal_stage WHERE stage='C' AND state='open' AND generation=flip_generation)";
 function failed(code,cause){const error=new Error(code);error.code=code;if(cause)error.cause=cause;return error;}
 function clone(value){return value==null?value:JSON.parse(JSON.stringify(value));}

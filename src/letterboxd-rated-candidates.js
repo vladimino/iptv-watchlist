@@ -716,7 +716,7 @@ const LetterboxdRatedCandidates = (() => {
         if (!sameClaim(observed.value?.candidates?.[code], tmdb, film.filmPath)) return refusedClaim(code, 'claim_changed');
         // The fence pins this observed revision, so the obligation is compared on the same row.
         if (!evidenceEqual(observed.value.candidates[code].pendingEvidence || null, expectedPending)) return {pending: true, fetched: true, verified: false, code, tmdb: String(tmdb), state: 'admitting', reason: 'deferred', filmId: admitted.filmId || recover.filmId || undefined, phase: 'identity'};
-        rowFence.push(LetterboxdAdmissionD1.lidOnlyDocumentFence({...observed.fence, code}));
+        rowFence.push(LetterboxdAdmissionD1.lidOnlyRowFence({...observed.fence, code}));
       }
     }
     let rating;
@@ -849,12 +849,14 @@ const LetterboxdRatedCandidates = (() => {
     let rating = null;
     // At most three snapshots: a change of ANOTHER candidate (the document version moved) is retried, but only while THIS row still matches exactly.
     for (let attempt = 0; attempt < 3 && !rating; attempt++) {
-      // ONE authoritative snapshot: the candidate value and the version fence of the same read. The facts are derived from this row and the fence authenticates exactly this version.
+      // ONE authoritative snapshot: the candidate value and the row fence of the same read. The facts are derived from this row and the fence authenticates exactly this revision.
       const observed = await RatingsD1.observeOwned(env, key, {admission: true});
       if (!observed.owned || observed.value === undefined) return {pending: true, fetched, verified: false, code, state: 'admitting', reason: 'deferred', phase: 'identity'};
       const row = observed.value && observed.value.candidates && observed.value.candidates[code];
       if (!matches(row)) return refusedClaim(code, whyNot(row));
-      const guards = [owned, LetterboxdAdmissionD1.lidOnlyDocumentFence({...observed.fence, code})];
+      // Without row revisions (no Stage C rows behind this read) no fact batch can be fenced: the row stays `admitting` for a later step.
+      if (!observed.fence?.revs) return {pending: true, fetched, verified: false, code, state: 'admitting', reason: 'deferred', phase: 'identity'};
+      const guards = [owned, LetterboxdAdmissionD1.lidOnlyRowFence({...observed.fence, code})];
       try {
         rating = await writeLidRating(env, code, row, generatedAt, sha, guards);
       } catch (error) {
