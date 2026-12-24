@@ -89,7 +89,7 @@ for(const authority of ['canonical','legacy']){
 {
  const w=await page(section(Array.from({length:200},(_,i)=>person('actor',i+1,'Актёр '+(i+1))),role('empty'),role()));
  assert.equal(w.people().match(/<li>/g).length,10,'the first ten actors are drawn');
- assert.match(w.people(),/data-cast-toggle aria-expanded="false">Показать всех \(200\)</);
+ assert.match(w.people(),/data-cast-toggle aria-expanded="false">Показать ещё 190</);
  const before=w.fetches.length;
  w.click('[data-cast-toggle]',{});
  assert.equal(w.people().match(/<li>/g).length,200,'every actor is one press away');
