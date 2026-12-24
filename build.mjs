@@ -499,6 +499,10 @@ writeAtomic('dist/server/index.js',[
   'const {readFactAuthorities,watchedFilmSql}=PersonFilmFacts;\n'+
   'const {createPredictionReadFacade,DORMANT_ROUTE,MAX_FILMS_PER_CALL}=FilmPredictionReadFacade;\n'+
   'const madridDayKey=(...args)=>OrchestrationPolicy.madridDayKey(...args);'),
+ // AIR-1072 (ADR 0291 section 9): the storage side of the Notification Center routes; reached only when NOTIFICATIONS is on.
+ scopedImports('src/notification-api.js','NotificationApi','const {database,many,one}=FilmPersonAuthority;\n'+
+  'const {readAvailabilityByFilm}=AvailabilityReader;\n'+
+  'const {NOTIFICATION_REDIRECT_HOPS}=NotificationReconciler;'),
  scopedImports('src/film-page-sections.js','FilmPageSections','const {database,readBatch}=FilmPersonAuthority;\n'+
   'const {identityFenceStatement}=FilmAggregateResolver;\n'+
   'const {aliases}=FilmAggregate;\n'+

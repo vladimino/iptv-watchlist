@@ -990,6 +990,10 @@ export const FILES={
   "suite": "core",
   "note": "AIR-1070, ADR 0291. The Notification Center reconciling step on the real migration chain: inert with the flag off, episodes and covered days, silent baseline and rebaseline, anticipated and find, personal facts, merged Films, overlapping passes, the built Worker hourly tick."
  },
+ "notification-api.mjs": {
+  "suite": "core",
+  "note": "AIR-1072, ADR 0291. The Notification Center routes of the built Worker: inert with the flag off, feed pages, unread count, merged Films, current availability, GET writes nothing, POST guards, read state and settings."
+ },
  "anticipation-events.mjs": {
   "suite": "core",
   "note": "AIR-1066. One Event per bell change in the same D1 batch: repeats, automatic removal and a lost reply publish nothing more; an Event failure changes nothing."

@@ -344,6 +344,8 @@ A star beside the channel name adds the selected channel to an «Избранн�
 
 A bell toggle on programme cards, Finds cards and the Film page sets one owner preference per canonical Film ([anticipated API](../reference/api/anticipated.md)). The browser reads `GET /api/anticipated` and matches cards by the returned typed ids; an unknown state is shown as disabled, never as off. The main-page filter «Особо жду» (`anticipated=1`, kept by filter presets) only narrows the programme cards, shortlist and Finds, with their counters; it adds no Films, and the Finds route cuts its page to the subscribed shows before the page limit ([contract](../reference/domain/programme-filters.md#особо-жду)). A separate `/films` catalog filter «Особо жду» (`canticipated=1`, search filter `anticipated=true`) lists every active subscription; a subscribed Film outside the main-page set is managed on its Film page. The `film_anticipation` table and its apply gate are in the [schema contract](../reference/data/d1-schema.md).
 
-## Accepted, not implemented: Notification Center ([ADR 0291](../adr/0291-notification-center-reconciles-one-notification-per-film-episode.md))
+## Accepted, UI not implemented: Notification Center ([ADR 0291](../adr/0291-notification-center-reconciles-one-notification-per-film-episode.md))
+
+The read model and the mutations exist behind `NOTIFICATIONS` ([API](../reference/api/notifications.md), AIR-1072); no page calls them yet. The planned UI:
 
 A mailbox (inbox) icon with an unread badge in the header (a bell means only subscription), a short list, a `/notifications` history page with type settings. A second stage adds new functionality: a Person bell on the Person page and the «Люди» list. The feed is a read-only GET over stored notifications with current availability computed per `film.id`; read state changes only by explicit POST. It is separate from Events.
