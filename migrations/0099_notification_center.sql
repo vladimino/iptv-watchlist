@@ -3,7 +3,7 @@
 -- NEVER applied by a deploy. Applying it is a separate owner operation approval.
 -- It follows a complete version 98 and refuses anything else before it changes an object: the first statement inserts a
 -- schema_contract row with id 0, which the id check rejects, unless the contract is exactly version 98, the no-downgrade
--- trigger exists and no object with one of the new names exists.
+-- trigger exists, the index of 0098 exists and no object with one of the new names exists.
 -- The version becomes 99 and never goes back.
 -- Compatible additive: five new empty STRICT tables and two indexes; no existing object or row is touched. No backfill.
 -- No foreign key to film or person (ADR 0291: merges are resolved through redirects). kind has no CHECK list, so stage 2
@@ -15,6 +15,7 @@ WHERE NOT (
  (SELECT COUNT(*) FROM schema_contract) = 1
  AND EXISTS (SELECT 1 FROM schema_contract WHERE id = 1 AND version = 98)
  AND EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = 'schema_contract_no_downgrade')
+ AND EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'person_key_claim_by_person')
  AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE name IN ('film_show_episode', 'notification', 'notification_reason', 'notification_setting', 'notification_pass', 'notification_feed', 'notification_unread'))
 );
 

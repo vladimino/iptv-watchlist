@@ -1,7 +1,5 @@
 // AIR-1068: numbered 0099, the five stage 1 Notification Center tables of ADR 0291.
 // Offline scratch sqlite only. Number 0099 assigned by the Product Owner on 24 Dec 2026. Assignment is not an apply GO. Not applied.
-// 0098 belongs to another stream and is not in this chain yet: its only effect assumed here is the contract step 97 -> 98,
-// made by hand on the scratch database. When 0098 is on main, replace at98() with migrated(98).
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {migrated, sql} from './prediction-d1-flow-lib.mjs';
@@ -14,17 +12,18 @@ const run = (file, text) => sqliteSync(['-bail', file], {input: 'PRAGMA foreign_
 const exec = (file, text) => { const r = run(file, text); if (r.status !== 0) throw new Error(r.stderr); };
 const dump = file => { const r = sqliteSync([file, '.dump'], {encoding: 'utf8', maxBuffer: 1 << 30}); if (r.status !== 0) throw new Error(r.stderr); return String(r.stdout); };
 const version = file => Number(sql(file, 'SELECT version FROM schema_contract WHERE id=1')[0].version);
-const at98 = () => { const file = migrated(97); exec(file, 'UPDATE schema_contract SET version=98 WHERE id=1;'); return file; };
+const at98 = () => migrated(98);
 const objects = file => sql(file, "SELECT type, name, tbl_name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY name");
 
 assert.equal(migrationStatements(M99).length, 9, 'guard, five tables, two indexes, version step');
 
 const refuse = (file, label) => { const before = dump(file); assert.notEqual(run(file, M99).status, 0, label + ' aborts'); assert.equal(dump(file), before, label + ' leaves the database unchanged'); };
-refuse(migrated(97), 'version 97 (0098 missing)');
+refuse(migrated(97), 'version 97');
 for (const [label, statement] of [
   ['missing contract', 'DELETE FROM schema_contract;'],
   ['version 99 already', 'UPDATE schema_contract SET version=99 WHERE id=1;'],
   ['no-downgrade trigger missing', 'DROP TRIGGER schema_contract_no_downgrade;'],
+  ['0098 index missing', 'DROP INDEX person_key_claim_by_person;'],
   ['table already', 'CREATE TABLE notification_pass (id INTEGER);'],
   ['index name taken', 'CREATE TABLE other (a); CREATE INDEX notification_feed ON other (a);'],
 ]) { const file = at98(); exec(file, statement); refuse(file, label); }
@@ -67,5 +66,7 @@ no(`INSERT INTO notification_pass VALUES (2,${T},${T});`);
 
 refuse(full, 'second apply');
 no('UPDATE schema_contract SET version=98 WHERE id=1;');
+
+assert.equal(version(migrated(99)), 99);
 
 console.log('migration 0099 notification center: refusals, five tables and two indexes only, constraints, no person table, no downgrade');

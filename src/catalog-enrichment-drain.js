@@ -6,7 +6,7 @@
 // There are NO throughput quotas here (no 2-Film bound, no tick deadline): the only budgets are safety budgets: statements (failing and replayed calls included), steps and the lease. A local stop never counts toward the
 // 72 h fallback and sets no cooldown: the producer step handles outcomes, this module only schedules.
 import {createGateReuse,database,many,one} from './film-person-authority.js';
-import {ANCHOR_WHERE,DISAGREES,LOCKED_CORE,OCCUPANCY_PART_WHERE,RUNNABLE_PART_WHERE,UNIVERSAL_SQL,acquireLease,catchupMarkedPreference,catchupStep,consumeSignal,justifiedFilms,mootPending,mootPresent,readCatchup,readControl,readUniversal,releaseLease,renewLease,runnableSignals,seedAhead} from './catalog-enrichment-store.js';
+import {ANCHOR_WHERE,DISAGREES,FRONT_CAUSE,LOCKED_CORE,OCCUPANCY_PART_WHERE,RUNNABLE_PART_WHERE,UNIVERSAL_SQL,acquireLease,catchupMarkedPreference,catchupStep,consumeSignal,justifiedFilms,mootPending,mootPresent,readCatchup,readControl,readUniversal,releaseLease,renewLease,runnableSignals,seedAhead} from './catalog-enrichment-store.js';
 import {anchorDigest,applicableSources,computeAnchors,nextClass,priorityClass,universalPriorityClass} from './catalog-enrichment-plan.js';
 import {usableCoreField,usableCoreReadiness} from './film-readiness.js';
 import {AVAILABILITY_PRIORITY_PAGE,availabilityPriorityFacts,openAvailabilityPriority} from './catalog-enrichment-availability.js';
@@ -231,6 +231,15 @@ async function diaryCoreWork(handle,{now,until,skip}){
  try{
   const rows=await many(handle,`SELECT v.film_id AS film_id,MAX(v.first_observed_at) AS seen FROM (SELECT film_id,first_observed_at FROM personal_viewing ORDER BY rowid DESC LIMIT ${DIARY_TAIL}) v WHERE v.first_observed_at>? AND v.film_id NOT IN (SELECT value FROM json_each(?)) AND EXISTS (SELECT 1 FROM catalog_enrichment_state s WHERE s.film_id=v.film_id AND s.held=0 AND COALESCE(s.retry_at,'')<=? AND ((s.part='film' AND s.status='active' AND s.reason='check_anchors') OR (s.part='core' AND s.status='due' AND NOT ${LOCKED_CORE})) AND NOT ${DISAGREES}) AND NOT EXISTS (SELECT 1 FROM catalog_enrichment_state t WHERE t.film_id=v.film_id AND t.part IN ('core','film') AND t.transport_streak>=${DIARY_FAST_ATTEMPTS} AND t.status IN ('due','deferred_repair','active')) AND NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=v.film_id) GROUP BY v.film_id ORDER BY seen DESC,v.film_id`,[new Date(Date.parse(now)-DIARY_FRESH_MS).toISOString(),JSON.stringify([...skip]),until]);
   return rows.map(row=>({filmId:row.film_id,dueAt:row.seen}));
+ }catch{return [];}
+}
+// AIR-1013 (ADR 0291, temporary): the Films at the FRONT of the Film queue, derived from the operator's signals and the state rows; nothing is stored. It reads every `source_changed` signal row by key (the cost grows with all of them,
+// marked or not) and each marked one's `letterboxd` credits rows by primary key, never the state table as a whole. A row that is backed off, held, `owner_blocked`, in needs_attention or in identity disagreement gives no place, so
+// the list empties by itself when the rows settle. An unreadable source selects nothing. -> [filmId], by Film id (a Film cut by a handover is resumed first).
+export const FRONT_LIMIT=2000;
+export async function frontFilms(env,{now,limit=FRONT_LIMIT}){
+ try{
+  return (await many(database(env),`SELECT g.subject AS film_id FROM enrichment_signal g INDEXED BY sqlite_autoindex_enrichment_signal_1 WHERE g.kind='source_changed' AND g.source='letterboxd' AND g.part='credits' AND g.cause_ref=? AND EXISTS (SELECT 1 FROM catalog_enrichment_state s WHERE s.film_id=g.subject AND s.part='credits' AND s.source='letterboxd' AND s.status IN ('due','deferred_repair') AND s.held=0 AND COALESCE(s.retry_at,'')<=? AND COALESCE(s.reason,'')<>'owner_blocked' AND NOT ${DISAGREES}) AND NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=g.subject) ORDER BY g.subject LIMIT ?`,[FRONT_CAUSE,now,limit])).map(row=>row.film_id);
  }catch{return [];}
 }
 // ADR 0286: a recent Watchlist add stays addressed for its titles and credits after its showings receipt settled. Derived from the change facts and nothing stored: a `letterboxd` id `added` by a snapshot committed inside
@@ -769,6 +778,9 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
  }
 
  async function loop(){
+  // AIR-1013: the front list is read once per run, and again when this run consumed one of its signals. A Film gets one step per run; a Letterboxd transport outcome or cooldown ends the priority for the run.
+  let front=null,frontOff=false;
+  const frontDone=new Set();
   for(;;){
    // a step starts only when the remaining budget covers its own work plus the reserve (no whole-Film-fit rule: a Film spans as many steps and runs as it needs)
    if(counter.statements+budget.stepEstimate+budget.reserve>budget.statements||counter.statements>=budget.handoverAt||(budget.requestsHandoverAt&&sent.n>=budget.requestsHandoverAt))return finish('handover');
@@ -795,7 +807,7 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
     // the inbox is budgeted like every other statement: what the budget cannot cover stays pending for the successor (it is durable and re-armed by nothing)
     if(counter.statements+budget.reserve>=budget.statements||counter.statements>=budget.handoverAt)break;
     const outcome=await consumeSignal(env,{signal,generation,leaseId,now:clock(),pick:capability});
-    if(outcome.consumed){consumed++;counts.signals++;}
+    if(outcome.consumed){consumed++;counts.signals++;if(signal.cause===FRONT_CAUSE)front=null;}
    }
    if(universal&&counter.statements+budget.reserve<budget.statements&&counter.statements<budget.handoverAt){
     // the moot rule closes a `present` signal of a merged-away Film; the catch-up (when its row is open) first seeds the live tail AHEAD of the pass, then advances ONE page. Both are guarded batches that write only the
@@ -895,17 +907,21 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
    // The precedence lives INSIDE the live class: the class is chosen first by the committed-unit share (a due background Film keeps its guaranteed share however many obligations are added), and only a `live` pick takes the
    // addressed Film ahead of the paged live head. No hard quota is invented: with no background work due the live class runs as before.
    // ADR 0280: the other work keeps its share of committed units. A Diary obligation yields it (ADR 0281); a Watchlist one stays ahead.
+   if(!frontOff&&front===null)front=await frontFilms(env,{now:clock()});
+   const frontHead=(!frontOff&&front?.find(id=>!skip.has(id)&&!frontDone.has(id)))||null;
    const restTurn=(baseRest+counts.committedRest)*7<baseCore+counts.committedCore;
    const yieldDiary=restTurn&&due.live.some(item=>!item.core);
    const addressed=due.addressed.find(item=>!skip.has(item.filmId)&&!(item.diary&&yieldDiary))||null;
    const waiting=lane=>due[lane].length>0||due.core[lane].length>0;
-   filmWaiting=waiting('live')||waiting('background')||!!addressed;
+   filmWaiting=waiting('live')||waiting('background')||!!addressed||!!frontHead;
    // ADR 0281: Films that lack core, of either class, go before any other Film work; while other work waits too, it keeps about one committed unit (or attempt) in eight. The tier is chosen before the class, so the
    // live/background share applies inside the tier and a background Film that lacks core never waits on live credits or translations. The addressed obligation stays ahead of both.
    const lackingOf=lane=>{const lacking=[...due[lane].filter(item=>item.core),...due.core[lane]];if(!due.preferMarked)lacking.sort(byDueSince);return lacking[0]||null;};
    const restOf=lane=>due[lane].find(item=>!item.core)||null;
-   const restTier=!(lackingOf('live')||lackingOf('background'))||(restTurn&&!!(restOf('live')||restOf('background')));
-   const ordinaryHead=lane=>restTier?restOf(lane):lackingOf(lane);
+   const restTier=!(lackingOf('live')||lackingOf('background'))||(restTurn&&!!(frontHead||restOf('live')||restOf('background')));
+   // AIR-1013: in the other work's tier the front Film stands for both classes (offered as `background`), ahead of every other Film there, live ones included
+   const frontPick=frontHead&&{filmId:frontHead,front:true};
+   const ordinaryHead=lane=>!restTier?lackingOf(lane):frontPick?(lane==='background'?frontPick:null):restOf(lane);
    const headOf=lane=>(lane==='live'&&addressed)||ordinaryHead(lane);
    const klass=nextLane({filmLive:!!headOf('live'),filmBackground:!!headOf('background'),personLive:!!personPicks.live,personHistory:!!personPicks.background,committedLive:baseLive+counts.committedLive,committedBackground:baseBackground+counts.committedBackground});
    if(!klass){
@@ -921,7 +937,8 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
    const filmClass=headOf(klass)?klass:headOf(klass==='live'?'background':'live')?(klass==='live'?'background':'live'):klass;
    const filmPick=headOf(filmClass);
    // fairness: with Film work due in the class the Person lane takes at most one unit in four (pickInLane); a Person unit never waits behind Films that are not there
-   if(personPick&&!personDown&&pickInLane({filmDue:!!filmPick,personDue:true,committedFilm:counts.units,committedPerson:counts.personUnits-floorUnits})==='person'){
+   // AIR-1013: while front Films wait, the Person lane keeps its floor only, not its share of the picks
+   if(personPick&&!frontHead&&!personDown&&pickInLane({filmDue:!!filmPick,personDue:true,committedFilm:counts.units,committedPerson:counts.personUnits-floorUnits})==='person'){
     await runPersonPick(personPick,klass);
     continue;
    }
@@ -957,6 +974,11 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
     continue;
    }
    counts.steps++;
+   if(pick.front){
+    counts.front=(counts.front||0)+1;
+    if(step.state!=='partial')frontDone.add(pick.filmId);
+    if(step.report?.transport?.some(item=>item.source==='letterboxd'))frontOff=true;
+   }
    // AIR-814 observability (bounded: the producer's own step states, never a per-Film payload): how many steps ended in each state, how many credits rows were settled locally by the accepted credits outcome, and how many
    // steps made no unit at all, so a zero-unit slice is distinguishable from real work
    counts.stepStates[step.state]=(counts.stepStates[step.state]||0)+1;
@@ -967,10 +989,12 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
     counts.films++;
     const committed=step.report.units.filter(unit=>['applied'].includes(unit.state)).length;
     counts.units+=committed;
-    if(filmClass==='live')counts.committedLive+=committed;else counts.committedBackground+=committed;
+    // AIR-1013: a front Film is one turn in both shares, whatever its cast committed, so it does not push the other work away
+    const turns=pick.front?1:committed;
+    if(filmClass==='live')counts.committedLive+=turns;else counts.committedBackground+=turns;
     // an attempt counts as one, so a blocked head of either kind cannot hold the turn
     // ADR 0286: an addressed pick is one turn of the eighth, whatever it committed: a large cast must not hand the other work a long run ahead of the Films that lack core
-    if(pickAddressed||coreTurn)counts.committedCore+=pickAddressed?1:Math.max(1,committed);else counts.committedRest+=Math.max(1,committed);
+    if(pickAddressed||coreTurn)counts.committedCore+=pickAddressed?1:Math.max(1,committed);else counts.committedRest+=Math.max(1,turns);
     addProvenance(counts.provenance,step.report.provenance);
     counts.transport+=step.report.transport.length;counts.failed+=step.report.failed.length;if(step.report.disagreement)counts.disagreements++;
     // per SOURCE: requests actually asked (a cooldown skip sends none), transport outcomes, definite failures and cooldown skips

@@ -121,7 +121,8 @@ html.film-screen .status-footer,html.events-screen .status-footer{margin-top:28p
 .film-facts-line>p:not(:empty){position:relative;padding-left:18px}
 .film-facts-line>p:not(:empty)::before{content:"·";position:absolute;left:6px}
 .film-hero .film-chips:empty{display:none}
-.film-watchlist{display:inline-flex;align-items:center;gap:6px;width:max-content;margin:4px 0 0;padding:4px 12px;border-radius:999px;background:var(--lime);color:#1b2515;font-size:13px;font-weight:700}
+.film-poster-column{display:flex;flex-direction:column;align-items:center;gap:8px;width:max-content;max-width:100%}
+.film-watchlist{display:inline-flex;align-items:center;gap:6px;width:max-content;margin:0;padding:4px 12px;border-radius:999px;background:var(--lime);color:#1b2515;font-size:13px;font-weight:700}
 .film-watchlist[hidden]{display:none}
 .film-page-synopsis{margin:4px 0 0;font-size:16px;line-height:1.6;overflow-wrap:anywhere}
 .film-columns{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,1fr);gap:0 28px;align-items:start}
@@ -239,7 +240,9 @@ html.film-screen .status-footer,html.events-screen .status-footer{margin-top:28p
 /* The hit area starts at the name's line and grows downwards only, so it takes no tap from the lines and the portrait above. */
 /* The filter sits in the portrait corner whatever the length of the name; a 44 px target with a 30 px disc. */
 .film-people-tiles .person-card{position:relative}
-.film-people-tiles .credit-filter{position:absolute;top:0;right:0;width:44px;height:44px;margin:0;padding:0;color:var(--text)}
+.film-people-tiles .person-card.has-control{display:grid;grid-template-columns:minmax(0,1fr);align-content:start}
+.film-people-tiles .person-card.has-control>:first-child,.film-people-tiles .credit-filter{grid-area:1/1}
+.film-people-tiles .credit-filter{position:relative;z-index:1;align-self:end;justify-self:end;width:44px;height:44px;margin:0;padding:0;color:var(--text)}
 .film-people-tiles .credit-filter::before{inset:7px;background:rgba(16,20,17,.82)}
 .film-people-tiles .credit-filter:hover{color:var(--lime)}
 @media(max-width:760px){.film-people-tiles{grid-template-columns:repeat(auto-fill,minmax(92px,1fr))}}

@@ -1,13 +1,14 @@
 #!/usr/bin/env node
 // Owner-only operator of AIR-1013: makes Catalog Enrichment (C1) process the Letterboxd credits of already enriched Films
 // again, so that the deployed Worker fetches the Letterboxd page itself and links the Persons (ADR 0276). It fetches
-// nothing and matches nothing. Its only write is the producer's own inbox signal `source_changed` / letterboxd / credits
+// nothing and matches nothing. Its only write is the producer's own inbox signal row: `source_changed` / letterboxd / credits
 // (emitStatement), consumed by the drain under its usual guards. DORMANT: merging this file authorizes no run.
 //
 //   --dry-run   writes NOTHING; lists the Films that would be armed and why the others are not.
-//   --apply     needs --confirm apply, --at, --operator-sha256 (of this exact file) and --limit. At most MAX_OUTSTANDING
-//               armed Films may be unfinished at once: re-armed rows keep their old due_since and rank ahead of newer work.
-//   --withdraw  needs --confirm withdraw and --operator-sha256; deletes the signals the drain has not consumed yet.
+//   --apply     needs --confirm apply, --at, --operator-sha256 (of this exact file) and --limit (up to MAX_LIMIT, so all at
+//               once). A Film whose credits rows are already due is only MARKED (a consumed signal; its rows are not touched).
+//               Armed and marked Films go to the front of the drain's Film queue (ADR 0291).
+//   --withdraw  needs --confirm withdraw and --operator-sha256; deletes the unconsumed signals and lifts the priority of all.
 //   Selection: every Film by id (--after <filmId> resumes), or exactly --films id,id.
 // Idempotent: a Film that already carries this operator's signal is never armed again. See docs/runbooks/canonical-person-name-link.md.
 import {createHash} from 'node:crypto';
@@ -21,15 +22,20 @@ import {pacedFetch} from './canonical-person-o2-production.mjs';
 import {readOnly,unbound} from './canonical-person-name-link-production.mjs';
 import {readPersonSchema} from '../src/canonical-person-key.js';
 import {readTvLinkAnchor} from '../src/canonical-person-name-link.js';
-import {emitStatement,readControl,readUniversal} from '../src/catalog-enrichment-store.js';
+import {emitStatement,FRONT_CAUSE,readControl,readUniversal} from '../src/catalog-enrichment-store.js';
 import {createCoordinator} from '../src/upstream-cooldown.js';
 
 const ROOT=path.resolve(fileURLToPath(new URL('..',import.meta.url)));
 export const OPERATOR_PATH=path.join(ROOT,'scripts/canonical-person-name-link-rearm-production.mjs');
 export const operatorSha256=()=>createHash('sha256').update(fs.readFileSync(OPERATOR_PATH)).digest('hex');
-export const CAUSE='air_1013_name_link';
-export const MAX_OUTSTANDING=25;
+export const CAUSE=FRONT_CAUSE;
+export const WITHDRAWN='air_1013_withdrawn';
+// no backlog bound (ADR 0291): every Film may be armed at once; the limit is still explicit
+export const MAX_LIMIT=2000;
 export const causeDigest=filmId=>createHash('sha256').update(CAUSE+':'+filmId).digest('hex');
+// a Film whose rows are already due gets a marker: a consumed signal the drain never runs, so its rows are not touched
+export const markDigest=filmId=>createHash('sha256').update(CAUSE+':mark:'+filmId).digest('hex');
+const MARK="INSERT INTO enrichment_signal (kind,subject,source,part,version,acked_version,state,cause_digest,cause_ref,armed_at,attempts) VALUES ('source_changed',?,'letterboxd','credits',1,1,'consumed',?,?,?,0) ON CONFLICT (kind,subject,source,part) DO UPDATE SET cause_digest=excluded.cause_digest,cause_ref=excluded.cause_ref WHERE enrichment_signal.state='consumed' AND enrichment_signal.acked_version=enrichment_signal.version";
 const ISO=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
 const stop=(reason,details={})=>new OperatorStop(reason,3,details);
 const OURS="s.kind='source_changed' AND s.source='letterboxd' AND s.part='credits'";
@@ -38,14 +44,16 @@ const rowsOf=async(db,sql,params=[])=>{const out=await db.prepare(sql).bind(...p
 // Armed and not finished: the signal waits, or the Film's credits row it reopened is still due (a transport retry included).
 export const outstanding=async db=>Number((await rowsOf(db,`SELECT COUNT(*) AS n FROM enrichment_signal s WHERE ${OURS} AND s.cause_ref=? AND (s.state='pending' OR EXISTS (SELECT 1 FROM catalog_enrichment_state r WHERE r.film_id=s.subject AND r.part='credits' AND r.source='letterboxd' AND r.status='due'))`,[CAUSE]))[0]?.n);
 
-// -> {reason} (not armed) or {tmdb | tmdbTv, rows} (the credits rows the consumed signal reopens)
+// -> {reason} (not armed) or {tmdb | tmdbTv, mark, rows} (`mark`: rows already due, only marked; else the credits rows the consumed signal reopens)
 export async function examine(db,filmId,{universal}){
  const state=await rowsOf(db,'SELECT part,source,slot,status,reason,held FROM catalog_enrichment_state WHERE film_id=? ORDER BY part,source,slot',[filmId]);
  const rows=state.filter(row=>row.part==='credits'&&row.source==='letterboxd'&&row.status!=='not_applicable');
  if(!rows.length)return {reason:'no_letterboxd_credits_row'};
  if((await rowsOf(db,'SELECT 1 AS x FROM film_redirect WHERE from_id=?',[filmId])).length)return {reason:'redirected'};
- const signal=(await rowsOf(db,`SELECT s.cause_digest AS digest FROM enrichment_signal s WHERE ${OURS} AND s.subject=?`,[filmId]))[0];
- if(signal?.digest===causeDigest(filmId))return {reason:'already_armed'};
+ const signal=(await rowsOf(db,`SELECT s.cause_digest AS digest,s.cause_ref AS cause,s.state AS state FROM enrichment_signal s WHERE ${OURS} AND s.subject=?`,[filmId]))[0];
+ const mark=rows.some(row=>['due','deferred_repair'].includes(row.status));
+ if(signal?.cause===CAUSE||(!mark&&[causeDigest(filmId),markDigest(filmId)].includes(signal?.digest)))return {reason:'already_armed'};
+ if(mark&&signal?.state==='pending')return {reason:'signal_pending'};
  const anchors=await rowsOf(db,"SELECT scheme,value FROM film_external_id WHERE film_id=? AND scheme IN ('tmdb','letterboxd') AND trusted=1 AND conflicting=0",[filmId]);
  const only=scheme=>{const values=anchors.filter(row=>row.scheme===scheme).map(row=>row.value);return values.length===1?values[0]:null;};
  // a Film admitted as TMDB TV is linked through its lone trusted TV id (ADR 0283)
@@ -54,17 +62,17 @@ export async function examine(db,filmId,{universal}){
  if(!only('letterboxd'))return {reason:'no_letterboxd_anchor'};
  if(state.some(row=>row.status==='identity_disagreement'))return {reason:'identity_disagreement'};
  if(rows.some(row=>Number(row.held)===1))return {reason:'held'};
- // an unfinished row is already the producer's work (it links on that pass), and an occupancy gap is reopened by the producer itself
- if(!rows.every(row=>['complete','complete_with_gaps'].includes(row.status)&&row.reason!=='credits_other_namespace'))return {reason:'not_complete'};
+ // an unfinished row is already the producer's work (it links on that pass) and is only marked; a blocked row, and an occupancy gap (reopened by the producer itself), are left alone
+ if(!rows.every(row=>['complete','complete_with_gaps','due','deferred_repair'].includes(row.status)&&!['credits_other_namespace','owner_blocked'].includes(row.reason)))return {reason:'not_complete'};
  if(!universal&&!(await rowsOf(db,'SELECT 1 AS x FROM catalog_enrichment_member m JOIN catalog_enrichment_scope c ON c.scope=m.scope AND c.enabled=1 WHERE m.film_id=? LIMIT 1',[filmId])).length)return {reason:'no_enabled_scope'};
- return {...(tv?{tmdbTv:tv}:{tmdb:only('tmdb')}),rows:rows.map(row=>({slot:Number(row.slot),status:row.status}))};
+ return {...(tv?{tmdbTv:tv}:{tmdb:only('tmdb')}),mark,rows:rows.map(row=>({slot:Number(row.slot),status:row.status}))};
 }
 
 async function* walk(db,{films,after}){
  if(films){yield* films;return;}
  let cursor=after;
  for(;;){
-  const page=await rowsOf(db,"SELECT DISTINCT film_id FROM catalog_enrichment_state WHERE film_id>? AND part='credits' AND source='letterboxd' ORDER BY film_id LIMIT 500",[cursor]);
+  const page=await rowsOf(db,"SELECT DISTINCT film_id FROM catalog_enrichment_state WHERE film_id>? AND part='credits' AND source='letterboxd' AND status<>'not_applicable' ORDER BY film_id LIMIT 500",[cursor]);
   for(const row of page)yield row.film_id;
   if(page.length<500)return;
   cursor=page.at(-1).film_id;
@@ -81,15 +89,12 @@ export async function rearm({db,writeDb,apply,at,after='',films=null,limit=null}
  const cooling=await createCoordinator({DB:db},{caller:'air-1013-name-link-rearm',traffic:false}).peek('letterboxd');
  const cooldown=!!(cooling.skip||cooling.wouldSkip);
  const before=await outstanding(db);
- const room=Math.max(0,MAX_OUTSTANDING-before);
- const bound=apply?Math.min(limit,room):limit;
- const totals={examined:0,eligible:0,armed:0},skipped={},list=[];
+ const totals={examined:0,eligible:0,armed:0,marked:0},skipped={},list=[];
  let cursor=after,stopped=null,done=true;
  if(apply&&cooldown)stopped={reason:'letterboxd_cooldown'};
- else if(apply&&!room)stopped={reason:'outstanding_backlog',outstanding:before};
  if(stopped)done=false;
  else for await(const filmId of walk(db,{films,after})){
-  if(bound!==null&&totals.eligible>=bound){done=false;break;}
+  if(limit!==null&&totals.eligible>=limit){done=false;break;}
   try{
    const found=await examine(db,filmId,{universal:capability.enabled});
    totals.examined++;
@@ -97,25 +102,27 @@ export async function rearm({db,writeDb,apply,at,after='',films=null,limit=null}
    totals.eligible++;
    const entry={filmId,...found};
    if(apply){
-    const [sql,params]=emitStatement({kind:'source_changed',subject:filmId,source:'letterboxd',part:'credits',digest:causeDigest(filmId),cause:CAUSE,at});
+    const digest=found.mark?markDigest(filmId):causeDigest(filmId);
+    const [sql,params]=found.mark?[MARK,[filmId,digest,CAUSE,at]]:emitStatement({kind:'source_changed',subject:filmId,source:'letterboxd',part:'credits',digest,cause:CAUSE,at});
     await writeDb.prepare(sql).bind(...params).run();
     const back=(await rowsOf(db,`SELECT s.cause_digest AS digest,s.cause_ref AS cause,s.state AS state FROM enrichment_signal s WHERE ${OURS} AND s.subject=?`,[filmId]))[0];
-    entry.readback=back?.digest===causeDigest(filmId)&&back.cause===CAUSE?back.state:'mismatch';
+    entry.readback=back?.digest===digest&&back.cause===CAUSE?back.state:'mismatch';
     if(entry.readback==='mismatch'){list.push(entry);stopped={reason:'readback_mismatch',filmId};done=false;break;}
-    totals.armed++;
+    totals[found.mark?'marked':'armed']++;
    }
    list.push(entry);cursor=filmId;
   }catch(error){stopped={reason:normalize(error).reason,filmId};done=false;break;}
  }
- return {operation:apply?'apply':'dry-run',complete:done&&!stopped,stopped,...(films?{}:{next:cursor}),outstandingBefore:before,room,cooldown,totals,skipped,films:list};
+ return {operation:apply?'apply':'dry-run',complete:done&&!stopped,stopped,...(films?{}:{next:cursor}),outstandingBefore:before,cooldown,totals,skipped,films:list};
 }
 
-// Only signals the drain never consumed: a consumed one has already reopened its rows, which then settle by themselves.
+// Deletes the signals the drain never consumed and lifts the priority of every other one (a consumed signal has already reopened its rows, which then settle by themselves in the ordinary order).
 export async function withdraw({db,writeDb}){
  const where="kind='source_changed' AND source='letterboxd' AND part='credits' AND cause_ref=? AND state='pending' AND acked_version=0";
  const films=(await rowsOf(db,`SELECT subject FROM enrichment_signal WHERE ${where} ORDER BY subject`,[CAUSE])).map(row=>row.subject);
  await writeDb.prepare(`DELETE FROM enrichment_signal WHERE ${where}`).bind(CAUSE).run();
- const left=(await rowsOf(db,`SELECT COUNT(*) AS n FROM enrichment_signal WHERE ${where}`,[CAUSE]))[0].n;
+ await writeDb.prepare("UPDATE enrichment_signal SET cause_ref=? WHERE kind='source_changed' AND source='letterboxd' AND part='credits' AND cause_ref=?").bind(WITHDRAWN,CAUSE).run();
+ const left=(await rowsOf(db,"SELECT COUNT(*) AS n FROM enrichment_signal WHERE kind='source_changed' AND source='letterboxd' AND part='credits' AND cause_ref=?",[CAUSE]))[0].n;
  return {operation:'withdraw',complete:Number(left)===0,stopped:Number(left)===0?null:{reason:'readback_mismatch'},withdrawn:films,outstanding:await outstanding(db)};
 }
 
@@ -146,7 +153,7 @@ export function parseArgs(argv){
  if(!/^[0-9a-f]{64}$/.test(parsed.operatorSha256||''))usage();
  params.operatorSha256=parsed.operatorSha256;
  if(command==='apply'){
-  if(!ISO.test(parsed.at||'')||params.limit===null||params.limit>MAX_OUTSTANDING)usage();
+  if(!ISO.test(parsed.at||'')||params.limit===null||params.limit>MAX_LIMIT)usage();
   params.at=parsed.at;
  }else if(films||parsed.after!==undefined||parsed.limit!==undefined||parsed.at!==undefined)usage();
  return {command,params};

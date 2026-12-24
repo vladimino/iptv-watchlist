@@ -295,3 +295,7 @@ The programme document stays the sealed record of one publication and the source
 - For that section only, the window would be `[now − 72 h, now + 168 h)` over stored rows: Watchlist title matches reach +168 h from publication, other Films only publication + 24 h. The main page, Finds, the catalog API and the film availability states keep their 24 hours. No scan, matching or retention horizon changes.
 - The carry-over between the pin and the replay would apply through the same shared predicate as the Finds readers.
 - The answer names `(pinned run, generation, carry run, replay mark)`, a hint that makes the client read the list again; rows that move inside one of those appear at the next read. Nothing is persisted.
+
+## Accepted, not implemented: Notification Center ([ADR 0291](../adr/0291-notification-center-reconciles-one-notification-per-film-episode.md))
+
+A consumer of the published window by `film.id`, not a second producer or availability authority. An availability episode opens after at least 14 days with no known show that are spanned by published and Discovery-replayed generations. It states "no known show", never absence.

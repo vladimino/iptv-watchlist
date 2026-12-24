@@ -983,6 +983,14 @@ export const FILES={
   "suite": "core",
   "note": "AIR-1068. Numbered 0099 Notification Center stage 1 tables: refusals (version 97, missing contract or trigger, taken name, repeat), five STRICT tables and two indexes only, constraints, no person_subscription, no downgrade. Assignment is not an apply GO."
  },
+ "d1-migration-window-v97.mjs": {
+  "suite": "core",
+  "note": "AIR-946. The shared operator window v97 to v98 for numbered 0098 (person_key_claim person_id index, assigned, not applied; 0097 must already be applied): pins and reference, status, one atomic apply, refusals before any write, lost-response classification."
+ },
+ "migration-0098-person-key-claim-by-person.mjs": {
+  "suite": "core",
+  "note": "AIR-946. Numbered 0098 person_key_claim person_id index: pin, refusals, claims preserved, no downgrade, and the query plan of the membership writer claim deletes uses the index. Assignment is not an apply GO."
+ },
  "anticipation-events.mjs": {
   "suite": "core",
   "note": "AIR-1066. One Event per bell change in the same D1 batch: repeats, automatic removal and a lost reply publish nothing more; an Event failure changes nothing."
