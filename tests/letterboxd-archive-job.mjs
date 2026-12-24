@@ -293,6 +293,26 @@ const films = w => w.rows('SELECT COUNT(*) AS n FROM film')[0].n;
   assert.equal(count(w, 'personal_viewing'), 3);
 }
 
+// ---- the page's own TMDB link is trusted (ADR 0277 Amendment 1); a refusal logs its specific reason ----
+{
+  const w = world(0);
+  add('Sp1', '700201'); add('Sp2', '800201', {type: 'tv'}); add('Sp3', '700203');
+  documents.set('movie/700201', JSON.stringify({id: 700201, title: 'Film Sp1: The Subtitle', original_title: 'Another spelling', release_date: '1983-05-01'}));
+  documents.set('tv/800201', JSON.stringify({id: 800201, name: 'Another Name', original_name: 'Another Name', first_air_date: '1990-05-01'}));
+  documents.set('movie/700203', JSON.stringify({id: 9, title: 'Film Sp3', release_date: '2000-05-01'}));
+  const logged = [], log = console.log;
+  console.log = line => {logged.push(String(line));};
+  try {
+    assert.equal((await start(w, small([['Sp1', 4], ['Sp2', 3], ['Sp3', 2]]))).status, 202);
+    await runToEnd(w);
+  } finally {console.log = log;}
+  const done = await summaryOf(w);
+  assert.deepEqual(done.newFilms, {total: 3, done: 3, added: 2}, JSON.stringify(done));
+  assert.deepEqual(done.unrecognised.map(row => [row.name, row.reason]), [['Film Sp3', 'identity_unproven']]);
+  const refusal = logged.filter(line => line.includes('"outcome":"refused"')).map(line => JSON.parse(line));
+  assert.deepEqual(refusal.map(row => [row.code, row.reason, row.tmdb]), [['Sp3', 'detail_id_mismatch', '700203']]);
+}
+
 // ---- a challenge pauses the job, the tick resumes it by itself; closing the flag stops the next step ----
 {
   const w = world(0);

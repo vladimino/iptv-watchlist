@@ -108,10 +108,8 @@ const source=async(lid='1Vuo')=>{const answer=await post({lid,requestId:'req-1'}
 }
 // ===== mismatches, TV and transport fail appropriately =====
 {
- toy();world.tmdb={...world.tmdb,title:'A Different Film',original_title:'Another Original'};
- let out=await source();assert.equal(out.state,'tmdb_disagrees',JSON.stringify(out));
- toy();world.tmdb={...world.tmdb,release_date:'1975-04-26'};
- out=await source();assert.equal(out.state,'tmdb_disagrees','a year more than one off disagrees');
+ toy();world.tmdb={...world.tmdb,title:'A Different Film',original_title:'Another Original',release_date:'1975-04-26'};
+ let out=await source();assert.equal(out.state,'tmdb_movie','the page link names the movie: title and year are not compared: '+JSON.stringify(out));
  toy();world.tmdb={...world.tmdb,id:99};
  out=await source();assert.equal(out.state,'tmdb_disagrees','a document of another movie id disagrees');
  toy();world.tmdb={...world.tmdb,media_type:'tv'};

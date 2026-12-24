@@ -1,6 +1,7 @@
 # ADR 0262: A Letterboxd-first proof may admit a Film from one verified TMDB TV id; Discovery stays movie-only
 
 **Status:** Accepted  
+**Amended by ADR 0277 Amendment 1:** [ADR 0277](0277-a-letterboxd-movie-page-without-a-year-admits-on-one-tmdb-movie-and-an-agreeing-title.md#amendment-1-2026-12-24-the-pages-tmdb-link-is-trusted) (Accepted 2026-12-24; [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2196#issuecomment-8045049561)): the title and year agreement of decision 2: the page's own TMDB link is trusted and title and year are not compared. The original text stays.  
 **Amended by ADR 0277:** [ADR 0277](0277-a-letterboxd-movie-page-without-a-year-admits-on-one-tmdb-movie-and-an-agreeing-title.md) (Accepted 2026-12-22): the "exactly one page year" page rule for movie pages only; a TV proof still needs it. The original text stays.  
 **Original decision date:** 2026-12-19 (Product Owner accepted ADR 0262 as written)  
 **Recorded at:** 2026-12-19, from `main` `9a46ee60` (code and documents read at that head; public Letterboxd pages of the two named Watchlist lids re-read the same day; no production write, no forced sync, no S8c activation). Accepted the same day at PR HEAD `7ccd8e22`.  

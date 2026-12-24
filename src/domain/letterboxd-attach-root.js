@@ -3,12 +3,12 @@
 // (`src/admin/lid-recheck.js`, whose attach is dormant until the writer is `on`). The first three write it as the causal root of their evidence rows; the owner re-check writes it as the root of the attach row.
 //
 // `attach_root = sha256([proof_version, lid, slug, path, tmdb, 'movie', title, year, source, tmdb_doc_digest])`: the existing page-check evidence digest of ADR 0207 decision 3 (`lid, slug, path, tmdb, title, year, source`)
-// extended with `proof_version`, the TMDB type, and the digest of the TMDB document fields the agreement check compares (id, title, original title, release year).
+// extended with `proof_version`, the TMDB type, and the digest of TMDB document fields (id, title, original title, release year; since ADR 0277 Amendment 1 the check compares only id and type).
 //  - `proof_version` names the check rules and the normalization below, never a route; it changes whenever a rule changes.
 //  - `source` is the NORMALIZED final film page URL (`https`, lowercase host, no query, no fragment, one trailing slash), never a route name. The route stays in the observation metadata, so the Diary, the Watchlist, the rated
 //    step and the owner re-check checking the same page give the SAME root, and a different caller never manufactures independent corroboration (ADR 0213: independence counts distinct roots). This function takes NO route.
 //  - The agreement inputs are hashed in the normalized form `movieDetailAgrees` already compares (`agreementNorm`); nothing new is normalized.
-//  - Every input is stored on the intent row (`lid_recheck_intent`), so the root can be recomputed. No raw HTML is archived. Nothing is fabricated: a failed agreement check has no root (the caller never calls this).
+//  - Every input is stored on the intent row (`lid_recheck_intent`), so the root can be recomputed. No raw HTML is archived. Nothing is fabricated: a failed document check has no root (the caller never calls this).
 // An existing route's legacy digest (`pageCheckDigest` of the Diary, the archive's own digest) is NOT rewritten: it stays the admission receipt's digest (replay compatibility) and route provenance on the evidence row. The coordinator
 // (`letterboxd-admission-d1.js`, `evidencePlans`) computes the receipt content digest from the LEGACY evidence key and adopts the legacy root for a source that already has a legacy evidence row, so old and new encodings of one source are never
 // counted as independent proof.
@@ -21,14 +21,14 @@ const TMDB = /^[1-9]\d{0,11}$/;
 const SLUG = /^[a-z0-9-]{1,200}$/;
 const sha256Hex = async text => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)))].map(byte => byte.toString(16).padStart(2, '0')).join('');
 
-// The digest of the TMDB document fields the agreement check compares: the id, the title and the original title (both in the compared normalization) and the release year (or null).
+// The digest of the hashed TMDB document fields: the id, the title and the original title (both in the compared normalization) and the release year (or null).
 export async function tmdbDocumentDigest(detail) {
   if (!detail || typeof detail !== 'object') return null;
   const release = Number(String(detail.release_date || '').slice(0, 4));
   return sha256Hex(JSON.stringify([String(detail.id), agreementNorm(detail.title), agreementNorm(detail.original_title), Number.isFinite(release) && release > 0 ? release : null]));
 }
 
-// ADR 0262: the TV document fields the TV agreement check compares.
+// ADR 0262: the hashed TV document fields.
 export async function tmdbTvDocumentDigest(detail) {
   if (!detail || typeof detail !== 'object') return null;
   const aired = Number(String(detail.first_air_date || '').slice(0, 4));

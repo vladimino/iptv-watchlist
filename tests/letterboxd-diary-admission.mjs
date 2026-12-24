@@ -66,13 +66,13 @@ const now=()=>new Date().toISOString();
  const evidence=await diaryEvidence(proof);
  assert.deepEqual([evidence.row.relation,evidence.row.polarity,evidence.row.method,evidence.row.route,evidence.row.sourceRoot],['same_work','asserts','page_check','ratings_diary',proof.proofDigest]);
  await assert.rejects(()=>diaryEvidence(proof,{route:'discovery_scan'}),error=>error.code==='film_person_invalid','a route outside the page-check routes is refused');
- // the TMDB document must agree: another id, another title, another year and a TV document never verify
+ // the TMDB document must be that movie: another id and a TV document never verify
  for(const [detail,reason] of [
   [detailWith({id:10751,title:'Toy Soldiers',release_date:'1991-06-14'}),'detail_id_mismatch'],
-  [detailWith({id:10750,title:'Other Film',release_date:'1991-06-14'}),'detail_title_mismatch'],
-  [detailWith({id:10750,title:'Toy Soldiers',release_date:'2010-06-14'}),'detail_year_mismatch'],
   [detailWith({id:10750,media_type:'tv',title:'Toy Soldiers',release_date:'1991-06-14'}),'tmdb_tv'],
  ])assert.deepEqual(await check({},okPage(),detail).then(r=>[r.state,r.reason]),['conflict',reason],reason);
+ // ADR 0277 Amendment 1: another title spelling and a distant year do not refuse the page's own link
+ assert.equal((await check({},okPage(),detailWith({id:10750,title:'Toy Soldiers: Subtitle',release_date:'2010-06-14'}))).state,'verified');
  assert.deepEqual(await check({},okPage(),detailWith(null,404)).then(r=>[r.state,r.answerClass,r.retry]),['unresolved','not_found','gone']);
  assert.deepEqual(await check({},okPage(),{kind:'failure',cause:'timeout'}).then(r=>[r.state,r.reason,r.retry]),['unresolved','timeout','transport']);
 }

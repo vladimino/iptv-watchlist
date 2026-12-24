@@ -47,7 +47,8 @@
 //     never borrowed from another item's check). Missing provenance refuses `follow_provenance_missing`, a
 //     provenance naming another code refuses `original_code_mismatch`, in fallback mode and whenever a
 //     captured followCode is present at all. A page that names the item's code itself needs no followCode;
-//   - the TMDB movie document for that id agrees with the page title and year (`movieDetailAgrees`);
+//   - the TMDB movie document for that id exists and is that movie (`movieDetailAgrees`; page title and year are
+//     not compared with it, ADR 0277 Amendment 1);
 //   - a durable intended movie or a historical alias carried by the item, when present, must be the movie
 //     the proof names (`source_changed` / `historical_alias_conflict`, the live step's names);
 //   - the causal root of the check is the one common attach root of the page (route-independent, so the same

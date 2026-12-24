@@ -74,7 +74,6 @@ const classify=(item= itemOf(),check=checkOf(),over={})=>classifyRatedArchiveChe
   ['404 on the TMDB movie',itemOf(),checkOf({detail:{review:'fetch_failed',status:404}}),['refused','tmdb_contradiction','definite']],
   ['TV page with a movie document',itemOf(),checkOf({fetched:{html:sub('themoviedb.org/movie/10750','themoviedb.org/tv/10750',sub('data-tmdb-type="movie"','data-tmdb-type="tv"')),landing:LANDING}}),['refused','tmdb_not_tv','definite']],
   ['the TMDB document names another movie',itemOf(),checkOf({detail:{detail:{...DETAIL,id:'99999'}}}),['refused','detail_id_mismatch','definite']],
-  ['the TMDB document disagrees on title',itemOf(),checkOf({detail:{detail:{...DETAIL,title:'Another Film',original_title:'Another Film'}}}),['refused','detail_title_mismatch','definite']],
   ['two movie ids on one page',itemOf(),checkOf({fetched:{html:sub('</body>','<div data-tmdb-id="10751"></div></body>'),landing:LANDING}}),['refused','page_unreadable','definite']],
   ['the page names another code (url-field)',itemOf(),checkOf({fetched:{html:sub('value="https://boxd.it/1Vuo"','value="https://boxd.it/Zz9"'),landing:LANDING}}),['refused','original_code_mismatch','definite']],
   ['the page names another code (shortlink)',itemOf(),checkOf({fetched:{html:sub('<head>','<head><link rel="shortlink" href="https://boxd.it/Zz9">'),landing:LANDING}}),['refused','original_code_mismatch','definite']],
@@ -174,7 +173,7 @@ const admit=(env,over={},options=fenced)=>admitRatedArchiveUnified(env,{item:ite
  const check=checkOf({fetched:{html:bare,landing:LANDING},detail:{detail:{...DETAIL,release_date:''}}});
  const verdict=await classify(itemOf(),check);
  assert.deepEqual([verdict.state,verdict.year,verdict.tmdb],['verified',null,'10750'],JSON.stringify(verdict));
- assert.equal((await classify(itemOf(),checkOf({fetched:{html:bare,landing:LANDING},detail:{detail:{...DETAIL,title:'Other',original_title:'Other'}}}))).reason,'detail_title_mismatch');
+ assert.equal((await classify(itemOf(),checkOf({fetched:{html:bare,landing:LANDING},detail:{detail:{...DETAIL,title:'Other',original_title:'Other'}}}))).state,'verified');
  assert.notEqual((await classify()).proofDigest,verdict.proofDigest);
  const f=fresh();
  const out=await admit(f.env,{check});
