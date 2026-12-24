@@ -231,6 +231,8 @@
   "migration-0099-notification-center.mjs": 8,
  "d1-migration-window-v98.mjs": 22,
  "migration-0100-catalog-enrichment-occupancy-index.mjs": 8,
+ "d1-migration-window-v101.mjs": 22,
+ "migration-0102-channel-favourite.mjs": 8,
  "d1-migration-window-v100.mjs": 22,
  "migration-0101-letterboxd-archive-import.mjs": 8,
  "d1-migration-window-v99.mjs": 22,

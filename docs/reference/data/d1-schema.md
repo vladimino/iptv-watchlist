@@ -1202,3 +1202,13 @@ Migration `0065_person_enrichment.sql` ([AIR-756](https://trello.com/b/HODRHtcO/
 | `letterboxd_import_watermark` | `id = 1` | The export time of the newest job that started writing, seeded `2026-11-08T13:55:00.000Z`; the writer only raises it | Permanent |
 
 The index `letterboxd_import_job_active` allows one job in `running` or `paused`; `letterboxd_import_film_pending` on `(job_id, film_id, code)` serves the pending rows. `completed` and `failed` carry `finished_at`, the other states do not. `failed` releases the single slot after an error that no retry repairs. `phase` and the reason columns have no value list.
+
+## Favourite channels (migration 0102, not applied)
+
+[`migrations/0102_channel_favourite.sql`](../../../migrations/0102_channel_favourite.sql) (AIR-1096; [ADR 0294](../../adr/0294-owner-favourite-channels-on-the-programme-section.md), Accepted) adds one empty STRICT table, follows a complete version 101 and is not applied ([plan](../../runbooks/channel-favourite-0102-apply.md)). No runtime code reads or writes it yet.
+
+| Table | Key | Contents | Lifetime |
+| --- | --- | --- | --- |
+| `channel_favourite` | `channel_id` (XMLTV id, 1 to 100 characters) | `added_at`, a 24-character UTC ISO string. Presence of a row is membership; no Channel fact is copied | Until the owner removes it |
+
+There is no foreign key to `epg_channel`: a guide channel need not have a catalog row.

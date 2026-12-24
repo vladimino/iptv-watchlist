@@ -954,6 +954,14 @@ export const FILES={
   "suite": "core",
   "note": "AIR-1057. Numbered 0097 Discovery archive head columns: design DDL equality, pin, refusals (version 95, partial schema, repeat, missing trigger, table, marker row or 0096 object), populated marker preserved, constraints, defaults r2, no downgrade. Assignment is not an apply GO."
  },
+ "d1-migration-window-v101.mjs": {
+  "suite": "core",
+  "note": "AIR-1096. The shared operator window v101 to v102 for numbered 0102 (owner favourite channels, assigned, not applied; 0101 must already be applied): pins and reference, status, one atomic apply, refusals before any write, lost-response classification."
+ },
+ "migration-0102-channel-favourite.mjs": {
+  "suite": "core",
+  "note": "AIR-1096. Numbered 0102 channel_favourite: refusals (version 100, missing contract, trigger or predecessor object, taken name, repeat), one empty STRICT table only, constraints, no downgrade. Assignment is not an apply GO."
+ },
  "d1-migration-window-v100.mjs": {
   "suite": "core",
   "note": "AIR-1077. The shared operator window v100 to v101 for numbered 0101 (Letterboxd archive import storage, not applied; 0100 must already be applied): pins and reference, status, one atomic apply, refusals before any write, lost-response classification."
