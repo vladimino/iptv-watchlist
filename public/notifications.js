@@ -73,8 +73,8 @@ const Notifications=(()=>{
  const order=(a,b)=>b.createdAt.localeCompare(a.createdAt)||b.id-a.id;
  const validFeed=data=>data?.contract==='notifications/1'&&Array.isArray(data.items);
  function store({fetch:request,now=Date.now}){
-  // status: 'hidden' (off, or never answered), 'ready', 'unavailable' (the routes exist but cannot be read; never shown as an empty feed).
-  const state={status:'hidden',items:[],unread:0,latestId:null,next:null,paged:false,pending:new Set(),error:'',settings:null,settingsStatus:'loading'};
+  // status: 'loading' (not answered yet), 'hidden' (404: the flag is off), 'ready', 'unavailable' (every other failure; never shown as an empty feed).
+  const state={status:'loading',items:[],unread:0,latestId:null,next:null,paged:false,pending:new Set(),error:'',settings:null,settingsStatus:'loading'};
   const listeners=new Set();let writes=0,reading=null;
   const changed=()=>{for(const listener of listeners)listener(state);};
   async function call(url,body){
@@ -95,8 +95,8 @@ const Notifications=(()=>{
     if(!keep){state.next=page.next;state.paged=false;}
     state.unread=page.unread;state.latestId=page.latestId;state.status='ready';
    }else if(answer.status===404){state.status='hidden';state.items=[];state.unread=0;}
-   else if(answer.status===503)state.status='unavailable';
-   else if(state.status!=='hidden')state.status='unavailable';
+   // Only a 404 means "off": a server or network fault, or an unreadable answer, is shown as such with a retry.
+   else state.status='unavailable';
    changed();
   }
   const load=()=>reading||(reading=readFirst().finally(()=>{reading=null;}));
@@ -157,6 +157,8 @@ const Notifications=(()=>{
   const home=()=>{
    if(typeof ReturnHome==='undefined')return '/';
    const here=new URL(win.location.href),path=here.pathname.replace(/\/+$/,'')||'/';
+   // As `originTarget()` of the programme page: the «Программа» screen is returned to with its channel.
+   if(path==='/guide')return ReturnHome.parseTarget(path+here.search+here.hash)||path;
    return path==='/'?ReturnHome.ofHomeLocation(here):ReturnHome.fromSearch(here.search);
   };
   const historyHref=hash=>(typeof ReturnHome==='undefined'?PAGE:ReturnHome.withReturn(PAGE,home()))+(hash||'');
@@ -182,7 +184,7 @@ const Notifications=(()=>{
    node.innerHTML=html;
    if(held)(key&&node.querySelector(key)||node).focus({preventScroll:true});
   }
-  const allButton=state=>`<button type="button" class="notify-link" data-notify-all${state.unread?'':' disabled'}>Все прочитать</button>`;
+  const allButton=state=>`<button type="button" class="notify-link" data-notify-all${state.unread?'':' aria-disabled="true"'}>Все прочитать</button>`;
   const errorHtml=state=>state.error?`<p class="notify-status" role="alert">${escape(state.error)}</p>`:'';
   function panelHtml(state){
    const body=state.status==='unavailable'&&!state.items.length?faultHtml
@@ -193,7 +195,8 @@ const Notifications=(()=>{
   }
   function pageHtml(state){
    if(state.status==='unavailable'&&!state.items.length)return faultHtml;
-   if(state.status==='hidden')return '<p class="notify-status">Загружаем…</p>';
+   if(state.status==='loading')return '<p class="notify-status">Загружаем…</p>';
+   if(state.status==='hidden')return faultHtml;
    return (state.status==='unavailable'?faultHtml:'')
     +(state.items.length?historyHtml(state.items,{home:home(),pending:state.pending}):`<p class="notify-status">${emptyText}</p>`)
     +(state.next?'<button type="button" class="notify-more" data-notify-more>Показать ещё</button>':'');
@@ -204,7 +207,7 @@ const Notifications=(()=>{
   }
   function render(){
    const state=feed.state;
-   if(state.status==='hidden'){if(host){host.hidden=true;masthead.classList.remove('has-notify');}}
+   if(state.status==='loading'||state.status==='hidden'){if(host){host.hidden=true;masthead.classList.remove('has-notify');}}
    else{
     if(!host)build();
     host.hidden=false;masthead.classList.add('has-notify');
@@ -218,7 +221,8 @@ const Notifications=(()=>{
    if(page){
     paint(doc.getElementById('notify-feed'),pageHtml(state));
     doc.getElementById('notify-page-error').innerHTML=errorHtml(state);
-    doc.getElementById('notify-read-all').disabled=!state.unread;
+    // aria-disabled, not disabled: a disabled button drops the keyboard focus after its own press.
+    doc.getElementById('notify-read-all').setAttribute('aria-disabled',String(!state.unread));
     paint(doc.getElementById('notify-settings'),settingsHtml(state));
    }
   }
@@ -227,9 +231,10 @@ const Notifications=(()=>{
    if(!target?.closest)return;
    const mark=target.closest('[data-notify-read]');
    if(mark){feed.setRead(Number(mark.getAttribute('data-notify-read')),mark.getAttribute('data-read')==='true');return;}
-   if(target.closest('[data-notify-all]')){feed.readAll();return;}
+   const all=target.closest('[data-notify-all]');
+   if(all){if(all.getAttribute('aria-disabled')!=='true')feed.readAll();return;}
    if(target.closest('[data-notify-more]')){feed.more();return;}
-   if(target.closest('[data-notify-retry]')){feed.load();return;}
+   if(target.closest('[data-notify-retry]')){feed.load();if(page)feed.loadSettings();return;}
    if(target.closest('[data-notify-close]'))close(true);
   });
   // A press outside closes the list. `composedPath` still holds the panel when a redraw has removed the pressed button.

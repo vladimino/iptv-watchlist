@@ -31,11 +31,18 @@ function api(answers){
  assert.deepEqual([feed.state.status,feed.state.items.length,feed.state.unread],['hidden',0,0]);
  assert.deepEqual(calls.map(call=>call[0]),['GET']);
 }
-// ---- an unreadable store is not an empty feed ----
-{
- const {feed}=api(()=>({status:503,body:null}));
+// ---- only 404 hides: every other failure of the first read is shown, never an empty feed ----
+for(const [name,fetch] of [
+ ['503',async()=>({status:503,ok:false,json:async()=>null})],
+ ['500',async()=>({status:500,ok:false,json:async()=>null})],
+ ['network',async()=>{throw new TypeError('fetch failed');}],
+ ['200 not JSON',async()=>({status:200,ok:true,json:async()=>{throw new SyntaxError('Unexpected token <');}})],
+ ['200 other JSON',async()=>({status:200,ok:true,json:async()=>({})})],
+]){
+ const feed=N.store({fetch});
+ assert.equal(feed.state.status,'loading');
  await feed.load();
- assert.equal(feed.state.status,'unavailable');
+ assert.equal(feed.state.status,'unavailable',name);
 }
 // ---- read state changes only on an explicit call; mark all is bounded by the newest seen id; a refused write changes nothing ----
 {
@@ -90,6 +97,77 @@ function api(answers){
  assert.ok(!row.includes('<b>'),'escaped');
  assert.equal(N.filmHref('tmdb_1'),null);
  assert.match(N.historyHtml([item(7)],{now:NOW}),/<h2 class="notify-day">24 декабря<\/h2>/);
+}
+// ---- mount over a minimal DOM: the entry and its badge, the history page states, click wiring, the way back, focus ----
+function element(attributes={}){
+ const children=new Map(),classes=new Set(),listeners={};
+ const node={innerHTML:'',textContent:'',hidden:false,title:'',children,appended:[],listeners,
+  classList:{add:name=>classes.add(name),remove:name=>classes.delete(name),contains:name=>classes.has(name)},
+  setAttribute(name,value){attributes[name]=String(value);},getAttribute:name=>attributes[name]??null,hasAttribute:name=>name in attributes,
+  addEventListener(type,listener){(listeners[type]??=[]).push(listener);},appendChild(child){node.appended.push(child);},
+  querySelector(selector){if(!children.has(selector))children.set(selector,element());return children.get(selector);},
+  contains:other=>other===node,focus(){node.doc.activeElement=node;},closest:()=>null,scrollIntoView(){}};
+ return node;
+}
+async function mounted(href,answer,{history=false}={}){
+ const calls=[],listeners={},byId=new Map(),masthead=element();
+ const doc={activeElement:null,hidden:false,querySelector:selector=>selector==='.masthead'?masthead:null,
+  getElementById:id=>{if(!history)return null;if(!byId.has(id)){const node=element();node.doc=doc;byId.set(id,node);}return byId.get(id);},
+  createElement:()=>{const host=element();host.doc=doc;for(const name of ['.notify-button','.notify-panel','.notify-badge']){const child=element();child.doc=doc;host.children.set(name,child);}return host;},
+  addEventListener(type,listener){(listeners[type]??=[]).push(listener);}};
+ const fetch=async(url,options={})=>{calls.push([options.method||'GET',url,options.body?JSON.parse(options.body):null]);const {status=200,body}=answer(url,options);return {status,ok:status<300,json:async()=>body};};
+ const feed=N.store({fetch,now:()=>NOW});
+ N.mount(doc,{location:{href,hash:''},addEventListener(){}},feed);
+ const settle=async()=>{for(let i=0;i<10;i++)await new Promise(resolve=>setImmediate(resolve));};
+ // A press on the element carrying these attributes.
+ const press=async(attributes,extra={})=>{
+  const target=element(attributes);target.closest=selector=>Object.keys(attributes).some(name=>selector.includes('['+name+']'))?target:null;
+  for(const listener of listeners.click)listener({target,composedPath:()=>[masthead.appended[0]],...extra});
+  await settle();
+ };
+ await settle();
+ const host=masthead.appended[0],part=name=>host.children.get(name);
+ return {calls,doc,masthead,host,part,press,settle,feed,byId,open:async()=>{for(const listener of part('.notify-button').listeners.click)listener();await settle();}};
+}
+const settingsBody={contract:'notification-settings/1',settings:[{kind:'anticipated',enabled:true},{kind:'find',enabled:true}]};
+{
+ const off=await mounted('https://iptv.test/',()=>({status:404,body:null}));
+ assert.deepEqual([off.masthead.appended.length,off.masthead.classList.contains('has-notify')],[0,false],'flag off: no entry at all');
+
+ let unread=2;
+ const ui=await mounted('https://iptv.test/guide?channel=one',(url,options)=>{
+  if(options.method!=='POST')return {body:page([item(2),item(1)],{unread})};
+  if(url.endsWith('/read-all'))return {body:{unread:unread=0}};
+  return {body:{id:2,readAt:'2026-12-24T12:00:00.000Z',unread:unread=1}};
+ });
+ assert.deepEqual([ui.part('.notify-badge').textContent,ui.part('.notify-badge').hidden,ui.masthead.classList.contains('has-notify')],['2',false,true]);
+ assert.equal(ui.part('.notify-button').getAttribute('aria-label'),'Уведомления, непрочитанных: 2');
+ await ui.open();
+ const html=ui.part('.notify-panel').innerHTML,back='return='+encodeURIComponent('/guide?channel=one');
+ assert.ok(html.includes('/film/film%3A2?'+back)&&html.includes('/notifications?'+back),'links of the «Программа» screen lead back to it');
+ assert.ok(ui.calls.every(call=>call[0]==='GET'),'opening writes nothing');
+ await ui.press({'data-notify-read':'2','data-read':'true'});
+ assert.deepEqual([ui.calls.at(-1),ui.part('.notify-badge').textContent],[['POST','/api/notifications/2/read',{read:true}],'1']);
+ await ui.press({'data-notify-all':''});
+ assert.deepEqual([ui.calls.at(-1),ui.part('.notify-badge').hidden],[['POST','/api/notifications/read-all',{upTo:2}],true]);
+ assert.match(ui.part('.notify-panel').innerHTML,/data-notify-all aria-disabled="true"/,'stays focusable');
+ assert.ok(!/data-notify-all disabled/.test(ui.part('.notify-panel').innerHTML));
+ const sent=ui.calls.length;
+ await ui.press({'data-notify-all':'','aria-disabled':'true'});
+ assert.equal(ui.calls.length,sent,'nothing left to read, nothing sent');
+
+ // The history page: a failed first read is shown with a retry, which recovers.
+ let fail=true;
+ const history=await mounted('https://iptv.test/notifications',url=>url.startsWith('/api/notification-settings')?{body:settingsBody}:fail?{status:500,body:null}:{body:page([item(1)])},{history:true});
+ const list=history.byId.get('notify-feed');
+ assert.match(list.innerHTML,/сейчас недоступны[\s\S]*data-notify-retry/);
+ assert.equal(history.part('.notify-button').getAttribute('aria-label'),'Уведомления');
+ fail=false;
+ await history.press({'data-notify-retry':''});
+ assert.match(list.innerHTML,/film%3A1/);
+ assert.equal(history.byId.get('notify-read-all').getAttribute('aria-disabled'),'false');
+ const gone=await mounted('https://iptv.test/notifications',()=>({status:404,body:null}),{history:true});
+ assert.ok(!gone.byId.get('notify-feed').innerHTML.includes('Загружаем'),'a flag turned off under an open page does not load for ever');
 }
 // ---- the page: the bell is not this entry, and the history document exists only with the flag on ----
 {

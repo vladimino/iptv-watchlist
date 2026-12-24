@@ -11,8 +11,8 @@
 .notify-head h2{margin-right:auto}
 .notify-close{display:none;border:0;background:none;color:var(--muted);font-size:26px;line-height:1;width:40px;height:40px;padding:0}
 .notify-link{border:0;background:none;color:var(--muted);padding:4px 0;font-size:13px}
-.notify-link:hover:not(:disabled){color:var(--lime)}
-.notify-link:disabled{opacity:.5}
+.notify-link:hover:not([aria-disabled=true]){color:var(--lime)}
+.notify-link[aria-disabled=true]{opacity:.5;cursor:default}
 .notify-foot{display:flex;justify-content:space-between;gap:12px;padding:12px 14px;border-top:1px solid var(--line);font-size:13px}
 .notify-foot a{color:var(--lime);text-decoration:none;min-height:24px}
 .notify-status{margin:0;padding:14px;color:var(--muted);font-size:14px}
