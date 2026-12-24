@@ -219,6 +219,7 @@ let liveHealthFailure = null;
 let livePersonPage = null;
 workerContext.AdminLiveReader = {
   ...workerContext.AdminLiveReader, // the review record stand-in above (AIR-1027)
+  adminLiveProgrammeSource() {},
   async readAdminLiveProgramme(_env, {kind, health = false} = {}) {
     if (health && liveHealthFailure) throw Object.assign(new Error(liveHealthFailure), {code: liveHealthFailure});
     if (!health) return {items: kind === 'person' ? livePeople : canonicalCorpus.map(liveRecord), unavailable: {}, runId: 'live-run', readAt: liveAt};
