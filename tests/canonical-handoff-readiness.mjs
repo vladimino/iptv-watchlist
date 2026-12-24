@@ -77,7 +77,6 @@ if(on('2')){
  // marker, baseline, schema
  if(on('3a')){
  await only('marker open',opened(base),good(),'marker_not_prepared:open','receipts_baseline_missing');
- {const f=copyOf(base,'x');sqlite(f,"UPDATE projector_window SET state='held',owner='o',requested_at="+(NOW_MS-200000)+",expires_at="+(NOW_MS-1000)+" WHERE id=1");assert.deepEqual((await run(f,good())).blockers,[],'a row in the retired window table blocks nothing');}
  {const f=copyOf(base,'x');sqlite(f,"DROP TRIGGER IF EXISTS film_person_baseline_reopen_needs_r2;UPDATE film_person_baseline SET state='loading' WHERE id=1");await only('baseline not verified',f,good(),'baseline_not_verified:loading');}
  }
  // receipts
