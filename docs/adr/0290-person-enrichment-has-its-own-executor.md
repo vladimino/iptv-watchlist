@@ -43,8 +43,8 @@ The implementation (#2075) was reverted after deployment: in production the exec
 
 ## Amendment 2026-12-24: EU jurisdiction, staged activation, time-bounded overhead
 
-**Status of this amendment:** Proposed  
-**Approval source:** PENDING
+**Status of this amendment:** Accepted 2026-12-24 (owner: accept and switch on)  
+**Approval source:** [PR 2125 decision comment](https://github.com/vladimino/iptv-watchlist/pull/2125#issuecomment-8031737881)
 
 The first delivery (PR #2075) was reverted (PR #2092): its instance ran far from D1 (about 70 ms a statement against 26 ms for the drain) and the signal share was counted in statements, so signal admission took most of each 30 s slice and almost no Person unit was recorded. Measured 2026-12-24: instances without a placement ran in US East at about 100 ms a `SELECT`; a Workflow with jurisdiction `eu` ran in the EU at 33-65 ms.
 
