@@ -333,7 +333,7 @@ Only `mode` `d1` with `cutover` `open` is served ([ADR 0162](../../adr/0162-d1-o
 
 ## Notification Center tables (migration 0099, not applied)
 
-[`migrations/0099_notification_center.sql`](../../../migrations/0099_notification_center.sql) (AIR-1068; [ADR 0291](https://github.com/vladimino/iptv-watchlist/pull/2106) section 7, Accepted) adds the five stage 1 tables, all STRICT and empty, and follows a complete version 98. It is not applied, and no runtime code reads or writes them. Timestamps are 24-character UTC ISO strings. No table has a foreign key to `film` or `person`: merges are resolved through the redirects. `kind` has no value list. `person_subscription` is stage 2 and does not exist.
+[`migrations/0099_notification_center.sql`](../../../migrations/0099_notification_center.sql) (AIR-1068; [ADR 0291](../../adr/0291-notification-center-reconciles-one-notification-per-film-episode.md) section 7, Accepted) adds the five stage 1 tables, all STRICT and empty, and follows a complete version 98. It is not applied, and no runtime code reads or writes them. Timestamps are 24-character UTC ISO strings. No table has a foreign key to `film` or `person`: merges are resolved through the redirects. `kind` has no value list. `person_subscription` is stage 2 and does not exist.
 
 | Table | Key | Other columns | Meaning |
 | --- | --- | --- | --- |
@@ -1166,12 +1166,12 @@ Migration `0065_person_enrichment.sql` ([AIR-756](https://trello.com/b/HODRHtcO/
 
 [`migrations/0094_monitor_control_state.sql`](../../../migrations/0094_monitor_control_state.sql) carries node N1 of [ADR 0272](../../adr/0272-monitor-control-state-in-d1-and-silence-when-d1-is-unavailable.md). Its DDL is [`staged/monitor-control-state.sql`](../../../migrations/staged/monitor-control-state.sql), comment lines removed, byte for byte. It follows a complete version 93; it was applied on 23 Dec 2026 12:26 UTC ([evidence](../../evidence/d1-migration/air-1016-0094-apply-2026-12-23.md), [plan](../../runbooks/monitor-control-state-0094-apply.md)). The Monitor keeps its control state in these tables (AIR-1017); the one-time R2 import is removed (AIR-1019).
 
-- `monitor_control`: one row (`id = 1`), seeded by the migration. Contract version, `imported_at` and `import_source` (set by the one-time import; the runtime refuses a row without `imported_at`), lease token and expiry, the status projection (`status_overall`, `status_streams`), the progress, unknown-since and Producer clocks, `ratings_superseded`, delivery hold and last failure, test stamp, cancelled counter, queue sequence, `heartbeat_at`.
+- `monitor_control`: one row (`id = 1`), seeded by the migration. Contract version, `imported_at` and `import_source` (set by the one-time import at the cutover; the runtime refuses a row without `imported_at`, see [fresh or restored database](../../runbooks/monitoring.md#fresh-or-restored-database)), lease token and expiry, the status projection (`status_overall`, `status_streams`), the progress, unknown-since and Producer clocks, `ratings_superseded`, delivery hold and last failure, test stamp, cancelled counter, queue sequence, `heartbeat_at`.
 - `monitor_incident`: one row per `issue_key`, phase `open` (alert accounting, optionally a pending alert, reminder or escalation) or `recovering` (a pending recovery and no accounting). The `msg_*` columns are the single pending message.
 
-## `person_key_claim` person index (migration 0098, not applied)
+## `person_key_claim` person index (migration 0098, applied 24 Dec 2026)
 
-[`migrations/0098_person_key_claim_by_person.sql`](../../../migrations/0098_person_key_claim_by_person.sql) (AIR-946) adds `person_key_claim_by_person (person_id)`. The primary key `(scheme, value)` does not serve the claim deletes of [`src/canonical-person-membership.js`](../../../src/canonical-person-membership.js) by `person_id`, which scan the table without it; with it they are index searches (the merge delete as `MULTI-INDEX OR`). The runtime SQL is unchanged and behaves the same before and after. It follows a complete version 97; a deploy does not apply it and the apply needs its own owner GO ([plan](../../runbooks/person-key-claim-by-person-0098-apply.md)).
+[`migrations/0098_person_key_claim_by_person.sql`](../../../migrations/0098_person_key_claim_by_person.sql) (AIR-946) adds `person_key_claim_by_person (person_id)`. The primary key `(scheme, value)` does not serve the claim deletes of [`src/canonical-person-membership.js`](../../../src/canonical-person-membership.js) by `person_id`, which scan the table without it; with it they are index searches (the merge delete as `MULTI-INDEX OR`). The runtime SQL is unchanged and behaves the same before and after. It follows a complete version 97; it was applied on 24 Dec 2026 under its own owner GO ([plan](../../runbooks/person-key-claim-by-person-0098-apply.md)).
 
 ## `film.personal_updated_at` (AIR-1035; 0096, applied 23 Dec 23:48 UTC, backfill pending)
 

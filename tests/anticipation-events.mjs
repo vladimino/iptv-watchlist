@@ -7,6 +7,7 @@ import {migrated, sql} from './prediction-d1-flow-lib.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {workerBundle} from './worker-bundle.mjs';
+import {uiHarness} from './event-film-titles-ui-lib.mjs';
 import {setAnticipationVisible} from '../src/anticipation-events.js';
 
 const T = '2026-12-01T00:00:00.000Z';
@@ -139,4 +140,33 @@ const subscriptions = file => sql(file, 'SELECT * FROM film_anticipation ORDER B
   for (const type of ['anticipated', 'unanticipated']) assert.equal(vm.runInContext(`eventMatchesType({type:'${type}'},'watchlist')`, context), true);
   for (const words of ['Подписался на уведомления про', 'Отменил подписку на уведомления про']) assert.ok(app.includes(`'${words}'`), words);
 }
-console.log('PASS anticipation events (AIR-1066)');
+// AIR-1075: the card links the Film by its canonical id, for the events already stored too (the served `filmId` comes from the stored details); no record changes.
+{
+  const {file, env} = world({films: film('a', 10) + claim('a', 'letterboxd', 'lidA') + film('b', 20) + film('t') + claim('t', 'tmdb_tv', '7')});
+  for (const id of ['lidA', 'tmdb_20', 'tmdb_tv:7']) assert.equal((await post(env, id, true)).status, 200);
+  assert.equal((await post(env, 'lidA', false)).status, 200);
+  const stored = sql(file, 'SELECT * FROM event_ref ORDER BY event_id');
+  const {card, hrefs, region, ctx} = uiHarness();
+  const served = (await call(env, '/api/events')).body.events.filter(event => event.type.endsWith('anticipated'));
+  assert.deepEqual(served.map(event => hrefs(card(event))).sort(), [['/film/film%3Aa'], ['/film/film%3Aa'], ['/film/film%3Ab'], ['/film/film%3At']]);
+  assert.deepEqual(sql(file, 'SELECT * FROM event_ref ORDER BY event_id'), stored);
+  // The toast opens the same page on click; Escape only closes it.
+  const opened = [];
+  ctx.openFilm = id => opened.push(id);
+  ctx.canonicalFilmId = id => id?.startsWith('film:') ? id : null;
+  vm.runInContext('toastQueue.push(...queued); pumpToasts();', Object.assign(ctx, {queued: served}));
+  const toasts = [...region.children];
+  assert.equal(toasts.length, 4);
+  for (const node of toasts) assert.match(node.attrs['aria-label'], /Открыть фильм$/);
+  toasts[0].keydown({key: 'Escape'});
+  assert.deepEqual(opened, []);
+  toasts[1].click();
+  assert.equal(opened.length, 1);
+  assert.match(opened[0], /^film:[abt]$/);
+  assert.equal(region.children.length, 2, 'the other toasts stay');
+  // Without a usable `filmId` the stored reference is linked as before; other types never take it.
+  const ref = {id: 'lidA', title: 'Film a', year: null, tmdb: '10'};
+  for (const filmId of [undefined, 'tmdb_10']) assert.deepEqual(hrefs(card({id: 'x', type: 'anticipated', at: T, film: ref, filmId})), ['/film/tmdb_10']);
+  assert.deepEqual(hrefs(card({id: 'y', type: 'started', at: T, film: ref, filmId: 'film:a'})), ['/film/tmdb_10']);
+}
+console.log('PASS anticipation events (AIR-1066, AIR-1075)');

@@ -58,8 +58,6 @@ const INVENTORY = [
   ['src/film-discovery-order.js', 'film', 'UPDATE', 3, exempt('writes only the discovery-order columns and their provenance. original_title, aliases and every title input are untouched, so the derived search index does not change')],
   ['src/film-search-index-writer.js', 'film_alias', 'INSERT INTO', 1, exempt('the seam only RETURNS the merged-name alias statement (mergedNameStatements) for the two merge writers to put in their own fenced batch; it executes nothing itself')],
   // Offline tooling.
-  ['scripts/air-930-historical-workerd.mjs', 'film', 'INSERT INTO', 2, SCRIPT],
-  ['scripts/air-930-historical-workerd.mjs', 'film', 'UPDATE', 1, SCRIPT],
   ['scripts/bench-watchlist-retention.mjs', 'film', 'INSERT INTO', 1, SCRIPT],
   ['scripts/air-1023-admin-live-workerd.mjs', 'film', 'INSERT INTO', 1, SCRIPT],
   ['scripts/air-1023-admin-live-workerd.mjs', 'film_dimension', 'INSERT INTO', 1, SCRIPT],

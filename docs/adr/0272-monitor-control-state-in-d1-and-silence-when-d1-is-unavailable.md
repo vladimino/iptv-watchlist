@@ -209,7 +209,7 @@ This record authorizes no migration, apply, deployment, flag, secret, dead-man t
 ## Evidence
 
 - **Original decision:** [AIR-869](https://trello.com/c/eyYLuDDN)
-- **Implementation:** N1 migration 0094 (applied to production 23 December 2026); N3 runtime [AIR-1017](https://trello.com/c/hpkolO0I) (in effect from its deployment).
+- **Implementation:** N1 migration 0094 (applied to production 23 December 2026); N3 runtime [AIR-1017](https://trello.com/c/hpkolO0I) (in effect from its deployment); N5 AIR-1019 ([PR #2101](https://github.com/vladimino/iptv-watchlist/pull/2101), merged as `07dfb52`; `monitor/state.json` deleted on 24 December 2026 after a successful tick).
 - **Dated verification:** dead-man alert on a missed ping, owner-observed 16 December 2026 (decision 4); current behaviour read from `main` at `22f8c8a`
 - **Uncertainty:** the dead-man service's grace value; the content of the production document; that every published EPG generation has `published_at`; D1 behaviour under partial outage.
 

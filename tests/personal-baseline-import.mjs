@@ -743,8 +743,7 @@ const countOf=(file,t)=>rows(file,`SELECT COUNT(*) AS n FROM ${t}`)[0].n;
   assert.equal(refused.status,1);assert.equal(JSON.parse(refused.stderr).error,'manifest_digest_mismatch');
  }finally{fs.rmSync(dir,{recursive:true,force:true});}
  // dormant: no Worker source, bundle script or other module imports the freeze or import modules
- // (the dormant AIR-930 historical bundle verifier is the one reader of the freeze bundle contract: it imports `manifestDigest` to verify the ORIGINAL bundle and writes nothing)
- const importers=fs.readdirSync('src').filter(f=>f.endsWith('.js')&&!f.startsWith('personal-baseline')&&f!=='historical-inferred-bundle.js'&&/personal-baseline-(import|freeze)/.test(fs.readFileSync('src/'+f,'utf8')));
+ const importers=fs.readdirSync('src').filter(f=>f.endsWith('.js')&&!f.startsWith('personal-baseline')&&/personal-baseline-(import|freeze)/.test(fs.readFileSync('src/'+f,'utf8')));
  assert.deepEqual(importers,[]);
  assert.ok(!/personal-baseline-(import|freeze)/.test(fs.readFileSync('build.mjs','utf8')));
 }

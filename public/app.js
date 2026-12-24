@@ -694,6 +694,7 @@ function openFilm(id){
  window.history.pushState({iptvFilm:filmId,iptvHome:fromHome?target:null,...(fromFilms?{iptvFromFilms:true}:{})},'',ReturnHome.withReturn(filmHref(filmId),target));
  applyPersonScreen(null);
  applyGuideScreen(false);
+ if(eventsScreen)applyEventsScreen(false);
  applyFilmScreen(filmId);
 }
 function plainFilmActivation(event){
@@ -3834,14 +3835,17 @@ function batchV2TerminalHTML(event,delta,outcome,reason,hot,cold){
 }
 // AIR-513. A watchlist or viewing-mark film links to its local page. A stored trusted `tmdb` uses `/film/tmdb_<n>`.
 // Otherwise the stored id is used only when it is a film-route id and is not an unverified `tmdb_` prefix. No title or year is turned into an id.
-function eventFilmHTML(f){
+function canonicalFilmId(value){return typeof value==='string'&&/^film:[\x21-\x7e]{1,200}$/.test(value)?value:null;}
+// AIR-1075: a bell Event carries the canonical `film.id` in `filmId` and passes it here: its link is `/film/film%3A…`. A merged Film redirects on the Film page itself.
+function eventFilmHTML(f,canonicalId){
  const raw=typeof f?.title==='string'?f.title.trim():'';
  const status=f?.titleState==='title_conflict'?'Названия расходятся':raw?'':'Название недоступно';
  const title=status||(f?.titleLabel==='original_title'?`${raw}, исходное название`:raw);
  const text=`${escapeHTML(title)}${f?.year?` (${escapeHTML(f.year)})`:''}`;
  const tmdb=/^[1-9]\d{0,11}$/.test(String(f?.tmdb??''))?String(f.tmdb):null;
  const id=String(f?.id??'');
- const href=tmdb?filmHref('tmdb_'+tmdb):(FILM_ID.test(id)&&!id.startsWith('tmdb_')?filmHref(id):null);
+ const canonical=canonicalFilmId(canonicalId);
+ const href=canonical?filmHref(canonical):tmdb?filmHref('tmdb_'+tmdb):(FILM_ID.test(id)&&!id.startsWith('tmdb_')?filmHref(id):null);
  return href?`<a href="${escapeHTML(href)}">${text}</a>`:text;
 }
 // AIR-564: the Channel policy block of an `epg` event. Events written before it carry no `channels` and render exactly as before (legacy); a stored event is never recomputed.
@@ -3969,7 +3973,7 @@ function canonicalProducerEventHTML(event){
 }
 function eventHTML(event,olderEnrichment=null){const date=new Intl.DateTimeFormat('ru',{timeZone:'Europe/Madrid',day:'numeric',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'}).format(new Date(event.at));const film=eventFilmHTML;const removal=f=>{const rating=Number(f.rating),known=Number.isFinite(rating)&&rating>=.5&&rating<=5&&rating*2%1===0;return `${film(f)}${known?` · ${rating.toFixed(1)} ★`:''}`;};let body='';
  if(event.type==='started'||event.type==='unstarted')body=`<p>${event.type==='started'?'Начал смотреть':'Снял отметку «Начал»'}: <strong>${film(event.film)}</strong></p>`;
- if(event.type==='anticipated'||event.type==='unanticipated')body=`<p>${event.type==='anticipated'?'Подписался на уведомления про':'Отменил подписку на уведомления про'} <strong>${film(event.film)}</strong></p>`;
+ if(event.type==='anticipated'||event.type==='unanticipated')body=`<p>${event.type==='anticipated'?'Подписался на уведомления про':'Отменил подписку на уведомления про'} <strong>${film(event.film,event.filmId)}</strong></p>`;
  if(event.type==='epg')body=`<p>Обновлён EPG</p><dl><div><dt>Фильмов с показами</dt><dd>${event.films}</dd></div><div><dt>В архиве</dt><dd>${event.archive}</dd></div><div><dt>В следующие сутки</dt><dd>${event.future}</dd></div><div><dt>Всего показов</dt><dd>${event.broadcasts}</dd></div></dl>${epgPolicyDetails(event)}`;
  if(event.type==='ratings'){const n=v=>Number.isInteger(v)&&v>=0?v:0,d=event.diary&&typeof event.diary==='object'?event.diary:null,r=event.removal&&typeof event.removal==='object'?event.removal:{},causes={blocked:'Letterboxd заблокировал запрос',rate_limited:'Letterboxd ограничил частоту запросов',failed:'Diary не удалось прочитать',interrupted:'Выполнение прервано',abandoned:'Выполнение прервано'},presentation=eventPresentationStatus(event),legacyWhy={lease_lost:'Выполнение прервано: потеряна аренда шага',unknown:'Выполнение прервано',run_mismatch:'Выполнение прервано',not_running:'Выполнение прервано',window_elapsed:'Выполнение прервано: закончилось окно запуска',step_cap:'Выполнение прервано: исчерпан лимит шагов'},title=presentation==='success'?'Рейтинги обновлены':presentation==='interrupted'?'Проверка рейтингов прервана':'Проверка рейтингов завершена с ошибкой',cause=presentation==='interrupted'?(legacyWhy[event.reason]||causes[event.cause]):causes[event.cause],phase={diary:'Diary',removal:'проверка удалений'}[event.interruptedPhase],why=presentation!=='success'&&cause?`<p class="event-note">${cause}${phase?` (этап: ${phase})`:''}</p>`:'',rows=[];if(d){rows.push(['Diary: записей проверено',n(d.rows)],['Новых фактов',n(d.written)],['Без изменений',n(d.unchanged)+n(d.skipped)]);if(n(d.conflicts))rows.push(['Конфликтов',n(d.conflicts)]);}if(n(r.rated))rows.push(['Оценок удалённых фильмов найдено',n(r.rated)]);if(event.removal&&typeof event.removal==='object')rows.push(['Удалений обработано',n(r.resolved)]);body=`<p>${title}</p>${why}${rows.length?`<dl>${rows.map(([name,value])=>`<div><dt>${name}</dt><dd>${value}</dd></div>`).join('')}</dl>`:''}${ratingsDetailsHTML(event.details)}${event.coverage==='recent_window'?'<p class="event-note">Проверена последняя страница Diary, не вся история.</p>':''}`;}
  if(event.type==='watchlist'){const half=f=>{const rating=Number(f.rating);return Number.isFinite(rating)&&rating>=.5&&rating<=5&&rating*2%1===0;},group=(title,films,line)=>films.length?`<details class="event-group" open><summary><h3>${title} · ${films.length}</h3></summary><ul>${films.map(f=>`<li>${line(f)}</li>`).join('')}</ul></details>`:'',diff=watchlistFilms(event),status=eventPresentationStatus(event),count=Number.isInteger(event.total)&&event.total>=0?`${event.total} ${filmWord(event.total)}`:'число фильмов неизвестно',why=watchlistReasonText(event);body=`<p>${watchlistEventTitle(event)}${status==='success'?` · ${count}`:''}</p>`+group('Просмотрены',(diff.removed||[]).filter(half),removal)+group('Остальные удаления',(diff.removed||[]).filter(f=>!half(f)),film)+group('Добавлены фильмы',diff.added||[],film)+(watchlistQuiet(event)?`<p class="event-note">${event.baseline?'Исходный сохранённый список':'Состав без изменений'}</p>`:(status!=='success'&&why?`<p class="event-note">${why}</p>`:''));}
@@ -4178,8 +4182,10 @@ function pumpToasts(){
   const status=eventPresentationStatus(event),badge=status&&EVENT_STATUS_BADGES[status],title=event.type==='watchlist'?watchlistEventTitle(event):(EVENT_TOAST_TITLES[event.type]||'Событие'),detail=eventToastDetail(event),node=document.createElement('button');
   node.type='button';node.className='toast'+(status?' toast-'+status:' toast-neutral');
   node.innerHTML=`<span class="toast-icon" aria-hidden="true">${badge?badge.icon:'•'}</span><span class="toast-text"><strong>${escapeHTML(title)}</strong>${detail?`<span class="toast-detail">${escapeHTML(detail)}</span>`:''}${badge?`<small>${badge.label}</small>`:''}</span>`;
-  node.setAttribute('aria-label',`${title}${detail?': '+detail:''}${badge?', '+badge.label:''}. Закрыть`);
-  node.addEventListener('click',()=>closeToast(event.id));
+  // AIR-1075: a bell toast also opens its Film, by the canonical id. Escape only closes it.
+  const film=(event.type==='anticipated'||event.type==='unanticipated')&&canonicalFilmId(event.filmId);
+  node.setAttribute('aria-label',`${title}${detail?': '+detail:''}${badge?', '+badge.label:''}. ${film?'Открыть фильм':'Закрыть'}`);
+  node.addEventListener('click',()=>{closeToast(event.id);if(film)openFilm(film);});
   node.addEventListener('keydown',e=>{if(e.key==='Escape')closeToast(event.id);});
   region.appendChild(node);
   // Never show a toast the region would clip: it waits at the head of the queue (nothing is dropped) until room is freed. One toast is always shown.

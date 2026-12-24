@@ -408,7 +408,7 @@ assert.equal(LETTERBOXD_CLAIM_ACTIVATED,true,'the activation constant ships on')
 {
  const worker=fs.readFileSync(path.join(SRC,'worker.js'),'utf8');
  assert.ok(!/canonical-letterboxd-claim/.test(worker),'src/worker.js does not import the claim module');
- // No module reaches the claim module by path, except the dormant historical-inferred planner of AIR-930 (ADR 0255), which reuses the one exported Film-side proof.
- for(const file of fs.readdirSync(SRC).filter(name=>name.endsWith('.js')&&name!=='canonical-letterboxd-claim.js'&&name!=='historical-inferred-claim.js'))assert.ok(!/canonical-letterboxd-claim/.test(fs.readFileSync(path.join(SRC,file),'utf8')),file+' does not import the claim module');
+ // No module reaches the claim module by path.
+ for(const file of fs.readdirSync(SRC).filter(name=>name.endsWith('.js')&&name!=='canonical-letterboxd-claim.js'))assert.ok(!/canonical-letterboxd-claim/.test(fs.readFileSync(path.join(SRC,file),'utf8')),file+' does not import the claim module');
 }
 console.log('canonical letterboxd claim: ok');
