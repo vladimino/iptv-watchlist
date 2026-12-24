@@ -10,12 +10,32 @@ The endpoint lives in the existing Worker. There is no second Worker, no new bin
 
 [ADR 0293](../../adr/0293-three-mcp-publications-and-target-tool-contract.md) (**Accepted**, delivered in slices) splits MCP into `/mcp` (Predictions Runner), `/mcp/site` and `/mcp/ops`. The cut that reduces `/mcp` is **not** delivered: everything below this section describes `/mcp`, which still serves its whole tool list unchanged (`tests/mcp-publications.mjs` compares `initialize` and `tools/list` byte for byte with golden files).
 
-`/mcp/site` and `/mcp/ops` exist in the Worker and are inert until the owner configures them ([owner steps](../../runbooks/mcp-connectivity.md#enabling-mcpsite-and-mcpops-air-1092)). Today each publishes only `probe_read` (server names `iptv-watchlist-site` and `iptv-watchlist-ops`). Transport rules are those of `/mcp`. Authorization differs:
+`/mcp/site` and `/mcp/ops` exist in the Worker and are inert until the owner configures them ([owner steps](../../runbooks/mcp-connectivity.md#enabling-mcpsite-and-mcpops-air-1092)). `/mcp/ops` publishes only `probe_read`; `/mcp/site` also publishes the [status tools](#status-tools-of-mcpsite-air-1085) (server names `iptv-watchlist-site` and `iptv-watchlist-ops`). Transport rules are those of `/mcp`. Authorization differs:
 
 - the JWT is verified as for `/mcp`, but for the path's own audience (`MCP_SITE_ACCESS_AUD`, `MCP_OPS_ACCESS_AUD`), and its `email` must equal `ADMIN_OWNER_EMAIL` (trimmed, case-insensitive), else `403`;
 - a missing or malformed audience, owner or team domain answers `503` "MCP authorization is not configured" to every request. An unset audience never falls back to `MCP_ACCESS_AUD`.
 
 Their `mcp_tool_call` log line adds `"publication":"site"|"ops"`; the `/mcp` line is unchanged.
+
+### Status tools of `/mcp/site` (AIR-1085)
+
+`src/mcp-tools/status.js`. All are read-only and take only the listed arguments; answers carry codes, times, numbers and booleans, never provider text, a record's error message or a secret. `unknown` means not observed or not readable; it is never healthy and never 0.
+
+| Tool | Arguments | Answer |
+| --- | --- | --- |
+| `system_info` | none | deployed Worker version (`null` when not observed) and state, validity and effective value of every registered feature flag; no storage read |
+| `system_status` | none | `overall` (`failed`, `degraded`, `unknown`, `healthy`), one row per component (state, code, last success and failure), the stored Monitor verdict with at most 20 open issues |
+| `automation_status` | `component` (optional enum) | the same rows with stored causes: the footer row's observation and the executor or Producer read model (stage, error code, failure class and code, quarantine) |
+
+Components: `epg`, `discovery`, `letterboxd_ratings`, `letterboxd_watchlist`, `producer`, `catalog_enrichment`, `person_enrichment`, `posters`, `predictions`, `recovery`, `external_tasks`. Sources are the domain readers: the status footer's `state` part and its classification, the Monitor's stored state (`Monitor.status`) and Catalog Enrichment reader and verdict, and the EPG, Discovery, Ratings and Letterboxd Sync read models. No HTTP self-request and no provider probe.
+
+Limits of these answers:
+
+- `external_tasks` is always `unknown`: the Worker sees the calls a Scheduled Task made, not the Task registry. It does not enter `overall`.
+- `recovery` reports only the quarantine facts of the EPG, Discovery, Ratings and Letterboxd Sync read models; Prediction recovery intents are not read.
+- A list is cut at 20 items; the answer of one call stays under 64 KB on the test world. The footer reads the published programme, so a call costs about one footer `state` read; `automation_status` adds the read models.
+
+Failure scenario: call `system_status`, then `automation_status` with the failed component; read `code`, `lastFailureAt`, `detail` and `monitor.openIssues`.
 
 ### Adding a tool to `/mcp/site` or `/mcp/ops`
 

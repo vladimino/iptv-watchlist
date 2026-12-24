@@ -3234,6 +3234,9 @@ export const FILES={
  "mcp-publications.mjs": {
   "suite": "core"
  },
+ "mcp-site-status.mjs": {
+  "suite": "core"
+ },
  "mcp-tool-call-log.mjs": {
   "suite": "core"
  },
