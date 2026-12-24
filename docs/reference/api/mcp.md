@@ -10,12 +10,67 @@ The endpoint lives in the existing Worker. There is no second Worker, no new bin
 
 [ADR 0293](../../adr/0293-three-mcp-publications-and-target-tool-contract.md) (**Accepted**, delivered in slices) splits MCP into `/mcp` (Predictions Runner), `/mcp/site` and `/mcp/ops`. The cut that reduces `/mcp` is **not** delivered: everything below this section describes `/mcp`, which still serves its whole tool list unchanged (`tests/mcp-publications.mjs` compares `initialize` and `tools/list` byte for byte with golden files).
 
-`/mcp/site` and `/mcp/ops` exist in the Worker and are inert until the owner configures them ([owner steps](../../runbooks/mcp-connectivity.md#enabling-mcpsite-and-mcpops-air-1092)). Both publish `probe_read` (server names `iptv-watchlist-site` and `iptv-watchlist-ops`); `/mcp/site` also publishes the [Film, Person and taste tools](#films-persons-and-taste-on-mcpsite). Transport rules are those of `/mcp`. Authorization differs:
+`/mcp/site` and `/mcp/ops` exist in the Worker and are inert until the owner configures them ([owner steps](../../runbooks/mcp-connectivity.md#enabling-mcpsite-and-mcpops-air-1092)). Both publish `probe_read` (server names `iptv-watchlist-site` and `iptv-watchlist-ops`); `/mcp/site` also publishes the [status tools](#status-tools-of-mcpsite-air-1085), the [admin reads](#admin-reads-on-mcpsite) and the [Film, Person and taste tools](#films-persons-and-taste-on-mcpsite) and `/mcp/ops` the [operators and diagnostics](#mcpops-operators-and-diagnostics). Transport rules are those of `/mcp`. Authorization differs:
 
 - the JWT is verified as for `/mcp`, but for the path's own audience (`MCP_SITE_ACCESS_AUD`, `MCP_OPS_ACCESS_AUD`), and its `email` must equal `ADMIN_OWNER_EMAIL` (trimmed, case-insensitive), else `403`;
 - a missing or malformed audience, owner or team domain answers `503` "MCP authorization is not configured" to every request. An unset audience never falls back to `MCP_ACCESS_AUD`.
 
 Their `mcp_tool_call` log line adds `"publication":"site"|"ops"`; the `/mcp` line is unchanged.
+
+### Status tools of `/mcp/site` (AIR-1085)
+
+`src/mcp-tools/status.js`. All are read-only and take only the listed arguments; answers carry codes, times, numbers and booleans, never provider text, a record's error message or a secret. `unknown` means not observed or not readable; it is never healthy and never 0.
+
+| Tool | Arguments | Answer |
+| --- | --- | --- |
+| `system_info` | none | deployed Worker version (`null` when not observed) and state, validity and effective value of every registered feature flag; no storage read |
+| `system_status` | none | `overall` (`failed`, `degraded`, `unknown`, `healthy`), one row per component (state, code, last success and failure), the stored Monitor verdict with at most 20 open issues; without a stored state the verdict and its counts are `null`, never 0. An open issue of a Monitor that is `on` makes `overall` at least `degraded` |
+| `automation_status` | `component` (optional enum) | the same rows with stored causes: the footer row's observation and the executor or Producer read model (stage, error code, failure class and code, quarantine); for `predictions` the last run's status, stop reason and times |
+
+Components: `epg`, `discovery`, `letterboxd_ratings`, `letterboxd_watchlist`, `producer`, `catalog_enrichment`, `person_enrichment`, `posters`, `predictions`, `recovery`, `external_tasks`. Sources are the domain readers: the status footer's `state` part and its classification, the Monitor's stored state (`Monitor.status`) and Catalog Enrichment reader and verdict, and the EPG, Discovery, Ratings and Letterboxd Sync read models. No HTTP self-request and no provider probe.
+
+Limits of these answers:
+
+- `external_tasks` is always `unknown`: the Worker sees the calls a Scheduled Task made, not the Task registry. It does not enter `overall`.
+- `recovery` reports only the quarantine and failed or stalled health of the EPG, Discovery, Ratings and Letterboxd Sync read models; Prediction recovery intents are not read.
+- A list is cut at 20 items; the answer of one call stays under 64 KB on the test world. The footer reads the published programme, so a call costs about one footer `state` read; `automation_status` adds the read models.
+
+Failure scenario: call `system_status`, then `automation_status` with the failed component; read `code`, `lastFailureAt`, `detail` and `monitor.openIssues`.
+
+### Admin reads on `/mcp/site`
+
+`admin_inventory` and `admin_settings` (AIR-1088, [`src/mcp-tools/admin-reads.js`](../../../src/mcp-tools/admin-reads.js)) call the handler of the matching [admin read](admin.md#mcp-admin-reads) in process, so each answer is that route's body plus `httpStatus` (same facts, versions, revisions, pins and typed `unavailable` states). Both are annotated `readOnlyHint: true` and write nothing. A `400`, `404`, `409`, `500` or `503` sets `isError`; a handler that throws answers `admin_read_failed` without the exception text.
+
+`admin_settings` takes no argument (`GET /api/admin/settings`). `admin_inventory` requires `view`; an argument the view does not list, a missing required one or a wrong type is refused before any read:
+
+| `view` | Arguments (required first, bold) |
+| --- | --- |
+| `overview` | `population` |
+| `health`, `posters` | none |
+| `film_queue`, `person_queue` | **`queue`**, `population`, `q`, `limit`, `cursor` |
+| `film_search`, `person_search` | **`q`**, `limit`, `cursor` |
+| `film`, `film_record`, `person`, `person_record` | **`id`** |
+| `film_metadata` | **`id`**, `cursor` |
+| `person_filmography` | **`id`**, `limit`, `cursor` |
+| `identity_work` | `type`, `disposition`, `include`, `archive`, `q`, `limit`, `cursor` |
+| `limbo` | `kind`, `subsystem`, `cause` or `causes` (array), `age`, `attention`, `limit`, `cursor` |
+| `discovery_recovery` | **`key`**, `pin` |
+| `discovery_receipt`, `identity_receipt` | **`idempotencyKey`** |
+| `group_receipt` | **`groupKey`** |
+| `prediction_recovery` | **`id`** (Film), `pin` |
+| `prediction_recovery_cohort` | **`id`** (cohort) |
+| `channels` | `q`, `category`, `policy`, `source`, `queue`, `offset`, `limit` |
+| `letterboxd_identity_status` | **`archiveSha256`** |
+
+Page limits are the routes' own (25 for queues and limbo, 100 for channels; see [admin API](admin.md)). `limit` above a route's bound is refused or clamped exactly as that route does. Byte limit: an answer above 512 KiB is refused whole as `response_too_large`, never cut. Action previews (`group-preview`, `revoke-preview`, `policy-exclude`, the recovery intent preview) and execution are not published here (AIR-1089).
+
+### `/mcp/ops` operators and diagnostics
+
+[`src/mcp-tools/ops.js`](../../../src/mcp-tools/ops.js) publishes these under their `/mcp` names with the same definition and the same `mcpCallTool` branch, so schema, behaviour and side-effect guards are those described [below](#tools): `discovery_workflow_rollover`, `epg_workflow_rollover`, `person_search_index_operator`, `prediction_queue_overview`, `prediction_pending`, `prediction_film_diagnostics`, `epg_status`, `epg_pipeline_status`, `ratings_sync_status`, `feature_flags` and `film_localization_diagnose`. Until the cut they are served on both paths.
+
+`watchlist_membership_operator` and `producer_chain_operator` are published there too: the [removal condition of ADR 0293](../../adr/0293-three-mcp-publications-and-target-tool-contract.md#mcpops) is not yet met. They leave once a live read shows the membership marker open and no open producer chain, and their runbooks record no restore or resume obligation that needs them.
+
+One difference from `/mcp`: an argument outside the schema is refused by the publication before any check of the tool itself.
 
 ### Adding a tool to `/mcp/site` or `/mcp/ops`
 
