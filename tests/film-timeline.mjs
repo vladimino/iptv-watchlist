@@ -292,6 +292,11 @@ scripted=null;
  assert.equal(rows({...viewing,viewings:2,ratingAtEntry:null},rating),2,'several viewings of a day are not one rating');
 }
 
+// Events without a time are never shown as the newest ones.
+scripted=()=>respondPartial({status:'present',current:{prediction:{status:'absent',values:[]},rating:{status:'absent',values:[]}},events:[{type:'rating',kind:'changed',value:4,previous:{value:5},source:'owner',at:'2026-09-01T00:00:00.000Z',observationId:'a',identity:'dated'},{type:'diary_viewing',at:null,atPrecision:'day',watchedDate:null,viewings:1,viewingsCertain:true,rewatch:false,ratingAtEntry:4,identity:'undated'}],page:{nextCursor:null},notes:[]});
+await open('dia');assert.ok(text().indexOf('дата неизвестна')>text().indexOf('Оценка 5'),'the undated event follows the dated one');
+scripted=null;
+
 // An id the API would refuse: no request, a plain message.
 requests.length=0;run(`filmScreen='bad.id';renderFilmShell()`);
 assert.match(text(),/История недоступна для этого идентификатора/);assert.doesNotMatch(html(),/data-history-action/);assert.equal(requests.length,0);
