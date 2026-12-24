@@ -1,11 +1,11 @@
 # ADR 0292: The Letterboxd archive import is one server-side job started by one press, with no confirmation step
 
-**Status:** Proposed  
-**Original decision date:** unknown (the product behaviour was stated by the Product Owner on 2026-12-24; this record is not yet accepted)  
+**Status:** Accepted  
+**Original decision date:** 2026-12-24  
 **Recorded at:** 2026-12-24  
-**Approval source:** not documented  
+**Approval source:** [Delivery Controller record of the Product Owner decision](https://github.com/vladimino/iptv-watchlist/pull/2121#issuecomment-8031070982) (the import screens and this record accepted; a Film missing from the new archive altogether keeps its stored rating, 2026-12-24)  
 **Related work:** [AIR-1076](https://trello.com/c/BOO8vzz6), [AIR-1077](https://trello.com/c/UCBj9WTV), [AIR-1078](https://trello.com/c/d3iQBtGM), [AIR-1079](https://trello.com/c/34n2ozQv), [AIR-1080](https://trello.com/c/1rocqJ9R), [AIR-1081](https://trello.com/c/7412UJD7); [PR #2117](https://github.com/vladimino/iptv-watchlist/pull/2117) (parked, folds into this work)  
-**Supersedes:** When accepted and switched: [ADR 0068](0068-letterboxd-archive-confirmed-apply.md) as a whole; [ADR 0066](0066-ephemeral-letterboxd-archive-preview.md) (the preview and its no-storage rule); in part ADR 0087, 0246, 0273 and 0275, and a qualification of ADR 0192, as listed in [Amendments](#amendments-to-earlier-records)  
+**Supersedes:** When switched: [ADR 0068](0068-letterboxd-archive-confirmed-apply.md) as a whole; [ADR 0066](0066-ephemeral-letterboxd-archive-preview.md) (the preview and its no-storage rule); in part ADR 0087, 0246, 0273 and 0275, and a qualification of ADR 0192, as listed in [Amendments](#amendments-to-earlier-records)  
 **Superseded by:** None
 
 ## Context
@@ -57,7 +57,7 @@ The export time (the archive generation time) is the `observedAt` of every ratin
 
 - A rating row writes the rating and `watched: true`.
 - A **removal** is a film that is identified, is present in `watched.csv`, has no row in an intact `ratings.csv`, and has a stored rating older than the archive. Only then is an empty rating written, with a history entry that keeps the previous value. A film with no stored rating gets no empty rating.
-- A film absent from the archive is left untouched.
+- A film absent from the archive altogether is left untouched and keeps its stored rating (Product Owner, 2026-12-24).
 - An equal value adds no history. Its confirmation at the export time is written in bulk, so that an older later observation cannot override it.
 
 ### 5. Viewing history, in the first version
@@ -84,7 +84,7 @@ One additive migration: the job, its rows, the code-to-`film.id` relation, and t
 
 ### Amendments to earlier records
 
-Effective on acceptance and on the switch of the delivering slice; until then the runtime and those records are unchanged. Their `Amended by` lines are added with the acceptance.
+Accepted with this record and effective on the switch of the delivering slice; until then the runtime behaviour those records describe is unchanged. The records carry the cross-reference lines.
 
 | Record | Change |
 | --- | --- |
@@ -130,7 +130,7 @@ Reverting code restores earlier behaviour but not data: facts, removals, viewing
 
 ## Evidence
 
-- **Original decision:** the Product Owner's answers of 2026-12-24; no recorded ADR decision yet.
+- **Original decision:** [Delivery Controller record of 2026-12-24](https://github.com/vladimino/iptv-watchlist/pull/2121#issuecomment-8031070982).
 - **Implementation:** none.
 - **Dated verification:** not recorded. The defects in Context are from [PR #2117](https://github.com/vladimino/iptv-watchlist/pull/2117).
 - **Uncertainty:** whether the Worker receives Letterboxd film pages (the Diary page has been challenged); the size of the first import; the content of `diary.csv` in the owner's real export (the URI meaning follows the [export contract](../reference/integrations/letterboxd-export.md)); the pacing value, set in S3.
