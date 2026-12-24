@@ -479,11 +479,11 @@ function adminLiveFilmRow(record){
   localizationConflicts:localizationConflicts||[],externalIds:externalIds||[],...(collision?{collision:true}:{})};
 }
 // The Film half of the overview. A count is the number of distinct records the queue's list would serve; a predicate that could not be read is `count:null` with its reason.
-async function adminLiveFilmOverview(env){
+async function adminLiveFilmOverview(env,source){
  const unavailableOf=(reason,code)=>({code,kind:'film',count:null,unavailable:ADMIN_LIVE_FILM_UNAVAILABLE[code]||reason});
  const codes=[...ADMIN_FILM_QUEUES,...ADMIN_UNAVAILABLE_QUEUES];
  if(!adminLiveLoaded())return {films:null,runId:null,readAt:null,queues:codes.map(code=>unavailableOf('reader_unloaded',code))};
- const read=await AdminLiveReader.readAdminLiveProgramme(env,{kind:'film',programmeInputs:false});
+ const read=await AdminLiveReader.readAdminLiveProgramme(env,{kind:'film',programmeInputs:false,source});
  const records=adminLiveDistinct(read.items),counts=AdminQuery.filmQueueCounts(records);
  const queues=codes.map(code=>{
   const reason=ADMIN_LIVE_FILM_UNAVAILABLE[code]||read.unavailable[code];
@@ -561,12 +561,12 @@ function adminLivePersonRow(record){
  return {live:true,canonicalPerson:true,id,personId:id,preferred:preferred??null,original:original??null,localization:localization??null,
   localizationConflicts:localizationConflicts||[],externalIds:externalIds||[],...(collision?{collision:true}:{})};
 }
-async function adminLivePersonOverview(env){
+async function adminLivePersonOverview(env,source){
  const unavailableOf=(reason,code)=>({code,kind:'person',count:null,unavailable:reason});
  const none=reason=>({people:null,runId:null,readAt:null,queues:ADMIN_PERSON_QUEUES.map(code=>unavailableOf(reason,code))});
  if(!adminLiveLoaded())return none('reader_unloaded');
  let read;
- try{read=await AdminLiveReader.readAdminLiveProgramme(env,{kind:'person',counting:true});}
+ try{read=await AdminLiveReader.readAdminLiveProgramme(env,{kind:'person',counting:true,source});}
  catch(error){if(error?.code==='person_authority_legacy')return none(error.code);throw error;}
  const records=read.items.filter(record=>!record.state),counts=AdminQuery.personQueueCounts(records);
  return {people:records.length,runId:read.runId,readAt:read.readAt,queues:ADMIN_PERSON_QUEUES.map(code=>read.unavailable[code]?unavailableOf(read.unavailable[code],code):{code,kind:'person',count:counts[code]})};
@@ -616,7 +616,9 @@ async function adminLiveOverview(env,url){
  if(population===null)return adminError('invalid_population',400);
  try{
   if(population==='all')return await adminLiveCatalogueOverview(env);
-  const [films,people]=await Promise.all([adminLiveFilmOverview(env),adminLivePersonOverview(env)]);
+  // One read of the run, its members and the owner reviews for both halves (AIR-1037).
+  const source=adminLiveLoaded()?AdminLiveReader.adminLiveProgrammeSource(env):undefined;
+  const [films,people]=await Promise.all([adminLiveFilmOverview(env,source),adminLivePersonOverview(env,source)]);
   return json({counts:{films:films.films,people:people.people},filmRead:{runId:films.runId,readAt:films.readAt},personRead:{runId:people.runId,readAt:people.readAt},queues:[...films.queues,...people.queues],unavailableQueues:ADMIN_UNAVAILABLE_QUEUES});
  }catch(error){
   const refused=adminStorageRefusal(error);if(refused)return refused;
