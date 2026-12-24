@@ -18,7 +18,7 @@ const FILM_SEARCH = {contract: 'film-search/1', items: [], next: null, unavailab
 
 const mutants = JSON.parse(process.env.PERSONPAGE_SOURCE_MAP || '{}');
 const source = file => mutants[file] ?? file;
-const sources = ['src/admin/client.js', 'src/admin/person-client.js', 'src/admin/person-view.js', 'src/admin/person-owner-view.js', 'src/admin/person-owner-client.js', 'src/admin/person-merge-view.js', 'src/admin/person-merge-client.js', 'src/admin/person-name-client.js'].map(f => fs.readFileSync(source(f), 'utf8')).join('\n');
+const sources = ['src/admin/client.js', 'src/admin/film-title-client.js', 'src/admin/person-client.js', 'src/admin/person-view.js', 'src/admin/person-owner-view.js', 'src/admin/person-owner-client.js', 'src/admin/person-merge-view.js', 'src/admin/person-merge-client.js', 'src/admin/person-name-client.js'].map(f => fs.readFileSync(source(f), 'utf8')).join('\n');
 const page = fs.readFileSync('public/return-home.js', 'utf8') + '\n' + fs.readFileSync(source('public/admin.js'), 'utf8').replace(/\nstartAdmin\(\);\s*$/, '\n');
 
 // ---- a string-backed DOM: only what the Person group and the Person card touch ----

@@ -104,7 +104,7 @@ for (const id of ['film:m1', 'tmdb_949', 'film:old']) {
   // success: the readback proves the command in this very card
   call('adminTitleHold', 'heatlid', kept());
   call('adminFinishUnknownTitle', kept(), landedView(view));
-  assert.match(form.result.textContent, /Название записано/, id + ': the landed command is reported on its own card');
+  assert.match(form.result.textContent, /Название сохранено/, id + ': the landed command is reported on its own card');
   assert.equal(vm.runInContext('adminTitlePending', context), null, id + ': and released');
   // a readback of another canonical Film never paints this card
   call('adminTitleHold', 'heatlid', kept());
@@ -119,7 +119,7 @@ for (const id of ['film:m1', 'tmdb_949', 'film:old']) {
   form.result.textContent = '';
   restored = spy();
   call('adminFinishUnknownTitle', kept(), {...view, entity: null, canonicalDetail: {...view.canonicalDetail, review: {state: 'unavailable', reason: 'stale_pin'}}});
-  assert.doesNotMatch(form.result.textContent, /Название записано/);
+  assert.doesNotMatch(form.result.textContent, /Название сохранено/);
   assert.notEqual(vm.runInContext('adminTitlePending', context), null);
   call('adminTitleDrop');
   // navigation away to another Film or record: the command is not recognised and nothing is painted
