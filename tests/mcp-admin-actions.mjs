@@ -54,7 +54,7 @@ const terminal=entry=>({status:'no_confident_match',attempts:5,evidenceKey:Autho
 const unsure=entry=>({status:'needs_verification',attempts:1,evidenceKey:Authority.evidenceKey(entry),terminalReason:null,retryAt:null,scoring:{acceptedTmdbId:'41'}});
 await Authority.routeWrite(seedEnv,'epg/discovery-resolution.json',{[recon.key]:terminal(recon),[second.key]:terminal(second),[correct.key]:unsure(correct),[groupA.key]:{...unsure(groupA),scoring:{acceptedTmdbId:'55'}},[groupB.key]:{...unsure(groupB),scoring:{acceptedTmdbId:'55'}}});
 const film=(id,title,extra={})=>({id:'tmdb_'+id,tmdbId:id,canonicalIdentity:'tmdb:'+id,title,year:1999,...extra});
-await Authority.replaceCatalog(seedEnv,{tmdb_41:film('41','Яркий берег'),tmdb_55:film('55','Дальний берег',{year:1998}),tmdb_70:film('70','A Life',{year:2020,genres:['документальный']})},{lease:seedEnv.discoveryLease});
+await Authority.replaceCatalog(seedEnv,{tmdb_41:film('41','Яркий берег'),tmdb_55:film('55','Дальний берег',{year:1998}),tmdb_70:film('70','A Life',{year:2020,genres:['документальный']}),tmdb_82:film('82','Another Life',{year:2019,genres:['документальный']})},{lease:seedEnv.discoveryLease});
 await Authority.releaseLease(seedEnv,seedEnv.discoveryLease);seedEnv.discoveryLease=null;
 
 const count=table=>Number(Object.values(db.sql('SELECT COUNT(*) AS n FROM '+table)[0])[0]);
@@ -168,6 +168,13 @@ assert.equal(again.data.replayed,true,JSON.stringify(again));
 globalThis.Date=class extends RealDate{constructor(...args){super(...(args.length?args:[RealNow()+11*60000]));}static now(){return RealNow()+11*60000;}};
 try{assert.equal((await unchanged(()=>run(env,'catalog_policy_exclude',exclusion.data.confirmation))).data.replayed,true);}finally{globalThis.Date=RealDate;}
 
+// Excluded by someone else: a confirmation that never ran proves nothing, so it does not reach the writer, inside its validity or after it.
+const idle=(await confirm(env,'catalog_policy_exclude',{filmId:'tmdb_82'},idem())).data.confirmation;
+assert.equal((await run(env,'catalog_policy_exclude',(await confirm(env,'catalog_policy_exclude',{filmId:'tmdb_82'},idem())).data.confirmation)).data.state,'applied');
+await refused(()=>run(env,'catalog_policy_exclude',idle),'record_changed');
+globalThis.Date=class extends RealDate{constructor(...args){super(...(args.length?args:[RealNow()+11*60000]));}static now(){return RealNow()+11*60000;}};
+try{await refused(()=>run(env,'catalog_policy_exclude',idle),'confirmation_expired');}finally{globalThis.Date=RealDate;}
+
 // ---- prediction recovery intent and its cancel ----
 const world=await flowWorld({films:4});
 const T='2026-11-17T10:00:00.000Z';
@@ -209,9 +216,16 @@ const cohortId=confirmed.data.receipt.cohortId;
 const cancellable=await viaWorld(predictionEnv,'admin_preview',{action:'prediction_recovery_cancel',cohortId});
 assert.equal(cancellable.data.cohort.state,'active');
 const cancel=await predictionConfirm('prediction_recovery_cancel',{cohortId},idem());
+const unrun=await predictionConfirm('prediction_recovery_cancel',{cohortId},idem());
 const cancelled=await predictionRun('prediction_recovery_cancel',cancel.data.confirmation);
 assert.equal(cancelled.data.status,'cancelled',JSON.stringify(cancelled));assert.equal(cancelled.data.readback.cohort.state,'cancelled');
 assert.equal((await predictionRun('prediction_recovery_cancel',cancel.data.confirmation)).data.status,'already_cancelled');
+// After expiry only the confirmation that ran is replayed; another one for the same, now cancelled, cohort is refused.
+const worldDate=world.ctx.Date;
+world.ctx.Date=class extends RealDate{constructor(...args){super(...(args.length?args:[RealNow()+11*60000]));}static now(){return RealNow()+11*60000;}};
+assert.equal((await predictionRun('prediction_recovery_cancel',unrun.data.confirmation)).data.refusal,'confirmation_expired');
+assert.equal((await predictionRun('prediction_recovery_cancel',cancel.data.confirmation)).data.status,'already_cancelled');
+world.ctx.Date=worldDate;
 
 probe.restore();
 fs.rmSync(root,{recursive:true,force:true});

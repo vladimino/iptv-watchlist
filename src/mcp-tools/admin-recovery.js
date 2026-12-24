@@ -50,6 +50,8 @@ register({
 // The policy exclusion has no confirmation of its own, so the framework issues one. Its version is the digest of the previewed policy, state and affected observations.
 const policyPreview=async(filmId,env)=>{const response=await recovery('discovery-recovery/policy-exclude',{filmId},env);return {status:response.status,ok:response.ok,body:await response.json()};};
 const policyVersion=async body=>await adminDigest(JSON.stringify([body.policy??null,body.reason??null,(body.observations||[]).map(row=>[row.key??null,row.decisionHash??null,row.tmdbId??null])]));
+// The writer's own action record of this idempotency key: written only after its exclusion landed.
+const policyExecuted=async(idempotencyKey,filmId,env)=>{const object=await env.BUCKET.get(peActionKey(idempotencyKey)),record=object?await object.json():null;return record?.filmId===filmId&&Boolean(record.receipt);};
 register({
  name:'catalog_policy_exclude',summary:'exclude one documentary or concert-recording Film from Discovery admission (filmId)',
  preview:{required:['filmId'],read:(args,env)=>recovery('discovery-recovery/policy-exclude',args,env)},
@@ -62,11 +64,11 @@ register({
   const version=await policyVersion(read.body);
   return {pin:'policy.'+version.slice(0,32),subject:{kind:'film',id:filmId},records:[{id:filmId,version}],details:read.body};
  },
- applied:async(stored,env)=>(await policyPreview(stored.args.filmId,env)).body.reason==='already_applied',
+ applied:(stored,env)=>policyExecuted(stored.confirmation.idempotencyKey,stored.args.filmId,env),
  async run(confirmation,env,stored){
   const {filmId}=stored.args,read=await policyPreview(filmId,env);
-  // Compare the fresh state with the confirmed one. An applied exclusion goes to the writer, which answers the replay.
-  if(read.body.reason!=='already_applied'&&(!read.ok||!read.body.available||confirmation.pin!=='policy.'+(await policyVersion(read.body)).slice(0,32)))return Response.json({error:'record_changed',refusal:'record_changed'},{status:409});
+  // Compare the fresh state with the confirmed one. An applied exclusion goes to the writer (which answers the replay and reconciles the queue) only when this key applied it.
+  if(read.body.reason==='already_applied'?!await policyExecuted(confirmation.idempotencyKey,filmId,env):!read.ok||!read.body.available||confirmation.pin!=='policy.'+(await policyVersion(read.body)).slice(0,32))return Response.json({error:'record_changed',refusal:'record_changed'},{status:409});
   return peExecuteApply(env,{filmId,idempotencyKey:confirmation.idempotencyKey});
  },
  readback:(confirmation,env,stored)=>recovery('discovery-recovery/policy-exclude',{filmId:stored.args.filmId},env),
@@ -102,7 +104,8 @@ register({
   if(body.cohort.state!=='active')return Response.json({error:'not_eligible',refusal:'not_eligible',reason:body.cohort.state},{status:409});
   return {pin:'cohort.'+body.cohort.state,subject:{kind:'cohort',id:cohortId},records:[{id:cohortId,version:body.cohort.state}],details:body};
  },
- applied:async(stored,env)=>(await PredictionRecoveryIntent.readCohort(env,{cohortId:stored.args.cohortId})).cohort?.state==='cancelled',
+ // A cancel carries no key in the cohort, so only the framework's own execution mark proves this confirmation ran.
+ applied:stored=>Boolean(stored.executedAt),
  async run(confirmation,env,stored){
   try{return Response.json(await PredictionRecoveryIntent.cancelCohort(env,stored.args.cohortId));}
   catch(error){const code=typeof error?.code==='string'&&error.code.startsWith('recovery_')?error.code:'recovery_unavailable';return Response.json({error:code,refusal:code},{status:code==='recovery_unavailable'?503:409});}

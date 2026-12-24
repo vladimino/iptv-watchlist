@@ -6,7 +6,8 @@
 // spec = {name, summary, properties: {arg: schema}, preview: {required, optional, read(args, env)}, confirm: {required, optional}, readback(confirmation, env)} and ONE issuer:
 //   - the domain issues it: `issue(args, env)` answers a Response whose body has `confirmation` (args carry `idempotencyKey`); the writer enforces expiry and replay;
 //   - this framework issues it: `capability` (an AdminActions.defineCapability spec), `observe(args, env)` -> Response (refusal) or {pin, subject, records: [{id, version}], details, state},
-//     and `applied(stored, env)` -> true when that confirmation already landed (so a replay after a lost reply is answered after expiry too).
+//     and `applied(stored, env)` -> true ONLY on proof that THIS confirmation was executed (the target state alone is no proof: someone else may have produced it), so that after expiry
+//     only a replay of its own execution reaches the writer. `stored.executedAt` is set after a run of this confirmation answered success.
 //   `run(confirmation, env, stored)` answers the writer's Response. Nothing here reads the module scope at load time: domain constants are declared later in the bundle.
 const MCP_ADMIN_ACTIONS=new Map();
 const MCP_ADMIN_PREFIX='admin/actions/mcp/v1/';
@@ -80,6 +81,8 @@ async function mcpAdminRun(spec,confirmation,env){
  if(!spec.issue&&!(Date.now()<=Date.parse(stored.confirmation.expiresAt))&&!await spec.applied(stored,env))return mcpAdminRefusal('confirmation_expired',409);
  const response=await spec.run(stored.confirmation,env,stored);
  const body=await response.json();
+ // The proof of execution for `applied`. Best effort: if it is lost, an expired replay is refused, never run.
+ if(!spec.issue&&response.ok&&!stored.executedAt)try{await env.BUCKET.put(MCP_ADMIN_PREFIX+confirmation.idempotencyKey+'.json',JSON.stringify({...stored,executedAt:new Date().toISOString()}),{httpMetadata:{contentType:'application/json'}});}catch{}
  let readback;
  // A failed readback never turns a finished write into a failure: it is reported as unread.
  try{const read=await spec.readback(stored.confirmation,env,stored);readback={httpStatus:read.status,...await read.json()};}
