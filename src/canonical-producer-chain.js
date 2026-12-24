@@ -385,8 +385,8 @@ export async function stopChain(env,{fence:f,revision,at,stoppedBy,recoveryClass
 // `outcome` (ADR 0208, the hourly reconcile only, when its schema probe proved the outcome table active): a chain read in flight (pending, active, released) gets its
 // `superseded` row LAST in the same batch, read from the row the update just wrote at exactly the guarded revision + 1, with the pre-state of the caller's guarded read.
 // A complete or stopped chain adds no row. The owner path (`producer_chain_operator`) never passes it.
-// `clearStop` is set ONLY by the operator supersede of a stopped chain: the stored CHECK `stopped_by IS NULL OR owner_state='stopped'` refuses a `superseded` row that still names its stop, so the operator clears `stopped_by`
-// with the state, and only when the immutable `stopped` outcome row of the same (P, epoch) and cause is proven in the same batch (a historical stop without it is refused, never silently erased). The hourly reconcile does not pass it and stays exactly as before (its pinned pre-existing behaviour for a stopped chain of an older run).
+// `clearStop` is set ONLY for the supersede of a stopped chain (the operator, and since AIR-1095 the hourly reconcile for a chain of an older run): the stored CHECK `stopped_by IS NULL OR owner_state='stopped'` refuses a `superseded` row that still names its stop, so the operator clears `stopped_by`
+// with the state, and only when the immutable `stopped` outcome row of the same (P, epoch) and cause is proven in the same batch (a historical stop without it is refused, never silently erased).
 export async function supersedeChain(env,{chain,at,guards=[],outcome=false,clearStop=false,provenance=false}={}){
  const gate=await routeOf(env);
  if(!gate.open)return SKIPPED;
@@ -544,8 +544,8 @@ export function producerChainOperator({held,now=()=>Date.now(),supersede=superse
 // The failures that prove nothing was written: the route refused before any batch (film_person_held / film_person_unavailable from `writerRoute`), or a statement of the batch failed
 // (the marker fence, the revision CAS or a guard, a missing table), so D1 rolled the whole batch back.
 const PROVEN_NO_WRITE=new Set(['film_person_held','film_person_unavailable','producer_cas_lost','film_person_fence','producer_store_missing','producer_marker_unreadable']);
-// The write-time published-authority fence of the owner path: the published (P, g) the operator read is still the published one, and it is not the target chain's run.
-function publishedGuards(P,g,target){
+// The write-time published-authority fence of the owner path and of the reconcile's supersede of a stopped chain: the published (P, g) the caller read is still the published one, and it is not the target chain's run.
+export function publishedGuards(P,g,target){
  return [authorityPin(P,g),[assertSql("NOT EXISTS (SELECT 1 FROM published_epg_authority WHERE id=1 AND programme_run_id=?)"),[target]]];
 }
 
