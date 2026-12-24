@@ -62,7 +62,13 @@ for(const value of ['4','3','low','3.5','4.5']){const kept=at(value);for(const i
 ctx.typed=(watched,state,coverage)=>({actualRating:null,personal:{watched,rating:{state},coverage:{state:coverage}}});
 run('enrichment={films:{r35:typed(true,"none","complete"),r40:typed(true,"none","partial"),r45:typed(true,"unknown","complete"),r50:typed(false,"none","complete")}}');
 assert.deepEqual(at('none'),['r35']);
-run('enrichment=saved;state.myRating="4"');
+// Two legacy entries of one Film that disagree are a conflict: it is neither a rating nor «Без оценки».
+ctx.sample.push({...film('7','Две оценки'),id:'r7',tmdbId:'7'});
+run('films=sample;enrichment={films:{r7:{actualRating:4,watched:true},tmdb_7:{actualRating:5,watched:true}}}');
+assert.equal(run('filmEnrichmentItem(films.find(f=>f.id==="r7")).actualRating'),undefined,'the two spellings are read together');
+for(const range of ['none','4','3','low','3.5','4.5'])assert.ok(!at(range).includes('r7'),`a conflict matches no range: ${range}`);
+ctx.sample.pop();
+run('films=sample;enrichment=saved;state.myRating="4"');
 
 // Independent of the other filters and combined with AND; nothing is switched or cleared automatically.
 run('state.myRating="4";state.viewing="rewatch"');assert.deepEqual(ids(),['numeric-string','r40','r45','r50']);

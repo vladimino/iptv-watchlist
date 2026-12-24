@@ -1177,7 +1177,8 @@ function filmEnrichmentItem(film){
  const item={...secondary,...primary};
  const primaryRating=Object.hasOwn(primary,'actualRating')?primary.actualRating:undefined,secondaryRating=Object.hasOwn(secondary,'actualRating')?secondary.actualRating:undefined;
  const primaryKnown=primaryRating!==undefined&&primaryRating!==null,secondaryKnown=secondaryRating!==undefined&&secondaryRating!==null;
- if(primaryKnown&&secondaryKnown&&Number(primaryRating)!==Number(secondaryRating))delete item.actualRating;
+ // Two ratings that disagree are a conflict, not «no rating».
+ if(primaryKnown&&secondaryKnown&&Number(primaryRating)!==Number(secondaryRating)){delete item.actualRating;item.ratingConflict=true;}
  else if(!primaryKnown&&secondaryKnown)item.actualRating=secondaryRating;
  if(!(primary.watched===true||primary.watched===false)&&(secondary.watched===true||secondary.watched===false))item.watched=secondary.watched;
  return withTypedShadows(item,typedOf(primary)||typedOf(secondary));
@@ -1197,7 +1198,7 @@ function meetsActualRating(film){
  if(state.myRating==='none'){
   const typed=typedPersonalOf(item);
   if(typed)return typed!=='malformed'&&typed.coverage.state==='complete'&&typed.watched===true&&typed.rating.state==='none';
-  return item.watched===true&&(item.actualRating===null||item.actualRating===undefined);
+  return !item.ratingConflict&&item.watched===true&&(item.actualRating===null||item.actualRating===undefined);
  }
  const rating=ratingValue(item);
  return rating!==null&&MY_RATINGS[state.myRating](rating);

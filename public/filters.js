@@ -9,6 +9,11 @@ const FilterUI = (() => {
   function paintReset(button, count, disabled = !count) {
     if (!button) return;
     button.textContent = count ? `Сбросить (${count})` : 'Сбросить';
+    // A disabled button drops the keyboard focus to the start of the page: hand it to the heading of its own sidebar first.
+    if (disabled && typeof document !== 'undefined' && document.activeElement === button) {
+      const heading = button.closest?.('.f-head')?.querySelector('h2');
+      if (heading) {heading.tabIndex = -1; heading.focus({preventScroll: true});}
+    }
     button.disabled = disabled;
   }
   return {switchHTML, paintSwitch, paintReset};
