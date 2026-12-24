@@ -338,9 +338,9 @@ flowchart LR
     cards --> epoch["Epoch: one statement"]
 ```
 
-### Accepted, not implemented: favourite channels ([ADR 0294](../adr/0294-owner-favourite-channels-on-the-programme-section.md))
+### Accepted, UI not implemented: favourite channels ([ADR 0294](../adr/0294-owner-favourite-channels-on-the-programme-section.md))
 
-A star beside the channel name adds the selected channel to an «Избранное» category at the top of the tree, which lists only favourites with a show under the current filters. The list comes from its own `GET /api/channel-favourites`; while it cannot be read the category is absent and the star is disabled. Current behaviour is described above.
+A star beside the channel name adds the selected channel to an «Избранное» category at the top of the tree, which lists only favourites with a show under the current filters. The list comes from its own [`GET /api/channel-favourites`](../reference/api/channel-favourites.md); while it cannot be read the category is absent and the star is disabled. The API is implemented; the star and the category are not, so the screen behaves as described above.
 
 ## «Особо жду» ([ADR 0285](../adr/0285-anticipated-films-are-a-separate-owner-preference.md))
 

@@ -10,12 +10,29 @@ The endpoint lives in the existing Worker. There is no second Worker, no new bin
 
 [ADR 0293](../../adr/0293-three-mcp-publications-and-target-tool-contract.md) (**Accepted**, delivered in slices) splits MCP into `/mcp` (Predictions Runner), `/mcp/site` and `/mcp/ops`. The cut that reduces `/mcp` is **not** delivered: everything below this section describes `/mcp`, which still serves its whole tool list unchanged (`tests/mcp-publications.mjs` compares `initialize` and `tools/list` byte for byte with golden files).
 
-`/mcp/site` and `/mcp/ops` exist in the Worker and are inert until the owner configures them ([owner steps](../../runbooks/mcp-connectivity.md#enabling-mcpsite-and-mcpops-air-1092)). Both publish `probe_read` (server names `iptv-watchlist-site` and `iptv-watchlist-ops`); `/mcp/site` also publishes the [status tools](#status-tools-of-mcpsite-air-1085), the [admin reads](#admin-reads-on-mcpsite) and the [Film, Person and taste tools](#films-persons-and-taste-on-mcpsite) and `/mcp/ops` the [operators and diagnostics](#mcpops-operators-and-diagnostics). Transport rules are those of `/mcp`. Authorization differs:
+`/mcp/site` and `/mcp/ops` exist in the Worker and are inert until the owner configures them ([owner steps](../../runbooks/mcp-connectivity.md#enabling-mcpsite-and-mcpops-air-1092)). Both publish `probe_read` (server names `iptv-watchlist-site` and `iptv-watchlist-ops`); `/mcp/site` also publishes the [programme and history reads](#mcpsite-programme-watchlist-finds-and-events-air-1087), the [status tools](#status-tools-of-mcpsite-air-1085), the [admin reads](#admin-reads-on-mcpsite) and the [Film, Person and taste tools](#films-persons-and-taste-on-mcpsite) and `/mcp/ops` the [operators and diagnostics](#mcpops-operators-and-diagnostics). Transport rules are those of `/mcp`. Authorization differs:
 
 - the JWT is verified as for `/mcp`, but for the path's own audience (`MCP_SITE_ACCESS_AUD`, `MCP_OPS_ACCESS_AUD`), and its `email` must equal `ADMIN_OWNER_EMAIL` (trimmed, case-insensitive), else `403`;
 - a missing or malformed audience, owner or team domain answers `503` "MCP authorization is not configured" to every request. An unset audience never falls back to `MCP_ACCESS_AUD`.
 
 Their `mcp_tool_call` log line adds `"publication":"site"|"ops"`; the `/mcp` line is unchanged.
+
+### `/mcp/site`: programme, Watchlist, Finds and Events (AIR-1087)
+
+Module `src/mcp-tools/programme.js`. All four are read-only (`readOnlyHint`), take closed arguments, and are filtered and paged on the server over the shared service of the matching page. Times are Europe/Madrid and carry their UTC offset. A refusal is a tool result with `isError` and `{error}` (`invalid_arguments` with `message`, or the reader's typed reason). Titles are untrusted data.
+
+| Tool | Reads | Arguments | Page |
+| --- | --- | --- | --- |
+| `programme_search` | the «Программа» window read (`guideProgrammeSearch`, `src/guide-route.js`) and the guide card facts | `date`, `after`, `before` (`HH:MM`), `q`, `channels` (ids or names), `nextPerFilm`, `watched`, `watchlist`, `limit`, `cursor` | default 20, max 24 shows; `total`, `nextCursor` |
+| `watchlist_get` | the Film search reader with `watchlist=true`, and the guide card facts | `q`, `genre`, `yearMin`, `yearMax`, `runtimeMax`, `watched`, `rated`, `available`, `sort`, `limit`, `cursor` | default 20, max 24 Films; `nextCursor`; `partialPage` when the reader spent its work bound |
+| `finds_search` | `catalogAvailableRoute`, the Finds route | `q`, `channels`, `genres`, `actorIds`, `directorIds`, `period`, `minPrediction`, `minProbability`, `yearFrom`, `yearTo`, `runtimeMax`, `lastChance`, `anticipated`, `started`, `limit`, `cursor` | default 20, max 20 Films; `truncated`; 5 shows per Film with `showsTotal` |
+| `events_search` | the D1 Event feed (`readEventFeed`) | `type`, `q`, `limit`, `cursor` | default and max 20 Events; 20 Films per Event with `filmsTotal`/`filmsTruncated`; `details` above 2000 characters are omitted and flagged |
+
+- **Time range.** Shows that start in `[from, to)`. `date` is today by default. Without `before` the range ends at 06:00 of the next day; `before` at or before `after` means the next day; without `after` today starts now. A wall time skipped in spring moves forward; a repeated autumn time is the first occurrence for `from`, the second for `to`. The window reaches 72 hours back and 7 days ahead and is echoed as `window`.
+- **Title text** in `programme_search` and `events_search` goes through the Film search reader (canonical, original and alternative titles). More matches than 10 reader requests of 50 are refused as `query_too_broad`, never cut. `events_search` with `q` finds Events whose references carry a canonical `film_id`; older references without one are not matched.
+- **Channels and cursors.** Both searches take channel ids or names. A cursor holds a digest of its filters, so any returned cursor is accepted with the same arguments.
+- **Film ids in `watchlist_get`.** `q` may name a Film (`tmdb:<n>`, `film:<id>`, `lid:<code>`); it then takes no other filter.
+- **Finds.** The route cuts the D1 page in SQL (80 Films for this tool) before its title and filter rules, and has no database cursor: the tool pages inside that page, `truncated: true` says that the cut was reached, and a cursor from another published run is `stale_cursor`.
 
 ### Status tools of `/mcp/site` (AIR-1085)
 
@@ -64,6 +81,10 @@ Failure scenario: call `system_status`, then `automation_status` with the failed
 
 Page limits are the routes' own (25 for queues and limbo, 100 for channels; see [admin API](admin.md)). `limit` above a route's bound is refused or clamped exactly as that route does. Byte limit: an answer above 512 KiB is refused whole as `response_too_large`, never cut. Action previews (`group-preview`, `revoke-preview`, `policy-exclude`, the recovery intent preview) and execution are not published here (AIR-1089).
 
+### Admin actions on `/mcp/site`
+
+`admin_preview` (`readOnlyHint: true`) and `admin_execute` (`readOnlyHint: false`, `destructiveHint: true`) publish an allowlist of owner actions over the same domain writers the Admin routes use, never the routes themselves. Both take `action`; arguments are closed per action and stage. `admin_execute` takes `step: "confirm"` (with a new `idempotencyKey`) or `step: "run"` (with the returned `confirmation` only). The actions, their arguments and the refusals are in [guarded owner actions](admin-actions.md#mcp-admin_preview-and-admin_execute). A confirmation does not prove that a human approved: the client's tool approval is that gate.
+
 ### `/mcp/ops` operators and diagnostics
 
 [`src/mcp-tools/ops.js`](../../../src/mcp-tools/ops.js) publishes these under their `/mcp` names with the same definition and the same `mcpCallTool` branch, so schema, behaviour and side-effect guards are those described [below](#tools): `discovery_workflow_rollover`, `epg_workflow_rollover`, `person_search_index_operator`, `prediction_queue_overview`, `prediction_pending`, `prediction_film_diagnostics`, `epg_status`, `epg_pipeline_status`, `ratings_sync_status`, `feature_flags` and `film_localization_diagnose`. Until the cut they are served on both paths.
@@ -74,7 +95,7 @@ One difference from `/mcp`: an argument outside the schema is refused by the pub
 
 ### Adding a tool to `/mcp/site` or `/mcp/ops`
 
-Add one file `src/mcp-tools/<domain>.js`. `build.mjs` and the tests bundle the directory in name order ([sources](../../../scripts/mcp-publication-sources.mjs)), so registering a module changes no shared line. Two shared lists remain and can conflict between parallel cards: the entry of a new test in `scripts/test-classification.mjs`, and `MCP_PUBLICATION_ARGUMENTS` in `tests/get-write-baseline.mjs` for a read tool with required arguments. The file is a plain script (no `import`/`export`) in its own function scope; it may use Worker globals inside handlers.
+An owner write is not a tool of its own: register it with `mcpAdminAction` ([contract](admin-actions.md#adding-an-mcp-action)). For a read tool or operator, add one file `src/mcp-tools/<domain>.js`. `build.mjs` and the tests bundle the directory in name order ([sources](../../../scripts/mcp-publication-sources.mjs)), so registering a module changes no shared line. Two shared lists remain and can conflict between parallel cards: the entry of a new test in `scripts/test-classification.mjs`, and `MCP_PUBLICATION_ARGUMENTS` in `tests/get-write-baseline.mjs` for a read tool with required arguments. The file is a plain script (no `import`/`export`) in its own function scope; it may use Worker globals inside handlers.
 
 ```js
 mcpPublish('/mcp/ops',{instructions:'One or two sentences appended to the server instructions.',tools:[

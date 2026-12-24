@@ -86,10 +86,10 @@ function context(){
  let result=await t.sync([feedItem({lid:'Old',viewing:'21',date:'2026-10-01',stars:5}),feedItem({lid:'Seen',viewing:'22',kind:'review',date:'2026-10-05',stars:5}),
   feedItem({lid:'Old',viewing:'23',date:'2026-10-02'}),feedItem({lid:'Seen',viewing:'24',date:'2026-10-05'}),feedItem({lid:'Fresh',viewing:'25',kind:'review'})],
   {afterPage:async({rows})=>{seen=rows.map(r=>r.key);}});
- assert.equal(result.counts.conflicts,2,'a day: entry blocks a new key; a review item is blocked by any entry of that Film and date');
- assert.deepEqual(plain(Object.keys(t.entries()).sort()),['day:lid:Old|2026-10-01','viewing:20','viewing:23','viewing:24','viewing:25'],'another date, another watch item and a first review are stored');
- assert.equal(t.entries()['day:lid:Old|2026-10-01'].ratingAtEntry,2,'a refused item changes nothing');
- assert.deepEqual(plain(seen),['viewing:23','viewing:24','viewing:25'],'a refused item proves no fact');
+ assert.equal(result.counts.conflicts,1,'a review item is blocked by an entry of that Film and date when no day: entry has a viewing left');
+ assert.deepEqual(plain(Object.keys(t.entries()).sort()),['viewing:20','viewing:21','viewing:23','viewing:24','viewing:25'],'ADR 0292: the new item takes the one viewing of the day entry, which is removed; another date, another watch item and a first review are stored');
+ assert.equal(t.entries()['viewing:20'].ratingAtEntry,null,'a refused item changes nothing');
+ assert.deepEqual(plain(seen),['viewing:21','viewing:23','viewing:24','viewing:25'],'a refused item proves no fact');
  // A review item whose own key is stored merges normally.
  result=await t.sync([feedItem({lid:'Fresh',viewing:'25',kind:'review',stars:3})]);
  assert.deepEqual([result.counts.conflicts,t.entries()['viewing:25'].ratingAtEntry],[0,3]);
@@ -194,17 +194,33 @@ function context(){
 {
  const t=context(),{D}=t;
  const entry={key:'day:x',keyBasis:'identity_date',watchedDate:'2026-10-01',filmId:'film:old-id',identity:{type:'letterboxd_lid',value:'Q'},aliases:[]};
- const row={key:'viewing:5',watchedDate:'2026-10-01',filmId:'film:new',lid:null};
- assert.equal(D.feedConflicts({entries:{'day:x':entry}},[row]).size,0);
- assert.equal(D.feedConflicts({entries:{'day:x':entry}},[row],new Map([['film:old-id','film:new']])).size,1,'the merge rule follows a film redirect');
- assert.equal(D.feedConflicts({entries:{'day:x':entry}},[{...row,lid:'Q'}]).size,1,'and falls back to the lid');
+ const row={key:'viewing:5',watchedDate:'2026-10-01',filmId:'film:new',lid:null,review:true};
+ const held={...entry,key:'viewing:9',keyBasis:'viewing_id',viewingId:'9'};
+ assert.equal(D.feedConflicts({entries:{'viewing:9':held}},[row]).size,0);
+ assert.equal(D.feedConflicts({entries:{'viewing:9':held}},[row],new Map([['film:old-id','film:new']])).size,1,'the merge rule follows a film redirect');
+ assert.equal(D.feedConflicts({entries:{'viewing:9':held}},[{...row,lid:'Q'}]).size,1,'and falls back to the lid');
+ assert.equal(D.feedConflicts({entries:{'day:x':{...entry,viewings:1}}},[{...row,lid:'Q'}]).size,0,'a day entry with a viewing left is taken over, by a review item too');
  assert.equal(D.feedGap({entries:{'day:x':entry}},[]),null,'a feed with no viewing shows no gap');
  // A refused item of a newer day leaves no older day to stand in.
- t.records.set(HISTORY,{schemaVersion:1,conflicts:0,entries:{'day:lid:Held|2026-10-09':{...entry,key:'day:lid:Held|2026-10-09',filmId:undefined,watchedDate:'2026-10-09',identity:{type:'letterboxd_lid',value:'Held'},viewings:1,changes:[]}}});
+ t.records.set(HISTORY,{schemaVersion:1,conflicts:0,entries:{'viewing:9':{...held,filmId:undefined,watchedDate:'2026-10-09',identity:{type:'letterboxd_lid',value:'Held'},viewings:1,changes:[]}}});
  let proved=null;
- await t.sync([feedItem({lid:'Held',viewing:'61',date:'2026-10-09',stars:5}),feedItem({lid:'Held',viewing:'60',date:'2026-10-02',stars:1}),feedItem({lid:'Free',viewing:'62',date:'2026-10-02',stars:1})],
+ await t.sync([feedItem({lid:'Held',viewing:'61',date:'2026-10-09',stars:5,kind:'review'}),feedItem({lid:'Held',viewing:'60',date:'2026-10-02',stars:1}),feedItem({lid:'Free',viewing:'62',date:'2026-10-02',stars:1})],
   {afterPage:async({rows})=>{proved=plain(rows.map(r=>r.key));}});
  assert.deepEqual(proved,['viewing:62']);
+}
+
+// ADR 0292: the archive import stored day entries only. The first feed read sees the same viewings: no conflict, no false gap, the count of each day stays.
+{
+ const t=context();
+ const imported=(lid,date,viewings)=>({key:`day:code:${lid}|${date}`,keyBasis:'identity_date',viewingId:null,identity:null,aliases:[],filmId:'film:'+lid,watchedDate:date,viewings,viewingsCertain:true,ratingAtEntry:null,ratingsAtEntry:Array(viewings).fill(null),rewatch:false,rewatchRows:0,rewatchUnknownRows:0,changes:[],firstObservedAt:'2026-12-20T10:30:00.000Z',observedAt:date+'T00:00:00.000Z',page:1});
+ t.records.set(HISTORY,{schemaVersion:1,entries:{'day:code:A|2026-10-01':imported('A','2026-10-01',2),'day:code:B|2026-10-02':imported('B','2026-10-02',1)}});
+ const items=[feedItem({lid:'A',viewing:'31',date:'2026-10-01'}),feedItem({lid:'A',viewing:'32',date:'2026-10-01'}),feedItem({lid:'B',viewing:'33',date:'2026-10-02',kind:'review'})];
+ let gaps=0;const onGap=async()=>{gaps++;};
+ for(const pass of [1,2]){
+  const result=await t.sync(items,{onGap});
+  assert.deepEqual([result.lastOutcome,result.counts.conflicts,result.feedGap,gaps],['recent_window',0,null,0],'read '+pass);
+  assert.deepEqual(plain(Object.keys(t.entries()).sort()),['viewing:31','viewing:32','viewing:33']);
+ }
 }
 
 // Decision 4: a viewing without a lid is visible by its film id in the Diary read and in the Film history.
