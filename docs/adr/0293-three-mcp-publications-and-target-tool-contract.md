@@ -5,7 +5,7 @@
 **Recorded at:** 2026-12-24  
 **Approval source:** not documented  
 **Related work:** [AIR-972](https://trello.com/c/5RREDn8F), [AIR-971](https://trello.com/c/z5CFPMnS)  
-**Supersedes:** When delivered, in part ADR 0004, 0164, 0176 and 0211, as listed in [Amendments](#amendments-to-earlier-records)  
+**Supersedes:** When delivered, in part ADR 0004, 0039, 0061, 0164, 0176, 0181, 0207, 0211, 0270 and 0292, as listed in [Amendments](#amendments-to-earlier-records)  
 **Superseded by:** None
 
 This record is a target. It delivers no code, endpoint, Access application or connector.
@@ -54,7 +54,7 @@ Lists are filtered, sorted and paged on the server; each delivery card states th
 
 ### Admin writes over MCP
 
-Every admin action is in scope for preview and execute from `/mcp/site`. An action is published only when it meets all of:
+Every admin action (the `/api/admin/` writes) is in scope for preview and execute from `/mcp/site`; owner writes outside the admin API, such as the watched mark, are not decided here. An action is published only when it meets all of:
 
 1. a typed, allowlisted capability with closed arguments; no arbitrary HTTP, SQL, key or path;
 2. a preview that writes nothing;
@@ -74,12 +74,12 @@ The confirmation does not prove that a human approved: the agent can send it its
 | --- | --- |
 | `discovery_workflow_rollover`, `epg_workflow_rollover` | permanent while the Workflows exist |
 | `person_search_index_operator` | the owner no longer needs index repair or rebuild |
-| `prediction_queue_overview`, `prediction_pending` | replaced by computed diagnostics ([ADR 0245](0245-compute-first-predictions.md)) |
+| `prediction_queue_overview`, `prediction_pending` | replaced by computed diagnostics ([ADR 0245](0245-d1-native-predictions-film-id-ownership-computed-selection-and-retirement-of-the-queue-document.md)) |
 | `prediction_film_diagnostics` | covered by `film_prediction` |
 | `epg_status`, `epg_pipeline_status`, `ratings_sync_status`, `feature_flags` | covered by `automation_status` and `system_info`, runbooks updated |
 | `film_localization_diagnose` | the dormant localization reconciler is removed |
 
-`probe_read` is available on every path. `watchlist_membership_operator` and `producer_chain_operator` are not carried over: they are removed once a live read shows the membership marker open and no open producer chain, and their runbooks record no restore or resume obligation that needs them. If that is not shown, they move to `/mcp/ops` with that condition.
+`probe_read` is available on every path. `enrichment_queue` keeps its name on the Runner; where ADR 0245 replaces what it reads, only its answer is computed. `watchlist_membership_operator` and `producer_chain_operator` are not carried over: they are removed once a live read shows the membership marker open and no open producer chain, and their runbooks record no restore or resume obligation that needs them. If that is not shown, they move to `/mcp/ops` with that condition.
 
 ### Old and new contracts
 
@@ -107,7 +107,12 @@ They take effect only when the corresponding delivery ships; until then the earl
 | --- | --- |
 | [ADR 0004](0004-mcp-access-boundary.md) | the boundary of one exact `/mcp` path becomes three exact paths, each with Access coverage and a narrow allowlist |
 | [ADR 0164](0164-controlled-discovery-workflow-rollover.md), [ADR 0176](0176-controlled-epg-workflow-rollover.md) | the rollover operators move to `/mcp/ops`; their guards are unchanged |
-| [ADR 0211](0211-d1-native-catalog-enrichment-executor.md) | the Catalog Enrichment owner write also has an MCP path. It keeps the Worker-verified JWT and configured-owner check; the browser's Origin, action header and content-type conditions are replaced by the capability guards above |
+| [ADR 0039](0039-allowlisted-feature-flag-readout.md) | the flag readout moves to `/mcp/ops` and is covered by `system_info`; it is bound to that path's Access audience |
+| [ADR 0211](0211-catalog-enrichment-producer.md) | the Catalog Enrichment owner write also has an MCP path |
+| [ADR 0270](0270-canonical-person-search-detail-and-owner-editor-in-admin.md) | "all writes go through the name-review route family, no new write API" now allows the same domain writer to be called from `/mcp/site`; there is still no second writer |
+| [ADR 0061](0061-discovery-observation-index-and-reconsider.md), [ADR 0181](0181-owner-confirmed-group-assign-of-selected-observations.md), [ADR 0207](0207-letterboxd-admissions-coordinated-in-d1-only.md), [ADR 0292](0292-letterboxd-archive-import-is-one-server-side-job.md) | their owner writes also have an MCP path; for 0292 this covers only the steps that need no file upload |
+
+One rule covers every MCP write path named above: it keeps a Worker-verified JWT, the configured-owner check, the domain's own gates, compare-and-swap and receipts. The browser route's `Origin`, `X-IPTV-Admin-Action` and content-type conditions guard against cross-site requests from a browser; on MCP they are replaced by the capability conditions above. The browser routes keep them unchanged.
 
 ## Alternatives considered
 
