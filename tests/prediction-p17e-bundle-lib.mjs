@@ -103,8 +103,6 @@ export async function baseWorld({relationalRow=true,legacyRow=true}={}){
  film(file,'film:tmdb:5',[['tmdb','5'],['letterboxd','l5']]);
  putLinks(file,{'tmdb:5':'tmdb-5','letterboxd:l5':'tmdb-5'});
  putRecord(file,'tmdb-5',{letterboxd:'l5',tmdb:'5'});
- view(file,'tmdb_5','tmdb-5',{watched:1,rating:4,known:1});
- view(file,'l5','tmdb-5',{watched:1,rating:4,known:1});
  if(legacyRow)legacyPointer(file,'l5',1);
  if(relationalRow)await relational(file,'film:tmdb:5');
  return file;
