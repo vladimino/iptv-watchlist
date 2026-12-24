@@ -5,7 +5,7 @@
 **Recorded at:** 2026-12-24  
 **Approval source:** not documented  
 **Related work:** [AIR-972](https://trello.com/c/5RREDn8F), [AIR-971](https://trello.com/c/z5CFPMnS)  
-**Supersedes:** None  
+**Supersedes:** When delivered, in part ADR 0004, 0164, 0176 and 0211, as listed in [Amendments](#amendments-to-earlier-records)  
 **Superseded by:** None
 
 This record is a target. It delivers no code, endpoint, Access application or connector.
@@ -50,7 +50,7 @@ Names are the target contract; a delivery card may refine arguments, not the bou
 | `admin_inventory`, `admin_settings` | bounded admin reads ([ADR 0273](0273-admin-reads-owning-d1-facts-live-and-by-bounded-reads.md)) and settings | MCP projection |
 | `admin_preview`, `admin_execute` | [guarded owner actions](../reference/api/admin-actions.md) and admin writes | see below |
 
-Lists are filtered, sorted and paged on the server, with a stated response size limit. Read tools write nothing ([ADR 0107](0107-get-head-read-side-effect-boundary.md)) and join the read baseline. The outbound TMDB status probe is not exposed.
+Lists are filtered, sorted and paged on the server; each delivery card states the page and byte limits of its tools. Read tools write nothing ([ADR 0107](0107-get-head-read-side-effect-boundary.md)) and join the read baseline. The outbound TMDB status probe is not exposed.
 
 ### Admin writes over MCP
 
@@ -62,9 +62,9 @@ Every admin action is in scope for preview and execute from `/mcp/site`. An acti
 4. a fresh read and compare-and-swap at execution, with an idempotency key;
 5. a receipt and a readback.
 
-An action that does not yet meet them stays UI-only until its delivery card brings it to the contract. A file upload (for example the Letterboxd archive ZIP) stays in the UI, because a request body is capped at 64 KiB; steps on an already uploaded object follow the rule above.
+An action that does not yet meet them stays UI-only until its delivery card brings it to the contract. A file upload (for example the Letterboxd archive ZIP) stays in the UI, because a request body is capped at 64 KiB. The archive import remains the one press of [ADR 0292](0292-letterboxd-archive-import-is-one-server-side-job.md); this record adds no confirmation step to it.
 
-MCP execution calls the domain function with the owner principal verified for `/mcp/site`. It does not call the browser admin routes and does not weaken their Origin, header or audience checks. `admin_execute` is annotated as a destructive write so that clients can ask before calling it.
+`/mcp/site` and `/mcp/ops` accept a request only when the Worker has verified the signed Access JWT for that path's audience **and** that its identity is the configured owner (`ADMIN_OWNER_EMAIL`); a missing configuration refuses every request. MCP execution calls the domain function with that principal. It does not call the browser admin routes and does not weaken their Origin, header or audience checks. `admin_execute` is annotated as a destructive write so that clients can ask before calling it.
 
 The confirmation does not prove that a human approved: the agent can send it itself, and titles, feeds and provider text returned by read tools are untrusted input that may try to make it do so. The owner chose full execution over read-and-preview with this stated. The remaining human gate is the client's own tool approval.
 
@@ -81,6 +81,14 @@ The confirmation does not prove that a human approved: the agent can send it its
 
 `probe_read` is available on every path. `watchlist_membership_operator` and `producer_chain_operator` are not carried over: they are removed once a live read shows the membership marker open and no open producer chain, and their runbooks record no restore or resume obligation that needs them. If that is not shown, they move to `/mcp/ops` with that condition.
 
+### Old and new contracts
+
+| Today on `/mcp` | After the cut |
+| --- | --- |
+| the 13 Runner tools above | unchanged on `/mcp` (`probe_read` also on the two new paths) |
+| `discovery_workflow_rollover`, `epg_workflow_rollover`, `person_search_index_operator`, `prediction_queue_overview`, `prediction_pending`, `prediction_film_diagnostics`, `epg_status`, `epg_pipeline_status`, `ratings_sync_status`, `feature_flags`, `film_localization_diagnose` | `/mcp/ops`, same names, until the condition above |
+| `watchlist_membership_operator`, `producer_chain_operator` | removed, or `/mcp/ops` (see above) |
+
 ### Transition
 
 A hard cut without aliases or an overlap period: one release removes a tool from `/mcp` and its replacement is already served on its new path. The order is:
@@ -90,6 +98,16 @@ A hard cut without aliases or an overlap period: one release removes a tool from
 3. one cut release reduces `/mcp` to the Runner list and updates server instructions, runbooks and tests together.
 
 Admin actions and query gaps are delivered in later slices; each adds tools without changing the boundary above.
+
+## Amendments to earlier records
+
+They take effect only when the corresponding delivery ships; until then the earlier text describes the system.
+
+| Record | Change |
+| --- | --- |
+| [ADR 0004](0004-mcp-access-boundary.md) | the boundary of one exact `/mcp` path becomes three exact paths, each with Access coverage and a narrow allowlist |
+| [ADR 0164](0164-controlled-discovery-workflow-rollover.md), [ADR 0176](0176-controlled-epg-workflow-rollover.md) | the rollover operators move to `/mcp/ops`; their guards are unchanged |
+| [ADR 0211](0211-d1-native-catalog-enrichment-executor.md) | the Catalog Enrichment owner write also has an MCP path. It keeps the Worker-verified JWT and configured-owner check; the browser's Origin, action header and content-type conditions are replaced by the capability guards above |
 
 ## Alternatives considered
 
@@ -119,4 +137,11 @@ Before the cut, removing the new paths is a code revert. Reverting the cut relea
 
 ## Follow-ups
 
-Delivery cards are created after acceptance. Acceptance checks: what to watch after 21:00; unwatched films with a named actor predicted 4+; why an automation failed; confirmation that an identity correction applied.
+Delivery cards are created after acceptance. Acceptance checks of the site endpoint:
+
+- what to watch after 21:00 Madrid: `programme_search` by time, with prediction and watched facts;
+- unwatched films with a named actor predicted 4+: `person_search`, then `person_filmography` with filters;
+- why an automation failed: `automation_status`, with `unknown` where the Worker has no observation;
+- an identity correction applied: `admin_execute` receipt, then `admin_inventory` or `film_get` readback.
+
+Found while checking docs against routes, to be fixed with the first delivery: `GET /api/catalog/search` is registered and documented in the catalogue reference, but the exact GET route list in [read side effects](../reference/api/read-side-effects.md) omits it and newer catalogue and guide routes.
