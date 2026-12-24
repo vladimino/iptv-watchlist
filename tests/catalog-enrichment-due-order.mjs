@@ -204,4 +204,27 @@ const throwFor=films=>text=>{if(/^SELECT .* FROM catalog_enrichment_state WHERE 
  // among Films that lack core the live ones still lead
  assert.equal(await first(world(seed+film(801)+rated(801)+state(801,'film',{due:NOW})+state(801,'core',{due:NOW})),'all-live-core'),801);
 }
+// ---- J. AIR-1013 (ADR 0291): a front Film goes before all other work that has core, live included; Films without core stay first and keep only the eighth from it; the list is read by the signal key ----
+{
+ const marker=number=>`INSERT INTO enrichment_signal (kind,subject,source,part,version,acked_version,state,cause_ref,armed_at) VALUES ('source_changed','${id(number)}','letterboxd','credits',1,1,'consumed','air_1013_name_link','${NOW}');`;
+ const rated=number=>`INSERT INTO film_rated_admission (film_id,tmdb,source_code,archive_sha256,title,year,receipt_key,receipt_film_key,verified_at,request_id,updated_at) VALUES ('${id(number)}','${number}','c${number}','${'a'.repeat(64)}','T',2000,'k','tmdb_${number}','${NOW}','q','${NOW}');`;
+ // the front Film is younger than every other one and lies far behind the window
+ const older=range(60,i=>film(800+i)+rated(800+i)+state(800+i,'film',{due:freshDue(i)})+state(800+i,'credits',{due:freshDue(i)}));
+ const front=film(950)+state(950,'film',{due:NOW})+state(950,'credits',{source:'letterboxd',due:NOW,cohort:'history'});
+ const lacking=film(900)+state(900,'film',{due:NOW})+state(900,'core',{due:NOW});
+ // the marker is written after `world` cleared the inbox
+ const make=seed=>{const w=world(older+seed);sqlite(w.file,marker(950));return w;};
+ const picked=async(w,runId)=>{const seen=[];const time={ms:Date.parse(NOW)};await D.drain(w.env,{runId,clock:()=>new Date(time.ms+=100).toISOString(),tools:{},fetchImpl:upstream(),handoff:async()=>({ok:true,present:false}),maxFilms:1});for(const row of rows(w.file,"SELECT counts_json AS c FROM catalog_enrichment_tick WHERE tick_id LIKE '"+runId+"%'"))seen.push(JSON.parse(row.c));return seen[0];};
+ const w=make(front);
+ assert.deepEqual(await D.frontFilms(w.env,{now:NOW}),[id(950)]);
+ const plan=[];
+ const spy=world(older+front,{onQuery:text=>{if(/FROM enrichment_signal g/.test(text))plan.push(text);}});sqlite(spy.file,marker(950));
+ await D.frontFilms(spy.env,{now:NOW});
+ const detail=(await spy.env.DB.prepare('EXPLAIN QUERY PLAN '+plan[0]).all()).results.map(row=>row.detail);
+ assert.ok(detail.some(line=>/SEARCH g USING (COVERING )?INDEX sqlite_autoindex_enrichment_signal_1/.test(line))&&!detail.some(line=>/SCAN s\b|TEMP B-TREE/.test(line)),detail.join(' | '));
+ assert.equal((await picked(w,'front-first')).front,1,'ahead of 60 older live Films');
+ assert.equal((await picked(make(front+lacking),'front-core')).front,undefined,'a Film without core still goes first');
+ const turn=make(front+lacking);sqlite(turn.file,`INSERT INTO catalog_enrichment_tick (tick_id,started_at,state,counts_json) VALUES ('t0','${NOW}','finished','{"committedCore":7}');`);
+ assert.equal((await picked(turn,'front-turn')).front,1,'the eighth of the other work goes to the front Film');
+}
 console.log('catalog-enrichment-due-order: ok');
