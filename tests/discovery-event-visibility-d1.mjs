@@ -1,6 +1,6 @@
 // AIR-790 / ADR 0240 decisions 5 and 13 over ADR 0239: the Discovery Events visibility adapter (src/discovery-event-visibility-d1.js).
 // Offline: the REAL migrations on scratch sqlite behind the D1 stand-in, the REAL shared publisher (`publishEvent` with the record write as its witness), the REAL Events authority marker, the REAL
-// `Authority.planWorkflowWitness` (revision, generation, projector window and EPG pause guards) and the REAL runtime `discoveryTickEvent` (evaluated from src/discovery-workflow.js).
+// `Authority.planWorkflowWitness` (revision, generation and EPG pause guards) and the REAL runtime `discoveryTickEvent` (evaluated from src/discovery-workflow.js).
 // The producer seam (the real hourly close, the quiet-hour fence and the episode start) stays covered by tests/discovery-events-d1.mjs on the unchanged runtime path; this adapter is not wired, and the real `legacyEvent` mapping is evaluated here from src/discovery-workflow.js.
 // INERT: nothing here activates a production path; `src/discovery-workflow.js` and the legacy R2 delivery are not touched.
 import assert from 'node:assert/strict';
@@ -30,7 +30,7 @@ const tickEvent=vm.runInContext('discoveryTickEvent',runtime);
 const legacyEvent=entry=>JSON.parse(JSON.stringify(tickEvent(entry)));
 const tick=(id='t1',over={})=>({id,startedAt:'2026-12-01T00:00:00.000Z',settled:{reason:'complete',at:'2026-12-01T00:30:00.000Z'},chunks:2,remaining:0,cheapRemaining:0,error:null,waitingRetry:0,checked:5,added:1,reused:0,screenedOut:0,touched:0,tmdbCalls:2,...over});
 
-// One scratch database per case. By default the EPG-priority pause table is removed so an ordinary record write is not refused by the pause; the cases that prove the real gates keep the table or hold the window.
+// One scratch database per case. By default the EPG-priority pause table is removed so an ordinary record write is not refused by the pause; the cases that prove the real gates keep the table.
 function world({events='d1',discovery='d1',pause=false}={}){
  const file=migrated();
  if(events==='d1')switchEventsToD1(file);
@@ -198,15 +198,15 @@ const writes=w=>w.hooks.batches.filter(kind=>kind!=='read');
  assert.deepEqual(outcomes(await V.deliverDiscoveryOutboxD1(w.env)),['replayed']);assert.equal(w.rows()[0].phase,'final');assert.deepEqual((await w.record()).outbox,[]);
 }
 {
- // a held projector window refuses the record write inside the SAME batch: the final stays invisible (the notice stays), the entry stays pending, the typed deferral is reported; released, it commits
- const w=world();await w.seed([]);await V.publishDiscoveryNoticeD1(w.env,notice());await w.patch(record=>({...record,outbox:[hourEvent()]}));
- sql(w.file,"INSERT OR REPLACE INTO projector_window (id,state,owner,requested_at,expires_at) VALUES (1,'held','test',"+Date.now()+","+(Date.now()+60000)+")");
+ // the EPG pause refuses the record write inside the SAME batch: the final stays invisible (the notice stays), the entry stays pending, the typed deferral is reported; released, it commits
+ const w=world({pause:true});await V.publishDiscoveryNoticeD1(w.env,notice());
+ sql(w.file,`UPDATE discovery_workflow SET instance_id='inst-1', programme_run_id='prog-1', series=0, payload_json='${JSON.stringify({...RECORD,outbox:[hourEvent()]})}', revision=revision+1 WHERE id=1`);
  const before={generation:w.generation(),revision:w.revision()};
  const held=await V.deliverDiscoveryOutboxD1(w.env);
- assert.deepEqual([held.results[0].outcome,held.results[0].code],['deferred','discovery_window']);
+ assert.deepEqual([held.results[0].outcome,held.results[0].code],['deferred','discovery_epg_priority']);
  assert.equal(w.rows()[0].phase,'report_failed','no half-commit: the final is not visible while the record write is refused');assert.equal((await w.record()).outbox.length,1);
  assert.equal(w.generation(),before.generation);assert.equal(w.revision(),before.revision);
- sql(w.file,"UPDATE projector_window SET state='idle',owner=NULL,requested_at=NULL,expires_at=0 WHERE id=1");
+ sql(w.file,'DROP TABLE discovery_epg_priority');
  assert.deepEqual(outcomes(await V.deliverDiscoveryOutboxD1(w.env)),['mutated']);assert.equal(w.rows()[0].phase,'final');
 }
 {
@@ -271,16 +271,6 @@ const writes=w=>w.hooks.batches.filter(kind=>kind!=='read');
  assert.equal((await V.publishDiscoveryNoticeD1(w.env,hourEvent())).delivery,'refused');
  assert.equal((await V.publishDiscoveryNoticeD1(w.env,notice({at:'not-a-time'}))).delivery,'refused');
 }
-{
- // a refused CLOSE (the record write is refused by the real projector window) does not suppress the independent notice while D1 works
- const w=world();await w.seed([hourEvent()]);
- sql(w.file,"INSERT OR REPLACE INTO projector_window (id,state,owner,requested_at,expires_at) VALUES (1,'held','test',"+Date.now()+","+(Date.now()+60000)+")");
- const refused=await Authority.writeWorkflow(w.env,{...(await w.record()),report:{...RECORD.report,chunks:1}},'d1:workflow:'+w.revision()).then(()=>'saved',error=>error.code);
- assert.equal(refused,'discovery_window','the real close gate refuses');
- const independent=await V.publishDiscoveryNoticeD1(w.env,notice({reason:'projector_window'}));
- assert.equal(independent.delivery,'delivered');assert.equal(w.rows().length,1);assert.equal(w.rows()[0].phase,'report_failed');
-}
-
 // 10. outbox settlement: a mixed outbox settles exactly the deliverable entries, in order, and keeps the rest untouched.
 {
  const w=world();

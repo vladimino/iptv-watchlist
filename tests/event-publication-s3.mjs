@@ -285,11 +285,11 @@ for(const [name,config] of [['rollback',CLOSED],['reactivation',REACTIVATED]]){
 }
 console.log('across intervals ok');
 
-// ---- 4d. Provisional report from the real held projector window ----
+// ---- 4d. A close refused by the EPG-priority pause ----
 function armWindowStub(busy){
  ctx.DiscoveryAuthority={
   ownsKey:()=>false,readAuthority:async()=>({ready:false}),readWorkflow:async()=>({handled:false}),
-  writeWorkflow:busy?async()=>{const error=new Error('window');error.code='discovery_window';error.window={expiresAt:Date.now()+1000,state:'held'};throw error;}:async()=>({handled:false,saved:false}),
+  writeWorkflow:busy?async()=>{throw Object.assign(new Error('discovery_epg_priority'),{code:'discovery_epg_priority',priority:{nextCatchUpAt:new Date(Date.now()+1000).toISOString()}});}:async()=>({handled:false,saved:false}),
   routeRead:async()=>({handled:false}),routeWrite:async()=>({handled:false}),readContinuation:async()=>({handled:false}),writeContinuation:async()=>({handled:false}),
   readLease:async()=>({handled:false}),acquireLease:async()=>({lease:null}),renewLease:async()=>({ok:true}),releaseLease:async()=>({handled:false}),
  };
@@ -307,7 +307,7 @@ const closeHeld=(target,n)=>ctx.closeHourlyDiscoveryReport(target,heldOutcome,{s
  reset(OPEN);settle(hourKey(2));armWindowStub(true);
  const result=await closeHeld(env,3);
  assert.equal(result.provisional,undefined);assert.equal(result.closed,false);assert.equal(result.notice,'delivered');
- assert.equal(objects.get(legacyKey(3)).body.kind,'report_failed');assert.equal(objects.get(legacyKey(3)).body.reason,'projector_window');assert.equal(objects.get(legacyKey(3)).body.pub,undefined);
+ assert.equal(objects.get(legacyKey(3)).body.kind,'report_failed');assert.equal(objects.get(legacyKey(3)).body.reason,'epg_priority');assert.equal(objects.get(legacyKey(3)).body.pub,undefined);
  assert.equal(has(pubKey(3)),false);assert.equal(rowCount(),0);
  await closeHeld(withConfig(CLOSED),3);
  assert.equal(objects.get(legacyKey(3)).body.kind,'report_failed');
@@ -320,7 +320,7 @@ const closeHeld=(target,n)=>ctx.closeHourlyDiscoveryReport(target,heldOutcome,{s
  assert.equal((await close(env,3)).closed,true);
  armWindowStub(true);
  const quiet=await closeHeld(env,4);
- assert.equal(quiet.closed,false);assert.equal(quiet.notice,'delivered');assert.equal(objects.get(legacyKey(4)).body.kind,'report_failed');assert.equal(objects.get(legacyKey(4)).body.reason,'projector_window');
+ assert.equal(quiet.closed,false);assert.equal(quiet.notice,'delivered');assert.equal(objects.get(legacyKey(4)).body.kind,'report_failed');assert.equal(objects.get(legacyKey(4)).body.reason,'epg_priority');
  delete ctx.DiscoveryAuthority;
 }
 {

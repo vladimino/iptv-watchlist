@@ -13,7 +13,7 @@ import {readYearWitness} from '../src/historical-inferred-ledger.js';
 import * as R from '../scripts/historical-inferred-runner.mjs';
 import {readAcceptedPairDecision,readHistoricalPairState} from '../src/claim-ledger-veto.js';
 import {database as dbOf} from '../src/film-person-authority.js';
-import {U,root,sqlite,rows,one,template,VERIFY,EMPTY,BASELINE,database,envOf,q,sha,T,FID,seedFilm,evidenceSql,legacyRestrict,REQ,ext,SRC_REF,BASIS,ENTRY,putDoc,getDoc,seedRetained,FROZEN,freezeOf,world,plan,apply,claims,histRows,completeIndex,authorityOf,receipts,snapshot,hookAfterPlan,memProgress,CORR,correct,writeOne} from './historical-inferred-claim-support.mjs';
+import {U,root,sqlite,rows,one,template,VERIFY,EMPTY,BASELINE,database,envOf,q,sha,T,FID,seedFilm,evidenceSql,legacyRestrict,REQ,ext,SRC_REF,BASIS,ENTRY,seedRetained,FROZEN,freezeOf,world,plan,apply,claims,histRows,completeIndex,authorityOf,receipts,snapshot,hookAfterPlan,memProgress,CORR,correct,writeOne} from './historical-inferred-claim-support.mjs';
 
 // --- 7. correction (P1.3): both branches inside the unit; the exact key; replay; races between plan and batch ---
 {
@@ -77,10 +77,8 @@ import {U,root,sqlite,rows,one,template,VERIFY,EMPTY,BASELINE,database,envOf,q,s
  assert.equal((await correct(file,w.evidenceKey)).state,'removed');
  assert.equal(claims(file,1).length,0);
  // the correct pair is the SAME export code on the OTHER Film: an independent authoritative proof, then the ordinary Letterboxd claim writer (this rule is not involved)
- // (Ratings, the owner of the links, repoints its retained pair first: that is the owner action behind the correction)
- {const idx=getDoc(file,'letterboxd/facts/links.json');delete idx['tmdb:1'];delete idx['tmdb:2'];idx['tmdb:2']='lb-L1';putDoc(file,'letterboxd/facts/links.json',idx);
-  const rec=getDoc(file,'letterboxd/facts/films/lb-L1.json');rec.links={letterboxd:'L1',tmdb:'2'};delete rec.inferredPairs;putDoc(file,'letterboxd/facts/films/lb-L1.json',rec);
-  sqlite(file,"DELETE FROM ratings_document WHERE key='letterboxd/facts/films/lb-L2.json'");}
+ // (the ordinary writer reads the flipped Stage A: the lineage of the code and the movie names the right Film)
+ assert.equal(sqlite(file,"INSERT INTO personal_stage (stage,state,generation,flip_generation,updated_at) VALUES ('A','open',1,1,'"+U+"');INSERT INTO personal_lineage (legacy_key,film_id,manifest_id,created_at) VALUES ('lb-L1','"+FID(2)+"',NULL,'"+U+"'),('tmdb-2','"+FID(2)+"',NULL,'"+U+"');").status,0);
  const {planLetterboxdClaim,applyLetterboxdClaim}=await import('../src/canonical-letterboxd-claim.js');
  assert.equal(sqlite(file,evidenceSql({key:sha('right'),film:FID(2),lid:'L1',tmdb:'2',polarity:'asserts',route:'ratings_diary',method:'page_check',root:'right'})).status,0);
  const p2=await planLetterboxdClaim(envOf(file),{lid:'L1',tmdb:'2'});

@@ -412,3 +412,14 @@ console.log('personal stage A link fence: ok');
  env.DB.sql("UPDATE personal_fact SET observed_at='2099-01-01T00:00:00.000Z' WHERE film_id='film:old' AND kind='rating'");
  assert.deepEqual(await put(2),[{filmId:'old1',status:'older',rating:4.5}]);
 }
+
+// AIR-1039: once flipped, the attach link step and its completion need no documents table (and so no `links.json` document fence).
+{
+ const env=await world({flipped:true});
+ env.DB.sql('DROP TABLE ratings_document;');
+ const extra=[['UPDATE ratings_domain_cas SET ok=1 WHERE id=1',[]]];
+ const linked=await Facts.linkAttachedPair(env,{lid:'old1',tmdb:'101',extra,statementsFor:()=>[]});
+ assert.deepEqual(plain(linked),{factKey:'lb-old1',changed:false,state:'linked'});
+ assert.deepEqual(plain(await Facts.completeAttachedLink(env,{lid:'old1',tmdb:'101',guardsFor:()=>{throw new Error('no document fence after the flip');}})),{state:'complete'});
+ assert.deepEqual(plain(await Facts.linksObservation(env,'old1')),{fence:{key:'letterboxd/facts/links.json',flipped:true},tmdbAlias:null,factKey:'lb-old1'});
+}

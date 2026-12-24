@@ -97,8 +97,8 @@ UPDATE published_epg_authority SET mode='d1',cutover='open',programme_run_id='${
  return file;
 }
 
-// The brute-force answer of ADR 0248 decisions 6, 7 and 10 for every Film of the search catalog: {id: {state, value: [rank, ms]|null, coverage, lifecycle}}.
-export function answers(world,asOf=NOW,{referenceLess=false}={}){
+// The brute-force answer of ADR 0248 decisions 6, 7 and 10 (as amended: the window read, no row cap per Film, and only a complete set proves anything about a Film outside it) for every Film of the search catalog: {id: {state, value: [rank, ms]|null, coverage, lifecycle}}.
+export function answers(world,asOf=NOW,{referenceLess=false,complete=false}={}){
  const byOwner=new Map();
  for(const row of world.rows)if(row.run===RUN){if(!byOwner.has(row.owner))byOwner.set(row.owner,[]);byOwner.get(row.owner).push(row);}
  const out=new Map();
@@ -106,8 +106,8 @@ export function answers(world,asOf=NOW,{referenceLess=false}={}){
   if(!film.indexed)continue;
   const all=byOwner.get(film)||[],attached=all.filter(row=>row.stored!==null&&row.start>=asOf-72*HOUR&&row.start<asOf+24*HOUR).sort((a,b)=>a.start-b.start||(a.channel<b.channel?-1:1));
   const authorized=row=>(row.lid===null||row.lid===film.lid)&&(row.tmdb===null||row.tmdb===film.tmdb);
-  const known=film.refused?[]:attached.filter(authorized).slice(0,PER_FILM_MAX);
-  const incomplete=referenceLess||film.refused||attached.length>PER_FILM_MAX||!attached.every(authorized)||all.some(row=>row.stored===null);
+  const known=film.refused?[]:attached.filter(authorized);
+  const incomplete=referenceLess||film.refused||!attached.every(authorized)||all.some(row=>row.stored===null)||(!complete&&!attached.length);
   const lifecycle=filmAvailability(known.map(row=>({start:row.start,end:row.end})),asOf,{runtimeMinutes:film.runtime});
   const value=incomplete||lifecycle.state==='unavailable'?null:lifecycle.state==='available'?[0,lifecycle.archiveUntil]:[1,lifecycle.appearsAt??Infinity];
   out.set(film.id,{state:lifecycle.state,value,coverage:incomplete?'incomplete':'known_only',lifecycle});

@@ -5,7 +5,7 @@ import {migrated,sql} from './prediction-d1-flow-lib.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import * as Index from '../src/domain/film-search-index.js';
 import * as Reader from '../src/film-search-reader.js';
-import {ACTIVE_ANTICIPATION_SQL,setAnticipation} from '../src/film-anticipation.js';
+import {ACTIVE_ANTICIPATION_SQL,clearAnticipation} from '../src/film-anticipation.js';
 
 const T='2026-12-05T00:00:00.000Z',SUBSCRIBED='2026-12-10T12:00:00.000Z';
 const lit=value=>value==null?'NULL':typeof value==='number'?String(value):"'"+String(value).replace(/'/g,"''")+"'";
@@ -105,7 +105,7 @@ const w=world();
  const removed=world();
  const first=await search(removed,{anticipated:'true',limit:'2'});
  assert.deepEqual(first.items.map(item=>item.filmId),['film:a01','film:a04']);
- for(const id of ['film:a01','film:a17'])await setAnticipation(removed.env,id,false);
+ for(const id of ['film:a01','film:a17'])await clearAnticipation(removed.env,id);
  assert.deepEqual((await search(removed,{anticipated:'true',limit:'2',cursor:first.next})).items.map(item=>item.filmId),['film:a09','film:a25']);
  assert.deepEqual((await all(removed,{anticipated:'true'})).ids,['film:a04','film:a09','film:a25','film:a28']);
  assert.equal((await search(removed,{})).items.length,25);
@@ -123,5 +123,20 @@ const w=world();
  assert.ok(w.statements.every(text=>/^\s*(SELECT|WITH|EXPLAIN)/i.test(text)));
  const plan=(await w.env.DB.prepare('EXPLAIN QUERY PLAN '+ACTIVE_ANTICIPATION_SQL).bind().all()).results;
  assert.match(JSON.stringify(plan),/personal_viewing_film_date/);
+}
+// AIR-1035 «Недосмотрено»: a mark names a storage id; only a trusted, non-conflicting claim of a Film makes it started. An unreadable mark store refuses the facet.
+{
+ const w2=world();
+ const claim=(film,scheme,value,trusted=1)=>`INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('${film}','${scheme}','${value}',${trusted},0);`;
+ sql(w2.file,[claim('film:a02','tmdb','603'+'0'),claim('film:a04','letterboxd','Ab12'),claim('film:a09','letterboxd','Zz99',0)].join(''));
+ const marks={ok:true,ids:['tmdb_6030','Ab12','Zz99','missing']};
+ const run=(input,started)=>Reader.searchFilms(w2.env,input,{...deps(),started}).then(answer=>answer.body);
+ const got=await run({started:'true'},async()=>marks);
+ assert.deepEqual([got.items.map(item=>item.filmId),got.work.plan],[['film:a02','film:a04'],'set:started']);
+ assert.deepEqual((await run({started:'true'},async()=>({ok:true,ids:[]}))).items,[]);
+ for(const broken of [async()=>({ok:false}),async()=>{throw new Error('boom');},undefined]){
+  const body=await run({started:'true'},broken);
+  assert.deepEqual([body.items,body.unavailable],[[],[{kind:'filter',facet:'started',capability:'unavailable',reason:'started_unavailable'}]]);
+ }
 }
 console.log('film-anticipation-catalog: ok');

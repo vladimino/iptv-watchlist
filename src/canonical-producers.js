@@ -338,11 +338,10 @@ export async function shadowCompare(env,items){
  return report;
 }
 
-// Read-only readiness for the AIR-374 handoff, COMPUTED (P6, ADR 0117). It never writes and reads nothing but counts, the marker, the schema contract and the
-// window row. `ready` is true only when no blocker remains; it is information for the owner's decision, never a permission. A blocker is:
+// Read-only readiness for the AIR-374 handoff, COMPUTED (P6, ADR 0117). It never writes and reads nothing but counts, the marker and the
+// schema contract. `ready` is true only when no blocker remains; it is information for the owner's decision, never a permission. A blocker is:
 // - marker_unreadable:<code>, marker_not_prepared:<state>, baseline_not_verified:<state>, schema_below_16:<n>, schema_unreadable, no_database;
-// - projector_window_not_idle:<state> (an absent window table is no window); and ONLY on a read error: schema_unreadable, projector_window_unreadable,
-//   receipts_unreadable, empty_class_unreadable:<class>, marker_unreadable:<code>; now_invalid for an unparseable `now`;
+// - and ONLY on a read error: schema_unreadable, receipts_unreadable, empty_class_unreadable:<class>, marker_unreadable:<code>; now_invalid for an unparseable `now`;
 // - gap:<former gap> unless every writer of it is registered in CALLS and RECONCILE AND the differential registry marks it covered;
 // - exception_not_accepted:<id> for each named projector-vs-canonical difference the owner has not accepted;
 // - receipts_schema_missing, receipts_baseline_missing (marker open or held, no sealed baseline), receipts_baseline_unverified, unreceipted_changes, receipts_attention_open, receipts_unreadable,
@@ -361,8 +360,7 @@ export async function handoffReadiness(env,{now=new Date().toISOString(),evidenc
   if(gate.baseline!=='verified')blockers.push('baseline_not_verified:'+String(gate.baseline));
  }
  const db=database(env);
- // FAIL CLOSED (Controller review of PR #533): every read below is its own step and a read ERROR is always a named blocker, never an implicit free, idle, zero or ok. The only accepted
- // "absent" is a table that sqlite_master shows absent AND whose absence is documented as "not applicable": projector_window (migration 0018; absent means no window).
+ // FAIL CLOSED (Controller review of PR #533): every read below is its own step and a read ERROR is always a named blocker, never an implicit free, zero or ok.
  let version=0,tables=new Set(),schemaOk=false;
  const nowMs=Date.parse(now);
  if(!Number.isFinite(nowMs))blockers.push('now_invalid');
@@ -374,14 +372,6 @@ export async function handoffReadiness(env,{now=new Date().toISOString(),evidenc
    schemaOk=true;
    if(version<16)blockers.push('schema_below_16:'+version);
   }catch{blockers.push('schema_unreadable');}
-  // The exclusive window: the table absent is "no window"; a read error, a missing row or an unreadable state is not idle.
-  if(tables.has('projector_window')||!schemaOk){
-   try{
-    const window=await one(db,'SELECT state,expires_at FROM projector_window WHERE id=1');
-    if(!window||!['idle','requested','held'].includes(window.state))throw new Error('projector_window row');
-    if(window.state!=='idle'&&!(Number(window.expires_at)<=nowMs))blockers.push('projector_window_not_idle:'+window.state);
-   }catch{blockers.push('projector_window_unreadable');}
-  }
  }else blockers.push('no_database');
  // A former gap is cleared only by evidence the code can check: each of its writers is registered for dispatch and for readback, and the harness-verified registry marks it covered.
  const cleared=[],open=[];

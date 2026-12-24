@@ -720,11 +720,30 @@ async function anticipatedRoute(request,env,url){
  const keys=body&&typeof body==='object'&&!Array.isArray(body)?Object.keys(body).sort():[];
  if(keys.join()!=='anticipated,id'||typeof body.id!=='string'||typeof body.anticipated!=='boolean')return invalid();
  let found;
- try{found=await FilmAggregateResolver.resolveFilmIdentity(env,body.id);}catch{return fault();}
+ try{found=await FilmAggregateResolver.resolveFilmIdentity(env,body.id);}catch(error){logAnticipatedFault('resolve',error);return fault();}
  if(found.verdict==='invalid')return invalid();
- if(found.verdict==='unavailable')return fault();
+ if(found.verdict==='unavailable'){logAnticipatedFault('resolve',{code:found.reason});return fault();}
  if(found.verdict!=='found'&&found.verdict!=='redirected')return json({error:'Film is not a canonical Film',code:'film_not_in_catalog'},409);
- try{return json(await FilmAnticipation.setAnticipation(env,found.filmId,body.anticipated));}catch{return fault();}
+ // AIR-1066: a real change publishes its Event in the same batch; a request that changes nothing reads no title and publishes nothing.
+ try{return json(await AnticipationEvents.setAnticipationVisible(env,found.filmId,body.anticipated,()=>anticipationEventFilm(env,found)));}catch(error){logAnticipatedFault('write',error);return fault();}
+}
+// The only record of why a bell click answered 503: the typed code, the message and the underlying database error. Bounded; no request content.
+function logAnticipatedFault(stage,error){
+ const text=value=>value==null?null:String(value).slice(0,300);
+ console.error(JSON.stringify({event:'anticipated_unavailable',stage,code:text(error?.code),message:text(error?.message),cause:text(error?.cause?.message)}));
+}
+// The Film of a bell Event: the resolver's trusted ids and the current canonical display title, under the label rule of a Started mark. An unreadable title stores no label, the list shows the current one.
+async function anticipationEventFilm(env,found){
+ const one=scheme=>found.authorized?.[scheme]?.length===1?found.authorized[scheme][0]:null;
+ const {originalTitle,year}=await AnticipationEvents.readAnticipationFilmFacts(env,found.filmId);
+ let title=null;
+ try{
+  const shown=await CanonicalCatalogReader.catalogStartedTitle(env,{filmId:found.filmId,year,originalTitle},ids=>canonicalDisplayTitles(env,ids));
+  if(!(shown.titleState==='title_conflict'||shown.titleState==='unavailable'||(shown.titleState==='title_missing'&&shown.titleFallback)))title=shown.title||'Фильм';
+ }catch{}
+ const lid=one('letterboxd_lid'),tmdb=one('tmdb_movie');
+ // A film-id reference gets no current title on read, so it keeps the original title rather than none.
+ return {filmId:found.filmId,lid,tmdb,title:title??(lid||tmdb?null:originalTitle),year};
 }
 // The generation's own copy of a published document, strictly pinned: with a published pointer an absent copy fails closed instead of
 // falling back to the shared public keys (the shared `loadJSON` fallback is unchanged for other routes). Shared by the catalog routes.
@@ -1622,7 +1641,7 @@ function eventFilmRefs(events){
  const refs=[],take=(event,film,idKey)=>{if(film&&typeof film==='object'&&!Array.isArray(film))refs.push({film,id:film[idKey],eventType:event.type});};
  for(const event of events||[]){
   if(!event||typeof event!=='object')continue;
-  if(event.type==='started'||event.type==='unstarted')take(event,event.film,'id');
+  if(['started','unstarted','anticipated','unanticipated'].includes(event.type))take(event,event.film,'id');
   else if(event.type==='watchlist'){for(const group of ['added','removed'])if(Array.isArray(event[group]))for(const film of event[group])take(event,film,'id');}
   else if(event.type==='ratings'&&event.details&&typeof event.details==='object'){for(const group of ['added','updated','rated','resolved'])if(Array.isArray(event.details[group]))for(const film of event.details[group])take(event,film,'id');}
   else if(event.type==='enrichment'&&event.details&&typeof event.details==='object'){for(const group of ['success','failure'])if(Array.isArray(event.details[group]))for(const film of event.details[group])take(event,film,'filmId');}
@@ -1684,8 +1703,8 @@ async function presentEventFilmTitles(env,events){
    // A proven owner conflict is response-only. Ratings, including a tmdb_<n> reference, show it even when a stored
    // title string remains. Started keeps its blank-title rule. A blank Started or Ratings title of a title_missing Film
    // is the only consumer of the labelled original-title fallback (ADR 0243 decision 2).
-   if(state==='title_conflict'&&(ref.eventType==='ratings'||((ref.eventType==='started'||ref.eventType==='unstarted')&&blank)))ref.film.titleState='title_conflict';
-   else if((ref.eventType==='started'||ref.eventType==='unstarted'||ref.eventType==='ratings')&&blank&&state==='title_missing'&&titles.fallbacks instanceof Map){
+   if(state==='title_conflict'&&(ref.eventType==='ratings'||(ref.eventType!=='enrichment'&&ref.eventType!=='watchlist'&&blank)))ref.film.titleState='title_conflict';
+   else if(ref.eventType!=='enrichment'&&ref.eventType!=='watchlist'&&blank&&state==='title_missing'&&titles.fallbacks instanceof Map){
     const fallback=titles.fallbacks.get(ref.key);
     if(fallback&&fallback.label==='original_title'&&typeof fallback.value==='string'&&fallback.value){ref.film.title=fallback.value;ref.film.titleLabel='original_title';}
    }
@@ -1741,6 +1760,10 @@ async function startedFilms(env){
  if(authority.state==='closed')throw new StartedStorageError();
  if(authority.state==='d1'){const read=await StartedD1.listStartedIds(env);if(!read.ok)throw new StartedStorageError();return read.ids;}
  return r2StartedFilms(env);
+}
+// AIR-1035: the «Недосмотрено» filter of /films reads the D1 marks only; any other marker state refuses that filter.
+async function filmSearchStartedIds(env){
+ return (await startedAuthority(env)).state==='d1'?StartedD1.listStartedIds(env):{ok:false};
 }
 async function r2StartedFilms(env){let cursor;const ids=[];do{const page=await env.BUCKET.list({prefix:'started/',include:['customMetadata'],...(cursor?{cursor}:{})});for(const object of page.objects){const match=object.key.match(/^started\/([a-zA-Z0-9_-]+)\.json$/);if(match&&object.customMetadata?.started!=='false')ids.push(match[1]);}cursor=page.truncated?page.cursor:undefined;}while(cursor);return ids;}
 // AIR-720 (ADR 0240 decision 5, `started` / `unstarted`): a mark's Event is delivered on the route of THIS moment by the delivered adapter (src/started-events-d1.js): `legacy` runs the unchanged
@@ -2000,6 +2023,28 @@ async function watchlistQueueMembership(env,source){
  const doc=await composeWatchlistRead(env,legacy,source,null);
  return doc===legacy?null:{films:doc.films};
 }
+// AIR-697: a run pinned to a Watchlist snapshot gets `{lid,title,year,url}` from it, and `metadata_cache` has no writer for a new member. The scan needs ids and titles, so they come from canonical
+// D1 by `film.id`; the cache record only fills what canonical does not have, and its alternative titles stay search keys. Cast is never invented here: the read routes overlay canonical cast.
+function epgMemberRecord(member,film,facts,titles=[]){
+ if(!facts||facts.blocked){
+  // A conflicting identity is not repaired from the cache. A member nothing describes is still searched by its own Watchlist title.
+  const {tmdbId,...rest}=film,out=facts?rest:film;
+  return out.aliases||out.original?out:{...out,original:member.title,aliases:[member.title]};
+ }
+ const out={...film};
+ for(const key of ['original','year','runtime','synopsis','poster'])if(facts[key]!=null)out[key]=facts[key];
+ if(facts.genres.length)out.genres=facts.genres;
+ if(facts.tmdbId!=null)out.tmdbId=facts.tmdbId;else if(facts.tv)delete out.tmdbId;
+ out.aliases=[...new Set([member.title,...(film.aliases||[]),out.original,facts.title,...titles].filter(Boolean))];
+ return out;
+}
+async function epgMemberRecords(env,members,films){
+ if(typeof CanonicalCatalogReader==='undefined'||typeof CanonicalCatalogReader.catalogWatchlistFactsFromD1!=='function')return films;
+ const gate=await CanonicalCatalogReader.catalogReaderGate(env);
+ const facts=gate.mode==='d1'?await CanonicalCatalogReader.catalogWatchlistFactsFromD1(env,members.map(member=>member.id),gate):new Map();
+ const titles=await WatchlistDiscoveryCoverage.readSearchTitles(env,[...facts.values()].map(item=>item.filmId).filter(Boolean));
+ return films.map((film,index)=>{const found=facts.get(String(members[index].id));return epgMemberRecord(members[index],film,found,titles.get(found?.filmId));});
+}
 async function beginSync(env){
  // ADR 0185: every attempt has an id and a start time taken before the fetch; the ingest status is ordered by them, not by when an attempt finishes.
  const attempt={id:crypto.randomUUID(),startedAt:new Date().toISOString()};
@@ -2024,7 +2069,7 @@ async function beginSync(env){
  if(films.size!==total)throw new Error(`Incomplete watchlist: ${films.size}/${total}`);
  const verify=parseWatchlist(await getHTML(sources.watchlist,letterboxdScope));if(verify.total!==total||verify.films.some((f,i)=>f.id!==[...films.values()][i]?.id))throw new Error('Watchlist changed during synchronization; retry');
  }
- const working=await MetadataCache.loadMetadataWorkingSet(env);const cache=working.records;const now=Date.now();const all=[...films.values()].map(f=>MetadataCache.mergeWatchlistFilm(f,cache[f.id]));// ADR 0186: the metadata stage fetches every not-fresh member's Letterboxd page. A run pinned to a Watchlist snapshot never does: it starts at `epg`, and the canonical metadata and admission path belongs to the Letterboxd Sync (AIR-570).
+ const working=await MetadataCache.loadMetadataWorkingSet(env);const cache=working.records;const now=Date.now();const members=[...films.values()],merged=members.map(f=>MetadataCache.mergeWatchlistFilm(f,cache[f.id]));const all=snapshotPin?await epgMemberRecords(env,members,merged):merged;// ADR 0186: the metadata stage fetches every not-fresh member's Letterboxd page. A run pinned to a Watchlist snapshot never does: it starts at `epg`, and the canonical metadata and admission path belongs to the Letterboxd Sync (AIR-570).
  const pending=snapshotPin?[]:all.filter(f=>MetadataCache.metadataPending(f,now)).map(f=>f.id);
  const gate=await ratingsGate(env);
  if(gate.active&&current)await flushRemovalHandover(env,current);
@@ -2844,7 +2889,7 @@ async function publicationRunKey(env,run,runId){
 // `ledger` (AIR-220): `{latest, meta, mode}` lets the generation's discovery ledger be planned under this lease, fenced on the
 // published pointer read here; without it `files` already carry the ledger (full mode, unchanged).
 async function publishD1Generation(env,runId,files,ledger,watchlist,publication){
- const lease=await leaseOrWindowBusy(env);
+ const lease=await leaseOrBusy(env);
  try{
   const next={...files};
   if(ledger){
@@ -2866,7 +2911,7 @@ async function publishD1Generation(env,runId,files,ledger,watchlist,publication)
 }
 async function publishEpgGeneration(env,runId,files,ledger=null,watchlist=null){
  if(typeof PublishedEpg!=='undefined'){const publication=await PublishedEpg.currentGeneration(env);if(publication)return publishD1Generation(env,runId,files,ledger,watchlist,publication);}
- const lease=await leaseOrWindowBusy(env);
+ const lease=await leaseOrBusy(env);
  try{
   const next={...files};
   let fencedEtag;
@@ -2911,11 +2956,6 @@ const SEAL_FLUSH_ITEMS=400;
 const SEAL_CATALOG_FLUSH=2000;
 // AIR-362: a seal step that finds the lease held answers `wait` with the holder's real expiry plus this margin, never more
 // than one lease TTL from now. A cancelled step keeps its lease until it expires; the caller waits for that, once.
-// ADR 0103 (AIR-383). A projector window is not a failure of the EPG publication. The three publication paths that take the Discovery
-// lease throw this typed error instead of the generic `Resolver is writing the catalog`, and `syncStep` turns it into a structured,
-// non-failure `busy` answer whose `nextCatchUpAt` is the window's absolute deadline. Nothing is persisted on the run for it: no
-// `run.error`, no retry budget, no stage change. Any other missing lease keeps the old error.
-class ProjectorWindowBusy extends Error{constructor(busy){super('projector_window');this.name='ProjectorWindowBusy';this.busy=busy;}}
 // ADR 0135 (AIR-459): a live Discovery lease, or a lost race for it, is a collision with another writer and not a fault of the publication. The
 // publication paths answer it as a structured, non-failure busy as well; only a missing busy answer keeps the old generic error.
 class ResolverBusy extends Error{constructor(busy){super(busy.kind);this.name='ResolverBusy';this.busy=busy;}}
@@ -2930,27 +2970,18 @@ async function requirePausePresence(env){
  if(present===null)throw Object.assign(new Error('epg_priority_presence_unreadable'),{status:503,code:'epg_priority_presence_unreadable'});
  return present;
 }
-async function leaseOrWindowBusy(env){
+async function leaseOrBusy(env){
  // The publication is the EPG side: `role: 'epg'` is exempt from the Discovery pause.
  const taken=await takeDiscoveryLease(env,'epg');
  if(taken.lease)return taken.lease;
- if(taken.busy?.kind==='projector_window'&&Number.isFinite(taken.busy.expiresAt))throw new ProjectorWindowBusy(taken.busy);
  if((taken.busy?.kind==='lease_held'||taken.busy?.kind==='lost_race')&&await epgPausePresence(env)===true)throw new ResolverBusy(taken.busy);
  throw new Error('Resolver is writing the catalog');
 }
-// A window that is already requested or held is known before the heavy EPG work starts, so the step answers busy without it.
-async function epgWindowPrecheck(env){
- if(typeof DiscoveryAuthority==='undefined'||typeof DiscoveryAuthority.readProjectorWindow!=='function')return;
- const gate=await DiscoveryAuthority.readAuthority(env);
- if(!gate.ready||!gate.windowTable)return;
- const window=await DiscoveryAuthority.readProjectorWindow(env);
- if(window.active)throw new ProjectorWindowBusy({kind:'projector_window',expiresAt:window.expiresAt,state:window.state});
-}
-function windowBusyResponse(run,busy,now=Date.now()){
- // `projector_window`: the window's own absolute deadline. `lease_held`: the holder's expiry, never more than one lease TTL away. `lost_race`: a short fixed wait.
+function resolverBusyResponse(run,busy,now=Date.now()){
+ // `lease_held`: the holder's expiry, never more than one lease TTL away. `lost_race` (also a `lease_held` without a usable expiry): a short fixed wait.
  const raw=Number(busy.expiresAt),finite=Number.isFinite(raw)&&raw>0;
- const kind=busy.kind==='lease_held'?(finite?'lease_held':'lost_race'):busy.kind==='lost_race'?'lost_race':'projector_window';
- const bounded=kind==='projector_window'?raw+SEAL_BUSY_MARGIN_MS:kind==='lease_held'?Math.min(raw,now+DiscoveryAuthority.LEASE_TTL_MS)+SEAL_BUSY_MARGIN_MS:now+SEAL_BUSY_LOST_RACE_MS;
+ const kind=busy.kind==='lease_held'&&finite?'lease_held':'lost_race';
+ const bounded=kind==='lease_held'?Math.min(raw,now+DiscoveryAuthority.LEASE_TTL_MS)+SEAL_BUSY_MARGIN_MS:now+SEAL_BUSY_LOST_RACE_MS;
  const until=Math.max(bounded,now+1000);
  return {runId:run.runId,stage:run.stage,remaining:run.remaining??0,failures:run.failures?.length??0,discovery:{state:'busy',remainingChunks:null,nextAction:'wait',reason:'busy',busyKind:kind,at:new Date(now).toISOString(),nextCatchUpAt:new Date(until).toISOString(),nextScheduledRunAt:null,retryAt:null,retryAfterSec:Math.ceil((until-now)/1000),programmeRunId:run.runId}};
 }
@@ -2963,12 +2994,6 @@ function sealBusyResponse(run,taken,now=Date.now()){
  // Only a finite, positive expiry is evidence for a lease-based wait; anything else is treated as a lost race.
  const raw=taken?.busy?.expiresAt;
  const expiresAt=typeof raw==='number'&&Number.isFinite(raw)&&raw>0?raw:null;
- if(kind==='projector_window'&&expiresAt!==null){
-  // ADR 0103: the window's own absolute deadline, not the lease TTL cap, and its own busy kind. It is a wait for the executor; the
-  // external Task contract waits only for `lease_held` within about 93 s, so for it this is a stop that it reports, never a failure.
-  const until=Math.max(expiresAt+SEAL_BUSY_MARGIN_MS,now+1000);
-  return sealResponse(run,{state:'busy',nextAction:'wait',reason:'busy',busyKind:'projector_window',nextCatchUpAt:new Date(until).toISOString(),retryAfterSec:Math.ceil((until-now)/1000),...sealBusyTelemetry(run,taken,'projector_window',expiresAt,until,now)});
- }
  const held=kind==='lease_held'&&expiresAt!==null;
  const bounded=held?Math.min(expiresAt,now+DiscoveryAuthority.LEASE_TTL_MS)+SEAL_BUSY_MARGIN_MS:now+SEAL_BUSY_LOST_RACE_MS;
  const until=Math.max(bounded,now+1000);
@@ -2998,7 +3023,7 @@ function sealResponse(run,discovery,extra={}){
 // `seal`. It writes nothing to the D1 ledger and does not touch the lease row beyond holding it for the duration.
 async function stageSealedGeneration(env,run,{holder,meta,pending,nextWatchlist,uncertain,publication}){
  await epgStepGuard(env);
- const lease=await leaseOrWindowBusy(env);
+ const lease=await leaseOrBusy(env);
  let planned=null;
  try{
   planned=await observedLedgerPlan(env,{runId:run.runId,latest:holder.discovery,mode:discoveryLedgerMode(env),lease,pointerEtag:publication.fence,publishedRunId:publication.phase==='published'?publication.programmeRunId||null:null,holder});
@@ -3183,7 +3208,6 @@ async function sealPublishStep(env,run,lease,deadline=Infinity){
   {name:'intent',phase:'publish_intent',work:async()=>{
    await queueCommittedDiscovery(env,run);
    if(run.seal.units.mirrors!=='ok'&&await epgMayWriteWatchlistRoot(env,run))await saveJSON(env,'watchlist.json',{updatedAt:report?.updatedAt,films:payload.watchlist?.films||run.watchlist});
-   await saveJSON(env,'uncertain.json',{updatedAt:report?.updatedAt,items:payload.uncertain});
    return 'ok';
   }},
  ]);
@@ -3461,12 +3485,11 @@ async function syncStep(env,pathname,body,step,entryAt=Date.now()){
  if(run.stage==='seal'){step.branch='seal';try{const result=await sealStep(env,run,entryAt);if(result.stage!=='complete'){step.discovery=discoverySummary(result.discovery);return json(result);}const presented=await presentQueuedDiscovery(env,await queueDiscovery(env,'epg_committed',run.runId));step.discovery=discoverySummary(presented.discovery);return json({...result,...presented});}catch(e){run.error=String(e.message).slice(0,200);run.updatedAt=new Date().toISOString();await saveJSON(env,'sync.json',run);throw e;}}
  if(run.stage!=='epg'){step.branch='stage_mismatch';return json({error:'Metadata stage is not complete'},409);}
  step.branch='epg_commit';
- try{const result=await epgSync(env,run);if(result.stage!=='complete')return json(result);const presented=await presentQueuedDiscovery(env,await queueDiscovery(env,'epg_committed',run.runId));step.discovery=discoverySummary(presented.discovery);return json({...result,...presented});}catch(e){if(e instanceof ProjectorWindowBusy||e instanceof ResolverBusy){step.branch=e instanceof ResolverBusy?'resolver_busy':'projector_window';step.discovery=discoverySummary(windowBusyResponse(run,e.busy).discovery);return json(windowBusyResponse(run,e.busy));}run.error=e.message;run.updatedAt=new Date().toISOString();await saveJSON(env,'sync.json',run);throw e;}
+ try{const result=await epgSync(env,run);if(result.stage!=='complete')return json(result);const presented=await presentQueuedDiscovery(env,await queueDiscovery(env,'epg_committed',run.runId));step.discovery=discoverySummary(presented.discovery);return json({...result,...presented});}catch(e){if(e instanceof ResolverBusy){step.branch='resolver_busy';step.discovery=discoverySummary(resolverBusyResponse(run,e.busy).discovery);return json(resolverBusyResponse(run,e.busy));}run.error=e.message;run.updatedAt=new Date().toISOString();await saveJSON(env,'sync.json',run);throw e;}
 }
 async function epgSync(env,run){
  await epgStepGuard(env);
  if(run.events){const committed=await loadJSON(env,'programme.json');if(committed?.runId===run.runId){await tracedPhase(run.runId,'generation_copy',()=>copyEpgGeneration(env,run.runId));await queueCommittedDiscovery(env,run);return completeWithRatings(env,run,committed);}}
- await epgWindowPrecheck(env);
  const freeze=await frozenCanonicalMirrorsLocked(env);
  // AIR-917: `titles`, `people`, `scanned` and the catalog of a sealed publication are dead once localization and the scan are done, but they live in this frame until the step returns, that is
  // through the whole `seal_stage` (plan, archive, emit), the span that is killed by the memory limit. Each is dropped as soon as its last reader is done (no later code reads them).
@@ -3518,7 +3541,7 @@ async function epgSync(env,run){
  if(catalogProjected)pending['discovered-films.json']=replaceCatalogAvailability(await loadJSON(env,'epg/discovered-films.json')||{},discoveryHolder.discovery,run.runId,{writeAvailability:false}).catalog;
  let published;try{published=await tracedPhase(run.runId,'generation_publish',()=>publishGenerationWithLedger(env,run.runId,discoveryHolder,{programmeRunId:run.runId,updatedAt:report.updatedAt,rawCandidates:result.stats.rawCandidates,filteredNonMovies:result.stats.filteredNonMovies},pending,nextWatchlist));}catch(e){run.discoveryError=String(e.message).slice(0,160);throw e;}
  await queueCommittedDiscovery(env,run);
- if((!published?.authoritative||!published.mirrored)&&await epgMayWriteWatchlistRoot(env,run))await saveJSON(env,'watchlist.json',{updatedAt:report.updatedAt,films:run.watchlist});await saveJSON(env,'uncertain.json',{updatedAt:report.updatedAt,items:result.uncertain});return completeWithRatings(env,run,report);
+ if((!published?.authoritative||!published.mirrored)&&await epgMayWriteWatchlistRoot(env,run))await saveJSON(env,'watchlist.json',{updatedAt:report.updatedAt,films:run.watchlist});return completeWithRatings(env,run,report);
 }
 // AIR-570 (ADR 0186): the phase ports of the dormant Letterboxd Sync Workflow, assembled from the modules already in this scope. Nothing here runs unless the Letterboxd mode row says `cloudflare`
 // (the owner's switch refuses that without a proven handover). A port a deployment cannot supply stays absent and fails closed.
@@ -3531,7 +3554,7 @@ async function letterboxdTmdbOf(env,lids){
 // `switching`) and drained (no step lease live, no instance live), the legacy Ratings start/step gate (`externalGate`) answers `external_writer_fenced` (that happens while the Letterboxd mode is
 // `switching`, which `complete` requires), the Watchlist authority is an open `d1` and the three phase ports exist. Any unreadable piece is false.
 // AIR-571 D / AIR-915. The facts a handover proof rests on, read as ONE unit via PersonalConsumerExits when bundled:
-// Watchlist marker, Ratings domain authority, and either the three control-document etags (pre-C) or I5b revs (C open).
+// Watchlist marker, Ratings domain authority and the I5b revs of an open Stage C (AIR-1039: without one there is no proof).
 // Live Personal writers no longer bump ratings generation. null = any required segment could not be read.
 async function letterboxdHandoverFacts(env){
  try{
@@ -3541,22 +3564,11 @@ async function letterboxdHandoverFacts(env){
    return {
     watchlist:{state:status.watchlist.mode,writes:status.watchlist.writes,generation:status.watchlist.generation},
     ratings:{mode:status.ratings.mode,cutover:status.ratings.cutover,generation:status.ratings.generation},
-    keys:status.evidence.keys||[],
-    etags:status.evidence.etags||[],
     pin:status.evidence,
     personal:status.personal,
    };
   }
-  const db=WatchlistD1.bindingOf(env);
-  if(!db||typeof db.prepare!=='function')return null;
-  const authority=await WatchlistD1.readAuthority(env);
-  if(!authority||!Number.isInteger(authority.generation))return null;
-  const keys=[RatingsOrchestration.MODE_KEY,RatingsOrchestration.CONTROL_KEY,LetterboxdRatings.KEYS.run];
-  const read=await db.prepare('SELECT key, etag FROM ratings_document WHERE part=0 AND key IN (?,?,?)').bind(...keys).all();
-  const etags=new Map((read.results||[]).map(row=>[row.key,row.etag]));
-  const ratings=await db.prepare('SELECT mode, cutover, generation FROM ratings_domain_authority WHERE id=1').first();
-  if(!ratings||!Number.isInteger(ratings.generation))return null;
-  return {watchlist:{state:authority.state,writes:authority.writes,generation:authority.generation},ratings:{mode:ratings.mode,cutover:ratings.cutover,generation:ratings.generation},keys,etags:keys.map(key=>etags.get(key)??'')};
+  return null;
  }catch{return null;}
 }
 const sameFacts=(a,b)=>!!a&&!!b&&JSON.stringify(a)===JSON.stringify(b);
@@ -3582,9 +3594,8 @@ async function letterboxdHandover(env,now=Date.now()){
  return proof;
 }
 // AIR-571 D / AIR-915. The pins of the proof, built from the evidence the proof itself captured (never from a new read).
-// Pre-C: Watchlist generation, Ratings generation, and the three control-document etags. After C open: Watchlist generation,
-// ratings d1/open without generation, and I5b executor/orchestration/current-run revs. They are asserted in the SAME batch
-// that writes the mode row. null = no evidence: the proof stays unprotected and the handover is refused.
+// The pins are the Watchlist generation, ratings d1/open without generation and the I5b executor/orchestration/current-run
+// revs. They are asserted in the SAME batch that writes the mode row. null = no evidence: the proof stays unprotected and the handover is refused.
 async function letterboxdHandoverGuards(env,handover){
  const facts=handover?.evidence;
  if(!facts||facts.watchlist.state!=='d1'||facts.watchlist.writes!=='open')return null;
@@ -3592,9 +3603,7 @@ async function letterboxdHandoverGuards(env,handover){
   const personalGeneration=facts.personal?.state==='open'&&Number.isInteger(facts.personal.generation)?facts.personal.generation:null;
   return PersonalConsumerExits.combinedFenceStatements(facts.pin,personalGeneration);
  }
- const expression="(SELECT COUNT(*) FROM watchlist_authority WHERE id=1 AND mode='d1' AND writes='open' AND generation=?)=1 AND (SELECT COUNT(*) FROM ratings_domain_authority WHERE id=1 AND mode='d1' AND cutover='open' AND generation=?)=1"+facts.keys.map(()=>" AND COALESCE((SELECT etag FROM ratings_document WHERE key=? AND part=0),'')=?").join('');
- const params=[facts.watchlist.generation,facts.ratings.generation,...facts.keys.flatMap((key,index)=>[key,facts.etags[index]])];
- return [["INSERT INTO letterboxd_sync_fence (id, ok) SELECT 1, CASE WHEN "+expression+" THEN 1 ELSE 0 END WHERE true ON CONFLICT (id) DO UPDATE SET ok = excluded.ok",params]];
+ return null;
 }
 // AIR-571 D. The durable causal effects of the current snapshot (facts, retention, removal queue): done before a running writer is closed. Mirror delivery, Events and pending admission are not part of it.
 // `guard` re-asserts exactly what was read, at the version read, in the batch that closes the epoch: a promotion committed after the read (a new version or a new undone effect) aborts the close.
@@ -3840,7 +3849,7 @@ async function routeRequest(request,env,execution){
   if(url.pathname==='/api/catalog/available'&&request.method==='GET')return await catalogAvailableRoute(env,request);
   if(url.searchParams.has('sections')&&(request.method==='GET'||request.method==='HEAD')){const typed=/^\/api\/catalog\/film-id\/([^/]+)$/.exec(url.pathname);if(typed)return await filmPageSectionsRoute(request,env,url,typed[1]);}
   if(url.pathname==='/api/catalog/search'&&(request.method==='GET'||request.method==='HEAD')){
-   const answered=await FilmSearchReader.filmSearchResponse(env,Object.fromEntries(url.searchParams.entries()));
+   const answered=await FilmSearchReader.filmSearchResponse(env,Object.fromEntries(url.searchParams.entries()),{started:filmSearchStartedIds});
    if(request.method==='HEAD')return new Response(null,{status:answered.http,headers:{'Cache-Control':'no-store'}});
    return json(answered.body,answered.http);
   }

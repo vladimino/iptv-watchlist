@@ -1,31 +1,100 @@
-/* ADR 0284: the «Программа» screen. The card itself is styled by styles.css. */
+/* ADR 0284, ADR 0288: the «Программа» screen with its compact card. */
 html.guide-screen main>:not(#guide-screen):not(.status-footer){display:none!important}
+html.guide-screen main{padding-top:0}
 html.guide-screen .status-footer{margin-top:28px}
 #guide-screen[hidden]{display:none}
-.guide-workspace{align-items:start}
-.guide-ch{display:flex;gap:8px;width:100%;text-align:left;background:none;border:0;color:var(--text);padding:6px 0;font-size:14px}
+.guide-workspace{display:flex;gap:24px;align-items:flex-start}
+.guide-side{flex:none;width:250px;display:flex;flex-direction:column;gap:6px;padding:12px 14px 12px 0;border-right:1px solid var(--line)}
+.guide-side .guide-search{width:100%;margin:0}
+.guide-filter{display:flex;flex-wrap:wrap;align-items:center;column-gap:8px}
+.guide-filter>span{width:88px;flex:none;font-size:12px;color:var(--muted)}
+.guide-filter [role=group]{flex:1;display:flex;gap:2px;background:var(--surface);border:1px solid var(--line);border-radius:7px;padding:2px}
+.guide-filter button{flex:1;min-height:30px;border:0;border-radius:5px;background:transparent;color:var(--muted);font:inherit;font-size:12px;cursor:pointer}
+.guide-filter button[aria-pressed=true]{background:#2e3a1f;color:var(--lime);font-weight:600}
+.guide-filter button:disabled{cursor:default;opacity:.55}
+.guide-filter-note{width:100%;text-align:right;font-size:11px;color:var(--muted)}
+.guide-channels{display:flex;flex-direction:column;gap:4px}
+.guide-cat{display:flex;gap:8px;align-items:center;width:100%;min-height:36px;text-align:left;background:var(--raised);border:0;border-radius:6px;padding:7px 8px;cursor:pointer;color:#cdd6c4;font:700 11px/1.4 Inter,-apple-system,sans-serif;letter-spacing:.8px;text-transform:uppercase}
+.guide-cat span:nth-child(2){flex:1;min-width:0;overflow-wrap:anywhere}
+.guide-group{display:flex;flex-direction:column;gap:2px}
+.guide-group-channels{display:flex;flex-direction:column;gap:1px;margin-left:11px;padding-left:10px;border-left:1px solid var(--line)}
+.guide-ch{display:flex;justify-content:space-between;align-items:center;gap:8px;width:100%;min-height:30px;text-align:left;padding:5px 8px;border:0;border-radius:6px;background:transparent;color:var(--text);font:inherit;font-size:14px;cursor:pointer}
 .guide-ch span:first-child{min-width:0;overflow-wrap:anywhere}
-.guide-ch[aria-pressed=true]{color:var(--lime)}
-.guide-side .genre-count{display:inline;margin-left:auto}
-.guide-side summary{display:flex;gap:8px;cursor:pointer;padding:9px 0;font-weight:600;font-size:14px}
-.guide-side details{border-top:1px solid var(--line)}
-.guide-side .guide-search{width:100%}
-.guide-feed{display:flex;flex-direction:column;gap:14px;min-width:0;max-width:760px;overflow-anchor:none}
-.guide-day{font-size:13px;color:var(--muted);margin:10px 0 0;text-transform:uppercase;letter-spacing:1px}
-.guide-now{display:flex;align-items:center;gap:10px;color:var(--lime);font-size:13px;margin:4px 0}
-.guide-now:after{content:"";flex:1;border-top:1px solid var(--lime)}
+.guide-ch[aria-pressed=true]{background:#2e3a1f;color:var(--lime);font-weight:600}
+.guide-count{margin-left:auto;font-size:12px;font-weight:400;color:var(--muted)}
+.guide-main{flex:1;min-width:0;max-width:860px;display:flex;flex-direction:column;gap:8px;padding-top:12px}
+.guide-heading{display:flex;align-items:baseline;gap:4px 12px;flex-wrap:wrap}
+.guide-heading h1{font-size:21px;letter-spacing:0;margin:0}
+.guide-window{font-size:13px;color:var(--muted)}
+.guide-feed{display:flex;flex-direction:column;gap:8px;min-width:0;overflow-anchor:none}
+.guide-day{display:flex;align-items:center;gap:10px;margin:8px 0 2px;font-size:12px;font-weight:700;letter-spacing:1px;text-transform:uppercase;color:#cdd6c4}
+.guide-day:after{content:"";flex:1;height:1px;background:var(--line)}
+.movie-card.guide-card{display:grid;grid-template-columns:64px 64px minmax(0,1fr);gap:0 12px;align-items:start;padding:10px 12px;border-radius:10px;border:1px solid #3b5a40;background:#1a2a1d}
+.movie-card.guide-card.is-past{border-color:var(--line);background:var(--surface)}
+.movie-card.guide-card.is-past .poster,.movie-card.guide-card.is-past .guide-body,.movie-card.guide-card.is-past .guide-time{opacity:.72}
+.movie-card.guide-card.is-live{border-color:var(--lime)}
+.movie-card.guide-card.is-started{background:#233029}
+.guide-when{grid-column:1;min-width:0}
+.guide-time{display:block;font-size:20px;font-weight:700;line-height:1.1}
+.guide-status{margin:5px 0 0;font-size:11px;line-height:1.35;font-weight:700;color:var(--lime)}
+.guide-progress{height:3px;margin-top:4px;background:var(--line)}
+.guide-progress i{display:block;height:100%;width:0;background:var(--lime)}
+.guide-card .poster{grid-column:2;width:64px;height:96px;font-size:12px}
+.guide-body{grid-column:3;min-width:0}
+.guide-title{display:flex;align-items:center;gap:2px 8px;flex-wrap:wrap}
+.guide-title h3{margin:0;font-size:16px;line-height:1.35;min-width:0}
+.guide-title .letterboxd-link{flex:none}
+.guide-facts{font-size:12px;color:var(--muted)}
+.guide-score{font-size:11px;font-weight:700;color:var(--lime);border:1px solid #4b5b39;border-radius:5px;padding:0 6px;white-space:nowrap}
+.guide-mine{float:right;width:72px;margin:0 0 4px 10px}
+.guide-title .film-moods{display:flex;gap:4px;padding:0;margin:0}
+.guide-title .film-moods span{font-size:11px;padding:0 7px}
+.guide-synopsis,.guide-people{margin:3px 0 0;font-size:13px;line-height:1.45;overflow-wrap:anywhere}
+.guide-synopsis{color:#d5dccf;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+.guide-people{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.guide-people .credit-label{display:inline;font-size:12px;margin:0}
+.guide-people a{color:var(--text)}
+.guide-item.is-open .guide-synopsis{display:block}
+.guide-item.is-open .guide-people{white-space:normal}
+.guide-expand{border:0;background:transparent;cursor:pointer;font:inherit;font-size:12px;color:var(--lime);padding:0;min-height:24px}
+.guide-card a:not(.film-open),.guide-card button{position:relative;z-index:1}
+.guide-actions{display:flex;gap:4px;align-items:center;margin-top:6px}
+.guide-card .started-action{position:relative;right:auto;bottom:auto}
+.movie-card.guide-card .anticipated{position:relative;right:auto;bottom:auto}
+.movie-card.guide-card .anticipated-message{left:0;right:auto}
+.guide-card .anticipated-button{width:30px;height:30px;border-radius:7px}
+.guide-card .started-button{width:30px;height:30px;min-height:30px;border-radius:7px}
 .guide-note{font-size:13px;color:#bdc9b7;border:1px solid #35412f;border-radius:8px;padding:9px 13px;margin:0}
 .guide-warning{border-color:#6d6436;color:#e6dba8}
-.guide-status{margin:2px 0 0;font-size:12px;color:var(--muted)}
-.guide-missing{margin:6px 0;padding:0 19px;font-size:13px;color:var(--muted)}
-.guide-unrated{margin:6px 0 0;font-size:11px;color:var(--muted);opacity:.75}
-.guide-feed .screenings.guide-one{display:block}
-.guide-feed .movie-card{padding-bottom:58px}
-.guide-feed .channel-filter{text-decoration:none}
+.guide-missing{margin:3px 0 0;font-size:12px;color:var(--muted)}
 .guide-more{text-align:center}
-.guide-empty{margin:24px 0;color:var(--muted)}
-.guide-skeleton{min-height:200px;border:1px solid var(--line);border-radius:12px;padding:14px}
+.guide-more .catalog-button{min-height:28px;width:auto;padding:4px 14px;font-size:12px;background:transparent;border-color:var(--line)}
+.guide-empty{margin:16px 0;color:var(--muted)}
+.movie-card.guide-skeleton{min-height:118px}
+div.guide-skeleton{border:1px solid var(--line);border-radius:10px}
 .guide-toggle{display:none}
-@media(min-width:761px){.guide-side{position:sticky;top:12px;max-height:calc(100dvh - 24px);overflow-y:auto}}
-@media(max-width:760px){.guide-workspace{display:block}.guide-toggle{display:flex;position:sticky;top:0;z-index:5;margin-bottom:14px}.guide-side{display:none}
-.guide-side[data-open=true]{display:block;position:sticky;top:54px;z-index:4;max-height:70dvh;overflow-y:auto;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:0 12px 12px;margin-bottom:14px}}
+@media(min-width:761px){.guide-side{position:sticky;top:0;max-height:100dvh;overflow-y:auto}}
+@media(max-width:760px){.guide-workspace{display:block}
+.guide-toggle{display:block;position:sticky;top:0;z-index:5;width:100%;min-height:44px;margin:8px 0;background:var(--bg);border:1px solid var(--line);border-radius:7px;color:var(--text);font:inherit;cursor:pointer}
+.guide-side{display:none}
+.guide-side[data-open=true]{display:flex;position:sticky;top:52px;z-index:4;width:auto;max-height:70dvh;overflow-y:auto;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:12px;margin-bottom:8px}
+.guide-side[data-open=true]>*{flex:none}
+.guide-filter button,.guide-ch,.guide-cat{min-height:44px}
+.guide-main{padding-top:0}
+.movie-card.guide-card{grid-template-columns:52px minmax(0,1fr);gap:6px 10px;padding:9px}
+ .guide-mine{width:56px;margin-left:8px}
+ .guide-mine .person-film-badge{min-height:52px;border-radius:10px}
+ .guide-mine .person-film-badge b{font-size:19px}
+ .guide-mine .person-film-badge span{font-size:9px}
+.guide-when{grid-column:1/-1;display:flex;align-items:center;gap:4px 10px;flex-wrap:wrap}
+.guide-time{font-size:16px}
+.guide-status{margin:0}
+.guide-progress{order:9;width:calc(100% - 104px);margin:0}
+.guide-card .poster{grid-column:1;width:52px;height:78px}
+.guide-body{grid-column:2}
+.guide-actions{margin:-8px -4px -4px auto}
+.guide-card .started-button,.guide-card .anticipated-button{width:44px;height:44px;min-height:44px}
+.movie-card.guide-card .anticipated-message{left:auto;right:0}
+.guide-expand{min-height:44px;min-width:44px;text-align:left}
+.movie-card.guide-skeleton{min-height:110px}
+.guide-more .catalog-button{min-height:44px}}

@@ -747,7 +747,7 @@ function rows_(file,text){const r=sqliteSync(['-json',file],{input:text+';',enco
  assert.deepEqual([out.body.watchlist.status,out.body.watchlist.member],['present',false],'alias overflow does not touch membership');
  assert.deepEqual([coverageOf(out).status,coverageOf(out).reason,coverageOf(out).skippedAliases],['incomplete','discovery_cap',true]);
  assert.equal(out.body.predictions.status,'partial');
- // Overflow of an alias scheme affects the storage-id sections only.
+ // Overflow of an alias scheme affects the storage-id section (`predictions`) only.
 }
 
 // AIR-651 (amendment of 6a): the history pointer follows the survivor's authorized claims only. It reads no history, so its status does not depend on coverage or on a ratings movement.

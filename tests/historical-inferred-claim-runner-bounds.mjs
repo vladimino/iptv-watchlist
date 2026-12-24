@@ -108,7 +108,7 @@ import {U,root,sqlite,rows,one,template,VERIFY,EMPTY,BASELINE,database,envOf,q,s
  {
   const {createD1Adapter}=await import('../scripts/d1-adapter.mjs');
   const P=await import('../scripts/published-epg-production.mjs');
-  const Q=await import('../scripts/letterboxd-claim-historical-production.mjs');
+  const Q=await import('../scripts/production-operator-support.mjs');
   const S=await setup(3),prog=memProgress();let limited=false,writes=0;
   const json=text=>{const out=sqliteSync(['-json','-bail',S.file],{input:'PRAGMA foreign_keys=ON;\n'+text+';',encoding:'utf8',maxBuffer:1<<26}).stdout.trim();return out?JSON.parse(out):[];};
   const fetchImpl=async(url,init={})=>{

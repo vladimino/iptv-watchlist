@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {overlayFactView,overlayView,projectView,readRatingsAuthority,viewItems} from '../src/ratings-d1.js';
+import {combinedFenceStatements,readHandoverStatus} from '../src/personal-consumer-exits.js';
 import {planLetterboxdClaim} from '../src/canonical-letterboxd-claim.js';
 import {readFilmAggregate} from '../src/film-aggregate.js';
 import {currentGeneration,readFindsPage} from '../src/published-epg.js';
@@ -22,6 +23,16 @@ const d1=d1Standin(file),env={RATINGS_DB_REQUIRED:'on'};
 assert.equal((await readRatingsAuthority(d1,env)).ready,true);
 run('DROP TABLE ratings_view;DROP TABLE ratings_document;');
 assert.equal((await readRatingsAuthority(d1,env)).ready,true,'the Ratings domain does not depend on the retired tables');
+// The handover proof and its fence run without the tables: only an open Stage C proves anything.
+run("INSERT INTO watchlist_authority VALUES (1,'d1',1,'open') ON CONFLICT(id) DO UPDATE SET mode='d1',generation=1,writes='open';");
+assert.deepEqual([(await readHandoverStatus({DB:d1})).ok,(await readHandoverStatus({DB:d1})).evidence],[false,null]);
+run("INSERT INTO personal_stage (stage,state,generation,flip_generation,updated_at) VALUES ('C','open',1,1,'2026-12-01T00:00:00.000Z');");
+{
+ const proof=await readHandoverStatus({DB:d1});
+ assert.equal(proof.ok,true);
+ await d1.batch(combinedFenceStatements(proof.evidence).map(([sql,params])=>d1.prepare(sql).bind(...params)));
+}
+run('DELETE FROM personal_stage;');
 run('DROP TABLE ratings_domain_cas;');
 await assert.rejects(readRatingsAuthority(d1,env),error=>error.code==='ratings_domain_unavailable','a missing CAS table is still a partial schema');
 
@@ -49,6 +60,15 @@ await assert.rejects(readRatingsAuthority(d1,env),error=>error.code==='ratings_d
  assert.deepEqual([aggregate.body.personal.status,aggregate.body.personal.reason],['unavailable','personal_unavailable']);
  assert.equal(aggregate.body.predictions.coverage.status!==undefined,true,'the coverage read did not need the view table');
  assert.notEqual(aggregate.body.predictions.status,'unavailable');
+ // AIR-1039: with the flip recorded the aggregate reads neither table. The Personal scope is absent from this module import, so a stand-in names the relational answer.
+ await db.prepare('DROP TABLE ratings_document').run();
+ globalThis.PersonalStageA={aggregatePersonal:async()=>({status:'present',source:'d1:personal',token:null})};
+ try{
+  const flipped=await readFilmAggregate(local,'movie-1');
+  assert.equal(flipped.http,200);
+  assert.deepEqual([flipped.body.personal.status,flipped.body.predictions.coverage.status,flipped.body.predictions.coverage.basis],['present','complete','film_claims']);
+  assert.notEqual(flipped.body.predictions.status,'unavailable');
+ }finally{delete globalThis.PersonalStageA;}
  // Without the flip the Finds page has no source of consumed facts: a typed refusal, never a page that treats every Film as unconsumed.
  await db.prepare("DELETE FROM personal_stage WHERE stage='A'").run();
  await assert.rejects(readFindsPage(local,{programmeRunId:pin.programmeRunId,generation:pin.generation,from:0,to:now,now,predictionAuthority:'film_id'}),error=>error.code==='published_epg_unavailable');

@@ -270,6 +270,9 @@ export const FILES={
  "canonical-discovery-admission-producer.mjs": {
   "suite": "core"
  },
+ "discovery-lease-fences.mjs": {
+  "suite": "core"
+ },
  "discovery-title-source.mjs": {
   "suite": "core"
  },
@@ -325,6 +328,9 @@ export const FILES={
   "suite": "core"
  },
  "discovery-catalog-read-log.mjs": {
+  "suite": "core"
+ },
+ "epg-publication-busy.mjs": {
   "suite": "core"
  },
  "finds-carry-over-replay.mjs": {
@@ -472,6 +478,9 @@ export const FILES={
  "guide-page-model.mjs": {
   "suite": "core"
  },
+ "guide-page-refresh.mjs": {
+  "suite": "core"
+ },
  "page-titles.mjs": {
   "suite": "core"
  },
@@ -482,9 +491,6 @@ export const FILES={
   "suite": "core"
  },
  "person-source-names.mjs": {
-  "suite": "core"
- },
- "prediction-alias-bridge-cohort.mjs": {
   "suite": "core"
  },
  "canonical-film-writers-mutation.mjs": {
@@ -948,6 +954,14 @@ export const FILES={
   "suite": "core",
   "note": "AIR-1015. Numbered 0094 Monitor control state: staged carrier equality, refusals (wrong predecessor, partial schema, repeat, missing trigger, incomplete 0093), no existing object changed, seed row, no downgrade. Assignment is not an apply GO."
  },
+ "d1-migration-window-v95.mjs": {
+  "suite": "core",
+  "note": "AIR-1035. The shared operator window v95 to v96 for numbered 0096 (film.personal_updated_at, assigned, not applied; 0095 must already be applied): pins and reference, status, one atomic apply, refusals before any write, lost-response classification."
+ },
+ "migration-0096-film-personal-updated-at.mjs": {
+  "suite": "core",
+  "note": "AIR-1035. Numbered 0096 film.personal_updated_at: refusals, no other object changed, no backfill, no downgrade. Assignment is not an apply GO."
+ },
  "d1-migration-window-v94.mjs": {
   "suite": "core",
   "note": "AIR-1047. The shared operator window v94 to v95 for numbered 0095 (film anticipation, assigned, not applied; 0094 must already be applied): pins and reference, status, one atomic apply, refusals before any write, lost-response classification."
@@ -955,6 +969,10 @@ export const FILES={
  "migration-0095-film-anticipation.mjs": {
   "suite": "core",
   "note": "AIR-1047. Numbered 0095 film anticipation: refusals (wrong predecessor, partial schema, repeat, missing trigger, incomplete 0094), no existing object changed, constraints, no backfill, no downgrade. Assignment is not an apply GO."
+ },
+ "anticipation-events.mjs": {
+  "suite": "core",
+  "note": "AIR-1066. One Event per bell change in the same D1 batch: repeats, automatic removal and a lost reply publish nothing more; an Event failure changes nothing."
  },
  "film-anticipation.mjs": {
   "suite": "core",
@@ -1185,12 +1203,6 @@ export const FILES={
   "suite": "support",
   "note": "AIR-770 library: the historical chain (active files up to 0057 plus the on-hold files by their original numbers) that the dormant Watchlist handoff, acknowledgement and repair-outcome proofs build. Executing this file runs no check; those tests import it."
  },
- "letterboxd-claim-cohort-preflight-production.mjs": {
-  "suite": "core"
- },
- "letterboxd-claim-historical-production.mjs": {
-  "suite": "core"
- },
  "film-metadata-provenance.mjs": {
   "suite": "core"
  },
@@ -1227,6 +1239,9 @@ export const FILES={
  "air-965-receipt-probe.mjs": {
   "suite": "core",
   "note": "AIR-965: the receipt operation-key compatibility probe scans sqlite_master once and keeps ready/absent/invalid fail-closed classification."
+ },
+ "production-operator-support.mjs": {
+  "suite": "core"
  },
  "air-968-schema-probes.mjs": {
   "suite": "core",
@@ -2244,6 +2259,9 @@ export const FILES={
  "epg-orchestration.mjs": {
   "suite": "core"
  },
+ "epg-uncertain-writer-retirement.mjs": {
+  "suite": "core"
+ },
  "epg-workflow-rollover.mjs": {
   "suite": "core"
  },
@@ -2542,6 +2560,10 @@ export const FILES={
  },
  "film-search-availability.mjs": {
   "suite": "core"
+ },
+ "film-search-personal.mjs": {
+  "suite": "core",
+  "note": "AIR-1035. The watched and rating filters of film-search/1: predicate, complete traversal, refusal while Personal is not open, reads only."
  },
  "film-search-reader.mjs": {
   "suite": "core"
@@ -3674,9 +3696,6 @@ export const FILES={
  "projector-view-parity.mjs": {
   "suite": "core"
  },
- "projector-window-epg.mjs": {
-  "suite": "core"
- },
  "projector-window-r2-instrumented.mjs": {
   "suite": "core"
  },
@@ -3684,9 +3703,6 @@ export const FILES={
   "suite": "core"
  },
  "projector-window-r2-writes.mjs": {
-  "suite": "core"
- },
- "projector-window.mjs": {
   "suite": "core"
  },
  "published-epg-completed.mjs": {

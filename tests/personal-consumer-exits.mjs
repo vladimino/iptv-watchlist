@@ -1,7 +1,7 @@
 // AIR-843 (ADR 0246 node I6b) adopted at AIR-915 G5. Synthetic worlds only, on the REAL migration chain plus the
 // STAGED Personal schema (scratch SQLite files via the AIR-836 support harness; nothing is applied anywhere). Covered:
 //  A  typed unavailable: no schema, no binding, closed/held/moved markers; preview capture never falls back
-//  B  handover status preserves the pre-C live proof (Watchlist + Ratings + control etags); a fact write does not
+//  B  handover status refuses before an open Stage C; the composed fence; a fact write does not
 //     trip the fence after G5; an explicit leftover bump still does; etag and Stage A marker drift still refuse
 //  B2 after C open: skip ratings_document, pin I5b revs, ratings d1/open without generation; fact writes do not
 //     trip; an executor rev change does
@@ -25,7 +25,7 @@ import {migrationFiles,migrationHead} from './migration-head.mjs';
 import {CONTROL_SQL} from './personal-g1-numbered.mjs';
 
 import {workerBundle} from './worker-bundle.mjs';
-const {readStageStatus,readHandoverStatus,sameHandoverEvidence,combinedFenceStatements,HANDOVER_KEYS,archivePreviewObservation,capturePreview,previewOutcomes,checkPreviewToken}=exits;
+const {readStageStatus,readHandoverStatus,sameHandoverEvidence,combinedFenceStatements,archivePreviewObservation,capturePreview,previewOutcomes,checkPreviewToken}=exits;
 const KEY='lb-x',SRC='letterboxd:x';
 const tick=clock();
 const write=(env,filmId,kind,observation,extra={})=>writeObservation(env,{filmId,kind,observation,sourceKey:SRC,now:tick,...extra});
@@ -34,7 +34,6 @@ const R=(value,at,source,extra)=>obs(KEY,'rating',value,at,source,extra);
 const rejects=async(promise,code)=>{await assert.rejects(promise,error=>{assert.ok(error instanceof PersonalFactsError,String(error));assert.equal(error.code,code);return true;});};
 const sha=file=>crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 const seedWatchlist=(file,generationNumber=3)=>sql(file,`INSERT INTO watchlist_authority VALUES (1,'d1',${generationNumber},'open') ON CONFLICT(id) DO UPDATE SET mode='d1',generation=excluded.generation,writes='open';`);
-const seedDocs=file=>{for(const [i,key] of HANDOVER_KEYS.entries())sql(file,`INSERT INTO ratings_document VALUES ('${key}',0,'{}','etag-${i}','2026-12-06T09:00:00.000Z') ON CONFLICT(key,part) DO UPDATE SET etag=excluded.etag;`);};
 const arch=(value,at,ref='sha-x')=>archivePreviewObservation({factKey:KEY,fact:'rating',value,observedAt:at,sourceRef:ref});
 
 // ---- A  typed unavailable, mixed markers, no fallback in capture ----
@@ -64,102 +63,78 @@ const arch=(value,at,ref='sha-x')=>archivePreviewObservation({factKey:KEY,fact:'
  assert.equal((await readStageStatus(onlyB.env,{stage:'B'})).state,'open');
 }
 
-// ---- B  full handover proof preserved; composed fence refuses every drift class ----
+// ---- B  before an open Stage C there is no handover proof (AIR-1039) ----
 {
- const w=world(); // A open gen 1/flip 1, legacy d1/open gen 0
- seedWatchlist(w.file);seedDocs(w.file);
+ for(const [label,setup] of [
+  ['C never flipped',w=>{}],
+  ['C flipped and held',w=>sql(w.file,"UPDATE personal_stage SET generation=generation+1 WHERE stage='C';")],
+ ]){
+  const w=world({stageC:label!=='C never flipped'});
+  if(label!=='C never flipped')sql(w.file,CONTROL_SQL);
+  seedWatchlist(w.file);setup(w);
+  const status=await readHandoverStatus(w.env);
+  assert.equal(status.watchlist.writes,'open',label);assert.equal(status.ratings.cutover,'open',label);
+  assert.equal(status.ok,false,label);assert.equal(status.evidence,null,label);assert.equal(status.control,null,label);
+  assert.equal(combinedFenceStatements(status.evidence,1),null,label+': no evidence, no fence');
+ }
+}
+
+// ---- B2  after C open: I5b revs, composed fence refuses every drift class, fact writes do not trip ----
+{
+ const w=world({stageC:true});
+ sql(w.file,CONTROL_SQL);
+ seedWatchlist(w.file);
+ // the frozen documents are gone: the proof must not need them
+ sql(w.file,'DROP TABLE ratings_document;');
  sql(w.file,"UPDATE ratings_domain_authority SET generation=7 WHERE id=1;");
+ sql(w.file,"INSERT INTO personal_executor (id,mode,from_mode,target_mode,epoch,rev) VALUES (1,'external',NULL,NULL,0,1);");
  const status=await readHandoverStatus(w.env);
  assert.equal(status.ok,true);
  assert.deepEqual(status.watchlist,{mode:'d1',writes:'open',generation:3});
  assert.deepEqual(status.ratings,{mode:'d1',cutover:'open',generation:7});
- assert.deepEqual(status.etags,['etag-0','etag-1','etag-2']);
+ assert.deepEqual(status.control,{executorRev:1,orchestrationRev:0,runId:'',runRev:0});
  assert.equal(status.personal.state,'open');assert.equal(status.personal.generation,1);assert.equal(status.personal.flipGeneration,1);
- assert.deepEqual(status.evidence,{watchlistGeneration:3,ratingsGeneration:7,keys:[...HANDOVER_KEYS],etags:['etag-0','etag-1','etag-2']});
+ assert.equal(status.personalC.state,'open');
+ assert.deepEqual(status.evidence,{watchlistGeneration:3,control:status.control});
  assert.ok(sameHandoverEvidence(status.evidence,status.evidence));
- // a missing document row reads as the live proof reads it: etag '' (absence is a proven state, not unreadable)
- const sparse=world();seedWatchlist(sparse.file);
- const sparseStatus=await readHandoverStatus(sparse.env);
- assert.deepEqual(sparseStatus.etags,['','','']);assert.equal(sparseStatus.ok,true);
- // legacy held refuses the proof even with Personal open; Personal closed does not weaken the legacy proof
- const heldLegacy=world();seedWatchlist(heldLegacy.file);seedDocs(heldLegacy.file);
- sql(heldLegacy.file,"UPDATE ratings_domain_authority SET mode='d1',cutover='held',generation=7 WHERE id=1;");
- assert.equal((await readHandoverStatus(heldLegacy.env)).ok,false);
- const closedP=world({stageA:false});seedWatchlist(closedP.file);seedDocs(closedP.file);
- const closedStatus=await readHandoverStatus(closedP.env);
- assert.equal(closedStatus.ok,true,'the legacy proof is preserved pre-flip');assert.equal(closedStatus.personal.state,'unavailable');
- // the fence executes the complete live expression, with and without the Stage A pin composed in
  const applyFence=async(ww,evidence,personalGeneration=null)=>{
   const statements=combinedFenceStatements(evidence,personalGeneration);
   assert.ok(statements);
   await ww.env.DB.batch(statements.map(([text,params])=>ww.env.DB.prepare(text).bind(...params)));
  };
  const evidence=status.evidence;
- await applyFence(w,evidence); // legacy-only composition
+ await applyFence(w,evidence);
  assert.equal(one(w.file,'SELECT ok FROM letterboxd_sync_fence WHERE id=1').ok,1);
- await applyFence(w,evidence,1); // A-open world: Stage A pin composed in
- assert.equal(one(w.file,'SELECT ok FROM letterboxd_sync_fence WHERE id=1').ok,1);
- // control-document drift refuses (etag moved after capture), in both compositions
- sql(w.file,`UPDATE ratings_document SET etag='etag-moved' WHERE key='${HANDOVER_KEYS[1]}';`);
- await assert.rejects(applyFence(w,evidence));
- await assert.rejects(applyFence(w,evidence,1));
- sql(w.file,`UPDATE ratings_document SET etag='etag-1' WHERE key='${HANDOVER_KEYS[1]}';`);
- // AIR-915: a fact write does not bump and does not trip the pre-C fence; an explicit leftover bump still does
- await write(w.env,'film:a','rating',await R(4,'2026-12-01T10:00:00.000Z','owner',{sourceRef:'b1'}));
- assert.equal(generation(w.file),7,'a fact write does not bump after G5');
  await applyFence(w,evidence,1);
- assert.equal(one(w.file,'SELECT ok FROM letterboxd_sync_fence WHERE id=1').ok,1);
- await write(w.env,'film:a','rating',await R(4.5,'2026-12-02T10:00:00.000Z','owner',{sourceRef:'b1b'}),{compatBump:true});
- assert.equal(generation(w.file),8,'explicit compatBump:true still bumps');
- await assert.rejects(applyFence(w,evidence,1));
- const fresh=await readHandoverStatus(w.env);
- assert.ok(sameHandoverEvidence(fresh.evidence,{...evidence,ratingsGeneration:8}));
- assert.ok(!sameHandoverEvidence(fresh.evidence,evidence));
- await applyFence(w,fresh.evidence,1); // fresh evidence passes; no transition happened on stale evidence above
- // stale watchlist pin and stale Stage A pin refuse in the same statement
- await assert.rejects(applyFence(w,{...fresh.evidence,watchlistGeneration:2},1));
- await assert.rejects(applyFence(w,fresh.evidence,2));
- sql(w.file,"UPDATE personal_stage SET generation=2 WHERE stage='A';"); // marker off its flip generation
- await assert.rejects(applyFence(w,fresh.evidence,1));
- // invalid evidence is null (the live no-protection refusal), never a weaker statement
- assert.equal(combinedFenceStatements(null),null);
- assert.equal(combinedFenceStatements({watchlistGeneration:3}),null);
- assert.equal(combinedFenceStatements({...evidence,keys:['x','y','z']}),null);
- assert.equal(combinedFenceStatements({...evidence,etags:['a']}),null);
- assert.equal(combinedFenceStatements(evidence,'1'),null);
-}
-
-// ---- B2  after C open: I5b revs, no document etags, fact writes do not trip ----
-{
- const w=world({stageC:true});
- sql(w.file,CONTROL_SQL);
- seedWatchlist(w.file);
- sql(w.file,"UPDATE ratings_domain_authority SET generation=7 WHERE id=1;");
- sql(w.file,"INSERT INTO personal_executor (id,mode,from_mode,target_mode,epoch,rev) VALUES (1,'external',NULL,NULL,0,1);");
- const status=await readHandoverStatus(w.env);
- assert.equal(status.ok,true);
- assert.equal(status.etags,null);
- assert.deepEqual(status.keys,[]);
- assert.deepEqual(status.control,{executorRev:1,orchestrationRev:0,runId:'',runRev:0});
- assert.equal(status.personalC.state,'open');
- assert.ok(status.evidence.control);
- assert.equal(status.evidence.ratingsGeneration,undefined);
- const applyFence=async(ww,evidence,personalGeneration=null)=>{
-  const statements=combinedFenceStatements(evidence,personalGeneration);
-  assert.ok(statements);
-  await ww.env.DB.batch(statements.map(([text,params])=>ww.env.DB.prepare(text).bind(...params)));
- };
- await applyFence(w,status.evidence,1);
  assert.equal(one(w.file,'SELECT ok FROM letterboxd_sync_fence WHERE id=1').ok,1);
  await write(w.env,'film:a','rating',await R(4,'2026-12-01T10:00:00.000Z','owner',{sourceRef:'c-open'}));
  assert.equal(generation(w.file),7,'a fact write does not move ratings generation');
- await applyFence(w,status.evidence,1);
+ await applyFence(w,evidence,1);
  assert.equal(one(w.file,'SELECT ok FROM letterboxd_sync_fence WHERE id=1').ok,1,'a fact write does not trip the C-open fence');
+ // stale watchlist pin and stale Stage A pin refuse in the same statement
+ await assert.rejects(applyFence(w,{...evidence,watchlistGeneration:2},1));
+ await assert.rejects(applyFence(w,evidence,2));
+ // each control revision is its own pin
+ for(const moved of [{orchestrationRev:1},{runId:'other'},{runRev:1}])await assert.rejects(applyFence(w,{...evidence,control:{...evidence.control,...moved}},1),Object.keys(moved)[0]);
+ sql(w.file,"UPDATE personal_stage SET generation=2 WHERE stage='A';"); // marker off its flip generation
+ await assert.rejects(applyFence(w,evidence,1));
+ sql(w.file,"UPDATE personal_stage SET generation=1 WHERE stage='A';");
+ // ratings held after the capture refuses the fence and the proof
+ sql(w.file,"UPDATE ratings_domain_authority SET cutover='held' WHERE id=1;");
+ await assert.rejects(applyFence(w,evidence));
+ assert.equal((await readHandoverStatus(w.env)).ok,false);
+ sql(w.file,"UPDATE ratings_domain_authority SET cutover='open' WHERE id=1;");
  sql(w.file,'UPDATE personal_executor SET rev=rev+1 WHERE id=1;');
- await assert.rejects(applyFence(w,status.evidence,1),'an I5b executor rev change trips the fence');
+ await assert.rejects(applyFence(w,evidence,1),'an I5b executor rev change trips the fence');
  const fresh=await readHandoverStatus(w.env);
  assert.equal(fresh.control.executorRev,2);
+ assert.ok(!sameHandoverEvidence(fresh.evidence,evidence));
  await applyFence(w,fresh.evidence,1);
+ // invalid evidence is null (the live no-protection refusal), never a weaker statement
+ assert.equal(combinedFenceStatements(null),null);
+ assert.equal(combinedFenceStatements({watchlistGeneration:3}),null);
+ assert.equal(combinedFenceStatements({watchlistGeneration:3,control:{executorRev:'1',orchestrationRev:0,runId:'',runRev:0}}),null);
+ assert.equal(combinedFenceStatements(fresh.evidence,'1'),null);
 }
 
 // ---- C  coherent capture, outcome parity with the writer, token bound to captured rows ----
@@ -290,7 +265,7 @@ const arch=(value,at,ref='sha-x')=>archivePreviewObservation({factKey:KEY,fact:'
  assert.equal(report.compat.state,'observed');assert.equal(report.compat.generation,0,'G5 writers no longer bump the legacy generation');
  assert.equal(report.exits.bumpRequired,false);
  assert.equal(report.exits.total,CONSUMER_INVENTORY.length);
- assert.deepEqual(report.exits.byDisposition,{'adopted-g5':4,'retired-g5':3,'i6a':5,'retained-compat':25,'historical-flip':3});
+ assert.deepEqual(report.exits.byDisposition,{'adopted-g5':4,'retired-g5':3,'i6a':2,'retained-compat':24,'historical-flip':3});
  const capture=await capturePreview(w.env,['film:y']);
  previewOutcomes(capture,[]);
  await checkPreviewToken(w.env,capture);
@@ -316,7 +291,7 @@ const arch=(value,at,ref='sha-x')=>archivePreviewObservation({factKey:KEY,fact:'
   assert.ok(fs.existsSync(entry.file),entry.file+' exists');
   if(!entry.indirect)assert.ok(/ratings_domain_authority/.test(fs.readFileSync(entry.file,'utf8')),entry.file+' names the legacy marker');
  }
- assert.equal(CONSUMER_INVENTORY.length,40);
+ assert.equal(CONSUMER_INVENTORY.length,36);
  assert.equal(CONSUMER_INVENTORY.filter(entry=>entry.indirect).length,1,'only the archive preview reaches the marker indirectly, through ratingsGate');
  // no path literals banned by the src inventory scans appear in the src seam (the inventory data lives in scripts/)
  const seam=fs.readFileSync('src/personal-consumer-exits.js','utf8');

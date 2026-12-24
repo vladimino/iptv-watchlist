@@ -124,7 +124,7 @@ const FILE_SITES={
  // ADR 0118: writeDiscoveryEvent now has a second put, the compare-and-swap replacement of a report_failed notice by the report of the same hour (events/items/..., not a projector input).
  // ADR 0145: +1 r2 put of `epg/seal/<runId>/publication.json` in `stageSealedGeneration` and +1 dynamic delete of that key in `sealQueueStep`
  // (the leftover `payload.json` delete stays). Neither object is a projector input; both sit on the publication path that already takes the lease.
- 'src/worker.js':{r2:16,wrapper:57,dynamic:19}, // AIR-797: -1 wrapper, retired GET reader/recovery (legacyEventPage / events/bootstrap.json saveJSON). Not a projector-input writer. Remaining events/items writers stay, including enrichRecentRemovalRatings. AIR-569: +1 wrapper, the run record sync.json saved when a Watchlist-pinned run replaces its events by the epg event alone, not a projector input. AIR-513: flushWatchlistEvent (including the failed-put mark) and the seal completion flush save sync.json, not a projector input. AIR-79: -1 wrapper, the saveJSON(env,'sync.json',run) of the removed ratingsPhase
+ 'src/worker.js':{r2:16,wrapper:55,dynamic:19}, // AIR-871: -2 wrapper, the two saveJSON writes of the retired `uncertain.json` (no reader). AIR-797: -1 wrapper, retired GET reader/recovery (legacyEventPage / events/bootstrap.json saveJSON). Not a projector-input writer. Remaining events/items writers stay, including enrichRecentRemovalRatings. AIR-569: +1 wrapper, the run record sync.json saved when a Watchlist-pinned run replaces its events by the epg event alone, not a projector input. AIR-513: flushWatchlistEvent (including the failed-put mark) and the seal completion flush save sync.json, not a projector input. AIR-79: -1 wrapper, the saveJSON(env,'sync.json',run) of the removed ratingsPhase
 };
 const actualSites=Object.fromEntries([...perFile].sort().map(([f,v])=>[f,v]));
 assert.deepEqual(actualSites,FILE_SITES,'the R2 write sites per file changed: look at the new site, classify it against the projector inputs, then update this table');
@@ -205,7 +205,7 @@ const classes={
  // ADR 0239: the start of a work episode is delivered right after the Workflow's admission or checkpoint write (and, as before, by the hourly close): an immutable `discovery` Events Log entry
  // under events/items/ or events/pub/ by a create-only put (not a projector input), after the guarded Workflow record write that carried it.
  'writeDiscoveryEventLegacy@src/worker.js':'the body of writeDiscoveryEvent inside the C2 in-flight bracket; same classification as writeDiscoveryEvent',
- 'writeWorkflowState@src/discovery-workflow.js':'Workflow record: D1-routed, refused inside a held window by windowHeldGuard',
+ 'writeWorkflowState@src/discovery-workflow.js':'Workflow record: D1-routed, refused while held by its own predicate',
  // ADR 0179 (AIR-543). The daily poster cron is reached by name from the Worker's scheduled entry; none of these is a projector input.
  'catalogPosterApply@src/discovery.js':'poster-only copy write of the owner route and of the weekly sweep (the shared core); takes the resolver lease and re-checks the generation before every write (ADR 0048, ADR 0179)',
  'catalogPosterNegativesSave@src/discovery.js':'the poster negative index epg/catalog-poster-negatives.json (not a projector input), by compare-and-swap: the route, the weekly sweep and the admission seed, which runs inside the chunk that holds the lease',
@@ -250,9 +250,9 @@ assert.equal(chunkNaming.has('repairMirrors@src/published-epg.js'),false,'GET an
 assert.equal(chunkNaming.has('writeMirrors@src/published-epg.js'),false,'writeMirrors is the publication path, not the chunk');
 for(const key of ['persistWatchlist@src/worker.js','sealPublishStep@src/worker.js'])assert.equal(chunkNaming.has(key),false,key+' is not reachable from a chunk or an admin route, only from the publication paths');
 
-// 4. The publication entries take the Discovery lease (through leaseOrWindowBusy or acquireLease, which the window refuses) before their
-// first write, so a requested or a held window turns them into the typed busy before any R2 object is touched.
-const ACQUIRE=/leaseOrWindowBusy\(|takeDiscoveryLease\(|acquireDiscoveryLease\(|DiscoveryAuthority\.acquireLease\(/;
+// 4. The publication entries take the Discovery lease (through leaseOrBusy or acquireLease) before their
+// first write, so a live foreign lease turns them into the typed busy before any R2 object is touched.
+const ACQUIRE=/leaseOrBusy\(|takeDiscoveryLease\(|acquireDiscoveryLease\(|DiscoveryAuthority\.acquireLease\(/;
 const FIRST_WRITE=/\bsaveJSON\(|\bBUCKET\.(?:put|delete)|\bputStable\(|\bsealPublishStep\(|\bsealFinalizeStep\(|\bsealQueueStep\(|\bsealLedgerStep\(|\bsealCatalogStep\(|\bcopyEpgGeneration\(|\bpersistWatchlist\(|\bwriteEvent\(|\bmergeStoredJSON\(/;
 for(const name of PUBLICATION){
  for(const d of defs.get(name)){

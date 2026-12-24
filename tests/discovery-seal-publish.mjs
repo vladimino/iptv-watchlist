@@ -161,7 +161,7 @@ for(const mode of ['document','emit']){
  const run={runId:'run-new',stage:'epg',startedAt:'2026-11-05T10:00:00.000Z',watchlist:[],events:[{type:'watchlist'}]};
  const holder={discovery:[]};
  const catalog={};for(let id=1;id<=45;id++)catalog['tmdb_'+id]={id:'tmdb_'+id,tmdbId:String(id),canonicalIdentity:'tmdb:'+id,title:'Фильм '+id};
- const staged=await context.stageSealedGeneration({DB:d1Standin(file),BUCKET:bkt,discoveryLease:null},run,{holder,meta:{programmeRunId:'run-new'},pending:{'programme.json':{runId:'run-new',updatedAt:'2026-11-05T10:00:00.000Z'},'discovered-films.json':catalog},nextWatchlist:{updatedAt:'x',films:[]},uncertain:[],publication:{programmeRunId:'run-old',phase:'published',fence:'g1'}});
+ const staged=await context.stageSealedGeneration({DB:d1Standin(file),BUCKET:bkt,discoveryLease:null},run,{holder,meta:{programmeRunId:'run-new'},pending:{'programme.json':{runId:'run-new',updatedAt:'2026-11-05T10:00:00.000Z'},'discovered-films.json':catalog},nextWatchlist:{updatedAt:'x',films:[]},uncertain:[{title:'Heat',channel:'c',start:1,reason:'ambiguous'}],publication:{programmeRunId:'run-old',phase:'published',fence:'g1'}});
  assert.equal(staged.stage,'seal');assert.equal(staged.discovery.nextAction,'continue');assert.equal(staged.discovery.reason,'ledger_seal');
  assert.equal(run.stage,'seal');assert.equal(run.seal.phase,'ledger');assert.equal(run.seal.itemTotal,NEW.length);
  // The commit wrote nothing to the D1 ledger: the previous ledger is as it was, the transfer is not loading.
@@ -232,6 +232,7 @@ for(const mode of ['document','emit']){
  assert.equal(published[0][2],'done');
  assert.ok(events.findIndex(e=>e[0]==='publish')<events.findIndex(e=>e[0]==='queue'));
  assert.equal(run.stage,'complete');assert.equal(run.seal,undefined);
+ assert.equal(await bkt.head('uncertain.json'),null,'AIR-871: the staged publication writes no uncertain.json');
  assert.equal(count(file,"source_key='active' AND residence='active' AND programme_run_id='run-new'"),NEW.length);
  assert.equal(Object.keys((await Authority.routeRead({DB:d1Standin(file),BUCKET:bkt,discoveryLease:null},'epg/discovered-films.json')).value).length,0,'layout 2 writes no catalog admissions');
  assert.equal(await bkt.head('epg/seal/run-new/publication.json'),null,'the staged publication is removed');
