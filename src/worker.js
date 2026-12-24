@@ -1250,7 +1250,7 @@ function availableCreditHit(people,wanted){
  return wanted.some(value=>ids.has(value)||ids.has(value.startsWith('person:')?value.slice(7):'person:'+value));
 }
 function availablePageQuery(request){
- const empty={channels:null,genres:[],period:'all',from:1900,to:null,maxRuntime:null,mechanics:[],moods:[],execution:[],lastChanceOnly:false,anticipatedOnly:false,minPrediction:null,minProbability:null,startedOnly:false,viewing:'any',minActualRating:null,search:'',actors:[],directors:[],person:false};
+ const empty={channels:null,genres:[],period:'all',from:1900,to:null,maxRuntime:null,mechanics:[],moods:[],execution:[],lastChanceOnly:false,anticipatedOnly:false,minPrediction:null,minProbability:null,startedOnly:false,viewing:'any',myRating:null,search:'',actors:[],directors:[],person:false};
  if(!request||typeof request.url!=='string')return empty;
  let params;
  try{params=new URL(request.url).searchParams;}catch{return empty;}
@@ -1260,7 +1260,7 @@ function availablePageQuery(request){
  const year=key=>/^\d{4}$/.test(params.get(key)||'')?Number(params.get(key)):null;
  const from=year('from'),to=year('to');
  const runtime=params.get('runtime');
- const prediction=Number(params.get('prediction')),chance=Number(params.get('chance')),rating=Number(params.get('rating'));
+ const prediction=Number(params.get('prediction')),chance=Number(params.get('chance')),rating=params.get('rating');
  const execution=[];
  for(const item of params.getAll('execution')){
   const separator=item.indexOf(':');
@@ -1285,7 +1285,8 @@ function availablePageQuery(request){
   minProbability:[0.5,0.7,0.85].includes(chance)?chance:null,
   startedOnly:params.get('started')==='1',
   viewing:params.get('viewing')==='rewatch'||params.get('viewing')==='new'?params.get('viewing'):'any',
-  minActualRating:Number.isFinite(rating)&&rating>0?rating:null,
+  // «Моя оценка» (AIR-1106): a range name of the main page, or the number of an old link. No find is rated, so only its presence matters.
+  myRating:rating==='low'||rating==='none'||Number(rating)>0?rating:null,
   search:(params.get('q')||'').trim(),
   actors,
   directors,
@@ -1294,7 +1295,7 @@ function availablePageQuery(request){
 }
 // «Недосмотрено» is a cut of the D1 page; without that path the Finds answer stays empty under it.
 function availablePageEmpty(query,d1Page){
- return !!query&&(query.startedOnly&&!d1Page||query.viewing==='rewatch'||query.minActualRating!=null);
+ return !!query&&(query.startedOnly&&!d1Page||query.viewing==='rewatch'||query.myRating!=null);
 }
 function emptyAvailableAnswer(programmeRunId,pinned,now){
  const from=now-CATALOG_ARCHIVE_MS,to=now+CATALOG_FUTURE_MS;

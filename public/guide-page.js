@@ -106,7 +106,8 @@ const GuidePage = (() => {
   const CATEGORY_KEY = 'guide.categories', CHANNEL_KEY = 'guide.channel', FILTER_KEY = 'guide.filters', NONE = '';
   // ADR 0294: the owner's favourite channels. «Избранное» is a tree category under this key; FAVOURITE is also the row mark.
   const FAVOURITES_URL = '/api/channel-favourites', FAVOURITES_CONTRACT = 'channel-favourites/1', FAVOURITE = '@favourites', FAVOURITES_TIMEOUT_MS = 10000;
-  const FILTERS = [['watchlist', 'В Watchlist'], ['watched', 'Просмотрено']], CHOICES = [['all', 'Все'], ['yes', 'Да'], ['no', 'Нет']];
+  const LISTED = [['all', 'Все'], ['yes', 'В списке'], ['no', 'Не в списке']], SEEN = [['all', 'Все'], ['no', 'Не смотрел'], ['yes', 'Смотрел']];
+  const FILTERS = [['watchlist', 'Watchlist', LISTED], ['watched', 'Просмотр', SEEN]];
   const escape = value => String(value).replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
   const madrid = (ms, options) => new Intl.DateTimeFormat('ru', {timeZone: 'Europe/Madrid', ...options}).format(new Date(ms));
   const dayKey = ms => new Intl.DateTimeFormat('en-CA', {timeZone: 'Europe/Madrid', year: 'numeric', month: '2-digit', day: '2-digit'}).format(new Date(ms));
@@ -461,7 +462,7 @@ const GuidePage = (() => {
     paintFilters();
     const toggle = $('.guide-toggle');
     toggle.setAttribute('aria-expanded', String(panelOpen));
-    toggle.querySelector('span').textContent = (channel ? info.name : 'Каналы') + (only ? ' · Особо жду' : '');
+    toggle.querySelector('span').textContent = (channel ? info.name : 'Каналы') + (selectedCount() ? ` · выбрано: ${selectedCount()}` : '');
     $('.guide-side').dataset.open = String(panelOpen);
   }
   // A fact the index cannot report disables its filter; the owner's choice is kept for the next index.
@@ -476,16 +477,18 @@ const GuidePage = (() => {
       }
     }
     paintAnticipatedFilter();
+    FilterUI.paintReset($('[data-guide-reset]'), selectedCount());
   }
+  // The filters the owner has chosen, available or not; the channel is not one of them.
+  const selectedCount = () => Object.values(filters).filter(value => value === 'yes' || value === 'no').length + (only ? 1 : 0);
   // ADR 0285 amendment 1: an unread list disables the filter; a filter named by the address stays on and can be left.
   function paintAnticipatedFilter() {
     const row = $('[data-guide-filter="anticipated"]'), status = listStatus(), note = row.querySelector('.guide-filter-note');
     note.hidden = status === 'ready';
     note.textContent = status === 'loading' ? 'загружается…' : 'сейчас недоступно';
-    for (const button of row.querySelectorAll('button')) {
-      button.disabled = status !== 'ready' && !only;
-      button.setAttribute('aria-pressed', String(button.value === (only ? 'yes' : 'all')));
-    }
+    const button = row.querySelector('button');
+    button.disabled = status !== 'ready' && !only;
+    FilterUI.paintSwitch(button, only);
   }
   // The availability window of the loaded index, as the main page words it: the 72-hour catch-up and the last show the index really holds.
   function paintWindow() {
@@ -633,9 +636,10 @@ const GuidePage = (() => {
     const choice = target.closest?.('[data-guide-filter] button');
     if (choice) {
       const name = choice.closest('[data-guide-filter]').dataset.guideFilter;
-      if (name === 'anticipated') filter(choice.value === 'yes'); else setFilter(name, choice.value);
+      if (name === 'anticipated') filter(!only); else setFilter({[name]: choice.value});
       return;
     }
+    if (target.closest?.('[data-guide-reset]')) {reset(); return;}
     const moreButton = target.closest?.('[data-guide-more]');
     if (moreButton) {
       const key = moreButton.closest('.guide-item').dataset.key;
@@ -658,10 +662,10 @@ const GuidePage = (() => {
     hooks.click(event);
   }
   // Another filter keeps the first visible show, or gives its place to the next one that passes.
-  function setFilter(name, value) {
+  function setFilter(change) {
     release();
     const oldList = list(), position = anchorCard();
-    filters = {...filters, [name]: value};
+    filters = {...filters, ...change};
     store(FILTER_KEY, JSON.stringify(filters));
     const nextList = list();
     noPast = false;
@@ -677,6 +681,11 @@ const GuidePage = (() => {
     if (top) {onTop = true; window.scrollTo(0, 0);}
     save();
     readCards();
+  }
+  // «Сбросить» clears the three filters and keeps the channel.
+  function reset() {
+    filter(false);
+    setFilter({watchlist: 'all', watched: 'all'});
   }
   // The «Особо жду» filter rewrites the current history entry and starts the view at now, on top of the page.
   function filter(on) {
@@ -712,14 +721,14 @@ const GuidePage = (() => {
     readCards();
   }
 
-  const filterRow = (name, label, choices) => `<div class="guide-filter" data-guide-filter="${name}"><span class="f-label">${label}</span><div class="f-seg" role="group" aria-label="${label}">`
-    + choices.map(([value, text]) => `<button type="button" value="${value}" aria-pressed="${value === 'all'}">${text}</button>`).join('')
-    + '</div><small class="guide-filter-note" hidden>сейчас недоступно</small></div>';
+  const filterRow = (name, label, control) => `<div class="guide-filter" data-guide-filter="${name}">${label}${control}<small class="guide-filter-note" hidden>сейчас недоступно</small></div>`;
+  const segmented = (name, label, choices) => filterRow(name, `<span class="f-label">${label}</span>`, `<div class="f-seg" role="group" aria-label="${label}">`
+    + choices.map(([value, text]) => `<button type="button" value="${value}" aria-pressed="${value === 'all'}">${text}</button>`).join('') + '</div>');
   function mount() {
     if (root.querySelector('.guide-feed')) return;
     root.innerHTML = '<div class="guide-workspace"><button type="button" class="guide-toggle" aria-expanded="false" aria-controls="guide-side"><span></span> · фильтры</button>'
-      + '<aside class="guide-side" id="guide-side" aria-label="Каналы и фильтры"><div class="f-head"><h2>Фильтры</h2></div><input type="search" class="facet-search guide-search" placeholder="Найти канал" aria-label="Найти канал">'
-      + FILTERS.map(([name, label]) => filterRow(name, label, CHOICES)).join('') + filterRow('anticipated', 'Особо жду', CHOICES.slice(0, 2)) + '<div class="guide-channels"></div></aside>'
+      + '<aside class="guide-side" id="guide-side" aria-label="Каналы и фильтры"><div class="f-head"><h2>Фильтры</h2><button type="button" class="reset" data-guide-reset disabled>Сбросить</button></div><input type="search" class="facet-search guide-search" placeholder="Найти канал" aria-label="Найти канал">'
+      + FILTERS.map(row => segmented(...row)).join('') + filterRow('anticipated', '', FilterUI.switchHTML('Особо жду')) + '<div class="guide-channels"></div></aside>'
       + '<div class="guide-main"><div class="guide-heading"><h1>Программа</h1><span class="guide-window"></span></div><div class="guide-channel-head"><h2 class="guide-channel-name"></h2><button type="button" class="guide-star" data-guide-favourite hidden></button><small class="guide-star-note" role="status" hidden></small></div><section class="guide-feed" aria-label="Показы"></section></div></div>';
     root.querySelector('.guide-search').addEventListener('input', event => {search = event.target.value; paintChannels();});
     root.addEventListener('click', onClick);
