@@ -1,11 +1,10 @@
 // AIR-651 / ADR 0216 decision 6a: read-only source adapters for the dormant multi-alias history reader.
 // GET /api/enrichment/history calls these adapters only while the Film/Person marker is open. Before open the legacy route does not.
 // A body reaches JavaScript only after the same read has proved its byte size and etag. R2 uses head, then get
-// conditioned on that etag, and text() only when the returned size and etag still match. D1 selects a body only in a
-// statement whose predicates still show the measured octet length, contiguous parts and a single etag. Octets are
-// SQLite LENGTH(CAST(x AS BLOB)) and TextEncoder bytes, never JavaScript or SQLite character length. Entry counts are
-// taken from that byte-bounded text with JSON.parse; a count over the cap withholds the value. The text is already
-// materialized by then. A document JSON.parse rejects, or a row that is not the stored shape, is unreadable.
+// conditioned on that etag, and text() only when the returned size and etag still match. Octets are TextEncoder bytes (SQLite
+// LENGTH(CAST(x AS BLOB)) in D1), never JavaScript or SQLite character length. Entry counts are taken from that byte-bounded
+// text with JSON.parse; a count over the cap withholds the value. The text is already materialized by then. A document
+// JSON.parse rejects, or a row that is not the stored shape, is unreadable. The Diary is read from the Stage B owner rows.
 // Recheck reads those facts again. It never replies with the token the first read remembered.
 // Prediction and profile bodies use the prediction domain's check: SHA-256 of the canonical parsed JSON, not the raw text.
 import {sha256Hex} from './sha256-sync.js';
@@ -23,7 +22,6 @@ export const HISTORY_SOURCE_KEYS={
 };
 export const historyRequestByteCeiling=()=>Object.values(HISTORY_SOURCE_LIMITS).reduce((sum,limit)=>sum+limit.maxBytes,0);
 const predictionsKey=id=>'enrichment/films/'+encodeURIComponent(String(id))+'/predictions.json';
-const OCTETS='LENGTH(CAST(body AS BLOB))';
 const absence=(kind,authority,generation)=>'absent:'+kind+':'+authority+'-g'+String(generation);
 const budgetError=()=>{const error=new Error('budget_exceeded');error.code='budget_exceeded';return error;};
 const isBudget=error=>error?.code==='budget_exceeded'||error?.cause?.code==='budget_exceeded';
@@ -45,7 +43,8 @@ async function all(db,sql,params=[]){return (await db.prepare(sql).bind(...param
 const parsedJson=text=>{try{return JSON.parse(text);}catch{return undefined;}};
 const objectValue=value=>value!==null&&typeof value==='object'&&!Array.isArray(value);
 
-function projectDiary(text,lids,maxScanned){
+// An entry belongs to the request by an authorized lid, or by its own film id (ADR 0275: a viewing without a lid).
+function projectDiary(text,lids,filmId,maxScanned){
  const value=parsedJson(text);
  if(!objectValue(value)||!objectValue(value.entries))return {invalid:true};
  const keys=Object.keys(value.entries);
@@ -55,7 +54,7 @@ function projectDiary(text,lids,maxScanned){
   const entry=value.entries[key];
   if(!objectValue(entry))return {invalid:true};
   const lid=typeof entry.identity?.value==='string'?entry.identity.value:null;
-  if(lids.includes(lid))Object.defineProperty(entries,key,{value:entry,enumerable:true,writable:true,configurable:true});
+  if(lids.includes(lid)||filmId&&entry.filmId===filmId)Object.defineProperty(entries,key,{value:entry,enumerable:true,writable:true,configurable:true});
  }
  return {scanned:keys.length,value:{...value,entries}};
 }
@@ -107,7 +106,7 @@ export function createFilmHistorySources(env,{predictionRead=null}={}){
  const ceiling=historyRequestByteCeiling();
  const admit=bytes=>{if(!integer(bytes)||acceptedBytes+bytes>ceiling)return false;acceptedBytes+=bytes;return true;};
  const dbOf=budget=>{if(!budget||typeof budget.take!=='function')throw budgetError();return countedDatabase(env.DB,budget);};
- let ratingsCache=null,predictionCache=null,ratingsMeta=null,stageBCache=null;
+ let ratingsCache=null,predictionCache=null,stageBCache=null;
  const diaryMarker=async db=>{
   if(stageBCache)return stageBCache;
   stageBCache=await stageBMarker({DB:db||env?.DB});
@@ -202,21 +201,11 @@ export function createFilmHistorySources(env,{predictionRead=null}={}){
   return {status:'recorded',token,bytes:measured,scanned,value};
  }
 
- async function ratingsFacts(db,key){
-  if(!ratingsMeta){
-   const rows=await all(db,`SELECT key, COUNT(*) AS parts, COALESCE(SUM(${OCTETS}),0) AS bytes, MIN(etag) AS etagMin, MAX(etag) AS etagMax, COUNT(DISTINCT etag) AS etags, MIN(part) AS minPart, MAX(part) AS maxPart, COALESCE(SUM(part),0) AS partSum FROM ratings_document WHERE key IN (?,?) GROUP BY key`,[HISTORY_SOURCE_KEYS.diaryHistory,HISTORY_SOURCE_KEYS.diaryState]);
-   ratingsMeta=new Map(rows.map(row=>{
-    const parts=Number(row.parts)||0;
-    return [row.key,{parts,bytes:Number(row.bytes)||0,etagMin:row.etagMin??null,etagMax:row.etagMax??null,etags:Number(row.etags)||0,contiguous:parts>0&&Number(row.minPart)===0&&Number(row.maxPart)===parts-1&&Number(row.partSum)===parts*(parts-1)/2}];
-   }));
-  }
-  return ratingsMeta.get(key)||{parts:0,bytes:0,etagMin:null,etagMax:null,etags:0,contiguous:false};
- }
  async function diaryOwnedDocument(kind,key,budget,limits,project){
   const {db,authority}=await ratingsAuthority(budget,true);
   if(authority.tables&&!authority.ready)throw domainError('ratings_domain_not_authoritative');
+  // AIR-1039: the pre-flip document readers are retired; without a recorded, open Stage B the Diary has no source.
   const marker=await diaryMarker(db);
-  if(marker.authority==='legacy')return ratingsDocument(kind,key,budget,limits,project);
   if(marker.authority!=='d1')throw domainError('ratings_domain_unavailable');
   const owned=await readStageBOwned({DB:db||env?.DB},key);
   const generation=authority.generation;
@@ -229,26 +218,6 @@ export function createFilmHistorySources(env,{predictionRead=null}={}){
   if(projected.invalid)return unreadable(token);
   if(projected.over||projected.scanned>limits.maxScanned)return {status:'over_cap',token,bytes,scanned:projected.scanned};
   return {status:'recorded',token,bytes,scanned:projected.scanned,value:projected.value};
- }
- async function ratingsDocument(kind,key,budget,limits,project){
-  const {db,authority}=await ratingsAuthority(budget,true);
-  if(authority.tables&&!authority.ready)throw domainError('ratings_domain_not_authoritative');
-  if(!authority.ready)return readText(kind,key,limits,project);
-  const meta=await ratingsFacts(db,key);
-  const generation=authority.generation;
-  if(!meta.parts)return {status:'missing',token:absence(kind,'ratings',generation),bytes:0,scanned:0,value:null};
-  if(!integer(meta.bytes)||!etagOf(meta.etagMin)||meta.etags!==1||meta.etagMin!==meta.etagMax||!meta.contiguous)return unreadable('unreadable:ratings:measure');
-  const token='d1:'+meta.etagMin+':'+generation+':'+meta.parts+':'+meta.bytes;
-  if(meta.bytes>limits.maxBytes||!admit(meta.bytes))return {status:'over_cap',token,bytes:meta.bytes,scanned:0};
-  const rows=await all(db,`SELECT part, body, etag FROM ratings_document WHERE key=? AND (SELECT COUNT(*) FROM ratings_document WHERE key=?)=? AND (SELECT COUNT(DISTINCT etag) FROM ratings_document WHERE key=?)=1 AND (SELECT MIN(etag) FROM ratings_document WHERE key=?)=? AND (SELECT COALESCE(SUM(${OCTETS}),0) FROM ratings_document WHERE key=?)<=? ORDER BY part`,[key,key,meta.parts,key,key,meta.etagMin,key,meta.bytes]);
-  if(!rows.length)return unreadable('unreadable:ratings:moved');
-  if(rows.length!==meta.parts||rows.some((row,index)=>Number(row.part)!==index||row.etag!==meta.etagMin))return unreadable('unreadable:ratings:measure');
-  const text=rows.map(row=>row.body).join('');
-  if(utf8(text)!==meta.bytes)return unreadable(token);
-  const projected=project(text,limits.maxScanned);
-  if(projected.invalid)return unreadable(token);
-  if(projected.over||projected.scanned>limits.maxScanned)return {status:'over_cap',token,bytes:meta.bytes,scanned:projected.scanned};
-  return {status:'recorded',token,bytes:meta.bytes,scanned:projected.scanned,value:projected.value};
  }
  async function readText(kind,key,limits,project){
   const opened=await openObject(env.BUCKET,key,limits,admit,kind);
@@ -380,7 +349,7 @@ export function createFilmHistorySources(env,{predictionRead=null}={}){
    const token=sha256Hex(JSON.stringify({generation:authority.profileGeneration,version:row.version,profileHash:row.profileHash,contentSha256:row.contentSha256,etag:opened.token,bytes:opened.bytes}));
    return {status:'recorded',token,bytes,scanned:1,value:{...parsed,version:row.version,profileHash:row.profileHash}};
   });},
-  async diaryHistory({lids},{budget,limits}){return paid(()=>diaryOwnedDocument('diaryHistory',HISTORY_SOURCE_KEYS.diaryHistory,budget,limits,(text,max)=>projectDiary(text,lids,max)));},
+  async diaryHistory({lids,filmId=null},{budget,limits}){return paid(()=>diaryOwnedDocument('diaryHistory',HISTORY_SOURCE_KEYS.diaryHistory,budget,limits,(text,max)=>projectDiary(text,lids,filmId,max)));},
   async diaryState(_args,{budget,limits}){return paid(()=>diaryOwnedDocument('diaryState',HISTORY_SOURCE_KEYS.diaryState,budget,limits,text=>{try{return {scanned:1,value:JSON.parse(text)};}catch{return {invalid:true};}}));},
   async predictionVersion({record},{limits}){return paid(async()=>{
    const key=record?.r2Key;
@@ -396,12 +365,13 @@ export function createFilmHistorySources(env,{predictionRead=null}={}){
   });},
   async recheck(list,{budget,limits}){return paid(async()=>{
    // One fresh prediction-authority read for this phase, then reused for every alias and the profile. The ratings marker is not read again here:
-   // readRatings re-reads mode, cutover and generation in its after-statement, which runs after this phase and fails the history when that marker moved.
-   predictionCache=null;ratingsMeta=null;stageBCache=null;
+   // the ratings fence of the history (the relational rows) re-reads mode, cutover and generation after this phase and fails when that marker moved.
+   predictionCache=null;stageBCache=null;
    // The old prediction authority is read only when a legacy prediction or profile item needs it: a film_id request never depends on it.
    if(env?.DB&&list.some(item=>item.source==='predictions'||item.source==='profile'))await predictionAuthority(budget,true);
-   // On the relational route an ordinary Personal read failure is that item's typed unreadable token, never a failure of the Predictions readback; a budget refusal always propagates.
-   const contained=list.some(item=>item.source==='filmPredictions');
+   // In a list that also reads Predictions back (either route) an ordinary Personal read failure is that item's typed unreadable token, never a failure of the Predictions readback; a budget refusal always propagates.
+   const personal=item=>item.source==='legacyLog'||item.source==='diaryHistory'||item.source==='diaryState';
+   const contained=list.some(item=>item.source==='filmPredictions'||item.source==='predictions');
    const tokens=[];let bytes=0,scanned=0;
    for(const item of list){
     const remain={maxBytes:Math.max(0,limits.maxBytes-bytes),maxScanned:Math.max(0,limits.maxScanned-scanned)};
@@ -437,25 +407,18 @@ export function createFilmHistorySources(env,{predictionRead=null}={}){
       const key=HISTORY_SOURCE_KEYS[item.source];
       const {db,authority}=await ratingsAuthority(budget,true);
       if(authority.tables&&!authority.ready)throw domainError('ratings_domain_not_authoritative');
-      if(!authority.ready)return sameObject(item.source,key,item);
       const marker=await diaryMarker(db);
-      if(marker.authority==='unavailable')throw domainError('ratings_domain_unavailable');
-      if(marker.authority==='d1'){
-       const owned=await readStageBOwned({DB:db},key);
-       if(owned.value==null)return {status:'missing',token:absence(item.source,'ratings',authority.generation),bytes:0,scanned:0};
-       const bytes=utf8(JSON.stringify(owned.value));
-       return {status:'recorded',token:'d1:'+(owned.etag||'none')+':'+authority.generation+':1:'+bytes,bytes:0,scanned:1};
-      }
-      const meta=await ratingsFacts(db,key);
-      if(!meta.parts)return {status:'missing',token:absence(item.source,'ratings',authority.generation),bytes:0,scanned:0};
-      if(meta.etags!==1||meta.etagMin!==meta.etagMax||!etagOf(meta.etagMin)||!meta.contiguous)return unreadable('unreadable:ratings:measure');
-      return {status:'recorded',token:'d1:'+meta.etagMin+':'+authority.generation+':'+meta.parts+':'+meta.bytes,bytes:0,scanned:meta.parts};
+      if(marker.authority!=='d1')throw domainError('ratings_domain_unavailable');
+      const owned=await readStageBOwned({DB:db},key);
+      if(owned.value==null)return {status:'missing',token:absence(item.source,'ratings',authority.generation),bytes:0,scanned:0};
+      const bytes=utf8(JSON.stringify(owned.value));
+      return {status:'recorded',token:'d1:'+(owned.etag||'none')+':'+authority.generation+':1:'+bytes,bytes:0,scanned:1};
      }
      if(item.source==='legacyLog')return sameObject('legacyLog',HISTORY_SOURCE_KEYS.legacyLog,item);
      if(item.source==='predictionVersion')return sameObject('predictionVersion',item.key,item);
      return unreadable('unreadable:recheck:source');
     };
-    const again=await (contained&&item.source!=='filmPredictions'&&item.source!=='predictionRoute'?readItem().catch(error=>{if(isBudget(error))throw error;return unreadable('unreadable:recheck:personal');}):readItem());
+    const again=await (contained&&personal(item)?readItem().catch(error=>{if(isBudget(error))throw error;return unreadable('unreadable:recheck:personal');}):readItem());
     bytes+=again.bytes||0;scanned+=again.scanned||0;
     tokens.push({source:item.source,key:item.key,status:again.status,token:again.token});
     if(bytes>limits.maxBytes||scanned>limits.maxScanned)return {tokens,bytes,scanned};

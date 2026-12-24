@@ -1,5 +1,9 @@
 import fs from 'node:fs';
 
+// The names a scope hands over: every `export function|async function|const|class`. AIR-816: a class was left out, so `UpstreamCooldownSkip` was undefined in the Worker and `error instanceof undefined` threw a TypeError.
+// Not seen here: a destructured `export const {a}=…` and a renamed `export {a as b}`; tests/worker-bundle-scope-names.mjs fails when a scope is asked for a name it does not hand over.
+const exportedNames=source=>[...source.matchAll(/^export\s+(?:(?:async\s+)?function|const|class)\s+([A-Za-z0-9_]+)/gm)].map(match=>match[1]);
+
 // AIR-275 phase 2 (ADR 0056): a file shared with the offline tools runs in its own scope, so its helpers cannot collide with
 // Worker names. An ES module gives its exports; a plain script names what it hands over. Neither may import anything.
 // A module that imports one already-scoped binding. The replacement runs in the Worker scope, where that binding exists.
@@ -7,14 +11,14 @@ export function scopedReplacing(file,name,replacement){
  let first=true;
  let source=fs.readFileSync(file,'utf8').replace(/^\s*import\s+\{[^}]+\}\s+from\s+['"][^'"]+['"];?\r?\n/gm,()=>{const out=first?replacement:'';first=false;return out;});
  if(/^\s*import\s/m.test(source)||/^export\s*\{/m.test(source))throw new Error(file+' cannot be bundled: it imports or re-exports');
- const exported=[...source.matchAll(/^export\s+(?:async\s+)?(?:function|const)\s+([A-Za-z0-9_]+)/gm)].map(match=>match[1]);
+ const exported=exportedNames(source);
  if(!exported.length)throw new Error(file+' hands over nothing');
  return 'const '+name+'=(()=>{\n'+source.replace(/^export\s+/gm,'')+'\nreturn {'+exported.join(',')+'};\n})();';
 }
 export function scoped(file,name,names){
  const source=fs.readFileSync(file,'utf8');
  if(/^\s*import\s/m.test(source)||/^export\s*\{/m.test(source))throw new Error(file+' cannot be bundled: it imports or re-exports');
- const exported=names||[...source.matchAll(/^export\s+(?:async\s+)?(?:function|const)\s+([A-Za-z0-9_]+)/gm)].map(match=>match[1]);
+ const exported=names||exportedNames(source);
  if(!exported.length)throw new Error(file+' hands over nothing');
  return 'const '+name+'=(()=>{\n'+source.replace(/^export\s+/gm,'')+'\nreturn {'+exported.join(',')+'};\n})();';
 }
@@ -32,9 +36,9 @@ export function scopePersonIdentity(files=['src/domain/canonical-person.js','src
 }
 
 // AIR-374 P3c: a canonical producer module that imports several already-scoped bindings. EVERY single-line import is removed and `preamble` (destructuring of the scopes already in the Worker) takes its place, so the module sees the same
-// names it has offline. `export {a,b};` re-export lines are dropped and `a`/`b` are handed over too (they must be bindings of the scope or of the preamble). The scope exports every `export function|const|async function`.
+// names it has offline. `export {a,b};` re-export lines are dropped and `a`/`b` are handed over too (they must be bindings of the scope or of the preamble). The scope exports every `export function|const|async function|class`.
 // AIR-648: `options.transform(source)` rewrites the source BEFORE the import checks (a module with a Node-only loader supplies the Worker binding instead; any import left after it still fails the build), and
-// `options.extra` names exports the three declaration kinds above cannot see (an `export class`). Both default to nothing, so every other caller is unchanged.
+// `options.extra` names exports the declaration kinds above cannot see. Both default to nothing, so every other caller is unchanged.
 export function scopedImports(file,name,preamble,options={}){
  const original=options.transform?options.transform(fs.readFileSync(file,'utf8')):fs.readFileSync(file,'utf8');
  // AIR-532: every name the module IMPORTS and then USES must be supplied by `preamble`, otherwise the Worker scope has no such binding and the call is a ReferenceError at runtime
@@ -48,7 +52,7 @@ export function scopedImports(file,name,preamble,options={}){
  if(/^\s*import\s/m.test(source))throw new Error(file+' cannot be bundled: an import is not a single-line named import');
  const reexported=[];
  source=source.replace(/^export\s*\{([^}]+)\};?\r?\n/gm,(_,names)=>{reexported.push(...names.split(',').map(item=>item.trim()).filter(Boolean));return '';});
- const exported=[...new Set([...[...source.matchAll(/^export\s+(?:async\s+)?(?:function|const)\s+([A-Za-z0-9_]+)/gm)].map(match=>match[1]),...reexported,...(options.extra||[])])];
+ const exported=[...new Set([...exportedNames(source),...reexported,...(options.extra||[])])];
  if(!exported.length)throw new Error(file+' hands over nothing');
  return 'const '+name+'=(()=>{\n'+preamble+'\n'+source.replace(/^export\s+/gm,'')+'\nreturn {'+exported.join(',')+'};\n})();';
 }
@@ -70,6 +74,11 @@ export function scopedIdentityEvidence(){
  return scoped('src/identity-evidence-vocabulary.js','IdentityEvidenceVocabulary')+'\n'+scopedImports('src/identity-evidence.js','IdentityEvidence','const {POLARITIES,ROUTES,METHODS,ORIGINS,HISTORICAL_INFERRED_RULE}=IdentityEvidenceVocabulary;\nconst {assertWritable,database,failed,one,readAuthority}=FilmPersonAuthority;\nconst {fenced}=CanonicalMutations;\nconst {RETRY_POLICY,defineOperation,digestOf,receiptedWrite,requestIdOf}=CanonicalReceipts;')+'\n'+scopedImports('src/identity-evidence-fence.js','IdentityEvidenceFence','const {database,failed,many,one,reuseSchemaFact}=FilmPersonAuthority;')+'\n'+scopedImports('src/identity-evidence-writer.js','IdentityEvidenceWriter','const {database,failed,many,one}=FilmPersonAuthority;\nconst {fenced}=CanonicalMutations;\nconst {evidenceKeyOf,normalizeEvidence,KNOWN_ALIAS_SCOPES}=IdentityEvidence;\nconst {FENCED_WRITERS,claimFence,readFenceDefinitions,readFenceStatus}=IdentityEvidenceFence;')+'\n'+scopedImports('src/discovery-owner-evidence.js','DiscoveryOwnerEvidence','const {evidenceKeyOf,normalizeEvidence}=IdentityEvidence;\nconst {ABSENT,domainEvidenceStatements,identityEvidenceControlStatus,planDomainEvidence}=IdentityEvidenceWriter;\nconst {HISTORY_WRITER_CONTROL,historyFence,readFenceStatus}=IdentityEvidenceFence;');
 }
 
+// AIR-982: the owner-only Person search index operator and the S3 planner it runs. `FilmPersonAuthority`, `PersonSearchIndex`, `PersonSearchIndexWriter` and `CanonicalMutations` must already be in scope.
+export function scopedPersonSearchOperator(){
+ return scopedImports('src/person-search-index-reconciler.js','PersonSearchIndexReconciler','const {failed,many,one}=FilmPersonAuthority;\nconst {buildPersonSearchRows}=PersonSearchIndex;\nconst {personSearchIndexSchemaState,personSearchInputsOf,planPersonSearchUnit,readPersonSearchWorld}=PersonSearchIndexWriter;\nconst {fenced}=CanonicalMutations;')+'\n'
+  +scopedImports('src/person-search-index-operator.js','PersonSearchIndexOperator','const {many,one}=FilmPersonAuthority;\nconst {fenced}=CanonicalMutations;\nconst {personSearchIndexSchemaState}=PersonSearchIndexWriter;\nconst {PERSON_SEARCH_BUILDER_VERSION}=PersonSearchIndex;\nconst {evaluatePersonSearchActivationGate,planPersonSearchBackfillPage,readPersonSearchMarker}=PersonSearchIndexReconciler;');
+}
 // AIR-617: the Discovery authority now calls the identity evidence writer, so a test world that loads the authority needs the layers scoped in front of it. `run` is `script=>vm.runInContext(script,world)`.
 // A world that already holds `FilmPersonAuthority` (it loads it for its own reasons) keeps that copy.
 export function loadDiscoveryAuthority(run){
@@ -87,13 +96,20 @@ export function loadDiscoveryAuthority(run){
  leaf('FilmOwnerEvidence',scopedImports('src/film-owner-evidence.js','FilmOwnerEvidence','const {database,failed,many,one}=FilmPersonAuthority;\nconst {ownerCandidatesFromEntries}=LocalizationResolution;\nconst {digestOf}=CanonicalDigest;'));
  leaf('FilmSearch',scoped('src/domain/film-search.js','FilmSearch'));
  leaf('FilmSearchIndex',scopedImports('src/domain/film-search-index.js','FilmSearchIndex','const {normalizeFilmSearchText}=FilmSearch;'));
+ leaf('PersonNamePolicy',scoped('src/domain/person-name-policy.js','PersonNamePolicy'));
+ leaf('CanonicalPersonReadModel',scopedImports('src/domain/canonical-person-read-model.js','CanonicalPersonReadModel','const {candidateOfFact,compareCandidates,displayable,evidenceOf,rankOf,tierOf}=PersonNamePolicy;'));
+ leaf('PersonSearchIndex',scopedImports('src/domain/person-search-index.js','PersonSearchIndex','const {normalizeFilmSearchText}=FilmSearch;'));
+ leaf('PersonSearchIndexWriter',scopedImports('src/person-search-index-writer.js','PersonSearchIndexWriter','const {failed,many}=FilmPersonAuthority;\nconst {PERSON_SEARCH_MAX_NAMES,buildPersonSearchRows,planPersonSearchReplace}=PersonSearchIndex;\nconst {groupOfFact,nameFactOf,originalName,preferredName}=CanonicalPersonReadModel;\nconst {declaredLanguage}=LocalizationResolution;'));
  leaf('FilmSearchIndexWriter',scopedImports('src/film-search-index-writer.js','FilmSearchIndexWriter','const {many,one}=FilmPersonAuthority;\nconst {buildFilmSearchRows,filmSearchUnitExact,planFilmSearchKeepConditions,planFilmSearchReplace,planFilmSearchReplaceMany,D1_MAX_BOUND_PARAMETERS,D1_MAX_ROW_BYTES,D1_MAX_STATEMENT_BYTES}=FilmSearchIndex;\nconst {ACTIVE_FILM_TITLE_POLICY,FILM_TITLE_POLICY}=FilmTitlePolicy;'));
  leaf('FilmSearchIndexUnit',scopedImports('src/film-search-index-unit.js','FilmSearchIndexUnit','const {database,failed,many,readAuthority}=FilmPersonAuthority;\nconst {filmSearchIndexSchemaState,isMergedRowOverflow,mergedNameStatements,nameInputsAfter,planFilmIndexMaintained,planFilmIndexRemoval,planFilmIndexUnitsPacked,readFilmNameInputs,readFilmSearchStoredUnit}=FilmSearchIndexWriter;\nconst {localizationInputsFromRows,ownerCandidatesFromEntries,resolveFilmTitle}=LocalizationResolution;\nconst {EVIDENCE_PROOF_EDGES,EVIDENCE_PROOF_LINKS,EVIDENCE_READ_IDS,EVIDENCE_READ_PAGE,ownerEvidenceStatements,readOwnerReviewToken}=FilmOwnerEvidence;'));
  if(run('typeof PersonIdentity')==='undefined')run(scopePersonIdentity());
  if(run('typeof PersonKeys')==='undefined')run(scopedImports('src/canonical-person-key.js','PersonKeys','const {database,failed,many,one,peekSchemaFact,rememberSchemaFact}=FilmPersonAuthority;'));
  run(scopedImports('src/canonical-person-shadow.js','PersonShadow','const {database,failed,many,one}=FilmPersonAuthority;\nconst canonicalPersons=(...args)=>PersonIdentity.canonicalPersons(...args);\nconst {OBTAINED,claimsOfKeys,claimsOfList,isNativeRow,nativeKeyOf,normalizeShadowRecords,readPersonSchema,recordWriteStatements,typedLegacyKey,validKey}=PersonKeys;'));
  run(scopedImports('src/film-discovery-order.js','FilmDiscoveryOrder','const {database,failed,many,one}=FilmPersonAuthority;\nconst {digestOf}=CanonicalDigest;'));
- run(scopedImports('src/canonical-mutations.js','CanonicalMutations','const {assertWritable,database,dropGateReuse,failed,many,one,readAuthority,readWriterGate}=FilmPersonAuthority;\nconst {bindProducerFence,fenceStatements}=ProducerFence;\nconst {readControl,reconcileMetadata}=FilmMetadataProvenance;\nconst {mergeIndexRefusal,planFilmSearchIndexUnit,planFilmSearchMergeUnit}=FilmSearchIndexUnit;\nconst {assertNoCreditConflict,creditShadowStatements,mergeFilmShadowStatements,personShadowStatements,plannedHolderOf,readShadowPlan}=PersonShadow;\nconst {discoveryOrderMergeStatement}=FilmDiscoveryOrder;'));
+ leaf('PersonalUpdated',scopedImports('src/personal-updated.js','PersonalUpdated','const {database}=FilmPersonAuthority;'));
+ leaf('FilmAnticipation',scopedImports('src/film-anticipation.js','FilmAnticipation','const {database,many,one}=FilmPersonAuthority;\nconst madridDayKey=(...args)=>OrchestrationPolicy.madridDayKey(...args);'));
+ run(scopedImports('src/canonical-mutations.js','CanonicalMutations','const {assertWritable,database,dropGateReuse,failed,many,one,readAuthority,readWriterGate}=FilmPersonAuthority;\nconst {bindProducerFence,fenceStatements}=ProducerFence;\nconst {readControl,reconcileMetadata}=FilmMetadataProvenance;\nconst {mergeIndexRefusal,planFilmSearchIndexUnit,planFilmSearchMergeUnit}=FilmSearchIndexUnit;\nconst {assertNoCreditConflict,creditShadowStatements,mergeFilmShadowStatements,personShadowStatements,plannedHolderOf,readCreditAdmissionModel,readShadowPlan,shadowAliasRowsOf}=PersonShadow;\nconst {personSearchIndexPresent,personSearchIndexUnplanned,planPersonSearchMaintenance}=PersonSearchIndexWriter;\nconst {discoveryOrderMergeStatement}=FilmDiscoveryOrder;\nconst {anticipationMergeStatements}=FilmAnticipation;\nconst {personalMergeStatements}=PersonalUpdated;'));
+ run(scopedPersonSearchOperator());
  run(scopedImports('src/canonical-receipt-measure.js','CanonicalReceiptMeasure','const {failed,many,one}=FilmPersonAuthority;\nconst {fenced}=CanonicalMutations;'));
  run(scopedImports('src/canonical-receipts.js','CanonicalReceipts','const {assertWritable,database,dropGateReuse,failed,many,one,readAuthority,readWriterGate,reuseSchemaFact}=FilmPersonAuthority;\nconst {fenced}=CanonicalMutations;\nconst {isMeasuredScope,measureSchemaPresent,settledMeasure}=CanonicalReceiptMeasure;\nconst {canonicalJson,digestOf}=CanonicalDigest;'));
  run(scopedIdentityEvidence());
@@ -102,18 +118,18 @@ export function loadDiscoveryAuthority(run){
 
 // AIR-648: the shared Film resolver, the FilmAggregateV1 sections, the stage-5 readiness (pure derivation, prediction evidence reader, composition) and the multi-alias history, scoped into the Worker bundle (DORMANT: no route names them until the owner-approved
 // activation). One definition serves the Worker and every test that loads them. All four go through scopedImports, so the AIR-532 check (a name the module imports and uses must be supplied
-// by the preamble) applies to each. The history module loads three plain domain scripts through node:fs/node:vm offline; the Worker already holds those scripts as globals (film-history.js,
-// prediction-versions.js and the LetterboxdFacts scope), so `historyLoader` replaces exactly those declarations with bindings to the same globals and fails the build if the source stops matching.
-// This scope must come AFTER src/letterboxd-facts.js in the bundle (its LetterboxdFacts const is read when the scope runs). `export class` is not one of the declaration kinds
+// by the preamble) applies to each. The history module loads two plain domain scripts through node:fs/node:vm offline; the Worker already holds those scripts as globals (film-history.js,
+// prediction-versions.js), so `historyLoader` replaces exactly those declarations with bindings to the same globals and fails the build if the source stops matching.
+// `export class` is not one of the declaration kinds
 // scopedImports sees, so each class a module exports is handed over explicitly (FilmAggregateInvalid, the typed invalid-request error).
 const exportedClasses=file=>[...fs.readFileSync(file,'utf8').matchAll(/^export\s+class\s+([A-Za-z0-9_]+)/gm)].map(match=>match[1]);
 function historyLoader(source){
- const loader=/^const legacy=vm\.runInNewContext\([^\n]*\n[^\n]*compareHistoryEvents\}\)',\{\}\);\r?\nconst letterboxdFacts=vm\.runInNewContext\([^\n]*\r?\nconst versionRule=vm\.runInNewContext\([^\n]*\r?\n/m;
+ const loader=/^const legacy=vm\.runInNewContext\([^\n]*\n[^\n]*compareHistoryEvents\}\)',\{\}\);\r?\nconst versionRule=vm\.runInNewContext\([^\n]*\r?\n/m;
  const alias=/^export \{eventIdOf as historyEventId\};\r?\n/m;
  for(const [pattern,label] of [[loader,'the domain-script loader'],[alias,'the historyEventId re-export'],[/^import fs from 'node:fs';\r?\n/m,"import fs"],[/^import vm from 'node:vm';\r?\n/m,"import vm"]])
   if(!pattern.test(source))throw new Error('src/film-history-aggregate.js: '+label+' no longer matches the Worker replacement');
  return source
-  .replace(loader,'const legacy={historyTime,historyValue,predictionHistoryEvent,ratingHistoryEvent,legacyRatingEvent,diaryViewingEvent,compareHistoryEvents};\nconst letterboxdFacts=LetterboxdFacts;\nconst versionRule={predictionVersionLinked};\n')
+  .replace(loader,'const legacy={historyTime,historyValue,predictionHistoryEvent,ratingHistoryEvent,legacyRatingEvent,diaryViewingEvent,compareHistoryEvents};\nconst versionRule={predictionVersionLinked};\n')
   .replace(alias,'const historyEventId=eventIdOf;\nexport {historyEventId};\n')
   .replace(/^import fs from 'node:fs';\r?\n/m,'').replace(/^import vm from 'node:vm';\r?\n/m,'');
 }
@@ -150,23 +166,25 @@ export function scopedFilmAggregate(){
  const resolver='src/film-aggregate-resolver.js',aggregate='src/film-aggregate.js',history='src/film-history-aggregate.js';
  return scoped('src/sha256-sync.js','Sha256Sync')+'\n'
   +scopedImports('src/claim-ledger-veto.js','ClaimLedgerVeto','const {failed,one}=FilmPersonAuthority;\nconst {HISTORICAL_INFERRED_RULE}=IdentityEvidenceVocabulary;')+'\n'
-  +scopedImports(resolver,'FilmAggregateResolver','const {sha256Hex}=Sha256Sync;\nconst {database,many,readAuthority,readBatch}=FilmPersonAuthority;\nconst {classifyClaimLedger}=ClaimLedgerVeto;\nconst {ledgerRowShapeValid}=IdentityEvidenceVocabulary;',{extra:exportedClasses(resolver)})+'\n'
+  +scopedImports(resolver,'FilmAggregateResolver','const {sha256Hex}=Sha256Sync;\nconst {database,many,readAuthority,readAuthorityWith,readBatch}=FilmPersonAuthority;\nconst {classifyClaimLedger}=ClaimLedgerVeto;\nconst {ledgerRowShapeValid}=IdentityEvidenceVocabulary;',{extra:exportedClasses(resolver)})+'\n'
   // AIR-848: the availability binder (publish attachment plans, Discovery late attachment) reads the resolver's guard and batch; PublishedEpg and DiscoveryAuthority, scoped earlier, late-bind it by name.
   +scopedImports('src/availability-binding.js','AvailabilityBinding','const {resolveFilmIdentityBatch,createStatementBudget,captureGuardPayload,captureGuardSql}=FilmAggregateResolver;\nconst {database,many,one}=FilmPersonAuthority;')+'\n'
-  +scopedImports(aggregate,'FilmAggregate','const {sha256Hex}=Sha256Sync;\nconst {CREDIT_SELECTION_SQL,database}=FilmPersonAuthority;\nconst {declaredLanguage,localizationInputsFromRows,ownerCandidatesFromEntries,resolveFilmTitle}=LocalizationSources;\nconst {canonicalCreditName}=CanonicalPersonReadModel;\nconst {readFilmAggregateIdentity,REQUEST_STATEMENT_BUDGET,FILM_AGGREGATE_CONTRACT}=FilmAggregateResolver;\nconst {COHORT_SQL,MISSING_LID_ADMISSION,predictionEligibility}=PredictionLidOnly;',{extra:exportedClasses(aggregate)})+'\n'
+  // AIR-849/AIR-853: the by-film availability reader and the aggregate's `availability` section over it, in front of the aggregate. `FilmAvailability` is scoped by build.mjs just before this call.
+  +scopedImports('src/availability-reader.js','AvailabilityReader','const {database,many,one,readAuthority,readBatch}=FilmPersonAuthority;\nconst {resolveFilmIdentityBatch,createStatementBudget,parseTypedFilmId,IDENTITY_MAX_FILMS,IDENTITY_MAX_REDIRECT_HOPS,IDENTITY_MAX_ROUNDS,captureGuardPayload,captureGuardSql,heldIdentityRead,identityOfSet,identitySetSpecs,IDENTITY_GATE_STATEMENTS,IDENTITY_SET_STATEMENTS}=FilmAggregateResolver;\nconst {sha256Hex}=Sha256Sync;\nconst {filmAvailability,AVAILABILITY_ARCHIVE_MS,AVAILABILITY_SOON_MS}=FilmAvailability;\nconst {carryRunSql,effectiveRowsOf}=PublishedEpg;')+'\n'
+  +scopedImports('src/availability-section.js','AvailabilitySection','const {availabilityOfResolution}=AvailabilityReader;\nconst {one}=FilmPersonAuthority;')+'\n'
+  +scopedImports(aggregate,'FilmAggregate','const {sha256Hex}=Sha256Sync;\nconst {CREDIT_SELECTION_SQL,database}=FilmPersonAuthority;\nconst {declaredLanguage,localizationInputsFromRows,ownerCandidatesFromEntries,resolveFilmTitle}=LocalizationSources;\nconst {canonicalCreditName}=CanonicalPersonReadModel;\nconst {readFilmAggregateIdentity,REQUEST_STATEMENT_BUDGET,FILM_AGGREGATE_CONTRACT}=FilmAggregateResolver;\nconst {COHORT_SQL,MISSING_LID_ADMISSION,predictionEligibility}=PredictionLidOnly;\nconst {availabilitySectionByFilmId}=AvailabilitySection;\n// WatchlistD1 is scoped later in the bundle, so both are bound when called.\nconst filmMembershipStatement=(...args)=>WatchlistD1.filmMembershipStatement(...args);\nconst filmMembershipSection=(...args)=>WatchlistD1.filmMembershipSection(...args);',{extra:exportedClasses(aggregate)})+'\n'
   +scoped('src/film-readiness.js','FilmReadiness')+'\n'
   +scopedImports('src/domain/film-dimension-parity.js','FilmDimensionParity','const {isOwnerProjection,resolveFilmTitle}=LocalizationSources;')+'\n'
   +scopedImports('src/film-readiness-reader.js','FilmReadinessReader','const {sha256Hex}=Sha256Sync;\nconst {database}=FilmPersonAuthority;\nconst {countedDatabase,fenceOf,row,digestOf,aliases,pointerRow}=FilmAggregate;\nconst {predictionEvidence}=FilmReadiness;\nconst {predictionFacts}=FilmDimensionParity;')+'\n'
   +scopedImports('src/film-readiness-composition.js','FilmReadinessComposition','const {readFilmAggregate,readSections,countedDatabase,aliases}=FilmAggregate;\nconst {database}=FilmPersonAuthority;\nconst {readFilmAggregateIdentity,REQUEST_STATEMENT_BUDGET}=FilmAggregateResolver;\nconst {deriveReadiness,predictionEvidence}=FilmReadiness;\nconst {beginPredictionEvidence,finishPredictionEvidence}=FilmReadinessReader;')+'\n'
   +scoped('src/film-readiness-binding.js','FilmReadinessBinding')+'\n'
   +scopedImports('src/film-aggregate-route.js','FilmAggregateRoute','const {handleFilmAggregateRequest}=FilmAggregate;\nconst {readFilmReadiness}=FilmReadinessComposition;\nconst {workerPredictionReader}=FilmReadinessBinding;')+'\n'
-  +scopedImports(history,'FilmHistoryAggregate','const {sha256Hex}=Sha256Sync;\nconst {database}=FilmPersonAuthority;\nconst {readFilmAggregateIdentity,REQUEST_STATEMENT_BUDGET}=FilmAggregateResolver;\nconst {aliases:authorizedAliases,readRatings,countedDatabase}=FilmAggregate;',{transform:historyLoader,extra:exportedClasses(history)})+'\n'
-  +scoped('src/catalog-film-aggregate.js','CatalogFilmAggregate');
+  +scopedImports(history,'FilmHistoryAggregate','const {sha256Hex}=Sha256Sync;\nconst {database}=FilmPersonAuthority;\nconst {readFilmAggregateIdentity,REQUEST_STATEMENT_BUDGET}=FilmAggregateResolver;\nconst {aliases:authorizedAliases,countedDatabase,fenceOf}=FilmAggregate;\n// The Personal scopes follow this one in the bundle, so the reader is bound when it is called.\nconst readPersonalRatingHistory=(...args)=>PersonalRatingHistory.readPersonalRatingHistory(...args);',{transform:historyLoader,extra:exportedClasses(history)});
 }
 
 // AIR-816 D8a live poster switch: scoped after FilmReadiness / FilmMetadataProvenance / CatalogEnrichmentPlan exist.
 export function scopedCanonicalPosters(){
  return scopedImports('src/canonical-poster-verdict.js','CanonicalPosterVerdict','const {normalizeValue,valueDigest}=FilmMetadataProvenance;')+'\n'
   +scopedImports('src/canonical-typed-absence.js','CanonicalTypedAbsence','const {anchorDigest,applicableSources,computeAnchors}=CatalogEnrichmentPlan;')+'\n'
-  +scopedImports('src/canonical-poster-read.js','CanonicalPosterRead','const {canonicalPosterVerdict,displayablePosterUrl}=CanonicalPosterVerdict;\nconst {typedPosterAbsence}=CanonicalTypedAbsence;\nconst {usableCoreField}=FilmReadiness;');
+  +scopedImports('src/canonical-poster-read.js','CanonicalPosterRead','const {canonicalPosterVerdict,displayablePosterUrl}=CanonicalPosterVerdict;\nconst {typedPosterAbsence}=CanonicalTypedAbsence;\nconst {usableCoreField}=FilmReadiness;\nconst {database,readAuthority,readServedMarker}=FilmPersonAuthority;');
 }

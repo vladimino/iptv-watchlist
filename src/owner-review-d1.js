@@ -30,17 +30,8 @@ function failed(code,cause){const error=new Error(code);error.code=code;if(cause
 function binding(db){return typeof db?.prepare==='function';}
 function database(source){return source&&typeof source.prepare==='function'?source:source?.DB;}
 function standin(source){return source?.OWNER_REVIEW_DB_OPTIONAL==='standin';}
-// AIR-541 (ADR 0177): a caught storage error is a TEMPORARY outage only when its own text names a transport, timeout or overload failure. An unknown error, a missing table or column,
-// a schema, syntax or constraint error is structural and stays a hard refusal. The same function is kept in src/published-epg.js, src/discovery-authority.js, src/film-person-authority.js and src/owner-review-d1.js (tests/mirror-fault-classifier.mjs asserts they agree).
-const STRUCTURAL_STORAGE_ERROR=/no such (table|column)|has no column|syntax error|SQLITE_ERROR|SQLITE_CONSTRAINT|constraint failed|datatype mismatch|malformed|no such|not authorized|SQLITE_AUTH|SQLITE_READONLY|SQLITE_CORRUPT/i;
-const TRANSIENT_STORAGE_ERROR=/overloaded|timed? ?out|timeout|network connection lost|connection (lost|reset|closed)|temporar|too many requests|try again|SQLITE_BUSY|database is locked|durable object.*(reset|overloaded)|internal error|service unavailable|storage operation exceeded/i;
-export function transientStorageCause(cause){
- const text=String(cause?.message??cause??'');
- if(!text||STRUCTURAL_STORAGE_ERROR.test(text))return false;
- return TRANSIENT_STORAGE_ERROR.test(text);
-}
 function legacyResult(version){return {legacy:true,mode:'standin',tables:false,version:version??null,failClosed:false};}
-function closedResult(version,cause){return {legacy:false,mode:null,tables:false,version:version??null,failClosed:true,...(transientStorageCause(cause)?{temporary:true}:{})};}
+function closedResult(version){return {legacy:false,mode:null,tables:false,version:version??null,failClosed:true};}
 function bytesOf(sql,params){
  let size=new TextEncoder().encode(sql).length;
  for(const value of params)size+=value==null?4:new TextEncoder().encode(String(value)).length+2;
@@ -99,18 +90,18 @@ export async function readAuthority(source){
  try{version=(await one(db,'SELECT version FROM schema_contract WHERE id=1'))?.version??null;}
  catch(error){
   if(/no such table/i.test(String(error?.message||error))&&standin(source))return legacyResult(null);
-  return closedResult(null,error);
+  return closedResult(null);
  }
  const numeric=Number(version);
  if(version==null||!Number.isFinite(numeric))return standin(source)?legacyResult(null):closedResult(version);
  let names;
  try{names=(await many(db,"SELECT name FROM sqlite_master WHERE type='table' AND name IN ('owner_review_entry','owner_review_authority','owner_review_cas')")).map(row=>row.name);}
- catch(error){return closedResult(numeric,error);}
+ catch(error){return closedResult(numeric);}
  const tables=names.includes('owner_review_entry')&&names.includes('owner_review_authority')&&names.includes('owner_review_cas');
  if(!tables)return numeric<9&&standin(source)?legacyResult(numeric):closedResult(numeric);
  let row;
  try{row=await one(db,'SELECT mode, generation, mirror_generation AS mirrorGeneration, mirror_etag AS mirrorEtag, writes FROM owner_review_authority WHERE id=1');}
- catch(error){return {legacy:false,mode:null,tables:true,version,failClosed:true,...(transientStorageCause(error)?{temporary:true}:{})};}
+ catch(error){return {legacy:false,mode:null,tables:true,version,failClosed:true};}
  if(!row||row.mode!=='d1'||(row.writes!=='open'&&row.writes!=='held'))return {legacy:false,mode:null,tables:true,version,failClosed:true};
  return {legacy:false,mode:row.mode,tables:true,version,failClosed:false,generation:Number(row.generation),mirrorGeneration:Number(row.mirrorGeneration),mirrorEtag:row.mirrorEtag??null,writes:row.writes,revision:revisionOf(Number(row.generation))};
 }
@@ -150,7 +141,7 @@ export async function readFenced(source){
    before=await one(db,'SELECT mode, generation, writes FROM owner_review_authority WHERE id=1');
    rows=await many(db,ENTRY_SQL);
    after=await one(db,'SELECT mode, generation, writes FROM owner_review_authority WHERE id=1');
-  }catch(error){return {ok:false,...(transientStorageCause(error)?{temporary:true}:{})};}
+  }catch(error){return {ok:false};}
   if(!before||!after||!rows)continue;
   if(before.mode!==after.mode||Number(before.generation)!==Number(after.generation)||before.writes!==after.writes)continue;
   const generation=Number(before.generation);
@@ -291,6 +282,57 @@ export async function commit(env,{expectedRevision=null,document}={}){
  return {ok:false,reason:'owner_review_unavailable'};
 }
 
+// AIR-982 S6b (ADR 0270 decision 7): the owner `same` evidence of an owner MERGE and its REVOKE, through this writer and no other (the membership batch never writes `owner_review_entry`). Both read the current document under the fenced
+// read, change only the links and decision entries of ONE decision and `commit` the result with the read revision as `expectedRevision`, so a concurrent owner write is a `version_conflict`, never a lost update. A link carries
+// the decision it belongs to in its `reason` (`owner_merge:<decision id>`), so a revoke removes exactly the links of that decision and never a legacy link of the same pair.
+export const OWNER_MERGE_REASON=id=>'owner_merge:'+id;
+async function rewriteLinks(env,mutate){
+ const snap=await readFenced(env);
+ if(!snap.ok||snap.mode!=='d1')return {ok:false,reason:'owner_review_unavailable'};
+ if(snap.writes!=='open')return {ok:false,reason:'writes_held'};
+ const next=mutate(JSON.parse(JSON.stringify(snap.body)));
+
+ if(next===false)return {ok:false,reason:'overlay_invalid'};
+ if(next===null)return {ok:true,already:true,generation:snap.generation,revision:revisionOf(snap.generation)};
+ const result=await commit(env,{expectedRevision:revisionOf(snap.generation),document:next});
+ return result?.ok?{ok:true,already:false,generation:result.generation,revision:result.revision}:(result??{ok:false,reason:'owner_review_unavailable'});
+}
+// links: [[fromRecordId, toRecordId]]. Idempotent: a pair already stored under this decision writes nothing.
+export function recordOwnerSameLinks(env,{decisionId,links,at}={}){
+ if(typeof decisionId!=='string'||!decisionId||!Array.isArray(links)||!links.length||typeof at!=='string'||!at)return Promise.resolve({ok:false,reason:'overlay_invalid'});
+ const reason=OWNER_MERGE_REASON(decisionId);
+ return rewriteLinks(env,document=>{
+  let changed=false;
+  for(const [from,to] of links){
+   if(typeof from!=='string'||typeof to!=='string'||!from.startsWith('person:')||!to.startsWith('person:')||from===to)return false;
+   const entry=document.people[from]===undefined?{}:document.people[from];
+   if(!plain(entry)||(entry.roleLinks!==undefined&&!Array.isArray(entry.roleLinks)))return false;
+   const list=entry.roleLinks??[];
+   if(list.some(link=>link&&link.id===to&&link.reason===reason))continue;
+   document.people[from]={...entry,roleLinks:[...list,{id:to,at,reason}]};
+   changed=true;
+  }
+  return changed?document:null;
+ });
+}
+// REVOKE of one decision: its links are removed from every entry and its decision entries are marked `revoked` (history; a revoked entry authorizes nothing and is not evidence). Idempotent: nothing to remove and
+// nothing to mark is `already`. It changes no membership.
+export function revokeOwnerDecision(env,{decisionId,at}={}){
+ if(typeof decisionId!=='string'||!decisionId||typeof at!=='string'||!at)return Promise.resolve({ok:false,reason:'overlay_invalid'});
+ const reason=OWNER_MERGE_REASON(decisionId);
+ return rewriteLinks(env,document=>{
+  let changed=false;
+  for(const [key,entry] of Object.entries(document.people)){
+   if(!plain(entry))continue;
+   let next=entry;
+   if(Array.isArray(entry.roleLinks)&&entry.roleLinks.some(link=>link&&link.reason===reason)){next={...next,roleLinks:entry.roleLinks.filter(link=>!(link&&link.reason===reason))};changed=true;}
+   if(Array.isArray(entry.decisions)&&entry.decisions.some(item=>item&&item.id===decisionId&&item.revoked!==true)){next={...next,decisions:entry.decisions.map(item=>item&&item.id===decisionId&&item.revoked!==true?{...item,revoked:true,revokedAt:at}:item)};changed=true;}
+   document.people[key]=next;
+  }
+  return changed?document:null;
+ });
+}
+
 export async function readBack(env){
  const gate=await readAuthority(env);
  if(gate.legacy)return null;
@@ -312,7 +354,7 @@ export async function loadSnapshotReviews(env){
 
 export async function loadForRead(env){
  const gate=await readAuthority(env);
- if(gate.failClosed)return {ok:false,unavailable:true,body:null,...(gate.temporary?{temporary:true}:{})};
+ if(gate.failClosed)return {ok:false,unavailable:true,body:null};
  if(gate.legacy){
   let object;
   try{object=await env.BUCKET.get(OWNER_REVIEWS_KEY);}catch{return {ok:false,unavailable:true,body:null};}
@@ -321,11 +363,11 @@ export async function loadForRead(env){
   catch{return {ok:false,unavailable:true,body:null};}
  }
  const snap=await readFenced(env);
- if(!snap.ok||snap.mode!=='d1')return {ok:false,unavailable:true,body:null,...(snap.temporary?{temporary:true}:{})};
+ if(!snap.ok||snap.mode!=='d1')return {ok:false,unavailable:true,body:null};
  return {ok:true,unavailable:false,body:snap.body,mode:'d1',revision:revisionOf(snap.generation)};
 }
 
-function ownerText(entry){
+export function ownerText(entry){
  const localization=entry?.localization;
  return localization&&localization.status==='reviewed'&&localization.provenance?.authority==='owner'&&localization.value?localization.value:null;
 }

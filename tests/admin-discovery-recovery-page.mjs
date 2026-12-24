@@ -3,6 +3,7 @@
 // only for an eligible preview. The page over the Worker bundle: an observation item opens its panel; the checkbox names
 // the exact observation and only enables «Подтвердить»; the server-issued confirmation, then one execution, then a fresh
 // read beside the receipt; cancel and refusals keep the owner in control; focus follows the step.
+import {standinProgramme} from './support/admin-live-standin.mjs';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import {installViewIndexFixture} from './view-index-fixture.mjs';
@@ -110,12 +111,13 @@ const workerContext = vm.createContext({Response, Request, Headers, URL, URLSear
   ASSETS: {}, INITIAL_PERSONAL_RATINGS: {}, FILM_TITLE_DICTIONARY: [], PERSON_NAME_DICTIONARY: [],
   fetch: async () => {tmdbCalls++; throw new Error('no outbound request');}});
 vm.runInContext(scoped('src/domain/discovery-observation-index.js', 'DiscoveryIndex'), workerContext);
-for (const file of ['src/domain/film-person.js', 'src/domain/prediction-versions.js', 'src/domain/film-history.js', 'src/domain/prediction-quality.js', 'src/sources.js', 'src/discovery.js', 'src/domain/prediction-confidence.js', 'src/enrichment.js', 'src/letterboxd-diary.js', 'src/filter-presets.js']) vm.runInContext(fs.readFileSync(file, 'utf8'), workerContext);
+for (const file of ['src/domain/film-person.js', 'src/domain/prediction-versions.js', 'src/domain/film-history.js', 'src/sources.js', 'src/discovery.js', 'src/domain/prediction-confidence.js', 'src/enrichment.js', 'src/letterboxd-diary.js', 'src/filter-presets.js']) vm.runInContext(fs.readFileSync(file, 'utf8'), workerContext);
 vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+scopedImports('src/domain/admin-query.js','AdminQuery','const {normalizeFilmSearchText:fold}=FilmSearch;'), workerContext);
 vm.runInContext(scoped('src/domain/data-health.js', 'DataHealth'), workerContext);
 vm.runInContext(scoped('src/domain/limbo-inventory.js', 'LimboInventory'), workerContext);
 vm.runInContext(fs.readFileSync('src/admin/owner-reviews.js', 'utf8'), workerContext);
 vm.runInContext(fs.readFileSync('src/admin/read.js', 'utf8'), workerContext);
+vm.runInContext(fs.readFileSync('src/admin/health.js', 'utf8'), workerContext);
 vm.runInContext(fs.readFileSync('src/admin/limbo.js', 'utf8'), workerContext);
 vm.runInContext(scoped('src/domain/admin-actions.js', 'AdminActions'), workerContext);
 vm.runInContext(scoped('src/domain/discovery-identity-review.js', 'DiscoveryIdentity'), workerContext);
@@ -123,6 +125,12 @@ vm.runInContext(scoped('src/domain/discovery-recovery.js', 'DiscoveryRecovery'),
 vm.runInContext(fs.readFileSync('src/admin/discovery-recovery.js', 'utf8'), workerContext);
 vm.runInContext(fs.readFileSync('src/worker.js', 'utf8').replace('export default', 'globalThis.worker='), workerContext);
 installViewIndexFixture(workerContext);
+// AIR-1030: the live Film records of the fixture programme (the real reader is covered by tests/admin-live-limbo.mjs).
+workerContext.AdminLiveReader = standinProgramme(async () => {
+  const read = async key => {const object = await memory.get(key); return object ? object.json() : null;};
+  const pointer = await read('epg/published-generation.json'), programme = pointer && await read('epg/generations/' + pointer.programmeRunId + '/programme.json');
+  return programme ? {runId: pointer.programmeRunId, publishedAt: pointer.publishedAt, films: programme.films} : null;
+});
 const env = {BUCKET: memory};
 workerContext.env = env;
 const RUN = '11111111-1111-4111-8111-111111111111', H = 3600000, D = 86400000;

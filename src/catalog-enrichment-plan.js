@@ -99,7 +99,9 @@ export function afterOutcome(row,outcome,now){
  if(outcome.type==='success')return {...row,failures:0,transportStreak:0,pendingSince:null,retryAt:null,failureClass:null};
  if(outcome.type==='transport'){
   const streak=(row.transportStreak||0)+1;
-  return {...row,transportStreak:streak,pendingSince:row.pendingSince||now,retryAt:new Date(Math.max(at+transportDelayMs(streak),outcome.cooldownUntil?Date.parse(outcome.cooldownUntil):0)).toISOString(),failureClass:'transport'};
+  // Watchlist first-core (O-2a): retry on the next C1 tick. The 15 min · 2^(streak−1) ladder misses the ten-minute Sync ceiling (a 1/5/15 deferral after an uncaught throw did the same). An active upstream cooldown still waits until cooldownUntil.
+  const delay=outcome.immediate?0:transportDelayMs(streak);
+  return {...row,transportStreak:streak,pendingSince:row.pendingSince||now,retryAt:new Date(Math.max(at+delay,outcome.cooldownUntil?Date.parse(outcome.cooldownUntil):0)).toISOString(),failureClass:'transport'};
  }
  if(outcome.type==='owner_required')return {...row,status:'needs_attention',failureClass:'owner_required',pendingSince:null};
  const failures=(row.failures||0)+1;
@@ -125,10 +127,11 @@ function fieldState(source,field,{applicable,answers}){
  if(coverage==='unreadable'||coverage==='ambiguous')return 'unresolved';
  return blank(answer.fields?.[field])?'absent':'value';
 }
-// input: {applicable, hasLetterboxdAnchor, agreed, disagreement, stored:{field->value}, answers:{source->{status:'ok'|'transport'|'failed'|'stopped', fields}}, pendingSince:{source->iso|null}, now}
+// input: {applicable, hasLetterboxdAnchor, agreed, disagreement, stored:{field->value}, answers:{source->{status:'ok'|'transport'|'failed'|'stopped', fields}}, pendingSince:{source->iso|null}, now, firstCore}
+// `firstCore` (Watchlist O-2a, no usable core): the 72 h transport fallback may fire as soon as Letterboxd is pending transport, so a successful TMDB observation can write inside the ten-minute Sync ceiling. Ordinary Films keep 72 h.
 // -> {blocked, writes:{field->{source,value}}, waiting:{field->{reason,source,retryable}}, fallbackFill:[{field,source,waitedFor}], unconfirmedAgreement:[field], conflicts, storedDiffers, complete, gaps}
 export function decideCore(input){
- const {applicable,hasLetterboxdAnchor,agreed,disagreement,stored,answers,pendingSince={},now}=input;
+ const {applicable,hasLetterboxdAnchor,agreed,disagreement,stored,answers,pendingSince={},now,firstCore=false}=input;
  const out={blocked:null,writes:{},waiting:{},fallbackFill:[],unconfirmedAgreement:[],conflicts:[],storedDiffers:[],complete:false,gaps:[]};
  // value conflicts and stored differences are visible whatever happens next; neither changes a claim.
  for(const field of CORE_FIELDS){
@@ -150,7 +153,7 @@ export function decideCore(input){
     // blank field now, the best language wins and the fixed source order breaks a tie; nothing here waits for another source, widens a refresh or replaces a stored value (the field is blank).
     let chosen=source;
     if(LANGUAGE_FIELDS.includes(field))for(const later of CORE_ORDER.slice(CORE_ORDER.indexOf(source)+1))if(fieldState(later,field,input)==='value'&&languageRank(answers[later],field)>languageRank(answers[chosen],field))chosen=later;
-    // Letterboxd's own value needs a recorded agreement whenever the Film holds a Letterboxd anchor; a value of the other source needs it too, unless every earlier source is only transport-unavailable for 72 h.
+    // Letterboxd's own value needs a recorded agreement whenever the Film holds a Letterboxd anchor; a value of the other source needs it too, unless every earlier source is only transport-unavailable for 72 h (or Watchlist first-core, below).
     if(hasLetterboxdAnchor&&!agreed&&!fallbackOver){out.waiting[field]={reason:'waiting_for_agreement',source:chosen};decided=true;break;}
     out.writes[field]={source:chosen,value:answers[chosen].fields[field]};
     if(fallbackOver){out.fallbackFill.push({field,source:chosen,waitedFor:fallbackOver});if(hasLetterboxdAnchor&&!agreed)out.unconfirmedAgreement.push(field);}
@@ -158,8 +161,10 @@ export function decideCore(input){
    }
    if(state==='failed'){out.waiting[field]={reason:'failed_source',source,retryable:false};decided=true;break;}
    if(state==='unresolved'){out.waiting[field]={reason:'unverified_coverage',source,retryable:true};decided=true;break;}
-   // pending: the transport-only fallback applies only after 72 h of upstream transport (pendingSince is set by a transport outcome alone), and never over a known disagreement or a failure.
-   if(fallbackElapsed(pendingSince[source],now)){fallbackOver=fallbackOver||source;continue;}
+   // pending: the transport-only fallback applies only after 72 h of upstream transport (pendingSince is set by a transport outcome alone), and never over a known disagreement, a failure, or a local stop.
+   // Watchlist first-core: once that clock has started (or this tick classified Letterboxd as transport), TMDB may fill immediately. Ordinary Films still wait 72 h.
+   const firstCoreTransport=!!firstCore&&(!!pendingSince[source]||answers[source]?.status==='transport');
+   if(fallbackElapsed(pendingSince[source],now)||firstCoreTransport){fallbackOver=fallbackOver||source;continue;}
    out.waiting[field]={reason:'waiting_for_precedence',source,retryable:true};decided=true;break;
   }
   if(!decided){nothingMissing=false;out.gaps.push(field);}
@@ -191,7 +196,8 @@ export function creditSource(existing,applicable,{publishedSource}={}){
  return {source,gap};
 }
 // The expected set of a source's COMPLETE response: every supported credit (actor, director), deduplicated by (person, role), in source order. A Letterboxd credit whose id would be the display name is a gap
-// (`name_only_credit`), never written. credits: [{role, key|null, name?}]. -> {items:[{personId, role, roleId}], gaps:[...]}
+// (`name_only_credit`), never written. credits: [{role, key|null, name?, originalName?}]. -> {items:[{personId, role, roleId, name, originalName}], gaps:[...]}
+// The names travel with the item to its Person unit (AIR-1013); they are no part of the identity of the expected set (`expectedDigest`).
 export function expectedCredits(source,credits){
  const seen=new Set(),items=[],gaps=[];
  for(const credit of credits||[]){
@@ -200,7 +206,7 @@ export function expectedCredits(source,credits){
   const roleId=(source==='tmdb'?'tmdb_'+credit.role:credit.role)+'/'+String(credit.key);
   const personId='person:'+roleId,key=personId+'|'+credit.role;
   if(seen.has(key))continue;
-  seen.add(key);items.push({personId,role:credit.role,roleId});
+  seen.add(key);items.push({personId,role:credit.role,roleId,name:credit.name??null,originalName:credit.originalName??null});
  }
  return {items,gaps};
 }

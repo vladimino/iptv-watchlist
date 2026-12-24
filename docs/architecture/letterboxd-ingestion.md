@@ -23,7 +23,7 @@ sequenceDiagram
         Sync->>R2: Removal event, ratings marked blocked, references kept on the sync run
         Note over Sync,D1: Fail closed: no Diary, no lookup, no enqueue, no conversion, no read of stale R2 copies
     end
-    Note over Sync,LB: Diary page 1 and member lookups belong to the ratings run
+    Note over Sync,LB: Diary feed and member lookups belong to the ratings run
     Note over Sync,R2: A ratings failure is not an EPG failure
     Owner->>Retired: POST /api/enrichment/ratings/refresh
     Retired-->>Owner: 410 Gone, whatever RATINGS_REFRESH holds
@@ -32,9 +32,9 @@ sequenceDiagram
 
 The EPG commit does not read Diary and does not look up films ([ADR 0074](../adr/0074-retire-ratings-pipeline-switch.md), Accepted 2026-11-01). On supported storage (the removal queue at schema version 2 and the Diary cursor in its merge form, [ADR 0161](../adr/0161-retire-ratings-storage-migration.md)) it enqueues the removed films as references to their removal event and publishes. When the Ratings D1 authority marker is held or unreadable, or the stored state is not that form, it still publishes, writes the removal event and keeps `removalRefs` on the sync run, including references from earlier blocked commits. It does not enqueue, and nothing in the Worker converts the storage. `RATINGS_PIPELINE` is ignored. Before the removal event is written, the commit reads the confirmed ratings the fact store already holds for the removed films (a bounded read of stored facts, [evidence](../evidence/watchlist-removal-ratings-air-379-2026-11-10.md)) so a film rated earlier shows its rating at the first display; it still makes no Diary or Letterboxd request and never waits for the Ratings run.
 
-Diary page 1 and the member-page lookups run on the separate ratings run ([scheduling](scheduling-and-orchestration.md#the-separate-ratings-pipeline), [contract](../reference/integrations/letterboxd-ratings.md#separate-ratings-pipeline)). The Diary phase is the viewing history of [ADR 0049](../adr/0049-letterboxd-diary-viewing-history.md). On a run it always reads the first diary page only ([ADR 0067](../adr/0067-diary-recent-window.md)); `LETTERBOXD_DIARY_HISTORY` is retired and unread ([ADR 0075](../adr/0075-retire-letterboxd-diary-history-switch.md), Accepted 2026-11-01). Every film on that page becomes a watched fact, and a rating fact where the page shows a rating. The removal lookup of [ADR 0043](../adr/0043-removal-rating-lookup-queue.md) runs on that same run for films the Diary did not rate. A confirmed stored rating for a film the current Diary page did not list is not requested again, including after a new removal reference reopens the entry. A film that page lists without a rating is still looked up. A null or absent rating is not watched. `REMOVAL_RATING_LOOKUP` is retired and unread ([ADR 0077](../adr/0077-retire-removal-rating-lookup-switch.md), Proposed 2026-11-01). A rated legacy entry is linked to existing removal events of the same film id by that run, one page of `events/items/` per removal step ([ADR 0071](../adr/0071-legacy-removal-event-link.md), Accepted 2026-10-31). The EPG commit does not list those events. The 31-page public films list is not scanned.
+The Diary feed read and the member-page lookups run on the separate ratings run ([scheduling](scheduling-and-orchestration.md#the-separate-ratings-pipeline), [contract](../reference/integrations/letterboxd-ratings.md#separate-ratings-pipeline)). The Diary phase is the viewing history of [ADR 0049](../adr/0049-letterboxd-diary-viewing-history.md). On a run it reads the profile RSS feed once ([ADR 0275](../adr/0275-letterboxd-diary-is-read-from-the-public-profile-rss-feed.md)), names each movie by its TMDB id (admitting an unknown one through canonical Film admission), and records a `feed_gap` when the window left a hole; `LETTERBOXD_DIARY_HISTORY` is retired and unread ([ADR 0075](../adr/0075-retire-letterboxd-diary-history-switch.md), Accepted 2026-11-01). Every resolved film of the feed becomes a watched fact, and a rating fact where an item shows a rating. The removal lookup of [ADR 0043](../adr/0043-removal-rating-lookup-queue.md) runs on that same run for films the Diary did not rate. A confirmed stored rating for a film the current Diary page did not list is not requested again, including after a new removal reference reopens the entry. A film that page lists without a rating is still looked up. A null or absent rating is not watched. `REMOVAL_RATING_LOOKUP` is retired and unread ([ADR 0077](../adr/0077-retire-removal-rating-lookup-switch.md), Proposed 2026-11-01). A rated legacy entry is linked to existing removal events of the same film id by that run, one page of `events/items/` per removal step ([ADR 0071](../adr/0071-legacy-removal-event-link.md), Accepted 2026-10-31). The EPG commit does not list those events. The 31-page public films list is not scanned.
 
-The owner-triggered `POST /api/enrichment/ratings/refresh` of AIR-64 is **retired** ([ADR 0040](../adr/0040-retire-ratings-only-refresh.md)): it answers `410 Gone` before it parses the body, so no value of `RATINGS_REFRESH` opens it, and it neither calls Letterboxd nor touches R2. Ratings reach the view index through the EPG commit shown above, the per-film lookup and the owner edit. The objects the refresh wrote under `enrichment/ratings/` stay in R2 untouched, and `GET /api/enrichment/ratings/status` still reads them; `enabled` is always `false`. The derived view index has no writer of its own; the projection is the `ratings_view` write of the ratings domain.
+The owner-triggered `POST /api/enrichment/ratings/refresh` of AIR-64 is **retired** ([ADR 0040](../adr/0040-retire-ratings-only-refresh.md)): it answers `410 Gone` before it parses the body, so no value of `RATINGS_REFRESH` opens it, and it neither calls Letterboxd nor touches R2. Ratings reach the view index through the EPG commit shown above, the per-film lookup and the owner edit. The objects the refresh wrote under `enrichment/ratings/` stay in R2 untouched, and `GET /api/enrichment/ratings/status` still reads them; `enabled` is always `false`. The derived view index has no writer of its own and no ratings projection (`ratings_view` is retired).
 
 ## Watched, rating and watchlist as separate facts
 
@@ -54,7 +54,7 @@ flowchart TD
     merge{"Greater than the stored<br/>observation (time, source, id)?"}
     facts[("R2 fact record per film:<br/>watched, rating, watchlist,<br/>provenance")]
     keep["Keep stored value"]
-    index[("ratings_view in D1: actualRating, watched<br/>under lid and tmdb_n; view index derived")]
+    index[("Personal facts in D1:<br/>rating and watched per Film")]
     finds["Finds: exclude watched or rated;<br/>actual rating over prediction"]
     builder["Offline builder: watched films<br/>without accepted identity,<br/>unique name and year"]
     list[("R2 display-exclusion list<br/>private, placed by the owner")]
@@ -75,7 +75,7 @@ A fact record also carries `ratingHistory`, the append-only list of the film's r
 
 ## Rated-only Diary ids and the Film bridge (AIR-489, [ADR 0166](../adr/0166-diary-rated-only-identity-bridge.md))
 
-After the Diary facts are durable, an ordinary Ratings step checks up to three unbridged ids against their own Letterboxd film page and the TMDB movie or TV document of the page's published id and, only on a unanimous result, admits the Film through the existing fenced D1 admission writer and links the verified TMDB scheme through the existing alias protocol. Unresolved or deferred ids wait in one bounded document (with their same-row slug) and are retried, even after they leave Diary page 1, only by later ordinary Ratings runs; the rating fact and the event never wait. No new Workflow, queue, Task or authority. The diagrams above are unchanged: the added step sits inside the existing Diary phase box. Details: [Letterboxd ratings reference](../reference/integrations/letterboxd-ratings.md#rated-only-diary-ids-bounded-same-run-film-bridge-air-489-adr-0160).
+After the Diary facts are durable, an ordinary Ratings step checks up to three unbridged ids against their own Letterboxd film page and the TMDB movie or TV document of the page's published id and, only on a unanimous result, admits the Film through the existing fenced D1 admission writer and links the verified TMDB scheme through the existing alias protocol. Unresolved or deferred ids wait in one bounded document (with their same-row slug) and are retried, even after they leave the Diary feed window, only by later ordinary Ratings runs; the rating fact and the event never wait. No new Workflow, queue, Task or authority. The diagrams above are unchanged: the added step sits inside the existing Diary phase box. Details: [Letterboxd ratings reference](../reference/integrations/letterboxd-ratings.md#rated-only-diary-ids-bounded-same-run-film-bridge-air-489-adr-0160).
 
 ## Owner archive preview (no write)
 
@@ -123,7 +123,7 @@ sequenceDiagram
     participant Access as Cloudflare Access
     participant Worker as Worker apply routes
     participant R2 as Authoritative R2
-    participant D1 as Authoritative D1<br/>(ratings_view)
+    participant D1 as Authoritative D1<br/>(Personal facts)
     Owner->>Page: After the preview, click    Owner->>Page: After the preview, click «Подтвердить партию N»
     Page->>Access: POST apply-confirm, same ZIP, same origin, session cookie
     Access->>Worker: Owner request
@@ -149,7 +149,7 @@ sequenceDiagram
     else The fresh comparison still matches
         Worker->>R2: mark the action running
         Worker->>R2: baseline commit of this chunk:<br/>intent, facts, receipt
-        Worker->>D1: project the facts into ratings_view<br/>(the derived view index reads these rows)
+        Worker->>D1: write the Personal facts<br/>(views attach them at read)
         Worker->>R2: put the action receipt beside it
         Worker-->>Page: written, already applied, or skipped because newer
     else The fresh comparison no longer matches
@@ -166,3 +166,9 @@ The proposal replaces the daily Ratings run and the Watchlist fetch inside the E
 ## Watchlist membership projection (AIR-582, [ADR 0203](../adr/0203-watchlist-membership-letterboxd-single-writer-projection.md), Accepted)
 
 Dormant until the owner switches the membership marker to `sync`. After that each published Watchlist version is applied to the canonical `watchlist_film` by the Letterboxd Sync itself: a fourth causal effect `membership` (in the existing effect drain, no new cron or Task) writes the added and removed ids of the version through a per-film version fence, only for a trusted canonical Film and never creating one. An id without a trusted Film goes to a durable handoff ledger and the version still drains, and so does every change beyond the first 60 of a version (one set-based statement), so a large valid diff never blocks the next scan; the next slot reconciles that ledger against the **current** snapshot. The EPG Producer no longer writes membership in that mode. The diagram is in [Film and Person lifecycle](film-person-lifecycle.md#canonical-watchlist-membership-projection-air-582-adr-0203-accepted).
+
+## A short storage fault during a Sync slot (AIR-1054)
+
+- A reconciliation whose step threw, and a close that failed on storage (`d1_unavailable`, or an unclassified read failure such as the Events authority marker, `step_failed`), are tried again in the same Workflow instance after 1 and then 5 minutes, never past the slot deadline. An outcome the Ratings pipeline stated itself, including an interruption, is not retried.
+- A successful Watchlist scan (`committed` or `no_change`) is kept on the slot row (`watchlist_summary`, `resume: 1`) until the close. A successor series publishes that observation and applies the pending effects of the snapshot; it does not scan again, so films added by the first run stay in the Event. The film lists are bounded by the column limit while the counts stay true.
+- A fault of the write that records the observation itself still leaves the successor to scan again.

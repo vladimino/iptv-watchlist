@@ -55,6 +55,17 @@ assert.equal(data.epgTmdb.ledgerTotal,3);
 assert.equal(data.lastRun.reason,'queue_empty');
 assert.deepEqual({outstanding:data.predictions.outstanding,eligibleNow:data.predictions.eligibleNow,deferredByRetry:data.predictions.deferredByRetry,nextRetryAt:data.predictions.nextRetryAt},{outstanding:1,eligibleNow:1,deferredByRetry:0,nextRetryAt:null},'queue slices come from the stored queue: one cold film, eligible now');
 records.get('enrichment/prediction-queue.json').retries={'watch-c':{attempts:1,retryAt:now+5400000,retryable:true,scope:'item',kind:'parse_error'},'gone':{attempts:1,retryAt:now+60000}};
+// AIR-993: the three parts answer the same values as the whole footer, each only its own fields.
+{
+ const read=async query=>(await context.worker.fetch(new Request('https://site.example/api/enrichment/footer/status'+query),env)).json();
+ const whole=await read(''),parts={};
+ for(const part of ['state','recognition','index'])parts[part]=await read('?part='+part);
+ for(const key of ['profile','integrations','predictions','watchlist','lastRun'])if(key!=='predictions')assert.deepEqual(parts.state[key],whole[key],'state '+key);
+ for(const key of ['collection','recommendations','coverage'])assert.deepEqual(parts.index[key],whole[key],'index '+key);
+ for(const part of Object.values(parts))for(const [key,value] of Object.entries(part.epgTmdb))assert.deepEqual(value,whole.epgTmdb[key],part.part+' '+key);
+ assert.equal(parts.recognition.integrations,undefined);assert.equal(parts.state.coverage,undefined);
+ assert.equal((await context.worker.fetch(new Request('https://site.example/api/enrichment/footer/status?part=all'),env)).status,400);
+}
 const deferredView=await (await context.worker.fetch(new Request('https://site.example/api/enrichment/footer/status'),env)).json();
 assert.deepEqual({outstanding:deferredView.predictions.outstanding,eligibleNow:deferredView.predictions.eligibleNow,deferredByRetry:deferredView.predictions.deferredByRetry,nextRetryAt:deferredView.predictions.nextRetryAt},{outstanding:1,eligibleNow:0,deferredByRetry:1,nextRetryAt:new Date(now+5400000).toISOString()},'a future retryAt defers the film; retries of films no longer outstanding are ignored');
 assert.notEqual(deferredView.predictions.nextRetryAt,deferredView.predictions.nextScheduledRun,'the film retry time is not the schedule estimate');
@@ -516,6 +527,14 @@ assert.equal(writes.length,writesBeforeStall,'recognition classification stays r
  const stored=notes.find(item=>item.source==='ratings');
  assert.equal(stored?.stage,'storage');assert.equal(stored?.class,'unavailable');assert.equal(typeof stored?.elapsedMs,'number');
  assert.equal(notes.some(item=>item.message||item.sql||item.filmId),false);
+ // AIR-993: a failed source says why in fixed words only; no text of a message reaches the log, not even of a JSON parse error that quotes the record.
+ console.log=line=>{notes.push(JSON.parse(line));};
+ context.footerSourceNote('index','failed',Date.now(),'guard',new Error("D1_ERROR: Too many API requests by single worker invocation. 'secret 12'"));
+ assert.equal(notes.at(-1).cause,'invocation_limit');
+ context.footerSourceNote('index','failed',Date.now(),'guard',new SyntaxError('Unexpected token S, "aaa",Solaris,"b" is not valid JSON'));
+ assert.equal(notes.at(-1).cause,'json');
+ console.log=write;
+ assert.equal(/secret|Solaris/.test(JSON.stringify(notes)),false);
  delete context.CanonicalCatalogReader;
  const ranges=[];
  const previous=env.BUCKET.get.bind(env.BUCKET);

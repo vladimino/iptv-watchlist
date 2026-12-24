@@ -15,7 +15,7 @@ import {writerRoute} from './canonical-writer-route.js';
 import {RETRY_POLICY, defineOperation, digestOf, receiptedWrite} from './canonical-receipts.js';
 import {readOwnerPersonSnapshot, ownerDecision} from './canonical-person-owner.js';
 import {SOURCE_CHANGED, producerRequestId} from './canonical-producer-adapters.js';
-import {rejectKeyRow, reverseKeyRowRejection, splitPerson} from './canonical-person-membership.js';
+import {mergePersons, rejectKeyRow, reverseKeyRowRejection, splitPerson} from './canonical-person-membership.js';
 
 export const OWNER_COMMAND_OPERATION = 'person_owner_command';
 const eventOf = decision => ({reject: 'conflict', reverse: 'reversal'})[decision.action];
@@ -31,7 +31,7 @@ export async function planOwnerCommand(env, decisionId) {
   const revision = await revisionOf(db, decision.personId);
   const absent = !(await one(db, 'SELECT 1 AS x FROM person WHERE id=?', [decision.personId])) || !!(await one(db, 'SELECT 1 AS x FROM person_redirect WHERE from_id=?', [decision.personId]));
   let noop = false;
-  if (decision.action === 'detach') noop = !!(await one(db, 'SELECT 1 AS x FROM person_merge WHERE merge_id=?', ['owner:' + decision.id]));
+  if (decision.action === 'detach' || decision.action === 'merge') noop = !!(await one(db, 'SELECT 1 AS x FROM person_merge WHERE merge_id=?', ['owner:' + decision.id]));
   else {
     const row = await one(db, 'SELECT provenance_json FROM person_record_external_id WHERE record_id=? AND scheme=? AND value=?', [decision.recordId, decision.scheme, decision.value]);
     try { noop = (JSON.parse(row?.provenance_json || '{}').events || []).some(item => item?.type === eventOf(decision) && item?.obtained === 'owner' && item?.provenance?.ownerDecision === decision.id); } catch { noop = false; }
@@ -44,6 +44,8 @@ const markOf = (ctx, clock) => ({requestId: ctx.requestId, attempt: ctx.attempt,
 function writeOwnerCommand(env, decision, ctx, clock) {
   const base = {ownerDecision: decision.id, expectedOwnerDecision: decision, at: clock(), receiptMark: markOf(ctx, clock)};
   if (decision.action === 'detach') return splitPerson(env, {separate: decision.recordIds, ...base});
+  // AIR-982 S6b: a merge decision names its Persons and revisions itself (basis `owner`, the evidence is what the owner-review writer stored); an undo is the `detach` above, whose decision carries `reverts`.
+  if (decision.action === 'merge') return mergePersons(env, {basis: 'owner', ...base});
   const row = {scheme: decision.scheme, value: decision.value, recordId: decision.recordId};
   return (decision.action === 'reject' ? rejectKeyRow : reverseKeyRowRejection)(env, {...row, ...base});
 }

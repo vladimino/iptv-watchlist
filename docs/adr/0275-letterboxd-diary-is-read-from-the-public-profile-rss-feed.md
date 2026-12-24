@@ -1,0 +1,62 @@
+# ADR 0275: The Letterboxd Diary is read from the public profile RSS feed
+
+**Status:** Accepted  
+**Original decision date:** 2026-12-22  
+**Recorded at:** 2026-12-22  
+**Approval source:** [Product Owner decision of 22 December 2026, recorded on PR #1941](https://github.com/vladimino/iptv-watchlist/pull/1941#issuecomment-7968164370)  
+**Related work:** [AIR-951](https://trello.com/c/8afyVxpR); [ADR 0049](0049-letterboxd-diary-viewing-history.md); [ADR 0067](0067-diary-recent-window.md); [ADR 0260](0260-letterboxd-resource-class-cooldown-with-a-conservative-general-guard.md)  
+**Supersedes:** When accepted and switched: [ADR 0067](0067-diary-recent-window.md) and [ADR 0049](0049-letterboxd-diary-viewing-history.md) in part (the HTML Diary page as the source; ADR 0067 decision 2, the first page row gives the rating); [ADR 0260](0260-letterboxd-resource-class-cooldown-with-a-conservative-general-guard.md) decision 1 in part (the URLs of the `letterboxd:diary` class)  
+**Superseded by:** None
+
+## Context
+
+Letterboxd has answered the Worker's Diary page request with a Cloudflare challenge in the slots since 14 December 2026, so no viewing has been stored since then. The Watchlist is read normally.
+
+On 22 December 2026 the Product Owner requested the profile feed `https://letterboxd.com/<user>/rss/` from their own machine with a plain `curl`:
+
+- `HTTP 200`, `application/rss+xml`, no `cf-mitigated`.
+- 10 entries, watched 13 to 22 December. `?page=2` and `?limit=50` returned the same 10.
+- The inspected entry states the watched date, star rating, re-watch marker, film title, year, TMDB movie id, a film link with the slug, and `guid` `letterboxd-watch-<number>`. It states no Letterboxd film id (`lid`).
+- The `guid` number equals the stored `viewing_id` for all three entries that both the feed and `personal_viewing` hold.
+
+This was observed from one client outside Cloudflare. It does not show how Letterboxd answers the Worker. Letterboxd does not document the feed.
+
+## Decision
+
+1. **Source.** The routine Diary read of a slot is one `GET` of the profile RSS feed, in place of the HTML Diary page. It uses the same slot, timeout, no-redirect rule and cooldown coordinator.
+2. **Entries and keys.** Only items with `letterboxd:watchedDate` are viewings; other items are ignored. The `guid` number of a `letterboxd-watch-` item is the viewing id and keys the entry as today. Whether the number of a `letterboxd-review-` item is the viewing id is not verified.
+3. **One added merge rule.** Before merging, stored entries of the same Film and watched date are looked up across both key bases (`viewing:` and `day:`). A feed item whose key is not stored is a conflict, and changes nothing, when that Film and date already have a `day:` entry, or when it is a review item and they have any entry. All other merge rules stay.
+4. **Identity is the canonical Film, not the `lid`.** `tmdb:movieId` is resolved to `film.id` through the trusted, non-conflicting TMDB claim. The viewing and its rating or watched fact are stored by `film.id`; the `lid` is filled when the Film has one and is otherwise empty. This is new code: a TMDB lookup, and history and fact writers that no longer drop a row without a `lid`. A movie not yet known is admitted through canonical Film admission from the verified TMDB movie. No Letterboxd film page is read. A TV item, or a movie that cannot be resolved or admitted, is not stored: the run counts it, it is retried while it stays in the feed, and no identity is guessed from a title or slug.
+5. **Rating order.** The feed order is not documented. Among items of one Film and date, the rating of the highest viewing id that shows one is the rating, in place of the first Diary page row.
+6. **Window and gaps.** The feed is a window of the latest entries (10 observed), with no paging. When the history is not empty and no viewing id in the feed is already stored, the entries are stored, the read succeeds, and the slot's ratings Event records `feed_gap` with the dates, so the fact survives later runs. A gap is filled from the owner's export. Absence from the feed proves nothing, and an edit of an entry that has left the window is not seen.
+7. **Cooldown class, shipped with the probe.** `/<user>/rss/` belongs to `letterboxd:diary`. Under `enforce` with isolation `on`, a plain header challenge on it writes the Diary class row and does not stop the Watchlist; every other signal stays general, as today. A refused probe therefore also suppresses that slot's Diary page read.
+8. **No bypass.** A challenge or refusal on the feed is reported as `blocked`, as today. No header, address or browser imitation is added.
+
+## Delivery order
+
+1. **Probe**, with decision 7. The slot requests the feed once before the Diary page, stores nothing from it and writes one sanitized `upstream_request` receipt.
+2. **Switch**, only after a natural slot shows that the Worker receives the feed. If it does not, the source is not switched.
+3. **Retire** the HTML Diary request and its row parser after the switched read is accepted. The merge functions that `src/personal-diary.js` loads from the same file stay.
+
+Not decided here: the official Letterboxd API, and a routine import of the owner's export.
+
+## Alternatives considered
+
+- **Keep reading the Diary page.** It stays challenged, with no known end.
+- **Owner export import.** Complete history, but manual each time. It remains the way to fill a gap.
+- **Official API.** Needs Letterboxd approval; availability and timing are unknown.
+
+## Consequences
+
+Diary updates can return without imitating a browser. The window is smaller than the page read before (10 against 50), so a bulk back-dated log or many missed slots can exceed it. The source depends on an undocumented feed format; an unreadable feed fails the run and keeps the stored history. The probe adds one Letterboxd request per slot until the switch.
+
+## Recovery and migration boundary
+
+No schema change is intended (`personal_viewing.identity_lid` already allows no value) and no data rewrite. Code rollback restores the Diary page read; viewings already stored from the feed stay and share the same keys. A feed viewing without a `lid` stays attributed by `film.id`. This ADR authorizes no manual run, cooldown change, flag or data write.
+
+## Evidence
+
+- **Original decision:** [AIR-951](https://trello.com/c/8afyVxpR) concept brief of 22 December 2026
+- **Implementation:** step 1 (probe) delivered; step 2 (switch) delivered; step 3 (retire the HTML Diary request and row parser) in the repository, not yet merged or deployed
+- **Dated verification:** the owner's requests of 22 December 2026, about 21:49 Europe/Madrid, as summarized in Context
+- **Uncertainty:** the Worker's access to the feed; `letterboxd-review-` and TV items; the size of the window over time

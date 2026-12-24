@@ -1,3 +1,4 @@
+import {scratchDir} from './scratch-dir.mjs';
 // AIR-763 (ADR 0236 card V1), part 3: the grounding diagnostics and the scoped filmography diagnostic. Split from canonical-person-v1-parity.mjs so each file stays well inside the per-file time limit; the reconciled-world preamble is identical.
 // Offline only: a reconciled scratch sqlite built with the real O2 operator (seed + run, saving the baseline/facts state), then
 // the V1 runner over the real S7 reader and the pure S8 harness. Nothing here calls Cloudflare or production.
@@ -50,7 +51,7 @@ function reconciledWorld(prefill = true) {
 }
 const file = reconciledWorld();
 const db = d1Standin(file);
-const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'air763-o2-'));
+const stateDir = scratchDir('air763-o2-');
 const o2sha = O2.operatorSha256();
 await O2.execute('seed', {binding: db, params: {operatorSha256: o2sha, at: AT, batchSize: 4}, now});
 await O2.execute('preflight', {binding: db, now, params: {stateDir}});
@@ -67,7 +68,7 @@ const stateBytes = () => [path.join(stateDir, 'baseline.json'), path.join(stateD
 const o2State = V1.loadO2State(stateDir);
 const TREE = 'a'.repeat(40);
 const gitProbe = () => ({tree: TREE, commit: 'b'.repeat(40), clean: true});
-const work = () => path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'air763-w-')), 'replica');
+const work = () => path.join(scratchDir('air763-w-'), 'replica');
 const verifyArgs = (extra = {}) => ({operatorSha256: sha, tree: TREE, stateDir, workDir: work(), keyProbes: 'claims', witnessesPerClass: 3, keepReplica: false, reconcileBudget: 100000, ...extra});
 const run = (binding, extra = {}, more = {}) => V1.execute('verify', {binding, params: verifyArgs(extra), now, gitProbe, ...more});
 const copyWorld = tag => { const copy = file.replace(/\.sqlite$/, '-' + tag + '.sqlite'); fs.copyFileSync(file, copy); return copy; };
@@ -158,7 +159,7 @@ const duringCapture = (copy, effect, late = false) => { let fired = false; const
   assert.equal(bothSame.kind, 'error_both_sides'); assert.equal(oneSide.live.errors[0].error, 'other');
   // the allowlist is pinned to the reader modules: every failed('code') they define is known, so a new reader code cannot silently degrade to "other"
   const defined = new Set();
-  for (const file of ['src/canonical-person-reader.js', 'src/film-person-authority.js', 'src/canonical-person-key.js', 'src/domain/canonical-person-read-model.js', 'src/canonical-person-membership.js']) {
+  for (const file of ['src/canonical-person-reader.js', 'src/person-filmography-reader.js', 'src/film-person-authority.js', 'src/canonical-person-key.js', 'src/domain/canonical-person-read-model.js', 'src/canonical-person-membership.js']) {
     if (!fs.existsSync(file)) continue;
     for (const match of fs.readFileSync(file, 'utf8').matchAll(/failed\('([a-z_0-9]+)'/g)) defined.add(match[1]);
   }

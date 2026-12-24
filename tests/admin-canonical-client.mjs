@@ -12,34 +12,30 @@ const route = vm.runInContext('adminReadRoute', adminContext);
 let legacy = {};
 const calls = [];
 const json = (body, status = 200) => new Response(JSON.stringify(body), {status});
-const catalogFound = (tmdb, extra = {}) => ({
-  status: 'found',
-  film: {
-    id: 'tmdb_' + tmdb,
-    tmdbId: String(tmdb),
-    canonicalIdentity: 'tmdb:' + tmdb,
-    directors: [{id: 'd1', name: 'Режиссёр ' + tmdb}],
-    actors: [{id: 'a1', name: 'Актёр ' + tmdb}],
-    actualRating: 4,
-    watched: true,
-    prediction: {predictedRating: 4.2, probability4Plus: 0.75},
-    shows: [],
-    ...extra,
+const filmRead = (filmId, sections = {}) => ({
+  contract: 'film-detail/1', verdict: 'found', filmId,
+  sections: {
+    credits: {state: 'resolved', authority: 'canonical', people: [{role: 'director', name: {value: 'Режиссёр ' + filmId}}, {role: 'actor', name: {value: 'Актёр ' + filmId}}], roles: {director: {unnamed: 0, truncated: false}, actor: {unnamed: 0, truncated: false}}},
+    watchlist: {state: 'present', member: true},
+    availability: {state: 'present', shows: []},
+    personal: {state: 'present', watched: {state: 'present', value: true}, rating: {state: 'present', value: 4}, coverage: {state: 'complete'}},
+    predictions: {state: 'present', prediction: {predictedRating: 4.2, probability4Plus: 0.75}, freshness: {state: 'current'}},
+    ...sections,
   },
 });
-let catalogPlan = {
-  5150: catalogFound('5150'),
-  949: catalogFound('949', {directors: [{id: 'd2', name: 'Майкл Манн'}], actors: [{id: 'a2', name: 'Аль Пачино'}], actualRating: null, watched: false, prediction: {predictedRating: 4.6, probability4Plus: 0.8}, shows: [{channel: 'Кино ТВ', start: '2026-12-20T18:00:00.000Z'}]}),
+let filmPlan = {
+  'film:n1': filmRead('film:n1'),
+  'film:m1': filmRead('film:m1', {predictions: {state: 'present', prediction: {predictedRating: 4.6, probability4Plus: 0.8}, freshness: {state: 'current'}}}),
+  'film:u1': filmRead('film:u1'),
 };
 const fetchImpl = async (input, init = {}) => {
   const url = new URL(String(input), 'https://example.test');
   calls.push(url.pathname + url.search);
-  if (url.pathname.startsWith('/api/catalog/film/')) {
-    const tmdb = decodeURIComponent(url.pathname.slice('/api/catalog/film/'.length));
-    if (typeof catalogPlan === 'function') return catalogPlan(tmdb, url);
-    const body = catalogPlan[tmdb];
-    if (body) return json(body, 200);
-    return json({status: 'absent'}, 404);
+  if (url.pathname.startsWith('/api/catalog/film-id/')) {
+    const filmId = decodeURIComponent(url.pathname.slice('/api/catalog/film-id/'.length));
+    if (typeof filmPlan === 'function') return filmPlan(filmId, url);
+    const body = filmPlan[filmId];
+    return body ? json(body, 200) : json({contract: 'film-detail/1', verdict: 'absent'}, 404);
   }
   const name = /^\/api\/admin\/(overview|people|films)/.exec(url.pathname)?.[1];
   if (url.pathname.startsWith('/api/admin/people/')) return legacy.personDetail ? legacy.personDetail(url) : json({pin: PIN, item: {id: 'person:x'}});
@@ -50,7 +46,7 @@ const fetchImpl = async (input, init = {}) => {
   }
   return route(new Request(url, {method: init.method || 'GET'}), env, url);
 };
-const source = fs.readFileSync('src/admin/client.js', 'utf8');
+const source = ['src/admin/client.js', 'src/admin/person-client.js'].map(f => fs.readFileSync(f, 'utf8')).join('\n');
 assert.doesNotMatch(source, /ADMIN_CANONICAL_CONSUMER_ENABLED/, 'the temporary consumer constant is retired');
 assert.match(source, /function adminCanonicalOn\(state\)\{return !!state&&!state\.queue;\}/, 'canonical Film search is the catalogue default; a queue keeps the snapshot');
 const make = text => { const context = vm.createContext({URLSearchParams, URL, Promise, Object, Array, Number, String, Map, Set, JSON, fetch: fetchImpl, AbortController, console, crypto: webcrypto}); vm.runInContext(text, context); return context; };
@@ -168,37 +164,28 @@ const ids = list => JSON.stringify(Array.from(list, item => item.id));
   assert.equal(cold.mode, 'ready', 'a cold programme does not hide the canonical results');
   assert.equal(ids(cold.filmResults), JSON.stringify(['film:n1']));
   assert.equal(cold.canonicalDetail.verdict, 'found');
-  assert.equal(cold.canonicalDetail.review.state, 'not_in_snapshot', 'the overlay answers by its own snapshot read, independent of the failed overview');
+  assert.equal(cold.canonicalDetail.review.state, 'not_in_snapshot', 'the overlay answers by its own point read, independent of the failed overview');
   assert.equal(cold.partial.overview, 'programme_unavailable');
-  assert.equal(cold.partial.people, 'programme_unavailable');
+  assert.equal(cold.partial.people, undefined, 'AIR-982 S5: the Person group is the canonical Person search, not a snapshot answer');
+  assert.equal(cold.personCanonical.state, 'unavailable', 'the Person reader is not loaded in this context: a typed state, not a page failure');
   assert.equal(cold.entity, null);
   assert.equal(cold.pin, null, 'no snapshot pin is invented');
-  // warm held pin, Person answers 409: canonical stays, only the Person group is marked
+  // warm held pin: the snapshot people answers are no longer read at all in canonical mode (AIR-982 S5)
+  calls.length = 0;
   legacy = {people: () => json({error: 'stale_pin'}, 409)};
   const warm = await load({...base, q: 'нигде', canonical: true}, {pin: PIN, queues: [{code: 'x'}]});
   assert.equal(warm.mode, 'ready');
   assert.equal(ids(warm.filmResults), JSON.stringify(['film:n1']));
-  assert.equal(warm.partial.people, 'stale_pin');
+  assert.equal(warm.partial.people, undefined);
+  assert.equal(calls.some(call => call.startsWith('/api/admin/people')), false, 'canonical mode never calls the snapshot people route');
+  assert.ok(calls.some(call => call.startsWith('/api/admin/person-search?')), 'the Person group is the canonical Person search');
   assert.equal(warm.pin, PIN, 'the held pin is kept, not dropped');
   assert.equal(warm.personResults.length, 0);
-  // Person answers with another snapshot pin: not mixed in, not adopted
-  legacy = {people: () => json({pin: 'other-pin', snapshot: {films: 2}, items: [{id: 'person:y'}], nextCursor: null})};
-  const moved = await load({...base, q: 'нигде', canonical: true}, {pin: PIN, queues: [{code: 'x'}]});
-  assert.equal(moved.partial.people, 'stale_pin');
-  assert.equal(moved.personResults.length, 0, 'a Person group of another snapshot is not shown beside it');
-  assert.equal(moved.pin, PIN);
-  assert.equal(ids(moved.filmResults), JSON.stringify(['film:n1']));
-  // snapshot answers that disagree with each other: all marked, none adopted
-  legacy = {overview: () => json({pin: 'pin-a', queues: [], unavailableQueues: []}), people: () => json({pin: 'pin-b', items: [], nextCursor: null})};
-  const split = await load({...base, q: 'нигде', canonical: true});
+  // snapshot answers that disagree with each other: all marked, none adopted (only the overview is snapshot-dependent now)
+  legacy = {overview: () => json({pin: 'pin-a', queues: [], unavailableQueues: []})};
+  const split = await load({...base, q: 'нигде', canonical: true}, {pin: PIN});
   assert.equal(split.partial.overview, 'stale_pin');
-  assert.equal(split.partial.people, 'stale_pin');
-  assert.equal(split.pin, null);
-  // Person group failure: error text, not stale
-  legacy = {people: () => json({error: 'storage_unavailable'}, 503)};
-  const failed = await load({...base, q: 'нигде', canonical: true}, {pin: PIN, queues: [{code: 'x'}]});
-  assert.equal(failed.partial.people, 'storage_unavailable');
-  assert.equal(failed.mode, 'ready');
+  assert.equal(split.pin, PIN);
   // canonical search failure is explicit and never falls back to the snapshot films
   counters.snapshot = 0;
   const down = await load({...base, q: 'x', canonical: true}, {fetch: async input => String(input).includes('film-search') ? json({contract: 'film-search/1', error: {code: 'unavailable', reason: 'film_person_unavailable'}}, 503) : fetchImpl(input)});
@@ -220,18 +207,17 @@ const ids = list => JSON.stringify(Array.from(list, item => item.id));
   const member = await load({...base, id: 'film:m1', canonical: true});
   assert.equal(member.entity.storedId, 'heatlid');
   assert.equal(member.pin, PIN);
-  // a held pin is sent, and a held pin that differs from the snapshot read refuses the overlay and keeps the held pin and the verdict
+  // AIR-1024: the Film card carries no page pin; a held pin of the Person parts is neither sent with it nor replaced by the review overlay's snapshot
   calls.length = 0;
   const held = await load({...base, id: 'film:m1', canonical: true}, {pin: PIN, queues: [{code: 'x'}]});
-  assert.match(calls.find(call => call.startsWith('/api/admin/film-id/')), /pin=/, 'the held pin travels with the detail request');
+  assert.doesNotMatch(calls.find(call => call.startsWith('/api/admin/film-id/')), /pin=/, 'no pin travels with the detail request');
   assert.equal(held.entity.storedId, 'heatlid');
   const other = '2|run-1|g2|p1|||';
-  const stalePin = await load({...base, id: 'film:m1', canonical: true}, {pin: other, queues: [{code: 'x'}]});
-  assert.equal(stalePin.mode, 'ready');
-  assert.equal(stalePin.entity, null, 'no review record is attached under a different held pin');
-  assert.deepEqual({...stalePin.canonicalDetail.review}, {state: 'unavailable', reason: 'stale_pin'});
-  assert.equal(stalePin.canonicalDetail.verdict, 'found', 'the canonical verdict stays visible');
-  assert.equal(stalePin.pin, other, 'the held pin is not replaced by the snapshot of the overlay');
+  const drifted = await load({...base, id: 'film:m1', canonical: true}, {pin: other, queues: [{code: 'x'}]});
+  assert.equal(drifted.mode, 'ready');
+  assert.equal(drifted.entity.storedId, 'heatlid', 'the Film card does not depend on the Person snapshot pin');
+  assert.equal(drifted.canonicalDetail.verdict, 'found');
+  assert.equal(drifted.pin, other, 'the held pin is not replaced by the snapshot of the overlay');
   const missing = await load({...base, id: 'tmdb_424242', canonical: true});
   assert.equal(missing.entityMissing, true);
   assert.equal(missing.canonicalDetail.verdict, 'absent');
@@ -240,51 +226,49 @@ const ids = list => JSON.stringify(Array.from(list, item => item.id));
   assert.equal(contested.canonicalDetail.filmId, null);
   calls.length = 0;
   const person = await load({...base, kind: 'person', id: 'director/x', canonical: true});
-  assert.ok(calls.some(call => call.startsWith('/api/admin/people/')), 'a Person detail stays on the snapshot route');
+  assert.ok(calls.some(call => call.startsWith('/api/admin/person-id/')), 'AIR-982 S5: a Person detail is the canonical Person read');
+  assert.equal(calls.some(call => call.startsWith('/api/admin/people/')), false, 'and never the snapshot route');
   assert.equal(person.canonicalDetail, undefined);
-  assert.equal(calls.some(call => call.startsWith('/api/catalog/film/')), false, 'a Person detail does not hydrate the catalog overlay');
+  assert.equal(person.personDetail.detail.verdict, 'unavailable', 'the Person reader is not loaded in this context: a typed state');
+  assert.equal(calls.some(call => call.startsWith('/api/catalog/film')), false, 'a Person detail does not read a Film');
 }
 
-// ---- catalog overlay: one trusted movie TMDB claim hydrates the same row Main uses --------------------------------
+// ---- the typed Film read under the canonical card (AIR-649): every found Film is read by its film.id ------------------------------------------
 {
-  assert.equal(run(on, 'adminCatalogOverlayTmdb', {verdict: 'found', claims: [{scheme: 'tmdb', value: '8292'}]}), '8292');
-  assert.equal(run(on, 'adminCatalogOverlayTmdb', {verdict: 'redirected', claims: [{scheme: 'letterboxd', value: '20o6'}, {scheme: 'tmdb', value: '8292'}]}), '8292');
-  assert.equal(run(on, 'adminCatalogOverlayTmdb', {verdict: 'found', claims: [{scheme: 'tmdb', value: '1'}, {scheme: 'tmdb', value: '2'}]}), null, 'several movie claims never guess');
-  assert.equal(run(on, 'adminCatalogOverlayTmdb', {verdict: 'found', claims: [{scheme: 'tmdb', value: '08292'}]}), null, 'a leading zero is not a catalog key');
-  assert.equal(run(on, 'adminCatalogOverlayTmdb', {verdict: 'found', claims: []}), null);
-  assert.equal(run(on, 'adminCatalogOverlayTmdb', {verdict: 'absent', claims: [{scheme: 'tmdb', value: '8292'}]}), null);
+  const asked = () => calls.filter(call => call.startsWith('/api/catalog/'));
   calls.length = 0;
   const outsider = await load({...base, id: 'film:n1', canonical: true});
-  assert.ok(calls.some(call => call === '/api/catalog/film/5150'), 'the outsider Film hydrates through its trusted TMDB claim');
-  assert.equal(outsider.canonicalDetail.review.state, 'not_in_snapshot');
-  assert.equal(outsider.canonicalDetail.catalogOverlay.state, 'found');
-  assert.equal(outsider.canonicalDetail.catalogOverlay.film.actualRating, 4);
-  assert.equal(outsider.canonicalDetail.catalogOverlay.film.directors[0].name, 'Режиссёр 5150');
-  assert.deepEqual(outsider.canonicalDetail.catalogOverlay.film.shows, []);
-  const member = await load({...base, id: 'film:m1', canonical: true});
-  assert.ok(calls.some(call => call === '/api/catalog/film/949'));
-  assert.equal(member.canonicalDetail.catalogOverlay.film.prediction.predictedRating, 4.6);
-  assert.equal(member.canonicalDetail.catalogOverlay.film.directors[0].name, 'Майкл Манн');
+  assert.deepEqual(asked(), ['/api/catalog/film-id/film%3An1?sections=watchlist,availability,personal,predictions']);
+  assert.equal(outsider.canonicalDetail.filmRead.state, 'found');
+  assert.equal(outsider.canonicalDetail.filmRead.sections.personal.rating.value, 4);
   calls.length = 0;
   const unnamed = await load({...base, id: 'film:u1', canonical: true});
-  assert.equal(unnamed.canonicalDetail.verdict, 'found');
-  assert.equal(unnamed.canonicalDetail.catalogOverlay, undefined, 'no TMDB claim means no catalog GET');
-  assert.equal(calls.some(call => call.startsWith('/api/catalog/film/')), false);
-  catalogPlan = () => json({status: 'unavailable', error: 'The catalog is not readable right now'}, 503);
-  const down = await load({...base, id: 'film:n1', canonical: true});
-  assert.equal(down.canonicalDetail.verdict, 'found', 'a failed overlay leaves the identity verdict');
-  assert.equal(down.canonicalDetail.review.state, 'not_in_snapshot');
-  assert.equal(down.canonicalDetail.catalogOverlay.state, 'unavailable');
-  catalogPlan = {5150: {status: 'found', film: {id: 'tmdb_99', tmdbId: '99', canonicalIdentity: 'tmdb:99'}}};
-  const mismatch = await load({...base, id: 'film:n1', canonical: true});
-  assert.equal(mismatch.canonicalDetail.verdict, 'found');
-  assert.equal(mismatch.canonicalDetail.catalogOverlay.state, 'error', 'a catalog row of another TMDB id is not adopted');
-  catalogPlan = {5150: catalogFound('5150')};
+  assert.equal(unnamed.canonicalDetail.filmRead.state, 'found', 'a Film without a TMDB claim has its facts too');
+  assert.equal(asked().length, 1);
+  calls.length = 0;
+  await load({...base, id: 'tmdb_424242', canonical: true});
+  assert.deepEqual(asked(), [], 'no found Film, no Film read');
+  for (const [status, body, state] of [
+    [503, {contract: 'film-detail/1', verdict: 'unavailable', reason: 'film_page_read_unavailable'}, 'unavailable'],
+    [404, {contract: 'film-detail/1', verdict: 'absent'}, 'absent'],
+    [410, {contract: 'film-detail/1', verdict: 'retired'}, 'retired'],
+    [409, {contract: 'film-detail/1', verdict: 'conflict'}, 'conflict'],
+    [500, {}, 'error'],
+    [200, filmRead('film:other'), 'error'],
+  ]) {
+    filmPlan = () => json(body, status);
+    const view = await load({...base, id: 'film:n1', canonical: true});
+    assert.equal(view.canonicalDetail.verdict, 'found', 'a failed Film read leaves the identity verdict');
+    assert.equal(view.canonicalDetail.review.state, 'not_in_snapshot');
+    assert.deepEqual({...view.canonicalDetail.filmRead}, {state, filmId: 'film:n1'}, 'no fact of a failed or foreign answer is kept');
+  }
+  filmPlan = () => { throw new Error('offline'); };
+  assert.equal((await load({...base, id: 'film:n1', canonical: true})).canonicalDetail.filmRead.state, 'error');
   calls.length = 0;
   await load({...base, q: 'нигде', canonical: false});
   assert.ok(calls.some(call => call.includes('film-search')), 'a leftover canonical=false still uses the catalogue reader');
   calls.length = 0;
   await load({...base, q: 'нигде', queue: 'metadata-missing'});
-  assert.equal(calls.some(call => call.startsWith('/api/catalog/film/')), false, 'a quality queue does not call the catalog overlay');
+  assert.equal(calls.some(call => call.startsWith('/api/catalog/film')), false, 'a quality queue does not read a Film');
 }
 console.log('admin-canonical-client: ok');

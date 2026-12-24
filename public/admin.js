@@ -12,13 +12,28 @@ const ADMIN_LABELS = {
   'prediction-not-current': 'Прогноз не актуален',
   'external-id-conflict': 'Конфликт внешнего id',
 };
+// Why a queue has no number (ADR 0273): the server's typed reason.
+const ADMIN_UNAVAILABLE_TEXT = {
+  predictions_domain_not_read: 'Состояние отпечатков и прогнозов этим чтением не читается.',
+  owner_review_unavailable: 'Решения владельца сейчас не читаются.',
+  person_authority_legacy: 'Каталог людей ещё не переведён на канонические записи.',
+  person_search_index_unbuilt: 'Поиск людей по всему каталогу пока закрыт: поисковый индекс ещё не открыт. Уберите запрос, чтобы листать очередь целиком.',
+};
+const ADMIN_MAPPING_TEXT = {
+  no_film: 'нет карточки фильма',
+  claim_conflict: 'ключ принадлежит нескольким фильмам',
+  retired: 'карточка фильма выведена',
+  invalid_key: 'ключ не распознан',
+};
 const STATUS_TEXT = {
+  present: 'есть',
   missing: 'нет данных',
   provisional: 'черновое',
   reviewed: 'проверено',
   unresolved: 'не сопоставлено',
   resolving: 'сопоставляется',
   resolved: 'сопоставлено',
+  present: 'есть',
   ambiguous: 'неоднозначно',
   rejected: 'отклонено',
   fresh: 'свежие',
@@ -68,15 +83,12 @@ const ERROR_TEXT = {
   roles_not_allowed: 'Добавление варианта не связывает роли. Снимите роли или нажмите «Сделать предпочтительным».',
 };
 const SKEW_TEXT = {
-  titles_newer: 'словарь названий новее программы',
-  people_newer: 'словарь имён новее программы',
-  dictionary_older: 'словарь старше программы',
   dictionary_missing: 'словаря нет в хранилище',
   timestamp_missing: 'у объекта нет отметки времени',
 };
 const ADMIN_DEBOUNCE_MS = 200;
 
-const adminLive = {pin: null, snapshot: null, queues: null, unavailableQueues: [], seq: 0, controller: null, timer: null, pending: null, stale: false, next: {film: null, person: null}, nextKey: null, shownFilms: [], state: null};
+const adminLive = {pin: null, snapshot: null, counts: null, queuesPopulation: '', queues: null, unavailableQueues: [], seq: 0, controller: null, timer: null, pending: null, stale: false, walk: null, next: {film: null, person: null}, walkKey: null, writes: 0, recordSeq: 0, recordController: null, nextKey: null, nextPersonKey: null, shownFilms: [], person: null, personFilms: null, state: null};
 
 function adminEscape(value) {
   return String(value ?? '').replace(/[&<>"']/g, char => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[char]));
@@ -93,6 +105,8 @@ function adminState() {
     // AIR-940: the Film catalogue is the shared canonical read. A leftover `search=canonical` bookmark is ignored.
     canonical: !(url.searchParams.get('queue') ?? ''),
     sort: url.searchParams.get('sort') === 'alphabetical' ? 'alphabetical' : '',
+    // Who the quality queues cover (ADR 0273): the programme unless the URL asks for all catalogue.
+    population: url.searchParams.get('population') === 'all' ? 'all' : '',
   };
 }
 
@@ -100,6 +114,7 @@ function adminUrl(state) {
   const params = new URLSearchParams();
   if (state.q) params.set('q', state.q);
   if (state.queue) params.set('queue', state.queue);
+  if (state.population === 'all') params.set('population', 'all');
   if (!state.queue && state.sort === 'alphabetical') params.set('sort', 'alphabetical');
   if (state.id) {
     params.set('kind', state.kind === 'person' ? 'person' : 'film');
@@ -206,6 +221,9 @@ function adminCanonicalHit(item, state) {
 
 function adminHit(item, kind, state) {
   if (kind === 'film' && item && item.canonical) return adminCanonicalHit(item, state);
+  if (kind === 'film' && item && item.live) return adminLiveFilmHit(item, state);
+  if (kind === 'person' && item && item.live) return adminLivePersonHit(item, state);
+  if (kind === 'person' && item && item.canonicalPerson) return adminPersonHit(item, state);
   const title = item.preferred || item.originalTitle || item.original || item.epgTitle || item.id;
   const next = adminUrl({...state, kind, id: item.id});
   const badges = [
@@ -221,14 +239,116 @@ function adminHit(item, kind, state) {
   return `<a class="admin-hit" href="${adminEscape(next)}" data-admin-kind="${adminEscape(kind)}" data-admin-id="${adminEscape(item.id)}"${current}><span class="admin-hit-title">${adminEscape(title)}</span><span class="admin-hit-meta">${adminEscape(meta)}</span>${collision}<span class="admin-badges">${badges.join('')}</span></a>`;
 }
 
+// One row of a live Film queue (ADR 0273). A member without exactly one Film keeps its stored key and has no link and no action.
+function adminLiveFilmHit(item, state) {
+  const title = item.preferred || item.originalTitle || item.epgTitle || item.storedId;
+  if (!item.filmId) {
+    return `<div class="admin-hit admin-hit-typed" data-admin-member="${adminEscape(item.storedId)}"><span class="admin-hit-title">${adminEscape(title)}</span><span class="admin-hit-meta">${adminEscape((ADMIN_MAPPING_TEXT[item.mapping] || item.mapping) + ' · ' + item.storedId)}</span><span class="admin-badges">${adminStatus('идентичность', item.identity?.status)}</span></div>`;
+  }
+  const badges = [adminStatus('название', item.localization?.status), adminStatus('идентичность', item.identity?.status), adminStatus('метаданные', item.metadata?.status)];
+  if (item.metadata?.failed) badges.push('<span class="admin-status admin-status-conflict">ошибка метаданных</span>');
+  if ((item.localizationConflicts || []).length) badges.push('<span class="admin-status admin-status-conflict">конфликт локализации</span>');
+  if ((item.externalIds || []).some(entry => entry?.conflicting)) badges.push('<span class="admin-status admin-status-conflict">конфликт внешнего id</span>');
+  const collision = item.collision ? '<span class="admin-collision">Одинаковое название в этой выдаче. Записи не объединяются, canonical identity не меняется.</span>' : '';
+  const current = state.kind === 'film' && state.id === item.filmId ? ' aria-current="true"' : '';
+  const next = adminUrl({...state, kind: 'film', id: item.filmId});
+  const meta = [item.year ? String(item.year) : null, item.originalTitle && item.originalTitle !== title ? 'оригинал: ' + item.originalTitle : null].filter(Boolean).join(' · ');
+  return `<a class="admin-hit" href="${adminEscape(next)}" data-admin-kind="film" data-admin-id="${adminEscape(item.filmId)}"${current}><span class="admin-hit-title">${adminEscape(title)}</span><span class="admin-hit-meta">${adminEscape(meta)}</span>${collision}<span class="admin-badges">${badges.join('')}</span></a>`;
+}
+
+// One row of a live Person queue (ADR 0273). It opens the canonical Person card.
+function adminLivePersonHit(item, state) {
+  const title = item.preferred || item.original || item.id;
+  const badges = [adminStatus('имя', item.localization?.status)];
+  if (!item.localization) badges.length = 0;
+  if ((item.localizationConflicts || []).length) badges.push('<span class="admin-status admin-status-conflict">конфликт локализации</span>');
+  if ((item.externalIds || []).some(entry => entry?.conflicting)) badges.push('<span class="admin-status admin-status-conflict">конфликт внешнего id</span>');
+  const collision = item.collision ? '<span class="admin-collision">Одинаковое имя в этой выдаче. Записи не объединяются, canonical identity не меняется.</span>' : '';
+  const current = state.kind === 'person' && state.id === item.personId ? ' aria-current="true"' : '';
+  const next = adminUrl({...state, kind: 'person', id: item.personId});
+  const meta = [item.original && item.original !== title ? 'оригинал: ' + item.original : null, item.id].filter(Boolean).join(' · ');
+  return `<a class="admin-hit" href="${adminEscape(next)}" data-admin-kind="person" data-admin-id="${adminEscape(item.personId)}"${current}><span class="admin-hit-title">${adminEscape(title)}</span><span class="admin-hit-meta">${adminEscape(meta)}</span>${collision}<span class="admin-badges">${badges.join('')}</span></a>`;
+}
+
+// A quality queue group (ADR 0273 section 4). Every page examines one batch of the population, so the page continues by itself over empty answers until it has a row or reaches the end,
+// says how much it examined, and can be stopped. A single empty answer with no continuation is no group at all.
+function adminQueueGroup(kind, group, next, state) {
+  const heading = kind === 'person' ? 'Люди' : 'Фильмы';
+  if (group.unavailable) return adminGroup(kind, [], null, state, group.unavailable);
+  // Over all catalogue a queue has no number to say it is empty, so a walk that examined anything says how it ended.
+  // Identity verdicts of an id search that name no Film: rows without a link, and never "nothing found".
+  const typed = (group.typed || []).map(item => adminCanonicalHit({id: null, verdict: item.verdict, reason: item.reason, requested: item.requested?.input}, state)).join('');
+  if (!group.rows.length && !typed && !next && group.pages < 2 && !group.error && !(state.population === 'all' && group.examined)) return '';
+  const examined = 'Просмотрено: ' + group.examined + (group.total != null ? ' из ' + group.total : '') + '.';
+  let status = '';
+  if (group.walking) status = `<p class="muted admin-continues" role="status" data-admin-walk="running">Ищем дальше. ${examined} <button type="button" class="admin-more" data-admin-walk-stop="${kind}">Остановить</button></p>`;
+  else if (!group.rows.length && !(typed && !next)) status = next
+    ? `<p class="muted admin-continues" role="status" data-admin-walk="stopped">Совпадений пока нет, поиск не закончен. ${examined}</p>`
+    : `<p class="muted admin-continues" role="status" data-admin-exhausted="true">Совпадений нет: обход завершён. ${examined}</p>`;
+  const error = group.error ? `<p class="admin-state admin-state-error" role="alert">${adminEscape(adminErrorText(group.error))}</p>` : '';
+  const reason = group.reason ? `<p class="muted" role="status" data-admin-unavailable="${adminEscape(group.reason)}">Очередь недоступна. ${adminEscape(ADMIN_UNAVAILABLE_TEXT[group.reason] || group.reason)}</p>` : '';
+  const more = next && !group.walking ? `<button type="button" class="admin-more" data-admin-more="${kind}">${group.rows.length ? 'Показать ещё' : 'Продолжить поиск'}</button>` : '';
+  return `<section class="admin-group" data-admin-group="${kind}"><h3>${heading} <small>${group.rows.length}${next ? '+' : ''}</small></h3>${status}${reason}${error}<div class="admin-group-items">${typed}${group.rows.map(item => adminHit(item, kind, state)).join('')}</div>${more}</section>`;
+}
+
+function adminQueuePaint(kind) {
+  const section = document.querySelector(`[data-admin-group="${kind}"]`);
+  const group = adminLive.walk?.[kind];
+  if (section && group) section.outerHTML = adminQueueGroup(kind, group, adminLive.next[kind], adminLive.state || adminState());
+}
+
+// Reads the next pages of one queue group until one brings a row, the queue ends or turns unavailable, a read fails or the owner stops. A new render leaves the walk behind.
+// The cursor moves only over a page that was read, so a stopped or failed walk continues from where it was. No walk runs under the Health view.
+async function adminQueueAdvance(kind) {
+  const group = adminLive.walk?.[kind];
+  if (!group || group.walking || !adminLive.next[kind] || adminLive.state?.view === 'health') return null;
+  const seq = adminLive.seq;
+  const token = ++group.token;
+  const held = () => seq === adminLive.seq && adminLive.walk?.[kind] === group && group.token === token;
+  const state = adminState();
+  group.walking = true;
+  group.error = null;
+  group.reason = null;
+  adminQueuePaint(kind);
+  while (held() && adminLive.next[kind]) {
+    const page = await loadAdminMore(state, kind, adminLive.next[kind], {});
+    if (!held()) return null;
+    if (page.mode !== 'ready') {
+      if (page.mode === 'unavailable') group.reason = page.error;
+      else group.error = page.error;
+      break;
+    }
+    adminLive.next[kind] = page.nextCursor;
+    group.examined += page.examined;
+    group.pages += 1;
+    const fresh = adminCanonicalAppend(group.rows, page.items);
+    group.rows = group.rows.concat(fresh);
+    if (fresh.length) break;
+    adminQueuePaint(kind);
+  }
+  group.walking = false;
+  adminQueuePaint(kind);
+  return group;
+}
+
+function adminQueueStop(kind) {
+  const group = adminLive.walk?.[kind];
+  if (!group) return;
+  group.token += 1;
+  group.walking = false;
+  adminQueuePaint(kind);
+}
+
 function adminSortControl(state) {
   const sort = adminCanonicalSort(state);
   const relevance = state.q ? `<option value="relevance"${sort === 'relevance' ? ' selected' : ''}>по релевантности</option>` : '';
   return `<label class="admin-sort">Порядок <select data-admin-sort>${relevance}<option value="alphabetical"${sort === 'alphabetical' ? ' selected' : ''}>по алфавиту</option></select></label>`;
 }
 
-function adminGroup(kind, items, next, state) {
+function adminGroup(kind, items, next, state, unavailable) {
   const canonical = kind === 'film' && adminCanonicalOn(state);
+  // An unavailable queue opens to its reason, never to an empty list.
+  if (unavailable) return `<section class="admin-group" data-admin-group="${kind}"><h3>${kind === 'person' ? 'Люди' : 'Фильмы'}</h3><p class="muted" role="status" data-admin-unavailable="${adminEscape(unavailable)}">Очередь недоступна. ${adminEscape(ADMIN_UNAVAILABLE_TEXT[unavailable] || unavailable)}</p></section>`;
   // A canonical page may be empty while the traversal continues (a spent work bound). That is not "no result": the group stays, says so and offers the next page.
   if (!items.length && !canonical) return '';
   const heading = kind === 'person' ? 'Люди' : 'Фильмы';
@@ -267,63 +387,107 @@ function adminCanonicalPanel(detail) {
     ? '<p class="muted admin-outside-note">Фильма нет в опубликованной программе: действия владельца над названием и метаданными недоступны, показано только каноническое чтение.</p>'
     : (detail.review && detail.review.state === 'unavailable' ? `<p class="muted admin-outside-note" data-admin-review-unavailable="${adminEscape(detail.review.reason || '')}">Запись владельца недоступна (${adminEscape(detail.review.reason || '')}): действия владельца скрыты, каноническое чтение показано.</p>` : '');
   const head = `<p class="eyebrow">ФИЛЬМ · ${adminEscape(verdictText)}</p>${titleLine}`;
-  return `<section class="admin-canonical" data-admin-canonical="found">${head}${original ? `<p class="admin-original">Оригинал: ${adminEscape(original)}</p>` : ''}${conflict}${aliases}${redirected}<dl><div><dt>film.id</dt><dd>${adminEscape(detail.filmId)}</dd></div>${claims ? `<div><dt>подтверждённые id</dt><dd>${claims}</dd></div>` : ''}</dl>${adminCatalogOverlayMarkup(detail.catalogOverlay)}${outside}</section>`;
+  return `<section class="admin-canonical" data-admin-canonical="found">${head}${original ? `<p class="admin-original">Оригинал: ${adminEscape(original)}</p>` : ''}${conflict}${aliases}${redirected}<dl><div><dt>film.id</dt><dd>${adminEscape(detail.filmId)}</dd></div>${claims ? `<div><dt>подтверждённые id</dt><dd>${claims}</dd></div>` : ''}</dl>${adminFilmReadMarkup(detail.filmRead)}${outside}</section>`;
 }
 
-function adminCatalogOverlayMarkup(overlay) {
-  const state = overlay && overlay.state ? overlay.state : 'missing';
-  const film = overlay && overlay.state === 'found' ? overlay.film : null;
-  return adminCatalogScoreMarkup(film, state) + adminCatalogPeopleMarkup(film, state) + adminCatalogShowsMarkup(film, state);
+// The facts of the typed Film read (AIR-649). A fact that was not proved is «неизвестно» or «не удалось прочитать», never «нет»;
+// server reason codes are not shown. A read or a section that failed offers one retry of the same read.
+const ADMIN_FILM_SECTION_NAMES = ['credits', 'personal', 'predictions', 'availability'];
+
+function adminFilmReadFailed(read) {
+  if (!read || read.state !== 'found') return true;
+  return ADMIN_FILM_SECTION_NAMES.some(name => (read.sections[name]?.state || 'unavailable') === 'unavailable');
 }
 
-function adminCatalogScoreMarkup(film, overlayState) {
-  if (!film) {
-    return `<section class="admin-catalog-score" data-admin-catalog-overlay="${adminEscape(overlayState)}" aria-label="Оценка и прогноз"><h3>Оценка и прогноз</h3><p class="muted">Оценка и прогноз для этой страницы не собраны</p></section>`;
-  }
-  const actual = film.actualRating;
-  const rated = actual !== null && actual !== undefined && Number.isFinite(Number(actual));
-  const prediction = film.prediction && Number.isFinite(Number(film.prediction.predictedRating)) ? film.prediction : null;
-  const chance = prediction && Number.isFinite(Number(prediction.probability4Plus)) ? ` · ${Math.round(Number(prediction.probability4Plus) * 100)}%` : '';
-  const rating = rated
-    ? `<div><dt>оценка Letterboxd</dt><dd>${Number(actual).toFixed(1)}${film.watched === true ? ' · просмотрен' : ''}</dd></div>`
-    : '<div><dt>оценка Letterboxd</dt><dd>нет</dd></div>';
-  const forecast = prediction
-    ? `<div><dt>прогноз</dt><dd>${Number(prediction.predictedRating).toFixed(1)}${chance}</dd></div>`
-    : '<div><dt>прогноз</dt><dd>нет</dd></div>';
-  return `<section class="admin-catalog-score" data-admin-catalog-overlay="found" aria-label="Оценка и прогноз"><h3>Оценка и прогноз</h3><dl>${rating}${forecast}</dl></section>`;
+function adminFilmReadMarkup(read) {
+  if (!read) return '';
+  return `<div class="admin-film-read" data-admin-film-read="${adminEscape(read.filmId)}" tabindex="-1">${adminFilmReadBody(read)}</div>`;
 }
 
-function adminCatalogPeopleMarkup(film, overlayState) {
-  if (!film) {
-    return `<section class="admin-catalog-people" data-admin-catalog-people="${adminEscape(overlayState)}" aria-label="Люди"><h3>Люди</h3><p class="muted">Сведения о людях недоступны</p></section>`;
+function adminFilmReadBody(read) {
+  const retry = adminFilmReadFailed(read) ? '<button type="button" data-admin-film-read-retry>Попробуй ещё раз</button>' : '';
+  if (read.state !== 'found') {
+    return `<section data-admin-film-read-state="${adminEscape(read.state)}" aria-label="Сведения о фильме"><p class="muted" role="status">Не удалось прочитать оценку, прогноз, людей и показы. Это не значит, что их нет.</p>${retry}</section>`;
   }
-  const names = list => (Array.isArray(list) ? list : []).map(person => (person && (person.name || person.id)) || '').filter(Boolean).map(adminEscape);
-  const directors = names(film.directors);
-  const actors = names(film.actors);
-  if (!directors.length && !actors.length) {
-    return '<section class="admin-catalog-people" data-admin-catalog-people="found" aria-label="Люди"><h3>Люди</h3><p class="muted">Режиссёр и актёры не указаны</p></section>';
-  }
-  const rows = [];
-  if (directors.length) rows.push(`<div><dt>${directors.length > 1 ? 'Режиссёры' : 'Режиссёр'}</dt><dd>${directors.join(', ')}</dd></div>`);
-  if (actors.length) rows.push(`<div><dt>В ролях</dt><dd>${actors.join(', ')}</dd></div>`);
-  return `<section class="admin-catalog-people" data-admin-catalog-people="found" aria-label="Люди"><h3>Люди</h3><dl>${rows.join('')}</dl></section>`;
+  const lost = retry ? '<p class="muted" role="status">Часть сведений прочитать не удалось.</p>' : '';
+  return lost + retry + adminFilmScoreMarkup(read.sections) + adminFilmPeopleMarkup(read.sections.credits) + adminFilmShowsMarkup(read.sections.availability);
 }
 
-function adminCatalogShowsMarkup(film, overlayState) {
-  if (!film) {
-    return `<section class="admin-catalog-shows" data-admin-catalog-shows="${adminEscape(overlayState)}" aria-label="Показы"><h3>Показы</h3><p class="muted">Показы для этой страницы не собраны</p></section>`;
-  }
-  const shows = Array.isArray(film.shows) ? film.shows : [];
-  if (!shows.length) {
-    return '<section class="admin-catalog-shows" data-admin-catalog-shows="found" aria-label="Показы"><h3>Показы</h3><p class="muted">Нет показов в текущем окне программы</p></section>';
-  }
+function adminFilmScoreMarkup(sections) {
+  const personal = sections.personal || {state: 'unavailable'};
+  const predictions = sections.predictions || {state: 'unavailable'};
+  const rating = personal.rating?.state === 'present' ? Number(personal.rating.value) : NaN;
+  const complete = personal.coverage?.state === 'complete' && (personal.state === 'present' || personal.state === 'unknown');
+  const watched = personal.watched?.state === 'present' && personal.watched.value === true ? ' · просмотрен' : '';
+  const partial = personal.state === 'partial' || personal.state === 'conflict' ? ' · сведения неполные' : '';
+  let score;
+  if (Number.isFinite(rating)) score = rating.toFixed(1);
+  else if (personal.state === 'unavailable') score = 'не удалось прочитать';
+  else score = personal.rating?.state === 'absent' || complete ? 'нет' : 'неизвестно';
+  const stored = predictions.prediction;
+  let forecast;
+  if (stored && Number.isFinite(Number(stored.predictedRating))) {
+    const chance = Number.isFinite(stored.probability4Plus) ? ` · ${Math.round(stored.probability4Plus * 100)}%` : '';
+    const fresh = predictions.freshness?.state;
+    const note = fresh === 'stale' ? ' · ожидает пересчёта' : (fresh === 'current' || fresh === 'compatible' ? '' : ' · актуальность неизвестна');
+    forecast = `${Number(stored.predictedRating).toFixed(1)}${chance}${note}${predictions.state === 'partial' && !Array.isArray(predictions.candidates) ? ' · сведения неполные' : ''}`;
+  } else if (predictions.state === 'unavailable') forecast = 'не удалось прочитать';
+  else forecast = predictions.state === 'absent' || predictions.state === 'present' ? 'нет' : 'неизвестно';
+  return `<section class="admin-catalog-score" aria-label="Оценка и прогноз"><h3>Оценка и прогноз</h3><dl><div><dt>оценка Letterboxd</dt><dd>${score}${watched}${partial}</dd></div><div><dt>прогноз</dt><dd>${forecast}</dd></div></dl></section>`;
+}
+
+function adminFilmPeopleMarkup(credits) {
+  const wrap = (state, body) => `<section class="admin-catalog-people" data-admin-catalog-people="${state}" aria-label="Люди"><h3>Люди</h3>${body}</section>`;
+  if (credits?.state !== 'resolved' || !Array.isArray(credits.people)) return wrap('unavailable', '<p class="muted">Сведения о людях недоступны</p>');
+  const personName = person => [person?.name?.value ?? person?.name, person?.originalName, person?.original].find(value => typeof value === 'string' && value.trim());
+  const roles = ['director', 'actor'].map(role => {
+    const own = credits.people.filter(person => person?.role === role);
+    const names = own.map(personName).filter(Boolean).map(name => adminEscape(name.trim()));
+    const summary = credits.roles?.[role];
+    const incomplete = names.length < own.length || summary?.unnamed > 0 || summary?.truncated === true;
+    return {role, names, incomplete, empty: !names.length && !incomplete && !!summary};
+  });
+  if (roles.every(item => item.empty)) return wrap('found', '<p class="muted">Режиссёр и актёры не указаны</p>');
+  const rows = roles.map(item => {
+    const label = item.role === 'actor' ? 'В ролях' : (item.names.length > 1 ? 'Режиссёры' : 'Режиссёр');
+    let value = item.names.join(', ');
+    if (!value) value = item.empty ? 'не указаны' : 'неизвестно';
+    else if (item.incomplete) value += ' · список неполный';
+    return `<div><dt>${label}</dt><dd>${value}</dd></div>`;
+  }).join('');
+  return wrap('found', `<dl>${rows}</dl>`);
+}
+
+function adminFilmShowsMarkup(availability) {
+  const state = availability?.state || 'unavailable';
+  const wrap = body => `<section class="admin-catalog-shows" data-admin-catalog-shows="${adminEscape(state)}" aria-label="Показы"><h3>Показы</h3>${body}</section>`;
+  const shows = (state === 'present' || state === 'partial') && Array.isArray(availability.shows) ? availability.shows : null;
+  if (state === 'unavailable') return wrap('<p class="muted">Показы сейчас прочитать не удалось</p>');
+  if (!shows || (!shows.length && state === 'partial')) return wrap('<p class="muted">Показы неизвестны: неполное расписание не значит, что показов нет</p>');
+  if (!shows.length) return wrap('<p class="muted">Нет показов в текущем окне программы</p>');
   const rows = shows.slice(0, 8).map(show => {
     const channel = adminEscape(show && show.channel ? show.channel : 'канал');
-    const when = adminMadridWhen(show && show.start) || adminEscape(String(show && show.start != null ? show.start : ''));
+    const when = adminMadridWhen(show && show.start) || 'время неизвестно';
     return `<div><dt>${channel}</dt><dd>${when}</dd></div>`;
   }).join('');
   const more = shows.length > 8 ? `<p class="muted">ещё ${shows.length - 8}</p>` : '';
-  return `<section class="admin-catalog-shows" data-admin-catalog-shows="found" aria-label="Показы"><h3>Показы</h3><dl>${rows}</dl>${more}</section>`;
+  const cut = state === 'partial' ? `<p class="muted">${availability.reason === 'shows_limit' ? 'Показана только часть показов' : 'Список показов может быть неполным'}</p>` : '';
+  return wrap(`${cut}<dl>${rows}</dl>${more}`);
+}
+
+// Reads the same typed Film read again and repaints only that block, so a title draft on the card stays.
+function onAdminFilmReadRetry(button) {
+  const block = button.closest('[data-admin-film-read]');
+  const filmId = block && block.getAttribute('data-admin-film-read');
+  if (!filmId) return null;
+  button.disabled = true;
+  const seq = adminLive.seq;
+  return adminFilmRead(filmId).then(read => {
+    if (seq !== adminLive.seq) return read;
+    block.innerHTML = adminFilmReadBody(read);
+    block.focus?.({preventScroll: true});
+    return read;
+  });
 }
 
 function adminFacts(record, kind) {
@@ -398,6 +562,45 @@ function adminFilmTechnical(record) {
   return `<details class="admin-technical"><summary>Технические сведения</summary><dl>${rows.join('')}</dl><h3>Внешние id</h3>${adminExternalIds(record, seen)}${adminFilmAliasFacts(record, seen)}<p>Происхождение локализации: ${adminSource(record.localization, seen)}. Происхождение идентичности: ${adminSource(record.identity, seen)}.</p></details>`;
 }
 
+// AIR-982 S6a: the owner editor of the canonical Person card. It is mounted only when the card rendered it; after an applied command the card is re-read from the server (never patched locally) and the result stays shown.
+let adminOwnerKept = null;
+function adminMountOwnerEditor(host, model) {
+  const slot = host.querySelector && host.querySelector('[data-owner-editor]');
+  const detail = model && model.detail;
+  if (!slot || !detail || !detail.person) return;
+  const initial = adminOwnerKept && adminOwnerKept.personId === detail.person.personId ? {phase: 'result', result: adminOwnerKept.result} : null;
+  adminOwnerKept = null;
+  adminPersonOwnerMount(host, detail.person, {initial, keep: result => { adminOwnerKept = {personId: detail.person.personId, result}; }, reload: () => adminRender()});
+}
+
+// AIR-982 S6b-2: the Person selected for merge in the search results, kept in memory only (never stored, never sent until the owner previews a merge on another Person's card).
+let adminMergePick = null;
+let adminMergeKept = null;
+let adminMergeMounted = null;
+function adminMountMergeEditor(host, model) {
+  const slot = host.querySelector && host.querySelector('[data-merge-editor]');
+  const detail = model && model.detail;
+  adminMergeMounted = null;
+  if (!slot || !detail || !detail.person) return;
+  const initial = adminMergeKept && adminMergeKept.personId === detail.person.personId ? {phase: 'result', result: adminMergeKept.result} : null;
+  adminMergeKept = null;
+  adminMergeMounted = adminPersonMergeMount(host, detail.person, {initial, pick: () => adminMergePick, keep: result => { adminMergeKept = {personId: detail.person.personId, result}; }, reload: () => adminRender()});
+}
+function onAdminMergePick(event) {
+  const button = event.target.closest ? event.target.closest('[data-merge-pick]') : null;
+  if (!button) return false;
+  event.preventDefault();
+  const id = button.getAttribute('data-merge-pick');
+  adminMergePick = adminMergePick && adminMergePick.personId === id ? null : {personId: id, name: button.getAttribute('data-merge-name') || id};
+  document.querySelectorAll('[data-merge-pick]').forEach(node => {
+    const on = adminMergePick && adminMergePick.personId === node.getAttribute('data-merge-pick');
+    node.setAttribute('aria-pressed', on ? 'true' : 'false');
+    node.textContent = on ? 'Выбран для слияния' : 'Выбрать для слияния';
+  });
+  if (adminMergeMounted) adminMergeMounted.paint();
+  return true;
+}
+
 function adminDetailHost() {
   return document.querySelector('#admin-detail-body') || document.querySelector('#admin-detail');
 }
@@ -413,6 +616,13 @@ function adminDetail(view) {
     return;
   }
   detail.hidden = false;
+  if (view.personDetail) {
+    host.innerHTML = adminPersonDetailPanel(adminLive.personFilms, adminLive.state || adminState());
+    adminMountOwnerEditor(host, adminLive.personFilms);
+    adminMountMergeEditor(host, adminLive.personFilms);
+    adminPlaceCatalog();
+    return;
+  }
   if (!view.entity && view.canonicalDetail) {
     host.innerHTML = adminCanonicalPanel(view.canonicalDetail);
     adminPlaceCatalog();
@@ -448,7 +658,7 @@ function adminDetail(view) {
     : `<p class="admin-provenance">Происхождение локализации: ${adminSource(record.localization)}. Происхождение идентичности: ${adminSource(record.identity)}.</p>`;
   const canonicalPanel = kind === 'film' && view.canonicalDetail ? adminCanonicalPanel(view.canonicalDetail) : '';
   const ownerHeading = canonicalPanel
-    ? `<h3 class="admin-owner-record">Запись владельца в снимке программы</h3><p class="admin-original">Название в снимке: ${adminEscape(title)}</p>`
+    ? `<h3 class="admin-owner-record">Запись владельца</h3><p class="admin-original">Название в записи: ${adminEscape(title)}</p>`
     : `<p class="eyebrow">${kind === 'person' ? 'ЧЕЛОВЕК' : 'ФИЛЬМ'}</p><h2 id="admin-detail-title" tabindex="-1">${adminEscape(title)}</h2>`;
   host.innerHTML = canonicalPanel + `${ownerHeading}${kind === 'film' && !canonicalPanel ? originalLine : ''}<div class="admin-badges">${adminStatus('локализация', record.localization?.status)}${adminStatus('идентичность', record.identity?.status)}${(record.externalIds || []).some(entry => entry?.conflicting) ? '<span class="admin-status admin-status-conflict">конфликт внешнего id</span>' : ''}</div>${provenance}${filmForm}<h3>Сводка</h3><dl>${adminFacts(record, kind)}</dl>${diagnostics}${filmTail}${filmJournal}${filmMetadata}${personForm}`;
   if (kind === 'film') { adminBindTitleReview(host); adminBindFilmMetadata(host); }
@@ -1377,13 +1587,14 @@ function adminRenderQueues(state) {
     queues.innerHTML = '';
     if (summary) summary.textContent = 'Очереди качества';
   } else {
-    const shown = items.filter(item => item && (item.count > 0 || state.queue === item.code));
+    // Only a counted zero may stay hidden (ADR 0273): an unavailable queue is visible and opens to its reason.
+    const shown = items.filter(item => item && (item.count > 0 || item.unavailable || item.uncounted || state.queue === item.code));
     const group = (kind, title) => {
       const rows = shown.filter(item => (item.kind === 'person' ? 'person' : 'film') === kind);
       if (!rows.length) return '';
       const buttons = rows.map(item => {
         const pressed = state.queue === item.code;
-        return `<button type="button" class="admin-queue" data-admin-queue="${adminEscape(item.code)}" data-admin-kind="${adminEscape(item.kind)}" aria-pressed="${pressed ? 'true' : 'false'}"><span>${adminEscape(ADMIN_LABELS[item.code] || item.code)}</span><small>${item.kind === 'person' ? 'люди' : 'фильмы'} · ${item.count}</small></button>`;
+        return `<button type="button" class="admin-queue" data-admin-queue="${adminEscape(item.code)}" data-admin-kind="${adminEscape(item.kind)}" aria-pressed="${pressed ? 'true' : 'false'}"><span>${adminEscape(ADMIN_LABELS[item.code] || item.code)}</span><small>${item.kind === 'person' ? 'люди' : 'фильмы'} · ${item.unavailable ? 'недоступна' : item.uncounted ? 'без числа' : item.count}${item.evaluated != null && item.evaluated < item.population ? ` (состояние есть у ${item.evaluated} из ${item.population})` : ''}</small></button>`;
       }).join('');
       return `<div class="admin-queue-group"><h3>${title}</h3><div class="admin-queue-buttons">${buttons}</div></div>`;
     };
@@ -1393,10 +1604,6 @@ function adminRenderQueues(state) {
     if (summary) summary.textContent = active ? 'Очереди качества · ' + active : 'Очереди качества';
     if (panel && state.queue) panel.open = true;
   }
-  const note = document.querySelector('#admin-queues-note');
-  const unavailable = adminLive.unavailableQueues || [];
-  note.hidden = !unavailable.length;
-  note.textContent = unavailable.length ? 'Не читаются из опубликованной программы: ' + unavailable.map(code => ADMIN_LABELS[code] || code).join(', ') + '.' : '';
 }
 
 const ADMIN_PARTIAL_TEXT = {overview: 'Список очередей', people: 'Группа «Люди»', personDetail: 'Карточка человека', detail: 'Карточка фильма'};
@@ -1418,6 +1625,8 @@ function adminShow(view, state) {
   stale.hidden = !adminLive.stale && !Object.values(view.partial || {}).includes('stale_pin');
   document.querySelector('#admin-snapshot-text').textContent = adminSnapshotText(adminLive.snapshot);
   document.querySelector('#admin-snapshot').setAttribute('data-admin-skew', adminLive.snapshot?.skew ? 'true' : 'false');
+  // The catalogue reads no snapshot (ADR 0273): the line stays only where a read named one.
+  document.querySelector('#admin-snapshot').hidden = !adminLive.snapshot;
   adminRenderQueues(state);
   error.hidden = view.mode !== 'error';
   error.textContent = view.mode === 'error' ? adminErrorText(view.error) : '';
@@ -1437,8 +1646,9 @@ function adminShow(view, state) {
     adminDetail(view);
     return;
   }
-  const filmHtml = adminGroup('film', view.filmResults, adminLive.next.film, state);
-  const personHtml = adminGroup('person', view.personResults, adminLive.next.person, state);
+  // With no quality queue the groups are the canonical Film and Person searches (typed states included); a queue shows its live groups.
+  const filmHtml = state.queue ? adminQueueGroup('film', adminLive.walk.film, adminLive.next.film, state) : adminGroup('film', view.filmResults, adminLive.next.film, state);
+  const personHtml = view.personCanonical ? adminPersonGroup(view.personCanonical, adminLive.next.person, state) : adminQueueGroup('person', adminLive.walk.person, adminLive.next.person, state);
   const partialHtml = adminPartialNotice(view);
   empty.hidden = Boolean(filmHtml || personHtml);
   results.innerHTML = partialHtml + filmHtml + personHtml;
@@ -1447,12 +1657,12 @@ function adminShow(view, state) {
 
 const ADMIN_CHROME = {
   catalog: {
-    title: 'Данные каталога',
+    section: 'Каталог',
     description: 'Страница владельца: поиск фильмов и людей и очереди качества по опубликованной программе. Название одного фильма и русское имя человека записываются только после подтверждения.',
   },
   health: {
-    title: 'Здоровье данных',
-    description: 'Страница владельца: ограниченное чтение опубликованного снимка: что требует внимания и какие источники эта страница не читает. Чтение ничего не меняет.',
+    section: 'Здоровье данных',
+    description: 'Страница владельца: ограниченное чтение текущей программы: что требует внимания и какие источники эта страница не читает. Чтение ничего не меняет.',
   },
 };
 
@@ -1464,7 +1674,7 @@ function adminApplyChrome(view) {
     root.classList.toggle('admin-is-catalog', !health);
   }
   const chrome = ADMIN_CHROME[health ? 'health' : 'catalog'];
-  document.title = chrome.title;
+  PageTitle.set(PageTitle.admin(chrome.section));
   const meta = document.querySelector('meta[name="description"]');
   if (meta) meta.setAttribute('content', chrome.description);
   const section = document.querySelector('#admin-health');
@@ -1483,36 +1693,24 @@ function adminShowView(view) {
   }
 }
 
-const adminHealth = {seq: 0, pending: null, body: null, pin: null, stale: false};
+const adminHealth = {seq: 0, pending: null, body: null};
 
-// One GET /api/admin/health. The held pin is sent so a changed snapshot shows as stale; a refresh drops the pin and
-// reads whatever is published now. The last answer stays on screen while the next one loads.
-function adminRenderHealth(options = {}) {
+// One GET /api/admin/health, a live read of the run published now (no pin, ADR 0273). The last answer stays on screen while the next one loads.
+function adminRenderHealth() {
   const seq = ++adminHealth.seq;
-  const pin = options.refresh ? null : adminHealth.pin;
   healthState('loading');
-  const pending = adminCall('/health', {}, {pin}).then(result => {
+  const pending = adminCall('/health', {}, {}).then(result => {
     if (seq !== adminHealth.seq) return result;
-    if (result.status === 409) {
-      adminHealth.stale = true;
-      healthState('stale');
-      return result;
-    }
     if (!result.ok) {
       healthState('error', adminErrorText(result.error));
       return result;
     }
-    adminHealth.stale = false;
     adminHealth.body = result.body;
-    adminHealth.pin = result.body.pin || null;
-    adminLive.pin = adminLive.pin || adminHealth.pin;
-    if (result.body.snapshot) {
-      adminLive.snapshot = result.body.snapshot;
-      const line = document.querySelector('#admin-snapshot-text');
-      if (line) line.textContent = adminSnapshotText(result.body.snapshot);
-      const banner = document.querySelector('#admin-snapshot');
-      if (banner) banner.setAttribute('data-admin-skew', result.body.snapshot.skew ? 'true' : 'false');
-    }
+    const line = document.querySelector('#admin-snapshot-text');
+    if (line && result.body.filmRead) line.textContent = 'Поколение ' + String(result.body.filmRead.runId || '').slice(0, 8) + ' · прочитано ' + adminDate(result.body.filmRead.readAt) + '.';
+    const banner = document.querySelector('#admin-snapshot');
+    if (banner && result.body.filmRead) banner.hidden = false;
+    banner?.setAttribute('data-admin-skew', 'false');
     healthState('ready');
     renderAdminHealth(result.body);
     return result;
@@ -1522,14 +1720,62 @@ function adminRenderHealth(options = {}) {
 }
 
 function onAdminHealthRefresh() {
-  return adminRenderHealth({refresh: true});
+  return adminRenderHealth();
 }
 
-function adminRender() {
+// What a queue walk belongs to. The open record (`kind`, `id`) is not part of it.
+function adminWalkKey(state) {
+  return state.view === 'catalog' && state.queue ? JSON.stringify([state.queue, state.q, state.population]) : null;
+}
+
+// An owner command was sent or has settled: the held rows may no longer be true, whatever it answered (an unknown outcome included). The next navigation reads the list again.
+// A list read that was in flight meanwhile is not held either.
+function adminForgetWalk() {
+  adminLive.writes += 1;
+  adminLive.walkKey = null;
+}
+
+// Only the opened record changed: read its card and leave the walk, its rows and its cursors as they are. A running walk goes on.
+function adminRenderRecord(state) {
+  const seq = adminLive.seq;
+  const turn = ++adminLive.recordSeq;
+  if (adminLive.recordController) adminLive.recordController.abort();
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  adminLive.recordController = controller;
+  if (!state.id) adminDismissDetail();
+  // The rows mark the open record.
+  for (const kind of ['film', 'person']) adminQueuePaint(kind);
+  const loading = document.querySelector('#admin-loading');
+  const error = document.querySelector('#admin-error');
+  error.hidden = true;
+  loading.hidden = !state.id;
+  if (!state.id) return Promise.resolve(null);
+  const pending = loadAdminLive(state, {recordOnly: true, pin: adminLive.pin, snapshot: adminLive.snapshot, signal: controller ? controller.signal : undefined}).then(view => {
+    if (seq !== adminLive.seq || turn !== adminLive.recordSeq || view.mode === 'aborted') return view;
+    loading.hidden = true;
+    error.hidden = view.mode !== 'error';
+    error.textContent = view.mode === 'error' ? adminErrorText(view.error) : '';
+    adminLive.entity = view.entity || null;
+    adminLive.personFilms = view.personDetail ? {segment: state.id, detail: view.personDetail.detail, films: view.personDetail.films, shown: view.personDetail.shown, next: view.personDetail.next, busy: false} : null;
+    adminDetail(view);
+    return view;
+  });
+  adminLive.pending = pending;
+  return pending;
+}
+
+// `keepWalk` is passed by navigation between records (a row, Back, the card's back button). Every other render reads the list from its first page.
+function adminRender({keepWalk = false} = {}) {
   const state = adminState();
   adminLive.state = state;
+  if (keepWalk && adminLive.walk && adminLive.walkKey && adminWalkKey(state) === adminLive.walkKey) return adminRenderRecord(state);
+  adminLive.walkKey = null;
+  adminLive.recordSeq += 1;
+  if (adminLive.recordController) adminLive.recordController.abort();
   adminShowView(state.view);
+  const writes = adminLive.writes;
   if (state.view === 'health') {
+    for (const kind of ['film', 'person']) adminQueueStop(kind);
     const pending = adminRenderHealth();
     adminLive.pending = pending;
     return pending;
@@ -1541,6 +1787,13 @@ function adminRender() {
   adminLive.controller = controller;
   const search = document.querySelector('#admin-search');
   if (search.value !== state.q) search.value = state.q;
+  const population = document.querySelector('#admin-population');
+  if (population) population.value = state.population;
+  // Queue numbers belong to one population: a change drops the held list, also after Back.
+  if (adminLive.queuesPopulation !== state.population) {
+    adminLive.queues = null;
+    adminLive.counts = null;
+  }
   document.querySelector('#admin-loading').hidden = false;
   const pending = loadAdminLive(state, {pin: adminLive.pin, queues: adminLive.queues, snapshot: adminLive.snapshot, unavailableQueues: adminLive.unavailableQueues, signal: controller ? controller.signal : undefined}).then(view => {
     if (seq !== adminLive.seq || view.mode === 'aborted') return view;
@@ -1556,14 +1809,31 @@ function adminRender() {
       adminLive.snapshot = view.snapshot || adminLive.snapshot;
       if (view.queues && view.queues.length) {
         adminLive.queues = view.queues;
+        // A held queue list brings no counts of its own.
+        if (view.counts) adminLive.counts = view.counts;
+        adminLive.queuesPopulation = state.population;
         adminLive.unavailableQueues = view.unavailableQueues || [];
       }
       adminLive.next = {film: view.filmNext, person: view.personNext};
+      const walk = (rows, examined, total, unavailable) => ({rows: rows.slice(), examined: examined || 0, total: total ?? null, unavailable: unavailable || null, pages: 1, walking: false, error: null, reason: null, token: 0});
+      // Over all catalogue a page names no total: the overview's one is shown beside a walk of the whole queue.
+      const whole = kind => state.population === 'all' && !state.q ? adminLive.counts?.[kind] ?? null : null;
+      adminLive.walk = state.queue ? {film: walk(view.filmResults, view.filmExamined, whole('films'), view.filmUnavailable), person: walk(view.personResults, view.personExamined, view.personTotal ?? whole('people'), view.personUnavailable)} : null;
+      if (adminLive.walk) adminLive.walk.film.typed = view.filmTyped || [];
+      adminLive.walkKey = adminLive.walk && writes === adminLive.writes ? adminWalkKey(state) : null;
       adminLive.nextKey = view.canonicalKey || null;
-      adminLive.shownFilms = view.canonical ? view.filmResults.slice() : [];
+      adminLive.shownFilms = view.filmResults.slice();
+      adminLive.nextPersonKey = view.personCanonical ? adminPersonKey(state) : null;
+      adminLive.person = view.personCanonical || null;
+      adminLive.personFilms = view.personDetail ? {segment: state.id, detail: view.personDetail.detail, films: view.personDetail.films, shown: view.personDetail.shown, next: view.personDetail.next, busy: false} : null;
       adminLive.stale = false;
     }
     adminShow(view, state);
+    // An empty first page of a queue continues by itself.
+    if (view.mode === 'ready' && adminLive.walk) {
+      const walking = ['film', 'person'].filter(kind => !adminLive.walk[kind].rows.length).map(kind => adminQueueAdvance(kind));
+      return Promise.all(walking).then(() => view);
+    }
     return view;
   });
   adminLive.pending = pending;
@@ -1620,7 +1890,7 @@ function onAdminDetailBack() {
   const state = adminState();
   state.id = '';
   adminWrite(state, 'push');
-  return adminRender().then(view => {
+  return adminRender({keepWalk: true}).then(view => {
     const search = document.querySelector('#admin-search');
     if (search && typeof search.focus === 'function') search.focus();
     return view;
@@ -1646,11 +1916,21 @@ function onAdminMore(kind) {
     adminDropContinuation();
     return Promise.resolve(null);
   }
+  if (kind === 'person' && adminCanonicalOn(state) && adminLive.nextPersonKey !== adminPersonKey(state)) {
+    adminDropContinuation();
+    return Promise.resolve(null);
+  }
+  if (state.queue) {
+    const walking = adminQueueAdvance(kind);
+    adminLive.pending = walking;
+    return walking;
+  }
   const button = document.querySelector(`[data-admin-more="${kind}"]`);
   if (button) button.disabled = true;
   const seq = adminLive.seq;
   const pending = loadAdminMore(state, kind, cursor, {pin: adminLive.pin}).then(page => {
     if (seq !== adminLive.seq) return page;
+    if (page.person) return adminPersonMoreLanded(state, page, button);
     if (page.mode === 'stale') {
       adminLive.stale = true;
       document.querySelector('#admin-stale').hidden = false;
@@ -1667,7 +1947,7 @@ function onAdminMore(kind) {
     adminLive.next[kind] = page.nextCursor;
     const group = document.querySelector(`[data-admin-group="${kind}"] .admin-group-items`);
     let items = page.items;
-    if (kind === 'film' && adminCanonicalOn(state)) {
+    if (kind === 'film') {
       items = adminCanonicalAppend(adminLive.shownFilms, page.items);
       adminLive.shownFilms = adminLive.shownFilms.concat(items);
       const note = document.querySelector('[data-admin-group="film"] .admin-continues');
@@ -1688,10 +1968,91 @@ function onAdminMore(kind) {
   return pending;
 }
 
+// A continuation page of the canonical Person group. The whole group is drawn again from its model, so its count, notice and button can never disagree with its rows. A stale cursor ends this walk visibly
+// (the shown rows stay, the button goes); another typed failure is shown and the page may be asked again.
+function adminPersonMoreLanded(state, page, button) {
+  const group = adminLive.person;
+  if (page.mode === 'aborted' || !group) return page;
+  let focusId = null;
+  if (page.mode === 'person_stale') {
+    group.notice = 'stale_cursor';
+    adminLive.next.person = null;
+  } else if (page.mode === 'error') {
+    group.notice = page.error;
+    if (button) button.disabled = false;
+  } else {
+    const fresh = adminPersonAppend(group.rows, page.items);
+    group.rows = group.rows.concat(fresh);
+    group.notice = null;
+    adminLive.next.person = page.nextCursor;
+    focusId = (fresh.find(row => row.id) || {}).id || null;
+  }
+  const section = document.querySelector('[data-admin-group="person"]');
+  if (section) section.outerHTML = adminPersonGroup(group, adminLive.next.person, state);
+  const link = focusId ? document.querySelector('[data-admin-group="person"] [data-admin-id="' + String(focusId).replace(/["\\]/g, '\\$&') + '"]') : null;
+  if (link && link.focus) link.focus();
+  return page;
+}
+
+// The next page of the back-filmography on the open Person card. The cursor is bound to the Person the walk started with; a moved membership (merge or split) is a typed stop, never an empty complete list.
+function onAdminPersonFilmsMore() {
+  const held = adminLive.personFilms;
+  if (!held || !held.next || held.busy) return Promise.resolve(null);
+  const seq = adminLive.seq;
+  const button = document.querySelector('[data-admin-person-films-more]');
+  held.busy = true;
+  if (button) button.disabled = true;
+  const pending = loadAdminPersonFilmography(held.segment, {cursor: held.next}).then(page => {
+    if (seq !== adminLive.seq || adminLive.personFilms !== held) return page;
+    held.busy = false;
+    if (page.state === 'aborted') return page;
+    let focusId = null;
+    if (page.state !== 'ready') {
+      held.stopped = page;
+      held.next = null;
+    } else {
+      const fresh = adminPersonFilmAppend(held.shown, page.films);
+      held.shown = held.shown.concat(fresh);
+      held.next = page.next;
+      focusId = (fresh.find(film => film.readable) || {}).filmId || null;
+    }
+    const state = adminLive.state || adminState();
+    const section = document.querySelector('[data-admin-person-films]');
+    if (section) section.outerHTML = adminPersonFilmography(held, state);
+    const link = focusId ? document.querySelector('[data-admin-person-films] [data-admin-id="' + String(focusId).replace(/["\\]/g, '\\$&') + '"]') : null;
+    if (link && link.focus) link.focus();
+    return page;
+  });
+  adminLive.pending = pending;
+  return pending;
+}
+
+function onAdminDetailClick(event) {
+  const target = event.target && event.target.closest ? event.target : null;
+  if (!target) return null;
+  if (target.closest('[data-admin-person-films-more]')) {
+    event.preventDefault();
+    return onAdminPersonFilmsMore();
+  }
+  if (target.closest('[data-admin-person-films-restart]')) {
+    event.preventDefault();
+    return adminRender();
+  }
+  const retry = target.closest('[data-admin-film-read-retry]');
+  if (retry) {
+    event.preventDefault();
+    return onAdminFilmReadRetry(retry);
+  }
+  const link = target.closest('[data-admin-id]');
+  if (link && target.closest('[data-admin-person-detail]')) return onAdminResult(event);
+  return null;
+}
+
 // A cursor belongs to the query and order it was minted for. Dropping it with its button the moment either changes means no click can pair an old cursor with a new query.
 function adminDropContinuation() {
   adminLive.next = {film: null, person: null};
   adminLive.nextKey = null;
+  adminLive.nextPersonKey = null;
   for (const button of (document.querySelectorAll ? Array.from(document.querySelectorAll('[data-admin-more]') || []) : [])) button.remove();
 }
 
@@ -1751,6 +2112,18 @@ function onAdminHealthLink(event) {
 }
 
 function onAdminResult(event) {
+  if (onAdminMergePick(event)) return;
+  const stop = event.target.closest ? event.target.closest('[data-admin-walk-stop]') : null;
+  if (stop) {
+    event.preventDefault();
+    adminQueueStop(stop.getAttribute('data-admin-walk-stop'));
+    return;
+  }
+  const restart = event.target.closest ? event.target.closest('[data-admin-person-restart]') : null;
+  if (restart) {
+    event.preventDefault();
+    return adminRender();
+  }
   const more = event.target.closest ? event.target.closest('[data-admin-more]') : null;
   if (more) {
     event.preventDefault();
@@ -1762,10 +2135,11 @@ function onAdminResult(event) {
   if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button) return;
   event.preventDefault();
   const state = adminState();
+  if (link.closest && link.closest('[data-admin-person-detail]')) state.queue = '';
   state.kind = link.getAttribute('data-admin-kind');
   state.id = link.getAttribute('data-admin-id');
   adminWrite(state, 'push');
-  return adminRender().then(view => {
+  return adminRender({keepWalk: true}).then(view => {
     const title = document.querySelector('#admin-detail-title');
     if (title) title.focus();
     return view;
@@ -1778,6 +2152,16 @@ function onAdminQueue(event) {
   const state = adminState();
   const code = button.getAttribute('data-admin-queue');
   state.queue = state.queue === code ? '' : code;
+  state.id = '';
+  adminLive.state = state;
+  adminWrite(state, 'push');
+  adminDismissDetail();
+  return adminRender();
+}
+
+function onAdminPopulation(event) {
+  const state = adminState();
+  state.population = event.target.value === 'all' ? 'all' : '';
   state.id = '';
   adminLive.state = state;
   adminWrite(state, 'push');
@@ -1803,7 +2187,7 @@ function onAdminKey(event) {
 }
 
 function onAdminHistory() {
-  return adminRender();
+  return adminRender({keepWalk: true});
 }
 
 function startAdmin() {
@@ -1816,17 +2200,18 @@ function startAdmin() {
   document.querySelector('#admin-search').addEventListener('input', onAdminSearch);
   document.querySelector('#admin-results').addEventListener('click', onAdminResult);
   document.querySelector('#admin-results').addEventListener('change', onAdminSort);
+  document.querySelector('#admin-detail').addEventListener('click', onAdminDetailClick);
   document.querySelector('#admin-detail').addEventListener('submit', onAdminNameSubmit);
   document.querySelector('#admin-detail').addEventListener('input', onAdminNameEdit);
   document.querySelector('#admin-detail').addEventListener('change', onAdminNameEdit);
   document.querySelector('#admin-detail').addEventListener('focusin', onAdminNameFocus);
   document.querySelector('#admin-queues').addEventListener('click', onAdminQueue);
+  document.querySelector('#admin-population')?.addEventListener('change', onAdminPopulation);
   const catalogBack = document.querySelector('#admin-detail-back');
   if (catalogBack) catalogBack.addEventListener('click', onAdminDetailBack);
   document.querySelector('#admin-refresh').addEventListener('click', onAdminRefresh);
   document.querySelector('.admin-views').addEventListener('click', onAdminView);
   document.querySelector('#admin-health-refresh').addEventListener('click', onAdminHealthRefresh);
-  document.querySelector('#admin-health-stale-refresh').addEventListener('click', onAdminHealthRefresh);
   document.querySelector('#admin-health-issues').addEventListener('click', onAdminHealthLink);
   document.querySelector('#admin-health-detail').addEventListener('click', onAdminHealthLink);
   document.querySelector('#admin-health').addEventListener('click', onAdminHealthSelect);

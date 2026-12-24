@@ -99,7 +99,8 @@ function queueMatch(record, queue) {
   if (queue === 'identity-rejected') return record?.identity?.status === 'rejected';
   if (queue === 'metadata-missing') return record?.metadata?.status === 'missing';
   if (queue === 'metadata-stale') return record?.metadata?.status === 'stale';
-  if (queue === 'metadata-failed') return record?.metadata?.status === 'failed';
+  // ADR 0273: a live record carries `failed` beside `status`, because missing and failed are separate predicates there.
+  if (queue === 'metadata-failed') return record?.metadata?.status === 'failed' || record?.metadata?.failed === true;
   if (queue === 'fingerprint-not-current') return record?.fingerprint?.status !== 'current';
   if (queue === 'prediction-not-current') return record?.prediction?.status !== 'current';
   if (queue === 'external-id-conflict') return (record?.externalIds || []).some(item => item?.conflicting === true);
@@ -316,6 +317,35 @@ export function filmQueueCounts(records) {
 
 export function personQueueCounts(records) {
   return queueCounts(records, PERSON_QUEUES);
+}
+
+// A query of punctuation only folds to nothing: it names no record, so it is never read as "no query".
+export function queryHasText(query) {
+  return fold(query) !== '';
+}
+
+// ADR 0273: one batch of a live keyset. The queue predicate and, with a query, the same text match as the search, in the ORDER of the records (the stored key), with no snapshot cursor of its own.
+function matches(records, queue, query, kind, allowed) {
+  if (!Array.isArray(records) || !allowed.has(queue)) return [];
+  if (query !== null && query !== undefined && !queryHasText(query)) return [];
+  const normalized = fold(query);
+  const tokens = normalized ? normalized.split(' ') : [];
+  const rows = records.filter(record => record && typeof record === 'object' && queueMatch(record, queue) && (!tokens.length || matchRank(record, kind, normalized, tokens) !== null));
+  if (!tokens.length) return rows;
+  const titles = new Map();
+  for (const row of rows) {
+    const title = fold(row.preferred);
+    if (title) titles.set(title, (titles.get(title) || 0) + 1);
+  }
+  return rows.map(row => ({...row, collision: (titles.get(fold(row.preferred)) || 0) > 1}));
+}
+
+export function filmQueueMatches(records, queue, query) {
+  return matches(records, queue, query, 'film', FILM_QUEUES);
+}
+
+export function personQueueMatches(records, queue, query) {
+  return matches(records, queue, query, 'person', PERSON_QUEUES);
 }
 
 export function getFilm(records, id) {

@@ -11,7 +11,9 @@
 import fs from 'node:fs';
 import vm from 'node:vm';
 import {database} from './film-person-authority.js';
-import {PersonalGuardError,documentGuardsCondition,validateGuardStatements} from './personal-guards.js';
+import {PersonalGuardError,documentGuardsCondition,validateGuardStatements,STAGE_OPEN_SQL,STAGE_OPEN_GUARD_SQL,LID_OWNER_GUARD_SQL} from './personal-guards.js';
+import {personalTouchStatements} from './personal-updated.js';
+export {STAGE_OPEN_SQL};
 
 // The retained comparator, with the two browser-style globals `observation()` needs to hash an observation id (the comparator itself uses neither).
 const retained=vm.runInNewContext(fs.readFileSync(new URL('./letterboxd-facts.js',import.meta.url),'utf8')+'\n;LetterboxdFacts',{crypto:globalThis.crypto,TextEncoder});
@@ -64,7 +66,10 @@ const checkSourceKey=sourceKey=>{if(typeof sourceKey!=='string'||sourceKey.lengt
 // ---- the stage marker ----
 // One predicate for readers and writers: the stage is open AND its generation is the generation the flip committed at. A marker that moved since (held, or reopened at another generation) is not served until the
 // owner re-establishes parity (fail closed; ADR 0246 decision 5 "open at its flip generation").
-export const STAGE_OPEN_SQL="EXISTS (SELECT 1 FROM personal_stage WHERE stage=? AND state='open' AND generation=flip_generation AND generation=?)";
+// The Stage A marker is still open at the generation the caller read: an assertion for a batch the caller builds itself.
+export const stageAOpenStatement=generation=>[STAGE_OPEN_GUARD_SQL,['A',generation]];
+// A caller's assertion that the Letterboxd id belongs to exactly this Film, for a fact batch or a link step.
+export const lidOwnerStatement=(lid,filmId)=>[LID_OWNER_GUARD_SQL,[String(lid),String(filmId)]];
 export function markerState(row){
  if(!row)return {open:false,reason:'stage_not_open',detail:'absent'};
  if(row.state!=='open')return {open:false,reason:'stage_not_open',detail:String(row.state),generation:Number(row.generation)};
@@ -129,7 +134,7 @@ export const historyStatement=(filmId,entry,recordedAt)=>[HISTORY_SQL,[filmId,en
 // AIR-915 / ADR 0246 G5: live writers no longer bump the legacy generation. The statement remains only for an explicit `compatBump:true` opt-in (tests of the retired path). G3 cutover packages still carry their one-time flip bump.
 const COMPAT_BUMP_SQL="UPDATE ratings_domain_authority SET generation=generation+1 WHERE id=1 AND mode='d1' AND cutover='open'";
 
-function batch({stage,marker,state,kind,filmId,incoming,sourceKey,decision,floorMode,now,guards,compatBump}){
+function batch({stage,marker,state,kind,filmId,incoming,sourceKey,decision,floorMode,now,guards,compatBump,companions}){
  const at=now();
  const statements=[guardStatement({stage,marker,state,kind,filmId,floorMode}),...documentGuardsCondition(guards),...guards];
  const value=columnValue(kind,incoming.value);
@@ -143,6 +148,8 @@ function batch({stage,marker,state,kind,filmId,incoming,sourceKey,decision,floor
  if(decision.floorWrite)statements.push(['INSERT INTO personal_floor (film_id,kind,value,observed_at,source,source_ref,source_key,observation_id,updated_at) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(film_id,kind) DO UPDATE SET value=excluded.value,observed_at=excluded.observed_at,source=excluded.source,source_ref=excluded.source_ref,source_key=excluded.source_key,observation_id=excluded.observation_id,updated_at=excluded.updated_at',
   [filmId,kind,value,incoming.observedAt,incoming.source,incoming.sourceRef??null,sourceKey,incoming.observationId,at]]);
  if(compatBump)statements.push([COMPAT_BUMP_SQL,[]]);
+ // ADR 0285 decision 4: effects a caller owns (not assertions; the guard list is not reused) ride in the same batch as the fact, only when the fact row itself changes.
+ if(decision.factChanged)statements.push(...companions);
  return statements;
 }
 
@@ -151,7 +158,7 @@ function batch({stage,marker,state,kind,filmId,incoming,sourceKey,decision,floor
 // retry may re-decide the fact against a moved row or floor, but a marker that has moved to another generation is a new
 // authority admission the caller never made, so it refuses (`marker_generation_moved`) instead of silently re-admitting the
 // write at the new generation; row/floor contention within the pinned generation retries as before. A batch whose answer was lost is re-read: when the decision is then "the same observation is already effective", the write landed and the result is a replay.
-async function apply(env,{filmId,kind,observation,sourceKey,stage='A',now=nowIso,guards,compatBump=false,attempts=WRITE_ATTEMPTS},floorMode){
+async function apply(env,{filmId,kind,observation,sourceKey,stage='A',now=nowIso,guards,compatBump=false,attempts=WRITE_ATTEMPTS,companions=[]},floorMode){
  checkFilm(filmId);checkSourceKey(sourceKey);checkObservation(kind,observation);
  const db=handle(env);
  const extra=extraGuards(guards);
@@ -167,8 +174,12 @@ async function apply(env,{filmId,kind,observation,sourceKey,stage='A',now=nowIso
    const replay=ambiguous!==null&&(decision.outcome==='unchanged'||decision.outcome==='older');
    return {outcome:decision.outcome,written:false,...(replay?{replay:true}:{}),rev:state.fact?Number(state.fact.rev):null};
   }
+  // AIR-1035: only a changed value is a change for «Недавно изменялись». A bulk export never is; a films-list scan only when it replaces a stored value, never on a first observation
+  // (a first scan or baseline carries the whole library at once).
+  const bulk=observation.source==='letterboxd_export'||(observation.source==='letterboxd_films_list'&&!state.fact);
+  const touch=decision.factChanged&&!bulk&&(!state.fact||state.fact.value!==columnValue(kind,observation.value))?await personalTouchStatements(db,filmId,now()):[];
   try{
-   await run(db,batch({stage,marker,state,kind,filmId,incoming:observation,sourceKey,decision,floorMode,now,guards:extra,compatBump}));
+   await run(db,batch({stage,marker,state,kind,filmId,incoming:observation,sourceKey,decision,floorMode,now,guards:extra,compatBump,companions:[...companions,...touch]}));
   }catch(error){
    const text=message(error);
    if(FOREIGN_KEY.test(text))throw refuse('film_unknown',filmId,error);
@@ -253,32 +264,50 @@ export async function importRatingHistory(env,{filmId,entries,stage='A',guards})
 
 // ---- source observations (evidence of an unattributed observation) and lineage ----
 const SCHEMES=['letterboxd','tmdb'];
-export async function recordSourceObservation(env,{sourceKey,kind,observation,claim,manifestId=null,now=nowIso}){
+// `guards` are the caller's lease assertions; they commit in the batch of the write. An observation that is read again while it is still open keeps its row and takes the later reading time: a rating changed
+// A, B, A shows A last, and the comparator can only tell that from `ingested_at`.
+export async function recordSourceObservation(env,{sourceKey,kind,observation,claim,manifestId=null,now=nowIso,guards}){
  checkSourceKey(sourceKey);checkObservation(kind,observation);
  if(!claim||!SCHEMES.includes(claim.scheme)||typeof claim.value!=='string'||!claim.value.length||claim.value.length>100)throw refuse('invalid_claim');
  const db=handle(env);
  const before=await db.prepare('SELECT status FROM personal_source_observation WHERE source_key=? AND kind=? AND observation_id=?').bind(sourceKey,kind,observation.observationId).first();
- if(before)return {outcome:'duplicate',status:before.status,written:false};
- try{
-  await db.prepare('INSERT OR IGNORE INTO personal_source_observation (source_key,kind,observation_id,claimed_scheme,claimed_value,status,reason,film_id,manifest_id,value,observed_at,source,source_ref,ingested_at,recorded_at) VALUES (?,?,?,?,?,?,NULL,NULL,?,?,?,?,?,?,?)')
-   .bind(sourceKey,kind,observation.observationId,claim.scheme,claim.value,'pending',manifestId,columnValue(kind,observation.value),observation.observedAt,observation.source,observation.sourceRef??null,observation.ingestedAt??null,now()).run();
- }catch(error){throw refuse('personal_unavailable','write',error);}
+ const extra=extraGuards(guards),fenced=[...documentGuardsCondition(extra),...extra];
+ const write=async statement=>{
+  try{await run(db,[...fenced,statement]);}
+  catch(error){if(CHECK_FAILED.test(message(error))&&fenced.length)throw refuse('write_contention');throw refuse('personal_unavailable','write',error);}
+ };
+ if(before){
+  if(observation.ingestedAt&&['pending','conflict'].includes(before.status))await write(["UPDATE personal_source_observation SET ingested_at=? WHERE source_key=? AND kind=? AND observation_id=? AND status IN ('pending','conflict') AND (ingested_at IS NULL OR ingested_at<?)",[observation.ingestedAt,sourceKey,kind,observation.observationId,observation.ingestedAt]]);
+  return {outcome:'duplicate',status:before.status,written:false};
+ }
+ await write(['INSERT OR IGNORE INTO personal_source_observation (source_key,kind,observation_id,claimed_scheme,claimed_value,status,reason,film_id,manifest_id,value,observed_at,source,source_ref,ingested_at,recorded_at) VALUES (?,?,?,?,?,?,NULL,NULL,?,?,?,?,?,?,?)',
+  [sourceKey,kind,observation.observationId,claim.scheme,claim.value,'pending',manifestId,columnValue(kind,observation.value),observation.observedAt,observation.source,observation.sourceRef??null,observation.ingestedAt??null,now()]]);
  return {outcome:'recorded',status:'pending',written:true};
 }
+// The open Diary observations whose Letterboxd id now has exactly one claim, a trusted and uncontested one: what an admission outcome made attributable. Every open row of at most 20 films, the film with the
+// oldest row first, so a film is never split between two calls; an indexed read of the open rows only.
+const ATTRIBUTABLE_SQL="WITH due AS (SELECT o.source_key,o.kind,o.observation_id,o.claimed_value,o.status,o.value,o.observed_at,o.source,o.source_ref,o.ingested_at FROM personal_source_observation o"
+ +" WHERE o.claimed_scheme='letterboxd' AND o.status IN ('pending','conflict') AND o.source='letterboxd_diary'"
+ +" AND EXISTS (SELECT 1 FROM film_external_id e WHERE e.scheme='letterboxd' AND e.value=o.claimed_value AND e.trusted=1 AND e.conflicting=0)"
+ +" AND (SELECT COUNT(*) FROM film_external_id e WHERE e.scheme='letterboxd' AND e.value=o.claimed_value)=1)"
+ +" SELECT * FROM due WHERE claimed_value IN (SELECT claimed_value FROM due GROUP BY claimed_value ORDER BY MIN(observed_at),claimed_value LIMIT 20) ORDER BY observed_at,claimed_value,kind DESC,observation_id";
+export async function attributableDiaryObservations(env){return (await handle(env).prepare(ATTRIBUTABLE_SQL).bind().all()).results||[];}
 // A status change of one open observation, compare-and-swap on the status that was read. `attributed` needs the Film; `conflict` and `excluded` need a reason. It records EVIDENCE only: a fact is written by the fact writer.
-export async function settleSourceObservation(env,{sourceKey,kind,observationId,from='pending',status,filmId=null,reason=null}){
+// `guards` commit in the batch of the change: one that no longer holds is `write_contention` and the observation stays open.
+export async function settleSourceObservation(env,{sourceKey,kind,observationId,from='pending',status,filmId=null,reason=null,guards}){
  if(!['pending','conflict','attributed','duplicate','excluded'].includes(status)||!['pending','conflict'].includes(from))throw refuse('invalid_status');
  if(status==='attributed')checkFilm(filmId);else if(filmId!==null)throw refuse('invalid_status','film only for attributed');
  if((status==='conflict'||status==='excluded')&&(typeof reason!=='string'||!reason.length||reason.length>200))throw refuse('invalid_status','reason');
- const db=handle(env);
+ const db=handle(env),extra=extraGuards(guards),fenced=[...documentGuardsCondition(extra),...extra];
  let out;
  try{
-  out=await db.batch([db.prepare('UPDATE personal_source_observation SET status=?,film_id=?,reason=? WHERE source_key=? AND kind=? AND observation_id=? AND status=?').bind(status,status==='attributed'?filmId:null,reason,sourceKey,kind,observationId,from),db.prepare('SELECT changes() AS n').bind()]);
+  out=await run(db,[...fenced,['UPDATE personal_source_observation SET status=?,film_id=?,reason=? WHERE source_key=? AND kind=? AND observation_id=? AND status=?',[status,status==='attributed'?filmId:null,reason,sourceKey,kind,observationId,from]],['SELECT changes() AS n',[]]]);
  }catch(error){
   if(FOREIGN_KEY.test(message(error)))throw refuse('film_unknown',String(filmId),error);
+  if(fenced.length&&CHECK_FAILED.test(message(error)))throw refuse('write_contention');
   throw refuse('personal_unavailable','write',error);
  }
- if(Number(out[1]?.results?.[0]?.n)!==1)throw refuse('observation_moved');
+ if(Number(out.at(-1)?.results?.[0]?.n)!==1)throw refuse('observation_moved');
  return {status,written:true};
 }
 export async function recordLineage(env,{legacyKey,filmId,manifestId=null,now=nowIso}){

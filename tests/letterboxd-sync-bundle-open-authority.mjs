@@ -13,6 +13,8 @@ import {sqliteSync} from './sqlite-session.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {makeBucket} from './ratings-harness.mjs';
 import * as PublishedEpg from '../src/published-epg.js';
+import {workerBundle} from './worker-bundle.mjs';
+import {OPEN_C_SQL, EMPTY_MANIFEST_SQL} from './reservation-guard-fixture.mjs';
 
 // Fixture slot times are RELATIVE: shifted by a whole number of days so the first slot is never in the past
 // (the unified admission's receipt attempt windows are judged against the DB clock; a frozen past date reads
@@ -22,10 +24,11 @@ const SHIFT = Date.now() <= ANCHOR ? 0 : Math.ceil((Date.now() - ANCHOR) / 86400
 const T = s => Date.parse(s) + SHIFT;
 const root = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'iptv-lbopen-'));
 process.on('exit', () => { try { fs.rmSync(root, {recursive: true, force: true}); } catch { /* best effort */ } });
-const built = spawnSync(process.execPath, ['build.mjs'], {encoding: 'utf8', maxBuffer: 1 << 26});
-assert.equal(built.status, 0, built.stderr);
-const source = fs.readFileSync('dist/server/index.js', 'utf8');
+const WB=workerBundle();
+const source = fs.readFileSync(WB.index, 'utf8');
 
+// The historical chain plus the Personal schema the Stage C check rows live in.
+const personal = ['0073_personal_facts_g1_candidate.sql', '0089_personal_sync_run_working.sql', '0090_personal_import_chunk_candidates.sql', '0093_personal_stage_c_fields.sql'];
 const chain = holdNames().map(name => holdRead(name)).join('\n');
 const VERIFY = "UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;";
 const OPEN = [
@@ -62,6 +65,11 @@ const fakeFetch = async (url) => {
   return new Response('not found', {status: 404});
 };
 
+// The Diary check reservation is a Stage C row (AIR-1039), so the real identity check needs Stage C open.
+// Their schema_contract bookkeeping rows expect the full chain and are left out, as is the Watchlist listing capability section at the end of 0073 (not part of this test).
+for (const name of personal) db.sql(fs.readFileSync('migrations/' + name, 'utf8').replace(/INSERT INTO schema_contract[\s\S]*?;\n/g, '').split('CREATE TABLE watchlist_listing_evidence')[0]);
+db.sql(OPEN_C_SQL + EMPTY_MANIFEST_SQL);
+
 const bucket = makeBucket();
 const env = {DB: db, BUCKET: bucket, LETTERBOXD_USERNAME: 'demo-user', EPG_XML_URL: 'https://epg.test/x.xml', METADATA_CACHE_DB_OPTIONAL: 'standin', TMDB_API_READ_ACCESS_TOKEN: 'fixture-token'};
 const wf = {instances: new Map(), created: [], async create({id, params}) { if (this.instances.has(id)) throw new Error('already exists'); this.instances.set(id, {status: 'running', params}); this.created.push(id); }, async get(id) { if (!this.instances.has(id)) throw new Error('not found'); return {status: async () => ({status: this.instances.get(id).status})}; }};
@@ -79,9 +87,10 @@ await run("LetterboxdRatings.writeDocument(__env,'enrichment/removal-rating-look
 await run("LetterboxdRatings.writeDocument(__env,'letterboxd/diary/state.json',null,{schemaVersion:2,coverage:{newestWatchedDate:null,oldestWatchedDate:null,reachedEnd:false},resumePage:null,writer:{runId:'ratings-storage-migrate',step:'migrate'}})");
 const step = {async do(name, fn) { return fn(); }, async sleepUntil() {}};
 
-// The executor is switched to `cloudflare` the way production does it: close admission, then complete on the live handover proof.
+// The executor is switched to `cloudflare`: close admission, then the mode row takes the form `complete` writes. This chain holds no Personal stage, so no handover can be proven here (AIR-1039);
+// the live proof and its pins are covered in letterboxd-sync-bundle.mjs.
 await LetterboxdSync.switchMode(env, {action: 'close_admission', target: 'cloudflare'}, ports, clock);
-{ const mode = await LetterboxdSync.readMode(env); const done = await LetterboxdSync.switchMode(env, {action: 'complete', expectEpoch: mode.epoch, expectRevision: mode.revision}, ports, clock); assert.equal(done.completed, true, JSON.stringify(done)); }
+db.sql("UPDATE letterboxd_sync_mode SET mode='cloudflare', target=NULL, from_mode=NULL, epoch=1, revision=revision+1 WHERE id=1");
 
 // The receipt activation baseline is recorded by the same code the owner operation runs (no receipt may exist before it).
 await run("CanonicalReceipts.recordBaseline(__env)");
@@ -99,7 +108,7 @@ addFilm('WnpI', 'bad-day-2026', '1515392', 'Bad Day', 2026);
 list = ['WnpI'];
 assert.equal(rows("SELECT COUNT(*) AS n FROM film")[0].n, 0, 'precondition: the catalog holds no Film');
 const filmCount = () => rows('SELECT COUNT(*) AS n FROM film')[0].n;
-const sourceFetches = () => fetched.filter(u => !/watchlist|diary/.test(u)).length;
+const sourceFetches = () => fetched.filter(u => !/watchlist|diary|\/rss\//.test(u)).length;
 const receipts = () => rows("SELECT operation,state,COUNT(*) AS n FROM canonical_write_receipt GROUP BY operation,state ORDER BY operation");
 const ledger = () => rows("SELECT lid,state,attempts FROM watchlist_admission_pending ORDER BY lid");
 
@@ -360,7 +369,7 @@ await run("LetterboxdRatings.writeDocument(__env,'enrichment/removal-rating-look
 await run("LetterboxdRatings.writeDocument(__env,'letterboxd/diary/state.json',null,{schemaVersion:2,coverage:{newestWatchedDate:null,oldestWatchedDate:null,reachedEnd:false},resumePage:null,writer:{runId:'ratings-storage-migrate',step:'migrate'}})");
 const partialPorts = run('letterboxdPorts')(partialEnv);
 await LetterboxdSync.switchMode(partialEnv, {action: 'close_admission', target: 'cloudflare'}, partialPorts, T('2026-11-30T08:00:00Z'));
-{ const mode = await LetterboxdSync.readMode(partialEnv); const done = await LetterboxdSync.switchMode(partialEnv, {action: 'complete', expectEpoch: mode.epoch, expectRevision: mode.revision}, partialPorts, T('2026-11-30T08:00:00Z')); assert.equal(done.completed, true, JSON.stringify(done)); }
+partial.sql("UPDATE letterboxd_sync_mode SET mode='cloudflare', target=NULL, from_mode=NULL, epoch=1, revision=revision+1 WHERE id=1");
 clock = T('2026-11-30T14:30:00Z');
 const partialStarted = await LetterboxdSync.ensure(partialEnv, {now: clock});
 const partialRun = await LetterboxdSync.run(partialEnv, {slotKey: partialStarted.slot, series: 0, epoch: 1}, step, {now: () => clock, ports: partialPorts});

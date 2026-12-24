@@ -16,14 +16,14 @@ import {MemoryBucket} from './memory-bucket.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {installViewIndexFixture} from './view-index-fixture.mjs';
+import {migratedCopyOf} from './schema-template.mjs';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-discovery-authority-'));
 let databases=0;
 const chain=['0001_schema_v1','0002_generation_stage','0003_candidate_show_identity','0004_projection_state','0005_film_sync_state','0006_metadata_cache','0007_prediction_authority','0008_published_epg_authority','0009_owner_review_authority','0010_ratings_authority','0011_discovery_authority'];
 const migrated=(list=chain)=>{
  const file=path.join(root,'discovery-'+(databases++)+'.sqlite');
- const result=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+list.map(name=>fs.readFileSync('migrations/'+name+'.sql','utf8')).join('\n'),encoding:'utf8'});
- if(result.status!==0)throw new Error(result.stderr||'migration failed');
+ migratedCopyOf(file,list);
  return {file,db:d1Standin(file)};
 };
 const one=(db,sql)=>db.sql(sql)[0]||null;
@@ -523,23 +523,23 @@ assert.equal(listed.index.manifest.coverage.complete,false);
  const settled=await Authority.readObservationIndex({DB:indexed.db},{limit:2});
  assert.equal(settled.index.state,'fresh');
 }
-// The shows of the listed observations are read in chunked statements, grouped by observation and ordered by ordinal; never one statement per observation.
+// The shows of the listed observations are read by one statement, grouped by observation and ordered by ordinal; never one statement per observation or per chunk of keys.
 {
  const showRows=[];
  for(let n=0;n<200;n++){const key='k'+String(n).padStart(5,'0');showRows.push(`('active','${key}',1,'c${n}b','Channel ${n}b',${2000+n},${3000+n})`,`('active','${key}',0,'c${n}a','Channel ${n}a',${1000+n},${1500+n})`);}
  showRows.push("('active','k00007',2,'c7c','Channel 7c',7777,8888)");
  indexed.db.sql('INSERT INTO discovery_observation_show (source_key, observation_key, ordinal, channel_id, channel, start_ms, end_ms) VALUES '+showRows.join(','));
  // D1 binds at most 100 parameters: no statement of the read may bind more.
- let widest=0,statements=0;
- const guarded={calls:indexed.db.calls,prepare(sql){const inner=indexed.db.prepare(sql);return {bind(...params){widest=Math.max(widest,params.length);assert.ok(params.length<=100,'a statement bound '+params.length+' parameters');statements++;return inner.bind(...params);},first(){return inner.first();},all(){return inner.all();},run(){return inner.run();}};}};
+ let widest=0,showReads=0;
+ const guarded={calls:indexed.db.calls,prepare(sql){const inner=indexed.db.prepare(sql);return {bind(...params){widest=Math.max(widest,params.length);assert.ok(params.length<=100,'a statement bound '+params.length+' parameters');if(/^SELECT observation_key.*FROM discovery_observation_show/.test(sql))showReads++;return inner.bind(...params);},first(){return inner.first();},all(){return inner.all();},run(){return inner.run();}};}};
  const queriesBefore=indexed.db.calls.queries;
  const chunked=await Authority.readObservationIndex({DB:guarded},{limit:200});
  const used=indexed.db.calls.queries-queriesBefore;
  assert.equal(chunked.index.records.length,200);
  assert.equal(chunked.index.state,'fresh');
- // the authority gate is read twice (a handful of statements each), one statement selects the observations, ceil(200/80)=3 select their shows. One statement per observation would be 200 more.
+ // the authority gate is read twice (a handful of statements each), one statement selects the observations and one their shows.
  assert.ok(used<=20,'the index read used '+used+' statements');
- assert.ok(widest>=80&&widest<=100,'the show reads are chunked at '+widest);
+ assert.equal(showReads,1,'the shows of 200 observations are one statement');
  const byKey=Object.fromEntries(chunked.index.records.map(record=>[record.key,record]));
  assert.deepEqual(byKey.k00003.shows,[{channelId:'c3a',channel:'Channel 3a',start:1003,end:1503},{channelId:'c3b',channel:'Channel 3b',start:2003,end:3003}],'shows keep their ordinal order although inserted in reverse');
  assert.deepEqual(byKey.k00007.shows.map(show=>show.channelId),['c7a','c7b','c7c']);
@@ -731,7 +731,7 @@ const guardedBucket={
 };
 const httpContext=vm.createContext({Response,Request,Headers,URL,URLSearchParams,AbortSignal,Date,Intl,Map,Set,JSON,TextEncoder,TextDecoder,Uint8Array,Uint32Array,DataView,ReadableStream,WritableStream,atob,btoa,crypto:webcrypto,console,setTimeout,structuredClone,encodeURIComponent,decodeURIComponent,ASSETS:{},INITIAL_PERSONAL_RATINGS:{},FILM_TITLE_DICTIONARY:[],PERSON_NAME_DICTIONARY:[],fetch:async()=>new Response('{}'),DiscoveryAuthority:Authority});
 vm.runInContext(scoped('src/domain/discovery-observation-index.js','DiscoveryIndex'),httpContext);
-for(const file of ['src/domain/film-person.js','src/domain/prediction-versions.js','src/domain/film-history.js','src/domain/prediction-quality.js','src/domain/profile-impact.js','src/domain/prediction-compatibility.js','src/domain/fingerprint-compatibility.js','src/domain/scored-resolution.js','src/domain/resolution-acceptance.js','src/sources.js','src/ratings-seed.js','src/discovery.js','src/letterboxd-facts.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/filter-presets.js'])vm.runInContext(fs.readFileSync(file,'utf8'),httpContext);
+for(const file of ['src/domain/film-person.js','src/domain/prediction-versions.js','src/domain/film-history.js','src/domain/profile-impact.js','src/domain/prediction-compatibility.js','src/domain/fingerprint-compatibility.js','src/domain/scored-resolution.js','src/domain/resolution-acceptance.js','src/sources.js','src/ratings-seed.js','src/discovery.js','src/letterboxd-facts.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/filter-presets.js'])vm.runInContext(fs.readFileSync(file,'utf8'),httpContext);
 vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+scopedImports('src/domain/admin-query.js','AdminQuery','const {normalizeFilmSearchText:fold}=FilmSearch;'),httpContext);
 vm.runInContext(fs.readFileSync('src/admin/owner-reviews.js','utf8'),httpContext);
 vm.runInContext(fs.readFileSync('src/admin/read.js','utf8'),httpContext);
@@ -1147,7 +1147,7 @@ assert.equal(count(published.db,"SELECT COUNT(*) AS n FROM discovery_observation
  vm.runInContext(scoped('src/sha256-sync.js','Sha256Sync'),httpContext);
  vm.runInContext(scoped('src/identity-evidence-vocabulary.js','IdentityEvidenceVocabulary'),httpContext);
  vm.runInContext(scopedImports('src/claim-ledger-veto.js','ClaimLedgerVeto','const {failed,one}=FilmPersonAuthority;\nconst {HISTORICAL_INFERRED_RULE}=IdentityEvidenceVocabulary;'),httpContext);
- vm.runInContext(scopedImports('src/film-aggregate-resolver.js','FilmAggregateResolver','const {sha256Hex}=Sha256Sync;\nconst {database,many,readAuthority,readBatch}=FilmPersonAuthority;\nconst {classifyClaimLedger}=ClaimLedgerVeto;\nconst {ledgerRowShapeValid}=IdentityEvidenceVocabulary;',{extra:corrClasses('src/film-aggregate-resolver.js')}),httpContext);
+ vm.runInContext(scopedImports('src/film-aggregate-resolver.js','FilmAggregateResolver','const {sha256Hex}=Sha256Sync;\nconst {database,many,readAuthority,readAuthorityWith,readBatch}=FilmPersonAuthority;\nconst {classifyClaimLedger}=ClaimLedgerVeto;\nconst {ledgerRowShapeValid}=IdentityEvidenceVocabulary;',{extra:corrClasses('src/film-aggregate-resolver.js')}),httpContext);
  vm.runInContext(scopedImports('src/availability-binding.js','AvailabilityBinding','const {resolveFilmIdentityBatch,createStatementBudget,captureGuardPayload,captureGuardSql}=FilmAggregateResolver;\nconst {database,many,one}=FilmPersonAuthority;'),httpContext);
  open(corrDb.db);
  const corrEnv={DB:corrDb.db,BUCKET:httpBucket,discoveryLease:null};

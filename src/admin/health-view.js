@@ -7,7 +7,7 @@ const HEALTH_SUBSYSTEM_TEXT = {
   prediction: 'Прогнозы', prediction_queue: 'Очередь прогнозов', discovery: 'Discovery', poster: 'Постеры', letterboxd_archive: 'Архив Letterboxd',
 };
 const HEALTH_STATUS_TEXT = {clear: 'в порядке', clear_in_scope: 'в порядке в пределах снимка', attention: 'требует внимания', unknown: 'неизвестно'};
-const HEALTH_EVIDENCE_TEXT = {observed: 'прочитано', not_supplied: 'источник не читается этой страницей', object_missing: 'объекта нет в хранилище'};
+const HEALTH_EVIDENCE_TEXT = {observed: 'прочитано', not_supplied: 'источник не читается этой страницей', object_missing: 'объекта нет в хранилище', unreadable: 'данные не прочитались'};
 const HEALTH_SEVERITY_TEXT = {critical: 'срочно', warning: 'важно', info: 'не срочно'};
 const HEALTH_CATEGORY_TEXT = {conflict: 'конфликт', stuck: 'застряло', stale: 'устарело', missing_asset: 'нет ресурса', external_refresh: 'нужен внешний источник', incomplete: 'не завершено'};
 const HEALTH_REASON_TEXT = {
@@ -34,13 +34,14 @@ const HEALTH_REASON_TEXT = {
   metadata_stale: 'Метаданные старше окна свежести.',
   metadata_partial: 'Метаданные неполные.',
   metadata_missing: 'Метаданные отсутствуют.',
+  metadata_age_unknown: 'Возраст метаданных не оценивается: время загрузки не хранится.',
   eligible_work_without_runs: 'Есть работа для прогнозов, но запусков или проверок не было.',
   all_deferred_by_retry: 'Вся оставшаяся работа отложена повторами.',
   prediction_retry_exhausted: 'Автоматический повтор прогноза исчерпан; нужен разбор владельца.',
   continuation_running_stale: 'Continuation числится запущенным дольше двух lease.',
   continuation_not_advanced: 'Continuation не продвинулся после истечения gate.',
   poster_missing: 'У фильма нет постера.',
-  posters_missing: 'В каталоге есть записи без постера.',
+  posters_missing: 'В каталоге есть фильмы без постера: ждут обогащения или причина не доказана.',
   baseline_missing: 'Baseline Letterboxd не импортирован.',
   baseline_age_unknown: 'Возраст baseline Letterboxd не определить.',
   baseline_stale: 'Baseline Letterboxd старше порога.',
@@ -62,7 +63,7 @@ const HEALTH_FRESHNESS_TEXT = {fresh: 'свежо', stale: 'устарело', u
 const HEALTH_SUBJECT_TEXT = {generation: 'поколение', film: 'фильм', observation: 'наблюдение', queue: 'очередь', continuation: 'continuation', catalog: 'каталог', archive: 'архив', subsystem: 'подсистема'};
 const HEALTH_SOURCE_TEXT = {
   published: 'указатель поколения', films: 'фильмы программы', viewIndex: 'индекс отпечатков и прогнозов', profile: 'профиль вкуса', predictionQueue: 'очередь прогнозов',
-  discovery: 'continuation discovery', posters: 'копия каталога (постеры)', observations: 'нерешённые наблюдения', letterboxd: 'baseline Letterboxd',
+  discovery: 'continuation discovery', posters: 'канонические постеры (D1)', observations: 'нерешённые наблюдения', letterboxd: 'baseline Letterboxd',
 };
 
 function healthPlural(count, one, few, many) {
@@ -123,7 +124,7 @@ function healthSubsystemCard(name, entry, derived) {
 const HEALTH_LIMB_SUBSYSTEMS = new Set(['identity', 'metadata', 'localization', 'fingerprint', 'prediction']);
 
 function healthSituation(group) {
-  if (group.reason === 'evidence_not_supplied' || group.reason === 'evidence_object_missing' || group.reason === 'progress_unknown') return 'неизвестно';
+  if (group.reason === 'evidence_not_supplied' || group.reason === 'evidence_object_missing' || group.reason === 'progress_unknown' || group.reason === 'metadata_age_unknown') return 'неизвестно';
   if ((group.freshness || {}).unknown || (group.progress || {}).unknown) return 'неизвестно';
   if (group.reason === 'retry_waiting' || (group.progress || {}).waiting) return 'ожидание';
   if (group.category === 'stale' || (group.freshness || {}).stale) return 'устарело';
@@ -136,7 +137,7 @@ const HEALTH_ELIGIBILITY_SHORT = {
   evidence_incomplete: 'данных мало', generation_changed: 'поколение сменилось', manual_review_required: 'нужна ручная проверка',
   identity_unverified: 'идентичность не подтверждена', terminal: 'терминально', owner_input_required: 'нужен ввод', already_queued: 'уже в очереди',
 };
-const HEALTH_GAP_REASONS = new Set(['evidence_not_supplied', 'evidence_object_missing', 'progress_unknown']);
+const HEALTH_GAP_REASONS = new Set(['evidence_not_supplied', 'evidence_object_missing', 'progress_unknown', 'metadata_age_unknown']);
 const HEALTH_WAIT_REASONS = new Set(['retry_waiting', 'work_pending', 'work_queued', 'all_deferred_by_retry']);
 const HEALTH_WAIT_ELIGIBILITY = new Set(['in_backoff', 'awaiting_progress', 'already_queued']);
 
@@ -172,7 +173,7 @@ function healthNextStep(group) {
     const changed = action.reason === 'generation_changed' ? 'Поколение сменилось. ' : '';
     return `${changed}Обновить оценку можно кнопкой «Перечитать».${links}`;
   }
-  if (group.reason === 'evidence_not_supplied' || group.reason === 'evidence_object_missing' || (group.reason === 'progress_unknown' && group.subjectKind === 'catalog' && !(group.affected > 0))) {
+  if (group.reason === 'evidence_not_supplied' || group.reason === 'evidence_object_missing' || group.reason === 'metadata_age_unknown' || (group.reason === 'progress_unknown' && group.subjectKind === 'catalog' && !(group.affected > 0))) {
     return `Проверить нельзя: данных не хватает.${links}`;
   }
   if (healthRoutine(group)) {
@@ -188,11 +189,10 @@ function healthNextStep(group) {
   return `Разобраться вручную: ${concrete}.${unknown}${links}`;
 }
 
-// Eligible describes the subject in the health answer, not a control on this page. Only the poster and archive
-// pages expose that workflow, and each still confirms on its own. Limb is a read-only list. Discovery has no page.
+// Eligible describes the subject in the health answer, not a control on this page. Only the archive
+// page exposes that workflow, and it still confirms on its own. Limb is a read-only list. Discovery has no page.
 function healthEligibleStep(action, concrete, links) {
   const nav = links ? ' Ссылка только открывает страницу.' : '';
-  if (action.code === 'poster_hydration') return `На странице «Постеры» есть свой запуск со своей проверкой.${nav}${links}`;
   if (action.code === 'archive_import') return `На странице «Архив Letterboxd» есть свой запуск со своей проверкой.${nav}${links}`;
   if (action.code === 'metadata_refresh') return `Лимб только показывает записи. Обновления метаданных там нет.${nav}${links}`;
   if (action.code === 'prediction_retry') return `Лимб только показывает записи. Повтора прогноза там нет.${nav}${links}`;
@@ -204,7 +204,7 @@ function healthAffectedText(group) {
   const evidence = group.evidence || {};
   const observed = (evidence.complete || 0) + (evidence.partial || 0);
   const posterUnknown = group.reason === 'progress_unknown' && group.subjectKind === 'catalog' && !(group.affected > 0);
-  const gap = group.reason === 'evidence_not_supplied' || group.reason === 'evidence_object_missing' || (!observed && (evidence.missing || 0) > 0) || posterUnknown;
+  const gap = group.reason === 'evidence_not_supplied' || group.reason === 'evidence_object_missing' || group.reason === 'metadata_age_unknown' || (!observed && (evidence.missing || 0) > 0) || posterUnknown;
   if (gap) return 'Неизвестно, сколько затронуто.';
   if (group.subjectKind === 'film') return healthPlural(group.affected || 0, 'фильм', 'фильма', 'фильмов');
   const kind = HEALTH_SUBJECT_TEXT[group.subjectKind] || group.subjectKind || 'запись';
@@ -228,7 +228,7 @@ function healthGroupBody(group, now) {
   const threshold = !group.threshold ? '' : group.threshold.unit === 'records' ? `порог ${group.threshold.code} = ${group.threshold.value} записей` : `порог ${group.threshold.code} = ${healthDuration(group.threshold.value)}`;
   const more = group.issues > (group.sample || []).length ? ` и ещё ${group.issues - group.sample.length}` : '';
   const samples = group.sample || [];
-  const filmLinks = group.subjectKind === 'film' ? samples.map((id, index) => healthFilmLink(id, index, samples.length)).join(', ') : '';
+  const filmLinks = group.subjectKind === 'film' ? samples.map((id, index) => healthFilmLink(group.sampleKeys?.[index] ?? id, index, samples.length)).join(', ') : '';
   const rawSample = (group.sample || []).map(id => healthEscape(id)).join(', ');
   const categoryText = HEALTH_CATEGORY_TEXT[group.category] || group.category;
   const situation = healthSituation(group);
@@ -468,9 +468,7 @@ function renderAdminHealth(body) {
 function healthState(mode, text) {
   const loading = document.querySelector('#admin-health-loading');
   const error = document.querySelector('#admin-health-error');
-  const stale = document.querySelector('#admin-health-stale');
   loading.hidden = mode !== 'loading';
   error.hidden = mode !== 'error';
   error.textContent = mode === 'error' ? text : '';
-  stale.hidden = mode !== 'stale';
 }

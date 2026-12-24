@@ -10,7 +10,7 @@ import {DORMANT_SEAM,DORMANT_TOKEN,REPOSITORY_READ_METHODS,readOnlyRepository} f
 
 export const BUNDLE_ENTRANCES=Object.freeze(['src/film-prediction-wiring.js','scripts/bundle-scope.mjs']);
 // Offline measurement tools that import a dormant module to seed or drive synthetic fixtures. They are never part of the Worker bundle: each must stay outside the closure of every Worker entry (below).
-export const OFFLINE_TOOLS=Object.freeze(['scripts/footer-memory-profile.mjs']);
+export const OFFLINE_TOOLS=Object.freeze(['scripts/footer-memory-profile.mjs','scripts/air-854-availability-providers-workerd.mjs']);
 
 const walk=dir=>fs.readdirSync(dir,{withFileTypes:true}).flatMap(e=>e.isDirectory()?walk(path.join(dir,e.name)):/\.(js|mjs)$/.test(e.name)?[path.join(dir,e.name)]:[]);
 const closure=entry=>{const seen=new Set(),stack=[entry];while(stack.length){const file=stack.pop();if(seen.has(file)||!file||!fs.existsSync(file))continue;seen.add(file);for(const m of fs.readFileSync(file,'utf8').matchAll(/(?:from\s*|import\s*\(\s*|import\s+)['"](\.[^'"]+)['"]/g))stack.push(path.normalize(path.join(path.dirname(file),m[1])));}return seen;};

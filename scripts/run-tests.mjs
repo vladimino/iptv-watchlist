@@ -90,7 +90,6 @@ export const WEIGHTS={
  'run-tests-runner.mjs':18,
  'canonical-receipted-writers-mutation.mjs':15,
  'discovery-chunk-budget.mjs':14,
- 'd1-enrichment.mjs':13,
  'canonical-film-external-ids-producer-mutation.mjs':12,
  'discovery-production.mjs':12,
  'canonical-catalog-reader-mutation.mjs':11,
@@ -102,6 +101,13 @@ export const WEIGHTS={
  'canonical-epg-producer-mutation.mjs':10,
  'canonical-producer-store-mutation.mjs':9,
  'migration-export.mjs':9,
+ 'person-owner-preview-mutation.mjs':7,
+ 'canonical-person-owner-merge-mutation.mjs':9,
+ 'canonical-person-owner-merge.mjs':6,
+ 'admin-person-merge-mutation.mjs':9,
+ 'person-search-index-operator.mjs':3,
+ 'person-search-index-operator-mutation.mjs':9,
+ 'admin-person-merge-route.mjs':5,
  'canonical-person-state-mutation.mjs':8,
  'canonical-receipted-writers.mjs':8,
  'discovery-admission-packed.mjs':8,
@@ -159,7 +165,7 @@ export const WEIGHTS={
  'discovery-operational-status.mjs':2,
  'lifecycle-diagnostics.mjs':2,
  'prediction-assessment.mjs':2,
- 'projector-window.mjs':2,
+ 'discovery-lease-fences.mjs':2,
  'ratings-orchestration.mjs':2,
  'ratings-run.mjs':2,
 };
@@ -270,6 +276,11 @@ export function capture(){
 
 // `shard` is {index, count} (index from 1) or null for the whole suite. AIR-374: the files are ordered heaviest first (WEIGHTS, then name) and dealt one by one to the shard with the least weight so far
 // (ties to the lowest index), so the split is the same whichever shard asks and every file is in exactly one shard, whatever the count.
+// The per-file limit: an explicit --timeout-ms wins for every file; otherwise a nightly file's own `timeoutMs` (its classification entry); otherwise the default.
+export function fileLimitMs({file,suite,explicit,fallback}){
+ if(explicit!==undefined&&explicit!==null&&explicit!=='')return fallback;
+ return (suite==='non-functional'?FILES[file]?.timeoutMs:undefined)??fallback;
+}
 export function planTests({directory='tests',fixtureDependent=FIXTURE_DEPENDENT,serialOnly=SERIAL_ONLY,shard=null,weights,firstShardOffset=FIRST_SHARD_OFFSET,heavyMinWeight=HEAVY_MIN_WEIGHT,heavyCredit,mutationPressure=HEAVY_MUTATION_PRESSURE,suite='core',kind=null,isolateMeasurements=false}={}){
  const listed=readdirSync(directory).filter(file=>file.endsWith('.mjs')&&!fixtureDependent.has(file)).sort();
  let all=selectSuite(listed,directory,suite);
@@ -311,6 +322,15 @@ export function planTests({directory='tests',fixtureDependent=FIXTURE_DEPENDENT,
   };
   const cohort=ordered.filter(file=>!serialOnly.has(file)&&(MUTATION.test(file)||weight(file)>=heavyMinWeight)).sort((a,b)=>pressureOf(b)-pressureOf(a)||(a<b?-1:1));
   for(const file of cohort)dealPressure(file);
+  // Dealing by pressure alone can leave the shards with cohort counts two or more apart (22 Dec 2026: one added mutation file, 23 against 21 over two shards, and no weight evens it).
+  // Then, and only then, the lowest-pressure cohort file of the fullest shard moves to the emptiest one. The core plan is left as dealt: nothing requires it.
+  for(;!core;){
+   const count=load.map((_,i)=>cohort.filter(file=>owner.get(file)===i).length);
+   const from=count.indexOf(Math.max(...count)),to=count.indexOf(Math.min(...count));
+   if(count[from]-count[to]<=1)break;
+   const file=cohort.filter(item=>owner.get(item)===from).at(-1);
+   owner.set(file,to);load[from]-=weight(file);load[to]+=weight(file);pressure[from]-=pressureOf(file);pressure[to]+=pressureOf(file);
+  }
   for(const file of ordered)if(!owner.has(file))deal(file);
  }
  const mine=list=>shard?list.filter(file=>owner.get(file)===shard.index-1):list;
@@ -346,7 +366,10 @@ async function main(){
  // AIR-408: most files wait (timers, child processes, workerd) more than they compute, so a few more files than CPUs run at once. Measured on 4 vCPU:
  // jobs 4 = 149 s, 6 = 119 s, 8 = 115 s (docs/evidence/ci/test-suite-air-408-2026-11-10.md); 6 is the default cap, `--jobs` overrides it.
  const jobs=requestedSerial?1:positive(option(args,'jobs','TEST_JOBS',undefined),'--jobs',Math.max(1,Math.min(6,Math.ceil(availableParallelism()*1.5))));
- const timeoutMs=positive(option(args,'timeout-ms','TEST_TIMEOUT_MS',undefined),'--timeout-ms',300000);
+ const explicitTimeoutMs=option(args,'timeout-ms','TEST_TIMEOUT_MS',undefined);
+ const timeoutMs=positive(explicitTimeoutMs,'--timeout-ms',300000);
+ // A file may carry its own measured limit for the nightly (`timeoutMs` in its scripts/test-classification.mjs entry, with the rationale next to it); the core run never uses it. An explicit --timeout-ms wins for every file.
+ const limitOf=file=>fileLimitMs({file,suite,explicit:explicitTimeoutMs,fallback:timeoutMs});
  const shard=parseShard(option(args,'shard','TEST_SHARD',undefined));
  if(shard===undefined){console.error(`--shard must be "index/count" with 1 <= index <= count, got "${option(args,'shard','TEST_SHARD',undefined)}"`);process.exit(2);}
  const suite=option(args,'suite','TEST_SUITE','core');
@@ -431,7 +454,7 @@ async function main(){
    child.stdout.on('data',chunk=>captures.stdout.push(chunk));
    child.stderr.on('data',chunk=>captures.stderr.push(chunk));
    const killGroup=signal=>{try{process.kill(-child.pid,signal);}catch{try{child.kill(signal);}catch{}}};
-   const timer=setTimeout(()=>{timedOut=true;killGroup('SIGTERM');killTimer=setTimeout(()=>killGroup('SIGKILL'),KILL_GRACE_MS);},timeoutMs);
+   const timer=setTimeout(()=>{timedOut=true;killGroup('SIGTERM');killTimer=setTimeout(()=>killGroup('SIGKILL'),KILL_GRACE_MS);},limitOf(file));
    const entry={child,pid:child.pid,kill:killGroup};
    running.add(entry);
    const finish=(code,signal,error)=>{
@@ -460,7 +483,7 @@ async function main(){
    return;
   }
   failures.push(record);
-  const why=record.timedOut?`timed out after ${timeoutMs}ms`:record.error?`could not start: ${record.error}`:record.signal?`killed by signal ${record.signal}`:`exit code ${record.code}`;
+  const why=record.timedOut?`timed out after ${limitOf(record.file)}ms`:record.error?`could not start: ${record.error}`:record.signal?`killed by signal ${record.signal}`:`exit code ${record.code}`;
   process.stderr.write(`\nFAIL ${record.file} (${seconds(record.ms)}): ${why}\n`);
   if(record.stdout)process.stderr.write('--- stdout ---\n'+(record.stdout.endsWith('\n')?record.stdout:record.stdout+'\n'));
   if(record.stderr)process.stderr.write('--- stderr ---\n'+(record.stderr.endsWith('\n')?record.stderr:record.stderr+'\n'));

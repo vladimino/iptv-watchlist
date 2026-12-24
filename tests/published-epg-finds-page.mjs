@@ -5,10 +5,12 @@ import * as PublishedEpg from '../src/published-epg.js';
 import {d1Standin} from './d1-standin.mjs';
 import {migrated,sql} from './prediction-d1-flow-lib.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
+import {STAGE_A_OPEN_SQL,watchedFactSql,watchedMovieSql} from './stage-a-consumed.mjs';
 
 const hour=3600000,now=Date.now(),from=now-72*hour,to=now+24*hour;
 const G1='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const file=migrated();
+sql(file,STAGE_A_OPEN_SQL);
 const q=value=>"'"+String(value).replace(/'/g,"''")+"'";
 const pointer=(id,rating,display)=>`(${q(id)},${q('pv/'+id)},'sha','2026-12-20T00:00:00.000Z',${q(JSON.stringify(display))},${rating})`;
 const show=(id,start,channel='One')=>`(${q(G1)},${q(id)},${q('c-'+channel)},${start},${start+2*hour},${q(channel)},'discovery','slot')`;
@@ -49,12 +51,12 @@ assert.match(query.sql,/GROUP BY s\.film_id/);
 assert.match(query.sql,/ORDER BY MAX\(p\.predicted_rating\) DESC/);
 assert.doesNotMatch(query.sql,/UNION ALL/);
 assert.match(query.sql,/film_external_id/);
-assert.match(query.sql,/watchlist_member/);
-assert.match(query.sql,/watchlist_current/);
-assert.match(query.sql,/a\.mode='d1'/);
-assert.match(query.sql,/r\.alias_id=s\.film_id/);
-assert.match(query.sql,/r\.alias_id=lid\.value/);
-assert.doesNotMatch(query.sql,/alias_id=s\.film_id OR EXISTS/,'consumed must not nested-loop ratings_view behind OR EXISTS');
+assert.match(query.sql,/watchlist_film w ON w\.film_id=tmdb\.film_id/);
+assert.doesNotMatch(query.sql,/watchlist_member|watchlist_current/);
+assert.match(query.sql,/pf\.film_id=s\.film_id/);
+assert.match(query.sql,/pf\.film_id=tmdb\.film_id/);
+assert.doesNotMatch(query.sql,/ratings_view/);
+assert.doesNotMatch(query.sql,/film_id=s\.film_id OR EXISTS/,'consumed must not nested-loop the fact rows behind OR EXISTS');
 assert.equal(query.params.at(-1),16,'the bound LIMIT is the page, not the window');
 
 function bind(sqlText,params){
@@ -70,7 +72,7 @@ const plan=sqliteSync([file],{input:'EXPLAIN QUERY PLAN '+bind(query.sql,query.p
 assert.equal(plan.status,0,plan.stderr);
 assert.ok(plan.stdout.includes('published_epg_show_by_generation'),plan.stdout);
 assert.match(plan.stdout,/SEARCH/i,plan.stdout);
-assert.doesNotMatch(plan.stdout,/SCAN ratings_view/i,plan.stdout);
+assert.doesNotMatch(plan.stdout,/SCAN (pf|personal_fact)\b/i,plan.stdout);
 
 const env={DB:d1Standin(file)};
 const page=await PublishedEpg.readFindsPage(env,{programmeRunId:G1,generation:1,from,to,now,minRating:4,minProbability:.7,limit:16});
@@ -83,21 +85,20 @@ assert.ok(page.shows.length>=16,'the follow-up loads shows of the page film_ids 
 const pageFilms=new Set(page.tmdbIds.map(id=>'tmdb_'+id));
 assert.ok(page.shows.every(row=>pageFilms.has(String(row.film_id))),'follow-up shows are the page film_ids');
 
+// AIR-1051: «Особо жду» cuts the shows before the LIMIT, so a find ranked below the first page is still found.
+const wanted=await PublishedEpg.readFindsPage(env,{programmeRunId:G1,generation:1,from,to,now,minRating:4,minProbability:.7,limit:16,showFilmIds:['tmdb_1030']});
+assert.ok(!page.tmdbIds.includes('1030'),'rank 30 is outside the unfiltered page');
+assert.deepEqual(wanted.tmdbIds,['1030']);
+assert.deepEqual((await PublishedEpg.readFindsPage(env,{programmeRunId:G1,generation:1,from,to,now,minRating:4,minProbability:.7,limit:16,showFilmIds:[]})).tmdbIds,[]);
+
 const channelPage=await PublishedEpg.readFindsPage(env,{programmeRunId:G1,generation:1,from,to,now,channels:['Two'],minRating:4,minProbability:.7,limit:16});
 assert.deepEqual(channelPage.tmdbIds,['4002'],'channel is applied in SQL before LIMIT');
 
-sql(file,"INSERT INTO ratings_view (alias_id,fact_key,watched,actual_rating,watchlist,rating_known,updated_at) VALUES "
- +Array.from({length:16},(_,i)=>`('tmdb_${1001+i}','tmdb-${1001+i}',1,NULL,NULL,0,'2026-12-20T00:00:00.000Z')`).join(','));
+sql(file,Array.from({length:16},(_,i)=>watchedMovieSql(1001+i)).join(''));
 const unwatched=await PublishedEpg.readFindsPage(env,{programmeRunId:G1,generation:1,from,to,now,minRating:4,minProbability:.7,limit:16});
 assert.equal(unwatched.tmdbIds.length,16);
 assert.ok(!unwatched.tmdbIds.some(id=>Number(id)>=1001&&Number(id)<=1016),'watched/rated is excluded in SQL before LIMIT');
 assert.ok(unwatched.tmdbIds.includes('1017'),'the next unwatched floor-passing film enters the page');
-
-sql(file,"INSERT INTO ratings_view (alias_id,fact_key,watched,actual_rating,watchlist,rating_known,updated_at) VALUES ('tmdb_1017','tmdb-1017',NULL,NULL,1,0,'2026-12-20T00:00:00.000Z')");
-const listed=await PublishedEpg.readFindsPage(env,{programmeRunId:G1,generation:1,from,to,now,minRating:4,minProbability:.7,limit:16});
-assert.equal(listed.tmdbIds.includes('1017'),false,'a recorded watchlist fact is excluded in SQL before LIMIT');
-assert.ok(listed.tmdbIds.includes('1018'),'the next film without a watchlist fact enters the page');
-assert.match(query.sql,/r\.watchlist IS NOT NULL/);
 
 sql(file,"INSERT INTO discovery_admission (film_id,tmdb_id,media_kind,canonical_identity,observation_key,programme_run_id,generation,state,payload_json) VALUES "
  +`('tmdb_4002','4002','movie','tmdb:4002',NULL,${q(G1)},1,'current',${q(JSON.stringify({id:'tmdb_4002',tmdbId:'4002',actors:[{id:'tmdb_actor/special',name:'Special'}],directors:[{id:'tmdb_director/1',name:'Director'}],genres:['Драма']}))})`);
@@ -121,7 +122,6 @@ sql(file,'INSERT INTO prediction_pointer (film_id, r2_key, content_sha256, updat
 const soonQuery=PublishedEpg.findsPageQuery({programmeRunId:G1,from,to,now,channels:['Beta'],period:'soon',minRating:4,minProbability:.7,limit:16});
 assert.match(soonQuery.sql,/HAVING/);
 assert.match(soonQuery.sql,/SUM\(CASE WHEN/);
-assert.match(query.sql,/ratings_view/);
 const soonPage=await PublishedEpg.readFindsPage(env,{programmeRunId:G1,generation:1,from,to,now,channels:['Beta'],period:'soon',minRating:4,minProbability:.7,limit:16});
 assert.deepEqual(soonPage.tmdbIds,Array.from({length:5},(_,i)=>String(5101+i)),'period=soon is lifecycle over channel-scoped shows, not a future-show EXISTS');
 assert.ok(!soonPage.tmdbIds.includes('5001'),'archive+future on the selected channel does not spend LIMIT');
@@ -138,9 +138,9 @@ assert.equal(filmIdQuery.predictionAuthority,'film_id');
 assert.match(filmIdQuery.sql,/INDEXED BY published_epg_show_by_generation/);
 assert.doesNotMatch(filmIdQuery.sql,/prediction_pointer/);
 assert.doesNotMatch(filmIdQuery.sql,/film_prediction_/);
-assert.match(filmIdQuery.sql,/ratings_view/);
+assert.match(filmIdQuery.sql,/personal_fact/);
 assert.match(filmIdQuery.sql,/film_external_id/);
-assert.match(filmIdQuery.sql,/watchlist_member/);
+assert.match(filmIdQuery.sql,/watchlist_film/);
 assert.match(filmIdQuery.sql,/GROUP BY s\.film_id/);
 assert.match(filmIdQuery.sql,/LIMIT \?/);
 assert.equal(filmIdQuery.params.at(-1),16);
@@ -168,6 +168,7 @@ function seedShows(file,ids,ratingFor){
 }
 
 const lidFile=migrated();
+sql(lidFile,STAGE_A_OPEN_SQL);
 seedPublished(lidFile);
 const lidMembers=[],lidOpen=[];
 for(let n=1;n<=16;n++){
@@ -191,6 +192,7 @@ assert.match(lidPlan.stdout,/film_external_id/,lidPlan.stdout);
 assert.match(lidPlan.stdout,/SEARCH/i,lidPlan.stdout);
 
 const snapFile=migrated();
+sql(snapFile,STAGE_A_OPEN_SQL);
 seedPublished(snapFile);
 const snapMembers=[],snapOpen=[];
 const memberRows=[];
@@ -210,42 +212,51 @@ sql(snapFile,`INSERT INTO watchlist_snapshot (snapshot_id,version,scan_id,observ
 sql(snapFile,'INSERT INTO watchlist_member (snapshot_id,ordinal,lid,title,url) VALUES '+memberRows.join(','));
 sql(snapFile,`UPDATE watchlist_current SET version=1,snapshot_id='snap-lid',list_sha256=${q(SHA)},film_count=16,revision=revision+1,updated_at=${q(AT)} WHERE id=1`);
 const snapEnv={DB:d1Standin(snapFile)};
-const epgSnap=await PublishedEpg.readFindsPage(snapEnv,{programmeRunId:G1,generation:1,from,to,now,minRating:4,minProbability:.7,limit:16});
-assert.ok(epgSnap.tmdbIds.includes('7201'),'current snapshot membership is not applied while the Watchlist marker is epg');
-sql(snapFile,"UPDATE watchlist_authority SET mode='d1'");
+const listedOnly=await PublishedEpg.readFindsPage(snapEnv,{programmeRunId:G1,generation:1,from,to,now,minRating:4,minProbability:.7,limit:16});
+assert.ok(listedOnly.tmdbIds.includes('7201'),'a listed Letterboxd id alone is not membership');
+sql(snapFile,`INSERT INTO watchlist_film (film_id,updated_at) SELECT film_id,${q(AT)} FROM film_external_id WHERE scheme='letterboxd' AND value LIKE 'cur72%'`);
 const d1Snap=await PublishedEpg.readFindsPage(snapEnv,{programmeRunId:G1,generation:1,from,to,now,minRating:4,minProbability:.7,limit:16});
-assert.deepEqual(d1Snap.tmdbIds,snapOpen.map(id=>id.slice(5)),'when the marker is d1, current snapshot lids exclude tmdb_<n> shows before LIMIT');
-assert.ok(!d1Snap.tmdbIds.includes('7201'),'a current-snapshot lid member is not a Find');
+assert.deepEqual(d1Snap.tmdbIds,snapOpen.map(id=>id.slice(5)),'member Films exclude their tmdb_<n> shows before LIMIT');
 
 const factFile=migrated();
+sql(factFile,STAGE_A_OPEN_SQL);
 seedPublished(factFile);
 seedClaims(factFile,7401,'fact7401');
 seedShows(factFile,['tmdb_7401','tmdb_7402'],id=>id==='tmdb_7401'?4.9:4.8);
-sql(factFile,"INSERT INTO ratings_view (alias_id,fact_key,watched,actual_rating,watchlist,rating_known,updated_at) VALUES ('fact7401','fact-7401',NULL,NULL,1,0,'2026-12-20T00:00:00.000Z')");
+sql(factFile,watchedFactSql('film:tmdb:7401'));
 const factPage=await PublishedEpg.readFindsPage({DB:d1Standin(factFile)},{programmeRunId:G1,generation:1,from,to,now,minRating:4,minProbability:.7,limit:16});
-assert.deepEqual(factPage.tmdbIds,['7402'],'a lid-keyed ratings_view.watchlist fact excludes the bridged tmdb_<n> show');
+assert.deepEqual(factPage.tmdbIds,['7402'],'a fact of the Film that owns the TMDB movie excludes the bridged tmdb_<n> show');
+
+// A rating alone is consumption; `watched` = 0 is not.
+for(const [kind,value,expected] of [['rating',3.5,['7402']],['watched',0,['7401','7402']]]){
+ const kindFile=migrated();
+ sql(kindFile,STAGE_A_OPEN_SQL);seedPublished(kindFile);seedClaims(kindFile,7401,'kind7401');
+ seedShows(kindFile,['tmdb_7401','tmdb_7402'],id=>id==='tmdb_7401'?4.9:4.8);
+ sql(kindFile,watchedFactSql('film:tmdb:7401').replace("'watched',1,",`'${kind}',${value},`));
+ const page=await PublishedEpg.readFindsPage({DB:d1Standin(kindFile)},{programmeRunId:G1,generation:1,from,to,now,minRating:4,minProbability:.7,limit:16});
+ assert.deepEqual(page.tmdbIds,expected,kind+' '+value);
+}
 
 const scaleFile=migrated();
+sql(scaleFile,STAGE_A_OPEN_SQL);
 seedPublished(scaleFile);
-const scaleIds=[],scaleFacts=[];
+const scaleIds=[];
 for(let n=1;n<=400;n++)scaleIds.push('tmdb_'+(8000+n));
 seedShows(scaleFile,scaleIds,()=>4.5);
-for(let n=1;n<=3000;n++)scaleFacts.push(`('fact${n}','k${n}',1,NULL,NULL,0,${q(AT)})`);
-sql(scaleFile,'INSERT INTO ratings_view (alias_id,fact_key,watched,actual_rating,watchlist,rating_known,updated_at) VALUES '+scaleFacts.join(','));
+sql(scaleFile,Array.from({length:3000},(_,i)=>watchedMovieSql(20000+i)).join(''));
 const scaleQuery=PublishedEpg.findsPageQuery({programmeRunId:G1,from,to,now,minRating:4,minProbability:.7,limit:16});
 const scalePlan=sqliteSync([scaleFile],{input:'EXPLAIN QUERY PLAN '+bind(scaleQuery.sql,scaleQuery.params)+';\n',encoding:'utf8'});
 assert.equal(scalePlan.status,0,scalePlan.stderr);
-assert.doesNotMatch(scalePlan.stdout,/SCAN ratings_view/i,scalePlan.stdout);
-assert.match(scalePlan.stdout,/SEARCH r USING|USING INTEGER PRIMARY KEY/i,scalePlan.stdout);
+assert.doesNotMatch(scalePlan.stdout,/SCAN (pf|personal_fact)\b/i,scalePlan.stdout);
+assert.match(scalePlan.stdout,/SEARCH pf USING/i,scalePlan.stdout);
 const scalePage=await PublishedEpg.readFindsPage({DB:d1Standin(scaleFile)},{programmeRunId:G1,generation:1,from,to,now,minRating:4,minProbability:.7,limit:16});
 assert.equal(scalePage.tmdbIds.length,16);
 
-const personalQuery=PublishedEpg.findsPageQuery({programmeRunId:G1,from,to,now,minRating:4,minProbability:.7,limit:16,personalFacts:true});
-assert.match(personalQuery.sql,/personal_fact/);
-assert.doesNotMatch(personalQuery.sql,/ratings_view/);
-assert.doesNotMatch(personalQuery.sql,/r\.watchlist IS NOT NULL/);
-const personalPlan=sqliteSync([file],{input:'EXPLAIN QUERY PLAN '+bind(personalQuery.sql,personalQuery.params)+';\n',encoding:'utf8'});
-assert.equal(personalPlan.status,0,personalPlan.stderr);
-assert.doesNotMatch(personalPlan.stdout,/SCAN personal_fact/i,personalPlan.stdout);
+// Without an open Stage A there is no source of consumed facts: the page is refused, never served as if nothing was watched.
+for(const statement of ["DELETE FROM personal_stage","UPDATE personal_stage SET state='held'","UPDATE personal_stage SET generation=2"]){
+ const closedFile=migrated();
+ sql(closedFile,STAGE_A_OPEN_SQL);seedPublished(closedFile);sql(closedFile,statement+" WHERE stage='A'");
+ await assert.rejects(()=>PublishedEpg.readFindsPage({DB:d1Standin(closedFile)},{programmeRunId:G1,generation:1,from,to,now,minRating:4,minProbability:.7,limit:16}),error=>error.code==='published_epg_unavailable',statement);
+}
 
 console.log('published-epg-finds-page ok');

@@ -59,7 +59,9 @@ const relation=(name,spec,required=false)=>{
  if(typeof spec.sql!=='string'||!/^\s*SELECT\b/i.test(spec.sql)||(spec.binds!==undefined&&!Array.isArray(spec.binds)))throw new SelectionError('provider_invalid',name);
  if(name==='basis'&&!/\bbasis_version\b/.test(spec.sql))throw new SelectionError('provider_invalid','basis needs basis_version');
  if(name==='need'&&!/\bneed_arose_ms\b/.test(spec.sql))throw new SelectionError('provider_invalid','need needs need_arose_ms');
- return {sql:'('+spec.sql+')',binds:spec.binds||[]};
+ const walk={sql:'('+spec.sql+')',binds:spec.binds||[]};
+ // `keyed` (optional): the SAME relation written for a lookup by `film_id`. A driver walks `sql`; every join and uniqueness probe reads `keyed`. Without it both are `sql`, and the statements are what they were.
+ return {...walk,keyed:spec.keyed==null?walk:relation(name,{sql:spec.keyed.sql,binds:spec.keyed.binds})};
 };
 const PM="('present','missing')";
 export const basisSql=({credits='raw'}={})=>{
@@ -132,7 +134,7 @@ export function createSelectionPlanner(db,{providers={},verdictOf=null,now=()=>D
   const from=driverSpec?`${head} ${driverSpec.sql} dr CROSS JOIN ${P.admission.sql} a ON a.film_id=dr.film_id`:`${head} ${P.admission.sql} a`;
   if(driverSpec)binds.push(...driverSpec.binds);
   const basis=P.basis?basisSql({credits:creditsCompare}):null;
-  const joins=[];const join=(spec,alias)=>{joins.push(`LEFT JOIN ${spec.sql} ${alias} ON ${alias}.film_id=a.film_id`);binds.push(...spec.binds);};
+  const joins=[];const join=(spec,alias)=>{spec=spec.keyed||spec;joins.push(`LEFT JOIN ${spec.sql} ${alias} ON ${alias}.film_id=a.film_id`);binds.push(...spec.binds);};
   binds.push(...P.admission.binds);
   join(P.hot||{sql:'(SELECT NULL AS film_id,NULL AS rank,NULL AS expires_in_ms,NULL AS available,NULL AS earliest_start_ms WHERE 0)',binds:[]},'h');
   join(P.membership||{sql:'(SELECT NULL AS film_id WHERE 0)',binds:[]},'m');
@@ -322,7 +324,7 @@ versionId:row.version_id,generationId:row.gen_id,pointerState:row.ptr_state,prof
    else{resume=` AND ${tail}`;resumeBinds=[after[0],after[0],after[1]];}
   }
   // Watchlist membership is not probed: any membership row makes the Film tier 1, so a Film of a Cold partition has none (Hot is probed: only ranks 0 and 1 make a Film tier 0)
-  const specs=[P.admission,P.hot,P.watched,P.start,P.recovery,P.need,P.basis].filter(Boolean);
+  const specs=[P.admission,P.hot,P.watched,P.start,P.recovery,P.need,P.basis].filter(Boolean).map(spec=>spec.keyed);
   const probes=specs.map(spec=>`(SELECT COUNT(*) FROM (SELECT 1 FROM ${spec.sql} x WHERE x.film_id=i.film_id LIMIT 2))`);
   const probeBinds=specs.flatMap(spec=>spec.binds);
   return {text:`${text}\nSELECT ${COLS_OUT},MAX(0,${probes.join(',')}) AS rows_per_film FROM (SELECT ${COLS_OUT} FROM r WHERE ${where}${resume} ORDER BY ${order} LIMIT ?) i ORDER BY ${order} LIMIT -1`,binds:[...binds,...probeBinds,...resumeBinds,limit]};

@@ -8,14 +8,14 @@ import * as Authority from '../src/discovery-authority.js';
 import {MemoryBucket} from './memory-bucket.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
+import {migratedCopyOf} from './schema-template.mjs';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-bulk-replay-'));
 const chain=fs.readdirSync('migrations').filter(name=>/^00(0[1-9]|1[01])_.*\.sql$/.test(name)).sort();
 let databases=0;
 const migrated=()=>{
  const file=path.join(root,'a-'+(databases++)+'.sqlite');
- const result=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+chain.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'),encoding:'utf8'});
- if(result.status!==0)throw new Error(result.stderr||'migration failed');
+ migratedCopyOf(file,chain);
  return file;
 };
 const sql=(file,text)=>{const result=sqliteSync(['-json','-bail',file],{input:text+';',encoding:'utf8',maxBuffer:1<<28});if(result.status!==0)throw new Error(result.stderr);const out=result.stdout.trim();return out?JSON.parse(out):[];};
@@ -25,11 +25,13 @@ const obs=(key,shows,extra={})=>({key,title:'Film '+key,normalizedTitle:'film '+
 const verifiedFor=(item,filmId,tmdbId,extra={})=>({status:'verified',filmId,tmdbId,canonicalIdentity:'tmdb:'+tmdbId,identitySource:'tmdb_detail',anchor:[90],evidenceKey:Authority.evidenceKey(item),...extra});
 
 // `members` are watchlist Films of the new run; `catalog` are `tmdb_<id>` Films with a current admission.
-const hook={fn:null};
+const hook={fn:null},writeBatches={n:0};
 async function newRun(items,{members=[],catalog=[],latencyMs=0}={}){
  const file=migrated();
  sql(file,"UPDATE discovery_authority SET mode='d1', cutover='open' WHERE id=1");
- const standin=d1Standin(file,{latencyMs,onQuery:async text=>{if(hook.fn)await hook.fn(text);}});
+ const standin=d1Standin(file,{latencyMs,onQuery:async text=>{if(hook.fn)await hook.fn(text);},
+  // AIR-1005: a page's independent reads travel as one read-only batch: the hook sees each of its statements, and only a batch that writes counts as a write batch.
+  onBatch:async statements=>{if(statements.every(item=>/^\s*SELECT/i.test(item.text))){if(hook.fn)for(const item of statements)await hook.fn(item.text);}else writeBatches.n++;}});
  const env={DB:standin,BUCKET:new MemoryBucket(),discoveryLease:null};
  const taken=await Authority.acquireLease(env,{programmeRunId:null});
  env.discoveryLease=taken.lease;
@@ -179,10 +181,10 @@ for(const [label,pattern] of [['after the free-slot read',/FROM discovery_observ
  for(let n=0;n<10;n++)await decide(env,items[n],verifiedFor(items[n],'tmdb_'+(4000+n),String(4000+n)));
  let expired=false;
  hook.fn=text=>{if(pattern.test(text))expired=true;};
- const batches=standin.calls.batches,generation=discoveryGeneration(file);
+ const batches=writeBatches.n,generation=discoveryGeneration(file);
  const stopped=await Authority.replayUnassignedSlots(env,{programmeRunId:NEW,after:'',shouldStop:()=>expired});
  hook.fn=null;
- assert.equal(standin.calls.batches,batches,'no write batch starts once the slice is used up '+label);
+ assert.equal(writeBatches.n,batches,'no write batch starts once the slice is used up '+label);
  assert.equal(rows(file).length,0);assert.equal(discoveryGeneration(file),generation);
  assert.equal(stopped.complete,false);assert.equal(stopped.after,'','the cursor stays where the page began');
  const resumed=await Authority.replayUnassignedSlots(env,{programmeRunId:NEW,after:stopped.after});

@@ -28,7 +28,7 @@ import {createD1Adapter,D1Error} from './d1-adapter.mjs';
 import {productionTarget,OperatorStop,PRODUCTION_DATABASE_ID,PRODUCTION_DATABASE_NAME} from './published-epg-production.mjs';
 import {createReadOnlyClient} from './r2-snapshot-export.mjs';
 import {ExportError} from './migration-export.mjs';
-import {ControlledError,UsageError,controlled,describeError,privatePath,writePrivate,readOnlyTransport} from './letterboxd-claim-cohort-preflight-production.mjs';
+import {ControlledError,UsageError,controlled,describeError,privatePath,writePrivate,readOnlyTransport} from './production-operator-support.mjs';
 import {r2Credentials,strictBinding} from './identity-evidence-family-b-dry-run.mjs';
 import {readFamilyASources,readExistingLedger,dryRunFamilyA,ADMISSIONS_KEY,FAMILY} from '../src/identity-evidence-family-a.js';
 import {planManifest} from '../src/identity-evidence-import.js';

@@ -7,7 +7,7 @@ import {createHash} from 'node:crypto';
 // fixture with the live fingerprint vocabulary, fail closed on every unknown and never rewrite provenance.
 const source=fs.readFileSync('src/domain/prediction-compatibility.js','utf8'),impactSource=fs.readFileSync('src/domain/profile-impact.js','utf8');
 assert.doesNotMatch(source,/\bfetch\b|\bBUCKET\b|crypto|await|Date\.now/,'the evaluator stays pure');
-assert.match(fs.readFileSync('build.mjs','utf8'),/profile-impact\.js'[^\n]*prediction-compatibility\.js/,'the Worker bundle includes the evaluator after the impact rules');
+assert.match(fs.readFileSync('build.mjs','utf8'),/profile-impact\.js'[\s\S]*prediction-compatibility\.js/,'the Worker bundle includes the evaluator after the impact rules');
 const ctx=vm.createContext({});
 vm.runInContext(impactSource+'\n'+source+'\nglobalThis.E={predictionCompatibility,predictionImpactFeatures,predictionCanonicalGenres,predictionCompatibilityFresh,profileDeclarationText,profileLineage,PROFILE_GENRE_ALIASES,PROFILE_GENRE_DOMAINS,PROFILE_GENRES,PREDICTION_COMPATIBILITY_MODES};',ctx);
 const E=ctx.E,plain=value=>JSON.parse(JSON.stringify(value));

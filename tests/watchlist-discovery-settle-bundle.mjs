@@ -11,9 +11,10 @@ import {MemoryBucket} from './memory-bucket.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import * as Watchlist from '../src/watchlist-d1.js';
+import {workerBundle} from './worker-bundle.mjs';
 
-execFileSync(process.execPath,['build.mjs'],{stdio:'inherit'});
-const bundle=fs.readFileSync('dist/server/index.js','utf8');
+const WB=workerBundle();
+const bundle=fs.readFileSync(WB.index,'utf8');
 const start=bundle.indexOf('const OrchestrationPolicy='),mid=bundle.indexOf('const LocalizationSources=');
 const ackStart=bundle.indexOf('const WatchlistDiscoveryAck='),ackEnd=bundle.indexOf('// ADR 0232, AIR-697. A captured handoff re-arms');
 assert.ok(start>0&&mid>start&&ackStart>0&&ackEnd>ackStart,'the built Worker carries the Discovery authority and the receipt scopes');

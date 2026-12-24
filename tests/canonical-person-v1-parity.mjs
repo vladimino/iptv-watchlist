@@ -1,3 +1,4 @@
+import {scratchDir} from './scratch-dir.mjs';
 // AIR-763 (ADR 0236 card V1): the strictly read-only live-parity runner (scripts/canonical-person-v1-parity.mjs).
 // Offline only: a reconciled scratch sqlite built with the real O2 operator (seed + run, saving the baseline/facts state), then
 // the V1 runner over the real S7 reader and the pure S8 harness. Nothing here calls Cloudflare or production.
@@ -96,7 +97,7 @@ function reconciledWorld(prefill = true) {
 }
 const file = reconciledWorld();
 const db = d1Standin(file);
-const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'air763-o2-'));
+const stateDir = scratchDir('air763-o2-');
 const o2sha = O2.operatorSha256();
 await O2.execute('seed', {binding: db, params: {operatorSha256: o2sha, at: AT, batchSize: 4}, now});
 await O2.execute('preflight', {binding: db, now, params: {stateDir}});
@@ -113,7 +114,7 @@ const stateBytes = () => [path.join(stateDir, 'baseline.json'), path.join(stateD
 const o2State = V1.loadO2State(stateDir);
 const TREE = 'a'.repeat(40);
 const gitProbe = () => ({tree: TREE, commit: 'b'.repeat(40), clean: true});
-const work = () => path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'air763-w-')), 'replica');
+const work = () => path.join(scratchDir('air763-w-'), 'replica');
 const verifyArgs = (extra = {}) => ({operatorSha256: sha, tree: TREE, stateDir, workDir: work(), keyProbes: 'claims', witnessesPerClass: 3, keepReplica: false, reconcileBudget: 100000, ...extra});
 const run = (binding, extra = {}, more = {}) => V1.execute('verify', {binding, params: verifyArgs(extra), now, gitProbe, ...more});
 const copyWorld = tag => { const copy = file.replace(/\.sqlite$/, '-' + tag + '.sqlite'); fs.copyFileSync(file, copy); return copy; };
@@ -252,7 +253,7 @@ assert.deepEqual(stateBytes(), before.state, 'the O2 baseline and facts are neve
   exec(copy, `DELETE FROM canonical_revision WHERE kind='person' AND id='${holder}';`);
   const gone = await stop(run(d1Standin(copy)), 'baseline_revision_regressed');
   assert.equal(gone.details.sample[0].id, holder); assert.equal(gone.details.sample[0].current, 0);
-  const raised = fs.mkdtempSync(path.join(os.tmpdir(), 'air763-raised-'));
+  const raised = scratchDir('air763-raised-');
   const doc = JSON.parse(fs.readFileSync(path.join(stateDir, 'baseline.json'), 'utf8'));
   const holders = Object.keys(doc.plan.manifest?.revisions ?? doc.plan.revisions);
   (doc.plan.manifest?.revisions ?? doc.plan.revisions)[holders[0]] = 99;
@@ -432,7 +433,7 @@ const duringCapture = (copy, effect, late = false) => { let fired = false; const
 
 // ---- an O2-style world WITHOUT any revision prefill: most Persons have no row (sparse), merged ones got revision 1 from the writers ----
 {
-  const sFile = reconciledWorld(false), sDb = d1Standin(sFile), sState = fs.mkdtempSync(path.join(os.tmpdir(), 'air763-sparse-'));
+  const sFile = reconciledWorld(false), sDb = d1Standin(sFile), sState = scratchDir('air763-sparse-');
   await O2.execute('seed', {binding: sDb, params: {operatorSha256: o2sha, at: AT, batchSize: 4}, now});
   await O2.execute('preflight', {binding: sDb, now, params: {stateDir: sState}});
   const ranS = await O2.execute('run', {binding: sDb, params: {operatorSha256: o2sha, at: AT, stateDir: sState}, now});
@@ -604,6 +605,8 @@ const duringCapture = (copy, effect, late = false) => { let fired = false; const
     // The discovery-order columns are written here. The live write is fenced by the discovery authority generation and the programme lease; the historical write requires a proven attribution. Neither holds the film compare-and-swap, so neither bumps canonical_revision. The merge statement is executed by mergeFilms, which bumps.
     'film-discovery-order.js': {tables: ['film'], guard: 'discovery'},
     'letterboxd-lid-attach.js': {tables: ['film', 'film_external_id'], guard: 'revision'},
+    // AIR-1035: the display-order timestamp film.personal_updated_at only; no captured fact, so it bumps no canonical_revision.
+    'personal-updated.js': {tables: ['film'], guard: 'display'},
     'person-enrichment-writer.js': {tables: ['person_localization_source', 'person_record_alias'], guard: 'revision'},
     // writes through a dynamic table name (`${spec.table}`), so the scan below cannot see it; pinned by name
     'localization-sources.js': {tables: ['person_localization_source'], guard: 'revision', dynamic: true},
@@ -626,6 +629,7 @@ const duringCapture = (copy, effect, late = false) => { let fired = false; const
     const text = fs.readFileSync(file, 'utf8');
     if (entry.guard === 'revision') assert.ok(bump.test(text) || /\bBUMP\b|bumpFor|bumpStatement|WITNESS_BUMP/.test(text), name + ' bumps canonical_revision in the writing batch');
     else if (entry.guard === 'discovery') assert.ok(/discovery_authority/.test(text) && /discovery_lease/.test(text) && /film_discovery_unproven/.test(text), name + ' is fenced by the discovery authority and by a proven historical attribution, not by the film revision');
+    else if(entry.guard === 'display') assert.deepEqual([...text.matchAll(/UPDATE film SET (\w+)/g)].map(match => match[1]), ['personal_updated_at', 'personal_updated_at'], name + ' writes the display-order timestamp only');
     else assert.ok(/owner_review_authority/.test(text) && /generation/.test(text), name + ' is fenced by the owner-review marker generation');
   }
 }
@@ -638,7 +642,7 @@ await stop(V1.execute('verify', {binding: db, params: verifyArgs({stateDir: path
 
 // ---- the main entry: a NEW report file outside the state dir, never overwritten ----
 {
-  const out = fs.mkdtempSync(path.join(os.tmpdir(), 'air763-out-')), target = path.join(out, 'v1', 'report.json');
+  const out = scratchDir('air763-out-'), target = path.join(out, 'v1', 'report.json');
   const argv = A('--target', 'iptv', '--verify', '--operator-sha256', sha, '--tree', TREE, '--state-dir', stateDir, '--work-dir', work(), '--report-file', target);
   const res = await V1.runCanonicalPersonV1Parity({argv, deps: {binding: db, now, gitProbe}});
   assert.equal(res.exit, 0, JSON.stringify(res.result).slice(0, 300));
@@ -650,7 +654,7 @@ await stop(V1.execute('verify', {binding: db, params: verifyArgs({stateDir: path
 
 // ---- a STOP keeps sanitized evidence without a full report: phase, intervals, fences, manifest, logical accounting, cleanup, O2 only read ----
 {
-  const out = fs.mkdtempSync(path.join(os.tmpdir(), 'air763-stop-')), target = path.join(out, 'stop.json'), workDir = work();
+  const out = scratchDir('air763-stop-'), target = path.join(out, 'stop.json'), workDir = work();
   const copy = filmWorld('stop-evidence');
   const {live} = duringCapture(copy, c => exec(c, `UPDATE owner_review_authority SET writes='held' WHERE id=1;`), true);
   const res = await V1.runCanonicalPersonV1Parity({argv: A('--target', 'iptv', '--verify', '--operator-sha256', sha, '--tree', TREE, '--state-dir', stateDir, '--work-dir', workDir, '--report-file', target), deps: {binding: live, now, gitProbe}});

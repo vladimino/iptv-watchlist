@@ -5,7 +5,7 @@
 **Recorded at:** 2026-11-19  
 **Approval source:** [Explicit Product Owner acceptance of ADR 0177 on AIR-541](https://trello.com/c/0i308J15#comment-6aff5ffbfb28393ad929dcf9) on 2026-11-19, after [independent technical PASS of the agreed A/B3/C1/D1 contract on PR #791](https://github.com/vladimino/iptv-watchlist/pull/791#pullrequestreview-5982927760) at HEAD `2ad7d7c6`. Approval is for the architecture contract; implementation, production writes, migrations, flags and schedules remain separate.  
 **Related work:** [AIR-541](https://trello.com/c/0i308J15), [AIR-414](https://trello.com/c/GJefgNm8), [AIR-79](https://trello.com/c/485tlGLA), [AIR-531](https://trello.com/c/t5dNQxdC), [AIR-537](https://trello.com/c/wbe7jjNs); [ADR 0079](0079-d1-authoritative-published-epg.md), [ADR 0108](0108-epg-mirror-reconciliation-writer.md), [ADR 0162](0162-d1-only-authority-retire-rollback-toolchain.md)  
-**Supersedes:** None (narrows ADR 0108 decision 1 and the fail-closed reader rule of ADR 0079 only for the degraded read path below; ADR 0162's refusal of non-`d1`/`open` markers is unchanged)  
+**Supersedes:** None (narrows ADR 0108 decision 1 and the fail-closed reader rule of ADR 0079 only for the degraded read path below; ADR 0162's refusal of non-`d1`/`open` markers is unchanged). Amended on 2026-12-22 by the [AIR-649 amendment](#amendment-2026-12-22-air-649-the-film-page-shows-no-saved-copy) in one point only: the film page's use of decision 6; and by the [second AIR-649 amendment](#amendment-2026-12-22-air-649-the-server-film-fallback-is-retired-with-its-route), which retires decision 6 and the film route on the server; and by the [third AIR-649 amendment](#amendment-2026-12-23-air-649-no-saved-copy-anywhere-the-record-is-retired), which retires everything that was left, so no decision of this record is in force. The original text below is preserved as the historical decision.  
 **Superseded by:** None
 
 ## Context
@@ -45,6 +45,8 @@ D1 is the only authoritative database. `GET /api/programme`, `/api/watchlist`, `
 
 5. **Freshness (A).** No TTL. Each object carries its own `asOf` (programme timestamp, watchlist `updatedAt`). Schedule data (`shows`, `availableUntil`) is shown as a *historical schedule at `asOf`*. States that depend on "now" (`available`, `soon`, hot, last-chance, Discovery membership) are not recomputed against a stale snapshot and are shown as `unverified`; no fictitious show status is created.
 
+> **Amended 2026-12-22 (AIR-649):** the film page reads the typed Film read and shows no saved copy; on a failed read it offers a retry. See the [amendment](#amendment-2026-12-22-air-649-the-film-page-shows-no-saved-copy). The [second amendment](#amendment-2026-12-22-air-649-the-server-film-fallback-is-retired-with-its-route) retires this decision: the route and its mirror fallback no longer exist. The text below is the historical decision.
+
 6. **C1: film page identity from existing mirrors.** When the Discovery/Film-Person identity refuses with a *temporary* fault, `catalogFilmRoute()` no longer exits at once: it attempts a mirror identity lookup. A film identity is *verified from a mirror* only if a validated programme object (`films` or `catalogFilms`) or watchlist object contains an entry whose TMDB id equals the requested id exactly (`tmdb_<id>` / `tmdbId`), with the minimal fields the page needs (id, title). Two valid records that carry the **same verified TMDB id** are the same identity even when their title or year differ (names are localized, updated independently and the copies are mutable). The preferred candidate is deterministic: the pointer-matching run first, then the newest run, then the newest object `asOf`; its title/year are shown with that source's `asOf`, and a disputed display attribute may instead be omitted while the confirmed identity is kept. The neutral shell is reserved for an absent, invalid or **contradictory identity key** (for example the same entry claiming two different TMDB ids), never for harmless metadata variation, and never yields a 409. The answer is `200` with `source:"mirror"`, `readOnly:true`, and only the fields the mirror holds; D1-owned facts (predictions, fingerprints, owner facts, ratings) and metadata are omitted and listed in `degraded`. A direct `/film/<id>` load and a reload use the same path. Two lookups stay separate: the permanent TMDB route `/api/catalog/film/<tmdbId>` (this decision), and the existing SPA path that resolves a non-`tmdb_` member `/film/<id>` from the programme/watchlist through `resolveFilm` in `public/app.js`; the latter already reads those documents and benefits from the degraded programme/watchlist responses without a new identity rule. For a Discovery-only film with no usable mirror entry, the API keeps its typed `503 unavailable` (with `reason`) and the HTML/client render the neutral shell "Сведения пока не загружаются" with a retry; the HTML document status stays 200 for a fault and is never turned into 404/410.
 
 7. **Write fence (server-enforced).** A `readOnly:true` GET and disabled controls are not the fence. Rules:
@@ -55,6 +57,36 @@ D1 is the only authoritative database. `GET /api/programme`, `/api/watchlist`, `
 8. **Client.** A compact "Сохранённая копия · обновлена …" note names source and `asOf`; write controls are disabled with tooltip and aria text; no optimistic writes. **D1:** the last good result is kept only in app-instance memory (a transient error keeps what is shown) and is lost on reload; nothing is persisted. After D1 recovers, the normal source and write actions return only after a successful authoritative refresh.
 
 9. **Observability.** Additive diagnostic fields `source=authoritative|mirror`, `runId`, `asOf`, `readOnly`, typed `reason`, `joined`; events for fallback activation, success/failure, age, validation failure and automatic recovery, with no personal data and de-duplicated to avoid spam. The normal response shape is unchanged.
+
+## Amendment 2026-12-22 (AIR-649): the film page shows no saved copy
+
+**Status:** Accepted.  
+**Decision date:** 2026-12-22 (Europe/Madrid).  
+**Approval source:** [Product Owner decision recorded on the AIR-649 card](https://trello.com/c/AmxRHJOS#comment-6b2a9a1793ec977d2105faf0): «копию не показывай, лучше «попробуй ещё раз»».  
+
+**Decision 6, as amended, for the film page only.** The permanent film page reads the typed Film read (`GET /api/catalog/film-id/<segment>` with its sections). It does not use `/api/catalog/film/<tmdbId>`, a mirror identity or a saved copy of the film. When that read fails, the page says «Попробуй ещё раз» with a retry and never presents stale data as the answer. A row already loaded from the programme or Finds may paint while the read is in flight; a proved section of the typed read wins over it.
+
+**What does not change.** The server route `/api/catalog/film/<tmdbId>` and its mirror fallback, the Admin consumer of that route, the programme and watchlist degraded reads and their «Сохранённая копия» note, the fault classification, the write fence (decision 7) and every production gate. This amendment authorizes no migration, flag, Task, Access change or production operation.
+
+## Amendment 2026-12-22 (AIR-649): the server film fallback is retired with its route
+
+**Status:** Accepted.  
+**Decision date:** 2026-12-22 (Europe/Madrid).  
+**Approval source:** [Product Owner decision recorded on the AIR-649 card](https://trello.com/c/AmxRHJOS#comment-6b2a9a1793ec977d2105faf0): «копию не показывай, лучше «попробуй ещё раз»»; the same record states that the old route is removed together with this amendment.  
+
+**Retired.** `GET /api/catalog/film/<tmdbId>` itself, with decision 6: the mirror film identity (`findMirrorFilm`) and the degraded `200` answer of one film. Where decisions 2–5, 7–9 and the test plan name that route or its film page identity, that part no longer applies. This replaces the sentence of the previous amendment that kept the server route and an Admin consumer: neither the film page nor Admin calls it any more.
+
+**What stays.** `GET /api/programme` and `GET /api/watchlist` with their degraded answers and the «Сохранённая копия» note; the cause classification of temporary faults; per-object validation and the best-effort join; the server write fence (decision 7); the memory-only last-known-good; the observability of the two remaining degraded reads. The HTML document status of `/film/<id>` is the identity verdict of the typed Film read and is unchanged. This amendment authorizes no migration, flag, Task, Access change or production operation.
+
+## Amendment 2026-12-23 (AIR-649): no saved copy anywhere, the record is retired
+
+**Status:** Accepted.  
+**Decision date:** 2026-12-23 (Europe/Madrid).  
+**Approval source:** [Product Owner decision recorded on the AIR-649 card](https://trello.com/c/AmxRHJOS#comment-6b2bd251c39139d2d87a6cd5): «да, не вижу смысла пытаться играть в reliability. сбой базы обычно временный, я могу подождать и обновить страницу».  
+
+**Retired.** Everything that was still in force: the degraded `200` answers of `GET /api/programme` and `GET /api/watchlist` (decisions 1–5 and 9), with the mirror reader and its events; the «Сохранённая копия» note, the disabled controls and the read-only state after a failed refresh (decision 8); and the server write fence, `X-Data-Origin` and `X-Expected-Run` (decision 7). Nothing serves a copy, so nothing can produce a degraded origin: a tab opened before the change that still sends `X-Data-Origin: mirror` is treated as any other request, and the authority checks of each write handler decide. The Watchlist standalone-mirror fallback that [ADR 0186](0186-letterboxd-sync-and-independent-watchlist-authority.md) built on this record goes with it.
+
+**What happens instead.** A failed read of the programme or the Watchlist is a typed `503` (`409` for a moved fence or generation, as before). A failed first load shows a plain Russian message with «Попробуй ещё раз»; a failed background refresh keeps what is on screen, says that it could not refresh and offers the retry, without labelling it a copy and without locking writes. ADR 0079 and ADR 0108 decision 1 are no longer narrowed by this record. The R2 mirror writers and the other readers of those objects are unchanged. This amendment authorizes no migration, flag, Task, Access change or production operation.
 
 ## Test plan (acceptance for the implementation)
 

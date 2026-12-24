@@ -171,8 +171,10 @@ async function classifyDiaryPage({lid,slug,page},tools){
   return conflict('mismatch',observed.state==='tmdb_unreadable'?'tmdb_malformed':(observed.outcome||'tmdb_malformed'));
  }
  if(!evidence.title)return unreadable('title_missing');
- if(evidence.years.length!==1)return unreadable(evidence.years.length?'page_year_inconsistent':'page_year_missing');
- return {state:'page_ok',tmdb:observed.tmdbId,scheme:observed.state==='page_tv'?'tmdb_tv':'tmdb',title:evidence.title,year:evidence.years[0],path:evidence.path};
+ // ADR 0277: a movie page may show no year (the year stays unknown); a TV page still needs exactly one.
+ if(evidence.years.length>1)return unreadable('page_year_inconsistent');
+ if(!evidence.years.length&&observed.state==='page_tv')return unreadable('page_year_missing');
+ return {state:'page_ok',tmdb:observed.tmdbId,scheme:observed.state==='page_tv'?'tmdb_tv':'tmdb',title:evidence.title,year:evidence.years[0]??null,path:evidence.path};
 }
 
 // The TMDB half: the movie document of the id the page named must agree with the page (id, not TV, title and year). The caller passes the

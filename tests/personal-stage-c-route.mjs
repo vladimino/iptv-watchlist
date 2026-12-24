@@ -121,6 +121,20 @@ function documentBody(file,key){
  assert.ok(diarySaved.saved,JSON.stringify(diarySaved));
  assert.equal(one(w.file,"SELECT reason FROM personal_diary_identity WHERE lid='Ab12'").reason,'linking');
  assert.equal(documentBody(w.file,DIARY_KEY),null);
+ // AIR-1008: removing the last entry commits a table with no row. That is a saved write, so the caller does not repeat it and report a conflict.
+ const emptied=await putOwned(w.env,DIARY_KEY,diarySaved.saved.etag,{schemaVersion:1,films:{},backlog:{}});
+ assert.ok(emptied.saved,JSON.stringify(emptied));
+ assert.equal(one(w.file,'SELECT COUNT(*) AS n FROM personal_diary_identity').n,0);
+ // AIR-1008: an id moves from the backlog to an entry and back in one write (its row is deleted once).
+ const record={slug:'a-film',queuedAt:'2026-12-21T03:30:00.000Z',attempts:0};
+ const queued=await putOwned(w.env,DIARY_KEY,emptied.saved.etag,{schemaVersion:1,films:{},backlog:{Ab12:record}});
+ assert.ok(queued.saved,JSON.stringify(queued));
+ const taken=await putOwned(w.env,DIARY_KEY,(await readOwned(w.env,DIARY_KEY)).etag,{schemaVersion:1,films:diary.films,backlog:{}});
+ assert.ok(taken.saved,JSON.stringify(taken));
+ assert.equal(one(w.file,'SELECT COUNT(*) AS n FROM personal_diary_identity').n,1);assert.equal(one(w.file,'SELECT COUNT(*) AS n FROM personal_diary_backlog').n,0);
+ const back=await putOwned(w.env,DIARY_KEY,(await readOwned(w.env,DIARY_KEY)).etag,{schemaVersion:1,films:{},backlog:{Ab12:record}});
+ assert.ok(back.saved,JSON.stringify(back));
+ assert.equal(one(w.file,'SELECT COUNT(*) AS n FROM personal_diary_identity').n,0);assert.equal(one(w.file,'SELECT COUNT(*) AS n FROM personal_diary_backlog').n,1);
  const fenced={...w.env,ratingsFence:{key:EXECUTOR_KEY,etag:saved.saved.etag}};
  const runSaved=await putOwned(fenced,RUN_KEY,null,runRecord({runId:'run-fenced'}));
  assert.ok(runSaved.saved);

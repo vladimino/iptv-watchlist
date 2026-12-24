@@ -15,6 +15,7 @@ import {world,claimSql,sql,before,rows as dbRows,root as supportRoot} from './pe
 import {d1Standin} from './d1-standin.mjs';
 import {LISTING_SQL} from './personal-g1-numbered.mjs';
 import * as ListingEvidence from '../src/watchlist-listing-evidence.js';
+import {workerBundle} from './worker-bundle.mjs';
 
 const T=(day,second=0)=>new Date(Date.UTC(2026,0,day,10,0,second)).toISOString();
 const SCAN_AT=T(3);
@@ -521,9 +522,9 @@ async function richDocuments(){
  fs.rmSync(dir,{recursive:true,force:true});
 
  // dormancy: the Worker bundle and build wiring hold none of this module; the module itself has no live surface
- const built=spawnSync(process.execPath,['build.mjs'],{encoding:'utf8'});assert.equal(built.status,0,built.stderr);
- const workerBundle=fs.readFileSync('dist/server/index.js','utf8');
- for(const name of ['personal-baseline','planPersonalBaseline','PersonalBaselineError','personal_listing_evidence'])assert.ok(!workerBundle.includes(name),'bundle clean of '+name);
+ const WB=workerBundle();
+ const workerBundleText=fs.readFileSync(WB.index,'utf8');
+ for(const name of ['personal-baseline','planPersonalBaseline','PersonalBaselineError','personal_listing_evidence'])assert.ok(!workerBundleText.includes(name),'bundle clean of '+name);
  for(const file2 of ['build.mjs','scripts/bundle-scope.mjs','src/worker.js'])assert.ok(!fs.readFileSync(file2,'utf8').includes('personal-baseline'),file2);
  const moduleText=fs.readFileSync('src/personal-baseline.js','utf8');
  for(const forbidden of ['.prepare(','database(','fetch(','BUCKET','process.env'])assert.ok(!moduleText.includes(forbidden),'module has no '+forbidden);

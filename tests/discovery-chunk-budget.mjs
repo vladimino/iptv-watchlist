@@ -12,6 +12,7 @@ import {MemoryBucket} from './memory-bucket.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {nonFunctional} from './suite-gate.mjs';
+import {migratedCopyOf} from './schema-template.mjs';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-chunk-budget-'));
 const chain=['0001_schema_v1','0002_generation_stage','0003_candidate_show_identity','0004_projection_state','0005_film_sync_state','0006_metadata_cache','0007_prediction_authority','0008_published_epg_authority','0009_owner_review_authority','0010_ratings_authority','0011_discovery_authority'];
@@ -21,8 +22,7 @@ let template=null;
 const migrated=()=>{
  const file=path.join(root,'chunk-'+(databases++)+'.sqlite');
  if(template){fs.copyFileSync(template,file);return file;}
- const result=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+chain.map(name=>fs.readFileSync('migrations/'+name+'.sql','utf8')).join('\n'),encoding:'utf8'});
- if(result.status!==0)throw new Error(result.stderr||'migration failed');
+ migratedCopyOf(file,chain);
  template=path.join(root,'template.sqlite');fs.copyFileSync(file,template);
  return file;
 };
@@ -43,7 +43,7 @@ const hotItem=(spec)=>({key:spec.key,title:'Film '+spec.key,normalizedTitle:'fil
 // AIR-903 producer pins are bound PK / pragma probes, not modelled 50 ms work reads. Charging them as work
 // exhausts the 32 s candidate window, writes wall_budget retryAt, and later hops never start TMDB.
 function isSchemaPinSql(text){
- return /AS s0\b/.test(text)||/pragma_table_info\('projector_window'\)/.test(text)||/AS marker_rows/.test(text)||/FROM schema_contract WHERE id=1/.test(text);
+ return /AS s0\b/.test(text)||/pragma_table_info\('discovery_epg_priority'\)/.test(text)||/AS marker_rows/.test(text)||/FROM schema_contract WHERE id=1/.test(text);
 }
 
 // One migrated, opened, loaded database. `extraHot` adds more actionable candidates; `decisions` is the stored map.
@@ -1127,12 +1127,14 @@ try{
  sql(file,`UPDATE published_epg_authority SET mode='d1', cutover='open', programme_run_id='${RUN}', generation=7`);
  const assignedRows=()=>Number(sql(file,"SELECT COUNT(*) AS n FROM published_epg_show WHERE basis='discovery'")[0].n);
  const clock={offset:0};
+ // The modelled cost is that of a WRITE batch, as before AIR-1005: the replay now sends a page's independent reads as one read-only batch, and reads cost nothing in this fixture.
+ const readOnly=statements=>statements.every(item=>/^\s*SELECT/i.test(item.text));
  const runHop=async(slowMs,{spendOnRead=false}={})=>{
   const {context,searched}=chunkContext({clock,respond:()=>({results:[]})});
   const hopStart=clock.offset;
   // A write already measured at 25 s makes the candidate headroom (capped at 3 s per write) miss the deadline, so no TMDB request fits, while the ledger walk still completes and does not itself report wall_budget. A hop with nothing to write spends that same budget on its first read, measured from this hop's start.
   const lease=await Authority.acquireLease(env,{programmeRunId:RUN});
-  const hopEnv={...env,discoveryLease:lease.lease,DB:d1Standin(file,{onQuery(){if(spendOnRead)clock.offset=Math.max(clock.offset,hopStart+31000);},onBatch(){clock.offset+=slowMs;}})};
+  const hopEnv={...env,discoveryLease:lease.lease,DB:d1Standin(file,{onQuery(){if(spendOnRead)clock.offset=Math.max(clock.offset,hopStart+31000);},onBatch(statements){if(!readOnly(statements))clock.offset+=slowMs;}})};
   const result=await context.resolveDiscoveryChunk(hopEnv,{films:[]},24,lease.lease);
   await Authority.releaseLease(hopEnv,lease.lease);
   return {result,searched};

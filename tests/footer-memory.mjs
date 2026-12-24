@@ -13,8 +13,9 @@ import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import {spawnSync} from 'node:child_process';
-import {webcrypto} from 'node:crypto';
+import {webcrypto,createHash} from 'node:crypto';
 import {installViewIndexFixture} from './view-index-fixture.mjs';
+import {STAGE_A_OPEN_SQL} from './stage-a-consumed.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {scoped,scopedImports,scopedReplacing,scopedEpgPriority,scopedDiscoveryAuthority,loadDiscoveryAuthority} from '../scripts/bundle-scope.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
@@ -164,6 +165,21 @@ assert.deepEqual(writes,[],'no R2 write');
 assert.ok(reads.length>0&&reads.every(text=>/^\s*(SELECT|WITH|PRAGMA)\b/i.test(text)),'only SELECTs reached D1');
 const metadata=await vm.runInContext('CanonicalCatalogReader.catalogMetadataFromD1',ctx)({DB:db},ctx.canonicalIdentityIds([programme,catalog,watchlist,index]),gate);
 const whole={report:programme,catalog,watchlist,index,metadata};
+// AIR-994: the footer asks the identity reader for the Letterboxd-keyed ids only; a `tmdb_<n>` id is never read from the metadata (footerIdentity takes it from the id), so the bridge every block
+// reads (catalogLidTmdb, over every id the blocks look up) is the same as with all ids asked, and the number of ids no longer grows with the catalog.
+{
+ const allIds=ctx.canonicalIdentityIds([programme,catalog,watchlist,index]),footerIds=ctx.footerMetadataIds([programme,catalog,watchlist,index]);
+ assert.ok(footerIds.length>0&&footerIds.length<allIds.length&&footerIds.every(id=>!/^tmdb_[1-9]\d*$/.test(id)),'only Letterboxd-keyed ids are asked: '+footerIds.length+' of '+allIds.length);
+ const read=ids=>vm.runInContext('CanonicalCatalogReader.catalogMetadataFromD1',ctx)({DB:db},ids,gate,{identityOnly:true});
+ const narrow=await read(footerIds),broad=await read(allIds);
+ const looked=[...allIds,...watchlistFilms.map(f=>f.id),...programmeFilms.map(f=>f.id),...Object.keys(catalog),...Object.keys(index)];
+ const bridge=records=>{const byLid=ctx.catalogLidTmdb({metadata:JSON.parse(JSON.stringify(records)),watchlist,programme,catalog});return Object.fromEntries(looked.map(id=>[id,byLid.get(String(id))??null]));};
+ assert.deepEqual(bridge(narrow),bridge(broad),'the Letterboxd-to-TMDB bridge is the same without the tmdb_ ids');
+ assert.ok(Object.values(bridge(narrow)).some(Boolean),'the bridge is not empty');
+ const wide={};for(let i=0;i<21000;i++)wide['tmdb_'+(100000+i)]={id:'tmdb_'+(100000+i),tmdbId:String(100000+i)};
+ assert.equal(ctx.canonicalIdentityIds([wide]).length,21000);
+ assert.equal(ctx.footerMetadataIds([wide,watchlist]).length,footerIds.filter(id=>watchlistFilms.some(f=>String(f.id)===id)).length,'21,000 catalog ids ask nothing of the reader beyond the Letterboxd ids');
+}
 assert.deepEqual(answer.body.collection,{...ctx.footerCollection(whole)},'collection');
 assert.deepEqual(answer.body.recommendations.newUnseen,{...ctx.footerNewUnseen({...whole,profile,freshness})},'new and interesting');
 const coverage=ctx.canonicalCoverageSummary(programme,catalog,index,profile,Date.now(),freshness,false);
@@ -222,8 +238,11 @@ assert.equal(counted.body.lastRun.added,2);assert.equal(counted.body.lastRun.fai
   sql+=`INSERT INTO prediction_pointer (film_id,taste_profile_version,taste_profile_hash,fingerprint_hash,fingerprint_schema_version,prediction_prompt_version,predicted_rating,r2_key,content_sha256,updated_at,display_json) VALUES (${q(id)},7,'p7','f',${fp},${pp},${display.predictedRating},${q('pv/'+id)},${q('a'.repeat(64))},${q(T)},${q(JSON.stringify(display))});\n`;
   sql+=`INSERT INTO prediction_fingerprint (film_id,fingerprint_hash,schema_version,prompt_version,generated_at,invalidated_at,r2_key,content_sha256,features_json) VALUES (${q(id)},'f',${fp},1,${q(T)},NULL,${q('fp/'+id)},${q('b'.repeat(64))},${q(JSON.stringify({fingerprintHash:'f',fingerprintSchemaVersion:fp,fingerprintPromptVersion:1,invalidatedAt:null,plotMechanics:['p'],moodLabels:['m'],execution:{}}))});\n`;
  }
- for(let i=0;i<N;i+=3)sql+=`INSERT INTO ratings_view (alias_id,fact_key,watched,actual_rating,watchlist,rating_known,updated_at) VALUES (${q('tmdb_'+tmdbOf(i))},${q('f'+i)},${i%2},${i%4?(1+i%9)/2:'NULL'},${i%5===0?1:'NULL'},${i%4?1:0},${q(T)});\n`;
- for(let i=0;i<40;i+=2)sql+=`INSERT INTO ratings_view (alias_id,fact_key,watched,actual_rating,watchlist,rating_known,updated_at) VALUES (${q(lidOf(i*5))},${q('l'+i)},1,4,NULL,1,${q(T)});\n`;
+ // The owner's marks and ratings after the Stage A flip: `personal_fact` rows by film id.
+ const fact=(film,kind,value)=>`INSERT INTO personal_fact (film_id,kind,value,observed_at,source,source_key,observation_id,rev,updated_at) VALUES (${q(film)},${q(kind)},${value},${q(T)},'owner',${q(film)},${q(createHash('sha256').update(film+kind).digest('hex'))},1,${q(T)});\n`;
+ for(let i=0;i<N;i+=3){sql+=fact('film:tmdb:'+tmdbOf(i),'watched',i%2);if(i%4)sql+=fact('film:tmdb:'+tmdbOf(i),'rating',(1+i%9)/2);}
+ for(let i=0;i<40;i+=2)if(i%3){sql+=fact('film:tmdb:'+tmdbOf(i),'watched',1)+fact('film:tmdb:'+tmdbOf(i),'rating',4);}
+ sql+=STAGE_A_OPEN_SQL;
  sql+='COMMIT;\n'+OPEN+"UPDATE discovery_authority SET mode='d1', cutover='open' WHERE id=1;UPDATE prediction_domain_authority SET mode='d1' WHERE id=1;UPDATE ratings_domain_authority SET mode='d1',cutover='open' WHERE id=1;UPDATE published_epg_authority SET mode='d1' WHERE id=1;";
  sqlite(file2,sql);sql=null;
  const store=new Map([[profileKey,profileBody],['enrichment/view-index.json',index],['sync.json',{stage:'complete',runId:G1,completedAt:T,updatedAt:T}]]);
@@ -249,7 +268,7 @@ assert.equal(counted.body.lastRun.added,2);assert.equal(counted.body.lastRun.fai
  assert.equal(got.status,200,JSON.stringify(got.body));
  assert.equal(Object.hasOwn(got.body,'degraded'),false,'production authorities: nothing degraded: '+JSON.stringify(got.body.degraded));
  assert.deepEqual(writes,[]);assert.ok(reads2.every(text=>/^\s*(SELECT|WITH|PRAGMA)\b/i.test(text)),'only SELECTs reached D1');
- assert.ok(reads2.some(text=>/FROM discovery_admission/.test(text))&&reads2.some(text=>/FROM prediction_pointer/.test(text))&&reads2.some(text=>/FROM ratings_view/.test(text))&&reads2.some(text=>/FROM published_epg_document/.test(text)),'every production authority was read');
+ assert.ok(reads2.some(text=>/FROM discovery_admission/.test(text))&&reads2.some(text=>/FROM prediction_pointer/.test(text))&&reads2.some(text=>/FROM personal_fact/.test(text))&&reads2.some(text=>/FROM published_epg_document/.test(text)),'every production authority was read');
  // The oracle: the whole documents as every other reader gets them.
  const pinned=await vm.runInContext('pinEpg',world)(env2);
  const fullIndex=await vm.runInContext('loadJSON',world)(env2,'enrichment/view-index.json'),fullCatalog=await vm.runInContext('loadJSON',world)(pinned,'epg/discovered-films.json');
@@ -257,7 +276,9 @@ assert.equal(counted.body.lastRun.added,2);assert.equal(counted.body.lastRun.fai
  assert.equal(pinned.epgPin.authority,'d1');assert.ok(Object.values(fullIndex).some(item=>item?.moodFacet),'the oracle index carries what the footer drops');
  const gate2=await vm.runInContext('CanonicalCatalogReader',world).catalogReaderGate(env2),profile2=await vm.runInContext('loadJSON',world)(env2,'enrichment/profile/current.json'),freshness2=await vm.runInContext('predictionFreshness',world)(env2,profile2);
  const fullMetadata=await vm.runInContext('CanonicalCatalogReader',world).catalogMetadataFromD1(env2,vm.runInContext('canonicalIdentityIds',world)([fullReport,fullCatalog,fullWatchlist,fullIndex]),gate2);
- const whole2={report:fullReport,catalog:fullCatalog,watchlist:fullWatchlist,index:fullIndex,metadata:fullMetadata};
+ // The footer lays the personal facts over the index by `overlayFactView`; the whole view index carries none.
+ const factIndex=await vm.runInContext('RatingsD1',world).overlayFactView(env2,fullIndex);
+ const whole2={report:fullReport,catalog:fullCatalog,watchlist:fullWatchlist,index:factIndex,metadata:fullMetadata};
  assert.deepEqual(got.body.collection,{...vm.runInContext('footerCollection',world)(whole2)},'collection, production authorities');
  assert.deepEqual(got.body.recommendations.newUnseen,{...vm.runInContext('footerNewUnseen',world)({...whole2,profile:profile2,freshness:freshness2})},'new and interesting, production authorities');
  const coverage2=vm.runInContext('canonicalCoverageSummary',world)(fullReport,fullCatalog,fullIndex,profile2,Date.now(),freshness2,true);
@@ -265,7 +286,7 @@ assert.equal(counted.body.lastRun.added,2);assert.equal(counted.body.lastRun.fai
  assert.ok(got.body.collection.rated>0&&got.body.coverage.currentPredictionsTotal>0&&got.body.coverage.windowFilmsTotal>0,'the fixture reaches the ratings, the forecasts and the window');
  // An authority that moves between the footer's read and its overlay: the index is unknown, never counted from a copy with the facts dropped.
  let flipped=false;
- const db3=d1Standin(file2,{onQuery:async text=>{if(!flipped&&/FROM ratings_view/.test(text)){flipped=true;sqlite(file2,"UPDATE ratings_domain_authority SET cutover='held' WHERE id=1;");}}});
+ const db3=d1Standin(file2,{onQuery:async text=>{if(!flipped&&/FROM personal_fact/.test(text)){flipped=true;sqlite(file2,"UPDATE ratings_domain_authority SET cutover='held' WHERE id=1;");}}});
  const moved=await world.worker.fetch(new Request('https://iptv.vladimino.workers.dev/api/enrichment/footer/status'),{...env2,DB:db3},{waitUntil(){}});
  const movedBody=await moved.json();
  assert.ok(flipped,'the ratings authority moved during the read');

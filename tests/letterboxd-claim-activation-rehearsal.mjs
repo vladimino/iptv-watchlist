@@ -10,17 +10,20 @@
 // read-only producer status tool measures exactly these writes on its own and re-proves each one; (G) its CLI and read-only binding boundary; (H) the Sync's
 // epoch fence; (I) the interruption points of the bridge-to-claim handoff (kill after the handoff, lost handoff write plus kill, lost final write, a
 // mismatched intent, gate off).
+import {OPEN_C_SQL, EMPTY_MANIFEST_SQL, installStageC, DIARY_WRITE} from './reservation-guard-fixture.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
-import {webcrypto} from 'node:crypto';
+import {webcrypto, createHash} from 'node:crypto';
 import {pathToFileURL} from 'node:url';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {scoped, scopedReplacing} from '../scripts/bundle-scope.mjs';
+await installStageC();
 
+const webcryptoHash = text => createHash('sha256').update(text).digest('hex');
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'iptv-air559-rehearsal-'));
 process.on('exit', () => {try {fs.rmSync(root, {recursive: true, force: true});} catch {/* best effort */}});
 
@@ -51,6 +54,7 @@ const template = path.join(root, 'template.sqlite');
 {
   const chain = fs.readdirSync('migrations').filter(name => /^\d{4}_.*\.sql$/.test(name)).sort();
   assert.equal(sqlite(template, chain.map(name => fs.readFileSync('migrations/' + name, 'utf8')).join('\n')).status, 0);
+sqlite(template,OPEN_C_SQL+EMPTY_MANIFEST_SQL);
   sqlite(template,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
   const EMPTY = '4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
   assert.equal(sqlite(template, "UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;"
@@ -71,6 +75,8 @@ const bucket = {
   async put(key, value, options = {}) {const c = options.onlyIf; if (c?.etagDoesNotMatch === '*' && r2.has(key) || c?.etagMatches && c.etagMatches !== etags.get(key)) return null; r2.set(key, JSON.parse(value)); etags.set(key, String(++rev)); return {etag: etags.get(key)};},
   async head(key) {return r2.has(key) ? {etag: etags.get(key)} : null;},
 };
+// This rehearsal keeps the admission marker before `d1`, so the facts writer reads the import manifest id from R2; the chunk rows name the same manifest row.
+r2.set('letterboxd/imports/documents-manifest.json', {manifestId: 'documents-manifest'}); etags.set('letterboxd/imports/documents-manifest.json', 'manifest');
 const headersOf = map => ({get: key => map[String(key).toLowerCase()] ?? null});
 const http = (status, body, headers = {}) => ({status, ok: status < 300, headers: headersOf(headers), async text() {return body;}});
 const site = new Map(), movies = new Map();
@@ -97,11 +103,29 @@ const CanonicalRatedAdmission = {applyRatedAdmissionRetention: async (env, input
 // The claim module as the Worker sees it, with two test switches: `claimMode.hang` makes the claim call never return (a process killed after the handoff and
 // before the claim), `claimMode.off` models the shipped gate (constant false; the real ensure is called with `enabled:false`).
 const claimMode = {hang: false, off: false, calls: 0};
-const ClaimSeen = {get LETTERBOXD_CLAIM_ACTIVATED() {return !claimMode.off;}, ensureLetterboxdClaims: (e, input) => {claimMode.calls++; if (claimMode.hang) return new Promise(() => {}); return Claim.ensureLetterboxdClaims(e, claimMode.off ? {...input, enabled: false} : input);}};
+// The Stage A side of a pair a flow offers: the lineage of both legacy keys and an eligible ledger proof of `same_work(lid, movie)`, present only once the Film of the movie exists. The vm flows below stay on their
+// legacy Facts route (no Personal modules in the context), which a recorded Stage A flip fences; the flip is therefore recorded only around the claim step and the status re-proof (AIR-1039: the planner reads no other proof).
+const withStageA = async run => {
+  assert.equal(sqlite(file, "INSERT OR IGNORE INTO personal_stage (stage,state,generation,flip_generation,updated_at) VALUES ('A','open',1,1,'2026-11-01T00:00:00.000Z')").status, 0);
+  try {return await run();} finally {assert.equal(sqlite(file, "DELETE FROM personal_stage WHERE stage='A'").status, 0);}
+};
+const provePairs = pairs => {
+  for (const {lid, tmdb} of pairs || []) {
+    if (!lid || !tmdb || !filmExists(tmdb)) continue;
+    const film = "'film:tmdb:" + tmdb + "'", key = webcryptoHash('proof:' + lid + ':' + tmdb), at = "'2026-11-01T00:00:00.000Z'";
+    const result = sqlite(file, "INSERT OR IGNORE INTO personal_lineage (legacy_key,film_id,manifest_id,created_at) VALUES ('lb-" + lid + "'," + film + ",NULL," + at + "),('tmdb-" + tmdb + "'," + film + ",NULL," + at + ");"
+      + "INSERT INTO film_identity_evidence (evidence_key,film_id,subject_kind,subject_value,relation,object_kind,object_value,polarity,route,method,source_root,observed_at,origin,request_id,recorded_at) SELECT '" + key + "'," + film + ",'letterboxd_lid','" + lid + "','same_work','tmdb_movie','" + tmdb + "','asserts','ratings_diary','page_check','" + webcryptoHash('root:' + lid) + "'," + at + ",'live','seed-" + lid + "'," + at
+      + " WHERE NOT EXISTS (SELECT 1 FROM film_identity_evidence WHERE evidence_key='" + key + "');");
+    assert.equal(result.status, 0, String(result.stderr));
+  }
+};
+const ClaimSeen = {get LETTERBOXD_CLAIM_ACTIVATED() {return !claimMode.off;}, ensureLetterboxdClaims: (e, input) => {claimMode.calls++; if (claimMode.hang) return new Promise(() => {}); provePairs(input.pairs); return withStageA(() => Claim.ensureLetterboxdClaims(e, claimMode.off ? {...input, enabled: false} : input));}};
 const ctx = vm.createContext({URL, Date, Map, Set, JSON, TextEncoder, TextDecoder, Uint8Array, AbortSignal, crypto: webcrypto, structuredClone, console: {...console, log: () => {}},
   RatingsD1, CanonicalCatalogReader: Reader, CanonicalRatedAdmission, CanonicalLetterboxdClaim: ClaimSeen});
+Object.assign(ctx,{PersonalStageC:globalThis.PersonalStageC,PersonalControl:await import('../src/personal-control.js')});
 for (const name of ['domain/tmdb-tv-identity.js', 'sources.js']) vm.runInContext(fs.readFileSync(path.join(SRC, name), 'utf8'), ctx);
 vm.runInContext(scoped(path.join(SRC, 'letterboxd-match.js'), 'LetterboxdMatch') + '\n' + scopedReplacing(path.join(SRC, 'letterboxd-identity.js'), 'LetterboxdIdentity', 'const normTitle=LetterboxdMatch.normTitle;\n') + '\n' + scoped(path.join(SRC, 'domain/letterboxd-rated-admission.js'), 'LetterboxdRatedAdmission'), ctx);
+if(vm.runInContext('typeof PersonalGuards',ctx)==='undefined')vm.runInContext((await import('../scripts/bundle-scope.mjs')).scopedImports(path.join(SRC, 'personal-guards.js'),'PersonalGuards','',{extra:['PersonalGuardError']}),ctx);
 for (const name of ['letterboxd-facts.js', 'letterboxd-rated-candidates.js', 'letterboxd-diary-identity.js']) vm.runInContext(fs.readFileSync(path.join(SRC, name), 'utf8'), ctx);
 vm.runInContext("globalThis.derivedViewIndex=async env=>RatingsD1.overlayView(env,{});globalThis.viewIndexD1Version=async env=>'d1:r'+(await RatingsD1.readRatingsAuthority(env?.DB??null,env)).generation;", ctx);
 const Facts = vm.runInContext('LetterboxdFacts', ctx), Identity = vm.runInContext('LetterboxdDiaryIdentity', ctx);
@@ -110,6 +134,12 @@ let fault = null;
 const env = {DB: d1Standin(file, {onBatch: async statements => {if (fault) await fault(statements);}}), BUCKET: bucket, TMDB_API_READ_ACCESS_TOKEN: 'fixture-token'};
 const NOW = Date.parse('2026-11-24T10:00:00.000Z');
 const opts = (at = NOW) => ({clock: () => at, remaining: () => 120000, fetchImpl});
+// After the Stage C flip the archive chunk writer needs the flipped fact authority: recorded around the call, like the claim step.
+const commitChunk = async input => {
+  const PersonalStageA = await import('../src/personal-stage-a-route.js');
+  ctx.PersonalStageA = PersonalStageA;
+  try {return await withStageA(() => Facts.commitBaselineChunk(env, input));} finally {delete ctx.PersonalStageA;}
+};
 const claimOf = lid => rows(file, "SELECT film_id, trusted, conflicting, provenance_json FROM film_external_id WHERE scheme='letterboxd' AND value='" + lid + "'");
 const receipts = () => rows(file, "SELECT state, target_id FROM canonical_write_receipt WHERE origin='letterboxd_claim' ORDER BY target_id");
 const pending = async lid => (await Facts.readDiaryIdentity(env)).films[lid];
@@ -117,7 +147,7 @@ const SINCE = '2026-11-24T00:00:00.000Z';
 const aliasCount = () => rows(file, 'SELECT COUNT(*) AS c FROM film_alias')[0].c;
 const startedCount = () => rows(file, 'SELECT COUNT(*) AS c FROM started_mark')[0].c;
 const baseline = {alias: aliasCount(), started: startedCount()};
-const status0 = await claimProducerStatus(env, {since: SINCE, now: NOW});
+const status0 = await withStageA(() => claimProducerStatus(env, {since: SINCE, now: NOW}));
 assert.deepEqual([status0.checkoutGate, status0.receipts.all.applied, status0.claims.letterboxd, status0.producerWritesSince.films, status0.claimPending.entries], [true, 0, 0, 0, 0], 'a clean baseline');
 
 // (A) A Diary-verified pair: the page check proves the pair, the admission creates the Film, the bridge links the movie, and the ACTIVE producer claims it.
@@ -159,7 +189,7 @@ page('Ra1', 'rehearsal-alpha-2001', '910001', 'Rehearsal Alpha', 2001);
   const entry = await pending('Rc3');
   assert.deepEqual([entry.reason, entry.tmdb, entry.attempts], ['claim_pending', '910003', 1]);
   assert.deepEqual(claimOf('Rc3'), []);
-  const mid = await claimProducerStatus(env, {since: SINCE, now: NOW});
+  const mid = await withStageA(() => claimProducerStatus(env, {since: SINCE, now: NOW}));
   assert.deepEqual([mid.claimPending.entries, mid.claimPending.due], [1, 0], 'the status tool sees the bounded pending claim, not yet due');
   withholdFilm.delete('910003'); createFilm('910003');
   const later = await Identity.resolve(env, [], opts(NOW + 13 * 3600000));
@@ -172,11 +202,11 @@ page('Ra1', 'rehearsal-alpha-2001', '910001', 'Rehearsal Alpha', 2001);
 {
   createFilm('910004'); createFilm('910005'); createFilm('910006');
   const origin = sha => ({archiveSha256: sha.repeat(64), generatedAt: '2026-11-20T10:00:00.000Z', generatedAtSource: 'archive_name'});
-  await Facts.commitBaselineChunk(env, {origin: origin('1'), chunk: 0, items: [{lid: 'Rd4', tmdb: '910004', facts: {watched: true}, effectiveOn: {}}]});
+  await commitChunk({origin: origin('1'), chunk: 0, items: [{lid: 'Rd4', tmdb: '910004', facts: {watched: true}, effectiveOn: {}}]});
   assert.equal(claimOf('Rd4').length, 1, 'a verified import item is claimed');
-  await assert.rejects(() => Facts.commitBaselineChunk(env, {origin: origin('2'), chunk: 0, items: [{lid: 'Re5', tmdb: '910005', facts: {watched: true, rating: 3}, effectiveOn: {}, identity: 'inferred'}]}), error => error.code === 'invalid_request');
+  await assert.rejects(() => commitChunk({origin: origin('2'), chunk: 0, items: [{lid: 'Re5', tmdb: '910005', facts: {watched: true, rating: 3}, effectiveOn: {}, identity: 'inferred'}]}), error => error.code === 'invalid_request');
   assert.deepEqual(claimOf('Re5'), [], 'an inferred import item is refused before a claim');
-  await Facts.commitBaselineChunk(env, {origin: origin('4'), chunk: 0, items: [{lid: 'Rf6', tmdb: '910006', facts: {watched: true}, effectiveOn: {}}]});
+  await commitChunk({origin: origin('4'), chunk: 0, items: [{lid: 'Rf6', tmdb: '910006', facts: {watched: true}, effectiveOn: {}}]});
   assert.equal(claimOf('Rf6').length, 1, 'a verified item is claimed when no inferred mark was written');
 }
 
@@ -208,21 +238,19 @@ page('Ra1', 'rehearsal-alpha-2001', '910001', 'Rehearsal Alpha', 2001);
 // still holds, each lid found by the Started reader, no pending entry, and it wrote nothing.
 {
   const before = JSON.stringify(rows(file, 'SELECT * FROM ratings_domain_authority')) + JSON.stringify(rows(file, 'SELECT COUNT(*) AS c FROM canonical_write_receipt'));
-  const status = await claimProducerStatus(env, {since: SINCE, now: NOW + 14 * 3600000});
+  const status = await withStageA(() => claimProducerStatus(env, {since: SINCE, now: NOW + 14 * 3600000}));
   assert.deepEqual(status.receipts.since, {pending: 0, applied: 5, failed: 0, unknown: 0, abandoned: 0});
   assert.deepEqual(status.producerWritesSince, {films: 5, claimed: 5, proofHolds: 5, startedFound: 5, problems: {}});
   assert.deepEqual([status.claims.letterboxd, status.claims.bySource.ratings_alias_bridge], [5, 5]);
   assert.deepEqual(status.acceptance, {authoritiesOpen: true, settled: true, natural: true, allProved: true, pendingAtBoundZero: true, accepted: true}, 'the plan acceptance holds');
   assert.equal(JSON.stringify(rows(file, 'SELECT * FROM ratings_domain_authority')) + JSON.stringify(rows(file, 'SELECT COUNT(*) AS c FROM canonical_write_receipt')), before, 'the status tool wrote nothing');
   assert.ok(!JSON.stringify(status).match(/Ra1|Rc3|Rd4|Rf6|Rg7|910001|film:tmdb/), 'the status report names no lid, movie or Film');
-  // a claim whose proof is gone later (its Ratings link withdrawn by a case-specific repair) is reported as a problem, never counted as holding
-  const index = (await RatingsD1.readOwned(env, 'letterboxd/facts/links.json'));
-  const next = {...index.value}; delete next['letterboxd:Rd4'];
-  await RatingsD1.putOwned(env, 'letterboxd/facts/links.json', index.etag, next);
-  const after = await claimProducerStatus(env, {since: SINCE, now: NOW});
-  assert.deepEqual([after.producerWritesSince.proofHolds, after.producerWritesSince.problems], [4, {proof_not_proved_ratings_link_absent: 1}]);
+  // a claim whose proof is gone later (its lineage removed by a case-specific repair) is reported as a problem, never counted as holding
+  assert.equal(sqlite(file, "DELETE FROM personal_lineage WHERE legacy_key='lb-Rd4'").status, 0);
+  const after = await withStageA(() => claimProducerStatus(env, {since: SINCE, now: NOW}));
+  assert.deepEqual([after.producerWritesSince.proofHolds, after.producerWritesSince.problems], [4, {proof_not_proved_lineage_absent: 1}]);
   assert.deepEqual([after.acceptance.allProved, after.acceptance.accepted], [false, false], 'a claim that no longer re-proves blocks the acceptance');
-  const quiet = await claimProducerStatus(env, {since: '2030-01-01T00:00:00.000Z', now: NOW});
+  const quiet = await withStageA(() => claimProducerStatus(env, {since: '2030-01-01T00:00:00.000Z', now: NOW}));
   assert.deepEqual([quiet.acceptance.natural, quiet.acceptance.accepted], [false, false], 'no natural write since T is not an acceptance');
 }
 
@@ -244,7 +272,7 @@ page('Ra1', 'rehearsal-alpha-2001', '910001', 'Rehearsal Alpha', 2001);
   }
   assert.equal(opened, 0, 'no refused --since opened a connection');
   assert.equal(opened, 0, 'no connection for invalid input');
-  assert.equal(await main({argv: ['node', 'x', '--since', SINCE], print: text => printed.push(text), openBinding}), 0);
+  assert.equal(await withStageA(() => main({argv: ['node', 'x', '--since', SINCE], print: text => printed.push(text), openBinding})), 0);
   const report = JSON.parse(printed.at(-1));
   assert.deepEqual([report.mode, report.sideEffects, report.producerWritesSince.films], ['status', 'none', 5]);
   assert.equal(await main({argv: ['node', 'x', '--baseline'], print: text => printed.push(text), openBinding}), 0);
@@ -274,7 +302,7 @@ page('Ra1', 'rehearsal-alpha-2001', '910001', 'Rehearsal Alpha', 2001);
 
 // (I) Interruption points of the bridge-to-claim handoff (review of PR #966), with the gate on and real D1. A verified pair must never end with neither a claim
 // nor a durable retry entry, and the ordinary next step (off page, no source request) must finish it.
-const identityWrites = statements => statements.some(item => String(item.text).includes("'letterboxd/facts/scans/diary-identity.json'") && /INSERT|DELETE/i.test(String(item.text)));
+const identityWrites = statements => statements.some(item => DIARY_WRITE.test(String(item.text)));
 const settle = async () => {await new Promise(resolve => setTimeout(resolve, 50));};
 // (I1) killed after the handoff and before the claim: the durable claim_pending entry for the exact pair is there, no claim; the next ordinary step claims it.
 {

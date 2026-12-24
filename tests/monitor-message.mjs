@@ -156,16 +156,16 @@ const predictionFacts=(idleMs,extra={})=>({present:true,pendingCount:3600,eligib
  assert.deepEqual(test,['🧪 Тест · Монитор','Проверочное сообщение, инцидента нет','','24.11 10:00:00 · Мадрид','Ref: monitor_test|2026-11-24T09:00:00.000Z']);
 }
 
-// 4. Representative streams from the real policy: EPG late publication, a failed poster week, a Letterboxd backlog.
+// 4. Representative streams from the real policy: EPG late publication, an unreadable poster coverage, a Letterboxd backlog.
 {
  const now=T('2026-11-06T22:30:00Z');
  const epg=P.evaluateEpg({authority:'d1',publishedAt:'2026-11-04T16:10:00.000Z'},now,{dailyDue}).issues[0];
  assert.deepEqual(Object.keys(epg.metrics).sort(),['dueAt','lateMs','publishedAt']);
  const epgText=sample('EPG stale',render({...epg,kind:'alert',critical:false,firstSeenAt:'2026-11-06T21:30:00.000Z',observedAt:'2026-11-06T22:30:00.000Z',id:'epg_stale|alert|2026-11-06T22:30:00.000Z'},'degraded','2026-11-06T22:30:05Z')).split('\n');
  assert.ok(epgText.includes('⏱ Опоздание: 6 ч 30 мин')&&epgText.includes('Ожидалась: 06.11 17:00')&&epgText.includes('Последняя публикация: 04.11 17:10'),'lateness and due time as their own lines');
- const poster=P.evaluateCatalogPosters({state:'failed',monitor:'degraded',critical:true,detail:'retry_exhausted',freshnessAt:'2026-11-22T03:24:00.000Z',nextExpectedAt:null}).issues[0];
- const posterText=sample('Catalog posters failed (critical)',render({...poster,kind:'alert',firstSeenAt:'2026-11-22T04:00:00.000Z',observedAt:'2026-11-22T04:00:00.000Z',id:'catalog_posters_failed|alert|2026-11-22T04:00:00.000Z'},'degraded','2026-11-22T04:00:03Z')).split('\n');
- assert.equal(posterText[0],'🚨 Сбой · Постеры');assert.ok(posterText.includes('Причина: retry_exhausted'));
+ const poster=P.evaluateCatalogPosters({complete:false,problems:['facts_unreadable']}).issues[0];
+ const posterText=sample('Catalog poster coverage unreadable',render({...poster,kind:'alert',firstSeenAt:'2026-12-22T04:00:00.000Z',observedAt:'2026-12-22T04:00:00.000Z',id:'catalog_posters_unreadable|alert|2026-12-22T04:00:00.000Z'},'degraded','2026-12-22T04:00:03Z')).split('\n');
+ assert.deepEqual(posterText.slice(0,2),['⚠️ Проблема · Постеры','Покрытие постерами не читается из D1']);assert.ok(posterText.includes('Причина: facts_unreadable'));
  const backlog=P.evaluateLetterboxd({health:'healthy',mode:'cloudflare',eventsPending:9,sources:{}},now).issues[0];
  assert.ok(sample('Letterboxd events backlog',render({...backlog,kind:'alert',firstSeenAt:'2026-11-06T21:30:00.000Z',observedAt:'2026-11-06T22:30:00.000Z',id:'letterboxd_events_backlog|alert|x'},'degraded','2026-11-06T22:30:05Z')).includes('Событий ждёт доставки: 9'));
 }

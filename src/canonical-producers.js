@@ -4,9 +4,6 @@
 // projector that used to write there was removed in AIR-537 slice 3, so no writer exists in those states). From open the adapters are the only writers;
 // held and every unreadable marker fail closed and never fall back to R2 (AIR-374 owns the real handoff and each production step).
 // - writerRoute: the one routing decision. Only the canonical adapters write, and only at open (the `projector` label of the other states is historical).
-// - projectorFence: the SQL assertion a FUTURE projector batch carries so an in-flight projector batch loses once the marker moves
-//   (a generation mismatch or mode d1 fails its CHECK and rolls the batch back whole). It is the proof of "no overlap"; the real projector
-//   carries the same condition from src/film-person-authority.js (AIR-374 P1, ADR 0117), so this module stays dormant and unimported.
 // - plan* functions are pure: they turn the existing producers' data into fenced AIR-367..370 calls, or say why not.
 // - dispatch executes a plan only when the route is canonical; an unknown batch outcome is reported, never blindly retried, and is settled
 //   by readback (the entity revision) and a replay with the same request id.
@@ -15,7 +12,7 @@
 //   historical proof of docs/evidence/d1-migration/air-374-p6-differential-harness-offline-2026-11-11.md (the harness that produced it was retired with the legacy
 //   repository; the registry is its record, not a current run result); every other condition of a `prepared` to `open` handoff is a named blocker. It is information for the
 //   owner's decision, never a permission, and nothing in the Worker calls it.
-import {PROJECTOR_MARKER_CONDITION,assertWritable,database,failed,many,one,readAuthority,readMarker} from './film-person-authority.js';
+import {assertWritable,database,failed,many,one,readAuthority,readMarker} from './film-person-authority.js';
 import {writerRoute} from './canonical-writer-route.js';
 import {discoveryAdmissionOperation} from './canonical-discovery-admission-producer.js';
 import {metadataSyncOperations} from './canonical-metadata-sync-producer.js';
@@ -23,7 +20,7 @@ import {ratedAdmissionOperations} from './canonical-rated-admission-producer.js'
 import {filmFactsOperation} from './canonical-producer-adapters.js';
 import {personMutationOperation} from './canonical-person-mutation-producer.js';
 import {FILM_CREDITS_OPERATION,PERSON_STATE_OPERATION,unitOperation} from './canonical-person-adapters.js';
-import {fenced,mutateFilm,mutatePerson} from './canonical-mutations.js';
+import {mutateFilm,mutatePerson} from './canonical-mutations.js';
 import {compareLocalization,recordLocalizationSources} from './localization-sources.js';
 import {admitRatedFilm,retainFilm,verifiedAdmission} from './film-admission.js';
 import {recordRetirementDecision} from './tmdb-retirement-decisions.js';
@@ -93,15 +90,6 @@ const skipped=(producer,reason)=>({producer,calls:[],skipped:[{reason}]});
 
 // One routing decision from the marker. legacy/r2/prepared: the adapters are dormant (historically the removed projector wrote). open: the adapters write. held and an unreadable marker throw (film_person_held / film_person_unavailable) and name no writer.
 export {writerRoute};
-
-// The statement a projector batch would add after its own fence. Null when there is no marker (legacy): nothing to prove. Otherwise it
-// holds only while the marker is the r2 or prepared mode at cutover open and the generation the projector read, so a batch that started before a move to open
-// (or any generation change) fails whole. The condition is the one the real projector carries (src/film-person-authority.js, ADR 0117).
-export function projectorFence(gate){
- if(!gate||gate.state==='legacy')return null;
- if(gate.r2Allowed!==true)throw failed('film_person_not_projector');
- return [fenced.assertSql(PROJECTOR_MARKER_CONDITION),[gate.state,gate.generation]];
-}
 
 // EPG identity and the aliases, trusted ids and credits of the projector's Film entity. The credits are upserts only: no removal, no
 // ordinal renumbering, so the D1-only TMDB credits survive. `revisions` maps an entity id to the revision the caller read (absent = 0; use
@@ -350,11 +338,10 @@ export async function shadowCompare(env,items){
  return report;
 }
 
-// Read-only readiness for the AIR-374 handoff, COMPUTED (P6, ADR 0117). It never writes and reads nothing but counts, the marker, the schema contract and the lease and
-// window rows. `ready` is true only when no blocker remains; it is information for the owner's decision, never a permission. A blocker is:
+// Read-only readiness for the AIR-374 handoff, COMPUTED (P6, ADR 0117). It never writes and reads nothing but counts, the marker and the
+// schema contract. `ready` is true only when no blocker remains; it is information for the owner's decision, never a permission. A blocker is:
 // - marker_unreadable:<code>, marker_not_prepared:<state>, baseline_not_verified:<state>, schema_below_16:<n>, schema_unreadable, no_database;
-// - projector_lease_live, projector_window_not_idle:<state> (an absent window table is no window); and ONLY on a read error: schema_unreadable, projector_lease_unreadable, projector_window_unreadable,
-//   receipts_unreadable, empty_class_unreadable:<class>, marker_unreadable:<code>; now_invalid for an unparseable `now`;
+// - and ONLY on a read error: schema_unreadable, receipts_unreadable, empty_class_unreadable:<class>, marker_unreadable:<code>; now_invalid for an unparseable `now`;
 // - gap:<former gap> unless every writer of it is registered in CALLS and RECONCILE AND the differential registry marks it covered;
 // - exception_not_accepted:<id> for each named projector-vs-canonical difference the owner has not accepted;
 // - receipts_schema_missing, receipts_baseline_missing (marker open or held, no sealed baseline), receipts_baseline_unverified, unreceipted_changes, receipts_attention_open, receipts_unreadable,
@@ -373,8 +360,7 @@ export async function handoffReadiness(env,{now=new Date().toISOString(),evidenc
   if(gate.baseline!=='verified')blockers.push('baseline_not_verified:'+String(gate.baseline));
  }
  const db=database(env);
- // FAIL CLOSED (Controller review of PR #533): every read below is its own step and a read ERROR is always a named blocker, never an implicit free, idle, zero or ok. The only accepted
- // "absent" is a table that sqlite_master shows absent AND whose absence is documented as "not applicable": projector_window (migration 0018; absent means no window).
+ // FAIL CLOSED (Controller review of PR #533): every read below is its own step and a read ERROR is always a named blocker, never an implicit free, zero or ok.
  let version=0,tables=new Set(),schemaOk=false;
  const nowMs=Date.parse(now);
  if(!Number.isFinite(nowMs))blockers.push('now_invalid');
@@ -386,20 +372,6 @@ export async function handoffReadiness(env,{now=new Date().toISOString(),evidenc
    schemaOk=true;
    if(version<16)blockers.push('schema_below_16:'+version);
   }catch{blockers.push('schema_unreadable');}
-  // The projector lease: no row, or an expired lease, is FREE; a read error or a missing projection_run table is not.
-  try{
-   if(!tables.has('projection_run'))throw new Error('projection_run absent');
-   const lease=await one(db,"SELECT lease_until FROM projection_run WHERE projection='enrichment' AND lease_id IS NOT NULL AND lease_until>?",[now]);
-   if(lease)blockers.push('projector_lease_live');
-  }catch{blockers.push('projector_lease_unreadable');}
-  // The exclusive window: the table absent is "no window"; a read error, a missing row or an unreadable state is not idle.
-  if(tables.has('projector_window')||!schemaOk){
-   try{
-    const window=await one(db,'SELECT state,expires_at FROM projector_window WHERE id=1');
-    if(!window||!['idle','requested','held'].includes(window.state))throw new Error('projector_window row');
-    if(window.state!=='idle'&&!(Number(window.expires_at)<=nowMs))blockers.push('projector_window_not_idle:'+window.state);
-   }catch{blockers.push('projector_window_unreadable');}
-  }
  }else blockers.push('no_database');
  // A former gap is cleared only by evidence the code can check: each of its writers is registered for dispatch and for readback, and the harness-verified registry marks it covered.
  const cleared=[],open=[];

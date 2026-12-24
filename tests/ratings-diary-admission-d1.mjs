@@ -1,6 +1,7 @@
 // AIR-602 (card A1), review of PR #1018: the REAL Ratings Diary phase (`LetterboxdRatings.start` / `step`, `src/letterboxd-ratings.js`, the run record, the event) over the REAL Ratings D1 store and the REAL canonical writers of the
 // generated Worker bundle, at the admission marker `r2` and `d1`. The Diary phase calls `LetterboxdDiaryIdentity.resolve` with no route of its own (the check's default is `ratings_diary`) and the Letterboxd Sync's env.
 // Offline: a sqlite D1 stand-in with the real migrations, synthetic pages, no network, no production.
+import {OPEN_C_SQL, EMPTY_MANIFEST_SQL, installStageC} from './reservation-guard-fixture.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -12,15 +13,18 @@ import * as RatingsD1 from '../src/ratings-d1.js';
 import {sqliteSync} from './sqlite-session.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {makeBucket,makeClock,makeNetwork,loadContext,baseEnv,diaryPage,diaryRow,QUEUE,CURSOR,SEPARATE,plain,g} from './ratings-harness.mjs';
+import {workerBundle} from './worker-bundle.mjs';
+await installStageC();
 
-execFileSync(process.execPath,['build.mjs'],{stdio:'ignore'});
-const bundle=fs.readFileSync('dist/server/index.js','utf8');
+const WB=workerBundle();
+const bundle=fs.readFileSync(WB.index,'utf8');
 const root=fs.mkdtempSync(path.join(process.env.TMPDIR||os.tmpdir(),'iptv-ratings-admission-'));
 process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});
 const sqlite=(file,text)=>{const r=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<26});if(r.status!==0)throw new Error(r.stderr);};
 const rows=(file,text)=>{const r=sqliteSync(['-json','-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text+';',encoding:'utf8',maxBuffer:1<<26});if(r.status!==0)throw new Error(r.stderr);const o=r.stdout.trim();return o?JSON.parse(o):[];};
 const template=path.join(root,'template.sqlite');
 sqlite(template,fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort().map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'));
+sqlite(template,OPEN_C_SQL+EMPTY_MANIFEST_SQL);
 sqlite(template,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
 const EMPTY='4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
 const OPEN="UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;"
@@ -53,6 +57,8 @@ async function world(file){
   net.fetches.pop();return base(input,init);
  };
  const ctx=loadContext({net,clock,FakeDate,crypto,extra:{RatingsD1}});
+ // As in the generated Worker, the vm sees the Stage C router: without it the Diary identity compare would use the pre-flip document text.
+ ctx.PersonalStageC=globalThis.PersonalStageC;
  // The published EPG is not under test and its real authority would need its own marker: an empty stand-in (the Ratings run checks `typeof PublishedEpg.currentGeneration` before it uses it).
  vm.runInContext('const PublishedEpg={};',ctx);
  // The scoped canonical chain of the generated bundle, block by block (the slice also holds raw Worker files, which this context loads itself from the same sources and which would collide).
@@ -61,6 +67,7 @@ async function world(file){
  }
  vm.runInContext('"use strict";'+fs.readFileSync('src/domain/tmdb-tv-identity.js','utf8'),ctx);
  vm.runInContext(scoped('src/letterboxd-match.js','LetterboxdMatch')+'\n'+scopedReplacing('src/letterboxd-identity.js','LetterboxdIdentity','const normTitle=LetterboxdMatch.normTitle;\n')+'\n'+scoped('src/domain/letterboxd-rated-admission.js','LetterboxdRatedAdmission')+'\n'+scoped('src/domain/letterboxd-import-registry.js','LetterboxdImportRegistry'),ctx);
+ if(vm.runInContext('typeof PersonalGuards',ctx)==='undefined')vm.runInContext((await import('../scripts/bundle-scope.mjs')).scopedImports('src/personal-guards.js','PersonalGuards','',{extra:['PersonalGuardError']}),ctx);
  for(const source of ['src/letterboxd-rated-candidates.js','src/letterboxd-diary-identity.js'])vm.runInContext(fs.readFileSync(source,'utf8'),ctx);
  vm.runInContext("globalThis.derivedViewIndex=async env=>RatingsD1.overlayView(env,{});globalThis.viewIndexD1Version=async env=>'d1:r'+(await RatingsD1.readRatingsAuthority(env?.DB??null,env)).generation;",ctx);
  const env=baseEnv(bucket,{...SEPARATE,TMDB_API_READ_ACCESS_TOKEN:'fixture-token',DB:d1Standin(file)});

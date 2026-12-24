@@ -79,7 +79,7 @@ for(const [file,text] of texts){
 // receiver fails, so a write that the primitive list cannot see by name cannot arrive silently.
 // AIR-673: `settled` and `labels` are the in-memory per-step results of the Diary check (src/letterboxd-diary-identity.js): an id whose lid-only ownership no longer holds is removed from them, never from storage.
 // AIR-402: index, group, sequence and merged are the in-memory lookups of the view build (src/domain/film-person-reader.js, orderedFilmIndex and its caller): Maps built from the view, never storage.
-const IN_MEMORY=new Set(['films','wanted','store.inflight','stillMissing','rows','reentryGroups.groups','map','latestGroups.groups','byTmdb','byLid','also','index','group','sequence','merged','EPG_PHASE_SINKS','settled','labels','EPG_TRACE','skipUntil','matched','discovery','deferredKeys']);   // AIR-455: EPG_PHASE_SINKS; AIR-374 P3c: skipUntil is the per-binding WeakMap of the cached projector-route skip (src/canonical-discovery-admission-producer.js), never storage is the Map of the diagnostic canary's own run markers (src/worker.js), never storage // AIR-480 stage 1: matched and discovery are the local Maps of scanEPG, pruned after the stream when a slot has two owners. // AIR-492: deferredKeys is the in-memory set of this hop's fairness fences.
+const IN_MEMORY=new Set(['films','wanted','store.inflight','stillMissing','rows','reentryGroups.groups','map','latestGroups.groups','byTmdb','byLid','also','index','group','sequence','merged','EPG_PHASE_SINKS','settled','labels','EPG_TRACE','skipUntil','matched','discovery','deferredKeys','coreOnly']);   // AIR-455: EPG_PHASE_SINKS; AIR-374 P3c: skipUntil is the per-binding WeakMap of the cached projector-route skip (src/canonical-discovery-admission-producer.js), never storage is the Map of the diagnostic canary's own run markers (src/worker.js), never storage // AIR-480 stage 1: matched and discovery are the local Maps of scanEPG, pruned after the stream when a slot has two owners. // AIR-492: deferredKeys is the in-memory set of this hop's fairness fences.
 const receivers=new Map();
 for(const [file,text] of texts)for(const m of text.matchAll(/([A-Za-z_$][A-Za-z0-9_$.]*)\.(put|delete|createMultipartUpload|resumeMultipartUpload)\(/g)){
  const who=m[1],method=m[2];
@@ -111,17 +111,19 @@ const FILE_SITES={
  'src/letterboxd-rated-candidates.js':{r2:1,wrapper:0,dynamic:0}, // ADR 0246 G5: -1 r2 and -1 dynamic, retired letterboxd/imports/registry.json projection; remaining put is the candidate/admissions CAS. Not an enrichment projector input
  'src/letterboxd-ratings.js':{r2:1,wrapper:6,dynamic:6}, // AIR-604: +2 wrappers and +2 dynamic, both on REMOVAL_LOOKUP_KEY (an existing queue key, not a projector input): the pause extension (pausedUntil = max) and the release of a claim after a mid-flight cooldown skip. AIR-79 D-3: -1 wrapper and -1 dynamic, the migration witness write of the removed migrate(); the ratings queue and cursor writers are not projector inputs
  'src/metadata-cache.js':{r2:1,wrapper:0,dynamic:0},
- 'src/monitor.js':{r2:1,wrapper:0,dynamic:0},
  'src/owner-review-d1.js':{r2:1,wrapper:0,dynamic:0}, // ADR 0162: -1 r2, the env.BUCKET.put of the retired mode-r2 commit; only the mirror put after a d1 commit remains
  'src/prediction-d1.js':{r2:3,wrapper:0,dynamic:0}, // ADR 0162: -2 r2, the mirror put of the retired revert toolchain (putSent) and its repair write; the D1 mirror put and the stand-in queue and lease puts remain
  // AIR-571 (C3, M1 adds putStandaloneWatchlistRoot with one more direct conditional put: r2 5): the root `watchlist.json` mirror has one guarded writer, putWatchlistRoot (two direct conditional puts of the root key: the first write of an absent object and the compare-and-swap of an existing one);
  // the two former putStable calls of that key (replacePart, writeMirrors) go through it, so wrapper and dynamic sites each lose one and the direct puts gain two.
+ // AIR-982: +1 r2 put and +1 dynamic, the parity pass checkpoint `person-search-backfill/air-982/<passId>.json` of the owner-only Person search index operator. Not a projector input, not on a Discovery,
+ // admin-recovery or publication path.
+ 'src/person-search-index-operator.js':{r2:1,wrapper:0,dynamic:1},
  'src/published-epg.js':{r2:5,wrapper:7,dynamic:7},
  // AIR-410: +1 for writeDiscoveryEvent, the create-only put of one `discovery` Events Log entry (events/items/..., not a projector input).
  // ADR 0118: writeDiscoveryEvent now has a second put, the compare-and-swap replacement of a report_failed notice by the report of the same hour (events/items/..., not a projector input).
  // ADR 0145: +1 r2 put of `epg/seal/<runId>/publication.json` in `stageSealedGeneration` and +1 dynamic delete of that key in `sealQueueStep`
  // (the leftover `payload.json` delete stays). Neither object is a projector input; both sit on the publication path that already takes the lease.
- 'src/worker.js':{r2:16,wrapper:57,dynamic:19}, // AIR-797: -1 wrapper, retired GET reader/recovery (legacyEventPage / events/bootstrap.json saveJSON). Not a projector-input writer. Remaining events/items writers stay, including enrichRecentRemovalRatings. AIR-569: +1 wrapper, the run record sync.json saved when a Watchlist-pinned run replaces its events by the epg event alone, not a projector input. AIR-513: flushWatchlistEvent (including the failed-put mark) and the seal completion flush save sync.json, not a projector input. AIR-79: -1 wrapper, the saveJSON(env,'sync.json',run) of the removed ratingsPhase
+ 'src/worker.js':{r2:16,wrapper:55,dynamic:19}, // AIR-871: -2 wrapper, the two saveJSON writes of the retired `uncertain.json` (no reader). AIR-797: -1 wrapper, retired GET reader/recovery (legacyEventPage / events/bootstrap.json saveJSON). Not a projector-input writer. Remaining events/items writers stay, including enrichRecentRemovalRatings. AIR-569: +1 wrapper, the run record sync.json saved when a Watchlist-pinned run replaces its events by the epg event alone, not a projector input. AIR-513: flushWatchlistEvent (including the failed-put mark) and the seal completion flush save sync.json, not a projector input. AIR-79: -1 wrapper, the saveJSON(env,'sync.json',run) of the removed ratingsPhase
 };
 const actualSites=Object.fromEntries([...perFile].sort().map(([f,v])=>[f,v]));
 assert.deepEqual(actualSites,FILE_SITES,'the R2 write sites per file changed: look at the new site, classify it against the projector inputs, then update this table');
@@ -202,7 +204,7 @@ const classes={
  // ADR 0239: the start of a work episode is delivered right after the Workflow's admission or checkpoint write (and, as before, by the hourly close): an immutable `discovery` Events Log entry
  // under events/items/ or events/pub/ by a create-only put (not a projector input), after the guarded Workflow record write that carried it.
  'writeDiscoveryEventLegacy@src/worker.js':'the body of writeDiscoveryEvent inside the C2 in-flight bracket; same classification as writeDiscoveryEvent',
- 'writeWorkflowState@src/discovery-workflow.js':'Workflow record: D1-routed, refused inside a held window by windowHeldGuard',
+ 'writeWorkflowState@src/discovery-workflow.js':'Workflow record: D1-routed, refused while held by its own predicate',
  // ADR 0179 (AIR-543). The daily poster cron is reached by name from the Worker's scheduled entry; none of these is a projector input.
  'catalogPosterApply@src/discovery.js':'poster-only copy write of the owner route and of the weekly sweep (the shared core); takes the resolver lease and re-checks the generation before every write (ADR 0048, ADR 0179)',
  'catalogPosterNegativesSave@src/discovery.js':'the poster negative index epg/catalog-poster-negatives.json (not a projector input), by compare-and-swap: the route, the weekly sweep and the admission seed, which runs inside the chunk that holds the lease',
@@ -226,7 +228,6 @@ for(const name of notDiscovery)assert.ok(inputs.has(name),'the projector reads '
 const naming=set=>[...set.keys()].filter(key=>notDiscovery.some(name=>set.get(key).d.body.includes("'"+name+"'"))).sort();
 const NAMING={
  'loadJSON@src/worker.js':'a read of published documents and other JSON; it does not write',
- 'catalogMetadataRead@src/worker.js':'AIR-569: a READ of the canonical metadata (D1 reader in d1 mode, else the metadata.json mirror) for the identity of a new Watchlist member; it writes nothing',
  'putStoredJson@src/worker.js':'frozen titles.json/people.json put after epgStepGuard; other keys are ordinary R2 JSON',
  'saveJSONUnbracketed@src/worker.js':'the body of saveJSON (an events/ journal key runs inside the C2 in-flight bracket first); same classification as saveJSON',
  'writeMirrors@src/published-epg.js':'writes those mirrors from the D1 document, idempotently',
@@ -248,9 +249,9 @@ assert.equal(chunkNaming.has('repairMirrors@src/published-epg.js'),false,'GET an
 assert.equal(chunkNaming.has('writeMirrors@src/published-epg.js'),false,'writeMirrors is the publication path, not the chunk');
 for(const key of ['persistWatchlist@src/worker.js','sealPublishStep@src/worker.js'])assert.equal(chunkNaming.has(key),false,key+' is not reachable from a chunk or an admin route, only from the publication paths');
 
-// 4. The publication entries take the Discovery lease (through leaseOrWindowBusy or acquireLease, which the window refuses) before their
-// first write, so a requested or a held window turns them into the typed busy before any R2 object is touched.
-const ACQUIRE=/leaseOrWindowBusy\(|takeDiscoveryLease\(|acquireDiscoveryLease\(|DiscoveryAuthority\.acquireLease\(/;
+// 4. The publication entries take the Discovery lease (through leaseOrBusy or acquireLease) before their
+// first write, so a live foreign lease turns them into the typed busy before any R2 object is touched.
+const ACQUIRE=/leaseOrBusy\(|takeDiscoveryLease\(|acquireDiscoveryLease\(|DiscoveryAuthority\.acquireLease\(/;
 const FIRST_WRITE=/\bsaveJSON\(|\bBUCKET\.(?:put|delete)|\bputStable\(|\bsealPublishStep\(|\bsealFinalizeStep\(|\bsealQueueStep\(|\bsealLedgerStep\(|\bsealCatalogStep\(|\bcopyEpgGeneration\(|\bpersistWatchlist\(|\bwriteEvent\(|\bmergeStoredJSON\(/;
 for(const name of PUBLICATION){
  for(const d of defs.get(name)){

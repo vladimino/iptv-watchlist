@@ -1,7 +1,7 @@
 // AIR-936 (ADR 0243 slice S8): Admin Film search and detail over the shared canonical read contract, on the REAL migration chain and the REAL
 // reader, detail route and read model over an opened Film/Person marker (offline scratch sqlite only, no production, R2 or network).
 // The fixture (tests/support/admin-canonical-fixture.mjs) loads `src/admin/read.js` alone and replaces the snapshot loader by a counting stand-in,
-// so the test proves that search never reads the snapshot and that detail reads it only for the review overlay.
+// so the test proves that neither search nor the detail review overlay reads the snapshot (AIR-1027).
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -84,6 +84,21 @@ import {Reader, root, sqlite, T, file, corpus, counters, rowStats, env, get, adm
   assert.equal(counters.snapshot, 0, 'no fault falls back to the snapshot');
 }
 
+// AIR-997: in canonical Person authority the Admin detail forwards the read options, so it sends no uncapped credit read
+{
+  const personFile = path.join(root, 'canonical-person.sqlite');
+  fs.copyFileSync(file, personFile);
+  sqlite(personFile, "UPDATE canonical_person_authority SET mode='canonical',generation=generation+1 WHERE id=1;");
+  const seen = [];
+  const url = new URL('https://example.test/api/admin/film-id/' + encodeURIComponent('film:n1'));
+  const response = await vm.runInContext('adminReadRoute', context)(new Request(url), {DB: d1Standin(personFile, {onQuery: async text => { seen.push(text); }}), BUCKET: env.BUCKET}, url);
+  const body = await response.json();
+  assert.deepEqual([response.status, body.verdict.sections.credits.state, body.verdict.sections.credits.authority], [200, 'resolved', 'canonical']);
+  assert.deepEqual(body.aliases, [{kind: 'alias', value: 'Nowhere Alias'}]);
+  assert.ok(seen.length > 0);
+  assert.deepEqual(seen.filter(text => /FROM film_person_credit WHERE/.test(text)), [], 'no uncapped credit read');
+}
+
 // ---- detail by film.id --------------------------------------------------------------------------------------------------------------------------------------------------------
 {
   const outsider = await get('/api/admin/film-id/' + encodeURIComponent('film:n1'));
@@ -97,7 +112,7 @@ import {Reader, root, sqlite, T, file, corpus, counters, rowStats, env, get, adm
   const member = await get('/api/admin/film-id/' + encodeURIComponent('film:m1'));
   assert.equal(member.body.review.state, 'member', 'a published Film carries its review overlay through its trusted claims');
   assert.equal(member.body.review.item.storedId, 'heatlid');
-  assert.equal(typeof member.body.review.pin, 'string');
+  assert.equal('pin' in member.body.review, false);
   const legacy = await get('/api/admin/film-id/tmdb_949');
   assert.equal(legacy.body.verdict.filmId, 'film:m1', 'a legacy TMDB spelling reaches the same Film');
   const named = await Reader.filmSearchResponse(env, {q: 'жара'}, {});
@@ -117,37 +132,29 @@ import {Reader, root, sqlite, T, file, corpus, counters, rowStats, env, get, adm
   const unnamed = await get('/api/admin/film-id/' + encodeURIComponent('film:u1'));
   assert.equal(unnamed.body.verdict.display.state, 'title_missing', 'a missing title is typed, not invented');
 }
-// review overlay: the exact review subject is proven before any owner action is exposed
+// review overlay: the exact review subject is proven before any owner action is exposed. AIR-1027: it is a point read of the owning facts; the snapshot is never loaded.
 {
-  const pinOf = tuple => ['2', tuple.programmeRunId, tuple.generationEtag, tuple.programmeEtag, tuple.titlesVersion ?? '', tuple.peopleVersion ?? '', tuple.reviewsVersion ?? ''].map(encodeURIComponent).join('|');
   const detail = (segment, query = '') => get('/api/admin/film-id/' + segment + query);
-  const original = context.__snapshot;
-  const record = (storedId, externalIds) => ({id: 'film:' + storedId, storedId, preferred: 'x', originalTitle: 'x', aliases: [], externalIds});
-  const lb = value => ({scheme: 'letterboxd', value, trusted: true, conflicting: false});
-  const tm = (value, trusted = true) => ({scheme: 'tmdb', value, trusted, conflicting: false});
-  const withRecords = (records, extra = {}) => { context.__snapshot = () => ({...original(), ...extra, records: {films: records}}); };
   const encoded = encodeURIComponent('film:m1');
-
-  withRecords([record('heatlid', [lb('heatlid'), tm('949')])]);
-  assert.equal((await detail(encoded)).body.review.state, 'member', 'one consistent, proven record is the review subject');
-  assert.equal((await detail(encodeURIComponent('film:m1'))).body.review.item.storedId, 'heatlid');
+  const loaded = counters.snapshot;
+  const member = (await detail(encoded)).body.review;
+  assert.equal(member.state, 'member', 'one member of the published run maps to the Film');
+  assert.equal('pin' in member, false, 'the review carries no pin');
+  assert.equal(member.item.storedId, 'heatlid');
+  assert.equal(member.item.id, 'film:heatlid', 'the command subject keeps the id of the stored key, as the stored reviews do');
   assert.equal((await detail('tmdb_949')).body.review.item.storedId, 'heatlid', 'a legacy TMDB spelling reaches the same review subject');
   assert.equal((await detail('heatlid')).body.review.item.storedId, 'heatlid', 'a bare Letterboxd id reaches the same review subject');
   sqlite(file, "INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:old','film:m1','" + T + "')");
   const redirected = await detail(encodeURIComponent('film:old'));
   assert.equal(redirected.body.verdict.verdict, 'redirected');
   assert.equal(redirected.body.review.item.storedId, 'heatlid', 'a redirected id reaches the survivor review subject');
+  assert.equal((await detail(encoded, '?pin=garbage')).body.review.state, 'member', 'a pin of an older page is ignored');
 
-  withRecords([record('heatlid', [lb('heatlid')]), record('tmdb_949', [tm('949')])]);
-  assert.deepEqual((await detail(encoded)).body.review, {state: 'unavailable', reason: 'ambiguous_review_subject'}, 'two candidates never pick an action target');
-  withRecords([record('heatlid', [lb('someone-else')])]);
-  assert.equal((await detail(encoded)).body.review.reason, 'review_identity_mismatch', 'a record whose own Letterboxd id contradicts the claims is refused');
-  withRecords([record('heatlid', [lb('heatlid'), tm('1234')])]);
-  assert.equal((await detail(encoded)).body.review.reason, 'review_identity_mismatch', 'an inconsistent Letterboxd/TMDB pair is refused');
-  withRecords([record('heatlid', [lb('heatlid'), tm('1234', false)])]);
-  assert.equal((await detail(encoded)).body.review.state, 'member', 'an untrusted TMDB hint on the record is not a contradiction');
-  // a record whose own stored id now names another Film (stale or reassigned) fails the identity proof
-  withRecords([record('heatlid', [lb('heatlid')])]);
+  sqlite(file, "INSERT INTO published_epg_member (programme_run_id,kind,ordinal,film_id) VALUES ('run-1','programme',1,'tmdb_949')");
+  assert.deepEqual((await detail(encoded)).body.review, {state: 'unavailable', reason: 'ambiguous_review_subject'}, 'two members never pick an action target');
+  sqlite(file, "DELETE FROM published_epg_member WHERE film_id='tmdb_949'");
+
+  // the member's stored key must still name the same Film
   const realResolver = context.FilmAggregateResolver;
   // the stub applies to the second resolution only: the first is the detail verdict's own
   const secondCall = replacement => { let calls = 0; return {...realResolver, resolveFilmIdentity: async (...args) => (++calls === 1 ? realResolver.resolveFilmIdentity(...args) : replacement(realResolver, args))}; };
@@ -155,7 +162,9 @@ import {Reader, root, sqlite, T, file, corpus, counters, rowStats, env, get, adm
   assert.equal((await detail(encoded)).body.review.reason, 'review_identity_mismatch', 'a reassigned review record is refused');
   context.FilmAggregateResolver = secondCall(async () => ({verdict: 'conflict', reason: 'x'}));
   assert.equal((await detail(encoded)).body.review.reason, 'review_identity_mismatch', 'a record whose identity is no longer resolved is refused');
-  // read-set coherence: a claim moves without any generation change after the detail read, after the subject resolution, and the generation moves before the snapshot is taken
+  context.FilmAggregateResolver = realResolver;
+
+  // read-set coherence: a claim moves without any generation change after the detail read, after the subject resolution, and the generation moves before the record is read
   const move = () => sqlite(file, "UPDATE film_external_id SET conflicting=1 WHERE film_id='film:m1' AND scheme='tmdb'");
   const unmove = () => sqlite(file, "UPDATE film_external_id SET conflicting=0 WHERE film_id='film:m1' AND scheme='tmdb'");
   const expectWithdrawn = async (label, reasons) => {
@@ -166,52 +175,33 @@ import {Reader, root, sqlite, T, file, corpus, counters, rowStats, env, get, adm
     assert.equal('item' in answer.body.review, false, label + ': no action record is exposed');
     assert.equal(JSON.stringify(answer.body).includes('titleReview'), false, label + ': no review action target');
   };
-  context.FilmAggregateResolver = realResolver;
-  // after the detail verdict is complete (its own fence passed), while the snapshot is read
-  const snapshotBefore = context.__snapshot;
-  context.__snapshot = () => { move(); return snapshotBefore(); };
-  await expectWithdrawn('claim moved after the detail verdict', ['identity_moved', 'review_identity_mismatch', 'review_identity_unproven']);
-  context.__snapshot = snapshotBefore; unmove();
+  const realReader = context.AdminLiveReader;
+  const before = act => ({...realReader, readAdminLiveReview: async (...args) => { act(); return realReader.readAdminLiveReview(...args); }});
+  const after = act => ({...realReader, readAdminLiveReview: async (...args) => { const found = await realReader.readAdminLiveReview(...args); act(); return found; }});
+  context.AdminLiveReader = after(move);
+  await expectWithdrawn('claim moved after the record was read', ['identity_moved', 'review_identity_mismatch', 'review_identity_unproven']);
+  unmove();
+  context.AdminLiveReader = realReader;
   context.FilmAggregateResolver = secondCall(async (real, args) => { const proof = await real.resolveFilmIdentity(...args); move(); return proof; });
   await expectWithdrawn('claim moved after the subject resolution', ['identity_moved']);
   unmove();
-  const realSnapshot = context.__snapshot;
   context.FilmAggregateResolver = realResolver;
-  context.__snapshot = () => { sqlite(file, "UPDATE film_person_authority SET cutover='held',generation=generation+1 WHERE id=1;UPDATE film_person_authority SET cutover='open',generation=generation+1 WHERE id=1;"); return realSnapshot(); };
-  await expectWithdrawn('generation moved before the snapshot was acquired', ['identity_moved', 'review_identity_unproven']);
-  context.__snapshot = realSnapshot;
-  context.FilmAggregateResolver = realResolver;
+  context.AdminLiveReader = before(() => sqlite(file, "UPDATE film_person_authority SET cutover='held',generation=generation+1 WHERE id=1;UPDATE film_person_authority SET cutover='open',generation=generation+1 WHERE id=1;"));
+  await expectWithdrawn('generation moved after the detail verdict', ['identity_moved', 'review_identity_unproven']);
+  context.AdminLiveReader = realReader;
   const refused = await detail(encoded);
   assert.equal(refused.body.verdict.verdict, 'found', 'every refusal above left the canonical verdict visible');
   assert.equal('item' in refused.body.review, true, 'and the real resolver proves the record again');
-
-  // held pin
-  withRecords([record('heatlid', [lb('heatlid')])]);
-  const tuple = original().tuple;
-  assert.equal((await detail(encoded, '?pin=' + encodeURIComponent(pinOf(tuple)))).body.review.state, 'member', 'the held pin matches the snapshot read');
-  const other = {...tuple, generationEtag: 'g2'};
-  assert.deepEqual((await detail(encoded, '?pin=' + encodeURIComponent(pinOf(other)))).body.review, {state: 'unavailable', reason: 'stale_pin'}, 'a different held pin never attaches another snapshot');
-  assert.equal((await detail(encoded, '?pin=garbage')).body.review.reason, 'invalid_pin');
-
-  // marker movement after the reads
-  withRecords([record('heatlid', [lb('heatlid')])], {filmPersonGate: {state: 'open', generation: 2}});
-  context.CanonicalCatalogReader = {catalogReaderStill: async () => { throw Object.assign(new Error('moved'), {code: 'film_person_generation_moved'}); }};
-  const moved = await detail(encoded);
-  assert.equal(moved.body.review.reason, 'film_person_generation_moved', 'a marker that moved during the overlay read refuses the overlay');
-  assert.equal(moved.body.verdict.verdict, 'found');
-  context.CanonicalCatalogReader = {catalogReaderStill: async () => {}};
-  assert.equal((await detail(encoded)).body.review.state, 'member');
-  delete context.CanonicalCatalogReader;
-  context.__snapshot = original;
+  assert.equal(counters.snapshot, loaded, 'the review never loads the snapshot');
 }
-// a snapshot that cannot answer leaves the canonical verdict intact
+// owning facts that cannot answer leave the canonical verdict intact
 {
-  vm.runInContext('adminLoadSnapshot=async()=>({error:"programme_unavailable"})', context);
+  sqlite(file, "UPDATE published_epg_authority SET cutover='held' WHERE id=1");
   const degraded = await get('/api/admin/film-id/' + encodeURIComponent('film:m1'));
   assert.equal(degraded.status, 200);
   assert.equal(degraded.body.verdict.verdict, 'found');
-  assert.deepEqual(degraded.body.review, {state: 'unavailable', reason: 'programme_unavailable'});
-  vm.runInContext('adminLoadSnapshot=async()=>{throw Object.assign(new Error("x"),{code:"owner_review_unavailable"})}', context);
+  assert.equal(degraded.body.review.state, 'unavailable');
+  sqlite(file, "UPDATE published_epg_authority SET cutover='open' WHERE id=1;UPDATE owner_review_authority SET mode='r2' WHERE id=1");
   const thrown = await get('/api/admin/film-id/' + encodeURIComponent('film:m1'));
   assert.equal(thrown.body.review.state, 'unavailable');
   assert.equal(thrown.body.verdict.verdict, 'found');

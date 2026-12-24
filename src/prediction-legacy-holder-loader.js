@@ -6,7 +6,7 @@
 //
 // Contract:
 //  * PINNED. A pass is opened against a mandatory pin: the inventory identity read at the pin point (`readInventoryIdentity`: authority generations, row counts per table, recovery revision) and the digest of the
-//    canonical identity mapping the caller read (`mappingDigest`, re-readable through `readMappingDigest`). The opening observation must equal the pin, else nothing is read (`pin_moved`). The closing observation
+//    canonical identity mapping the caller read (`mappingDigest`, re-readable through `readMappingDigest`). After a successful pin remint (`mappingStartObserved`) the opening mapping check is that observation and is not reminted; otherwise the opening remint runs. The opening observation must equal the pin, else nothing is read (`pin_moved`). The closing remint always runs. The closing observation
 //    compares the SAME pin; a moved source, a moved mapping, drifted counts or a closing read that failed leave the pass `complete` but its coverage UNPROVEN (typed, never waived): the legacy authority keeps
 //    serving while a pass runs, and what covers movement is the P18 journal replay from the activation point, which this loader neither reads nor assumes.
 //  * Inventory by HISTORICAL KEY, bounded keyset. One page is `pageKeys` distinct keys (each table is read with `film_id > cursor ORDER BY film_id LIMIT n` on its primary key and merged, so no statement
@@ -106,11 +106,12 @@ export const sourcePinOf=(identity,mappingDigest,comparison=null)=>({loaderVersi
 function pinOf(pin){
  if(!plain(pin)||!plain(pin.identity)||typeof pin.mappingDigest!=='string'||!pin.mappingDigest||typeof pin.readMappingDigest!=='function'||typeof pin.comparison!=='string'||!pin.comparison)throw new LoaderError('pin_required','identity, mappingDigest, readMappingDigest and comparison');
  if(pin.identity.loaderVersion!==LOADER_VERSION||!plain(pin.identity.authority)||!plain(pin.identity.counts)||!plain(pin.identity.recovery))throw new LoaderError('pin_invalid','identity shape');
- return {identity:pin.identity,mappingDigest:pin.mappingDigest,readMappingDigest:pin.readMappingDigest,comparison:pin.comparison,digest:inventoryDigestOf(pin.identity,pin.mappingDigest,pin.comparison)};
+ return {identity:pin.identity,mappingDigest:pin.mappingDigest,readMappingDigest:pin.readMappingDigest,comparison:pin.comparison,digest:inventoryDigestOf(pin.identity,pin.mappingDigest,pin.comparison),mappingStartObserved:pin.mappingStartObserved===true};
 }
-// what moved between the pin and now
-async function observe(ctx){
- const now=await readInventoryIdentity(ctx.db,ctx.work),mapping=String(await ctx.pin.readMappingDigest()),base=ctx.pin.identity;
+// what moved between the pin and now. After a successful pin remint the opening mapping check is that observation; the closing remint still runs.
+async function observe(ctx,{closing=false}={}){
+ const now=await readInventoryIdentity(ctx.db,ctx.work),base=ctx.pin.identity;
+ const mapping=ctx.pin.mappingStartObserved&&!closing?ctx.pin.mappingDigest:String(await ctx.pin.readMappingDigest());
  const comparison=typeof ctx.compatibility.readPin==='function'?String(await ctx.compatibility.readPin())!==ctx.pin.comparison:false;
  return {comparison,authority:canon(now.authority)!==canon(base.authority),recovery:canon(now.recovery)!==canon(base.recovery),counts:canon(now.counts)!==canon(base.counts),mapping:mapping!==ctx.pin.mappingDigest,at:now};
 }
@@ -528,7 +529,7 @@ export function createInventory(options){
   // opening observation: the pass starts only against the pinned source
   try{const o=await observe(ctx);state.opening={authority:o.authority,recovery:o.recovery,counts:o.counts,mapping:o.mapping,comparison:o.comparison};
    if(coverageProblemOf(o)){stop('pin_moved',coverageProblemOf(o));return;}}
-  catch{stop('read_failed','opening_read_failed');return;}
+  catch(error){stop('read_failed',error?.code||(error?.name==='BudgetExceeded'?'budget_exceeded':'opening_read_failed'));return;}
   let pages=0;
   while(true){
    if(pages>=maxPages){stop('holdpoint','max_pages');return;}
@@ -554,6 +555,8 @@ export function createInventory(options){
     if(error instanceof LoaderError&&(error.code==='page_row_budget'||error.code==='page_sql_budget')){stop('resource_limited',error.code+(keys.length===1?':single_key':''));return;}
     stop('read_failed',error?.code||'rows_unreadable');return;
    }
+   // optional read-ahead of the stored bodies this page names; the bounded reads below stay the only verification
+   if(typeof readObject.readAhead==='function')await readObject.readAhead(wanted.flatMap(key=>{const r=rowsOfKey(rows,key);return [r.fingerprint,r.pointer,r.lineage].flat().filter(Boolean).map(row=>row.r2_key).filter(k=>typeof k==='string');}),{maxBytes:limits.maxBodyBytes});
    // a page is committed only when its LAST item was handed over and the consumer returned from it
    const pageCounts=zeroCounts();let pageChain=chain;
    for(const key of keys){
@@ -603,7 +606,10 @@ export function createInventory(options){
   stop('complete',null);
   // closing observation against the SAME pin
   try{
-   const c=await observe(ctx);state.closing={authority:c.authority,recovery:c.recovery,counts:c.counts,mapping:c.mapping,comparison:c.comparison};
+   const c=await observe(ctx,{closing:true});
+   // Close identity pin (same construction as sourcePinOf / token.source). Distinct from observedDigest, the loader chain.
+   const closePin=sourcePinOf(c.at,ctx.pin.mappingDigest,ctx.pin.comparison);
+   state.closing={authority:c.authority,recovery:c.recovery,counts:c.counts,mapping:c.mapping,comparison:c.comparison,inventoryDigest:closePin.inventoryDigest,comparisonPin:ctx.pin.comparison};
    const problem=coverageProblemOf(c)||(counts.attribution>0?'attribution_incomplete':null);
    const expected=ctx.pin.identity.counts,observed=counts.rows.handed;
    state.coverage={proven:problem===null,problem,journalCoverage:problem==='source_moved'?'unproven_by_loader':null};
@@ -655,12 +661,13 @@ const queueAgg=work=>db=>many(work,db,'SELECT count(*) AS n, min(seq) AS minSeq,
 const authorityNow=(work,db)=>many(work,db,'SELECT mode, generation, queue_generation AS queueGeneration FROM prediction_domain_authority WHERE id=1');
 export async function loadControlState({db,resolve,limits={},pin=null}){
  const lim=normalizeLimits(limits),work=newWork();
- // control state is a PINNED inventory taken under the SAME pin as the holder inventory: the identity (queue generation, authority, recovery revision) and the mapping observation (digest and its re-read) are mandatory
- // and the mapping is compared at the start and the end of the read
+ // control state is a PINNED inventory taken under the SAME pin as the holder inventory: the identity (queue generation, authority, recovery revision) and the mapping observation (digest and its re-read) are mandatory.
+ // After a successful pin remint (`mappingStartObserved`) the start check is that observation; otherwise the mapping is reminted at the start. The close remint always runs.
  const pinned=pinOf(pin),identity=pinned.identity;
  // digest inequality is `mapping_moved`; a throw from the re-read is `mapping_read_failed`, never movement
  const mappingNow=async()=>{try{return String(await pinned.readMappingDigest())!==pinned.mappingDigest?'mapping_moved':null;}catch{return 'mapping_read_failed';}};
- const startProblem=await mappingNow();
+ // a successful inventory pin already reminted; that observation is the start mapping check. Do not remint again here. The close remint still runs.
+ const startProblem=pinned.mappingStartObserved?null:await mappingNow();
  const accounting={mappingDigest:pinned.mappingDigest,queueDecodes:0,queueChunks:0,queueBytes:0,queueGeneration:null,retryRecords:0,recoveryRevision:null,intentRows:0,intentPages:0,cohortRows:0,statements:0,sqlBytes:0,controlBytes:0,problems:[],notInventoried:[...NOT_INVENTORIED]};
  const out={retry:null,recovery:null,accounting};
  if(startProblem){accounting.problems.push(startProblem);return out;}
@@ -812,7 +819,7 @@ export function baselineCountsOf({reconcile,loader}){
  const handed=TABLES.reduce((n,t)=>n+loader.rows.handed[t],0);
  // each stored row is one version or generation of the P4 input, minus the repeated references merged into one version, plus the generations derived from immutable objects (not rows)
  const expectedInventoried=handed-loader.repeatedRefs+loader.derivedGenerations+0;
- const extra={loaderRowsHanded:handed,repeatedRefs:loader.repeatedRefs,derivedGenerations:loader.derivedGenerations,attributionIssues:loader.attributionIssues??0,stubs:loader.stubs,problems:loader.problems,coverage:loader.coverage,inventoryDigest:loader.observedDigest,manifestDigest:reconcile.manifestDigest,pinDigest:loader.pinDigest,notInventoried:[...NOT_INVENTORIED]};
+ const extra={loaderRowsHanded:handed,repeatedRefs:loader.repeatedRefs,derivedGenerations:loader.derivedGenerations,attributionIssues:loader.attributionIssues??0,stubs:loader.stubs,problems:loader.problems,coverage:loader.coverage,inventoryDigest:loader.observedDigest,manifestDigest:reconcile.manifestDigest,pinDigest:loader.pinDigest,closeInventoryDigest:loader.closing?.inventoryDigest||null,closeComparison:loader.closing?.comparisonPin||null,notInventoried:[...NOT_INVENTORIED]};
  if(!loader.coverage?.proven)return {counts:null,problem:'loader_coverage_unproven',coverage:loader.coverage,extra};
  if(missing>0)return {counts,problem:'loader_rows_unbalanced',extra};
  if(expectedInventoried!==reconcile.inventoried)return {counts:{...counts,unaccounted:counts.unaccounted+Math.abs(expectedInventoried-reconcile.inventoried)},problem:'loader_p4_unbalanced',extra};

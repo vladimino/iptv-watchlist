@@ -12,14 +12,14 @@ import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {scoped,scopedImports} from '../scripts/bundle-scope.mjs';
 import {runPosterSweep} from '../src/admin/posters-run.js';
+import {migratedCopyOf} from './schema-template.mjs';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-poster-d1-'));
 const chain=['0001_schema_v1','0002_generation_stage','0003_candidate_show_identity','0004_projection_state','0005_film_sync_state','0006_metadata_cache','0007_prediction_authority','0008_published_epg_authority','0009_owner_review_authority','0010_ratings_authority','0011_discovery_authority'].map(name=>name+'.sql');
 let databases=0;
 const migrated=()=>{
  const file=path.join(root,'posters-'+(databases++)+'.sqlite');
- const result=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+chain.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'),encoding:'utf8'});
- if(result.status!==0)throw new Error(result.stderr||'migration failed');
+ migratedCopyOf(file,chain);
  const db=d1Standin(file);
  db.sql("UPDATE discovery_authority SET mode='d1', cutover='open' WHERE id=1");
  return db;
@@ -125,11 +125,10 @@ const withLease=async(db,body)=>{
  const context=vm.createContext({Response,Request,Headers,URL,URLSearchParams,AbortSignal,Date,Intl,Map,Set,JSON,TextEncoder,TextDecoder,Uint8Array,Uint32Array,DataView,atob,btoa,crypto:webcrypto,console,setTimeout,structuredClone,encodeURIComponent,decodeURIComponent,ASSETS:{},INITIAL_PERSONAL_RATINGS:{},FILM_TITLE_DICTIONARY:[],PERSON_NAME_DICTIONARY:[],DiscoveryAuthority:Authority,
   fetch:async input=>{const url=String(input instanceof Request?input.url:input);fetches.push(url);const match=url.match(/\/movie\/(\d+)\?/);const reply=match?tmdb[match[1]]:null;if(typeof reply==='function')return reply();if(!reply)return new Response('x',{status:599});return new Response(JSON.stringify(reply),{status:200});}});
  vm.runInContext(scoped('src/domain/discovery-observation-index.js','DiscoveryIndex'),context);
- for(const file of ['src/domain/film-person.js','src/domain/prediction-versions.js','src/domain/film-history.js','src/domain/prediction-quality.js','src/domain/profile-impact.js','src/domain/prediction-compatibility.js','src/domain/fingerprint-compatibility.js','src/domain/scored-resolution.js','src/domain/resolution-acceptance.js','src/sources.js','src/ratings-seed.js','src/discovery.js','src/letterboxd-facts.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/filter-presets.js'])vm.runInContext(fs.readFileSync(file,'utf8'),context);
+ for(const file of ['src/domain/film-person.js','src/domain/prediction-versions.js','src/domain/film-history.js','src/domain/profile-impact.js','src/domain/prediction-compatibility.js','src/domain/fingerprint-compatibility.js','src/domain/scored-resolution.js','src/domain/resolution-acceptance.js','src/sources.js','src/ratings-seed.js','src/discovery.js','src/letterboxd-facts.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/filter-presets.js'])vm.runInContext(fs.readFileSync(file,'utf8'),context);
  vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+scopedImports('src/domain/admin-query.js','AdminQuery','const {normalizeFilmSearchText:fold}=FilmSearch;'),context);
  for(const file of ['src/admin/owner-reviews.js','src/admin/read.js'])vm.runInContext(fs.readFileSync(file,'utf8'),context);
  vm.runInContext(scoped('src/domain/data-health.js','DataHealth'),context);
- vm.runInContext(fs.readFileSync('src/admin/posters.js','utf8'),context);
  vm.runInContext(scoped('src/domain/limbo-inventory.js','LimboInventory'),context);
  vm.runInContext(fs.readFileSync('src/admin/limbo.js','utf8'),context);
  vm.runInContext(scoped('src/domain/admin-actions.js','AdminActions'),context);
@@ -165,12 +164,7 @@ const withLease=async(db,body)=>{
  r=await post({dryRun:false,limit:10,recheck:['1']});
  assert.equal(r.body.outcomes[0].outcome,'not_eligible');
 
- // The same D1 value reaches the admin read and the Discovery catalog read.
- const admin=await context.worker.fetch(new Request('https://iptv.example/api/admin/posters',{headers:{'Cf-Access-Jwt-Assertion':'header.payload.signature'}}),base,{waitUntil(){}});
- const adminBody=await admin.json();
- assert.equal(admin.status,200,JSON.stringify(adminBody));
- assert.equal(adminBody.evidence.complete,true,JSON.stringify(adminBody.evidence));
- assert.equal(adminBody.catalogRecords,5);assert.equal(adminBody.withPoster,2);assert.deepEqual(adminBody.copies.map(copy=>copy.key),['discovery_admission']);
+ // The D1 value reaches the Discovery catalog read. Admin does not count it (AIR-816): its coverage is the canonical poster, tests/admin-posters-api.mjs.
  assert.equal((await Authority.routeRead(env,'epg/discovered-films.json')).value.tmdb_1.poster,POSTER+'/one.jpg');
  assert.deepEqual(r2Writes.filter(key=>key.includes('discovered-films')),[]);
 
@@ -191,7 +185,6 @@ const withLease=async(db,body)=>{
  // 4. Fail closed (review of AIR-515): an authority that is not d1/open is unavailable, never the R2 catalog. An R2 catalog object is seeded, and none is read or written.
  const seedR2=async()=>{for(const key of ['epg/discovered-films.json','epg/generations/'+RUN+'/discovered-films.json'])await bucket.put(key,JSON.stringify({tmdb_1:film('tmdb_1',1)}));};
  await seedR2();
- const adminGet=async extra=>{const response=await context.worker.fetch(new Request('https://iptv.example/api/admin/posters',{headers:{'Cf-Access-Jwt-Assertion':'header.payload.signature'}}),{...base,...extra},{waitUntil(){}});return {status:response.status,body:await response.json()};};
  const closedCases={
   'missing D1 binding':()=>({DB:undefined}),
   'schema missing':()=>({DB:d1Standin(path.join(root,'empty.sqlite'))}),
@@ -205,7 +198,6 @@ const withLease=async(db,body)=>{
    const answer=await post(body,extra);
    assert.equal(answer.status,503,name+' '+JSON.stringify(body)+JSON.stringify(answer.body));assert.equal(answer.body.storageUnavailable,true,name);
   }
-  const read=await adminGet(extra);assert.equal(read.status,503,name);
   assert.deepEqual(fetches,[],name+': no TMDB call');assert.deepEqual(r2Writes,[],name+': no R2 write');
   assert.ok(!r2Reads.some(key=>key.includes('discovered-films')),name+': no R2 catalog read');
  }

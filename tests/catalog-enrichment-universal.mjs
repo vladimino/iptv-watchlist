@@ -6,7 +6,7 @@
 //  D  O-1b: the three-valued class (all nine combinations), a known pending occurrence is a positive fact, unknown stays live, the stored cohort is not an input
 //  E  `dueFilms`/`earliestWake`/Monitor use the SAME predicate; paused consumes nothing; O-2a addressed selection by film_id behind a larger backlog, and every negative (availability-only, credits-only, backed off, typed blocked, held)
 //  F  the three outcomes of the ADR 0232 occurrence reader (absent, malformed or unreadable = unknown, present) incl. capture off and truncation
-//  G  the real drain loop: universal consumption end to end, flag off = legacy, addressed first and work-conserving afterwards, Person inbox deferred while addressed Watchlist core is due (AIR-815), old Worker acknowledgement without effect found by the catch-up
+//  G  the real drain loop: universal consumption end to end, flag off = legacy, addressed first and work-conserving afterwards, Person inbox deferred while Watchlist first-core is outstanding including backoff (AIR-815), old Worker acknowledgement without effect found by the catch-up
 //  H  the catch-up: keyset pages, un-hold, seed, reopen of a missing part, exit proof, residual restarts, live tail, trigger witness, reactivation, guards
 //  I  rollback and recovery order
 //  J  the usable-core predicate (fixtures a to e of the D0 report, section 5)
@@ -23,6 +23,7 @@ import * as Ack from '../src/watchlist-discovery-ack.js';
 import {usableCoreReadiness} from '../src/film-readiness.js';
 import {migrationStatements} from '../scripts/published-epg-production.mjs';
 import {universalPriorityClass,priorityClass,computeAnchors,anchorDigest} from '../src/catalog-enrichment-plan.js';
+import {migratedCopy,migratedCopyOf} from './schema-template.mjs';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-enrich-universal-'));
 process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});
@@ -39,13 +40,15 @@ const NUMBERED=fs.readFileSync('migrations/'+UNIVERSAL_FILE,'utf8');
 // the early-prefix template (v59) cannot take the numbered guard, so it applies the migration's DDL statements only (guard excluded; the version tail no-ops there)
 const UNIVERSAL_DDL=migrationStatements(NUMBERED).slice(1).map(statement=>statement+';').join('\n');
 const base=path.join(root,'base.sqlite');           // the predecessor chain to v70, no universal objects (the "before D5c" schema)
-sql(base,ACTIVE.filter(name=>name!==UNIVERSAL_FILE).map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'));
+migratedCopyOf(base,ACTIVE.filter(name=>name!==UNIVERSAL_FILE));
 const full=path.join(root,'full.sqlite');           // the predecessor chain plus the numbered universal migration (the "after D5c" schema)
 fs.copyFileSync(base,full);sql(full,NUMBERED);
 // the held acknowledgement objects (0058 and 0059) applied to the CURRENT chain without their version guards and bumps (the held files refuse any chain that is not at version 58): the DDL is the frozen one, the data path is the real one
 const heldDdl=name=>fs.readFileSync('migrations/on-hold/'+name,'utf8').replace(/INSERT INTO schema_contract.*?\n\);\n/s,'').replace(/UPDATE schema_contract.*?;\n/s,'');
 const fullAck=path.join(root,'full-ack.sqlite');      // the CURRENT chain plus the staged objects plus the frozen acknowledgement objects: the real producer and the real reader on one database
 fs.copyFileSync(full,fullAck);sql(fullAck,heldDdl('0058_watchlist_discovery_handoff.sql')+'\n'+heldDdl('0059_watchlist_discovery_ack.sql'));
+const current=path.join(root,'current.sqlite');      // the whole current chain: the availability fact by film.id needs the replay mark of the pinned generation (AIR-855)
+migratedCopy(current);
 const holdBase=holdMigrated(59);                    // the historical chain with the ADR 0232 acknowledgement objects (on hold), for the occurrence reader
 const hold=path.join(root,'hold.sqlite');
 fs.copyFileSync(holdBase,hold);sql(hold,UNIVERSAL_DDL);
@@ -238,15 +241,15 @@ const faulty=(env,pattern)=>({DB:new Proxy(env.DB,{get(target,prop){if(prop==='p
  assert.equal(priorityClass({cohorts:new Set(['history']),personal:null,available:null}),'background');
  assert.equal(universalPriorityClass({personal:null,available:null}),'live','an unknown fact stays live whatever the stored cohort says');
 
- const w=world();
- sql(w.file,tmdbFilm(1)+tmdbFilm(2)+tmdbFilm(3)+tmdbFilm(4)+"INSERT INTO watchlist_film (film_id,updated_at) VALUES ('film:tmdb:1','"+T+"');UPDATE published_epg_authority SET mode='d1',cutover='open',programme_run_id='prog-x' WHERE id=1;");
+ const w=world({template:current});
+ sql(w.file,tmdbFilm(1)+tmdbFilm(2)+tmdbFilm(3)+tmdbFilm(4)+"INSERT INTO watchlist_film (film_id,updated_at) VALUES ('film:tmdb:1','"+T+"');INSERT INTO published_epg_generation (programme_run_id,phase,published_at,payload_sha256,created_at,discovery_replayed_at) VALUES ('prog-x','published','"+T+"','"+'b'.repeat(64)+"','"+T+"','"+T+"');UPDATE published_epg_authority SET mode='d1',cutover='open',programme_run_id='prog-x' WHERE id=1;");
  const ids=['film:tmdb:1','film:tmdb:2','film:tmdb:3','film:tmdb:4'];
  const pinned=rows(w.file,'SELECT mode,cutover,programme_run_id FROM published_epg_authority')[0];
  assert.equal(pinned.mode,'d1');
  // 1: a Watchlist row is a positive fact; 2: nothing anywhere with every read successful and the capability PROVEN absent is an authoritative absence; 3: a KNOWN unsettled occurrence is a positive fact, not unknown
  let facts=await D.relevanceFacts(w.env,ids,{universal:true,occurrences:{state:'present',films:new Set(['film:tmdb:3']),complete:true}});
  assert.deepEqual([...ids].map(id=>facts.get(id).personal),[true,false,true,false]);
- assert.deepEqual([...ids].map(id=>facts.get(id).available),[false,false,false,false]);
+ assert.deepEqual([...ids].map(id=>facts.get(id).available),[null,false,null,false],'a personal Film is live whatever its availability, so it is not read');
  assert.equal(universalPriorityClass(facts.get('film:tmdb:2')),'background');
  assert.equal(universalPriorityClass(facts.get('film:tmdb:3')),'live');
  facts=await D.relevanceFacts(w.env,ids,{universal:true,occurrences:{state:'absent'}});
@@ -279,9 +282,9 @@ const faulty=(env,pattern)=>({DB:new Proxy(env.DB,{get(target,prop){if(prop==='p
 
 // D2. AIR-974 / ADR 0264 option A: a Watchlist add observation keeps personal/live until core is usable. Control lid 3mQy (not iX7A / film:tmdb:522241). Observation is ledger first-seen or change-row `added` (not I7 listing evidence).
 {
- const w=world();
+ const w=world({template:current});
  const id='film:lid:3mQy';
- sql(w.file,lidFilm('3mQy')+"UPDATE published_epg_authority SET mode='d1',cutover='open',programme_run_id='prog-x' WHERE id=1;INSERT INTO watchlist_admission_pending (lid, first_seen_snapshot_id, first_seen_version, state, attempts, next_retry_at, last_reason, resolved_by, updated_at) VALUES ('3mQy','snap',31,'pending',0,NULL,NULL,NULL,'"+T+"');");
+ sql(w.file,"INSERT INTO published_epg_generation (programme_run_id,phase,published_at,payload_sha256,created_at,discovery_replayed_at) VALUES ('prog-x','published','"+T+"','"+'b'.repeat(64)+"','"+T+"','"+T+"');"+lidFilm('3mQy')+"UPDATE published_epg_authority SET mode='d1',cutover='open',programme_run_id='prog-x' WHERE id=1;INSERT INTO watchlist_admission_pending (lid, first_seen_snapshot_id, first_seen_version, state, attempts, next_retry_at, last_reason, resolved_by, updated_at) VALUES ('3mQy','snap',31,'pending',0,NULL,NULL,NULL,'"+T+"');");
  let facts=await D.relevanceFacts(w.env,[id],{universal:true,occurrences:{state:'absent'}});
  assert.equal(facts.get(id).personal,true,'an add observation with core not usable is personal');
  assert.equal(universalPriorityClass(facts.get(id)),'live');
@@ -376,7 +379,7 @@ const faulty=(env,pattern)=>({DB:new Proxy(env.DB,{get(target,prop){if(prop==='p
  for(const id of Object.values(names))seed+=tmdbFilm(id);
  seed+=filmRow('film:tmdb:300',{reason:null,due:LATE})+partRow('film:tmdb:300',{due:LATE});                                // unfinished core: due
  seed+=filmRow('film:tmdb:301',{reason:'check_anchors',due:LATE});                                                         // a new Film: only its anchor row is due
- seed+=filmRow('film:tmdb:302',{reason:null,due:LATE})+partRow('film:tmdb:302',{status:'complete',due:LATE})+partRow('film:tmdb:302',{part:'localization',source:'wikidata',status:'due',due:LATE}); // core ready, only other work pending (availability-only acknowledgement)
+ seed+=filmRow('film:tmdb:302',{reason:null,due:LATE})+partRow('film:tmdb:302',{status:'complete',due:LATE})+partRow('film:tmdb:302',{part:'localization',source:'wikidata',status:'due',due:LATE}); // core ready, only a title never fetched (ADR 0279: addressed, not outstanding)
  seed+=filmRow('film:tmdb:303',{reason:null,due:LATE})+partRow('film:tmdb:303',{status:'complete',due:LATE})+partRow('film:tmdb:303',{part:'credits',status:'due',due:LATE});                  // credits-only work
  seed+=filmRow('film:tmdb:304',{reason:null,due:LATE})+partRow('film:tmdb:304',{due:LATE,retry:FUTURE});                    // backed off
  seed+=filmRow('film:tmdb:305',{reason:null,status:'identity_disagreement',due:LATE})+partRow('film:tmdb:305',{due:LATE}); // typed blocker
@@ -390,9 +393,15 @@ const faulty=(env,pattern)=>({DB:new Proxy(env.DB,{get(target,prop){if(prop==='p
  const ordinary=[...picked.live,...picked.background].map(item=>item.filmId);
  assert.ok(ordinary.length>=1&&ordinary.length<films.length,'the ordinary window is a bounded part of the backlog');
  assert.equal(ordinary.some(id=>/:(300|301)$/.test(id)),false,'the obligations sit behind the window');
- // addressed: ONLY due unfinished identity or core work; in occurrence order; none of the negatives
- assert.deepEqual(picked.addressed.map(item=>item.filmId),['film:tmdb:300','film:tmdb:301'],'a due core item and a new Film behind its anchor row are addressed by film_id');
+ // addressed: due unfinished identity or core work first, then a never-fetched title (ADR 0279); in occurrence order; none of the negatives
+ assert.deepEqual(picked.addressed.map(item=>item.filmId),['film:tmdb:300','film:tmdb:301','film:tmdb:302'],'a due core item, a new Film behind its anchor row and then a Film without its title are addressed by film_id');
  assert.ok(picked.addressed.every(item=>item.personal===true),'a known unsettled occurrence is a positive fact');
+ {
+  const outstanding=await D.outstandingWatchlistCore(w.env,{now:clock(),occurrences});
+  assert.ok(outstanding.some(item=>item.filmId==='film:tmdb:304'),'Person skip still sees a backed-off Watchlist core as outstanding');
+  assert.equal(outstanding.some(item=>item.filmId==='film:tmdb:302'),false,'a ready core with only its title missing is not outstanding');
+  assert.equal(picked.addressed.some(item=>item.filmId==='film:tmdb:304'),false,'the pick still excludes the backed-off Film');
+ }
  // B: terminal core is not readiness. A terminal-but-EMPTY core with another source's core still due stays an obligation; a Film with usable fields and a terminal core earns no precedence for another due core
  {
   const x=world();
@@ -435,7 +444,7 @@ const faulty=(env,pattern)=>({DB:new Proxy(env.DB,{get(target,prop){if(prop==='p
  assert.deepEqual((await D.dueFilms(w.env,{now:clock(),window:3,universal:true,occurrences:{state:'unknown'}})).addressed,[]);
  assert.deepEqual((await D.dueFilms(w.env,{now:clock(),window:3,universal:true,occurrences:{state:'absent'}})).addressed,[]);
  // a Film skipped in this run is not addressed again
- assert.deepEqual((await D.dueFilms(w.env,{now:clock(),window:3,universal:true,occurrences,skip:new Set(['film:tmdb:300'])})).addressed.map(item=>item.filmId),['film:tmdb:301']);
+ assert.deepEqual((await D.dueFilms(w.env,{now:clock(),window:3,universal:true,occurrences,skip:new Set(['film:tmdb:300'])})).addressed.map(item=>item.filmId),['film:tmdb:301','film:tmdb:302']);
  // the flag off: no addressed selection at all (the scoped behaviour)
  assert.deepEqual((await D.dueFilms(w.env,{now:clock(),window:3,universal:false,occurrences})).addressed,[]);
  // the blocked rows are reported for the existing durable deferral exactly as before
@@ -570,7 +579,7 @@ const faulty=(env,pattern)=>({DB:new Proxy(env.DB,{get(target,prop){if(prop==='p
 
 // ---------------------------------------------------------------- G. the real drain loop ----------------------------------------------------------------
 const res=(status,body='',headers={})=>({status,ok:status>=200&&status<300,headers:{get:name=>headers[String(name).toLowerCase()]??null},text:async()=>body,body:null});
-const movie=(id)=>({id,release_date:'1999-03-30',runtime:100,overview:'s'+id,poster_path:'/p.jpg',genres:[{id:18,name:'G'}],credits:{cast:[{id:id*1000,name:'A0',order:0}],crew:[{id:id*10+1,name:'D',job:'Director'}]},translations:{translations:[{iso_639_1:'ru',iso_3166_1:'RU',data:{title:'Т'+id,overview:''}}]},images:{posters:[]}});
+const movie=(id)=>({id,release_date:'1999-03-30',runtime:100,overview:'s'+id,poster_path:'/p.jpg',genres:[{id:18,name:'G'}],credits:{cast:[{id:id*1000,name:'A0',order:0}],crew:[{id:id*10+1,name:'D',job:'Director'}]},translations:{translations:[{iso_639_1:'ru',iso_3166_1:'RU',data:{title:'Т'+id,overview:''}}]},images:{posters:[]},...(id===127?{alternative_titles:{titles:[{iso_3166_1:'RU',title:'Прокатное127'},{iso_3166_1:'US',title:'Other127'}]}}:{})});
 function upstream({onFilm=null}={}){
  const calls=[];
  const impl=async url=>{
@@ -583,6 +592,69 @@ function upstream({onFilm=null}={}){
 }
 const drain=(w,fetchImpl,over={})=>D.drain(w.env,{runId:'run-'+(tick++)+'-'+Math.random().toString(16).slice(2,8),clock,tools:{},fetchImpl,...over});
 const enriched=file=>rows(file,'SELECT film_id FROM film_metadata ORDER BY updated_at,film_id').map(row=>row.film_id);
+// ---- ADR 0286: a recent Watchlist add is addressed for identity, core, titles AND credits, ahead of the backlog, after its showings receipt settled. ----
+const lbPage=(code,tmdbId,cast)=>`<html><head><link rel="shortlink" href="https://boxd.it/${code}"><link rel="canonical" href="https://letterboxd.com/film/f-${code}/"><meta property="og:title" content="F (1999)"><script type="application/ld+json">${JSON.stringify({name:'F',year:1999,director:[{name:'Lana',url:'/director/lana/'}],actor:Array.from({length:cast},(_,i)=>({name:'Actor '+i,url:`/actor/a-${i}/`}))})}</script></head><body><div data-tmdb-id="${tmdbId}" data-tmdb-type="movie"></div></body></html>`;
+const lbTools={attr:(tag,name)=>new RegExp(name+'="([^"]*)"').exec(tag)?.[1]??'',extractYear:text=>Number(/\((\d{4})\)/.exec(String(text))?.[1])||null,
+ parseFilm:html=>{const meta=JSON.parse(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/.exec(html)[1]),person=(list,role)=>list.map(item=>({id:role+'/'+item.url.split('/')[2],name:item.name,original:item.name}));
+  return {creditsComplete:true,original:meta.name,year:meta.year,runtime:null,synopsis:null,poster:null,genres:[],directors:person(meta.director,'director'),actors:person(meta.actor,'actor')};}};
+// A Watchlist change of one added lid, committed at `at`, that is (or is no longer) a member of the current list.
+const addedChange=(lid,at,{version=1,member=true}={})=>`INSERT INTO watchlist_staging (snapshot_id,attempt_id,expected_count,expected_sha256,started_at) VALUES ('snap-${version}','a-${version}',1,'${'a'.repeat(64)}','${at}');INSERT INTO watchlist_snapshot (snapshot_id,version,scan_id,observed_at,committed_at,film_count,list_sha256,prev_version) VALUES ('snap-${version}',${version},'scan','${at}','${at}',1,'${'a'.repeat(64)}',${version-1});INSERT INTO watchlist_change (snapshot_id,kind,lid,ordinal) VALUES ('snap-${version}','added','${lid}',0);${member?`INSERT INTO watchlist_member (snapshot_id,ordinal,lid,title,url) VALUES ('snap-${version}',0,'${lid}','F','https://boxd.it/${lid}');`:''}UPDATE watchlist_current SET version=${version},snapshot_id='snap-${version}',list_sha256='${'a'.repeat(64)}',film_count=1,revision=revision+1;`;
+const addedFilm=(id,lid)=>tmdbFilm(id)+`INSERT INTO film_external_id VALUES ('film:tmdb:${id}','letterboxd','${lid}',1,0,NULL);`;
+const settledReader=async()=>({ok:true,present:true,films:[],complete:true,unresolved:0}); // the showings receipt of the add is settled: no occurrence lists the Film
+async function recentWorld({cast=3,addedAt=T,member=true}={}){
+ const w=world(),backlog=[141,142,143,144,145,146];
+ sql(w.file,backlog.map(tmdbFilm).join('')+addedFilm(540,'abc')+addedChange('abc',addedAt,{member}));
+ const held=await lease(w);
+ for(const signal of await S.runnableSignals(w.env,{now:clock(),limit:100}))await S.consumeSignal(w.env,{signal,generation:generationOf(w.file),leaseId:held,now:clock()});
+ await S.releaseLease(w.env,{leaseId:held,now:clock()});
+ sql(w.file,"UPDATE catalog_enrichment_state SET due_since='2026-12-01T00:00:00.000Z' WHERE film_id<>'film:tmdb:540';UPDATE catalog_enrichment_state SET due_since='2026-12-04T00:00:00.000Z' WHERE film_id='film:tmdb:540';");
+ const base=upstream(),order=[];
+ const up=async(url,init)=>{
+  url=String(url);
+  if(url==='https://boxd.it/abc')return res(301,'',{location:'https://letterboxd.com/film/f-abc/'});
+  if(url==='https://letterboxd.com/film/f-abc/')return res(200,lbPage('abc',540,cast));
+  const got=await base(url,init),id=/movie\/(\d+)/.exec(url)?.[1];if(id&&!order.includes(Number(id)))order.push(Number(id));return got;
+ };
+ return {w,up,order};
+}
+const creditsOf=file=>rows(file,"SELECT COUNT(*) AS n FROM film_person_credit WHERE film_id='film:tmdb:540'")[0].n;
+const creditRows=file=>state(file,'film:tmdb:540').filter(row=>row.part==='credits').map(row=>row.source+':'+row.status);
+const addressedOf=async w=>(await D.dueFilms(w.env,{now:clock(),universal:true,occurrences:{state:'present',films:new Set(),ordered:[],complete:true}})).addressed.map(item=>item.filmId);
+const recentDrain=(w,up,over={})=>drain(w,up,{tools:lbTools,handoff:settledReader,...over});
+{ // a new add: the whole of it in its first addressed steps, before any backlog Film
+ const {w,up,order}=await recentWorld();
+ let guard=0,out;
+ do{out=await recentDrain(w,up,{maxFilms:1});guard++;}while(creditsOf(w.file)<4&&guard<3);
+ assert.equal(creditsOf(w.file),4,'director and cast are stored: '+JSON.stringify(creditRows(w.file)));
+ assert.ok(!order.some(id=>id!==540),'no backlog Film was fetched first');
+ assert.deepEqual(rows(w.file,"SELECT value FROM film_localization_source WHERE film_id='film:tmdb:540' AND source='tmdb'"),[{value:'Т540'}]);
+ assert.deepEqual(await addressedOf(w),[],'nothing of it is due: it leaves the addressed set');
+}
+{ // the stuck shape: core and titles settled, only the credits rows left due, no occurrence
+ const {w,up}=await recentWorld();
+ await recentDrain(w,up,{maxFilms:1});
+ sql(w.file,"DELETE FROM film_person_credit WHERE film_id='film:tmdb:540';UPDATE catalog_enrichment_state SET status='due',reason=NULL,expected_json=NULL,retry_at=NULL WHERE film_id='film:tmdb:540' AND part='credits' AND source='letterboxd';");
+ assert.deepEqual(await addressedOf(w),['film:tmdb:540']);
+ const out=await recentDrain(w,up,{maxFilms:1});
+ assert.equal(out.counts.addressed,1,JSON.stringify(out.counts));
+ assert.equal(creditsOf(w.file),4);
+}
+{ // parked, held, old and removed: not addressed
+ for(const [label,options,change] of [['future retry',{},"UPDATE catalog_enrichment_state SET retry_at='2027-06-01T00:00:00.000Z' WHERE film_id='film:tmdb:540';"],['held',{},"UPDATE catalog_enrichment_state SET held=1 WHERE film_id='film:tmdb:540';"],['older than the window',{addedAt:new Date(Date.parse(T)-D.RECENT_ADD_MS-60000).toISOString()},''],['no longer a member',{member:false},'']]){
+  const {w}=await recentWorld(options);
+  if(change)sql(w.file,change);
+  assert.deepEqual(await addressedOf(w),[],label);
+ }
+}
+{ // a large cast never blows the slice: the steps hand over and resume, and the add still ends complete
+ const {w,up}=await recentWorld({cast:120});
+ const budget={...D.BUDGET,statements:1500,handoverAt:900,reserve:200};
+ let guard=0,out;const spent=[];
+ do{out=await recentDrain(w,up,{budget,maxFilms:1});spent.push(out.counts.statements);guard++;}while(creditsOf(w.file)<121&&guard<20);
+ assert.equal(creditsOf(w.file),121,JSON.stringify(spent));
+ assert.ok(guard>1&&spent.every(n=>n<budget.statements),JSON.stringify(spent));
+ console.log('ADR 0286 large cast',JSON.stringify({runs:guard,statements:spent}));
+}
 {
  // The proof belongs to one pick, not to each inbox row or to the lifetime of the binding.
  const w=world(),probes=[];
@@ -703,6 +775,12 @@ const enriched=file=>rows(file,'SELECT film_id FROM film_metadata ORDER BY updat
  assert.equal(first.stop,'handover');
  assert.ok(first.counts.addressed>=1,'the pick was an addressed obligation');
  assert.equal(order[0],127,'the unfinished obligation is worked FIRST although six Films are due earlier');
+ // ADR 0279: the SAME addressed step fetches the TMDB and Wikidata titles right after core, so coverage is not judged without them and they do not wait in the FIFO backlog.
+ console.log('ADR 0279 addressed Film step',JSON.stringify({statements:first.counts.statements,requests:first.counts.requests,units:first.counts.units}));
+ assert.deepEqual(state(a.file,'film:tmdb:127').filter(row=>row.part==='localization').map(row=>[row.source,row.status]).sort(),[['tmdb','complete'],['wikidata','complete_with_gaps']]);
+ assert.deepEqual(rows(a.file,"SELECT source,value FROM film_localization_source WHERE film_id='film:tmdb:127' AND source='tmdb'"),[{source:'tmdb',value:'Т127'}]);
+ // ADR 0279: the other Russian distribution title is an alias (a search input); the stored title source is unchanged.
+ assert.deepEqual(rows(a.file,"SELECT kind,value FROM film_alias WHERE film_id='film:tmdb:127'"),[{kind:'alternative_ru',value:'Прокатное127'}]);
  // work-conserving: the next runs continue with the ordinary paged work and finish everything; no Film is lost
  let guard=0,last;
  do{last=await drain(a,upA,{budget,maxFilms:2,handoff});guard++;}while(last.stop==='handover'&&guard<12);
@@ -744,6 +822,139 @@ const enriched=file=>rows(file,'SELECT film_id FROM film_metadata ORDER BY updat
   assert.equal(orderP[0],128,'the Watchlist Film is fetched before the Person inbox and before the earlier-due backlog');
   assert.ok(upP.calls.some(url=>/movie\/128/.test(url)),'core is fetched in this Workflow step slice, not starved by Person signals');
   assert.ok(rows(p.file,"SELECT film_id FROM film_metadata WHERE film_id='film:tmdb:128'").length>=1,'usable core is written before Person drain resumes');
+ }
+ // Watchlist first-core: after a core fetch error the next C1 tick still writes film_metadata before the ten-minute fixture clock ends (04:30 Madrid 22 Dec 2026: 1/5/15 deferral put retry_at past the ceiling).
+ {
+  const CLOSED_MS=Date.parse('2026-12-22T03:32:01.000Z');
+  const CEILING_MS=10*60*1000;
+  let nowMs=CLOSED_MS;
+  const slaClock=()=>new Date(nowMs).toISOString();
+  const w=world();
+  sql(w.file,tmdbFilm(1280608));
+  sql(w.file,`INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('person',1,1,1,'${slaClock()}');`);
+  let blows=0;
+  const calls=[];
+  const impl=async url=>{
+   url=String(url);calls.push(url);
+   if(url.startsWith('https://api.themoviedb.org/')){
+    if(blows===0){blows++;throw new Error('injected core fetch error');}
+    const id=Number(/movie\/(\d+)/.exec(url)[1]);
+    return res(200,JSON.stringify(movie(id)));
+   }
+   if(url.startsWith('https://query.wikidata.org/'))return res(200,JSON.stringify({results:{bindings:[]}}));
+   throw new Error('unexpected '+url);
+  };
+  const handoff=async()=>({ok:true,present:true,films:[{filmId:'film:tmdb:1280608',dueAt:new Date(CLOSED_MS).toISOString()}],complete:true,unresolved:0});
+  const run=()=>D.drain(w.env,{runId:'sla-core-'+(tick++),clock:slaClock,tools:{},fetchImpl:impl,handoff});
+  let metadata=0;
+  for(let i=0;i<5&&metadata===0;i++){
+   if(i>0)nowMs+=2*60*1000;
+   assert.ok(nowMs-CLOSED_MS<CEILING_MS,'still inside the 10-minute fixture clock before tick '+(i+1));
+   await run();
+   const retry=rows(w.file,"SELECT retry_at FROM catalog_enrichment_state WHERE film_id='film:tmdb:1280608' AND part='core' AND source='tmdb'")[0];
+   if(metadata===0&&retry?.retry_at)assert.ok(Date.parse(retry.retry_at)-nowMs<=1000,'Watchlist first-core retries on the next tick, not in 5 or 15 minutes: '+retry.retry_at);
+   metadata=rows(w.file,"SELECT film_id FROM film_metadata WHERE film_id='film:tmdb:1280608'").length;
+  }
+  assert.equal(blows,1,'the first TMDB core fetch failed once');
+  assert.equal(metadata,1,'after that error a C1 tick writes film_metadata before the 10-minute fixture clock ends');
+  assert.ok(nowMs-CLOSED_MS<CEILING_MS,'the write is inside the fixture clock');
+  assert.ok(calls.filter(url=>/movie\/1280608/.test(url)).length>=2,'TMDB is asked again after the error');
+  console.log('AIR-815 D7 core-fetch retry: first TMDB fetch error, film_metadata written at T+'+Math.round((nowMs-CLOSED_MS)/1000)+'s (ceiling 600s) film:tmdb:1280608');
+ }
+ // Persistent TMDB throw (the 04:30 miss): production maxFilms Infinity must not re-pick the Film as ordinary live and leave retry_at at 15 min · 2^(streak−1).
+ {
+  const CLOSED_MS=Date.parse('2026-12-22T03:32:01.000Z');
+  const CEILING_MS=10*60*1000;
+  let nowMs=CLOSED_MS;
+  const slaClock=()=>new Date(nowMs).toISOString();
+  const w=world();
+  sql(w.file,tmdbFilm(1280608));
+  sql(w.file,`INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('person',1,1,1,'${slaClock()}');`);
+  let blows=0;
+  const impl=async url=>{
+   url=String(url);
+   if(url.startsWith('https://api.themoviedb.org/')){blows++;throw new Error('injected persistent core fetch error');}
+   if(url.startsWith('https://query.wikidata.org/'))return res(200,JSON.stringify({results:{bindings:[]}}));
+   throw new Error('unexpected '+url);
+  };
+  const handoff=async()=>({ok:true,present:true,films:[{filmId:'film:tmdb:1280608',dueAt:new Date(CLOSED_MS).toISOString()}],complete:true,unresolved:0});
+  for(let i=0;i<5;i++){
+   if(i>0)nowMs+=2*60*1000;
+   assert.ok(nowMs-CLOSED_MS<CEILING_MS,'still inside the 10-minute fixture clock before persistent tick '+(i+1));
+   await D.drain(w.env,{runId:'sla-core-persist-'+(tick++),clock:slaClock,tools:{},fetchImpl:impl,handoff});
+   const retry=rows(w.file,"SELECT retry_at FROM catalog_enrichment_state WHERE film_id='film:tmdb:1280608' AND part='core' AND source='tmdb'")[0];
+   assert.ok(retry?.retry_at,'persistent throw still records a TMDB core retry_at');
+   assert.ok(Date.parse(retry.retry_at)-nowMs<=1000,'persistent Watchlist first-core throw keeps retry_at at now, not +60 min: '+retry.retry_at);
+   assert.equal(rows(w.file,"SELECT film_id FROM film_metadata WHERE film_id='film:tmdb:1280608'").length,0,'a persistent TMDB throw writes no film_metadata');
+  }
+  assert.ok(blows>=5,'TMDB is asked on every tick while the throw persists');
+  console.log('AIR-815 D7 persistent core-fetch throw: retry_at stayed at now across 5 ticks, blows='+blows+' film:tmdb:1280608');
+ }
+ // AIR-815 16:30 22 Dec 2026: dual-anchor Watchlist first-core (snm0 / film:tmdb:755679). #1877 retried Letterboxd immediately; ADR 0211 still withheld TMDB fill for 72 h, so film_metadata never wrote inside ten minutes.
+ {
+  const CLOSED_MS=Date.parse('2026-12-22T15:32:08.723Z');
+  const CEILING_MS=10*60*1000;
+  let nowMs=CLOSED_MS;
+  const slaClock=()=>new Date(nowMs).toISOString();
+  const dual=id=>tmdbFilm(id)+`INSERT INTO film_external_id VALUES ('film:tmdb:${id}','letterboxd','snm0',1,0,NULL);`;
+  const impl=async url=>{
+   url=String(url);
+   if(url.startsWith('https://boxd.it/')||url.startsWith('https://letterboxd.com/'))return res(503);
+   if(url.startsWith('https://api.themoviedb.org/')){const id=Number(/movie\/(\d+)/.exec(url)[1]);return res(200,JSON.stringify(movie(id)));}
+   if(url.startsWith('https://query.wikidata.org/'))return res(200,JSON.stringify({results:{bindings:[]}}));
+   throw new Error('unexpected '+url);
+  };
+  const slaTools={parseFilm:()=>{throw new Error('letterboxd page not expected on 503');}};
+  {
+   const w=world();
+   sql(w.file,dual(755679));
+   const handoff=async()=>({ok:true,present:true,films:[{filmId:'film:tmdb:755679',dueAt:new Date(CLOSED_MS).toISOString()}],complete:true,unresolved:0});
+   assert.ok(nowMs-CLOSED_MS<CEILING_MS,'still inside the 10-minute fixture clock');
+   await D.drain(w.env,{runId:'sla-core-tmdb-fill-'+(tick++),clock:slaClock,tools:slaTools,fetchImpl:impl,handoff});
+   assert.equal(rows(w.file,"SELECT film_id FROM film_metadata WHERE film_id='film:tmdb:755679'").length,1,'Watchlist first-core writes film_metadata from TMDB while Letterboxd is 503, inside the 10-minute fixture clock');
+   assert.ok(nowMs-CLOSED_MS<CEILING_MS,'the TMDB fill is inside the fixture clock');
+   const lb=rows(w.file,"SELECT status,pending_since FROM catalog_enrichment_state WHERE film_id='film:tmdb:755679' AND part='core' AND source='letterboxd'")[0];
+   assert.ok(lb?.pending_since,'Letterboxd core stays pending transport');
+   assert.notEqual(lb.status,'complete','Letterboxd is not settled from a 503');
+   console.log('AIR-815 D7 first-core TMDB fill: dual-anchor Letterboxd 503, film_metadata from TMDB at T+'+Math.round((nowMs-CLOSED_MS)/1000)+'s film:tmdb:755679');
+  }
+  {
+   const w=world();
+   sql(w.file,dual(755680));
+   await D.drain(w.env,{runId:'sla-core-tmdb-wait-'+(tick++),clock:slaClock,tools:slaTools,fetchImpl:impl});
+   assert.equal(rows(w.file,"SELECT film_id FROM film_metadata WHERE film_id='film:tmdb:755680'").length,0,'an ordinary dual-anchor Film still waits 72 h for Letterboxd');
+  }
+ }
+ {
+  const w=world();
+  sql(w.file,tmdbFilm(55)+filmRow('film:tmdb:55',{reason:null})+partRow('film:tmdb:55'));
+  const pl=await lease(w);
+  const at='2026-12-22T03:32:01.000Z';
+  const gen=generationOf(w.file);
+  const nowRetry=await D.deferFilm(w.env,{filmId:'film:tmdb:55',leaseId:pl,generation:gen,now:at,nextTick:true});
+  assert.equal(nowRetry,at,'Watchlist first-core deferral is the next tick');
+  const later=await D.deferFilm(w.env,{filmId:'film:tmdb:55',leaseId:pl,generation:gen,now:at});
+  assert.ok(Date.parse(later)-Date.parse(at)>=60000,'ordinary Films keep the 1/5/15 ladder');
+  await S.releaseLease(w.env,{leaseId:pl,now:clock()});
+ }
+ // AIR-815 22:30: a Watchlist core with retry_at in the future is not currently addressed, but Person must still stay pending (g1369: personSignals=150 during backoff, then error_backoff, no core).
+ {
+  const b=world();
+  sql(b.file,tmdbFilm(129)+filmRow('film:tmdb:129',{reason:null,retry:FUTURE})+partRow('film:tmdb:129',{retry:FUTURE})+"DELETE FROM enrichment_signal WHERE kind<>'person_admitted';");
+  sql(b.file,`INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('person',1,1,1,'${T}');`);
+  sql(b.file,[...Array(80)].map((_,i)=>`INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('person:tmdb_actor/${2200+i}','tmdb_actor/${2200+i}',1,'${T}');`).join(''));
+  const pendingBefore=rows(b.file,"SELECT COUNT(*) AS n FROM enrichment_signal WHERE kind='person_admitted' AND state='pending'")[0].n;
+  assert.ok(pendingBefore>=80,'the Person inbox is armed during backoff');
+  const orderB=[];
+  const upB=upstream({onFilm:id=>{if(!orderB.includes(id))orderB.push(id);}});
+  const handoffB=async()=>({ok:true,present:true,films:[{filmId:'film:tmdb:129',dueAt:'2026-12-05T09:00:00.000Z'}],complete:true,unresolved:0});
+  const tightB={...D.BUDGET,window:3,statements:2500,handoverAt:400,reserve:1000,stepEstimate:150};
+  const firstB=await drain(b,upB,{budget:tightB,maxFilms:1,handoff:handoffB});
+  assert.equal(firstB.counts.personSignals,0,'Person inbox stays pending while Watchlist core is backed off');
+  assert.equal(firstB.counts.personErrors,0,'the Person lane was skipped, not failed, during backoff');
+  assert.equal(firstB.counts.addressed,0,'the pick does not fetch a backed-off Film');
+  assert.equal(upB.calls.filter(url=>/movie\/129/.test(url)).length,0,'core is not fetched while retry_at is in the future');
+  assert.ok(['idle','parked','handover'].includes(firstB.stop),'backoff parks or hands over, it does not donate the slice to Person: '+firstB.stop);
  }
  // the same Person inbox still runs when no Watchlist obligation is due
  {

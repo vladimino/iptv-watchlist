@@ -18,12 +18,11 @@ const bucket={
 };
 const review=(slug,rating)=>`<script type="application/ld+json">{"@type":"Review","author":[{"sameAs":"https://letterboxd.com/demo-user/"}],"itemReviewed":{"sameAs":"https://letterboxd.com/film/${slug}/"},"reviewRating":{"ratingValue":${rating}}}</script>`;
 // Per-film page behavior by slug: a number is the owner's rating, 'none' a page without the owner's rating, 404, 403 or 429.
-const pages=new Map();let diaryPage=null;
-const diaryRow=(lid,stars,date)=>{const [y,m,d]=date.split('-');return `<tr class="diary-entry-row"><td><a href="/demo-user/diary/films/for/${y}/${m}/${d}/">${d}</a></td><td><div data-postered-identifier="{&quot;lid&quot;:&quot;${lid}&quot;}"></div></td><td>${stars?`<span class="rating rated-${stars}"></span>`:''}</td></tr>`;};
+const pages=new Map();let diaryFeed=null;
 const ctx=vm.createContext({Response,Request,URL,Date,Map,Set,JSON,TextEncoder,Uint8Array,AbortSignal,crypto:webcrypto,console,setTimeout:fn=>fn(),fetch:async url=>{
  url=String(url);fetches.push(url);
  if(url.includes('/films/'))return {ok:false,status:403,text:async()=>'<title>Just a moment...</title>'};
- if(url.includes('/diary/'))return diaryPage?{ok:true,status:200,text:async()=>diaryPage}:{ok:false,status:403,text:async()=>'<title>Just a moment...</title>'};
+ if(url.includes('/rss/'))return diaryFeed?{ok:true,status:200,text:async()=>diaryFeed}:{ok:false,status:403,text:async()=>'<title>Just a moment...</title>'};
  const slug=url.match(/\/film\/([a-z0-9-]+)\/$/)?.[1],page=pages.get(slug);
  if(page===403||page===429)return {ok:false,status:page,text:async()=>'<title>Just a moment...</title>'};
  if(typeof page==='number')return {ok:true,status:200,text:async()=>review(slug,page)};

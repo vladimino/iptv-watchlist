@@ -109,14 +109,13 @@ const ROUTES=['/api/programme','/api/watchlist'];
 const parse=r=>JSON.parse(r.text);
 const REFUSAL={held:'film_person_held','unknown-row':'film_person_unavailable','unknown-table':'film_person_unavailable','unknown-read':'film_person_unavailable'};
 
-// 1. ADR 0162: the existing runtime (frozen R2 mirror) answers only for a domain that is not installed AND explicitly opted in (the local stand-in);
-// legacy, r2 and prepared with the production strictness are refused (503) and never read the mirror.
+// 1. ADR 0162: a domain that is not installed answers only with the explicit opt-in (the local stand-in); legacy, r2 and prepared with the production strictness are refused (503).
+// AIR-819: no state reads the R2 mirror. The stand-in has no canonical title, so the document title stays and a leftover mirror title is not applied.
 if(ONLY!=='mutant'){
  seed();
- const base={};for(const route of ROUTES){seed();base[route]=await ask(route,{FILM_PERSON_DB_OPTIONAL:'standin'});assert.equal(base[route].status,200,route);assert.ok(reads.includes('titles.json'),route+' reads the R2 mirror with no database (stand-in)');}
+ const base={};for(const route of ROUTES){seed();base[route]=await ask(route,{FILM_PERSON_DB_OPTIONAL:'standin'});assert.equal(base[route].status,200,route);assert.ok(!reads.includes('titles.json'),route+' does not read the R2 mirror with no database (stand-in)');}
  const shown=parse(base['/api/watchlist']).films;
- assert.equal(shown.find(f=>f.id==='zzlid1').title,'Один','the cached title is applied');
- assert.equal(shown.find(f=>f.id==='zzmis4').title,'Original Four','a tmdb mismatch is not applied');
+ assert.equal(shown.find(f=>f.id==='zzlid1').title,'Original One','the leftover mirror title is not applied');
  for(const route of ROUTES){seed();reads.length=0;const r=await ask(route,{});assert.equal(r.status,503,route+' without a database and without the opt-in');assert.ok(!reads.includes('titles.json'),'no mirror read');}
  for(const state of ['legacy','r2','prepared'])for(const route of ROUTES){
   seed();reads.length=0;const r=await ask(route,{DB:standin(database(state),state)});
@@ -130,6 +129,9 @@ if(ONLY!=='mutant'){
  const reader=vm.runInContext('CanonicalCatalogReader',ctx);
  const map=await reader.catalogTitlesFromD1({DB:standin(database('open'),'open')},FILMS,{mode:'d1',state:'open',generation:2});
  assert.equal(map.zzlid1.title,'Один');
+ // Parity with the former mirror: D1 returns every record the mirror of the same facts holds, field for field.
+ const former=titlesJson();assert.ok(Object.keys(former).length>=6);
+ for(const [id,record] of Object.entries(former))assert.deepEqual(JSON.parse(JSON.stringify(map[id]??null)),record,id+': D1 equals the former titles.json record');
  assert.equal(map['tmdb_4102'].title,'Два','a tmdb-spelled Film resolves');
  assert.equal(map.zznum5.title,'Пять');
  assert.equal(typeof map.zznum5.tmdbId,'number','a numeric document tmdbId stays numeric');
@@ -265,16 +267,31 @@ if(ONLY!=='mutant'){
  const moved=registry.filter(entry=>entry.moved).map(entry=>entry.name);
  for(const name of ['GET /api/programme titles.json','GET /api/watchlist titles.json'])assert.ok(moved.includes(name),name);
  assert.ok(registry.filter(entry=>entry.class==='exception').every(entry=>!entry.moved),'an exception is never "moved"');
- const accounted=new Set(registry.map(entry=>entry.file));
- // Not runtime readers of a mirror: the importer, backfill and diagnostic code, a text label, and the reader itself.
- // AIR-980: the O5 dictionary-demotion operator that once named `people.json` as a frozen cache is deleted; nothing here is a remaining-reader.
- const OTHER=new Set(['src/enrichment-projection.js','src/domain/film-person-backfill.js','src/domain/film-person-reader.js','src/canonical-catalog-reader.js','src/admin/letterboxd-archive-view.js','src/domain/film-person-diagnostics.js','src/person-dictionary-demotion.js']);
+ // AIR-819: every code line under src/ that quotes a mirror name, by file and count. The readers are gone; what is left is the writers' own read-modify-write and mirror publication
+ // (retired by AIR-820), two record names of the diagnostics export, and offline modules. A new line fails here: read the owning D1 domain (CanonicalCatalogReader) instead of the mirror.
+ // A line removed by a later card lowers its number in the same change.
+ const NAMED={
+  'src/worker.js':{writers:9},// the put lock, metadataSyncStep and the EPG localization step
+  'src/metadata-cache.js':{writers:1},// MIRROR_KEY of the metadata cache mirror object
+  'src/enrichment.js':{exportNames:4},// the record names of GET /api/enrichment/diagnostics/export?group=global; the values are D1
+  'src/canonical-catalog-reader.js':{registry:0},// the registry names carry the mirror inside a longer text
+  'src/enrichment-projection.js':{label:1},// a provenance label of the retired projector; the store is passed in
+  'src/domain/film-person-backfill.js':{offline:2},'src/domain/film-person-reader.js':{offline:1},// not bundled
+ };
  const walk=dir=>fs.readdirSync(dir,{withFileTypes:true}).flatMap(e=>e.isDirectory()?walk(dir+'/'+e.name):[dir+'/'+e.name]);
- const found=walk('src').filter(file=>file.endsWith('.js')&&/['"`](titles|people|metadata)\.json['"`]/.test(fs.readFileSync(file,'utf8')));
- assert.deepEqual(found.filter(file=>!accounted.has(file)&&!OTHER.has(file)),[],'a source file names a mirror but is neither in the registry nor a documented non-reader');
- // The routes use the gate for both consumers; the bundle carries the module.
+ const QUOTED=/['"`](?:titles|people|metadata)\.json['"`]/;
+ const codeLines=text=>text.split('\n').filter(line=>!/^\s*(?:\/\/|\*)/.test(line)&&QUOTED.test(line));
+ const found=Object.fromEntries(walk('src').filter(file=>file.endsWith('.js')).map(file=>[file,codeLines(fs.readFileSync(file,'utf8')).length]).filter(([,count])=>count));
+ assert.deepEqual(found,Object.fromEntries(Object.entries(NAMED).map(([file,kinds])=>[file,Object.values(kinds).reduce((sum,count)=>sum+count,0)]).filter(([,count])=>count)),'a source line names an R2 mirror outside the recorded writers and labels');
+ // The Worker reads a mirror only inside the two writer steps, and only while that step may still write it (`freeze?{}:`).
  const text=fs.readFileSync('src/worker.js','utf8');
- assert.equal((text.match(/await localizedTitleStore\(env,pinned,gate,/g)||[]).length,2);
+ const loads=text.split('\n').filter(line=>/loadJSON\([^)]*['"`](?:titles|people|metadata)\.json/.test(line));
+ assert.equal(loads.length,4,'two writer steps, two mirrors each');
+ for(const line of loads)assert.match(line,/=freeze\?\{\}:await loadJSON\(env,'(?:titles|people)\.json'\)\|\|\{\};/,'a mirror load outside the frozen writer steps');
+ const step=(from,to)=>{const start=text.indexOf(from),end=text.indexOf(to,start);assert.ok(start>0&&end>start,from);return text.slice(start,end);};
+ const inSteps=step('async function metadataSyncStep(','\nasync function ')+step('async function epgSync','\nasync function letterboxdTmdbOf(');
+ for(const line of loads)assert.ok(inSteps.includes(line),'a mirror load outside metadataSyncStep and epgSync');
+ assert.equal(/localizedTitleStore/.test(text),false,'the R2 title store is gone');
  assert.ok(fs.readFileSync('build.mjs','utf8').includes("scopedReplacing('src/canonical-catalog-reader.js','CanonicalCatalogReader'"));
 }
 fs.rmSync(root,{recursive:true,force:true});

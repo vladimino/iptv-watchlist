@@ -1,5 +1,6 @@
 // AIR-976 / ADR 0267: numbered 0091, nullable published_epg_generation.discovery_replayed_at. Offline scratch sqlite only.
 // Number 0091 assigned by the Product Owner on 21 Dec 2026. Assignment is not an apply GO. Not applied.
+import {STAGE_A_OPEN_SQL} from './stage-a-consumed.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {migrated, sql} from './prediction-d1-flow-lib.mjs';
@@ -54,6 +55,7 @@ for (const [label, statement] of [
 
 // A populated v90: rows, pins and slots survive, every constraint and index of the table is unchanged, and nothing is marked or backfilled.
 const full = copyOf(v90);
+exec(full, STAGE_A_OPEN_SQL);
 exec(full, `INSERT INTO published_epg_generation (programme_run_id,phase,published_at,payload_sha256,created_at) VALUES ('run-a','published','2026-12-20T00:00:00Z','x','2026-12-20T00:00:00Z'),('run-b','published','2026-12-21T00:00:00Z','x','2026-12-21T00:00:00Z');
  UPDATE published_epg_authority SET mode='d1',cutover='open',programme_run_id='run-b',generation=2,watchlist_generation=2;
  INSERT INTO published_epg_show (programme_run_id,film_id,channel_id,start_ms,end_ms,channel,basis,match_reason) VALUES ('run-a','tmdb_1001','c1',1000,2000,'C','discovery','slot'),('run-b','tmdb_1002','c2',3000,4000,'C','discovery','slot');`);
@@ -85,7 +87,7 @@ assert.equal(sql(full, "SELECT discovery_replayed_at AS at FROM published_epg_ge
 fails(full, 'UPDATE schema_contract SET version=90 WHERE id=1;', 'no downgrade');
 
 {
- const chain = migrated();
+ const chain = migrated(91);
  assert.equal(version(chain), 91);
  assert.equal(hasMark(chain), true);
  assert.deepEqual(names(chain).filter(n => !names(full).includes(n)), [], 'the full chain carries the same objects as the numbered apply');

@@ -6,6 +6,7 @@ import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import {webcrypto} from 'node:crypto';
 import {scoped,scopedImports} from '../scripts/bundle-scope.mjs';
+import {standinLiveReader} from './support/admin-live-standin.mjs';
 
 const routeSource = fs.readFileSync('src/admin/film-title-route.js', 'utf8');
 assert.match(routeSource, /etagMatches/);
@@ -59,7 +60,7 @@ const context = vm.createContext({Response, Request, Headers, URL, URLSearchPara
   FILM_TITLE_DICTIONARY: [{id: 'd5', tmdbId: '555', original: 'Dict Film', title: DICTIONARY, sources: ['https://www.wikidata.org/wiki/Q1'], aliases: ['Из словаря'], status: 'verified'}],
   PERSON_NAME_DICTIONARY: [],
   fetch: async () => { throw new Error('no outbound request'); }});
-for (const file of ['src/domain/film-person.js', 'src/domain/film-title-review.js', 'src/domain/prediction-versions.js', 'src/domain/film-history.js', 'src/domain/prediction-quality.js', 'src/sources.js', 'src/discovery.js', 'src/domain/prediction-confidence.js', 'src/enrichment.js', 'src/letterboxd-diary.js', 'src/filter-presets.js']) vm.runInContext(fs.readFileSync(file, 'utf8'), context);
+for (const file of ['src/domain/film-person.js', 'src/domain/film-title-review.js', 'src/domain/prediction-versions.js', 'src/domain/film-history.js', 'src/sources.js', 'src/discovery.js', 'src/domain/prediction-confidence.js', 'src/enrichment.js', 'src/letterboxd-diary.js', 'src/filter-presets.js']) vm.runInContext(fs.readFileSync(file, 'utf8'), context);
 vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+scopedImports('src/domain/admin-query.js','AdminQuery','const {normalizeFilmSearchText:fold}=FilmSearch;'), context);
 vm.runInContext(fs.readFileSync('src/admin/read.js', 'utf8'), context);
 vm.runInContext(fs.readFileSync('src/admin/owner-reviews.js', 'utf8'), context);
@@ -84,6 +85,11 @@ function seed({overlay = true} = {}) {
     etags.set(OVERLAY, 'reviews-0');
   }
 }
+// The persisted title variants of the Film: what `film_alias` would hold.
+context.AdminLiveReader = standinLiveReader(() => records.get(programmeKey)?.films || [], {
+  titleOf: () => ({tier: 'reviewed', value: DICTIONARY, source: 'dictionary'}),
+  aliasesOf: () => [{value: 'Из словаря', provenance: {source: 'dictionary'}}, {value: 'Прокатное имя', provenance: {source: 'programme'}}],
+});
 const snapshotText = key => JSON.stringify(records.get(key));
 async function call(path, {method = 'GET', body, headers = {}} = {}) {
   const response = await worker.fetch(new Request(ORIGIN + path, {method, headers, body: body == null ? undefined : JSON.stringify(body)}), env, execution);
@@ -212,10 +218,10 @@ const generationBefore = snapshotText(programmeKey);
   const found = await call('/api/admin/films/film%3Ad5');
   assert.equal(found.body.item.preferred, OWNER);
   assert.ok(found.body.item.aliases.some(alias => alias.value === DICTIONARY));
-  const stalePin = await call('/api/admin/overview?pin=' + encodeURIComponent(pin));
+  const stalePin = await call('/api/admin/people?q=kept&pin=' + encodeURIComponent(pin));
   assert.equal(stalePin.status, 409);
   assert.equal(stalePin.body.error, 'stale_pin');
-  const oldShape = await call('/api/admin/overview?pin=' + encodeURIComponent('1|' + G1 + '|ptr-1|prog-1|titles-1|people-1'));
+  const oldShape = await call('/api/admin/people?q=kept&pin=' + encodeURIComponent('1|' + G1 + '|ptr-1|prog-1|titles-1|people-1'));
   assert.equal(oldShape.status, 400);
   assert.equal(oldShape.body.error, 'invalid_pin');
 }

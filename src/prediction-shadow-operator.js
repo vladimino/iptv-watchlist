@@ -13,7 +13,7 @@
 //   1. Pin the legacy inventory (loader identity, mapping digest, comparison pin) and dry-run it through the real P4 reconciler.
 //   2. Refuse a baseline that does not balance. Bind one snapshot token and one operation. The typed receipt is minted only after
 //      the import traversal confirms the same manifest and the same counts.
-//   3. Check a stored acknowledgement before any write. Import one Film at a time, inside the reviewed statement allowance.
+//   3. Check a stored acknowledgement before any write. Each Film is one guarded batch inside the reviewed statement allowance; Films are planned and committed in small groups that share their keyed reads.
 //   4. On consume, apply journal evidence onto the snapshot artifact or throw before the acknowledgement moves.
 //      only deletion stays unresolved (retry_or_hold and recovery_intent are applied). stage and the auxiliary families stay outside this write.
 import * as SB from './prediction-shadow-backfill.js';
@@ -29,6 +29,19 @@ export class ShadowOperatorError extends Error {
  constructor(code, detail){ super(code + (detail ? ': ' + detail : '')); this.name = 'ShadowOperatorError'; this.code = code; }
 }
 const failed = (code, detail) => new ShadowOperatorError(code, detail);
+const HEX64 = /^[a-f0-9]{64}$/;
+// Close identity pin carried beside a verified operation (not part of the binding digest). Prefer the operation field, then review extra.
+export function closeInventoryDigestOf(operation, extra){
+ if(operation && HEX64.test(String(operation.closeInventoryDigest || ''))) return operation.closeInventoryDigest;
+ if(extra && HEX64.test(String(extra.closeInventoryDigest || ''))) return extra.closeInventoryDigest;
+ return null;
+}
+// Comparison pin the close identity digest was hashed with. Commit snapshot_moved must not remint this the way composeCycle remints compatibility.
+export function closeComparisonOf(operation, extra){
+ if(operation && HEX64.test(String(operation.closeComparison || ''))) return operation.closeComparison;
+ if(extra && HEX64.test(String(extra.closeComparison || ''))) return extra.closeComparison;
+ return null;
+}
 
 // Every P18 family has one disposition. `applied` is reconciled into shadow rows from the journal evidence.
 // `outside_scope` is owned by another gate (G4/P11 for the stage) and is not a shadow write.
@@ -66,7 +79,7 @@ export function goTemplate(operation, receipt){
   names: {bindingDigest: operation.digest, tokenDigest: operation.token.digest, manifestDigest: operation.manifestDigest, receiptDigest: receipt.digest, passId: operation.token.passId, activatedSeq: operation.token.activatedSeq},
   counts: {...operation.counts}, limits: {...operation.limits},
   stop: ['pass_identity_changed', 'fence_epoch_changed', 'binding_mismatch', 'baseline_receipt_mismatch', 'plan_blocked', 'replan_refused', 'ack_unknown', 'ack_transition_invalid', 'applied_vector_invalid', 'applied_vector_mismatch', 'generation_out_of_order', 'owner stop'],
-  recovery: 'Forward reconciliation from the stored prediction_shadow_ack row of this pass. No destructive rollback, no automatic retry, no enable, no marker change. A refused Film is reported and is not skipped.',
+  recovery: 'Forward reconciliation from the stored prediction_shadow_ack row of this pass. No destructive rollback, no automatic retry, no enable, no marker change. P4 unavailable (import_unavailable) is a classified no-write: the artifact row is absent, nothing is imported, and the corpus continues. Every other plan refusal is reported and stops the corpus; it is not skipped.',
   livePreflightStillRequired: ['live control row, both markers, three stream counters and the journal high-water', 'ENABLE (L2) read-back before any snapshot, under its own owner GO', 'a real corpus dry-run whose counts are reviewed before the shadow-write GO', 'exact live binding of this template to that reviewed dry-run; an offline manifest is not that binding'],
   notAuthorizedByThisTemplate: ['ENABLE', 'journal activation', 'live corpus read', 'shadow write', 'marker flip', 'flag change', 'Scheduled Task', 'Access change'],
  };
@@ -85,7 +98,13 @@ export function reviewBaseline({control, sourcePin, baseline, limits}){
  }catch(error){
   return {ok: false, problem: error.code || 'binding_failed', detail: String(error.message || error), receipt: null};
  }
- return {ok: true, token, operation, receipt: null, counts: baseline.counts, extra: baseline.extra, envelopes: {enable: SB.enableEnvelope({control}), shadow: SB.shadowWriteEnvelope({token, manifestDigest: operation.manifestDigest, counts: operation.counts, limits: operation.limits})}};
+ const closeInventoryDigest = closeInventoryDigestOf(null, baseline.extra);
+ const closeComparison = closeComparisonOf(null, baseline.extra);
+ const closePins = {};
+ if(closeInventoryDigest) closePins.closeInventoryDigest = closeInventoryDigest;
+ if(closeComparison) closePins.closeComparison = closeComparison;
+ if(Object.keys(closePins).length) operation = {...operation, ...closePins};
+ return {ok: true, token, operation, receipt: null, counts: baseline.counts, extra: {...(baseline.extra || {}), ...closePins}, envelopes: {enable: SB.enableEnvelope({control}), shadow: SB.shadowWriteEnvelope({token, manifestDigest: operation.manifestDigest, counts: operation.counts, limits: operation.limits})}};
 }
 
 export function completedReceipt(operation, measured){
@@ -94,12 +113,15 @@ export function completedReceipt(operation, measured){
 }
 
 export function historicalInput({filmId, item, operation, sourcePin, resolve, assess, spellingsOf, expected, controlRecords = null}){
+ // The writer requires sourceObservation === token.source. A reminted inventoryPin after
+ // compose is not a different observation unless mapping moved (already fenced).
+ const observation = operation?.token?.source || sourcePin;
  const reconciled = reconcileHolders({film: filmId, holders: item.holders}, {resolve, assess});
  return {
   filmId, expected, holders: item.holders, reconciled,
   identity: {spellings: spellingsOf(filmId)},
-  provider: {recompute: async () => reconcileHolders({film: filmId, holders: item.holders}, {resolve, assess}), sourcePin},
-  sourceObservation: sourcePin,
+  provider: {recompute: async () => reconcileHolders({film: filmId, holders: item.holders}, {resolve, assess}), sourcePin: observation},
+  sourceObservation: observation,
   fence: {control: {journalActive: true, operation}},
   ...(controlRecords ? {controlRecords} : {}),
  };
@@ -111,7 +133,7 @@ async function inventoryPin(ctx){
  if(observed !== ctx.mappingDigest) return {moved: true, observed};
  const identity = await L.readInventoryIdentity(ctx.legacyDb);
  const sourcePin = L.sourcePinOf(identity, ctx.mappingDigest, ctx.compatibility.pin);
- const pin = {identity, mappingDigest: ctx.mappingDigest, readMappingDigest: ctx.readMappingDigest, comparison: ctx.compatibility.pin};
+ const pin = {identity, mappingDigest: ctx.mappingDigest, readMappingDigest: ctx.readMappingDigest, comparison: ctx.compatibility.pin, mappingStartObserved: true};
  return {identity, sourcePin, pin};
 }
 
@@ -121,14 +143,18 @@ function loaderOptions(ctx, pin, limits){
 
 export async function collectItems(options){
  const items = [];
- for await (const item of L.createInventory(options).items) items.push(item);
+ const inventory = L.createInventory(options);
+ for await (const item of inventory.items) items.push(item);
+ // a partial list is never handed on as the corpus: a holdpoint or a stop is a typed failure
+ const report = inventory.report();
+ if(report.status !== 'complete') throw failed('retained_items_incomplete', report.status + (report.reason ? ' ' + report.reason : ''));
  return items;
 }
 
 // One Film. The plan's own statements are the write batch; they are never gathered into one corpus-sized acknowledgement.
-export async function planOneFilm({repo, item, operation, sourcePin, resolve, assess, spellingsOf, controlRecords = null}){
+export async function planOneFilm({repo, item, operation, sourcePin, resolve, assess, spellingsOf, controlRecords = null, current = null}){
  if(!item?.film) return {ok: true, fenced: true, filmId: null, statements: []};
- const current = await repo.readCurrent([item.film]);
+ current = current || await repo.readCurrent([item.film]);
  const expected = expectedFromOutcome(current[item.film]) || {state: 'absent'};
  const input = historicalInput({filmId: item.film, item, operation, sourcePin, resolve, assess, spellingsOf, expected, controlRecords});
  const plan = await repo.planHistoricalImport(input);
@@ -508,8 +534,8 @@ function controlGate(control, films){
  return {problem: null, controlOnly, retry: problems.includes('queue_absent') ? 'retry_absent' : 'checked', recovery: problems.includes('recovery_not_installed') || problems.includes('recovery_revision_absent') ? 'recovery_absent' : 'checked'};
 }
 
-async function* tap(source, sink){
- for await(const item of source){ sink.current = item; yield item; }
+async function* tap(source, sink, seen){
+ for await(const item of source){ sink.current = item; seen.push(item); yield item; }
 }
 
 function seal(body){
@@ -585,7 +611,7 @@ async function verifyArtifact(repo, passId, items){
 async function retainedItems(ctx, pin, control){
  let items;
  if(ctx.snapshotItems !== undefined && ctx.snapshotItems !== null) items = ctx.snapshotItems;
- else items = await collectItems({db: ctx.legacyDb, readObject: ctx.readObject, resolve: ctx.resolve, spellingsOf: ctx.spellingsOf, compatibility: ctx.compatibility, pin});
+ else items = await collectItems(loaderOptions(ctx, pin, ctx.loaderLimits));
  if(!Array.isArray(items) || !control) return items;
  // control-only Films (a recovery intent or a retry record and no prediction holders) are baseline members with an empty holder set: no prediction is invented
  const have = new Set(items.map(it => it?.film));
@@ -624,64 +650,111 @@ async function traverse(ctx, pin, {resume = null, write = false, operation = nul
  const costs = {planned: 0, committed: 0, replay: 0, refused: 0, statements: 0, bytes: 0, reads: 0, readBytes: 0};
  const progress = {};
  let boundary = null;
+ let stopped = null;
+ const flushRef = {current: null};
  const inventory = L.createInventory({...options, resolve: ctx.resolve, onPageAcked: async () => {
+  if(flushRef.current) await flushRef.current();
   const p4 = progress.snapshot ? progress.snapshot() : null;
   const loaderCp = inventory.report().checkpoint;
   if(p4 && loaderCp) boundary = L.dryRunCheckpointOf(loaderCp, p4);
  }});
- let stopped = null;
+ // Films are imported in small groups: one keyed read of the group before and one after, at most IMPORT_PARALLEL Films in flight. A page boundary is taken only after the group is flushed.
+ const pending = [], seen = [];
+ const flush = async () => {
+  if(!pending.length) return;
+  const group = pending.splice(0);
+  await importFilms(ctx, group, {operation, sourcePin, control, costs, onStop: v => { stopped = stopped || v; }, onRow: row => { pageFilms.push(row.filmId); pageIndex.push(row); }});
+  if(typeof ctx.progress === 'function') ctx.progress({films: prefix.length + pageFilms.length, costs: {...costs}});
+ };
+ flushRef.current = flush;
  const onFilm = write ? async ({film, error}) => {
   const item = sink.current;
   if(!item || item.film !== film){ stopped = {problem: 'traversal_mismatch', film}; throw failed('traversal_mismatch', String(film)); }
   if(!film || error) return;
-  const row = await importOneFilm(ctx, {film, item, operation, sourcePin, control, costs, onStop: v => { stopped = v; }});
-  pageFilms.push(film);
-  pageIndex.push(row);
+  pending.push({film, item});
+  if(pending.length >= (ctx.importGroup || IMPORT_GROUP)) await flush();
  } : async ({film}) => { if(sink.current && sink.current.film === film) pageFilms.push(film); };
  let reconcile = null, error = null;
  try{
-  reconcile = await (await import('./film-prediction-reconciler.js')).reconcileCorpus(tap(inventory.items, sink), {resolve: ctx.resolve, assess: ctx.assess, onFilm, resume: p4Resume, progress});
+  reconcile = await (await import('./film-prediction-reconciler.js')).reconcileCorpus(tap(inventory.items, sink, seen), {resolve: ctx.resolve, assess: ctx.assess, onFilm, resume: p4Resume, progress});
+  await flush();
  }catch(e){ error = e; }
  const loader = inventory.report();
  const films = [...prefix, ...pageFilms];
  const artifact = [...prefixIndex, ...pageIndex];
  const checkpoint = write && boundary ? seal({kind: 'import', operationDigest: operation.digest, films, artifact, boundary}) : (boundary || (loader.checkpoint && progress.snapshot ? L.dryRunCheckpointOf(loader.checkpoint, progress.snapshot()) : null));
- return {reconcile, loader, error, stopped, films, artifact, costs, checkpoint, work: loader.work || null};
+ // the items of an unbroken pass ARE the baseline artifact: they are not collected a second time
+ return {reconcile, loader, error, stopped, films, artifact, costs, checkpoint, work: loader.work || null, items: loaderResume ? null : seen};
 }
 
-// One Film: plan, import (one Film's batch), read back its disposition. Used for every inventoried Film and for control-only Films, so there is one import path.
-async function importOneFilm(ctx, {film, item, operation, sourcePin, control, costs, onStop}){
-  const mapped = control?.retry?.mapped?.find(row => row.filmId === film) || null;
+export const IMPORT_GROUP = 40;
+export const IMPORT_PARALLEL = 4;
+const RECOVERY_PROVEN = ['covered_in_place', 'moved_forward', 'none_proven'];
+// One import path for every inventoried Film and for control-only Films: plan the group (keyed reads), then commit exactly each plan in its own guarded batch (the CAS guards refuse a stale plan). The reads of the
+// current pointer before and after, and of the durable digest, are keyed reads of the whole group. A refused plan commits nothing at or after that Film in order. A refused commit lets the commits already in
+// flight finish and starts no new one. The first failure in Film order is the one reported and thrown.
+async function importFilms(ctx, group, {operation, sourcePin, control, costs, onStop, onRow}){
+  const before = await ctx.repo.readCurrent(group.map(g => g.film));
   const recoveryMap = control?.recovery ? recoveryByFilm(control.recovery, sourcePin) : null;
-  const recovery = recoveryMap ? (recoveryMap.get(film) || {mapped: [], revision: control.recovery.revision, absenceProven: true, complete: control.recovery.complete === true, sourceScope: sourcePin.inventoryDigest}) : undefined;
-  const records = control ? {retry: mapped, ...(recovery ? {recovery} : {})} : null;
-  const planned = await planOneFilm({repo: ctx.repo, item, operation, sourcePin, resolve: ctx.resolve, assess: ctx.assess, spellingsOf: ctx.spellingsOf, controlRecords: records});
-  costs.planned++;
-  if(!planned.ok){ onStop(planned); costs.refused++; throw failed(planned.code || 'plan_refused', planned.detail || film); }
-  // `ok: true` does not mean the recovery proof holds: a missing, conflicting or unproven authoritative recovery row (or an unexpected active intent under an absence proof) is a typed stop BEFORE any receipt or acknowledgement
-  if(recovery){
-   const status = planned.plan.recovery?.status;
-   if(status !== 'covered_in_place' && status !== 'moved_forward' && status !== 'none_proven'){
-    onStop({filmId: film, code: 'recovery_not_covered', detail: status + ' ' + (planned.plan.recovery?.blocker || '')}); costs.refused++;
-    throw failed('recovery_not_covered', film + ' ' + status + ' ' + (planned.plan.recovery?.blocker || ''));
-   }
+  const failures = [];
+  const refusedAs = (at, filmId, stop, error) => { costs.refused++; failures.push({at, stop: {...stop, filmId}, error}); };
+  const parallel = async (count, work) => {
+    let next = 0;
+    const worker = async () => {
+      while(next < count){
+        const at = next++;
+        try{ await work(at); }catch(error){ failures.push({at, error}); }
+      }
+    };
+    await Promise.all(Array.from({length: Math.min(ctx.importParallel || IMPORT_PARALLEL, count)}, worker));
+  };
+  const firstFailed = () => failures.reduce((min, f) => Math.min(min, f.at), Infinity);
+  const plans = new Array(group.length), results = new Array(group.length);
+  await parallel(group.length, async at => {
+    if(at > firstFailed()) return;
+    const {film, item} = group[at];
+    const mapped = control?.retry?.mapped?.find(row => row.filmId === film) || null;
+    const recovery = recoveryMap ? (recoveryMap.get(film) || {mapped: [], revision: control.recovery.revision, absenceProven: true, complete: control.recovery.complete === true, sourceScope: sourcePin.inventoryDigest}) : undefined;
+    const records = control ? {retry: mapped, ...(recovery ? {recovery} : {})} : null;
+    const planned = await planOneFilm({repo: ctx.repo, item, operation, sourcePin, resolve: ctx.resolve, assess: ctx.assess, spellingsOf: ctx.spellingsOf, controlRecords: records, current: before});
+    costs.planned++;
+    // P4 unavailable is a classified no-write (artifact absent). The writer already refused the Film; aborting the corpus would treat a counted P4 outcome as an unexpected refusal.
+    if(!planned.ok && planned.code === 'import_unavailable'){ costs.refused++; results[at] = {absent: true}; return; }
+    if(!planned.ok) return refusedAs(at, film, planned, failed(planned.code || 'plan_refused', planned.detail || film));
+    // `ok: true` does not mean the recovery proof holds: a missing, conflicting or unproven authoritative recovery row (or an unexpected active intent under an absence proof) is a typed stop BEFORE any write, receipt or acknowledgement
+    const status = planned.plan.recovery?.status;
+    if(recovery && !RECOVERY_PROVEN.includes(status)) return refusedAs(at, film, {code: 'recovery_not_covered', detail: status + ' ' + (planned.plan.recovery?.blocker || '')}, failed('recovery_not_covered', film + ' ' + status + ' ' + (planned.plan.recovery?.blocker || '')));
+    plans[at] = planned;
+  });
+  const limit = firstFailed();
+  await parallel(Math.min(group.length, limit), async at => {
+    if(!plans[at] || at > firstFailed()) return;
+    const {film} = group[at], planned = plans[at];
+    const res = await ctx.repo.commitHistoricalImport(planned.plan);
+    if(!res.ok) return refusedAs(at, film, {code: res.refusal || res.code, detail: res.detail}, failed(res.refusal || 'import_refused', film));
+    costs.committed += res.wrote ? 1 : 0;
+    costs.replay += res.wrote ? 0 : 1;
+    costs.statements += res.accounting?.statements || planned.statements.length;
+    costs.bytes += res.accounting?.bytes || 0;
+    costs.reads += res.accounting?.reads || 0;
+    costs.readBytes += res.accounting?.readBytes || 0;
+    results[at] = {absent: false};
+  });
+  const done = group.filter((_, at) => results[at]);
+  if(done.length){
+    const after = await ctx.repo.readCurrent(done.map(g => g.film));
+    const durable = await ctx.repo.readDurableDigests(done.map(g => g.film));
+    group.forEach(({film, item}, at) => {
+      if(!results[at]) return;
+      const state = results[at].absent ? {state: 'absent'} : expectedFromOutcome(after[film]) || {state: 'absent'};
+      onRow({filmId: film, digest: holderDigest(item), state: state.state, versionId: state.versionId || null, generationId: state.currentGenerationId || null, durable: durable.get(film)});
+    });
   }
-  const res = await ctx.repo.importHistorical(historicalInput({filmId: film, item, operation, sourcePin, resolve: ctx.resolve, assess: ctx.assess, spellingsOf: ctx.spellingsOf, expected: planned.plan.expected, controlRecords: records}));
-  if(!res.ok){ onStop({filmId: film, code: res.refusal || res.code, detail: res.detail}); costs.refused++; throw failed(res.refusal || 'import_refused', film); }
-  // the FRESH import result carries its own recovery proof: it is checked again, never assumed from the first plan
-  if(recovery && !['covered_in_place', 'moved_forward', 'none_proven'].includes(res.recovery?.status)){
-   onStop({filmId: film, code: 'recovery_not_covered', detail: String(res.recovery?.status)}); costs.refused++;
-   throw failed('recovery_not_covered', film + ' ' + res.recovery?.status);
+  if(failures.length){
+    const first = failures.sort((x, y) => x.at - y.at)[0];
+    if(first.stop) onStop(first.stop);
+    throw first.error;
   }
-  costs.committed += res.wrote ? 1 : 0;
-  costs.replay += res.wrote ? 0 : 1;
-  costs.statements += res.accounting?.statements || planned.statements.length;
-  costs.bytes += res.accounting?.bytes || 0;
-  costs.reads += (res.accounting?.reads || 0) + (planned.accounting?.reads || 0);
-  costs.readBytes += res.accounting?.readBytes || 0;
-  const after = await ctx.repo.readCurrent([film]);
-  const state = expectedFromOutcome(after[film]) || {state: 'absent'};
-  return {filmId: film, digest: holderDigest(item), state: state.state, versionId: state.versionId || null, generationId: state.currentGenerationId || null, durable: (await ctx.repo.readDurableDigests([film])).get(film)};
 }
 
 // The offline cycle. A review binds an operation and does not write. A commit writes one Film at a time and mints the baseline
@@ -702,9 +775,24 @@ export async function runOfflineCycle(ctx){
  if(ctx.commit && !bound) return {phase: 'review', problem: 'operation_required', receipt: null, wrote: false};
  // Every commit uses the reviewed operation. There is no second import path.
  if(bound && ctx.commit){
-  if(sourcePin.inventoryDigest !== bound.token.source.inventoryDigest) return {phase: 'review', problem: 'snapshot_moved', receipt: null, wrote: false};
+  // snapshot_moved pins live identity to the review-close digest, not the opening token source.
+  // extra.inventoryDigest is the loader chain and is a different construction; do not compare it here.
+  // Do not remint identity or comparison on the composeCycle pin: use the pre-compose identity when
+  // the caller captured it, and the stored close comparison. mapping_moved still remints mapping.
+  // Import sourceObservation uses token.source (the identity this fence accepted when close is quiet),
+  // not the post-compose inventoryPin remint.
+  const closeDigest = closeInventoryDigestOf(bound, bound.extra);
+  const closeComparison = closeComparisonOf(bound, bound.extra);
+  const liveIdentity = ctx.inventoryIdentity || opened.identity;
+  const liveComparison = closeComparison || ctx.compatibility.pin;
+  const liveFence = L.sourcePinOf(liveIdentity, ctx.mappingDigest, liveComparison);
+  if(!closeDigest || liveFence.inventoryDigest !== closeDigest) return {phase: 'review', problem: 'snapshot_moved', receipt: null, wrote: false};
   const recomputed = SB.operationBinding({token: bound.token, manifestDigest: bound.manifestDigest, counts: bound.counts, limits: ctx.journalLimits});
   if(recomputed.digest !== bound.digest) return {phase: 'review', problem: 'snapshot_moved', receipt: null, wrote: false};
+  // Import pins the identity the inventory fence already accepted (token.source /
+  // stored close pin). inventoryPin still remints identity after compose; that remint
+  // is not a new observation when mapping did not move. mapping_moved already returned.
+  const importSourcePin = bound.token.source;
   const control = await L.loadControlState({db: ctx.legacyDb, resolve: ctx.resolve, pin, limits: ctx.loaderLimits});
   const openedGate = controlGate(control, null);
   if(openedGate.problem && openedGate.problem !== 'control_film_uninventoried') return {phase: 'review', problem: openedGate.problem, receipt: null, wrote: false, control: openedGate};
@@ -713,10 +801,11 @@ export async function runOfflineCycle(ctx){
    const proof = await ctx.repo.recoveryBaselineProof({revision: control.recovery.revision, cohorts: control.recovery.cohorts || [], intentCount: (control.recovery.facts || []).length});
    if(proof.problem) return {phase: 'review', problem: proof.problem, receipt: null, wrote: false, control: proof};
   }
-  const writePass = await traverse(ctx, pin, {resume: ctx.resume || null, write: true, operation: bound, sourcePin, control});
+  const writePass = await traverse(ctx, pin, {resume: ctx.resume || null, write: true, operation: bound, sourcePin: importSourcePin, control});
   if(writePass.refused) return {phase: 'review', problem: writePass.refused, filmId: writePass.filmId || null, receipt: null, wrote: false};
   const measured = L.baselineCountsOf({reconcile: writePass.reconcile, loader: writePass.loader});
-  const partial = {phase: writePass.loader?.status === 'holdpoint' ? 'holdpoint' : 'import', problem: writePass.stopped?.code || writePass.stopped?.problem || writePass.loader?.status || null, receipt: null, wrote: writePass.costs.committed > 0, checkpoint: writePass.checkpoint, artifact: writePass.artifact, films: writePass.films, costs: {import: writePass.costs, review: writePass.work, statements: writePass.costs.statements, bytes: writePass.costs.bytes}, sourcePin, baseline: measured};
+  const stopped = writePass.stopped;
+  const partial = {phase: writePass.loader?.status === 'holdpoint' ? 'holdpoint' : 'import', problem: stopped?.code || stopped?.problem || (writePass.error ? writePass.error.code || 'import_failed' : writePass.loader?.status) || null, ...(stopped?.filmId || stopped?.film ? {filmId: stopped.filmId || stopped.film} : {}), ...(stopped?.detail != null && stopped.detail !== '' ? {detail: stopped.detail} : writePass.error ? {detail: String(writePass.error.message || writePass.error)} : {}), receipt: null, wrote: writePass.costs.committed > 0, checkpoint: writePass.checkpoint, artifact: writePass.artifact, films: writePass.films, costs: {import: writePass.costs, review: writePass.work, statements: writePass.costs.statements, bytes: writePass.costs.bytes}, sourcePin: importSourcePin, baseline: measured};
   if(writePass.stopped || writePass.error || writePass.loader?.status !== 'complete' || writePass.loader?.coverage?.proven !== true) return partial;
   const gate = controlGate(control, new Set(writePass.films));
   if(gate.problem) return {...partial, problem: gate.problem, control: gate};
@@ -725,8 +814,7 @@ export async function runOfflineCycle(ctx){
   let controlOnlyCount = 0;
   for(const film of gate.controlOnly || []){
    try{
-    const row = await importOneFilm(ctx, {film, item: emptyItem(film), operation: bound, sourcePin, control, costs: writePass.costs, onStop: v => { writePass.stopped = v; }});
-    writePass.films.push(film); writePass.artifact.push(row); controlOnlyCount++;
+    await importFilms(ctx, [{film, item: emptyItem(film)}], {operation: bound, sourcePin: importSourcePin, control, costs: writePass.costs, onStop: v => { writePass.stopped = v; }, onRow: row => { writePass.films.push(film); writePass.artifact.push(row); controlOnlyCount++; }});
    }catch(error){
     return {...partial, wrote: writePass.costs.committed > 0, problem: error.code || 'control_only_import_failed', filmId: film, detail: String(error.message || error)};
    }
@@ -747,17 +835,19 @@ export async function runOfflineCycle(ctx){
   }
   if(storedEarly && !ctx.consume) return {...partial, phase: 'replay', problem: null, receipt: storedEarly.baselineReceipt};
   const done = storedEarly ? null : completedReceipt(bound, measured.counts);
-  const base = {receipt: storedEarly ? storedEarly.baselineReceipt : done.receipt, review: {ok: true, operation: bound, receipt: storedEarly ? storedEarly.baselineReceipt : done.receipt, go: done ? done.go : null, counts: measured.counts}, wrote: writePass.costs.committed > 0, artifact: writePass.artifact, films: writePass.films, costs: partial.costs, sourcePin};
+  const base = {receipt: storedEarly ? storedEarly.baselineReceipt : done.receipt, review: {ok: true, operation: bound, receipt: storedEarly ? storedEarly.baselineReceipt : done.receipt, go: done ? done.go : null, counts: measured.counts}, wrote: writePass.costs.committed > 0, artifact: writePass.artifact, films: writePass.films, costs: partial.costs, sourcePin: importSourcePin};
   if(!ctx.consume) return {phase: 'committed', ...base};
   const classified = [];
   if(!storedEarly){
    const seeded = await witnessSeed(ctx.repo, bound.token.passId, writePass.artifact);
    if(seeded.problem) return {phase: 'consume', ...base, receipt: null, problem: seeded.problem, filmId: seeded.filmId || null};
   }
-  const art = await verifyArtifact(ctx.repo, bound.token.passId, await retainedItems(ctx, pin, control));
+  let art;
+  try{ art = await verifyArtifact(ctx.repo, bound.token.passId, await retainedItems({...ctx, snapshotItems: ctx.snapshotItems ?? writePass.items}, pin, control)); }
+  catch(error){ return {phase: 'consume', ...base, receipt: null, problem: error.code || 'artifact_failed', detail: String(error.message || error)}; }
   if(art.problem) return {phase: 'consume', ...base, receipt: null, problem: art.problem, filmId: art.filmId || null};
   const evolved = new Map();
-  const apply = journalApply({operation: bound, snapshotItems: art.items, sourcePin, repo: ctx.repo, resolve: ctx.resolve, assess: ctx.assess, spellingsOf: ctx.spellingsOf, readObject: ctx.readObject, compatibility: ctx.compatibility, loaderLimits: ctx.loaderLimits, classified, evolved, baselineFilms: new Set(art.witness.keys()), witness: art.witness});
+  const apply = journalApply({operation: bound, snapshotItems: art.items, sourcePin: importSourcePin, repo: ctx.repo, resolve: ctx.resolve, assess: ctx.assess, spellingsOf: ctx.spellingsOf, readObject: ctx.readObject, compatibility: ctx.compatibility, loaderLimits: ctx.loaderLimits, classified, evolved, baselineFilms: new Set(art.witness.keys()), witness: art.witness});
   try{
    const consumed = await SB.consumeJournal({db: ctx.relationalDb, ledger: ackLedger(ctx.relationalDb), apply, operation: bound, baselineReceipt: storedEarly ? null : done.receipt, initialGuard, now: ctx.now || (() => new Date().toISOString())});
    return {phase: 'consume', ...base, ...evolveArtifact(art.items, art.witness, evolved), consume: {status: consumed.status, acknowledgedToWatermark: consumed.acknowledgedToWatermark, cutoverReady: consumed.cutoverReady, ack: consumed.ack, report: consumed.report, classified}};

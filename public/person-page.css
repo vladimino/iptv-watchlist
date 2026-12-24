@@ -1,0 +1,83 @@
+/* ADR 0271: layout of the /person/<id> screen (AIR-999). The shared card and portrait are in person-card.css; chips, tags and buttons are the site's own. */
+#person-screen{max-width:920px}
+#person-screen [hidden]{display:none}
+#person-screen h2:focus{outline:none}
+.person-back{margin:0 0 14px;font-size:14px}
+.person-back a{display:inline-flex;align-items:center;min-height:32px;color:var(--muted)}
+.person-back a:hover{color:var(--lime)}
+#person-screen a:focus-visible{outline:2px solid var(--lime);outline-offset:3px;border-radius:2px}
+.person-header{display:flex;gap:20px;align-items:flex-start;min-height:240px}
+.person-header-portrait{flex:none;width:160px}
+.person-header-copy{min-width:0;flex:1;overflow-wrap:anywhere}
+.person-header-copy h1{font-size:34px;line-height:1.15;letter-spacing:-.8px;margin:0 0 6px}
+.person-header-copy p{margin:0 0 6px}
+.person-header-copy p:empty{display:none}
+.person-bar{height:10px;max-width:420px;border-radius:5px;overflow:hidden;background:#2c342b;margin:6px 0}
+.person-bar span{display:block;height:100%;background:var(--lime)}
+.person-note{font-size:13px;color:var(--muted)}
+.person-cards{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.4fr);gap:12px;margin-top:20px}
+.person-card-stat{min-width:0;border:1px solid var(--line);border-radius:10px;padding:14px 16px;overflow-wrap:anywhere}
+.person-card-stat h2{font-size:15px;margin:0 0 6px}
+.person-card-stat p{margin:4px 0}
+.person-card-stat a{font-weight:650;text-decoration:underline}
+/* The site stretches a.film-open over its card; these links are words in a sentence. */
+.person-card-stat a.film-open::after{content:none}
+.person-average{font-size:40px;font-weight:700;line-height:1.1;color:var(--lime)}
+.person-hist{display:flex;gap:4px;align-items:flex-end;list-style:none;margin:10px 0 4px;padding:0}
+.person-hist li{flex:1;min-width:0;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;font-size:11px;color:var(--muted)}
+.person-hist b{font-weight:500}
+.person-hist-bar{width:100%;min-height:2px;border-radius:3px 3px 0 0;background:var(--lime)}
+.person-towatch{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;margin-top:12px}
+.person-towatch>div{min-width:0;flex:1 1 240px}
+.person-header-copy .person-original{color:var(--muted)}
+.person-header-copy .person-attribution{margin-top:10px}
+.person-header-copy .person-attribution a{color:inherit}
+.person-filmography{margin-top:26px;border-top:1px solid var(--line);padding-top:20px}
+.person-filmography h2{font-size:22px;margin:0}
+.person-filmography .search-scope{min-height:36px}
+.person-filmography .catalog-sort{margin:12px 0}
+.person-filmography .catalog-sort select{min-height:36px}
+.person-warning{margin:0 0 14px;font-size:14px;color:#e3c48e}
+[data-person-part=films][aria-busy=true] .person-year{opacity:.55}
+.person-year h3{margin:22px 0 4px;font-size:16px;color:var(--lime)}
+.person-films{list-style:none;margin:0;padding:0}
+.person-film{position:relative;display:grid;grid-template-columns:64px minmax(0,1fr) 104px;gap:14px;padding:12px 12px 12px 8px;border-top:1px solid var(--line);border-left:4px solid transparent}
+.person-film.is-watched{border-left-color:#00c853;background:#172019}
+.person-film-poster{position:relative;display:block;width:64px;height:96px;border-radius:5px;overflow:hidden;background:#2c342b}
+.person-film-poster-empty{position:absolute;inset:0;display:grid;place-items:center;padding:4px;text-align:center;font-size:11px;line-height:1.3;color:var(--muted)}
+.person-film-poster img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.person-film-info{min-width:0;overflow-wrap:anywhere}
+.person-film-info h4{margin:0;font-size:17px;line-height:1.3;font-weight:650}
+.person-film:has(a.film-open):hover h4{color:var(--lime)}
+.person-film-seen{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.person-film-info h4 .letterboxd-link{position:relative;z-index:1;margin-left:6px;vertical-align:middle}
+.person-film-meta,.person-film-roles,.person-film-credits{margin:2px 0 0;font-size:13px;color:var(--muted)}
+.person-film-meta:empty,.person-film-roles:empty,.person-film-credits:empty,.person-film-tags:empty{display:none}
+.person-film-tags{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:8px 0 0}
+.person-film-now{border-color:var(--lime);background:var(--lime);color:#14170f;font-weight:700}
+.person-film-now.is-soon{border-color:#8fd0ff;background:#8fd0ff}
+.person-film-listed{color:var(--muted)}
+.person-film-note{font-size:12px;color:var(--muted)}
+.person-film-mine{display:flex;flex-direction:column;align-items:stretch;justify-content:center;gap:6px;min-width:0;text-align:center}
+.person-film-badge{display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:68px;border-radius:12px;color:#14100a}
+.person-film-badge b{font-size:28px;line-height:1.1}
+.person-film-badge span{font-size:12px}
+.person-film-badge.is-high{background:#00c853}
+.person-film-badge.is-mid{background:#eac23c}
+.person-film-badge.is-low{background:#e66a40}
+.person-film-badge.is-unrated{border:2px dashed #5f8f6c;color:#9fd8ad}
+.person-film-prediction{margin:0;font-size:11px;line-height:1.35;color:var(--muted)}
+.person-tail{margin:14px 0 0;font-size:14px;color:var(--muted)}
+.person-tail:empty{display:none}
+.person-skeleton span{display:block;height:96px;margin:12px 0;border-radius:8px;background:var(--surface)}
+@media(max-width:760px){
+.person-header{gap:14px;min-height:235px}
+.person-header-portrait{width:110px}
+.person-header-copy h1{font-size:26px;letter-spacing:-.4px}
+.person-cards{grid-template-columns:minmax(0,1fr)}
+.person-filmography .search-scope,.person-filmography .catalog-sort select{min-height:40px}
+.person-film{grid-template-columns:64px minmax(0,1fr) 58px;gap:10px;padding-inline:6px}
+.person-film-badge{min-height:56px;border-radius:10px}
+.person-film-badge b{font-size:20px}
+.person-film-badge span{font-size:10px}
+}

@@ -10,14 +10,14 @@ import * as PublishedEpg from '../src/published-epg.js';
 import {MemoryBucket} from './memory-bucket.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
+import {migratedCopyOf} from './schema-template.mjs';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-catalog-completed-d1-'));
 const chain=['0001_schema_v1','0002_generation_stage','0003_candidate_show_identity','0004_projection_state','0005_film_sync_state','0006_metadata_cache','0007_prediction_authority','0008_published_epg_authority','0009_owner_review_authority','0010_ratings_authority','0011_discovery_authority'];
 let databases=0;
 const migrated=()=>{
  const file=path.join(root,'a-'+(databases++)+'.sqlite');
- const result=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+chain.map(name=>fs.readFileSync('migrations/'+name+'.sql','utf8')).join('\n'),encoding:'utf8'});
- if(result.status!==0)throw new Error(result.stderr||'migration failed');
+ migratedCopyOf(file,chain);
  return file;
 };
 const sql=(file,text)=>{const result=sqliteSync(['-json','-bail',file],{input:text+';',encoding:'utf8',maxBuffer:1<<28});if(result.status!==0)throw new Error(result.stderr);const out=result.stdout.trim();return out?JSON.parse(out):[];};
@@ -68,29 +68,18 @@ const finds=({programme,catalog},completedOnly=true)=>{
  const input={catalog,programme,watchlist:{films:[{id:'member-1',tmdbId:'101'}]},index:Object.fromEntries(Object.keys(catalog).map(id=>[id,facet])),profile:{version:1},metadata:{},programmeRunId:RUN,pinned:true,completedOnly,now:NOW,titleExclusion:{state:'unavailable'}};
  return plain(vm.runInContext('(()=>{const input=Object.assign({},'+JSON.stringify(input)+');input.freshness={indexed:()=>true};return catalogAvailable(input).films.map(film=>[film.id,film.shows.map(show=>show.start)]);})()',context));
 };
-const page=async(db,tmdb)=>{
- const response=await context.worker.fetch(new Request('http://127.0.0.1/api/catalog/film/'+tmdb),{DB:db,BUCKET:new MemoryBucket()},{waitUntil(){}});
- return {status:response.status,body:await response.json()};
-};
-const starts=film=>(film?.shows||[]).map(show=>show.start);
-
-// (a) a scan-confirmed catalog observation: no row yet, so no showing (the legacy record shows are not a source); the replay assigns it and both readers show it.
+// (a) a scan-confirmed catalog observation: no row yet, so no showing (the legacy record shows are not a source); the replay assigns it and Finds shows it (the typed Film read is tests/film-page-sections.mjs).
 {
  const {db,env,items}=await world();
  let read=await reads(db);
  assert.deepEqual(finds(read),[],'no assigned row: no catalog showing, even though the record carries same-run shows');
- const before=await page(db,'555');
- assert.equal(before.status,200,JSON.stringify(before.body).slice(0,300));
- assert.deepEqual(starts(before.body.film),[],'the film page shows zero showings and still answers 200 for a verified Film');
- assert.equal(before.body.film.tmdbId,'555');
  await assign(env,items[0],decision(items[0],'555'));
  read=await reads(db);
  assert.deepEqual(finds(read).map(item=>item[0]),['tmdb_555']);
  assert.deepEqual(finds(read)[0][1],[START+H],'exactly the assigned slot');
- assert.deepEqual(starts((await page(db,'555')).body.film),[START+H],'the film page agrees with Finds');
 }
 
-// (b) a correction moves the slot from A to B: A no longer shows its old slot although its record still has a same-run shows entry.
+// (b) a correction moves the slot from A to B: Finds no longer offers the old slot of A although its record still has a same-run shows entry.
 {
  const {db,env,items}=await world();
  const first=decision(items[0],'555');
@@ -100,11 +89,8 @@ const starts=film=>(film?.shows||[]).map(show=>show.start);
  await assign(env,items[0],moved,first);
  const read=await reads(db);
  assert.deepEqual(finds(read).map(item=>item[0]),['tmdb_556'],'the slot is B, never A and B');
- assert.deepEqual(starts((await page(db,'555')).body.film),[],'A shows no stale slot on the film page');
- assert.deepEqual(starts((await page(db,'556')).body.film),[START+H]);
  await assign(env,items[0],{...moved,status:'rejected'},moved);
  assert.deepEqual(finds(await reads(db)),[],'a rejection leaves zero showings');
- assert.deepEqual(starts((await page(db,'556')).body.film),[]);
 }
 
 // (d) a member Film's showings are the sealed shows plus its assigned rows (the completed programme), and a member is never offered by Finds.

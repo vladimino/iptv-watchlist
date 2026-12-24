@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {readdirSync,readFileSync} from 'node:fs';
 import path from 'node:path';
 import {CORE_REASON,FILES,NON_FUNCTIONAL_KINDS,SUITES,selectSuite} from '../scripts/test-classification.mjs';
-import {FIXTURE_DEPENDENT,planTests} from '../scripts/run-tests.mjs';
+import {FIXTURE_DEPENDENT,fileLimitMs,planTests} from '../scripts/run-tests.mjs';
 import {nonFunctional} from './suite-gate.mjs';
 
 const SCENARIOS={
@@ -77,10 +77,33 @@ const night=filesOf(planTests({directory:'tests',suite:'non-functional'}));
 const all=filesOf(planTests({directory:'tests',suite:'all'}));
 const by=suite=>names.filter(file=>FILES[file].suite===suite);
 const split=new Set(by('split'));
+const parked=names.filter(file=>FILES[file].parked).sort();
+const unparked=files=>files.filter(file=>!parked.includes(file));
 assert.deepEqual(core.filter(file=>!split.has(file)),by('core').sort());
-assert.deepEqual(night.filter(file=>!split.has(file)),by('non-functional').sort());
+assert.deepEqual(night.filter(file=>!split.has(file)),unparked(by('non-functional')).sort());
 assert.deepEqual(core.filter(file=>night.includes(file)).sort(),[...split].sort(),'only split files are in both suites');
-assert.deepEqual(all,names.filter(file=>FILES[file].suite!=='support'&&FILES[file].suite!=='fixture').sort(),'the two suites together are every runnable file');
+assert.deepEqual(all,unparked(names.filter(file=>FILES[file].suite!=='support'&&FILES[file].suite!=='fixture')).sort(),'the two suites together are every runnable file except the parked ones');
+// A parked file is explicit, owner-attributed and returnable; it can neither drift into a suite nor disappear from the registry.
+// A per-file nightly limit is explicit, bounded and explained; the default stays 300 s for every other file.
+const limited=names.filter(file=>FILES[file].timeoutMs!==undefined).sort();
+assert.deepEqual(limited,['prediction-p17e-profile.mjs'],'the per-file limits are exactly the reviewed ones');
+for(const file of limited){
+ assert.ok(FILES[file].suite==='non-functional'||FILES[file].suite==='split',file+' limit applies to the nightly');
+ assert.ok(Number.isInteger(FILES[file].timeoutMs)&&FILES[file].timeoutMs>300000&&FILES[file].timeoutMs<=900000,file+' limit is above the default and bounded');
+ assert.match(FILES[file].timeoutNote,/Measured:/,file+' records its measurement');
+}
+const P17E='prediction-p17e-profile.mjs';
+assert.equal(fileLimitMs({file:P17E,suite:'non-functional',explicit:undefined,fallback:300000}),FILES[P17E].timeoutMs,'the nightly uses the file limit');
+assert.equal(fileLimitMs({file:P17E,suite:'core',explicit:undefined,fallback:300000}),300000,'the core run keeps the default');
+assert.equal(fileLimitMs({file:P17E,suite:'non-functional',explicit:'1500',fallback:1500}),1500,'an explicit --timeout-ms wins');
+assert.equal(fileLimitMs({file:'actual-rating-filter.mjs',suite:'non-functional',explicit:undefined,fallback:300000}),300000,'every other file keeps the default');
+assert.deepEqual(parked,['catalog-available-retention.mjs'],'the parked list is exactly the owner-approved one');
+for(const file of parked){
+ assert.equal(FILES[file].suite,'non-functional',file+' is parked only from the nightly');
+ assert.match(FILES[file].parked,/owner decision/,file+' names who parked it');
+ assert.match(FILES[file].parked,/Return condition: AIR-948 resumed or an owner decision/,file+' names its return condition');
+ assert.ok(!night.includes(file)&&!all.includes(file)&&!core.includes(file),file+' runs in no suite');
+}
 for(const count of [1,3]){
  const parts=[];
  for(let index=1;index<=count;index++)parts.push(...filesOf(planTests({directory:'tests',suite:'core',shard:{index,count}})));
@@ -212,7 +235,7 @@ for(const [file,entry] of Object.entries(FILES)){
  if(entry.suite==='non-functional')assert.equal([...readFileSync(path.join('tests',file),'utf8').matchAll(/nonFunctional\('/g)].length,0,file+' runs as itself');
 }
 const listed=names.filter(file=>FILES[file].suite!=='support'&&FILES[file].suite!=='fixture');
-const nightFiles=[...new Set([...by('non-functional'),...by('split')])].sort();
+const nightFiles=unparked([...new Set([...by('non-functional'),...by('split')])]).sort();
 const groups=NON_FUNCTIONAL_KINDS.map(kind=>[...planTests({directory:'tests',suite:'non-functional',kind}).parallel,...planTests({directory:'tests',suite:'non-functional',kind}).serial].sort());
 assert.deepEqual(groups.flat().sort(),nightFiles,'the three kinds are the nightly plan once');
 for(let i=0;i<groups.length;i++)for(let j=i+1;j<groups.length;j++)assert.deepEqual(groups[i].filter(file=>groups[j].includes(file)),[],'kinds are disjoint');

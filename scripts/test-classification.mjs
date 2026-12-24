@@ -5,10 +5,18 @@ import path from 'node:path';
 // non-functional: runner wall-clock, latency, p95, throughput, CPU or heap profiles, benchmarks, and mutation testing (how well the tests kill mutants).
 // split: one file holds both. nonFunctional(id, fn) in tests/suite-gate.mjs runs fn only in the non-functional suite.
 // support: imported library, not a test. fixture: historical file the public suite does not run.
+// timeoutMs + timeoutNote: optional per-file nightly limit with its measured rationale (scripts/run-tests.mjs; never a global increase).
+// parked: optional field of a non-functional entry; the owner parked the file, no suite runs it. It stays classified (tests/test-classification.mjs checks the reason and the return condition).
 // A name containing budget, memory or mutation is not itself the classification.
 export const CORE_REASON='Result, contract, integrity, CAS/fence/replay, boundedness, call or SQL counts, timeout semantics, or a resource hard cap a safe deploy needs. No runner wall-clock, percentile latency, throughput, heap profile, or mutant-kill check.';
 export const FILES={
  "actual-rating-filter.mjs": {
+  "suite": "core"
+ },
+ "anticipated-finds-route.mjs": {
+  "suite": "core"
+ },
+ "anticipated-filter.mjs": {
   "suite": "core"
  },
  "activity-ui.mjs": {
@@ -59,6 +67,62 @@ export const FILES={
  "admin-limbo-api.mjs": {
   "suite": "core"
  },
+ "admin-live-all-catalogue-mutation.mjs": {
+  "suite": "non-functional",
+  "kind": "mutation",
+  "note": "AIR-1026: one-rule mutants of the all-catalogue Admin reads in the built bundle; each is killed by admin-live-all-catalogue."
+ },
+ "admin-live-all-catalogue.mjs": {
+  "suite": "core"
+ },
+ "admin-live-film-queues-mutation.mjs": {
+  "suite": "non-functional",
+  "kind": "mutation",
+  "note": "AIR-1024: one-rule mutants of the live Film queue routes in the built bundle; each is killed by admin-live-film-queues."
+ },
+ "admin-live-film-queues.mjs": {
+  "suite": "core"
+ },
+ "admin-live-health-mutation.mjs": {
+  "suite": "non-functional",
+  "kind": "mutation",
+  "note": "AIR-1028: one-rule mutants of live programme Health in the built bundle; each is killed by admin-live-health."
+ },
+ "admin-live-health.mjs": {
+  "suite": "core"
+ },
+ "admin-live-limbo-mutation.mjs": {
+  "suite": "non-functional",
+  "kind": "mutation",
+  "note": "AIR-1030: one-rule mutants of live Limbo and identity work in the built bundle; each is killed by admin-live-limbo."
+ },
+ "admin-live-limbo.mjs": {
+  "suite": "core"
+ },
+ "admin-live-person-queues-mutation.mjs": {
+  "suite": "non-functional",
+  "kind": "mutation",
+  "note": "AIR-1025: one-rule mutants of the live Person queue reads in the built bundle; each is killed by admin-live-person-queues."
+ },
+ "admin-live-person-queues.mjs": {
+  "suite": "core"
+ },
+ "admin-live-reader-mutation.mjs": {
+  "suite": "non-functional",
+  "kind": "mutation",
+  "note": "AIR-1023: one-rule mutants of the unbundled Admin live reader; each is killed by admin-live-reader."
+ },
+ "admin-live-reader.mjs": {
+  "suite": "core"
+ },
+ "admin-live-review-mutation.mjs": {
+  "suite": "non-functional",
+  "kind": "mutation",
+  "note": "AIR-1027: one-rule mutants of the title review point read; each is killed by admin-live-review."
+ },
+ "admin-live-review.mjs": {
+  "suite": "core"
+ },
  "admin-limbo-page.mjs": {
   "suite": "core"
  },
@@ -98,6 +162,9 @@ export const FILES={
  "admin-shell.mjs": {
   "suite": "core"
  },
+ "admin-stored-key-links.mjs": {
+  "suite": "core"
+ },
  "adr-0142-examples.mjs": {
   "suite": "core",
   "note": "Auditable index of ADR 0142 examples onto covering tests; not a coverage certificate by itself."
@@ -133,6 +200,9 @@ export const FILES={
   "suite": "core"
  },
  "alias-provenance.mjs": {
+  "suite": "core"
+ },
+ "anticipated-ui.mjs": {
   "suite": "core"
  },
  "build-atomic-dist.mjs": {
@@ -200,6 +270,9 @@ export const FILES={
  "canonical-discovery-admission-producer.mjs": {
   "suite": "core"
  },
+ "discovery-lease-fences.mjs": {
+  "suite": "core"
+ },
  "discovery-title-source.mjs": {
   "suite": "core"
  },
@@ -241,6 +314,9 @@ export const FILES={
  "catalog-available-scoped.mjs": {
   "suite": "core"
  },
+ "catalog-enrichment-availability.mjs": {
+  "suite": "core"
+ },
  "catalog-enrichment-fixtures.mjs": {
   "suite": "support",
   "note": "AIR-605 library: injected Letterboxd, TMDB and Wikidata responses for the Catalog Enrichment producer. Executing this file runs no check; catalog-enrichment-producer.mjs and migration-window-v47-runtime-compat.mjs import it."
@@ -252,6 +328,9 @@ export const FILES={
   "suite": "core"
  },
  "discovery-catalog-read-log.mjs": {
+  "suite": "core"
+ },
+ "epg-publication-busy.mjs": {
   "suite": "core"
  },
  "finds-carry-over-replay.mjs": {
@@ -266,13 +345,7 @@ export const FILES={
  "letterboxd-admission-closed.mjs": {
   "suite": "core"
  },
- "letterboxd-admission-cutover-operator.mjs": {
-  "suite": "core"
- },
  "letterboxd-admission-documents.mjs": {
-  "suite": "core"
- },
- "letterboxd-admission-import.mjs": {
   "suite": "core"
  },
  "letterboxd-archive-apply-d1.mjs": {
@@ -303,6 +376,9 @@ export const FILES={
   "suite": "core"
  },
  "letterboxd-rated-wiring.mjs": {
+  "suite": "core"
+ },
+ "letterboxd-rated-stage-c.mjs": {
   "suite": "core"
  },
  "letterboxd-real-markup-h1.mjs": {
@@ -383,7 +459,35 @@ export const FILES={
  "migration-window-v47-runtime-compat.mjs": {
   "suite": "core"
  },
- "prediction-alias-bridge-cohort.mjs": {
+ "film-people-block.mjs": {
+  "suite": "core"
+ },
+ "person-catalog-api.mjs": {
+  "suite": "core",
+  "note": "AIR-997: person-catalog/1 list on the real migration chain and the staged Person index; every filter and order against a plain computation, cursors, partial failures, zero writes, plans."
+ },
+ "person-catalog-screen.mjs": {
+  "suite": "core"
+ },
+ "person-catalog-shapes.mjs": {
+  "suite": "core"
+ },
+ "guide-page-model.mjs": {
+  "suite": "core"
+ },
+ "guide-page-refresh.mjs": {
+  "suite": "core"
+ },
+ "page-titles.mjs": {
+  "suite": "core"
+ },
+ "person-catalog-shell.mjs": {
+  "suite": "core"
+ },
+ "person-page.mjs": {
+  "suite": "core"
+ },
+ "person-source-names.mjs": {
   "suite": "core"
  },
  "canonical-film-writers-mutation.mjs": {
@@ -436,6 +540,21 @@ export const FILES={
   "suite": "core"
  },
  "canonical-person-writers-shadow.mjs": {
+  "suite": "core"
+ },
+ "canonical-person-name-link.mjs": {
+  "suite": "core"
+ },
+ "canonical-person-name-link-producer.mjs": {
+  "suite": "core"
+ },
+ "canonical-person-name-link-production.mjs": {
+  "suite": "core"
+ },
+ "canonical-person-name-link-rearm.mjs": {
+  "suite": "core"
+ },
+ "canonical-person-name-link-tv.mjs": {
   "suite": "core"
  },
  "canonical-person-admin-identity.mjs": {
@@ -638,6 +757,9 @@ export const FILES={
  "person-enrichment-ai.mjs": {
   "suite": "core"
  },
+ "person-enrichment-starvation.mjs": {
+  "suite": "core"
+ },
  "person-enrichment-sources.mjs": {
   "suite": "core"
  },
@@ -740,6 +862,13 @@ export const FILES={
  "d1-migration-window-v75.mjs": {
   "suite": "core"
  },
+ "schema-template-contract.mjs": {
+  "suite": "core"
+ },
+ "schema-template.mjs": {
+  "suite": "support",
+  "note": "AIR-987 library: run-level schema template (real migration chain replayed once per upTo, copied per test). Executing this file runs no check; tests/schema-template-contract.mjs does."
+ },
  "watchlist-discovery-receipts-0076.mjs": {
   "suite": "core"
  },
@@ -798,6 +927,66 @@ export const FILES={
   "suite": "core",
   "note": "AIR-976. Numbered 0091 nullable published_epg_generation.discovery_replayed_at: staged carrier equality, refusals (wrong predecessor, partial schema, repeat, missing trigger or table), populated v90 preserved with every index and trigger unchanged, the delivered Finds reader on both schemas, no backfill, no downgrade. Assignment is not an apply GO."
  },
+ "d1-migration-window-v91.mjs": {
+  "suite": "core",
+  "note": "AIR-982. The shared operator window v91 to v92 for numbered 0092 (inert derived Person search index, assigned, not applied; 0091 must already be applied): pins and reference, status, one atomic apply that preserves rows and leaves the marker closed, refusals before any write, writer units read back after landing, lost-response classification."
+ },
+ "migration-0092-person-search-index.mjs": {
+  "suite": "core",
+  "note": "AIR-982. Numbered 0092 derived Person search index: staged carrier equality, refusals (wrong predecessor, partial schema, repeat, missing trigger), populated v91 preserved, closed marker row, drop recovery, no downgrade. Assignment is not an apply GO."
+ },
+ "d1-migration-window-v92.mjs": {
+  "suite": "core",
+  "note": "AIR-1007. The shared operator window v92 to v93 for numbered 0093 (nullable Stage C row fields, assigned, not applied; 0092 must already be applied): pins and reference, status, one atomic apply that preserves rows, refusals before any write, a field filled after landing read back, lost-response classification."
+ },
+ "migration-0093-personal-stage-c-fields.mjs": {
+  "suite": "core",
+  "note": "AIR-1007. Numbered 0093 Stage C row fields: staged carrier equality, refusals (wrong predecessor, partial schema, repeat, missing trigger or table), populated v92 preserved, no backfill, CHECKs, no downgrade. Assignment is not an apply GO."
+ },
+ "d1-migration-window-v93.mjs": {
+  "suite": "core",
+  "note": "AIR-1015. The shared operator window v93 to v94 for numbered 0094 (Monitor control state, assigned, not applied; 0093 must already be applied): pins and reference, status, one atomic apply, refusals before any write, lost-response classification."
+ },
+ "migration-0094-monitor-control-state.mjs": {
+  "suite": "core",
+  "note": "AIR-1015. Numbered 0094 Monitor control state: staged carrier equality, refusals (wrong predecessor, partial schema, repeat, missing trigger, incomplete 0093), no existing object changed, seed row, no downgrade. Assignment is not an apply GO."
+ },
+ "d1-migration-window-v95.mjs": {
+  "suite": "core",
+  "note": "AIR-1035. The shared operator window v95 to v96 for numbered 0096 (film.personal_updated_at, assigned, not applied; 0095 must already be applied): pins and reference, status, one atomic apply, refusals before any write, lost-response classification."
+ },
+ "air-1035-recent-sort.mjs": {
+  "suite": "core",
+  "note": "AIR-1035. «Недавно изменялись» order of the Film search reader, the writers of film.personal_updated_at, behaviour before 0096 and the one-off backfill."
+ },
+ "migration-0096-film-personal-updated-at.mjs": {
+  "suite": "core",
+  "note": "AIR-1035. Numbered 0096 film.personal_updated_at: refusals, no other object changed, no backfill, no downgrade. Assignment is not an apply GO."
+ },
+ "d1-migration-window-v94.mjs": {
+  "suite": "core",
+  "note": "AIR-1047. The shared operator window v94 to v95 for numbered 0095 (film anticipation, assigned, not applied; 0094 must already be applied): pins and reference, status, one atomic apply, refusals before any write, lost-response classification."
+ },
+ "migration-0095-film-anticipation.mjs": {
+  "suite": "core",
+  "note": "AIR-1047. Numbered 0095 film anticipation: refusals (wrong predecessor, partial schema, repeat, missing trigger, incomplete 0094), no existing object changed, constraints, no backfill, no downgrade. Assignment is not an apply GO."
+ },
+ "d1-migration-window-v96.mjs": {
+  "suite": "core",
+  "note": "AIR-1057. The shared operator window v96 to v97 for numbered 0097 (Discovery archive head columns, assigned, not applied; 0096 must already be applied): pins and reference, status, one atomic apply, refusals before any write, lost-response classification."
+ },
+ "migration-0097-discovery-archive-head.mjs": {
+  "suite": "core",
+  "note": "AIR-1057. Numbered 0097 Discovery archive head columns: design DDL equality, pin, refusals (version 95, partial schema, repeat, missing trigger, table, marker row or 0096 object), populated marker preserved, constraints, defaults r2, no downgrade. Assignment is not an apply GO."
+ },
+ "anticipation-events.mjs": {
+  "suite": "core",
+  "note": "AIR-1066. One Event per bell change in the same D1 batch: repeats, automatic removal and a lost reply publish nothing more; an Event failure changes nothing."
+ },
+ "film-anticipation.mjs": {
+  "suite": "core",
+  "note": "AIR-1047/AIR-1049, ADR 0285. The active predicate (dates, epoch, timestamp formats, Madrid midnight and DST), writes, merge rule, routes, the manual mark delete and the Diary writer on scratch sqlite."
+ },
  "events-d1-http-env.mjs": {
   "suite": "core",
   "note": "AIR-948 CI-3: retain. world() is about 31 ms per call on a cached migration; the limited D1 stand-in calls now use the persistent SQLite helper through an explicit limit tuple (36 s to 10 s). Every assertion is unchanged."
@@ -827,6 +1016,9 @@ export const FILES={
   "suite": "core"
  },
  "discovery-notice-closed-window.mjs": {
+  "suite": "core"
+ },
+ "stage-a-consumed.mjs": {
   "suite": "core"
  },
  "started-window-d1.mjs": {
@@ -870,6 +1062,8 @@ export const FILES={
  "prediction-p17e-profile.mjs": {
   "suite": "split",
   "kind": "performance",
+  "timeoutMs": 600000,
+  "timeoutNote": "AIR-983: nightly limit of this file only (default 300000). Measured: 288 s on a green CI run (50919941082) and over 300 s on the next one (50926082859) on the same code, 455 s locally; the time is three production-scale fixture builds (9,300, 18,800 and 21,000 rows, each with about 4,000 real P2 writer commits) and about twenty child profiles, the film_id live-heap runs (GC at every statement) taking about half of it. No repeated fixture, bundle or migration work was found (one replay of the migration chain is under 1 s). 600 s is about twice the CI duration; the file keeps every assertion and its scale.",
   "note": "AIR-921. Core: the profiler's --route option reads the bundle's seam line. Scenario prediction-p17e-production-size: whole-endpoint heap, CPU, wall, statement, D1 invocation and row profiles of the footer at 9,300 and 21,000 candidates, admin health, Limbo and identity-work (each under 1,000 D1 invocations), on the legacy and the simulated film_id route of the built Worker. The correctness of both routes is in prediction-p17e-bundle.mjs and prediction-p17e-route-sweep.mjs."
  },
  "prediction-view-reader.mjs": {
@@ -989,6 +1183,13 @@ export const FILES={
  "letterboxd-slot-event-route.mjs": {
   "suite": "core"
  },
+ "worker-bundle-contract.mjs": {
+  "suite": "core"
+ },
+ "worker-bundle.mjs": {
+  "suite": "support",
+  "note": "AIR-989 library: the built Worker bundle (build.mjs) built once per run into a verified run root and reused read-only. Executing this file runs no check; tests/worker-bundle-contract.mjs does."
+ },
  "worker-events-route.mjs": {
   "suite": "core"
  },
@@ -1010,12 +1211,6 @@ export const FILES={
  "on-hold-chain.mjs": {
   "suite": "support",
   "note": "AIR-770 library: the historical chain (active files up to 0057 plus the on-hold files by their original numbers) that the dormant Watchlist handoff, acknowledgement and repair-outcome proofs build. Executing this file runs no check; those tests import it."
- },
- "letterboxd-claim-cohort-preflight-production.mjs": {
-  "suite": "core"
- },
- "letterboxd-claim-historical-production.mjs": {
-  "suite": "core"
  },
  "film-metadata-provenance.mjs": {
   "suite": "core"
@@ -1054,9 +1249,18 @@ export const FILES={
   "suite": "core",
   "note": "AIR-965: the receipt operation-key compatibility probe scans sqlite_master once and keeps ready/absent/invalid fail-closed classification."
  },
+ "production-operator-support.mjs": {
+  "suite": "core"
+ },
  "air-968-schema-probes.mjs": {
   "suite": "core",
   "note": "AIR-968: Discovery, Watchlist and fence schema probes scan sqlite_master once and reuse only a positive answer inside an existing operation-scoped gateReuse."
+ },
+ "discovery-archive-head-contract.mjs": {
+  "suite": "core"
+ },
+ "discovery-archive-fail-closed.mjs": {
+  "suite": "core"
  },
  "discovery-ledger-archive-optout.mjs": {
   "suite": "core"
@@ -1082,6 +1286,27 @@ export const FILES={
   "suite": "core"
  },
  "catalog-enrichment-due-head.mjs": {
+  "suite": "core"
+ },
+ "catalog-enrichment-due-order.mjs": {
+  "suite": "core"
+ },
+ "catalog-enrichment-film-throw.mjs": {
+  "suite": "core"
+ },
+ "catalog-enrichment-person-admission-bound.mjs": {
+  "suite": "core"
+ },
+ "worker-bundle-scope-names.mjs": {
+  "suite": "core"
+ },
+ "catalog-enrichment-signal-scan.mjs": {
+  "suite": "core"
+ },
+ "catalog-read-programme-footer-narrow.mjs": {
+  "suite": "core"
+ },
+ "published-epg-finds-member-plan.mjs": {
   "suite": "core"
  },
  "catalog-enrichment-catchup-marked-preference.mjs": {
@@ -1179,6 +1404,12 @@ export const FILES={
  "personal-stage-a-retirement.mjs": {
   "suite": "core"
  },
+ "personal-stage-a-link-fence.mjs": {
+  "suite": "core"
+ },
+ "personal-stage-a-lid-only-writer.mjs": {
+  "suite": "core"
+ },
  "personal-stage-b-retirement.mjs": {
   "suite": "core"
  },
@@ -1201,6 +1432,9 @@ export const FILES={
   "suite": "core"
  },
  "personal-guards.mjs": {
+  "suite": "core"
+ },
+ "personal-retired-tables.mjs": {
   "suite": "core"
  },
  "personal-claim-planner.mjs": {
@@ -1268,8 +1502,28 @@ export const FILES={
  "availability-binding-discovery.mjs": {
   "suite": "core"
  },
+ "admin-availability-consumer.mjs": {
+  "suite": "core",
+  "note": "AIR-857. The running and the switched Worker, both built, on the same synthetic database. After the switch PR the parity half goes and the reachability proof stays."
+ },
  "availability-reader.mjs": {
   "suite": "core"
+ },
+ "availability-section.mjs": {
+  "suite": "core"
+ },
+ "availability-window.mjs": {
+  "suite": "core"
+ },
+ "guide-route.mjs": {
+  "suite": "core"
+ },
+ "guide-window.mjs": {
+  "suite": "core"
+ },
+ "availability-parity.mjs": {
+  "suite": "core",
+  "note": "AIR-852. The one-purpose E4 parity tool against the resolver, binder and reader on the migrated schema. Deleted with the tool by the bridge retirement (AIR-858)."
  },
  "migration-0088-catalog-enrichment-episode.mjs": {
   "suite": "core",
@@ -1282,6 +1536,10 @@ export const FILES={
  "migration-0090-personal-import-chunk-candidates.mjs": {
   "suite": "core",
   "note": "AIR-913. Numbered 0090 empty personal_import_chunk_candidates: staged carrier equality, refusals including a version 89 database without working_json, inert empty apply, CHECK, write-once key, no downgrade. Assignment is not an apply GO."
+ },
+ "monitor-control-state-schema.mjs": {
+  "suite": "core",
+  "note": "AIR-1015 (ADR 0272 N1): the staged unnumbered Monitor control-state carrier on the real migration chain: additive apply, seeded control row, second apply refused, constraints of both tables."
  },
  "staged-watchlist-discovery-receipts.mjs": {
   "suite": "core"
@@ -1370,9 +1628,6 @@ export const FILES={
  "film-aggregate-bundle-scope.mjs": {
   "suite": "core"
  },
- "film-aggregate-activation-preflight-production.mjs": {
-  "suite": "core"
- },
  "film-aggregate-prediction-route.mjs": {
   "suite": "core"
  },
@@ -1407,6 +1662,9 @@ export const FILES={
   "suite": "core"
  },
  "film-history-aggregate.mjs": {
+  "suite": "core"
+ },
+ "film-history-personal.mjs": {
   "suite": "core"
  },
  "film-history-sources.mjs": {
@@ -1472,7 +1730,8 @@ export const FILES={
  "catalog-available-retention.mjs": {
   "suite": "non-functional",
   "kind": "performance",
-  "note": "The WeakRef lifetime check re-executes under --expose-gc. Finds route equivalence on a small fixture stays in catalog-available-field-bytes.mjs."
+  "note": "The WeakRef lifetime check re-executes under --expose-gc. Finds route equivalence on a small fixture stays in catalog-available-field-bytes.mjs.",
+  "parked": "AIR-983 owner decision of 21 Dec 2026: the file fails at line 33 (`released marks the composed maps`, a stale instrumentation seam) and its repair was deferred by the owner in AIR-948 (16 Dec 2026). It stays in the repository unchanged and is not run by the nightly. Return condition: AIR-948 resumed or an owner decision; then delete this field."
  },
  "catalog-available-fields.mjs": {
   "suite": "core"
@@ -1522,12 +1781,6 @@ export const FILES={
   "note": "The route contract stays in core. Twenty timed identity reads are scenario catalog-d1-identity-read-latency."
  },
  "catalog-film.mjs": {
-  "suite": "core"
- },
- "catalog-film-aggregate.mjs": {
-  "suite": "core"
- },
- "catalog-film-aggregate-route.mjs": {
   "suite": "core"
  },
  "catalog-poster-events-d1.mjs": {
@@ -1584,16 +1837,10 @@ export const FILES={
  "d1-adapter.mjs": {
   "suite": "core"
  },
- "d1-enrichment.mjs": {
-  "suite": "core"
- },
  "d1-schema.mjs": {
   "suite": "core"
  },
  "d1-standin.mjs": {
-  "suite": "core"
- },
- "d1-status-context.mjs": {
   "suite": "core"
  },
  "daily-quality.mjs": {
@@ -1687,6 +1934,10 @@ export const FILES={
  "discovery-metered-preflight-failure.mjs": {
   "suite": "core",
   "note": "AIR-881 review P1.2. Metered paged-path chunk failing in preflight after a replay that wrote slots: exact per-phase and per-operation prepares, requests and batches, fixed-vocabulary log, no raw text. Counts only."
+ },
+ "discovery-lap-progress.mjs": {
+  "suite": "core",
+  "note": "AIR-1005: the replay and binder laps of a new generation end within one series of 12 chunks at 50 to 300 ms per D1 round trip (virtual clock), the first page of each is guaranteed, a series is not complete while a lap is open, candidates still start and the status names why a lap stopped"
  },
  "discovery-active-replay-cost.mjs": {
   "suite": "core",
@@ -1861,9 +2112,6 @@ export const FILES={
  "letterboxd-claim-provenance-d1.mjs": {
   "suite": "core"
  },
- "letterboxd-inferred-pair-repair.mjs": {
-  "suite": "core"
- },
  "letterboxd-view-double.mjs": {
   "suite": "core"
  },
@@ -1874,6 +2122,9 @@ export const FILES={
   "suite": "core"
  },
  "view-index-fixture.mjs": {
+  "suite": "core"
+ },
+ "film-metadata-fixture.mjs": {
   "suite": "core"
  },
  "watchlist-composition.mjs": {
@@ -2015,6 +2266,9 @@ export const FILES={
   "suite": "core"
  },
  "epg-orchestration.mjs": {
+  "suite": "core"
+ },
+ "epg-uncertain-writer-retirement.mjs": {
   "suite": "core"
  },
  "epg-workflow-rollover.mjs": {
@@ -2208,6 +2462,18 @@ export const FILES={
  "film-detail-route.mjs": {
   "suite": "core"
  },
+ "film-page-sections.mjs": {
+  "suite": "core"
+ },
+ "film-page-availability.mjs": {
+  "suite": "core"
+ },
+ "film-detail-credits.mjs": {
+  "suite": "core"
+ },
+ "film-detail-base-read.mjs": {
+  "suite": "core"
+ },
  "film-search-parity-roundtrips.mjs": {
   "suite": "core"
  },
@@ -2221,6 +2487,92 @@ export const FILES={
  "film-search-measure.mjs": {
   "suite": "core",
   "note": "The offline S5b measurement kit (emit/verify/summarize over read-only statements) on the sqlite stand-in. It asserts statement shapes, stop rules and summary arithmetic; it measures nothing on D1 and authorizes no production read."
+ },
+ "person-search-long-names.mjs": {
+  "suite": "core",
+  "note": "AIR-982 S4: names past the 120-character cut verified against the full name, the 20-distinct-word cap, and parity of the test builder double with the S1 builder."
+ },
+ "person-search-reader.mjs": {
+  "suite": "core",
+  "note": "AIR-982 S4: person-search/1 reader on the real migration chain with an in-test index; typed unavailable/ambiguous/stale states, cursors, bounded workload."
+ },
+ "person-search-index-seam.mjs": {
+  "suite": "core",
+  "note": "AIR-982 S4: the single physical-index seam: SELECT only, parameter counts and EXPLAIN plans (no term-table scan)."
+ },
+ "person-page-route.mjs": {
+  "suite": "core",
+  "note": "AIR-997: the public Person detail and filmography on the real migration chain, every answer through the frozen-shape validator; filters before LIMIT, cursors, typed domain failures, zero writes, no index."
+ },
+ "person-detail-route.mjs": {
+  "suite": "core",
+  "note": "AIR-982 S4: Person detail and paginated filmography with NO index installed; redirect/merge/split typed states, zero writes."
+ },
+ "admin-person-routes.mjs": {
+  "suite": "core",
+  "note": "AIR-982 S4: Admin Person routes via src/admin/read.js with the real modules: no snapshot, R2 or network traffic."
+ },
+ "admin-person-owner-page.mjs": {
+  "suite": "core",
+  "note": "AIR-982 S6a: the owner editor UI (preview, explicit confirm, applied, replayed, typed refusals, stale, digest mismatch) driven over the real Admin write route and writers."
+ },
+ "admin-person-merge-route.mjs": {
+  "suite": "core",
+  "note": "AIR-982 S6b-2: owner merge and undo over the real Admin write route: lossless merge-undo fixture on the route path, gates, typed refusals, partial-failure progress and retry on the original digest."
+ },
+ "admin-person-merge-page.mjs": {
+  "suite": "core",
+  "note": "AIR-982 S6b-2: the merge and undo UI (card block, pick from search, ledger undo, preview, explicit confirm, typed refusals and blockers, retry of the same confirmation, escaping) over the real route."
+ },
+ "admin-person-merge-mutation.mjs": {
+  "suite": "non-functional",
+  "kind": "mutation",
+  "note": "AIR-982 S6b-2: one-rule mutants of the merge and undo orchestration, the route additions and the card UI; each is killed by the route or page test."
+ },
+ "admin-person-owner-route.mjs": {
+  "suite": "core",
+  "note": "AIR-982 S6a: the owner preview/confirm commands over the real Admin write route: transport, scope gate, strict input, typed statuses, canonical-only, legacy snapshot POST retired."
+ },
+ "person-owner-preview.mjs": {
+  "suite": "core",
+  "note": "AIR-982 S6a: the owner command contract (no-write preview, digest-bound confirmation, idempotent replay, exact revision, modeled claims, unit bound, overlay disposition)."
+ },
+ "canonical-person-owner-merge.mjs": {
+  "suite": "core",
+  "note": "AIR-982 S6b-1: the owner merge and its exact undo over the real writers (decision shapes, owner-review revoke, id-restoring revert, no-write previews with the merge unit bound, lossless merge-and-undo, undo_not_exact refusal set, interleaved movers)."
+ },
+ "canonical-person-owner-merge-mutation.mjs": {
+  "suite": "non-functional",
+  "kind": "mutation",
+  "note": "Every assertion is that a one-rule mutant of the owner merge and undo modules is killed by the matching functional test. That measures how effective the tests are. It is not a check of production behaviour."
+ },
+ "person-owner-preview-mutation.mjs": {
+  "suite": "non-functional",
+  "kind": "mutation",
+  "note": "Every assertion is that a one-rule mutant of the owner command module is killed by the matching functional test. That measures how effective the tests are. It is not a check of production behaviour."
+ },
+ "admin-person-queue-mutation.mjs": {
+  "suite": "non-functional",
+  "kind": "mutation",
+  "note": "AIR-982: one-rule mutants of the quality-queue Person card (server mark, client load, queue-free links); each is killed by admin-person-page."
+ },
+ "admin-person-page.mjs": {
+  "suite": "core",
+  "note": "AIR-982 S5: the Admin Person UI (search/browse, typed states, Person card, filmography) driven over the real S4 routes and fixture DB; read-only, GET-only, no snapshot."
+ },
+ "admin-person-bundle.mjs": {
+  "suite": "core",
+  "note": "AIR-982 S4: the same routes through the built Worker bundle; zero D1/R2/fetch effects."
+ },
+ "film-anticipation-catalog.mjs": {
+  "suite": "core"
+ },
+ "film-search-availability.mjs": {
+  "suite": "core"
+ },
+ "film-search-personal.mjs": {
+  "suite": "core",
+  "note": "AIR-1035. The watched and rating filters of film-search/1: predicate, complete traversal, refusal while Personal is not open, reads only."
  },
  "film-search-reader.mjs": {
   "suite": "core"
@@ -2247,6 +2599,49 @@ export const FILES={
   "note": "Representative W2 setup/batch/readback smoke of the wiring over the sqlite D1 stand-in behind a fake provider transport. Offline only; fixture tables are a labelled subset, not the production schema."
  },
  "migration-0060-film-search-index.mjs": {
+  "suite": "core"
+ },
+ "person-search-index-builder.mjs": {
+  "suite": "core"
+ },
+ "person-search-index-inputs-golden.mjs": {
+  "suite": "core",
+  "note": "AIR-1034: golden digests of the stored Person search unit derived from fixture records through the writer's reads and the builder, pinned per builder version."
+ },
+ "person-search-index-inputs-golden-mutation.mjs": {
+  "suite": "non-functional",
+  "kind": "mutation",
+  "note": "Every assertion is that a one-rule mutant of a module feeding the Person search builder is reported by the golden guard."
+ },
+ "person-search-index-schema.mjs": {
+  "suite": "core"
+ },
+ "person-search-index-unit-batch.mjs": {
+  "suite": "core"
+ },
+ "person-search-index-writers.mjs": {
+  "suite": "core"
+ },
+ "person-search-index-enrichment.mjs": {
+  "suite": "core"
+ },
+ "person-search-index-writer-bytes.mjs": {
+  "suite": "core"
+ },
+ "person-search-index-reconciler.mjs": {
+  "suite": "core",
+  "note": "AIR-982 S3: read-only Person search index reconciler/backfill planner on scratch SQLite with the staged schema: fresh backfill, resume, idempotent re-run, drift repair, retired sources, strays, gate, marker never opened, batch bounds."
+ },
+ "person-search-index-operator.mjs": {
+  "suite": "core",
+  "note": "AIR-982: the owner-only Person search index operator end to end on scratch SQLite: refusals, fenced batches, concurrent writer, partial failure and resume, parity pass, marker opening, reader answers."
+ },
+ "person-search-index-operator-mutation.mjs": {
+  "suite": "non-functional",
+  "kind": "mutation",
+  "note": "Every assertion is that a one-rule mutant is killed by the matching functional test, or that a neutral edit is not. That measures how effective the tests are. It is not a check of production behaviour."
+ },
+ "person-search-writer-inventory.mjs": {
   "suite": "core"
  },
  "film-search-index-writer.mjs": {
@@ -2453,6 +2848,9 @@ export const FILES={
   "suite": "core"
  },
  "film-prediction-admission-provider.mjs": {
+  "suite": "core"
+ },
+ "film-prediction-availability-provider.mjs": {
   "suite": "core"
  },
  "film-prediction-bounded-admission-order.mjs": {
@@ -2671,6 +3069,9 @@ export const FILES={
  "identity-work-route-budget.mjs": {
   "suite": "core"
  },
+ "identity-work-route-queries.mjs": {
+  "suite": "core"
+ },
  "identity-work-inventory.mjs": {
   "suite": "core"
  },
@@ -2719,7 +3120,13 @@ export const FILES={
  "letterboxd-diary.mjs": {
   "suite": "core"
  },
+ "letterboxd-diary-feed.mjs": {
+  "suite": "core"
+ },
  "letterboxd-facts.mjs": {
+  "suite": "core"
+ },
+ "letterboxd-feed-fixture.mjs": {
   "suite": "core"
  },
  "letterboxd-identity-resolve.mjs": {
@@ -2885,25 +3292,19 @@ export const FILES={
  "migration-pattern-limit.mjs": {
   "suite": "core"
  },
- "mirror-fallback-client.mjs": {
-  "suite": "core"
- },
- "mirror-fallback-routes.mjs": {
-  "suite": "core"
- },
  "cohort-fanout.mjs": {
   "suite": "core"
  },
  "cohort-memory-harness-validation.mjs": {
   "suite": "core"
  },
- "mirror-fault-classifier.mjs": {
+ "programme-load-failure-client.mjs": {
   "suite": "core"
  },
- "mirror-read-write-fence.mjs": {
+ "programme-load-failure-routes.mjs": {
   "suite": "core"
  },
- "mirror-read.mjs": {
+ "storage-fault-classifier.mjs": {
   "suite": "core"
  },
  "monitor-policy.mjs": {
@@ -2925,6 +3326,13 @@ export const FILES={
   "suite": "core"
  },
  "monitor-telegram.mjs": {
+  "suite": "core"
+ },
+ "monitor-d1.mjs": {
+  "suite": "support",
+  "note": "AIR-1017 library: the Monitor D1 tables of the real migration chain on the sqlite D1 stand-in, and the document view of the rows that the Monitor tests read. Executing this file runs no check."
+ },
+ "monitor-d1-runtime.mjs": {
   "suite": "core"
  },
  "mood-vocabulary.mjs": {
@@ -3169,9 +3577,6 @@ export const FILES={
   "suite": "core",
   "note": "Published-generation start boundaries. No wall-clock bound."
  },
- "prediction-quality.mjs": {
-  "suite": "core"
- },
  "prediction-queue-budget.mjs": {
   "suite": "core",
   "note": "The encoded queue must fit the character cap. Write time is only logged."
@@ -3209,9 +3614,6 @@ export const FILES={
  "prediction-recovery-intent.mjs": {
   "suite": "core"
  },
- "prediction-alias-census.mjs": {
-  "suite": "core"
- },
  "prediction-recovery-slots.mjs": {
   "suite": "core"
  },
@@ -3245,14 +3647,6 @@ export const FILES={
  "prediction-identity-observation.mjs": {
   "suite": "core",
   "note": "AIR-712 S2: dormant identity and holder observation. No coverage, SQL or runner call."
- },
- "prediction-commit-fence.mjs": {
-  "suite": "core",
-  "note": "AIR-712 S3: the proof-aware writer saveProven and the dormant proof builder: same-batch identity, facts and coverage fence for fingerprint and prediction writes, guard required, real lease rows. No runner call and no proof supplier until S4."
- },
- "prediction-coverage-reader.mjs": {
-  "suite": "core",
-  "note": "AIR-712 S2c and AIR-948 audit: retain. Coverage and the fat-record chunk bound. Heap is logged, not asserted. No runner call or commit fence."
  },
  "prediction-identity-reader.mjs": {
   "suite": "core",
@@ -3291,13 +3685,7 @@ export const FILES={
  "programme-policy-projection.mjs": {
   "suite": "core"
  },
- "projector-marker-guard.mjs": {
-  "suite": "core"
- },
  "projector-view-parity.mjs": {
-  "suite": "core"
- },
- "projector-window-epg.mjs": {
   "suite": "core"
  },
  "projector-window-r2-instrumented.mjs": {
@@ -3307,9 +3695,6 @@ export const FILES={
   "suite": "core"
  },
  "projector-window-r2-writes.mjs": {
-  "suite": "core"
- },
- "projector-window.mjs": {
   "suite": "core"
  },
  "published-epg-completed.mjs": {
@@ -3520,6 +3905,9 @@ export const FILES={
  "started-d1.mjs": {
   "suite": "core"
  },
+ "started-finished-d1.mjs": {
+  "suite": "core"
+ },
  "started-display-title.mjs": {
   "suite": "core"
  },
@@ -3581,6 +3969,17 @@ export const FILES={
  "tmdb-watchlist-credits.mjs": {
   "suite": "core"
  },
+ "scratch-dir.mjs": {
+  "suite": "support",
+  "note": "AIR-995 library: scratchDir(prefix), a temporary directory removed by its creator on a passing exit. Executing this file runs no check; tests/tmp-scope-leak.mjs does."
+ },
+ "tmp-scope.mjs": {
+  "suite": "support",
+  "note": "AIR-995 library: first import of a test file; gives a file run on its own a private iptv-direct-* temporary root removed on a passing exit. Executing this file runs no check; tests/tmp-scope-leak.mjs does."
+ },
+ "tmp-scope-leak.mjs": {
+  "suite": "core"
+ },
  "unscheduled.mjs": {
   "suite": "fixture",
   "note": "Historical integration fixture, intentionally absent from the public suite."
@@ -3606,9 +4005,6 @@ export const FILES={
   "suite": "core"
  },
  "viewing.mjs": {
-  "suite": "core"
- },
- "watchlist-card-rating.mjs": {
   "suite": "core"
  },
  "watchlist-chance.mjs": {
@@ -3638,6 +4034,7 @@ export function selectSuite(files,directory,suite){
   const entry=FILES[file];
   if(!entry){const error=new Error('unclassified test file '+file+'; add it to scripts/test-classification.mjs');error.code='unclassified';throw error;}
   if(entry.suite==='support'||entry.suite==='fixture')continue;
+ if(entry.parked)continue;
   if(wanted.has(entry.suite))selected.push(file);
  }
  return selected;

@@ -7,6 +7,7 @@ import {world, sql, claimSql, STAMP} from './personal-facts-support.mjs';
 import * as RatingsD1 from '../src/ratings-d1.js';
 import * as PublishedEpg from '../src/published-epg.js';
 import * as WatchlistD1 from '../src/watchlist-d1.js';
+import {d1Standin} from './d1-standin.mjs';
 import {effectWriters} from '../src/letterboxd-sync-effects.js';
 
 const HEX='a'.repeat(64);
@@ -64,13 +65,21 @@ const AT=STAMP;
 }
 
 {
- const personal=PublishedEpg.findsPageQuery({programmeRunId:'g',from:1,to:2,now:3,minRating:4,minProbability:.7,limit:16,personalFacts:true});
- assert.match(personal.sql,/personal_fact/);
- assert.doesNotMatch(personal.sql,/ratings_view/);
- assert.doesNotMatch(personal.sql,/r\.watchlist IS NOT NULL/);
- const legacy=PublishedEpg.findsPageQuery({programmeRunId:'g',from:1,to:2,now:3,minRating:4,minProbability:.7,limit:16});
- assert.match(legacy.sql,/ratings_view/);
- assert.doesNotMatch(legacy.sql,/personal_fact/);
+ // AIR-993: a full page (300 ids) and a second page stay inside D1's 100-parameter limit; one parameter per id failed the footer index on every read.
+ const count=350,ids=Array.from({length:count},(_,i)=>'film:p'+String(i).padStart(4,'0'));
+ const w=world({films:ids,stageA:true});
+ sql(w.file,ids.map((id,i)=>claimSql(id,'tmdb',String(1000+i))).join('')+'INSERT INTO personal_fact (film_id,kind,value,observed_at,source,source_ref,source_key,ingested_at,observation_id,effective_on,rev,updated_at) VALUES '
+  +ids.map((id,i)=>`('${id}','rating',4,'${AT}','owner',NULL,'tmdb:${1000+i}',NULL,'${String(i).padStart(64,'0')}',NULL,1,'${AT}')`).join(',')+';');
+ const view=await RatingsD1.overlayFactView({...w.env,DB:d1Standin(w.file,{maxBinds:100})},{});
+ assert.equal(Object.keys(view).length,count);
+ assert.ok(Object.values(view).every(item=>item.actualRating===4));
+}
+
+{
+ const query=PublishedEpg.findsPageQuery({programmeRunId:'g',from:1,to:2,now:3,minRating:4,minProbability:.7,limit:16});
+ assert.match(query.sql,/personal_fact/);
+ assert.doesNotMatch(query.sql,/ratings_view/);
+ assert.doesNotMatch(query.sql,/r\.watchlist IS NOT NULL/);
 }
 
 console.log('personal-stage-a-retirement: leftover A readers/writers skip after Stage A open; scan_facts retired; compat bump retired at AIR-915');

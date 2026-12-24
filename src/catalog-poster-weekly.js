@@ -3,7 +3,7 @@
 // (`catalogPosterRun`), so every guard of that route (verified identity, D1 conditional poster update, resolver lease, generation fence, negative-index
 // compare-and-swap) applies unchanged. D1 only: there is no R2 catalog writer here.
 //
-// One R2 object, `epg/catalog-poster-weekly.json`, is the only fact source for the Monitor stream, the footer source and the Events Log. It carries the
+// One R2 object, `epg/catalog-poster-weekly.json`, is the only fact source for the footer source and the Events Log (Monitor and Admin read the canonical coverage since AIR-816). It carries the
 // run state and a bounded outbox of immutable events with a frozen `at` and payload, so a lost event put is replayed without asking TMDB again.
 // An idle firing (nothing pending, nothing owed, the week already has its report) is one read and no write of any kind.
 // Concatenated into the Worker as `CatalogPosterWeekly`; the pure parts have no dependency and are unit-tested directly.
@@ -78,20 +78,16 @@ export function plan(checkpoint,nowMs){
  return 'idle';
 }
 
-// ---- The one projection behind the Monitor stream, the owner health read and the footer source (ADR 0179, predicate table) ----
+// ---- The projection behind the footer source (ADR 0179, predicate table) ----
 // ADR 0206 (AIR-592): a failed run is `degraded` with `critical: true` (it alerts at once); the Monitor vocabulary has no `needs_owner` any more.
-// `read` is {status:'absent'|'ok'|'invalid'|'unreadable', checkpoint}. `markers` are the Monitor's write-once fields. First true predicate wins.
-export function project({read,markers={},monitorOn=true,nowMs}){
- const baselineAt=markers.baselineAt??null,seenAt=markers.seenAt??null;
+// `read` is {status:'absent'|'ok'|'invalid'|'unreadable', checkpoint}. First true predicate wins. Without a checkpoint there is no first-run grace (ADR 0272 decision 7).
+export function project({read,monitorOn=true,nowMs}){
  const out=(state,monitor,extra={})=>({state,monitor,nextExpectedAt:null,freshnessAt:null,...extra});
  const checkpoint=read?.status==='ok'?read.checkpoint:null;
  if(read?.status==='invalid'||read?.status==='unreadable')return out('unknown','degraded',{detail:'checkpoint_'+read.status});
  if(!checkpoint){
-  if(seenAt)return out('lost','degraded',{detail:'checkpoint_absent_after_seen'});
   if(!monitorOn)return out('unknown','degraded',{detail:'monitor_off'});
-  const bootstrapDue=nextFiring(baselineAt?Date.parse(baselineAt):nowMs);
-  if(nowMs<=bootstrapDue+GRACE_MS)return out('grace','healthy',{nextExpectedAt:iso(bootstrapDue),detail:'first_run_grace'});
-  return out('overdue',nowMs>bootstrapDue+GRACE_MS+OVERDUE_DEGRADED_MS?'degraded':'delayed',{nextExpectedAt:iso(bootstrapDue),detail:'first_run_missed'});
+  return out('lost','degraded',{detail:'checkpoint_absent'});
  }
  const times=[checkpoint.lastScheduledAt,checkpoint.lastAttemptAt,checkpoint.lastCompletedAt].filter(Boolean).map(Date.parse);
  const freshnessAt=times.length?iso(Math.max(...times)):null;
@@ -134,10 +130,10 @@ export async function writeCheckpoint(env,checkpoint,etag){
   return saved?{ok:true,etag:saved.etag||null}:{ok:false,reason:'cas_conflict'};
  }catch{return {ok:false,reason:'write_error'};}
 }
-// A read for the Monitor, the owner health read and the footer: one get, no write, no TMDB.
-export async function readStatus(env,{markers={},monitorOn=true,nowMs=Date.now()}={}){
+// A read for the footer: one get, no write, no TMDB.
+export async function readStatus(env,{monitorOn=true,nowMs=Date.now()}={}){
  const read=await readCheckpoint(env);
- return {...project({read,markers,monitorOn,nowMs}),checkpointStatus:read.status,summary:read.checkpoint?.summary??null,lastOutcome:read.checkpoint?{status:read.checkpoint.status,weekStart:read.checkpoint.weekStart}:null};
+ return {...project({read,monitorOn,nowMs}),checkpointStatus:read.status,summary:read.checkpoint?.summary??null,lastOutcome:read.checkpoint?{status:read.checkpoint.status,weekStart:read.checkpoint.weekStart}:null};
 }
 
 // Delivers owed events oldest first, then marks them delivered in one compare-and-swap. A failed put stops the loop (order is kept) and leaves the entry owed.

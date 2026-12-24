@@ -13,7 +13,11 @@ import * as Reader from '../../src/film-search-reader.js';
 import * as DetailRoute from '../../src/film-detail-route.js';
 import * as CanonicalReadModel from '../../src/canonical-read-model.js';
 import * as FilmAggregateResolver from '../../src/film-aggregate-resolver.js';
+import '../../scripts/admin-live-domain.mjs';
+import * as OwnerReview from '../../src/owner-review-d1.js';
 
+// A mutation harness points this at a mutated copy of the live reader.
+const AdminLiveReader = await import(process.env.ADMIN_LIVE_REVIEW_FILE || '../../src/admin-live-reader.js');
 export {Reader};
 export const root = fs.mkdtempSync(path.join(os.tmpdir(), 'iptv-admin-canonical-search-'));
 const chain = fs.readdirSync('migrations').filter(name => /^\d{4}_.*\.sql$/.test(name)).sort();
@@ -45,6 +49,9 @@ for (const item of corpus) {
   const rows = Index.buildFilmSearchRows({filmId: item.id, displayTitle: item.title, originalTitle: item.original, aliases: item.aliases});
   script += Index.planFilmSearchReplace(rows).map(inline).join(';\n') + ';\n';
 }
+// AIR-1027: the review subject is a `programme` member of the current published run; the Film card review reads it and the owner reviews live.
+script += `INSERT INTO published_epg_generation (programme_run_id,phase,published_at,payload_sha256,created_at) VALUES ('run-1','published',${q(T)},'x',${q(T)});INSERT INTO published_epg_member (programme_run_id,kind,ordinal,film_id) VALUES ('run-1','programme',0,'heatlid');`
+  + `UPDATE published_epg_authority SET mode='d1',cutover='open',programme_run_id='run-1',generation=1 WHERE id=1;UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1;\n`;
 sqlite(file, script);
 export const rowStats = {read: 0, written: 0};
 
@@ -58,10 +65,10 @@ export const stubSnapshot = {
 export const context = vm.createContext({
   Response, Request, Headers, URL, URLSearchParams, Date, Intl, Map, Set, JSON, Promise, Object, Array, Number, String, Error, TextEncoder, TextDecoder, Uint8Array, crypto: webcrypto, console,
   json: (body, status = 200) => new Response(JSON.stringify(body), {status, headers: {'content-type': 'application/json'}}),
-  FilmSearchReader: Reader, FilmDetailRoute: DetailRoute, CanonicalReadModel, FilmAggregateResolver,
+  FilmSearchReader: Reader, FilmDetailRoute: DetailRoute, CanonicalReadModel, FilmAggregateResolver, AdminLiveReader, OwnerReview,
   fetch: () => { throw new Error('network must not be touched'); },
 });
-vm.runInContext(fs.readFileSync('src/admin/read.js', 'utf8'), context);
+for (const source of ['src/domain/film-person.js', 'src/admin/read.js']) vm.runInContext(fs.readFileSync(source, 'utf8'), context);
 context.__count = () => { counters.snapshot += 1; };
 context.__snapshot = () => stubSnapshot;
 vm.runInContext('adminLoadSnapshot=async()=>{__count();return __snapshot();}', context);

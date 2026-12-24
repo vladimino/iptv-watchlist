@@ -10,7 +10,6 @@ import {FENCE_STATUS_SQL,readFenceStatus} from '../src/identity-evidence-fence.j
 import {createGateReuse} from '../src/film-person-authority.js';
 import * as Ack from '../src/watchlist-discovery-ack.js';
 import * as Watchlist from '../src/watchlist-d1.js';
-import {boundedBinding,newReadBudget} from '../scripts/letterboxd-claim-historical-production.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {MemoryBucket} from './memory-bucket.mjs';
@@ -37,7 +36,7 @@ const plan=(file,sqlText)=>{
  return result.stdout.split('\n').map(line=>line.trim()).filter(line=>line&&line!=='QUERY PLAN');
 };
 const scans=details=>details.filter(detail=>/SCAN sqlite_master/i.test(detail)).length;
-const previousInventory="SELECT name FROM sqlite_master WHERE type='table' AND (name LIKE 'discovery\\_%' ESCAPE '\\' OR name='projector_window') UNION ALL SELECT 'col:finalized_run_id' FROM sqlite_master WHERE type='table' AND name='published_epg_authority' AND sql LIKE '%finalized_run_id%'";
+const previousInventory="SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'discovery\\_%' ESCAPE '\\' UNION ALL SELECT 'col:finalized_run_id' FROM sqlite_master WHERE type='table' AND name='published_epg_authority' AND sql LIKE '%finalized_run_id%'";
 const previousFence="SELECT (SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name LIKE 'identity_evidence_writer%') AS control,(SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name LIKE 'identity_evidence_commit_%') AS fence,(SELECT version FROM schema_contract WHERE id=1) AS version";
 assert.equal(scans(plan(current,previousInventory)),2,'the previous Discovery inventory scanned sqlite_master twice');
 assert.equal(scans(plan(current,DISCOVERY_INVENTORY_SQL)),1,'the current Discovery inventory scans sqlite_master once');
@@ -54,20 +53,13 @@ const previousFenceRow=JSON.parse(sqliteSync(['-json',current],{input:previousFe
 const fenceNames=names(current,FENCE_STATUS_SQL);
 assert.equal(fenceNames.filter(name=>/^identity_evidence_writer/i.test(name)).length,Number(previousFenceRow.control),'the one-scan fence probe returns the same control-table count');
 assert.equal(fenceNames.filter(name=>/^identity_evidence_commit_./i.test(name)).length,Number(previousFenceRow.fence),'the one-scan fence probe returns the same fence-table count');
-{
- const bound=boundedBinding(d1Standin(current),newReadBudget(4));
- const listed=await bound.prepare(FENCE_STATUS_SQL).bind().all();
- assert.deepEqual(listed.results.map(row=>row.name).sort(),fenceNames,'the historical claim operator accepts the one-scan fence name probe');
- await assert.rejects(()=>bound.prepare("SELECT (SELECT version FROM schema_contract WHERE id=1) AS version, COALESCE(SUM(CASE WHEN type='table' AND name LIKE 'identity_evidence_writer%' THEN 1 ELSE 0 END),0) AS control, COALESCE(SUM(CASE WHEN type='table' AND name LIKE 'identity_evidence_commit_%' THEN 1 ELSE 0 END),0) AS fence FROM sqlite_master").bind().all(),error=>error.code==='read_unaudited_statement','a SUM/CASE fence rewrite is refused by the operator audit');
-}
-
 const countQueries=(file,match)=>{
  const seen=[];
  const db=d1Standin(file,{onQuery:sqlText=>{if(match(sqlText))seen.push(sqlText);}});
  return {db,seen};
 };
 const inventoryMatch=sql=>/sqlite_master/.test(sql)&&/discovery/.test(sql);
-const extrasMatch=sql=>/pragma_table_info\('projector_window'\)/.test(sql);
+const extrasMatch=sql=>/pragma_table_info\('discovery_epg_priority'\)/.test(sql);
 
 // AIR-903. An installed Discovery pin does not inventory sqlite_master. Optional extras are one pragma_table_info SELECT.
 {

@@ -114,13 +114,14 @@ const R = vm.runInContext('ReturnHome', helperContext);
     for (const anchor of anchors) assert.match(anchor, /data-return-carry/, file + ': ' + anchor + ' keeps the target through the sections');
   }
   assert.match(fs.readFileSync('public/admin-actions.html', 'utf8'), /<a class="admin-home" href="\/admin" data-return-carry>К данным<\/a>/);
-  assert.equal((index.match(/data-return-home/g) || []).length, 1);
+  assert.equal((index.match(/data-return-home/g) || []).length, 2, 'the return link and «Главная» of the main navigation');
+  assert.match(index, /href="\/events" data-return-carry>События/);
   assert.match(index, /<main>\s*<a class="return-home" id="return-home" data-return-home href="\/" hidden>На главную<\/a>/, 'the programme page: first in main, hidden until a film or events screen is shown');
   assert.doesNotMatch(index, /id="film-back"|id="activity-back"|К списку|К фильмам|К программе/);
   assert.ok(index.indexOf('src="/return-home.js"') < index.indexOf('src="/app.js"'));
   const footerJs = fs.readFileSync('public/status-footer.js', 'utf8');
   for (const source of [index, footerJs]) {
-    assert.match(source, /id="status-integrations-events" href="\/events" data-return-carry/, 'the footer events link');
+    assert.doesNotMatch(source, /href="\/events"[^>]*class="status-events-link"|status-integrations-events/, 'events moved to the main navigation');
     assert.match(source, /id="status-health-link" href="\/admin\/health" data-return-carry/, 'AIR-389: the footer diagnostics link keeps the return target');
     assert.match(source, /class="footer-admin-link" href="\/admin" data-return-carry/);
   }
@@ -227,7 +228,7 @@ assert.equal(homeLink.attrs.href, homeTargetValue, 'and points at the exact prog
 assert.equal(carrying[0].attrs.href, '/events?return=' + encodeURIComponent(homeTargetValue), 'the footer links keep carrying it on the film screen');
 
 // film → events keeps the same target (it is the film's, not the film's own URL).
-run("openEventsScreen(document.querySelector('#status-integrations-events'))");
+run("openEventsScreen(document.querySelector('#nav-events'))");
 assert.equal(new URL(window.location.href).pathname, '/events');
 assert.equal(run('ReturnHome.fromSearch(new URL(window.location.href).search)'), homeTargetValue, 'film → events: the original programme state, not the film page');
 assert.equal(run('window.history.state.iptvHome'), null, 'an entry opened from another screen does not claim to follow the programme directly');
@@ -256,6 +257,20 @@ assert.equal(index, direct - 2, 'opened from the programme: Back is the way home
 assert.equal(window.location.href, homeHref);
 assert.equal(stack.length, direct, 'no extra entry');
 
+// «Фильмы»: the catalog on its own address; the programme filters wait in `return`, also through a Film opened from it.
+window.history.replaceState(null, '', homeHref);
+run('openFilmsScreen()');
+assert.equal(new URL(window.location.href).pathname, '/films');
+assert.equal(run('ReturnHome.fromSearch(new URL(window.location.href).search)'), homeTargetValue);
+const filmsHref = window.location.href;
+run("openFilm('f1')");
+assert.equal(run('window.history.state.iptvFromFilms'), true);
+assert.equal(run('ReturnHome.fromSearch(new URL(window.location.href).search)'), homeTargetValue, 'the catalog state on screen does not replace the programme filters');
+window.history.back();
+assert.equal(window.location.href, filmsHref, 'Back returns to /films');
+run('returnHome()');
+assert.equal(window.location.href, homeHref, '«Главная» restores the exact programme state');
+
 // Reload on a screen with a target keeps it; a bookmark without one, and hostile ones, go to the canonical home.
 window.history.replaceState(null, '', 'https://iptv.example/film/f1?return=' + encodeURIComponent(homeTargetValue));
 run("filmScreen='f1'");
@@ -273,3 +288,19 @@ assert.equal(run("ReturnHome.withReturn(filmHref('f1'), '"+homeTargetValue+"')")
 assert.match(fs.readFileSync('public/app.js', 'utf8'), /for\(const type of \['pointerdown','focusin','contextmenu'\]\)\$\('#movies'\)\.addEventListener\(type,refreshFilmLink\)/, 'the card refreshes its href before a new-tab open or a copy');
 
 console.log('Return home: validated internal target only, exact roundtrip of encoded and duplicated query values, one link on film, events and every admin page, target kept through nested screens, reload, the admin URL writes and the footer links, canonical home without a target');
+
+// ADR 0284: «Программа» is the second return target; its link says so, and «Главная» stays on the home target carried inside it.
+{
+  const guide = '/guide?channel=101&return=%2F%3Fq%3D1';
+  assert.equal(R.parseTarget(guide), guide);
+  assert.equal(R.parseTarget('/guide/other'), null);
+  assert.equal(R.parseTarget('//evil.example/guide'), null);
+  assert.equal(R.homeOf(guide), '/?q=1');
+  assert.equal(R.homeOf('/guide'), '/');
+  assert.equal(R.homeOf('/?q=2'), '/?q=2');
+  assert.match(R.linkHtml('/guide'), />К программе</);
+  const link = (dataset, isReturn) => ({attrs: {}, dataset, textContent: '', classList: {contains: () => isReturn}, setAttribute(name, value) {this.attrs[name] = value;}});
+  const back = link({}, true), home = link({homeOnly: ''}, false);
+  R.decorate({querySelectorAll: selector => selector === '[data-return-home]' ? [back, home] : []}, guide);
+  assert.deepEqual([back.attrs.href, back.textContent, home.attrs.href, home.textContent], [guide, 'К программе', '/?q=1', '']);
+}

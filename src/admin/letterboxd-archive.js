@@ -24,7 +24,7 @@ function lbaTrySlot(now){
  return true;
 }
 function lbaFreeSlot(token){if(LBA_ACTIVE_AT===token)LBA_ACTIVE_AT=0;}
-const LBA_METADATA_KEY='metadata.json',LBA_RATINGS_POINTER_KEY='enrichment/ratings/published.json';
+const LBA_METADATA_KEY='film_metadata',LBA_RATINGS_POINTER_KEY='enrichment/ratings/published.json';
 const lbaRatingsGenerationKey=id=>'enrichment/ratings/generations/'+encodeURIComponent(id)+'.json';
 const lbaImportKey=(sha,kind)=>'letterboxd/imports/'+sha+'/chunks/0.'+kind+'.json';
 // Not read, on purpose: each is several megabytes and contributes nothing to which films an import would accept.
@@ -82,6 +82,7 @@ async function lbaRead(env,key){
   return {evidence:'observed',value:await object.json(),etag:typeof object.etag==='string'?object.etag:null,authority:'r2'};
  }catch{return {evidence:'unavailable',value:null,etag:null,authority:'r2'};}
 }
+const lbaMetadataVersion=gate=>gate?.mode==='d1'?'d1:'+gate.generation:'absent';
 // The version of a key now, without parsing it: a changed etag between the first read and this one is drift.
 async function lbaVersion(env,key){
  if(typeof LetterboxdAdmissionDocuments!=='undefined'&&LetterboxdAdmissionDocuments.isAdmissionDocumentKey(key)){
@@ -90,11 +91,10 @@ async function lbaVersion(env,key){
    if(routed.d1)return (await LetterboxdAdmissionDocuments.readDocument(env,key)).etag||'absent';
   }catch{return 'unavailable';}
  }
- if(key===LBA_METADATA_KEY&&typeof CanonicalCatalogReader!=='undefined'){
-  try{
-   const gate=await CanonicalCatalogReader.catalogReaderGate(env);
-   if(gate.mode==='d1')return 'd1:'+gate.generation;
-  }catch{return 'unavailable';}
+ // Canonical metadata is D1 only (AIR-819): its version is the Film/Person generation, never an R2 etag.
+ if(key===LBA_METADATA_KEY){
+  try{return lbaMetadataVersion(typeof CanonicalCatalogReader==='undefined'?null:await CanonicalCatalogReader.catalogReaderGate(env));}
+  catch{return 'unavailable';}
  }
  if(typeof RatingsD1!=='undefined'&&RatingsD1.ratingsMutableKey(key)){
   try{
@@ -145,6 +145,27 @@ async function lbaOutcomes(item,record,floors,origin){
  return outcomes;
 }
 
+// The programme films of the comparison (ADR 0273 slice S8). With Film/Person and the published EPG in D1, they are the `programme` members of the current run, and a
+// member's TMDB link is its Film's claim (the `catalogMetadataFromD1` records below), never the id the programme copy holds. The copy of that run still supplies the
+// title inputs: title, original, Russian title, aliases and year. A moved publication is caught by the fence of `lbaCompare`. The explicit local stand-in (no claims
+// or no D1 publication, ADR 0162) keeps the snapshot's programme document.
+async function lbaProgramme(env,readEnv,filmPersonGate){
+ const live=filmPersonGate?.mode==='d1'&&typeof PublishedEpg!=='undefined'&&typeof PublishedEpg.currentGeneration==='function'?await PublishedEpg.currentGeneration(env):null;
+ if(!live){
+  const snapshot=await adminLoadSnapshot(readEnv,false,filmPersonGate);
+  if(snapshot.error)return {error:snapshot.error};
+  const run=snapshot.tuple.programmeRunId;
+  return {run,key:snapshot.pointer?.authority==='d1'?'published_epg_document':epgGenerationKey(run,'programme.json'),body:snapshot.programme.body};
+ }
+ const run=live.programmeRunId;
+ if(!run)return {error:'programme_unavailable'};
+ const [members,document]=await Promise.all([PublishedEpg.readMembers(env,run,'programme'),PublishedEpg.readDocument(env,run,'programme')]);
+ if(!document||document.runId!==run)return {error:'programme_unavailable'};
+ const copies=new Map((Array.isArray(document.films)?document.films:[]).map(film=>[String(film?.id),film]));
+ const films=members.map(({filmId})=>{const {tmdbId,...titles}=copies.get(String(filmId))||{};return {...titles,id:String(filmId)};});
+ return {run,key:'published_epg_member',body:{films}};
+}
+
 async function lbaCompare(env,parsed,origin){
  const {env:readEnv,versions}=lbaReadOnly(env);
  const filmPersonGate=typeof CanonicalCatalogReader==='undefined'?null:await CanonicalCatalogReader.catalogReaderGate(env);
@@ -158,35 +179,37 @@ async function lbaCompare(env,parsed,origin){
   }
  }catch{sources.programme={evidence:'unavailable',reason:'storage_unavailable'};}
  try{
-  const snapshot=await adminLoadSnapshot(readEnv,false,filmPersonGate);
-  if(snapshot.error)sources.programme={evidence:'unavailable',reason:snapshot.error};
-  else{programme=snapshot.programme.body;sources.programme={evidence:'observed',key:snapshot.pointer?.authority==='d1'?'published_epg_document':epgGenerationKey(snapshot.tuple.programmeRunId,'programme.json'),programmeRunId:snapshot.tuple.programmeRunId,films:Array.isArray(programme?.films)?programme.films.length:0};}
+  const loaded=await lbaProgramme(env,readEnv,filmPersonGate);
+  if(loaded.error)sources.programme={evidence:'unavailable',reason:loaded.error};
+  else{programme=loaded.body;sources.programme={evidence:'observed',key:loaded.key,programmeRunId:loaded.run,films:Array.isArray(programme?.films)?programme.films.length:0};}
  }catch(error){if(ADMIN_FILM_PERSON_REFUSALS.includes(error?.code))throw error;sources.programme={evidence:'unavailable',reason:'storage_unavailable'};}
  const ids=[...new Set((parsed.films||[]).map(film=>film.letterboxdId||film.id||film.code).filter(Boolean).map(String))];
  for(const film of Array.isArray(programme?.films)?programme.films:[])if(film?.id!=null)ids.push(String(film.id));
- let metadata;
- if(filmPersonGate?.mode==='d1'){
-  const records=await CanonicalCatalogReader.catalogMetadataFromD1(env,ids,filmPersonGate);
-  lbaNote(readEnv,LBA_METADATA_KEY,'d1:'+filmPersonGate.generation);
-  metadata={evidence:'observed',value:records,etag:'d1:'+filmPersonGate.generation,authority:'d1'};
- }else metadata=await lbaRead(readEnv,LBA_METADATA_KEY);
- const [pointer,links,filmsList,watchlist,receipt,intent]=await Promise.all([LBA_RATINGS_POINTER_KEY,LetterboxdFacts.FACTS_KEYS.links,LetterboxdFacts.FACTS_KEYS.filmsList,LetterboxdFacts.FACTS_KEYS.watchlist,lbaImportKey(origin.sha256,'receipt'),lbaImportKey(origin.sha256,'intent')].map(key=>lbaRead(readEnv,key)));
- sources.metadata={evidence:metadata.evidence,key:filmPersonGate?.mode==='d1'?'film_metadata':LBA_METADATA_KEY};
+ // The local stand-in has no canonical metadata: the source is `unavailable`, never empty. A failed D1 read throws and refuses the preview.
+ const records=filmPersonGate?.mode==='d1'?await CanonicalCatalogReader.catalogMetadataFromD1(env,ids,filmPersonGate):null;
+ lbaNote(readEnv,LBA_METADATA_KEY,lbaMetadataVersion(filmPersonGate));
+ // After a recorded Stage A flip the link index and the scan summaries are frozen and take no part in the comparison (AIR-996): they are neither read nor fenced.
+ const flipped=typeof PersonalStageA!=='undefined'&&typeof PersonalStageA.stageAMarker==='function'&&(await PersonalStageA.stageAMarker(env)).authority!=='legacy';
+ const documentKeys=flipped?[]:[LetterboxdFacts.FACTS_KEYS.links,LetterboxdFacts.FACTS_KEYS.filmsList,LetterboxdFacts.FACTS_KEYS.watchlist];
+ const [pointer,receipt,intent,links,filmsList,watchlist]=await Promise.all([LBA_RATINGS_POINTER_KEY,lbaImportKey(origin.sha256,'receipt'),lbaImportKey(origin.sha256,'intent'),...documentKeys].map(key=>lbaRead(readEnv,key)));
+ sources.metadata={evidence:records?'observed':'unavailable',key:LBA_METADATA_KEY};
  let ratings=null;
  if(pointer.evidence==='observed'&&pointer.value?.projected===true&&typeof pointer.value.generationId==='string'){
   const key=lbaRatingsGenerationKey(pointer.value.generationId),generation=await lbaRead(readEnv,key);
   ratings=generation.value;sources.ratingsGeneration={evidence:generation.evidence,key};
  }else sources.ratingsGeneration={evidence:pointer.evidence==='unavailable'?'unavailable':'object_missing',key:LBA_RATINGS_POINTER_KEY,reason:pointer.evidence==='observed'?'not_projected':null};
+ if(!flipped){
  sources.links={evidence:links.evidence,key:LetterboxdFacts.FACTS_KEYS.links,authority:links.authority||'r2'};
  sources.filmsListSummary={evidence:filmsList.evidence,key:LetterboxdFacts.FACTS_KEYS.filmsList,observedAt:lbaSummaryValue(filmsList.value)?.observedAt??null};
  sources.watchlistSummary={evidence:watchlist.evidence,key:LetterboxdFacts.FACTS_KEYS.watchlist,observedAt:lbaSummaryValue(watchlist.value)?.observedAt??null};
+ }
  const receiptState=receipt.evidence==='unavailable'||intent.evidence==='unavailable'?{status:'unavailable',committedAt:null}
   :receipt.evidence==='observed'?{status:'committed',committedAt:typeof receipt.value?.committedAt==='string'?receipt.value.committedAt:null}
   :intent.evidence==='observed'?{status:'opened',committedAt:null}:{status:'absent',committedAt:null};
- const index=LetterboxdMatch.buildIndex({programme,metadata:metadata.value&&typeof metadata.value==='object'?metadata.value:{},ratings});
+ const index=LetterboxdMatch.buildIndex({programme,metadata:records||{},ratings});
  const matches=LetterboxdMatch.matchExport(parsed.films,index),hypothesis=LetterboxdMatch.lidHypothesis(matches,index);
  const films=new Map(parsed.films.map(film=>[film.code,film]));
- const linkIndex=lbaSummaryValue(links.value)||{},factsReadable=links.evidence!=='unavailable';
+ const linkIndex=lbaSummaryValue(links?.value)||{},factsReadable=links?.evidence!=='unavailable';
  const items=[];
  for(const match of matches){
   if(match.status!=='accepted')continue;
@@ -200,6 +223,8 @@ async function lbaCompare(env,parsed,origin){
  // The stage marker is read once. Open stage compares rating and watched from the relational rows and does not require the legacy record. Before a flip the record loop below is unchanged.
  let archiveFacts=null;
  if(typeof PersonalStageA!=='undefined'&&PersonalStageA.previewArchiveFacts)archiveFacts=await PersonalStageA.previewArchiveFacts(env,items.filter(item=>item.state==='compared').map(item=>({letterboxd:item.lid,tmdb:item.tmdb})));
+ // The flip was recorded between the two marker reads, or its marker stopped answering: the documents this comparison needs were read under the other authority.
+ if(archiveFacts&&flipped!==(archiveFacts.authority!=='legacy'))archiveFacts={authority:'unavailable',reason:'stage_a_moved'};
  const stageOpen=archiveFacts&&archiveFacts.authority==='d1';
  let personalPreview=null;
  if(stageOpen&&typeof PersonalConsumerExits!=='undefined'&&typeof PersonalConsumerExits.capturePreview==='function'){
@@ -220,9 +245,9 @@ async function lbaCompare(env,parsed,origin){
  }
  if(stageOpen)for(const item of items){
   if(item.state!=='compared'||item.factKey)continue;
-  const factKey=LetterboxdFacts.plannedKey(linkIndex,{letterboxd:item.lid,tmdb:item.tmdb});
-  if(!factKey){item.state='alias_conflict';continue;}
-  item.factKey=factKey;
+  const personal=archiveFacts.byKey[item.lid+'\0'+(item.tmdb==null?'':String(item.tmdb))];
+  if(personal?.reason==='stage_a_identity_conflict'){item.state='alias_conflict';continue;}
+  item.factKey=personal?.filmId||item.lid;
  }
  // One request-wide cap on fact-record GETs. A redirect hop counts. The budget is reserved synchronously before each
  // GET, six films at a time, and a film whose hop does not fit is unverified: the stub is not compared.
@@ -259,7 +284,7 @@ async function lbaCompare(env,parsed,origin){
   }
  }
  for(const item of pending){item.state='unverified';item.reason='record_read_limit';}
- const floorsSource={filmsList:lbaSummaryValue(filmsList.value),watchlist:lbaSummaryValue(watchlist.value)};
+ const floorsSource={filmsList:lbaSummaryValue(filmsList?.value),watchlist:lbaSummaryValue(watchlist?.value)};
  for(const item of items){
   if(item.state==='unverified'){item.outcomes=Object.keys(item.facts).map(fact=>({fact,outcome:'unverified',tie:false,current:null}));continue;}
   if(item.state!=='compared')continue;
@@ -279,7 +304,7 @@ async function lbaCompare(env,parsed,origin){
  }
  for(const item of items)delete item.factKey;
  // The objects the comparison rests on, read once more: any etag that moved means the answer mixes two states.
- const fenced=[EPG_GENERATION_KEY,LBA_METADATA_KEY,LBA_RATINGS_POINTER_KEY,LetterboxdFacts.FACTS_KEYS.links,LetterboxdFacts.FACTS_KEYS.filmsList,LetterboxdFacts.FACTS_KEYS.watchlist];
+ const fenced=[EPG_GENERATION_KEY,LBA_METADATA_KEY,LBA_RATINGS_POINTER_KEY,...documentKeys];
  const first=new Map(fenced.map(key=>[key,versions.get(key)]));
  const again=await Promise.all(fenced.map(key=>lbaVersion(env,key)));
  const changed=fenced.filter((key,i)=>first.get(key)!==again[i]);

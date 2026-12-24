@@ -297,7 +297,8 @@ for (const setting of [null, 'off', 'ON']) {
 {
   const bytes = text => new TextEncoder().encode(text).length;
   const sent = [];
-  const tap = w => ({...w.env, DB: d1Standin(w.file, {onBatch: async statements => { sent.push(...statements.map(item => bytes(item.text))); }})});
+  // Write batches only: a page's independent reads also travel as one batch (AIR-1005).
+  const tap = w => ({...w.env, DB: d1Standin(w.file, {onBatch: async statements => { if (statements.every(item => /^\s*SELECT/i.test(item.text))) return; sent.push(...statements.map(item => bytes(item.text))); }})});
   const small = {...Binding, singlePlan: item => Binding.singlePlan(item, {maxBytes: 40}), binderStatement: (run, item) => Binding.binderStatement(run, item, {maxBytes: 40})};
   // assign and replay: an oversize plan is "not resolved": no write, the observation is not eligible
   const a = await discoveryWorld([memberItem], {seed: seedA});

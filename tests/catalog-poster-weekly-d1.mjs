@@ -13,14 +13,14 @@ import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {scoped,scopedImports} from '../scripts/bundle-scope.mjs';
 import * as W from '../src/catalog-poster-weekly.js';
+import {migratedCopyOf} from './schema-template.mjs';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-poster-weekly-d1-'));
 const chain=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
 let databases=0;
 const migrated=()=>{
  const file=path.join(root,'weekly-'+(databases++)+'.sqlite');
- const result=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+chain.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'),encoding:'utf8'});
- if(result.status!==0)throw new Error(result.stderr||'migration failed');
+ migratedCopyOf(file,chain);
  const db=d1Standin(file);
  db.sql("UPDATE discovery_authority SET mode='d1', cutover='open' WHERE id=1");
  return db;
@@ -54,7 +54,7 @@ async function harness(films){
  const context=vm.createContext({Response,Request,Headers,URL,URLSearchParams,AbortSignal,Date,Intl,Map,Set,JSON,TextEncoder,TextDecoder,Uint8Array,Uint32Array,DataView,atob,btoa,crypto:webcrypto,console:{log(){},error(){},warn(){}},setTimeout,clearTimeout,structuredClone,encodeURIComponent,decodeURIComponent,ASSETS:{},INITIAL_PERSONAL_RATINGS:{},FILM_TITLE_DICTIONARY:[],PERSON_NAME_DICTIONARY:[],DiscoveryAuthority:authority,
   fetch:async input=>{const url=String(input instanceof Request?input.url:input);fetches.push(url);const match=url.match(/\/movie\/(\d+)\?/);const reply=match?tmdb[match[1]]:null;if(typeof reply==='function')return reply();if(!reply)return new Response('x',{status:599});return new Response(JSON.stringify(reply),{status:200});}});
  vm.runInContext(scoped('src/domain/discovery-observation-index.js','DiscoveryIndex'),context);
- for(const file of ['src/domain/film-person.js','src/domain/prediction-versions.js','src/domain/film-history.js','src/domain/prediction-quality.js','src/domain/profile-impact.js','src/domain/prediction-compatibility.js','src/domain/fingerprint-compatibility.js','src/domain/scored-resolution.js','src/domain/resolution-acceptance.js','src/sources.js','src/ratings-seed.js','src/discovery.js'])vm.runInContext(fs.readFileSync(file,'utf8'),context);
+ for(const file of ['src/domain/film-person.js','src/domain/prediction-versions.js','src/domain/film-history.js','src/domain/profile-impact.js','src/domain/prediction-compatibility.js','src/domain/fingerprint-compatibility.js','src/domain/scored-resolution.js','src/domain/resolution-acceptance.js','src/sources.js','src/ratings-seed.js','src/discovery.js'])vm.runInContext(fs.readFileSync(file,'utf8'),context);
  vm.runInContext(scoped('src/catalog-poster-weekly.js','CatalogPosterWeekly'),context);
  for(const file of ['src/letterboxd-facts.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/filter-presets.js'])vm.runInContext(fs.readFileSync(file,'utf8'),context);
  vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+scopedImports('src/domain/admin-query.js','AdminQuery','const {normalizeFilmSearchText:fold}=FilmSearch;'),context);

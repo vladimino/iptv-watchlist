@@ -80,6 +80,7 @@ Apply these directions in concept review, ADR design, implementation review and 
 
 ## Ways of work with the owner
 
+- **Offer every fork to the owner through the choice picker, never as a list in chat text.** Any question that asks the owner to choose (product fork, ADR option, merge or acceptance choice) goes through the tool's interactive picker (`AskUserQuestion` in Claude Code, or the equivalent): a self-contained question, the options with their consequences, the recommended one first and marked. Several independent forks go in one picker call. A plain-text question is acceptable only when the current tool has no picker.
 - Address the owner informally in Russian («ты», never «вы»/«ваш»). Chat with the owner and Trello comments are Russian; GitHub PRs, review replies, commit messages and repository docs are English.
 - Times in chat with the owner and in Trello comments are Europe/Madrid (state the zone, e.g. «09:52 Madrid»), with UTC added in parentheses only where it matters for logs, CI runs or snapshot identities. Repository docs and evidence stay in UTC. Schedule windows (Scheduled Tasks, quiet windows) are reasoned about in Madrid time as well, DST included.
 - Role names are independent of tool providers. An authorized Controller maintains Trello evidence/completion; the Executor records fix/review handoffs. Product acceptance stays with owner unless scoped technical acceptance was delegated.

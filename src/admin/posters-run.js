@@ -6,6 +6,7 @@
 // against an accidental click; it is not authorization, which stays with Cloudflare Access and the route's own guards
 // (resolver lease, generation check, compare-and-swap per copy, the route's limit). Codes without a sentence in the closed
 // tables below are never explained by guesswork: they stop the run and are shown as unknown.
+// Not bundled since AIR-816: the page no longer offers the run. It stays with its tests only as the driver of the route and is retired with it.
 
 export const POSTER_BATCH_MAX = 10;
 export const POSTER_CALLS_MAX = 30;

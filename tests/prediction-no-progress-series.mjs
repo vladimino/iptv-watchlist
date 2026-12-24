@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import {scoped} from '../scripts/bundle-scope.mjs';
+import {attachMonitor} from './monitor-d1.mjs';
 import {makeBucket,makeClock,makeNetwork,loadContext,baseEnv,g} from './ratings-harness.mjs';
 import {flowWorld} from './prediction-d1-flow-lib.mjs';
 
@@ -29,6 +30,7 @@ function world({telegram=false}={}){
  ctx.fetch=async(url,options={})=>{if(String(url).startsWith('https://hooks.example/')){posts.push(JSON.parse(options.body));return new Response('',{status:200});}
   if(String(url).startsWith('https://api.telegram.org/')){const text=JSON.parse(options.body).text;if(/· Прогнозы/.test(text))texts.push(text);return new Response(JSON.stringify({ok:true}),{status:200});}throw new Error('unexpected network '+url);};
  const env=baseEnv(bucket,{MONITOR:'on',MONITOR_WEBHOOK_URL:'https://hooks.example/alert',...(telegram?{MONITOR_TRANSPORT:'telegram',MONITOR_TELEGRAM_BOT_TOKEN:'123456:'+'A'.repeat(35),MONITOR_TELEGRAM_CHAT_ID:'12345'}:{})});
+ const store=attachMonitor({ctx,env,bucket});
  const M=g(ctx,'Monitor');
  const at=ms=>{clock.now=ms;};
  // A run as the Worker starts it: the lease first (the real acquire), then the run record, latest-run.json and its diagnostic checkpoint (the real savePredictionRun).
@@ -41,7 +43,7 @@ function world({telegram=false}={}){
  const footer=async ms=>{at(ms);const response=await ctx.worker.fetch(new Request('https://site.example/api/enrichment/footer/status'),env);assert.equal(response.status,200);
   const body=await response.json();return {source:body.integrations.sources.find(item=>item.id==='predictions'),run:body.lastRun};};
  const tick=async ms=>{at(ms);const result=await M.run(env,{now:ms});assert.equal(result.saved,true);const doc=bucket.value(STATE);return {doc,stream:doc.streams.find(item=>item.stream==='predictions')};};
- return {clock,bucket,ctx,env,M,posts,texts,at,start,commit,footer,tick};
+ return {store,clock,bucket,ctx,env,M,posts,texts,at,start,commit,footer,tick};
 }
 
 // ---- 1. 13 hours of 15-minute starts with a 12-minute lease and zero commits; a run holds the lease at every hourly tick ----
@@ -200,7 +202,8 @@ function bucket(w){return w.bucket;}
 {
  // One observation basis: with no progress time anywhere, the Footer reads the Monitor's persisted unknownSince (70 minutes) before its own oldest attempt (42 minutes).
  const w=world();w.bucket.set(QUEUE,queueDoc({lastBatch:null}));
- w.bucket.set(STATE,{schemaVersion:1,streams:[],alerts:{issues:{}},outbox:[],predictions:{pendingCount:6969,processedTotal:0,progressAt:null,progressBasis:'evidence',unknownSince:iso(P+2*H-70*MIN)}});
+ // The stored clock of an imported state (ADR 0272): the Footer reads the control row, never the retired document.
+ w.store.sql("UPDATE monitor_control SET import_source='absent', imported_at='"+iso(P)+"', prediction_unknown_since='"+iso(P+2*H-70*MIN)+"'");
  await w.start('lonely',P+2*H-42*MIN);
  let view=await w.footer(P+2*H);assert.deepEqual([view.source.state,view.source.code],['degraded','prediction_no_recent_progress'],JSON.stringify(view.source));
  const {stream}=await w.tick(P+2*H+MIN);assert.equal(stream.state,'degraded','the Monitor measures from the same unknownSince');

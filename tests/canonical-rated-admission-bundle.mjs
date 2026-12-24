@@ -12,10 +12,11 @@ import {execFileSync} from 'node:child_process';
 import {pathToFileURL} from 'node:url';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
+import {workerBundle} from './worker-bundle.mjs';
 
 // The bundle is built here every time (build.mjs replaces its outputs atomically, so a concurrent build never exposes a missing file): a stale local dist must not stand in for the current sources.
-execFileSync(process.execPath,['build.mjs'],{stdio:'ignore'});
-const bundle=fs.readFileSync('dist/server/index.js','utf8');
+const WB=workerBundle();
+const bundle=fs.readFileSync(WB.index,'utf8');
 
 // ---- 1. the build refuses a scoped module whose imports the preamble does not provide ----
 {

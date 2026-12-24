@@ -71,6 +71,8 @@ export function nameFactOf(row, language) {
   return {origin: 'source', recordId: row.record_id, status: null, source: row.source, authority: null, value: row.value, language: lang, provenance, sourceVersion: row.source_version, observedAt: row.observed_at, scopeSpans: Number(row.scope_spans) === 1};
 }
 const NAME_FACT_COLUMNS = ['origin', 'record_id', 'status', 'source', 'authority', 'value', 'provenance_json', 'source_version', 'observed_at', 'scope_spans'];
+// The dictionary status of an accepted name, as the Person dictionary reads publish it: an owner or external name is reviewed; an AI name stays provisional.
+export const dictionaryNameStatus = status => (status === 'owner' || status === 'external' ? 'reviewed' : 'provisional');
 // The display name of one canonical credit row of CREDIT_SELECTION_SQL (src/film-person-authority.js): the decision 6 preferred name of the holder over the facts of ALL its
 // member records; a missing name keeps status `missing` and displays the original-alphabet name, as a legacy credit displays its alias. A legacy row (name_facts NULL)
 // keeps the name the legacy selection resolved. Malformed facts are an unusable read, never a guessed name.
@@ -83,10 +85,13 @@ export function canonicalCreditName(row, language) {
   return {name: preferred.value ?? original, status: preferred.status, accepted: preferred.status==='missing'?null:preferred.value ?? null, original, conflicts: preferred.conflicts||[]};
 }
 
+// AIR-1013: a Person joined from a Letterboxd and a TMDB record keeps showing the Russian spelling TMDB gave as its `name`; otherwise the record id alone would prefer the Latin Letterboxd one. This orders only the
+// fallback of a Person without an accepted name; the same order is in `PERSON_ORIGINAL_SQL` and in the Person reader.
+const tmdbRussian = item => (/^person:tmdb_/.test(item.recordId) && /[А-Яа-яЁё]/.test(item.value) ? 0 : 1);
 export function originalName(aliases) {
   const names = (Array.isArray(aliases) ? aliases : []).filter(item => item && item.kind === 'name' && typeof item.value === 'string' && item.value);
   const rank = item => { const index = ORIGINAL_TYPES.indexOf(item.type); return index === -1 ? ORIGINAL_TYPES.length : index; };
-  names.sort((a, b) => rank(a) - rank(b) || byText(a.recordId, b.recordId) || byText(a.value, b.value));
+  names.sort((a, b) => tmdbRussian(a) - tmdbRussian(b) || rank(a) - rank(b) || byText(a.recordId, b.recordId) || byText(a.value, b.value));
   return names[0]?.value ?? null;
 }
 

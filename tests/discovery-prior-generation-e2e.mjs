@@ -1,3 +1,4 @@
+import {scratchDir} from './scratch-dir.mjs';
 // AIR-881 / ADR 0251 end to end: a first-generation interrupted series whose stored status is the PREVIOUS generation's settled status resumes through the
 // real Workflow loop and the real `advanceDiscovery` over the real D1 authority (sqlite stand-in, recording TMDB stub). Nothing here calls Cloudflare, TMDB or production.
 import assert from 'node:assert/strict';
@@ -12,17 +13,17 @@ import * as PublishedEpg from '../src/published-epg.js';
 import {MemoryBucket} from './memory-bucket.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
+import {migratedCopyOf} from './schema-template.mjs';
 
 const verified=extra=>({status:'verified',filmId:'member-1',tmdbId:'101',identitySource:'tmdb_detail',anchor:[90],evidenceKey:'film r|2001|90|c:1',...extra});
 
-const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-revalidation-'));
+const root=scratchDir('iptv-revalidation-');
 // The FULL migration chain, in order, as production applies it (not a prefix).
 const chain=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort().map(name=>name.replace(/\.sql$/,''));
 let databases=0;
 const migrated=()=>{
  const file=path.join(root,'r-'+(databases++)+'.sqlite');
- const result=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+chain.map(name=>fs.readFileSync('migrations/'+name+'.sql','utf8')).join('\n'),encoding:'utf8'});
- if(result.status!==0)throw new Error(result.stderr||'migration failed');
+ migratedCopyOf(file,chain);
  return file;
 };
 const sql=(file,text)=>{const result=sqliteSync(['-json','-bail',file],{input:text+';',encoding:'utf8',maxBuffer:1<<28});if(result.status!==0)throw new Error(result.stderr);const out=result.stdout.trim();return out?JSON.parse(out):[];};
@@ -278,8 +279,6 @@ async function acceptance({race}){
   same_run:[/UPDATE discovery_lease/,()=>sql(w.file,'UPDATE published_epg_authority SET generation=generation+1 WHERE id=1')],
   new_run:[/UPDATE discovery_lease/,()=>sql(w.file,"UPDATE published_epg_authority SET programme_run_id='moved-run', generation=generation+1 WHERE id=1")],
   status_drift:[/UPDATE discovery_lease/,()=>{const text=JSON.stringify({programmeRunId:PRIOR,hopId:'drift-hop',startedAt:'2026-11-14T09:03:00.000Z',finishedAt:'2026-11-14T09:05:00.000Z',stage:'complete'});sql(w.file,`UPDATE discovery_status SET payload_json=${lit(text)} WHERE id=1`);sql(w.file,`UPDATE discovery_checkpoint SET hop_id='drift-hop', payload_json=${lit(text)} WHERE id=1`);}],
-  // A projector window that opens after the lease is held: the pinned opening throws the typed window refusal.
-  window:[/UPDATE discovery_continuation SET/,()=>sql(w.file,`UPDATE projector_window SET state='held', owner='probe', requested_at=${Date.now()}, expires_at=${Date.now()+60000} WHERE id=1`)],
  }[race];
  if(race)w.hook.fn=statements=>{if(fired===0&&statements.some(item=>bump[0].test(item.text))){fired++;bump[1]();}};
  const names=[],attempts=[],sleeps=[];
@@ -292,7 +291,6 @@ async function acceptance({race}){
    assert.ok(Number(sql(w.file,'SELECT expires_at AS e FROM discovery_lease WHERE id=1')[0].e)<=Date.now(),'the lease is released');
    assert.equal(continuationOf(w.file).hopId,DEAD_HOP,'no hop was opened by the conflicting pass');
    assert.equal(decisions(w.file),0,'no write of the conflicting pass');
-   if(race==='window')sql(w.file,"UPDATE projector_window SET state='idle', owner=NULL, requested_at=NULL, expires_at=0 WHERE id=1");
    if(race==='new_run'){return Promise.reject(new Error('stop'));}
   }
  };
@@ -320,8 +318,8 @@ async function acceptance({race}){
  assert.ok(!r.names.some(n=>n.startsWith('interrupted-refusal')),r.names.join());
  assert.ok(r.attempts.every(a=>a===1));
 }
-for(const race of ['status_drift','window']){
- // (a2) a status that drifted, or a window that opened after the lease: a conflict, never a refusal, never a hold, and the lease is released
+for(const race of ['status_drift']){
+ // (a2) a status that drifted: a conflict, never a refusal, never a hold, and the lease is released
  const r=await acceptance({race});
  assert.ok(r.names.some(n=>n.startsWith('busy-sleep')),race+': '+r.names.join()+' '+JSON.stringify(r.result));
  assert.ok(!r.names.some(n=>n.startsWith('interrupted-refusal')),race+': '+r.names.join());

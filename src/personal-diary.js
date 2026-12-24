@@ -7,7 +7,7 @@
 // refuses `stage_not_open` and no legacy document is touched as a fallback (ADR 0246 decision 6.2d).
 //
 // The Diary MERGE RULES are not rewritten: `keyRows`, `dayGroups`, `mergeRows`, `mergeCursor` and `joinProgress`
-// are loaded UNCHANGED from src/letterboxd-diary.js (`dayGroups` is exported by that closure) and run on one
+// are loaded UNCHANGED from src/letterboxd-diary.js and run on one
 // transient legacy entry at a time; this module only translates the decided entry to and from its relational row.
 // Facts are written through the one fact writer of src/personal-facts.js by the CALLER (see `applyDiaryPage`): a
 // viewing never derives a fact.
@@ -17,8 +17,8 @@ import {database} from './film-person-authority.js';
 import {markerState,STAGE_OPEN_SQL,PersonalFactsError,validValue} from './personal-facts.js';
 
 const diarySource=fs.readFileSync(new URL('./letterboxd-diary.js',import.meta.url),'utf8');
-if(!diarySource.includes('return {KEYS,enabled,pageUrl'))throw new Error('personal-diary: retained Diary seam changed');
-const retainedDiary=vm.runInNewContext(diarySource.replace('return {KEYS,enabled,pageUrl','return {dayGroups,KEYS,enabled,pageUrl')+'\n;LetterboxdDiary',{crypto:globalThis.crypto,TextEncoder});
+if(!diarySource.includes('return {KEYS,enabled,feedUrl'))throw new Error('personal-diary: retained Diary seam changed');
+const retainedDiary=vm.runInNewContext(diarySource+'\n;LetterboxdDiary',{crypto:globalThis.crypto,TextEncoder});
 const {keyRows,dayGroups,mergeRows,mergeCursor,emptyState}=retainedDiary;
 
 export const STAGE_B='B';

@@ -350,7 +350,7 @@ export const lidOnlyReceiptDigest=({lid,proofDigest})=>digestOf({operation:FILM_
 //   reacquire    `async () => {ok:true, proof, links?:{fence:{key,parts,etag}, tmdbAlias?:string|null}} | {ok:false, reason, ...}`: the REAL bounded page check (H1), run only after the key's history and the
 //                older keys' history are reconciled. `proof` is `lidOnlyPageProof`'s `tmdb_none` proof. A failed check is `source_unavailable` and writes nothing. A page whose TMDB state is not `tmdb_none` never reaches
 //                here: the caller maps its typed state (decision 3) and does not call the coordinator.
-//   links        the Ratings link document as the caller read it, when `reacquire` does not return it
+//   links        the Stage A observation as the caller read it (`linksObservation`, which refuses before the flip; AIR-1039), when `reacquire` does not return it
 //   olderKeysKnown   `false` when the older keys of the code this lid resolves from cannot be named (an unresolved short code, an alias without a reverse entry): the attempt is HELD (`older_key_unknown`), never
 //                admitted on an assumed absence. Default true (the lid is the code).
 //   finalize, now, policy   as for `admitVerifiedFilm`
@@ -425,8 +425,7 @@ export async function admitVerifiedLidOnly(env,input={}){
   if(a.links?.tmdbAlias)return {kind:'none',result:result('held',{reason:'ratings_tmdb_link'})};
   const proofDigest=a.proof?.proofDigest;
   if(typeof proofDigest!=='string')throw failed('admission_not_verified');
-  // ADR 0217 5b: a POSITIVE observation of the Ratings link document is mandatory: the exact `links.json` parts the caller read (zero parts for a proven absent document) and the answer to "does the lid's fact key carry a
-  // TMDB alias" (`tmdbAlias`, null for none). A caller that did not read it cannot admit. Nothing is reserved yet.
+  // ADR 0217 5b: a POSITIVE observation is mandatory: since AIR-1039 it is the flipped Stage A form (`fence.flipped`, `tmdbAlias` null). A caller that did not read it cannot admit. Nothing is reserved yet.
   if(!a.links||!a.links.fence||a.links.tmdbAlias===undefined){const error=failed('admission_not_verified');error.reason='links_observation_missing';throw error;}
   const digest=await lidOnlyReceiptDigest({lid,proofDigest});
   const target={kind:'film',id:plan.id};
@@ -504,11 +503,10 @@ export async function lidOnlyOwnershipHolds(env,input){
  return Number(row?.ok)===1;
 }
 
-// AIR-673: the exact version of a Ratings document the caller READ (`{key, parts, etag}`, zero parts for a proven absent document) as ONE assertion statement for a batch: the candidate document of a rated settlement is
-// bound to the row content the attempt read, so an effect after the row was replaced, removed or changed fails with the batch (the same fence as the `links.json` of ADR 0217 5b).
-export function lidOnlyDocumentFence(fence){
- if(!fence||typeof fence.key!=='string'||!fence.key||!Number.isInteger(fence.parts)||fence.parts<0)throw failed('film_person_invalid');
- if(fence.parts===0)return [fenced.assertSql('(SELECT COUNT(*) FROM ratings_document WHERE key=?)=0'),[fence.key]];
- if(typeof fence.etag!=='string'||!fence.etag)throw failed('film_person_invalid');
- return [fenced.assertSql('(SELECT COUNT(*) FROM ratings_document WHERE key=?)=? AND (SELECT COUNT(DISTINCT etag) FROM ratings_document WHERE key=?)=1 AND (SELECT MIN(etag) FROM ratings_document WHERE key=?)=?'),[fence.key,fence.parts,fence.key,fence.key,fence.etag]];
+// The candidate row of a rated settlement at the revision the caller READ (`{key, code, revs, rowCondition}` from `observeOwned` of the Stage C route, AIR-1007) as ONE assertion statement for a batch: an effect after the row
+// was replaced, removed or changed fails with the batch. A code the read did not hold never passes, and an observation without row revisions is refused.
+export function lidOnlyRowFence(fence){
+ const key=/^letterboxd\/imports\/([0-9a-f]{64})\/rated-candidates\.json$/.exec(String(fence?.key||''));
+ if(!fence?.revs||!key||typeof fence.code!=='string'||!fence.code)throw failed('film_person_invalid');
+ return [fenced.assertSql(String(fence.rowCondition||'')),[key[1],fence.code,Number(fence.revs[fence.code])||0]];
 }

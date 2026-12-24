@@ -21,15 +21,10 @@ sql(file,"UPDATE film_person_baseline SET state='loading',reference='t' WHERE id
 
 // ---- fixtures (test-only SQL, as tests/film-aggregate.mjs) ----
 const film=(id,claims)=>sql(file,`INSERT INTO film (id,contract_version,updated_at) VALUES (${q(id)},1,${q(AT)});INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES ('film',${q(id)},1,${q(AT)});`+claims.map(([scheme,value])=>`INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES (${q(id)},${q(scheme)},${q(value)},1,0);`).join(''));
-const document=(key,value)=>{const text=JSON.stringify(value),etag=crypto.createHash('sha256').update(text).digest('hex');sql(file,`DELETE FROM ratings_document WHERE key=${q(key)};INSERT INTO ratings_document (key,part,body,etag,updated_at) VALUES (${q(key)},0,${q(text)},${q(etag)},${q(AT)})`);};
-const putRecord=(factKey,links)=>document('letterboxd/facts/films/'+factKey+'.json',{schemaVersion:1,factKey,links:{letterboxd:links.letterboxd??null,tmdb:links.tmdb??null},redirectTo:null,migrating:null});
-const ratingsView=(alias,factKey)=>sql(file,`INSERT OR REPLACE INTO ratings_view (alias_id,fact_key,watched,actual_rating,watchlist,rating_known,updated_at) VALUES (${q(alias)},${q(factKey)},1,4,NULL,1,${q(AT)})`);
-const canonical=(tmdb,lids)=>{
- film('film:tmdb:'+tmdb,[['tmdb',String(tmdb)],...lids.map(l=>['letterboxd',l])]);
- document('letterboxd/facts/links.json',Object.fromEntries([['tmdb:'+tmdb,'tmdb-'+tmdb],...lids.map(l=>['letterboxd:'+l,'tmdb-'+tmdb])]));
- putRecord('tmdb-'+tmdb,{letterboxd:lids[0],tmdb:String(tmdb)});
- for(const alias of ['tmdb_'+tmdb,...lids])ratingsView(alias,'tmdb-'+tmdb);
-};
+const canonical=(tmdb,lids)=>film('film:tmdb:'+tmdb,[['tmdb',String(tmdb)],...lids.map(l=>['letterboxd',l])]);
+// AIR-1039: coverage exists only once the Stage A flip is recorded; before it there is no ratings evidence.
+const stage=authority=>{ctx.PersonalStageA={stageAMarker:async()=>({authority})};};
+const flipped=()=>stage('d1'),unflipped=()=>stage('legacy');
 const clone=value=>structuredClone(value);
 const filmKey=id=>'enrichment/films/'+encodeURIComponent(id)+'/';
 const PredictionD1=await import('../src/prediction-d1.js');
@@ -69,7 +64,8 @@ records.set('programme.json',{runId:'p1',films:[],catalogFilms:Array.from({lengt
 const reconcile=async()=>{const r=await w.api('queue/reconcile',{});assert.equal(r.status,200,JSON.stringify(r.data).slice(0,300));return (await ctx.readQueueHead(env)).current;};
 await reconcile();
 
-// 1. The defect: tmdb_<n> asked while the Prediction sits under the Letterboxd id. Real resolver, complete G1 coverage.
+// 1. The defect: tmdb_<n> asked while the Prediction sits under the Letterboxd id. Real resolver, complete coverage.
+flipped();
 canonical(1,['lid1']);
 await put('lid1');
 let out=await invoke('tmdb_1');
@@ -90,12 +86,12 @@ drop('lid1');
 out=await invoke('tmdb_1');
 assert.equal(out.identity.status,'present');assert.equal(out.fingerprint.presence,'not_recorded');
 
-// 3. G1 unresolved candidate: another alias reaches the same fact key. The identity is partial and absence is NOT established.
-document('letterboxd/facts/links.json',{'tmdb:1':'tmdb-1','letterboxd:lid1':'tmdb-1','letterboxd:ghost':'tmdb-1'});
+// 3. No recorded flip: no ratings evidence. The identity is partial and absence is NOT established.
+unflipped();
 for(const asked of ['tmdb_1','lid1']){
  out=await invoke(asked);
  assert.equal(out.identity.status,'partial',asked+JSON.stringify(out.identity));
- assert.equal(out.identity.reason,'unresolved_candidate');
+ assert.equal(out.identity.reason,'ratings_evidence_unavailable');
  assert.equal(out.identity.attribution,'canonical_partial');
  assert.equal(out.fingerprint.presence,'unknown','no holder under incomplete coverage is unknown, never not_recorded');
  assert.equal(out.prediction.presence,'unknown');
@@ -105,27 +101,25 @@ await put('lid1');
 out=await invoke('tmdb_1');
 assert.equal(out.identity.status,'partial');assert.equal(out.fingerprint.presence,'recorded');assert.equal(out.storageId,'lid1');
 drop('lid1');
-// The candidate settled elsewhere: its own canonical Film owns it.
-film('film:other',[['letterboxd','ghost']]);
-out=await invoke('tmdb_1');
-assert.equal(out.identity.status,'present','a candidate settled by another Film closes the coverage');
-sql(file,"DELETE FROM film_external_id WHERE film_id='film:other';DELETE FROM canonical_revision WHERE id='film:other';DELETE FROM film WHERE id='film:other'");
+delete ctx.PersonalStageA;
+assert.equal((await invoke('tmdb_1')).identity.status,'partial','an absent Stage A reader is no flip');
 
-// 4. Absent seed, held ratings and an unreadable link document are unavailable evidence, never complete.
-document('letterboxd/facts/links.json',{'tmdb:1':'tmdb-1'});
-out=await invoke('tmdb_1');
-assert.equal(out.identity.status,'partial');assert.equal(out.identity.reason,'seed_absent_unproved');
-document('letterboxd/facts/links.json',{'tmdb:1':'tmdb-1','letterboxd:lid1':'tmdb-1'});
+// 4. With the flip recorded, also while the stage is held or unreadable, the ratings authority and the frozen documents are not consulted.
 sql(file,"UPDATE ratings_domain_authority SET cutover='held' WHERE id=1");
-out=await invoke('tmdb_1');
-assert.equal(out.identity.status,'partial');assert.equal(out.identity.reason,'ratings_held');assert.equal(out.fingerprint.presence,'unknown');
+for(const authority of ['d1','unavailable']){
+ stage(authority);
+ const before=hooks.query,frozen=[];hooks.query=text=>{if(/ratings_view|ratings_document/.test(text))frozen.push(text);return before(text);};
+ out=await invoke('tmdb_1');
+ hooks.query=before;
+ assert.deepEqual([out.identity.status,out.identity.attribution,out.identity.coverage.status,out.fingerprint.presence],['present','canonical','complete','not_recorded'],authority);
+ assert.deepEqual(frozen,[],authority+': no frozen ratings read');
+}
 sql(file,"UPDATE ratings_domain_authority SET cutover='open' WHERE id=1");
+flipped();
 
 // 5. The alias cap (15 historical bridge keys, 8 read): partial, and a requested spelling beyond the cap is never canonical evidence.
 const many=Array.from({length:15},(_,i)=>'hb'+String(i).padStart(2,'0'));
 film('film:tmdb:2',[['tmdb','2'],...many.map(l=>['letterboxd',l])]);
-document('letterboxd/facts/links.json',{'tmdb:2':'tmdb-2',...Object.fromEntries(many.map(l=>['letterboxd:'+l,'tmdb-2']))});
-putRecord('tmdb-2',{letterboxd:many[0],tmdb:'2'});
 out=await invoke('tmdb_2');
 assert.equal(out.identity.status,'partial');assert.equal(out.identity.reason,'alias_set_capped');
 assert.ok(out.identity.storageIds.length<=FilmAggregateResolver.AUTHORIZED_ALIASES_PER_SCHEME*2);
@@ -137,7 +131,6 @@ assert.deepEqual(out.identity.storageIds,[beyond],'only the raw spelling is obse
 // 6. Resolver verdicts that are not a Film: raw observations of the requested key, labelled so.
 out=await invoke('tmdb_999');
 assert.equal(out.identity.status,'none');assert.equal(out.identity.attribution,'raw_spelling');assert.equal(out.identity.reason,'absent');
-document('letterboxd/facts/links.json',{'tmdb:1':'tmdb-1','letterboxd:lid1':'tmdb-1'});
 out=await invoke('tmdb_1');
 assert.equal(out.identity.attribution,'canonical');
 
@@ -157,22 +150,12 @@ drop('lid1');drop('tmdb_1');
  const old=hooks.query;
  hooks.query=text=>{old(text);if(armed&&/FROM film_external_id/i.test(text)&&/film_redirect|SELECT/i.test(text)&&stats.queries>0&&globalThis.__moveAt===true){armed=false;sql(file,"UPDATE canonical_revision SET revision=revision+1 WHERE id='film:tmdb:1'");}};
  globalThis.__moveAt=false;
- const real=ctx.FilmAggregate.readRatings;
- ctx.FilmAggregate={...FilmAggregate,readRatings:async(...args)=>{const result=await real(...args);sql(file,"UPDATE canonical_revision SET revision=revision+1 WHERE id='film:tmdb:1'");return result;}};
+ ctx.PersonalStageA={stageAMarker:async()=>{sql(file,"UPDATE canonical_revision SET revision=revision+1 WHERE id='film:tmdb:1'");return {authority:'d1'};}};
  out=await invoke('tmdb_1');
  assert.equal(out.identity.status,'unavailable');assert.equal(out.identity.reason,'identity_moved');assert.equal(out.identity.attribution,'raw_spelling');
  assert.deepEqual(out.identity.storageIds,['tmdb_1']);assert.equal(out.identity.survivor,null);assert.equal(out.storageId,undefined);
- ctx.FilmAggregate=FilmAggregate;hooks.query=old;
+ flipped();hooks.query=old;
  sql(file,"UPDATE canonical_revision SET revision=1 WHERE id='film:tmdb:1'");
-}
-// ... and a ratings document moving during the read is `coverage_moved`.
-{
- const real=FilmAggregate.readRatings;
- ctx.FilmAggregate={...FilmAggregate,readRatings:async(...args)=>{const result=await real(...args);document('letterboxd/facts/links.json',{'tmdb:1':'tmdb-1','letterboxd:lid1':'tmdb-1','letterboxd:late':'tmdb-1'});return result;}};
- out=await invoke('tmdb_1');
- assert.equal(out.identity.reason,'coverage_moved');assert.equal(out.identity.status,'unavailable');
- ctx.FilmAggregate=FilmAggregate;
- document('letterboxd/facts/links.json',{'tmdb:1':'tmdb-1','letterboxd:lid1':'tmdb-1'});
 }
 
 // 9. Queue membership by the real rebuild. tmdb_1 is canonical (lid1) and admitted by Discovery under tmdb_1; the stored queue was built by the same rebuild.
@@ -196,10 +179,10 @@ assert.equal(out.membership.filmContext,'film_context_missing');assert.equal(out
 assert.equal(out.membership.parity,'not_comparable');assert.equal(out.membership.expectedLane,null);
 
 // 11. Partial or conflicting identity never certifies parity.
-document('letterboxd/facts/links.json',{'tmdb:1':'tmdb-1','letterboxd:lid1':'tmdb-1','letterboxd:ghost':'tmdb-1'});
+unflipped();
 out=await invoke('tmdb_1',{membership:true});
 assert.equal(out.membership.parity,'not_comparable');assert.equal(out.membership.notComparableReason,'identity_partial');
-document('letterboxd/facts/links.json',{'tmdb:1':'tmdb-1','letterboxd:lid1':'tmdb-1'});
+flipped();
 
 // 12. A queue that holds the Film under both of its storage ids is a conflict, and retry/eligibility say unknown.
 {
@@ -290,7 +273,7 @@ document('letterboxd/facts/links.json',{'tmdb:1':'tmdb-1','letterboxd:lid1':'tmd
 
 // 16b. Partial coverage never states an unproved negative (canonical Film 777 is not in the queue); a positive observation stays visible.
 {
- document('letterboxd/facts/links.json',{'tmdb:777':'tmdb-777','letterboxd:lid777':'tmdb-777','letterboxd:ghost':'tmdb-777'});
+ unflipped();
  await put('lid777');
  out=await invoke('tmdb_777');
  assert.equal(out.index,'unknown','no index row is not proved absent under incomplete coverage');assert.equal(out.identity.pointer.record,'lid777');
@@ -303,11 +286,11 @@ document('letterboxd/facts/links.json',{'tmdb:1':'tmdb-1','letterboxd:lid1':'tmd
  // an observed lane with no retry record: the retry absence is unproved too
  out=await invoke('tmdb_1');
  assert.equal(out.identity.pointer.record==='none',false);
- document('letterboxd/facts/links.json',{'tmdb:1':'tmdb-1','letterboxd:lid1':'tmdb-1','letterboxd:ghost':'tmdb-1','tmdb:777':'tmdb-777','letterboxd:lid777':'tmdb-777','letterboxd:ghost7':'tmdb-777'});
+ unflipped();
  out=await invoke('tmdb_1');
  assert.equal(out.identity.status,'partial');assert.notEqual(out.lane,'none');assert.equal(out.retry.classification,'unknown');
- document('letterboxd/facts/links.json',{'tmdb:777':'tmdb-777','letterboxd:lid777':'tmdb-777','letterboxd:ghost':'tmdb-777'});
- document('letterboxd/facts/links.json',{'tmdb:777':'tmdb-777','letterboxd:lid777':'tmdb-777'});
+ unflipped();
+ flipped();
  out=await invoke('tmdb_777');
  assert.equal(out.identity.status,'present');assert.equal(out.lane,'none');assert.equal(out.cause,'not_in_queue','under complete coverage the negatives are proved');
 }
@@ -339,7 +322,7 @@ document('letterboxd/facts/links.json',{'tmdb:1':'tmdb-1','letterboxd:lid1':'tmd
 
 // 16e. Fences bound to the pin the rebuild actually used.
 {
- document('letterboxd/facts/links.json',{'tmdb:1':'tmdb-1','letterboxd:lid1':'tmdb-1','tmdb:777':'tmdb-777','letterboxd:lid777':'tmdb-777'});
+ flipped();
  const real=ctx.PublishedEpg.currentGeneration;
  // the generation moved between the pin and the first snapshot
  const realPin=ctx.queuePin;let armed=false;ctx.queuePin=async(...args)=>{const pinned=await realPin(...args);armed=true;return pinned;};
@@ -403,7 +386,7 @@ document('letterboxd/facts/links.json',{'tmdb:1':'tmdb-1','letterboxd:lid1':'tmd
 {
  film('film:old:9',[['letterboxd','old9']]);film('film:new:9',[['tmdb','9'],['letterboxd','new9']]);
  sql(file,"INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:old:9','film:new:9','"+AT+"')");
- document('letterboxd/facts/links.json',{'tmdb:9':'tmdb-9','letterboxd:new9':'tmdb-9','letterboxd:old9':'tmdb-9'});putRecord('tmdb-9',{letterboxd:'new9',tmdb:'9'});
+ flipped();
  out=await invoke('tmdb_9');
  assert.equal(out.identity.survivor,'film:new:9');assert.deepEqual(out.identity.storageIds,['new9','tmdb_9']);
  out=await invoke('old9');

@@ -24,6 +24,7 @@ import {readPersonalAggregate,readPersonalAggregateSection,personalSectionFromRe
 import {readFilms} from '../src/personal-facts.js';
 import {readFilmAggregate,countedDatabase} from '../src/film-aggregate.js';
 import {createStatementBudget} from '../src/film-aggregate-resolver.js';
+import {workerBundle} from './worker-bundle.mjs';
 
 const tick=clock();
 const KEY='lb-x',SRC='letterboxd:lidA';
@@ -178,8 +179,8 @@ const write=(env,filmId,kind,observation)=>writeObservation(env,{filmId,kind,obs
  assert.match(steps.join(' | '),/SEARCH personal_fact USING (INDEX|PRIMARY KEY|COVERING INDEX) /);
 }
 {
- // Legacy independence on one aggregate world: the live aggregate still answers `personal` from ratings_view (unchanged), the dormant exit
- // answers from personal_fact (different values), and a closed Stage A makes only the dormant section unavailable.
+ // One aggregate world with the Stage A marker but no built Worker scope, so the aggregate has no Personal source (AIR-1039): `personal` refuses even though ratings_view
+ // holds a fact, the exit answers from personal_fact, and a closed Stage A changes neither the refusal nor the independent sections.
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-air842-aggregate-'));
  process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});
  const AT='2026-11-25T10:00:00.000Z',RUN='run-1';
@@ -198,11 +199,7 @@ const write=(env,filmId,kind,observation)=>writeObservation(env,{filmId,kind,obs
  const sqlite=(file,text)=>{const r=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<26});if(r.status!==0)throw new Error(r.stderr);return r;};
  sqlite(schema,chain.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n')+'\n'+STAGED_SQL+'\n'+OPEN);
  const file=path.join(root,'world.sqlite');fs.copyFileSync(schema,file);
- const sha256=text=>crypto.createHash('sha256').update(text).digest('hex');
- const putDocument=(key,value)=>{const text=JSON.stringify(value),etag=sha256(text);sqlite(file,`INSERT INTO ratings_document (key,part,body,etag,updated_at) VALUES (${q(key)},0,${q(text)},${q(etag)},${q(AT)})`);};
  sqlite(file,`INSERT INTO film (id,contract_version,updated_at) VALUES ('film:tmdb:5',1,'${AT}');INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES ('film','film:tmdb:5',1,'${AT}');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:tmdb:5','tmdb','5',1,0),('film:tmdb:5','letterboxd','l5',1,0);`);
- putDocument('letterboxd/facts/links.json',{'tmdb:5':'tmdb-5','letterboxd:l5':'tmdb-5'});
- putDocument('letterboxd/facts/films/tmdb-5.json',{schemaVersion:1,factKey:'tmdb-5',links:{letterboxd:'l5',tmdb:'5'},redirectTo:null,migrating:null});
  sqlite(file,`INSERT INTO ratings_view (alias_id,fact_key,watched,actual_rating,watchlist,rating_known,updated_at) VALUES ('tmdb_5','tmdb-5',1,4,NULL,1,'${AT}'),('l5','tmdb-5',1,4,NULL,1,'${AT}');`+markerSql('A'));
  const env={DB:d1Standin(file)};
  const tick2=clock();
@@ -211,8 +208,8 @@ const write=(env,filmId,kind,observation)=>writeObservation(env,{filmId,kind,obs
 
  const aggregate=await readFilmAggregate(env,'tmdb_5');
  assert.equal(aggregate.http,200);
- assert.deepEqual([aggregate.body.personal.source,aggregate.body.personal.fields.rating.value,aggregate.body.personal.fields.watched.value],['d1:ratings_view',4,true],
-  'the live personal section is unchanged: it still reads ratings_view and ignores personal_fact');
+ assert.deepEqual(aggregate.body.personal,{status:'unavailable',reason:'personal_unavailable',token:null,tokenStatus:'unavailable'},
+  'the retired projection is never served and nothing is stated as empty or absent');
  assert.notEqual(aggregate.body.display.status,'unavailable','display is present in the same answer');
  const dormant=await readPersonalAggregate(env,'film:tmdb:5');
  assert.deepEqual([dormant.source,dormant.fields.watched,dormant.fields.rating],[PERSONAL_AGGREGATE_SOURCE,{status:'present',value:false},{status:'absent'}],
@@ -222,22 +219,64 @@ const write=(env,filmId,kind,observation)=>writeObservation(env,{filmId,kind,obs
  assert.deepEqual([heldDormant.status,heldDormant.reason],['unavailable','stage_not_open']);
  const aggregate2=await readFilmAggregate(env,'tmdb_5');
  assert.equal(aggregate2.http,200);
- assert.equal(aggregate2.body.personal.fields.rating.value,4,'a closed Stage A cannot disturb the legacy sections');
+ assert.equal(aggregate2.body.personal.reason,'personal_unavailable');
  assert.notEqual(aggregate2.body.display.status,'unavailable','independent sections survive a dormant-exit failure');
 }
 {
- // Dormancy: no importer in the live sources, the build does not name the module, the real bundle holds none of it.
- for(const name of fs.readdirSync('src').filter(name=>name.endsWith('.js')&&!/^personal-/.test(name))){
+ // AIR-996: the built Worker scopes on the same kind of world, the Stage A flip recorded. No section reads a frozen ratings row or document any more: Personal answers from the relational rows, and the
+ // predictions follow the Film's own claims, so a Film the Ratings store never knew is complete, and a held or unreadable Personal stage leaves the predictions alone.
+ const {loadBundledFilmScopes,plain}=await import('./film-aggregate-bundle-scope.mjs');
+ const {FilmAggregate:Bundled}=loadBundledFilmScopes();
+ const DAY='2026-11-25T10:00:00.000Z';
+ const {file}=world({films:['film:five','film:many'],stageA:false,ratingsD1:true});
+ sql(file,`UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;
+  UPDATE prediction_domain_authority SET mode='d1' WHERE id=1;`+claimSql('film:five','tmdb','5')+claimSql('film:five','letterboxd','l5')+claimSql('film:many','tmdb','6')+Array.from({length:12},(_,i)=>claimSql('film:many','letterboxd','m'+i)).join(''));
+ const pointer=(id,rating)=>sql(file,`INSERT INTO prediction_pointer (film_id,taste_profile_version,taste_profile_hash,fingerprint_hash,fingerprint_schema_version,prediction_prompt_version,predicted_rating,r2_key,content_sha256,updated_at,display_json) VALUES ('${id}',3,'h','f',1,1,${rating},'enrichment/films/${id}/predictions/x.json','${'c'.repeat(64)}','${DAY}','{}')`);
+ const read=async(id,{onQuery=null}={})=>{const seen=[];const answer=plain(await Bundled.readFilmAggregate({DB:d1Standin(file,{onQuery:async text=>{seen.push(text);if(onQuery)await onQuery(text);}})},id));return {...answer.body,http:answer.http,frozen:seen.filter(text=>/ratings_view|ratings_document/.test(text)).length};};
+ pointer('l5',3.5);
+ let got=await read('tmdb_5');
+ assert.equal(got.http,200);
+ assert.equal(got.frozen,0,'before the flip no retired ratings table is read either (AIR-1039)');
+ assert.deepEqual([got.predictions.status,got.predictions.coverage.status,got.predictions.coverage.reason],['partial','incomplete','ratings_evidence_unavailable'],'and no complete coverage is claimed without the flip');
+ sql(file,markerSql('A'));
+ got=await read('tmdb_5');
+ assert.equal(got.frozen,0,'after the flip no statement names a frozen ratings table');
+ assert.deepEqual([got.personal.source,got.personal.status],[PERSONAL_AGGREGATE_SOURCE,'present']);
+ assert.deepEqual([got.predictions.status,got.predictions.current.map(item=>item.predictedRating),got.predictions.coverage.status,got.predictions.coverage.basis],['present',[3.5],'complete','film_claims']);
+ assert.deepEqual([got.history.status,got.history.reason,got.history.href],['limited','history_on_demand','/api/enrichment/history?filmId=film%3Afive'],'the pointer names the canonical survivor');
+ // Two current values under two keys of the Film stay a conflict.
+ pointer('tmdb_5',2);
+ assert.equal((await read('tmdb_5')).predictions.status,'conflict');
+ sql(file,"DELETE FROM prediction_pointer");
+ got=await read('tmdb_5');
+ assert.deepEqual([got.predictions.status,got.predictions.reason],['absent','none'],'no pointer under any claimed key is a proved absence');
+ // More aliases than the resolver reads: nothing negative is stated.
+ got=await read('tmdb_6');
+ assert.deepEqual([got.frozen,got.predictions.status,got.predictions.coverage.status,got.predictions.coverage.reason,got.history.status,got.history.reason,got.history.survivor],[0,'partial','incomplete','discovery_cap','limited','history_on_demand','film:many'],'the history pointer (AIR-651) states nothing and depends on no coverage');
+ // A held stage, and a marker that cannot be read, lose the Personal section only.
+ pointer('l5',3.5);
+ sql(file,"UPDATE personal_stage SET state='held' WHERE stage='A'");
+ got=await read('tmdb_5');
+ assert.deepEqual([got.frozen,got.personal.status,got.personal.reason,got.predictions.status,got.history.status],[0,'unavailable','stage_not_open','present','limited']);
+ sql(file,"UPDATE personal_stage SET state='open' WHERE stage='A'");
+ got=await read('tmdb_5',{onQuery:text=>{if(/personal_stage/.test(text))throw new Error('D1_ERROR: network');}});
+ assert.deepEqual([got.frozen,got.personal.status,got.predictions.status],[0,'unavailable','present']);
+}
+{
+ // Importers: the Personal domain itself, and the Film page sections (AIR-649), which take the statement builder and the pure row function and never the aggregate reader.
+ assert.match(fs.readFileSync('src/film-page-sections.js','utf8'),/import \{personalFilmStatement,personalFilmSection\} from '\.\/personal-aggregate\.js'/);
+ assert.ok(!fs.readFileSync('src/film-page-sections.js','utf8').includes('readPersonalAggregate'));
+ for(const name of fs.readdirSync('src').filter(name=>name.endsWith('.js')&&name!=='film-page-sections.js'&&!/^personal-/.test(name))){
   assert.ok(!/personal-aggregate|readPersonalAggregate/.test(fs.readFileSync('src/'+name,'utf8')),name+' does not import the dormant exit');
  }
  for(const file of ['scripts/bundle-scope.mjs','src/worker.js'])assert.ok(!/personal-aggregate|readPersonalAggregate/.test(fs.readFileSync(file,'utf8')),file);
  assert.match(fs.readFileSync('build.mjs','utf8'),/personal-aggregate\.js/);
- const built=spawnSync(process.execPath,['build.mjs'],{encoding:'utf8'});assert.equal(built.status,0,built.stderr);
- const bundle=fs.readFileSync('dist/server/index.js','utf8');
+ const WB=workerBundle();
+ const bundle=fs.readFileSync(WB.index,'utf8');
  for(const name of ['readPersonalAggregateSection','personalSectionFromRead'])assert.ok(bundle.includes(name),'the Stage A aggregate exit is in the bundle: '+name);
- // The live personal section file is untouched in shape: source still ratings_view.
+ // AIR-1039: the aggregate names neither the retired projection nor, by itself, the relational rows.
  const live=fs.readFileSync('src/film-aggregate.js','utf8');
- assert.ok(live.includes("source:'d1:ratings_view'")&&live.includes('FROM ratings_view WHERE alias_id IN'),'the live aggregate personal section still reads ratings_view');
+ assert.ok(!live.includes('ratings_view'),'the aggregate reads no ratings_view');
  assert.ok(!live.includes('personal_fact'),'the live aggregate does not read the dormant rows (no dual-read)');
 }
 console.log('personal-aggregate: ok');

@@ -16,13 +16,14 @@ import {
  setRemovalLegacyScan,readRemovalControl,viewingRowToEntry,STAGE_B
 } from '../src/personal-diary.js';
 import {mergePersonalRows,splitPersonalRows} from '../src/personal-reassignment.js';
+import {workerBundle} from './worker-bundle.mjs';
 
 const rejects=async(promise,code,detail=undefined)=>{await assert.rejects(promise,error=>{assert.ok(error instanceof PersonalFactsError,error);assert.equal(error.code,code,error.message);if(detail!==undefined)assert.equal(error.detail,detail);return true;});};
 // A baseline (G2) world: Stage B pinned pre-flip at generation 1, never opened; ordinary writers stay closed.
 const baselineWorld=(options={})=>{const w=world({stageB:false,...options});sql(w.file,markerSql('B',{state:'closed',generation:1,flip:null}));return w;};
 const diarySource=fs.readFileSync('src/letterboxd-diary.js','utf8');
-assert.match(diarySource,/return \{KEYS,enabled,pageUrl/,'the retained Diary seam the dormant module loads is present');
-const LegacyDiary=vm.runInNewContext(diarySource.replace('return {KEYS,enabled,pageUrl','return {dayGroups,KEYS,enabled,pageUrl')+'\n;LetterboxdDiary',{crypto:globalThis.crypto,TextEncoder});
+assert.match(diarySource,/return \{KEYS,enabled,feedUrl/,'the retained Diary seam the dormant module loads is present');
+const LegacyDiary=vm.runInNewContext(diarySource+'\n;LetterboxdDiary',{crypto:globalThis.crypto,TextEncoder});
 const legacyGroups=(rawRows,page,last)=>LegacyDiary.dayGroups(LegacyDiary.keyRows(rawRows),{page,last});
 const legacyEntryToRow=entry=>({viewing_key:entry.key,key_basis:entry.keyBasis,viewing_id:entry.viewingId,watched_date:entry.watchedDate,viewings:entry.viewings,viewings_certain:entry.viewingsCertain?1:0,rating_at_entry:entry.ratingAtEntry,ratings_at_entry_json:JSON.stringify(entry.ratingsAtEntry),rewatch:entry.rewatch===true?'true':entry.rewatch===false?'false':'unknown',rewatch_rows:entry.rewatchRows??null,rewatch_unknown_rows:entry.rewatchUnknownRows??null,identity_lid:entry.identity?.value??null,first_observed_at:entry.firstObservedAt,observed_at:entry.observedAt,page:entry.page});
 const viewingRows=(file,film)=>rows(file,`SELECT * FROM personal_viewing WHERE film_id='${film}' ORDER BY viewing_key`);
@@ -478,8 +479,8 @@ const T='2026-12-06T10:00:00.000Z';
  assert.match(fs.readFileSync('build.mjs','utf8'),/personal-diary\.js/);
  assert.match(fs.readFileSync('build.mjs','utf8'),/personal-stage-b-route\.js/);
  for(const file of ['scripts/bundle-scope.mjs','src/worker.js'])assert.ok(!/personal-diary-cutover|personal-diary-import|personal-diary-freeze/.test(fs.readFileSync(file,'utf8')),file);
- const built=spawnSync(process.execPath,['build.mjs'],{encoding:'utf8'});assert.equal(built.status,0,built.stderr);
- const bundle=fs.readFileSync('dist/server/index.js','utf8');
+ const WB=workerBundle();
+ const bundle=fs.readFileSync(WB.index,'utf8');
  for(const name of ['personal_viewing','personal_removal_lookup','personal_removal_ref','personal_removal_control','personal_diary_cursor','PersonalStageB'])assert.ok(bundle.includes(name),'the bundle contains '+name);
  for(const name of ['personal-diary-cutover','personal-diary-cutover-production','flipStageB'])assert.ok(!bundle.includes(name),'the bundle does not contain '+name);
 }

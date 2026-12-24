@@ -51,7 +51,7 @@ const env={DB:d1Standin(file)};
 const ctx=vm.createContext({Response,Request,URL,JSON,Promise,Number,String,Math,Map,Set,Error,console,crypto:webcrypto,TextEncoder,Uint8Array,btoa,atob});
 vm.runInContext(scoped('src/film-person-authority.js','FilmPersonAuthority'),ctx);
 vm.runInContext(catalogReaderScope(ctx)+'\nglobalThis.CanonicalCatalogReader=CanonicalCatalogReader;',ctx);
-vm.runInContext("const json=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{'Content-Type':'application/json; charset=utf-8'}});\n"+fs.readFileSync('src/d1-enrichment.js','utf8')+'\n'+scopePersonIdentity()+'\n'+fs.readFileSync('src/catalog-d1.js','utf8')+'\nglobalThis.route=catalogD1Route;',ctx);
+vm.runInContext("const json=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{'Content-Type':'application/json; charset=utf-8'}});\n"+scopePersonIdentity()+'\n'+fs.readFileSync('src/catalog-d1.js','utf8')+'\nglobalThis.route=catalogD1Route;',ctx);
 const reader=ctx.CanonicalCatalogReader;
 const gate=await reader.catalogReaderGate(env);
 const legacy=await reader.catalogPeopleFromD1(env,['actor/bob'],gate);

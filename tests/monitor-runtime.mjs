@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import {scoped} from '../scripts/bundle-scope.mjs';
+import {attachMonitor} from './monitor-d1.mjs';
 import {makeBucket,makeClock,makeNetwork,loadContext,baseEnv,plain,g} from './ratings-harness.mjs';
 
 const H=3600000,MIN=60000,at=ms=>new Date(ms).toISOString();
@@ -18,7 +19,8 @@ function setup(){
  ctx.fetch=async(url,options={})=>{calls.push({url:String(url),method:options.method||'GET',body:options.body?JSON.parse(options.body):null});if(String(url).startsWith('https://hooks.example/'))return new Response('',{status:webhookOk?200:500});if(String(url).startsWith('https://beat.example/'))return new Response('ok');throw new Error('unexpected network '+url);};
  ctx.RatingsOrchestration={async readModel(){return ctx.model;}};ctx.model={mode:'cloudflare',health:'healthy',failure:null};
  const env=baseEnv(bucket,{MONITOR:'on',MONITOR_WEBHOOK_URL:'https://hooks.example/alert',MONITOR_HEARTBEAT_URL:'https://beat.example/ping'});
- return {clock,bucket,ctx,env,calls,M:g(ctx,'Monitor'),setWebhook:ok=>{webhookOk=ok;}};
+ const store=attachMonitor({ctx,env,bucket});
+ return {store,clock,bucket,ctx,env,calls,M:g(ctx,'Monitor'),setWebhook:ok=>{webhookOk=ok;}};
 }
 // A healthy production-like record set: an EPG generation published after the Madrid due time, an idle Discovery, an empty queue.
 function healthy(bucket,{publishedAt=at(T0-3*H),runId='run-a'}={}){
@@ -47,13 +49,13 @@ const posts=calls=>calls.filter(item=>item.method==='POST');
  assert.equal(plain(await M.test({...env,MONITOR:undefined})).reason,'off');
 }
 
-// 2. A healthy snapshot: only the monitor's own document is written, the heartbeat is pinged, nothing is sent.
+// 2. A healthy snapshot: no R2 object is written, the heartbeat is pinged, nothing is sent.
 {
  const {bucket,env,M,calls}=setup();healthy(bucket);
  const before=docs(bucket);
  const result=plain(await M.run(env,{now:T0}));
  assert.deepEqual([result.ran,result.overall,result.sent,result.saved],[true,'healthy',0,true]);
- assert.deepEqual(writes(bucket),[KEY],'the monitor writes only its own document');
+ assert.deepEqual(writes(bucket),[],'the monitor writes no R2 object');
  for(const [key,value] of Object.entries(before))assert.deepEqual(bucket.value(key),value,key+' unchanged');
  assert.deepEqual(calls.map(item=>item.method),['GET'],'one dead-man ping and no alert');
  const state=bucket.value(KEY);assert.equal(state.overall,'healthy');assert.equal(state.streams.length,4);assert.equal(state.heartbeatAt,at(T0));
@@ -241,7 +243,7 @@ const posts=calls=>calls.filter(item=>item.method==='POST');
  const t=stale();await t.M.run(t.env,{now:T0});
  const both=await Promise.all([t.M.run(t.env,{now:T0+H}),t.M.run(t.env,{now:T0+H})]);
  assert.equal(posts(t.calls).length,1,'two ticks that read the same snapshot send the message once');
- assert.equal(plain(both).filter(item=>item.saved===false).length,1,'the loser reports that its claim was lost');
+ assert.equal(plain(both).filter(item=>item.reason==='lease_held').length,1,'the loser does not get the lease');
  assert.deepEqual(t.bucket.value(KEY).outbox,[],'a delivered message leaves the outbox');
  // Delivery failure: the claimed message stays queued and is retried with the same id.
  const f=stale();await f.M.run(f.env,{now:T0});f.setWebhook(false);await f.M.run(f.env,{now:T0+H});
@@ -292,7 +294,7 @@ const posts=calls=>calls.filter(item=>item.method==='POST');
 // 7. The status is a pure read and exposes the heartbeat age for an external dead-man check; the limitation is stated by the fields.
 {
  const {bucket,env,M}=setup();healthy(bucket);
- const before=plain(await M.status(env,T0));assert.deepEqual([before.stored,before.heartbeatAt,before.sideEffects],[false,null,'none']);
+ const before=plain(await M.status(env,T0));assert.deepEqual([before.stored,before.heartbeatAt,before.sideEffects],[true,null,'none']);
  await M.run(env,{now:T0});const writesBefore=bucket.writes().length;
  const status=plain(await M.status(env,T0+90*MIN));
  assert.equal(bucket.writes().length,writesBefore,'status writes nothing');assert.equal(status.heartbeatAgeMs,90*MIN);assert.deepEqual([status.alerting,status.deadman,status.mode],[true,true,'on']);
@@ -322,4 +324,4 @@ const posts=calls=>calls.filter(item=>item.method==='POST');
  assert.doesNotMatch(fs.readFileSync('src/monitor.js','utf8'),/dry/,'no dry code path or comment remains in the monitor');
  assert.doesNotMatch(fs.readFileSync('wrangler.jsonc','utf8'),/MONITOR/,'no binding, secret or trigger is added by this change');
 }
-console.log('Monitor runtime: off and the retired dry token write nothing, healthy snapshot writes only its own document, one alert and one recovery, retried delivery, isolated failing source, discovery and queue, pure status and a deduplicated synthetic test passed');
+console.log('Monitor runtime: off and the retired dry token write nothing, healthy snapshot writes no R2 object, one alert and one recovery, retried delivery, isolated failing source, discovery and queue, pure status and a deduplicated synthetic test passed');

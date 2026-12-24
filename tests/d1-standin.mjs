@@ -31,13 +31,15 @@ export function d1Standin(file,{onBatch=null,maxBinds=null,latencyMs=0,onQuery=n
  };
  const changed=text=>{if(!rowStats){sqlite(text);return;}const out=sqlite(text+'\nSELECT total_changes() AS n;',true).trim();if(out){const list=JSON.parse(out);rowStats.written+=Number(list[list.length-1]?.n)||0;}};
  const statement=(sql,params)=>{
+  const source=sql;
   if(maxBinds!=null&&params.length>maxBinds)throw new Error('D1_ERROR: too many SQL variables at offset 0: SQLITE_ERROR');
   if(rewrite)sql=rewrite(sql);
   let index=0;const text=params.length?sql.replace(/\?/g,()=>{if(index>=params.length)throw new Error('missing parameter');return literal(params[index++]);}):sql;
   if(index!==params.length)throw new Error('parameter count');
   // `latencyMs` models D1's round trip so a test can tell a sequential read from a concurrent one; `onQuery` sees each statement before it runs.
   const wait=async()=>{if(latencyMs)await new Promise(resolve=>setTimeout(resolve,latencyMs));if(onQuery)await onQuery(text);};
-  return {text,async first(){calls.queries++;await wait();return rows(text)[0]??null;},async all(){calls.queries++;await wait();return {results:rows(text)};},async run(){calls.queries++;await wait();changed(text+';');return {success:true};}};
+  // A real D1PreparedStatement has own `statement` (the SQL string) and `params` fields: code that tells objects apart by property must meet them here too.
+  return {statement:source,params,text,async first(){calls.queries++;await wait();return rows(text)[0]??null;},async all(){calls.queries++;await wait();return {results:rows(text)};},async run(){calls.queries++;await wait();changed(text+';');return {success:true};}};
  };
  return {
   calls,
@@ -46,7 +48,8 @@ export function d1Standin(file,{onBatch=null,maxBinds=null,latencyMs=0,onQuery=n
    calls.batches++;calls.statements+=statements.length;
    if(onBatch)await onBatch(statements);
    // A batch of reads only (ADR 0106's prefetch) answers with the rows of each statement, in order, as D1 does; a write batch is still one transaction.
-   if(statements.every(item=>/^\s*SELECT/i.test(item.text)))return statements.map(item=>({success:true,results:rows(item.text)}));
+   const reads=text=>/^\s*SELECT/i.test(text)||/^\s*WITH\b/i.test(text)&&!/\b(INSERT\s+(OR\s+\w+\s+)?INTO|REPLACE\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM)\b/i.test(text);
+   if(statements.every(item=>reads(item.text)))return statements.map(item=>({success:true,results:rows(item.text)}));
    // A write batch that also contains SELECT statements (for example `SELECT changes()` after an UPDATE, as D1 allows) answers with the rows of each SELECT, in order, like D1's per-statement results.
    const selects=statements.map((item,index)=>/^\s*SELECT/i.test(item.text)?index:-1).filter(index=>index>=0);
    if(selects.length){

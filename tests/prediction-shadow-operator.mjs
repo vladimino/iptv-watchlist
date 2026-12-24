@@ -48,8 +48,9 @@ function legacyWorld(){
   put(fp.key, fp.body);
   insert('prediction_fingerprint', {film_id: id, fingerprint_hash: fp.hash, schema_version: 1, prompt_version: 1, generated_at: '2026-11-01T10:00:00.000Z', invalidated_at: null, r2_key: fp.key, content_sha256: fp.digest, features_json: featuresJson(fp, '2026-11-01T10:00:00.000Z')});
  };
- const predictionOf = (id, fp) => {
+ const predictionOf = (id, fp, {omit = []} = {}) => {
   const payload = {filmId: id, predictedRating: 3.5, probability4Plus: 0.4, confidence: 'medium', generatedAt: '2026-11-02T10:00:00.000Z', tasteProfileVersion: 3, tasteProfileHash: PROFILE, fingerprintHash: fp.hash, fingerprintSchemaVersion: 1, fingerprintPromptVersion: 1, predictionPromptVersion: 2, runId: 'run-1', trigger: 'scheduled'};
+  for(const k of omit) delete payload[k];
   const digest = H(payload), key = 'enrichment/films/' + encodeURIComponent(id) + '/predictions/' + digest + '.json';
   return {payload, digest, key, at: '2026-11-02T10:00:00.000Z', profile: PROFILE};
  };
@@ -125,9 +126,11 @@ assert.equal(moved.problem, 'mapping_moved');
 assert.equal(pointers(), 0);
 {
  let n = 0;
+ // after a successful pin remint, control-start does not remint: the next call is the close remint
  const readFailed = await OP.runOfflineCycle({...ctx, operation: reviewed.review.operation, commit: true, consume: true, readMappingDigest: async () => { if(++n === 1) return MAPPING; throw new Error('mapping remint failed'); }});
  assert.equal(readFailed.problem, 'control_unproven', JSON.stringify({problem: readFailed.problem, control: readFailed.control}));
  assert.deepEqual(readFailed.control.codes, ['mapping_read_failed']);
+ assert.equal(n, 2, 'pin remint then close remint; no control-start remint');
  assert.equal(readFailed.wrote, false);
  assert.equal(readFailed.receipt, null);
  assert.equal(pointers(), 0);
@@ -147,13 +150,96 @@ const refused = await OP.runOfflineCycle({...ctx, operation: stale, commit: true
 assert.equal(refused.problem, 'snapshot_moved');
 assert.equal(pointers(), 0);
 assert.equal(ackCount(), 0);
+
+{
+ const leg = legacyWorld();
+ for(const [id, label] of [['tmdb_1', 'f1'], ['tmdb_2', 'f2']]){
+  const fp = leg.fingerprintOf(id, label);
+  leg.writeFingerprintRow(id, fp);
+  leg.writePointer(id, leg.predictionOf(id, fp), fp);
+ }
+ const w = relationalWorld();
+ const local = {...ctx, legacyDb: leg.db, readObject: leg.readObject, relationalDb: w.db, repo: w.repo};
+ const rev = await OP.runOfflineCycle(local);
+ assert.equal(rev.review && rev.review.ok, true, JSON.stringify({problem: rev.problem, dry: rev.dry, review: rev.review && {ok: rev.review.ok, problem: rev.review.problem}}));
+ const opening = rev.review.token.source.inventoryDigest;
+ assert.notEqual(rev.review.extra.inventoryDigest, opening, 'loader chain extra.inventoryDigest differs from the opening token source');
+ assert.equal(rev.review.extra.closeInventoryDigest, opening, 'quiet close identity pin equals the opening pin');
+ assert.equal(rev.review.operation.closeInventoryDigest, opening);
+ assert.equal(OP.closeInventoryDigestOf(rev.review.operation, rev.review.extra), opening);
+ assert.equal(rev.review.extra.closeComparison, compatibility.pin);
+ assert.equal(rev.review.operation.closeComparison, compatibility.pin);
+ assert.equal(OP.closeComparisonOf(rev.review.operation, rev.review.extra), compatibility.pin);
+ const mappingStill = await OP.runOfflineCycle({...local, operation: rev.review.operation, commit: true, consume: true, readMappingDigest: async () => 'other-digest'});
+ assert.equal(mappingStill.problem, 'mapping_moved', 'mapping_moved is unchanged');
+ assert.equal(sql(w.file, 'SELECT COUNT(*) n FROM film_prediction_pointer')[0].n, 0);
+ const {closeInventoryDigest: _drop, ...bare} = rev.review.operation;
+ const missing = await OP.runOfflineCycle({...local, operation: bare, commit: true, consume: true});
+ assert.equal(missing.problem, 'snapshot_moved', 'a missing close pin fail-closes');
+ assert.equal(sql(w.file, 'SELECT COUNT(*) n FROM film_prediction_pointer')[0].n, 0);
+ sql(leg.file, 'UPDATE prediction_domain_authority SET generation=generation+1 WHERE id=1');
+ const closeLive = L.sourcePinOf(await L.readInventoryIdentity(leg.db), MAPPING, compatibility.pin);
+ assert.notEqual(closeLive.inventoryDigest, opening);
+ const pinnedClose = {...rev.review.operation, closeInventoryDigest: closeLive.inventoryDigest};
+ const ok = await OP.runOfflineCycle({...local, operation: pinnedClose, commit: true, consume: true});
+ assert.notEqual(ok.problem, 'snapshot_moved', JSON.stringify({problem: ok.problem, phase: ok.phase, detail: ok.detail}));
+ console.log('PROOF --commit after review whose extra.inventoryDigest≠opening token source does not snapshot_moved when live equals close: ' + JSON.stringify({opening: opening.slice(0, 8), extraInventoryDigest: rev.review.extra.inventoryDigest.slice(0, 8), close: closeLive.inventoryDigest.slice(0, 8), problem: ok.problem || null, phase: ok.phase, wrote: ok.wrote}));
+ sql(leg.file, 'UPDATE prediction_domain_authority SET generation=generation+1 WHERE id=1');
+ const movedLive = await OP.runOfflineCycle({...local, operation: pinnedClose, commit: true, consume: true});
+ assert.equal(movedLive.problem, 'snapshot_moved');
+ assert.equal(movedLive.wrote, false);
+ console.log('PROOF snapshot_moved still fires when live ≠ close: ' + JSON.stringify({close: closeLive.inventoryDigest.slice(0, 8), problem: movedLive.problem, wrote: movedLive.wrote}));
+ const identityBeforeCompose = await L.readInventoryIdentity(leg.db);
+ const digestBeforeCompose = L.sourcePinOf(identityBeforeCompose, MAPPING, compatibility.pin).inventoryDigest;
+ sql(leg.file, 'UPDATE prediction_domain_authority SET generation=generation+1 WHERE id=1');
+ const remintedCompat = Object.assign(async (...a) => compatibility(...a), compatibility, {pin: 'f'.repeat(64)});
+ const skippedCompose = await OP.runOfflineCycle({
+  ...local,
+  compatibility: remintedCompat,
+  inventoryIdentity: identityBeforeCompose,
+  operation: {...rev.review.operation, closeInventoryDigest: digestBeforeCompose},
+  commit: true,
+  consume: true,
+ });
+ assert.notEqual(skippedCompose.problem, 'snapshot_moved', JSON.stringify({problem: skippedCompose.problem, phase: skippedCompose.phase, detail: skippedCompose.detail}));
+ assert.notEqual(skippedCompose.problem, 'fence_required', JSON.stringify({problem: skippedCompose.problem, phase: skippedCompose.phase, detail: skippedCompose.detail, filmId: skippedCompose.filmId}));
+ assert.notEqual(skippedCompose.detail, 'source_observation_mismatch');
+ console.log('PROOF --commit does not remint identity or comparison after compose: ' + JSON.stringify({problem: skippedCompose.problem || null, phase: skippedCompose.phase, wrote: skippedCompose.wrote}));
+ console.log('PROOF --commit import does not refuse source_observation_mismatch after compose remint when mapping is quiet: ' + JSON.stringify({problem: skippedCompose.problem || null, detail: skippedCompose.detail || null, filmId: skippedCompose.filmId || null, phase: skippedCompose.phase, wrote: skippedCompose.wrote}));
+ const remintedObservation = {loaderVersion: rev.review.token.source.loaderVersion, inventoryDigest: '9'.repeat(64)};
+ assert.notEqual(remintedObservation.inventoryDigest, rev.review.token.source.inventoryDigest);
+ const aligned = OP.historicalInput({filmId: 'film:1', item: {holders: []}, operation: rev.review.operation, sourcePin: remintedObservation, resolve, assess, spellingsOf, expected: {state: 'absent'}});
+ assert.equal(aligned.sourceObservation.inventoryDigest, rev.review.token.source.inventoryDigest, 'import sourceObservation uses token.source, not a reminted pin');
+ assert.equal(aligned.provider.sourcePin.inventoryDigest, rev.review.token.source.inventoryDigest);
+ const writerMismatch = await w.repo.planHistoricalImport({
+  filmId: 'film:1', expected: {state: 'absent'}, holders: [], reconciled: {decision: 'unavailable'},
+  identity: {spellings: spellingsOf('film:1')},
+  provider: {recompute: async () => ({decision: 'unavailable'}), sourcePin: remintedObservation},
+  sourceObservation: remintedObservation,
+  fence: {control: {journalActive: true, operation: rev.review.operation}},
+ });
+ assert.equal(writerMismatch.ok, false);
+ assert.equal(writerMismatch.refusal, 'fence_required');
+ assert.match(String(writerMismatch.detail), /source_observation_mismatch/, 'the writer still refuses a reminted observation that is not token.source');
+ const remintedLive = await OP.runOfflineCycle({
+  ...local,
+  operation: {...rev.review.operation, closeInventoryDigest: digestBeforeCompose},
+  commit: true,
+  consume: true,
+ });
+ assert.equal(remintedLive.problem, 'snapshot_moved', 'live identity reminted after close still snapshot_moved');
+ assert.equal(remintedLive.wrote, false);
+}
 const substituted = await OP.runOfflineCycle({...ctx, operation: reviewed.review.operation, commit: true, consume: true, resume: page.checkpoint, maxPages: 1, loaderLimits: {pageKeys: 1}});
 assert.equal(substituted.problem, 'checkpoint_kind', JSON.stringify(substituted));
 assert.equal(pointers(), 0, 'a read-only checkpoint cannot resume an import');
 assert.equal(ackCount(), 0);
 
-const committed = await OP.runOfflineCycle({...ctx, operation: reviewed.review.operation, commit: true, consume: true, maxPages: 1, loaderLimits: {pageKeys: 1}});
+let remints = 0;
+const committed = await OP.runOfflineCycle({...ctx, operation: reviewed.review.operation, commit: true, consume: true, maxPages: 1, loaderLimits: {pageKeys: 1}, readMappingDigest: async () => { remints++; return MAPPING; }});
 assert.equal(committed.phase, 'holdpoint', JSON.stringify({problem: committed.problem, costs: committed.costs}));
+assert.equal(remints, 2, 'pin and control close; inventory opening skipped after mappingStartObserved');
+console.log('PROOF observe opening remint skipped after mappingStartObserved: remints=' + remints + ' (pin + control close; opening not called)');
 assert.equal(committed.receipt, null);
 assert.equal(ackCount(), 0);
 assert.equal(pointers(), 1, 'one page writes one Film and does not certify the corpus');
@@ -778,5 +864,60 @@ await proveStop(stageEvent(), 'outside_scope');
   assert.notEqual(refused.consume && refused.consume.status, 'acknowledged_to_watermark', 'a journaled cohort the authoritative family lacks is never acknowledged');
   // the stored revision no longer matches the journal (the ghost commit advanced it): this block ends the world's recovery stream
  }
+}
+{
+  // First inventoried Film is P4 unavailable (payload lacks fingerprintPromptVersion). Commit continues the corpus: classified no-write, second Film imported.
+  const legacyU = legacyWorld();
+  for(const [id, label] of [['tmdb_1', 'f1'], ['tmdb_2', 'f2']]){
+    const fp = legacyU.fingerprintOf(id, label);
+    legacyU.writeFingerprintRow(id, fp);
+    legacyU.writePointer(id, legacyU.predictionOf(id, fp, id === 'tmdb_1' ? {omit: ['fingerprintPromptVersion']} : {}), fp);
+  }
+  const relU = relationalWorld();
+  const local = {legacyDb: legacyU.db, relationalDb: relU.db, repo: relU.repo, readObject: legacyU.readObject, resolve, spellingsOf, compatibility, assess, mappingDigest: MAPPING, readMappingDigest, journalLimits: limits, now: () => T};
+  const rev = await OP.runOfflineCycle(local);
+  assert.equal(rev.review.ok, true, JSON.stringify(rev.review));
+  assert.equal(rev.review.counts.films, 2);
+  assert.equal(rev.review.counts.unavailable, 1);
+  const committed = await OP.runOfflineCycle({...local, operation: rev.review.operation, commit: true, consume: true});
+  assert.ok(!committed.problem, JSON.stringify({phase: committed.phase, problem: committed.problem, detail: committed.detail, costs: committed.costs && committed.costs.import}));
+  assert.equal(committed.phase, 'consume');
+  assert.equal(committed.consume && committed.consume.status, 'acknowledged_to_watermark');
+  assert.deepEqual(committed.films, ['film:1', 'film:2']);
+  const absent = committed.artifact.find(row => row.filmId === 'film:1');
+  const present = committed.artifact.find(row => row.filmId === 'film:2');
+  assert.equal(absent.state, 'absent');
+  assert.equal(present.state, 'present');
+  assert.equal(committed.costs.import.planned, 2);
+  assert.equal(committed.costs.import.committed, 1);
+  assert.equal(committed.costs.import.refused, 1);
+  assert.equal(sql(relU.file, "SELECT COUNT(*) n FROM film_prediction_pointer WHERE film_id='film:1'")[0].n, 0);
+  assert.equal(sql(relU.file, "SELECT COUNT(*) n FROM film_prediction_pointer WHERE film_id='film:2'")[0].n, 1);
+  console.log('PROOF --commit continues after first Film P4 unavailable: ' + JSON.stringify({phase: committed.phase, problem: committed.problem, films: committed.films, artifact: committed.artifact.map(row => ({filmId: row.filmId, state: row.state})), import: committed.costs.import, pointers: {film1: sql(relU.file, "SELECT COUNT(*) n FROM film_prediction_pointer WHERE film_id='film:1'")[0].n, film2: sql(relU.file, "SELECT COUNT(*) n FROM film_prediction_pointer WHERE film_id='film:2'")[0].n}}));
+}
+{
+  // Every other plan refusal still fail-closes the corpus. filmId and detail are on the write-path JSON.
+  const legacyF = legacyWorld();
+  for(const [id, label] of [['tmdb_1', 'f1'], ['tmdb_2', 'f2']]){
+    const fp = legacyF.fingerprintOf(id, label);
+    legacyF.writeFingerprintRow(id, fp);
+    legacyF.writePointer(id, legacyF.predictionOf(id, fp), fp);
+  }
+  const relF = relationalWorld();
+  const baseRepo = relF.repo;
+  const repo = {...baseRepo, planHistoricalImport: async input => {
+    if(input.filmId === 'film:1') return {ok: false, refusal: 'chosen_not_importable', detail: 'forced_other_refusal'};
+    return baseRepo.planHistoricalImport(input);
+  }};
+  const local = {legacyDb: legacyF.db, relationalDb: relF.db, repo, readObject: legacyF.readObject, resolve, spellingsOf, compatibility, assess, mappingDigest: MAPPING, readMappingDigest, journalLimits: limits, now: () => T};
+  const rev = await OP.runOfflineCycle(local);
+  assert.equal(rev.review.ok, true, JSON.stringify(rev.review));
+  const stopped = await OP.runOfflineCycle({...local, operation: rev.review.operation, commit: true, consume: true});
+  assert.equal(stopped.problem, 'chosen_not_importable', JSON.stringify({phase: stopped.phase, problem: stopped.problem, filmId: stopped.filmId, detail: stopped.detail}));
+  assert.equal(stopped.filmId, 'film:1');
+  assert.equal(stopped.detail, 'forced_other_refusal');
+  assert.equal(stopped.wrote, false);
+  assert.equal(sql(relF.file, 'SELECT COUNT(*) n FROM film_prediction_pointer')[0].n, 0);
+  assert.equal(sql(relF.file, 'SELECT COUNT(*) n FROM prediction_shadow_ack')[0].n, 0);
 }
 console.log('prediction-shadow-operator: ok');

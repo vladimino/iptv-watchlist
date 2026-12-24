@@ -10,7 +10,7 @@
 // - Person grouping stays derived (ADR 0058/0059/0062): a Person is the role-specific record person:<role>/<key>; nothing here merges people.
 import {database,failed,many,readAuthority,readServedMarker,readSource} from './film-person-authority.js';
 import {ACTIVE_FILM_TITLE_POLICY,filmTitlePolicyId} from './film-title-policy.js';
-import {loadLocalizationInputs,ownerCandidatesFromEntries,resolveLocalization,resolveFilmTitle} from './localization-sources.js';
+import {loadLocalizationInputs,localizationInputsFromRows,ownerCandidatesFromEntries,resolveLocalization,resolveFilmTitle} from './localization-sources.js';
 import {catalogReaderGate} from './canonical-catalog-reader.js';
 
 export const CANONICAL_READ_MAX_IDS=200;
@@ -100,12 +100,11 @@ async function retiredIds(db,survivors){
 // ADR 0218 D1 (AIR-662): the owner evidence of a Film read is AUTHORITATIVE only when the owner-review marker is d1 (writes open or held, the marker semantics of owner-review-d1.js) at the SAME
 // generation before and after the entries are read, and every consumed row carries that generation. Only then may a marked owner projection row be read as a stale projection
 // (no entry backing it = revoked). An r2 or absent marker, an unreadable table, a moved marker or a torn row generation is unproved: the marked row stays an owner input (never a proved revocation).
+const OWNER_MARKER_SQL='SELECT mode,generation,writes FROM owner_review_authority WHERE id=1';
+const ownerMarkerOf=row=>row&&row.mode==='d1'&&(row.writes==='open'||row.writes==='held')?{generation:Number(row.generation)}:null;
 async function ownerMarker(db){
- try{
-  const rows=await many(db,'SELECT mode,generation,writes FROM owner_review_authority WHERE id=1');
-  const row=rows[0];
-  return row&&row.mode==='d1'&&(row.writes==='open'||row.writes==='held')?{generation:Number(row.generation)}:null;
- }catch{return null;}
+ try{return ownerMarkerOf((await many(db,OWNER_MARKER_SQL))[0]);}
+ catch{return null;}
 }
 async function filmOwnerEvidence(db,links){
  const before=await ownerMarker(db);
@@ -122,6 +121,10 @@ async function resolved(env,db,kind,list,policy=ACTIVE_FILM_TITLE_POLICY){
  // Person behaviour is unchanged: no marked projection exists there and the proof is not asked.
  const {entries,authoritative}=kind==='film'?await filmOwnerEvidence(db,linkList):{entries:await ownerEntries(db,kind,linkList),authoritative:false};
  const inputs=await loadLocalizationInputs(env,kind,list,{ownerRead:authoritative});
+ return resolveEntries(kind,list,links,entries,inputs,policy);
+}
+// Pure: the precedence over rows already read. `links` is Map(id -> the ids whose owner decisions belong to it).
+function resolveEntries(kind,list,links,entries,inputs,policy){
  const candidates=ownerCandidatesFromEntries(entries);
  const out=new Map();
  for(const id of list){
@@ -168,7 +171,8 @@ export async function resolveRedirects(env,requested){
 // Films by id set: the canonical record, typed external ids, aliases, metadata, watchlist membership, credits with the resolved name of each Person.
 // The result is {generation, items: Map(requestedId -> view | null)}. An id that is a redirect answers its survivor with the chain; a loop or a too
 // deep chain answers {state:'cycle'|'too_deep'}; an unknown id answers null.
-export async function readFilms(env,requested,{policy=ACTIVE_FILM_TITLE_POLICY}={}){
+// `withCredits:false` (AIR-997) skips the credit rows and their names for a caller that reads credits by its own bounded selection: `credits` is then null.
+export async function readFilms(env,requested,{policy=ACTIVE_FILM_TITLE_POLICY,withCredits=true}={}){
  const gate=await gateD1(env);
  const db=database(env);
  const list=ids(requested,FILM);
@@ -179,7 +183,7 @@ export async function readFilms(env,requested,{policy=ACTIVE_FILM_TITLE_POLICY}=
   chunked(db,'SELECT film_id,scheme,value,trusted,conflicting FROM film_external_id WHERE film_id IN (/*ids*/) ORDER BY film_id,scheme,value',targets),
   chunked(db,'SELECT film_id,kind,value FROM film_alias WHERE film_id IN (/*ids*/) ORDER BY film_id,kind,value',targets),
   chunked(db,'SELECT film_id,year,runtime,genres_json,url,poster,synopsis FROM film_metadata WHERE film_id IN (/*ids*/)',targets),
-  chunked(db,'SELECT film_id,person_id,role,ordinal FROM film_person_credit WHERE film_id IN (/*ids*/) ORDER BY film_id,role DESC,ordinal',targets),
+  withCredits?chunked(db,'SELECT film_id,person_id,role,ordinal FROM film_person_credit WHERE film_id IN (/*ids*/) ORDER BY film_id,role DESC,ordinal',targets):[],
   resolved(env,db,'film',targets,policy),
  ]);
  const people=await resolved(env,db,'person',[...new Set(credits.map(row=>row.person_id))]);
@@ -195,7 +199,7 @@ export async function readFilms(env,requested,{policy=ACTIVE_FILM_TITLE_POLICY}=
    aliases:(byAlias.get(row.id)||[]).map(item=>({kind:item.kind,value:item.value})),
    metadata:meta?{year:meta.year??null,runtime:meta.runtime??null,genres,url:meta.url??null,poster:meta.poster??null,synopsis:meta.synopsis??null}:null,
    inWatchlist:flag(row.in_watchlist),
-   credits:(byCredit.get(row.id)||[]).map(item=>({personId:item.person_id,role:item.role,ordinal:item.ordinal,name:people.get(item.person_id)})),
+   credits:withCredits?(byCredit.get(row.id)||[]).map(item=>({personId:item.person_id,role:item.role,ordinal:item.ordinal,name:people.get(item.person_id)})):null,
   }];
  }));
  const items=new Map();
@@ -274,4 +278,48 @@ async function boundedCredits(db,list){
  }
  const truncated=rows.length>CANONICAL_FILMOGRAPHY_CAP;
  return {rows:truncated?rows.slice(0,CANONICAL_FILMOGRAPHY_CAP):rows,truncated};
+}
+
+// AIR-649: the base part of the typed Film detail read for ONE surviving Film, as statements for the caller's single D1 batch (one snapshot, so the owner marker needs no before/after read and
+// every row agrees) and a pure assembly by the same rules as readFilms and displayTitles. It covers the ordinary case only: `assemble` THROWS on anything those readers treat specially (a
+// redirected or missing Film, a looping, too deep or too wide retired-id set), and the caller then runs them unchanged. It reads only what the detail answer serves.
+// -> {specs, assemble(answers) -> {title, item:{id, originalTitle, metadata, credits}}}; `title` is the displayTitles entry, `credits` null without `withCredits`.
+export function filmDetailRead(filmId,{withCredits,policy=ACTIVE_FILM_TITLE_POLICY}={}){
+ // Every id that redirects to the Film, itself at depth 0, read one level past the depth that is refused.
+ const UP='SELECT * FROM (WITH RECURSIVE up(id,d) AS (SELECT ?,0 UNION ALL SELECT r.from_id,u.d+1 FROM up u CROSS JOIN film_redirect r ON r.to_film_id=u.id WHERE u.d<'+CANONICAL_REDIRECT_DEPTH+' LIMIT '+(CANONICAL_OWNER_ANCESTOR_CAP+2)+') ';
+ const CAST='(SELECT person_id FROM film_person_credit WHERE film_id=?)';
+ const ENTRIES="SELECT kind,source_key,identity_link,identity_state,payload_json,generation FROM owner_review_entry WHERE identity_state='verified'";
+ const dimensions=(table,column,where)=>'SELECT '+column+' id,status,source,source_version,provenance_json,value,authority,updated_at FROM '+table+" WHERE dimension='localization' AND "+column+where;
+ const sources=(table,column,where)=>'SELECT '+column+' id,source,value,source_version,provenance_json,observed_at FROM '+table+' WHERE '+column+where;
+ const specs=[
+  ['SELECT id,original_title FROM film WHERE id=?',[filmId],'one'],
+  ['SELECT year,runtime,genres_json,url,poster,synopsis FROM film_metadata WHERE film_id=?',[filmId],'one'],
+  [UP+'SELECT id,d FROM up)',[filmId],'many'],
+  ['SELECT to_film_id FROM film_redirect WHERE from_id=?',[filmId],'one'],
+  [OWNER_MARKER_SQL,[],'one'],
+  [UP+ENTRIES+" AND +kind='film' AND identity_link IN (SELECT id FROM up) ORDER BY source_key)",[filmId],'many'],
+  [dimensions('film_dimension','film_id','=?'),[filmId],'many'],
+  [sources('film_localization_source','film_id','=?'),[filmId],'many'],
+  ...(withCredits?[
+   ['SELECT person_id,role,ordinal FROM film_person_credit WHERE film_id=? ORDER BY role DESC,ordinal',[filmId],'many'],
+   [ENTRIES+" AND +kind='person' AND identity_link IN "+CAST+' ORDER BY source_key',[filmId],'many'],
+   [dimensions('person_dimension','person_id',' IN '+CAST),[filmId],'many'],
+   [sources('person_localization_source','person_id',' IN '+CAST),[filmId],'many'],
+  ]:[]),
+ ];
+ return {specs,assemble([row,meta,ancestors,redirect,marker,entries,filmDimensions,filmSources,credits,personEntries,personDimensions,personSources]){
+  const links=ancestors.map(item=>item.id);
+  if(!row||redirect||links.length-1>CANONICAL_OWNER_ANCESTOR_CAP||new Set(links).size!==links.length||ancestors.some(item=>Number(item.d)>=CANONICAL_REDIRECT_DEPTH))throw failed('canonical_read_unavailable');
+  const owner=ownerMarkerOf(marker);
+  const ownerRead=!!owner&&entries.every(entry=>Number(entry.generation)===owner.generation);
+  const title=resolveEntries('film',[filmId],new Map([[filmId,links]]),entries,localizationInputsFromRows([filmId],filmDimensions,filmSources,{ownerRead}),policy).get(filmId);
+  let cast=null;
+  if(withCredits){
+   const persons=[...new Set(credits.map(item=>item.person_id))];
+   const names=resolveEntries('person',persons,new Map(persons.map(id=>[id,[id]])),personEntries,localizationInputsFromRows(persons,personDimensions,personSources),policy);
+   cast=credits.map(item=>({personId:item.person_id,role:item.role,ordinal:item.ordinal,name:names.get(item.person_id)}));
+  }
+  let genres=[];try{genres=JSON.parse(meta?.genres_json||'[]');}catch{}
+  return {title,item:{id:row.id,originalTitle:row.original_title??null,metadata:meta?{year:meta.year??null,runtime:meta.runtime??null,genres,url:meta.url??null,poster:meta.poster??null,synopsis:meta.synopsis??null}:null,credits:cast}};
+ }};
 }

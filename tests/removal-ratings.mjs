@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
+import {feedPage} from './letterboxd-feed-fixture.mjs';
 import {webcrypto} from 'node:crypto';
 import {installViewIndexFixture} from './view-index-fixture.mjs';
 import {installProjectionStandin} from './ratings-harness.mjs';
@@ -21,13 +22,12 @@ const page=(films)=>`<h1 title="${films.length}&nbsp;films"></h1>`+films.map(fil
 const review=(slug,rating)=>`<script type="application/ld+json">{"@type":"Review","author":[{"sameAs":"https://letterboxd.com/demo-user/"}],"itemReviewed":{"sameAs":"https://letterboxd.com/film/${slug}/"},"reviewRating":{"ratingValue":${rating}}}</script>`;
 let filmsHtml=()=>page([{id:'gone',stars:9},{id:'stay'}]),blockFilms=false;
 // AIR-287: removal events get their rating from the diary (the films list is no longer scanned).
-const diaryRow=(lid,stars,date)=>{const [y,m,d]=date.split('-');return `<tr class="diary-entry-row"><td><a href="/demo-user/diary/films/for/${y}/${m}/${d}/">${d}</a></td><td><div data-postered-identifier="{&quot;lid&quot;:&quot;${lid}&quot;}"></div><h3><a href="/demo-user/film/${lid}/">${lid}</a></h3></td><td>${stars?`<span class="rating rated-${stars}"></span>`:''}</td></tr>`;};
-let diaryHtml=()=>'<html><head><title>Diary</title></head><table>'+diaryRow('gone',9,'2026-10-20')+diaryRow('stay',null,'2026-10-19')+'</table></html>';
+let diaryFeed=()=>feedPage([{lid:'gone',stars:4.5,date:'2026-10-20'},{lid:'stay',date:'2026-10-19'}]);
 const ctx=vm.createContext({Response,Request,URL,Date,Map,Set,JSON,TextEncoder,Uint8Array,AbortSignal,crypto:webcrypto,console,setTimeout:fn=>fn(),fetch:async url=>{
  fetches.push(String(url));
  if(blockFilms&&String(url).includes('/films/'))return {ok:false,status:403,text:async()=>'<title>Just a moment...</title>'};
  if(String(url).includes('/films/'))return {ok:true,status:200,text:async()=>filmsHtml()};
- if(String(url).includes('/diary/'))return diaryHtml?{ok:true,status:200,text:async()=>diaryHtml()}:{ok:false,status:403,text:async()=>'<title>Just a moment...</title>'};
+ if(String(url).includes('/rss/'))return diaryFeed?{ok:true,status:200,text:async()=>diaryFeed()}:{ok:false,status:403,text:async()=>'<title>Just a moment...</title>'};
  if(String(url).includes('/film/solo/'))return {ok:true,status:200,text:async()=>review('solo',3)};
  return {ok:false,status:404,text:async()=>''};
 }});
@@ -91,13 +91,13 @@ assert.equal(old.find(film=>film.id==='kept').rating,4);
 assert.equal(old.find(film=>film.id==='kept').ratingObservedAt,undefined);
 blockFilms=true;
 const blockedAt='2026-10-23T13:00:00.000Z',blocked={id:'run-2-watchlist',type:'watchlist',at:blockedAt,total:1,added,removed:[{id:'blocked',title:'Blocked',year:2017}]};
-diaryHtml=null;
+diaryFeed=null;
 const blockedRun={runId:'run-2',stage:'epg',events:[blocked],ratingPending:['letterboxd-diary'],watchlist:report.films,pending:[]};
 ctx.blockedRun=blockedRun;ctx.blockedReport={...report,runId:'run-2'};
 const failed=await ctx.completeWithRatings(env,blockedRun,ctx.blockedReport);
 assert.equal(failed.stage,'complete');
 assert.equal(failed.ratingsPipeline,'blocked');
-assert.equal(fetches.filter(url=>url.includes('/diary/')).length,0,'the commit does not read a blocked diary');
+assert.equal(fetches.filter(url=>url.includes('/rss/')).length,0,'the commit does not read a blocked diary');
 assert.equal(records.get('sync.json').ratingAttempt,undefined);
 const blockedStored=records.get([...records.keys()].find(key=>key.endsWith('run-2-watchlist.json')));
 assert.equal(blockedStored.removed[0].rating,undefined);
@@ -120,7 +120,7 @@ assert.equal(soloStored.removed[0].rating,3);
 assert.equal(soloStored.removed[0].ratingObservedAt,records.get('enrichment/films/solo/actual.json').updatedAt);
 assert.equal([...records.keys()].filter(key=>key.startsWith('events/items/')&&key.includes('run-4-watchlist')).length,1);
 const decorateAt='2026-10-23T17:00:00.000Z',decorate={id:'run-5-watchlist',type:'watchlist',at:decorateAt,total:1,added,removed:[{id:'gone',title:'Gone',year:2019}]};
-diaryHtml=()=>'<html><head><title>Diary</title></head><table>'+diaryRow('gone',9,'2026-10-20')+'</table></html>';bucket.failRatedEvent=true;
+diaryFeed=()=>feedPage([{lid:'gone',stars:4.5,date:'2026-10-20'}]);bucket.failRatedEvent=true;
 const beforeDecorate=fetches.length;
 const decorateRun={runId:'run-5',stage:'epg',events:[decorate],ratingPending:['letterboxd-diary'],watchlist:report.films,pending:[]};
 ctx.decorateRun=decorateRun;ctx.decorateReport={...report,runId:'run-5'};

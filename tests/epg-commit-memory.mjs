@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
-import {webcrypto} from 'node:crypto';
+import {createHash,webcrypto} from 'node:crypto';
 import {scoped} from '../scripts/bundle-scope.mjs';
 import {loadWorker} from '../scripts/discovery-ledger-offline.mjs';
 import {d1Standin} from './d1-standin.mjs';
@@ -38,7 +38,7 @@ function memoryBucket({stream=true,chunk=5}={}){
   async get(key){
    if(!objects.has(key))return null;
    const text=objects.get(key),etag=etags.get(key);
-   const object={etag,size:Buffer.byteLength(text),json:async()=>JSON.parse(text)};
+   const object={etag,size:Buffer.byteLength(text),json:async()=>JSON.parse(text),arrayBuffer:async()=>new TextEncoder().encode(text).buffer};
    if(!stream)return object;
    object.text=async()=>text;
    Object.defineProperty(object,'body',{get(){const bytes=new TextEncoder().encode(text);return new ReadableStream({start(controller){for(let i=0;i<bytes.length;i+=chunk)controller.enqueue(bytes.slice(i,i+chunk));controller.close();}});}});
@@ -160,8 +160,9 @@ function arm(store,previousItems){
  const segment=call('ledgerArchiveSegment')(payload.key);
  const segmentKey=call('ledgerArchiveSegmentKey')(segment,'write-1');
  const manifestId='manifest-1';
- store.seed(segmentKey,{schemaVersion:1,segment,writeId:'write-1',items:{[payload.key]:{payload,envelope:{archivedAt:'2026-10-28T00:00:00.000Z',archivedFromProgrammeRunId:OLD,archiveWriteId:'write-1'}}}});
- const manifest={schemaVersion:1,manifestId,parentManifestId:null,segmentCount:64,hash:'fnv1a32-utf8',segments:Array.from({length:64},(_,index)=>({segment:index,object:index===segment?segmentKey:null,sha256:null,items:index===segment?1:0,bytes:0})),totals:{items:1,bytes:10},upsertedKeys:[payload.key],writer:{runId:OLD,kind:'split'}};
+ const segmentBody={schemaVersion:1,segment,writeId:'write-1',items:{[payload.key]:{payload,envelope:{archivedAt:'2026-10-28T00:00:00.000Z',archivedFromProgrammeRunId:OLD,archiveWriteId:'write-1'}}}};
+ store.seed(segmentKey,segmentBody);
+ const manifest={schemaVersion:1,manifestId,parentManifestId:null,segmentCount:64,hash:'fnv1a32-utf8',segments:Array.from({length:64},(_,index)=>({segment:index,object:index===segment?segmentKey:null,sha256:index===segment?createHash('sha256').update(JSON.stringify(segmentBody)).digest('hex'):null,items:index===segment?1:0,bytes:0})),totals:{items:1,bytes:10},upsertedKeys:[payload.key],writer:{runId:OLD,kind:'split'}};
  store.seed('epg/discovery-archive/v1/manifests/'+manifestId+'.json',manifest);
  store.seed('epg/discovery-archive/v1/current.json',{manifestId});
  const ledger={programmeRunId:OLD,updatedAt:'2026-11-02T16:13:02.965Z',rawCandidates:previousItems.length,filteredNonMovies:0,items:previousItems,ledgerMode:'frozen',archive:{version:'v1',manifestId,segments:64,items:1,bytes:10,alsoArchived:[],uniqueArchivedItems:1}};

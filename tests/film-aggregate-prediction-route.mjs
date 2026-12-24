@@ -140,7 +140,7 @@ const worldOf=({lids=['l5'],ratings=true}={})=>{
  assert.ok(!('coverage' in p),'the section does not carry ratings coverage');
  assert.ok(p.token.pointer.startsWith('sha256:')&&p.token.route==='film_id');
  assert.ok(out.calls.queries+out.calls.statements<=REQUEST_STATEMENT_BUDGET);
- assert.equal(out.body.personal.status,'present');
+ assert.deepEqual([out.body.personal.status,out.body.personal.reason],['unavailable','personal_unavailable'],'before the flip the Personal section refuses (AIR-1039)');
 }
 // 3. Independence from aliases and from ratings coverage: a Film with no authorized alias and no ratings still reads its prediction by film.id
 {

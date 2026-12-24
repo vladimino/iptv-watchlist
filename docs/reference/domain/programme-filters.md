@@ -23,6 +23,10 @@ The selector is a **film-level** filter, not a filter on single shows:
 With channels selected (OR across channels) a film's state is the lifecycle over **the shows on the selected channels only**, as in the Finds: a recording on another channel is not an archive for a viewer who chose this channel, and a repeat on the chosen channel is the only show there («Скоро» when it is on air or starts within the next 24 hours, with no archive on a selected channel). A film passes the channel filter when it has a show on a selected channel in the window; the tab then chooses its archive or soon part, so the channel constraint is the same for all three tabs. The cards, the show groups, the archive deadline («последний шанс», «Сначала исчезающие») and the shortlist read the same channel-scoped state and list only the shows of the selected channels. A channel is offered as an option under a tab when its own shows put the film into that tab's state.
 - **«Последний шанс»** and the sort «Сначала исчезающие» read the archive deadline only (`archiveDeadline`: the latest ready start + 72 h). A «Скоро» film has no deadline: it is never a last chance and sorts after films that have one. There is no sort «Сначала появляющиеся».
 
+## Person filter
+
+`director=` and `actor=` keep the films with that credit. The value is the role id of the credit (`roleId` in the [Film detail](../api/catalog.md)), not the canonical Person id. The control is «Фильтр» beside a name on a film card and on the Film page, with the accessible name «Показать фильмы программы с <имя>»; the name itself opens the Person page. The control is drawn only for a person who is in the people list of the loaded programme, because the filter knows nobody else. URL, presets and the return target are unchanged.
+
 ## Shortlist «Что посмотреть» («Доступно / Скоро»)
 
 Two **disjoint sets of films**, selected by `shortlist=`:
@@ -46,6 +50,19 @@ Two **disjoint sets of films**, selected by `shortlist=`:
 ## «Моя оценка» (own rating threshold)
 
 The sidebar field under «Шанс 4.0+» (AIR-585) filters by the stored Letterboxd rating, not by the forecast: **Любая** (default, no constraint; films without a rating stay), **3.5+**, **4.0+**, **4.5+** (`rating=3.5|4|4.5`; «Любая» is not written; any other value reads as «Любая»). A threshold keeps only a film whose rating, read through the same identity resolution as «Пересмотр» (`filmEnrichmentItem`) and validated like the «МОЯ ОЦЕНКА» badge (`ratingValue`: 0.5 to 5 in half steps), is at or above it; a missing, invalid or merely «просмотрен» film does not pass. It combines with every other filter by AND and switches or clears nothing; «Новые» with a threshold is the ordinary empty state. Thresholds are disabled until the ratings load, and a restored threshold shows «Загружаем оценки и прогнозы…» instead of «Таких фильмов не найдено». Finds hold no rated film, so a threshold leaves that section empty. Presets keep `rating` (the server normalizer accepts the same three values) and the browser tool `filter_watchlist_programme` takes `minActualRating` (`null`, 3.5, 4, 4.5).
+
+## «Особо жду»
+
+The checkbox «Особо жду» after «Последний шанс» (AIR-1051, [ADR 0285](../../adr/0285-anticipated-films-are-a-separate-owner-preference.md) decision 6), URL `anticipated=1` (any other value reads as off and is not written). It combines with every other filter and period by AND and narrows the programme cards, the shortlist, the Finds, and so the period counters, the result count and the facet counts. **It adds no Films**: a subscribed Film outside the main-page set is managed on its Film page. It does not apply to «Весь каталог».
+
+- A card matches through its typed ids (Letterboxd id and a proven `tmdb_<n>`) against the list of `GET /api/anticipated`, held by `public/anticipated.js`.
+- **The Finds page is cut before its limit.** `GET /api/catalog/available?anticipated=1` reads the active subscriptions and keeps only their movie `tmdb_<n>` shows in the page statement, so a subscribed find below the first page is not lost. When the list cannot be read the route answers `503 anticipated_unavailable`; an empty list is an empty page. `GET /api/enrichment/view` does not apply it.
+- **Limit of the path without D1.** The cut before the limit exists only where the Finds page is read from D1 (the published D1 authority). The other path ignores `anticipated=1` on the server, so the browser narrows only the returned page and a subscribed find outside it is not shown.
+- If the filtered Finds read fails after an earlier one, the page says the Finds list may be incomplete.
+- While the list is loading or unavailable, no film matches, the period counters show «—», and the page says the list is loading or could not be read: never all films and never «Таких фильмов не найдено». With the list read and nothing matching, the empty state says the filter covers only Films already on the main page.
+- The list is read again when the tab becomes visible and after each bell write; with the filter on, the grid and the Finds follow.
+- «Программа» (`/guide`) has its own «Особо жду» control («Все / Да», third sidebar filter) ([ADR 0285](../../adr/0285-anticipated-films-are-a-separate-owner-preference.md) amendment 1), `anticipated=1` in its own address, not shared with the main page or presets. The browser narrows the window index by `filmId`; the API is unchanged. Loading and unavailable are said as such, with no counters.
+- It is kept by filter presets, «Сбросить» turns it off, and the mobile filter summary names it.
 
 ## Saved filter presets: API and storage contract
 

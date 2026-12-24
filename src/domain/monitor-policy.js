@@ -8,7 +8,7 @@
 // `degraded` issue marked `critical: true`: it alerts at its first snapshot and keeps the diagnosis, but shares the one reminder interval.
 export const STATES = Object.freeze(['healthy', 'waiting', 'delayed', 'degraded']);
 export const STATE_RANK = Object.freeze({healthy: 0, waiting: 1, delayed: 2, degraded: 3});
-// The retired value as it may still sit in `monitor/state.json` written before ADR 0206 (alert entries, stream snapshots, outbox messages).
+// The retired value as state written before ADR 0206 could hold it (alert entries, stream snapshots, outbox messages).
 // Readers map it here: `needs_owner` reads as `degraded` with `critical: true`, so a rollout keeps every issue key, its history and its last send time.
 export const LEGACY_SEVERITY = 'needs_owner';
 export const normalizeSeverity = value => value === LEGACY_SEVERITY ? 'degraded' : value;
@@ -30,8 +30,9 @@ export const THRESHOLDS = Object.freeze({
   switchStuckMs: 2 * HOUR,            // a mode switch that stays open
   producerNoProgressMs: 2 * HOUR,     // AIR-572: the canonical Producer has no DURABLE progress for this long after publication or its last progress
   enrichmentRunAbandonedMs: 10 * MIN, // ADR 0219: a run whose record and lease are both older than TWICE the five-minute drainer lease TTL is abandoned (derived from the lease, not an alert gate of its own)
-  enrichmentTransportMs: 24 * HOUR,   // ADR 0211 decision 5: an upstream source with no successful answer for 24 h while work is due
-  enrichmentRepairMs: 24 * HOUR,      // a part that stays in `deferred_repair` for the cap interval of its own recheck schedule
+  personFailingMs: 6 * HOUR,          // ADR 0211 Addendum 1: failed Person rows alert only when the lane has not progressed for this long (the status model's own `stuck` window)
+  personFailingRows: 10,              // ... and only when at least this many rows fail
+  enrichmentTotalStopFilms: 10,       // ADR 0211 Addendum 1: a total stop (no unit of either lane for 24 h, the reader's window) needs at least this many Films with unfinished failed work
   producerClockFreshMs: 90 * MIN,     // AIR-593: a reader trusts the Monitor's stored Producer clock for this long (hourly tick + slack); must stay below producerNoProgressMs
 });
 export const ALERT_POLICY = Object.freeze({
@@ -88,7 +89,7 @@ export function evaluateEpg(facts, now, {dailyDue}) {
 // - A proven empty queue is healthy; the EPG-priority pause waits by design.
 // - Owed work (a backlog, a running or failed continuation, an owner-gated stop) follows the time rule as before: `discovery_stalled`.
 // - An unconfirmed state (`unknown`: neither work nor its absence proven, or owed work whose admission is not confirmed) has no trustworthy record time, so it is
-//   measured by its own clock, `unknownSince`, the first tick that observed it (stored in monitor/state.json by the runtime, reset once the state is known): an
+//   measured by its own clock, `unknownSince`, the first tick that observed it (stored on the D1 control row by the runtime, reset once the state is known): an
 //   expected handoff (authority loading, a generation or gate rollover) waits, anything else is `delayed`, and after the same 3 hours it is `discovery_unconfirmed`.
 // - An open Discovery incident (`previous.open`: `discovery_stalled` or `discovery_unconfirmed`) is never recovered by an unreadable or unconfirmed tick: it stays
 //   open under its own key with its last measured metrics and a typed `held` reason, and a change of diagnosis while open keeps the open key (a diagnostic
@@ -358,25 +359,24 @@ export function discoveryRecovery(facts) {
   return {reason: null, message: 'Recovered'};
 }
 
-// ---- Catalog posters (AIR-543, ADR 0179): the weekly poster sweep, judged by the one projection of its R2 checkpoint (CatalogPosterWeekly.project).
-// The projection already carries the existing vocabulary in `monitor` (and `critical` for a failed run); only a degraded state raises an issue. A normal
-// no-poster verdict, an empty due set, a first-run grace and a legitimate retry wait are never issues. An unreadable fact is a fault, never a pass.
+// ---- Catalog posters (AIR-816, ADR 0244 node D8a): the canonical poster coverage of the catalogue, derived from D1 on this tick. The numbers are facts, not a
+// verdict: a Film that waits for its core metadata is the work of the Catalog Enrichment stream, a settled absence is a normal answer and an unproved one is
+// shown in Admin. The one issue here is a coverage that could not be read: it is a fault, never a pass and never zero Films.
 export function evaluateCatalogPosters(facts) {
-  const monitor = normalizeSeverity(facts?.monitor);
-  if (!facts || facts.error || !STATES.includes(monitor)) return unreadable('catalog_posters', 'catalog poster');
-  const issues = [];
-  if (monitor === 'degraded') {
-    issues.push(issue('catalog_posters_' + facts.state, 'degraded', 'catalog_posters', 'Catalog poster retry is ' + facts.state + (facts.detail ? ' (' + facts.detail + ')' : ''), {...(isCritical({critical: facts.critical, severity: facts.monitor}) ? {critical: true} : {}), ...metrics({detail: facts.detail ?? null, freshnessAt: facts.freshnessAt ?? null, nextExpectedAt: facts.nextExpectedAt ?? null})}));
-  }
-  return {stream: 'catalog_posters', state: monitor, issues, facts: {state: facts.state, detail: facts.detail ?? null, freshnessAt: facts.freshnessAt ?? null, nextExpectedAt: facts.nextExpectedAt ?? null}};
+  const numbers = facts && !facts.error && facts.complete === true ? {films: facts.films, withPoster: facts.withPoster, awaitingCore: facts.awaitingCore, noPosterAtSource: facts.noPosterAtSource, unproved: facts.unproved} : null;
+  if (numbers && Object.values(numbers).every(Number.isInteger)) return {stream: 'catalog_posters', state: 'healthy', issues: [], facts: {state: 'read', ...numbers}};
+  const detail = typeof facts?.problems?.[0] === 'string' ? facts.problems[0] : null;
+  return {stream: 'catalog_posters', state: 'degraded', issues: [issue('catalog_posters_unreadable', 'degraded', 'catalog_posters', 'The catalog poster coverage could not be read' + (detail ? ' (' + detail + ')' : ''), metrics({detail}))], facts: {state: 'unreadable', detail, films: null, withPoster: null, awaitingCore: null, noPosterAtSource: null, unproved: null}};
 }
+// The issues of the weekly checkpoint this stream judged before AIR-816. They retire without a recovery: the new facts say nothing about that writer.
+export const LEGACY_CATALOG_POSTER_KEYS = Object.freeze(['unknown', 'lost', 'failed', 'stalled', 'overdue'].map(state => 'catalog_posters_' + state));
 
 // ---- Canonical Producer (AIR-572): the EPG -> canonical Film/Person Producer, judged by DURABLE progress only. `facts.sinceAt` is the reference time of the
 // last evidence of life (the later of the last stored progress and the start of the current no-progress streak), computed by the Monitor from the run's own
 // counters. A publication, a takeover, a lease renewal or a heartbeat never moves it. `current` means exactly one thing: the run of the published generation is
 // `passed` and its applied generation equals the published one. The stream is never `healthy` merely because the EPG publication succeeded.
 const IDENTITY_STOP = /^producer_identity_/;
-// AIR-572 / AIR-593. The durable progress clock, shared by the Monitor (the WRITER: it persists the clock in `monitor/state.json`) and the Footer (a READER:
+// AIR-572 / AIR-593. The durable progress clock, shared by the Monitor (the WRITER: it persists the clock on the D1 control row) and the Footer (a READER:
 // it never writes it). PROVEN progress only: units finished in the SAME run row and the SAME pass (n_applied + n_noop + n_kept grew) or its cursor moved.
 // A new pass number, a new pass state, a new run row or a new generation changes nothing by itself, and a counter that falls (a replay) is never progress.
 // The first sighting of a pass is evidence only if it already finished units or holds a cursor, and then only at its own stored update time.
@@ -552,6 +552,10 @@ export function evaluateCanonicalProducer(facts, now, open = null) {
 // ---- Catalog Enrichment Producer (AIR-605; ADR 0211 decision 5 as amended by ADR 0219). Judged from D1 facts only (`CatalogEnrichmentStore.readMonitorFacts`): the Monitor keeps no enrichment clock. A dormant or absent
 // producer (no schema, no control row, `inactive`) is NEUTRAL and never alerts; a pause is the owner's choice and is `delayed`, not an alert. A run that is PARKED or has HANDED OVER is healthy; only a run whose record and drainer
 // lease are both stale is abandoned. Source-specific counts are kept in the facts and the messages.
+// Keys this stream raised before ADR 0211 Addendum 1. An entry left open is retired without a recovery: the items behind it did not recover.
+const CATALOG_ENRICHMENT_RETIRED_KEYS = ['catalog_enrichment_attention', 'catalog_enrichment_repair_deferred'];
+const CATALOG_ENRICHMENT_RETIRED_PREFIX = 'catalog_enrichment_transport_';
+
 export function evaluateCatalogEnrichment(facts, now) {
   if (!facts || facts.error || facts.readable === false) return unreadable('catalog_enrichment', 'Catalog Enrichment');
   const out = (state, status, issues, extra = {}) => ({stream: 'catalog_enrichment', state, issues, facts: {status, ...extra}});
@@ -578,30 +582,22 @@ export function evaluateCatalogEnrichment(facts, now) {
   const owed = typed.due + ownedExtra;
   const ages = [time(facts.due?.oldestDueSince), time(facts.work?.oldestAt), ownedExtra > 0 && typed.due === 0 ? time(facts.run?.at) : null].filter(value => value !== null);
   const oldest = ages.length ? Math.min(...ages) : null, progress = time(facts.progressAt);
-  if (owed > 0 && oldest !== null && now - oldest > THRESHOLDS.producerNoProgressMs && (progress === null || now - progress > THRESHOLDS.producerNoProgressMs)) {
+  // A total stop with every retry in the future leaves nothing due, so it is judged from the failed work too (ADR 0211 Addendum 1). A control change (a resume) restarts the day.
+  const controlAt = time(facts.controlAt);
+  const totalStop = (facts.totalStop?.films ?? 0) >= THRESHOLDS.enrichmentTotalStopFilms && (controlAt === null || now - controlAt > 24 * HOUR);
+  const resumed = controlAt !== null && now - controlAt <= THRESHOLDS.producerNoProgressMs; // work that waited through a pause is not overdue before the drainer had a window to run
+  if (!resumed && owed > 0 && oldest !== null && now - oldest > THRESHOLDS.producerNoProgressMs && (progress === null || now - progress > THRESHOLDS.producerNoProgressMs)) {
     issues.push(issue('catalog_enrichment_no_progress', 'degraded', 'catalog_enrichment', (typed.due > 0 ? typed.due + ' Film(s) have' : 'Runnable work (' + ownedExtra + ' signal, merged-away or catch-up item(s)) has') + ' due Catalog Enrichment work and no unit was committed for ' + hours(progress === null ? now - oldest : now - progress) + ' h', {metrics: {due: typed.due, work: ownedExtra}}));
+  } else if (totalStop) {
+    issues.push(issue('catalog_enrichment_no_progress', 'degraded', 'catalog_enrichment', 'Catalog Enrichment committed nothing in the last 24 h and ' + facts.totalStop.films + ' Film(s) have unfinished failed work', {metrics: {due: typed.due, work: ownedExtra, failing: facts.totalStop.films}}));
   }
   // AIR-811: an unknown capability (a partial staged schema or an unreadable control) is reported, never read as healthy or as the old behaviour: nothing runs while it lasts.
   if (facts.universal && (facts.universal.schema === 'malformed' || facts.universal.schema === 'unavailable')) {
     issues.push(issue('catalog_enrichment_capability_unknown', 'degraded', 'catalog_enrichment', 'The Catalog Enrichment universal schema is ' + facts.universal.schema + ': the drainer takes no work until it is repaired or rolled back', {metrics: {schema: facts.universal.schema}}));
   }
-  // 3. An upstream source with a transport streak for 24 h while work is due: one issue per source, so the counts are source-specific.
-  for (const [source, streak] of Object.entries(facts.transport || {})) {
-    const since = time(streak?.since);
-    if (typed.due > 0 && since !== null && now - since > THRESHOLDS.enrichmentTransportMs) {
-      issues.push(issue('catalog_enrichment_transport_' + String(source).replace(/[^a-z_]/g, '').slice(0, 20), 'degraded', 'catalog_enrichment', 'Catalog Enrichment has had no successful ' + source + ' answer for ' + hours(now - since) + ' h with work due (' + (streak.films ?? 0) + ' Film(s) waiting)', {metrics: {source, films: streak.films ?? 0}}));
-    }
-  }
-  // 4. Actionable diagnostics: a verified identity disagreement or an owner-required part waits for the owner; repairable work stuck at its cap interval is reported once with its counts.
+  // Owner decision of 22 Dec 2026 (ADR 0211 Addendum 1): only a stop of the automatic process is an issue. Owner-required items, a per-source transport streak and deferred repair concern particular items
+  // while the drain goes on: they stay facts of the stream (`owner`, `transport`, `repair`) and raise nothing.
   const owner = (facts.attention || []).reduce((sum, row) => sum + (row.count || 0), 0);
-  if (owner > 0) {
-    const bySource = (facts.attention || []).map(row => row.status + '/' + row.source + ': ' + row.count).join(', ');
-    issues.push(issue('catalog_enrichment_attention', 'degraded', 'catalog_enrichment', owner + ' Catalog Enrichment item(s) need the owner (' + bySource + ')', {metrics: {owner}}));
-  }
-  const stuck = (facts.repair || []).filter(row => time(row.oldestAt) !== null && now - time(row.oldestAt) > THRESHOLDS.enrichmentRepairMs);
-  if (stuck.length) {
-    issues.push(issue('catalog_enrichment_repair_deferred', 'degraded', 'catalog_enrichment', 'Catalog Enrichment has repairable work deferred for over ' + hours(THRESHOLDS.enrichmentRepairMs) + ' h (' + stuck.map(row => row.source + ': ' + row.count).join(', ') + ')', {metrics: {deferred: stuck.reduce((sum, row) => sum + row.count, 0)}}));
-  }
   return out(issues.length ? 'degraded' : (typed.due > 0 ? 'waiting' : 'healthy'), issues.length ? 'attention' : (facts.run?.phase === 'parked' ? 'parked' : 'current'), issues, {...typed, run: facts.run?.phase ?? null, owner, repair: facts.repair || [], transport: facts.transport || {}});
 }
 
@@ -612,26 +608,38 @@ export function evaluateCatalogEnrichment(facts, now) {
 //   paused (owner control)                                         -> delayed, no issue
 //   stale                                                          -> delayed (visible warning), no issue
 //   stuck                                                          -> degraded, `person_enrichment_stuck` (ordinary: confirmed on the second snapshot)
-//   failing (all remaining work backed off after failures)         -> degraded, `person_enrichment_failing` (ordinary)
+//   failing (all remaining work backed off after failures)         -> delayed, no issue while the lane progressed within the last 6 h or fewer than 10 rows fail (particular items are not a stop);
+//                                                                     otherwise degraded, `person_enrichment_failing` (ordinary)
 //   unknown / schema_missing (pre-0065 schema)                     -> waiting, no issue (neutral, like the Film stream's missing schema)
 //   unknown / shared_lane_unreadable                               -> delayed, no issue (`catalog_enrichment_unreadable` already alerts for the same cause)
 //   unknown, any other reason, or an unreadable read               -> degraded, `person_enrichment_unreadable` with the typed reason (every stream: unreadable facts are never green and alert after two snapshots)
-export function evaluatePersonEnrichment(facts, now) {
+// stuck, or unknown / progress_unread, while the whole remaining backlog is fewer than 10 failing rows (and the AI rows that wait for them) -> delayed, no issue: particular items, and nothing else is left to do
+// `clocks` are the tick clocks of the catalog read: `personProgressAt` (the last settled lookup) and `personClosedAt` (the last closure without a request); null = none in the 8 h window, or unread.
+export function evaluatePersonEnrichment(facts, now, clocks = null) {
   const out = (state, status, issues, extra = {}) => ({stream: 'person_enrichment', state, issues, facts: {status, ...extra}});
   if (!facts || facts.error || typeof facts.state !== 'string') return unreadable('person_enrichment', 'Person Enrichment');
   const code = String(facts.reasonCode || '').replace(/[^a-z_]/g, '').slice(0, 40);
-  const typed = {reason: code || null, nameBacklog: facts.names?.backlog ?? null, portraitBacklog: facts.portraits?.backlog ?? null, capped: facts.bounds?.capped === true, lastProgressAt: facts.lastProgressAt ?? null, oldestDueAt: facts.oldestDueAt ?? null, nextRetryAt: facts.nextRetryAt ?? null, inbox: facts.inbox?.pending ?? null};
+  const settledAt = clocks?.personProgressAt ?? null, ran = Math.max(time(settledAt) ?? -Infinity, time(clocks?.personClosedAt) ?? -Infinity);
+  const failingRows = (facts.names?.failing ?? 0) + (facts.portraits?.failing ?? 0);
+  const aiRows = facts.names?.ai ?? 0; // one per Person: it stays due, not failed, while that Person's own lookup fails
+  const fewFailingLeft = failingRows > 0 && failingRows < THRESHOLDS.personFailingRows && facts.bounds?.capped !== true && aiRows <= failingRows && facts.names?.backlog + facts.portraits?.backlog === failingRows + aiRows && facts.inbox?.pending === 0 && facts.bootstrap?.state === 'done';
+  const typed = {reason: code || null, nameBacklog: facts.names?.backlog ?? null, portraitBacklog: facts.portraits?.backlog ?? null, capped: facts.bounds?.capped === true, lastProgressAt: facts.lastProgressAt ?? settledAt ?? null, oldestDueAt: facts.oldestDueAt ?? null, nextRetryAt: facts.nextRetryAt ?? null, inbox: facts.inbox?.pending ?? null};
   switch (facts.state) {
     case 'disabled': case 'not_activated': return out('waiting', facts.state, [], typed);
     case 'active': case 'idle': case 'bootstrapping': return out('healthy', facts.state, [], typed);
     case 'waiting_film': return out('waiting', 'waiting_film', [], typed);
     case 'paused': return out('delayed', 'paused', [], typed);
     case 'stale': return out('delayed', 'stale', [], typed);
-    case 'stuck': return out('degraded', 'stuck', [issue('person_enrichment_stuck', 'degraded', 'person_enrichment', 'Person Enrichment has due work, a free lease and no Person progress (' + code + ')', metrics({reason: code, nameBacklog: typed.nameBacklog, portraitBacklog: typed.portraitBacklog, lastProgressAt: typed.lastProgressAt, oldestDueAt: typed.oldestDueAt}))], typed);
-    case 'failing': return out('degraded', 'failing', [issue('person_enrichment_failing', 'degraded', 'person_enrichment', 'All remaining Person Enrichment work is backed off after failures', metrics({reason: code, nameFailing: facts.names?.failing ?? null, portraitFailing: facts.portraits?.failing ?? null, nextRetryAt: typed.nextRetryAt}))], typed);
+    case 'stuck':
+      if (fewFailingLeft) return out('delayed', 'stuck', [], typed);
+      return out('degraded', 'stuck', [issue('person_enrichment_stuck', 'degraded', 'person_enrichment', 'Person Enrichment has due work, a free lease and no Person progress (' + code + ')', metrics({reason: code, nameBacklog: typed.nameBacklog, portraitBacklog: typed.portraitBacklog, lastProgressAt: typed.lastProgressAt, oldestDueAt: typed.oldestDueAt}))], typed);
+    case 'failing': {
+      if (now - ran <= THRESHOLDS.personFailingMs || failingRows < THRESHOLDS.personFailingRows) return out('delayed', 'failing', [], typed);
+      return out('degraded', 'failing', [issue('person_enrichment_failing', 'degraded', 'person_enrichment', 'All remaining Person Enrichment work is backed off after failures', metrics({reason: code, nameFailing: facts.names?.failing ?? null, portraitFailing: facts.portraits?.failing ?? null, nextRetryAt: typed.nextRetryAt}))], typed);
+    }
     case 'unknown':
       if (code === 'schema_missing') return out('waiting', 'schema_missing', [], typed);
-      if (code === 'shared_lane_unreadable') return out('delayed', 'unknown', [], typed);
+      if (code === 'shared_lane_unreadable' || (code === 'progress_unread' && fewFailingLeft)) return out('delayed', 'unknown', [], typed);
       return out('degraded', 'unknown', [issue('person_enrichment_unreadable', 'degraded', 'person_enrichment', 'The Person Enrichment status could not be confirmed (' + (code || 'unknown') + ')', metrics({reason: code}))], typed);
     default: return unreadable('person_enrichment', 'Person Enrichment');
   }
@@ -661,7 +669,7 @@ export function evaluateAll(facts, previous, now, helpers) {
     ...letterboxdStream,
     ...(facts.canonicalProducer === undefined ? [] : [evaluateCanonicalProducer(facts.canonicalProducer, now, previous?.canonicalProducer?.open ?? null)]),
     ...(facts.catalogEnrichment === undefined ? [] : [evaluateCatalogEnrichment(facts.catalogEnrichment, now)]),
-    ...(facts.personEnrichment === undefined ? [] : [evaluatePersonEnrichment(facts.personEnrichment, now)]),
+    ...(facts.personEnrichment === undefined ? [] : [evaluatePersonEnrichment(facts.personEnrichment, now, facts.catalogEnrichment)]),
   ];
   // The legacy Ratings issue is held, never inferred healthy, while the authoritative mode cannot be established (unreadable or switching): a vanished legacy key is not a recovery.
   if (authorityUnconfirmed) {
@@ -677,7 +685,8 @@ export function evaluateAll(facts, previous, now, helpers) {
   const overall = streams.reduce((state, stream) => STATE_RANK[stream.state] > STATE_RANK[state] ? stream.state : state, 'healthy');
   // A superseded daily evaluator is not a current health: it is exposed only as non-authoritative legacy evidence.
   // Confirmed change of authority: the superseded incidents of the other executor retire without a recovery (no claim that data recovered).
-  const retiredKeys = superseded ? LEGACY_RATINGS_KEYS : external ? [...new Set([...LETTERBOXD_CARRIED_KEYS, ...openLetterboxd])] : [];
+  const retiredKeys = [...(superseded ? LEGACY_RATINGS_KEYS : external ? new Set([...LETTERBOXD_CARRIED_KEYS, ...openLetterboxd]) : []), ...(facts.catalogPosters === undefined ? [] : LEGACY_CATALOG_POSTER_KEYS),
+    ...Object.keys(openAlerts).filter(key => CATALOG_ENRICHMENT_RETIRED_KEYS.includes(key) || key.startsWith(CATALOG_ENRICHMENT_RETIRED_PREFIX))];
   return {overall, streams, issues, retiredKeys, ...(superseded ? {legacy: {ratings: {authoritative: false, supersededBy: 'letterboxd_sync', mode: facts.ratings?.mode ?? null, health: facts.ratings?.health ?? null, ...(confirmedNow ? {} : {retained: 'authority_unconfirmed'})}}} : {}), ...(external ? {retiredKeyPrefixes: ['letterboxd_']} : {})};
 }
 

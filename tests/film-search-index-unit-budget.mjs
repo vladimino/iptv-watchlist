@@ -147,13 +147,19 @@ await nonFunctional('film-search-index-unit-budget-heavy',async()=>{
  const bigClosure=await scenario('closure-1000-owners-200',{accumulated:0,retired:1000,owners:200});
  const manyOwners=await scenario('owners-1200-one-link',{owners:1200,ownerLinks:'survivor'});
  const heavy=await scenario('heavy-all',{accumulated:480,length:300,retired:1000,owners:200});
+ // An owner localization protects the display title, so a source write that leaves the names unchanged keeps the stored unit (planFilmIndexMaintained): in `heavy-all` the unit-keeping
+ // writers cost less than the alias-only fixture by design. The combined worst case for the unit rewrite is therefore the same fixture without an owner row.
+ const heavyUnowned=await scenario('heavy-unowned',{accumulated:480,length:300,retired:1000,owners:0});
  for(const path of PATHS.slice(0,3)){
   assert.equal(wide[path].proofStatements,baseline[path].proofStatements,'a wide alias set does not change the proof');
   assert.ok(bigClosure[path].unitStatements<=baseline[path].unitStatements+1,'a large closure does not change the unit');
   assert.ok(bigClosure[path].proofStatements>baseline[path].proofStatements,'a large closure grows the proof');
   assert.ok(wide[path].unitBytes>baseline[path].unitBytes&&wideLong[path].unitBytes>wide[path].unitBytes,'the unit grows with the names and their length');
   assert.ok(manyOwners[path].planQueries>baseline[path].planQueries+1,'1200 owner rows on one link take more than one page');
-  assert.ok(heavy[path].statements>=Math.max(wideLong[path].statements,bigClosure[path].statements),'the combined fixture is the heaviest');
+  assert.ok(heavyUnowned[path].statements>=Math.max(wideLong[path].statements,bigClosure[path].statements),'the combined fixture is the heaviest');
+  assert.ok(heavy[path].statements>=bigClosure[path].statements&&heavy[path].proofStatements===bigClosure[path].proofStatements,'the owner-protected combination carries the same proof as its closure');
+  if(path==='mutateFilm')assert.ok(heavy[path].statements>=wideLong[path].statements,'a new alias rewrites the unit even under an owner localization');
+  else assert.ok(heavy[path].unitStatements<=wideLong[path].unitStatements,'an owner-protected display title keeps the stored unit');
  }
  const wideProjection=await scenario('projection-bounded-max',{accumulated:480,length:300,retired:PROJECTION_BOUNDS.retired,owners:PROJECTION_BOUNDS.owners});
  assert.ok(wide[PROJ].unitBytes>baseline[PROJ].unitBytes&&wideLong[PROJ].unitBytes>wide[PROJ].unitBytes,'the projection unit grows with the names');

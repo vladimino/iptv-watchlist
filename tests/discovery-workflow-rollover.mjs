@@ -95,7 +95,7 @@ assert.equal(view.published.programmeRunId,GENERATION);assert.equal(view.publish
 assert.equal(view.owner.instanceId,OLD);assert.equal(view.owner.series,0);assert.equal(view.owner.versionId,null);assert.equal(view.owner.liveness,'waiting');
 assert.equal(view.deployedVersionId,VERSION_NEW);
 assert.equal(view.continuation.hopId,'hop-77');assert.equal(view.continuation.replayAfter,'slot|2026-11-17|ch-9');assert.equal(view.continuation.stage,'paused');
-assert.equal(view.lease.live,false);assert.equal(view.gates.window.state,'idle');assert.equal(view.gates.priority.paused,false);
+assert.equal(view.lease.live,false);assert.deepEqual(Object.keys(view.gates),['priority']);assert.equal(view.gates.priority.paused,false);
 assert.deepEqual(view.report,{chunks:3,outbox:1});
 assert.doesNotMatch(JSON.stringify(reply.body),/lease_id|payload_json|SELECT|tmdbId/,'the preflight carries no body, SQL or Film id');
 
@@ -110,8 +110,6 @@ const cases=[
  ['checkpoint_unsaved','unsafe',()=>seed({stage:'running'})],
  ['continuation_foreign','unsafe',()=>{seed();const c=records.get(CONT);set(CONT,{...c,programmeRunId:OTHER});}],
  ['no_continuation','unsafe',()=>{seed();records.delete(CONT);}],
- ['projector_window','unsafe',()=>{seed();gates.window={present:true,state:'held',active:true,expiresAt:Date.now()+200000};}],
- ['projector_window','unsafe',()=>{seed();gates.window={present:true,state:'requested',active:true,expiresAt:Date.now()+200000};}],
  ['epg_priority','unsafe',()=>{seed();gates.priority={present:true,paused:true,reason:'epg_priority',nextCatchUpAt:new Date(Date.now()+60000).toISOString()};}],
  ['authority_held','unsafe',()=>{seed();authority={...authority,ready:false,held:true,cutover:'held'};}],
  ['authority_loading','unsafe',()=>{seed();authority={...authority,transfer:'loading'};}],
@@ -124,7 +122,6 @@ const cases=[
  ['owner_unknown','unknown',()=>{seed();const r=records.get(STATE);set(STATE,{...r,instanceId:'discovery_forged_0'});}],
  ['deployed_version_unknown','unknown',()=>{seed();env.CF_VERSION_METADATA=undefined;}],
  ['epg_priority_unreadable','unknown',()=>{seed();gates.priority={present:true,paused:null,reason:'unknown'};}],
- ['projector_window_unreadable','unknown',()=>{seed();gates.window={present:true,state:'unknown',active:null};}],
  ['gates_unreadable','unknown',()=>{seed();delete context.DiscoveryAuthority.readDiscoveryGates;}],
  ['d1_unavailable','unknown',()=>{seed();context.DiscoveryAuthority.readAuthority=async()=>{throw new Error('D1_ERROR');};}],
 ];
@@ -315,10 +312,10 @@ seed();
 putHook=key=>{if(key===STATE){putHook=null;return 'lost';}};
 reply=await tool(pins());assert.equal(reply.body.ok,true,JSON.stringify(reply.body));assert.deepEqual(creates.map(item=>item.id),[NEXT]);
 
-// 14. A projector window or EPG-priority pause that opens between the preflight and the swap refuses the swap inside its own statement: zero writes.
-for(const fault of [Object.assign(new Error('discovery_window'),{code:'discovery_window',window:{expiresAt:Date.now()+100000,state:'held'}}),Object.assign(new Error('discovery_epg_priority'),{code:'discovery_epg_priority',priority:{nextCatchUpAt:new Date(Date.now()+60000).toISOString()}})]){
+// 14. An EPG-priority pause that opens between the preflight and the swap refuses the swap inside its own statement: zero writes.
+for(const fault of [Object.assign(new Error('discovery_epg_priority'),{code:'discovery_epg_priority',priority:{nextCatchUpAt:new Date(Date.now()+60000).toISOString()}})]){
  seed();before=snapshot();writeFault=fault;
- reply=await tool(pins());assert.equal(reply.body.ok,false);assert.equal(reply.body.reason,fault.code==='discovery_window'?'projector_window':'epg_priority');
+ reply=await tool(pins());assert.equal(reply.body.ok,false);assert.equal(reply.body.reason,'epg_priority');
  assert.equal(reply.body.writes,0);assert.equal(snapshot(),before);assert.equal(creates.length,0);
 }
 

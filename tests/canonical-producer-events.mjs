@@ -8,6 +8,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
+import {migratedCopyOf,migrationNames} from './schema-template.mjs';
 import {makeBucket} from './ratings-harness.mjs';
 import * as Chain from '../src/canonical-producer-chain.js';
 import * as Store from '../src/canonical-producer-store.js';
@@ -30,12 +31,12 @@ process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{}}
 const sqlite=(file,text)=>{const r=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<26});if(r.status!==0)throw new Error(r.stderr);return r;};
 const rows=(file,text)=>{const r=sqliteSync(['-json','-bail',file],{input:text+';',encoding:'utf8'});if(r.status!==0)throw new Error(r.stderr);const o=r.stdout.trim();return o?JSON.parse(o):[];};
 const tryWrite=(file,text)=>sqliteSync(['-bail',file],{input:text,encoding:'utf8'});
-const files=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
+const files=migrationNames();
 // The templates below stop at 38 and 37 by number, so a later migration (0039 and on, AIR-600) never changes what this file tests.
 assert.ok(files.includes('0038_canonical_producer_outcome.sql'),'0038 is in the chain');
 function template(upTo){
  const file=path.join(root,'t-'+upTo+'.sqlite');
- sqlite(file,files.filter(name=>Number(name.slice(0,4))<=upTo).map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'));
+ migratedCopyOf(file,files.filter(name=>Number(name.slice(0,4))<=upTo));
  return file;
 }
 const T38=template(38),T37=template(37);

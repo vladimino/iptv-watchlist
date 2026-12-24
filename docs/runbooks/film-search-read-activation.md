@@ -32,9 +32,9 @@ not from this page.
 The mechanisms differ, so they are separate owner GOs. Neither is granted by this page.
 Main and Admin search stay on their current code. This plan does not authorize registration.
 
-**Main consumer ([AIR-935](https://trello.com/c/QjnkoWUB), retired switch [AIR-940](https://trello.com/c/vNY1z8kR)).** «Весь каталог» is ordinary Main search. There is no `CatalogSearch.CONSUMER` constant. Catalog reads go to `GET /api/catalog/search`. Rollback of S10 is a full PR revert, not a constant flip.
+**Main consumer ([AIR-935](https://trello.com/c/QjnkoWUB), retired switch [AIR-940](https://trello.com/c/vNY1z8kR)).** «Весь каталог» is ordinary Main search, shown on `/films` only since [AIR-1035](https://trello.com/c/Db80UEVv) (the home page has no scope switch). There is no `CatalogSearch.CONSUMER` constant. Catalog reads go to `GET /api/catalog/search`. Rollback of S10 is a full PR revert, not a constant flip.
 
-**Admin consumer ([AIR-936](https://trello.com/c/JbaMmIU0), retired dual path [AIR-940](https://trello.com/c/vNY1z8kR)).** The Admin Film catalogue uses `GET /api/admin/film-search` and `GET /api/admin/film-id/<segment>` whenever no quality queue is chosen. There is no `ADMIN_CANONICAL_CONSUMER_ENABLED` constant and no `?search=canonical` dual path; a leftover bookmark is ignored. When that film-id verdict carries exactly one trusted movie TMDB claim, the Admin card then GETs `/api/catalog/film/<digits>` (the same overlay as Main `ensureCatalogFilm`) so scores, people and shows match `/film/film:<id>`. The `film:` spelling is not rewritten. A Film outside the published programme still has no title or metadata actions. A quality queue keeps the snapshot routes. Rollback of S10 is a full PR revert.
+**Admin consumer ([AIR-936](https://trello.com/c/JbaMmIU0), retired dual path [AIR-940](https://trello.com/c/vNY1z8kR)).** The Admin Film catalogue uses `GET /api/admin/film-search` and `GET /api/admin/film-id/<segment>` whenever no quality queue is chosen. There is no `ADMIN_CANONICAL_CONSUMER_ENABLED` constant and no `?search=canonical` dual path; a leftover bookmark is ignored. When that verdict is found or redirected, the Admin card then reads `GET /api/catalog/film-id/<film.id>?sections=watchlist,availability,personal,predictions` (AIR-649, the read of the Main film page) so scores, people and shows match `/film/film:<id>`. The `film:` spelling is not rewritten. A Film outside the published programme still has no title or metadata actions. A quality queue keeps the snapshot routes. Rollback of S10 is a full PR revert.
 
 ### Main consumer acceptance (AIR-935): what a flip does not prove
 
@@ -50,6 +50,8 @@ Everything below is for the day of a separate owner GO. This PR changes no data 
 Acceptance steps, each a separate owner decision: (1) the Film title selector is `film_russian_first/v1`; stored-row convergence stays separately gated; (2) a read-only check on the day that the deployed search and detail routes answer `film-search/1` and `film-detail/1` for a known Film; (3) the owner's look at the rendered «Весь каталог» surface on desktop and mobile; (4) [AIR-940](https://trello.com/c/vNY1z8kR) retired the temporary switches after S8/S9 acceptance.
 
 ### Operation A — compatible registration (code deploy)
+
+> **AIR-649 (retired route):** this operation is a historical plan. `GET /api/catalog/film/<digits>` and `catalogFilmRoute`, named below, no longer exist; the film page reads `GET /api/catalog/film-id/<segment>` and the smoke no longer asks the numeric route.
 
 One reviewed commit after its own owner GO. It does **not** replace `catalogFilmRoute` with `filmDetailVerdict`. The numeric API the SPA already calls keeps its body and its optional context.
 
@@ -78,7 +80,7 @@ The expected old-versus-new divergences are the six rows already named in the [A
 
 **Smoke, after that deploy only.** Actor: the Controller named in the GO. At most 12 GET/HEAD requests, 60 seconds wall, no POST, no retry, stop before the next request on any miss:
 
-1. `GET /api/catalog/film/11`. Body has `status` and, when `found`, `film.tmdbId === "11"` and `film.canonicalIdentity === "tmdb:11"`. A `contract: film-detail/1` body stops the deploy.
+1. `GET /api/catalog/film/11` was retired with its route (AIR-649). Do not send it.
 2. `GET /api/catalog/film-id/tmdb_11`. Body is `film-detail/1`. If `verdict` is `found` or `redirected`, keep `filmId`. Otherwise stop. Do not pick another id.
 3. `GET /api/catalog/search?limit=1` with no `q`. Contract `film-search/1`, at most one item. A held authority is HTTP 503, not an empty 200.
 4. `GET` and `HEAD /film/<filmId from step 2>`. Status is `FILM_DETAIL_HTML_STATUS`. The body is the SPA shell. `return` is not stripped.

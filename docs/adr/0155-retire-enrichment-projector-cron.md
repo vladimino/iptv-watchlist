@@ -6,7 +6,8 @@
 **Approval source:** Owner disposition `retire now` on [AIR-308](https://trello.com/c/ul5CRroM), 16 Nov 2026 (Europe/Madrid): no plan to return canonical Film/Person writes to R2
 **Related work:** [AIR-308](https://trello.com/c/ul5CRroM), [AIR-512](https://trello.com/c/w0m6VfaL), [AIR-499](https://trello.com/c/8ifHCioP), [ADR 0056](0056-d1-enrichment-write-through.md), [ADR 0103](0103-projector-exclusive-window.md), [ADR 0106](0106-bulk-projector-write-path.md)
 **Supersedes:** The cron-invocation and `D1_ENRICHMENT_WRITE` selector clauses of [ADR 0056](0056-d1-enrichment-write-through.md). ADR 0103 and ADR 0106 stay as the historical window and grouped-write decisions. Their flags are not deleted here.
-**Superseded by:** None
+**Superseded by:** None  
+**Partially superseded by ADR 0289:** [ADR 0289](0289-retire-the-exclusive-projector-window-fences.md) (Accepted 2026-12-23; [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2078#issuecomment-8013635945)): only decision 3, and the window fence kept by decision 4 and the later disposition. The rest of this record stands.  
 
 ## Context
 

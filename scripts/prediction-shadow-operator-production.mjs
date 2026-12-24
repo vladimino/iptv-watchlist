@@ -1,6 +1,10 @@
 // Production caller of the existing P8 shadow cycle. One writer: src/prediction-shadow-operator.js runOfflineCycle.
 // Default invocation is inert. Status is a SELECT read. Review and commit refuse unless the matching confirm is present.
-// Commit also requires the L3 pins (binding digest, pageLimit, maxPages) and the three numbered schema objects of 0084-0086.
+// Commit also requires the L3 pins (--confirm shadow-write, binding digest) and the three numbered schema objects of 0084-0086.
+// Journal consume still needs pageLimit/maxPages on the bound object; omitted CLI flags default to 50/20 and are not L3 GO pins.
+// --commit does not remint a live inner --review: that mint moves with journal/counters and invalidates the owner GO pin.
+// It also does not remint inventory identity after composeCycle: identity is captured before the write compose.
+// It pins the GO binding/token against the reviewed operation (injected or --operation-file) and writes only through runOfflineCycle.
 // This script never applies schema, never ENABLES the journal, never flips a marker and never invents a second import path.
 // A later owner L3 GO is still required before any production write. Importing this module contacts nothing.
 import fs from 'node:fs';
@@ -28,8 +32,11 @@ export const STAGED = Object.freeze({
   decision: 'film_prediction_reconciliation_decision',
   recoveryCanonicalIndex: 'prediction_recovery_intent_one_active_canonical',
 });
-// Quantity budgets stay hard. `seconds: Infinity` is the wall-clock opt-out so a production --review can finish; restarts cost more than a long pass.
-export const CORPUS_BUDGET = Object.freeze({requests: 20000, statements: 250000, boundValues: 2000000, requestBytes: 256 * 1024 * 1024, seconds: Infinity});
+// Quantity budgets stay hard, sized for the whole corpus with headroom: the 20000 requests of the first pin ended a --commit after 2478 of 5944 Films. `seconds: Infinity` is the wall-clock opt-out.
+export const CORPUS_BUDGET = Object.freeze({requests: 100000, statements: 2000000, boundValues: 20000000, requestBytes: 2 * 1024 * 1024 * 1024, seconds: Infinity});
+// About 1000 requests per five minutes, under the Cloudflare REST API limit of 1200: a 429 on a write is an uncertain write and would stop the pass.
+export const CORPUS_MIN_INTERVAL_MS = 300;
+export const R2_PREFETCH_PARALLEL = 16;
 // Same bound as scripts/d1-adapter.mjs: four retries after the first attempt. Each attempt is counted against CORPUS_BUDGET.
 export const CORPUS_HTTP_READ_RETRIES = 4;
 export const IDENTITY_READ_STOP = Object.freeze(new Set(['film_person_unavailable', 'canonical_read_unavailable', 'film_person_held', 'identity_moved', 'budget_exceeded']));
@@ -39,6 +46,8 @@ export const CORPUS_LOADER_LIMITS = Object.freeze({
   maxFilmBytes: 8 * 1024 * 1024, maxPassBytes: 512 * 1024 * 1024, maxQueueChunks: 200, maxQueueBytes: 1024 * 1024,
   intentPage: 200, maxIntentRows: 20000, maxControlBytes: 16 * 1024 * 1024, maxPageSqlBytes: 16 * 1024 * 1024,
 });
+// Journal consume defaults. Optional --page-limit / --max-pages override both together; they are not L3 GO pins.
+export const JOURNAL_LIMITS_DEFAULT = Object.freeze({pageLimit: 50, maxPages: 20});
 
 export class OperatorStop extends Error {
   constructor(code, detail) {
@@ -59,7 +68,7 @@ const WRITE_SQL = sql => {
 const statementSql = item => item?.sql || item?.text || '';
 
 export function parseArgs(argv = process.argv.slice(2)) {
-  const out = {mode: 'inert', target: null, confirm: null, bindingDigest: null, tokenDigest: null, manifestDigest: null, pageLimit: null, maxPages: null, help: false};
+  const out = {mode: 'inert', target: null, confirm: null, bindingDigest: null, tokenDigest: null, manifestDigest: null, operationFile: null, pageLimit: null, maxPages: null, help: false};
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '--help' || arg === '-h') out.help = true;
@@ -71,11 +80,18 @@ export function parseArgs(argv = process.argv.slice(2)) {
     else if (arg === '--binding-digest') out.bindingDigest = argv[++i];
     else if (arg === '--token-digest') out.tokenDigest = argv[++i];
     else if (arg === '--manifest-digest') out.manifestDigest = argv[++i];
+    else if (arg === '--operation-file') out.operationFile = argv[++i];
     else if (arg === '--page-limit') out.pageLimit = Number(argv[++i]);
     else if (arg === '--max-pages') out.maxPages = Number(argv[++i]);
     else stop('argument_unknown', arg);
   }
   return out;
+}
+
+export function journalLimitsOf(args) {
+  return Number.isInteger(args.pageLimit) && Number.isInteger(args.maxPages)
+    ? {pageLimit: args.pageLimit, maxPages: args.maxPages}
+    : {...JOURNAL_LIMITS_DEFAULT};
 }
 
 export function gatedDb(db, {allowWrite = false} = {}) {
@@ -283,7 +299,7 @@ export async function loadCompatibility(db, mapping) {
 
 export function readObjectFrom(r2) {
   const utf8 = text => new TextEncoder().encode(text).length;
-  return async (key, {maxBytes} = {}) => {
+  const read = async (key, maxBytes) => {
     const got = await r2.get(key);
     if (!got) return null;
     if (got.size > maxBytes) {
@@ -294,15 +310,52 @@ export function readObjectFrom(r2) {
     const bytes = utf8(text);
     return {bytes, text: bytes > maxBytes ? null : text};
   };
+  // Bodies of one loader page are fetched ahead in parallel. A failed prefetch is dropped: the ordinary read repeats it and reports the failure.
+  let ahead = new Map();
+  const readObject = async (key, {maxBytes} = {}) => {
+    const held = ahead.get(key);
+    if (held && held.maxBytes === maxBytes) {
+      const got = await held.promise;
+      if (got !== undefined) return got;
+    }
+    return read(key, maxBytes);
+  };
+  readObject.readAhead = async (keys, {maxBytes} = {}) => {
+    ahead = new Map();
+    const queue = [...new Set(keys)];
+    const slots = queue.map(key => {
+      let resolve;
+      ahead.set(key, {maxBytes, promise: new Promise(done => { resolve = done; })});
+      return {key, resolve};
+    });
+    let next = 0;
+    const worker = async () => {
+      while (next < slots.length) {
+        const {key, resolve} = slots[next++];
+        try { resolve(await read(key, maxBytes)); } catch { resolve(undefined); }
+      }
+    };
+    await Promise.all(Array.from({length: Math.min(R2_PREFETCH_PARALLEL, slots.length)}, worker));
+  };
+  return readObject;
 }
 
-export async function composeCycle({db, readObject, allowWrite = false, journalLimits, mapping = null} = {}) {
+export function createCorpusHttpEnv(target, extras = {}) {
+  if (!target || typeof target !== 'object') stop('d1_binding_required');
+  return createHttpD1Env({
+    endpoint: target.endpoint, accountId: target.accountId, apiToken: target.apiToken, databaseId: target.databaseId,
+    budget: CORPUS_BUDGET, retries: CORPUS_HTTP_READ_RETRIES, minIntervalMs: CORPUS_MIN_INTERVAL_MS, ...extras,
+  });
+}
+
+export async function composeCycle({db, readObject, allowWrite = false, journalLimits, mapping = null, progress = null} = {}) {
   const relationalDb = gatedDb(db, {allowWrite});
   const schema = await readSchemaState(relationalDb);
   const loaded = mapping || await loadCycleMapping(relationalDb);
   const {compatibility, assess} = await loadCompatibility(relationalDb, loaded);
   const resolve = key => loaded.byKey[key] || {fence: 'identity_unproven'};
   const spellingsOf = filmId => loaded.films.get(filmId) || [];
+  // A truthy mapping echoes the digest and disables the live pin. The write cycle must remint, not reuse the review snapshot.
   const readMappingDigest = async () => mapping
     ? mapping.mappingDigest
     : mappingDigestOf((await loadMapping(relationalDb, await holderKeys(relationalDb))).byKey);
@@ -322,6 +375,7 @@ export async function composeCycle({db, readObject, allowWrite = false, journalL
       readMappingDigest,
       journalLimits,
       loaderLimits: CORPUS_LOADER_LIMITS,
+      ...(progress ? {progress} : {}),
     },
   };
 }
@@ -339,11 +393,44 @@ function requireCommitGo(args) {
   requireTarget(args);
   if (args.confirm !== 'shadow-write') stop('l3_go_required', '--confirm shadow-write');
   if (!HEX.test(String(args.bindingDigest || ''))) stop('l3_go_required', '--binding-digest');
-  if (!Number.isInteger(args.pageLimit) || args.pageLimit < 2) stop('l3_go_required', '--page-limit');
-  if (!Number.isInteger(args.maxPages) || args.maxPages < 1) stop('l3_go_required', '--max-pages');
 }
 
-export async function runProduction({args, db, readObject, mapping = null} = {}) {
+// The reviewed operation body from a prior --review (raw operation, or the review stdout envelope).
+export function operationFrom(payload) {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null;
+  if (payload.token && typeof payload.digest === 'string' && typeof payload.manifestDigest === 'string') return payload;
+  const nested = payload.result?.review?.operation || payload.review?.operation || payload.operation;
+  return nested && typeof nested === 'object' && !Array.isArray(nested) ? nested : null;
+}
+
+export function loadOperationFile(file) {
+  let raw;
+  try { raw = fs.readFileSync(file, 'utf8'); } catch { stop('operation_unreadable', file); }
+  let payload;
+  try { payload = JSON.parse(raw); } catch { stop('operation_unreadable', file); }
+  const operation = operationFrom(payload);
+  if (!operation) stop('operation_required', file);
+  const extra = payload?.result?.review?.extra || payload?.review?.extra || payload?.extra;
+  const closeInventoryDigest = OP.closeInventoryDigestOf(operation, extra);
+  const closeComparison = OP.closeComparisonOf(operation, extra);
+  const closePins = {};
+  if (closeInventoryDigest) closePins.closeInventoryDigest = closeInventoryDigest;
+  if (closeComparison) closePins.closeComparison = closeComparison;
+  return Object.keys(closePins).length ? {...operation, ...closePins} : operation;
+}
+
+// Pin the owner GO against the reviewed operation. Do not remint a live inner review: journal/counters
+// move during that pass and the new digest can never equal the GO pin. Holder movement is still a write-cycle pin.
+// Integrity of the body is still verifyOperation inside runOfflineCycle; this caller does not import that module.
+export function pinCommitOperation(args, operation) {
+  if (!operation || typeof operation !== 'object' || typeof operation.digest !== 'string') return {problem: 'operation_required'};
+  if (operation.digest !== args.bindingDigest) return {problem: 'binding_mismatch', expected: args.bindingDigest, observed: operation.digest};
+  if (args.tokenDigest && operation.token?.digest !== args.tokenDigest) return {problem: 'token_mismatch', expected: args.tokenDigest, observed: operation.token?.digest};
+  if (args.manifestDigest && operation.manifestDigest !== args.manifestDigest) return {problem: 'manifest_mismatch', expected: args.manifestDigest, observed: operation.manifestDigest};
+  return {operation};
+}
+
+export async function runProduction({args, db, readObject, mapping = null, createWriteDb = null, operation = null, progress = null} = {}) {
   if (!args || args.mode === 'inert') return {kind: 'inert', wrote: false, problem: 'inert', detail: 'default invocation writes nothing and reads no corpus'};
   if (args.mode === 'status') {
     requireTarget(args);
@@ -351,48 +438,45 @@ export async function runProduction({args, db, readObject, mapping = null} = {})
   }
   if (args.mode === 'review') requireReviewConfirm(args);
   if (args.mode === 'commit') requireCommitGo(args);
-  const limits = args.mode === 'commit' || (args.pageLimit && args.maxPages)
-    ? {pageLimit: args.pageLimit, maxPages: args.maxPages}
-    : {pageLimit: 50, maxPages: 20};
+  const limits = journalLimitsOf(args);
   if (args.mode === 'commit') {
-    const schema = await readSchemaState(gatedDb(db, {allowWrite: false}));
+    const peekDb = gatedDb(db, {allowWrite: false});
+    const schema = await readSchemaState(peekDb);
     if (!schema.ready) return {kind: 'commit', wrote: false, problem: 'schema_absent', schema};
+    const bound = pinCommitOperation(args, operation || (args.operationFile ? loadOperationFile(args.operationFile) : null));
+    if (bound.problem) return {kind: 'commit', wrote: false, ...bound};
+    // After a successful pin remint (#1859) and observe opening skip (#1874): do not remint a live inner review.
+    // Do not remint identity after composeCycle either: that mapping+compatibility remint is the same class.
+    // Capture identity on this handle before the write compose; snapshot_moved hashes it with the stored close comparison.
+    const inventoryIdentity = await L.readInventoryIdentity(peekDb);
+    // A fresh HTTP env (new CORPUS_BUDGET.requests counter). Do not pass a review mapping: that would echo the digest and skip the live holder pin.
+    const writeDb = typeof createWriteDb === 'function' ? await createWriteDb() : db;
+    const writable = await composeCycle({db: writeDb, readObject, allowWrite: true, journalLimits: limits, progress});
+    const committed = await OP.runOfflineCycle({...writable.ctx, commit: true, consume: true, operation: bound.operation, inventoryIdentity});
+    return {kind: 'commit', wrote: committed.wrote === true, mappingDigest: writable.mapping.mappingDigest, result: committed};
   }
-  // Review is always read-only. Writes open only after the L3 pins match the reviewed operation.
   const composed = await composeCycle({db, readObject, allowWrite: false, journalLimits: limits, mapping});
-  if (args.mode === 'review') {
-    const reviewed = await OP.runOfflineCycle(composed.ctx);
-    return {kind: 'review', wrote: false, mappingDigest: composed.mapping.mappingDigest, comparisonPin: composed.ctx.compatibility.pin, result: reviewed};
-  }
   const reviewed = await OP.runOfflineCycle(composed.ctx);
-  const operation = reviewed.review?.operation;
-  if (!operation) return {kind: 'commit', wrote: false, problem: reviewed.problem || 'review_unbound', result: reviewed};
-  if (operation.digest !== args.bindingDigest) return {kind: 'commit', wrote: false, problem: 'binding_mismatch', expected: args.bindingDigest, observed: operation.digest};
-  if (args.tokenDigest && operation.token?.digest !== args.tokenDigest) return {kind: 'commit', wrote: false, problem: 'token_mismatch', expected: args.tokenDigest, observed: operation.token?.digest};
-  if (args.manifestDigest && operation.manifestDigest !== args.manifestDigest) return {kind: 'commit', wrote: false, problem: 'manifest_mismatch', expected: args.manifestDigest, observed: operation.manifestDigest};
-  const writable = await composeCycle({db, readObject, allowWrite: true, journalLimits: limits, mapping});
-  const committed = await OP.runOfflineCycle({...writable.ctx, commit: true, consume: true, operation});
-  return {kind: 'commit', wrote: committed.wrote === true, mappingDigest: writable.mapping.mappingDigest, result: committed};
+  return {kind: 'review', wrote: false, mappingDigest: composed.mapping.mappingDigest, comparisonPin: composed.ctx.compatibility.pin, result: reviewed};
 }
 
 async function productionHandles() {
   const target = readTarget(process.env);
   if (target.databaseId !== PRODUCTION_DATABASE_ID || target.databaseName !== PRODUCTION_DATABASE_NAME) stop('target_mismatch', 'production database iptv only');
-  const http = createHttpD1Env({
-    endpoint: target.endpoint, accountId: target.accountId, apiToken: target.apiToken, databaseId: target.databaseId, budget: CORPUS_BUDGET,
-    retries: CORPUS_HTTP_READ_RETRIES,
-  });
+  const http = createCorpusHttpEnv(target);
   const r2 = createReadOnlyClient({credentials: readCredentials(process.env)});
-  return {db: http.env.DB, readObject: readObjectFrom(r2)};
+  return {db: http.env.DB, readObject: readObjectFrom(r2), createWriteDb: () => createCorpusHttpEnv(target).env.DB};
 }
 
 function usage() {
   return `Predictions P8 production operator (inert by default).
   node scripts/prediction-shadow-operator-production.mjs
   node scripts/prediction-shadow-operator-production.mjs --status --target iptv
-  node scripts/prediction-shadow-operator-production.mjs --review --target iptv --confirm review --page-limit N --max-pages N
-  node scripts/prediction-shadow-operator-production.mjs --commit --target iptv --confirm shadow-write --binding-digest HEX --page-limit N --max-pages N
-Writes only through runOfflineCycle, and only after a later L3 GO names the binding. This script applies no schema.`;
+  node scripts/prediction-shadow-operator-production.mjs --review --target iptv --confirm review
+  node scripts/prediction-shadow-operator-production.mjs --commit --target iptv --confirm shadow-write --binding-digest HEX --operation-file review.json
+  Optional: --token-digest HEX --manifest-digest HEX
+  Optional: --page-limit N --max-pages N (both, else journal consume defaults to 50/20; not L3 GO pins)
+Writes only through runOfflineCycle, and only after a later L3 GO names the binding. --commit pins that binding against the reviewed operation; it does not remint a live inner review or identity after composeCycle. This script applies no schema.`;
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))) {
@@ -406,7 +490,10 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToP
     if (args.mode === 'review') requireReviewConfirm(args);
     if (args.mode === 'commit') requireCommitGo(args);
     const handles = await productionHandles();
-    const out = await runProduction({args, ...handles});
+    // stderr only: stdout stays the one JSON document that --operation-file reads
+    const started = Date.now();
+    const progress = ({films, costs}) => console.error(JSON.stringify({films, committed: costs.committed, replay: costs.replay, refused: costs.refused, seconds: Math.round((Date.now() - started) / 1000)}));
+    const out = await runProduction({args, ...handles, progress});
     console.log(JSON.stringify(out, null, 2));
     process.exit(out.problem ? 2 : 0);
   } catch (error) {

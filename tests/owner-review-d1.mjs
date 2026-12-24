@@ -13,6 +13,7 @@ import {publishGeneration} from '../src/published-epg.js';
 import {readAuthority as readCacheAuthority} from '../src/metadata-cache.js';
 import {MemoryBucket} from './memory-bucket.mjs';
 import {d1Standin} from './d1-standin.mjs';
+import {workerBundle} from './worker-bundle.mjs';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-owner-review-'));
 let databases=0;
@@ -280,9 +281,8 @@ async function activated(){
 }
 
 {
- const built=spawnSync(process.execPath,['build.mjs'],{encoding:'utf8'});
- assert.equal(built.status,0,built.stderr);
- const worker=(await import(pathToFileURL(path.resolve('dist/server/index.js')).href)).default;
+ const WB=workerBundle();
+ const worker=(await import(pathToFileURL(WB.index).href)).default;
  const programme={runId:'run-owner',updatedAt:'2026-11-01T12:00:00.000Z',watchlistCount:1,films:[{id:'heat',title:'Словарь',titleRu:'Словарь',original:'Heat',directors:[{id:'director/ada',name:'Словарь',original:'Ada'}],shows:[]}]};
  const watchlist={updatedAt:'2026-11-01T12:00:00.000Z',films:[{id:'heat',title:'Словарь',directors:[{id:'director/ada',name:'Словарь',original:'Ada'}]}]};
  const ctx={waitUntil(){}};

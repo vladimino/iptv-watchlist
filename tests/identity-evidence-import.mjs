@@ -69,7 +69,16 @@ const staged=async(file,list,over={})=>{
  return {env,...result};
 };
 const run=(env,digest,over={})=>importRun(env,{runId:over.runId||'run-1',approvedDigest:digest,owner:'operator-a',now:at(2000),...over});
-const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+// AIR-988: no real waits. The lease expiry is computed on the DATABASE clock (the run assertion and the 0044 triggers read sqlite 'now'), which a test cannot inject without changing
+// production SQL. "Time passes" is therefore modelled by moving the stored expiry into the past: the guard triggers on the run table are lifted for that one fixture UPDATE and
+// restored byte-for-byte in the same sqlite session, so every later database-clock check (assertion, receipt fence, takeover transition) runs on the real triggers and sees an
+// expired lease deterministically. Leases are 60 s, so the "not yet expired" side cannot flake either.
+const expireLease=file=>{
+ const triggers=rows(file,"SELECT name,sql FROM sqlite_master WHERE type='trigger' AND tbl_name='identity_evidence_import_run'");
+ assert.ok(triggers.length>0,'the run table has its guard triggers');
+ ok(file,triggers.map(item=>'DROP TRIGGER '+item.name+';').join('\n')+"\nUPDATE identity_evidence_import_run SET lease_expires_at='2000-01-01T00:00:00.000Z' WHERE run_id='run-1' AND state='running';\n"+triggers.map(item=>item.sql+';').join('\n'));
+ assert.equal(rows(file,"SELECT COUNT(*) AS n FROM sqlite_master WHERE type='trigger' AND tbl_name='identity_evidence_import_run'")[0].n,triggers.length,'every guard trigger is restored');
+};
 const key=async input=>evidenceKeyOf(normalizeEvidence({origin:'live',...input}));
 
 // ===== 1. the migration: it follows a complete 42, creates nothing otherwise and leaves the ledger and every other object untouched =====
@@ -496,11 +505,11 @@ const key=async input=>evidenceKeyOf(normalizeEvidence({origin:'live',...input})
  // finishes; a chunk that A sends under its stale attempt fails the run assertion and the receipt's fence and writes nothing.
  const file=copy(template);seedAll(file,130);
  const {env,digest}=await staged(file,records(130));
- const partial=await run(env,digest,{owner:'operator-a',maxChunks:1,leaseMs:1000});
+ const partial=await run(env,digest,{owner:'operator-a',maxChunks:1,leaseMs:60000});
  assert.equal(partial.done,false);assert.equal(partial.chunks.length,1);
  assert.equal(ledger(file).length,50);
  await assert.rejects(()=>run(env,digest,{owner:'operator-b'}),code('identity_evidence_import_lease_held'));
- await sleep(1150);
+ expireLease(file);
  const claimed=await run(env,digest,{owner:'operator-b',maxChunks:1,leaseMs:60000});
  assert.equal(claimed.chunks.length,2);
  assert.equal((await readImportRun(env,'run-1')).attempt,2,'a resumed attempt takes a new lease');
@@ -524,10 +533,20 @@ const key=async input=>evidenceKeyOf(normalizeEvidence({origin:'live',...input})
  // the caller's timestamp. The run assertion and the receipt trigger both refuse; nothing lands and the run is untouched.
  const file=copy(template);seedAll(file,60);
  const {env,digest}=await staged(file,records(60));
- await run(env,digest,{maxChunks:1,leaseMs:1000});
+ await run(env,digest,{maxChunks:1,leaseMs:60000});
  const second=(await readStagedManifest(env,'run-1')).chunks[1];
  const prepared=chunkStatements({run:{runId:'run-1',manifestSha256:digest},chunk:second,attempt:1,at:at(5)});
- await sleep(1150);
+ {
+  // Time not advanced: the same prepared batch, delivered while the lease is still live, commits (the refusal below is the expiry, nothing else).
+  const live=copy(template);seedAll(live,60);
+  const world=await staged(live,records(60));
+  await run(world.env,world.digest,{maxChunks:1,leaseMs:60000});
+  const next=(await readStagedManifest(world.env,'run-1')).chunks[1];
+  const batch=chunkStatements({run:{runId:'run-1',manifestSha256:world.digest},chunk:next,attempt:1,at:at(5)});
+  await world.env.DB.batch(batch.map(([sql,params])=>world.env.DB.prepare(sql).bind(...params)));
+  assert.equal(ledger(live).length,60,'a live lease accepts its own prepared batch');
+ }
+ expireLease(file);
  await assert.rejects(()=>env.DB.batch(prepared.map(([sql,params])=>env.DB.prepare(sql).bind(...params))),/CHECK constraint failed/);
  assert.equal(ledger(file).length,50,'the delayed batch wrote nothing');
  const unchanged=await readImportRun(env,'run-1');
@@ -802,10 +821,11 @@ const r2Record=(i,record,over={})=>({source:{kind:'r2_object',key:OBJECT,record:
  let release,inside;
  const gate=new Promise(resolve=>{release=resolve;});
  const entered=new Promise(resolve=>{inside=resolve;});
- const slow=run(env,digest,{owner:'operator-a',leaseMs:1000,readEtag:async()=>{inside();await gate;return 'changed-by-a-stale-view';}});
+ const slow=run(env,digest,{owner:'operator-a',leaseMs:60000,readEtag:async()=>{inside();await gate;return 'changed-by-a-stale-view';}});
  const outcome=slow.then(()=>null,error=>error);
  await entered;
- await sleep(1150);
+ await assert.rejects(()=>run(env,digest,{owner:'operator-b',maxChunks:1,readEtag:async()=>'etag-1'}),code('identity_evidence_import_lease_held'));
+ expireLease(file);
  const takeover=await run(env,digest,{owner:'operator-b',maxChunks:1,readEtag:async()=>'etag-1'});
  assert.equal(takeover.chunks.length,1);
  assert.equal((await readImportRun(env,'run-1')).attempt,2);

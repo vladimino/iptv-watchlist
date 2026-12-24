@@ -1,0 +1,201 @@
+// AIR-996 (ADR 0246, ADR 0216 decision 6a): after the Stage A flip the Film history reads the ratings of the canonical Film from the relational rows, never from the frozen documents or `ratings_view`.
+// Real migration chain through the sqlite D1 stand-in; the ratings are written by the real fact writer.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {d1Standin} from './d1-standin.mjs';
+import {sqliteSync} from './sqlite-session.mjs';
+import {observe,writeObservation,recordSourceObservation} from '../src/personal-facts.js';
+import {readFilmHistory} from '../src/film-history-aggregate.js';
+import {createFilmHistorySources} from '../src/film-history-sources.js';
+import {PERSONAL_HISTORY_MAX,PERSONAL_RATING_HISTORY_SQL} from '../src/personal-rating-history.js';
+import {loadBundledFilmScopes,plain} from './film-aggregate-bundle-scope.mjs';
+import {stageSql as flipStageSql,putDiary,diaryState} from './support/flipped-personal.mjs';
+
+const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-film-history-personal-'));
+process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});
+globalThis.fetch=()=>{throw new Error('network must not be touched');};
+const run=(file,text,args=['-bail'])=>{const r=sqliteSync([...args,file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<26});if(r.status!==0)throw new Error(r.stderr);return r.stdout;};
+const q=value=>value==null?'NULL':typeof value==='number'?String(value):"'"+String(value).replace(/'/g,"''")+"'";
+const AT='2026-11-25T10:00:00.000Z',FILM='film:tmdb:5',KEY='tmdb-5',SRC='letterboxd:a1';
+const d=(day,month=12)=>'2026-'+String(month).padStart(2,'0')+'-'+String(day).padStart(2,'0')+'T10:00:00.000Z';
+const schema=path.join(root,'schema.sqlite');
+run(schema,fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort().map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'));
+run(schema,["UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1","UPDATE film_person_baseline SET state='verified' WHERE id=1","UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1","UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1",
+ "UPDATE ratings_domain_authority SET mode='d1',cutover='open' WHERE id=1","UPDATE prediction_domain_authority SET mode='d1' WHERE id=1","UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1"].join(';')+';');
+const filmSql=(id,claims=[])=>`INSERT INTO film (id,contract_version,updated_at) VALUES (${q(id)},1,${q(AT)});INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES ('film',${q(id)},1,${q(AT)});`
+ +claims.map(([scheme,value])=>`INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES (${q(id)},${q(scheme)},${q(value)},1,0);`).join('');
+const stageSql=(state='open',generation=1,flip=1)=>flipStageSql('A',state,generation,flip);
+const O=(value,at,source='owner',ref='r')=>observe({factKey:KEY,fact:'rating',value,observedAt:at,source,sourceRef:ref});
+const rate=(file,value,at,recordedAt,{film=FILM,source='owner'}={})=>O(value,at,source).then(observation=>writeObservation({DB:d1Standin(file)},{filmId:film,kind:'rating',observation,sourceKey:SRC,now:()=>recordedAt}));
+let n=0;
+// The production shape: Stage A and B open, the rating rows written by the real fact writer and the Diary held in its rows. The retired documents and `ratings_view` hold nothing.
+const base=path.join(root,'base.sqlite');
+fs.copyFileSync(schema,base);
+const first=await O(4,d(1));
+run(base,filmSql(FILM,[['tmdb','5'],['letterboxd','a1']])+filmSql('film:other')+stageSql()+flipStageSql('B'));
+await putDiary(base,{history:{schemaVersion:1,entries:{}},state:diaryState()});
+await rate(base,4,d(1),d(2));
+const world=(extra='')=>{const file=path.join(root,'w-'+(n++)+'.sqlite');fs.copyFileSync(base,file);if(extra)run(file,extra);return file;};
+// A statement over the retired stores (the schema probe of the ratings authority names the tables and reads no row).
+const FROZEN=/FROM ratings_view|FROM ratings_document|letterboxd\/facts\/|WITH g AS/;
+const noBucket={head:async()=>null,get:async()=>null};
+// The relational Predictions route, reduced to what this history needs: a proven absence. The Predictions branch has its own suite (film-history-prediction-route.mjs).
+const filmRoute={routed:true,predictionRoute:async()=>({route:'film_id',token:'m1'}),predictionByFilm:async()=>({status:'missing',token:'absent:film',bytes:0,scanned:0})};
+const read=async(file,{route='film_id',impl={readFilmHistory,createFilmHistorySources},id='tmdb_5',options={},limit=100,cursor,budgetLimit}={})=>{
+ const seen=[],DB=d1Standin(file,{...options,onQuery:async(text,...rest)=>{seen.push(text+' '+JSON.stringify(rest));await options.onQuery?.(text,...rest);}}),env={DB,BUCKET:noBucket};
+ const own=impl.createFilmHistorySources(env),recheck=own.recheck;
+ const sources=route==='film_id'?{...own,...filmRoute,recheck:async(list,ctx)=>{
+  const mine=list.filter(item=>item.source==='predictionRoute'||item.source==='filmPredictions'),rest=list.filter(item=>!mine.includes(item));
+  const out=rest.length?await recheck(rest,ctx):{tokens:[],bytes:0,scanned:0};return {...out,tokens:[...mine,...out.tokens]};}}:own;
+ const out=await impl.readFilmHistory(env,id,{limit,cursor,sources,...(budgetLimit?{budgetLimit}:{})});
+ return {...out,h:out.body.history,seen,used:DB.calls.queries+DB.calls.statements};
+};
+const ratings=h=>h.events.filter(e=>e.type==='rating');
+const shape=e=>[e.kind,e.value,e.previous?.value??null,e.at];
+
+// 1. A rating written after the flip is in the history and is the current value, on both Predictions routes; no frozen store is read, and the answer is the same once the frozen rows are gone.
+for(const route of ['film_id','legacy']){
+ const file=world();
+ const before=await read(file,{route});
+ assert.equal(before.http,200,JSON.stringify(before.body));
+ assert.deepEqual([before.h.status,before.h.coverage.status,ratings(before.h).map(shape)],['present','complete',[['first_observed',4,null,d(2)]]],route+' '+JSON.stringify(before.h));
+ await rate(file,2,d(20),d(20));
+ const after=await read(file,{route});
+ assert.deepEqual(ratings(after.h).map(shape),[['first_observed',4,null,d(2)],['changed',2,4,d(20)]],route+': the change after the flip is in the history');
+ assert.deepEqual([after.h.current.rating.status,after.h.current.rating.values.length,after.h.current.rating.values[0].value,after.h.current.rating.values[0].filmId],['present',1,2,FILM]);
+ assert.equal(after.h.current.rating.values[0].provenance.observationId,ratings(after.h)[1].observationId,'the client marks the event that carries the current rating');
+ assert.equal(ratings(after.h)[1].previous.observationId,ratings(after.h)[0].observationId);
+ assert.deepEqual(ratings(after.h).map(e=>[e.identity,e.storageIds]),ratings(after.h).map(e=>['fact:'+FILM+'|rating|a|'+e.observationId+'|0',[FILM]]));
+ assert.deepEqual(after.seen.filter(text=>FROZEN.test(text)),[],route+': no retired document and no ratings_view statement');
+}
+// 2. Before a recorded flip there is no rating source (AIR-1039): the Personal part is typed unavailable, nothing of the rows is certified and no retired store is read.
+{
+ const file=world(stageSql('closed',1,null));
+ const out=await read(file);
+ assert.deepEqual([out.h.personal,out.h.status,ratings(out.h),out.h.current.rating.status],[{status:'unavailable',reason:'personal_unavailable'},'partial',[],'unknown'],JSON.stringify(out.h));
+ assert.deepEqual(out.seen.filter(text=>FROZEN.test(text)),[]);
+}
+// 3. A recorded flip that is held or moved withdraws the ratings, typed; the frozen documents are never the fallback.
+for(const [state,generation,reason] of [['held',1,'stage_not_open'],['open',2,'marker_generation_mismatch']]){
+ const file=world(stageSql(state,generation,1));
+ const out=await read(file);
+ assert.deepEqual([out.h.personal,out.h.status,ratings(out.h),out.h.current.rating.status],[{status:'unavailable',reason},'partial',[],'unknown'],JSON.stringify(out.h));
+ const legacyRoute=await read(file,{route:'legacy'});
+ // AIR-651: the legacy route withdraws the same part and no more; the fixture has no prediction, and its absence is not claimed without the ratings coverage.
+ assert.deepEqual([legacyRoute.h.personal,legacyRoute.h.status,legacyRoute.h.reason,ratings(legacyRoute.h),legacyRoute.h.current.rating.status,legacyRoute.h.current.prediction],[{status:'unavailable',reason},'partial',reason,[],'unknown',{status:'unknown',values:[]}],JSON.stringify(legacyRoute.h));
+ assert.deepEqual([...out.seen,...legacyRoute.seen].filter(text=>FROZEN.test(text)),[]);
+}
+// 4. A schema without the rows is a failed read, not a reason to serve the documents.
+{
+ const out=await read(world('DROP TABLE personal_rating_history;'));
+ assert.deepEqual([out.h.personal,ratings(out.h)],[{status:'unavailable',reason:'personal_unavailable'},[]]);
+ assert.deepEqual(out.seen.filter(text=>FROZEN.test(text)),[]);
+}
+// 5. An open source observation of the Film makes the coverage incomplete: the events stay, no current value is certified.
+{
+ const file=world();
+ await recordSourceObservation({DB:d1Standin(file)},{sourceKey:SRC,kind:'rating',observation:await O(3,d(21),'letterboxd_films_list'),claim:{scheme:'letterboxd',value:'a1'},now:()=>d(21)});
+ const out=await read(file);
+ assert.deepEqual([out.h.status,out.h.reason,out.h.coverage.status,out.h.coverage.reason],['partial','coverage_incomplete','incomplete','open_source_observation'],JSON.stringify(out.h));
+ assert.deepEqual([ratings(out.h).length,out.h.current.rating.status,out.h.current.rating.values[0].value],[1,'partial',4]);
+}
+// 6. A cursor is bound to the rows and to the marker.
+{
+ const file=world();await rate(file,3,d(10),d(10));
+ const page=await read(file,{limit:1});
+ assert.equal(page.h.page.total,2);
+ const next=await read(file,{limit:1,cursor:page.h.page.nextCursor});
+ assert.deepEqual(ratings(next.h).map(shape),[['changed',3,4,d(10)]]);
+ await rate(file,2,d(20),d(20));
+ const moved=await read(file,{limit:1,cursor:page.h.page.nextCursor});
+ assert.deepEqual([moved.http,moved.body.reason],[409,'coverage_changed']);
+}
+// 7. A write between the capture and the final fence: the ratings are withdrawn (film_id route) or the history is refused (legacy route), never a mix.
+for(const route of ['film_id','legacy']){
+ const file=world();
+ let captures=0;
+ const out=await read(file,{route,options:{onQuery:async text=>{if(text.includes('personal_rating_history')&&++captures===2)run(file,"UPDATE personal_fact SET rev=rev+1 WHERE kind='rating';");}}});
+ assert.equal(captures,2,'one capture and one fence');
+ if(route==='film_id')assert.deepEqual([out.h.personal,ratings(out.h)],[{status:'unavailable',reason:'generation_moved'},[]]);
+ // ADR 0216 decision 6b binds the coverage token into the fence of the legacy predictions, so this one move still refuses the page.
+ else assert.deepEqual([out.h.status,out.h.reason],['unavailable','generation_moved']);
+}
+// The ratings authority gates the Diary of the same history, so its move is caught by the same fence.
+{
+ const file=world();let captures=0;
+ const out=await read(file,{options:{onQuery:async text=>{if(text.includes('personal_rating_history')&&++captures===2)run(file,'UPDATE ratings_domain_authority SET generation=generation+1 WHERE id=1;');}}});
+ assert.equal(out.h.personal.reason,'generation_moved');
+}
+// 8. The Film is the key: ratings need no alias, and a reassigned event keeps the identity of the Film it was recorded for.
+{
+ const file=world(filmSql('film:tv',[['tmdb_tv','77']]));
+ await rate(file,3.5,d(5),d(5),{film:'film:tv'});
+ const tv=await read(file,{id:'film:tv'});
+ assert.equal(tv.http,200,JSON.stringify(tv.body));
+ assert.deepEqual([tv.h.aliases.storageIds,tv.h.personal,ratings(tv.h).map(shape),tv.h.current.rating.values[0].value],[[],{status:'read'},[['first_observed',3.5,null,d(5)]],3.5]);
+ // AIR-651: the same on the legacy route. Its prediction bundles are keyed by alias, so without one the prediction is `unknown`, never absent, and the ratings are still served; their cursor pages.
+ const old=await read(file,{id:'film:tv',route:'legacy'});
+ assert.deepEqual([old.http,old.h.status,old.h.reason,old.h.predictions,old.h.current.prediction],[200,'partial','no_authorized_alias',{status:'unknown',reason:'no_authorized_alias'},{status:'unknown',reason:'no_authorized_alias',values:[]}],JSON.stringify(old.h));
+ assert.deepEqual([ratings(old.h).map(shape),old.h.current.rating.values.map(v=>v.value)],[ratings(tv.h).map(shape),[3.5]]);
+ await rate(file,2.5,d(6),d(6),{film:'film:tv'});
+ const pageOne=await read(file,{id:'film:tv',route:'legacy',limit:1}),pageTwo=await read(file,{id:'film:tv',route:'legacy',limit:1,cursor:pageOne.h.page.nextCursor});
+ assert.deepEqual([pageOne.h,pageTwo.h].map(h=>ratings(h).map(e=>e.value)),[[3.5],[2.5]]);
+ run(file,"INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:tv','letterboxd','tvlid',1,0);");
+ const gained=await read(file,{id:'film:tv',route:'legacy',limit:1,cursor:pageOne.h.page.nextCursor});
+ assert.deepEqual([gained.http,gained.body.reason],[409,'alias_set_changed']);
+ // Before the flip there are no rows and no alias: neither part has a source, the history is `unknown`.
+ const unflipped=await read(world(filmSql('film:tv',[['tmdb_tv','77']])+stageSql('closed',1,null)),{id:'film:tv',route:'legacy'});
+ assert.deepEqual([unflipped.h.status,unflipped.h.reason,unflipped.h.events],['unknown','no_authorized_alias',undefined]);
+ // A held Stage A and no alias: neither part, typed `unavailable`.
+ const heldTv=await read(world(filmSql('film:tv',[['tmdb_tv','77']])+stageSql('held',1,1)),{id:'film:tv',route:'legacy'});
+ assert.deepEqual([heldTv.h.status,heldTv.h.reason,heldTv.h.predictions,heldTv.h.events],['unavailable','stage_not_open',{status:'unknown',reason:'no_authorized_alias'},undefined]);
+ const id='c'.repeat(64);
+ run(file,`INSERT INTO personal_rating_history (event_id,origin_film_id,film_id,entry_kind,occurrence,recorded_at,value,observed_at,source,source_ref,observation_id,prev_present) VALUES ('film:other|a|${id}|0','film:other',${q(FILM)},'first_observed',0,${q(d(3))},1.5,${q(d(3))},'owner',NULL,'${id}',0);`);
+ const merged=await read(file);
+ assert.deepEqual(ratings(merged.h).map(e=>[e.identity.split('|')[0],e.value]),[['fact:'+FILM,4],['fact:film:other',1.5]]);
+ assert.deepEqual([merged.h.current.rating.status,merged.h.current.rating.values.map(v=>v.value)],['present',[4]],'the history of another origin is not a second current value');
+ assert.ok(!merged.h.notes.includes('rating_history_starts_after_current_value'));
+ // The current rating came with the reassigned event: it stays with the origin that holds its observation, so the history is not reported as starting later.
+ run(file,filmSql('film:joined')+`INSERT INTO personal_rating_history (event_id,origin_film_id,film_id,entry_kind,occurrence,recorded_at,value,observed_at,source,source_ref,observation_id,prev_present) VALUES ('film:other|a|${id}|1','film:other','film:joined','first_observed',1,${q(d(3))},1.5,${q(d(3))},'owner',NULL,'${id}',0);
+INSERT INTO personal_fact (film_id,kind,value,observed_at,source,source_ref,source_key,observation_id,rev,updated_at) VALUES ('film:joined','rating',1.5,${q(d(3))},'owner',NULL,'tmdb:9','${id}',1,${q(d(3))});`);
+ const joined=await read(file,{id:'film:joined'});
+ assert.deepEqual([ratings(joined.h).map(e=>e.identity),joined.h.current.rating.values.map(v=>[v.filmId,v.value]),joined.h.notes.includes('rating_history_starts_after_current_value')],[['fact:film:other|rating|a|'+id+'|1'],[['film:joined',1.5]],false]);
+}
+// 9. A current rating without a history row (an import without events), and a stored "no rating".
+{
+ const file=world(filmSql('film:tmdb:6',[['tmdb','6']]));
+ run(file,`INSERT INTO personal_fact (film_id,kind,value,observed_at,source,source_ref,source_key,observation_id,rev,updated_at) VALUES ('film:tmdb:6','rating',NULL,${q(d(4))},'owner',NULL,'tmdb:6','${'d'.repeat(64)}',1,${q(d(4))});`);
+ const out=await read(file,{id:'tmdb_6'});
+ assert.deepEqual([out.h.events,out.h.current.rating.status,out.h.current.rating.values[0].value,out.h.notes.includes('rating_history_starts_after_current_value')],[[],'present',null,true]);
+ const none=await read(world(filmSql('film:tmdb:7',[['tmdb','7']])),{id:'tmdb_7'});
+ assert.deepEqual([none.h.status,none.h.events,none.h.current.rating],['present',[],{status:'absent',values:[]}]);
+}
+// 10. Bounded work: indexed by film_id, refused over the cap, cheaper than the document evidence, and typed at every budget.
+{
+ const plan=run(base,'EXPLAIN QUERY PLAN '+PERSONAL_RATING_HISTORY_SQL.replace(/\?/g,()=>q(FILM)).replace(/LIMIT '[^']*'/,'LIMIT 5')+';');
+ assert.match(plan,/SEARCH personal_rating_history USING INDEX personal_rating_history_holder \(film_id=\?\)/);
+ assert.ok(!/SCAN (personal_|film_external|ratings_document|ratings_view)/.test(plan),plan);
+ const insert=count=>'WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM c WHERE i<'+count+") INSERT INTO personal_rating_history (event_id,origin_film_id,film_id,entry_kind,occurrence,recorded_at,value,observed_at,source,source_ref,observation_id,prev_present,prev_value,prev_observed_at,prev_source,prev_observation_id) SELECT 'e'||i,"+q(FILM)+','+q(FILM)+",'changed',i,"+q(d(6))+',4,'+q(d(6))+",'owner',NULL,"+q('e'.repeat(64))+",1,3,"+q(d(1))+",'owner',"+q('f'.repeat(64))+' FROM c;';
+ const full=await read(world(insert(PERSONAL_HISTORY_MAX-1)));
+ assert.deepEqual([full.h.personal.status,full.h.page.total],['read',PERSONAL_HISTORY_MAX]);
+ const over=await read(world(insert(PERSONAL_HISTORY_MAX)));
+ assert.deepEqual([over.h.personal,ratings(over.h)],[{status:'unavailable',reason:'history_source_over_cap'},[]]);
+ const now=await read(world());
+ for(let limit=1;limit<=now.used;limit++){
+  const out=await read(world(),{budgetLimit:limit});
+  assert.ok(out.used<=limit);
+  if(out.http===503)assert.equal(out.body.identity.reason,'budget_exceeded');
+  else if(limit<now.used)assert.deepEqual([out.h.status,out.h.reason],['unavailable','budget_exceeded'],'limit '+limit+' '+JSON.stringify(out.h));
+  else assert.equal(out.h.status,'present');
+ }
+}
+// 11. The built Worker binds the same reader.
+{
+ const {FilmHistoryAggregate,FilmHistorySources}=loadBundledFilmScopes();
+ const impl={readFilmHistory:FilmHistoryAggregate.readFilmHistory,createFilmHistorySources:FilmHistorySources.createFilmHistorySources};
+ const file=world();await rate(file,2,d(20),d(20));
+ for(const route of ['film_id','legacy'])assert.deepEqual(plain((await read(file,{route,impl})).body),plain((await read(file,{route})).body),route);
+}
+console.log('film-history-personal: ok');

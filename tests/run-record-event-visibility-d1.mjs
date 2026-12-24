@@ -286,7 +286,7 @@ const revisionOf=file=>Number(sql(file,'SELECT revision FROM epg_checkpoint_run'
  const MIN=60000,T=Date.parse('2026-11-05T15:37:00.000Z');
  function carrier({events='d1',lose=null}={}){
   const {clock,FakeDate,crypto}=makeClock(T),net=makeNetwork(),bucket=makeBucket(),ctx=loadContext({net,clock,FakeDate,crypto});
-  ratingsMigrated(bucket);diaryPages(net,{pages:1,perPage:50});
+  ratingsMigrated(bucket);diaryPages(net);
   const d=world({events});
   // a lost committed reply: the Event batch commits, the reply never arrives
   const db=new Proxy(d.env.DB,{get(target,key){
@@ -626,7 +626,7 @@ const revisionOf=file=>Number(sql(file,'SELECT revision FROM epg_checkpoint_run'
  const T=Date.parse('2026-11-05T15:37:00.000Z');
  function carrier(events){
   const {clock,FakeDate,crypto}=makeClock(T),net=makeNetwork(),bucket=makeBucket(),ctx2=loadContext({net,clock,FakeDate,crypto});
-  ratingsMigrated(bucket);diaryPages(net,{pages:1,perPage:50});
+  ratingsMigrated(bucket);diaryPages(net);
   const d=world({events});
   ctx2.__d1=V.writeRatingsEventD1;ctx2.__d1env=d.env;
   vm.runInContext('writeRatingsEvent=function(_env,event){return __d1(__d1env,event);}',ctx2);

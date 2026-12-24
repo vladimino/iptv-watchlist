@@ -6,6 +6,7 @@ import path from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
+import {migratedCopy} from './schema-template.mjs';
 
 const load=name=>import(pathToFileURL(path.resolve('src',name)).href);
 const H=await load('canonical-producer-admission-handoff.js');
@@ -26,8 +27,7 @@ const rows=(file,text)=>{const r=sqliteSync(['-json','-bail',file],{input:'PRAGM
 const q=value=>"'"+String(value).replaceAll("'","''")+"'";
 const template=path.join(root,'template.sqlite');
 {
- const chain=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
- sqlite(template,chain.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'));
+ migratedCopy(template);
 }
 const EMPTY='4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
 const start=Date.now();

@@ -3,7 +3,7 @@
 // untrusted hints only between rows present in the same response, and lane-sequential cursors with at most one candidate archive per page.
 // Nothing here retries, resets, merges or writes; `disposition` is a read-side label, not an action.
 
-export const IDENTITY_WORK_VERSION = 1;
+export const IDENTITY_WORK_VERSION = 2;
 // AIR-599 / ADR 0207 decision 4b: `diary_identity` lists the shared Diary check entries and the backlog (an in-memory lane, paged by index like `film`).
 export const IDENTITY_LANES = ['film', 'epg_observation', 'watchlist_admission', 'diary_identity', 'letterboxd_rated_candidate'];
 export const IDENTITY_DISPOSITIONS = ['retryable', 'blocked', 'needs_owner_review', 'waiting', 'resolved'];
@@ -103,12 +103,35 @@ export function candidateRows(doc, sha, {nowMs, admissions, isRetryable}) {
       title: typeof item.name === 'string' ? item.name : null, year: Number.isInteger(item.year) ? item.year : null, shortCode: code, archiveSha256: sha,
       provenance: [{source: 'letterboxd_archive', ref: sha}, ...(item.chunk !== undefined && item.chunk !== null ? [{source: 'archive_chunk', ref: String(item.chunk)}] : [])],
       observedAt, lastProgressAt, ageMs: ageOf(nowMs, observedAt || item.registeredAt),
-      film: confirmed === true && (item.state === 'verified' || item.state === 'removed') ? {filmId: link.filmId, proof: link.proof} : null,
+      film: confirmed === true && (item.state === 'verified' || item.state === 'removed') ? {filmId: link.filmId, proof: link.proof, tmdbId: link.tmdb} : null,
       observedHints: [],
       source: {chunk: item.chunk ?? null, rating: item.rating ?? null, enrichment: item.enrichment ?? null, retryOf: item.retryOf ?? null, historicalTmdb: item.historicalTmdb ?? null, stopped: stopped ? true : false},
     });
   }
   return rows;
+}
+
+// AIR-1033: the claim lookup of each Film lane row, as [filmId, scheme, value] by the key the row is stored under: a Film id names its Film; a `tmdb_<n>` or Letterboxd id is resolved through its claim.
+export function filmClaimKeys(rows) {
+  const keys = [];
+  for (const row of rows) {
+    if (row.type !== 'film') continue;
+    const key = row.film.storedId ?? row.film.filmId;
+    const tmdb = /^tmdb_([1-9]\d{0,11})$/.exec(key);
+    if (tmdb) keys.push([row.film.filmId, 'tmdb', tmdb[1]]);
+    else if (key.startsWith('film:')) keys.push([row.film.filmId, 'film', key]);
+    else if (!key.startsWith('tmdb_')) keys.push([row.film.filmId, 'letterboxd', key]);
+  }
+  return keys;
+}
+// `claims` are the trusted TMDB movie claims of those Films as {id, tmdb}. A Film with two different ids gets none.
+export function attachTmdbIds(rows, claims) {
+  const byFilm = new Map();
+  for (const claim of claims) if (MOVIE_ID.test(String(claim.tmdb))) (byFilm.get(claim.id) || byFilm.set(claim.id, new Set()).get(claim.id)).add(String(claim.tmdb));
+  return rows.map(row => {
+    const ids = row.type === 'film' ? byFilm.get(row.film.filmId) : null;
+    return ids?.size === 1 ? {...row, film: {...row.film, tmdbId: [...ids][0]}} : row;
+  });
 }
 
 // Limbo items become rows of their own lanes, unchanged inside `source`. Several issues of one Film are one row.
@@ -128,7 +151,7 @@ export function filmRows(items) {
       title: head.film?.title ?? null, year: head.film?.year ?? null, shortCode: null, archiveSha256: null,
       provenance: [{source: 'limbo_film', ref: id}],
       observedAt: head.evidence?.observedAt ?? null, lastProgressAt: head.age?.lastProgressAt ?? null, ageMs: age.length ? Math.max(...age) : null,
-      film: {filmId: id, proof: 'canonical_film'}, observedHints: [], source: {issues},
+      film: {filmId: id, ...(head.film?.storedId ? {storedId: head.film.storedId} : {}), proof: 'canonical_film'}, observedHints: [], source: {issues},
     };
   });
 }
@@ -195,8 +218,8 @@ export function diaryRows(doc, backlog, {nowMs, maxAttempts = 6, classify = null
       source: {attempts: 0, streak: 0, nextRetryAt: null, class: 'not_now', slug: item.slug ?? null, route: null, checkId: null, requeued: object(item.requeued) ? item.requeued : null, queuedAt: item.queuedAt ?? null},
     });
   }
-  // Queue order: oldest queue position first (the order the checks serve), then key.
-  return rows.sort((left, right) => text(left.source.queuedAt, right.source.queuedAt) || text(left.key, right.key));
+  // The lane order of the inventory: oldest queue position first, unknown last, then key.
+  return sortLaneRows(rows);
 }
 
 export function observationRows(items) {
@@ -215,7 +238,7 @@ export function observationRows(items) {
   return rows;
 }
 
-// Lane order inside film and epg_observation: age descending (unknown last), then key.
+// Lane order inside film, epg_observation and diary_identity: oldest first (unknown age last), then key. Ties are compared as `pageMemoryLane` compares them.
 export function sortLaneRows(rows) {
   return rows.slice().sort((left, right) => (right.ageMs ?? -1) - (left.ageMs ?? -1) || text(left.key, right.key));
 }
@@ -259,45 +282,51 @@ function decode(cursor) {
   } catch {return null;}
 }
 
-// A cursor names the pin, the evaluation clock `nowMs` of the first page (every later page is cut from the same evaluation, so causes, ages
-// and dispositions cannot move between pages while the source versions stand), the filter key, the limit and a position. In film / epg_observation the position is the index and key of
-// the last served row of that lane (`index` -1: nothing served yet). In the candidate lane it is the archive and the last short code
-// served ('' : start), plus the document etag read when the cursor was minted (null when the archive was not read yet).
+// A cursor names the contract version, the filter key, the limit, the evaluation clock `nowMs` of the first page (ages do not move between pages) and a position. In
+// film / epg_observation / diary_identity the position is the age and row key of the last row served (`id` '': nothing served yet). In the candidate lane it is the
+// archive and the last short code served ('' : start), plus the document etag read when the cursor was minted (null when the archive was not read yet).
 export function encodeCursor(cursor) {
-  return encode({v: 1, ...cursor});
+  return encode({v: IDENTITY_WORK_VERSION, ...cursor});
 }
-// The pin is returned, not judged here: a moved pin is `stale_pin` (409), any other mismatch is `stale_cursor` (400).
-export function decodeCursor(raw, {key, limit}) {
-  const payload = decode(raw);
-  if (!object(payload) || payload.v !== 1 || payload.key !== key || payload.limit !== limit || typeof payload.pin !== 'string' || !Number.isInteger(payload.nowMs) || payload.nowMs <= 0 || !IDENTITY_LANES.includes(payload.lane)) return {error: 'stale_cursor'};
+// `had` names the sources that were read on the first page of the walk (o observations, d Diary documents, r archive registry, l archive listing,
+// c localization facts, m metadata facts).
+function decodePosition(payload, {key, limit}) {
+  if (!object(payload) || payload.v !== IDENTITY_WORK_VERSION || payload.key !== key || payload.limit !== limit || !Number.isInteger(payload.nowMs) || payload.nowMs <= 0 || !IDENTITY_LANES.includes(payload.lane)) return {error: 'stale_cursor'};
   if (payload.lane === 'letterboxd_rated_candidate') {
     if (typeof payload.after !== 'string' || (payload.sha !== null && !HEX64.test(String(payload.sha))) || (payload.etag !== null && typeof payload.etag !== 'string')) return {error: 'stale_cursor'};
-    return {pin: payload.pin, nowMs: payload.nowMs, cursor: {lane: payload.lane, sha: payload.sha, after: payload.after, etag: payload.etag}};
+    // `groupSize` is the one-request hint of the archive evidence continuation (ADR 0234 activation): 1 reads the code at the cursor alone. It is absent or 1, never another value.
+    if (payload.groupSize !== undefined && payload.groupSize !== 1) return {error: 'stale_cursor'};
+    return {nowMs: payload.nowMs, cursor: {lane: payload.lane, sha: payload.sha, after: payload.after, etag: payload.etag, ...(payload.groupSize === 1 ? {groupSize: 1} : {})}};
   }
   // The Watchlist admission ledger is paged by KEYSET over a mutable D1 source: the position is the (first-seen version, lid) of the last row READ, and `gen` is the Watchlist authority generation of the page that minted it
   // (null before the first read), so a cursor never crosses an authority switch.
   if (payload.lane === 'watchlist_admission') {
     if (!Number.isInteger(payload.version) || payload.version < -1 || typeof payload.lid !== 'string' || (payload.gen !== null && !Number.isInteger(payload.gen))) return {error: 'stale_cursor'};
-    return {pin: payload.pin, nowMs: payload.nowMs, cursor: {lane: payload.lane, version: payload.version, lid: payload.lid, gen: payload.gen}};
+    return {nowMs: payload.nowMs, cursor: {lane: payload.lane, version: payload.version, lid: payload.lid, gen: payload.gen}};
   }
-  if (!Number.isInteger(payload.index) || payload.index < -1 || !Number.isInteger(payload.total) || typeof payload.id !== 'string') return {error: 'stale_cursor'};
-  return {pin: payload.pin, nowMs: payload.nowMs, cursor: {lane: payload.lane, index: payload.index, total: payload.total, id: payload.id}};
+  if ((payload.age !== null && !(Number.isFinite(payload.age) && payload.age >= 0)) || typeof payload.id !== 'string') return {error: 'stale_cursor'};
+  return {nowMs: payload.nowMs, cursor: {lane: payload.lane, age: payload.age, id: payload.id}};
 }
 
-export const START = {lane: 'film', index: -1, total: 0, id: ''};
+export function decodeCursor(raw, expected) {
+  const payload = decode(raw);
+  const read = decodePosition(payload, expected);
+  return read.error || typeof payload.had !== 'string' || !payload.had ? read : {...read, had: payload.had};
+}
 
-// Serves the in-memory lanes from `position` until the page is full. Returns the rows, the cursor for the next call (or null when the
-// lane list is exhausted and the next lane is not reached) and whether the page is full. A moved lane list is `stale_cursor`.
+export const START = {lane: 'film', age: null, id: ''};
+
+// Serves a lane in `sortLaneRows` order from after `position` until the page is full. The position is a key, not an index: rows that appear or leave do not move it.
 export function pageMemoryLane(rows, position, room) {
   let start = 0;
-  if (position.index >= 0) {
-    if (position.total !== rows.length || rows[position.index]?.key !== position.id) return {error: 'stale_cursor'};
-    start = position.index + 1;
+  if (position.id) {
+    const age = position.age ?? -1;
+    start = rows.findIndex(row => (row.ageMs ?? -1) < age || ((row.ageMs ?? -1) === age && text(row.key, position.id) > 0));
+    if (start < 0) start = rows.length;
   }
   const slice = rows.slice(start, start + room);
-  const last = start + slice.length - 1;
-  const more = start + slice.length < rows.length;
-  return {rows: slice, exhausted: !more, last: slice.length ? {index: last, id: rows[last].key, total: rows.length} : null};
+  const tail = slice.at(-1);
+  return {rows: slice, exhausted: start + slice.length >= rows.length, last: tail ? {age: tail.ageMs ?? null, id: tail.key} : null};
 }
 
 // The candidate lane: rows of ONE archive after `after`, at most `room`. `rows` are already filtered and in short code order.

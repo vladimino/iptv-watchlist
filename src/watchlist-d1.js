@@ -815,7 +815,8 @@ export async function currentMemberUrls(source,lids){
  }catch{return {ok:false,reason:'unavailable'};}
 }
 // AIR-599: the ledger facts of the Monitor (read only): pending rows that are due now, and pending rows whose first-seen snapshot committed before `overdueBefore` (reported, never terminated).
-// -> {ok:true,pendingDue,overdue} | {ok:false,reason}
+// `lastAnswerAt` (AIR-951): the newest `resolved` row, the last Watchlist id settled (only a settlement writes it; one settled from an existing link sent no request).
+// -> {ok:true,pendingDue,oldestWorkAt,lastAnswerAt,overdue,overdueUnknown} | {ok:false,reason}
 export async function admissionReport(source,{now=Date.now(),overdueBefore,retainedReasons=[]}){
  const db=database(source);
  if(!db)return {ok:false,reason:'unavailable'};
@@ -826,7 +827,8 @@ export async function admissionReport(source,{now=Date.now(),overdueBefore,retai
   const work=await one(db,"SELECT COUNT(*) AS n, MIN(s.committed_at) AS oldest, COALESCE(SUM(s.snapshot_id IS NULL),0) AS unknown FROM watchlist_admission_pending a LEFT JOIN watchlist_snapshot s ON s.snapshot_id=a.first_seen_snapshot_id WHERE "+workSql,[iso(now),...retainedReasons]);
   // LEFT JOIN: a row whose first-seen snapshot is gone (legacy rows pruned before AIR-599) has an UNKNOWN age; it is counted apart, never dropped from the report.
   const late=await one(db,"SELECT COALESCE(SUM(s.committed_at<?),0) AS late, COALESCE(SUM(s.snapshot_id IS NULL),0) AS unknown FROM watchlist_admission_pending a LEFT JOIN watchlist_snapshot s ON s.snapshot_id=a.first_seen_snapshot_id WHERE a.state='pending'",[overdueBefore]);
-  return {ok:true,pendingDue:Number(work?.n)||0,oldestWorkAt:work?.oldest??null,overdue:Number(late?.late)||0,overdueUnknown:Number(late?.unknown)||0};
+  const answer=await one(db,"SELECT MAX(updated_at) AS at FROM watchlist_admission_pending WHERE state='resolved'");
+  return {ok:true,pendingDue:Number(work?.n)||0,oldestWorkAt:work?.oldest??null,lastAnswerAt:answer?.at??null,overdue:Number(late?.late)||0,overdueUnknown:Number(late?.unknown)||0};
  }catch{return {ok:false,reason:'unavailable'};}
 }
 // AIR-599 / ADR 0207 decision 4b (review of PR #1009): the owner `requeue` and `dismiss` of ledger rows are PLANNED here and COMMITTED by the caller in the same D1 batch as the write of the shared Diary check document
@@ -1076,4 +1078,16 @@ export async function activateMembershipSync(source,{expectedGeneration,version,
   [GUARD("CASE WHEN (SELECT COUNT(*) FROM watchlist_membership_authority WHERE id=1 AND mode='producer' AND generation=? AND baseline_version=?)=1 AND "+MEMBERSHIP_CHECK+"=1 THEN 1 ELSE 0 END"),[expectedGeneration,version,version]],
   ["UPDATE watchlist_membership_authority SET mode='sync', generation=generation+1, changed_at=? WHERE id=1 AND mode='producer' AND generation=?",[iso(now),expectedGeneration]]]);
  return outcome==='ok'?{ok:true}:{ok:false,reason:outcome==='conflict'?'conflict':'unavailable'};
+}
+
+// ---- is one Film in the Watchlist (ADR 0216, amendment of 2026-12-23) ----
+// Membership is an attribute of the canonical `film.id`: a `watchlist_film` row. No Letterboxd or TMDB id is compared; external ids only recognise a Film when it is written. The relation is authoritative
+// while the ADR 0203 marker names its single writer (`sync`, or `producer` before the switch). The marker and the row are one statement, so one snapshot.
+export const FILM_MEMBERSHIP_SQL='SELECT (SELECT mode FROM watchlist_membership_authority WHERE id=1) AS mode,(SELECT generation FROM watchlist_membership_authority WHERE id=1) AS generation,'
+ +'EXISTS(SELECT 1 FROM watchlist_film WHERE film_id=?) AS member';
+export const filmMembershipStatement=filmId=>[FILM_MEMBERSHIP_SQL,[filmId]];
+// Pure: that row -> {state:'present', member} | {state:'unavailable', member:'unknown', reason}. A Film is in or not in; `unknown` only when the relation is not authoritative.
+export function filmMembershipSection(row){
+ if(row?.mode!=='sync'&&row?.mode!=='producer')return {state:'unavailable',member:'unknown',reason:'watchlist_unavailable'};
+ return {state:'present',member:Number(row.member)===1};
 }

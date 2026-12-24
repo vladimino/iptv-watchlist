@@ -56,7 +56,7 @@ const NO_SUCH_TABLE=/no such table/i;
 
 export function generationObjectKey(runId,name){return 'epg/generations/'+runId+'/'+name;}
 
-// AIR-541 (ADR 0177): a caught storage error is a TEMPORARY outage only when its own text names a transport, timeout or overload failure. An unknown error, a missing table or column,
+// A caught storage error is a TEMPORARY outage only when its own text names a transport, timeout or overload failure. An unknown error, a missing table or column,
 // a schema, syntax or constraint error is structural and stays a hard refusal. The same function is kept in src/published-epg.js, src/discovery-authority.js and src/film-person-authority.js (tests/mirror-fault-classifier.mjs asserts they agree).
 const STRUCTURAL_STORAGE_ERROR=/no such (table|column)|has no column|syntax error|SQLITE_ERROR|SQLITE_CONSTRAINT|constraint failed|datatype mismatch|malformed|no such|not authorized|SQLITE_AUTH|SQLITE_READONLY|SQLITE_CORRUPT/i;
 const TRANSIENT_STORAGE_ERROR=/overloaded|timed? ?out|timeout|network connection lost|connection (lost|reset|closed)|temporar|too many requests|try again|SQLITE_BUSY|database is locked|durable object.*(reset|overloaded)|internal error|service unavailable|storage operation exceeded/i;
@@ -318,10 +318,15 @@ export async function resolveCarryOver(env,programmeRunId){
  }catch(error){throw failed('published_epg_unavailable',error);}
 }
 const carryOccupied=a=>`NOT EXISTS (SELECT 1 FROM published_epg_show o INDEXED BY published_epg_show_by_generation WHERE o.programme_run_id=? AND o.start_ms=${a}.start_ms AND o.channel_id=${a}.channel_id)`;
-const carryNotMember=a=>`${a}.film_id NOT IN (SELECT film_id FROM published_epg_member WHERE programme_run_id=?) AND NOT EXISTS (SELECT 1 FROM film_external_id tmdb JOIN film_external_id lid ON lid.film_id=tmdb.film_id AND lid.scheme='letterboxd' AND lid.trusted=1 AND lid.conflicting=0 JOIN published_epg_member m ON m.programme_run_id=? AND m.film_id=lid.value WHERE tmdb.scheme='tmdb' AND tmdb.trusted=1 AND tmdb.conflicting=0 AND tmdb.value=substr(${a}.film_id,6) AND ${a}.film_id='tmdb_'||tmdb.value)`;
+const carryNotMember=a=>`${a}.film_id NOT IN (SELECT film_id FROM published_epg_member WHERE programme_run_id=?) AND NOT EXISTS (SELECT 1 FROM film_external_id tmdb CROSS JOIN film_external_id lid ON lid.film_id=tmdb.film_id AND lid.scheme='letterboxd' AND lid.trusted=1 AND lid.conflicting=0 CROSS JOIN published_epg_member m ON m.programme_run_id=? AND m.kind IN ('programme','watchlist') AND m.film_id=lid.value WHERE tmdb.scheme='tmdb' AND tmdb.trusted=1 AND tmdb.conflicting=0 AND tmdb.value=substr(${a}.film_id,6) AND ${a}.film_id='tmdb_'||tmdb.value)`;
+// Exported for the by-film relations of the Predictions planner (AIR-854): one rule, no second copy (ADR 0267 decision 1).
 // Bound as effectiveParams(run,carry): the pinned run, the carry run, then the pinned run four times (own rows, occupancy, member key, member claim).
-const effectiveRows=a=>`${a}.programme_run_id IN (?,?) AND (${a}.programme_run_id=? OR (substr(${a}.film_id,1,5)='tmdb_' AND ${carryOccupied(a)} AND ${carryNotMember(a)}))`;
-const effectiveParams=(run,carry)=>[run,carry,run,run,run,run];
+export const effectiveRows=a=>`${a}.programme_run_id IN (?,?) AND (${a}.programme_run_id=? OR (substr(${a}.film_id,1,5)='tmdb_' AND ${carryOccupied(a)} AND ${carryNotMember(a)}))`;
+export const effectiveParams=(run,carry)=>[run,carry,run,run,run,run];
+const withColumns=(sql,columns)=>{let at=0;return sql.replace(/\?/g,()=>columns[at++]);};
+// AIR-1041 / ADR 0284: the carry pick and the effective-row rule of ADR 0267 over SQL expressions instead of binds, for a reader whose batch takes the pinned run from the marker inside each statement. Same two texts, no second rule.
+export const carryRunSql=run=>'('+withColumns(CARRY_PICK_SQL,[run,run])+')';
+export const effectiveRowsOf=(a,run,carry)=>withColumns(effectiveRows(a),effectiveParams(run,carry));
 async function showsSignatureOf(rows){
  const text=rows.map(row=>String(row.film_id)+'\u0001'+String(row.channel_id)+'\u0001'+String(row.start_ms)).join('\u0002');
  const digest=new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(text)));
@@ -379,6 +384,33 @@ export async function readCompletedProgramme(env,programmeRunId){
  if(programme&&typeof programme==='object'){const signature=await showsSignatureOf(rows);Object.defineProperty(programme,'assignedShowsSignature',{value:signature,enumerable:false,configurable:true,writable:true});}
  return programme;
 }
+// AIR-867 (audit F8). The completed read of a few storage keys: the shows of `filmIds` (a member's Letterboxd id or a catalog key `tmdb_<n>`) as `readCompletedProgramme` would hold them, without
+// the programme document and without the assigned rows of the other Films. The same effective set (ADR 0267): every row of the pinned run, plus the carried discovery rows while a carry-over is on.
+// One statement driven by the id list (CROSS JOIN pins the primary-key seek per id), fenced like `readDocumentAt`. This is not the by-film availability reader of ADR 0248: it uses no
+// `canonical_film_id`, decides no identity and leaves with the other storage-key readers when the watchlist composition moves to that reader. -> Map filmId -> shows (start, then channel).
+const KEYED_SHOWS_COLUMNS='s.film_id, s.channel_id, s.channel, s.start_ms, s.end_ms, s.epg_title, s.basis, s.match_reason';
+const KEYED_SHOWS_SQL='SELECT '+KEYED_SHOWS_COLUMNS+' FROM json_each(?) k CROSS JOIN published_epg_show s WHERE s.programme_run_id=? AND s.film_id=k.value ORDER BY s.start_ms, s.channel_id, s.film_id';
+const KEYED_EFFECTIVE_SQL='SELECT '+KEYED_SHOWS_COLUMNS+' FROM json_each(?) k CROSS JOIN published_epg_show s WHERE '+effectiveRows('s')+" AND s.film_id=k.value AND (s.programme_run_id=? OR s.basis='discovery') ORDER BY s.start_ms, s.channel_id, s.film_id";
+export async function readKeyedShowsAt(env,programmeRunId,generation,filmIds){
+ const ids=[...new Set([...(filmIds||[])].map(String))];
+ const shows=new Map();
+ if(!ids.length)return shows;
+ const fence=async()=>{const live=await currentGeneration(env);if(!live||live.programmeRunId!==programmeRunId||live.generation!==generation)throw failed('published_epg_fence');};
+ await fence();
+ const carry=await resolveCarryOver(env,programmeRunId),keys=JSON.stringify(ids);
+ let rows;
+ try{rows=carry?await many(database(env),KEYED_EFFECTIVE_SQL,[keys,...effectiveParams(programmeRunId,carry),programmeRunId]):await many(database(env),KEYED_SHOWS_SQL,[keys,programmeRunId]);}
+ catch(error){throw failed('published_epg_unavailable',error);}
+ await fence();
+ for(const row of rows){
+  const id=String(row.film_id);
+  if(!shows.has(id))shows.set(id,[]);
+  shows.get(id).push({channelId:row.channel_id,channel:row.channel??null,start:Number(row.start_ms),end:row.end_ms==null?null:Number(row.end_ms),epgTitle:row.epg_title??null,basis:row.basis??null,matchReason:row.match_reason??null});
+ }
+ // The completed read orders channels with localeCompare, not with SQLite's binary collation.
+ for(const list of shows.values())list.sort((a,b)=>a.start-b.start||String(a.channelId).localeCompare(String(b.channelId)));
+ return shows;
+}
 async function readDocumentCompleted(env,programmeRunId,kind){
  return kind==='programme'?readCompletedProgramme(env,programmeRunId):readDocument(env,programmeRunId,kind);
 }
@@ -408,19 +440,17 @@ export async function readSealedDocumentAt(env,programmeRunId,kind,generation){
 // channel-scoped window shows (a ready archive outranks a repeat), not “has a show in that half
 // of the window”. D1 returns the page of film_ids; identity SEARCH of those ids is a later
 // statement. `findsTitleSuppressor` is the only post-LIMIT uniqueness step. Cross-domain reads of
-// `prediction_pointer` / `discovery_admission` / `ratings_view` / `personal_fact` / `film_external_id` /
-// `watchlist_member` do not change those domains' authority. The GET does not dump the Watchlist
+// `prediction_pointer` / `discovery_admission` / `personal_fact` / `film_external_id` /
+// `watchlist_film` do not change those domains' authority. The GET does not dump the Watchlist
 // snapshot or the published watchlist JSON. Membership is indexed EXISTS before LIMIT:
 // generation `published_epg_member` by `film_id` and by trusted lid↔TMDB claims (ADR 0142 d4:
-// members are Watchlist lids, discovery shows are `tmdb_<n>`); current snapshot
-// (`watchlist_current` ⋈ `watchlist_member.lid`) through the same claims when the Watchlist
-// marker is `d1` (ADR 0186, not a `readCurrent` dump); consumed facts as a PK lookup on the show
-// `film_id` plus an indexed claim EXISTS. Until Stage A is open that is `ratings_view`
-// (watched / rating / watchlist). AIR-905 (G5) switches to `personal_fact` (watched=1 or a
-// known rating; membership is the Watchlist EXISTS, not a Personal watchlist flag). Never `FROM ratings_view` with
-// `alias_id=s.film_id OR EXISTS (...)`: that nested-loop scan of every fact row per window show
-// is the live wrap of a D1 ~30s timeout as `published_epg_unavailable` after `pinWatchlistForFinds`
-// (Worker 1552 / #1766).
+// members are Watchlist lids, discovery shows are `tmdb_<n>`), the dedup against the cards of
+// that generation; Watchlist membership is the show Film's `watchlist_film` row (ADR 0216,
+// amendment of 2026-12-23); consumed facts as a PK lookup on the show
+// `film_id` plus an indexed claim EXISTS, read from `personal_fact` (watched=1 or a known rating; membership is the Watchlist EXISTS, not a
+// Personal watchlist flag). A Stage A that is not recorded and open refuses the page (AIR-1039: there is no other source). Never test the
+// claim alias with `alias_id=s.film_id OR EXISTS (...)`: that nested-loop scan of every fact row per window show is the live wrap of a D1
+// ~30s timeout as `published_epg_unavailable` after `pinWatchlistForFinds` (Worker 1552 / #1766).
 // Production is DORMANT_SEAM (`predictionAuthority` omitted / `legacy`): JOIN `prediction_pointer`.
 // At the scoped `film_id` route the page SQL keeps window/channel/watchlist/watched/genre/credits
 // and never names a Predictions table (0064 stays inert in this module; AIR-921 P17e; the Finds
@@ -432,19 +462,21 @@ const FINDS_ARCHIVE_MS=72*3600000;
 const FINDS_LAST_CHANCE_MS=8*3600000;
 const FINDS_TMDB_CLAIM="tmdb.scheme='tmdb' AND tmdb.trusted=1 AND tmdb.conflicting=0 AND tmdb.value=substr(s.film_id,6) AND s.film_id='tmdb_'||tmdb.value";
 const FINDS_LID_ON_TMDB="lid.film_id=tmdb.film_id AND lid.scheme='letterboxd' AND lid.trusted=1 AND lid.conflicting=0";
-const FINDS_GENERATION_MEMBER=" AND s.film_id NOT IN (SELECT film_id FROM published_epg_member WHERE programme_run_id=?) AND NOT EXISTS (SELECT 1 FROM film_external_id tmdb JOIN film_external_id lid ON "+FINDS_LID_ON_TMDB+" JOIN published_epg_member m ON m.programme_run_id=? AND m.film_id=lid.value WHERE "+FINDS_TMDB_CLAIM+")";
-const FINDS_CURRENT_MEMBER=" AND NOT EXISTS (SELECT 1 FROM watchlist_authority a JOIN watchlist_current c ON c.id=1 AND a.id=1 AND a.mode='d1' JOIN film_external_id tmdb ON "+FINDS_TMDB_CLAIM+" JOIN film_external_id lid ON "+FINDS_LID_ON_TMDB+" JOIN watchlist_member w ON w.snapshot_id=c.snapshot_id AND w.lid=lid.value)";
-const FINDS_FACT="(r.watched=1 OR r.actual_rating IS NOT NULL OR r.watchlist IS NOT NULL)";
-const FINDS_CONSUMED=" AND NOT EXISTS (SELECT 1 FROM ratings_view r WHERE r.alias_id=s.film_id AND "+FINDS_FACT+") AND NOT EXISTS (SELECT 1 FROM film_external_id tmdb JOIN film_external_id lid ON "+FINDS_LID_ON_TMDB+" JOIN ratings_view r ON r.alias_id=lid.value AND "+FINDS_FACT+" WHERE "+FINDS_TMDB_CLAIM+")";
+// AIR-993: CROSS JOIN pins the join order tmdb -> lid -> member. Without table statistics (D1 does not always have them) the planner put `m` before `lid` and read every member of the
+// generation for each show (about 650 rows read per show, 11.3M for one Finds page, which blocked D1 for seconds and surfaced as d1_overloaded). The set of rows is unchanged.
+const FINDS_GENERATION_MEMBER=" AND s.film_id NOT IN (SELECT film_id FROM published_epg_member WHERE programme_run_id=?) AND NOT EXISTS (SELECT 1 FROM film_external_id tmdb CROSS JOIN film_external_id lid ON "+FINDS_LID_ON_TMDB+" CROSS JOIN published_epg_member m ON m.programme_run_id=? AND m.kind IN ('programme','watchlist') AND m.film_id=lid.value WHERE "+FINDS_TMDB_CLAIM+")";
+// Watchlist membership is an attribute of the Film (ADR 0216, amendment of 2026-12-23): the claim only recognises the show's Film, the answer is its `watchlist_film` row.
+const FINDS_CURRENT_MEMBER=" AND NOT EXISTS (SELECT 1 FROM film_external_id tmdb CROSS JOIN watchlist_film w ON w.film_id=tmdb.film_id WHERE "+FINDS_TMDB_CLAIM+")";
 const FINDS_PERSONAL_CONSUMED="((pf.kind='watched' AND CAST(pf.value AS INTEGER)=1) OR (pf.kind='rating' AND pf.value IS NOT NULL))";
 const FINDS_CONSUMED_PERSONAL=" AND NOT EXISTS (SELECT 1 FROM personal_fact pf WHERE pf.film_id=s.film_id AND "+FINDS_PERSONAL_CONSUMED+") AND NOT EXISTS (SELECT 1 FROM film_external_id tmdb JOIN personal_fact pf ON pf.film_id=tmdb.film_id AND "+FINDS_PERSONAL_CONSUMED+" WHERE "+FINDS_TMDB_CLAIM+")";
-async function stageAFactsOpen(env){
+// AIR-996 / AIR-1039: consumed facts are the Stage A relational rows. A missing or unreadable marker, or a flip that is not recorded and open, refuses the page.
+async function requireStageAFacts(env){
  const db=database(env);
- if(!db)return false;
- try{
-  const row=await one(db,"SELECT state,generation,flip_generation AS flip FROM personal_stage WHERE stage='A'");
-  return !!(row&&row.flip!=null&&row.state==='open'&&Number(row.generation)===Number(row.flip));
- }catch{return false;}
+ if(!db)throw failed('published_epg_unavailable');
+ let row;
+ try{row=await one(db,"SELECT state,generation,flip_generation AS flip FROM personal_stage WHERE stage='A'");}
+ catch(error){throw failed('published_epg_unavailable',error);}
+ if(!row||row.flip==null||row.state!=='open'||Number(row.generation)!==Number(row.flip))throw failed('published_epg_unavailable');
 }
 function findsAdmissionJsonEach(field,params,needles){
  params.push(JSON.stringify(needles));
@@ -462,7 +494,7 @@ export function findsPageQuery(input={}){
  const period=input.period==='archive'||input.period==='soon'?input.period:'all';
  const lastChanceOnly=input.lastChanceOnly===true;
  const filmId=input.predictionAuthority==='film_id';
- const consumed=input.personalFacts===true?FINDS_CONSUMED_PERSONAL:FINDS_CONSUMED;
+ const consumed=FINDS_CONSUMED_PERSONAL;
  const carry=typeof input.carryRunId==='string'&&input.carryRunId&&input.carryRunId!==programmeRunId?input.carryRunId:null;
  const head=carry?effectiveRows('s'):'s.programme_run_id=?',lead=carry?effectiveParams(programmeRunId,carry):[programmeRunId];
  const params=filmId?[...lead,from,to,programmeRunId,programmeRunId]:[...lead,from,to,programmeRunId,programmeRunId,minRating,minProbability];
@@ -472,6 +504,8 @@ export function findsPageQuery(input={}){
  // The legacy page also selects its two sort keys, so the combined statement of `readFindsPage` can order the page Films itself.
  const keys=!filmId?", MAX(p.predicted_rating) AS k1, MAX(CAST(json_extract(p.display_json,'$.probability4Plus') AS REAL)) AS k2":'';
  let sql=`SELECT s.film_id AS film_id${keys} FROM published_epg_show s INDEXED BY published_epg_show_by_generation ${floor}`;
+ // AIR-1051: an explicit set of show Films («Особо жду»); an empty set is an empty page.
+ if(Array.isArray(input.showFilmIds)){sql+=' AND s.film_id IN (SELECT value FROM json_each(?))';params.push(JSON.stringify(input.showFilmIds));}
  if(channels){sql+=' AND EXISTS (SELECT 1 FROM json_each(?) ch WHERE s.channel=ch.value OR trim(s.channel)=ch.value)';params.push(JSON.stringify(channels));}
  if(genreNeedles){sql+=" AND EXISTS (SELECT 1 FROM discovery_admission a, json_each(CASE WHEN json_valid(a.payload_json) AND json_type(a.payload_json,'$.genres')='array' THEN json_extract(a.payload_json,'$.genres') ELSE '[]' END) g, json_each(?) n WHERE a.state='current' AND a.film_id=s.film_id AND (trim(CAST(g.value AS TEXT))=n.value OR lower(trim(CAST(g.value AS TEXT)))=n.value))";params.push(JSON.stringify(genreNeedles));}
  if(actorNeedles)sql+=findsAdmissionJsonEach('actors',params,actorNeedles);
@@ -512,8 +546,8 @@ export async function readFindsPage(env,input){
  const opened=await currentGeneration(env);
  if(!opened||opened.programmeRunId!==programmeRunId||opened.generation!==generation)throw failed('published_epg_fence');
  const carry=await resolveCarryOver(env,programmeRunId);
- const personalFacts=input?.personalFacts===true||await stageAFactsOpen(env);
- const query=findsPageQuery({...input,carryRunId:carry,personalFacts});
+ await requireStageAFacts(env);
+ const query=findsPageQuery({...input,carryRunId:carry});
  let rows,shows=[];
  try{
   const combined=findsCombined(query,{...input,programmeRunId});
@@ -1216,15 +1250,4 @@ export async function repairMirrors(env){
  if(aligned)return {mirrored:true,aligned:true,wrote:false,authority:current};
  const mirrored=await writeMirrors(env,{programmeRunId:run,programme,watchlist,phase:'published'});
  return {mirrored,aligned:false,wrote:!!mirrored,authority:await readAuthority(env)};
-}
-
-export async function authoritativeSnapshot(env){
- const current=await currentGeneration(env);
- if(!current)return null;
- if(!current.programmeRunId)return {programmeRunId:null,programme:null,watchlist:null,generation:current.generation};
- const programme=await readCompletedProgramme(env,current.programmeRunId);
- const watchlist=await readDocument(env,current.programmeRunId,'watchlist');
- const after=await currentGeneration(env);
- if(!after||after.generation!==current.generation||after.programmeRunId!==current.programmeRunId)throw failed('published_epg_fence');
- return {programmeRunId:current.programmeRunId,programme,watchlist,generation:current.generation};
 }

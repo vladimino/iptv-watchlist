@@ -239,7 +239,7 @@ assert.equal(ctx.compareHistoryEvents({type:'diary_viewing',at:'2026-09-20',atPr
  // tables (the domain's local stand-in: not installed, RATINGS_DB_REQUIRED unset), so the Diary comes from the R2 objects; a fixture that
  // names the ratings tables gets the full schema.
  // ADR 0162: a ratings or prediction marker that is not d1 is refused, so a fixture that does not exercise a domain stands for it uninstalled (its tables dropped); one that does supplies its own d1 rows.
- const DROP_RATINGS='DROP TABLE ratings_view;DROP TABLE ratings_document;DROP TABLE ratings_domain_cas;DROP TABLE ratings_domain_authority;';
+ const DROP_RATINGS='DROP TABLE IF EXISTS ratings_view;DROP TABLE IF EXISTS ratings_document;DROP TABLE ratings_domain_cas;DROP TABLE ratings_domain_authority;';
  const DROP_PREDICTION=['prediction_domain_intent','prediction_run','prediction_lease','prediction_queue','prediction_lineage','prediction_pointer','prediction_fingerprint','prediction_profile','prediction_domain_cas','prediction_domain_authority'].map(name=>'DROP TABLE '+name+';').join('');
  const VERIFY="UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;";
  const MARKER={prepared:VERIFY+"UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;"};
@@ -364,7 +364,7 @@ INSERT INTO prediction_lineage (film_id,replaced_at,predicted_rating,taste_profi
   ({data}=await history('filmId=lone4600',ratingsEnv()));assert.equal(data.events.filter(e=>e.type==='diary_viewing').length,3);
   // A held ratings domain refuses; an unreadable one is a typed 503; neither falls back to the stale R2 Diary.
   {const file=database('open',ratingsRows+"UPDATE ratings_domain_authority SET cutover='held' WHERE id=1;");({status,data}=await history('filmId=tmdb_4600',{...env,DB:d1Standin(file)}));assert.deepEqual([status,data.error,data.reason],[503,'ratings_unavailable','ratings_domain_not_authoritative']);}
-  {const file=database('open',ratingsRows+"DROP TABLE ratings_view;");({status,data}=await history('filmId=tmdb_4600',{...env,DB:d1Standin(file)}));assert.deepEqual([status,data.error],[503,'ratings_unavailable'],'a half-installed ratings domain fails closed');}
+  {const file=database('open',ratingsRows+"DROP TABLE ratings_domain_cas;");({status,data}=await history('filmId=tmdb_4600',{...env,DB:d1Standin(file)}));assert.deepEqual([status,data.error],[503,'ratings_unavailable'],'a half-installed ratings domain fails closed');}
   // ADR 0162: a ratings marker left in mode r2 is refused too, never read from R2.
   {const file=database('open',"UPDATE ratings_domain_authority SET generation=0 WHERE id=1;");({status,data}=await history('filmId=tmdb_4600',{...env,DB:d1Standin(file)}));assert.deepEqual([status,data.error],[503,'ratings_unavailable'],'a ratings marker in mode r2 is refused');}
   // Where the domain is not installed (the local stand-in), the R2 objects are read exactly as before.
@@ -375,17 +375,28 @@ INSERT INTO prediction_lineage (film_id,replaced_at,predicted_rating,taste_profi
 {
  vm.runInContext([
   'globalThis.__gate=CanonicalCatalogReader.catalogReaderGate;',
-  'FilmHistoryAggregate={async readFilmHistory(env,filmId,options){globalThis.__seen=options.cursor;return {http:200,body:{contract:"film-history-aggregate-v1",identity:{verdict:"found"},history:{status:"present",events:[],page:{limit:50,offset:0,total:0,nextCursor:null},current:{},notes:[],partial:false}}};}};',
+  'FilmHistoryAggregate={async readFilmHistory(env,filmId,options){globalThis.__seen=options.cursor;globalThis.__limit=options.budgetLimit;return {http:200,body:{contract:"film-history-aggregate-v1",identity:{verdict:"found"},history:{status:"present",events:[],page:{limit:50,offset:0,total:0,nextCursor:null},current:{},notes:[],partial:false}}};}};',
   'FilmHistorySources={createFilmHistorySources(){return {};}};',
+  // The route charges its gate to the request ceiling and hands the rest to the reader (AIR-651 review): stand-ins for the two scoped helpers it uses.
+  'FilmAggregateResolver={REQUEST_STATEMENT_BUDGET:80,createStatementBudget(limit){return {limit,used:0};}};',
+  'FilmAggregate={countedDatabase(db){return db;}};',
   'CanonicalCatalogReader.catalogReaderGate=async()=>({mode:"d1",generation:1,state:"open"});'
  ].join('\n'),ctx);
  const open=await history('filmId=nothing&cursor=h1.0.aa');
- assert.equal(open.status,200);assert.equal(open.data.contract,'film-history-aggregate-v1');assert.equal(ctx.__seen,'h1.0.aa');assert.equal(open.data.schemaVersion,undefined);
+ assert.equal(open.status,200);assert.equal(open.data.contract,'film-history-aggregate-v1');assert.equal(ctx.__seen,'h1.0.aa');assert.equal(ctx.__limit,80,'the reader continues on the request ceiling minus the gate statements');assert.equal(open.data.schemaVersion,undefined);
  vm.runInContext(`CanonicalCatalogReader.catalogReaderGate=async()=>{const error=new Error('film_person_held');error.code='film_person_held';throw error;};`,ctx);
  const held=await history('filmId=nothing');
  assert.deepEqual([held.status,held.data.error,held.data.reason],[503,'identity_unavailable','film_person_held']);
  vm.runInContext('CanonicalCatalogReader.catalogReaderGate=globalThis.__gate;',ctx);
  const legacy=await history('filmId=nothing');
  assert.equal(legacy.status,200);assert.ok(legacy.data.schemaVersion);assert.equal(legacy.data.contract,undefined);
+ // AIR-996: with Stage A flipped the document-built page is refused, never answered without the documents; a held stage refuses too.
+ vm.runInContext('globalThis.__stage=LetterboxdFacts.stageAIsOpen;LetterboxdFacts.stageAIsOpen=async()=>true;',ctx);
+ const flipped=await history('filmId=nothing');
+ assert.deepEqual([flipped.status,flipped.data.error,flipped.data.reason],[503,'identity_unavailable','film_person_not_open']);
+ vm.runInContext(`LetterboxdFacts.stageAIsOpen=async()=>{throw Object.assign(new Error('held'),{code:'stage_a_unavailable'});};`,ctx);
+ const heldStage=await history('filmId=nothing');
+ assert.deepEqual([heldStage.status,heldStage.data.reason],[503,'stage_a_unavailable']);
+ vm.runInContext('LetterboxdFacts.stageAIsOpen=globalThis.__stage;',ctx);
 }
 console.log('Film history: validation, empty film, chronology, lineage gaps, version links, rationale per version, legacy log by both ids, no account URL, watchedAt unknown, rollback and re-apply, idempotent reads, paging and change refusal, ties, redirect, unreadable bundle, convergence overlay, Diary viewings by lid only (never slug), day-only ordering, day counts, lower bounds, unknown re-watch, undated entries, identity disagreement, Diary paging and change refusal, coverage and unreadable Diary passed');

@@ -9,7 +9,7 @@ import {sectionDigest} from '../src/personal-baseline.js';
 import {DOCUMENT_KEYS,assembleFreezeBundle,rowSetDigest} from '../src/personal-control-freeze.js';
 import {planControlBaseline,buildImportPackage,createImportRun} from '../src/personal-control-import.js';
 import {planControlCutover,applyCatchUp,classifyAttempt,proveParity,flipStageC,SYNTHETIC,PersonalControlCutoverError} from '../src/personal-control-cutover.js';
-import {effectGuardStatement,reservationGuard,reservationGuardFor,documentGuardsCondition} from '../src/personal-guards.js';
+import {effectGuardStatement,reservationGuard,documentGuardsCondition} from '../src/personal-guards.js';
 import {writeObservation,observe} from '../src/personal-facts.js';
 import {flipReadback,executionClosure,acceptCutover,intentFromReceipt} from '../scripts/personal-control-production.mjs';
 import {world,sql,one,markerSql} from './personal-control-support.mjs';
@@ -154,10 +154,11 @@ await assert.rejects(flipStageC(db,verified,{at:AT}),e=>e.code==='roll_forward_o
 sql(file,`UPDATE personal_stage SET state='open' WHERE stage='C';`);
 
 const obs=async(factKey,fact,value,observedAt,source)=>observe({factKey,fact,value,observedAt,source,sourceRef:null});
-const rowsGuard=[effectGuardStatement(reservationGuardFor('chk-hold','rows'))];
+const rowsGuard=[effectGuardStatement(reservationGuard('chk-hold'))];
 assert.deepEqual(documentGuardsCondition(rowsGuard),[]);
 assert.equal((await writeObservation(env,{filmId:'film:a',kind:'rating',observation:await obs('lb-rows-a','rating',4,T(9),'letterboxd_export'),sourceKey:'lb-rows-a',guards:rowsGuard})).outcome,'new');
-await assert.rejects(writeObservation(env,{filmId:'film:a',kind:'watched',observation:await obs('lb-doc-a','watched',true,T(9),'letterboxd_export'),sourceKey:'lb-doc-a',guards:[effectGuardStatement(reservationGuard('chk-hold'))],attempts:2}),e=>e.code==='write_contention');
+// The retired document form of the reservation (over `ratings_document`) is refused before it reaches a batch.
+assert.throws(()=>effectGuardStatement({sql:"(EXISTS (SELECT 1 FROM ratings_document WHERE key=? AND instr(body,?)>0))",params:['letterboxd/facts/scans/diary-identity.json','chk-hold']}),e=>e.code==='invalid_guard');
 
 const genMoved=scratch();
 assert.ok((await (await createImportRun(pkg,base,{packageDigest:pkg.packageDigest})).runAll(genMoved.db)).every(r=>r.outcome==='applied'));

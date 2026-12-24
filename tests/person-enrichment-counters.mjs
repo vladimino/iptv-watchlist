@@ -90,6 +90,28 @@ const hasAny=c=>[...Counters.PERSON_TICK_KEYS,'personProgressAt'].some(key=>key 
  await run(w,async()=>res({}) && {status:500,ok:false,headers:{get:()=>null},json:async()=>({}),text:async()=>'',body:null});
  const c=lastCounts(w.file);
  assert.ok(c.personFailed>=1,'a recorded failure is counted');assert.equal(c.personNamesWritten,0);
+ assert.equal('personProgressAt' in c,false,'every lookup failed: no progress time, though failures are committed outcomes');
+}
+// the progress time, per outcome class: only a row a source answered for. `due` (failure, cooldown), `deferred_repair`, `not_applicable` and an uncommitted call never date it
+{
+ const at='2026-12-05T11:00:00.000Z';
+ const stamped=(result,part='name')=>{const c=Counters.initPersonTick({});Counters.tallyPersonUnit(c,{work:{part},result:{ran:true,...result},at});return c.personProgressAt!==undefined;};
+ for(const outcome of [{status:'due',reason:'transport',failureClass:'transport'},{status:'due',reason:'http_401',failureClass:'repairable'},{status:'due',reason:'upstream_cooldown',noFailure:true},{status:'deferred_repair',reason:'unverified',failureClass:'repairable'},{status:'not_applicable',reason:'no_proven_key'},{status:'not_applicable',reason:'person_gone'}])
+  assert.equal(stamped({recorded:true,outcome}),false,outcome.status+'/'+outcome.reason);
+ for(const outcome of [{status:'complete',reason:'absent'},{status:'complete',reason:'unchanged'},{status:'complete_with_gaps',reason:'no_russian_name'}])assert.equal(stamped({recorded:true,outcome}),true,outcome.status+'/'+outcome.reason);
+ assert.equal(stamped({recorded:true,status:'applied',outcome:{status:'complete',reason:'written'}},'portrait'),true,'an applied effect');
+ assert.equal(stamped({recorded:false,status:'guarded_out',outcome:{status:'complete',reason:'written'}}),false);
+ const closed=outcome=>{const c=Counters.initPersonTick({});Counters.tallyPersonUnit(c,{work:{part:'name'},result:{ran:true,recorded:true,outcome},at});return c.personClosedAt;};
+ assert.equal(closed({status:'not_applicable',reason:'no_proven_key'}),at,'a closure without a request has its own date');
+ for(const outcome of [{status:'due',failureClass:'transport'},{status:'due',noFailure:true},{status:'deferred_repair'},{status:'complete',reason:'absent'}])assert.equal(closed(outcome),undefined,outcome.status);
+ {const c=Counters.initPersonTick({});Counters.tallyPersonAi(c,{ran:{ran:true,closed:2,results:[{state:'due',status:'applied'}],written:[]},at});assert.deepEqual([c.personClosedAt,c.personProgressAt,c.personCommitted],[at,undefined,1]);
+  const n=Counters.initPersonTick({});Counters.tallyPersonAi(n,{ran:{ran:false,reason:'none_eligible',settled:1,closed:1},at});assert.deepEqual([n.personClosedAt,n.personAttempted],[at,0],'closed without a model call');}
+ const ai=results=>{const c=Counters.initPersonTick({});Counters.tallyPersonAi(c,{ran:{ran:true,results,written:[]},at});return [c.personProgressAt!==undefined,c.personCommitted];};
+ assert.deepEqual(ai([{state:'due',outcome:'unanswered',status:'applied'}]),[false,1],'a retry row is committed, not progress');
+ assert.deepEqual(ai([{state:'not_applicable',status:'applied'}]),[false,1]);
+ assert.deepEqual(ai([{state:'complete',status:'noop'}]),[false,0]);
+ assert.deepEqual(ai([{state:'complete_with_gaps',outcome:'model_null',status:'applied'}]),[true,1]);
+ assert.deepEqual(ai([{state:'due',status:'applied'},{state:'complete',status:'applied'}]),[true,2]);
 }
 // pure tally rules: unchanged state-only outcome commits no write; noop/guarded_out count nothing but the attempt; AI counts only committed names
 {

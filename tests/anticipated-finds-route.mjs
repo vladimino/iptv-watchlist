@@ -1,0 +1,54 @@
+import assert from 'node:assert/strict';
+import {loadBundle,buildScenario,SITE} from './get-write-audit-lib.mjs';
+import {d1Standin} from './d1-standin.mjs';
+import {MemoryBucket} from './memory-bucket.mjs';
+import {STAGE_A_OPEN_SQL} from './stage-a-consumed.mjs';
+
+// AIR-1051: the route branch of GET /api/catalog/available?anticipated=1 on the production bundle: the subscribed shows reach the page statement before its LIMIT,
+// an empty list cuts the page to nothing, and an unread list is a typed 503, never an unfiltered page.
+const bundle=await loadBundle();
+const scenario=await buildScenario('d1');
+d1Standin(scenario.dbFile).sql(STAGE_A_OPEN_SQL);
+const bucket=new MemoryBucket();
+for(const [key,item] of scenario.snapshot)bucket.objects.set(key,{text:item.text,customMetadata:{}});
+
+// The bound show-Film set of every Finds page statement the request ran (null: the request ran none).
+async function call(path){
+ const db=d1Standin(scenario.dbFile),pages=[];
+ const prepare=db.prepare.bind(db);
+ db.prepare=text=>{
+  const statement=prepare(text);
+  if(!/published_epg_show_by_generation/.test(text))return statement;
+  const bind=statement.bind.bind(statement);
+  statement.bind=(...values)=>{pages.push({cut:/s\.film_id IN \(SELECT value FROM json_each\(\?\)\)/.test(text),values});return bind(...values);};
+  return statement;
+ };
+ const response=await bundle.worker.fetch(new Request(SITE+path),{DB:db,BUCKET:bucket,EPG_CHECKPOINT_DB_OPTIONAL:'standin'},{waitUntil(){}});
+ return {status:response.status,body:await response.json(),pages};
+}
+const FILTERED='/api/catalog/available?anticipated=1';
+
+const plain=await call('/api/catalog/available');
+assert.equal(plain.status,200,JSON.stringify(plain.body));
+assert.deepEqual(plain.pages.map(page=>page.cut),[false],'without the filter the page is not cut');
+
+const empty=await call(FILTERED);
+assert.equal(empty.status,200,JSON.stringify(empty.body));
+assert.deepEqual(empty.body.films,[]);
+assert.deepEqual(empty.pages.map(page=>page.cut&&page.values.includes('[]')),[true],'an empty list is an empty page, not no filter');
+
+const at='2026-10-01T00:00:00.000Z';
+d1Standin(scenario.dbFile).sql(`INSERT INTO film (id,contract_version,updated_at) VALUES ('film:tmdb:603',1,'${at}');
+INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('film:tmdb:603','tmdb','603',1,0,NULL);
+INSERT INTO film_anticipation (film_id,subscribed_at,subscribed_on) VALUES ('film:tmdb:603','${at}','2026-10-01')`);
+const listed=await call(FILTERED);
+assert.equal(listed.status,200,JSON.stringify(listed.body));
+assert.deepEqual(listed.pages.map(page=>page.cut&&page.values.includes('["tmdb_603"]')),[true],'the subscribed shows are cut before the LIMIT');
+
+d1Standin(scenario.dbFile).sql('DROP TABLE film_anticipation');
+const unread=await call(FILTERED);
+assert.equal(unread.status,503);
+assert.equal(unread.body.code,'anticipated_unavailable');
+assert.deepEqual(unread.pages,[],'no page is read, so no unfiltered answer');
+assert.equal((await call('/api/catalog/available')).status,200,'the unfiltered route does not need the table');
+console.log('anticipated-finds-route: ok');

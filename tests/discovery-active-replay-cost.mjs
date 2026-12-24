@@ -79,11 +79,14 @@ for (let at = 0; at < items.length; at += 30) {
 const ctx = {...world.context, availabilityBinding: Binding};
 const db = env.DB;
 const batchSizes = [];
+// AIR-1005: a page's independent reads travel as one batch too, so a WRITE batch is counted on its own. A read batch holds only SELECT statements.
+const writes = {batches: 0};
+const onBatch = statements => { if (statements.every(item => /^\s*SELECT/i.test(item.text))) return; writes.batches++; batchSizes.push(statements.length); };
 // The stand-in's counters are cumulative; the batch-size hook records every executed batch. A stand-in wrapper with the hook is installed on a fresh handle over the same file.
-const counted = d1Standin(file, {onBatch(statements) { batchSizes.push(statements.length); }});
+const counted = d1Standin(file, {onBatch});
 const countedEnv = {...env, DB: counted};
-const snap = () => ({requests: counted.calls.queries, batches: counted.calls.batches, batched: counted.calls.statements});
-const since = start => { const now = snap(); return {requests: now.requests - start.requests, batches: now.batches - start.batches, batchedStatements: now.batched - start.batched, preparedAndExecuted: now.requests - start.requests + now.batched - start.batched}; };
+const snap = () => ({requests: counted.calls.queries, batches: counted.calls.batches, batched: counted.calls.statements, writes: writes.batches});
+const since = start => { const now = snap(); return {requests: now.requests - start.requests, batches: now.batches - start.batches, batchedStatements: now.batched - start.batched, writeBatches: now.writes - start.writes, preparedAndExecuted: now.requests - start.requests + now.batched - start.batched}; };
 const add = (total, row) => { for (const key of Object.keys(row)) total[key] = (total[key] || 0) + row[key]; return total; };
 
 // 1. Replay (active binding): page by page until the lap ends.
@@ -102,7 +105,7 @@ const assigned = Number(rows(file, `SELECT COUNT(*) AS n FROM published_epg_show
 const unbound = Number(rows(file, `SELECT COUNT(*) AS n FROM published_epg_show WHERE programme_run_id='${RUN}' AND basis='discovery' AND canonical_film_id IS NULL`)[0].n);
 assert.equal(assigned, slotsTotal.n, 'progress: every eligible slot of the lap is committed');
 assert.equal(unbound, 0, 'progress: every committed slot carries its canonical Film');
-assert.ok(replay.usage.batches > 0 && replay.usage.batchedStatements >= slotsTotal.n, 'one insert statement per slot, inside batches: ' + JSON.stringify(replay.usage));
+assert.ok(replay.usage.writeBatches > 0 && replay.usage.batchedStatements >= slotsTotal.n, 'one insert statement per slot, inside batches: ' + JSON.stringify(replay.usage));
 assert.ok(replay.usage.batches < replay.usage.batchedStatements, 'a batch holds many statements but is one D1 query');
 assert.ok(batchSizes.length > 0 && Math.max(...batchSizes) <= Authority.STATEMENT_CAP, 'no batch passes the statement cap: ' + Math.max(...batchSizes));
 
@@ -118,14 +121,14 @@ const again = {usage: {}, assigned: 0};
   again.usage = since(start);
 }
 assert.equal(again.assigned, 0, 'already committed slots are not written again');
-assert.equal(again.usage.batches, 0, 'a lap over committed slots sends no batch: ' + JSON.stringify(again.usage));
+assert.equal(again.usage.writeBatches, 0, 'a lap over committed slots sends no write batch: ' + JSON.stringify(again.usage));
 
 // 3. Binder over rows that are all bound: inert in effect, no write, lap completes.
 const binderStart = snap();
 const bound = await Authority.bindUnattachedRows(countedEnv, {programmeRunId: RUN}, ctx);
 const binder = since(binderStart);
 assert.equal(bound.inert, false, 'the active binder runs on the deployed shape');
-assert.ok(bound.complete === true && bound.written === 0 && binder.batches === 0, 'binder: complete, nothing to attach, no batch: ' + JSON.stringify({bound, binder}));
+assert.ok(bound.complete === true && bound.written === 0 && binder.writeBatches === 0, 'binder: complete, nothing to attach, no write batch: ' + JSON.stringify({bound, binder}));
 
 // 4. Preflight selection: bounded by its own constants, independent of the slot count.
 const selectStart = snap();
@@ -161,17 +164,17 @@ sqlite(bw.file, "DELETE FROM film_external_id WHERE film_id LIKE 'film:C%'");
 assert.deepEqual([byCohort().A.unbound, byCohort().C.unbound, byCohort().B.unbound], [80, 40, 0], 'the unbound cohorts are in place');
 const boundBefore = rows(bw.file, "SELECT film_id, canonical_film_id FROM published_epg_show WHERE film_id LIKE 'B%' ORDER BY film_id, start_ms");
 const filmsBefore = filmCount(bw.file);
-const bdb = d1Standin(bw.file, {onBatch(statements) { batchSizes.push(statements.length); }});
+const bdb = d1Standin(bw.file, {onBatch});
 const benv = {...bw.env, DB: bdb};
-const bsnap = () => ({requests: bdb.calls.queries, batches: bdb.calls.batches, batched: bdb.calls.statements});
-const bsince = start => { const n = bsnap(); return {requests: n.requests - start.requests, batches: n.batches - start.batches, batchedStatements: n.batched - start.batched}; };
+const bsnap = () => ({requests: bdb.calls.queries, batches: bdb.calls.batches, batched: bdb.calls.statements, writes: writes.batches});
+const bsince = start => { const n = bsnap(); return {requests: n.requests - start.requests, batches: n.batches - start.batches, batchedStatements: n.batched - start.batched, writeBatches: n.writes - start.writes}; };
 // Partial pass: stop after the first page (a restart point), then resume from the stored cursor.
 let pagesStarted = 0;
 const first = bsnap();
 const partial = await Authority.bindUnattachedRows(benv, {programmeRunId: RUN, beforePage: () => { pagesStarted++; }, shouldStop: () => pagesStarted >= 2}, bctx);   // page 1 commits; page 2 is entered but its write is refused by the budget
 const partialUse = bsince(first);
 assert.equal(partial.complete, false, 'the partial pass stopped at its page budget');
-assert.ok(partial.written > 0 && partial.attached > 0 && partialUse.batches > 0, 'positive commits on the first page: ' + JSON.stringify({partial, partialUse}));
+assert.ok(partial.written > 0 && partial.attached > 0 && partialUse.writeBatches > 0, 'positive commits on the first page: ' + JSON.stringify({partial, partialUse}));
 assert.ok(typeof partial.after === 'string' && partial.after !== '', 'a restart cursor is kept: ' + partial.after);
 const midway = byCohort();
 assert.ok(midway.A.unbound > 0 && midway.A.unbound < 80, 'cohort A is partly attached after the partial pass: ' + JSON.stringify(midway.A));
@@ -197,7 +200,7 @@ let dupWritten = 0, dupAfter = '', dupDone = false;
 while (!dupDone) { const out = await Authority.bindUnattachedRows(benv, {programmeRunId: RUN, after: dupAfter}, bctx); dupWritten += out.written;dupAfter = out.after;dupDone = out.complete; }
 const dupUse = bsince(dupStart);
 assert.equal(dupWritten, 0, 'no duplicate attachment on a second lap');
-assert.equal(dupUse.batches, 0, 'a second lap sends no batch: ' + JSON.stringify(dupUse));
+assert.equal(dupUse.writeBatches, 0, 'a second lap sends no write batch: ' + JSON.stringify(dupUse));
 const binderCohort = {partialPass: {...partialUse, written: partial.written}, resume: {...resumeUse, written: resumed.written, pages: resumed.pages}, secondLap: dupUse};
 
 console.log(JSON.stringify({binderCohort,scenario: {observations: OBSERVATIONS, slots: slotsTotal.n, fanout: '6 and 2'}, replay: {pages: replay.pages, ...replay.usage}, replayOverCommitted: again.usage, binder, selection, maxBatch: Math.max(...batchSizes), cap: Authority.STATEMENT_CAP}));

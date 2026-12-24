@@ -42,7 +42,7 @@ export function bucket(chunk=4096){
   async get(key,options={}){
    const o=objects.get(key);if(!o)return null;
    const offset=options.range?.offset??0,bytes=o.bytes.subarray(offset);
-   return {etag:o.etag,text:async()=>bytes.toString('utf8'),json:async()=>JSON.parse(bytes.toString('utf8')),body:new ReadableStream({start(controller){for(let at=0;at<bytes.length;at+=chunk)controller.enqueue(new Uint8Array(bytes.subarray(at,at+chunk)));controller.close();}})};
+   return {etag:o.etag,text:async()=>bytes.toString('utf8'),json:async()=>JSON.parse(bytes.toString('utf8')),arrayBuffer:async()=>new Uint8Array(bytes).buffer,body:new ReadableStream({start(controller){for(let at=0;at<bytes.length;at+=chunk)controller.enqueue(new Uint8Array(bytes.subarray(at,at+chunk)));controller.close();}})};
   },
   json(key){const o=objects.get(key);return o?JSON.parse(o.bytes.toString('utf8')):null;},
  };

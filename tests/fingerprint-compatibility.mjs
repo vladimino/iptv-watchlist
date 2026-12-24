@@ -7,7 +7,7 @@ import {createHash} from 'node:crypto';
 // the live fingerprint vocabulary, fail closed on every unknown, and never touch the records it judges.
 const source=fs.readFileSync('src/domain/fingerprint-compatibility.js','utf8');
 assert.doesNotMatch(source,/\bfetch\b|\bBUCKET\b|crypto|await|Date\.now|Math\.random/,'the evaluator stays pure');
-assert.match(fs.readFileSync('build.mjs','utf8'),/prediction-compatibility\.js'[^\n]*fingerprint-compatibility\.js/,'the Worker bundle includes the evaluator after the profile rule');
+assert.match(fs.readFileSync('build.mjs','utf8'),/prediction-compatibility\.js'[\s\S]*fingerprint-compatibility\.js/,'the Worker bundle includes the evaluator after the profile rule');
 assert.match(fs.readFileSync('src/enrichment.js','utf8'),/predictionTransitionCompatibility\(/,'the queue and the runner call the shared verdict (tests/fingerprint-migration-queue.mjs covers them)');
 const ctx=vm.createContext({});
 vm.runInContext(['profile-impact','prediction-compatibility','fingerprint-compatibility'].map(file=>fs.readFileSync('src/domain/'+file+'.js','utf8')).join('\n')

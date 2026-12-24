@@ -80,10 +80,6 @@ assert.match(posterEvidenceText('made_up'), /Неизвестная пробле
 assert.equal(posterTmdbUrl('603'), 'https://www.themoviedb.org/movie/603');
 assert.equal(posterTmdbUrl(603), 'https://www.themoviedb.org/movie/603');
 for (const value of [null, undefined, '', '0', '012', '-5', '5.0', '12a', '1 2', '603"><script>alert(1)</script>', 'javascript:alert(1)', 'https://evil.example/movie/1', '1234567890123', 1.5, NaN, {id: 1}]) assert.equal(posterTmdbUrl(value), null, String(value));
-const routeSource = fs.readFileSync('src/admin/posters.js', 'utf8');
-const routeProblems = [...routeSource.matchAll(/problems\.push\('([a-z_]+)'\)/g)].map(match => match[1]);
-assert.ok(routeProblems.length >= 7);
-for (const code of routeProblems) assert.ok(Object.hasOwn(POSTER_EVIDENCE_COPY, code), 'no sentence for evidence problem ' + code);
 assert.equal(posterCoverage(read({health: {issue: {severity: 'warning', reason: 'posters_missing'}, posterBacklogCount: 20}})).backlog, true);
 
 // 2. Confirmation: exact scope, accepted, eligible only.

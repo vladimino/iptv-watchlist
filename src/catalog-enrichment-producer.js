@@ -6,7 +6,11 @@ import {database,failed,many,one} from './film-person-authority.js';
 import {Plan} from './catalog-enrichment-plan.js';
 import {readControl,emitUpgradeStatement} from './catalog-enrichment-store.js';
 import {runUnit as runUnitRaw,unitKeys} from './catalog-enrichment-units.js';
-import {fetchLetterboxd,fetchTmdb,fetchWikidata} from './catalog-enrichment-sources.js';
+import {mutateFilm} from './canonical-mutations.js';
+import {aliasGaps,sourceNameAliases} from './canonical-person-mutation-producer.js';
+import {fetchLetterboxd,fetchTmdb,fetchTmdbTv,fetchWikidata} from './catalog-enrichment-sources.js';
+import {linkFilmCreditNames,readTvLinkAnchor} from './canonical-person-name-link.js';
+import {readPersonSchema} from './canonical-person-key.js';
 import {readProvenance,confidenceOf,storedValue,valueDigest,addCounts as addProvenance,emptyCounts as emptyProvenanceCounts} from './film-metadata-provenance.js';
 import {readTitleSource,classifyStoredOriginalTitleG2} from './title-source-carrier.js';
 
@@ -39,6 +43,28 @@ const guardSql=ctx=>{
 const sha=value=>Plan.digestOf(value);
 // The refusals of a batch whose guards no longer hold (a stale plan) or whose authority fence moved: retryable by a replan, never a failure of the Film and never a crash of the run.
 export const STALE_CODES=new Set(['film_person_precondition','film_person_fence','film_person_revision_conflict','operation_key_moved','operation_key_in_flight','localization_inputs_moved','film_person_redirect']);
+// ---- failure evidence (AIR-816) ----
+// A throw caught around one Film is logged by STAGE and CLASS (fixed vocabularies), the error name and an internal code; never the message, which can carry a statement, a payload or an id of another domain. `program_error` is a
+// fault of our own code (a TypeError, a ReferenceError ...): it repeats on every attempt and no backoff repairs it. The D1 rule is the one of the orchestration classifier (src/catalog-enrichment-workflow.js).
+export const FILM_STAGES=Object.freeze(['read','plan','fetch','outcomes','core','localization','credits']);
+const PROGRAM_ERRORS=new Set(['TypeError','ReferenceError','RangeError','SyntaxError']);
+const SAFE_NAME=/^[A-Za-z][A-Za-z0-9_]{0,59}$/;
+export function filmFailure(error,stage){
+ const part=(value,key)=>{try{return value&&typeof value==='object'?value[key]:undefined;}catch{return undefined;}};
+ const safe=value=>typeof value==='string'&&SAFE_NAME.test(value)?value:null;
+ const text=[part(error,'message'),part(part(error,'cause'),'message')].filter(value=>typeof value==='string').join(' ');
+ const name=safe(part(error,'name'));
+ return {stage:FILM_STAGES.includes(stage)?stage:'unknown',name,code:safe(part(error,'code')),class:PROGRAM_ERRORS.has(name)?'program_error':/overloaded/i.test(text)?'d1_overloaded':/D1_|\bD1\b|SQLITE|database/i.test(text)?'d1_error':'other'};
+}
+// AIR-1013: the run report of the link step of one Film: counts only. `state` is the linker's own, or `no_tmdb_credits` when the TMDB answer gave no readable credit list.
+function nameLinkCounts(result){
+ const count=name=>result?.[name].length||0;
+ return {state:result?.state||'no_tmdb_credits',linked:count('linked'),claimed:count('claimed'),already:count('already'),ambiguous:count('ambiguous'),conflicts:count('conflicts'),failed:count('failed'),deferred:count('deferred')};
+}
+
+export function logFilmFailure(filmId,failure,extra={}){
+ try{console.warn(JSON.stringify({event:'catalog_enrichment_film_failed',filmId:/^film:[A-Za-z0-9:_-]{1,80}$/.test(String(filmId))?filmId:null,...failure,...extra}));}catch{/* logging never changes the outcome */}
+}
 async function runUnit(env,spec){
  try{return await runUnitRaw(env,spec);}
  catch(error){
@@ -113,11 +139,16 @@ const lockGuard=filmId=>({sql:"NOT EXISTS (SELECT 1 FROM film_dimension WHERE fi
 // Processes ONE Film. ctx: {leaseId, generation, now, tools, fetchImpl, coordinator, env}. -> {state:'not_active'|'absent'|'blocked'|'done', ...}
 // `budget` (optional): {canStart:()=>boolean}, the resource-bounded drainer's own answer to "does the remaining statement budget cover one more unit group plus the finalize-and-successor reserve". It is asked before EVERY unit
 // group of a Film (core, a localization row, each Person, each credits chunk): a Film spans as many steps and instances as it needs, progress is durable per unit, and nothing here caps credits or Films.
-// `sources` (optional): the three fetchers, defaulting to the real ones (a test seam; the shared Russian-first observation of ADR 0224 is produced by `fetchTmdb` and `fetchLetterboxd`).
-const REAL_SOURCES=Object.freeze({fetchLetterboxd,fetchTmdb,fetchWikidata});
+// `sources` (optional): the three fetchers, defaulting to the real ones (a test seam; `fetchTmdbTv` is read by the name link alone, ADR 0283; the shared Russian-first observation of ADR 0224 is produced by `fetchTmdb` and `fetchLetterboxd`).
+const REAL_SOURCES=Object.freeze({fetchLetterboxd,fetchTmdb,fetchTmdbTv,fetchWikidata});
+// AIR-1013 (ADR 0276): the pairs one Film step writes at most. A written pair is one evidence batch and one merge (about 90 D1 statements); the rest are returned as deferred, keep the Film due and are written by its next steps.
+export const NAME_LINK_LIMIT=5;
 // `universal` (AIR-811): the universal lifecycle is on, so the producer reads NO membership (the cohort is only the historical index key, live for new rows) and the deferred language upgrade is published under the universal
 // predicate. `parts` (an ADDRESSED pick) restricts the units this step may run to those parts; every other due row stays due for the ordinary service. Anchor planning always runs.
-export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetchImpl=fetch,coordinator=null,budget=null,sources=REAL_SOURCES,universal=false,parts:onlyParts=null}){
+// `firstCore` (Watchlist first-core outstanding, no usable core): a transport outcome uses afterOutcome `immediate` even when this pick is ordinary live, so a follow-up Wikidata pick cannot apply 15 min · 2^(streak−1). A successful TMDB observation may fill while Letterboxd is pending transport, without waiting 72 h.
+// `progress` (optional): an object whose `stage` always names the stage the step is in (FILM_STAGES), so the caller of a step that threw can say where.
+export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetchImpl=fetch,coordinator=null,budget=null,sources=REAL_SOURCES,universal=false,parts:onlyParts=null,firstCore=false,coreTurn=false,progress={}}){
+ progress.stage='read';
  const canStart=()=>!budget||budget.canStart();
  const partial=(report,reason='budget')=>({state:'partial',report:{...report,partial:reason}});
  // The WRITE BOUNDARY: before every group of canonical writes the drainer is asked (1) whether the remaining statement budget covers it and (2) whether a progressing EPG publication holds the writes. Fetching, anchor checks and the planning rows above
@@ -142,6 +173,7 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
  const context=await readContext(env,filmId);
  if(!context)return {state:'absent'};
  if(context.redirected)return {state:'redirected'};
+ progress.stage='plan';
  const report={written:[],units:[],transport:[],failed:[],disagreement:null,gaps:[],conflicts:[],hints:[],provenance:emptyProvenanceCounts()};
  const applicable=Plan.applicableSources(context.anchors);
  const digest=await Plan.anchorDigest(context.anchors);
@@ -259,7 +291,20 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
   }
  }
  report.gapSettled=gapSettled;
- const resumeRows=dueRows.filter(row=>row.part==='credits'&&plans[row.source]&&plans[row.source].rows.includes(row));
+ // AIR-1013 (ADR 0276, and ADR 0283 for a Film admitted as TMDB TV): under Letterboxd credits on a Film with a trusted TMDB id the same step links the two sources' Persons, and needs BOTH complete lists. Unwritten credits are still completed from D1 alone;
+ // once the link of a plan is pending (`nameLink` of the Film row) its credits are all stored, and its rows are fetched again.
+ let linking=false;
+ // The link state of the Film, `{key, failures, transportStreak, pendingSince}` under `nameLink` of the Film row while the link is pending: one owner, so no other path that rewrites a credits row can reset or hide it.
+ // what the TMDB list of the link answers for: the movie anchor, else the lone trusted TV id (never an enrichment source)
+ let linkTarget=context.anchors.tmdb?{scheme:'tmdb',id:context.anchors.tmdb.value}:null;
+ const linkKey=digestOfPlan=>digestOfPlan+'|'+(linkTarget?.scheme==='tmdb_tv'?'tv:':'')+linkTarget?.id;
+ if(choice.source==='letterboxd'&&dueRows.some(row=>row.part==='credits'&&row.source==='letterboxd')){
+  if(!linkTarget){const tv=await readTvLinkAnchor(db(env),filmId);if(tv)linkTarget={scheme:'tmdb_tv',id:tv};}
+  if(linkTarget){const schema=await readPersonSchema(env);linking=schema.verdict==='ready'&&schema.mode==='canonical';}
+ }
+ // AIR-1013: a plan persisted before the names were kept (two-element items) cannot name a Person, so it is replaced by a fresh fetch and never resumed.
+ const namesKept=plan=>plan.rows.every(row=>row.expected.items.every(item=>item.length>2));
+ const resumeRows=dueRows.filter(row=>row.part==='credits'&&plans[row.source]&&plans[row.source].rows.includes(row)&&namesKept(plans[row.source])&&!(linking&&row.source==='letterboxd'&&known.nameLink?.key===linkKey(plans[row.source].digest)));
  const otherCreditRow=item=>item.part==='credits'&&choice.source&&item.source!==choice.source&&(['due','deferred_repair'].includes(item.status)||(item.status==='complete_with_gaps'&&item.reason==='credits_other_namespace'));
  const typeOtherCreditSource=async()=>{
   if(!(choice.source&&(!onlyParts||onlyParts.includes('credits'))))return;
@@ -267,6 +312,8 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
  };
  // ADR 0269 Decision 4: a due credits sibling of the non-chosen source must not become an upstream request. Leave the row due until typeOtherCreditSource, which is epoch- and identity-fenced (after fetch, or on idle when nothing is fetched).
  const toFetch=[...new Set(dueRows.filter(row=>!resumeRows.includes(row)&&!(choice.source&&row.part==='credits'&&row.source!==choice.source)).map(row=>row.source))];
+ // AIR-1036: while the Film still needs an agreement, a Letterboxd request always brings the TMDB core with it, even a TMDB core row parked below: one answer alone cannot agree. A TMDB row backing off for its own failure is left alone.
+ if(!!context.anchors.letterboxd&&known.agreedAnchorDigest!==digest&&toFetch.includes('letterboxd')&&!toFetch.includes('tmdb')&&(!onlyParts||onlyParts.includes('core'))&&['due','deferred_repair'].includes(rowOf('core','tmdb')?.status)&&!rowOf('core','tmdb').failureClass)toFetch.push('tmdb');
  // A recorded Letterboxd agreement is required for credits writes. A published plan must not skip that check: without a fetch the gate stays closed, pending_since is never set, and the due credits rows remain immediately runnable.
  const agreementNeeded=!!context.anchors.letterboxd&&known.agreedAnchorDigest!==digest;
  if(agreementNeeded&&dueRows.some(row=>row.part==='credits')){
@@ -279,19 +326,30 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
  }
  // waiting for a progressing publication: recheck the hold before any upstream request, so the wait repeats no probe
  if(toFetch.length&&(known.writeWaitSince||budget?.holdSuspected)&&budget&&typeof budget.writesHeld==='function'&&await budget.writesHeld())return partial(report,'held');
+ progress.stage='fetch';
  report.fetched=[...toFetch];
  const lbAnchor=context.anchors.letterboxd,tmdbAnchor=context.anchors.tmdb;
  const answers={};
+ // Watchlist first-core: retry_at = now unless an upstream cooldown is later. Keyed on outstanding first-core (no usable core), not on this pick using parts:['core'] — an ordinary live re-pick of the same Film must not apply the 15 min · 2^(streak−1) ladder.
+ const immediateCore=!!firstCore||!!(!coreTurn&&onlyParts&&onlyParts.length===1&&onlyParts[0]==='core');
  await Promise.all(toFetch.map(async source=>{
-  if(source==='letterboxd')answers.letterboxd=await sources.fetchLetterboxd(env,{lid:lbAnchor.value,tmdbAnchor:tmdbAnchor?.value??null,coordinator,fetchImpl,tools});
-  else if(source==='tmdb')answers.tmdb=await sources.fetchTmdb(env,{id:tmdbAnchor.value,coordinator,fetchImpl});
-  else answers.wikidata=await sources.fetchWikidata(env,{tmdbId:tmdbAnchor.value,coordinator,fetchImpl});
+  try{
+   if(source==='letterboxd')answers.letterboxd=await sources.fetchLetterboxd(env,{lid:lbAnchor.value,tmdbAnchor:tmdbAnchor?.value??null,coordinator,fetchImpl,tools});
+   else if(source==='tmdb')answers.tmdb=await sources.fetchTmdb(env,{id:tmdbAnchor.value,coordinator,fetchImpl});
+   else answers.wikidata=await sources.fetchWikidata(env,{tmdbId:tmdbAnchor.value,coordinator,fetchImpl});
+  }catch(error){
+   // A throw after send() (a non-Response, a missing body reader) used to escape processFilm and take the 1/5/15 deferral. Classify it as transport so Watchlist first-core can retry on the next tick.
+   // A fetcher answers every upstream outcome itself, so a throw here is a defect: it is logged, or it would look like an ordinary network error (AIR-816).
+   logFilmFailure(filmId,filmFailure(error,'fetch'),{source});
+   answers[source]={status:'transport',reason:'network_error',kind:'network'};
+  }
  }));
  // outcomes onto every row of the source
+ progress.stage='outcomes';
  const recovered=[];
  for(const [source,answer] of Object.entries(answers)){
   const rows=[...byKey.values()].filter(row=>row.source===source&&row.part!=='film'&&(!onlyParts||onlyParts.includes(row.part))&&['due','deferred_repair'].includes(row.status));
-  const outcome=answer.status==='ok'?{type:'success'}:answer.status==='transport'?{type:'transport',cooldownUntil:answer.cooldownUntil}:answer.status==='disagreement'?{type:'owner_required'}:{type:'repairable',signature:answer.reason,responseDigest:await sha({source,reason:answer.reason,status:answer.httpStatus??null})};
+  const outcome=answer.status==='ok'?{type:'success'}:answer.status==='transport'?{type:'transport',cooldownUntil:answer.cooldownUntil,immediate:immediateCore}:answer.status==='disagreement'?{type:'owner_required'}:{type:'repairable',signature:answer.reason,responseDigest:await sha({source,reason:answer.reason,status:answer.httpStatus??null})};
   if(answer.status==='transport')report.transport.push({source,reason:answer.reason,cooldown:answer.reason==='upstream_cooldown'});
   if(answer.status==='failed')report.failed.push({source,reason:answer.reason});
   // Success is classified PER APPLICABLE PART: a 200 whose translations or credits section is unreadable is not a recovery of that part, so its counter is preserved here and incremented by the section-specific outcome below
@@ -340,6 +398,7 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
   await putRow(env,ctx,{...filmRow,status:'identity_disagreement',planEpoch:filmRow.planEpoch,film:{...known,disagreement:{reasons:disagreement.reasons,at:now,source:'letterboxd'}}},{expectEpoch:filmRow.planEpoch});
   return {state:'blocked',reason:'identity_disagreement',report};
  }
+ progress.stage='core';
  const letterboxdAnswer=answers.letterboxd;
  let agreed=known.agreedAnchorDigest===digest;
  if(letterboxdAnswer?.status==='ok'&&letterboxdAnswer.agreed){agreed=true;if(known.agreedAnchorDigest!==digest){filmRow={...filmRow,film:{...(filmRow.film||{}),agreedAnchorDigest:digest,anchorCheckedAt:now}};await putRow(env,ctx,filmRow,{expectEpoch:filmRow.planEpoch});}}
@@ -361,7 +420,7 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
  };
  const coreAnswers={letterboxd:asAnswer('letterboxd'),tmdb:asAnswer('tmdb')};
  const stored=context.stored;
- const core=Plan.decideCore({applicable,hasLetterboxdAnchor:hasLb,agreed,disagreement:false,stored,answers:coreAnswers,pendingSince,now});
+ const core=Plan.decideCore({applicable,hasLetterboxdAnchor:hasLb,agreed,disagreement:false,stored,answers:coreAnswers,pendingSince,now,firstCore});
  report.conflicts.push(...core.conflicts);
  // an id of the TMDB genre list with no entry in the reviewed mapping is a visible coverage GAP: the part completes with it, never as a silent partial genre set (ADR 0224)
  if(answers.tmdb?.status==='ok'&&(answers.tmdb.observation?.genres?.unmapped||[]).length&&!core.gaps.includes('genres_unmapped'))core.gaps.push('genres_unmapped');
@@ -518,15 +577,27 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
   }
   await putRow(env,g2?g2PublishCtx(coreCtx,g2Facts):ctx,{...Plan.afterOutcome(row,{type:'repairable',signature:'incomplete_core_coverage',responseDigest:await sha({source,unresolved})},now),reason:'incomplete_core_coverage',...(g2?{film:{...(row.film||{}),coverage:coverageNote(source,g2)}}:{})},{expectEpoch:row.refreshEpoch});
  }
+ progress.stage='localization';
  // ---- localization: each applicable source writes its OWN row, needing only its own anchor ----
  for(const source of Plan.SOURCES){
-  if(onlyParts&&!onlyParts.includes('localization'))break; // an addressed pick runs identity and core only; localization stays due for the ordinary service
+  if(onlyParts&&!onlyParts.includes('localization'))break; // a pick restricted to other parts leaves localization due for the ordinary service
   const row=rowOf('localization',source);
   const answer=answers[source];
   if(!row||!answer||answer.status!=='ok'||!['due','deferred_repair'].includes(row.status))continue;
   const title=answer.title;
   // a missing or malformed section is a REPAIRABLE failure: it backs off (1 h, 6 h, 24 h at the cap) and counts, never an immediate endless retry
   if(!title||title.status==='unreadable'){await putRow(env,ctx,{...Plan.afterOutcome(row,{type:'repairable',signature:'unreadable_translations',responseDigest:await sha({source,reason:'unreadable_translations'})},now),reason:'unreadable_translations'},{expectEpoch:row.refreshEpoch});continue;}
+  // ADR 0279: the other distribution titles are written BEFORE the row can turn terminal, so "titles fetched" covers them. Aliases only, through the fenced Film writer (idempotent in content): the display title is not touched.
+  if(answer.alternatives?.length){
+   const stored=new Set((await many(database(env),"SELECT value FROM film_alias WHERE film_id=? AND kind='alternative_ru'",[filmId])).map(item=>item.value));
+   const missing=answer.alternatives.filter(value=>!stored.has(value));
+   if(missing.length){
+    {const stop=await mayWrite();if(stop)return partial(report,stop);}
+    const revision=Number((await one(database(env),"SELECT revision FROM canonical_revision WHERE kind='film' AND id=?",[filmId]))?.revision??0);
+    await mutateFilm(env,{id:filmId,expectedRevision:revision,at:now,requireExisting:true,film:{contractVersion:context.film.contractVersion,aliases:missing.map(value=>({kind:'alternative_ru',value,provenance:{source,anchor:row.anchor}}))},
+     guards:[Plan.anchorSetGuard(filmId,context.anchors),Plan.epochGuard(filmId,{part:'localization',source,refreshEpoch:row.refreshEpoch,planEpoch:filmRow.planEpoch}),Plan.leaseGuard(leaseId,now),Plan.controlGuard(generation)]});
+   }
+  }
   if(title.status==='ambiguous'){await putRow(env,ctx,{...row,status:'needs_attention',reason:'ambiguous_translation',failureClass:'owner_required'},{expectEpoch:row.refreshEpoch});continue;}
   // unsupported coverage (the Letterboxd page has no typed title): the source cannot supply this part, which is neither a failure nor a verified absence
   if(title.status==='unsupported'){await putRow(env,ctx,{...row,status:'not_applicable',reason:'no_typed_title_in_source',failures:0,retryAt:null,pendingSince:null},{expectEpoch:row.refreshEpoch});continue;}
@@ -539,6 +610,7 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
   report.units.push({part:'localization',source,state:unit.state});
   if(['applied','noop','settled'].includes(unit.state))await putRow(env,ctx,{...row,status:'complete',sourceVersion,failures:0,retryAt:null,pendingSince:null,reason:null},{expectEpoch:row.refreshEpoch});
  }
+ progress.stage='credits';
  // ---- credits: one namespace per Film, the expected set paged into chunk rows, Persons first ----
  const creditsDue=dueRows.some(row=>row.part==='credits');
  // a complete response whose credits section is unreadable is repairable too: it backs off and is rechecked, never read as "no credits"
@@ -560,7 +632,7 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
    creditsVersion=await Plan.creditsVersion(choice.source,rowOf('credits',choice.source)?.anchor??null,answers[choice.source].credits);
   }else if(persisted.length){
    const planRows=plans[choice.source].rows;
-   chunks=planRows.map(row=>({slot:row.slot,items:row.expected.items.map(([personId,role])=>({personId,role,roleId:personId.slice('person:'.length)}))}));
+   chunks=planRows.map(row=>({slot:row.slot,items:row.expected.items.map(([personId,role,name,originalName])=>({personId,role,roleId:personId.slice('person:'.length),name,originalName}))}));
    expected={items:chunks.flatMap(chunk=>chunk.items),gaps:(planRows.find(row=>row.gaps)?.gaps)||[]};
    digestOfSet=plans[choice.source].digest;
   }
@@ -579,45 +651,111 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
     if(gaps.length)report.gaps.push(...gaps);
    }else{
     const have=new Set((await many(db(env),'SELECT person_id,role FROM film_person_credit WHERE film_id=?',[filmId])).map(item=>item.person_id+'|'+item.role));
-    const people=new Set((await many(db(env),`SELECT id FROM person WHERE id IN (SELECT value FROM json_each(?))`,[JSON.stringify(expected.items.map(item=>item.personId))])).map(item=>item.id));
+    const stored=new Map((await many(db(env),`SELECT id,role_id,contract_version FROM person WHERE id IN (SELECT value FROM json_each(?))`,[JSON.stringify(expected.items.map(item=>item.personId))])).map(item=>[item.id,item]));
+    const people=new Set(stored.keys());
+    // AIR-1013: an EXISTING Person without a name the source gives gets it from the same unit; `written` keeps a Person of several chunks to one unit.
+    const namesOwed=await aliasGaps(db(env),[...stored.keys()]),written=new Set(),persisted=item=>[item.personId,item.role,item.name??null,item.originalName??null];
     const base=rowOf('credits',choice.source)||{filmId,part:'credits',source:choice.source,slot:0,planEpoch:0,refreshEpoch:0,dueSince:now,cohort:'live'};
+    // AIR-1013: the last chunk row stays due until the link step below has settled it, so a step cut short (budget, hold, a crash) links on its next pass. The link's state and counters live in the Film row (`nameLink`), not in this row.
+    const awaitsLink=chunk=>linking&&chunk===chunks[chunks.length-1];
     // The WHOLE expected set is published as durable chunk rows BEFORE the first unit, in ONE atomic batch together with the supersession of every old slot of another plan: a crash can never leave a prefix, and an old
     // slot can never be mixed into a new plan or silently omitted (the explicit completeness invariant is `total` slots with one digest, checked on resume).
     if(fresh){
      const stale=chunks.some(chunk=>{const stored=rowOf('credits',choice.source,chunk.slot);return !(stored&&stored.status==='complete'&&stored.expected?.digest===digestOfSet&&stored.expected?.total===chunks.length);});
      if(stale){
       const guard=guardSql(ctx);
-      const rowsOut=chunks.map(chunk=>{const stored=rowOf('credits',choice.source,chunk.slot);return {...base,slot:chunk.slot,status:'due',sourceVersion:creditsVersion??base.sourceVersion??null,expected:{digest:digestOfSet,total:chunks.length,items:chunk.items.map(item=>[item.personId,item.role])},gaps:expected.gaps.length?expected.gaps:null,refreshEpoch:stored?.refreshEpoch??base.refreshEpoch,failures:0,retryAt:null,pendingSince:null};});
+      const rowsOut=chunks.map(chunk=>{const stored=rowOf('credits',choice.source,chunk.slot);return {...base,slot:chunk.slot,status:'due',reason:null,sourceVersion:creditsVersion??base.sourceVersion??null,expected:{digest:digestOfSet,total:chunks.length,items:chunk.items.map(persisted)},gaps:expected.gaps.length?expected.gaps:null,refreshEpoch:stored?.refreshEpoch??base.refreshEpoch,failures:0,retryAt:null,pendingSince:null};});
       await putRowsAtomic(env,ctx,rowsOut,[[`UPDATE catalog_enrichment_state SET status='not_applicable',reason='superseded_plan',expected_json=NULL,updated_at=? WHERE film_id=? AND part='credits' AND source=? AND slot>=? AND ${guard.sql}`,[now,filmId,choice.source,chunks.length,...guard.params]]]);
      }
     }
-    let allDone=true;
+    let allDone=true,linkRow=null;
     for(const chunk of chunks){
-     const slotRow={...base,slot:chunk.slot,status:'due',sourceVersion:creditsVersion??rowOf('credits',choice.source,chunk.slot)?.sourceVersion??base.sourceVersion??null,expected:{digest:digestOfSet,total:chunks.length,items:chunk.items.map(item=>[item.personId,item.role])},gaps:expected.gaps.length?expected.gaps:null,refreshEpoch:rowOf('credits',choice.source,chunk.slot)?.refreshEpoch??base.refreshEpoch};
+     const slotRow={...base,slot:chunk.slot,status:'due',reason:null,sourceVersion:creditsVersion??rowOf('credits',choice.source,chunk.slot)?.sourceVersion??base.sourceVersion??null,expected:{digest:digestOfSet,total:chunks.length,items:chunk.items.map(persisted)},gaps:expected.gaps.length?expected.gaps:null,refreshEpoch:rowOf('credits',choice.source,chunk.slot)?.refreshEpoch??base.refreshEpoch};
      const missing=Plan.missingForChunk(chunk,{have,people});
-     if(!missing.credits.length){await putRow(env,ctx,{...slotRow,status:'complete',failures:0,retryAt:null,pendingSince:null});continue;}
+     const unnamed=[...new Set(chunk.items.filter(item=>stored.has(item.personId)&&!written.has(item.personId)&&namesOwed(item.personId,sourceNameAliases(item)).length).map(item=>item.personId))];
+     const settledRow=wrote=>{const row={...slotRow,status:'complete',reason:null,failures:0,transportStreak:0,failureClass:null,failureSignature:null,responseDigest:null,retryAt:null,pendingSince:null,...(wrote?{film:{wroteCredits:true}}:{})};if(!awaitsLink(chunk))return row;linkRow=row;return {...row,status:'due',reason:allDone?'name_link_pending':null};};
+     if(!missing.credits.length&&!unnamed.length){await putRow(env,ctx,settledRow(false));continue;}
      // the chunk row (with the persisted expected set and its epoch) is durable BEFORE its first unit: an interrupted Film resumes from it
      await putRow(env,ctx,slotRow);
      // every unit of the chunk asserts the anchor set, the Film's plan epoch and the chunk row's own epoch, the lease and the control generation
      const guards=[Plan.anchorSetGuard(filmId,context.anchors),Plan.epochGuard(filmId,{part:'credits',source:choice.source,slot:chunk.slot,refreshEpoch:slotRow.refreshEpoch,planEpoch:filmRow.planEpoch}),Plan.leaseGuard(leaseId,now),Plan.controlGuard(generation)];
-     for(const personId of missing.persons){
+     for(const personId of [...missing.persons,...unnamed]){
       {const stop=await mayWrite();if(stop)return partial(report,stop);}
-      const item=chunk.items.find(entry=>entry.personId===personId);
-      const unit=await runUnit(env,{kind:'person',unitKey:unitKeys.person(personId),input:{id:personId,at:now,person:{roleId:item.roleId,contractVersion:context.film.contractVersion},guards},now:()=>now});
+      const item=chunk.items.find(entry=>entry.personId===personId),row=stored.get(personId);
+      // an existing Person keeps its stored role id and contract version: the unit only adds its names
+      const person={roleId:row?row.role_id:item.roleId,contractVersion:row?Number(row.contract_version):context.film.contractVersion,aliases:sourceNameAliases(item)};
+      const unit=await runUnit(env,{kind:'person',unitKey:unitKeys.person(personId),input:{id:personId,at:now,person,guards},now:()=>now});
       report.units.push({part:'person',state:unit.state});
       if(!['applied','noop','settled'].includes(unit.state)){allDone=false;}
-      else people.add(personId);
+      else{people.add(personId);written.add(personId);}
      }
-     if(missing.persons.every(personId=>people.has(personId))){
-      {const stop=await mayWrite();if(stop)return partial(report,stop);}
-      const unit=await runUnit(env,{kind:'credits',unitKey:unitKeys.credits(filmId,choice.source,chunk.slot),input:{id:filmId,at:now,credits:missing.credits.map(item=>({personId:item.personId,role:item.role})),guards},now:()=>now});
-      report.units.push({part:'credits',slot:chunk.slot,state:unit.state});
-      if(['applied','noop','settled'].includes(unit.state)){for(const item of missing.credits)have.add(item.personId+'|'+item.role);await putRow(env,ctx,{...slotRow,status:'complete',failures:0,retryAt:null,pendingSince:null,film:{wroteCredits:true}});}
-      else allDone=false;
-     }else allDone=false;
+     // a name still owed keeps the chunk row due (it resumes from D1), but never holds the credits back
+     const named=unnamed.every(personId=>written.has(personId));
+     const chunkRow=wrote=>named?settledRow(wrote):{...slotRow,status:'due',failures:0,retryAt:null,pendingSince:null,...(wrote?{film:{wroteCredits:true}}:{})};
+     if(!named)allDone=false;
+     if(!missing.persons.every(personId=>people.has(personId))){allDone=false;continue;}
+     if(!missing.credits.length){if(named)await putRow(env,ctx,chunkRow(false));continue;}
+     {const stop=await mayWrite();if(stop)return partial(report,stop);}
+     const unit=await runUnit(env,{kind:'credits',unitKey:unitKeys.credits(filmId,choice.source,chunk.slot),input:{id:filmId,at:now,credits:missing.credits.map(item=>({personId:item.personId,role:item.role})),guards},now:()=>now});
+     report.units.push({part:'credits',slot:chunk.slot,state:unit.state});
+     if(['applied','noop','settled'].includes(unit.state)){for(const item of missing.credits)have.add(item.personId+'|'+item.role);await putRow(env,ctx,chunkRow(true));}
+     else allDone=false;
     }
     report.creditsComplete=allDone&&Plan.creditsComplete(chunks,have);
     if(expected.gaps.length)report.gaps.push(...expected.gaps.map(item=>item.gap));
+    // ---- AIR-1013 (ADR 0276): the Letterboxd and TMDB Persons of this Film, linked once every expected credit is stored ----
+    if(linkRow&&report.creditsComplete){
+     // the Film row is re-read: other writes of this step have gone to it
+     const saveLink=async state=>{
+      const stored=(await readRows(env,filmId)).find(row=>row.part==='film');
+      const {nameLink:_old,...rest}=stored.film||{};
+      filmRow={...stored,film:state?{...rest,nameLink:state}:rest};writeWait.filmRow=filmRow;writeWait.known=filmRow.film;
+      await putRow(env,ctx,filmRow,{expectEpoch:stored.planEpoch});
+     };
+     const before=known.nameLink?.key===linkKey(digestOfSet)?known.nameLink:{key:linkKey(digestOfSet),failures:0,transportStreak:0,pendingSince:null};
+     const waiting={...linkRow,status:'due',reason:'name_link_pending'};
+     // the state is stored before the link runs: a step cut from here on fetches both lists again
+     await saveLink(before);
+     // credits completed from D1 alone carry no Letterboxd list: the row is left for the next pass, which fetches
+     if(!fresh)await putRow(env,ctx,waiting);
+     else{
+      {const stop=await mayWrite();if(stop)return partial(report,stop);}
+      // A local stop (budget, publication hold, lost lease or control) is not a failure of the link (ADR 0219): it is remembered, asked before every batch and returned as `partial`, leaving the row due and its counters as they are.
+      const lease=Plan.leaseGuard(leaseId,now),fence=Plan.controlGuard(generation);
+      let stopped=null;
+      const holds=async guard=>Number((await one(db(env),'SELECT CASE WHEN '+guard.sql+' THEN 1 ELSE 0 END AS ok',guard.params))?.ok)===1;
+      const localStop=async()=>stopped||=await mayWrite()||(!await holds(lease)?'lease':!await holds(fence)?'control':null);
+      const tv=linkTarget.scheme==='tmdb_tv';
+      let answer=tv?null:answers.tmdb;
+      if(!answer){
+       try{answer=await (tv?sources.fetchTmdbTv:sources.fetchTmdb)(env,{id:linkTarget.id,coordinator,fetchImpl});}
+       catch(error){logFilmFailure(filmId,filmFailure(error,'fetch'),{source:'tmdb'});answer={status:'transport',reason:'network_error'};}
+       report.fetched.push('tmdb');
+      }
+      const result=answer.status==='ok'&&answer.credits?.status==='ok'?await linkFilmCreditNames(env,{filmId,tmdbId:linkTarget.id,tmdbScheme:linkTarget.scheme,letterboxd:fresh,tmdb:answer.credits.items,at:now,limit:NAME_LINK_LIMIT,guards:[lease,fence],canWrite:async()=>!await localStop()}):null;
+      report.nameLink=nameLinkCounts(result);
+      if(result&&['linked','claimed','ambiguous','conflicts','failed'].some(name=>report.nameLink[name]))console.log(JSON.stringify({event:'c1_name_link',filmId,...report.nameLink}));
+      // a batch refused by the fence itself arrives as a failed pair: ask again before counting it
+      if(result?.failed.length)await localStop();
+      if(stopped)return partial(report,stopped);
+      // the ordinary outcome arithmetic (ADR 0219), over the link's OWN counters
+      const settle=async(reason,outcome)=>{
+       const next=Plan.afterOutcome({...waiting,failures:before.failures,transportStreak:before.transportStreak,pendingSince:before.pendingSince},outcome||{type:'repairable',signature:reason,responseDigest:await sha({source:'tmdb',reason})},now);
+       await saveLink({key:before.key,failures:next.failures||0,transportStreak:next.transportStreak||0,pendingSince:next.pendingSince||null});
+       await putRow(env,ctx,{...next,reason});
+      };
+      // pairs left over after progress are written at once; a step that leaves pairs without writing any backs off like a failure
+      const progressed=!!result&&result.deferred.length>0&&result.linked.length+result.claimed.length>0;
+      if(answer.status==='transport')await settle('name_link_pending',{type:'transport',cooldownUntil:answer.cooldownUntil});
+      else if(!result)await settle('name_link_no_tmdb_credits');
+      // the TV id is outside the anchor set of the plan, so a change of it since the read is seen here: the row stays due and the next pass reads the anchor again
+      else if(tv&&result.state==='unanchored')await putRow(env,ctx,waiting);
+      else if(progressed)await putRow(env,ctx,waiting);
+      else if(result.failed.length)await settle('name_link_failed');
+      else if(result.deferred.length)await settle('name_link_no_progress');
+      else{await saveLink(null);await putRow(env,ctx,linkRow);}
+     }
+    }
    }
   }
  }
@@ -631,6 +769,16 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
     const parked={...row,retryAt:parkUntil};
     await putRow(env,ctx,parked,{expectEpoch:row.refreshEpoch});byKey.set(key(row),parked);
    }
+  }
+ }
+ // AIR-1036: a Letterboxd page that fails for itself (404, unreadable) holds the whole core while its own row backs off. The TMDB core row waits until the same time, so TMDB is not asked again every tick and the
+ // Person lane is not held. A transport failure keeps its own path (72 h fallback and the first-core next-tick retry).
+ // The park changes `retry_at` only, so it starts from the STORED rows: the settle writes above do not update `byKey`, and writing back a stale copy would erase what they stored.
+ if(hasLb&&!agreed&&!core.complete){
+  const stored=await readRows(env,filmId);
+  const [lbCore,tmdbCore]=['letterboxd','tmdb'].map(source=>stored.find(row=>row.part==='core'&&row.source===source));
+  if(lbCore?.failureClass==='repairable'&&lbCore.retryAt>now&&['due','deferred_repair'].includes(tmdbCore?.status)&&(!tmdbCore.retryAt||tmdbCore.retryAt<=now)){
+   await putRow(env,ctx,{...tmdbCore,retryAt:lbCore.retryAt},{expectEpoch:tmdbCore.refreshEpoch});
   }
  }
  return {state:'done',report};

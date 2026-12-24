@@ -1,3 +1,4 @@
+import {scratchDir} from './scratch-dir.mjs';
 // AIR-770: the on-hold migrations (migrations/on-hold) are not part of the active chain (which ends at 0057). Their dormant-feature tests still prove the frozen
 // SQL, so they build the historical chain explicitly: the active files up to 0057, then every on-hold file in its original number (0058 to 0061).
 import fs from 'node:fs';
@@ -9,7 +10,7 @@ const active=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(na
 const hold=fs.readdirSync('migrations/on-hold').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
 export const holdNames=()=>[...active,...hold].sort();
 export const holdRead=name=>fs.readFileSync((hold.includes(name)?'migrations/on-hold/':'migrations/')+name,'utf8');
-const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-hold-chain-'));
+const root=scratchDir('iptv-hold-chain-');
 let databases=0;
 // A scratch database at the historical chain up to and including version `upTo` (active files plus the held files in their original numbers).
 export function holdMigrated(upTo=Infinity){

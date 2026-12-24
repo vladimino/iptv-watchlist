@@ -1,11 +1,13 @@
 // AIR-349. The Cloudflare-native monitor of the four production streams (EPG, Discovery, Ratings, prediction queue), independent of any
 // ChatGPT Task. It reads bounded status facts that the domains already keep (never the Discovery ledger, never programme.json), judges
-// them with the pure MonitorPolicy, keeps one small state document and sends actionable alerts to an owner-approved webhook.
-// It only diagnoses and reports: no recovery, no force, no reset, no write to any domain record.
-// MONITOR is a permanent emergency gate: off (default; any other value is off too) does nothing, no tick, no alert, no dead-man ping; on keeps the
-// state document (`monitor/state.json`) and sends alerts through the channel MONITOR_TRANSPORT selects. Concatenated into the Worker: one global, no exports.
+// them with the pure MonitorPolicy, keeps its control state in D1 (`monitor_control`, `monitor_incident`, ADR 0272) and sends actionable alerts to an owner-approved
+// webhook. It only diagnoses and reports: no recovery, no force, no reset, no write to any domain record.
+// MONITOR is a permanent emergency gate: off (default; any other value is off too) does nothing, no tick, no alert, no dead-man ping; on runs the hourly tick
+// and sends alerts through the channel MONITOR_TRANSPORT selects. When its own state cannot be read or written it stays silent and does not ping the dead-man
+// URL (owner decision 1): there is no other store and no fallback. Concatenated into the Worker: one global, no exports.
 const Monitor=(()=>{
- const STATE_KEY='monitor/state.json',SCHEMA_VERSION=1,SEND_TIMEOUT_MS=10000,TEST_COOLDOWN_MS=10*60000,SEND_BUDGET=5,SEND_FAIL_STOP=2;
+ const CONTRACT_VERSION=1,SEND_TIMEOUT_MS=10000,TEST_COOLDOWN_MS=10*60000,SEND_BUDGET=5,SEND_FAIL_STOP=2;
+ const LEASE_MS=10*60000,TEXT_MAX=2000;
  const policy=()=>MonitorPolicy;
  const iso=ms=>new Date(ms).toISOString();
  const mode=env=>env?.MONITOR==='on'?'on':'off';
@@ -13,26 +15,132 @@ const Monitor=(()=>{
  const guarded=async work=>{try{return await work();}catch{return {error:true};}};
  const log=fields=>{try{console.log(JSON.stringify({event:'monitor',...fields}));}catch{}};
 
- async function readState(env){
-  const object=await env.BUCKET.get(STATE_KEY);
-  if(!object)return {object:null,doc:null};
-  try{const doc=await object.json();return {object,doc:doc&&doc.schemaVersion===SCHEMA_VERSION?doc:null};}catch{return {object,doc:null};}
+ // ---- the control state in D1 (ADR 0272 decision 2). Every statement is bounded: the one control row by primary key, at most one incident row per issue key.
+ // A failure carries one fixed code; nothing of the database error or of a stored value is logged.
+ const fault=code=>Object.assign(new Error(code),{monitorCode:code});
+ const UNAVAILABLE='monitor_state_unavailable',INVALID='monitor_state_invalid',NOT_IMPORTED='monitor_not_imported';
+ const stamp=value=>{const ms=typeof value==='number'?value:Date.parse(value||'');return Number.isFinite(ms)?new Date(ms).toISOString():null;};
+ const isObject=value=>!!value&&typeof value==='object'&&!Array.isArray(value);
+ const parsed=(text,check)=>{if(text===null||text===undefined)return null;let value=null;try{value=JSON.parse(text);}catch{throw fault(INVALID);}if(!check(value))throw fault(INVALID);return value;};
+ const CONTROL_SQL='SELECT * FROM monitor_control WHERE id=1';
+ const INCIDENTS_SQL='SELECT * FROM monitor_incident ORDER BY issue_key';
+ const COLUMNS=['issue_key','phase','stream','severity','critical','first_seen_at','seen','send_count','last_sent_at','send_day','sends_today','metrics','metrics_at',
+  'msg_id','msg_kind','msg_queue_seq','msg_queued_at','msg_critical','msg_text','msg_first_seen_at','msg_observed_at','msg_metrics','msg_metrics_at','msg_ended_at','msg_recovery_reason','msg_recovery_progress_at'];
+ const MESSAGE_KINDS=['alert','reminder','escalation','recovery'];
+
+ // A missing row, an unknown contract version or a row that does not validate is never treated as absent: the caller writes, sends and pings nothing.
+ function checkControl(row){
+  if(!row||row.contract_version!==CONTRACT_VERSION||![0,1].includes(row.ratings_superseded)||(row.imported_at!==null&&row.import_source===null))throw fault(INVALID);
+  const streams=parsed(row.status_streams,value=>Array.isArray(value)&&value.every(item=>isObject(item)&&typeof item.stream==='string'&&typeof item.state==='string'&&Array.isArray(item.issues)&&item.issues.every(entry=>isObject(entry)&&typeof entry.key==='string')));
+  return {...row,streams:streams||[],producerClock:parsed(row.producer_clock,isObject)};
  }
- async function writeState(env,object,doc){
-  const saved=await env.BUCKET.put(STATE_KEY,JSON.stringify(doc),{httpMetadata:{contentType:'application/json'},onlyIf:object?{etagMatches:object.etag}:{etagDoesNotMatch:'*'}});
-  return saved||null;
+ function checkIncident(row){
+  const open=row.phase==='open';
+  if(!open&&row.phase!=='recovering')throw fault(INVALID);
+  if(open&&(!Number.isFinite(Date.parse(row.first_seen_at||''))||!(row.seen>=1)||row.send_count===null||row.msg_kind==='recovery'))throw fault(INVALID);
+  if(!open&&row.msg_kind!=='recovery')throw fault(INVALID);
+  if(row.msg_id!==null&&!MESSAGE_KINDS.includes(row.msg_kind))throw fault(INVALID);
+  parsed(row.metrics,isObject);parsed(row.msg_metrics,isObject);
+  return row;
+ }
+ const database=env=>{if(!env?.DB)throw fault(UNAVAILABLE);return env.DB;};
+ const query=async work=>{try{return await work();}catch(error){if(error?.monitorCode)throw error;throw fault(UNAVAILABLE);}};
+ async function readControl(env){return checkControl(await query(()=>database(env).prepare(CONTROL_SQL).first()));}
+ async function readState(env){
+  const control=await readControl(env);
+  const rows=(await query(()=>database(env).prepare(INCIDENTS_SQL).all())).results||[];
+  return {control,rows:rows.map(checkIncident)};
+ }
+
+ // The rows as the shape the pure policy and the tick work on: open alert entries, the queue in its order and the clocks.
+ function toDocument({control,rows}){
+  const issues={},outbox=[];
+  for(const row of rows){
+   if(row.phase==='open')issues[row.issue_key]={severity:'degraded',critical:row.critical===1,firstSeenAt:row.first_seen_at,seen:row.seen,lastSentAt:row.last_sent_at,sendCount:row.send_count,sendDay:row.send_day,sendsToday:row.sends_today,stream:row.stream,
+    ...(row.metrics===null?{}:{metrics:JSON.parse(row.metrics),metricsAt:row.metrics_at})};
+   if(row.msg_id===null)continue;
+   const recovery=row.msg_kind==='recovery',item={id:row.msg_id,kind:row.msg_kind,key:row.issue_key,severity:recovery?'healthy':'degraded',stream:row.stream,queueSeq:row.msg_queue_seq,queuedAt:row.msg_queued_at};
+   if(recovery){if(row.msg_critical===1)item.wasCritical=true;}else item.critical=row.msg_critical===1;
+   for(const [column,name] of [['msg_text','message'],['msg_first_seen_at','firstSeenAt'],['msg_observed_at','observedAt'],['msg_metrics_at','metricsAt'],['msg_ended_at','endedAt'],['msg_recovery_reason','recoveryReason'],['msg_recovery_progress_at','recoveryProgressAt']])if(row[column]!==null)item[name]=row[column];
+   if(row.msg_metrics!==null)item.metrics=JSON.parse(row.msg_metrics);
+   outbox.push(item);
+  }
+  outbox.sort((a,b)=>a.queueSeq-b.queueSeq);
+  const predictions=control.prediction_progress_at||control.prediction_unknown_since?{progressAt:control.prediction_progress_at,progressBasis:control.prediction_progress_basis,unknownSince:control.prediction_unknown_since}:null;
+  return {alerts:{issues},outbox,predictions,discovery:{unknownSince:control.discovery_unknown_since},canonicalProducer:control.producerClock,
+   legacy:control.ratings_superseded?{ratings:{supersededBy:'letterboxd_sync'}}:null,holdUntil:control.hold_until,
+   lastDeliveryFailure:control.delivery_failure_at?{at:control.delivery_failure_at,reason:control.delivery_failure_reason}:null,
+   cancelledUndelivered:control.cancelled_undelivered,queueSequence:control.queue_sequence};
+ }
+
+ // One row per issue key: the open incident with its one pending message folded in, or the recovery waiting for delivery.
+ function toRows({alerts,outbox}){
+  const rows=new Map(),blank=key=>Object.fromEntries(COLUMNS.map(column=>[column,column==='issue_key'?key:null]));
+  for(const [key,entry] of Object.entries(alerts.issues)){
+   const first=stamp(entry.firstSeenAt),row=blank(key);
+   rows.set(key,Object.assign(row,{phase:'open',stream:entry.stream||key.split('_')[0],severity:'degraded',critical:policy().isCritical(entry)?1:0,first_seen_at:first,seen:entry.seen||1,send_count:entry.sendCount||0,last_sent_at:stamp(entry.lastSentAt),
+    send_day:entry.sendDay||(stamp(entry.lastSentAt)||first||'').slice(0,10)||null,sends_today:entry.sendsToday||0},entry.metrics?{metrics:JSON.stringify(entry.metrics),metrics_at:stamp(entry.metricsAt)||first}:{}));
+  }
+  for(const item of outbox){
+   const recovery=item.kind==='recovery';
+   let row=rows.get(item.key);
+   if(recovery){row=Object.assign(blank(item.key),{phase:'recovering',stream:item.stream||item.key.split('_')[0]});rows.set(item.key,row);}
+   Object.assign(row,{msg_id:item.id,msg_kind:item.kind,msg_queue_seq:item.queueSeq,msg_queued_at:stamp(item.queuedAt),msg_critical:(recovery?item.wasCritical===true:policy().isCritical(item))?1:0,
+    msg_text:item.message?String(item.message).slice(0,TEXT_MAX):null,msg_first_seen_at:stamp(item.firstSeenAt),msg_observed_at:recovery?null:stamp(item.observedAt),
+    msg_metrics:item.metrics?JSON.stringify(item.metrics):null,msg_metrics_at:item.metrics?stamp(item.metricsAt):null,msg_ended_at:recovery?stamp(item.endedAt):null,
+    msg_recovery_reason:recovery&&item.recoveryReason?String(item.recoveryReason).slice(0,40):null,msg_recovery_progress_at:recovery?stamp(item.recoveryProgressAt):null});
+  }
+  return rows;
+ }
+
+ // Every write carries the lease token and its expiry, so a holder that lost or outlived its lease changes nothing.
+ const FENCE='EXISTS (SELECT 1 FROM monitor_control WHERE id=1 AND lease_token=? AND lease_expires_at>?)';
+ const fence=token=>[token,iso(Date.now())];
+ const bind=(env,sql,...params)=>database(env).prepare(sql).bind(...params);
+ const upsert=(env,token,row)=>bind(env,'INSERT INTO monitor_incident ('+COLUMNS.join(',')+') SELECT '+COLUMNS.map(()=>'?').join(',')+' WHERE '+FENCE+' ON CONFLICT(issue_key) DO UPDATE SET '+COLUMNS.slice(1).map(column=>column+'=excluded.'+column).join(','),
+  ...COLUMNS.map(column=>row[column]??null),...fence(token));
+ // One transaction. The closing read says whether the lease was still held, so whether the fenced statements applied, and gives the delivery hold as committed.
+ async function commit(env,token,statements){
+  const [ , at]=fence(token);
+  const results=await query(()=>database(env).batch([...statements,bind(env,'SELECT (lease_token IS ? AND lease_expires_at>?) AS held, hold_until FROM monitor_control WHERE id=1',token,at)]));
+  const last=results.at(-1)?.results?.[0];
+  return {held:last?.held===1,holdUntil:last?.hold_until??null};
+ }
+ const setControl=(env,token,assignments,params)=>bind(env,'UPDATE monitor_control SET '+assignments+' WHERE id=1 AND lease_token=? AND lease_expires_at>?',...params,...fence(token));
+ // A delivery hold only moves forward: the later of the stored and the new one; a hold that has not expired is never cleared.
+ const HOLD_SQL='hold_until=CASE WHEN ? IS NOT NULL AND (hold_until IS NULL OR hold_until<?) THEN ? WHEN hold_until>? THEN hold_until ELSE NULL END';
+ const holdParams=(next,now)=>[next,next,next,iso(now)];
+
+ async function takeLease(env){
+  const token=crypto.randomUUID(),wall=Date.now();
+  const row=await query(()=>bind(env,'UPDATE monitor_control SET lease_token=?, lease_expires_at=? WHERE id=1 AND contract_version=? AND (lease_token IS NULL OR lease_expires_at<=?) RETURNING id',token,iso(wall+LEASE_MS),CONTRACT_VERSION,iso(wall)).first());
+  return row?token:null;
+ }
+ async function releaseLease(env,token){
+  const row=await query(()=>bind(env,'UPDATE monitor_control SET lease_token=NULL, lease_expires_at=NULL WHERE id=1 AND lease_token=? RETURNING id',token).first());
+  return !!row;
+ }
+
+ // The stored clocks the Footer reads: one indexed row. Throws when D1 or the state is unreadable; never writes.
+ async function footerClocks(env){
+  const control=await readControl(env),doc=toDocument({control,rows:[]});
+  return {canonicalProducer:doc.canonicalProducer,predictions:doc.predictions};
  }
 
  // ---- facts: cheap reads only, each stream isolated so one unreadable source never hides the others.
- const epgFacts=(env,now,seen)=>guarded(async()=>{
+ const publicationTime=async(env,runId)=>(await env.DB.prepare('SELECT published_at FROM published_epg_generation WHERE programme_run_id=?').bind(runId).first())?.published_at||null;
+ const epgFacts=env=>guarded(async()=>{
   const run=await loadJSON(env,'sync.json');
   let pub=null,authority='r2';
   if(typeof PublishedEpg!=='undefined'){try{pub=await PublishedEpg.currentGeneration(env);authority=pub?'d1':'r2';}catch{authority='unreadable';}}
   if(!pub&&authority!=='unreadable'){const mirror=await loadJSON(env,EPG_GENERATION_KEY).catch(()=>null);if(mirror?.programmeRunId)pub={programmeRunId:mirror.programmeRunId};}
   const publishedRunId=pub?.programmeRunId||null;
-  // The publication time is the completed run's own record when it is the published one; otherwise the first time this monitor saw
-  // that generation (a conservative fallback: a generation already stale when the monitor starts is not flagged until it is seen).
-  const publishedAt=publishedRunId&&run?.stage==='complete'&&run.runId===publishedRunId?run.updatedAt:seen?.runId===publishedRunId?seen.at:publishedRunId?iso(now):null;
+  // ADR 0272 decision 1: the completed run's own record when it names the published run, else the publication record; neither: the time is unknown, never "now".
+  let publishedAt=null;
+  if(publishedRunId){
+   publishedAt=run?.stage==='complete'&&run.runId===publishedRunId&&run.updatedAt?run.updatedAt:env?.DB?await publicationTime(env,publishedRunId):null;
+   if(!publishedAt)return {error:true};
+  }
   const text=String(run?.error||'');
   return {authority,publishedRunId,publishedAt,runError:!!run?.error&&run.stage!=='complete',resourceLimit:/1102|exceeded.*(memory|cpu)|memory limit/i.test(text),stage:run?.stage||null};
  });
@@ -63,8 +171,8 @@ const Monitor=(()=>{
   // A CONFIRMED external selection is a fact of its own (`{mode:'external'}`), distinct from absent facts (null: no reader or no database) and from an unreadable model (an error).
   return model.mode==='external'?{mode:'external'}:{...model,identityCheck:await identityCheckFacts(env,now)};
  });
- // AIR-599 / ADR 0207 decision 4b: ONE fact reader of the shared Letterboxd check (both callers), read only: the newest real check that got an answer, the due Diary entries, the backlog (a cap refusal only when the document has no free place for it: `capFull`; at its bound: `backlog_full`), the due ledger rows and the ledger rows pending longer than 14 days. A missing `lastCheckAt` falls back to the newest charged
- // check of the entries; with neither, the age is unknown and not reported as stale.
+ // AIR-599 / ADR 0207 decision 4b: ONE fact reader of the shared Letterboxd check (both callers), read only: the newest evidence of an answered check, the due Diary entries, the backlog (a cap refusal only when the document has no free place for it: `capFull`; at its bound: `backlog_full`), the due ledger rows and the ledger rows pending longer than 14 days. The last answer (`lastCheckAt`) is the LATEST of the document's `lastCheckAt` (not stored by
+ // the Stage C rows), the newest charged check of the entries (both callers) and the newest resolved ledger row (Watchlist successes). A Diary success deletes its entry and leaves no time, so it is not seen. With none, the clock starts at the oldest owed item.
  const identityCheckFacts=async(env,now)=>{
   if(typeof LetterboxdFacts==='undefined'||typeof LetterboxdDiaryIdentity==='undefined'||typeof LetterboxdFacts.readDiaryIdentity!=='function')return null;
   try{
@@ -84,7 +192,8 @@ const Monitor=(()=>{
    const capacity=Number.isInteger(LetterboxdFacts.DIARY_IDENTITY_CAP)?LetterboxdFacts.DIARY_IDENTITY_CAP:200,held=entries.length,capFull=backlogCount>0&&held>=capacity;
    // The oldest place of any owed work: the baseline of "never answered" (every owed item has a durable queue time: its entry, its backlog record or its first-seen snapshot header).
    const times=[...owed.map(stamp),...backlogEntries.map(item=>String(item.queuedAt||'')),ledger.ok&&ledger.oldestWorkAt?String(ledger.oldestWorkAt):''].filter(Boolean).sort();
-   return {lastCheckAt:typeof doc.lastCheckAt==='string'?doc.lastCheckAt:charged.at(-1)||null,work:owed.length+backlogCount+(ledger.ok?ledger.pendingDue:0),oldestWorkAt:times[0]||null,atCap:entries.filter(entry=>(Number(entry.attempts)||0)>=cap).length,backlog:backlogCount,capHeld:held,capacity,capFull,backlogFull:backlogCount>=LetterboxdFacts.DIARY_BACKLOG_CAP,ledgerUnreadable:!ledger.ok,overdue:ledger.ok?ledger.overdue:null,overdueUnknown:ledger.ok?ledger.overdueUnknown:null};
+   const answers=[typeof doc.lastCheckAt==='string'?doc.lastCheckAt:'',charged.at(-1)||'',ledger.ok&&ledger.lastAnswerAt?String(ledger.lastAnswerAt):''].filter(Boolean).sort();
+   return {lastCheckAt:answers.at(-1)||null,work:owed.length+backlogCount+(ledger.ok?ledger.pendingDue:0),oldestWorkAt:times[0]||null,atCap:entries.filter(entry=>(Number(entry.attempts)||0)>=cap).length,backlog:backlogCount,capHeld:held,capacity,capFull,backlogFull:backlogCount>=LetterboxdFacts.DIARY_BACKLOG_CAP,ledgerUnreadable:!ledger.ok,overdue:ledger.ok?ledger.overdue:null,overdueUnknown:ledger.ok?ledger.overdueUnknown:null};
   }catch{return {error:'unreadable'};}
  };
  // AIR-556. Prediction progress is confirmed work only, read through the same helpers as the Footer (enrichment.js: queue slices, retry budget, run
@@ -130,18 +239,9 @@ const Monitor=(()=>{
    eligibleNow:shared.eligibleNow,outstanding:slices.outstanding,retryExhausted:slices.retryExhausted,nextRetryAt:slices.nextRetryAt,stall,activeRun:shared.activeRun,
    blockedReason:computed?null:queue.lastBatch?.stage==='blocked'?String(queue.lastBatch.reason||'').slice(0,40):null};
  });
- // AIR-543 / ADR 0179: one bounded read of the poster checkpoint plus the Monitor's two write-once markers. The markers are written only by this
- // tick (never by a GET), are never cleared, and the first valid checkpoint fixes `seenAt` so a later loss is `lost`, not a new first-run grace.
- const posterMarkers=state=>({baselineAt:typeof state?.catalogPostersBaselineAt==='string'?state.catalogPostersBaselineAt:null,seenAt:typeof state?.catalogPostersSeenAt==='string'?state.catalogPostersSeenAt:null});
- const catalogPosterFacts=(env,now,state)=>guarded(async()=>{
-  if(typeof CatalogPosterWeekly==='undefined')return null;
-  const markers=posterMarkers(state);
-  const result=await CatalogPosterWeekly.readStatus(env,{markers,monitorOn:true,nowMs:now});
-  const next={...markers};
-  if(result.checkpointStatus==='ok'&&!next.seenAt)next.seenAt=iso(now);
-  if(result.checkpointStatus==='absent'&&!next.seenAt&&!next.baselineAt)next.baselineAt=iso(now);
-  return {...result,markers:next};
- });
+ // AIR-816 (ADR 0244 node D8a): the poster stream is the canonical coverage from read-only D1, the same derivation Admin shows. It never throws: an unreadable coverage
+ // says so itself. The weekly writer's checkpoint is not read here; its two write-once markers stay in the document, unchanged, for the footer row that still reads them.
+ const catalogPosterFacts=env=>guarded(async()=>typeof CanonicalPosterRead==='undefined'?null:(await CanonicalPosterRead.canonicalPosterCoverage(env)).coverage);
  // AIR-572 / AIR-593. The canonical Producer, from bounded READ-ONLY D1: ONE reader (`CanonicalProducerWorkflow.readProducerMonitorFacts`, exactly three SQL
  // statements: the published (P,g) with its publication time, the chain by primary key, the run of that generation by index). No join over a catalog, no scan, no
  // write. The streak start (`noProgressSince`) survives a rollover of the published generation and is cleared only by proven progress. While the delivery hold is
@@ -154,13 +254,7 @@ const Monitor=(()=>{
   if(CanonicalProducerWorkflow.PRODUCER_DELIVERY_HOLD===true)return policy().canonicalProducerFacts({held:true,now});
   const prior=typeof previous?.lastLabel==='string'&&previous.lastLabel&&previous.closed!==true?previous.lastLabel:null;
   const read=await CanonicalProducerWorkflow.readProducerMonitorFacts(env,{prior});
-  const facts=policy().canonicalProducerFacts({read,previous,now,readOnly,previousReadable});
-  // ADR 0208 decision 7 (AIR-594): the outcome delivery to the Events Log, a read-only VISIBILITY fact for the hourly Monitor only (pending count, oldest pending
-  // outcome, readability). It is never an input of the Producer's verdict: a healthy Producer with undelivered reports stays healthy, and no alert comes from it.
-  if(!readOnly&&facts&&typeof CanonicalProducerEvents!=='undefined'){
-   try{facts.outcomeDelivery=await CanonicalProducerEvents.readOutcomeDelivery(env);}catch{facts.outcomeDelivery={readable:false};}
-  }
-  return facts;
+  return policy().canonicalProducerFacts({read,previous,now,readOnly,previousReadable});
  });
  // AIR-605: the Catalog Enrichment Producer from bounded READ-ONLY D1 reads (`CatalogEnrichmentStore.readMonitorFacts`). D1 is the authority of every fact: the Monitor keeps no enrichment clock or R2 record. A missing schema or control
  // row is a neutral fact, a read failure is {error:true}, and an unbundled module answers null.
@@ -169,24 +263,17 @@ const Monitor=(()=>{
   return CatalogEnrichmentStore.readMonitorFacts(env,{now});
  });
  // AIR-981 U3: the Person Enrichment status from the SAME shared read model as Events and the footer (`PersonEnrichmentStatus.readPersonEnrichmentStatus`), SHALLOW only (index-bounded; `deep` is an unindexed scan and never runs here).
-// The shared lane is the catalog read above, handed in and never re-read; `tickProgressAt` is its bounded `personProgressAt`. Zero writes. Null when the module is not bundled, {error:true} when the read throws.
+// The shared lane is the catalog read above, handed in and never re-read; `tickProgressAt`/`tickClosedAt` are its bounded `personProgressAt`/`personClosedAt`. Zero writes. Null when the module is not bundled, {error:true} when the read throws.
 const personEnrichmentFacts=(env,now,catalogEnrichment)=>guarded(async()=>{
  if(typeof PersonEnrichmentStatus==='undefined'||!env?.DB)return null;
  const lane=catalogEnrichment&&!catalogEnrichment.error?catalogEnrichment:null;
- return PersonEnrichmentStatus.readPersonEnrichmentStatus(env,{now,sharedLane:lane,tickProgressAt:typeof lane?.personProgressAt==='string'?lane.personProgressAt:null});
+ return PersonEnrichmentStatus.readPersonEnrichmentStatus(env,{now,sharedLane:lane,tickProgressAt:typeof lane?.personProgressAt==='string'?lane.personProgressAt:null,tickClosedAt:lane?.personClosedAt??null});
 });
- // AIR-718 / ADR 0230: the Events publication index as a read-only VISIBILITY fact (head seq, readability, pending by the D1 outbox carriers). It is stored and shown beside
- // the streams, never as a stream: no state, issue, alert or Telegram message reads it, and the schema absent is the inert `{active:false}`. A read that throws is `readable:false`.
- // The catalog tick carrier is RETIRED (AIR-927): the catalog read hands `delivery.publication` as `{retired:true}`, which the fact lists in `pending.retired`; nothing is counted or scanned for it.
- const eventPublicationFacts=(env,catalogEnrichment)=>guarded(async()=>{
-  if(typeof readPublicationMonitorFacts!=='function')return null;
-  try{return await readPublicationMonitorFacts(env,{catalogTicks:catalogEnrichment&&!catalogEnrichment.error?catalogEnrichment.delivery?.publication:undefined});}catch{return {active:null,readable:false,reason:'event_publication_unreadable'};}
- });
  async function collect(env,now,state){
-  const epg=await epgFacts(env,now,state?.epgSeen||null);
-  const [discovery,ratings,predictions,catalogPosters,letterboxd,canonicalProducer,catalogEnrichment]=await Promise.all([discoveryFacts(env,now,epg?.publishedRunId||null),ratingsFacts(env,now),predictionFacts(env,now,state?.predictions||null),catalogPosterFacts(env,now,state),letterboxdFacts(env,now),canonicalProducerFacts(env,now,state?.canonicalProducer||null),catalogEnrichmentFacts(env,now)]);
-  const [eventPublication,personEnrichment]=await Promise.all([eventPublicationFacts(env,catalogEnrichment),personEnrichmentFacts(env,now,catalogEnrichment)]);
-  return {epg,discovery,ratings,predictions,...(catalogPosters===null?{}:{catalogPosters}),...(letterboxd?.mode==='external'?{letterboxdExternal:true}:letterboxd===null?{}:{letterboxd}),...(canonicalProducer===null?{}:{canonicalProducer}),...(catalogEnrichment===null?{}:{catalogEnrichment}),...(eventPublication===null?{}:{eventPublication}),...(personEnrichment===null?{}:{personEnrichment})};
+  const epg=await epgFacts(env);
+  const [discovery,ratings,predictions,catalogPosters,letterboxd,canonicalProducer,catalogEnrichment]=await Promise.all([discoveryFacts(env,now,epg?.publishedRunId||null),ratingsFacts(env,now),predictionFacts(env,now,state?.predictions||null),catalogPosterFacts(env),letterboxdFacts(env,now),canonicalProducerFacts(env,now,state?.canonicalProducer||null),catalogEnrichmentFacts(env,now)]);
+  const personEnrichment=await personEnrichmentFacts(env,now,catalogEnrichment);
+  return {epg,discovery,ratings,predictions,...(catalogPosters===null?{}:{catalogPosters}),...(letterboxd?.mode==='external'?{letterboxdExternal:true}:letterboxd===null?{}:{letterboxd}),...(canonicalProducer===null?{}:{canonicalProducer}),...(catalogEnrichment===null?{}:{catalogEnrichment}),...(personEnrichment===null?{}:{personEnrichment})};
  }
 
  // ---- delivery: one transport chosen by deliberate configuration. `MONITOR_TRANSPORT` absent or `webhook` is the generic JSON webhook
@@ -246,34 +333,37 @@ const personEnrichmentFacts=(env,now,catalogEnrichment)=>guarded(async()=>{
  async function run(env,{now=Date.now()}={}){
   const current=mode(env);
   if(current==='off')return {ran:false,reason:'off'};
+  let lease=null;
   try{
-   const {object,doc}=await readState(env);
+   // Validated before the first write: an invalid state is left exactly as it is. A row without `imported_at` fails closed too: the one-time import is gone
+   // (ADR 0272 node N5), so such a row is a re-seeded or damaged one and its empty state must not be taken for the stored one.
+   if(!(await readState(env)).control.imported_at)throw fault(NOT_IMPORTED);
+   lease=await takeLease(env);
+   if(!lease){log({mode:current,error:'monitor_lease_held'});return {ran:false,reason:'lease_held'};}
+   const state=await readState(env),doc=toDocument(state);
    const facts=await collect(env,now,doc);
    // AIR-596: an open predictions_no_progress incident (its alert entry) is passed to the policy, which keeps it open while the verdict cannot be read
    // and recovers it only on confirmed progress or proven absence of eligible work.
-   const openPrediction=doc?.alerts?.issues?.predictions_no_progress||null;
+   const openPrediction=doc.alerts?.issues?.predictions_no_progress||null;
    // AIR-598: the open Discovery incident (either key) and the clock of an unconfirmed queue state are passed the same way: an unreadable or unconfirmed tick
    // keeps the incident open instead of recovering it, and an unconfirmed state is measured from the first tick that observed it.
-   const discoveryKey=['discovery_stalled','discovery_unconfirmed'].find(key=>doc?.alerts?.issues?.[key])||null;
+   const discoveryKey=['discovery_stalled','discovery_unconfirmed'].find(key=>doc.alerts?.issues?.[key])||null;
    const openDiscovery=discoveryKey?{key:discoveryKey,...doc.alerts.issues[discoveryKey]}:null;
-   const evaluation=policy().evaluateAll(facts,{predictions:{...(doc?.predictions||{}),noProgressOpenSince:openPrediction?.firstSeenAt||null,openMetrics:openPrediction?.metrics||null,openMetricsAt:openPrediction?.metricsAt||null},
-    alertsOpen:doc?.alerts?.issues||{},legacy:doc?.legacy||null,
-    discovery:{open:openDiscovery,unknownSince:doc?.discovery?.unknownSince||null},
+   const evaluation=policy().evaluateAll(facts,{predictions:{...(doc.predictions||{}),noProgressOpenSince:openPrediction?.firstSeenAt||null,openMetrics:openPrediction?.metrics||null,openMetricsAt:openPrediction?.metricsAt||null},
+    alertsOpen:doc.alerts?.issues||{},legacy:doc.legacy||null,
+    discovery:{open:openDiscovery,unknownSince:doc.discovery?.unknownSince||null},
     // AIR-692: the open canonical Producer no-progress incident is carried through an unready/unreadable tick or a stop without newer progress (no spurious recovery).
-    canonicalProducer:{open:doc?.alerts?.issues?.canonical_producer_no_progress?{key:'canonical_producer_no_progress',...doc.alerts.issues.canonical_producer_no_progress}:null}},now,{dailyDue:OrchestrationPolicy.dailyDue});
-   const plan=policy().planAlerts(evaluation.issues,doc?.alerts||{issues:{}},now,{retiredKeys:evaluation.retiredKeys});
-   // Claim before delivery. The planned messages are committed to `monitor/state.json` (as the plan's alert state and an outbox with stable
-   // ids) with a compare-and-swap first; only the tick that wins that commit sends them, so ticks reading the same snapshot never both
-   // send. A message that is not delivered stays in the outbox and is retried with the same id. Delivery is at-least-once: a crash after
-   // the claim, or a failed commit of the delivered mark, can repeat a message, and the stable `id` lets the receiver drop the repeat.
-   // The outbox keeps an undelivered notification until it is delivered; nothing is aged out or evicted. It is bounded by construction: at most
-   // one pending alert-type message per issue key (a newer message for the same key replaces the pending one in place) plus recoveries.
+    canonicalProducer:{open:doc.alerts?.issues?.canonical_producer_no_progress?{key:'canonical_producer_no_progress',...doc.alerts.issues.canonical_producer_no_progress}:null}},now,{dailyDue:OrchestrationPolicy.dailyDue});
+   const plan=policy().planAlerts(evaluation.issues,doc.alerts||{issues:{}},now,{retiredKeys:evaluation.retiredKeys});
+   // Commit before delivery, under the lease: the plan's alert state and its messages with stable ids. Only the lease holder sends, so concurrent ticks never
+   // both send. A message that is not delivered stays on its row and is retried with the same id. Delivery is at-least-once: a crash after the transport accepted
+   // a message, or a failed settlement, repeats it, and the stable `id` lets the receiver drop the repeat. An undelivered message is kept until it is delivered.
    // Alert accounting (lastSentAt, sendCount, sendsToday) moves only when delivery succeeds, so a failed send never spends the cooldown or the
    // daily quota, and an alert that was never delivered raises no recovery: if its issue clears first it is cancelled and counted.
-   const alerts=plan.state,prior=doc?.alerts?.issues||{},day=iso(now).slice(0,10);
+   const alerts=plan.state,prior=doc.alerts?.issues||{},day=iso(now).slice(0,10);
    // ADR 0206: a message queued before the retirement of `needs_owner` keeps its id (the receiver still drops a repeat) and is delivered as `degraded`, critical.
-   const outbox=(doc?.outbox||[]).map(item=>({...policy().normalizeMessage(item)}));
-   let cancelled=doc?.cancelledUndelivered||0;
+   const outbox=doc.outbox.map(item=>({...item}));
+   let cancelled=doc.cancelledUndelivered,sequence=doc.queueSequence;
    // Reconcile the queue with the current issues: a pending alert of a cleared issue is cancelled (counted), and a pending recovery of an issue
    // that is active again is superseded (the new alert replaces it), so an obsolete "Recovered" is never sent.
    for(let index=outbox.length-1;index>=0;index--){
@@ -290,96 +380,112 @@ const personEnrichmentFacts=(env,now,catalogEnrichment)=>guarded(async()=>{
       if(['progress','no_eligible_work','retry_wait'].includes(facts?.recovery)){message.recoveryReason=facts.recovery;if(facts.recovery==='progress'&&facts.lastProgressAt)message.recoveryProgressAt=facts.lastProgressAt;}}
      // AIR-598: a Discovery stall recovered by the shared classification names its reason (a proven empty queue, the EPG-priority pause), never progress.
      if(message.key==='discovery_stalled'||message.key==='discovery_unconfirmed'){const facts=evaluation.streams.find(stream=>stream.stream==='discovery')?.facts,recovery=policy().discoveryRecovery(facts);message.message=recovery.message;if(recovery.reason)message.recoveryReason=recovery.reason;}
-     outbox.push({...message,id:message.key+'|recovery|'+iso(now),queuedAt:iso(now)});continue;
+     outbox.push({...message,id:message.key+'|recovery|'+iso(now),queuedAt:iso(now),queueSeq:++sequence});continue;
     }
     const entry=alerts.issues[message.key],before=prior[message.key]||null;
-    const after={lastSentAt:entry.lastSentAt,sendCount:entry.sendCount,sendDay:entry.sendDay,sendsToday:entry.sendsToday};
     entry.lastSentAt=before?.lastSentAt||null;entry.sendCount=before?.sendCount||0;entry.sendsToday=before?.sendDay===day?before.sendsToday||0:0;
     const pending=outbox.find(item=>item.key===message.key&&item.kind!=='recovery');
     // `observedAt` is the tick this content describes (ADR 0206 decision 9); the id and queue time of a pending message stay as they were.
-    if(pending){pending.severity=message.severity;pending.critical=message.critical===true;pending.message=message.message;pending.after=after;pending.observedAt=iso(now);if(message.metrics)pending.metrics=message.metrics;else delete pending.metrics;if(message.metricsAt)pending.metricsAt=message.metricsAt;else delete pending.metricsAt;if(pending.kind!=='alert')pending.kind=message.kind;}
-    else outbox.push({...message,id:message.key+'|'+message.kind+'|'+iso(now),queuedAt:iso(now),observedAt:iso(now),after});
+    if(pending){pending.severity=message.severity;pending.critical=message.critical===true;pending.message=message.message;pending.observedAt=iso(now);if(message.metrics)pending.metrics=message.metrics;else delete pending.metrics;if(message.metricsAt)pending.metricsAt=message.metricsAt;else delete pending.metricsAt;if(pending.kind!=='alert')pending.kind=message.kind;}
+    else outbox.push({...message,id:message.key+'|'+message.kind+'|'+iso(now),queuedAt:iso(now),observedAt:iso(now),queueSeq:++sequence});
    }
-   const queued=outbox;
-   const publishedRunId=facts.epg?.publishedRunId||null,predictions=facts.predictions?.present?{pendingCount:facts.predictions.pendingCount,processedTotal:facts.predictions.processedTotal,progressAt:facts.predictions.lastProgressAt,progressBasis:'evidence',unknownSince:facts.predictions.unknownSince}:doc?.predictions||null;
-   const next={schemaVersion:SCHEMA_VERSION,updatedAt:iso(now),heartbeatAt:iso(now),mode:current,overall:evaluation.overall,
-    ...(evaluation.legacy?{legacy:evaluation.legacy}:{}),
-    streams:evaluation.streams.map(stream=>({stream:stream.stream,state:stream.state,facts:stream.facts,issues:stream.issues.map(item=>({key:item.key,severity:item.severity,critical:item.critical===true}))})),
-    alerts,outbox:queued,cancelledUndelivered:cancelled,holdUntil:doc?.holdUntil||null,lastDeliveryFailure:doc?.lastDeliveryFailure||null,predictions,
-    discovery:{unknownSince:evaluation.streams.find(stream=>stream.stream==='discovery')?.facts?.unknownSince??null},
-    canonicalProducer:facts.canonicalProducer&&!facts.canonicalProducer.error?(facts.canonicalProducer.clock||null):doc?.canonicalProducer||null,
-    epgSeen:publishedRunId&&doc?.epgSeen?.runId!==publishedRunId?{runId:publishedRunId,at:iso(now)}:doc?.epgSeen||null,lastTestAt:doc?.lastTestAt||null,
-    ...(facts.eventPublication?{eventPublication:facts.eventPublication}:{}),
-    catalogPostersBaselineAt:facts.catalogPosters?.markers?.baselineAt??doc?.catalogPostersBaselineAt??null,catalogPostersSeenAt:facts.catalogPosters?.markers?.seenAt??doc?.catalogPostersSeenAt??null};
-   const claimed=await writeState(env,object,next);
-   if(!claimed){log({mode:'on',overall:evaluation.overall,claimed:false});return {ran:true,mode:'on',overall:evaluation.overall,sent:0,failed:0,saved:false};}
+   const rows=toRows({alerts,outbox}),before=new Map(state.rows.map(row=>[row.issue_key,JSON.stringify(COLUMNS.map(column=>row[column]))]));
+   const predictions=facts.predictions?.present?{progressAt:facts.predictions.lastProgressAt,unknownSince:facts.predictions.unknownSince}:doc.predictions;
+   const producerClock=facts.canonicalProducer&&!facts.canonicalProducer.error?(facts.canonicalProducer.clock||null):doc.canonicalProducer;
+   const streams=evaluation.streams.map(stream=>({stream:stream.stream,state:stream.state,issues:stream.issues.map(item=>({key:item.key,severity:item.severity,critical:item.critical===true}))}));
+   const progress=stamp(predictions?.progressAt);
+   const committed=await commit(env,lease,[
+    ...[...before.keys()].filter(key=>!rows.has(key)).map(key=>bind(env,'DELETE FROM monitor_incident WHERE issue_key=? AND '+FENCE,key,...fence(lease))),
+    ...[...rows.values()].filter(row=>before.get(row.issue_key)!==JSON.stringify(COLUMNS.map(column=>row[column]??null))).map(row=>upsert(env,lease,row)),
+    setControl(env,lease,'status_overall=?, status_streams=?, prediction_progress_at=?, prediction_progress_basis=?, prediction_unknown_since=?, discovery_unknown_since=?, producer_clock=?, ratings_superseded=?, cancelled_undelivered=?, queue_sequence=?, heartbeat_at=?',
+     [evaluation.overall,JSON.stringify(streams),progress,progress?'evidence':null,stamp(predictions?.unknownSince),stamp(evaluation.streams.find(stream=>stream.stream==='discovery')?.facts?.unknownSince),
+      producerClock?JSON.stringify(producerClock):null,evaluation.legacy?1:0,cancelled,sequence,iso(now)]),
+   ]);
+   if(!committed.held){log({mode:'on',overall:evaluation.overall,claimed:false});return {ran:true,mode:'on',overall:evaluation.overall,sent:0,failed:0,saved:false};}
    // Delivery is budgeted per tick: at most SEND_BUDGET attempts, and the tick stops after SEND_FAIL_STOP consecutive failures (the channel is
    // evidently down), so a long outage costs a bounded number of HTTP timeouts and never holds the cron or the other monitor work hostage.
-   // The outbox is the durable queue: it is FIFO, an attempted-but-failed message moves to the tail so one bad message cannot starve the rest,
-   // and whatever is not attempted waits for the next tick.
-   // A rate limit (Telegram 429) is not slept on: its retry_after becomes a persisted hold, and ticks before it make no attempt.
+   // The queue is FIFO, an attempted-but-failed message moves to the tail so one bad message cannot starve the rest, and whatever is not attempted
+   // waits for the next tick. A rate limit (Telegram 429) is not slept on: its retry_after becomes a persisted hold, and ticks before it make no attempt.
+   const queued=[...outbox].sort((a,b)=>a.queueSeq-b.queueSeq);
    const delivered=new Set(),failedIds=new Set();
-   let attempts=0,streak=0,holdUntil=Date.parse(doc?.holdUntil||''),lastFailure=doc?.lastDeliveryFailure||null,succeeded=false;
-   const held=Number.isFinite(holdUntil)&&holdUntil>now;
+   let attempts=0,streak=0,holdUntil=null,lastFailure=doc.lastDeliveryFailure,succeeded=false;
+   const held=Date.parse(committed.holdUntil||'')>now;
    for(const message of held?[]:queued){
     if(attempts>=SEND_BUDGET||streak>=SEND_FAIL_STOP)break;
     attempts++;
     const result=await sendMessage(env,message,evaluation.overall,now);
     if(result.ok){delivered.add(message.id);streak=0;succeeded=true;}
-    else{failedIds.add(message.id);streak++;lastFailure={at:iso(now),reason:result.reason};if(result.retryAfterMs){holdUntil=now+result.retryAfterMs;break;}}
+    else{failedIds.add(message.id);streak++;lastFailure={at:iso(now),reason:result.reason};if(result.retryAfterMs){holdUntil=iso(now+result.retryAfterMs);break;}}
    }
    let saved=true;
    if(attempts){
-    const settled=JSON.parse(JSON.stringify(next.alerts));
     // ADR 0206: a delivered alert-type message settles at its successful delivery, not at the time it was queued: the reminder interval counts from
-    // `now`, and the send is charged to the UTC day of delivery. `after` stays on the message only for a reader of the previous code (rollback).
-    for(const item of queued){
-     if(!delivered.has(item.id)||item.kind==='recovery')continue;const entry=settled.issues[item.key];if(!entry)continue;
-     const sentToday=entry.sendDay===day?entry.sendsToday||0:0;
-     entry.lastSentAt=iso(now);entry.sendCount=(entry.sendCount||0)+1;entry.sendDay=day;entry.sendsToday=sentToday+1;
-    }
-    const remaining=queued.filter(item=>!delivered.has(item.id)),reordered=[...remaining.filter(item=>!failedIds.has(item.id)),...remaining.filter(item=>failedIds.has(item.id))];
-    saved=!!await writeState(env,claimed,{...next,alerts:settled,outbox:reordered,holdUntil:Number.isFinite(holdUntil)&&holdUntil>now?iso(holdUntil):null,lastDeliveryFailure:succeeded&&!failedIds.size?null:lastFailure});
+    // `now`, and the send is charged to the UTC day of delivery. Settled by message id.
+    const day=iso(now).slice(0,10),failure=succeeded&&!failedIds.size?null:lastFailure;
+    try{
+     const settled=await commit(env,lease,[
+      ...queued.filter(item=>delivered.has(item.id)).map(item=>item.kind==='recovery'
+       ?bind(env,'DELETE FROM monitor_incident WHERE msg_id=? AND phase=? AND '+FENCE,item.id,'recovering',...fence(lease))
+       :bind(env,'UPDATE monitor_incident SET msg_id=NULL, msg_kind=NULL, msg_queue_seq=NULL, msg_queued_at=NULL, msg_critical=NULL, msg_text=NULL, msg_first_seen_at=NULL, msg_observed_at=NULL, msg_metrics=NULL, msg_metrics_at=NULL, last_sent_at=?, send_count=send_count+1, sends_today=CASE WHEN send_day=? THEN sends_today+1 ELSE 1 END, send_day=? WHERE msg_id=? AND phase=? AND '+FENCE,iso(now),day,day,item.id,'open',...fence(lease))),
+      ...queued.filter(item=>failedIds.has(item.id)).map(item=>bind(env,'UPDATE monitor_incident SET msg_queue_seq=? WHERE msg_id=? AND '+FENCE,++sequence,item.id,...fence(lease))),
+      setControl(env,lease,HOLD_SQL+', delivery_failure_at=?, delivery_failure_reason=?, queue_sequence=?',[...holdParams(holdUntil,now),failure?.at??null,failure?String(failure.reason||'unknown').slice(0,60):null,sequence]),
+     ]);
+     saved=settled.held;
+    }catch{saved=false;}
    }
-   await heartbeat(env);
+   const released=await releaseLease(env,lease);lease=null;
+   // The ping only when every state read and write succeeded (ADR 0272 decisions 3 and 4).
+   if(saved&&released)await heartbeat(env);
    log({mode:'on',overall:evaluation.overall,issues:evaluation.issues.map(item=>item.key),sent:delivered.size,failed:failedIds.size,pending:queued.length-delivered.size,attempts,saved});
    return {ran:true,mode:'on',overall:evaluation.overall,sent:delivered.size,failed:failedIds.size,pending:queued.length-delivered.size,saved};
-  }catch(error){log({mode:current,error:String(error?.message||'error').slice(0,120)});return {ran:false,reason:'error'};}
+  }catch(error){
+   const reason={[UNAVAILABLE]:'unavailable',[INVALID]:'invalid_state',[NOT_IMPORTED]:'not_imported'}[error?.monitorCode]||'error';
+   log({mode:current,error:error?.monitorCode||String(error?.message||'error').slice(0,120)});return {ran:false,reason};
+  }finally{
+   if(lease)await releaseLease(env,lease).catch(()=>null);
+  }
  }
 
- // The stored result as a pure read: nothing is evaluated, written or sent.
+ // The stored result as a pure read: nothing is evaluated, written or sent. An unreadable or invalid state is never healthy: `stored: false`, `unavailable: true`.
  async function status(env,now=Date.now()){
-  const current=mode(env);
-  let doc=null;
-  try{doc=(await readState(env)).doc;}catch{doc=null;}
-  // A document written before ADR 0206 may still say `needs_owner` until the next tick rewrites it; the read shows it as `degraded` (critical) and writes nothing.
-  const sev=value=>policy().normalizeSeverity(value);
-  const heartbeatAt=Date.parse(doc?.heartbeatAt||'');
-  return {mode:current,readAt:iso(now),stored:!!doc,heartbeatAt:Number.isFinite(heartbeatAt)?iso(heartbeatAt):null,heartbeatAgeMs:Number.isFinite(heartbeatAt)?Math.max(0,now-heartbeatAt):null,
-   outbox:Array.isArray(doc?.outbox)?doc.outbox.length:0,outboxOldestAt:(doc?.outbox||[]).map(item=>item.queuedAt).sort()[0]||null,cancelledUndelivered:doc?.cancelledUndelivered||0,overall:doc?.overall==null?null:sev(doc.overall),
-   streams:Array.isArray(doc?.streams)?doc.streams.map(stream=>({...stream,state:sev(stream?.state),issues:Array.isArray(stream?.issues)?stream.issues.map(item=>({...item,severity:sev(item?.severity),critical:policy().isCritical(item)})):stream?.issues})):[],
-   openIssues:Object.entries(doc?.alerts?.issues||{}).map(([key,entry])=>({key,severity:sev(entry.severity),critical:policy().isCritical(entry),firstSeenAt:entry.firstSeenAt,sendCount:entry.sendCount})),
-   ...(doc?.eventPublication&&typeof doc.eventPublication==='object'?{eventPublication:doc.eventPublication}:{}),
+  let control=null,rows=[],unavailable=false;
+  try{({control,rows}=await readState(env));}catch{unavailable=true;}
+  const imported=!!control?.imported_at,doc=imported?toDocument({control,rows}):null;
+  const heartbeatAt=Date.parse((imported&&control.heartbeat_at)||'');
+  return {mode:mode(env),readAt:iso(now),stored:imported,...(unavailable?{unavailable:true}:{}),heartbeatAt:Number.isFinite(heartbeatAt)?iso(heartbeatAt):null,heartbeatAgeMs:Number.isFinite(heartbeatAt)?Math.max(0,now-heartbeatAt):null,
+   outbox:doc?doc.outbox.length:0,outboxOldestAt:doc?doc.outbox.map(item=>item.queuedAt).sort()[0]||null:null,cancelledUndelivered:doc?.cancelledUndelivered||0,overall:(imported&&control.status_overall)||null,
+   streams:imported?control.streams:[],
+   openIssues:Object.entries(doc?.alerts.issues||{}).map(([key,entry])=>({key,severity:entry.severity,critical:entry.critical===true,firstSeenAt:entry.firstSeenAt,sendCount:entry.sendCount})),
    transport:transportName(env),alerting:channelReady(env),holdUntil:doc?.holdUntil||null,lastDeliveryFailure:doc?.lastDeliveryFailure||null,deadman:!!httpsUrl(env?.MONITOR_HEARTBEAT_URL),sideEffects:'none'};
  }
 
- // A synthetic test message through the real channel. It writes only `lastTestAt` on the monitor's own document and changes no domain state.
+ // A synthetic test message through the real channel. It changes only the test stamp and the delivery hold, each by a conditional update; it takes no lease.
  async function test(env,now=Date.now()){
   // A synthetic message is an outward send and a write: only MONITOR=on may do it.
   if(mode(env)!=='on')return {sent:false,reason:'off'};
   if(!channelReady(env))return {sent:false,reason:'no_channel'};
-  const {object,doc}=await readState(env);
-  const hold=Date.parse(doc?.holdUntil||'');
-  if(Number.isFinite(hold)&&hold>now)return {sent:false,reason:'rate_limited',holdUntil:doc.holdUntil};
-  const last=Date.parse(doc?.lastTestAt||'');
-  if(Number.isFinite(last)&&now-last<TEST_COOLDOWN_MS)return {sent:false,reason:'recent',lastTestAt:doc.lastTestAt};
+  let control;
+  // The whole state is validated: an invalid row anywhere sends and writes nothing.
+  try{({control}=await readState(env));}catch{return {sent:false,reason:'unavailable'};}
+  if(!control.imported_at)return {sent:false,reason:'not_imported'};
+  if(Date.parse(control.hold_until||'')>now)return {sent:false,reason:'rate_limited',holdUntil:control.hold_until};
+  const last=Date.parse(control.last_test_at||'');
+  if(Number.isFinite(last)&&now-last<TEST_COOLDOWN_MS)return {sent:false,reason:'recent',lastTestAt:control.last_test_at};
   // Claim first: the cooldown stamp is committed before the message is sent, so concurrent requests cannot both send.
-  const base=doc||{schemaVersion:SCHEMA_VERSION,updatedAt:iso(now),heartbeatAt:null,mode:mode(env),overall:null,streams:[],alerts:{issues:{}},outbox:[],predictions:null,epgSeen:null};
-  const claimed=await writeState(env,object,{...base,lastTestAt:iso(now)});
-  if(!claimed)return {sent:false,reason:'concurrent'};
-  const result=await sendMessage(env,{id:'monitor_test|'+iso(now),kind:'test',severity:'test',stream:'monitor',key:'monitor_test',message:'Test alert from the IPTV monitor. No incident.'},doc?.overall||'unknown',now);
-  if(!result.ok){await writeState(env,claimed,{...base,lastTestAt:doc?.lastTestAt||null,holdUntil:result.retryAfterMs?iso(now+result.retryAfterMs):base.holdUntil||null}).catch(()=>null);return {sent:false,reason:'delivery_failed'};}
+  try{
+   const claimed=await query(()=>bind(env,'UPDATE monitor_control SET last_test_at=? WHERE id=1 AND contract_version=? AND imported_at IS NOT NULL AND (last_test_at IS NULL OR last_test_at<=?) AND (hold_until IS NULL OR hold_until<=?) RETURNING id',iso(now),CONTRACT_VERSION,iso(now-TEST_COOLDOWN_MS),iso(now)).first());
+   if(!claimed)return {sent:false,reason:'concurrent'};
+  }catch{return {sent:false,reason:'unavailable'};}
+  const result=await sendMessage(env,{id:'monitor_test|'+iso(now),kind:'test',severity:'test',stream:'monitor',key:'monitor_test',message:'Test alert from the IPTV monitor. No incident.'},control.status_overall||'unknown',now);
+  if(!result.ok){
+   const hold=result.retryAfterMs?iso(now+result.retryAfterMs):null;
+   await query(()=>database(env).batch([
+    bind(env,'UPDATE monitor_control SET last_test_at=? WHERE id=1 AND last_test_at=?',control.last_test_at,iso(now)),
+    bind(env,'UPDATE monitor_control SET '+HOLD_SQL+' WHERE id=1',...holdParams(hold,now)),
+   ])).catch(()=>null);
+   return {sent:false,reason:'delivery_failed'};
+  }
   return {sent:true,at:iso(now)};
  }
- return {STATE_KEY,mode,run,status,test,collect,canonicalProducerFacts,internals:{telegramText}};
+ return {mode,run,status,test,collect,footerClocks,canonicalProducerFacts,internals:{telegramText}};
 })();

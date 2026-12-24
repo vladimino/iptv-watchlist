@@ -511,6 +511,21 @@ const journalFor=(f,{holder,over={},only=null}={})=>async({key,hash,schema,promp
  const moved0=L.createInventory({...opts,pin:{...opts.pin,identity:{...opts.pin.identity,authority:{...opts.pin.identity.authority,generation:99}}}});
  assert.equal((await drain(moved0.items)).length,0);assert.equal(moved0.report().status,'pin_moved');assert.equal(moved0.report().reason,'source_moved');assert.equal(w.stats.reads,0);
  const mapped0=L.createInventory({...opts,pin:await pinOf(w,MAPPING,()=>'another-mapping')});await drain(mapped0.items);assert.equal(mapped0.report().reason,'mapping_moved');
+ // after a successful pin remint the opening mapping check is that observation; the closing remint still runs
+ {
+  let skipCalls=0;const skipped=L.createInventory({...opts,pin:{...(await pinOf(w,MAPPING,()=>{skipCalls++;return MAPPING;})),mappingStartObserved:true}});
+  await drain(skipped.items);assert.equal(skipCalls,1,'close remint only');assert.equal(skipped.report().status,'complete');
+  let bothCalls=0;const both=L.createInventory({...opts,pin:await pinOf(w,MAPPING,()=>{bothCalls++;return MAPPING;})});
+  await drain(both.items);assert.equal(bothCalls,2,'opening and closing remints without the pin observation');
+  let throwCalls=0;const boom=Object.assign(new Error('budget'),{code:'budget_exceeded'});
+  const skippedThrow=L.createInventory({...opts,pin:{...(await pinOf(w,MAPPING,()=>{throwCalls++;throw boom;})),mappingStartObserved:true}});
+  await drain(skippedThrow.items);
+  assert.equal(throwCalls,1,'opening skip: close remint still throws');assert.equal(skippedThrow.report().status,'complete');assert.equal(skippedThrow.report().coverage.problem,'closing_read_failed');
+  const openingCode=L.createInventory({...opts,pin:await pinOf(w,MAPPING,()=>{throw boom;})});
+  await drain(openingCode.items);assert.equal(openingCode.report().status,'read_failed');assert.equal(openingCode.report().reason,'budget_exceeded');
+  const openingPlain=L.createInventory({...opts,pin:await pinOf(w,MAPPING,()=>{throw new Error('offline');})});
+  await drain(openingPlain.items);assert.equal(openingPlain.report().status,'read_failed');assert.equal(openingPlain.report().reason,'opening_read_failed');
+ }
  // the closing observation compares the SAME pin; movement is classified, never waived
  const closing=async(mutate,pinExtra={})=>{
   const o=await options(w,pinExtra),inv=L.createInventory(o);
@@ -521,7 +536,11 @@ const journalFor=(f,{holder,over={},only=null}={})=>async({key,hash,schema,promp
   const gen=sql(w.file,'SELECT generation FROM prediction_domain_authority')[0].generation;
   const {report}=await closing(async()=>sql(w.file,'UPDATE prediction_domain_authority SET generation=generation+1 WHERE id=1'));
   assert.equal(report.status,'complete');assert.deepEqual(report.coverage,{proven:false,problem:'source_moved',journalCoverage:'unproven_by_loader'});assert.equal(report.balance.asserted,false);
+  assert.notEqual(report.closing.inventoryDigest, report.pinDigest, 'close identity pin captures drift during the review');
   const b=L.baselineCountsOf({reconcile:{films:1},loader:report});assert.equal(b.problem,'loader_coverage_unproven');assert.equal(b.counts,null,'a moved source is never an acceptable baseline');assert.equal(b.coverage.journalCoverage,'unproven_by_loader');
+  assert.notEqual(b.extra.closeInventoryDigest, report.pinDigest);
+  assert.equal(b.extra.closeInventoryDigest, report.closing.inventoryDigest);
+  assert.equal(b.extra.closeComparison, report.closing.comparisonPin);
   sql(w.file,'UPDATE prediction_domain_authority SET generation='+gen+' WHERE id=1');
  }
  {
@@ -634,6 +653,12 @@ const journalFor=(f,{holder,over={},only=null}={})=>async({key,hash,schema,promp
  }
  // an empty source: a pass over nothing is complete and balanced
  const e=world();const eo=await options(e);const er=await L.dryRun(eo,{resolve,assess});assert.equal(er.loader.status,'complete');assert.equal(L.baselineCountsOf(er).problem,null);
+ const quiet=L.baselineCountsOf(er);
+ assert.match(er.loader.closing.inventoryDigest,/^[0-9a-f]{64}$/);
+ assert.equal(quiet.extra.closeInventoryDigest,er.loader.closing.inventoryDigest);
+ assert.equal(quiet.extra.closeComparison,er.loader.closing.comparisonPin);
+ assert.equal(quiet.extra.inventoryDigest,er.loader.observedDigest,'extra.inventoryDigest stays the loader chain');
+ assert.notEqual(quiet.extra.inventoryDigest,quiet.extra.closeInventoryDigest,'the chain is not the close identity pin');
  // the pin binds the P8 snapshot token source: identity AND mapping
  const pin=L.sourcePinOf(opts.pin.identity,MAPPING);
  assert.equal(pin.loaderVersion,L.LOADER_VERSION);assert.match(pin.inventoryDigest,/^[0-9a-f]{64}$/);assert.deepEqual(pin,L.sourcePinOf(await L.readInventoryIdentity(w.db),MAPPING));
@@ -778,6 +803,15 @@ const journalFor=(f,{holder,over={},only=null}={})=>async({key,hash,schema,promp
   let calls=0;const late=await L.loadControlState({db:w.db,resolve,pin:await pinOf(w,MAPPING,()=>++calls>1?'moved-late':MAPPING)});assert.ok(late.accounting.problems.includes('mapping_moved'),'re-read at the end');
   const startThrow=await L.loadControlState({db:w.db,resolve,pin:await pinOf(w,MAPPING,()=>{throw new Error('mapping remint failed');})});
   assert.deepEqual(startThrow.accounting.problems,['mapping_read_failed']);assert.equal(startThrow.retry,null);assert.equal(startThrow.recovery,null);assert.ok(!startThrow.accounting.problems.includes('mapping_moved'));
+  // a successful inventory pin already reminted: skip the control-start remint, keep the close remint
+  let skipCalls=0;const skippedStart=await L.loadControlState({db:w.db,resolve,pin:{...(await pinOf(w,MAPPING,()=>{skipCalls++;return MAPPING;})),mappingStartObserved:true}});
+  assert.equal(skipCalls,1,'close remint only');assert.ok(skippedStart.retry&&skippedStart.retry.mapped.length>0,'start skip still reads control');
+  let bothCalls=0;await L.loadControlState({db:w.db,resolve,pin:await pinOf(w,MAPPING,()=>{bothCalls++;return MAPPING;})});
+  assert.equal(bothCalls,2,'start and close remints without the pin observation');
+  const skipThenCloseThrow=await L.loadControlState({db:w.db,resolve,pin:{...(await pinOf(w,MAPPING,()=>{throw new Error('mapping remint failed');})),mappingStartObserved:true}});
+  assert.ok(skipThenCloseThrow.accounting.problems.includes('mapping_read_failed'),'close remint throw after skipped start');
+  assert.ok(skipThenCloseThrow.retry&&skipThenCloseThrow.retry.withdrawn==='mapping_read_failed','control was read then withdrawn');
+  assert.equal(skipThenCloseThrow.retry.mapped.length,0);
   // P1.4c: a failed CLOSING observation withdraws every certified mapping (raw facts stay for diagnosis); the inventory and the mapping validity are distinct
   const clean=await L.loadControlState({db:w.db,resolve,pin});assert.ok(clean.retry.mapped.length>0&&clean.recovery.intents.mapped.length>0,'the unmoved read certifies mappings');
   assert.equal(late.retry.mapped.length,0);assert.equal(late.retry.mappingResolved,false);assert.equal(late.retry.complete,false);assert.equal(late.retry.withdrawn,'mapping_moved');assert.ok(late.retry.facts.length>0,'raw facts stay');assert.ok(late.retry.withdrawnMapped.length>0);

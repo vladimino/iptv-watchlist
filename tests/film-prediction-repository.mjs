@@ -708,7 +708,9 @@ assert.equal(R.HISTORY_WINDOW,PD.PREDICTION_HISTORY_LIMIT);
  const runtime=[...files('src'),...files('scripts'),'build.mjs'].filter(f=>fs.existsSync(f));
  // AIR-921 (P17e): the readers reach the repository through the bundle wiring, as its read projection only; no Worker entry imports it.
  void runtime;
- await assertBundleReachability('src/film-prediction-repository.js',{allowed:['src/film-prediction-runner.js','src/prediction-view-reader.js','scripts/prediction-view-scoped-measure.mjs','src/prediction-shadow-operator.js','scripts/prediction-shadow-operator-production.mjs']});
+ // AIR-649: the Film page sections take two pure read exports (a SELECT statement builder and a row function), never a repository object.
+ assert.deepEqual(fs.readFileSync('src/film-page-sections.js','utf8').split('\n').filter(line=>line.startsWith('import')&&line.includes('film-prediction-repository')),["import {filmViewStatements,viewFactsOfRows} from './film-prediction-repository.js';"]);
+ await assertBundleReachability('src/film-prediction-repository.js',{allowed:['src/film-page-sections.js','src/film-prediction-runner.js','src/prediction-view-reader.js','scripts/prediction-view-scoped-measure.mjs','src/prediction-shadow-operator.js','scripts/prediction-shadow-operator-production.mjs']});
  // import closure of the Worker entries
  const resolve=(from,spec)=>{const target=path.normalize(path.join(path.dirname(from),spec));return fs.existsSync(target)?target:null;};
  const closure=entry=>{const seen=new Set(),stack=[entry];while(stack.length){const file=stack.pop();if(seen.has(file)||!file||!fs.existsSync(file))continue;seen.add(file);const source=fs.readFileSync(file,'utf8');for(const m of source.matchAll(/(?:from\s*|import\s*\(\s*|import\s+)['"](\.[^'"]+)['"]/g))stack.push(resolve(file,m[1]));}return seen;};

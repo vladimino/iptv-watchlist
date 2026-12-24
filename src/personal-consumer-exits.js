@@ -8,11 +8,10 @@
 // literals out of src/ keeps the inventory text scans over src/ at full strength).
 //
 // What lives here, honestly scoped (independent review P1.1-P1.3, G5 adoption):
-//  - Handover status and fence: before Stage C is open, `readHandoverStatus` still reads the live proof
-//    (Watchlist authority, Ratings authority, the mode/control/run document etags) plus the Stage A marker.
-//    After C is open it skips `ratings_document`, pins I5b executor/orchestration/sync_run revs, and asserts
-//    ratings `d1`/`open` without the generation. `combinedFenceStatements` matches that evidence. A control
-//    write moves a rev (or etag, pre-C) and refuses; a fact write does not.
+//  - Handover status and fence: only an open Stage C has a proof. `readHandoverStatus` reads the Watchlist and Ratings
+//    authorities, the Stage A marker and the I5b executor/orchestration/sync_run revs; `combinedFenceStatements`
+//    asserts the same evidence (ratings `d1`/`open` without the generation). A control write moves a rev and refuses;
+//    a fact write does not. Before an open Stage C the status is `ok:false` with no evidence (AIR-1039).
 //  - ZIP preview: `capturePreview` reads the marker and the previewed Films' fact and floor rows in ONE D1 batch
 //    and returns those very rows; `previewOutcomes` decides archive observations against the captured rows with
 //    the retained comparator, and `checkPreviewToken` re-captures and compares marker triple and a canonical
@@ -31,9 +30,6 @@ const FILM_ID=/^film:[^\s]{1,190}$/; // the same shape the fact writer accepts
 const STAGES=Object.freeze(['A','B','C']);
 const KINDS=Object.freeze(['rating','watched']);
 
-// The document keys the live handover proof pins, in the live read order (mode, control, run).
-export const HANDOVER_KEYS=Object.freeze(['letterboxd/ratings/executor.json','letterboxd/ratings/orchestration.json','letterboxd/ratings/run.json']);
-
 // The one marker predicate of AIR-836, wrapped as a typed status. Never throws for an absent schema or row.
 export async function readStageStatus(env,{stage='A'}={}){
  if(!STAGES.includes(stage))throw refuse('invalid_stage',String(stage));
@@ -50,13 +46,12 @@ export async function readStageStatus(env,{stage='A'}={}){
  return {stage,state:'open',reason:null,generation:marker.generation,flipGeneration:Number(row.flip_generation)};
 }
 
-// The full handover status. Before Stage C is open: Watchlist authority, Ratings authority, the three control
-// document etags, plus the Stage A marker. After C is open: skip `ratings_document`, pin I5b revs, and treat
-// ratings as d1/open without pinning generation. `ok` is the core conjunction over the segments that world uses.
-// Any unreadable required segment stays null and `ok` false. `evidence` is the fence input (null unless `ok`).
+// The full handover status: Watchlist authority, Ratings authority (d1/open, generation not pinned), the Stage A marker and
+// the I5b revs of an open Stage C. `evidence` is the fence input (null unless `ok`). Any unreadable segment, or a Stage C that
+// is not open, leaves `ok` false.
 export async function readHandoverStatus(env){
  const db=database(env);
- let watchlist=null,ratings=null,etags=null,control=null;
+ let watchlist=null,ratings=null,control=null;
  if(db&&typeof db.prepare==='function'){
   try{
    const row=await db.prepare('SELECT mode,writes,generation FROM watchlist_authority WHERE id=1').bind().first();
@@ -85,50 +80,31 @@ export async function readHandoverStatus(env){
   }
   const ok=watchlist?.mode==='d1'&&watchlist?.writes==='open'&&ratings?.mode==='d1'&&ratings?.cutover==='open'&&control!==null;
   const evidence=ok?{watchlistGeneration:watchlist.generation,control:{...control}}:null;
-  return {watchlist,ratings,keys:[],etags:null,control,personal,personalC,ok,evidence};
+  return {watchlist,ratings,control,personal,personalC,ok,evidence};
  }
- if(db&&typeof db.prepare==='function'){
-  try{
-   const read=await db.prepare('SELECT key,etag FROM ratings_document WHERE part=0 AND key IN (?,?,?)').bind(...HANDOVER_KEYS).all();
-   const byKey=new Map((read.results||[]).map(row=>[row.key,row.etag]));
-   etags=HANDOVER_KEYS.map(key=>byKey.get(key)??'');
-  }catch{/* an unreadable segment stays null */}
- }
- const ok=watchlist?.mode==='d1'&&watchlist?.writes==='open'&&ratings?.mode==='d1'&&ratings?.cutover==='open'&&etags!==null;
- const evidence=ok?{watchlistGeneration:watchlist.generation,ratingsGeneration:ratings.generation,keys:[...HANDOVER_KEYS],etags}:null;
- return {watchlist,ratings,keys:[...HANDOVER_KEYS],etags,control:null,personal,personalC,ok,evidence};
+ // AIR-1039: without an open Stage C there is no proof, never a fence over an absent control document.
+ return {watchlist,ratings,control:null,personal,personalC,ok:false,evidence:null};
 }
 
 // Before/after equality of two captured evidences, the live proof's `sameFacts` discipline over the fence inputs.
 export const sameHandoverEvidence=(a,b)=>!!a&&!!b&&JSON.stringify(a)===JSON.stringify(b);
 
-// The composed combined fence. Pre-C: Watchlist generation pin AND compat Ratings generation pin AND the three
-// document etag pins, with the Stage A marker pin composed in when `personalGeneration` is given. After C:
-// Watchlist generation, ratings d1/open without generation, and I5b executor/orchestration/current-run revs.
-// A fact write does not trip either shape after G5 (no live bump). Null evidence: no proof, no unprotected transition.
+// The composed combined fence: Watchlist generation, ratings d1/open without generation, and the I5b
+// executor/orchestration/current-run revs, with the Stage A marker pin composed in when `personalGeneration` is given.
+// A fact write does not trip it (no live bump). Null or malformed evidence: no proof, no unprotected transition.
 export function combinedFenceStatements(evidence,personalGeneration=null){
  if(!evidence||!Number.isInteger(evidence.watchlistGeneration))return null;
  if(personalGeneration!==null&&!Number.isInteger(personalGeneration))return null;
- if(evidence.control){
-  const c=evidence.control;
-  if(!Number.isInteger(c.executorRev)||!Number.isInteger(c.orchestrationRev)||!Number.isInteger(c.runRev)||typeof c.runId!=='string')return null;
-  let expression="(SELECT COUNT(*) FROM watchlist_authority WHERE id=1 AND mode='d1' AND writes='open' AND generation=?)=1"
-   +" AND (SELECT COUNT(*) FROM ratings_domain_authority WHERE id=1 AND mode='d1' AND cutover='open')=1"
-   +" AND COALESCE((SELECT rev FROM personal_executor WHERE id=1),0)=?"
-   +" AND COALESCE((SELECT rev FROM personal_orchestration WHERE id=1),0)=?"
-   +" AND COALESCE((SELECT run_id FROM personal_sync_run ORDER BY started_at DESC, run_id DESC LIMIT 1),'')=?"
-   +" AND COALESCE((SELECT rev FROM personal_sync_run ORDER BY started_at DESC, run_id DESC LIMIT 1),0)=?";
-  const params=[evidence.watchlistGeneration,c.executorRev,c.orchestrationRev,c.runId,c.runRev];
-  if(personalGeneration!==null){expression+=" AND "+STAGE_OPEN_SQL;params.push('A',personalGeneration);}
-  return [["INSERT INTO letterboxd_sync_fence (id, ok) SELECT 1, CASE WHEN "+expression+" THEN 1 ELSE 0 END WHERE true ON CONFLICT (id) DO UPDATE SET ok = excluded.ok",params]];
- }
- if(!Number.isInteger(evidence.ratingsGeneration))return null;
- if(!Array.isArray(evidence.keys)||evidence.keys.length!==HANDOVER_KEYS.length||evidence.keys.some((key,index)=>key!==HANDOVER_KEYS[index]))return null;
- if(!Array.isArray(evidence.etags)||evidence.etags.length!==HANDOVER_KEYS.length||evidence.etags.some(etag=>typeof etag!=='string'))return null;
+ const c=evidence.control;
+ if(!c)return null;
+ if(!Number.isInteger(c.executorRev)||!Number.isInteger(c.orchestrationRev)||!Number.isInteger(c.runRev)||typeof c.runId!=='string')return null;
  let expression="(SELECT COUNT(*) FROM watchlist_authority WHERE id=1 AND mode='d1' AND writes='open' AND generation=?)=1"
-  +" AND (SELECT COUNT(*) FROM ratings_domain_authority WHERE id=1 AND mode='d1' AND cutover='open' AND generation=?)=1"
-  +evidence.keys.map(()=> " AND COALESCE((SELECT etag FROM ratings_document WHERE key=? AND part=0),'')=?").join('');
- const params=[evidence.watchlistGeneration,evidence.ratingsGeneration,...evidence.keys.flatMap((key,index)=>[key,evidence.etags[index]])];
+  +" AND (SELECT COUNT(*) FROM ratings_domain_authority WHERE id=1 AND mode='d1' AND cutover='open')=1"
+  +" AND COALESCE((SELECT rev FROM personal_executor WHERE id=1),0)=?"
+  +" AND COALESCE((SELECT rev FROM personal_orchestration WHERE id=1),0)=?"
+  +" AND COALESCE((SELECT run_id FROM personal_sync_run ORDER BY started_at DESC, run_id DESC LIMIT 1),'')=?"
+  +" AND COALESCE((SELECT rev FROM personal_sync_run ORDER BY started_at DESC, run_id DESC LIMIT 1),0)=?";
+ const params=[evidence.watchlistGeneration,c.executorRev,c.orchestrationRev,c.runId,c.runRev];
  if(personalGeneration!==null){expression+=" AND "+STAGE_OPEN_SQL;params.push('A',personalGeneration);}
  return [["INSERT INTO letterboxd_sync_fence (id, ok) SELECT 1, CASE WHEN "+expression+" THEN 1 ELSE 0 END WHERE true ON CONFLICT (id) DO UPDATE SET ok = excluded.ok",params]];
 }
@@ -223,5 +199,5 @@ export async function checkPreviewToken(env,token){
  return {status:changed.length?'drift':'stable',changed};
 }
 
-export const PERSONAL_CONSUMER_EXIT_NAMES=Object.freeze(['STAGES','HANDOVER_KEYS','readStageStatus','readHandoverStatus','sameHandoverEvidence','combinedFenceStatements','archivePreviewObservation','capturePreview','previewOutcomes','checkPreviewToken']);
+export const PERSONAL_CONSUMER_EXIT_NAMES=Object.freeze(['STAGES','readStageStatus','readHandoverStatus','sameHandoverEvidence','combinedFenceStatements','archivePreviewObservation','capturePreview','previewOutcomes','checkPreviewToken']);
 export {STAGES};

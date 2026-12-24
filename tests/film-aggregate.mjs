@@ -1,5 +1,5 @@
-// AIR-647 / ADR 0216 (Accepted), delivery graph step 3: the dormant FilmAggregateV1 sections over the AIR-646 resolver, with the mandatory candidate
-// discovery and coverage of decision 6b (G1). Synthetic fixtures only, on the sqlite3-CLI D1 stand-in over the full migration chain. ADR 0216 synthetic
+// AIR-647 / ADR 0216 (Accepted), delivery graph step 3: the dormant FilmAggregateV1 sections over the AIR-646 resolver, with the coverage of the
+// Film's own claims (AIR-1039: the candidate discovery of decision 6b, G1, over the Ratings documents is retired). Synthetic fixtures only, on the sqlite3-CLI D1 stand-in over the full migration chain. ADR 0216 synthetic
 // tests 1-4, 9-25 (15b included), 17 (GET read audit of the dormant route) and the EXPLAIN QUERY PLAN of every new statement. Nothing here touches the
 // Worker bundle, R2, the network or production.
 import {CREDIT_RAW_FACTOR} from '../src/film-person-authority.js';
@@ -14,14 +14,20 @@ import {sqliteSync} from './sqlite-session.mjs';
 import {nonFunctional} from './suite-gate.mjs';
 import {
  readFilmAggregate,readSections,handleFilmAggregateRequest,countedDatabase,ownerEvidenceProof,FILM_AGGREGATE_ROUTE,DISPLAY_SQL,
- LINK_DOCUMENT_MAX_PARTS,LINK_INDEX_MAX_ENTRIES,FACT_RECORDS_MAX,FACT_RECORD_MAX_PARTS,SETTLEMENT_ROWS_MAX,CANDIDATES_MAX,CURRENT_SHOWS_MAX,CREDITS_MAX,OWNER_ANCESTOR_DEPTH,OWNER_ANCESTORS_MAX,OWNER_ENTRIES_MAX,
+ CREDITS_MAX,OWNER_ANCESTOR_DEPTH,OWNER_ANCESTORS_MAX,OWNER_ENTRIES_MAX,
 } from '../src/film-aggregate.js';
+import {AVAILABILITY_READ_PER_FILM_MAX} from '../src/availability-reader.js';
 import {createStatementBudget,REQUEST_STATEMENT_BUDGET,AUTHORIZED_ALIASES_PER_SCHEME} from '../src/film-aggregate-resolver.js';
 import {readFilmReadiness} from '../src/film-readiness-composition.js';
 import {beginPredictionEvidence,finishPredictionEvidence,PREDICTION_EVIDENCE_SQL,PREDICTION_EVIDENCE_STATEMENTS} from '../src/film-readiness-reader.js';
 import {predictionEvidence,authorizedStorageIds} from '../src/film-readiness.js';
 import {predictionFacts} from '../src/domain/film-dimension-parity.js';
 
+import {workerBundle} from './worker-bundle.mjs';
+import {stageSql,ratingSql} from './support/flipped-personal.mjs';
+// The unbundled module reaches the Stage A reader as the Worker scope supplies it.
+globalThis.PersonalAggregate=await import('../src/personal-aggregate.js');
+globalThis.PersonalStageA=await import('../src/personal-stage-a-route.js');
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-film-aggregate-v1-'));
 const chain=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
 const sqlite=(file,text)=>{const r=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<26});if(r.status!==0)throw new Error(r.stderr);};
@@ -37,7 +43,7 @@ const OPEN=[
  `INSERT INTO published_epg_generation (programme_run_id,phase,published_at,payload_sha256,created_at) VALUES ('${RUN}','published','${AT}','${'a'.repeat(64)}','${AT}')`,
  `UPDATE published_epg_authority SET mode='d1',cutover='open',programme_run_id='${RUN}',generation=1 WHERE id=1`,
  "UPDATE watchlist_authority SET mode='d1' WHERE id=1",
-].join(';\n');
+].join(';\n')+';'+stageSql('A');
 const schema=path.join(root,'schema.sqlite');
 sqlite(schema,chain.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'));
 sqlite(schema,OPEN);
@@ -46,6 +52,8 @@ assert.equal(sqliteSync([schema],{input:"SELECT name FROM sqlite_master WHERE ty
 let n=0;
 const blank=()=>{const file=path.join(root,'f-'+(n++)+'.sqlite');fs.copyFileSync(schema,file);return file;};
 
+// True at the second read of the prediction pointers: the first after-read, so every section has done its first read.
+const afterReadsOf=()=>{let n=0;return text=>text.includes('FROM prediction_pointer')&&++n===2;};
 // ---- fixture writers (test-only SQL) ----
 function film(file,id,claims=[]){
  sqlite(file,`INSERT INTO film (id,contract_version,updated_at) VALUES (${q(id)},1,${q(AT)});INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES ('film',${q(id)},1,${q(AT)});`
@@ -56,21 +64,15 @@ const CONFIRM=q(JSON.stringify({by:'owner',at:AT,source:'synthetic'}));
 let request=0;
 const retire=(file,filmId,movie,tv,lid)=>sqlite(file,`INSERT INTO tmdb_retirement_decision (request_id,film_id,kind,lid,movie_id,tv_id,evidence_json,confirmation_json,origin,payload_json,recorded_at) VALUES ('r${request++}',${q(filmId)},'retire',${q(lid)},${q(movie)},${q(tv)},'{}',${CONFIRM},'owner_request','{}',${q(AT)})`);
 const sha256=text=>crypto.createHash('sha256').update(text).digest('hex');
-// An owned ratings document, split as src/ratings-d1.js splits it (the etag is the SHA-256 of the joined text).
-function putDocument(file,key,value,{partBytes=60000}={}){
- const text=JSON.stringify(value),etag=sha256(text),parts=[];
- for(let at=0;at<text.length;at+=partBytes)parts.push(text.slice(at,at+partBytes));
- if(!parts.length)parts.push('');
- sqlite(file,`DELETE FROM ratings_document WHERE key=${q(key)};`+parts.map((body,part)=>`INSERT INTO ratings_document (key,part,body,etag,updated_at) VALUES (${q(key)},${part},${q(body)},${q(etag)},${q(AT)});`).join(''));
-}
-const record=(factKey,links,extra={})=>({schemaVersion:1,factKey,links:{letterboxd:links.letterboxd??null,tmdb:links.tmdb??null},redirectTo:null,migrating:null,...extra});
-const putRecord=(file,factKey,links,extra)=>putDocument(file,'letterboxd/facts/films/'+factKey+'.json',record(factKey,links,extra));
-const putLinks=(file,index)=>putDocument(file,'letterboxd/facts/links.json',index);
-const view=(file,alias,factKey,{watched=null,rating=null,known=0}={})=>sqlite(file,`INSERT OR REPLACE INTO ratings_view (alias_id,fact_key,watched,actual_rating,watchlist,rating_known,updated_at) VALUES (${q(alias)},${q(factKey)},${q(watched)},${q(rating)},NULL,${known},${q(AT)})`);
 const pointer=(file,storageId,rating,{sha='c'.repeat(64)}={})=>sqlite(file,`INSERT OR REPLACE INTO prediction_pointer (film_id,taste_profile_version,taste_profile_hash,fingerprint_hash,fingerprint_schema_version,prediction_prompt_version,predicted_rating,r2_key,content_sha256,updated_at,display_json) VALUES (${q(storageId)},3,'h','f',1,1,${q(rating)},${q('enrichment/films/'+storageId+'/predictions/x.json')},${q(sha)},${q(AT)},'{"band":"x"}')`);
-const show=(file,storageId,start,channel='ch1')=>sqlite(file,`INSERT INTO published_epg_show (programme_run_id,film_id,channel_id,start_ms,end_ms,channel,epg_title,basis,match_reason) VALUES ('${RUN}',${q(storageId)},${q(channel)},${start},${start+5400000},'Channel','T','programme',NULL)`);
+// A row as the publish and Discovery binders leave it (ADR 0248 decision 3): the source reference of its storage key and, where a Film owns that claim, the Film it is bound to.
+const show=(file,storageId,start,channel='ch1')=>{
+ const movie=/^tmdb_(\d+)$/.exec(storageId)?.[1]??null,[scheme,value]=movie?['tmdb',movie]:['letterboxd',storageId];
+ sqlite(file,`INSERT INTO published_epg_show (programme_run_id,film_id,channel_id,start_ms,end_ms,channel,epg_title,basis,match_reason,source_lid,source_tmdb,canonical_film_id) VALUES ('${RUN}',${q(storageId)},${q(channel)},${start},${start+5400000},'Channel','T','programme',NULL,${q(movie?null:storageId)},${q(movie)},(SELECT film_id FROM film_external_id WHERE scheme=${q(scheme)} AND value=${q(value)} AND trusted=1 AND conflicting=0 ORDER BY film_id LIMIT 1))`);
+};
 let snapshotVersion=0;
 // A complete current Watchlist snapshot holding `lids`, published through the guarded pointer (revision + 1, version + 1).
+const member=(file,on=true,id='film:tmdb:5')=>sqlite(file,on?`INSERT OR IGNORE INTO watchlist_film (film_id,updated_at) VALUES (${q(id)},'${AT}')`:`DELETE FROM watchlist_film WHERE film_id=${q(id)}`);
 function watchlist(file,lids,{drained=true}={}){
  const version=Number(JSON.parse(sqliteSync(['-json',file],{input:'SELECT version FROM watchlist_current WHERE id=1;',encoding:'utf8'}).stdout)[0].version)+1;
  const id='snap-'+version+'-'+(snapshotVersion++),sum='b'.repeat(64);
@@ -85,19 +87,21 @@ const ownerTitle=(file,sourceKey,link,value)=>sqlite(file,`INSERT OR REPLACE INT
 const noR2=new Proxy({},{get(){throw new Error('R2 must not be touched');}});
 const env=(file,options)=>{const DB=d1Standin(file,options);return {DB,BUCKET:noR2,R2:noR2,calls:DB.calls};};
 globalThis.fetch=()=>{throw new Error('network must not be touched');};
+const PREFLIP_PERSONAL={status:'unavailable',reason:'personal_unavailable',token:null,tokenStatus:'unavailable'};
+// No recorded Stage A flip: no Personal source.
+const preflip=file=>sqlite(file,stageSql('A','closed',1,null));
+const ratingOf=body=>[body.personal.status,body.personal.fields?.rating?.status,body.personal.fields?.rating?.value];
 const read=async(file,id,options={})=>{const e=env(file,options);const out=await readFilmAggregate(e,id,options);return {...out,calls:e.calls};};
+// The Personal reader (AIR-903) reads on the raw binding, outside the request's counted budget: the budget tests count every other statement.
+const counted_=(file,options={})=>{const personal={n:0};const e=env(file,{...options,onQuery:(text,...rest)=>{if(/personal_stage/.test(text))personal.n++;return options.onQuery?.(text,...rest);}});return {...e,spent:()=>e.calls.queries+e.calls.statements-personal.n,personal};};
 const fileSha=file=>sha256(fs.readFileSync(file));
 
-// The base world: Film film:tmdb:5 with trusted tmdb 5 and lid l5, complete ratings coverage (both seeds on fact key tmdb-5, nothing else), a prediction,
+// The base world: Film film:tmdb:5 with trusted tmdb 5 and lid l5, the Stage A flip recorded and one rating row, a prediction,
 // a Watchlist snapshot listing l5, owner-reviewed title and partial metadata.
-function world({lids=['l5'],links=null,records=true}={}){
+function world({lids=['l5']}={}){
  const file=blank();
  film(file,'film:tmdb:5',[['tmdb','5'],...lids.map(l=>['letterboxd',l])]);
- const index=links??Object.fromEntries([['tmdb:5','tmdb-5'],...lids.map(l=>['letterboxd:'+l,'tmdb-5'])]);
- putLinks(file,index);
- if(records)putRecord(file,'tmdb-5',{letterboxd:lids[0],tmdb:'5'});
- view(file,'tmdb_5','tmdb-5',{watched:1,rating:4,known:1});
- for(const l of lids)view(file,l,'tmdb-5',{watched:1,rating:4,known:1});
+ sqlite(file,ratingSql('film:tmdb:5',[{kind:'first_observed',at:AT,value:4,id:'base'}]));
  return file;
 }
 
@@ -113,55 +117,38 @@ function world({lids=['l5'],links=null,records=true}={}){
  assert.deepEqual(body.predictions.current.map(p=>[p.storageId,p.predictedRating]),[['l5',3.5]]);
  assert.equal(body.predictions.coverage.status,'complete');
  assert.ok(body.predictions.token.generation!=null&&body.predictions.token.pointers.startsWith('sha256:'));
- assert.equal(body.personal.status,'present');
- assert.deepEqual([body.personal.fields.rating.status,body.personal.fields.rating.value],['present',4]);
- assert.deepEqual(body.personal.fields.rating.storageIds,['l5','tmdb_5'],'one fact reachable through two aliases is one value');
- // History: one authorized lid, complete coverage, tmdb_<n> requested: limited with the legacy href; never present.
- assert.deepEqual([body.history.status,body.history.reason,body.history.href],['limited','history_migration_pending','/api/enrichment/history?filmId=tmdb_5']);
+ // AIR-1039: the Personal section is the relational reader.
+ assert.deepEqual(ratingOf(body),['present','present',4],JSON.stringify(body.personal));
+ // History (AIR-651, ADR 0216 amendment of 6a): a typed on-demand pointer to the multi-alias history route, never the events and never `present`. It names the canonical survivor, which no claim reassignment can move.
+ assert.deepEqual([body.history.status,body.history.reason,body.history.href,body.history.survivor,body.history.source,body.history.token],['limited','history_on_demand','/api/enrichment/history?filmId=film%3Atmdb%3A5','film:tmdb:5','film_history',null]);
+ assert.deepEqual(Object.keys(body.history).sort(),['href','reason','source','status','survivor','token','tokenStatus'],'the pointer carries no events, no cursor and no completeness claim');
  assert.ok(calls.queries+calls.statements<=REQUEST_STATEMENT_BUDGET,'statements '+calls.queries);
  // Requested by the lid: same Film, same prediction.
  const byLid=await read(file,'l5');
- assert.deepEqual([byLid.body.identity.verdict,byLid.body.predictions.status,byLid.body.history.href],['found','present','/api/enrichment/history?filmId=l5']);
- // film: and redirected requests never advertise the legacy history route.
+ // The href is the canonical survivor id, not a claim and not the raw requested key: a lid request points at the same survivor as `tmdb_<n>` does.
+ assert.deepEqual([byLid.body.identity.verdict,byLid.body.predictions.status,byLid.body.history.href,byLid.body.history.survivor],['found','present','/api/enrichment/history?filmId=film%3Atmdb%3A5','film:tmdb:5']);
+ // Requested by its canonical id: the same pointer.
  const byFilm=await read(file,'film:tmdb:5');
- assert.deepEqual([byFilm.body.history.status,byFilm.body.history.href],['unavailable',undefined]);
+ assert.deepEqual([byFilm.body.history.status,byFilm.body.history.href],['limited','/api/enrichment/history?filmId=film%3Atmdb%3A5']);
  // Test 18 / predictions none: no pointer under any authorized key and complete coverage.
  const none=world();
  const noneOut=await read(none,'tmdb_5');
  assert.deepEqual([noneOut.body.predictions.status,noneOut.body.predictions.reason,noneOut.body.predictions.current],['absent','none',[]]);
 }
 
-// Test 2 / 24: one Film with two authorized lids. One ratings fact reachable through both is counted once; differing current predictions and ratings are
-// conflict; history unavailable. A fact redirect reached from two seeds is counted once.
+// Test 2: one Film with two authorized lids. The rating is one row of the Film; differing current predictions are conflict; history is one pointer.
 {
  const file=world({lids:['a1','a2']});
  pointer(file,'a1',3);pointer(file,'a2',4);
  const out=await read(file,'tmdb_5');
  assert.equal(out.body.predictions.status,'conflict');
  assert.deepEqual(out.body.predictions.current.map(p=>p.storageId),['a1','a2']);
- assert.equal(out.body.personal.fields.rating.status,'present','one fact (tmdb-5) through three aliases is one value, not a conflict');
- assert.deepEqual(out.body.personal.fields.rating.storageIds,['a1','a2','tmdb_5']);
- assert.deepEqual([out.body.history.status,out.body.history.reason,out.body.history.href],['unavailable','history_migration_pending',undefined]);
- // Two distinct facts under two aliases with different ratings: conflict, both values with their storage ids, no winner.
- const split=world({lids:['b1','b2'],links:{'tmdb:5':'tmdb-5','letterboxd:b1':'tmdb-5','letterboxd:b2':'lb-b2'}});
- putRecord(split,'lb-b2',{letterboxd:'b2'});
- view(split,'b2','lb-b2',{watched:1,rating:2,known:1});
- const conflict=await read(split,'tmdb_5');
- assert.equal(conflict.body.personal.status,'conflict');
- assert.equal(conflict.body.personal.fields.rating.status,'conflict');
- assert.deepEqual(conflict.body.personal.fields.rating.values.map(v=>v.value).sort(),[2,4]);
+ assert.deepEqual(ratingOf(out.body),['present','present',4]);
+ assert.deepEqual([out.body.history.status,out.body.history.reason,out.body.history.href],['limited','history_on_demand','/api/enrichment/history?filmId=film%3Atmdb%3A5'],'several authorized lids: one pointer, the route reads every alias');
  // Equal predictions under two aliases with complete coverage follow C2: present, both storage ids listed.
  const equal=world({lids:['e1','e2']});pointer(equal,'e1',3);pointer(equal,'e2',3);
  const eq=await read(equal,'tmdb_5');
  assert.deepEqual([eq.body.predictions.status,eq.body.predictions.current.length],['present',2]);
- // Test 24: a fact redirect reached from two seeds is followed once and counted once.
- const redirected=world({lids:['r1'],links:{'tmdb:5':'old-1','letterboxd:r1':'old-1','letterboxd:zz':'new-1'},records:false});
- putRecord(redirected,'old-1',{letterboxd:'r1',tmdb:'5'},{redirectTo:'new-1'});
- putRecord(redirected,'new-1',{letterboxd:'zz'});
- const r=await read(redirected,'tmdb_5');
- assert.equal(r.body.predictions.coverage.candidates,1,'the alias of the redirect target is one candidate');
- assert.equal(r.body.predictions.coverage.reason,'unresolved_candidate');
- assert.equal(Object.keys(r.body.predictions.coverage.token.records).length,2,'each record once');
 }
 
 // Test 3: a rated-only Film with no shows: availability present with an empty current list; the Film is found.
@@ -182,37 +169,37 @@ function world({lids=['l5'],links=null,records=true}={}){
  assert.ok(!tvOut.body.predictions.current?.length,'nor its prediction');
 }
 
-// Test 4: left the Watchlist and re-added: the source follows the version; the Film is retained in between.
+// Test 4: left the Watchlist and re-added: the answer follows the Film's own row; the Film is retained in between.
 {
  const file=world();
- watchlist(file,['l5']);
- const in1=await read(file,'tmdb_5');
- assert.deepEqual([in1.body.watchlist.status,in1.body.watchlist.source.member,in1.body.watchlist.source.lids],['present',true,['l5']]);
- const v1=in1.body.watchlist.source.version;
- watchlist(file,['other']);
- const out=await read(file,'tmdb_5');
- assert.deepEqual([out.body.identity.verdict,out.body.watchlist.source.member],['found',false],'retained Film, proved not a member');
- watchlist(file,['l5','other']);
- const back=await read(file,'tmdb_5');
- assert.equal(back.body.watchlist.source.member,true);
- assert.equal(back.body.watchlist.source.version,v1+2);
+ for(const on of [true,false,true]){
+  member(file,on);
+  const out=await read(file,'tmdb_5');
+  assert.deepEqual([out.body.identity.verdict,out.body.watchlist.status,out.body.watchlist.member],['found','present',on]);
+ }
 }
 
-// Test 9: ratings domain held: personal unavailable; predictions keep authorized values with coverage incomplete (partial, or conflict when they disagree);
-// sections that do not depend on ratings are unaffected.
+// Test 9: the Personal stage held: personal unavailable; the sections that do not read it are unaffected. Before a recorded flip the predictions claim no
+// complete coverage: authorized values are returned as read, never a negative.
 {
  const file=world({lids:['h1','h2']});
  pointer(file,'h1',3);
- watchlist(file,['h1']);
- sqlite(file,"UPDATE ratings_domain_authority SET cutover='held' WHERE id=1");
+ member(file);
+ sqlite(file,"UPDATE personal_stage SET state='held' WHERE stage='A'");
  const out=await read(file,'tmdb_5');
- assert.deepEqual([out.body.personal.status,out.body.personal.reason],['unavailable','ratings_held']);
- assert.deepEqual([out.body.predictions.status,out.body.predictions.coverage.status,out.body.predictions.coverage.reason],['partial','incomplete','ratings_evidence_unavailable']);
- assert.deepEqual(out.body.predictions.current.map(p=>p.storageId),['h1'],'authorized values are returned as read');
- assert.equal(out.body.watchlist.source.member,true);
+ assert.deepEqual([out.body.personal.status,out.body.personal.reason],['unavailable','stage_not_open']);
+ assert.deepEqual([out.body.predictions.status,out.body.predictions.coverage.status,out.body.predictions.coverage.basis],['present','complete','film_claims']);
+ assert.equal(out.body.watchlist.member,true);
  assert.equal(out.body.availability.status,'present');
  pointer(file,'h2',4);
- assert.equal((await read(file,'tmdb_5')).body.predictions.status,'conflict','test 23: a known conflict is never erased by incomplete coverage');
+ assert.equal((await read(file,'tmdb_5')).body.predictions.status,'conflict');
+ const unflipped=world({lids:['h1','h2']});pointer(unflipped,'h1',3);preflip(unflipped);
+ const u=(await read(unflipped,'tmdb_5')).body;
+ assert.deepEqual(u.personal,PREFLIP_PERSONAL,'not even a row that says a rating is stated');
+ assert.deepEqual([u.predictions.status,u.predictions.coverage.status,u.predictions.coverage.reason],['partial','incomplete','ratings_evidence_unavailable']);
+ assert.deepEqual(u.predictions.current.map(p=>p.storageId),['h1'],'authorized values are returned as read');
+ pointer(unflipped,'h2',4);
+ assert.equal((await read(unflipped,'tmdb_5')).body.predictions.status,'conflict','test 23: a known conflict is never erased by incomplete coverage');
 }
 
 // AIR-648 acceptance regression: a historical Film with no canonical_revision row (implicit revision 0) is found with all sections, not canonical_read_unavailable.
@@ -240,19 +227,9 @@ function world({lids=['l5'],links=null,records=true}={}){
  const e2=moving(rows,t=>t.includes('FROM owner_review_entry'),()=>show(rows,'tmdb_5',3000));
  const o2=await readFilmAggregate(e2,'tmdb_5');
  assert.deepEqual([o2.body.availability.status,o2.body.availability.reason],['unavailable','generation_moved']);
- // Test 25: the link index changes during the read: personal and predictions unavailable generation_moved; other sections stay.
- const link=world();pointer(link,'l5',3);
- const e3=moving(link,t=>t.includes('FROM prediction_pointer'),()=>putLinks(link,{'tmdb:5':'tmdb-5','letterboxd:l5':'tmdb-5','letterboxd:x9':'tmdb-5'}));
- const o3=await readFilmAggregate(e3,'tmdb_5');
- assert.deepEqual([o3.body.personal.status,o3.body.personal.reason,o3.body.predictions.status,o3.body.predictions.reason],['unavailable','generation_moved','unavailable','generation_moved']);
- assert.equal(o3.body.availability.status,'present');
- // Test 15b: a fact record's content changes without a marker move (a direct etag change): the ratings sections fail.
- const rec=world();
- const e4=moving(rec,t=>t.includes('FROM prediction_pointer'),()=>putRecord(rec,'tmdb-5',{letterboxd:'l5',tmdb:'5'},{note:'x'}));
- assert.equal((await readFilmAggregate(e4,'tmdb_5')).body.personal.reason,'generation_moved');
  // Test 15b: a prediction pointer content changes without a generation move.
  const pc=world();pointer(pc,'l5',3);
- const e5=moving(pc,t=>t.includes('FROM watchlist_authority'),()=>pointer(pc,'l5',3,{sha:'e'.repeat(64)}));
+ const e5=moving(pc,t=>t.includes('FROM watchlist_membership_authority'),()=>pointer(pc,'l5',3,{sha:'e'.repeat(64)}));
  assert.deepEqual([(await readFilmAggregate(e5,'tmdb_5')).body.predictions.reason],['generation_moved']);
  // Test 25 (G1): a canonical claim changes during the read: 503 identity_moved, no section.
  const id=world();
@@ -261,7 +238,7 @@ function world({lids=['l5'],links=null,records=true}={}){
  assert.deepEqual([o6.http,o6.body.identity.reason,Object.keys(o6.body).sort()],[503,'identity_moved',['contract','identity']]);
  // Test 8 for the full aggregate: a merge during the sections.
  const merge=world();film(merge,'film:other:1');
- const e7=moving(merge,t=>t.includes('FROM watchlist_authority'),()=>sqlite(merge,`INSERT INTO film_redirect VALUES ('film:tmdb:5','film:other:1','${AT}')`));
+ const e7=moving(merge,t=>t.includes('FROM watchlist_membership_authority'),()=>sqlite(merge,`INSERT INTO film_redirect VALUES ('film:tmdb:5','film:other:1','${AT}')`));
  assert.deepEqual([(await readFilmAggregate(e7,'tmdb_5')).http],[503]);
 }
 
@@ -290,7 +267,7 @@ function world({lids=['l5'],links=null,records=true}={}){
  assert.equal((await read(merged,'film:old:5')).body.display.fields.title.status,'conflict','two owner values: no winner');
  assert.equal((await read(merged,'tmdb_5')).body.display.fields.title.status,'conflict','also from the survivor alias');
  // Test 11.
- const e=env(file,{onQuery:text=>{if(text.includes('FROM ratings_document WHERE part=0'))ownerTitle(file,'k1','film:tmdb:5','Changed');}});
+ const e=env(file,{onQuery:((afterReads)=>text=>{if(afterReads(text))ownerTitle(file,'k1','film:tmdb:5','Changed');})(afterReadsOf())});
  const moved=await readFilmAggregate(e,'tmdb_5');
  assert.deepEqual([moved.http,moved.body.display.status,moved.body.display.reason],[200,'unavailable','generation_moved']);
  assert.equal(moved.body.predictions.status,'absent');
@@ -318,7 +295,7 @@ function world({lids=['l5'],links=null,records=true}={}){
   assert.deepEqual(items.slice(0,5).map(item=>[item.role,item.ordinal,item.name]),[['director',0,'Director Alias'],['actor',0,'Localized'],['actor',1,'Alpha'],['actor',2,null],['actor',3,null]],'director first, localized wins, deterministic alias, unnamed and whitespace-only stay with a null name');
   assert.equal(items.length,CREDITS_MAX);
   // The after-read fence covers the consumed NAME evidence too: an alias that changes between the two reads of the section is generation_moved.
-  const fenced=env(big,{onQuery:text=>{if(text.includes('FROM ratings_document WHERE part=0'))sqlite(big,"UPDATE person_alias SET value='Changed Alias' WHERE person_id='person:director/dir'");}});
+  const fenced=env(big,{onQuery:((afterReads)=>text=>{if(afterReads(text))sqlite(big,"UPDATE person_alias SET value='Changed Alias' WHERE person_id='person:director/dir'");})(afterReadsOf())});
   const moved=await readFilmAggregate(fenced,'tmdb_5');
   assert.deepEqual([moved.body.display.status,moved.body.display.reason],['unavailable','generation_moved'],'a changed consumed name is caught by the after-read fence');
  }
@@ -345,7 +322,7 @@ function world({lids=['l5'],links=null,records=true}={}){
   assert.deepEqual(names(canonical),[[H,0,'Клинт Иствуд!'],[B,1,'Gene Hackman']],'canonical mode: one credit per holder, the member owner name, missing displays the original');
   assert.equal(canonical.body.display.credits.status,'present');
   // the after-read fence covers the member facts the canonical name consumed
-  const fenced=env(can,{onQuery:text=>{if(text.includes('FROM ratings_document WHERE part=0'))sqlite(can,`UPDATE person_dimension SET value='Другое' WHERE person_id='${M}'`);}});
+  const fenced=env(can,{onQuery:((afterReads)=>text=>{if(afterReads(text))sqlite(can,`UPDATE person_dimension SET value='Другое' WHERE person_id='${M}'`);})(afterReadsOf())});
   const moved=await readFilmAggregate(fenced,'tmdb_5');
   assert.deepEqual([moved.body.display.status,moved.body.display.reason],['unavailable','generation_moved'],'a changed member fact is caught by the after-read fence');
   sqlite(can,`UPDATE person_dimension SET value='Клинт Иствуд!' WHERE person_id='${M}'`);
@@ -358,57 +335,21 @@ function world({lids=['l5'],links=null,records=true}={}){
  }
 }
 
-// Test 13: a stale membership projection (drained effects with an owed per-Film write): lag true, source.member from the source authority.
+// Watchlist (amendment of 2026-12-23): in or not in by `film.id`. Listed or unresolved Letterboxd ids, the Watchlist source authority and the number of lids change nothing;
+// only a relation without its ADR 0203 writer marker is unavailable.
 {
- const file=world();
- watchlist(file,['l5']);
- const out=await read(file,'tmdb_5');
- assert.deepEqual([out.body.watchlist.source.member,out.body.watchlist.projection.member,out.body.watchlist.lag],[true,false,true]);
- assert.equal(out.body.watchlist.projection.authority,'producer');
- sqlite(file,`INSERT INTO watchlist_film (film_id,updated_at) VALUES ('film:tmdb:5','${AT}')`);
- const synced=await read(file,'tmdb_5');
- assert.deepEqual([synced.body.watchlist.projection.member,synced.body.watchlist.lag],[true,false]);
- // Effects not drained for the current version: lag, even when the per-Film rows agree.
- watchlist(file,['l5','x'],{drained:false});
- assert.equal((await read(file,'tmdb_5')).body.watchlist.lag,true);
- // The projection never strengthens the source: producer mode with a projected row and a source that cannot prove membership stays unknown.
+ const answer=async(f,id='tmdb_5')=>{const b=(await read(f,id)).body.watchlist;return [b.status,b.member??null,b.reason??null];};
+ const file=world();watchlist(file,['l5'],{drained:false});
+ assert.deepEqual(await answer(file),['present',false,null],'a listed lid of the Film does not make it a member');
+ member(file);
+ sqlite(file,`INSERT INTO watchlist_admission_pending (lid,first_seen_snapshot_id,first_seen_version,state,attempts,updated_at) VALUES ('other','s',1,'terminal',9,'${AT}')`);
  sqlite(file,"UPDATE watchlist_authority SET mode='epg' WHERE id=1");
- const epg=await read(file,'tmdb_5');
- assert.deepEqual([epg.body.watchlist.source.member,epg.body.watchlist.source.reason,epg.body.watchlist.projection.member],['unknown','source_epg_mode',true]);
-}
-
-// Test 14: the Watchlist negative proof: each unsettled state gives member unknown with its reason, never false.
-{
- const base=()=>{const f=world();watchlist(f,['other','other2']);return f;};
- const member=async(f,id='tmdb_5')=>{const b=(await read(f,id)).body.watchlist.source;return [b.member,b.reason??null];};
- assert.deepEqual(await member(base()),[false,null],'complete snapshot, every lid checked, nothing unsettled: false');
- // Empty alias set: a Film with only a TV identity.
- const tv=blank();film(tv,'film:tv:9',[['tmdb_tv','9']]);watchlist(tv,['other']);
- assert.deepEqual(await member(tv,'tmdb_tv:9'),['unknown','no_verified_alias']);
- const epg=base();sqlite(epg,"UPDATE watchlist_authority SET mode='epg' WHERE id=1");
- assert.deepEqual(await member(epg),['unknown','source_epg_mode']);
- // A pending admission in backoff (not yet due) for an unrelated listed lid.
- const backoff=base();sqlite(backoff,`INSERT INTO watchlist_admission_pending (lid,first_seen_snapshot_id,first_seen_version,state,attempts,next_retry_at,updated_at) VALUES ('other','s',1,'pending',3,'2099-01-01T00:00:00.000Z','${AT}')`);
- assert.deepEqual(await member(backoff),['unknown','unresolved_listed_ids']);
- const terminal=base();sqlite(terminal,`INSERT INTO watchlist_admission_pending (lid,first_seen_snapshot_id,first_seen_version,state,attempts,updated_at) VALUES ('other2','s',1,'terminal',9,'${AT}')`);
- assert.deepEqual(await member(terminal),['unknown','unresolved_listed_ids']);
- // Resolved and superseded admissions settle.
- const resolved=base();sqlite(resolved,`INSERT INTO watchlist_admission_pending (lid,first_seen_snapshot_id,first_seen_version,state,attempts,updated_at) VALUES ('other','s',1,'resolved',1,'${AT}'),('other2','s',1,'superseded',1,'${AT}')`);
- assert.deepEqual(await member(resolved),[false,null]);
- // A handoff row of any due time and attempt count.
- for(const [state,due] of [['pending','2099-01-01T00:00:00.000Z'],['pending',null],['terminal',null]]){
-  const handoff=base();sqlite(handoff,`INSERT INTO watchlist_membership_handoff (lid,first_version,state,attempts,next_retry_at,updated_at) VALUES ('other',1,'${state}',0,${q(due)},'${AT}')`);
-  assert.deepEqual(await member(handoff),['unknown','unresolved_listed_ids'],state);
- }
- // Incomplete snapshot: a member row missing for the recorded count.
- const incomplete=base();sqlite(incomplete,"DELETE FROM watchlist_member WHERE lid='other2'");
- assert.deepEqual(await member(incomplete),['unknown','snapshot_incomplete']);
- // No snapshot at all.
- const empty=world();
- assert.deepEqual(await member(empty),['unknown','snapshot_incomplete']);
- // Held writes are not served.
- const held=base();sqlite(held,"UPDATE watchlist_authority SET writes='held' WHERE id=1");
- assert.deepEqual(await member(held),['unknown','source_held']);
+ assert.deepEqual(await answer(file),['present',true,null]);
+ assert.equal((await read(file,'tmdb_5')).body.watchlist.authority,'producer');
+ const tv=blank();film(tv,'film:tv:9',[['tmdb_tv','9']]);
+ assert.deepEqual(await answer(tv,'tmdb_tv:9'),['present',false,null],'a Film without a Letterboxd id is not unknown');
+ sqlite(file,'DROP TRIGGER IF EXISTS watchlist_membership_authority_required; DELETE FROM watchlist_membership_authority');
+ assert.deepEqual(await answer(file),['unavailable',null,'watchlist_unavailable']);
 }
 
 // Test 15: budgets. Identity fan-out: 409 with no section. The statement limit: unread sections unavailable budget_exceeded, the identity capture still
@@ -417,14 +358,14 @@ function world({lids=['l5'],links=null,records=true}={}){
  const file=world();pointer(file,'l5',3);watchlist(file,['l5']);
  let fullStatements=null;
  for(let limit=4;limit<=REQUEST_STATEMENT_BUDGET;limit++){
-  const e=env(file);
+  const e=counted_(file);
   const out=await readFilmAggregate(e,'tmdb_5',{budgetLimit:limit});
-  assert.ok(e.calls.queries+e.calls.statements<=limit,limit+': '+(e.calls.queries+e.calls.statements));
+  assert.ok(e.spent()<=limit,limit+': '+e.spent());
   if(out.http!==200){assert.deepEqual([out.http,out.body.identity.reason,Object.keys(out.body).sort()],[503,'budget_exceeded',['contract','identity']]);continue;}
   for(const name of ['display','watchlist','availability','personal','predictions']){
    const section=out.body[name];
    assert.ok(section&&section.status,name+' always reported');
-   if(section.status==='unavailable')assert.ok(['budget_exceeded'].includes(section.reason),limit+' '+name+' '+section.reason);
+   if(section.status==='unavailable')assert.equal(section.reason,'budget_exceeded',limit+' '+name+' '+section.reason);
    assert.notEqual(section.status,'absent',limit+' '+name+': never a negative under a budget');
   }
   if(out.body.predictions.status==='present'&&fullStatements===null)fullStatements=limit;
@@ -434,9 +375,9 @@ function world({lids=['l5'],links=null,records=true}={}){
  if(process.env.FILM_AGGREGATE_REPORT)console.log('statements',full.calls.queries);
  // Shows over the cap.
  const many=world();
- for(let i=0;i<=CURRENT_SHOWS_MAX;i++)show(many,'l5',1000+i);
+ for(let i=0;i<=AVAILABILITY_READ_PER_FILM_MAX;i++)show(many,'l5',1000+i);
  const shows=await read(many,'tmdb_5');
- assert.deepEqual([shows.body.availability.status,shows.body.availability.current.length,shows.body.availability.reason],['partial',CURRENT_SHOWS_MAX,'shows_limit']);
+ assert.deepEqual([shows.body.availability.status,shows.body.availability.current.length,shows.body.availability.reason],['partial',AVAILABILITY_READ_PER_FILM_MAX,'shows_limit']);
  // More than 8 authorized lids: partial, budget_exceeded, never none.
  const lids=Array.from({length:9},(_,i)=>'m'+i);
  const wide=world({lids});
@@ -460,134 +401,23 @@ function world({lids=['l5'],links=null,records=true}={}){
  assert.deepEqual([out.http,Object.keys(out.body).sort()],[503,['contract','identity']]);
 }
 
-// Test 16: a missing domain row for one alias only: the section is partial and the other alias's facts stay.
+// Coverage follows the Film's own claims: a key no claim authorizes is never read, a promoted (trusted) claim is, an untrusted claim is refused by the resolver.
 {
- const file=world({lids:['p1','p2']});
- sqlite(file,"DELETE FROM ratings_view WHERE alias_id='p2'");
- const out=await read(file,'tmdb_5');
- assert.equal(out.body.personal.status,'partial');
- assert.deepEqual(out.body.personal.missingAliases,['p2']);
- assert.deepEqual(out.body.personal.fields.rating.values.map(v=>v.value),[4]);
- // watched:false only from watched=0 rows over every alias with complete coverage; a missing row never gives false.
- const not=world();view(not,'tmdb_5','tmdb-5',{watched:0,known:1});view(not,'l5','tmdb-5',{watched:0,known:1});
- const n1=await read(not,'tmdb_5');
- assert.deepEqual([n1.body.personal.fields.watched.status,n1.body.personal.fields.watched.value],['present',false]);
- assert.equal(n1.body.personal.fields.rating.status,'absent','a known null rating over every alias is no rating');
- sqlite(not,"DELETE FROM ratings_view WHERE alias_id='l5'");
- assert.equal((await read(not,'tmdb_5')).body.personal.fields.watched.status,'partial');
-}
-
-// Tests 19-23: candidate coverage. A candidate key is never attributed; unproved coverage never yields none or "no conflict"; a known conflict is kept.
-{
- // 19: a bridge-only pointer, no authorized key carries a pointer: partial, unresolved_candidate, the candidate's value is not returned.
- const bridge=world({links:{'tmdb:5':'tmdb-5','letterboxd:l5':'tmdb-5','letterboxd:hist1':'tmdb-5'}});
+ const bridge=world();
  pointer(bridge,'hist1',4.5);
  const b=await read(bridge,'tmdb_5');
- assert.deepEqual([b.body.predictions.status,b.body.predictions.coverage.reason,b.body.predictions.current],['partial','unresolved_candidate',[]]);
- assert.ok(!JSON.stringify(b.body.predictions).includes('4.5'),'the candidate value is never returned');
- assert.deepEqual(b.body.predictions.coverage.notes,[{candidate:'letterboxd:hist1',state:'unresolved'}]);
- assert.equal(b.body.personal.status,'partial','personal is never complete with an unresolved candidate');
- assert.deepEqual([b.body.personal.fields.rating.status,b.body.personal.fields.rating.values.map(v=>v.value)],['partial',[4]],'no single current value while a candidate is unresolved');
- // 20: an authorized pointer plus an unresolved candidate, equal or different value: partial, never a silent single value.
- for(const value of [3,4]){
-  const f=world({links:{'tmdb:5':'tmdb-5','letterboxd:l5':'tmdb-5','letterboxd:hist2':'tmdb-5'}});
-  pointer(f,'l5',3);pointer(f,'hist2',value);
-  const o=await read(f,'tmdb_5');
-  assert.deepEqual([o.body.predictions.status,o.body.predictions.current.map(p=>p.storageId)],['partial',['l5']],String(value));
- }
- // A candidate settled elsewhere by another Film's single trusted claim: coverage complete.
- const settled=world({links:{'tmdb:5':'tmdb-5','letterboxd:l5':'tmdb-5','letterboxd:own2':'tmdb-5'}});
- film(settled,'film:other:2',[['letterboxd','own2']]);
- const s=await read(settled,'tmdb_5');
- assert.deepEqual([s.body.predictions.coverage.status,s.body.predictions.status],['complete','absent']);
- // ... but not when that claim is untrusted, conflicting, competing, on a redirect source, or a retired movie id.
- const unsettle=[
-  f=>{film(f,'film:other:2',[['letterboxd','own2',0]]);},
-  f=>{film(f,'film:other:2',[['letterboxd','own2',1,1]]);},
-  f=>{film(f,'film:other:2',[['letterboxd','own2']]);film(f,'film:other:3',[['letterboxd','own2',0]]);},
-  f=>{film(f,'film:other:2',[['letterboxd','own2']]);film(f,'film:other:4');sqlite(f,`INSERT INTO film_redirect VALUES ('film:other:2','film:other:4','${AT}')`);},
- ];
- for(const [i,setup] of unsettle.entries()){
-  const f=world({links:{'tmdb:5':'tmdb-5','letterboxd:l5':'tmdb-5','letterboxd:own2':'tmdb-5'}});setup(f);
-  assert.equal((await read(f,'tmdb_5')).body.predictions.coverage.reason,'unresolved_candidate','unsettled '+i);
- }
- const retiredMovie=world({links:{'tmdb:5':'tmdb-5','letterboxd:l5':'tmdb-5','tmdb:77':'tmdb-5'}});
- film(retiredMovie,'film:other:77',[['tmdb','77'],['letterboxd','lx']]);retire(retiredMovie,'film:other:77','77','7700','lx');
- assert.equal((await read(retiredMovie,'tmdb_5')).body.predictions.coverage.reason,'unresolved_candidate','a retired movie claim proves no ownership');
- // The settlement is revalidated after the reads: a competing claim appearing mid-read fails the ratings sections.
- const mid=world({links:{'tmdb:5':'tmdb-5','letterboxd:l5':'tmdb-5','letterboxd:own2':'tmdb-5'}});
- film(mid,'film:other:2',[['letterboxd','own2']]);film(mid,'film:other:5');
- const e=env(mid,{onQuery:t=>{if(t.includes('FROM prediction_pointer'))claim(mid,'film:other:5','letterboxd','own2',0);}});
- const o=await readFilmAggregate(e,'tmdb_5');
- assert.deepEqual([o.body.predictions.status,o.body.predictions.reason],['unavailable','generation_moved']);
- // 21: after a fully proved ADR 0184 promotion in the fixture (the key is a trusted claim of the survivor): authorized; different values give conflict.
- const promoted=world({lids:['l5','hist3'],links:{'tmdb:5':'tmdb-5','letterboxd:l5':'tmdb-5','letterboxd:hist3':'tmdb-5'}});
+ assert.deepEqual([b.body.predictions.status,b.body.predictions.coverage.status,b.body.predictions.current],['absent','complete',[]]);
+ assert.ok(!JSON.stringify(b.body.predictions).includes('4.5'),'an unauthorized value is never returned');
+ const promoted=world({lids:['l5','hist3']});
  pointer(promoted,'l5',3);pointer(promoted,'hist3',4);
  const p=await read(promoted,'tmdb_5');
  assert.deepEqual([p.body.predictions.status,p.body.predictions.coverage.status],['conflict','complete']);
- // ... a promotion that did not happen (untrusted claim of the survivor) is no authorization: the resolver refuses the unsettled claim.
- const failed=world({links:{'tmdb:5':'tmdb-5','letterboxd:l5':'tmdb-5','letterboxd:hist4':'tmdb-5'}});
+ const failed=world();
  claim(failed,'film:tmdb:5','letterboxd','hist4',0);
  assert.deepEqual([(await read(failed,'tmdb_5')).http],[409]);
- // 23: a known conflict between two authorized pointers while coverage is incomplete: conflict, not partial.
- const known=world({lids:['k1','k2'],links:{'tmdb:5':'tmdb-5','letterboxd:k1':'tmdb-5','letterboxd:k2':'tmdb-5','letterboxd:hist5':'tmdb-5'}});
- pointer(known,'k1',2);pointer(known,'k2',5);
- const k=await read(known,'tmdb_5');
- assert.deepEqual([k.body.predictions.status,k.body.predictions.coverage.status],['conflict','incomplete']);
-}
-
-// Test 22: every incomplete-coverage cause gives its reason and never none.
-{
- const reason=async(f,id='tmdb_5')=>{const o=(await read(f,id)).body.predictions;assert.notEqual(o.status,'absent');return o.coverage.reason;};
- // Empty seed set: a TV-only Film (no lid, no movie claim).
- const tv=blank();film(tv,'film:tv:3',[['tmdb_tv','3']]);putLinks(tv,{});
- assert.equal((await read(tv,'tmdb_tv:3')).body.predictions.status,'unknown','no authorized storage id: unknown, never none');
- // A seed missing from the index.
- assert.equal(await reason(world({links:{'tmdb:5':'tmdb-5'}})),'seed_absent_unproved');
- // Missing link document.
- const missing=world();sqlite(missing,"DELETE FROM ratings_document WHERE key='letterboxd/facts/links.json'");
- assert.equal(await reason(missing),'ratings_evidence_unavailable');
- // Unreadable link document (etag does not match its text).
- const bad=world();sqlite(bad,"UPDATE ratings_document SET body=body||' ' WHERE key='letterboxd/facts/links.json'");
- assert.equal(await reason(bad),'ratings_evidence_unavailable');
- // Missing fact record.
- assert.equal(await reason(world({records:false})),'ratings_evidence_unavailable');
- // More than 40 parts: refused BEFORE the document is materialized (no read of its parts).
- const big=world();
- const index={'tmdb:5':'tmdb-5','letterboxd:l5':'tmdb-5'};
- for(let i=0;i<300;i++)index['letterboxd:pad'+i]='lb-pad'+i;
- putDocument(big,'letterboxd/facts/links.json',index,{partBytes:Math.ceil(JSON.stringify(index).length/(LINK_DOCUMENT_MAX_PARTS+1))});
- let partsRead=0;
- const e=env(big,{onQuery:t=>{if(t.includes('SELECT key,part,body,etag')&&t.includes('links.json'))partsRead++;}});
- const o=await readFilmAggregate(e,'tmdb_5');
- assert.deepEqual([o.body.predictions.coverage.reason,partsRead],['discovery_cap',0]);
- // More than 50 000 entries walked.
- const wide=world();
- const huge={'tmdb:5':'tmdb-5','letterboxd:l5':'tmdb-5'};
- for(let i=0;i<LINK_INDEX_MAX_ENTRIES;i++)huge['x:'+i]='y';
- putDocument(wide,'letterboxd/facts/links.json',huge,{partBytes:60000});
- assert.equal(await reason(wide),'discovery_cap');
- // More than 4 fact records: five distinct seed keys.
- const records=world({lids:['f1','f2','f3','f4'],links:{'tmdb:5':'k0','letterboxd:f1':'k1','letterboxd:f2':'k2','letterboxd:f3':'k3','letterboxd:f4':'k4'},records:false});
- for(const key of ['k0','k1','k2','k3','k4'])putRecord(records,key,{letterboxd:'f1'});
- assert.equal(FACT_RECORDS_MAX,4);
- assert.equal(await reason(records),'discovery_cap');
- // More than 8 candidates.
- const crowd={'tmdb:5':'tmdb-5','letterboxd:l5':'tmdb-5'};
- for(let i=0;i<=CANDIDATES_MAX;i++)crowd['letterboxd:c'+i]='tmdb-5';
- assert.equal(await reason(world({links:crowd})),'discovery_cap');
- // A held ratings domain.
- const held=world();sqlite(held,"UPDATE ratings_domain_authority SET cutover='held' WHERE id=1");
- assert.equal(await reason(held),'ratings_evidence_unavailable');
- // A redirect chain longer than one hop.
- const chained=world({links:{'tmdb:5':'a','letterboxd:l5':'a'},records:false});
- putRecord(chained,'a',{letterboxd:'l5',tmdb:'5'},{redirectTo:'b'});putRecord(chained,'b',{letterboxd:'l5'},{redirectTo:'c'});putRecord(chained,'c',{letterboxd:'l5'});
- assert.equal(await reason(chained),'discovery_cap');
- // A mid-migration record counts both sides.
- const migrating=world({links:{'tmdb:5':'m1','letterboxd:l5':'m1','letterboxd:side':'m2'},records:false});
- putRecord(migrating,'m1',{letterboxd:'l5',tmdb:'5'},{migrating:{to:'m2'}});putRecord(migrating,'m2',{letterboxd:'side'});
- const m=await read(migrating,'tmdb_5');
- assert.deepEqual([m.body.predictions.coverage.reason,m.body.predictions.coverage.notes],['unresolved_candidate',[{candidate:'letterboxd:side',state:'unresolved'}]]);
+ // A TV-only Film (no lid, no movie claim): no authorized storage id is `unknown`, never `none`.
+ const tv=blank();film(tv,'film:tv:3',[['tmdb_tv','3']]);
+ assert.equal((await read(tv,'tmdb_tv:3')).body.predictions.status,'unknown');
 }
 
 // Identity verdicts other than found/redirected return no section (invariant 5), through the full aggregate.
@@ -603,7 +433,7 @@ function world({lids=['l5'],links=null,records=true}={}){
 // Test 17: the dormant route is a pure read (ADR 0107): GET and HEAD of every verdict write nothing (database byte-identical, every executed statement is
 // a SELECT), touch neither R2 nor the network; other methods are 405 and write nothing. The sections' binding refuses any non-SELECT before it runs.
 {
- const file=world({links:{'tmdb:5':'tmdb-5','letterboxd:l5':'tmdb-5','letterboxd:hist1':'tmdb-5'}});
+ const file=world();
  pointer(file,'l5',3);watchlist(file,['l5']);show(file,'l5',1000);metadata(file,'film:tmdb:5',{year:2001});
  const before=fileSha(file),executed=[],stats={read:0,written:0};
  const e=env(file,{onQuery:t=>executed.push(t),rowStats:stats});
@@ -635,243 +465,65 @@ function world({lids=['l5'],links=null,records=true}={}){
 
 // Registered (AIR-648 activation PR): the Worker routes exactly ONE path to the handler, through `filmAggregateInternalRoute` (the Worker-side Access check, then FilmAggregateRoute.handleFilmAggregateRoute); no other
 // src module imports the aggregate, no public consumer names the path, and the bundle holds the route string once in the router besides the aggregate's own constant. tests/film-aggregate-route-audit.mjs audits the registered route.
+// film-page-sections.js (AIR-649) takes only the pure `aliases` of a resolution, never the aggregate read.
+// admin-live-reader.js (AIR-1023, ADR 0273, not bundled) takes only the pure typed-id grammar `parseTypedFilmId` from the resolver.
+// film-prediction-availability-provider.js (AIR-854, dormant) takes only the redirect depth bound from film-aggregate-resolver.js, as availability-reader.js does; it does not import the aggregate.
 {
  const build=fs.readFileSync('build.mjs','utf8');
  assert.ok(build.includes('scopedFilmAggregate()'),'the bundle scopes the aggregate through the one scoped helper');
  for(const name of ['film-readiness','film-readiness-composition'])assert.ok(!build.includes("src/"+name+".js"),name+' stays out of the bundle');
- for(const name of fs.readdirSync('src').filter(f=>f.endsWith('.js')&&f!=='worker.js'&&f!=='film-aggregate.js'&&f!=='prediction-view-reader.js'&&f!=='film-aggregate-resolver.js'&&f!=='availability-binding.js'&&f!=='availability-reader.js'&&f!=='film-history-aggregate.js'&&f!=='film-history-sources.js'&&f!=='film-readiness-composition.js'&&f!=='film-readiness-reader.js'&&f!=='film-aggregate-route.js'&&f!=='prediction-identity-reader.js'&&f!=='catalog-film-aggregate.js'&&f!=='prediction-coverage-reader.js'&&f!=='prediction-commit-fence.js'&&f!=='film-detail-route.js'&&f!=='film-search-reader.js'&&f!=='ratings-film-labels.js'))
-  assert.ok(!/film-aggregate/.test(fs.readFileSync('src/'+name,'utf8')),name+' must not import the aggregate');
- const consumer=fs.readFileSync('src/catalog-film-aggregate.js','utf8');
- assert.ok(!/from\s+['"]\.\/film-aggregate/.test(consumer),'the film-page consumer names the contract and does not import the aggregate module');
+ for(const name of fs.readdirSync('src').filter(f=>f.endsWith('.js')&&f!=='worker.js'&&f!=='film-aggregate.js'&&f!=='film-page-sections.js'&&f!=='prediction-view-reader.js'&&f!=='film-aggregate-resolver.js'&&f!=='availability-binding.js'&&f!=='availability-reader.js'&&f!=='film-prediction-availability-provider.js'&&f!=='film-history-aggregate.js'&&f!=='film-history-sources.js'&&f!=='film-readiness-composition.js'&&f!=='film-readiness-reader.js'&&f!=='film-aggregate-route.js'&&f!=='prediction-identity-reader.js'&&f!=='prediction-coverage-reader.js'&&f!=='prediction-commit-fence.js'&&f!=='film-detail-route.js'&&f!=='film-search-reader.js'&&f!=='ratings-film-labels.js'))
+  assert.ok(!(name==='admin-live-reader.js'?/film-aggregate(?!-resolver)/:/film-aggregate/).test(fs.readFileSync('src/'+name,'utf8')),name+' must not import the aggregate');
  const worker=fs.readFileSync('src/worker.js','utf8');
  const count=text=>text.split(FILM_AGGREGATE_ROUTE).length-1;
  assert.equal(count(worker),1,'the Worker names the internal film aggregate path once, in its dispatch');
  assert.equal(worker.split('handleFilmAggregateRoute(').length-1,1,'one registration of the route handler');
  assert.ok(worker.includes("if(url.pathname==='"+FILM_AGGREGATE_ROUTE+"')return await filmAggregateInternalRoute(request,env);"),'the exact path, nothing broader');
  assert.ok(!worker.includes('handleFilmAggregateRequest')&&!worker.includes('readFilmAggregate'),'the router never calls the readiness-less handler');
- if(fs.existsSync('dist/server/index.js')){
-  const bundle=fs.readFileSync('dist/server/index.js','utf8');
+ {
+  const bundle=fs.readFileSync(workerBundle().index,'utf8');
   assert.equal(count(bundle),count(fs.readFileSync('src/film-aggregate.js','utf8'))+1,'the built bundle holds the route string in the aggregate scope and in the one dispatch');
  }
 }
 
-// ---- Review of PR #1004 (owner review at 85783f2f): counterexamples, each as a regression ----
-const putRaw=(file,key,text,partBytes=60000)=>{
- const etag=sha256(text),parts=[];
- for(let at=0;at<text.length;at+=partBytes)parts.push(text.slice(at,at+partBytes));
- sqlite(file,`DELETE FROM ratings_document WHERE key=${q(key)};`+parts.map((body,part)=>`INSERT INTO ratings_document (key,part,body,etag,updated_at) VALUES (${q(key)},${part},${q(body)},${q(etag)},${q(AT)});`).join(''));
-};
-const BASE_INDEX={'tmdb:5':'tmdb-5','letterboxd:l5':'tmdb-5'};
-const padded=(value,size)=>{const text=JSON.stringify(value);assert.ok(text.length<=size);return text+' '.repeat(size-text.length);};
-// A binding that logs how many PART ROWS (rows that carry a body) each bounded-document statement returned: what the Worker materializes.
-function loggedEnv(file,options){
- const e=env(file,options),log=[];
- const DB={calls:e.DB.calls,prepare(sql){const base=e.DB.prepare(sql);return {bind(...params){const st=base.bind(...params);return {text:st.text,first:()=>st.first(),run:()=>st.run(),async all(){const r=await st.all();if(sql.startsWith('WITH g AS'))log.push({text:st.text,bodies:(r.results||[]).filter(x=>x.part!=null).length});return r;}};}};},batch:x=>e.DB.batch(x)};
- return {env:{...e,DB},log};
-}
 const coverageOf=out=>out.body.predictions.coverage;
 
-// P1 (review 1): the link-document bound is enforced in the statement that materializes it, at the exact boundary, also against a replacement.
-{
- // Exactly 40 parts and exactly 2 400 000 bytes: inside the bound, coverage complete.
- const exact=world();putRaw(exact,'letterboxd/facts/links.json',padded(BASE_INDEX,LINK_DOCUMENT_MAX_PARTS*60000));
- assert.equal(rows_(exact,"SELECT COUNT(*) n FROM ratings_document WHERE key='letterboxd/facts/links.json'"),LINK_DOCUMENT_MAX_PARTS);
- const inside=loggedEnv(exact);
- const ok=await readFilmAggregate(inside.env,'tmdb_5');
- assert.equal(coverageOf(ok).status,'complete');
- assert.equal(inside.log.find(l=>l.text.includes('links.json')).bodies,LINK_DOCUMENT_MAX_PARTS,'the 40 parts are read');
- // One byte more: a 41st part. Over the part cap: nothing is materialized.
- const parts=world();putRaw(parts,'letterboxd/facts/links.json',padded(BASE_INDEX,LINK_DOCUMENT_MAX_PARTS*60000+1));
- // 40 parts but one byte over the byte cap (parts of 60 001 bytes).
- const bytes=world();putRaw(bytes,'letterboxd/facts/links.json',padded(BASE_INDEX,LINK_DOCUMENT_MAX_PARTS*60001),60001);
- assert.equal(rows_(bytes,"SELECT COUNT(*) n FROM ratings_document WHERE key='letterboxd/facts/links.json'"),LINK_DOCUMENT_MAX_PARTS);
- for(const [name,file] of [['parts',parts],['bytes',bytes]]){
-  const logged=loggedEnv(file);
-  const out=await readFilmAggregate(logged.env,'tmdb_5');
-  assert.deepEqual([name,coverageOf(out).status,coverageOf(out).reason,out.body.predictions.status],[name,'incomplete','discovery_cap','partial']);
-  assert.equal(logged.log.find(l=>l.text.includes('links.json')).bodies,0,name+': no part of an over-cap document is returned to the Worker');
- }
- // A valid LARGER document replaces the small one between the marker read and the document read: it is never materialized and never certified.
- const race=world();
- let replaced=false;
- const logged=loggedEnv(race,{onQuery:text=>{if(!replaced&&text.startsWith('WITH g AS')&&text.includes('links.json')){replaced=true;putRaw(race,'letterboxd/facts/links.json',padded(BASE_INDEX,(LINK_DOCUMENT_MAX_PARTS+1)*60000));}}});
- const raced=await readFilmAggregate(logged.env,'tmdb_5');
- assert.ok(replaced);
- assert.deepEqual([coverageOf(raced).status,coverageOf(raced).reason],['incomplete','discovery_cap']);
- assert.equal(logged.log.find(l=>l.text.includes('links.json')).bodies,0);
- assert.equal(raced.body.predictions.status,'partial');
- // A replacement that stays inside the bound but arrives after the read is caught by the after-statement (etag): generation_moved, never complete.
- const late=world();pointer(late,'l5',3);
- const e=env(late,{onQuery:text=>{if(text.includes('FROM prediction_pointer')&&!text.includes('MARK'))putRaw(late,'letterboxd/facts/links.json',padded(BASE_INDEX,70000),60000);}});
- const lateOut=await readFilmAggregate(e,'tmdb_5');
- assert.equal(lateOut.body.predictions.reason,'generation_moved');
-}
-function rows_(file,text){const r=sqliteSync(['-json',file],{input:text+';',encoding:'utf8'});return JSON.parse(r.stdout.trim())[0].n;}
-
-// P1 (review 1): the fact-record walk validates shape, key and edges, tracks every root's own chain, and fails closed on anything unproved.
-{
- const record=(links,records,{lids=['l5']}={})=>{
-  const file=world({lids,links,records:false});
-  for(const [key,text] of Object.entries(records))putRaw(file,'letterboxd/facts/films/'+key+'.json',typeof text==='string'?text:JSON.stringify(text));
-  return file;
- };
- const good={schemaVersion:1,factKey:'tmdb-5',links:{letterboxd:'l5',tmdb:'5'},redirectTo:null,migrating:null};
- const cases=[
-  ['null record','incomplete','ratings_evidence_unavailable',record(BASE_INDEX,{'tmdb-5':'null'})],
-  ['primitive record','incomplete','ratings_evidence_unavailable',record(BASE_INDEX,{'tmdb-5':'5'})],
-  ['array record','incomplete','ratings_evidence_unavailable',record(BASE_INDEX,{'tmdb-5':'[]'})],
-  ['wrong factKey','incomplete','ratings_evidence_unavailable',record(BASE_INDEX,{'tmdb-5':{...good,factKey:'tmdb-6'}})],
-  ['links not an object','incomplete','ratings_evidence_unavailable',record(BASE_INDEX,{'tmdb-5':{...good,links:'x'}})],
-  // Review 2 (8581980): an arbitrary JSON object with a correct etag is not a fact record. `{}` and unrelated objects never certify a traversal.
-  ['empty object','incomplete','ratings_evidence_unavailable',record(BASE_INDEX,{'tmdb-5':'{}'})],
-  ['unrelated object','incomplete','ratings_evidence_unavailable',record(BASE_INDEX,{'tmdb-5':{foo:'bar',n:1}})],
-  ['unrelated object with an edge-like field','incomplete','ratings_evidence_unavailable',record(BASE_INDEX,{'tmdb-5':{redirectTo:null,migrating:null}})],
-  ['links empty','incomplete','ratings_evidence_unavailable',record(BASE_INDEX,{'tmdb-5':{...good,links:{}}})],
-  // Review 3: a record must name at least one valid identity, and every non-null member is validated by its own type.
-  ['links with no identity (both null)','incomplete','ratings_evidence_unavailable',record(BASE_INDEX,{'tmdb-5':{...good,links:{letterboxd:null,tmdb:null}}})],
-  ['links with no identity (members absent)','incomplete','ratings_evidence_unavailable',record(BASE_INDEX,{'tmdb-5':{...good,links:{foo:'l5'}}})],
-  ['links with a bad movie id','incomplete','ratings_evidence_unavailable',record(BASE_INDEX,{'tmdb-5':{...good,links:{letterboxd:'l5',tmdb:'x5'}}})],
-  ['TMDB-only links with a bad movie id','incomplete','ratings_evidence_unavailable',record(BASE_INDEX,{'tmdb-5':{...good,links:{letterboxd:null,tmdb:'05'}}})],
-  ['movie id as an array coerced to a string','incomplete','ratings_evidence_unavailable',record(BASE_INDEX,{'tmdb-5':{...good,links:{letterboxd:'l5',tmdb:['5']}}})],
-  ['movie id as an object','incomplete','ratings_evidence_unavailable',record(BASE_INDEX,{'tmdb-5':{...good,links:{letterboxd:null,tmdb:{n:5}}}})],
-  ['movie id zero','incomplete','ratings_evidence_unavailable',record(BASE_INDEX,{'tmdb-5':{...good,links:{letterboxd:null,tmdb:0}}})],
-  ['movie id fractional','incomplete','ratings_evidence_unavailable',record(BASE_INDEX,{'tmdb-5':{...good,links:{letterboxd:null,tmdb:5.5}}})],
-  ['lid as a number','incomplete','ratings_evidence_unavailable',record(BASE_INDEX,{'tmdb-5':{...good,links:{letterboxd:5,tmdb:'5'}}})],
-  ['lid as an array','incomplete','ratings_evidence_unavailable',record(BASE_INDEX,{'tmdb-5':{...good,links:{letterboxd:['l5'],tmdb:'5'}}})],
-  ['lid spelled tmdb_<n>','incomplete','ratings_evidence_unavailable',record(BASE_INDEX,{'tmdb-5':{...good,links:{letterboxd:'tmdb_5',tmdb:'5'}}})],
-  ['lid with a space','incomplete','ratings_evidence_unavailable',record(BASE_INDEX,{'tmdb-5':{...good,links:{letterboxd:'a b',tmdb:'5'}}})],
-  ['unknown schemaVersion','incomplete','ratings_evidence_unavailable',record(BASE_INDEX,{'tmdb-5':{...good,schemaVersion:2}})],
-  ['no links but a factKey','incomplete','ratings_evidence_unavailable',record(BASE_INDEX,{'tmdb-5':{factKey:'tmdb-5'}})],
-  ['self redirect A->A','incomplete','ratings_evidence_unavailable',record(BASE_INDEX,{'tmdb-5':{...good,redirectTo:'tmdb-5'}})],
-  ['cycle A->B->A','incomplete','ratings_evidence_unavailable',record({'tmdb:5':'a','letterboxd:l5':'a'},{a:{...good,factKey:'a',redirectTo:'b'},b:{...good,factKey:'b',redirectTo:'a'}})],
-  ['redirect and migration','incomplete','ratings_evidence_unavailable',record(BASE_INDEX,{'tmdb-5':{...good,redirectTo:'x',migrating:{to:'y'}}})],
-  ['migration without target','incomplete','ratings_evidence_unavailable',record(BASE_INDEX,{'tmdb-5':{...good,migrating:{}}})],
-  ['malformed hop key','incomplete','ratings_evidence_unavailable',record(BASE_INDEX,{'tmdb-5':{...good,redirectTo:'a b'}})],
-  // Two seeds on different ends of a chain: seed one reaches a->b, seed two starts at b->c. The chain of the first root is two hops, whatever the other reads.
-  ['second hop hidden by another seed','incomplete','discovery_cap',record({'tmdb:5':'a','letterboxd:s1':'a','letterboxd:s2':'b'},{a:{...good,factKey:'a',redirectTo:'b'},b:{...good,factKey:'b',redirectTo:'c'},c:{...good,factKey:'c'}},{lids:['s1','s2']})],
-  ['two hops from one seed','incomplete','discovery_cap',record({'tmdb:5':'a','letterboxd:l5':'a'},{a:{...good,factKey:'a',redirectTo:'b'},b:{...good,factKey:'b',redirectTo:'c'},c:{...good,factKey:'c'}})],
-  ['hop target read counts against the record cap','incomplete','discovery_cap',record({'tmdb:5':'a','letterboxd:s1':'b','letterboxd:s2':'c','letterboxd:s3':'d'},{a:{...good,factKey:'a',redirectTo:'e'},b:{...good,factKey:'b'},c:{...good,factKey:'c'},d:{...good,factKey:'d'},e:{...good,factKey:'e'}},{lids:['s1','s2','s3']})],
- ];
- for(const [name,status,reason,file] of cases){
-  const out=await read(file,'tmdb_5');
-  assert.deepEqual([name,out.http,coverageOf(out).status,coverageOf(out).reason],[name,200,status,reason]);
-  assert.ok(['partial','conflict'].includes(out.body.predictions.status),name+': never a negative');
-  assert.notEqual(out.body.personal.status,'present',name);
-  assert.equal(out.body.predictions.current?.length??0,0,name);
-  assert.deepEqual([out.body.history.status,out.body.history.href],['unavailable',undefined],name+': no history href from uncertified evidence');
- }
- // Review 3: the TMDB-only record the owner's watched mark writes (ADR 0032, `letterboxd: null`) is a legitimate record. A movie-only Film (its one authorized
- // alias is the movie claim) with a complete link index and that record has complete coverage and shows the owner's known watched state. LID-only and both
- // identities stay valid.
- const movieOnly=blank();
- film(movieOnly,'film:tmdb:7',[['tmdb','7']]);
- putLinks(movieOnly,{'tmdb:7':'tmdb-7'});
- putRaw(movieOnly,'letterboxd/facts/films/tmdb-7.json',JSON.stringify({schemaVersion:1,factKey:'tmdb-7',links:{letterboxd:null,tmdb:'7'},redirectTo:null,migrating:null,watched:{value:true,effectiveOn:null,observedAt:AT,source:'owner',sourceRef:null,observationId:'o1',replaced:null}}));
- view(movieOnly,'tmdb_7','tmdb-7',{watched:1,known:0});
- const movie=await read(movieOnly,'tmdb_7');
- assert.equal(movie.body.identity.verdict,'found');
- assert.deepEqual([coverageOf(movie).status,coverageOf(movie).reason],['complete',undefined],'a TMDB-only record does not degrade coverage');
- assert.deepEqual([movie.body.personal.fields.watched.status,movie.body.personal.fields.watched.value,movie.body.personal.fields.watched.storageIds],['present',true,['tmdb_7']],'the known owner watched state is not hidden behind partial');
- assert.equal(movie.body.personal.fields.rating.status,'unknown','no rating fact is observed: unknown, never absent');
- assert.deepEqual([movie.body.predictions.status,movie.body.predictions.reason],['absent','none']);
- for(const links of [{letterboxd:'l5',tmdb:null},{letterboxd:'l5'},{letterboxd:'l5',tmdb:5},{letterboxd:'l5',tmdb:'5'}]){
-  const f=record(BASE_INDEX,{'tmdb-5':{...good,links}});
-  assert.equal(coverageOf(await read(f,'tmdb_5')).status,'complete',JSON.stringify(links));
- }
- // The documented legacy tolerances: a record with no factKey and no schemaVersion but a links object is a record (as the ADR 0184 planner reads it).
- const legacy=record(BASE_INDEX,{'tmdb-5':{links:{letterboxd:'l5',tmdb:5}}});
- assert.equal(coverageOf(await read(legacy,'tmdb_5')).status,'complete');
- // One redirect hop is still followed, both sides counted; a record that carries no factKey is read as the ADR 0184 planner reads it.
- const one=record({'tmdb:5':'a','letterboxd:l5':'a','letterboxd:zz':'b'},{a:{links:{letterboxd:'l5',tmdb:'5'},redirectTo:'b'},b:{...good,factKey:'b'}});
- const hop=await read(one,'tmdb_5');
- assert.deepEqual([coverageOf(hop).reason,coverageOf(hop).notes],['unresolved_candidate',[{candidate:'letterboxd:zz',state:'unresolved'}]]);
- // The same hop from two roots is read once and followed once per root.
- const shared=record({'tmdb:5':'a','letterboxd:s1':'a','letterboxd:s2':'a2'},{a:{...good,factKey:'a',redirectTo:'t'},a2:{...good,factKey:'a2',redirectTo:'t'},t:{...good,factKey:'t'}},{lids:['s1','s2']});
- const sharedOut=await read(shared,'tmdb_5');
- assert.equal(Object.keys(coverageOf(sharedOut).token.records).length,3);
- assert.equal(coverageOf(sharedOut).status,'complete');
- // Fact-record size: exactly 8 parts is read, 9 is not materialized.
- const exact=record(BASE_INDEX,{'tmdb-5':padded(good,FACT_RECORD_MAX_PARTS*60000)});
- assert.equal(coverageOf(await read(exact,'tmdb_5')).status,'complete');
- const big=record(BASE_INDEX,{'tmdb-5':padded(good,FACT_RECORD_MAX_PARTS*60000+1)});
- const logged=loggedEnv(big);
- const bigOut=await readFilmAggregate(logged.env,'tmdb_5');
- assert.deepEqual([coverageOf(bigOut).status,coverageOf(bigOut).reason],['incomplete','discovery_cap']);
- assert.equal(logged.log.find(l=>l.text.includes('films/tmdb-5.json')).bodies,0,'an over-cap record is not materialized');
-}
-
-// P1 (review 2): alias overflow and unknown per-alias facts never produce a negative.
+// P1 (review 2): alias overflow never produces a negative.
 {
  const lids=Array.from({length:AUTHORIZED_ALIASES_PER_SCHEME+1},(_,i)=>'m'+i);
  const omitted=lids[AUTHORIZED_ALIASES_PER_SCHEME];
- // Only the omitted ninth lid is listed: the eight read lids are not listed, and that is not proof that none is.
  const file=world({lids});
  watchlist(file,[omitted]);
  const out=await read(file,'tmdb_5');
- assert.deepEqual([out.body.watchlist.status,out.body.watchlist.source.member,out.body.watchlist.source.reason],['unknown','unknown','alias_overflow']);
+ assert.deepEqual([out.body.watchlist.status,out.body.watchlist.member],['present',false],'alias overflow does not touch membership');
  assert.deepEqual([coverageOf(out).status,coverageOf(out).reason,coverageOf(out).skippedAliases],['incomplete','discovery_cap',true]);
  assert.equal(out.body.predictions.status,'partial');
- assert.notEqual(out.body.personal.fields.watched.status,'absent');
- assert.equal(out.body.personal.status,'partial');
- // A checked lid that IS listed proves membership even with an overflow (the section is still partial, never complete).
- const listed=world({lids});watchlist(listed,['m0']);
- const yes=await read(listed,'tmdb_5');
- assert.deepEqual([yes.body.watchlist.source.member,yes.body.watchlist.status],[true,'partial']);
- // Eight lids exactly: no overflow, the negative stays provable.
- const eight=world({lids:lids.slice(0,AUTHORIZED_ALIASES_PER_SCHEME)});watchlist(eight,['other']);
- assert.equal((await read(eight,'tmdb_5')).body.watchlist.source.member,false);
- // Overflow of the movie scheme alone affects the storage-id sections, not the Watchlist (which reads lids).
- // Mixed negative and unknown rows on two distinct fact keys.
- const mixed=()=>{const f=world({lids:['x1','x2'],links:{'tmdb:5':'tmdb-5','letterboxd:x1':'tmdb-5','letterboxd:x2':'lb-x2'}});putRecord(f,'lb-x2',{letterboxd:'x2'});view(f,'tmdb_5','tmdb-5',{watched:0,rating:null,known:1});view(f,'x1','tmdb-5',{watched:0,rating:null,known:1});return f;};
- const unknown=mixed();view(unknown,'x2','lb-x2',{watched:null,known:0});
- const u=await read(unknown,'tmdb_5');
- assert.equal(coverageOf(u).status,'complete','coverage itself is complete: the alias is simply unknown');
- for(const name of ['watched','rating']){
-  assert.equal(u.body.personal.fields[name].status,'partial',name+': an unknown alias is not negative evidence');
-  assert.deepEqual(u.body.personal.fields[name].unknownAliases,['x2']);
- }
- assert.equal(u.body.personal.status,'partial');
- // A genuine known conflict is kept whatever else is unknown.
- const conflict=mixed();view(conflict,'x2','lb-x2',{watched:1,rating:3,known:1});
- const c=await read(conflict,'tmdb_5');
- assert.deepEqual([c.body.personal.fields.watched.status,c.body.personal.fields.rating.status,c.body.personal.status],['conflict','conflict','conflict']);
- // All aliases proved negative, complete coverage: the negative IS stated.
- const proved=mixed();view(proved,'x2','lb-x2',{watched:0,rating:null,known:1});
- const p=await read(proved,'tmdb_5');
- assert.deepEqual([p.body.personal.fields.watched.status,p.body.personal.fields.watched.value,p.body.personal.fields.rating.status],['present',false,'absent']);
- // Unknown within one fact key: a row with NULL next to a known row of the same fact is unknown, not a conflict and not a negative.
- const within=mixed();view(within,'x1','tmdb-5',{watched:null,known:0});view(within,'x2','lb-x2',{watched:0,rating:null,known:1});
- const w=await read(within,'tmdb_5');
- assert.deepEqual([w.body.personal.fields.watched.status,w.body.personal.fields.watched.unknownAliases],['partial',['x1']]);
+ // Overflow of an alias scheme affects the storage-id section (`predictions`) only.
 }
 
-// P1 (review 3): the history link is computed after every fence and from the legacy bridge's own contract.
+// AIR-651 (amendment of 6a): the history pointer follows the survivor's authorized claims only. It reads no history, so its status does not depend on coverage or on a ratings movement.
 {
- // A stable Film with two trusted movie claims and one lid: the legacy bridge rejects it (tmdbIds.length>1), so no href, whatever the coverage.
- const multi=world({lids:['l5'],links:{'tmdb:5':'tmdb-5','tmdb:6':'tmdb-5','letterboxd:l5':'tmdb-5'}});
+ // A stable Film with two trusted movie claims and one lid: the pointer is the canonical id; the history route reads every alias of the survivor.
+ const multi=world({lids:['l5']});
  claim(multi,'film:tmdb:5','tmdb','6');
  const m=await read(multi,'l5');
  assert.equal(m.body.identity.verdict,'found');
- assert.deepEqual([coverageOf(m).status,m.body.history.status,m.body.history.href],['complete','unavailable',undefined]);
- // The control: one movie claim and one lid is limited with its href (test 1), through the lid and through tmdb_<n>.
+ assert.deepEqual([m.body.history.status,m.body.history.href,m.body.history.survivor],['limited','/api/enrichment/history?filmId=film%3Atmdb%3A5','film:tmdb:5']);
+ // The control: one movie claim and one lid.
  const single=world();
- assert.equal((await read(single,'l5')).body.history.href,'/api/enrichment/history?filmId=l5');
- // A retired movie claim (the corrected TV Film) is not proved against the bridge, which still counts it: no href.
- const tv=blank();film(tv,'film:tmdb:123',[['tmdb','123'],['tmdb_tv','123'],['letterboxd','tvA']]);retire(tv,'film:tmdb:123','123','123','tvA');
- putLinks(tv,{'letterboxd:tvA':'lb-tvA'});putRecord(tv,'lb-tvA',{letterboxd:'tvA'});view(tv,'tvA','lb-tvA',{watched:1,known:0});
- const t=await read(tv,'tvA');
- assert.deepEqual([coverageOf(t).status,t.body.history.status,t.body.history.href],['complete','unavailable',undefined]);
- // History initially limited, then the coverage moves during the read (the ratings link index): the ratings sections are generation_moved AND history
- // carries no href, though it was computed from a coverage that was complete when first read.
- const moving=world();pointer(moving,'l5',3);
- let moved=false;
- const e=env(moving,{onQuery:text=>{if(!moved&&text.includes('FROM prediction_pointer')){moved=true;putLinks(moving,{...BASE_INDEX,'letterboxd:late':'tmdb-5'});}}});
- const out=await readFilmAggregate(e,'tmdb_5');
- assert.ok(moved);
- assert.deepEqual([out.body.personal.reason,out.body.predictions.reason,out.body.history.status,out.body.history.href],['generation_moved','generation_moved','unavailable',undefined]);
- // A held ratings domain: history unavailable, no href.
- const held=world();sqlite(held,"UPDATE ratings_domain_authority SET cutover='held' WHERE id=1");
- assert.deepEqual([(await read(held,'l5')).body.history.status,(await read(held,'l5')).body.history.href],['unavailable',undefined]);
+ assert.equal((await read(single,'l5')).body.history.href,'/api/enrichment/history?filmId=film%3Atmdb%3A5');
+ // A lid-only Film (no movie claim) points at its canonical id too.
+ const lidOnly=blank();film(lidOnly,'film:lid:z1',[['letterboxd','z1']]);
+ const lo=await read(lidOnly,'z1');
+ assert.deepEqual([lo.body.identity.verdict,lo.body.history.status,lo.body.history.href,lo.body.history.survivor],['found','limited','/api/enrichment/history?filmId=film%3Alid%3Az1','film:lid:z1']);
+ // A Film with no authorized storage alias (a TV-only claim) has no pointer: unknown, never an href to a raw key.
+ const tvOnly=blank();film(tvOnly,'film:tv9',[['tmdb_tv','9']]);
+ const tv=await read(tvOnly,'tmdb_tv:9');
+ assert.deepEqual([tv.http,tv.body.history.status,tv.body.history.reason,tv.body.history.href],[200,'unknown','no_authorized_alias',undefined]);
+ // A held Personal stage: the section is unavailable; the pointer is still the pointer (the history route answers its own typed state).
+ const held=world();sqlite(held,"UPDATE personal_stage SET state='held' WHERE stage='A'");
+ const heldOut=await read(held,'l5');
+ assert.deepEqual([heldOut.body.personal.status,heldOut.body.history.status,heldOut.body.history.href],['unavailable','limited','/api/enrichment/history?filmId=film%3Atmdb%3A5']);
 }
 
 // P1 (review 4): the display title is built from the rows the token covers, one statement, and parity with the loader's own mapping.
@@ -925,14 +577,14 @@ function rows_(file,text){const r=sqliteSync(['-json',file],{input:text+';',enco
 
 // P1 (review 5): a failing section loses only itself; its reservation is given back; the identity fence is unaffected.
 {
- // A readable but malformed ratings result: personal unavailable, the ratings coverage degrades predictions, every independent section survives.
+ // A failing Personal read: only the Personal section is lost, every independent section survives.
  const file=world();pointer(file,'l5',3);watchlist(file,['l5']);show(file,'l5',1000);metadata(file,'film:tmdb:5',{year:1999});
- const rewrite=sql=>sql.replace(/\(SELECT json_group_array\(json_array\(alias_id[\s\S]*?\) AS view/,"(SELECT '{bad' FROM json_each(?)) AS view");
+ const rewrite=sql=>/personal_fact/.test(sql)?sql.replace('personal_fact','personal_fact_missing'):sql;
  const e=env(file,{rewrite});
  const out=await readFilmAggregate(e,'tmdb_5');
  assert.equal(out.http,200);
- assert.deepEqual([out.body.personal.status,out.body.personal.reason],['unavailable','ratings_unavailable']);
- assert.deepEqual([out.body.predictions.status,out.body.predictions.coverage.reason],['partial','ratings_evidence_unavailable']);
+ assert.equal(out.body.personal.status,'unavailable');
+ assert.equal(out.body.predictions.status,'present');
  assert.deepEqual(out.body.predictions.current.map(p=>p.storageId),['l5']);
  assert.deepEqual([out.body.watchlist.status,out.body.availability.status,out.body.display.fields.year.value],['present','present',1999]);
  assert.equal(out.body.sectionsUnavailable,undefined,'no section_read_failed: the resolver\'s generic fallback is not reached');
@@ -941,7 +593,7 @@ function rows_(file,text){const r=sqliteSync(['-json',file],{input:text+';',enco
  const display=env(file,{rewrite:sql=>sql.replace(/\(SELECT json_group_array\(json_array\(person_id,role,ordinal,name,probe_full,name_facts,original\)\)[\s\S]*?\) AS credits/,"(SELECT '{bad' FROM film WHERE id=? AND ?>0 AND id=? AND ?>0) AS credits")});
  const d=await readFilmAggregate(display,'tmdb_5');
  assert.deepEqual([d.http,d.body.display.status,d.body.display.reason],[200,'unavailable','display_unavailable']);
- assert.deepEqual([d.body.personal.status,d.body.predictions.status,d.body.watchlist.status,d.body.availability.status],['present','present','present','present']);
+ assert.deepEqual([d.body.predictions.status,d.body.watchlist.status,d.body.availability.status],['present','present','present']);
  // Both at once, plus an identity movement during the failure: the whole answer is 503 with no section.
  let moved=false;
  const both=env(file,{rewrite:sql=>rewrite(sql).replace(/\(SELECT json_group_array\(json_array\(person_id,role,ordinal,name,probe_full,name_facts,original\)\)[\s\S]*?\) AS credits/,"(SELECT '{bad' FROM film WHERE id=? AND ?>0 AND id=? AND ?>0) AS credits"),onQuery:text=>{if(!moved&&text.includes('FROM published_epg_show')){moved=true;claim(file,'film:tmdb:5','letterboxd','late9');}}});
@@ -951,35 +603,14 @@ function rows_(file,text){const r=sqliteSync(['-json',file],{input:text+';',enco
  const calm=world();
  const bothCalm=env(calm,{rewrite:sql=>rewrite(sql).replace(/\(SELECT json_group_array\(json_array\(person_id,role,ordinal,name,probe_full,name_facts,original\)\)[\s\S]*?\) AS credits/,"(SELECT '{bad' FROM film WHERE id=? AND ?>0 AND id=? AND ?>0) AS credits")});
  const c=await readFilmAggregate(bothCalm,'tmdb_5');
- assert.deepEqual([c.http,c.body.personal.reason,c.body.display.reason,c.body.availability.status],[200,'ratings_unavailable','display_unavailable','present']);
+ assert.deepEqual([c.http,c.body.personal.status,c.body.display.reason,c.body.availability.status],[200,'unavailable','display_unavailable','present']);
  assert.ok(bothCalm.calls.queries<=REQUEST_STATEMENT_BUDGET);
  // A section that fails after reserving gives its reservation back: with a budget that has no room to spare the later sections still run.
  for(let limit=10;limit<=REQUEST_STATEMENT_BUDGET;limit++){
-  const small=env(file,{rewrite});
+  const small=counted_(file,{rewrite});
   const o=await readFilmAggregate(small,'tmdb_5',{budgetLimit:limit});
-  assert.ok(small.calls.queries<=limit,limit+': '+small.calls.queries);
+  assert.ok(small.spent()<=limit,limit+': '+small.spent());
  }
-}
-
-// P2 (review): the settlement of the candidates is bounded in SQL before it is materialized; overflow is typed and fail-closed.
-{
- const links={...BASE_INDEX,'letterboxd:own2':'tmdb-5'};
- const crowd=world({links});
- for(let i=0;i<SETTLEMENT_ROWS_MAX+6;i++)film(crowd,'film:crowd:'+i,[['letterboxd','own2',0,0]]);
- const logged=loggedEnv(crowd);
- const out=await readFilmAggregate(logged.env,'tmdb_5');
- assert.deepEqual([coverageOf(out).status,coverageOf(out).reason,out.body.predictions.status],['incomplete','discovery_cap','partial']);
- assert.equal(coverageOf(out).notes,undefined,'an overflowing settlement names no candidate as settled or open');
- // Retirement decisions of a candidate movie id over the cap: the same typed overflow.
- const decisions=world({links:{...BASE_INDEX,'tmdb:77':'tmdb-5'}});
- film(decisions,'film:other:77',[['tmdb','77']]);
- // The ledger allows one active retirement per Film, so each decision names its own Film (the ledger retires a movie id whatever Film it names).
- for(let i=0;i<SETTLEMENT_ROWS_MAX+3;i++){film(decisions,'film:r:'+i);retire(decisions,'film:r:'+i,'77',String(7700+i),'lx'+i);}
- const d=await read(decisions,'tmdb_5');
- assert.deepEqual([coverageOf(d).status,coverageOf(d).reason],['incomplete','discovery_cap']);
- // Within the cap the settlement still decides: one settled candidate is complete.
- const settled=world({links});film(settled,'film:other:2',[['letterboxd','own2']]);
- assert.equal(coverageOf(await read(settled,'tmdb_5')).status,'complete');
 }
 
 // ---- Owner decision of 25 Nov 2026 (AIR-647): the owner ancestry is a bounded reverse traversal through film_redirect_by_target ----
@@ -1167,29 +798,28 @@ function rows_(file,text){const r=sqliteSync(['-json',file],{input:text+';',enco
  assert.equal(done.http,200);
  assert.ok(counted.calls.queries<=REQUEST_STATEMENT_BUDGET-10,'the ancestry adds no statements: '+counted.calls.queries);
  for(let limit=4;limit<=REQUEST_STATEMENT_BUDGET;limit++){
-  const small=env(budgeted);
+  const small=counted_(budgeted);
   const o=await readFilmAggregate(small,'tmdb_5',{budgetLimit:limit});
-  assert.ok(small.calls.queries<=limit,limit+': '+small.calls.queries);
+  assert.ok(small.spent()<=limit,limit+': '+small.spent());
   if(o.http===200&&o.body.display.status==='unavailable')assert.equal(o.body.display.reason,'budget_exceeded');
  }
  // A display failure (a malformed ancestry column) is typed and does not touch the other sections or the identity fence.
  const broken=env(tree,{rewrite:sql=>sql.replace("(SELECT json_group_array(json_array(id,parent,depth)) FROM anc) AS ancestors","'{bad' AS ancestors")});
  const b=await readFilmAggregate(broken,'tmdb_5');
- assert.deepEqual([b.http,b.body.display.status,b.body.display.reason,b.body.personal.status,b.body.watchlist.status,b.body.availability.status],[200,'unavailable','display_unavailable','present','unknown','present']);
+ assert.deepEqual([b.http,b.body.display.status,b.body.display.reason,b.body.predictions.status,b.body.watchlist.status,b.body.availability.status],[200,'unavailable','display_unavailable','absent','present','present']);
 }
 
 // EXPLAIN QUERY PLAN of every statement of the aggregate (ADR 0216 decision 7): each lookup is a primary-key or index SEARCH, no base table and no index is
-// scanned (the bound json_each key lists, a constant row, derived tables and the measuring CTE of the bounded document read are the only SCANs). A scan of
+// scanned (the bound json_each key lists, a constant row, derived tables, the small CTEs of the by-film availability statement (ADR 0248) and the measuring CTE of the bounded document read are the only SCANs). A scan of
 // film_redirect is never scanned: its ancestry step is a SEARCH through film_redirect_by_target (migration 0043, part of the real chain this fixture is built from).
 {
- const file=world({links:{'tmdb:5':'tmdb-5','letterboxd:l5':'tmdb-5','letterboxd:own2':'tmdb-5','tmdb:66':'tmdb-5'}});
- film(file,'film:other:2',[['letterboxd','own2']]);film(file,'film:old:5');sqlite(file,`INSERT INTO film_redirect VALUES ('film:old:5','film:tmdb:5','${AT}')`);
+ const file=world();
+ film(file,'film:old:5');sqlite(file,`INSERT INTO film_redirect VALUES ('film:old:5','film:tmdb:5','${AT}')`);
  watchlist(file,['l5','x']);show(file,'l5',1000);pointer(file,'l5',3);metadata(file,'film:tmdb:5',{year:1});
  const plans=[];
  const e=env(file,{onQuery:t=>{if(/^\s*(WITH|SELECT)/i.test(t)&&!/sqlite_master|schema_contract/.test(t))plans.push(t);}});
  const planned=await readFilmAggregate(e,'film:old:5');
  assert.equal(planned.http,200);
- assert.ok(plans.some(t=>t.includes('film_external_id e ON e.scheme')&&t.includes('tmdb_retirement_decision')),'the settlement statement ran');
  assert.ok(plans.some(t=>t.includes('FROM owner_review_entry')&&t.includes('film_localization_source')),'the display statement ran');
  const seen=new Set();
  for(const text of plans){
@@ -1198,7 +828,7 @@ function rows_(file,text){const r=sqliteSync(['-json',file],{input:text+';',enco
   const out=sqliteSync([file],{input:'EXPLAIN QUERY PLAN '+text+';',encoding:'utf8'});
   assert.equal(out.status,0,out.stderr);
   const plan=out.stdout.split('\n').map(line=>line.replace(/^[\s|`-]+/,'').trim()).filter(Boolean);
-  const scans=plan.filter(d=>/^SCAN /.test(d)&&!/json_each|^SCAN j\b|SCAN CONSTANT ROW|^SCAN \(subquery-\d+\)$|^SCAN (g|a|anc|c)$/.test(d));
+  const scans=plan.filter(d=>/^SCAN /.test(d)&&!/json_each|VIRTUAL TABLE|^SCAN j\b|SCAN CONSTANT ROW|^SCAN \(subquery-\d+\)$|^SCAN (g|a|anc|c|anc_ids|capped)$/.test(d));
   assert.deepEqual(scans,[],text.slice(0,160)+'\n'+plan.join('\n'));
   assert.ok(!plan.some(d=>/film_redirect/.test(d)&&/^SCAN /.test(d)),'film_redirect is never scanned');
   if(text.startsWith('WITH RECURSIVE anc')){
@@ -1210,9 +840,8 @@ function rows_(file,text){const r=sqliteSync(['-json',file],{input:text+';',enco
    assert.equal(plan.filter(d=>/^SEARCH film_person_credit USING INDEX film_person_credit_order \(film_id=\? AND role=\?\)/.test(d)).length,2,'one indexed probe per credit role\n'+plan.join('\n'));
    assert.ok(!plan.some(d=>/film_person_credit/.test(d)&&/^SCAN /.test(d)),'film_person_credit is never scanned');
   }
-  if(text.startsWith('WITH g AS'))assert.ok(plan.some(d=>/^SEARCH ratings_document USING INDEX sqlite_autoindex_ratings_document_1 \(key=\?\)/.test(d)),'the measure is a primary-key search\n'+plan.join('\n'));
  }
- assert.ok(seen.size>=9,'every statement shape was planned: '+seen.size);
+ assert.ok(seen.size>=8,'every statement shape was planned: '+seen.size);
 }
 
 // ---- AIR-665 / ADR 0218 stage 5: derived readiness over the REAL readFilmAggregate response (zero extra statements, no write) ----
@@ -1261,21 +890,21 @@ function rows_(file,text){const r=sqliteSync(['-json',file],{input:text+';',enco
  assert.equal(viaRedirect.body.identity.verdict,'redirected');
  assert.equal(viaRedirect.readiness.catalogReady.rule,'C2');
  // TV-only Film: no stable alias (C1).
- const tv=blank();film(tv,'film:tv:3',[['tmdb_tv','3']]);putLinks(tv,{});metadata(tv,'film:tv:3',{year:2001});
+ const tv=blank();film(tv,'film:tv:3',[['tmdb_tv','3']]);metadata(tv,'film:tv:3',{year:2001});
  const tvOut=await rd(tv,'tmdb_tv:3');
  assert.deepEqual([tvOut.readiness.catalogReady.rule,tvOut.readiness.catalogReady.reason],['C1','no_stable_alias']);
  // Complete coverage with no pointer: P4 from the aggregate alone. Incomplete candidate coverage with a pointer stays unknown.
  assert.equal((await rd(world(),'tmdb_5')).readiness.predictionReady.rule,'P4');
- const incomplete=world({links:{'tmdb:5':'tmdb-5'}});pointer(incomplete,'l5',3);
+ const incomplete=world();pointer(incomplete,'l5',3);preflip(incomplete);
  const inc=await rd(incomplete,'tmdb_5');
  assert.notEqual(inc.body.predictions.coverage.status,'complete');
  assert.equal(inc.readiness.predictionReady.value,'unknown');
  // Known conflict between authorized storage ids with incomplete coverage: P2.
- const conflict=world({lids:['a1','a2']});pointer(conflict,'a1',3);pointer(conflict,'a2',4);sqlite(conflict,"UPDATE ratings_domain_authority SET cutover='held' WHERE id=1");
+ const conflict=world({lids:['a1','a2']});pointer(conflict,'a1',3);pointer(conflict,'a2',4);preflip(conflict);
  const c=await rd(conflict,'tmdb_5');
  assert.deepEqual([c.body.predictions.status,c.readiness.predictionReady.rule,c.readiness.predictionReady.reason],['conflict','P2','conflict']);
- // Held ratings domain: coverage incomplete, never a negative.
- const heldRatings=world();sqlite(heldRatings,"UPDATE ratings_domain_authority SET cutover='held' WHERE id=1");
+ // Before a recorded flip: coverage incomplete, never a negative.
+ const heldRatings=world();preflip(heldRatings);
  assert.equal((await rd(heldRatings,'tmdb_5')).readiness.predictionReady.value,'unknown');
  // Film/Person authority not open (held or unprepared): G1 for every predicate; an absent request is G2 not_applicable.
  const unopened=path.join(root,'unopened.sqlite');sqlite(unopened,chain.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'));
@@ -1286,7 +915,7 @@ function rows_(file,text){const r=sqliteSync(['-json',file],{input:text+';',enco
  // Moved section: the prediction pointer changes during the read: the section is unavailable (P1).
  const mv=world();pointer(mv,'l5',3);
  let moved=false;
- const em=env(mv,{onQuery:t=>{if(!moved&&t.includes('FROM watchlist_authority')){moved=true;pointer(mv,'l5',3,{sha:'e'.repeat(64)});}}});
+ const em=env(mv,{onQuery:t=>{if(!moved&&t.includes('FROM watchlist_membership_authority')){moved=true;pointer(mv,'l5',3,{sha:'e'.repeat(64)});}}});
  const movedOut=await readFilmReadiness(em,'tmdb_5',{prediction:prediction()});
  assert.deepEqual([movedOut.readiness.predictionReady.rule,movedOut.readiness.predictionReady.reason],['P1','prediction_unavailable']);
  // Identity moved during the read: 503, identity only: G1.
@@ -1322,8 +951,8 @@ function rows_(file,text){const r=sqliteSync(['-json',file],{input:text+';',enco
  assert.deepEqual(eligValue,{status:'not_eligible',reason:'lid_only_deferred'});
  assert.equal(valueOnly.current.length,1,'the stored historical value is read');
  assert.equal(valueOnly.current[0].storageId,'lo1');assert.equal(valueOnly.current[0].predictedRating,4);
- // The status is the ADR 0216 rule on the coverage alone (a known value with incomplete ratings coverage is `partial`); the eligibility field is not one of its inputs.
- assert.notEqual(valueOnly.coverage.status,'complete');assert.equal(valueOnly.status,'partial');
+ // The status is the ADR 0216 rule on the coverage alone (a known value with complete coverage is `present`); the eligibility field is not one of its inputs.
+ assert.deepEqual([valueOnly.coverage.status,valueOnly.status],['complete','present']);
  assert.equal(valueOnly.current.length,1,'and the known value is still reported');
  // A merge to an arbitrary survivor: the same unified read, the same eligibility (the proof row's Film is a redirect source).
  const merged=blank();
@@ -1615,11 +1244,11 @@ const bundled=loadBundledFilmScopes();
  file=ready();sqlite(file,"UPDATE prediction_profile SET lineage_json='not json {'");
  assert.deepEqual(verdictOf(await both(file)).slice(0,2),['unknown','P7'],'an unreadable lineage is no proof');
 
- // 7. Partial or missing coverage never proves a negative: the fact record of the ratings coverage is missing.
- file=world({records:false});setProfile(file,4,'p4');setPointer(file,'l5');
+ // 7. Partial or missing coverage never proves a negative: the Personal flip is not recorded.
+ file=world();preflip(file);setProfile(file,4,'p4');setPointer(file,'l5');
  out=await both(file);
  assert.equal(out.out.readiness.predictionReady.value,'unknown');
- file=world({records:false});setProfile(file,4,'p4');
+ file=world();preflip(file);setProfile(file,4,'p4');
  assert.notEqual(verdictOf(await both(file))[0],false,'incomplete coverage never states fingerprint_absent');
 
  // 8. The prediction domain's verdict is unreadable, throws or says something else: unknown (never an error, never incompatible).
@@ -1896,7 +1525,7 @@ const bundled=loadBundledFilmScopes();
    assert.equal(fileSha(f),before,label+': nothing written');
   }
 
-  // 3. The budget: 40 shared, the evidence takes exactly 2 of them, the derivation none; the route is no costlier than the aggregate plus those two.
+  // 3. The budget: REQUEST_STATEMENT_BUDGET shared, the evidence takes exactly 2 of them, the derivation none; the route is no costlier than the aggregate plus those two.
   {
    const f=ready();
    const withReadiness=await viaRoute(f),aggregateOnly=await viaRoute(f,'tmdb_5',{aggregateOnly:true});
@@ -1985,34 +1614,30 @@ const bundled=loadBundledFilmScopes();
  const moving2=(file,predicate,mutate)=>{let done=false;return env(file,{onQuery:text=>{if(!done&&predicate(text)){done=true;mutate();}}});};
  const full=()=>{const file=world();pointer(file,'l5',3.5);watchlist(file,['l5']);show(file,'l5',1000);metadata(file,'film:tmdb:5',{year:2001});return file;};
 
- // 1. A found aggregate with an owned ratings document (etag) and populated section tokens, by each alias.
+ // 1. A found aggregate with populated section tokens, by each alias.
  const file=full(),before=fileSha(file);
  for(const id of ['tmdb_5','l5','film:tmdb:5']){
   const body=(await both(file,id)).body;
   assert.equal(body.identity.verdict,'found',id);
   assert.equal(body.predictions.status,'present');
   assert.ok(body.predictions.token.pointers.startsWith('sha256:'),'predictions token');
-  assert.deepEqual([body.personal.status,body.personal.fields.rating.value],['present',4]);
+  assert.deepEqual(ratingOf(body),['present','present',4],id);
   assert.ok(body.watchlist.token&&body.availability.token,'populated section tokens');
-  assert.deepEqual(Object.keys(body.personal.token.coverage.records),['letterboxd/facts/films/tmdb-5.json'],'the owned ratings document passed the bundled SHA-256 etag check and is in the coverage token');
+  assert.ok(body.predictions.coverage.token.aliases.startsWith('sha256:'));
  }
- const ratingsEtag=sha256(JSON.stringify({schemaVersion:1,factKey:'tmdb-5',links:{letterboxd:'l5',tmdb:'5'},redirectTo:null,migrating:null}));
- const stored=JSON.parse(sqliteSync(['-json',file],{input:"SELECT etag FROM ratings_document WHERE key='letterboxd/facts/films/tmdb-5.json';",encoding:'utf8'}).stdout)[0].etag;
- assert.equal(stored,ratingsEtag,'the owned document the bundled reader verified carries the SHA-256 etag of its text');
  assert.equal(fileSha(file),before,'bundled and offline reads wrote nothing');
 
- // 2. A malformed owned ratings document (etag mismatch): the bundled SHA-256 check refuses it exactly as the offline one does.
- const bad=full();sqlite(bad,"UPDATE ratings_document SET etag='"+'0'.repeat(64)+"' WHERE key='letterboxd/facts/films/tmdb-5.json'");
- const badBody=(await both(bad,'tmdb_5')).body;
- assert.deepEqual([badBody.personal.status,Object.keys(badBody.personal.token.coverage.records)],['partial',[]],'a document whose etag is not the SHA-256 of its text is not read as owned');
+ // 2. Before a recorded flip the bundle refuses the Personal section exactly as the offline module does.
+ const unflipped=full();preflip(unflipped);
+ assert.deepEqual((await both(unflipped,'tmdb_5')).body.personal,PREFLIP_PERSONAL);
 
- // 3. Invalid, not found, unverified, incomplete coverage (no fact record) and a claim that moves during the read (503 identity_moved, no section).
+ // 3. Invalid, not found, unverified, incomplete coverage (no recorded flip) and a claim that moves during the read (503 identity_moved, no section).
  for(const [id,http] of [['bad id',400],['tmdb_999',404]])assert.equal((await both(file,id)).http,http,id);
  const unv=world();film(unv,'film:u:1',[['letterboxd','unv',0]]);
  assert.equal((await both(unv,'unv')).http,409);
- const incomplete=world({records:false});pointer(incomplete,'l5',3);
+ const incomplete=world();pointer(incomplete,'l5',3);preflip(incomplete);
  const inc=await both(incomplete,'tmdb_5');
- assert.notEqual(inc.body?.predictions?.coverage?.status??'incomplete','complete','missing fact record is not complete coverage');
+ assert.notEqual(inc.body?.predictions?.coverage?.status??'incomplete','complete','no recorded flip is not complete coverage');
  const moved=await (async()=>{
   const run=async impl=>{const f=world();const e=moving2(f,t=>t.includes('FROM published_epg_show'),()=>claim(f,'film:tmdb:5','letterboxd','late1'));return plain(await impl(e,'tmdb_5'));};
   const a=await run((e,i)=>readFilmAggregate(e,i)),b=await run((e,i)=>bundled.FilmAggregate.readFilmAggregate(e,i));
@@ -2043,4 +1668,4 @@ const bundled=loadBundledFilmScopes();
  assert.ok([403,503].includes(internal[0]),'a refusal of the credential, not an answer of the aggregate: '+internal[0]);
 }
 
-console.log('film-aggregate: FilmAggregateV1 sections (display, watchlist, availability, personal, predictions, history) over the AIR-646 resolver; G1 candidate discovery and coverage with its bounds; per-section before/after tokens (generation_moved), identity_moved with no section, the 40-statement budget with the reserved fence, C2 dedup and conflicts, the Watchlist negative proof, history limited/unavailable; dormant and read-only');
+console.log('film-aggregate: FilmAggregateV1 sections (display, watchlist, availability, personal, predictions, history) over the AIR-646 resolver; claim coverage; per-section before/after tokens (generation_moved), identity_moved with no section, the 80-statement budget with the reserved fence, C2 dedup and conflicts, Watchlist membership by film_id, the on-demand history pointer; dormant and read-only');

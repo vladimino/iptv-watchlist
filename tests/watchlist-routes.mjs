@@ -1,6 +1,7 @@
 // ADR 0186 (AIR-569), review of PR 845: the Watchlist read routes through the PRODUCTION BUNDLE against an instrumented sqlite D1 and R2 (the harness of AIR-412/AIR-541). Offline: no Cloudflare,
 // Letterboxd, TMDB or production. Covered: the joined shows of a new trusted member survive GET /api/programme with `availableUntil`; a blocked identity claim attaches nothing; a held authority is a
 // typed 503 and never degrades into the programme or an EPG copy; a transient D1 fault answers only from a validated standalone Watchlist mirror; the marker move after the read is a retryable 409.
+import {LISTING_SEALED_SQL,ratedFactSql,STAGE_A_OPEN_SQL} from './stage-a-consumed.mjs';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import fs from 'node:fs';
@@ -34,7 +35,7 @@ class Bucket extends MemoryBucket{
 const MIRROR=key=>key==='programme.json'||key==='watchlist.json'||/^epg\/(generations\/[^/]+\/(programme|watchlist)|published-generation)\.json$/.test(key);
 // One database per case: Film/Person open, a second published generation whose programme carries a Discovery-assigned catalog row with a stored confirmed show for TMDB 90,
 // a Watchlist snapshot [w1, new1], and (optionally) a canonical Film that owns TMDB 90 and the Letterboxd id `new1`.
-async function arrange({fresh=false,stale=0,slot=true,placeholder=false,typed=false,cohort=0,admitted=null,canonical='trusted',snapshot=true,storedCast=false,marker="UPDATE watchlist_authority SET mode='d1',generation=1 WHERE id=1;",mirrors=null}={}){
+async function arrange({fresh=false,owner=null,stale=0,slot=true,placeholder=false,typed=false,cohort=0,admitted=null,canonical='trusted',snapshot=true,storedCast=false,marker="UPDATE watchlist_authority SET mode='d1',generation=1 WHERE id=1;",mirrors=null}={}){
  const file=path.join(root,'w'+(counter++)+'.sqlite');fs.copyFileSync(scenario.dbFile,file);
  const db=d1Standin(file);db.sql(OPEN);db.sql(POST_G1_CAPTURE_SQL); // production after G1: the numbered file's batch also inserts the capture row
  // AIR-558: the view index (read by GET /api/catalog/available) is derived from D1, so the ratings domain the scenario template drops is installed again here, open.
@@ -46,9 +47,13 @@ async function arrange({fresh=false,stale=0,slot=true,placeholder=false,typed=fa
  const cohortFilms=Array.from({length:cohort},(_,i)=>({id:'c'+i,title:'Cohort '+i,year:2001,url:'https://letterboxd.com/film/c'+i+'/',poster:null,original:'Cohort '+i,runtime:100,genres:[],directors:storedCast?[{id:'stored-d'+(i%2),name:'Stored director '+(i%2)}]:[],actors:storedCast?[{id:'stored-a'+(i%2),name:'Stored actor '+(i%2)}]:[],tmdbId:String(1000+i),tmdbLink:movie(1000+i),shows:[],scheduleKnown:true}));
  const staleFilms=Array.from({length:stale},(_,i)=>({id:'st'+i,title:'Stale '+i,year:2000,url:'https://letterboxd.com/film/st'+i+'/',poster:null,genres:[],shows:[],scheduleKnown:false}));
  const sealedFilms=placeholder||typed?[w1,...cohortFilms,...staleFilms,...(fresh?[]:[sealedNew])]:[w1,...cohortFilms];
- const programme={runId:RUN2,updatedAt:PAST,watchlistCount:sealedFilms.length,films:sealedFilms,catalogFilms:slot?[{id:'tmdb_90',tmdbId:'90',canonicalIdentity:'tmdb:90',shows:[SHOW]}]:[],stats:{}};
+ // `owner`: a sealed member (no longer in the snapshot) that holds TMDB 90 under another Letterboxd id.
+ if(owner)sealedFilms.push({id:'old1',tmdbId:'90',title:'New Film',original:'New Film',year:2021,runtime:100,genres:[],directors:[],actors:[],shows:owner});
+ const programme={runId:RUN2,updatedAt:PAST,watchlistCount:sealedFilms.length,films:sealedFilms,stats:{}};
  const published=await PublishedEpg.publishGeneration({DB:db,BUCKET:bucket},{programmeRunId:RUN2,phase:'published',expectedProgrammeRunId:'22222222-2222-4222-8222-222222222222',programme,watchlist:{updatedAt:PAST,films:sealedFilms}},{now:NOW});
  assert.ok(published.pointed,'the second generation is published');
+ // A Discovery-assigned catalog slot is a show row of the run (basis `discovery`), as in production; the sealed document never carries `catalogFilms`.
+ if(slot)db.sql("INSERT INTO published_epg_show (programme_run_id,film_id,channel_id,start_ms,end_ms,channel,basis,match_reason) VALUES ('"+RUN2+"','tmdb_90','ch1',"+SHOW.start+","+SHOW.end+",'"+SHOW.channel+"','discovery','slot')");
  if(canonical){
   db.sql("INSERT INTO film (id,contract_version,updated_at) VALUES ('film:tmdb:90',1,'"+PAST+"')");
   db.sql("INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('film:tmdb:90','tmdb','90',1,0,NULL),('film:tmdb:90','letterboxd','new1',1,"+(canonical==='blocked'?1:0)+",NULL)");
@@ -70,10 +75,10 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
  const writes=[];
  const db=d1Standin(made.file,{onBatch:async statements=>{const text=statements.map(item=>item.text).join(' ; ');if(beforeBatch)await beforeBatch(text);if(failBatch&&failBatch(text))throw new Error(message);},onQuery:async text=>{if(/^\s*(INSERT|UPDATE|DELETE|REPLACE)/i.test(text))writes.push(text.slice(0,60));if(fail&&fail(text))throw new Error(message);if(after)await after(text);}});
  const env={BUCKET:made.bucket,DB:db,TMDB_API_READ_ACCESS_TOKEN:'t',EPG_CHECKPOINT_DB_OPTIONAL:'standin'};
- const log=console.log;console.log=()=>{};
+ const log=console.log,logs=[];console.log=line=>{logs.push(String(line));};
  let response;try{response=await bundle.worker.fetch(new Request(SITE+pathname),env,{waitUntil(){}});}finally{console.log=log;}
  const text=await response.text();let body=null;try{body=JSON.parse(text);}catch{}
- return {status:response.status,body,headers:response.headers,writes,bucket:made.bucket};
+ return {status:response.status,body,headers:response.headers,writes,bucket:made.bucket,logs};
 }
 
 // ===== 1. P1: the joined shows of a new trusted member survive /api/programme =====
@@ -87,6 +92,9 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
  assert.equal(fresh.availableUntil,new Date(SHOW.start+72*3600000).toISOString(),'availableUntil comes from the joined show');
  assert.equal(fresh.scheduleKnown,undefined);
  assert.deepEqual(r.writes,[],'a read writes nothing');assert.deepEqual(r.bucket.writes,[]);
+ const timing=r.logs.filter(line=>line.includes('"programme_stages"')).map(line=>JSON.parse(line));
+ assert.equal(timing.length,1,'AIR-993: one timing line per programme read');
+ assert.deepEqual(Object.keys(timing[0]),['event','programme','watchlist','catalog','titles','reviews','cast','finish']);
  const w=await call('/api/watchlist',await arrange());
  assert.equal(w.status,200);assert.deepEqual(w.body.films.map(film=>film.id),['w1','new1']);assert.equal(w.body.films[1].shows.length,1);
  assert.equal(w.body.snapshot.version,1);assert.equal(w.body.snapshot.stale,false);
@@ -308,7 +316,7 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
  const display=JSON.stringify({predictedRating:4.5,probability4Plus:0.89,confidence:'high',fingerprintHash:hash,tasteProfileVersion:1,tasteProfileHash:'p',fingerprintSchemaVersion:1,predictionPromptVersion:1,generatedAt:'2026-11-01T00:00:00.000Z'}).replaceAll("'","''");
  const features=JSON.stringify({fingerprintHash:hash,fingerprintSchemaVersion:1,fingerprintPromptVersion:1,invalidatedAt:null,plotMechanics:['investigation'],moodLabels:[],execution:{}}).replaceAll("'","''");
  const forecast=(id,rating)=>"INSERT INTO prediction_pointer (film_id,taste_profile_version,taste_profile_hash,fingerprint_hash,fingerprint_schema_version,prediction_prompt_version,predicted_rating,r2_key,content_sha256,updated_at,display_json) VALUES ('"+id+"',1,'p1','"+hash+"',1,1,"+rating+",'pv/"+id+"','sha','2026-11-01T00:00:00.000Z','"+display.replace('4.5',String(rating))+"');INSERT INTO prediction_fingerprint (film_id,fingerprint_hash,schema_version,prompt_version,generated_at,invalidated_at,r2_key,content_sha256,features_json) VALUES ('"+id+"','"+hash+"',1,1,'2026-11-01T00:00:00.000Z',NULL,'fp/"+id+"','"+"a".repeat(64)+"','"+features+"')";
- const made=await arrange({typed:true,fresh:true});made.db.sql(forecast('tmdb_90',4.5));
+ const made=await arrange({typed:true,fresh:true});made.db.sql(STAGE_A_OPEN_SQL+forecast('tmdb_90',4.5));
  const profileBody=JSON.parse(made.bucket.objects.get('enrichment/profile/current.json').text);
  const canon=value=>Array.isArray(value)?value.map(canon):value&&typeof value==='object'?Object.fromEntries(Object.keys(value).sort().map(key=>[key,canon(value[key])])):value;
  made.db.sql("INSERT INTO prediction_profile (version,profile_hash,active,created_at,r2_key,content_sha256) VALUES (1,'p',1,'2026-11-01T00:00:00.000Z','enrichment/profile/current.json','"+createHash('sha256').update(JSON.stringify(canon(profileBody))).digest('hex')+"')");
@@ -324,11 +332,67 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
  assert.deepEqual(view.bucket.writes,[]);
  const rated=await arrange({typed:true});
  rated.db.sql(forecast('tmdb_90',4.5));
- rated.db.sql("INSERT INTO ratings_view (alias_id,fact_key,watched,actual_rating,watchlist,rating_known,updated_at) VALUES ('new1','fact:new1',1,3.5,1,1,'2026-11-01T00:00:00.000Z')");
+ rated.db.sql(STAGE_A_OPEN_SQL+ratedFactSql('film:tmdb:90',3.5));
  const keptFacts=await call('/api/enrichment/view',rated);
  assert.equal(keptFacts.status,200);
  assert.equal(keptFacts.body.films?.new1?.actualRating,3.5,'a rated current lid stays on the view body');
  assert.deepEqual(keptFacts.writes,[]);assert.deepEqual(keptFacts.bucket.writes,[]);
+}
+
+// ===== 1i. AIR-867 (audit F8): GET /api/watchlist joins the shows of a new member by key, without the whole programme. The oracle is GET /api/programme, which keeps the completed read =====
+{
+ const OLD='22222222-2222-4222-8222-222222222222';
+ const row=(run,film,channel,start,end,basis='discovery')=>"INSERT INTO published_epg_show (programme_run_id,film_id,channel_id,start_ms,end_ms,channel,basis,match_reason) VALUES ('"+run+"','"+film+"','"+channel+"',"+start+","+(end??'NULL')+",'Ch "+channel+"','"+basis+"','slot');";
+ const sealed=[{channelId:'s1',channel:'Sealed',start:NOW+7200000,end:NOW+9000000,epgTitle:'T',basis:'title_year',matchReason:'year'}];
+ const later=SHOW.start+7200000;
+ const cases={
+  'one catalog slot':[{},'',1],
+  'a sealed placeholder':[{placeholder:true},'',1],
+  'several slots, equal starts and an unknown end':[{},row(RUN2,'tmdb_90','b',later,later+3600000)+row(RUN2,'tmdb_90','a',later,later+3600000)+row(RUN2,'tmdb_90','c',later+1,null)+row(RUN2,'tmdb_90','B',later,later+3600000),5],
+  'no slot':[{slot:false},'',0],
+  'only the rows of other Films':[{slot:false},row(RUN2,'tmdb_900','a',later,later+3600000)+row(RUN2,'tmdb_9','a',later+1,later+3600000)+row(OLD,'tmdb_90','a',later+2,later+3600000),0],
+  'another member of the generation holds the id':[{owner:sealed},row(RUN2,'old1','a',later,later+3600000),2],
+  'the holder has no show: the catalog slot joins':[{owner:[]},'',1],
+  'a carried slot of the last replayed run (ADR 0267)':[{slot:false},"UPDATE published_epg_generation SET discovery_replayed_at='2026-12-20T10:00:00Z',created_at='2020-01-01T00:00:00.000Z' WHERE programme_run_id='"+OLD+"';"+row(OLD,'tmdb_90','a',later,later+3600000)+row(OLD,'tmdb_90','b',later+1,later+3600000)+row(RUN2,'tmdb_7','b',later+1,later+3600000),1],
+ };
+ for(const [name,[options,extra,count]] of Object.entries(cases)){
+  const made=await arrange(options);
+  if(extra)made.db.sql(extra);
+  const programme=await call('/api/programme',made);
+  assert.equal(programme.status,200,name+' '+JSON.stringify(programme.body).slice(0,200));
+  // From here on the programme document cannot be decoded: the watchlist answer must not depend on it.
+  made.db.sql("UPDATE published_epg_document SET payload_json='{broken' WHERE programme_run_id='"+RUN2+"' AND kind='programme'");
+  assert.equal((await call('/api/programme',made)).body.films,undefined,name+': the oracle route does decode it');
+  let documents=0,keyed=0,assigned=0;
+  const watchlist=await call('/api/watchlist',made,{after:async text=>{if(/FROM published_epg_document/.test(text))documents++;if(/k CROSS JOIN published_epg_show s/.test(text))keyed++;else if(/FROM published_epg_show/.test(text))assigned++;}});
+  assert.equal(watchlist.status,200,name+' '+JSON.stringify(watchlist.body).slice(0,200));
+  assert.deepEqual(watchlist.body.films.map(film=>film.id),programme.body.films.map(film=>film.id),name+': membership and order');
+  const [a,b]=[watchlist,programme].map(r=>r.body.films.find(film=>film.id==='new1'));
+  assert.deepEqual(a.shows,b.shows,name+': the same shows in the same order');
+  assert.equal(a.shows.length,count,name);
+  assert.equal(a.scheduleKnown,b.scheduleKnown,name);assert.equal(a.scheduleKnown,count?undefined:false,name+': no stored show is an unknown, not an empty fact');
+  assert.equal(String(a.tmdbId),'90',name);
+  assert.deepEqual({documents,keyed,assigned},{documents:1,keyed:1,assigned:0},name+': the watchlist part and one keyed show statement');
+  assert.deepEqual(watchlist.writes,[],name);assert.deepEqual(watchlist.bucket.writes,[],name);
+ }
+ // No member without a stored record: no show statement at all.
+ const plain=await arrange();
+ assert.equal((await Watchlist.publishSnapshot(plain.db,[member('w1','Hot Film')],{scanId:'s2',observedAt:PAST,completedAt:PAST},{now:NOW})).ok,true);
+ let shows=0;
+ const settled=await call('/api/watchlist',plain,{after:async text=>{if(/FROM published_epg_show|published_epg_show s/.test(text))shows++;}});
+ assert.equal(settled.status,200);assert.deepEqual(settled.body.films.map(film=>film.id),['w1']);assert.equal(shows,0);
+ // The generation moves between the watchlist part and the shows: the retryable 409, never a mix of two generations.
+ const moving=await arrange();let moved=false;
+ const fenced=await call('/api/watchlist',moving,{after:async text=>{if(!moved&&/k CROSS JOIN published_epg_show/.test(text)){moved=true;moving.db.sql('UPDATE published_epg_authority SET generation=generation+1 WHERE id=1');}}});
+ assert.equal(moved,true);assert.equal(fenced.status,409);assert.equal(fenced.body.error,'published_epg_fence');assert.equal(fenced.body.films,undefined);
+ // The show statement fails: a refusal, never a member with a false "unknown" schedule.
+ const keyedFault=text=>/k CROSS JOIN published_epg_show/.test(text);
+ const failing=await call('/api/watchlist',await arrange(),{fail:keyedFault});
+ assert.equal(failing.status,503,'the typed refusal of a failed programme read');assert.equal(failing.body.code,'published_epg_unavailable');assert.equal(failing.body.films,undefined);
+ // A published run without its watchlist part is a broken install, not an empty list.
+ const partial=await arrange();partial.db.sql("DELETE FROM published_epg_document WHERE programme_run_id='"+RUN2+"' AND kind='watchlist'");
+ const broken=await call('/api/watchlist',partial);
+ assert.equal(broken.status,503,'the structural refusal of an unreadable published part, as for the programme document');assert.equal(broken.body.code,'published_epg_unavailable');assert.equal(broken.body.films,undefined);
 }
 
 // ===== 2. P1: a blocked (conflicting) Letterboxd claim is not an identity =====
@@ -369,35 +433,27 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
  assert.equal(absent.status,503);assert.equal(absent.body.reason,'watchlist_snapshot_absent');assert.equal(absent.body.films,undefined);
 }
 
-// ===== 4. P1: a transient D1 fault answers only from a validated STANDALONE Watchlist mirror =====
+// ===== 4. P1: a transient D1 fault is a typed 503; no R2 mirror answers it (ADR 0177 retired, AIR-649) =====
 {
  const transient=text=>/FROM watchlist_member/.test(text)&&/FROM watchlist_current/.test(text);
- const epgOnly=bucket=>{
-  put(bucket,'epg/published-generation.json',{programmeRunId:RUN2,phase:'published'});
-  put(bucket,'epg/generations/'+RUN2+'/programme.json',{runId:RUN2,updatedAt:PAST,watchlistCount:1,films:[w1],stats:{}});
+ const mirrors=bucket=>{
   put(bucket,'programme.json',{runId:RUN2,updatedAt:PAST,watchlistCount:1,films:[w1],stats:{}});
-  put(bucket,'watchlist.json',{updatedAt:PAST,films:[w1]});
+  put(bucket,'watchlist.json',{updatedAt:PAST,source:'watchlist_authority',snapshotId:'snap',snapshotVersion:4,lastSuccessAt:PAST,films:[member('w1','Hot Film')]});
  };
- const noStandalone=await call('/api/watchlist',await arrange({mirrors:epgOnly}),{failBatch:transient});
- assert.equal(noStandalone.status,503,'no eligible standalone mirror: the typed refusal, not a generic 502');assert.equal(noStandalone.body.error,'storage_unavailable');assert.equal(noStandalone.body.reason,'watchlist_unavailable');assert.equal(noStandalone.body.source,undefined);assert.equal(noStandalone.body.films,undefined);
- const missing=await call('/api/watchlist',await arrange({mirrors:bucket=>{put(bucket,'programme.json',{runId:RUN2,updatedAt:PAST,watchlistCount:1,films:[w1],stats:{}});}}),{failBatch:transient});
- assert.equal(missing.status,503,'only a programme exists: membership is never synthesized from it, the typed refusal answers');assert.equal(missing.body.reason,'watchlist_unavailable');assert.equal(missing.body.films,undefined);
- const standalone={updatedAt:PAST,source:'watchlist_authority',snapshotId:'snap',snapshotVersion:4,lastSuccessAt:PAST,films:[member('w1','Hot Film'),member('new1','New Film')]};
- const ok=await call('/api/watchlist',await arrange({mirrors:bucket=>{epgOnly(bucket);put(bucket,'watchlist.json',standalone);}}),{failBatch:transient});
- assert.equal(ok.status,200);assert.equal(ok.body.source,'mirror');assert.equal(ok.body.snapshotVersion,4,'labelled with its snapshot version');assert.equal(ok.body.lastSuccessAt,PAST);
- assert.deepEqual(ok.body.films.map(film=>film.id),['w1','new1']);assert.deepEqual(ok.bucket.writes,[],'a degraded read writes nothing');
- // a degraded /api/programme never joins the root watchlist, and a watchlist-only mirror never becomes a programme
- const prog=await call('/api/programme',await arrange({mirrors:bucket=>{epgOnly(bucket);put(bucket,'watchlist.json',standalone);}}),{failBatch:transient});
- assert.equal(prog.status,200);assert.equal(prog.body.source,'mirror');assert.equal(prog.body.joined,'none','the standalone root mirror is not a same-run pair');assert.deepEqual(prog.body.films.map(film=>film.id),['w1']);
- const only=await call('/api/programme',await arrange({mirrors:bucket=>{put(bucket,'watchlist.json',standalone);}}),{failBatch:transient});
- assert.equal(only.status,503);assert.equal(only.body.reason,'watchlist_unavailable');assert.equal(only.body.scheduleUnavailable,undefined);
+ for(const route of ['/api/watchlist','/api/programme']){
+  const r=await call(route,await arrange({mirrors}),{failBatch:transient});
+  assert.equal(r.status,503,route);assert.equal(r.body.reason,'watchlist_unavailable',route);assert.equal(r.body.films,undefined);assert.equal(r.body.source,undefined);
+  assert.deepEqual(r.bucket.gets.filter(MIRROR),[],route+': no mirror object is read');assert.deepEqual(r.bucket.writes,[]);
+ }
  // Finds D1 page path does not dump watchlist_member/watchlist_current, so that snapshot-read
  // wrap is the Watchlist GET's 503, not this GET. The Watchlist pin (MARKER_SQL sibling probe)
  // still refuses the GET with the same typed status.
- const finds=await call('/api/catalog/available',await arrange(),{failBatch:transient});
+ // AIR-1039: the Finds page needs an open Stage A for its consumed facts.
+ const flipped=async()=>{const made=await arrange();made.db.sql(STAGE_A_OPEN_SQL);return made;};
+ const finds=await call('/api/catalog/available',await flipped(),{failBatch:transient});
  assert.equal(finds.status,200,'GET /api/catalog/available does not dump the Watchlist snapshot');
  assert.ok(Array.isArray(finds.body.films));
- const pin=await call('/api/catalog/available',await arrange(),{fail:text=>/FROM watchlist_member LIMIT 1/.test(text)});
+ const pin=await call('/api/catalog/available',await flipped(),{fail:text=>/FROM watchlist_member LIMIT 1/.test(text)});
  assert.equal(pin.status,503,'GET /api/catalog/available keeps the typed refusal when the Watchlist pin wraps');
  assert.equal(pin.body.reason,'watchlist_unavailable');
 }
@@ -880,27 +936,27 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
  assert.equal(catalogResponse.status,200,JSON.stringify(catalogResponse.body).slice(0,240));
  const catalogFilm=(catalogResponse.body.catalogFilms||[]).find(film=>film.id==='tmdb_90');
  assert.ok(catalogFilm,JSON.stringify({part:catalogResponse.body.catalogPart,ids:(catalogResponse.body.catalogFilms||[]).map(film=>film.id)}));
- assert.deepEqual(catalogFilm.directors,[{id:'keep',holder:'person:keep',name:'Анна',original:'Анна'}],'canonical mode replaces the catalog film cast');
+ assert.equal('directors' in catalogFilm||'actors' in catalogFilm,false,'AIR-993: canonical mode serves no cast on a catalog film, and never the stored legacy one');
+ assert.equal(catalogFilm.title,'Catalog Film','AIR-993: a catalog film keeps the title of its catalog record');
  assert.equal(catalogFilm.shows[0].channel,'Ch 1','catalog shows stay on the presented film');
  {
   const countReads=async(file,pathname)=>{let holder=0;const db=d1Standin(file,{onBatch:async statements=>{holder+=statements.filter(item=>/holder_revision/.test(item.text)).length;},onQuery:async text=>{if(/holder_revision/.test(text))holder++;}});const response=await bundle.worker.fetch(new Request(SITE+pathname),{BUCKET:catalogMade.bucket,DB:db,TMDB_API_READ_ACCESS_TOKEN:'t',EPG_CHECKPOINT_DB_OPTIONAL:'standin'},{waitUntil(){}});return {status:response.status,body:await response.json(),holder};};
-  const discovery=await countReads(catalogMade.file,'/api/catalog/film/90');
-  assert.equal(discovery.status,200,JSON.stringify(discovery.body).slice(0,240));
-  assert.deepEqual(discovery.body.film.directors,[{id:'keep',holder:'person:keep',name:'Анна'}]);
-  assert.deepEqual(discovery.body.film.personReader,{mode:'canonical',generation:1});
-  assert.equal(discovery.holder,1,'the Discovery page uses the shared overlay once');
-  const retainedSql=catalogSql+`INSERT INTO film (id,contract_version,updated_at) VALUES ('film:tmdb:91',1,'${AT}');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('film:tmdb:91','tmdb','91',1,0,NULL);INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,observed_at) VALUES ('film:tmdb:91','person:tmdb_actor/1','person:keep','director','legacy',0,'${AT}');`;
-  const retainedMade=await seed(retainedSql);
-  const retained=await countReads(retainedMade.file,'/api/catalog/film/91');
-  assert.equal(retained.status,200,JSON.stringify(retained.body).slice(0,240));
-  assert.equal(retained.body.film.directors[0].holder,'person:keep');
-  assert.equal(retained.body.film.personReader.mode,'canonical');
-  assert.equal(retained.holder,0,'the retained page proves its own cast and is not overlaid again');
+  // The fixture's `new1` member is the same Film as tmdb_90; without that claim the catalog Film is a Film of its own, so a credit read of it is visible.
+  const apartMade=await seed(catalogSql+"DELETE FROM film_external_id WHERE scheme='letterboxd' AND value='new1';");
+  const programme=await countReads(apartMade.file,'/api/programme');
+  assert.equal(programme.status,200,JSON.stringify(programme.body).slice(0,240));
+  assert.ok(programme.body.catalogFilms.some(film=>film.id==='tmdb_90'));
+  assert.equal(programme.holder,1,'AIR-993: one credit statement for the one readable programme film, none for the catalog film');
+  const legacyMade=await seed(catalogSql+`UPDATE canonical_person_authority SET mode='legacy',generation=2 WHERE id=1;`);
+  const legacyProgramme=await countReads(legacyMade.file,'/api/programme');
+  assert.equal(legacyProgramme.status,200,JSON.stringify(legacyProgramme.body).slice(0,240));
+  assert.deepEqual(legacyProgramme.body.catalogFilms.find(film=>film.id==='tmdb_90')?.directors,[{id:'actor/old',name:'Legacy'}],'AIR-993: outside canonical mode the stored cast stays');
   const offerShow={channelId:'c1',channel:'Ch 1',start:NOW-3600000,end:NOW+3600000};
   const offerFilm={id:'tmdb_91',tmdbId:'91',canonicalIdentity:'tmdb:91',title:'Off List',original:'Off List',year:2020,runtime:100,genres:[],poster:null,directors:[{id:'actor/old',name:'Legacy'}],actors:[{id:'actor/old2',name:'Stored'}],shows:[offerShow],showsProgrammeRunId:RUN2};
-  const offerSql=catalogSql+`INSERT INTO film (id,contract_version,updated_at) VALUES ('film:tmdb:91',1,'${AT}');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('film:tmdb:91','tmdb','91',1,0,NULL);INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,observed_at) VALUES ('film:tmdb:91','person:tmdb_actor/1','person:keep','director','legacy',5,'${AT}');INSERT INTO discovery_admission (film_id,tmdb_id,media_kind,canonical_identity,generation,state,payload_json) VALUES ('tmdb_91','91','movie','tmdb:91',1,'current','${JSON.stringify(offerFilm).replace(/'/g,"''")}');`;
+  const offerSql=STAGE_A_OPEN_SQL+catalogSql+`INSERT INTO film (id,contract_version,updated_at) VALUES ('film:tmdb:91',1,'${AT}');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('film:tmdb:91','tmdb','91',1,0,NULL);INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,observed_at) VALUES ('film:tmdb:91','person:tmdb_actor/1','person:keep','director','legacy',5,'${AT}');INSERT INTO discovery_admission (film_id,tmdb_id,media_kind,canonical_identity,generation,state,payload_json) VALUES ('tmdb_91','91','movie','tmdb:91',1,'current','${JSON.stringify(offerFilm).replace(/'/g,"''")}');`;
   const available=async mode=>{
    const made=await seed(offerSql+(mode==='canonical'?'':`UPDATE canonical_person_authority SET mode='legacy',generation=2 WHERE id=1;`));
+   made.db.sql(LISTING_SEALED_SQL);
    const discovered={...JSON.parse(catalogPayload),tmdb_91:offerFilm};
    made.bucket.objects.set('epg/generations/'+RUN2+'/discovered-films.json',{text:JSON.stringify(discovered),customMetadata:{}});
    made.bucket.objects.set('epg/discovered-films.json',{text:JSON.stringify(discovered),customMetadata:{}});
@@ -1104,4 +1160,29 @@ await nonFunctional('watchlist-cast-cohort',async()=>{
  const legacyHeap=await heapProbe('legacy',legacyMade);
  console.log('AIR-946 cohort heap '+JSON.stringify({canonicalHeap,legacyHeap}));
 });
+// ===== cast=defer + cast=only: the two reads together are the whole answer, and the first one reads no credit =====
+{
+ const made=await arrange({typed:true,cohort:3,storedCast:true});
+ made.db.sql("INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('person:pa','actor/pa',1,'"+PAST+"');INSERT INTO person_record (record_id,person_id,source,created_at,updated_at) VALUES ('person:pa','person:pa','tmdb','"+PAST+"','"+PAST+"');INSERT INTO person_record_alias (record_id,person_id,kind,value,source,type,observed_at) VALUES ('person:pa','person:pa','name','Actor Pa','tmdb','original','"+PAST+"');INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,observed_at) VALUES ('film:tmdb:1000','person:pa','person:pa','actor','tmdb',0,'"+PAST+"');");
+ const split=async()=>{
+  const whole=await call('/api/programme',made);
+  let credits=0;const list=await call('/api/programme?cast=defer',made,{after:async text=>{if(/holder_revision/.test(text))credits++;}});
+  const rest=await call('/api/programme?cast=only&ids='+whole.body.films.map(film=>film.id).join(','),made);
+  assert.deepEqual([whole.status,list.status,rest.status],[200,200,200],JSON.stringify([whole.body,list.body,rest.body]).slice(0,300));
+  assert.deepEqual([list.writes,rest.writes,made.bucket.writes],[[],[],[]]);
+  return {whole:whole.body,list:list.body,rest:rest.body,credits};
+ };
+ // Legacy person mode keeps the stored cast: nothing is deferred and the list is the whole answer.
+ let r=await split();
+ assert.equal(r.list.castDeferred,undefined);assert.deepEqual(r.list.films,r.whole.films);
+ made.db.sql("UPDATE canonical_person_authority SET mode='canonical',generation=1 WHERE id=1;");
+ r=await split();
+ assert.ok(r.whole.films.some(film=>film.actors?.some(person=>person.holder==='person:pa')),'the whole answer carries the canonical cast');
+ assert.equal(r.list.castDeferred,true);assert.equal(r.credits,0,'the list reads no credit');assert.equal(r.list.people,undefined);
+ assert.deepEqual(r.list.personReader,r.whole.personReader);assert.deepEqual(r.rest.personReader,r.whole.personReader);
+ const byId=new Map(r.rest.films.map(({id,...cast})=>[id,cast]));
+ assert.ok(r.list.films.every(film=>!('directors' in film)&&!('actors' in film)),'no stored cast in the list');
+ assert.deepEqual(r.list.films.map(film=>({...film,...byId.get(film.id)})),r.whole.films,'list plus cast equals the whole answer');
+ assert.equal((await call('/api/programme?cast=only',made)).status,400);
+}
 console.log('watchlist-routes: ok');

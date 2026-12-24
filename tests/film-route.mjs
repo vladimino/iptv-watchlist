@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
+import {sectionsOf} from './support/film-page-sections-fixture.mjs';
 import {scoped as scopedAvailability} from '../scripts/bundle-scope.mjs';
 const AVAILABILITY_LIB=scopedAvailability('src/domain/film-availability.js','FilmAvailability')+'\n'+scopedAvailability('src/domain/film-search.js','FilmSearch')+'\n';
 
@@ -45,9 +46,10 @@ const live=vm.createContext({
  fetch(url,options){
   const text=String(url);fetches.push({url:text,method:options?.method||'GET'});
   if(text.includes('/api/catalog/film-id/')){
-   const segment=decodeURIComponent(text.split('/film-id/')[1]||'');
+   const segment=decodeURIComponent((text.split('/film-id/')[1]||'').split('?')[0]);
    const movie=/^tmdb_([1-9]\d{0,11})$/.exec(segment);
    const body=movie?{contract:'film-detail/1',verdict:'found',filmId:'film:tmdb:'+movie[1],requested:{scheme:'tmdb_movie',value:movie[1]},display:{state:'resolved',title:{value:''}},claims:[{scheme:'tmdb',value:movie[1]}]}:{contract:'film-detail/1',verdict:'found',filmId:'film:'+segment,requested:{scheme:'letterboxd_lid',value:segment},display:{state:'resolved',title:{value:''}},claims:[{scheme:'letterboxd',value:segment}]};
+   body.sections=sectionsOf({shows:[],catalogOnly:segment==='tmdb_42'});
    return Promise.resolve({ok:true,status:200,json:async()=>body,headers:{get(){return null;}}});
   }
   return Promise.resolve({ok:false,status:500,json:async()=>({}),headers:{get(){return null;}}});
@@ -188,6 +190,7 @@ for(const bad of ['https://iptv.example/film/heat-1995','https://iptv.example/fi
  assert.equal(new URL(window.location.href).search,'',bad+' goes to the canonical home with no query');
 }
 
+run("report={...(report||{}),people:{directors:[{id:'d1',name:'Манн'}],actors:[{id:'a1',name:'Де Ниро'}]}}");
 const cardHtml=run('card(film)');
 const openAt=cardHtml.indexOf('class="film-open"');
 const openEnd=cardHtml.indexOf('</a>',openAt);

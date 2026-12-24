@@ -1,3 +1,4 @@
+import {scratchDir} from './scratch-dir.mjs';
 // AIR-921 (ADR 0245 P17e): the REAL built Worker bundle (dist/server/index.js) in a Worker-like vm, in three variants of the ONE route seam line, and a migrated D1 world holding BOTH the legacy
 // prediction tables and the 0064 relational tables, so a read of the wrong authority is visible in the statement log.
 //   'dormant'  the bundle exactly as built: the seam answers `legacy` and reads nothing.
@@ -9,7 +10,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
-import {spawnSync} from 'node:child_process';
+import {workerBundle} from './worker-bundle.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {PREDICTION_WIRING_LINE,PREDICTION_READER_GLOBALS} from '../scripts/bundle-scope.mjs';
@@ -21,14 +22,8 @@ export const plain=value=>value===undefined?undefined:JSON.parse(JSON.stringify(
 export const SEAM_LINE='const PredictionWiring=FilmPredictionWiring.createPredictionWiring(globalThis.__P17E_SEAM__);';
 const EXPOSE=['filmHistoryAggregateRoute','readFilmState','readFilmStateCurrent','queueStatus','footerStatus','enrichmentStatus','enrichmentView','catalogAvailableRoute','derivedViewIndex','loadJSON','overlayFindsRatings','predictionReadOf','FilmAggregateRoute','FilmPredictionWiring','loadPredictionDiagnosticSnapshot','predictionPendingPage','adminHealthRoute','adminLimboRoute','Monitor','pipelineQueueRead','queueCount','moodDiagnosticsRead','moodDiagnostics','enrichmentView','adminHealthRoute','PredictionWiring','discoveryPipelineStatus','nextHotRows'];
 
-let built=false;
-export function buildOnce(){
- if(built)return;
- const out=spawnSync(process.execPath,['build.mjs'],{encoding:'utf8'});
- if(out.status!==0)throw new Error(out.stderr);
- built=true;
-}
-export function bundleText(){buildOnce();return fs.readFileSync('dist/server/index.js','utf8');}
+export function buildOnce(){return workerBundle();}
+export function bundleText(){return fs.readFileSync(workerBundle().index,'utf8');}
 
 export function variantText(variant){
  const text=bundleText();
@@ -50,7 +45,7 @@ export function loadBundle(variant,{seam=null}={}){
 }
 
 // ---- the D1 world ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------
-const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-p17e-'));
+const root=scratchDir('iptv-p17e-');
 const chain=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
 export const sqlite=(file,text)=>{const r=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<28});if(r.status!==0)throw new Error(r.stderr);};
 export const AT='2026-11-25T10:00:00.000Z';
@@ -81,7 +76,6 @@ export function putDocument(file,key,value){
 }
 export const putRecord=(file,factKey,links)=>putDocument(file,'letterboxd/facts/films/'+factKey+'.json',{schemaVersion:1,factKey,links:{letterboxd:links.letterboxd??null,tmdb:links.tmdb??null},redirectTo:null,migrating:null});
 export const putLinks=(file,index)=>putDocument(file,'letterboxd/facts/links.json',index);
-export const view=(file,alias,factKey,{watched=null,rating=null,known=0,watchlist=null}={})=>sqlite(file,`INSERT OR REPLACE INTO ratings_view (alias_id,fact_key,watched,actual_rating,watchlist,rating_known,updated_at) VALUES (${q(alias)},${q(factKey)},${q(watched)},${q(rating)},${q(watchlist)},${known},${q(AT)})`);
 export const legacyPointer=(file,storageId,rating)=>sqlite(file,`INSERT OR REPLACE INTO prediction_pointer (film_id,taste_profile_version,taste_profile_hash,fingerprint_hash,fingerprint_schema_version,prediction_prompt_version,predicted_rating,r2_key,content_sha256,updated_at,display_json) VALUES (${q(storageId)},3,'h3','f1',1,1,${rating},${q('enrichment/films/'+storageId+'/predictions.json')},${q('c'.repeat(64))},${q(AT)},'{"band":"x"}')`);
 // A relational current prediction committed through the REAL P2 writer (test-only seeding, on its own binding): the rows are the ones the readers verify (digests, bindings).
 const T=AT,SEED_RUN='seed-run',HX=label=>sha256('p17e:'+label);
@@ -109,8 +103,6 @@ export async function baseWorld({relationalRow=true,legacyRow=true}={}){
  film(file,'film:tmdb:5',[['tmdb','5'],['letterboxd','l5']]);
  putLinks(file,{'tmdb:5':'tmdb-5','letterboxd:l5':'tmdb-5'});
  putRecord(file,'tmdb-5',{letterboxd:'l5',tmdb:'5'});
- view(file,'tmdb_5','tmdb-5',{watched:1,rating:4,known:1});
- view(file,'l5','tmdb-5',{watched:1,rating:4,known:1});
  if(legacyRow)legacyPointer(file,'l5',1);
  if(relationalRow)await relational(file,'film:tmdb:5');
  return file;

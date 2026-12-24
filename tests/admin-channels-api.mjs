@@ -11,10 +11,10 @@ import {pathToFileURL} from 'node:url';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import * as Admin from '../src/domain/epg-channel-admin.js';
+import {workerBundle} from './worker-bundle.mjs';
 
-const built = spawnSync(process.execPath, ['build.mjs'], {encoding: 'utf8'});
-assert.equal(built.status, 0, built.stderr);
-const worker = (await import(pathToFileURL(path.resolve('dist/server/index.js')).href + '?channels=' + process.pid)).default;
+const WB=workerBundle();
+const worker = (await import(pathToFileURL(WB.index).href + '?channels=' + process.pid)).default;
 
 const root = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'iptv-admin-channels-'));
 process.on('exit', () => {try {fs.rmSync(root, {recursive: true, force: true});} catch {}});

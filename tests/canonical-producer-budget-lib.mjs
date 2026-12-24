@@ -6,6 +6,7 @@ import os from 'os';
 import path from 'node:path';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
+import {migratedCopy} from './schema-template.mjs';
 import * as Fence from '../src/canonical-producer-fence.js';
 import * as Chain from '../src/canonical-producer-chain.js';
 import {runProducerWorkflow} from '../src/canonical-producer-workflow.js';
@@ -18,7 +19,7 @@ export const one=(file,text)=>Object.values(rows(file,text)[0]||{})[0];
 export const AT='2026-11-16T10:00:00.000Z';
 export const P='run-p';
 const template=path.join(root,'t.sqlite');
-assert.equal(sqlite(template,fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort().map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n')).status,0);
+migratedCopy(template);
 sqlite(template,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
 let n=0;
 function database(){
@@ -34,10 +35,10 @@ const envOf=file=>({DB:d1Standin(file)});
 // Fixture on the REAL Workflow path, membership marker `sync`/1 as deployed: the 40 listed Films already exist (live `requireExisting` applies facts; it does not mint), heterogeneous units (0 to 12 actors, 1 to 3 directors, every fifth Film carries a malformed Person id = a per-unit `person_mutation` planner refusal; EPG `film_credits` is not emitted after ADR 0269 Recovery step 2; ADR 0249: a long list is no longer refused),
 // then a second generation in which only the LAST films change (cheap no-ops first, expensive credit changes later). Asserted per instance: total metered spend inside the headroom,
 // each admitted operation's real cost under its ceiling, the end path under the reserve; and the chain completes with every unit durable, no shadow Film, membership untouched.
-export const producerFixture=(file,generation,{changed=0,run='run-p'}={})=>{
+export const producerFixture=(file,generation,{changed=0,run='run-p',count=40}={})=>{
  const films=[];
- for(let i=1;i<=40;i++){
-  const swap=generation>10&&i>40-changed;
+ for(let i=1;i<=count;i++){
+  const swap=generation>10&&i>count-changed;
   const n=i%5===0?3:i%13;
   const directors=Array.from({length:1+(i%3)},(_,d)=>({id:'director/d'+i+'_'+d,name:'Director'}));
   if(i%5===0)directors.push({id:'person:',name:'Invalid'});
@@ -50,11 +51,11 @@ export const producerFixture=(file,generation,{changed=0,run='run-p'}={})=>{
   "INSERT INTO published_epg_member (programme_run_id,kind,ordinal,film_id) VALUES "+films.map((f,i)=>"('"+run+"','watchlist',"+i+",'"+f.id+"')").join(',')+";"+
   "UPDATE published_epg_authority SET programme_run_id='"+run+"',generation="+generation+" WHERE id=1;";
 };
-export function producerWorld({loseReceiptResponses=0}={}){
+export function producerWorld({loseReceiptResponses=0,count=40}={}){
  const file=database();
  const empty='4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
  const listed=[];
- for(let i=1;i<=40;i++)listed.push(i);
+ for(let i=1;i<=count;i++)listed.push(i);
  const seedFilms="INSERT INTO film (id,contract_version,original_title,updated_at) VALUES "+listed.map(i=>"('film:tmdb:"+i+"',1,'Film "+i+"','"+AT+"')").join(',')+";"+
   "INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES "+listed.map(i=>"('film:tmdb:"+i+"','tmdb','"+i+"',1,0)").join(',')+";";
  assert.equal(sqlite(file,"INSERT INTO canonical_receipt_watermark (id,marker_generation,entries,film_count,film_max_revision,person_count,person_max_revision,taken_at) VALUES (1,2,0,0,0,0,0,'"+AT+"');INSERT INTO canonical_receipt_baseline_seal (id,film_digest,person_digest,sealed_at) VALUES (1,'"+empty+"','"+empty+"','"+AT+"');"+
@@ -62,7 +63,7 @@ export function producerWorld({loseReceiptResponses=0}={}){
   "INSERT INTO film (id,contract_version,original_title,updated_at) VALUES ('film:tmdb:999',1,'Kept by the Sync','"+AT+"');INSERT INTO watchlist_film (film_id,updated_at) VALUES ('film:tmdb:999','"+AT+"');"+
   seedFilms+
   "INSERT INTO published_epg_generation (programme_run_id,phase,published_at,payload_sha256,created_at) VALUES ('run-p','published','"+AT+"','"+'7'.repeat(64)+"','"+AT+"');"+
-  producerFixture(file,10)).status,0);
+  producerFixture(file,10,{count})).status,0);
  const meter={calls:0,statements:0};
  const base=envOf(file);
  // `loseReceiptResponses`: the first N batches that write a receipt COMMIT and then lose their response (a D1 transport failure after the commit), which leaves real open receipts

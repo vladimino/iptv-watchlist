@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import {bundleAdmin} from '../src/admin/bundle.js';
 import {scoped} from '../scripts/bundle-scope.mjs';
+import {workerBundle} from './worker-bundle.mjs';
 
 const html = fs.readFileSync('public/admin-channels.html', 'utf8');
 const page = fs.readFileSync('public/admin-channels.js', 'utf8');
@@ -69,9 +70,8 @@ assert.match(page, /channelsInit\(\);\s*$/);
 assert.match(css, /\.channels-groups label\{grid-template-columns:minmax\(0,1fr\)\}/, 'a mobile layout exists');
 
 // The served page is the one built from these files.
-const built = spawnSync(process.execPath, ['build.mjs'], {encoding: 'utf8'});
-assert.equal(built.status, 0, built.stderr);
-const served = fs.readFileSync('dist/server/index.js', 'utf8');
+const WB=workerBundle();
+const served = fs.readFileSync(WB.index, 'utf8');
 assert.ok(served.includes('adminChannelsRoute') && served.includes('/api/admin/channels/'), 'the Worker serves the route');
 assert.ok(served.includes('/admin-channels.js'), 'the Worker serves the page script');
 console.log('Channel admin page: bundled, API only through the client, normalized entries only, explicit confirmation, no EPG/Discovery/TMDB/R2 route.');

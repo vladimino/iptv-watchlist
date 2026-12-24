@@ -103,28 +103,39 @@ assert.deepEqual(['unknown_type', 'unknown_disposition', 'unknown_include', 'inv
 
 // ---- cursor and paging ----
 {
-  const query = q('limit=2'), base = {key: query.key, limit: 2, pin: 'I1|a|b', nowMs: NOW};
-  const encoded = W.encodeCursor({...base, lane: 'film', index: 1, total: 5, id: 'film:x'});
-  assert.deepEqual(W.decodeCursor(encoded, {key: query.key, limit: 2}), {pin: 'I1|a|b', nowMs: NOW, cursor: {lane: 'film', index: 1, total: 5, id: 'film:x'}});
+  const query = q('limit=2'), base = {key: query.key, limit: 2, nowMs: NOW};
+  const encoded = W.encodeCursor({...base, lane: 'film', age: 5000, id: 'film:x'});
+  assert.deepEqual(W.decodeCursor(encoded, {key: query.key, limit: 2}), {nowMs: NOW, cursor: {lane: 'film', age: 5000, id: 'film:x'}});
   assert.equal(W.decodeCursor(encoded, {key: query.key, limit: 3}).error, 'stale_cursor', 'another limit');
   assert.equal(W.decodeCursor(encoded, {key: q('type=film').key, limit: 2}).error, 'stale_cursor', 'another filter');
-  assert.equal(W.decodeCursor(W.encodeCursor({...base, nowMs: undefined, lane: 'film', index: 0, total: 1, id: 'x'}), {key: query.key, limit: 2}).error, 'stale_cursor', 'a cursor without the evaluation clock is refused');
+  assert.equal(W.decodeCursor(W.encodeCursor({...base, nowMs: undefined, lane: 'film', age: null, id: 'x'}), {key: query.key, limit: 2}).error, 'stale_cursor', 'a cursor without the evaluation clock is refused');
   assert.equal(W.decodeCursor('garbage', {key: query.key, limit: 2}).error, 'stale_cursor');
-  assert.equal(W.decodeCursor(W.encodeCursor({...base, lane: 'nope', index: 0, total: 1, id: 'x'}), {key: query.key, limit: 2}).error, 'stale_cursor');
+  assert.equal(W.decodeCursor(W.encodeCursor({...base, lane: 'nope', age: null, id: 'x'}), {key: query.key, limit: 2}).error, 'stale_cursor');
   const cand = W.encodeCursor({...base, lane: 'letterboxd_rated_candidate', sha: SHA_A, after: 'Bb2', etag: 'e1'});
   assert.deepEqual(W.decodeCursor(cand, {key: query.key, limit: 2}).cursor, {lane: 'letterboxd_rated_candidate', sha: SHA_A, after: 'Bb2', etag: 'e1'});
   const start = W.encodeCursor({...base, lane: 'letterboxd_rated_candidate', sha: null, after: '', etag: null});
   assert.equal(W.decodeCursor(start, {key: query.key, limit: 2}).cursor.sha, null);
   assert.equal(W.decodeCursor(W.encodeCursor({...base, lane: 'letterboxd_rated_candidate', sha: 'zz', after: '', etag: null}), {key: query.key, limit: 2}).error, 'stale_cursor');
-  const lane = ['a', 'b', 'c', 'd', 'e'].map(key => ({key}));
+  // The one-request hint of the archive evidence continuation: absent or exactly 1, never another value, and absent when not set.
+  const hinted = W.encodeCursor({...base, lane: 'letterboxd_rated_candidate', sha: SHA_A, after: 'Bb2', etag: 'e1', groupSize: 1});
+  assert.deepEqual(W.decodeCursor(hinted, {key: query.key, limit: 2}).cursor, {lane: 'letterboxd_rated_candidate', sha: SHA_A, after: 'Bb2', etag: 'e1', groupSize: 1});
+  assert.equal('groupSize' in W.decodeCursor(cand, {key: query.key, limit: 2}).cursor, false);
+  for (const bad of [0, 2, 50, -1, '1', null, true, 1.5]) assert.equal(W.decodeCursor(W.encodeCursor({...base, lane: 'letterboxd_rated_candidate', sha: SHA_A, after: 'Bb2', etag: 'e1', groupSize: bad}), {key: query.key, limit: 2}).error, 'stale_cursor', 'groupSize ' + String(bad));
+  for (const age of [-1, '1', undefined]) assert.equal(W.decodeCursor(W.encodeCursor({...base, lane: 'film', age, id: 'x'}), {key: query.key, limit: 2}).error, 'stale_cursor', 'age ' + String(age));
+  // A memory lane is paged by the age and key of the last row served: oldest first, unknown age last, then key.
+  const lane = W.sortLaneRows([{key: 'd', ageMs: 10}, {key: 'e', ageMs: null}, {key: 'b', ageMs: 20}, {key: 'a', ageMs: 30}, {key: 'c', ageMs: 10}, {key: 'f', ageMs: null}]);
+  assert.deepEqual(lane.map(row => row.key), ['a', 'b', 'c', 'd', 'e', 'f']);
+  const walk = [];
+  let at = W.START, step;
+  do {step = W.pageMemoryLane(lane, at, 2); walk.push(...step.rows.map(row => row.key)); at = step.last;} while (!step.exhausted);
+  assert.deepEqual(walk, ['a', 'b', 'c', 'd', 'e', 'f']);
   const one = W.pageMemoryLane(lane, W.START, 2);
-  assert.deepEqual([one.rows.map(row => row.key), one.exhausted, one.last], [['a', 'b'], false, {index: 1, id: 'b', total: 5}]);
-  const two = W.pageMemoryLane(lane, {index: 1, total: 5, id: 'b'}, 2);
-  assert.deepEqual(two.rows.map(row => row.key), ['c', 'd']);
-  const three = W.pageMemoryLane(lane, {index: 3, total: 5, id: 'd'}, 2);
-  assert.deepEqual([three.rows.map(row => row.key), three.exhausted], [['e'], true]);
-  assert.equal(W.pageMemoryLane(lane, {index: 1, total: 4, id: 'b'}, 2).error, 'stale_cursor', 'the lane moved in length');
-  assert.equal(W.pageMemoryLane(lane, {index: 1, total: 5, id: 'zzz'}, 2).error, 'stale_cursor', 'the lane moved in content');
+  assert.deepEqual([one.rows.map(row => row.key), one.exhausted, one.last], [['a', 'b'], false, {age: 20, id: 'b'}]);
+  // Rows leave and appear between pages: the position is a key, so nothing is skipped or repeated after it.
+  assert.deepEqual(W.pageMemoryLane(lane.filter(row => row.key !== 'b' && row.key !== 'a'), one.last, 2).rows.map(row => row.key), ['c', 'd'], 'the served rows left');
+  assert.deepEqual(W.pageMemoryLane(W.sortLaneRows(lane.concat({key: 'n', ageMs: 99})), one.last, 2).rows.map(row => row.key), ['c', 'd'], 'an older row added before the position is not served');
+  assert.deepEqual(W.pageMemoryLane(lane, {age: 10, id: 'c'}, 2).rows.map(row => row.key), ['d', 'e']);
+  assert.deepEqual(W.pageMemoryLane(lane, {age: null, id: 'e'}, 2).rows.map(row => row.key), ['f']);
   assert.deepEqual(W.pageMemoryLane([], W.START, 3), {rows: [], exhausted: true, last: null});
   const codes = ['Aa1', 'Bb2', 'Cc3'].map(shortCode => ({shortCode}));
   assert.deepEqual([W.pageCandidateRows(codes, '', 2).rows.map(row => row.shortCode), W.pageCandidateRows(codes, '', 2).exhausted, W.pageCandidateRows(codes, '', 2).last], [['Aa1', 'Bb2'], false, 'Bb2']);
@@ -176,12 +187,12 @@ assert.deepEqual(['unknown_type', 'unknown_disposition', 'unknown_include', 'inv
   assert.deepEqual(W.filterRows(resolved, q('q=heat&include=resolved')).length, 2, 'the title is searchable');
   // a cursor of this lane is a memory-lane cursor
   // the ledger lane is a KEYSET lane over a mutable D1 source: (first-seen version, lid) of the last row read plus the authority generation
-  const cur = W.encodeCursor({lane: 'watchlist_admission', version: 4, lid: 'f1', gen: 2, key: q('').key, limit: 25, pin: 'I1|x|y', nowMs: NOW});
+  const cur = W.encodeCursor({lane: 'watchlist_admission', version: 4, lid: 'f1', gen: 2, key: q('').key, limit: 25, nowMs: NOW});
   assert.deepEqual(W.decodeCursor(cur, {key: q('').key, limit: 25}).cursor, {lane: 'watchlist_admission', version: 4, lid: 'f1', gen: 2});
-  const start = W.encodeCursor({lane: 'watchlist_admission', version: -1, lid: '', gen: null, key: q('').key, limit: 25, pin: 'I1|x|y', nowMs: NOW});
+  const start = W.encodeCursor({lane: 'watchlist_admission', version: -1, lid: '', gen: null, key: q('').key, limit: 25, nowMs: NOW});
   assert.deepEqual(W.decodeCursor(start, {key: q('').key, limit: 25}).cursor, {lane: 'watchlist_admission', version: -1, lid: '', gen: null});
   for (const bad of [{version: 'x', lid: 'a', gen: 1}, {version: 1, lid: 5, gen: 1}, {version: 1, lid: 'a', gen: 'g'}, {version: -2, lid: 'a', gen: 1}]) {
-    assert.equal(W.decodeCursor(W.encodeCursor({lane: 'watchlist_admission', ...bad, key: q('').key, limit: 25, pin: 'I1|x|y', nowMs: NOW}), {key: q('').key, limit: 25}).error, 'stale_cursor');
+    assert.equal(W.decodeCursor(W.encodeCursor({lane: 'watchlist_admission', ...bad, key: q('').key, limit: 25, nowMs: NOW}), {key: q('').key, limit: 25}).error, 'stale_cursor');
   }
   // the SQL filter a query implies is decided BEFORE any page limit
   assert.deepEqual(['', 'include=resolved', 'disposition=needs_owner_review', 'disposition=waiting', 'disposition=retryable', 'disposition=resolved', 'disposition=blocked'].map(x => W.admissionFilter(q(x))), ['open', 'all', 'owner_review', 'waiting', 'retryable', 'history', 'none']);

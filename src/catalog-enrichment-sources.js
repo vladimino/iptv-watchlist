@@ -46,8 +46,13 @@ async function textOf(response){
 }
 
 // ---- TMDB ----
+// ADR 0279: other Russian-language distribution titles. They are search inputs (`film_alias`), never a display title.
+const ALTERNATIVE_COUNTRIES=new Set(['RU','BY','KZ','KG']);
+const ALTERNATIVES_MAX=20;
+const alternativesOf=values=>[...new Set(values.filter(value=>typeof value==='string').map(value=>value.trim()).filter(Boolean))].slice(0,ALTERNATIVES_MAX);
+const tmdbAlternatives=list=>alternativesOf((Array.isArray(list?.titles)?list.titles:[]).filter(item=>ALTERNATIVE_COUNTRIES.has(item?.iso_3166_1)).map(item=>item.title));
 // ONE detail request shape for the producer's own fetch and every observer (the Discovery revalidation adds its existing `alternative_titles` to the same call): Russian first, with the tagged translations and image lists in it.
-export const TMDB_DETAIL_QUERY='language=ru-RU&append_to_response=credits,translations,images&include_image_language=ru,en,null';
+export const TMDB_DETAIL_QUERY='language=ru-RU&append_to_response=credits,translations,images,alternative_titles&include_image_language=ru,en,null';
 const isoYear=value=>{const match=/^(\d{4})/.exec(String(value||''));return match?Number(match[1]):null;};
 const plainObject=value=>!!value&&typeof value==='object'&&!Array.isArray(value);
 const hasId=item=>plainObject(item)&&(typeof item.id==='number'||(typeof item.id==='string'&&item.id!==''));
@@ -61,8 +66,10 @@ function readCredits(credits){
  if(!plainObject(credits)||!Array.isArray(credits.cast)||!Array.isArray(credits.crew))return {status:'unreadable',items:[]};
  if(!credits.cast.every(hasId))return {status:'unreadable',items:[]};
  if(!credits.crew.every(plainObject)||!credits.crew.filter(isDirector).every(hasId))return {status:'unreadable',items:[]};
- const cast=[...credits.cast].sort((a,b)=>(a.order??1e9)-(b.order??1e9)).map(item=>({role:'actor',key:String(item.id),name:item.name??null}));
- const directors=credits.crew.filter(isDirector).map(item=>({role:'director',key:String(item.id),name:item.name??null}));
+ // AIR-1013: the request is Russian first, so `name` may be a Russian spelling; `original_name` is the one that compares with other sources. Both are kept.
+ const credit=(role,item)=>({role,key:String(item.id),name:item.name??null,originalName:item.original_name??null});
+ const cast=[...credits.cast].sort((a,b)=>(a.order??1e9)-(b.order??1e9)).map(item=>credit('actor',item));
+ const directors=credits.crew.filter(isDirector).map(item=>credit('director',item));
  // A crew list that names NO recognized director cannot be told from a localized job string this parser does not know: it is not a verified set, whatever the cast says (recorded `ru-RU` responses show the strings are not localized). It is unreadable, so it is repaired and backed off like any malformed section, never completed as a silently partial credit set.
  if(credits.crew.length>0&&directors.length===0)return {status:'unreadable',items:[],reason:'directors_not_recognized'};
  return {status:'ok',items:[...directors,...cast]};
@@ -83,6 +90,7 @@ export function parseTmdb(json,id){
   observation:{...observation,poster:{...observation.poster,value:posterUrl}},
   credits:readCredits(json.credits),
   title:selectRussianTitle(json.translations),
+  alternatives:tmdbAlternatives(json.alternative_titles),
  };
 }
 export async function fetchTmdb(env,{id,coordinator=null,fetchImpl=fetch,timeoutMs=TIMEOUT_MS.tmdb}){
@@ -100,10 +108,36 @@ export async function fetchTmdb(env,{id,coordinator=null,fetchImpl=fetch,timeout
  return {status:'ok',httpStatus:response.status,...parsed,hints:[]};
 }
 
+// ---- TMDB TV: evidence of the name link only (ADR 0283) ----
+// `aggregate_credits` holds the cast of every regular season, guest and single-episode players included (specials of season 0 are not all there); crew entries carry `jobs`, and a director of ANY episode is a director.
+// Nothing here is stored or written as a credit, so a list without a director is simply a list without one.
+function readTvCredits(credits){
+ const unreadable={status:'unreadable',items:[]};
+ if(!plainObject(credits)||!Array.isArray(credits.cast)||!Array.isArray(credits.crew))return unreadable;
+ if(!credits.cast.every(hasId)||!credits.crew.every(item=>plainObject(item)&&Array.isArray(item.jobs)&&item.jobs.every(plainObject)))return unreadable;
+ const directors=credits.crew.filter(item=>item.jobs.some(job=>job.job==='Director'));
+ if(!directors.every(hasId))return unreadable;
+ const credit=(role,item)=>({role,key:String(item.id),name:item.name??null,originalName:item.original_name??null});
+ return {status:'ok',items:[...directors.map(item=>credit('director',item)),...credits.cast.map(item=>credit('actor',item))]};
+}
+export async function fetchTmdbTv(env,{id,coordinator=null,fetchImpl=fetch,timeoutMs=TIMEOUT_MS.tmdb}){
+ if(!/^[1-9]\d{0,11}$/.test(String(id)))return failedAnswer('invalid_anchor');
+ const token=typeof env?.TMDB_API_READ_ACCESS_TOKEN==='string'?env.TMDB_API_READ_ACCESS_TOKEN:'';
+ const url='https://api.themoviedb.org/3/tv/'+id+'?append_to_response=aggregate_credits';
+ const sent=await send({coordinator,fetchImpl,url,init:{headers:{accept:'application/json',...(token?{authorization:'Bearer '+token}:{})}},timeoutMs});
+ if(sent.answer)return sent.answer;
+ const {response}=sent;
+ if(!response.ok)return failureOf(response.status);
+ let json;
+ try{json=JSON.parse(await textOf(response));}catch{return failedAnswer('unparsable_response',{httpStatus:response.status});}
+ if(!plainObject(json)||String(json.id)!==String(id))return failedAnswer('unexpected_document',{httpStatus:response.status});
+ return {status:'ok',httpStatus:response.status,credits:readTvCredits(json.aggregate_credits)};
+}
+
 // ---- Wikidata (the Russian film title, keyed by the TMDB id P4947) ----
 export async function fetchWikidata(env,{tmdbId,coordinator=null,fetchImpl=fetch,timeoutMs=TIMEOUT_MS.wikidata}){
  if(!/^[1-9]\d{0,11}$/.test(String(tmdbId)))return failedAnswer('invalid_anchor');
- const query='SELECT DISTINCT ?label WHERE { ?film wdt:P4947 "'+tmdbId+'". ?film rdfs:label ?label. FILTER(LANG(?label)="ru") } LIMIT 5';
+ const query='SELECT DISTINCT ?label ?alt WHERE { ?film wdt:P4947 "'+tmdbId+'". ?film rdfs:label ?label. FILTER(LANG(?label)="ru") OPTIONAL { ?film skos:altLabel ?alt. FILTER(LANG(?alt)="ru") } } LIMIT 50';
  const url='https://query.wikidata.org/sparql?format=json&query='+encodeURIComponent(query);
  // AIR-696: Wikimedia's User-Agent policy requires an identifying User-Agent; a Worker fetch sends none by default. Same client name the other Wikidata readers (src/sources.js) already send.
  const sent=await send({coordinator,fetchImpl,url,init:{headers:{accept:'application/sparql-results+json','user-agent':WIKIDATA_USER_AGENT}},timeoutMs});
@@ -116,7 +150,7 @@ export async function fetchWikidata(env,{tmdbId,coordinator=null,fetchImpl=fetch
  if(!Array.isArray(bindings))return failedAnswer('unexpected_document',{httpStatus:response.status});
  const labels=[...new Set(bindings.map(item=>typeof item?.label?.value==='string'?item.label.value.trim():'').filter(Boolean))];
  const title=labels.length===0?{status:'absent'}:labels.length===1?{status:'value',value:labels[0]}:{status:'ambiguous'};
- return {status:'ok',httpStatus:response.status,fields:{},credits:{status:'ok',items:[]},title,hints:[]};
+ return {status:'ok',httpStatus:response.status,fields:{},credits:{status:'ok',items:[]},title,alternatives:alternativesOf(bindings.map(item=>item?.alt?.value)),hints:[]};
 }
 
 // ---- Letterboxd: the page agreement contract (decision 2) ----

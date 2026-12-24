@@ -1,5 +1,4 @@
-// AIR-371 / ADR 0099 decomposition C4: producer adapters and single-writer routing. The marker matrix, the projector fence (no overlap, no gap, no writer
-// without a generation match), the planners, dispatch with unknown outcomes and readback, the bounded compare-only shadow and the handoff readiness,
+// AIR-371 / ADR 0099 decomposition C4: producer adapters and single-writer routing. The marker matrix, the planners, dispatch with unknown outcomes and readback, the bounded compare-only shadow and the handoff readiness,
 // on the sqlite3-CLI D1 stand-in. No Worker, R2, TMDB or production access; nothing here is bundled. Repeat in AIR-373 (parity) and AIR-374 (handoff).
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
@@ -8,11 +7,11 @@ import os from 'node:os';
 import path from 'node:path';
 import {d1Standin} from './d1-standin.mjs';
 import {mutateFilm,mutatePerson} from '../src/canonical-mutations.js';
-import {transitionAuthority} from '../src/film-person-authority.js';
 import {readLocalization} from '../src/localization-sources.js';
 import {CONFIRMED_RETIREMENTS,OWNER_CONFIRMATION} from '../scripts/tmdb-tv-identity-plan.mjs';
-import {writerRoute,projectorFence,planEpgIdentity,planLocalization,planDiscoveryAdmission,planRatedAdmission,planRetention,planRetirement,planBatch,dispatch,readback,readRevisions,shadowCompare,handoffReadiness,GAPS,SHADOW_ITEM_CAP} from '../src/canonical-producers.js';
+import {writerRoute,planEpgIdentity,planLocalization,planDiscoveryAdmission,planRatedAdmission,planRetention,planRetirement,planBatch,dispatch,readback,readRevisions,shadowCompare,handoffReadiness,GAPS,SHADOW_ITEM_CAP} from '../src/canonical-producers.js';
 import {sqliteSync} from './sqlite-session.mjs';
+import {migratedCopyOf} from './schema-template.mjs';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-canonical-producers-'));
 const chain=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort().map(name=>name.replace(/\.sql$/,''));
@@ -27,7 +26,7 @@ const VERIFY="UPDATE film_person_baseline SET state='loading',reference='t' WHER
 function database(stage='r2'){
  const file=path.join(root,'cp-'+(n++)+'.sqlite');
  const upTo=stage==='legacy'?chain.findIndex(name=>name.startsWith('0013_')):chain.length;
- assert.equal(sqlite(file,chain.slice(0,upTo).map(sql).join('\n')).status,0);
+ migratedCopyOf(file,chain.slice(0,upTo));
  if(upTo===chain.length)sqlite(file,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
  if(stage==='prepared'||stage==='open'||stage==='held')assert.equal(sqlite(file,VERIFY+"UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1").status,0);
  if(stage==='open'||stage==='held')assert.equal(sqlite(file,"UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1").status,0);
@@ -66,55 +65,6 @@ const tables=file=>{const have=new Set(rows(file,"SELECT name FROM sqlite_master
  const erroring={DB:{prepare(){throw new Error('D1_ERROR: network');}}};
  await assert.rejects(()=>writerRoute(erroring),code('film_person_unavailable'));
  await assert.rejects(()=>dispatch(erroring,plan),code('film_person_unavailable'));
-}
-
-// 2. No overlap, no gap, no writer without a generation match: the projector fence and the canonical fence are mutually exclusive in SQL.
-{
- const file=database('r2'),env=state(file);
- const projectorWrite=async(gate,{beforeBatch=null}={})=>{
-  const fence=projectorFence(gate);
-  const db=beforeBatch?d1Standin(file,{onBatch:beforeBatch}):d1Standin(file);
-  const batch=[...(fence?[db.prepare(fence[0]).bind(...fence[1])]:[]),db.prepare("INSERT INTO film (id,contract_version,updated_at) VALUES (?,?,?)").bind('film:projector:'+(n++),1,AT)];
-  return db.batch(batch);
- };
- const log=[];
- const writers=async label=>{
-  const gate=await (await import('../src/film-person-authority.js')).readMarker(env);
-  let projector='refused',canonical='refused';
-  try{if(gate.r2Allowed){await projectorWrite(gate);projector='wrote';}}catch{projector='refused';}
-  try{const route=await dispatch(env,planDiscoveryAdmission({key:'tmdb_'+(1000+log.length),entry:{verified:true},resolved:{id:'film:tmdb:'+(1000+log.length),revision:0,held:null,redirected:false},at:AT}));
-  canonical=route.executed?'wrote':'refused';}catch{canonical='refused';}
-  log.push({label,projector,canonical});
-  assert.ok(!(projector==='wrote'&&canonical==='wrote'),label+': two writers');
-  return {projector,canonical};
- };
- assert.deepEqual(await writers('r2'),{projector:'wrote',canonical:'refused'});
- sqlite(file,VERIFY);
- await transitionAuthority(env,{from:'r2',to:'prepared',expectedGeneration:0});
- assert.deepEqual(await writers('prepared'),{projector:'wrote',canonical:'refused'});
- // An in-flight projector batch read at prepared generation 1 loses when the marker moves to open before its batch runs; nothing is written.
- const gatePrepared=await (await import('../src/film-person-authority.js')).readMarker(env);
- const before=count(file,'film');
- await assert.rejects(()=>projectorWrite(gatePrepared,{beforeBatch:async()=>{sqlite(file,"UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1");}}));
- assert.equal(count(file,'film'),before,'the in-flight projector batch wrote nothing');
- assert.equal(one(file,'SELECT mode FROM film_person_authority'),'d1');
- // After the move: the canonical adapters write, the projector (stale gate) cannot, and a fresh gate cannot even build a projector fence.
- assert.deepEqual(await writers('open'),{projector:'refused',canonical:'wrote'});
- await assert.rejects(()=>projectorWrite(gatePrepared),'a stale projector gate fails');
- assert.throws(()=>projectorFence({state:'open',r2Allowed:false,generation:2}),code('film_person_not_projector'));
- // A generation change inside prepared (back to r2 and forward) also kills a batch built on the old generation: no writer without a generation match.
- const file2=database('prepared'),env2=state(file2);
- const gate1=await (await import('../src/film-person-authority.js')).readMarker(env2);
- await transitionAuthority(env2,{from:'prepared',to:'r2',expectedGeneration:1});
- await transitionAuthority(env2,{from:'r2',to:'prepared',expectedGeneration:2});
- const fence=projectorFence(gate1),db=d1Standin(file2);
- await assert.rejects(()=>db.batch([db.prepare(fence[0]).bind(...fence[1]),db.prepare("INSERT INTO film (id,contract_version,updated_at) VALUES ('film:stale',1,?)").bind(AT)]));
- assert.equal(count(file2,'film'),0);
- assert.equal(projectorFence(null),null);assert.equal(projectorFence({state:'legacy'}),null);
- // The fence is built from the condition the real projector carries, with the mode and the generation it read (ADR 0117).
- assert.deepEqual(projectorFence({state:'prepared',r2Allowed:true,generation:3})[1],['prepared',3]);
- assert.ok(projectorFence({state:'r2',r2Allowed:true,generation:0})[0].includes((await import('../src/film-person-authority.js')).PROJECTOR_MARKER_CONDITION));
- assert.deepEqual(log.map(item=>item.label),['r2','prepared','open']);
 }
 
 // 3. EPG identity: credits are upserts only, D1-only credits and their ordinals survive, typed ids coexist, an invalid plan is refused.
@@ -346,7 +296,7 @@ const tables=file=>{const have=new Set(rows(file,"SELECT name FROM sqlite_master
  await assert.rejects(()=>shadowCompare(spy,'x'),code('canonical_producer_invalid'));
 }
 
-// 10. Handoff readiness: read-only and computed (P6); never ready while receipts, producer wiring, readers or the loaded classes are missing, a live projector lease or an unready marker blocks.
+// 10. Handoff readiness: read-only and computed (P6); never ready while receipts, producer wiring, readers or the loaded classes are missing, or an unready marker blocks.
 {
  const file=database('prepared'),env=state(file);
  const before=tables(file),batches=env.DB.calls.batches;
@@ -366,15 +316,12 @@ const tables=file=>{const have=new Set(rows(file,"SELECT name FROM sqlite_master
  assert.ok(r2.blockers.includes('marker_not_prepared:r2'));
  const held=await handoffReadiness(state(database('held')),{now:AT});
  assert.ok(held.blockers.includes('marker_not_prepared:held'));
- const lease=database('prepared');
- sqlite(lease,"INSERT INTO projection_run (projection,lease_id,lease_until,started_at) VALUES ('enrichment','l1','2099-01-01T00:00:00.000Z','2026-11-07T09:00:00.000Z') ON CONFLICT(projection) DO UPDATE SET lease_id='l1',lease_until='2099-01-01T00:00:00.000Z'");
- assert.ok((await handoffReadiness(state(lease),{now:AT})).blockers.includes('projector_lease_live'));
  const broken=database('r2');sqlite(broken,'DROP TRIGGER film_person_authority_no_delete;DELETE FROM film_person_authority');
  assert.ok((await handoffReadiness(state(broken),{now:AT})).blockers.some(item=>item.startsWith('marker_unreadable')));
  assert.equal((await handoffReadiness({},{now:AT})).blockers[0].startsWith('marker_unreadable')||true,true);
 }
 
-// 11. Static: dormant. No source file imports the module except the dormant receipt adapter (AIR-374 P3-0b: it needs `writerRoute`; it is itself imported by nothing and not bundled), it is not bundled, it has no R2/fetch reference, and the projector is unchanged.
+// 11. Static: dormant. No source file imports the module except the dormant receipt adapter (AIR-374 P3-0b: it needs `writerRoute`; it is itself imported by nothing and not bundled), it is not bundled, it has no R2/fetch reference.
 {
  const importers=[];
  const walk=dir=>{for(const entry of fs.readdirSync(dir,{withFileTypes:true})){const full=path.join(dir,entry.name);if(entry.isDirectory())walk(full);else if(/\.(js|mjs)$/.test(entry.name)&&fs.readFileSync(full,'utf8').includes('canonical-producers'))importers.push(full);}};
@@ -383,7 +330,7 @@ const tables=file=>{const have=new Set(rows(file,"SELECT name FROM sqlite_master
  for(const file of ['build.mjs','package.json','wrangler.toml','wrangler.jsonc'])if(fs.existsSync(file))assert.ok(!fs.readFileSync(file,'utf8').includes('canonical-producers'),file+' does not bundle it');
  const text=fs.readFileSync('src/canonical-producers.js','utf8');
  assert.ok(!/\bR2\b|fetch\(|env\.[A-Z_]+_BUCKET|\.get\(['"]/.test(text.replace(/\/\/.*$/gm,'')),'the module reads no R2 and calls no network');
- for(const file of ['src/d1-enrichment.js','src/enrichment-projection.js','src/worker.js'])assert.ok(!fs.readFileSync(file,'utf8').includes('canonical-producers'),file+' is unchanged by this card');
+ for(const file of ['src/enrichment-projection.js','src/worker.js'])assert.ok(!fs.readFileSync(file,'utf8').includes('canonical-producers'),file+' is unchanged by this card');
 }
 
-console.log('canonical-producers: the marker matrix routes exactly one writer (legacy/r2/prepared projector, open canonical, held and unreadable fail closed); the projector fence and the canonical fence never both pass; planners keep D1-only credits, typed ids, verified-only admissions, retention and owner precedence; unknown outcomes are settled by readback; the shadow is bounded and read-only; readiness stays not ready while GAPS exist; the module is dormant');
+console.log('canonical-producers: the marker matrix routes exactly one writer (legacy/r2/prepared projector, open canonical, held and unreadable fail closed); planners keep D1-only credits, typed ids, verified-only admissions, retention and owner precedence; unknown outcomes are settled by readback; the shadow is bounded and read-only; readiness stays not ready while GAPS exist; the module is dormant');

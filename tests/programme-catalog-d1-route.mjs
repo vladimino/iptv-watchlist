@@ -9,14 +9,14 @@ import * as PublishedEpg from '../src/published-epg.js';
 import {MemoryBucket} from './memory-bucket.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
+import {migratedCopyOf} from './schema-template.mjs';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-programme-catalog-d1-'));
 const chain=['0001_schema_v1','0002_generation_stage','0003_candidate_show_identity','0004_projection_state','0005_film_sync_state','0006_metadata_cache','0007_prediction_authority','0008_published_epg_authority','0009_owner_review_authority','0010_ratings_authority','0011_discovery_authority'];
 let databases=0;
 const migrated=()=>{
  const file=path.join(root,'a-'+(databases++)+'.sqlite');
- const result=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+chain.map(name=>fs.readFileSync('migrations/'+name+'.sql','utf8')).join('\n'),encoding:'utf8'});
- if(result.status!==0)throw new Error(result.stderr||'migration failed');
+ migratedCopyOf(file,chain);
  return file;
 };
 const sql=(file,text)=>{const result=sqliteSync(['-json','-bail',file],{input:text+';',encoding:'utf8',maxBuffer:1<<28});if(result.status!==0)throw new Error(result.stderr);const out=result.stdout.trim();return out?JSON.parse(out):[];};
@@ -55,8 +55,8 @@ async function world({superseded=false}={}){
 
 const context=vm.createContext({PublishedEpg,DiscoveryAuthority:Authority,Response,Request,URL,URLSearchParams,AbortSignal,Date,Map,Set,JSON,TextEncoder,Uint8Array,crypto:webcrypto,console,setTimeout,structuredClone});
 for(const file of ['src/domain/film-person.js','src/sources.js','src/discovery.js','src/worker.js'])vm.runInContext(fs.readFileSync(file,'utf8').replace('export default','globalThis.worker='),context);
-const programme=async(db)=>{
- const response=await context.worker.fetch(new Request('http://127.0.0.1/api/programme'),{DB:db,BUCKET:new MemoryBucket()},{waitUntil(){}});
+const programme=async(db,query='')=>{
+ const response=await context.worker.fetch(new Request('http://127.0.0.1/api/programme'+query),{DB:db,BUCKET:new MemoryBucket()},{waitUntil(){}});
  return {status:response.status,body:await response.json()};
 };
 const plain=value=>JSON.parse(JSON.stringify(value));
@@ -77,6 +77,11 @@ const writes=file=>plain(sql(file,'SELECT generation FROM published_epg_authorit
  assert.equal(film.hotEnteredAt,undefined);assert.equal(film.onWatchlist,false);
  assert.deepEqual(answer.body.catalogPart,{state:'ok',entries:2,presented:2,unpresented:0});
  assert.deepEqual(writes(file),before,'a read moves no generation');
+ // AIR-993: the page's own request. The same members, no catalog list and no catalog part.
+ const page=await programme(db,'?catalog=none');
+ assert.equal(page.status,200);
+ const {catalogFilms,catalogPart,...rest}=answer.body;
+ assert.deepEqual(page.body,rest);
 }
 
 // 2. A catalog entry whose admission record is no longer current is counted, not presented.

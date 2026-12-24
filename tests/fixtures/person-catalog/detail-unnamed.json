@@ -1,0 +1,25 @@
+{
+ "contract": "person-detail/1",
+ "verdict": "found",
+ "personId": "person:actor/9",
+ "person": {
+  "personId": "person:actor/9",
+  "name": null,
+  "originalName": null,
+  "roles": [
+   "actor"
+  ],
+  "counters": {
+   "films": 1,
+   "watched": 0
+  },
+  "portrait": {
+   "status": "absent",
+   "reference": null,
+   "source": null,
+   "license": null,
+   "attribution": null,
+   "licenseUrl": null
+  }
+ }
+}

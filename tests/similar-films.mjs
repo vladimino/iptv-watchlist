@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
+import {sectionsOf} from './support/film-page-sections-fixture.mjs';
 import {scoped} from '../scripts/bundle-scope.mjs';
 
 // Similar films on the open film page: at most eight available candidates from the loaded watchlist
@@ -22,13 +23,14 @@ assert.match(css,/@media\(max-width:410px\)\{\.film-similar-card\.has-score \.fi
 assert.match(css,/\.film-similar-open:focus-visible\{outline:2px solid var\(--lime\)/);
 assert.doesNotMatch(css,/film-similar-external|film-similar-out|finds-title-link/,'AIR-382: no external-link affordance is left in the styles');
 assert.match(css,/\.film-similar-open\{[^}]*overflow-wrap:anywhere/);
-assert.match(css,/#film-screen\{max-width:1280px\}/);
-assert.doesNotMatch(css,/\.film-screen\{[^}]*max-width/,'the film route sets this class on the document element, so the width cap stays on the section');
-assert.match(css,/\.film-read\{max-width:760px\}/);
+// The film page uses the full content width: no narrow reading column above «Похожие фильмы».
+assert.doesNotMatch(css,/#film-screen\{max-width|\.film-read\{|\.film-screen\{[^}]*max-width/);
+assert.doesNotMatch(html,/class="film-read"/);
 assert.match(css,/\.film-similar-card\{[^}]*max-width:none;justify-self:stretch\}/);
-const readOpen=html.indexOf('<div class="film-read">'),similarAt=html.indexOf('id="film-similar"'),readSlice=html.slice(readOpen,similarAt);
-assert(readOpen>0&&readOpen<html.indexOf('class="film-hero"')&&similarAt>readOpen,'the readable column opens before the film body and closes before similar films');
-assert.equal((readSlice.match(/<div\b/g)||[]).length,(readSlice.match(/<\/div>/g)||[]).length,'the readable column is closed before similar films');
+assert.match(css,/\.film-columns\{display:grid;grid-template-columns:minmax\(0,1\.05fr\) minmax\(0,1fr\)/);
+assert.match(css,/@media\(max-width:1100px\)\{\.film-columns\{grid-template-columns:minmax\(0,1fr\)\}\}/,'one column on a narrow screen');
+const order=['film-hero"','film-screen-score"','film-screen-fingerprint"','film-screen-availability"','film-screen-credits"','film-screen-history"','film-similar"'].map(mark=>html.indexOf(mark));
+assert.ok(order[0]>0&&order.every((at,i)=>!i||at>order[i-1]),'hero, «Для тебя», character, showings, people, links, similar');
 assert.match(css,/color-scheme:dark/);
 assert.doesNotMatch(css,/prefers-color-scheme:\s*light/);
 
@@ -75,7 +77,7 @@ function load({films,enrichment,catalogFilms=null,runId='G1',filmId='open'}){
  vm.runInContext(`films=filmsList;enrichment={profile:null,films:enrichmentFilms};report={runId:'${runId}',films:[]};${source};findsMarks.clear();state.channels.clear();state.period='all';state.genres.clear();state.mechanics.clear();state.moods.clear();state.directors='';state.actors='';state.startedOnly=false;state.viewing='any';startedIds=new Set();filmScreen='${filmId}'`,ui);
  const seed=id=>{
   const tmdb=/^tmdb_([1-9]\d{0,11})$/.exec(id);
-  ui.typedSeed={state:'found',body:{contract:'film-detail/1',verdict:'found',filmId:tmdb?'film:tmdb:'+tmdb[1]:'film:'+id,display:{state:'resolved',title:{value:''}},claims:tmdb?[{scheme:'tmdb',value:tmdb[1]}]:[{scheme:'letterboxd',value:id}]}};
+  ui.typedSeed={state:'found',body:{contract:'film-detail/1',verdict:'found',filmId:tmdb?'film:tmdb:'+tmdb[1]:'film:'+id,display:{state:'resolved',title:{value:''}},claims:tmdb?[{scheme:'tmdb',value:tmdb[1]}]:[{scheme:'letterboxd',value:id}],sections:seedSections(id,films,enrichment,catalogFilms)}};
   ui.typedSeedId=id;
   vm.runInContext('typedFilmReads.set(typedSeedId,typedSeed)',ui);
  };
@@ -83,6 +85,8 @@ function load({films,enrichment,catalogFilms=null,runId='G1',filmId='open'}){
  for(const film of catalogFilms||[])if(film&&film.id)seed(String(film.id));
  seed(filmId);
 }
+// What the typed read holds about one seeded film: its programme row with its view-index item, or its Finds entry.
+function seedSections(id,films,enrichment,catalogFilms){const row=films.find(item=>String(item?.id)===id),held=(catalogFilms||[]).find(item=>String(item?.id)===id);return sectionsOf(row||held||{shows:[]},row?enrichment[id]||{}:held||enrichment[id]||{});}
 const rows=()=>run('buildSimilar(films.find(item=>item.id===filmScreen),now)');
 const ids=list=>JSON.stringify(Array.from(list,row=>row.film.id));
 const same=(actual,expected,message)=>assert.equal(actual,JSON.stringify(expected),message);
@@ -749,9 +753,7 @@ films.find(film=>film.id==='open').actors=[{id:'tmdb_actor/7',holder:'person:h/d
 assert.equal(rows().find(row=>row.film.id==='tmdb_92').label,'Ограбление','a cast-only failure keeps the film and drops only the credit');
 vm.runInContext(`typedFilm={id:'typed',title:'Тип',directors:[{id:'tmdb_director/525',holder:'person:h/aaaaaaaaaaaaaaaaaaaaaaaa',name:'Манн'}],actors:[],shows:[{channel:'Один',start:now-4*3600000,end:now-2*3600000}],catalogRoute:true,typedDetail:true,personReader:{state:'unavailable'},canonicalIdentity:'tmdb:100',tmdbId:'100'}`,ui);
 assert.equal(run(`similarCreditMode(typedFilm,'catalog',films.find(item=>item.id==='open'),'watchlist')`),'suppress','a typed page does not borrow the Finds fence');
-vm.runInContext(`report.personReader={mode:'canonical',generation:4};findsSource.personReader={mode:'canonical',generation:4};findsSource.castOverlap=null;mirrorFilm={id:'mirror',title:'Зеркало',directors:[{id:'tmdb_director/525',name:'Манн'}],actors:[],shows:[],catalogRoute:true,catalogDetail:true,mirrorCopy:true,personReader:{state:'unavailable'},canonicalIdentity:'tmdb:90',tmdbId:'90'};cachedFilm={id:'cached',title:'Кэш',directors:[{id:'tmdb_director/525',name:'Манн'}],actors:[],shows:[],catalogRoute:true,catalogDetail:true,canonicalIdentity:'tmdb:91',tmdbId:'91'}`,ui);
-assert.equal(run(`similarCreditMode(mirrorFilm,'catalog',films.find(item=>item.id==='open'),'watchlist')`),'suppress','a mirror page does not borrow the Finds fence');
-assert.equal(run(`similarCreditMode(cachedFilm,'catalog',films.find(item=>item.id==='open'),'watchlist')`),'suppress','a cached permanent page without its own fence does not borrow Finds');
+vm.runInContext(`report.personReader={mode:'canonical',generation:4};findsSource.personReader={mode:'canonical',generation:4};findsSource.castOverlap=null;`,ui);
 vm.runInContext(`findsSource.personReader='nope'`,ui);
 assert.equal(run(`similarCreditMode(films.find(item=>item.catalogRoute),'catalog',films.find(item=>item.id==='open'),'watchlist')`),'suppress','a primitive Finds fence is not legacy');
 

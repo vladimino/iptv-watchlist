@@ -14,7 +14,6 @@ import {readAuthority as readCache} from '../src/metadata-cache.js';
 import {readPredictionAuthority, routeRead} from '../src/prediction-d1.js';
 import {MemoryBucket} from './memory-bucket.mjs';
 import {d1Standin} from './d1-standin.mjs';
-import {statusContext} from './d1-status-context.mjs';
 
 assert.equal(CHUNK_STATEMENTS,DEFAULT_CHUNK_STATEMENTS);
 assert.equal(CHUNK_BYTES,DEFAULT_CHUNK_BYTES);
@@ -34,14 +33,13 @@ const worker=fs.readFileSync('src/worker.js','utf8');
 assert.ok(worker.indexOf('removalRefs')<worker.indexOf('generation_publish'),'removal handover is saved before publication');
 assert.match(worker,/refreshPredictionQueue\(env,report,'programme_updated'\)/);
 assert.match(fs.readFileSync('src/discovery.js','utf8'),/PublishedEpg\.currentGeneration\(env\)/);
-assert.doesNotMatch(fs.readFileSync('src/published-epg.js','utf8'),/INTO candidate |INTO film |prediction_domain|film_person_credit|watchlist_film/);
+assert.doesNotMatch(fs.readFileSync('src/published-epg.js','utf8'),/INTO candidate |INTO film |prediction_domain|film_person_credit|(INTO|UPDATE|DELETE FROM) watchlist_film/);
 assert.doesNotMatch(fs.readFileSync('src/admin/read.js','utf8'),/env\.DB\b/);
 assert.match(fs.readFileSync('src/admin/read.js','utf8'),/PublishedEpg\.currentGeneration\(env\)/);
 assert.doesNotMatch(fs.readFileSync('src/worker.js','utf8'),/PublishedEpg\.repairMirrors\(/);
 assert.doesNotMatch(fs.readFileSync('src/admin/read.js','utf8'),/PublishedEpg\.repairMirrors\(/);
 assert.match(fs.readFileSync('src/epg-orchestration.js','utf8'),/PublishedEpg\.repairMirrors/);
 assert.match(fs.readFileSync('src/published-epg.js','utf8'),/mirrorWatchlistEtag:authority\.mirrorWatchlistEtag/);
-assert.match(fs.readFileSync('src/admin/posters.js','utf8'),/PublishedEpg\.currentGeneration\(env\)/);
 assert.match(fs.readFileSync('src/letterboxd-ratings.js','utf8'),/PublishedEpg\.currentGeneration\(env\)/);
 // ADR 0162: no consumer branches on a held cutover any more; the reader refuses it.
 assert.doesNotMatch(fs.readFileSync('src/worker.js','utf8'),/gate\.cutover==='held'/);
@@ -185,12 +183,6 @@ function arm(db){db.sql("UPDATE published_epg_authority SET mode='d1' WHERE id=1
  chain.sql("UPDATE published_epg_authority SET mode='d1' WHERE id=1");
  assert.equal((await currentGeneration({DB:chain})).authority,'d1');
  assert.equal((await routeRead({DB:chain,...required},'enrichment/prediction-queue.json')).handled,true);
- const projector=statusContext();
- const status=await projector.d1EnrichmentStatus(chain,{});
- assert.equal(status.schema,true);
- assert.equal(status.schemaVersion,8);
- assert.equal(status.predictionMode,'d1');
- assert.equal(status.cacheMode,'r2');
 }
 
 {

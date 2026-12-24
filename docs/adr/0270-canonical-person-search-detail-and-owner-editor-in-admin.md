@@ -6,8 +6,10 @@
 **Approval source:** [Product Owner decision recorded by the Controller, 2026-12-21](https://github.com/vladimino/iptv-watchlist/pull/1842#issuecomment-7926648754)  
 **Related work:** [AIR-982](https://trello.com/c/vgbkePXK); builds on [ADR 0236](0236-canonical-person-lifecycle-and-person-enrichment.md) (Accepted) and [ADR 0242](0242-native-person-key-is-role-neutral-identity.md) (Accepted); mirrors [ADR 0243](0243-canonical-film-search-and-read-contract.md) (Accepted); inputs: the dormant owner command contract of AIR-765 and the S7 reader of AIR-758. Out of scope: AIR-868 (cross-domain Admin ADR), AIR-980, AIR-981, any public Person page.  
 **Supersedes:** None. It amends ADR 0236 decision 1 narrowly (decision 7) and no other Accepted record.  
-**Superseded by:** None
+**Superseded by:** None  
+**Amended by:** [ADR 0273](0273-admin-reads-owning-d1-facts-live-and-by-bounded-reads.md) (Accepted 2026-12-23; [owner decision](https://github.com/vladimino/iptv-watchlist/pull/1932#issuecomment-7973116129)): Admin queues, health and limbo stop keeping the pinned snapshot and read the owning D1 facts live, once the corresponding slice switches.
 **Amends:** [ADR 0236](0236-canonical-person-lifecycle-and-person-enrichment.md) decision 1, narrowly (decision 7): a merged-away Person id may return only through the exact undo of that merge
+**Extended by ADR 0271:** [ADR 0271](0271-person-catalog-public-read-contract-and-person-pages.md) (Accepted 2026-12-22) adds the public Person catalog and page that this record keeps out of its scope
 
 ## Context
 
@@ -90,6 +92,8 @@ The typical Person has a handful of names (tens of rows). A `indexed_partial` Pe
 A **writer-inventory test** (like `tests/film-search-writer-inventory.mjs`) enumerates every function that writes `person_dimension`, `person_localization_source`, `person_record_alias`, `person_record`, `person_redirect` or `person_merge` and fails when one is not in the inventory with a unit-rewrite step, so a future writer cannot silently skip the index.
 
 **The reconciler serves backfill and repair as a fenced outcome and adds no queue.** A bounded, resumable, dry-run-first planner compares the expected unit of each examined Person with the stored unit **independently of any other projection**, so a Person with correct state but missing or stale terms is planned and repaired (own intent, receipt, readback and recovery with a pre-image of the unit). It also produces a **parity report** over all Persons; a report with a skipped range fails the activation gate. The planner is delivered as code; **executing it is a production write that needs its own operation-specific owner GO** (decision 9).
+
+**Amendment, 2026-12-22 (the reconciler's write protocol).** The Product Owner accepted this deviation on 2026-12-22 (the words «принимаю отступление», relayed by the coordinating session of [AIR-982](https://trello.com/c/vgbkePXK)): the Person index repair operator does **no own intent, receipt or recovery with a pre-image** of the unit. Readback and planning again from the authority are enough, because the index is fully rebuildable. This amendment is limited to exactly that; the rest of this decision is unchanged.
 
 **Stale-hit handling** is the ADR 0243 rule: a result carries the matched kind from `src_mask`; at hydration the page is rendered from the authoritative names, and a matched term that is not among the current normalized names returns `matchedStale: true` and a counted `indexLag`, never dropped, never shown as a normal match. A **missing** term is visible only to the parity report.
 
@@ -233,7 +237,7 @@ Concepts B, C and D of the Concept Review table above, evaluated in the AIR-982 
 ## Evidence
 
 - **Original decision:** Product Owner direction relayed in the AIR-982 coordination session on 2026-12-21 (Concept A; merge in scope; undo as exact reversal); the Controller records the final ADR decision on the PR.
-- **Implementation:** none yet.
+- **Implementation:** S4 (AIR-982) delivers the shared `person-search/1` reader, `admin-person-detail/1`, `admin-person-filmography/1` and their Admin routes over a narrow index seam aligned with S1 (`src/person-search-index-access.js`); the seam uses the S1 staged schema. Evidence: [AIR-982 S4](../evidence/air-982-s4-admin-person-search-2026-12-21.md). S5 (AIR-982) delivers the read-only Admin Person UI over those routes ([evidence](../evidence/air-982-s5-admin-person-ui-2026-12-22.md)). S6 owner editor is not delivered.
 - **Dated verification:** code read at `main` `4febb5ed` (`src/canonical-person-reader.js`, `src/canonical-person-state.js`, `src/canonical-person-owner*.js`, `src/admin/read.js`, `src/admin/person-name-route.js`, migration 0058); the concept brief of AIR-982. No production state read.
 - **Uncertainty:** live `canonical_person_authority.mode`, the Person Enrichment scope and the writer route state were not read; the catalog size and name skew of Persons are not measured; the unit-size caps are provisional and the 8 897-row maximum unit against the actual D1 batch limits is unproven; whether one fenced statement can carry the owner alias safely is to be proven in S6a.
 

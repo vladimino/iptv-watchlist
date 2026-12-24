@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
-import {webcrypto} from 'node:crypto';
+import {createHash,webcrypto} from 'node:crypto';
 import {once} from 'node:events';
 import v8 from 'node:v8';
 import {scoped} from './bundle-scope.mjs';
@@ -152,8 +152,8 @@ catalogParts.push('}');
 const catalogBuf=Buffer.from(catalogParts.join(''));
 catalogParts.length=0;
 
-const manifest={schemaVersion:1,manifestId:'manifest-frozen',parentManifestId:null,segmentCount:64,hash:'fnv1a32-utf8',segments:Array.from({length:64},(_,segment)=>({segment,object:segment===reentrySegment?'epg/discovery-archive/v1/segments/'+segment+'/write-1.json':null,sha256:null,items:segment===reentrySegment?1:0,bytes:0})),totals:{items:ARCHIVED,bytes:10},upsertedKeys:[reentryKey],writer:{runId:OLD,kind:'split'}};
 const segmentBody={schemaVersion:1,segment:reentrySegment,writeId:'write-1',items:{[reentryKey]:{payload:{key:reentryKey,title:'Кандидат '+REENTRY,year:yearOf(REENTRY),description:'архив',firstAiring:1,lastAiring:1,airings:1,duration:100,shows:[],rawTitles:[reentryShown]},envelope:{archivedAt:'2026-10-28T00:00:00.000Z',archivedFromProgrammeRunId:OLD,archiveWriteId:'write-1'}}}};
+const manifest={schemaVersion:1,manifestId:'manifest-frozen',parentManifestId:null,segmentCount:64,hash:'fnv1a32-utf8',segments:Array.from({length:64},(_,segment)=>({segment,object:segment===reentrySegment?'epg/discovery-archive/v1/segments/'+segment+'/write-1.json':null,sha256:segment===reentrySegment?createHash('sha256').update(JSON.stringify(segmentBody)).digest('hex'):null,items:segment===reentrySegment?1:0,bytes:0})),totals:{items:ARCHIVED,bytes:10},upsertedKeys:[reentryKey],writer:{runId:OLD,kind:'split'}};
 
 const putPeak={samples:0,heapMB:0,externalMB:0,arrayBuffersMB:0,combinedMB:0,liveMB:0,harnessMB:0,liveBytes:0,harnessBytes:0,combinedBytes:0,retainedLiveMB:0,retainedHeapMB:0,beforeRead:null};
 function bucket(){
@@ -161,7 +161,7 @@ function bucket(){
  const retained=()=>{let n=0;const seen=new Set();for(const buf of objects.values()){if(seen.has(buf))continue;seen.add(buf);n+=buf.length;}return n;};
  const streamOf=buf=>new ReadableStream({start(controller){const size=64*1024;for(let i=0;i<buf.length;i+=size)controller.enqueue(buf.subarray(i,Math.min(i+size,buf.length)));controller.close();}});
  const fresh=(key,buf)=>{
-  const object={etag:null,size:buf.length,json:async()=>JSON.parse(buf.toString('utf8'))};
+  const object={etag:null,size:buf.length,json:async()=>JSON.parse(buf.toString('utf8')),arrayBuffer:async()=>new Uint8Array(buf).buffer};
   const ledger=MODE==='stream'&&key.includes('discovery-latest.json');
   if(ledger)delete object.json;
   if(MODE==='stream')Object.defineProperty(object,'body',{get(){return streamOf(buf);}});

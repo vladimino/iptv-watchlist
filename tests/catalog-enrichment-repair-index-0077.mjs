@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {sqliteSync} from './sqlite-session.mjs';
+import {migratedCopyOf,migrationNames} from './schema-template.mjs';
 
 const FILE = 'migrations/0077_catalog_enrichment_repair_index.sql';
 const text = fs.readFileSync(FILE, 'utf8');
@@ -17,10 +18,9 @@ assert.doesNotMatch(text, /UPDATE catalog_enrichment_state|INSERT INTO catalog_e
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'iptv-0077-'));
 const run = (file, sql) => sqliteSync(['-bail', file], {input: 'PRAGMA foreign_keys=ON;\n' + sql, encoding: 'utf8', maxBuffer: 1 << 26});
 const rows = (file, sql) => { const r = sqliteSync(['-json', '-bail', file], {input: sql + ';', encoding: 'utf8'}); if (r.status !== 0) throw new Error(r.stderr); const o = r.stdout.trim(); return o ? JSON.parse(o) : []; };
-const names = fs.readdirSync('migrations').filter(name => /^\d{4}_.*\.sql$/.test(name)).sort();
-const load = list => list.map(name => fs.readFileSync('migrations/' + name, 'utf8')).join('\n');
+const names = migrationNames();
 const predecessor = path.join(root, 'v76.sqlite');
-{ const applied = run(predecessor, load(names.filter(name => name < '0077_'))); if (applied.status !== 0) throw new Error(applied.stderr || applied.stdout); }
+migratedCopyOf(predecessor, names.filter(name => name < '0077_'));
 assert.equal(rows(predecessor, 'SELECT version FROM schema_contract WHERE id=1')[0].version, 76);
 const full = path.join(root, 'full.sqlite');
 fs.copyFileSync(predecessor, full);
@@ -33,7 +33,7 @@ assert.equal(rows(predecessor, 'SELECT version FROM schema_contract WHERE id=1')
 assert.equal(rows(predecessor, 'SELECT COUNT(*) AS n FROM catalog_enrichment_state')[0].n, before);
 assert.notEqual(run(predecessor, text).status, 0, 'a second apply is refused');
 const older = path.join(root, 'v75.sqlite');
-{ const applied = run(older, load(names.filter(name => name < '0076_'))); if (applied.status !== 0) throw new Error(applied.stderr || applied.stdout); }
+migratedCopyOf(older, names.filter(name => name < '0076_'));
 assert.notEqual(run(older, text).status, 0, 'a version other than 76 is refused');
 
 const T = '2026-11-26T10:00:00.000Z', FAR = '2099-01-01T00:00:00.000Z', NOW = '2026-11-26T10:00:11.000Z', CUT = '2026-11-26T09:45:11.000Z';

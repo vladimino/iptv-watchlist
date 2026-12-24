@@ -39,6 +39,7 @@ const run = file => vm.runInContext(fs.readFileSync(file, 'utf8').replace(/^expo
 run('src/domain/tmdb-tv-identity.js'); run('src/sources.js');
 vm.runInContext(scoped('src/upstream-cooldown.js', 'UpstreamCooldown'), ctx); // AIR-604: in scope before any call, as in the bundle
 vm.runInContext(scoped('src/letterboxd-match.js', 'LetterboxdMatch') + '\n' + scopedReplacing('src/letterboxd-identity.js', 'LetterboxdIdentity', 'const normTitle=LetterboxdMatch.normTitle;\n') + '\n' + scoped('src/domain/letterboxd-rated-admission.js', 'LetterboxdRatedAdmission'), ctx);
+if(vm.runInContext('typeof PersonalGuards',ctx)==='undefined')vm.runInContext((await import('../scripts/bundle-scope.mjs')).scopedImports('src/personal-guards.js','PersonalGuards','',{extra:['PersonalGuardError']}),ctx);
 for (const file of ['src/letterboxd-facts.js', 'src/letterboxd-rated-candidates.js', process.env.DIARY_IDENTITY_SRC || 'src/letterboxd-diary-identity.js']) run(file);
 installRawViewProjection(ctx); // AIR-558
 const Facts = vm.runInContext('LetterboxdFacts', ctx), Identity = vm.runInContext('LetterboxdDiaryIdentity', ctx);
@@ -786,11 +787,14 @@ assert.deepEqual([pending().Cls1.attempts, pending().Cls1.reason], [0, 'deferred
   await expectTyped('page network failure', {fetchImpl: () => {throw new TypeError('network');}}, ['tmdb_unavailable', 'network_error', 'transport'], {network: true});
   await expectTyped('page enforced cooldown', {fetchImpl: cooldown(777)}, ['tmdb_unavailable', 'upstream_cooldown', 'transport'], {until: 777});
   await expectTyped('oversized page', {pageHtml: 'x'.repeat(3000001)}, ['tmdb_unreadable', 'page_unreadable', 'definite']);
-  // the movie path's page evidence is mandatory and reuses the live reasons: a page with a missing or contradictory year is refused before TMDB is asked, even with an agreeing TMDB document
+  // the movie path's page evidence is mandatory and reuses the live reasons: a page with contradictory years is refused before TMDB is asked, even with an agreeing TMDB document
   {
     const noYear = base().replace(' (2020)"', '"').replace(/"releasedEvent":\[[^\]]*\]/, '"releasedEvent":[]');
     const twoYears = base().replace('"startDate":"2020"', '"startDate":"2021"');
-    for (const [label, pageHtml, reason] of [['missing page year', noYear, 'page_year_missing'], ['contradictory OG and JSON-LD years', twoYears, 'page_year_inconsistent']]) {
+    // ADR 0277: a movie page without a year is admissible; the TMDB document is read and compared by title.
+    const free = await chain({pageHtml: noYear});
+    assert.deepEqual([free.out.state, free.out.admits, free.requested], ['tmdb_movie', true, true], 'missing page year');
+    for (const [label, pageHtml, reason] of [['contradictory OG and JSON-LD years', twoYears, 'page_year_inconsistent']]) {
       const {out, requested} = await chain({pageHtml});
       assert.deepEqual([out.state, out.outcome, out.retryClass, out.admits, requested], ['page_refused', reason, 'definite', false, false], label);
       const page = RC.follow ? await RC.follow(ctx.fetch, 'Ch1') : null;

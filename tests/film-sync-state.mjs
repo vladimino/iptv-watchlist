@@ -20,8 +20,6 @@ assert.doesNotMatch(begin,/film_sync_state|env\.DB|runD1EnrichmentProjection/);
 assert.doesNotMatch(sync,/film_sync_state|env\.DB|runD1EnrichmentProjection/);
 assert.doesNotMatch(worker,/film_sync_state/);
 assert.doesNotMatch(fs.readFileSync('src/catalog-d1.js','utf8'),/film_sync_state/);
-const projectorSource=fs.readFileSync('src/d1-enrichment.js','utf8').split('\n').filter(line=>!line.startsWith('//')).join('\n');
-assert.doesNotMatch(projectorSource,/runD1EnrichmentProjection|\bBUCKET\b|film_sync_state\s*\(/,'AIR-537: the retired projector runner and its R2 and sync-clock write arms are gone');
 
 const T='2026-10-28T10:00:00.000Z';
 const NOW=Date.parse('2026-10-31T12:00:00.000Z');

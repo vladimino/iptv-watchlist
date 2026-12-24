@@ -382,9 +382,26 @@ assert.match(html, /<a class="admin-more" href="\/admin\/identity" id="group-bac
   assert.equal(first.el('group-queue-more').hidden, false, 'a longer queue offers more, never claims to be complete');
   assert.equal(first.el('group-step2').hidden, true, 'step 2 appears only after a movie is chosen');
   assert.equal(first.el('group-confirm-form').hidden, true);
-  // More: the cursor travels with the pin; a different pin is a stale read and is said so.
+  // More: only the cursor travels; no list pin (ADR 0273 S7).
   first.el('group-queue-more').fire('click'); await first.settle();
-  assert.match(first.seen[first.seen.length - 1], /cursor=c2&pin=p1$/);
+  assert.match(first.seen[first.seen.length - 1], /cursor=c2$/);
+  // AIR-1030: an unread observation index is never an empty queue, on the first page or on a later one.
+  const rowsOfQueue = [epgRow('Тихий берег')];
+  const unreadFirst = await make({'identity-work': ok({rows: [], nextCursor: null, coverage: {epg_observation: {state: 'unavailable', reason: 'index_stale'}}})});
+  assert.equal(unreadFirst.el('group-queue-empty').hidden, true, 'not shown as empty');
+  assert.equal(unreadFirst.el('group-queue-error').hidden, false);
+  assert.match(unreadFirst.el('group-queue-error-text').textContent, /Индекс наблюдений EPG сейчас не прочитан/);
+  let step = 0;
+  const pages = [ok({rows: rowsOfQueue, nextCursor: 'c2'}), () => ({ok: false, status: 503, json: async () => ({error: 'observation_index_unavailable'})}), ok({rows: [epgRow('Громкий берег')], nextCursor: null})];
+  const walk = await make({'identity-work': () => pages[step++]()});
+  walk.el('group-queue-more').fire('click'); await walk.settle();
+  assert.match(walk.el('group-queue-list').innerHTML, /Тихий берег/, 'the loaded rows stay');
+  assert.equal(walk.el('group-queue-more').hidden, false);
+  assert.match(walk.el('group-queue-error-text').textContent, /Индекс наблюдений EPG/);
+  walk.el('group-queue-retry').fire('click'); await walk.settle();
+  assert.match(walk.seen[walk.seen.length - 1], /cursor=c2$/, 'the retry repeats the same page');
+  assert.match(walk.el('group-queue-list').innerHTML, /Тихий берег[\s\S]*Громкий берег/);
+  assert.equal(walk.el('group-queue-error').hidden, true);
   // Queue row -> search by its title -> pick a Film with a trusted id -> read-only preview.
   const journey = await make({
     'identity-work': ok({pin: 'p1', rows: [epgRow('Тихий берег')], nextCursor: null}),
@@ -461,7 +478,7 @@ assert.match(html, /<a class="admin-more" href="\/admin\/identity" id="group-bac
   staleLoad.el('group-queue-more').fire('click');
   await staleLoad.settle();
   assert.ok(staleLoad.seen.length >= 2);
-  const stale = await make({'identity-work': (() => { let n = 0; return () => (n++ ? {ok: false, status: 409, json: async () => ({error: 'stale_pin'})} : {ok: true, status: 200, json: async () => ({pin: 'p', rows: [epgRow('A')], nextCursor: 'c'})}); })()});
+  const stale = await make({'identity-work': (() => { let n = 0; return () => (n++ ? {ok: false, status: 400, json: async () => ({error: 'stale_cursor'})} : {ok: true, status: 200, json: async () => ({pin: 'p', rows: [epgRow('A')], nextCursor: 'c'})}); })()});
   stale.el('group-queue-more').fire('click'); await stale.settle();
   assert.match(stale.el('group-queue-error-text').textContent, /Очередь изменилась после первой страницы/);
   // Russian inline validation: the title search and the optional id. Nothing is requested for an invalid input.
@@ -496,11 +513,14 @@ assert.match(html, /<a class="admin-more" href="\/admin\/identity" id="group-bac
 {
   const qctx = vm.createContext({});
   vm.runInContext(fs.readFileSync('src/admin/identity-work-view.js', 'utf8'), qctx);
-  const rowHtml = qctx.iwRowHtml({key: 'film:tmdb_500', type: 'film', status: 'x', reason: null, disposition: 'blocked', title: 'Тихий берег', year: 2001, film: {filmId: 'tmdb_500', proof: 'canonical'}, provenance: []});
+  // AIR-1033: the real id shape. The TMDB id is the row's own `film.tmdbId`, never read out of the Film id.
+  const filmRow = film => qctx.iwRowHtml({key: 'film:' + film.filmId, type: 'film', status: 'x', reason: null, disposition: 'blocked', title: 'Тихий берег', year: 2001, film: {proof: 'canonical_film', ...film}, provenance: []});
+  const rowHtml = filmRow({filmId: 'film:Ab1x', storedId: 'Ab1x', tmdbId: '500'});
   assert.match(rowHtml, /href="\/admin\/identity\/group\?tmdbId=500"/, 'a Film row links to the group page');
   assert.doesNotMatch(rowHtml, /<form|method=/, 'the queue gets an anchor, not a form');
   assert.doesNotMatch(qctx.iwRowHtml({key: 'epg:k', type: 'epg_observation', status: 'x', disposition: 'blocked', title: 't', provenance: []}), /identity\/group/, 'a row without a trusted movie has no link');
-  assert.doesNotMatch(qctx.iwRowHtml({key: 'film:tmdb_tv_5', type: 'film', status: 'x', disposition: 'blocked', title: 't', film: {filmId: 'tmdb_tv_5'}, provenance: []}), /identity\/group/, 'a television id has no link');
+  for (const film of [{filmId: 'film:Ab1x', storedId: 'Ab1x'}, {filmId: 'film:tmdb:500', storedId: 'tmdb_500'}, {filmId: 'film:Ab1x', tmdbId: '0'}, {filmId: 'film:Ab1x', tmdbId: '5"><x'}])
+    assert.doesNotMatch(filmRow(film), /identity\/group/, 'no confirmed TMDB movie id, no link: ' + JSON.stringify(film));
   const vctx = vm.createContext({});
   vm.runInContext(fs.readFileSync('src/admin/discovery-recovery-view.js', 'utf8').replace(/^export /gm, ''), vctx);
   const answer = trusted => ({identity: {available: false, reason: 'index_not_current', coverage: {}, trusted}, observation: {key: 'k|2001'}, target: {key: 'k|2001'}});

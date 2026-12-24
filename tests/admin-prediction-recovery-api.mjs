@@ -16,7 +16,7 @@ assert.match(source,/const bucket=\{async get\(key\)\{/,'the loader sees a bucke
 assert.match(fs.readFileSync('src/worker.js','utf8'),/url\.pathname==='\/api\/admin\/prediction-recovery'\)return await adminPredictionRecoveryRoute\(request,env,url\)/);
 const build=fs.readFileSync('build.mjs','utf8');
 assert.match(build,/scoped\('src\/domain\/prediction-recovery\.js','PredictionRecovery'\)/);
-assert.ok(build.indexOf("src/prediction-diagnostics.js")<build.indexOf('src/admin/prediction-recovery.js')&&build.indexOf('src/admin/prediction-recovery.js')<build.indexOf("src/worker.js','utf8'));"),'the route follows the diagnostics and precedes the Worker entry');
+assert.ok(build.indexOf("src/prediction-diagnostics.js")<build.indexOf('src/admin/prediction-recovery.js')&&build.indexOf('src/admin/prediction-recovery.js')<build.indexOf("src/worker.js','utf8'),\n].join("),'the route follows the diagnostics and precedes the Worker entry');
 
 const records=new Map(),etags=new Map();
 let gets=[],writes=[],lists=0,fetches=[],failing=new Set(),bumpOnRead=null,version=0;
@@ -44,7 +44,7 @@ const FrozenDate=class extends Date{constructor(...args){super(...(args.length?a
 const context=vm.createContext({Response,Request,Headers,URL,URLSearchParams,AbortSignal,Date:FrozenDate,Intl,Map,Set,JSON,TextEncoder,TextDecoder,Uint8Array,Uint32Array,DataView,atob,btoa,crypto:webcrypto,console,setTimeout,structuredClone,encodeURIComponent,decodeURIComponent,
  ASSETS:{},INITIAL_PERSONAL_RATINGS:{},FILM_TITLE_DICTIONARY:[],PERSON_NAME_DICTIONARY:[],
  fetch:async input=>{fetches.push(String(input instanceof Request?input.url:input));return new Response('unexpected',{status:599});}});
-for(const file of ['src/domain/film-person.js','src/domain/prediction-versions.js','src/domain/film-history.js','src/domain/prediction-quality.js','src/domain/profile-impact.js','src/domain/prediction-compatibility.js','src/domain/fingerprint-compatibility.js','src/domain/scored-resolution.js','src/domain/resolution-acceptance.js','src/sources.js','src/ratings-seed.js','src/discovery.js','src/letterboxd-facts.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/filter-presets.js'])vm.runInContext(fs.readFileSync(file,'utf8'),context);
+for(const file of ['src/domain/film-person.js','src/domain/prediction-versions.js','src/domain/film-history.js','src/domain/profile-impact.js','src/domain/prediction-compatibility.js','src/domain/fingerprint-compatibility.js','src/domain/scored-resolution.js','src/domain/resolution-acceptance.js','src/sources.js','src/ratings-seed.js','src/discovery.js','src/letterboxd-facts.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/filter-presets.js'])vm.runInContext(fs.readFileSync(file,'utf8'),context);
 vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+scopedImports('src/domain/admin-query.js','AdminQuery','const {normalizeFilmSearchText:fold}=FilmSearch;'),context);
 vm.runInContext(scoped('src/domain/data-health.js','DataHealth'),context);
 vm.runInContext(scoped('src/domain/limbo-inventory.js','LimboInventory'),context);

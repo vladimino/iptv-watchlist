@@ -1,4 +1,4 @@
-// AIR-903. GET /api/catalog/available overlays ratings_view by primary-key IN of the request's own
+// AIR-903. GET /api/catalog/available overlays the ratings domain by the ids of the request's own
 // keys (catalog, programme, watchlist, metadata lids that share those TMDB ids), including the
 // production DORMANT_SEAM legacy path. It does not page alias_id>? ORDER BY alias_id LIMIT 300 and
 // does not loadJSON enrichment/view-index.json. GET writes nothing.
@@ -17,15 +17,6 @@ assert.ok(start>0&&end>start,'catalogAvailableRoute is present');
 const route=workerSrc.slice(start,end);
 assert.equal(route.includes("loadJSON(env,ENRICHMENT_KEY+'view-index.json')"),false,'legacy Finds GET does not loadJSON the derived view');
 assert.equal(route.includes('derivedViewIndex(env,{ratingsOnly:true})'),false,'Finds GET does not page the ratings-only view');
-const filmStart=workerSrc.indexOf('async function catalogFilmRoute');
-const filmEnd=workerSrc.indexOf('\nasync function catalogWatchedRoute');
-assert.ok(filmStart>0&&filmEnd>filmStart,'catalogFilmRoute is present');
-const filmRoute=workerSrc.slice(filmStart,filmEnd);
-assert.ok(filmRoute.includes('ratingsReady'),'the film page skips the whole index when ratings are ready');
-assert.ok(filmRoute.includes("authority?.mode==='d1'"),'the film page skips derivedViewIndex only when prediction is also d1');
-assert.equal(filmRoute.includes('derivedViewIndex(env,{ratingsOnly:true})'),false,'the film page does not page the ratings-only view');
-assert.ok(filmRoute.includes('return derivedViewIndex(env)'),'an uninstalled prediction domain still takes the derived seed');
-assert.ok(filmRoute.includes('RatingsD1.viewItems'),'the film page overlays the verified keys with viewItems');
 assert.ok(route.includes('overlayFindsRatings'),'Finds GET overlays ratings after catalog and metadata');
 assert.ok(route.includes('ratingsOnly:!!predictionScope'),'the live DORMANT_SEAM path still calls overlayFindsRatings');
 assert.match(route,/d1Page\?\{catalog,programme:\{films:\[\]\},watchlist:\{films:\[\]\},metadata\}/,'D1 page overlay is the catalog page, not programme/watchlist members');
@@ -160,11 +151,7 @@ vm.runInContext('derivedViewIndex=globalThis.__prevDerived',context);
 context.RatingsD1.viewItems=previousView;
 context.PredictionD1.projectItems=previousProject;
 
-const ratingsSql=t=>/ratings_view/.test(t);
-const keyset=t=>/alias_id\s*>/.test(t)&&/ORDER BY alias_id/i.test(t);
-const pkIn=t=>/alias_id\s+IN\s*\(/i.test(t);
 const file=await L.baseWorld();
-for(let i=0;i<24;i++)L.view(file,'zzz-noise-'+i,'tmdb-5',{watched:1,rating:1,known:1});
 const bundle=L.loadBundle('dormant');
 assert.equal(typeof bundle.overlayFindsRatings,'function','the production bundle keeps overlayFindsRatings');
 assert.equal(typeof bundle.catalogAvailableRoute,'function');
@@ -184,17 +171,13 @@ const index=await bundle.overlayFindsRatings(overlayEnv.env,{
  watchlist:{films:[]},
  metadata:{l5:{id:'l5',tmdbId:'5'}}
 });
-const overlayRatings=overlayEnv.texts.filter(ratingsSql);
-assert.ok(overlayRatings.some(pkIn),'DORMANT_SEAM overlay reads ratings_view by PK IN');
-assert.equal(overlayRatings.some(keyset),false,'DORMANT_SEAM overlay does not page overlayViewRows');
 assert.ok(overlayEnv.texts.some(t=>/prediction_pointer[\s\S]*film_id IN \(/i.test(t)||/FROM prediction_pointer WHERE film_id IN \(/i.test(t)),'legacy overlay also projectItems by PK IN');
-assert.equal(index.tmdb_5.actualRating,4);
-assert.equal(index.l5.actualRating,4);
-assert.equal(index['zzz-noise-0'],undefined,'aliases outside the request IN set are not loaded');
+assert.equal(overlayEnv.texts.some(t=>/ratings_view/.test(t)),false,'the overlay reads no retired ratings table');
+for(const id of ['tmdb_5','l5'])assert.equal(Object.hasOwn(index[id]??{},'actualRating'),false,'the Finds overlay carries no personal field');
 
 const derivedEnv=L.envOf(file);
 await bundle.derivedViewIndex(derivedEnv.env);
-assert.ok(derivedEnv.texts.filter(ratingsSql).some(keyset),'derivedViewIndex still keysets; live Finds must not use it');
+assert.equal(derivedEnv.texts.some(t=>/ratings_view/.test(t)),false,'the derived view reads no retired ratings table');
 
 const pruned=vm.runInContext(`pruneEmptyViewIndex({
  seen:{watched:true},denied:{watched:false},unknown:{watched:null},absent:{},junk:{watched:'yes',actualRating:null},ratedUnseen:{watched:false,actualRating:4},shell:{},pred:{prediction:{predictedRating:4}}
@@ -208,4 +191,4 @@ assert.equal(pruned.ratedUnseen.actualRating,4);
 assert.equal(pruned.pred.prediction.predictedRating,4);
 assert.equal(pruned.shell,undefined);
 
-console.log('catalog-available ratings overlay: DORMANT_SEAM production bundle uses viewItems IN, not ratings_view keyset');
+console.log('catalog-available ratings overlay: DORMANT_SEAM production bundle uses viewItems and reads no retired ratings table');

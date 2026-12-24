@@ -6,6 +6,7 @@ import {spawn,spawnSync} from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import {migratedCopy} from './schema-template.mjs';
 
 const SOURCE='migrations/0020_canonical_producer_run.sql';
 const original=fs.readFileSync(SOURCE,'utf8');
@@ -133,9 +134,7 @@ const MUTANTS=[
 ];
 const dir=fs.mkdtempSync(path.join(process.env.TMPDIR||os.tmpdir(),'producer-schema-mutants-'));
 const template=path.join(dir,'t19.sqlite');
-const chain=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)&&Number(name.slice(0,4))<=19).sort();
-const built=spawnSync('sqlite3',[template],{input:'PRAGMA foreign_keys=ON;\n'+chain.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'),encoding:'utf8',maxBuffer:1<<26});
-assert.equal(built.status,0,built.stderr);
+migratedCopy(template,19);
 const run=(file,sections)=>new Promise(resolve=>{
  const env={...process.env,CANON_PRODUCER_MIGRATION:file,CANON_PRODUCER_TEMPLATE19:template};
  if(sections)env.CANON_PRODUCER_ONLY=sections;else delete env.CANON_PRODUCER_ONLY;

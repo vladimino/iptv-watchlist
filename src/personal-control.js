@@ -4,7 +4,7 @@
 // proven inert state: every writer refuses with the typed `stage_not_open` (`schema_absent`) and `controlRoute` answers the legacy `doc` route. After a recorded flip the documents are never a fallback.
 //
 // Ownership (ADR 0246 §14): this module owns the Stage C ROWS and their writers. AIR-840 (I5a) owns porting the guard SHAPES into the new fact batch builder and the legacy slice fences; the one
-// predicate this module exports for that consumer is `reservationGuardStatement` (the relational form of the retained `effectGuard` needle over the Diary-identity document). No second scheduler,
+// predicate this module exports for that consumer is `reservationGuardStatement` (the relational reservation assertion, the `personal_guard` counterpart of the `effectGuard` predicate in `src/personal-guards.js`). No second scheduler,
 // admission or resolver exists here: per-item facts are written by the I1 fact writer at activation, candidates and chunks carry evidence and state only, and identity is obtained through ADR 0241.
 //
 // Retained code is loaded, not copied: the Diary check classifier and its backoff formulae (`classify`, `reviewDelayMs`, `transportDelayMs`, `MAX_ATTEMPTS`) come from `src/letterboxd-diary-identity.js`
@@ -165,7 +165,7 @@ async function diaryRead(db,lid){
 }
 // The relational `effectGuard` of a Diary check reservation (ADR 0221 reservation ownership, ADR 0246 decision 6.2 rule (a)): the predicate AIR-840's fact batch builder carries so an effect commits
 // only while this holder still owns the id AND Stage C stands open at the pinned generation — a stale reservation row alone never authorizes a fact write against a held or moved C marker. It asserts
-// row state, not the wall clock (the expiry is the holder's own deadline, as in the retained needle guard).
+// row state, not the wall clock (the expiry is the holder's own deadline).
 export function reservationGuardStatement(lid,checkId,generation){
  checkLid(lid);checkCheckId(checkId);
  if(!Number.isInteger(generation)||generation<1)throw refuse('invalid_generation',String(generation));

@@ -22,6 +22,7 @@ import {resolveFilmTitle} from './localization-sources.js';
 import {planMetadataClear,planMetadataProvenance,readProvenance,emptyCounts} from './film-metadata-provenance.js';
 import {attemptGenCapability,bumpFor,epgLineageOf,isMeasuredScope,measuredColumns,measuredTail,unmeasuredColumns} from './canonical-receipt-measure.js';
 import {TITLE_SOURCE_ORDER,readTitleSource,titleSourceValueBound,sameTitleSourceCarrier} from './title-source-carrier.js';
+import {personalTouchStatements} from './personal-updated.js';
 
 export const FILM_FACTS_SOURCE_CAP=10;
 // Owner-approved order (11 Nov 2026) for the selection/overwrite of original_title ONLY, highest first; it is not a ranking of any other field. A value of an unlisted source can fill an empty field but never overwrite anything.
@@ -514,6 +515,8 @@ export async function setFilmMembership(env,input){
   ?['INSERT INTO watchlist_film (film_id,updated_at) VALUES (?,?) ON CONFLICT(film_id) DO UPDATE SET updated_at=excluded.updated_at',[id,at]]
   :['DELETE FROM watchlist_film WHERE film_id=?',[id]]);
  statements.push([fenced.BUMP,['film',id,at]]);
+ // AIR-1035: a real add or remove only; the one-time baseline is a bulk import.
+ if(input.baseline!==true&&!!member!==input.member)statements.push(...await personalTouchStatements(db,id,at));
  await fenced.commit(env,gate,statements,entities,undefined);
  return {id,written:true,revision:expected+1,member:input.member};
 }

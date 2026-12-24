@@ -24,7 +24,8 @@
 // same call (a no-op when it had applied) and by readback of the rows.
 import {assertWritable,database,failed,many,one,readAuthority} from './film-person-authority.js';
 import {fenced} from './canonical-mutations.js';
-import {readShadowPlan,stateShadowStatements} from './canonical-person-shadow.js';
+import {mirroredAliasRows,readMirroredAliasRows,plannedHolderOf,readShadowPlan,stateShadowStatements} from './canonical-person-shadow.js';
+import {personSearchIndexPresent,personSearchIndexUnplanned,planPersonSearchMaintenance} from './person-search-index-writer.js';
 
 const COLUMNS='dimension,status,source,source_version,provenance_json,value,authority,last_error,failure_reason,retry_at,attempts,next_action,updated_at';
 const plain=value=>!!value&&typeof value==='object'&&!Array.isArray(value);
@@ -104,7 +105,8 @@ const in3=(value,list)=>value==null?null:list.includes(value);
 export function heldReason(stored,incoming){
  if(!stored||stored.status!=='reviewed')return null;
  const status=incoming?.status??null,authority=incoming?.provenance?.authority??null;
- const replaced=and3(eq3(status,'reviewed'),eq3(authority,'owner'));
+ // HOLD suppresses only an owner review over a STORED owner value: over a dictionary or bridge row the incoming owner value is held as well (and then overwrites).
+ const replaced=and3(eq3(stored.authority??null,'owner'),eq3(status,'reviewed'),eq3(authority,'owner'));
  return and3((stored.value??null)!==(incoming?.value??null),not3(replaced))===true?(stored.authority==='owner'?'owner_kept':'reviewed_kept'):null;
 }
 
@@ -123,7 +125,8 @@ function heldStatements(id,incoming){
 export function planPersonState(input,stored=null){
  const id=fenced.personId(input?.id);
  const person=input?.person;
- if(!plain(person)||(!person.identity&&!person.localization))throw failed('film_person_invalid');
+ if(!plain(person)||(!person.identity&&!person.localization&&!(Array.isArray(person.aliases)&&person.aliases.length)))throw failed('film_person_invalid');
+ if(person.aliases!==undefined&&(!Array.isArray(person.aliases)||person.aliases.some(item=>!plain(item)||item.kind!=='name'||typeof item.value!=='string'||!item.value||item.value.length>300)))throw failed('film_person_invalid');
  if(person.localizationConflicts!==undefined&&!Array.isArray(person.localizationConflicts))throw failed('film_person_invalid');
  const statements=[[fenced.assertSql('EXISTS (SELECT 1 FROM person WHERE id=?)'),[id]]];
  const out={statements,identity:null,localization:null,conflicts:[],aliases:[],heldIncoming:null};
@@ -140,6 +143,12 @@ export function planPersonState(input,stored=null){
    out.aliases.push({kind:item.kind||'name',value:item.value});
   }
   for(const item of heldStatements(id,holdSource))statements.push(item);
+ }
+ // AIR-982 S6a (ADR 0270 decision 6): the owner's name variant. A legacy `person_alias` row of kind `name` whose provenance names the owner; the SAME batch mirrors it into the record's shadow aliases
+ // (stateShadowStatements), which is where the canonical reader and the search unit read it. `ON CONFLICT DO NOTHING` keeps a stored alias of the same value as it is.
+ for(const item of person.aliases||[]){
+  statements.push([ALIAS_INSERT,[id,'name',item.value,json(item.provenance)]]);
+  out.aliases.push({kind:'name',value:item.value});
  }
  if(person.identity){
   out.identity=dimensionParams(id,person.identity,'identity');
@@ -190,6 +199,29 @@ async function personStateSatisfied(db,id,plan,stored){
  return true;
 }
 
+// AIR-982 S2 (ADR 0270 decision 3): the search unit of the Person that holds the record, rewritten in the SAME fenced batch as the state write. `null` while the staged index tables are absent (the writer is then exactly
+// what it was). The name delta is read off this write's own parameters: the localization row the upsert leaves (its in-batch guard evaluated on the stored row), the legacy aliases it adds (the guarded value's alias and the
+// held-value alias) and the set-based mirror of every legacy alias of the record into its shadow aliases; the record is admitted to its planned holder. The seam's input fence proves the model inside the batch.
+async function planStateSearchIndex(db,{id,stored,plan,planned,at}){
+ if(!(await personSearchIndexPresent(db)))return null;
+ if(!planned)throw personSearchIndexUnplanned();
+ const legacy=await many(db,'SELECT kind,value,provenance_json FROM person_alias WHERE person_id=?',[id]);
+ const held=plan.heldIncoming?.value??null;
+ const rows=new Map(legacy.map(row=>[row.kind+'\u0000'+row.value,row]));
+ const add=(kind,value,provenance)=>{const key=kind+'\u0000'+value;if(!rows.has(key))rows.set(key,{kind,value,provenance_json:provenance});};
+ for(const [sql,params] of plan.statements)if(sql===ALIAS_INSERT)add(params[1],params[2],params[3]);
+ if(held!==null&&heldReason(stored,plan.heldIncoming))add('name',held,json(plan.heldIncoming.provenance));
+ const mirrored=await readMirroredAliasRows(db,id,[...rows.values()]);
+ return planPersonSearchMaintenance(db,{assertSql:fenced.assertSql,personIds:[planned.holder],admits:[id],present:true,apply:world=>{
+  world.admit(id,planned.holder);
+  if(plan.localization&&upsertOverwrites(stored,plan.localization)){
+   const p=plan.localization;
+   world.setLocalization(id,{status:p[2],source:p[3],authority:p[7],value:p[6],provenance_json:p[5],observed_at:p[13]});
+  }
+  for(const row of mirroredAliasRows(mirrored,at))world.upsertAlias(id,row,{mode:'ignore'});
+ }});
+}
+
 async function currentRevision(db,kind,id){return Number((await one(db,'SELECT revision FROM canonical_revision WHERE kind=? AND id=?',[kind,id]))?.revision??0);}
 
 // Read-only (AIR-374 P3a Person units, ADR 0126). What a producer needs BEFORE it creates a receipt: does the Person exist, would recordPersonState open no batch (the stored rows already hold the planned state, the writer's own
@@ -223,11 +255,19 @@ export async function recordPersonState(env,input){
  const entities=[{kind:'person',id,expected}];
  const statements=fenced.head(gate,entities);
  for(const item of plan.statements)statements.push(item);
+ // AIR-982 S6a: an owner name write pins the HOLDER Person the owner saw. The carrier record revision alone does not move when a merge, split or detach moves the record, so the holder revision and the record's membership are asserted inside the same batch.
+ const holder=input.holder;
+ if(holder!==undefined){
+  if(!plain(holder)||typeof holder.personId!=='string'||!Number.isSafeInteger(holder.expectedRevision))throw failed('film_person_invalid');
+  statements.push([fenced.assertSql("COALESCE((SELECT revision FROM canonical_revision WHERE kind='person' AND id=?),0)=? AND EXISTS (SELECT 1 FROM person_record WHERE record_id=? AND person_id=?)"),[holder.personId,holder.expectedRevision,id,holder.personId]]);
+ }
  // AIR-755: the alias and held-value rows are legacy evidence; the same batch mirrors them and revises the current holder.
- const shadow=await stateShadowStatements(env,{assertSql:fenced.assertSql,BUMP:fenced.BUMP},shadowPlan,{id,at});
+ const planned=shadowPlan.state==='ready'?await plannedHolderOf(env,shadowPlan,id,{externalIds:[],aliases:[]}):null;
+ const shadow=await stateShadowStatements(env,{assertSql:fenced.assertSql,BUMP:fenced.BUMP},shadowPlan,{id,at,planned});
  statements.push(...shadow);
  statements.push([fenced.BUMP,['person',id,at]]);
- await fenced.commit(env,gate,statements,entities,tail,[],fenced.MUTATION_STATEMENT_CAP+shadow.length);
+ const index=await planStateSearchIndex(db,{id,stored,plan,planned,at});
+ await fenced.commit(env,gate,statements,entities,tail,index?index.statements:[],fenced.MUTATION_STATEMENT_CAP+shadow.length+(holder!==undefined?1:0));
  return {id,revision:expected+1,already:false,requestId};
 }
 

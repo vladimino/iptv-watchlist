@@ -37,7 +37,7 @@ const GROUP_SEARCH_LIMIT = 10;
 
 function groupQueueGet(options = {}) {
   let url = '/api/admin/identity-work?type=epg_observation&limit=' + GROUP_QUEUE_LIMIT;
-  if (options.cursor) url += '&cursor=' + encodeURIComponent(options.cursor) + (options.pin ? '&pin=' + encodeURIComponent(options.pin) : '');
+  if (options.cursor) url += '&cursor=' + encodeURIComponent(options.cursor);
   return groupGetUrl(url, options);
 }
 

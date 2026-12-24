@@ -266,22 +266,12 @@ const LetterboxdRatedCandidates = (() => {
     try {return {detail: JSON.parse(body)};} catch {return {review: 'tmdb_fetch_failed', state: 'tmdb_failed'};}
   }
 
-  async function writeRating(env, tmdb, item, generatedAt, sha) {
+  async function writeRating(env, tmdb, item, generatedAt, sha, extra = []) {
     const factKey = await LetterboxdFacts.linkTmdbOnly(env, tmdb);
     const watched = await LetterboxdFacts.observation({factKey, fact: 'watched', value: true, observedAt: generatedAt, source: 'letterboxd_export', sourceRef: sha});
     const rating = await LetterboxdFacts.observation({factKey, fact: 'rating', value: item.rating, observedAt: generatedAt, source: 'letterboxd_export', sourceRef: sha});
-    const result = await LetterboxdFacts.recordObservations(env, factKey, {tmdb: String(tmdb)}, [{fact: 'watched', observation: watched}, {fact: 'rating', observation: rating}]);
-    await LetterboxdFacts.projectRecords(env, [result.record]);
-    const outcomes = Object.fromEntries(result.outcomes.map(entry => [entry.fact, entry.outcome]));
-    return {factKey, outcomes, watchlist: Object.prototype.hasOwnProperty.call(result.record, 'watchlist')};
-  }
-
-  async function writeLidRating(env, lid, item, generatedAt, sha) {
-    const factKey = await LetterboxdFacts.linkLidOnly(env, lid);
-    const watched = await LetterboxdFacts.observation({factKey, fact: 'watched', value: true, observedAt: generatedAt, source: 'letterboxd_export', sourceRef: sha});
-    const rating = await LetterboxdFacts.observation({factKey, fact: 'rating', value: item.rating, observedAt: generatedAt, source: 'letterboxd_export', sourceRef: sha});
-    const result = await LetterboxdFacts.recordObservations(env, factKey, {letterboxd: String(lid)}, [{fact: 'watched', observation: watched}, {fact: 'rating', observation: rating}]);
-    await LetterboxdFacts.projectRecords(env, [result.record]);
+    const result = await LetterboxdFacts.recordObservations(env, factKey, {tmdb: String(tmdb)}, [{fact: 'watched', observation: watched}, {fact: 'rating', observation: rating}], {extra});
+    await LetterboxdFacts.projectRecords(env, [result.record], {extra});
     const outcomes = Object.fromEntries(result.outcomes.map(entry => [entry.fact, entry.outcome]));
     return {factKey, outcomes, watchlist: Object.prototype.hasOwnProperty.call(result.record, 'watchlist')};
   }
@@ -718,9 +708,27 @@ const LetterboxdRatedCandidates = (() => {
     if (!beforeRating.ok) return refusedClaim(code, beforeRating.reason);
     // The obligation moved (replaced or removed, absence included) since this attempt read it: no rating, nothing verified.
     if (atD1 && !evidenceEqual(beforeRating.row.pendingEvidence || null, expectedPending)) return {pending: true, fetched: true, verified: false, code, tmdb: String(tmdb), state: 'admitting', reason: 'deferred', filmId: admitted.filmId || recover.filmId || undefined, phase: 'identity'};
-    const rating = recover.scheme === 'tmdb_tv' || item.scheme === 'tmdb_tv'
-      ? await writeLidRating(env, code, item, generatedAt, sha)
-      : await writeRating(env, tmdb, item, generatedAt, sha);
+    // After the Stage C flip the candidate is a row: every fact batch also asserts that this exact row still stands at the revision read here, with Stage C open (AIR-1007).
+    const rowFence = [];
+    if (atD1 && typeof RatingsD1 !== 'undefined') {
+      const observed = await RatingsD1.observeOwned(env, key, {admission: true});
+      if (observed.owned && observed.fence?.revs) {
+        if (!sameClaim(observed.value?.candidates?.[code], tmdb, film.filmPath)) return refusedClaim(code, 'claim_changed');
+        // The fence pins this observed revision, so the obligation is compared on the same row.
+        if (!evidenceEqual(observed.value.candidates[code].pendingEvidence || null, expectedPending)) return {pending: true, fetched: true, verified: false, code, tmdb: String(tmdb), state: 'admitting', reason: 'deferred', filmId: admitted.filmId || recover.filmId || undefined, phase: 'identity'};
+        rowFence.push(LetterboxdAdmissionD1.lidOnlyRowFence({...observed.fence, code}));
+      }
+    }
+    let rating;
+    try {
+      rating = recover.scheme === 'tmdb_tv' || item.scheme === 'tmdb_tv'
+        ? await writeLidRating(env, code, item, generatedAt, sha, [...await admittedOwnerGuard(env, code, admitted.filmId || recover.filmId), ...rowFence])
+        : await writeRating(env, tmdb, item, generatedAt, sha, rowFence);
+    } catch (error) {
+      // A guard that is false refused the fact batch: nothing new is written and the row stays `admitting` for a later step.
+      if (!rowFence.length || !['write_contention', 'ratings_domain_fence'].includes(error?.code)) throw error;
+      return {pending: true, fetched: true, verified: false, code, tmdb: String(tmdb), state: 'admitting', reason: 'deferred', phase: 'identity'};
+    }
     await casDoc(env, key, emptyDoc(sha, generatedAt), current => {
       const row = current.candidates[code];
       if (!sameClaim(row, tmdb, film.filmPath)) return null;
@@ -741,19 +749,20 @@ const LetterboxdRatedCandidates = (() => {
   // movie; the coordinator's `lid_only` kind admits the Film `film:lb:<lid>` and the candidate becomes `verified` with `tmdb: null`, its watched/rating facts written under the lid's own fact key `lb-<lid>` and NO TMDB alias.
   // The durable intent is the row itself: `admitting` with `kind: 'lid_only'`, `intendedTmdb: null` and the page path (`filmPath`), claimed by an exact compare-and-swap from `pending`. A row that already holds a
   // DIFFERENT intent (another path, or a TMDB intent) is a changed source: reviewed behind the history guard. The existing TMDB path is untouched.
+  // The facts of a Letterboxd-first TV Film go to the Film this attempt admitted: a claim that moved to another Film in between refuses the batch (after the Stage A flip; before it the record key is the lid's own).
+  async function admittedOwnerGuard(env, code, filmId) {
+    if (!filmId || !(await LetterboxdFacts.stageAIsOpen(env))) return [];
+    return [PersonalFacts.lidOwnerStatement(code, filmId)];
+  }
   async function writeLidRating(env, code, row, generatedAt, sha, extra = []) {
-    // Every effect carries the settlement assertions (`extra`: the current ownership and the candidate document the attempt read) IN ITS OWN D1 batch, and the lid-only contract holds at the effect: the link and the
-    // record land on exactly `lb-<lid>`, with no movie alias, id or redirect. The facts are derived from `row`, the SAME snapshot the document fence was taken from. An effect whose guard is false commits nothing;
+    // Every effect carries the settlement assertions (`extra`: the current ownership and the candidate document the attempt read) IN ITS OWN D1 batch, and the lid-only contract holds at the effect: the
+    // record lands on exactly `lb-<lid>` with the Film claim as the identity (after the Stage A flip only; before it `linkLidOnly` refuses). The facts are derived from `row`, the SAME snapshot the document fence was taken from. An effect whose guard is false commits nothing;
     // effects that already committed (valid then) are kept, never rolled back.
     const factKey = await LetterboxdFacts.linkLidOnly(env, code, {extra});
-    // The positive observation of the links document AFTER our own link: a movie alias onto the same key before the record or projection batch changes its version and fails those batches (the same fence, no new mechanism).
-    const links = await LetterboxdFacts.linksObservation(env, code);
-    if (links.tmdbAlias || links.factKey !== factKey) throw Object.assign(new Error('alias_conflict'), {code: 'alias_conflict'});
-    const effectExtra = [...extra, LetterboxdAdmissionD1.lidOnlyDocumentFence(links.fence)];
     const watched = await LetterboxdFacts.observation({factKey, fact: 'watched', value: true, observedAt: generatedAt, source: 'letterboxd_export', sourceRef: sha});
     const rating = await LetterboxdFacts.observation({factKey, fact: 'rating', value: row.rating, observedAt: generatedAt, source: 'letterboxd_export', sourceRef: sha});
-    const result = await LetterboxdFacts.recordObservations(env, factKey, {letterboxd: String(code)}, [{fact: 'watched', observation: watched}, {fact: 'rating', observation: rating}], {extra: effectExtra, lidOnly: true});
-    await LetterboxdFacts.projectRecords(env, [result.record], {extra: effectExtra});
+    const result = await LetterboxdFacts.recordObservations(env, factKey, {letterboxd: String(code)}, [{fact: 'watched', observation: watched}, {fact: 'rating', observation: rating}], {extra, lidOnly: true});
+    await LetterboxdFacts.projectRecords(env, [result.record], {extra});
     const outcomes = Object.fromEntries(result.outcomes.map(entry => [entry.fact, entry.outcome]));
     return {factKey, outcomes};
   }
@@ -840,12 +849,14 @@ const LetterboxdRatedCandidates = (() => {
     let rating = null;
     // At most three snapshots: a change of ANOTHER candidate (the document version moved) is retried, but only while THIS row still matches exactly.
     for (let attempt = 0; attempt < 3 && !rating; attempt++) {
-      // ONE authoritative snapshot: the candidate value and the version fence of the same read. The facts are derived from this row and the fence authenticates exactly this version.
+      // ONE authoritative snapshot: the candidate value and the row fence of the same read. The facts are derived from this row and the fence authenticates exactly this revision.
       const observed = await RatingsD1.observeOwned(env, key, {admission: true});
       if (!observed.owned || observed.value === undefined) return {pending: true, fetched, verified: false, code, state: 'admitting', reason: 'deferred', phase: 'identity'};
       const row = observed.value && observed.value.candidates && observed.value.candidates[code];
       if (!matches(row)) return refusedClaim(code, whyNot(row));
-      const guards = [owned, LetterboxdAdmissionD1.lidOnlyDocumentFence(observed.fence)];
+      // Without row revisions (no Stage C rows behind this read) no fact batch can be fenced: the row stays `admitting` for a later step.
+      if (!observed.fence?.revs) return {pending: true, fetched, verified: false, code, state: 'admitting', reason: 'deferred', phase: 'identity'};
+      const guards = [owned, LetterboxdAdmissionD1.lidOnlyRowFence({...observed.fence, code})];
       try {
         rating = await writeLidRating(env, code, row, generatedAt, sha, guards);
       } catch (error) {
@@ -856,7 +867,8 @@ const LetterboxdRatedCandidates = (() => {
           return {pending: true, fetched, verified: false, code, state: review.refused ? 'admitting' : 'needs_review', reason: review.refused ? 'in_flight' : review.reason, phase: 'identity', writes: review.changed === true};
         }
         // A guard that is false (the ownership changed, the candidate document moved, or a movie alias appeared) refuses the effect's own batch: nothing new commits. The loop re-reads and retries only while this exact row stands.
-        if (error && (error.code === 'write_contention' || error.code === 'ratings_domain_fence' || error.code === 'atomic_unavailable')) continue;
+        // After the Stage A flip a lost or contested claim refuses the write before its batch, with its own code.
+        if (error && ['write_contention', 'ratings_domain_fence', 'atomic_unavailable', 'stage_a_film_unresolved', 'stage_a_identity_conflict'].includes(error.code)) continue;
         throw error;
       }
     }
@@ -1147,7 +1159,8 @@ const LetterboxdRatedCandidates = (() => {
     if (requested) {
       if (!/^[A-Za-z0-9]{1,16}$/.test(requested)) return {error: 'invalid_request'};
       item = doc.candidates[requested];
-      if (!item || item.state === 'removed' || item.state === 'needs_review') return {error: 'not_eligible'};
+      // A row read without its `code` (schema before 0093) is not startable, as in the queue: it would collide with itself and be written as `same_title_year`.
+      if (!item || !item.code || item.state === 'removed' || item.state === 'needs_review') return {error: 'not_eligible'};
       // An explicit code is not an override: a row waiting for its persisted future source retry is not fetched or charged before that time.
       if (delayedRow(item, Date.now())) return withWrites({pending: true, fetched: false, stop: null, code: requested, phase: 'identity', waiting: true, retryAt: item.sourceRetryAt}, false, 'none');
       code = requested;

@@ -424,8 +424,16 @@ assert.deepEqual(await Store.readPersonSchema({DB:{prepare(){throw new Error('do
 // membership writers (S2) stay out of it. What is checked is the IMPORT graph, not the words of a comment.
 const bundle=fs.readFileSync('build.mjs','utf8');
 const importsOf=name=>[...fs.readFileSync('src/'+name,'utf8').matchAll(/^\s*(?:import|export)\s+[^;]*?from\s+'(\.\/[^']+)'/gm)].map(match=>match[1].replace('./',''));
-const workerModules=fs.readdirSync('src').filter(name=>name.endsWith('.js')&&name!=='canonical-person-store.js'&&name!=='canonical-person-membership.js'&&name!=='canonical-person-owner-registration.js'&&name!=='canonical-person-owner-commands.js'&&name!=='canonical-person-reader.js');
+const workerModules=fs.readdirSync('src').filter(name=>name.endsWith('.js')&&name!=='canonical-person-store.js'&&name!=='canonical-person-membership.js'&&name!=='canonical-person-owner-registration.js'&&name!=='canonical-person-owner-commands.js'&&name!=='canonical-person-owner-preview.js'&&name!=='canonical-person-owner-merge.js'&&name!=='canonical-person-reader.js');
 assert.equal(bundle.includes('src/canonical-person-store.js'),false,'the store is not bundled into the Worker');
+// AIR-1013 (ADR 0276): the store still stays out. The same-film name link takes its one shadow-evidence writer from a module of its own and, to join two Persons, `mergePersons` from the membership writers. Both imports are
+// pinned: no other ordinary module reaches either writer, and the link writes only in canonical Person mode (tests/canonical-person-name-link.mjs).
+const NAME_LINK='canonical-person-name-link.js',EVIDENCE='canonical-person-evidence-writer.js';
+const namesImported=(name,target)=>[...fs.readFileSync('src/'+name,'utf8').matchAll(/^\s*(?:import|export)\s*\{([^}]*)\}\s*from\s+'\.\/([^']+)'/gm)].filter(match=>match[2]===target).flatMap(match=>match[1].split(',').map(item=>item.trim()));
+assert.equal(bundle.includes('src/'+EVIDENCE)&&bundle.includes('src/'+NAME_LINK),true,'the name link and its evidence writer are bundled');
+assert.deepEqual(namesImported(NAME_LINK,EVIDENCE),['writeRecordEvidence']);
+assert.deepEqual(namesImported(NAME_LINK,'canonical-person-membership.js'),['mergePersons'],'the name link takes one writer from the membership writers');
+assert.deepEqual(workerModules.filter(name=>importsOf(name).includes(EVIDENCE)),[NAME_LINK],'only the name link reaches the evidence writer');
 // AIR-756 (review P1.4): the owner path is integrated, so the membership writers, the registration check, the owner commands and the editor are bundled for the Person lane's settlement pass and the existing owner name-review route; the
 // STORE stays out (the bundled modules take the leaf names from the leaf), and every write of that path is still behind the owner-review authority, the writer route marker and the receipts' own guards.
 for(const name of ['canonical-person-membership','canonical-person-owner-registration','canonical-person-owner-commands','canonical-person-owner-editor'])assert.equal(bundle.includes('src/'+name+'.js'),true,name+' is bundled for the owner path');
@@ -433,10 +441,10 @@ assert.equal(bundle.includes('src/canonical-person-reader.js'),true,'the reader 
 assert.equal(bundle.includes('src/canonical-person-key.js')&&bundle.includes('src/canonical-person-shadow.js'),true,'the leaf and the writer hook are bundled (AIR-755)');
 for(const name of workerModules)for(const target of importsOf(name)){
  assert.notEqual(target,'canonical-person-store.js',name+' must not import the store');
- assert.notEqual(target,'canonical-person-membership.js',name+' must not import the membership writers');
+ if(name!==NAME_LINK)assert.notEqual(target,'canonical-person-membership.js',name+' must not import the membership writers');
 }
 assert.deepEqual(workerModules.filter(name=>importsOf(name).includes('canonical-person-shadow.js')),['canonical-mutations.js','canonical-person-mutation-producer.js','canonical-person-state.js'],'only the fenced writers and the Person producer (its identity veto reads the planned holder from the one resolver) import the writer hook');
-assert.deepEqual(workerModules.filter(name=>importsOf(name).includes('canonical-person-key.js')).sort(),['canonical-catalog-reader.js','canonical-person-shadow.js'],'the leaf is imported by the writer hook and the mode-gated catalog reader (the store and the domain module re-export it)');
+assert.deepEqual(workerModules.filter(name=>importsOf(name).includes('canonical-person-key.js')).sort(),['admin-live-reader.js','canonical-catalog-reader.js','canonical-person-evidence-writer.js','canonical-person-name-link.js','canonical-person-shadow.js','catalog-enrichment-producer.js','person-search-reader.js'],'the leaf is imported by the writer hook and the mode-gated catalog reader and the AIR-982 S4 read-only Person search reader, the AIR-1013 evidence writer, name link and C1 producer (schema and mode probe), the unbundled Admin live reader (AIR-1023, the key holder rule of the Person card) (the store and the domain module re-export it)');
 assert.deepEqual(importsOf('canonical-person-key.js'),['film-person-authority.js'],'the leaf imports nothing but the authority helpers');
 assert.deepEqual(importsOf('canonical-person-shadow.js').sort(),['canonical-person-key.js','domain/canonical-person.js','film-person-authority.js'],'the hook imports the leaf, the authority helpers and the SHARED pure resolver only (it never imports the fenced writers it serves, and has no resolver of its own)');
 console.log('migration 0058 canonical person: ok');

@@ -73,7 +73,10 @@ export function watchlistPhase({repository, fetchPage, parse, firstUrl, username
     // Ratings queue in the same run. No Letterboxd request, no scan. -> {drained, code?}
     async afterRecorded(ctx) {
       if (!repository || typeof repository.drainEffects !== 'function') return {drained: false, code: 'repository_absent'};
-      return repository.drainEffects(ctx, {now: ctx.now()});
+      const drain = await repository.drainEffects(ctx, {now: ctx.now()});
+      // The reconcile and set-wise repair of the membership relation once more, AFTER the effects of the new snapshot: what an effect could not express (a removed id that no longer resolves) is settled in this run.
+      if (drain?.drained && typeof repository.reconcileMembership === 'function') await repository.reconcileMembership(ctx, {now: ctx.now()}).catch(() => { try { console.log(JSON.stringify({event: 'letterboxd_phase', phase: 'membership_reconcile', outcome: 'failed'})); } catch { /* the drain result stands */ } });
+      return drain;
     },
     // AIR-697: ONE more bounded admission step of the SAME run (the Workflow repeats it as durable steps, see `run` there), so a backlog larger than one step is not left to the next six-hour slot. It is the same
     // admission step as in `run` (at most three ids, oldest first, the same identity check, fences and retry contract), followed by the same bounded membership reconcile. It reads and writes nothing of Letterboxd's

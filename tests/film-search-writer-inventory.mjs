@@ -61,6 +61,29 @@ const INVENTORY = [
   ['scripts/air-930-historical-workerd.mjs', 'film', 'INSERT INTO', 2, SCRIPT],
   ['scripts/air-930-historical-workerd.mjs', 'film', 'UPDATE', 1, SCRIPT],
   ['scripts/bench-watchlist-retention.mjs', 'film', 'INSERT INTO', 1, SCRIPT],
+  ['scripts/air-1023-admin-live-workerd.mjs', 'film', 'INSERT INTO', 1, SCRIPT],
+  ['scripts/air-1023-admin-live-workerd.mjs', 'film_dimension', 'INSERT INTO', 1, SCRIPT],
+  ['scripts/air-1024-admin-live-routes-workerd.mjs', 'film', 'INSERT INTO', 1, SCRIPT],
+  ['scripts/air-1024-admin-live-routes-workerd.mjs', 'film_alias', 'INSERT INTO', 1, SCRIPT],
+  ['scripts/air-1024-admin-live-routes-workerd.mjs', 'film_dimension', 'INSERT INTO', 1, SCRIPT],
+  ['scripts/air-1025-admin-live-person-workerd.mjs', 'film', 'INSERT INTO', 1, SCRIPT],
+  ['scripts/air-1025-admin-live-person-workerd.mjs', 'film_alias', 'INSERT INTO', 1, SCRIPT],
+  ['scripts/air-1025-admin-live-person-workerd.mjs', 'film_dimension', 'INSERT INTO', 1, SCRIPT],
+  ['scripts/air-1031-admin-archive-preview-workerd.mjs', 'film', 'INSERT INTO', 1, SCRIPT],
+  ['scripts/air-1031-admin-archive-preview-workerd.mjs', 'film_alias', 'INSERT INTO', 1, SCRIPT],
+  ['scripts/air-1031-admin-archive-preview-workerd.mjs', 'film_dimension', 'INSERT INTO', 1, SCRIPT],
+  ['scripts/air-1026-admin-all-catalogue-workerd.mjs', 'film', 'INSERT INTO', 1, SCRIPT],
+  ['scripts/air-1026-admin-all-catalogue-workerd.mjs', 'film_alias', 'INSERT INTO', 1, SCRIPT],
+  ['scripts/air-1026-admin-all-catalogue-workerd.mjs', 'film_dimension', 'INSERT INTO', 1, SCRIPT],
+  ['scripts/air-1027-review-workerd.mjs', 'film', 'INSERT INTO', 1, SCRIPT],
+  ['scripts/air-1027-review-workerd.mjs', 'film_alias', 'INSERT INTO', 2, SCRIPT],
+  ['scripts/air-1027-review-workerd.mjs', 'film_dimension', 'INSERT INTO', 1, SCRIPT],
+  ['scripts/air-1028-health-workerd.mjs', 'film_alias', 'INSERT INTO', 1, SCRIPT],
+  ['scripts/air-1028-health-workerd.mjs', 'film_dimension', 'INSERT INTO', 1, SCRIPT],
+  ['scripts/air-1028-health-workerd.mjs', 'film', 'INSERT INTO', 1, SCRIPT],
+  ['scripts/air-1030-limbo-workerd.mjs', 'film_alias', 'INSERT INTO', 1, SCRIPT],
+  ['scripts/air-1030-limbo-workerd.mjs', 'film_dimension', 'INSERT INTO', 1, SCRIPT],
+  ['scripts/air-1030-limbo-workerd.mjs', 'film', 'INSERT INTO', 1, SCRIPT],
   ['scripts/prediction-view-scoped-measure.mjs', 'film', 'INSERT INTO', 1, SCRIPT],
   ['scripts/canonical-person-v1-scale-measure.mjs', 'film', 'INSERT INTO', 1, SCRIPT],
   ['scripts/catalog-enrichment-harness.mjs', 'film', 'INSERT INTO', 3, SCRIPT],
@@ -82,14 +105,21 @@ const INVENTORY = [
   ['scripts/epg-producer-m2b-synthetic.mjs', 'film_redirect', 'INSERT INTO', 1, SCRIPT],
   ['scripts/footer-memory-profile.mjs', 'film', 'INSERT INTO', 1, SCRIPT],
   ['scripts/footer-memory-profile.mjs', 'film_dimension', 'INSERT INTO', 1, SCRIPT],
-  ['scripts/local-d1.mjs', 'film', 'INSERT INTO', 1, SCRIPT],
-  ['scripts/local-d1.mjs', 'film_dimension', 'INSERT INTO', 1, SCRIPT],
+  ['scripts/local-d1.mjs', 'film', 'INSERT INTO', 2, SCRIPT],
+  ['scripts/air-1035-recent-backfill.mjs', 'film', 'UPDATE', 1, exempt('the AIR-1035 one-off backfill writes film.personal_updated_at only, a display-order timestamp that is no name and no search term')],
+  ['src/personal-updated.js', 'film', 'UPDATE', 2, exempt('writes film.personal_updated_at only, a display-order timestamp that is no name and no search term')],
+  ['scripts/local-d1.mjs', 'film_dimension', 'INSERT INTO', 2, SCRIPT],
 ];
 // Statements whose table is a template placeholder (a Film or Person shared helper). Each names the placeholder, the verb and the Film table it reaches.
 const DYNAMIC_INVENTORY = [
   ['src/localization-sources.js', 'spec.table', 'INSERT INTO', 1, coveredBy('tests/film-search-index-localization-writers.mjs')],
   // Offline synthetic measurement (AIR-763): the helper inserts bulk synthetic rows into a scratch sqlite copy of the schema; the tables it reaches are film (plus person, canonical_revision, person_external_id, person_alias and film_person_credit). Never a runtime writer.
   ['scripts/canonical-person-v1-scale-measure.mjs', 'table', 'INSERT INTO', 1, SCRIPT],
+  // AIR-854 offline cost measurement: the helper fills a disposable sqlite copy of the schema; the Film tables it reaches are film and film_redirect (plus film_external_id and the published_epg tables). Never a runtime writer.
+  ['scripts/air-854-availability-providers-workerd.mjs', 'table', 'INSERT INTO', 1, SCRIPT],
+  // AIR-855 offline cost measurement: the helper fills a disposable local D1 with the schema; the Film tables it reaches are film, film_external_id and film_redirect (plus canonical_revision and the published_epg tables). Never a runtime writer.
+  ['scripts/air-855-enrichment-availability-workerd.mjs', 'into', 'INSERT INTO', 1, SCRIPT],
+  ['scripts/air-857-admin-availability-workerd.mjs', 'table', 'INSERT INTO', 1, SCRIPT],
   // AIR-899 R2 offline shadow load helper: INSERT INTO ${tableName} / UPDATE ${name} for export closure tables only (never production).
   ['scripts/film-search-r2-harness.mjs', 'tableName', 'INSERT INTO', 1, SCRIPT],
   ['scripts/film-search-r2-harness.mjs', 'name', 'UPDATE', 1, SCRIPT],
@@ -165,7 +195,7 @@ for (const [file, table, verb, , disposition] of ALL) {
 }
 // Exemptions never hide a runtime writer of a name or title input: scripts are the only offline exemptions and src exemptions are the named ones above.
 assert.deepEqual(ALL.filter(entry => entry[4].disposition === 'exempt' && entry[0].startsWith('src/')).map(entry => entry[0] + ' ' + entry[1]).sort(), [
-  'src/film-dimension-retirement.js film_dimension', 'src/film-dimension-retirement.js film_dimension', 'src/film-discovery-order.js film', 'src/film-localization-reconciler.js film_dimension', 'src/film-localization-reconciler.js film_dimension', 'src/film-search-index-writer.js film_alias', 'src/letterboxd-lid-attach.js film',
+  'src/film-dimension-retirement.js film_dimension', 'src/film-dimension-retirement.js film_dimension', 'src/film-discovery-order.js film', 'src/film-localization-reconciler.js film_dimension', 'src/film-localization-reconciler.js film_dimension', 'src/film-search-index-writer.js film_alias', 'src/letterboxd-lid-attach.js film', 'src/personal-updated.js film',
 ]);
 // AIR-875: the frozen legacy repository and the offline import tools are deleted. Permanent detection: the file must stay gone and no source or script may construct or name it, so a runtime writer of the index inputs cannot reappear silently.
 {

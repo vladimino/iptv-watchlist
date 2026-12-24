@@ -88,6 +88,10 @@ export function shadowRecordOf(id,person,at){
  }
  return {recordId:id,source,externalIds,aliases};
 }
+// AIR-982 S2: the normalized `person_record_alias` rows the shadow of one `mutatePerson` call writes (the very rows `recordWriteStatements` binds), for the search index seam's delta.
+export function shadowAliasRowsOf(id,person,at){
+ return normalizeShadowRecords([shadowRecordOf(id,person,at)],at)[0].aliases;
+}
 // Where a record belongs, decided identity-first, read outside the batch and PROVEN inside it, in this order: an existing membership; the holder of its NATIVE sibling (native identity wins over every bridge); else the decision of the SHARED resolver
 // (`canonicalPersons`, evidence mode) over the complete evidence neighborhood of the incoming record: every existing record that holds ANY key the incoming record carries (trusted or not, claimed or not; native records by id) together with ALL records and
 // evidence rows of their holders. The incoming record is admitted to a holder only when the resolver puts it in ONE human with records of exactly ONE holder and that human contains every record of that holder; a conflicting key (`conflicting_keys`), two holders or an
@@ -203,10 +207,14 @@ export function admissionFenceStatements(sql,nb){
  if(nb.nativeIds.length)out.push(assertion(sql,'(SELECT COUNT(*) FROM person_record WHERE record_id IN (SELECT value FROM json_each(?)))=?',[JSON.stringify(nb.nativeIds),nb.nativeCount]));
  return out;
 }
+// ADR 0276: the trusted `tmdb_person` values a Person asserts other than `value`; a Person that asserts another id never takes a TMDB record through a claim.
+const OTHER_TMDB_ASSERTION="EXISTS (SELECT 1 FROM person_record_external_id e WHERE e.record_id IN (SELECT record_id FROM person_record WHERE person_id=?) AND e.scheme='tmdb_person' AND e.trusted=1 AND e.conflicting=0 AND e.value<>?)";
 export async function planRecord(db,recordId,incoming=[]){
  // ONE read for the record's own membership and its native sibling's (a role sibling of one native identity is one holder): a new record costs one read, not two.
  const sibling=nativeSiblingOf(recordId);
- const rows=await many(db,'SELECT record_id,person_id FROM person_record WHERE record_id IN ('+(sibling?'?,?':'?')+')',sibling?[recordId,sibling]:[recordId]);
+ // ADR 0276: a new TMDB record also asks, in the same read, whether a bridge assertion already claims its native key (the Letterboxd Person of one human, linked before this TMDB record existed).
+ const native=recordSourceOf(recordId)==='tmdb'?nativeKeyOf(recordId):null;
+ const rows=await many(db,'SELECT record_id,person_id FROM person_record WHERE record_id IN ('+(sibling?'?,?':'?')+')'+(native?" UNION ALL SELECT '#claim',person_id FROM person_key_claim WHERE scheme=? AND value=?":''),[recordId,...(sibling?[sibling]:[]),...(native?[native.scheme,native.value]:[])]);
  const own=rows.find(row=>row.record_id===recordId);
  if(own)return {existing:true,holder:own.person_id,sibling:null};
  if(sibling){
@@ -214,8 +222,13 @@ export async function planRecord(db,recordId,incoming=[]){
   if(held)return {existing:false,holder:held.person_id,sibling,siblingHolder:held.person_id};
  }
  const plan={existing:false,holder:recordId,sibling};
- const decided=(await admitByResolver(db,[{id:recordId,rows:incoming}])).get(recordId);
- return decided?{...plan,holder:decided.holder,bridge:decided}:plan;
+ const claim=rows.find(row=>row.record_id==='#claim')?.person_id;
+ // The claimed native key joins the incoming evidence, so the SHARED resolver judges the union (ADR 0242): the native row is always evidence, it only has to seed the neighborhood read.
+ const evidence=claim&&validKey(native.scheme,native.value)?[...incoming,{recordId,scheme:native.scheme,value:native.value,trusted:true,conflicting:false,obtained:'credit'}]:incoming;
+ const decided=(await admitByResolver(db,[{id:recordId,rows:evidence}])).get(recordId);
+ if(!decided)return plan;
+ if(evidence!==incoming&&decided.fence.rows.some(row=>row.person_id===decided.holder&&row.scheme==='tmdb_person'&&Number(row.trusted)===1&&Number(row.conflicting)===0&&row.value!==native.value))return plan;
+ return {...plan,holder:decided.holder,bridge:decided,...(evidence!==incoming?{claimed:native.value}:{})};
 }
 // The holder this legacy write is planned under, for the legacy identity veto (a trusted key another legacy Person owns is not a collision when that Person's record is held by the SAME holder). null before the schema exists or when it is not ready: the veto then stays exactly as it was.
 export async function plannedHolderOf(env,plan,id,person){
@@ -239,6 +252,7 @@ export async function personShadowStatements(env,sql,plan,{id,person,at,planned}
   out.push(...admissionFenceStatements(sql,where.bridge.fence));
   const incompatible=incompatibleSql(id);
   if(incompatible)out.push(assertion(sql,'NOT '+incompatible.sql,[holder,...incompatible.params]));
+  if(where.claimed)out.push(assertion(sql,'NOT '+OTHER_TMDB_ASSERTION,[holder,where.claimed]));
  }
  // The holder is a live Person and not a retired id.
  out.push(assertion(sql,'EXISTS (SELECT 1 FROM person WHERE id=?) AND NOT EXISTS (SELECT 1 FROM person_redirect WHERE from_id=?)',[holder,holder]));
@@ -253,13 +267,58 @@ export async function personShadowStatements(env,sql,plan,{id,person,at,planned}
 
 // The shadow of the Person STATE writer (`recordPersonState`): its localization alias and held-value alias are legacy `person_alias` rows, so the same batch admits the record where needed, mirrors EVERY legacy alias of the Person into the record's shadow aliases
 // (set-based, idempotent, the source from the alias provenance or the record source, never overwriting a stored shadow alias), and revises the current holder, which is not the legacy Person id once the record joined another Person or was merged away.
-export async function stateShadowStatements(env,sql,plan,{id,at}){
+export async function stateShadowStatements(env,sql,plan,{id,at,planned=undefined}){
  // The state writer adds no typed key: its shadow keeps its evidence as it is (a held localization alias is the only fact this write adds); the record is admitted by native identity.
- const person={externalIds:[],aliases:[]},planned=undefined;
+ const person={externalIds:[],aliases:[]};
  const out=await personShadowStatements(env,sql,plan,{id,person,at,planned});
  if(plan.state==='absent')return out;
- out.push(["INSERT INTO person_record_alias (record_id,person_id,kind,value,source,language,type,observed_at,provenance_json) SELECT r.record_id,r.person_id,a.kind,a.value,COALESCE(NULLIF(json_extract(a.provenance_json,'$.source'),''),"+sourceSql('r.record_id')+"),NULL,a.kind,?,a.provenance_json FROM person_alias a JOIN person_record r ON r.record_id=a.person_id WHERE a.person_id=? AND length(a.value) BETWEEN 1 AND 300 AND length(a.kind) BETWEEN 1 AND 64 AND json_valid(COALESCE(a.provenance_json,'null')) ON CONFLICT(record_id,kind,value,source) DO NOTHING",[at,id]]);
+ out.push(["INSERT INTO person_record_alias (record_id,person_id,kind,value,source,language,type,observed_at,provenance_json) SELECT r.record_id,r.person_id,a.kind,a.value,"+mirrorSourceSql('a.provenance_json','r.record_id')+",NULL,a.kind,?,a.provenance_json FROM person_alias a JOIN person_record r ON r.record_id=a.person_id WHERE a.person_id=? AND "+mirrorableSql('a')+" ON CONFLICT(record_id,kind,value,source) DO NOTHING",[at,id]]);
  return out;
+}
+
+// AIR-982 S2 (ADR 0270 decision 3): the filter and the derived source of the legacy-alias mirror statements (`stateShadowStatements`, `legacyFactsStatements`). The search index seam reads its model
+// THROUGH THE SAME SQL, so SQLite's own rules hold in both: `length` counts code points, `json_extract` takes the first of duplicate keys and returns a non-string `$.source` as a number or JSON text
+// (stored as text). Its in-batch input fence proves the model against what the database really wrote.
+const mirrorSourceSql=(provenance,recordId)=>"COALESCE(NULLIF(json_extract("+provenance+",'$.source'),''),"+sourceSql(recordId)+")";
+const mirrorableSql=a=>"length("+a+".value) BETWEEN 1 AND 300 AND length("+a+".kind) BETWEEN 1 AND 64 AND json_valid(COALESCE("+a+".provenance_json,'null'))";
+const mirroredSelect=from=>"SELECT a.person_id,a.kind,a.value,CAST("+mirrorSourceSql('a.provenance_json','a.person_id')+" AS TEXT) AS source FROM "+from+" WHERE "+mirrorableSql('a');
+// The mirrored rows of legacy alias rows that are not all stored yet (the state writer adds some in the same batch).
+export async function readMirroredAliasRows(db,recordId,legacyRows){
+ const list=JSON.stringify(legacyRows.map(row=>[row.kind,row.value,row.provenance_json??null]));
+ return many(db,mirroredSelect("(SELECT ? AS person_id,json_extract(value,'$[0]') AS kind,json_extract(value,'$[1]') AS value,json_extract(value,'$[2]') AS provenance_json FROM json_each(?)) a"),[recordId,list]);
+}
+export const mirroredAliasRows=(rows,at)=>rows.map(row=>({kind:row.kind,value:row.value,source:row.source,type:row.kind,observed_at:at}));
+
+// AIR-982 S2 (ADR 0270 decision 3): the name delta of the SET-BASED credit admission (`admitStatements` then `legacyFactsStatements`) for the legacy Person ids `ids`, read BEFORE the batch. A missing record joins the holder of its
+// native sibling, else is its own Person; the actor forms are admitted before the director forms (two statements, so a director record sees an actor record admitted by the same batch); every record the batch holds then mirrors the
+// legacy name aliases of its id. Returns the Persons whose stored name image the seam must load and `apply(world, at)`, the delta over that image. Read only.
+export async function readCreditAdmissionModel(db,ids){
+ const list=sortedUnique(ids);
+ if(!list.length)return {personIds:[],admits:[],apply:()=>{}};
+ const siblings=list.map(nativeSiblingOf).filter(Boolean);
+ const everyone=JSON.stringify(sortedUnique([...list,...siblings]));
+ const [stored,persons,legacy]=await Promise.all([
+  many(db,'SELECT record_id,person_id FROM person_record WHERE record_id IN (SELECT value FROM json_each(?))',[everyone]),
+  many(db,'SELECT id FROM person WHERE id IN (SELECT value FROM json_each(?))',[JSON.stringify(list)]),
+  many(db,mirroredSelect('person_alias a')+" AND a.person_id IN (SELECT value FROM json_each(?)) AND a.kind='name'",[JSON.stringify(list)]),
+ ]);
+ const exists=new Set(persons.map(row=>row.id));
+ const assigned=new Map(stored.map(row=>[row.record_id,row.person_id]));
+ const admitted=new Map();
+ for(const id of [...list.filter(item=>!isDirectorForm(item)),...list.filter(isDirectorForm)]){
+  if(assigned.has(id)||!exists.has(id))continue;
+  const sibling=nativeSiblingOf(id);
+  const holder=sibling&&assigned.has(sibling)?assigned.get(sibling):id;
+  assigned.set(id,holder);
+  admitted.set(id,holder);
+ }
+ const personIds=sortedUnique(list.filter(id=>assigned.has(id)).map(id=>assigned.get(id)));
+ const aliasesOf=new Map();
+ for(const row of legacy)aliasesOf.set(row.person_id,[...(aliasesOf.get(row.person_id)||[]),row]);
+ return {personIds,admits:[...admitted.keys()],apply:(world,at)=>{
+  for(const [id,holder] of admitted)world.admit(id,holder);
+  for(const id of list)if(world.has(id))for(const row of mirroredAliasRows(aliasesOf.get(id)||[],at))world.upsertAlias(id,row,{mode:'ignore'});
+ }};
 }
 
 // ---- mutateFilm credits and mergeFilms ----
@@ -272,7 +331,7 @@ export function admitStatements(where,params,at){
 // rejected (ADR 0242). A legacy key that maps to no typed key is not mirrored (it stays in the legacy table, authority before O3, and in the baseline).
 export function legacyFactsStatements(where,params,at){
  return [
-  ["INSERT INTO person_record_alias (record_id,person_id,kind,value,source,language,type,observed_at,provenance_json) SELECT r.record_id,r.person_id,a.kind,a.value,COALESCE(NULLIF(json_extract(a.provenance_json,'$.source'),''),"+sourceSql('r.record_id')+"),NULL,a.kind,?,a.provenance_json FROM person_alias a JOIN person_record r ON r.record_id=a.person_id WHERE r.record_id IN (SELECT p.id FROM person p WHERE "+where+") AND length(a.value) BETWEEN 1 AND 300 AND length(a.kind) BETWEEN 1 AND 64 AND json_valid(COALESCE(a.provenance_json,'null')) ON CONFLICT(record_id,kind,value,source) DO NOTHING",[at,...params]]
+  ["INSERT INTO person_record_alias (record_id,person_id,kind,value,source,language,type,observed_at,provenance_json) SELECT r.record_id,r.person_id,a.kind,a.value,"+mirrorSourceSql('a.provenance_json','r.record_id')+",NULL,a.kind,?,a.provenance_json FROM person_alias a JOIN person_record r ON r.record_id=a.person_id WHERE r.record_id IN (SELECT p.id FROM person p WHERE "+where+") AND "+mirrorableSql('a')+" ON CONFLICT(record_id,kind,value,source) DO NOTHING",[at,...params]]
  ];
 }
 export const redirectStatement=(where,params,at)=>['INSERT INTO person_redirect (from_id,to_person_id,at) SELECT r.record_id,r.person_id,? FROM person_record r WHERE '+where+' AND r.person_id<>r.record_id ON CONFLICT(from_id) DO NOTHING',[at,...params]];

@@ -12,29 +12,31 @@ import {webcrypto} from 'node:crypto';
 import {sqliteSync} from './sqlite-session.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {makeBucket,diaryPage,diaryRow} from './ratings-harness.mjs';
+import {seedDiaryFilms} from './letterboxd-feed-fixture.mjs';
 import {POST_G1_CAPTURE_SQL} from './personal-g1-numbered.mjs';
 import {evaluateLetterboxd} from '../src/domain/monitor-policy.js';
+import {workerBundle} from './worker-bundle.mjs';
 
 const T=s=>Date.parse(s);
 const root=fs.mkdtempSync(path.join(process.env.TMPDIR||os.tmpdir(),'iptv-lbbundle-'));
 process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});
 // Build into a private copy of the worker bundle: the same build script, its own output directory is not configurable, so build in place (atomic) and read the result.
-const built=spawnSync(process.execPath,['build.mjs'],{encoding:'utf8',maxBuffer:1<<26});
-assert.equal(built.status,0,built.stderr);
-const source=fs.readFileSync('dist/server/index.js','utf8');
+const WB=workerBundle();
+const source=fs.readFileSync(WB.index,'utf8');
 
 const chain=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort().map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n')+'\n'+POST_G1_CAPTURE_SQL;
 // AIR-558: the facts reader's view-index version token (viewIndexD1Version) reads both domain markers, so the stand-in runs the prediction domain in d1 as production does.
 const file=path.join(root,'db.sqlite');
 {const r=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+chain+"\nUPDATE watchlist_authority SET mode='d1',generation=1 WHERE id=1;\nUPDATE ratings_domain_authority SET mode='d1',cutover='open' WHERE id=1;\nUPDATE metadata_cache_authority SET mode='d1' WHERE id=1;UPDATE prediction_domain_authority SET mode='d1' WHERE id=1;"});assert.equal(r.status,0,r.stderr);}
 const db=d1Standin(file);
+seedDiaryFilms(db,['f0','f3']);
 
 // A fake Letterboxd: a watchlist of `list` ids in pages of 3.
 let list=['f0','f1','f2','f3'];
 const poster=id=>`<div data-component-class="LazyPoster" data-item-name="Film ${id} (2001)" data-item-link="/film/${id}/" data-postered-identifier='{"lid":"${id}"}'></div>`;
 const page=n=>{const per=3,items=list.slice((n-1)*per,n*per),last=n*per>=list.length;return `<span class="js-watchlist-count">${list.length}</span>${items.map(poster).join('')}${last?'':`<a class="next" href="/demo-user/watchlist/page/${n+1}/">Next</a>`}`;};
 const fetched=[];
-const fakeFetch=async url=>{fetched.push(String(url));if(/\/demo-user\/diary\//.test(String(url)))return new Response(diaryPage([diaryRow('f0',8,'2026-11-20','100001'),diaryRow('f3',8,'2026-11-19','100002')],false),{status:200});const m=/\/demo-user\/watchlist\/(?:page\/(\d+)\/)?$/.exec(String(url));if(!m)return new Response('not found',{status:404});return new Response(page(Number(m[1]||1)),{status:200});};
+const fakeFetch=async url=>{fetched.push(String(url));if(/\/demo-user\/rss\//.test(String(url)))return new Response(diaryPage([diaryRow('f0',8,'2026-11-20','100001'),diaryRow('f3',8,'2026-11-19','100002')]),{status:200});const m=/\/demo-user\/watchlist\/(?:page\/(\d+)\/)?$/.exec(String(url));if(!m)return new Response('not found',{status:404});return new Response(page(Number(m[1]||1)),{status:200});};
 
 const bucket=makeBucket();
 const env={DB:db,BUCKET:bucket,LETTERBOXD_USERNAME:'demo-user',EPG_XML_URL:'https://epg.test/x.xml',METADATA_CACHE_DB_OPTIONAL:'standin'};
@@ -67,6 +69,9 @@ const step={async do(name,fn){return fn();},async sleepUntil(){}};
  const facts0=await run('Monitor.collect(__env,'+T('2026-11-21T09:30:00Z')+',null)');
  assert.ok(!('letterboxd' in facts0),'a dormant executor adds no monitor stream');
 }
+// AIR-1039: a handover is provable only over an open Stage C (the I5b control rows), so sections 2 and 2a run with it flipped, as production is. The later slot sections
+// still run the unflipped document stores and remove the flip again.
+db.sql("INSERT INTO personal_stage (stage,state,generation,flip_generation,updated_at) VALUES ('C','open',1,1,'2026-11-01T00:00:00.000Z')");
 // 2. Activation is decided by LIVE evidence, nothing is injected: while the Letterboxd mode is not switching the legacy entry is not fenced, so the switch is refused; once admission is closed
 // (`switching`) the legacy Ratings entry is fenced, Ratings is closed and drained, the Watchlist authority is an open d1 and all phases exist, so `complete` is admitted.
 {
@@ -144,7 +149,7 @@ const step={async do(name,fn){return fn();},async sleepUntil(){}};
   const proofNow=await ports.handover(env);
   const guards=await ports.handoverGuards(env,proofNow);
   assert.equal(Array.isArray(guards)&&guards.length,1,'the real port pins the facts of its proof');
-  assert.match(guards[0][0],/watchlist_authority/);assert.match(guards[0][0],/ratings_document/);assert.match(guards[0][0],/ratings_domain_authority/);
+  assert.match(guards[0][0],/watchlist_authority/);assert.match(guards[0][0],/personal_executor/);assert.match(guards[0][0],/personal_orchestration/);assert.match(guards[0][0],/personal_sync_run/);assert.match(guards[0][0],/ratings_domain_authority/);assert.doesNotMatch(guards[0][0],/ratings_document/);
   assert.equal(await ports.handoverGuards(env,{...proofNow}),null,'a proof copied without its captured evidence cannot be pinned');
   assert.equal(await ports.handoverGuards(env),null,'no proof, no pins');
   const before=await LetterboxdSync.readMode(env);
@@ -154,16 +159,18 @@ const step={async do(name,fn){return fn();},async sleepUntil(){}};
   const moving=mutate=>({handover:async e=>{const proof=await ports.handover(e);mutate();return proof;},handoverGuards:ports.handoverGuards,effects:ports.effects});
   for(const [name,mutate,restore] of [
    ['the Watchlist marker generation',()=>db.sql("UPDATE watchlist_authority SET generation=generation+1 WHERE id=1"),()=>db.sql("UPDATE watchlist_authority SET generation=generation-1 WHERE id=1")],
-   ['the Ratings domain generation (any Ratings commit)',()=>db.sql("UPDATE ratings_domain_authority SET generation=generation+1 WHERE id=1"),()=>db.sql("UPDATE ratings_domain_authority SET generation=generation-1 WHERE id=1")],
-   ['the Ratings run record etag',()=>db.sql("UPDATE ratings_document SET etag='moved' WHERE key='letterboxd/ratings/run.json' AND part=0"),null],
+   ['a Ratings domain hold',()=>db.sql("UPDATE ratings_domain_authority SET cutover='held' WHERE id=1"),()=>db.sql("UPDATE ratings_domain_authority SET cutover='open' WHERE id=1")],
+   ['the executor revision',()=>db.sql("UPDATE personal_executor SET rev=rev+1 WHERE id=1"),()=>db.sql("UPDATE personal_executor SET rev=rev-1 WHERE id=1")],
   ]){
-   const hadRun=db.sql("SELECT 1 AS x FROM ratings_document WHERE key='letterboxd/ratings/run.json' AND part=0").length>0;
-   if(!hadRun&&!restore){continue;}
    const result=await LetterboxdSync.switchMode(env,{action:'complete',...asOwner},moving(mutate),now);
-   if(restore)restore();
+   restore();
    assert.equal(result.refused,'handover_changed',name+' '+JSON.stringify(result));
    assert.equal((await LetterboxdSync.readMode(env)).mode,'switching','nothing was written');
   }
+  // AIR-1039: without an open Stage C there is no handover proof at all, never a fence over the retired control documents
+  db.sql("UPDATE personal_stage SET generation=2 WHERE stage='C'");
+  assert.equal(Object.values(JSON.parse(JSON.stringify(await ports.handover(env)))).some(Boolean),false,'a held Stage C proves nothing');
+  db.sql("UPDATE personal_stage SET generation=1 WHERE stage='C'");
   // the proof itself is unstable when a fact moves WHILE it is read: it reads as false, never as a partly proven handover
   {
    let calls=0;
@@ -200,6 +207,7 @@ const step={async do(name,fn){return fn();},async sleepUntil(){}};
  assert.equal(stale.status,200);assert.deepEqual([stale.body.refused,stale.body.pin],['pin_mismatch','epoch']);
  assert.equal((await LetterboxdSync.readMode(env)).revision,rowBefore.revision,'a stale pin changed nothing');
 }
+for(const table of ['personal_stage','personal_executor','personal_orchestration','personal_sync_run'])db.sql('DELETE FROM '+table);
 // 2b. Active: the same status and monitor facts now carry the slot read model, read only.
 {
  const model=await run('LetterboxdRatings.status(__env,'+T('2026-11-21T09:45:00Z')+').then(s=>s.letterboxdSync)');

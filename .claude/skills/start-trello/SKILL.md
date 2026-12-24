@@ -31,7 +31,7 @@ Owner's standing brief for this command: take the card, run it as a pipeline (ea
 - Launch **one read-only recon subagent** (Explore) before any code: seams for each part of the scope, which facts are already durable and which are not provable, one shared read model if several consumers need the same facts, split into independently implementable units with file-overlap risk, test commands.
 - Challenge the problem definition (AGENTS.md "Critical architecture judgment"): relational first, compute first, retirement is part of migration, never fake zeros (unknown is unknown, not 0).
 - Collect **real product forks** (user-visible wording, new event types or ADR amendments, severity conventions that change behaviour). Technical details (thresholds, helpers, indexes) are engineering choices: decide them yourself with a recommendation.
-- Put all real forks to the owner in **one** short message with a recommendation and an answer format such as "1 or 2". Everything not blocked by the fork starts meanwhile.
+- Put all real forks to the owner in **one** `AskUserQuestion` picker call (never a numbered list in chat text): self-contained questions, consequences in the option descriptions, the recommended option first and marked "(Recommended)". Everything not blocked by the fork starts meanwhile.
 
 ## 3. Executors (parallel subagents)
 
@@ -68,4 +68,4 @@ This session acts as the owner-delegated Delivery Controller by this command, so
 
 ## 7. Talking to the owner
 
-Short, Russian, «ты». Report each closed step in a few lines: what merged, evidence, what runs now. Ask only product forks and the ADR acceptance. Do not paste subagent reports; summarise, and be plain about what is unproven or skipped.
+Short, Russian, «ты». Report each closed step in a few lines: what merged, evidence, what runs now. Ask only product forks and the ADR acceptance, always through the `AskUserQuestion` picker. Do not paste subagent reports; summarise, and be plain about what is unproven or skipped.

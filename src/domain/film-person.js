@@ -141,7 +141,8 @@ function metadataState(facts={}){
  const now=facts.now??null,failure=reasonText(facts.failure),channel=metadataChannel(facts);
  if(failure)return dimensionState('metadata',{status:'failed',updatedAt:now,source:channel.source,lastError:failure,failureReason:failure,retryAt:facts.failure?.retryAt||null,attempts:facts.failure?.attempts??0,nextAction:channel.failed});
  if(!facts.present)return dimensionState('metadata',{status:'missing',updatedAt:now,source:channel.source,nextAction:channel.missing});
- if(!metadataFresh(facts.metadataAt,now))return dimensionState('metadata',{status:'stale',updatedAt:facts.metadataAt||now,source:channel.source,sourceVersion:facts.metadataAt||null,nextAction:channel.stale});
+ // `ageUnevaluated` (ADR 0273 section 5): the caller holds no load time, so no freshness judgement is made; what is missing or partial is still reported.
+ if(facts.ageUnevaluated!==true&&!metadataFresh(facts.metadataAt,now))return dimensionState('metadata',{status:'stale',updatedAt:facts.metadataAt||now,source:channel.source,sourceVersion:facts.metadataAt||null,nextAction:channel.stale});
  const namesDone=facts.peopleNamesVersion===2,namesAction=namesDone?'none':'localize_names';
  if(facts.peopleVersion===1&&facts.synopsisPresent&&facts.creditsRetained)return dimensionState('metadata',{status:'partial',updatedAt:facts.metadataAt,source:channel.source,sourceVersion:facts.metadataAt,provenance:{peopleVersion:1,peopleNamesVersion:facts.peopleNamesVersion??null,creditsRetained:true,namesAttemptFinished:namesDone},nextAction:namesAction});
  if(facts.peopleVersion===1&&facts.synopsisPresent)return dimensionState('metadata',{status:'fresh',updatedAt:facts.metadataAt,source:channel.source,sourceVersion:facts.metadataAt,provenance:{peopleVersion:1,peopleNamesVersion:facts.peopleNamesVersion??null,namesAttemptFinished:namesDone},nextAction:namesAction});

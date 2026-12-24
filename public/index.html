@@ -2,22 +2,22 @@
 <html lang="ru">
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>В эфире — твой watchlist</title>
+  <title>В эфире</title>
   <meta name="description" content="Фильмы из твоего watchlist: прошедшие показы за три дня и программа на следующие сутки. Актуальная программа из EPG и публичного watchlist Letterboxd.">
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%23d9f279'/%3E%3Cpath d='M11 8v16l13-8z' fill='%23171b17'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/person-card.css">
+  <link rel="stylesheet" href="/person-catalog.css">
+  <link rel="stylesheet" href="/person-page.css">
+  <link rel="stylesheet" href="/guide-page.css">
 </head>
 <body>
-  <header class="masthead"><div class="brand"><span class="brand-icon" aria-hidden="true">▶</span>в эфире<span class="brand-sub">/ watchlist</span></div><span class="demo-badge" id="connection-badge" title="Свежесть сохранённой программы">Загрузка программы</span></header>
+  <header class="masthead"><div class="brand"><span class="brand-icon" aria-hidden="true">▶</span>в эфире<span class="brand-sub">/ watchlist</span></div><nav class="main-nav" aria-label="Основная навигация"><a id="nav-home" href="/" data-return-home data-home-only>Главная</a><a id="nav-guide" href="/guide" data-return-carry>Программа</a><a id="nav-films" href="/films" data-return-carry>Фильмы</a><a id="nav-people" href="/people" data-return-carry>Люди</a><a id="nav-events" href="/events" data-return-carry>События</a></nav><span class="demo-badge" id="connection-badge" title="Свежесть сохранённой программы">Загрузка программы</span></header>
   <main>
     <a class="return-home" id="return-home" data-return-home href="/" hidden>На главную</a>
     <section class="page-heading"><div><p class="eyebrow">ЛИЧНАЯ КИНОПРОГРАММА</p><h1>Что посмотреть</h1><p class="intro">Твои фильмы. Все показы в одном месте.</p></div><div class="snapshot" id="snapshot"><span id="snapshot-updated">Загрузка программы…</span><span class="snapshot-coverage" id="snapshot-coverage"></span></div></section>
     <div class="search-panel">
       <label class="search-box"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg><input id="search" type="search" placeholder="Найти фильм" aria-label="Найти фильм" autocomplete="off"></label>
-      <div class="catalog-switch" id="catalog-switch" role="group" aria-label="Где искать" hidden>
-        <button type="button" class="search-scope" data-catalog-mode="programme" aria-pressed="true">Моя программа</button>
-        <button type="button" class="search-scope" data-catalog-mode="catalog" aria-pressed="false">Весь каталог</button>
-      </div>
       <div class="search-scopes" role="group" aria-label="Область поиска">
         <button type="button" class="search-scope" data-search-scope="titles" aria-pressed="true" aria-disabled="true" aria-label="Названия: русское, оригинальное и альтернативные">Названия</button>
         <button type="button" class="search-scope" data-search-scope="people" aria-pressed="false" aria-label="Люди: режиссёры и актёры">Люди</button>
@@ -25,8 +25,17 @@
       </div>
     </div>
     <div class="workspace">
-      <button class="filter-toggle" id="filter-toggle" aria-expanded="false" aria-controls="filters">Фильтры <span id="filter-summary">Все фильмы</span></button>
+      <button class="filter-toggle" id="filter-toggle" aria-expanded="false" aria-controls="filters">Фильтры <span id="filter-summary">Все фильмы</span><span data-catalog-filter-summary hidden></span></button>
       <aside class="filters" id="filters" aria-label="Фильтры фильмов">
+        <section class="catalog-filters" data-catalog-filters hidden aria-label="Фильтры каталога">
+          <div class="filter-title"><h2>Фильтры</h2><button type="button" class="reset" data-catalog-filter-reset>Сбросить</button></div>
+          <div class="catalog-filter-group" role="group" aria-label="Просмотр" data-catalog-filter="seen"><span class="catalog-filter-label">Просмотр</span><button type="button" class="search-scope" data-value="" aria-pressed="true">Все</button><button type="button" class="search-scope" data-value="no" aria-pressed="false">Не смотрел</button><button type="button" class="search-scope" data-value="yes" aria-pressed="false">Просмотрено</button></div>
+          <div class="catalog-filter-group" role="group" aria-label="Моя оценка" data-catalog-filter="rate"><span class="catalog-filter-label">Моя оценка</span><button type="button" class="search-scope" data-value="" aria-pressed="true">Любая</button><button type="button" class="search-scope" data-value="4" aria-pressed="false">4 и выше</button><button type="button" class="search-scope" data-value="3" aria-pressed="false">3–3,5</button><button type="button" class="search-scope" data-value="low" aria-pressed="false">до 2,5</button><button type="button" class="search-scope" data-value="none" aria-pressed="false">Без оценки</button></div>
+          <div class="catalog-filter-group"><span class="catalog-filter-label">Списки</span><button type="button" class="search-scope" data-catalog-filter="watchlist" aria-pressed="false">Только Watchlist</button><button type="button" class="search-scope" data-catalog-filter="anticipated" aria-pressed="false">Особо жду</button><button type="button" class="search-scope" data-catalog-filter="started" aria-pressed="false">Недосмотрено</button></div>
+          <div class="catalog-filter-group"><span class="catalog-filter-label">Архив</span><button type="button" class="search-scope" data-catalog-filter="archive" aria-pressed="false">Есть в архиве</button></div>
+          <label class="catalog-filter-group"><span class="catalog-filter-label">Жанр</span><select data-catalog-filter="genre"><option value="">Все жанры</option></select></label>
+          <div class="catalog-filter-group"><span class="catalog-filter-label">Год выпуска</span><input data-catalog-filter="yearFrom" inputmode="numeric" maxlength="4" placeholder="с" aria-label="Год с" autocomplete="off"><span aria-hidden="true">–</span><input data-catalog-filter="yearTo" inputmode="numeric" maxlength="4" placeholder="по" aria-label="Год по" autocomplete="off"><div class="year-presets" role="group" aria-label="Быстрый выбор годов" data-catalog-year-presets><button type="button" data-from="" data-to="" aria-pressed="true">Любой</button><button type="button" data-from="" data-to="1989" aria-pressed="false" title="По 1989 включительно">Старые</button><button type="button" data-from="1990" data-to="1999" aria-pressed="false" title="1990–1999">1990-е</button><button type="button" data-from="2000" data-to="2009" aria-pressed="false" title="2000–2009">2000-е</button><button type="button" data-from="2010" data-to="2019" aria-pressed="false" title="2010–2019">2010-е</button><button type="button" data-from="2020" data-to="" aria-pressed="false" title="С 2020 по текущий год">2020-е</button><button type="button" data-from="2025" data-to="" aria-pressed="false" title="С 2025 по текущий год">Свежие</button></div></div>
+        </section>
         <section class="events-types" id="events-types" hidden aria-labelledby="events-types-title">
           <h2 id="events-types-title">Тип событий</h2>
           <div class="events-type-options" role="group" aria-label="Тип событий">
@@ -61,6 +70,7 @@
         </section>
         <label class="started-filter"><input id="started-only" type="checkbox" disabled><span>Только начатые</span></label>
         <label class="started-filter"><input id="last-chance-only" type="checkbox"><span>Последний шанс</span></label>
+        <label class="started-filter"><input id="anticipated-only" type="checkbox"><span>Особо жду</span></label>
         <fieldset class="viewing-filter"><legend>Просмотр</legend><div class="viewing-options" role="group" aria-label="Первый просмотр или пересмотр"><button type="button" data-viewing="new" aria-pressed="false" disabled>Новые</button><button type="button" data-viewing="rewatch" aria-pressed="false" disabled>Пересмотр</button><button type="button" data-viewing="any" aria-pressed="true">Любые</button></div></fieldset>
         <fieldset class="prediction-filter"><legend>Прогноз</legend><div class="prediction-options" role="group" aria-label="Минимальная прогнозируемая оценка"><button type="button" data-min-prediction="any" aria-pressed="true">Любой</button><button type="button" data-min-prediction="3.5" aria-pressed="false">3.5+</button><button type="button" data-min-prediction="4" aria-pressed="false">4.0+</button><button type="button" data-min-prediction="4.5" aria-pressed="false">4.5+</button></div></fieldset>
         <fieldset class="probability-filter"><legend>Шанс 4.0+</legend><div class="prediction-options" role="group" aria-label="Минимальный шанс оценки 4.0 и выше"><button type="button" data-min-probability="any" aria-pressed="true">Любой</button><button type="button" data-min-probability="0.5" aria-pressed="false">50%+</button><button type="button" data-min-probability="0.7" aria-pressed="false">70%+</button><button type="button" data-min-probability="0.85" aria-pressed="false">85%+</button></div></fieldset>
@@ -93,12 +103,15 @@
             <label class="catalog-sort"><span>Порядок</span><select data-catalog-sort aria-label="Порядок результатов каталога"></select></label>
           </div>
           <p class="catalog-status" role="status" aria-live="polite" data-catalog-status></p>
+          <p class="person-warning" data-catalog-programme hidden>Программа: данные неполные. Отсутствие отметки «В архиве» или «Скоро» не значит, что фильма нет в программе.</p>
           <ul class="catalog-list" data-catalog-list></ul>
+          <div class="activity-tail" data-catalog-sentinel aria-hidden="true"></div>
+          <p class="activity-loading" role="status" data-catalog-loading hidden><span class="activity-spinner" aria-hidden="true"></span>Загружаем ещё фильмы…</p>
           <div class="catalog-actions"><button type="button" class="catalog-button" data-catalog-more hidden>Показать ещё</button><button type="button" class="catalog-button" data-catalog-retry hidden>Повторить</button></div>
         </section>
         <div class="period-tabs" role="group" aria-label="Период показов"><button data-period="all" aria-pressed="true">Все показы <span id="count-all"></span></button><button data-period="archive" aria-pressed="false">Архив <span id="count-archive"></span></button><button data-period="soon" aria-pressed="false">Скоро <span id="count-soon"></span></button></div>
         <div class="results-caption"><p id="result-count" role="status" aria-live="polite"></p><select id="sort" aria-label="Сортировка фильмов"><option value="personal" selected>Для меня</option><option value="title">Название · А–Я</option><option value="expiring">Сначала исчезающие</option></select></div>
-        <p id="degraded-note" class="degraded-note" role="status" hidden></p>
+        <div id="refresh-note" class="refresh-note" role="status" hidden><span id="refresh-note-text"></span> <button type="button" id="refresh-retry">Попробуй ещё раз</button></div>
         <p id="window-note" class="window-note" hidden></p>
         <div id="progress-error" class="progress-error" role="alert" hidden><span id="progress-error-text"></span> <button type="button" id="progress-retry">Повторить</button></div>
         <section class="shortlist" id="shortlist" aria-labelledby="shortlist-title"><div class="shortlist-heading"><div><h2 id="shortlist-title">Что посмотреть</h2><p id="shortlist-caption">Из твоей выборки</p></div><div class="shortlist-toggle" role="group" aria-label="Когда посмотреть"><button type="button" data-shortlist-mode="available" aria-pressed="true">Доступно</button><button type="button" data-shortlist-mode="soon" aria-pressed="false">Скоро</button></div></div><div id="shortlist-cards" class="shortlist-cards"></div><p id="shortlist-empty" class="shortlist-empty" role="status">Загружаем оценки и прогнозы…</p></section>
@@ -108,45 +121,61 @@
         <section class="finds" id="finds" hidden aria-labelledby="finds-title"><div class="finds-heading"><div><h2 id="finds-title">Находки</h2><p id="finds-caption" class="finds-caption"></p></div><span class="finds-hint" title="NEW означает фильм вне твоего watchlist, а не новинку проката">Вне watchlist</span></div><p class="finds-notice" id="finds-notice" role="status" aria-live="polite" hidden></p><div class="finds-cards" id="finds-cards"></div></section>
       </section>
       <section id="film-screen" class="film-screen" hidden aria-labelledby="film-screen-title">
-        <div class="film-read">
         <div class="film-hero">
-          <div id="film-poster"></div>
+          <div class="film-poster-column">
+            <div id="film-poster"></div>
+            <p id="film-screen-watchlist" class="film-watchlist" hidden><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6 3h12v18l-6-4.5L6 21z"/></svg>В watchlist</p>
+          </div>
           <div class="film-hero-copy">
-            <p class="eyebrow">ФИЛЬМ</p>
-            <h1 id="film-screen-title" tabindex="-1">Фильм</h1>
-            <p id="film-screen-original"></p>
-            <p id="film-screen-meta"></p>
-            <p id="film-screen-genres"></p>
+            <div class="film-title-row">
+              <h1 id="film-screen-title" tabindex="-1">Фильм</h1>
+              <div id="film-screen-actions" class="film-hero-actions"></div>
+              <p id="film-action-hint" class="action-hint" role="status" aria-live="polite"></p>
+            </div>
+            <div class="film-facts-line">
+              <p id="film-screen-original"></p>
+              <p id="film-screen-meta"></p>
+              <p id="film-screen-genres"></p>
+            </div>
             <p id="film-screen-status" role="status"></p>
-            <p id="film-degraded-note" class="degraded-note" role="status" hidden></p>
             <button type="button" id="film-screen-retry" class="film-retry" hidden>Повторить</button>
-            <div id="film-screen-actions" class="film-hero-actions"></div>
-            <p id="film-screen-progress" class="film-progress" role="alert" hidden></p>
+            <div id="film-screen-chips" class="film-chips"></div>
+            <div id="film-screen-synopsis"></div>
           </div>
         </div>
-        <div id="film-screen-score"></div>
-        <div id="film-screen-history"></div>
-        <div id="film-screen-synopsis"></div>
+        <div class="film-columns">
+          <div id="film-screen-score"></div>
+          <div id="film-screen-fingerprint"></div>
+        </div>
+        <div id="film-screen-availability"></div>
         <div id="film-screen-credits"></div>
-        <div id="film-screen-fingerprint"></div>
-        <section id="film-compare" class="film-section film-compare" aria-label="Сравнение характеристик">
-          <h2>Сравнение</h2>
+        <div class="film-links">
+          <div id="film-screen-history"></div>
+          <button type="button" id="film-screen-compare-link" class="film-link" data-compare-launch aria-haspopup="dialog" hidden>Сравнить с другими фильмами</button>
+        </div>
+        <dialog id="film-compare" class="film-compare" aria-labelledby="film-compare-title">
+          <div class="film-compare-head">
+            <h2 id="film-compare-title">Сравнить</h2>
+            <button type="button" id="film-compare-close" class="icon-action" data-compare-close aria-label="Закрыть">×</button>
+          </div>
+          <ul id="film-compare-chosen" class="film-chips"></ul>
           <div class="person-combo" id="film-compare-combo">
-            <div class="person-input"><input id="film-compare-input" type="text" role="combobox" aria-label="Сравнить с фильмом" aria-autocomplete="list" aria-expanded="false" aria-controls="film-compare-options" autocomplete="off" placeholder="Название другого фильма"><button type="button" id="film-compare-clear" class="person-clear" aria-label="Сбросить сравнение">×</button></div>
+            <div class="person-input"><input id="film-compare-input" type="text" role="combobox" aria-label="Добавить фильм для сравнения" aria-autocomplete="list" aria-expanded="false" aria-controls="film-compare-options" autocomplete="off" placeholder="Название другого фильма"></div>
             <ul id="film-compare-options" class="person-options" role="listbox" aria-label="Фильмы" hidden></ul>
           </div>
           <div id="film-compare-result"></div>
-        </section>
-        <div id="film-screen-availability"></div>
-        </div>
+        </dialog>
         <section id="film-similar" class="film-section film-similar" hidden aria-label="Похожие фильмы">
           <h2>Похожие фильмы</h2>
           <div id="film-similar-cards" class="film-similar-cards"></div>
         </section>
         <p id="film-screen-identity" hidden></p>
       </section>
+      <section id="people-screen" class="person-screen-root" hidden aria-label="Люди"><h1 tabindex="-1">Люди</h1><p role="status">Раздел пока недоступен.</p></section>
+      <section id="person-screen" class="person-screen-root" hidden aria-label="Человек"><h1 tabindex="-1">Человек</h1><p role="status">Страница человека пока недоступна.</p></section>
       <section id="events-screen" class="events-main" hidden aria-label="События"></section>
     </div>
+    <section id="guide-screen" hidden aria-label="Программа"></section>
     <footer class="status-footer" aria-label="Состояние данных и прогнозов">
       <div class="footer-status">
         <div class="status-summary" role="status" aria-live="polite">
@@ -190,7 +219,7 @@
               <div data-integration="predictions"><dt>Прогнозы</dt><dd id="integration-predictions">—</dd></div>
               <div data-integration="posters" hidden><dt>Постеры</dt><dd id="integration-posters">—</dd></div>
               <div data-integration="metadata" hidden><dt>Метаданные</dt><dd id="integration-metadata">—</dd></div>
-            </dl><a class="status-events-link" id="status-integrations-events" href="/events" data-return-carry>События</a><a class="status-events-link" id="status-health-link" href="/admin/health" data-return-carry>Диагностика</a></section>
+            </dl><a class="status-events-link" id="status-health-link" href="/admin/health" data-return-carry>Диагностика</a></section>
           </div>
         </details>
         <a class="footer-admin-link" href="/admin" data-return-carry>Админка</a>
@@ -199,9 +228,15 @@
     </footer>
   </main>
   <script src="/return-home.js"></script>
+  <script src="/anticipated.js"></script>
+  <script src="/scroll-tail.js"></script>
   <script src="/film-availability.js"></script>
   <script src="/film-search.js"></script>
   <script src="/catalog-search.js"></script>
+  <script src="/person-card.js"></script>
+  <script src="/person-catalog.js"></script>
+  <script src="/person-page.js"></script>
+  <script src="/guide-page.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

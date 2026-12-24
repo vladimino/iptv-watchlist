@@ -1,4 +1,5 @@
 import fs from 'node:fs';import vm from 'node:vm';import assert from 'node:assert/strict';import {webcrypto} from 'node:crypto';
+import {sectionsOf} from './support/film-page-sections-fixture.mjs';
 import {scoped} from '../scripts/bundle-scope.mjs';
 
 // Film page timeline: the UI reads GET /api/enrichment/history on demand and renders predictions, rating observations and
@@ -24,7 +25,7 @@ const requests=[];let scripted=null;
 const ui=vm.createContext({Date,Intl,Set,Map,URL,URLSearchParams,JSON,Promise,
  window:{scrollY:0,scrollTo(){},location:{href:'https://iptv.example/film/dia'},history:{state:null,pushState(){},replaceState(){},back(){}}},
  document:{documentElement:{classList:{toggle(){},add(){},remove(){}}},querySelector:query,querySelectorAll(){return [];},addEventListener(){}},
- async fetch(url){requests.push(String(url));const text=String(url);if(text.includes('/api/catalog/film-id/')){const segment=decodeURIComponent(text.split('/film-id/')[1]||'');return {ok:true,status:200,json:async()=>({contract:'film-detail/1',verdict:'found',filmId:'film:'+segment,requested:{scheme:'letterboxd_lid',value:segment},display:{state:'resolved',title:{value:''}},claims:[{scheme:'letterboxd',value:segment}]})};}if(scripted)return scripted(text);return server.worker.fetch(new Request('https://iptv.example'+url),env,{waitUntil(){throw new Error('no background work');}});}});
+ async fetch(url){requests.push(String(url));const text=String(url);if(text.includes('/api/catalog/film-id/')){const segment=decodeURIComponent((text.split('/film-id/')[1]||'').split('?')[0]);return {ok:true,status:200,json:async()=>({contract:'film-detail/1',verdict:'found',filmId:'film:'+segment,requested:{scheme:'letterboxd_lid',value:segment},display:{state:'resolved',title:{value:''}},claims:[{scheme:'letterboxd',value:segment}],sections:sectionsOf({shows:[]},vm.runInContext('enrichment',ui).films?.[segment]||{})})};}if(scripted)return scripted(text);return server.worker.fetch(new Request('https://iptv.example'+url),env,{waitUntil(){throw new Error('no background work');}});}});
 vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+fs.readFileSync('public/return-home.js','utf8')+fs.readFileSync('public/app.js','utf8').replace(/init\(\);\s*$/,''),ui);
 const run=code=>vm.runInContext(code,ui);
 const html=()=>query('#film-screen-history').innerHTML;
@@ -57,19 +58,22 @@ run(`films=filmsSeed;enrichment={films:{dia:{actualRating:4.5,prediction:{predic
 
 // The page renders without the history: a button, no request.
 run(`filmScreen='dia';renderFilmShell()`);
-assert.deepEqual(requests,['/api/catalog/film-id/dia'],'rendering the film page reads the typed verdict and not the history');
+assert.deepEqual(requests,['/api/catalog/film-id/dia?sections=watchlist,availability,personal,predictions'],'rendering the film page reads the typed verdict and not the history');
 await tick();await tick();
 assert.match(html(),/data-history-action="open"/);assert.match(query('#film-screen-score').innerHTML,/4\.5/);
 
 // Prediction → Diary viewing → rating observation in one chronology, in the API's order.
 await run(`filmHistoryAction('open')`);
-assert.deepEqual(requests,['/api/catalog/film-id/dia','/api/enrichment/history?filmId=dia&limit=100']);
+assert.deepEqual(requests,['/api/catalog/film-id/dia?sections=watchlist,availability,personal,predictions','/api/enrichment/history?filmId=dia&limit=100']);
 order('Прогноз 3.0','5 сент. 2026','Просмотр','Оценка 4.0 впервые замечена','Прогноз 4.0','20 сент. 2026','2 просмотра за день','Оценка 4.0 → 4.5','25 сент. 2026','Просмотр','возможно, больше');
 {
  const page=html(),plain=text();
  assert.match(plain,/then, &lt;b&gt;x&lt;\/b&gt;|then, <b>x<\/b>/,'the old prediction keeps its own rationale');assert.doesNotMatch(page,/<b>x<\/b>/,'stored text is escaped');
- assert.match(plain,/Основной риск старый риск/);assert.match(plain,/заменён/);assert.match(plain,/без неизменяемой версии/);
- assert.match(plain,/Не сохранено в этой версии: .*runId/,'unknown lineage of an old version is said, not filled');
+ assert.match(plain,/Основной риск старый риск/);
+ // Of the lineage only the taste model version is shown; no disclaimers and no technical fields.
+ assert.match(plain,/модель вкуса v\d/);
+ assert.doesNotMatch(plain,/История неполная|Diary прочитан не полностью|Ограничения данных|отпечаток v|промпт v|Не сохранено|runId|по расписанию|вручную ·  ?модель|без неизменяемой версии|версия (подтверждена|не )|заменён|lid |slug /);
+ assert.doesNotMatch(page,/history-notes/);
  assert.equal((page.match(/history-current">сейчас/g)||[]).length,2,'the current prediction and the event that applied the current rating are marked');
  assert.match(page,/<time datetime="2026-09-05">5 сент\. 2026 г?\.?<\/time>/,'a Diary day is shown as that calendar day');
  assert.match(plain,/Diary Letterboxd · дата просмотра 5 сент\. 2026/,'a Diary-dated rating observation shows the watched day, not 02:00 Madrid');
@@ -78,14 +82,13 @@ order('Прогноз 3.0','5 сент. 2026','Просмотр','Оценка 4
  assert.match(plain,/оценка в записи: 2\.0 · пересмотр: неизвестно/);assert.match(plain,/Изменения записи: оценка: 3\.5 → 4\.0/);
  assert.match(plain,/Оценка 4\.5 · вручную/,'the summary rating is the rating observation, never a rating at a Diary entry');
  assert.match(plain,/Diary 4\+ просмотра · последний 25 сент\. 2026 г?\.? ?· пересмотров 1\+/);
- assert.match(plain,/Число просмотров за некоторые дни — нижняя граница/);assert.match(plain,/Diary прочитан не полностью/);assert.match(plain,/Нет записи в Diary — не значит, что фильм не смотрели/);
  assert.doesNotMatch(plain,/1\.0/,'a viewing of another lid with the same slug is never shown');
  assert.match(page,/data-history-action="close"/);
 }
 // Idempotent: reading again renders the same events once.
 {const first=html();await run(`filmHistoryAction('open')`);assert.equal(html(),first);}
 // Close keeps the page and offers the history again.
-run(`filmHistoryAction('close')`);assert.match(html(),/Показать историю/);
+run(`filmHistoryAction('close')`);assert.match(html(),/data-history-action="open">История прогноза и просмотров</);
 
 // Through the TMDB id: the same Diary, no predictions stored under that id.
 await open('tmdb_501');
@@ -94,7 +97,6 @@ assert.doesNotMatch(text(),/Прогноз \d/);assert.match(text(),/2 прос�
 // Lids that disagree: no Diary, said so; the rating history stays.
 await open('dia-old');
 assert.match(text(),/Diary не показан: идентификаторы расходятся/);assert.doesNotMatch(text(),/просмотра за день/);assert.match(text(),/Оценка 4\.0 → 4\.5/);
-assert.match(text(),/Идентификаторы Letterboxd расходятся/);
 
 // A film without anything stored and without a Diary link: an empty, honest answer.
 await open('tmdb_777');
@@ -104,10 +106,10 @@ assert.match(text(),/Событий в истории нет/);assert.match(text
 {
  const saved=records.get('letterboxd/diary/history.json');records.delete('letterboxd/diary/history.json');
  await open('dia');
- assert.match(text(),/Diary история Diary не сохранена/);assert.match(text(),/История Diary ещё не сохранена/);assert.doesNotMatch(text(),/просмотра за день/);
+ assert.match(text(),/Diary история Diary не сохранена/);assert.doesNotMatch(text(),/просмотра за день/);
  set('letterboxd/diary/history.json','{broken');
  await open('dia');
- assert.match(text(),/История неполная/);assert.match(text(),/история Diary не читается/);
+ assert.match(text(),/Не удалось загрузить просмотры\./);assert.match(html(),/Повторить/);assert.match(text(),/история Diary не читается/);
  set('letterboxd/diary/history.json',saved);
 }
 
@@ -134,36 +136,36 @@ assert.match(text(),/Событий в истории нет/);assert.match(text
  requests.length=0;await open('dia');
  assert.deepEqual(requests,['/api/enrichment/history?filmId=dia&limit=100','/api/enrichment/history?filmId=dia&limit=100&cursor=2.x','/api/enrichment/history?filmId=dia&limit=100','/api/enrichment/history?filmId=dia&limit=100&cursor=2.y']);
  order('Прогноз 1.0','Прогноз 2.0','Прогноз 3.0');assert.equal((html().match(/Прогноз 2\.0/g)||[]).length,1,'an event repeated across pages is shown once');
- assert.match(text(),/История неполная/,'a partial later page makes the whole answer partial');
+ assert.doesNotMatch(text(),/История неполная|Не удалось/,'a partial page without a failed source says nothing more');
  // A history that keeps changing gives up with an explicit message.
  scripted=url=>url.includes('cursor=')?respond(409,{error:'history_changed'}):respond(200,body([event('a',d(1),1)],'1.z'));
- await open('dia');assert.match(text(),/История менялась между страницами/);assert.match(html(),/Повторить/);
+ await open('dia');assert.match(text(),/Не удалось загрузить историю/);assert.match(html(),/Повторить/);
  // A 409 that is not history_changed, and a 503 identity fence, do not restart the session.
  scripted=()=>respond(409,{error:'conflict'});await open('dia');assert.match(text(),/Не удалось загрузить историю/);
- let held=0;scripted=()=>{held++;return respond(503,{error:'identity_unavailable',reason:'film_person_held'});};await open('dia');assert.equal(held,1);assert.match(text(),/идентичность фильма не подтверждена/);
+ let held=0;scripted=()=>{held++;return respond(503,{error:'identity_unavailable',reason:'film_person_held'});};await open('dia');assert.equal(held,1);assert.match(text(),/Не удалось загрузить историю/);
  // An old cursor is a 400: drop it and start one new session, then show the page.
  let stale=0;scripted=url=>{stale++;if(url.includes('cursor='))return respond(400,{error:'invalid_request',detail:'Invalid cursor'});return respond(200,body([event('a',d(1),1)],stale>1?null:'old'));};
  await open('dia');assert.equal(stale,3);order('Прогноз 1.0');
  scripted=()=>respond(200,{contract:'film-history-aggregate-v1',identity:{verdict:'found'},history:{status:'partial',reason:'source_unreadable',current:{prediction:null,rating:null,diary:null},partial:true,notes:[],events:[event('n',d(4),3.5)],page:{nextCursor:null},sources:{diaryHistory:['missing']}}});
- await open('dia');order('Прогноз 3.5');assert.match(text(),/Один из источников истории не прочитан/);
+ await open('dia');order('Прогноз 3.5');assert.match(text(),/Часть истории не загрузилась/);
  const agree={status:'present',values:[{storageId:'letterboxd:dia',value:{predictedRating:4},provenance:{generatedAt:d(20)}}]};
  const conflict={status:'conflict',values:[{storageId:'letterboxd:dia',value:{predictedRating:4}},{storageId:'tmdb:501',value:{predictedRating:2}}]};
  const rating={status:'present',values:[{value:4.5,provenance:{source:'owner',observedAt:d(22),observationId:'o2'}}]};
  const envelope=(prediction,events)=>respond(200,{contract:'film-history-aggregate-v1',identity:{verdict:'found'},history:{status:'partial',reason:'version_unverified',current:{prediction,rating},partial:true,notes:[],events,page:{nextCursor:null},sources:{diaryHistory:['recorded']}}});
  scripted=()=>envelope(agree,[{type:'prediction',at:d(20),position:'current',predictedRating:4,identity:'letterboxd:dia|prediction|current|0',storageId:'letterboxd:dia',version:{status:'missing'},missingFields:[]},{type:'rating',kind:'changed',value:4.5,previous:{value:4},observationId:'o2',identity:'fact|rating|o2',source:'owner',at:d(22)},{type:'diary_viewing',at:'2026-09-05',atPrecision:'day',watchedDate:'2026-09-05',viewings:1,viewingsCertain:true,rewatch:false,identity:'diary|1',ratingAtEntry:4}]);
- await open('dia');assert.match(text(),/4\.0 \(letterboxd:dia\)/);assert.match(text(),/4\.5 · вручную/);assert.match(html(),/history-current">сейчас/);assert.match(text(),/1\+ просмотр/,'a partial page does not claim an exact Diary count');
+ await open('dia');assert.match(text(),/Прогноз 4\.0/);assert.doesNotMatch(text(),/letterboxd:dia/,'a storage id never reaches the page');assert.match(text(),/4\.5 · вручную/);assert.match(html(),/history-current">сейчас/);assert.match(text(),/1\+ просмотр/,'a partial page does not claim an exact Diary count');
  const partialPrediction={status:'partial',values:[{storageId:'<lid>',value:{predictedRating:4,probability4Plus:.5,confidence:'high'}}]};
  scripted=()=>envelope(partialPrediction,[{type:'prediction',position:'current',predictedRating:4,identity:'p',storageId:'<lid>',at:d(20),version:{status:'none'},missingFields:[]}]);
- await open('dia');assert.match(text(),/не полностью подтверждён/);assert.equal((html().match(/history-current">сейчас/g)||[]).length,0,'partial evidence is not marked current');assert.match(html(),/&lt;lid&gt;/);assert.doesNotMatch(html(),/<lid>/);
+ await open('dia');assert.match(text(),/не полностью подтверждён/);assert.equal((html().match(/history-current">сейчас/g)||[]).length,0,'partial evidence is not marked current');assert.doesNotMatch(html(),/<lid>|&lt;lid&gt;/);
  scripted=()=>respond(200,{contract:'film-history-aggregate/v1',history:{status:'partial',reason:'source_unreadable',current:{prediction:{status:'absent',values:[]},rating:{status:'unknown',values:[]}},events:[],page:{nextCursor:null},notes:[]}});
- await open('dia');assert.match(text(),/На этой странице нет событий/);assert.doesNotMatch(text(),/Событий в истории нет/);
+ await open('dia');assert.match(text(),/Не удалось загрузить историю|Часть истории не загрузилась/);assert.doesNotMatch(text(),/Событий в истории нет/);
  const split={status:'conflict',values:[{storageId:'letterboxd:dia',value:{predictedRating:4,probability4Plus:.5,confidence:'high'}},{storageId:'tmdb:501',value:{predictedRating:4,probability4Plus:.2,confidence:'low'}}]};
  scripted=()=>envelope(split,[{type:'prediction',position:'current',predictedRating:4,identity:'a',storageId:'letterboxd:dia',at:d(20),version:{status:'none'},missingFields:[]},{type:'prediction',position:'current',predictedRating:4,identity:'b',storageId:'tmdb:501',at:d(21),version:{status:'none'},missingFields:[]}]);
  await open('dia');assert.match(text(),/конфликт:/);assert.match(text(),/шанс 50%/);assert.match(text(),/шанс 20%/);assert.equal((html().match(/history-current">сейчас/g)||[]).length,0,'a conflict marks no winner');
  scripted=()=>respond(200,{contract:'film-history-aggregate-v1',identity:{verdict:'found'},history:{status:'unavailable',reason:'history_source_over_cap',token:null,tokenStatus:'unavailable'}});
- await open('dia');assert.match(text(),/Источник больше допустимого размера/);assert.doesNotMatch(text(),/Событий в истории нет/);
+ await open('dia');assert.match(text(),/Не удалось загрузить историю/);assert.doesNotMatch(text(),/Событий в истории нет/);
  let kept=0;scripted=url=>{kept++;return url.includes('cursor=')?respond(200,{contract:'film-history-aggregate-v1',history:{status:'unavailable',reason:'budget_exceeded'}}):respond(200,{contract:'film-history-aggregate-v1',history:{status:'partial',current:{prediction:{status:'absent',values:[]},rating:{status:'unknown',values:[]}},events:[{type:'prediction',position:'history',predictedRating:1,identity:'only',at:d(1),version:{status:'none'},missingFields:[]}],page:{nextCursor:'h1.next'},notes:[]}})};
- await open('dia');assert.equal(kept,2);assert.match(text(),/бюджет чтения/);assert.doesNotMatch(text(),/Прогноз 1\.0/,'an earlier page is not kept when a later page is refused');
+ await open('dia');assert.equal(kept,2);assert.match(text(),/Не удалось загрузить историю/);assert.doesNotMatch(text(),/Прогноз 1\.0/,'an earlier page is not kept when a later page is refused');
  // Errors stay inside the section; the rest of the film page is untouched.
  scripted=()=>respond(404,{error:'not found'});await open('dia');assert.match(text(),/История для этого фильма недоступна/);assert.match(query('#film-screen-title').textContent,/Диа/);
  scripted=()=>{throw new TypeError('offline');};await open('dia');assert.match(text(),/Не удалось загрузить историю/);
@@ -189,7 +191,7 @@ assert.match(text(),/Событий в истории нет/);assert.match(text
   {filmId:'other',before:null,after:1,observedAt:t(5),source:'letterboxd_public_films'}]);
  run(`films.push({id:'leg',title:'Легаси',genres:[],directors:[],actors:[],shows:[]})`);
  requests.length=0;await open('leg');
- assert.deepEqual(requests,['/api/catalog/film-id/leg','/api/enrichment/history?filmId=leg&limit=100']);
+ assert.deepEqual(requests,['/api/catalog/film-id/leg?sections=watchlist,availability,personal,predictions','/api/enrichment/history?filmId=leg&limit=100']);
  order('Зафиксирована оценка 4.0 (ранее данных не было)','Повторно зафиксирована оценка 4.0','Оценка 4.0 → 4.5','При проверке оценка не обнаружена (ранее 4.5)','При проверке оценка не зафиксирована');
  const plain=text(),page=html();
  assert.equal((page.match(/<li class="history-event history-legacy_rating/g)||[]).length,5,'every legacy entry of the film stays an event, never another film');
@@ -210,6 +212,76 @@ assert.match(text(),/Событий в истории нет/);assert.match(text
  assert.match(text(),/Оценка 4\.5 · вручную/);assert.match(text(),/Diary 4\+ просмотра/);
 }
 
+// AIR-651: the Personal part (ratings, legacy log, Diary) and the Predictions part are read independently. A withdrawn part is named in plain Russian, the other one stays, the summary of the withdrawn part is
+// unknown (never "not stored", "no observations" or "no entries"), and no reason or note code reaches the page.
+{
+ const respond=(status,data)=>new Response(JSON.stringify(data),{status,headers:{'Content-Type':'application/json'}});
+ const rawCode=/[a-z]+_[a-z_]+/,negative=/не сохранён|наблюдений нет|записей нет|Событий в истории нет|не сохранена/,formal=/(^|[^а-яё])(вы|вас|вам|ваш[а-яё]*)([^а-яё]|$)/i;
+ const forecast={type:'prediction',at:d(20),position:'current',predictedRating:4,identity:'p1',storageId:'dia',version:{status:'linked'},missingFields:[]};
+ const rated={type:'rating',kind:'changed',value:4.5,previous:{value:4},observationId:'o2',identity:'r1',source:'owner',at:d(22)};
+ const viewing={type:'diary_viewing',at:'2026-09-05',atPrecision:'day',watchedDate:'2026-09-05',viewings:1,viewingsCertain:true,rewatch:false,ratingAtEntry:4,identity:'v1',lid:'dia',slugs:[]};
+ const prediction={status:'present',values:[{storageId:'dia',value:{predictedRating:4,probability4Plus:.7,confidence:'high'}}]},rating={status:'present',values:[{value:4.5,provenance:{source:'owner',observedAt:d(22),observationId:'o2'}}]};
+ const none=reason=>({status:'unknown',reason,values:[]});
+ const answer=history=>()=>respond(200,{contract:'film-history-aggregate/v1',identity:{verdict:'found'},history:{status:'partial',partial:true,notes:[],page:{nextCursor:null},sources:{diaryHistory:['recorded']},...history}});
+ const show=async history=>{scripted=answer(history);await open('dia');const plain=text();assert.doesNotMatch(plain,rawCode);assert.doesNotMatch(plain,formal);return plain;};
+ const summary=()=>/<dl class="history-summary">[\s\S]*?<\/dl>/.exec(html())[0];
+
+ const complete=await show({status:'present',partial:false,current:{prediction,rating},events:[viewing,forecast,rated]});
+ assert.doesNotMatch(complete,/История неполная|не прочитан|Не удалось|неизвестно/);assert.match(complete,/шанс 70% уверенность высокая/,'the confidence is Russian in the summary too');
+ // The film_id route names a Personal part that was read: nothing is withdrawn.
+ assert.doesNotMatch(await show({status:'present',partial:false,personal:{status:'read'},current:{prediction,rating},events:[forecast,rated]}),/Не удалось/);
+
+ for(const reason of ['ratings_held','stage_not_open','marker_generation_mismatch','personal_unavailable','ratings_unavailable','ratings_document_malformed','history_source_unavailable','history_source_over_cap','generation_moved','a_reason_of_tomorrow']){
+  const plain=await show({reason,personal:{status:'unavailable',reason},current:{prediction:{...prediction,status:'partial'},rating:none(reason)},events:[forecast],sources:{diaryHistory:[]},notes:['coverage_incomplete']});
+  assert.match(plain,/Не удалось загрузить оценки и просмотры\./,reason);assert.match(html(),/Повторить/);
+  assert.match(plain,/Прогноз 4\.0/);assert.match(summary(),/<dt>Оценка<\/dt><dd>неизвестно/);assert.match(summary(),/<dt>Diary<\/dt><dd>неизвестно/);assert.match(summary(),/<dt>Прогноз<\/dt><dd>4\.0/);
+  assert.doesNotMatch(plain,negative,reason+': a withdrawn part is not a negative fact');
+ }
+ for(const reason of ['prediction_unavailable','history_source_unavailable','history_source_over_cap','a_reason_of_tomorrow']){
+  const plain=await show({reason,predictions:{status:'unavailable',reason},current:{prediction:none(reason),rating},events:[viewing,rated]});
+  assert.match(plain,/Не удалось загрузить прогнозы\./,reason);assert.match(html(),/Повторить/);
+  assert.match(summary(),/<dt>Прогноз<\/dt><dd>неизвестно/);assert.match(summary(),/<dt>Оценка<\/dt><dd>4\.5/);assert.match(summary(),/<dt>Diary<\/dt><dd>1\+ просмотр/);
+  assert.doesNotMatch(plain,negative,reason);
+ }
+ // A Film without a storage alias: its ratings are read, its predictions cannot be; that is not a momentary failure and the Diary was not read.
+ {
+  const plain=await show({reason:'no_authorized_alias',predictions:{status:'unknown',reason:'no_authorized_alias'},current:{prediction:none('no_authorized_alias'),rating},events:[rated],sources:{diaryHistory:[]}});
+  assert.doesNotMatch(plain,/Не удалось/,'nothing to retry');assert.match(summary(),/<dt>Прогноз<\/dt><dd>неизвестно/);assert.doesNotMatch(plain,negative);
+ }
+ // The other part holds nothing: it is not called shown.
+ {
+  const plain=await show({reason:'ratings_held',personal:{status:'unavailable',reason:'ratings_held'},current:{prediction:{status:'absent',values:[]},rating:none('ratings_held')},events:[],sources:{diaryHistory:[]}});
+  assert.match(plain,/Не удалось загрузить оценки и просмотры\./);assert.doesNotMatch(plain,/прогнозы показаны|Событий в истории нет/);assert.match(summary(),/<dt>Прогноз<\/dt><dd>не сохранён/,'a proved absence of the part that was read stays an absence');
+ }
+ // Both parts withdrawn, or any typed refusal: one short message with a retry; no reason code reaches the page.
+ for(const reason of ['prediction_unavailable','ratings_held','generation_moved','a_reason_of_tomorrow',undefined]){
+  scripted=()=>respond(200,{contract:'film-history-aggregate/v1',identity:{verdict:'found'},history:{status:'unavailable',reason,token:null,tokenStatus:'unavailable'}});await open('dia');
+  assert.match(text(),/Не удалось загрузить историю\./);assert.doesNotMatch(text(),rawCode);assert.doesNotMatch(text(),formal);assert.match(html(),/data-history-action="open">Повторить/);
+ }
+ // Notes and unproved versions are not shown, and no code of theirs leaks.
+ {
+  const plain=await show({reason:'version_unverified',current:{prediction,rating},events:[{...forecast,version:{status:'unreadable',reason:'history_source_unavailable'}},{...forecast,identity:'p2',position:'history',version:{status:'unchecked'}}],notes:['diary_lid_not_authorized:other','note_of_tomorrow','constructor']});
+  assert.doesNotMatch(plain,/другому идентификатору|Часть данных истории|версия не|Не удалось/);
+ }
+ scripted=null;
+}
+
+const respondPartial=history=>new Response(JSON.stringify({contract:'film-history-aggregate/v1',identity:{verdict:'found'},history}),{status:200,headers:{'Content-Type':'application/json'}});
+// A partial answer with a failure reason and no events never reads as «nothing»: short line and retry.
+for(const reason of ['history_too_large','budget_exceeded','history_source_over_cap','over_cap','generation_moved','source_unreadable']){
+ scripted=()=>respondPartial({status:'partial',reason,current:{prediction:{status:'absent',values:[]},rating:{status:'absent',values:[]}},events:[],page:{nextCursor:null},notes:[]});
+ await open('dia');
+ assert.match(text(),/Часть истории не загрузилась\./,reason);assert.match(html(),/data-history-action="open">Повторить/,reason);
+ assert.doesNotMatch(text(),/не сохран|наблюдений нет|записей нет|Событий в истории нет/,reason);
+}
+// A cut list with events says so in one line; a healthy incomplete Diary adds nothing and still proves no absence.
+const kept=[{type:'rating',kind:'changed',value:4.5,previous:{value:4},observationId:'o2',identity:'r1',source:'owner',at:'2026-06-22T10:00:00Z'}];
+scripted=()=>respondPartial({status:'partial',reason:'coverage_incomplete',current:{},events:kept,page:{nextCursor:null},notes:[]});
+await open('dia');assert.match(text(),/Показаны не все записи/);assert.doesNotMatch(text(),/наблюдений нет|не сохран/);
+scripted=()=>respondPartial({status:'partial',reason:'diary_coverage_partial',current:{prediction:{status:'absent',values:[]},rating:{status:'absent',values:[]}},events:[],page:{nextCursor:null},notes:[]});
+await open('dia');assert.doesNotMatch(text(),/не сохран|наблюдений нет|записей нет|Не удалось|Повторить|не все записи/);
+scripted=null;
+
 // An id the API would refuse: no request, a plain message.
 requests.length=0;run(`filmScreen='bad.id';renderFilmShell()`);
 assert.match(text(),/История недоступна для этого идентификатора/);assert.doesNotMatch(html(),/data-history-action/);assert.equal(requests.length,0);
@@ -221,5 +293,5 @@ assert.match(text(),/История недоступна для этого ид�
 
 // The click handler on the film screen routes the history buttons.
 assert.match(fs.readFileSync('public/app.js','utf8'),/closest\?\.\('\[data-history-action\]'\)/);
-assert.match(fs.readFileSync('public/index.html','utf8'),/<div id="film-screen-score"><\/div>\s*<div id="film-screen-history"><\/div>/);
+assert.match(fs.readFileSync('public/index.html','utf8'),/<div class="film-links">\s*<div id="film-screen-history"><\/div>\s*<button [^>]*data-compare-launch/);
 console.log('Film timeline: on-demand read, prediction → viewing → rating order, current markers, snapshot rationale, Diary day without time shift, Diary-dated rating, day counts and lower bounds, unknown re-watch, rating at entry kept apart, other lid never shown, TMDB id, identity disagreement, unlinked, missing and unreadable Diary, long history folding, 409 restart without duplicates, errors contained, stale answers dropped, invalid id, film: history id accepted, legacy log wording for every before/after combination passed');

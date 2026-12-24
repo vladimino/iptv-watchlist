@@ -88,12 +88,12 @@ assert.deepEqual(JSON.parse(JSON.stringify(queue.compatibility)),{mode:'selectiv
 const view=(await api('enrichment/view')).data.films;
 for(const id of ['film000','film001','film002'])assert.equal(queue.pending.includes(id),view[id].prediction.stale===true,id);
 
-// AIR-475 (production acceptance of the permanent film page): the page reads the stored forecast through the SAME evaluator. A forecast made under profile v1 whose change does not touch the film is
+// AIR-475 / AIR-649: a stored forecast of a Film is judged by the SAME evaluator, over the entries merged through its verified alias. A forecast made under profile v1 whose change does not touch the film is
 // `compatible` and is shown, with v1 as its provenance; only a real `stale` verdict marks it, with the evaluator's own reason. The stored fingerprint shows whatever the forecast's freshness. The entry is
 // indexed under the film's Letterboxd id and reached only through the verified alias the route passes; without the alias the TMDB entry has nothing to show.
 {
  ctx.pageEnv=env;ctx.pageIndex=read('enrichment/view-index.json');ctx.pageProfile=read('enrichment/profile/current.json');
- const page=async(tmdb,genres,alias,index=ctx.pageIndex)=>{ctx.pageArgs={tmdb,genres,alias,index};return JSON.parse(JSON.stringify(await vm.runInContext("(async()=>{const a=pageArgs,freshness=await predictionFreshness(pageEnv,pageProfile);return catalogFilmPage({film:{id:'tmdb_'+a.tmdb,tmdbId:a.tmdb,title:'T',genres:a.genres,shows:[]},programmeRunId:null,index:a.index,alias:a.alias,profile:pageProfile,metadata:null,watchlist:null,programme:null,freshness,now:Date.now()});})()",ctx)));};
+ const page=async(tmdb,genres,alias,index=ctx.pageIndex)=>{ctx.pageArgs={tmdb,genres,alias,index};return JSON.parse(JSON.stringify(await vm.runInContext("(async()=>{const a=pageArgs,freshness=await predictionFreshness(pageEnv,pageProfile),film={id:'tmdb_'+a.tmdb,tmdbId:a.tmdb,title:'T',genres:a.genres,shows:[]},item=catalogMergedItem(a.index[film.id],a.alias?a.index[a.alias]:null),stored=item?.prediction||null,verdict=stored?freshness.verdictOf(item,film):null,current=!!(stored&&freshness.indexed(item,film));return {prediction:stored?{...stored,...(current?{}:{stale:true,staleReason:verdict?.reason||'stale'}),...(verdict?.outcome==='compatible'||verdict?.outcome==='current'?{compatibility:verdict.outcome}:{})}:null,fingerprint:catalogItemFingerprint(item),actualRating:catalogKnownRating(item?.actualRating),watched:item?.watched===true};})()",ctx)));};
  const withTmdb=(tmdb,entry)=>({...ctx.pageIndex,['tmdb_'+tmdb]:entry});
  // film000: a drama predicted under v1, unaffected by the v2 horror edit.
  let f=await page('100',['Драма'],'film000',withTmdb(100,{watched:true}));

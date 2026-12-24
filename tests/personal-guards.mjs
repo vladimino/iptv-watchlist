@@ -1,28 +1,30 @@
 // AIR-840 (ADR 0246 node I5a): the shared cross-stage guards and slice fences. Every guard is exercised as an ACTUAL
 // statement in an ACTUAL batch against the real active migration chain plus the staged Personal schema
-// (tests/personal-facts-support.mjs): the reservation effectGuard over the Diary-identity DOCUMENT (Stage C still in
-// documents), the admission operation-history and owned-attempt assertions, the Sync mode epoch, the executor etag/revision
+// (tests/personal-facts-support.mjs): the reservation effectGuard over the Stage C Diary-identity row, the admission operation-history and owned-attempt assertions, the Sync mode epoch, the executor etag/revision
 // fence and the letterboxd producer fence ride in the NEW fact writer's batch in their exact legacy shapes; the slice fence
 // rides in the REAL legacy writer (`putOwned`/`projectView` of ratings-d1) and refuses a slice's keys only after that slice
 // flips. Synthetic data only; nothing here reads or writes production, applies a schema or activates a writer.
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import fs from 'node:fs';
-import {STAMP,after,before,clock,factRow,generation,history,markerSql,obs,one,rows,sql,world} from './personal-facts-support.mjs';
+import {STAMP,after,before,clock,factRow,generation,history,markerSql,obs,one,root,rows,sql,world as baseWorld} from './personal-facts-support.mjs';
+import {CONTROL_SQL} from './personal-g1-numbered.mjs';
+import path from 'node:path';
 import {d1Standin} from './d1-standin.mjs';
 import {importRatingHistory,writeObservation} from '../src/personal-facts.js';
 import * as Guards from '../src/personal-guards.js';
 import {putOwned,projectView,readOwned,sliceFenceStatement,sliceStageOfKey} from '../src/ratings-d1.js';
-import {DIARY_KEY,guardOf,splitRows} from './reservation-guard-fixture.mjs';
+import {guardOf,releaseSql,reserveSql} from './reservation-guard-fixture.mjs';
 import {operationHistoryCondition} from '../src/canonical-receipts.js';
 import {historyGuard,ownedAttemptCondition} from '../src/receipt-operation-key.js';
 import {fenced} from '../src/canonical-mutations.js';
+import {lidOnlyRowFence,lidOnlySettlementGuard} from '../src/letterboxd-admission-d1.js';
 import {FENCE_GUARD_SQL,SCAN_GUARD_SQL} from '../src/letterboxd-sync.js';
 import {fenceStatements} from '../src/canonical-producer-fence.js';
 
 const {
  admissionGuardStatement,admissionGuardStatements,effectGuardStatement,executorFenceStatements,guardsFromEnv,
- producerFenceStatements,ratingsFenceStatements,reservationGuard,reservationGuardFor,scanEpochStatement,sliceFenceStatement:pSlice,
+ producerFenceStatements,ratingsFenceStatements,reservationGuard,scanEpochStatement,sliceFenceStatement:pSlice,
  syncEpochStatement,validateGuardStatements,
 }=Guards;
 const sha=text=>createHash('sha256').update(text).digest('hex');
@@ -30,12 +32,15 @@ const ORIGIN='rated_admission',OKEY='admission:lid:AbC123';
 const rejects=async(promise,code)=>{let error;try{await promise;}catch(e){error=e;}assert.ok(error,'expected rejection '+code);assert.equal(error.code,code,'expected '+code+' got '+error.code+' ('+error.message+')');};
 const throwsCode=(fn,code)=>{let error;try{fn();}catch(e){error=e;}assert.ok(error,'expected throw '+code);assert.equal(error.code,code);};
 
+// The facts schema plus the I5b Stage C objects (the reservation row lives there).
+const control=path.join(root,'after-control.sqlite');fs.copyFileSync(after,control);sql(control,CONTROL_SQL);
+const world=(options={})=>baseWorld({...options,template:options.template===undefined||options.template===after?control:options.template});
+
 // ---- seeding helpers (real tables of the active chain) ----
 const esc=text=>String(text).replace(/'/g,"''");
-function seedDiaryIdentity(file,checkId,{offset=3}={}){
- sql(file,splitRows(checkId,offset,STAMP).map(([key,part,body,etag,now])=>`INSERT INTO ratings_document (key,part,body,etag,updated_at) VALUES ('${esc(key)}',${part},'${esc(body)}','${etag}','${now}');`).join('\n'));
-}
-function clearDiaryIdentity(file){sql(file,`DELETE FROM ratings_document WHERE key='${DIARY_KEY}';`);}
+// The reservation is the fixture's one Stage C check row (opening Stage C when it is not recorded), replacing whatever held it.
+function seedReservation(file,checkId){sql(file,reserveSql(checkId,STAMP));}
+function releaseReservation(file){sql(file,releaseSql);}
 const EXECUTOR_KEY='letterboxd/ratings/executor.json';
 function seedExecutor(file,body=JSON.stringify({mode:'cloudflare',epoch:3})){
  const etag=sha(body);
@@ -78,46 +83,74 @@ const historyStatement=(fingerprint)=>admissionGuardStatement(operationHistoryCo
  assert.equal(validateGuardStatements(admissionGuardStatements([historyGuard({origin:ORIGIN,operationKey:OKEY,fingerprint:{count:0,applied:0}})])).length,1);
  throwsCode(()=>admissionGuardStatement(ownedAttemptCondition({origin:ORIGIN,operationKey:OKEY,requestId:'r1',attempt:1,now:'2999-01-01T00:00:00.000Z'})),'invalid_guard');
  throwsCode(()=>producerFenceStatements({kind:'chain',programmeRunId:'r',inputGeneration:1,epoch:1,nonce:'n'}),'invalid_guard');
- const rowsForm=reservationGuardFor('c-live-0001','rows');
+ const rowsForm=reservationGuard('c-live-0001');
  assert.equal(rowsForm.sql,Guards.RESERVATION_ROWS_SQL);
  assert.deepEqual(rowsForm.params,['c-live-0001']);
- assert.equal(validateGuardStatements([effectGuardStatement(rowsForm)]).length,1);
+ assert.equal(effectGuardStatement(rowsForm)[0],Guards.RESERVATION_ROWS_WRAPPER);
  assert.deepEqual(Guards.documentGuardsCondition([effectGuardStatement(rowsForm)]),[]);
- throwsCode(()=>reservationGuardFor('c-live-0001','elsewhere'),'invalid_guard');
+ // the retired document form of the reservation is refused whole (AIR-1039)
+ const retired={sql:'(EXISTS (SELECT 1 FROM ratings_document WHERE key=? AND instr(body,?)>0))',params:['letterboxd/facts/scans/diary-identity.json','needle']};
+ throwsCode(()=>effectGuardStatement(retired),'invalid_guard');
  throwsCode(()=>validateGuardStatements([['DELETE FROM personal_fact',[]]]),'invalid_guard');
  throwsCode(()=>validateGuardStatements([['UPDATE ratings_domain_cas SET ok=CASE WHEN 1=1 THEN 1 ELSE 0 END WHERE id=1',[]]]),'invalid_guard');
+ // the three `personal_guard` assertions callers pass as extra guards: exact texts and parameter counts, nothing else (ADR 0246 decision 6.2)
+ const pinned=[
+  ["UPDATE personal_guard SET ok=CASE WHEN EXISTS (SELECT 1 FROM personal_stage WHERE stage=? AND state='open' AND generation=flip_generation AND generation=?) THEN 1 ELSE 0 END WHERE id=1",['A',1]],
+  ["UPDATE personal_guard SET ok=CASE WHEN EXISTS (SELECT 1 FROM film_external_id WHERE scheme='letterboxd' AND value=? AND film_id=? AND trusted=1 AND conflicting=0) THEN 1 ELSE 0 END WHERE id=1",['x','film:a']],
+  ["UPDATE personal_guard SET ok=CASE WHEN EXISTS (SELECT 1 FROM film_external_id WHERE film_id=? AND scheme=? AND value=? AND trusted=1 AND conflicting=0) THEN 1 ELSE 0 END WHERE id=1",['film:a','tmdb','1']],
+ ];
+ assert.deepEqual(validateGuardStatements(pinned),pinned);
+ for(const [sql,params] of pinned){
+  for(const variant of [[sql,params.slice(1)],[sql,[...params,1]],[sql.replace(' THEN 1',' OR 1=1 THEN 1'),params],[sql+' ',params]])throwsCode(()=>validateGuardStatements([variant]),'invalid_guard');
+ }
+ throwsCode(()=>validateGuardStatements([['UPDATE personal_guard SET ok=CASE WHEN 1=1 THEN 1 ELSE 0 END WHERE id=1',[]]]),'invalid_guard');
  throwsCode(()=>validateGuardStatements(Array(65).fill(syncEpochStatement(1))),'invalid_guard');
- throwsCode(()=>validateGuardStatements([[effectGuardStatement(guardOf('c-live-0001'))[0],guardOf('c-live-0001').params.slice(0,5)]]),'invalid_guard');
+ throwsCode(()=>validateGuardStatements([[effectGuardStatement(guardOf('c-live-0001'))[0],guardOf('c-live-0001').params.slice(0,0)]]),'invalid_guard');
  throwsCode(()=>syncEpochStatement(1.5),'invalid_guard');
  throwsCode(()=>executorFenceStatements({key:'k',etag:5}),'invalid_guard');
  throwsCode(()=>ratingsFenceStatements({guard:['UPDATE ratings_domain_cas SET ok=1 WHERE id=1',[]]}),'invalid_guard');
  assert.deepEqual(guardsFromEnv({}),[]);
  assert.deepEqual(guardsFromEnv({ratingsFence:{guard:[FENCE_GUARD_SQL,[2]]}}),[[FENCE_GUARD_SQL,[2]]]);
+ // the lid-only settlement (AIR-1004): the ownership texts and the row revision of one archive's candidate, exactly as src/letterboxd-admission-d1.js builds them
+ const own={lid:'AbC1',filmId:'film:lb:AbC1'},proof={...own,proofDigest:'a'.repeat(64),replay:true},candidates='letterboxd/imports/'+'b'.repeat(64)+'/rated-candidates.json';
+ const owned=[await lidOnlySettlementGuard(own),await lidOnlySettlementGuard(proof),await lidOnlySettlementGuard({...proof,requestId:'r1'})];
+ assert.deepEqual(validateGuardStatements(owned),owned);
+ assert.deepEqual(Guards.documentGuardsCondition(owned),[],'claims and receipts do not depend on Stage C');
+ // the retired document version of the candidate document is refused, whatever it claims
+ for(const fence of [{key:candidates,parts:0,etag:null},{key:candidates,parts:2,etag:'e'},{revs:{},key:'letterboxd/facts/links.json',code:'wr1'}]){
+  throwsCode(()=>lidOnlyRowFence(fence),'film_person_invalid');
+ }
+ for(const [sql,params] of owned){
+  throwsCode(()=>validateGuardStatements([[sql,params.slice(1)]]),'invalid_guard');
+  throwsCode(()=>validateGuardStatements([[sql.replace('trusted=1','trusted=0'),params]]),'invalid_guard');
+ }
  for(const stage of ['A','B','C'])assert.deepEqual(pSlice(stage),sliceFenceStatement(stage));
  throwsCode(()=>pSlice('D'),'invalid_guard');
  throwsCode(()=>pSlice('A','film_person_cas'),'invalid_guard');
 }
 
-// ---- B  reservation effectGuard in the new fact batch (document form, needle across a part boundary) ----
+// ---- B  reservation effectGuard in the new fact batch (the Stage C check row) ----
 {
  const w=world({films:['film:a','film:b']});
  const now=clock();
- seedDiaryIdentity(w.file,'check-live-01',{offset:3});
+ seedReservation(w.file,'check-live-01');
  const guard=[effectGuardStatement(reservationGuard('check-live-01'))];
  const first=await writeObservation(w.env,{filmId:'film:a',kind:'rating',observation:await obs('lb-x','rating',4,'2026-12-06T10:00:00.000Z','letterboxd_export'),sourceKey:'lb-x',guards:guard,now});
  assert.equal(first.outcome,'new');
  assert.equal(factRow(w.file,'film:a','rating').value,4);
  assert.equal(history(w.file,'film:a').length,1);
  // the reservation is released to another holder: the same guard now refuses the whole batch, nothing partial
- clearDiaryIdentity(w.file);seedDiaryIdentity(w.file,'check-other-02',{offset:3});
+ seedReservation(w.file,'check-other-02');
  const g0=generation(w.file);
  await rejects(writeObservation(w.env,{filmId:'film:a',kind:'rating',observation:await obs('lb-x','rating',5,'2026-12-06T11:00:00.000Z','letterboxd_export'),sourceKey:'lb-x',guards:guard,now,attempts:2}),'write_contention');
  assert.equal(factRow(w.file,'film:a','rating').value,4);
  assert.equal(history(w.file,'film:a').length,1);
  assert.equal(generation(w.file),g0);
- // a needle wholly inside one part (the common case) also commits
- clearDiaryIdentity(w.file);seedDiaryIdentity(w.file,'check-live-01',{offset:10_000});
- const second=await writeObservation(w.env,{filmId:'film:b',kind:'rating',observation:await obs('lb-y','rating',3,'2026-12-06T10:00:00.000Z','letterboxd_export'),sourceKey:'lb-y',guards:guard,now});
+ // released: refused; taken back by the same holder: committed
+ releaseReservation(w.file);
+ await rejects(writeObservation(w.env,{filmId:'film:b',kind:'rating',observation:await obs('lb-y','rating',3,'2026-12-06T10:00:00.000Z','letterboxd_export'),sourceKey:'lb-y',guards:guard,now}),'write_contention');
+ seedReservation(w.file,'check-live-01');
+ const second=await writeObservation(w.env,{filmId:'film:b',kind:'rating',observation:await obs('lb-y','rating',3,'2026-12-06T10:00:00.000Z','letterboxd_export'),sourceKey:'lb-y',guards:guard,now,attempts:2});
  assert.equal(second.outcome,'new');
 }
 
@@ -179,33 +212,25 @@ const historyStatement=(fingerprint)=>admissionGuardStatement(operationHistoryCo
  assert.equal(factRow(w.file,'film:c','rating'),undefined);
 }
 {
- const w=world({films:['film:a','film:b']});
+ // AIR-1039: the legacy executor fence names a retired document: a fact batch carrying it is refused whole, matching etag, revision or absence alike
+ const w=world({films:['film:a']});
  const now=clock();
- const etag1=seedExecutor(w.file);
- const write=async(film,value,at,guards)=>writeObservation(w.env,{filmId:film,kind:'rating',observation:await obs('lb-'+film,'rating',value,at,'letterboxd_export'),sourceKey:'lb-'+film,guards,now,attempts:2});
- assert.equal((await write('film:a',4,'2026-12-06T10:00:00.000Z',executorFenceStatements({key:EXECUTOR_KEY,etag:etag1}))).outcome,'new');
- // the executor document moves (an owner mode switch): the admitted etag refuses, in the legacy writer and the new one alike
- const legacyEnv={...w.env,ratingsFence:{key:EXECUTOR_KEY,etag:etag1}};
+ const etag=seedExecutor(w.file);
+ seedSyncMode(w.file,{mode:'external',epoch:3,revision:7});
+ for(const fence of [{etag},{etag,letterboxdRevision:7},{etag:null}])await rejects(writeObservation(w.env,{filmId:'film:a',kind:'rating',observation:await obs('lb-a','rating',3,'2026-12-06T10:00:00.000Z','letterboxd_export'),sourceKey:'lb-a',guards:executorFenceStatements({key:EXECUTOR_KEY,...fence}),now,attempts:2}),'write_contention');
+ assert.equal(factRow(w.file,'film:a','rating'),undefined);
+ // the unflipped legacy document writer still compares the admitted etag
+ const legacyEnv={...w.env,ratingsFence:{key:EXECUTOR_KEY,etag}};
  seedExecutor(w.file,JSON.stringify({mode:'external',epoch:4}));
  assert.equal((await putOwned(legacyEnv,'letterboxd/facts/films/tmdb-9.json',null,{x:1})).refused,true);
- await rejects(write('film:b',3,'2026-12-06T10:00:00.000Z',executorFenceStatements({key:EXECUTOR_KEY,etag:etag1})),'write_contention');
- assert.equal(factRow(w.file,'film:b','rating'),undefined);
- // revision form: the mode row moved past the admitted revision (the legacy executor fences the still-external mode row)
- seedSyncMode(w.file,{mode:'external',epoch:3,revision:7});
- const etag2=seedExecutor(w.file);
- assert.equal((await write('film:b',3,'2026-12-06T10:00:00.000Z',executorFenceStatements({key:EXECUTOR_KEY,etag:etag2,letterboxdRevision:7}))).outcome,'new');
- await rejects(write('film:b',4,'2026-12-06T11:00:00.000Z',executorFenceStatements({key:EXECUTOR_KEY,etag:etag2,letterboxdRevision:6})),'write_contention');
- // absent executor document: etag null asserts exactly that (the initial default)
- const w2=world({films:['film:a']});
- assert.equal((await writeObservation(w2.env,{filmId:'film:a',kind:'watched',observation:await obs('lb-z','watched',true,'2026-12-06T10:00:00.000Z','owner'),sourceKey:'lb-z',guards:executorFenceStatements({key:EXECUTOR_KEY,etag:null}),now:clock()})).outcome,'new');
 }
 
-// ---- F  every guard at once, mixed state: A rows, B/C still documents ----
+// ---- F  every guard at once, mixed state: A and C rows, B still documents ----
 {
  const w=world({films:['film:a']});
  const now=clock();
  seedSyncMode(w.file,{epoch:3,revision:7});
- seedDiaryIdentity(w.file,'check-live-01',{offset:5});
+ seedReservation(w.file,'check-live-01');
  seedReceipt(w.file,{id:'mix-applied-1',state:'applied'});
  const etag=seedExecutor(w.file);
  const env={ratingsFence:{guard:[FENCE_GUARD_SQL,[3]]},effectGuard:reservationGuard('check-live-01'),admissionGuards:[historyStatement({count:1,applied:1})],producerFence:{kind:'letterboxd',epoch:3}};
@@ -243,12 +268,12 @@ const historyStatement=(fingerprint)=>admissionGuardStatement(operationHistoryCo
  // the reservation is voided between the slow writer's read and its batch: the guard re-checks at commit and refuses whole
  const w=world({films:['film:a']});
  const now=clock();
- seedDiaryIdentity(w.file,'check-live-01',{offset:5});
+ seedReservation(w.file,'check-live-01');
  let injected=false;
  const envB={DB:d1Standin(w.file,{onBatch:async(statements)=>{
   if(injected||!statements.some(s=>/INSERT INTO personal_fact|UPDATE personal_fact/.test(s.text)))return;
   injected=true;
-  clearDiaryIdentity(w.file);seedDiaryIdentity(w.file,'check-other-02',{offset:5});
+  seedReservation(w.file,'check-other-02');
  }})};
  await rejects(writeObservation(envB,{filmId:'film:a',kind:'rating',observation:await obs('lb-slow','rating',3,'2026-12-06T10:00:00.000Z','letterboxd_export'),sourceKey:'lb-slow',guards:[effectGuardStatement(reservationGuard('check-live-01'))],now,attempts:2}),'write_contention');
  assert.equal(factRow(w.file,'film:a','rating'),undefined);
@@ -259,7 +284,7 @@ const historyStatement=(fingerprint)=>admissionGuardStatement(operationHistoryCo
 {
  const w=world({films:['film:a']});
  const now=clock();
- seedDiaryIdentity(w.file,'check-live-01',{offset:5});
+ seedReservation(w.file,'check-live-01');
  const base=d1Standin(w.file);
  let lose=true;
  const env={DB:{prepare:sqlText=>base.prepare(sqlText),batch:async(list)=>{
@@ -315,11 +340,12 @@ const historyStatement=(fingerprint)=>admissionGuardStatement(operationHistoryCo
  const w=world({template:after,films:['film:a'],stageA:false});
  const stage=(s,over={})=>sql(w.file,`INSERT INTO personal_stage (stage,state,generation,flip_generation,updated_at) VALUES ('${s}','${over.state??'open'}',${over.generation??1},${over.flip===null?'NULL':(over.flip??1)},'${STAMP}');`);
  const put=async(key,value={x:1},opts)=>{const cur=await readOwned(w.env,key,opts);return putOwned(w.env,key,cur.owned?cur.etag:null,value,opts);};
- // schema applied, no slice open: every legacy writer passes, with its legacy guards riding (epoch + reservation + history)
+ // schema applied, no slice open: every legacy writer passes, with its legacy guards riding (epoch + history)
  seedSyncMode(w.file,{epoch:3});
- seedDiaryIdentity(w.file,'check-live-01',{offset:5});
  seedReceipt(w.file,{id:'slice-applied-1',state:'applied'});
- const guardedEnv={...w.env,ratingsFence:{guard:[FENCE_GUARD_SQL,[3]]},effectGuard:reservationGuard('check-live-01'),admissionGuards:[historyStatement({count:1,applied:1})]};
+ const guardedEnv={...w.env,ratingsFence:{guard:[FENCE_GUARD_SQL,[3]]},admissionGuards:[historyStatement({count:1,applied:1})]};
+ // the reservation is a Stage C row: before C opens it refuses the whole batch
+ assert.equal((await putOwned({...guardedEnv,effectGuard:reservationGuard('check-live-01')},'letterboxd/facts/films/tmdb-1.json',null,{x:1})).refused,true);
  assert.ok((await putOwned(guardedEnv,'letterboxd/facts/films/tmdb-1.json',null,{x:1})).saved);
  // A flips: A keys refuse whole (document and generation untouched), B and C keys still commit
  stage('A');
@@ -333,7 +359,6 @@ const historyStatement=(fingerprint)=>admissionGuardStatement(operationHistoryCo
  assert.equal(generation(w.file),g0);
  assert.ok((await put('letterboxd/diary/history.json')).saved);
  assert.ok((await put('enrichment/removal-rating-lookups.json')).saved);
- clearDiaryIdentity(w.file); // the seeded reservation rows are replaced through the real writer below
  assert.ok((await put('letterboxd/facts/scans/diary-identity.json')).saved);
  assert.ok((await put('letterboxd/ratings/run.json')).saved);
  // B flips: B-key writes refuse; B G5 (AIR-909) does not serve leftover B documents either; C still commits
@@ -352,13 +377,15 @@ const historyStatement=(fingerprint)=>admissionGuardStatement(operationHistoryCo
  assert.equal((await putOwned(w.env,'letterboxd/imports/'+'b'.repeat(64)+'/rated-candidates.json',null,{x:1},{admission:true})).refused,true);
  // P1.1: a recorded flip never permits the legacy writer again, in any later marker state (roll-forward only)
  sql(w.file,`UPDATE personal_stage SET state='held' WHERE stage='A';`);
- assert.equal((await put('letterboxd/facts/films/tmdb-4.json')).refused,true);
+ await rejects(readOwned(w.env,'letterboxd/facts/films/tmdb-4.json'),'ratings_domain_unavailable');
+ const write=key=>putOwned(w.env,key,null,{x:1});
+ assert.equal((await write('letterboxd/facts/films/tmdb-4.json')).refused,true);
  let heldViewError;try{await projectView(w.env,[{factKey:'tmdb-6',links:{tmdb:'6'},rating:{value:3}}]);}catch(error){heldViewError=error;}
  assert.equal(heldViewError?.code,'ratings_domain_fence');
  sql(w.file,`UPDATE personal_stage SET state='closed' WHERE stage='A';`);
- assert.equal((await put('letterboxd/facts/films/tmdb-5.json')).refused,true);
+ assert.equal((await write('letterboxd/facts/films/tmdb-5.json')).refused,true);
  sql(w.file,`UPDATE personal_stage SET state='open',generation=9,flip_generation=1 WHERE stage='A';`);
- assert.equal((await put('letterboxd/facts/films/tmdb-7.json')).refused,true);
+ assert.equal((await write('letterboxd/facts/films/tmdb-7.json')).refused,true);
 }
 {
  // P1.1 permits: no flip recorded yet (absent row, closed with flip_generation NULL, held with flip_generation NULL)
@@ -379,33 +406,34 @@ const historyStatement=(fingerprint)=>admissionGuardStatement(operationHistoryCo
  assert.doesNotMatch(worker,/personal-guards|personal-facts/);
 }
 
-// ---- L  P1.2 document guards fail closed after C flips (A open throughout) ----
+// ---- L  P1.2 the executor document guard fails closed after C flips (A open throughout); the reservation row only holds from then on ----
 {
  const w=world({films:['film:a','film:b','film:c','film:d']});
  const now=clock();
- seedDiaryIdentity(w.file,'check-live-01',{offset:5});
  seedSyncMode(w.file,{epoch:3});
  const etag=seedExecutor(w.file);
  const reservation=[effectGuardStatement(reservationGuard('check-live-01'))];
  assert.deepEqual(Guards.documentGuardsCondition([]),[]);
- assert.deepEqual(Guards.documentGuardsCondition(reservation),[pSlice('C','personal_guard')]);
+ assert.deepEqual(Guards.documentGuardsCondition(reservation),[]);
+ assert.deepEqual(Guards.documentGuardsCondition(executorFenceStatements({key:EXECUTOR_KEY,etag})),[pSlice('C','personal_guard')]);
  assert.deepEqual(Guards.documentGuardsCondition([syncEpochStatement(3)]),[]);
- assert.equal((await writeObservation(w.env,{filmId:'film:a',kind:'rating',observation:await obs('lb-a','rating',4,'2026-12-06T10:00:00.000Z','letterboxd_export'),sourceKey:'lb-a',guards:reservation,now})).outcome,'new');
- assert.equal((await writeObservation(w.env,{filmId:'film:b',kind:'rating',observation:await obs('lb-b','rating',4,'2026-12-06T10:00:00.000Z','letterboxd_export'),sourceKey:'lb-b',guards:executorFenceStatements({key:EXECUTOR_KEY,etag}),now})).outcome,'new');
- // C flips while its documents are retained unchanged: both document forms now fail closed, atomically
+ // before C opens the reservation cannot hold, so nothing commits under it
+ await rejects(writeObservation(w.env,{filmId:'film:a',kind:'rating',observation:await obs('lb-a','rating',4,'2026-12-06T10:00:00.000Z','letterboxd_export'),sourceKey:'lb-a',guards:reservation,now}),'write_contention');
+ assert.equal((await writeObservation(w.env,{filmId:'film:a',kind:'rating',observation:await obs('lb-a','rating',4,'2026-12-06T10:00:00.000Z','letterboxd_export'),sourceKey:'lb-a',now,attempts:2})).outcome,'new');
+ await rejects(writeObservation(w.env,{filmId:'film:b',kind:'rating',observation:await obs('lb-b','rating',4,'2026-12-06T10:00:00.000Z','letterboxd_export'),sourceKey:'lb-b',guards:executorFenceStatements({key:EXECUTOR_KEY,etag}),now,attempts:2}),'write_contention');
+ // after C flips it stays refused, atomically
  sql(w.file,markerSql('C'));
+ seedReservation(w.file,'check-live-01');
  const g0=generation(w.file);
- await rejects(writeObservation(w.env,{filmId:'film:c',kind:'rating',observation:await obs('lb-c','rating',4,'2026-12-06T10:00:00.000Z','letterboxd_export'),sourceKey:'lb-c',guards:reservation,now,attempts:2}),'write_contention');
  await rejects(writeObservation(w.env,{filmId:'film:d',kind:'rating',observation:await obs('lb-d','rating',4,'2026-12-06T10:00:00.000Z','letterboxd_export'),sourceKey:'lb-d',guards:executorFenceStatements({key:EXECUTOR_KEY,etag}),now,attempts:2}),'write_contention');
- assert.equal(factRow(w.file,'film:c','rating'),undefined);
  assert.equal(factRow(w.file,'film:d','rating'),undefined);
  assert.equal(history(w.file,'film:a').length,1);
  assert.equal(generation(w.file),g0);
- // history import under a document guard refuses whole too
- await rejects(importRatingHistory(w.env,{filmId:'film:a',entries:[{kind:'first_observed',value:5,observedAt:'2026-12-06T11:00:00.000Z',source:'letterboxd_export',sourceRef:null,recordedAt:'2026-12-06T11:00:01.000Z',observationId:'c'.repeat(64)}],guards:reservation}),'write_contention');
+ // history import under the document guard refuses whole too
+ await rejects(importRatingHistory(w.env,{filmId:'film:a',entries:[{kind:'first_observed',value:5,observedAt:'2026-12-06T11:00:00.000Z',source:'letterboxd_export',sourceRef:null,recordedAt:'2026-12-06T11:00:01.000Z',observationId:'c'.repeat(64)}],guards:executorFenceStatements({key:EXECUTOR_KEY,etag})}),'write_contention');
  assert.equal(history(w.file,'film:a').length,1);
  // guards over active independent tables are unaffected by the C flip
- assert.equal((await writeObservation(w.env,{filmId:'film:c',kind:'rating',observation:await obs('lb-c','rating',4,'2026-12-06T10:00:00.000Z','letterboxd_export'),sourceKey:'lb-c',guards:[syncEpochStatement(3)],now})).outcome,'new');
+ assert.equal((await writeObservation(w.env,{filmId:'film:c',kind:'rating',observation:await obs('lb-c','rating',4,'2026-12-06T10:00:00.000Z','letterboxd_export'),sourceKey:'lb-c',guards:[syncEpochStatement(3),...reservation],now})).outcome,'new');
 }
 
 // ---- M  P1.3 the stage generation is pinned for the whole write (separate connections) ----
@@ -426,6 +454,16 @@ const historyStatement=(fingerprint)=>admissionGuardStatement(operationHistoryCo
  assert.equal(injected,true);
  assert.equal(factRow(w.file,'film:a','rating').value,5);
  assert.equal(history(w.file,'film:a').length,1);
+}
+
+// AIR-1007: the candidate row fence is one pinned text with three parameters.
+{
+ const [guard]=Guards.validateGuardStatements([lidOnlyRowFence({revs:{wr1:2},key:'letterboxd/imports/'+'a'.repeat(64)+'/rated-candidates.json',code:'wr1',
+  rowCondition:"EXISTS (SELECT 1 FROM personal_rated_candidate WHERE archive_sha256=? AND code=? AND rev=?) AND EXISTS (SELECT 1 FROM personal_stage WHERE stage='C' AND state='open' AND generation=flip_generation)"})]);
+ assert.deepEqual(guard[1],['a'.repeat(64),'wr1',2]);
+ for(const variant of [[guard[0],guard[1].slice(1)],[guard[0],[...guard[1],1]],[guard[0].replace("state='open'","state<>''"),guard[1]]]){
+  assert.throws(()=>Guards.validateGuardStatements([variant]),error=>error.code==='invalid_guard');
+ }
 }
 
 console.log('personal-guards: all sections passed');

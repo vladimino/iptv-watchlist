@@ -1,6 +1,6 @@
 // AIR-374 P4 / ADR 0099, owner decisions 3 and 4 (11 Nov 2026): the marker-gated, fail-closed Film/Person catalog readers (src/canonical-catalog-reader.js, the /api/d1/* gate in
 // src/catalog-d1.js) on the real migration chain over the sqlite3-CLI D1 stand-in. Marker states: legacy (contract below 13), r2, prepared, open, held, unknown (malformed row, missing
-// companion table, failed read). The film-route fallback in the Worker is covered by tests/catalog-film.mjs. Nothing here touches the Worker's R2, Cloudflare or production.
+// companion table, failed read). Nothing here touches the Worker's R2, Cloudflare or production.
 // CANONICAL_CATALOG_READER_MODULE (a file URL) points the whole test at a mutant copy of the reader (tests/canonical-catalog-reader-mutation.mjs).
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -23,7 +23,7 @@ const ONLY=process.env.CANONICAL_CATALOG_READER_ONLY||'';
 const reader=await import(MODULE||'../src/canonical-catalog-reader.js');
 const READER_FILE=MODULE?fileURLToPath(MODULE):'src/canonical-catalog-reader.js';
 const D1_FILE=process.env.CATALOG_D1_MODULE?fileURLToPath(process.env.CATALOG_D1_MODULE):'src/catalog-d1.js';
-const IMPORT='const {CANONICAL_CREDIT_SELECTION_SQL,CREDIT_SELECTION_SQL,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL,database,failed,many,one,readAuthority,readBatch,readServedMarker,readSource}=FilmPersonAuthority;\nconst {resolvePersonId}=PersonKeys;\nconst {declaredLanguage}=LocalizationSources;\nconst {canonicalCreditName}=CanonicalPersonReadModel;\nconst {FILMOGRAPHY_MAX_LIMIT,readCanonicalPerson,readPersonFilmography}=CanonicalPersonReader;\n';
+const IMPORT='const {CANONICAL_CREDIT_SELECTION_SQL,CREDIT_SELECTION_SQL,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL,database,failed,many,one,readAuthority,readBatch,readServedMarker,readSource}=FilmPersonAuthority;\nconst {resolvePersonId}=PersonKeys;\nconst {declaredLanguage}=LocalizationSources;\nconst {canonicalCreditName,dictionaryNameStatus}=CanonicalPersonReadModel;\nconst {FILMOGRAPHY_MAX_LIMIT,readCanonicalPerson,readPersonFilmography}=CanonicalPersonReader;\n';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-canonical-catalog-'));
 const names=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
@@ -77,23 +77,21 @@ if(ONLY!=='route'){
  const cutover=database('legacy'),cutoverEnv={DB:d1Standin(cutover),FILM_PERSON_DB_OPTIONAL:'standin'};
  assert.equal(await reader.canonicalMirrorsWritable(cutoverEnv),true,'the local stand-in may write the frozen mirrors');
  const inner=d1Standin(database('legacy'));
- const windowFail={prepare(sql){if(/FROM projector_window/.test(sql))throw new Error('D1 timeout');return inner.prepare(sql);}};
- assert.equal(await reader.canonicalMirrorsWritable({DB:windowFail,FILM_PERSON_DB_OPTIONAL:'standin'}),false,'unreadable projector_window is not permission to write');
  {
   const worker=fs.readFileSync('src/worker.js','utf8');
-  const freeze=worker.slice(worker.indexOf('async function frozenCanonicalMirrorsLocked'),worker.indexOf('async function localizedTitleStore'));
+  const freeze=worker.slice(worker.indexOf('async function frozenCanonicalMirrorsLocked'),worker.indexOf('function paintEmbeddedCast'));
   const save=worker.slice(worker.indexOf('async function epgStepGuard'),worker.indexOf('function confirmedHalfStar'));
   const puts=[];
   const env={
    epgStep:true,
-   DB:windowFail,
+   DB:{prepare(){throw new Error('D1 timeout');}},
    BUCKET:{put:async(name)=>{puts.push(name);return {etag:'e'};}},
   };
   const context=vm.createContext({env,CanonicalCatalogReader:{canonicalMirrorsWritable:reader.canonicalMirrorsWritable},EpgOrchestration:{assertStep:async()=>{}},JSON,undefined});
   vm.runInContext(freeze+'\n'+save+'\nthis.saveJSON=saveJSON;',context);
   const result=await vm.runInContext('saveJSON(env,"titles.json",{ok:true})',context);
   assert.equal(result.skipped,'canonical_mirror_frozen');
-  assert.deepEqual(puts,[],'unreadable exclusive window: zero BUCKET.put');
+  assert.deepEqual(puts,[],'unreadable authority: zero BUCKET.put');
  }
 }
 
@@ -244,6 +242,38 @@ INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenanc
  assert.equal((await reader.catalogFilmIdentityProofs(env,['film:both'])).get('film:both').state,'conflict','a trusted movie claim and a trusted TV claim on one Film are two identities');
 }
 
+// 2c. AIR-866: many members share round trips; each keeps the verdict and fields it gets alone, and one member's fault stays its own.
+if(ONLY!=='route'){
+ const T='2026-12-22T10:00:00.000Z';
+ const file=database('open');
+ const film=(n,lid)=>`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:tmdb:${n}',1,'tmdb:${n}','Movie ${n}','${T}');
+INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('film:tmdb:${n}','tmdb','${n}',1,0,NULL),('film:tmdb:${n}','letterboxd','${lid}',1,0,NULL);
+INSERT INTO film_metadata (film_id,schema_version,year,genres_json,payload_json,updated_at) VALUES ('film:tmdb:${n}',1,${1900+n},'["Drama"]','{}','${T}');`;
+ const found=Array.from({length:30},(_,i)=>'m'+(i+1));
+ sqlite(file,found.map((lid,i)=>film(i+1,lid)).join('\n')+film(100,'twin')+film(101,'gone')+`
+INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('film:tmdb:1','letterboxd','twin',0,1,NULL);
+INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:tmdb:101','film:tmdb:2','${T}');`);
+ const lids=[...found,'twin','gone','nobody','m1'];
+ const counter=()=>{const trips={n:0};const inner=d1Standin(file);
+  const wrap=statement=>({bind:(...v)=>wrap(statement.bind(...v)),all:()=>{trips.n++;return statement.all();},first:()=>{trips.n++;return statement.first();},run:()=>statement.run(),inner:statement});
+  return {trips,inner,DB:{prepare:sql=>wrap(inner.prepare(sql)),batch:list=>{trips.n++;return inner.batch(list.map(item=>item.inner));}}};};
+ const alone=new Map();let oneMember=0;
+ for(const lid of new Set(lids)){const c=counter();alone.set(lid,(await reader.catalogMemberProjectionsFromD1({DB:c.DB},[lid])).get(lid));if(lid==='m2')oneMember=c.trips.n;}
+ const all=counter(),together=await reader.catalogMemberProjectionsFromD1({DB:all.DB},lids);
+ assert.deepEqual([...together.keys()],[...new Set(lids)],'one verdict per member, in the requested order');
+ assert.deepEqual(together,alone,'the same verdict and fields as a member read alone');
+ assert.deepEqual([together.get('m2').state,together.get('twin').state,together.get('nobody').state],['found','conflict','absent']);
+ console.log(`AIR-866: ${new Set(lids).size} members, ${all.trips.n} round trips (one member ${oneMember})`);
+ assert.ok(all.trips.n<oneMember*4,`33 members take ${all.trips.n} round trips, one member ${oneMember}`);
+ // One member's statement fails: that member is unavailable, the others keep their answer.
+ const broken={DB:d1Standin(file,{rewrite:sql=>sql})};
+ const prepare=broken.DB.prepare.bind(broken.DB);
+ broken.DB.prepare=sql=>{const made=prepare(sql);if(!/FROM film_external_id WHERE scheme=\? AND value=\?/.test(sql))return made;return {...made,bind:(...v)=>v[1]==='m3'?prepare('SELECT nope FROM nowhere'):made.bind(...v)};};
+ const partial=await reader.catalogMemberProjectionsFromD1(broken,lids);
+ assert.equal(partial.get('m3').state,'unavailable');
+ for(const lid of new Set(lids))if(lid!=='m3')assert.deepEqual(partial.get(lid),alone.get(lid),lid);
+}
+
 // 3. The /api/d1/* gate in the Worker scope: the route module is loaded as the Worker bundle loads it (owner-review overlay is reachable only through this route).
 if(ONLY!=='reader'){
 const ctx=vm.createContext({Response,Request,URL,JSON,Promise,Number,String,Math,Map,Set,Error});
@@ -251,7 +281,7 @@ vm.runInContext(scoped('src/film-person-authority.js','FilmPersonAuthority'),ctx
 // The /api/d1/* route reads no credit; the two name-policy scopes the reader preamble names are present as inert stand-ins.
 vm.runInContext("const LocalizationSources={declaredLanguage:()=>null};const CanonicalPersonReadModel={canonicalCreditName:()=>{throw new Error('not reached');}};const PersonKeys={resolvePersonId:async()=>{throw new Error('not reached');},externalIdProjection:async()=>[]};const CanonicalPersonReader={FILMOGRAPHY_MAX_LIMIT:90,readCanonicalPerson:async()=>{throw new Error('not reached');},readPersonFilmography:async()=>{throw new Error('not reached');}};const PERSON_NAME_FACTS_SQL=()=>'NULL';const PERSON_ORIGINAL_SQL=()=>'NULL';",ctx);
 vm.runInContext(scopedReplacing(READER_FILE,'CanonicalCatalogReader',IMPORT),ctx);
-vm.runInContext("const json=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{'Content-Type':'application/json; charset=utf-8'}});\n"+fs.readFileSync('src/d1-enrichment.js','utf8')+'\n'+scopePersonIdentity(['src/domain/canonical-person.js','src/domain/person-identity-projection.js'])+'\n'+fs.readFileSync(D1_FILE,'utf8')+'\nglobalThis.route=catalogD1Route;',ctx);
+vm.runInContext("const json=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{'Content-Type':'application/json; charset=utf-8'}});\n"+scopePersonIdentity(['src/domain/canonical-person.js','src/domain/person-identity-projection.js'])+'\n'+fs.readFileSync(D1_FILE,'utf8')+'\nglobalThis.route=catalogD1Route;',ctx);
 const T0='2026-10-29T00:00:00.000Z',PATHS=['status','persons/director/michael-mann/identity','persons/actor/solo/identity','nothing'],RETIRED=['persons','persons/review','persons/director/michael-mann','films/tmdb:1','films/tmdb:9','persons/actor/%zz'];
 const answers={};
 for(const state of STATES){
@@ -327,8 +357,8 @@ if(!ONLY){
  assert.ok(build.includes("scopedImports('src/canonical-read-model.js','CanonicalReadModel'"),'AIR-721 bundles the read model for the Events titles');
  assert.ok(build.includes("scopedImports('src/film-admission.js','CanonicalFilmAdmission'"),'AIR-499 bundles film-admission for rated_admission_retention');
  const importers=needle=>{const out=[];const walk=dir=>{for(const entry of fs.readdirSync(dir,{withFileTypes:true})){const full=path.join(dir,entry.name);if(entry.isDirectory())walk(full);else if(/\.(js|mjs)$/.test(entry.name)&&fs.readFileSync(full,'utf8').includes(needle))out.push(full);}};walk('src');return out.sort();};
- assert.deepEqual(importers("from './canonical-catalog-reader.js'"),['src/canonical-producers.js','src/canonical-read-model.js','src/film-admission.js','src/prediction-model-input.js','src/ratings-film-labels.js'],'the explicit allowlist of the reader\'s importers (the dormant prediction model-input adapter, AIR-833, imports only the read-only bulk identity seam `catalogFilmIdentityProofs`; the Ratings bridge, AIR-939, imports the marker gate and the metadata read for year and the TMDB claim)');
- assert.deepEqual(importers('canonical-read-model'),['src/film-detail-route.js','src/film-search-reader.js','src/prediction-model-input.js','src/ratings-film-labels.js'],'only the dark detail route contract (AIR-879), the dark unbundled Film search reader (AIR-809), the dormant prediction model-input adapter (AIR-833) and the Ratings bridge (AIR-939) import the bulk read model');
+ assert.deepEqual(importers("from './canonical-catalog-reader.js'"),['src/admin-live-reader.js','src/canonical-producers.js','src/canonical-read-model.js','src/film-admission.js','src/film-credits-reader.js','src/prediction-model-input.js','src/ratings-film-labels.js'],'the explicit allowlist of the reader\'s importers (the dormant prediction model-input adapter, AIR-833, imports only the read-only bulk identity seam `catalogFilmIdentityProofs`; the Ratings bridge, AIR-939, imports the marker gate and the metadata read for year and the TMDB claim; the Film detail credits, AIR-997, import only the cast row projection `projectCastRows`; the unbundled Admin live reader, AIR-1023, imports only the claim rule `typedClaimVerdict`)');
+ assert.deepEqual(importers('canonical-read-model'),['src/admin-live-reader.js','src/film-detail-route.js','src/film-search-reader.js','src/person-detail-route.js','src/person-page-route.js','src/prediction-model-input.js','src/ratings-film-labels.js'],'only the dark detail route contract (AIR-879), the dark unbundled Film search reader (AIR-809), the read-only public Person page route (ADR 0271, display titles of one page), the dormant prediction model-input adapter (AIR-833) the Ratings bridge (AIR-939) and the unbundled Admin live reader (AIR-1023, display titles) import the bulk read model');
  const text=fs.readFileSync(READER_FILE,'utf8').replace(/\/\/.*$/gm,'');
  assert.ok(!/\b(INSERT|UPDATE|DELETE|REPLACE)\b\s+(INTO|FROM)?\s*\w/.test(text)&&!/R2|BUCKET|fetch\(/.test(text),'the reader has no write statement and no R2 or network access');
  if(!MODULE)assert.deepEqual([...text.matchAll(/^import\s.*from\s+'([^']+)'/gm)].map(match=>match[1]),['./film-person-authority.js','./canonical-person-key.js','./localization-sources.js','./domain/canonical-person-read-model.js','./canonical-person-reader.js'],'it imports the marker reader, the person-key resolver, the pure name policy and the S7 Person reader (AIR-764)');

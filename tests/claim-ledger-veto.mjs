@@ -44,11 +44,10 @@ const FID='film:tmdb:1';
 const U='2026-11-01T00:00:00.000Z';
 const T='2026-11-20T10:00:00.000Z';
 const envOf=(file,options)=>({DB:d1Standin(file,options)});
+// The claimable pair (AIR-1039): the verified TMDB claim, the Stage A lineage of both legacy keys and the eligible page-check proof of the pair. Fixture ledger row `seed`.
 function seed(file){
- assert.equal(sqlite(file,"INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('"+FID+"',2,'tmdb:1','Kept Title','"+U+"');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('"+FID+"','tmdb','1',1,0,NULL);").status,0);
- const key='tmdb-1',text=JSON.stringify({schemaVersion:1,factKey:key,links:{letterboxd:'AAA1',tmdb:'1'},redirectTo:null,migrating:null});
- const index=JSON.stringify({'letterboxd:AAA1':key,'tmdb:1':key});
- assert.equal(sqlite(file,"INSERT INTO ratings_view (alias_id,fact_key,watched,actual_rating,watchlist,rating_known,updated_at) VALUES ('AAA1','"+key+"',NULL,NULL,1,0,'"+U+"'),('tmdb_1','"+key+"',NULL,NULL,1,0,'"+U+"');INSERT INTO ratings_document (key,part,body,etag,updated_at) VALUES ('letterboxd/facts/links.json',0,"+q(index)+",'"+sha(index)+"','"+U+"'),('letterboxd/facts/films/"+key+".json',0,"+q(text)+",'"+sha(text)+"','"+U+"');").status,0);
+ assert.equal(sqlite(file,"INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('"+FID+"',2,'tmdb:1','Kept Title','"+U+"');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('"+FID+"','tmdb','1',1,0,NULL);INSERT INTO personal_stage (stage,state,generation,flip_generation,updated_at) VALUES ('A','open',1,1,'"+U+"');INSERT INTO personal_lineage (legacy_key,film_id,manifest_id,created_at) VALUES ('lb-AAA1','"+FID+"',NULL,'"+U+"'),('tmdb-1','"+FID+"',NULL,'"+U+"');").status,0);
+ evidence(file,{key:key('seed'),polarity:'asserts',route:'ratings_diary',method:'page_check',root:sha('seed-page')});
 }
 function evidenceSql({key,kind='letterboxd_lid',value='AAA1',relation='same_work',objectKind='tmdb_movie',objectValue='1',polarity,route,method,root='root-live',scope=null,supersedes=null,origin='live',order=null,film=FID,seq=null}){
  const run=origin==='reconstruction'?"'run-1','record-1'":'NULL,NULL';
@@ -77,10 +76,10 @@ async function agree(file,reason){
  assert.equal(read?.reason??null,reason);
 }
 
-assert.ok(!fs.readFileSync('src/canonical-letterboxd-claim.js','utf8').includes('claim-ledger-veto'),'the live planner does not import the veto');
+assert.ok(!fs.readFileSync('src/canonical-letterboxd-claim.js','utf8').includes('claim-ledger-veto'),'the claim module reaches the veto only through the relational planner');
 assert.ok(!fs.readFileSync('build.mjs','utf8').includes('claim-ledger-veto'),'the Worker bundle does not include the veto');
 
-{ // empty ledger: no refusal. The live planner still writes, and a restricts row does not change that pass.
+{ // the proof alone: no refusal. The planner writes, and an inference-only restricts row does not change that pass (the eligible page check lifts it).
  const file=database();seed(file);
  await agree(file,null);
  evidence(file,{key:key('r'),polarity:'restricts',route:'letterboxd_export_import',method:'title_year_search',root:sha('archive')});
@@ -193,12 +192,12 @@ assert.ok(!fs.readFileSync('build.mjs','utf8').includes('claim-ledger-veto'),'th
  await agree(file,'identity_evidence_refuted');
 }
 
-{ // a ledger row that appears during the live claim batch still commits, because the guard is not in that batch
+{ // a refutation that appears during the claim batch rolls it back: the planner's own hoisted pair statement is in that batch
  const file=database();seed(file);let step=0;
- const env=envOf(file,{onBatch:async()=>{step++;if(step===1)evidence(file,{key:key('late'),polarity:'restricts',route:'letterboxd_export_import',method:'title_year_search',root:sha('late')});}});
- const written=await applyLetterboxdClaim(env,{event:'cohort:unwired',now:()=>T,lid:'AAA1',tmdb:'1'});
- assert.equal(written.state,'written');
- await agree(file,'identity_evidence_restricted');
+ const env=envOf(file,{onBatch:async()=>{step++;if(step===1)evidence(file,{key:key('late'),polarity:'refutes',route:'ratings_diary',method:'page_check',root:sha('late')});}});
+ await assert.rejects(()=>applyLetterboxdClaim(env,{event:'cohort:late',now:()=>T,lid:'AAA1',tmdb:'1'}),error=>error.code==='film_person_precondition');
+ assert.equal(one(file,"SELECT COUNT(*) FROM film_external_id WHERE scheme='letterboxd'"),0);
+ await agree(file,'identity_evidence_refuted');
 }
 
 { // readiness: the cost of one reduction grows linearly with the rows of the proposition, whatever the shape of the withdrawals
@@ -347,46 +346,47 @@ assert.ok(!fs.readFileSync('build.mjs','utf8').includes('claim-ledger-veto'),'th
  await agree(dangling,'identity_evidence_restricted');
 }
 
-{ // readiness: the guard inside the ACTUAL fenced claim batch. The planner does not call the veto, so the guard is the only thing standing between a late ledger row and the write.
+{ // readiness: a veto that is already there or lands between planning and the ACTUAL fenced claim batch, with the caller's extra `claimLedgerGuard` pin beside the planner's own statement.
  const claim=(file,event,options)=>applyLetterboxdClaim(envOf(file,options),{event,now:()=>T,lid:'AAA1',tmdb:'1',extraGuards:[claimLedgerGuard('AAA1','1')]});
  const claimRows=file=>Number(one(file,"SELECT COUNT(*) FROM film_external_id WHERE scheme='letterboxd'"));
  const receipts=file=>rows(file,'SELECT state,attempts FROM canonical_write_receipt ORDER BY created_at');
  const refused=async(file,event,options)=>{try{await claim(file,event,options);}catch(error){return error.code;}return null;};
+ const refute=(file,label)=>evidence(file,{key:key(label),polarity:'refutes',route:'ratings_diary',method:'page_check',root:sha(label)});
 
  const open=database();seed(open);
  assert.equal((await claim(open,'cohort:open')).state,'written');
  assert.equal(claimRows(open),1);
 
- const early=database();seed(early);
- evidence(early,{key:key('early'),polarity:'restricts',route:'letterboxd_export_import',method:'title_year_search',root:sha('early')});
- assert.equal(await refused(early,'cohort:early'),'film_person_precondition','a restricts row that is already there fails the fenced guard');
- assert.equal(claimRows(early),0,'the refused batch wrote no claim');
- assert.deepEqual(receipts(early).map(row=>row.state),['failed']);
+ const early=database();seed(early);refute(early,'early');
+ const out=await claim(early,'cohort:early');
+ assert.deepEqual([out.state,out.verdict,out.reason],['refused','conflict','identity_evidence_refuted'],'a refutation that is already there is refused by the plan');
+ assert.equal(claimRows(early),0);
+ assert.deepEqual(receipts(early),[],'nothing was reserved');
 
  const racing=database();seed(racing);let step=0;
- const options={onBatch:async()=>{step++;if(step===1)evidence(racing,{key:key('race'),polarity:'restricts',route:'letterboxd_export_import',method:'title_year_search',root:sha('race')});}};
- assert.equal(await refused(racing,'cohort:race',options),'film_person_precondition','a restricts row that lands between planning and the claim batch rolls the whole batch back');
+ const options={onBatch:async()=>{step++;if(step===1)refute(racing,'race');}};
+ assert.equal(await refused(racing,'cohort:race',options),'film_person_precondition','a refutation that lands between planning and the claim batch rolls the whole batch back');
  assert.equal(claimRows(racing),0);
  assert.equal(Number(one(racing,"SELECT COUNT(*) FROM canonical_revision")),Number(one(early,"SELECT COUNT(*) FROM canonical_revision")),'no revision was consumed by the refused batch');
  const stored=rows(racing,"SELECT value,trusted,conflicting FROM film_external_id WHERE film_id='"+FID+"' ORDER BY scheme");
  assert.deepEqual(stored,[{value:'1',trusted:1,conflicting:0}],'the Film keeps only its trusted TMDB claim');
-
- // the receipt of a fence-refused event ends as failed and stays failed: the same event is deferred, never re-written and never duplicated
- const retried=await claim(racing,'cohort:race');
- assert.deepEqual([retried.state,retried.outcomeState],['deferred','failed']);
- assert.equal(claimRows(racing),0);
+ assert.deepEqual(receipts(racing).map(row=>row.state),['failed']);
  assert.equal(receipts(racing).length,1,'one receipt for the event, not one per attempt');
 
- // once an eligible owner assert lifts the restriction, a NEW event writes the claim exactly once, and the failed receipt of the old event stays as it was
- evidence(racing,{key:key('lift'),polarity:'asserts',route:'owner_action',method:'owner_statement',root:sha('lift'),order:1});
- const sameEvent=await claim(racing,'cohort:race');
- assert.equal(sameEvent.state,'deferred','the refused event is not retried by the lift');
- assert.equal(claimRows(racing),0);
- const lifted=await claim(racing,'cohort:race-after-lift');
- assert.equal(lifted.state,'written');
- assert.equal(claimRows(racing),1);
- assert.deepEqual(receipts(racing).map(row=>row.state).sort(),['applied','failed']);
- assert.equal((await claim(racing,'cohort:race-after-lift')).state,'already','a repeat is free');
+ // a caller pin (`extraGuards`) that stops holding mid-flight refuses the batch; the receipt of that event stays failed (deferred, never re-written), a NEW event writes exactly once and a repeat is free
+ const pinned=database();seed(pinned);let moved=0;
+ const pin={sql:"(SELECT original_title FROM film WHERE id=?)='Kept Title'",params:[FID]};
+ const viaPin=(event,options)=>applyLetterboxdClaim(envOf(pinned,options),{event,now:()=>T,lid:'AAA1',tmdb:'1',extraGuards:[pin]});
+ await assert.rejects(()=>viaPin('cohort:pin',{onBatch:async()=>{if(++moved===1)assert.equal(sqlite(pinned,"UPDATE film SET original_title='Moved'").status,0);}}),error=>error.code==='film_person_precondition');
+ assert.equal(claimRows(pinned),0);
+ assert.equal(sqlite(pinned,"UPDATE film SET original_title='Kept Title'").status,0);
+ const retried=await viaPin('cohort:pin');
+ assert.deepEqual([retried.state,retried.outcomeState],['deferred','failed'],'the refused event is not retried');
+ assert.equal(claimRows(pinned),0);
+ assert.equal((await viaPin('cohort:pin-again')).state,'written');
+ assert.equal(claimRows(pinned),1);
+ assert.deepEqual(receipts(pinned).map(row=>row.state).sort(),['applied','failed']);
+ assert.equal((await viaPin('cohort:pin-again')).state,'already','a repeat is free');
 
  // a ledger row after the claim committed does not undo it: a claim is never deleted by the ledger
  const after=database();seed(after);
