@@ -3969,10 +3969,10 @@ function epgPolicyDetails(event){
  // The target is event data written by the Worker; only a same-origin path is rendered as a link.
  const href=typeof policy.href==='string'&&/^\/[A-Za-z0-9_\/-]{1,80}$/.test(policy.href)?policy.href:null;
  const link=href?`: <a href="${escapeHTML(href)}">Admin Channels</a>`:'';
- const warning=event.warning&&typeof event.warning==='object'?(event.warning.code==='channel_policy_degraded'?`<p>Внимание: политика каналов не применена (режим degraded${event.warning.reason?`, причина: ${escapeHTML(event.warning.reason)}`:''}); чёрный список не действовал, все каналы обработаны как known_only.</p>`:event.warning.code==='channel_registration_failed'?`<p>Внимание: регистрация новых каналов не удалась${event.warning.reason?` (${escapeHTML(event.warning.reason)})`:''}; повтор при следующем обновлении.</p>`:''):'';
+ const warning=event.warning&&typeof event.warning==='object'?(event.warning.code==='channel_policy_degraded'?`<p class="event-note">Внимание: политика каналов не применена (режим degraded${event.warning.reason?`, причина: ${escapeHTML(event.warning.reason)}`:''}); чёрный список не действовал, все каналы обработаны как known_only.</p>`:event.warning.code==='channel_registration_failed'?`<p class="event-note">Внимание: регистрация новых каналов не удалась${event.warning.reason?` (${escapeHTML(event.warning.reason)})`:''}; повтор при следующем обновлении.</p>`:''):'';
  const heading=degraded?'Политика каналов: не применена':`Политика каналов${Number.isInteger(policy.revision)?` (ревизия ${policy.revision})`:''}`;
  const classified=degraded?'':row('discover',channels.discover)+row('deny_all',channels.denyAll)+row('Новых каналов (найдено)',channels.new)+row('Новых каналов (зарегистрировано)',channels.registered)+row('Без категории',channels.unclassified);
- return `${warning}<p>${heading}${link}</p><dl>${row('Каналов в эфире',channels.total)}${classified}${row('known_only',channels.knownOnly)}${programmes?(degraded?'':row('Показов отфильтровано (deny_all)',programmes.filteredDenyAll))+row('Показов пропущено (known_only)',programmes.skippedKnownOnly)+(degraded?'':row('Показов для Discovery',programmes.discoveryEligible)+row('Показов на каналах без категории',programmes.unclassified)):''}</dl>`;
+ return `${warning}<p class="event-note">${heading}${link}</p><dl>${row('Каналов в эфире',channels.total)}${classified}${row('known_only',channels.knownOnly)}${programmes?(degraded?'':row('Показов отфильтровано (deny_all)',programmes.filteredDenyAll))+row('Показов пропущено (known_only)',programmes.skippedKnownOnly)+(degraded?'':row('Показов для Discovery',programmes.discoveryEligible)+row('Показов на каналах без категории',programmes.unclassified)):''}</dl>`;
 }
 const PRODUCER_RECOVERY_CLASSES=['transient','receipt','authority','terminal','fail_closed','exhausted'];
 // AIR-736: one episode report (ADR 0233). `filmSteps` is the sum of per-tick film steps, not distinct Films. A null counter is «неизвестно», never 0.
@@ -4015,6 +4015,10 @@ function catalogEnrichmentEpisodeCard(event){
  const notes=event.report==='progress'?[]:[`Причина остановки: ${stop?`<code>${stop}</code>${stops[stop]?` — ${stops[stop]}`:''}`:'не указана'}.`,...enrichmentSourceNotes(event,num)];
  if(event.report==='progress')notes.push(...enrichmentSourceNotes(event,num));
  if(rows.some(([label])=>label==='Обработок фильма'))notes.push(event.report==='progress'?'«Обработок фильма» — сумма шагов за завершённый час UTC, не число разных фильмов и не итог эпизода.':event.report==='transition'?'«Обработок фильма» — шаги тика первого наблюдения, не число разных фильмов и не итог эпизода.':'«Обработок фильма» — сумма шагов за эпизод, не число разных фильмов.');
+ if(eventInt(counts.failedStatements)&&counts.failedStatements>0||observed('failedStatements')!=null)notes.push('Неудачные SQL-операции — это не число фильмов с ошибкой.');
+ if(event.report==='progress')notes.push('Счётчики — дельта завершённого часа UTC, а не накопленный итог эпизода.');
+ if(eventInt(counts.failedStatements)&&counts.failedStatements>0||observed('failedStatements')!=null)notes.push('Неудачные SQL-операции — это не число фильмов с ошибкой.');
+ if(event.report==='progress')notes.push('Счётчики — дельта завершённого часа UTC, а не накопленный итог эпизода.');
  if(event.report==='transition')notes.push('Это первое наблюдение проблемы в эпизоде, а не итог эпизода.');
  if(person)notes.push('Персоны: это подтверждённые записи за час, не число изменённых Персон — запись могла совпасть с прежним значением.');
  return {title,lines:[enrichmentScopeLine(event),...enrichmentProblemLines(counts)],rows,notes};
@@ -4042,6 +4046,10 @@ function catalogEnrichmentCard(event){
  const prov=event.provenance&&typeof event.provenance==='object'?event.provenance:null;
  const notes=[`Причина остановки: ${stop?`<code>${stop}</code>${stops[stop]?` — ${stops[stop]}`:''}`:'не указана'}.`,`Операций SQL: ${num(counts.statements)} · шагов: ${num(counts.steps)} · записано сразу: ${num(counts.committedLive)} · фоном: ${num(counts.committedBackground)} · уступок: ${num(counts.yields)} · расхождений: ${num(counts.disagreements)}.`,...enrichmentSourceNotes(event,num)];
  notes.push('«Единицы» — записанные единицы работы; «обработки фильма» — шаги этого запуска, не обязательно разные фильмы, и они не складываются в итог цепочки.');
+ if(eventInt(counts.failedStatements)&&counts.failedStatements>0)notes.push('Неудачные SQL-операции — это не число фильмов с ошибкой.');
+ if(stop==='handover')notes.push('Передача следующему запуску не означает, что вся очередь обработана.');
+ if(eventInt(counts.failedStatements)&&counts.failedStatements>0)notes.push('Неудачные SQL-операции — это не число фильмов с ошибкой.');
+ if(stop==='handover')notes.push('Передача следующему запуску не означает, что вся очередь обработана.');
  if(prov)notes.push(`Происхождение полей: предложено ${num(prov.offered)}, заполнено ${num(prov.fills)}, принято ${num(prov.adoptions)}, заменено ${num(prov.replacements)}, согласовано ${num(prov.agreed)}.`);
  return {title,lines:enrichmentProblemLines(counts),rows,notes};
 }

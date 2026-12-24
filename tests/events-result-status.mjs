@@ -392,3 +392,9 @@ assert.equal(run("withEventResult('/events?result=error&result=warning','success
  assert.match(rated,/3 → 4,5 ★/);assert.doesNotMatch(rated,/<b>|→ 4 ★/,'escaped, and no invented old rating');
 }
 console.log('events-result-status: ok');
+// AIR-1108: the channel-policy paragraphs inside the EPG «Подробности» are event notes.
+{
+ ctx.ev={id:'cp',type:'epg',at:'2026-12-20T10:00:00Z',films:1,archive:0,future:0,broadcasts:1,channels:{total:2},policy:{mode:'degraded'},warning:{code:'channel_policy_degraded'}};
+ const html=run('eventHTML(ev)');
+ assert.match(html,/<p class="event-note">Внимание: политика каналов не применена/);assert.match(html,/<p class="event-note">Политика каналов: не применена/);assert.doesNotMatch(html,/<p>/);
+}

@@ -45,6 +45,9 @@ const html = event => run(`eventHTML(${JSON.stringify(event)})`);
   assert.match(html(make({outcome: 'stopped', stop: 'error', counts: {units: 1}})), /Ошибка[\s\S]*Запуск завершился ошибкой/);
   assert.match(html(make({outcome: 'stopped', stop: 'not_active', counts: {}})), /Предупреждение[\s\S]*Управление неактивно/);
   assert.match(html(make()), /не обязательно разные фильмы/);
+  assert.match(html(make()), /Передача следующему запуску не означает, что вся очередь обработана/);
+  assert.doesNotMatch(html(make({stop: 'idle'})), /вся очередь обработана|не число фильмов с ошибкой/);
+  assert.match(html(make({counts: {units: 7, errors: 0, failedStatements: 319}})), /не число фильмов с ошибкой/);
   assert.match(html(make()), /<dt>Обработок фильма в запуске<\/dt><dd>1<\/dd>/);
 }
 {
@@ -68,6 +71,8 @@ const html = event => run(`eventHTML(${JSON.stringify(event)})`);
   const counts={units:2,filmSteps:1,errors:0,failedStatements:0};
   const hour=html({id:'h',type:'catalog_enrichment',report:'progress',at:'2026-11-29T21:00:00.000Z',from:'2026-11-29T18:00:00.000Z',until:'2026-11-29T19:00:00.000Z',counts});
   assert.match(hour,/<p class="event-line">За час, 19:00–20:00<\/p>/);assert.match(hour,/не число разных фильмов и не итог эпизода/);
+  assert.match(hour,/дельта завершённого часа UTC, а не накопленный итог эпизода/);
+  assert.match(html({id:'q',type:'catalog_enrichment',report:'progress',at:'2026-11-29T21:00:00.000Z',counts:{...counts,failedStatements:3}}),/не число фильмов с ошибкой/);
   assert.match(html({id:'k',type:'catalog_enrichment',report:'progress',at:'2026-11-29T21:00:00.000Z',hour:'20261129t18',counts}),/За час, 19:00–20:00/);
   const final=html({id:'f',type:'catalog_enrichment',report:'final',at:'2026-11-29T21:00:00.000Z',counts});
   assert.match(final,/<p class="event-line">Итог работы<\/p>/);assert.doesNotMatch(final,/За час/);
