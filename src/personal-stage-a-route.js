@@ -59,7 +59,7 @@ export async function archiveTarget(env,links){
  return held.length?{state:'conflict'}:{...owner,links:{tmdb:links.tmdb}};
 }
 
-export async function writeObservations(env,{factKey,links,observations,floors,extra,identity=null,lidOnly=false,attach=null,rewrite=false,archive=false,companions=null}={}){
+export async function writeObservations(env,{factKey,links,observations,floors,extra,identity=null,lidOnly=false,archive=false,companions=null}={}){
  const marker=await stageAMarker(env);
  if(marker.authority==='legacy')return {handled:false};
  if(marker.authority!=='d1')throw refuse('stage_a_unavailable');
@@ -67,7 +67,7 @@ export async function writeObservations(env,{factKey,links,observations,floors,e
  const foreign=(observations||[]).filter(item=>item.fact!=='rating'&&item.fact!=='watched'&&item.fact!=='watchlist');
  if(foreign.length)throw refuse('stage_a_unrouted');
  const watchlist=(observations||[]).filter(item=>item.fact==='watchlist');
- const record={links:{letterboxd:links?.letterboxd??null,tmdb:links?.tmdb!=null?String(links.tmdb):null},identity:identity||null,lidOnly:lidOnly===true,attach:attach||null,rewrite:rewrite===true};
+ const record={links:{letterboxd:links?.letterboxd??null,tmdb:links?.tmdb!=null?String(links.tmdb):null},identity:identity||null,lidOnly:lidOnly===true};
  if(!personal.length&&watchlist.length){
   if(archive)return {handled:true,result:{factKey,filmId:null,record,outcomes:[],relational:true,watchlist:'not_applied'}};
   return {handled:false};

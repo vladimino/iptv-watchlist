@@ -199,11 +199,7 @@ const write=(env,filmId,kind,observation)=>writeObservation(env,{filmId,kind,obs
  const sqlite=(file,text)=>{const r=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<26});if(r.status!==0)throw new Error(r.stderr);return r;};
  sqlite(schema,chain.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n')+'\n'+STAGED_SQL+'\n'+OPEN);
  const file=path.join(root,'world.sqlite');fs.copyFileSync(schema,file);
- const sha256=text=>crypto.createHash('sha256').update(text).digest('hex');
- const putDocument=(key,value)=>{const text=JSON.stringify(value),etag=sha256(text);sqlite(file,`INSERT INTO ratings_document (key,part,body,etag,updated_at) VALUES (${q(key)},0,${q(text)},${q(etag)},${q(AT)})`);};
  sqlite(file,`INSERT INTO film (id,contract_version,updated_at) VALUES ('film:tmdb:5',1,'${AT}');INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES ('film','film:tmdb:5',1,'${AT}');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:tmdb:5','tmdb','5',1,0),('film:tmdb:5','letterboxd','l5',1,0);`);
- putDocument('letterboxd/facts/links.json',{'tmdb:5':'tmdb-5','letterboxd:l5':'tmdb-5'});
- putDocument('letterboxd/facts/films/tmdb-5.json',{schemaVersion:1,factKey:'tmdb-5',links:{letterboxd:'l5',tmdb:'5'},redirectTo:null,migrating:null});
  sqlite(file,`INSERT INTO ratings_view (alias_id,fact_key,watched,actual_rating,watchlist,rating_known,updated_at) VALUES ('tmdb_5','tmdb-5',1,4,NULL,1,'${AT}'),('l5','tmdb-5',1,4,NULL,1,'${AT}');`+markerSql('A'));
  const env={DB:d1Standin(file)};
  const tick2=clock();
@@ -240,8 +236,8 @@ const write=(env,filmId,kind,observation)=>writeObservation(env,{filmId,kind,obs
  pointer('l5',3.5);
  let got=await read('tmdb_5');
  assert.equal(got.http,200);
- assert.ok(got.frozen>0,'before the flip the document evidence is read');
- assert.deepEqual([got.predictions.status,got.predictions.coverage.status],['partial','incomplete'],'and a Film without a link entry has no complete coverage');
+ assert.equal(got.frozen,0,'before the flip no retired ratings table is read either (AIR-1039)');
+ assert.deepEqual([got.predictions.status,got.predictions.coverage.status,got.predictions.coverage.reason],['partial','incomplete','ratings_evidence_unavailable'],'and no complete coverage is claimed without the flip');
  sql(file,markerSql('A'));
  got=await read('tmdb_5');
  assert.equal(got.frozen,0,'after the flip no statement names a frozen ratings table');

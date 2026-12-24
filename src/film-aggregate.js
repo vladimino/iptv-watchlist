@@ -1,23 +1,21 @@
 // AIR-647 / ADR 0216 (Accepted), delivery graph step 3. FilmAggregateV1: the sections of the unified Film read contract, composed per request over the
-// typed resolver of AIR-646 (src/film-aggregate-resolver.js), with the mandatory candidate discovery and coverage of decision 6b (G1).
+// typed resolver of AIR-646 (src/film-aggregate-resolver.js).
 // DORMANT: nothing in the Worker imports this module or the resolver (neither is bundled; build.mjs does not name them), so no route serves it and no
 // consumer is switched. Activation is AIR-648 (its own owner GO and its pre-activation readback of both indexes it needs, tmdb_retirement_decision_movie (0040,
 // AIR-667) and film_redirect_by_target (0043, this card): both migrations are delivered offline only and applied together by the AIR-603 M1 chain). The internal route handler below exists for the tests and for that card.
 // It only reads D1: every statement is a plain SELECT (a write is refused before it reaches the binding), no R2, no network, no repair, no promotion, no cache.
 //
 // Shape of one request (decision 7): the final identity fence is reserved first (resolver); then each section reserves its after-statement before it reads,
-// so a section that has read can always be fenced; the ratings coverage reads come first, then the sections. A section that cannot get its statements is
+// so a section that has read can always be fenced. A section that cannot get its statements is
 // `unavailable` `budget_exceeded` and the identity fence still runs. Every section reads its data AND its tokens in ONE SQL statement (one snapshot), so the
 // token names exactly the rows the answer was built from, and re-reads that statement after ALL section reads (E1); a difference makes that section
 // `unavailable` `generation_moved`. The identity fence (decision 4) runs last and fails the whole answer with 503 `identity_moved` and no section.
-// A section that fails (a read, a parse, a processing error) loses only itself: it is `unavailable` with a typed reason and its reservation is given back;
-// a ratings failure degrades coverage (`ratings_evidence_unavailable`) and never erases an independent section.
+// A section that fails (a read, a parse, a processing error) loses only itself: it is `unavailable` with a typed reason and its reservation is given back.
 //
-// Work is bounded BEFORE it is materialized: a ratings document is read only by a statement that measures its parts and bytes and returns the parts in the
-// same snapshot (a replacement document can never be materialized past the cap), the settlement rows of the candidates are LIMITed in SQL, and every list a
-// statement can return is capped (cap + 1 proves an overflow). Every statement is served by a primary key or an existing index.
+// Work is bounded BEFORE it is materialized: every list a statement can return is capped (cap + 1 proves an overflow). Every statement is served by a primary
+// key or an existing index.
 //
-// Domain markers are read inline in each section's statement with the same served-state rule as the domain's own reader (ratings d1/open, prediction d1,
+// Domain markers are read inline in each section's statement with the same served-state rule as the domain's own reader (prediction d1,
 // published EPG d1/open, Watchlist d1 with open writes for the source): one statement per snapshot keeps the shared statement budget. A missing table, a
 // malformed row or a refused marker makes the section `unavailable`, never a negative.
 import {sha256Hex} from './sha256-sync.js';
@@ -30,29 +28,11 @@ import {COHORT_SQL,MISSING_LID_ADMISSION,predictionEligibility} from './predicti
 
 import {availabilitySectionByFilmId} from './availability-section.js';
 export {FILM_AGGREGATE_CONTRACT};
-// ADR 0216 decision 6b, the work bounds of candidate discovery.
-export const LINK_DOCUMENT_MAX_PARTS=40;
-export const LINK_DOCUMENT_PART_BYTES=60000;
-export const LINK_DOCUMENT_MAX_BYTES=LINK_DOCUMENT_MAX_PARTS*LINK_DOCUMENT_PART_BYTES;
-export const LINK_INDEX_MAX_ENTRIES=50000;
-export const FACT_RECORDS_MAX=4;
-export const CANDIDATES_MAX=8;
-// The existing reader of a fact record (src/ratings-d1.js readParts) has no size cap, so this card states one: a record is a handful of observations and a
-// small rating history, far below it. A larger record is not read (coverage `incomplete`, `discovery_cap`), never materialized.
-export const FACT_RECORD_MAX_PARTS=8;
-export const FACT_RECORD_MAX_BYTES=FACT_RECORD_MAX_PARTS*LINK_DOCUMENT_PART_BYTES;
-// Claim and retirement rows the settlement of the candidates may read (the identity cap of decision 7); one more row proves an overflow.
-export const SETTLEMENT_ROWS_MAX=64;
 // ADR 0216 decision 7.
 export const CREDITS_MAX=60;
 export const OWNER_ENTRIES_MAX=64;
 export const LOCALIZATION_SOURCES_MAX=10;
 export const FILM_AGGREGATE_ROUTE='/api/internal/film-aggregate';
-export const LINKS_KEY='letterboxd/facts/links.json';
-export const RECORD_PREFIX='letterboxd/facts/films/';
-export const FACT_KEY=/^[A-Za-z0-9_-]{1,100}$/;
-const LID=/^[A-Za-z0-9_-]{1,80}$/,TMDB=/^[1-9]\d{0,11}$/;
-
 export const digestOf=value=>'sha256:'+sha256Hex(JSON.stringify(value));
 const unavailable=(reason,extra={})=>({status:'unavailable',reason,token:null,tokenStatus:'unavailable',...extra});
 const json=text=>{if(text==null)return null;return typeof text==='string'?JSON.parse(text):text;};
@@ -125,247 +105,16 @@ export function aliases(resolution){
   lids:[...a.letterboxd_lid],movies:[...a.tmdb_movie],overflow:movieOverflow||over.has('letterboxd_lid'),
   // Prediction pointers and published EPG film ids: the lid itself and tmdb_<n>.
   storageIds:[...a.letterboxd_lid,...a.tmdb_movie.map(n=>'tmdb_'+n)].sort(),
-  // The ratings link index form.
-  seeds:[...a.letterboxd_lid.map(l=>'letterboxd:'+l),...a.tmdb_movie.map(n=>'tmdb:'+n)].sort(),
  };
 }
 
-// ---- ratings evidence: personal facts and candidate coverage (decision 6b) ----
-// R1: the ratings marker.
-export const RATINGS_HEAD_SQL="SELECT (SELECT json_object('rows',COUNT(*),'mode',MAX(mode),'cutover',MAX(cutover),'generation',MAX(generation)) FROM ratings_domain_authority WHERE id=1) AS marker";
-// R2/R3: the parts of owned documents, BOUNDED IN THE SAME STATEMENT that returns them. The CTE measures each key (parts, bytes, distinct etags) over
-// ratings_document's primary key; the LEFT JOIN returns the part rows only for a key that is within the caps AND has one etag, evaluated in one snapshot, so a
-// document that was replaced by a larger one is never materialized (it answers one row with no body, whose measure shows the overflow). A key with no part
-// has no row at all (absent). The measure reads part rows server-side (bounded by the document, never returned).
-export const BOUNDED_DOCUMENTS_SQL='WITH g AS (SELECT key,COUNT(*) AS parts,COALESCE(SUM(length(CAST(body AS BLOB))),0) AS bytes,COUNT(DISTINCT etag) AS etags,MIN(etag) AS etag FROM ratings_document WHERE key IN (SELECT value FROM json_each(?)) GROUP BY key) '
- +'SELECT g.key AS key,g.parts AS parts,g.bytes AS bytes,g.etags AS etags,g.etag AS etag,d.part AS part,d.body AS body FROM g LEFT JOIN ratings_document d ON d.key=g.key AND g.parts<=? AND g.bytes<=? AND g.etags=1 ORDER BY g.key,d.part';
-// The ownership proof of the candidates (decision 6b, step 5): the claim rows of each candidate (scheme, value), whether its Film is a redirect source, and the
-// retirement decisions of the candidate movie ids. Both lists are LIMITed (cap + 1) before they are materialized. Index use: film_external_id_by_scheme_value,
-// film_redirect and film primary keys, tmdb_retirement_decision_movie (AIR-667).
-const SETTLEMENT_COLUMNS="(SELECT json_group_array(json_array(film_id,scheme,value,trusted,conflicting,redirected,present)) FROM (SELECT e.film_id AS film_id,e.scheme AS scheme,e.value AS value,e.trusted AS trusted,e.conflicting AS conflicting,(SELECT COUNT(*) FROM film_redirect r WHERE r.from_id=e.film_id) AS redirected,(SELECT COUNT(*) FROM film f WHERE f.id=e.film_id) AS present FROM json_each(?) j INNER JOIN film_external_id e ON e.scheme=json_extract(j.value,'$[0]') AND e.value=json_extract(j.value,'$[1]') LIMIT ?)) AS claims,"
- // The decisions are read by movie id and superseded in memory, as the resolver does: supersedes_seq has no index.
- +'(SELECT json_group_array(json_array(seq,kind,movie_id,supersedes_seq)) FROM (SELECT seq,kind,movie_id,supersedes_seq FROM tmdb_retirement_decision WHERE movie_id IN (SELECT value FROM json_each(?)) LIMIT ?)) AS retired';
-export const SETTLEMENT_SQL='SELECT '+SETTLEMENT_COLUMNS;
-// The after-statement of the ratings sections: the marker, the etag of every document read (part 0) and the settlement rows.
-export const RATINGS_AFTER_SQL="SELECT (SELECT json_object('rows',COUNT(*),'mode',MAX(mode),'cutover',MAX(cutover),'generation',MAX(generation)) FROM ratings_domain_authority WHERE id=1) AS marker,"
- +'(SELECT json_group_array(json_array(key,etag)) FROM ratings_document WHERE part=0 AND key IN (SELECT value FROM json_each(?))) AS etags,'
- +SETTLEMENT_COLUMNS;
-
-// The owned-document check of src/ratings-d1.js (readParts): parts 0..n-1, one etag, the etag is the SHA-256 of the joined text, the text is JSON.
-function assemble(rows){
- const etag=rows[0].etag;
- if(rows.some((item,index)=>Number(item.part)!==index||item.etag!==etag))throw sectionError('ratings_document_malformed');
- const text=rows.map(item=>item.body).join('');
- if(sha256Hex(text)!==etag)throw sectionError('ratings_document_malformed');
- try{return {value:JSON.parse(text),etag};}catch{throw sectionError('ratings_document_malformed');}
-}
-// -> Map key -> {state:'absent'|'over_cap'|'mixed'|'ok', value?, etag?}. Over-cap and mixed-etag documents are never assembled.
-async function readBoundedDocuments(db,keys,maxParts,maxBytes){
- const rows=(await db.prepare(BOUNDED_DOCUMENTS_SQL).bind(JSON.stringify(keys),maxParts,maxBytes).all()).results||[];
- const byKey=new Map();
- for(const item of rows){
-  if(!byKey.has(item.key))byKey.set(item.key,{parts:Number(item.parts),bytes:Number(item.bytes),etags:Number(item.etags),rows:[]});
-  if(item.part!=null)byKey.get(item.key).rows.push(item);
- }
- const out=new Map();
- for(const key of keys){
-  const entry=byKey.get(key);
-  if(!entry){out.set(key,{state:'absent'});continue;}
-  if(entry.parts>maxParts||entry.bytes>maxBytes){out.set(key,{state:'over_cap'});continue;}
-  if(entry.etags!==1){out.set(key,{state:'mixed'});continue;}
-  if(entry.rows.length!==entry.parts)throw sectionError('ratings_document_malformed');
-  out.set(key,{state:'ok',...assemble(entry.rows)});
- }
- return out;
-}
-// A fact record must carry the minimum recognized envelope, and then holds at most one outgoing edge (redirectTo or migrating.to), a valid key. -> the edge key or null.
-// Envelope (what the records of src/letterboxd-facts.js carry): a plain object; `schemaVersion` 1 when present (the only version there is; an absent one is a legacy
-// record); `factKey`, when present, is its own key (an absent one is tolerated exactly as the ADR 0184 planner tolerates it); a `links` object is REQUIRED and names at
-// least one valid identity: a Letterboxd id (LID-only), a TMDB movie id (TMDB-only: the owner's watched mark, ADR 0032, writes `letterboxd: null`) or both. Every
-// non-null member is validated by its own type (a lid string that is not spelled `tmdb_<n>`; a TMDB id as a positive-integer string or number, never an array or an
-// object coerced to a string); both null or absent is no identity. An arbitrary JSON object, `{}` included, is not a fact record and never certifies a traversal.
-// This is the shape check G1 needs, not the promotion-grade link proof of ADR 0184. A malformed record is never read as "no edge".
-const validLid=value=>typeof value==='string'&&LID.test(value)&&!value.startsWith('tmdb_');
-const validMovie=value=>typeof value==='string'?TMDB.test(value):Number.isSafeInteger(value)&&value>0&&TMDB.test(String(value));
-export function recordEdge(record,key){
- if(!record||typeof record!=='object'||Array.isArray(record))throw sectionError('ratings_document_malformed');
- if(record.schemaVersion!==undefined&&record.schemaVersion!==1)throw sectionError('ratings_document_malformed');
- if(record.factKey!==undefined&&record.factKey!==key)throw sectionError('ratings_document_malformed');
- const links=record.links;
- if(!links||typeof links!=='object'||Array.isArray(links))throw sectionError('ratings_document_malformed');
- const hasLid=links.letterboxd!=null,hasMovie=links.tmdb!=null;
- if(!hasLid&&!hasMovie)throw sectionError('ratings_document_malformed');
- if(hasLid&&!validLid(links.letterboxd))throw sectionError('ratings_document_malformed');
- if(hasMovie&&!validMovie(links.tmdb))throw sectionError('ratings_document_malformed');
- const redirect=record.redirectTo!=null,migrating=record.migrating!=null;
- if(redirect&&migrating)throw sectionError('ratings_document_malformed');
- if(!redirect&&!migrating)return null;
- if(migrating&&(typeof record.migrating!=='object'||Array.isArray(record.migrating)))throw sectionError('ratings_document_malformed');
- const hop=redirect?record.redirectTo:record.migrating.to;
- if(typeof hop!=='string'||!FACT_KEY.test(hop))throw sectionError('ratings_document_malformed');
- return hop;
-}
-export const candidatePair=alias=>{
- const at=alias.indexOf(':');
- const scheme=alias.slice(0,at),value=alias.slice(at+1);
- if(scheme==='letterboxd'&&LID.test(value)&&!value.startsWith('tmdb_'))return ['letterboxd',value];
- if(scheme==='tmdb'&&TMDB.test(value))return ['tmdb',value];
- return null;
-};
-// A movie id is retired while a 'retire' decision of it is named by no restore (the resolver's rule, src/film-aggregate-resolver.js).
-function activeRetired(rows){
- const decisions=rows.map(r=>({seq:Number(r[0]),kind:String(r[1]),movie:String(r[2]),supersedes:r[3]==null?null:Number(r[3])}));
- const superseded=new Set(decisions.filter(d=>d.supersedes!=null).map(d=>d.supersedes));
- return [...new Set(decisions.filter(d=>d.kind==='retire'&&!superseded.has(d.seq)).map(d=>d.movie))].sort();
-}
-const EMPTY_SETTLEMENT={claims:[],retired:[],overflow:false};
-export function settlementOf(r){
- const claims=list(r.claims),decisions=list(r.retired);
- const overflow=claims.length>SETTLEMENT_ROWS_MAX||decisions.length>SETTLEMENT_ROWS_MAX;
- return {claims:claims.slice(0,SETTLEMENT_ROWS_MAX).map(c=>({film:String(c[0]),scheme:String(c[1]),value:String(c[2]),trusted:Number(c[3])===1,conflicting:Number(c[4])===1,redirected:Number(c[5])>0,present:Number(c[6])>0})).sort((a,b)=>JSON.stringify(a)<JSON.stringify(b)?-1:1),retired:activeRetired(decisions.slice(0,SETTLEMENT_ROWS_MAX)),overflow};
-}
-// A candidate belongs elsewhere only through ANOTHER Film's single trusted, non-conflicting claim: no other row of any trust for that value, the Film exists and
-// is not a redirect source, and (for a movie id) no non-superseded retirement. Anything else, including the survivor's own retired movie claim, is unresolved.
-export function settledElsewhere(pair,settlement,survivor){
- const rows=settlement.claims.filter(r=>r.scheme===pair[0]&&r.value===pair[1]);
- if(rows.length!==1)return false;
- const [owner]=rows;
- if(!owner.trusted||owner.conflicting||!owner.present||owner.redirected||owner.film===survivor)return false;
- return !(pair[0]==='tmdb'&&settlement.retired.includes(pair[1]));
-}
-
+// ---- coverage of the storage-keyed sections ----
+// AIR-1039: the pre-flip candidate discovery over the Ratings documents (decision 6b, G1) is retired with the two retired Ratings tables. Before a recorded Stage A flip
+// coverage is `incomplete` (`ratings_evidence_unavailable`): there is no evidence to read, so nothing is certified empty or complete.
 // AIR-996: the coverage of the storage-keyed sections once the Stage A flip is recorded. The Ratings link index is frozen then and is no identity evidence (ADR 0246 decision 2), and the candidate
 // obligation of decision 6b retires with it (ADR 0245 decision 12): the authorized aliases are the Film's own claims, which the identity fence already covers. What is left to state is the per-scheme alias cap.
 export function claimCoverage(set){
  return {status:set.overflow?'incomplete':'complete',...(set.overflow?{reason:'discovery_cap',skippedAliases:true}:{}),basis:'film_claims',token:{aliases:digestOf(set.storageIds)},candidates:0};
-}
-
-// Reads the ratings evidence once for both ratings-dependent sections. Before the Stage A flip only. Never throws: -> {state:'open'|'unavailable'|'budget', ...}. A failure to read or parse
-// the EVIDENCE (documents, index, records, settlement) is coverage `incomplete`, never a lost section; only the marker decides the state.
-export async function readRatings(db,budget,resolution,set){
- const fence=fenceOf(budget,1);
- if(!fence)return {state:'budget'};
- try{
-  const head=await row(db,RATINGS_HEAD_SQL,[]);
-  const marker=json(head.marker);
-  if(Number(marker?.rows)!==1||marker.mode!=='d1'){fence.release();return {state:'unavailable',reason:'ratings_unavailable'};}
-  if(marker.cutover!=='open'){fence.release();return {state:'unavailable',reason:'ratings_held'};}
-  const generation=Number(marker.generation);
-  const reasons=new Set(),documents=new Map(),seedAbsent=[],notes=[];
-  // The bounded G1 evidence a history reader shares (AIR-650): each seed's fact key, the one-hop path walked from it and the records as read (etag and parsed value).
-  const evidence={seedRoots:{},paths:{},records:{}};
-  let candidates=[],settlement=EMPTY_SETTLEMENT,proofPairs=[],proofMovies=[];
-  const coverageToken=()=>({generation,links:documents.get(LINKS_KEY)??null,records:Object.fromEntries([...documents].filter(([key])=>key!==LINKS_KEY).sort()),seedAbsent:[...seedAbsent],candidates:digestOf({candidates,settlement})});
-  // Authorized aliases beyond the per-scheme cap are never examined: they are unexamined candidates, so coverage cannot be complete.
-  if(set.overflow)reasons.add('discovery_cap');
-  // 1. Seeds: the authorized aliases in link-index form. An empty set is never proof of coverage.
-  if(!set.seeds.length)reasons.add('seed_absent_unproved');
-  else{
-   try{
-    // 2. The link document, bounded in the statement that reads it.
-    const links=(await readBoundedDocuments(db,[LINKS_KEY],LINK_DOCUMENT_MAX_PARTS,LINK_DOCUMENT_MAX_BYTES)).get(LINKS_KEY);
-    if(links.state==='over_cap')reasons.add('discovery_cap');
-    else if(links.state!=='ok')reasons.add('ratings_evidence_unavailable');
-    else if(!links.value||typeof links.value!=='object'||Array.isArray(links.value))throw sectionError('ratings_document_malformed');
-    else{
-     documents.set(LINKS_KEY,links.etag);
-     const index=links.value,entries=Object.entries(index);
-     if(entries.length>LINK_INDEX_MAX_ENTRIES)reasons.add('discovery_cap');
-     else{
-      // 3. Each seed's fact key; a seed missing from the index is an absence predicate, not proof.
-      const roots=new Set();
-      for(const seed of set.seeds){
-       const key=index[seed];
-       if(key===undefined){seedAbsent.push(seed);continue;}
-       if(typeof key!=='string'||!FACT_KEY.test(key))throw sectionError('ratings_document_malformed');
-       roots.add(key);
-       evidence.seedRoots[seed]=key;
-      }
-      if(seedAbsent.length)reasons.add('seed_absent_unproved');
-      // 4. Each fact record reached is read once, in a bounded statement; every root is walked on its own: one redirect or migration hop is followed and both
-      // sides count, a second hop, a cycle (also through a key another seed reads) and a malformed record are never "no edge".
-      const readRecords=async keys=>{
-       const out=new Map();
-       const read=await readBoundedDocuments(db,keys.map(key=>RECORD_PREFIX+key+'.json'),FACT_RECORD_MAX_PARTS,FACT_RECORD_MAX_BYTES);
-       for(const key of keys){
-        const record=read.get(RECORD_PREFIX+key+'.json');
-        if(record.state==='over_cap'){reasons.add('discovery_cap');continue;}
-        if(record.state!=='ok'){reasons.add('ratings_evidence_unavailable');continue;}
-        documents.set(RECORD_PREFIX+key+'.json',record.etag);
-        out.set(key,{hop:recordEdge(record.value,key),etag:record.etag,value:record.value,kind:record.value.redirectTo!=null?'redirect':record.value.migrating!=null?'migrating':null});
-       }
-       return out;
-      };
-      const rootKeys=[...roots].sort(),reached=new Set(rootKeys);
-      if(rootKeys.length>FACT_RECORDS_MAX)reasons.add('discovery_cap');
-      else if(rootKeys.length){
-       const first=await readRecords(rootKeys);
-       const targets=[...new Set([...first.values()].map(r=>r.hop).filter(hop=>hop!=null&&!first.has(hop)&&!roots.has(hop)))].sort();
-       if(rootKeys.length+targets.length>FACT_RECORDS_MAX)reasons.add('discovery_cap');
-       else{
-        const all=new Map([...first,...(targets.length?await readRecords(targets):new Map())]);
-        for(const [key,item] of all)evidence.records[key]={etag:item.etag,value:item.value,hop:item.hop,kind:item.kind};
-        for(const root of rootKeys){
-         const path=[root];
-         for(let at=root,depth=0;;){
-          const record=all.get(at);
-          if(!record||record.hop==null)break;
-          if(path.includes(record.hop))throw sectionError('ratings_document_cyclic');
-          if(++depth>1){reasons.add('discovery_cap');break;}
-          path.push(record.hop);at=record.hop;
-         }
-         for(const key of path)reached.add(key);
-         evidence.paths[root]=[...path];
-        }
-       }
-      }
-      // 4 (walk). The in-memory index is walked once for every other alias of the reached fact keys.
-      const seedSet=new Set(set.seeds);
-      const found=[];
-      for(const [alias,key] of entries)if(reached.has(key)&&!seedSet.has(alias))found.push(alias);
-      found.sort();
-      if(found.length>CANDIDATES_MAX)reasons.add('discovery_cap');
-      else candidates=found;
-     }
-    }
-   }catch(error){
-    if(overBudget(error))throw error;
-    reasons.add('ratings_evidence_unavailable');
-   }
-  }
-  // 5. Settlement of each candidate by another Film's canonical ownership proof, revalidated in the after-statement.
-  const candidatePairs=candidates.map(candidatePair);
-  if(candidates.length&&!reasons.has('discovery_cap')&&!reasons.has('ratings_evidence_unavailable')){
-   proofPairs=candidatePairs.filter(Boolean);
-   proofMovies=proofPairs.filter(p=>p[0]==='tmdb').map(p=>p[1]);
-   try{
-    settlement=settlementOf(await row(db,SETTLEMENT_SQL,[JSON.stringify(proofPairs),SETTLEMENT_ROWS_MAX+1,JSON.stringify(proofMovies),SETTLEMENT_ROWS_MAX+1]));
-    if(settlement.overflow)reasons.add('discovery_cap');
-    else{
-     const open=candidates.filter((alias,i)=>!(candidatePairs[i]&&settledElsewhere(candidatePairs[i],settlement,resolution.filmId)));
-     if(open.length)reasons.add('unresolved_candidate');
-     for(const alias of open)notes.push({candidate:alias,state:'unresolved'});
-    }
-   }catch(error){
-    if(overBudget(error))throw error;
-    reasons.add('ratings_evidence_unavailable');
-   }
-  }
-  const order=['ratings_evidence_unavailable','discovery_cap','seed_absent_unproved','unresolved_candidate'];
-  const reason=order.find(item=>reasons.has(item))??null;
-  const coverage={status:reason?'incomplete':'complete',...(reason?{reason}:{}),token:coverageToken(),candidates:candidates.length,...(set.overflow?{skippedAliases:true}:{}),...(notes.length?{notes}:{})};
-  const before={marker,etags:[...documents].sort(),settlement};
-  const after=async()=>{
-   if(!fence.redeem())return false;
-   const r=await row(db,RATINGS_AFTER_SQL,[JSON.stringify([...documents.keys()].sort()),JSON.stringify(proofPairs),SETTLEMENT_ROWS_MAX+1,JSON.stringify(proofMovies),SETTLEMENT_ROWS_MAX+1]);
-   const now={marker:json(r.marker),etags:list(r.etags).map(e=>[String(e[0]),String(e[1])]).sort(),settlement:settlementOf(r)};
-   return digestOf(now)===digestOf(before);
-  };
-  return {state:'open',generation,coverage,after,evidence};
- }catch(error){
-  fence.release();
-  return overBudget(error)?{state:'budget'}:{state:'unavailable',reason:'ratings_unavailable'};
- }
 }
 
 // ---- predictions (decision 5: prediction_pointer of the authorized storage ids; never prediction_current) ----
@@ -558,7 +307,7 @@ async function displaySection(db,fence,resolution,policy){
 // history nor its completeness: `limited`, reason `history_on_demand`, with the typed `href` and the survivor it was derived for. The href is bound to the CANONICAL Film id of the survivor, never to a claim: a claim
 // (a lid, a tmdb number) can be reassigned between this answer and the follow-up GET, the canonical id cannot. The route resolves the canonical id like any other typed id (a Film that has since been merged answers its
 // current survivor with the `redirected` verdict, so the caller sees `identity.filmId` differ from `survivor`); it never resolves another Film by a moved alias. A Film without an authorized storage alias is
-// `unknown`, no href. The ratings fence is not involved: the route reads and fences its own evidence.
+// `unknown`, no href. The route reads and fences its own evidence.
 function historySection(resolution,set){
  const base={source:'film_history',token:null,tokenStatus:'unavailable'};
  if(!set.storageIds.length)return {status:'unknown',reason:'no_authorized_alias',...base};
@@ -577,10 +326,7 @@ export async function readSections(env,resolution,budget,{predictionRead=null,ex
   try{relationalPersonal=await PersonalStageA.aggregatePersonal(env,resolution.filmId);}
   catch{relationalPersonal={status:'unavailable',reason:'personal_unavailable',source:'d1:personal',token:null,tokenStatus:'unavailable'};}
  }
- // AIR-996: after the flip no frozen ratings row or document is read, and a Personal section that cannot answer does not touch the other sections. Before it the ratings coverage reads come first (decision 7).
- const ratings=relationalPersonal?null:await readRatings(db,budget,resolution,set);
- const ratingsAvailable=ratings?.state==='open';
- const coverage=relationalPersonal?claimCoverage(set):ratingsAvailable?ratings.coverage:{status:'incomplete',reason:'ratings_evidence_unavailable',token:null,tokenStatus:'unavailable'};
+ const coverage=relationalPersonal?claimCoverage(set):{status:'incomplete',reason:'ratings_evidence_unavailable',token:null,tokenStatus:'unavailable'};
  // AIR-1039: before the flip there is no Personal source (the retired Ratings projection is never read), so the section refuses; it is never an empty or `absent` fact.
  out.personal=relationalPersonal||unavailable('personal_unavailable');
  // AIR-887: the route of the Predictions read. No injected facade (the default) is the legacy route and costs no statement. A route that cannot be read is typed unavailable, never a fallback.
@@ -626,21 +372,17 @@ export async function readSections(env,resolution,budget,{predictionRead=null,ex
   if(availability.after)afters.push(['availability',availability.after]);
  }
  if(legacyRoute)afters.push(['predictions',legacyRoute]);
- if(ratingsAvailable)afters.push(['ratings',ratings.after]);
  const watchlist=await guarded(budget,'watchlist_unavailable',fence=>watchlistSection(db,fence,resolution.filmId));
  out.watchlist=watchlist.section;
  if(watchlist.after)afters.push(['watchlist',watchlist.after]);
  const display=await guarded(budget,'display_unavailable',fence=>displaySection(db,fence,resolution,policy));
  out.display=display.section;
  if(display.after)afters.push(['display',display.after]);
- // The after-reads of every section (E1). A ratings movement degrades the coverage-carrying Predictions section (G1: ratings evidence is not identity); the history pointer reads no evidence and is not moved by it.
+ // The after-reads of every section (E1).
  for(const [name,after] of afters){
   let same;
   try{same=await after();}catch{same=false;}
-  if(same)continue;
-  const moved=unavailable('generation_moved');
-  if(name==='ratings'){if(out.predictions.coverage)out.predictions=moved;}
-  else out[name]=moved;
+  if(!same)out[name]=unavailable('generation_moved');
  }
  // AIR-673: attached after the after-reads, so a section that moved stays `unavailable` and carries nothing.
  if(out.predictions&&out.predictions.status!=='unavailable'){const eligibility=await eligibilitySection(db,resolution);if(eligibility)out.predictions={...out.predictions,eligibility};}

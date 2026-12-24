@@ -118,18 +118,18 @@ export function loadDiscoveryAuthority(run){
 
 // AIR-648: the shared Film resolver, the FilmAggregateV1 sections, the stage-5 readiness (pure derivation, prediction evidence reader, composition) and the multi-alias history, scoped into the Worker bundle (DORMANT: no route names them until the owner-approved
 // activation). One definition serves the Worker and every test that loads them. All four go through scopedImports, so the AIR-532 check (a name the module imports and uses must be supplied
-// by the preamble) applies to each. The history module loads three plain domain scripts through node:fs/node:vm offline; the Worker already holds those scripts as globals (film-history.js,
-// prediction-versions.js and the LetterboxdFacts scope), so `historyLoader` replaces exactly those declarations with bindings to the same globals and fails the build if the source stops matching.
-// This scope must come AFTER src/letterboxd-facts.js in the bundle (its LetterboxdFacts const is read when the scope runs). `export class` is not one of the declaration kinds
+// by the preamble) applies to each. The history module loads two plain domain scripts through node:fs/node:vm offline; the Worker already holds those scripts as globals (film-history.js,
+// prediction-versions.js), so `historyLoader` replaces exactly those declarations with bindings to the same globals and fails the build if the source stops matching.
+// `export class` is not one of the declaration kinds
 // scopedImports sees, so each class a module exports is handed over explicitly (FilmAggregateInvalid, the typed invalid-request error).
 const exportedClasses=file=>[...fs.readFileSync(file,'utf8').matchAll(/^export\s+class\s+([A-Za-z0-9_]+)/gm)].map(match=>match[1]);
 function historyLoader(source){
- const loader=/^const legacy=vm\.runInNewContext\([^\n]*\n[^\n]*compareHistoryEvents\}\)',\{\}\);\r?\nconst letterboxdFacts=vm\.runInNewContext\([^\n]*\r?\nconst versionRule=vm\.runInNewContext\([^\n]*\r?\n/m;
+ const loader=/^const legacy=vm\.runInNewContext\([^\n]*\n[^\n]*compareHistoryEvents\}\)',\{\}\);\r?\nconst versionRule=vm\.runInNewContext\([^\n]*\r?\n/m;
  const alias=/^export \{eventIdOf as historyEventId\};\r?\n/m;
  for(const [pattern,label] of [[loader,'the domain-script loader'],[alias,'the historyEventId re-export'],[/^import fs from 'node:fs';\r?\n/m,"import fs"],[/^import vm from 'node:vm';\r?\n/m,"import vm"]])
   if(!pattern.test(source))throw new Error('src/film-history-aggregate.js: '+label+' no longer matches the Worker replacement');
  return source
-  .replace(loader,'const legacy={historyTime,historyValue,predictionHistoryEvent,ratingHistoryEvent,legacyRatingEvent,diaryViewingEvent,compareHistoryEvents};\nconst letterboxdFacts=LetterboxdFacts;\nconst versionRule={predictionVersionLinked};\n')
+  .replace(loader,'const legacy={historyTime,historyValue,predictionHistoryEvent,ratingHistoryEvent,legacyRatingEvent,diaryViewingEvent,compareHistoryEvents};\nconst versionRule={predictionVersionLinked};\n')
   .replace(alias,'const historyEventId=eventIdOf;\nexport {historyEventId};\n')
   .replace(/^import fs from 'node:fs';\r?\n/m,'').replace(/^import vm from 'node:vm';\r?\n/m,'');
 }
@@ -179,7 +179,7 @@ export function scopedFilmAggregate(){
   +scopedImports('src/film-readiness-composition.js','FilmReadinessComposition','const {readFilmAggregate,readSections,countedDatabase,aliases}=FilmAggregate;\nconst {database}=FilmPersonAuthority;\nconst {readFilmAggregateIdentity,REQUEST_STATEMENT_BUDGET}=FilmAggregateResolver;\nconst {deriveReadiness,predictionEvidence}=FilmReadiness;\nconst {beginPredictionEvidence,finishPredictionEvidence}=FilmReadinessReader;')+'\n'
   +scoped('src/film-readiness-binding.js','FilmReadinessBinding')+'\n'
   +scopedImports('src/film-aggregate-route.js','FilmAggregateRoute','const {handleFilmAggregateRequest}=FilmAggregate;\nconst {readFilmReadiness}=FilmReadinessComposition;\nconst {workerPredictionReader}=FilmReadinessBinding;')+'\n'
-  +scopedImports(history,'FilmHistoryAggregate','const {sha256Hex}=Sha256Sync;\nconst {database}=FilmPersonAuthority;\nconst {readFilmAggregateIdentity,REQUEST_STATEMENT_BUDGET}=FilmAggregateResolver;\nconst {aliases:authorizedAliases,readRatings,countedDatabase,fenceOf}=FilmAggregate;\n// The Personal scopes follow this one in the bundle, so the reader is bound when it is called.\nconst readPersonalRatingHistory=(...args)=>PersonalRatingHistory.readPersonalRatingHistory(...args);',{transform:historyLoader,extra:exportedClasses(history)});
+  +scopedImports(history,'FilmHistoryAggregate','const {sha256Hex}=Sha256Sync;\nconst {database}=FilmPersonAuthority;\nconst {readFilmAggregateIdentity,REQUEST_STATEMENT_BUDGET}=FilmAggregateResolver;\nconst {aliases:authorizedAliases,countedDatabase,fenceOf}=FilmAggregate;\n// The Personal scopes follow this one in the bundle, so the reader is bound when it is called.\nconst readPersonalRatingHistory=(...args)=>PersonalRatingHistory.readPersonalRatingHistory(...args);',{transform:historyLoader,extra:exportedClasses(history)});
 }
 
 // AIR-816 D8a live poster switch: scoped after FilmReadiness / FilmMetadataProvenance / CatalogEnrichmentPlan exist.

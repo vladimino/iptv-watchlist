@@ -10,6 +10,7 @@ import {HISTORY_SOURCE_KEYS} from '../src/film-history-sources.js';
 import {loadBundle,Probe,effectsOf,TEAM,ADMIN_AUD,OWNER} from './get-write-audit-lib.mjs';
 import {relational,SEAM_LINE} from './prediction-p17e-bundle-lib.mjs';
 import {PREDICTION_WIRING_LINE} from '../scripts/bundle-scope.mjs';
+import {FLIPPED_SQL,stageSql,putDiary,diaryState,ratingSql} from './support/flipped-personal.mjs';
 
 // The same stored shapes as tests/film-history-work.mjs, served by the built Worker.
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-history-route-'));
@@ -30,17 +31,15 @@ const keyCurrent='enrichment/films/tmdb_5/predictions/versions/'+hashCurrent+'.j
 const keyPast='enrichment/films/tmdb_5/predictions/versions/'+hashPast+'.json';
 const keyAlias='enrichment/films/a1/predictions/versions/'+hashAlias+'.json';
 const profileBody={profileHash:'p',version:1};
-const fact={schemaVersion:1,factKey:'tmdb-5',links:{letterboxd:'a1',tmdb:'5'},redirectTo:null,migrating:null,rating:{value:4,observedAt:'2026-09-06T10:00:00.000Z',source:'owner',observationId:'o1'},ratingHistory:[{kind:'first_observed',recordedAt:'2026-09-06T10:00:00.000Z',value:4,observedAt:'2026-09-06T10:00:00.000Z',source:'owner',observationId:'o1'}]};
 const diary={schemaVersion:1,entries:{
- keep:{key:'day:lid:a1|2026-09-03',identity:{type:'letterboxd_lid',value:'a1'},keyBasis:'identity_date',watchedDate:'2026-09-03',viewings:1,viewingsCertain:true,rewatch:false,rewatchRows:0,rewatchUnknownRows:0,aliases:[],firstObservedAt:'2026-09-28T10:00:00.000Z',observedAt:'2026-09-28T10:00:00.000Z',page:1,changes:[]},
- stranger:{key:'day:lid:stranger|2026-09-04',identity:{type:'letterboxd_lid',value:'stranger'},keyBasis:'identity_date',watchedDate:'2026-09-04',viewings:1,viewingsCertain:true,rewatch:false,observedAt:'2026-09-28T10:00:00.000Z'},
+ 'day:lid:a1|2026-09-03':{key:'day:lid:a1|2026-09-03',identity:{type:'letterboxd_lid',value:'a1'},keyBasis:'identity_date',watchedDate:'2026-09-03',viewings:1,viewingsCertain:true,rewatch:false,rewatchRows:0,rewatchUnknownRows:0,aliases:[],firstObservedAt:'2026-09-28T10:00:00.000Z',observedAt:'2026-09-28T10:00:00.000Z',page:1,changes:[]},
+ 'day:lid:stranger|2026-09-04':{key:'day:lid:stranger|2026-09-04',identity:{type:'letterboxd_lid',value:'stranger'},keyBasis:'identity_date',watchedDate:'2026-09-04',viewings:1,viewingsCertain:true,rewatch:false,rewatchRows:0,rewatchUnknownRows:0,aliases:[],firstObservedAt:'2026-09-28T10:00:00.000Z',observedAt:'2026-09-28T10:00:00.000Z',page:1,changes:[]},
 }};
 const legacyLog=[{filmId:'tmdb_5',observedAt:'2026-09-07T10:00:00.000Z',before:null,after:4,source:'scan'},{filmId:'a1',observedAt:'2026-09-08T10:00:00.000Z',before:4,after:4,source:'scan'},{filmId:'stranger',observedAt:'2026-09-09T10:00:00.000Z',before:1,after:1,source:'scan'}];
 const schema=path.join(root,'schema.sqlite');
 sqlite(schema,fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort().map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'));
 const world=path.join(root,'world.sqlite');
 fs.copyFileSync(schema,world);
-const putDoc=(key,value)=>{const text=JSON.stringify(value);sqlite(world,`INSERT INTO ratings_document (key,part,body,etag,updated_at) VALUES (${q(key)},0,${q(text)},${q(sha256Hex(text))},${q(at)})`);};
 sqlite(world,[
  "UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1","UPDATE film_person_baseline SET state='verified' WHERE id=1","UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1","UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1",
  "UPDATE ratings_domain_authority SET mode='d1',cutover='open' WHERE id=1",
@@ -48,12 +47,9 @@ sqlite(world,[
  "UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1",
  `INSERT INTO film (id,contract_version,updated_at) VALUES ('film:tmdb:5',1,${q(at)})`,`INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES ('film','film:tmdb:5',1,${q(at)})`,
  `INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:tmdb:5','tmdb','5',1,0),('film:tmdb:5','letterboxd','a1',1,0)`,
-].join(';\n'));
-putDoc('letterboxd/facts/links.json',{'tmdb:5':'tmdb-5','letterboxd:a1':'tmdb-5'});
-putDoc('letterboxd/facts/films/tmdb-5.json',fact);
-putDoc(HISTORY_SOURCE_KEYS.diaryHistory,diary);
-putDoc(HISTORY_SOURCE_KEYS.diaryState,{lastOutcome:'complete',coverage:{reachedEnd:true}});
-sqlite(world,`INSERT INTO ratings_view (alias_id,fact_key,watched,actual_rating,watchlist,rating_known,updated_at) VALUES ('tmdb_5','tmdb-5',1,4,NULL,1,${q(at)}),('a1','tmdb-5',1,4,NULL,1,${q(at)})`);
+].join(';\n')+';'+FLIPPED_SQL+ratingSql('film:tmdb:5',[{kind:'first_observed',at:'2026-09-06T10:00:00.000Z',value:4,id:'o1'}])
+ +`INSERT INTO film (id,contract_version,updated_at) VALUES ('film:stranger',1,${q(at)});INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:stranger','letterboxd','stranger',1,0);`);
+await putDiary(world,{history:diary,state:diaryState()});
 sqlite(world,`INSERT INTO prediction_pointer (film_id,r2_key,content_sha256,updated_at,display_json) VALUES ('tmdb_5',${q(keyCurrent)},${q(hashCurrent)},${q(at)},'{}'),('a1',${q(keyAlias)},${q(hashAlias)},${q(at)},'{}')`);
 sqlite(world,`INSERT INTO prediction_lineage (film_id,replaced_at,r2_key,content_sha256,display_json) VALUES ('tmdb_5',${q('2026-10-02T00:00:00.000Z')},${q(keyPast)},${q(hashPast)},'{}')`);
 sqlite(world,`INSERT INTO prediction_profile (version,profile_hash,active,created_at,r2_key,content_sha256,lineage_json) VALUES (1,'p',1,${q(at)},'profiles/p',${q(hashOf(profileBody))},'null')`);
@@ -92,7 +88,7 @@ assert.equal(next.status,200);
 assert.equal(JSON.parse(next.body).history.page.offset,1);
 const broken=path.join(root,'broken.sqlite');
 fs.copyFileSync(world,broken);
-sqlite(broken,`UPDATE ratings_document SET body='{',etag=${q('f'.repeat(64))} WHERE key=${q(HISTORY_SOURCE_KEYS.diaryHistory)}`);
+sqlite(broken,stageSql('B','held'));
 const degraded=await probe.run({...scenario,dbFile:broken,live:null},['/api/enrichment/history?filmId=tmdb_5&limit=2',{method:'GET'}]);
 assert.equal(effectsOf(degraded).join(','),'');
 const degradedBody=JSON.parse(degraded.body);
@@ -162,7 +158,7 @@ const aggregate=async(sc,id)=>probe.run(sc,['/api/internal/film-aggregate?id='+i
  sqlite(personalHeld,"UPDATE ratings_domain_authority SET cutover='held' WHERE id=1");
  const noPersonal=await probe.run({...scenario,dbFile:personalHeld,live:null},canonicalHistory);
  const one=JSON.parse(noPersonal.body).history;
- assert.deepEqual([noPersonal.status,one.status,one.reason,one.personal],[200,'partial','ratings_held',{status:'unavailable',reason:'ratings_held'}],JSON.stringify(one).slice(0,300));
+ assert.deepEqual([noPersonal.status,one.status,one.reason,one.personal],[200,'partial','ratings_unavailable',{status:'unavailable',reason:'ratings_unavailable'}],JSON.stringify(one).slice(0,300));
  assert.deepEqual(one.events.map(event=>[event.type,event.version.status]),[['prediction','linked'],['prediction','linked'],['prediction','linked']],'every proved version stays, verified');
  assert.deepEqual([one.current.rating.status,one.current.prediction.status,one.coverage.status],['unknown','conflict','incomplete']);
  assert.equal(effectsOf(noPersonal).join(','),'');
@@ -195,7 +191,7 @@ const aggregate=async(sc,id)=>probe.run(sc,['/api/internal/film-aggregate?id='+i
   assert.ok(served.events.some(event=>event.type==='rating')&&served.events.some(event=>event.type==='diary_viewing'));
   sqlite(file,"UPDATE ratings_domain_authority SET cutover='held' WHERE id=1");
   const noPersonal=await run(file,'/api/enrichment/history?filmId=film%3Atmdb%3A5&limit=50');
-  assert.deepEqual([noPersonal.status,noPersonal.personal,noPersonal.current.prediction.status,noPersonal.events.map(event=>event.type)],['partial',{status:'unavailable',reason:'ratings_held'},'present',['prediction']]);
+  assert.deepEqual([noPersonal.status,noPersonal.personal,noPersonal.current.prediction.status,noPersonal.events.map(event=>event.type)],['partial',{status:'unavailable',reason:'ratings_unavailable'},'present',['prediction']]);
   route=null;
   const noRoute=await run(world,'/api/enrichment/history?filmId=film%3Atmdb%3A5&limit=50');
   assert.deepEqual([noRoute.status,noRoute.predictions,noRoute.personal,noRoute.events.some(event=>event.type==='prediction'),noRoute.current.rating.status],['partial',{status:'unavailable',reason:'prediction_unavailable'},{status:'read'},false,'present']);
@@ -216,7 +212,9 @@ const aggregate=async(sc,id)=>probe.run(sc,['/api/internal/film-aggregate?id='+i
  assert.equal(afterMove.identity.filmId,'film:tmdb:5','the pointer still reads the Film it was issued for');
  const viaAlias=JSON.parse((await probe.run(sc,['/api/enrichment/history?filmId=a1',{method:'GET'}])).body);
  assert.equal(viaAlias.identity.filmId,'film:tmdb:9','the moved alias now resolves another Film: the reason the href is not an alias');
- assert.ok(!JSON.stringify(afterMove.history.events||[]).includes('"a1"'),'the moved lid is no longer an authorized alias of the pointer\'s Film');
+ // The Film's own Diary row stays with it (ADR 0275: by film id); nothing is read under the moved lid as an alias.
+ assert.deepEqual(afterMove.history.events.filter(event=>event.storageId==='a1'),[],'the moved lid is no longer an authorized alias of the pointer\'s Film');
+ assert.deepEqual(afterMove.history.aliases.lids,[]);
 }
 {
  // Redirect: a pointer whose Film was merged since follows the redirect to the current survivor and says so (verdict redirected, redirectedFrom), never another Film silently.
@@ -236,12 +234,8 @@ const aggregate=async(sc,id)=>probe.run(sc,['/api/internal/film-aggregate?id='+i
  const many=path.join(root,'many.sqlite');
  fs.copyFileSync(world,many);
  const extra=['a2','a3','a4','a5','a6','a7','a8'];
- const links={'tmdb:5':'tmdb-5','letterboxd:a1':'tmdb-5',...Object.fromEntries(extra.map(lid=>['letterboxd:'+lid,'tmdb-5']))};
- const linksText=JSON.stringify(links);
  sqlite(many,[
-  `UPDATE ratings_document SET body=${q(linksText)},etag=${q(sha256Hex(linksText))} WHERE key='letterboxd/facts/links.json'`,
   ...extra.map(lid=>`INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:tmdb:5','letterboxd',${q(lid)},1,0)`),
-  ...extra.map(lid=>`INSERT INTO ratings_view (alias_id,fact_key,watched,actual_rating,watchlist,rating_known,updated_at) VALUES (${q(lid)},'tmdb-5',1,4,NULL,1,${q(at)})`),
   ...extra.map(lid=>`INSERT INTO prediction_pointer (film_id,r2_key,content_sha256,updated_at,display_json) VALUES (${q(lid)},${q('enrichment/films/'+lid+'/predictions/versions/'+hashAlias+'.json')},${q(hashAlias)},${q(at)},'{}')`),
  ].join(';\n'));
  const heavy=await probe.run({...scenario,dbFile:many,live:null},['/api/enrichment/history?filmId=tmdb_5&limit=50',{method:'GET'}]);

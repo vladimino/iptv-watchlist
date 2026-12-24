@@ -11,7 +11,7 @@
 //   attach    ONE fenced canonical batch (`attachLidTmdb`): the trusted `tmdb` claim, `canonical_identity`, the evidence row `film_has_id` (root = the attach root, subject = the survivor Film), the receipt tail and the intent's
 //             `attached` / `owed`. The Film id is unchanged. No attach before the writer is `on`; no attach without evidence.
 //   link      a SEPARATE, fenced handoff with the complete ownership predicates of both claims, owned by the intent; the intent settles in that D1 batch, or by an exact lost-response reconciliation (fallback).
-//             A transient failure leaves `owed`; only a proved conflict or correction is terminal (`alias_conflict`, `link_blocked`).
+//             A transient failure leaves `owed`; only a proved correction is terminal (`link_blocked`; migration 0051 also admits `alias_conflict`, which only the retired pre-flip document handoff produced).
 // Never an automatic merge (L1): a movie held by another Film is the typed `tmdb_on_other_film` for owner review.
 import {assertWritable,database,failed,many,one,readAuthority} from './film-person-authority.js';
 import {fenced} from './canonical-mutations.js';
@@ -227,7 +227,7 @@ const ratingsAssertion=(sql,params)=>["UPDATE ratings_domain_cas SET ok=CASE WHE
 // flip the canonical claims are the link, so no document is written (before the flip the port refuses, AIR-1039). The outcome commits in ONE D1 batch with: the Stage A marker, the Film/Person marker and admission marker generations,
 // the ownership predicates (their negation for a blocked correction), and the intent settlement matched on `owed` and the revision read (its `changes()` asserted). There is no second, unfenced settlement: a marker that moved, a store
 // that cannot batch or a lost intent revision leaves the intent `owed` and the same requestId retries.
-// -> {outcome:'linked'|'alias_conflict'|'link_blocked'} (the intent is settled by that very batch) | {outcome:'link_owed', reason} (nothing settled).
+// -> {outcome:'linked'|'link_blocked'} (the intent is settled by that very batch) | {outcome:'link_owed', reason} (nothing settled).
 export async function linkAttachedIntent(env,{intent,ports,now}={}){
  const clock=clockOf(now);
  if(!intent||intent.state!=='open'||intent.outcome!=='attached'||intent.linkState!=='owed'||!intent.proof)throw failed('film_person_invalid');
