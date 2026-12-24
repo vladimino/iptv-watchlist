@@ -86,4 +86,16 @@ const objects = file => Number(sql(file, "SELECT COUNT(*) AS n FROM sqlite_maste
   assert.equal(version(file), 99);
 }
 
+{
+  // the response is lost before the batch reaches the database: classified as not landed, never retried
+  const file = migrated(98);
+  const db = d1Standin(file);
+  let sent = 0;
+  const error = await stop(run({prepare: text => db.prepare(text), async batch() { sent++; throw new Error('lost'); }}), 'lost_response_not_landed');
+  assert.equal(error.details.retry, false);
+  assert.equal(sent, 1);
+  assert.equal(version(file), 98);
+  assert.equal(objects(file), 0);
+}
+
 console.log('d1-migration-window-v98 ok');

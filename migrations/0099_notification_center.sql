@@ -24,7 +24,7 @@ CREATE TABLE film_show_episode (
  episode_at TEXT NOT NULL CHECK (length(episode_at) = 24),
  silent INTEGER NOT NULL CHECK (silent IN (0, 1)),
  last_show_start_ms INTEGER NOT NULL CHECK (last_show_start_ms >= 0),
- merged_episode_ats TEXT CHECK (merged_episode_ats IS NULL OR json_valid(merged_episode_ats))
+ merged_episode_ats TEXT CHECK (merged_episode_ats IS NULL OR (json_valid(merged_episode_ats) AND json_type(merged_episode_ats) = 'array'))
 ) STRICT;
 
 CREATE TABLE notification (

@@ -337,7 +337,7 @@ Only `mode` `d1` with `cutover` `open` is served ([ADR 0162](../../adr/0162-d1-o
 
 | Table | Key | Other columns | Meaning |
 | --- | --- | --- | --- |
-| `film_show_episode` | `film_id` | `episode_at`, `silent` (0/1), `last_show_start_ms`, `merged_episode_ats` (nullable JSON, set only by a merge) | The current availability episode of a Film |
+| `film_show_episode` | `film_id` | `episode_at`, `silent` (0/1), `last_show_start_ms`, `merged_episode_ats` (nullable JSON array, set only by a merge) | The current availability episode of a Film |
 | `notification` | `id`; unique (`film_id`, `episode_at`) | `created_at`, `read_at` (NULL = unread) | One notification per Film episode, kept indefinitely. Indexes `notification_feed` (`created_at`, `id`) for the keyset feed and `notification_unread` (partial) for the unread count |
 | `notification_reason` | (`notification_id`, `kind`, `subject_id`) | `added_at`, `details_json` | Why it was raised. `notification_id` references `notification`. `subject_id` is NOT NULL: the person for `person`, the empty string where a kind has no subject |
 | `notification_setting` | `kind` | `enabled` (0/1), `enabled_at` (nullable) | Owner intent; a missing row means enabled |

@@ -6722,7 +6722,7 @@ export const V98_END=99;
 export const V98_TARGETS=[99];
 export const V98_REFERENCE_FILE='scripts/d1-migration-window-v98-reference.json';
 export const V98_MANIFEST=[
- step(99,'notification_center','900b712e351c21750d9efbb1dc8237cfac27ef70','d4469a79a1b80a5fac8ed41a87a602f24b55b653d5f3e71b9f0b137d0ad0a912','AIR-1068'),
+ step(99,'notification_center','c687ce9dea4ac6f8fbc099c32ebb45378fb778cc','cef3cc2a260974677e889a82bde3bcbb5d5068d99deb0153931531af93af4761','AIR-1068'),
 ];
 export const v98ManifestText=(root=ROOT)=>V98_MANIFEST.map(item=>item.version+' '+item.file+' '+item.sha256+' '+item.blob).join('\n')+'\nv98-reference '+sha256(fs.readFileSync(path.join(root,V98_REFERENCE_FILE)))+'\n';
 export const v98ManifestSha256=(root=ROOT)=>sha256(v98ManifestText(root));

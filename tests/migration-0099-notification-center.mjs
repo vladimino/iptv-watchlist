@@ -51,6 +51,8 @@ no(`INSERT INTO film_show_episode VALUES ('f1',${T},0,1,NULL);`);
 no(`INSERT INTO film_show_episode VALUES ('f2',${T},2,1,NULL);`);
 no(`INSERT INTO film_show_episode VALUES ('f2','2026-12-24',0,1,NULL);`);
 no(`INSERT INTO film_show_episode VALUES ('f2',${T},0,1,'not json');`);
+for (const value of ['5', '{}', '"a"', 'null']) no(`INSERT INTO film_show_episode VALUES ('f2',${T},0,1,'${value}');`);
+ok(`INSERT INTO film_show_episode VALUES ('f3',${T},0,1,'[]');`);
 ok(`INSERT INTO notification (film_id,episode_at,created_at) VALUES ('f1',${T},${T});`);
 no(`INSERT INTO notification (film_id,episode_at,created_at) VALUES ('f1',${T},${T});`);
 ok(`INSERT INTO notification_reason VALUES (1,'anticipated','',${T},'{}');`);

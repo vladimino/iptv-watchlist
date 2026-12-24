@@ -5,7 +5,7 @@
 ## Scope and pins
 
 - Target: production D1 `iptv`. Predecessor: a complete, accepted version 98 ([0098](person-key-claim-by-person-0098-apply.md)).
-- File [`migrations/0099_notification_center.sql`](../../migrations/0099_notification_center.sql): SHA-256 `d4469a79a1b80a5fac8ed41a87a602f24b55b653d5f3e71b9f0b137d0ad0a912`, git blob `900b712e351c21750d9efbb1dc8237cfac27ef70`.
+- File [`migrations/0099_notification_center.sql`](../../migrations/0099_notification_center.sql): SHA-256 `cef3cc2a260974677e889a82bde3bcbb5d5068d99deb0153931531af93af4761`, git blob `c687ce9dea4ac6f8fbc099c32ebb45378fb778cc`.
 - Accountable Controller and execution actor: the AIR-1068 stream Controller (the Claude Code session that delivers the card) runs the apply after the owner GO; the owner accepts it.
 - Operator: the existing window operator, `--window v98`, with the `D1_BACKFILL_*` variables. `--status` prints the digests the GO names.
 
