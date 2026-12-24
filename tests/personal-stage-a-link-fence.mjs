@@ -42,7 +42,8 @@ async function world({flipped,marker=markerSql('A')}){
  if(flipped)DB.sql(marker);
  return env;
 }
-const aliases=async env=>Object.keys((await Ratings.readOwned(env,'letterboxd/facts/links.json')).value).sort();
+// The stored index is read from the fixture table itself: after the flip the domain answers it as absent (AIR-1039).
+const aliases=async env=>Object.keys(JSON.parse((await env.DB.prepare("SELECT body FROM ratings_document WHERE key='letterboxd/facts/links.json' ORDER BY part").all()).results.map(row=>row.body).join(''))).sort();
 const facts=async env=>(await env.DB.prepare('SELECT film_id,kind FROM personal_fact ORDER BY film_id,kind').all()).results.map(row=>row.film_id+':'+row.kind);
 const item=lid=>({lid,watchedDate:'2026-12-20',rating:4,readAt:'2026-12-21T10:00:00.000Z'});
 const writers={
