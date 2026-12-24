@@ -10,7 +10,7 @@ The endpoint lives in the existing Worker. There is no second Worker, no new bin
 
 [ADR 0293](../../adr/0293-three-mcp-publications-and-target-tool-contract.md) (**Accepted**, delivered in slices) splits MCP into `/mcp` (Predictions Runner), `/mcp/site` and `/mcp/ops`. The cut that reduces `/mcp` is **not** delivered: everything below this section describes `/mcp`, which still serves its whole tool list unchanged (`tests/mcp-publications.mjs` compares `initialize` and `tools/list` byte for byte with golden files).
 
-`/mcp/site` and `/mcp/ops` exist in the Worker and are inert until the owner configures them ([owner steps](../../runbooks/mcp-connectivity.md#enabling-mcpsite-and-mcpops-air-1092)). Both publish `probe_read` (server names `iptv-watchlist-site` and `iptv-watchlist-ops`); `/mcp/site` also publishes the [status tools](#status-tools-of-mcpsite-air-1085) and the [admin reads](#admin-reads-on-mcpsite) and `/mcp/ops` the [operators and diagnostics](#mcpops-operators-and-diagnostics). Transport rules are those of `/mcp`. Authorization differs:
+`/mcp/site` and `/mcp/ops` exist in the Worker and are inert until the owner configures them ([owner steps](../../runbooks/mcp-connectivity.md#enabling-mcpsite-and-mcpops-air-1092)). Both publish `probe_read` (server names `iptv-watchlist-site` and `iptv-watchlist-ops`); `/mcp/site` also publishes the [status tools](#status-tools-of-mcpsite-air-1085), the [admin reads](#admin-reads-on-mcpsite) and the [Film, Person and taste tools](#films-persons-and-taste-on-mcpsite) and `/mcp/ops` the [operators and diagnostics](#mcpops-operators-and-diagnostics). Transport rules are those of `/mcp`. Authorization differs:
 
 - the JWT is verified as for `/mcp`, but for the path's own audience (`MCP_SITE_ACCESS_AUD`, `MCP_OPS_ACCESS_AUD`), and its `email` must equal `ADMIN_OWNER_EMAIL` (trimmed, case-insensitive), else `403`;
 - a missing or malformed audience, owner or team domain answers `503` "MCP authorization is not configured" to every request. An unset audience never falls back to `MCP_ACCESS_AUD`.
@@ -89,6 +89,26 @@ mcpPublish('/mcp/ops',{instructions:'One or two sentences appended to the server
 - To publish an existing `/mcp` tool on `/mcp/ops` under the same name, reuse its `MCP_TOOLS` definition and delegate to `mcpCallTool({name,arguments:args},protocolVersion,env,execution)`.
 - A tool annotated `readOnlyHint: true` is called by `tests/get-write-audit.mjs` and must have no effect; put required arguments in `MCP_PUBLICATION_ARGUMENTS`.
 - Test the module in its own `tests/*.mjs` and register it in `scripts/test-classification.mjs`.
+
+### Films, Persons and taste on `/mcp/site`
+
+AIR-1086, module `src/mcp-tools/films.js`. All are read only and call the site's own reader or route function in-process, with its authority gates, typed refusals and cursors. `structuredContent` is `httpStatus` plus that body; `400`, `404`, `409`, `503` and `5xx` set `isError`. A result over 256 KiB is a tool error, never a truncated answer. `prediction_quality` is deferred.
+
+| Tool | Reader (body contract) | Arguments and page limit |
+| --- | --- | --- |
+| `film_search` | `GET /api/catalog/search` ([`film-search/1`](catalog.md)) | `q`, `sort`, `direction`, `watchlist`, `watched`, `rated`, `ratingMin`, `yearMin`/`yearMax`, `runtimeMin`/`runtimeMax`, `genre`, `available`, `soon`, `cursor`; `limit` 1-50, default 25 |
+| `film_get` | Typed Film read with sections ([film page sections](catalog.md#film-page-sections-air-649)) | `filmId`, optional `sections` (default `watchlist`, `availability`, `personal`) |
+| `film_history` | `GET /api/enrichment/history` ([film history](film-history.md)) | `filmId`, `cursor`; `limit` 1-100, default 50 |
+| `film_prediction` | The `predictions` section of the same Film read | `filmId` |
+| `person_search` | `GET /api/catalog/persons` (`person-catalog/1`); answers the typed 503 while the Person index is closed | `q`, `role`, `watched`, `watchlist`, `programme`, `sort`, `direction`, `cursor`; `limit` 1-50 |
+| `person_get` | `GET /api/catalog/person/<id>` (`person-detail/1`) | `personId` |
+| `person_filmography` | `GET /api/catalog/person/<id>/filmography` (`person-filmography/1`) | `personId`, `role`, `status`, `watchlist`, `programme`, `order`, `minPredictedRating`, `cursor`; `limit` 1-50, default 25 |
+| `taste_profile` | `GET /api/enrichment/profile` | none |
+
+Two differences from the Person page:
+
+- While Predictions answer from the `legacy` route the page shows no prediction. The tool reads the stored prediction pointers of the Film's trusted ids (one claims read and one batch per page, the Film page's reader and key precedence) and marks them `state: "stored"`: freshness is not decided there; `film_prediction` decides it for one Film. `none` means no stored pointer, `unavailable` means it cannot be told; neither is a low rating.
+- `minPredictedRating` filters on the server over whole source pages, at most 6 per call. `scanned` counts the films read, those `withoutPrediction` and those `predictionUnavailable`. A page may be short or empty while `next` is present; no match is skipped. A `stored` rating that passes the filter may be stale: confirm with `film_prediction`. `programme.state` is `incomplete` when any source page of the call was. `status: "unmarked"` means no watched mark, not proven unwatched (`watched.coverage`).
 
 ## Architecture
 
