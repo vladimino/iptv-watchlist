@@ -335,10 +335,11 @@ function adminReviewRecord(found,entry){
  const status=tier==='owner'||tier==='reviewed'?'reviewed':tier==='automatic'?'provisional':'missing';
  const authority=tier==='owner'?'owner':null;
  const localization=dimensionState('localization',{status,updatedAt:null,source:tier==='owner'?'owner':source,value,provenance:value===null?null:{value,...(authority?{authority}:{})}});
- const tmdb=facts.externalIds.find(item=>item.scheme==='tmdb'&&item.trusted&&!item.conflicting);
+ const proven=scheme=>facts.externalIds.find(item=>item.scheme===scheme&&item.trusted&&!item.conflicting);
+ const tmdb=proven('tmdb')||proven('tmdb_tv');
  const original=facts.originalTitle;
  const variants=[...(original?[{value:original,provenance:{source:'letterboxd'}}]:[]),...found.aliases].filter(alias=>alias.value&&alias.value!==value).map(alias=>({kind:'title',value:alias.value,provenance:alias.provenance}));
- return adminApplyOwnerFilm({contractVersion:DOMAIN_CONTRACT_VERSION,id:canonicalFilmId(key),canonicalIdentity:facts.identity.status==='resolved'&&tmdb?'tmdb:'+tmdb.value:null,externalIds:facts.externalIds,
+ return adminApplyOwnerFilm({contractVersion:DOMAIN_CONTRACT_VERSION,id:canonicalFilmId(key),canonicalIdentity:facts.identity.status==='resolved'&&tmdb?tmdb.scheme+':'+tmdb.value:null,externalIds:facts.externalIds,
   aliases:mergeAliases([],variants),originalTitle:original,epgTitle:null,
   // The reader's conflicts only (AIR-1024): an owner conflict and stored rows that involve a human decision. The title review copies them into the owner review.
   localizationConflicts:adminConflicts(facts.localizationConflicts),

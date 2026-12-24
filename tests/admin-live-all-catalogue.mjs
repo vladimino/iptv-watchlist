@@ -38,6 +38,10 @@ exec(file, [
   film('b-failed', 'Сбой', {tmdb: '2', state: 'needs_attention'}),
   film('c-conflict', 'Спор', {tmdb: '3', conflicting: 1}),
   film('d-bare', null, {metadata: false}),
+  film('f-tv', 'Сериал'),
+  `INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:f-tv','tmdb_tv','9',1,0);`,
+  // A retired movie id stays untrusted beside the verified TV id.
+  `INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:f-tv','tmdb','8',0,0);`,
   film('e-retired', null, {metadata: false, state: 'needs_attention'}),
   `INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:e-retired','film:a-prog',${q(AT)});`,
   credit(PROG, PROG, 'film:a-prog', 'director', 0),
@@ -79,10 +83,10 @@ assert.deepEqual((await ok('/api/admin/films?queue=identity-unresolved')).items,
 
 // ---- all catalogue: numbers only where SQL computes them ----
 const all = await ok('/api/admin/overview?population=all');
-assert.deepEqual([all.population, all.counts], ['all', {films: 4, people: 514}], 'a retired Film is not counted');
+assert.deepEqual([all.population, all.counts], ['all', {films: 5, people: 514}], 'a retired Film is not counted');
 const films = byCode(all, 'film'), people = byCode(all, 'person');
 assert.deepEqual(['identity-unresolved', 'metadata-missing', 'metadata-failed', 'external-id-conflict'].map(code => films[code].count), [2, 1, 1, 1]);
-assert.deepEqual([films['metadata-failed'].evaluated, films['metadata-failed'].population], [2, 4]);
+assert.deepEqual([films['metadata-failed'].evaluated, films['metadata-failed'].population], [2, 5]);
 for (const code of ['localization-missing', 'localization-provisional', 'localization-conflict']) assert.deepEqual([films[code].count, films[code].uncounted], [null, true], code);
 for (const item of Object.values(people)) assert.deepEqual([item.count, item.uncounted], [null, true], item.code);
 for (const code of ['fingerprint-not-current', 'prediction-not-current']) assert.equal(films[code].unavailable, 'predictions_domain_not_read');

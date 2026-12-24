@@ -287,3 +287,11 @@ Product Owner decision of 2026-12-23 for slice S8 ([AIR-1031](https://trello.com
 - **What the run's programme document still supplies:** the title inputs (title, original, Russian title, aliases, year). Its TMDB id is not a link.
 - **Not covered by this decision:** with the published EPG in D1 every preview reports drift, so no chunk is confirmable. That behaviour predates the slice and is unchanged.
 
+## Amendment 2026-12-24 (6): a verified TV identity is a TMDB identity
+
+**Accepted** 2026-12-24 by the Product Owner for [AIR-1123](https://trello.com/c/lGPlTtvF) (option: accept the clarification), [approval source](https://github.com/vladimino/iptv-watchlist/pull/2201#issuecomment-8047542701). Clarification of the Film `identity-unresolved` row of section 3; where that row differs, this section applies. It was written when the row was compared with production: the six programme Films in the queue were all series or mini-series with a trusted Letterboxd claim and a trusted `tmdb_tv` claim ([ADR 0283](0283-a-tmdb-tv-film-links-letterboxd-and-tmdb-persons.md)).
+
+- A Film is `resolved` when it has a trusted, non-conflicting Letterboxd claim and a trusted, non-conflicting TMDB claim of either typed scheme: `tmdb` (movie) or `tmdb_tv`. The two number spaces stay separate.
+- A record known only by a TMDB id, or only by a Letterboxd id, is still unresolved. A member with no Film still counts.
+- The same rule applies to the all-catalogue count, the review record (`canonicalIdentity` is `tmdb_tv:<n>` for a TV Film) and Data Health. No claim, writer or resolver changes, and nothing is written.
+
