@@ -1,11 +1,11 @@
 # ADR 0296: Admin splits into Films and People, and the platform checks Russian Person names so that only doubts reach the owner
 
-**Status:** Proposed  
-**Original decision date:** not decided (mockup of the screens accepted by the Product Owner on 2026-12-24)  
+**Status:** Accepted  
+**Original decision date:** 2026-12-24 (Product Owner). Selected option: accepted with the built-in Workers AI check, a pilot without writes first, «Это не тот фильм» designed separately, and a Person card without key reject, record split and name variant  
 **Recorded at:** 2026-12-24  
-**Approval source:** not documented  
+**Approval source:** [Product Owner decisions, recorded by the Controller](https://github.com/vladimino/iptv-watchlist/pull/2199#issuecomment-8046900185), 2026-12-24  
 **Related work:** [AIR-1109](https://trello.com/c/Y5F3oQO2)  
-**Supersedes:** None. On acceptance it amends [ADR 0270](0270-canonical-person-search-detail-and-owner-editor-in-admin.md) decision 6 for the name command only (decision 6 below).  
+**Supersedes:** None. It amends [ADR 0270](0270-canonical-person-search-detail-and-owner-editor-in-admin.md) decision 6 for the Admin page only: the confirmation of the name command (decision 6 below) and the actions the Person card offers (decision 7 below).  
 **Superseded by:** None
 
 ## Context
@@ -24,6 +24,8 @@ Existing parts: the film title review route; the canonical Person owner editor w
 4. **Storage is the minimum that cannot be computed.** One verdict row per checked Person (the checked name, the input name, verdict, proposal, model, prompt version, time, attempts) and one row per pair the owner declared different. Which People still need a check, which doubts are still open and the progress are computed on read: a verdict for a name that is no longer current does not count. Both tables need one numbered D1 migration; this record assigns no number.
 5. **Duplicate candidates are computed, not stored.** Two programme People sharing a full normalized name in the term index are a candidate, except a pair whose records carry different values of the same native key (ADR 0242: the merge writer refuses it). A shared name is never identity proof and nothing merges automatically. Merge and undo use the existing commands. "Different people" is a queue preference stored by decision 4; it is not identity evidence and adds no `different` verdict to ADR 0242.
 6. **One press saves a name.** The page runs the existing preview and then the confirm with that digest, without a separate confirmation screen, for the name command. Merge keeps the preview and the explicit confirmation.
+7. **The Person card offers only the name, duplicate merge and merge undo.** It no longer offers key rejection, record detach or adding a name variant. The server commands of ADR 0270 and owner decisions already stored are unchanged.
+8. **«Это не тот фильм» is designed separately.** The button appears only once it does something ([AIR-1121](https://trello.com/c/oZ7UmqGx)).
 
 ## Alternatives considered
 
@@ -38,11 +40,11 @@ Existing parts: the film title review route; the canonical Person owner editor w
 - The owner works two short lists instead of about 1,900 rows. The size of the doubt list is unknown until a pilot measures it.
 - A wrong name that both the source and the model spell the same way is confirmed without the owner.
 - Estimated model cost of one full pass is below 1 USD (about 3,300 names on `@cf/google/gemma-4-26b-a4b-it`, disagreements also on `@cf/qwen/qwen3.8-27b`, at the prices recorded in the code on 2026-12-05). This is an estimate, not a measurement. Later passes cover only new People and changed names.
-- A pilot on a sample (share of doubts, false agreements found by hand, cost) precedes activation ([AIR-1114](https://trello.com/c/gBddxP0s)). If it fails, the model or rule is revised in this record before activation.
+- A pilot on a sample (share of doubts, false agreements found by hand, cost) precedes activation ([AIR-1114](https://trello.com/c/gBddxP0s)). The owner allowed the pilot on about 200 names: paid model calls, no write to the database or the site. If it fails, the model or rule is revised in this record before activation.
 
 ## Not decided
 
-How the platform corrects a wrong trusted TMDB or Letterboxd link of a Film behind the button «Это не тот фильм». No correction path exists today; it needs its own record ([AIR-1121](https://trello.com/c/oZ7UmqGx)). Editing the title of a Film outside the programme ([AIR-1122](https://trello.com/c/fWp7CVyr)) may need an amendment if it requires a new writer.
+How the platform corrects a wrong trusted TMDB or Letterboxd link of a Film behind the button «Это не тот фильм». No correction path exists today; it needs its own record ([AIR-1121](https://trello.com/c/oZ7UmqGx)), and until then the screens show no such button. Editing the title of a Film outside the programme ([AIR-1122](https://trello.com/c/fWp7CVyr)) may need an amendment if it requires a new writer.
 
 ## Recovery and migration boundary
 
@@ -50,7 +52,7 @@ The screens are reversible by reverting code. The migration adds tables only; it
 
 ## Evidence
 
-- **Original decision:** not documented; the accepted mockup is referenced by [AIR-1109](https://trello.com/c/Y5F3oQO2).
+- **Original decision:** Accepted 2026-12-24 ([decision record](https://github.com/vladimino/iptv-watchlist/pull/2199#issuecomment-8046900185)); the accepted mockup is referenced by [AIR-1109](https://trello.com/c/Y5F3oQO2).
 - **Implementation:** not started.
 - **Dated verification:** the counts in Context come from one read-only Admin overview read on 2026-12-24; no evidence file.
 - **Uncertainty:** model quality on real names, the doubt share, the read cost of the duplicate query.
