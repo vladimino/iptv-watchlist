@@ -308,10 +308,12 @@ function drLeaseReadable(value){
 }
 function drRefused(refusal,status,extra={}){return json({error:refusal,refusal,...extra},status);}
 
+// Each write is split in two: the browser route checks (Access assertion, Origin, action header) and a `*Apply(env,body)` writer that the MCP admin actions call after the Worker verified the owner.
 async function drConfirm(request,env,url){
- const principal=drPrincipal(request,url);
- if(!principal.owner)return drRefused('access_denied',403);
- const body=await drBody(request);
+ if(!drPrincipal(request,url).owner)return drRefused('access_denied',403);
+ return drConfirmApply(env,await drBody(request));
+}
+async function drConfirmApply(env,body){
  if(!body)return drRefused('invalid_request',400);
  const key=drKey(body.key);
  if(!key||typeof body.pin!=='string'||!DR_PIN.test(body.pin)||typeof body.idempotencyKey!=='string'||!DR_IDEMPOTENCY.test(body.idempotencyKey))return drRefused('invalid_request',400);
@@ -369,9 +371,7 @@ async function drRefreshIndex(env,run,key,decision,decisionHash,resolutionEtag,f
 // by compare-and-swap on the etag it was read at; a read-back of the decision; the index refresh; the final receipt. A
 // lost lease, a lost compare-and-swap or a write whose outcome cannot be read back never claims success: the receipt is
 // `aborted`, `failed` or `unknown`. A stored `running` intent without a receipt is reported as unknown and never redone.
-async function drExecuteD1(request,env,url){
- if(!drPrincipal(request,url).owner)return drRefused('access_denied',403);
- const body=await drBody(request);
+async function drExecuteD1(env,body){
  const confirmation=body?.confirmation;
  const submitted=AdminActions.validateConfirmation(confirmation);
  if(!submitted)return drRefused('invalid_request',400);
@@ -397,13 +397,14 @@ async function drExecuteD1(request,env,url){
  }finally{await releaseDiscoveryLease(env,lease);}
 }
 async function drExecute(request,env,url){
+ if(!drPrincipal(request,url).owner)return drRefused('access_denied',403);
+ return drExecuteApply(env,await drBody(request));
+}
+async function drExecuteApply(env,body){
  if(typeof DiscoveryAuthority!=='undefined'){
   const gate=await DiscoveryAuthority.readAuthority(env);
-  if(gate.ready)return drExecuteD1(request,env,url);
+  if(gate.ready)return drExecuteD1(env,body);
  }
- const principal=drPrincipal(request,url);
- if(!principal.owner)return drRefused('access_denied',403);
- const body=await drBody(request);
  const confirmation=body?.confirmation;
  const submitted=AdminActions.validateConfirmation(confirmation);
  if(!submitted)return drRefused('invalid_request',400);
@@ -430,7 +431,7 @@ async function drExecute(request,env,url){
   const {bucket,versions}=drReadOnly(env.BUCKET);
   const observed=await drObserve(bucket,versions,key,Date.now(),lease.id,env);
   const fresh={pin:observed.pin,now:observed.now,records:observed.record?[{id:key,version:observed.record.decisionHash}]:[],issues:observed.assessment&&!observed.assessment.error?[DiscoveryRecovery.reconsiderIssue(observed.assessment)]:[]};
-  const check=AdminActions.checkSubmission(DR_REGISTRY,confirmation,fresh,{principal,issued:stored.record.issued});
+  const check=AdminActions.checkSubmission(DR_REGISTRY,confirmation,fresh,{principal:{owner:true},issued:stored.record.issued});
   if(!check.ok)return await finish({startedAt},[{id:key,outcome:'not_attempted'}],{refusal:check.refusal});
   const mapObject=await env.BUCKET.get(DR_RESOLUTION_KEY);
   if(!mapObject||mapObject.etag!==observed.index.resolutionEtag)return await finish({startedAt},[{id:key,outcome:'not_attempted'}],{refusal:'record_changed'});
@@ -597,7 +598,9 @@ async function diRefreshIndex(env,run,key,sourceRecord,sourceScope,decision,deci
 }
 async function diConfirm(request,env,url){
  if(!diPrincipal(request,url).owner)return drRefused('access_denied',403);
- const body=await drBody(request);
+ return diConfirmApply(env,await drBody(request));
+}
+async function diConfirmApply(env,body){
  if(!body)return drRefused('invalid_request',400);
  const key=drKey(body.key);
  if(!key||typeof body.pin!=='string'||!DR_PIN.test(body.pin)||typeof body.idempotencyKey!=='string'||!DR_IDEMPOTENCY.test(body.idempotencyKey))return drRefused('invalid_request',400);
@@ -704,9 +707,7 @@ async function diReconcileRunning(env,stored,confirmation,submitted){
  if(saved!==null)return json({replayed:false,reconciled:true,receipt,durable:true,state:receipt.state,application:record.application??null,index:record.index??null});
  return diUnstoredReceipt(env,submitted,confirmation,stored.record);
 }
-async function diExecuteD1(request,env,url){
- if(!diPrincipal(request,url).owner)return drRefused('access_denied',403);
- const body=await drBody(request);
+async function diExecuteD1(env,body){
  const confirmation=body?.confirmation;
  const submitted=AdminActions.validateConfirmation(confirmation);
  if(!submitted||submitted.capability!==DI_CAPABILITY.id)return drRefused(submitted?'unsupported_capability':'invalid_request',400);
@@ -771,12 +772,14 @@ async function diExecuteD1(request,env,url){
  }finally{await releaseDiscoveryLease(env,lease);}
 }
 async function diExecute(request,env,url){
+ if(!diPrincipal(request,url).owner)return drRefused('access_denied',403);
+ return diExecuteApply(env,await drBody(request));
+}
+async function diExecuteApply(env,body){
  if(typeof DiscoveryAuthority!=='undefined'){
   const gate=await DiscoveryAuthority.readAuthority(env);
-  if(gate.ready)return diExecuteD1(request,env,url);
+  if(gate.ready)return diExecuteD1(env,body);
  }
- if(!diPrincipal(request,url).owner)return drRefused('access_denied',403);
- const body=await drBody(request);
  const confirmation=body?.confirmation;
  const submitted=AdminActions.validateConfirmation(confirmation);
  if(!submitted||submitted.capability!==DI_CAPABILITY.id)return drRefused(submitted? 'unsupported_capability':'invalid_request',400);
@@ -923,7 +926,9 @@ async function pePreview(request,env,url){
 }
 async function peExecute(request,env,url){
  if(!pePrincipal(request,url).owner)return drRefused('access_denied',403);
- const body=await drBody(request);
+ return peExecuteApply(env,await drBody(request));
+}
+async function peExecuteApply(env,body){
  const filmId=typeof body?.filmId==='string'?body.filmId:'';
  const idempotencyKey=typeof body?.idempotencyKey==='string'?body.idempotencyKey:'';
  if(!PE_FILM_ID.test(filmId)||!DR_IDEMPOTENCY.test(idempotencyKey))return drRefused('invalid_request',400);
@@ -1008,7 +1013,9 @@ async function dvPreview(request,env,url){
 }
 async function dvConfirm(request,env,url){
  if(!diPrincipal(request,url).owner)return drRefused('access_denied',403);
- const body=await drBody(request);
+ return dvConfirmApply(env,await drBody(request));
+}
+async function dvConfirmApply(env,body){
  if(!body)return drRefused('invalid_request',400);
  const key=drKey(body.key);
  if(!key||typeof body.pin!=='string'||!DR_PIN.test(body.pin)||typeof body.requestId!=='string'||!DR_IDEMPOTENCY.test(body.requestId)||typeof body.idempotencyKey!=='string'||!DR_IDEMPOTENCY.test(body.idempotencyKey)||body.idempotencyKey===body.requestId)return drRefused('invalid_request',400);
@@ -1035,7 +1042,9 @@ async function dvConfirm(request,env,url){
 }
 async function dvExecute(request,env,url){
  if(!diPrincipal(request,url).owner)return drRefused('access_denied',403);
- const body=await drBody(request);
+ return dvExecuteApply(env,await drBody(request));
+}
+async function dvExecuteApply(env,body){
  const submitted=AdminActions.validateConfirmation(body?.confirmation);
  if(!submitted||submitted.capability!==DV_CAPABILITY.id)return drRefused(submitted?'unsupported_capability':'invalid_request',400);
  const parsed=DiscoveryIdentity.parseRevokeVersion(submitted.records?.[0]?.version);
