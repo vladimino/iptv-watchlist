@@ -3239,6 +3239,9 @@ export const FILES={
  "match-hint.mjs": {
   "suite": "core"
  },
+ "mcp-admin-reads.mjs": {
+  "suite": "core"
+ },
  "mcp-ops-tools.mjs": {
   "suite": "core"
  },
