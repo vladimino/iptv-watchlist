@@ -109,13 +109,17 @@ assert.deepEqual(await finished(fact({kind:'watched',value:1,source:'owner',at:L
  const {env,file}=world(viewing(DAY,LATER),{ids:['one','two']});reset();
  await ctx.clearFinishedStartedMarks(env,{now:NOW});
  assert.deepEqual(marks(file).map(row=>[row.id,row.started,row.started_at===null]),[['one',0,true],['two',1,false]]);
- assert.deepEqual(journal().map(event=>[event.type,event.film.id]),[['unstarted','one']]);
+ assert.deepEqual([journal(),marks(file)[0].last_event_json],[[],null],'no Event and no witness that could publish one');
  await ctx.clearFinishedStartedMarks(env,{now:NOW});
- assert.equal(journal().length,1,'a repeat writes nothing');
+ assert.equal((await call('POST',{id:'one',started:false},env)).status,200);
+ assert.equal(journal().length,0,'neither a repeat of the tick nor of the removal publishes one');
+ assert.equal((await call('POST',{id:'one',started:true,finished:true},env)).status,400);
  // A new mark over the same facts survives.
  assert.equal((await call('POST',{id:'one',started:true},env)).status,200);
  await ctx.clearFinishedStartedMarks(env,{now:Date.now()});
  assert.equal(marks(file)[0].started,1,'pressed again: the earlier viewing does not clear it');
+ assert.equal((await call('POST',{id:'one',started:false},env)).status,200);
+ assert.deepEqual(journal().map(event=>event.type).sort(),['started','unstarted'],'the manual button keeps its Events');
 }
 {
  const {env,file}=world(fact({source:'owner',at:LATER}));
@@ -125,7 +129,8 @@ assert.deepEqual(await finished(fact({kind:'watched',value:1,source:'owner',at:L
  const report=await backfill({all:async(text,params)=>(await env.DB.prepare(text).bind(...params).all()).results},{});
  assert.deepEqual([report.apply,report.films.map(item=>item.id)],[false,['one']]);
  assert.equal(marks(file)[0].started,1,'the dry run writes nothing');
- const applied=await backfill({all:async(text,params)=>(await env.DB.prepare(text).bind(...params).all()).results},{apply:true,unmark:async id=>{assert.equal((await call('POST',{id,started:false},env)).status,200);}});
+ const applied=await backfill({all:async(text,params)=>(await env.DB.prepare(text).bind(...params).all()).results},{apply:true,unmark:async id=>{assert.equal((await call('POST',{id,started:false,finished:true},env)).status,200);}});
+ assert.equal(journal().length,0,'the one-off backfill path writes no Event');
  assert.deepEqual([applied.cleared,applied.failed,marks(file)[0].started],[['one'],[],0]);
 }
 assert.throws(()=>parseArgs(['--apply']),/usage/);
