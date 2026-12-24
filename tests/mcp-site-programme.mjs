@@ -103,6 +103,7 @@ const listed=answer=>{assert.equal(answer.refused,undefined,JSON.stringify(answe
  assert.equal((await call('programme_search',{after:'22:00',cursor:held.nextCursor})).refused.error,'invalid_arguments','a cursor of another query');
 }
 
+assert.equal(sha(),before,'the reads left the database byte for byte unchanged');
 // ---- favourite channels (AIR-1125): the read tool, the admin action and the programme filter ----
 {
  const run=confirmation=>call('admin_execute',{action:'channel_favourite',step:'run',confirmation});
@@ -113,6 +114,7 @@ const listed=answer=>{assert.equal(answer.refused,undefined,JSON.stringify(answe
  assert.deepEqual(await call('favourite_channels_get'),{total:0,channels:[],nextCursor:null});
  assert.deepEqual(listed(await call('programme_search',{after:'21:00',favouritesOnly:true})),[]);
  assert.deepEqual(await call('admin_preview',{action:'channel_favourite',channelId:'ch2'}),{httpStatus:200,channelId:'ch2',favourite:false,addedAt:null,name:'Row ch2',inProgramme:true});
+ assert.equal(sha(),before,'the favourite reads and the first preview write no database row');
  const unchangedSha=sha();await confirm('ch2','add');assert.equal(sha(),unchangedSha,'confirm writes no database row');
  const added=await change('ch2','add');
  assert.deepEqual([added.done.outcome,added.done.favourite,added.done.readback.favourite],['applied',true,true]);

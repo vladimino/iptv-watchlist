@@ -1,6 +1,6 @@
 # Favourite channels (`channel-favourites/1`)
 
-The owner's favourite channels of «Программа» ([ADR 0294](../../adr/0294-owner-favourite-channels-on-the-programme-section.md), `src/channel-favourites.js`). Stored in `channel_favourite` (migration 0102, [schema](../data/d1-schema.md#favourite-channels-migration-0102)), keyed by the XMLTV channel id; presence of a row is membership. The routes sit behind the Worker's owner-only Access application, are called by no Scheduled Task. The sidebar category and the star of ADR 0294 on `/guide` use these routes.
+The owner's favourite channels of «Программа» ([ADR 0294](../../adr/0294-owner-favourite-channels-on-the-programme-section.md), `src/channel-favourites.js`). Stored in `channel_favourite` (migration 0102, [schema](../data/d1-schema.md#favourite-channels-migration-0102)), keyed by the XMLTV channel id; presence of a row is membership. The routes sit behind the Worker's owner-only Access application and are called by no Scheduled Task. The sidebar category and the star of ADR 0294 on `/guide` use these routes.
 
 ## Read
 

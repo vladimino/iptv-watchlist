@@ -282,7 +282,7 @@ A repeat of a lid re-check run that has not settled makes progress and may ask L
 
 | Action | Preview arguments | Confirm arguments | Compare-and-swap at run |
 | --- | --- | --- | --- |
-| `channel_favourite` | `channelId` | `channelId`, `favouriteOperation` (`add`, `remove`) | a fresh read: a membership already as asked is `noop` without a write; removed and added again since the confirmation is `stale_state` |
+| `channel_favourite` | `channelId` | `channelId`, `favouriteOperation` (`add`, `remove`) | a fresh read: a membership already as asked is `noop` without a write; removed and added again since the confirmation is `stale_state`. For `add` the confirmed state is "absent", so a channel added and removed again since the confirmation is not detected and is added |
 
 The id is the one `programme_search` returns. As on the route, it is not checked against the guide; the preview shows `name` and `inProgramme` so a mistyped id is visible before `confirm`. Refusals: `invalid_channel`, `no_change`, `stale_state`, `channel_favourites_unavailable`. The fresh read and the write are two statements: the write is an idempotent set-state, so a simultaneous change from the site can only be overwritten by the confirmed state.
 
