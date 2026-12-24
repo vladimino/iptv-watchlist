@@ -6,7 +6,6 @@ import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import {retryFingerprint} from '../src/domain/letterboxd-rated-admission.js';
-import {putOwned} from '../src/ratings-d1.js';
 import {d1Standin} from './d1-standin.mjs';
 import {loadArchiveWorker} from './fixtures/letterboxd-archive-worker.mjs';
 import {exportArchive} from './fixtures/letterboxd-archive.mjs';
@@ -274,7 +273,7 @@ vm.runInContext(fs.readFileSync('src/admin/letterboxd-archive-view.js', 'utf8'),
   assert.equal(await one('Old1', 'Invented Alpha', 'movie', '1'), 'ledger_candidate_differs');
 }
 
-// 3. An open ratings marker is the fact the preview compares. R2 is not a fallback, and a held marker is refused (ADR 0162).
+// 3. An open or held ratings marker never falls back to the R2 fact (ADR 0162); the relational comparison after the Stage A flip (previewArchiveFacts) is checked by tests/personal-stage-a-link-fence.mjs.
 {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'iptv-air-340-'));
   const file = path.join(root, 'ratings.sqlite');
@@ -286,15 +285,14 @@ vm.runInContext(fs.readFileSync('src/admin/letterboxd-archive-view.js', 'utf8'),
   const r2Record = {...Facts.emptyRecord('tmdb-55', {letterboxd: 'aa', tmdb: '55'}), rating: await Facts.observation({factKey: 'tmdb-55', fact: 'rating', value: 2, observedAt: '2026-01-01T00:00:00.000Z', source: 'letterboxd_films_list', sourceRef: 'seed'}), watched: await Facts.observation({factKey: 'tmdb-55', fact: 'watched', value: true, observedAt: '2026-01-01T00:00:00.000Z', source: 'letterboxd_films_list', sourceRef: 'seed'})};
   put(Facts.FACTS_KEYS.links, {'letterboxd:aa': 'tmdb-55', 'tmdb:55': 'tmdb-55'});
   put(Facts.recordKey('tmdb-55'), r2Record);
-  const d1Record = {...Facts.emptyRecord('tmdb-55', {letterboxd: 'aa', tmdb: '55'}), rating: await Facts.observation({factKey: 'tmdb-55', fact: 'rating', value: 5, observedAt: '2026-10-25T00:00:00.000Z', source: 'letterboxd_films_list', sourceRef: 'seed'}), watched: await Facts.observation({factKey: 'tmdb-55', fact: 'watched', value: true, observedAt: '2026-10-25T00:00:00.000Z', source: 'letterboxd_films_list', sourceRef: 'seed'})};
-  assert.equal((await putOwned(env, Facts.FACTS_KEYS.links, null, {'letterboxd:aa': 'tmdb-55', 'tmdb:55': 'tmdb-55'})).owned, true);
-  assert.equal((await putOwned(env, Facts.recordKey('tmdb-55'), null, d1Record)).owned, true);
   db.sql('UPDATE ratings_domain_authority SET generation=4');
   const bytes = exportArchive([{code: 'aa', name: 'Rated Absent', year: 1999, rating: 4}]);
   calls = []; resetCache();
   const open = await preview(bytes);
   assert.equal(open.status, 200, JSON.stringify(open.body));
-  assert.equal(open.body.details.heldNewer.rows.find(row => row.code === 'aa').outcomes.rating, 'older', 'the open D1 fact is newer than the archive');
+  // AIR-1039: the D1 Ratings documents are gone, and this context carries no Stage A comparison: an open D1 marker leaves the row unverified, never compared with the stale R2 copy.
+  const openRow = open.body.details.unverified.rows.find(row => row.code === 'aa');
+  assert.deepEqual([openRow.held, openRow.outcomes.rating, open.body.details.heldNewer.total], ['links_unavailable', 'unverified', 0]);
   assert.equal(calls.some(call => call === 'get:' + Facts.recordKey('tmdb-55')), false, 'an open marker does not read the R2 fact');
   assert.equal(calls.some(call => call === 'get:' + Facts.FACTS_KEYS.links), false);
   assert.equal(net.calls.length, 0);
