@@ -3914,6 +3914,9 @@ export const FILES={
  "started-d1.mjs": {
   "suite": "core"
  },
+ "started-finished-d1.mjs": {
+  "suite": "core"
+ },
  "started-display-title.mjs": {
   "suite": "core"
  },

@@ -460,6 +460,9 @@ writeAtomic('dist/server/index.js',[
  scoped('src/watchlist-d1.js','WatchlistD1'),
  personalConsumerBundle(),
  scopedImports('src/prediction-d1.js','PredictionD1','const {writerGuardStatement,commitHeadStatement,eventStatements}=PredictionMigrationControl;'),
+ scopedImports('src/started-finished-d1.js','StartedFinished','const {database,many}=FilmPersonAuthority;\n'+
+  'const {readPersonalConsumerAuthority}=PersonalConsumers;\n'+
+  'const {listMarks}=StartedD1;'),
  scopedImports('src/person-film-facts.js','PersonFilmFacts','const {database,many,one}=FilmPersonAuthority;\n'+
   'const {readPersonalConsumerAuthority,readPersonalConsumerTerms}=PersonalConsumers;\n'+
   'const {readAvailabilityByFilm,readAvailabilityWindow}=AvailabilityReader;'),

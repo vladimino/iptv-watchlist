@@ -249,7 +249,7 @@ let measured=null;
   const hits=names.filter(name=>new RegExp('\\b'+name+'\\b').test(text));
   if(hits.length)readers[file]=hits.sort();
  }
- assert.deepEqual(Object.keys(readers).sort(),['src/canonical-letterboxd-claim.js','src/catalog-enrichment-drain.js','src/film-admission.js','src/film-anticipation.js','src/film-search-reader.js','src/letterboxd-facts.js','src/person-film-facts.js','src/published-epg.js','src/ratings-d1.js','src/watchlist-d1.js'],'the Worker modules that probe a G1 object: '+JSON.stringify(readers));
+ assert.deepEqual(Object.keys(readers).sort(),['src/canonical-letterboxd-claim.js','src/catalog-enrichment-drain.js','src/film-admission.js','src/film-anticipation.js','src/film-search-reader.js','src/letterboxd-facts.js','src/person-film-facts.js','src/published-epg.js','src/ratings-d1.js','src/started-finished-d1.js','src/watchlist-d1.js'],'the Worker modules that probe a G1 object: '+JSON.stringify(readers));
  assert.deepEqual(readers['src/canonical-letterboxd-claim.js'],['personal_stage'],'the claim gate reads only the Stage A marker');
  assert.deepEqual(readers['src/catalog-enrichment-drain.js'],['personal_viewing'],'ADR 0281: the drain addresses Diary Films by their viewing rows, read-only; an unreadable table selects nothing');
  assert.deepEqual(readers['src/film-admission.js'],['personal_stage'],'ADR 0274: the lid-only admission batch asserts the Stage A flip');
@@ -259,6 +259,7 @@ let measured=null;
  assert.deepEqual(readers['src/person-film-facts.js'],['personal_fact'],'ADR 0271: the watched predicate of the public Person reads; the Stage A marker and the per-Film facts come through src/personal-consumers.js');
  assert.deepEqual(readers['src/published-epg.js'],['personal_fact','personal_stage'],'G5 Finds consumed SQL uses personal_fact after Stage A open');
  assert.deepEqual(readers['src/ratings-d1.js'],['personal_fact','personal_stage'],'slice fence plus G5 overlayFactView');
+ assert.deepEqual(readers['src/started-finished-d1.js'],['personal_fact','personal_rating_history','personal_stage','personal_viewing'],'the facts that finish a «Начал просмотр» mark, behind the Stage A and B markers; read-only');
  assert.ok(readers['src/watchlist-d1.js'].every(name=>name.startsWith('watchlist_listing_')),'the publisher reads only the I7 objects');
  const build=fs.readFileSync('build.mjs','utf8');
  assert.match(build,/personal-facts\.js/,'Stage A facts are bundled and stay inert until the marker is open');
