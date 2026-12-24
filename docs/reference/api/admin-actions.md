@@ -276,6 +276,18 @@ A repeat of a lid re-check run that has not settled makes progress and may ask L
 - a channel import whose arguments do not fit the 64 KiB MCP request (`/admin/channels`);
 - the one Letterboxd step that uploads the ZIP, the one-press import `POST /api/admin/letterboxd-archive/import` ([ADR 0292](../../adr/0292-letterboxd-archive-import-is-one-server-side-job.md)), to which no confirmation step is added. That import has no other write step; its `GET` job state is not published over MCP yet;
 
+### «Особо жду» bell (AIR-1124)
+
+`anticipated_bell` (`src/mcp-tools/owner-anticipated.js`) is an owner action outside `/api/admin/` (owner decision of 25 December 2026). It writes through `setAnticipationVisible`, the writer of [`POST /api/anticipated`](anticipated.md#write), so a change publishes the same Event in the same batch.
+
+| Stage | Arguments | Answer |
+| --- | --- | --- |
+| preview | `bellFilmId` (`tmdb_<n>`, `tmdb_tv:<n>`, Letterboxd id or `film:<id>`) | `filmId`, `anticipated`, `subscribedAt` |
+| step `confirm` | `bellFilmId`, `bell` (`on`, `off`), `idempotencyKey` | a confirmation of that Film and its current state, valid 10 minutes |
+| step `run` | `confirmation` | the state after the write and a readback |
+
+Refusals: `invalid_request`, `film_not_in_catalog`, `anticipated_unavailable` (also while the list is unreadable), `confirmation_expired`, and `state_changed` when the bell is no longer in the confirmed state and not already in the requested one, or a merge moved the Film. Repeating an executed `run` answers the current state with `replayed: true` and writes nothing, so it never undoes a later click. Compensation is the opposite `bell`.
+
 ### Stored confirmations: owner and retention
 
 `admin/actions/mcp/v1/<idempotencyKey>.json` is owned by the framework (`src/mcp-admin-actions.js`), which alone writes and reads it: one object per successful confirm, with the action, arguments, issued confirmation and, for framework-issued ones, `executedAt`. It is owner action data, not a projector input or a domain authority. There is no expiry or automatic deletion: objects are kept as the replay and audit record. Deleting them is a separate owner-approved operation; after deletion a `run` answers `confirmation_missing`, and no applied write is reverted.

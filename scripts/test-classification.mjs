@@ -3247,6 +3247,10 @@ export const FILES={
  "mcp-admin-actions.mjs": {
   "suite": "core"
  },
+ "mcp-anticipated.mjs": {
+  "suite": "core",
+  "note": "AIR-1124: the «Особо жду» read and bell action of /mcp/site through the built Worker: Event, replay, stale and expired confirmations, unavailable is never empty."
+ },
  "mcp-admin-subjects.mjs": {
   "suite": "core"
  },
