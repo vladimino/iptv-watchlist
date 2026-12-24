@@ -182,11 +182,11 @@ On acceptance, register H1, the S9/S10 extension and the AIR-902 rebuild on thei
 
 ## Amendment 1 (Accepted, AIR-1039): the writer and the owner correction have no tool
 
-**Status:** Proposed 2026-12-24. No Product Owner decision; the clauses below are not changed until one is recorded here and in the [registry](README.md).
+**Status:** Accepted 2026-12-24. **Approval source:** [Product Owner decision, recorded by the Controller](https://github.com/vladimino/iptv-watchlist/pull/2193#issuecomment-8043871426).
 
 **Problem.** [PR #2110](https://github.com/vladimino/iptv-watchlist/pull/2110) (AIR-1039, commit `0e929ed5`) deleted the whole tooling of `historical_inferred_v1`: planner, writer, runner and the correction of decision 7 (see the [retired runbook](../runbooks/historical-inferred-claims.md)). This record still describes them as available. The claims are live: the [H3 apply of 2026-12-15](../evidence/d1-migration/air-930-h3-apply-2026-12-15.md) wrote and verified 1,785 pairs.
 
-**Decision (proposed).** Accept that the rule is closed to writing and that a wrong accepted pair has no correction path. Build no replacement now.
+**Decision.** Accept that the rule is closed to writing and that a wrong accepted pair has no correction path. Build no replacement now.
 
 1. **No tool, no longer in force as operations:** the planner and write of decisions 2 and 3 (no further pair can be accepted); the H1 to H3 delivery steps and the AIR-902 rebuild mechanism of decision 8 as something to run again; decision 7 points 0 to 2 (pin, claim removal, scoped withdrawal of the accepted row). Decision 9's amendment of ADR 0215 decision 5 therefore has no executor: the claim survives.
 2. **Still in force:** the read projection of decision 4 (`acceptedHistorical`, `identityAccepted`), including its reading of any stored withdrawal; every identity veto and the ADR 0184/AIR-624 reduction; the limits of decisions 1 and 5 (historical class only, never a new or live inference, never upstream proof); the refusals of ADR 0241. Claims, evidence rows, receipts, provenance and Personal facts stay. Consumer (2) was already removed by [ADR 0295](0295-retire-the-separate-letterboxd-claim-producer.md).
