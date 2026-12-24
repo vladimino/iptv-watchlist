@@ -352,7 +352,11 @@ const GuidePage = (() => {
     }
     // The chosen channel stays named above the feed, whatever the tree shows.
     const title = $('.guide-channel-name');
-    if (title.textContent !== (info?.name || '')) title.textContent = info?.name || '';
+    // Only a name the index holds: before it, and for an unknown channel, there is no heading rather than an internal id.
+    const named = channel && index ? (index.channels.find(item => String(item.channelId) === channel)?.name
+      || (String(index.selected?.channelId) === channel ? index.selected.name : '')) || '' : '';
+    if (title.textContent !== named) title.textContent = named;
+    title.hidden = !named;
     paintFilters();
     const toggle = $('.guide-toggle');
     toggle.setAttribute('aria-expanded', String(panelOpen));
