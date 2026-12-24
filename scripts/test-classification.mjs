@@ -534,6 +534,9 @@ export const FILES={
  "canonical-person-name-link-rearm.mjs": {
   "suite": "core"
  },
+ "original-title-g2-rearm.mjs": {
+  "suite": "core"
+ },
  "canonical-person-name-link-tv.mjs": {
   "suite": "core"
  },
@@ -3579,6 +3582,9 @@ export const FILES={
  "prediction-shadow-backfill.mjs": {
   "suite": "core",
   "note": "AIR-888 (ADR 0245 P8 offline preparation): the dormant shadow backfill operator protocol (pinned snapshot token, owner envelopes, complete-group journal consumption with a persisted ack) on the real 0064/0068 schema; AIR-924 adds the staged unnumbered ack carrier (populated-predecessor preservation, bypass triggers, applied-vector cost measured as VM-step relations, three-stream resume). Counts are asserted as relations, no wall-clock or ceiling."
+ },
+ "prediction-shadow-interim-parity.mjs": {
+  "suite": "core"
  },
  "prediction-shadow-operator.mjs": {
   "suite": "core",
