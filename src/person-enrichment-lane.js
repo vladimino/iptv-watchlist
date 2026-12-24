@@ -4,7 +4,7 @@
 //   peek      the next due unit per class (live: cohorts live and new, background: history), by the indexed due selection;
 //   run       ONE unit through stepWork and the production writer port, with the production reader;
 //   ai        one eligible batch through stepAi, only when the caller injected a runner (`src/worker.js` passes the native Workers AI runner, null without the `AI` binding).
-import {readScope,runnableSignals,consumeSignal,dueWork,demotedSignals} from './person-enrichment-store.js';
+import {readScope,runnableSignals,consumeSignal,dueWork,signalsOfPersons} from './person-enrichment-store.js';
 import {stepWork,stepAi} from './person-enrichment-producer.js';
 import {commitPersonEnrichment} from './person-enrichment-writer.js';
 import {settlePersonReceipts} from './canonical-person-owner-editor.js';
@@ -40,9 +40,9 @@ export async function setPersonExecutor(env,{on,by,at,expected}){
 export async function consumeSignals(env,{scope,generation,leaseId,now,canStart,limit=50}){
  return consumeList(env,{signals:await runnableSignals(env,{now,limit}),generation,leaseId,now,canStart});
 }
-// AIR-1003: the pending signals of the demoted Persons, ahead of the FIFO inbox.
-export async function consumeDemoted(env,{ids,generation,leaseId,now,canStart,limit}){
- return consumeList(env,{signals:await demotedSignals(env,{ids,now,limit}),generation,leaseId,now,canStart});
+// The pending signals of the given Persons, ahead of the FIFO inbox (ADR 0287 priority).
+export async function consumeSignalsOf(env,{ids,generation,leaseId,now,canStart,limit}){
+ return consumeList(env,{signals:await signalsOfPersons(env,{ids,now,limit}),generation,leaseId,now,canStart});
 }
 async function consumeList(env,{signals,generation,leaseId,now,canStart}){
  let consumed=0;
@@ -84,7 +84,7 @@ async function aiFacts(env,{personId,planEpoch,cohort}){
  for(const state of await many(database(env),"SELECT source,status FROM person_enrichment_state WHERE person_id=? AND part='name' AND source IN ('tmdb','wikidata')",[personId]))lookups[state.source]=state.status==='complete'||state.status==='complete_with_gaps'?'done':state.status==='not_applicable'?'absent':'pending';
  return {personId,cohort,effective:person.effective,keys:person.keys,lookups,original:person.original,aliases:[],revision:person.revision,parentEpoch:Number(planEpoch),planEpoch:Number(planEpoch)};
 }
-// `ids` (AIR-1003): the same selection over these Persons only, and by default only over the ones that still have no external name (`unnamed:false`, ADR 0287: a Latin external name still asks).
+// `ids`: the same selection over these Persons only (ADR 0287 priority).
 // A Person with a sufficient external name is left out in SQL (the producer would refuse them every time, `sufficient_name`). The predicate is deliberately no wider than the shared name policy: a Russian, value-bound,
 // verified TMDB or Wikidata source row of a member record. An unverified, Latin or dictionary-era name does not exclude; a reviewed owner name is left to the producer. `until` bounds the wrapped part of one walk.
 const proofText=path=>`json_type(l.provenance_json,'${path}')='text' AND trim(json_extract(l.provenance_json,'${path}'))<>''`;
@@ -92,8 +92,8 @@ const NAMED_SQL=`EXISTS (SELECT 1 FROM person_record r CROSS JOIN person_localiz
   AND ((l.source='wikidata' AND json_extract(l.provenance_json,'$.kind')='ru_label') OR (l.source='tmdb' AND json_extract(l.provenance_json,'$.kind') IN ('ru_translation','aka')))
   AND json_extract(l.provenance_json,'$.language')='ru' AND json_extract(l.provenance_json,'$.languageBasis')='explicit' AND trim(json_extract(l.provenance_json,'$.languageValue'))=trim(l.value) AND l.value GLOB '*[А-Яа-яЁё]*'
   AND ${proofText('$.proof.key')} AND ${proofText('$.proof.responseDigest')})`;
-export async function aiPage(env,{now,after=null,until=null,limit=AI_PAGE,ids=null,unnamed=true}){
- const only=ids?` AND p.person_id IN (SELECT value FROM json_each(?))${unnamed?" AND NOT EXISTS (SELECT 1 FROM person_localization_source l WHERE l.person_id=p.person_id AND l.source IN ('tmdb','wikidata'))":''}`:'';
+export async function aiPage(env,{now,after=null,until=null,limit=AI_PAGE,ids=null}){
+ const only=ids?' AND p.person_id IN (SELECT value FROM json_each(?))':'';
  const rows=await many(database(env),`SELECT p.person_id,p.plan_epoch,p.cohort FROM person_enrichment_state p WHERE p.part='person' AND p.cohort='history' AND p.status='active' AND p.person_id>?${until===null?'':' AND p.person_id<=?'}
   AND NOT ${NAMED_SQL}
   AND NOT EXISTS (SELECT 1 FROM person_enrichment_state w WHERE w.person_id=p.person_id AND w.part='name' AND w.source IN ('tmdb','wikidata') AND w.status IN ('due','deferred_repair','needs_attention'))

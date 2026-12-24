@@ -18,6 +18,8 @@ About 200k `person_admitted` signals pending; about 2 Person units in 25 ticks; 
 
 Contract: [Catalog Enrichment](../../reference/domain/catalog-enrichment.md), "Person floor, admission share and demoted-first".
 
+**Later (2026-12-24):** the temporary demoted-first priority described below was removed after its backlog drained (owner decision). The floor, the admission share, the outcome-guard index hint and the thrown-runner handling remain.
+
 ## With AIR-816
 
 [AIR-816](air-816-person-admission-bound-2026-12-22.md) merged first and bounds Person signal admission while Film work is due; this change uses that bound and adds no other. A floor of 5 units wholly ahead of the Film pick left no Film in the first slice of the AIR-816 model, so only one floor unit runs ahead of the step's first Film and the rest follow it. A step that its first Film ends therefore guarantees one Person unit, not five. The AIR-816 test passes unchanged: 1, 3, 3, 3 Films per slice and 1, 8, 8, 8 Person units.
