@@ -94,8 +94,9 @@ export function activationStatements({programmeRunId}={}){
   "UPDATE published_epg_authority SET mode='d1', cutover='open' WHERE id=1",
   "UPDATE event_authority SET mode='d1', generation=1, switched_at='"+LOCAL_AT+"' WHERE id=1",
  ];
- // Personal facts are served from the relational rows only, once Stage A is open at its flip generation.
- statements.push("INSERT INTO personal_stage (stage,state,generation,flip_generation,updated_at) VALUES ('A','open',1,1,'"+LOCAL_AT+"')");
+ // Personal facts are served from the relational rows only, once Stage A is open at its flip generation;
+ // the Diary (B) and control (C) records likewise.
+ statements.push("INSERT INTO personal_stage (stage,state,generation,flip_generation,updated_at) VALUES "+['A','B','C'].map(stage=>"('"+stage+"','open',1,1,'"+LOCAL_AT+"')").join(','));
  if(programmeRunId)statements.push({sql:"UPDATE discovery_authority SET mode='d1', cutover='open', programme_run_id=?, published_programme_run_id=? WHERE id=1",params:[programmeRunId,programmeRunId]});
  return statements;
 }
@@ -313,7 +314,7 @@ export async function startedRowsFromBucket(bucket){
 // The D1 input of a private snapshot store: a local SQL file of INSERT statements the operator provides (`d1Sql` in .local-dev.json, an absolute path). Only the
 // tables a snapshot cannot supply are accepted, only INSERT, and nothing here can touch a marker, a schema or another table. The input must hold an active
 // prediction profile and ratings rows, so an empty or missing domain is refused instead of being served as healthy.
-export const OPERATOR_TABLES=['personal_fact','film_external_id','ratings_document','prediction_profile','prediction_fingerprint','prediction_pointer','prediction_lineage'];
+export const OPERATOR_TABLES=['personal_fact','film_external_id','prediction_profile','prediction_fingerprint','prediction_pointer','prediction_lineage'];
 const REQUIRED_TABLES=['prediction_profile','personal_fact'];
 function splitDataStatements(text){
  const out=[];

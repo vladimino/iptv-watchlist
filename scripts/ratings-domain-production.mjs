@@ -18,7 +18,7 @@ import {createReadOnlyClient, readCredentials} from './r2-snapshot-export.mjs';
 export const PRODUCTION_ACCOUNT_ID='8d9331889a693d328ef306692adf9d24';
 export const PRODUCTION_DATABASE_ID='3fba0e0a-44e9-4a3a-a7ba-edaee6bcafcb';
 export const PRODUCTION_DATABASE_NAME='iptv';
-export const RATINGS_TABLES=['ratings_domain_authority','ratings_domain_cas','ratings_document','ratings_view'];
+export const RATINGS_TABLES=['ratings_domain_authority','ratings_domain_cas'];
 const PREREQUISITE=['prediction_domain_authority','prediction_domain_cas','prediction_profile','prediction_fingerprint','prediction_pointer','prediction_lineage','prediction_queue','prediction_lease','prediction_run','prediction_domain_intent','published_epg_authority','published_epg_cas','published_epg_generation','published_epg_document','published_epg_member','published_epg_show','published_epg_stage','published_epg_stage_chunk','published_epg_stage_row'];
 const MIGRATION_PATH=path.join(path.dirname(fileURLToPath(import.meta.url)),'../migrations/0010_ratings_authority.sql');
 const PRODUCTION_R2_ENDPOINT='https://'+PRODUCTION_ACCOUNT_ID+'.r2.cloudflarestorage.com';

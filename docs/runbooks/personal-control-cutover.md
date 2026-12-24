@@ -1,5 +1,7 @@
 # Personal G3 Stage C: delta catch-up, parity and the atomic flip (ADR 0246, AIR-912)
 
+> **Retired (AIR-1039). Historical record only; do not run anything on this page.** Stages A, B and C are flipped, so the freeze, package, import, catch-up and flip code this page describes (the `personal-*` modules under `src/` and their operator scripts, except the planner `src/personal-baseline.js` and its dry run) was removed. The text and the code remain in git history.
+
 **Status: the G3 flip procedure on this page is historical preparation. This page does not authorize a flip, an import, or a schema apply.** After Stage C is open, the Worker route in `src/personal-stage-c-route.js` writes the I5b control rows and does not write the fenced legacy documents. Numbered migrations 0089 (`working_json`) and 0090 (`personal_import_chunk_candidates`) were assigned and applied to production D1 on 21 Dec 2026; do not re-apply. A deploy does not apply migrations. See [the historical 0089/0090 apply plan](personal-stage-c-schema-0089-0090-apply.md). Stages A and B are not updated by this route.
 
 Contract: [ADR 0246](../adr/0246-personal-facts-are-d1-native-relational-facts-by-film-id.md) decisions 6.1 C, 6.2–6.4, 10 and 14. The delta rules are [G2 §6](personal-control-import.md#6-delta-to-g3-verified-nothing-applied). The G2 import this catch-up sits on is [AIR-911](personal-control-import.md) (code-only; the live import is a later holdpoint of this card, not executed here).

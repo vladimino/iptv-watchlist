@@ -31,9 +31,6 @@ const R=(value,at,source,extra)=>obs(KEY,'rating',value,at,source,extra);
  assert.match(archive,/PersonalConsumerExits\.checkPreviewToken/);
  assert.equal(/DROP TABLE ratings_/.test(ratings+a+b+c+worker),false,'no physical DROP here');
  assert.equal(/DELETE FROM ratings_document WHERE key IN/.test(ratings+a+b+c+worker),false,'no bulk Personal-key DELETE here');
- assert.ok(fs.readFileSync('src/personal-baseline-stage-a-cutover.js','utf8').includes("UPDATE ratings_domain_authority SET generation=generation+1"),'G3 A flip SQL stays');
- assert.ok(fs.readFileSync('src/personal-diary-cutover.js','utf8').includes("UPDATE ratings_domain_authority SET generation=generation+1"),'G3 B flip SQL stays');
- assert.ok(fs.readFileSync('src/personal-control-cutover.js','utf8').includes("UPDATE ratings_domain_authority SET generation=generation+1"),'G3 C flip SQL stays');
 }
 
 {
@@ -45,4 +42,4 @@ const R=(value,at,source,extra)=>obs(KEY,'rating',value,at,source,extra);
  assert.equal(generation(w.file),0);
 }
 
-console.log('personal-g5-final: live bump retired; I6b handover/ZIP/view-index adopted; G3 flip SQL kept; no DROP');
+console.log('personal-g5-final: live bump retired; I6b handover/ZIP/view-index adopted; no DROP');

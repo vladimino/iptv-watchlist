@@ -1114,10 +1114,6 @@ export const FILES={
   "suite": "core",
   "note": "AIR-720 read-only tail inventory of events/items/ and events/pub/ for the post-switch check: complete bounded listing, deterministic digests, baseline comparison (added/removed/changed), tampered baselines refused, private exclusive files. Offline fake R2 list client; no D1."
  },
- "events-history-removal-queue-fetch.mjs": {
-  "suite": "core",
-  "note": "AIR-720 G3 fixed-key read-only removal-queue fetch of the Events history import operator: authority probe, identity re-verification, byte cap, strict validation, private exclusive out-file. Offline fake R2 read client and fake D1 reads."
- },
  "events-history-import-driver.mjs": {
   "suite": "core",
   "note": "AIR-795 driver: the dormant events-history-import-production operator over the delivered library on a scratch D1 and the in-memory R2 stand-in (argument gates, partial/resume sweeps, owner decisions, late object, parity/readiness). No production read or write."
@@ -1327,15 +1323,6 @@ export const FILES={
  "personal-control.mjs": {
   "suite": "core"
  },
- "personal-control-import.mjs": {
-  "suite": "core"
- },
- "personal-control-cutover.mjs": {
-  "suite": "core"
- },
- "personal-control-operator-bind.mjs": {
-  "suite": "core"
- },
  "personal-control-support.mjs": {
   "suite": "support",
   "note": "AIR-841 shared fixtures of the Personal Stage C control tests"
@@ -1349,28 +1336,10 @@ export const FILES={
  "personal-baseline.mjs": {
   "suite": "core"
  },
- "personal-baseline-import.mjs": {
-  "suite": "core"
- },
- "personal-baseline-retention.mjs": {
-  "suite": "core"
- },
  "personal-stage-c-route.mjs": {
   "suite": "core"
  },
  "personal-stage-b-route.mjs": {
-  "suite": "core"
- },
- "personal-stage-a-cutover.mjs": {
-  "suite": "core"
- },
- "personal-stage-a-operator-bind.mjs": {
-  "suite": "core"
- },
- "personal-stage-a-listing-bind.mjs": {
-  "suite": "core"
- },
- "personal-stage-a-recovered-cutover.mjs": {
   "suite": "core"
  },
  "personal-stage-a-retirement.mjs": {
@@ -1386,21 +1355,6 @@ export const FILES={
   "suite": "core"
  },
  "personal-diary.mjs": {
-  "suite": "core"
- },
- "personal-diary-import.mjs": {
-  "suite": "core"
- },
- "personal-diary-cutover.mjs": {
-  "suite": "core"
- },
- "personal-diary-recovered-cutover.mjs": {
-  "suite": "core"
- },
- "personal-diary-cutover-operator-bind.mjs": {
-  "suite": "core"
- },
- "personal-diary-production.mjs": {
   "suite": "core"
  },
  "personal-guards.mjs": {

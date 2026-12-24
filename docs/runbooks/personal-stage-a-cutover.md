@@ -1,5 +1,7 @@
 # Personal G3 Stage A: delta catch-up, parity and the atomic flip (ADR 0246, AIR-903)
 
+> **Retired (AIR-1039). Historical record only; do not run anything on this page.** Stages A, B and C are flipped, so the freeze, package, import, catch-up and flip code this page describes (the `personal-*` modules under `src/` and their operator scripts, except the planner `src/personal-baseline.js` and its dry run) was removed. The text and the code remain in git history.
+
 **Status: prepared offline. Nothing here has run against production, and this page authorizes none of it.** Legacy Ratings documents stay the only Personal authority until a separate owner L3 GO names this flip. Stages B and C are not part of it. Natural acceptance of the new writers is AIR-904, not this preparation.
 
 Contract: [ADR 0246](../adr/0246-personal-facts-are-d1-native-relational-facts-by-film-id.md) decisions 6.2–6.4, 7.1 and 14. The delta rules are [G2 §6](personal-baseline-import.md#6-delta-to-g3-verified-nothing-applied). The listing seal this flip requires is [AIR-901](watchlist-authority-d1.md).
