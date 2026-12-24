@@ -107,7 +107,7 @@ function adminPersonDetailView(result){
  };
 }
 async function loadAdminPersonFilmography(segment,options={}){
- const result=await adminCall(adminPersonPath(segment,'/filmography'),{limit:ADMIN_PERSON_FILM_PAGE,cursor:options.cursor||null},{fetch:options.fetch,signal:options.signal});
+ const result=await adminCall(adminPersonPath(segment,'/filmography'),{limit:options.limit||ADMIN_PERSON_FILM_PAGE,cursor:options.cursor||null},{fetch:options.fetch,signal:options.signal});
  if(result.error==='aborted')return {state:'aborted'};
  return adminPersonFilmographyView(result);
 }

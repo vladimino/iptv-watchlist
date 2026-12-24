@@ -8,7 +8,7 @@ import vm from 'node:vm';
 import {mergeWorld, A1, B1, C1, rev, exec, rows, q, AT} from './support/person-merge-fixture.mjs';
 import {ownerRouteHarness} from './support/person-owner-route-harness.mjs';
 import {d1Standin} from './d1-standin.mjs';
-import {personDetailVerdict} from '../src/person-detail-route.js';
+import {personDetailVerdict, personFilmographyResponse} from '../src/person-detail-route.js';
 
 const file = await mergeWorld({index: true});
 const h = ownerRouteHarness(file);
@@ -25,6 +25,8 @@ const api = ctx.api;
 const gets = [];
 const fetch = async (path, init = {}) => {
   const url = new URL(String(path), 'https://admin.test');
+  const films = url.pathname.match(/^\/api\/admin\/person-id\/(.+)\/filmography$/);
+  if (films) { const body = await personFilmographyResponse(h.env, films[1], url.searchParams); return {ok: true, status: 200, json: async () => body}; }
   const m = url.pathname.match(/^\/api\/admin\/person-id\/(.+)$/);
   if (m && (init.method ?? 'GET') === 'GET') { gets.push(decodeURIComponent(m[1])); const body = await read(decodeURIComponent(m[1])); return {ok: true, status: 200, json: async () => body}; }
   return h.fetch(path, init);
@@ -120,6 +122,12 @@ assert.equal(detail.verdict, 'found');
   assert.match(ui.html, /data-merge-pick-row/);
   await ui.press({'data-merge-act': 'merge-picked'});
   assert.match(ui.html, /data-merge-state="preview"/);
+  assert.match(ui.html, /этот человек «[^»]+» \((фильмы: |фильмы не прочитаны)[^)]*\)/, 'two people of one name are told apart');
+  assert.match(ui.html, /выбранный в поиске «[^»]+» \(/);
+  ui.state.pick = {personId: C1, name: 'Other'};
+  ui.mount.paint();
+  assert.doesNotMatch(ui.html, /data-merge-state="preview"/, 'a changed pick drops the preview of the former one');
+  assert.equal(ui.mount.state.input, null);
   ui.state.pick = null;
   for (const [partner, code] of [['person:nobody/zzz', 'partner_unavailable'], [A1, 'person_owner_input_invalid']]) {
     const slot = slotFor(fresh.person);
@@ -181,6 +189,12 @@ assert.equal(detail.verdict, 'found');
   assert.match(undo.html, /data-merge-code="undo_not_exact"/);
   assert.match(undo.html, /data-merge-blocker="merge_missing"/, 'the blockers of the route answer are rendered');
   void mount;
+}
+
+// 3c. Russian plural of the undo preview
+{
+  const text = count => api.adminPersonMergeEditor(detail.person, {phase: 'preview', ledger: {state: 'ready', items: []}, preview: {action: 'undo', effects: {restored: Array.from({length: count}, (_, i) => ({personId: 'p' + i}))}}}, {});
+  for (const [count, word] of [[2, 'человека'], [4, 'человека'], [5, 'человек'], [11, 'человек'], [12, 'человек'], [21, 'человек'], [22, 'человека']]) assert.match(text(count), new RegExp('Вернутся отдельно: ' + count + ' ' + word + '\\.'), String(count));
 }
 
 // 4. every typed refusal is a text; the 12 undo_not_exact blockers are each their own typed state; an unknown code is shown as the code
