@@ -66,7 +66,7 @@ assert.equal(JSON.parse(sql(full, "SELECT working_json FROM personal_sync_run WH
 
 {
  const chain = migrated();
- assert.equal(version(chain), 95);
+ assert.equal(version(chain), 97);
  assert.equal(hasWorking(chain), true);
 }
 

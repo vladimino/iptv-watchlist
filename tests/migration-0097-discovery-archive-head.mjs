@@ -1,14 +1,14 @@
-// AIR-1057: numbered 0097, the Discovery archive head columns, held in migrations/staged until 0096 is in the active chain.
+// AIR-1057: numbered 0097, the Discovery archive head columns.
 // Offline scratch sqlite only. Number 0097 assigned by the Product Owner on 23 Dec 2026. Assignment is not an apply GO. Not applied.
-// The predecessor is version 95 with the contract version set to 96: a stand-in for the absent 0096, not a model of its objects.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {migrated, sql} from './prediction-d1-flow-lib.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {migrationStatements} from '../scripts/published-epg-production.mjs';
+import * as Op from '../scripts/d1-migration-window-production.mjs';
 import {PROPOSED_DDL} from './support/discovery-archive-head.mjs';
 
-const M97 = fs.readFileSync('migrations/staged/0097_discovery_archive_head.sql', 'utf8');
+const M97 = fs.readFileSync('migrations/0097_discovery_archive_head.sql', 'utf8');
 const COLUMNS = ['archive_head_state', 'archive_manifest_id', 'archive_manifest_sha256', 'archive_revision'];
 const run = (file, text) => sqliteSync(['-bail', file], {input: text, encoding: 'utf8', maxBuffer: 1 << 28});
 const exec = (file, text) => { const r = run(file, text); if (r.status !== 0) throw new Error(r.stderr); };
@@ -19,6 +19,8 @@ const marker = file => sql(file, 'SELECT id, mode, cutover, programme_run_id, ge
 let copies = 0;
 const copyOf = file => { const target = file.replace(/\.sqlite$/, '-c' + (copies++) + '.sqlite'); fs.copyFileSync(file, target); return target; };
 
+assert.equal(Op.filePinned(Op.V96_MANIFEST[0], Buffer.from(M97)), true);
+
 // The statements the operator would send: the guard, the four columns of the reviewed design, the version step.
 const statements = migrationStatements(M97);
 assert.equal(statements.length, 6);
@@ -26,19 +28,20 @@ assert.deepEqual(statements.slice(1, 5), PROPOSED_DDL.trim().split('\n').map(lin
 assert.match(statements[0], /^INSERT INTO schema_contract \(id, version, note\)\nSELECT 0, 0, 'refused'/);
 assert.match(statements[5], /SET version = 97[\s\S]*WHERE id = 1 AND version = 96$/);
 
-const populated = migrated(95);
-exec(populated, `UPDATE schema_contract SET version=96 WHERE id=1;
-UPDATE discovery_authority SET mode='d1', cutover='open', programme_run_id='run-5', generation=41, published_programme_run_id='run-5' WHERE id=1;
+const populated = migrated(96);
+exec(populated, `UPDATE discovery_authority SET mode='d1', cutover='open', programme_run_id='run-5', generation=41, published_programme_run_id='run-5' WHERE id=1;
 INSERT INTO discovery_segment (source_key, programme_run_id, residence, r2_key, content_sha256, item_count) VALUES ('archive:imported','run-0','archive',NULL,'${'0'.repeat(64)}',0);`);
 
 const refuse = (file, label) => { const before = dump(file); assert.notEqual(run(file, M97).status, 0, label + ' aborts'); assert.equal(dump(file), before, label + ' leaves the database unchanged'); };
-refuse(copyOf(migrated(95)), 'version 95 (0096 missing)');
+refuse(copyOf(migrated(95)), 'version 95');
 for (const [label, statement] of [
   ['missing contract', 'DELETE FROM schema_contract;'],
   ['version 97 already', 'UPDATE schema_contract SET version=97 WHERE id=1;'],
   ['column already', 'ALTER TABLE discovery_authority ADD COLUMN archive_revision INTEGER;'],
   ['no-downgrade trigger missing', 'DROP TRIGGER schema_contract_no_downgrade;'],
   ['incomplete 0095', 'DROP TABLE film_anticipation;'],
+  ['0096 index missing', 'DROP INDEX film_personal_updated;'],
+  ['0096 column missing', 'DROP INDEX film_personal_updated; ALTER TABLE film DROP COLUMN personal_updated_at; CREATE INDEX film_personal_updated ON film (id);'],
   ['marker row missing', 'PRAGMA foreign_keys=OFF; DROP TABLE discovery_authority; CREATE TABLE discovery_authority (id INTEGER);'],
 ]) { const file = copyOf(populated); exec(file, statement); refuse(file, label); }
 
@@ -68,5 +71,7 @@ assert.equal(update("archive_head_state='d1', archive_revision=1"), 0, 'd1 with 
 assert.equal(update("archive_manifest_id='m', archive_manifest_sha256='" + 'a'.repeat(64) + "', archive_revision=2"), 0);
 refuse(copyOf(full), 'second apply');
 assert.notEqual(run(full, 'UPDATE schema_contract SET version=96 WHERE id=1;').status, 0, 'no downgrade');
+
+assert.equal(version(migrated(97)), 97);
 
 console.log('migration 0097 discovery archive head: refusals, populated marker preserved, constraints, defaults r2, no downgrade');

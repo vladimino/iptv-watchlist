@@ -948,6 +948,14 @@ export const FILES={
   "suite": "core",
   "note": "AIR-1015. Numbered 0094 Monitor control state: staged carrier equality, refusals (wrong predecessor, partial schema, repeat, missing trigger, incomplete 0093), no existing object changed, seed row, no downgrade. Assignment is not an apply GO."
  },
+ "d1-migration-window-v95.mjs": {
+  "suite": "core",
+  "note": "AIR-1035. The shared operator window v95 to v96 for numbered 0096 (film.personal_updated_at, assigned, not applied; 0095 must already be applied): pins and reference, status, one atomic apply, refusals before any write, lost-response classification."
+ },
+ "migration-0096-film-personal-updated-at.mjs": {
+  "suite": "core",
+  "note": "AIR-1035. Numbered 0096 film.personal_updated_at: refusals, no other object changed, no backfill, no downgrade. Assignment is not an apply GO."
+ },
  "d1-migration-window-v94.mjs": {
   "suite": "core",
   "note": "AIR-1047. The shared operator window v94 to v95 for numbered 0095 (film anticipation, assigned, not applied; 0094 must already be applied): pins and reference, status, one atomic apply, refusals before any write, lost-response classification."
@@ -956,9 +964,13 @@ export const FILES={
   "suite": "core",
   "note": "AIR-1047. Numbered 0095 film anticipation: refusals (wrong predecessor, partial schema, repeat, missing trigger, incomplete 0094), no existing object changed, constraints, no backfill, no downgrade. Assignment is not an apply GO."
  },
+ "d1-migration-window-v96.mjs": {
+  "suite": "core",
+  "note": "AIR-1057. The shared operator window v96 to v97 for numbered 0097 (Discovery archive head columns, assigned, not applied; 0096 must already be applied): pins and reference, status, one atomic apply, refusals before any write, lost-response classification."
+ },
  "migration-0097-discovery-archive-head.mjs": {
   "suite": "core",
-  "note": "AIR-1057. Numbered 0097 Discovery archive head columns, held in migrations/staged until 0096 is on main: design DDL equality, refusals (version 95, partial schema, repeat, missing trigger, table or marker row), populated marker preserved, constraints, defaults r2, no downgrade. Assignment is not an apply GO."
+  "note": "AIR-1057. Numbered 0097 Discovery archive head columns: design DDL equality, pin, refusals (version 95, partial schema, repeat, missing trigger, table, marker row or 0096 object), populated marker preserved, constraints, defaults r2, no downgrade. Assignment is not an apply GO."
  },
  "anticipation-events.mjs": {
   "suite": "core",

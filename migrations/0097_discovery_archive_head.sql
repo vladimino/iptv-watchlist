@@ -1,12 +1,11 @@
--- STAGED, NUMBERED 0097, NOT IN THE ACTIVE CHAIN, NOT APPLIED (AIR-1057; docs/reference/data/discovery-archive-head.md).
--- Schema v97: the four archive head columns of discovery_authority.
--- Number 0097 assigned by the Product Owner on 23 Dec 2026. 0096 belongs to another stream and is not on main.
--- The file stays here until 0096 is in the active chain: it follows a complete version 96 and the chain is contiguous.
--- At admission add the object checks of 0096 to the guard below, move the file to migrations/ and pin it in the window operator.
+-- Schema v97: the four archive head columns of discovery_authority (AIR-1057; docs/reference/data/discovery-archive-head.md).
+-- Number 0097 assigned by the Product Owner on 23 Dec 2026. Assignment is not an apply GO. Not applied.
 -- NEVER applied by a deploy. Applying it is a separate owner operation approval.
--- The first statement inserts a schema_contract row with id 0, which the id check rejects, unless the contract is exactly
--- version 96, the no-downgrade trigger exists, the table of 0095 exists, discovery_authority has its marker row and none of
--- the four columns exists. The version becomes 97 and never goes back.
+-- It follows a complete version 96 and refuses anything else before it changes an object: the first statement inserts a
+-- schema_contract row with id 0, which the id check rejects, unless the contract is exactly version 96, the no-downgrade
+-- trigger exists, the column and the index of 0096 and the table of 0095 exist, discovery_authority has its marker row and
+-- none of the four columns exists.
+-- The version becomes 97 and never goes back.
 -- Compatible additive: four columns on one existing row, constant defaults, no backfill; no runtime code reads or writes them.
 
 INSERT INTO schema_contract (id, version, note)
@@ -16,6 +15,8 @@ WHERE NOT (
  AND EXISTS (SELECT 1 FROM schema_contract WHERE id = 1 AND version = 96)
  AND EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = 'schema_contract_no_downgrade')
  AND EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'film_anticipation')
+ AND EXISTS (SELECT 1 FROM pragma_table_info('film') WHERE name = 'personal_updated_at')
+ AND EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'film_personal_updated')
  AND (SELECT COUNT(*) FROM discovery_authority WHERE id = 1) = 1
  AND NOT EXISTS (SELECT 1 FROM pragma_table_info('discovery_authority') WHERE name IN ('archive_head_state', 'archive_manifest_id', 'archive_manifest_sha256', 'archive_revision'))
 );

@@ -60,7 +60,7 @@ function template(kind,owner){
  // 'v67partial' is the full chain: the runs seed on it with both tables present, then drop one table (partialize) right before the writer under test.
  if(kind==='v67absent')sqlite(file,'DROP TABLE film_search_term;DROP TABLE film_search_sort');
  // 0095 (ADR 0285) adds merge statements unrelated to the search index; tests/film-anticipation.mjs covers them.
- if(kind!=='v59')sqlite(file,'DROP TABLE film_anticipation');
+ if(kind!=='v59')sqlite(file,'DROP TABLE film_anticipation;DROP INDEX film_personal_updated;ALTER TABLE film DROP COLUMN personal_updated_at');
  if(kind==='v59')assert.equal(rows(file,"SELECT COUNT(*) c FROM sqlite_master WHERE name IN ('film_search_term','film_search_sort')")[0].c,0,'v59 has no index tables');
  return templates[key]=file;
 }
@@ -200,7 +200,7 @@ for(const owner of ['d1','r2'])for(const name of Object.keys(allCalls)){
   sqlite(file,upTo.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'));
   sqlite(file,OPEN_ADMISSION);
   if(kind==='v67absent')sqlite(file,'DROP TABLE film_search_term;DROP TABLE film_search_sort');
-  if(kind!=='v59')sqlite(file,'DROP TABLE film_anticipation');
+  if(kind!=='v59')sqlite(file,'DROP TABLE film_anticipation;DROP INDEX film_personal_updated;ALTER TABLE film DROP COLUMN personal_updated_at');
   return admissionTemplates[kind]=file;
  };
  const sha=c=>c.repeat(64);
