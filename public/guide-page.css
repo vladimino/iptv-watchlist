@@ -91,6 +91,7 @@ div.guide-skeleton{border:1px solid var(--line);border-radius:10px}
 .guide-side[data-open=true]{display:flex;position:sticky;top:52px;z-index:4;width:auto;max-height:70dvh;overflow-y:auto;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:12px;margin-bottom:8px}
 .guide-side[data-open=true]>*{flex:none}
 .guide-filter button,.guide-ch,.guide-cat{min-height:44px}
+.guide-star{width:44px;height:44px}
 .guide-main{padding-top:0}
 .movie-card.guide-card{grid-template-columns:52px minmax(0,1fr);gap:6px 10px;padding:9px}
  .guide-card>.soon-badge{right:-6px}

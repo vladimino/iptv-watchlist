@@ -105,7 +105,7 @@ const GuidePage = (() => {
   const PARTIAL = new Set(['replay_not_complete', 'reference_less_run', 'unbound_rows', 'stale_binding', 'identity_fanout', 'channel_catalog_unavailable']);
   const CATEGORY_KEY = 'guide.categories', CHANNEL_KEY = 'guide.channel', FILTER_KEY = 'guide.filters', NONE = '';
   // ADR 0294: the owner's favourite channels. «Избранное» is a tree category under this key; FAVOURITE is also the row mark.
-  const FAVOURITES_URL = '/api/channel-favourites', FAVOURITES_CONTRACT = 'channel-favourites/1', FAVOURITE = '@favourites';
+  const FAVOURITES_URL = '/api/channel-favourites', FAVOURITES_CONTRACT = 'channel-favourites/1', FAVOURITE = '@favourites', FAVOURITES_TIMEOUT_MS = 10000;
   const FILTERS = [['watchlist', 'В Watchlist'], ['watched', 'Просмотрено']], CHOICES = [['all', 'Все'], ['yes', 'Да'], ['no', 'Нет']];
   const escape = value => String(value).replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
   const madrid = (ms, options) => new Intl.DateTimeFormat('ru', {timeZone: 'Europe/Madrid', ...options}).format(new Date(ms));
@@ -145,8 +145,8 @@ const GuidePage = (() => {
   }
   const $ = selector => root?.querySelector(selector);
 
-  async function getJson(url) {
-    const response = await fetch(url, {headers: {Accept: 'application/json'}});
+  async function getJson(url, options) {
+    const response = await fetch(url, {headers: {Accept: 'application/json'}, ...options});
     let body = null;
     try {body = await response.json();} catch {}
     if (!response.ok || !body) throw Object.assign(new Error('guide_read_failed'), {status: response.status, body});
@@ -318,13 +318,19 @@ const GuidePage = (() => {
     if (has(channel)) store(CHANNEL_KEY, channel);
   }
 
+  // A favourites request that does not answer in time is aborted, its body included: the read is then unavailable, the write failed.
+  async function bounded(run) {
+    const controller = new AbortController(), timeout = setTimeout(() => controller.abort(), FAVOURITES_TIMEOUT_MS);
+    try {return await run(controller.signal);} finally {clearTimeout(timeout);}
+  }
+
   // ADR 0294 decision 8: read on page load, on return to a visible tab and after each write. Only the latest read may answer, and none that a
   // write has overtaken. Anything but the contract means unavailable, never «not a favourite».
   async function readFavourites() {
     const turn = ++favouritesTurn;
     let next = null;
     try {
-      const body = await getJson(FAVOURITES_URL);
+      const body = await bounded(signal => getJson(FAVOURITES_URL, {signal}));
       if (body.contract === FAVOURITES_CONTRACT && Array.isArray(body.items) && body.items.every(item => typeof item?.channelId === 'string')) {
         next = new Set(body.items.map(item => item.channelId));
       }
@@ -359,7 +365,7 @@ const GuidePage = (() => {
     paint();
     let saved = false;
     try {
-      const response = await fetch(FAVOURITES_URL, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({channelId, favourite})});
+      const response = await bounded(signal => fetch(FAVOURITES_URL, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({channelId, favourite}), signal}));
       saved = response.ok;
     } catch {}
     saving = false;
@@ -375,10 +381,10 @@ const GuidePage = (() => {
     const shown = !!(channel && index && (named || on));
     star.hidden = !shown;
     const reason = ready ? '' : favouritesState === 'loading' ? 'Избранное загружается' : 'Избранное сейчас недоступно';
-    const label = reason || (on ? 'Убрать из избранного' : 'В избранное');
     star.textContent = on ? '★' : '☆';
-    star.title = label;
-    star.setAttribute('aria-label', label);
+    star.title = reason || (on ? 'Убрать из избранного' : 'В избранное');
+    // A toggle keeps one name and says its state by aria-pressed; without a known state the name is the reason.
+    star.setAttribute('aria-label', reason || 'Избранный канал');
     if (ready) star.setAttribute('aria-pressed', String(on)); else star.removeAttribute('aria-pressed');
     // aria-disabled, not disabled: a disabled button drops keyboard focus while its write is running.
     star.setAttribute('aria-disabled', String(!ready || saving));
