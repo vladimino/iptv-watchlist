@@ -386,6 +386,11 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
  async function seedArtifactWitness(passId,rows){
   for(let i=0;i<rows.length;i+=50)await db.batch(rows.slice(i,i+50).map(row=>db.prepare('INSERT INTO film_prediction_shadow_artifact(pass_id,film_id,holder_digest,evolved_json,applied_seq) VALUES (?,?,?,NULL,0)').bind(passId,row.filmId,row.digest)));
  }
+ // The supplement pass (AIR-1103) re-states a BASELINE row only: the holders a repaired import consumed. A row a journal advance has written is never touched (the CAS matches `applied_seq`=0 and no evolved holders), so the
+ // caller reads the witness back to prove every row took.
+ async function rewriteArtifactBaseline(passId,rows){
+  for(let i=0;i<rows.length;i+=50)await db.batch(rows.slice(i,i+50).map(row=>db.prepare('UPDATE film_prediction_shadow_artifact SET holder_digest=? WHERE pass_id=? AND film_id=? AND holder_digest=? AND applied_seq=0 AND evolved_json IS NULL').bind(row.digest,passId,row.filmId,row.held)));
+ }
  function artifactWitnessAdvance(passId,filmId,digest,json,seq,held){
   if(held)return [
    ['UPDATE prediction_domain_cas SET ok=CASE WHEN (SELECT COUNT(*) FROM film_prediction_shadow_artifact WHERE pass_id=? AND film_id=? AND holder_digest=?)=1 THEN 1 ELSE 0 END WHERE id=1',[passId,filmId,held]],
@@ -1237,7 +1242,9 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
   const retryAt=r?.retryAt==null?null:typeof r.retryAt==='number'?(Number.isFinite(r.retryAt)&&r.retryAt>0&&r.retryAt<=8.64e15?new Date(r.retryAt).toISOString():'invalid'):r.retryAt;   // a finite, representable epoch only (an out-of-range value would throw)
   if(!plainObject(r)||!integer(r.attempts,1)||(retryAt!==null&&!iso(retryAt))||!iso(r.failedAt)||!text(r.kind)||r.kind.length>80||(r.lastRunId!=null&&(!text(r.lastRunId)||r.lastRunId.length>100)))return {refusal:refuse('invalid_input','retry_record')};
   let summary=null;
-  if(r.validationSummary!=null){summary=typeof r.validationSummary==='string'?r.validationSummary:canon(r.validationSummary);try{JSON.parse(summary);}catch{return {refusal:refuse('invalid_input','retry_summary')};}}
+  // the legacy queue record keeps the ADR 0152 summary as `validation`; the typed row calls it `validationSummary`
+  const legacySummary=r.validationSummary??r.validation;
+  if(legacySummary!=null){summary=typeof legacySummary==='string'?legacySummary:canon(legacySummary);try{JSON.parse(summary);}catch{return {refusal:refuse('invalid_input','retry_summary')};}}
   return {retry:{attempts:r.attempts,retry_at:retryAt,failed_at:r.failedAt,kind:r.kind,last_run_id:r.lastRunId??null,validation_summary_json:summary},recovery};
  }
  const sameRetry=(stored,want)=>['attempts','retry_at','failed_at','kind','last_run_id'].every(key=>(stored[key]??null)===(want[key]??null))&&evidenceKey(stored.validation_summary_json)===evidenceKey(want.validation_summary_json);
@@ -1493,7 +1500,7 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
   return many('SELECT v.film_id AS film_id, v.version_id AS version_id, v.payload_sha256 AS payload_sha256, v.run_id AS run_id FROM json_each(?) j JOIN film_prediction_version v ON v.film_id=json_extract(j.value,\'$[0]\') AND v.version_id=json_extract(j.value,\'$[1]\')',[JSON.stringify(pairs)]);
  }
  const versionPairsCountGuard=(pairs,count)=>cas('SELECT (SELECT count(*) FROM json_each(?) j JOIN film_prediction_version v ON v.film_id=json_extract(j.value,\'$[0]\') AND v.version_id=json_extract(j.value,\'$[1]\'))=?',[JSON.stringify(pairs),count]);
- return {readVersionPairs,versionPairsCountGuard,readCurrent,readRecoveryState,recoveryWitnessStatements,recoveryBaselineProof,recoveryRevisionFence,readDurableDigests,readArtifactWitness,seedArtifactWitness,artifactWitnessAdvance,readState,readViewFacts,readFooterFacts,readPopulation,readMoodPage,readViewPage,readFilm,readVersion,readGeneration,readGenerationsByContent,readLineage,readLineageFacts,readGenerationFacts,readRetry,readReconciliation,readProfile,
+ return {readVersionPairs,versionPairsCountGuard,readCurrent,readRecoveryState,recoveryWitnessStatements,recoveryBaselineProof,recoveryRevisionFence,readDurableDigests,readArtifactWitness,rewriteArtifactBaseline,seedArtifactWitness,artifactWitnessAdvance,readState,readViewFacts,readFooterFacts,readPopulation,readMoodPage,readViewPage,readFilm,readVersion,readGeneration,readGenerationsByContent,readLineage,readLineageFacts,readGenerationFacts,readRetry,readReconciliation,readProfile,
   recordGeneration,commitVersion,invalidateGeneration,markConflict,appendLineage,recordReconciliation,saveRetry,clearRetry,saveProfile,planHistoricalImport,commitHistoricalImport,importHistorical};
 }
 

@@ -156,9 +156,10 @@ assert.equal(sql(rel.file,"SELECT version_id FROM film_prediction_pointer WHERE 
 const item1=items.find(i=>i.film==='film:1');
 const again=await rel.repo.importHistorical({filmId:'film:1',expected:await (async()=>R.expectedFromOutcome((await rel.repo.readCurrent(['film:1']))['film:1']))(),holders:item1.holders,reconciled:reconcileOf(item1),identity:{spellings:spellingsOf('film:1')},provider:{recompute:async()=>reconcileOf(item1)},fence:rel.fence()});
 assert.equal(again.outcome,'replay',JSON.stringify(again));
-// film:2: the comparator marks the Film unavailable (a missing comparability fact): the writer imports NOTHING of it, no pointer, no occurrence, no observation
-assert.equal(results['film:2'].outcome,'unavailable');assert.equal(results['film:2'].res.refusal,'import_unavailable');
-assert.deepEqual(['film_prediction_pointer','film_prediction_fingerprint_generation','film_prediction_version','film_prediction_reconciliation'].map(t=>count(rel.file,t,'film:2')),[0,0,0,0]);
+// film:2: a HISTORY-only version without a proven occurrence does not hold the Film back (ADR 0245 section 9 step 1): the current is imported, that version is kept only as an `unproven` observation, never as a version row
+assert.equal(results['film:2'].outcome,'chosen');assert.equal(results['film:2'].res.ok,true,JSON.stringify(results['film:2'].res));
+assert.equal(count(rel.file,'film_prediction_pointer','film:2'),1);{const u=sql(rel.file,"SELECT content_hash c, version_id v FROM film_prediction_reconciliation WHERE film_id='film:2' AND kind='prediction' AND classification='unproven'");
+ assert.equal(u.length,1);assert.equal(u[0].v,null);assert.equal(sql(rel.file,"SELECT COUNT(*) n FROM film_prediction_version WHERE film_id='film:2' AND version_id='"+u[0].c+"'")[0].n,0);}
 // film:4: the current fingerprint alone proves no prediction: evidence only, no pointer, the occurrence of its own (importable) is kept with its observation
 assert.equal(results['film:4'].outcome,'unproven');assert.equal(count(rel.file,'film_prediction_pointer','film:4'),0);
 // an evidence-only occurrence (importable:false, a first immutable record), exactly as the loader emits it, is never stored as an occurrence of a Film that DOES import and is never bound by the chosen plan

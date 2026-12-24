@@ -26,8 +26,8 @@
 //    legacy writer's record contract; it is the FIRST creation of that (hash, schema, prompt) and can predate later same-content regenerations or restores, so it is handed over as evidence and BINDS NOTHING) and
 //    `journal_proven` (an injected hook whose evidence is verified here for the version, the reference, owner, hash, schema, prompt, stamp and typed source commit). A reference binds to an occurrence only on proof:
 //    journal evidence specific to that version and reference, or the observed current row when its stored stamp is valid and not younger than the prediction. A bound occurrence that is evidence only for the importer
-//    (a restoration is not a new occurrence, ADR 0245 decision 13) keeps the exact reference but the version is NON-EXECUTABLE (`occurrence_not_executable:*`, P4 `source_unproven`): it is never chosen. A missing prompt
-//    version is never defaulted. No occurrence is inferred, no timestamp fabricated, no evidence discarded.
+//    (a restoration is not a new occurrence, ADR 0245 decision 13) keeps the exact reference but the version is NON-EXECUTABLE (`occurrence_not_executable:*`, P4 `source_unproven`): it is never chosen. A prediction body with no
+//    fingerprint prompt stamp reads as version 1 (ADR 0035 section 1) to find its occurrence; the body is not changed and a stored ROW's prompt version is never defaulted. No occurrence is inferred, no timestamp fabricated, no evidence discarded.
 //  * ADR 0035 compatibility is the INJECTED rule applied to the verified payload and bound fingerprint; absent or throwing is an absent fact (Film `unavailable`), never an assumed `true`. `ruleCompatibility`
 //    builds that provider from the real `predictionTransitionCompatibility` with pinned inputs (registry, target, profile, mode); the pinned inputs are part of the provider's `pin`.
 //  * Every reference is validated before any merge: each pointer or lineage row is checked against its verified body (rating, profile version and hash, fingerprint hash and schema, prediction prompt, display
@@ -303,7 +303,8 @@ async function holderOf(ctx,key,rows,delta,problems){
   if(problem){provenance.problem=problem;addProblem(problem,ref.objectKey);}
   // a repeated reference keeps its own row facts; a problem of ANY reference of the version travels with the version (P4 keeps such a version unproven, whatever the first reference said)
   if(versions.has(versionId)){const prior=versions.get(versionId);prior.refs.push(provenance);delta.repeatedRefs++;if(problem&&!prior.loaderProblem)prior.loaderProblem=problem;continue;}
-  const hash=typeof payload.fingerprintHash==='string'&&payload.fingerprintHash?payload.fingerprintHash:null,schema=payload.fingerprintSchemaVersion,prompt=payload.fingerprintPromptVersion;
+  // ADR 0035 section 1 and ADR 0245 section 2: a stored prediction with NO fingerprint prompt stamp reads as version 1. The body is not changed; a stamp that is present but invalid stays unproven.
+  const hash=typeof payload.fingerprintHash==='string'&&payload.fingerprintHash?payload.fingerprintHash:null,schema=payload.fingerprintSchemaVersion,prompt=payload.fingerprintPromptVersion===undefined?1:payload.fingerprintPromptVersion;
   let bound=null,sourceProblem=null;
   if(hash&&posInt(schema)&&posInt(prompt)){
    // 1. a journal-proven occurrence specific to THIS version and reference, whatever the current row holds. No evidence at all falls through; contradictory or unavailable evidence does NOT (it is typed and the version stays

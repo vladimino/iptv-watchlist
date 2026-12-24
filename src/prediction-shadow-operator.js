@@ -582,6 +582,27 @@ async function witnessSeed(repo, passId, rows){
  await repo.seedArtifactWitness(passId, rows);
  return {problem: null, seeded: true};
 }
+// The witness after a supplement pass: a baseline row whose holders the repaired import read differently is re-stated, a Film without a row is seeded. A row a journal advance already wrote is never rewritten:
+// it stops the pass before any witness write.
+async function witnessSupplement(repo, passId, rows){
+ const held = await repo.readArtifactWitness(passId);
+ if(held === null) return {problem: 'artifact_witness_unavailable'};
+ const missing = [], changed = [];
+ for(const row of rows){
+  const w = held.get(row.filmId);
+  if(!w) missing.push(row);
+  else if(w.holder_digest !== row.digest){
+   if(w.applied_seq !== 0 || w.evolved_json) return {problem: 'snapshot_artifact_mismatch', filmId: row.filmId, reason: 'advanced_witness_row'};
+   changed.push({...row, held: w.holder_digest});
+  }
+ }
+ if(changed.length) await repo.rewriteArtifactBaseline(passId, changed);
+ if(missing.length) await repo.seedArtifactWitness(passId, missing);
+ const after = await repo.readArtifactWitness(passId);
+ const off = rows.find(row => after.get(row.filmId)?.holder_digest !== row.digest);
+ if(off) return {problem: 'snapshot_artifact_mismatch', filmId: off.filmId, reason: 'witness_not_durable'};
+ return {problem: null, rewritten: changed.length, seeded: missing.length};
+}
 // The caller's items are verified against the durable witness, never against a caller-supplied index alone: a Film the witness holds must be supplied with exactly its witnessed holders
 // (an evolved Film is restored from the witness itself, which is what makes a lost response recoverable), and an item the witness does not know is refused.
 async function verifyArtifact(repo, passId, items){
@@ -776,7 +797,12 @@ export async function runOfflineCycle(ctx){
  const {sourcePin, pin} = opened;
  const bound = ctx.operation ? SB.verifyOperation(ctx.operation) : null;
  const storedEarly = bound ? await ackLedger(ctx.relationalDb).read(bound.token.passId) : null;
- if(storedEarly && storedEarly.bindingDigest !== bound.digest){
+ // A supplement is a second import of a repaired loader into a pass that already has its baseline acknowledgement. It runs under its own reviewed operation, writes shadow rows and baseline witness rows only,
+ // and never writes, moves or re-mints the acknowledgement or its receipt.
+ const supplement = ctx.supplement === true;
+ if(supplement && (!ctx.commit || !bound)) return {phase: 'review', problem: 'operation_required', receipt: null, wrote: false};
+ if(supplement && !storedEarly) return {phase: 'review', problem: 'supplement_without_baseline', receipt: null, wrote: false};
+ if(storedEarly && !supplement && storedEarly.bindingDigest !== bound.digest){
   return {phase: 'review', problem: 'binding_mismatch', storedBinding: storedEarly.bindingDigest, receipt: null, wrote: false};
  }
  // The stored operation token is the baseline identity. Live inventory counts may advance; the delta comes from the journal, not from a new snapshot.
@@ -840,6 +866,11 @@ export async function runOfflineCycle(ctx){
    const finalProof = await ctx.repo.recoveryBaselineProof({revision: control.recovery.revision, cohorts: control.recovery.cohorts || [], intentCount: (control.recovery.facts || []).length});
    if(finalProof.problem) return {...partial, problem: finalProof.problem, control: finalProof};
    initialGuard = ctx.repo.recoveryRevisionFence(control.recovery.revision);
+  }
+  if(supplement){
+   const witness = await witnessSupplement(ctx.repo, bound.token.passId, writePass.artifact);
+   if(witness.problem) return {...partial, phase: 'supplement', problem: witness.problem, filmId: witness.filmId || null, reason: witness.reason || null};
+   return {phase: 'supplemented', problem: null, receipt: null, wrote: writePass.costs.committed > 0 || witness.rewritten > 0 || witness.seeded > 0, counts: measured.counts, films: writePass.films.length, costs: writePass.costs, witness: {rewritten: witness.rewritten, seeded: witness.seeded}};
   }
   if(storedEarly && !ctx.consume) return {...partial, phase: 'replay', problem: null, receipt: storedEarly.baselineReceipt};
   const done = storedEarly ? null : completedReceipt(bound, measured.counts);

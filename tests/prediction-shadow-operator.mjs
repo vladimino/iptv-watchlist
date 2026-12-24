@@ -48,9 +48,9 @@ function legacyWorld(){
   put(fp.key, fp.body);
   insert('prediction_fingerprint', {film_id: id, fingerprint_hash: fp.hash, schema_version: 1, prompt_version: 1, generated_at: '2026-11-01T10:00:00.000Z', invalidated_at: null, r2_key: fp.key, content_sha256: fp.digest, features_json: featuresJson(fp, '2026-11-01T10:00:00.000Z')});
  };
- const predictionOf = (id, fp, {omit = []} = {}) => {
+ const predictionOf = (id, fp, {set = {}} = {}) => {
   const payload = {filmId: id, predictedRating: 3.5, probability4Plus: 0.4, confidence: 'medium', generatedAt: '2026-11-02T10:00:00.000Z', tasteProfileVersion: 3, tasteProfileHash: PROFILE, fingerprintHash: fp.hash, fingerprintSchemaVersion: 1, fingerprintPromptVersion: 1, predictionPromptVersion: 2, runId: 'run-1', trigger: 'scheduled'};
-  for(const k of omit) delete payload[k];
+  Object.assign(payload, set);
   const digest = H(payload), key = 'enrichment/films/' + encodeURIComponent(id) + '/predictions/' + digest + '.json';
   return {payload, digest, key, at: '2026-11-02T10:00:00.000Z', profile: PROFILE};
  };
@@ -879,12 +879,12 @@ await proveStop(stageEvent(), 'outside_scope');
  }
 }
 {
-  // First inventoried Film is P4 unavailable (payload lacks fingerprintPromptVersion). Commit continues the corpus: classified no-write, second Film imported.
+  // First inventoried Film is P4 unavailable (the payload's fingerprintPromptVersion stamp is invalid). Commit continues the corpus: classified no-write, second Film imported.
   const legacyU = legacyWorld();
   for(const [id, label] of [['tmdb_1', 'f1'], ['tmdb_2', 'f2']]){
     const fp = legacyU.fingerprintOf(id, label);
     legacyU.writeFingerprintRow(id, fp);
-    legacyU.writePointer(id, legacyU.predictionOf(id, fp, id === 'tmdb_1' ? {omit: ['fingerprintPromptVersion']} : {}), fp);
+    legacyU.writePointer(id, legacyU.predictionOf(id, fp, id === 'tmdb_1' ? {set: {fingerprintPromptVersion: 0}} : {}), fp);
   }
   const relU = relationalWorld();
   const local = {legacyDb: legacyU.db, relationalDb: relU.db, repo: relU.repo, readObject: legacyU.readObject, resolve, spellingsOf, compatibility, assess, mappingDigest: MAPPING, readMappingDigest, journalLimits: limits, now: () => T};

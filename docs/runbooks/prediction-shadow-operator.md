@@ -69,3 +69,15 @@ A whole-corpus pass is about 6000 Films and runs for hours when it pays one D1 r
 - writes progress to stderr (`films`, `committed`, `replay`, `refused`, `seconds`). stdout stays the one JSON document.
 
 A failure inside the write pass is reported as its own `problem` and `detail`, not as the loader status. To continue after a stop, run the same `--commit` with the same reviewed operation: imported Films replay without a write. There is no automatic retry of the operation, and no retry of a write except after a 429.
+
+## Second import into an acknowledged pass (`--supplement`)
+
+A pass holds one acknowledgement row, and its binding and receipt never change. After a repair of the loader or the import, an ordinary `--commit` with a new review therefore stops as `binding_mismatch` and writes nothing, and the old operation can no longer confirm its own manifest. `--commit --supplement` is the second import into such a pass:
+
+1. `--review` as usual. Its stdout says `result.problem: "binding_mismatch"` (the pass is acknowledged) and still carries `result.review.operation`, the operation to approve. Keep the file. Check `result.review.counts` (`unavailable`, `films`) before the GO.
+2. `--commit --supplement` under an owner GO for that operation's binding digest, with a **new** `--checkpoint-file` (a checkpoint of another operation is refused).
+3. Films already imported replay without a write (a changed retry record is updated); the others are imported. The same fences apply as for any commit (`mapping_moved`, `snapshot_moved`, recovery coverage, durable readback).
+4. After the import it re-states the baseline rows of `film_prediction_shadow_artifact` whose holders were read differently. A row already written by a journal advance is never rewritten (`snapshot_artifact_mismatch`).
+5. Success is `result.phase: "supplemented"`. The acknowledgement, its receipt and the journal position do not move, and the journal is not consumed. Without a stored acknowledgement the run is refused (`supplement_without_baseline`).
+
+A stopped run is rerun with the same operation and checkpoint file. Keep the original baseline operation file as well: a later journal catch-up is bound to it.

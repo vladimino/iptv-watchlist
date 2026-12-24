@@ -144,9 +144,14 @@ const journalFor=(f,{holder,over={},only=null}={})=>async({key,hash,schema,promp
  // the CURRENT pointer is bound to the observed committed occurrence, with the provenance of the committed row (features_json), not the immutable body
  const cur=t2.versions.find(v=>v.versionId===p2.digest),gCur=t2.generations.find(g=>g.eventId===cur.boundGeneration);
  assert.equal(gCur.evidenceKind,'observed_current');assert.equal(gCur.generatedAt,'2026-11-05T09:00:00.000Z');assert.equal(gCur.produced,'generated');assert.deepEqual(gCur.previous,{fingerprintHash:f2a.hash,fingerprintSchemaVersion:1,fingerprintPromptVersion:1});assert.equal(cur.compatible,true,'the REAL ADR 0035 rule');
- // film:2 has a lineage version whose occurrence is unproven: the Film is typed unavailable, nothing is chosen on partial truth
+ // film:2 has a HISTORY-only version whose occurrence is unproven: it is excluded as `unproven` and kept as evidence (ADR 0245 section 9 step 1); the proven current is chosen
  const film2out=Rec.reconcileHolders({film:'film:2',holders:film2.holders},{resolve,assess});
- assert.equal(film2out.result.outcome,'unavailable');assert.equal(film2out.result.reason,'missing_comparability_fact');
+ assert.equal(film2out.result.outcome,'chosen');assert.equal(film2out.records.find(r=>r.kind==='prediction'&&r.classification==='chosen')?.ref,p2.digest);
+ assert.equal(film2out.records.find(r=>r.ref===p2old.digest).classification,'unproven');
+ // the same version referenced by a POINTER is a current without proof: it still keeps the Film unavailable
+ const asCurrent=structuredClone(film2.holders);for(const h of asCurrent)for(const v of h.versions)if(v.versionId===p2old.digest)v.refs=v.refs.map(r=>({...r,kind:'pointer'}));
+ const blocked=Rec.reconcileHolders({film:'film:2',holders:asCurrent},{resolve,assess}).result;
+ assert.equal(blocked.outcome,'unavailable');assert.equal(blocked.reason,'missing_comparability_fact');
  // film:1 carries the legacy fingerprint WITH inline evidence: the legacy identity verifies and the Film is chosen
  const film1=items.find(i=>i.film==='film:1'),g1=film1.holders[0].generations[0];
  assert.deepEqual(g1.fields,['plotMechanics']);assert.equal(g1.identity,'legacy_full_body');
@@ -255,12 +260,13 @@ const journalFor=(f,{holder,over={},only=null}={})=>async({key,hash,schema,promp
 
 // ---- 3. occurrence provenance -----------------------------------------------------------------------------------------------------------------------------------------------------------------------
 {
- // the current pointer binds to the observed committed row ONLY when (hash, schema, prompt) are all proven; a missing prompt is never defaulted to 1
+ // the current pointer binds to the observed committed row ONLY when (hash, schema, prompt) are proven. A prediction with NO fingerprint prompt stamp reads as version 1 (ADR 0035 section 1); its body is not changed
  {
   const w=world(),f=w.fingerprintOf('tmdb_1','f1'),p=w.predictionOf('tmdb_1',f,{omit:['fingerprintPromptVersion']});
   w.writeFingerprintRow('tmdb_1',f);w.writePointer('tmdb_1',p,f);
-  const item=(await drain(L.createInventory(await options(w)).items))[0];
-  assert.equal(item.holders[0].versions[0].boundGeneration,null);assert.ok(item.loader.problems.some(x=>x.code==='occurrence_unproven:prompt_or_schema_missing'));
+  const item=(await drain(L.createInventory(await options(w)).items))[0],v=item.holders[0].versions[0];
+  assert.notEqual(v.boundGeneration,null);assert.equal(v.versionId,p.digest);assert.equal(v.payload.fingerprintPromptVersion,undefined);assert.equal(v.compatible,true);
+  assert.ok(!item.loader.problems.some(x=>x.code.startsWith('occurrence_unproven')));
  }
  // a lineage version whose content equals the CURRENT row's is ambiguous (the committed occurrence may differ: later same-content regenerations or restores): unbound, never inferred
  {
