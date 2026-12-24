@@ -277,16 +277,13 @@ The Film/Person authority and fences above are unchanged. ADR 0241 specifies tha
 flowchart LR
     writers["Fact writers<br/>owner, Diary, film page, export, scan"]
     docs[("D1 ratings_document<br/>links, fact records, history, scans")]
-    view[("D1 ratings_view<br/>per-alias projection")]
     readers["Consumers<br/>Film Page, Finds, footer, filters"]
     facts[("D1 personal_fact<br/>PK film_id and kind")]
     hist[("D1 personal_fact_history<br/>append-only")]
     viewings[("D1 personal_viewing<br/>PK film_id and viewing key")]
     reads["Consumers<br/>indexed point and batch reads, three-valued"]
     writers -->|"actual: whole-document CAS, generation bump"| docs
-    docs -->|"actual: same batch"| view
     docs --> readers
-    view -->|"actual: overlay, 300-row pages, 20,000 ceiling"| readers
     writers -.->|"target: film.id at write, retained comparator against the effective state, one guarded batch"| facts
     facts -.-> hist
     writers -.->|"target: Diary page upsert by stable key"| viewings
