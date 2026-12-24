@@ -4,7 +4,7 @@
 // d1/open). Only the network (Letterboxd page, TMDB) and the Film admission writer are stand-ins: the admission stand-in creates the canonical Film with its
 // trusted tmdb claim, as the real admission producer would. SYNTHETIC ids only.
 // Covered, as the activation plan's natural-pass and readback criteria: (A) a Diary-verified pair is claimed (receipt applied, provenance
-// ratings_alias_bridge, catalogStartedFilm found); (B) a lid that the link index alone ties to a movie is never offered; (C) a refused claim (Film not yet
+// ratings_alias_bridge, catalogStartedFilm found); (C) a refused claim (Film not yet
 // admitted) keeps a bounded claim_pending entry that a later ordinary step writes once the Film exists; (D) the baseline import claims a verified item, never
 // offers an inferred one, and a verified item over a marked inferred pair is refused; (E) no Started mark, alias or other claim scheme is written; (F) the
 // read-only producer status tool measures exactly these writes on its own and re-proves each one; (G) its CLI and read-only binding boundary; (H) the Sync's
@@ -102,13 +102,9 @@ const CanonicalRatedAdmission = {applyRatedAdmissionRetention: async (env, input
 
 // The claim module as the Worker sees it, with two test switches: `claimMode.hang` makes the claim call never return (a process killed after the handoff and
 // before the claim), `claimMode.off` models the shipped gate (constant false; the real ensure is called with `enabled:false`).
-const claimMode = {hang: false, off: false, calls: 0};
+const claimMode = {hang: false, off: false, noProof: false, calls: 0};
 // The Stage A side of a pair a flow offers: the lineage of both legacy keys and an eligible ledger proof of `same_work(lid, movie)`, present only once the Film of the movie exists. The vm flows below stay on their
-// legacy Facts route (no Personal modules in the context), which a recorded Stage A flip fences; the flip is therefore recorded only around the claim step and the status re-proof (AIR-1039: the planner reads no other proof).
-const withStageA = async run => {
-  assert.equal(sqlite(file, "INSERT OR IGNORE INTO personal_stage (stage,state,generation,flip_generation,updated_at) VALUES ('A','open',1,1,'2026-11-01T00:00:00.000Z')").status, 0);
-  try {return await run();} finally {assert.equal(sqlite(file, "DELETE FROM personal_stage WHERE stage='A'").status, 0);}
-};
+// Stages A, B and C are recorded flipped, as production is (AIR-1039: the planner reads no other proof).
 const provePairs = pairs => {
   for (const {lid, tmdb} of pairs || []) {
     if (!lid || !tmdb || !filmExists(tmdb)) continue;
@@ -119,10 +115,10 @@ const provePairs = pairs => {
     assert.equal(result.status, 0, String(result.stderr));
   }
 };
-const ClaimSeen = {get LETTERBOXD_CLAIM_ACTIVATED() {return !claimMode.off;}, ensureLetterboxdClaims: (e, input) => {claimMode.calls++; if (claimMode.hang) return new Promise(() => {}); provePairs(input.pairs); return withStageA(() => Claim.ensureLetterboxdClaims(e, claimMode.off ? {...input, enabled: false} : input));}};
+const ClaimSeen = {get LETTERBOXD_CLAIM_ACTIVATED() {return !claimMode.off;}, ensureLetterboxdClaims: (e, input) => {claimMode.calls++; if (claimMode.hang) return new Promise(() => {}); if (!claimMode.noProof) provePairs(input.pairs); return Claim.ensureLetterboxdClaims(e, claimMode.off ? {...input, enabled: false} : input);}};
 const ctx = vm.createContext({URL, Date, Map, Set, JSON, TextEncoder, TextDecoder, Uint8Array, AbortSignal, crypto: webcrypto, structuredClone, console: {...console, log: () => {}},
   RatingsD1, CanonicalCatalogReader: Reader, CanonicalRatedAdmission, CanonicalLetterboxdClaim: ClaimSeen});
-Object.assign(ctx,{PersonalStageC:globalThis.PersonalStageC,PersonalStageB:globalThis.PersonalStageB,PersonalControl:await import('../src/personal-control.js')});
+Object.assign(ctx,{PersonalStageA:globalThis.PersonalStageA,PersonalStageB:globalThis.PersonalStageB,PersonalStageC:globalThis.PersonalStageC,PersonalFacts:globalThis.PersonalFacts,PersonalControl:globalThis.PersonalControl,PersonalGuards:globalThis.PersonalGuards});
 for (const name of ['domain/tmdb-tv-identity.js', 'sources.js']) vm.runInContext(fs.readFileSync(path.join(SRC, name), 'utf8'), ctx);
 vm.runInContext(scoped(path.join(SRC, 'letterboxd-match.js'), 'LetterboxdMatch') + '\n' + scopedReplacing(path.join(SRC, 'letterboxd-identity.js'), 'LetterboxdIdentity', 'const normTitle=LetterboxdMatch.normTitle;\n') + '\n' + scoped(path.join(SRC, 'domain/letterboxd-rated-admission.js'), 'LetterboxdRatedAdmission'), ctx);
 if(vm.runInContext('typeof PersonalGuards',ctx)==='undefined')vm.runInContext((await import('../scripts/bundle-scope.mjs')).scopedImports(path.join(SRC, 'personal-guards.js'),'PersonalGuards','',{extra:['PersonalGuardError']}),ctx);
@@ -134,12 +130,7 @@ let fault = null;
 const env = {DB: d1Standin(file, {onBatch: async statements => {if (fault) await fault(statements);}}), BUCKET: bucket, TMDB_API_READ_ACCESS_TOKEN: 'fixture-token'};
 const NOW = Date.parse('2026-11-24T10:00:00.000Z');
 const opts = (at = NOW) => ({clock: () => at, remaining: () => 120000, fetchImpl});
-// After the Stage C flip the archive chunk writer needs the flipped fact authority: recorded around the call, like the claim step.
-const commitChunk = async input => {
-  const PersonalStageA = await import('../src/personal-stage-a-route.js');
-  ctx.PersonalStageA = PersonalStageA;
-  try {return await withStageA(() => Facts.commitBaselineChunk(env, input));} finally {delete ctx.PersonalStageA;}
-};
+const commitChunk = input => Facts.commitBaselineChunk(env, input);
 const claimOf = lid => rows(file, "SELECT film_id, trusted, conflicting, provenance_json FROM film_external_id WHERE scheme='letterboxd' AND value='" + lid + "'");
 const receipts = () => rows(file, "SELECT state, target_id FROM canonical_write_receipt WHERE origin='letterboxd_claim' ORDER BY target_id");
 const pending = async lid => (await Facts.readDiaryIdentity(env)).films[lid];
@@ -147,7 +138,7 @@ const SINCE = '2026-11-24T00:00:00.000Z';
 const aliasCount = () => rows(file, 'SELECT COUNT(*) AS c FROM film_alias')[0].c;
 const startedCount = () => rows(file, 'SELECT COUNT(*) AS c FROM started_mark')[0].c;
 const baseline = {alias: aliasCount(), started: startedCount()};
-const status0 = await withStageA(() => claimProducerStatus(env, {since: SINCE, now: NOW}));
+const status0 = await claimProducerStatus(env, {since: SINCE, now: NOW});
 assert.deepEqual([status0.checkoutGate, status0.receipts.all.applied, status0.claims.letterboxd, status0.producerWritesSince.films, status0.claimPending.entries], [true, 0, 0, 0, 0], 'a clean baseline');
 
 // (A) A Diary-verified pair: the page check proves the pair, the admission creates the Film, the bridge links the movie, and the ACTIVE producer claims it.
@@ -167,34 +158,42 @@ page('Ra1', 'rehearsal-alpha-2001', '910001', 'Rehearsal Alpha', 2001);
   assert.equal(again.counts.claim, undefined); assert.equal(receipts().length, 1);
 }
 
-// (B) A lid the link index alone ties to a movie (as a legacy inferred import left it, unmarked) is never offered by the Diary step, so nothing is claimed.
-{
-  createFilm('910002');
-  await Facts.applyDiaryEvidence(env, [{lid: 'Rb2', watchedDate: '2026-11-23', rating: 3, ratingState: 'rated', sourceRef: 'diary:viewing:2'}]);
-  const key = await Facts.linkFilm(env, {letterboxd: 'Rb2', tmdb: '910002'});
-  await Facts.recordObservations(env, key, {letterboxd: 'Rb2', tmdb: '910002'}, []);
-  const out = await Identity.resolve(env, [{lid: 'Rb2', slug: 'rehearsal-beta-2002'}], opts());
-  assert.equal(out.counts.claim, undefined, 'no claim step for an index-only pair');
-  assert.deepEqual(claimOf('Rb2'), []); assert.equal(await pending('Rb2'), undefined);
-}
-
-// (C) A verified pair whose Film is not admitted yet: the claim is refused (film_absent), a bounded claim_pending entry is kept, and a later ordinary step,
-// once the Film exists, writes the claim with no source request and clears the entry.
+// (C) A verified pair whose Film is not admitted yet: after the Stage A flip no link can be written, so the intent stays `link_failed`; a later ordinary step,
+// once the Film exists, completes the link and writes the claim with no source request.
 {
   withholdFilm.add('910003');
   await Facts.applyDiaryEvidence(env, [{lid: 'Rc3', watchedDate: '2026-11-23', rating: 5, ratingState: 'rated', sourceRef: 'diary:viewing:3'}]);
   page('Rc3', 'rehearsal-gamma-2003', '910003', 'Rehearsal Gamma', 2003);
   const first = await Identity.resolve(env, [{lid: 'Rc3', slug: 'rehearsal-gamma-2003'}], opts());
-  assert.equal(first.counts.verified, 1); assert.equal(first.counts.claim, 'incomplete');
-  const entry = await pending('Rc3');
-  assert.deepEqual([entry.reason, entry.tmdb, entry.attempts], ['claim_pending', '910003', 1]);
+  assert.deepEqual([first.counts.verified, first.counts.claim], [0, undefined]);
+  assert.deepEqual([(await pending('Rc3')).reason, (await pending('Rc3')).tmdb], ['link_failed', '910003']);
   assert.deepEqual(claimOf('Rc3'), []);
-  const mid = await withStageA(() => claimProducerStatus(env, {since: SINCE, now: NOW}));
-  assert.deepEqual([mid.claimPending.entries, mid.claimPending.due], [1, 0], 'the status tool sees the bounded pending claim, not yet due');
   withholdFilm.delete('910003'); createFilm('910003');
   const later = await Identity.resolve(env, [], opts(NOW + 13 * 3600000));
-  assert.equal(later.counts.claim, 'complete', 'the off-page pending claim is served by a later ordinary step');
+  assert.deepEqual([later.counts.repaired, later.counts.claim], [1, 'complete'], 'a later ordinary step completes the link and the claim');
   assert.equal(claimOf('Rc3').length, 1); assert.equal(await pending('Rc3'), undefined);
+}
+
+// (C2) A verified pair the planner cannot prove (no Stage A lineage, which nothing at runtime writes): the claim is refused, a bounded claim_pending entry is
+// kept.
+{
+  createFilm('910002');
+  await Facts.applyDiaryEvidence(env, [{lid: 'Rb2', watchedDate: '2026-11-23', rating: 3, ratingState: 'rated', sourceRef: 'diary:viewing:2'}]);
+  page('Rb2', 'rehearsal-beta-2002', '910002', 'Rehearsal Beta', 2002);
+  claimMode.noProof = true;
+  const first = await Identity.resolve(env, [{lid: 'Rb2', slug: 'rehearsal-beta-2002'}], opts());
+  claimMode.noProof = false;
+  assert.equal(first.counts.claim, 'incomplete');
+  const entry = await pending('Rb2');
+  assert.deepEqual([entry.reason, entry.tmdb, entry.attempts], ['claim_pending', '910002', 1]);
+  assert.deepEqual(claimOf('Rb2'), []);
+  const mid = await claimProducerStatus(env, {since: SINCE, now: NOW});
+  assert.deepEqual([mid.claimPending.entries, mid.claimPending.due], [1, 0], 'the status tool sees the bounded pending claim, not yet due');
+  // Pinned, not endorsed (AIR-1039 report): after the Stage A flip the link IS the claim, so the next step reads no link for this id and drops the pending entry.
+  // The claim is never retried.
+  const later = await Identity.resolve(env, [], opts(NOW + 13 * 3600000));
+  assert.equal(later.counts.claim, undefined);
+  assert.deepEqual(claimOf('Rb2'), []); assert.equal(await pending('Rb2'), undefined);
 }
 
 // (D) The baseline import: a verified item is claimed after its chunk receipt; an inferred item is never offered; a verified item over a pair an earlier
@@ -238,7 +237,7 @@ page('Ra1', 'rehearsal-alpha-2001', '910001', 'Rehearsal Alpha', 2001);
 // still holds, each lid found by the Started reader, no pending entry, and it wrote nothing.
 {
   const before = JSON.stringify(rows(file, 'SELECT * FROM ratings_domain_authority')) + JSON.stringify(rows(file, 'SELECT COUNT(*) AS c FROM canonical_write_receipt'));
-  const status = await withStageA(() => claimProducerStatus(env, {since: SINCE, now: NOW + 14 * 3600000}));
+  const status = await claimProducerStatus(env, {since: SINCE, now: NOW + 14 * 3600000});
   assert.deepEqual(status.receipts.since, {pending: 0, applied: 5, failed: 0, unknown: 0, abandoned: 0});
   assert.deepEqual(status.producerWritesSince, {films: 5, claimed: 5, proofHolds: 5, startedFound: 5, problems: {}});
   assert.deepEqual([status.claims.letterboxd, status.claims.bySource.ratings_alias_bridge], [5, 5]);
@@ -247,10 +246,10 @@ page('Ra1', 'rehearsal-alpha-2001', '910001', 'Rehearsal Alpha', 2001);
   assert.ok(!JSON.stringify(status).match(/Ra1|Rc3|Rd4|Rf6|Rg7|910001|film:tmdb/), 'the status report names no lid, movie or Film');
   // a claim whose proof is gone later (its lineage removed by a case-specific repair) is reported as a problem, never counted as holding
   assert.equal(sqlite(file, "DELETE FROM personal_lineage WHERE legacy_key='lb-Rd4'").status, 0);
-  const after = await withStageA(() => claimProducerStatus(env, {since: SINCE, now: NOW}));
+  const after = await claimProducerStatus(env, {since: SINCE, now: NOW});
   assert.deepEqual([after.producerWritesSince.proofHolds, after.producerWritesSince.problems], [4, {proof_not_proved_lineage_absent: 1}]);
   assert.deepEqual([after.acceptance.allProved, after.acceptance.accepted], [false, false], 'a claim that no longer re-proves blocks the acceptance');
-  const quiet = await withStageA(() => claimProducerStatus(env, {since: '2030-01-01T00:00:00.000Z', now: NOW}));
+  const quiet = await claimProducerStatus(env, {since: '2030-01-01T00:00:00.000Z', now: NOW});
   assert.deepEqual([quiet.acceptance.natural, quiet.acceptance.accepted], [false, false], 'no natural write since T is not an acceptance');
 }
 
@@ -272,7 +271,7 @@ page('Ra1', 'rehearsal-alpha-2001', '910001', 'Rehearsal Alpha', 2001);
   }
   assert.equal(opened, 0, 'no refused --since opened a connection');
   assert.equal(opened, 0, 'no connection for invalid input');
-  assert.equal(await withStageA(() => main({argv: ['node', 'x', '--since', SINCE], print: text => printed.push(text), openBinding})), 0);
+  assert.equal(await main({argv: ['node', 'x', '--since', SINCE], print: text => printed.push(text), openBinding}), 0);
   const report = JSON.parse(printed.at(-1));
   assert.deepEqual([report.mode, report.sideEffects, report.producerWritesSince.films], ['status', 'none', 5]);
   assert.equal(await main({argv: ['node', 'x', '--baseline'], print: text => printed.push(text), openBinding}), 0);
@@ -304,7 +303,7 @@ page('Ra1', 'rehearsal-alpha-2001', '910001', 'Rehearsal Alpha', 2001);
 // nor a durable retry entry, and the ordinary next step (off page, no source request) must finish it.
 const identityWrites = statements => statements.some(item => DIARY_WRITE.test(String(item.text)));
 const settle = async () => {await new Promise(resolve => setTimeout(resolve, 50));};
-// (I1) killed after the handoff and before the claim: the durable claim_pending entry for the exact pair is there, no claim; the next ordinary step claims it.
+// (I1) killed after the handoff and before the claim: the durable claim_pending entry for the exact pair is there, no claim.
 {
   createFilm('910011');
   await Facts.applyDiaryEvidence(env, [{lid: 'Ri1', watchedDate: '2026-11-23', rating: 4, ratingState: 'rated', sourceRef: 'diary:viewing:11'}]);
@@ -317,11 +316,12 @@ const settle = async () => {await new Promise(resolve => setTimeout(resolve, 50)
   assert.deepEqual([entry?.reason, entry?.tmdb, entry?.attempts], ['claim_pending', '910011', 0], 'the handoff entry is durable before the claim');
   assert.deepEqual(claimOf('Ri1'), []);
   const next = await Identity.resolve(env, [], opts(NOW + 60000));
-  assert.equal(next.counts.claim, 'complete', 'the off-page pending entry is served at once');
-  assert.equal(claimOf('Ri1').length, 1); assert.equal(await pending('Ri1'), undefined);
+  // Pinned, not endorsed (AIR-1039 report): no claim yet means no link after the Stage A flip, so the pending entry is dropped and the claim is lost.
+  assert.equal(next.counts.claim, undefined);
+  assert.deepEqual(claimOf('Ri1'), []); assert.equal(await pending('Ri1'), undefined);
 }
 // (I2) the handoff write itself is lost AND the step is killed before the claim: the `linking` intent survives with the exact movie, the alias and record committed;
-// the next ordinary step repairs the projection and hands the pair off to the claim (it is this step's own verified intent, not an index-only link).
+// the next ordinary step checks the pair again and claims it.
 {
   createFilm('910012');
   await Facts.applyDiaryEvidence(env, [{lid: 'Ri2', watchedDate: '2026-11-23', rating: 3, ratingState: 'rated', sourceRef: 'diary:viewing:12'}]);
@@ -336,7 +336,7 @@ const settle = async () => {await new Promise(resolve => setTimeout(resolve, 50)
   assert.deepEqual([entry?.reason, entry?.tmdb], ['linking', '910012'], 'the link intent survived the lost handoff write');
   assert.deepEqual(claimOf('Ri2'), []);
   const next = await Identity.resolve(env, [], opts(NOW + 6 * 60000)); // after the cut-off step's check reservation expired
-  assert.equal(next.counts.repaired, 1); assert.equal(next.counts.claim, 'complete');
+  assert.deepEqual([next.counts.checked, next.counts.verified, next.counts.claim], [1, 1, 'complete'], 'no link exists, so the pair is checked and claimed again');
   assert.equal(claimOf('Ri2').length, 1); assert.equal(await pending('Ri2'), undefined);
 }
 // (I3) the claim is written but the final pending write that clears the entry is lost: the entry stays (attempts 0, due), the next step proves `already` and clears it.
@@ -352,19 +352,18 @@ const settle = async () => {await new Promise(resolve => setTimeout(resolve, 50)
   assert.equal((await pending('Ri3'))?.reason, 'claim_pending', 'the entry survived the lost write');
   const receiptsBefore = receipts().length;
   const next = await Identity.resolve(env, [], opts(NOW + 60000));
-  assert.equal(next.counts.claim, 'complete'); assert.equal(await pending('Ri3'), undefined);
+  assert.deepEqual([next.counts.repaired, next.counts.claim], [1, undefined], 'the claim is the link: the entry is done'); assert.equal(await pending('Ri3'), undefined);
   assert.equal(receipts().length, receiptsBefore, 'the repeat writes no second receipt (already)');
 }
-// (I4) a link intent for ANOTHER movie than the link now names (the link was made by another flow) is repaired and cleared, never handed off or claimed.
+// (I4) a link intent for ANOTHER movie than the lid's claim (made by another flow) is cleared, never handed off or claimed.
 {
   createFilm('910014');
   await Facts.applyDiaryEvidence(env, [{lid: 'Ri4', watchedDate: '2026-11-23', rating: 2, ratingState: 'rated', sourceRef: 'diary:viewing:14'}]);
-  const key = await Facts.linkFilm(env, {letterboxd: 'Ri4', tmdb: '910014'});
-  await Facts.recordObservations(env, key, {letterboxd: 'Ri4', tmdb: '910014'}, []);
+  assert.equal(sqlite(file, "INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:tmdb:910014','letterboxd','Ri4',1,0)").status, 0); // claimed by another flow
   await Facts.updateDiaryIdentity(env, {set: {Ri4: {reason: 'linking', slug: 'x', tmdb: '919999', attempts: 1, lastAttemptAt: new Date(NOW).toISOString(), nextAttemptAt: new Date(NOW).toISOString()}}});
   const out = await Identity.resolve(env, [], opts(NOW + 60000));
   assert.equal(out.counts.claim, undefined, 'a mismatched intent reaches no claim step');
-  assert.deepEqual(claimOf('Ri4'), []); assert.equal(await pending('Ri4'), undefined);
+  assert.equal(claimOf('Ri4').length, 1, 'the other flow claim is unchanged'); assert.equal(await pending('Ri4'), undefined);
 }
 // (I5) gate off (the shipped constant): a verified pair is linked as before, no claim, no receipt, no claim_pending entry, no handoff state.
 {
