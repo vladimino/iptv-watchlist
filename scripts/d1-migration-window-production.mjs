@@ -175,7 +175,7 @@ const PRESERVED_TABLES=['film_metadata_field','film_metadata_history','film_meta
 // The large catalog tables are never read whole: a count and the highest rowid prove that no row came or went (a rebuild or a trigger of these files touches none of them).
 const COUNTED_TABLES=['film','film_metadata','film_external_id','canonical_write_receipt','film_identity_evidence'];
 // The quiet-window facts the window needs, and the version from which each table exists. A required fact that cannot be read is `state_unreadable`, never idle.
-export const REQUIRED_QUIET=[['producerLiveLeases','canonical_producer_chain',23],['predictionLease','prediction_lease',7],['discoveryLease','discovery_lease',11],['discoveryTransferLoading','discovery_transfer',11],['projectorWindow','projector_window',18],['importRunsOpen','identity_evidence_import_run',44]];
+export const REQUIRED_QUIET=[['producerLiveLeases','canonical_producer_chain',23],['predictionLease','prediction_lease',7],['discoveryLease','discovery_lease',11],['discoveryTransferLoading','discovery_transfer',11],['importRunsOpen','identity_evidence_import_run',44]];
 
 export async function readState(binding,{clock=Date.now,root=ROOT}={}){
  try{
@@ -208,7 +208,6 @@ export async function readState(binding,{clock=Date.now,root=ROOT}={}){
   if(tables.has('prediction_lease'))quiet.predictionLease=(await factOf(binding,'SELECT COUNT(*) AS n FROM prediction_lease WHERE expires_at > '+nowMs,'n')).n;
   if(tables.has('discovery_lease'))quiet.discoveryLease=(await factOf(binding,'SELECT COUNT(*) AS n FROM discovery_lease WHERE lease_id IS NOT NULL AND expires_at > '+nowMs,'n')).n;
   if(tables.has('discovery_transfer'))quiet.discoveryTransferLoading=(await factOf(binding,"SELECT COUNT(*) AS n FROM discovery_transfer WHERE state = 'loading'",'n')).n;
-  if(tables.has('projector_window'))quiet.projectorWindow=(await factOf(binding,"SELECT COUNT(*) AS n FROM projector_window WHERE state <> 'idle'",'n')).n;
   if(tables.has('identity_evidence_import_run'))quiet.importRunsOpen=(await factOf(binding,"SELECT COUNT(*) AS n FROM identity_evidence_import_run WHERE state IN ('staging', 'running')",'n')).n;
   state.quiet=quiet;
   // 0054: the three tables must hold nothing and nothing may depend on them (the same condition the file's own guard checks).
@@ -284,7 +283,6 @@ export function busyReason(state,item,{nowMs}){
  if(q.predictionLease>0)return 'prediction_busy';
  if(q.discoveryLease>0)return 'discovery_busy';
  if(q.discoveryTransferLoading>0)return 'discovery_transfer_loading';
- if(q.projectorWindow>0)return 'projector_busy';
  if(q.importRunsOpen>0)return 'import_in_flight';
  if(nearHourlyTick(nowMs))return 'hourly_tick_window';
  return null;

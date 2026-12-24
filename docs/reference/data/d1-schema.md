@@ -425,6 +425,8 @@ D1 refuses to **evaluate** a `LIKE` or `GLOB` pattern longer than **50 bytes** (
 
 ## Projector window (schema v18)
 
+**Retired.** Since AIR-1064 ([ADR 0289](../../adr/0289-retire-the-exclusive-projector-window-fences.md)) no code reads or writes this table. A stored row has no effect, and the table stays until a later migration drops it. The description below is the historical contract.
+
 > **The projector that requested this window was removed (AIR-537 slice 3).** The table, the Discovery request/grant/release functions and the `held` admission fence are retained and unchanged; with no projector, nothing requests a window and `D1_ENRICHMENT_WINDOW` is retired and ignored.
 
 [`migrations/0018_projector_window.sql`](../../../migrations/0018_projector_window.sql) ([ADR 0103](../../adr/0103-projector-exclusive-window.md)) adds one table, `projector_window`, with one seeded row: `id` 1, `state` one of `idle`, `requested`, `held` (`idle` has no `owner`; the other two have an `owner`, a `requested_at` and a positive `expires_at`), `owner` (the projector's lease id), `requested_at` and `expires_at` (epoch milliseconds, one absolute deadline for `requested` and `held` together, never extended; an expired row is idle for every reader and writer). It follows a complete version 17 and refuses anything else before the table is created; the version becomes 18 and never goes down. It writes no Film, Person or Discovery row. The file was applied to production on 2026-11-08 ([apply record](../../evidence/d1-migration/air-383-0018-apply-2026-11-08.md)). The Worker treats an absent table as no window, so a deploy before the file is applied changes nothing, and applying it changed nothing by itself.

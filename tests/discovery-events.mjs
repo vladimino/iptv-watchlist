@@ -437,14 +437,14 @@ resetAll();seed({count:3});const own10=elect();
  const add=(n,added)=>call('settleWorkflowIfOwner')(env,own10,record=>({report:call('addChunkToDiscoveryReport')(record.report,{checked:3,added,reused:0,screenedOut:0,touched:0,tmdbCalls:1,remaining:5,cheapRemaining:0,error:null},own10+':'+n,GENERATION)}));
  await add(1,2);
  const realRead=context.DiscoveryAuthority.readWorkflow,realWrite=context.DiscoveryAuthority.writeWorkflow;
- const windowBusy=async()=>{const error=new Error('window');error.code='discovery_window';error.window={expiresAt:Date.now()+1000};throw error;};
- // a held projector window
+ const windowBusy=async()=>{throw Object.assign(new Error('discovery_epg_priority'),{code:'discovery_epg_priority',priority:{nextCatchUpAt:new Date(Date.now()+1000).toISOString()}});};
+ // the EPG-priority pause
  context.DiscoveryAuthority.writeWorkflow=windowBusy;
  const held=await closed({started:false,reason:'in_progress',programmeRunId:GENERATION},0);
- assert.equal(held.closed,false);assert.equal(held.reason,'projector_window');assert.equal(held.notice,'delivered');
+ assert.equal(held.closed,false);assert.equal(held.reason,'epg_priority');assert.equal(held.notice,'delivered');
  assert.equal(reports().length,0);assert.equal(notices().length,1);
  const [n0]=notices();
- assert.deepEqual([n0.type,n0.kind,n0.reason,n0.status],['discovery','report_failed','projector_window',null],'a typed reason, no Discovery state is implied by a running chain');
+ assert.deepEqual([n0.type,n0.kind,n0.reason,n0.status],['discovery','report_failed','epg_priority',null],'a typed reason, no Discovery state is implied by a running chain');
  assert.equal(n0.id,'discovery-hour-'+GENERATION.replace(/-/g,'').slice(0,12)+'-'+new Date(BASE).toISOString().replace(/[-:]/g,'').slice(0,11),'the canonical identity of the hour: the same id as the report of that hour would have');
  for(const name of ['checked','added','reused','screenedOut','touched','tmdbCalls','chunks','remaining','queueEmpty','from','incomplete','error'])assert.equal(Object.hasOwn(n0,name),false,name+' is not in a notice: nothing is invented');
  assert.equal(workflowRecord().report.added,2,'the deltas wait for the next report');
@@ -459,7 +459,7 @@ resetAll();seed({count:3});const own10=elect();
  context.DiscoveryAuthority.writeWorkflow=async()=>({handled:true,saved:false});
  assert.equal((await closed({started:false,reason:'in_progress',programmeRunId:GENERATION},2)).reason,'write_conflict');
  context.DiscoveryAuthority.writeWorkflow=realWrite;
- assert.deepEqual(notices().map(event=>event.reason),['projector_window','state_unreadable','write_conflict']);
+ assert.deepEqual(notices().map(event=>event.reason),['epg_priority','state_unreadable','write_conflict']);
  assert.equal(reports().length,0,'no report of unknowns');assert.equal(workflowRecord().report.added,2,'the accumulator was never reset or double counted');
  assert.equal(warnings.every(entry=>entry.event==='discovery_hour_close_failed'&&typeof entry.hourKey==='string'&&entry.hourKey.length<=12&&entry.notice==='delivered'),true,'bounded typed log lines, no payload');
  // the Discovery state is named only when the reconcile of that firing confirmed one that needs attention
@@ -495,7 +495,7 @@ resetAll();seed({count:3});
 resetAll();seed({count:3});const own10c=elect();
 {
  const realWrite=context.DiscoveryAuthority.writeWorkflow;
- const windowBusy=async()=>{const error=new Error('window');error.code='discovery_window';error.window={expiresAt:Date.now()+1000};throw error;};
+ const windowBusy=async()=>{throw Object.assign(new Error('discovery_epg_priority'),{code:'discovery_epg_priority',priority:{nextCatchUpAt:new Date(Date.now()+1000).toISOString()}});};
  await call('settleWorkflowIfOwner')(env,own10c,record=>({report:call('addChunkToDiscoveryReport')(record.report,{checked:4,added:3,reused:0,screenedOut:0,touched:0,tmdbCalls:1,remaining:5,cheapRemaining:0,error:null},own10c+':1',GENERATION)}));
  context.DiscoveryAuthority.writeWorkflow=windowBusy;failEventPuts=true;
  const lost=await closed({started:false,reason:'in_progress',programmeRunId:GENERATION},0);
@@ -514,7 +514,7 @@ resetAll();seed({count:3});const own10c=elect();
 resetAll();seed({count:3});elect();
 {
  const realWrite=context.DiscoveryAuthority.writeWorkflow;
- const windowBusy=async()=>{const error=new Error('window');error.code='discovery_window';error.window={expiresAt:Date.now()+1000};throw error;};
+ const windowBusy=async()=>{throw Object.assign(new Error('discovery_epg_priority'),{code:'discovery_epg_priority',priority:{nextCatchUpAt:new Date(Date.now()+1000).toISOString()}});};
  const HOURS=20;
  context.DiscoveryAuthority.writeWorkflow=windowBusy;failEventPuts=true;
  for(let hour=0;hour<HOURS;hour++)await closed({started:false,reason:'in_progress',programmeRunId:GENERATION},hour);
@@ -542,7 +542,7 @@ resetAll();seed({count:3});elect();
 resetAll();seed({count:3});const own10e=elect();
 {
  const realWrite=context.DiscoveryAuthority.writeWorkflow;
- const windowBusy=async()=>{const error=new Error('window');error.code='discovery_window';error.window={expiresAt:Date.now()+1000};throw error;};
+ const windowBusy=async()=>{throw Object.assign(new Error('discovery_epg_priority'),{code:'discovery_epg_priority',priority:{nextCatchUpAt:new Date(Date.now()+1000).toISOString()}});};
  const add=(n,added)=>call('settleWorkflowIfOwner')(env,own10e,record=>({report:call('addChunkToDiscoveryReport')(record.report,{checked:5,added,reused:0,screenedOut:0,touched:0,tmdbCalls:1,remaining:5,cheapRemaining:0,error:null},own10e+':'+n,GENERATION)}));
  const hourEvents=()=>discoveryEvents().filter(event=>event.at===new Date(BASE).toISOString());
  // (a) the close fails and its notice is delivered; a duplicate or concurrent firing of the SAME hour then saves the close: exactly one visible event, and it is the report
@@ -589,7 +589,7 @@ resetAll();seed({count:3});const own10e=elect();
  assert.deepEqual(hourEvents().map(event=>event.kind),['hour']);
 }
 
-// 10f. Settled and complete, zero backlog, the projector window held (the 15:00 UTC case of 11 Nov 2026): the close waits the window out, bounded; a window that outlasts
+// 10f. Settled and complete, zero backlog, the state write refused by the EPG-priority pause: the close does not retry within the firing; a refusal
 // the firing still yields the NORMAL empty report (provisional, no record write); and nothing is guessed when anything pending or unproven stands in the way.
 {
  const settle=(generation=GENERATION)=>{
@@ -599,24 +599,17 @@ resetAll();seed({count:3});const own10e=elect();
   set('epg/resolver-continuation.json',{stage:'complete',reason:null,at:iso,hopId:'hop-c',remainingChunks:0,nextCatchUpAt:null,retryAt:null,programmeRunId:generation});
  };
  const realWrite=context.DiscoveryAuthority.writeWorkflow;
- const windowBusy=async()=>{const error=new Error('window');error.code='discovery_window';error.window={expiresAt:Date.now()+1000,state:'held'};throw error;};
+ const windowBusy=async()=>{throw Object.assign(new Error('discovery_epg_priority'),{code:'discovery_epg_priority',priority:{nextCatchUpAt:new Date(Date.now()+1000).toISOString()}});};
  const stopped={started:false,reason:'stopped',programmeRunId:GENERATION};
  const closeWith=(n,wait)=>call('closeHourlyDiscoveryReport')(env,stopped,{...cron(n),wait});
  const hourAt=n=>discoveryEvents().filter(event=>event.at===new Date(BASE+n*HOUR).toISOString());
- // (a) the window passes while the close waits: the normal report, closed for real (the record moved on), not provisional, no notice
- settle();let waits=0;
- context.DiscoveryAuthority.writeWorkflow=windowBusy;
- const normal=await closeWith(0,async()=>{waits++;context.DiscoveryAuthority.writeWorkflow=realWrite;});
- assert.equal(normal.closed,true);assert.equal(waits,1,'it waited the window out once');
- assert.deepEqual(hourAt(0).map(event=>[event.kind,event.status,event.queueEmpty,event.checked,event.added,event.provisional]),[['hour','empty',true,0,0,undefined]],'the normal empty report with proven zeros');
- assert.equal(workflowRecord().report.lastClosedHour,call('discoveryHourStamp')(BASE),'the hour is closed in the record');assert.equal(warnings.length,0);
- // (b) ADR 0239: the window outlasts every try. There is no provisional report any more (an observation that is not committed cannot be deduplicated across hours): the
+ // (b) ADR 0239: a refused write is not retried within the firing. There is no provisional report any more (an observation that is not committed cannot be deduplicated across hours): the
  // hour gets the truthful notice, the record is untouched, a replay adds nothing, and the report of the same hour replaces the notice once the write can be made.
- settle();waits=0;context.DiscoveryAuthority.writeWorkflow=windowBusy;
+ settle();context.DiscoveryAuthority.writeWorkflow=windowBusy;
  const before=JSON.stringify(workflowRecord());
- const held=await closeWith(0,async()=>{waits++;});
- assert.equal(held.provisional,undefined);assert.equal(held.closed,false);assert.equal(held.reason,'projector_window');assert.equal(waits,2,'it waited between its three tries and no longer');
- assert.deepEqual(hourAt(0).map(event=>[event.kind,event.reason]),[['report_failed','projector_window']],'the hour has its truthful notice, never a report that was not committed');
+ const held=await closeWith(0,async()=>{assert.fail('the close waits for nothing');});
+ assert.equal(held.provisional,undefined);assert.equal(held.closed,false);assert.equal(held.reason,'epg_priority');
+ assert.deepEqual(hourAt(0).map(event=>[event.kind,event.reason]),[['report_failed','epg_priority']],'the hour has its truthful notice, never a report that was not committed');
  assert.equal(JSON.stringify(workflowRecord()),before,'no record write: the accumulator, outbox and lastClosedHour are untouched');
  assert.equal(warnings.some(entry=>entry.event==='discovery_hour_close_provisional'),false,'no provisional report exists');
  await closeWith(0,async()=>{});assert.equal(hourAt(0).length,1);assert.equal(eventKeys().length,1,'a replay or a duplicate firing of the hour finds the same event');
@@ -635,13 +628,6 @@ resetAll();seed({count:3});const own10e=elect();
  context.DiscoveryAuthority.writeWorkflow=windowBusy;
  const pendingClose=await closeWith(0,async()=>{});
  assert.equal(pendingClose.provisional,undefined);assert.deepEqual(hourAt(0).map(event=>event.kind),['report_failed']);assert.equal(workflowRecord().report.added,3,'the deltas wait for a real close');
- // (d) a competing checkpoint lands while the close waits the window: the second read sees it and the real report carries it
- settle();context.DiscoveryAuthority.writeWorkflow=windowBusy;
- const raced=await closeWith(0,async()=>{
-  context.DiscoveryAuthority.writeWorkflow=realWrite;
-  await call('settleWorkflowIfOwner')(env,INSTANCE,record=>({report:call('addChunkToDiscoveryReport')(record.report,{checked:5,added:1,reused:0,screenedOut:0,touched:0,tmdbCalls:1,remaining:0,cheapRemaining:0,error:null},INSTANCE+':race',GENERATION)})).catch(()=>{});
- });
- assert.equal(raced.closed,true);assert.deepEqual(hourAt(0).map(event=>[event.kind,event.added,event.checked,event.provisional]),[['hour',1,5,undefined]],'the delta that landed is reported once, never swallowed by a zero');
  // (e) the queue is not proven for this generation (another generation's status): no empty claim; the notice
  settle(OTHER);context.DiscoveryAuthority.writeWorkflow=windowBusy;
  await closeWith(0,async()=>{});assert.deepEqual(hourAt(0).map(event=>event.kind),['report_failed'],'an empty queue of another generation is not this one\'s');
@@ -1361,10 +1347,10 @@ assert.deepEqual(JSON.parse(JSON.stringify(record.rollover)),{requestId:'r-1'});
   assert.deepEqual(notices().filter(event=>event.at===hourIso(1)).map(event=>event.reason),['state_unreadable'],'an ambiguous outcome is reported, not silent');
   assert.equal(workflowRecord().report.lastClosedHour,stampOf(1),'the write had landed');assert.equal((await closed(stoppedOf(GENERATION),1)).reason,'already_closed');
   const realWrite=context.DiscoveryAuthority.writeWorkflow;
-  const refuse=(code,state)=>async()=>{throw Object.assign(new Error(code),{code,window:{expiresAt:Date.now()+1000,state}});};
-  // a definite authority rejection: the window or the EPG pause. Nothing is handled and the typed notice names it.
-  for(const [label,code,n,reason] of [['a held window','discovery_window',2,'projector_window'],['the EPG pause','discovery_epg_priority',3,'epg_priority']]){
-   context.DiscoveryAuthority.writeWorkflow=refuse(code,'held');
+  const refuse=code=>async()=>{throw Object.assign(new Error(code),{code,priority:{nextCatchUpAt:new Date(Date.now()+1000).toISOString()}});};
+  // a definite authority rejection: the EPG pause. Nothing is handled and the typed notice names it.
+  for(const [label,code,n,reason] of [['the EPG pause','discovery_epg_priority',3,'epg_priority']]){
+   context.DiscoveryAuthority.writeWorkflow=refuse(code);
    await call('closeHourlyDiscoveryReport')(env,stoppedOf(GENERATION),{...cron(n),wait:async()=>{}});
    assert.deepEqual(notices().filter(event=>event.at===hourIso(n)).map(event=>event.reason),[reason],label);assert.equal(workflowRecord().report.lastClosedHour,stampOf(1),label+': nothing handled');
   }
@@ -1407,10 +1393,10 @@ assert.deepEqual(JSON.parse(JSON.stringify(record.rollover)),{requestId:'r-1'});
  fresh();
  {
   const realWrite=context.DiscoveryAuthority.writeWorkflow;
-  context.DiscoveryAuthority.writeWorkflow=async()=>{throw Object.assign(new Error('discovery_window'),{code:'discovery_window',window:{expiresAt:Date.now()+1000,state:'held'}});};
+  context.DiscoveryAuthority.writeWorkflow=async()=>{throw Object.assign(new Error('discovery_epg_priority'),{code:'discovery_epg_priority',priority:{nextCatchUpAt:new Date(Date.now()+1000).toISOString()}});};
   await call('closeHourlyDiscoveryReport')(env,stoppedOf(GENERATION),{...cron(0),wait:async()=>{}});
   context.DiscoveryAuthority.writeWorkflow=realWrite;
-  assert.deepEqual(notices().map(event=>event.reason),['projector_window'],'the first empty after activity is not quiet: its refusal is a notice');assert.equal(reports().length,0);
+  assert.deepEqual(notices().map(event=>event.reason),['epg_priority'],'the first empty after activity is not quiet: its refusal is a notice');assert.equal(reports().length,0);
   assert.equal((await closed(stoppedOf(GENERATION),0)).closed,true);assert.equal(reports().length,1,'and the report of that hour replaces it once the write can be made');
  }
 

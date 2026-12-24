@@ -36,7 +36,7 @@ const plan=(file,sqlText)=>{
  return result.stdout.split('\n').map(line=>line.trim()).filter(line=>line&&line!=='QUERY PLAN');
 };
 const scans=details=>details.filter(detail=>/SCAN sqlite_master/i.test(detail)).length;
-const previousInventory="SELECT name FROM sqlite_master WHERE type='table' AND (name LIKE 'discovery\\_%' ESCAPE '\\' OR name='projector_window') UNION ALL SELECT 'col:finalized_run_id' FROM sqlite_master WHERE type='table' AND name='published_epg_authority' AND sql LIKE '%finalized_run_id%'";
+const previousInventory="SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'discovery\\_%' ESCAPE '\\' UNION ALL SELECT 'col:finalized_run_id' FROM sqlite_master WHERE type='table' AND name='published_epg_authority' AND sql LIKE '%finalized_run_id%'";
 const previousFence="SELECT (SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name LIKE 'identity_evidence_writer%') AS control,(SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name LIKE 'identity_evidence_commit_%') AS fence,(SELECT version FROM schema_contract WHERE id=1) AS version";
 assert.equal(scans(plan(current,previousInventory)),2,'the previous Discovery inventory scanned sqlite_master twice');
 assert.equal(scans(plan(current,DISCOVERY_INVENTORY_SQL)),1,'the current Discovery inventory scans sqlite_master once');
@@ -59,7 +59,7 @@ const countQueries=(file,match)=>{
  return {db,seen};
 };
 const inventoryMatch=sql=>/sqlite_master/.test(sql)&&/discovery/.test(sql);
-const extrasMatch=sql=>/pragma_table_info\('projector_window'\)/.test(sql);
+const extrasMatch=sql=>/pragma_table_info\('discovery_epg_priority'\)/.test(sql);
 
 // AIR-903. An installed Discovery pin does not inventory sqlite_master. Optional extras are one pragma_table_info SELECT.
 {

@@ -12,7 +12,7 @@ const RULES=Object.freeze({
  reader_not_moved:'read_move',reader_exception_marked_moved:'registry_code',reader_class_invalid:'registry_code',
  marker_unreadable:'operational_state',marker_not_prepared:'operational_state',baseline_not_verified:'operational_state',schema_below_16:'operational_state',schema_unreadable:'operational_state',
  no_database:'operational_state',now_invalid:'operational_state',projector_lease_live:'operational_state',projector_lease_unreadable:'operational_state',
- projector_window_not_idle:'operational_state',projector_window_unreadable:'operational_state',receipts_schema_missing:'operational_state',receipts_baseline_missing:'operational_state',
+ receipts_schema_missing:'operational_state',receipts_baseline_missing:'operational_state',
  receipts_baseline_unverified:'operational_state',unreceipted_changes:'operational_state',receipts_attention_open:'operational_state',receipts_unreadable:'operational_state',
 });
 export const classOfBlocker=blocker=>{const text=String(blocker);const at=text.indexOf(':');const prefix=at<0?text:text.slice(0,at);return Object.prototype.hasOwnProperty.call(RULES,prefix)?RULES[prefix]:'unclassified';};

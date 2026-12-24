@@ -270,6 +270,9 @@ export const FILES={
  "canonical-discovery-admission-producer.mjs": {
   "suite": "core"
  },
+ "discovery-lease-fences.mjs": {
+  "suite": "core"
+ },
  "discovery-title-source.mjs": {
   "suite": "core"
  },
@@ -325,6 +328,9 @@ export const FILES={
   "suite": "core"
  },
  "discovery-catalog-read-log.mjs": {
+  "suite": "core"
+ },
+ "epg-publication-busy.mjs": {
   "suite": "core"
  },
  "finds-carry-over-replay.mjs": {
@@ -3707,9 +3713,6 @@ export const FILES={
  "projector-view-parity.mjs": {
   "suite": "core"
  },
- "projector-window-epg.mjs": {
-  "suite": "core"
- },
  "projector-window-r2-instrumented.mjs": {
   "suite": "core"
  },
@@ -3717,9 +3720,6 @@ export const FILES={
   "suite": "core"
  },
  "projector-window-r2-writes.mjs": {
-  "suite": "core"
- },
- "projector-window.mjs": {
   "suite": "core"
  },
  "published-epg-completed.mjs": {

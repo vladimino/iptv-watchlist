@@ -31,16 +31,7 @@ export async function catalogReaderGate(env){
 export async function canonicalMirrorsWritable(env){
  try{if((await catalogReaderGate(env)).mode==='d1')return false;}
  catch{return false;}
- const db=database(env);
- if(!db)return false;
- try{
-  const window=await one(db,'SELECT state,expires_at AS expiresAt FROM projector_window WHERE id=1');
-  if(window&&window.state==='held'&&Number(window.expiresAt)>Date.now())return false;
- }catch(error){
-  if(/no such table/i.test(String(error?.message||error))||/no such table/i.test(String(error?.cause?.message||'')))return true;
-  return false;
- }
- return true;
+ return !!database(env);
 }
 
 // Read only, no gate: the stored admission and retention rows for ids (chunked by 80, two reads per chunk).
