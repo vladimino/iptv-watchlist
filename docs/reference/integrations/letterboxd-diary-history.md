@@ -111,7 +111,6 @@ After the history commit, the films of the read become facts, by Film: keyed by 
 - **Batch writer.** `LetterboxdFacts.applyDiaryEvidence` writes one batch per page:
   - one links compare-and-swap;
   - one record compare-and-swap per film whose derived view index does not already show the same watched and rating;
-  - one `ratings_view` projection through the ratings domain.
 - **Failure.** A failed write stops the run (`stopReason: after_page:<message>_page_1`), so the next run reads the feed again.
 - **Removal events.** They get the proved ratings first, as the film's effective rating. The removal lookup then runs only for removed films without one. A stored rating without diary proof does not spare the lookup.
 

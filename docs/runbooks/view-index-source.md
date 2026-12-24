@@ -4,7 +4,7 @@ This page is **no longer an operating runbook for a selector**. The temporary re
 
 ## History in brief
 
-ADR 0183 made the view index derivable from `prediction_pointer`, `prediction_fingerprint` and `ratings_view` (the last retired since AIR-1039) and added the selector (`r2` by default, `d1` optional) while every raw writer kept the R2 object `enrichment/view-index.json` current, so `r2` was a complete rollback. After the owner's acceptance of the D1 read source, ADR 0192 retired the selector, the raw read paths and the raw writers in code. The owner accepted the loss of the simple `r2` rollback and decided that no replacement D1 to R2 rebuild is developed. The dated verification of the rollout and of the retirement is in the [evidence note](../evidence/d1-migration/air-558-view-index-selector-retirement-2026-11-21.md); this page does not assert the production value of the binding.
+ADR 0183 made the view index derivable from `prediction_pointer`, `prediction_fingerprint` and `ratings_view` (`ratings_view` itself is retired since AIR-1039) and added the selector (`r2` by default, `d1` optional) while every raw writer kept the R2 object `enrichment/view-index.json` current, so `r2` was a complete rollback. After the owner's acceptance of the D1 read source, ADR 0192 retired the selector, the raw read paths and the raw writers in code. The owner accepted the loss of the simple `r2` rollback and decided that no replacement D1 to R2 rebuild is developed. The dated verification of the rollout and of the retirement is in the [evidence note](../evidence/d1-migration/air-558-view-index-selector-retirement-2026-11-21.md); this page does not assert the production value of the binding.
 
 ## Outcome of the retirement
 
