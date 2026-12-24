@@ -1,6 +1,9 @@
 # ADR 0298: Airing history is kept indefinitely as one compact row per broadcast slot
 
-**Status:** Proposed
+**Status:** Accepted
+**Decision date:** 2026-12-24
+**Selected option:** Accept the compact `airing_history` table
+**Approval source:** [Product Owner decision, recorded by the Controller](https://github.com/vladimino/iptv-watchlist/pull/2213#issuecomment-8049803535)
 **Related work:** [AIR-1132](https://trello.com/c/A6vKoMtG); the analytics that will read it is [AIR-1131](https://trello.com/c/0vSrKIBe).
 **Supersedes:** None (adds to [ADR 0079](0079-d1-authoritative-published-epg.md) and [ADR 0248](0248-availability-is-the-published-generation-related-to-film-id-at-write-and-read-by-film-id.md))
 **Superseded by:** None
@@ -26,11 +29,11 @@ Each published run keeps more than its show rows: its documents and members, and
 
 ## Decision
 
-Proposed: one new table, `airing_history`, with one row per broadcast slot.
+One new table, `airing_history`, with one row per broadcast slot.
 
 1. **Key:** `(channel_id, start_ms)`. A slot carries one Film (the scan discards contested slots; ADR 0142 refuses a second assignment).
 2. **Columns:** `end_ms`, `channel` (name as broadcast), `epg_title`, `basis`, the source references `film_id`, `source_lid`, `source_tmdb`, and the nullable `canonical_film_id`. No documents, no run copies. Indexes: the key, `(canonical_film_id, start_ms)` and `(start_ms)`.
-3. **Writer:** the EPG publish batch. When the pointer moves, the same batch upserts into `airing_history` the rows of the **outgoing** run whose `start_ms` is not later than that run's own `published_at` (`created_at` if it is null). Only what had already started when the schedule was read is recorded, so a slot cancelled or moved afterwards is not written as aired. A later capture of the same slot wins; an unchanged row is not rewritten. No new scheduler, queue or marker.
+3. **Writer:** the EPG publish batch. When the pointer moves, the same batch upserts into `airing_history` the rows of the **outgoing** run whose `start_ms` is not later than that run's own `published_at` (`created_at` if it is null). This drops slots that were still in the future when the run was published, so a slot cancelled or moved after publication is not written as aired. `published_at` is later than the moment the feed was read, so a slot cancelled or moved between the read and `published_at` can still be recorded. A later capture of the same slot wins; an unchanged row is not rewritten. No new scheduler, queue or marker.
    - **The history never blocks a publication.** If the batch fails with the history statement, the publisher retries it without that statement and reports the missed capture.
    - **Inert until applied.** The writer first probes the schema and omits the statement while the table is absent.
    - **Measured.** The implementation measures the publish batch time with and without the statement before delivery and observes it after.
@@ -39,7 +42,7 @@ Proposed: one new table, `airing_history`, with one row per broadcast slot.
 
 Meaning and limits, stated to any consumer:
 
-- A row means "a publication read after the start time still listed this Film in this slot", not proof that it was broadcast.
+- A row means "a run published at or after the start time still listed this Film in this slot", not proof that it was broadcast.
 - History is about one publication cycle behind. Analytics that need recent airings union the history with the pinned run's rows that started before its `published_at`; history does not override them for the same slot.
 - **The outgoing run is not always complete.** A run can be replaced before its Discovery replay finishes ([ADR 0267](0267-finds-keep-the-last-replayed-discovery-slots-until-the-pinned-run-replays.md)); its missing Discovery rows are recovered only if a later run replays the same slot inside its 72-hour archive and is then captured. Otherwise they are lost. This record adds no catch-up.
 - A gap between publications longer than the 72-hour archive loses airings.
@@ -48,7 +51,7 @@ Meaning and limits, stated to any consumer:
 
 ## Alternatives considered
 
-- **Guarantee the existing rows** (declare that runs are never pruned). No migration and no new writer. Rejected in this proposal: it keeps every repeated copy against the 10 GB limit, forbids the pruning that capacity needs, and every history query must deduplicate and drop cancelled future slots.
+- **Guarantee the existing rows** (declare that runs are never pruned). No migration and no new writer. Rejected: it keeps every repeated copy against the 10 GB limit, forbids the pruning that capacity needs, and every history query must deduplicate and drop cancelled future slots.
 - **Compact the existing table** (delete superseded duplicates from `published_epg_show`, keeping one row per slot). No new table. Rejected: rows belong to a run and are read by run (pin, carry-over), so removing some changes what a run means; it is a recurring destructive rewrite of the live availability table; and the history would still depend on that table's lifecycle.
 - **Latest forecast:** capture every row of the outgoing run with `start_ms <= now`. Less lag. Rejected: a slot cancelled or moved after that run was read would be recorded as aired.
 - **A periodic capture job instead of the publish batch.** Rejected: a new schedule, cursor and failure mode for the same rows.
@@ -66,21 +69,21 @@ Design only; nothing is delivered, applied or verified in production.
 | Part | D1 migration | Separate owner approval |
 | --- | --- | --- |
 | Table and indexes | Yes; the owner assigns the number | Production apply |
-| Capture statement in the publish batch (inert: schema probe) | No | Routine delivery after this record is Accepted |
+| Capture statement in the publish batch (inert: schema probe) | No | Routine delivery |
 | One-time backfill from existing runs | No | Yes: a production write under its own plan |
 | Any pruning of old runs | Its own decision | Yes |
 
-**Backfill:** walk the retained runs in `published_at` order and apply to each the same rule (`start_ms` not later than that run's `published_at`), in bounded pages. Pruning before the backfill loses history, so the pruning card either runs the backfill first or puts that loss to the owner. The reach is what the live table holds; it was not read. Rows without `canonical_film_id` keep their source references and stay NULL; attaching them would need the shared identity resolver and is part of the backfill plan, not assumed here.
+**Backfill:** walk the retained runs in `published_at` order and apply to each the same rule (`start_ms` not later than that run's `published_at`, or `created_at` if it is null), in bounded pages. Pruning before the backfill loses history, so the pruning card either runs the backfill first or puts that loss to the owner. The reach is what the live table holds; it was not read. Rows without `canonical_film_id` keep their source references and stay NULL; attaching them would need the shared identity resolver and is part of the backfill plan, not assumed here.
 
 Code revert stops the capture and leaves the table in place.
 
 ## Evidence
 
-- **Original decision:** owner request in chat, 25 December 2026; no ADR decision yet.
+- **Original decision:** owner request in chat, 25 December 2026; [acceptance](https://github.com/vladimino/iptv-watchlist/pull/2213#issuecomment-8049803535), 2026-12-24 UTC. It authorizes implementation, not a migration number, a production apply or the backfill.
 - **Implementation:** none.
 - **Dated verification:** not recorded.
 - **Uncertainty:** live row counts, the size of each table, date of the oldest retained run, real bytes per row and publications per day were not read.
 
 ## Follow-ups
 
-After acceptance: the migration and capture card, the backfill card, and a separate urgent card, now, for pruning old runs (it does not wait for acceptance of this record; see the backfill ordering above).
+Next: the migration and capture card, the backfill card, and a separate urgent card, now, for pruning old runs (it does not wait for this record's delivery; see the backfill ordering above).
