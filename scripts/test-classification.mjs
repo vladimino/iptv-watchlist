@@ -943,6 +943,10 @@ export const FILES={
   "suite": "core",
   "note": "AIR-1057. Numbered 0097 Discovery archive head columns: design DDL equality, pin, refusals (version 95, partial schema, repeat, missing trigger, table, marker row or 0096 object), populated marker preserved, constraints, defaults r2, no downgrade. Assignment is not an apply GO."
  },
+ "d1-migration-window-v98.mjs": {
+  "suite": "core",
+  "note": "AIR-1068. The shared operator window v98 to v99 for numbered 0099 (Notification Center stage 1 tables, assigned, not applied; 0098 must already be applied): pins and reference, status, one atomic apply, refusals before any write, lost-response classification."
+ },
  "migration-0099-notification-center.mjs": {
   "suite": "core",
   "note": "AIR-1068. Numbered 0099 Notification Center stage 1 tables: refusals (version 97, missing contract or trigger, taken name, repeat), five STRICT tables and two indexes only, constraints, no person_subscription, no downgrade. Assignment is not an apply GO."
