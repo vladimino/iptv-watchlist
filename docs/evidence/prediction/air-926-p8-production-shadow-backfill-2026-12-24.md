@@ -4,13 +4,14 @@ Dated evidence, UTC. It applies only to the pinned code, operation and data belo
 
 ## Owner approval
 
-Owner choice of 24 December 2026 in the executor session: run `--commit` with the checkpoint, rerun from it after stops, and on a moved snapshot run a new `--review` and `--commit`, until a receipt exists; ask only on a data mismatch. No rerun or new review was needed. Two earlier single-invocation approvals covered the two attempts under "Stopped attempts".
+Owner choice of 24 December 2026 in the executor session: run `--commit` with the checkpoint, rerun from it after stops, and on a moved snapshot run a new `--review` and `--commit`, until a receipt exists; ask only on a data mismatch. No rerun or new review was needed. Before that, one approval covered a review plus one `--commit` (attempt 2 below) and a second one repeated `--commit` (attempt 3). Attempt 1 belongs to an earlier executor session.
 
 ## Pins
 
 | Item | Value |
 | --- | --- |
-| Code | `6b1952cf683ca2cb2fe411efa66d56b510931338` |
+| Code of the commit run | `6b1952cf683ca2cb2fe411efa66d56b510931338` |
+| Code of the review | `045391f159d47cc18031f54ff7836d94e7d98305` |
 | Operation (binding) digest | `7dfad648f44bf99a997d1b774f5cec865f36dcbf0647382227d0c3c05fe7adb3` |
 | Token digest | `a8568e3900cf3af9472ad8376939546e23ea6f49a60e6022d5395762e9188d26` (from the review) |
 | Manifest digest | `c6cf999154b99534883d070d9c993bde1a9c8536a4b2b76a512affa55f371fb0` |
@@ -31,6 +32,8 @@ Started about 12:35, ended 15:05:27, exit code 0, `wrote: true`, phase `consume`
 
 ## Independent readback (read-only D1 queries after the run)
 
+Run by the executor session through the operator `--status`, the D1 query connector and a one-off script comparing the commit artifact with the pointer table; raw outputs are not stored in the repository.
+
 | Check | Result |
 | --- | --- |
 | Shadow pointers | 3565, one per Film: 3564 `present`, 1 `conflict`. 1322 before the run plus 2243 |
@@ -41,7 +44,7 @@ Started about 12:35, ended 15:05:27, exit code 0, `wrote: true`, phase `consume`
 | Reconciliation rows | 7136: `chosen_current` 7128, `lineage` 8; lineage table 4 |
 | Retry control rows | 82 |
 | Acknowledgement | one row: `applied_seq` 4, `last_commit_id` `p18:main:53411`, applied main 53411, aux 2, recovery 12; binding and receipt as pinned |
-| Changes after the snapshot | journal 4 rows, all applied; counters equal the reviewed ones; `newCommits` 0, `fenceEpoch` 0 |
+| Changes after the snapshot | none: counters and journal high-water (4) equal the reviewed ones; `newCommits` 0, `fenceEpoch` 0. The 4 journal rows predate the review (main baseline 53407, counter 53411); the consume read them with 0 events and 0 apply statements and acknowledged them |
 | Legacy authority | `prediction_pointer` 5970, as before the run; control `open`; main mode `d1` |
 
 Schema version was 101 at readback (98 earlier the same day, from other work).
