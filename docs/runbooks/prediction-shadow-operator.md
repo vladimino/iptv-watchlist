@@ -57,6 +57,8 @@ Known limits: the genuine null-historical-key journal event is exercised with a 
 
 ## Long production passes
 
+Run `--commit` with `--checkpoint-file <path>`. At every finished page the import cursor is written there atomically. After a stop or a killed process, rerun the same `--commit` (same reviewed operation and file) to continue after that page. The next run still rebuilds the holder mapping, re-checks every pin, and refuses a checkpoint of another operation (`checkpoint_kind`, `checkpoint_invalid`) or an already imported Film that moved (`prefix_moved`). A moved snapshot still needs a new `--review`, and every run needs its own owner GO.
+
 A whole-corpus pass is about 6000 Films and runs for hours when it pays one D1 request per step. The production caller therefore:
 
 - paces D1 HTTP requests (`CORPUS_MIN_INTERVAL_MS`), under the Cloudflare REST API limit of 1200 requests per five minutes, which is shared with other API calls made with the same user or token. An HTTP 429 means the request was not executed: it is waited out (`CORPUS_RATE_LIMIT_WAITS_MS`) and sent again, writes included. Every other uncertain write stops the pass;

@@ -568,3 +568,14 @@ console.log('prediction-shadow-operator-production: ok');
   assert.equal(reviewed.review.ok, true, JSON.stringify(reviewed.review));
   assert.equal(named.size, 4);
 }
+
+{
+ const {checkpointStore, parseArgs} = await import('../scripts/prediction-shadow-operator-production.mjs');
+ const fs = await import('node:fs'), os = await import('node:os'), path = await import('node:path');
+ const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'cp-')), 'cp.json');
+ assert.deepEqual(checkpointStore(null), {});
+ assert.equal(checkpointStore(file).resume, null);
+ checkpointStore(file).onCheckpoint({kind: 'import', films: ['film:1']});
+ assert.deepEqual(checkpointStore(file).resume, {kind: 'import', films: ['film:1']});
+ assert.equal(parseArgs(['--commit', '--checkpoint-file', file]).checkpointFile, file);
+}
