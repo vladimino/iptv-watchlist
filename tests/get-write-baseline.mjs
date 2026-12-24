@@ -25,6 +25,7 @@ export const PREFIX_ROUTES={
  '/api/admin/letterboxd-archive/identity-retry':[],
  '/api/catalog/watched':['/api/catalog/watched'],
  '/api/anticipated':['/api/anticipated'],
+ '/api/channel-favourites':['/api/channel-favourites'],
  '/api/notifications':['/api/notifications'], // AIR-1072: answers 404 while NOTIFICATIONS is off; the flag-on reads are held to no write by tests/notification-api.mjs
  '/api/notifications/':['/api/notifications/1/read','/api/notifications/read-all'],
  '/api/notification-settings':['/api/notification-settings'],

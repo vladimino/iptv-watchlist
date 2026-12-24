@@ -727,6 +727,28 @@ async function anticipatedRoute(request,env,url){
  // AIR-1066: a real change publishes its Event in the same batch; a request that changes nothing reads no title and publishes nothing.
  try{return json(await AnticipationEvents.setAnticipationVisible(env,found.filmId,body.anticipated,()=>anticipationEventFilm(env,found)));}catch(error){logAnticipatedFault('write',error);return fault();}
 }
+// ADR 0294 (AIR-1097): favourite channels of «Программа». GET/HEAD read and write nothing (ADR 0107); an absent table (before migration 0102) or an unreadable store is a typed 503, never an empty list.
+// POST is idempotent set-state with the guards of /api/anticipated; the channel id is not checked against the guide, so every channel it shows can be a favourite.
+async function channelFavouritesRoute(request,env,url){
+ const fault=()=>json({error:'The favourite channels are not readable right now',code:'channel_favourites_unavailable'},503);
+ if(request.method==='GET'||request.method==='HEAD'){
+  let items;
+  try{items=await ChannelFavourites.listChannelFavourites(env);}catch{return request.method==='HEAD'?new Response(null,{status:503,headers:{'Cache-Control':'no-store'}}):fault();}
+  if(request.method==='HEAD')return new Response(null,{status:200,headers:{'Cache-Control':'no-store'}});
+  return json({contract:ChannelFavourites.CHANNEL_FAVOURITES_CONTRACT,items});
+ }
+ if(request.method!=='POST')return json({error:'Method not allowed'},405);
+ if(request.headers.get('Origin')!==url.origin)return json({error:'Origin not allowed'},403);
+ if(!/^application\/json(\s*;|$)/i.test(request.headers.get('Content-Type')||''))return json({error:'Expected application/json'},415);
+ const text=await request.text();
+ // 100 characters escaped as surrogate pairs take 1200 bytes.
+ if(text.length>2048)return json({error:'Request too large'},400);
+ let body;try{body=JSON.parse(text);}catch{return json({error:'Invalid JSON'},400);}
+ const keys=body&&typeof body==='object'&&!Array.isArray(body)?Object.keys(body).sort():[];
+ if(keys.join()!=='channelId,favourite'||!ChannelFavourites.validFavouriteChannelId(body.channelId)||typeof body.favourite!=='boolean')return json({error:'Expected exactly channelId (1 to 100 characters) and favourite (boolean)',code:'invalid_request'},400);
+ try{return json({contract:ChannelFavourites.CHANNEL_FAVOURITES_CONTRACT,...await ChannelFavourites.setChannelFavourite(env,body.channelId,body.favourite)});}
+ catch(error){console.error(JSON.stringify({event:'channel_favourites_unavailable',stage:'write',message:String(error?.message??'').slice(0,200)}));return fault();}
+}
 // AIR-1072 (ADR 0291 section 9): the Notification Center API. With NOTIFICATIONS not `on` the routes do not exist: nothing is read or written. GET/HEAD write nothing (ADR 0107);
 // a POST needs a same-origin Origin and an exact small JSON body. An unreadable store is a typed 503, never an empty feed.
 async function notificationRoute(request,env,url){
@@ -4006,6 +4028,7 @@ async function routeRequest(request,env,execution){
   }}
   if(url.pathname==='/api/catalog/watched')return await catalogWatchedRoute(request,env,url);
   if(url.pathname==='/api/anticipated')return await anticipatedRoute(request,env,url);
+  if(url.pathname==='/api/channel-favourites')return await channelFavouritesRoute(request,env,url);
   if(url.pathname==='/api/notifications')return await notificationRoute(request,env,url);
   if(url.pathname.startsWith('/api/notifications/'))return await notificationRoute(request,env,url);
   if(url.pathname==='/api/notification-settings')return await notificationRoute(request,env,url);

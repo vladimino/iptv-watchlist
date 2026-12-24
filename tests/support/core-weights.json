@@ -226,6 +226,7 @@
  "migration-0096-film-personal-updated-at.mjs": 6,
  "migration-0095-film-anticipation.mjs": 8,
  "film-anticipation.mjs": 15,
+ "channel-favourites.mjs": 8,
  "migration-0097-discovery-archive-head.mjs": 8,
  "d1-migration-window-v96.mjs": 22,
   "migration-0099-notification-center.mjs": 8,
