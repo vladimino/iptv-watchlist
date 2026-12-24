@@ -120,7 +120,7 @@ const envFor=(db,extra={})=>({DB:db,BUCKET:new MemoryBucket(),discoveryLease:nul
   assert.ok(source.slice(start,end).some(line=>/priorityGuard\(|gatePriority\[0\]/.test(line)),name+' has the EPG-priority predicate');
  }
  // No other module writes the authority row, so no other statement can move the generation.
- for(const file of ['src/discovery.js','src/discovery-workflow.js','src/worker.js','src/d1-enrichment.js','src/published-epg.js'])assert.doesNotMatch(fs.readFileSync(file,'utf8'),/UPDATE discovery_authority/,file);
+ for(const file of ['src/discovery.js','src/discovery-workflow.js','src/worker.js','src/published-epg.js'])assert.doesNotMatch(fs.readFileSync(file,'utf8'),/UPDATE discovery_authority/,file);
  // No bundled Discovery or EPG module names the retired window table.
  for(const file of ['src/discovery-authority.js','src/discovery.js','src/discovery-workflow.js','src/worker.js','src/canonical-catalog-reader.js','src/canonical-producers.js'])assert.doesNotMatch(fs.readFileSync(file,'utf8'),/projector_window WHERE|UPDATE projector_window|FROM projector_window|table_info\('projector_window'\)/,file);
 }

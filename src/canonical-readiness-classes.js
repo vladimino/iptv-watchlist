@@ -11,7 +11,7 @@ const RULES=Object.freeze({
  exception_not_accepted:'owner_exception',
  reader_not_moved:'read_move',reader_exception_marked_moved:'registry_code',reader_class_invalid:'registry_code',
  marker_unreadable:'operational_state',marker_not_prepared:'operational_state',baseline_not_verified:'operational_state',schema_below_16:'operational_state',schema_unreadable:'operational_state',
- no_database:'operational_state',now_invalid:'operational_state',projector_lease_live:'operational_state',projector_lease_unreadable:'operational_state',
+ no_database:'operational_state',now_invalid:'operational_state',
  receipts_schema_missing:'operational_state',receipts_baseline_missing:'operational_state',
  receipts_baseline_unverified:'operational_state',unreceipted_changes:'operational_state',receipts_attention_open:'operational_state',receipts_unreadable:'operational_state',
 });

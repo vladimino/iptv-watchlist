@@ -34,7 +34,7 @@ function check(mod){
  // The order inside a class is the order of the input, and an array input works like a readiness object.
  assert.deepEqual(mod.classifyBlockers(list).byClass,out.byClass);
  // Every other blocker kind of handoffReadiness is operational state, and an unknown kind is never dropped.
- for(const item of ['marker_not_prepared:open','baseline_not_verified:null','receipts_baseline_missing','receipts_schema_missing','projector_lease_live','unreceipted_changes','schema_below_16:15','no_database'])assert.equal(mod.classOfBlocker(item),'operational_state',item);
+ for(const item of ['marker_not_prepared:open','baseline_not_verified:null','receipts_baseline_missing','receipts_schema_missing','unreceipted_changes','schema_below_16:15','no_database'])assert.equal(mod.classOfBlocker(item),'operational_state',item);
  // The blocker strings below are the ones tests/canonical-handoff-readiness.mjs asserts handoffReadiness emits for its error and invalid-reader fixtures.
  for(const item of ['empty_class_unreadable:retirement','empty_class_unreadable:retention'])assert.equal(mod.classOfBlocker(item),'operational_state',item);
  for(const item of ['reader_class_invalid:x','reader_exception_marked_moved:some_reader'])assert.equal(mod.classOfBlocker(item),'registry_code',item);
