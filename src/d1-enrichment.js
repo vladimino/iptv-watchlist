@@ -3,7 +3,7 @@
 // Worker cron does not call them; `D1_ENRICHMENT_WRITE`, `D1_ENRICHMENT_WINDOW` and `D1_ENRICHMENT_BULK` are retired and ignored)
 // and were removed. Film/Person writes are the fenced D1 adapters; R2 holds the immutable sources.
 // What remains is the read-only status for /api/d1/status (src/catalog-d1.js). Retired, never written by this module: `mode` and
-// `windowMode` are always null. The `projector_window` table and the Discovery fences that read it live in src/discovery-authority.js.
+// `windowMode` are always null. The dormant `projector_window` table is read by no runtime code (AIR-1064, ADR 0289).
 const D1_ENRICHMENT_PROJECTION='enrichment';
 const METADATA_SYNC_PROJECTION='metadata_sync';
 

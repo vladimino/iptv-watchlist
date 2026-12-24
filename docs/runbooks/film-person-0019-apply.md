@@ -1,5 +1,7 @@
 # Film/Person migration 0019: owner GO and apply procedure (applied 12 Nov 2026)
 
+> **HISTORICAL RECORD — NOT EXECUTABLE (AIR-1064, 23 December 2026).** The steps below that read or take the projector window or the projector `enrichment` lease describe applied or completed operations. The window is retired from runtime code; do not run these steps against production.
+
 > **Retired tooling (AIR-537 slice 2, 18 Nov 2026).** The cutover, capture, connector, loader and open-handoff tools (`scripts/film-person-capture.mjs`, `film-person-cutover-run.mjs`, `film-person-connector-run.mjs`, `film-person-prepared-loader.mjs`, `film-person-h1-verify.mjs`, `film-person-open-handoff.mjs` and `src/film-person-open-handoff.js`) named on this page were removed from the repository; production Film/Person is `d1`/`open`. Everything below is a historical record of the migration design and is **not executable**. Retained: `readMarker`, `transitionAuthority`, the `open`/`held` fences, the read-only preflights (`scripts/film-person-0019-preflight.mjs`, `0020-preflight`, `film-person-e6-measure.mjs`). See the [slice 2 ledger](../evidence/d1-migration/air-537-film-person-operator-tooling-retirement-2026-11-18.md).
 
 **Status (12 Nov 2026, UTC):** applied to production D1 `iptv` as one execution after the owner GO; schema version 19, readback structurally as expected. Record: [AIR-374 H0 apply evidence](../evidence/d1-migration/air-374-0019-apply-2026-11-12.md). The procedure below is kept as written (it was a design before the apply); it does not authorize a second apply.

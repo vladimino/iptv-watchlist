@@ -1,3 +1,4 @@
+// HISTORICAL (AIR-1064): the migration this preflight judged is applied. It still reads `projector_window`, which runtime code no longer uses; do not run it for a new apply.
 // AIR-374 S4-2 (docs/runbooks/film-person-0020-apply.md): the OFFLINE operator preflight kit for migration 0020 (schema 19 to 20, the canonical producer run and unit result tables). It touches no network, no D1, no R2, no
 // Cloudflare and no connector, and it never applies anything. It (1) recomputes the identity of the migration file (git blob hash, sha256, byte count, statement count and the digest of the statements themselves), (2) EMITS the exact
 // read-only SELECT statements of the preflight (runbook section 4) and of the readback (section 6), built from the migration file so they cannot drift from it, and (3) VERIFIES result JSON that an authorized operator pasted

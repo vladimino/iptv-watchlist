@@ -58,7 +58,6 @@ function classifyWatchlistWake({capture,sourceAhead,pendingHandoff,watermark,cur
 }
 
 function watchlistRefusal(error){
- if(error?.code==='discovery_window')return {started:false,action:'fail_closed',reason:'projector_window',windowUntil:error.window?.expiresAt??null};
  if(error?.code==='discovery_epg_priority')return {started:false,action:'fail_closed',reason:'epg_priority',windowUntil:Number.isFinite(Date.parse(error?.priority?.nextCatchUpAt))?Date.parse(error.priority.nextCatchUpAt):null};
  return null;
 }
