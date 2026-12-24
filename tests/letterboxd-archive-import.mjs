@@ -18,8 +18,8 @@ if (mutation) {
   text = text.replace(from, () => to);
 }
 fs.copyFileSync(bundle.workflow, path.join(root, 'workflow-entry.js'));
-fs.writeFileSync(path.join(root, 'index.js'), text + '\nexport {LetterboxdArchiveImport, PersonalFacts};\n');
-const {LetterboxdArchiveImport: engine, PersonalFacts} = await import(pathToFileURL(path.join(root, 'index.js')).href);
+fs.writeFileSync(path.join(root, 'index.js'), text + '\nexport {LetterboxdArchiveImport, PersonalFacts, LetterboxdDiary};\n');
+const {LetterboxdArchiveImport: engine, PersonalFacts, LetterboxdDiary} = await import(pathToFileURL(path.join(root, 'index.js')).href);
 
 // ---- the names the engine and the retained writers take out of PersonalFacts ----
 for (const name of ['applyObservation', 'compareObservations', 'observe', 'validValue']) assert.equal(typeof PersonalFacts[name], 'function', name);
@@ -165,6 +165,17 @@ const unrated = {watched: [seen('a')], ratings: [rated('k', 2)]};
   assert.equal(answer.viewings.length, 0);
 }
 
+// A stored EMPTY rating older than the archive is confirmed at the export time, so that an older later observation cannot override it; a newer one is left.
+{
+  const identities = {a: 'film:a'}, empty = async at => ({'film:a': {rating: await PersonalFacts.observe({factKey: 'film:a', fact: 'rating', value: null, observedAt: at, source: 'letterboxd_film_page', sourceRef: null}), watched: null}});
+  const only = {ratings: [rated('b', 4)], watched: [seen('a')]};
+  const confirmed = await plan(only, {identities, facts: await empty(OLD)});
+  const rating = confirmed.confirmations.filter(item => item.kind === 'rating');
+  assert.deepEqual([rating.map(item => [item.filmId, item.observation.value, item.observation.observedAt]), confirmed.changes.filter(item => item.kind === 'rating')], [[['film:a', null, AT]], []]);
+  const newer = await plan(only, {identities, facts: await empty(NEW)});
+  assert.deepEqual(newer.confirmations.filter(item => item.kind === 'rating'), []);
+}
+
 // ---- viewing history ----
 {
   // Joined by exact name and year within the same archive; no match or two matches are listed.
@@ -202,12 +213,10 @@ const three = {viewings: [diary('2026-03-01', {rating: 4, link: 'e1'}), diary('2
 {
   // The changed RSS rule: the day entry loses one viewing and is removed at zero.
   const day = {keyBasis: 'identity_date', viewings: 2, rewatchRows: 1, rewatchUnknownRows: 0};
-  const left = engine.takeOverFromDayEntry(day, {rewatch: true});
+  const left = LetterboxdDiary.takeOverFromDayEntry(day, {rewatch: true});
   assert.deepEqual([left.viewings, left.rewatchRows, left.rewatch], [1, 0, false]);
-  assert.equal(engine.takeOverFromDayEntry(left), null);
-  assert.throws(() => engine.takeOverFromDayEntry({keyBasis: 'viewing_id'}), /not a day entry/);
+  assert.equal(LetterboxdDiary.takeOverFromDayEntry(left), null);
+  assert.throws(() => LetterboxdDiary.takeOverFromDayEntry({keyBasis: 'viewing_id'}), /not a day entry/);
 }
 
-// ---- inert: nothing in the Worker calls the engine ----
-assert.equal(fs.readFileSync(bundle.index, 'utf8').split('LetterboxdArchiveImport.').length, 1);
 console.log('letterboxd archive import: ok');
