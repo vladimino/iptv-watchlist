@@ -143,7 +143,7 @@ assert.notEqual(run(v29,"UPDATE started_cas SET ok=0").status,0,'the fence row r
  assert.deepEqual(puts.filter(k=>k.startsWith('started/')),[],'no R2 started/ object is written');assert.ok(!prefixes.includes('started/'));
  assert.equal(marks(db.file)[0].started_at,stored.at);
  // GET lists from D1 only
- prefixes.length=0;assert.deepEqual(await (await call('GET',undefined,env)).json(),{ids:['one']});assert.deepEqual(prefixes,[],'GET lists no R2 prefix');
+ prefixes.length=0;assert.deepEqual(await (await call('GET',undefined,env)).json(),{ids:['one'],aliases:['film:tmdb:11','tmdb_11']},'every other spelling of the marked Film');assert.deepEqual(prefixes,[],'GET lists no R2 prefix');
  // repeat: the same event, no second mark write, no new event id
  const before=JSON.stringify(marks(db.file));
  assert.equal((await call('POST',{id:'one',started:true},env)).status,200);
@@ -155,6 +155,17 @@ assert.notEqual(run(v29,"UPDATE started_cas SET ok=0").status,0,'the fence row r
  assert.equal(marks(db.file).length,1,'the tombstone row is kept');
  assert.equal((await call('POST',{id:'one',started:false},env)).status,200);assert.equal(marks(db.file)[0].rev,2);assert.equal(journal().length,2,'repeated unstart: the stored event again');
  assert.equal((await call('POST',{id:'one',started:true},env)).status,200);assert.equal(marks(db.file)[0].rev,3);
+ // Every id of one Film is one mark. The Film page (`film:`) and TMDB ids press the existing mark, never a second one.
+ const post=async(id,started)=>{const response=await call('POST',{id,started},env);assert.equal(response.status,200,id);assert.deepEqual(await response.json(),{id,started},'the answer names the requested id');};
+ const flags=()=>marks(db.file).map(m=>[m.id,m.started]).sort();
+ for(const id of ['film:tmdb:11','tmdb_11'])await post(id,true);
+ assert.deepEqual(flags(),[['one',1]]);
+ await post('film:tmdb:11',false);assert.deepEqual(flags(),[['one',0]],'off from the Film page clears the programme mark');
+ await post('tmdb_11',true);assert.deepEqual(flags(),[['one',1]],'a new mark takes the Letterboxd id whatever id was pressed');
+ await post('film:tmdb:13',true);assert.deepEqual(flags(),[['one',1],['tmdb_13',1]],'a Film without a Letterboxd id takes tmdb_<n>');
+ await post('film:tmdb:13',false);await post('one',false);
+ assert.deepEqual((await (await call('GET',undefined,env)).json()),{ids:[]});
+ await post('one',true);sqlite(db.file,"DELETE FROM started_mark WHERE id<>'one'");
  // unstart of a mark that never existed writes nothing and creates no row (as before)
  puts=[];assert.equal((await call('POST',{id:'two',started:false},env)).status,200);assert.equal(marks(db.file).length,1);assert.deepEqual(puts,[]);
  // key order of the listing equals the R2 key order: a-b.json sorts before a.json
@@ -177,7 +188,7 @@ assert.notEqual(run(v29,"UPDATE started_cas SET ok=0").status,0,'the fence row r
  await refuse({id:'one',started:true},503,{BUCKET:bucket,DB:drifting.db});
  // writes held in d1 mode: reads still serve, every write (replay included) is refused
  sqlite(db.file,"INSERT INTO started_mark (id,started,rev,last_event_json) VALUES ('two',1,1,'{\"id\":\"e2\",\"type\":\"started\",\"at\":\"t\",\"film\":{\"id\":\"two\",\"title\":\"x\",\"year\":null}}');UPDATE started_authority SET writes='held'");
- assert.deepEqual(await (await call('GET',undefined,env)).json(),{ids:['two']});
+ assert.deepEqual((await (await call('GET',undefined,env)).json()).ids,['two']);
  for(const body of [{id:'one',started:true},{id:'two',started:true},{id:'two',started:false}]){puts=[];assert.equal((await call('POST',body,env)).status,503);assert.deepEqual(puts,[]);}
  assert.equal(marks(db.file).length,1);
  // an unreadable marker row after the cutover is 503 on every route and never R2
@@ -303,7 +314,7 @@ assert.notEqual(run(v29,"UPDATE started_cas SET ok=0").status,0,'the fence row r
  assert.ok(!prefixes.includes('started/'),'retired bootstrap lists no R2 prefix');
  assert.deepEqual(journal(),[],'retired bootstrap writes no journal Event');
  assert.ok(!records.has('events/bootstrap.json'));
- assert.deepEqual(await (await call('GET',undefined,env)).json(),{ids:['legacy','one']},'GET reads D1; the R2 ghost is not listed');
+ assert.deepEqual((await (await call('GET',undefined,env)).json()).ids,['legacy','one'],'GET reads D1; the R2 ghost is not listed');
  // GET /api/started and GET /api/events write nothing
  puts=[];await call('GET',undefined,env);await call('GET',undefined,env,'/api/events');assert.deepEqual(puts,[],'read routes write nothing');
 }

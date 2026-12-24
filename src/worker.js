@@ -925,7 +925,7 @@ async function catalogAvailableRoute(env,request){
   // membership and personal facts in SQL, then identity SEARCH is the page TMDB ids. The R2 path
   // still reads the generation programme document.
   programmeRead=d1Page?Promise.resolve({runId:pinnedRunId,films:[],stats:{}}):pinnedRunId?generationCopy('programme.json'):loadJSON(env,'programme.json');
-  if(availablePageEmpty(query)){
+  if(availablePageEmpty(query,d1Page)){
    if(d1Page)return json(emptyAvailableAnswer(pinnedRunId,true,now));
    programme=await programmeRead;
    if(pinnedRunId&&(!programme||programme.runId!==pinnedRunId))return json({error:'Programme generation is not in place'},409);
@@ -960,6 +960,13 @@ async function catalogAvailableRoute(env,request){
     try{items=await FilmAnticipation.listAnticipated(env);}
     catch{logFindsStage(findsStage,'error');return json({error:'anticipated_unavailable',code:'anticipated_unavailable'},503);}
     query.anticipatedShowIds=items.flatMap(item=>item.ids.filter(id=>/^tmdb_[1-9]\d*$/.test(id)));
+   }
+   // «Недосмотрено» cuts the show Films before the page LIMIT the same way, so a marked find outside the first page is not lost.
+   if(query.startedOnly){
+    let ids;
+    try{const marked=await startedFilms(env);ids=[...marked,...await startedAliases(env,marked)].filter(id=>/^tmdb_[1-9]\d*$/.test(id));}
+    catch{logFindsStage(findsStage,'error');return json({error:STARTED_UNAVAILABLE,code:'started_unavailable'},503);}
+    query.anticipatedShowIds=query.anticipatedShowIds?query.anticipatedShowIds.filter(id=>ids.includes(id)):ids;
    }
    try{
     const page=await PublishedEpg.readFindsPage(env,findsPageInput(publication,query,now,predictionScope));
@@ -1216,8 +1223,9 @@ function availablePageQuery(request){
   person:!!(actors.length||directors.length)
  };
 }
-function availablePageEmpty(query){
- return !!query&&(query.startedOnly||query.viewing==='rewatch'||query.minActualRating!=null);
+// «Недосмотрено» is a cut of the D1 page; without that path the Finds answer stays empty under it.
+function availablePageEmpty(query,d1Page){
+ return !!query&&(query.startedOnly&&!d1Page||query.viewing==='rewatch'||query.minActualRating!=null);
 }
 function emptyAvailableAnswer(programmeRunId,pinned,now){
  const from=now-CATALOG_ARCHIVE_MS,to=now+CATALOG_FUTURE_MS;
@@ -1697,6 +1705,9 @@ async function presentEventFilmTitles(env,events){
    const year=titles.years instanceof Map?titles.years.get(ref.key):undefined;
    if(ref.eventType==='ratings'&&!Number.isInteger(ref.film.year)&&Number.isInteger(year))ref.film.year=year;
    const title=titles.get(ref.key);
+   // The mark's Event links the canonical Film page: the proven Film id travels with the response only (the stored Event is unchanged).
+   const filmId=(ref.eventType==='started'||ref.eventType==='unstarted')&&titles.films instanceof Map?titles.films.get(ref.key):null;
+   if(filmId)ref.film.filmId=filmId;
    if(typeof title==='string'&&title)ref.film.title=title;
    const blank=!(typeof ref.film.title==='string'&&ref.film.title.trim());
    const state=titles.states instanceof Map?titles.states.get(ref.key):null;
@@ -1872,6 +1883,35 @@ async function setStarted(env,body,{onlyStartedAt}={}){
   if(committed.stage&&committed.stage!=='commit')return startedEventsRefusal(committed);
   return json({error:committed.reason==='writes_held'?STARTED_READ_ONLY:STARTED_UNAVAILABLE},503);
  }
+}
+// The Film page, the Finds and programme cards name one Film by different ids. Under the D1 store the request's id is translated to ONE mark id of its Film: the id a live
+// mark already has, else the Film's Letterboxd id, else `tmdb_<n>`; so one Film never gets two marks, and «off» clears whichever it has. An id whose Film is not proven goes on unchanged.
+async function setStartedForFilm(env,body){
+ // The automatic clear (`finished`) names the one mark it compared and goes on unchanged.
+ if(body.finished===true||typeof body.id!=='string'||body.id.length>206||typeof body.started!=='boolean'||typeof CanonicalCatalogReader==='undefined'||typeof CanonicalCatalogReader.startedFilmSpellings!=='function')return setStarted(env,body);
+ const authority=await startedAuthority(env);
+ if(authority.state!=='d1'||authority.writes!=='open')return setStarted(env,body);
+ let film;
+ try{film=(await CanonicalCatalogReader.startedFilmSpellings(env,[body.id])).get(body.id);}catch{return /^[a-zA-Z0-9_-]{1,80}$/.test(body.id)?setStarted(env,body):json({error:STARTED_UNAVAILABLE},503);}
+ if(!film)return setStarted(env,body);
+ const spellings=film.ids.filter(id=>/^[a-zA-Z0-9_-]{1,80}$/.test(id)),marked=[];
+ for(const id of new Set([body.id,...spellings])){
+  if(!/^[a-zA-Z0-9_-]{1,80}$/.test(id))continue;
+  const read=await StartedD1.readMark(env,id);
+  if(!read.ok)return json({error:STARTED_UNAVAILABLE},503);
+  if(read.mark&&read.mark.started!==false)marked.push(id);
+ }
+ const own=spellings.find(id=>!id.startsWith('tmdb_'))||spellings[0]||body.id;
+ for(const id of marked.length?(body.started?marked.slice(0,1):marked):[own]){
+  const response=await setStarted(env,{id,started:body.started});
+  if(!response.ok)return response;
+ }
+ return json({id:body.id,started:body.started});
+}
+// The other spellings of each marked Film (GET /api/started `aliases`), so a card under any of its ids shows the mark. None when the Film claims cannot be read.
+async function startedAliases(env,ids){
+ if(!ids.length||typeof CanonicalCatalogReader==='undefined'||typeof CanonicalCatalogReader.startedFilmSpellings!=='function')return [];
+ try{return [...new Set([...(await CanonicalCatalogReader.startedFilmSpellings(env,ids)).values()].flatMap(film=>film.ids))].filter(id=>!ids.includes(id));}catch{return [];}
 }
 // A failure of the ingest never masks the error that caused it: a superseded failure (an older attempt) and a storage error are logged and dropped.
 async function recordCheckpointIngestFailure(env,attempt,lastSuccessAt){
@@ -3777,8 +3817,8 @@ async function routeRequest(request,env,execution){
   if(url.pathname==='/api/letterboxd/ratings/executor'&&request.method==='POST'){let body;try{body=await request.json();}catch{return json({error:'Invalid JSON'},400);}const reply=await RatingsOrchestration.handle(env,body);return json(reply.body,reply.status);}
   if(url.pathname==='/api/events'&&request.method==='GET'){const cursor=url.searchParams.get('cursor'),after=url.searchParams.get('after');if(cursor&&cursor.length>4000)return json({error:'Invalid cursor'},400);if(after!=null&&cursor)return json({error:'Invalid cursor'},400);try{return json(await eventPage(env,cursor,after));}catch(error){if(error?.code==='invalid_cursor')return json({error:'Invalid cursor'},400);if(error?.code==='event_publication_unavailable'||error?.code==='event_payload_unreadable')return json({error:'Events are not readable right now',code:error.code},503,{'Retry-After':'1'});throw error;}}
   if(url.pathname==='/api/events/bootstrap'&&request.method==='POST'){let boot;try{boot=await bootstrapEvents(env);}catch(error){if(error instanceof StartedStorageError)return json({error:STARTED_UNAVAILABLE},503);if(error?.code==='event_publication_unavailable')return json({error:'Events are not readable right now',code:error.code},503,{'Retry-After':'1'});throw error;}return json(boot==='retired'?{ok:true,retired:true}:{ok:true});}
-  if(url.pathname==='/api/started'&&request.method==='GET'){try{return json({ids:await startedFilms(env)});}catch(error){if(error instanceof StartedStorageError)return json({error:STARTED_UNAVAILABLE},503);throw error;}}
-  if(url.pathname==='/api/started'&&request.method==='POST'){let body;try{body=await request.json();}catch{return json({error:'Invalid JSON'},400);}if(!body||typeof body!=='object')return json({error:'Invalid request'},400);return await setStarted(env,body);}
+  if(url.pathname==='/api/started'&&request.method==='GET'){try{const ids=await startedFilms(env),aliases=await startedAliases(env,ids);return json({ids,...(aliases.length?{aliases}:{})});}catch(error){if(error instanceof StartedStorageError)return json({error:STARTED_UNAVAILABLE},503);throw error;}}
+  if(url.pathname==='/api/started'&&request.method==='POST'){let body;try{body=await request.json();}catch{return json({error:'Invalid JSON'},400);}if(!body||typeof body!=='object')return json({error:'Invalid request'},400);return await setStartedForFilm(env,body);}
   // The second half of `?cast=defer`: the cast of the named programme Films, read by the same reader and proof as the whole answer. It reads no programme and no Watchlist.
   if(url.pathname==='/api/programme'&&request.method==='GET'&&url.searchParams.get('cast')==='only'){
    const ids=[...new Set((url.searchParams.get('ids')||'').split(',').filter(Boolean))];
