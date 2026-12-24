@@ -51,7 +51,7 @@ const seed=async(file,key,value)=>{const out=await RatingsD1.casOwned({DB:d1Stan
 const codes=file=>rows(file,'SELECT code FROM personal_rated_candidate ORDER BY archive_sha256,code').map(row=>row.code);
 const archives=file=>rows(file,'SELECT archive_sha256 AS sha,revision FROM personal_rated_archive ORDER BY archive_sha256');
 const ctx=vm.createContext({RatingsD1,LetterboxdAdmissionAuthority,JSON,Object,Number,Promise,Error,Date,Map,Set,structuredClone,TextEncoder,Uint8Array,crypto:webcrypto});
-Object.assign(ctx,{PersonalStageC:globalThis.PersonalStageC});
+Object.assign(ctx,{PersonalStageC:globalThis.PersonalStageC,PersonalStageB:globalThis.PersonalStageB});
 vm.runInContext(scoped('src/letterboxd-admission-documents.js','LetterboxdAdmissionDocuments'),ctx);
 const Docs=vm.runInContext('LetterboxdAdmissionDocuments',ctx);
 // the adapter runs in a vm: compare its results through JSON (cross-realm deepStrictEqual)

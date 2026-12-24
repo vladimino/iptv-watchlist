@@ -87,7 +87,7 @@ const begin = built.indexOf('const LetterboxdAdmissionD1=(()=>{');
 const end = built.indexOf('\n})();', begin) + '\n})();'.length;
 assert.ok(start > 0 && begin > start, 'bundle slice anchors');
 const ctx = vm.createContext({URL, Response, Request, Headers, Date, Map, Set, JSON, Object, Number, Promise, TextEncoder, TextDecoder, Uint8Array, AbortSignal, crypto: webcrypto, structuredClone, setTimeout, clearTimeout, console: {...console, log: () => {}}, RatingsD1, fetch: fetchImpl});
-Object.assign(ctx,{PersonalStageC:globalThis.PersonalStageC});
+Object.assign(ctx,{PersonalStageC:globalThis.PersonalStageC,PersonalStageB:globalThis.PersonalStageB});
 vm.runInContext(built.slice(start, end), ctx);
 for (const file of ['src/domain/tmdb-tv-identity.js', 'src/sources.js']) vm.runInContext(fs.readFileSync(file, 'utf8').replace(/^export default/m, 'globalThis.x='), ctx);
 vm.runInContext(scoped('src/letterboxd-match.js', 'LetterboxdMatch') + '\n' + scopedReplacing('src/letterboxd-identity.js', 'LetterboxdIdentity', 'const normTitle=LetterboxdMatch.normTitle;\n') + '\n' + scoped('src/domain/letterboxd-rated-admission.js', 'LetterboxdRatedAdmission') + '\n' + scoped('src/domain/letterboxd-import-registry.js', 'LetterboxdImportRegistry'), ctx);
