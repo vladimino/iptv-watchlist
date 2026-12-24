@@ -418,12 +418,6 @@ export const FILES={
  "letterboxd-owner-action-atomic.mjs": {
   "suite": "core"
  },
- "letterboxd-claim-activation-rehearsal.mjs": {
-  "suite": "core"
- },
- "canonical-letterboxd-claim.mjs": {
-  "suite": "core"
- },
  "ci-telemetry.mjs": {
   "suite": "core"
  },
@@ -1447,9 +1441,6 @@ export const FILES={
   "suite": "core"
  },
  "personal-retired-tables.mjs": {
-  "suite": "core"
- },
- "personal-claim-planner.mjs": {
   "suite": "core"
  },
  "personal-aggregate.mjs": {

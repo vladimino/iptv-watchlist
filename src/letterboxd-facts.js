@@ -418,7 +418,7 @@ function recordRatingChange(record,incoming,effective){
  }
 
  // AIR-559: the durable provenance of inferred Letterboxd-to-TMDB pairs on a fact record, `inferredPairs`: an APPEND-ONLY list with one entry per exact pair an inferred import attempted or linked on this
- // record (never replaced, never removed, never lifted by a later verification). The claim planner refuses a pair that has an entry (a title/year match is not proof of the lid). A record holds one lid and one
+ // record (never replaced, never removed, never lifted by a later verification). Readers treat a pair with an entry as inferred (a title/year match is not proof of the lid). A record holds one lid and one
  // movie, so the list stays tiny; above INFERRED_PAIRS_MAX, or when it is unreadable, a new inferred pair is refused (fail closed), never written over.
  const INFERRED_PAIRS_MAX=8;
  const inferredPair=(identity,links)=>({kind:identity.kind,basis:identity.basis,sourceRef:identity.sourceRef,letterboxd:String(links.letterboxd),tmdb:String(links.tmdb)});
@@ -1054,7 +1054,7 @@ function recordRatingChange(record,incoming,effective){
      if(entry){
       const {reservation:_dropped,...rest}=entry;
       if(action==='requeue'){
-       const reason=LINK_REASONS_FACTS.has(entry.reason)||entry.reason==='claim_pending'?entry.reason:'owner_requeued';
+       const reason=LINK_REASONS_FACTS.has(entry.reason)?entry.reason:'owner_requeued';
        films[lid]={...rest,reason,class:'not_now',attempts:0,streak:0,queuedAt:entry.queuedAt||entry.lastAttemptAt||at,nextAttemptAt:at,requeued};done='requeued';
       }else{films[lid]={...rest,reason:'owner_dismissed',class:'settled',nextAttemptAt:null,lastAttemptAt:at,requeued:{...requeued,action:'dismiss'}};done='dismissed';}
      }
@@ -1084,16 +1084,6 @@ function recordRatingChange(record,incoming,effective){
  }
  const LINK_REASONS_FACTS=new Set(['linking','link_failed']);
 
- // ADR 0184: the canonical Letterboxd claim of the lids of a chunk whose Ratings link is durable AND COMMITTED (called after the chunk receipt) and whose movie id is the chunk's. Only verified entries are offered: an INFERRED link (ADR 0104) is a title/year match, not proof of the lid, so it is never offered, and the claim planner refuses a pair the import marked as inferred (`identity`, or its `inferredPairs` entry written before the alias) whichever flow offers it (since ADR 0192 no unlink can withdraw such a link; a mistaken one is repaired case by case). Never throws into the import. Inactive until the
- // claim module's activation line is turned on. A replay of a committed chunk offers it again: that is the recovery of an interrupted claim (the import is owner-driven, so a replay is its ordinary retry).
- async function ensureChunkClaims(env,items,films){
-  if(typeof CanonicalLetterboxdClaim==='undefined')return;
-  try{
-   const ok=new Set((films||[]).filter(film=>film&&!film.conflict&&film.factKey).map(film=>film.lid));
-   const pairs=(items||[]).filter(item=>item?.tmdb&&item.identity!=='inferred'&&ok.has(item.lid)).map(item=>({lid:item.lid,tmdb:String(item.tmdb)}));
-   if(pairs.length)await CanonicalLetterboxdClaim.ensureLetterboxdClaims(env,{pairs});
-  }catch{/* the claim is retried by the next ordinary run of the flow */}
- }
  // Commit: intent (with the projection's before-image) before any write, idempotent fact writes, receipt after read-back.
  async function commitBaselineChunk(env,body){
   const {origin,chunk,items}=validateBaselineRequest(body),hash=await itemsHash(items),sha=origin.archiveSha256;
@@ -1103,7 +1093,6 @@ function recordRatingChange(record,incoming,effective){
   const {value:receipt}=await readJSON(env,importKey(sha,chunk,'receipt'));
   if(receipt){
    if(receipt.itemsHash!==hash)throw new FactsError('chunk_conflict','This chunk was committed with other items');
-   await ensureChunkClaims(env,items,(receipt.entries||[]).map(entry=>({lid:entry.lid,factKey:entry.factKey||null,conflict:!!entry.conflict})));
    return {...receipt,replay:true};
   }
   const {value:view}=await readJSON(env,FACTS_KEYS.viewIndex);
@@ -1159,8 +1148,6 @@ function recordRatingChange(record,incoming,effective){
   const next={schemaVersion:1,archiveSha256:sha,chunk,itemsHash:hash,origin,committedAt:new Date().toISOString(),films:films.length,conflicts,outcomes:counts,entries,viewBefore:intent.viewBefore};
   const sealed=await casJSON(env,importKey(sha,chunk,'receipt'),null,current=>current?null:next);
   if(sealed&&sealed.refused===true)throw new FactsError('admission_not_settled','The operation history of an admission moved: the chunk stops before its receipt');
-  // After the receipt: a claim is never written for a chunk whose commit could still fail.
-  await ensureChunkClaims(env,items,films);
   return {...next,replay:false};
  }
 
@@ -1182,7 +1169,6 @@ function recordRatingChange(record,incoming,effective){
   if(opened.outcome==='sealed'){
    const stored=await PersonalControl.readImportChunk(env,sha,chunk);
    const receipt=await receiptView(env,sha,chunk,stored,hash);
-   await ensureChunkClaims(env,items,(receipt.entries||[]).map(entry=>({lid:entry.lid,factKey:entry.factKey||null,conflict:!!entry.conflict})));
    return {...receipt,replay:true};
   }
   const stored=await PersonalControl.readImportChunk(env,sha,chunk);
@@ -1239,7 +1225,6 @@ function recordRatingChange(record,incoming,effective){
   if(sealed.outcome==='refused')throw new FactsError('admission_not_settled','The chunk receipt was refused: '+(sealed.reason||'refused'));
   if(sealed.outcome!=='sealed'&&sealed.outcome!=='already')throw new FactsError('admission_not_settled','The chunk receipt was not stored');
   const receipt=await receiptView(env,sha,chunk,await PersonalControl.readImportChunk(env,sha,chunk),hash,{origin,counts,films,conflicts});
-  await ensureChunkClaims(env,items,films);
   return {...receipt,replay:sealed.outcome==='already'};
  }
  async function receiptView(env,sha,chunk,stored,hash,extra={}){

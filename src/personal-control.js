@@ -272,7 +272,7 @@ export async function ownerDiaryAction(env,{action,lid,expectedRev,by,why=null,n
   const guard=stageCAssertion(marker);
   if(entry){
    if(action==='requeue'){
-    const reason=['linking','link_failed','claim_pending'].includes(entry.reason)?entry.reason:'owner_requeued';
+    const reason=['linking','link_failed'].includes(entry.reason)?entry.reason:'owner_requeued';
     return {batch:[guard,revGuard('personal_diary_identity','lid=? AND rev=?',[lid,expectedRev]),['UPDATE personal_diary_identity SET reason=?,class=?,attempts=0,streak=0,queued_at=?,next_attempt_at=?,reservation_check_id=NULL,reservation_until=NULL,requeued_by=?,requeued_at=?,requeued_why=?,rev=rev+1,updated_at=? WHERE lid=? AND rev=?',
      [reason,'not_now',entry.queued_at??at,at,by,at,why,at,lid,expectedRev]],...compat(compatBump)],value:{outcome:'applied',action,rev:expectedRev+1}};
    }

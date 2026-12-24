@@ -18,7 +18,7 @@
 import {database,failed,many,one} from './film-person-authority.js';
 import {fenced} from './canonical-mutations.js';
 import {evidenceKeyOf,normalizeEvidence,KNOWN_ALIAS_SCOPES} from './identity-evidence.js';
-import {FENCED_WRITERS,claimFence,readFenceDefinitions,readFenceStatus} from './identity-evidence-fence.js';
+import {FENCED_WRITERS,readFenceDefinitions,readFenceStatus} from './identity-evidence-fence.js';
 
 export const WRITER_SCHEMA=42;
 // AIR-675 / ADR 0217 decision 7: the sixth writer, `lid_tmdb_attach`, exists only from schema 52 (migration 0052 rebuilds both control tables' writer CHECK; 0042 is never edited). Below 50 the control row cannot exist, so it
@@ -188,27 +188,11 @@ export async function bridgeEvidenceStatements(env,plan,{requestId,at,assertSql=
   r.sourceRoot,null,r.sourceScope,r.scopeEvidenceKey,r.supersedesKey,r.sourceOrder]];
  return [insert,assertion];
 }
-// What the claim unit passes as the producer input's `evidence` function (see `writeUnit` of the Film external-id unit): rooted -> the bridge statements for THIS batch's request id and clock;
+// The Film external-id unit's input `evidence` function (see its `writeUnit`); ADR 0295 retired its only live caller: rooted -> the bridge statements for THIS batch's request id and clock;
 // rootless -> no statement at all (the write is ineligible for bridge evidence, ADR 0215 decision 5: neither a refutation nor a coverage failure).
 export function claimBridgeEvidence(env,{filmId,lid,root}={}){
  if(root===undefined||root===null)return undefined;
  return async({requestId,at})=>bridgeEvidenceStatements(env,await planBridgeEvidence({filmId,lid,root,observedAt:at}),{requestId,at});
-}
-
-// AIR-702 (ADR 0227): what the claim unit passes as the producer input's `evidence` function. ALWAYS a function (a rootless claim is exempt, not absent): once the commit-time fence schema (migration 0056)
-// exists, every bridge-shaped `film_external_id` insert needs a single-use witness while E2b is `pending` or `on`, so the hook yields `{before, after}`: before the claim's own insert, the bridge row (rooted only)
-// and the witness (`evidence` with the bridge row's key, or `exempt/rootless`); right after it, the consume assertion. Before the fence schema it is exactly `claimBridgeEvidence` (rooted: the bridge statements
-// appended after the effect; rootless: nothing). `tmdb` is the `provenance.tmdb` the claim writes.
-export function claimFenceEvidence(env,{filmId,lid,root,tmdb}={}){
- const rooted=root!==undefined&&root!==null;
- return async({requestId,at})=>{
-  const status=await readFenceStatus(env);
-  const plan=rooted?await planBridgeEvidence({filmId,lid,root,observedAt:at}):null;
-  if(!status.fence)return rooted?bridgeEvidenceStatements(env,plan,{requestId,at}):[];
-  const rows=rooted?await bridgeEvidenceStatements(env,plan,{requestId,at}):[];
-  const fence=claimFence({filmId,lid,tmdb:String(tmdb),evidenceKey:rooted?plan.evidenceKey:null,assertSql:fenced.assertSql});
-  return {before:[...rows,...fence.before],after:fence.after};
- };
 }
 
 // The transitions of ADR 0215 decision 4, by kind.

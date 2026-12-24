@@ -20,7 +20,7 @@ Contract: [ADR 0246](../adr/0246-personal-facts-are-d1-native-relational-facts-b
 | `tests/personal-stage-a-operator-bind.mjs` | Real `createPublishedBinding` with a fake adapter: unbound `prepare().first()` / `.all()` are absent, and the operator `--status` and Stage A / ratings preimage reads succeed only through `.bind()`. |
 | `tests/personal-stage-a-listing-bind.mjs` | Real `createPublishedBinding` over a sqlite adapter: the listing catalogue `SELECT` has no unbound `.all()`, `readListingCapability` and `listingParity` succeed on that binding for a sealed listing, `activateListingCapture` binds the same catalogue read, and the GET listing pin binds before `first()`. |
 
-The Worker bundle includes the route, the aggregate exit and the relational claim planner. A raw `letterboxd/facts/films/*.json` read after the flip does not return the document. The planner and the operator are not run by a deploy.
+The Worker bundle includes the route, the aggregate exit (the relational claim planner was removed later by ADR 0295). A raw `letterboxd/facts/films/*.json` read after the flip does not return the document. The planner and the operator are not run by a deploy.
 
 ## Pins the production cutover must name
 

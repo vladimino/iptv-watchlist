@@ -89,7 +89,7 @@ These pages describe maintained operational boundaries under [authorization leve
 - [Scheduled Task drift monitor: triage and owner gates](scheduled-task-drift.md)
 - [Taste-profile publication procedure (owner approval required)](taste-profile-publication.md)
 - [Production R2 snapshot export, read-only (owner approval required)](r2-snapshot-export.md)
-- [Letterboxd claim backfill: read-only preflight, L3 plan and readback (owner approval required, ADR 0184 Accepted)](letterboxd-claim-backfill.md)
+- [Letterboxd claim producer and backfill (retired by ADR 0295; history only)](letterboxd-claim-backfill.md)
 - [Letterboxd baseline import (owner approval required)](letterboxd-baseline-import.md)
 - [Deletion of frozen Personal rows and R2 copies (executed 23 Dec 2026; kept for recovery and history)](personal-frozen-rows-deletion.md)
 - [Personal baseline dry run over a frozen export (ADR 0246 node I3; offline planner, no live mode; producing the export and G2/G3 stay owner-gated)](personal-baseline-dry-run.md)

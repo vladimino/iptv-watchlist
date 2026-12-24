@@ -195,4 +195,4 @@ Expected writes **before** any admission batch, on either code version, and thei
 
 #### Explicitly not in this proposal
 
-S5a/S5b wiring, the S6 inferred path, historical migration or reconciliation (S9/S10), any schema/migration/flag/queue/Admin-endpoint change, marker transitions, production import/backfill/retry/reset, forcing an identity-step invocation or a second run for verification, and retiring the ADR 0184 bridge. Until the wiring deploy, the posture is unchanged: the live rated step admits as today and the adapter is reachable from no route, job or Admin action.
+S5a/S5b wiring, the S6 inferred path, historical migration or reconciliation (S9/S10), any schema/migration/flag/queue/Admin-endpoint change, marker transitions, production import/backfill/retry/reset, forcing an identity-step invocation or a second run for verification, and retiring the ADR 0184 bridge (done separately by ADR 0295). Until the wiring deploy, the posture is unchanged: the live rated step admits as today and the adapter is reachable from no route, job or Admin action.

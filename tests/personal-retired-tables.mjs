@@ -5,7 +5,6 @@ import os from 'node:os';
 import path from 'node:path';
 import {casOwned,observeOwned,overlayFactView,overlayView,projectView,putOwned,readOwned,readRatingsAuthority,viewItems} from '../src/ratings-d1.js';
 import {combinedFenceStatements,readHandoverStatus} from '../src/personal-consumer-exits.js';
-import {planLetterboxdClaim} from '../src/canonical-letterboxd-claim.js';
 import {readFilmAggregate} from '../src/film-aggregate.js';
 import {currentGeneration,readFindsPage} from '../src/published-epg.js';
 import {installLocalD1} from '../scripts/local-d1.mjs';
@@ -55,8 +54,6 @@ await assert.rejects(readRatingsAuthority(d1,env),error=>error.code==='ratings_d
  const pin=await currentGeneration(local),now=Date.now();
  const page=await readFindsPage(local,{programmeRunId:pin.programmeRunId,generation:pin.generation,from:now-96*3600000,to:now+96*3600000,now,predictionAuthority:'film_id'});
  assert.ok(Array.isArray(page.tmdbIds));
- const claim=await planLetterboxdClaim(local,{lid:'movie-1',tmdb:'900001'});
- assert.deepEqual([claim.verdict,claim.reason],['not_proved','lineage_absent'],'the relational planner answered from the Personal rows');
  // The Film aggregate without the view table: identity and sections are served, and the unflipped Personal path (this module has no Worker scope) refuses.
  const aggregate=await readFilmAggregate(local,'movie-1');
  assert.equal(aggregate.http,200);

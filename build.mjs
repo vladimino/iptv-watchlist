@@ -59,9 +59,8 @@ function personalStageBundle(){
  const routePreamble='const {database}=FilmPersonAuthority;const {writeObservation,publishFloor,readFilm,rowObservation}=PersonalFacts;const {guardsFromEnv,ALIAS_OWNER_GUARD_SQL}=PersonalGuards;';
  const withoutLoader=source=>source.replace("import fs from 'node:fs';\nimport vm from 'node:vm';\n",'').replace(/const retained=vm\.runInNewContext\([\s\S]*?\{crypto:globalThis\.crypto,TextEncoder\}\);/,'const retained=LetterboxdFacts;');
  const aggregatePreamble='const {database}=FilmPersonAuthority;const {deriveFilm,markerState}=PersonalFacts;const {sha256Hex}=Sha256Sync;';
- const claimPreamble='const {database,failed,many,one,readAuthority}=FilmPersonAuthority;const {PersonalFactsError,STAGE_OPEN_SQL,markerState}=PersonalFacts;const {claimLedgerAcceptedPairStatement,readAcceptedPairDecision}=ClaimLedgerVeto;';
  const exitsPreamble='const {database}=FilmPersonAuthority;const {markerState,STAGE_OPEN_SQL,rowObservation,applyObservation,compareObservations,observe,PersonalFactsError}=PersonalFacts;';
- return scopedImports('src/personal-guards.js','PersonalGuards','',{extra:['PersonalGuardError']})+'\n'+scopedImports('src/personal-facts.js','PersonalFacts',factsPreamble,{transform:withoutLoader,extra:['PersonalFactsError','applyObservation','compareObservations','observe','validValue']})+'\n'+scopedImports('src/personal-consumer-exits.js','PersonalConsumerExits',exitsPreamble)+'\n'+scopedImports('src/personal-aggregate.js','PersonalAggregate',aggregatePreamble)+'\n'+scopedImports('src/personal-rating-history.js','PersonalRatingHistory','const {sha256Hex}=Sha256Sync;const {PERSONAL_AGGREGATE_SQL,personalReadFromRow}=PersonalAggregate;')+'\n'+scopedImports('src/personal-claim-planner.js','PersonalClaimPlanner',claimPreamble)+'\n'+scopedImports('src/personal-stage-a-route.js','PersonalStageA',routePreamble);
+ return scopedImports('src/personal-guards.js','PersonalGuards','',{extra:['PersonalGuardError']})+'\n'+scopedImports('src/personal-facts.js','PersonalFacts',factsPreamble,{transform:withoutLoader,extra:['PersonalFactsError','applyObservation','compareObservations','observe','validValue']})+'\n'+scopedImports('src/personal-consumer-exits.js','PersonalConsumerExits',exitsPreamble)+'\n'+scopedImports('src/personal-aggregate.js','PersonalAggregate',aggregatePreamble)+'\n'+scopedImports('src/personal-rating-history.js','PersonalRatingHistory','const {sha256Hex}=Sha256Sync;const {PERSONAL_AGGREGATE_SQL,personalReadFromRow}=PersonalAggregate;')+'\n'+scopedImports('src/personal-stage-a-route.js','PersonalStageA',routePreamble);
 }
 // Stage C routing is in the Worker and inert until stage C is open at its flip generation. personal-control.js loads the Diary
 // classifier from letterboxd-diary-identity.js, so this bundle follows that module. The Worker binds LetterboxdDiaryIdentity.
@@ -369,17 +368,6 @@ writeAtomic('dist/server/index.js',[
   'const {readCheckpoint,writeCheckpoint,OUTBOX_MAX}=CatalogPosterWeekly;'),
  scoped('src/ratings-d1.js','RatingsD1'),
  scoped('src/letterboxd-admission-documents.js','LetterboxdAdmissionDocuments'),
- scopedImports('src/canonical-film-external-ids-producer.js','CanonicalFilmExternalIds','const {RETRY_POLICY,defineOperation,digestOf,receiptedWrite}=CanonicalReceipts;\n'+
-  'const {mutateFilm}=CanonicalMutations;\n'+
-  'const {SOURCE_CHANGED,producerRequestId}=CanonicalProducerAdapters;\n'+
-  'const {CONTENT_REFUSALS}=CanonicalPersonAdapters;\n'+
-  'const {database,failed,many,one}=FilmPersonAuthority;\n'+
-  'const {writerRoute}=CanonicalWriterRoute;'),
- scopedImports('src/canonical-letterboxd-claim.js','CanonicalLetterboxdClaim','const {database,failed,many,one,readAuthority}=FilmPersonAuthority;\n'+
-  'const {applyFilmExternalIds}=CanonicalFilmExternalIds;\n'+
-  'const {readOwned}=RatingsD1;\n'+
-  'const {claimFenceEvidence}=IdentityEvidenceWriter;\n'+
-  'const planRelationalLetterboxdClaim=(env,input)=>PersonalClaimPlanner.planRelationalLetterboxdClaim(env,input);'),
  fs.readFileSync('src/letterboxd-facts.js','utf8'),
  scoped('src/domain/film-availability.js','FilmAvailability'),
  scopedFilmAggregate(),
