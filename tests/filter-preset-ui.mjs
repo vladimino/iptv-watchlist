@@ -24,7 +24,7 @@ let mode='ok',etag='"none"';
 const context=vm.createContext({Date,Intl,URL,URLSearchParams,Set,Map,document,window,console,fetch(url,options){
  calls.push({url:String(url),method:options?.method||'GET',headers:options?.headers||{},body:options?.body||''});
  if(mode==='conflict'&&options?.method!=='GET'&&options?.method){mode='ok';etag='"2"';return new Response(JSON.stringify({error:'Filter presets changed',presets:[]}),{status:412,headers:{ETag:'"2"'}});}
- if(String(url)==='/api/ui/filter-presets'&&(!options?.method||options.method==='GET'))return new Response(JSON.stringify({schemaVersion:1,presets:[{id:'11111111-1111-4111-8111-111111111111',name:'С сервера',query:'started=1'}]}),{status:200,headers:{ETag:etag}});
+ if(String(url)==='/api/ui/filter-presets'&&(!options?.method||options.method==='GET'))return new Response(JSON.stringify({schemaVersion:1,presets:[{id:'11111111-1111-4111-8111-111111111111',name:'С сервера',query:'started=1'},{id:'33333333-3333-4333-8333-333333333333',name:'Эфир',query:'page=guide&channel=one'},{id:'44444444-4444-4444-8444-444444444444',name:'Каталог',query:'page=films&crate=4'}]}),{status:200,headers:{ETag:etag}});
  const saved=JSON.parse(options.body);
  return new Response(JSON.stringify({schemaVersion:1,presets:[{id:'22222222-2222-4222-8222-222222222222',name:saved.name,query:saved.query}]}),{status:201,headers:{ETag:'"1"'}});
 }});
@@ -50,6 +50,8 @@ assert.match(window.location.href,/started=1/);
 assert.doesNotMatch(window.location.href,/genre=/);
 assert.doesNotMatch(window.location.href,/unknown/);
 assert.doesNotMatch(window.location.href,/token=/);
+await run('loadPresets()');
+assert.equal(run('presets.map(item=>item.name).join()'),'С сервера','AIR-1106: presets of other pages are not listed on the main page');
 const before=run('state.minPrediction');
 mode='conflict';
 calls.length=0;
