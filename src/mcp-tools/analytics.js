@@ -31,6 +31,9 @@ function parseQuery(args,fields){
   must(item.op==='in'?Array.isArray(item.value)&&item.value.length>0&&item.value.length<=IN_MAX&&item.value.every(scalar):scalar(item.value),'filters: bad value for "'+item.field+'" '+item.op+'.');
   return item;
  });
+ // An empty range (from above to) is a caller mistake, not an empty answer.
+ for(const low of filters)for(const high of filters)if(low.field===high.field&&(low.op==='gt'||low.op==='gte')&&(high.op==='lt'||high.op==='lte'))
+  must(low.value<high.value||low.value===high.value&&low.op==='gte'&&high.op==='lte','filters: the range of "'+low.field+'" is empty (from is above to).');
  const groupBy=listOf(args.groupBy,'groupBy',GROUPS_BY_MAX,null);
  for(const name of groupBy)field(name,'groupBy');
  must(new Set(groupBy).size===groupBy.length,'groupBy must not repeat a field.');
@@ -134,14 +137,8 @@ const RATINGS_SQL="SELECT film_id,value FROM personal_fact WHERE kind='rating' A
 const CLAIMS_SQL="SELECT film_id,scheme,value FROM film_external_id WHERE film_id IN (SELECT value FROM json_each(?)) AND trusted=1 AND conflicting=0 AND scheme IN ('tmdb','letterboxd') ORDER BY film_id,scheme DESC,value";
 const GENRES_SQL='SELECT film_id,genres_json FROM film_metadata WHERE film_id IN (SELECT value FROM json_each(?))';
 const DIARY_SQL='SELECT newest_watched_date AS newest,oldest_watched_date AS oldest,reached_end AS reachedEnd FROM personal_diary_cursor WHERE id=1';
-// One genre has several stored spellings (the groups of film_search).
-const SYNONYMS=[['история','исторический','history'],['музыка','музыкальный','music'],['телевизионный фильм','телефильм','tv movie']];
-function genresOf(json){
- let list;
- try{list=JSON.parse(json||'[]');}catch{return [];}
- const names=(Array.isArray(list)?list:[]).map(item=>FilmSearch.normalizeFilmSearchText(typeof item==='string'?item:item?.name??'')).filter(Boolean);
- return [...new Set(names.map(name=>SYNONYMS.find(group=>group.includes(name))?.[0]??name))];
-}
+// One genre has several stored spellings: the normalisation of film_search.
+const genreNames=json=>[...new Set(FilmSearchReader.genresOf(json).map(FilmSearchReader.genreKey))];
 const EXECUTION_TRAITS=['plot_engine','pace','stakes','decision_logic','protagonist_competence','opposition_competence','problem_solving','plan_counterplan_strength','multi_party_goals','chemistry','payoff','ending_quality','technical_plausibility','action_readability','hero_vulnerability'];
 const numberField={type:'number'},stringField={type:'string'};
 const OUTCOME_FIELDS={
@@ -177,7 +174,7 @@ async function loadPredictionOutcomes(env,run){
  const storageIds=[...new Set([...keys.values()].flat())];
  const versions=grouping(await run(...PredictionD1.predictionVersionsStatement(storageIds)),'storageId');
  const fingerprints=new Map((await run(...PredictionD1.predictionFingerprintsStatement(storageIds))).map(row=>[row.storageId,row]));
- const genres=new Map((await run(GENRES_SQL,[ids])).map(row=>[row.film_id,genresOf(row.genres_json)]));
+ const genres=new Map((await run(GENRES_SQL,[ids])).map(row=>[row.film_id,genreNames(row.genres_json)]));
  // Earliest kept version of a viewed Film, out of the rows already read.
  const since=[...versions.values()].flat().reduce((min,item)=>Number.isFinite(Date.parse(item.generatedAt))&&(min===null||item.generatedAt<min)?item.generatedAt:min,null);
  const diary=(await run(DIARY_SQL))[0]??null;
