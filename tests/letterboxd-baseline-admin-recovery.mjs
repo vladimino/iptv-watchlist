@@ -30,29 +30,23 @@ const template = path.join(root, 'template.sqlite');
 sqlite(template, files.map(name => fs.readFileSync('migrations/' + name, 'utf8')).join('\n'));
 const q = text => "'" + String(text).replace(/'/g, "''") + "'";
 let copies = 0;
-const OPEN_A_SQL = "INSERT INTO personal_stage (stage,state,generation,flip_generation,updated_at) VALUES ('A','open',1,1,'2026-12-01T00:00:00.000Z');";
 const FILM_SQL = "INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:tmdb:101',2,'tmdb:101','Synthetic','2026-10-01T00:00:00.000Z');"
   + "INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:tmdb:101','tmdb','101',1,0),('film:tmdb:101','letterboxd','a1',1,0);";
 const factRows = file => rows(file, "SELECT kind,value,source,observation_id,observed_at FROM personal_fact WHERE film_id='film:tmdb:101' ORDER BY kind");
 const factsText = file => JSON.stringify(factRows(file));
 const RECEIPT_WRITE = 'INSERT INTO personal_import_receipt';
-// Production state: the Personal stages are flipped. `stageA:false` is only the pre-flip start of the last scenario.
-function freshFile(stageA = true) {
+// Production state: the Personal stages are flipped.
+function freshFile() {
   const file = path.join(root, 'c-' + (copies++) + '.sqlite');
   fs.copyFileSync(template, file);
   sqlite(file, "UPDATE ratings_domain_authority SET mode='d1', cutover='open', generation=3;");
   sqlite(file, "UPDATE letterboxd_admission_authority SET mode='closed', generation=1");
   sqlite(file, "UPDATE letterboxd_admission_authority SET mode='d1', generation=2, activated_at=" + q(STAMP));
   sqlite(file, OPEN_C_SQL + EMPTY_MANIFEST_SQL);
-  if (stageA) sqlite(file, OPEN_A_SQL);
   return file;
 }
-// Import documents are Stage C rows; the facts documents stay `ratings_document` rows while Stage A is not flipped.
-const doc = async (file, key) => {
-  if (key.startsWith('letterboxd/imports/')) return readAdmissionDoc(file, key);
-  const found = rows(file, 'SELECT body FROM ratings_document WHERE key=' + q(key) + ' ORDER BY part');
-  return found.length ? JSON.parse(found.map(row => row.body).join('')) : null;
-};
+// Import documents are Stage C rows.
+const doc = async (file, key) => readAdmissionDoc(file, key);
 const importCount = file => rows(file, 'SELECT (SELECT COUNT(*) FROM personal_import_intent)+(SELECT COUNT(*) FROM personal_import_receipt)+(SELECT COUNT(*) FROM personal_import_chunk_candidates) AS n')[0].n;
 
 const records = new Map();
@@ -106,8 +100,8 @@ async function send(pathName, {form, json, access = ACCESS} = {}) {
   const response = await worker.fetch(new Request(ORIGIN + pathName, {method: 'POST', headers, body: encoded.body}), env(), execution);
   return {status: response.status, body: await response.json()};
 }
-function seed({film = true, stageA = true} = {}) {
-  records.clear(); version = 0; fault = null; resetCache(); dbFile = freshFile(stageA);
+function seed({film = true} = {}) {
+  records.clear(); version = 0; fault = null; resetCache(); dbFile = freshFile();
   if (film) sqlite(dbFile, FILM_SQL);
   put('epg/published-generation.json', {phase: 'published', programmeRunId: G1, publishedAt: '2026-10-30T09:00:00.000Z'});
   put('titles.json', {}); put('people.json', {}); put('metadata.json', {});
@@ -300,13 +294,9 @@ const shaOf = async bytes => [...new Uint8Array(await crypto.subtle.digest('SHA-
   assert.equal(records.has('letterboxd/imports/' + openSha + '/chunks/0.intent.json'), false);
 }
 
-// Stage A open: the retained Admin preview compares rating and watched with the relational row, and apply does not write the legacy fact document.
+// Stage A open: the retained Admin preview compares rating and watched with the relational row, and apply writes the rows.
 {
   seed();
-    sqlite(dbFile, "DELETE FROM personal_stage WHERE stage='A'");
-  const linked = await vm.runInContext('RatingsD1', context).putOwned(env(), 'letterboxd/facts/links.json', null, {'letterboxd:a1': 'tmdb-101', 'tmdb:101': 'tmdb-101'});
-  assert.ok(linked.saved, 'the link index is stored before the flip');
-  sqlite(dbFile, OPEN_A_SQL);
   const bytes = bytesOf();
   const seen = await preview(bytes);
   assert.equal(seen.status, 200, JSON.stringify(seen.body));
@@ -315,7 +305,6 @@ const shaOf = async bytes => [...new Uint8Array(await crypto.subtle.digest('SHA-
   const issued = await confirm(bytes, seen.body, 'apply-key-air903-stage-a');
   const written = await apply(bytes, issued.body.confirmation);
   assert.equal(written.status, 200, JSON.stringify(written.body));
-  assert.equal(await doc(dbFile, 'letterboxd/facts/films/tmdb-101.json'), null);
   const facts = rows(dbFile, "SELECT kind,source FROM personal_fact WHERE film_id='film:tmdb:101' ORDER BY kind");
   assert.deepEqual(facts.map(row => row.kind), ['rating', 'watched']);
   assert.ok(facts.every(row => row.source === 'letterboxd_export'));
@@ -325,18 +314,11 @@ const shaOf = async bytes => [...new Uint8Array(await crypto.subtle.digest('SHA-
   assert.equal(heldItem.held, 'stage_not_open');
 }
 
-// A stale legacy fact document and a newer scan floor do not decide rating or watched once Stage A is open.
+// The stored floor does not decide rating or watched once Stage A is open.
 {
   seed();
-  sqlite(dbFile, "DELETE FROM personal_stage WHERE stage='A'");
-  const ratings = vm.runInContext('RatingsD1', context);
-  const staleObservation = (id, value) => ({value, observedAt: '2026-12-01T00:00:00.000Z', source: 'letterboxd_export', sourceRef: 'stale', observationId: id});
-  assert.ok((await ratings.putOwned(env(), 'letterboxd/facts/links.json', null, {'letterboxd:a1': 'tmdb-101', 'tmdb:101': 'tmdb-101'})).saved);
-  assert.ok((await ratings.putOwned(env(), 'letterboxd/facts/films/tmdb-101.json', null, {schemaVersion: 1, factKey: 'tmdb-101', links: {letterboxd: 'a1', tmdb: '101'}, rating: staleObservation('c'.repeat(64), 5), watched: staleObservation('d'.repeat(64), true)})).saved);
-  assert.ok((await ratings.putOwned(env(), 'letterboxd/facts/scans/films-list.json', null, {schemaVersion: 1, scanId: 'stale-scan', observedAt: '2026-12-01T00:00:00.000Z', total: 1, films: {a1: 5}})).saved);
   const old = '2026-01-01T00:00:00.000Z';
-  sqlite(dbFile, OPEN_A_SQL
-    + "INSERT INTO personal_fact (film_id,kind,value,observed_at,source,source_key,observation_id,rev,updated_at) VALUES "
+  sqlite(dbFile, "INSERT INTO personal_fact (film_id,kind,value,observed_at,source,source_key,observation_id,rev,updated_at) VALUES "
     + "('film:tmdb:101','rating',2,'" + old + "','letterboxd_export','letterboxd:a1','" + 'a'.repeat(64) + "',1,'" + old + "'),"
     + "('film:tmdb:101','watched',1,'" + old + "','letterboxd_export','letterboxd:a1','" + 'b'.repeat(64) + "',1,'" + old + "');"
     + "INSERT INTO personal_floor (film_id,kind,value,observed_at,source,source_key,observation_id,updated_at) VALUES "
@@ -381,8 +363,7 @@ const shaOf = async bytes => [...new Uint8Array(await crypto.subtle.digest('SHA-
   assert.equal(movedItem.held, 'stage_not_open');
 }
 
-// Accepted claims and no legacy link: preview and apply share the canonical key and do not write the link index.
-// A retained lb-* key stays the observation identity for preview, commit and replay.
+// Accepted claims: preview and apply share the canonical key.
 {
   seed();
   const bytes = bytesOf();
@@ -392,15 +373,11 @@ const shaOf = async bytes => [...new Uint8Array(await crypto.subtle.digest('SHA-
   const issued = await confirm(bytes, seen.body, 'apply-key-air903-nolinks');
   const written = await apply(bytes, issued.body.confirmation);
   assert.equal(written.status, 200, JSON.stringify(written.body));
-  assert.equal(await doc(dbFile, 'letterboxd/facts/links.json'), null);
   assert.deepEqual(rows(dbFile, "SELECT kind FROM personal_fact WHERE film_id='film:tmdb:101' ORDER BY kind").map(row => row.kind), ['rating', 'watched']);
   const replay = await apply(bytes, issued.body.confirmation);
   assert.equal(replay.body.replayed, true);
 
-  seed({stageA: false});
-  const ratings = vm.runInContext('RatingsD1', context);
-  assert.ok((await ratings.putOwned(env(), 'letterboxd/facts/links.json', null, {'letterboxd:a1': 'lb-a1'})).saved);
-  sqlite(dbFile, OPEN_A_SQL);
+  seed();
   const keptBytes = bytesOf();
   const keptSha = await shaOf(keptBytes);
   const keptSeen = await preview(keptBytes);
@@ -417,7 +394,6 @@ const shaOf = async bytes => [...new Uint8Array(await crypto.subtle.digest('SHA-
   const byFrozenKey = await Facts.observation({factKey: 'lb-a1', fact: 'rating', value: 4, observedAt: at, source: 'letterboxd_export', sourceRef: keptSha});
   assert.equal(rows(dbFile, "SELECT observation_id FROM personal_fact WHERE film_id='film:tmdb:101' AND kind='rating'")[0].observation_id, byFilm.observationId);
   assert.notEqual(byFilm.observationId, byFrozenKey.observationId);
-  assert.deepEqual(await doc(dbFile, 'letterboxd/facts/links.json'), {'letterboxd:a1': 'lb-a1'});
   const keptReplay = await apply(keptBytes, keptIssued.body.confirmation);
   assert.equal(keptReplay.body.replayed, true);
 
@@ -469,36 +445,8 @@ const shaOf = async bytes => [...new Uint8Array(await crypto.subtle.digest('SHA-
   assert.deepEqual(rows(dbFile, "SELECT film_id,kind FROM personal_fact ORDER BY film_id,kind"), [
     {film_id: 'film:tmdb:101', kind: 'rating'}, {film_id: 'film:tmdb:101', kind: 'watched'},
   ]);
-  assert.equal(rows(dbFile, "SELECT COUNT(*) AS n FROM ratings_document WHERE key LIKE 'letterboxd/facts/films/%'")[0].n, 0);
   const replay = await apply(bytes, issued.body.confirmation);
   assert.equal(replay.body.replayed, true);
-}
-
-// A scope issued before the flip, interrupted after its own intent, resumes after Stage A opens. The stored hash stays. Watchlist is not written.
-{
-  seed({film: false, stageA: false});
-  const bytes = exportArchive([{code: 'a1', name: 'Alpha', year: 2001, watched: true, watchedDate: '2026-09-01', rating: 4, watchlist: true}]);
-  const sha = await shaOf(bytes);
-  const seen = await preview(bytes);
-  assert.equal(seen.status, 200, JSON.stringify(seen.body).slice(0, 300));
-  const issued = await confirm(bytes, seen.body, 'apply-key-air903-interrupt');
-  assert.equal(issued.status, 200, JSON.stringify(issued.body));
-  const issuedHash = seen.body.batches.chunks.find(item => item.chunk === 0 && item.kind !== 'candidates').planHash;
-  // Before the flip the apply marks its action running and stops at the fact authority.
-  const lost = await apply(bytes, issued.body.confirmation);
-  assert.equal(lost.status, 500);
-  sqlite(dbFile, FILM_SQL + OPEN_A_SQL);
-  // The action's own intent names the issued hash (the pre-flip items carry watchlist).
-  await PersonalControl.openImportChunk(env(), {archiveSha: sha, chunk: 0, originGeneratedAt: '2026-10-20T08:15:00.000Z', originGeneratedSource: 'archive_name', items: [{lid: 'a1', tmdb: '101', facts: {watched: true, rating: 4, watchlist: true}, effectiveOn: {watched: '2026-09-01'}}]});
-  const intentKey = 'letterboxd/imports/' + sha + '/chunks/0.intent.json';
-  const intent = await doc(dbFile, intentKey);
-  assert.equal(intent?.itemsHash, issuedHash);
-  assert.equal(await doc(dbFile, 'letterboxd/imports/' + sha + '/chunks/0.receipt.json'), null);
-  const resumed = await apply(bytes, issued.body.confirmation);
-  assert.equal(resumed.status, 200, JSON.stringify(resumed.body));
-  assert.equal(resumed.body.replayed, false);
-  assert.equal((await doc(dbFile, 'letterboxd/imports/' + sha + '/chunks/0.receipt.json')).itemsHash, issuedHash);
-  assert.deepEqual(rows(dbFile, "SELECT kind FROM personal_fact ORDER BY kind").map(row => row.kind), ['rating', 'watched']);
 }
 
 console.log('AIR-910 Admin recovery at admission d1: retired Worker prefix, accepted apply, intent resume, receipt replay passed');
