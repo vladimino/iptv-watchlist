@@ -254,6 +254,24 @@ async function unanswered(){
  }}finally{console.warn=warn;}
  for(const n of [101,102])assert.equal(one(w,`SELECT COUNT(*) n FROM person_localization_source WHERE person_id='${P(n)}' AND source='ai'`),1,'named: '+n);
 }
+// 20. ADR 0287: a Person credited on a Watchlist Film is looked up first wherever it stands in the backlog, an unadmitted one included (its pending signal is consumed ahead of the FIFO)
+{
+ const w=await starved({history:150,films:[850]});
+ const credit=n=>[{filmId:'film:tmdb:850',role:'actor',source:'tmdb',sourceOrdinal:n}];
+ // 990 is admitted and due behind 150 history Persons; 991 is still a pending signal behind a 300-Person FIFO
+ await addPerson(w,{id:'person:tmdb_actor/990',roleId:'tmdb_actor/990',tmdb:'990',credits:credit(0)});
+ const lease='lease-seed2';
+ exec(w,`UPDATE enrichment_signal SET cause_ref='bootstrap' WHERE subject='person:tmdb_actor/990';UPDATE projection_run SET lease_id='${lease}',lease_until='2099-01-01T00:00:00.000Z' WHERE projection='person_enrichment';`);
+ await PStore.consumeSignal(w.env,{signal:{kind:'person_admitted',subject:'person:tmdb_actor/990',source:'',part:'',version:1,cause:'bootstrap'},generation:Number(rows(w.file,'SELECT generation g FROM catalog_enrichment_control')[0].g),leaseId:lease,now:clock(),cohort:'history'});
+ exec(w,"UPDATE projection_run SET lease_id=NULL,lease_until=NULL WHERE projection='person_enrichment'");
+ exec(w,[...Array(300)].map((_,i)=>`INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('person:tmdb_actor/${6000+i}','tmdb_actor/${6000+i}',1,'${T}');`).join('')+"UPDATE enrichment_signal SET cause_ref='bootstrap',armed_at='2026-12-01T00:00:00.000Z' WHERE state='pending';");
+ await addPerson(w,{id:'person:tmdb_actor/991',roleId:'tmdb_actor/991',tmdb:'991',credits:credit(1)});
+ exec(w,"UPDATE enrichment_signal SET cause_ref='bootstrap',armed_at='2026-12-02T00:00:00.000Z' WHERE subject='person:tmdb_actor/991'");
+ exec(w,`INSERT INTO watchlist_film (film_id,updated_at) VALUES ('film:tmdb:850','${T}')`);
+ const fetchImpl=provider();
+ for(let step=0;step<3;step++)await run(w,fetchImpl);
+ for(const n of [990,991])assert.equal(one(w,`SELECT COUNT(*) n FROM person_localization_source WHERE person_id='person:tmdb_actor/${n}' AND source='tmdb'`),1,'named within three steps: '+n+' looked up '+fetchImpl.persons().join(','));
+}
 // 22. The history share is measured on the NEWEST ticks by time: tick ids carry unpadded slice numbers, so their text order is not their age
 {
  const w=await starved({history:10});
