@@ -129,7 +129,7 @@ html.film-screen .status-footer,html.events-screen .status-footer{margin-top:28p
 .film-columns:has(>div:empty){display:block}
 /* «Для тебя»: the rating and the forecast are two numbers of one size; chance and confidence are the third column. */
 .film-score{container-type:inline-size}
-.film-score-card{display:grid;grid-template-columns:minmax(84px,auto) minmax(84px,auto) minmax(136px,1fr);gap:0 12px;align-items:center;padding:14px;border:1px solid var(--line);border-radius:12px;background:var(--surface)}
+.film-score-card{display:grid;grid-template-columns:minmax(84px,auto) minmax(84px,auto) minmax(152px,1fr);gap:0 12px;align-items:center;padding:14px;border:1px solid var(--line);border-radius:12px;background:var(--surface)}
 .film-mine,.film-forecast{min-width:0;align-self:start}
 .film-mine-label,.film-forecast-head{display:block;font-size:11px;letter-spacing:.08em;text-transform:uppercase}
 .film-mine-label{color:var(--lime)}
@@ -141,7 +141,7 @@ html.film-screen .status-footer,html.events-screen .status-footer{margin-top:28p
 .film-forecast .film-forecast-head{margin:0;font-size:11px;color:var(--blue)}
 .film-forecast:has(+.film-evidence){grid-column:auto}
 .film-evidence{min-width:0;border-left:1px solid var(--line);padding-left:12px;color:var(--muted);font-size:12px}
-@container (max-width:359px){
+@container (max-width:383px){
 .film-score-card{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
 .film-forecast,.film-forecast:has(+.film-evidence){grid-column:2}
 .film-evidence{grid-column:1 / -1;border-left:0;border-top:1px solid var(--line);padding:10px 0 0;margin-top:10px}
@@ -181,7 +181,7 @@ html.film-screen .status-footer,html.events-screen .status-footer{margin-top:28p
 .film-compare .person-input,.film-compare .person-options{width:100%;max-width:none}
 .film-compare .person-options{position:static;max-height:220px}
 .film-compare-scroll{position:relative;overflow-x:auto}
-.film-compare-matrix{table-layout:fixed;width:100%;min-width:calc(var(--label) + var(--films) * 96px);margin-top:14px;border-collapse:collapse}
+.film-compare-matrix{table-layout:fixed;width:100%;min-width:calc(var(--label) + var(--films) * 98px);margin-top:14px;border-collapse:collapse}
 .film-compare-matrix thead th:first-child{width:var(--label)}
 .film-compare-matrix th,.film-compare-matrix td{padding:8px;text-align:left;vertical-align:middle;border-bottom:1px solid var(--line);font-size:14px;overflow-wrap:break-word}
 .film-compare-matrix tbody th{color:var(--muted);font-size:13px;font-weight:500}
@@ -289,7 +289,8 @@ html.film-screen .status-footer,html.events-screen .status-footer{margin-top:28p
 @media(max-width:760px){.film-similar-cards{grid-template-columns:1fr}.film-similar-card{max-width:none}.film-similar-card .film-head{padding-right:110px}}
 @media(max-width:410px){.film-similar-card.has-score .film-head{padding-top:84px;padding-right:17px}.film-similar-card.has-both-scores .film-head{padding-top:156px}}
 @media(max-width:760px){
-.film-compare{--label:88px}
+.film-compare{--label:120px}
+.film-compare-matrix th,.film-compare-matrix td{padding-left:4px;padding-right:4px}
 .film-page-poster,.film-page-poster.no-poster{width:148px;height:222px}
 .film-screen h1{font-size:30px;overflow-wrap:break-word}
 .film-title-row{flex-wrap:wrap}
