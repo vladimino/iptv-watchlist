@@ -60,6 +60,8 @@ exec(file,`INSERT INTO published_epg_generation (programme_run_id,phase,publishe
  +show(0,'ch2','2027-03-28T04:00:00Z')  // 06:00: outside the default evening
  +show(0,'ch3','2027-03-28T19:00:00Z'));// 21:00 next evening (+02:00)
 switchEventsToD1(file);
+// The table of migration 0102 (the chain of this world stops earlier; the migration's own guards are tested by tests/migration-0102-channel-favourite.mjs).
+exec(file,fs.readFileSync('migrations/0102_channel_favourite.sql','utf8').match(/CREATE TABLE channel_favourite[\s\S]*?;/)[0]);
 const db=d1Standin(file);
 const ref=(n,role='added')=>({role,ord:0,sourceRef:F[n],sourceKind:'film_id',title:TITLES[n],year:2000+n,filmId:F[n]});
 for(const [id,type,when,refs] of [['e1','watchlist','2027-03-01T10:00:00.000Z',[ref(0)]],['e2','watchlist','2027-03-02T10:00:00.000Z',[ref(1)]],['e3','sync','2027-03-03T10:00:00.000Z',[]]])
@@ -101,6 +103,59 @@ const listed=answer=>{assert.equal(answer.refused,undefined,JSON.stringify(answe
  assert.equal((await call('programme_search',{after:'22:00',cursor:held.nextCursor})).refused.error,'invalid_arguments','a cursor of another query');
 }
 
+// ---- favourite channels (AIR-1125): the read tool, the admin action and the programme filter ----
+{
+ const run=confirmation=>call('admin_execute',{action:'channel_favourite',step:'run',confirmation});
+ let keys=0;const confirm=(channelId,favouriteOperation,idempotencyKey='favourite-key-'+String(++keys).padStart(6,'0'))=>call('admin_execute',{action:'channel_favourite',step:'confirm',idempotencyKey,channelId,favouriteOperation});
+ const members=async()=>(await call('favourite_channels_get')).channels.map(item=>item.channelId);
+ const change=async(channelId,operation)=>{const issued=await confirm(channelId,operation);assert.equal(issued.refused,undefined,JSON.stringify(issued));const done=await run(issued.confirmation);assert.equal(done.refused,undefined,JSON.stringify(done));return {done,confirmation:issued.confirmation};};
+ // A readable empty list is a known zero: an empty search, not a refusal.
+ assert.deepEqual(await call('favourite_channels_get'),{total:0,channels:[],nextCursor:null});
+ assert.deepEqual(listed(await call('programme_search',{after:'21:00',favouritesOnly:true})),[]);
+ assert.deepEqual(await call('admin_preview',{action:'channel_favourite',channelId:'ch2'}),{httpStatus:200,channelId:'ch2',favourite:false,addedAt:null,name:'Row ch2',inProgramme:true});
+ const unchangedSha=sha();await confirm('ch2','add');assert.equal(sha(),unchangedSha,'confirm writes no database row');
+ const added=await change('ch2','add');
+ assert.deepEqual([added.done.outcome,added.done.favourite,added.done.readback.favourite],['applied',true,true]);
+ assert.deepEqual(listed(await call('programme_search',{after:'21:00',favouritesOnly:true})).map(row=>row[1]),[F[2],F[3]]);
+ assert.deepEqual(listed(await call('programme_search',{after:'21:00',favouritesOnly:true,channels:['ch1']})),[]);
+ assert.equal(listed(await call('programme_search',{after:'21:00',favouritesOnly:false})).length,3);
+ const held=await call('programme_search',{after:'21:00',favouritesOnly:true,limit:1});
+ // A favourite the guide does not know has no show: it is listed with unknown name and does not break the filter.
+ await change('gone.example','add');
+ assert.equal((await call('programme_search',{after:'21:00',favouritesOnly:true,limit:1,cursor:held.nextCursor})).refused.error,'invalid_arguments','the favourites changed');
+ assert.equal(listed(await call('programme_search',{after:'21:00',favouritesOnly:true})).length,2);
+ const first=await call('favourite_channels_get',{limit:1}),second=await call('favourite_channels_get',{limit:1,cursor:first.nextCursor});
+ assert.deepEqual([first.total,[...first.channels,...second.channels].map(item=>[item.channelId,item.name,item.inProgramme]).sort(),second.nextCursor],[2,[['ch2','Row ch2',true],['gone.example',null,false]],null]);
+ for(const bad of [{limit:0},{limit:201},{cursor:'junk'}])assert.equal((await call('favourite_channels_get',bad)).refused?.error,'invalid_arguments',JSON.stringify(bad));
+ // Refusals: nothing to change, an invalid id, a forged or unknown confirmation.
+ assert.equal((await confirm('ch2','add')).refused.error,'no_change');
+ assert.equal((await confirm('ch1','remove')).refused.error,'no_change');
+ assert.equal((await confirm('a\u0000b','add')).refused.error,'invalid_channel');
+ assert.equal((await confirm('x'.repeat(101),'add')).refused.error,'invalid_channel');
+ const removal=await confirm('ch2','remove');
+ assert.equal((await run({...removal.confirmation,idempotencyKey:'favourite-never-issued'})).refused.error,'confirmation_missing');
+ assert.equal((await run({...removal.confirmation,expiresAt:'2099-01-01T00:00:00.000Z'})).refused.error,'confirmation_mismatch');
+ // Removed and added again since the confirmation: the old removal is stale.
+ await change('ch2','remove');NOW+=1000;await change('ch2','add');
+ assert.equal((await run(removal.confirmation)).refused.error,'stale_state');
+ // A replay of an executed confirmation writes nothing, also after its expiry.
+ NOW+=3600000;
+ assert.equal((await run(added.confirmation)).replayed,true);
+ const late=await confirm('ch1','add');NOW+=3600000;
+ assert.equal((await run(late.confirmation)).refused.error,'confirmation_expired');
+ NOW-=7201000;
+ await change('gone.example','remove');await change('ch2','remove');
+ assert.deepEqual(await members(),[]);
+ // Without the table the list is unknown: every surface refuses.
+ const pending=await confirm('ch1','add');
+ d1Standin(file).sql('ALTER TABLE channel_favourite RENAME TO channel_favourite_away');
+ for(const answer of [await call('favourite_channels_get'),await call('programme_search',{after:'21:00',favouritesOnly:true}),await call('admin_preview',{action:'channel_favourite',channelId:'ch1'}),await confirm('ch1','add'),await run(pending.confirmation)])
+  assert.equal(answer.refused?.error,'channel_favourites_unavailable',JSON.stringify(answer));
+ assert.equal(listed(await call('programme_search',{after:'21:00'})).length,3,'the unfiltered search does not depend on the table');
+ d1Standin(file).sql('ALTER TABLE channel_favourite_away RENAME TO channel_favourite');
+}
+const after=sha();
+
 // ---- watchlist_get ----
 {
  const all=[];let cursor;
@@ -135,7 +190,7 @@ assert.equal((await call('finds_search',{channels:['nope']})).refused.error,'unk
  assert.deepEqual((await call('events_search',{q:'фонарь'})).events,[]);
  for(const bad of [{type:'Bad Type'},{limit:21},{cursor:'junk'}])assert.equal((await call('events_search',bad)).refused?.error,'invalid_arguments',JSON.stringify(bad));
 }
-assert.equal(sha(),before,'the reads left the database byte for byte unchanged');
+assert.equal(sha(),after,'the reads left the database byte for byte unchanged');
 
 // ---- finds_search: the Finds page of the same route, over the read audit's D1 scenario ----
 {

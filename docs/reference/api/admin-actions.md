@@ -276,6 +276,16 @@ A repeat of a lid re-check run that has not settled makes progress and may ask L
 - a channel import whose arguments do not fit the 64 KiB MCP request (`/admin/channels`);
 - the one Letterboxd step that uploads the ZIP, the one-press import `POST /api/admin/letterboxd-archive/import` ([ADR 0292](../../adr/0292-letterboxd-archive-import-is-one-server-side-job.md)), to which no confirmation step is added. That import has no other write step; its `GET` job state is not published over MCP yet;
 
+### Favourite channels (AIR-1125)
+
+[`src/mcp-tools/favourites.js`](../../../src/mcp-tools/favourites.js), acceptance `tests/mcp-site-programme.mjs`. The writer is `setChannelFavourite`, the service of [`POST /api/channel-favourites`](channel-favourites.md). It is not an `/api/admin/` route; the owner put it in scope on 25 December 2026. The framework issues the confirmation (ten minutes); a replay after the run is proved by the `executedAt` mark.
+
+| Action | Preview arguments | Confirm arguments | Compare-and-swap at run |
+| --- | --- | --- | --- |
+| `channel_favourite` | `channelId` | `channelId`, `favouriteOperation` (`add`, `remove`) | a fresh read: a membership already as asked is `noop` without a write; removed and added again since the confirmation is `stale_state` |
+
+The id is the one `programme_search` returns. As on the route, it is not checked against the guide; the preview shows `name` and `inProgramme` so a mistyped id is visible before `confirm`. Refusals: `invalid_channel`, `no_change`, `stale_state`, `channel_favourites_unavailable`. The fresh read and the write are two statements: the write is an idempotent set-state, so a simultaneous change from the site can only be overwritten by the confirmed state.
+
 ### Stored confirmations: owner and retention
 
 `admin/actions/mcp/v1/<idempotencyKey>.json` is owned by the framework (`src/mcp-admin-actions.js`), which alone writes and reads it: one object per successful confirm, with the action, arguments, issued confirmation and, for framework-issued ones, `executedAt`. It is owner action data, not a projector input or a domain authority. There is no expiry or automatic deletion: objects are kept as the replay and audit record. Deleting them is a separate owner-approved operation; after deletion a `run` answers `confirmation_missing`, and no applied write is reverted.
