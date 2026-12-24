@@ -57,12 +57,15 @@ async function adminLidRecheckRoute(request,env,url){
  if(!access.ok)return adminError(access.code,access.status);
  const parsed=await lidRecheckBody(request);
  if(parsed.error)return adminError(parsed.error,400);
+ return lidRecheckApply(env,parsed.value,access.by);
+}
+// The re-check of an already validated {lid,requestId} by an already verified owner: shared by the route above and by /mcp/site (AIR-1091).
+async function lidRecheckApply(env,{lid,requestId},by){
  if(typeof LetterboxdLidAttach==='undefined'||typeof LetterboxdFacts==='undefined'||typeof LetterboxdRatedCandidates==='undefined'||typeof LetterboxdDiaryIdentity==='undefined')return adminError('reader_unavailable',503);
- const {lid,requestId}=parsed.value;
  try{
   const out=await LetterboxdLidAttach.lidRecheck(env,{lid,requestId,reacquire:()=>lidRecheckSource(env,lid),ports:{link:args=>LetterboxdFacts.linkAttachedPair(env,args),complete:args=>LetterboxdFacts.completeAttachedLink(env,args)}});
   if(out.outcome==='request_conflict')return json({error:'request_conflict',lid,requestId},409);
-  return json({lid,requestId,by:access.by,...out});
+  return json({lid,requestId,by,...out});
  }catch(error){
   const code=typeof error?.code==='string'?error.code:'unavailable';
   const status=LID_RECHECK_REFUSALS[code];

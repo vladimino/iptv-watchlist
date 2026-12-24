@@ -238,6 +238,29 @@ AIR-1089 ([ADR 0293](../../adr/0293-three-mcp-publications-and-target-tool-contr
 
 The group confirmation's `idempotencyKey` must also match the group key pattern. `queue_unreconciled` from the policy exclusion means the exclusion is durable and the queue is not reconciled yet: repeat the same `run`.
 
+### Channels, settings, identity work and lid re-check (AIR-1091)
+
+[`src/mcp-tools/admin-settings-actions.js`](../../../src/mcp-tools/admin-settings-actions.js), acceptance `tests/mcp-admin-settings-actions.mjs`. Each calls the function behind the [Admin route](admin.md) of the same action. The framework issues every confirmation (ten minutes); a replay after the run is proved by the `executedAt` mark, except the lid re-check, which needs a settled intent.
+
+| Action | Preview arguments | Confirm arguments | Compare-and-swap at run |
+| --- | --- | --- | --- |
+| `channel_import` | `groups`, `entries` | the same, `sourceSha256`, `expectedRevision` | snapshot revision; the stored plan writes nothing |
+| `channel_override` | `channelId` | `channelId`, `policy` (`""` clears), `expectedRevision`, `note?` | snapshot revision |
+| `channel_category` | `channelId` | `channelId`, `categoryKey` (`""` clears), `expectedRevision`, `note?` | snapshot revision |
+| `catalog_enrichment_control` | none | `enrichmentControl` (`pause`, `resume`), `expectedRevision` | control `revision` |
+| `catalog_enrichment_retry` | `enrichmentFilmId` | `enrichmentFilmId`, `expectedRows`, `enrichmentPart?`, `enrichmentSource?` | status and `updatedAt` of every selected row |
+| `person_enrichment_executor` | none | `personExecutor` (`on`, `off`) | the selection read at confirm (the browser route switches without it) |
+| `identity_work_owner_action` | `lane`, `lids` | `lane`, `lids`, `ownerDecision`, `why`, `checkVersion?` (omit when `null`), `ledgerRows?`, `slugs?` | check document version and ledger row tokens, one batch |
+| `letterboxd_lid_recheck` | `lid` | `lid` | the intent and attach fences of ADR 0217; the confirmation's `idempotencyKey` is the `requestId` |
+
+A repeat of a lid re-check run that has not settled makes progress and may ask Letterboxd and TMDB again, as a repeat of the route with the same `requestId` does. `channel_import` replaces the classification, so it takes the complete parsed playlist only; a cut list unlists the missing channels.
+
+**UI-only, not published over MCP:**
+
+- a channel import whose arguments do not fit the 64 KiB MCP request (`/admin/channels`);
+- every Letterboxd step that uploads the ZIP: the preview, `apply-confirm`, `apply`, and the one-press import of [ADR 0292](../../adr/0292-letterboxd-archive-import-is-one-server-side-job.md) when it is delivered, to which no confirmation step is added;
+- `identity-step` and the identity retry of the old archive flow: ADR 0292 ends the owner step per identity and AIR-1081 deletes the flow. `identity-status` stays readable as the `letterboxd_identity_status` view of `admin_inventory`.
+
 ### Stored confirmations: owner and retention
 
 `admin/actions/mcp/v1/<idempotencyKey>.json` is owned by the framework (`src/mcp-admin-actions.js`), which alone writes and reads it: one object per successful confirm, with the action, arguments, issued confirmation and, for framework-issued ones, `executedAt`. It is owner action data, not a projector input or a domain authority. There is no expiry or automatic deletion: objects are kept as the replay and audit record. Deleting them is a separate owner-approved operation; after deletion a `run` answers `confirmation_missing`, and no applied write is reverted.
