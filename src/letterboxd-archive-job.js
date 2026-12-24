@@ -204,6 +204,8 @@ async function admitOne({db,env,counter},job,instanceNo,at,row,fetchImpl){
   else{console.log(JSON.stringify({event:'letterboxd_import',step:'admit',outcome:'error'}));await again('source_failed',PAUSE_SHORT_MS);}
   return true;
  }
+ // The list keeps one coarse reason; the specific one is only in the log.
+ if(out.outcome==='conflict'||out.outcome==='refused')console.log(JSON.stringify({event:'letterboxd_import',step:'admit',outcome:out.outcome,code:row.code,reason:out.reason??null,detail:out.detail??null,tmdb:out.tmdb??null}));
  if((out.outcome==='admitted'||out.outcome==='attached'||out.outcome==='present')&&out.id)await found(out.id,out.outcome==='admitted'?1:0,[answered]);
  else if(out.outcome==='source_unavailable'){
   if(WAIT.has(out.reason))await pause(db,job,instanceNo,at,out.reason,Math.max(until??0,Date.parse(at)+(BLOCKED.has(out.reason)?PAUSE_BLOCKED_MS:PAUSE_SHORT_MS)));

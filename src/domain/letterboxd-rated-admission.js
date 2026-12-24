@@ -198,29 +198,22 @@ function norm(value) {
 // AIR-675 / ADR 0217 decision 8b: the normalization the agreement check compares in, exported so the attach root hashes the TMDB document fields in exactly that form (no new normalization rule).
 export const agreementNorm = norm;
 
-// Independent of the Letterboxd page: the TMDB movie document must be that movie id, not a TV id, and must agree on title and year.
-export function movieDetailAgrees(detail, tmdbId, title, year) {
+// The page's own TMDB link names the work (ADR 0277 Amendment 1): the page title and year are never compared with the TMDB document.
+// The document must only exist and be that movie id, not a TV id.
+export function movieDetailAgrees(detail, tmdbId) {
   if (!detail || typeof detail !== 'object') return {ok: false, reason: 'detail_missing'};
   if (detail.media_type === 'tv' || detail.kind === 'tv') return {ok: false, reason: 'tmdb_tv'};
   if (String(detail.id) !== String(tmdbId)) return {ok: false, reason: 'detail_id_mismatch'};
   if (detail.media_type && detail.media_type !== 'movie') return {ok: false, reason: 'tmdb_not_movie'};
-  const titles = [detail.title, detail.original_title].filter(Boolean).map(norm);
-  if (title && !titles.includes(norm(title))) return {ok: false, reason: 'detail_title_mismatch'};
-  const release = Number(String(detail.release_date || '').slice(0, 4));
-  if (year && Number.isFinite(release) && Math.abs(release - Number(year)) > 1) return {ok: false, reason: 'detail_year_mismatch'};
   return {ok: true};
 }
 
-// ADR 0262: the TMDB TV document must be that TV id and must agree on name and first-air year. A movie document is not a TV proof.
-export function tvDetailAgrees(detail, tmdbId, title, year) {
+// ADR 0262, amended as above: the TMDB TV document must exist and be that TV id. A movie document is not a TV proof.
+export function tvDetailAgrees(detail, tmdbId) {
   if (!detail || typeof detail !== 'object') return {ok: false, reason: 'detail_missing'};
   if ((detail.media_type === 'movie' || detail.kind === 'movie' || detail.title || detail.release_date) && !(detail.name || detail.original_name || detail.first_air_date)) return {ok: false, reason: 'tmdb_not_tv'};
   if (String(detail.id) !== String(tmdbId)) return {ok: false, reason: 'detail_id_mismatch'};
   if (detail.media_type && detail.media_type !== 'tv') return {ok: false, reason: 'tmdb_not_tv'};
-  const titles = [detail.name, detail.original_name].filter(Boolean).map(norm);
-  if (title && !titles.includes(norm(title))) return {ok: false, reason: 'detail_title_mismatch'};
-  const aired = Number(String(detail.first_air_date || '').slice(0, 4));
-  if (year && Number.isFinite(aired) && Math.abs(aired - Number(year)) > 1) return {ok: false, reason: 'detail_year_mismatch'};
   return {ok: true};
 }
 
@@ -315,8 +308,8 @@ export function pageTmdbObservation(fetched, evidence) {
 }
 
 // What TMDB says about the movie id: `result` is the movieDetail answer. The answers keep their established classes (AIR-599): a 5xx is the transport reason `upstream_5xx`, a transport stop keeps `network` and `until`,
-// a 404 is `tmdb_missing`, any other non-200 or an unparseable or oversized document is `tmdb_failed`. Only a usable document is compared (movieDetailAgrees); its disagreement keeps the existing reason.
-function detailTmdbState(result, tmdbId, title, year) {
+// a 404 is `tmdb_missing`, any other non-200 or an unparseable or oversized document is `tmdb_failed`. Only a usable document is checked (movieDetailAgrees: its id and type); a refusal keeps the existing reason.
+function detailTmdbState(result, tmdbId) {
   if (!result) return typed('tmdb_failed');
   if (result.stop) {
     const reason = stopReason(result);
@@ -327,12 +320,12 @@ function detailTmdbState(result, tmdbId, title, year) {
     if (status === 404 || result.state === 'tmdb_missing') return typed('tmdb_missing');
     return Number.isInteger(status) && status >= 500 ? unavailable('upstream_5xx', result) : typed('tmdb_failed');
   }
-  const agree = movieDetailAgrees(result.detail, tmdbId, title, year);
+  const agree = movieDetailAgrees(result.detail, tmdbId);
   if (agree.ok) return typed('tmdb_movie');
   return agree.reason === 'tmdb_tv' ? typed('tmdb_tv') : typed('tmdb_disagrees', {outcome: agree.reason});
 }
 
-function detailTvState(result, tmdbId, title, year) {
+function detailTvState(result, tmdbId) {
   if (!result) return typed('tmdb_failed');
   if (result.stop) {
     const reason = stopReason(result);
@@ -343,25 +336,25 @@ function detailTvState(result, tmdbId, title, year) {
     if (status === 404 || result.state === 'tmdb_missing') return typed('tmdb_missing');
     return Number.isInteger(status) && status >= 500 ? unavailable('upstream_5xx', result) : typed('tmdb_failed');
   }
-  const agree = tvDetailAgrees(result.detail, tmdbId, title, year);
+  const agree = tvDetailAgrees(result.detail, tmdbId);
   if (agree.ok) return typed('tmdb_tv_verified', {scheme: 'tmdb_tv'});
   return typed('tmdb_disagrees', {outcome: agree.reason, scheme: 'tmdb_tv'});
 }
 
 // The one composition of a check: the final state is admitting (`tmdb_movie` or, for a Letterboxd-first TV proof, `tmdb_tv_verified`) only when the page names one TMDB id of that kind, the page carries the evidence the existing path requires, AND the TMDB document for that id
-// agrees. The path's page evidence is the one `LetterboxdDiaryIdentity.verifyPage` already demands: a non-empty title and no contradicting page years (`title_missing`, `page_year_inconsistent`, `definite`). A movie page
+// passes the id and type check. The path's page evidence is the one `LetterboxdDiaryIdentity.verifyPage` already demands: a non-empty title and no contradicting page years (`title_missing`, `page_year_inconsistent`, `definite`). A movie page
 // may show no year (ADR 0277; a lid-only admission may too, ADR 0217 decision 2); a TV page still needs exactly one (`page_year_missing`). There is no caller fallback: a title or year the page did not show is never evidence of
 // agreement. Such a page is `page_refused` before TMDB is asked, as in the live check; while the document has not been fetched (`detail` undefined) a page that passes is the non-admitting `page_movie` or `page_tv`.
 export function tmdbCheckState({fetched, evidence, detail}) {
   const page = pageTmdbObservation(fetched, evidence);
   if (page.state !== 'page_movie' && page.state !== 'page_tv') return page;
   const years = Array.isArray(evidence.years) ? evidence.years : [];
-  // ADR 0277: a MOVIE page may show no year (an unreleased film); the year then stays unknown and the TMDB document must still agree on the title. A TV page keeps the one-year demand.
+  // ADR 0277: a MOVIE page may show no year (an unreleased film); the year then stays unknown. A TV page keeps the one-year demand.
   const refusal = !evidence.title ? 'title_missing' : years.length > 1 ? 'page_year_inconsistent' : !years.length && page.state === 'page_tv' ? 'page_year_missing' : null;
   if (refusal) return {state: 'page_refused', outcome: refusal, retryClass: 'definite', admits: false, tmdbId: page.tmdbId, scheme: page.scheme};
   if (detail === undefined) return page;
-  if (page.state === 'page_tv') return {...detailTvState(detail, page.tmdbId, evidence.title, years[0] ?? null), tmdbId: page.tmdbId, scheme: 'tmdb_tv'};
-  return {...detailTmdbState(detail, page.tmdbId, evidence.title, years[0] ?? null), tmdbId: page.tmdbId, scheme: 'tmdb'};
+  if (page.state === 'page_tv') return {...detailTvState(detail, page.tmdbId), tmdbId: page.tmdbId, scheme: 'tmdb_tv'};
+  return {...detailTmdbState(detail, page.tmdbId), tmdbId: page.tmdbId, scheme: 'tmdb'};
 }
 
 // The Film id is the verified movie id. No watchlist field is stored.

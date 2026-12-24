@@ -121,8 +121,6 @@ const refusals = [
   ['shortlink_mismatch', (lid) => {add(lid, 'fixture-gamma-2020', '900010', 'Fixture Gamma', 2020); site.get(lid).html = site.get(lid).html.replace('boxd.it/' + lid, 'boxd.it/zzzz');}, 'fixture-gamma-2020'],
   ['canonical_mismatch', (lid) => add(lid, 'fixture-gamma-2020', '900010', 'Fixture Gamma', 2020, {canonicalSlug: 'elsewhere'}), 'fixture-gamma-2020'],
   ['tmdb_missing', (lid) => {add(lid, 'fixture-gamma-2020', '900010', 'Fixture Gamma', 2020); site.get(lid).html = site.get(lid).html.replace(/data-tmdb-id="\d+"/, '');}, 'fixture-gamma-2020'],
-  ['detail_title_mismatch', (lid) => {add(lid, 'fixture-gamma-2020', '900010', 'Fixture Gamma', 2020); tmdbDocs.set('900010', detail('900010', 'A Different Film', 2020));}, 'fixture-gamma-2020'],
-  ['detail_year_mismatch', (lid) => {add(lid, 'fixture-gamma-2020', '900010', 'Fixture Gamma', 2020); tmdbDocs.set('900010', detail('900010', 'Fixture Gamma', 1999));}, 'fixture-gamma-2020'],
   ['tmdb_fetch_failed', (lid) => {add(lid, 'fixture-gamma-2020', '900010', 'Fixture Gamma', 2020); tmdbDocs.delete('900010');}, 'fixture-gamma-2020'],
   ['rate_limited', (lid) => site.set(lid, {status: 429}), 'fixture-gamma-2020'],
   ['challenge', (lid) => site.set(lid, {status: 403, headers: {'cf-mitigated': 'challenge'}}), 'fixture-gamma-2020'],
@@ -698,7 +696,6 @@ assert.deepEqual([pending().Cls1.attempts, pending().Cls1.reason], [0, 'deferred
   await expectTyped('TMDB unparseable', {doc: 'not json'}, ['tmdb_failed', 'tmdb_fetch_failed', 'definite']);
   await expectTyped('TMDB oversized', {doc: 'x'.repeat(1000001)}, ['tmdb_failed', 'tmdb_fetch_failed', 'definite']);
   await expectTyped('TMDB tv', {doc: JSON.stringify({id: 900001, media_type: 'tv', title: 'Chain One', release_date: '2020-05-01'})}, ['tmdb_tv', 'tmdb_not_movie', 'definite']);
-  await expectTyped('TMDB title mismatch', {doc: JSON.stringify({id: 900001, media_type: 'movie', title: 'Other', release_date: '2020-05-01'})}, ['tmdb_disagrees', 'detail_title_mismatch', 'definite']);
   await expectTyped('TMDB id mismatch', {doc: JSON.stringify({id: 8, media_type: 'movie', title: 'Chain One', release_date: '2020-05-01'})}, ['tmdb_disagrees', 'detail_id_mismatch', 'definite']);
   // TMDB transport answers: no attempt, queue place kept, cooldown information carried (AIR-599)
   await expectTyped('TMDB 500', {doc: () => http(500, '')}, ['tmdb_unavailable', 'upstream_5xx', 'transport']);

@@ -240,7 +240,7 @@ const LetterboxdRatedCandidates = (() => {
 
   // ADR 0217 decision 3 (AIR-670): every answer also carries its typed TMDB `state`, additively. `review`, `status` and `stop` are exactly as before, so the live callers (the Diary check, the Watchlist
   // admission step) behave unchanged; the typed state is what the dormant lid-only path reads. A `404` is its own state `tmdb_missing`; any other non-200 below 500, an unparseable and an oversized document are `tmdb_failed`;
-  // a 5xx, a transport stop, a cooldown and a missing token are `tmdb_unavailable`. A usable document has no state here: whether it agrees is `movieDetailAgrees`.
+  // a 5xx, a transport stop, a cooldown and a missing token are `tmdb_unavailable`. A usable document has no state here: its id and type check is `movieDetailAgrees`.
   async function movieDetail(env, tmdb, fetchImpl) {
     if (!env || !env.TMDB_API_READ_ACCESS_TOKEN) return {stop: 'tmdb_unavailable', state: 'tmdb_unavailable'};
     const fetched = await boundedFetch(fetchImpl, 'https://api.themoviedb.org/3/movie/' + encodeURIComponent(tmdb) + '?language=en-US', {headers: {Authorization: 'Bearer ' + env.TMDB_API_READ_ACCESS_TOKEN, Accept: 'application/json'}}, DETAIL_MS, DETAIL_BYTES);
@@ -1276,7 +1276,7 @@ const LetterboxdRatedCandidates = (() => {
         const parked = await park(env, key, doc, stopped);
         return withWrites({pending: true, fetched: true, verified: false, stop: stopped, code, phase: 'identity'}, parked.changed === true, parked.changed ? 'stop' : 'none');
       }
-      const agree = detail.review ? {ok: false, reason: detail.review} : LetterboxdRatedAdmission.tvDetailAgrees(detail.detail, observedTv.tmdbId, evidence.title || item.name, (evidence.years && evidence.years[0]) || item.year);
+      const agree = detail.review ? {ok: false, reason: detail.review} : LetterboxdRatedAdmission.tvDetailAgrees(detail.detail, observedTv.tmdbId);
       if (!agree.ok) return terminal(agree.reason || detail.review || 'tmdb_fetch_failed', true);
       const checkedAt = new Date().toISOString();
       const committed = await commitVerified(env, sha, code, item, observedTv.tmdbId, evidence, doc.generatedAt, atD1, {guard: recoverGuard, intended: recovering ? String(item.intendedTmdb) : null, intendedPath: recovering ? item.filmPath : null, keptLegacy: recovering && !!item.pendingEvidence, fetched: {html: page.html, landing: page.landing, followCode: code}, detailAnswer: {detail: detail.detail}, observedAt: checkedAt, scheme: 'tmdb_tv'});
@@ -1306,7 +1306,7 @@ const LetterboxdRatedCandidates = (() => {
       const parked = await park(env, key, doc, stopped);
       return withWrites({pending: true, fetched: true, verified: false, stop: stopped, code, phase: 'identity'}, parked.changed === true, parked.changed ? 'stop' : 'none');
     }
-    const agree = detail.review ? {ok: false, reason: detail.review} : LetterboxdRatedAdmission.movieDetailAgrees(detail.detail, decision.tmdbId, evidence.title || item.name, (evidence.years && evidence.years[0]) || item.year);
+    const agree = detail.review ? {ok: false, reason: detail.review} : LetterboxdRatedAdmission.movieDetailAgrees(detail.detail, decision.tmdbId);
     if (recovering && detail.review) {
       const kept = await retryAdmitting(env, key, code, detail.review, recoverGuard, item, item);
       return withWrites(kept, kept.writes === true, kept.writes ? 'review' : 'none');

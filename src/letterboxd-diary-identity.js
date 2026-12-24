@@ -2,7 +2,7 @@
 // A Diary row carries a Letterboxd id (poster) and the film slug of the same row. When the id has no TMDB link yet, one ordinary Ratings step may
 // check the SOURCE for at most STEP_LIMIT ids, after the watched/rating facts are durable: an existing trusted D1 bridge is consumed first
 // (catalogFilmIdentityBridge, read only); otherwise `boxd.it/<lid>` must land on `/film/<slug>/` of the same Diary row, the page must carry one movie
-// `data-tmdb-id`, the page's canonical path and shortlink must agree and the TMDB movie document must agree with the page title and year. A title,
+// `data-tmdb-id`, the page's canonical path and shortlink must agree and the TMDB movie document of that id must exist and be a movie (ADR 0277 Amendment 1: title and year are not compared). A title,
 // a year or a slug alone is never proof (ADR 0087, ADR 0104 stays export-only). Only a unanimous result admits a Film through the existing fenced
 // `applyRatedAdmissionRetention` (receipt pattern of ADR 0105) and links the movie id with the existing `LetterboxdFacts.linkFilm` alias protocol.
 // Anything else stays `pending` in one bounded document with a reason and a retry time; only ordinary Ratings runs retry it. It never throws into the
@@ -102,7 +102,7 @@ const LetterboxdDiaryIdentity=(()=>{
  function verify({lid,slug,page,detail},tools){
   const seen=verifyPage({lid,slug,page},tools);
   if(seen.state!=='page_ok')return seen;
-  const agree=LetterboxdRatedAdmission.movieDetailAgrees(detail,seen.tmdb,seen.title,seen.year);
+  const agree=LetterboxdRatedAdmission.movieDetailAgrees(detail,seen.tmdb);
   if(!agree.ok)return {state:'unresolved',reason:agree.reason};
   return {state:'verified',tmdb:seen.tmdb,title:seen.title,year:seen.year,filmPath:seen.filmPath};
  }
