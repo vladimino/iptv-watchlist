@@ -10,6 +10,8 @@ import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {migratedCopyOf} from './schema-template.mjs';
 import {STAGE_A_OPEN_SQL} from './stage-a-consumed.mjs';
+import {markerSql} from './personal-facts-support.mjs';
+import {EMPTY_MANIFEST_SQL} from './reservation-guard-fixture.mjs';
 import {admitVerifiedLidOnly} from '../src/letterboxd-admission-d1.js';
 import {lidOnlyProofDigest} from '../src/domain/letterboxd-lid-only-digest.js';
 
@@ -26,7 +28,7 @@ const writerChange=(kind,from,to,generation)=>`INSERT INTO identity_evidence_wri
 let worlds=0;
 function world(){
  const file=path.join(root,'w'+(worlds++)+'.sqlite');migratedCopyOf(file,MIGRATIONS);
- sql(file,STAGE_A_OPEN_SQL+`UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1;UPDATE ratings_domain_authority SET mode='d1', cutover='open', generation=3;UPDATE watchlist_authority SET mode='d1',generation=1 WHERE id=1;
+ sql(file,STAGE_A_OPEN_SQL+markerSql('B')+markerSql('C')+EMPTY_MANIFEST_SQL+`UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1;UPDATE ratings_domain_authority SET mode='d1', cutover='open', generation=3;UPDATE watchlist_authority SET mode='d1',generation=1 WHERE id=1;
 UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;
 INSERT INTO canonical_receipt_watermark (id,marker_generation,entries,film_count,film_max_revision,person_count,person_max_revision,taken_at) VALUES (1,2,0,0,0,0,0,'${T}');INSERT INTO canonical_receipt_baseline_seal (id,film_digest,person_digest,sealed_at) VALUES (1,'${EMPTY}','${EMPTY}','${T}');
 UPDATE letterboxd_admission_authority SET mode='closed',generation=1;UPDATE letterboxd_admission_authority SET mode='d1',generation=2,activated_at='${T}';
