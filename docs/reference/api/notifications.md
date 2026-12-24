@@ -1,6 +1,6 @@
 # Notification Center (`notifications/1`, stage 1)
 
-The owner's feed of viewing opportunities, separate from Events and the Monitor ([ADR 0291](../../adr/0291-notification-center-reconciles-one-notification-per-film-episode.md) section 9, AIR-1072). Notifications are written by the hourly [reconciling step](../../architecture/persistence-and-migration.md#notification-center-state-adr-0291-stage-1-behind-notifications-default-off); these routes read them and change only the read state and the two type settings. There are no Person routes, no `rare` setting, no MCP tool, Event, email or push, and no UI yet.
+The owner's feed of viewing opportunities, separate from Events and the Monitor ([ADR 0291](../../adr/0291-notification-center-reconciles-one-notification-per-film-episode.md) section 9, AIR-1072). Notifications are written by the hourly [reconciling step](../../architecture/persistence-and-migration.md#notification-center-state-adr-0291-stage-1-behind-notifications-default-off); these routes read them and change only the read state and the two type settings. There are no Person routes, no `rare` setting, no MCP tool, Event, email or push. The UI is described in [UI and read models](../../architecture/ui-and-read-models.md#notification-center-stage-1-adr-0291-air-1073-behind-notifications-default-off).
 
 **Flag.** With [`NOTIFICATIONS`](../feature-flags.md) not exactly `on` every route below answers `404` and reads nothing. The routes sit behind the Worker's owner-only Access application. All answers are `Cache-Control: no-store`.
 

@@ -1,0 +1,59 @@
+/* AIR-1073: the Notification Center (mailbox entry, short list, history page). */
+.masthead.has-notify .demo-badge{margin-left:auto}
+.notify{position:relative;flex:none}
+.notify-button{position:relative;display:grid;place-items:center;width:40px;height:40px;padding:0;border:1px solid var(--line);border-radius:8px;background:none;color:var(--text)}
+.notify-button:hover,.notify-button[aria-expanded=true]{color:var(--lime);border-color:#465044;background:var(--raised)}
+.notify-badge{position:absolute;top:-7px;right:-7px;min-width:20px;height:20px;padding:0 5px;border-radius:10px;background:var(--lime);color:var(--bg);font-size:11px;font-weight:700;line-height:20px;text-align:center}
+.notify-badge[hidden]{display:none}
+.notify-panel{position:absolute;right:0;top:calc(100% + 8px);z-index:60;width:380px;max-height:min(70vh,620px);overflow:auto;overscroll-behavior:contain;background:var(--surface);border:1px solid var(--line);border-radius:12px;box-shadow:0 18px 40px #0009;text-align:left}
+.notify-panel[hidden]{display:none}
+.notify-head{display:flex;align-items:center;gap:12px;padding:12px 14px;border-bottom:1px solid var(--line)}
+.notify-head h2{margin-right:auto}
+.notify-close{display:none;border:0;background:none;color:var(--muted);font-size:26px;line-height:1;width:40px;height:40px;padding:0}
+.notify-link{border:0;background:none;color:var(--muted);padding:4px 0;font-size:13px}
+.notify-link:hover:not([aria-disabled=true]){color:var(--lime)}
+.notify-link[aria-disabled=true]{opacity:.5;cursor:default}
+.notify-foot{display:flex;justify-content:space-between;gap:12px;padding:12px 14px;border-top:1px solid var(--line);font-size:13px}
+.notify-foot a{color:var(--lime);text-decoration:none;min-height:24px}
+.notify-status{margin:0;padding:14px;color:var(--muted);font-size:14px}
+.notify-list{list-style:none;margin:0;padding:0}
+.notify-item{display:flex;align-items:flex-start;gap:10px;padding:12px 14px}
+.notify-item+.notify-item{border-top:1px solid var(--line)}
+.notify-dot{flex:none;width:9px;height:9px;margin-top:7px;border-radius:50%;border:1px solid #6d786b}
+.notify-item.is-unread .notify-dot{background:var(--lime);border-color:var(--lime)}
+.notify-body{display:flex;flex-direction:column;gap:2px;flex:1;min-width:0;overflow-wrap:anywhere}
+.notify-title{color:var(--text);font-weight:500;font-size:15px;text-decoration:none}
+a.notify-title:hover{color:var(--lime)}
+.notify-item.is-unread .notify-title{font-weight:700}
+.notify-year,.notify-note,.notify-meta{color:var(--muted);font-weight:400}
+.notify-note,.notify-meta{font-size:12px}
+.notify-reason{font-size:13px;color:#d5dcd2}
+.notify-reason em{font-style:normal;font-size:12px;color:var(--blue)}
+.notify-mark{flex:none;min-width:40px;min-height:40px;padding:0 10px;border:1px solid var(--line);border-radius:8px;background:none;color:var(--muted);font-size:13px}
+.notify-mark:hover{color:var(--lime);border-color:#465044}
+.notify-mark[aria-busy=true]{opacity:.5}
+.notify-page{max-width:920px}
+.notify-page-head{display:flex;align-items:center;flex-wrap:wrap;gap:8px 20px;margin-bottom:12px}
+.notify-page-head h1{margin-right:auto;font-size:32px}
+.notify-page-head a{color:var(--muted);font-size:13px}
+.notify-day{margin:24px 0 8px;color:var(--muted);font-size:14px}
+.notify-page .notify-list{border:1px solid var(--line);border-radius:12px;background:var(--surface)}
+.notify-poster{flex:none;width:52px;height:78px;border-radius:5px;background:var(--raised);overflow:hidden}
+.notify-poster img{width:100%;height:100%;object-fit:cover}
+.notify-more{display:block;margin:18px auto 0;min-height:40px;padding:0 18px;border:1px solid var(--line);border-radius:8px;background:none;color:var(--text)}
+.notify-settings{margin-top:36px;padding-top:20px;border-top:1px solid var(--line)}
+.notify-setting{display:flex;align-items:center;gap:10px;min-height:40px}
+.notify-setting input{width:18px;height:18px;margin:0;accent-color:var(--lime)}
+#notify-settings .notify-status{padding-left:0}
+@media(max-width:760px){
+ .notify{position:static}
+ .notify-panel{position:fixed;inset:0;width:auto;max-height:none;border:0;border-radius:0;z-index:100}
+ .notify-close{display:block}
+ .notify-head{position:sticky;top:0;background:var(--surface)}
+ .masthead.has-notify .demo-badge{max-width:40%}
+ .notify-page-head h1{font-size:26px}
+ .notify-page .notify-poster{width:44px;height:66px}
+ .notify-page .notify-item{flex-wrap:wrap}
+ .notify-page .notify-body{flex-basis:calc(100% - 90px)}
+ .notify-page .notify-mark{margin-left:auto}
+}

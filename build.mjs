@@ -16,6 +16,10 @@ assets['/status-footer.js']={body:fs.readFileSync('public/status-footer.js','utf
 // AIR-935 (ADR 0243 S7): the Main catalog search. The programme page loads it before app.js.
 assets['/catalog-search.js']={body:fs.readFileSync('public/catalog-search.js','utf8'),type:'text/javascript'};
 for(const name of ['person-card','person-catalog','person-page']){assets['/'+name+'.js']={body:fs.readFileSync('public/'+name+'.js','utf8'),type:'text/javascript'};assets['/'+name+'.css']={body:fs.readFileSync('public/'+name+'.css','utf8'),type:'text/css'};}
+// AIR-1073 (ADR 0291): the Notification Center UI. The history page is served only with NOTIFICATIONS on; without it the script draws nothing.
+assets['/notifications']={body:fs.readFileSync('public/notifications.html','utf8'),type:'text/html'};
+assets['/notifications.js']={body:fs.readFileSync('public/notifications.js','utf8'),type:'text/javascript'};
+assets['/notifications.css']={body:fs.readFileSync('public/notifications.css','utf8'),type:'text/css'};
 assets['/guide-page.js']={body:fs.readFileSync('public/guide-page.js','utf8'),type:'text/javascript'};
 assets['/guide-page.css']={body:fs.readFileSync('public/guide-page.css','utf8'),type:'text/css'};
 assets['/admin/actions']={body:fs.readFileSync('public/admin-actions.html','utf8'),type:'text/html'};

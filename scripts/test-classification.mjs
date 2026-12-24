@@ -1011,6 +1011,10 @@ export const FILES={
   "suite": "core",
   "note": "AIR-1072, ADR 0291. The Notification Center routes of the built Worker: inert with the flag off, feed pages, unread count, merged Films, current availability, GET writes nothing, POST guards, read state and settings."
  },
+ "notification-ui.mjs": {
+  "suite": "core",
+  "note": "AIR-1073, ADR 0291. The Notification Center UI against a mocked API: nothing drawn or written with the flag off, explicit read state, the two type settings, escaping, film.id links; the built Worker serves /notifications only with the flag on."
+ },
  "anticipation-events.mjs": {
   "suite": "core",
   "note": "AIR-1066. One Event per bell change in the same D1 batch: repeats, automatic removal and a lost reply publish nothing more; an Event failure changes nothing."
