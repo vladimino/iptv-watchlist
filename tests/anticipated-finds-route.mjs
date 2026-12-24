@@ -51,4 +51,12 @@ assert.equal(unread.status,503);
 assert.equal(unread.body.code,'anticipated_unavailable');
 assert.deepEqual(unread.pages,[],'no page is read, so no unfiltered answer');
 assert.equal((await call('/api/catalog/available')).status,200,'the unfiltered route does not need the table');
+// «Недосмотрено» cuts the same page: the marked shows only (their TMDB spelling), and nothing marked is an empty page, not no filter.
+const none=await call('/api/catalog/available?started=1');
+assert.equal(none.status,200,JSON.stringify(none.body));
+assert.deepEqual(none.pages.map(page=>page.cut&&page.values.includes('[]')),[true]);
+d1Standin(scenario.dbFile).sql("UPDATE started_authority SET mode='d1',generation=1 WHERE id=1;INSERT INTO started_mark (id,started,started_at,rev) VALUES ('tmdb_603',1,'2026-10-01T00:00:00.000Z',1)");
+const begun=await call('/api/catalog/available?started=1');
+assert.equal(begun.status,200,JSON.stringify(begun.body));
+assert.deepEqual(begun.pages.map(page=>page.cut&&page.values.includes('["tmdb_603"]')),[true],'the marked show is cut before the LIMIT');
 console.log('anticipated-finds-route: ok');
