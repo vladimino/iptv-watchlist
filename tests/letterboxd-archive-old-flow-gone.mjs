@@ -16,5 +16,5 @@ assert.notEqual((await ask('/api/admin/letterboxd-archive/import','GET')).status
 for(const file of ['src/admin/letterboxd-archive.js','src/admin/letterboxd-archive-apply.js','src/admin/letterboxd-archive-client.js','src/admin/letterboxd-archive-view.js','src/domain/letterboxd-archive-preview.js','src/domain/letterboxd-archive-apply.js'])
  assert.equal(fs.existsSync(file),false,file);
 const bundle=fs.readFileSync(workerBundle().index,'utf8');
-for(const name of ['LetterboxdArchivePreview','LetterboxdArchiveApply','lbaApplyRoute','identityStep','registerCandidates','retryCandidates'])assert.equal(bundle.includes(name),false,name);
+for(const name of ['LetterboxdArchivePreview','LetterboxdArchiveApply','lbaApplyRoute','identityStep','registerCandidates','retryCandidates','lbaIdentityStatus','lbaBucket','letterboxd_identity_status'])assert.equal(bundle.includes(name),false,name);
 console.log('letterboxd-archive-old-flow-gone: ok');
