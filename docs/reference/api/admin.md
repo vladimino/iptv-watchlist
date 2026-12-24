@@ -10,6 +10,8 @@ Source: [`src/admin/read.js`](../../../src/admin/read.js) (handlers and snapshot
 
 `/mcp/site` publishes `admin_inventory` and `admin_settings` ([MCP reference](mcp.md#admin-reads-on-mcpsite)). They call the handlers of the routes on this page in process, under the MCP path's own owner check: there is no second projection, and a change of a route's answer changes the tool's answer. `tests/mcp-admin-reads.mjs` compares the two.
 
+The recovery writes are also published there as [`admin_preview` and `admin_execute`](admin-actions.md#mcp-admin_preview-and-admin_execute) (AIR-1089); the browser routes keep their own checks.
+
 ## What is read
 
 Exactly these objects, in this order, on every request. There is no `BUCKET.list`, no per-result read and no other key.

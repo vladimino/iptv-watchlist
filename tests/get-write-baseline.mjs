@@ -50,6 +50,7 @@ export const MCP_READ_TOOLS={
 // Arguments of the /mcp/site and /mcp/ops read tools that need them, keyed "<path> <tool>".
 export const MCP_PUBLICATION_ARGUMENTS={
  '/mcp/site admin_inventory':{view:'health'},
+ '/mcp/site admin_preview':{action:'discovery_reconsider',key:'hot film|2020'},
  '/mcp/ops prediction_film_diagnostics':{filmId:'w1'},
 };
 export const MCP_WRITE_TOOLS=['prediction_batch_start','prediction_batch_submit','prediction_batch_hold','prediction_heartbeat','prediction_complete','discovery_workflow_rollover','epg_workflow_rollover','watchlist_membership_operator','producer_chain_operator','person_search_index_operator'];

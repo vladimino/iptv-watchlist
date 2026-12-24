@@ -91,7 +91,9 @@ async function igPreview(request,env,url){
 }
 async function igConfirm(request,env,url){
  if(!diPrincipal(request,url).owner)return drRefused('access_denied',403);
- const body=await drBody(request);
+ return igConfirmApply(env,await drBody(request));
+}
+async function igConfirmApply(env,body){
  if(!body)return drRefused('invalid_request',400);
  const tmdbId=typeof body.tmdbId==='string'?body.tmdbId:String(body.tmdbId??'');
  if(!IG_TMDB.test(tmdbId)||typeof body.pin!=='string'||!DR_PIN.test(body.pin)||typeof body.idempotencyKey!=='string'||!DiscoveryIdentityGroup.GROUP_KEY_PATTERN.test(body.idempotencyKey))return drRefused('invalid_request',400);
@@ -143,7 +145,9 @@ function igOutcome(result){
 }
 async function igExecute(request,env,url){
  if(!diPrincipal(request,url).owner)return drRefused('access_denied',403);
- const body=await drBody(request);
+ return igExecuteApply(env,await drBody(request));
+}
+async function igExecuteApply(env,body){
  const submitted=AdminActions.validateConfirmation(body?.confirmation);
  if(!submitted||submitted.capability!==IG_CAPABILITY.id)return drRefused(submitted?'unsupported_capability':'invalid_request',400);
  const ids=submitted.ids;

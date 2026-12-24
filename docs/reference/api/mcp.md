@@ -44,6 +44,10 @@ Their `mcp_tool_call` log line adds `"publication":"site"|"ops"`; the `/mcp` lin
 
 Page limits are the routes' own (25 for queues and limbo, 100 for channels; see [admin API](admin.md)). `limit` above a route's bound is refused or clamped exactly as that route does. Byte limit: an answer above 512 KiB is refused whole as `response_too_large`, never cut. Action previews (`group-preview`, `revoke-preview`, `policy-exclude`, the recovery intent preview) and execution are not published here (AIR-1089).
 
+### Admin actions on `/mcp/site`
+
+`admin_preview` (`readOnlyHint: true`) and `admin_execute` (`readOnlyHint: false`, `destructiveHint: true`) publish an allowlist of owner actions over the same domain writers the Admin routes use, never the routes themselves. Both take `action`; arguments are closed per action and stage. `admin_execute` takes `step: "confirm"` (with a new `idempotencyKey`) or `step: "run"` (with the returned `confirmation` only). The actions, their arguments and the refusals are in [guarded owner actions](admin-actions.md#mcp-admin_preview-and-admin_execute). A confirmation does not prove that a human approved: the client's tool approval is that gate.
+
 ### `/mcp/ops` operators and diagnostics
 
 [`src/mcp-tools/ops.js`](../../../src/mcp-tools/ops.js) publishes these under their `/mcp` names with the same definition and the same `mcpCallTool` branch, so schema, behaviour and side-effect guards are those described [below](#tools): `discovery_workflow_rollover`, `epg_workflow_rollover`, `person_search_index_operator`, `prediction_queue_overview`, `prediction_pending`, `prediction_film_diagnostics`, `epg_status`, `epg_pipeline_status`, `ratings_sync_status`, `feature_flags` and `film_localization_diagnose`. Until the cut they are served on both paths.
@@ -54,7 +58,7 @@ One difference from `/mcp`: an argument outside the schema is refused by the pub
 
 ### Adding a tool to `/mcp/site` or `/mcp/ops`
 
-Add one file `src/mcp-tools/<domain>.js`. `build.mjs` and the tests bundle the directory in name order ([sources](../../../scripts/mcp-publication-sources.mjs)), so registering a module changes no shared line. Two shared lists remain and can conflict between parallel cards: the entry of a new test in `scripts/test-classification.mjs`, and `MCP_PUBLICATION_ARGUMENTS` in `tests/get-write-baseline.mjs` for a read tool with required arguments. The file is a plain script (no `import`/`export`) in its own function scope; it may use Worker globals inside handlers.
+An owner write is not a tool of its own: register it with `mcpAdminAction` ([contract](admin-actions.md#adding-an-mcp-action)). For a read tool or operator, add one file `src/mcp-tools/<domain>.js`. `build.mjs` and the tests bundle the directory in name order ([sources](../../../scripts/mcp-publication-sources.mjs)), so registering a module changes no shared line. Two shared lists remain and can conflict between parallel cards: the entry of a new test in `scripts/test-classification.mjs`, and `MCP_PUBLICATION_ARGUMENTS` in `tests/get-write-baseline.mjs` for a read tool with required arguments. The file is a plain script (no `import`/`export`) in its own function scope; it may use Worker globals inside handlers.
 
 ```js
 mcpPublish('/mcp/ops',{instructions:'One or two sentences appended to the server instructions.',tools:[

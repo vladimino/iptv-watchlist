@@ -218,6 +218,30 @@ Not covered: bulk exclusion of the AIR-500 inventory, a schema change to `discov
 
 `fixtureActionRequest` shows the shape a live owner route keeps, without being one: `GET /preview` only previews; `POST /execute` only executes; any other method is 405, an unknown path 404, a non-owner principal 403 before anything else. A refused submission answers 409 for a concurrency or freshness refusal (`stale_pin`, `record_changed`, `eligibility_changed`, `idempotency_conflict`, `lease_held`, `in_progress`) and 400 otherwise. A production route built on this contract also keeps the Worker's same-origin check for non-GET requests and is subject to its own card, tests, ADR classification and owner approval. The `discovery_reconsider` routes follow this shape with a confirm step in front of the execution: `GET` previews, `POST …/confirm` issues, `POST …/reconsider` executes. Identity correction uses the same GET for the offer, then `POST …/identity-confirm` and `POST …/identity-correct`. A `discovery_reconsider` header on an identity route is 403, and an identity confirmation posted to `…/reconsider` is `confirmation_missing`. The archive apply uses the same confirm-then-execute pair and has no GET of its own: the archive preview is the dry run, `POST …/apply-confirm` issues, and `POST …/apply` executes. Rollback is the same pair. A `running` apply that has no receipt is retried, which discovery reconsideration does not do.
 
+## MCP `admin_preview` and `admin_execute`
+
+AIR-1089 ([ADR 0293](../../adr/0293-three-mcp-publications-and-target-tool-contract.md#admin-writes-over-mcp)). [`src/mcp-admin-actions.js`](../../../src/mcp-admin-actions.js) is the framework, [`src/mcp-tools/admin-recovery.js`](../../../src/mcp-tools/admin-recovery.js) the recovery actions, `tests/mcp-admin-actions.mjs` the acceptance. Only `/mcp/site`, after the Worker verified the path's Access audience and the configured owner. Each writer is the function behind the Admin route (`*Apply(env, body)`); the route keeps its own Origin, header and Access checks.
+
+1. `admin_preview {action, ...}` writes nothing and returns eligibility, scope and pin.
+2. `admin_execute {action, step: "confirm", idempotencyKey, ...}` issues the confirmation. It is the writer's own confirmation where it has one; for `catalog_policy_exclude` and the prediction recovery actions the framework issues it with the same [library](#confirmation-and-issuance) and a ten minute expiry. The issued confirmation is stored in R2 at `admin/actions/mcp/v1/<idempotencyKey>.json`. A repeated confirm with the same key and arguments returns it; other arguments are `idempotency_conflict`.
+3. `admin_execute {action, step: "run", confirmation}` requires the stored confirmation field for field and the same action (`confirmation_missing`, `confirmation_mismatch`, `invalid_request`), then the writer takes its fresh read and compare-and-swap. The answer is the writer's receipt plus `readback`; `readback.error = readback_unavailable` means unread, not failed. After a lost reply the same call replays the receipt without a second write, also after the expiry once the write landed.
+
+| Action | Preview arguments | Confirm arguments | Compare-and-swap at run |
+| --- | --- | --- | --- |
+| `discovery_reconsider` | `key`, `pin?` | `key`, `pin` | decision digest ([contract](#discovery-reconsideration-discovery_reconsider1)) |
+| `discovery_identity_correct` | `key`, `pin?` | `key`, `pin`, `effect`, `tmdbId`, `basis`, `supersedes?` | decision digest |
+| `discovery_identity_revoke` | `key`, `requestId` | `key`, `pin`, `requestId`, `basis` | decision digest and revoke provenance |
+| `discovery_identity_group_assign` | `tmdbId` | `tmdbId`, `pin`, `keys`, `basis` | per-key digest and the group barrier |
+| `catalog_policy_exclude` | `filmId` | `filmId` | digest of the previewed policy and observations, then the writer's own gate |
+| `prediction_recovery_intent` | `films` (comma list), `mode`, `ttlHours?` | the same and `scopeHash` | `scopeHash` and the fenced D1 batch |
+| `prediction_recovery_cancel` | `cohortId` | `cohortId` | cohort state and the fenced D1 batch |
+
+The group confirmation's `idempotencyKey` must also match the group key pattern. `queue_unreconciled` from the policy exclusion means the exclusion is durable and the queue is not reconciled yet: repeat the same `run`.
+
+### Adding an MCP action
+
+In a file of `src/mcp-tools/`, call `mcpAdminAction(spec)`: `name`, `summary`, `properties` (argument schemas; one name has one schema), `preview {required, optional, read(args, env)}`, `confirm {required, optional}`, `run(confirmation, env, stored)`, `readback(confirmation, env, stored)`, and either `issue(args, env)` (the writer's own server-issued confirmation, which then enforces expiry and replay) or `capability`, `observe(args, env)` and `applied(stored, env)` (the framework issues it). Module load must not read constants of modules bundled later. An action that cannot meet the five conditions of ADR 0293 stays UI-only.
+
 ## Letterboxd archive apply: `letterboxd_archive_apply@1`
 
 Records one chunk of a previewed Letterboxd archive through the existing baseline commit ([ADR 0068](../../adr/0068-letterboxd-archive-confirmed-apply.md), [admin API](admin.md#letterboxd-archive-apply)). The archive preview remains the dry run and writes nothing.
