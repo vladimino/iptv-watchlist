@@ -2061,12 +2061,12 @@ function guideCard(data,show,now){
  // A role that is credited but could not be named is not an empty role.
  const roles=credit.state==='unavailable'?[]:[[credit.roles?.directors,'Режиссёр'],[credit.roles?.actors,'В ролях']].filter(([state])=>state==='unavailable').map(([,label])=>`${label}: сейчас недоступно`);
  const notes=[...roles,...(unread.length?[`Сейчас недоступны: ${unread.join(', ').toLocaleLowerCase('ru')}`]:[]),...(data.personal?.state==='unavailable'?['Моя оценка сейчас недоступна']:[])];
- const chance=prediction&&!prediction.stale?chance4Plus(prediction):null;
  // One badge in the corner: my rating (the badge of the Person and catalog cards), else the forecast with its confidence, drawn as an outline so the two are not confused.
  const value=prediction&&Number.isFinite(prediction.predictedRating)?Number(prediction.predictedRating).toFixed(1).replace('.',','):'';
- const note=!value?'':prediction.stale?'ждёт пересчёта':chance===null?'':`${chance}% на 4+`;
+ const sure=value&&!prediction.stale?confidenceText(prediction.confidence):'';
+ const note=!value?'':prediction.stale?'ждёт пересчёта':sure?`уверенность ${sure}`:'';
  const corner=actual!==null?PersonPage.badgeHTML({state:'rated',value:Number(actual)})
-  :value?`<div class="guide-forecast${prediction.stale?' is-stale':''}" role="img" aria-label="Прогноз ${value} из 5${note?`, ${note}`:''}"><span>прогноз</span><b>${value}</b>${note?`<span>${escapeHTML(note)}</span>`:''}</div>`:'';
+  :value?`<div class="guide-forecast${prediction.stale?' is-stale':''}" role="img" aria-label="Прогноз ${value} из 5${note?`, ${note}`:''}"><span>прогноз</span><b>${value}</b>${note?`<span>${escapeHTML(note).replace('уверенность ','уверенность<br>')}</span>`:''}</div>`:'';
  const facts=[film.year,film.runtime?`${Math.round(film.runtime)} мин`:null,film.genres.join(', ')].filter(Boolean).join(' · ');
  const view=filmTitleView(film),href=ReturnHome.withReturn(filmHref(film.id),guideTarget());
  const poster=film.poster?`<img class="poster" src="${escapeHTML(film.poster)}" alt="Постер ${escapeHTML(film.original||view.text)}" width="64" height="96" loading="lazy" referrerpolicy="no-referrer">`:`<div class="poster no-poster" aria-label="Постер недоступен">${film.year||'Кино'}</div>`;

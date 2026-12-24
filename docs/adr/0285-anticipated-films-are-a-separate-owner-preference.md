@@ -275,7 +275,6 @@ AIR-1012 reads the predicate of decision 2.
 
 **Film relationship.** The reference carries no `event_ref.film_id`: its foreign key would refuse deleting a merged Film, while decision 5 moves the subscription. The canonical id is stored in the Event details (`filmId`).
 
-
 ## Amendment 3 (2026-12-23): the Film page controls are icons
 
 **Status:** Accepted.  
