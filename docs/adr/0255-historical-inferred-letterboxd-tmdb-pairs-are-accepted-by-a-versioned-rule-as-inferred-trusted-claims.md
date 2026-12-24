@@ -182,7 +182,7 @@ On acceptance, register H1, the S9/S10 extension and the AIR-902 rebuild on thei
 
 ## Amendment 1 (Accepted, AIR-1039): the writer and the owner correction have no tool
 
-**Status:** Accepted 2026-12-24. **Approval source:** [Product Owner decision, recorded by the Controller](https://github.com/vladimino/iptv-watchlist/pull/2193#issuecomment-8043871426).
+**Status:** Accepted 2026-12-24 (option: as written; no replacement correction tool). **Approval source:** [Product Owner decision, recorded by the Controller](https://github.com/vladimino/iptv-watchlist/pull/2193#issuecomment-8043871426).
 
 **Problem.** [PR #2110](https://github.com/vladimino/iptv-watchlist/pull/2110) (AIR-1039, commit `0e929ed5`) deleted the whole tooling of `historical_inferred_v1`: planner, writer, runner and the correction of decision 7 (see the [retired runbook](../runbooks/historical-inferred-claims.md)). This record still describes them as available. The claims are live: the [H3 apply of 2026-12-15](../evidence/d1-migration/air-930-h3-apply-2026-12-15.md) wrote and verified 1,785 pairs.
 
@@ -197,7 +197,7 @@ On acceptance, register H1, the S9/S10 extension and the AIR-902 rebuild on thei
 - unified admission of the right pair `A→n'` does not move the claim: with `A` owned by the Film of `n`, it ends as a conflict (such as `split_owners`) and writes nothing. Decision 7 point 3 and the matrix row "wrong `A→n`, correction, then `A→n'`" therefore cannot happen;
 - `lid_tmdb_attach` (`/api/admin/letterboxd/lid-recheck`, [ADR 0217](0217-source-independent-film-admission.md)) adds TMDB to a lid-only Film; it removes nothing;
 - the Admin identity actions of Discovery judge Discovery observations, not this pair;
-- `mergeFilms` and the Personal reassignment it calls (`src/personal-reassignment.js`, ADR 0246) have no caller in `src/`; and merging two different films would be wrong. So the **Personal repair** of decision 7 has no operator path either.
+- `mergeFilms` (`src/canonical-mutations.js`) and the Personal reassignment (`src/personal-reassignment.js`, ADR 0246) have no caller in `src/`; and merging two different films would be wrong. So the **Personal repair** of decision 7 has no operator path either.
 
 **Consequences.** Until such a change, a wrong pair keeps the code on the wrong Film: identity reads treat it as accepted, facts that arrive by that code are attributed to that Film, and the right Film cannot receive the code. Its TMDB identity is unaffected. The false-match rate remains unmeasured. The per-Film correction was the bound on the accepted risk of option A; this amendment removes that bound.
 
