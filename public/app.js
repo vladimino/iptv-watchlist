@@ -1952,16 +1952,28 @@ function creditFilterable(key,id){
 const CREDIT_FILTER_ICON='<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false"><path d="M2 3h12L9.5 8.5V13l-3-1.5v-3z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>';
 function creditFilter(person,key){if(!creditFilterable(key,person.id))return '';const label=escapeHTML('Показать фильмы программы с '+creditName(person));return `<button type="button" class="credit-filter" data-credit-kind="${key}" data-credit-id="${escapeHTML(person.id)}" aria-label="${label}" title="${label}">${CREDIT_FILTER_ICON}</button>`;}
 // ADR 0271 decision 1: a name with a canonical Person id opens the Person; without one it is plain text. Filtering is the control beside it; the two wrap as one item.
-function creditLinks(people,key,filterable=true){
+function creditLinks(people,key,filterable=true,continued=false){
  return namedCredits(people).map((person,index,all)=>{
   const name=escapeHTML(creditName(person)),href=person.holder&&typeof PersonCard!=='undefined'?PersonCard.href(person.holder):null,filter=filterable?creditFilter(person,key):'';
-  return '<span class="credit-item">'+(href?`<a class="credit-link" data-person-link href="${escapeHTML(href)}">${name}</a>`:`<span class="credit-name">${name}</span>`)+filter+(index<all.length-1?',':'')+'</span>';
+  return '<span class="credit-item">'+(href?`<a class="credit-link" data-person-link href="${escapeHTML(href)}">${name}</a>`:`<span class="credit-name">${name}</span>`)+filter+(continued||index<all.length-1?',':'')+'</span>';
  }).join(' ');
 }
 function credits(film,filterable=true){
  const row=(label,people,key)=>people.length?`<p><span class="credit-label">${label}</span> ${creditLinks(people,key,filterable)}</p>`:'';
  const directors=namedCredits(film.directors),actors=namedCredits(film.actors);
- return `<div class="film-credits">${row(directors.length>1?'Режиссёры':'Режиссёр',directors,'directors')}${row('В ролях',actors,'actors')}</div>`;
+ const rest=actors.slice(CAST_VISIBLE),open=castOpenCards.has(String(film.id));
+ const cast=!rest.length?row('В ролях',actors,'actors'):`<p><span class="credit-label">В ролях</span> ${creditLinks(actors.slice(0,CAST_VISIBLE),'actors',filterable,open)} <span class="credit-rest"${open?'':' hidden'}>${creditLinks(rest,'actors',filterable)}</span> <button type="button" class="film-link" data-card-cast="${escapeHTML(String(film.id))}" data-rest="${rest.length}" aria-expanded="${open}">${open?'Свернуть':`Показать ещё ${rest.length}`}</button></p>`;
+ return `<div class="film-credits">${row(directors.length>1?'Режиссёры':'Режиссёр',directors,'directors')}${cast}</div>`;
+}
+// The cards of a list the reader has unfolded: a redraw of the list keeps them open. The toggle changes its own card only, without a redraw.
+const castOpenCards=new Set();
+function toggleCardCast(button){
+ const id=button.dataset.cardCast,open=!castOpenCards.has(id),rest=button.previousElementSibling,last=rest.previousElementSibling;
+ if(open)castOpenCards.add(id);else castOpenCards.delete(id);
+ rest.hidden=!open;
+ if(last){if(open)last.append(',');else if(last.lastChild?.textContent===',')last.lastChild.remove();}
+ button.textContent=open?'Свернуть':`Показать ещё ${button.dataset.rest}`;
+ button.setAttribute('aria-expanded',String(open));
 }
 function selectPerson(key,id){const p=report.people?.[key]?.find(person=>person.id===id);if(!p)return;const onFilm=filmIdFromLocation();state[key]=id;const input=$('#'+key+'-input');if(input){input.value=p.name;input.setAttribute('aria-expanded','false');input.removeAttribute('aria-activedescendant');}const options=$('#'+key+'-options');if(options)options.hidden=true;render();if(onFilm)input?.focus?.({preventScroll:true});}
 function synopsis(film){
@@ -3193,6 +3205,8 @@ function onMovieClick(event){
  if(event.target.closest?.('[data-people-retry]')){retryFilmPeople();return;}
  if(event.target.closest?.('[data-score-retry]')){retryFilmRead();return;}
  if(event.target.closest?.('[data-cast-toggle]')){toggleFilmCast();return;}
+ const cardCast=event.target.closest?.('[data-card-cast]');
+ if(cardCast){toggleCardCast(cardCast);return;}
  if(event.target.closest?.('[data-compare-launch]')){openFilmCompare();return;}
  if(event.target.closest?.('[data-compare-close]')){closeFilmCompare(true);return;}
  const reread=event.target.closest?.('[data-compare-retry]');
