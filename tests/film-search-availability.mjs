@@ -286,27 +286,21 @@ for(const plan of ['window','relevance','walk','set:gram',...(FULL?[]:['set:avai
  assert.deepEqual((await drain({sort:'availability',limit:'50',...scope},{},live.env)).ids,availabilityOrder(answers(world2),order));
 }
 
-// ---- 8. A programme filter is narrowed by the stored facts before the verdicts are computed (AIR-856) -------------------------------------------------
-// The scoped window read and the narrowed drivers must answer what the whole read answers: the same items in the same order, through redirects, refused rows and incomplete coverage.
+// ---- 8. A programme filter: the archive from the one window read, and the drivers narrowed by the stored facts (AIR-856) ----------------------------------
+// The narrowed drivers must answer what the brute force and the plain `available` filter answer: the same Films in the same order, through redirects, refused rows and incomplete coverage.
 {
  const programme=(on,options)=>readProgrammeSet(on,options);
- // `whole` is the same request with the narrowing taken away from both readers: the reference of the whole window.
- const whole={availability:(on,{narrow:_,...options})=>Availability.openAvailabilityWindow(on,options),programme:(on,{narrow:_,...options})=>programme(on,options)};
+ // The archive is the `available` state: with any stored-fact filter it is the same sequence as `available`, which section 3 compares with the brute force, and one request fills the page.
  const narrowed=[{genre:'horror'},{genre:'drama',year_min:'1990'},{runtime_max:'100'},{watchlist:'true'},{watched:'true'},{rating_min:'3',rating_max:'4'},{genre:'horror',q:'harbor',sort:'alphabetical'}];
- const programmeFilters=[{sort:'availability',archive:'true'},{sort:'availability',available:'true',direction:'desc'},{sort:'availability',soon:'true'},{sort:'alphabetical',archive:'true'},{sort:'recent',archive:'true'},{sort:'recent',soon:'true'},{q:'harbor',available:'true'}];
- let smaller=0;
- for(const base of programmeFilters)for(const extra of FULL?narrowed.slice(0,1):narrowed){
-  if(base.sort==='recent'&&extra.q)continue;
-  const input={...base,...extra,limit:'7'};
+ for(const sort of ['availability','alphabetical','recent'])for(const extra of FULL?narrowed.slice(0,1):narrowed){
+  if(sort==='recent'&&extra.q)continue;
   for(const options of [undefined,{setMax:1,workBound:9}]){
-   const scoped=await drain(input,{programme,...(options?{options}:{})}),reference=await drain(input,{...whole,...(options?{options}:{})});
-   assert.deepEqual(scoped.items,reference.items,JSON.stringify([input,options]));
-   assert.equal(scoped.pages[0].programme?.state,reference.pages[0].programme?.state);
-   assert.equal(scoped.pages[0].work.availability?.status,reference.pages[0].work.availability?.status);
-   if(scoped.pages[0].work.availability?.films<reference.pages[0].work.availability?.films)smaller++;
+   const input={sort,limit:'7',...extra},run={programme,...(options?{options}:{})};
+   const archive=await drain({...input,archive:'true'},run),available=await drain({...input,available:'true'},run);
+   assert.deepEqual(archive.ids,available.ids,JSON.stringify([input,options]));
+   if(!options)assert.ok(archive.pages[0].items.length===Math.min(7,archive.ids.length),'one request fills the page '+JSON.stringify(input));
   }
  }
- assert.ok(smaller>0,'the scoped read was exercised');
  // The archive is the `available` state: the same Films in the same order, from one window read, also beside the availability sort.
  for(const sort of ['availability','alphabetical']){
   const archive=await drain({sort,archive:'true',limit:'20'},{programme}),available=await drain({sort,available:'true',limit:'20'});
@@ -316,12 +310,6 @@ for(const plan of ['window','relevance','walk','set:gram',...(FULL?[]:['set:avai
  // A negative archive beside the availability sort is the complement.
  const all=(await drain({sort:'availability',limit:'50',...scope},{programme})).ids,inArchive=new Set((await drain({sort:'availability',archive:'true',limit:'50',...scope},{programme})).ids);
  assert.deepEqual((await drain({sort:'availability',archive:'false',limit:'50',...scope},{programme})).ids,all.filter(id=>!inArchive.has(id)));
- // Without a run-wide reason to be partial a refused row of any Film decides the status of the set, so the whole window is read.
- const clean=copy(`UPDATE published_epg_generation SET discovery_replayed_at='2026-12-22T10:00:00.000Z' WHERE programme_run_id='${RUN}';DELETE FROM published_epg_show WHERE programme_run_id='${RUN}' AND (canonical_film_id IS NULL OR (source_lid IS NULL AND source_tmdb IS NULL))`);
- const input={sort:'availability',archive:'true',genre:'horror',limit:'50'};
- const scoped=await drain(input,{programme},clean.env),reference=await drain(input,whole,clean.env);
- assert.deepEqual(scoped.items,reference.items);
- assert.deepEqual([scoped.pages[0].work.availability.films,scoped.pages[0].work.availability.reasons],[reference.pages[0].work.availability.films,reference.pages[0].work.availability.reasons]);
 }
 
 // ---- 9. The cost of single pages at production size (local workerd D1) ------------------------------------------------------------------------------------

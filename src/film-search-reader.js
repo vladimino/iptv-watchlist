@@ -34,8 +34,8 @@
 //  - FAIL CLOSED. An absent or partial schema is 503 `film_search_schema_absent` / `film_search_schema_incomplete`; a held or unreadable authority is 503; a failing statement is
 //    503 `film_search_unavailable`. There is no fallback to another search path.
 //  - AVAILABILITY (AIR-856, ADR 0248 decision 10). The filters `available` and `soon` and the sort `availability` exist only when the caller injects `deps.availability` (`openAvailabilityWindow` of the
-//    availability reader). The Main and Admin Film search routes inject it; without it the facet is `unavailable`, and either way a basic request issues the same statements with or without the injection. The domain reads its window once
-//    per request (only the candidate survivors when the stored-fact filters cut them, see «narrowing») and owns the order and the verdict; this reader owns the page: matching, the other filters, the cursor and the work bound. When the domain cannot answer, only this facet is refused.
+//    availability reader). The Main and Admin Film search routes inject it; without it the facet is `unavailable`, and either way a basic request issues the same statements with or without the injection. The domain reads its whole
+//    window once per request and owns the order and the verdict; this reader owns the page: matching, the other filters, the cursor and the work bound. When the domain cannot answer, only this facet is refused.
 //  - «ОСОБО ЖДУ» (ADR 0285 decision 6). `anticipated` filters like `watchlist`, through film-anticipation.js, which owns the one active-subscription predicate. The active list is read once, first:
 //    it is the membership test, and a candidate source of the set plan when it fits `setMax`. A failed read refuses this facet alone (`anticipation_unavailable`).
 //  - INSTRUMENTATION. Every response carries `work`: statements, round trips, rows read, raw driver rows, probe and hydration statements, the selectivity probe, the plan, whether
@@ -395,22 +395,17 @@ async function openStarted(ctx){
 class ProgrammeUnavailable extends Error{}
 async function openArchive(ctx){
  let set;
- try{set=await ctx.deps.programme?.(ctx.env,{nowMs:ctx.now(),narrow:narrowing(ctx)});}catch{throw new ProgrammeUnavailable();}
+ try{set=await ctx.deps.programme?.(ctx.env,{nowMs:ctx.now()});}catch{throw new ProgrammeUnavailable();}
  if(!set||set.state!=='complete'&&set.state!=='incomplete')throw new ProgrammeUnavailable();
  ctx.programmeState=set.state;
  ctx.archive=new Set([...set.marks].filter(([,mark])=>mark==='archive').map(([filmId])=>filmId));
 }
 
 // ---- narrowing a programme filter (AIR-856) ------------------------------------------------------------------------------------
-// Under a programme filter the other filters are SQL facts of a few Films, so they cut the candidates BEFORE they are driven (and, through the availability reader's scoped read, before the verdicts are computed).
+// Under a programme filter the other filters are SQL facts of a few Films, so they cut the candidates BEFORE they are driven.
 // It only removes Films that `passesFilters` would refuse; every Film that stays is still verified as before. A basic search never comes here.
 const positiveProgramme=f=>f.archive===true||f.available===true||f.soon===true;
 const narrowable=f=>f.yearMin!==null||f.yearMax!==null||f.runtimeMin!==null||f.runtimeMax!==null||f.genre!==null||f.watchlist===true||f.anticipated===true||f.started===true||personalSource(f)!==null;
-// What the programme reader is given: the started shows are enough for an archive, `soon` needs the whole window.
-function narrowing(ctx){
- const f=ctx.request.filters;
- return positiveProgramme(f)&&narrowable(f)?{startedOnly:f.soon!==true,filter:ids=>narrowIds(ctx,ids)}:undefined;
-}
 // The ids of `ids` that pass the filters answered by stored facts, in one round trip.
 async function narrowIds(ctx,ids){
  const f=ctx.request.filters;
@@ -978,7 +973,7 @@ export async function searchFilms(env,input,deps={}){
   }
  }
  if(usesAvailability){
-  try{ctx.availability=await deps.availability(env,{nowMs:ctx.now(),binding:cursor?.a??null,narrow:narrowing(ctx)});}
+  try{ctx.availability=await deps.availability(env,{nowMs:ctx.now(),binding:cursor?.a??null});}
   catch(error){
    if(oneRead&&error?.code==='availability_unavailable')return refusal([{kind:'filter',facet:'archive',capability:'unavailable',reason:'programme_unavailable'}]);
    return refuseAvailability(error);
