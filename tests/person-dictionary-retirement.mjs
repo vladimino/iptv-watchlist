@@ -26,8 +26,8 @@ for (const half of [between('function personLocalization(', 'function fingerprin
 for (const gone of ['src/person-dictionary-demotion.js', 'scripts/person-dictionary-demotion-production.mjs', 'tests/person-dictionary-demotion.mjs', 'tests/person-dictionary-demotion-production.mjs']) assert.equal(fs.existsSync(gone), false, gone + ' is retired');
 const runtimeFiles = fs.readdirSync('src').map(name => 'src/' + name).concat(fs.readdirSync('scripts').map(name => 'scripts/' + name), ['build.mjs', 'package.json']).filter(file => fs.statSync(file).isFile());
 for (const file of runtimeFiles) assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /person-dictionary-demotion/, file + ' must not reimport the retired operator');
-// AIR-1003: the drain still READS the `dictionary_demotion` signals the executed operation stored (demoted Persons first). That reader is the one place allowed to name the cause; nothing emits it any more.
-assert.deepEqual(runtimeFiles.filter(file => /dictionary_demotion/.test(fs.readFileSync(file, 'utf8'))), ['src/person-enrichment-store.js'], 'only the AIR-1003 read side names the demotion cause');
+// AIR-1003: the temporary priority over the signals the executed operation stored is removed again, so no runtime file reads or emits the cause.
+assert.deepEqual(runtimeFiles.filter(file => /dictionary_demotion/.test(fs.readFileSync(file, 'utf8'))), [], 'no runtime file reads or emits the demotion cause');
 assert.doesNotMatch(src('src/canonical-person-shadow.js'), /person-names\.json|PERSON_NAME_DICTIONARY|REVIEWED_PEOPLE/);
 assert.match(src('src/canonical-person-shadow.js'), /stateShadowStatements|person_record/, 'O3 compatibility projection remains (AIR-980: its replacement is the separate AIR-964 work)');
 assert.doesNotMatch(src('src/canonical-person-state.js'), /UPDATE person_dimension SET.*dictionary|person_changed/);

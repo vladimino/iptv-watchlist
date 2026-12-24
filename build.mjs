@@ -650,7 +650,7 @@ writeAtomic('dist/server/index.js',[
   'const {measureStatements}=FilmSearchIndexWriter;\n'+
   'const {writerRoute}=CanonicalWriterRoute;\n'+
   'const {readOverlayDispositions}=CanonicalPersonOwnerOverlay;'),
- scopedImports('src/person-enrichment-lane.js','PersonEnrichmentLane','const {readScope,runnableSignals,consumeSignal,dueWork,demotedSignals}=PersonEnrichmentStore;\n'+
+ scopedImports('src/person-enrichment-lane.js','PersonEnrichmentLane','const {readScope,runnableSignals,consumeSignal,dueWork,signalsOfPersons}=PersonEnrichmentStore;\n'+
   'const {stepWork,stepAi}=PersonEnrichmentProducer;\n'+
   'const {commitPersonEnrichment}=PersonEnrichmentWriter;\n'+
   'const {settlePersonReceipts}=CanonicalPersonOwnerEditor;\n'+
@@ -658,7 +658,7 @@ writeAtomic('dist/server/index.js',[
   'const {personClass}=PersonEnrichmentPlan;\n'+
   'const {database,many,one}=FilmPersonAuthority;'),
  scopedImports('src/person-enrichment-priority.js','PersonEnrichmentPriority','const {database,many,one}=FilmPersonAuthority;\n'+
-  'const {demotedSignals}=PersonEnrichmentStore;\n'+
+  'const {signalsOfPersons}=PersonEnrichmentStore;\n'+
   'const {WATCHED_FILM_IDS_SQL}=PersonFilmFacts;'),
  scopedImports('src/person-enrichment-counters.js','PersonEnrichmentCounters',''),
  scopedImports('src/person-enrichment-status.js','PersonEnrichmentStatus','const {database}=FilmPersonAuthority;'),
@@ -674,16 +674,16 @@ writeAtomic('dist/server/index.js',[
   'const {processFilm,CODE_VERSION}=CatalogEnrichmentProducer;\n'+
   'const {filmFailure,logFilmFailure}=CatalogEnrichmentProducer;\n'+
   'const {addCounts:addProvenance,emptyCounts:emptyProvenanceCounts}=FilmMetadataProvenance;\n'+
-  'const {scopeOn:personScopeOn,consumeSignals:consumePersonSignals,consumeDemoted:consumeDemotedSignals,peekDue:peekPersonDue,settleNameReceipts:settlePersonReceipts,runUnit:runPersonUnit,unitKey:personUnitKey,aiPage:personAiPage,runAi:runPersonAi}=PersonEnrichmentLane;\n'+
-  'const {readAiCursor,writeAiCursor,AI_REST_MS,demotedIds,demotedWork,mootSignals:mootPersonSignals,rearmRechecks:rearmPersonRechecks,nextWake:nextPersonWake,hasRunnable:hasPersonRunnable,metrics:personMetrics,claimMetrics:claimPersonMetrics}=PersonEnrichmentStore;\n'+
+  'const {scopeOn:personScopeOn,consumeSignals:consumePersonSignals,consumeSignalsOf:consumePersonSignalsOf,peekDue:peekPersonDue,settleNameReceipts:settlePersonReceipts,runUnit:runPersonUnit,unitKey:personUnitKey,aiPage:personAiPage,runAi:runPersonAi}=PersonEnrichmentLane;\n'+
+  'const {readAiCursor,writeAiCursor,AI_REST_MS,mootSignals:mootPersonSignals,rearmRechecks:rearmPersonRechecks,nextWake:nextPersonWake,hasRunnable:hasPersonRunnable,metrics:personMetrics,claimMetrics:claimPersonMetrics}=PersonEnrichmentStore;\n'+
   'const {nextLane,pickInLane}=PersonEnrichmentPlan;\n'+
   'const {priorityWork:priorityPersonWork}=PersonEnrichmentPriority;\n'),
 scopedImports('src/person-enrichment-executor.js','PersonEnrichmentRunner','const {createGateReuse,database,many,one}=FilmPersonAuthority;\n'+
   'const {countingEnv,rateOf,epgPublicationWindow,EPG_RECHECK_MS}=CatalogEnrichmentDrain;\n'+
   'const {readControl}=CatalogEnrichmentStore;\n'+
   'const {reportTick}=CatalogEnrichmentEpisodeD1;\n'+
-  'const {scopeOn,consumeSignals,consumeDemoted,peekDue,settleNameReceipts,runUnit,unitKey,aiPage,runAi,personExecutorSelected}=PersonEnrichmentLane;\n'+
-  'const {readAiCursor,writeAiCursor,AI_REST_MS,demotedIds,demotedWork,mootSignals,rearmRechecks,metrics,claimMetrics}=PersonEnrichmentStore;\n'+
+  'const {scopeOn,consumeSignals,consumeSignalsOf,peekDue,settleNameReceipts,runUnit,unitKey,aiPage,runAi,personExecutorSelected}=PersonEnrichmentLane;\n'+
+  'const {readAiCursor,writeAiCursor,AI_REST_MS,mootSignals,rearmRechecks,metrics,claimMetrics}=PersonEnrichmentStore;\n'+
   'const {nextLane}=PersonEnrichmentPlan;\n'+
   'const {priorityWork}=PersonEnrichmentPriority;\n'+
   'const {initPersonTick,tallyPersonUnit,tallyPersonAi}=PersonEnrichmentCounters;\n'),

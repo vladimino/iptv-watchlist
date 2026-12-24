@@ -72,8 +72,8 @@ const one=(w,text)=>rows(w.file,text)[0].n;
 const STEP={statements:2500,sliceMs:1e9}; // the test clock moves per reading: the statement budget bounds a slice
 const BIG={statements:20000,sliceMs:1e9};
 const UNITS=5;
-// `history` Persons with a key, already admitted; `backlog` bootstrap admissions still pending; `demoted` Persons whose admission sits at the BACK of the FIFO with the demotion re-arm behind it
-async function starved({history=0,backlog=0,demoted=[],films=[]}={}){
+// `history` Persons with a key, already admitted; `backlog` bootstrap admissions still pending
+async function starved({history=0,backlog=0,films=[]}={}){
  const w=await world();
  exec(w,"UPDATE enrichment_signal SET cause_ref='bootstrap' WHERE kind='person_admitted'");
  await run(w,provider());
@@ -87,11 +87,6 @@ async function starved({history=0,backlog=0,demoted=[],films=[]}={}){
   exec(w,"UPDATE projection_run SET lease_id=NULL,lease_until=NULL WHERE projection='person_enrichment'");
  }
  if(backlog)exec(w,[...Array(backlog)].map((_,i)=>`INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('person:tmdb_actor/${5000+i}','tmdb_actor/${5000+i}',1,'${T}');`).join('')+"UPDATE enrichment_signal SET cause_ref='bootstrap',armed_at='2026-12-01T00:00:00.000Z' WHERE state='pending';");
- for(const n of demoted){
-  await addPerson(w,{id:'person:tmdb_actor/'+n,roleId:'tmdb_actor/'+n,tmdb:String(n)});
-  exec(w,`UPDATE enrichment_signal SET cause_ref='bootstrap',armed_at='2026-12-02T00:00:00.000Z' WHERE subject='person:tmdb_actor/${n}';`);
-  exec(w,`INSERT INTO enrichment_signal (kind,subject,version,state,cause_ref,armed_at) VALUES ('person_changed','person:tmdb_actor/${n}',1,'pending','dictionary_demotion','2026-12-03T00:00:00.000Z') ON CONFLICT (kind,subject,source,part) DO UPDATE SET version=version+1,state='pending',cause_ref=excluded.cause_ref,armed_at=excluded.armed_at;`);
- }
  if(films.length)addFilms(w,films);
  return w;
 }
@@ -113,43 +108,16 @@ async function starved({history=0,backlog=0,demoted=[],films=[]}={}){
  assert.equal(one(w,"SELECT COUNT(*) n FROM catalog_enrichment_tick WHERE tick_id LIKE 'person:%' AND state='finished'"),4);
 }
 
-// 2. Demoted Persons go first: their admission and re-arm leave the back of the FIFO, their lookups precede every other history unit, and the Person row stays history (the AI fallback needs it)
-{
- const demoted=[900,901,902];
- const w=await starved({history:40,backlog:300,demoted});
- const fetchImpl=provider();
- const result=await run(w,fetchImpl);
- assert.equal(result.counts.personErrors,0,String(result.counts.lastError));
- assert.deepEqual(fetchImpl.persons().slice(0,3),demoted.map(String),'the demoted names are looked up first');
- for(const n of demoted){
-  assert.equal(one(w,`SELECT COUNT(*) n FROM person_localization_source WHERE person_id='person:tmdb_actor/${n}' AND source='tmdb'`),1);
-  assert.equal(rows(w.file,`SELECT cohort FROM person_enrichment_state WHERE person_id='person:tmdb_actor/${n}' AND part='person'`)[0].cohort,'history');
- }
- assert.ok(one(w,"SELECT COUNT(*) n FROM enrichment_signal WHERE kind='person_admitted' AND state='pending'")>200,'the backlog itself is still pending');
-}
-
-// 3. A demoted Person the lookups cannot name is answered by the AI step ahead of the other history Persons
-{
- const w=await starved({history:30,demoted:[950]});
- const asked=[];
- const runner=async(model,body)=>{const ids=[...body.messages[1].content.matchAll(/"id":"([^"]+)"/g)].map(m=>m[1]);asked.push(...ids);return {response:JSON.stringify(ids.map(id=>({id,ru:'Сон Кан Хо',confidence:'high'}))),usage:{prompt_tokens:10,completion_tokens:5}};};
- const silent=async url=>{const m=/\/3\/person\/(\d+)/.exec(String(url));return m?res({id:Number(m[1]),name:'Song',translations:{translations:[]},also_known_as:[],external_ids:{}}):res({results:{bindings:[]}});};
- for(let step=0;step<3&&!one(w,"SELECT COUNT(*) n FROM person_localization_source WHERE person_id='person:tmdb_actor/950' AND source='ai'");step++)await run(w,silent,{personAi:runner});
- assert.equal(one(w,"SELECT COUNT(*) n FROM person_localization_source WHERE person_id='person:tmdb_actor/950' AND source='ai'"),1);
- assert.equal(asked[0],'person:tmdb_actor/950');
-}
-
-// 5. The new reads are index searches: no scan of a table, and the inventory read is bounded to the `person_changed` range of the inbox key
+// 5. The outcome guard and the signal read of given Persons are index searches: no scan of a table
 {
  const w=await world();
  const plan=async(text,values)=>(await w.env.DB.prepare('EXPLAIN QUERY PLAN '+text).bind(...values).all()).results.map(row=>row.detail);
  const ids=JSON.stringify([PID]);
  const [outcomeSql,outcomeParams]=PStore.outcomeStatement({work:{personId:PID,part:'name',source:'tmdb',planEpoch:0,refreshEpoch:0,revision:1,failures:0,parentEpoch:0},outcome:{status:'complete'},generation:1,leaseId:'l',now:T});
- for(const [name,details] of [['outcome guard',await plan(outcomeSql,outcomeParams)],['ids',await plan(PStore.DEMOTED_IDS_SQL,[PStore.DEMOTED_CAUSE,10])],['signals',await plan(PStore.DEMOTED_SIGNALS_SQL,[ids,T,10])],['work',await plan(PStore.DEMOTED_WORK_SQL,[ids,T,1,10])]]){
+ for(const [name,details] of [['outcome guard',await plan(outcomeSql,outcomeParams)],['signals',await plan(PStore.PERSON_SIGNALS_SQL,[ids,T,10])]]){
   assert.doesNotMatch(details.join(' '),/enrichment_signal_by_state/,name+' must not walk the pending backlog');
   for(const detail of details)assert.ok(!/^SCAN (?!j\b|CONSTANT)/.test(detail),name+': '+details.join(' | '));
  }
- assert.match((await plan(PStore.DEMOTED_IDS_SQL,[PStore.DEMOTED_CAUSE,10])).join(' '),/SEARCH enrichment_signal USING INDEX sqlite_autoindex_enrichment_signal_1 \(kind=\?\)/);
 }
 
 // 6. A swallowed lane failure is logged by stage and class, never with its message
@@ -172,27 +140,27 @@ async function starved({history=0,backlog=0,demoted=[],films=[]}={}){
  await Lane.setPersonExecutor(w.env,{on:true,by:'owner',at:T});
  assert.ok((await run(w,fetchImpl)).counts.personUnits>0);
 }
-// 13. A failing demoted read is logged once, is not repeated in the run, and the ordinary Person picks go on
+// 13. A failing priority read is logged once, is not repeated in the run, and the ordinary Person picks go on
 {
  const w=await starved({history:10});
  let reads=0;
  const real=w.env.DB;
  const env={DB:new Proxy(real,{get(target,prop){
-  if(prop==='prepare')return text=>{if(text===PStore.DEMOTED_IDS_SQL){reads++;throw new Error('D1_ERROR: boom secret');}return target.prepare(text);};
+  if(prop==='prepare')return text=>{if(text===Priority.HEAD_SQL){reads++;throw new Error('D1_ERROR: boom secret');}return target.prepare(text);};
   const value=target[prop];return typeof value==='function'?value.bind(target):value;}})};
  const logged=[],warn=console.warn;console.warn=line=>logged.push(String(line));
  let result;try{result=await run({...w,env},provider());}finally{console.warn=warn;}
  assert.equal(reads,1);assert.ok(result.counts.personUnits>UNITS-1,JSON.stringify(result.counts));
- assert.ok(logged.some(line=>/"stage":"demoted"/.test(line)&&/d1_error/.test(line)));
+ assert.ok(logged.some(line=>/"stage":"priority"/.test(line)&&/d1_error/.test(line)));
  assert.equal(logged.some(line=>/secret/.test(line)),false);
 }
-// 14. The failed demoted read is not one of the three errors that stop the lane: two unit errors after it leave the lane running
+// 14. The failed priority read is not one of the three errors that stop the lane: two unit errors after it leave the lane running
 {
  const w=await starved({history:10});
  let failures=2;
  const real=w.env.DB;
  const env={DB:new Proxy(real,{get(target,prop){
-  if(prop==='prepare')return text=>{if(text===PStore.DEMOTED_IDS_SQL)throw new Error('D1_ERROR: boom');if(failures&&text.startsWith('UPDATE person_enrichment_state SET status=?')){failures--;throw new Error('D1_ERROR: unit');}return target.prepare(text);};
+  if(prop==='prepare')return text=>{if(text===Priority.HEAD_SQL)throw new Error('D1_ERROR: boom');if(failures&&text.startsWith('UPDATE person_enrichment_state SET status=?')){failures--;throw new Error('D1_ERROR: unit');}return target.prepare(text);};
   const value=target[prop];return typeof value==='function'?value.bind(target):value;}})};
  const warn=console.warn;console.warn=()=>{};
  let result;try{result=await run({...w,env},provider());}finally{console.warn=warn;}
@@ -204,7 +172,7 @@ async function starved({history=0,backlog=0,demoted=[],films=[]}={}){
  const w=await starved({history:10});
  const real=w.env.DB;
  const env={DB:new Proxy(real,{get(target,prop){
-  if(prop==='prepare')return text=>{if(text===PStore.DEMOTED_IDS_SQL)throw new Error('D1_ERROR: D1 DB is overloaded');return target.prepare(text);};
+  if(prop==='prepare')return text=>{if(text===Priority.HEAD_SQL)throw new Error('D1_ERROR: D1 DB is overloaded');return target.prepare(text);};
   const value=target[prop];return typeof value==='function'?value.bind(target):value;}})};
  const pauses=[];let calls=0;
  const step={do:async(name,fn)=>fn(),sleep:async(name,ms)=>{pauses.push(ms);if(++calls===3)throw new Error('stop');}};
@@ -238,99 +206,27 @@ async function starved({history=0,backlog=0,demoted=[],films=[]}={}){
 }
 
 // An AI runner over the ids of the request (`leave` says which ids it leaves unanswered) and lookups that find no Russian name, so only the model can name a Person.
-const P950='person:tmdb_actor/950';
 const model=(leave=()=>false)=>{const asked=[];const impl=async(name,body)=>{const ids=[...body.messages[1].content.matchAll(/"id":"([^"]+)"/g)].map(m=>m[1]);asked.push(ids);return {response:JSON.stringify(ids.filter(id=>!leave(id)).map(id=>({id,ru:'Сон Кан Хо',confidence:'high'}))),usage:{prompt_tokens:10,completion_tokens:5}};};impl.asked=asked;return impl;};
 const nameless=async url=>{const m=/\/3\/person\/(\d+)/.exec(String(url));return m?res({id:Number(m[1]),name:'Song',translations:{translations:[]},also_known_as:[],external_ids:{}}):res({results:{bindings:[]}});};
 // a clock the test moves itself: 1 ms per reading, so a backoff passes only when the test says so
 const manual=()=>{let at=Date.parse(clock())+3600e3;const read=()=>new Date(at++).toISOString();read.to=iso=>{at=Date.parse(iso)+1;};read.add=ms=>{at+=ms;};return read;};
-const named=w=>one(w,`SELECT COUNT(*) n FROM person_localization_source WHERE person_id='${P950}' AND source='ai'`);
 
-// 15. A transient lookup failure does not cost a demoted Person its priority: after the recovery the AI step still names it ahead of history
-{
- const w=await starved({history:150,demoted:[950]});
- const now=manual(),runner=model();
- let down=true;
- const fetchImpl=async url=>{if(down&&String(url).includes('/3/person/950')){down=false;return {...res({}),status:500,ok:false};}return nameless(url);};
- // as in the Workflow, whatever a step hands over besides its report goes into the next one
- const step=async()=>{await run(w,fetchImpl,{personAi:runner,clock:now});};
- await step();
- assert.equal(down,false);assert.equal(named(w),0);
- await step(); // the lookup is backed off: nothing demoted is runnable in this step
- assert.equal(named(w),0);
- now.add(10*60e3);
- for(let i=0;i<4&&!named(w);i++)await step();
- assert.equal(named(w),1);
-}
-
-// 16. A demoted Person the model left unanswered is retried ahead of history once its `retry_at` passes, and not before
-{
- const w=await starved({history:150,demoted:[950]});
- const now=manual();
- let open=true;
- const runner=model(id=>open&&id===P950),asks=()=>runner.asked.filter(ids=>ids.includes(P950)).length;
- for(let step=0;step<3&&!asks();step++)await run(w,nameless,{personAi:runner,clock:now});
- assert.equal(asks(),1);open=false;
- const retry=rows(w.file,`SELECT status,retry_at FROM person_enrichment_state WHERE person_id='${P950}' AND source='ai'`)[0];
- assert.equal(retry.status,'due');assert.ok(retry.retry_at);
- await run(w,nameless,{personAi:runner,clock:now});
- assert.equal(asks(),1,'backed off: not asked again');assert.equal(named(w),0);
- // the selection itself: the retry is demoted work only when due, only with a runner, and only once the lookups are answered
- const sources=async(at,aiOn)=>(await PStore.demotedWork(w.env,{ids:[P950],now:at,limit:10,aiOn})).map(work=>work.source);
- const later=new Date(Date.parse(retry.retry_at)+1).toISOString();
- assert.deepEqual(await sources(later,true),['ai']);
- assert.deepEqual(await sources(new Date(Date.parse(retry.retry_at)-1).toISOString(),true),[]);
- assert.deepEqual(await sources(later,false),[]);
- exec(w,`UPDATE person_enrichment_state SET status='needs_attention' WHERE person_id='${P950}' AND part='name' AND source='tmdb'`);
- assert.deepEqual(await sources(later,true),[]);
- exec(w,`UPDATE person_enrichment_state SET status='complete_with_gaps' WHERE person_id='${P950}' AND part='name' AND source='tmdb'`);
- now.to(retry.retry_at);
- // with no runner the drain asks for no AI retry rows
- const flags=[];
- const real=w.env.DB;
- const env={DB:new Proxy(real,{get(target,prop){
-  if(prop==='prepare')return text=>{const statement=target.prepare(text);if(text!==PStore.DEMOTED_WORK_SQL)return statement;return {bind:(...values)=>{flags.push(values[2]);return statement.bind(...values);}};};
-  const value=target[prop];return typeof value==='function'?value.bind(target):value;}})};
- await run({...w,env},nameless,{clock:now});
- assert.deepEqual(flags,[0]);
- const mark=runner.asked.length;
- await run(w,nameless,{personAi:runner,clock:now});
- assert.deepEqual(runner.asked[mark],[P950],'the retry is the first AI call of the step');
- assert.equal(named(w),1);
-}
-// 17. A throwing AI runner with due demoted retries costs two calls a step and does not stop the lookups
-{
- const demoted=[950,951,952],ids=demoted.map(n=>'person:tmdb_actor/'+n);
- const w=await starved({history:150,demoted});
- const now=manual(),open=model(id=>ids.includes(id));
- const due=()=>one(w,`SELECT COUNT(*) n FROM person_enrichment_state WHERE source='ai' AND status='due' AND person_id IN ('${ids.join("','")}')`);
- for(let step=0;step<4&&due()<3;step++)await run(w,nameless,{personAi:open,clock:now});
- assert.equal(due(),3);
- now.add(10*60e3);
- let calls=0;
- const broken=async()=>{calls++;throw new Error('AI down');};
- const warn=console.warn;console.warn=()=>{};
- try{for(let step=0;step<3;step++){
-  calls=0;
-  const result=await run(w,nameless,{personAi:broken,clock:now});
-  assert.equal(calls,2,'a full outage costs two calls a step');
-  assert.equal(result.counts.personErrors,2,JSON.stringify(result.counts));
-  assert.ok(result.counts.personUnits>=UNITS,'lookups keep running: '+JSON.stringify(result.counts));
- }}finally{console.warn=warn;}
- // lookups are served ahead of AI rows, whatever the Person id
- exec(w,`UPDATE person_enrichment_state SET status='due',retry_at=NULL WHERE person_id='${ids[2]}' AND part='name' AND source='tmdb'`);
- assert.deepEqual((await PStore.demotedWork(w.env,{ids,now:now(),limit:10,aiOn:true})).map(work=>work.source),['tmdb','ai','ai']);
+// the AI step leaves everybody unanswered until the three Persons hold a due `ai` retry row
+const P=n=>'person:tmdb_actor/'+n,THREE=[P(100),P(101),P(102)],LIST="'"+THREE.join("','")+"'";
+async function unanswered(){
+ const w=await starved({history:8});
+ const now=manual(),mute=model(()=>true);
+ const count=where=>one(w,`SELECT COUNT(*) n FROM person_enrichment_state WHERE ${where}`);
+ for(let step=0;step<8&&count(`source='ai' AND status='due' AND person_id IN (${LIST})`)<3;step++)await run(w,nameless,{personAi:mute,clock:now});
+ assert.equal(count(`source='ai' AND status='due' AND person_id IN (${LIST})`),3);
+ return {w,now,count};
 }
 // 18. After the second throw no other AI route runs in that step (ordinary due rows, the AI page), and the AI errors are not among the three that stop the lane
 {
- const demoted=[950,951,952],ids=demoted.map(n=>'person:tmdb_actor/'+n),list="'"+ids.join("','")+"'";
- const w=await starved({history:8,demoted});
- const now=manual(),mute=model(()=>true);
- const count=where=>one(w,`SELECT COUNT(*) n FROM person_enrichment_state WHERE ${where}`);
- for(let step=0;step<6&&count(`source='ai' AND person_id IN (${list})`)<3;step++)await run(w,nameless,{personAi:mute,clock:now});
- assert.equal(count(`source='ai' AND status='due' AND person_id IN (${list})`),3);
- exec(w,`DELETE FROM person_enrichment_state WHERE source='ai' AND person_id NOT IN (${list})`); // history Persons the AI page has not served yet
+ const {w,now}=await unanswered();
+ exec(w,`DELETE FROM person_enrichment_state WHERE source='ai' AND person_id NOT IN (${LIST})`); // history Persons the AI page has not served yet
  now.add(10*60e3);
- exec(w,`UPDATE person_enrichment_state SET status='due',retry_at=NULL WHERE source='tmdb' AND person_id NOT IN (${list})`);
+ exec(w,`UPDATE person_enrichment_state SET status='due',retry_at=NULL WHERE source='tmdb' AND person_id NOT IN (${LIST})`);
  let calls=0,failures=2;
  const broken=async()=>{calls++;throw new Error('AI down');};
  const real=w.env.DB;
@@ -343,25 +239,20 @@ const named=w=>one(w,`SELECT COUNT(*) n FROM person_localization_source WHERE pe
  assert.equal(result.counts.personErrors,4,JSON.stringify(result.counts));
  assert.ok(result.counts.personUnits>0,'the lane went on: '+JSON.stringify(result.counts));
 }
-// 19. One row whose input always throws does not disable AI for the others: due retries and never-attempted demoted Persons are still named
+// 19. One row whose input always throws does not disable AI for the others: due retries and never-attempted Persons are still named
 {
- const w=await starved({history:150,demoted:[950,951,952]});
- const now=manual(),mute=model(()=>true);
- const count=where=>one(w,`SELECT COUNT(*) n FROM person_enrichment_state WHERE source='ai' AND ${where}`);
- for(let step=0;step<6&&count("person_id IN ('person:tmdb_actor/950','person:tmdb_actor/951','person:tmdb_actor/952')")<3;step++)await run(w,nameless,{personAi:mute,clock:now});
- assert.equal(count("status='due' AND person_id='"+P950+"'"),1);
- // 952 loses its AI row: a demoted Person the model has not been asked about, while the bad retry stays due
- exec(w,"DELETE FROM person_enrichment_state WHERE source='ai' AND person_id<>'"+P950+"' AND person_id<>'person:tmdb_actor/951'");
- now.add(10*60e3);
+ const {w,now}=await unanswered();
+ exec(w,`DELETE FROM person_enrichment_state WHERE source='ai' AND person_id NOT IN ('${P(100)}','${P(101)}')`);
+ now.add(PStore.AI_REST_MS);
  let calls=0;
- const answer=model(),runner=async(name,body)=>{if(body.messages[1].content.includes(P950)){calls++;throw new Error('bad input');}return answer(name,body);};
+ const answer=model(),runner=async(name,body)=>{if(body.messages[1].content.includes(`"${P(100)}"`)){calls++;throw new Error('bad input');}return answer(name,body);};
  const warn=console.warn;console.warn=()=>{};
  try{for(let step=0;step<3;step++){
   calls=0;
   const result=await run(w,nameless,{personAi:runner,clock:now});
   assert.equal(calls,1,'the bad row is asked once a step');assert.equal(result.counts.personErrors,1,JSON.stringify(result.counts));
  }}finally{console.warn=warn;}
- for(const n of [951,952])assert.equal(one(w,`SELECT COUNT(*) n FROM person_localization_source WHERE person_id='person:tmdb_actor/${n}' AND source='ai'`),1,'named: '+n);
+ for(const n of [101,102])assert.equal(one(w,`SELECT COUNT(*) n FROM person_localization_source WHERE person_id='${P(n)}' AND source='ai'`),1,'named: '+n);
 }
 // 20. ADR 0287: a Person credited on a Watchlist Film is looked up first wherever it stands in the backlog, an unadmitted one included (its pending signal is consumed ahead of the FIFO)
 {

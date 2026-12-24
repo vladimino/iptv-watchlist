@@ -5,7 +5,7 @@
 // Within one set the TMDB units (portrait, then name) of all its Persons precede the Wikidata ones. No schema: the only stored value is one `projection_run` row (the walk and the ranking, recomputed every `RANK_MS` and at once when
 // `TOP` differs from the stored one). One load is bounded: every read after the ranking is keyed by the Person ids of at most `PAGES` pages of `FILMS` Films or of the ranked list (primary-key and index seeks).
 import {database,many,one} from './film-person-authority.js';
-import {demotedSignals} from './person-enrichment-store.js';
+import {signalsOfPersons} from './person-enrichment-store.js';
 import {WATCHED_FILM_IDS_SQL} from './person-film-facts.js';
 
 export const PRIORITY_CURSOR_PROJECTION='person_enrichment_priority_cursor';
@@ -62,7 +62,7 @@ export async function priorityWork(env,{now,aiOn=false,skip,key,consume,aiItem=n
   const queue=rows.map(row=>({personId:row.person_id,part:row.part,source:row.source,status:row.status,cohort:row.cohort,planEpoch:Number(row.plan_epoch),parentEpoch:row.parent_epoch===null||row.parent_epoch===undefined?null:Number(row.parent_epoch),sourceVersion:row.source_version??null,refreshEpoch:Number(row.refresh_epoch),revision:Number(row.revision),failures:Number(row.failures),retryAt:row.retry_at??null,dueSince:row.due_since})).filter(work=>!skip.has(key(work)));
   if(queue.length)return {queue,waiting:false};
   // signals the step's budget did not reach keep the set: its Persons have no work rows until they are admitted
-  const waiting=(await demotedSignals(env,{ids,now,limit:1})).length>0;
+  const waiting=(await signalsOfPersons(env,{ids,now,limit:1})).length>0;
   const ai=!waiting&&aiOn&&aiItem&&after!==null?await aiItem(ids,after):null;
   return {queue:ai?.item?[ai.item]:[],waiting,aiNext:ai?ai.next:after};
  }
