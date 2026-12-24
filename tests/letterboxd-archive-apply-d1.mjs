@@ -43,7 +43,7 @@ const registered=[];const registeredNow=()=>registered.length>0;
 const puts=[];const r2=new Map();
 const ctx=vm.createContext({RatingsD1,LetterboxdAdmissionAuthority,JSON,Object,Number,Promise,Error,Date,Map,Set,structuredClone,TextEncoder,Uint8Array,crypto:webcrypto,
  LetterboxdFacts:{FactsError},LetterboxdRatedCandidates:{registerCandidates:async (_env,input)=>{registered.push(input);return {added:input.rows.map(row=>row.code),kept:[]};}}});
-Object.assign(ctx,{PersonalStageC:globalThis.PersonalStageC,PersonalStageB:globalThis.PersonalStageB});
+Object.assign(ctx,{PersonalStageC:globalThis.PersonalStageC,PersonalStageB:globalThis.PersonalStageB,PersonalStageA:globalThis.PersonalStageA,PersonalFacts:globalThis.PersonalFacts,PersonalGuards:globalThis.PersonalGuards,PersonalControl:globalThis.PersonalControl});
 vm.runInContext(scoped('src/letterboxd-admission-documents.js','LetterboxdAdmissionDocuments'),ctx);
 vm.runInContext([take('sync','lbaImportObject'),take('async','lbaObject'),take('sync','lbaCandidateEntries'),take('async','lbaCommitCandidates'),'globalThis.api={lbaObject,lbaCommitCandidates,lbaImportObject};'].join('\n'),ctx);
 const api=ctx.api;

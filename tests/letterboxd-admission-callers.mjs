@@ -84,7 +84,7 @@ const add=(lid,slug,tmdb,title,year)=>{
  movies.set(tmdb,JSON.stringify({id:Number(tmdb),title,original_title:title,release_date:year+'-05-01'}));
 };
 const ctx=vm.createContext({URL,Response,Request,Headers,Date,Map,Set,JSON,Object,Number,Promise,TextEncoder,TextDecoder,Uint8Array,AbortSignal,crypto:webcrypto,structuredClone,setTimeout,clearTimeout,console:{...console,log:()=>{}},RatingsD1,fetch:fetchImpl});
-Object.assign(ctx,{PersonalStageC:globalThis.PersonalStageC,PersonalStageB:globalThis.PersonalStageB});
+Object.assign(ctx,{PersonalStageC:globalThis.PersonalStageC,PersonalStageB:globalThis.PersonalStageB,PersonalStageA:globalThis.PersonalStageA,PersonalFacts:globalThis.PersonalFacts,PersonalGuards:globalThis.PersonalGuards,PersonalControl:globalThis.PersonalControl});
 vm.runInContext(bundle.slice(start,end),ctx);
 // The Stage A marker and writers, from the real modules (the lid-only and Letterboxd-first TV paths exist only after the flip, AIR-1039).
 Object.assign(ctx,{PersonalStageA:await import('../src/personal-stage-a-route.js'),PersonalFacts:await import('../src/personal-facts.js'),PersonalGuards:await import('../src/personal-guards.js')});
