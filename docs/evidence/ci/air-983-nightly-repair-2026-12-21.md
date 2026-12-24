@@ -133,3 +133,11 @@ The legacy footer and `/view` of the same fixtures give the same collection, sta
 **Checked.** The whole performance group as the workflow runs it (`npm test -- --suite non-functional --kind performance --jobs 1 --continue-on-failure --isolate-measurements`): 37 of 37 files passed in 1,113 s, with every cap unchanged (`prediction-p17e-profile.mjs` 417 s, `watchlist-routes.mjs` 42 s). Locally; the next scheduled run on `main` is the acceptance.
 
 **Limits.** Synthetic fixtures and Node, not workerd; no production read. While no Stage A flip is recorded at all, both routes still count no Personal facts (the behaviour of the legacy footer, not changed here). `/view` at `film_id` lists the whole Personal key set by contract, unlike the page-bounded legacy `/view`; its size is a point to check before P11.
+
+## A surviving mutant after the name bridge retirement (addendum, 24 Dec 2026)
+
+**Failure.** The manual nightly [51592267756](https://github.com/vladimino/iptv-watchlist/actions/runs/51592267756) on `803d4ff0` (with the fixes above) passed performance (37 of 37) and rehearsal and failed 1 of 44 mutation files: `admin-live-reader-mutation.mjs`, surviving mutant "a historical name stays provisional". The scheduled run of the same day was on `ce5c337c`, before the cause.
+
+**Cause, test coverage only.** The rule that an accepted name below the external tier reads as `provisional` was covered by one Person whose accepted name was a dictionary-era row. [#1857](https://github.com/vladimino/iptv-watchlist/pull/1857) (`952ffda8`, AIR-980) retired that tier, so the Person now reads as `missing` and no fixture Person had an accepted provisional name. The product rule is unchanged and still needed for validated AI names.
+
+**Fix.** `tests/admin-live-reader.mjs` has one Person with a validated AI name and requires its value and the `provisional` status; the mutant is renamed to what it now checks. All 20 mutants are killed. The mutation text and the mutant list are otherwise unchanged. The anchor preflight cannot see this class: the anchor was present, only its coverage was gone.
