@@ -303,6 +303,25 @@ const WINDOW_STORED='SELECT DISTINCT s.canonical_film_id '+WINDOW_ROWS+' AND s.c
 const WINDOW_HEAD_SQL=MARKER_SQL+','
  +'EXISTS (SELECT 1 FROM published_epg_show WHERE programme_run_id='+PINNED_RUN+' AND source_lid IS NULL AND source_tmdb IS NULL) AS referenceLess,'
  +'EXISTS (SELECT 1 FROM published_epg_generation WHERE programme_run_id='+PINNED_RUN+' AND discovery_replayed_at IS NOT NULL) AS replayed';
+// AIR-856: a SCOPED read, for a caller whose positive programme filter comes with filters that SQL facts can answer. `narrow.filter(survivorIds)` answers which of the window's survivors can still be results; the same batch
+// then runs over the rows of those survivors (and their retired ids) only, with the same verdicts and `filmAvailability`. The candidates are a superset by construction: a Film is `available` only by a started show of the
+// window, `soon` only by a show of the window. A scoped answer cannot see a refused row of another Film, so it is used only when the set is ALREADY proven partial by a run-wide fact (no replay mark, a reference-less or an
+// unattached window row): then its `status` is the status of the whole read. Its set `reasons` can miss `stale_binding` and `identity_fanout` of Films outside the scope. In every other case the whole window is read.
+const SCOPE_PROBE_SQL=WINDOW_HEAD_SQL+',EXISTS (SELECT 1 '+WINDOW_ROWS+' AND s.canonical_film_id IS NULL) AS unattached';
+const SCOPE_SURVIVORS_SQL='WITH RECURSIVE chain(cur,d) AS (SELECT DISTINCT s.canonical_film_id,0 '+WINDOW_ROWS+' AND s.canonical_film_id IS NOT NULL UNION SELECT r.to_film_id,c.d+1 FROM chain c CROSS JOIN film_redirect r ON r.from_id=c.cur WHERE c.d<='+IDENTITY_MAX_REDIRECT_HOPS+')'
+ +' SELECT DISTINCT cur AS id FROM chain WHERE NOT EXISTS (SELECT 1 FROM film_redirect x WHERE x.from_id=chain.cur)';
+const SCOPE_IDS='(WITH RECURSIVE up(id,d) AS (SELECT value,0 FROM json_each(?) UNION SELECT r.from_id,u.d+1 FROM up u CROSS JOIN film_redirect r ON r.to_film_id=u.id WHERE u.d<='+IDENTITY_MAX_REDIRECT_HOPS+') SELECT id FROM up)';
+const SCOPED_ROWS='FROM published_epg_show s INDEXED BY published_epg_show_by_film WHERE s.canonical_film_id IN '+SCOPE_IDS+' AND s.programme_run_id='+PINNED_RUN+' AND s.start_ms>=? AND s.start_ms<?';
+const SCOPED_STORED='SELECT DISTINCT s.canonical_film_id '+SCOPED_ROWS;
+// The scope of a request, or null for the whole window. A probe that fails answers null: the whole read then states the typed reason.
+async function scopeOf(db,narrow,fromMs,toMs,asOf){
+ let head,survivors;
+ try{[head,survivors]=await readBatch(db,[[SCOPE_PROBE_SQL,[fromMs,toMs],'one'],[SCOPE_SURVIVORS_SQL,[fromMs,narrow.startedOnly?Math.min(toMs,asOf+1):toMs],'many']]);}
+ catch{return null;}
+ if(!head||(head.replayed&&!head.referenceLess&&!head.unattached))return null;
+ const ids=await narrow.filter(survivors.map(row=>row.id));
+ return ids&&{ids:JSON.stringify(ids),unattached:!!head.unattached};
+}
 const WINDOW_RUNTIME={columns:',m.runtime AS runtime',join:' LEFT JOIN film_metadata m ON m.film_id=f.id'};
 // The accepted keys of every unattached row of the run, each branch covered by its partial index of decision 9.
 const RUN_UNATTACHED_SQL=['lid','tmdb'].map(name=>"SELECT '"+(name==='lid'?'letterboxd_lid':'tmdb_movie')+"' AS scheme,source_"+name+' AS value FROM published_epg_show WHERE programme_run_id='+PINNED_RUN+' AND canonical_film_id IS NULL AND source_'+name+' IS NOT NULL').join(' UNION ')+' LIMIT ?';
@@ -361,7 +380,7 @@ export async function readGuideWindow(env,options={}){
  return readAvailabilityWindow(env,{...options,futureMs:GUIDE_WINDOW_FUTURE_MS,guide:true});
 }
 export const AVAILABILITY_WINDOW_STATEMENTS=IDENTITY_GATE_STATEMENTS+3+IDENTITY_SET_STATEMENTS;
-export async function readAvailabilityWindow(env,{nowMs,asOfMs,rowMax=AVAILABILITY_WINDOW_ROW_MAX,budgetLimit,budget:givenBudget,futureMs,guide=false}={}){
+export async function readAvailabilityWindow(env,{nowMs,asOfMs,rowMax=AVAILABILITY_WINDOW_ROW_MAX,budgetLimit,budget:givenBudget,futureMs,guide=false,narrow=null}={}){
  const asOf=asOfMs??nowMs;
  if(!Number.isFinite(asOf))return {status:'invalid',http:400,reason:'invalid_now',films:[],incompleteFilms:[]};
  const {fromMs,toMs}=availabilityWindowRange(asOf,{futureMs});
@@ -372,13 +391,13 @@ export async function readAvailabilityWindow(env,{nowMs,asOfMs,rowMax=AVAILABILI
  let gate,answers;
  try{gate=await readAuthority(env);}catch(error){return refuse(error?.code==='film_person_held'?'film_person_held':'film_person_unavailable');}
  if(gate.state!=='open')return refuse(gate.state==='held'?'film_person_held':'film_person_unavailable');
- const range=[fromMs,toMs];
+ const range=[fromMs,toMs],scope=narrow&&!guide?await scopeOf(db,narrow,fromMs,toMs,asOf):null,binds=scope?[scope.ids,...range]:range;
  try{
   answers=await readBatch(db,[
    [guide?GUIDE_HEAD_SQL:WINDOW_HEAD_SQL,[],'one'],
-   [guide?GUIDE_ROWS_SQL:ROW_COLUMNS+' '+WINDOW_ROWS+' LIMIT ?',[...range,rowMax+1],'many'],
+   [guide?GUIDE_ROWS_SQL:ROW_COLUMNS+' '+(scope?SCOPED_ROWS:WINDOW_ROWS)+' LIMIT ?',[...binds,rowMax+1],'many'],
    [RUN_UNATTACHED_SQL,[rowMax+1],'many'],
-   ...identitySetSpecs(guide?GUIDE_STORED:WINDOW_STORED,range,rowMax,WINDOW_RUNTIME),
+   ...identitySetSpecs(guide?GUIDE_STORED:scope?SCOPED_STORED:WINDOW_STORED,binds,rowMax,WINDOW_RUNTIME),
   ]);
  }catch(error){return refuse(/no such column/i.test(String(error?.message))?'availability_schema_absent':'canonical_read_unavailable');}
  const [head,rows,runUnattached,...identity]=answers,marker=markerOf(head);
@@ -391,7 +410,7 @@ export async function readAvailabilityWindow(env,{nowMs,asOfMs,rowMax=AVAILABILI
  const runtimes=new Map(films.map(row=>[row.film,row.runtime])),targets=new Map(redirects.map(row=>[row.source,row.target]));
  const sources=new Map();
  for(const row of redirects)sources.set(row.target,[...(sources.get(row.target)||[]),row.source]);
- const verdicts=new Map(),groups=new Map(),owners=new Map(),refused=new Map();let unattached=false;
+ const verdicts=new Map(),groups=new Map(),owners=new Map(),refused=new Map();let unattached=!!scope?.unattached;
  const groupOf=filmId=>{if(!groups.has(filmId))groups.set(filmId,{storedFilmIds:new Set(),shows:[],reasons:new Set()});return groups.get(filmId);};
  for(const row of rows){
   if(row.stored===null){unattached=true;continue;}
@@ -439,8 +458,8 @@ export const availabilityUnavailable=reason=>Object.assign(new Error(reason),{co
 // Reads the window for one page of a list. `binding` is what the page cursor carries, {t: asOf of the first page, r: pinned run, g: generation}; a first page has none and is evaluated at `nowMs`.
 // Answers {stale:true} when the pinned run or generation of the binding moved, throws availabilityUnavailable, or answers every Film at the one `asOf`, from the one batch of readAvailabilityWindow.
 // The window is read again for every page and nothing is kept: rows that Discovery adds to the pinned run between two pages are seen by the later page (the consumer's keyset stays a live one).
-export async function openAvailabilityWindow(env,{nowMs,binding=null,rowMax}={}){
- const read=await readAvailabilityWindow(env,{nowMs,asOfMs:binding?.t,rowMax}),marker=read.marker;
+export async function openAvailabilityWindow(env,{nowMs,binding=null,rowMax,narrow}={}){
+ const read=await readAvailabilityWindow(env,{nowMs,asOfMs:binding?.t,rowMax,narrow}),marker=read.marker;
  const usable=markerUsable(marker);
  if(binding&&usable&&(binding.r!==marker.programmeRunId||binding.g!==marker.generation))return {stale:true};
  if(read.status!=='ok'&&read.status!=='partial')throw availabilityUnavailable(!usable&&marker?.mode==='d1'&&marker.cutover==='open'?'no_published_generation':read.reason);
