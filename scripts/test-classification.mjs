@@ -3250,6 +3250,10 @@ export const FILES={
  "mcp-admin-subjects.mjs": {
   "suite": "core"
  },
+ "mcp-admin-taste-profile.mjs": {
+  "suite": "core",
+  "note": "AIR-1126: taste-profile publication over admin_preview / admin_execute through the built Worker: dry run writes nothing, version conflict, lost reply and concurrent runs publish once."
+ },
  "mcp-admin-settings-actions.mjs": {
   "suite": "core",
   "note": "AIR-1091: the channel, Catalog Enrichment, identity-work and lid re-check actions of /mcp/site through the built Worker: browser parity, stale, expired and unauthorised calls change nothing."
