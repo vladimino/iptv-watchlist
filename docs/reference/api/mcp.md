@@ -10,7 +10,7 @@ The endpoint lives in the existing Worker. There is no second Worker, no new bin
 
 [ADR 0293](../../adr/0293-three-mcp-publications-and-target-tool-contract.md) (**Accepted**, delivered in slices) splits MCP into `/mcp` (Predictions Runner), `/mcp/site` and `/mcp/ops`. The cut that reduces `/mcp` is **not** delivered: everything below this section describes `/mcp`, which still serves its whole tool list unchanged (`tests/mcp-publications.mjs` compares `initialize` and `tools/list` byte for byte with golden files).
 
-`/mcp/site` and `/mcp/ops` exist in the Worker and are inert until the owner configures them ([owner steps](../../runbooks/mcp-connectivity.md#enabling-mcpsite-and-mcpops-air-1092)). `/mcp/ops` publishes only `probe_read`; `/mcp/site` also publishes the [programme and history reads](#mcpsite-programme-watchlist-finds-and-events-air-1087) (server names `iptv-watchlist-site` and `iptv-watchlist-ops`). Transport rules are those of `/mcp`. Authorization differs:
+`/mcp/site` and `/mcp/ops` exist in the Worker and are inert until the owner configures them ([owner steps](../../runbooks/mcp-connectivity.md#enabling-mcpsite-and-mcpops-air-1092)). Both publish `probe_read` (server names `iptv-watchlist-site` and `iptv-watchlist-ops`); `/mcp/site` also publishes the [programme and history reads](#mcpsite-programme-watchlist-finds-and-events-air-1087) and `/mcp/ops` the [operators and diagnostics](#mcpops-operators-and-diagnostics). Transport rules are those of `/mcp`. Authorization differs:
 
 - the JWT is verified as for `/mcp`, but for the path's own audience (`MCP_SITE_ACCESS_AUD`, `MCP_OPS_ACCESS_AUD`), and its `email` must equal `ADMIN_OWNER_EMAIL` (trimmed, case-insensitive), else `403`;
 - a missing or malformed audience, owner or team domain answers `503` "MCP authorization is not configured" to every request. An unset audience never falls back to `MCP_ACCESS_AUD`.
@@ -30,7 +30,17 @@ Module `src/mcp-tools/programme.js`. All four are read-only (`readOnlyHint`), ta
 
 - **Time range.** Shows that start in `[from, to)`. `date` is today by default. Without `before` the range ends at 06:00 of the next day; `before` at or before `after` means the next day; without `after` today starts now. A wall time skipped in spring moves forward; a repeated autumn time is the first occurrence for `from`, the second for `to`. The window reaches 72 hours back and 7 days ahead and is echoed as `window`.
 - **Title text** in `programme_search` and `events_search` goes through the Film search reader (canonical, original and alternative titles). More matches than 10 reader requests of 50 are refused as `query_too_broad`, never cut. `events_search` with `q` finds Events whose references carry a canonical `film_id`; older references without one are not matched.
+- **Channels and cursors.** Both searches take channel ids or names. A cursor holds a digest of its filters, so any returned cursor is accepted with the same arguments.
+- **Film ids in `watchlist_get`.** `q` may name a Film (`tmdb:<n>`, `film:<id>`, `lid:<code>`); it then takes no other filter.
 - **Finds.** The route cuts the D1 page in SQL (80 Films for this tool) before its title and filter rules, and has no database cursor: the tool pages inside that page, `truncated: true` says that the cut was reached, and a cursor from another published run is `stale_cursor`.
+
+### `/mcp/ops` operators and diagnostics
+
+[`src/mcp-tools/ops.js`](../../../src/mcp-tools/ops.js) publishes these under their `/mcp` names with the same definition and the same `mcpCallTool` branch, so schema, behaviour and side-effect guards are those described [below](#tools): `discovery_workflow_rollover`, `epg_workflow_rollover`, `person_search_index_operator`, `prediction_queue_overview`, `prediction_pending`, `prediction_film_diagnostics`, `epg_status`, `epg_pipeline_status`, `ratings_sync_status`, `feature_flags` and `film_localization_diagnose`. Until the cut they are served on both paths.
+
+`watchlist_membership_operator` and `producer_chain_operator` are published there too: the [removal condition of ADR 0293](../../adr/0293-three-mcp-publications-and-target-tool-contract.md#mcpops) is not yet met. They leave once a live read shows the membership marker open and no open producer chain, and their runbooks record no restore or resume obligation that needs them.
+
+One difference from `/mcp`: an argument outside the schema is refused by the publication before any check of the tool itself.
 
 ### Adding a tool to `/mcp/site` or `/mcp/ops`
 

@@ -92,6 +92,29 @@ function wireCard(card){
   started:{state:started.id?'present':started.state,id:started.id}};
 }
 
+// AIR-1087: the channels a caller names by id or catalog name, over the rows of one window read. -> {ids, names (as stored on the rows)} or {unknown}.
+function askedChannels(channels,shows,catalog){
+ const rowNames=new Map();
+ for(const show of shows)if(!rowNames.get(show.channelId))rowNames.set(show.channelId,show.channel);
+ const nameOf=id=>catalog?.channels.get(id)?.name||rowNames.get(id)||id;
+ const known=new Set([...(catalog?catalog.channels.keys():[]),...rowNames.keys()]),ids=new Set();
+ for(const asked of channels){
+  const folded=asked.trim().toLocaleLowerCase('ru');
+  const hits=known.has(asked)?[asked]:[...known].filter(id=>[nameOf(id),rowNames.get(id)??''].some(name=>name.trim().toLocaleLowerCase('ru')===folded));
+  if(!hits.length)return {unknown:asked};
+  for(const id of hits)ids.add(id);
+ }
+ return {ids,names:[...new Set(shows.filter(show=>ids.has(show.channelId)&&show.channel).map(show=>show.channel))]};
+}
+// The row names of those channels, for a reader that filters by name. A channel without a show in the window keeps its catalog name, which matches nothing.
+export async function guideChannelNames(env,channels,{nowMs=Date.now()}={}){
+ const read=await readGuideWindow(env,{nowMs});
+ if(read.status!=='ok'&&read.status!=='partial')return {ok:false,reason:read.reason};
+ const catalog=await channelCatalog(env),found=askedChannels(channels,read.shows,catalog);
+ if(found.unknown!==undefined)return {ok:false,reason:'unknown_channel',channel:found.unknown};
+ return {ok:true,names:found.names.length?found.names:[...found.ids].map(id=>catalog?.channels.get(id)?.name||id)};
+}
+
 // AIR-1087: the server-side programme search over the same window read as the index: shows that START in [fromMs,toMs), filtered, keyset-paged by (start, channel, Film).
 // `channels` are channel ids or catalog names; `filmIds` (null = any) is the caller's title match; `watched`/`watchlist` filter by the marks and refuse when the fact is unreadable.
 export async function guideProgrammeSearch(env,{fromMs,toMs,channels=null,filmIds=null,nextPerFilm=false,watched=null,watchlist=null,after=null,limit=20}={},{predictions=null,nowMs=Date.now()}={}){
@@ -104,14 +127,9 @@ export async function guideProgrammeSearch(env,{fromMs,toMs,channels=null,filmId
  const nameOf=id=>catalog?.channels.get(id)?.name||rowNames.get(id)||id;
  let wanted=null;
  if(channels){
-  wanted=new Set();
-  const known=new Set([...(catalog?catalog.channels.keys():[]),...rowNames.keys()]);
-  for(const asked of channels){
-   const folded=asked.trim().toLocaleLowerCase('ru');
-   const hits=known.has(asked)?[asked]:[...known].filter(id=>nameOf(id).trim().toLocaleLowerCase('ru')===folded);
-   if(!hits.length)return {ok:false,reason:'unknown_channel',channel:asked};
-   for(const id of hits)wanted.add(id);
-  }
+  const found=askedChannels(channels,read.shows,catalog);
+  if(found.unknown!==undefined)return {ok:false,reason:'unknown_channel',channel:found.unknown};
+  wanted=found.ids;
  }
  const films=filmIds?new Set(filmIds):null;
  let shows=read.shows.filter(show=>show.startMs>=fromMs&&show.startMs<toMs&&(!wanted||wanted.has(show.channelId))&&(!films||films.has(show.filmId)));

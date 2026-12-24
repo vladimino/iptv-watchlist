@@ -15,6 +15,9 @@ const boolArg=(args,name)=>optional(args,name,v=>typeof v==='boolean','must be a
 const intArg=(args,name,low,high)=>optional(args,name,v=>Number.isInteger(v)&&v>=low&&v<=high,'must be an integer from '+low+' to '+high);
 const listArg=(args,name,max=20)=>optional(args,name,v=>Array.isArray(v)&&v.length>0&&v.length<=max&&v.every(item=>typeof item==='string'&&item.trim()&&item.length<=100),'must be 1 to '+max+' strings');
 const encodeCursor=value=>btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify(value)))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+// A cursor carries a digest of its filters, not the filters, so it stays short whatever they are; every returned cursor is accepted back.
+const digest=text=>{let h=0xcbf29ce484222325n;for(const byte of new TextEncoder().encode(text))h=((h^BigInt(byte))*0x100000001b3n)&0xffffffffffffffffn;return h.toString(16).padStart(16,'0');};
+const CURSOR_MAX=4000;
 const decodeCursor=value=>{try{const binary=atob(value.replace(/-/g,'+').replace(/_/g,'/'));return JSON.parse(new TextDecoder().decode(Uint8Array.from(binary,c=>c.charCodeAt(0))));}catch{throw new Invalid('cursor is not valid');}};
 
 // ---- Europe/Madrid wall time ----
@@ -63,9 +66,9 @@ const film=card=>card?.state==='unavailable'?{state:'unavailable',reason:card.re
 async function programmeSearch(args,{env}){
  const nowMs=Date.now(),range=timeRange(args,nowMs);
  const q=textArg(args,'q'),channels=listArg(args,'channels'),nextPerFilm=boolArg(args,'nextPerFilm')===true,watched=boolArg(args,'watched'),watchlist=boolArg(args,'watchlist');
- const limit=intArg(args,'limit',1,PROGRAMME_MAX)??PAGE_DEFAULT,cursor=textArg(args,'cursor',600);
+ const limit=intArg(args,'limit',1,PROGRAMME_MAX)??PAGE_DEFAULT,cursor=textArg(args,'cursor',CURSOR_MAX);
  // The cursor belongs to one set of filters; `after` moving with the clock (no `after` today) is not part of it.
- const key=JSON.stringify([range.date,args.after??null,args.before??null,q,channels,nextPerFilm,watched,watchlist]);
+ const key=digest(JSON.stringify([range.date,args.after??null,args.before??null,q,channels,nextPerFilm,watched,watchlist]));
  let after=null,fromMs=range.fromMs;
  if(cursor!==null){
   const held=decodeCursor(cursor);
@@ -87,12 +90,18 @@ async function watchlistGet(args,{env}){
  set('q',textArg(args,'q'));set('genre',textArg(args,'genre',80));set('year_min',intArg(args,'yearMin',0,9999));set('year_max',intArg(args,'yearMax',0,9999));set('runtime_max',intArg(args,'runtimeMax',0,99999));
  for(const name of ['watched','rated','available'])set(name,boolArg(args,name));
  set('sort',optional(args,'sort',v=>['relevance','alphabetical','recent','availability'].includes(v),'is not supported'));
- set('cursor',textArg(args,'cursor',2000));
+ set('cursor',textArg(args,'cursor',CURSOR_MAX));
+ // A query that names a Film by id is answered by the identity read, which applies no other filter.
+ const typed=input.q?FilmSearchReader.translateFilmSearchInput(input.q):null;
+ need(!typed||!(typed.ids.length||typed.slug)||Object.keys(input).every(name=>['watchlist','limit','q','sort','cursor'].includes(name)),'q that names a Film by id takes no other filter');
  const answered=await FilmSearchReader.filmSearchResponse(env,input,{started:filmSearchStartedIds,programme:(searchEnv,options)=>PersonFilmFacts.readProgrammeSet(searchEnv,options),availability:(searchEnv,options)=>AvailabilityReader.openAvailabilityWindow(searchEnv,options)});
  const body=answered.body;
  if(answered.http!==200)return refuse(body.error?.reason||body.error?.code||'watchlist_unavailable');
  if(body.unavailable)return refuse('filter_unavailable',{unavailable:body.unavailable});
- const rows=body.items.filter(item=>item.inWatchlist&&item.filmId);
+ const failed=body.items.find(item=>item.kind==='identity'&&item.http===503);
+ if(failed)return refuse(failed.reason||'identity_unavailable');
+ // An identity hit carries its Film nested.
+ const rows=body.items.map(item=>item.kind==='identity'?item.film:item).filter(item=>item?.inWatchlist);
  let cards={};
  if(rows.length){
   const found=await PersonPageRoute.guideFilmCards(env,rows.map(item=>item.filmId),cardDependencies(env));
@@ -108,21 +117,24 @@ async function findsSearch(args,{env}){
  const params=new URLSearchParams();
  const set=(name,value)=>{if(value!==null)params.append(name,String(value));};
  set('q',textArg(args,'q'));
- for(const [name,param] of [['channels','channel'],['genres','genre'],['actorIds','actor'],['directorIds','director']])for(const value of listArg(args,name)??[])params.append(param,value);
+ const channels=listArg(args,'channels');
+ for(const [name,param] of [['genres','genre'],['actorIds','actor'],['directorIds','director']])for(const value of listArg(args,name)??[])params.append(param,value);
  set('period',optional(args,'period',v=>['all','archive','soon'].includes(v),'must be all, archive or soon'));
  set('prediction',optional(args,'minPrediction',v=>[3.5,4,4.5].includes(v),'must be 3.5, 4 or 4.5'));
  set('chance',optional(args,'minProbability',v=>[0.5,0.7,0.85].includes(v),'must be 0.5, 0.7 or 0.85'));
  set('from',intArg(args,'yearFrom',1900,9999));set('to',intArg(args,'yearTo',1900,9999));set('runtime',intArg(args,'runtimeMax',1,99999));
  for(const [name,param] of [['lastChance','lastChance'],['anticipated','anticipated'],['started','started']])if(boolArg(args,name)===true)params.set(param,'1');
- const limit=intArg(args,'limit',1,FINDS_MAX)??PAGE_DEFAULT,cursor=textArg(args,'cursor',600),key=params.toString();
+ const limit=intArg(args,'limit',1,FINDS_MAX)??PAGE_DEFAULT,cursor=textArg(args,'cursor',CURSOR_MAX),key=digest(JSON.stringify([channels,params.toString()]));
  let offset=0,run=null;
  if(cursor!==null){
   const held=decodeCursor(cursor);
   need(Array.isArray(held)&&held.length===3&&held[0]===key&&Number.isInteger(held[2])&&held[2]>0,'cursor belongs to another query');
   run=held[1];offset=held[2];
  }
+ // The route filters by the channel name on the show row; ids and catalog names are translated to it.
+ if(channels){const found=await GuideRoute.guideChannelNames(env,channels);if(!found.ok)return refuse(found.reason,found.channel?{channel:found.channel}:{});for(const name of found.names)params.append('channel',name);}
  const observe={capped:false};
- const response=await catalogAvailableRoute(env,new Request('https://mcp.invalid/api/catalog/available?'+key),{pageLimit:80,observe});
+ const response=await catalogAvailableRoute(env,new Request('https://mcp.invalid/api/catalog/available?'+params),{pageLimit:80,observe});
  const body=await response.json();
  if(response.status!==200)return refuse(body.reason||body.code||body.error||'finds_unavailable');
  if(run!==null&&run!==body.programmeRunId)return refuse('stale_cursor');
@@ -138,7 +150,7 @@ async function findsSearch(args,{env}){
 
 async function eventsSearch(args,{env}){
  const type=optional(args,'type',v=>typeof v==='string'&&/^[a-z][a-z0-9_]{0,39}$/.test(v),'must be an Event type');
- const q=textArg(args,'q'),limit=intArg(args,'limit',1,EVENTS_MAX)??PAGE_DEFAULT,cursor=textArg(args,'cursor',4000);
+ const q=textArg(args,'q'),limit=intArg(args,'limit',1,EVENTS_MAX)??PAGE_DEFAULT,cursor=textArg(args,'cursor',CURSOR_MAX);
  let filmIds=null;
  if(q!==null){const matched=await titleMatches(env,q);if(matched.error)return refuse(matched.error);filmIds=matched.ids;}
  let page;

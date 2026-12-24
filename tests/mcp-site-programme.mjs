@@ -4,6 +4,8 @@ import assert from 'node:assert/strict';
 import crypto,{webcrypto} from 'node:crypto';
 import fs from 'node:fs';
 import {pathToFileURL} from 'node:url';
+import os from 'node:os';
+import path from 'node:path';
 import vm from 'node:vm';
 import {mcpPublicationSources} from '../scripts/mcp-publication-sources.mjs';
 import {d1Standin} from './d1-standin.mjs';
@@ -89,6 +91,11 @@ const listed=answer=>{assert.equal(answer.refused,undefined,JSON.stringify(answe
  assert.equal((await call('programme_search',{date:'2027-10-31',after:'02:30',before:'02:30'})).to,'2027-11-01T02:30+01:00');
  assert.equal((await call('programme_search',{date:'2027-10-31',after:'02:30'})).from,'2027-10-31T02:30+02:00');
  for(const bad of [{after:'25:00'},{date:'2027-02-30'},{limit:25},{limit:0},{channels:[]},{watched:'no'},{cursor:'!!'},{q:''}])assert.equal((await call('programme_search',bad)).refused?.error,'invalid_arguments',JSON.stringify(bad));
+ // A returned cursor is accepted whatever the filters weigh.
+ const many=['ch1','ch2',...Array.from({length:18},()=>'ch2')];
+ const wide=await call('programme_search',{after:'21:00',limit:1,channels:many});
+ assert.ok(wide.nextCursor.length<600);
+ assert.equal((await call('programme_search',{after:'21:00',limit:1,channels:many,cursor:wide.nextCursor})).shows.length,1);
  assert.equal((await call('programme_search',{after:'21:00',channels:['nope']})).refused.error,'unknown_channel');
  const held=await call('programme_search',{after:'21:00',limit:1});
  assert.equal((await call('programme_search',{after:'22:00',cursor:held.nextCursor})).refused.error,'invalid_arguments','a cursor of another query');
@@ -102,9 +109,19 @@ const listed=answer=>{assert.equal(answer.refused,undefined,JSON.stringify(answe
  assert.equal(all.find(item=>item.filmId===F[1]).personal.watched.mark,'watched');
  assert.deepEqual((await call('watchlist_get',{q:'медный'})).films.map(item=>item.filmId),[F[1]]);
  assert.deepEqual((await call('watchlist_get',{q:'фонарь'})).films,[]);
+ for(const id of ['tmdb:1002','tmdb_1002','1002',F[1]])assert.deepEqual((await call('watchlist_get',{q:id})).films.map(item=>item.filmId),[F[1]],id);
+ assert.deepEqual((await call('watchlist_get',{q:'tmdb:1004'})).films,[],'not a member');
+ assert.equal((await call('watchlist_get',{q:'tmdb:1002',yearMin:2000})).refused.error,'invalid_arguments');
  assert.deepEqual((await call('watchlist_get',{yearMin:2002})).films.map(item=>item.filmId),[F[2]]);
  assert.equal((await call('watchlist_get',{limit:25})).refused.error,'invalid_arguments');
  assert.equal((await call('watchlist_get',{cursor:'junk'})).refused.error,'malformed');
+}
+
+// ---- finds_search channels: the real id-to-row-name translation ----
+assert.equal((await call('finds_search',{channels:['nope']})).refused.error,'unknown_channel');
+{
+ const {guideChannelNames}=await import('../src/guide-route.js');
+ for(const asked of [['ch1'],['row ch1']])assert.deepEqual(await guideChannelNames({DB:db},asked,{nowMs:NOW}),{ok:true,names:['Row ch1']},asked[0]);
 }
 
 // ---- events_search ----
@@ -139,14 +156,22 @@ assert.equal(sha(),before,'the reads left the database byte for byte unchanged')
 {
  let run='run-1',capped=true;const asked=[];
  const entry=n=>({id:'tmdb_'+n,tmdbId:String(n),title:'T'+n,original:null,year:2000,runtime:90,genres:[],prediction:{predictedRating:4.5,probability4Plus:.9,confidence:'high'},shows:[{channelId:'c',channel:'C',start:at('2027-03-27T20:00:00Z')}]});
- const context=vm.createContext({Date,Intl,URLSearchParams,TextEncoder,TextDecoder,Response,Request,URL,atob,btoa,JSON,Map,Set,
+ const only=fs.mkdtempSync(path.join(os.tmpdir(),'mcp-programme-'));
+ fs.copyFileSync('src/mcp-tools/programme.js',path.join(only,'programme.js'));
+ const names=[];
+ const context=vm.createContext({GuideRoute:{guideChannelNames:async(env,channels)=>{names.push(channels);return {ok:true,names:['C']};}},Date,Intl,URLSearchParams,TextEncoder,TextDecoder,Response,Request,URL,atob,btoa,JSON,Map,Set,
   MCP_READ:{readOnlyHint:true},MCP_TOOLS:[{name:'probe_read',inputSchema:{type:'object',properties:{},additionalProperties:false},annotations:{}}],mcpIsObject:v=>!!v&&typeof v==='object'&&!Array.isArray(v),
   catalogAvailableRoute:async(env,request,options)=>{asked.push([new URL(request.url).search,options.pageLimit]);options.observe.capped=capped;return Response.json({programmeRunId:run,generatedAt:'t',total:3,films:[1,2,3].map(entry)});}});
- vm.runInContext(mcpPublicationSources()+'\nglobalThis.site=MCP_PUBLICATIONS["/mcp/site"];',context);
+ vm.runInContext(mcpPublicationSources(only)+'\nglobalThis.site=MCP_PUBLICATIONS["/mcp/site"];',context);
+ fs.rmSync(only,{recursive:true,force:true});
  const finds=async args=>JSON.parse(JSON.stringify((await context.site.handlers.get('finds_search').handler(args,{env:{}})).result.structuredContent));
  const one=await finds({limit:2,channels:['C'],minPrediction:4.5,lastChance:true});
  assert.deepEqual([one.films.map(f=>f.id),one.truncated,one.films[0].shows[0].start,typeof one.nextCursor],[['tmdb_1','tmdb_2'],true,'2027-03-27T21:00+01:00','string']);
- assert.deepEqual(asked[0],['?channel=C&prediction=4.5&lastChance=1',80]);
+ assert.deepEqual(asked[0],['?prediction=4.5&lastChance=1&channel=C',80]);
+ assert.deepEqual(names[0],['C']);
+ const six={limit:2,channels:Array.from({length:6},(_,n)=>'Первый канал кино и сериалов '+n)};
+ const long=await finds(six);assert.ok(long.nextCursor.length<600);
+ assert.deepEqual((await finds({...six,cursor:long.nextCursor})).films.map(f=>f.id),['tmdb_3']);
  capped=false;
  const two=await finds({limit:2,channels:['C'],minPrediction:4.5,lastChance:true,cursor:one.nextCursor});
  assert.deepEqual([two.films.map(f=>f.id),two.truncated,two.nextCursor],[['tmdb_3'],false,null]);
