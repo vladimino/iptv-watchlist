@@ -16,7 +16,7 @@ const T0=Date.parse('2026-11-23T16:30:00Z');
 function setup({hold=false,monitor='on'}={}){
  const {clock,FakeDate,crypto}=makeClock(T0),net=makeNetwork(),bucket=makeBucket();
  const ctx=loadContext({net,clock,FakeDate,crypto});
- // As in the Worker bundle, the poster source (which already reads monitor/state.json for its markers) is part of the footer.
+ // As in the Worker bundle, the poster source is part of the footer.
  vm.runInContext(scoped('src/domain/orchestration-policy.js','OrchestrationPolicy')+'\n'+scoped('src/domain/monitor-policy.js','MonitorPolicy')+'\n'+scoped('src/catalog-poster-weekly.js','CatalogPosterWeekly')+'\n'+fs.readFileSync('src/monitor.js','utf8'),ctx);
  ctx.fetch=async()=>new Response('',{status:200});
  ctx.RatingsOrchestration={async readModel(){return {mode:'cloudflare',health:'healthy',failure:null};}};
