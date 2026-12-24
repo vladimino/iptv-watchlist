@@ -27,7 +27,7 @@ One machine (slower than the one of the AIR-1025 run: its baseline here is 0.66-
 | Inside workerd, 10 ms per D1 call | 647 ms | 778 ms | 607 ms |
 | Inside workerd, 25 ms per D1 call | 1,123 ms | 1,454 ms | 1,027 ms |
 
-`node build.mjs && node scripts/air-1037-admin-overview-workerd.mjs <name>=<bundle> ...` (inside workerd, `D1_DELAY_MS`). The added delay is a model of a remote round trip, not a measurement of production.
+`node build.mjs && INSIDE_WORKERD=1 D1_DELAY_MS=10 node scripts/air-1025-admin-live-person-workerd.mjs <name>=<bundle> ...` (inside workerd). The added delay is a model of a remote round trip, not a measurement of production.
 
 ## Production, read only
 
