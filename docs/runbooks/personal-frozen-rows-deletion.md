@@ -58,7 +58,7 @@ Do not run these after the deletion, or first make them refuse. The GO must name
 | `personal-baseline-*`, `personal-diary-*`, `personal-control-*`, `personal-stage-a-*` (freeze, package, import, catch-up, flip) | diary, queue and control documents | the baseline freeze can record a document as absent; the other steps already refuse or do nothing because the stages are open |
 | `snapshot-store.mjs` readers of R2 `diary/history.json` | the R2 copy | no history in a new snapshot |
 
-`ratings-domain-production.mjs` (`run.json`) and `letterboxd-claim-producer-status.mjs` (`diary-identity.json`) read through `src/ratings-d1.js`, which after the flips uses the stage route or refuses and does not read these rows, so they lose nothing. The removal queue fetch of the Events history import already refuses once Stage B is flipped, so it loses nothing; confirm that no open legacy-link obligation needs the queue as evidence.
+`ratings-domain-production.mjs` (`run.json`) and `letterboxd-claim-producer-status.mjs` (`diary-identity.json`; removed by ADR 0295) read through `src/ratings-d1.js`, which after the flips uses the stage route or refuses and does not read these rows, so they lose nothing. The removal queue fetch of the Events history import already refuses once Stage B is flipped, so it loses nothing; confirm that no open legacy-link obligation needs the queue as evidence.
 
 ## Slice 2: the fact records and the two scan and link documents
 
@@ -73,7 +73,7 @@ Accepted with the GO, because after the deletion these live only in the before-i
 
 Tools that lose their input. Do not run them after this slice, or first make them refuse:
 
-- `letterboxd-claim-producer-status.mjs`: at deletion time its `producerWrites` planned from `links.json` and the record (a false `ratings_link_absent` alarm); since AIR-1039 the planner proves over Stage A lineage and the identity ledger;
+- `letterboxd-claim-producer-status.mjs`: at deletion time its `producerWrites` planned from `links.json` and the record (a false `ratings_link_absent` alarm); the tool and the planner were removed by ADR 0295;
 - `historical-inferred-runner.mjs`: removed by AIR-1039 together with its correction capability ([retired runbook](historical-inferred-claims.md));
 - `letterboxd-admission-freeze-audit.mjs` and `letterboxd-admission-cutover-production.mjs`, which consumes it;
 - `letterboxd-frozen-pair-claim.mjs`, `letterboxd-inferred-pair-repair.mjs`, `letterboxd-reconcile.mjs`, `prediction-alias-census.mjs`, `film-aggregate-activation-preflight-production.mjs`;

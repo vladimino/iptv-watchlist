@@ -335,7 +335,7 @@ export async function planLidOnlyD1(env,{lid}){
   }
   return {outcome:'conflict',reason:'lid_claim_conflict'};
  }
- // A rated admission holds the code but NO trusted `letterboxd` claim of the lid exists yet (the claim unit settles later): ownership is incomplete, so this fails closed and is retried, never reported as present.
+ // A rated admission holds the code but NO trusted `letterboxd` claim of the lid exists yet (nothing settles it later since ADR 0295): ownership is incomplete, so this fails closed, never reported as present.
  if(rated)return {outcome:'held',id:rated.film_id,reason:'ownership_incomplete'};
  if(redirect)return {outcome:'redirect',id:redirect.to_film_id};
  if(film)return {outcome:'conflict',id,reason:'film_id_taken'};

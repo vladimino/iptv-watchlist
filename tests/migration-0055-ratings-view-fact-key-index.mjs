@@ -111,8 +111,6 @@ assert.equal(rows(after,bind(PLANNER_SQL,cases.noRow)).length,0);
  const pointsElsewhere=file=>rows(file,bind(PLANNER_SQL,cases.aliasPointsElsewhere)+' ORDER BY alias_id').map(row=>row.alias_id+'|'+row.fact_key);
  assert.deepEqual(pointsElsewhere(before),['lid2000|tmdb-2000','tmdb_2001|tmdb-2001'],'before: the lid alias row names a different fact key than the pair');
  assert.deepEqual(pointsElsewhere(after),pointsElsewhere(before),'after: the same mismatch is returned');
- // The planner's own verdict for this mismatch (ratings_alias_points_elsewhere) is proved on the chain without and with 0055 in tests/canonical-letterboxd-claim.mjs
- // (section 'projection index 0055'), which reuses that file's planner fixture instead of a second planner here.
 }
 
 // ---- 4. the other readers of the projection, the uniqueness and the version -------------------------------------------------------------------------

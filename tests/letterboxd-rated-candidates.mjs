@@ -585,12 +585,9 @@ vm.runInContext(fs.readFileSync('src/admin/letterboxd-archive-view.js', 'utf8'),
   assert.equal(read('letterboxd/admissions/verified-films.json').films.tmdb_900016, undefined, 'one short code keeps one movie id across archives');
   assert.equal(read(Facts.recordKey('tmdb-900016')), undefined);
 
-  // AIR-559 (ADR 0184 decision 5), code evidence for why the rated-candidate step is NOT wired to the canonical Letterboxd claim: (a) its verified link is movie-only (`tmdb:<n>`) and its export short code is never written
-  // as a lid, so it has no lid to offer; (b) a movie the authoritative link index already ties to a lid (the only case with a provable pair) is refused by the step itself with `tmdb_already_imported` before any
-  // admission or rating. Even with an ACTIVE claim module in scope nothing reaches it. Offering the short code as a lid would be a new identity decision (ADR 0166 option B), not wiring.
+  // AIR-559, ADR 0295: (a) the rated-candidate step's verified link is movie-only (`tmdb:<n>`) and its export short code is never written as a lid; (b) a movie the authoritative link index already ties to a lid is
+  // refused by the step itself with `tmdb_already_imported` before any admission or rating.
   {
-    const offers = [];
-    context.CanonicalLetterboxdClaim = {LETTERBOXD_CLAIM_ACTIVATED: true, async ensureLetterboxdClaims(e, {pairs}) {offers.push(pairs); return {state: 'complete'};}};
     const verifyOne = async (code, name, year, tmdb, idempotency, link = () => {}) => {
       const sha = await committed([{code, name, year, rating: 4}], idempotency);
       link(); // `committed` reseeds the bucket, so a prior link is written after it, before the identity step
@@ -617,8 +614,6 @@ vm.runInContext(fs.readFileSync('src/admin/letterboxd-archive-view.js', 'utf8'),
     assert.equal(step.body.verified, false, JSON.stringify(step.body));
     assert.equal(step.body.reason, 'tmdb_already_imported', '(b) a lid-linked movie is refused by the step');
     assert.equal(read('letterboxd/admissions/verified-films.json')?.films?.tmdb_900042, undefined, '(b) nothing admitted');
-    assert.deepEqual(offers, [], 'no claim is ever offered from the rated-candidate step');
-    delete context.CanonicalLetterboxdClaim;
   }
 
   async function poisoned(code, key, reason, mutate) {

@@ -8,7 +8,7 @@
 // may pin it several ways). Dispositions: `adopted-g5` — live Worker path uses the I6b seam; `retired-g5` — the
 // live bump or leftover pin is gone; `historical-flip` — a G3 cutover package still carries its one-time flip bump
 // SQL (already-run offline packages, not a live writer); `ported-i6b` — operator scripts that call operatorReport;
-// `i6a` — the claim planner / aggregate exits of AIR-842; `retained-compat` — the consumer still names the marker
+// `retained-compat` — the consumer still names the marker
 // (a stable snapshot after the bump retired, or G2 tooling). `indirect` entries reach the marker through
 // `ratingsGate` and never name the table. tests/personal-consumer-exits.mjs proves this list covers the tree per
 // file; per-consumer completeness inside an already-listed file is review's job, not the test's.
@@ -22,7 +22,6 @@ export const CONSUMER_INVENTORY=Object.freeze([
  {file:'src/ratings-d1.js',consumer:'ratingsGate ZIP preview generation source',disposition:'adopted-g5',exit:'after A open letterboxd-archive.js uses capturePreview + checkPreviewToken; ratingsGate generation remains the pre-A pin'},
  {file:'src/admin/letterboxd-archive.js',consumer:'lbaCompare preview re-read drift check',disposition:'adopted-g5',exit:'checkPreviewToken vocabulary maps ratings_domain_generation -> personal_facts_revision / personal_stage_generation; identity, coverage and the other preview fences remain the live preview\'s',indirect:true},
  {file:'src/ratings-d1.js',consumer:'marker read of the Ratings route (the document writers and their fences are removed, AIR-1039)',disposition:'retained-compat',exit:'retires with the Ratings marker'},
- {file:'src/personal-claim-planner.js',consumer:'names the legacy marker only to state the exit (no generation pin is read)',disposition:'i6a',exit:'AIR-842 delivered the planner; nothing to retire here'},
  {file:'src/personal-rating-history.js',consumer:'Film history capture and after-read: the ratings authority row (mode, cutover, generation) is one fence column beside the relational rating rows (AIR-996)',disposition:'retained-compat',exit:'retires when the Diary of the same history no longer depends on ratings_domain_authority; the rating rows themselves never do'},
  {file:'src/personal-facts.js',consumer:'compat bump of the new fact writer',disposition:'retired-g5',exit:'default writes do not bump; explicit compatBump:true remains only for tests of the retired path'},
  {file:'src/personal-control.js',consumer:'compat bump of the Stage C control writers',disposition:'retired-g5',exit:'default control writes do not bump; explicit compatBump:true remains only for tests of the retired path'},

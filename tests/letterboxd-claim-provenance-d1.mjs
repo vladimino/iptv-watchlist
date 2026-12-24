@@ -1,11 +1,5 @@
-// AIR-559 (ADR 0184 decision 2b, ADR 0104): END-TO-END provenance of an inferred Letterboxd-to-TMDB pair, from the REAL import writer to the REAL claim planner. LetterboxdFacts runs on the real
-// RatingsD1 over a sqlite D1 stand-in with the full migration chain (Film/Person `d1`/`open`, ratings `d1`/`open`); the import receipts live in an in-memory R2 stub. SYNTHETIC ids only.
-// Covered: (1) the reviewed gap: a Diary-first record that already holds facts and its lid gains an INFERRED TMDB id from `commitBaselineChunk` and the planner refuses it; (2) a fresh inferred record;
-// (3) a tmdb-only record that gains an inferred lid; (4) a pair linked independently BEFORE the inferred import is preserved (still provable); (5) a VERIFIED import of a Diary-first record stays provable;
-// (6) an import interrupted after the mark (alias or record batch lost), then another writer completing the record from the index and a replay of the chunk: never provable; (7) a replay of a committed
-// inferred chunk changes nothing; (8) a later independent verification of the same pair does not relabel it (documented limit); (9) a legacy pair linked by the import before AIR-559 (no mark) is NOT
-// detected by the planner (documented limit: the producers do not offer index-only pairs, the backfill needs the owner's decision); (10) an inferred attempt whose link conflicts leaves a mark naming
-// its own pair only; (11) an earlier failed pair never stands in for a later pair of the same lid (append-only entries); (12) an unreadable or full provenance list refuses the link.
+// AIR-559 / ADR 0258: a new inferred Letterboxd-to-TMDB baseline item is refused by the REAL import writer before any link, claim or fact. LetterboxdFacts runs on the real RatingsD1 over a sqlite D1 stand-in with the full
+// migration chain (Film/Person `d1`/`open`, ratings `d1`/`open`); the import receipts live in an in-memory R2 stub. SYNTHETIC ids only.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -18,10 +12,9 @@ import {STAGE_A_OPEN_SQL} from './stage-a-consumed.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 
-const SRC = process.env.CLAIM_SRC ? path.resolve(process.env.CLAIM_SRC) : path.resolve('src');
+const SRC = path.resolve('src');
 await installStageC();
 
-const {planLetterboxdClaim} = await import(path.join(SRC, 'canonical-letterboxd-claim.js'));
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'iptv-air559-prov-'));
 process.on('exit', () => {try {fs.rmSync(root, {recursive: true, force: true});} catch {/* best effort */}});
 const sqlite = (file, text) => sqliteSync(['-bail', file], {input: 'PRAGMA foreign_keys=ON;\n' + text, encoding: 'utf8', maxBuffer: 1 << 26});
@@ -65,10 +58,9 @@ const commit = (env, items, {sha = SHA, chunk = 0} = {}) => Facts.commitBaseline
 const inferred = (lid, tmdb, extra = {}) => ({lid, tmdb, facts: {watched: true, rating: 3}, effectiveOn: {}, identity: 'inferred', ...extra});
 const verified = (lid, tmdb) => ({lid, tmdb, facts: {watched: true}, effectiveOn: {}});
 const diaryFirst = (env, lid) => Facts.applyDiaryEvidence(env, [{lid, watchedDate: '2026-11-01', rating: 4, ratingState: 'rated', sourceRef: 'diary:viewing:' + lid}]);
-const plan = async (env, lid, tmdb) => {const out = await planLetterboxdClaim(env, {lid, tmdb}); return [out.verdict, out.reason];};
 const rowsOf = async (env, sql) => (await env.DB.prepare(sql).all()).results;
 
-// ADR 0258: a new inferred item is refused before any link or claim. Historical marks stay covered by tests/canonical-letterboxd-claim.mjs.
+// ADR 0258: a new inferred item is refused before any link or claim.
 {
   const {env, film} = setup(); film('101');
   await diaryFirst(env, 'Df1');
@@ -77,6 +69,5 @@ const rowsOf = async (env, sql) => (await env.DB.prepare(sql).all()).results;
   assert.deepEqual(await rowsOf(env, "SELECT * FROM personal_fact"), [], 'and writes no fact');
   const verifiedOut = await commit(env, [verified('Vf1', '101')]);
   assert.equal(verifiedOut.replay, false);
-  assert.notDeepEqual(await plan(env, 'Vf1', '101'), ['not_proved', 'ratings_link_inferred']);
 }
-console.log('Letterboxd claim provenance: inferred baseline items are refused before a link');
+console.log('Letterboxd inferred provenance: inferred baseline items are refused before a link');
