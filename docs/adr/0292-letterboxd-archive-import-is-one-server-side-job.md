@@ -8,7 +8,8 @@
 **Supersedes:** When switched: [ADR 0068](0068-letterboxd-archive-confirmed-apply.md) as a whole; [ADR 0066](0066-ephemeral-letterboxd-archive-preview.md) (the preview and its no-storage rule); in part ADR 0087, 0246, 0273 and 0275, and a qualification of ADR 0192, as listed in [Amendments](#amendments-to-earlier-records)  
 **Superseded by:** None
 
-Amendment 2026-12-24 ([an empty `ratings.csv`](#amendment-2026-12-24-an-empty-ratingscsv-is-refused-when-ratings-are-stored)) adds one refusal to section 2.
+Amendment 2026-12-24 ([an empty `ratings.csv`](#amendment-2026-12-24-an-empty-ratingscsv-is-refused-when-ratings-are-stored)) adds one refusal to section 2.  
+Amendment 2026-12-24 ([the progress bar](#amendment-2026-12-24-the-progress-bar-follows-the-run-time)) changes the progress screen of section 1.
 
 ## Context
 
@@ -148,3 +149,6 @@ The six cards above. Dropping the retired `personal_import_*` tables would be a 
 
 Under section 4 a `ratings.csv` with a header and no rows is intact, so it would clear the stored rating of every Film in `watched.csv`. This amendment adds one refusal to section 2: **such an archive is refused, before any write, when ratings are already stored.** The plain sentence is of the same kind as for a damaged archive. With no stored rating the archive is accepted. The rest of the decision stands.
 
+## Amendment 2026-12-24: the progress bar follows the run time
+
+Owner feedback after the first import: the bar showed about 90% while 39 of 238 films were checked. Checking takes nearly the whole run and the ratings take seconds. On the progress screen of section 1 the bar now gives identification and ratings the first 5% and the film checks the other 95%; with nothing to check it is full after the ratings. It never goes back within a job. The row "new films N of M" reads «Проверяем фильмы», because M counts the films that need an identity check, not the films that turn out new. The done screen keeps «Новые фильмы».

@@ -43,9 +43,22 @@ function importLastText(value) {
   return 'Последний загруженный архив: ' + new Intl.DateTimeFormat('ru-RU', {day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Europe/Madrid'}).format(at).replace(/\s*г\.$/, '');
 }
 
+// The bar follows the time, not the film count (AIR-1080): identification and ratings take seconds, checking the films not in the catalog takes
+// nearly the whole run. So they get the first IMPORT_RATINGS_SHARE percent and the checks the rest. Phases only move forward and both counts only grow.
+const IMPORT_RATINGS_SHARE = 5;
+function importPercent(job) {
+  if (job.phase === 'identify') return 0;
+  if (job.phase === 'done') return 100;
+  const checks = importCount(job.newFilms?.total);
+  if (job.phase === 'admit' && checks) return IMPORT_RATINGS_SHARE + Math.floor(Math.min(importCount(job.newFilms?.done), checks) * (100 - IMPORT_RATINGS_SHARE) / checks);
+  // The write phase: filmsDone of the films already known. With nothing to check, the bar is full once they are written.
+  const known = Math.max(importCount(job.filmsTotal) - checks, 0), written = Math.min(importCount(job.filmsDone), known);
+  if (written === known) return checks ? IMPORT_RATINGS_SHARE : 100;
+  return Math.floor(written * IMPORT_RATINGS_SHARE / known);
+}
+
 function importProgressHtml(job, {enabled = true, offline = false} = {}) {
-  const total = importCount(job.filmsTotal), done = Math.min(importCount(job.filmsDone), total);
-  const percent = total ? Math.floor(done * 100 / total) : 0;
+  const percent = importPercent(job);
   const counted = job.phase !== 'identify';
   const newTotal = importCount(job.newFilms?.total), newDone = Math.min(importCount(job.newFilms?.done), newTotal);
   const ratings = job.phase === 'admit' || job.phase === 'done' ? 'готово' : 'идёт';
@@ -56,7 +69,7 @@ function importProgressHtml(job, {enabled = true, offline = false} = {}) {
   return '<h2 id="import-title">Импортируем. Страницу можно закрыть.</h2>'
     + '<div class="import-bar" role="progressbar" aria-label="Ход импорта" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + percent + '"><span style="width:' + percent + '%"></span></div>'
     + '<dl class="import-rows"><div><dt>Оценки и история просмотров</dt><dd>' + ratings + '</dd></div>'
-    + '<div><dt>Новые фильмы</dt><dd>' + films + '</dd></div></dl>'
+    + '<div><dt>Проверяем фильмы</dt><dd>' + films + '</dd></div></dl>'
     + (note ? '<p class="admin-state admin-state-stale" role="status">' + note + '</p>' : '');
 }
 
