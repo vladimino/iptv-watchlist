@@ -259,7 +259,8 @@ async function filmRecords(env,gate,members,reviews,copy,health=false){
    id:filmId,storedId:key,filmId,mapping:'mapped',
    originalTitle:row.original_title??null,epgTitle:copied?.epgTitle??null,preferred:owner??named.title.value??null,year:row.year??null,
    externalIds,aliases:aliasItems([...(aliases.get(filmId)||[]).map(item=>item.value),...(copied?.aliases||[]),...(Array.isArray(entry?.aliases)?entry.aliases.map(item=>text(item)||text(item?.value)):[])]),
-   identity:{status:proven('letterboxd')&&proven('tmdb')?'resolved':'unresolved'},
+   // A verified TV identity is a TMDB identity too: `tmdb` (movie) or `tmdb_tv`, never compared with each other.
+   identity:{status:proven('letterboxd')&&(proven('tmdb')||proven('tmdb_tv'))?'resolved':'unresolved'},
    metadata:{status:flag(row.has_metadata)?'present':'missing',failed:states?state.some(item=>(item.part==='core'||item.part==='credits')&&item.status==='needs_attention'):null,enrichmentState:states?state.length>0:null},
    title:named.title,
   };
@@ -445,8 +446,8 @@ export async function readAdminLiveProgramme(env,{kind,aliases=false,programmeIn
 // The counts of the queues SQL can compute without restating a shared rule (ADR 0273 section 4): Film identity, metadata and external id. Each repeats, as one predicate, what `filmRecords` puts on a record for
 // src/domain/admin-query.js; tests/admin-live-all-catalogue.mjs holds each count equal to the walk of its list. A retired Film is not counted. Title and name queues are not counted at all.
 const ALL_LIVE_FILM='NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=f.id)';
-const PROVEN=scheme=>"EXISTS (SELECT 1 FROM film_external_id c WHERE c.film_id=f.id AND c.scheme='"+scheme+"' AND c.trusted=1 AND c.conflicting=0)";
-const ALL_FILM_COUNTS_SQL='SELECT COUNT(*) AS films,TOTAL(NOT ('+PROVEN('letterboxd')+' AND '+PROVEN('tmdb')+')) AS identity_unresolved,TOTAL(NOT EXISTS (SELECT 1 FROM film_metadata m WHERE m.film_id=f.id)) AS metadata_missing,'
+const PROVEN=(...schemes)=>"EXISTS (SELECT 1 FROM film_external_id c WHERE c.film_id=f.id AND c.scheme IN ('"+schemes.join("','")+"') AND c.trusted=1 AND c.conflicting=0)";
+const ALL_FILM_COUNTS_SQL='SELECT COUNT(*) AS films,TOTAL(NOT ('+PROVEN('letterboxd')+' AND '+PROVEN('tmdb','tmdb_tv')+')) AS identity_unresolved,TOTAL(NOT EXISTS (SELECT 1 FROM film_metadata m WHERE m.film_id=f.id)) AS metadata_missing,'
  +'TOTAL(EXISTS (SELECT 1 FROM film_external_id c WHERE c.film_id=f.id AND c.conflicting=1)) AS external_id_conflict FROM film f WHERE '+ALL_LIVE_FILM;
 const ALL_ENRICHMENT_COUNTS_SQL="SELECT COUNT(DISTINCT f.film_id) AS evaluated,COUNT(DISTINCT CASE WHEN f.part IN ('core','credits') AND f.status='needs_attention' THEN f.film_id END) AS failed FROM catalog_enrichment_state f WHERE NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=f.film_id)";
 // The Person total is one index count. -> {films, people, counts, evaluated, unavailable, personUnavailable, readAt}. A count that could not be read is absent and named in `unavailable`, never zero.
