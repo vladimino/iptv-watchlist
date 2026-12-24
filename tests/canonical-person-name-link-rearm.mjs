@@ -102,7 +102,7 @@ async function enriched(){
 }
 
 // ---- arguments ----
-for(const bad of [['--apply'],['--dry-run','--apply'],['--dry-run','--films','film:1','--after','film:0'],applyArgs.slice(0,-2),[...applyArgs.slice(0,-1),'26'],['--withdraw','--confirm','apply']])assert.throws(()=>Op.parseArgs(argv(...bad)),error=>error.exit===2,JSON.stringify(bad));
+for(const bad of [['--apply'],['--dry-run','--apply'],['--dry-run','--films','film:1','--after','film:0'],applyArgs.slice(0,-2),[...applyArgs.slice(0,-1),'2001'],['--withdraw','--confirm','apply']])assert.throws(()=>Op.parseArgs(argv(...bad)),error=>error.exit===2,JSON.stringify(bad));
 
 // ---- dry run writes nothing; apply arms once; the real drain refetches the page, links the pair and keeps the credits ----
 {
@@ -148,11 +148,39 @@ for(const bad of [['--apply'],['--dry-run','--apply'],['--dry-run','--films','fi
  assert.equal((await run(w,applyArgs)).result.skipped.no_trusted_tmdb,1);
 }
 
-// ---- the backlog bound: unfinished armed Films stop further arming ----
+// ---- no backlog bound: many unfinished armed Films do not stop further arming ----
 {
  const w=await enriched();
- for(let i=0;i<Op.MAX_OUTSTANDING;i++)sqlite(w.file,`INSERT INTO enrichment_signal (kind,subject,source,part,version,state,cause_ref,armed_at) VALUES ('source_changed','film:x${i}','letterboxd','credits',1,'pending','${Op.CAUSE}','${T}')`);
- const full=await run(w,applyArgs);
- assert.deepEqual([full.exit,full.result.stopped.reason,full.result.totals.armed],[3,'outstanding_backlog',0]);
+ for(let i=0;i<30;i++)sqlite(w.file,`INSERT INTO enrichment_signal (kind,subject,source,part,version,state,cause_ref,armed_at) VALUES ('source_changed','film:x${i}','letterboxd','credits',1,'pending','${Op.CAUSE}','${T}')`);
+ assert.equal((await run(w,applyArgs.map(v=>v==='10'?'2000':v))).result.totals.armed,1);
+}
+
+// ---- a Film whose rows are already due is only marked; it gets the front, its rows are not touched; the list empties when they settle; withdraw lifts it ----
+{
+ const w=await enriched();
+ sqlite(w.file,"UPDATE catalog_enrichment_state SET status='due',expected_json=NULL WHERE part='credits' AND source='letterboxd'");
+ const rowsNow=()=>rows(w.file,'SELECT * FROM catalog_enrichment_state ORDER BY film_id,part,source,slot');
+ const before=rowsNow();
+ assert.deepEqual(await D.frontFilms(w.env,{now:at(150)}),[]);
+ const applied=await run(w,applyArgs);
+ assert.deepEqual([applied.result.totals.marked,applied.result.totals.armed,applied.result.films[0].readback],[1,0,'consumed'],JSON.stringify(applied.result));
+ assert.deepEqual(rowsNow(),before,'marking leaves the state rows');
+ assert.equal((await run(w,applyArgs)).result.skipped.already_armed,1);
+ assert.deepEqual(await D.frontFilms(w.env,{now:at(150)}),[FILM]);
+ for(const [set,why] of [["retry_at='2027-01-01T00:00:00.000Z'",'backed off'],["held=1",'held'],["reason='owner_blocked'",'owner blocked'],["status='needs_attention'",'needs attention']]){
+  const saved=w.file+'.saved';fs.copyFileSync(w.file,saved);
+  sqlite(w.file,`UPDATE catalog_enrichment_state SET ${set} WHERE part='credits' AND source='letterboxd'`);
+  assert.deepEqual(await D.frontFilms(w.env,{now:at(150)}),[],why);
+  fs.copyFileSync(saved,w.file);
+ }
+ const probe=upstream({lb,tm});
+ const [out]=await quiet(()=>drain(w,probe,at(200)));
+ assert.equal(out.counts.front,1,JSON.stringify(out.counts));
+ assert.equal(letterboxdPages(probe),1);
+ assert.ok(liveRow(w.file).every(row=>row.status==='complete'),JSON.stringify(liveRow(w.file)));
+ assert.deepEqual(await D.frontFilms(w.env,{now:at(300)}),[],'self-retired');
+ const back=await run(w,['--withdraw','--confirm','withdraw','--operator-sha256',Op.operatorSha256()]);
+ assert.deepEqual([back.exit,back.result.withdrawn],[0,[]],JSON.stringify(back.result));
+ assert.deepEqual(signals(w),[{state:'consumed',cause_ref:Op.WITHDRAWN}]);
 }
 console.log('canonical person name link re-arm (AIR-1013): ok');
