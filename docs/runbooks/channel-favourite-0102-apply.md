@@ -1,6 +1,6 @@
 # Favourite channels table, migration 0102: apply plan (AIR-1096)
 
-**Status: not applied.** The apply needs its own owner GO under the [schema delivery gate](../process/agent-workflow.md#global-d1-schema-delivery-from-migration-0068). A merge or deploy does not run it. Present schema state is read live before any apply.
+**Status: applied 24 Dec 2026 16:00 UTC; do not re-apply** ([evidence](../evidence/d1-migration/air-1099-0102-apply-2026-12-24.md)). The apply needed its own owner GO under the [schema delivery gate](../process/agent-workflow.md#global-d1-schema-delivery-from-migration-0068). A merge or deploy does not run it. Present schema state is read live before any apply.
 
 ## Scope and pins
 
@@ -18,7 +18,7 @@ One atomic batch. No retry, restore or downgrade.
 
 ## Compatibility, risk and cost
 
-Compatible additive: one new empty STRICT table. No existing object changes and no table row other than `schema_contract` is written. No runtime code reads or writes the table, so old and new Workers behave the same before and after. No backfill, no pipeline pause and no quiet window.
+Compatible additive: one new empty STRICT table. No existing object changes and no table row other than `schema_contract` is written. Only [`/api/channel-favourites`](../reference/api/channel-favourites.md) reads or writes the table: before the apply it answers `503`, after it the route works; no other path changes. No backfill, no pipeline pause and no quiet window.
 
 ## Readback
 

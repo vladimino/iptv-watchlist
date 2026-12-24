@@ -30,24 +30,6 @@ function documentBody(file,key){
 }
 async function code(run){try{await run();return null;}catch(error){return error?.code??String(error);}}
 
-// The retirement is a predicate in the existing paths, not a deletion: the route and the slice fence stay.
-{
- const ratings=fs.readFileSync('src/ratings-d1.js','utf8');
- assert.match(ratings,/async function bDocumentsRetired\(env\)/);
- assert.equal(/DROP TABLE|DELETE FROM ratings_document WHERE key IN/.test(ratings),false,'no physical deletion here');
- assert.ok(ratings.includes("'letterboxd/diary/history.json':'B'"),'the B slice fence stays');
- assert.equal(fs.readFileSync('src/personal-stage-b-route.js','utf8').includes('COMPAT_BUMP'),false,'AIR-915 retired the Stage B route compat bump');
-}
-
-// Before any B flip and without the route the document writer still owns the B keys (pre-flip legacy branch kept).
-{
- const w=world({stageC:false});
- delete globalThis.PersonalStageB;
- const saved=await putOwned(w.env,HISTORY_KEY,null,{schemaVersion:1,entries:{}});
- assert.ok(saved.saved,JSON.stringify(saved));
- assert.deepEqual((await readOwned(w.env,HISTORY_KEY)).value,{schemaVersion:1,entries:{}});
-}
-
 // A recorded B flip without the route wired: every B key refuses, the frozen documents are neither read nor written.
 for(const marker of [{state:'open',generation:1,flip:1},{state:'held',generation:2,flip:1},{state:'closed',generation:3,flip:1}]){
  const w=world({stageC:false});
@@ -62,9 +44,6 @@ for(const marker of [{state:'open',generation:1,flip:1},{state:'held',generation
   assert.equal(await code(()=>casOwned(w.env,key,{schemaVersion:1,entries:{}},async()=>({schemaVersion:1,entries:{x:1}}))),'ratings_domain_unavailable',key+' cas '+marker.state);
   assert.equal(documentBody(w.file,key),FROZEN,key+' untouched');
  }
- // Stage C, not flipped here, is not refused by the B flip.
- const run=await putOwned(w.env,RUN_KEY,null,{schemaVersion:1});
- assert.ok(run.saved,'a Stage C key still writes');
 }
 
 // With the route wired and B open the frozen documents stay unread, as before (route regression guard).

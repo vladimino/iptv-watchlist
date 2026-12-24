@@ -16,6 +16,10 @@ assets['/status-footer.js']={body:fs.readFileSync('public/status-footer.js','utf
 // AIR-935 (ADR 0243 S7): the Main catalog search. The programme page loads it before app.js.
 assets['/catalog-search.js']={body:fs.readFileSync('public/catalog-search.js','utf8'),type:'text/javascript'};
 for(const name of ['person-card','person-catalog','person-page']){assets['/'+name+'.js']={body:fs.readFileSync('public/'+name+'.js','utf8'),type:'text/javascript'};assets['/'+name+'.css']={body:fs.readFileSync('public/'+name+'.css','utf8'),type:'text/css'};}
+// AIR-1073 (ADR 0291): the Notification Center UI. The history page is served only with NOTIFICATIONS on; without it the script draws nothing.
+assets['/notifications']={body:fs.readFileSync('public/notifications.html','utf8'),type:'text/html'};
+assets['/notifications.js']={body:fs.readFileSync('public/notifications.js','utf8'),type:'text/javascript'};
+assets['/notifications.css']={body:fs.readFileSync('public/notifications.css','utf8'),type:'text/css'};
 assets['/guide-page.js']={body:fs.readFileSync('public/guide-page.js','utf8'),type:'text/javascript'};
 assets['/guide-page.css']={body:fs.readFileSync('public/guide-page.css','utf8'),type:'text/css'};
 assets['/admin/actions']={body:fs.readFileSync('public/admin-actions.html','utf8'),type:'text/html'};
@@ -113,6 +117,7 @@ writeAtomic('dist/server/index.js',[
  // AIR-1035: film.personal_updated_at; the writers below use it.
  scopedImports('src/personal-updated.js','PersonalUpdated','const {database}=FilmPersonAuthority;'),
  // ADR 0285: the «Особо жду» preference; canonical-mutations (merge) and letterboxd-facts (manual mark) below use it.
+ scopedImports('src/channel-favourites.js','ChannelFavourites','const {database}=FilmPersonAuthority;'),
  scopedImports('src/film-anticipation.js','FilmAnticipation','const {database,many,one}=FilmPersonAuthority;\nconst madridDayKey=(...args)=>OrchestrationPolicy.madridDayKey(...args);'),
  scopedImports('src/prediction-lid-only-exclusion.js','PredictionLidOnly','const {database,failed,many}=FilmPersonAuthority;'),
  scoped('src/catalog-enrichment-plan.js','CatalogEnrichmentPlan'),
@@ -256,7 +261,7 @@ writeAtomic('dist/server/index.js',[
  scopedImports('src/canonical-producer-chain.js','CanonicalProducerChain','const {database,failed,many,one,readAuthority}=FilmPersonAuthority;\n'+
   'const {fenced}=CanonicalMutations;\n'+
   'const {writerRoute}=CanonicalWriterRoute;\n'+
-  'const {recordLeaseRenewal,CHAIN_BOUNDARY_MARGIN_MS,CHAIN_CLAIM_WINDOW_MS,CHAIN_EPOCH_CAP,CHAIN_LEASE_MS,CHAIN_PROGRESS_RELAUNCH_CAP,CHAIN_QUIET_MS,CHAIN_REBASE_CAP,CHAIN_RECOVERY_ATTEMPT_CAP,CHAIN_RECOVERY_WINDOW_MS,fenceStatements,producerInstanceId,recoveryBackoffMs,recoveryClassOf,requireFence,PROOF_GATED_CODE,snapshotLabel,proofGatedOpenSql,proofGatedRecoverable,LEDGER_PROBE_SQL,ledgerStateOf,readLedgerState,epochAdmitted,producerDue,leaseExpired}=ProducerFence;\n'+
+  'const {recordLeaseRenewal,CHAIN_BOUNDARY_MARGIN_MS,CHAIN_CLAIM_WINDOW_MS,CHAIN_EPOCH_CAP,CHAIN_LEASE_MS,CHAIN_PROGRESS_RELAUNCH_CAP,CHAIN_QUIET_MS,CHAIN_REBASE_CAP,CHAIN_RECOVERY_ATTEMPT_CAP,CHAIN_RECOVERY_WINDOW_MS,fenceStatements,producerInstanceId,recoveryBackoffMs,recoveryClassOf,requireFence,PROOF_GATED_CODE,snapshotLabel,proofGatedRecoverable,LEDGER_PROBE_SQL,ledgerStateOf,epochAdmitted,producerDue,leaseExpired}=ProducerFence;\n'+
   'const {IN_FLIGHT_STATES,outcomeId,outcomeInsert,stopRecovery}=CanonicalProducerEvents;'),
  scopedImports('src/canonical-producer-store.js','CanonicalProducerStore','const {database,failed,many,one,readAuthority}=FilmPersonAuthority;\n'+
   'const {fenced}=CanonicalMutations;\n'+
@@ -425,7 +430,7 @@ writeAtomic('dist/server/index.js',[
  scoped('src/letterboxd-sync-watchlist.js','LetterboxdSyncWatchlist'),
  scoped('src/watchlist-mirror.js','WatchlistMirror'),
  scoped('src/letterboxd-sync-repository.js','LetterboxdSyncRepository'),
- scopedImports('src/watchlist-membership.js','WatchlistMembership','const {proofGatedOpenSql,readLedgerState}=ProducerFence;'),
+ scopedImports('src/watchlist-membership.js','WatchlistMembership',''),
  scoped('src/letterboxd-sync-effects.js','LetterboxdSyncEffects'),
  scoped('src/letterboxd-sync-ratings.js','LetterboxdSyncRatings'),
  scoped('src/letterboxd-sync-admission.js','LetterboxdSyncAdmission'),
@@ -747,8 +752,11 @@ scopedImports('src/catalog-enrichment-workflow.js','CatalogEnrichmentRunner','co
   'const {LID_ONLY_PROOF_VERSION,lidOnlyProofDigest,normalizeFilmUrl}=LetterboxdLidOnlyDigest;'),
  scoped('src/domain/letterboxd-import-registry.js','LetterboxdImportRegistry'),
  scoped('src/domain/letterboxd-archive-zip.js','LetterboxdArchiveZip'),
-// AIR-1076: the engine of the new one-press archive import. INERT: no route, Workflow or write calls it yet.
+// AIR-1076: the engine of the one-press archive import.
 scopedImports('src/domain/letterboxd-archive-import.js','LetterboxdArchiveImport','const {readExportRows,CsvError}=LetterboxdExport;const {archiveGeneratedAt,readLetterboxdArchive,ArchiveError}=LetterboxdArchiveZip;const {applyObservation,compareObservations,observe}=PersonalFacts;'),
+// AIR-1078 (ADR 0292): the import job, its Workflow body and its tick. Closed while LETTERBOXD_ARCHIVE_IMPORT is not `on`.
+ scopedImports('src/letterboxd-archive-job.js','LetterboxdArchiveJob','const {database}=FilmPersonAuthority;\nconst {readImportArchive,planImport}=LetterboxdArchiveImport;\nconst {readFactStates,bulkFactStatements,rowObservation}=PersonalFacts;\nconst {viewingMarker,bulkViewingStatements,viewingRowToEntry,VIEWING_COLUMNS}=PersonalDiary;'),
+ fs.readFileSync('src/admin/letterboxd-import.js','utf8'),
  scoped('src/domain/letterboxd-archive-preview.js','LetterboxdArchivePreview'),
  scoped('src/domain/letterboxd-archive-apply.js','LetterboxdArchiveApply'),
  scopedImports('src/letterboxd-rated-archive-unified.js','LetterboxdRatedArchiveUnified','const {pageEvidence}=LetterboxdIdentity;\n'+
@@ -801,12 +809,13 @@ scopedImports('src/domain/letterboxd-archive-import.js','LetterboxdArchiveImport
  'async function runProducerWorkflow(env,payload,step){return CanonicalProducerWorkflow.runProducerWorkflow(env,payload,step);}\n'+
   '// AIR-570 (ADR 0186): the dormant Letterboxd Sync Workflow. No binding names this class and no cron calls it; the phase ports are supplied by the cutover (AIR-571), so an instance without them fails closed.\n'+
   'async function runLetterboxdWorkflow(env,payload,step){return LetterboxdSync.run(env,payload,step,{ports:typeof letterboxdPorts==="function"?letterboxdPorts(env):{}});}\n'+
-  'export { runDiscoveryWorkflow, reconcileDiscoveryWorkflow, runEpgWorkflow, runProducerWorkflow, runLetterboxdWorkflow, runPredictionStartWorkflow, runCatalogEnrichmentWorkflow, runPersonEnrichmentWorkflow };',
+  'async function runLetterboxdImportWorkflow(env,payload,step){return LetterboxdArchiveJob.runImport(env,payload,step);}\n'+
+  'export { runDiscoveryWorkflow, reconcileDiscoveryWorkflow, runEpgWorkflow, runProducerWorkflow, runLetterboxdWorkflow, runLetterboxdImportWorkflow, runPredictionStartWorkflow, runCatalogEnrichmentWorkflow, runPersonEnrichmentWorkflow };',
  fs.readFileSync('src/event-publication.js','utf8').replace(/^export /gm,''),
  fs.readFileSync('src/catalog-enrichment-episode.js','utf8').replace(/^export /gm,''),
  fs.readFileSync('src/worker.js','utf8'),
 ].join('\n'));
-writeAtomic('dist/server/workflow-entry.js',["import { WorkflowEntrypoint } from 'cloudflare:workers';","import worker, { runDiscoveryWorkflow, runEpgWorkflow, runProducerWorkflow, runLetterboxdWorkflow, runPredictionStartWorkflow, runCatalogEnrichmentWorkflow, runPersonEnrichmentWorkflow } from './index.js';",'export default worker;','export class DiscoveryWorkflow extends WorkflowEntrypoint {','  async run(event, step){','    return runDiscoveryWorkflow(this.env, event?.payload??{}, step);','  }','}','export class EpgWorkflow extends WorkflowEntrypoint {','  async run(event, step){','    return runEpgWorkflow(this.env, event?.payload??{}, step);','  }','}','export class ProducerWorkflow extends WorkflowEntrypoint {','  async run(event, step){','    return runProducerWorkflow(this.env, event?.payload??{}, { do: (name, fn) => name === \'work\' ? step.do(name, { retries: { limit: 5, delay: \'10 seconds\', backoff: \'exponential\' }, timeout: 600000 }, fn) : step.do(name, fn) });','  }','}','export class LetterboxdWorkflow extends WorkflowEntrypoint {','  async run(event, step){','    return runLetterboxdWorkflow(this.env, event?.payload??{}, step);','  }','}','export class PredictionStartWorkflow extends WorkflowEntrypoint {','  async run(event, step){','    return runPredictionStartWorkflow(this.env, event?.payload??{}, step);','  }','}','export class CatalogEnrichmentWorkflow extends WorkflowEntrypoint {','  async run(event, step){','    return runCatalogEnrichmentWorkflow(this.env, event?.payload??{}, step);','  }','}','export class PersonEnrichmentWorkflow extends WorkflowEntrypoint {','  async run(event, step){','    return runPersonEnrichmentWorkflow(this.env, {...(event?.payload??{}), instanceId: event?.instanceId}, step);','  }','}',''].join('\n'));
+writeAtomic('dist/server/workflow-entry.js',["import { WorkflowEntrypoint } from 'cloudflare:workers';","import worker, { runDiscoveryWorkflow, runEpgWorkflow, runProducerWorkflow, runLetterboxdWorkflow, runLetterboxdImportWorkflow, runPredictionStartWorkflow, runCatalogEnrichmentWorkflow, runPersonEnrichmentWorkflow } from './index.js';",'export default worker;','export class DiscoveryWorkflow extends WorkflowEntrypoint {','  async run(event, step){','    return runDiscoveryWorkflow(this.env, event?.payload??{}, step);','  }','}','export class EpgWorkflow extends WorkflowEntrypoint {','  async run(event, step){','    return runEpgWorkflow(this.env, event?.payload??{}, step);','  }','}','export class ProducerWorkflow extends WorkflowEntrypoint {','  async run(event, step){','    return runProducerWorkflow(this.env, event?.payload??{}, { do: (name, fn) => name === \'work\' ? step.do(name, { retries: { limit: 5, delay: \'10 seconds\', backoff: \'exponential\' }, timeout: 600000 }, fn) : step.do(name, fn) });','  }','}','export class LetterboxdWorkflow extends WorkflowEntrypoint {','  async run(event, step){','    return runLetterboxdWorkflow(this.env, event?.payload??{}, step);','  }','}','export class LetterboxdImportWorkflow extends WorkflowEntrypoint {','  async run(event, step){','    return runLetterboxdImportWorkflow(this.env, event?.payload??{}, step);','  }','}','export class PredictionStartWorkflow extends WorkflowEntrypoint {','  async run(event, step){','    return runPredictionStartWorkflow(this.env, event?.payload??{}, step);','  }','}','export class CatalogEnrichmentWorkflow extends WorkflowEntrypoint {','  async run(event, step){','    return runCatalogEnrichmentWorkflow(this.env, event?.payload??{}, step);','  }','}','export class PersonEnrichmentWorkflow extends WorkflowEntrypoint {','  async run(event, step){','    return runPersonEnrichmentWorkflow(this.env, {...(event?.payload??{}), instanceId: event?.instanceId}, step);','  }','}',''].join('\n'));
 for(const entry of fs.readdirSync('dist',{recursive:true,withFileTypes:true})){
  const file=path.join(entry.parentPath??entry.path,entry.name);
  if(entry.isFile()&&!DIST_FILES.includes(file.split(path.sep).join('/'))&&!file.endsWith('.tmp'))fs.rmSync(file,{force:true});

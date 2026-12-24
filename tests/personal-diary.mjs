@@ -473,7 +473,7 @@ const T='2026-12-06T10:00:00.000Z';
  assert.match(duePlan,/USING INDEX personal_removal_lookup_due/);
  // Worker I4 route: the bundle carries the Diary readers and writers, stays inert until Stage B is open,
  // and still does not import the offline cutover, freeze or import operators.
- for(const file of fs.readdirSync('src').filter(name=>name.endsWith('.js')&&!/^personal-/.test(name)&&name!=='ratings-d1.js'&&name!=='film-history-sources.js')){
+ for(const file of fs.readdirSync('src').filter(name=>name.endsWith('.js')&&!/^personal-/.test(name)&&name!=='ratings-d1.js'&&name!=='film-history-sources.js'&&name!=='letterboxd-archive-job.js')){ // AIR-1078 (ADR 0292): the archive import job writes viewings
   assert.ok(!/personal-diary\.js|personal-stage-b-route/.test(fs.readFileSync('src/'+file,'utf8')),file+' does not import the Diary route');
  }
  assert.match(fs.readFileSync('build.mjs','utf8'),/personal-diary\.js/);

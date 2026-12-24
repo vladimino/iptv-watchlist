@@ -13,7 +13,7 @@ import path from 'node:path';
 import {d1Standin} from './d1-standin.mjs';
 import {importRatingHistory,writeObservation} from '../src/personal-facts.js';
 import * as Guards from '../src/personal-guards.js';
-import {putOwned,projectView,readOwned,sliceFenceStatement,sliceStageOfKey} from '../src/ratings-d1.js';
+import {putOwned,projectView,readOwned,sliceStageOfKey} from '../src/ratings-d1.js';
 import {guardOf,releaseSql,reserveSql} from './reservation-guard-fixture.mjs';
 import {operationHistoryCondition} from '../src/canonical-receipts.js';
 import {historyGuard,ownedAttemptCondition} from '../src/receipt-operation-key.js';
@@ -124,7 +124,7 @@ const historyStatement=(fingerprint)=>admissionGuardStatement(operationHistoryCo
   throwsCode(()=>validateGuardStatements([[sql,params.slice(1)]]),'invalid_guard');
   throwsCode(()=>validateGuardStatements([[sql.replace('trusted=1','trusted=0'),params]]),'invalid_guard');
  }
- for(const stage of ['A','B','C'])assert.deepEqual(pSlice(stage),sliceFenceStatement(stage));
+ for(const stage of ['A','B','C'])assert.deepEqual(pSlice(stage),['UPDATE ratings_domain_cas SET ok=CASE WHEN NOT EXISTS (SELECT 1 FROM personal_stage WHERE stage=? AND flip_generation IS NOT NULL) THEN 1 ELSE 0 END WHERE id=1',[stage]]);
  throwsCode(()=>pSlice('D'),'invalid_guard');
  throwsCode(()=>pSlice('A','film_person_cas'),'invalid_guard');
 }
@@ -328,76 +328,6 @@ const historyStatement=(fingerprint)=>admissionGuardStatement(operationHistoryCo
  assert.equal(sliceStageOfKey('letterboxd/facts/films/x.txt'),null);
  assert.equal(sliceStageOfKey(null),null);
 }
-{
- // absent schema (today's production shape): the probe finds no table and the legacy batch is unchanged
- const w=world({template:before,films:['film:a']});
- sql(w.file,"UPDATE ratings_domain_authority SET mode='d1',cutover='open',generation=0 WHERE id=1;");
- const saved=await putOwned(w.env,'letterboxd/facts/films/tmdb-1.json',null,{x:1});
- assert.ok(saved.saved);
- assert.equal(generation(w.file),1);
-}
-{
- const w=world({template:after,films:['film:a'],stageA:false});
- const stage=(s,over={})=>sql(w.file,`INSERT INTO personal_stage (stage,state,generation,flip_generation,updated_at) VALUES ('${s}','${over.state??'open'}',${over.generation??1},${over.flip===null?'NULL':(over.flip??1)},'${STAMP}');`);
- const put=async(key,value={x:1},opts)=>{const cur=await readOwned(w.env,key,opts);return putOwned(w.env,key,cur.owned?cur.etag:null,value,opts);};
- // schema applied, no slice open: every legacy writer passes, with its legacy guards riding (epoch + history)
- seedSyncMode(w.file,{epoch:3});
- seedReceipt(w.file,{id:'slice-applied-1',state:'applied'});
- const guardedEnv={...w.env,ratingsFence:{guard:[FENCE_GUARD_SQL,[3]]},admissionGuards:[historyStatement({count:1,applied:1})]};
- // the reservation is a Stage C row: before C opens it refuses the whole batch
- assert.equal((await putOwned({...guardedEnv,effectGuard:reservationGuard('check-live-01')},'letterboxd/facts/films/tmdb-1.json',null,{x:1})).refused,true);
- assert.ok((await putOwned(guardedEnv,'letterboxd/facts/films/tmdb-1.json',null,{x:1})).saved);
- // A flips: A keys refuse whole (document and generation untouched), B and C keys still commit
- stage('A');
- const g0=generation(w.file);
- assert.equal((await put('letterboxd/facts/films/tmdb-2.json')).refused,true);
- assert.equal((await put('letterboxd/facts/links.json')).refused,true);
- assert.equal((await put('letterboxd/facts/scans/films-list.json')).refused,true);
- assert.equal((await readOwned(w.env,'letterboxd/facts/films/tmdb-2.json')).value,null);
- assert.equal(generation(w.file),g0);
- assert.deepEqual(await projectView(w.env,[{factKey:'tmdb-3',links:{tmdb:'3'},rating:{value:4}}]),{owned:true,changed:0},'AIR-905: projectView is retired while Stage A is open');
- assert.equal(generation(w.file),g0);
- assert.ok((await put('letterboxd/diary/history.json')).saved);
- assert.ok((await put('enrichment/removal-rating-lookups.json')).saved);
- assert.ok((await put('letterboxd/facts/scans/diary-identity.json')).saved);
- assert.ok((await put('letterboxd/ratings/run.json')).saved);
- // B flips: B-key writes refuse; B G5 (AIR-909) does not serve leftover B documents either; C still commits
- stage('B');
- await rejects(readOwned(w.env,'letterboxd/diary/history.json'),'ratings_domain_unavailable');
- assert.equal((await putOwned(w.env,'letterboxd/diary/history.json',null,{x:2})).refused,true);
- assert.equal((await putOwned(w.env,'letterboxd/diary/state.json',null,{x:1})).refused,true);
- assert.equal((await putOwned(w.env,'enrichment/removal-rating-lookups.json',null,{x:1})).refused,true);
- assert.ok((await put('letterboxd/ratings/executor.json')).saved);
- // C flips: C-key writes refuse; G5 does not serve leftover C documents (readOwned fails closed, no ratings_document fallback)
- stage('C');
- await rejects(readOwned(w.env,'letterboxd/facts/scans/diary-identity.json'),'ratings_domain_unavailable');
- await rejects(readOwned(w.env,'letterboxd/ratings/run.json'),'ratings_domain_unavailable');
- assert.equal((await putOwned(w.env,'letterboxd/facts/scans/diary-identity.json',null,{x:2})).refused,true);
- assert.equal((await putOwned(w.env,'letterboxd/ratings/run.json',null,{x:2})).refused,true);
- assert.equal((await putOwned(w.env,'letterboxd/imports/'+'b'.repeat(64)+'/rated-candidates.json',null,{x:1},{admission:true})).refused,true);
- // P1.1: a recorded flip never permits the legacy writer again, in any later marker state (roll-forward only)
- sql(w.file,`UPDATE personal_stage SET state='held' WHERE stage='A';`);
- await rejects(readOwned(w.env,'letterboxd/facts/films/tmdb-4.json'),'ratings_domain_unavailable');
- const write=key=>putOwned(w.env,key,null,{x:1});
- assert.equal((await write('letterboxd/facts/films/tmdb-4.json')).refused,true);
- let heldViewError;try{await projectView(w.env,[{factKey:'tmdb-6',links:{tmdb:'6'},rating:{value:3}}]);}catch(error){heldViewError=error;}
- assert.equal(heldViewError?.code,'ratings_domain_fence');
- sql(w.file,`UPDATE personal_stage SET state='closed' WHERE stage='A';`);
- assert.equal((await write('letterboxd/facts/films/tmdb-5.json')).refused,true);
- sql(w.file,`UPDATE personal_stage SET state='open',generation=9,flip_generation=1 WHERE stage='A';`);
- assert.equal((await write('letterboxd/facts/films/tmdb-7.json')).refused,true);
-}
-{
- // P1.1 permits: no flip recorded yet (absent row, closed with flip_generation NULL, held with flip_generation NULL)
- const w=world({template:after,films:['film:a'],stageA:false});
- const put=async(key)=>{const cur=await readOwned(w.env,key);return putOwned(w.env,key,cur.owned?cur.etag:null,{x:1});};
- assert.ok((await put('letterboxd/facts/films/tmdb-1.json')).saved);
- sql(w.file,`INSERT INTO personal_stage (stage,state,generation,flip_generation,updated_at) VALUES ('A','closed',0,NULL,'${STAMP}');`);
- assert.ok((await put('letterboxd/facts/films/tmdb-2.json')).saved);
- sql(w.file,`UPDATE personal_stage SET state='held' WHERE stage='A';`);
- assert.ok((await put('letterboxd/facts/films/tmdb-3.json')).saved);
-}
-
 // ---- K  dormancy: neither module is named by the bundle or the Worker ----
 {
  const build=fs.readFileSync('build.mjs','utf8'),worker=fs.readFileSync('src/worker.js','utf8');

@@ -97,6 +97,8 @@ const opts = (at = NOW, over = {}) => ({clock: () => at, remaining: () => 120000
 const hits = sub => calls.filter(url => url.includes(sub)).length;
 const pendingOf = async (env, lid) => (await Facts.readDiaryIdentity(env)).films[lid];
 const viewRow = recordFacts;
+// The Diary step attributes retained observations once the Film is claimed; a TMDB id answers only after that step.
+const attributed = async (f, id) => {await Facts.attributeDiaryObservations(f.env); return recordFacts(f.env.DB, id);};
 const resetNet = () => {site = new Map(); movies = new Map(); calls = []; hook = null; tmdbOverride = null; filmOverride = null;};
 
 // ===== 1. a verified Diary page admits through S2 and links, Personal facts untouched =====
@@ -116,7 +118,7 @@ const resetNet = () => {site = new Map(); movies = new Map(); calls = []; hook =
   assert.deepEqual(rows(f.file, 'SELECT operation_key,state FROM canonical_write_receipt WHERE state=\'applied\' ORDER BY operation_key').map(r => r.operation_key),
     ['admission:lid:W1aa', 'admission:tmdb:900201']);
   assert.deepEqual(viewRow(f.env.DB, 'W1aa'), {watched: 1, actual_rating: 4}, 'the Personal fact row is unchanged by admission');
-  assert.deepEqual(viewRow(f.env.DB, 'tmdb_900201'), {watched: 1, actual_rating: 4}, 'the link projection knows the TMDB id');
+  assert.deepEqual((await attributed(f, 'tmdb_900201')), {watched: 1, actual_rating: 4}, 'the link projection knows the TMDB id');
   const pend = await pendingOf(f.env, 'W1aa');
   assert.equal(pend, undefined, 'unified admission settles identity without a claim_pending handoff: ' + JSON.stringify(pend));
 }
@@ -134,7 +136,7 @@ const resetNet = () => {site = new Map(); movies = new Map(); calls = []; hook =
   assert.deepEqual(claimRows(f).map(r => [r.scheme, r.value, r.trusted]), [['letterboxd', 'C1aa', 1], ['tmdb', '900301', 1]], 'S2 wrote both claims despite the Ratings conflict');
   const pend = await pendingOf(f.env, 'C1aa');
   assert.equal(pend, undefined, 'Ratings conflict did not become link_conflict: ' + JSON.stringify(pend));
-  assert.notEqual((await Facts.diaryLinks(f.env, ['C1aa'])).get('C1aa')?.tmdb, '900301', 'Personal ownership is unchanged');
+  assert.equal((await Facts.diaryLinks(f.env, ['C1aa'])).get('C1aa')?.tmdb, '900301', 'after the Stage A flip the earlier Ratings link records no alias: the verified claim is the only link');
 }
 
 // ===== 2. reservation takeover mid-check rolls the S2 commit back whole (effectGuard) =====
@@ -175,7 +177,7 @@ const resetNet = () => {site = new Map(); movies = new Map(); calls = []; hook =
   const pend = await pendingOf(f.env, 'W3cc');
   assert.equal(pend?.reason, 'source_changed', JSON.stringify(pend));
   assert.deepEqual(filmRows(f), [], 'no admission over the durable intent');
-  assert.equal(viewRow(f.env.DB, 'tmdb_900312'), null, 'and no link');
+  assert.equal((await attributed(f, 'tmdb_900312')), null, 'and no link');
 }
 
 // ===== 4. envelope recovery: a generation move throws systemically, the tagged envelope carries the retry =====
@@ -246,7 +248,7 @@ const resetNet = () => {site = new Map(); movies = new Map(); calls = []; hook =
   assert.equal(second.counts.verified + second.counts.bridged + second.counts.repaired, 1, JSON.stringify(second.counts));
   assert.equal(calls.length, before, 'recovery made no source request');
   assert.equal(filmRows(f).length, 1, 'still one Film: reconciled, not duplicated');
-  assert.deepEqual(viewRow(f.env.DB, 'tmdb_900205'), {watched: 1, actual_rating: 4.5}, 'the link completed from the retained envelope + owner');
+  assert.deepEqual((await attributed(f, 'tmdb_900205')), {watched: 1, actual_rating: 4.5}, 'the link completed from the retained envelope + owner');
 }
 
 // ===== 6. legacy pendingEvidence obligation is read first by the existing path (no adapter fetch) =====
@@ -267,7 +269,10 @@ const resetNet = () => {site = new Map(); movies = new Map(); calls = []; hook =
   assert.deepEqual(rows(f.file, "SELECT operation_key FROM canonical_write_receipt WHERE operation_key LIKE 'admission:tmdb:%'"), [], 'no S2 tmdb-key reservation was made — the legacy path handled this entry');
   assert.equal(out.counts.verified + out.counts.repaired, 1, JSON.stringify(out.counts));
   assert.ok(evidenceRows(f).length >= 1, 'the legacy path recorded its evidence: ' + JSON.stringify(evidenceRows(f)));
-  assert.deepEqual(viewRow(f.env.DB, 'tmdb_900206'), {watched: 1, actual_rating: 3});
+  // Pinned, not endorsed (AIR-1039 report): the legacy path gets no `letterboxd` claim for an existing Film without Stage A lineage, so the kept evidence stays unattributed.
+  assert.deepEqual(claimRows(f).filter(r => r.scheme === 'letterboxd'), []);
+  assert.equal((await attributed(f, 'tmdb_900206')), null);
+  assert.deepEqual(viewRow(f.env.DB, 'W6ff'), {watched: 1, actual_rating: 3}, 'the observation is retained');
 }
 
 // ===== 7. the shared Watchlist caller runs its own unified branch (AIR-826, preserved through this merge) =====
@@ -335,9 +340,10 @@ const resetNet = () => {site = new Map(); movies = new Map(); calls = []; hook =
   const changed = await Identity.resolve(f.env, [{lid: 'W10a', slug: 'fixture-w10a-2010'}], opts(NOW + 120 * 60000));
   assert.equal(calls.length, before, 'present-from-D1 made no source request');
   assert.equal(changed.counts.checked, 0, 'present-from-D1 consumed no source check');
-  assert.equal((await pendingOf(f.env, 'W10a'))?.reason, 'source_changed');
-  assert.equal(viewRow(f.env.DB, 'tmdb_900211'), null, 'Personal facts were NOT linked to the intended (wrong) movie');
-  assert.equal(viewRow(f.env.DB, 'tmdb_900210'), null, 'and not linked to the actual owner either on a source change');
+  // Pinned (AIR-1039 report): after the flip the verified claim is the link, so the entry is settled and the conflicting intent is dropped.
+  assert.equal(await pendingOf(f.env, 'W10a'), undefined);
+  assert.equal((await attributed(f, 'tmdb_900211')), null, 'Personal facts were NOT linked to the intended (wrong) movie');
+  assert.deepEqual((await attributed(f, 'tmdb_900210')), {watched: 1, actual_rating: 4}, 'the facts follow the actual claimed owner');
 }
 {
   resetNet();
@@ -357,8 +363,8 @@ const resetNet = () => {site = new Map(); movies = new Map(); calls = []; hook =
   const out = await Identity.resolve(f.env, [{lid: 'W10b', slug: 'fixture-w10b-2012'}], opts(NOW + 120 * 60000));
   assert.equal(calls.length, before, 'actual-owner present made no source request');
   assert.equal(out.counts.checked, 0, 'and consumed no source check');
-  assert.equal(out.counts.verified, 1, JSON.stringify(out.counts));
-  assert.deepEqual(viewRow(f.env.DB, 'tmdb_900212'), {watched: 1, actual_rating: 5}, 'linked to the ACTUAL nonliteral owner\'s movie');
+  assert.deepEqual([out.counts.verified, out.counts.repaired], [0, 1], JSON.stringify(out.counts));
+  assert.deepEqual((await attributed(f, 'tmdb_900212')), {watched: 1, actual_rating: 5}, 'linked to the ACTUAL nonliteral owner\'s movie');
 }
 
 // ===== 11. actual upstream cooldown semantics: Retry-After, challenge, inter-hop stop, guarded skip =====
@@ -436,7 +442,9 @@ const resetNet = () => {site = new Map(); movies = new Map(); calls = []; hook =
   const out = await Identity.resolve(f.env, [{lid: 'W12a', slug: 'fixture-w12a-2012'}], opts());
   assert.equal(out.counts.verified, 1, JSON.stringify(out.counts));
   assert.notEqual((await pendingOf(f.env, 'W12a'))?.reason, 'admission_conflict', 'the changed decision was re-evaluated before the final write, not charged stale');
-  assert.deepEqual(viewRow(f.env.DB, 'tmdb_900217'), {watched: 1, actual_rating: 4});
+  // After the Stage A flip the evidence was written to the Film that held the lid when it was read; a later claim change does not move it.
+  assert.equal((await attributed(f, 'tmdb_900217')), null);
+  assert.deepEqual(rows(f.file, "SELECT film_id, kind, value FROM personal_fact ORDER BY film_id, kind"), [{film_id: 'film:other-2', kind: 'rating', value: 4}, {film_id: 'film:other-2', kind: 'watched', value: 1}]);
 }
 {
   resetNet();
@@ -471,12 +479,12 @@ const resetNet = () => {site = new Map(); movies = new Map(); calls = []; hook =
   assert.equal(first.counts.verified, 0, 'a ledger-refuted pair is never linked as if admitted: ' + JSON.stringify(first.counts));
   const pend = await pendingOf(f.env, 'W13a');
   assert.deepEqual([pend?.reason, pend?.attempts], ['deferred', 0], 'the mutable veto refusal defers uncharged (nothing acquired at plan time, so no envelope): ' + JSON.stringify(pend?.reason));
-  assert.equal(viewRow(f.env.DB, 'tmdb_900219'), null, 'no Personal link was written over the veto');
+  assert.equal((await attributed(f, 'tmdb_900219')), null, 'no Personal link was written over the veto');
   // remove ONLY the veto (claims unchanged): the next step re-decides through S2 to a clean admission
   sqlite(f.file, "DROP TRIGGER film_identity_evidence_no_delete;DELETE FROM film_identity_evidence WHERE evidence_key='" + sha('veto-W13a') + "';");
   const second = await Identity.resolve(f.env, [{lid: 'W13a', slug: 'fixture-w13a-2013'}], opts());
   assert.equal(second.counts.verified, 1, JSON.stringify(second.counts));
-  assert.deepEqual(viewRow(f.env.DB, 'tmdb_900219'), {watched: 1, actual_rating: 4}, 'linked only after S2 itself admitted the pair');
+  assert.deepEqual((await attributed(f, 'tmdb_900219')), {watched: 1, actual_rating: 4}, 'linked only after S2 itself admitted the pair');
 }
 
 // ===== 14. conflict removed after S2 decides: nothing was ever charged; the envelope then admits =====
@@ -497,7 +505,10 @@ const resetNet = () => {site = new Map(); movies = new Map(); calls = []; hook =
   const second = await Identity.resolve(f.env, [{lid: 'W14a', slug: 'fixture-w14a-2014'}], opts());
   assert.equal(calls.length, before, 'recovery resubmitted the retained envelope with no source request');
   assert.equal(second.counts.verified, 1, JSON.stringify(second.counts));
-  assert.deepEqual(viewRow(f.env.DB, 'tmdb_900220'), {watched: 1, actual_rating: 4}, 'the next step admits and links the now-single owner');
+  assert.deepEqual(claimRows(f).filter(r => r.scheme === 'letterboxd').map(r => r.value), ['W14a'], 'the next step admits and claims the now-single owner');
+  // The evidence was written to the Film that held the lid when it was read (Stage A), and stays there.
+  assert.equal((await attributed(f, 'tmdb_900220')), null);
+  assert.deepEqual(rows(f.file, "SELECT film_id, kind, value FROM personal_fact ORDER BY film_id, kind"), [{film_id: 'film:other-4', kind: 'rating', value: 4}, {film_id: 'film:other-4', kind: 'watched', value: 1}]);
 }
 
 // ===== 15. the persisted typed class survives to the returned outcome (operational reasons stay uncharged) =====
@@ -530,22 +541,21 @@ const resetNet = () => {site = new Map(); movies = new Map(); calls = []; hook =
   const pend1 = await pendingOf(f.env, 'W16a');
   assert.equal(pend1?.admissionEnvelope?.v, 1, 'the generation move retained the tagged envelope');
   hook = null;
-  // a Personal link lands meanwhile (inferred or by another route): it does NOT prove the owed Diary evidence
-  const bridged = await Facts.bridgeDiaryFilm(f.env, {lid: 'W16a', tmdb: '900216'});
-  assert.equal(bridged.state, 'linked', JSON.stringify(bridged));
+  // After the Stage A flip no Personal link can land for a movie no Film claims: the bridge refuses.
+  await assert.rejects(Facts.bridgeDiaryFilm(f.env, {lid: 'W16a', tmdb: '900216'}), {code: 'stage_a_film_unresolved'});
   const envelopeBefore = JSON.stringify(pend1.admissionEnvelope);
   const beforeWatch = calls.length;
   const watch = await Identity.resolve(f.env, [{lid: 'W16a', slug: 'fixture-w16a-2016'}], opts(NOW + 60000, {route: 'watchlist_admission'}));
   assert.equal(watch.outcomes.get('W16a')?.checked, false, 'the Watchlist caller did not check/settle the Diary envelope entry');
   assert.equal(calls.slice(beforeWatch).some(url => url.includes('W16a') || url.includes('fixture-w16a-2016')), false, 'no source request for the envelope on the other caller');
-  assert.equal(JSON.stringify((await pendingOf(f.env, 'W16a'))?.admissionEnvelope), envelopeBefore, 'envelope intact after the Watchlist call despite the existing link');
+  assert.equal(JSON.stringify((await pendingOf(f.env, 'W16a'))?.admissionEnvelope), envelopeBefore, 'envelope intact after the Watchlist call');
   const before = calls.length;
   const second = await Identity.resolve(f.env, [{lid: 'W16a', slug: 'fixture-w16a-2016'}], opts(NOW + 120000));
   assert.equal(calls.length, before, 'the owning Diary caller replayed the envelope with no source request');
   assert.equal(second.counts.verified, 1, JSON.stringify(second.counts));
   const settledPend = await pendingOf(f.env, 'W16a');
   assert.ok(!settledPend?.admissionEnvelope, 'S2 proved completion: the envelope is consumed, not shortcut-cleared');
-  assert.deepEqual(viewRow(f.env.DB, 'tmdb_900216'), {watched: 1, actual_rating: 4});
+  assert.deepEqual((await attributed(f, 'tmdb_900216')), {watched: 1, actual_rating: 4});
 }
 
 // ===== 17. ledger unavailable on resubmit: operational refusal preserves the exact envelope, uncharged =====
@@ -572,7 +582,7 @@ const resetNet = () => {site = new Map(); movies = new Map(); calls = []; hook =
   const pend2 = await pendingOf(f.env, 'W17a');
   assert.deepEqual([pend2?.reason, pend2?.attempts], ['deferred', 0], 'evidence_ledger_absent defers uncharged: ' + JSON.stringify(pend2?.reason));
   assert.equal(JSON.stringify(pend2?.admissionEnvelope), JSON.stringify(pend1.admissionEnvelope), 'the exact retained envelope survives the operational refusal');
-  assert.equal(viewRow(f.env.DB, 'tmdb_900217'), null, 'and nothing was linked over the absent ledger');
+  assert.equal((await attributed(f, 'tmdb_900217')), null, 'and nothing was linked over the absent ledger');
 }
 
 console.log('letterboxd-diary-unified-wiring: OK');

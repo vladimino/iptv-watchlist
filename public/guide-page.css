@@ -28,7 +28,12 @@ html.guide-screen .status-footer{margin-top:28px}
 .guide-heading{display:flex;align-items:baseline;gap:4px 12px;flex-wrap:wrap}
 .guide-heading h1{font-size:21px;letter-spacing:0;margin:0}
 .guide-window{font-size:13px;color:var(--muted)}
-.guide-channel-name{margin:8px 0 4px;font-size:17px;line-height:1.3;color:var(--lime);overflow-wrap:anywhere}
+.guide-channel-head{display:flex;align-items:center;gap:4px 10px;flex-wrap:wrap;margin:8px 0 4px}
+.guide-star{flex:none;width:36px;height:36px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--lime);font-size:18px;line-height:1;cursor:pointer}
+.guide-star[aria-disabled=true]{cursor:default;opacity:.55}
+.guide-star[hidden],.guide-star-note[hidden]{display:none}
+.guide-star-note{font-size:12px;color:var(--muted)}
+.guide-channel-name{margin:0;min-width:0;font-size:17px;line-height:1.3;color:var(--lime);overflow-wrap:anywhere}
 .guide-feed{display:flex;flex-direction:column;gap:8px;min-width:0;overflow-anchor:none}
 .guide-day{display:flex;align-items:center;gap:10px;margin:8px 0 2px;font-size:12px;font-weight:700;letter-spacing:1px;text-transform:uppercase;color:#cdd6c4}
 .guide-day:after{content:"";flex:1;height:1px;background:var(--line)}
@@ -86,6 +91,7 @@ div.guide-skeleton{border:1px solid var(--line);border-radius:10px}
 .guide-side[data-open=true]{display:flex;position:sticky;top:52px;z-index:4;width:auto;max-height:70dvh;overflow-y:auto;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:12px;margin-bottom:8px}
 .guide-side[data-open=true]>*{flex:none}
 .guide-filter button,.guide-ch,.guide-cat{min-height:44px}
+.guide-star{width:44px;height:44px}
 .guide-main{padding-top:0}
 .movie-card.guide-card{grid-template-columns:52px minmax(0,1fr);gap:6px 10px;padding:9px}
  .guide-card>.soon-badge{right:-6px}
@@ -108,3 +114,5 @@ div.guide-skeleton{border:1px solid var(--line);border-radius:10px}
 .guide-expand{min-height:44px;min-width:44px;text-align:left}
 .movie-card.guide-skeleton{min-height:110px}
 .guide-more .catalog-button{min-height:44px}}
+/* AIR-1100: the compact event feed, the one shared node, sits under the channel list. */
+.guide-side .activity{flex:none;margin:10px 0 0;padding-top:14px}

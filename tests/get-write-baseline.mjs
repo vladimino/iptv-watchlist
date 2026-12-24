@@ -21,10 +21,11 @@ export const PREFIX_ROUTES={
  '/api/admin/prediction-recovery-intent/':['/api/admin/prediction-recovery-intent/preview?films=w1,w2&mode=prediction_only','/api/admin/prediction-recovery-intent/preview?films=w1&mode=fingerprint_and_prediction&ttlHours=24','/api/admin/prediction-recovery-intent/cohort?id=pr_000000000000000000000000'],
  '/api/admin/discovery-recovery':['/api/admin/discovery-recovery?key=hot%20film%7C2020'],
  '/api/admin/discovery-recovery/':['/api/admin/discovery-recovery/receipt?idempotencyKey=idem-000000000000001','/api/admin/discovery-recovery/identity-receipt?idempotencyKey=idem-000000000000001','/api/admin/discovery-recovery/policy-exclude?filmId=tmdb_1'],
- '/api/admin/letterboxd-archive/':['/api/admin/letterboxd-archive/apply'],
+ '/api/admin/letterboxd-archive/':['/api/admin/letterboxd-archive/apply','/api/admin/letterboxd-archive/import'],
  '/api/admin/letterboxd-archive/identity-retry':[],
  '/api/catalog/watched':['/api/catalog/watched'],
  '/api/anticipated':['/api/anticipated'],
+ '/api/channel-favourites':['/api/channel-favourites'],
  '/api/notifications':['/api/notifications'], // AIR-1072: answers 404 while NOTIFICATIONS is off; the flag-on reads are held to no write by tests/notification-api.mjs
  '/api/notifications/':['/api/notifications/1/read','/api/notifications/read-all'],
  '/api/notification-settings':['/api/notification-settings'],
@@ -55,7 +56,7 @@ export const MCP_PUBLICATION_ARGUMENTS={
  '/mcp/site admin_preview':{action:'discovery_reconsider',key:'hot film|2020'},
  '/mcp/ops prediction_film_diagnostics':{filmId:'w1'},
 };
-export const MCP_WRITE_TOOLS=['prediction_batch_start','prediction_batch_submit','prediction_batch_hold','prediction_heartbeat','prediction_complete','discovery_workflow_rollover','epg_workflow_rollover','watchlist_membership_operator','producer_chain_operator','person_search_index_operator'];
+export const MCP_WRITE_TOOLS=['prediction_batch_start','prediction_batch_submit','prediction_batch_hold','prediction_heartbeat','prediction_complete','discovery_workflow_rollover','epg_workflow_rollover','person_search_index_operator'];
 
 // ---- baseline ----
 // Every entry is an effect a read has today. After AIR-413 to AIR-416 no read writes storage: the only entry left is the registered outbound read. `effects` is the exact ordered effect list per scenario

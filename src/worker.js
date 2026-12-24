@@ -727,6 +727,28 @@ async function anticipatedRoute(request,env,url){
  // AIR-1066: a real change publishes its Event in the same batch; a request that changes nothing reads no title and publishes nothing.
  try{return json(await AnticipationEvents.setAnticipationVisible(env,found.filmId,body.anticipated,()=>anticipationEventFilm(env,found)));}catch(error){logAnticipatedFault('write',error);return fault();}
 }
+// ADR 0294 (AIR-1097): favourite channels of «Программа». GET/HEAD read and write nothing (ADR 0107); an absent table (before migration 0102) or an unreadable store is a typed 503, never an empty list.
+// POST is idempotent set-state with the guards of /api/anticipated; the channel id is not checked against the guide, so every channel it shows can be a favourite.
+async function channelFavouritesRoute(request,env,url){
+ const fault=()=>json({error:'The favourite channels are not readable right now',code:'channel_favourites_unavailable'},503);
+ if(request.method==='GET'||request.method==='HEAD'){
+  let items;
+  try{items=await ChannelFavourites.listChannelFavourites(env);}catch{return request.method==='HEAD'?new Response(null,{status:503,headers:{'Cache-Control':'no-store'}}):fault();}
+  if(request.method==='HEAD')return new Response(null,{status:200,headers:{'Cache-Control':'no-store'}});
+  return json({contract:ChannelFavourites.CHANNEL_FAVOURITES_CONTRACT,items});
+ }
+ if(request.method!=='POST')return json({error:'Method not allowed'},405);
+ if(request.headers.get('Origin')!==url.origin)return json({error:'Origin not allowed'},403);
+ if(!/^application\/json(\s*;|$)/i.test(request.headers.get('Content-Type')||''))return json({error:'Expected application/json'},415);
+ const text=await request.text();
+ // 100 characters escaped as surrogate pairs take 1200 bytes.
+ if(text.length>2048)return json({error:'Request too large'},400);
+ let body;try{body=JSON.parse(text);}catch{return json({error:'Invalid JSON'},400);}
+ const keys=body&&typeof body==='object'&&!Array.isArray(body)?Object.keys(body).sort():[];
+ if(keys.join()!=='channelId,favourite'||!ChannelFavourites.validFavouriteChannelId(body.channelId)||typeof body.favourite!=='boolean')return json({error:'Expected exactly channelId (1 to 100 characters) and favourite (boolean)',code:'invalid_request'},400);
+ try{return json({contract:ChannelFavourites.CHANNEL_FAVOURITES_CONTRACT,...await ChannelFavourites.setChannelFavourite(env,body.channelId,body.favourite)});}
+ catch(error){console.error(JSON.stringify({event:'channel_favourites_unavailable',stage:'write',message:String(error?.message??'').slice(0,200)}));return fault();}
+}
 // AIR-1072 (ADR 0291 section 9): the Notification Center API. With NOTIFICATIONS not `on` the routes do not exist: nothing is read or written. GET/HEAD write nothing (ADR 0107);
 // a POST needs a same-origin Origin and an exact small JSON body. An unreadable store is a typed 503, never an empty feed.
 async function notificationRoute(request,env,url){
@@ -3764,17 +3786,6 @@ function letterboxdPorts(env){
  };
  return {mirror:{reconcile:(e,arg)=>WatchlistMirror.reconcileMirror(e||env,{...arg,deps:{WatchlistD1,PublishedEpg}})},handover:e=>letterboxdHandover(e||env),handoverGuards:(e,handover)=>letterboxdHandoverGuards(e||env,handover),effects:e=>letterboxdEffectsState(e||env),ratings:LetterboxdSyncRatings.ratingsSlotPhase({ratings:LetterboxdRatings,fenceGuard,phase:'diary'}),reconcile:LetterboxdSyncRatings.ratingsSlotPhase({ratings:LetterboxdRatings,fenceGuard,phase:'removal'}),watchlist:LetterboxdSyncWatchlist.watchlistPhase({repository,scanOpen:e=>LetterboxdSync.scanOpen(e),fetchPage:(coordination=>url=>getHTML(url,coordination))(upstreamCoordinator(env,'letterboxd-watchlist-scan')),parse:parseWatchlist,firstUrl:sources.watchlist,username:sources.letterboxdUsername,describe:describeFilms})};
 }
-// AIR-572 / ADR 0203: the owner-only operator of the membership baseline and the writer switch (MCP tool watchlist_membership_operator). The same ports as the `membership` effect (identity resolver, version-fenced
-// Film writer, Letterboxd Sync epoch fence), plus bounded reads of the Sync epoch and of the Producer's non-terminal chains. Nothing calls it but the owner's tool call.
-async function handleWatchlistMembershipOperatorTool(env,args){
- const reads=WatchlistMembership.operatorReads({held:()=>CanonicalProducerWorkflow.PRODUCER_DELIVERY_HOLD});
- return WatchlistMembership.membershipOperator({repository:WatchlistD1,resolve:(e,lids)=>CanonicalProducerWorkflow.resolveSourceIdentitiesEach(e,lids),setMembership:(e,input)=>CanonicalFilmWriters.setFilmMembership(e,input),
-  epochGuard:epoch=>[LetterboxdSync.FENCE_GUARD_SQL,[epoch]],fenceEnv:(e,epoch)=>LetterboxdSync.fencedEnv(e,epoch),...reads})(env,args);
-}
-// AIR-572: the owner-only terminalization of a stale Producer chain (MCP tool producer_chain_operator): the existing `supersedeChain`, only while the static delivery hold is on. Nothing calls it but the owner's tool call.
-async function handleProducerChainOperatorTool(env,args){
- return CanonicalProducerChain.producerChainOperator({held:()=>CanonicalProducerWorkflow.PRODUCER_DELIVERY_HOLD})(env,args);
-}
 // AIR-982: the owner-only operator of the derived Person search index (MCP tool person_search_index_operator). Nothing calls it but the owner's tool call.
 async function handlePersonSearchIndexOperatorTool(env,args){
  return PersonSearchIndexOperator.personSearchIndexOperator()(env,args);
@@ -3800,6 +3811,8 @@ if(typeof CatalogPosterWeekly!=='undefined'&&controller.cron===CatalogPosterWeek
 // AIR-571 E: the Letterboxd Sync cron (dormant: the trigger is added by the activation step, never by a deploy). It runs `ensure` only: nothing of the hourly EPG, Ratings, Discovery or Monitor work.
 if(typeof LetterboxdSync!=='undefined'&&controller.cron===LetterboxdSync.CRON){execution.waitUntil(Promise.resolve().then(()=>LetterboxdSync.ensure(env,{now:at,ports:letterboxdPorts(env)})).catch(()=>{}));return;}
 if(typeof DISCOVERY_FAST_CRON==='string'&&controller.cron===DISCOVERY_FAST_CRON){execution.waitUntil(Promise.resolve().then(()=>typeof reconcileDiscoveryRecovery==='function'?reconcileDiscoveryRecovery(env,{now:at}):undefined).catch(()=>{}));
+// AIR-1078 (ADR 0292 section 3): the same firing restarts a dead archive import instance, as an independent promise with its own catch. While LETTERBOXD_ARCHIVE_IMPORT is not `on` it reads nothing.
+if(typeof LetterboxdArchiveJob!=='undefined'&&LetterboxdArchiveJob.importEnabled(env))execution.waitUntil(Promise.resolve().then(()=>LetterboxdArchiveJob.ensureImport(env,{})).catch(()=>{}));
 // AIR-772 / ADR 0238 decision 6: the Producer fast path rides the SAME firing as an independent promise with its own catch (an exception of one never reaches the other; no new cron, Task or flag). The Producer path reads the REAL execution clock at its decision and at its CAS (ADR 0238 decision 5), never the nominal fire time.
 execution.waitUntil(Promise.resolve().then(()=>typeof CanonicalProducerWorkflow!=='undefined'&&typeof CanonicalProducerWorkflow.reconcileProducerRecovery==='function'?CanonicalProducerWorkflow.reconcileProducerRecovery(env,{}):undefined).catch(()=>{}));
 // AIR-814 / ADR 0259: Catalog Enrichment's domain-owned fast recovery rides the SAME firing as a third independent promise with its own catch (no new cron, Task or flag); the periodic `11-59/15` reconcile is unchanged.
@@ -4011,6 +4024,7 @@ async function routeRequest(request,env,execution){
   }}
   if(url.pathname==='/api/catalog/watched')return await catalogWatchedRoute(request,env,url);
   if(url.pathname==='/api/anticipated')return await anticipatedRoute(request,env,url);
+  if(url.pathname==='/api/channel-favourites')return await channelFavouritesRoute(request,env,url);
   if(url.pathname==='/api/notifications')return await notificationRoute(request,env,url);
   if(url.pathname.startsWith('/api/notifications/'))return await notificationRoute(request,env,url);
   if(url.pathname==='/api/notification-settings')return await notificationRoute(request,env,url);
@@ -4033,7 +4047,7 @@ async function routeRequest(request,env,execution){
  }
  if((request.method==='GET'||request.method==='HEAD')&&url.pathname==='/admin/limbo'){const target=new URL(request.url);target.pathname='/admin/limb';return new Response(null,{status:302,headers:{Location:target.pathname+target.search,'Cache-Control':'no-store'}});}
  const filmDocument=/^\/film\/([^/]{1,1024})$/.exec(url.pathname);
- const page=url.pathname==='/events'?'/':filmDocument?'/':url.pathname==='/films'||url.pathname==='/guide'?'/':url.pathname,personDocument=/^\/person\/([^/]{1,1024})$/.exec(url.pathname),asset=ASSETS[url.pathname==='/people'||personDocument?'/':page];
+ const page=url.pathname==='/events'?'/':filmDocument?'/':url.pathname==='/films'||url.pathname==='/guide'?'/':url.pathname,personDocument=/^\/person\/([^/]{1,1024})$/.exec(url.pathname),asset=url.pathname==='/notifications'&&env.NOTIFICATIONS!=='on'?null:ASSETS[url.pathname==='/people'||personDocument?'/':page]; // ADR 0291: no history page while the flag is off
  if(asset&&(request.method==='GET'||request.method==='HEAD')){
   // AIR-531: the HTTP status of a film permalink document follows what the page will say (404 absent, 410 retired, 409 conflict, 503/500 unavailable); the shell is the same.
   // ADR 0271: the Person document's status (and a redirect's location) is decided by its own module.

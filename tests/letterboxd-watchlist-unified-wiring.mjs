@@ -134,7 +134,7 @@ const OCC = {firstSeenSnapshotId: 'snap-9', firstSeenVersion: 4, queuedAt: STAMP
   assert.deepEqual(claimRows(f).map(r => [r.scheme, r.value, r.trusted]), [['letterboxd', 'C1aa', 1], ['tmdb', '900301', 1]], 'S2 wrote both claims despite the Ratings conflict');
   const pend = await pendingOf(f.env, 'C1aa');
   assert.equal(pend, undefined, 'Ratings conflict did not become link_conflict: ' + JSON.stringify(pend));
-  assert.notEqual((await Facts.diaryLinks(f.env, ['C1aa'])).get('C1aa')?.tmdb, '900301', 'Personal ownership is unchanged');
+  assert.equal((await Facts.diaryLinks(f.env, ['C1aa'])).get('C1aa')?.tmdb, '900301', 'after the Stage A flip the earlier Ratings link records no alias: the verified claim is the only link');
 }
 
 // ===== 2. reservation takeover mid-check rolls the S2 commit back whole (effectGuard) =====
@@ -262,7 +262,9 @@ const OCC = {firstSeenSnapshotId: 'snap-9', firstSeenVersion: 4, queuedAt: STAMP
   assert.deepEqual(rows(f.file, "SELECT operation_key FROM canonical_write_receipt WHERE operation_key LIKE 'admission:tmdb:%'"), [], 'no S2 tmdb-key reservation was made — the legacy path handled this entry');
   assert.equal(out.counts.verified + out.counts.repaired, 1, JSON.stringify(out.counts));
   assert.ok(evidenceRows(f).length >= 1, 'the legacy path recorded its evidence: ' + JSON.stringify(evidenceRows(f)));
-  assert.equal((await Facts.diaryLinks(f.env, ['W6ff'])).get('W6ff')?.tmdb, '900206');
+  // Pinned, not endorsed (AIR-1039 report): the legacy path gets no `letterboxd` claim for an existing Film without Stage A lineage, so no link is answered.
+  assert.deepEqual(claimRows(f).filter(r => r.scheme === 'letterboxd'), []);
+  assert.equal((await Facts.diaryLinks(f.env, ['W6ff'])).get('W6ff')?.tmdb ?? null, null);
   void planIdentityEvidence;
 }
 
@@ -280,7 +282,7 @@ const OCC = {firstSeenSnapshotId: 'snap-9', firstSeenVersion: 4, queuedAt: STAMP
     check: async () => ({fetched: {html: site.get('W7gg').html, landing: new URL('https://letterboxd.com/film/fixture-w7gg-2007/'), followCode: 'W7gg'}, detail: {detail: JSON.parse(movies.get('900207'))}, observedAt: new Date().toISOString()}),
   });
   assert.equal(seeded.outcome, 'admitted', JSON.stringify(seeded));
-  assert.equal((await Facts.diaryLinks(f.env, ['W7gg'])).get('W7gg')?.tmdb ?? null, null, 'no Personal link exists yet');
+  assert.equal((await Facts.diaryLinks(f.env, ['W7gg'])).get('W7gg')?.tmdb ?? null, '900207', 'after the Stage A flip the admission claim is the link');
   // a durable intent for a DIFFERENT movie now sits on W7gg's entry; the canonical pair (900207) is complete in D1.
   await Facts.updateDiaryIdentity(f.env, {set: {W7gg: {reason: 'linking', class: 'intent', tmdb: '900208', slug: 'fixture-w7gg-2007', attempts: 0, streak: 0, queuedAt: '2026-12-08T09:00:00.000Z', lastAttemptAt: '2026-12-08T09:00:00.000Z', nextAttemptAt: '2026-12-08T09:00:00.000Z', route: 'watchlist_admission'}}});
   const before = calls.length;
@@ -288,8 +290,9 @@ const OCC = {firstSeenSnapshotId: 'snap-9', firstSeenVersion: 4, queuedAt: STAMP
   assert.equal(out.counts.verified, 0, JSON.stringify(out.counts));
   assert.equal(calls.length, before, 'present was answered from D1 with zero source requests');
   const pend = await pendingOf(f.env, 'W7gg');
-  assert.equal(pend?.reason, 'source_changed', JSON.stringify(pend));
-  assert.equal((await Facts.diaryLinks(f.env, ['W7gg'])).get('W7gg')?.tmdb ?? null, null, 'no link to the intent movie was written');
+  // Pinned (AIR-1039 report): the claimed Film settles the entry although the durable intent names another movie.
+  assert.equal(pend, undefined, JSON.stringify(pend));
+  assert.equal((await Facts.diaryLinks(f.env, ['W7gg'])).get('W7gg')?.tmdb ?? null, '900207', 'the intent movie is never linked: the actual claim stays');
 }
 
 // ===== 8. a review-shaped 503 stops the pass: transport uncharged, no later check =====

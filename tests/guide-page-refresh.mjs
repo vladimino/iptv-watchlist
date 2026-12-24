@@ -10,7 +10,7 @@ const node = () => {
   const children = new Map();
   return {dataset: {}, style: {}, children: [], firstElementChild: null, textContent: '',
     querySelector(selector) {if (!children.has(selector)) children.set(selector, node()); return children.get(selector);},
-    querySelectorAll: () => [], setAttribute() {}, addEventListener() {}, insertBefore() {}, contains: () => false, focus() {}};
+    querySelectorAll: () => [], setAttribute() {}, removeAttribute() {}, addEventListener() {}, insertBefore() {}, contains: () => false, focus() {}};
 };
 const document = {hidden: false, activeElement: null, addEventListener() {}, createElement: () => ({content: {firstElementChild: node()}})};
 const window = {scrollY: 0, innerHeight: 800, location: {pathname: '/guide', href: 'https://x.test/guide?channel=a'}, history: {state: null, replaceState() {}},
@@ -19,6 +19,7 @@ const index = {state: 'complete', epoch: 'e', window: {fromMs: clock - 72 * 60 *
   films: [], channels: [{channelId: 'a', name: 'A', shows: []}]};
 let cardReads = 0, failIndex = false, failCards = false, painted = [];
 const fetch = async url => {
+  if (url === '/api/channel-favourites') return {ok: true, json: async () => ({contract: 'channel-favourites/1', items: []})};
   if (url.startsWith('/api/guide/cards')) {
     cardReads++;
     if (failCards) throw new Error('offline');

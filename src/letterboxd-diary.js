@@ -114,25 +114,54 @@ const LetterboxdDiary=(()=>{
    history.entries[group.key]=next;
   }
  }
- // ADR 0275 decision 3, run BEFORE mergeRows: a feed item whose key is not stored conflicts, and changes nothing, when its Film and date already have a `day:` entry, or when it is
- // a review item and they have any entry. A key stored under another Film conflicts too. A stored entry names its Film by `filmId`, or else by its lid.
+ const sameFilmAs=survivors=>{const film=id=>survivors.get(id)||id;return (entry,row)=>!!(entry.filmId&&row.filmId&&film(entry.filmId)===film(row.filmId))||!!row.lid&&entry.identity?.value===row.lid;};
+ // ADR 0292 section 5 (it changes ADR 0275 decision 3): a feed item with a new viewing id for a Film and date that have a `day:` entry takes one viewing over from it. The entry loses one
+ // and is removed at zero, so the count of that day stays as it was. Which of its rows the item is cannot be told, so their ratings are no longer attributed.
+ function takeOverFromDayEntry(entry,item={}){
+  if(entry?.keyBasis!=='identity_date')throw new TypeError('not a day entry');
+  const viewings=entry.viewings-1;
+  if(viewings<1)return null;
+  let rewatchRows=entry.rewatchRows??0,rewatchUnknownRows=entry.rewatchUnknownRows??0;
+  if(item.rewatch===true&&rewatchRows>0)rewatchRows--;
+  else if(rewatchUnknownRows>0)rewatchUnknownRows--;
+  rewatchRows=Math.min(rewatchRows,viewings);
+  rewatchUnknownRows=Math.min(rewatchUnknownRows,viewings-rewatchRows);
+  return {...entry,viewings,ratingAtEntry:null,ratingsAtEntry:Array(viewings).fill(null),rewatchRows,rewatchUnknownRows,rewatch:rewatchUnknownRows?'unknown':rewatchRows===viewings?true:rewatchRows===0?false:'unknown'};
+ }
+ // Run BEFORE mergeRows on the history being merged: every accepted new item takes over one viewing of a `day:` entry of its Film and date, when one is left.
+ function takeOverDayEntries(history,rows,survivors=new Map()){
+  const sameFilm=sameFilmAs(survivors);
+  for(const row of rows){
+   if(history.entries[row.key])continue;
+   const found=Object.entries(history.entries).find(([,entry])=>entry.keyBasis==='identity_date'&&entry.watchedDate===row.watchedDate&&sameFilm(entry,row));
+   if(!found)continue;
+   const rest=takeOverFromDayEntry(found[1],row);
+   if(rest)history.entries[found[0]]=rest;else delete history.entries[found[0]];
+  }
+ }
+ // ADR 0275 decision 3, run BEFORE mergeRows: a feed item whose key is not stored conflicts, and changes nothing, when it is a review item, its Film and date have an entry and no
+ // `day:` entry has a viewing left for it (its number is not verified to be a viewing id). A key stored under another Film conflicts too. A stored entry names its Film by `filmId`, or else by its lid.
  function feedConflicts(history,rows,survivors=new Map()){
-  const stored=Object.values(history.entries||{}),out=new Set();
-  const film=id=>survivors.get(id)||id;
-  const sameFilm=(entry,row)=>!!(entry.filmId&&row.filmId&&film(entry.filmId)===film(row.filmId))||!!row.lid&&entry.identity?.value===row.lid;
+  const stored=Object.values(history.entries||{}),out=new Set(),taken=new Map();
+  const sameFilm=sameFilmAs(survivors);
   for(const row of rows){
    const own=history.entries[row.key];
    if(own){if(own.filmId&&row.filmId&&!sameFilm(own,row))out.add(row.key);continue;}
    const same=stored.filter(entry=>entry.watchedDate===row.watchedDate&&sameFilm(entry,row));
-   if(same.some(entry=>entry.keyBasis==='identity_date')||row.review&&same.length)out.add(row.key);
+   const day=same.find(entry=>entry.keyBasis==='identity_date'&&(taken.get(entry)||0)<(entry.viewings||1));
+   if(day)taken.set(day,(taken.get(day)||0)+1);
+   else if(row.review&&same.length)out.add(row.key);
   }
   return out;
  }
- // ADR 0275 decision 6: the history is not empty and no viewing id of the feed is stored. Returns the dates of the hole, else null.
- function feedGap(history,rows){
+ // ADR 0275 decision 6: the history is not empty, no viewing id of the feed is stored and no item of it is a viewing a `day:` entry already holds (ADR 0292: the archive import
+ // stores such entries, and the read is continuous with them). Returns the dates of the hole, else null. `resolved` are the items with their Film.
+ function feedGap(history,rows,resolved=[],survivors=new Map()){
   const entries=Object.values(history?.entries||{});if(!entries.length||!rows.length)return null;
   const ids=new Set(rows.map(row=>row.viewingId).filter(Boolean));
   if(entries.some(entry=>entry.viewingId&&ids.has(String(entry.viewingId))))return null;
+  const sameFilm=sameFilmAs(survivors);
+  if(resolved.some(row=>entries.some(entry=>entry.keyBasis==='identity_date'&&entry.watchedDate===row.watchedDate&&sameFilm(entry,row))))return null;
   const dates=list=>list.map(item=>item.watchedDate).filter(Boolean).sort(),feed=dates(rows);
   return {lastStoredDate:dates(entries).at(-1)??null,feedOldestDate:feed[0]??null,feedNewestDate:feed.at(-1)??null};
  }
@@ -328,13 +357,14 @@ const LetterboxdDiary=(()=>{
      let rows=keyRows(resolved);firstRows=rows;
      const pageKeys=new Set(rows.map(row=>row.key)),observedAt=new Date(now).toISOString();
      mark('diary_history_merge','enter',{page});
-     gap=feedGap(await loadJSON(env,KEYS.history),parsed.rows);
+     gap=feedGap(await loadJSON(env,KEYS.history),parsed.rows,rows,survivors);
      counts.overflowSuspected=!!gap;
      if(gap&&onGap)await onGap(gap);
      let refused=new Set();
      const merged=await mergeStoredJSON(env,KEYS.history,emptyHistory(),history=>{
       refused=feedConflicts(history,rows,survivors);
       const accepted=rows.filter(row=>!refused.has(row.key)),fresh=accepted.filter(row=>!history.entries[row.key]);
+      takeOverDayEntries(history,accepted,survivors);
       mergeRows(history,accepted,[],observedAt,page,tally);
       for(const row of fresh)history.entries[row.key].filmId=row.filmId;
       return accepted.length?history:null;
@@ -381,6 +411,6 @@ const LetterboxdDiary=(()=>{
   }
   return body;
  }
- return {KEYS,enabled,feedUrl,parseFeed,feedConflicts,feedGap,keyRows,dayGroups,mergeRows,summarize,ratingEvidence,syncHistory,readHistory,loadHistory:env=>loadJSON(env,KEYS.history),
+ return {KEYS,enabled,feedUrl,parseFeed,feedConflicts,takeOverFromDayEntry,takeOverDayEntries,feedGap,keyRows,dayGroups,mergeRows,summarize,ratingEvidence,syncHistory,readHistory,loadHistory:env=>loadJSON(env,KEYS.history),
   cursorMigrated,joinProgress,mergeCursor,readCursor,putCursor,emptyState};
 })();

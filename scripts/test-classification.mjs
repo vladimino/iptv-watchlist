@@ -27,6 +27,8 @@ export const FILES={
  },
  "letterboxd-archive-import.mjs": {
   "suite": "core"
+ }, "letterboxd-archive-job.mjs": {
+  "suite": "core"
  },
  "letterboxd-archive-import-mutation.mjs": {
   "suite": "non-functional",
@@ -442,6 +444,12 @@ export const FILES={
   "suite": "core"
  },
  "person-catalog-shapes.mjs": {
+  "suite": "core"
+ },
+ "guide-activity.mjs": {
+  "suite": "core"
+ },
+ "guide-page-favourites.mjs": {
   "suite": "core"
  },
  "guide-page-model.mjs": {
@@ -958,6 +966,10 @@ export const FILES={
   "suite": "core",
   "note": "AIR-1096. The shared operator window v101 to v102 for numbered 0102 (owner favourite channels, assigned, not applied; 0101 must already be applied): pins and reference, status, one atomic apply, refusals before any write, lost-response classification."
  },
+ "channel-favourites.mjs": {
+  "suite": "core",
+  "note": "AIR-1097, ADR 0294. The favourite-channel routes of the built Worker on scratch sqlite: list, idempotent add and remove, guards, the typed 503 before migration 0102."
+ },
  "migration-0102-channel-favourite.mjs": {
   "suite": "core",
   "note": "AIR-1096. Numbered 0102 channel_favourite: refusals (version 100, missing contract, trigger or predecessor object, taken name, repeat), one empty STRICT table only, constraints, no downgrade. Assignment is not an apply GO."
@@ -1001,6 +1013,10 @@ export const FILES={
  "notification-api.mjs": {
   "suite": "core",
   "note": "AIR-1072, ADR 0291. The Notification Center routes of the built Worker: inert with the flag off, feed pages, unread count, merged Films, current availability, GET writes nothing, POST guards, read state and settings."
+ },
+ "notification-ui.mjs": {
+  "suite": "core",
+  "note": "AIR-1073, ADR 0291. The Notification Center UI against a mocked API: nothing drawn or written with the flag off, explicit read state, the two type settings, escaping, film.id links; the built Worker serves /notifications only with the flag on."
  },
  "anticipation-events.mjs": {
   "suite": "core",
@@ -3242,6 +3258,13 @@ export const FILES={
  "mcp-admin-actions.mjs": {
   "suite": "core"
  },
+ "mcp-admin-subjects.mjs": {
+  "suite": "core"
+ },
+ "mcp-admin-settings-actions.mjs": {
+  "suite": "core",
+  "note": "AIR-1091: the channel, Catalog Enrichment, identity-work and lid re-check actions of /mcp/site through the built Worker: browser parity, stale, expired and unauthorised calls change nothing."
+ },
  "mcp-admin-reads.mjs": {
   "suite": "core"
  },
@@ -3674,9 +3697,6 @@ export const FILES={
   "suite": "core"
  },
  "producer-outcome-0038-production.mjs": {
-  "suite": "core"
- },
- "producer-chain-operator.mjs": {
   "suite": "core"
  },
  "programme-freshness.mjs": {

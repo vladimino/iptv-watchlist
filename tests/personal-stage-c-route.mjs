@@ -25,10 +25,6 @@ function runRecord(over={}){
  return {schemaVersion:1,runId:'run-stage-c-1',trigger:'scheduled',state:'running',phase:'diary',lease:{step:null,expiresAt:null},slotKey:'2026-12-21T0430',startedAt:at,updatedAt:at,lastStepAt:null,finishedAt:null,closedAt:null,checkpoint:{diaryPagesRead:0,diaryNextPage:1,diaryMode:'incremental',removalChecked:0,legacyPagesLinked:0},pinned:{programmeRunId:null,removalPending:0},outcome:null,cause:null,interruptedPhase:null,diary:null,removal:null,isolation:null,lastStartAt:at,recent:[],...over};
 }
 
-function documentBody(file,key){
- const parts=rows(file,"SELECT body FROM ratings_document WHERE key='"+key+"' ORDER BY part");
- return parts.length?parts.map(row=>row.body).join(''):null;
-}
 
 {
  const built=fs.readFileSync('build.mjs','utf8');
@@ -39,20 +35,6 @@ function documentBody(file,key){
  assert.equal(/personal-diary-cutover/.test(built),false);
 }
 
-// Before the flip the route stays out of the way and the document writer still owns run.json.
-{
- const w=world({stageC:false});
- sql(w.file,WORKING);
- globalThis.PersonalStageC=PersonalStageC;
- globalThis.PersonalGuards=PersonalGuards;
- const marker=await PersonalStageC.stageCMarker(w.env);
- assert.equal(marker.authority,'legacy');
- const saved=await putOwned(w.env,RUN_KEY,null,{schemaVersion:1,runId:'legacy-run',state:'finished',phase:'done'});
- assert.ok(saved.saved);
- assert.ok(documentBody(w.file,RUN_KEY));
- assert.equal(one(w.file,'SELECT COUNT(*) AS n FROM personal_sync_run').n,0);
-}
-
 // C open, column absent: writes fail closed and do not fall back to the fenced document.
 {
  const w=world();
@@ -60,7 +42,6 @@ function documentBody(file,key){
  let failed=null;
  try{await putOwned(w.env,RUN_KEY,null,runRecord());}catch(error){failed=error;}
  assert.equal(failed?.code,'ratings_domain_unavailable');
- assert.equal(documentBody(w.file,RUN_KEY),null);
  assert.equal(one(w.file,'SELECT COUNT(*) AS n FROM personal_sync_run').n,0);
 }
 
@@ -73,7 +54,6 @@ function documentBody(file,key){
  const first=runRecord();
  const saved=await putOwned(w.env,RUN_KEY,null,first);
  assert.ok(saved.saved,JSON.stringify(saved));
- assert.equal(documentBody(w.file,RUN_KEY),null);
  const stored=one(w.file,"SELECT run_id,state,working_json FROM personal_sync_run WHERE run_id='run-stage-c-1'");
  assert.equal(stored.state,'running');
  assert.equal(JSON.parse(stored.working_json).slotKey,'2026-12-21T0430');
@@ -84,7 +64,6 @@ function documentBody(file,key){
  const next=await putOwned(w.env,RUN_KEY,read.etag,leased);
  assert.ok(next.saved);
  assert.equal((await readRatingsRun(w.env)).value.lease.step,'step-1');
- assert.equal(documentBody(w.file,RUN_KEY),null);
  const stale=await putOwned(w.env,RUN_KEY,read.etag,{...leased,updatedAt:'2026-12-21T03:30:02.000Z'});
  assert.equal(stale.saved,null);
  assert.equal(stale.refused,true);
@@ -103,7 +82,6 @@ function documentBody(file,key){
  assert.ok(started.saved);
  assert.equal(one(w.file,"SELECT state FROM personal_sync_run WHERE run_id='imported-run'").state,'error');
  assert.equal(JSON.parse(one(w.file,"SELECT working_json FROM personal_sync_run WHERE run_id='run-stage-c-2'").working_json).slotKey,'2026-12-21T0430');
- assert.equal(documentBody(w.file,RUN_KEY),null);
 }
 
 // Executor and diary identity write I5b rows. The executor fence follows the row revision.
@@ -115,12 +93,10 @@ function documentBody(file,key){
  const saved=await putOwned(w.env,EXECUTOR_KEY,null,executor);
  assert.ok(saved.saved);
  assert.equal(one(w.file,'SELECT mode,rev FROM personal_executor WHERE id=1').mode,'external');
- assert.equal(documentBody(w.file,EXECUTOR_KEY),null);
  const diary={schemaVersion:1,films:{Ab12:{reason:'linking',class:'intent',attempts:0,streak:0,queuedAt:'2026-12-21T03:30:00.000Z',slug:'a-film'}},backlog:{}};
  const diarySaved=await putOwned(w.env,DIARY_KEY,null,diary);
  assert.ok(diarySaved.saved,JSON.stringify(diarySaved));
  assert.equal(one(w.file,"SELECT reason FROM personal_diary_identity WHERE lid='Ab12'").reason,'linking');
- assert.equal(documentBody(w.file,DIARY_KEY),null);
  // AIR-1008: removing the last entry commits a table with no row. That is a saved write, so the caller does not repeat it and report a conflict.
  const emptied=await putOwned(w.env,DIARY_KEY,diarySaved.saved.etag,{schemaVersion:1,films:{},backlog:{}});
  assert.ok(emptied.saved,JSON.stringify(emptied));
@@ -149,7 +125,6 @@ function documentBody(file,key){
 {
  const w=world({stageCState:'held'});
  sql(w.file,WORKING);
- sql(w.file,"INSERT INTO ratings_document (key,part,body,etag,updated_at) VALUES ('"+RUN_KEY+"',0,'{\"runId\":\"frozen\"}','abc','2026-12-21T00:00:00.000Z');");
  globalThis.PersonalStageC=PersonalStageC;
  let failed=null;
  try{await readOwned(w.env,RUN_KEY);}catch(error){failed=error;}
@@ -163,18 +138,15 @@ function documentBody(file,key){
  const saved=await putOwned(w.env,RUN_KEY,null,runRecord());
  assert.equal(saved.saved,null);
  assert.equal(saved.refused,true);
- assert.equal(documentBody(w.file,RUN_KEY),null);
 }
 
 // G5: a recorded C flip with no Worker route does not read a planted frozen C document.
 {
  const w=world();
  delete globalThis.PersonalStageC;
- sql(w.file,"INSERT INTO ratings_document (key,part,body,etag,updated_at) VALUES ('"+RUN_KEY+"',0,'{\"runId\":\"frozen\"}','abc','2026-12-21T00:00:00.000Z');");
  let failed=null;
  try{await readOwned(w.env,RUN_KEY);}catch(error){failed=error;}
  assert.equal(failed?.code,'ratings_domain_unavailable');
- assert.equal(documentBody(w.file,RUN_KEY),'{"runId":"frozen"}');
 }
 
 const CANDIDATES_SQL=fs.readFileSync('migrations/staged/personal-import-chunk-candidates.sql','utf8');
@@ -185,10 +157,6 @@ const MANIFEST_KEY='letterboxd/imports/documents-manifest.json';
 {
  const w=world();
  sql(w.file,WORKING);
- sql(w.file,"INSERT INTO ratings_document (key,part,body,etag,updated_at) VALUES ('letterboxd/ratings/migration.json',0,'{\"dead\":true}','abc','2026-12-21T00:00:00.000Z');");
- sql(w.file,"INSERT INTO ratings_document (key,part,body,etag,updated_at) VALUES ('letterboxd/imports/"+SHA+"/chunks/0.intent.json',0,'{\"dead\":true}','abc','2026-12-21T00:00:00.000Z');");
- sql(w.file,"INSERT INTO ratings_document (key,part,body,etag,updated_at) VALUES ('letterboxd/imports/"+SHA+"/chunks/0.candidates.json',0,'{\"dead\":true}','abc','2026-12-21T00:00:00.000Z');");
- sql(w.file,"INSERT INTO ratings_document (key,part,body,etag,updated_at) VALUES ('"+RUN_KEY+"',0,'{\"runId\":\"frozen\"}','abc','2026-12-21T00:00:00.000Z');");
  globalThis.PersonalStageC=PersonalStageC;
  const migration=await readOwned(w.env,'letterboxd/ratings/migration.json');
  assert.equal(migration.value,null);
@@ -215,7 +183,6 @@ function docsAdapter(){
 {
  const w=world({stageCState:'held'});
  sql(w.file,WORKING);
- sql(w.file,"INSERT INTO ratings_document (key,part,body,etag,updated_at) VALUES ('letterboxd/imports/"+SHA+"/rated-candidates.json',0,'{\"schemaVersion\":1}','abc','2026-12-21T00:00:00.000Z');");
  globalThis.PersonalStageC=PersonalStageC;
  let failed=null;
  try{await listAdmissionArchives(w.env,10);}catch(error){failed=error;}
@@ -231,7 +198,6 @@ function docsAdapter(){
  globalThis.RatingsD1=RatingsD1;
  globalThis.LetterboxdAdmissionAuthority=LetterboxdAdmissionAuthority;
  await PersonalControl.publishDocumentsManifest(w.env,{keys:[`letterboxd/imports/${'c'.repeat(64)}/rated-candidates.json`]});
- assert.equal(documentBody(w.file,MANIFEST_KEY),null);
  const Docs=docsAdapter();
  const key=`letterboxd/imports/${SHA}/rated-candidates.json`;
  const written=await Docs.casDocument(w.env,key,{schemaVersion:1,archiveSha256:SHA,generatedAt:'2026-12-21T03:30:00.000Z',revision:0,candidates:{},checkpoint:{cursor:null,stopped:null}},current=>{
@@ -241,7 +207,6 @@ function docsAdapter(){
  });
  assert.equal(written.changed,true,JSON.stringify(written));
  assert.equal(one(w.file,"SELECT state FROM personal_rated_candidate WHERE archive_sha256='"+SHA+"' AND code='Ab12'").state,'pending');
- assert.equal(documentBody(w.file,key),null);
 }
 
 // Candidates write fails closed without the staged table, then lands on the staged carrier.
@@ -262,7 +227,6 @@ function docsAdapter(){
  const saved=await Docs.casDocument(w.env,key,null,()=>body);
  assert.equal(saved.changed,true,JSON.stringify(saved));
  assert.equal(one(w.file,"SELECT items_hash FROM personal_import_chunk_candidates WHERE archive_sha256='"+SHA+"' AND chunk_no=0").items_hash,'b'.repeat(64));
- assert.equal(documentBody(w.file,key),null);
  const read=await Docs.readDocument(w.env,key);
  assert.equal(read.value.itemsHash,'b'.repeat(64));
 }
@@ -290,8 +254,6 @@ function docsAdapter(){
  assert.equal(one(w.file,"SELECT COUNT(*) AS n FROM personal_import_intent WHERE archive_sha256='"+SHA+"' AND chunk_no=0").n,1);
  assert.equal(one(w.file,"SELECT state FROM personal_import_chunk_item WHERE archive_sha256='"+SHA+"' AND chunk_no=0 AND lid='lidA'").state,'applied');
  assert.equal(one(w.file,"SELECT COUNT(*) AS n FROM personal_import_receipt WHERE archive_sha256='"+SHA+"' AND chunk_no=0").n,1);
- assert.equal(documentBody(w.file,'letterboxd/imports/'+SHA+'/chunks/0.intent.json'),null);
- assert.equal(documentBody(w.file,'letterboxd/imports/'+SHA+'/chunks/0.receipt.json'),null);
  assert.equal(one(w.file,"SELECT value FROM personal_fact WHERE film_id='film:a' AND kind='rating'").value,4);
  const replay=await Facts.commitBaselineChunk(w.env,{origin,chunk:0,items});
  assert.equal(replay.replay,true);

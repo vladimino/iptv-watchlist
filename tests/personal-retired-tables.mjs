@@ -24,7 +24,7 @@ for(const name of fs.readdirSync(new URL('../migrations/',import.meta.url)).filt
 run("UPDATE ratings_domain_authority SET mode='d1',cutover='open' WHERE id=1;");
 const d1=d1Standin(file),env={RATINGS_DB_REQUIRED:'on'};
 assert.equal((await readRatingsAuthority(d1,env)).ready,true);
-run('DROP TABLE ratings_view;DROP TABLE ratings_document;');
+run('DROP TABLE IF EXISTS ratings_view;DROP TABLE IF EXISTS ratings_document;');
 assert.equal((await readRatingsAuthority(d1,env)).ready,true,'the Ratings domain does not depend on the retired tables');
 // The handover proof and its fence run without the tables: only an open Stage C proves anything.
 run("INSERT INTO watchlist_authority VALUES (1,'d1',1,'open') ON CONFLICT(id) DO UPDATE SET mode='d1',generation=1,writes='open';");
@@ -45,7 +45,7 @@ await assert.rejects(readRatingsAuthority(d1,env),error=>error.code==='ratings_d
  await importFixtures(bucket,catalog);
  const store=path.join(dir,'local.sqlite'),db=d1Standin(store),local={BUCKET:bucket,DB:db,RATINGS_DB_REQUIRED:'on'};
  await installLocalD1(local,{catalog});
- await db.prepare('DROP TABLE ratings_view').run();
+ await db.prepare('DROP TABLE IF EXISTS ratings_view').run();
  const frozen={'movie-1':{actualRating:1,watched:false,watchlist:false,fingerprintHash:'h'}};
  assert.deepEqual(await overlayView(local,frozen),{'movie-1':{fingerprintHash:'h'}},'the frozen personal fields are dropped');
  assert.deepEqual(await viewItems(local,['movie-1'],frozen),{'movie-1':{fingerprintHash:'h'}});
@@ -64,7 +64,7 @@ await assert.rejects(readRatingsAuthority(d1,env),error=>error.code==='ratings_d
  assert.equal(aggregate.body.predictions.coverage.status!==undefined,true,'the coverage read did not need the view table');
  assert.notEqual(aggregate.body.predictions.status,'unavailable');
  // AIR-1039: with the flip recorded the aggregate reads neither table. The Personal scope is absent from this module import, so a stand-in names the relational answer.
- await db.prepare('DROP TABLE ratings_document').run();
+ await db.prepare('DROP TABLE IF EXISTS ratings_document').run();
  globalThis.PersonalStageA={aggregatePersonal:async()=>({status:'present',source:'d1:personal',token:null})};
  try{
   const flipped=await readFilmAggregate(local,'movie-1');

@@ -192,19 +192,15 @@ const claim=(scheme,value)=>({scheme,value});
 // ---- E  dormancy ----
 {
  // nothing imports the modules: not the Worker, not another source file, not the build
- for(const file of fs.readdirSync('src').filter(name=>name.endsWith('.js')&&!/^personal-/.test(name))){
+ for(const file of fs.readdirSync('src').filter(name=>name.endsWith('.js')&&!/^personal-/.test(name)&&name!=='letterboxd-archive-job.js')){ // AIR-1078 (ADR 0292): the archive import job uses the set-based fact writer
   assert.ok(!/personal-facts|personal-reassignment/.test(fs.readFileSync('src/'+file,'utf8')),file+' does not import the Personal modules');
  }
  for(const file of ['scripts/bundle-scope.mjs','src/worker.js'])assert.ok(!/personal-facts|personal-reassignment|personal_fact|personal_stage/.test(fs.readFileSync(file,'utf8')),file);
  assert.match(fs.readFileSync('build.mjs','utf8'),/personal-facts\.js/);
- // the REAL Worker bundle holds none of the Personal fact objects or code. One deliberate exception since AIR-840: the
- // legacy slice fence in ratings-d1 names `personal_stage` (its catalogue probe and in-batch guard); it reads no Personal
- // fact and activates nothing, and the fence text below is pinned to that one statement shape.
  const WB=workerBundle();
  const bundle=fs.readFileSync(WB.index,'utf8');
  for(const name of ['personal_reassignment','personal_displaced','personal_reassignment_item','mergePersonalRows','splitPersonalRows'])assert.ok(!bundle.includes(name),'the bundle does not contain '+name);
  assert.ok(bundle.includes('const PersonalStageA='),'the Stage A route is in the bundle');
- assert.ok(bundle.includes("UPDATE ratings_domain_cas SET ok=CASE WHEN NOT EXISTS (SELECT 1 FROM personal_stage WHERE stage=? AND flip_generation IS NOT NULL) THEN 1 ELSE 0 END WHERE id=1"),'the bundle carries only the slice fence statement for personal_stage');
  // the retained comparator is still in the bundle exactly where it was (the module reads it, it does not copy or move it)
  assert.ok(bundle.includes('function compareObservations(a,b)')&&bundle.includes('function applyObservation(record,fact,incoming'));
  assert.deepEqual(fs.readdirSync('migrations').filter(name=>/personal/i.test(name)).sort(),['0073_personal_facts_g1_candidate.sql','0089_personal_sync_run_working.sql','0090_personal_import_chunk_candidates.sql','0093_personal_stage_c_fields.sql'],'the numbered Personal migrations are G1 plus the Stage C carriers 0089, 0090 and 0093');

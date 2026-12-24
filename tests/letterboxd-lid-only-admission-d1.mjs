@@ -289,13 +289,6 @@ const pending=(file,id,key,next,target='film:lb:Ab1')=>sqlite(file,"INSERT INTO 
 // ===== 7. the fence of a lid-only admission is the recorded Stage A flip (ADR 0274, AIR-1039) =====
 {
  const flippedLinks=NO_LINKS;
- // a frozen document still names a movie alias for the lid: it judges nothing
- const file=fresh();
- sqlite(file,"INSERT INTO ratings_document (key,part,body,etag,updated_at) VALUES ('"+LINKS_KEY+"',0,'{\"letterboxd:Ab1\":\"tmdb-603\",\"tmdb:603\":\"tmdb-603\"}','"+sha('1')+"','"+STAMP+"')");
- assert.equal((await run(file,'Ab1',{extra:{links:flippedLinks}})).out.outcome,'admitted_lid_only');
- // nothing on this path reads the retired documents table
- const bare=fresh();sqlite(bare,'DROP TABLE ratings_document;');
- assert.equal((await run(bare,'Ab1',{extra:{links:flippedLinks}})).out.outcome,'admitted_lid_only');
  // without a recorded flip, and with a held stage, the fence refuses the whole batch
  for(const setup of ['',STAGE_A_OPEN_SQL+"UPDATE personal_stage SET state='held' WHERE stage='A';"]){
   const other=fresh('d1',{flip:false});if(setup)sqlite(other,setup);
