@@ -174,6 +174,15 @@ export function slotEventPayloads(slot, {ratings, watchlist, closedAt, pub = nul
     watchlist: {at: watchlistAt, payload: fitPayload({type: 'watchlist', slot: slot.key, status: WATCHLIST_STATUS[wOutcome] || 'error', outcome: wOutcome, at: watchlistAt, snapshotVersion: watchlist?.snapshotVersion ?? null, lastSuccessAt: watchlist?.lastSuccessAt ?? null, total: watchlist?.total ?? null, baseline: watchlist?.baseline === true, added, removed, addedCount, removedCount, reason: watchlist?.reason ? String(watchlist.reason).slice(0, 60) : null, block: boundedBlock(watchlist?.block)})}
   };
 }
+// AIR-1108: an event is news. A phase that succeeded and changed nothing writes no Event; its carrier row is still written, born `delivered` (the status reads its payload and nothing is owed).
+// Anything that is not a clean success (warning, error, interruption, a missed or disabled slot, a first baseline, an incomplete or gapped Diary, a failed reconciliation or slot) stays news.
+export function slotEventNews(type, {payload, ratings, reconciliation, failureCode}) {
+  if (!['success', 'noop'].includes(payload.status) || payload.reason || payload.block || failureCode) return true;
+  if (type === 'watchlist') return !!(payload.baseline || payload.addedCount || payload.removedCount || payload.added?.length || payload.removed?.length);
+  if (reconciliation === 'error' || ratings?.interruption) return true;
+  const {state, cause, diary, removal, details, detailsDropped, contractDropped} = payload;
+  return !!(state !== 'finished' || cause || !diary || ratings?.event?.feed_gap || details || detailsDropped || contractDropped || diary.added || diary.updated || diary.written || diary.conflicts || removal?.rated || removal?.resolved);
+}
 async function readSlotPub(env, slotKey) {
   if (typeof readPublicationSchema !== 'function') return null;
   const verdict = await readPublicationSchema(env);
@@ -299,6 +308,7 @@ export async function closeSlot(env, slot, {status, ratings, watchlist, reconcil
   const writeId = uuid();
   const db = dbOf(env);
   const statements = [];
+  const news = Object.fromEntries(['ratings', 'watchlist'].map(type => [type, slotEventNews(type, {payload: payloads[type].payload, ratings, reconciliation, failureCode})]));
   if (guarded) statements.push(fenceGuard(env, epoch));
   statements.push(db.prepare("UPDATE letterboxd_slot SET status = ?, phase = 'done', ratings_outcome = ?, ratings_at = ?, watchlist_outcome = ?, watchlist_at = ?, watchlist_summary = ?, reconciliation_outcome = ?, failure_code = ?, closed_at = ?, updated_at = ?, revision = revision + 1, write_id = ? WHERE slot_key = ? AND revision = ? AND closed_at IS NULL")
     .bind(status, ratings?.outcome || 'error', payloads.ratings.at, watchlist?.outcome || 'error', payloads.watchlist.at, JSON.stringify(bounded({snapshotVersion: watchlist?.snapshotVersion ?? null, lastSuccessAt: watchlist?.lastSuccessAt ?? null, addedCount: payloads.watchlist.payload.addedCount, removedCount: payloads.watchlist.payload.removedCount, total: watchlist?.total ?? null, admission: admissionSummary(watchlist?.admission), facts: watchlist?.facts && typeof watchlist.facts === 'object' ? {drained: watchlist.facts.drained === true, ...(watchlist.facts.code ? {code: String(watchlist.facts.code).slice(0, 60)} : {})} : null})), reconciliation, failureCode, closedAt, closedAt, writeId, slot.key, slot.revision));
@@ -314,6 +324,7 @@ export async function closeSlot(env, slot, {status, ratings, watchlist, reconcil
   if (!d1Events) {
     if (legacyAuthority.proof !== 'not_installed') statements.unshift(fenceStatement(env, legacyBatchCondition(legacyAuthority)));
     for (const type of ['ratings', 'watchlist']) {
+      if (!news[type]) { statements.push(db.prepare(D1_CARRIER_SQL).bind(slot.key, type, slotEventKey(slot.key, type), payloads[type].at, JSON.stringify(payloads[type].payload), closedAt, slot.key, writeId)); continue; }
       statements.push(db.prepare("INSERT INTO letterboxd_slot_event (slot_key, type, event_key, at, payload_json, status, attempts, next_retry_at, delivered_at) SELECT ?, ?, ?, ?, ?, 'pending', 0, NULL, NULL WHERE EXISTS (SELECT 1 FROM letterboxd_slot WHERE slot_key = ? AND write_id = ?)")
         .bind(slot.key, type, slotEventKey(slot.key, type), payloads[type].at, JSON.stringify(payloads[type].payload), slot.key, writeId));
     }
@@ -323,7 +334,7 @@ export async function closeSlot(env, slot, {status, ratings, watchlist, reconcil
     // The slot compare-and-swap must change exactly one row, else nothing of this batch may commit (an Event for a slot this call did not close would be a lie).
     statements.push(db.prepare(WITNESS).bind());
     const plans = [];
-    for (const type of ['ratings', 'watchlist']) plans.push(await d1Events.planEventInsert(env, slotEventOfD1(slot.key, type, payloads[type])));
+    for (const type of ['ratings', 'watchlist']) if (news[type]) plans.push(await d1Events.planEventInsert(env, slotEventOfD1(slot.key, type, payloads[type])));
     for (const plan of plans) statements.push(...plan.statements);
     for (const type of ['ratings', 'watchlist']) {
       statements.push(db.prepare(D1_CARRIER_SQL).bind(slot.key, type, slotEventKey(slot.key, type), payloads[type].at, JSON.stringify(payloads[type].payload), closedAt, slot.key, writeId), db.prepare(WITNESS).bind());

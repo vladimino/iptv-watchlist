@@ -142,13 +142,16 @@ assert.deepEqual(gets,[CP],'an idle firing reads only the checkpoint');
 // 3. Overlapping or repeated firing on the same day is the same no-op.
 await daily('2026-11-16T03:24:00Z');assert.deepEqual(puts,[]);assert.deepEqual(fetches,[]);
 
-// 4. Next Sunday: the held no-poster verdict is not due (90 days), a new week sweeps with zero due and still reports once.
+// 4. Next Sunday: the held no-poster verdict is not due (90 days), a new week sweeps with zero due: not news (AIR-1108), no Event and nothing owed.
 puts=[];fetches=[];
 await daily('2026-11-22T03:24:00Z');
 assert.deepEqual(fetches,[],'a held verdict and a remembered mismatch cost no TMDB request');
-assert.equal(cpPuts(),2);assert.equal(eventKeys().length,2,'one report per week, even with nothing due');
+assert.equal(cpPuts(),1,'the result only: there is nothing to acknowledge');assert.equal(eventKeys().length,1,'no report for a week with nothing found');
+assert.equal(cp().status,'completed');assert.ok(cp().outbox.every(e=>e.deliveredAt),'nothing owed');
 assert.ok(!puts.includes(LIVE)&&!puts.includes(COPY)&&!puts.includes(NEG),'no domain write for a zero-due week');
-assert.equal(records.get(eventKeys()[0].replace(/.*/,k=>k)).final,true);
+assert.equal(records.get(eventKeys()[0]).final,true);
+// an idle replay the next day neither creates nor owes one
+puts=[];await daily('2026-11-23T03:24:00Z');assert.deepEqual(puts,[]);assert.equal(eventKeys().length,1);
 
 // 5. A due verdict (90..97 days later) is checked on the weekly cadence and a poster that appeared is hydrated.
 {
@@ -177,6 +180,15 @@ const realNow=Date.now;
  assert.deepEqual(keys.map(k=>records.get(k).id).sort(),['catalog_posters-2026-11-15-deferred','catalog_posters-2026-11-15-final']);
  assert.equal(records.get(LIVE).tmdb_1.poster,POSTER+'/one.jpg');
 }
+
+// 6b. AIR-1108: a week that published a deferred warning still publishes its final, even with nothing hydrated.
+seed({tmdb_3:film('tmdb_3',3)});tmdb=TMDB();
+records.set(LEASE,{id:'discovery',expiresAt:Date.now()+3600000});etags.set(LEASE,'l1');
+await daily('2026-11-15T03:24:00Z');assert.equal(eventKeys().length,1);
+records.delete(LEASE);etags.delete(LEASE);
+await daily('2026-11-16T03:24:00Z');
+assert.equal(cp().status,'completed');assert.equal(cp().summary.hydrated,0);
+assert.deepEqual(eventKeys().map(k=>records.get(k).id).sort(),['catalog_posters-2026-11-15-deferred','catalog_posters-2026-11-15-final']);
 
 // 7. 429 with Retry-After: no no-poster verdict is stored, the resume waits for the TMDB time, and a due firing before it stays idle.
 seed(catalog());tmdb=TMDB();tmdb[3]=()=>new Response('slow',{status:429,headers:{'Retry-After':'172800'}});
@@ -227,7 +239,7 @@ seed(catalog());tmdb=TMDB();failEventPuts=1;
 await daily('2026-11-15T03:24:00Z');assert.equal(eventKeys().length,0);
 failEventPuts=0;
 await daily('2026-11-22T03:24:00Z');
-assert.deepEqual(eventKeys().map(k=>records.get(k).id).sort(),['catalog_posters-2026-11-15-final','catalog_posters-2026-11-22-final'],'last week report was delivered before the rotation and nothing disappeared');
+assert.deepEqual(eventKeys().map(k=>records.get(k).id).sort(),['catalog_posters-2026-11-15-final'],'last week report was delivered before the rotation and nothing disappeared; the zero-result week adds none');
 
 // 13. A full undelivered outbox stops new work and never asks TMDB; a corrupt checkpoint does the same.
 seed(catalog());tmdb=TMDB();

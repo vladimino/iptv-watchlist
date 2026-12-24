@@ -110,6 +110,12 @@ const LetterboxdRatings=(()=>{
  // to a day). Only when more than EVENT_PENDING_MAX outcomes are owed at once (two months of daily runs with the Events Log
  // unreachable) is the oldest discarded, and `eventsDropped` on the run record counts it, so the loss is visible.
  const EVENT_PENDING_MAX=60,EVENT_RETRY_BASE_MS=15*MIN_MS,EVENT_RETRY_MAX_MS=24*60*MIN_MS;
+ // AIR-1108: an event is news. A run that finished cleanly and changed nothing has nothing to report; an error, an interruption, a diary that was off or gapped, and any counted change stay.
+ function ratingsNews(event){
+  if(!event||event.state!=='finished'||event.cause||event.feed_gap||event.details||!event.diary)return true;
+  const {diary,removal}=event;
+  return !!(diary.added||diary.updated||diary.written||diary.conflicts||removal?.rated||removal?.resolved);
+ }
  function ratingsEventOf(run,{slotOwned=false}={}){
   if(!run?.runId||!EVENT_STATES.includes(run.state))return null;
   // AIR-570 / ADR 0186: a run started by a Letterboxd Sync slot reports through the slot's own `ratings` Event (the slot outbox), never through this pipeline: one Event source, no duplicate.
@@ -122,7 +128,7 @@ const LetterboxdRatings=(()=>{
   const unknownRun=run.state==='unknown',diaryKnown=!unknownRun||(!!run.diary?.counts&&!!run.diary?.facts),removalKnown=!unknownRun||!!(run.removal?.settled||run.removal?.lookup);
   // Removal counters do not overlap: `rated` counts removed films whose rating was found in this run (by Diary or by a member-page
   // lookup), `resolved` counts removal references of the Events Log that were settled with a rating (including films rated earlier).
-   return {id:run.runId+'-ratings',type:'ratings',at:new Date(ended).toISOString(),runId:run.runId,trigger:run.trigger==='manual'?'manual':'scheduled',state:run.state,cause,
+   const event={id:run.runId+'-ratings',type:'ratings',at:new Date(ended).toISOString(),runId:run.runId,trigger:run.trigger==='manual'?'manual':'scheduled',state:run.state,cause,
    ...(Number(run.publicationMode)===2?{pub:2}:{}),
    coverage:diary?.historicalCoverage==='incomplete'?'recent_window':null,
    ...(unknownRun&&['diary','removal'].includes(run.interruptedPhase)?{interruptedPhase:run.interruptedPhase}:{}),
@@ -130,6 +136,8 @@ const LetterboxdRatings=(()=>{
    ...(diary?.feedGap?{feed_gap:diary.feedGap}:{}),
    removal:removalKnown?{pending:n(run.pinned?.removalPending),checked:n(lookup.checked),rated:n(diary?.removalResolved)+n(lookup.rated),resolved:n(run.removal?.settled?.resolved)}:null,
    ...detailsOf(run)};
+  // A slot's run is always handed to the slot, which decides for itself (`slotEventNews` in letterboxd-sync.js). A standalone run with no news owes nothing.
+  return slotOwned||ratingsNews(event)?event:null;
  }
  // AIR-393: optional `details`, only for the films this run changed. Absent for a run that changed none (or one recorded before this
  // field): the event is then the short summary it always was.

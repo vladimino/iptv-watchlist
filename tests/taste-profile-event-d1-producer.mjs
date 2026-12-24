@@ -16,6 +16,7 @@ import * as Publication from '../src/event-publication.js';
 import * as PredictionD1 from '../src/prediction-d1.js';
 import * as PredictionAux from '../src/prediction-aux-d1.js';
 import * as T from '../src/taste-profile-event-d1.js';
+import {readOwedCensus} from '../src/events-owed-census.js';
 
 for(const name of ['admittedPubMode','commitPublishedPayload','indexPublishedEvent','readPublicationSchema','publicationAdmits'])globalThis[name]=Publication[name];
 const count=(file,where='1=1')=>Number(sql(file,`SELECT count(*) AS n FROM event_record WHERE ${where}`)[0].n);
@@ -61,7 +62,7 @@ for(const mode of ['r2','d1']){
  const {file,env}=producerWorld(mode);
  const readLive=liveReader(mode);
  const first=await put(env,mode,{version:1});assert.equal(first.status,200,mode+' v1 '+JSON.stringify(first.data));
- const second=await put(env,mode,{version:2,changeImpact:{impactSchemaVersion:1,from:{version:1,profileHash:first.data.profileHash},scope:'identity',changedFields:[],selectors:[]}});assert.equal(second.status,200,mode+' v2 '+JSON.stringify(second.data));
+ const second=await put(env,mode,{version:2,profile:{...profile,calibration:'Changed calibration'},changeImpact:{impactSchemaVersion:1,from:{version:1,profileHash:first.data.profileHash},scope:'global',changedFields:['calibration'],selectors:[]}});assert.equal(second.status,200,mode+' v2 '+JSON.stringify(second.data));
  const live=await readLive(env);
  assert.equal(live.version,2,mode+': the pointer serves the committed v2');
  assert.equal(live.tasteProfileEventExpected,true,mode+': the producer wrote the marker on the version it committed');
@@ -74,20 +75,20 @@ for(const mode of ['r2','d1']){
  const stored=events(file);
  assert.equal(stored.length,1);assert.equal(stored[0].id,'taste-profile-2');assert.equal(stored[0].occurred_at,live.updatedAt);
  const legacy=T.legacyEventOf(live);
- assert.deepEqual(JSON.parse(stored[0].details),{changedFields:[],fromVersion:1,scope:'identity',toVersion:2});
- assert.equal(legacy.fromVersion,1);assert.equal(legacy.scope,'identity');
+ assert.deepEqual(JSON.parse(stored[0].details),{changedFields:['calibration'],fromVersion:1,scope:'global',toVersion:2});
+ assert.equal(legacy.fromVersion,1);assert.equal(legacy.scope,'global');
  assert.ok(!/profileHash|SECRET|Letterboxd half-star/.test(stored[0].details),'no profile content');
 
  // a stale or forged snapshot (same version and hash, different Event-bearing fields) cannot change the Event: the live record wins
  const {file:f2,env:e2}=producerWorld(mode);
- await put(e2,mode,{version:1});await put(e2,mode,{version:2,changeImpact:{impactSchemaVersion:1,from:{version:1,profileHash:first.data.profileHash},scope:'identity',changedFields:[],selectors:[]}});
+ await put(e2,mode,{version:1});await put(e2,mode,{version:2,profile:{...profile,calibration:'Changed calibration'},changeImpact:{impactSchemaVersion:1,from:{version:1,profileHash:first.data.profileHash},scope:'global',changedFields:['calibration'],selectors:[]}});
  switchEventsToD1(f2);
  const liveHere=await liveReader(mode)(e2);
  const forged={...liveHere,updatedAt:'2020-01-01T00:00:00.000Z',changeImpact:{scope:'global',changedFields:['pace']},lineage:[{version:7},{version:2}]};
  const forgedOut=await T.publishTasteProfileEvent(e2,forged,{readLive:liveReader(mode)});
  assert.equal(forgedOut.recorded,true);assert.equal(forgedOut.snapshotDiffered,true,mode+': the difference is reported');
  const forgedRow=events(f2)[0];
- assert.deepEqual([forgedRow.occurred_at,JSON.parse(forgedRow.details)],[liveHere.updatedAt,{changedFields:[],fromVersion:1,scope:'identity',toVersion:2}],mode+': only the live body made the Event');
+ assert.deepEqual([forgedRow.occurred_at,JSON.parse(forgedRow.details)],[liveHere.updatedAt,{changedFields:['calibration'],fromVersion:1,scope:'global',toVersion:2}],mode+': only the live body made the Event');
  assert.equal(count(f2),1);
 
  // same version and hash, but the LIVE version is historical (no marker): the supplied snapshot's marker cannot make it owed
@@ -102,6 +103,22 @@ for(const mode of ['r2','d1']){
  const notOwed=await T.publishTasteProfileEvent(e3,stale,{readLive:liveHistorical});
  assert.deepEqual([notOwed.recorded,notOwed.outcome,notOwed.reason],[false,'not_owed','taste_event_not_expected'],mode);
  assert.equal(count(f3),0,mode+': no Event for a version the live record does not owe');
+}
+
+// ---- AIR-1108: a version that changed no content owes no Event: the legacy producer, the D1 adapter and the owed census agree --------------------------------------------------------------------
+for(const mode of ['r2','d1']){
+ const {file,env}=producerWorld(mode);
+ const first=await put(env,mode,{version:1});
+ const before=[...objects.keys()].filter(key=>key.startsWith('events/')).length;
+ const request={version:2,changeImpact:{impactSchemaVersion:1,from:{version:1,profileHash:first.data.profileHash},scope:'identity',changedFields:[],selectors:[]}};
+ const second=await put(env,mode,request);assert.equal(second.status,200);assert.ok(!('publicationEvent' in second.data),'not reported as a failed write');
+ await put(env,mode,request);
+ assert.equal([...objects.keys()].filter(key=>key.startsWith('events/')).length,before,mode+': no journal Event, the replay included');
+ assert.equal((await readOwedCensus(env)).carriers.taste_owed.count,0,mode+': nothing is owed before the switch');
+ switchEventsToD1(file);
+ const out=await T.publishTasteProfileEvent(env,await liveReader(mode)(env),{readLive:liveReader(mode)});
+ assert.deepEqual([out.recorded,out.outcome,out.reason],[false,'not_owed','taste_event_no_change'],mode);
+ assert.equal((await readOwedCensus(env)).carriers.taste_owed.count,0,mode+': nothing is owed after the switch');
 }
 
 // ---- live pointer states: legitimate absence, replacement, unreadable and inconsistent are distinct -------------------------------------------------------------------------------------------------------------

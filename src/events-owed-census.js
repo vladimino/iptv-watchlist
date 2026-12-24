@@ -34,6 +34,8 @@ const residualLegacy=record=>{
  const outbox=Array.isArray(record?.outbox)?record.outbox:[];
  return tick+outbox.filter(entry=>!isDiscoveryEvent(entry)).length;
 };
+// AIR-1108: the same predicate as `tasteProfileUnchanged` in src/taste-profile-event-d1.js: a version that changed no content owes no Event.
+const tasteProfileUnchanged=current=>current?.changeImpact?.scope==='identity'&&!(Array.isArray(current.changeImpact.changedFields)&&current.changeImpact.changedFields.length);
 const tasteProfileEventId=version=>{const n=Number(version);return Number.isInteger(n)&&n>=1?'taste-profile-'+n:null;};
 const canonical=value=>Array.isArray(value)?value.map(canonical):value&&typeof value==='object'?Object.fromEntries(Object.keys(value).sort().map(key=>[key,canonical(value[key])])):value;
 const sha256=value=>createHash('sha256').update(JSON.stringify(canonical(value))).digest('hex');
@@ -190,7 +192,7 @@ async function readTasteOwed(env){
  const profile=await readCurrentProfile(env);
  if(profile.state==='unknown')return UNKNOWN;
  if(profile.state==='absent')return counted(0);
- if(profile.current.tasteProfileEventExpected!==true)return counted(0);
+ if(profile.current.tasteProfileEventExpected!==true||tasteProfileUnchanged(profile.current))return counted(0);
  const event=await tasteEventPresent(env,profile.current);
  if(event.state!=='ok')return UNKNOWN;
  return counted(event.present?0:1,stamp(profile.current.updatedAt));

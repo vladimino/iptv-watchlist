@@ -1,0 +1,61 @@
+# ADR 0296: an Event is news — nothing happened, no Event
+
+**Status:** Proposed  
+**Original decision date:** 2026-12-24  
+**Recorded at:** 2026-12-24  
+**Approval source:** owner decision of 24 December 2026 on [AIR-1108](https://trello.com/c/VgDcSuGg), relayed to the implementation task; a direct URL of the recorded decision is `not documented`  
+**Related work:** [AIR-1108](https://trello.com/c/VgDcSuGg)  
+**Supersedes:** None (amends the decisions listed below)  
+**Superseded by:** None
+
+## Context
+
+The Events Log received an Event from almost every periodic run, whether or not anything had happened: two per Letterboxd Sync slot, an hourly Discovery report, a weekly poster result, a report per Producer pass and per enrichment episode. The owner: an Event is news, something must have happened; nothing means no news, and such Events must not even be created, of any type. Failures, warnings and interruptions stay.
+
+## Decision
+
+A writer creates an Event only when there is something to tell. The gate is at creation (or, for a frozen outbox row, at publication), never a filter on read.
+
+| Type | Not created | Still created |
+| --- | --- | --- |
+| Slot `watchlist` | success or no-op with no added or removed film and no baseline | anything else |
+| `ratings` (slot and standalone) | finished cleanly with no added, updated or written entry, no conflict, no rating found or settled, no film list, no feed gap | error, interruption, Diary off, incomplete |
+| Run-record `watchlist` | no added or removed film, not a baseline | a delta or the first baseline |
+| `discovery` hour | no new film and no failure, waiting state or unreadable queue; a repeat of the previous hour's same one | `added > 0`; the first hour of a problem and each change of its status, reason or error; a recovery forgets the problem |
+| `discovery` `report_failed` | the planned EPG-priority pause with no new film and nothing else wrong | every other failed close |
+| `discovery` `resumed` | always: the start of a search is not news | — |
+| `catalog_posters` `final` | completed with nothing found and nothing left to retry, no `deferred` published | `deferred`, `failed`, or closing a published `deferred` |
+| `canonical_producer` | `passed`, recorded, `applied = 0`, `failed = 0`, no open result | stopped, held, superseded, unknown counts |
+| `catalog_enrichment` hour and final | only film steps (attempts) | units, errors, failed statements, committed Persons, unknown totals |
+| `enrichment` terminal | `complete` with nothing added, updated or failed | stops, `partial`, any change |
+| `enrichment` skipped start | a repeat of the same episode: one `already_running` per blocking run, one `catalog_held` per cause since the last started run | the first one |
+| `taste_profile` | a version that changed no content (`identity` with no changed field) | every content change |
+
+The EPG is updated once a day and the owner wants the result of every update: **the `epg` Event stays after every completed update.** `started`, `anticipated` and the Catalog enrichment transitions are already created only on a change.
+
+A suppressed Event is never owed. Either no obligation is created (run record, outbox, pending carrier), or it is acknowledged without publication: the slot carrier row is written `delivered` (the status reads its payload), the Producer outcome row moves to `delivered`, and the episode delivery query does not select a steps-only final. Census and Monitor use the same predicates. Run records, slot rows, checkpoints and statuses keep their meaning. No schema change. Stored Events are neither deleted nor rewritten.
+
+This amends: [0186](0186-cloudflare-native-letterboxd-sync-and-d1-watchlist-authority.md) decision 4 (two Events per scheduled run); [0239](0239-discovery-events-record-changes-and-a-work-episode-start.md) (hourly report while there is work, and the episode-start Event); [0111](0111-discovery-hourly-reports.md); [0208](0208-durable-canonical-producer-outcome-reporting.md) (a report per completed pass); [0268](0268-catalog-enrichment-hourly-episode-progress.md) decision 2 (`steps` as useful work) and [0233](0233-catalog-enrichment-episode-report.md) (the final); [0146](0146-batch-v2-single-terminal-prediction-event.md) (one terminal Event per run becomes at most one); [0179](0179-weekly-poster-retry.md) (a zero-result week writes `final`); [0180](0180-event-of-a-skipped-prediction-start.md) (one Event per refused request). Everything else in those records stays.
+
+## Alternatives considered
+
+Hiding no-news Events in the reader was excluded by the owner's decision that they must not be created. Other alternatives: `Not documented`.
+
+## Consequences
+
+The journal shows changes and problems only, so silence no longer proves that a job ran: that is read from run records, status and the Monitor. Counters of silent Discovery hours are not carried into a later report. A skipped start's `requestId` is the first refused request of its episode. A `report_failed` notice cannot be deduplicated across hours, because the record that would remember it is the one that failed to write. A problem that alternates with a healthy hour is announced each time it returns.
+
+## Recovery and migration boundary
+
+Code only; reverting the code restores the earlier writers. Suppressed Events are not reconstructed. An older Worker drops the Discovery `lastProblem` field and may repeat one problem report. This record authorizes no operation.
+
+## Evidence
+
+- **Original decision:** [AIR-1108](https://trello.com/c/VgDcSuGg)
+- **Implementation:** the pull request of this record
+- **Dated verification:** not recorded (offline tests only)
+- **Uncertainty:** production frequencies of the suppressed cases were not measured
+
+## Follow-ups
+
+The dormant film-prediction runner (`eventOf`) needs the same gate before it is activated.

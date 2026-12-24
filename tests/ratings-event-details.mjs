@@ -298,8 +298,7 @@ const queueEntry=(slug,eventKey,eventAt)=>({url:`https://letterboxd.com/film/${s
  await runOnce(R,env,clock);
  // The first run records the fact; the second finds the film unchanged.
  clock.now+=2*H;await runOnce(R,env,clock);
- const found=ratings(bucket);assert.equal(found.length,2);
- const quiet=found[found.length-1];assert.equal(quiet.details,undefined,'no details for a run that changed no film');assert.equal(Object.hasOwn(quiet,'details'),false);
+ const found=ratings(bucket);assert.equal(found.length,1,'AIR-1108: a run that changed nothing writes no Event at all');
 }
 
 // 3. The cap: over 25 in a group the rest are counted, never dropped silently, and the aggregate counter is whole.
@@ -350,7 +349,8 @@ const queueEntry=(slug,eventKey,eventAt)=>({url:`https://letterboxd.com/film/${s
 {
  const {bucket,R}=setup();
  const run={schemaVersion:1,runId:'old',trigger:'scheduled',state:'finished',phase:'done',finishedAt:at(T0),diary:{outcome:'ok',counts:{pages:1,rows:50},facts:{written:0,unchanged:50},historicalCoverage:'incomplete'},removal:{settled:{},lookup:{}}};
- const event=plain(R.ratingsEventOf(run));assert.equal(Object.hasOwn(event,'details'),false);assert.equal(event.diary.rows,50);
+ assert.equal(R.ratingsEventOf(run),null,'AIR-1108: a standalone run with no news owes nothing');
+ const event=plain(R.ratingsEventOf(run,{slotOwned:true}));assert.equal(Object.hasOwn(event,'details'),false);assert.equal(event.diary.rows,50);
 }
 
 // 7. The Events UI: groups, links only with a TMDB id, a readable unknown, escaping, the honest remainder, legacy events unchanged.
@@ -395,7 +395,7 @@ const queueEntry=(slug,eventKey,eventAt)=>({url:`https://letterboxd.com/film/${s
  assert.doesNotMatch(lines.join('\n'),/https?:|letterboxd\.com|demo-user/,'no URL, row or personal data');
  const ev=plain(R.ratingsEventOf({runId:'r',trigger:'scheduled',state:'unknown',cause:'interrupted',interruptedPhase:'diary',closedAt:at(T0),checkpoint:{diaryPagesRead:0},diary:{counts:{rows:0}},removal:null},{slotOwned:false}));
  eq([ev.diary,ev.removal,ev.interruptedPhase],[null,null,'diary'],'unconfirmed groups are unknown, not zero');
- const kept=plain(R.ratingsEventOf({runId:'r',trigger:'scheduled',state:'finished',finishedAt:at(T0),checkpoint:{diaryPagesRead:1},diary:{counts:{rows:0}},removal:{settled:{},lookup:{}}}));
+ const kept=plain(R.ratingsEventOf({runId:'r',trigger:'scheduled',state:'finished',finishedAt:at(T0),checkpoint:{diaryPagesRead:1},diary:{counts:{rows:0}},removal:{settled:{},lookup:{}}},{slotOwned:true}));
  eq([kept.diary.rows,kept.removal.resolved],[0,0],'a finished run keeps its real zero counts');
 }
 // AIR-694 (review): an aggregate is evidence only when it was committed. A checkpoint or an applied page record without the step summary, and an intents-only removal container, are unknown, not zero; confirmed details survive; real zeros stay.

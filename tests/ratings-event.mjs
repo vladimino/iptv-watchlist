@@ -45,15 +45,16 @@ async function runOnce(R,env,clock,trigger='scheduled'){
  assert.equal(event.details.added.length+event.details.more.added,event.diary.written,'every new fact is named or counted in more (the cap is 25 per group)');assert.equal(event.details.added.length,25);
  assert.doesNotMatch(JSON.stringify(event.details),/letterboxd\.com|https?:/i,'no urls in the details');
  assert.ok(bucket.value(RUN).ratingsEventAt,'the run is marked delivered');
- // 2. The next successful run with nothing new: a new event for another runId with zero written.
+ // 2. AIR-1108: the next successful run with nothing new is not news: no Event, nothing owed, the run record keeps its meaning.
  clock.now+=DAY;
  const second=await runOnce(R,env,clock);
- const both=ratings(bucket);
- assert.equal(both.length,2);assert.notEqual(second.runId,runId);
- const latest=both.find(item=>item.runId===second.runId);
- assert.equal(latest.diary.written,0,'no new facts on the no-change run');assert.equal(latest.diary.rows,50);assert.equal(latest.diary.unchanged+latest.diary.skipped,50,'every row already matched (skipped = already recorded)');
- assert.ok(latest.at>event.at,'chronological');
- assert.deepEqual(both.map(item=>item.key),[...both.map(item=>item.key)].sort(),'ordering follows the key');
+ assert.notEqual(second.runId,runId);assert.equal(second.reply.state,'finished');
+ assert.equal(ratings(bucket).length,1,'no Event for the no-change run');
+ assert.equal(bucket.value(RUN).pendingEvents,undefined,'nothing is owed');assert.equal(bucket.value(RUN).ratingsEventAt,undefined,'nothing is claimed delivered');
+ assert.equal(bucket.value(RUN).diary.facts.written,0);
+ // A later start replays the terminal record and still owes nothing.
+ clock.now+=DAY;await R.start(env,{trigger:'scheduled'});
+ assert.equal(ratings(bucket).length,1);assert.equal(bucket.value(RUN).pendingEvents,undefined,'the replay through the next start creates no obligation');
  // The status is a read: it writes no event.
  const before=bucket.writes().length;await R.status(env);assert.equal(bucket.writes().length,before,'status writes nothing');
 }

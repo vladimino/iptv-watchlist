@@ -95,7 +95,10 @@ async function readLiveProfile(env){
 }
 // AIR-720 S-taste: the legacy taste-profile journal effects (the pub=2 publication commit and its index repair) run inside the same in-flight bracket as every other legacy Event writer, so a closed write admission refuses them before the R2 effect and the drain proof counts them. Without the shared seam (a bundle that has none) the effect runs unbracketed, as before.
 const tasteJournalEffect=(env,effect)=>typeof legacyJournalEffect==='function'?legacyJournalEffect(env,'taste',effect):effect();
+// AIR-1108: a version bump that changed no content is not news (`identity` requires the same profile hash).
+function tasteProfileUnchanged(current){const impact=current?.changeImpact;return impact?.scope==='identity'&&!(Array.isArray(impact.changedFields)&&impact.changedFields.length);}
 async function ensureTasteProfileEvent(env,current){
+ if(tasteProfileUnchanged(current))return {recorded:false,notOwed:true};
  const event=tasteProfileEventFromCurrent(current);
  if(!event)return {recorded:false};
  const route=await eventsRouteOf(env);
@@ -119,7 +122,7 @@ async function ensureTasteProfileEvent(env,current){
  }catch{return {recorded:false};}
 }
 function publishedProfileResponse(value,eventState){
- if(eventState?.recorded)return json(value);
+ if(eventState?.recorded||eventState?.notOwed)return json(value);
  return json({...value,publicationEvent:{recorded:false}});
 }
 async function publishProfile(env,body){
@@ -1250,7 +1253,7 @@ async function auxDeliverPending(env,aux,now=Date.now()){
  try{
   const latest=await loadJSON(env,ENRICHMENT_KEY+'latest-run.json');
   // A batch_v2 stop whose record was never parked (the process ended between the run record and the park) is admitted from the run's own event; an existing identity is a no-op.
-  if(isBatchV2Run(latest)&&isText(latest?.runId,100)&&latest.event&&['complete','partial'].includes(latest.status))await auxPark(env,aux,'stop',latest.runId,latest.event,latest.runId);
+  if(isBatchV2Run(latest)&&isText(latest?.runId,100)&&latest.event&&['complete','partial'].includes(latest.status)&&!runHasNoNews(latest))await auxPark(env,aux,'stop',latest.runId,latest.event,latest.runId);
   const snapshot=await PredictionAux.drainSnapshot(auxDb(env),{runId:isText(latest?.runId,100)?latest.runId:null,limit:PredictionAux.AUX_LIMITS.drainLimit});
   for(const row of snapshot.pending){
    report.checked++;let result='failed';
@@ -1266,11 +1269,21 @@ async function auxDeliverPending(env,aux,now=Date.now()){
  if(report.checked||report.failed||report.quarantined)logEventOutbox(report);
  return report;
 }
+// AIR-1108: a repeated identical skip is not news. The identity names the episode, not the request, so the create-only outbox keeps the first refusal and every repeat is a replay of it:
+// `already_running` is one episode per blocking run; `catalog_held` one per cause since the last started run (`latest-run`, which no refusal writes). Unknown (null) falls back to one per request.
+async function skippedEpisodeIdentity(env,{holder,reason,cause}){
+ try{
+  if(reason!=='catalog_held')return isText(holder?.runId,60)&&SAFE_LOG_ID.test(holder.runId)?'running-'+holder.runId:null;
+  const last=(await loadJSON(env,ENRICHMENT_KEY+'latest-run.json'))?.runId;
+  return 'held-'+(CATALOG_HELD_CODES.includes(cause)?cause:'unknown')+'-'+(isText(last,40)&&SAFE_LOG_ID.test(last)?last:'none');
+ }catch{return null;}
+}
 async function auxRecordSkipped(env,aux,{requestId,body,holder,reason,cause}){
  try{
   const id=safeRequestId(requestId)||crypto.randomUUID();
-  const event=skippedStartEvent({requestId:id,body,holder,reason,cause,at:new Date().toISOString()});
-  const out=await PredictionAux.admitOutbox(auxDb(env),aux,{kind:'skipped',identity:id,event:admitAuxEvent(env,event),journalKey:auxJournalKey(admitAuxEvent(env,event)),fence:'target'});
+  const identity=await skippedEpisodeIdentity(env,{holder,reason,cause})||id;
+  const event={...skippedStartEvent({requestId:id,body,holder,reason,cause,at:new Date().toISOString()}),id:'enrichment-skipped-'+identity};
+  const out=await PredictionAux.admitOutbox(auxDb(env),aux,{kind:'skipped',identity,event:admitAuxEvent(env,event),journalKey:auxJournalKey(admitAuxEvent(env,event)),fence:'target'});
   if(out.refused==='cap'){logEventOutbox({skippedCapRefused:1});return false;}
   return await auxFlushRow(env,aux,out.row);
  }catch{return false;}
@@ -1284,6 +1297,8 @@ function systemicReason(reason){
  const text=String(reason||'');if(['quota','model_unavailable','api_error','storage_error','lease_lost','format_error_storm','profile_changed','lease_expired','external_termination','model_error','runner_aborted','time_budget','priority_changed','client_state_lost','manifest_unusable'].includes(text))return text;
  if(/quota|usage|limit/i.test(text))return 'quota';if(/lease/i.test(text))return 'lease_lost';if(/profile|model/i.test(text))return 'model_unavailable';return 'storage_error';
 }
+// AIR-1108: a completed run that added, updated and failed nothing is not news: no terminal Event and no outbox row. Unknown counts are news.
+function runHasNoNews(run){const c=run?.counts;return run?.status==='complete'&&!!c&&c.created===0&&c.recalculated===0&&c.failed===0;}
 async function parkAndFlushRunEvent(env,event,runId){
  if(!event||!runId)return false;
  const aux=await auxAuthority(env);
@@ -4712,7 +4727,7 @@ async function enrichmentComplete(env,body,requestId){
  {const foreign=taskOwnerRefusal(run.taskId,body.taskId,run.runId);if(foreign)return foreign;}
  if(run.status==='complete'||run.status==='partial'){
   const replay=run.event||{id:'enrichment-'+run.runId,type:'enrichment',at:run.completedAt,...run.counts};
-  if(isBatchV2Run(run))await parkAndFlushRunEvent(env,replay,run.runId);else await writeEvent(env,replay);
+  if(!runHasNoNews(run)){if(isBatchV2Run(run))await parkAndFlushRunEvent(env,replay,run.runId);else await writeEvent(env,replay);}
   await runnerLease(env,run.runId,'release');await settleExpiredDiagnostics(env);return json({runId:run.runId,status:run.status,counts:run.counts,...(run.event||{})});
  }
  const fault=readCallerFault(body);if(fault.rejected)return json({error:'Invalid fault'},400);
@@ -4754,7 +4769,10 @@ async function enrichmentComplete(env,body,requestId){
  await timedStage(env,'terminal_event',async()=>{
   // ADR 0194 decision 6: with the outbox in D1 the run's completion and its terminal Event's outbox row are ONE batch; an admission failure fails the completion (the caller repeats it) instead of being swallowed.
   const aux=isBatchV2Run(run)?await auxAuthority(env):null;
-  if(aux){
+  if(runHasNoNews(run)){
+   if(aux)await savePredictionRun({...env,[COMMIT_EXTRA_KEY]:{runId:run.runId,journalActive:(await PredictionD1.readPredictionAuthority(env?.DB,env)).journalActive===true,pre:[PredictionAux.runNotSupersededGuard(run.runId)],statements:[],journal:[]}},run);
+   else await savePredictionRun(env,run);
+  }else if(aux){
    // Review residual P1.1b: same observed-branch choice as the stop path — identity read only while journaling
    // (bound to the MAIN activation choice); a preserved row (incl. settled/compacted) composes the original no-op
    // statements with no event, an absent identity composes the exact-row postcondition with the added event.

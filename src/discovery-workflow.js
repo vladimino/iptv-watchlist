@@ -36,9 +36,6 @@ function discoveryWorkflowChunkLimit(){return DISCOVERY_WORKFLOW_CHUNK_LIMIT;}
 const DISCOVERY_REPORT_COUNTERS=['checked','added','reused','screenedOut','touched','tmdbCalls'];
 const DISCOVERY_REPORT_SEEN_LIMIT=16;
 const DISCOVERY_REPORT_OUTBOX_LIMIT=64;
-// One slot above the limit is reserved for the start event of a work episode: it is persisted in the checkpoint swap even when the hourly reports already fill the outbox, so
-// no episode (a single useful terminal chunk included) can lose its start for lack of room. `episodeOpen` allows one open episode, so the bound is the limit plus this slot.
-const DISCOVERY_REPORT_START_RESERVE=1;
 const DISCOVERY_REPORT_CLOSE_ATTEMPTS=3;
 // ADR 0239 (AIR-773): two durable facts of the accumulator, written inside the compare-and-swap that already owns the deltas. `lastStatus` is the status of the last hourly
 // report that was PUBLISHED (it says whether a proven-empty hour would repeat it). `episodeOpen` is the work fact, independent of any report: `true` from the chunk with real
@@ -70,6 +67,7 @@ function normalizeDiscoveryReport(value){
  base.lastClosedHour=typeof value.lastClosedHour==='string'?value.lastClosedHour:null;
  base.lastStatus=DISCOVERY_REPORT_STATUSES.has(value.lastStatus)?value.lastStatus:null;
  base.episodeOpen=typeof value.episodeOpen==='boolean'?value.episodeOpen:null;
+ if(typeof value.lastProblem==='string')base.lastProblem=value.lastProblem;
  return base;
 }
 // Pure. `summary` is one saved chunk's summary and `chunkKey` names that chunk (the instance id and the chunk's ordinal in it, both stable
@@ -214,33 +212,21 @@ async function deliverPendingDiscoveryReports(env,record){
 }
 // ADR 0239: the start of a work episode. Pure. Called inside the checkpoint compare-and-swap of a saved chunk, with the accumulator that chunk just produced. A chunk with real queue
 // movement (`usefulProgress`, the same fact the Monitor's progress clock uses) that is newly counted (a replay is not) and finds no open episode opens one: `episodeOpen` becomes
-// `true` and ONE `kind:'resumed'` event joins the durable outbox in that same swap, so the start is attributed exactly once and survives a crash. Neither a started chain, a new
-// generation nor a chunk without movement opens an episode. The start uses a reserved slot above the outbox limit, so a full outbox never loses it; nothing is dropped to make room. The deltas stay in
-// the hourly accumulator; this event carries none.
-// The clock of a work-episode start: one function so a test can steer it without moving the clock of leases and gates.
-function discoveryNowMs(){return Date.now();}
-function discoveryStartEvent(pinned,remaining,now){
- const at=new Date(now).toISOString(),compact=String(pinned||'').replace(/[^0-9A-Za-z]/g,'').slice(0,12)||'none';
- return {id:'discovery-work-'+compact+'-'+at.replace(/[-:]/g,'').replace(/\.\d{3}Z$/,'Z'),type:'discovery',kind:'resumed',at,generation:compact.slice(0,8),status:'running',remaining:discoveryCount(remaining)};
+// `true`. AIR-1108 (ADR 0296): the start of a search is not news, so no Event is created; only the durable work fact is recorded. The deltas stay in the hourly accumulator.
+function openDiscoveryEpisode(record){
+ const report=normalizeDiscoveryReport(record?.report);
+ return report.episodeOpen===true?null:{report:{...report,episodeOpen:true}};
 }
-// The record patch that opens a work episode: `episodeOpen` and the start event in the outbox (reserved slot above the limit), or the record unchanged when an episode is open
-// already or the outbox has no room even for the reserved slot.
-function openDiscoveryEpisode(record,pinned,remaining,now){
- const report=normalizeDiscoveryReport(record?.report),outbox=Array.isArray(record?.outbox)?record.outbox:[];
- if(report.episodeOpen===true||outbox.length>=DISCOVERY_REPORT_OUTBOX_LIMIT+DISCOVERY_REPORT_START_RESERVE)return null;
- return {report:{...report,episodeOpen:true},outbox:[...outbox,discoveryStartEvent(pinned,remaining,now)]};
-}
-function discoveryEpisodePatch(record,patch,outcome,pinned,now=discoveryNowMs()){
+function discoveryEpisodePatch(record,patch,outcome){
  const before=normalizeDiscoveryReport(record?.report),after=patch.report;
- if(!(after.chunks>before.chunks)||outcome?.summary?.usefulProgress!==true)return {patch,started:false};
- const opened=openDiscoveryEpisode({...record,report:{...after,episodeOpen:before.episodeOpen}},pinned,outcome.summary?.remaining,now);
- return opened?{patch:{...patch,...opened},started:true}:{patch,started:false};
+ if(!(after.chunks>before.chunks)||outcome?.summary?.usefulProgress!==true)return patch;
+ const opened=openDiscoveryEpisode({report:{...after,episodeOpen:before.episodeOpen}});
+ return opened?{...patch,...opened}:patch;
 }
 // AIR-598 proof of NEW owed work, reused from the Discovery queue classification (`readDiscoveryQueue`, bounded small records, no ledger or catalog scan): the admission of this
 // record is for the generation just published, its continuation was read back committed, and the shared classification says work is owed under a confirmed admission
 // (`backlog`) or a live writer already holds the generation (`running`). A new generation, an unreadable or unproven queue, a held pause, a recorded error or a block is NOT owed work.
-// A leftover remainingChunks budget is not an item remainder (AIR-970 / ADR 0239): a proven-zero reading opens nothing. The remaining count is the stored reading or `null`
-// (a chunk budget is not an item count); it is never invented as 0. The checkpoint of the first useful chunk stays the fallback.
+// A leftover remainingChunks budget is not an item remainder (AIR-970 / ADR 0239): a proven-zero reading opens nothing. The checkpoint of the first useful chunk stays the fallback.
 function discoveryItemRemainder(queue){
  if(!queue||typeof queue!=='object')return null;
  const parts=[queue.remaining,queue.cheapRemaining,queue.deferred,queue.waitingRetry];
@@ -248,13 +234,13 @@ function discoveryItemRemainder(queue){
  if(parts.every(value=>value===0))return false;
  return null;
 }
-async function discoveryOwedStart(env,next,programmeRunId,now=discoveryNowMs()){
+async function discoveryOwedStart(env,next,programmeRunId,now=Date.now()){
  if(typeof readDiscoveryQueue!=='function')return null;
  try{
   const {queue}=await readDiscoveryQueue(env,{now});
   if(!queue||queue.programmeRunId!==programmeRunId||queue.owed!==true||!['backlog','running'].includes(queue.state))return null;
   if(discoveryItemRemainder(queue)===false)return null;
-  return openDiscoveryEpisode(next,programmeRunId,queue.remaining,now);
+  return openDiscoveryEpisode(next);
  }catch{return null;}
 }
 // Closes the period of this scheduled firing and delivers. Called only for a real scheduled firing (`options.scheduled`, `options.now` its
@@ -271,7 +257,7 @@ async function closeHourlyDiscoveryReport(env,outcome,options){
  const hourMs=Math.floor(options.now/3600000)*3600000,hourKey=discoveryHourStamp(hourMs),at=new Date(hourMs).toISOString();
  const generationOf=record=>outcome?.programmeRunId||record?.programmeRunId||null;
 
- let incompleteReason='state_unreadable',record=null,lastQueue=null;
+ let incompleteReason='state_unreadable',record=null,lastQueue=null,lastReport=null;
  try{
   for(let attempt=0;attempt<DISCOVERY_REPORT_CLOSE_ATTEMPTS;attempt++){
    const state=await readWorkflowState(env);record=state.record;
@@ -282,22 +268,23 @@ async function closeHourlyDiscoveryReport(env,outcome,options){
    if(typeof report.lastClosedHour==='string'&&hourKey<=report.lastClosedHour){await deliverDiscoveryOutbox(env);return {closed:false,reason:hourKey===report.lastClosedHour?'already_closed':'stale_hour',hourKey};}
    const pending=(Array.isArray(record.outbox)?record.outbox.length:0);
    if(pending>=DISCOVERY_REPORT_OUTBOX_LIMIT){await deliverDiscoveryOutbox(env);incompleteReason='outbox_full';break;}
-   const queue=await discoveryReportQueue(env,report,generationOf(record),record);lastQueue=queue;
+   const queue=await discoveryReportQueue(env,report,generationOf(record),record);lastQueue=queue;lastReport=report;
    const {status,reason}=discoveryReportState(outcome,record,queue,options.now);
-   // ADR 0239 (AIR-773): a proven-empty hour that repeats a published proven-empty report, with no work episode open and no chunk or counter to attribute, has nothing to say:
-   // it publishes no event. It is still HANDLED: the same compare-and-swap that would have published advances `lastClosedHour` (and nothing else), so a replay of this hour finds it
-   // closed, and a checkpoint that lands first makes this swap lose, the next read see the chunk, and the hour be published normally. `since` and `lastStatus` stay as they were, so
-   // the next published report reaches back to the last published one. A close that does not commit takes the typed `report_failed` path below, as any hourly close does.
-   const quiet=status==='empty'&&queue.empty===true&&queue.incomplete!==true&&report.episodeOpen!==true&&report.lastStatus==='empty'&&discoveryReportIsZero(report);
-   const event=quiet?null:discoveryHourEvent({at,hourKey,generation:generationOf(record),status,reason,report,queue});
+   // AIR-1108 (ADR 0296): an event is news. The hour is published only when it added a film, or when it carries a failure, a waiting state or an unreadable queue that differs from the
+   // one of the hour before (a repeat of the same one is silent, a recovery forgets it). A silent hour is still HANDLED: the same compare-and-swap that would have published advances
+   // `lastClosedHour`, so a replay of this hour finds it closed, and a checkpoint that lands first makes this swap lose, the next read see the chunk, and the hour be judged again.
+   // A close that does not commit takes the typed `report_failed` path below.
+   const problem=discoveryReportProblem({status,reason,queue});
+   const silent=!discoveryHourIsNews({report,status,queue,problem});
+   const event=silent?null:discoveryHourEvent({at,hourKey,generation:generationOf(record),status,reason,report,queue});
    const {tick,...rest}=record;
    const proven=status==='empty'&&queue.empty===true&&queue.incomplete!==true;
-   // A quiet hour is written through the SAME fenced path as a report: the swap advances only `lastClosedHour`. Whatever does not commit (the EPG pause, lost swaps,
-   // a thrown or ambiguous write) takes the existing typed failure path below (a `report_failed` notice with its reason, replaced by the report of the hour later), never silence.
-   const next=quiet?{...record,report:{...report,lastClosedHour:hourKey}}:{...rest,report:{...newDiscoveryReport(at,report.seen),lastClosedHour:hourKey,lastStatus:status,episodeOpen:proven?false:report.episodeOpen},outbox:[...(Array.isArray(record.outbox)?record.outbox:[]),event]};
+   const {lastProblem,...fresh}=newDiscoveryReport(at,report.seen);
+   const following={...fresh,lastClosedHour:hourKey,lastStatus:silent?report.lastStatus:status,episodeOpen:proven?false:report.episodeOpen,...(problem?{lastProblem:problem}:{})};
+   const next=silent?{...record,report:following}:{...rest,report:following,outbox:[...(Array.isArray(record.outbox)?record.outbox:[]),event]};
    const written=await writeWorkflowStateSoft(env,next,state.etag);
    if(written.saved){
-    if(quiet){await deliverPendingDiscoveryReports(env,record);return {closed:false,reason:'idle_unchanged',hourKey,status};}
+    if(silent){await deliverPendingDiscoveryReports(env,record);return {closed:false,reason:'idle_unchanged',hourKey,status};}
     const delivery=await deliverDiscoveryOutbox(env);return {closed:true,hourKey,status,delivered:delivery.delivered};
    }
    // AIR-595: the EPG-priority pause (ADR 0135) refuses this lease-free write by design until the programme update is certified complete. That is the pause, not a
@@ -322,11 +309,20 @@ async function closeHourlyDiscoveryReport(env,outcome,options){
  // failure is never hidden behind the planned pause; it carries no number either way.
  const fault=incompleteReason==='epg_priority'&&lastQueue?.incomplete===true?'queue_unreadable':null;
  const notice=discoveryReportFailedEvent({at,hourKey,generation,reason:incompleteReason,status:samePause?null:confirmed.status,fault});
- const delivery=await deliverDiscoveryReportFailure(env,notice);
+ // AIR-1108: the EPG-priority pause is planned. With no new film, no other confirmed problem and no failed read it has nothing to say; the hour stays unclosed and its deltas reach a later report.
+ const planned=discoveryPauseIsPlanned({reason:incompleteReason,fault,report:lastReport,status:samePause?null:confirmed.status});
+ const delivery=planned?'not_needed':await deliverDiscoveryReportFailure(env,notice);
  logDiscoveryReportClose({hourKey,reason:incompleteReason,generation,delivery,fault});
  return {closed:false,reason:incompleteReason,hourKey,notice:delivery};
 }
-function discoveryReportIsZero(report){return report.chunks===0&&DISCOVERY_REPORT_COUNTERS.every(name=>report[name]===0);}
+function discoveryPauseIsPlanned({reason,fault,report,status}){return reason==='epg_priority'&&!fault&&!!report&&!(report.added>0)&&(!status||['running','idle','empty'].includes(status));}
+// AIR-1108 (ADR 0296): the news predicate of one hour: a new film, or a problem other than the one of the hour before.
+function discoveryHourIsNews({report,problem}){return report.added>0||!!problem&&problem!==report.lastProblem;}
+// What the owner has to see besides new films, as one comparable key; null when the hour is healthy.
+function discoveryReportProblem({status,reason,queue}){
+ const trouble=['failed','stalled','interrupted','blocked','waiting'].includes(status)||queue.incomplete===true||!!queue.error;
+ return trouble?[status,reason||queue.reason||'',queue.incomplete===true?'unreadable':'',queue.error||''].join('|'):null;
+}
 const DISCOVERY_REPORT_CLOSE_REASONS=new Set(['no_record','state_unreadable','outbox_full','projector_window','write_conflict','epg_priority']);
 const DISCOVERY_REPORT_FAULT_KEY='events/discovery-report-faults.json';
 // Leftover objects for the dormant census/drain operators (not the scheduled close). The ledger never evicts: one compact tuple per undelivered hour, up to a year
@@ -339,7 +335,7 @@ const DISCOVERY_REPORT_FAULT_STATUSES=[null,'failed','waiting','blocked','stalle
 // Append only: a ledger tuple stores the index. `epg_priority` (AIR-595) is last so the tuples written before it decode unchanged.
 const DISCOVERY_REPORT_REASON_LIST=['no_record','state_unreadable','outbox_full','projector_window','write_conflict','epg_priority'];
 function logDiscoveryReportClose({hourKey,reason,generation,delivery,fault=null}){
- try{console.warn(JSON.stringify({event:'discovery_hour_close_failed',hourKey:String(hourKey||'').slice(0,12),reason:DISCOVERY_REPORT_CLOSE_REASONS.has(reason)?reason:'other',generation:String(generation||'').replace(/[^0-9A-Za-z]/g,'').slice(0,12)||null,notice:['delivered','queued','lost'].includes(delivery)?delivery:'lost',...(DISCOVERY_REPORT_FAULT_KINDS.includes(fault)&&fault?{fault}:{})}));}catch{}
+ try{console.warn(JSON.stringify({event:'discovery_hour_close_failed',hourKey:String(hourKey||'').slice(0,12),reason:DISCOVERY_REPORT_CLOSE_REASONS.has(reason)?reason:'other',generation:String(generation||'').replace(/[^0-9A-Za-z]/g,'').slice(0,12)||null,notice:['delivered','queued','lost','not_needed'].includes(delivery)?delivery:'lost',...(DISCOVERY_REPORT_FAULT_KINDS.includes(fault)&&fault?{fault}:{})}));}catch{}
 }
 // The notice of an hour whose report could not be completed. It has the SAME identity as the report of that hour (`discovery-hour-<generation>-<UTC hour>`), so the
 // Events Log can never hold two events for one hourly firing: the notice is put create-only and never replaces anything, and a report that comes later replaces the notice
@@ -1815,13 +1811,11 @@ async function runDiscoveryWorkflow(rawEnv,payload,step){
     // inside the compare-and-swap, so a cron closing the period in between cannot be overwritten, and a retried checkpoint adds nothing twice.
     const chunkKey=ownId+':'+chunks;
     // ADR 0239: the first chunk with real queue movement after an idle period also opens a work episode inside this same swap (see `discoveryEpisodePatch`).
-    let episodeStarted=false;
-    const progressPatch=record=>{const episode=discoveryEpisodePatch(record,workflowProgressPatch(record,{outcome,pinned,series,chunks,meter,tally,chunkKey,ownVersion}),outcome,pinned);episodeStarted=episode.started;return episode.patch;};
+    const progressPatch=record=>discoveryEpisodePatch(record,workflowProgressPatch(record,{outcome,pinned,series,chunks,meter,tally,chunkKey,ownVersion}),outcome,pinned);
     const checkpoint=await persist('progress',()=>settleWorkflowIfOwner(env,ownId,progressPatch),settleKind);
     if(checkpoint.kind==='lost')return {stopped:true,reason:'not_owner',chunks,instanceId:ownId};
     if(checkpoint.kind==='deferred')return deferredExit('checkpoint_unsaved',checkpoint.cause);
     // The start is already durable in the outbox; delivering it now only makes it visible without waiting for the hourly close. It never throws and a failure leaves it pending.
-    if(episodeStarted)await deliverDiscoveryOutbox(env);
    }
  }catch(error){
   if(!workflowStepRecoverable(error,failure.recoverable))throw error;

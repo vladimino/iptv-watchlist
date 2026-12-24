@@ -461,6 +461,19 @@ async function claimed(env,{nonce='bbbbbbbb-0000-0000-0000-000000000000',generat
  assert.equal(outcomes(file).length,11,'every row kept');
 }
 
+// ---- 7b. AIR-1108: a passed outcome with a recorded run, nothing applied, nothing failed and nothing open is not news: acknowledged without an Event, never owed again ----
+{
+ const file=database(),env=envOf(file),bucket=env.BUCKET;
+ const add=(epoch,applied,failed,recorded)=>sqlite(file,"INSERT INTO canonical_producer_outcome (id,programme_run_id,input_generation,outcome,owner_epoch,at,run_recorded,n_applied,n_failed,state,attempts,next_attempt_at,created_at) VALUES ('"+id('passed',epoch)+"','run-p',10,'passed',"+epoch+",'"+AT+"',"+recorded+","+(recorded?applied:'NULL')+","+(recorded?failed:'NULL')+",'pending',0,'"+AT+"','"+AT+"')");
+ add(1,0,0,1);add(2,1,0,1);add(3,0,1,1);add(4,0,0,0);
+ const stats=await Events.drainOutcomes(env,{nowMs:T0+H});
+ assert.deepEqual([stats.taken,stats.suppressed,stats.delivered,stats.failed],[4,1,3,0]);
+ assert.equal(items(bucket).some(k=>k.includes(id('passed',1))),false);assert.equal(items(bucket).length,3,'a change, a failure and an unrecorded run stay news');
+ assert.equal(outcomes(file).every(r=>r.state==='delivered'),true);
+ assert.equal((await Events.readOutcomeDelivery({DB:d1Standin(file)})).pending,0,'nothing owed');
+ assert.equal((await Events.drainOutcomes(env,{nowMs:T0+2*H})).taken,0,'never retried');assert.equal(items(bucket).length,3);
+}
+
 // ---- 8. The Monitor fact: visibility only ------------------------------------------------------------------------------------
 {
  const file=database();
