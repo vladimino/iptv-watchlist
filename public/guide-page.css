@@ -36,9 +36,9 @@ html.guide-screen .status-footer{margin-top:28px}
 .movie-card.guide-card.is-future{border-color:var(--line);background:var(--surface)}
 .movie-card.guide-card.is-future .poster,.movie-card.guide-card.is-future .guide-body,.movie-card.guide-card.is-future .guide-time{opacity:.72}
 .movie-card.guide-card.is-live{border-color:var(--lime)}
-.movie-card.guide-card{position:relative}
-.guide-card>.soon-badge{top:8px;right:8px}
-.guide-card:has(>.soon-badge) .guide-body{padding-right:34px}
+/* The hourglass sits on the corner of the card, so the rating badge stays in one column on every card. */
+.movie-card.guide-card{position:relative;overflow:visible}
+.guide-card>.soon-badge{top:-8px;right:-8px}
 .movie-card.guide-card.is-started{background:#233029}
 .guide-when{grid-column:1;min-width:0}
 .guide-time{display:block;font-size:20px;font-weight:700;line-height:1.1}
@@ -88,10 +88,8 @@ div.guide-skeleton{border:1px solid var(--line);border-radius:10px}
 .guide-filter button,.guide-ch,.guide-cat{min-height:44px}
 .guide-main{padding-top:0}
 .movie-card.guide-card{grid-template-columns:52px minmax(0,1fr);gap:6px 10px;padding:9px}
- .guide-card>.soon-badge{top:18px}
- .guide-card:has(>.soon-badge) .guide-when{min-height:34px}
- .guide-card:has(>.soon-badge) .guide-body{padding-right:0}
- .guide-card:has(>.soon-badge) .guide-actions{margin-right:30px}
+ .guide-card>.soon-badge{right:-6px}
+ .guide-card:has(>.soon-badge) .guide-actions{margin-right:14px}
  .guide-mine{width:56px;margin-left:8px}
  .guide-mine .person-film-badge{min-height:52px;border-radius:10px}
  .guide-mine .person-film-badge b{font-size:19px}

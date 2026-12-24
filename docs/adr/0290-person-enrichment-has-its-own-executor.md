@@ -18,7 +18,7 @@ Person units ran inside the Catalog Enrichment drain, so their rate was what Fil
 2. It is the only consumer of Person signals. The Film drain does no Person work: its Person lane, shares, floor, Watchlist first-core Person deferral and Person wake reasons are removed.
 3. Pacing: slices of at most 1,500 statements or 30 s, then a sleep as long as the work (duty cycle 0.5, at least 5 s). D1 `overloaded` or a failing slice doubles the pause (1, 2, 4, 8, 15 minutes). No write under an EPG publication hold. These values are engineering tuning.
 4. Stop controls: the Catalog Enrichment control (pauses both), the `person` scope row, and the executor's own pause (`pause_persons` / `resume_persons` on the existing owner settings route).
-5. The existing `11-59/15` cron reconciles it: an instance is created when the executor is on and no live lease exists. One instance hands over after 200 slices.
+5. The existing `11-59/15` cron reconciles it: an instance is created when the executor is on and no live lease exists. One instance hands over after 200 slices (see the implementation note on the subrequest limit).
 6. It runs by default when the control is active and the `person` scope is on; no activation step.
 
 ## Consequences
@@ -61,3 +61,5 @@ This amendment changes the decision above as follows; the rest stands.
 8. **Revert order.** Switch the executor off (`person_executor_off`) before reverting the code. The selector row survives a revert: reverted code ignores it, and a later delivery would start the executor at once.
 
 **Rate (estimate from a simulation at 60 ms a round trip, not measured in production):** about 1,000 to 1,900 Person units an hour. The 35,000 a day above stands only in that range's lower part.
+
+**Implementation note 2026-12-24 (subrequest limit).** Cloudflare allows one Workflow instance 10,000 subrequests by default. The first activation reached it on the ninth slice. An instance now also hands over once its slices have made 6,000 D1 and upstream calls.

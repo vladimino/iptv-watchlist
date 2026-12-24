@@ -11,6 +11,7 @@ import {workerdD1} from './support/workerd-d1.mjs';
 import {CORE_VOLUME,FULL_VOLUME,NOW,HOUR,RUN,GENERATION,buildWorld,writeWorld,answers,availabilityOrder,lit} from './support/film-search-availability-fixture.mjs';
 import * as Search from '../src/film-search-reader.js';
 import * as Availability from '../src/availability-reader.js';
+import {readProgrammeSet} from '../src/person-film-facts.js';
 
 const FULL=process.env.FILM_SEARCH_AVAILABILITY_FULL==='1';
 const world=buildWorld(FULL?FULL_VOLUME:CORE_VOLUME),file=writeWorld(world),answer=answers(world);
@@ -157,7 +158,7 @@ if(FULL){
   track(await parity({sort:'recent',limit:'15',...filter},{setMax:1}));
  }
  // The watched and rating filters combine with the sort and with the availability filters.
- for(const input of [{sort:'availability',watched:'true'},{sort:'availability',rating_min:'3',available:'false'},{available:'true',watched:'true'},{soon:'true',rated:'false'},{sort:'availability',watched:'false',direction:'desc'}])
+ for(const input of [{sort:'availability',watched:'true'},{sort:'availability',rating_min:'3',available:'false'},{available:'true',watched:'true'},{available:'false',watched:'true'},{soon:'true',rated:'false'},{sort:'availability',watched:'false',direction:'desc'}])
   track(await parity({limit:'10',...input}));
  // Equal values and the smallest page: every boundary between two Films is a page boundary once.
  await parity({sort:'availability',q:'harbor',limit:'1'});
@@ -283,6 +284,32 @@ for(const plan of ['window','relevance','walk','set:gram',...(FULL?[]:['set:avai
  // A new traversal has both at their new places.
  const world2={...world,rows:[...world.rows,...[[seenFirst,-2,'late'],[quiet,-71,'late2']].map(([film,h,channel])=>({run:RUN,owner:film,stored:film.id,start:NOW+h*HOUR,end:NOW+(h+1)*HOUR,lid:film.lid,tmdb:film.tmdb,channel}))]};
  assert.deepEqual((await drain({sort:'availability',limit:'50',...scope},{},live.env)).ids,availabilityOrder(answers(world2),order));
+}
+
+// ---- 8. A programme filter: the archive from the one window read, and the drivers narrowed by the stored facts (AIR-856) ----------------------------------
+// The narrowed drivers must answer what the brute force and the plain `available` filter answer: the same Films in the same order, through redirects, refused rows and incomplete coverage.
+{
+ const programme=(on,options)=>readProgrammeSet(on,options);
+ // The archive is the `available` state: with any stored-fact filter it is the same sequence as `available`, which section 3 compares with the brute force, and one request fills the page.
+ const narrowed=[{genre:'horror'},{genre:'drama',year_min:'1990'},{runtime_max:'100'},{watchlist:'true'},{watched:'true'},{rating_min:'3',rating_max:'4'},{genre:'horror',q:'harbor',sort:'alphabetical'}];
+ for(const sort of ['availability','alphabetical','recent'])for(const extra of FULL?narrowed.slice(0,1):narrowed){
+  if(sort==='recent'&&extra.q)continue;
+  for(const options of [undefined,{setMax:1,workBound:9}]){
+   const input={sort,limit:'7',...extra},run={programme,...(options?{options}:{})};
+   const archive=await drain({...input,archive:'true'},run),available=await drain({...input,available:'true'},run);
+   assert.deepEqual(archive.ids,available.ids,JSON.stringify([input,options]));
+   if(!options)assert.ok(archive.pages[0].items.length===Math.min(7,archive.ids.length),'one request fills the page '+JSON.stringify(input));
+  }
+ }
+ // The archive is the `available` state: the same Films in the same order, from one window read, also beside the availability sort.
+ for(const sort of ['availability','alphabetical']){
+  const archive=await drain({sort,archive:'true',limit:'20'},{programme}),available=await drain({sort,available:'true',limit:'20'});
+  assert.deepEqual(archive.ids,available.ids,sort);
+  if(!engine){seen.length=0;await search({sort,archive:'true'},{programme});assert.equal(windowReads(),1,'one window read for '+sort);}
+ }
+ // A negative archive beside the availability sort is the complement.
+ const all=(await drain({sort:'availability',limit:'50',...scope},{programme})).ids,inArchive=new Set((await drain({sort:'availability',archive:'true',limit:'50',...scope},{programme})).ids);
+ assert.deepEqual((await drain({sort:'availability',archive:'false',limit:'50',...scope},{programme})).ids,all.filter(id=>!inArchive.has(id)));
 }
 
 // ---- 9. The cost of single pages at production size (local workerd D1) ------------------------------------------------------------------------------------

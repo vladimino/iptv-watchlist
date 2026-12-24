@@ -954,6 +954,14 @@ export const FILES={
   "suite": "core",
   "note": "AIR-1057. Numbered 0097 Discovery archive head columns: design DDL equality, pin, refusals (version 95, partial schema, repeat, missing trigger, table, marker row or 0096 object), populated marker preserved, constraints, defaults r2, no downgrade. Assignment is not an apply GO."
  },
+ "d1-migration-window-v99.mjs": {
+  "suite": "core",
+  "note": "AIR-946. The shared operator window v99 to v100 for numbered 0100 (catalog_enrichment_state occupancy index, assigned, not applied; 0099 must already be applied): pins and reference, status, one atomic apply, refusals before any write, lost-response classification."
+ },
+ "migration-0100-catalog-enrichment-occupancy-index.mjs": {
+  "suite": "core",
+  "note": "AIR-946. Numbered 0100 occupancy partial index: pin, refusals, rows preserved, no downgrade, the statements the drain and Monitor send use the index with unchanged results. Assignment is not an apply GO."
+ },
  "d1-migration-window-v98.mjs": {
   "suite": "core",
   "note": "AIR-1068. The shared operator window v98 to v99 for numbered 0099 (Notification Center stage 1 tables, assigned, not applied; 0098 must already be applied): pins and reference, status, one atomic apply, refusals before any write, lost-response classification."
@@ -969,6 +977,10 @@ export const FILES={
  "migration-0098-person-key-claim-by-person.mjs": {
   "suite": "core",
   "note": "AIR-946. Numbered 0098 person_key_claim person_id index: pin, refusals, claims preserved, no downgrade, and the query plan of the membership writer claim deletes uses the index. Assignment is not an apply GO."
+ },
+ "notification-reconciler.mjs": {
+  "suite": "core",
+  "note": "AIR-1070, ADR 0291. The Notification Center reconciling step on the real migration chain: inert with the flag off, episodes and covered days, silent baseline and rebaseline, anticipated and find, personal facts, merged Films, overlapping passes, the built Worker hourly tick."
  },
  "anticipation-events.mjs": {
   "suite": "core",

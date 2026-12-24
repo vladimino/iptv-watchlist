@@ -8,6 +8,8 @@
 **Supersedes:** When switched: [ADR 0068](0068-letterboxd-archive-confirmed-apply.md) as a whole; [ADR 0066](0066-ephemeral-letterboxd-archive-preview.md) (the preview and its no-storage rule); in part ADR 0087, 0246, 0273 and 0275, and a qualification of ADR 0192, as listed in [Amendments](#amendments-to-earlier-records)  
 **Superseded by:** None
 
+Amendment 2026-12-24 ([an empty `ratings.csv`](#amendment-2026-12-24-an-empty-ratingscsv-is-refused-when-ratings-are-stored)) adds one refusal to section 2.
+
 ## Context
 
 The archive section was designed when personal data lived in JSON objects in R2. The owner uploads the ZIP several times (preview, confirm, record), approves batches of 50 films, then presses a button once per unknown film to check its identity. The owner cannot finish this and asks for one press.
@@ -138,3 +140,11 @@ Reverting code restores earlier behaviour but not data: facts, removals, viewing
 ## Follow-ups
 
 The six cards above. Dropping the retired `personal_import_*` tables would be a separate migration.
+
+## Amendment 2026-12-24: an empty `ratings.csv` is refused when ratings are stored
+
+**Status of this amendment:** Accepted 2026-12-24 (owner: refuse such an archive)  
+**Approval source:** [PR 2127 decision comment](https://github.com/vladimino/iptv-watchlist/pull/2127#issuecomment-8032730878)
+
+Under section 4 a `ratings.csv` with a header and no rows is intact, so it would clear the stored rating of every Film in `watched.csv`. This amendment adds one refusal to section 2: **such an archive is refused, before any write, when ratings are already stored.** The plain sentence is of the same kind as for a damaged archive. With no stored rating the archive is accepted. The rest of the decision stands.
+

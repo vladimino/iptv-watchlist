@@ -1,5 +1,7 @@
 // AIR-721 support library (not a test): the D1 world, the event fixtures and the real Worker route shared by tests/event-film-titles.mjs and tests/event-film-titles-ui.mjs.
 import fs from 'node:fs';
+import vm from 'node:vm';
+import {stageAMarker} from '../src/personal-stage-a-route.js';
 import {migrated} from './prediction-d1-flow-lib.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
@@ -103,12 +105,14 @@ function toPublish(event){
  return {id:event.id,type:event.type,occurredAt:occurred,details,refs,sources:[]};
 }
 // The real Worker with EventAuthority, the D1 Event reader and the real catalog title overlay.
-export function route(file,records,{legacyOnly=false,readModel=ReadModel,hook=null}={}){
+export function route(file,records,{legacyOnly=false,readModel=ReadModel,hook=null,facts=false}={}){
  const bucket=bucketOf(records),writes=[],seen=[];
  const base=d1Standin(file);
  const db={...base,prepare(sql){if(/^\s*(INSERT|UPDATE|DELETE|REPLACE)/i.test(sql))writes.push(sql);seen.push(sql);if(hook)hook(sql);return base.prepare(sql);},batch:(...args)=>base.batch(...args)};
  const ctx=loadWorker();
  Object.assign(ctx,{EventAuthority:Authority,EventRecordReader,EventLegacyShape,CanonicalCatalogReader:Reader,...(readModel?{CanonicalReadModel:readModel}:{})});
+ // AIR-1082: the real Personal facts reader and Stage A marker, as the Worker bundle defines them.
+ if(facts){ctx.PersonalStageA={stageAMarker};vm.runInContext(fs.readFileSync(new URL('../src/letterboxd-facts.js',import.meta.url),'utf8'),ctx);}
  return {writes,seen,async get(search=''){const response=await ctx.worker.fetch(new Request('https://site.example/api/events'+search),legacyOnly?{BUCKET:bucket}:{DB:db,BUCKET:bucket});return {status:response.status,body:await response.json()};}};
 }
 // AIR-797: admit Events through the D1 publisher (GET no longer reads R2 or event_publication).

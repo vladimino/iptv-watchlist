@@ -296,6 +296,8 @@ The programme document stays the sealed record of one publication and the source
 - The carry-over between the pin and the replay would apply through the same shared predicate as the Finds readers.
 - The answer names `(pinned run, generation, carry run, replay mark)`, a hint that makes the client read the list again; rows that move inside one of those appear at the next read. Nothing is persisted.
 
-## Accepted, not implemented: Notification Center ([ADR 0291](../adr/0291-notification-center-reconciles-one-notification-per-film-episode.md))
+## Notification Center reader of the window ([ADR 0291](../adr/0291-notification-center-reconciles-one-notification-per-film-episode.md), stage 1; behind `NOTIFICATIONS`, default off)
 
-A consumer of the published window by `film.id`, not a second producer or availability authority. An availability episode opens after at least 14 days with no known show that are spanned by published and Discovery-replayed generations. It states "no known show", never absence.
+A consumer of the published window by `film.id`, not a second producer or availability authority (`src/notification-reconciler.js`, AIR-1070). Its input is `readGuideWindow`: every accepted show from `now − 72 h` to the stored 7-day future, including the carried Discovery rows; an `unavailable` answer writes nothing. `ok` and `partial` are both accepted; the baseline and rebaseline also require the pinned run to be marked replayed.
+
+An availability episode opens when the earliest current show starts after the latest known one, no accepted stored show of the Film (or of a Film merged into it) lies between, and at least 14 Madrid days between them are **covered**. A `published` and Discovery-replayed generation covers every day from that of `published_at − 72 h` to that of its latest show start. A stored row whose source reference the Film does not hold (a stale attachment) does not count. It states "no known show", never absence. UI and feed routes are not implemented.
