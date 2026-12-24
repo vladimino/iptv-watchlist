@@ -70,16 +70,31 @@ const step=(w,lid,kind)=>Candidates.identityStep(w.env,{sha:SHA,fetchImpl:fetchO
 const LID='Aa1',FILM={none:'film:lb:Aa1',tv:'film:tmdb_tv:900001',movie:'film:tmdb:900001'};
 const written=id=>[id+' rating 4',id+' watched 1'];
 
-// Every kind of Film, for an id that is in the frozen links document and one that is not: the step verifies the candidate before and after the flip. After it the facts are rows and the document is not written.
-for(const kind of ['none','tv','movie'])for(const linked of [false,true])for(const flip of [false,true]){
- const name=JSON.stringify({kind,linked,flip}),w=world({lid:LID,flip,linked}),frozen=await w.links();
+// Every kind of Film, for an id that is in the frozen links document and one that is not. After the flip the step verifies the candidate, the facts are rows and the document is not written.
+for(const kind of ['none','tv','movie'])for(const linked of [false,true]){
+ const name=JSON.stringify({kind,linked}),w=world({lid:LID,linked}),frozen=await w.links();
  const out=await step(w,LID,kind);
  assert.equal(out.verified,true,name+JSON.stringify(out));assert.equal(out.filmId,FILM[kind],name);
  assert.deepEqual({...out.rating},{watched:'new',rating:'new'},name);
  assert.equal((await w.row()).state,'verified',name);
- assert.deepEqual(await w.facts(),flip?written(FILM[kind]):[],name);
- if(flip)assert.equal(await w.links(),frozen,name+': the links document is frozen');
- else assert.equal((await w.all("SELECT COUNT(*) AS n FROM ratings_document WHERE key LIKE 'letterboxd/facts/films/%'"))[0].n,1,name);
+ assert.deepEqual(await w.facts(),written(FILM[kind]),name);
+ assert.equal(await w.links(),frozen,name+': the links document is frozen');
+}
+// AIR-1039: before the flip the lid-only and Letterboxd-first TV paths refuse: no fact row, no fact document, the links document untouched and the row not verified.
+for(const kind of ['none','tv'])for(const linked of [false,true]){
+ const name=JSON.stringify({kind,linked}),w=world({lid:LID,flip:false,linked}),frozen=await w.links();
+ if(kind==='tv')await assert.rejects(step(w,LID,kind),{code:'stage_a_unavailable'},name);
+ else{const out=await step(w,LID,kind);assert.equal(out.verified,false,name+JSON.stringify(out));assert.equal((await w.all('SELECT COUNT(*) AS n FROM film_lid_admission'))[0].n,0,name);}
+ assert.notEqual((await w.row()).state,'verified',name);
+ assert.deepEqual(await w.facts(),[],name);assert.equal(await w.links(),frozen,name);
+ assert.equal((await w.all("SELECT COUNT(*) AS n FROM ratings_document WHERE key LIKE 'letterboxd/facts/films/%'"))[0].n,0,name);
+}
+
+// A movie Film's rated path is not part of this retirement: before the flip it still verifies and writes its fact document, with no fact row.
+for(const linked of [false,true]){
+ const name='movie pre-flip '+linked,w=world({lid:LID,flip:false,linked}),out=await step(w,LID,'movie');
+ assert.equal(out.verified,true,name+JSON.stringify(out));assert.equal((await w.row()).state,'verified',name);assert.deepEqual(await w.facts(),[],name);
+ assert.equal((await w.all("SELECT COUNT(*) AS n FROM ratings_document WHERE key LIKE 'letterboxd/facts/films/%'"))[0].n,1,name);
 }
 
 // A change that lands between the admission and the fact batch. `when` fires once, on the first fact write of the step.
@@ -119,18 +134,13 @@ for(const change of ['DELETE FROM film_external_id',"UPDATE film_external_id SET
  const w=racing(async raw=>{raw.sql(filmSql('film:other')+"UPDATE film_external_id SET film_id='film:other' WHERE scheme='letterboxd' AND value='"+LID+"';");});
  await assert.rejects(step(w,LID,'tv'),{code:'write_contention'});assert.deepEqual(await w.facts(),[]);assert.equal((await w.row()).state,'admitting');
 }
-// An alias the frozen index still holds for the id judges nothing for an admitted TV Film: nobody can correct it any more. Before the flip it is a conflict, as it was.
+// An alias the frozen index still holds for the id judges nothing for an admitted TV Film: nobody can correct it any more.
 for(const alias of [{['letterboxd:'+LID]:'tmdb-5','tmdb:5':'tmdb-5'},{['letterboxd:'+LID]:'lb-'+LID,'tmdb:5':'lb-'+LID}]){
  const w=world({lid:LID,linked:alias}),frozen=await w.links(),out=await step(w,LID,'tv');
  assert.equal(out.verified,true,JSON.stringify(out));assert.deepEqual(await w.facts(),written(FILM.tv));assert.equal(await w.links(),frozen);
- await assert.rejects(step(world({lid:LID,flip:false,linked:alias}),LID,'tv'),{code:'alias_conflict'});
- // A lid-only admission no longer reads the frozen index after the flip either (ADR 0274): the alias judges nothing and the Film is created.
+ // A lid-only admission does not read the frozen index either (ADR 0274): the alias judges nothing and the Film is created.
  const admitted=world({lid:LID,linked:alias}),kept=await admitted.links(),answer=await step(admitted,LID,'none');
  assert.equal(answer.verified,true,JSON.stringify(answer));assert.deepEqual(await admitted.facts(),written(FILM.none));assert.equal(await admitted.links(),kept);
- // Before the flip it is still held: it would create a second Film for a movie the owner's data already names.
- const held=world({lid:LID,flip:false,linked:alias}),refused=await step(held,LID,'none');
- assert.equal(refused.verified,false);assert.deepEqual(await held.facts(),[]);assert.equal((await held.row()).sourceReason,'ratings_tmdb_link');
- assert.equal((await held.all("SELECT COUNT(*) AS n FROM film_external_id WHERE scheme='letterboxd'"))[0].n,0);
 }
 // The id moves to another Film after the admission and before the fact writer resolves it: the facts of this TV Film are not written to that one.
 {

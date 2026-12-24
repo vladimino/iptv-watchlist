@@ -1,5 +1,6 @@
 // AIR-672 / ADR 0217 (Accepted) delivery step 3, tests 1, 2, 4, 4b, 5b, 5c, 6, 7, 8, 13 and 16: the `lid_only` kind of the D1 admission coordinator, on the real migrations (a sqlite D1 stand-in), the real canonical writer,
 // receipts and operation-key protocol. Synthetic proofs only; no Worker, network, R2 or production. DORMANT: H1 stays disabled, nothing calls the coordinator from a live path.
+import {STAGE_A_OPEN_SQL} from './stage-a-consumed.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -9,7 +10,7 @@ import {d1Standin} from './d1-standin.mjs';
 import {admitVerifiedFilm,admitVerifiedLidOnly,planLidOnlyD1} from '../src/letterboxd-admission-d1.js';
 import {RATED_ADMISSION_ORIGIN} from '../src/canonical-rated-admission-producer.js';
 import {lidOnlyProofDigest} from '../src/domain/letterboxd-lid-only-digest.js';
-import {admitLidOnlyFilm,ratingsDocumentFence} from '../src/film-admission.js';
+import {admitLidOnlyFilm} from '../src/film-admission.js';
 import {markerSql} from './personal-facts-support.mjs';
 import {MUTATION_STATEMENT_CAP} from '../src/canonical-mutations.js';
 import {ownedAttemptCondition} from '../src/receipt-operation-key.js';
@@ -28,8 +29,8 @@ const OPEN="UPDATE film_person_baseline SET state='loading',reference='t' WHERE 
  +"UPDATE watchlist_authority SET mode='d1',generation=1 WHERE id=1;";
 const STAMP='2026-11-25T10:00:00.000Z';
 let copies=0;
-const fresh=(mode='d1')=>{
- const file=path.join(root,'c-'+(copies++)+'.sqlite');fs.copyFileSync(template,file);sqlite(file,OPEN);
+const fresh=(mode='d1',{flip=true}={})=>{
+ const file=path.join(root,'c-'+(copies++)+'.sqlite');fs.copyFileSync(template,file);sqlite(file,OPEN+(flip?STAGE_A_OPEN_SQL:''));
  if(mode==='closed')sqlite(file,"UPDATE letterboxd_admission_authority SET mode='closed',generation=1");
  if(mode==='d1')sqlite(file,"UPDATE letterboxd_admission_authority SET mode='closed',generation=1;UPDATE letterboxd_admission_authority SET mode='d1',generation=2,activated_at='"+STAMP+"'");
  return file;
@@ -47,7 +48,7 @@ const proofOf=async(lid='Ab1',over={})=>{
  return proof;
 };
 const LINKS_KEY='letterboxd/facts/links.json';
-const NO_LINKS={fence:{key:LINKS_KEY,parts:0,etag:null},tmdbAlias:null};
+const NO_LINKS={fence:{key:LINKS_KEY,flipped:true},tmdbAlias:null};
 const checker=async(lid='Ab1',extra={},over={})=>{const calls={n:0};const proof=await proofOf(lid,over);return {calls,reacquire:async()=>{calls.n++;return {ok:true,proof,links:NO_LINKS,...extra};}};};
 const run=async(file,lid='Ab1',{route='watchlist_admission',now=clock(),extra={},over={},options,...rest}={})=>{const c=await checker(lid,extra,over);const out=await admitVerifiedLidOnly(envOf(file,options),{lid,route,reacquire:c.reacquire,now,...rest});return {out,calls:c.calls};};
 const MARK={requestId:'r-bad',attempt:1,now:'2026-11-25T12:00:00.000Z',target:{kind:'film',id:'film:lb:Ab1'}};
@@ -285,54 +286,33 @@ const pending=(file,id,key,next,target='film:lb:Ab1')=>sqlite(file,"INSERT INTO 
  assert.equal(rows(h,"SELECT COUNT(*) AS n FROM film WHERE id LIKE 'film:tmdb:%'").length,1);assert.equal(rows(h,'SELECT COUNT(*) AS n FROM film_rated_admission')[0].n,0,'no TMDB admission row for the lid');
 }
 
-// ===== 7. the Ratings link fence: the links.json document changes between the read and the batch =====
+// ===== 7. the fence of a lid-only admission is the recorded Stage A flip (ADR 0274, AIR-1039) =====
 {
- const doc=(file,parts,etag,key='letterboxd/facts/links.json')=>{for(let part=0;part<parts;part++)sqlite(file,"INSERT INTO ratings_document (key,part,body,etag,updated_at) VALUES ('"+key+"',"+part+",'{}','"+etag+"','"+STAMP+"')");};
- const cols=['updated_at'];
+ const flippedLinks=NO_LINKS;
+ // a frozen document still names a movie alias for the lid: it judges nothing
  const file=fresh();
- const fence={key:'letterboxd/facts/links.json',parts:2,etag:sha('1')};
- // unchanged: lands
- const g=fresh();
- doc(g,2,sha('1'));
- assert.equal((await run(g,'Ab1',{extra:{links:{fence,tmdbAlias:null}}})).out.outcome,'admitted_lid_only','the fence holds');
- // the etag moved
- const h=fresh();
- for(let part=0;part<2;part++)sqlite(h,"INSERT INTO ratings_document (key,part,body,etag"+(cols.includes('updated_at')?',updated_at':'')+") VALUES ('letterboxd/facts/links.json',"+part+",'{}','"+sha('2')+"'"+(cols.includes('updated_at')?",'"+STAMP+"'":'')+")");
- const before=snapshot(h);
- const moved=await run(h,'Ab1',{extra:{links:{fence,tmdbAlias:null}}}).catch(error=>({error}));
- assert.ok(moved.error||moved.out.outcome!=='admitted_lid_only','a moved etag fails the batch');
- assert.equal(rows(h,'SELECT COUNT(*) AS n FROM film_lid_admission')[0].n,0,'no canonical write');
- assert.equal(rows(h,'SELECT COUNT(*) AS n FROM film').length,1);void before;
- // the part count moved; an absent document read as parts 0 that now exists
- const i=fresh();
- sqlite(i,"INSERT INTO ratings_document (key,part,body,etag"+(cols.includes('updated_at')?',updated_at':'')+") VALUES ('letterboxd/facts/links.json',0,'{}','"+sha('1')+"'"+(cols.includes('updated_at')?",'"+STAMP+"'":'')+")");
- const grown=await run(i,'Ab1',{extra:{links:{fence:{key:'letterboxd/facts/links.json',parts:0,etag:null},tmdbAlias:null}}}).catch(error=>({error}));
- assert.ok(grown.error||grown.out.outcome!=='admitted_lid_only');assert.equal(rows(i,'SELECT COUNT(*) AS n FROM film_lid_admission')[0].n,0);
- assert.throws(()=>ratingsDocumentFence({key:'',parts:1,etag:'x'}),code('film_person_invalid'));
- assert.throws(()=>ratingsDocumentFence({key:'k',parts:1}),code('film_person_invalid'));
- // a TMDB alias on the lid's fact key stops the attempt at the pending state (ratings_tmdb_link), never admits
- const j=fresh();const beforeJ=snapshot(j);
- const alias=await run(j,'Ab1',{extra:{links:{fence,tmdbAlias:'603'}}});
- assert.deepEqual([alias.out.outcome,alias.out.reason,alias.out.terminal],['held','ratings_tmdb_link',false]);assert.equal(snapshot(j),beforeJ);
- void file;
-}
-
-// ===== AIR-996 / ADR 0274: after the Stage A flip the link document is not read and the batch asserts the flip =====
-{
- const flippedLinks={fence:{key:LINKS_KEY,flipped:true},tmdbAlias:null};
- // the document still names a movie alias for the lid: it judges nothing any more
- const file=fresh();sqlite(file,markerSql('A'));
  sqlite(file,"INSERT INTO ratings_document (key,part,body,etag,updated_at) VALUES ('"+LINKS_KEY+"',0,'{\"letterboxd:Ab1\":\"tmdb-603\",\"tmdb:603\":\"tmdb-603\"}','"+sha('1')+"','"+STAMP+"')");
  assert.equal((await run(file,'Ab1',{extra:{links:flippedLinks}})).out.outcome,'admitted_lid_only');
- // AIR-1039: nothing on this path reads the retired documents table
- const bare=fresh();sqlite(bare,markerSql('A')+';DROP TABLE ratings_document;');
+ // nothing on this path reads the retired documents table
+ const bare=fresh();sqlite(bare,'DROP TABLE ratings_document;');
  assert.equal((await run(bare,'Ab1',{extra:{links:flippedLinks}})).out.outcome,'admitted_lid_only');
- // without a recorded flip, and with a held stage, the flipped fence refuses the whole batch
- for(const setup of ['',markerSql('A')+";UPDATE personal_stage SET state='held' WHERE stage='A'"]){
-  const other=fresh();if(setup)sqlite(other,setup);
+ // without a recorded flip, and with a held stage, the fence refuses the whole batch
+ for(const setup of ['',STAGE_A_OPEN_SQL+"UPDATE personal_stage SET state='held' WHERE stage='A';"]){
+  const other=fresh('d1',{flip:false});if(setup)sqlite(other,setup);
   const out=await run(other,'Ab1',{extra:{links:flippedLinks}}).catch(error=>({error}));
   assert.ok(out.error||out.out.outcome!=='admitted_lid_only',setup);assert.equal(rows(other,'SELECT COUNT(*) AS n FROM film_lid_admission')[0].n,0,setup);
  }
+ // the retired document form of the fence is refused before any effect, whatever it claims
+ for(const fence of [{key:LINKS_KEY,parts:0,etag:null},{key:LINKS_KEY,parts:2,etag:sha('1')},{key:LINKS_KEY,flipped:false}]){
+  const old=fresh();const before=snapshot(old);
+  const out=await run(old,'Ab1',{extra:{links:{fence,tmdbAlias:null}}}).catch(error=>({error}));
+  assert.ok(out.error||out.out.outcome!=='admitted_lid_only',JSON.stringify(fence));
+  assert.equal(rows(old,'SELECT COUNT(*) AS n FROM film_lid_admission')[0].n,0,JSON.stringify(fence));assert.equal(rows(old,'SELECT COUNT(*) AS n FROM film')[0].n,0);void before;
+ }
+ // a TMDB alias answer stops the attempt at the pending state (ratings_tmdb_link), never admits
+ const j=fresh();const beforeJ=snapshot(j);
+ const alias=await run(j,'Ab1',{extra:{links:{fence:NO_LINKS.fence,tmdbAlias:'603'}}});
+ assert.deepEqual([alias.out.outcome,alias.out.reason,alias.out.terminal],['held','ratings_tmdb_link',false]);assert.equal(snapshot(j),beforeJ);
 }
 
 // ===== 5c. the owned-attempt assertion of a link batch: an expired or abandoned attempt cannot land a late effect =====
@@ -369,7 +349,8 @@ const pending=(file,id,key,next,target='film:lb:Ab1')=>sqlite(file,"INSERT INTO 
  const direct=over=>admitLidOnlyFilm(envOf(file),{lid:'Ab1',route:'watchlist_admission',proof,expectedRevision:0,at:STAMP,requestId:'r-direct',receiptMark:{requestId:'r-direct',attempt:1,now:STAMP,target:{kind:'film',id:'film:lb:Ab1'}},linksFence:NO_LINKS.fence,...over});
  await assert.rejects(()=>direct({receiptMark:undefined}),code('film_person_invalid'),'no receipt mark: no owned receipt');
  await assert.rejects(()=>direct({linksFence:undefined}),code('film_person_invalid'),'no links fence');
- await assert.rejects(()=>direct({linksFence:{key:'letterboxd/facts/other.json',parts:0,etag:null}}),code('film_person_invalid'),'a wrong document key');
+ await assert.rejects(()=>direct({linksFence:{key:LINKS_KEY,parts:0,etag:null}}),code('film_person_invalid'),'the retired document form');
+ await assert.rejects(()=>direct({linksFence:{key:'letterboxd/facts/other.json',flipped:true}}),code('film_person_invalid'),'a wrong document key');
  await assert.rejects(()=>direct({receiptMark:{requestId:'someone-else',attempt:1,now:STAMP,target:{kind:'film',id:'film:lb:Ab1'}}}),code('film_person_invalid'),'a mark of another request');
  assert.equal(snapshot(file),before);
  // a mark with NO receipt behind it, a receipt of ANOTHER key, a non-pending receipt and another attempt number: the batch fails whole
@@ -474,7 +455,7 @@ const pending=(file,id,key,next,target='film:lb:Ab1')=>sqlite(file,"INSERT INTO 
 // ===== 16. statement count: the lid-only batch within the cap =====
 {
  const file=fresh();let counted=0;
- const out=await run(file,'Ab1',{options:{onBatch:async statements=>{if(statements.some(item=>/INSERT INTO film_lid_admission/.test(item.text||'')))counted=statements.length;}},extra:{links:{fence:{key:'letterboxd/facts/links.json',parts:0,etag:null},tmdbAlias:null}}});
+ const out=await run(file,'Ab1',{options:{onBatch:async statements=>{if(statements.some(item=>/INSERT INTO film_lid_admission/.test(item.text||'')))counted=statements.length;}},extra:{links:NO_LINKS}});
  assert.equal(out.out.outcome,'admitted_lid_only');
  // ADR 0217 estimated 12 to 15 canonical statements; the Film's search-index maintenance (AIR-877 S4 stage 1) adds its fenced term/sort statements to the same batch.
  assert.ok(counted>=12&&counted<=24,'the lid-only canonical batch has '+counted+' statements (ADR 0217 estimate 12 to 15 plus the index maintenance)');

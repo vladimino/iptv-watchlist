@@ -3,6 +3,7 @@
 // Covered: the unified admission mint and attach (the index unit stands before the revision bump and BOTH receipt tails stay after it), the original-title COALESCE that keeps a stored non-null title
 // (an exact empty string included), the legacy r2 route, the D1 rated writer, the lid-only mint, replay and refusals that open no batch, the REAL unified commit rolled back by a failing second receipt
 // tail (Film, aliases, term, sort, revision and receipts together) and by a lost revision fence at the commit boundary, and the actual batch budget. The absent and partial schema states are proven in tests/film-search-index-schema-states.mjs.
+import {STAGE_A_OPEN_SQL} from './stage-a-consumed.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -31,7 +32,7 @@ const OPEN="UPDATE film_person_baseline SET state='loading',reference='t' WHERE 
 const STAMP='2026-11-25T10:00:00.000Z';
 let copies=0;
 const fresh=(mode='d1',options)=>{
- const file=path.join(root,'a-'+(copies++)+'.sqlite');fs.copyFileSync(template,file);sqlite(file,OPEN);
+ const file=path.join(root,'a-'+(copies++)+'.sqlite');fs.copyFileSync(template,file);sqlite(file,OPEN+STAGE_A_OPEN_SQL);
  if(mode==='closed')sqlite(file,"UPDATE letterboxd_admission_authority SET mode='closed',generation=1");
  if(mode==='d1')sqlite(file,"UPDATE letterboxd_admission_authority SET mode='closed',generation=1;UPDATE letterboxd_admission_authority SET mode='d1',generation=2,activated_at='"+STAMP+"'");
  const batches=[];
@@ -137,7 +138,7 @@ for(const mode of ['d1','r2']){
  const f=fresh('d1');
  const proof={proofVersion:1,lid:'Ab1',finalUrl:'https://letterboxd.com/film/some-short-1999/',slug:'some-short-1999',canonicalPath:'/film/some-short-1999/',shortlink:'Ab1',typeMarker:'video.movie',idBlockOutcome:'absent',completenessOutcome:'complete',title:'Some Short',year:1999,redirectStatus:301,pageStatus:200,checkedAt:'2026-11-25T11:59:00.000Z'};
  proof.proofDigest=await lidOnlyProofDigest(proof);
- const links={fence:{key:'letterboxd/facts/links.json',parts:0,etag:null},tmdbAlias:null};
+ const links={fence:{key:'letterboxd/facts/links.json',flipped:true},tmdbAlias:null};
  const T0=Date.parse('2026-11-25T12:00:00.000Z');let n=0;
  const clock=()=>new Date(T0+(n++)*10).toISOString();
  const out=await admitVerifiedLidOnly(f.env,{lid:'Ab1',route:'watchlist_admission',reacquire:async()=>({ok:true,proof,links}),now:clock});

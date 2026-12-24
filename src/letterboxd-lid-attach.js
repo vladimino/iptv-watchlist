@@ -10,14 +10,14 @@
 //   reserve   the receipt reservation and the intent compare-and-swap (`attempt_request_id`, `revision`) are ONE batch (`reserveExtra` of the keyed receipt): two requests with one `requestId` cannot both own the intent.
 //   attach    ONE fenced canonical batch (`attachLidTmdb`): the trusted `tmdb` claim, `canonical_identity`, the evidence row `film_has_id` (root = the attach root, subject = the survivor Film), the receipt tail and the intent's
 //             `attached` / `owed`. The Film id is unchanged. No attach before the writer is `on`; no attach without evidence.
-//   link      the Ratings alias (the existing link step) is a SEPARATE, fenced handoff with the complete ownership predicates of both claims, owned by the intent; the intent settles in the SAME D1 batch as the alias (primary), or by an
-//             exact lost-response reconciliation (fallback). A transient failure leaves `owed`; only a proved conflict or correction is terminal (`alias_conflict`, `link_blocked`).
+//   link      a SEPARATE, fenced handoff with the complete ownership predicates of both claims, owned by the intent; the intent settles in that D1 batch, or by an exact lost-response reconciliation (fallback).
+//             A transient failure leaves `owed`; only a proved conflict or correction is terminal (`alias_conflict`, `link_blocked`).
 // Never an automatic merge (L1): a movie held by another Film is the typed `tmdb_on_other_film` for owner review.
 import {assertWritable,database,failed,many,one,readAuthority} from './film-person-authority.js';
 import {fenced} from './canonical-mutations.js';
 import {RETRY_POLICY,digestOf} from './canonical-receipts.js';
 import {currentTargetOf,keyedRequestIdOf,runOperationKey} from './receipt-operation-key.js';
-import {hasLidAdmissionTable,ratingsDocumentFence} from './film-admission.js';
+import {hasLidAdmissionTable} from './film-admission.js';
 import {FILM_ADMISSION_OPERATION,RATED_ADMISSION_ORIGIN} from './canonical-rated-admission-producer.js';
 import {admissionClosedError,admissionRoute,authorityAssertion,d1BatchCondition,readAdmissionAuthority} from './letterboxd-admission-authority.js';
 import {evidenceInsertStatement,ownEvidenceRowCondition,planIdentityEvidence} from './identity-evidence.js';
@@ -223,11 +223,10 @@ async function readOwnership(env,intent){
 }
 const ratingsAssertion=(sql,params)=>["UPDATE ratings_domain_cas SET ok=CASE WHEN "+sql+" THEN 1 ELSE 0 END WHERE id=1",params];
 
-// The link step of ONE open intent whose attach landed (`link_state = owed`). It never re-attaches and never fetches. `ports.link({lid, tmdb, extra, statementsFor, blocked})` is the EXISTING Ratings alias protocol over the document
-// compare-and-swap (`LetterboxdFacts.linkAttachedPair`: the exact part count and `etag` it read, the Ratings authority and its fences). EVERY outcome, including an alias already present, a proved conflict and a proved correction, commits as a
-// guarded write of THAT document in ONE D1 batch with: the Film/Person marker and admission marker generations, the ownership predicates (their negation for a blocked correction), and the intent settlement matched on `owed` and the
-// revision read (its `changes()` asserted). There is no second, unfenced settlement: a document that moved, a marker that moved, a store that cannot batch (it refuses whole, `atomic_unavailable`) or a lost intent revision leaves the intent
-// `owed` and the same requestId retries. The lid keeps its OWN fact key (`lb-<lid>`, or the key it already has): it gains the movie alias, nothing is renamed.
+// The link step of ONE open intent whose attach landed (`link_state = owed`). It never re-attaches and never fetches. `ports.link({lid, tmdb, extra, statementsFor, blocked})` is `LetterboxdFacts.linkAttachedPair`: after the Stage A
+// flip the canonical claims are the link, so no document is written (before the flip the port refuses, AIR-1039). The outcome commits in ONE D1 batch with: the Stage A marker, the Film/Person marker and admission marker generations,
+// the ownership predicates (their negation for a blocked correction), and the intent settlement matched on `owed` and the revision read (its `changes()` asserted). There is no second, unfenced settlement: a marker that moved, a store
+// that cannot batch or a lost intent revision leaves the intent `owed` and the same requestId retries.
 // -> {outcome:'linked'|'alias_conflict'|'link_blocked'} (the intent is settled by that very batch) | {outcome:'link_owed', reason} (nothing settled).
 export async function linkAttachedIntent(env,{intent,ports,now}={}){
  const clock=clockOf(now);
@@ -267,30 +266,17 @@ export async function linkAttachedIntent(env,{intent,ports,now}={}){
  }
  return owed('intent_not_settled');
 }
-// The second half of a Diary-first link (the fact record of the lid's key gains the movie id and projects both aliases) is an identity EFFECT and is fenced like the link (review of PR #1043): the guards are read NOW from current state and
-// ride in the Ratings batches of the record and the projection with the exact links observation the effect itself makes (`guardsFor(fence)`): the Film/Person and admission markers, the COMPLETE ownership predicates of both claims, the exact settled
-// intent (`linked`, its revision) and the document fence. A proved correction (the claim was reassigned, a redirect or a retirement now applies) or a marker that left `d1` writes nothing (`blocked`): the formerly valid alias batch is not undone, the
-// obsolete movie id is just never put on a record. Idempotent; its failure never un-settles the intent (`pending`), and the same requestId repeats it.
-async function completionGuards(env,intent){
- let authority,filmGate;
- try{authority=await readAdmissionAuthority(env);if(admissionRoute(authority)!=='d1')return {ok:false,reason:'admission_not_d1'};filmGate=assertWritable(await readAuthority(env));}
- catch(error){return {ok:false,reason:typeof error?.code==='string'?error.code:'unavailable'};}
- const owner=await readOwnership(env,intent);
- if(!owner.ok)return {ok:false,reason:owner.reason||'ownership_changed'};
- const cond=ownershipCondition({id:owner.id,lid:intent.lid,tmdb:intent.proof.tmdb});
- const markers=d1BatchCondition(authority);
- const statements=[
-  ratingsAssertion("EXISTS (SELECT 1 FROM film_person_authority WHERE id=1 AND mode='d1' AND cutover='open' AND generation=?) AND ("+markers.sql+')',[filmGate.generation,...markers.params]),
-  ratingsAssertion(cond.sql,cond.params),
-  ratingsAssertion("EXISTS (SELECT 1 FROM lid_recheck_intent WHERE request_id=? AND state='settled' AND outcome='attached' AND link_state='linked' AND revision=?)",[intent.requestId,intent.revision]),
- ];
- return {ok:true,guardsFor:fence=>{const [sql,params]=ratingsDocumentFence(fence);return [...statements,ratingsAssertion(sql,params)];}};
+// The second half of a Diary-first link is complete by the attach itself (facts are keyed by Film, AIR-1039), but it is still reported only while the gates hold NOW: the Film/Person and admission markers and the
+// COMPLETE ownership predicates of both claims. A proved correction or a marker that left `d1` answers `blocked`. Idempotent; its failure never un-settles the intent (`pending`), and the same requestId repeats it.
+async function completionGate(env,intent){
+ try{const authority=await readAdmissionAuthority(env);if(admissionRoute(authority)!=='d1')return false;assertWritable(await readAuthority(env));}
+ catch{return false;}
+ return (await readOwnership(env,intent)).ok;
 }
 async function completeProjection(env,ports,{intent,pendingOnly=false}){
  if(!ports||typeof ports.complete!=='function')return null;
- const prepared=await completionGuards(env,intent);
- if(!prepared.ok)return 'blocked';
- try{const done=await ports.complete({lid:intent.lid,tmdb:intent.proof.tmdb,guardsFor:prepared.guardsFor,pendingOnly});return done?.state==='conflict'?'conflict':done?.state==='absent'?'pending':'done';}
+ if(!await completionGate(env,intent))return 'blocked';
+ try{const done=await ports.complete({lid:intent.lid,tmdb:intent.proof.tmdb,pendingOnly});return done?.state==='complete'||done?.state==='projected'?'done':'pending';}
  catch{return 'pending';}
 }
 

@@ -755,22 +755,14 @@ const LetterboxdRatedCandidates = (() => {
     return [PersonalFacts.lidOwnerStatement(code, filmId)];
   }
   async function writeLidRating(env, code, row, generatedAt, sha, extra = []) {
-    // Every effect carries the settlement assertions (`extra`: the current ownership and the candidate document the attempt read) IN ITS OWN D1 batch, and the lid-only contract holds at the effect: the link and the
-    // record land on exactly `lb-<lid>`, with no movie alias, id or redirect. The facts are derived from `row`, the SAME snapshot the document fence was taken from. An effect whose guard is false commits nothing;
+    // Every effect carries the settlement assertions (`extra`: the current ownership and the candidate document the attempt read) IN ITS OWN D1 batch, and the lid-only contract holds at the effect: the
+    // record lands on exactly `lb-<lid>` with the Film claim as the identity (after the Stage A flip only; before it `linkLidOnly` refuses). The facts are derived from `row`, the SAME snapshot the document fence was taken from. An effect whose guard is false commits nothing;
     // effects that already committed (valid then) are kept, never rolled back.
     const factKey = await LetterboxdFacts.linkLidOnly(env, code, {extra});
-    // After the Stage A flip the identity is the Film claim, asserted by the fact writer in each fact batch: an alias in the frozen links document neither decides nor is fenced (AIR-1004).
-    const effectExtra = [...extra];
-    if (!(await LetterboxdFacts.stageAIsOpen(env))) {
-      // The positive observation of the links document AFTER our own link: a movie alias onto the same key before the record or projection batch changes its version and fails those batches (the same fence, no new mechanism).
-      const links = await LetterboxdFacts.linksObservation(env, code);
-      if (links.tmdbAlias || links.factKey !== factKey) throw Object.assign(new Error('alias_conflict'), {code: 'alias_conflict'});
-      effectExtra.push(LetterboxdAdmissionD1.lidOnlyDocumentFence(links.fence));
-    }
     const watched = await LetterboxdFacts.observation({factKey, fact: 'watched', value: true, observedAt: generatedAt, source: 'letterboxd_export', sourceRef: sha});
     const rating = await LetterboxdFacts.observation({factKey, fact: 'rating', value: row.rating, observedAt: generatedAt, source: 'letterboxd_export', sourceRef: sha});
-    const result = await LetterboxdFacts.recordObservations(env, factKey, {letterboxd: String(code)}, [{fact: 'watched', observation: watched}, {fact: 'rating', observation: rating}], {extra: effectExtra, lidOnly: true});
-    await LetterboxdFacts.projectRecords(env, [result.record], {extra: effectExtra});
+    const result = await LetterboxdFacts.recordObservations(env, factKey, {letterboxd: String(code)}, [{fact: 'watched', observation: watched}, {fact: 'rating', observation: rating}], {extra, lidOnly: true});
+    await LetterboxdFacts.projectRecords(env, [result.record], {extra});
     const outcomes = Object.fromEntries(result.outcomes.map(entry => [entry.fact, entry.outcome]));
     return {factKey, outcomes};
   }

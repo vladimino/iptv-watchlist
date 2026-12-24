@@ -3656,14 +3656,6 @@ export const FILES={
   "suite": "core",
   "note": "AIR-712 S2: dormant identity and holder observation. No coverage, SQL or runner call."
  },
- "prediction-commit-fence.mjs": {
-  "suite": "core",
-  "note": "AIR-712 S3: the proof-aware writer saveProven and the dormant proof builder: same-batch identity, facts and coverage fence for fingerprint and prediction writes, guard required, real lease rows. No runner call and no proof supplier until S4."
- },
- "prediction-coverage-reader.mjs": {
-  "suite": "core",
-  "note": "AIR-712 S2c and AIR-948 audit: retain. Coverage and the fat-record chunk bound. Heap is logged, not asserted. No runner call or commit fence."
- },
  "prediction-identity-reader.mjs": {
   "suite": "core",
   "note": "AIR-712 S2b and AIR-948 audit: retain. Sixteen films prove the read binding. Heap is logged, not asserted. No runner call or commit fence."

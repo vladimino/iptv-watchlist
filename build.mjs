@@ -707,7 +707,7 @@ writeAtomic('dist/server/index.js',[
   'const {fenced}=CanonicalMutations;\n'+
   'const {RETRY_POLICY,digestOf}=CanonicalReceipts;\n'+
   'const {currentTargetOf,keyedRequestIdOf,runOperationKey}=ReceiptOperationKey;\n'+
-  'const {hasLidAdmissionTable,ratingsDocumentFence}=CanonicalFilmAdmission;\n'+
+  'const {hasLidAdmissionTable}=CanonicalFilmAdmission;\n'+
   'const {FILM_ADMISSION_OPERATION,RATED_ADMISSION_ORIGIN}=CanonicalRatedAdmission;\n'+
   'const {admissionClosedError,admissionRoute,authorityAssertion,d1BatchCondition,readAdmissionAuthority}=LetterboxdAdmissionAuthority;\n'+
   'const {evidenceInsertStatement,ownEvidenceRowCondition,planIdentityEvidence}=IdentityEvidence;\n'+

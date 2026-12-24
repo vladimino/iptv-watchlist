@@ -350,7 +350,7 @@ export const lidOnlyReceiptDigest=({lid,proofDigest})=>digestOf({operation:FILM_
 //   reacquire    `async () => {ok:true, proof, links?:{fence:{key,parts,etag}, tmdbAlias?:string|null}} | {ok:false, reason, ...}`: the REAL bounded page check (H1), run only after the key's history and the
 //                older keys' history are reconciled. `proof` is `lidOnlyPageProof`'s `tmdb_none` proof. A failed check is `source_unavailable` and writes nothing. A page whose TMDB state is not `tmdb_none` never reaches
 //                here: the caller maps its typed state (decision 3) and does not call the coordinator.
-//   links        the Ratings link document as the caller read it, when `reacquire` does not return it
+//   links        the Stage A observation as the caller read it (`linksObservation`, which refuses before the flip; AIR-1039), when `reacquire` does not return it
 //   olderKeysKnown   `false` when the older keys of the code this lid resolves from cannot be named (an unresolved short code, an alias without a reverse entry): the attempt is HELD (`older_key_unknown`), never
 //                admitted on an assumed absence. Default true (the lid is the code).
 //   finalize, now, policy   as for `admitVerifiedFilm`
@@ -425,8 +425,7 @@ export async function admitVerifiedLidOnly(env,input={}){
   if(a.links?.tmdbAlias)return {kind:'none',result:result('held',{reason:'ratings_tmdb_link'})};
   const proofDigest=a.proof?.proofDigest;
   if(typeof proofDigest!=='string')throw failed('admission_not_verified');
-  // ADR 0217 5b: a POSITIVE observation of the Ratings link document is mandatory: the exact `links.json` parts the caller read (zero parts for a proven absent document) and the answer to "does the lid's fact key carry a
-  // TMDB alias" (`tmdbAlias`, null for none). A caller that did not read it cannot admit. Nothing is reserved yet.
+  // ADR 0217 5b: a POSITIVE observation is mandatory: since AIR-1039 it is the flipped Stage A form (`fence.flipped`, `tmdbAlias` null). A caller that did not read it cannot admit. Nothing is reserved yet.
   if(!a.links||!a.links.fence||a.links.tmdbAlias===undefined){const error=failed('admission_not_verified');error.reason='links_observation_missing';throw error;}
   const digest=await lidOnlyReceiptDigest({lid,proofDigest});
   const target={kind:'film',id:plan.id};

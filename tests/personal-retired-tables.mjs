@@ -11,6 +11,9 @@ import {currentGeneration,readFindsPage} from '../src/published-epg.js';
 import {installLocalD1} from '../scripts/local-d1.mjs';
 import {loadLocalCatalog} from '../scripts/local-fixtures.mjs';
 import {importFixtures} from '../scripts/local-store.mjs';
+import vm from 'node:vm';
+import {webcrypto} from 'node:crypto';
+import {workerBundle} from './worker-bundle.mjs';
 import {MemoryBucket} from './memory-bucket.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
@@ -69,8 +72,22 @@ await assert.rejects(readRatingsAuthority(d1,env),error=>error.code==='ratings_d
   assert.deepEqual([flipped.body.personal.status,flipped.body.predictions.coverage.status,flipped.body.predictions.coverage.basis],['present','complete','film_claims']);
   assert.notEqual(flipped.body.predictions.status,'unavailable');
  }finally{delete globalThis.PersonalStageA;}
+ // AIR-1039: the lid-only and attached-pair link writers neither read nor write the Ratings tables after the flip.
+ // These writers are Worker-scope modules without exports: run them from the built bundle.
+ const context=vm.createContext({URL,URLSearchParams,TextEncoder,TextDecoder,Uint8Array,AbortSignal,AbortController,crypto:webcrypto,structuredClone,console:{log(){},warn(){},error(){}},Response,Request,Headers,setTimeout,clearTimeout,atob,btoa});
+ vm.runInContext(fs.readFileSync(workerBundle().index,'utf8').replace(/^export default /m,'globalThis.__default=').replace(/^export \{[^}]*\};?/gm,'').replace(/^export (const|async function|function|class) /gm,'$1 ').replace(/^import .*$/gm,''),context);
+ const Facts=vm.runInContext('LetterboxdFacts',context);
+ const linkCalls=()=>[
+  ()=>Facts.linksObservation(local,'Zz9'),
+  ()=>Facts.linkLidOnly(local,'Zz9'),
+  ()=>Facts.linkAttachedPair(local,{lid:'Zz9',tmdb:'900009',extra:[['SELECT ?',[1]]],statementsFor:()=>[]}),
+  ()=>Facts.completeAttachedLink(local,{lid:'Zz9',tmdb:'900009'}),
+ ];
+ const answers=[];for(const call of linkCalls())answers.push(await call());
+ assert.deepEqual([answers[0].fence.flipped,answers[0].tmdbAlias,answers[1],answers[2].state,answers[3].state],[true,null,'lb-Zz9','linked','complete']);
  // Without the flip the Finds page has no source of consumed facts: a typed refusal, never a page that treats every Film as unconsumed.
  await db.prepare("DELETE FROM personal_stage WHERE stage='A'").run();
+ for(const call of linkCalls())await assert.rejects(call(),{code:'stage_a_unavailable'},'before the flip the link writers refuse rather than treat the absent document as empty');
  await assert.rejects(readFindsPage(local,{programmeRunId:pin.programmeRunId,generation:pin.generation,from:0,to:now,now,predictionAuthority:'film_id'}),error=>error.code==='published_epg_unavailable');
 }
 fs.rmSync(dir,{recursive:true,force:true});
