@@ -8,7 +8,7 @@
 **Supersedes:** None  
 **Amends:** [ADR 0066](0066-ephemeral-letterboxd-archive-preview.md), [ADR 0170](0170-unified-identity-work-inventory.md), [ADR 0243](0243-canonical-film-search-and-read-contract.md) and [ADR 0270](0270-canonical-person-search-detail-and-owner-editor-in-admin.md), as listed in [Retain, amend, supersede](#retain-amend-supersede)  
 **Superseded by:** None  
-**Amended by:** [ADR 0292](0292-letterboxd-archive-import-is-one-server-side-job.md) (Accepted 2026-12-24; [owner decision](https://github.com/vladimino/iptv-watchlist/pull/2121#issuecomment-8031070982)): the S8 archive preview is retired instead of accepted, and S9 waits for the acceptance of the new import and the removal of the old flow.
+**Amended by:** [ADR 0292](0292-letterboxd-archive-import-is-one-server-side-job.md) (Accepted 2026-12-24; [owner decision](https://github.com/vladimino/iptv-watchlist/pull/2121#issuecomment-8031070982)): the S8 archive preview is retired instead of accepted, and S9 waits for the acceptance of the new import and the removal of the old flow. [ADR 0296](0296-owner-film-and-people-admin-with-platform-checked-person-names.md) (Accepted 2026-12-24; [owner record](https://github.com/vladimino/iptv-watchlist/pull/2199#issuecomment-8046900185)): on the Films and People screens choice P1's "all catalogue" filter and queues are removed, as are the identity, metadata, external-id and prediction queues; the read API is unchanged.
 
 ## Context
 

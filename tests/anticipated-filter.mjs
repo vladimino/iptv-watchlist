@@ -8,9 +8,9 @@ import {findsPageQuery} from '../src/published-epg.js';
 // and it never shows all films or «не найдено» while the list is loading or unavailable. The list itself is the real `public/anticipated.js` with a stubbed fetch.
 const hour=3600000,t0=Date.parse('2026-10-15T10:00:00Z');
 const html=fs.readFileSync('public/index.html','utf8'),source=fs.readFileSync('public/app.js','utf8');
-assert.match(html,/id="last-chance-only"[^\n]*\n\s*<label class="started-filter"><input id="anticipated-only" type="checkbox"><span>Особо жду<\/span><\/label>/,'the checkbox follows «Последний шанс»');
+assert.match(html,/id="last-chance-only"><span>Последний шанс<\/span><i aria-hidden="true"><\/i><\/button><button type="button" class="f-switch" role="switch" aria-checked="false" id="anticipated-only"><span>Особо жду<\/span>/,'«Особо жду» is a switch beside «Последний шанс»');
 
-const box=()=>({hidden:false,textContent:'',innerHTML:'',value:'',title:'',checked:false,className:'',classList:{remove(){},add(){},contains(){return false}},style:{},dataset:{},setAttribute(){},getAttribute(){return null},removeAttribute(){},querySelector(){return box()},focus(){}});
+const box=()=>({hidden:false,textContent:'',innerHTML:'',value:'',title:'',checked:false,className:'',classList:{remove(){},add(){},contains(){return false}},style:{},dataset:{},attrs:{},setAttribute(k,v){this.attrs[k]=v;},getAttribute(k){return this.attrs[k]??null},removeAttribute(){},querySelector(){return box()},focus(){}});
 const nodes=new Map();
 const node=selector=>{if(!nodes.has(selector))nodes.set(selector,box());return nodes.get(selector);};
 let answer={ok:false};
@@ -74,10 +74,10 @@ answer={ok:true,body:{contract:'anticipated/1',items:[]}};
 await run('loadAnticipated()');run('render()');
 assert.deepEqual(visible(),[]);
 assert.match(node('#empty p').textContent,/только фильмы, которые уже есть на главной/);
-assert.match(node('#filter-summary').textContent,/Особо жду/,'the mobile summary names the filter');
+assert.equal(node('#filter-summary').textContent,'выбрано: 1','the mobile summary counts the filter');
 
 run('reset()');
-assert.equal(run('state.anticipatedOnly'),false);assert.equal(node('#anticipated-only').checked,false);
+assert.equal(run('state.anticipatedOnly'),false);assert.equal(node('#anticipated-only').getAttribute('aria-checked'),'false');
 
 // Presets keep the filter.
 const presetCtx=vm.createContext({URL,URLSearchParams,crypto});vm.runInContext(fs.readFileSync('src/filter-presets.js','utf8'),presetCtx);

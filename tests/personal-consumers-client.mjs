@@ -129,7 +129,7 @@ const MALFORMED={watched:null,rating:{state:'bogus'},coverage:{state:'complete'}
  const target=()=>({id:'lidQ',tmdbId:7});
  // typed on the verified alias only: the legacy primary rating must not be recovered through the merge
  setEnrichment({lidQ:{actualRating:4,watched:true},tmdb_7:{personal:completeEmpty()}});
- run('ratingsLoaded=true;state.minActualRating=3.5');
+ run('ratingsLoaded=true;state.myRating="3.5"');
  assert.equal(run('filmEnrichmentItem(input).actualRating',target()),null,'typed alias shadows replace the legacy primary rating');
  assert.equal(run('ratingValue(filmEnrichmentItem(input))',target()),null);
  assert.equal(run('meetsActualRating(input)',target()),false,'the threshold sees the typed shadow, not a recovered legacy rating');
@@ -138,15 +138,15 @@ const MALFORMED={watched:null,rating:{state:'bogus'},coverage:{state:'complete'}
  setEnrichment({lidQ:{personal:typed(false,KNOWN.known35,'complete')},tmdb_7:{actualRating:5,watched:true}});
  const merged=run('filmEnrichmentItem(input)',target());
  assert.deepEqual([merged.actualRating,merged.watched],[3.5,false]);
- run('state.minActualRating=4.5');
+ run('state.myRating="4.5"');
  assert.equal(run('meetsActualRating(input)',target()),false,'3.5 does not meet a 4.5 threshold (the alias 5 is not recovered)');
- run('state.minActualRating=3.5');
+ run('state.myRating="3.5"');
  assert.equal(run('meetsActualRating(input)',target()),true);
  // malformed typed beside a legacy rating: shadows deleted, fail closed
  setEnrichment({lidQ:{personal:MALFORMED,actualRating:4,watched:true},tmdb_7:{actualRating:4}});
  assert.equal(run('ratingValue(filmEnrichmentItem(input))',target()),null,'malformed typed entry deletes the rating shadow');
  assert.equal(run('meetsActualRating(input)',target()),false);
- run('state.minActualRating=null');
+ run('state.myRating=null');
  // legacy merge unchanged when no typed entry is present on either spelling
  setEnrichment({lidQ:{actualRating:4},tmdb_7:{actualRating:5}});
  assert.equal(run('filmEnrichmentItem(input).actualRating',target()),undefined,'legacy conflict still deletes the rating');

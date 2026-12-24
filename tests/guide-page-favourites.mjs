@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 
 const NOW = 1_800_000_000_000;
 Date.now = () => NOW;
-const source = fs.readFileSync('public/guide-page.js', 'utf8');
+const source = fs.readFileSync('public/filters.js', 'utf8') + fs.readFileSync('public/guide-page.js', 'utf8');
 const flush = async () => {for (let i = 0; i < 8; i++) await new Promise(resolve => setImmediate(resolve));};
 // A node that answers every lookup and keeps its attributes and listeners.
 const node = () => {
