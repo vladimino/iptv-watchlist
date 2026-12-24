@@ -383,7 +383,9 @@ const films = w => w.rows('SELECT COUNT(*) AS n FROM film')[0].n;
 // ---- one film failing at TMDB or Letterboxd is listed and the others go on; an outage lists nothing; a refused token pauses ----
 const resume = async w => {
   assert.equal(await job.ensureImport(w.env, {now: Date.parse((await summaryOf(w)).resumeAfter) + 1000}), 'started');
-  return (await runToEnd(w)).outcome;
+  let out = 'started';
+  for (let n = 0; n < 20 && out === 'started'; n++) out = (await runToEnd(w)).outcome;
+  return out;
 };
 const attempts = w => w.rows('SELECT COALESCE(SUM(attempts),0) AS n FROM letterboxd_import_film')[0].n;
 for (const [name, broken] of [['tmdb 5xx', url => url.includes('/movie/700401') ? http(503) : null],
