@@ -62,7 +62,9 @@ const WAIT_EVENT='kick';
 const MAX_ROUNDS=64;
 // One Workflow STEP is a bounded slice of the instance budget, not a whole drain: a step whose callback fails is retried by the platform from its start, so the work a failure can waste is one slice, and a slice ends at the platform's
 // own checkpoint. The instance still hands over at its own budget (BUDGET); a step that ends at its slice only continues in the next step of the same instance.
-export const STEP_BUDGET=Object.freeze({statements:2500,handoverAt:1500});
+// AIR-1013: the slice is the whole instance budget, so a Film with a long cast (about 100 statements a linked pair) finishes its name link in one pass instead of refetching both lists and reloading for each ~7 pairs. Every unit is durable,
+// so a retried step repeats only its reads. A statement is at most one D1 query (a batch is one), so the slice stays under the platform's 10,000 subrequests per instance.
+export const STEP_BUDGET=Object.freeze({statements:6000,handoverAt:5000});
 const MAX_WAIT_MS=24*3600000;
 const ID=/^ce-[a-z0-9-]{1,60}$/;
 

@@ -28,7 +28,8 @@ export const metadataLocked=row=>!!row&&(row.status==='reviewed'||row.authority=
 
 // An assertion is an upsert of ok = 1 or 0. Its value also requires the fence row to exist when the statement runs: a deleted row gives
 // ok = 0 and the CHECK fails, where a zero-row UPDATE would pass silently and let the batch commit without any proven assertion.
-const assertSql=(condition)=>'INSERT INTO film_person_cas (id,ok) VALUES (1,(SELECT CASE WHEN EXISTS (SELECT 1 FROM film_person_cas WHERE id=1) AND ('+condition+') THEN 1 ELSE 0 END)) ON CONFLICT(id) DO UPDATE SET ok=excluded.ok';
+const ASSERT_HEAD='INSERT INTO film_person_cas (id,ok) VALUES (1,(';
+const assertSql=(condition)=>ASSERT_HEAD+'SELECT CASE WHEN EXISTS (SELECT 1 FROM film_person_cas WHERE id=1) AND ('+condition+') THEN 1 ELSE 0 END)) ON CONFLICT(id) DO UPDATE SET ok=excluded.ok';
 const FENCE=assertSql("EXISTS (SELECT 1 FROM film_person_authority WHERE id=1 AND mode='d1' AND cutover='open' AND generation=?)");
 const REVISION=assertSql('COALESCE((SELECT revision FROM canonical_revision WHERE kind=? AND id=?),0)=?');
 const BUMP='INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES (?,?,1,?) ON CONFLICT(kind,id) DO UPDATE SET revision=revision+1, updated_at=excluded.updated_at';
@@ -82,7 +83,8 @@ async function current(db,kind,id){return Number((await one(db,'SELECT revision 
 const ENRICHMENT_CAUSAL=/film_external_id|film_dimension|film_redirect|tmdb_retirement_decision|letterboxd_admission|film_rated_admission|UPDATE\s+film_metadata_field\s+SET\s+tier=|INTO\s+enrichment_signal/i;
 async function wakeEnrichment(env,statements){
  if(typeof CatalogEnrichmentRunner==='undefined')return;
- if(!statements.some(([sql])=>ENRICHMENT_CAUSAL.test(sql)))return;
+ // AIR-1013: an assertion only NAMES tables (it writes the CAS row alone), so it never wakes: otherwise every guarded drain write paid a whole runnable check and kick.
+ if(!statements.some(([sql])=>!sql.startsWith(ASSERT_HEAD)&&ENRICHMENT_CAUSAL.test(sql)))return;
  try{
   const now=new Date().toISOString();
   if(await CatalogEnrichmentRunner.hasRunnable(env,{now}))await CatalogEnrichmentRunner.kick(env);
