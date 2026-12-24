@@ -196,6 +196,17 @@ const CatalogSearch=(()=>{
  }
  const listHTML=list=>list.map(entry=>entry.type==='film'?cardHTML(entry):verdictHTML(entry)).join('');
 
+ // ---- one-page lookup (the Film page's comparison picker) -------------------------------------------------------------------------
+ // The first page of the same text search, one row per Film; a refusal or a failed read is a line, never an empty result.
+ async function lookup(query,{fetch:fetcher,signal}={}){
+  let http=0,body=null;
+  try{const response=await fetcher(requestPath({query}),{headers:{Accept:'application/json'},signal});http=response.status;body=await response.json();}catch{}
+  const refused=refusal(body);
+  if(http!==200||body?.contract!=='film-search/1'||body.error||refused){const failed=refused||failure(http,body);return {failure:failed.kind==='stale'?failure(0,null).text:failed.text};}
+  const films=entriesOf(body).flatMap(entry=>entry.type==='film'&&filmLink(entry.item.filmId)?[{id:entry.item.filmId,title:titleView(entry.item).text,year:Number.isInteger(entry.item.year)?entry.item.year:null,original:text(entry.item.originalTitle)}]:[]);
+  return {films,more:!!body.next};
+ }
+
  // ---- controller -----------------------------------------------------------------------------------------------------------------
  // deps: root (the section), sortSelect, searchInput, container (toggles `is-catalog`), href()/replace(url) for the location, fetch, timers, getQuery().
  function create(deps){
@@ -426,5 +437,5 @@ const CatalogSearch=(()=>{
   };
  }
 
- return {GENRES,PATH,CARDS_PATH,CARDS_MAX,cardsPath,LIMIT,DEBOUNCE_MS,AUTO_CONTINUE_MAX,readHref,locationFor,legacyFilmsHref,requestPath,effectiveSort,titleView,matchNote,filmLink,posterSrc,verdictView,entriesOf,mergeEntries,failure,statusText,filmWord,cardHTML,verdictHTML,listHTML,create};
+ return {GENRES,PATH,CARDS_PATH,CARDS_MAX,cardsPath,LIMIT,DEBOUNCE_MS,AUTO_CONTINUE_MAX,readHref,locationFor,legacyFilmsHref,requestPath,effectiveSort,titleView,matchNote,filmLink,posterSrc,verdictView,entriesOf,mergeEntries,lookup,failure,statusText,filmWord,cardHTML,verdictHTML,listHTML,create};
 })();

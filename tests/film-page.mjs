@@ -377,10 +377,14 @@ run(`enrichment.films['other-1']={fingerprint:{plotMechanics:['heist','rescue'],
 run(`enrichment.films['twin-a']={fingerprint:{plotMechanics:['mystery'],moodIds:[],execution:{pace:'fast'}}}`);
 run(`enrichment.films['twin-b']={fingerprint:{plotMechanics:['mystery'],moodIds:[],execution:{}}}`);
 const rowOf=(html,label)=>html.slice(html.indexOf(`<th scope="row">${label}</th>`),html.indexOf('</tr>',html.indexOf(`<th scope="row">${label}</th>`)));
-const compareWith=ids=>{run(`filmCompareIds=${JSON.stringify(ids)};renderFilmCompare()`);return query('#film-compare-result').innerHTML;};
+// A pick is a Film of the catalog and its column comes from its own typed read, here already held.
+const holdPick=id=>{const film=run(`films.find(item=>'film:'+item.id===${JSON.stringify(id)})`);if(!film)return;const item=run(`enrichment.films[${JSON.stringify(film.id)}]||{}`);
+ live.pickBody={contract:'film-detail/1',verdict:'found',filmId:id,display:{state:'resolved',title:{value:film.title}},claims:[],sections:{...sectionsOf(film,item),metadata:{state:'resolved',year:film.year??null,originalTitle:film.original,genres:[]}}};
+ run(`typedFilmReads.set(${JSON.stringify(id)},{state:'found',body:pickBody})`);};
+const compareWith=ids=>{ids.forEach(holdPick);run(`filmCompareIds=${JSON.stringify(ids)};renderFilmCompare()`);return query('#film-compare-result').innerHTML;};
 run(`filmScreen='heat-1995';state.mechanics=new Set();renderFilmShell()`);
-const compared=compareWith(['other-1','twin-b']);
-assert.match(compared,/data-compare-open="other-1"/);
+const compared=compareWith(['film:other-1','film:twin-b']);
+assert.match(compared,/data-compare-open="film:other-1"/);
 assert.match(compared,/Другой · 2001/);
 assert.match(rowOf(compared,'Темп'),/<td>быстрый<\/td><td>медленный<\/td><td class="is-missing">нет данных<\/td>/,'pace is text and a missing one is named');
 assert.match(rowOf(compared,'Сюжетный двигатель'),/data-level="3"[\s\S]*data-level="1"[\s\S]*is-missing/);
@@ -391,23 +395,22 @@ assert.equal(run('state.mechanics.size'),0);
 assert.equal(fetches.length,0,'comparing fingerprints does not fetch');
 assert.match(compareWith(['heat-1995']),/Выбери до трёх фильмов/,'the film itself is not a column');
 assert.doesNotMatch(compareWith(['heat-1995']),/film-compare-matrix/);
-assert.match(compareWith(['bare-other']),/data-compare-open="bare-other"/);
-assert.match(rowOf(compareWith(['bare-other']),'Темп'),/is-missing/,'a film with nothing stored reads «нет данных»');
-assert.equal(run(`filmCompareLabel(films.find(item=>item.id==='twin-a'))`).includes('twin-a'),true);
-assert.equal(run(`filmCompareLabel(films.find(item=>item.id==='other-1'))`).includes('other-1'),false);
+assert.match(compareWith(['film:bare-other']),/data-compare-open="film:bare-other"/);
+assert.match(rowOf(compareWith(['film:bare-other']),'Темп'),/is-missing/,'a film with nothing stored reads «нет данных»');
+assert.deepEqual([...run(`filmCompareHeadings([{title:'Жара',year:1995,original:'Heat'},{title:'Жара',year:1995,original:'Heat A'},{title:'Другой',year:2001,original:'Other'}])`)],['Жара · 1995 · Heat','Жара · 1995 · Heat A','Другой · 2001'],'one name and year is told apart by the original title');
 assert.equal(fetches.length,0);
 stack.splice(0,stack.length,{href:'https://iptv.example/film/heat-1995',state:{iptvFilm:'heat-1995'}});
 index=0;
 window.location.href=stack[0].href;
 window.scrollY=480;
-run(`filmScreen='heat-1995';filmCompareFilm='heat-1995';filmCompareIds=['other-1'];filmCompareById=new Map();filmScrollById=new Map()`);
-run(`onMovieClick({target:{closest(selector){return selector==='[data-compare-open]'?{dataset:{compareOpen:'other-1'}}:null;}},preventDefault(){}})`);
-assert.equal(new URL(window.location.href).pathname,'/film/other-1');
+run(`filmScreen='heat-1995';filmCompareFilm='heat-1995';filmCompareIds=['film:other-1'];filmCompareById=new Map();filmScrollById=new Map()`);
+run(`onMovieClick({target:{closest(selector){return selector==='[data-compare-open]'?{dataset:{compareOpen:'film:other-1'}}:null;}},preventDefault(){}})`);
+assert.equal(new URL(window.location.href).pathname,'/film/film%3Aother-1');
 assert.equal(window.scrollY,0);
 window.history.back();
 assert.equal(new URL(window.location.href).pathname,'/film/heat-1995');
 assert.equal(window.scrollY,480);
-assert.equal(run('filmCompareIds.join()'),'other-1');
+assert.equal(run('filmCompareIds.join()'),'film:other-1');
 assert.equal(fetches.length,0,'opening the compared film does not fetch');
 
 // Nothing has answered for the film: a neutral loading line, never an absence; a failed view says so and offers a retry.
@@ -572,5 +575,5 @@ assert.match(pair,/<div class="film-mine">.*<strong>4\.5<\/strong>.*<\/div><div 
 // Film columns of the comparison share one width and the dialog follows their number.
 const styles=fs.readFileSync('public/styles.css','utf8');
 assert.match(styles,/\.film-compare-matrix\{table-layout:fixed;/);
-assert.match(styles,/\.film-people-tiles \.credit-filter\{position:absolute;top:0;right:0;/,'the filter sits in the portrait corner');
+assert.match(styles,/\.film-people-tiles \.credit-filter\{position:relative;z-index:1;align-self:end;justify-self:end;/,'the filter sits in the bottom right corner of the portrait');
 console.log('Film page: metadata, scores, full showings, partial data and no render fetch passed');

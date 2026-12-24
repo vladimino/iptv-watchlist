@@ -32,7 +32,7 @@ const PersonCard=(()=>{
  const count=value=>Number.isInteger(value)&&value>=0?String(value):'нет данных';
  // A whole card is one link. Without a canonical personId it is not a link (a name is never used to guess an identity).
  // With a `control` (HTML of a button, which a link may not contain) the portrait and the name are linked separately and the
- // control is their sibling, last in order and placed over the portrait corner by CSS; the portrait link stays out of the tab order.
+ // control is their sibling, last in order and placed over a portrait corner by CSS; the portrait link stays out of the tab order.
  function card(person,control=''){
   const title=name(person),original=text(person?.originalName),roles=(person?.roles||[]).map(role=>ROLE_TEXT[role]).filter(Boolean).join(', ');
   const counters=person?.counters?`<span class="person-card-counts"><span>Фильмов: ${count(person.counters.films)}</span><span>Видел: ${count(person.counters.watched)}</span></span>`:'';

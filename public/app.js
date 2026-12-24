@@ -494,13 +494,14 @@ async function ensureTypedFilm(segment,{refresh=false}={}){
  if(askedRun!==typedRun()){
   if(known&&known.state!=='loading')typedFilmReads.set(segment,{...known,token:null,refreshing:false});
   else typedFilmReads.delete(segment);
-  if(filmScreen===segment)ensureTypedFilm(segment);
+  if(filmScreen===segment||filmCompareIds.includes(segment)&&$('#film-compare')?.open)ensureTypedFilm(segment);
   return;
  }
  // A failed repeat over the same programme run keeps the film already shown.
  if((next.state==='unavailable'||next.state==='error')&&known?.state==='found'&&typedGeneration(known))typedFilmReads.set(segment,{...known,token:null,refreshing:false});
  else typedFilmReads.set(segment,{...next,token:null,at:Date.now(),run:askedRun,refreshing:false});
  if(filmScreen===segment)renderFilmShell();
+ else if(filmCompareIds.includes(segment)&&$('#film-compare')?.open)renderFilmCompare();
 }
 function typedRun(){return typeof report!=='undefined'&&report?.runId?report.runId:null;}
 function typedCurrent(id){const typed=typedFilmReads.get(id);if(!typed||typed.state==='loading')return typed||null;if(!typedGeneration(typed)&&!typed.refreshing)return null;return typed;}
@@ -1599,32 +1600,60 @@ function executionScale(dimension,value){return dimension!=='pace'&&Object.hasOw
 function filmFingerprint(film){const {mechanics,moods,execution}=filmFingerprintFacts(film),ordered=[...execution.filter(item=>item.id!=='pace'),...execution.filter(item=>item.id==='pace')];const body=ordered.length?`<div class="film-execution">${ordered.map(item=>`<button type="button" class="film-trait is-${item.id==='pace'?'text':'scale'}" data-facet-kind="execution" data-facet-value="${escapeHTML(item.value)}" data-facet-dimension="${escapeHTML(item.id)}"><span class="film-trait-name">${escapeHTML(item.name)}</span>${executionScale(item.id,item.value)}<span class="film-trait-value">${escapeHTML(item.label)}</span></button>`).join('')}</div>`:`<p class="film-missing">${mechanics.length||moods.length?'Уровни характеристик не сохранены':fingerprintMissing(film)}</p>`;return `<section class="film-section film-fingerprint" aria-label="Характер фильма"><h2>Характер фильма</h2>${body}</section>`;}
 function fingerprintMissing(film){if(!filmAnswered(film))return filmWaiting(film)?'Загружаем…':'Характеристики не загрузились';const read=film?.read?.predictions;if(!read||read.state==='present'||read.state==='absent')return 'Характеристики не сохранены';return read.state==='unavailable'?'Характеристики сейчас прочитать не удалось':'Характеристики неизвестны';}
 function selectFacet(kind,value,dimension){if(kind==='mechanics'){if(!Object.hasOwn(MECHANIC_LABELS,value))return;state.mechanics.add(value);}else if(kind==='moods'){if(!Object.hasOwn(MOOD_LABELS,value))return;state.moods.add(value);}else if(kind==='execution'){if(!dimension||!Object.hasOwn(EXECUTION_VALUES,dimension)||!Object.hasOwn(EXECUTION_VALUES[dimension],value))return;state.execution[dimension].add(value);}else return;render();}
-function filmCompareLabel(film){const view=filmTitleView(film),title=normalizeTitle(view.text);const ambiguous=films.some(other=>String(other.id)!==String(film.id)&&normalizeTitle(filmTitleView(other).text)===title);return `${view.text}${film.year?` · ${film.year}`:''}${ambiguous?` · ${film.id}`:''}`;}
 function showFacetValue(text){const value=String(text||'');return value?value.charAt(0).toLocaleUpperCase('ru')+value.slice(1):'';}
+// The picks are Films of the whole catalog (`film:<id>`, found by the main page's search). Each column comes from that Film's own typed read,
+// shared with its page; `filmComparePicks` keeps what the search answered, so a pick has its name before and without that read.
+const filmComparePicks=new Map();
+function filmCompareChosen(film){
+ const current=typedFilmReads.get(filmScreen)?.body?.filmId;
+ return filmCompareIds.filter(id=>id!==String(film.id)&&id!==String(filmScreen)&&id!==current&&!sameCanonicalFilm(film,typedFilmReads.get(id)?.body)).map(id=>{
+  const known=typedFilmReads.get(id),pick=filmComparePicks.get(id)||{},found=known?.state==='found',pending=!known||known.state==='loading';
+  const page=found?{...pageFromTyped(known.body,!!known.refreshing),...sectionFields(known.body)}:null;
+  const title=page?.title||page?.original||pick.title||(pending?'Загружаем…':'Фильм без названия');
+  return {id,page,title,year:page?.year??pick.year??null,original:page?.original||pick.original||'',gap:page?filmCompareGap(page):pending?'Загружаем…':['unavailable','error'].includes(known.state)?'не загрузилось':'нет в каталоге',failed:!pending&&['unavailable','error'].includes(known.state)};
+ });
+}
+// Why a fact of a column is not there, when that is not proven absence: an unread or failed domain is never «нет данных».
+function filmCompareGap(film){
+ if(!film.read){
+  if(film.catalogRoute)return filmTypedFailed()?'не загрузилось':'Загружаем…';
+  return ratingsLoaded||Object.keys(enrichment.films||{}).length?null:enrichmentUnavailable?'не загрузилось':'Загружаем…';
+ }
+ const state=film.read.predictions.state;
+ return state==='present'||state==='absent'?null:state==='unavailable'?'прочитать не удалось':'неизвестно';
+}
+// Two columns with one name and year are told apart by the original title.
+function filmCompareHeadings(columns){
+ const plain=column=>`${column.title}${column.year?` · ${column.year}`:''}`;
+ return columns.map(column=>{const text=plain(column),twin=columns.some(other=>other!==column&&normalizeTitle(plain(other))===normalizeTitle(text));return twin&&column.original?`${text} · ${column.original}`:text;});
+}
 function filmCompare(film){
- const others=filmCompareIds.map(id=>films.find(item=>String(item.id)===String(id))).filter(item=>item&&String(item.id)!==String(film.id));
- const viewless=!ratingsLoaded&&!Object.keys(enrichment.films||{}).length;
- if(others.length&&viewless)return enrichmentUnavailable?'<p class="film-missing" role="alert">Сравнение не загрузилось</p><button type="button" class="history-action" data-score-retry>Повторить</button>':'<p class="film-missing" role="status">Загружаем…</p>';
- if(!others.length)return '<p class="film-missing">Выбери до трёх фильмов из загруженной программы. Это сравнение сохранённых характеристик, не подбор похожих.</p>';
- const columns=[film,...others].map((entry,index)=>{const item=index?filmEnrichmentItem(entry):filmItem(entry),stored=item.fingerprint?.execution&&typeof item.fingerprint.execution==='object'?item.fingerprint.execution:{},prediction=item.prediction;return {entry,stored,forecast:prediction&&Number.isFinite(prediction.predictedRating)?`${Number(prediction.predictedRating).toFixed(1)}${Number.isFinite(prediction.probability4Plus)?` · ${Math.round(prediction.probability4Plus*100)}%`:''}${prediction.stale?' · ожидает пересчёта':''}`:''};});
- const missing='<td class="is-missing">нет данных</td>';
- const rows=[...EXECUTION_FILTERS.filter(dimension=>dimension.id==='pace'),...EXECUTION_FILTERS.filter(dimension=>dimension.id!=='pace')].flatMap(dimension=>{const values=columns.map(column=>{const value=column.stored[dimension.id];return value!=='unknown'&&value!=='not_applicable'&&EXECUTION_VALUES[dimension.id][value]?value:null;});if(values.every(value=>value===null))return [];const cells=values.map(value=>{if(value===null)return missing;const word=escapeHTML(EXECUTION_VALUES[dimension.id][value]),scale=executionScale(dimension.id,value);return `<td>${scale?`${scale}<span class="visually-hidden">${word}</span>`:word}</td>`;});return [`<tr><th scope="row">${escapeHTML(dimension.label)}</th>${cells.join('')}</tr>`];});
- const forecast=columns.some(column=>column.forecast)?`<tr><th scope="row">Прогноз</th>${columns.map(column=>column.forecast?`<td><strong class="film-compare-score">${escapeHTML(column.forecast)}</strong></td>`:missing).join('')}</tr>`:'';
+ const others=filmCompareChosen(film);
+ if(!others.length)return '<p class="film-missing">Выбери до трёх фильмов из каталога. Это сравнение сохранённых характеристик, не подбор похожих.</p>';
+ const own={entry:film,id:String(film.id),title:filmTitleView(film).text,year:film.year??null,original:film.original||'',item:filmItem(film),gap:filmCompareGap(film)};
+ const columns=[own,...others.map(other=>({...other,item:other.page?filmItem(other.page):{}}))].map(column=>{const stored=column.item.fingerprint?.execution&&typeof column.item.fingerprint.execution==='object'?column.item.fingerprint.execution:{},prediction=column.item.prediction;return {...column,stored,forecast:prediction&&Number.isFinite(prediction.predictedRating)?`${Number(prediction.predictedRating).toFixed(1)}${Number.isFinite(prediction.probability4Plus)?` · ${Math.round(prediction.probability4Plus*100)}%`:''}${prediction.stale?' · ожидает пересчёта':''}`:''};});
+ const missing=column=>`<td class="is-missing">${column.gap||'нет данных'}</td>`,gaps=columns.some(column=>column.gap);
+ const rows=[...EXECUTION_FILTERS.filter(dimension=>dimension.id==='pace'),...EXECUTION_FILTERS.filter(dimension=>dimension.id!=='pace')].flatMap(dimension=>{const values=columns.map(column=>{const value=column.stored[dimension.id];return value!=='unknown'&&value!=='not_applicable'&&EXECUTION_VALUES[dimension.id][value]?value:null;});if(values.every(value=>value===null))return [];const cells=values.map((value,index)=>{if(value===null)return missing(columns[index]);const word=escapeHTML(EXECUTION_VALUES[dimension.id][value]),scale=executionScale(dimension.id,value);return `<td>${scale?`${scale}<span class="visually-hidden">${word}</span>`:word}</td>`;});return [`<tr><th scope="row">${escapeHTML(dimension.label)}</th>${cells.join('')}</tr>`];});
+ const forecast=gaps||columns.some(column=>column.forecast)?`<tr><th scope="row">Прогноз</th>${columns.map(column=>column.forecast?`<td><strong class="film-compare-score">${escapeHTML(column.forecast)}</strong></td>`:missing(column)).join('')}</tr>`:'';
  if(!forecast&&!rows.length)return '<p class="film-missing">Сравнить нельзя: у этих фильмов нет сохранённых характеристик и прогнозов.</p>';
- const head=columns.map((column,index)=>`<th scope="col">${index?`<button type="button" class="film-compare-open" data-compare-open="${escapeHTML(String(column.entry.id))}">${escapeHTML(filmCompareLabel(column.entry))}</button>`:escapeHTML(filmCompareLabel(column.entry))}</th>`).join('');
- return `<div class="film-compare-scroll"><table class="film-compare-matrix"><thead><tr><th scope="col"><span class="visually-hidden">Характеристика</span></th>${head}</tr></thead><tbody>${forecast}${rows.join('')}</tbody></table></div>`;
+ const names=filmCompareHeadings(columns);
+ const head=columns.map((column,index)=>`<th scope="col">${index?`<button type="button" class="film-compare-open" data-compare-open="${escapeHTML(column.id)}">${escapeHTML(names[index])}</button>${column.failed?`<button type="button" class="history-action" data-compare-retry="${escapeHTML(column.id)}">Повторить</button>`:''}`:escapeHTML(names[index])}</th>`).join('');
+ const viewRetry=!film.read&&!film.catalogRoute&&own.gap&&enrichmentUnavailable?'<button type="button" class="history-action" data-score-retry>Повторить</button>':'';
+ return `<div class="film-compare-scroll"><table class="film-compare-matrix"><thead><tr><th scope="col"><span class="visually-hidden">Характеристика</span></th>${head}</tr></thead><tbody>${forecast}${rows.join('')}</tbody></table></div>${viewRetry}`;
 }
 const FILM_COMPARE_MAX=3;
 function renderFilmCompare(){
  const film=currentFilm();if(!film)return;
- const chosen=filmCompareIds.map(id=>films.find(item=>String(item.id)===String(id))).filter(Boolean),full=chosen.length>=FILM_COMPARE_MAX,input=$('#film-compare-input');
- setFilmHtml('film-compare-chosen',chosen.map(item=>`<li><button type="button" class="film-chip" data-compare-remove="${escapeHTML(String(item.id))}" aria-label="Убрать из сравнения: ${escapeHTML(filmCompareLabel(item))}">${escapeHTML(filmCompareLabel(item))} ×</button></li>`).join(''));
+ for(const id of filmCompareIds)ensureTypedFilm(id);
+ const chosen=filmCompareChosen(film),full=chosen.length>=FILM_COMPARE_MAX,input=$('#film-compare-input'),names=filmCompareHeadings(chosen);
+ setFilmHtml('film-compare-chosen',chosen.map((item,index)=>`<li><button type="button" class="film-chip" data-compare-remove="${escapeHTML(item.id)}" aria-label="Убрать из сравнения: ${escapeHTML(names[index])}">${escapeHTML(names[index])} ×</button></li>`).join(''));
  if(input){input.disabled=full;input.placeholder=full?'Выбрано три фильма':'Название другого фильма';}
  setFilmHtml('film-compare-result',filmCompare(film));
  // The dialog is as wide as its table needs: CSS derives both from the number of film columns.
  $('#film-compare')?.style?.setProperty?.('--films',String(chosen.length+1));
 }
-function openFilmCompare(){const dialog=$('#film-compare'),film=currentFilm();if(!dialog||!film||film.catalogRoute)return;
+function retryComparedFilm(id){ensureTypedFilm(id,{refresh:true});renderFilmCompare();}
+function openFilmCompare(){const dialog=$('#film-compare'),film=currentFilm();if(!dialog||!film)return;
  // A film page holds the view back for a moment; comparing needs it now.
  if(!ratingsLoaded){if(deferredLoads)runDeferredLoads();else loadEnrichment();}
  renderFilmCompare();if(!dialog.open){filmCompareReturns=true;dialog.showModal?.();}const input=$('#film-compare-input');if(input&&!input.disabled)input.focus?.();else $('#film-compare-close')?.focus?.();}
@@ -1877,10 +1906,10 @@ function fillFilmPage(film){
  if(original)original.textContent=film.original&&film.original!==filmTitleView(film).text?film.original:'';
  const bits=[];if(film.year)bits.push(String(film.year));if(Number(film.runtime)>0)bits.push(`${Math.round(Number(film.runtime))} мин`);if(meta)meta.textContent=bits.join(' · ');
  if(genres)genres.textContent=(film.genres||[]).filter(Boolean).join(' · ');
- const catalogRoute=!!film.catalogRoute;if(links)links.hidden=catalogRoute;
+ const catalogRoute=!!film.catalogRoute;if(links)links.hidden=false;
  setFilmHtml('film-screen-actions',filmActions(film));
  setFilmHtml('film-screen-chips',filmChips(film));setFilmHtml('film-screen-score',filmScore(film));setFilmHtml('film-screen-history',filmHistorySection(film));setFilmHtml('film-screen-synopsis',catalogRoute&&!film.typedDetail&&!film.read?'':filmSynopsis(film));renderFilmPeople(film);setFilmHtml('film-screen-fingerprint',filmFingerprint(film));
- if(catalogRoute){closeFilmCompare();setFilmHtml('film-compare-result','');}else if($('#film-compare')?.open)renderFilmCompare();
+ if($('#film-compare')?.open)renderFilmCompare();
  setFilmHtml('film-screen-availability',filmAvailability(film));renderSimilar();
 }
 // The programme filter knows only the people of the loaded programme: for anyone else the control would do nothing, so it is not drawn.
@@ -3129,6 +3158,8 @@ function onMovieClick(event){
  if(event.target.closest?.('[data-cast-toggle]')){toggleFilmCast();return;}
  if(event.target.closest?.('[data-compare-launch]')){openFilmCompare();return;}
  if(event.target.closest?.('[data-compare-close]')){closeFilmCompare(true);return;}
+ const reread=event.target.closest?.('[data-compare-retry]');
+ if(reread){retryComparedFilm(reread.dataset.compareRetry);return;}
  const dropped=event.target.closest?.('[data-compare-remove]');
  if(dropped){removeComparedFilm(dropped.dataset.compareRemove);return;}
  const facet=event.target.closest?.('[data-facet-kind]');
@@ -4346,13 +4377,45 @@ async function loadEvents(more=false,options={}){
   syncActivityTail();
  }
 }
+// The picker asks the main page's catalog search (`CatalogSearch.lookup`, one result per Film, read only). A changed query ends the old one at once.
+const FILM_COMPARE_OPTIONS=12;
 function initFilmCompare(){
  const input=$('#film-compare-input'),list=$('#film-compare-options'),dialog=$('#film-compare'),root=$('#film-compare-combo');
  if(!input||!list||!dialog||!root||typeof input.addEventListener!=='function')return;
- let matches=[],active=-1;
- const close=()=>{list.hidden=true;input.setAttribute('aria-expanded','false');input.removeAttribute('aria-activedescendant');active=-1;};
- const open=()=>{const q=normalizeTitle(input.value),current=String(currentFilm()?.id??'');const pool=q?films.filter(film=>String(film.id)!==current&&!filmCompareIds.includes(String(film.id))&&[film.title,film.original].some(name=>normalizeTitle(name||'').includes(q))):[];matches=pool.slice(0,12);active=-1;const more=pool.length>matches.length;list.innerHTML=matches.length?matches.map((film,i)=>`<li role="option" id="film-compare-option-${i}" data-index="${i}" aria-selected="false">${escapeHTML(filmCompareLabel(film))}</li>`).join('')+(more?'<li class="no-options" role="presentation">Уточни название</li>':''):(q?'<li class="no-options" role="presentation">Нет совпадений</li>':'<li class="no-options" role="presentation">Начни вводить название</li>');list.hidden=false;input.setAttribute('aria-expanded','true');input.removeAttribute('aria-activedescendant');};
- const choose=i=>{const film=matches[i];if(!film||filmCompareIds.length>=FILM_COMPARE_MAX)return;filmCompareIds=[...filmCompareIds,String(film.id)];input.value='';close();renderFilmCompare();if(input.disabled)$('#film-compare-close')?.focus?.();};
+ let matches=[],active=-1,seq=0,timer=null,controller=null,asked='',answer=null;
+ const cancel=()=>{seq++;if(typeof clearTimeout==='function')clearTimeout(timer);controller?.abort?.();controller=null;};
+ const close=()=>{cancel();asked='';answer=null;matches=[];list.hidden=true;input.setAttribute('aria-expanded','false');input.removeAttribute('aria-activedescendant');active=-1;};
+ const show=(options,note='')=>{
+  matches=options;active=-1;input.removeAttribute('aria-activedescendant');
+  const names=filmCompareHeadings(options);
+  list.innerHTML=options.map((option,i)=>`<li role="option" id="film-compare-option-${i}" data-index="${i}" aria-selected="false">${escapeHTML(names[i])}</li>`).join('')+(note?`<li class="no-options" role="presentation">${escapeHTML(note)}</li>`:'');
+  list.hidden=false;input.setAttribute('aria-expanded','true');
+ };
+ // The page's own Film and the chosen ones are not offered.
+ const offer=()=>{
+  const film=currentFilm();if(!film||!answer)return;
+  const current=typedFilmReads.get(filmScreen)?.body?.filmId;
+  const pool=answer.films.filter(item=>![String(film.id),String(filmScreen),current,...filmCompareIds].includes(item.id));
+  show(pool.slice(0,FILM_COMPARE_OPTIONS),pool.length>FILM_COMPARE_OPTIONS||answer.more&&pool.length?'Уточни название':pool.length?'':answer.more?'Поиск не закончен. Уточни название':'Нет совпадений');
+ };
+ const search=async(query,token)=>{
+  controller=typeof AbortController==='function'?new AbortController():null;
+  const result=await CatalogSearch.lookup(query,{fetch,signal:controller?.signal});
+  if(token!==seq)return;
+  if(result.failure){asked='';show([],result.failure);return;}
+  answer=result;
+  offer();
+ };
+ const open=()=>{
+  const query=String(input.value||'').trim();
+  if(!query){close();return;}
+  if(query===asked){if(answer)offer();else list.hidden=false;return;}
+  cancel();asked=query;answer=null;
+  show([],'Ищу в каталоге…');
+  const token=seq;
+  if(typeof setTimeout==='function')timer=setTimeout(()=>search(query,token),CatalogSearch.DEBOUNCE_MS);else search(query,token);
+ };
+ const choose=i=>{const film=matches[i];if(!film||filmCompareChosen(currentFilm()).length>=FILM_COMPARE_MAX)return;filmComparePicks.set(film.id,film);filmCompareIds=[...filmCompareIds,film.id];input.value='';close();renderFilmCompare();if(input.disabled)$('#film-compare-close')?.focus?.();};
  input.addEventListener('click',open);
  input.addEventListener('input',open);
  // Escape closes the open list first; the next one is the dialog's own.

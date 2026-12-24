@@ -4,8 +4,33 @@ import assert from 'node:assert/strict';
 import {scoped} from '../scripts/bundle-scope.mjs';
 import {sectionsOf} from './support/film-page-sections-fixture.mjs';
 
-const source=scoped('src/domain/film-search.js','FilmSearch')+'\n'+fs.readFileSync('public/return-home.js','utf8')+fs.readFileSync('public/app.js','utf8').replace(/init\(\);\s*$/,'');
+const source=scoped('src/domain/film-search.js','FilmSearch')+'\n'+fs.readFileSync('public/catalog-search.js','utf8')+'\n'+fs.readFileSync('public/return-home.js','utf8')+fs.readFileSync('public/app.js','utf8').replace(/init\(\);\s*$/,'');
 const listeners=new Map();
+const failing=new Set();
+// The whole catalog: only `heat-1995` is in the loaded programme.
+const catalog=[
+ {id:'heat-1995',title:'Жара',original:'Heat',year:1995},
+ {id:'twin-a',title:'Жара',original:'Heat A',year:1995},
+ {id:'twin-b',title:'Жара',original:'Heat B',year:2013},
+ {id:'other-1',title:'Другой',original:'Other',year:2001},
+ {id:'fourth',title:'Четвёртый',original:'Fourth',year:2002},
+];
+const facts={
+ 'heat-1995':{fingerprint:{plotMechanics:['heist'],moodIds:['tense'],execution:{pace:'fast'}}},
+ 'twin-a':{fingerprint:{plotMechanics:['mystery'],moodIds:[],execution:{pace:'fast'}}},
+ 'twin-b':{fingerprint:{plotMechanics:['mystery'],moodIds:[],execution:{pace:'slow',stakes:'medium'}}},
+ 'other-1':{fingerprint:{plotMechanics:['heist'],moodIds:['tense'],execution:{pace:'fast'}},prediction:{predictedRating:3.5,probability4Plus:0.41}},
+};
+let searchMode='ok';
+const held=[];
+function searchAnswer(query){
+ const answer=(status,body)=>({ok:status===200,status,json:async()=>body,headers:{get(){return null;}}});
+ if(searchMode==='fail')return Promise.resolve(answer(503,{error:{code:'unavailable'}}));
+ const items=query==='всё'?catalog:catalog.filter(film=>[film.title,film.original].some(name=>name.toLowerCase().includes(query.toLowerCase())));
+ const done=answer(200,{contract:'film-search/1',items:items.map(film=>({filmId:'film:'+film.id,title:{value:film.title},originalTitle:film.original,year:film.year})),next:null});
+ if(searchMode==='hold')return new Promise(resolve=>held.push(()=>resolve(done)));
+ return Promise.resolve(done);
+}
 const nodes=new Map();
 const options=new Map();
 const scrolled=[];
@@ -57,106 +82,114 @@ const window={
 };
 const live=vm.createContext({Date,Intl,Set,Map,URL,URLSearchParams,JSON,window,document,fetch(url,options){
  const text=String(url);fetches.push({url:text,method:options?.method||'GET'});
- if(!text.includes('/api/catalog/film-id/'))throw new Error('comparison must not fetch');
+ if(text.startsWith('/api/catalog/search?'))return searchAnswer(new URL(text,'https://iptv.example').searchParams.get('q'));
+ if(!text.includes('/api/catalog/film-id/'))throw new Error('unexpected read '+text);
  const segment=decodeURIComponent((text.split('/film-id/')[1]||'').split('?')[0]);
- const sections=sectionsOf(run(`films.find(item=>item.id===${JSON.stringify(segment)})`),run(`enrichment.films[${JSON.stringify(segment)}]||{}`));
- return Promise.resolve({ok:true,status:200,json:async()=>({sections,contract:'film-detail/1',verdict:'found',filmId:'film:'+segment,requested:{scheme:'letterboxd_lid',value:segment},display:{state:'resolved',title:{value:''}},claims:[{scheme:'letterboxd',value:segment}]}),headers:{get(){return null;}}});
+ const id=segment.replace(/^film:/,'');
+ if(failing.has(segment))return Promise.resolve({ok:false,status:503,json:async()=>({verdict:'unavailable'}),headers:{get(){return null;}}});
+ const film=catalog.find(item=>item.id===id)||{title:'',shows:[]};
+ const sections={...sectionsOf(film,facts[id]||{}),metadata:{state:'resolved',year:film.year??null,originalTitle:film.original,genres:[]}};
+ return Promise.resolve({ok:true,status:200,json:async()=>({sections,contract:'film-detail/1',verdict:'found',filmId:'film:'+id,requested:{scheme:'letterboxd_lid',value:segment},display:{state:'resolved',title:{value:film.title}},claims:[{scheme:'letterboxd',value:segment}]}),headers:{get(){return null;}}});
 }});
 vm.runInContext(source,live);
 const run=code=>vm.runInContext(code,live);
 const hour=3600000;
 const clock=Date.parse('2026-10-24T12:00:00Z');
 run(`viewClock=${clock};CUTOFF=${clock};WINDOW_START=${clock-72*hour};WINDOW_END=${clock+24*hour};report={window:{from:${clock-72*hour},to:${clock+24*hour}},updatedAt:'2026-10-24T12:00:00Z'};urlReady=true;filmScreen='heat-1995'`);
-run(`films=[
- {id:'heat-1995',title:'Жара',original:'Heat',year:1995,genres:[],directors:[],actors:[],shows:[]},
- {id:'twin-a',title:'Жара',original:'Heat A',year:1995,genres:[],directors:[],actors:[],shows:[]},
- {id:'twin-b',title:'Жара',original:'Heat B',year:2013,genres:[],directors:[],actors:[],shows:[]},
- {id:'other-1',title:'Другой',original:'Other',year:2001,genres:[],directors:[],actors:[],shows:[]}
-];enrichment={films:{
- 'heat-1995':{fingerprint:{plotMechanics:['heist'],moodIds:['tense'],execution:{pace:'fast'}}},
- 'twin-a':{fingerprint:{plotMechanics:['mystery'],moodIds:[],execution:{pace:'fast'}}},
- 'twin-b':{fingerprint:{plotMechanics:['mystery'],moodIds:[],execution:{pace:'slow'}}},
- 'other-1':{fingerprint:{plotMechanics:['heist'],moodIds:['tense'],execution:{pace:'fast'}}}
-}}`);
+run(`films=[{id:'heat-1995',title:'Жара',original:'Heat',year:1995,genres:[],directors:[],actors:[],shows:[]}];enrichment={films:{'heat-1995':{fingerprint:{plotMechanics:['heist'],moodIds:['tense'],execution:{pace:'fast'}}}}};ratingsLoaded=true`);
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 run('initFilmCompare()');
 run('renderFilmShell()');
 await tick();await tick();
+const settle=async()=>{for(let i=0;i<8;i++)await tick();};
 const before=run('JSON.stringify({mechanics:[...state.mechanics],moods:[...state.moods],execution:[...state.execution.pace]})');
-const reads=fetches.length;
 const click=(selector,dataset={})=>run(`onMovieClick({target:{closest(wanted){return wanted===${JSON.stringify(selector)}?{dataset:${JSON.stringify(dataset)}}:null;}},preventDefault(){},stopPropagation(){}})`);
+const type=async query=>{input.value=query;fire(input,'input');await settle();};
+const searches=()=>fetches.filter(item=>item.url.startsWith('/api/catalog/search?'));
 click('[data-compare-launch]');
 assert.equal(dialog.open,true,'the link opens the dialog');
 assert.equal(focused.at(-1),'#film-compare-input','the focus moves into the dialog');
-assert.match(result.innerHTML,/не подбор похожих/);
+assert.match(result.innerHTML,/из каталога[\s\S]*не подбор похожих/);
 input.value='жара';
 fire(input,'input');
 assert.equal(list.hidden,false);
+assert.match(list.innerHTML,/Ищу в каталоге…/);
 assert.equal(input.getAttribute('aria-expanded'),'true');
-assert.match(list.innerHTML,/twin-a/);
-assert.match(list.innerHTML,/twin-b/);
+await settle();
+assert.match(searches().at(-1).url,/q=%D0%B6%D0%B0%D1%80%D0%B0&limit=25$/,'the main page search');
+assert.match(list.innerHTML,/Жара · 1995/);
+assert.match(list.innerHTML,/Жара · 2013/,'a film outside the programme is offered');
 assert.equal(list.options.length,2,'the current film is not offered');
 fire(input,'keydown',{key:'ArrowDown'});
 fire(input,'keydown',{key:'ArrowDown'});
 assert.equal(input.getAttribute('aria-activedescendant'),'film-compare-option-1');
 assert.equal(JSON.stringify(scrolled.at(-1)),JSON.stringify({id:'film-compare-option-1',arg:{block:'nearest'}}));
 assert.equal(options.get('film-compare-option-1').classList.contains('active'),true);
-fire(input,'keydown',{key:'Enter'});
-assert.equal(run('filmCompareIds.join()'),'twin-b');
-assert.equal(input.value,'');
-assert.equal(list.hidden,true);
-assert.equal(input.getAttribute('aria-activedescendant'),null);
-assert.match(chosen.innerHTML,/data-compare-remove="twin-b"/);
-assert.match(result.innerHTML,/data-compare-open="twin-b"/);
-assert.match(result.innerHTML,/<th scope="row">Темп<\/th><td>быстрый<\/td><td>медленный<\/td>/,'pace is text');
-assert.doesNotMatch(result.innerHTML,/лучше|хуже/);
-input.value='жара';
-fire(input,'input');
-assert.equal(list.options.length,1,'a chosen film is not offered again');
-fire(list,'click',{target:list.options[0]});
-input.value='друг';
-fire(input,'input');
-fire(list,'click',{target:list.options[0]});
-assert.equal(run('filmCompareIds.join()'),'twin-b,twin-a,other-1');
-assert.equal(input.disabled,true,'three other films is the limit');
-assert.equal((result.innerHTML.match(/<th scope="col">/g)||[]).length,5,'the labels, this film and three others');
-click('[data-compare-remove]',{compareRemove:'twin-a'});
-assert.equal(run('filmCompareIds.join()'),'twin-b,other-1');
-assert.equal(input.disabled,false);
-// Escape closes the open list first; the next one is left to the dialog.
-input.value='жара';
-fire(input,'input');
+fire(input,'keydown',{key:'ArrowUp'});
+const enter={key:'Enter'};fire(input,'keydown',enter);
+assert.equal(enter.prevented,true);assert.equal(list.hidden,true);
+assert.match(result.innerHTML,/быстрый<\/td><td class="is-missing">Загружаем…/,'the pick waits for its own read and its cell says so');
+await settle();
+assert.match(chosen.innerHTML,/data-compare-remove="film:twin-a"/);
+assert.match(result.innerHTML,/data-compare-open="film:twin-a"/);
+// A chosen film is not offered again; the click chooses too.
+await type('жара');
+assert.equal(list.options.length,1);
+click('[data-compare-launch]');
+fire(list,'click',{target:option('film-compare-option-0',0,'')});
+await settle();
+assert.match(chosen.innerHTML,/film:twin-b/);
+await type('другой');fire(input,'keydown',{key:'Enter'});await settle();
+assert.equal(input.disabled,true,'three films are the limit');
+assert.match(result.innerHTML,/film-compare-score">3\.5 · 41%</);
+assert.match(result.innerHTML,/data-level="2"><i class="on"><\/i><i class="on"><\/i><i><\/i><\/span><span class="visually-hidden">средние<\/span>/);
+assert.match(result.innerHTML,/нет данных/);
+click('[data-compare-remove]',{compareRemove:'film:twin-a'});
+assert.doesNotMatch(chosen.innerHTML,/film:twin-a/);assert.equal(input.disabled,false);
+click('[data-compare-remove]',{compareRemove:'film:twin-b'});
+// No match, a failed search and a repeat after it.
+await type('никакой');assert.match(list.innerHTML,/Нет совпадений/);
+searchMode='fail';await type('жара');assert.match(list.innerHTML,/Каталог сейчас недоступен/);assert.doesNotMatch(list.innerHTML,/Нет совпадений/);
+searchMode='ok';fire(input,'click');await settle();assert.match(list.innerHTML,/Жара · 1995/,'a failed search is asked again');
+// A late answer of an older query is ignored, and a closed list stays closed.
+searchMode='hold';await type('четв');await type('жара');
+held[1]();await settle();held[0]();await settle();
+assert.match(list.innerHTML,/Жара/);assert.doesNotMatch(list.innerHTML,/Четвёртый/);
+held.length=0;await type('друг');
 const first={key:'Escape'};fire(input,'keydown',first);
 assert.equal(list.hidden,true);assert.equal(first.prevented,true);
+held[0]();await settle();assert.equal(list.hidden,true,'a late answer does not reopen the list');
 const second={key:'Escape'};fire(input,'keydown',second);
 assert.equal(second.prevented,undefined);
-fire(input,'keydown',{key:'ArrowDown'});
-fire(input,'keydown',{key:'Tab'});
+searchMode='ok';
+await type('жара');fire(input,'keydown',{key:'Tab'});
 assert.equal(list.hidden,true);
+// A pick whose read failed says so and offers a retry.
+failing.add('film:fourth');await type('четв');fire(input,'keydown',{key:'Enter'});await settle();
+assert.match(result.innerHTML,/не загрузилось[\s\S]*/);assert.match(result.innerHTML,/data-compare-retry="film:fourth">Повторить/);
+assert.match(chosen.innerHTML,/Четвёртый · 2002/,'the name the search answered stays');
+failing.clear();click('[data-compare-retry]',{compareRetry:'film:fourth'});await settle();
+assert.doesNotMatch(result.innerHTML,/data-compare-retry|не загрузилось/);
 click('[data-compare-close]');
 assert.equal(dialog.open,false);
 assert.equal(focused.at(-1),'#film-screen-compare-link','the focus returns to the link');
 assert.equal(run('JSON.stringify({mechanics:[...state.mechanics],moods:[...state.moods],execution:[...state.execution.pace]})'),before);
 assert.equal(window.location.href,'https://iptv.example/film/heat-1995');
 assert.deepEqual(pushed,[]);
-assert.equal(fetches.length,reads,'choosing and comparing asks nothing');
-assert.ok(fetches.every(item=>item.url.includes('/api/catalog/film-id/')),'the compare page asks only the typed detail read');
-// Levels are the same three-segment scale as on the page; a forecast is a number, an unknown value is named.
-run(`enrichment.films['twin-b'].fingerprint.execution.stakes='medium';enrichment.films['other-1'].prediction={predictedRating:3.5,probability4Plus:0.41}`);
-click('[data-compare-launch]');
-assert.match(result.innerHTML,/data-level="2"><i class="on"><\/i><i class="on"><\/i><i><\/i><\/span><span class="visually-hidden">средние<\/span>/);
-assert.match(result.innerHTML,/film-compare-score">3\.5 · 41%</);
-assert.match(result.innerHTML,/нет данных/);
-// The view not read yet or failed: said so, never «нет данных»; the alias spelling of a film is merged like on its page.
-run(`var kept=enrichment;enrichment={profile:null,films:{}};ratingsLoaded=false;enrichmentUnavailable=false;filmCompareIds=['other-1'];renderFilmCompare()`);
-assert.match(result.innerHTML,/Загружаем…/);assert.doesNotMatch(result.innerHTML,/нет данных|<table/);
-run(`enrichmentUnavailable=true;renderFilmCompare()`);
-assert.match(result.innerHTML,/Сравнение не загрузилось[\s\S]*data-score-retry/);
+assert.ok(fetches.every(item=>item.method==='GET'&&/^\/api\/catalog\/(film-id\/|search\?)/.test(item.url)),'comparing only reads');
+assert.equal(run('films.length'),1,'no catalog entry joins the programme list');
+// The page's own column while the view is not read or failed: said so, never «нет данных».
+run(`var kept=enrichment;enrichment={profile:null,films:{}};ratingsLoaded=false;enrichmentUnavailable=false;var own=films[0];filmCompareIds=['film:other-1']`);
+assert.match(run('filmCompare(own)'),/<td class="is-missing">Загружаем…<\/td>/);assert.doesNotMatch(run('filmCompare(own)'),/Прогноз<\/th><td class="is-missing">нет данных/);
+run(`enrichmentUnavailable=true`);
+assert.match(run('filmCompare(own)'),/не загрузилось[\s\S]*data-score-retry/);
 run(`enrichment=kept;ratingsLoaded=true;enrichmentUnavailable=false`);
-run(`var aliasFilm=films.find(item=>item.id==='other-1');aliasFilm.tmdbId='77';aliasFilm.tmdbLink={status:'resolved',link:{type:'movie',id:'77'}};enrichment.films['tmdb_77']={prediction:{predictedRating:2.5}};delete enrichment.films['other-1'].prediction;renderFilmCompare()`);
-assert.match(result.innerHTML,/film-compare-score">2\.5</);
 // Only a close the owner asked for takes the focus back to the link.
 click('[data-compare-launch]');focused.length=0;run('closeFilmCompare()');assert.deepEqual(focused,[],'a navigation close leaves the focus alone');
 click('[data-compare-launch]');focused.length=0;run('closeFilmCompare(true)');assert.equal(focused.at(-1),'#film-screen-compare-link');
+// A pick that is the film of the page is not counted or listed as a choice.
+run(`filmCompareIds=['film:heat-1995','film:other-1'];renderFilmCompare()`);
+await settle();
+assert.doesNotMatch(chosen.innerHTML,/data-compare-remove="film:heat-1995"/);assert.match(chosen.innerHTML,/data-compare-remove="film:other-1"/);
 
-console.log('Film compare: dialog focus, typed title, arrows, Enter, click, three-film limit, removal, Escape, scales and canonical id passed');
+console.log('Film compare: catalog search picker, typed columns, keyboard, late answers, limit, retry and focus passed');
