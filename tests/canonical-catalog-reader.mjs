@@ -77,8 +77,6 @@ if(ONLY!=='route'){
  const cutover=database('legacy'),cutoverEnv={DB:d1Standin(cutover),FILM_PERSON_DB_OPTIONAL:'standin'};
  assert.equal(await reader.canonicalMirrorsWritable(cutoverEnv),true,'the local stand-in may write the frozen mirrors');
  const inner=d1Standin(database('legacy'));
- const windowFail={prepare(sql){if(/FROM projector_window/.test(sql))throw new Error('D1 timeout');return inner.prepare(sql);}};
- assert.equal(await reader.canonicalMirrorsWritable({DB:windowFail,FILM_PERSON_DB_OPTIONAL:'standin'}),false,'unreadable projector_window is not permission to write');
  {
   const worker=fs.readFileSync('src/worker.js','utf8');
   const freeze=worker.slice(worker.indexOf('async function frozenCanonicalMirrorsLocked'),worker.indexOf('function paintEmbeddedCast'));
@@ -86,14 +84,14 @@ if(ONLY!=='route'){
   const puts=[];
   const env={
    epgStep:true,
-   DB:windowFail,
+   DB:{prepare(){throw new Error('D1 timeout');}},
    BUCKET:{put:async(name)=>{puts.push(name);return {etag:'e'};}},
   };
   const context=vm.createContext({env,CanonicalCatalogReader:{canonicalMirrorsWritable:reader.canonicalMirrorsWritable},EpgOrchestration:{assertStep:async()=>{}},JSON,undefined});
   vm.runInContext(freeze+'\n'+save+'\nthis.saveJSON=saveJSON;',context);
   const result=await vm.runInContext('saveJSON(env,"titles.json",{ok:true})',context);
   assert.equal(result.skipped,'canonical_mirror_frozen');
-  assert.deepEqual(puts,[],'unreadable exclusive window: zero BUCKET.put');
+  assert.deepEqual(puts,[],'unreadable authority: zero BUCKET.put');
  }
 }
 

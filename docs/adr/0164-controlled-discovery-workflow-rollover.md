@@ -6,7 +6,8 @@
 **Approval source:** owner decision recorded on [AIR-524](https://trello.com/c/G32xYzLC) (17 Nov 2026): build a standard, owner-only controlled rollover; the earlier "do not build a mechanism" recommendation is withdrawn. Accepted is the mechanism only; no production `apply` is approved by this record  
 **Related work:** [AIR-524](https://trello.com/c/G32xYzLC); context [AIR-523](https://trello.com/c/M4oYCT1B), [PR #724](https://github.com/vladimino/iptv-watchlist/pull/724), [PR #727](https://github.com/vladimino/iptv-watchlist/pull/727)  
 **Supersedes:** None  
-**Superseded by:** None
+**Superseded by:** None  
+**Partially superseded by ADR 0289:** [ADR 0289](0289-retire-the-exclusive-projector-window-fences.md) (Accepted 2026-12-23; [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2078#issuecomment-8013635945)): only the window part of decisions 1, 2 and 3. The rest of this record stands.  
 
 ## Context
 

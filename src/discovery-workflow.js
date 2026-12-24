@@ -260,7 +260,7 @@ async function discoveryOwedStart(env,next,programmeRunId,now=discoveryNowMs()){
 // Closes the period of this scheduled firing and delivers. Called only for a real scheduled firing (`options.scheduled`, `options.now` its
 // scheduled time); an unscheduled caller writes no report, and no report is invented for a firing that did not happen (a gap is for the Monitor).
 // Never throws and never starts a Discovery step. The report of the firing is keyed by the generation and the UTC hour, so a repeated or
-// concurrent firing of the same hour finds it closed. A close that cannot be persisted (a held projector window, lost compare-and-swaps, an
+// concurrent firing of the same hour finds it closed. A close that cannot be persisted (lost compare-and-swaps, an
 // outbox at its limit) leaves the accumulator as it is: the deltas then appear in the next report, whose `from` says how far back it reaches.
 async function closeHourlyDiscoveryReport(env,outcome,options){
  if(options?.scheduled!==true||!Number.isFinite(options.now))return {closed:false,reason:'not_scheduled'};
@@ -271,49 +271,41 @@ async function closeHourlyDiscoveryReport(env,outcome,options){
  const hourMs=Math.floor(options.now/3600000)*3600000,hourKey=discoveryHourStamp(hourMs),at=new Date(hourMs).toISOString();
  const generationOf=record=>outcome?.programmeRunId||record?.programmeRunId||null;
 
- let incompleteReason='state_unreadable',record=null,held=null,lastQueue=null;
- // A refused write inside the exclusive projector window is waited out, bounded, like the reconcile does (AIR-428): the window has a deadline and the close is
- // closed again from a fresh read once it has passed. The projector runs at the top of every hour, so its window covers the seconds in which this close runs.
- for(let windowTry=0;windowTry<DISCOVERY_REPORT_WINDOW_TRIES;windowTry++){
-  incompleteReason='state_unreadable';held=null;lastQueue=null;
-  try{
-   for(let attempt=0;attempt<DISCOVERY_REPORT_CLOSE_ATTEMPTS;attempt++){
-    const state=await readWorkflowState(env);record=state.record;
-    if(!record){incompleteReason='no_record';break;}
-    const report=normalizeDiscoveryReport(record.report);
-    // The compact UTC keys sort chronologically: this hour or an older one is already closed (or superseded by a later close). A delayed or replayed
-    // firing of it must not close the open accumulator, which holds chunks of a later period, under an id that already exists.
-    if(typeof report.lastClosedHour==='string'&&hourKey<=report.lastClosedHour){await deliverDiscoveryOutbox(env);return {closed:false,reason:hourKey===report.lastClosedHour?'already_closed':'stale_hour',hourKey};}
-    const pending=(Array.isArray(record.outbox)?record.outbox.length:0);
-    if(pending>=DISCOVERY_REPORT_OUTBOX_LIMIT){await deliverDiscoveryOutbox(env);incompleteReason='outbox_full';break;}
-    const queue=await discoveryReportQueue(env,report,generationOf(record),record);lastQueue=queue;
-    const {status,reason}=discoveryReportState(outcome,record,queue,options.now);
-    // ADR 0239 (AIR-773): a proven-empty hour that repeats a published proven-empty report, with no work episode open and no chunk or counter to attribute, has nothing to say:
-    // it publishes no event. It is still HANDLED: the same compare-and-swap that would have published advances `lastClosedHour` (and nothing else), so a replay of this hour finds it
-    // closed, and a checkpoint that lands first makes this swap lose, the next read see the chunk, and the hour be published normally. `since` and `lastStatus` stay as they were, so
-    // the next published report reaches back to the last published one. A close that does not commit takes the typed `report_failed` path below, as any hourly close does.
-    const quiet=status==='empty'&&queue.empty===true&&queue.incomplete!==true&&report.episodeOpen!==true&&report.lastStatus==='empty'&&discoveryReportIsZero(report);
-    const event=quiet?null:discoveryHourEvent({at,hourKey,generation:generationOf(record),status,reason,report,queue});
-    const {tick,...rest}=record;
-    const proven=status==='empty'&&queue.empty===true&&queue.incomplete!==true;
-    // A quiet hour is written through the SAME fenced path as a report: the swap advances only `lastClosedHour`. Whatever does not commit (a held window, the EPG pause, lost swaps,
-    // a thrown or ambiguous write) takes the existing typed failure path below (a `report_failed` notice with its reason, replaced by the report of the hour later), never silence.
-    const next=quiet?{...record,report:{...report,lastClosedHour:hourKey}}:{...rest,report:{...newDiscoveryReport(at,report.seen),lastClosedHour:hourKey,lastStatus:status,episodeOpen:proven?false:report.episodeOpen},outbox:[...(Array.isArray(record.outbox)?record.outbox:[]),event]};
-    const written=await writeWorkflowStateSoft(env,next,state.etag);
-    if(written.saved){
-     if(quiet){await deliverPendingDiscoveryReports(env,record);return {closed:false,reason:'idle_unchanged',hourKey,status};}
-     const delivery=await deliverDiscoveryOutbox(env);return {closed:true,hourKey,status,delivered:delivery.delivered};
-    }
-    if(written.windowBusy){incompleteReason='projector_window';held={window:written.window,record,report,queue,state:{status,reason}};break;}
-    // AIR-595: the EPG-priority pause (ADR 0135) refuses this lease-free write by design until the programme update is certified complete. That is the pause, not a
-    // lost compare-and-swap: it is not retried here (it does not lift within a firing) and it is named as `epg_priority`.
-    if(written.priorityBusy){incompleteReason='epg_priority';break;}
-    incompleteReason='write_conflict';
+ let incompleteReason='state_unreadable',record=null,lastQueue=null;
+ try{
+  for(let attempt=0;attempt<DISCOVERY_REPORT_CLOSE_ATTEMPTS;attempt++){
+   const state=await readWorkflowState(env);record=state.record;
+   if(!record){incompleteReason='no_record';break;}
+   const report=normalizeDiscoveryReport(record.report);
+   // The compact UTC keys sort chronologically: this hour or an older one is already closed (or superseded by a later close). A delayed or replayed
+   // firing of it must not close the open accumulator, which holds chunks of a later period, under an id that already exists.
+   if(typeof report.lastClosedHour==='string'&&hourKey<=report.lastClosedHour){await deliverDiscoveryOutbox(env);return {closed:false,reason:hourKey===report.lastClosedHour?'already_closed':'stale_hour',hourKey};}
+   const pending=(Array.isArray(record.outbox)?record.outbox.length:0);
+   if(pending>=DISCOVERY_REPORT_OUTBOX_LIMIT){await deliverDiscoveryOutbox(env);incompleteReason='outbox_full';break;}
+   const queue=await discoveryReportQueue(env,report,generationOf(record),record);lastQueue=queue;
+   const {status,reason}=discoveryReportState(outcome,record,queue,options.now);
+   // ADR 0239 (AIR-773): a proven-empty hour that repeats a published proven-empty report, with no work episode open and no chunk or counter to attribute, has nothing to say:
+   // it publishes no event. It is still HANDLED: the same compare-and-swap that would have published advances `lastClosedHour` (and nothing else), so a replay of this hour finds it
+   // closed, and a checkpoint that lands first makes this swap lose, the next read see the chunk, and the hour be published normally. `since` and `lastStatus` stay as they were, so
+   // the next published report reaches back to the last published one. A close that does not commit takes the typed `report_failed` path below, as any hourly close does.
+   const quiet=status==='empty'&&queue.empty===true&&queue.incomplete!==true&&report.episodeOpen!==true&&report.lastStatus==='empty'&&discoveryReportIsZero(report);
+   const event=quiet?null:discoveryHourEvent({at,hourKey,generation:generationOf(record),status,reason,report,queue});
+   const {tick,...rest}=record;
+   const proven=status==='empty'&&queue.empty===true&&queue.incomplete!==true;
+   // A quiet hour is written through the SAME fenced path as a report: the swap advances only `lastClosedHour`. Whatever does not commit (the EPG pause, lost swaps,
+   // a thrown or ambiguous write) takes the existing typed failure path below (a `report_failed` notice with its reason, replaced by the report of the hour later), never silence.
+   const next=quiet?{...record,report:{...report,lastClosedHour:hourKey}}:{...rest,report:{...newDiscoveryReport(at,report.seen),lastClosedHour:hourKey,lastStatus:status,episodeOpen:proven?false:report.episodeOpen},outbox:[...(Array.isArray(record.outbox)?record.outbox:[]),event]};
+   const written=await writeWorkflowStateSoft(env,next,state.etag);
+   if(written.saved){
+    if(quiet){await deliverPendingDiscoveryReports(env,record);return {closed:false,reason:'idle_unchanged',hourKey,status};}
+    const delivery=await deliverDiscoveryOutbox(env);return {closed:true,hourKey,status,delivered:delivery.delivered};
    }
-  }catch{incompleteReason='state_unreadable';}
-  if(incompleteReason!=='projector_window'||windowTry>=DISCOVERY_REPORT_WINDOW_TRIES-1)break;
-  try{await waitReconcileWindow({window:held?.window},options,Date.now());}catch{}
- }
+   // AIR-595: the EPG-priority pause (ADR 0135) refuses this lease-free write by design until the programme update is certified complete. That is the pause, not a
+   // lost compare-and-swap: it is not retried here (it does not lift within a firing) and it is named as `epg_priority`.
+   if(written.priorityBusy){incompleteReason='epg_priority';break;}
+   incompleteReason='write_conflict';
+  }
+ }catch{incompleteReason='state_unreadable';}
  // Not persisted: the hour still gets one truthful line, a compact notice that its REPORT could not be completed (ADR 0118). It carries no counters and no
  // queue facts, so it can neither show unknowns nor imply that Discovery failed (only a Discovery state confirmed by the reconcile is named). The accumulator is
  // untouched, so the next successful report carries the deltas once. The notice does not travel through the record whose write failed: it is a direct D1 Event
@@ -334,7 +326,6 @@ async function closeHourlyDiscoveryReport(env,outcome,options){
  logDiscoveryReportClose({hourKey,reason:incompleteReason,generation,delivery,fault});
  return {closed:false,reason:incompleteReason,hourKey,notice:delivery};
 }
-const DISCOVERY_REPORT_WINDOW_TRIES=3;
 function discoveryReportIsZero(report){return report.chunks===0&&DISCOVERY_REPORT_COUNTERS.every(name=>report[name]===0);}
 const DISCOVERY_REPORT_CLOSE_REASONS=new Set(['no_record','state_unreadable','outbox_full','projector_window','write_conflict','epg_priority']);
 const DISCOVERY_REPORT_FAULT_KEY='events/discovery-report-faults.json';
@@ -654,19 +645,16 @@ async function writeWorkflowState(env,record,etag,options){
  const saved=await env.BUCKET.put(DISCOVERY_WORKFLOW_STATE_KEY,JSON.stringify(record),{httpMetadata:{contentType:'application/json'},...(etag===undefined?{}:{onlyIf:etag?{etagMatches:etag}:{etagDoesNotMatch:'*'}})});
  return saved!==null;
 }
-// ADR 0103: a held projector window refuses every Discovery state write inside its own statement. These writers turn that typed
-// refusal into a value, never into a step failure: nothing is written, no stall or recovery budget is charged, and the caller
-// sleeps until the window's absolute expiry (the one deadline the window was granted with; a missing expiry waits a short fixed time).
-const WINDOW_WAKE_FALLBACK_MS=10000,WINDOW_WAKE_CAP_MS=330000,WINDOW_RETRY_LIMIT=24,WRITE_CONFLICT_RETRY_LIMIT=3,RECONCILE_WINDOW_ATTEMPTS=3;
-// ADR 0135 (AIR-459): the EPG-priority pause refuses the same state writes. It is the same kind of answer as a held window: a soft, typed refusal with a wake time (the
-// 60 s poll, which never lifts the pause), no stall or recovery budget, no instance. Its reason is `epg_priority`, never `projector_window`.
+// A state write refused by the EPG-priority pause is a soft, typed refusal: the caller sleeps until its wake time (a missing one waits a short fixed time).
+const WINDOW_WAKE_FALLBACK_MS=10000,WINDOW_WAKE_CAP_MS=330000,WINDOW_RETRY_LIMIT=24,WRITE_CONFLICT_RETRY_LIMIT=3;
+// ADR 0135 (AIR-459): the refusal carries a wake time (the 60 s poll, which never lifts the pause), no stall or recovery budget, no instance. Its reason is `epg_priority`.
+// `projector_window` is no longer produced (AIR-1064); it stays recognised because a stored Workflow record may carry it.
 const isWindowBusy=reason=>reason==='projector_window'||reason==='epg_priority';
 const priorityWindow=error=>{const at=Date.parse(error?.priority?.nextCatchUpAt);return {expiresAt:Number.isFinite(at)?at:Date.now()+60000,state:'epg_priority',ownerKind:error?.priority?.ownerKind??'none',owedDayKey:error?.priority?.owedDayKey??null};};
 async function writeWorkflowStateSoft(env,record,etag,options){
- try{return {saved:await writeWorkflowState(env,record,etag,options),windowBusy:false,priorityBusy:false,window:null};}
+ try{return {saved:await writeWorkflowState(env,record,etag,options),priorityBusy:false,window:null};}
  catch(error){
-  if(error?.code==='discovery_window')return {saved:false,windowBusy:true,priorityBusy:false,window:error.window||{expiresAt:null,state:null}};
-  if(error?.code==='discovery_epg_priority')return {saved:false,windowBusy:false,priorityBusy:true,window:priorityWindow(error)};
+  if(error?.code==='discovery_epg_priority')return {saved:false,priorityBusy:true,window:priorityWindow(error)};
   throw error;
  }
 }
@@ -678,12 +666,6 @@ function logDiscoveryReconcile(outcome,meta){
  try{
   console.log(JSON.stringify({event:'discovery_workflow_reconcile',scheduled:meta?.scheduled===true,attempt:Number.isInteger(meta?.attempt)?meta.attempt:null,started:outcome?.started===true,reason:typeof outcome?.reason==='string'?outcome.reason.slice(0,48):null,programmeRunId:typeof outcome?.programmeRunId==='string'?outcome.programmeRunId.slice(0,64):null,instanceId:typeof outcome?.instanceId==='string'?outcome.instanceId.slice(0,80):null,series:Number.isInteger(outcome?.series)?outcome.series:null,windowUntil:Number.isFinite(outcome?.windowUntil)?outcome.windowUntil:null,dueAt:typeof outcome?.dueAt==='string'?outcome.dueAt.slice(0,40):null,attached:outcome?.attached===true||undefined,uncertain:outcome?.uncertain===true||undefined}));
  }catch{}
-}
-async function waitReconcileWindow(outcome,options,now){
- if(typeof options?.wait==='function')return options.wait(outcome,now);
- const ms=Math.min(WINDOW_WAKE_CAP_MS,Math.max(0,windowWakeAt(outcome,now)-now));
- if(!ms)return;
- if(typeof scheduler!=='undefined'&&typeof scheduler.wait==='function')await scheduler.wait(ms);
 }
 function publishedProgrammeRunId(generation){return generation?.phase==='published'?generation.programmeRunId||null:null;}
 function workflowFailure(previous,reason,now){
@@ -835,10 +817,10 @@ async function settleWorkflowIfOwner(env,ownId,patch,pins){
  let state=await readWorkflowState(env);
  if(state.record?.instanceId&&state.record.instanceId!==ownId)return {saved:false,reason:'other_instance',record:state.record};
  const next={schemaVersion:1,...(state.record||{}),...(typeof patch==='function'?patch(state.record||{}):patch),instanceId:ownId,updatedAt:new Date().toISOString()};
- // ADR 0103: a held projector window refuses this state write inside its own statement. That is a soft, typed refusal with an
- // expiry, not a step failure: nothing is written, no stall or recovery budget is charged, and the caller carries on to its sleep.
+ // ADR 0135: the EPG-priority pause refuses this state write inside its own statement. That is a soft, typed refusal with a wake
+ // time, not a step failure: nothing is written, no stall or recovery budget is charged, and the caller carries on to its sleep.
  try{if(await writeWorkflowState(env,next,state.etag,pins))return {saved:true,reason:null,record:next};}
- catch(error){if(error?.code==='discovery_window')return {saved:false,reason:'projector_window',window:error.window||null,record:state.record};if(error?.code==='discovery_epg_priority')return {saved:false,reason:'epg_priority',window:priorityWindow(error),record:state.record};throw error;}
+ catch(error){if(error?.code==='discovery_epg_priority')return {saved:false,reason:'epg_priority',window:priorityWindow(error),record:state.record};throw error;}
  state=await readWorkflowState(env);
  if(state.record?.instanceId&&state.record.instanceId!==ownId)return {saved:false,reason:'other_instance',record:state.record};
  return {saved:false,reason:'write_conflict',record:state.record};
@@ -951,7 +933,6 @@ async function createWorkflowInstance(env,programmeRunId,series,instanceId,etag,
  const owedStart=await discoveryOwedStart(env,next,programmeRunId);
  const first=await writeWorkflowStateSoft(env,owedStart?{...next,...owedStart}:next,etag);
  if(first.saved&&owedStart)await deliverDiscoveryOutbox(env);
- if(first.windowBusy)return {started:false,reason:'projector_window',windowUntil:first.window.expiresAt??null,programmeRunId,instanceId,series};
  if(first.priorityBusy)return {started:false,reason:'epg_priority',windowUntil:first.window.expiresAt,programmeRunId,instanceId,series};
  let wrote=first.saved;
  if(!wrote){
@@ -1009,7 +990,6 @@ async function ensurePublishedDiscoveryIntent(env,programmeRunId){
  try{await queueDiscovery(env,'epg_committed',programmeRunId);}
  catch(error){
   const code=error?.code;
-  if(code==='discovery_window')return {ok:false,reason:'projector_window',windowUntil:error.window?.expiresAt??null};
   if(code==='discovery_epg_priority')return {ok:false,reason:'epg_priority',windowUntil:priorityWindow(error).expiresAt};
   if(code==='discovery_fence'||code==='authority_held')return {ok:false,reason:'authority_held'};
   return {ok:false,reason:'intent_uncertain'};
@@ -1024,8 +1004,6 @@ function workflowAdmissionError(error){
  const code=error?.code||error?.reason||'';
  if(code==='discovery_fence'||code==='authority_held')return 'authority_held';
  if(code==='discovery_incomplete'||code==='authority_loading')return 'authority_loading';
- // ADR 0103: a held projector window refuses the state write; the hourly reconcile simply tries again after its deadline.
- if(code==='discovery_window')return 'projector_window';
  // ADR 0135: the pause is a wait, not an authority or D1 fault.
  if(code==='discovery_epg_priority')return 'epg_priority';
  return 'd1_unavailable';
@@ -1040,7 +1018,7 @@ async function watchlistWakeResult(env,programmeRunId,record,{required=false,now
  let wake;
  try{wake=await ensureWatchlistDiscovery(env,now);}catch{return required?{started:false,reason:'watchlist_unreadable',programmeRunId,instanceId:record?.instanceId,series:record?.series??0}:null;}
  if(wake?.started===true)return {started:true,reason:wake.reason||'started',programmeRunId,instanceId:wake.instanceId,series:wake.series??0};
- const blocking=['continuation_unconfirmed','busy','projector_window','epg_priority','recovery_waiting','recovery_exhausted','watchlist_unreadable','stale_generation','owner_unreadable'];
+ const blocking=['continuation_unconfirmed','busy','epg_priority','recovery_waiting','recovery_exhausted','watchlist_unreadable','stale_generation','owner_unreadable'];
  if(required||blocking.includes(wake?.reason)){
   if(!required&&['watchlist_unreadable','stale_generation','owner_unreadable','recovery_exhausted','recovery_waiting'].includes(wake?.reason)&&!watchlistOwner(record,programmeRunId))return null;
   return {started:false,reason:wake?.reason||'continuation_unconfirmed',programmeRunId,instanceId:wake?.instanceId||record?.instanceId,series:wake?.series??record?.series??0,...(wake?.dueAt?{dueAt:wake.dueAt}:{}),...(wake?.windowUntil!==undefined?{windowUntil:wake.windowUntil}:{})};
@@ -1069,7 +1047,6 @@ async function clearHeldInterruptedRecovery(env,current,state,programmeRunId){
  const recovery={attempts:current.recovery.attempts||0,reason:'interrupted',at:current.recovery.at||new Date().toISOString(),dueAt,quarantined:false,...(current.recovery.checkpoint?{checkpoint:current.recovery.checkpoint}:{})};
  const next={...current,phase:'stopped',reason:'interrupted',recovery,waitingUntil:dueAt,updatedAt:new Date().toISOString()};
  const written=await writeWorkflowStateSoft(env,next,state.etag,pins);
- if(written.windowBusy)return {started:false,reason:'projector_window',windowUntil:written.window?.expiresAt??null,programmeRunId,instanceId:current.instanceId,series:current.series??0};
  if(written.priorityBusy)return {started:false,reason:'epg_priority',windowUntil:written.window?.expiresAt,programmeRunId,instanceId:current.instanceId,series:current.series??0};
  if(!written.saved)return {started:false,reason:'write_conflict',programmeRunId,instanceId:current.instanceId,series:current.series??0};
  return {cleared:true,dueAt};
@@ -1102,7 +1079,7 @@ async function ensureDiscoveryWorkflow(env){
    if(gate.action==='arm'){
     const failure=workflowFailure(current.recovery,current.reason||'stopped',Date.now());
     const next={...current,reason:failure.quarantined?'recovery_exhausted':current.reason,recovery:failure,updatedAt:new Date().toISOString(),waitingUntil:failure.dueAt};
-    {const w=await writeWorkflowStateSoft(env,next,state.etag);if(w.windowBusy)return {started:false,reason:'projector_window',windowUntil:w.window.expiresAt??null,programmeRunId,instanceId:current.instanceId,series:current.series??0};if(w.priorityBusy)return {started:false,reason:'epg_priority',windowUntil:w.window.expiresAt,programmeRunId,instanceId:current.instanceId,series:current.series??0};if(!w.saved)return {started:false,reason:'write_conflict',programmeRunId,instanceId:current.instanceId,series:current.series??0};}
+    {const w=await writeWorkflowStateSoft(env,next,state.etag);if(w.priorityBusy)return {started:false,reason:'epg_priority',windowUntil:w.window.expiresAt,programmeRunId,instanceId:current.instanceId,series:current.series??0};if(!w.saved)return {started:false,reason:'write_conflict',programmeRunId,instanceId:current.instanceId,series:current.series??0};}
     return {started:false,reason:failure.quarantined?'recovery_exhausted':'recovery_waiting',programmeRunId,instanceId:current.instanceId,series:current.series??0,dueAt:failure.dueAt};
    }
    const series=(current.series||0)+1;
@@ -1112,7 +1089,7 @@ async function ensureDiscoveryWorkflow(env){
   // AIR-595: the record of the previous generation is passed so its open accumulator, outbox and rollover receipt are carried (see `createWorkflowInstance`).
   // Without it the first series of a new generation started from an empty report: `lastClosedHour` and any undelivered report or uncounted delta were dropped.
   return createWorkflowInstance(env,programmeRunId,series,discoveryInstanceId(programmeRunId,series),state.etag,null,current);
- }catch(error){return {started:false,reason:workflowAdmissionError(error),...(error?.code==='discovery_window'?{windowUntil:error.window?.expiresAt??null}:error?.code==='discovery_epg_priority'?{windowUntil:priorityWindow(error).expiresAt}:{})};}
+ }catch(error){return {started:false,reason:workflowAdmissionError(error),...(error?.code==='discovery_epg_priority'?{windowUntil:priorityWindow(error).expiresAt}:{})};}
 }
 async function reconcileDiscoveryWorkflowAttempt(env,options={}){
  try{
@@ -1138,7 +1115,7 @@ async function reconcileDiscoveryWorkflowAttempt(env,options={}){
    if(preserved)return preserved;
    const failure=workflowFailure(current.recovery,'instance_'+status,Date.now());
    const next={...current,phase:'stopped',reason:failure.quarantined?'recovery_exhausted':failure.reason,recovery:failure,updatedAt:new Date().toISOString(),waitingUntil:failure.dueAt};
-   {const w=await writeWorkflowStateSoft(env,next,state.etag);if(w.windowBusy)return {started:false,reason:'projector_window',windowUntil:w.window.expiresAt??null,programmeRunId,instanceId:current.instanceId,series:current.series??0};if(w.priorityBusy)return {started:false,reason:'epg_priority',windowUntil:w.window.expiresAt,programmeRunId,instanceId:current.instanceId,series:current.series??0};if(!w.saved)return {started:false,reason:'write_conflict',programmeRunId,instanceId:current.instanceId,series:current.series??0};}
+   {const w=await writeWorkflowStateSoft(env,next,state.etag);if(w.priorityBusy)return {started:false,reason:'epg_priority',windowUntil:w.window.expiresAt,programmeRunId,instanceId:current.instanceId,series:current.series??0};if(!w.saved)return {started:false,reason:'write_conflict',programmeRunId,instanceId:current.instanceId,series:current.series??0};}
    return {started:false,reason:failure.quarantined?'recovery_exhausted':'recovery_waiting',programmeRunId,instanceId:current.instanceId,series:current.series??0,dueAt:failure.dueAt};
   }
    if(current.phase==='uncertain'||status==='absent'){
@@ -1151,21 +1128,12 @@ async function reconcileDiscoveryWorkflowAttempt(env,options={}){
   return {started:false,reason:'in_progress',programmeRunId,instanceId:current.instanceId,series:current.series??0};
  }
  return ensureDiscoveryWorkflow(env);
- }catch(error){return {started:false,reason:workflowAdmissionError(error),...(error?.code==='discovery_window'?{windowUntil:error.window?.expiresAt??null}:error?.code==='discovery_epg_priority'?{windowUntil:priorityWindow(error).expiresAt}:{})};}
+ }catch(error){return {started:false,reason:workflowAdmissionError(error),...(error?.code==='discovery_epg_priority'?{windowUntil:priorityWindow(error).expiresAt}:{})};}
 }
-// AIR-428: a scheduled firing retries a projector-window refusal in the same tick, after the window's one expiry.
-// An unscheduled caller still returns the typed refusal immediately. Each attempt, including a refusal, is logged;
-// a green cron is not a Discovery recovery.
 async function reconcileDiscoveryWorkflow(env,options={}){
  const scheduled=options?.scheduled===true;
- let attempt=0,outcome;
- do{
-  attempt++;
-  outcome=await reconcileDiscoveryWorkflowAttempt(env,options);
-  logDiscoveryReconcile(outcome,{scheduled,attempt});
-  if(!scheduled||outcome?.reason!=='projector_window'||attempt>=RECONCILE_WINDOW_ATTEMPTS)break;
-  await waitReconcileWindow(outcome,options,Date.now());
- }while(attempt<RECONCILE_WINDOW_ATTEMPTS);
+ const outcome=await reconcileDiscoveryWorkflowAttempt(env,options);
+ logDiscoveryReconcile(outcome,{scheduled,attempt:1});
  // AIR-410: a real scheduled firing reports its period whatever the outcome was, a refusal and an idle pipeline included. Best effort: the report
  // never changes what this reconcile answers and never throws.
  if(scheduled)await closeHourlyDiscoveryReport(env,outcome,options);
@@ -1310,7 +1278,6 @@ async function reconcileInterruptedCompletion(env,current,state,programmeRunId,s
  if(armed){
   const next={...current,phase:'stopped',reason:'interrupted',waitingUntil:current.recovery.dueAt,updatedAt:new Date().toISOString()};
   const written=await writeWorkflowStateSoft(env,next,state.etag,pins);
-  if(written.windowBusy)return {started:false,reason:'projector_window',windowUntil:written.window?.expiresAt??null,programmeRunId,instanceId:current.instanceId,series:current.series??0};
   if(written.priorityBusy)return {started:false,reason:'epg_priority',windowUntil:written.window?.expiresAt,programmeRunId,instanceId:current.instanceId,series:current.series??0};
   if(!written.saved)return {started:false,reason:'write_conflict',programmeRunId,instanceId:current.instanceId,series:current.series??0};
   return {started:false,reason:'recovery_waiting',programmeRunId,instanceId:current.instanceId,series:current.series??0,dueAt:current.recovery.dueAt};
@@ -1322,7 +1289,6 @@ async function reconcileInterruptedCompletion(env,current,state,programmeRunId,s
    const failure={...workflowFailure(null,'interrupted',Date.now()),checkpoint:checkpointIdentity(continuation)};
    const next={...current,phase:'stopped',reason:'interrupted',recovery:failure,waitingUntil:failure.dueAt,updatedAt:new Date().toISOString()};
    const written=await writeWorkflowStateSoft(env,next,state.etag,pins);
-   if(written.windowBusy)return {started:false,reason:'projector_window',windowUntil:written.window?.expiresAt??null,programmeRunId,instanceId:current.instanceId,series:current.series??0};
    if(written.priorityBusy)return {started:false,reason:'epg_priority',windowUntil:written.window?.expiresAt,programmeRunId,instanceId:current.instanceId,series:current.series??0};
    if(!written.saved)return {started:false,reason:'write_conflict',programmeRunId,instanceId:current.instanceId,series:current.series??0};
    return {started:false,reason:'recovery_waiting',programmeRunId,instanceId:current.instanceId,series:current.series??0,dueAt:failure.dueAt};
@@ -1330,7 +1296,6 @@ async function reconcileInterruptedCompletion(env,current,state,programmeRunId,s
   const recovery={attempts:current.recovery.attempts||0,reason:'interrupted',at:current.recovery.at||new Date().toISOString(),dueAt:new Date(Date.now()-1).toISOString(),quarantined:false,...(current.recovery.checkpoint?{checkpoint:current.recovery.checkpoint}:{})};
   const next={...current,phase:'stopped',reason:'interrupted',recovery,waitingUntil:null,updatedAt:new Date().toISOString()};
   const written=await writeWorkflowStateSoft(env,next,state.etag,pins);
-  if(written.windowBusy)return {started:false,reason:'projector_window',windowUntil:written.window?.expiresAt??null,programmeRunId,instanceId:current.instanceId,series:current.series??0};
   if(written.priorityBusy)return {started:false,reason:'epg_priority',windowUntil:written.window?.expiresAt,programmeRunId,instanceId:current.instanceId,series:current.series??0};
   if(!written.saved)return {started:false,reason:'write_conflict',programmeRunId,instanceId:current.instanceId,series:current.series??0};
   return ensureDiscoveryWorkflow(env);
@@ -1340,7 +1305,6 @@ async function reconcileInterruptedCompletion(env,current,state,programmeRunId,s
  const recovery=interruptedRefusalRecord(current.recovery,verdict,Date.now());
  const next={...current,phase:'stopped',reason:'interrupted',recovery,waitingUntil:recovery.dueAt||null,updatedAt:new Date().toISOString()};
  const written=await writeWorkflowStateSoft(env,next,state.etag,plan.pins);
- if(written.windowBusy)return {started:false,reason:'projector_window',windowUntil:written.window?.expiresAt??null,programmeRunId,instanceId:current.instanceId,series:current.series??0};
  if(written.priorityBusy)return {started:false,reason:'epg_priority',windowUntil:written.window?.expiresAt,programmeRunId,instanceId:current.instanceId,series:current.series??0};
  if(!written.saved)return {started:false,reason:'write_conflict',programmeRunId,instanceId:current.instanceId,series:current.series??0};
  if(recovery.hold)return {started:false,reason:'stopped',programmeRunId,instanceId:current.instanceId,series:current.series??0};
@@ -1383,7 +1347,6 @@ async function armStepFailureRecovery(env,ownId,series,pinned,chunks){
   const failure={...workflowFailure(record.recovery,'step_failure',Date.now()),armedFor:ownId};
   const next={schemaVersion:1,...record,programmeRunId:pinned,series,instanceId:ownId,phase:'stopped',reason:failure.quarantined?'recovery_exhausted':'step_failure',chunksThisInstance:chunks,waitingUntil:failure.dueAt,recovery:failure,updatedAt:new Date().toISOString()};
   const w=await writeWorkflowStateSoft(env,next,state.etag);
-  if(w.windowBusy)return {armed:false,reason:'projector_window',windowUntil:w.window.expiresAt??null};
   if(w.priorityBusy)return {armed:false,reason:'epg_priority',windowUntil:w.window.expiresAt};
   if(w.saved)return {armed:true,quarantined:failure.quarantined===true,dueAt:failure.dueAt,attempts:failure.attempts};
  }
@@ -1393,8 +1356,8 @@ async function armStepFailureRecovery(env,ownId,series,pinned,chunks){
 // version it was created on until its own natural rollover (instance_limit, invocation_budget). This owner-only operator, reached only through the
 // MCP tool `discovery_workflow_rollover` (Cloudflare Access JWT on /mcp), hands the executor record to the deterministic successor (series + 1) of
 // the SAME generation, using the record's own compare-and-swap, the only place ownership lives. It is admitted only while the owner is provably
-// asleep: phase `waiting` with a durable sleep that ends later than the wake margin, no live lease, a saved continuation checkpoint, no projector
-// window, no EPG-priority pause, an open authority and the published generation pinned. A sleeping instance holds no lease and runs no step, so
+// asleep: phase `waiting` with a durable sleep that ends later than the wake margin, no live lease, a saved continuation checkpoint,
+// no EPG-priority pause, an open authority and the published generation pinned. A sleeping instance holds no lease and runs no step, so
 // after the swap it wakes into its owner gate, finds another instance named and stops; it can no longer write the record, and the lease and the
 // continuation CAS fence the data as for any other writer. Nothing here touches the continuation, the ledger, the published EPG or any R2 object;
 // the period report, the outbox and the continuation (hopId, budget, replayAfter in the status) are carried untouched. No cron, flag, schedule
@@ -1417,7 +1380,6 @@ async function writeRolloverSwap(env,record,etag,programmeRunId){
   if(routed.saved===true)return {saved:true,reason:null};
   return {saved:false,reason:routed.stale===true?'stale_generation':'write_conflict'};
  }catch(error){
-  if(error?.code==='discovery_window')return {saved:false,reason:'projector_window',windowUntil:error.window?.expiresAt??null};
   if(error?.code==='discovery_epg_priority')return {saved:false,reason:'epg_priority',windowUntil:priorityWindow(error).expiresAt};
   if(error?.code==='discovery_fence')return {saved:false,reason:'authority_held'};
   throw error;
@@ -1476,8 +1438,6 @@ function discoveryRolloverDecision(facts){
  }
  const gates=facts?.gates;
  if(gates){
-  if(gates.window?.active===null||gates.window?.state==='unknown')unknowns.push('projector_window_unreadable');
-  else if(gates.window?.active===true)blockers.push('projector_window');
   if(facts.programmeRunId&&(gates.programmeRunId!==undefined||gates.publishedProgrammeRunId!==undefined)&&(gates.programmeRunId!==facts.programmeRunId||gates.publishedProgrammeRunId!==facts.programmeRunId))blockers.push('generation_handoff');
   if(gates.priority?.paused===null||gates.priority?.unreadable===true)unknowns.push('epg_priority_unreadable');
   else if(gates.priority?.paused===true)blockers.push('epg_priority');
@@ -1499,7 +1459,7 @@ function discoveryRolloverView(facts){
   owner:record?{instanceId:rolloverString(record.instanceId),series:Number.isInteger(record.series)?record.series:null,programmeRunId:rolloverString(record.programmeRunId),phase:rolloverString(record.phase,16),reason:rolloverString(record.reason,48),waitingUntil:rolloverString(record.waitingUntil,40),updatedAt:rolloverString(record.updatedAt,40),versionId:rolloverString(record.versionId,64),createdVersionId:rolloverString(record.createdVersionId,64),liveness:facts.liveness,recovery:record.recovery?{attempts:record.recovery.attempts??null,dueAt:rolloverString(record.recovery.dueAt,40),quarantined:record.recovery.quarantined===true}:null}:null,
   continuation:continuation?{programmeRunId:rolloverString(continuation.programmeRunId),stage:rolloverString(continuation.stage,16),reason:rolloverString(continuation.reason,48),hopId:rolloverString(continuation.hopId),remainingChunks:Number.isInteger(continuation.remainingChunks)?continuation.remainingChunks:null,nextCatchUpAt:rolloverString(continuation.nextCatchUpAt,40),retryAt:rolloverString(continuation.retryAt,40),revision:rolloverRevision(facts.continuationEtag),replayAfter:status&&status.programmeRunId===continuation.programmeRunId?rolloverString(status.replayAfter,120):null}:null,
   lease:{live:Number(facts.lease?.expiresAt)>facts.now,expiresAt:Number.isFinite(Number(facts.lease?.expiresAt))?Number(facts.lease.expiresAt):null},
-  gates:facts.gates?{window:{state:facts.gates.window?.state??null,active:facts.gates.window?.active??null,expiresAt:facts.gates.window?.expiresAt??null},priority:{paused:facts.gates.priority?.paused??null,reason:facts.gates.priority?.reason??null,nextCatchUpAt:facts.gates.priority?.nextCatchUpAt??null}}:null,
+  gates:facts.gates?{priority:{paused:facts.gates.priority?.paused??null,reason:facts.gates.priority?.reason??null,nextCatchUpAt:facts.gates.priority?.nextCatchUpAt??null}}:null,
   report:record?{chunks:Number.isInteger(record.report?.chunks)?record.report.chunks:0,outbox:Array.isArray(record.outbox)?record.outbox.length:0}:null,
   lastRollover:receipt&&typeof receipt==='object'?{requestId:rolloverString(receipt.requestId,64),fromInstanceId:rolloverString(receipt.fromInstanceId),fromSeries:receipt.fromSeries??null,toInstanceId:rolloverString(receipt.toInstanceId),toSeries:receipt.toSeries??null,requestedAt:rolloverString(receipt.requestedAt,40),deployedVersionId:rolloverString(receipt.deployedVersionId,64)}:null,
   wakeMarginMs:DISCOVERY_ROLLOVER_WAKE_MARGIN_MS,
@@ -1585,7 +1545,7 @@ async function discoveryWorkflowRollover(env,args={}){
  const next={schemaVersion:1,...(record.report?{report:record.report}:{}),...(Array.isArray(record.outbox)?{outbox:record.outbox}:{}),rollover:receipt,programmeRunId:pinned,series,instanceId:toInstanceId,phase:'starting',updatedAt:at,waitingUntil:null,reason:'rollover',chunksThisInstance:0,lastProgress:null,...(record.lastUsefulProgressAt?{lastUsefulProgressAt:record.lastUsefulProgressAt}:{}),...(record.usefulProgressTrackedSince?{usefulProgressTrackedSince:record.usefulProgressTrackedSince}:{}),recovery:null,versionId:null,createdVersionId:facts.deployedVersionId};
  // The swap: one compare-and-swap of the executor record against the exact revision the decision was made on.
  const written=await writeRolloverSwap(env,next,facts.state.etag,pinned);
- if(['projector_window','epg_priority','stale_generation','authority_not_ready','authority_held'].includes(written.reason))return refuse(409,written.reason,written.windowUntil!==undefined?{windowUntil:written.windowUntil}:{});
+ if(['epg_priority','stale_generation','authority_not_ready','authority_held'].includes(written.reason))return refuse(409,written.reason,written.windowUntil!==undefined?{windowUntil:written.windowUntil}:{});
  if(!written.saved){
   let after=null;try{after=(await readWorkflowState(env)).record;}catch{}
   // A swap that reports a refusal but is found stored (an uncertain answer) is this request's swap; anything else changed the record first.
@@ -1639,8 +1599,8 @@ async function runDiscoveryWorkflow(rawEnv,payload,step){
  // `workflowFailure` backoff as every other recovery, then the instance sleeps durably until `dueAt` and asks the existing
  // `ensureDiscoveryWorkflow` for the successor, which re-reads authority, generation, executor record and the recovery gate. The
  // hourly reconcile stays the fallback. A failure of the arming step itself is not caught here: the instance ends as before.
- // ADR 0103. A checkpoint (progress, final stop, recovery arming) is only done when it is confirmed persisted by the owner. `persist`
- // runs the step again until it is: a window refusal sleeps to the window's expiry and tries again (at most `windowRetryLimit` times,
+ // AIR-428. A checkpoint (progress, final stop, recovery arming) is only done when it is confirmed persisted by the owner. `persist`
+ // runs the step again until it is: a pause refusal sleeps to its wake time and tries again (at most `windowRetryLimit` times,
  // each a bounded sleep), a lost compare-and-swap of the same owner tries again (WRITE_CONFLICT_RETRY_LIMIT times at once, then after a short
  // durable sleep), and the step cap bounds both. It never treats exhausted retries as a saved write and never as lost ownership: it answers `deferred`, and the
  // caller ends the instance in an explicit deferred state that the hourly reconcile recovers (the record still names this instance).
@@ -1836,7 +1796,7 @@ async function runDiscoveryWorkflow(rawEnv,payload,step){
     if(outcome.busy){
      const until=Date.parse(outcome.until||'')||Date.now()+1000;
      const settledBusy=await doStep('busy',()=>settleWorkflowIfOwner(env,ownId,{phase:'waiting',reason:'busy',waitingUntil:new Date(until).toISOString(),programmeRunId:pinned,series,chunksThisInstance:chunks,...ownVersion}));
-     // ADR 0103: a busy checkpoint refused by a held projector window waits for that window's one expiry (capped like every window wait), not for the
+     // AIR-428: a busy checkpoint refused by the EPG-priority pause waits for its wake time (capped like every such wait), not for the
      // hourly gate the busy chunk carries in `until`. A refusal that names no readable deadline keeps the later of `until` and the fallback, as before.
      const windowKnown=isWindowBusy(settledBusy?.reason)&&Number.isFinite(Number(settledBusy?.window?.expiresAt??settledBusy?.windowUntil))&&Number(settledBusy?.window?.expiresAt??settledBusy?.windowUntil)>0;
      await step.sleepUntil(stepName('busy-sleep'),new Date(windowKnown?windowWakeAt(settledBusy):isWindowBusy(settledBusy?.reason)?Math.max(until,windowWakeAt(settledBusy)):until));

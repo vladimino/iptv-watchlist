@@ -74,12 +74,11 @@ if(on('2')){
 // 3. Each blocker flips INDEPENDENTLY from the ready fixture: it alone appears, and only it.
 {
  const base=satisfied();
- // marker, baseline, schema, lease, window
+ // marker, baseline, schema, lease
  if(on('3a')){
  await only('marker open',opened(base),good(),'marker_not_prepared:open','receipts_baseline_missing');
  {const f=copyOf(base,'x');sqlite(f,"INSERT INTO projection_run (projection,lease_id,lease_until,started_at) VALUES ('enrichment','l1','2099-01-01T00:00:00.000Z','2026-11-11T09:00:00.000Z') ON CONFLICT(projection) DO UPDATE SET lease_id='l1',lease_until='2099-01-01T00:00:00.000Z'");await only('live lease',f,good(),'projector_lease_live');}
- for(const state of ['requested','held']){const f=copyOf(base,'x');sqlite(f,"UPDATE projector_window SET state='"+state+"',owner='o',requested_at="+(NOW_MS-1000)+",expires_at="+(NOW_MS+60000)+" WHERE id=1");await only('window '+state,f,good(),'projector_window_not_idle:'+state);}
- {const f=copyOf(base,'x');sqlite(f,"UPDATE projector_window SET state='held',owner='o',requested_at="+(NOW_MS-200000)+",expires_at="+(NOW_MS-1000)+" WHERE id=1");assert.deepEqual((await run(f,good())).blockers,[],'an expired window is idle');}
+ {const f=copyOf(base,'x');sqlite(f,"UPDATE projector_window SET state='held',owner='o',requested_at="+(NOW_MS-200000)+",expires_at="+(NOW_MS-1000)+" WHERE id=1");assert.deepEqual((await run(f,good())).blockers,[],'a row in the retired window table blocks nothing');}
  {const f=copyOf(base,'x');sqlite(f,"DROP TRIGGER IF EXISTS film_person_baseline_reopen_needs_r2;UPDATE film_person_baseline SET state='loading' WHERE id=1");await only('baseline not verified',f,good(),'baseline_not_verified:loading');}
  }
  // receipts
@@ -149,7 +148,7 @@ if(on('2')){
  }
 }
 // 3g. FAIL CLOSED on every read: an injected SELECT failure (the statement is rewritten to one that fails) on the FULLY SATISFIED fixture (where ready:true is reachable) is ALWAYS ready:false
-// with its own named blocker, never an implicit free lease, idle window, zero count or ok. The documented "absent" (no projector_window table = no window) stays idle.
+// with its own named blocker, never an implicit free lease, zero count or ok.
 if(on('3g')){
  const failing=(file,pattern)=>({DB:d1Standin(file,{rewrite:sql=>pattern.test(sql)?'SELECT nope FROM nowhere':sql})});
  const base=satisfied();
@@ -164,12 +163,9 @@ if(on('3g')){
  await injected('schema contract read',base,/AS contract_version FROM schema_contract/,'schema_unreadable');
  await injected('table list read',base,/FROM sqlite_master WHERE type='table'/,'schema_unreadable');
  await injected('projector lease read',base,/FROM projection_run WHERE projection='enrichment'/,'projector_lease_unreadable');
- await injected('projector window read',base,/FROM projector_window WHERE id=1/,'projector_window_unreadable');
  await injected('receipt seal read',base,/FROM canonical_receipt_baseline_seal/,'receipts_unreadable');
  await injected('class count read',base,/COUNT\(\*\) AS n FROM film_retention/,'empty_class_unreadable:retention');
  {const f=copyOf(base,'x');sqlite(f,'DROP TABLE projection_run');assert.ok((await run(f,good())).blockers.includes('projector_lease_unreadable'),'a missing projection_run table is not a free lease');}
- {const f=copyOf(base,'x');sqlite(f,'DELETE FROM projector_window');assert.ok((await run(f,good())).blockers.includes('projector_window_unreadable'),'a missing window row is not idle');}
- {const f=copyOf(base,'x');sqlite(f,'DROP TABLE projector_window');assert.deepEqual((await run(f,good())).blockers,[],'a genuinely absent window table means no window (migration 0018)');}
  assert.ok((await handoffReadiness(envOf(base),{now:'not a time',evidence:good()})).blockers.includes('now_invalid'),'an unparseable clock is not ready');
  // the receipt reads after the baseline: an open fixture with a sealed baseline (the marker blocks, the read errors must still be named)
  const open1=opened(base);

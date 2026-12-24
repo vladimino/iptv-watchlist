@@ -31,13 +31,15 @@ export function d1Standin(file,{onBatch=null,maxBinds=null,latencyMs=0,onQuery=n
  };
  const changed=text=>{if(!rowStats){sqlite(text);return;}const out=sqlite(text+'\nSELECT total_changes() AS n;',true).trim();if(out){const list=JSON.parse(out);rowStats.written+=Number(list[list.length-1]?.n)||0;}};
  const statement=(sql,params)=>{
+  const source=sql;
   if(maxBinds!=null&&params.length>maxBinds)throw new Error('D1_ERROR: too many SQL variables at offset 0: SQLITE_ERROR');
   if(rewrite)sql=rewrite(sql);
   let index=0;const text=params.length?sql.replace(/\?/g,()=>{if(index>=params.length)throw new Error('missing parameter');return literal(params[index++]);}):sql;
   if(index!==params.length)throw new Error('parameter count');
   // `latencyMs` models D1's round trip so a test can tell a sequential read from a concurrent one; `onQuery` sees each statement before it runs.
   const wait=async()=>{if(latencyMs)await new Promise(resolve=>setTimeout(resolve,latencyMs));if(onQuery)await onQuery(text);};
-  return {text,async first(){calls.queries++;await wait();return rows(text)[0]??null;},async all(){calls.queries++;await wait();return {results:rows(text)};},async run(){calls.queries++;await wait();changed(text+';');return {success:true};}};
+  // A real D1PreparedStatement has own `statement` (the SQL string) and `params` fields: code that tells objects apart by property must meet them here too.
+  return {statement:source,params,text,async first(){calls.queries++;await wait();return rows(text)[0]??null;},async all(){calls.queries++;await wait();return {results:rows(text)};},async run(){calls.queries++;await wait();changed(text+';');return {success:true};}};
  };
  return {
   calls,

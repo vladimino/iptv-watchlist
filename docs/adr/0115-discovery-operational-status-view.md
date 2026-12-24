@@ -6,7 +6,8 @@
 **Approval source:** explicit Product Owner acceptance of ADR 0115 in the IPTV Ratings conversation on 2026-11-11, following independent technical review of [PR #510](https://github.com/vladimino/iptv-watchlist/pull/510#pullrequestreview-5856151763); scope recorded in [AIR-430](https://trello.com/c/z3Rr6odf)  
 **Related work:** [AIR-430](https://trello.com/c/z3Rr6odf), [AIR-344](https://trello.com/c/8TV5soDb), [AIR-428](https://trello.com/c/8U3uMYCJ), [ADR 0085](0085-d1-authoritative-discovery.md), [ADR 0083](0083-inert-discovery-workflow.md)  
 **Supersedes:** None  
-**Superseded by:** None
+**Superseded by:** None  
+**Partially superseded by ADR 0289:** [ADR 0289](0289-retire-the-exclusive-projector-window-fences.md) (Accepted 2026-12-23; [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2078#issuecomment-8013635945)): only the window record of decision 2; the field stays constant. The rest of this record stands.  
 
 ## Context
 

@@ -381,7 +381,8 @@ function errorOf(error){
 function witnessStatements(env,witness){
  const out=[];
  for(const item of witness){
-  const wrapped=item&&typeof item==='object'&&'statement' in item;
+  // A real D1PreparedStatement has its own `statement` field (the SQL string): only a non-string `statement` marks the wrapper form.
+  const wrapped=item&&typeof item==='object'&&'statement' in item&&typeof item.statement!=='string';
   const statement=wrapped?item.statement:item;
   const changes=wrapped&&item.changes!==undefined?item.changes:1;
   const settled=wrapped?item.settled:undefined;

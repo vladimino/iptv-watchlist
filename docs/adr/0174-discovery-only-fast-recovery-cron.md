@@ -7,6 +7,7 @@
 **Related work:** [AIR-534](https://trello.com/c/90dyx0Ai); [PR 768](https://github.com/vladimino/iptv-watchlist/pull/768) (scopes 1, 2 and 4); [ADR 0093](0093-discovery-workflow-cron-reconcile.md); [ADR 0098](0098-discovery-workflow-step-failure-recovery.md); [ADR 0083](0083-inert-discovery-workflow.md)  
 **Supersedes:** None. It **refines** decision 1 of [ADR 0093](0093-discovery-workflow-cron-reconcile.md) ("same cron, no new trigger"): the hourly cron and its Discovery reconcile are unchanged, a second trigger is added for Discovery alone. ADR 0098 and its `step.sleepUntil` recovery inside a live instance are unchanged.  
 **Superseded by:** None  
+**Partially superseded by ADR 0289:** [ADR 0289](0289-retire-the-exclusive-projector-window-fences.md) (Accepted 2026-12-23; [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2078#issuecomment-8013635945)): only the window condition of decision 4. The rest of this record stands.  
 **Qualified by:** [ADR 0259](0259-catalog-enrichment-fast-recovery-on-the-existing-two-minute-tick.md) (Accepted 2026-12-16): the shared two-minute firing also hosts an independent Catalog Enrichment recovery path; Discovery and Producer rules are unchanged.
 
 ## Context

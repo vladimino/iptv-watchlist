@@ -18,7 +18,6 @@ flowchart TB
         prediction["Prediction runner handlers"]
         discovery["Discovery chunk engine, called only by the Workflow"]
         catalogD1["src/catalog-d1.js: read-only relational views"]
-        persons["Person Enrichment Workflow, one paced instance (ADR 0290)"]
         route --> sync
         route -->|GET /api/d1/*| catalogD1
         route --> prediction
@@ -38,8 +37,6 @@ flowchart TB
     prediction -.->|current: mutable predictions in D1, schema v7 marker d1| d1
     discovery <--> store
     catalogD1 -->|SELECT only| d1
-    cron15["Cloudflare cron trigger: 11-59/15 * * * *"] -.->|reconcile when on and no live lease| persons
-    persons -->|"guarded Person writes, own lease"| d1
     cron -.->|reconcileDiscoveryWorkflow when admission passes| workflow
     fastCron -.->|reconcileDiscoveryRecovery: recover a stopped or dead Workflow, or a missed EPG handoff| workflow
     posterCron -.->|"CatalogPosterWeekly.run: guarded poster updates"| d1
@@ -59,7 +56,7 @@ The hourly Worker cron trigger runs the EPG `ensure`, `reconcileDiscoveryWorkflo
 
 Canonical Film/Person writes are the fenced adapters. Sync clocks from schema version 5 onward ([ADR 0070](../adr/0070-metadatasync-freshness-clocks.md)) are written by those adapters at `open`. The 30 November 2026 readback is schema **56** ([re-audit](../evidence/d1-migration/air-546-mutable-r2-reaudit-2026-11-30.md)); schema 23 is the 16 November flip, not the current contract. The metadata-cache marker read `d1` that day, so the sync arrow writes the cache ([ADR 0073](../adr/0073-metadata-cache-d1-authority.md)). A deploy does not apply any database migration or switch authority markers. Migration `0007` is applied and `prediction_domain_authority.mode=d1` was activated on 3 November 2026. On 30 November 2026 that marker was still `d1` with writes `held`. Prediction handlers write mutable rows to D1 and keep immutable bodies in R2. With `PREDICTION_DB_REQUIRED=on`, a missing binding, a missing schema, missing tables or marker `r2` throws `prediction_domain_unavailable`. A recognized mutable key has no production R2 fallback ([ADR 0078](../adr/0078-d1-authoritative-prediction-domain.md)). Natural EPG runs after Film/Person `open` are in the [AIR-551 H5](../evidence/d1-migration/air-551-h5-natural-run-2026-11-22.md) and [AIR-579](../evidence/d1-migration/air-579-post-0036-natural-run-2026-11-24.md) records. The 16 November flip evidence did not observe one.
 
-**Historical, removed in AIR-537 slice 3 (not drawn above): pre-AIR-308 projector.** With `dry`, the hourly projector read the enrichment objects from R2 and the change keys from D1, and logged the diff. With `on` while Film/Person was `open`, that projector was compare-only for canonical Film/Person and never wrote R2. When the metadata-cache marker was `d1`, it read those rows instead of `metadata.json`. It did not write the prediction domain. The cron no longer starts that run. A held `projector_window` row still refuses Discovery admission.
+**Historical, removed in AIR-537 slice 3 (not drawn above): pre-AIR-308 projector.** With `dry`, the hourly projector read the enrichment objects from R2 and the change keys from D1, and logged the diff. With `on` while Film/Person was `open`, that projector was compare-only for canonical Film/Person and never wrote R2. When the metadata-cache marker was `d1`, it read those rows instead of `metadata.json`. It did not write the prediction domain. The cron no longer starts that run. Since AIR-1064 ([ADR 0289](../adr/0289-retire-the-exclusive-projector-window-fences.md)) Discovery does not read `projector_window`.
 
 Runtime mode and configured Cloudflare Access policies must be rechecked for live-state claims.
 

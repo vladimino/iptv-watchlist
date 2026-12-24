@@ -165,9 +165,8 @@ let at47;
 
 // the pure refusal order over synthetic quiet facts (an import run being staged or running at v44+ needs rows the schema makes costly to seed)
 {
- const quiet=over=>({quiet:{producerLiveLeases:0,predictionLease:0,discoveryLease:0,discoveryTransferLoading:0,projectorWindow:0,importRunsOpen:0,...over}});
+ const quiet=over=>({quiet:{producerLiveLeases:0,predictionLease:0,discoveryLease:0,discoveryTransferLoading:0,importRunsOpen:0,...over}});
  assert.equal(Op.busyReason(quiet({importRunsOpen:1}),null,{nowMs:MID}),'import_in_flight');
- assert.equal(Op.busyReason(quiet({projectorWindow:1}),null,{nowMs:MID}),'projector_busy');
  assert.equal(Op.busyReason(quiet({}),null,{nowMs:MID}),null);
  assert.equal(Op.busyReason({quiet:null},null,{nowMs:MID}),'state_unreadable');
 }
@@ -429,7 +428,7 @@ for(const [name,seed,detail] of [
  // a malformed read answer stops as unknown_state, with nothing sent
  const {file,db}=world(38);const before=master(file);
  const malformed=pattern=>({prepare:text=>({bind:(...a)=>{const bound=db.prepare(text).bind(...a);return {...bound,async all(){return pattern.test(text)?{}:bound.all();}};}}),batch:()=>{throw new Error('must not write');}});
- for(const pattern of [/FROM prediction_lease/,/FROM discovery_lease/,/FROM projector_window/,/schema_contract/,/sqlite_master/])await stop(Op.execute('status',{binding:malformed(pattern),clock:at(MID)}),'unknown_state');
+ for(const pattern of [/FROM prediction_lease/,/FROM discovery_lease/,/schema_contract/,/sqlite_master/])await stop(Op.execute('status',{binding:malformed(pattern),clock:at(MID)}),'unknown_state');
  const empty=text=>({prepare:t=>({bind:(...a)=>{const bound=db.prepare(t).bind(...a);return {...bound,async all(){return text.test(t)?{results:[]}:bound.all();}};}}),batch:()=>{throw new Error('must not write');}});
  await stop(Op.execute('status',{binding:empty(/COUNT\(\*\) AS n FROM prediction_lease/),clock:at(MID)}),'unknown_state');
  assert.deepEqual(master(file),before);

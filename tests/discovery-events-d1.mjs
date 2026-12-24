@@ -45,8 +45,8 @@ const now=Date.now(),iso=new Date(now).toISOString();
 const GENERATION='a30f67e9-3a11-4f65-b9ec-ccdadfcedbfe',OTHER='b2699929-1111-4222-8333-444444444444';
 const INSTANCE=`discovery_${GENERATION.replace(/-/g,'')}_0`;
 
-// AIR-773 (ADR 0239) on the REAL D1 workflow authority (local sqlite stand-in, nothing calls Cloudflare): the quiet-hour fence, the episode start and the generation-bump
-// refusals go through `Authority.writeWorkflow`, with the Events Log in its legacy R2 mode and in the `pub:2` D1 index mode.
+// AIR-773 (ADR 0239) on the REAL D1 workflow authority (local sqlite stand-in, nothing calls Cloudflare): the quiet-hour fence, the episode start and the generation bumps
+// go through `Authority.writeWorkflow`, with the Events Log in its legacy R2 mode and in the `pub:2` D1 index mode.
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-discovery-events-d1-'));
 const chain=['0001_schema_v1', '0002_generation_stage', '0003_candidate_show_identity', '0004_projection_state', '0005_film_sync_state', '0006_metadata_cache', '0007_prediction_authority', '0008_published_epg_authority', '0009_owner_review_authority', '0010_ratings_authority', '0011_discovery_authority', '0012_discovery_seal', '0013_film_person_authority', '0014_localization_source', '0015_film_admission', '0016_tmdb_retirement_decision', '0017_epg_orchestration', '0018_projector_window'];
 const BASE=Date.UTC(2026,10,11,10),HOUR=3600000;
@@ -117,14 +117,6 @@ for(const mode of ['legacy','pub2']){
  assert.equal((await closed(environment,10)).reason,'idle_unchanged');
  const record=await readRecord(environment);assert.deepEqual([record.report.episodeOpen,record.report.lastStatus],[false,'empty']);
 
- // a held projector window refuses the quiet write inside the SAME statement: it is the typed notice (the existing failure contract), nothing is handled, and the next firing handles the hour
- const lastClosed=async()=>(await readRecord(environment)).report.lastClosedHour;
- const handled=await lastClosed();
- db.sql("INSERT OR REPLACE INTO projector_window (id,state,owner,requested_at,expires_at) VALUES (1,'held','test',"+Date.now()+","+(Date.now()+60000)+")");
- const refused=await call('closeHourlyDiscoveryReport')(environment,stoppedOf,{...cron(11),wait:async()=>{}});
- assert.equal(refused.closed,false,mode+': a held window');assert.deepEqual(notices().filter(event=>event.at===new Date(BASE+11*HOUR).toISOString()).map(event=>event.reason),['projector_window'],'the typed notice');assert.equal(await lastClosed(),handled,'nothing handled while refused');
- db.sql("UPDATE projector_window SET state='idle',owner=NULL,requested_at=NULL,expires_at=0 WHERE id=1");
- assert.equal((await closed(environment,12)).reason,'idle_unchanged');assert.equal(await lastClosed(),call('discoveryHourStamp')(BASE+12*HOUR),'handled on the next firing');
 }
 
-console.log('Discovery events on D1 authority: quiet-hour fence, episode start and typed window refusal in legacy and pub:2 modes passed');
+console.log('Discovery events on D1 authority: quiet-hour fence, episode start in legacy and pub:2 modes passed');
