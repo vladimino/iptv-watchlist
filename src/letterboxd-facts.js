@@ -372,6 +372,20 @@ function recordRatingChange(record,incoming,effective){
  }
  // The effective confirmed rating for one Letterboxd id (ADR 0023, ADR 0077). The view index is not a source.
  // The winner is the greater of the stored rating and the films-list floor. Null and absence are not a rating.
+ // AIR-1082: the same confirmed rating for many Letterboxd ids in one indexed read, for read-side presentation. D1 facts only; before the flip it answers nothing.
+ async function confirmedFilmRatings(env,lids){
+  const ids=[...new Set((lids||[]).map(String).filter(id=>LID.test(id)))],found=new Map();
+  if(!ids.length||(await flippedOrLegacy(env)).authority!=='d1')return found;
+  const db=factsDb(env);
+  if(!db||typeof db.prepare!=='function')return found;
+  const answer=await db.prepare("SELECT fe.value AS lid, pf.value AS rating, fl.value AS floor FROM json_each(?) wanted CROSS JOIN film_external_id fe ON fe.scheme='letterboxd' AND fe.value=wanted.value AND fe.trusted=1 AND fe.conflicting=0 JOIN personal_fact pf ON pf.film_id=fe.film_id AND pf.kind='rating' LEFT JOIN personal_floor fl ON fl.film_id=fe.film_id AND fl.kind='rating'").bind(JSON.stringify(ids)).all();
+  for(const row of answer?.results??[]){
+   if(row.rating==null)continue;
+   const rating=Number(row.rating),floor=row.floor==null?null:Number(row.floor),winner=Number.isFinite(floor)&&floor>rating?floor:rating;
+   if(Number.isFinite(winner)&&winner>=.5&&winner<=5&&winner*2%1===0)found.set(String(row.lid),winner);
+  }
+  return found;
+ }
  async function confirmedFilmRating(env,lid,cache){
   if(!LID.test(String(lid||'')))return null;
   const marker=await flippedOrLegacy(env);
@@ -1237,5 +1251,5 @@ function recordRatingChange(record,incoming,effective){
   return {schemaVersion:1,archiveSha256:sha,chunk,itemsHash:liveHash,origin:extra.origin||{generatedAt:stored.intent?.origin_generated_at,generatedAtSource:stored.intent?.origin_generated_source,archiveSha256:sha},committedAt:receipt.committed_at,films:Number(receipt.item_count),conflicts:Number(receipt.conflict_count),outcomes:extra.counts||{},entries,viewBefore:null,replay:false};
  }
 
- return {stageAIsOpen,linkAttachedPair,completeAttachedLink,validValue,FACTS_KEYS,DIARY_IDENTITY_KEY,reservationGuard,DIARY_IDENTITY_CAP,DIARY_BACKLOG_CAP,readDiaryIdentityVersioned,readDiaryBacklog,ownerAction,reprojectDiaryFilm,diaryLinks,tmdbForLids,bridgeDiaryFilm,admitDiaryFilm,readAdmissionReceipts,readDiaryIdentity,updateDiaryIdentity,applyDiaryEvidence,attributeDiaryObservations,planDiaryChanges,confirmDiaryEffects,validateBaselineRequest,previewBaselineChunk,plannedKey,commitBaselineChunk,SOURCE_RANK,FACT_NAMES,recordKey,FactsError,factKeyFor,aliasesOf,projectionIds,emptyRecord,observation,compareObservations,applyObservation,overlay,mergeRatingHistories,summaryObservations,linkFilm,resolveAlias,confirmedFilmRating,recordObservations,projectRecords,applyFilmsListScan,applyWatchlistScan,recordFilmFacts,knownMovieIds,linkTmdbOnly,linksObservation,linkLidOnly,recordOwnerWatchedMark};
+ return {confirmedFilmRatings,stageAIsOpen,linkAttachedPair,completeAttachedLink,validValue,FACTS_KEYS,DIARY_IDENTITY_KEY,reservationGuard,DIARY_IDENTITY_CAP,DIARY_BACKLOG_CAP,readDiaryIdentityVersioned,readDiaryBacklog,ownerAction,reprojectDiaryFilm,diaryLinks,tmdbForLids,bridgeDiaryFilm,admitDiaryFilm,readAdmissionReceipts,readDiaryIdentity,updateDiaryIdentity,applyDiaryEvidence,attributeDiaryObservations,planDiaryChanges,confirmDiaryEffects,validateBaselineRequest,previewBaselineChunk,plannedKey,commitBaselineChunk,SOURCE_RANK,FACT_NAMES,recordKey,FactsError,factKeyFor,aliasesOf,projectionIds,emptyRecord,observation,compareObservations,applyObservation,overlay,mergeRatingHistories,summaryObservations,linkFilm,resolveAlias,confirmedFilmRating,recordObservations,projectRecords,applyFilmsListScan,applyWatchlistScan,recordFilmFacts,knownMovieIds,linkTmdbOnly,linksObservation,linkLidOnly,recordOwnerWatchedMark};
 })();
