@@ -3796,6 +3796,8 @@ async function routeRequest(request,env,execution){
  const url=new URL(request.url);
  try{
  if(url.pathname==='/mcp')return await mcpRoute(request,env,execution);
+ // AIR-1083 (ADR 0293): the site and ops publications, each with its own Access audience and the owner check; unconfigured refuses every request.
+ if(url.pathname==='/mcp/site'||url.pathname==='/mcp/ops')return await mcpRoute(request,env,execution,mcpPublication(url.pathname));
  // AIR-648 (ADR 0216, ADR 0107): the internal FilmAggregateV1 read. Registered BEFORE the storage gate below: a refused request (credential, method) must touch no storage at all.
  if(url.pathname==='/api/internal/film-aggregate')return await filmAggregateInternalRoute(request,env);
  if(url.pathname.startsWith('/api/')){

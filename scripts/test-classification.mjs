@@ -3219,6 +3219,9 @@ export const FILES={
  "match-hint.mjs": {
   "suite": "core"
  },
+ "mcp-publications.mjs": {
+  "suite": "core"
+ },
  "mcp-tool-call-log.mjs": {
   "suite": "core"
  },

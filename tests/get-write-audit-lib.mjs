@@ -249,7 +249,7 @@ export function Probe(bundle){
    let response;
    try{
     if(mcp){
-     response=await (scenario.spec.seeded?(this.target||bundle).seeded.worker:(this.target||bundle).worker).fetch(new Request(SITE+'/mcp',{method:'POST',headers:{'Content-Type':'application/json',Accept:'application/json, text/event-stream','MCP-Protocol-Version':'2025-11-25','Cf-Access-Jwt-Assertion':await jwt()},body:JSON.stringify({jsonrpc:'2.0',id:1,method:mcp.method||'tools/call',...(mcp.method?{}:{params:{name:mcp.name,arguments:mcp.arguments||{}}})})}),env,execution);
+     response=await (scenario.spec.seeded?(this.target||bundle).seeded.worker:(this.target||bundle).worker).fetch(new Request(SITE+(mcp.path||'/mcp'),{method:'POST',headers:{'Content-Type':'application/json',Accept:'application/json, text/event-stream','MCP-Protocol-Version':'2025-11-25','Cf-Access-Jwt-Assertion':await jwt()},body:JSON.stringify({jsonrpc:'2.0',id:1,method:mcp.method||'tools/call',...(mcp.method?{}:{params:{name:mcp.name,arguments:mcp.arguments||{}}})})}),env,execution);
     }else{
      const [pathname,init]=Array.isArray(request)?request:[request,{}];
      const target=new Request(SITE+pathname,{method:'GET',...init,...(headers?{headers:{...(init?.headers||{}),...headers}}:{})});

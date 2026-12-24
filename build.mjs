@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {bundleAdmin} from './src/admin/bundle.js';
+import {mcpPublicationSources} from './scripts/mcp-publication-sources.mjs';
 import {scoped,scopedImports,scopedReplacing,scopePersonIdentity,scopedEpgPriority,scopedDiscoveryAuthority,scopedIdentityEvidence,scopedFilmAggregate,scopedCanonicalPosters,scopedPredictionReaders,scopedPersonSearchOperator} from './scripts/bundle-scope.mjs';
 const assets={};
 for(const [path,file,type] of [['/','index.html','text/html'],['/styles.css','styles.css','text/css'],['/app.js','app.js','text/javascript'],['/admin','admin.html','text/html'],['/admin.css','admin.css','text/css']]) assets[path]={body:fs.readFileSync('public/'+file,'utf8'),type};
@@ -439,6 +440,8 @@ writeAtomic('dist/server/index.js',[
  fs.readFileSync('src/prediction-diagnostics.js','utf8'),
  fs.readFileSync('src/feature-flags.js','utf8'),
  fs.readFileSync('src/mcp.js','utf8'),
+ // AIR-1083: the registry of /mcp/site and /mcp/ops, then every module of src/mcp-tools/ in name order. A new module needs no edit here.
+ mcpPublicationSources(),
  fs.readFileSync('src/continuation.js','utf8'),
  fs.readFileSync('src/filter-presets.js','utf8'),
  scoped('src/enrichment-projection.js','EnrichmentProjection'),
