@@ -40,7 +40,7 @@ const classify=(item= itemOf(),check=checkOf(),over={})=>classifyRatedArchiveChe
  assert.equal(/\bfetch\s*\(|XMLHttpRequest|WebSocket|setTimeout|setInterval|globalThis\.fetch/.test(source.replace(/\/\/.*$/gm,'')),false,'the adapter makes no request of its own and starts no timer');
  assert.equal(source.includes('film_identity_evidence'),false,'the adapter names no ledger table (the ledger-owned helpers speak for it)');
  const importers=fs.readdirSync('src',{recursive:true}).filter(file=>String(file).endsWith('.js')&&/from\s+['"][^'"]*letterboxd-rated-archive-unified/.test(fs.readFileSync(path.join('src',String(file)),'utf8')));
- assert.deepEqual(importers,[],'no ESM source file imports the wired adapter (the bundled step reaches it by its scoped global)');
+ assert.deepEqual(importers,['letterboxd-archive-job.js'],'only the archive import job (AIR-1079) imports the adapter; the bundled step reaches it by its scoped global');
  const build=fs.readFileSync('build.mjs','utf8');
  assert.ok(build.includes("scopedImports('src/letterboxd-rated-archive-unified.js','LetterboxdRatedArchiveUnified'"),'the adapter is bundled by scopedImports');
  assert.ok(build.includes("scopedImports('src/film-admission-unified.js','FilmAdmissionUnified'"),'the unified coordinator is bundled by scopedImports');

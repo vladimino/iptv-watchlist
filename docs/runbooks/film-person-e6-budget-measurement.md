@@ -1,5 +1,7 @@
 # Film/Person E6: read-only budget measurement for the EPG producer (GO package; first production run performed 12 Nov 2026, see the status update)
 
+> **MCP location ([AIR-1093](https://trello.com/c/NECmexXs)):** `epg_status`, `epg_pipeline_status`, `ratings_sync_status`, `feature_flags` are on [`/mcp/ops`](../reference/api/mcp.md#mcpops-operators-and-diagnostics) (connector `IPTV MCP Ops`), not on `/mcp`.
+
 **Status update (12 Nov 2026):** the package was prepared and not executed until that day; the first production measurement with this procedure was performed on 12 Nov 2026 under an owner GO that covered that one run only; it is not a standing authorization and a repeat needs its own GO. Result: [evidence record](../evidence/d1-migration/air-374-e6-production-measurement-2026-11-12.md). The procedure below is unchanged.
 
 **Role:** the exact scope, statements, caps, stop rules, output format and owner GO text for the separate read-only diagnostic that decision E6 of the [holdpoint decision pack](film-person-holdpoint-decision-pack.md) asks for ahead of P3a ([AIR-374](https://trello.com/c/ha7ais3w)): the real volume of Film and Person units per EPG run, the D1 round trips one unit costs, and from them the real per-run unit limit. The owner decided on 12 Nov 2026 that this is step 2: a SEPARATE read-only diagnostic, and only then the choice of the per-run limit. The provisional ceiling of 50 units stays provisional and is not a production acceptance.

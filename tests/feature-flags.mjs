@@ -5,9 +5,13 @@
 import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
+import {mcpPublicationSources} from '../scripts/mcp-publication-sources.mjs';
 import {webcrypto} from 'node:crypto';
 import {MemoryBucket} from './memory-bucket.mjs';
 
+// AIR-1093 (ADR 0293): the moved operators and diagnostics are served by /mcp/ops, under the owner's identity and that path's audience.
+const OPS_TOOLS=new Set(['discovery_workflow_rollover','epg_workflow_rollover','person_search_index_operator','discovery_archive_head_operator','prediction_queue_overview','prediction_pending','prediction_film_diagnostics','epg_status','epg_pipeline_status','ratings_sync_status','feature_flags','film_localization_diagnose']);
+const mcpPath=name=>OPS_TOOLS.has(name)?'/mcp/ops':'/mcp';
 const TEAM='https://probe-team.cloudflareaccess.com';
 const AUD='a1'.repeat(32);
 const SITE='https://iptv.example';
@@ -33,21 +37,22 @@ const context=vm.createContext({Response,Request,Headers,URL,URLSearchParams,Abo
 vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),context);for(const file of ['src/domain/scored-resolution.js','src/domain/resolution-acceptance.js','src/sources.js','src/ratings-seed.js','src/discovery.js','src/domain/profile-impact.js','src/domain/prediction-compatibility.js','src/domain/fingerprint-compatibility.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/prediction-diagnostics.js','src/feature-flags.js','src/mcp.js','src/continuation.js','src/worker.js']){
  vm.runInContext(fs.readFileSync(file,'utf8').replace('export default','globalThis.worker=').replace('export const DiscoveryContinuation','const DiscoveryContinuation'),context);
 }
+vm.runInContext(mcpPublicationSources(),context);
 const encode=value=>Buffer.from(JSON.stringify(value)).toString('base64url');
 async function accessJwt(){
  const now=Math.floor(Date.now()/1000);
- const input=encode({alg:'RS256',kid:'kid-1',typ:'JWT'})+'.'+encode({aud:[AUD],exp:now+300,iat:now,iss:TEAM,sub:'owner-identity',type:'app'});
+ const input=encode({alg:'RS256',kid:'kid-1',typ:'JWT'})+'.'+encode({aud:[AUD],exp:now+300,iat:now,iss:TEAM,email:'owner@example.test',sub:'owner-identity',type:'app'});
  const signature=await webcrypto.subtle.sign('RSASSA-PKCS1-v1_5',signing.privateKey,new TextEncoder().encode(input));
  return input+'.'+Buffer.from(signature).toString('base64url');
 }
 const jwt=await accessJwt();
 const headers={'Content-Type':'application/json',Accept:'application/json','MCP-Protocol-Version':'2025-11-25','Cf-Access-Jwt-Assertion':jwt};
-function env(){return {BUCKET:new MemoryBucket(),MCP_ACCESS_TEAM_DOMAIN:TEAM,MCP_ACCESS_AUD:AUD};}
+function env(){return {BUCKET:new MemoryBucket(),MCP_ACCESS_TEAM_DOMAIN:TEAM,MCP_ACCESS_AUD:AUD,MCP_OPS_ACCESS_AUD:AUD,ADMIN_OWNER_EMAIL:'owner@example.test'};}
 const rpc=(id,method,params)=>({jsonrpc:'2.0',id,method,params});
 async function tool(environment,name,args,{assertion=jwt,execution={waitUntil(){}}}={}){
  const requestHeaders={...headers};
  if(assertion)requestHeaders['Cf-Access-Jwt-Assertion']=assertion;else delete requestHeaders['Cf-Access-Jwt-Assertion'];
- const response=await context.worker.fetch(new Request(SITE+'/mcp',{method:'POST',headers:requestHeaders,body:JSON.stringify(rpc(1,'tools/call',{name,arguments:args}))}),environment,execution);
+ const response=await context.worker.fetch(new Request(SITE+mcpPath(name),{method:'POST',headers:requestHeaders,body:JSON.stringify(rpc(1,'tools/call',{name,arguments:args}))}),environment,execution);
  const body=await response.json();
  return {response,body};
 }
@@ -58,7 +63,7 @@ const SECRET='SECRET-CANARY-7f3a9c';
 function guarded(values){
  const read=new Set();
  const bucket=new Proxy({},{get(){throw new Error('storage touched');}});
- const target={MCP_ACCESS_TEAM_DOMAIN:TEAM,MCP_ACCESS_AUD:AUD,BUCKET:bucket,TMDB_API_READ_ACCESS_TOKEN:SECRET,LETTERBOXD_USERNAME:'owner-'+SECRET,EPG_XML_URL:'https://epg.test/'+SECRET,...values};
+ const target={MCP_ACCESS_TEAM_DOMAIN:TEAM,MCP_ACCESS_AUD:AUD,MCP_OPS_ACCESS_AUD:AUD,ADMIN_OWNER_EMAIL:'owner@example.test',BUCKET:bucket,TMDB_API_READ_ACCESS_TOKEN:SECRET,LETTERBOXD_USERNAME:'owner-'+SECRET,EPG_XML_URL:'https://epg.test/'+SECRET,...values};
  const proxy=new Proxy(target,{get(object,key){if(typeof key==='string')read.add(key);return object[key];},ownKeys(){throw new Error('env enumerated');},getOwnPropertyDescriptor(){throw new Error('env enumerated');},has(object,key){if(typeof key==='string')read.add(key);return key in object;}});
  return {env:proxy,read};
 }
@@ -70,7 +75,7 @@ async function flags(values,options){
 const entry=(report,name)=>report.flags.find(item=>item.name===name);
 
 // tools/list: one read-only tool, no arguments.
-const listed=await (await context.worker.fetch(new Request(SITE+'/mcp',{method:'POST',headers,body:JSON.stringify(rpc(2,'tools/list',{}))}),env())).json();
+const listed=await (await context.worker.fetch(new Request(SITE+'/mcp/ops',{method:'POST',headers,body:JSON.stringify(rpc(2,'tools/list',{}))}),env())).json();
 const descriptor=listed.result.tools.find(item=>item.name==='feature_flags');
 assert.ok(descriptor,'feature_flags is listed');
 assert.equal(descriptor.annotations.readOnlyHint,true);
@@ -93,7 +98,7 @@ for(const item of empty.report.flags){
 }
 assert.deepEqual(empty.report.summary,{registered:REGISTERED.length,set:0,absent:REGISTERED.length,invalid:0,redacted:0});
 assert.doesNotMatch(empty.text,new RegExp(SECRET),'no other binding leaks');
-const allowedReads=new Set([...REGISTERED,'MCP_ACCESS_TEAM_DOMAIN','MCP_ACCESS_AUD','BUCKET','then']);
+const allowedReads=new Set([...REGISTERED,'MCP_ACCESS_TEAM_DOMAIN','MCP_ACCESS_AUD','MCP_OPS_ACCESS_AUD','ADMIN_OWNER_EMAIL','BUCKET','then']);
 for(const key of empty.read)assert.ok(allowedReads.has(key),'env read only by registered name: '+key);
 assert.ok(!empty.read.has('TMDB_API_READ_ACCESS_TOKEN')&&!empty.read.has('LETTERBOXD_USERNAME')&&!empty.read.has('EPG_XML_URL'));
 
@@ -211,7 +216,7 @@ assert.equal(withArgs.body.result.isError,true);
 assert.match(withArgs.body.result.content[0].text,/no arguments/);
 assert.doesNotMatch(JSON.stringify(withArgs.body),new RegExp(SECRET));
 assert.equal((await tool(guarded({}).env,'feature_flags',{},{assertion:null})).response.status,403,'behind the Access JWT');
-const bare=await tool({MCP_ACCESS_TEAM_DOMAIN:TEAM,MCP_ACCESS_AUD:AUD,LETTERBOXD_FACTS:'on'},'feature_flags',{});
+const bare=await tool({MCP_ACCESS_TEAM_DOMAIN:TEAM,MCP_ACCESS_AUD:AUD,MCP_OPS_ACCESS_AUD:AUD,ADMIN_OWNER_EMAIL:'owner@example.test',LETTERBOXD_FACTS:'on'},'feature_flags',{});
 assert.equal(entry(bare.body.result.structuredContent,'LETTERBOXD_FACTS').state,'set','answers without a bucket binding');
 assert.doesNotMatch(fs.readFileSync('src/feature-flags.js','utf8'),/Object\.(keys|entries|getOwnPropertyNames)\(env|for\s*\(\s*const\s+\w+\s+in\s+env/,'the readout never enumerates env');
 

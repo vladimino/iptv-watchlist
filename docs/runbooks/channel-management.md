@@ -1,5 +1,7 @@
 # Channel management (`/admin/channels`)
 
+> **MCP location ([AIR-1093](https://trello.com/c/NECmexXs)):** `feature_flags` is on [`/mcp/ops`](../reference/api/mcp.md#mcpops-operators-and-diagnostics) (connector `IPTV MCP Ops`), not on `/mcp`.
+
 Owner procedure for classifying EPG channels with the [Channel admin](../reference/api/admin.md#channels-api-admin-channels). The contract is [EPG Channel](../reference/domain/epg-channel.md) and [ADR 0187](../adr/0187-epg-channel-authority.md). **Since AIR-565 ([ADR 0198](../adr/0198-retire-epg-channel-policy-flag.md)) every EPG scan applies the saved policy; there is no activation switch. A saved revision takes effect with the next natural EPG generation and nothing here starts EPG, Discovery or TMDB.** Applying migration `0032` to production and the first import were separate owner-approved operations ([AIR-563](https://trello.com/c/TzDy1d4b)); the scan consumer is [AIR-564](https://trello.com/c/omIQl2Lh). Until the schema exists the page says so and writes nothing.
 
 ## Before you start

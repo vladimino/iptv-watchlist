@@ -1,5 +1,7 @@
 # Canonical Person in Admin: production activation plan (AIR-982 S7, prepared offline, not a GO)
 
+> **MCP location ([AIR-1093](https://trello.com/c/NECmexXs)):** `person_search_index_operator` is on [`/mcp/ops`](../reference/api/mcp.md#mcpops-operators-and-diagnostics) (connector `IPTV MCP Ops`), not on `/mcp`.
+
 **State (23 December 2026):** steps 1 to 5 are done and the marker is `open` ([evidence](../evidence/d1-migration/air-982-backfill-marker-open-2026-12-23.md)); name search in the Admin UI is not yet verified. The plan and its readbacks "before step 5" below are historical.
 
 Status: **an ordered plan for the owner. Nothing on this page is authorized or executed by merging it.** Every step is its own operation and **requires a separate, operation-specific owner GO** ([ADR 0270](../adr/0270-canonical-person-search-detail-and-owner-editor-in-admin.md) decision 9; [authorization levels](../process/authorization-and-escalation.md)). A GO for one step grants none of the others. Evidence and acceptance matrix: [AIR-982 closeout](../evidence/air-982-closeout-2026-12-22.md). The mechanics of steps 2 to 5 are in [the S3 runbook](person-search-index-backfill.md); this page orders them and does not repeat the statements.

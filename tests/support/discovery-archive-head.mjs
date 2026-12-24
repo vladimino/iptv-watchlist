@@ -1,6 +1,6 @@
 // AIR-870. Offline reference model of the proposed D1 ownership of the Discovery archive pointer
 // (docs/reference/data/discovery-archive-head.md). It is test support only: nothing in src/ imports it and no runtime
-// path uses it. Its DDL is the body of migrations/0097_discovery_archive_head.sql. The successor implementation card ports it into src/.
+// path uses it. Its DDL is the body of migrations/0097_discovery_archive_head.sql. AIR-1059 ported it into src/ (tests/discovery-archive-head-writer.mjs exercises that code).
 import {createHash} from 'node:crypto';
 
 export const POINTER='epg/discovery-archive/v1/current.json';

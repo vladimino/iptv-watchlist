@@ -1,8 +1,8 @@
 // AIR-828 / ADR 0241 (Accepted), slice S5c. The rated-archive LID-first adoption: ONE archive candidate's own
 // boxd.it code, proved by the accepted page/TMDB movie check, admitted through the unified coordinator (S2)
-// WIRED (AIR-828 wiring, owner-accepted simplified delivery): bundled by scopedImports and reached only
-// from the rated-archive step's at-`d1` fresh-admission branch — no route, job, cron, Producer or other
-// Admin action calls it. It writes nothing at import and makes no request of its own: the step hands it the
+// WIRED (AIR-828 wiring, owner-accepted simplified delivery): bundled by scopedImports and reached from the
+// rated-archive step's at-`d1` fresh-admission branch and from the archive import job (ADR 0292 section 6,
+// `src/letterboxd-archive-job.js`) — no other route, cron, Producer or Admin action calls it. It writes nothing at import and makes no request of its own: the step hands it the
 // completed check answers of the follow it just made for the item's own code and the TMDB movie answer.
 // Adds no table, queue, scheduler, flag, schema or SQL file, and writes no rating, candidate row or archive
 // document: admission identity only, so an unverified rating is never mutated here (the step keeps the
@@ -19,8 +19,9 @@
 //
 // THE OLD-WRITER FENCE IS INJECTED, SOURCE-SPECIFIC AND FAIL-CLOSED. Activation must never run this adapter
 // beside the live rated writer for the same item (no dual writers, ADR 0227), and no global toggle may
-// activate it together with the other S5 sources. The rated step supplies
-// `fenceOldWriter: async () => boolean` (its fresh at-`d1` marker read — defense in depth only); anything
+// activate it together with the other S5 sources. The caller supplies
+// `fenceOldWriter: async () => boolean` (the rated step: its fresh at-`d1` marker read, defense in depth only;
+// the import job: a constant `true`, it has no old writer of its own); anything
 // but an exact `true` (missing, false, another value, a throw) refuses BEFORE any admission
 // effect with `old_writer_not_fenced`. There is no flag, control row or default here: an uncomposed adapter
 // cannot admit. The admission marker `d1` is still enforced by the coordinator beneath this fence. The

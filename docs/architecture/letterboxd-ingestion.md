@@ -111,13 +111,17 @@ sequenceDiagram
 
 The preview's baseline is always `unknown`: the import stores per-chunk receipts and no summary, so the answer only says whether **this** archive's receipt exists. «Нужен свежий архив» appears only when the export is older than the data health threshold or a compared film has a newer rating in R2. When `ratings.csv` is missing, or the match or the proposal is not complete, and nothing proven requires a new archive, the page says the comparison is incomplete and rating freshness is not confirmed. A positive sentence covers only the films that were checked. A green freshness sentence is not permission to write.
 
-## One-press archive import (AIR-1078, [ADR 0292](../adr/0292-letterboxd-archive-import-is-one-server-side-job.md); closed until approved)
+## One-press archive import (AIR-1078, AIR-1079, [ADR 0292](../adr/0292-letterboxd-archive-import-is-one-server-side-job.md); closed until approved)
 
 ```mermaid
 flowchart LR
   O[Owner POST] -->|flag on, checks| D[(D1: job and parsed rows)]
   D --> W[Workflow iptv-letterboxd-import]
   W -->|one batch per 200 Films| P[(Personal facts, history, viewings)]
+  W -->|one film at a time| X[boxd.it, film page, TMDB]
+  X --> A[unified admission]
+  X -->|transport stop| Z[paused]
+  T -->|resume time passed| W
   W --> S[(summary and unrecognised list)]
   T[two-minute tick] -->|dead instance| W
   R[Diary feed read] -->|takes a viewing from a day entry| P

@@ -2,6 +2,7 @@ import {installViewIndexFixture} from './view-index-fixture.mjs';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
+import {mcpPublicationSources} from '../scripts/mcp-publication-sources.mjs';
 import {webcrypto} from 'node:crypto';
 import {scoped} from '../scripts/bundle-scope.mjs';
 import {MemoryBucket} from './memory-bucket.mjs';
@@ -10,6 +11,9 @@ import {sqliteSync} from './sqlite-session.mjs';
 import {withTaskId,labelledApi} from './prediction-task-id-lib.mjs';
 labelStarts();// ADR 0195: the runs of this test are started as a standing Task starts them, with its label
 
+// AIR-1093 (ADR 0293): the moved operators and diagnostics are served by /mcp/ops, under the owner's identity and that path's audience.
+const OPS_TOOLS=new Set(['discovery_workflow_rollover','epg_workflow_rollover','person_search_index_operator','discovery_archive_head_operator','prediction_queue_overview','prediction_pending','prediction_film_diagnostics','epg_status','epg_pipeline_status','ratings_sync_status','feature_flags','film_localization_diagnose']);
+const mcpPath=name=>OPS_TOOLS.has(name)?'/mcp/ops':'/mcp';
 const TEAM='https://probe-team.cloudflareaccess.com';
 const AUD='a1'.repeat(32);
 const SITE='https://iptv.example';
@@ -35,22 +39,23 @@ const context=vm.createContext({Response,Request,Headers,URL,URLSearchParams,Abo
 vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),context);vm.runInContext(scoped('src/metadata-cache.js','MetadataCache'),context);for(const file of ['src/domain/scored-resolution.js','src/domain/resolution-acceptance.js','src/sources.js','src/ratings-seed.js','src/discovery.js','src/domain/profile-impact.js','src/domain/prediction-compatibility.js','src/domain/fingerprint-compatibility.js','src/domain/prediction-versions.js','src/letterboxd-facts.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/prediction-diagnostics.js','src/mcp.js','src/continuation.js','src/worker.js']){
  vm.runInContext(fs.readFileSync(file,'utf8').replace('export default','globalThis.worker=').replace('export const DiscoveryContinuation','const DiscoveryContinuation'),context);
 }
+vm.runInContext(mcpPublicationSources(),context);
 installViewIndexFixture(context);
 const encode=value=>Buffer.from(JSON.stringify(value)).toString('base64url');
 async function accessJwt(){
  const now=Math.floor(Date.now()/1000);
- const input=encode({alg:'RS256',kid:'kid-1',typ:'JWT'})+'.'+encode({aud:[AUD],exp:now+300,iat:now,iss:TEAM,sub:'owner-identity',type:'app'});
+ const input=encode({alg:'RS256',kid:'kid-1',typ:'JWT'})+'.'+encode({aud:[AUD],exp:now+300,iat:now,iss:TEAM,email:'owner@example.test',sub:'owner-identity',type:'app'});
  const signature=await webcrypto.subtle.sign('RSASSA-PKCS1-v1_5',signing.privateKey,new TextEncoder().encode(input));
  return input+'.'+Buffer.from(signature).toString('base64url');
 }
 const jwt=await accessJwt();
 const headers={'Content-Type':'application/json',Accept:'application/json','MCP-Protocol-Version':'2025-11-25','Cf-Access-Jwt-Assertion':jwt};
-function env(){return {BUCKET:new MemoryBucket(),MCP_ACCESS_TEAM_DOMAIN:TEAM,MCP_ACCESS_AUD:AUD};}
+function env(){return {BUCKET:new MemoryBucket(),MCP_ACCESS_TEAM_DOMAIN:TEAM,MCP_ACCESS_AUD:AUD,MCP_OPS_ACCESS_AUD:AUD,ADMIN_OWNER_EMAIL:'owner@example.test'};}
 const rpc=(id,method,params)=>({jsonrpc:'2.0',id,method,params});
 async function tool(environment,name,args,{assertion=jwt,execution={waitUntil(){}}}={}){
  const requestHeaders={...headers};
  if(assertion)requestHeaders['Cf-Access-Jwt-Assertion']=assertion;else delete requestHeaders['Cf-Access-Jwt-Assertion'];
- const response=await context.worker.fetch(new Request(SITE+'/mcp',{method:'POST',headers:requestHeaders,body:JSON.stringify(rpc(1,'tools/call',{name,arguments:args}))}),environment,execution);
+ const response=await context.worker.fetch(new Request(SITE+mcpPath(name),{method:'POST',headers:requestHeaders,body:JSON.stringify(rpc(1,'tools/call',{name,arguments:args}))}),environment,execution);
  const body=await response.json();
  return {response,body};
 }
@@ -161,7 +166,7 @@ const RETIRED_TOOLS=[['prediction_start',{trigger:'scheduled'}],['prediction_nex
  // AIR-971: tools removed from the registry are unknown too, rejected before any handler.
  ['probe_echo',{text:'x'}],['film_localization_repair',{mode:'preflight'}],['epg_sync_start',{}],['epg_sync_step',{runId:'run-1'}],['film_search_backfill',{mode:'status'}],['letterboxd_claim_backfill',{mode:'dry_run'}],['prediction_hot_parity',{}]];
 for(const [name,args] of RETIRED_TOOLS){
- const touched=[],environment={BUCKET:{async get(key){touched.push('get '+key);return null;},async put(key){touched.push('put '+key);return {etag:'1'};},async head(key){touched.push('head '+key);return null;},async list(){touched.push('list');return {objects:[],truncated:false};},async delete(key){touched.push('delete '+key);}},MCP_ACCESS_TEAM_DOMAIN:TEAM,MCP_ACCESS_AUD:AUD};
+ const touched=[],environment={BUCKET:{async get(key){touched.push('get '+key);return null;},async put(key){touched.push('put '+key);return {etag:'1'};},async head(key){touched.push('head '+key);return null;},async list(){touched.push('list');return {objects:[],truncated:false};},async delete(key){touched.push('delete '+key);}},MCP_ACCESS_TEAM_DOMAIN:TEAM,MCP_ACCESS_AUD:AUD,MCP_OPS_ACCESS_AUD:AUD,ADMIN_OWNER_EMAIL:'owner@example.test'};
  for(const given of [args,{}]){
   fetches.length=0;
   const outcome=await tool(environment,name,given);
@@ -206,7 +211,11 @@ assert.equal(anonymous.body.error.code,-32001);
 
 const listed=await context.worker.fetch(new Request(SITE+'/mcp',{method:'POST',headers,body:JSON.stringify(rpc(2,'tools/list',{}))}),env());
 const PREFLIGHT_ISSUE_SHAPE='"items":{"type":"object","properties":{"path":{"type":"string","maxLength":120},"code":{"type":"string","enum":["required","invalid_type","invalid_version","invalid_enum","too_few","too_many","empty","too_long","out_of_range","invalid_step","invalid_ref","too_large","unknown_field"]}},"required":["path","code"],"additionalProperties":false}';
-const tools=(await listed.json()).result.tools;
+const runnerTools=(await listed.json()).result.tools;
+assert.deepEqual(runnerTools.map(item=>item.name).sort(),['probe_read','enrichment_runner','enrichment_status','enrichment_queue','enrichment_schema','enrichment_profile','prediction_batch_start','prediction_batch_manifest','prediction_batch_validate','prediction_batch_hold','prediction_batch_submit','prediction_heartbeat','prediction_complete'].sort());
+const opsTools=(await (await context.worker.fetch(new Request(SITE+'/mcp/ops',{method:'POST',headers,body:JSON.stringify(rpc(2,'tools/list',{}))}),env())).json()).result.tools;
+assert.deepEqual(opsTools.map(item=>item.name).sort(),['probe_read',...OPS_TOOLS].sort());
+const tools=[...runnerTools,...opsTools.filter(item=>item.name!=='probe_read')];
 for(const tool of tools){
  assert.equal(tool.inputSchema.additionalProperties,false,tool.name);
  const properties=JSON.stringify(tool.inputSchema.properties||{});
@@ -258,7 +267,7 @@ assert.deepEqual(faultSchema.properties.origin.enum,['worker_http','transport','
 const background=[];
 const execution={waitUntil(work){background.push(Promise.resolve(work));},exports:{DiscoveryContinuation:{async fetch(){return Response.json({ok:true});}}}};
 const sync=store();
-const syncEnv={BUCKET:sync.bucket,MCP_ACCESS_TEAM_DOMAIN:TEAM,MCP_ACCESS_AUD:AUD,LETTERBOXD_USERNAME:'fixture',EPG_XML_URL:'https://epg.test/guide.xml',METADATA_CACHE_DB_OPTIONAL:'standin'}; // ADR 0162: no D1 binding here, so the explicit local metadata-cache stand-in
+const syncEnv={BUCKET:sync.bucket,MCP_ACCESS_TEAM_DOMAIN:TEAM,MCP_ACCESS_AUD:AUD,MCP_OPS_ACCESS_AUD:AUD,ADMIN_OWNER_EMAIL:'owner@example.test',LETTERBOXD_USERNAME:'fixture',EPG_XML_URL:'https://epg.test/guide.xml',METADATA_CACHE_DB_OPTIONAL:'standin'}; // ADR 0162: no D1 binding here, so the explicit local metadata-cache stand-in
 const syncStart=await httpPost(syncEnv,'/api/sync/start',{},{execution});
 assert.equal(syncStart.status,200);
 assert.equal(syncStart.body.stage,'metadata');
@@ -358,7 +367,7 @@ assert.doesNotMatch(JSON.stringify([...invalidFlow.w.records])+dumpDb(invalidFlo
 
 // prediction_batch_validate over the real HTTP/Access path: the same verdicts for a group, bound to filmId and index, no storage, behind the Access JWT, answers without a bucket.
 const validateDenied=[];
-const validateSealed={BUCKET:{async get(){validateDenied.push('get');},async put(){validateDenied.push('put');},async list(){validateDenied.push('list');}},MCP_ACCESS_TEAM_DOMAIN:TEAM,MCP_ACCESS_AUD:AUD};
+const validateSealed={BUCKET:{async get(){validateDenied.push('get');},async put(){validateDenied.push('put');},async list(){validateDenied.push('list');}},MCP_ACCESS_TEAM_DOMAIN:TEAM,MCP_ACCESS_AUD:AUD,MCP_OPS_ACCESS_AUD:AUD,ADMIN_OWNER_EMAIL:'owner@example.test'};
 fetches.length=0;
 const evidenced={...fingerprint,plotMechanics:['heist'],evidence:{plotMechanics:{heist:[{basis:'metadata',refs:['metadata:synopsis'],confidence:'medium'}]}},sourceBasis:'metadata',sourceRefs:['metadata:synopsis']};
 const batchGood=await tool(validateSealed,'prediction_batch_validate',{items:[{filmId:'f1',fingerprint,prediction},{filmId:'f2',prediction},{filmId:'f3',fingerprint:evidenced,metadata:{synopsis:'A crew plans a robbery.'}},{filmId:'f4',fingerprint:evidenced},{filmId:'f5',fingerprint:badFingerprint,prediction:{...prediction,predictedRating:4.2}}]});
@@ -374,7 +383,7 @@ assert.doesNotMatch(JSON.stringify(batchGood.body),/PAYLOAD-CANARY/);
 assert.deepEqual(batchOut.results[4].fingerprint.issues,rejectedItem.validation.issues);
 // The caller contract reads success: it names the same verdict as valid, in structuredContent and in the text content alike.
 assert.equal(batchOut.success,batchOut.valid);assert.deepEqual(JSON.parse(batchGood.body.result.content[0].text),batchOut,'text content carries the same report');
-assert.equal((await tool({MCP_ACCESS_TEAM_DOMAIN:TEAM,MCP_ACCESS_AUD:AUD},'prediction_batch_validate',{items:[{filmId:'f1',prediction}]})).body.result.structuredContent.valid,true,'answers without a bucket binding');
+assert.equal((await tool({MCP_ACCESS_TEAM_DOMAIN:TEAM,MCP_ACCESS_AUD:AUD,MCP_OPS_ACCESS_AUD:AUD,ADMIN_OWNER_EMAIL:'owner@example.test'},'prediction_batch_validate',{items:[{filmId:'f1',prediction}]})).body.result.structuredContent.valid,true,'answers without a bucket binding');
 assert.equal((await tool(validateSealed,'prediction_batch_validate',{items:[{filmId:'f1',prediction}]},{assertion:null})).response.status,403,'stays behind the Access JWT');
 assert.deepEqual(validateDenied,[]);
 assert.deepEqual(fetches.filter(url=>url!==TEAM+'/cdn-cgi/access/certs'),[]);
@@ -420,16 +429,16 @@ const diagnosticRecords=new Map(Object.entries({
 }));
 const diagnosticGets=[],diagnosticPuts=[],diagnosticLists=[];
 const diagnosticBucket={async get(key){diagnosticGets.push(key);const value=diagnosticRecords.get(key);return value?{json:async()=>structuredClone(value)}:null;},async put(key){diagnosticPuts.push(key);},async list(options){diagnosticLists.push(options||{});return {objects:[],truncated:false};}};
-const diagnosticEnv={BUCKET:diagnosticBucket,MCP_ACCESS_TEAM_DOMAIN:TEAM,MCP_ACCESS_AUD:AUD};
+const diagnosticEnv={BUCKET:diagnosticBucket,MCP_ACCESS_TEAM_DOMAIN:TEAM,MCP_ACCESS_AUD:AUD,MCP_OPS_ACCESS_AUD:AUD,ADMIN_OWNER_EMAIL:'owner@example.test'};
 const denied=[];
 const sealedBucket={async get(){denied.push('get');},async put(){denied.push('put');},async list(){denied.push('list');}};
-const anonymousDiagnostic=await tool({BUCKET:sealedBucket,MCP_ACCESS_TEAM_DOMAIN:TEAM,MCP_ACCESS_AUD:AUD},'prediction_queue_overview',{},{assertion:null});
+const anonymousDiagnostic=await tool({BUCKET:sealedBucket,MCP_ACCESS_TEAM_DOMAIN:TEAM,MCP_ACCESS_AUD:AUD,MCP_OPS_ACCESS_AUD:AUD,ADMIN_OWNER_EMAIL:'owner@example.test'},'prediction_queue_overview',{},{assertion:null});
 assert.equal(anonymousDiagnostic.response.status,403);
 assert.deepEqual(denied,[]);
 // AIR-683: the Film localization diagnosis is owner-only like its siblings and needs D1 only: no R2 read or write, and a missing or unproven Film/Person authority is a tool error, never a report.
-const anonymousDiagnose=await tool({BUCKET:sealedBucket,MCP_ACCESS_TEAM_DOMAIN:TEAM,MCP_ACCESS_AUD:AUD},'film_localization_diagnose',{},{assertion:null});
+const anonymousDiagnose=await tool({BUCKET:sealedBucket,MCP_ACCESS_TEAM_DOMAIN:TEAM,MCP_ACCESS_AUD:AUD,MCP_OPS_ACCESS_AUD:AUD,ADMIN_OWNER_EMAIL:'owner@example.test'},'film_localization_diagnose',{},{assertion:null});
 assert.equal(anonymousDiagnose.response.status,403);assert.deepEqual(denied,[]);
-const diagnoseNoDb=await tool({BUCKET:sealedBucket,MCP_ACCESS_TEAM_DOMAIN:TEAM,MCP_ACCESS_AUD:AUD},'film_localization_diagnose',{});
+const diagnoseNoDb=await tool({BUCKET:sealedBucket,MCP_ACCESS_TEAM_DOMAIN:TEAM,MCP_ACCESS_AUD:AUD,MCP_OPS_ACCESS_AUD:AUD,ADMIN_OWNER_EMAIL:'owner@example.test'},'film_localization_diagnose',{});
 assert.equal(diagnoseNoDb.body.result.isError,true);assert.match(diagnoseNoDb.body.result.content[0].text,/Film localization diagnosis/);assert.deepEqual(denied,[],'the diagnosis never touches R2');
 const diagnosticOverview=await tool(diagnosticEnv,'prediction_queue_overview',{});
 assert.equal(diagnosticOverview.body.result.isError,undefined);

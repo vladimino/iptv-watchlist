@@ -146,3 +146,23 @@ const budget=()=>createStatementBudget(80);
 }
 
 console.log('personal-stage-b-route: ok');
+
+// AIR-1079: the archive import stores a day entry between the read and the batch of a feed write: the batch is refused, and the next attempt sees the entry.
+{
+ const w=world();
+ openB(w.file);
+ claim(w.file,'film:a','lidA');
+ globalThis.PersonalStageB=PersonalStageB;
+ const real=w.env.DB;
+ let raced=false;
+ const env={...w.env,DB:{prepare:text=>real.prepare(text),async batch(statements){
+  if(!raced){raced=true;sql(w.file,`INSERT INTO personal_viewing VALUES ('film:a','day:code:lidA|2026-11-02','identity_date',NULL,'2026-11-02',1,1,NULL,'[null]','false',0,0,NULL,'[]','[]','${T}','${T}',1,1,'${T}')`);}
+  return real.batch(statements);
+ }}};
+ const read=await readOwned(env,HISTORY_KEY);
+ const refused=await putOwned(env,HISTORY_KEY,read.etag,historyDoc({'viewing:111':viewing()}));
+ assert.equal(refused.saved,null,JSON.stringify(refused));
+ assert.deepEqual(rows(w.file,'SELECT viewing_key FROM personal_viewing').map(row=>row.viewing_key),['day:code:lidA|2026-11-02']);
+ const again=await readOwned(env,HISTORY_KEY);
+ assert.ok((await putOwned(env,HISTORY_KEY,again.etag,historyDoc({...again.value.entries,'viewing:111':viewing()}))).saved,'the day count read this time holds');
+}

@@ -691,7 +691,7 @@ scopedImports('src/person-enrichment-executor.js','PersonEnrichmentRunner','cons
   'const {readControl}=CatalogEnrichmentStore;\n'+
   'const {reportTick}=CatalogEnrichmentEpisodeD1;\n'+
   'const {scopeOn,consumeSignals,consumeDemoted,peekDue,settleNameReceipts,runUnit,unitKey,aiPage,runAi,personExecutorSelected}=PersonEnrichmentLane;\n'+
-  'const {readAiCursor,writeAiCursor,AI_REST_MS,demotedIds,demotedWork,rearmRechecks,metrics,claimMetrics}=PersonEnrichmentStore;\n'+
+  'const {readAiCursor,writeAiCursor,AI_REST_MS,demotedIds,demotedWork,mootSignals,rearmRechecks,metrics,claimMetrics}=PersonEnrichmentStore;\n'+
   'const {nextLane}=PersonEnrichmentPlan;\n'+
   'const {priorityWork}=PersonEnrichmentPriority;\n'+
   'const {initPersonTick,tallyPersonUnit,tallyPersonAi}=PersonEnrichmentCounters;\n'),
@@ -754,8 +754,6 @@ scopedImports('src/catalog-enrichment-workflow.js','CatalogEnrichmentRunner','co
  scoped('src/domain/letterboxd-archive-zip.js','LetterboxdArchiveZip'),
 // AIR-1076: the engine of the one-press archive import.
 scopedImports('src/domain/letterboxd-archive-import.js','LetterboxdArchiveImport','const {readExportRows,CsvError}=LetterboxdExport;const {archiveGeneratedAt,readLetterboxdArchive,ArchiveError}=LetterboxdArchiveZip;const {applyObservation,compareObservations,observe}=PersonalFacts;'),
-// AIR-1078 (ADR 0292): the import job, its Workflow body and its tick. Closed while LETTERBOXD_ARCHIVE_IMPORT is not `on`.
- scopedImports('src/letterboxd-archive-job.js','LetterboxdArchiveJob','const {database}=FilmPersonAuthority;\nconst {readImportArchive,planImport}=LetterboxdArchiveImport;\nconst {readFactStates,bulkFactStatements,rowObservation}=PersonalFacts;\nconst {viewingMarker,bulkViewingStatements,viewingRowToEntry,VIEWING_COLUMNS}=PersonalDiary;'),
  fs.readFileSync('src/admin/letterboxd-import.js','utf8'),
  scoped('src/domain/letterboxd-archive-preview.js','LetterboxdArchivePreview'),
  scoped('src/domain/letterboxd-archive-apply.js','LetterboxdArchiveApply'),
@@ -765,6 +763,8 @@ scopedImports('src/domain/letterboxd-archive-import.js','LetterboxdArchiveImport
   'const {attachRoot}=LetterboxdAttachRoot;\n'+
   'const {admitUnified}=FilmAdmissionUnified;\n'),
  fs.readFileSync('src/letterboxd-rated-candidates.js','utf8'),
+// AIR-1078 (ADR 0292): the import job, its Workflow body and its tick. Closed while LETTERBOXD_ARCHIVE_IMPORT is not `on`.
+ scopedImports('src/letterboxd-archive-job.js','LetterboxdArchiveJob','const {database}=FilmPersonAuthority;\nconst {readImportArchive,planImport}=LetterboxdArchiveImport;\nconst {readFactStates,bulkFactStatements,rowObservation}=PersonalFacts;\nconst {viewingMarker,bulkViewingStatements,viewingRowToEntry,VIEWING_COLUMNS}=PersonalDiary;\nconst {pageEvidence}=LetterboxdIdentity;const {pageTmdbObservation}=LetterboxdRatedAdmission;const {admitRatedArchiveUnified}=LetterboxdRatedArchiveUnified;const {SYSTEMIC}=FilmAdmissionUnified;'),
  fs.readFileSync('src/admin/letterboxd-archive.js','utf8'),
  scoped('src/epg-channel-d1.js','EpgChannelD1'),
  scoped('src/domain/epg-channel-admin.js','EpgChannelAdmin'),

@@ -1,5 +1,7 @@
 # Film/Person H1: operator package for the P5 load of the three empty classes (prepared, not executed)
 
+> **MCP location ([AIR-1093](https://trello.com/c/NECmexXs)):** `epg_status` is on [`/mcp/ops`](../reference/api/mcp.md#mcpops-operators-and-diagnostics) (connector `IPTV MCP Ops`), not on `/mcp`.
+
 > **HISTORICAL RECORD — NOT EXECUTABLE (AIR-1064, 23 December 2026).** The steps below that read or take the projector window or the projector `enrichment` lease describe applied or completed operations. The window is retired from runtime code; do not run these steps against production.
 
 > **Retired tooling (AIR-537 slice 2, 18 Nov 2026).** `scripts/film-person-prepared-loader.mjs`, `scripts/film-person-h1-verify.mjs`, `scripts/film-person-connector-run.mjs` and `scripts/film-person-capture.mjs`, with their tests, were removed from the repository; production Film/Person is `d1`/`open`. Everything below is a historical record of the migration design and is **not executable**; source links below point at the last commit before removal (`0273c7e`). Retained: `readMarker`, `transitionAuthority`, the `open`/`held` fences, the read-only preflights (`scripts/film-person-0019-preflight.mjs`, `0020-preflight`, `film-person-e6-measure.mjs`). See the [slice 2 ledger](../evidence/d1-migration/air-537-film-person-operator-tooling-retirement-2026-11-18.md).

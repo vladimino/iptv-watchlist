@@ -505,6 +505,9 @@ const basisRows=file=>count(file,'film_prediction_basis');
  const changed={...control,retry:{...control.retry,record:{...retryRecord,attempts:4}}};
  const upd=await w.repo.importHistorical(await input(w,[h],{control:changed}));
  assert.equal(upd.ok,true);assert.equal(upd.accounting.rows.retry,1);assert.equal(sql(w.file,'SELECT attempts a FROM film_prediction_retry')[0].a,4);
+ // AIR-1103: the legacy queue record keeps the summary as `validation`; it reaches the typed column
+ const legacyShape={...control,retry:{...control.retry,record:{attempts:4,retryAt:'2026-12-11T00:00:00.000Z',failedAt:T,kind:'submit_failure',lastRunId:'old-run',validation:{stage:'worker',issues:[]}}}};
+ assert.equal((await w.repo.importHistorical(await input(w,[h],{control:legacyShape}))).ok,true);assert.deepEqual(JSON.parse(sql(w.file,'SELECT validation_summary_json j FROM film_prediction_retry')[0].j),{stage:'worker',issues:[]});
  const gone=await w.repo.importHistorical(await input(w,[h],{control:{retry:null}}));
  assert.equal(gone.ok,true);assert.equal(count(w.file,'film_prediction_retry'),0);
  // undefined leaves the stored row alone

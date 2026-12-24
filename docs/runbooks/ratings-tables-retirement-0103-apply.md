@@ -1,6 +1,6 @@
 # Retirement of `ratings_view` and `ratings_document`, migration 0103: apply plan (AIR-1040)
 
-**Status: not applied.** The apply needs its own owner GO under the [schema delivery gate](../process/agent-workflow.md#global-d1-schema-delivery-from-migration-0068). A merge or deploy does not run it. Present schema state is read live before any apply.
+**Status: applied 24 Dec 2026 17:38 UTC** ([evidence](../evidence/d1-migration/air-1040-0103-apply-2026-12-24.md)). Do not re-apply. The plan below is kept as executed.
 
 ## Scope and pins
 

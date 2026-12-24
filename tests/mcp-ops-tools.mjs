@@ -41,27 +41,34 @@ const OPERATORS=[
  ['discovery_workflow_rollover','handleDiscoveryRolloverTool',{mode:'dry_run'},{mode:'apply',confirmGo:true,requestId:'request-1',expectedProgrammeRunId:'run',expectedInstanceId:'discovery_run_0',expectedSeries:0}],
  ['epg_workflow_rollover','handleEpgRolloverTool',{mode:'dry_run'},{mode:'apply',confirmGo:true,requestId:'request-1',expectedRunKey:'2026-11-19',expectedEpoch:1,expectedSeries:2,expectedInstanceId:'epg_20261119_2',expectedRunId:'run',expectedControlRevision:1}],
  ['person_search_index_operator','handlePersonSearchIndexOperatorTool',{mode:'status'},{mode:'apply',confirmGo:true,requestId:'request-1',expectedAuthorityGeneration:1,expectedSchemaVersion:1}],
+ ['discovery_archive_head_operator','handleDiscoveryArchiveHeadOperatorTool',{mode:'status'},{mode:'apply',confirmGo:true,requestId:'request-1',expectedState:'r2',expectedRevision:0,expectedPointer:'manifest-1'}],
 ];
 const NAMES=[...DIAGNOSTICS,...OPERATORS.map(([name])=>name)];
 
 // Exactly these, plus probe_read, with the definition `/mcp` publishes (name, description, schema, annotations).
-const runner=await list('/mcp'),ops=await list('/mcp/ops');
+const runner=await list('/mcp'),ops=await list('/mcp/ops'),registry=JSON.parse(vm.runInContext('JSON.stringify(MCP_TOOLS)',context));
+// The call `/mcp` made before the cut: the same branch of mcpCallTool.
+const direct=async(name,args,environment=env)=>{context.__call={name,args,environment};
+ try{const outcome=await vm.runInContext('mcpCallTool({name:__call.name,arguments:__call.args},"2025-11-25",__call.environment,undefined)',context);return JSON.parse(JSON.stringify({jsonrpc:'2.0',id:1,result:outcome.result}));}
+ catch{return {jsonrpc:'2.0',id:null,error:{code:-32603,message:'Internal error'}};}// what the transport answers when a branch throws
+};
 assert.deepEqual(ops.map(tool=>tool.name).sort(),['probe_read',...NAMES].sort());
-for(const tool of ops.filter(tool=>tool.name!=='probe_read'))assert.deepEqual(tool,runner.find(item=>item.name===tool.name),tool.name);
-// `/mcp` still publishes them until the cut, and `/mcp/site` never does.
-for(const name of NAMES){
- assert.ok(runner.some(tool=>tool.name===name),name+' stays on /mcp');
- assert.deepEqual((await call('/mcp/site',name,{})).error,{code:-32602,message:'Unknown tool'},name);
+for(const tool of ops.filter(tool=>tool.name!=='probe_read'))assert.deepEqual(tool,registry.find(item=>item.name===tool.name),tool.name);
+// After the AIR-1093 cut neither `/mcp` nor `/mcp/site` publishes them.
+for(const name of NAMES)for(const at of ['/mcp','/mcp/site']){
+ assert.ok(!(await list(at)).some(tool=>tool.name===name),name+' is not listed on '+at);
+ assert.deepEqual((await call(at,name,{})).error,{code:-32602,message:'Unknown tool'},name+' on '+at);
 }
-// Same handler: the same answer on both paths without storage (feature_flags needs none).
+assert.equal(runner.length,13);
+// Same handler: the answer of the mcpCallTool branch without storage (feature_flags needs none).
 const bare={...env,BUCKET:undefined};
 for(const name of NAMES){
- assert.deepEqual(await call('/mcp/ops',name,{},{environment:bare}),await call('/mcp',name,{},{environment:bare}),name);
+ assert.deepEqual(await call('/mcp/ops',name,{},{environment:bare}),await direct(name,{},bare),name);
  // The publication refuses a foreign argument before the tool's own checks.
  assert.equal((await call('/mcp/ops',name,{notAnArgument:1},{environment:bare})).result.isError,true,name+' arguments are closed');
 }
 
-// Operators: nobody but the owner with the ops audience reaches one, a foreign argument is refused first, and a valid call hands the domain operator the same env and arguments as `/mcp`.
+// Operators: nobody but the owner with the ops audience reaches one, a foreign argument is refused first, and a valid call hands the domain operator the same env and arguments as the branch itself.
 const denied=[['no token',null],['Runner audience',tokens['/mcp']],['site audience',tokens['/mcp/site']],['not the owner',await jwt({aud:[OPS_AUD],email:'intruder@example.test'})],['service token',await jwt({aud:[OPS_AUD],sub:''})]];
 for(const [name,operator,read,write] of OPERATORS){
  const calls=[];context[operator]=async(received,args)=>{calls.push([received,args]);return {status:409,body:{error:'refused_by_operator'}};};
@@ -72,7 +79,7 @@ for(const [name,operator,read,write] of OPERATORS){
  for(const foreign of [{sql:'select 1'},{url:'https://example.com'}])assert.equal((await call('/mcp/ops',name,{...write,...foreign})).result.isError,true);
  assert.equal(calls.length,0,name+': no refused call reaches the operator');
  for(const args of [read,write]){
-  const [before,after]=[await call('/mcp',name,args),await call('/mcp/ops',name,args)];
+  const [before,after]=[await direct(name,args),await call('/mcp/ops',name,args)];
   assert.deepEqual(after,before,name);assert.equal(after.result.isError,true,'the operator refusal is returned as is');
   assert.equal(after.result.structuredContent.error,'refused_by_operator');
  }

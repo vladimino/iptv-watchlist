@@ -78,7 +78,8 @@ assert.deepEqual(await result(rpc(6,'ping')),{});
 
 // Tool discovery keeps the probe read-only. Domain tools are covered in tests/mcp-tools.mjs.
 const {tools}=await result(rpc(7,'tools/list'));
-assert.deepEqual(tools.map(tool=>tool.name),['probe_read','feature_flags','epg_status','epg_pipeline_status','enrichment_schema','enrichment_profile','enrichment_runner','enrichment_queue','enrichment_status','prediction_queue_overview','prediction_film_diagnostics','prediction_batch_validate','prediction_pending','film_localization_diagnose','prediction_batch_manifest','ratings_sync_status','prediction_batch_start','prediction_batch_submit','prediction_batch_hold','prediction_heartbeat','prediction_complete','discovery_workflow_rollover','epg_workflow_rollover','person_search_index_operator']);
+// AIR-1093 (ADR 0293): the Predictions Runner and nothing else.
+assert.deepEqual(tools.map(tool=>tool.name).sort(),['probe_read','enrichment_runner','enrichment_status','enrichment_queue','enrichment_schema','enrichment_profile','prediction_batch_start','prediction_batch_manifest','prediction_batch_validate','prediction_batch_hold','prediction_batch_submit','prediction_heartbeat','prediction_complete'].sort());
 for(const tool of tools.filter(tool=>tool.name==='probe_read')){
  assert.equal(tool.inputSchema.type,'object');assert.equal(tool.inputSchema.additionalProperties,false);
  assert.deepEqual(tool.annotations,{readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false});
@@ -158,52 +159,14 @@ for(const [label,options] of denied){
 }
 assert.equal((await mcp(undefined,{method:'GET',jwt:null})).status,403);
 assert.equal((await mcp('{broken',{jwt:null})).status,403);
-// AIR-524: the controlled Discovery Workflow rollover is behind the same Access gate; a denied caller never reaches the operator, dry_run or apply.
-let rolloverCalls=0;context.handleDiscoveryRolloverTool=async()=>{rolloverCalls++;return {status:200,body:{ok:true}};};
-for(const [label,options] of denied){
- for(const args of [{mode:'dry_run'},{mode:'apply',confirmGo:true,requestId:'denied-request-1',expectedProgrammeRunId:'run',expectedInstanceId:'discovery_run_0',expectedSeries:0}]){
-  response=await mcp(rpc(28,'tools/call',{name:'discovery_workflow_rollover',arguments:args}),options);
-  assert.equal(response.status,403,'rollover '+label);
- }
+// AIR-1093: the operators and diagnostics moved to /mcp/ops (tests/mcp-ops-tools.mjs holds their guards). `/mcp` neither lists nor runs them: the owner gets Unknown tool before any handler.
+const MOVED={discovery_workflow_rollover:'handleDiscoveryRolloverTool',epg_workflow_rollover:'handleEpgRolloverTool',person_search_index_operator:'handlePersonSearchIndexOperatorTool',discovery_archive_head_operator:'handleDiscoveryArchiveHeadOperatorTool'};
+let operatorCalls=0;for(const handler of Object.values(MOVED))context[handler]=async()=>{operatorCalls++;return {status:200,body:{ok:true}};};
+for(const name of [...Object.keys(MOVED),'prediction_queue_overview','prediction_pending','prediction_film_diagnostics','epg_status','epg_pipeline_status','ratings_sync_status','feature_flags','film_localization_diagnose']){
+ assert.deepEqual((await expectError(await mcp(rpc(28,'tools/call',{name,arguments:{mode:'dry_run'}})),200,-32602)).error,{code:-32602,message:'Unknown tool'},name);
 }
-assert.equal(rolloverCalls,0,'no denied rollover call reaches the operator');
-assert.equal((await result(rpc(29,'tools/call',{name:'discovery_workflow_rollover',arguments:{mode:'dry_run',instanceId:'x'}}))).isError,true,'an unknown argument is refused before the operator');
-assert.equal(rolloverCalls,0);
-assert.equal((await result(rpc(30,'tools/call',{name:'discovery_workflow_rollover',arguments:{mode:'dry_run'}}))).structuredContent.ok,true);
-assert.equal(rolloverCalls,1,'a valid owner assertion reaches it');
-delete context.handleDiscoveryRolloverTool;
-assert.match((await result(rpc(31,'tools/call',{name:'discovery_workflow_rollover',arguments:{mode:'dry_run'}}))).content[0].text,/unavailable/);
-// ADR 0176: the controlled EPG Workflow rollover sits behind the same Access gate; a denied caller never reaches the operator.
-let epgRolloverCalls=0;context.handleEpgRolloverTool=async()=>{epgRolloverCalls++;return {status:200,body:{ok:true}};};
-for(const [label,options] of denied){
- for(const args of [{mode:'dry_run'},{mode:'apply',confirmGo:true,requestId:'denied-request-1',expectedRunKey:'2026-11-19',expectedEpoch:1,expectedSeries:2,expectedInstanceId:'epg_20261119_2',expectedRunId:'run',expectedControlRevision:1}]){
-  response=await mcp(rpc(28,'tools/call',{name:'epg_workflow_rollover',arguments:args}),options);
-  assert.equal(response.status,403,'epg rollover '+label);
- }
-}
-assert.equal(epgRolloverCalls,0,'no denied EPG rollover call reaches the operator');
-assert.equal((await result(rpc(29,'tools/call',{name:'epg_workflow_rollover',arguments:{mode:'dry_run',instanceId:'x'}}))).isError,true,'an unknown argument is refused before the operator');
-assert.equal(epgRolloverCalls,0);
-assert.equal((await result(rpc(30,'tools/call',{name:'epg_workflow_rollover',arguments:{mode:'dry_run'}}))).structuredContent.ok,true);
-assert.equal(epgRolloverCalls,1,'a valid owner assertion reaches it');
-delete context.handleEpgRolloverTool;
-assert.match((await result(rpc(31,'tools/call',{name:'epg_workflow_rollover',arguments:{mode:'dry_run'}}))).content[0].text,/unavailable/);
-// AIR-982: the owner-only Person search index operator sits behind the same Access gate: a denied caller never reaches it, a foreign argument is refused first, and a missing operator is unavailable.
-let personIndexCalls=0;context.handlePersonSearchIndexOperatorTool=async()=>{personIndexCalls++;return {status:200,body:{ok:true}};};
-for(const [label,options] of denied){
- for(const args of [{mode:'status'},{mode:'apply',confirmGo:true,requestId:'request-1',expectedAuthorityGeneration:1,expectedSchemaVersion:1},{mode:'open_marker',confirmGo:true}]){
-  response=await mcp(rpc(40,'tools/call',{name:'person_search_index_operator',arguments:args}),options);
-  assert.equal(response.status,403,'person search index operator '+label);
- }
-}
-assert.equal(personIndexCalls,0,'no denied Person search index operator call reaches the operator');
-for(const foreign of [{sql:'select 1'},{url:'https://example.com'},{personId:'person:actor/x'},{cursor:'x'},{state:'open'}])
- assert.equal((await result(rpc(41,'tools/call',{name:'person_search_index_operator',arguments:{mode:'status',...foreign}}))).isError,true,'a foreign argument is refused before the operator: '+Object.keys(foreign));
-assert.equal(personIndexCalls,0);
-assert.equal((await result(rpc(42,'tools/call',{name:'person_search_index_operator',arguments:{}}))).structuredContent.ok,true);
-assert.equal(personIndexCalls,1,'a valid owner assertion reaches it');
-delete context.handlePersonSearchIndexOperatorTool;
-assert.match((await result(rpc(43,'tools/call',{name:'person_search_index_operator',arguments:{mode:'status'}}))).content[0].text,/unavailable/);
+assert.equal(operatorCalls,0,'no moved tool call reaches an operator through /mcp');
+for(const handler of Object.values(MOVED))delete context[handler];
 assert.deepEqual(await result(rpc(28,'ping'),{jwt:await accessJwt({claims:{aud:AUD}})}),{});
 assert.deepEqual(await result(rpc(29,'ping'),{jwt:await accessJwt({claims:{exp:now-30}})}),{});
 assert.deepEqual(await result(rpc(30,'ping'),{environment:{...env,MCP_ACCESS_TEAM_DOMAIN:TEAM+'/'}}),{});

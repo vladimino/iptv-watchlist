@@ -69,7 +69,7 @@ const WRITE_SQL = sql => {
 const statementSql = item => item?.sql || item?.text || '';
 
 export function parseArgs(argv = process.argv.slice(2)) {
-  const out = {mode: 'inert', target: null, confirm: null, bindingDigest: null, tokenDigest: null, manifestDigest: null, operationFile: null, checkpointFile: null, pageLimit: null, maxPages: null, help: false};
+  const out = {mode: 'inert', target: null, confirm: null, bindingDigest: null, tokenDigest: null, manifestDigest: null, operationFile: null, checkpointFile: null, supplement: false, pageLimit: null, maxPages: null, help: false};
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '--help' || arg === '-h') out.help = true;
@@ -82,6 +82,7 @@ export function parseArgs(argv = process.argv.slice(2)) {
     else if (arg === '--token-digest') out.tokenDigest = argv[++i];
     else if (arg === '--manifest-digest') out.manifestDigest = argv[++i];
     else if (arg === '--operation-file') out.operationFile = argv[++i];
+    else if (arg === '--supplement') out.supplement = true;
     else if (arg === '--checkpoint-file') out.checkpointFile = argv[++i] || stop('argument_unknown', '--checkpoint-file needs a path');
     else if (arg === '--page-limit') out.pageLimit = Number(argv[++i]);
     else if (arg === '--max-pages') out.maxPages = Number(argv[++i]);
@@ -466,7 +467,7 @@ export async function runProduction({args, db, readObject, mapping = null, creat
     // A fresh HTTP env (new CORPUS_BUDGET.requests counter). Do not pass a review mapping: that would echo the digest and skip the live holder pin.
     const writeDb = typeof createWriteDb === 'function' ? await createWriteDb() : db;
     const writable = await composeCycle({db: writeDb, readObject, allowWrite: true, journalLimits: limits, progress});
-    const committed = await OP.runOfflineCycle({...writable.ctx, commit: true, consume: true, operation: bound.operation, inventoryIdentity, ...checkpointStore(args.checkpointFile)});
+    const committed = await OP.runOfflineCycle({...writable.ctx, commit: true, consume: !args.supplement, supplement: args.supplement === true, operation: bound.operation, inventoryIdentity, ...checkpointStore(args.checkpointFile)});
     return {kind: 'commit', wrote: committed.wrote === true, mappingDigest: writable.mapping.mappingDigest, result: committed};
   }
   const composed = await composeCycle({db, readObject, allowWrite: false, journalLimits: limits, mapping});
@@ -487,7 +488,8 @@ function usage() {
   node scripts/prediction-shadow-operator-production.mjs
   node scripts/prediction-shadow-operator-production.mjs --status --target iptv
   node scripts/prediction-shadow-operator-production.mjs --review --target iptv --confirm review
-  node scripts/prediction-shadow-operator-production.mjs --commit --target iptv --confirm shadow-write --binding-digest HEX --operation-file review.json [--checkpoint-file import.checkpoint.json]
+  node scripts/prediction-shadow-operator-production.mjs --commit --target iptv --confirm shadow-write --binding-digest HEX --operation-file review.json [--checkpoint-file import.checkpoint.json] [--supplement]
+  --supplement: second import into a pass that already has its acknowledgement; writes shadow and witness rows, never the acknowledgement.
   Optional: --token-digest HEX --manifest-digest HEX
   Optional: --page-limit N --max-pages N (both, else journal consume defaults to 50/20; not L3 GO pins)
 Writes only through runOfflineCycle, and only after a later L3 GO names the binding. --commit pins that binding against the reviewed operation; it does not remint a live inner review or identity after composeCycle. --checkpoint-file keeps the import cursor: rerun the same --commit with the same file to continue after the last finished page. This script applies no schema.`;

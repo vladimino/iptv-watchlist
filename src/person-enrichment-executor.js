@@ -6,7 +6,7 @@ import {countingEnv,rateOf,epgPublicationWindow,EPG_RECHECK_MS} from './catalog-
 import {readControl} from './catalog-enrichment-store.js';
 import {reportTick} from './catalog-enrichment-episode-d1.js';
 import {scopeOn,consumeSignals,consumeDemoted,peekDue,settleNameReceipts,runUnit,unitKey,aiPage,runAi,personExecutorSelected} from './person-enrichment-lane.js';
-import {readAiCursor,writeAiCursor,AI_REST_MS,demotedIds,demotedWork,rearmRechecks,metrics,claimMetrics} from './person-enrichment-store.js';
+import {readAiCursor,writeAiCursor,AI_REST_MS,demotedIds,demotedWork,mootSignals,rearmRechecks,metrics,claimMetrics} from './person-enrichment-store.js';
 import {nextLane} from './person-enrichment-plan.js';
 import {priorityWork} from './person-enrichment-priority.js';
 import {initPersonTick,tallyPersonUnit,tallyPersonAi} from './person-enrichment-counters.js';
@@ -125,6 +125,8 @@ export async function drainPerson(rawEnv,{runId,clock=()=>new Date().toISOString
   },options);
   await inbox();
   await overhead(async canStart=>{
+   // AIR-946: signals of merged-away Persons are closed by the selected owner; the drain skips its whole Person lane while this executor is selected
+   if(canStart())try{await mootSignals(env,{generation,leaseId,now:clock()});}catch{counts.personErrors++;spared++;}
    if(canStart())try{counts.personSettled+=await settleNameReceipts(env,{now:clock()});}catch{counts.personErrors++;spared++;/* a settlement failure never blocks the units: they are re-driven by their own state */}
    if(canStart())counts.personRearmed+=await rearmRechecks(env,{generation,leaseId,now:clock()});
    // the unindexed coverage read runs at most about once an hour (`claimMetrics`); a tick without the keys was not measured, never 0

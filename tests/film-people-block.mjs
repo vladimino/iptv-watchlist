@@ -50,6 +50,28 @@ async function page(credits,setup=()=>{},{check=true}={}){
 }
 const watchlistRow="films=[{id:'w7',tmdbId:'7',canonicalIdentity:'tmdb:7',title:'Строка',directors:[{id:'director/99',name:'Из строки'}],actors:[{id:'actor/98',name:'Старый актёр',holder:'person:actor/98'},{id:'actor/97',name:' '}],shows:[]}];";
 
+// ---- AIR-1105: a card of a list shows ten actors, the rest unfold ---------------------------------------------------------------
+{
+ const w=world();
+ const cast=n=>`{id:'c1',directors:[],actors:Array.from({length:${n}},(_,i)=>({id:'actor/c'+i,name:'Актёр '+(i+1)}))}`;
+ const ten=w.run(`credits(${cast(10)})`);
+ assert.doesNotMatch(ten,/data-card-cast/,'ten actors need no control');
+ const many=w.run(`credits(${cast(13)})`);
+ assert.match(many,/data-card-cast="c1"[^>]*aria-expanded="false">Показать ещё 3</);
+ const [shown,rest]=many.split('<span class="credit-rest" hidden>');
+ assert.ok(shown.includes('Актёр 10')&&!shown.includes('Актёр 11'),'ten are visible');
+ assert.ok(rest.includes('Актёр 11')&&rest.includes('Актёр 13'),'the rest are folded, not dropped');
+ const comma={textContent:',',removed:false,remove(){this.removed=true;}};
+ const last={appended:[],lastChild:comma,append(x){this.appended.push(x);}};
+ const hidden={hidden:true,previousElementSibling:last};
+ const button={dataset:{cardCast:'c1',rest:'3'},previousElementSibling:hidden,textContent:'',setAttribute(){}};
+ w.click('[data-card-cast]',button);
+ assert.equal(hidden.hidden,false);assert.equal(button.textContent,'Свернуть');assert.deepEqual(last.appended,[',']);
+ assert.match(w.run(`credits(${cast(13)})`),/aria-expanded="true">Свернуть</,'a redraw keeps the card open');
+ w.click('[data-card-cast]',button);
+ assert.equal(hidden.hidden,true);assert.equal(comma.removed,true);assert.equal(button.textContent,'Показать ещё 3');
+}
+
 // ---- 1. the defect of 22 December 2026 -----------------------------------------------------------------------------------------
 // Before AIR-997 the detail read served credits whose resolved name had no value; the page turned each into '' and joined them.
 for(const authority of ['canonical','legacy']){

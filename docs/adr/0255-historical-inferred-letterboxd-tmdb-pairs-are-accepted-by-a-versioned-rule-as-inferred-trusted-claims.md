@@ -1,6 +1,7 @@
 # ADR 0255: A historical inferred Letterboxd↔TMDB pair is accepted as a trusted claim by one versioned rule, recorded as accepted inference and never as upstream proof
 
 **Status:** Accepted  
+**Amended by ADR 0295:** [ADR 0295](0295-retire-the-separate-letterboxd-claim-producer.md) (Accepted 2026-12-24; [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2179#issuecomment-8041110989)): consumer (2) of the accepted-pair rule, the Personal claim planner, is removed; the rule itself is unchanged.  
 **Original decision date:** 2026-12-12 (Product Owner, option A)  
 **Recorded at:** 2026-12-12, from `main` `3683536` (code and documents read at that head; no production readback, no upstream call)  
 **Approval source:** [Product Owner decision, option A, Accepted, 12 December 2026](https://github.com/vladimino/iptv-watchlist/pull/1459#issuecomment-7649975551), recorded by the Delivery Controller after the independent architecture review (technical PASS on head `c60ecb1`). It is a design decision, **not** a production GO: H3 and the AIR-902 import keep their separate operation gates  
