@@ -1,6 +1,7 @@
 # ADR 0277: A Letterboxd movie page without a year admits on one TMDB movie id and an agreeing title
 
 **Status:** Accepted  
+**Amendment 1 (2026-12-24):** the page's own TMDB link is trusted: title and year are no longer compared with the TMDB document; see [Amendment 1](#amendment-1-2026-12-24-the-pages-tmdb-link-is-trusted).  
 **Original decision date:** 2026-12-22 (Product Owner)  
 **Recorded at:** 2026-12-22  
 **Approval source:** https://github.com/vladimino/iptv-watchlist/pull/1957#issuecomment-7973861070  
@@ -49,3 +50,19 @@ A code rollback restores the refusal for later checks and leaves admitted Films 
 
 - **Offline verification:** [AIR-815 year-less admission](../evidence/film-person/air-815-yearless-admission-2026-12-22.md)
 - **Production:** not verified at the time of recording.
+
+## Amendment 1 (2026-12-24): the page's TMDB link is trusted
+
+**Status:** Accepted  
+**Approval source:** [Product Owner decision recorded by the Delivery Controller, 2026-12-24](https://github.com/vladimino/iptv-watchlist/pull/2196#issuecomment-8045049561): «Доверять ссылке».  
+**Related work:** [AIR-1107](https://trello.com/c/gWwqPwgn)
+
+**Context.** The first real archive import refused 15 films as `identity_unproven`. Some are already in the catalog and differed from TMDB only by a subtitle or spelling, or by a festival-premiere year.
+
+**Decision.** In every Letterboxd admission path whose anchor is the film page's own TMDB id or link (archive import and rated-archive adapter, rated-archive identity step, Diary bridge, Watchlist, owner lid re-check and attach), for movies and for TV, the TMDB document must exist and be that id and media type. The page title and year are **not** compared with the document's title or first release or air year.
+
+This replaces the title and year agreement in decision 2 and the last sentence of decision 5 of this record, the same requirement in [ADR 0217](0217-source-independent-film-admission.md) decision 3, [ADR 0241](0241-one-film-admission-commits-verified-identity-typed-external-id-state-and-evidence.md) decision 4 (LID-first), [ADR 0262](0262-letterboxd-first-admission-may-verify-a-tmdb-tv-id.md) decision 2, and the "TMDB detail agreement" that [ADR 0087](0087-rated-archive-film-admission.md), [ADR 0090](0090-rated-identity-redirect-proof-and-retry.md), [ADR 0166](0166-diary-rated-only-identity-bridge.md) and [ADR 0292](0292-letterboxd-archive-import-is-one-server-side-job.md) reuse.
+
+**Unchanged.** One TMDB id or link per page; a complete page; code, slug and canonical-path ties; a non-empty page title; at most one page year, and exactly one for TV; contested, ambiguous, retired and historical-alias guards; comparison of an export row with its page; and the rule that a title and year alone accept no identity.
+
+**Consequences.** A wrong link on Letterboxd is repeated here; the owner accepted this. A newly minted Film's initial original title is the page name, which may differ from TMDB's spelling. No rule-version or digest change and no migration: hashed inputs are the same. `detail_title_mismatch` and `detail_year_mismatch` are no longer produced by these paths; stored ones keep their classes. The archive import logs the specific refusal reason; the stored list reason is unchanged.
