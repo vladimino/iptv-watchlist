@@ -65,10 +65,13 @@ const film=card=>card?.state==='unavailable'?{state:'unavailable',reason:card.re
 
 async function programmeSearch(args,{env}){
  const nowMs=Date.now(),range=timeRange(args,nowMs);
- const q=textArg(args,'q'),channels=listArg(args,'channels'),nextPerFilm=boolArg(args,'nextPerFilm')===true,watched=boolArg(args,'watched'),watchlist=boolArg(args,'watchlist');
+ const q=textArg(args,'q'),channels=listArg(args,'channels'),nextPerFilm=boolArg(args,'nextPerFilm')===true,watched=boolArg(args,'watched'),watchlist=boolArg(args,'watchlist'),favouritesOnly=boolArg(args,'favouritesOnly')===true;
  const limit=intArg(args,'limit',1,PROGRAMME_MAX)??PAGE_DEFAULT,cursor=textArg(args,'cursor',CURSOR_MAX);
+ // An unreadable favourites list is unknown, never an empty search (ADR 0294).
+ let favourites=null;
+ if(favouritesOnly)try{favourites=(await ChannelFavourites.listChannelFavourites(env)).map(item=>item.channelId);}catch{return refuse('channel_favourites_unavailable');}
  // The cursor belongs to one set of filters; `after` moving with the clock (no `after` today) is not part of it.
- const key=digest(JSON.stringify([range.date,args.after??null,args.before??null,q,channels,nextPerFilm,watched,watchlist]));
+ const key=digest(JSON.stringify([range.date,args.after??null,args.before??null,q,channels,nextPerFilm,watched,watchlist,favourites]));
  let after=null,fromMs=range.fromMs;
  if(cursor!==null){
   const held=decodeCursor(cursor);
@@ -77,7 +80,7 @@ async function programmeSearch(args,{env}){
  }
  let filmIds=null;
  if(q!==null){const matched=await titleMatches(env,q);if(matched.error)return refuse(matched.error);filmIds=matched.ids;}
- const found=await GuideRoute.guideProgrammeSearch(env,{fromMs,toMs:range.toMs,channels,filmIds,nextPerFilm,watched,watchlist,after,limit},{...cardDependencies(env),nowMs});
+ const found=await GuideRoute.guideProgrammeSearch(env,{fromMs,toMs:range.toMs,channels,onlyChannelIds:favourites,filmIds,nextPerFilm,watched,watchlist,after,limit},{...cardDependencies(env),nowMs});
  if(!found.ok)return refuse(found.reason,found.channel?{channel:found.channel}:{});
  return reply({timeZone:ZONE,from:madridText(fromMs),to:madridText(range.toMs),window:{from:madridText(found.window.fromMs),to:madridText(found.window.toMs)},state:found.state,reasons:found.reasons,total:found.total,
   shows:found.shows.map(show=>({channelId:show.channelId,channel:show.channel,start:madridText(show.startMs),end:madridText(show.endMs),film:film(show.card)})),
@@ -174,8 +177,8 @@ const tool=(name,title,description,properties,handler)=>({definition:{name,title
 mcpPublish('/mcp/site',{
  instructions:'programme_search answers what airs (Europe/Madrid times), watchlist_get the Watchlist, finds_search the Finds, events_search the history. They are paged: follow nextCursor before saying a list is complete.',
  tools:[
-  tool('programme_search','Programme search','Shows of the current programme window by Europe/Madrid time, with prediction, watched and Watchlist facts per Film. date defaults to today; after/before are HH:MM; without before the range ends at 06:00 next day. q matches Film titles, channels are ids or names, nextPerFilm keeps only the next show of each Film. At most '+PROGRAMME_MAX+' shows a page.',
-   {date:STRING,after:STRING,before:STRING,q:STRING,channels:STRINGS,nextPerFilm:BOOL,watched:BOOL,watchlist:BOOL,limit:INTEGER,cursor:STRING},programmeSearch),
+  tool('programme_search','Programme search','Shows of the current programme window by Europe/Madrid time, with prediction, watched and Watchlist facts per Film. date defaults to today; after/before are HH:MM; without before the range ends at 06:00 next day. q matches Film titles, channels are ids or names, nextPerFilm keeps only the next show of each Film, favouritesOnly keeps the favourite channels. At most '+PROGRAMME_MAX+' shows a page.',
+   {date:STRING,after:STRING,before:STRING,q:STRING,channels:STRINGS,nextPerFilm:BOOL,watched:BOOL,watchlist:BOOL,favouritesOnly:BOOL,limit:INTEGER,cursor:STRING},programmeSearch),
   tool('watchlist_get','Watchlist','The Films of the Watchlist, filtered and paged, with prediction and watched facts. available=true keeps Films watchable now. At most '+WATCHLIST_MAX+' Films a page.',
    {q:STRING,genre:STRING,yearMin:INTEGER,yearMax:INTEGER,runtimeMax:INTEGER,watched:BOOL,rated:BOOL,available:BOOL,sort:STRING,limit:INTEGER,cursor:STRING},watchlistGet),
   tool('finds_search','Finds search','The Finds (unwatched discoveries predicted highly that are on TV), with the filters of the Finds page. truncated=true means narrower filters are needed to see everything. At most '+FINDS_MAX+' Films a page.',
