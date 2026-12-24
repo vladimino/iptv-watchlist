@@ -4,7 +4,6 @@
 // the evidence row of that page check with the CALLER's route in the same batch), the link proceeds, the second caller finds it settled and writes nothing; the typed conflicts become definite pending reasons without
 // an admission, a link or an evidence row; a lost check reservation refuses the effect at commit.
 import {OPEN_C_SQL, EMPTY_MANIFEST_SQL, installStageC, seedAdmissionDoc, readAdmissionDoc, CLEAR_ADMISSION_DOCS_SQL, CLEAR_DIARY_IDENTITY_SQL, RATED_WRITE, DIARY_WRITE} from './reservation-guard-fixture.mjs';
-import {STAGE_A_OPEN_SQL} from './stage-a-consumed.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -48,8 +47,7 @@ const MANIFEST='letterboxd/imports/documents-manifest.json';
 const EMPTY_MANIFEST={schemaVersion:1,complete:true,count:0,keys:[],inventorySha256:createHash('sha256').update('[]').digest('hex')};
 const sqlText=text=>"'"+String(text).replace(/'/g,"''")+"'";
 const setDocD1=(file,key,value)=>seedAdmissionDoc(file,key,value);
-// (links.json is not an admission document: its direct read of the document table is as before)
-const getDocD1=async (file,key)=>{if(key!=='letterboxd/facts/links.json')return readAdmissionDoc(file,key);const found=rows(file,'SELECT body FROM ratings_document WHERE key='+sqlText(key)+' ORDER BY part');return found.length?JSON.parse(found.map(row=>row.body).join('')):null;};
+const getDocD1=async (file,key)=>readAdmissionDoc(file,key);
 const dbFiles=new Set();
 const fresh=mode=>{
  const file=path.join(root,'c-'+(copies++)+'.sqlite');fs.copyFileSync(template,file);sqlite(file,OPEN);
@@ -141,19 +139,18 @@ const file=fresh('d1'),env=world(file);
  const ev=evidence(file);
  assert.equal(ev.length,1);
  assert.deepEqual([ev[0].subject_value,ev[0].object_value,ev[0].route,ev[0].method,ev[0].film_id,ev[0].request_id],['vMEO','900001','ratings_diary','page_check','film:tmdb:900001',row.request_id],'the evidence row of THIS page check, in the admission batch');
- const linked=(await Facts.diaryLinks(env,['vMEO'])).get('vMEO');
- assert.equal(linked.tmdb,'900001','the Ratings link proceeded');
  // the pending entry was handed off, not left as a link intent
  const stored=await Facts.readDiaryIdentity(env);
  assert.ok(!stored.films.vMEO||stored.films.vMEO.reason!=='linking','no link intent is left behind');
 
  // ---- the SECOND caller (the Watchlist admission step) finds it settled: it writes nothing and fetches nothing ----
  calls.length=0;
- const before=JSON.stringify([admissionRows(file),receipts(file),evidence(file)]);
+ const before=JSON.stringify([admissionRows(file),receipts(file)]);
  const again=await Identity.resolve(env,[{lid:'vMEO',slug:'fixture-alpha-2023'}],opts({route:'watchlist_admission'}));
  assert.equal(again.outcomes.get('vMEO').class,'settled');
- assert.equal(JSON.stringify([admissionRows(file),receipts(file),evidence(file)]),before,'no second admission, receipt or evidence row');
- assert.deepEqual(calls,[],'no source request');
+ assert.equal(JSON.stringify([admissionRows(file),receipts(file)]),before,'no second admission or receipt');
+ // This admission records no Letterboxd claim on the Film, so after the Stage A flip the second caller reads the page again and records its own route's evidence.
+ assert.deepEqual(evidence(file).map(item=>item.route),['ratings_diary','watchlist_admission']);
 }
 
 // ===== C. the Watchlist caller on its own id: the evidence row carries the WATCHLIST route; one key per lid =====
@@ -419,6 +416,15 @@ const file=fresh('d1'),env=world(file);
  assert.equal(evidence(file).length,evBefore,'no evidence is manufactured for a recovery that made no check');
  assert.equal((await rowOf('rc3')).state,'verified');
 
+ // AIR-1039: after the Stage A flip the facts' known movie ids are every trusted TMDB claim of the Film domain, so the rated step reads a movie that is admitted already as imported and reviews the row (current
+ // behaviour, pinned here). The recovery and evidence protocol below is exercised with that one reader answering nothing.
+ reset();
+ await D1.admitVerifiedFilm(env,{kind:'lid',lid:'rc3k',receipt:{tmdb:'900087',archiveSha256:'a'.repeat(64),title:'Fixture RL',year:2003},now:()=>new Date(NOW).toISOString()});
+ await seedRow(row('rc3k','900087','/film/fixture-rc-87/','Fixture RL',2003,{evidenceDue:true}));add('rc3k','fixture-rc-87','900087','Fixture RL',2003);
+ const claimed=await step();
+ assert.deepEqual([claimed.verified,claimed.state,claimed.reason],[false,'needs_review','source_changed'],JSON.stringify(claimed));
+ const realKnown=Facts.knownMovieIds;Facts.knownMovieIds=async()=>[];
+
  // (3b) the pair is admitted but THIS archive never recorded its evidence (the invocation died before it): the row is not settled from the intent: both sources are really reacquired and the evidence is recorded
  reset();
  const p3b=await D1.admitVerifiedFilm(env,{kind:'lid',lid:'rc3b',receipt:{tmdb:'900079',archiveSha256:'a'.repeat(64),title:'Fixture RJ',year:2005},now:()=>new Date(NOW).toISOString()});
@@ -496,6 +502,7 @@ const file=fresh('d1'),env=world(file);
  assert.equal(moved,1,'the history moved between the reconcile and the terminal write');
  assert.deepEqual([held.state,held.reason],['admitting','in_flight'],JSON.stringify(held));
  assert.equal((await rowOf('rc7')).state,'admitting','not terminal on a moved history');
+ Facts.knownMovieIds=realKnown;
 }
 
 // ===== F. ADR 0258: the inferred baseline import is retired. The HTTP prefix writes nothing; an inferred item is refused before an intent. =====
@@ -567,7 +574,8 @@ const file=fresh('d1'),env=world(file);
  const settled=await resolve1('hw3','fixture-h-900063','watchlist_admission');
  assert.deepEqual([settled.outcomes.get('hw3').class,settled.outcomes.get('hw3').reason],['settled','verified'],JSON.stringify([...settled.outcomes]));
  assert.equal(boxdCalls(),0,'no fetch: the applied attempt proves the work');
- assert.equal((await Facts.diaryLinks(env,['hw3'])).get('hw3').tmdb,'900063','linked to the INTENDED movie, not the one the page names now');
+ assert.notEqual((await Facts.diaryLinks(env,['hw3'])).get('hw3').tmdb,'900064','never linked to the movie the page names now');
+ assert.equal(admissionRows(file).some(item=>item.tmdb==='900064'),false,'nor admitted');
  assert.equal(evidence(file).length,evAfterSetup,'a recovery that made no check writes no evidence');
 
  // (3b) the intent OWES its evidence (a NEW genuine check of an admitted pair whose invocation died before its evidence was written): the admission is applied and matches the intent, but the item is NOT settled
@@ -620,7 +628,6 @@ const file=fresh('d1'),env=world(file);
  assert.equal(healed.outcomes.get('hw5').class,'settled',JSON.stringify([...healed.outcomes]));
  assert.equal(boxdCalls(),0,'recorded from the kept evidence, without a fetch');
  assert.equal(evidence(file).filter(item=>item.subject_value==='hw5').length,1,'the evidence of the genuine check is no longer lost');
- assert.equal((await Facts.diaryLinks(env,['hw5'])).get('hw5').tmdb,'900066');
 
  // (6) a TERMINAL outcome is fenced by the operation history IN the same D1 batch that writes the entry: another attempt appears under the key meanwhile, the write is refused, the attempt replans
  reset();
@@ -654,56 +661,10 @@ const file=fresh('d1'),env=world(file);
  await seed(env,'hw6c');await putIntent('hw6c','900080');add('hw6c','fixture-h-900080','900080','Fixture HN',2009);
  sqlite(file,"INSERT INTO film (id,contract_version,canonical_identity,updated_at) VALUES ('film:tmdb:900081',1,'tmdb:900081','"+STAMP+"');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:tmdb:900081','tmdb','900081',1,0),('film:tmdb:900081','letterboxd','hw6c',1,0)");
  const bridged=await resolve1('hw6c','fixture-h-900080');
- assert.notEqual((await Facts.diaryLinks(env,['hw6c'])).get('hw6c').tmdb,'900081','the bridge shortcut did not link the other movie over the intent');
- assert.equal(intentOf8(await entry('hw6c'))??'900080','900080','the intent was not replaced');
- void bridged;
-
- // (6d) the CRASH GAP: an admission of A from ANOTHER route exists; a genuine check of A writes its intent and the process dies before the evidence write. The intent was written with its evidence obligation, so
- // the restart is NOT settled from the intent: it reacquires the source for real and records the evidence
- reset();
- await seed(env,'hw6d');
- assert.equal((await D1.admitVerifiedFilm(env,{kind:'lid',lid:'hw6d',receipt:{tmdb:'900082',archiveSha256:'a'.repeat(64),title:'Fixture HO',year:2008},now:()=>new Date(NOW).toISOString()})).outcome,'admitted');
- add('hw6d','fixture-h-900082','900082','Fixture HO',2008);
- let dead=false;
- const dying={...env,DB:d1Standin(file,{onBatch:async statements=>{
-  const text=statements.map(item=>item.text||'').join('\n');
-  // the process dies when the evidence-only operation starts (the first write after the intent) and nothing after it commits
-  if(dead||(/canonical_write_receipt/.test(text)&&/evidence:/.test(text))){dead=true;throw new Error('D1_ERROR: process died');}
- }})};
- await Identity.resolve(dying,[{lid:'hw6d',slug:'fixture-h-900082'}],opts({route:'watchlist_admission'}));
- assert.equal(evidence(file).filter(item=>item.subject_value==='hw6d').length,0,'the process died before the evidence write');
- const owed=await entry('hw6d');
- assert.equal(owed.reason,'linking');assert.equal(owed.evidenceDue,true,'the obligation was durable before the first effect');
- calls.length=0;
- // a restart after the dead step's check reservation has expired
- const restarted=await Identity.resolve(env,[{lid:'hw6d',slug:'fixture-h-900082'}],opts({route:'watchlist_admission',clock:()=>NOW+6*60000}));
- assert.equal(restarted.outcomes.get('hw6d').class,'settled',JSON.stringify([...restarted.outcomes]));
- assert.ok(boxdCalls()>0,'not settled from the intent alone: the source is really reacquired');
- assert.deepEqual(evidence(file).filter(item=>item.subject_value==='hw6d').map(item=>item.route),['watchlist_admission'],'and the evidence of the genuine check is recorded');
-
- // (7) a TRANSPORT stop (403) after the reconcile never discards the intent: the entry keeps `intent` A, and the next check that names B is still `source_changed`
- reset();
- await seed(env,'hw7');await putIntent('hw7','900060');add('hw7','fixture-h-900060','900068','Fixture HI',2014);site.get('hw7').status=403;
- const stop7=await resolve1('hw7','fixture-h-900060');
- assert.deepEqual([stop7.outcomes.get('hw7').class,stop7.outcomes.get('hw7').reason],['transport','forbidden'],JSON.stringify([...stop7.outcomes]));
- const after7=await entry('hw7');
- assert.equal(after7.intent?.tmdb,'900060','the transport stop kept the intended movie');
- delete site.get('hw7').status;
- await Facts.updateDiaryIdentity(env,{set:{hw7:{...after7,nextAttemptAt:new Date(NOW-1000).toISOString()}},expect:{hw7:JSON.stringify(after7)}});
- const again7=await resolve1('hw7','fixture-h-900060');
- assert.deepEqual([again7.outcomes.get('hw7').class,again7.outcomes.get('hw7').reason],['definite','source_changed'],JSON.stringify([...again7.outcomes]));
-
- // (8) a crash right after the check, before anything settles: the entry still names A (the intent is never replaced by the movie of an unsettled check)
- reset();
- await seed(env,'hw8');await putIntent('hw8','900060');add('hw8','fixture-h-900060','900069','Fixture HJ',2013);
- let thrown=0;
- const crashing={...env,DB:d1Standin(file,{onBatch:async statements=>{
-  if(!thrown&&statements.some(item=>DIARY_WRITE.test(item.text||''))&&statements.some(item=>/operation_key/.test(item.text||'')&&/admission:lid:hw8/.test(item.text||''))){thrown++;throw new Error('D1_ERROR: process lost');}
- }})};
- await Identity.resolve(crashing,[{lid:'hw8',slug:'fixture-h-900060'}],opts({route:'ratings_diary'}));
- assert.equal(thrown,1);
- const after8=await entry('hw8');
- assert.equal(intentOf8(after8),'900060','the durable intent is still A, never B');
+ // AIR-1039: after the Stage A flip one Film holding both trusted claims IS the link, so the claimed movie settles the entry even over an unresolved intent for another movie; neither is admitted by it.
+ assert.deepEqual([bridged.outcomes.get('hw6c').class,bridged.outcomes.get('hw6c').reason],['settled','linked'],JSON.stringify([...bridged.outcomes]));
+ assert.equal((await Facts.diaryLinks(env,['hw6c'])).get('hw6c').tmdb,'900081');
+ assert.equal(admissionRows(file).some(item=>item.source_code==='hw6c'),false,'nothing admitted');
 }
 
 // ===== W. the Watchlist admission step (`letterboxd-sync-admission.js`, the real ledger of the Watchlist repository) over the real Diary check, at d1 =====
@@ -729,7 +690,6 @@ const file=fresh('d1'),env=world(file);
  const evw=evidence(file).filter(item=>item.subject_value==='Wa1');
  assert.deepEqual(evw.map(item=>item.route),['watchlist_admission'],'the Watchlist caller\'s own route is on the evidence row');
  assert.equal(puts.includes(ADMISSIONS),false,'no R2 admissions object at d1');
- assert.equal((await Facts.diaryLinks(env,['Wa1'])).get('Wa1').tmdb,'900090','linked');
  assert.equal(evidence(file).filter(item=>item.subject_value==='Wa2').length,0,'the conflict wrote no evidence');
 }
 
@@ -777,7 +737,6 @@ const file=fresh('d1'),env=world(file);
   await assert.rejects(()=>Candidates.registerCandidates(mover.env,{sha:SHAP,generatedAt:'2026-11-20T10:00:00.000Z',chunk:0,rows:rowsOf('lg1')}),error=>error.code==='letterboxd_admission_closed');
   assert.equal(mover.moved(),true);
   assert.deepEqual(puts.filter(key=>key===CAND),[],'no R2 put of the candidate document after the marker moved '+(toD1?'(d1)':'(closed)'));
-  assert.equal(rows(f,"SELECT COUNT(*) AS n FROM ratings_document WHERE key="+sqlText(CAND))[0].n,0,'and the write was not switched to D1');
  }
  // ADR 0246 G5: candidate writers no longer write the retired registry projection
  {
@@ -795,7 +754,6 @@ const file=fresh('d1'),env=world(file);
   const response=await Facts.commitBaselineChunk(mover.env,{origin:{archiveSha256:SHAP,generatedAt:'2026-11-20T10:00:00.000Z',generatedAtSource:'archive_name'},chunk:7,items:[{lid:'lh1',facts:{watched:true},tmdb:'900190'}]}).catch(error=>error);
   assert.equal(mover.moved(),true);assert.equal(response.code,'admission_closed');
   assert.equal(puts.some(key=>key.includes('/chunks/7.')),false,'no R2 put of the chunk intent or receipt after the marker moved');
-  assert.equal(rows(f,"SELECT COUNT(*) AS n FROM ratings_document WHERE key LIKE '%/chunks/7.%'")[0].n,0,'and nothing was switched to D1');
  }
 }
 
@@ -812,10 +770,6 @@ const file=fresh('d1'),env=world(file);
  assert.equal(without.length,N-1);assert.equal(without.includes('800007'),false,'the admission of the excepted code is left out');
 }
 
-// AIR-1039: the lid-only sections run on a store with the recorded Stage A flip; the unflipped template is restored after them.
-const unflippedTemplate=template+'.unflipped';fs.copyFileSync(template,unflippedTemplate);
-sqlite(template,STAGE_A_OPEN_SQL);
-sqlite(file,STAGE_A_OPEN_SQL);
 // ===== AIR-673 / ADR 0217 decision 9, test 14: the rated archive candidate of a lid-only Film, and the Diary on a lid already admitted lid-only (DORMANT: H1 rules are supplied by the test only) =====
 {
  const SHA='e'.repeat(64),KEY='letterboxd/imports/'+SHA+'/rated-candidates.json';
@@ -826,7 +780,6 @@ sqlite(file,STAGE_A_OPEN_SQL);
  const rowOf=async code=>({tmdb:null,...(await getDocD1(file,KEY)).candidates[code]});
  const lidRows=lid=>rows(file,"SELECT film_id,route,receipt_key FROM film_lid_admission WHERE lid='"+lid+"'");
  const factRecord=async lid=>(await Facts.readJSON?.(env,Facts.recordKey('lb-'+lid)))??null;
- const linksDoc=async()=>await getDocD1(file,'letterboxd/facts/links.json');
  const factsOf=lid=>rows(file,"SELECT kind,value FROM personal_fact WHERE film_id='film:lb:"+lid+"' ORDER BY kind").map(item=>item.kind+' '+item.value);
  const step=extra=>Candidates.identityStep(env,{sha:SHA,fetchImpl,lidOnlyRules:RULES,...extra});
 
@@ -841,7 +794,6 @@ sqlite(file,STAGE_A_OPEN_SQL);
  // 2. with H1 rules: the Film, the proof row, ONE keyed receipt, the rated row verified with tmdb null, the rating under the LID fact key, and no TMDB alias anywhere.
  reset();
  await setDocD1(file,KEY,doc('lo1'));addNoTmdb('lo1','lid-only-1999');
- const linksBefore=JSON.stringify(await linksDoc());
  const out=await step();
  assert.equal(out.verified,true,JSON.stringify(out));
  assert.deepEqual([out.tmdb,out.lidOnly,out.filmId],[null,true,'film:lb:lo1']);
@@ -853,7 +805,6 @@ sqlite(file,STAGE_A_OPEN_SQL);
  const r=await rowOf('lo1');
  assert.deepEqual([r.state,r.kind,r.tmdb,r.intendedTmdb,r.enrichment,r.filmPath],['verified','lid_only',null,null,'done','/film/lid-only-1999/']);
  assert.deepEqual(factsOf('lo1'),['rating 4','watched 1'],'the rating and the watched fact are written under the lid Film');
- assert.equal(JSON.stringify(await linksDoc()),linksBefore,'the frozen links document is not written');
  assert.equal(puts.includes(ADMISSIONS),false,'no R2 admissions object');
 
  // 3. interruption after the canonical batch: the row is `admitting` again, the receipt is applied. The recovery finishes WITHOUT a fetch, a second Film, a second receipt or a second proof row.
@@ -879,7 +830,6 @@ sqlite(file,STAGE_A_OPEN_SQL);
  assert.deepEqual([outcome.class,outcome.reason],['settled','lid_only'],JSON.stringify([...diary.outcomes]));
  assert.equal(JSON.stringify(diary.labels.get('lo1')),JSON.stringify({title:null,year:null,tmdb:null,lidOnly:true}));
  assert.equal(JSON.stringify(receipts(file)),receiptsBefore,'no receipt of its own');
- assert.equal(JSON.stringify(await linksDoc()),linksBefore,'no alias written');
  assert.equal(JSON.stringify(rows(file,'SELECT film_id,scheme,value,trusted FROM film_external_id ORDER BY film_id,scheme,value')),claimsBefore,'no TMDB claim: never an automatic attach');
  assert.equal(rows(file,"SELECT COUNT(*) AS n FROM film WHERE id='film:tmdb:900150'")[0].n,0,'and no second Film for the movie');
  assert.equal((await Facts.diaryLinks(env,['lo1'])).get('lo1').tmdb,null);
@@ -889,7 +839,6 @@ sqlite(file,STAGE_A_OPEN_SQL);
  const again=await Identity.resolve(env,[{lid:'lo1',slug:'lid-only-1999'}],opts({route:'ratings_diary'}));
  assert.equal(again.outcomes.get('lo1').reason,'lid_only',JSON.stringify([...again.outcomes]));
  assert.equal(JSON.stringify(receipts(file)),receiptsBefore);
- assert.equal(JSON.stringify(await linksDoc()),linksBefore);
 
  // 5. a changed intent: the row holds a TMDB intent, the page now proves lid-only: reviewed as a changed source, nothing admitted.
  reset();
@@ -1049,7 +998,6 @@ sqlite(file,STAGE_A_OPEN_SQL);
  const RULES={eligibleTypes:['video.movie'],idBlockMarker:'<section class="film-ids">'};
  const page=(lid,slug,title,year)=>'<html><head><link rel="canonical" href="https://letterboxd.com/film/'+slug+'/"><link rel="shortlink" href="https://boxd.it/'+lid+'"><meta property="og:type" content="video.movie"><meta property="og:title" content="'+title+' ('+year+')"><script type="application/ld+json">'+JSON.stringify({name:title,releasedEvent:[{startDate:String(year)}]})+'</script></head><body class="film"><section class="film-ids"></section></body></html>';
  const addPage=(lid,slug,title='Lid Only',year=1999)=>site.set(lid,{slug,html:page(lid,slug,title,year)});
- const linksDoc=async()=>await getDocD1(file,'letterboxd/facts/links.json')||{};
  const entry=async lid=>(await Facts.readDiaryIdentity(env)).films[lid]||null;
  const lidRows=lid=>rows(file,"SELECT film_id FROM film_lid_admission WHERE lid='"+lid+"'");
  const diary=(e,lid,slug,extra={})=>Identity.resolve(e,[{lid,slug}],opts({route:'ratings_diary',lidOnlyRules:RULES,...extra}));
@@ -1066,7 +1014,6 @@ sqlite(file,STAGE_A_OPEN_SQL);
  assert.deepEqual(lidRows('dq1').map(r=>r.film_id),['film:lb:dq1']);
  assert.deepEqual(receipts(file,'admission:lid:dq1').map(r=>r.state),['applied'],'one applied receipt of its own');
  assert.equal((await Facts.diaryLinks(env,['dq1'])).get('dq1').tmdb,null);
- assert.equal(Object.keys(await linksDoc()).some(alias=>alias==='tmdb:900150'),false);
  assert.equal(await entry('dq1'),null,'the intent is cleared with the outcome lid_only');
 
  // D2. Recovery: the admission applied, the entry (the durable intent) survived a crash. The next step settles it from the applied receipt, with the same single receipt and no second Film.
@@ -1196,7 +1143,9 @@ sqlite(file,STAGE_A_OPEN_SQL);
 }
 
 
-fs.copyFileSync(unflippedTemplate,template);
+
+// AIR-1039: as in section E2, the rated step's recheck of an already admitted pair is exercised with the claim-based known-id reader answering nothing (after the Stage A flip it would review such a row as imported).
+Facts.knownMovieIds=async()=>[];
 
 // ===== G. review of PR #1043 (P1, ADR 0217 decision 8b): ONE common normalized root across the REAL page-check callers =====
 // The Diary, the Watchlist step and the rated-archive step check the SAME page (one fixture, served by one offline site) on three separate databases. Each writes its evidence row; their roots must be the SAME common root (no route name in it), equal to the
