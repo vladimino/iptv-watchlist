@@ -72,22 +72,15 @@ export function syncEpochStatement(epoch){return [EPOCH_GUARD_SQL,[checkEpoch(ep
 export function scanEpochStatement(epoch){return [SCAN_GUARD_SQL,[checkEpoch(epoch)]];}
 
 // ---- the legacy executor fence (`ratingsFence {key, etag, ...}`) ----
-// Byte-identical port of the second branch of `epochFenceBase` (`src/ratings-d1.js`): the executor mode document is unchanged
-// since the step was admitted (`etag: null` asserts it does not exist yet), optionally with the Letterboxd mode revision the
-// admission saw and the Watchlist-open clause.
-export const EXECUTOR_ETAG_SQL="UPDATE ratings_domain_cas SET ok=CASE WHEN (SELECT COUNT(*) FROM ratings_document WHERE key=? AND part=0 AND (? IS NULL OR etag=?))=? THEN 1 ELSE 0 END WHERE id=1";
-export const EXECUTOR_REVISION_SQL="UPDATE ratings_domain_cas SET ok=CASE WHEN COALESCE((SELECT revision FROM letterboxd_sync_mode WHERE id=1),0)=? AND (NOT EXISTS (SELECT 1 FROM letterboxd_sync_mode WHERE id=1) OR (SELECT mode FROM letterboxd_sync_mode WHERE id=1)='external') THEN 1 ELSE 0 END WHERE id=1";
-export const EXECUTOR_REVISION_WATCHLIST_SQL="UPDATE ratings_domain_cas SET ok=CASE WHEN COALESCE((SELECT revision FROM letterboxd_sync_mode WHERE id=1),0)=? AND (NOT EXISTS (SELECT 1 FROM letterboxd_sync_mode WHERE id=1) OR (SELECT mode FROM letterboxd_sync_mode WHERE id=1)='external') AND (COALESCE((SELECT epoch FROM letterboxd_sync_mode WHERE id=1),0)=0 OR (SELECT COUNT(*) FROM watchlist_authority WHERE id=1 AND mode='epg' AND writes='open')=1) THEN 1 ELSE 0 END WHERE id=1";
+// AIR-1039: the executor mode document this fence named no longer exists, so a fact batch carrying it is refused whole, as
+// the C slice condition of `documentGuardsCondition` already refused it after the flip.
+export const EXECUTOR_RETIRED_SQL='UPDATE ratings_domain_cas SET ok=0 WHERE id=1';
 export function executorFenceStatements(fence){
  if(!fence||typeof fence!=='object'||typeof fence.key!=='string'||!fence.key||!(fence.etag===null||(typeof fence.etag==='string'&&fence.etag)))throw refuse('invalid_guard','executor_fence');
- const statements=[[EXECUTOR_ETAG_SQL,[fence.key,fence.etag,fence.etag,fence.etag===null?0:1]]];
- if(fence.letterboxdRevision!==undefined){
-  if(!Number.isInteger(fence.letterboxdRevision))throw refuse('invalid_guard','executor_revision');
-  statements.push([fence.watchlistGuard===true?EXECUTOR_REVISION_WATCHLIST_SQL:EXECUTOR_REVISION_SQL,[fence.letterboxdRevision]]);
- }
- return statements;
+ if(fence.letterboxdRevision!==undefined&&!Number.isInteger(fence.letterboxdRevision))throw refuse('invalid_guard','executor_revision');
+ return [[EXECUTOR_RETIRED_SQL,[]]];
 }
-// The whole `ratingsFence` carrier, in the legacy builder's shapes and order (the sync-epoch guard OR the executor etag forms).
+// The whole `ratingsFence` carrier, in the legacy builder's shapes and order (the sync-epoch guard OR the retired executor fence).
 export function ratingsFenceStatements(fence){
  if(fence===undefined||fence===null)return [];
  if(typeof fence!=='object')throw refuse('invalid_guard','ratings_fence');
@@ -168,12 +161,11 @@ export function sliceFenceStatement(stage,target='ratings_domain_cas'){
  return ['UPDATE '+target+' SET ok=CASE WHEN NOT EXISTS (SELECT 1 FROM personal_stage WHERE stage=? AND flip_generation IS NOT NULL) THEN 1 ELSE 0 END WHERE id=1',[stage]];
 }
 
-// ADR 0246 decision 6.2(a,d): the executor etag/revision fence predicates over the executor document, a Stage C document that
-// stops being authoritative when C flips even though it is retained until retirement. A new-writer batch carrying it therefore
-// also asserts the C slice condition (no flip recorded for C), so it fails closed atomically after the flip instead of
+// ADR 0246 decision 6.2(a,d): the executor fence names a Stage C document that stopped being authoritative when C flipped.
+// A new-writer batch carrying it also asserts the C slice condition (no flip recorded for C), so it fails closed atomically after the flip instead of
 // authorizing a fact from a non-authoritative document. Guards over active independent tables (admission receipts, the Sync
 // mode, the Stage C rows) are unaffected.
-const DOCUMENT_GUARD_SQL=new Set([EXECUTOR_ETAG_SQL,EXECUTOR_REVISION_SQL,EXECUTOR_REVISION_WATCHLIST_SQL]);
+const DOCUMENT_GUARD_SQL=new Set([EXECUTOR_RETIRED_SQL]);
 export function documentGuardsCondition(guards){
  const list=guards??[];
  if(!Array.isArray(list)||!list.some(item=>Array.isArray(item)&&DOCUMENT_GUARD_SQL.has(item[0])))return [];
@@ -184,7 +176,7 @@ export function documentGuardsCondition(guards){
 // The exact shapes only, each pinned to its text above: the three `personal_guard` assertions of the builder's callers, the
 // reservation and executor wrappers over `ratings_domain_cas`, the admission and lid-only settlement assertions over `film_person_cas`, the
 // Sync epoch fence and the letterboxd producer fence. Anything else is refused before any statement runs.
-const EXACT_SQL=new Set([EXECUTOR_ETAG_SQL,EXECUTOR_REVISION_SQL,EXECUTOR_REVISION_WATCHLIST_SQL,EPOCH_GUARD_SQL,SCAN_GUARD_SQL,PRODUCER_LETTERBOXD_SQL]);
+const EXACT_SQL=new Set([EXECUTOR_RETIRED_SQL,EPOCH_GUARD_SQL,SCAN_GUARD_SQL,PRODUCER_LETTERBOXD_SQL]);
 export function validateGuardStatements(list){
  if(list===undefined||list===null)return [];
  if(!Array.isArray(list)||list.length>64)throw refuse('invalid_guard','guards');
