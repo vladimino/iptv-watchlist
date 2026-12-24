@@ -108,30 +108,13 @@ export async function dueWork(env,{now,cohort,after=null,limit=50,aiOn=false}){
  const rows=await many(db(env),`SELECT person_id,part,source,status,cohort,plan_epoch,refresh_epoch,revision,failures,retry_at,due_since,source_version,(SELECT plan_epoch FROM person_enrichment_state p WHERE p.person_id=person_enrichment_state.person_id AND p.part='person') AS parent_epoch FROM person_enrichment_state WHERE cohort=? AND part<>'person' AND status IN ('due','deferred_repair') AND COALESCE(retry_at,'')<=? AND ${SCOPE_ON}${aiOn?'':" AND source<>'ai'"} AND (COALESCE(retry_at,''),due_since,person_id,part,source)>(?,?,?,?,?) ORDER BY COALESCE(retry_at,''),due_since,person_id,part,source LIMIT ?`,[cohort,now,...k,limit]);
  return rows.map(workOf);
 }
-// ---- AIR-1003: the dictionary-era Persons the O5 demotion re-armed, served ahead of the rest of Person history ----
-// Their inventory is the inbox itself (`person_changed` with cause `dictionary_demotion`, emitted only for a Person without an external name), so no schema or stored marker is needed. The read is a range of the inbox's primary
-// key over `person_changed` only (never the bootstrap `person_admitted` backlog); every later read is keyed by the ids it returned.
-export const DEMOTED_CAUSE='dictionary_demotion';
-export const DEMOTED_LIMIT=2000;
-export const DEMOTED_IDS_SQL="SELECT subject FROM enrichment_signal INDEXED BY sqlite_autoindex_enrichment_signal_1 WHERE kind='person_changed' AND cause_ref=? ORDER BY subject LIMIT ?";
-export async function demotedIds(env){
- return (await many(db(env),DEMOTED_IDS_SQL,[DEMOTED_CAUSE,DEMOTED_LIMIT])).map(row=>row.subject);
-}
-// The pending signals of those Persons, the admission before the change. A Person with ANY pending signal refuses every unit outcome (`PENDING_CAUSE`), so their bootstrap admission must not wait behind the backlog either.
-export const DEMOTED_SIGNALS_SQL=`SELECT s.kind,s.subject,s.version,s.cause_ref FROM json_each(?) j CROSS JOIN enrichment_signal s ON s.kind IN ('person_admitted','person_changed') AND s.subject=j.value AND s.source='' AND s.part='' WHERE s.state='pending' AND s.acked_version<s.version AND (s.retry_at IS NULL OR s.retry_at<=?) AND ${SCOPE_ON} AND EXISTS (SELECT 1 FROM person p WHERE p.id=s.subject) AND NOT EXISTS (SELECT 1 FROM person_redirect r WHERE r.from_id=s.subject) ORDER BY s.subject,s.kind LIMIT ?`;
-export async function demotedSignals(env,{ids,now,limit}){
+// The pending signals of the given Persons (ADR 0287 priority), the admission before the change. A Person with ANY pending signal refuses every unit outcome (`PENDING_CAUSE`), so their bootstrap admission must not wait behind the backlog.
+export const PERSON_SIGNALS_SQL=`SELECT s.kind,s.subject,s.version,s.cause_ref FROM json_each(?) j CROSS JOIN enrichment_signal s ON s.kind IN ('person_admitted','person_changed') AND s.subject=j.value AND s.source='' AND s.part='' WHERE s.state='pending' AND s.acked_version<s.version AND (s.retry_at IS NULL OR s.retry_at<=?) AND ${SCOPE_ON} AND EXISTS (SELECT 1 FROM person p WHERE p.id=s.subject) AND NOT EXISTS (SELECT 1 FROM person_redirect r WHERE r.from_id=s.subject) ORDER BY s.subject,s.kind LIMIT ?`;
+export async function signalsOfPersons(env,{ids,now,limit}){
  instant(now);
  if(!ids.length)return [];
- const rows=await many(db(env),DEMOTED_SIGNALS_SQL,[JSON.stringify(ids),now,limit]);
+ const rows=await many(db(env),PERSON_SIGNALS_SQL,[JSON.stringify(ids),now,limit]);
  return rows.map(row=>({kind:row.kind,subject:row.subject,source:'',part:'',version:Number(row.version),cause:row.cause_ref??null}));
-}
-// The due NAME work of those Persons that still have no external name: the external lookups and, with a runner (`aiOn`), the AI step's own retry rows. An AI retry waits for its Person's lookups exactly as the AI page does (it
-// would only be refused as `lookups_unanswered`). Lookups come before AI rows. `retry_at` paces a recorded failure (a thrown runner records none; the drain then stops AI for the step). Portraits keep the ordinary order.
-export const DEMOTED_WORK_SQL=`SELECT w.person_id,w.part,w.source,w.status,w.cohort,w.plan_epoch,w.refresh_epoch,w.revision,w.failures,w.retry_at,w.due_since,w.source_version,(SELECT plan_epoch FROM person_enrichment_state p WHERE p.person_id=w.person_id AND p.part='person') AS parent_epoch FROM json_each(?) j CROSS JOIN person_enrichment_state w ON w.person_id=j.value AND w.part='name' WHERE w.source IN ('ai','tmdb','wikidata') AND w.status IN ('due','deferred_repair') AND COALESCE(w.retry_at,'')<=? AND ${SCOPE_ON} AND (w.source<>'ai' OR (?=1 AND NOT EXISTS (SELECT 1 FROM person_enrichment_state k WHERE k.person_id=w.person_id AND k.part='name' AND k.source IN ('tmdb','wikidata') AND k.status IN ('due','deferred_repair','needs_attention')))) AND NOT EXISTS (SELECT 1 FROM person_localization_source l WHERE l.person_id=w.person_id AND l.source IN ('tmdb','wikidata')) AND NOT EXISTS (SELECT 1 FROM enrichment_signal g INDEXED BY sqlite_autoindex_enrichment_signal_1 WHERE g.kind IN ('person_admitted','person_changed') AND g.subject=w.person_id AND g.state='pending' AND g.acked_version<g.version) ORDER BY w.source='ai',w.person_id,w.source LIMIT ?`;
-export async function demotedWork(env,{ids,now,limit,aiOn=false}){
- instant(now);
- if(!ids.length)return [];
- return (await many(db(env),DEMOTED_WORK_SQL,[JSON.stringify(ids),now,aiOn?1:0,limit])).map(workOf);
 }
 // ---- the guarded outcome of one work row ----
 // The row still has the epochs and the revision that were planned, the PARENT Person epoch is the one the plan saw, no causal signal for the Person is pending (a change that was armed but not yet consumed already makes
@@ -230,7 +213,7 @@ export async function claimMetrics(env,{now}){
  const reply=await db(env).prepare("INSERT INTO projection_run (projection,summary_json) VALUES (?,?) ON CONFLICT(projection) DO UPDATE SET summary_json=excluded.summary_json WHERE COALESCE(CASE WHEN json_valid(projection_run.summary_json) THEN json_extract(projection_run.summary_json,'$.claimedAt') END,'')<=? RETURNING projection").bind(METRICS_PROJECTION,JSON.stringify({claimedAt:now}),before).all();
  return reply?.results?.length===1;
 }
-// AIR-1003: where the Workers AI page walk stands, per page kind `{ordinary, demoted}`: `after` (a person id, or null = the head), `asked` (the pass from the head has asked the model) and `restUntil` (no new pass
+// AIR-1003: where the Workers AI page walk stands, `{ordinary}`: `after` (a person id, or null = the head), `asked` (the pass from the head has asked the model) and `restUntil` (no new pass
 // before it, set when a whole pass asked nothing). Without it every drain step restarted at the head. One `projection_run` row of its own, not the run record: the record is rebuilt by kick, park and retire, and no
 // migration is needed. Older code never reads it. A missing or unreadable body is the head.
 export const AI_CURSOR_PROJECTION='person_enrichment_ai_cursor';
@@ -241,7 +224,7 @@ export async function readAiCursor(env){
  try{stored=JSON.parse(row?.summary_json??'null');}catch{stored=null;}
  const text=value=>typeof value==='string'&&value?value:null;
  const walk=value=>({after:text(value?.after),asked:value?.asked===true,restUntil:text(value?.restUntil)});
- return {ordinary:walk(stored?.ordinary),demoted:walk(stored?.demoted)};
+ return {ordinary:walk(stored?.ordinary)};
 }
 export async function writeAiCursor(env,cursor){
  await db(env).prepare('INSERT INTO projection_run (projection,summary_json) VALUES (?,?) ON CONFLICT(projection) DO UPDATE SET summary_json=excluded.summary_json').bind(AI_CURSOR_PROJECTION,JSON.stringify(cursor)).run();

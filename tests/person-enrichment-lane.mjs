@@ -219,14 +219,6 @@ const states=file=>rows(file,"SELECT part,source,status,reason FROM person_enric
  const before=asked.length;
  for(let i=0;i<60&&asked.length===before;i++)await step();
  assert.equal(asked.length,before+1,'the walk wraps around');
- // the demoted page keeps its own position
- filler('b',100);
- assert.equal(sqlite(w.file,"INSERT INTO enrichment_signal (kind,subject,source,part,version,acked_version,state,cause_ref,armed_at) SELECT 'person_changed',id,'','',1,1,'consumed','dictionary_demotion','"+T+"' FROM person WHERE id GLOB 'person:actor/b*';").status,0);
- await step();
- const demotedFirst=cursor().demoted.after;
- assert.match(String(demotedFirst),/^person:actor\/b/);
- await step();
- assert.ok(cursor().demoted.after>demotedFirst,'the next step goes on behind it: '+demotedFirst+' -> '+cursor().demoted.after);
 }
 
 // AIR-1003: one step walks the list once; a whole pass that asked nothing rests for an hour; a Person with a verified name is not selected at all
