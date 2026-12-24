@@ -1,5 +1,5 @@
-// AIR-1017 (ADR 0272 node N3): acceptance matrix rows A1-A15 of the Monitor on D1, on the real migration chain (0094) and the real runtime and policy.
-// The runtime before this change is kept verbatim as `tests/fixtures/monitor-pre-air-1017.js` (the rolled-back Worker and the reference of the differential replay).
+// AIR-1017 (ADR 0272 node N3): acceptance matrix rows of the Monitor on D1, on the real migration chain (0094) and the real runtime and policy.
+// The runtime before this change is kept verbatim as `tests/fixtures/monitor-pre-air-1017.js` (the reference of the differential replay, which reads its own R2 document).
 // Offline: scratch SQLite, an in-memory bucket, a fake webhook/Telegram and dead-man URL, an injected clock. Nothing calls Cloudflare or the network.
 import fs from 'node:fs';
 import vm from 'node:vm';
@@ -68,11 +68,8 @@ for(const [name,match,sends] of [
  w.fail=null;
 }
 {
- // The legacy object cannot be read: a state read failed, so no ping and no send.
- const w=await withPending();const pings=w.pings;w.bucket.hooks.beforeGet=async key=>{if(key===KEY)throw new Error('r2 down');};
- assert.deepEqual(await w.tick(T0+H),{ran:false,reason:'unavailable'});assert.deepEqual([w.pings,w.sent.length],[pings,0]);
  // A domain read that fails while the Monitor state works keeps today's behaviour: the stream is unreadable and the ping is sent.
- w.bucket.hooks.beforeGet=null;w.model=null;await w.tick(T0+2*H);assert.equal(w.pings,pings+1);
+ const w=await withPending();const pings=w.pings;w.model=null;await w.tick(T0+H);assert.equal(w.pings,pings+1);
 }
 
 // ---- A3: a missing row, an unknown version or an invalid row: no write, send or ping; the rows are unchanged.
@@ -183,94 +180,33 @@ for(const limited of [false,true]){
  assert.equal(w.sent.some(item=>item.key==='ratings_quarantined'),false);assert.equal(w.store.control().ratings_superseded,1);
 }
 
-// ---- A9: import of open, pending, held, `needs_owner` and empty documents; a crash after each step.
-const issue=(extra={})=>({severity:'degraded',critical:true,firstSeenAt:at(T0-3*H),seen:3,lastSentAt:at(T0-2*H),sendCount:1,sendDay:'2026-11-06',sendsToday:1,stream:'ratings',...extra});
-const pendingId='ratings_quarantined|reminder|'+at(T0-H);
-const document=(extra={})=>({schemaVersion:1,heartbeatAt:at(T0-H),overall:'degraded',streams:[],alerts:{issues:{ratings_quarantined:issue()}},
- outbox:[{kind:'reminder',key:'ratings_quarantined',severity:'degraded',critical:true,stream:'ratings',message:'q',firstSeenAt:at(T0-3*H),id:pendingId,queuedAt:at(T0-H)}],
- cancelledUndelivered:2,holdUntil:null,lastDeliveryFailure:null,predictions:{progressAt:at(T0-5*H),progressBasis:'evidence',unknownSince:null},lastTestAt:at(T0-6*H),catalogPostersSeenAt:at(T0-48*H),...extra});
-const variants={
- open:document({outbox:[]}),pending:document(),held:document({holdUntil:at(T0+H/2)}),
- needs_owner:document({alerts:{issues:{ratings_quarantined:(({critical,...rest})=>({...rest,severity:'needs_owner'}))(issue())}},outbox:[{kind:'reminder',key:'ratings_quarantined',severity:'needs_owner',stream:'ratings',message:'q',firstSeenAt:at(T0-3*H),id:pendingId,queuedAt:at(T0-H)}]}),
- empty:{schemaVersion:1,alerts:{issues:{}},outbox:[]},absent:null,
-};
-const CRASH={
- none:()=>{},
- 'after the import batch':w=>{w.bucket.hooks.beforePut=async key=>{if(key===KEY)throw new Error('r2 put failed');};},
- 'after the mark':w=>{w.fail=sql=>/imported_at=coalesce/.test(sql);},
-};
-for(const [name,doc] of Object.entries(variants))for(const [crash,arm] of Object.entries(CRASH)){
- const label=name+', crash '+crash,w=world();healthy(w.bucket);w.model=name==='empty'||name==='absent'?fine:quarantine;
- if(doc)w.bucket.set(KEY,doc);
- arm(w);
- const first=await w.tick(T0);
- if(crash!=='none'){
-  assert.equal(first.ran,false,label);assert.deepEqual([w.sent.length,w.pings,w.store.control().imported_at],[0,0,null],label+': no send before imported_at');
-  w.bucket.hooks.beforePut=null;w.fail=null;await w.tick(T0+MIN);
- }
- const control=w.store.control(),mark=w.bucket.records.get(KEY);
- assert.ok(control.imported_at,label);assert.equal(mark.import_source,control.import_source,label);assert.deepEqual([mark.alerts.issues,mark.outbox],[{},[]],label);
- assert.equal(mark.catalogPostersSeenAt,doc?.catalogPostersSeenAt??null,label);
- if(name==='empty'||name==='absent'){assert.deepEqual([w.store.incidents().length,w.sent.length],[0,0],label);continue;}
- assert.equal(control.cancelled_undelivered,2,label);assert.equal(control.last_test_at,at(T0-6*H),label);
- assert.deepEqual(w.store.incidents().map(row=>[row.issue_key,row.first_seen_at,row.critical]),[['ratings_quarantined',at(T0-3*H),1]],label+': nothing lost');
- assert.deepEqual(w.sent.map(item=>item.id),name==='pending'||name==='needs_owner'?[pendingId]:[],label+': only the pending message, under its id; nothing re-alerted');
- // The mark is never imported: it cannot wipe the incidents.
- await w.tick(T0+2*MIN);assert.equal(w.store.incidents().length,1,label);
-}
+// ---- A9 to A11 covered the one-time R2 import; it is removed (node N5). A row without `imported_at` fails closed: nothing written, sent or pinged.
 {
- // The older writer moved between the read and the mark: the conditional write is refused and the import repeats on the new document.
- const w=world();healthy(w.bucket);w.model=quarantine;w.bucket.set(KEY,document({outbox:[]}));
- w.bucket.hooks.beforePut=async key=>{if(key===KEY){w.bucket.hooks.beforePut=null;w.bucket.set(KEY,document());}};
- await w.tick(T0);assert.deepEqual(w.sent.map(item=>item.id),[pendingId]);
-}
-{
- // A mark that does not match the stored source fails closed, and so does a mark without a stored source.
- for(const damage of ["UPDATE monitor_control SET import_source='other'","UPDATE monitor_control SET imported_at=NULL, import_source=NULL"]){
-  const w=await withPending();w.store.sql(damage);const before=JSON.stringify(w.store.incidents()),pings=w.pings;
-  assert.deepEqual(await w.tick(T0+H),{ran:false,reason:'import_refused'});assert.equal(JSON.stringify(w.store.incidents()),before);assert.deepEqual([w.pings,w.sent.length],[pings,0]);
- }
+ const w=await withPending();w.store.sql('UPDATE monitor_control SET imported_at=NULL');
+ const before=rows(w),pings=w.pings;
+ assert.deepEqual(await w.tick(T0+H),{ran:false,reason:'not_imported'});assert.equal(rows(w),before);assert.deepEqual([w.pings,w.sent.length],[pings,0]);
+ assert.ok(w.logs.some(line=>line.includes('monitor_not_imported')));
+ const status=await w.status(T0+H);assert.deepEqual([status.stored,status.openIssues],[false,[]]);
+ assert.equal((await w.M.test(w.env,T0+H)).reason,'not_imported');
 }
 
-// ---- A10: a corrupt or unknown-version document stops the tick: the object and the incidents are unchanged, no ping.
-for(const [name,doc] of [['unknown version',{schemaVersion:2}],['not JSON',null],['two messages for one key',document({outbox:[...document().outbox,{...document().outbox[0],id:'second'}]})],['broken alerts',{schemaVersion:1,alerts:[],outbox:[]}]]){
- const w=world();healthy(w.bucket);w.model=quarantine;w.bucket.set(KEY,doc||{});
- if(!doc){const get=w.bucket.get;w.bucket.get=async key=>key===KEY?{etag:'x',json:async()=>{throw new SyntaxError('bad');}}:get(key);}
- const before=JSON.stringify(w.bucket.records.get(KEY));
- assert.deepEqual(await w.tick(T0),{ran:false,reason:'import_refused'},name);
- assert.equal(JSON.stringify(w.bucket.records.get(KEY)),before,name);assert.deepEqual([w.store.incidents().length,w.store.control().imported_at,w.pings,w.sent.length],[0,null,0,0],name);
+// ---- A2: after a rollback to an older D1 runtime nothing is re-imported; an R2 object left by an older Worker is neither read nor written.
+// ---- A17: the runtime does not name the retired object.
+{
+ const w=await withPending();const writes=w.bucket.writes().length,read=[];
+ w.bucket.hooks.beforeGet=async key=>{read.push(key);};
+ await w.tick(T0+H);await w.status(T0+H);await w.M.test(w.env,T0+H);
+ assert.equal(read.includes(KEY),false);assert.equal(w.bucket.writes().length,writes);
+ for(const file of fs.readdirSync('src',{recursive:true}).filter(name=>String(name).endsWith('.js')))assert.doesNotMatch(fs.readFileSync('src/'+file,'utf8'),/monitor\/state/,String(file));
 }
 
-// ---- A11 and A2: an old tick in flight, a rolled-back Worker, and the roll forward.
+// ---- A12: status normal, without `imported_at` and with D1 down; no write; D1 down is never healthy. `test` refuses in both.
 {
- const bucket=makeBucket(),old=world({runtime:OLD,bucket}),next=world({bucket});healthy(bucket);
- old.model=quarantine;next.model=quarantine;bucket.set(KEY,document({outbox:[]}));
- bucket.hooks.beforePut=async(key,value)=>{if(key===KEY&&!value.import_source){bucket.hooks.beforePut=null;await next.tick(T0);}};
- const stale=await old.tick(T0);
- assert.deepEqual([stale.saved,old.sent.length],[false,0],'the old write is refused and it sends nothing');
-}
-{
- const bucket=makeBucket(),next=world({bucket});healthy(bucket);
- // The D1 runtime leaves a pending message of an open Ratings issue.
- next.model=quarantine;next.answer=()=>500;await next.tick(T0);const staleId=next.sent[0].id;next.answer=()=>200;next.sent.length=0;
- // Rollback: the older Worker starts empty, sends nothing stale, opens, delivers and clears incidents of its own.
- const old=world({runtime:OLD,bucket});old.model=fine;await old.tick(T0+H);assert.deepEqual(old.sent,[],'no stale resend and no recovery');
- old.model=stalled;await old.tick(T0+2*H);await old.tick(T0+3*H);assert.deepEqual(old.sent.map(item=>item.key),['ratings_stalled']);
- // Roll forward: until the first tick the status shows the old D1 rows; that tick replaces them with the older Worker's document.
- assert.deepEqual((await next.status(T0+3*H)).openIssues.map(item=>item.key),['ratings_quarantined']);
- next.model=stalled;await next.tick(T0+4*H);
- assert.deepEqual(next.sent,[],'nothing from the stale rows and no duplicate of the older Worker’s alert');
- assert.deepEqual(next.store.incidents().map(row=>[row.issue_key,row.send_count,row.last_sent_at]),[['ratings_stalled',1,at(T0+3*H)]],'its delivery accounting is kept');
- assert.equal(next.store.incidents().some(row=>row.msg_id===staleId),false);
-}
-
-// ---- A12: status normal, before the import and with D1 down; no write; D1 down is never healthy. `test` refuses before the import and with D1 down.
-{
- const w=world();healthy(w.bucket);
+ const w=world();healthy(w.bucket);w.store.sql('UPDATE monitor_control SET imported_at=NULL, import_source=NULL');
  const before=rows(w);let status=await w.status(T0);
  assert.deepEqual([status.stored,status.unavailable,status.overall,status.heartbeatAt],[false,undefined,null,null]);
  assert.equal((await w.M.test(w.env,T0)).reason,'not_imported');assert.equal(rows(w),before);
- await w.tick(T0);const stored=rows(w),writes=w.bucket.writes().length;
+ w.store.reset();await w.tick(T0);const stored=rows(w),writes=w.bucket.writes().length;
  status=await w.status(T0+MIN);
  assert.deepEqual(Object.keys(status).sort(),['alerting','cancelledUndelivered','deadman','heartbeatAgeMs','heartbeatAt','holdUntil','lastDeliveryFailure','mode','openIssues','outbox','outboxOldestAt','overall','readAt','sideEffects','stored','streams','transport']);
  assert.deepEqual([status.stored,status.overall,status.heartbeatAt,status.heartbeatAgeMs],[true,'healthy',at(T0),MIN]);
@@ -317,4 +253,4 @@ for(const [name,doc] of [['unknown version',{schemaVersion:2}],['not JSON',null]
  assert.ok(plans.length>=8&&plans.some(line=>/SEARCH published_epg_generation USING (INDEX|PRIMARY KEY)/.test(line)),plans.join('\n'));
  for(const line of plans.join(' | ').split(' | '))assert.ok(!/SCAN (?!monitor_incident\b|CONSTANT)\w/.test(line),line);
 }
-console.log('monitor D1 runtime: acceptance matrix A1-A15 passed');
+console.log('monitor D1 runtime: acceptance matrix passed (A9-A11 import retired; A17 added)');

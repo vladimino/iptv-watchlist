@@ -6,13 +6,13 @@ For [AIR-349](https://trello.com/c/VUyampoh) and [ADR 0095](../adr/0095-cloudfla
 
 A tick on the existing hourly cron that reads the stored status of EPG, Discovery, Ratings and the prediction queue, judges it, keeps its control state in D1 and sends actionable alerts to the one channel the owner selected: a generic HTTPS webhook or the Telegram Bot API. It is independent of ChatGPT. It is **not** an availability check: a Worker cannot see its own total outage or a Cloudflare-wide outage. That needs an external dead-man service pinged by `MONITOR_HEARTBEAT_URL`.
 
-**Silence on failure ([ADR 0272](../adr/0272-monitor-control-state-in-d1-and-silence-when-d1-is-unavailable.md), AIR-1017).** A D1 outage or invalid Monitor state sends **no alert**; the only signal is the external dead-man service noticing a missed ping. The owner observed it alert: the check «IPTV Watchlist - Monitor Heartbeat» (period 1 hour) reported DOWN on 16 December 2026 after `MONITOR` was turned off. Its grace value is unknown; with a short grace one failed tick raises DOWN. The Worker log carries one fixed code: `monitor_state_unavailable`, `monitor_state_invalid` or `monitor_import_refused`. Repairing Monitor rows or the legacy object is a separate owner-approved operation.
+**Silence on failure ([ADR 0272](../adr/0272-monitor-control-state-in-d1-and-silence-when-d1-is-unavailable.md), AIR-1017).** A D1 outage or invalid Monitor state sends **no alert**; the only signal is the external dead-man service noticing a missed ping. The owner observed it alert: the check «IPTV Watchlist - Monitor Heartbeat» (period 1 hour) reported DOWN on 16 December 2026 after `MONITOR` was turned off. Its grace value is unknown; with a short grace one failed tick raises DOWN. The Worker log carries one fixed code: `monitor_state_unavailable`, `monitor_state_invalid` or `monitor_not_imported` (the control row has no `imported_at`). Repairing Monitor rows is a separate owner-approved operation: a restored or re-seeded row needs `imported_at` and `import_source` set, and accepts an empty start if the incidents are lost too.
 
-## Cutover to D1 (AIR-1017, one deployment)
+## R2 retirement and rollback (ADR 0272 node N5, AIR-1019)
 
-1. Before the merge that deploys it: the operator takes a copy of `monitor/state.json`, and reads back a valid `epg/catalog-poster-weekly.json` (without one the footer reads `lost`).
-2. The merge needs the owner's GO. The first tick imports open incidents, undelivered messages and clocks, then leaves the object as an import mark. Read `GET /api/monitor/status`: `stored: true`, a fresh `heartbeatAt`.
-3. Rollback: the older Worker starts from the mark (empty state, so a still-open problem may alert again). Rolling forward imports what it wrote.
+The one-time import from `monitor/state.json` is removed: the runtime neither reads nor writes the object. **Rolling back to a Worker older than AIR-1017 (before D1) is forbidden**: it would write a document nobody imports, and rolling forward again would reuse stale D1 rows. Roll back only to a D1 runtime, or set `MONITOR=off`.
+
+Deleting the leftover object is a separate step with the owner's explicit GO, after this code is deployed: delete key `monitor/state.json` in the R2 bucket `iptv`, then the owner deletes the operator copy taken before the cutover.
 
 ## Activation order (each needs an owner GO)
 
@@ -65,7 +65,7 @@ The stall and the incident differ on purpose: the monitor may notice a stall hou
 
 ## Cost, retention and privacy
 
-When `on`, one tick is a handful of small R2 and D1 reads, a few D1 writes, one R2 read of the import mark and at most the alerts and one ping; when `off` it does nothing. The state is one control row and one row per open incident. Messages and state hold no titles, ratings, credentials or private records.
+When `on`, one tick is a handful of small R2 and D1 reads, a few D1 writes, at most the alerts and one ping; when `off` it does nothing. The state is one control row and one row per open incident. Messages and state hold no titles, ratings, credentials or private records.
 
 ## Telegram delivery problems
 

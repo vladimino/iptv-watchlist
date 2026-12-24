@@ -8,7 +8,7 @@
 // `degraded` issue marked `critical: true`: it alerts at its first snapshot and keeps the diagnosis, but shares the one reminder interval.
 export const STATES = Object.freeze(['healthy', 'waiting', 'delayed', 'degraded']);
 export const STATE_RANK = Object.freeze({healthy: 0, waiting: 1, delayed: 2, degraded: 3});
-// The retired value as it may still sit in `monitor/state.json` written before ADR 0206 (alert entries, stream snapshots, outbox messages).
+// The retired value as state written before ADR 0206 could hold it (alert entries, stream snapshots, outbox messages).
 // Readers map it here: `needs_owner` reads as `degraded` with `critical: true`, so a rollout keeps every issue key, its history and its last send time.
 export const LEGACY_SEVERITY = 'needs_owner';
 export const normalizeSeverity = value => value === LEGACY_SEVERITY ? 'degraded' : value;
@@ -89,7 +89,7 @@ export function evaluateEpg(facts, now, {dailyDue}) {
 // - A proven empty queue is healthy; the EPG-priority pause waits by design.
 // - Owed work (a backlog, a running or failed continuation, an owner-gated stop) follows the time rule as before: `discovery_stalled`.
 // - An unconfirmed state (`unknown`: neither work nor its absence proven, or owed work whose admission is not confirmed) has no trustworthy record time, so it is
-//   measured by its own clock, `unknownSince`, the first tick that observed it (stored in monitor/state.json by the runtime, reset once the state is known): an
+//   measured by its own clock, `unknownSince`, the first tick that observed it (stored on the D1 control row by the runtime, reset once the state is known): an
 //   expected handoff (authority loading, a generation or gate rollover) waits, anything else is `delayed`, and after the same 3 hours it is `discovery_unconfirmed`.
 // - An open Discovery incident (`previous.open`: `discovery_stalled` or `discovery_unconfirmed`) is never recovered by an unreadable or unconfirmed tick: it stays
 //   open under its own key with its last measured metrics and a typed `held` reason, and a change of diagnosis while open keeps the open key (a diagnostic
@@ -376,7 +376,7 @@ export const LEGACY_CATALOG_POSTER_KEYS = Object.freeze(['unknown', 'lost', 'fai
 // counters. A publication, a takeover, a lease renewal or a heartbeat never moves it. `current` means exactly one thing: the run of the published generation is
 // `passed` and its applied generation equals the published one. The stream is never `healthy` merely because the EPG publication succeeded.
 const IDENTITY_STOP = /^producer_identity_/;
-// AIR-572 / AIR-593. The durable progress clock, shared by the Monitor (the WRITER: it persists the clock in `monitor/state.json`) and the Footer (a READER:
+// AIR-572 / AIR-593. The durable progress clock, shared by the Monitor (the WRITER: it persists the clock on the D1 control row) and the Footer (a READER:
 // it never writes it). PROVEN progress only: units finished in the SAME run row and the SAME pass (n_applied + n_noop + n_kept grew) or its cursor moved.
 // A new pass number, a new pass state, a new run row or a new generation changes nothing by itself, and a counter that falls (a replay) is never progress.
 // The first sighting of a pass is evidence only if it already finished units or holds a cursor, and then only at its own stored update time.
