@@ -459,7 +459,7 @@ assert.doesNotMatch(filmMarkup,/search-scope|Названия|Люди|Сюже�
 const bodyOf=(n,sections)=>({contract:'film-detail/1',verdict:'found',filmId:'film:tmdb:'+n,requested:{scheme:'tmdb_movie',value:String(n)},display:{state:'resolved',title:{value:'Секции '+n}},claims:[{scheme:'tmdb',value:String(n)}],sections});
 const sections=over=>({...sectionsOf({shows:[]}),personal:{state:'present',watched:{state:'present',value:false},rating:{state:'absent'},coverage:{state:'complete'}},...over});
 let sectionFilm=900;
-const openSections=async over=>{const n=++sectionFilm;sectionOverrides['tmdb_'+n]=sections(over);live.fetch=async(url)=>{const segment=decodeURIComponent(String(url).split('/film-id/')[1].split('?')[0]);return {ok:true,status:200,json:async()=>bodyOf(segment.slice(5),sectionOverrides[segment])};};run(`filmScreen='tmdb_${n}';renderFilmShell()`);for(let i=0;i<4;i++)await new Promise(resolve=>setImmediate(resolve));return {status:query('#film-screen-status').textContent,score:query('#film-screen-score').innerHTML,availability:query('#film-screen-availability').innerHTML,traits:query('#film-screen-fingerprint').innerHTML};};
+const openSections=async over=>{const n=++sectionFilm;sectionOverrides['tmdb_'+n]=sections(over);live.fetch=async(url)=>{const segment=decodeURIComponent(String(url).split('/film-id/')[1].split('?')[0]);return {ok:true,status:200,json:async()=>bodyOf(segment.slice(5),sectionOverrides[segment])};};run(`filmScreen='tmdb_${n}';renderFilmShell()`);for(let i=0;i<4;i++)await new Promise(resolve=>setImmediate(resolve));return {status:query('#film-screen-status').textContent,listed:!query('#film-screen-watchlist').hidden,score:query('#film-screen-score').innerHTML,availability:query('#film-screen-availability').innerHTML,traits:query('#film-screen-fingerprint').innerHTML};};
 const forecast={predictedRating:4.1,probability4Plus:.7,confidence:'medium',matchSignals:[],mainRisk:null,moodIds:[]};
 const predictions=(state,extra={})=>({state,route:'legacy',prediction:null,fingerprint:null,freshness:{state:'unknown',reason:'no_prediction'},...extra});
 const shown={channelId:'c',channel:'Секция',start:clock+2*hour,end:clock+4*hour};
@@ -469,10 +469,14 @@ assert.equal(page.status,'');
 assert.match(page.score,/Прогноза пока нет/);
 assert.match(page.score,/ещё не ставил/,'an explicit "no rating" is absent');
 assert.match(page.availability,/Показов в программе нет\./);
+page=await openSections({watchlist:{state:'present',member:true}});
+assert.equal(page.listed,true,'a proven membership is marked «В watchlist»');
 page=await openSections({watchlist:{state:'present',member:false}});
+assert.equal(page.listed,false);
 assert.equal(page.status,'Только в каталоге');
 page=await openSections({watchlist:{state:'unavailable',member:'unknown',reason:'watchlist_unavailable'}});
 assert.equal(page.status,'Watchlist сейчас прочитать не удалось');
+assert.equal(page.listed,false,'an unread membership is not marked');
 assert.doesNotMatch(page.status,/watchlist_unavailable/);
 page=await openSections({availability:{state:'unavailable',coverage:null,shows:null,reason:'published_epg_unavailable'}});
 assert.match(page.availability,/Показы сейчас прочитать не удалось/);
@@ -562,4 +566,11 @@ await run(`(async()=>{const ready=startedReady,loading=startedLoading,screen=fil
 assert.equal(query('#film-action-hint').textContent,'Отметки просмотра загружаются');
 run(`startedReady=saved.ready;startedLoading=saved.loading;filmScreen=saved.screen;filmActionHint('','')`);
 assert.match(fs.readFileSync('public/styles.css','utf8'),/\.film-title-row\{flex-wrap:wrap\}/,'on a narrow screen the actions drop below a long title');
+// The owner's rating and the forecast are two large numbers side by side; chance and confidence are a third block.
+const pair=run(`filmScore({id:'pair',read:{personal:{state:'present',complete:true},predictions:{state:'present'}},catalogRoute:true,actualRating:4.5,watched:true,prediction:{predictedRating:4,probability4Plus:.7,confidence:'high',matchSignals:[],mainRisk:null}})`);
+assert.match(pair,/<div class="film-mine">.*<strong>4\.5<\/strong>.*<\/div><div class="film-forecast"><p class="film-forecast-head">прогноз<\/p><strong>4\.0<\/strong>.*<\/div><div class="film-evidence"><div class="film-meters">/);
+// Film columns of the comparison share one width and the dialog follows their number.
+const styles=fs.readFileSync('public/styles.css','utf8');
+assert.match(styles,/\.film-compare-matrix\{table-layout:fixed;/);
+assert.match(styles,/\.film-people-tiles \.credit-filter\{position:absolute;top:0;right:0;/,'the filter sits in the portrait corner');
 console.log('Film page: metadata, scores, full showings, partial data and no render fetch passed');

@@ -73,7 +73,7 @@ for(const authority of ['canonical','legacy']){
 {
  const w=await page(fixture('film-credits-canonical')),html=w.people();
  assert.equal(stateOf(html,'directors'),'ready');assert.equal(stateOf(html,'actors'),'partial');
- assert.match(block(html,'actors'),/<span class="person-card-name"><a data-person-link href="\/person\/person%3Aactor%2F1">Анна Пример<\/a><button type="button" class="credit-filter"/,'the filter follows the name, outside its link');
+ assert.match(block(html,'actors'),/<span class="person-card-name"><a data-person-link href="\/person\/person%3Aactor%2F1">Анна Пример<\/a><\/span><\/span><button type="button" class="credit-filter"/,'the filter follows the name, outside its link');
  assert.match(block(html,'actors'),/<img src="https:\/\/image\.tmdb\.org\/t\/p\/w500\/abc123\.jpg" alt=""/);
  assert.match(block(html,'directors'),/data-person-portrait="none"><span class="person-portrait-empty">Нет фото/);
  assert.match(text(block(html,'actors')),/Ещё 2 без имени Показаны не все участники$/);

@@ -147,7 +147,7 @@ await open('tmdb_50');
 assert.deepEqual(fetches.map(f=>f.url),['/api/catalog/film-id/tmdb_50'+FILM_SECTIONS_QUERY],'one keyed read, no legacy catalog read');
 assert.equal(query('#film-screen-title').textContent,'Каталожный 50');
 assert.equal(query('#film-screen-status').textContent,'Только в каталоге');
-assert.match(html('#film-screen-score'),/прогноз <strong>4\.6<\/strong>/,'the current prediction');
+assert.match(html('#film-screen-score'),/прогноз<\/p><strong>4\.6<\/strong>/,'the current prediction');
 assert.match(html('#film-screen-score'),/ещё не ставил/,'complete coverage with no recorded fact');
 assert.match(html('#film-screen-chips'),/Расследование/);
 assert.match(html('#film-screen-credits'),/Режиссёр/);assert.match(html('#film-screen-credits'),/Актёр/);
@@ -173,7 +173,7 @@ await open('tmdb_50');assert.equal(fetches.length,1,'the keyed read is not repea
  assert.equal(new URL(window.location.href).pathname,'/film/film%3A20o6','the film: permalink is not rewritten to tmdb_');
  assert.equal(run('filmScreen'),'film:20o6');
  assert.equal(query('#film-screen-title').textContent,'Кровь за кровь');
- assert.match(html('#film-screen-score'),/прогноз <strong>4\.6<\/strong>/);
+ assert.match(html('#film-screen-score'),/прогноз<\/p><strong>4\.6<\/strong>/);
  assert.match(html('#film-screen-chips'),/Расследование/);
  assert.match(html('#film-screen-credits'),/Режиссёр/);assert.match(html('#film-screen-credits'),/Актёр/);
  assert.match(html('#film-screen-availability'),/Показов в программе нет\./);
@@ -277,7 +277,7 @@ assert.match(html('#film-screen-score'),/ещё не ставил/,'watched with
 reset();
 planFilm(53,{prediction:{predictedRating:4.1,probability4Plus:.7,confidence:'medium',matchSignals:['a'],mainRisk:'b',moodIds:[],tasteProfileVersion:1,compatibility:'compatible'}});
 await open('tmdb_53');
-assert.match(html('#film-screen-score'),/прогноз <strong>4\.1<\/strong>/);assert.match(html('#film-screen-score'),/по профилю v1/,'the stored forecast keeps v1 as its provenance');assert.doesNotMatch(html('#film-screen-score'),/ожидает пересчёта/);
+assert.match(html('#film-screen-score'),/прогноз<\/p><strong>4\.1<\/strong>/);assert.match(html('#film-screen-score'),/по профилю v1/,'the stored forecast keeps v1 as its provenance');assert.doesNotMatch(html('#film-screen-score'),/ожидает пересчёта/);
 reset();
 planFilm(54,{prediction:{predictedRating:3.4,probability4Plus:.4,confidence:'low',matchSignals:[],mainRisk:null,moodIds:[],tasteProfileVersion:1,stale:true,staleReason:'profile_impacted'}});
 await open('tmdb_54');
