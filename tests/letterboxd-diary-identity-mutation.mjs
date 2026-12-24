@@ -81,6 +81,11 @@ const MUTANTS = [
   ['a dismissed entry is checked again', "if(prior&&prior.reason==='owner_dismissed'){settled.set(lid,'owner_dismissed');continue;}", ''],
 ];
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'air489-'));
+// A test that already fails on the unmutated module would count every mutant as killed.
+for (const test of ['letterboxd-diary-identity', 'letterboxd-diary-identity-d1', 'letterboxd-owner-race-d1']) {
+  const base = spawnSync(process.execPath, ['tests/' + test + '.mjs'], {encoding: 'utf8'});
+  assert.equal(base.status, 0, test + ' passes on the unmutated module: ' + base.stderr.slice(-800));
+}
 let killed = 0;
 for (const [name, from, to] of MUTANTS) {
   assert.ok(SOURCE.includes(from), 'mutation anchor missing: ' + name);
