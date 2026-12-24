@@ -233,8 +233,8 @@ async function diaryCoreWork(handle,{now,until,skip}){
   return rows.map(row=>({filmId:row.film_id,dueAt:row.seen}));
  }catch{return [];}
 }
-// AIR-1013 (ADR 0291, temporary): the Films at the FRONT of the Film queue, derived from the operator's signals and the state rows; nothing is stored. It reads the `source_changed` signals by their key (about one row per
-// marked Film) and each one's `letterboxd` credits rows by primary key, never the state table as a whole. A row that is backed off, held, `owner_blocked`, in needs_attention or in identity disagreement gives no place, so
+// AIR-1013 (ADR 0291, temporary): the Films at the FRONT of the Film queue, derived from the operator's signals and the state rows; nothing is stored. It reads every `source_changed` signal row by key (the cost grows with all of them,
+// marked or not) and each marked one's `letterboxd` credits rows by primary key, never the state table as a whole. A row that is backed off, held, `owner_blocked`, in needs_attention or in identity disagreement gives no place, so
 // the list empties by itself when the rows settle. An unreadable source selects nothing. -> [filmId], by Film id (a Film cut by a handover is resumed first).
 export const FRONT_LIMIT=2000;
 export async function frontFilms(env,{now,limit=FRONT_LIMIT}){

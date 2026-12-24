@@ -1,9 +1,9 @@
 # ADR 0291: The AIR-1013 name-link Films go to the front of the Film queue, temporarily
 
-**Status:** Proposed
+**Status:** Accepted
 **Original decision date:** 2026-12-24
 **Recorded at:** 2026-12-24
-**Approval source:** pending. The owner asked in chat on 2026-12-24 to put all the remaining name-link Films at the front of the queue and let credits wait; the Delivery Controller records the decision on the PR.
+**Approval source:** [Product Owner decision, recorded by the Controller](https://github.com/vladimino/iptv-watchlist/pull/2109#issuecomment-8028643965), 2026-12-24.
 **Related work:** [AIR-1013](https://trello.com/c/v0KwICCg)
 **Supersedes:** None. It temporarily amends points 2 and 4 of [ADR 0282](0282-films-without-core-go-before-all-other-film-work.md).
 **Superseded by:** None
@@ -22,7 +22,7 @@ About 500 Films still need the Letterboxd-TMDB Person link, and about 340 more h
 
 ## Consequences
 
-Other credits, translations and refresh wait until the front list empties, and Person enrichment slows. Letterboxd is asked more often; a challenge would pause all Letterboxd work. The priority ends by itself; the code can be removed afterwards.
+Other credits, translations and refresh wait until the front list empties, and Person enrichment slows. Letterboxd is asked more often; a challenge would pause all Letterboxd work. The priority of a Film ends when its rows settle, but the marker (`cause_ref`) persists: if its `letterboxd` credits rows become runnable again, it returns to the front. After the run, `--withdraw` removes the priority for good; the code can then be removed.
 
 ## Recovery and migration boundary
 
