@@ -43,6 +43,10 @@ MCP uses stateless Streamable HTTP with JSON replies. `probe_read` and `feature_
 
 An Access JWT must not be forwarded into an internal continuation hop or exposed in logs. Policy, application audience and live authorization are deployment settings, **not** a code-only test result. External ChatGPT Scheduled Tasks have separate state and approvals. See [MCP operations](../runbooks/mcp-connectivity.md) and [scheduled tasks ADR](../adr/0005-external-chatgpt-tasks.md).
 
+## Target publications (not delivered)
+
+[ADR 0293](../adr/0293-three-mcp-publications-and-target-tool-contract.md) (**Accepted**) targets three owner-only endpoints, `/mcp`, `/mcp/site` and `/mcp/ops`, each with its own Access coverage and audience check. The diagram above and the text before this section describe the single endpoint that exists.
+
 ## Owner-only routes of the EPG diagnostic canary (AIR-455)
 
 `/api/epg/diagnostic/*` is not an MCP surface: no MCP tool is added. The routes sit behind the Worker-wide Cloudflare Access like the other `/api/` owner routes. Authorization is Cloudflare Access at the edge (owner decision of 12 Nov 2026): the Worker holds no second JWT validator, no second Access audience and no owner e-mail setting for these routes. The existing same-origin rule for POST and the confirmation strings are guards against accident, never a substitute for the edge policy; while the diagnostic bindings are absent every route fails closed (`503 diagnostic_bindings_absent`). That the actual edge Access policy protects `/api/epg/diagnostic/*` (and that unauthenticated requests are refused at the edge) is a mandatory AIR-456 preflight and provisioning acceptance check by the owner; this change makes no Access change.
