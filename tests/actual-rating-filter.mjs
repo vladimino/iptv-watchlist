@@ -10,7 +10,7 @@ const chanceAt=html.indexOf('<fieldset class="probability-filter">'),ratingAt=ht
 assert.ok(chanceAt>0&&ratingAt>chanceAt,'«Моя оценка» sits after «Шанс 4.0+»');
 const fieldset=html.slice(ratingAt,html.indexOf('</fieldset>',ratingAt));
 assert.match(fieldset,/<legend>Моя оценка<\/legend>/);
-assert.match(fieldset,/class="prediction-options" role="group"/,'the same 2×2 grid as «Прогноз» and «Шанс 4.0+»');
+assert.match(fieldset,/class="prediction-options f-seg" role="group"/,'the same 2×2 grid as «Прогноз» and «Шанс 4.0+»');
 assert.deepEqual([...fieldset.matchAll(/data-min-actual-rating="([^"]+)" aria-pressed="(true|false)">([^<]+)</g)].map(m=>[m[1],m[2],m[3]]),
  [['any','true','Любая'],['3.5','false','3.5+'],['4','false','4.0+'],['4.5','false','4.5+']]);
 const between=html.slice(chanceAt,ratingAt);assert.equal((between.match(/<fieldset/g)||[]).length,1,'directly under «Шанс 4.0+»');

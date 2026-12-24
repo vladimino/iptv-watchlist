@@ -1,0 +1,28 @@
+/* AIR-1106: the shared look of the filter sidebars of the main page, «Фильмы» and «Программа». Behaviour stays in each page's script. */
+:root{--f-side:322px;--f-on:#303b26;--f-edge:#465044}
+@media(max-width:1279px){:root{--f-side:260px}}
+@media(max-width:1130px){:root{--f-side:220px}}
+/* Panel header */
+.f-head{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:32px;margin:0 0 14px}
+.f-head h2{margin:0;font-size:17px}
+/* Group label */
+.filters fieldset{margin:0 0 16px}
+.filters legend,.f-label{font-size:12px;font-weight:400;color:var(--muted);margin:0 0 5px;padding:0}
+/* Segmented control: one choice of several */
+.f-seg{display:flex;flex-wrap:wrap;gap:2px;width:100%;min-width:0;background:var(--surface);border:1px solid var(--line);border-radius:7px;padding:2px}
+.f-seg button{flex:1 1 auto;min-height:32px;border:0;border-radius:5px;background:transparent;color:var(--muted);font:inherit;font-size:13px;padding:2px 6px;white-space:nowrap;cursor:pointer}
+.f-seg button:hover:not(:disabled){color:var(--text)}
+.f-seg button[aria-pressed=true]{background:var(--f-on);color:var(--lime);font-weight:600}
+.f-seg button:disabled{cursor:default;opacity:.45}
+/* Pill: a toggle or a quick value */
+.f-chip,.year-presets button{min-height:30px;border:1px solid var(--f-edge);border-radius:999px;background:transparent;color:var(--text);font:inherit;font-size:13px;line-height:1.2;padding:3px 10px;white-space:nowrap;cursor:pointer}
+.f-chip:hover,.year-presets button:hover{border-color:var(--lime)}
+.f-chip[aria-pressed=true],.year-presets button[aria-pressed=true]{background:var(--f-on);border-color:var(--lime);color:var(--lime);font-weight:600}
+.year-presets{display:flex;flex-wrap:wrap;gap:6px;width:100%;margin-top:8px}
+/* Picker: the label on the left, the chosen value on the right */
+.facet-pickers{display:flex;flex-direction:column;gap:6px;margin:4px 0 10px}
+.f-pick{display:flex;justify-content:space-between;align-items:center;gap:8px;width:100%;min-width:0;min-height:36px;text-align:left;background:var(--surface);color:var(--text);border:1px solid var(--f-edge);border-radius:6px;padding:6px 10px;font:inherit;font-size:14px;cursor:pointer}
+.f-pick>span:first-child{flex:none;font-size:13px;color:var(--muted)}
+.f-pick[aria-expanded=true]{border-color:var(--lime)}
+@media(max-width:760px){.f-seg button,.f-chip,.year-presets button,.f-pick{min-height:44px}
+.f-pick{font-size:16px}}

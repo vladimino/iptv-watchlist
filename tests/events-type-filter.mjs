@@ -35,7 +35,7 @@ const app = fs.readFileSync('public/app.js', 'utf8');
 
 // 2. CSS: the grid is never replaced, so the sidebar keeps its width and position on every route.
 {
-  assert.match(css, /\.workspace\{display:grid;grid-template-columns:322px minmax\(0,1fr\);gap:36px\}/);
+  assert.match(css, /\.workspace\{display:grid;grid-template-columns:var\(--f-side\) minmax\(0,1fr\);gap:36px\}/);
   assert.doesNotMatch(css, /html\.events-screen \.workspace/, 'the events screen does not rebuild the workspace');
   assert.doesNotMatch(css, /html\.film-screen \.workspace/, 'neither does the film page');
   assert.doesNotMatch(css, /html\.events-screen \.filters\{[^}]*(width:auto|padding:0|border:0)/, 'the sidebar keeps its width, padding and rule on the events screen');
