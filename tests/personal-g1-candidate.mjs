@@ -249,13 +249,14 @@ let measured=null;
   const hits=names.filter(name=>new RegExp('\\b'+name+'\\b').test(text));
   if(hits.length)readers[file]=hits.sort();
  }
- assert.deepEqual(Object.keys(readers).sort(),['src/canonical-letterboxd-claim.js','src/catalog-enrichment-drain.js','src/film-admission.js','src/film-anticipation.js','src/film-search-reader.js','src/letterboxd-facts.js','src/person-film-facts.js','src/published-epg.js','src/ratings-d1.js','src/started-finished-d1.js','src/watchlist-d1.js'],'the Worker modules that probe a G1 object: '+JSON.stringify(readers));
+ assert.deepEqual(Object.keys(readers).sort(),['src/canonical-letterboxd-claim.js','src/catalog-enrichment-drain.js','src/film-admission.js','src/film-anticipation.js','src/film-search-reader.js','src/letterboxd-facts.js','src/notification-reconciler.js','src/person-film-facts.js','src/published-epg.js','src/ratings-d1.js','src/started-finished-d1.js','src/watchlist-d1.js'],'the Worker modules that probe a G1 object: '+JSON.stringify(readers));
  assert.deepEqual(readers['src/canonical-letterboxd-claim.js'],['personal_stage'],'the claim gate reads only the Stage A marker');
  assert.deepEqual(readers['src/catalog-enrichment-drain.js'],['personal_viewing'],'ADR 0281: the drain addresses Diary Films by their viewing rows, read-only; an unreadable table selects nothing');
  assert.deepEqual(readers['src/film-admission.js'],['personal_stage'],'ADR 0274: the lid-only admission batch asserts the Stage A flip');
  assert.deepEqual(readers['src/film-anticipation.js'],['personal_stage','personal_viewing','personal_viewing_film_date'],'ADR 0285: the active-subscription predicate reads viewing rows, the list reads the Stage B marker; read-only');
  assert.deepEqual(readers['src/film-search-reader.js'],['personal_fact','personal_stage'],'AIR-1035: the watched and my-rating filters of the public Film search; behind its own Stage A open check; read-only');
  assert.deepEqual(readers['src/letterboxd-facts.js'],['personal_fact','personal_floor'],'G5 confirmedFilmRating reads Stage A facts');
+ assert.deepEqual(readers['src/notification-reconciler.js'],['personal_viewing'],'ADR 0291: any viewing is watched evidence that excludes a find; read-only, behind the Personal authority check and NOTIFICATIONS');
  assert.deepEqual(readers['src/person-film-facts.js'],['personal_fact'],'ADR 0271: the watched predicate of the public Person reads; the Stage A marker and the per-Film facts come through src/personal-consumers.js');
  assert.deepEqual(readers['src/published-epg.js'],['personal_fact','personal_stage'],'G5 Finds consumed SQL uses personal_fact after Stage A open');
  assert.deepEqual(readers['src/ratings-d1.js'],['personal_fact','personal_stage'],'slice fence plus G5 overlayFactView');
