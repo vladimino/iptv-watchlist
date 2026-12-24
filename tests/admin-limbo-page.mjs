@@ -39,7 +39,7 @@ assert.match(html, /Discovery, TMDB и синхронизация не запу�
 assert.match(html, /<summary>Контекст конвейера и пороги<\/summary>/);
 assert.match(html, /<h2 id="limbo-focus-title">Выбранная запись<\/h2>/);
 assert.match(html, /<script src="\/admin-limbo\.js"><\/script>/);
-assert.match(html, /href="\/admin"/);
+assert.match(html, /href="\/admin\/films"/);
 assert.match(shell, /<nav class="admin-views"[^>]*>.*<a href="\/admin\/limb" id="admin-view-limbo" data-return-carry>Лимб<\/a>.*<\/nav>/, 'the admin sections link to the inventory');
 assert.match(html, /<a href="\/admin\/limb" aria-current="page" data-return-carry>Лимб<\/a>/, 'the inventory is the current section on its own page');
 assert.match(html, /<title>Админка: Лимб · В эфире<\/title>/);

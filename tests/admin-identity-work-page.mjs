@@ -52,7 +52,7 @@ const row = extra => ({key: 'lbc:' + SHA + ':Aa1', type: 'letterboxd_rated_candi
   assert.doesNotMatch(api.iwRowHtml(row()), /href="\/admin\?kind=film/, 'no Film link without proof');
   assert.match(api.iwRowHtml(row()), /Фильм не подтверждён/);
   const proven = api.iwRowHtml(row({status: 'verified', disposition: 'resolved', film: {filmId: 'film:Ab1x', tmdbId: '603', proof: 'film_rated_admission'}}));
-  assert.match(proven, /href="\/admin\?kind=film&amp;id=film%3AAb1x"/); assert.match(proven, /href="\/admin\/identity\/group\?tmdbId=603"/); assert.match(proven, /подтверждено admission в D1 по архиву и коду/);
+  assert.match(proven, /href="\/admin\/films\?id=film%3AAb1x"/); assert.match(proven, /href="\/admin\/identity\/group\?tmdbId=603"/); assert.match(proven, /подтверждено admission в D1 по архиву и коду/);
   assert.match(api.iwRowHtml(row({status: 'verified', reason: 'admission_unconfirmed', disposition: 'needs_owner_review'})), /в D1 нет admission, совпадающего и по архиву, и по короткому коду/);
   const hinted = api.iwRowHtml(row({observedHints: [{kind: 'title_year_match', trusted: false, ref: 'epg:x'}]}));
   assert.match(hinted, /Не доказано, фильм не назначен/); assert.match(hinted, /epg:x/);

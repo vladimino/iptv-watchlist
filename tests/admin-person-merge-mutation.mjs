@@ -62,7 +62,7 @@ const MUTANTS = [
   [VW, 'the blockers are not rendered', "${adminMergeBlockers(err.blockers)}${adminMergeProgress(err.progress)}", "${adminMergeProgress(err.progress)}", PAGE, 'view', '4'],
   [VW, 'the progress is not rendered', "${adminMergeBlockers(err.blockers)}${adminMergeProgress(err.progress)}", "${adminMergeBlockers(err.blockers)}", PAGE, 'view', '5'],
   [VW, 'a blocker code is not escaped', "data-merge-blocker=\"${adminEscape(item && item.code)}\"", "data-merge-blocker=\"${item && item.code}\"", PAGE, 'view', '6'],
-  [VW, 'a ledger value is not escaped', "<li data-merge-id=\"${adminEscape(item.mergeId)}\">${adminEscape((item.retired || []).join(', '))}", "<li data-merge-id=\"${item.mergeId}\">${(item.retired || []).join(', ')}", PAGE, 'view', '6'],
+  [VW, 'a ledger value is not escaped', "<li data-merge-id=\"${adminEscape(item.mergeId)}\">", "<li data-merge-id=\"${item.mergeId}\">", PAGE, 'view', '6'],
   [VW, 'an effect value is not escaped', "const li = text => `<li>${adminEscape(text)}</li>`;\n  const rows = [];\n  if (preview.action === 'merge') {", "const li = text => `<li>${text}</li>`;\n  const rows = [];\n  if (preview.action === 'merge') {", PAGE, 'view', '6'],
   [VW, 'the pick is never shown as selected', "aria-pressed=\"${on ? 'true' : 'false'}\"", "aria-pressed=\"false\"", PAGE, 'view', '1'],
   [VW, 'a blocker has no text', "  later_operation: 'С этим человеком связано более позднее слияние или разделение. Сначала отмени его.',\n", "", PAGE, 'view', '4'],

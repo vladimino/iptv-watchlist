@@ -127,7 +127,7 @@ The bounded design is:
 | Work | State |
 | --- | --- |
 | Pure query library | Storage-neutral functions and deterministic tests; bundled into the Worker as the `AdminQuery` namespace (`scoped`) and no longer into the page |
-| `/admin` page | Live client over `GET /api/admin/*` with the owner's Access session; search and queue state in the URL, pin and cursors in memory ([route contract](../api/admin.md)) |
+| `/admin/films` and `/admin/people` pages | Live client over the canonical Film and Person search and detail routes with the owner's Access session; search and record in the URL, cursors in memory, no quality queue ([page](../api/admin.md#the-page)) |
 | Programme-snapshot search and queues | Live, read-only, over the pinned published generation, the two dictionaries and `admin/owner-reviews.json` |
 | Fingerprint and prediction queues | Not served by the route (`queue_unavailable`): that state is under `enrichment/`, which the snapshot read does not load. A later card decides whether a bounded read of the view index or a publish-time index serves them |
 | Letterboxd archive preview (and the comparison an apply repeats) | Programme members are `published_epg_member` of the current run and a member's TMDB link is its Film's claim; the run's programme document supplies only the title inputs ([AIR-1031](https://trello.com/c/vSrTTnNw), [route contract](../api/admin.md#letterboxd-archive-preview-post-apiadminletterboxd-archivepreview)). Matcher rules and the no-write preview are unchanged |
@@ -191,7 +191,7 @@ The fixture is synthetic. Do not paste a production watchlist, a private snapsho
 - two Films that collide on the folded preferred title;
 - an adapter-level error state the page can open without a failed request, for example a fixture flag `?error=unavailable`.
 
-The page shows search, an entity summary (id, preferred title or name, identity status, localization status, external ids, alias provenance), the quality queues, and deep links of the form `/admin?q=&kind=film&id=&queue=`. That summary describes the old fixture. The live film card keeps alias request ids, and each external id's scheme and trusted or conflicting mark, inside the closed technical disclosure in [the route contract](../api/admin.md#the-page). Empty, loading, and error states are visible. Loading is local only: the fixture returns on the same turn, or the page may show the loading state in a test harness. There is no background refresh.
+The fixture-stage page showed search, an entity summary (id, preferred title or name, identity status, localization status, external ids, alias provenance), the quality queues, and deep links of the form `/admin?q=&kind=film&id=&queue=`. That describes the old fixture. The live pages show none of those ids, marks or queues; see [the page](../api/admin.md#the-page). Empty, loading, and error states are visible. Loading is local only: the fixture returns on the same turn, or the page may show the loading state in a test harness. There is no background refresh.
 
 The adapter always calls AIR-123 with an explicit `limit`. With no page-size control it passes 25. It never omits `limit`. A test that calls the adapter's library wrapper with `limit` omitted or `limit: 0` shows the `invalid_limit` error state and does not render a result page. A test that loads the page with no size selected asserts the library call received `limit: 25`.
 

@@ -318,43 +318,12 @@ async function submit(parts, {manual = '', basis = '', prefer = false} = {}) {
   assert.doesNotMatch(journal, / open/);
   assert.match(journal, /прокат/);
   assert.equal(context.adminTitleJournal({titleReview: {reviews: []}}), '');
-  const aliases = context.adminAliases(record);
-  assert.match(aliases, /<summary>Другие названия \(41\)<\/summary>/);
-  assert.match(aliases, /Tytul 0/);
-  assert.match(aliases, /Мошенница/);
-  assert.equal(aliases.includes('type="radio"'), false);
-  assert.equal(aliases.includes('<details'), true);
-  assert.equal(aliases.includes(' open'), false);
   const person = context.adminAliases({aliases: [{value: 'Л. Норд', provenance: {source: 'dictionary'}}]}, 'person');
   assert.match(person, /<summary>Другие имена \(1\)<\/summary>/);
   assert.match(person, /source: dictionary/, 'a person alias still shows its provenance');
   assert.equal(person.includes('Другие названия'), false);
-  const titled = context.adminAliases({aliases: [{value: 'Аферистка', kind: 'title', provenance: {source: 'owner', authority: 'owner', requestId: 'req-secret', added: 'alias'}}]}, 'film');
-  assert.match(titled, /Аферистка/);
-  assert.doesNotMatch(titled, /· title/);
-  assert.doesNotMatch(titled, /req-secret/, 'a film alias request id stays out of the title list');
-  assert.doesNotMatch(titled, /admin-provenance/);
   const personKind = context.adminAliases({aliases: [{value: 'Л. Норд', kind: 'name', provenance: {source: 'dictionary'}}]}, 'person');
   assert.match(personKind, /Л\. Норд · name/);
-  const trusted = context.adminFilmTechnical({
-    id: 'film:care', storedId: 'care', canonicalIdentity: 'tmdb:601666',
-    externalIds: [{scheme: 'tmdb', value: '601666', trusted: true, conflicting: false}],
-    aliases: [{value: 'Аферистка', kind: 'title', provenance: {source: 'owner', authority: 'owner', requestId: 'req-secret', added: 'alias'}}],
-  });
-  assert.match(trusted, /tmdb:601666/);
-  assert.match(trusted, /tmdb 601666 · доверенный/);
-  assert.match(trusted, /· title/);
-  assert.match(trusted, /req-secret/);
-  assert.doesNotMatch(trusted, /Внешних id нет/);
-  const conflicting = context.adminFilmTechnical({
-    id: 'film:care', storedId: 'care', canonicalIdentity: 'tmdb:601666',
-    externalIds: [{scheme: 'tmdb', value: '601666', trusted: false, conflicting: true}, {scheme: 'tmdb', value: '601666', trusted: false, conflicting: true}],
-  });
-  assert.match(conflicting, /tmdb:601666/);
-  assert.equal((conflicting.match(/tmdb 601666/g) || []).length, 1, 'an exact duplicate external row is one row');
-  assert.match(conflicting, /не доверенный/);
-  assert.match(conflicting, /конфликт/);
-  assert.doesNotMatch(conflicting, /Внешних id нет/);
   assert.match(context.adminAliases({aliases: []}, 'person'), /Других имён нет/);
   assert.match(context.adminAliases({aliases: []}, 'film'), /Других названий нет/);
   assert.match(context.adminAliases({aliases: []}), /Других названий нет/);
@@ -363,9 +332,8 @@ async function submit(parts, {manual = '', basis = '', prefer = false} = {}) {
   assert.match(filmCard, /data-title-review/);
   assert.match(filmCard, /Добавить вариант/);
   assert.match(filmCard, /Сделать предпочтительным/);
-  assert.match(filmCard, /<summary>Другие названия \(41\)<\/summary>/);
   assert.doesNotMatch(filmCard, /id="admin-name-form"/);
-  assert.ok(filmCard.indexOf('Оригинал:') < filmCard.indexOf('data-title-review') && filmCard.indexOf('data-title-review') < filmCard.indexOf('<h3>Сводка</h3>'));
+  assert.doesNotMatch(filmCard, /Технические сведения|film:d5<|>dictionary<|>programme<|>letterboxd</, 'no codes, ids or source names on the film card');
   context.adminDetail({
     mode: 'ready', kind: 'person', id: 'person:actor/lot',
     entity: {
@@ -599,7 +567,7 @@ async function submit(parts, {manual = '', basis = '', prefer = false} = {}) {
   assert.deepEqual(marks(context.adminTitleForm(promotedAgain)), [['Мошенница', 'текущее предпочтительное'], ['Аферистка', 'было предпочтительным']]);
   context.adminDetail({mode: 'ready', kind: 'film', id: 'mcHk', entity: restored});
   const card = detail.innerHTML;
-  const order = ['data-title-review', '<h3>Сводка</h3>', 'Другие названия', 'Технические сведения', '<h3>Другие статусы</h3>', 'title-review-journal'].map(token => card.indexOf(token));
+  const order = ['data-title-review', 'title-review-journal'].map(mark => card.indexOf(mark));
   assert.ok(order.every((index, place) => index > (order[place - 1] ?? -1)), order.join(','));
   assert.match(card, /<details class="title-review-journal"><summary>Журнал \(2\)<\/summary>/);
   assert.doesNotMatch(card, /<details class="title-review-journal" open/);
@@ -610,7 +578,7 @@ async function submit(parts, {manual = '', basis = '', prefer = false} = {}) {
   assert.equal(context.adminMadridWhen('2026-07-01T14:53:00.000Z'), '01.07.2026, 16:53 (Мадрид)');
   assert.equal(context.adminMadridWhen('не дата'), '');
   assert.equal(context.adminMadridWhen(''), '');
-  assert.equal(card.slice(0, card.indexOf('Технические сведения')).includes('tmdb:601666'), false);
+  assert.doesNotMatch(card, /tmdb:601666|Технические сведения|Сводка/);
   assert.equal(context.adminTitleJournal({...restored, titleReview: {...restored.titleReview, reviews: []}}), '');
   context.adminDetail({mode: 'ready', kind: 'film', id: 'mcHk', entity: {...restored, titleReview: {...restored.titleReview, reviews: []}}});
   assert.doesNotMatch(detail.innerHTML, /Журнал|История правок/);
