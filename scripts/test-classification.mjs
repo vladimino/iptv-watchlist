@@ -958,6 +958,10 @@ export const FILES={
   "suite": "core",
   "note": "AIR-1035. The shared operator window v95 to v96 for numbered 0096 (film.personal_updated_at, assigned, not applied; 0095 must already be applied): pins and reference, status, one atomic apply, refusals before any write, lost-response classification."
  },
+ "air-1035-recent-sort.mjs": {
+  "suite": "core",
+  "note": "AIR-1035. «Недавно изменялись» order of the Film search reader, the writers of film.personal_updated_at, behaviour before 0096 and the one-off backfill."
+ },
  "migration-0096-film-personal-updated-at.mjs": {
   "suite": "core",
   "note": "AIR-1035. Numbered 0096 film.personal_updated_at: refusals, no other object changed, no backfill, no downgrade. Assignment is not an apply GO."
