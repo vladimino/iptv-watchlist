@@ -5,6 +5,7 @@
 **Recorded at:** 2026-12-23
 **Approval source:** https://github.com/vladimino/iptv-watchlist/pull/2071#issuecomment-8009067566
 **Amendment 1:** Accepted 2026-12-23 (AIR-1044); [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2090#issuecomment-8012419146); see [Amendment 1](#amendment-1-2026-12-23-the-tree-lists-only-channels-with-a-matching-show)  
+**Amendment 2:** Accepted 2026-12-24 (AIR-1044); Approval source: APPROVAL2; see [Amendment 2](#amendment-2-2026-12-24-the-selected-channel-stays-visible)  
 **Related work:** [AIR-1044](https://trello.com/c/UWepTRcF)
 **Supersedes:** None. It amends decisions 1, 4, 5 and 7 of [ADR 0284](0284-programme-section-choose-films-by-tv-channel.md).
 **Superseded by:** None
@@ -44,3 +45,7 @@ The window of the index, the reads, show and Film identity, the effective rows, 
 ## Amendment 1 (2026-12-23): the tree lists only channels with a matching show
 
 Owner request after first use. A channel whose counter is 0 is not listed in the sidebar tree, nor is a category left without a channel. The selected channel stays listed, and an uncounted «Особо жду» list («—») hides nothing.
+
+## Amendment 2 (2026-12-24): the selected channel stays visible
+
+Owner feedback: with the categories closed the selected channel could not be told. The selected channel is named above the feed, under the availability window; the category that holds it is marked as selected, open or closed. «Все каналы» is a header with the total under the filters and no longer collapses or expands the categories (amends item 2).

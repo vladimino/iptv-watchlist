@@ -122,6 +122,10 @@ await advance(10 * MINUTE);// the index in memory is replaced by the periodic re
 const drawn = tree.querySelector('.guide-channels').innerHTML;
 for (const name of ['Selected', 'Match', 'Cat X']) assert.ok(drawn.includes(name), name);
 for (const name of ['Empty', 'Cat Y']) assert.ok(!drawn.includes(name), name);
+// The total is a header without a control, the selected channel's category is marked, and the channel is named above the feed.
+assert.ok(drawn.startsWith('<div class="guide-all">') && !drawn.includes('data-guide-all'));
+assert.ok(/class="guide-cat is-selected" data-guide-category="x"/.test(drawn));
+assert.equal(tree.querySelector('.guide-channel-name').textContent, 'Selected');
 GuidePage.hide();
 
 // A show with no known end is dimmed only once a later show of the channel has begun.
