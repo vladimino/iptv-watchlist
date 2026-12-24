@@ -34,7 +34,7 @@
 //  - FAIL CLOSED. An absent or partial schema is 503 `film_search_schema_absent` / `film_search_schema_incomplete`; a held or unreadable authority is 503; a failing statement is
 //    503 `film_search_unavailable`. There is no fallback to another search path.
 //  - AVAILABILITY (AIR-856, ADR 0248 decision 10). The filters `available` and `soon` and the sort `availability` exist only when the caller injects `deps.availability` (`openAvailabilityWindow` of the
-//    availability reader). The served route injects nothing, so the facet stays `unavailable` there and a basic request issues the same statements with or without the injection. The domain reads its whole
+//    availability reader). The Main and Admin Film search routes inject it; without it the facet is `unavailable`, and either way a basic request issues the same statements with or without the injection. The domain reads its whole
 //    window once per request and owns the order and the verdict; this reader owns the page: matching, the other filters, the cursor and the work bound. When the domain cannot answer, only this facet is refused.
 //  - «ОСОБО ЖДУ» (ADR 0285 decision 6). `anticipated` filters like `watchlist`, through film-anticipation.js, which owns the one active-subscription predicate. The active list is read once, first:
 //    it is the membership test, and a candidate source of the set plan when it fits `setMax`. A failed read refuses this facet alone (`anticipation_unavailable`).
@@ -431,8 +431,15 @@ function personalSource(f){
  }
  return f.watched===true?{films:factFilms(WATCHED_ROW),params:[]}:null;
 }
+// The Films a positive archive or availability filter can keep, as one bound driver of the ordered walk; null when neither is set.
+function programmeSource(ctx){
+ const {filters}=ctx.request;
+ const ids=filters.archive===true?[...ctx.archive]:ctx.availability&&(filters.available===true||filters.soon===true)?availabilityMembers(ctx):null;
+ return ids&&{films:'SELECT value FROM json_each(?)',params:[JSON.stringify(ids)]};
+}
+const availabilityMembers=ctx=>[...ctx.availability.films.values()].filter(film=>passesAvailability(ctx.request.filters,film.availability.state)).map(film=>film.filmId);
 const factFilms=where=>'SELECT x.film_id FROM personal_fact x WHERE '+where;
-// The same driver serves an archive set too large for the set plan.
+// The same driver serves an archive, `available` or `soon` set too large for the set plan.
 const filmsSpec=source=>({phases:2,decide:(ctx,ph,rows)=>decideAlphabetical(ctx,rows),fetch:async(ctx,ph,pos,n)=>{
  const desc=ctx.request.direction==='desc',after=desc?'<':'>',order=desc?' DESC':'';
  const matching='film_id IN ('+source.films+')';
@@ -673,7 +680,7 @@ async function setSource(ctx){
  }
  // A Film that is `available` or `soon` has a known show, so it is in the window set.
  if(ctx.availability&&(request.filters.available===true||request.filters.soon===true)){
-  const ids=[...ctx.availability.films.values()].filter(film=>passesAvailability(request.filters,film.availability.state)).map(film=>film.filmId);
+  const ids=availabilityMembers(ctx);
   sources.push({kind:'availability',count:ids.length,rows:ids.map(film_id=>({film_id}))});
  }
  if(!sources.length)return null;
@@ -735,7 +742,7 @@ async function setPlan(ctx,source){
  return {emitted,next:more&&last?last.position:null,workBound:false,candidates:set.candidates};
 }
 
-// ---- availability filter and sort (dormant: only with `deps.availability`) ------------------------------------------------------------
+// ---- availability filter and sort (only with `deps.availability`) ----------------------------------------------------------------------
 // The domain has already answered every Film (`ctx.availability.of`, one read of its whole window), so a filter is one more test in `passesFilters` and every plan of the basic search applies it as it is.
 // Only the sort needs its own driver: phase 0 the valued Films, which are window Films, by (rank, value, film_id); phase 1 every other matching Film by film_id, over the search catalog, or over complete lists
 // when the candidate set is complete or the filter is positive (only a window Film passes it).
@@ -959,7 +966,7 @@ export async function searchFilms(env,input,deps={}){
    if(done){plan='set:'+source.kind;traversal=done;}
    else{
     // A filter too wide for the set plan drives the unchanged Films, as in the alphabetical order.
-    ctx.recentDriver=personal||(request.filters.archive===true?{films:'SELECT value FROM json_each(?)',params:[JSON.stringify([...ctx.archive])]}:null);
+    ctx.recentDriver=personal||programmeSource(ctx);
     plan='walk:recent';traversal=await walk(ctx,RECENT_SPEC);
    }
   }
@@ -968,7 +975,8 @@ export async function searchFilms(env,input,deps={}){
    const source=await setSource(ctx);
    let done=null;
    if(source){done=await setPlan(ctx,source);if(done){plan='set:'+source.kind;traversal=done;}}
-   if(!done&&request.filters.archive===true){plan='archive';traversal=await walk(ctx,filmsSpec({films:'SELECT value FROM json_each(?)',params:[JSON.stringify([...ctx.archive])]}));}
+   const driven=!done&&programmeSource(ctx);
+   if(driven){plan=request.filters.archive===true?'archive':'availability';traversal=await walk(ctx,filmsSpec(driven));}
    else if(!done){plan='walk';traversal=await walk(ctx,ALPHA_SPEC);}
   }
  }
