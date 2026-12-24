@@ -6,9 +6,6 @@ function embeddedPeople(store){
  for(const person of rows){if(!person?.id||seen.has(person.id))continue;seen.add(person.id);out.push(person);}
  return out;
 }
-function legacyPersonName(store,person){
- return person.name||null;
-}
 function lifecyclePersonName(person){
  if(person?.localization?.status!=='missing'&&person?.localization?.value)return person.localization.value;
  return person?.original||null;
@@ -21,11 +18,11 @@ function personParity(store,people){
  for(const person of legacyPeople){
   const view=byRole.get(person.id);
   if(!view)continue;
-  const legacy=legacyPersonName(store,person),lifecycle=lifecyclePersonName(view);
+  const legacy=person.name||null,lifecycle=lifecyclePersonName(view);
   if(legacy!==lifecycle)mismatches.push({id:person.id,field:'name',legacy,lifecycle});
-  const legacyReviewed=false;
+  // The embedded legacy Person carries no reviewed status (the dictionary overlay is retired), so a reviewed lifecycle Person is a mismatch.
   const lifecycleReviewed=view.localization?.status==='reviewed';
-  if(legacyReviewed!==lifecycleReviewed)mismatches.push({id:person.id,field:'reviewed',legacy:legacyReviewed,lifecycle:lifecycleReviewed});
+  if(lifecycleReviewed)mismatches.push({id:person.id,field:'reviewed',legacy:false,lifecycle:true});
  }
  mismatches.sort((a,b)=>a.id.localeCompare(b.id,'en')||a.field.localeCompare(b.field,'en'));
  return {...ids,ok:ids.ok&&mismatches.length===0,mismatches};
