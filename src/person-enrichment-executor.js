@@ -54,12 +54,14 @@ export async function drainPerson(rawEnv,{runId,clock=()=>new Date().toISOString
  const startedAt=clock(),startedMs=Date.parse(startedAt);
  const counts={personUnits:0,personSignals:0,personRearmed:0,personSettled:0,personAi:0,personErrors:0,personAiTokens:0,personAiMicroUsd:0,personAiUnknown:0,personAiUnusable:0,personAiExhausted:0,personAiBrokenExhausted:0,committedLive:0,committedBackground:0,personSignalMs:0,personUnitMs:0,steps:0,statements:0,failedStatements:0,requests:0};
  const finish=(stop,extra={})=>({stop,...extra,workMs:Math.max(0,Date.parse(clock())-startedMs),counts:{...counts,statements:counter.statements,failedStatements:counter.failed,requests:sent.n,...rateOf(counter)}});
+ // a stop before the first unit also frees the lease an earlier slice of this instance holds (the release names the lease id, so it frees no other instance's)
+ const stopped=async stop=>{try{await releasePersonLease(env,{leaseId,now:clock()});}catch{/* the lease expires */}return finish(stop);};
  const control=await readControl(env);
- if(control.state!=='active')return finish(control.state==='paused'?'paused':'not_active');
- if(!await personExecutorSelected(env))return finish('not_selected');
+ if(control.state!=='active')return stopped(control.state==='paused'?'paused':'not_active');
+ if(!await personExecutorSelected(env))return stopped('not_selected');
  const generation=control.generation;
  const scope=await scopeOn(env);
- if(!scope)return finish('scope_off');
+ if(!scope)return stopped('scope_off');
  if(!await acquirePersonLease(env,{leaseId,now:clock()}))return finish('lease_held');
  const held=async()=>shouldYield?await shouldYield():await epgPublicationWindow(env,Date.parse(clock()));
  const tickId=TICK_PREFIX+runId;

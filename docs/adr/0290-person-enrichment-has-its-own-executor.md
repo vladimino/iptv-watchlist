@@ -56,4 +56,8 @@ This amendment changes the decision above as follows; the rest stands.
 4. **The rate is visible.** Every drain and executor tick records `d1Ms` and `msPerStatement` (D1 wall time divided by D1 round trips; a batch is one round trip). Executor ticks also record `personSignalMs` and `personUnitMs`.
 5. **Second stage, a separate later change:** after the executor is accepted in production, retire the drain's Person lane, the selector and their fences.
 
+6. **Reporting gap, accepted while staged.** Executor ticks belong to no Film episode generation. While the executor is selected, its errors and failed statements raise no Catalog Enrichment Warning or error Event, and its progress appears in an hourly Event only for an hour the Film drain itself publishes: with the drain idle there is none. Watch it through `personExecutor`, the `person:` ticks and the `person_enrichment_failed` log. Closing the gap needs its own episode rule and is not part of this change.
+7. **ADR 0211 total stop.** The rule of ADR 0211 Addendum 1 still counts Person progress, so a working executor can hide a Film total stop of that rule. The other Film alerts are unaffected; changing the rule is a separate decision.
+8. **Revert order.** Switch the executor off (`person_executor_off`) before reverting the code. The selector row survives a revert: reverted code ignores it, and a later delivery would start the executor at once.
+
 **Rate (estimate from a simulation at 60 ms a round trip, not measured in production):** about 1,000 to 1,900 Person units an hour. The 35,000 a day above stands only in that range's lower part.

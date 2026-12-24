@@ -454,6 +454,42 @@ const signals=w=>one(w,"SELECT COUNT(*) n FROM enrichment_signal WHERE kind='per
  const stored=JSON.parse(rows(w.file,"SELECT counts_json j FROM catalog_enrichment_tick WHERE tick_id='person:slow-1'")[0].j);
  assert.equal(stored.msPerStatement,c.msPerStatement);
 }
+// 33. The Worker hands the Catalog Enrichment drain its AI runner (the drain lane is the default owner), and the executor gets one too
+{
+ const source=fs.readFileSync('src/worker.js','utf8');
+ const runner=()=>{};
+ for(const [name,target,method] of [['runCatalogEnrichmentWorkflow','CatalogEnrichmentRunner','run'],['runPersonEnrichmentWorkflow','PersonEnrichmentRunner','runPersonWorkflow']]){
+  const line=source.split('\n').find(text=>text.startsWith('async function '+name+'('));
+  let deps;
+  const call=new Function(target,'PersonEnrichmentAi','UpstreamCooldown','return '+line)({[method]:async(env,payload,step,handed)=>{deps=handed;}},{nativeRunner:()=>runner},{createCoordinator:()=>null});
+  await call({},{},{});
+  assert.equal(deps.personAi,runner,name+' wires the AI runner');
+ }
+}
+// 34. A slice that stops the instance before its first unit frees the lease the instance took in an earlier slice
+for(const [stop,off] of [['not_selected',w=>Lane.setPersonExecutor(w.env,{on:false,by:'owner',at:T})],['paused',w=>exec(w,"UPDATE catalog_enrichment_control SET state='paused',generation=generation+1,revision=revision+1")],['scope_off',w=>exec(w,"UPDATE catalog_enrichment_scope SET enabled=0 WHERE scope='person'")]]){
+ const w=await starved({history:10});
+ assert.equal(await E.acquirePersonLease(w.env,{leaseId:'person-x',now:clock()}),true);
+ await off(w);
+ assert.equal((await run(w,provider(),{leaseId:'person-x',release:false})).stop,stop);
+ assert.equal(rows(w.file,"SELECT lease_id FROM projection_run WHERE projection='person_enrichment'")[0].lease_id,null,stop+' releases the lease');
+}
+// 35. The drain's share baseline is its own ticks: the executor's rows, newer and many, do not displace them
+{
+ const w=await starved({history:10});
+ await addPerson(w,{id:'person:tmdb_actor/960',roleId:'tmdb_actor/960',tmdb:'960'});
+ const lease='lease-seed4';
+ exec(w,`INSERT INTO projection_run (projection,lease_id,lease_until,started_at) VALUES ('person_enrichment','${lease}','2099-01-01T00:00:00.000Z','${T}') ON CONFLICT(projection) DO UPDATE SET lease_id='${lease}',lease_until='2099-01-01T00:00:00.000Z';`);
+ await PStore.consumeSignal(w.env,{signal:{kind:'person_admitted',subject:'person:tmdb_actor/960',source:'',part:'',version:1,cause:'x'},generation:Number(rows(w.file,'SELECT generation g FROM catalog_enrichment_control')[0].g),leaseId:lease,now:clock(),cohort:'live'});
+ await Lane.setPersonExecutor(w.env,{on:false,by:'owner',at:T});
+ const tickRow=(id,at,counts)=>`INSERT INTO catalog_enrichment_tick (tick_id,started_at,finished_at,state,counts_json) VALUES ('${id}','${at}','${at}','finished','${JSON.stringify(counts)}');`;
+ const ago=s=>new Date(Date.parse(T)-s*1000).toISOString();
+ // the drain's ticks say history is far behind; the executor's newer rows say the opposite
+ exec(w,'DELETE FROM catalog_enrichment_tick;'+[...Array(20)].map((_,i)=>tickRow('run-'+i,ago(3600+i),{committedLive:100})+tickRow('person:i-'+i,ago(60+i),{committedBackground:1000})).join(''));
+ const fetchImpl=provider();
+ await D.drain(w.env,{runId:'drain-base',clock,tools:{},fetchImpl,budget:{...D.BUDGET,personFloor:0}});
+ assert.notEqual(fetchImpl.persons()[0],'960','history takes the first pick: '+fetchImpl.persons().join(','));
+}
 if(!APPLIED){
  const second=spawnSync(process.execPath,[fileURLToPath(import.meta.url)],{env:{...process.env,PERSON_SEARCH_0092:'1'},stdio:'inherit'});
  assert.equal(second.status,0,'the same guarantees with 0092 applied');
