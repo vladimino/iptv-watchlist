@@ -34,8 +34,9 @@ export const STAGED = Object.freeze({
 });
 // Quantity budgets stay hard, sized for the whole corpus with headroom: the 20000 requests of the first pin ended a --commit after 2478 of 5944 Films. `seconds: Infinity` is the wall-clock opt-out.
 export const CORPUS_BUDGET = Object.freeze({requests: 100000, statements: 2000000, boundValues: 20000000, requestBytes: 2 * 1024 * 1024 * 1024, seconds: Infinity});
-// About 1000 requests per five minutes, under the Cloudflare REST API limit of 1200: a 429 on a write is an uncertain write and would stop the pass.
-export const CORPUS_MIN_INTERVAL_MS = 300;
+// About 750 requests per five minutes. The Cloudflare REST API limit of 1200 is shared with every other call of the same user or token, and it blocks for up to five minutes: a 429 (the request was not executed) is waited out.
+export const CORPUS_MIN_INTERVAL_MS = 400;
+export const CORPUS_RATE_LIMIT_WAITS_MS = Object.freeze([30000, 60000, 120000, 300000, 300000, 300000]);
 export const R2_PREFETCH_PARALLEL = 16;
 // Same bound as scripts/d1-adapter.mjs: four retries after the first attempt. Each attempt is counted against CORPUS_BUDGET.
 export const CORPUS_HTTP_READ_RETRIES = 4;
@@ -68,7 +69,7 @@ const WRITE_SQL = sql => {
 const statementSql = item => item?.sql || item?.text || '';
 
 export function parseArgs(argv = process.argv.slice(2)) {
-  const out = {mode: 'inert', target: null, confirm: null, bindingDigest: null, tokenDigest: null, manifestDigest: null, operationFile: null, pageLimit: null, maxPages: null, help: false};
+  const out = {mode: 'inert', target: null, confirm: null, bindingDigest: null, tokenDigest: null, manifestDigest: null, operationFile: null, checkpointFile: null, pageLimit: null, maxPages: null, help: false};
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '--help' || arg === '-h') out.help = true;
@@ -81,11 +82,24 @@ export function parseArgs(argv = process.argv.slice(2)) {
     else if (arg === '--token-digest') out.tokenDigest = argv[++i];
     else if (arg === '--manifest-digest') out.manifestDigest = argv[++i];
     else if (arg === '--operation-file') out.operationFile = argv[++i];
+    else if (arg === '--checkpoint-file') out.checkpointFile = argv[++i] || stop('argument_unknown', '--checkpoint-file needs a path');
     else if (arg === '--page-limit') out.pageLimit = Number(argv[++i]);
     else if (arg === '--max-pages') out.maxPages = Number(argv[++i]);
     else stop('argument_unknown', arg);
   }
   return out;
+}
+
+// The import cursor of a stopped or killed --commit: replaced atomically at every page boundary and read back by the next run of the same operation.
+export function checkpointStore(file) {
+  if (!file) return {};
+  return {
+    resume: fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : null,
+    onCheckpoint: checkpoint => {
+      fs.writeFileSync(file + '.tmp', JSON.stringify(checkpoint));
+      fs.renameSync(file + '.tmp', file);
+    },
+  };
 }
 
 export function journalLimitsOf(args) {
@@ -344,7 +358,7 @@ export function createCorpusHttpEnv(target, extras = {}) {
   if (!target || typeof target !== 'object') stop('d1_binding_required');
   return createHttpD1Env({
     endpoint: target.endpoint, accountId: target.accountId, apiToken: target.apiToken, databaseId: target.databaseId,
-    budget: CORPUS_BUDGET, retries: CORPUS_HTTP_READ_RETRIES, minIntervalMs: CORPUS_MIN_INTERVAL_MS, ...extras,
+    budget: CORPUS_BUDGET, retries: CORPUS_HTTP_READ_RETRIES, minIntervalMs: CORPUS_MIN_INTERVAL_MS, rateLimitWaitsMs: CORPUS_RATE_LIMIT_WAITS_MS, ...extras,
   });
 }
 
@@ -452,7 +466,7 @@ export async function runProduction({args, db, readObject, mapping = null, creat
     // A fresh HTTP env (new CORPUS_BUDGET.requests counter). Do not pass a review mapping: that would echo the digest and skip the live holder pin.
     const writeDb = typeof createWriteDb === 'function' ? await createWriteDb() : db;
     const writable = await composeCycle({db: writeDb, readObject, allowWrite: true, journalLimits: limits, progress});
-    const committed = await OP.runOfflineCycle({...writable.ctx, commit: true, consume: true, operation: bound.operation, inventoryIdentity});
+    const committed = await OP.runOfflineCycle({...writable.ctx, commit: true, consume: true, operation: bound.operation, inventoryIdentity, ...checkpointStore(args.checkpointFile)});
     return {kind: 'commit', wrote: committed.wrote === true, mappingDigest: writable.mapping.mappingDigest, result: committed};
   }
   const composed = await composeCycle({db, readObject, allowWrite: false, journalLimits: limits, mapping});
@@ -473,10 +487,10 @@ function usage() {
   node scripts/prediction-shadow-operator-production.mjs
   node scripts/prediction-shadow-operator-production.mjs --status --target iptv
   node scripts/prediction-shadow-operator-production.mjs --review --target iptv --confirm review
-  node scripts/prediction-shadow-operator-production.mjs --commit --target iptv --confirm shadow-write --binding-digest HEX --operation-file review.json
+  node scripts/prediction-shadow-operator-production.mjs --commit --target iptv --confirm shadow-write --binding-digest HEX --operation-file review.json [--checkpoint-file import.checkpoint.json]
   Optional: --token-digest HEX --manifest-digest HEX
   Optional: --page-limit N --max-pages N (both, else journal consume defaults to 50/20; not L3 GO pins)
-Writes only through runOfflineCycle, and only after a later L3 GO names the binding. --commit pins that binding against the reviewed operation; it does not remint a live inner review or identity after composeCycle. This script applies no schema.`;
+Writes only through runOfflineCycle, and only after a later L3 GO names the binding. --commit pins that binding against the reviewed operation; it does not remint a live inner review or identity after composeCycle. --checkpoint-file keeps the import cursor: rerun the same --commit with the same file to continue after the last finished page. This script applies no schema.`;
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))) {

@@ -634,8 +634,8 @@ async function traverse(ctx, pin, {resume = null, write = false, operation = nul
   const rebuilt = boundary ? L.dryRunCheckpointOf(boundary.loader, boundary.p4) : null;
   if(!rebuilt || rebuilt.digest !== boundary.digest) return {refused: 'checkpoint_invalid'};
   const durable = await ctx.repo.readDurableDigests((resume.artifact || []).map(row => row.filmId));
+  const current = await ctx.repo.readCurrent((resume.artifact || []).map(row => row.filmId));
   for(const row of resume.artifact || []){
-   const current = await ctx.repo.readCurrent([row.filmId]);
    const state = expectedFromOutcome(current[row.filmId]);
    if(!state || state.state !== row.state || (row.state === 'present' && (state.versionId !== row.versionId || (state.currentGenerationId || null) !== (row.generationId || null))) || durable.get(row.filmId) !== (row.durable ?? null)) return {refused: 'prefix_moved', filmId: row.filmId};
   }
@@ -650,13 +650,21 @@ async function traverse(ctx, pin, {resume = null, write = false, operation = nul
  const costs = {planned: 0, committed: 0, replay: 0, refused: 0, statements: 0, bytes: 0, reads: 0, readBytes: 0};
  const progress = {};
  let boundary = null;
+ // an import checkpoint is sealed only at a page boundary, so its Films are exactly the Films behind its loader cursor
+ let sealed = write ? resume : null;
  let stopped = null;
  const flushRef = {current: null};
  const inventory = L.createInventory({...options, resolve: ctx.resolve, onPageAcked: async () => {
   if(flushRef.current) await flushRef.current();
+  if(stopped) return;
   const p4 = progress.snapshot ? progress.snapshot() : null;
   const loaderCp = inventory.report().checkpoint;
-  if(p4 && loaderCp) boundary = L.dryRunCheckpointOf(loaderCp, p4);
+  if(!p4 || !loaderCp) return;
+  boundary = L.dryRunCheckpointOf(loaderCp, p4);
+  if(write){
+   sealed = seal({kind: 'import', operationDigest: operation.digest, films: [...prefix, ...pageFilms], artifact: [...prefixIndex, ...pageIndex], boundary});
+   if(typeof ctx.onCheckpoint === 'function') ctx.onCheckpoint(sealed);
+  }
  }});
  // Films are imported in small groups: one keyed read of the group before and one after, at most IMPORT_PARALLEL Films in flight. A page boundary is taken only after the group is flushed.
  const pending = [], seen = [];
@@ -682,7 +690,7 @@ async function traverse(ctx, pin, {resume = null, write = false, operation = nul
  const loader = inventory.report();
  const films = [...prefix, ...pageFilms];
  const artifact = [...prefixIndex, ...pageIndex];
- const checkpoint = write && boundary ? seal({kind: 'import', operationDigest: operation.digest, films, artifact, boundary}) : (boundary || (loader.checkpoint && progress.snapshot ? L.dryRunCheckpointOf(loader.checkpoint, progress.snapshot()) : null));
+ const checkpoint = write ? sealed : (boundary || (loader.checkpoint && progress.snapshot ? L.dryRunCheckpointOf(loader.checkpoint, progress.snapshot()) : null));
  // the items of an unbroken pass ARE the baseline artifact: they are not collected a second time
  return {reconcile, loader, error, stopped, films, artifact, costs, checkpoint, work: loader.work || null, items: loaderResume ? null : seen};
 }
