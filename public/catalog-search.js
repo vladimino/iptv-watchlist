@@ -11,25 +11,27 @@
 //  - an exact-id verdict is its own typed line (`absent`, `retired`, `conflict`, `unverified`, `cycle`, `unavailable`) and is never shown as «не найдено» for text;
 //  - `title_conflict` is shown as a conflict, `title_missing` as the labelled original, never a guessed title; a stale matched term is shown as a former name;
 //  - a 503 or a network fault is «недоступно», never an empty catalog; a moved authority (409) restarts the list once, loudly;
-//  - only the filters the reader answers are offered (Watchlist, genre, year; AIR-1035), so nothing can broaden silently.
+//  - only the filters the reader answers are offered (Watchlist, genre, year, «Скоро», the programme order; AIR-1035, AIR-856), so nothing can broaden silently.
 const CatalogSearch=(()=>{
  const PATH='/api/catalog/search',CARDS_PATH='/api/catalog/film-cards',CARDS_MAX=50,LIMIT=25,DEBOUNCE_MS=300,AUTO_CONTINUE_MAX=3,QUERY_MAX_CHARS=200;
- const SORTS=['recent','relevance','alphabetical'];
+ const SORTS=['recent','relevance','alphabetical','availability'];
  // The order options are built here, not in the page markup: the programme page keeps no `relevance` sort in its markup (AIR-626), this is the catalog's own order.
- const SORT_LABELS={recent:'Недавно изменялись',relevance:'По релевантности',alphabetical:'По названию'};
+ const SORT_LABELS={recent:'Недавно изменялись',relevance:'По релевантности',alphabetical:'По названию',availability:'Сначала доступные'};
  const FILM_ID=/^film:[\x21-\x7e]{1,200}$/;
  const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
  const text=value=>typeof value==='string'?value:'';
 
  // ---- filters (AIR-1035): the reader's own parameters; an empty value is no filter ------------------------------------------------
  const GENRES=['Боевик','Вестерн','Военный','Детектив','Документальный','Драма','Исторический','Комедия','Криминал','Мелодрама','Музыкальный','Мультфильм','Приключения','Семейный','Телефильм','Триллер','Ужасы','Фантастика','Фэнтези'];
- const NO_FILTERS=Object.freeze({watchlist:'',anticipated:'',started:'',archive:'',genre:'',yearFrom:'',yearTo:'',seen:'',rate:''});
+ const NO_FILTERS=Object.freeze({watchlist:'',anticipated:'',started:'',archive:'',soon:'',genre:'',yearFrom:'',yearTo:'',seen:'',rate:''});
  const SEEN_PARAMS={yes:{watched:'true'},no:{watched:'false'}};
  const RATE_PARAMS={'4':{rating_min:'4'},'3':{rating_min:'3',rating_max:'3.5'},low:{rating_max:'2.5'},none:{watched:'true',rated:'false'}};
- const TOGGLES=['watchlist','anticipated','started','archive'];
+ const TOGGLES=['watchlist','anticipated','started','archive','soon'];
+ // A Film cannot be both in the archive and «Скоро» (ADR 0114): choosing one drops the other.
+ const EXCLUDES={archive:'soon',soon:'archive'};
  // «Особо жду» keeps the address key it had as a separate control (ADR 0285): an old link still opens the same list.
- const FILTER_KEYS={watchlist:'cwatch',anticipated:'canticipated',started:'cstarted',archive:'carchive',genre:'cgenre',yearFrom:'cyfrom',yearTo:'cyto',seen:'cseen',rate:'crate'};
- const FILTER_PARAMS={watchlist:'watchlist',anticipated:'anticipated',started:'started',archive:'archive',genre:'genre',yearFrom:'year_min',yearTo:'year_max'};
+ const FILTER_KEYS={watchlist:'cwatch',anticipated:'canticipated',started:'cstarted',archive:'carchive',soon:'csoon',genre:'cgenre',yearFrom:'cyfrom',yearTo:'cyto',seen:'cseen',rate:'crate'};
+ const FILTER_PARAMS={watchlist:'watchlist',anticipated:'anticipated',started:'started',archive:'archive',soon:'soon',genre:'genre',yearFrom:'year_min',yearTo:'year_max'};
  const year=value=>/^(19|20)\d\d$/.test(String(value??''))?String(value):'';
  // A value the panel cannot show is no filter.
  function filtersOf(read){
@@ -40,7 +42,8 @@ const CatalogSearch=(()=>{
 
  // ---- location (the catalog's own address is `/films`; the programme's `urlForState` keeps every parameter it does not own) --------------
  const isFilms=url=>url.pathname.replace(/\/+$/,'')==='/films';
- const sortOf=params=>params.get('csort')==='alphabetical'?'alphabetical':'relevance';
+ const chosenSort=sort=>sort==='alphabetical'||sort==='availability'?sort:'relevance';
+ const sortOf=params=>chosenSort(params.get('csort'));
  function readHref(href){const url=new URL(href,'https://iptv.local');const filters=filtersOf(name=>url.searchParams.get(FILTER_KEYS[name]));return {on:isFilms(url),sort:sortOf(url.searchParams),...(activeCount(filters)?{filters}:{})};}
  // While the surface is open it also owns `q` (the shared search text), so the URL and the `return` target of an opened Film are right even when the
  // programme has not finished loading and its own URL writer (`syncUrl`) is still refusing to run. Only `q` is written, never a programme filter.
@@ -48,7 +51,7 @@ const CatalogSearch=(()=>{
  function locationFor(href,{sort,query,filters}){
   const url=new URL(href,'https://iptv.local');
   url.searchParams.delete('catalog');url.searchParams.delete('csort');
-  if(sort==='alphabetical')url.searchParams.set('csort','alphabetical');
+  if(chosenSort(sort)!=='relevance')url.searchParams.set('csort',sort);
   for(const [name,key] of Object.entries(FILTER_KEYS)){url.searchParams.delete(key);if(filters?.[name])url.searchParams.set(key,filters[name]);}
   if(typeof query==='string'){url.searchParams.delete('q');if(query)url.searchParams.set('q',query);}
   return url.pathname+url.search+url.hash;
@@ -68,7 +71,9 @@ const CatalogSearch=(()=>{
  // ---- request --------------------------------------------------------------------------------------------------------------------
  // Relevance needs text and «Недавно изменялись» needs a browse (the reader answers 400 otherwise): the default order is one or the other (AIR-1035).
  const trimmed=query=>String(query??'').trim();
- const effectiveSort=(query,sort)=>sort==='alphabetical'?'alphabetical':trimmed(query)?'relevance':'recent';
+ const effectiveSort=(query,sort)=>chosenSort(sort)!=='relevance'?sort:trimmed(query)?'relevance':'recent';
+ // Whether the answer can be short because the programme window was read only in part.
+ const programmeAsked=({sort,filters})=>sort==='availability'||!!filters?.soon||!!filters?.archive;
  function requestPath({query,sort,filters,cursor}={}){
    const params=new URLSearchParams();
   const q=trimmed(query);
@@ -136,7 +141,7 @@ const CatalogSearch=(()=>{
   return {list:merged,added};
  }
  const INVALID_TEXT={query_too_long:`Запрос длиннее ${QUERY_MAX_CHARS} символов.`,query_too_many_tokens:'В запросе больше 8 слов. Сократи его.'};
- const REFUSED_TEXT={watched:'Не удалось прочитать просмотры и оценки. Это не значит, что фильмов нет.',anticipated:'Не удалось прочитать список «Особо жду». Это не значит, что он пуст.',archive:'Не удалось прочитать программу. Это не значит, что в архиве ничего нет.',started:'Не удалось прочитать отметки «Начал просмотр». Это не значит, что их нет.'};
+ const REFUSED_TEXT={watched:'Не удалось прочитать просмотры и оценки. Это не значит, что фильмов нет.',anticipated:'Не удалось прочитать список «Особо жду». Это не значит, что он пуст.',archive:'Не удалось прочитать программу. Это не значит, что в архиве ничего нет.',started:'Не удалось прочитать отметки «Начал просмотр». Это не значит, что их нет.',availability:'Не удалось прочитать программу. Это не значит, что фильмов в ней нет. Без «Скоро» и порядка «Сначала доступные» каталог ищет как обычно.'};
  // A refused facet (200 with `unavailable`) is not an empty result (ADR 0243 decision 4, ADR 0285 decision 6).
  function refusal(body){
   const refused=Array.isArray(body?.unavailable)?body.unavailable[0]:null;
@@ -149,12 +154,15 @@ const CatalogSearch=(()=>{
   if(http===503)return {kind:'unavailable',text:'Каталог сейчас недоступен. Это не значит, что фильмов нет.'};
   return {kind:'error',text:'Не удалось прочитать каталог. Попробуй ещё раз.'};
  }
+ const PARTIAL_MARKS='Программа: данные неполные. Отсутствие отметки «В архиве» или «Скоро» не значит, что фильма нет в программе.';
+ const PARTIAL_ASKED='Программа: данные неполные. В списках «Скоро» и «Есть в архиве» могут быть не все фильмы, а в порядке «Сначала доступные» фильмы с неполными данными идут после остальных. Отсутствие отметки не значит, что фильма нет в программе.';
  function filmWord(n){const m=n%100,d=n%10;return m>=11&&m<=14?'фильмов':d===1?'фильм':d>=2&&d<=4?'фильма':'фильмов';}
  function statusText(model){
   const lead=model.notice?model.notice+' ':'';
   if(model.pending||model.phase==='loading'&&!model.films)return lead+'Ищу в каталоге…';
   if(model.phase==='failed')return model.failure?.text||'';
   const films=model.films;
+  if(!films&&!model.verdicts&&!model.hasNext&&model.partial)return lead+'Ничего не найдено в прочитанной части программы. Данные неполные: это не значит, что таких фильмов нет.';
   if(!films&&!model.verdicts)return lead+(model.hasNext?'Страница пока пустая, поиск не закончен.':model.filtered?'По этим фильтрам ничего не найдено.':model.anticipated?(model.browse?'Пока ни одного фильма «Особо жду».':'Среди «Особо жду» ничего не найдено.'):model.browse?'Каталог пуст.':'Ничего не найдено. Попробуй другое написание или идентификатор.');
   const shown=films?`Показано: ${films} ${filmWord(films)}`:'';
   return lead+shown+(model.hasNext?(shown?'. ':'')+'Есть ещё.':shown?'.':'');
@@ -177,6 +185,8 @@ const CatalogSearch=(()=>{
   const listed=facts?.watchlist??item.inWatchlist;
   const tags=[],programme={archive:'В архиве',soon:'Скоро'}[facts?.programme];
   if(programme)tags.push(`<span class="catalog-tag person-film-now is-${facts.programme}" title="В текущей программе">${programme}</span>`);
+  // A partial programme window proves no absence: a Film without a known show is unknown, never «недоступно».
+  if(!programme&&item.availability?.coverage?.status==='incomplete'&&item.availability.state==='unavailable')tags.push('<span class="catalog-tag catalog-tag-warn">Программа: нет данных</span>');
   if(listed)tags.push('<span class="catalog-tag catalog-tag-watchlist">Watchlist</span>');
   if(item.titleState==='title_conflict')tags.push('<span class="catalog-tag catalog-tag-warn">Названия расходятся</span>');
   const note=facts&&person?person.noteText(facts.watched,facts.rating):'';
@@ -234,7 +244,7 @@ const CatalogSearch=(()=>{
   function waiting(){return !!tail&&model.on&&model.phase==='ready'&&!!model.next&&!model.loading&&!model.pending&&!model.hold&&model.autoPages<scrollTail.AUTO_PAGES;}
   function statusModel(){
    const verdicts=model.list.some(entry=>entry.type==='verdict');
-   return {phase:model.phase,failure:model.failure,notice:model.notice,pending:model.pending,films:model.filmCount,verdicts,hasNext:!!model.next,browse:browse(),anticipated:!!model.filters.anticipated,filtered:activeCount({...model.filters,anticipated:''})>0};
+   return {phase:model.phase,failure:model.failure,notice:model.notice,pending:model.pending,films:model.filmCount,partial:model.incomplete&&programmeAsked(model),verdicts,hasNext:!!model.next,browse:browse(),anticipated:!!model.filters.anticipated,filtered:activeCount({...model.filters,anticipated:''})>0};
   }
   function paint(){
    if(!root)return;
@@ -251,7 +261,10 @@ const CatalogSearch=(()=>{
    }
    paintFilters();
    if(view.list)paintList();
-   if(view.programme)view.programme.hidden=!(model.on&&model.incomplete);
+   if(view.programme){
+    view.programme.hidden=!(model.on&&model.incomplete);
+    view.programme.textContent=programmeAsked(model)?PARTIAL_ASKED:PARTIAL_MARKS;
+   }
    if(view.status)view.status.textContent=model.on?statusText(statusModel()):'';
    if(view.status)view.status.dataset.phase=model.phase;
    const exhaustedAfterWork=model.phase==='ready'&&model.next&&!model.pending;
@@ -344,7 +357,7 @@ const CatalogSearch=(()=>{
      if(refused){model.failure=refused;model.phase='failed';model.loading=false;paint();return;}
      const merged=mergeEntries(model.list,entriesOf(page.body));
      if(firstNew===null&&merged.added>0)firstNew=model.list.length;
-     if(page.body.programme?.state==='incomplete')model.incomplete=true;
+     if(page.body.programme?.state==='incomplete'||page.body.work?.availability?.status==='partial')model.incomplete=true;
      model.list=merged.list;model.filmCount+=merged.added;model.next=typeof page.body.next==='string'&&page.body.next?page.body.next:null;
      model.phase='ready';model.failure=null;
      if(model.next&&merged.added===0&&auto<AUTO_CONTINUE_MAX){auto++;cursor=model.next;paint();continue;}
@@ -394,7 +407,7 @@ const CatalogSearch=(()=>{
    },
    setSort(sort){
     // «Недавно изменялись» is the default state, not a second URL value.
-    const next=sort==='alphabetical'?'alphabetical':'relevance';
+    const next=chosenSort(sort);
     if(next===model.sort)return;
     model.sort=next;writeLocation();if(model.on){invalidate();clearTimer(model.timer);model.timer=null;}paint();if(model.on)load({reset:true});
    },
@@ -421,7 +434,7 @@ const CatalogSearch=(()=>{
     view.sort?.addEventListener?.('change',event=>this.setSort(event.target.value));
     const genre=field('genre');
     if(genre&&!(genre.options?.length>1))genre.innerHTML='<option value="">Все жанры</option>'+GENRES.map(name=>`<option value="${name}">${name}</option>`).join('');
-    for(const name of TOGGLES)field(name)?.addEventListener?.('click',()=>this.setFilters({[name]:model.filters[name]?'':'1'}));
+    for(const name of TOGGLES)field(name)?.addEventListener?.('click',()=>this.setFilters({[name]:model.filters[name]?'':'1',...(EXCLUDES[name]&&!model.filters[name]?{[EXCLUDES[name]]:''}:{})}));
     // A year preset fills the two inputs, which stay editable. Both empty («Любой») is no year filter.
     panel?.querySelector?.('[data-catalog-year-presets]')?.addEventListener?.('click',event=>{
      const button=event.target?.closest?.('button');

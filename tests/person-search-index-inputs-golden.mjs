@@ -58,6 +58,7 @@ const CASES = {
   'bridge by dictionary authority alone': [{id: 'person:actor/h8', aliases: [alias('Ann Authority')], dimension: {status: 'reviewed', authority: 'dictionary', source: 'other', value: 'Анна Авторитет'}}],
   'bridge by dictionary source alone': [{id: 'person:actor/h9', aliases: [alias('Ann Source')], dimension: {status: 'reviewed', source: 'dictionary', value: 'Анна Источник'}}],
   'dimension status outside reviewed and provisional': [{id: 'person:actor/i1', aliases: [alias('Ann Status')], dimension: {status: 'rejected', source: 'dictionary', value: 'Анна Отклонённая'}}],
+  'a rejected row is no name whatever its proof': [{id: 'person:actor/i3', aliases: [alias('Ann Rejected')], dimension: {status: 'rejected', source: 'tmdb', value: 'Анна Отвергнутая', provenance: russian('Анна Отвергнутая', {kind: 'ru_translation', proof})}}],
   'unverified facts rank after accepted ai': [{id: 'person:actor/i2', sources: [external('wikidata', 'ru_label', 'Мария Главная'), ai('Яна Машинная')]},
     {id: 'person:director/i2', sources: [ai('Анна Непроверенная', {validated: false})]}],
 };
@@ -161,6 +162,7 @@ const GOLDEN = {
     'bridge by dictionary authority alone': 'b9931c116069e310',
     'bridge by dictionary source alone': '3e06afc77e9b6d6e',
     'dimension status outside reviewed and provisional': '12a3c620dbea79ae',
+    'a rejected row is no name whatever its proof': 'e902ea52bf2ebf92',
     'unverified facts rank after accepted ai': '8e0d38e09b9cd9fa',
   },
 };

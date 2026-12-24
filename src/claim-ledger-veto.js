@@ -195,39 +195,6 @@ export async function readClaimLedgerDecision(db,{lid,tmdb,objectKind='tmdb_movi
  return {veto:verdictOf(row.reason),eligible:eligible===1};
 }
 
-// ADR 0255 decisions 2 and 3: what the historical writer needs BEFORE its insert, on the same reduction. `candidate_ok` (0/1) is acceptedHistorical's clauses (b) and (c) and "no unresolved chain" without requiring the accepted row to exist yet, and at most
-// ONE live accepted-inference row (none yet, or the one already written): every live `restricts` row inference-only, no live `refutes` row, no owner-action row, nothing unresolved. It is NOT a veto of the default mode: the old inference-only restriction
-// is exactly what the rule resolves. `retired_accepted` (0/1) is predicate 5's "the exact pair has a retired accepted-inference row": a row of the accepted shape that is in `base` but no longer live (a scoped withdrawal in force).
-const CANDIDATE_OK=`(CASE
- WHEN NOT EXISTS (SELECT 1 FROM base) THEN 1
- ${unresolvedWhens('0')}
- WHEN (SELECT COUNT(*) FROM live WHERE ${ACCEPTED_ROW})>1 THEN 0
- WHEN EXISTS (SELECT 1 FROM live WHERE polarity='restricts' AND NOT (${INFERENCE_ONLY})) THEN 0
- WHEN EXISTS (SELECT 1 FROM live WHERE polarity='refutes') THEN 0
- WHEN EXISTS (SELECT 1 FROM live WHERE route='owner_action') THEN 0
- ELSE 1 END)`;
-const RETIRED_ACCEPTED=`(CASE WHEN EXISTS (SELECT 1 FROM base WHERE ${ACCEPTED_ROW} AND NOT EXISTS (SELECT 1 FROM live WHERE live.evidence_key=base.evidence_key)) THEN 1 ELSE 0 END)`;
-export function claimLedgerHistoricalStateSql(){
- return REDUCTION+`SELECT ${CANDIDATE_OK} AS candidate_ok, ${RETIRED_ACCEPTED} AS retired_accepted, ${ACCEPTED_HISTORICAL} AS accepted_historical`;
-}
-// -> {candidateOk, retiredAccepted, acceptedHistorical}. Damaged answers are `film_person_unavailable`.
-export async function readHistoricalPairState(db,{lid,tmdb}={}){
- if(!db)throw failed('film_person_unavailable');
- const sql=claimLedgerHistoricalStateSql();
- if((sql.match(/\?/g)||[]).length!==2)throw failed('film_person_unavailable');
- let row;
- try{row=await one(db,sql,[String(lid),String(tmdb)]);}
- catch(error){throw failed('film_person_unavailable',error);}
- for(const column of ['candidate_ok','retired_accepted','accepted_historical'])if(!row||typeof row!=='object'||!Object.hasOwn(row,column))throw failed('film_person_unavailable');
- return Object.freeze({candidateOk:bit(row.candidate_ok),retiredAccepted:bit(row.retired_accepted),acceptedHistorical:bit(row.accepted_historical)});
-}
-// The NEGATIVE current-state guard the historical writer asserts BEFORE its inserts: the pair is still a legal candidate (`candidate_ok`) and its exact pair has no retired accepted-inference row. 2 binds.
-export function claimLedgerHistoricalCandidateGuard(lid,tmdb){
- const sql='('+REDUCTION+`SELECT (${CANDIDATE_OK}=1 AND ${RETIRED_ACCEPTED}=0) AS hit)=1`;
- if((sql.match(/\?/g)||[]).length!==2)throw failed('film_person_unavailable');
- return {sql,params:[lid,tmdb]};
-}
-
 // ADR 0255 decision 4: the SHARED accepted-pair read, one statement on the one reduction. `reason` is the default-mode veto (unchanged), `reason_identity` the identity-mode veto (the preserved inference-only restriction is not a refusal when
 // acceptedHistorical holds), `eligible` the upstream-proof boolean (unchanged), `accepted_historical` the third projection and `identity_accepted` the ONE combined expression for IDENTITY USE (never for admission completion):
 //   identityAccepted = (eligible AND no veto) OR (acceptedHistorical AND no disallowed veto)
@@ -249,21 +216,8 @@ export async function readAcceptedPairDecision(db,{lid,tmdb}={}){
  for(const column of ['reason','reason_identity'])if(row[column]!==null&&typeof row[column]!=='string')throw failed('film_person_unavailable');
  return Object.freeze({veto:verdictOf(row.reason),identityVeto:verdictOf(row.reason_identity),eligible:bit(row.eligible),acceptedHistorical:bit(row.accepted_historical),identityAccepted:bit(row.identity_accepted)});
 }
-// The ONE guard a claim batch asserts for identity use: the same expression as the read (`identityAccepted`), so the veto guard cannot refuse what the read accepted. 2 binds.
-export function claimLedgerAcceptedPairGuard(lid,tmdb){
- const sql='('+REDUCTION+`SELECT ${IDENTITY_ACCEPTED} AS hit)=1`;
- if((sql.match(/\?/g)||[]).length!==2)throw failed('film_person_unavailable');
- return {sql,params:[lid,tmdb]};
-}
-// The accepted-inference row alone as a boolean over the same reduction (acceptedHistorical): the final POSITIVE assertion of the historical writer, made after its inserts (ADR 0255 decision 3). 2 binds.
-export function claimLedgerAcceptedHistoricalGuard(lid,tmdb){
- const sql='('+REDUCTION+`SELECT ${ACCEPTED_HISTORICAL} AS hit)=1`;
- if((sql.match(/\?/g)||[]).length!==2)throw failed('film_person_unavailable');
- return {sql,params:[lid,tmdb]};
-}
-
 // AIR-930 review P1.4 (provider limit): D1 refuses an expression tree deeper than 100 (`Expression tree is too large (maximum depth 100)`, SQLITE_ERROR; the sqlite3 CLI allows 1000). The reduction nested inside the fence wrapper
-// (`INSERT INTO film_person_cas ... CASE WHEN ... AND (<recursive reduction condition>)`, the `...Guard` forms above) exceeds it. The `...Statement` forms emit the same condition as ONE assertion STATEMENT of the fenced batch with the
+// (`INSERT INTO film_person_cas ... CASE WHEN ... AND (<recursive reduction condition>)`, a `...Guard` form) exceeds it. The `...Statement` forms emit the same condition as ONE assertion STATEMENT of the fenced batch with the
 // reduction hoisted to the statement's own `WITH`: a false condition still sets `ok` to 0 and fails the whole batch by the same CHECK (the batch is not split). Same truth value as the matching `...Guard`. 2 binds each.
 const hoisted=condition=>{
  const sql=REDUCTION+'INSERT INTO film_person_cas (id,ok) SELECT 1,CASE WHEN EXISTS (SELECT 1 FROM film_person_cas WHERE id=1) AND ('+condition+') THEN 1 ELSE 0 END WHERE true ON CONFLICT(id) DO UPDATE SET ok=excluded.ok';
@@ -271,13 +225,6 @@ const hoisted=condition=>{
  return sql;
 };
 export const claimLedgerAcceptedPairStatement=(lid,tmdb)=>({sql:hoisted(IDENTITY_ACCEPTED+'=1'),params:[lid,tmdb]});
-export const claimLedgerAcceptedHistoricalStatement=(lid,tmdb)=>({sql:hoisted(ACCEPTED_HISTORICAL+'=1'),params:[lid,tmdb]});
-// The correction's own assertions (ADR 0255 decision 7): the removal branch runs only while the accepted row is the ONLY proof (acceptedHistorical and no upstream-eligible proof), so a page check or owner statement that arrived after
-// the plan fails the batch and the claim is never erased; the withdrawal-only branch runs only while an independent upstream-eligible proof with no veto still stands.
-export const claimLedgerHistoricalOnlyProofStatement=(lid,tmdb)=>({sql:hoisted(ACCEPTED_HISTORICAL+'=1 AND '+ELIGIBLE_EXISTS+'=0'),params:[lid,tmdb]});
-export const claimLedgerIndependentProofStatement=(lid,tmdb)=>({sql:hoisted(ELIGIBLE_EXISTS+'=1 AND ('+REASON_CASE+') IS NULL'),params:[lid,tmdb]});
-export const claimLedgerRetiredStatement=(lid,tmdb)=>({sql:hoisted(RETIRED_ACCEPTED+'=1 AND '+ACCEPTED_HISTORICAL+'=0'),params:[lid,tmdb]});
-export const claimLedgerHistoricalCandidateStatement=(lid,tmdb)=>({sql:hoisted(CANDIDATE_OK+'=1 AND '+RETIRED_ACCEPTED+'=0'),params:[lid,tmdb]});
 
 const VERDICT={identity_evidence_unresolved:'not_proved',identity_evidence_refuted:'conflict',identity_evidence_restricted:'not_proved'};
 
@@ -313,7 +260,7 @@ function owner(row){return row.route==='owner_action'&&row.method==='owner_state
 const inferenceOnly=row=>row.route==='letterboxd_export_import'&&row.method==='title_year_search';
 const HEX64_ROOT=/^[0-9a-f]{64}$/;
 const acceptedRow=row=>row.polarity==='asserts'&&row.origin==='live'&&row.route==='letterboxd_export_import'&&row.method==='title_year'&&row.source_scope===HISTORICAL_INFERRED_RULE&&typeof row.source_root==='string'&&HEX64_ROOT.test(row.source_root);
-// The pure twin of the whole accepted-pair projection: {unresolved, veto, identityVeto, eligible, acceptedHistorical, identityAccepted, candidateOk, retiredAccepted} (verdict objects like `verdictOf`, or null; the rest booleans).
+// The pure twin of the whole accepted-pair projection: {unresolved, veto, identityVeto, eligible, acceptedHistorical, identityAccepted} (verdict objects like `verdictOf`, or null; the rest booleans).
 export function classifyAcceptedPair(rows){
  if(!Array.isArray(rows))throw failed('film_person_unavailable');
  const dead=new Set(rows.map(row=>row.supersedes_key).filter(Boolean));
@@ -336,7 +283,7 @@ export function classifyAcceptedPair(rows){
  };
  if([...out.keys()].some(cyclic)){
   const unresolved=verdictOf('identity_evidence_unresolved');
-  return Object.freeze({unresolved:true,veto:unresolved,identityVeto:unresolved,eligible:false,acceptedHistorical:false,identityAccepted:false,candidateOk:false,retiredAccepted:false});
+  return Object.freeze({unresolved:true,veto:unresolved,identityVeto:unresolved,eligible:false,acceptedHistorical:false,identityAccepted:false});
  }
  const incoming=new Map();
  for(const [src,dst] of edges){
@@ -359,8 +306,6 @@ export function classifyAcceptedPair(rows){
  const eligible=live.some(row=>row.polarity==='asserts'&&row.origin==='live'&&row.source_root&&(row.method==='page_check'||row.method==='owner_statement'));
  const accepted=base.length>0&&live.filter(acceptedRow).length===1
   &&!live.some(row=>row.polarity==='restricts'&&!inferenceOnly(row))&&!live.some(row=>row.polarity==='refutes')&&!live.some(row=>row.route==='owner_action');
- const candidateOk=!base.length||(live.filter(acceptedRow).length<=1&&!live.some(row=>row.polarity==='restricts'&&!inferenceOnly(row))&&!live.some(row=>row.polarity==='refutes')&&!live.some(row=>row.route==='owner_action'));
- const retiredAccepted=base.some(row=>acceptedRow(row)&&!live.some(l=>l.evidence_key===row.evidence_key));
  const reason=identity=>{
   if(!base.length)return null;
   if(ownerAsserts.length&&ownerRefutes)return 'identity_evidence_unresolved';
@@ -372,7 +317,7 @@ export function classifyAcceptedPair(rows){
   return null;
  };
  const veto=verdictOf(reason(false)),identityVeto=verdictOf(reason(true));
- return Object.freeze({unresolved:false,veto,identityVeto,eligible,acceptedHistorical:accepted,identityAccepted:(eligible&&veto===null)||(accepted&&identityVeto===null),candidateOk,retiredAccepted});
+ return Object.freeze({unresolved:false,veto,identityVeto,eligible,acceptedHistorical:accepted,identityAccepted:(eligible&&veto===null)||(accepted&&identityVeto===null)});
 }
 export function classifyClaimLedger(rows,{mode}={}){
  const decision=classifyAcceptedPair(rows);

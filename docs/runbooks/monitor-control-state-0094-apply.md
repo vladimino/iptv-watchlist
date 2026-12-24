@@ -36,7 +36,7 @@ One atomic batch. No retry, restore or downgrade. An existing table is `partial_
 
 ## Compatibility, risk and cost
 
-Compatible additive: no existing object or row is touched, and no runtime code reads or writes the two tables (the Monitor keeps `monitor/state.json` in R2 until N3), so old and new Workers behave the same on v93 and v94. No index backfill and no quiet window. Write set: two tables with their automatic indexes, one seed row and the contract row.
+Compatible additive: no existing object or row is touched, and at the time of the apply no runtime code read or wrote the two tables (the Monitor then kept `monitor/state.json` in R2), so old and new Workers behave the same on v93 and v94. No index backfill and no quiet window. Write set: two tables with their automatic indexes, one seed row and the contract row.
 
 ## Readback
 

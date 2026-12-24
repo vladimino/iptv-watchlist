@@ -1,4 +1,4 @@
-// Which «Начал просмотр» marks a later viewing or rating has finished. READ ONLY: the clear itself is the ordinary `unstarted` write of POST /api/started (src/worker.js),
+// Which «Начал просмотр» marks a later viewing or rating has finished. READ ONLY: the clear itself is the `finished` removal of POST /api/started (src/worker.js, no Event),
 // run by the hourly Worker tick for newly arrived facts and by scripts/started-finished-backfill.mjs for the older ones. Contract: docs/reference/domain/film-search.md.
 //
 // `day` is the Europe/Madrid calendar day of the mark's `startedAt`; Diary dates have no time. A fact finishes a mark when it is:

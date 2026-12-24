@@ -4,7 +4,6 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {sqliteSync} from './sqlite-session.mjs';
-import {claimProvenanceOf} from '../src/historical-inferred-claim.js';
 import {spawnSync} from 'node:child_process';
 import {ALIAS_COUNT_SQL,ALIAS_PAGE_SQL,ALIAS_RANGE_COUNT_SQL,ALIAS_SHORT_COUNT_SQL,BODY_ALIAS_SQL,BODY_CLAIMS_SQL,BODY_PAGE_PROBE_LIMIT,BODY_PAGE_ROW_CAP,BODY_TIME_STOP_MS,CLAIMS_COUNT_SQL,CLAIMS_PAGE_SQL,FILM_COUNT_SQL,FILM_PAGE_SQL,FILM_ROW_STOP,INDEXES_PRESENT_SQL,LOOKUP_PROBE_LIMIT,PREFLIGHT_BOOKMARK_GET,PREFLIGHT_DATABASE_ID,PREFLIGHT_ROWS_READ_STOP,REDIRECT_COUNT_SQL,REDIRECT_KEYSET_SQL,REDIRECT_PAGE_SQL,REQUIRED_INDEXES,VALUE_LOOKUP_SQL,acceptLookup,aggregate,bodyObserve,bodyPassPlan,bodySlots,classifyCorpus,classifyFilm,comparePasses,corpusLookups,driveBody,estimateCost,indexSetDecision,preflightPlan,preflightWalk,privateDigest,reconcileBody,reconcilePages} from '../src/film-admission-historical-reconcile.js';
 
@@ -203,7 +202,7 @@ assert.match(plan(ALIAS_RANGE_COUNT_SQL),/INDEX sqlite_autoindex_film_alias_1/);
 assert.match(plan(INDEXES_PRESENT_SQL),/SCAN sqlite_master/);
 assert.match(plan(FILM_COUNT_SQL),/sqlite_autoindex_film_1|SCAN film/);
 
-const proven=(lid,tmdb)=>JSON.stringify(claimProvenanceOf({entry:{letterboxd:lid,tmdb},basis:'persisted_basis',evidenceKey:'ab'.repeat(32)}));
+const proven=(lid,tmdb)=>JSON.stringify({source:'historical_inferred',rule:'historical_inferred_v1',tmdb,adr:255,basis:'persisted_basis',evidenceKey:'ab'.repeat(32)});
 const loose=JSON.stringify({source:'historical_inferred',rule:'historical_inferred_v1',tmdb:'4'});
 
 function ownLookups(film){

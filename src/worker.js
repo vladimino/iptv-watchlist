@@ -1779,14 +1779,14 @@ async function commitStartedMark(env,{previous,mark,filmId}){
  if(typeof StartedEventsD1==='undefined'){
   if(previous?.lastEvent)await writeEvent(env,previous.lastEvent);
   const committed=await StartedD1.commitMark(env,{expectedRev:previous?previous.rev:0,mark});
-  if(committed.ok)await writeEvent(env,mark.lastEvent);
+  if(committed.ok&&mark.lastEvent)await writeEvent(env,mark.lastEvent);
   return committed.ok?{ok:true}:{ok:false,stage:'commit',reason:committed.reason};
  }
  return StartedEventsD1.commitMarkVisible(env,{previous,mark,filmId,legacyWrite:event=>writeEvent(env,event)});
 }
 // AIR-1035: «Начал просмотр» set or unset is a change of the Film; a mark whose Film no longer resolves has none.
 async function touchStarted(env,lookup){if(lookup.state==='found'&&lookup.film.filmId&&typeof PersonalUpdated!=='undefined')await PersonalUpdated.touchFilm(env,lookup.film.filmId,new Date().toISOString());}
-// The hourly tick's clear of marks finished by a viewing or rating that ARRIVED in the last 72 hours (src/started-finished-d1.js): the ordinary `unstarted` write of each, bound to the
+// The hourly tick's clear of marks finished by a viewing or rating that ARRIVED in the last 72 hours (src/started-finished-d1.js): the `unstarted` write of each with `finished` (no Event), bound to the
 // startedAt that was compared, so a mark pressed anew meanwhile survives. Idempotent; a failed clear is tried again by the following ticks and never reaches another job of the tick.
 const FINISHED_ARRIVAL_MS=72*3600000;
 async function clearFinishedStartedMarks(env,{now=Date.now()}={}){
@@ -1794,12 +1794,15 @@ async function clearFinishedStartedMarks(env,{now=Date.now()}={}){
  const found=await StartedFinished.finishedStartedMarks(env,{arrivedSince:new Date(now-FINISHED_ARRIVAL_MS).toISOString()});
  let failed=found.ok?0:1;
  for(const mark of found.marks||[]){
-  try{if(!(await setStarted(env,{id:mark.id,started:false},{onlyStartedAt:mark.startedAt})).ok)failed++;}catch{failed++;}
+  try{if(!(await setStarted(env,{id:mark.id,started:false,finished:true},{onlyStartedAt:mark.startedAt})).ok)failed++;}catch{failed++;}
  }
  if(failed||found.marks?.length)console.log(JSON.stringify({event:'started_finished_clear',found:found.marks?.length??0,failed}));
 }
 async function setStarted(env,body,{onlyStartedAt}={}){
  if(typeof body.id!=='string'||!/^[a-zA-Z0-9_-]{1,80}$/.test(body.id)||typeof body.started!=='boolean')return json({error:'Invalid film or state'},400);
+ // `finished` is the AUTOMATIC removal of a mark a viewing has finished: no Event, no toast, and no witness that a later request could publish. The owner's own press never sends it.
+ const silent=body.finished===true;
+ if(silent&&body.started)return json({error:'Invalid film or state'},400);
  // AIR-549 stage 2: the store is chosen by the Started marker of this request. A marker that cannot be read, or a held one, refuses the write before any read of a Film or any write; there is no R2 fallback after `d1`.
  const authority=await startedAuthority(env);
  if(authority.state==='closed')return json({error:STARTED_UNAVAILABLE},503);
@@ -1823,6 +1826,7 @@ async function setStarted(env,body,{onlyStartedAt}={}){
  for(let attempt=0;;attempt++){
   const wasStarted=!!previous&&previous.started!==false;
   if(onlyStartedAt!==undefined&&(!wasStarted||previous.startedAt!==onlyStartedAt))return json({id:body.id,skipped:true});
+  if(silent&&!wasStarted)return json({id:body.id,skipped:true});
   // Same state: the stored last event is delivered again under its own key; the mark is not rewritten and the title is not read again.
   if(wasStarted===body.started){const repeated=await repeatStartedEvent(env,previous);if(!repeated.ok)return startedEventsRefusal(repeated);return json({id:body.id,started:body.started});}
   // Only a new mark needs a resolvable identity. Removing an existing mark (`unstarted`) never creates or switches an identity.
@@ -1845,19 +1849,19 @@ async function setStarted(env,body,{onlyStartedAt}={}){
   const label=found&&!reassigned?(found.titleState==='title_conflict'||found.titleState==='unavailable'||(found.titleState==='title_missing'&&found.titleFallback)?null:(found.title||'Фильм')):null;
   const named=found&&!reassigned?{id:body.id,title:label,year:found.year,...(found.tmdb?{tmdb:found.tmdb}:{})}:null;
   const described=named?eventFilm(named):last||{id:body.id,title:'Фильм',year:null};
-  const at=new Date().toISOString(),event={id:crypto.randomUUID(),type:body.started?'started':'unstarted',at,film:named&&label===null?{...described,title:null}:described,...(d1&&typeof publicationAdmits==='function'&&publicationAdmits(env)?{pub:2}:{})};
+  const at=new Date().toISOString(),event=silent?null:{id:crypto.randomUUID(),type:body.started?'started':'unstarted',at,film:named&&label===null?{...described,title:null}:described,...(d1&&typeof publicationAdmits==='function'&&publicationAdmits(env)?{pub:2}:{})};
   if(!d1){
    // An R2 object write has no compare-and-swap: the marker is read once more right before it, so a request admitted before an import hold or the activation answers 503 instead of writing.
    const again=await startedAuthority(env);
    if(again.state==='closed'||again.state==='d1')return json({error:STARTED_UNAVAILABLE},503);
    if(again.writes==='held')return json({error:STARTED_READ_ONLY},503);
    await env.BUCKET.put(key,JSON.stringify({id:body.id,started:body.started,startedAt:body.started?at:null,lastEvent:event}),{httpMetadata:{contentType:'application/json'},customMetadata:{started:String(body.started)}});
-   await writeEvent(env,event);await touchStarted(env,lookup);return json({id:body.id,started:body.started});
+   if(event)await writeEvent(env,event);await touchStarted(env,lookup);return json({id:body.id,started:body.started});
   }
   // A transition must never overwrite an event that may not have reached the journal: the stored event is delivered first (an idempotent write under its own id). If that delivery fails the
   // request fails and nothing is committed, so the earlier transition stays recoverable and is never replaced unwritten. The new Event is delivered after the mark commit; a request that dies in between is
   // repaired by the same-state repeat above. The verified canonical film id of THIS transition travels with the witness (undefined = inherit the earlier proof, as the adapter documents).
-  const committed=await commitStartedMark(env,{previous,mark:{id:body.id,started:body.started,startedAt:body.started?at:null,lastEvent:event},filmId:named&&found?found.filmId:undefined});
+  const committed=await commitStartedMark(env,{previous,mark:{id:body.id,started:body.started,startedAt:body.started?at:null,lastEvent:event},filmId:event&&named&&found?found.filmId:undefined});
   if(committed.ok){await touchStarted(env,lookup);return json({id:body.id,started:body.started});}
   if(committed.stage==='commit'&&committed.reason==='conflict'&&attempt<2){
    // Another request committed this id first: decide again on the state it left. A same-state winner turns this request into the idempotent repeat of the winner's event.
@@ -3865,7 +3869,8 @@ async function routeRequest(request,env,execution){
   if(url.pathname==='/api/catalog/available'&&request.method==='GET')return await catalogAvailableRoute(env,request);
   if(url.searchParams.has('sections')&&(request.method==='GET'||request.method==='HEAD')){const typed=/^\/api\/catalog\/film-id\/([^/]+)$/.exec(url.pathname);if(typed)return await filmPageSectionsRoute(request,env,url,typed[1]);}
   if(url.pathname==='/api/catalog/search'&&(request.method==='GET'||request.method==='HEAD')){
-   const answered=await FilmSearchReader.filmSearchResponse(env,Object.fromEntries(url.searchParams.entries()),{started:filmSearchStartedIds,programme:(searchEnv,options)=>PersonFilmFacts.readProgrammeSet(searchEnv,options)});
+   // AIR-856 (ADR 0248 decision 10): `availability` is the filter and sort over the programme window; only a request that asks for it reads it.
+   const answered=await FilmSearchReader.filmSearchResponse(env,Object.fromEntries(url.searchParams.entries()),{started:filmSearchStartedIds,programme:(searchEnv,options)=>PersonFilmFacts.readProgrammeSet(searchEnv,options),availability:(searchEnv,options)=>AvailabilityReader.openAvailabilityWindow(searchEnv,options)});
    if(request.method==='HEAD')return new Response(null,{status:answered.http,headers:{'Cache-Control':'no-store'}});
    return json(answered.body,answered.http);
   }

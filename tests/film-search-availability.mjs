@@ -1,5 +1,5 @@
-// AIR-856 (ADR 0248 decision 10, ADR 0243 decision 4): the availability filter and sort of the canonical Film search over the window read of the availability reader, on the full migration chain. DORMANT: the
-// capability exists only through the injected `deps.availability`; the first section proves that the served search does not have it. Every page sequence is compared with a brute-force answer computed from the
+// AIR-856 (ADR 0248 decision 10, ADR 0243 decision 4): the availability filter and sort of the canonical Film search over the window read of the availability reader, on the full migration chain. The
+// capability exists only through the injected `deps.availability`, which the Main and Admin routes pass; the first section proves that a basic request is unchanged by it. Every page sequence is compared with a brute-force answer computed from the
 // fixture model (tests/support/film-search-availability-fixture.mjs), not from a reader's SQL. Offline only.
 // FILM_SEARCH_AVAILABILITY_FULL=1 runs the same file with the size of a production generation on the local workerd D1 engine and prints the cost of single pages.
 import assert from 'node:assert/strict';
@@ -48,10 +48,12 @@ async function drain(input,extra,on=env){
  return {items,ids:items.map(item=>item.filmId),pages};
 }
 
-// ---- 1. Dormant: the served search is unchanged ---------------------------------------------------------------------------------------
+// ---- 1. Served: a basic request is unchanged ---------------------------------------------------------------------------------------
 {
  const worker=fs.readFileSync('src/worker.js','utf8');
- assert.ok(worker.includes('FilmSearchReader.filmSearchResponse(env,Object.fromEntries(url.searchParams.entries()),{started:filmSearchStartedIds,programme:(searchEnv,options)=>PersonFilmFacts.readProgrammeSet(searchEnv,options)});'),'the route passes no availability dependency, so no capability');
+ const dependency='availability:(searchEnv,options)=>AvailabilityReader.openAvailabilityWindow(searchEnv,options)';
+ assert.ok(worker.includes('programme:(searchEnv,options)=>PersonFilmFacts.readProgrammeSet(searchEnv,options),'+dependency+'});'),'the Main route injects the availability domain');
+ assert.ok(fs.readFileSync('src/admin/read.js','utf8').includes('{'+dependency+'});'),'and so does the Admin route, on the same contract');
  assert.ok(!fs.readFileSync('src/film-search-reader.js','utf8').includes('availability-reader.js'),'the search reader imports nothing of the availability domain: only an injection connects them');
  assert.deepEqual([Search.FILM_SEARCH_SORTS.availability,Search.FILM_SEARCH_FILTERS.available,Search.FILM_SEARCH_FILTERS.soon],['unavailable','unavailable',undefined]);
  const served=input=>Search.filmSearchResponse(env,input,{displayTitles:titles,now:()=>clock});
@@ -148,6 +150,11 @@ if(FULL){
  for(const filter of [{available:'true'},{available:'false'},{soon:'true'}])for(const extra of [{direction:'desc'},{q:'harbor'},{q:'harbor',sort:'alphabetical'},{q:'harbor 1',sort:'alphabetical',direction:'desc'},{watchlist:'true'},{genre:'horror'},{q:'zzzz'}]){
   track(await parity({limit:'15',...extra,...filter}));
   if(extra.watchlist||extra.sort)track(await parity({limit:'15',...extra,...filter},{setMax:1}));
+ }
+ // AIR-856: «Недавно изменялись», the default browse order of /films, is driven by the set of a positive filter too.
+ for(const filter of [{available:'true'},{soon:'true'}]){
+  await parity({sort:'recent',limit:'15',...filter});
+  track(await parity({sort:'recent',limit:'15',...filter},{setMax:1}));
  }
  // The watched and rating filters combine with the sort and with the availability filters.
  for(const input of [{sort:'availability',watched:'true'},{sort:'availability',rating_min:'3',available:'false'},{available:'true',watched:'true'},{soon:'true',rated:'false'},{sort:'availability',watched:'false',direction:'desc'}])

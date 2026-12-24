@@ -420,42 +420,6 @@ export const FILES={
  "claim-ledger-veto.mjs": {
   "suite": "core"
  },
- "historical-inferred-claim.mjs": {
-  "suite": "core"
- },
- "historical-inferred-claim-bundle.mjs": {
-  "suite": "split",
-  "kind": "performance",
-  "note": "AIR-948 CI-3: depth limit, the original bundle cohort and a six-film same-year resume stay in core. The cap-plus-three same-year cohort is nightly."
- },
- "historical-inferred-claim-correction.mjs": {
-  "suite": "core"
- },
- "historical-inferred-claim-fresh-witness.mjs": {
-  "suite": "core"
- },
- "historical-inferred-claim-races.mjs": {
-  "suite": "core"
- },
- "historical-inferred-claim-runner.mjs": {
-  "suite": "split",
-  "kind": "performance",
-  "note": "AIR-948 CI-3: gates, drift, lost response and a cap-plus-one resume stay in core. The cap-plus-five cohort is nightly."
- },
- "historical-inferred-claim-runner-bounds.mjs": {
-  "suite": "core",
-  "note": "AIR-948 CI-3: retain. The N=12 linear statement bound is the cost contract, not a benchmark. H930_SCALE stays opt-in."
- },
- "historical-inferred-claim-recovery.mjs": {
-  "suite": "core"
- },
- "historical-inferred-claim-scope.mjs": {
-  "suite": "core"
- },
- "historical-inferred-claim-support.mjs": {
-  "suite": "support",
-  "note": "AIR-930 library: real migration chain on the sqlite D1 stand-in (exprDepth 100) and the synthetic fixtures shared by the historical-inferred-claim*.mjs tests. Executing this file runs no check."
- },
  "migration-window-v47-runtime-compat.mjs": {
   "suite": "core"
  },
@@ -978,6 +942,14 @@ export const FILES={
  "migration-0097-discovery-archive-head.mjs": {
   "suite": "core",
   "note": "AIR-1057. Numbered 0097 Discovery archive head columns: design DDL equality, pin, refusals (version 95, partial schema, repeat, missing trigger, table, marker row or 0096 object), populated marker preserved, constraints, defaults r2, no downgrade. Assignment is not an apply GO."
+ },
+ "d1-migration-window-v97.mjs": {
+  "suite": "core",
+  "note": "AIR-946. The shared operator window v97 to v98 for numbered 0098 (person_key_claim person_id index, assigned, not applied; 0097 must already be applied): pins and reference, status, one atomic apply, refusals before any write, lost-response classification."
+ },
+ "migration-0098-person-key-claim-by-person.mjs": {
+  "suite": "core",
+  "note": "AIR-946. Numbered 0098 person_key_claim person_id index: pin, refusals, claims preserved, no downgrade, and the query plan of the membership writer claim deletes uses the index. Assignment is not an apply GO."
  },
  "anticipation-events.mjs": {
   "suite": "core",
@@ -3903,6 +3875,9 @@ export const FILES={
   "suite": "core"
  },
  "started-d1.mjs": {
+  "suite": "core"
+ },
+ "started-auto-events-cleanup-d1.mjs": {
   "suite": "core"
  },
  "started-finished-d1.mjs": {
