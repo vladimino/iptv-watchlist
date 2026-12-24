@@ -146,6 +146,6 @@ The legacy footer and `/view` of the same fixtures give the same collection, sta
 
 The manual run [51596644180](https://github.com/vladimino/iptv-watchlist/actions/runs/51596644180) on `41d68ba7` is green: performance 37 of 37, mutation 44 of 44, rehearsal 2 of 2; the longest group took 709 s.
 
-The scheduled runs of 22, 23 and 24 December were red for different causes, each merged since the last green state; 92 commits lay between `af1ba894` and `ce5c337c`. The owner decided on 24 December 2026 to run the same set every 4 hours (`17 */4 * * *`) instead of once a day. The set, limits and gates are unchanged. This narrows the search after a failure; it does not prevent one.
+The scheduled runs of 22, 23 and 24 December were red for different causes, introduced or exposed by merges since the previous repair; 92 merges lay between `af1ba894` and `ce5c337c`. The owner decided on 24 December 2026 to run the same set every 4 hours (`17 */4 * * *`) instead of once a day. The set, limits and gates are unchanged. This narrows the search after a failure; it does not prevent one.
 
 The eight scheduled runs of 17 to 24 December started between 10:04 and 11:52 UTC for the 04:17 slot, so real start times and the number of runs per day have to be observed.
