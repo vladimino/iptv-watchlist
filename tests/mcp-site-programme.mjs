@@ -1,0 +1,156 @@
+// AIR-1087 (ADR 0293): programme_search, watchlist_get, finds_search and events_search on /mcp/site, through the built Worker on the real migration chain.
+// Offline scratch sqlite only: the one outbound request is the Access signing keys, answered here.
+import assert from 'node:assert/strict';
+import crypto,{webcrypto} from 'node:crypto';
+import fs from 'node:fs';
+import {pathToFileURL} from 'node:url';
+import vm from 'node:vm';
+import {mcpPublicationSources} from '../scripts/mcp-publication-sources.mjs';
+import {d1Standin} from './d1-standin.mjs';
+import {workerBundle} from './worker-bundle.mjs';
+import {sql} from './prediction-d1-flow-lib.mjs';
+import {world,exec,q,AT} from './support/person-search-fixture.mjs';
+import {switchEventsToD1} from './event-authority-lib.mjs';
+import {buildScenario} from './get-write-audit-lib.mjs';
+import {MemoryBucket} from './memory-bucket.mjs';
+import {STAGE_A_OPEN_SQL} from './stage-a-consumed.mjs';
+import {buildFilmSearchRows,planFilmSearchReplace} from '../src/domain/film-search-index.js';
+import * as Events from '../src/event-record-store.js';
+
+const TEAM='https://programme-team.cloudflareaccess.com',AUD='b2'.repeat(32),OWNER='owner@example.test';
+const signing=await webcrypto.subtle.generateKey({name:'RSASSA-PKCS1-v1_5',modulusLength:2048,publicExponent:new Uint8Array([1,0,1]),hash:'SHA-256'},true,['sign','verify']);
+const jwk={...await webcrypto.subtle.exportKey('jwk',signing.publicKey),kid:'k',alg:'RS256',use:'sig'};
+globalThis.fetch=async url=>{assert.equal(String(url),TEAM+'/cdn-cgi/access/certs','only the signing keys are fetched');return Response.json({keys:[jwk]});};
+const encode=value=>Buffer.from(JSON.stringify(value)).toString('base64url');
+// The clock of the Worker under test is set per call, so the Madrid and DST cases do not depend on the day the test runs.
+const RealDate=Date;
+let NOW=RealDate.parse('2027-03-27T17:00:00.000Z'); // Saturday 18:00 Madrid, the evening before the spring change
+globalThis.Date=class extends RealDate{constructor(...args){super(...(args.length?args:[NOW]));}static now(){return NOW;}};
+const token=async()=>{const now=Math.floor(NOW/1000),input=encode({alg:'RS256',kid:'k',typ:'JWT'})+'.'+encode({aud:[AUD],email:OWNER,exp:now+3600,iat:now,nbf:now,iss:TEAM,sub:'s',type:'app'});
+ return input+'.'+Buffer.from(await webcrypto.subtle.sign('RSASSA-PKCS1-v1_5',signing.privateKey,new TextEncoder().encode(input))).toString('base64url');};
+const worker=(await import(pathToFileURL(workerBundle().index))).default;
+const client=(db,bucket=new MemoryBucket())=>async(name,args={})=>{
+ const env={DB:db,BUCKET:bucket,MCP_ACCESS_TEAM_DOMAIN:TEAM,MCP_SITE_ACCESS_AUD:AUD,ADMIN_OWNER_EMAIL:OWNER,EPG_CHECKPOINT_DB_OPTIONAL:'standin'};
+ const response=await worker.fetch(new Request('https://x.test/mcp/site',{method:'POST',headers:{'Content-Type':'application/json',Accept:'application/json','MCP-Protocol-Version':'2025-11-25','Cf-Access-Jwt-Assertion':await token()},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name,arguments:args}})}),env,{waitUntil(){}});
+ const {result,error}=await response.json();assert.equal(error,undefined,name);
+ return result.isError?{refused:result.structuredContent}:result.structuredContent;
+};
+
+// ---- world ----
+const F=[1,2,3,4].map(n=>'film:tmdb:'+(1000+n)),TITLES=['Зимний сигнал','Медный сад','Гранитный порт','Фонарь'];
+const file=world();
+const at=text=>RealDate.parse(text);
+exec(file,F.map((film,n)=>`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES (${q(film)},1,${q('tmdb:'+(1001+n))},${q(TITLES[n])},'${AT}');`
+ +`INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES (${q(film)},'tmdb','${1001+n}',1,0);`
+ +`INSERT INTO film_metadata (film_id,schema_version,year,runtime,genres_json,payload_json,updated_at) VALUES (${q(film)},1,${2000+n},100,'["Drama"]','{}','${AT}');`).join('\n'));
+exec(file,F.map((film,n)=>planFilmSearchReplace(buildFilmSearchRows({filmId:film,displayTitle:TITLES[n],originalTitle:TITLES[n]})).filter(({sql:text})=>!/^\s*DELETE/i.test(text))
+ .map(({sql:text,params})=>{let i=0;return text.replace(/\?/g,()=>{const v=params[i++];return typeof v==='number'?String(v):q(v);})+';';}).join('\n')).join('\n'));
+const show=(n,channel,start)=>`INSERT INTO published_epg_show (programme_run_id,film_id,channel_id,start_ms,end_ms,channel,epg_title,basis,match_reason,source_lid,source_tmdb,canonical_film_id) VALUES ('run-1','tmdb_${1001+n}',${q(channel)},${at(start)},${at(start)+7200000},${q('Row '+channel)},'T','discovery',NULL,NULL,'${1001+n}',${q(F[n])});`;
+exec(file,`INSERT INTO published_epg_generation (programme_run_id,phase,published_at,payload_sha256,created_at,discovery_replayed_at) VALUES ('run-1','published','${AT}','${'a'.repeat(64)}','${AT}','${AT}');`
+ +"UPDATE published_epg_authority SET mode='d1',cutover='open',programme_run_id='run-1',generation=5;UPDATE started_authority SET mode='d1',generation=1;"
+ +`INSERT OR REPLACE INTO personal_stage (stage,state,generation,flip_generation,updated_at) VALUES ('A','open',3,3,'${AT}');`
+ +`INSERT INTO personal_fact (film_id,kind,value,observed_at,source,source_key,observation_id,rev,updated_at) VALUES (${q(F[1])},'watched',1,'${AT}','letterboxd_export','k','${'1'.repeat(64)}',1,'${AT}');`
+ +[0,1,2].map(n=>`INSERT INTO watchlist_film (film_id,updated_at) VALUES (${q(F[n])},'${AT}');`).join('')
+ +show(0,'ch1','2027-03-27T19:59:00Z')  // 20:59 Madrid (+01:00)
+ +show(1,'ch1','2027-03-27T20:00:00Z')  // 21:00
+ +show(2,'ch2','2027-03-27T23:30:00Z')  // 00:30 next day
+ +show(3,'ch2','2027-03-28T03:59:00Z')  // 05:59 (+02:00 after the change)
+ +show(0,'ch2','2027-03-28T04:00:00Z')  // 06:00: outside the default evening
+ +show(0,'ch3','2027-03-28T19:00:00Z'));// 21:00 next evening (+02:00)
+switchEventsToD1(file);
+const db=d1Standin(file);
+const ref=(n,role='added')=>({role,ord:0,sourceRef:F[n],sourceKind:'film_id',title:TITLES[n],year:2000+n,filmId:F[n]});
+for(const [id,type,when,refs] of [['e1','watchlist','2027-03-01T10:00:00.000Z',[ref(0)]],['e2','watchlist','2027-03-02T10:00:00.000Z',[ref(1)]],['e3','sync','2027-03-03T10:00:00.000Z',[]]])
+ await Events.publishEvent({DB:db},{id,type,occurredAt:when,details:{n:id},refs});
+const sha=()=>crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex'),before=sha();
+const call=client(db);
+const listed=answer=>{assert.equal(answer.refused,undefined,JSON.stringify(answer));return answer.shows.map(item=>[item.start,item.film.filmId]);};
+
+// ---- acceptance: what to watch after 21:00 Madrid, across the spring change ----
+{
+ const answer=await call('programme_search',{after:'21:00'});
+ assert.deepEqual(listed(answer),[['2027-03-27T21:00+01:00',F[1]],['2027-03-28T00:30+01:00',F[2]],['2027-03-28T05:59+02:00',F[3]]]);
+ assert.deepEqual([answer.from,answer.to,answer.total,answer.nextCursor],['2027-03-27T21:00+01:00','2027-03-28T06:00+02:00',3,null]);
+ const first=answer.shows[0].film;
+ assert.deepEqual([first.title??first.originalTitle,first.personal.watched.mark,first.watchlist.state,typeof first.prediction.state],[TITLES[1],'watched','present','string']);
+ assert.deepEqual(listed(await call('programme_search',{after:'21:00',watched:false})).map(row=>row[1]),[F[2],F[3]]);
+ assert.deepEqual(listed(await call('programme_search',{after:'21:00',watchlist:false})).map(row=>row[1]),[F[3]]);
+ assert.deepEqual(listed(await call('programme_search',{after:'21:00',channels:['ch1']})).map(row=>row[1]),[F[1]]);
+ assert.deepEqual(listed(await call('programme_search',{after:'21:00',q:'гранит'})).map(row=>row[1]),[F[2]]);
+ assert.deepEqual(listed(await call('programme_search',{after:'21:00',q:'нет такого'})),[]);
+ assert.deepEqual(listed(await call('programme_search',{date:'2027-03-28',after:'21:00'})),[['2027-03-28T21:00+02:00',F[0]]]);
+ // Paged without a gap or a repeat.
+ const pages=[];let cursor;
+ do{const page=await call('programme_search',{after:'21:00',limit:1,...(cursor?{cursor}:{})});pages.push(...listed(page));cursor=page.nextCursor;}while(cursor);
+ assert.deepEqual(pages,listed(answer));
+ assert.deepEqual(listed(await call('programme_search',{after:'05:00',date:'2027-03-27',before:'23:00',nextPerFilm:true})).map(row=>row[1]),[F[0],F[1]]);
+ // A skipped wall time moves forward; negatives are typed refusals.
+ assert.equal((await call('programme_search',{date:'2027-03-28',after:'02:30'})).from,'2027-03-28T03:30+02:00');
+ assert.equal((await call('programme_search',{date:'2027-10-31',after:'02:30',before:'02:30'})).to,'2027-11-01T02:30+01:00');
+ assert.equal((await call('programme_search',{date:'2027-10-31',after:'02:30'})).from,'2027-10-31T02:30+02:00');
+ for(const bad of [{after:'25:00'},{date:'2027-02-30'},{limit:25},{limit:0},{channels:[]},{watched:'no'},{cursor:'!!'},{q:''}])assert.equal((await call('programme_search',bad)).refused?.error,'invalid_arguments',JSON.stringify(bad));
+ assert.equal((await call('programme_search',{after:'21:00',channels:['nope']})).refused.error,'unknown_channel');
+ const held=await call('programme_search',{after:'21:00',limit:1});
+ assert.equal((await call('programme_search',{after:'22:00',cursor:held.nextCursor})).refused.error,'invalid_arguments','a cursor of another query');
+}
+
+// ---- watchlist_get ----
+{
+ const all=[];let cursor;
+ do{const page=await call('watchlist_get',{limit:2,...(cursor?{cursor}:{})});assert.equal(page.refused,undefined,JSON.stringify(page));assert.ok(page.films.length<=2);all.push(...page.films);cursor=page.nextCursor;}while(cursor);
+ assert.deepEqual(all.map(item=>item.filmId).sort(),F.slice(0,3),'every member once, the non-member never');
+ assert.equal(all.find(item=>item.filmId===F[1]).personal.watched.mark,'watched');
+ assert.deepEqual((await call('watchlist_get',{q:'медный'})).films.map(item=>item.filmId),[F[1]]);
+ assert.deepEqual((await call('watchlist_get',{q:'фонарь'})).films,[]);
+ assert.deepEqual((await call('watchlist_get',{yearMin:2002})).films.map(item=>item.filmId),[F[2]]);
+ assert.equal((await call('watchlist_get',{limit:25})).refused.error,'invalid_arguments');
+ assert.equal((await call('watchlist_get',{cursor:'junk'})).refused.error,'malformed');
+}
+
+// ---- events_search ----
+{
+ const first=await call('events_search',{limit:2});
+ assert.deepEqual([first.events.map(event=>event.id),typeof first.nextCursor],[['e3','e2'],'string']);
+ assert.deepEqual((await call('events_search',{limit:2,cursor:first.nextCursor})).events.map(event=>event.id),['e1']);
+ assert.deepEqual((await call('events_search',{type:'watchlist'})).events.map(event=>event.id),['e2','e1']);
+ const found=await call('events_search',{q:'зимний'});
+ assert.deepEqual(found.events.map(event=>[event.id,event.films.map(item=>item.filmId),event.filmsTotal,event.details]),[['e1',[F[0]],1,{n:'e1'}]]);
+ assert.deepEqual((await call('events_search',{q:'фонарь'})).events,[]);
+ for(const bad of [{type:'Bad Type'},{limit:21},{cursor:'junk'}])assert.equal((await call('events_search',bad)).refused?.error,'invalid_arguments',JSON.stringify(bad));
+}
+assert.equal(sha(),before,'the reads left the database byte for byte unchanged');
+
+// ---- finds_search: the Finds page of the same route, over the read audit's D1 scenario ----
+{
+ NOW=RealDate.now();
+ const scenario=await buildScenario('d1');
+ d1Standin(scenario.dbFile).sql(STAGE_A_OPEN_SQL);
+ const bucket=new MemoryBucket();
+ for(const [key,item] of scenario.snapshot)bucket.objects.set(key,{text:item.text,customMetadata:{}});
+ const finds=client(d1Standin(scenario.dbFile),bucket);
+ const route=await (await worker.fetch(new Request('https://x.test/api/catalog/available'),{DB:d1Standin(scenario.dbFile),BUCKET:bucket,EPG_CHECKPOINT_DB_OPTIONAL:'standin'},{waitUntil(){}})).json();
+ const answer=await finds('finds_search',{});
+ assert.equal(answer.refused,undefined,JSON.stringify(answer));
+ assert.deepEqual([answer.total,answer.truncated,answer.nextCursor,answer.films.map(item=>item.id)],[route.films.length,false,null,route.films.map(item=>item.id).slice(0,20)]);
+ console.log('finds films in the scenario: '+route.films.length);
+ for(const bad of [{limit:21},{minPrediction:5},{period:'never'},{actorIds:[]}])assert.equal((await finds('finds_search',bad)).refused?.error,'invalid_arguments',JSON.stringify(bad));
+}
+// ---- finds_search paging and cut: a route stand-in with more Films than a page ----
+{
+ let run='run-1',capped=true;const asked=[];
+ const entry=n=>({id:'tmdb_'+n,tmdbId:String(n),title:'T'+n,original:null,year:2000,runtime:90,genres:[],prediction:{predictedRating:4.5,probability4Plus:.9,confidence:'high'},shows:[{channelId:'c',channel:'C',start:at('2027-03-27T20:00:00Z')}]});
+ const context=vm.createContext({Date,Intl,URLSearchParams,TextEncoder,TextDecoder,Response,Request,URL,atob,btoa,JSON,Map,Set,
+  MCP_READ:{readOnlyHint:true},MCP_TOOLS:[{name:'probe_read',inputSchema:{type:'object',properties:{},additionalProperties:false},annotations:{}}],mcpIsObject:v=>!!v&&typeof v==='object'&&!Array.isArray(v),
+  catalogAvailableRoute:async(env,request,options)=>{asked.push([new URL(request.url).search,options.pageLimit]);options.observe.capped=capped;return Response.json({programmeRunId:run,generatedAt:'t',total:3,films:[1,2,3].map(entry)});}});
+ vm.runInContext(mcpPublicationSources()+'\nglobalThis.site=MCP_PUBLICATIONS["/mcp/site"];',context);
+ const finds=async args=>JSON.parse(JSON.stringify((await context.site.handlers.get('finds_search').handler(args,{env:{}})).result.structuredContent));
+ const one=await finds({limit:2,channels:['C'],minPrediction:4.5,lastChance:true});
+ assert.deepEqual([one.films.map(f=>f.id),one.truncated,one.films[0].shows[0].start,typeof one.nextCursor],[['tmdb_1','tmdb_2'],true,'2027-03-27T21:00+01:00','string']);
+ assert.deepEqual(asked[0],['?channel=C&prediction=4.5&lastChance=1',80]);
+ capped=false;
+ const two=await finds({limit:2,channels:['C'],minPrediction:4.5,lastChance:true,cursor:one.nextCursor});
+ assert.deepEqual([two.films.map(f=>f.id),two.truncated,two.nextCursor],[['tmdb_3'],false,null]);
+ run='run-2';
+ assert.equal((await finds({limit:2,channels:['C'],minPrediction:4.5,lastChance:true,cursor:one.nextCursor})).error,'stale_cursor');
+}
+console.log('mcp-site-programme: all sections passed');

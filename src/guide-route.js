@@ -92,6 +92,52 @@ function wireCard(card){
   started:{state:started.id?'present':started.state,id:started.id}};
 }
 
+// AIR-1087: the server-side programme search over the same window read as the index: shows that START in [fromMs,toMs), filtered, keyset-paged by (start, channel, Film).
+// `channels` are channel ids or catalog names; `filmIds` (null = any) is the caller's title match; `watched`/`watchlist` filter by the marks and refuse when the fact is unreadable.
+export async function guideProgrammeSearch(env,{fromMs,toMs,channels=null,filmIds=null,nextPerFilm=false,watched=null,watchlist=null,after=null,limit=20}={},{predictions=null,nowMs=Date.now()}={}){
+ const read=await readGuideWindow(env,{nowMs});
+ if(read.status!=='ok'&&read.status!=='partial')return {ok:false,reason:read.reason};
+ const catalog=await channelCatalog(env);
+ const reasons=catalog?[...read.reasons]:[...read.reasons,GUIDE_CHANNEL_CATALOG_UNAVAILABLE];
+ const rowNames=new Map();
+ for(const show of read.shows)if(!rowNames.get(show.channelId))rowNames.set(show.channelId,show.channel);
+ const nameOf=id=>catalog?.channels.get(id)?.name||rowNames.get(id)||id;
+ let wanted=null;
+ if(channels){
+  wanted=new Set();
+  const known=new Set([...(catalog?catalog.channels.keys():[]),...rowNames.keys()]);
+  for(const asked of channels){
+   const folded=asked.trim().toLocaleLowerCase('ru');
+   const hits=known.has(asked)?[asked]:[...known].filter(id=>nameOf(id).trim().toLocaleLowerCase('ru')===folded);
+   if(!hits.length)return {ok:false,reason:'unknown_channel',channel:asked};
+   for(const id of hits)wanted.add(id);
+  }
+ }
+ const films=filmIds?new Set(filmIds):null;
+ let shows=read.shows.filter(show=>show.startMs>=fromMs&&show.startMs<toMs&&(!wanted||wanted.has(show.channelId))&&(!films||films.has(show.filmId)));
+ const facts=await windowFacts(env,[...new Set(shows.map(show=>show.filmId))]);
+ for(const [name,asked] of [['watched',watched],['watchlist',watchlist]]){
+  if(asked===null)continue;
+  if(facts[name].state!=='ok')return {ok:false,reason:name+'_unavailable'};
+  shows=shows.filter(show=>facts[name].of(show.filmId)===(asked?1:0));
+ }
+ if(nextPerFilm){const seen=new Set();shows=shows.filter(show=>!seen.has(show.filmId)&&seen.add(show.filmId));}
+ const total=shows.length;
+ // The window is ordered by (startMs, channelId, filmId); `after` is the last row of the previous page.
+ if(after)shows=shows.filter(show=>(show.startMs-after[0]||text(show.channelId,after[1])||text(show.filmId,after[2]))>0);
+ const page=shows.slice(0,limit);
+ let cards={};
+ if(page.length){
+  const answered=await guideFilmCards(env,[...new Set(page.map(show=>show.filmId))],{predictions});
+  if(!answered.ok)return {ok:false,reason:answered.reason};
+  cards=answered.films;
+ }
+ const last=page[page.length-1];
+ return {ok:true,asOf:read.asOf,state:reasons.length?'partial':'complete',reasons,window:read.window,total,
+  shows:page.map(show=>({...show,channel:nameOf(show.channelId),card:wireCard(cards[show.filmId])})),
+  next:shows.length>page.length?[last.startMs,last.channelId,last.filmId]:null};
+}
+
 // `predictions` is guideFilmCards' dependency. The epoch is read after the cards; when it cannot be read it is null and the cards are still answered.
 export async function guideCards(env,params,{predictions=null,nowMs=Date.now()}={}){
  const answered=await guideFilmCards(env,params.getAll('film'),{predictions});

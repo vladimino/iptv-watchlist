@@ -25,6 +25,8 @@ The routes are derived from the production bundle by the audit, then checked aga
 - **HEAD:** every read route is also requested with HEAD in every scenario. An API route answers 404 or 405 to HEAD and must have no effect.
 - **MCP:** `tools/list` is the inventory. Read tools (16) are called in every scenario: `probe_read`, `feature_flags`, `epg_status`, `epg_pipeline_status`, `enrichment_schema`, `enrichment_profile`, `enrichment_runner`, `enrichment_queue`, `enrichment_status`, `prediction_queue_overview`, `prediction_film_diagnostics`, `prediction_batch_validate`, `prediction_pending`, `film_localization_diagnose`, `prediction_batch_manifest`, `ratings_sync_status`. Write tools (10) are registered and never called: `prediction_batch_start`, `prediction_batch_submit`, `prediction_batch_hold`, `prediction_heartbeat`, `prediction_complete`, `discovery_workflow_rollover`, `epg_workflow_rollover`, `watchlist_membership_operator`, `producer_chain_operator`, `person_search_index_operator`. A tool in neither list fails. `readOnlyHint: true` means no effect in any scenario.
 
+- **MCP `/mcp/site` (AIR-1087):** `programme_search`, `watchlist_get`, `finds_search` and `events_search` read through the guide window, Film search, Finds route and Event feed readers with `SELECT` statements and reads only; every tool annotated `readOnlyHint: true` is called by the audit and has no effect. `tests/mcp-site-programme.mjs` also asserts the database is byte for byte unchanged.
+
 ## Scenarios
 
 | Scenario | Storage |

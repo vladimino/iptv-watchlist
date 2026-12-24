@@ -953,7 +953,8 @@ async function viewWatchlistOverlayFilms(env,box=null){
 async function overlayViewFactPredictions(env,{pageFilms,watchlistFilms}={}){
  return overlayFindsRatings(env,{catalog:{},programme:{films:pageFilms||[]},watchlist:{films:watchlistFilms||[]},metadata:{}});
 }
-async function catalogAvailableRoute(env,request){
+// AIR-1087: `options.pageLimit` raises the D1 page to that many Films (the SQL cap still applies) and `options.observe.capped` says whether the page reached its limit, so a paged consumer never cuts silently.
+async function catalogAvailableRoute(env,request,options={}){
  const now=Date.now();
  const query=availablePageQuery(request);
  const wbox={};
@@ -1013,7 +1014,10 @@ async function catalogAvailableRoute(env,request){
     query.anticipatedShowIds=query.anticipatedShowIds?query.anticipatedShowIds.filter(id=>ids.includes(id)):ids;
    }
    try{
-    const page=await PublishedEpg.readFindsPage(env,findsPageInput(publication,query,now,predictionScope));
+    const input=findsPageInput(publication,query,now,predictionScope);
+    if(options.pageLimit)input.limit=options.pageLimit;
+    const page=await PublishedEpg.readFindsPage(env,input);
+    if(options.observe)options.observe.capped=new Set(page.shows.map(show=>show.film_id)).size>=input.limit;
     logFindsStage(findsStage,'end');
     findsStage=null;
     pageTmdbIds=page.tmdbIds;
