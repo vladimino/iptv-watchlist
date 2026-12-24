@@ -5,7 +5,7 @@
 **Recorded at:** 2026-12-24  
 **Approval source:** not documented  
 **Related work:** [AIR-972](https://trello.com/c/5RREDn8F), [AIR-971](https://trello.com/c/z5CFPMnS)  
-**Supersedes:** When delivered, in part ADR 0004, 0039, 0061, 0164, 0176, 0181, 0207, 0211, 0270 and 0292, as listed in [Amendments](#amendments-to-earlier-records)  
+**Supersedes:** When delivered, in part ADR 0004, 0039, 0164, 0176 and 0270, and every record that binds an admin write to its browser route (0061, 0068, 0165, 0181, 0207, 0211, 0214, 0273, 0292), as listed in [Amendments](#amendments-to-earlier-records)  
 **Superseded by:** None
 
 This record is a target. It delivers no code, endpoint, Access application or connector.
@@ -91,7 +91,7 @@ The confirmation does not prove that a human approved: the agent can send it its
 
 ### Transition
 
-A hard cut without aliases or an overlap period: one release removes a tool from `/mcp` and its replacement is already served on its new path. The order is:
+A hard cut without aliases: one release removes the moved tools from `/mcp`. Until that release they are served both there and on their new path. The order is:
 
 1. deliver `/mcp/site` and `/mcp/ops`, inert until Access covers them;
 2. the owner configures Access and adds the connectors; verify with `probe_read`;
@@ -110,16 +110,17 @@ They take effect only when the corresponding delivery ships; until then the earl
 | [ADR 0039](0039-allowlisted-feature-flag-readout.md) | the flag readout moves to `/mcp/ops` and is covered by `system_info`; it is bound to that path's Access audience |
 | [ADR 0211](0211-catalog-enrichment-producer.md) | the Catalog Enrichment owner write also has an MCP path |
 | [ADR 0270](0270-canonical-person-search-detail-and-owner-editor-in-admin.md) | "all writes go through the name-review route family, no new write API" now allows the same domain writer to be called from `/mcp/site`; there is still no second writer |
-| [ADR 0061](0061-discovery-observation-index-and-reconsider.md), [ADR 0181](0181-owner-confirmed-group-assign-of-selected-observations.md), [ADR 0207](0207-letterboxd-admissions-coordinated-in-d1-only.md), [ADR 0292](0292-letterboxd-archive-import-is-one-server-side-job.md) | their owner writes also have an MCP path; for 0292 this covers only the steps that need no file upload |
+| [ADR 0214](0214-film-metadata-per-field-provenance.md) | `/mcp/site` is an owner route for film metadata commands: the same writer and `origin = owner_route`, no schema change |
+| [ADR 0061](0061-discovery-observation-index-and-reconsider.md), [ADR 0068](0068-letterboxd-archive-confirmed-apply.md), [ADR 0165](0165-scoped-prediction-recovery-intent.md), [ADR 0181](0181-owner-confirmed-group-assign-of-selected-observations.md), [ADR 0207](0207-letterboxd-admissions-coordinated-in-d1-only.md), [ADR 0273](0273-admin-reads-owning-d1-facts-live-and-by-bounded-reads.md), [ADR 0292](0292-letterboxd-archive-import-is-one-server-side-job.md) | their admin writes also have an MCP path |
 
-One rule covers every MCP write path named above: it keeps a Worker-verified JWT, the configured-owner check, the domain's own gates, compare-and-swap and receipts. The browser route's `Origin`, `X-IPTV-Admin-Action` and content-type conditions guard against cross-site requests from a browser; on MCP they are replaced by the capability conditions above. The browser routes keep them unchanged.
+**General rule.** Any accepted record that says an admin write goes only through its browser route, or requires that route's `Origin`, `X-IPTV-Admin-Action` or content-type checks, keeps that rule for the browser. The same domain writer may also be called from `/mcp/site` after the Worker has verified the JWT and the configured owner, with the domain's own gates, compare-and-swap, receipts and the capability conditions above. Those browser checks guard against cross-site requests; the capability conditions replace them on MCP. The table lists the records found by a search of `docs/adr`; the rule also covers one the search missed. For ADR 0292 this covers only steps that need no file upload.
 
 ## Alternatives considered
 
 - **One endpoint with a smaller list.** Cheapest; the Prediction Tasks would see admin tools. Rejected by the owner.
 - **Two endpoints** (Runner with operators, plus site). One Access application less; the Tasks keep seeing operator tools. Rejected by the owner.
 - **Read and preview only, or a narrow reversible allowlist, for admin writes.** Smaller injection risk; not chosen by the owner.
-- **Time-boxed overlap of old and new names.** Not chosen by the owner.
+- **Time-boxed aliases and overlap of old and new names.** Not chosen by the owner.
 - **Move Predictions into the Worker.** Needs a paid model API, credentials and a new trust boundary; not chosen.
 
 ## Consequences
