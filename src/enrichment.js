@@ -5280,7 +5280,7 @@ if(['POST','PUT'].includes(request.method)){try{body=await request.json();}catch
  if(path==='/api/enrichment/catalog/posters'&&request.method==='POST')return await catalogPosterHydration(env,body);
  if(path==='/api/enrichment/discovery/reconcile'&&request.method==='POST'){
   // AIR-220 / ADR 0034: these routes rewrite the whole ledger and are not archive-aware yet.
-  if(discoveryLedgerMode(env)!=='full'||await env.BUCKET.get(LEDGER_ARCHIVE_POINTER))return json({error:'Discovery ledger is bounded; this route is not archive-aware'},409);
+  if(discoveryLedgerMode(env)!=='full'||await discoveryArchivePresent(env))return json({error:'Discovery ledger is bounded; this route is not archive-aware'},409);
   const pinned=await pinEpg(env);
   let [source,decisions]=await Promise.all([loadJSON(pinned,'epg/discovery-latest.json'),loadJSON(env,'epg/discovery-resolution.json')]);if(!source?.items)return json({error:'No discovery catalog'},409);
   if(source.canonicalizedAt&&source.canonicalizedAt!==decisions?.__canonicalizedAt){[source,decisions]=await Promise.all([loadJSON(env,'epg/discovery-before-canonical.json'),loadJSON(env,'epg/discovery-resolution-before-canonical.json')]);if(!source?.items)return json({error:'Canonicalization backup missing'},409);}
@@ -5293,7 +5293,7 @@ if(['POST','PUT'].includes(request.method)){try{body=await request.json();}catch
  if(path==='/api/enrichment/discovery/resolve'&&request.method==='POST')return await resolveDiscoveryRequest(env,execution,body);
  if(path==='/api/enrichment/discovery/scan'&&request.method==='POST'){
   // AIR-220 / ADR 0034: these routes rewrite the whole ledger and are not archive-aware yet.
-  if(discoveryLedgerMode(env)!=='full'||await env.BUCKET.get(LEDGER_ARCHIVE_POINTER))return json({error:'Discovery ledger is bounded; this route is not archive-aware'},409);
+  if(discoveryLedgerMode(env)!=='full'||await discoveryArchivePresent(env))return json({error:'Discovery ledger is bounded; this route is not archive-aware'},409);
   const pinned=await pinEpg(env);
   const report=await loadJSON(pinned,'programme.json');if(!report?.films)return json({error:'No programme'},409);
   const now=Date.now(),response=await fetch(sourceConfig(env).epg,{signal:AbortSignal.timeout(110000)});if(!response.ok)return json({error:'EPG HTTP '+response.status},502);

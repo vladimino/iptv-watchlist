@@ -389,7 +389,14 @@ export async function eachWithConcurrency(items,concurrency,work){
  if(failure!==null)throw failure;
  return results;
 }
-export async function exportProductionSnapshot({directory,credentials,fetchImpl=fetch,now=()=>new Date(),sleep=defaultSleep,concurrency=1,scope=null}){
+// AIR-1059 / ADR 0034 amendment point 6: after the Discovery archive cutover `current.json` is a tombstone and never changes, so an archive change is
+// detected by the D1 head revision, read by the injected `readArchiveHead` (scripts/r2-snapshot-export-archive-head.mjs). The tombstone is read from the downloaded bytes; before the cutover nothing here differs.
+const ARCHIVE_POINTER_KEY='epg/discovery-archive/v1/current.json',ARCHIVE_TOMBSTONE='retired-d1-head';
+async function archiveTombstoned(directory,entries){
+ const entry=entries.find(item=>item.key===ARCHIVE_POINTER_KEY);if(!entry)return false;
+ try{return JSON.parse(await readFile(path.join(directory,entry.file),'utf8'))?.manifestId===ARCHIVE_TOMBSTONE;}catch{return false;}
+}
+export async function exportProductionSnapshot({directory,credentials,fetchImpl=fetch,now=()=>new Date(),sleep=defaultSleep,concurrency=1,scope=null,readArchiveHead=null}){
  const absolute=outsideRepository(directory);
  const scoped=resolveScope(scope),scopeInfo=describeScope(scoped);
  await mkdir(absolute,{recursive:true,mode:0o700});await mkdir(path.join(absolute,'objects'),{recursive:true,mode:0o700});await mkdir(path.join(absolute,'entries'),{recursive:true,mode:0o700});
@@ -404,6 +411,7 @@ export async function exportProductionSnapshot({directory,credentials,fetchImpl=
  // A NO-GO ends the attempt: its opening listing is discarded so the next attempt lists afresh; verified object checkpoints stay reusable.
  const discardAttempt=async()=>{await rm(path.join(absolute,'pages'),{recursive:true,force:true});await rm(path.join(absolute,'run.json'),{force:true});};
  try{
+  const headBefore=readArchiveHead&&!scoped?await readArchiveHead():null;
   const {objects,pages}=scoped?await listScope(client,scoped):await openingListing(absolute,client);
   const fenceBefore=scoped?await headEtags(client,scoped.fenceKeys):null;
   const entries=[];let resumed=0;
@@ -417,6 +425,12 @@ export async function exportProductionSnapshot({directory,credentials,fetchImpl=
   if(changes.length)reasons.push('inventory_changed');
   if(changes.some(change=>change.reason==='missing_after'))reasons.push('deletion_observed');
   if(!fenced.ok)reasons.push('fence_changed');
+  const headAfter=headBefore?await readArchiveHead():null,tombstoned=!scoped&&await archiveTombstoned(absolute,entries);
+  if(headBefore&&stable(headBefore)!==stable(headAfter))reasons.push('archive_head_changed');
+  if(tombstoned&&!headBefore)reasons.push('archive_head_unverified');
+  // A tombstone without a D1 owner, or a D1 owner without a tombstone, is a cutover in progress: no verified cut.
+  if(headBefore&&(headAfter.state==='held'||(headAfter.state==='d1')!==tombstoned))reasons.push('archive_head_not_owned');
+  if(headBefore)fenced.archiveHead={opening:headBefore,closing:headAfter};
   const status=reasons.length?STATUS_NO_GO:STATUS_CONSISTENT;
   const manifest={...manifestFor(entries,pages,startedAt,now().toISOString(),changes),sourceSiteId:null,sourceOrigin:null,source,status,noGoReasons:reasons,consistencyNote:scoped?'Scoped cut of the Predictions auxiliary state: a verified cut only when every object of the scope is the listed version, the closing inventory of the scope equals the opening one, and the scope fence keys kept their ETags; objects outside the scope are not part of the proof. Not an atomic cut with D1 and not a proof about a write that lands after the closing inventory.':'Paged R2 listings are not an atomic snapshot. This manifest is a verified cut only when every object is the listed version, the closing listing equals the opening listing, and the fence objects kept their ETags; otherwise it is an explicit NO-GO and must not be imported.',fence:fenced,baselineIdentity:identity,...(scoped?{scope:scoped}:{})};
   await atomicJson(path.join(absolute,'manifest.json'),manifest);

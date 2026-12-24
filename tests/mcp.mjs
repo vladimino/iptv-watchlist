@@ -78,7 +78,7 @@ assert.deepEqual(await result(rpc(6,'ping')),{});
 
 // Tool discovery keeps the probe read-only. Domain tools are covered in tests/mcp-tools.mjs.
 const {tools}=await result(rpc(7,'tools/list'));
-assert.deepEqual(tools.map(tool=>tool.name),['probe_read','feature_flags','epg_status','epg_pipeline_status','enrichment_schema','enrichment_profile','enrichment_runner','enrichment_queue','enrichment_status','prediction_queue_overview','prediction_film_diagnostics','prediction_batch_validate','prediction_pending','film_localization_diagnose','prediction_batch_manifest','ratings_sync_status','prediction_batch_start','prediction_batch_submit','prediction_batch_hold','prediction_heartbeat','prediction_complete','discovery_workflow_rollover','epg_workflow_rollover','watchlist_membership_operator','producer_chain_operator','person_search_index_operator']);
+assert.deepEqual(tools.map(tool=>tool.name),['probe_read','feature_flags','epg_status','epg_pipeline_status','enrichment_schema','enrichment_profile','enrichment_runner','enrichment_queue','enrichment_status','prediction_queue_overview','prediction_film_diagnostics','prediction_batch_validate','prediction_pending','film_localization_diagnose','prediction_batch_manifest','ratings_sync_status','prediction_batch_start','prediction_batch_submit','prediction_batch_hold','prediction_heartbeat','prediction_complete','discovery_workflow_rollover','epg_workflow_rollover','watchlist_membership_operator','producer_chain_operator','person_search_index_operator','discovery_archive_head_operator']);
 for(const tool of tools.filter(tool=>tool.name==='probe_read')){
  assert.equal(tool.inputSchema.type,'object');assert.equal(tool.inputSchema.additionalProperties,false);
  assert.deepEqual(tool.annotations,{readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false});
@@ -238,6 +238,19 @@ assert.equal((await result(rpc(42,'tools/call',{name:'person_search_index_operat
 assert.equal(personIndexCalls,1,'a valid owner assertion reaches it');
 delete context.handlePersonSearchIndexOperatorTool;
 assert.match((await result(rpc(43,'tools/call',{name:'person_search_index_operator',arguments:{mode:'status'}}))).content[0].text,/unavailable/);
+// AIR-1059: the owner-only Discovery archive head operator sits behind the same Access gate.
+let archiveHeadCalls=0;context.handleDiscoveryArchiveHeadOperatorTool=async()=>{archiveHeadCalls++;return {status:200,body:{ok:true}};};
+for(const [label,options] of denied){
+ response=await mcp(rpc(44,'tools/call',{name:'discovery_archive_head_operator',arguments:{mode:'apply',confirmGo:true,requestId:'request-1'}}),options);
+ assert.equal(response.status,403,'archive head operator '+label);
+}
+for(const foreign of [{sql:'select 1'},{manifestId:'x'},{state:'d1'}])
+ assert.equal((await result(rpc(45,'tools/call',{name:'discovery_archive_head_operator',arguments:{mode:'status',...foreign}}))).isError,true);
+assert.equal(archiveHeadCalls,0);
+assert.equal((await result(rpc(46,'tools/call',{name:'discovery_archive_head_operator',arguments:{}}))).structuredContent.ok,true);
+assert.equal(archiveHeadCalls,1);
+delete context.handleDiscoveryArchiveHeadOperatorTool;
+assert.match((await result(rpc(47,'tools/call',{name:'discovery_archive_head_operator',arguments:{mode:'status'}}))).content[0].text,/unavailable/);
 assert.deepEqual(await result(rpc(28,'ping'),{jwt:await accessJwt({claims:{aud:AUD}})}),{});
 assert.deepEqual(await result(rpc(29,'ping'),{jwt:await accessJwt({claims:{exp:now-30}})}),{});
 assert.deepEqual(await result(rpc(30,'ping'),{environment:{...env,MCP_ACCESS_TEAM_DOMAIN:TEAM+'/'}}),{});

@@ -1259,6 +1259,14 @@ export const FILES={
  "discovery-archive-head-contract.mjs": {
   "suite": "core"
  },
+ "discovery-archive-head-writer.mjs": {
+  "suite": "core",
+  "note": "AIR-1059. The writer, the 409 guards and the owner operator by archive_head_state: r2 and absent columns unchanged, cutover steps, CAS, lost response, replay, race, held, old-writer exclusion."
+ },
+ "r2-snapshot-export-archive-head.mjs": {
+  "suite": "core",
+  "note": "AIR-1059. The snapshot fence follows the D1 archive head revision after the cutover."
+ },
  "discovery-archive-fail-closed.mjs": {
   "suite": "core"
  },
