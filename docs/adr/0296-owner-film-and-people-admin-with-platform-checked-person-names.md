@@ -1,11 +1,12 @@
 # ADR 0296: Admin splits into Films and People, and the platform checks Russian Person names so that only doubts reach the owner
 
 **Status:** Accepted  
-**Original decision date:** 2026-12-24 (Product Owner). Selected option: accepted with the built-in Workers AI check, a pilot without writes first, «Это не тот фильм» designed separately, and a Person card without key reject, record split and name variant  
+**Original decision date:** 2026-12-24 (Product Owner). Selected option: accepted with the built-in Workers AI check, a pilot without writes first, «Это не тот фильм» designed separately, a Person card without key reject, record split and name variant, and name doubts shown only for important People  
 **Recorded at:** 2026-12-24  
-**Approval source:** [Product Owner decisions, recorded by the Controller](https://github.com/vladimino/iptv-watchlist/pull/2199#issuecomment-8046900185), 2026-12-24  
+**Approval source:** [Product Owner decisions, recorded by the Controller](https://github.com/vladimino/iptv-watchlist/pull/2199#issuecomment-8046900185) and [the later decision «only important people»](https://github.com/vladimino/iptv-watchlist/pull/2199#issuecomment-8047663275), both 2026-12-24  
 **Related work:** [AIR-1109](https://trello.com/c/Y5F3oQO2)  
-**Supersedes:** None. It amends [ADR 0270](0270-canonical-person-search-detail-and-owner-editor-in-admin.md) decision 6 for the Admin page only: the confirmation of the name command (decision 6 below) and the actions the Person card offers (decision 7 below).  
+**Supersedes:** None  
+**Amends:** [ADR 0270](0270-canonical-person-search-detail-and-owner-editor-in-admin.md) decision 6 for the Admin page only (decisions 6 and 7 below), and [ADR 0273](0273-admin-reads-owning-d1-facts-live-and-by-bounded-reads.md) choice P1 and its queues for the Films and People screens (decision 1 below)  
 **Superseded by:** None
 
 ## Context
@@ -16,16 +17,28 @@ One read of the programme population on 2026-12-24 counted 398 Films (2 without 
 
 Existing parts: the film title review route; the canonical Person owner editor with no-write preview, confirmed write, merge and exact undo (ADR 0270); a Workers AI binding already used to transliterate missing names (`src/person-enrichment-ai.js`, ADR 0236 section 7); the Person enrichment executor (ADR 0290); the Person term index (`person_search_term`, ADR 0270).
 
+## Who decided what
+
+**Owner decisions** (the two Approval source records): the Admin split shown in the accepted mockup; the check by built-in Workers AI in which doubts reach the owner; a pilot without writes first; «Это не тот фильм» designed separately; the Person card without key reject, record split and name variant; name doubts shown only for directors and lead actors of the programme, with other names left as they are.
+
+**Engineering choices, not owner decisions:** the definition of "lead actor"; who is sent to the models; the model ids and their settings, the input rule, the voice order, the self-confirmation and equality rules, batching, retries and limits (decision 2). Decisions 4 to 6 are design behind the accepted mockup; the owner was not asked about each of them. The first owner record says "the rule is decision 2": it was written before the pilot, and decision 2 has been revised since by engineering ([note](https://github.com/vladimino/iptv-watchlist/pull/2199#issuecomment-8047403156)). Its summary "a disagreement goes to the owner" is not literal: see "When a name is confirmed" below.
+
 ## Decision
 
 1. **Two sections.** «Фильмы» and «Люди» replace «Каталог». Each has its own search over the whole catalogue and problem lists over the programme only. Films: one list, "no Russian title". People: "doubtful names", "no Russian name", "possible duplicates" and the progress "checked N of M". The draft-localization queues, the prediction queues, the population switch, reason codes and ids leave these screens. The read APIs and their queue codes are unchanged.
-2. **The name check runs in the Worker on Workers AI**, as a bounded step of the existing Person enrichment executor. Revised after the pilot of 2026-12-24 (see Evidence):
+   - **Amendment of ADR 0273.** Its choice P1 (programme by default with an explicit "all catalogue" filter, with uncounted all-catalogue queues that open) no longer applies to these two screens: they have no filter and no all-catalogue queue, and they show none of the identity, metadata, external-id or prediction queues. Those queues and the all-catalogue population remain only in the read API; no Admin screen for them is planned here. Data Health is not changed. The owner was not asked about replacing P1 as such; they accepted a mockup without the switch.
+   - **Important People** (the owner's limit on name doubts). Every director of a programme Film, and its lead actors. *Engineering:* a lead actor is one of the first three distinct actors billed on at least one programme Film, in the order the programme People cut already uses. "Doubtful names" and "checked N of M" count only these People. "No Russian name" and "possible duplicates" stay over all programme People: the owner's limit was about doubts.
+2. **The name check runs in the Worker on Workers AI.** *Everything in this decision is an engineering choice*, revised after the pilot of 2026-12-24 (see Evidence).
+   - **Who is checked.** Only important People (decision 1) without an owner name. Others are not sent to a model: their verdict would be shown nowhere and would change nothing. This narrows the earlier request to check all names to the names whose doubts the owner will see.
+   - **Where and switches.** A bounded step of the Person lane, run by whichever owner does Person work: the Film drain by default, or the Person enrichment executor when the owner selector row says `executor` (ADR 0290 amendment; off by default). It runs only while Catalog Enrichment is not paused, the `person` scope is activated and enabled, and its own switch, off by default, is on.
    - **Input.** A `name` alias of a member record that is not Cyrillic. An alias of type `aka` is used only when it is Latin and no other type gives an input. A Person without such an input is not sent and is a doubt without a proposal. The model never sees the current Russian name, so the answer is independent. Film credits are not added to the prompt.
-   - **First voice:** `@cf/deepseek-ai/deepseek-v4.1-flash-1214`. A usable answer equal to the current name is agreed.
-   - **Second voice:** otherwise `@cf/google/gemma-4-26b-a4b-it` is asked; an answer equal to the current name is agreed.
+   - **First voice:** `@cf/deepseek-ai/deepseek-v4.1-flash-1214` with `reasoning_effort: "none"`, as in the pilot (its default is `high`). **Second voice:** `@cf/google/gemma-4-26b-a4b-it` with `chat_template_kwargs.enable_thinking: false`, asked only when the first did not confirm.
+   - **When a name is confirmed.** One blind model whose usable answer equals the current name confirms it. So a first voice that agrees confirms alone, and if the two voices differ but the second equals the current name, the name is confirmed and the owner sees nothing. Only when no asked voice equals the current name is it a doubt, carrying the first voice's proposal, else the second's, else none.
    - **No self-confirmation.** A model never confirms a current name that it wrote itself. For a name written by gemma, `@cf/qwen/qwen3.8-27b` takes its place, and only when the first voice gave no usable answer: a usable different answer of the first voice stays a doubt.
    - **Equality** ignores letter case, `ё`/`е`, hyphens and spaces, periods, commas and apostrophes, and reads «младший» as «мл.» and «старший» as «ст.». Spelling variants of a transliteration are not equal.
-   - Anything else is a doubt carrying the first voice's proposal, else the second's, or none when there is no usable answer. A Person with an owner name is already checked and is not sent.
+   - **Usable answer:** an entry accepted by the existing `validateBatch` rules (the requested id in its position, a Cyrillic name of the accepted shape, confidence `high`). A readable null, low-confidence or invalid entry is that voice's answer, "not usable", and is not asked again.
+   - **Failures are not verdicts.** A thrown call (transport, quota, rate limit, a retired or missing model) writes no verdict, counts no attempt and is retried with backoff, so a retired model turns nobody into a doubt. A broken or incomplete response writes no verdict either and is bounded as in the AIR-1003 caps of ADR 0236: 5 readable responses that leave the Person out, or 20 broken responses to a request for that Person alone; after that this voice has no usable answer.
+   - **Rate and batches.** At most 20 requests a minute per model (the published default for the first voice under standard Workers AI billing), 20 names a request as in the pilot.
 
    A replacement of a model is measured on the pilot sample before it is used.
 3. **A verdict is not a name.** The check never changes the displayed name and never gains owner or reviewed authority. «Принять» and «Своё» write an owner name through the existing owner editor; «Оставить» writes the current name as an owner decision, which also protects it from later automatic changes.
@@ -43,15 +56,17 @@ Existing parts: the film title review route; the canonical Person owner editor w
 - **Give the model the films of the Person.** Measured on the pilot sample: the change in doubts was within a few names of 200 for every model. Not chosen.
 - **gemma first, qwen for disagreements** (the rule first accepted here). It confirmed names gemma had written itself and left a wrong name among the confirmed. Replaced by decision 2.
 - **Any one of three models may confirm.** Fewer doubts, but a wrong name was confirmed in the pilot. Not chosen.
-- **Treat provisional names from external sources as checked.** Cheapest; rejected by the owner, who asked for all names to be checked.
+- **Treat provisional names from external sources as checked.** Cheapest; rejected by the owner, who asked for all names to be checked. The later decision limits which doubts are shown, not the need to check those names.
+- **Check every programme Person although only important ones are shown.** About 3,300 names instead of about 1,260, with verdicts nobody sees. Not chosen.
 - **Store duplicate candidates in a table.** Not needed while the term index can answer on read.
 
 ## Consequences
 
-- The owner works two short lists instead of about 1,900 rows. The size of the doubt list is unknown until a pilot measures it.
+- The owner works queues instead of about 1,900 rows.
 - A wrong name that both the source and the model spell the same way is confirmed without the owner.
-- The pilot extrapolates to about 950 doubts for the whole programme (roughly 750 to 1,150), which is more than a short list; the screen must be usable as a queue worked over time.
-- A full pass is estimated below 1 USD (about 0.15 USD from the neurons of the pilot). Later passes cover only new People and changed names.
+- Important People are 1,263 of about 3,300 (428 directors plus lead actors; production read of 2026-12-24). The doubt queue is estimated at about 330 (roughly 200 to 450): 20 doubts among the 76 important People of the pilot sample. It is still a queue worked over time, not a short list. With the first one or first five billed actors the People counted would be 714 or 1,819.
+- A wrong name of an actor outside the first three billed is neither checked nor shown.
+- A full pass is estimated at about 0.06 USD (from the neurons of the pilot, scaled to important People). Later passes cover only newly important People and changed names.
 - The first voice is a dated model that the pricing table of the enrichment code does not list yet; the implementation adds it.
 - A pilot on a sample precedes activation ([AIR-1114](https://trello.com/c/gBddxP0s)). The owner allowed it on about 200 names: paid model calls, no write to the database or the site.
 
@@ -65,9 +80,9 @@ The screens are reversible by reverting code. The migration adds tables only; it
 
 ## Evidence
 
-- **Original decision:** Accepted 2026-12-24 ([decision record](https://github.com/vladimino/iptv-watchlist/pull/2199#issuecomment-8046900185)); the accepted mockup is referenced by [AIR-1109](https://trello.com/c/Y5F3oQO2).
+- **Original decision:** Accepted 2026-12-24 ([decision record](https://github.com/vladimino/iptv-watchlist/pull/2199#issuecomment-8046900185), [later decision](https://github.com/vladimino/iptv-watchlist/pull/2199#issuecomment-8047663275)); the accepted mockup is referenced by [AIR-1109](https://trello.com/c/Y5F3oQO2).
 - **Implementation:** not started.
-- **Dated verification:** the counts in Context come from one read-only Admin overview read on 2026-12-24; no evidence file.
+- **Dated verification:** the counts in Context come from one read-only Admin overview read on 2026-12-24; the important-People counts from a read-only D1 query of the published programme the same day; no evidence file.
 - **Pilot, 2026-12-24:** 200 programme People, read-only D1 reads and Workers AI calls, aggregates only. First rule: 59 doubts; of 11 current names judged wrong or missing and 7 judged questionable, 5 were confirmed. Decision 2 as revised: 58 doubts (29%), all 18 among them, none confirmed. The judgement was made without reference sources by the agent that ran the pilot, and the rule was chosen among variants on the same sample, so the figures are optimistic for new names.
 - **Uncertainty:** errors among confirmed names that the judgement missed, behaviour on names outside the pilot sample, the lifetime of the dated first-voice model, the read cost of the duplicate query.
 
