@@ -4,7 +4,7 @@
 **Original decision date:** 2026-12-24
 **Recorded at:** 2026-12-24
 **Approval source:** pending. The owner asked in chat on 2026-12-24 to put all the remaining name-link Films at the front of the queue and let credits wait; the Delivery Controller records the decision on the PR.
-**Related work:** [AIR-1013](https://trello.com/c/AIR-1013)
+**Related work:** [AIR-1013](https://trello.com/c/v0KwICCg)
 **Supersedes:** None. It temporarily amends points 2 and 4 of [ADR 0282](0282-films-without-core-go-before-all-other-film-work.md).
 **Superseded by:** None
 
