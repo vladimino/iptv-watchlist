@@ -221,13 +221,11 @@ for(const before of [[],[ITEM]]){
  for(const code of ['card(film)','findsCard({...film,canonicalIdentity:"tmdb:603"})','filmActions(film)'])assert.match(vm.runInContext(code,ctx),/class="anticipated-button"/,code);
  assert.doesNotMatch(vm.runInContext('filmActions(film)',ctx),/anticipated-note|<p /,'the Film page has no date line');
  assert.match(vm.runInContext('filmActions({...film,catalogOnly:true,catalogRoute:true})',ctx),/class="anticipated-button"/,'a catalog Film has the bell too');
- // ADR 0285 amendment 1 (AIR-1067): the «Программа» card has the same bell, written by the canonical film.id; a card without Film facts has none.
+ // ADR 0285 amendment 2: the «Программа» card has no bell; the «Особо жду» filter stays.
  Object.assign(ctx,{window:{location:{href:'https://iptv.local/guide'}},show:{start:Date.UTC(2026,11,23,9),end:null,channelId:'c1',channelName:'One',runtime:100,basis:null,matchReason:null},
   data:{state:'ok',filmId:'film:tmdb:603',title:'Матрица',links:{state:'present',tmdbId:'603'},credits:{state:'absent'}}});
  const guide=vm.runInContext('guideCard(data,show,show.start)',ctx);
- assert.match(guide,/data-anticipated="film:tmdb:603 tmdb_603"/);
- assert.equal((guide.match(/class="anticipated-button"/g)||[]).length,1);
- for(const code of ['guideCard(null,show,show.start)',"guideCard({state:'unavailable'},show,show.start)"])assert.doesNotMatch(vm.runInContext(code,ctx),/anticipated/,code);
+ assert.doesNotMatch(guide,/anticipated/,'ADR 0285 amendment 2: a show already in the programme needs no bell');
 }
 // The guide keeps its filter when a channel is chosen on it; a link from another screen starts without it.
 {

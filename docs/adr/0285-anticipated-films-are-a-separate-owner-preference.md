@@ -6,6 +6,7 @@
 **Approval source:** [Product Owner decision](https://github.com/vladimino/iptv-watchlist/pull/2027#issuecomment-7998864314) (2026-12-23; option as recorded at `908f059d`)  
 **Amendment 1:** Accepted 2026-12-23 (AIR-1067); [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2067#issuecomment-8008977149); see [Amendment 1](#amendment-1-2026-12-23-the-bell-and-the-filter-are-also-on-программа)  
 **Amendment 2:** Accepted 2026-12-23 (AIR-1066); [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2073#issuecomment-8009989816); see [Amendment 2](#amendment-2-2026-12-23-a-bell-click-that-changes-the-subscription-publishes-an-event)  
+**Amendment 3:** Accepted 2026-12-24 (AIR-1044); [Approval source](PENDING_APPROVAL); see [Amendment 3](#amendment-3-2026-12-24-no-bell-on-the-программа-cards)  
 **Related work:** [AIR-1011](https://trello.com/c/w37bpych); [AIR-1012](https://trello.com/c/FnrrjF0f) (reads the contract defined here); [ADR 0246](0246-personal-facts-are-d1-native-relational-facts-by-film-id.md) (viewing and fact authority)  
 **Supersedes:** None. Amended on 2026-12-23 by the [Film page amendment](#amendment-3-2026-12-23-the-film-page-controls-are-icons) (Film page presentation of the bell and the «Начал просмотр» control only).  
 **Superseded by:** None
@@ -274,6 +275,12 @@ AIR-1012 reads the predicate of decision 2.
 
 **Film relationship.** The reference carries no `event_ref.film_id`: its foreign key would refuse deleting a merged Film, while decision 5 moves the subscription. The canonical id is stored in the Event details (`filmId`).
 
+
+## Amendment 3 (2026-12-24): no bell on the «Программа» cards
+
+**Status:** Accepted 2026-12-24. [Approval source](PENDING_APPROVAL). Card: [AIR-1044](https://trello.com/c/UWepTRcF).
+
+Product Owner decision: the «Программа» cards have no «Особо жду» bell, because a show there is already in the programme and the bell is for waiting until a catalog Film appears in it. This replaces that part of Amendment 1. The «Особо жду» filter of «Программа», the bell on programme cards, Finds cards and the Film page, the relation, predicate, API and schema are unchanged.
 ## Amendment 3 (2026-12-23): the Film page controls are icons
 
 **Status:** Accepted.  

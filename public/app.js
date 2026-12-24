@@ -2035,20 +2035,20 @@ function card(film){
   tail:`<div class="screenings">${state.period!=='soon'?group(film,'archive'):''}${state.period!=='archive'?group(film,'future'):''}</div>${!periodShows(film,'all').length?'<p class="archive-only">Нет показов в текущем окне программы</p>':''}${filmSupportsStarted(film)?startedButton(film):''}${bellHTML(film)}`});
 }
 // One show of the guide: the time column. A status is said only for the show on air (ADR 0288); an estimated end is marked «≈».
-function guideTimeColumn(show,runtime,now,over=false){
+function guideTimeColumn(show,runtime,now){
  const lib=availabilityLib(),info=lib?lib.showPhase({start:show.start,end:show.end},now,{runtimeMinutes:runtime}):{phase:'unknown',end:null};
  const time=madridStamp(show.start,{hour:'2-digit',minute:'2-digit'}),live=info.phase==='on_air'&&info.end!==null;
  const hint=show.basis==='title_duration'?`<span class="match-hint" title="${escapeHTML(matchHintText(show.matchReason))}" aria-label="${escapeHTML(matchHintText(show.matchReason))}"> ≈</span>`:'';
  const status=live?`<p class="guide-status">В эфире · запись ≈ ${madridStamp(info.end,{hour:'2-digit',minute:'2-digit'})}</p><div class="guide-progress" data-guide-progress data-start="${show.start}" data-end="${info.end}"><i></i></div>`:'';
- // With no known end a started show is not dimmed until a later show of the channel has begun.
- const past=show.start<=now&&(info.phase!=='unknown'||over);
- return {kind:live?'is-live':past?'is-past':'is-future',html:`<time class="guide-time" datetime="${new Date(show.start).toISOString()}">${time}</time>${hint}${status}`};
+ // A started show is in the archive (bright); one that has not started is dimmed. Until it ends, on air included, it carries the hourglass of «Скоро».
+ const future=show.start>now,soon=future?'Скоро: показ ещё не начался':live?'Скоро: показ ещё идёт':'';
+ return {kind:live?'is-live':future?'is-future':'is-past',soon:soon?soonMark(soon):'',html:`<time class="guide-time" datetime="${new Date(show.start).toISOString()}">${time}</time>${hint}${status}`};
 }
 // The compact card of one show from the card facts of GET /api/guide/cards (ADR 0288). `card` is null while it is read; an unread section is named,
 // never drawn as none, except the forecast, which the card only shows when it exists.
-function guideCard(data,show,now,over){
- const column=guideTimeColumn(show,data?.runtime??show.runtime,now,over);
- const article=(classes,id,body,action='')=>`<article class="movie-card guide-card ${column.kind}${classes}"${id?` data-film-id="${escapeHTML(id)}"`:''}><div class="guide-when">${column.html}${action?`<div class="guide-actions">${action}</div>`:''}</div>${body}</article>`;
+function guideCard(data,show,now){
+ const column=guideTimeColumn(show,data?.runtime??show.runtime,now);
+ const article=(classes,id,body,action='')=>`<article class="movie-card guide-card ${column.kind}${classes}"${id?` data-film-id="${escapeHTML(id)}"`:''}>${column.soon}<div class="guide-when">${column.html}${action?`<div class="guide-actions">${action}</div>`:''}</div>${body}</article>`;
  if(!data)return article(' guide-skeleton','','<div class="guide-body"></div>');
  if(data.state==='unavailable'||!data.filmId)return article('','','<div class="guide-body"><p class="guide-missing">Данные о фильме сейчас недоступны</p></div>');
  const prediction=data.prediction?.state==='present'?data.prediction.value:null,actual=data.personal?.state==='present'?data.personal.rating??null:null;
@@ -2071,10 +2071,10 @@ function guideCard(data,show,now,over){
  const text=String(film.synopsis).trim();
  const people=[[namedCredits(film.directors),'directors','Режиссёр','Режиссёры'],[namedCredits(film.actors),'actors','В ролях','В ролях']].filter(([list])=>list.length)
   .map(([list,key,one,many])=>`<span class="credit-label">${list.length>1?many:one}</span> ${creditLinks(list,key,false)}`).join(' · ');
- const body=`<div class="guide-body">${mine?`<div class="guide-mine">${mine}</div>`:''}<div class="guide-title"><h3><a class="film-open" href="${escapeHTML(href)}" data-film-id="${escapeHTML(film.id)}">${filmTitleHTML(film)}</a></h3>${letterboxdLink(film,{catalog:!!film.catalogOnly})}<span class="guide-facts">${escapeHTML(facts)}</span>${scores}${moodTags(film,item)}</div>`
+ const body=`<div class="guide-body">${mine?`<div class="guide-mine">${mine}</div>`:''}<div class="guide-title"><h3><a class="film-open" href="${escapeHTML(href)}" data-film-id="${escapeHTML(film.id)}">${view.note==='оригинальное название'?escapeHTML(view.text):filmTitleHTML(film)}</a></h3>${letterboxdLink(film,{catalog:!!film.catalogOnly})}<span class="guide-facts">${escapeHTML(facts)}</span>${scores}${moodTags(film,item)}</div>`
   +`${text?`<p class="guide-synopsis">${escapeHTML(text)}</p>`:''}${people?`<p class="guide-people">${people}</p>`:''}${notes.map(note=>`<p class="guide-missing">${escapeHTML(note)}</p>`).join('')}`
   +`${text||people?'<button type="button" class="guide-expand" data-guide-more aria-expanded="false">Ещё</button>':''}</div>`;
- return article(`${started&&startedIds.has(started)?' is-started':''}`,film.id,poster+body,(started?startedButton({id:started,title:film.title,original:film.original,titleState:film.titleState}):'')+bellHTML(film));
+ return article(`${started&&startedIds.has(started)?' is-started':''}`,film.id,poster+body,started?startedButton({id:started,title:film.title,original:film.original,titleState:film.titleState}):'');
 }
 function onGuideClick(event){
  const personLink=event.target.closest?.('a[data-person-link]');
@@ -2308,11 +2308,15 @@ function soonTail(avail){
 // `.finds-poster`, `.film-similar-poster`, `#film-poster`).
 let soonTickAt=null,soonTimer=null,soonArmedAt=null;
 function noteSoonTick(at){if(Number.isFinite(at)&&(soonTickAt===null||at<soonTickAt))soonTickAt=at;}
+// The hourglass of «Скоро»: not in the archive yet.
+function soonMark(label){
+ return `<span class="soon-badge" role="img" aria-label="${escapeHTML(label)}" title="${escapeHTML(label)}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h12M6 21h12M7 3c0 5 3 6 5 9-2 3-5 4-5 9M17 3c0 5-3 6-5 9 2 3 5 4 5 9"/></svg></span>`;
+}
 function soonBadge(film,{now=viewingClock(),shows=film?.shows}={}){
  const avail=filmAvail(film,now,shows);if(!avail||avail.state!=='soon')return '';
  noteSoonTick(avail.appearsAt);
  const label=`Скоро: ${soonTail(avail)}`;
- return `<span class="soon-badge" role="img" aria-label="${escapeHTML(label)}" title="${escapeHTML(label)}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h12M6 21h12M7 3c0 5 3 6 5 9-2 3-5 4-5 9M17 3c0 5-3 6-5 9 2 3 5 4 5 9"/></svg></span>`;
+ return soonMark(label);
 }
 function posterFrame(poster,badge){return badge?`<div class="poster-frame">${badge}${poster}</div>`:poster;}
 // A live page re-renders at the next moment a hourglass should disappear, with no request; a fixed view clock never changes state, so it arms nothing.

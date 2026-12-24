@@ -97,8 +97,7 @@ const GuideModel = (() => {
     return {view: viewOf(list, Math.min(from, at), Math.max(to, at + 1)), anchor: keyOf(list[at])};
   }
   // A bell patches its own element in place (anticipated.js), so its state is no part of what makes a card another card.
-  const blockIdentity = html => html.replace(/(<span class="anticipated[ "][^>]*>)[\s\S]*?<\/span><\/span>/g, '$1');
-  return {blockIdentity, effective, matching, REFRESH_MS, ARCHIVE_MS, PAGE, VIEW_MAX, nextAt, settle, compare, keyOf, idOf, flatten, alive, byChannel, range, initialView, extendLater, extendEarlier, reanchor};
+  return {effective, matching, REFRESH_MS, ARCHIVE_MS, PAGE, VIEW_MAX, nextAt, settle, compare, keyOf, idOf, flatten, alive, byChannel, range, initialView, extendLater, extendEarlier, reanchor};
 })();
 
 const GuidePage = (() => {
@@ -251,7 +250,7 @@ const GuidePage = (() => {
     let cursor = container.firstElementChild;
     for (const [key, html] of blocks) {
       let node = old.get(key);
-      const identity = M.blockIdentity(html);
+      const identity = html;
       if (!node || node.guideHtml !== identity) {
         const template = document.createElement('template');
         template.innerHTML = html;
@@ -425,8 +424,6 @@ const GuidePage = (() => {
     if (!current.length) return [...blocks, block('empty', `<p class="guide-empty">${partial() ? 'Показы неизвестны: расписание неполное' : 'В этом окне нет известных показов фильмов' + (channel ? ' на этом канале' : '')}</p>`), note('horizon-end', HORIZON + '.')];
     blocks.push(from === 0 && noPast ? note('no-past', HEAD_NOTE) : more('earlier', 'data-guide-earlier', 'Более ранние'));
     let day = null;
-    // The start of the latest film show of the channel that has begun: whatever started before it is over.
-    const latest = whole().reduce((max, show) => show.start <= time ? Math.max(max, show.start) : max, 0);
     for (let i = from; i < to; i++) {
       const show = current[i], key = M.idOf(show);
       if (dayKey(show.start) !== day) {
@@ -434,7 +431,7 @@ const GuidePage = (() => {
         blocks.push(block('day' + day, `<h3 class="guide-day"><span>${escape(capital(madrid(show.start, {weekday: 'long', day: 'numeric', month: 'long'})))}</span></h3>`));
       }
       const card = cards.get(show.filmId) || stale.get(show.filmId) || null;
-      blocks.push(block(key, `<div class="guide-item" data-key="${escape(key)}" data-start="${show.start}" data-channel-id="${escape(show.channelId)}" data-film-id="${escape(show.filmId)}">${hooks.card(card, show, time, show.start < latest)}</div>`));
+      blocks.push(block(key, `<div class="guide-item" data-key="${escape(key)}" data-start="${show.start}" data-channel-id="${escape(show.channelId)}" data-film-id="${escape(show.filmId)}">${hooks.card(card, show, time)}</div>`));
     }
     blocks.push(more('later', 'data-guide-later', 'Более поздние'));
     if (to === current.length) blocks.push(note('horizon-end', 'Позже показы пока не известны. ' + HORIZON + '.'));

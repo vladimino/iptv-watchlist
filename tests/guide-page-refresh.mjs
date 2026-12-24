@@ -133,10 +133,10 @@ await advance(10 * MINUTE);
 assert.equal(fresh.querySelector('.guide-channel-name').textContent, '');
 GuidePage.hide();
 
-// A show with no known end is dimmed only once a later show of the channel has begun.
+// A show that has started is in the archive (bright); one that has not is dimmed. The hourglass of «Скоро» stays until it ends.
 const source = fs.readFileSync('public/app.js', 'utf8'), from = source.indexOf('function guideTimeColumn');
-const column = new Function('availabilityLib', 'madridStamp', 'escapeHTML', source.slice(from, source.indexOf('\n}\n', from) + 2) + '\nreturn guideTimeColumn;')(
-  () => ({showPhase: (show, now) => ({phase: show.start > now ? 'future' : 'unknown', end: null})}), () => '00:00', String);
-const open0 = {start: 1000, end: null};
-assert.deepEqual([column(open0, null, 2000, false).kind, column(open0, null, 2000, true).kind, column(open0, null, 500, false).kind], ['is-future', 'is-past', 'is-future']);
-console.log('Guide page refresh: 10-minute read while visible, none while hidden or off screen, no overlap, failed reads, restored filters and unknown end passed');
+const column = new Function('availabilityLib', 'madridStamp', 'escapeHTML', 'soonMark', source.slice(from, source.indexOf('\n}\n', from) + 2) + '\nreturn guideTimeColumn;')(
+  () => ({showPhase: (show, now) => ({phase: show.start > now ? 'future' : show.end > now ? 'on_air' : 'ended', end: show.end})}), () => '00:00', String, label => label);
+const at = now => {const {kind, soon} = column({start: 1000, end: 3000}, null, now); return [kind, Boolean(soon)];};
+assert.deepEqual([at(500), at(2000), at(4000)], [['is-future', true], ['is-live', true], ['is-past', false]]);
+console.log('Guide page refresh: 10-minute read while visible, none while hidden or off screen, no overlap, failed reads, restored filters and archive state passed');
