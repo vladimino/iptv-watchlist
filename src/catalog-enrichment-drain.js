@@ -13,7 +13,7 @@ import {AVAILABILITY_PRIORITY_PAGE,availabilityPriorityFacts,openAvailabilityPri
 import {reportTick,admissionOpen} from './catalog-enrichment-episode-d1.js';
 import {processFilm,CODE_VERSION} from './catalog-enrichment-producer.js';
 import {scopeOn as personScopeOn,consumeSignals as consumePersonSignals,consumeDemoted as consumeDemotedSignals,peekDue as peekPersonDue,settleNameReceipts as settlePersonReceipts,runUnit as runPersonUnit,unitKey as personUnitKey,aiPage as personAiPage,runAi as runPersonAi} from './person-enrichment-lane.js';
-import {readAiCursor,writeAiCursor,AI_REST_MS,demotedIds,demotedWork,rearmRechecks as rearmPersonRechecks,nextWake as nextPersonWake,hasRunnable as hasPersonRunnable,metrics as personMetrics,claimMetrics as claimPersonMetrics} from './person-enrichment-store.js';
+import {readAiCursor,writeAiCursor,AI_REST_MS,demotedIds,demotedWork,mootSignals as mootPersonSignals,rearmRechecks as rearmPersonRechecks,nextWake as nextPersonWake,hasRunnable as hasPersonRunnable,metrics as personMetrics,claimMetrics as claimPersonMetrics} from './person-enrichment-store.js';
 import {nextLane,pickInLane} from './person-enrichment-plan.js';
 import {priorityWork as priorityPersonWork} from './person-enrichment-priority.js';
 import {initPersonTick,tallyPersonUnit,tallyPersonAi} from './person-enrichment-counters.js';
@@ -853,7 +853,7 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
      counts.personSignals+=signals;consumed+=signals;
      // one bounded settlement pass of the name receipts per run (a lost acknowledgment or a restart leaves them pending)
      personStage='maintenance';
-     if(!receiptsSettled&&room()){receiptsSettled=true;try{counts.personSettled+=await settlePersonReceipts(env,{now:clock()});}catch{counts.personErrors++;/* a settlement failure never blocks the units: they are re-driven by their own state */}}
+     if(!receiptsSettled&&room()){receiptsSettled=true;try{await mootPersonSignals(env,{generation,leaseId,now:clock(),limit:50});}catch{counts.personErrors++;/* signals of merged-away Persons stay for the next run */}try{counts.personSettled+=await settlePersonReceipts(env,{now:clock()});}catch{counts.personErrors++;/* a settlement failure never blocks the units: they are re-driven by their own state */}}
      if(room()){const rearmed=await rearmPersonRechecks(env,{generation,leaseId,now:clock()});counts.personRearmed+=rearmed;consumed+=rearmed;}
      // coverage, retries and backlog of the Person state by the existing `metrics` read. It scans the whole state table, so it runs at most about once an hour across instances (`claimMetrics`). A tick without the keys was not measured: never 0.
      if(!personMeasured&&room()){personMeasured=true;try{if(await claimPersonMetrics(env,{now:clock()})){const m=await personMetrics(env);counts.personBacklog=m.backlog;counts.personComplete=m.complete;counts.personTotal=m.total;counts.personRetries=m.rows.reduce((sum,row)=>sum+row.retries,0);counts.personPortraitPresent=m.portrait?.present??0;counts.personPortraitAbsent=m.portrait?.absent??0;counts.personPortraitUnusable=m.portrait?.unusable??0;counts.personPortraitFailing=m.portrait?.failing??0;counts.personPortraitSourcesPresent=m.portraitSources?.present??0;counts.personPortraitSourcesAbsent=m.portraitSources?.absent??0;counts.personPortraitSourcesUnusable=m.portraitSources?.unusable??0;}}catch{/* a failed measurement is simply not reported */}}
