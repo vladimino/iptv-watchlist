@@ -47,7 +47,7 @@ function recordLifecycle(run,path,mode,count){if(!run||(mode!=='on'&&mode!=='sha
 // `item` returns for each (AIR-342): the document is never held whole as text and tree. Any other key, a D1-routed
 // read, or an object without a readable body is parsed as before.
 // ADR 0183, selector retired in AIR-558: the view index is always derived from D1 (prediction_pointer, prediction_fingerprint,
-// ratings_view, then the compiled seed where the reader applies it). The raw R2 object `enrichment/view-index.json` is neither read nor written by the Worker.
+// personal facts, then the compiled seed where the reader applies it). The raw R2 object `enrichment/view-index.json` is neither read nor written by the Worker.
 const VIEW_INDEX_KEY='enrichment/view-index.json';
 function viewIndexRefusal(code){const error=new Error(code);error.code=code;return error;}
 // The D1 view index. `ratingsOnly` is the Letterboxd facts reader, which has only ever applied the ratings overlay. Fail closed: a prediction domain that
@@ -780,7 +780,7 @@ function programmeCatalogProjection(entries){
  // AIR-993: the same ids also narrow the Discovery statement (`onlyTmdbIds`), so the read is the programme's own films and not the whole current catalog.
  return {project:film=>film&&typeof film==='object'&&film.tmdbId!=null&&wanted.has(String(film.tmdbId))?film:undefined,onlyTmdbIds:[...wanted]};
 }
-// AIR-903. GET /api/catalog/available must not page `ratings_view`
+// AIR-903. GET /api/catalog/available must not page every Personal key
 // (`alias_id>? ORDER BY alias_id LIMIT 300`). Production is DORMANT_SEAM (`PredictionViewRead.select`
 // answers `{legacy:true}`), so `predictionScope` is null and the live path is this overlay, not the
 // scoped `ratingsOnly` branch. The Film page already reads facts with `RatingsD1.viewItems` and
@@ -903,7 +903,7 @@ async function viewWatchlistOverlayFilms(env,box=null){
 // keys) UNION current Watchlist lids (indexed snapshot, plus verified movie TMDB holders
 // of those lids so AIR-697 alias copy still has a source). It does not IN sealed programme
 // members, does not dump epg/discovered-films.json, does not overlay the completed
-// assigned-show dump, and does not page overlayFactView of every fact-bearing ratings_view
+// assigned-show dump, and does not page overlayFactView of every fact-bearing Personal key
 // row. The footer still uses overlayFactView for collection totals. Catalog-only prediction
 // keys drop from the view body. Finds still overlays its catalog page.
 async function overlayViewFactPredictions(env,{pageFilms,watchlistFilms}={}){
@@ -1786,7 +1786,19 @@ async function commitStartedMark(env,{previous,mark,filmId}){
 }
 // AIR-1035: «Начал просмотр» set or unset is a change of the Film; a mark whose Film no longer resolves has none.
 async function touchStarted(env,lookup){if(lookup.state==='found'&&lookup.film.filmId&&typeof PersonalUpdated!=='undefined')await PersonalUpdated.touchFilm(env,lookup.film.filmId,new Date().toISOString());}
-async function setStarted(env,body){
+// The hourly tick's clear of marks finished by a viewing or rating that ARRIVED in the last 72 hours (src/started-finished-d1.js): the ordinary `unstarted` write of each, bound to the
+// startedAt that was compared, so a mark pressed anew meanwhile survives. Idempotent; a failed clear is tried again by the following ticks and never reaches another job of the tick.
+const FINISHED_ARRIVAL_MS=72*3600000;
+async function clearFinishedStartedMarks(env,{now=Date.now()}={}){
+ if(typeof StartedFinished==='undefined'||(await startedAuthority(env)).state!=='d1')return;
+ const found=await StartedFinished.finishedStartedMarks(env,{arrivedSince:new Date(now-FINISHED_ARRIVAL_MS).toISOString()});
+ let failed=found.ok?0:1;
+ for(const mark of found.marks||[]){
+  try{if(!(await setStarted(env,{id:mark.id,started:false},{onlyStartedAt:mark.startedAt})).ok)failed++;}catch{failed++;}
+ }
+ if(failed||found.marks?.length)console.log(JSON.stringify({event:'started_finished_clear',found:found.marks?.length??0,failed}));
+}
+async function setStarted(env,body,{onlyStartedAt}={}){
  if(typeof body.id!=='string'||!/^[a-zA-Z0-9_-]{1,80}$/.test(body.id)||typeof body.started!=='boolean')return json({error:'Invalid film or state'},400);
  // AIR-549 stage 2: the store is chosen by the Started marker of this request. A marker that cannot be read, or a held one, refuses the write before any read of a Film or any write; there is no R2 fallback after `d1`.
  const authority=await startedAuthority(env);
@@ -1810,6 +1822,7 @@ async function setStarted(env,body){
  }catch(error){const refused=titleReadRefusal(error);if(refused)return refused;throw error;}
  for(let attempt=0;;attempt++){
   const wasStarted=!!previous&&previous.started!==false;
+  if(onlyStartedAt!==undefined&&(!wasStarted||previous.startedAt!==onlyStartedAt))return json({id:body.id,skipped:true});
   // Same state: the stored last event is delivered again under its own key; the mark is not rewritten and the title is not read again.
   if(wasStarted===body.started){const repeated=await repeatStartedEvent(env,previous);if(!repeated.ok)return startedEventsRefusal(repeated);return json({id:body.id,started:body.started});}
   // Only a new mark needs a resolvable identity. Removing an existing mark (`unstarted`) never creates or switches an identity.
@@ -3684,6 +3697,7 @@ if(typeof DISCOVERY_FAST_CRON==='string'&&controller.cron===DISCOVERY_FAST_CRON)
 execution.waitUntil(Promise.resolve().then(()=>typeof CanonicalProducerWorkflow!=='undefined'&&typeof CanonicalProducerWorkflow.reconcileProducerRecovery==='function'?CanonicalProducerWorkflow.reconcileProducerRecovery(env,{}):undefined).catch(()=>{}));
 // AIR-814 / ADR 0259: Catalog Enrichment's domain-owned fast recovery rides the SAME firing as a third independent promise with its own catch (no new cron, Task or flag); the periodic `11-59/15` reconcile is unchanged.
 execution.waitUntil(Promise.resolve().then(()=>typeof CatalogEnrichmentRunner!=='undefined'&&typeof CatalogEnrichmentRunner.reconcileFast==='function'?CatalogEnrichmentRunner.reconcileFast(env,{}):undefined).catch(()=>{}));return;}
+execution.waitUntil(Promise.resolve().then(()=>clearFinishedStartedMarks(env,{now:at})).catch(()=>{}));
 const reconcile=Promise.resolve().then(()=>typeof reconcileDiscoveryWorkflow==='function'?reconcileDiscoveryWorkflow(env,{scheduled:true,now:at}):undefined);const settled=reconcile.then(()=>{},()=>{});const head=new Promise(resolve=>{const timer=setTimeout(resolve,SCHEDULED_RECONCILE_HEAD_MS);settled.then(()=>{clearTimeout(timer);resolve();});});execution.waitUntil((async()=>{await head;await Promise.allSettled([reconcile,typeof EpgOrchestration==='undefined'?Promise.resolve():EpgOrchestration.ensure(env,{now:Date.now()}),typeof Monitor==='undefined'?Promise.resolve():Monitor.run(env,{now:controller.scheduledTime||Date.now()}),typeof reconcilePredictionOrdering==='function'?reconcilePredictionOrdering(env,{now:Date.now()}):Promise.resolve()]);})());},
 async fetch(request,env,execution){return observeUserRead(request,await routeRequest(request,env,execution));}
 };
@@ -3749,7 +3763,7 @@ async function routeRequest(request,env,execution){
   if(url.pathname.startsWith('/api/admin/'))return await adminReadRoute(request,env,url);
   if(url.pathname==='/api/letterboxd/diary'&&request.method==='GET'){const filmId=url.searchParams.get('filmId');if(filmId!=null&&!/^(film:[A-Za-z0-9:_-]{1,190}|[A-Za-z0-9_-]{1,80})$/.test(filmId))return json({error:'Invalid filmId'},400);return json(await LetterboxdDiary.readHistory(env,{filmId}));}
   if(url.pathname==='/api/letterboxd/ratings/status'&&request.method==='GET')return json(await LetterboxdRatings.status(env));
-  // AIR-349: the monitor's stored result is a pure read; the synthetic test message changes only the monitor's own document.
+  // AIR-349: the monitor's stored result is a pure read; the synthetic test message changes only the test stamp and the delivery hold of the monitor's D1 control row.
   if(url.pathname==='/api/monitor/status'&&request.method==='GET')return json(await Monitor.status(env));
   if(url.pathname==='/api/monitor/test'&&request.method==='POST')return json(await Monitor.test(env));
   if(url.pathname==='/api/epg/executor'&&request.method==='POST'){let body;try{body=await request.json();}catch{return json({error:'Invalid JSON'},400);}const reply=await EpgOrchestration.handle(env,body);return json(reply.body,reply.status);}

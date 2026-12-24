@@ -1467,7 +1467,10 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
  // Plans and commits ONE Film in its own guarded batch. A refusal leaves no row; an exact replay writes nothing; an uncertain receipt (`unavailable`) is read back by the caller and never retried here.
  async function importHistorical(input){
   const plan=await planHistoricalImport(input);
-  if(!plan.ok)return plan;
+  return plan.ok?commitHistoricalImport(plan):plan;
+ }
+ // Commits exactly the given plan of `planHistoricalImport` in its own guarded batch: the fence and the guards of the plan refuse whatever moved since it was read.
+ async function commitHistoricalImport(plan){
   if(!plan.statements.length){
    // a replay is verified, not assumed: its fence and every guard run in a batch that writes nothing
    const refusal=await commit([...plan.fence,...plan.guards],{filmId:plan.filmId,expected:plan.expected});
@@ -1491,7 +1494,7 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
  }
  const versionPairsCountGuard=(pairs,count)=>cas('SELECT (SELECT count(*) FROM json_each(?) j JOIN film_prediction_version v ON v.film_id=json_extract(j.value,\'$[0]\') AND v.version_id=json_extract(j.value,\'$[1]\'))=?',[JSON.stringify(pairs),count]);
  return {readVersionPairs,versionPairsCountGuard,readCurrent,readRecoveryState,recoveryWitnessStatements,recoveryBaselineProof,recoveryRevisionFence,readDurableDigests,readArtifactWitness,seedArtifactWitness,artifactWitnessAdvance,readState,readViewFacts,readFooterFacts,readPopulation,readMoodPage,readViewPage,readFilm,readVersion,readGeneration,readGenerationsByContent,readLineage,readLineageFacts,readGenerationFacts,readRetry,readReconciliation,readProfile,
-  recordGeneration,commitVersion,invalidateGeneration,markConflict,appendLineage,recordReconciliation,saveRetry,clearRetry,saveProfile,planHistoricalImport,importHistorical};
+  recordGeneration,commitVersion,invalidateGeneration,markConflict,appendLineage,recordReconciliation,saveRetry,clearRetry,saveProfile,planHistoricalImport,commitHistoricalImport,importHistorical};
 }
 
 // ---- pure helpers -------------------------------------------------------------------------------------------------------------------------------------------------------------------------

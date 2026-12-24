@@ -2890,7 +2890,7 @@ function footerMetadataProjection(metadata){
 async function footerViewIndex(env,docs){
  // ADR 0183 / AIR-558: the index is always derived from D1 and the raw object is never read. The authority is checked again after the read.
  // Live Ratings overlay: PK IN of the published keys that were actually read (overlayFindsRatings), then
- // overlayFactView of fact-bearing ratings_view rows so collection totals stay live when the EPG pin
+ // overlayFactView of the fact-bearing Personal rows so collection totals stay live when the EPG pin
  // failed and programme/watchlist are absent. A world without viewItems keeps derivedViewIndex.
  let derived;
  if(docs&&typeof overlayFindsRatings==='function'&&typeof findsRatingsOverlayReady==='function'&&findsRatingsOverlayReady()){
@@ -4847,9 +4847,9 @@ async function enrichmentView(env,request){
  const scope=typeof PredictionViewRead!=='undefined'?await PredictionViewRead.select(env):null;
  if(scope&&!scope.legacy)return canonicalEnrichmentView(env,scope);
  const pinned=await pinEpg(env);
- // AIR-903. Do not page prediction_fingerprint / ratings_view (`film_id>?` / `alias_id>?`) for this GET,
+ // AIR-903. Do not page prediction_fingerprint (`film_id>?`) or the whole Personal key set for this GET,
  // and do not dump epg/discovered-films.json, composeWatchlistRead, the completed programme
- // catalogFilms, sealed programme members, or overlayFactView of every fact-bearing ratings_view
+ // catalogFilms, sealed programme members, or overlayFactView of every fact-bearing Personal key
  // row. Overlay the filtered `readFindsPage` as GET /api/catalog/available (window, channel/genre/
  // credits, period/lastChance, Finds floor, LIMIT ~16) UNION current Watchlist lids (indexed
  // watchlist_member when D1 live, else published watchlist.json; plus verified movie TMDB holders
@@ -4892,7 +4892,7 @@ async function enrichmentView(env,request){
  // Overlay IN is the Finds page UNION current lids (or lids alone when there is no published D1
  // page / startedOnly). Genre SEARCH follows that union on the live overlay. The fixture
  // derivedViewIndex seam still lists planted keys, so it needs programme.json genres; that is
- // not a ratings_view dump and not sealed programme members.
+ // not a dump of every Personal key and not sealed programme members.
  const genreReport=d1Page||liveOverlay?programme:(await loadJSON(pinned,'programme.json'))||programme;
  const films=await viewGenreFilms(pinned,freshness,genreReport,index,{lids:memberIds,screenOnly:true});
  const holders=new Map();

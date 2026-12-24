@@ -2,7 +2,7 @@
 
 **Status: both slices were executed on 23 December 2026 ([slice 1](../evidence/d1-migration/air-996-personal-frozen-rows-deletion-2026-12-23.md), [slice 2](../evidence/d1-migration/air-996-personal-fact-records-deletion-2026-12-23.md)); do not run them again.** Nothing further is authorized. The text below is the plan as executed, kept for recovery and history.
 
-Scope is row deletion (`DELETE`) and exact-key object deletion. `DROP TABLE` is **not** possible: the Worker still issues SQL against `ratings_view` and `ratings_document`, and a schema change is a separate numbered migration.
+Scope is row deletion (`DELETE`) and exact-key object deletion. `DROP TABLE` is **not** possible: the Worker still holds pre-flip SQL against `ratings_document`, and a schema change is a separate numbered migration.
 
 ## Preconditions
 
@@ -49,7 +49,7 @@ Do not run these after the deletion, or first make them refuse. The GO must name
 
 | Script | Lost input | Result without it |
 | --- | --- | --- |
-| `view-index-d1-export.mjs`, and every script that takes its output through `--view-index-d1` | `ratings_view` | exports every film as unrated and drops the ids that exist only in the view, no error; the consumers accept that file |
+| `view-index-d1-export.mjs`, and every script that takes its output through `--view-index-d1` | none since AIR-1039 | the export holds the prediction ids only, with no personal field |
 | `view-index-membership-parity.mjs` | `ratings_view` | compares against an empty view |
 | `letterboxd-inferred-pair-repair.mjs` | `ratings_view` | none in practice: its write is already refused since the Stage A flip |
 | `letterboxd-reconcile.mjs` with a snapshot that holds R2 `facts/links.json` | the R2 copy | the inferred pair policy no longer sees a contradiction with a stored link |

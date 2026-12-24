@@ -1,5 +1,5 @@
 // ADR 0183 / AIR-558: the D1-derived view index (the only view index since the selector was retired), on a real sqlite D1 stand-in with every migration applied and the production authorities
-// (prediction d1, ratings d1 and open). Nothing here calls Cloudflare, TMDB or production. The raw object is put in the bucket where useful, only to prove it is never read or written.
+// (prediction d1, ratings d1 and open, Stage A and B flipped). Nothing here calls Cloudflare, TMDB or production. The raw object is put in the bucket where useful, only to prove it is never read or written.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -11,6 +11,7 @@ import {scoped,scopedImports,scopedEpgPriority,scopedDiscoveryAuthority,loadDisc
 import {catalogReaderScope} from './support/catalog-reader-scope.mjs';
 import {PREDICTION_OVERLAY_PAGE,PREDICTION_OVERLAY_ROWS} from '../src/prediction-d1.js';
 import {compareMembership} from '../scripts/view-index-membership-parity.mjs';
+import {FLIPPED_SQL} from './support/flipped-personal.mjs';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-view-index-d1-'));
 const names=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
@@ -23,7 +24,7 @@ function newDb(){
  const file=path.join(root,'v'+(databases++)+'.sqlite');
  const db=d1Standin(file,{onQuery:async text=>{seen.push(text);}});
  for(const name of names)db.sql(fs.readFileSync('migrations/'+name,'utf8'));
- db.sql("UPDATE prediction_domain_authority SET mode='d1' WHERE id=1;UPDATE ratings_domain_authority SET mode='d1',cutover='open' WHERE id=1;");
+ db.sql("UPDATE prediction_domain_authority SET mode='d1' WHERE id=1;UPDATE ratings_domain_authority SET mode='d1',cutover='open' WHERE id=1;"+FLIPPED_SQL);
  return {db,seen,file};
 }
 const features=hash=>({fingerprintHash:hash,fingerprintSchemaVersion:1,fingerprintPromptVersion:1,invalidatedAt:null,plotMechanics:['heist'],moodLabels:['tense'],execution:{pace:'fast'}});
@@ -33,7 +34,6 @@ const fingerprintRow=(id,n)=>'('+[q(id),q('fp-'+n),1,1,q('fpb/'+id),q('s'+id),q(
 const insert=(db,table,columns,rows)=>{for(let s=0;s<rows.length;s+=400)db.sql('INSERT INTO '+table+' ('+columns+') VALUES '+rows.slice(s,s+400).join(',')+';');};
 const addPointers=(db,ids)=>insert(db,'prediction_pointer','film_id,r2_key,content_sha256,updated_at,display_json',ids.map((id,n)=>pointerRow(id,n)));
 const addFingerprints=(db,ids)=>insert(db,'prediction_fingerprint','film_id,fingerprint_hash,schema_version,prompt_version,r2_key,content_sha256,features_json',ids.map((id,n)=>fingerprintRow(id,n)));
-const addRatings=(db,rows)=>insert(db,'ratings_view','alias_id,fact_key,watched,actual_rating,watchlist,rating_known,updated_at',rows.map(row=>'('+[q(row.id),q('f-'+row.id),row.watched??'NULL',row.rating??'NULL',row.watchlist??'NULL',row.known??1,q('2026-11-01T00:00:00.000Z')].join(',')+')'));
 
 // ---- the Worker, loaded as the tests do: the D1 modules scoped, then the sources and the entry module.
 function worldFor({seed={}}={}){
@@ -61,12 +61,11 @@ const readsOnly=seen=>seen.every(text=>/^\s*(SELECT|WITH|PRAGMA)\b/i.test(text))
 const sortKeys=object=>Object.keys(object).sort();
 
 // ---- 1. The fixture: one world whose raw index holds exactly the D1 key set, with stale facts that must never be served.
-//   pointer + fingerprint: 101, 102   pointer only: 103   fingerprint only: 104   ratings only: 105 (explicit null), 106 (unknown rating, watchlist), L_r1 (a lid alias)
-const D1_IDS=['tmdb_101','tmdb_102','tmdb_103','tmdb_104','tmdb_105','tmdb_106','L_r1'];
+//   pointer + fingerprint: 101, 102   pointer only: 103   fingerprint only: 104
+const D1_IDS=['tmdb_101','tmdb_102','tmdb_103','tmdb_104'];
 function buildWorld({rawExtra={},raw=true}={}){
  const {db,seen,file}=newDb();
  addPointers(db,['tmdb_101','tmdb_102','tmdb_103']);addFingerprints(db,['tmdb_101','tmdb_102','tmdb_104']);
- addRatings(db,[{id:'tmdb_101',watched:1,rating:4,known:1},{id:'L_r1',watched:1,rating:3,known:1},{id:'tmdb_105',watched:1,rating:null,known:1},{id:'tmdb_106',watched:null,rating:null,watchlist:1,known:0}]);
  const store=new Map();
  if(raw){
   const stale={prediction:{stale:true},fingerprint:{stale:true},fingerprintHash:'stale',impactFeatures:{stale:true},moodFacet:{stale:true},actualRating:1,watched:false,watchlist:false};
@@ -93,15 +92,12 @@ const envFor=({db,bucket},extra={})=>({DB:db,BUCKET:bucket,PREDICTION_DB_REQUIRE
   assert.deepEqual(same,viaD1,JSON.stringify(value)+': a leftover VIEW_INDEX_SOURCE binding is inert');
  }
  assert.equal(gets.includes(KEY),false);
- assert.deepEqual(sortKeys(viaD1),[...D1_IDS].sort(),'the key set is the union of the three tables');
- // Fields come from D1: pointer -> prediction, fingerprint -> fingerprint/hash/impact features, either -> mood facet; ratings -> watched, rating, watchlist.
+ assert.deepEqual(sortKeys(viaD1),[...D1_IDS].sort(),'the key set is the union of the two prediction tables');
+ // Fields come from D1: pointer -> prediction, fingerprint -> fingerprint/hash/impact features, either -> mood facet. No personal field is painted.
  assert.ok(viaD1.tmdb_101.prediction&&viaD1.tmdb_101.fingerprint&&viaD1.tmdb_101.impactFeatures&&viaD1.tmdb_101.moodFacet,'both rows');
  assert.ok(viaD1.tmdb_103.prediction&&!viaD1.tmdb_103.fingerprint&&!viaD1.tmdb_103.fingerprintHash,'pointer only: a forecast, no features');
  assert.ok(!viaD1.tmdb_104.prediction&&viaD1.tmdb_104.fingerprint&&viaD1.tmdb_104.fingerprintHash&&viaD1.tmdb_104.impactFeatures,'fingerprint only: features, no forecast');
- assert.equal(viaD1.tmdb_101.actualRating,4);assert.equal(viaD1.tmdb_101.watched,true);assert.equal(viaD1.tmdb_101.watchlist,undefined);
- assert.ok(Object.hasOwn(viaD1.tmdb_105,'actualRating')&&viaD1.tmdb_105.actualRating===null,'an explicit null rating stays an own null');
- assert.equal(Object.hasOwn(viaD1.tmdb_106,'actualRating'),false,'an unknown rating stays absent');assert.equal(viaD1.tmdb_106.watchlist,true);
- assert.equal(viaD1.L_r1.actualRating,3,'a lid alias keeps its own spelling');assert.equal(Object.hasOwn(viaD1.L_r1,'prediction'),false);
+ for(const entry of Object.values(viaD1))for(const field of ['actualRating','watched','watchlist'])assert.equal(Object.hasOwn(entry,field),false,field+' is not in the view index');
  assert.equal(JSON.stringify(viaD1).includes('stale'),false,'no raw fact is ever served');
 
  // The token changes whenever either domain commits.
@@ -117,8 +113,7 @@ const envFor=({db,bucket},extra={})=>({DB:db,BUCKET:bucket,PREDICTION_DB_REQUIRE
  // The Letterboxd facts reader has only ever applied the ratings overlay: ratings aliases only, prediction tables untouched.
  w.seen.length=0;
  const ratingsOnly=await derivedViewIndex(envFor({db:w.db,bucket}),{ratingsOnly:true});
- assert.deepEqual(sortKeys(ratingsOnly),['L_r1','tmdb_101','tmdb_105','tmdb_106']);
- for(const entry of Object.values(ratingsOnly))for(const field of ['prediction','fingerprint','fingerprintHash','impactFeatures','moodFacet'])assert.equal(Object.hasOwn(entry,field),false,field);
+ assert.deepEqual(sortKeys(ratingsOnly),[],'the ratings-only reader has no alias of its own');
  assert.equal(w.seen.some(text=>/prediction_pointer|prediction_fingerprint/.test(text)),false,'the ratings-only reader reads no prediction table');
 }
 
@@ -126,11 +121,11 @@ const envFor=({db,bucket},extra={})=>({DB:db,BUCKET:bucket,PREDICTION_DB_REQUIRE
 {
  const w=buildWorld();
  // 'tmdb_900' would be a raw key with no D1 row; 'tmdb_103' and 'tmdb_104' are D1 ids that raw object lacks.
- const raw={tmdb_101:{},tmdb_102:{},tmdb_105:{},tmdb_106:{},L_r1:{},tmdb_900:{actualRating:5}};
+ const raw={tmdb_101:{},tmdb_102:{},tmdb_900:{actualRating:5}};
  const store=new Map([[KEY,raw]]);
  const {gets,bucket}=bucketFor(store);const {run}=worldFor();const loadJSON=run('loadJSON');
  const d1View=await loadJSON(envFor({db:w.db,bucket}),KEY);
- const report=compareMembership({raw,predictionPointerIds:['tmdb_101','tmdb_102','tmdb_103'],predictionFingerprintIds:['tmdb_101','tmdb_102','tmdb_104'],ratingsRows:[{alias_id:'tmdb_101',rating_known:1,actual_rating:4},{alias_id:'L_r1',rating_known:1,actual_rating:3},{alias_id:'tmdb_105',rating_known:1,actual_rating:null},{alias_id:'tmdb_106',rating_known:0,actual_rating:null}],seed:{}});
+ const report=compareMembership({raw,predictionPointerIds:['tmdb_101','tmdb_102','tmdb_103'],predictionFingerprintIds:['tmdb_101','tmdb_102','tmdb_104'],ratingsRows:[],seed:{}});
  assert.deepEqual(report.removedKeys,['tmdb_900']);assert.deepEqual(report.newKeys,['tmdb_103','tmdb_104']);
  assert.equal(Object.hasOwn(d1View,'tmdb_900'),false,'a raw-only key is not a key');
  assert.deepEqual(sortKeys(d1View).filter(key=>!Object.hasOwn(raw,key)),report.newKeys,'the classifier predicts the keys the derived index has and the raw object lacks');
@@ -141,17 +136,15 @@ const envFor=({db,bucket},extra={})=>({DB:db,BUCKET:bucket,PREDICTION_DB_REQUIRE
 
 // ---- 3. The compiled seed is a separate layer applied after the facts.
 {
- const seed={tmdb_105:5,tmdb_106:2,tmdb_101:1,seedOnly:4};
+ const seed={tmdb_101:1,seedOnly:4};
  const w=buildWorld();const {bucket}=bucketFor(w.store);const {run}=worldFor({seed});
  const readViewIndex=run('readViewIndex');
  const viaD1=await readViewIndex(envFor({db:w.db,bucket}));
- assert.equal(viaD1.tmdb_105.actualRating,null,'an own null wins over the seed');
- assert.equal(viaD1.tmdb_106.actualRating,2,'an unknown rating takes the seed');
- assert.equal(viaD1.tmdb_101.actualRating,4,'a ratings_view rating wins over the seed');
+ assert.equal(viaD1.tmdb_101.actualRating,1,'a seeded id takes the seed');
  assert.deepEqual(JSON.parse(JSON.stringify(viaD1.seedOnly)),{actualRating:4},'a seed-only id creates a key');
  // The classifier agrees with this view on the seed categories.
- const report=compareMembership({raw:Object.keys(w.store.get(KEY)),predictionPointerIds:['tmdb_101','tmdb_102','tmdb_103'],predictionFingerprintIds:['tmdb_101','tmdb_102','tmdb_104'],ratingsRows:[{alias_id:'tmdb_101',rating_known:1,actual_rating:4},{alias_id:'L_r1',rating_known:1,actual_rating:3},{alias_id:'tmdb_105',rating_known:1,actual_rating:null},{alias_id:'tmdb_106',rating_known:0,actual_rating:null}],seed});
- assert.deepEqual(report.seed.nullWins,['tmdb_105']);assert.deepEqual(report.seed.ratingsWin,['tmdb_101']);assert.deepEqual(report.seed.fills,['seedOnly','tmdb_106']);assert.deepEqual(report.seed.onlyKeys,['seedOnly']);
+ const report=compareMembership({raw:Object.keys(w.store.get(KEY)),predictionPointerIds:['tmdb_101','tmdb_102','tmdb_103'],predictionFingerprintIds:['tmdb_101','tmdb_102','tmdb_104'],ratingsRows:[],seed});
+ assert.deepEqual(report.seed.fills,['seedOnly','tmdb_101']);assert.deepEqual(report.seed.onlyKeys,['seedOnly']);
 }
 
 // ---- 4. The footer reader: the derived projection, with no raw read.
@@ -202,15 +195,13 @@ const envFor=({db,bucket},extra={})=>({DB:db,BUCKET:bucket,PREDICTION_DB_REQUIRE
   const {bucket}=bucketFor(new Map());
   w.seen.length=0;
   const derived=await run('derivedViewIndex')(envFor({db:w.db,bucket}));
-  const expected=new Set([...ids,...D1_IDS.filter(id=>id.startsWith('tmdb_105')||id==='tmdb_106'||id==='L_r1'||id==='tmdb_101')]);
-  // buildWorld already holds 101..104 and the ratings fixture; the generated ids add to them.
+  // buildWorld already holds 101..104; the generated ids add to them.
   assert.equal(Object.keys(derived).filter(id=>ids.includes(id)).length,rows,rows+' generated films: every key exactly once');
   assert.equal(new Set(Object.keys(derived)).size,Object.keys(derived).length);
   // Statements: one per page per table, +1 for the final short page; the pointer and fingerprint tables hold rows+3 each.
-  const perTable=Math.floor((rows+3)/page)+1,ratingsPages=Math.floor(4/page)+1;
-  const selects=w.seen.filter(text=>/FROM (prediction_pointer|prediction_fingerprint|ratings_view)\b/.test(text)).length;
-  assert.equal(selects,2*perTable+ratingsPages,rows+' rows: '+selects+' keyset statements');
-  assert.ok(expected.size>0);
+  const perTable=Math.floor((rows+3)/page)+1;
+  const selects=w.seen.filter(text=>/FROM (prediction_pointer|prediction_fingerprint)\b/.test(text)).length;
+  assert.equal(selects,2*perTable,rows+' rows: '+selects+' keyset statements');
  }
  // A table above the cap is refused and nothing is returned.
  const big=buildWorld({raw:false});
@@ -233,16 +224,16 @@ const envFor=({db,bucket},extra={})=>({DB:db,BUCKET:bucket,PREDICTION_DB_REQUIRE
  assert.deepEqual(writes,[],'no R2 write');assert.equal(JSON.stringify(w.store.get(KEY)),before,'the raw object is unchanged');
 }
 
-// ---- 8. The Letterboxd facts reader: the ratings overlay only, never the raw object.
+// ---- 8. The Letterboxd facts reader: the ratings overlay only, never the raw object and never the prediction tables.
 {
  const w=buildWorld();const {gets,bucket}=bucketFor(w.store);const {run}=worldFor();
  const facts=run('LetterboxdFacts');
- const groups={added:[{id:'L_r1'},{id:'tmdb_106'}],updated:[{id:'tmdb_101',rating:4},{id:'L_r1',rating:2}]};
+ const groups={added:[{id:'L_r1'}],updated:[{id:'tmdb_101',rating:4}]};
  w.seen.length=0;
  const viaD1=await facts.confirmDiaryEffects(envFor({db:w.db,bucket}),groups);
  assert.equal(gets.includes(KEY),false,'the facts reader does not read the raw object');
  assert.equal(w.seen.some(text=>/prediction_pointer|prediction_fingerprint/.test(text)),false,'and never the prediction tables');
- assert.deepEqual(JSON.parse(JSON.stringify(viaD1)),{added:[{id:'L_r1'}],updated:[{id:'tmdb_101',rating:4}]});
+ assert.deepEqual(JSON.parse(JSON.stringify(viaD1)),{added:[],updated:[]},'the view index holds no personal fact to confirm against');
  // Held ratings refuse rather than answering from the raw object.
  w.db.sql("UPDATE ratings_domain_authority SET cutover='held' WHERE id=1");gets.length=0;
  await assert.rejects(facts.confirmDiaryEffects(envFor({db:w.db,bucket}),groups),error=>error.code==='ratings_domain_not_authoritative');
@@ -250,17 +241,17 @@ const envFor=({db,bucket},extra={})=>({DB:db,BUCKET:bucket,PREDICTION_DB_REQUIRE
 }
 
 // Stage A paintFacts pages personal_fact ⨝ film_external_id. After the flip that overlay on every view-index GET overloads D1.
-// The view index keeps ratings_view; typed Personal facts belong to PersonalConsumerRoute / paintItems.
+// Typed Personal facts belong to PersonalConsumerRoute / paintItems.
 {
  const w=buildWorld();const {bucket}=bucketFor(w.store);const {world,run}=worldFor();
  let painted=0;
  world.PersonalStageA={paintFacts:async(_env,index)=>{painted++;return {...index,tmdb_101:{...index.tmdb_101,actualRating:9}};}};
  const derived=await run('derivedViewIndex')(envFor({db:w.db,bucket}));
  assert.equal(painted,0,'derivedViewIndex does not call paintFacts');
- assert.equal(derived.tmdb_101.actualRating,4,'ratings_view remains the view-index rating field');
+ assert.equal(Object.hasOwn(derived.tmdb_101,'actualRating'),false,'the view index carries no rating field');
  const ratingsOnly=await run('derivedViewIndex')(envFor({db:w.db,bucket}),{ratingsOnly:true});
  assert.equal(painted,0,'the ratings-only path does not call paintFacts either');
- assert.equal(ratingsOnly.tmdb_101.actualRating,4);
+ assert.deepEqual(JSON.parse(JSON.stringify(ratingsOnly)),{});
 }
 
 console.log('View index D1 source: single D1 path, inert leftover binding, classifier agreement, seed layer, footer, fail-closed refusals, bounded keyset pages, retired raw writers and the facts reader passed');

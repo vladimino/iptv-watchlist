@@ -76,7 +76,6 @@ export function putDocument(file,key,value){
 }
 export const putRecord=(file,factKey,links)=>putDocument(file,'letterboxd/facts/films/'+factKey+'.json',{schemaVersion:1,factKey,links:{letterboxd:links.letterboxd??null,tmdb:links.tmdb??null},redirectTo:null,migrating:null});
 export const putLinks=(file,index)=>putDocument(file,'letterboxd/facts/links.json',index);
-export const view=(file,alias,factKey,{watched=null,rating=null,known=0,watchlist=null}={})=>sqlite(file,`INSERT OR REPLACE INTO ratings_view (alias_id,fact_key,watched,actual_rating,watchlist,rating_known,updated_at) VALUES (${q(alias)},${q(factKey)},${q(watched)},${q(rating)},${q(watchlist)},${known},${q(AT)})`);
 export const legacyPointer=(file,storageId,rating)=>sqlite(file,`INSERT OR REPLACE INTO prediction_pointer (film_id,taste_profile_version,taste_profile_hash,fingerprint_hash,fingerprint_schema_version,prediction_prompt_version,predicted_rating,r2_key,content_sha256,updated_at,display_json) VALUES (${q(storageId)},3,'h3','f1',1,1,${rating},${q('enrichment/films/'+storageId+'/predictions.json')},${q('c'.repeat(64))},${q(AT)},'{"band":"x"}')`);
 // A relational current prediction committed through the REAL P2 writer (test-only seeding, on its own binding): the rows are the ones the readers verify (digests, bindings).
 const T=AT,SEED_RUN='seed-run',HX=label=>sha256('p17e:'+label);
@@ -104,8 +103,6 @@ export async function baseWorld({relationalRow=true,legacyRow=true}={}){
  film(file,'film:tmdb:5',[['tmdb','5'],['letterboxd','l5']]);
  putLinks(file,{'tmdb:5':'tmdb-5','letterboxd:l5':'tmdb-5'});
  putRecord(file,'tmdb-5',{letterboxd:'l5',tmdb:'5'});
- view(file,'tmdb_5','tmdb-5',{watched:1,rating:4,known:1});
- view(file,'l5','tmdb-5',{watched:1,rating:4,known:1});
  if(legacyRow)legacyPointer(file,'l5',1);
  if(relationalRow)await relational(file,'film:tmdb:5');
  return file;

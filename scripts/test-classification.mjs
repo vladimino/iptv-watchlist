@@ -3914,6 +3914,9 @@ export const FILES={
  "started-d1.mjs": {
   "suite": "core"
  },
+ "started-finished-d1.mjs": {
+  "suite": "core"
+ },
  "started-display-title.mjs": {
   "suite": "core"
  },
@@ -4011,9 +4014,6 @@ export const FILES={
   "suite": "core"
  },
  "viewing.mjs": {
-  "suite": "core"
- },
- "watchlist-card-rating.mjs": {
   "suite": "core"
  },
  "watchlist-chance.mjs": {

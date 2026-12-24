@@ -2,7 +2,7 @@
 
 Contract of [AIR-349](https://trello.com/c/VUyampoh) and [ADR 0095](../../adr/0095-cloudflare-native-production-monitor.md), with the four states, the `critical` property and the one reminder interval of [ADR 0206](../../adr/0206-monitor-four-states-one-reminder-interval.md) (AIR-592). Both routes sit behind the Worker's Cloudflare Access like every other route.
 
-**State ([ADR 0272](../../adr/0272-monitor-control-state-in-d1-and-silence-when-d1-is-unavailable.md), AIR-1017).** The Monitor keeps only its control state, in the D1 tables `monitor_control` (one row) and `monitor_incident` (open and recovering issues, at most one undelivered message each). A tick takes a 10-minute lease, commits before it sends and pings the dead-man URL only when every state read and write succeeded. D1 unavailable or state invalid: nothing is written or sent and nothing is pinged. There is no R2 fallback; `monitor/state.json` holds only the one-time import mark.
+**State ([ADR 0272](../../adr/0272-monitor-control-state-in-d1-and-silence-when-d1-is-unavailable.md), AIR-1017).** The Monitor keeps only its control state, in the D1 tables `monitor_control` (one row) and `monitor_incident` (open and recovering issues, at most one undelivered message each). A tick takes a 10-minute lease, commits before it sends and pings the dead-man URL only when every state read and write succeeded. D1 unavailable or state invalid: nothing is written or sent and nothing is pinged. There is no R2 fallback and no R2 state. A control row without `imported_at` (only a re-seeded or damaged one, since the one-time R2 import is removed, AIR-1019) also fails closed: nothing is written, sent or pinged.
 
 ## `GET /api/monitor/status`
 
@@ -11,7 +11,7 @@ A pure D1 read of the stored monitor result: nothing is evaluated, written or se
 | Field | Meaning |
 | --- | --- |
 | `mode` | `off` or `on` (the `MONITOR` flag as the Worker sees it; any value other than `on` is `off`) |
-| `stored` | Whether the state has been imported into D1 (false before the first tick) |
+| `stored` | Whether the control row carries `imported_at`; `false` means a damaged or re-seeded row and nothing stored is shown |
 | `unavailable` | Present and `true` only when D1 cannot be read or its state is invalid; nothing else is then reported and it is never healthy |
 | `readAt` | Time of this read |
 | `heartbeatAt`, `heartbeatAgeMs` | Time of the last saved snapshot and its age at read time. An external dead-man check can poll this |
@@ -25,7 +25,7 @@ A pure D1 read of the stored monitor result: nothing is evaluated, written or se
 
 ## `POST /api/monitor/test`
 
-Sends one synthetic message (`kind: test`, key `monitor_test`) through the configured transport (the generic webhook or Telegram, per `MONITOR_TRANSPORT`), only when `MONITOR=on`; takes no lease and writes only the test time (and a Telegram hold) with conditional D1 updates, so it cannot disturb a running tick, raises no incident and changes no domain state. Answers `{sent: true}` or `{sent: false, reason}` where the reason is `off` (`MONITOR` is not `on`, including the retired `dry` token: a synthetic test is refused before any state read or request), `no_channel` (the selected transport is not configured and well-formed), `recent` (another test inside ten minutes), `rate_limited` (a Telegram retry hold is active), `concurrent` (another request claimed the test first), `not_imported` (no tick has imported the state yet), `unavailable` (D1 state cannot be read) or `delivery_failed`. The cooldown stamp is committed before the message is sent. Running it against production needs the owner's action-specific approval.
+Sends one synthetic message (`kind: test`, key `monitor_test`) through the configured transport (the generic webhook or Telegram, per `MONITOR_TRANSPORT`), only when `MONITOR=on`; takes no lease and writes only the test time (and a Telegram hold) with conditional D1 updates, so it cannot disturb a running tick, raises no incident and changes no domain state. Answers `{sent: true}` or `{sent: false, reason}` where the reason is `off` (`MONITOR` is not `on`, including the retired `dry` token: a synthetic test is refused before any state read or request), `no_channel` (the selected transport is not configured and well-formed), `recent` (another test inside ten minutes), `rate_limited` (a Telegram retry hold is active), `concurrent` (another request claimed the test first), `not_imported` (the control row has no `imported_at`), `unavailable` (D1 state cannot be read) or `delivery_failed`. The cooldown stamp is committed before the message is sent. Running it against production needs the owner's action-specific approval.
 
 ## Transports
 

@@ -7,6 +7,7 @@ import {createHash} from 'node:crypto';
 import {d1Standin} from './d1-standin.mjs';
 import * as PredictionD1 from '../src/prediction-d1.js';
 import * as RatingsD1 from '../src/ratings-d1.js';
+import {FLIPPED_SQL} from './support/flipped-personal.mjs';
 import {buildIndex} from '../src/letterboxd-match.js';
 import {VIEW_INDEX_D1_SCHEMA,ExportError,deriveViewIndex,exportViewIndex,restQuery,writeExport,main} from '../scripts/view-index-d1-export.mjs';
 import {loadCatalogDir,loadViewIndexInput,withViewIndexInput,ReconcileError} from '../scripts/letterboxd-reconcile.mjs';
@@ -21,12 +22,10 @@ function world(){
  const seen=[];
  const db=d1Standin(file,{onQuery:async text=>{seen.push(text);}});
  for(const name of names)db.sql(fs.readFileSync('migrations/'+name,'utf8'));
- db.sql("UPDATE prediction_domain_authority SET mode='d1' WHERE id=1;UPDATE ratings_domain_authority SET mode='d1',cutover='open' WHERE id=1;");
+ db.sql("UPDATE prediction_domain_authority SET mode='d1' WHERE id=1;UPDATE ratings_domain_authority SET mode='d1',cutover='open' WHERE id=1;"+FLIPPED_SQL);
  const pointers=['tmdb_101','tmdb_102','tmdb_103','Q7p1'],fingerprints=['tmdb_101','tmdb_102','tmdb_104'];
  db.sql('INSERT INTO prediction_pointer (film_id,r2_key,content_sha256,updated_at,display_json) VALUES '+pointers.map(id=>'('+[q(id),q('pv/'+id),q('s'+id),q('2026-11-01T00:00:00.000Z'),q('{"predictedRating":3.5}')].join(',')+')').join(',')+';');
  db.sql('INSERT INTO prediction_fingerprint (film_id,fingerprint_hash,schema_version,prompt_version,r2_key,content_sha256,features_json) VALUES '+fingerprints.map((id,n)=>'('+[q(id),q('fp-'+n),1,1,q('fpb/'+id),q('s'+id),q(JSON.stringify(features('fp-'+n)))].join(',')+')').join(',')+';');
- const ratings=[['tmdb_101',1,4,null,1],['Q7a1',1,4.5,null,1],['tmdb_105',1,null,null,1],['tmdb_106',null,null,1,0],['Q7w9',null,null,1,0]];
- db.sql('INSERT INTO ratings_view (alias_id,fact_key,watched,actual_rating,watchlist,rating_known,updated_at) VALUES '+ratings.map(([id,watched,rating,watchlist,known])=>'('+[q(id),q('f-'+id),watched??'NULL',rating??'NULL',watchlist??'NULL',known,q('2026-11-01T00:00:00.000Z')].join(',')+')').join(',')+';');
  const query=async(sql,params=[])=>(await db.prepare(sql).bind(...params).all()).results;
  return {db,query,seen,file};
 }
@@ -38,14 +37,10 @@ const fixedNow=()=>new Date('2026-11-20T15:00:00.000Z');
  const {query,db}=world();
  const doc=await exportViewIndex({query,databaseId:'3fba0e0a-44e9-4a3a-a7ba-edaee6bcafcb',now:fixedNow});
  assert.equal(doc.schema,VIEW_INDEX_D1_SCHEMA);assert.equal(doc.source,'d1_derived');assert.equal(doc.readAt,'2026-11-20T15:00:00.000Z');
- assert.deepEqual(doc.counts,{pointer:4,fingerprint:3,ratings:5,keys:Object.keys(doc.index).length});
+ assert.deepEqual(doc.counts,{pointer:4,fingerprint:3,keys:Object.keys(doc.index).length});
  assert.deepEqual(Object.keys(doc.index),[...Object.keys(doc.index)].sort(),'keys are sorted, so the file is reproducible');
- assert.deepEqual(Object.keys(doc.index),['Q7a1','Q7p1','Q7w9','tmdb_101','tmdb_102','tmdb_103','tmdb_104','tmdb_105','tmdb_106'],'the union of the three tables, spelled exactly as stored');
- assert.deepEqual(doc.index.tmdb_101,{watched:true,actualRating:4});
- assert.deepEqual(doc.index.Q7a1,{watched:true,actualRating:4.5});
- assert.ok(Object.hasOwn(doc.index.tmdb_105,'actualRating')&&doc.index.tmdb_105.actualRating===null,'an explicit null rating is an own null');
- assert.deepEqual(doc.index.tmdb_106,{watchlist:true},'an unknown rating stays absent');
- assert.deepEqual(doc.index.tmdb_103,{},'a prediction-only key is an empty entry');
+ assert.deepEqual(Object.keys(doc.index),['Q7p1','tmdb_101','tmdb_102','tmdb_103','tmdb_104'],'the union of the two prediction tables, spelled exactly as stored');
+ for(const entry of Object.values(doc.index))assert.deepEqual(entry,{},'no personal field leaves D1');
  assert.deepEqual(doc.markers.before,doc.markers.after);assert.equal(doc.markers.before.schema>=28,true);assert.equal(doc.markers.before.prediction.mode,'d1');assert.equal(doc.markers.before.ratings.cutover,'open');
  assert.equal(JSON.stringify(doc).includes('predictedRating'),false,'no prediction payload leaves D1');
 
@@ -58,7 +53,7 @@ const fixedNow=()=>new Date('2026-11-20T15:00:00.000Z');
   assert.equal(doc.index[id][field],worker[id][field],id+'.'+field+' value');
  }
  // deriveViewIndex alone is the same rule.
- assert.deepEqual(deriveViewIndex({pointerIds:['b','a'],fingerprintIds:['a'],ratingsRows:[{alias_id:'c',watched:0,rating_known:0,actual_rating:null,watchlist:null}]}),{a:{},b:{},c:{watched:false}});
+ assert.deepEqual(deriveViewIndex({pointerIds:['b','a'],fingerprintIds:['a','c']}),{a:{},b:{},c:{}});
 }
 
 // ---- 2. Fail closed: nothing is returned for a state that is not the production authorities, and a moved marker is inconclusive.
@@ -69,7 +64,7 @@ const fixedNow=()=>new Date('2026-11-20T15:00:00.000Z');
  await assert.rejects(exportViewIndex({query:notD1.query}),error=>error instanceof ExportError&&error.exitCode===3&&/prediction domain is not d1/.test(error.message));
  // A commit during the read moves a generation: the cut is inconclusive and is not retried.
  const moving=world();let reads=0;
- const query=async(sql,params)=>{const rows=await moving.query(sql,params);if(/FROM ratings_view/.test(sql)&&reads++===0)moving.db.sql('UPDATE ratings_domain_authority SET generation=generation+1 WHERE id=1');return rows;};
+ const query=async(sql,params)=>{const rows=await moving.query(sql,params);if(/FROM prediction_fingerprint/.test(sql)&&reads++===0)moving.db.sql('UPDATE ratings_domain_authority SET generation=generation+1 WHERE id=1');return rows;};
  await assert.rejects(exportViewIndex({query}),error=>error instanceof ExportError&&error.exitCode===3&&/inconclusive/.test(error.message));
  assert.equal(reads,1,'one pass, no retry');
  // Only a single SELECT is ever sent.
@@ -114,7 +109,7 @@ const fixedNow=()=>new Date('2026-11-20T15:00:00.000Z');
   const env={D1_BACKFILL_ACCOUNT_ID:'a'.repeat(32),D1_BACKFILL_API_TOKEN:'SECRET-TOKEN',D1_BACKFILL_DATABASE_ID:'3fba0e0a-44e9-4a3a-a7ba-edaee6bcafcb'};
   const target=path.join(root,'cli','view-index.d1.json');
   const summary=await main(['--output',target],{env,fetchImpl:restFetch,now:fixedNow});
-  assert.equal(summary.counts.keys,9);assert.equal(fs.existsSync(target),true);
+  assert.equal(summary.counts.keys,5);assert.equal(fs.existsSync(target),true);
   const printed=logs.join('\n');
   for(const secret of ['SECRET-TOKEN','tmdb_101','Q7a1','predictedRating'])assert.equal(printed.includes(secret),false,'the summary prints no '+secret);
   assert.equal(JSON.parse(logs[0]).sha256,sha(fs.readFileSync(target,'utf8')));
@@ -129,7 +124,10 @@ const fixedNow=()=>new Date('2026-11-20T15:00:00.000Z');
 // ---- 6. The operator tools: --view-index-d1 replaces the raw object, bound by digest, validated, never merged.
 {
  const {query}=world();
- const doc=await exportViewIndex({query,databaseId:'3fba0e0a-44e9-4a3a-a7ba-edaee6bcafcb',now:fixedNow});
+ const exported=await exportViewIndex({query,databaseId:'3fba0e0a-44e9-4a3a-a7ba-edaee6bcafcb',now:fixedNow});
+ // A document of the same schema that still carries a rating (the tools read it as evidence): the export itself no longer writes one.
+ const index={...exported.index,Q7a1:{watched:true,actualRating:4.5}};
+ const doc={...exported,index,counts:{...exported.counts,keys:Object.keys(index).length}};
  const dir=path.join(root,'catalog');fs.mkdirSync(dir,{recursive:true});
  const write=(name,value)=>fs.writeFileSync(path.join(dir,name),JSON.stringify(value));
  write('provenance.json',{source:'live_catalog_read',readAt:'2026-11-20T14:00:00.000Z'});
@@ -144,7 +142,7 @@ const fixedNow=()=>new Date('2026-11-20T15:00:00.000Z');
  assert.equal(Object.hasOwn(loaded.objects.viewIndex,'stale_raw_only'),false);
  assert.equal(loaded.baselineIdentity.viewIndex.source,'d1_derived');
  assert.equal(loaded.baselineIdentity.viewIndex.sha256,sha(fs.readFileSync(file,'utf8')),'the plan identity carries the input digest');
- assert.equal(loaded.baselineIdentity.viewIndex.keys,9);assert.equal(loaded.baselineIdentity.catalogFilms,1,'the rest of the identity is kept');
+ assert.equal(loaded.baselineIdentity.viewIndex.keys,6);assert.equal(loaded.baselineIdentity.catalogFilms,1,'the rest of the identity is kept');
  // The tools' own consumer: lid keys become view_index targets and the rating evidence survives, exactly as from a raw object of the same content.
  const fromD1=buildIndex(loaded.objects),fromRaw=buildIndex({...loaded.objects,viewIndex:JSON.parse(JSON.stringify(doc.index))});
  assert.deepEqual(fromD1.summary,fromRaw.summary);
