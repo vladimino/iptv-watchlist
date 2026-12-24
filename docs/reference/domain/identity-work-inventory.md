@@ -6,7 +6,7 @@
 
 ## Route
 
-`GET /api/admin/identity-work`, owner-only behind the same Access application. `GET` only; any other method is 405. It calls no `identity-step`, no TMDB or Letterboxd, no Discovery or metadata continuation, no ZIP apply, no D1 or R2 writer and no Task. Its storage calls are `get`, `head` and one delimiter `list` of `letterboxd/imports/`.
+`GET /api/admin/identity-work`, owner-only behind the same Access application. `GET` only; any other method is 405. It calls no TMDB or Letterboxd, no Discovery or metadata continuation, no D1 or R2 writer and no Task. AIR-1081 deleted the owner archive apply and `identityStep`: rated candidates are historical evidence and nothing advances them. Its storage calls are `get`, `head` and one delimiter `list` of `letterboxd/imports/`.
 
 | Query | Meaning |
 | --- | --- |

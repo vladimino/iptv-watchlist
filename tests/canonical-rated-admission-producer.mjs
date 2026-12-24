@@ -436,7 +436,6 @@ const KEYS=['film_admission','film_credits','film_facts','film_localization_proj
  const workerText=fs.readFileSync('src/worker.js','utf8');
  assert.ok(workerText.includes('CanonicalRatedAdmission.applyRatedAdmissionRetention'));
  assert.ok(/typeof CanonicalRatedAdmission!=='undefined'/.test(workerText));
- assert.ok(fs.readFileSync('src/letterboxd-rated-candidates.js','utf8').includes('CanonicalRatedAdmission.applyRatedAdmissionRetention'));
  assert.equal(fs.readFileSync('src/letterboxd-facts.js','utf8').includes('CanonicalRatedAdmission.applyRatedAdmissionRetention'),false);
  const build=fs.readFileSync('build.mjs','utf8');
  assert.ok(/scopedImports\('src\/canonical-rated-admission-producer\.js','CanonicalRatedAdmission'/.test(build));
@@ -589,37 +588,6 @@ async function putPayload(env,runId,report){
  await assert.rejects(Facts.commitBaselineChunk({BUCKET:env.BUCKET,DB:env.DB},{origin,chunk:0,items:[item]}),e=>e.code==='invalid_request');
  assert.equal(one(file,'SELECT COUNT(*) FROM film_rated_admission'),0);
  assert.equal(one(file,"SELECT COUNT(*) FROM film WHERE id='film:tmdb:603'"),0);
-}
-
-{
- const file=database('open');
- const env=envOf(file);
- env.BUCKET=factsBucket();
- let applies=0;
- const wrap={
-  ...M,
-  applyRatedAdmissionRetention:async(...args)=>{
-   applies++;
-   if(applies===1){const error=new Error('injected');error.code='d1_error';throw error;}
-   if(applies===2)return {state:'unknown',applied:0,failed:0,unknown:1,preflightFailed:0,refused:0,deferred:0,intent:[],units:[]};
-   return M.applyRatedAdmissionRetention(...args);
-  },
- };
- const ctx=vm.createContext({crypto,TextEncoder,console,Date,JSON,Map,Set,URL,URLSearchParams,structuredClone,fetch:async()=>{throw new Error('no fetch');},CanonicalRatedAdmission:wrap});
- vm.runInContext(fs.readFileSync('src/letterboxd-facts.js','utf8'),ctx);viewIndexSeam(ctx);
- vm.runInContext(scoped('src/letterboxd-match.js','LetterboxdMatch'),ctx);
- vm.runInContext(scoped('src/domain/letterboxd-rated-admission.js','LetterboxdRatedAdmission'),ctx);
- vm.runInContext(scopedReplacing('src/letterboxd-identity.js','LetterboxdIdentity','const normTitle=LetterboxdMatch.normTitle;\n'),ctx);
- vm.runInContext(fs.readFileSync('src/letterboxd-rated-candidates.js','utf8'),ctx);
- const Candidates=vm.runInContext('LetterboxdRatedCandidates',ctx);
- const sha=SHA;
- const generatedAt=T;
- await env.BUCKET.put('letterboxd/imports/'+sha+'/rated-candidates.json',JSON.stringify({schemaVersion:1,archiveSha256:sha,generatedAt,candidates:{sc603:{code:'sc603',state:'admitting',intendedTmdb:'603',filmPath:'/film/heat/',name:'Heat',year:1995,rating:4}},checkpoint:{cursor:'sc603',stopped:null}}));
- await assert.rejects(Candidates.identityStep({BUCKET:env.BUCKET,DB:env.DB},{sha,code:'sc603'}),e=>e.code==='d1_error');
- await assert.rejects(Candidates.identityStep({BUCKET:env.BUCKET,DB:env.DB},{sha,code:'sc603'}),e=>e.code==='rated_admission_incomplete');
- const third=await Candidates.identityStep({BUCKET:env.BUCKET,DB:env.DB},{sha,code:'sc603'});
- assert.equal(third.verified,true);
- assert.equal(one(file,"SELECT tmdb FROM film_rated_admission WHERE film_id='film:tmdb:603'"),'603');
 }
 
 // AIR-599 / ADR 0207 decision 4b: through the Letterboxd Sync's fenced env (producerFence kind `letterboxd`) the admission batch and its receipt transitions assert the Sync epoch.

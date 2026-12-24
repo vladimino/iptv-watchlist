@@ -348,7 +348,6 @@ async function seedFilm(env,id,externalIds=[]){return mutateFilm(env,{id,expecte
  assert.ok(fs.readFileSync('build.mjs','utf8').includes("scopedImports('src/film-admission.js','CanonicalFilmAdmission'"));
  assert.ok(fs.readFileSync('migrations/README.md','utf8').includes(NEW),'migrations/README.md lists 0015');
  for(const file of ['src/letterboxd-rated-candidates.js','src/enrichment-projection.js'])assert.ok(!/film_rated_admission|film_retention/.test(fs.readFileSync(file,'utf8')),file+' does not touch the admission tables');
- assert.ok(fs.readFileSync('src/letterboxd-rated-candidates.js','utf8').includes(RATED_RECEIPT_KEY),'the receipt object is the existing verified-films.json');
 }
 
 console.log('film-admission: migration 0015 refuses below v14 and creates two empty constrained tables; only a fully verified receipt entry becomes a Film (no candidate, short code, tmdb_tv or watchlist field); the writers refuse unless the marker is open, are fenced, revision-checked, replay-safe and monotonic, keep typed ids and one Film per movie id; a departed watchlist Film persists without R2; merges move, drop or refuse admission rows; reads fail closed when held; the module is inactive');

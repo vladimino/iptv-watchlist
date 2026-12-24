@@ -7,7 +7,7 @@ import {loadBundle,buildScenario,buildFilmWorld,Probe,effectsOf,AUD,OWNER} from 
 
 const bundle=await loadBundle(),probe=Probe(bundle);
 const access={MCP_SITE_ACCESS_AUD:AUD,ADMIN_OWNER_EMAIL:OWNER};
-const SHA='a'.repeat(64),IDEM='idem-000000000000001';
+const IDEM='idem-000000000000001';
 // [arguments, the Admin request with the same meaning]
 const VIEWS=[
  [{view:'overview'},'/api/admin/overview'],
@@ -33,7 +33,6 @@ const VIEWS=[
  [{view:'prediction_recovery_cohort',id:'pr_000000000000000000000000'},'/api/admin/prediction-recovery-intent/cohort?id=pr_000000000000000000000000'],
  [{view:'posters'},'/api/admin/posters'],
  [{view:'channels',q:'sport',queue:'unclassified',limit:5},'/api/admin/channels?q=sport&queue=unclassified&limit=5'],
- [{view:'letterboxd_identity_status',archiveSha256:SHA},null],
 ];
 
 const call=async(scenario,name,args,env=access)=>{
@@ -52,7 +51,7 @@ for(const build of worlds){
   const tool=args?'admin_inventory':'admin_settings';
   const {body}=await call(scenario,tool,args||{});
   assert.ok(body.result?.structuredContent,tool+' '+JSON.stringify(args)+' @ '+name+': '+JSON.stringify(body));
-  if(!route){assert.equal(body.result.structuredContent.writes??false,false);continue;}
+  assert.ok(route,'every view names the Admin read it equals, so an error answer of its own cannot pass');
   const admin=await probe.run(scenario,[route]);
   // A handler that throws is a Worker route error for Admin and the fixed code here.
   if(body.result.structuredContent.error==='admin_read_failed'){assert.ok([500,502].includes(admin.status),route+' @ '+name+' failed only as MCP: '+admin.status);continue;}

@@ -1,6 +1,6 @@
 # Guarded owner actions
 
-This page is the contract every Data Health recovery action must follow before it may write: a versioned capability, a read-only eligibility decision, a dry-run preview, the owner's explicit confirmation of one exact scope with an expiry, checks against a fresh read at submission, bounded execution with CAS per record, an honest receipt, and retry and compensation rules. It is implemented as a pure library, a fixture exemplar and three production capabilities: [`discovery_reconsider@1`](#discovery-reconsideration-discovery_reconsider1), [`discovery_identity_correct@1`](#identity-correction-discovery_identity_correct1), and [`letterboxd_archive_apply@1`](#letterboxd-archive-apply-letterboxd_archive_apply1) (the archive rollback capability is retired, [ADR 0192](../../adr/0192-retire-view-index-selector-and-raw-object.md)). The Worker bundles the library as `AdminActions`. Discovery reconsideration and identity correction register in the discovery-recovery adapter. The archive capabilities are registered in the archive apply adapter. The library itself is not a D1, Scheduled Task, Access, flag or external-service client. Live Discovery reconsideration and identity correction write D1 when Discovery authority is `d1` and `cutover` is `open`; they write the R2 decision map when that marker is not ready. The archive apply capability writes R2. `/admin/posters` offers no action; see [the poster page](#the-poster-page).
+This page is the contract every Data Health recovery action must follow before it may write: a versioned capability, a read-only eligibility decision, a dry-run preview, the owner's explicit confirmation of one exact scope with an expiry, checks against a fresh read at submission, bounded execution with CAS per record, an honest receipt, and retry and compensation rules. It is implemented as a pure library, a fixture exemplar and two production capabilities: [`discovery_reconsider@1`](#discovery-reconsideration-discovery_reconsider1) and [`discovery_identity_correct@1`](#identity-correction-discovery_identity_correct1). The Worker bundles the library as `AdminActions`. Discovery reconsideration and identity correction register in the discovery-recovery adapter. The library itself is not a D1, Scheduled Task, Access, flag or external-service client. Live Discovery reconsideration and identity correction write D1 when Discovery authority is `d1` and `cutover` is `open`; they write the R2 decision map when that marker is not ready. `/admin/posters` offers no action; see [the poster page](#the-poster-page).
 
 Source: [`src/domain/admin-actions.js`](../../../src/domain/admin-actions.js) (the contract, pure), [`src/admin/actions-fixture.js`](../../../src/admin/actions-fixture.js) (in-memory store, executor, GET/POST transport shape), [`src/admin/actions-presentation.js`](../../../src/admin/actions-presentation.js) (the machine-to-human presentation layer), [`src/admin/actions-view.js`](../../../src/admin/actions-view.js) (the reusable panel), [`public/admin-actions.html`](../../../public/admin-actions.html) and [`public/admin-actions.js`](../../../public/admin-actions.js) (the demonstration page at `/admin/actions`). Tests: [`tests/admin-actions.mjs`](../../../tests/admin-actions.mjs), [`tests/admin-actions-presentation.mjs`](../../../tests/admin-actions-presentation.mjs), [`tests/admin-actions-view.mjs`](../../../tests/admin-actions-view.mjs). Eligibility comes from the [data health model](../domain/data-health.md); the pin is the one of the [admin read API](admin.md).
 
@@ -274,8 +274,7 @@ A repeat of a lid re-check run that has not settled makes progress and may ask L
 **UI-only, not published over MCP:**
 
 - a channel import whose arguments do not fit the 64 KiB MCP request (`/admin/channels`);
-- every Letterboxd step that uploads the ZIP: the preview, `apply-confirm`, `apply`, and the one-press import `POST /api/admin/letterboxd-archive/import` ([ADR 0292](../../adr/0292-letterboxd-archive-import-is-one-server-side-job.md)), to which no confirmation step is added. That import has no other write step; its `GET` job state is not published over MCP yet;
-- `identity-step` and the identity retry of the old archive flow: ADR 0292 ends the owner step per identity and AIR-1081 deletes the flow. `identity-status` stays readable as the `letterboxd_identity_status` view of `admin_inventory`.
+- the one Letterboxd step that uploads the ZIP, the one-press import `POST /api/admin/letterboxd-archive/import` ([ADR 0292](../../adr/0292-letterboxd-archive-import-is-one-server-side-job.md)), to which no confirmation step is added. That import has no other write step; its `GET` job state is not published over MCP yet;
 
 ### Stored confirmations: owner and retention
 
@@ -284,34 +283,6 @@ A repeat of a lid re-check run that has not settled makes progress and may ask L
 ### Adding an MCP action
 
 In a file of `src/mcp-tools/`, call `mcpAdminAction(spec)`: `name`, `summary`, `properties` (argument schemas; one name has one schema), `preview {required, optional, read(args, env)}`, `confirm {required, optional}`, `run(confirmation, env, stored)`, `readback(confirmation, env, stored)`, and either `issue(args, env)` (the writer's own server-issued confirmation, which then enforces expiry and replay) or `capability`, `observe(args, env)` and `applied(stored, env)` (the framework issues it; `applied` answers true only on proof that this confirmation was executed, never from the target state alone). Module load must not read constants of modules bundled later. An action that cannot meet the five conditions of ADR 0293 stays UI-only.
-
-## Letterboxd archive apply: `letterboxd_archive_apply@1`
-
-Records one chunk of a previewed Letterboxd archive through the existing baseline commit ([ADR 0068](../../adr/0068-letterboxd-archive-confirmed-apply.md), [admin API](admin.md#letterboxd-archive-apply)). The archive preview remains the dry run and writes nothing.
-
-The declaration is:
-
-- subject kind `letterboxd_archive_chunk`, `healthActionCode: letterboxd_archive_apply`;
-- budget: 50 records, 3 writes per record, 0 external calls;
-- retry: 1 attempt, no backoff;
-- compensation `none`: there is no rollback, and a later correction is a separate forward operation; the page says «Отменить изменение будет нельзя.»;
-- `confirmTtlMs`: 10 minutes.
-
-| Principle | In `letterboxd_archive_apply` |
-| --- | --- |
-| Eligibility | A synthetic issue per compared film, `applyIssue`, with complete evidence. The request subject id is `<archive sha256>:<chunk>`. Each record id is the film's Letterboxd id, and the issue subject id matches that record |
-| Record version | SHA-256 of the planned facts plus the current value, time and source the preview showed |
-| Pin | The published programme run id |
-| Preview | The archive preview's `batches`, still a read. Confirm re-runs that comparison |
-| Issuance | The confirm route stores the issued confirmation as the action record, created only if absent |
-| Executor lease | None. The preview's one-at-a-time isolate slot is the only concurrency gate, and it answers 429 rather than `lease_held` |
-| Commit with CAS | `commitBaselineChunk`: an intent, then one compare-and-swap per fact, then the view index, then the import receipt. While Stage A is open at its flip generation, rating and watched are written to `personal_fact`. The receipt readback reads that row in the same batch as the Stage A marker. Preview reads the Stage A marker once, then bounded claim, fact and floor sets, and rechecks the marker in that batch and again at the end of the comparison. It compares those two facts with the relational fact and its floor, not with a legacy fact document or a scan-summary floor. The archive commit does not publish a legacy scan floor into the open stage, and it does not write the legacy link index: preview and commit both take the observation key from that index as it already stands. While Stage A is open the archive writes rating and watched only. `watchlist.csv` stays a read-only comparison: its outcome is `not_applied`, it is not in the commit plan, and a watchlist-only film is not a legacy fact write or an applied receipt. Before the flip the document path is unchanged. A scope already issued before the flip, whose own intent or sealed receipt still matches and whose action receipt is missing, is finished after the flip on that same hash; the writer still omits watchlist. A hash that is not this action's intent or receipt is refused. An unresolved identity, a conflicting identity, or an unreadable fact table after a recorded flip is unavailable, not an empty fact and not a return to the document. A held or mismatched marker fails closed. The legacy fact document is not the readback for those two facts. Archive watchlist observations have no approved post-flip writer onto listing evidence; this route does not add one |
-| Receipt | `receiptOf` on the action record. A stored action receipt replays and writes nothing. A `running` action without a receipt is sent through `commitBaselineChunk` again. If that chunk's baseline intent or receipt already has this plan's `itemsHash`, the check uses the issued scope, so the intent's own fact writes are not `record_changed`; a newer observation is still kept. Replaying that baseline receipt keeps a skip as `skipped_changed` and a conflict as `failed`; only a film the import wrote is `already_applied`, so a partial or failed import is not reported as `succeeded`. A different plan hash is `idempotency_conflict` |
-| Retry | No automatic loop inside one request. The owner can send the same confirmation again after `storage_error`. A terminal failed receipt is not stored on that failure, so the resume stays possible |
-
-The action record does not contain the ZIP, CSV text, film names, rating values or a token.
-
-No admin page calls this capability: `/admin/letterboxd` is the [one-press import](admin.md#the-import-page), which has no confirmation step. The routes above keep their contract. The archive hash, file hashes, programme run id, chunk id, plan hash and scope fingerprint are part of the answers and the confirmation. A `partial` or `unknown` receipt is not success, and a lost response after confirm or commit has left the caller is unknown, not a write that never started.
 
 ## Presentation layer (machine to human)
 

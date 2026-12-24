@@ -8,6 +8,7 @@ for(const [path,file,type] of [['/','index.html','text/html'],['/styles.css','st
 // AIR-1106: the shared filter sidebar styles and behaviour of the main page, «Фильмы» and «Программа».
 assets['/filters.css']={body:fs.readFileSync('public/filters.css','utf8'),type:'text/css'};
 assets['/filters.js']={body:fs.readFileSync('public/filters.js','utf8'),type:'text/javascript'};
+assets['/scenarios.js']={body:fs.readFileSync('public/scenarios.js','utf8'),type:'text/javascript'};
 assets['/scroll-tail.js']={body:fs.readFileSync('public/scroll-tail.js','utf8'),type:'text/javascript'};
 assets['/return-home.js']={body:fs.readFileSync('public/return-home.js','utf8'),type:'text/javascript'};
 assets['/anticipated.js']={body:fs.readFileSync('public/anticipated.js','utf8'),type:'text/javascript'};
@@ -65,7 +66,7 @@ function personalStageBundle(){
  const routePreamble='const {database}=FilmPersonAuthority;const {writeObservation,publishFloor,readFilm,rowObservation}=PersonalFacts;const {guardsFromEnv,ALIAS_OWNER_GUARD_SQL}=PersonalGuards;';
  const withoutLoader=source=>source.replace("import fs from 'node:fs';\nimport vm from 'node:vm';\n",'').replace(/const retained=vm\.runInNewContext\([\s\S]*?\{crypto:globalThis\.crypto,TextEncoder\}\);/,'const retained=LetterboxdFacts;');
  const aggregatePreamble='const {database}=FilmPersonAuthority;const {deriveFilm,markerState}=PersonalFacts;const {sha256Hex}=Sha256Sync;';
- const exitsPreamble='const {database}=FilmPersonAuthority;const {markerState,STAGE_OPEN_SQL,rowObservation,applyObservation,compareObservations,observe,PersonalFactsError}=PersonalFacts;';
+ const exitsPreamble='const {database}=FilmPersonAuthority;const {markerState,STAGE_OPEN_SQL,PersonalFactsError}=PersonalFacts;';
  return scopedImports('src/personal-guards.js','PersonalGuards','',{extra:['PersonalGuardError']})+'\n'+scopedImports('src/personal-facts.js','PersonalFacts',factsPreamble,{transform:withoutLoader,extra:['PersonalFactsError','applyObservation','compareObservations','observe','validValue']})+'\n'+scopedImports('src/personal-consumer-exits.js','PersonalConsumerExits',exitsPreamble)+'\n'+scopedImports('src/personal-aggregate.js','PersonalAggregate',aggregatePreamble)+'\n'+scopedImports('src/personal-rating-history.js','PersonalRatingHistory','const {sha256Hex}=Sha256Sync;const {PERSONAL_AGGREGATE_SQL,personalReadFromRow}=PersonalAggregate;')+'\n'+scopedImports('src/personal-stage-a-route.js','PersonalStageA',routePreamble);
 }
 // Stage C routing is in the Worker and inert until stage C is open at its flip generation. personal-control.js loads the Diary
@@ -749,8 +750,6 @@ scopedImports('src/catalog-enrichment-workflow.js','CatalogEnrichmentRunner','co
 // AIR-1076: the engine of the one-press archive import.
 scopedImports('src/domain/letterboxd-archive-import.js','LetterboxdArchiveImport','const {readExportRows,CsvError}=LetterboxdExport;const {archiveGeneratedAt,readLetterboxdArchive,ArchiveError}=LetterboxdArchiveZip;const {applyObservation,compareObservations,observe}=PersonalFacts;'),
  fs.readFileSync('src/admin/letterboxd-import.js','utf8'),
- scoped('src/domain/letterboxd-archive-preview.js','LetterboxdArchivePreview'),
- scoped('src/domain/letterboxd-archive-apply.js','LetterboxdArchiveApply'),
  scopedImports('src/letterboxd-rated-archive-unified.js','LetterboxdRatedArchiveUnified','const {pageEvidence}=LetterboxdIdentity;\n'+
   'const {identityEvidenceStatus,planIdentityEvidence,readEvidence}=IdentityEvidence;\n'+
   'const {tmdbCheckState}=LetterboxdRatedAdmission;\n'+
@@ -759,7 +758,6 @@ scopedImports('src/domain/letterboxd-archive-import.js','LetterboxdArchiveImport
  fs.readFileSync('src/letterboxd-rated-candidates.js','utf8'),
 // AIR-1078 (ADR 0292): the import job, its Workflow body and its tick. Closed while LETTERBOXD_ARCHIVE_IMPORT is not `on`.
  scopedImports('src/letterboxd-archive-job.js','LetterboxdArchiveJob','const {database}=FilmPersonAuthority;\nconst {readImportArchive,planImport}=LetterboxdArchiveImport;\nconst {readFactStates,bulkFactStatements,rowObservation}=PersonalFacts;\nconst {viewingMarker,bulkViewingStatements,viewingRowToEntry,VIEWING_COLUMNS}=PersonalDiary;\nconst {pageEvidence}=LetterboxdIdentity;const {pageTmdbObservation}=LetterboxdRatedAdmission;const {admitRatedArchiveUnified}=LetterboxdRatedArchiveUnified;const {SYSTEMIC}=FilmAdmissionUnified;'),
- fs.readFileSync('src/admin/letterboxd-archive.js','utf8'),
  scoped('src/epg-channel-d1.js','EpgChannelD1'),
  scoped('src/domain/epg-channel-admin.js','EpgChannelAdmin'),
  scopedImports('src/guide-route.js','GuideRoute','const {readGuideEpoch,readGuideWindow}=AvailabilityReader;\n'+
@@ -783,7 +781,6 @@ scopedImports('src/domain/letterboxd-archive-import.js','LetterboxdArchiveImport
  scopedImports('src/domain/discovery-identity-group.js','DiscoveryIdentityGroup','const {identityCommand,identityMovieId,identityVersion}=DiscoveryIdentity;'),
  fs.readFileSync('src/admin/discovery-recovery.js','utf8'),
  fs.readFileSync('src/admin/identity-group.js','utf8'),
- fs.readFileSync('src/admin/letterboxd-archive-apply.js','utf8'),
  fs.readFileSync('src/admin/owner-reviews.js','utf8'),
  fs.readFileSync('src/admin/film-title-route.js','utf8'),
  fs.readFileSync('src/admin/film-metadata-route.js','utf8'),

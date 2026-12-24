@@ -41,6 +41,8 @@ const CatalogSearch=(()=>{
   if(on.archive)on.soon='';
   return {...on,genre:GENRES.includes(genre)?genre:'',yearFrom:year(read('yearFrom')),yearTo:year(read('yearTo')),seen:Object.hasOwn(SEEN_PARAMS,read('seen'))?read('seen'):'',rate:Object.hasOwn(RATE_PARAMS,read('rate'))?read('rate'):''};
  }
+ // The filters a stored scenario names; every other one is off.
+ const scenarioFilters=query=>{const params=new URLSearchParams(String(query||''));return filtersOf(name=>params.get(FILTER_KEYS[name]));};
  const activeCount=filters=>Object.values(filters||{}).filter(Boolean).length;
  // The number the owner sees: the two ends of the years are one filter (AIR-1106).
  const selectedCount=filters=>activeCount(filters)-(filters?.yearFrom&&filters?.yearTo?1:0);
@@ -243,6 +245,8 @@ const CatalogSearch=(()=>{
   const panel=deps.panel,field=name=>panel?.querySelector?.(`[data-catalog-filter="${name}"]`);
   const model={on:false,sort:'relevance',filters:{...NO_FILTERS},query:'',list:[],next:null,phase:'idle',failure:null,notice:'',pending:false,loading:false,seq:0,controller:null,timer:null,bound:false,filmCount:0,autoPages:0,hold:false,auto:false,incomplete:false};
   const browse=()=>!trimmed(model.query);
+  // AIR-1106: this page's scenarios hold its filters only; applying one leaves the search text and the order as they are.
+  let scenarios=null;
   // The next page loads by scrolling (the Events loader). `hold` stops it until the owner presses the button: after a restart or a search that found nothing yet.
   const scrollTail=deps.scrollTail??(typeof ScrollTail==='undefined'?null:ScrollTail);
   const tail=scrollTail?.create({Observer:deps.IntersectionObserver??globalThis.IntersectionObserver,margin:400,onVisible:()=>{if(waiting())load({reset:false,auto:true});}})??null;
@@ -280,6 +284,7 @@ const CatalogSearch=(()=>{
    tail?.arm(view.sentinel,waiting());
   }
   function paintFilters(){
+   scenarios?.refresh();
    if(deps.filterSummary){const count=selectedCount(model.filters);deps.filterSummary.hidden=!model.on;deps.filterSummary.textContent=count?'выбрано: '+count:'Все фильмы';}
    if(!panel)return;
    panel.hidden=!model.on;
@@ -439,6 +444,10 @@ const CatalogSearch=(()=>{
    retry(){if(model.pending||model.loading)return;return load({reset:!(model.list.length&&model.next)});},
    bind(){
     if(model.bound)return;model.bound=true;
+    if(typeof Scenarios!=='undefined')scenarios=Scenarios.mount(panel?.querySelector?.('[data-scenarios]'),{page:'films',
+     getQuery:()=>new URLSearchParams(Object.entries(FILTER_KEYS).filter(([name])=>model.filters[name]).map(([name,key])=>[key,model.filters[name]])).toString(),
+     apply:query=>{this.setFilters(scenarioFilters(query));},
+     isCurrent:query=>{const wanted=scenarioFilters(query);return Object.keys(NO_FILTERS).every(name=>wanted[name]===model.filters[name]);}});
     if(view.sort&&!(view.sort.options?.length))view.sort.innerHTML=SORTS.map(id=>`<option value="${id}">${SORT_LABELS[id]}</option>`).join('');
     view.sort?.addEventListener?.('change',event=>this.setSort(event.target.value));
     const genre=field('genre');

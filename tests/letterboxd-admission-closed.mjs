@@ -145,7 +145,7 @@ run('src/domain/tmdb-tv-identity.js');run('src/sources.js');
 vm.runInContext(scoped('src/letterboxd-match.js','LetterboxdMatch')+'\n'+scopedReplacing('src/letterboxd-identity.js','LetterboxdIdentity','const normTitle=LetterboxdMatch.normTitle;\n')+'\n'+scoped('src/domain/letterboxd-rated-admission.js','LetterboxdRatedAdmission')+'\n'+scoped('src/domain/letterboxd-import-registry.js','LetterboxdImportRegistry')+'\n'+scoped('src/film-person-authority.js','FilmPersonAuthority')+'\nconst LetterboxdAdmissionAuthority=(()=>{const {database,failed,one}=FilmPersonAuthority;\n'+fs.readFileSync('src/letterboxd-admission-authority.js','utf8').replace(/^import .*\n/gm,'').replace(/^export /gm,'')+'\nreturn {readAdmissionAuthority,admissionRoute,guardLegacyWrite,admissionRouteNow};})();',ctx);
 for(const file of ['src/letterboxd-facts.js','src/letterboxd-rated-candidates.js','src/letterboxd-diary-identity.js'])run(file);
 installRawViewProjection(ctx);
-const Facts=vm.runInContext('LetterboxdFacts',ctx),Identity=vm.runInContext('LetterboxdDiaryIdentity',ctx),Candidates=vm.runInContext('LetterboxdRatedCandidates',ctx);
+const Facts=vm.runInContext('LetterboxdFacts',ctx),Identity=vm.runInContext('LetterboxdDiaryIdentity',ctx);
 const ADMISSIONS='letterboxd/admissions/verified-films.json';
 const diaryItem={lid:'Ab1',tmdb:'900001',title:'Fixture',year:1999,filmPath:'/film/fixture/',verifiedAt:STAMP,evidenceSha256:'b'.repeat(64)};
 
@@ -210,18 +210,6 @@ const diaryItem={lid:'Ab1',tmdb:'900001',title:'Fixture',year:1999,filmPath:'/fi
  await assert.rejects(()=>Facts.commitBaselineChunk({BUCKET:bucket,DB:{prepare(){throw new Error('down');}}},body([admitItem])),error=>error.code==='invalid_request');
  const plain=await Facts.commitBaselineChunk(env,body([plainItem]));
  assert.equal(plain.replay,false);
-}
-
-// 3d. the rated identity step refuses before its first effect under closed
-{
- const f=fresh();
- const env={BUCKET:bucket,DB:d1Standin(f),TMDB_API_READ_ACCESS_TOKEN:'t'};
- const sha='d'.repeat(64);
- assert.equal((await Candidates.identityStep(env,{sha})).error,'not_eligible','r2: the delivered step runs (no candidate document: not eligible)');
- setMarker(f,'closed');puts.length=0;fetches.length=0;
- assert.deepEqual({...await Candidates.identityStep(env,{sha})},{error:'admission_closed'},'closed: refused before the first effect');
- assert.deepEqual([puts,fetches],[[],[]]);
- assert.deepEqual({...await Candidates.identityStep({BUCKET:bucket,DB:{prepare(){throw new Error('down');}}},{sha})},{error:'admission_unavailable'});
 }
 
 console.log('Letterboxd admission closed fences (AIR-602) passed.');

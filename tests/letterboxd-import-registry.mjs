@@ -1,10 +1,7 @@
 // AIR-527 (ADR 0170 section 5): the derived archive registry. Pure rules (caps, ordering, enumeration, estimates) remain.
-// ADR 0246 G5: candidate writers no longer write letterboxd/imports/registry.json; a leftover object is historical.
+// ADR 0246 G5: letterboxd/imports/registry.json is no longer written; a leftover object is historical.
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import vm from 'node:vm';
 import * as R from '../src/domain/letterboxd-import-registry.js';
-import {loadArchiveWorker} from './fixtures/letterboxd-archive-worker.mjs';
 
 const SHA_A = 'a'.repeat(64), SHA_B = 'b'.repeat(64), SHA_C = 'c'.repeat(64);
 const NOW = '2026-11-18T10:00:00.000Z', LATER = '2026-11-18T11:00:00.000Z';
@@ -69,54 +66,4 @@ assert.equal(R.archiveOfCandidateKey('letterboxd/admissions/verified-films.json'
   assert.deepEqual(Object.keys(parsed.archives), [SHA_A]); assert.equal(parsed.archives[SHA_A].counts.pending, 0);
 }
 
-// ---- candidate writers no longer touch the retired registry (ADR 0246 G5) ----
-const records = new Map();
-let version = 0, registryPuts = 0, registryGets = 0;
-const bucket = {
-  async get(key) {
-    if (key === R.REGISTRY_KEY) registryGets++;
-    const entry = records.get(key);
-    return entry ? {etag: entry.etag, body: null, json: async () => JSON.parse(entry.text), text: async () => entry.text} : null;
-  },
-  async put(key, value, options = {}) {
-    if (key === R.REGISTRY_KEY) registryPuts++;
-    const current = records.get(key);
-    if (options.onlyIf?.etagMatches && current?.etag !== options.onlyIf.etagMatches) return null;
-    if (options.onlyIf?.etagDoesNotMatch === '*' && current) return null;
-    const etag = 'e' + (++version);
-    records.set(key, {text: value, etag});
-    return {etag};
-  },
-  async head(key) {return records.has(key) ? {etag: records.get(key).etag} : null;},
-};
-const env = {BUCKET: bucket};
-const {context} = loadArchiveWorker({now: Date.parse(NOW), console: {log() {}, warn() {}, error() {}}, fetch: async () => {throw new Error('no outbound request');}});
-const Candidates = vm.runInContext('LetterboxdRatedCandidates', context);
-const registry = () => records.has(R.REGISTRY_KEY) ? JSON.parse(records.get(R.REGISTRY_KEY).text) : null;
-const rows = (...codes) => codes.map(code => ({code, disposition: 'pending', reason: null, rating: 4, name: 'Film ' + code, year: 2001}));
-const docKey = sha => 'letterboxd/imports/' + sha + '/rated-candidates.json';
-
-assert.equal(registry(), null);
-const first = await Candidates.registerCandidates(env, {sha: SHA_A, generatedAt: '2026-11-01T00:00:00.000Z', chunk: 0, rows: rows('Aa1', 'Bb2')});
-assert.deepEqual([...first.added].sort(), ['Aa1', 'Bb2']);
-assert.ok(records.has(docKey(SHA_A)), 'the candidate document is stored');
-assert.equal(registry(), null, 'a successful candidate write does not create the retired registry');
-assert.equal(registryPuts, 0);
-assert.equal(registryGets, 0);
-await Candidates.registerCandidates(env, {sha: SHA_B, generatedAt: '2026-11-02T00:00:00.000Z', chunk: 0, rows: rows('Cc3')});
-assert.equal(registry(), null);
-assert.equal(registryPuts, 0);
-{
-  const stored = JSON.parse(records.get(docKey(SHA_A)).text);
-  assert.ok(Number.isInteger(stored.revision) && stored.revision >= 1, 'register still raises revision ' + stored.revision);
-}
-records.set(R.REGISTRY_KEY, {text: JSON.stringify({schemaVersion: 1, updatedAt: NOW, archives: {}}), etag: 'leftover'});
-const leftoverPuts = registryPuts, leftoverGets = registryGets;
-const survived = await Candidates.registerCandidates(env, {sha: SHA_C, generatedAt: '2026-11-03T00:00:00.000Z', chunk: 0, rows: rows('Ff6')});
-assert.deepEqual([...survived.added], ['Ff6']);
-assert.equal(registryPuts, leftoverPuts);
-assert.equal(registryGets, leftoverGets);
-assert.deepEqual(registry().archives, {}, 'a leftover registry object is not rewritten');
-assert.equal(typeof R.applyArchive, 'function');
-assert.equal(fs.readFileSync(new URL('../src/letterboxd-rated-candidates.js', import.meta.url), 'utf8').includes('syncRegistry'), false);
 console.log('letterboxd-import-registry: ok');
