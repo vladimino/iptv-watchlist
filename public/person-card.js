@@ -32,7 +32,7 @@ const PersonCard=(()=>{
  const count=value=>Number.isInteger(value)&&value>=0?String(value):'нет данных';
  // A whole card is one link. Without a canonical personId it is not a link (a name is never used to guess an identity).
  // With a `control` (HTML of a button, which a link may not contain) the portrait and the name are linked separately and the
- // control follows the name; the portrait link stays out of the tab order, so the Person is one keyboard stop.
+ // control is their sibling, last in order and placed over the portrait corner by CSS; the portrait link stays out of the tab order.
  function card(person,control=''){
   const title=name(person),original=text(person?.originalName),roles=(person?.roles||[]).map(role=>ROLE_TEXT[role]).filter(Boolean).join(', ');
   const counters=person?.counters?`<span class="person-card-counts"><span>Фильмов: ${count(person.counters.films)}</span><span>Видел: ${count(person.counters.watched)}</span></span>`:'';
@@ -40,7 +40,7 @@ const PersonCard=(()=>{
   const link=text(person?.personId)?href(person.personId):null;
   if(control){
    const anchor=(content,attributes='')=>link?`<a data-person-link href="${escape(link)}"${attributes}>${content}</a>`:`<span>${content}</span>`;
-   return `<span class="person-card">${anchor(portrait(person?.portrait),' tabindex="-1" aria-hidden="true"')}<span class="person-card-body"><span class="person-card-name">${anchor(escape(title))}${control}</span>${original&&original!==title?`<span class="person-card-original">${escape(original)}</span>`:''}</span></span>`;
+   return `<span class="person-card has-control">${anchor(portrait(person?.portrait),' tabindex="-1" aria-hidden="true"')}<span class="person-card-body"><span class="person-card-name">${anchor(escape(title))}</span>${original&&original!==title?`<span class="person-card-original">${escape(original)}</span>`:''}</span>${control}</span>`;
   }
   return link?`<a class="person-card" data-person-link href="${escape(link)}">${body}</a>`:`<span class="person-card">${body}</span>`;
  }
