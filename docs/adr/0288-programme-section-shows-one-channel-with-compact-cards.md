@@ -7,7 +7,7 @@
 **Amendment 1:** Accepted 2026-12-23 (AIR-1044); [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2090#issuecomment-8012419146); see [Amendment 1](#amendment-1-2026-12-23-the-tree-lists-only-channels-with-a-matching-show)  
 **Amendment 2:** Accepted 2026-12-24 (AIR-1044); [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2119#issuecomment-8029991198); see [Amendment 2](#amendment-2-2026-12-24-the-selected-channel-stays-visible)  
 **Amendment 3:** Accepted 2026-12-24 (AIR-1044); [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2126#issuecomment-8032089513); see [Amendment 3](#amendment-3-2026-12-24-what-can-be-watched-is-bright-no-bell-on-a-card)  
-**Amendment 4:** Accepted 2026-12-24 (AIR-1106); [Approval source](TBD); see [Amendment 4](#amendment-4-2026-12-24-the-shared-filter-controls)  
+**Amendment 4:** Accepted 2026-12-24 (AIR-1106); [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2200#issuecomment-8046865379); see [Amendment 4](#amendment-4-2026-12-24-the-shared-filter-controls)  
 **Related work:** [AIR-1044](https://trello.com/c/UWepTRcF)
 **Supersedes:** None. It amends decisions 1, 4, 5 and 7 of [ADR 0284](0284-programme-section-choose-films-by-tv-channel.md).
 **Superseded by:** None
@@ -65,7 +65,7 @@ Owner feedback: with the categories closed the selected channel could not be tol
 
 ## Amendment 4 (2026-12-24): the shared filter controls
 
-**Status:** Accepted 2026-12-24. [Approval source](TBD). Card: AIR-1106.
+**Status:** Accepted 2026-12-24. [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2200#issuecomment-8046865379). Card: AIR-1106.
 
 The owner accepted one mockup for the filter sidebars of the main page, «Фильмы» and «Программа». For this section it amends decision 2 and the filter part of «Kept from ADR 0285 Amendment 1»:
 
