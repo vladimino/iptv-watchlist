@@ -1,8 +1,8 @@
 // AIR-650 / ADR 0216 (Accepted), delivery graph step 6, decision 6a: the dormant multi-alias history reader and its cursor contract. ADR 0216 synthetic
 // test 26 (complete multi-alias history across pages; cursor invalidation with alias_set_changed, coverage_changed, identity_moved or source_changed;
-// Started and recovery keep their writer authorization), the regressions of the independent review at 951f896 (fact attribution from the shared G1
-// evidence, mandatory tokens and E1 recheck, resource bounds, value-based current status), the GET audit and the dormancy of the module. Synthetic fixtures
-// only, on the sqlite3-CLI D1 stand-in over the full migration chain: the fact records live in D1 (the one place they are read); the other sources the
+// Started and recovery keep their writer authorization), the regressions of the independent review at 951f896 (fact attribution from the Film's own
+// rows, mandatory tokens and E1 recheck, resource bounds, value-based current status), the GET audit and the dormancy of the module. Synthetic fixtures
+// only, on the sqlite3-CLI D1 stand-in over the full migration chain, Stage A and B flipped: the rating facts live in the relational rows (the one place they are read); the other sources the
 // activation card wires to the owning domains are in-memory readers here. Nothing touches the Worker bundle, R2, the network or production.
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
@@ -12,7 +12,7 @@ import path from 'node:path';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {
- readFilmHistory,buildAliasHistory,factsFromEvidence,parseHistoryPage,parseHistoryCursor,encodeHistoryCursor,historyCursorMismatch,historyEventId,
+ readFilmHistory,buildAliasHistory,parseHistoryPage,parseHistoryCursor,encodeHistoryCursor,historyCursorMismatch,historyEventId,
  FILM_HISTORY_AGGREGATE_CONTRACT,HISTORY_DEFAULT_LIMIT,HISTORY_MAX_LIMIT,HISTORY_CHANGED_REASONS,HISTORY_SOURCE_LIMITS,HISTORY_MAX_EVENTS,
 } from '../src/film-history-aggregate.js';
 import {readFilmAggregate,countedDatabase} from '../src/film-aggregate.js';
@@ -20,6 +20,8 @@ import {REQUEST_STATEMENT_BUDGET} from '../src/film-aggregate-resolver.js';
 import {HISTORY_SOURCE_KEYS,createFilmHistorySources} from '../src/film-history-sources.js';
 
 import {workerBundle} from './worker-bundle.mjs';
+import {FLIPPED_SQL,ratingSql,observationId,stageSql} from './support/flipped-personal.mjs';
+import {observe,recordSourceObservation} from '../src/personal-facts.js';
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-film-history-aggregate-'));
 const chain=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
 const sqlite=(file,text)=>{const r=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<26});if(r.status!==0)throw new Error(r.stderr);};
@@ -32,7 +34,7 @@ const OPEN=[
  "UPDATE prediction_domain_authority SET mode='d1' WHERE id=1",
  // AIR-648: the owner-review marker is d1/open at generation 1, the generation every ownerTitle() row carries, so the owner evidence is proven in the base world.
  "UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1",
-].join(';\n');
+].join(';\n')+';'+FLIPPED_SQL;
 const schema=path.join(root,'schema.sqlite');
 sqlite(schema,chain.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'));
 sqlite(schema,OPEN);
@@ -45,14 +47,10 @@ function film(file,id,claims=[]){
   +claims.map(([scheme,value,trusted=1,conflicting=0])=>`INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES (${q(id)},${q(scheme)},${q(value)},${trusted},${conflicting});`).join(''));
 }
 const claim=(file,id,scheme,value)=>sqlite(file,`INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES (${q(id)},${q(scheme)},${q(value)},1,0)`);
-function putDocument(file,key,value){
- const text=JSON.stringify(value),etag=sha256(text);
- sqlite(file,`DELETE FROM ratings_document WHERE key=${q(key)};INSERT INTO ratings_document (key,part,body,etag,updated_at) VALUES (${q(key)},0,${q(text)},${q(etag)},${q(AT)});`);
-}
-const record=(factKey,links,extra={})=>({schemaVersion:1,factKey,links:{letterboxd:links.letterboxd??null,tmdb:links.tmdb??null},redirectTo:null,migrating:null,...extra});
-const putRecord=(file,factKey,links,extra)=>putDocument(file,'letterboxd/facts/films/'+factKey+'.json',record(factKey,links,extra));
-const putLinks=(file,index)=>putDocument(file,'letterboxd/facts/links.json',index);
-const view=(file,alias,factKey)=>sqlite(file,`INSERT OR REPLACE INTO ratings_view (alias_id,fact_key,watched,actual_rating,watchlist,rating_known,updated_at) VALUES (${q(alias)},${q(factKey)},1,4,NULL,1,${q(AT)})`);
+// Rating events of the Film, written as the fact writer stores them; a Film with an open source observation has incomplete coverage.
+const rate=(file,entries)=>sqlite(file,ratingSql('film:tmdb:5',entries));
+const openObservation=async file=>recordSourceObservation({DB:d1Standin(file)},{sourceKey:'letterboxd:a1',kind:'rating',claim:{scheme:'letterboxd',value:'a1'},now:()=>d(21),
+ observation:await observe({factKey:'lb-x',fact:'rating',value:3,observedAt:d(21),source:'letterboxd_films_list',sourceRef:'r'})});
 
 const noR2=new Proxy({},{get(){throw new Error('R2 must not be touched');}});
 const env=(file,options)=>{const DB=d1Standin(file,options);return {DB,BUCKET:noR2,R2:noR2,calls:DB.calls};};
@@ -61,21 +59,19 @@ globalThis.fetch=()=>{throw new Error('network must not be touched');};
 // ---- the injected sources over a mutable in-memory state, under the source contract (token, bytes, scanned, limits, recheck) ----
 const d=(day,h=10)=>'2026-09-'+String(day).padStart(2,'0')+'T'+String(h).padStart(2,'0')+':00:00.000Z';
 const prediction=(day,rating,extra={})=>({predictedRating:rating,probability4Plus:.5,confidence:'high',generatedAt:d(day),matchSignals:['s'],mainRisk:'r',moodLabels:[],tasteProfileVersion:1,tasteProfileHash:'p1',fingerprintPromptVersion:'f1',runId:'run'+day,...extra});
-const rating=(kind,id,value,day,previous=null)=>({kind,recordedAt:d(day),value,observedAt:d(day),source:'owner',sourceRef:null,observationId:id,previous});
+// `rating` is a stored rating event (a change names what it replaced); `assembled` is the event of a fact record handed to the pure assembly.
+const rating=(kind,id,value,day,previous=null)=>({kind,at:d(day),value,id,...(previous||kind==='changed'?{previous:previous||{value:4,at:d(6),id:'o1'}}:{})});
+const assembled=(kind,id,value,day)=>({kind,recordedAt:d(day),value,observedAt:d(day),source:'owner',sourceRef:null,observationId:id,previous:null});
 const diaryEntry=(lid,date,extra={})=>({key:'day:lid:'+lid+'|'+date,identity:{type:'letterboxd_lid',value:lid},keyBasis:'identity_date',watchedDate:date,viewings:1,viewingsCertain:true,rewatch:false,rewatchRows:0,rewatchUnknownRows:0,aliases:[],firstObservedAt:d(28),observedAt:d(28),page:1,changes:[],...extra});
-const factExtra=(ratingValue,observationId,day)=>({rating:{value:ratingValue,observedAt:d(day),source:'owner',observationId},ratingHistory:[rating('first_observed',observationId,ratingValue,day)]});
-function world({lids=['a1','a2'],links=null,facts=null}={}){
+function world({lids=['a1','a2'],ratings=[]}={}){
  const file=blank();
  film(file,'film:tmdb:5',[['tmdb','5'],...lids.map(l=>['letterboxd',l])]);
- putLinks(file,links??Object.fromEntries([['tmdb:5','tmdb-5'],...lids.map(l=>['letterboxd:'+l,'tmdb-5'])]));
- for(const [factKey,info] of Object.entries(facts??{'tmdb-5':{links:{letterboxd:lids[0],tmdb:'5'}}}))putRecord(file,factKey,info.links,info.extra);
- view(file,'tmdb_5','tmdb-5');for(const l of lids)view(file,l,'tmdb-5');
+ if(ratings.length)rate(file,ratings);
  return file;
 }
 function state(lids=['a1','a2']){
  return {
   bundles:Object.fromEntries([...lids,'tmdb_5'].map(id=>[id,{current:null,history:[]}])),
-  links:Object.fromEntries([['tmdb:5','tmdb-5'],...lids.map(l=>['letterboxd:'+l,'tmdb-5'])]),
   legacy:[],profile:{version:1,profileHash:'p1'},diary:{schemaVersion:1,entries:{}},diaryState:{lastOutcome:'complete',coverage:{reachedEnd:true}},versionTokens:{},
  };
 }
@@ -128,10 +124,9 @@ const allPages=async(file,id,s,limit,options={})=>{
  throw new Error('too many pages');
 };
 
-// A Film with two authorized lids (a1, a2) and tmdb 5, one shared fact key in D1, predictions under every alias, a Diary of both lids and of a stranger.
+// A Film with two authorized lids (a1, a2) and tmdb 5, its rating rows in D1, predictions under every alias, a Diary of both lids and of a stranger.
 function fixture(){
- const file=world({facts:{'tmdb-5':{links:{letterboxd:'a1',tmdb:'5'},extra:{rating:{value:4.5,observedAt:d(22),source:'owner',observationId:'o2'},
-  ratingHistory:[rating('first_observed','o1',4,6),rating('changed','o2',4.5,22,{value:4,observedAt:d(6),source:'owner',observationId:'o1'})]}}}}),s=state();
+ const file=world({ratings:[rating('first_observed','o1',4,6),rating('changed','o2',4.5,22,{value:4,at:d(6),id:'o1'})]}),s=state();
  s.bundles.a1={current:prediction(20,4),history:[prediction(1,3),prediction(5,3.5)]};
  s.bundles.a2={current:prediction(21,4.5),history:[prediction(2,2.5)]};
  s.bundles.tmdb_5={current:null,history:[prediction(3,3)]};
@@ -197,10 +192,10 @@ function personalOnly(out,reason,label=''){
  assert.equal(new Set(ids).size,ids.length,'every event identity is unique');
  for(const e of h.events)assert.match(e.identity,/^[A-Za-z0-9_:-]+\|/,'<storageId>|<sourceEventId>');
  assert.ok(ids.includes('a1|prediction|current|0')&&ids.includes('a2|prediction|history|0')&&ids.includes('tmdb_5|prediction|history|0'));
- // One ratings fact reachable through three aliases is counted once; the aliases that reached it are named.
+ // The rating rows belong to the canonical Film: counted once, whatever the number of aliases.
  const ratingEvents=h.events.filter(e=>e.type==='rating');
- assert.deepEqual(ratingEvents.map(e=>[e.identity,e.value]),[['fact:tmdb-5|rating|a|o1|0',4],['fact:tmdb-5|rating|a|o2|0',4.5]]);
- for(const e of ratingEvents)assert.deepEqual(e.storageIds,['letterboxd:a1','letterboxd:a2','tmdb:5']);
+ assert.deepEqual(ratingEvents.map(e=>[e.identity,e.value]),[['fact:film:tmdb:5|rating|a|'+observationId('o1')+'|0',4],['fact:film:tmdb:5|rating|a|'+observationId('o2')+'|0',4.5]]);
+ for(const e of ratingEvents)assert.deepEqual(e.storageIds,['film:tmdb:5']);
  // Distinct events under distinct aliases stay distinct, each with its storage id.
  assert.equal(h.events.filter(e=>e.type==='prediction').length,6);
  assert.deepEqual(new Set(h.events.filter(e=>e.type==='prediction').map(e=>e.storageId)),new Set(['a1','a2','tmdb_5']));
@@ -215,8 +210,8 @@ function personalOnly(out,reason,label=''){
  // Current values (C2): the two current predictions have different values (4 vs 4.5): conflict with each value, storage id and provenance; no winner.
  assert.equal(h.current.prediction.status,'conflict');
  assert.deepEqual(h.current.prediction.values.map(v=>[v.storageId,v.value.predictedRating,v.provenance.generatedAt]),[['a1',4,d(20)],['a2',4.5,d(21)]]);
- assert.deepEqual([h.current.rating.status,h.current.rating.values.length,h.current.rating.values[0].value,h.current.rating.values[0].provenance.observationId],['present',1,4.5,'o2']);
- assert.deepEqual(h.current.rating.values[0].storageIds,['letterboxd:a1','letterboxd:a2','tmdb:5']);
+ assert.deepEqual([h.current.rating.status,h.current.rating.values.length,h.current.rating.values[0].value,h.current.rating.values[0].provenance.observationId],['present',1,4.5,observationId('o2')]);
+ assert.equal(h.current.rating.values[0].filmId,'film:tmdb:5');
  assert.ok(h.notes.includes('diary_absence_is_not_unwatched'));
  assert.ok(!h.notes.includes('coverage_incomplete')&&!h.notes.includes('diary_coverage_partial'));
  // Pages of any size concatenate to the same list; the cursor is the same for every typed id of the Film (it is bound to the survivor, not the spelling).
@@ -257,31 +252,26 @@ const changed=(out,reason)=>{assert.equal(out.http,409,JSON.stringify(out.body).
  }
 }
 {
- // A ratings fact record is bound through the coverage token (its etag is in it), so a changed record is coverage_changed, never a silently mixed page.
+ // The rating rows are bound through the coverage token, so a changed fact is coverage_changed, never a silently mixed page.
  const {file,s}=fixture();
  const cursor=await cursorOf(file,s);
- putRecord(file,'tmdb-5',{letterboxd:'a1',tmdb:'5'},{rating:{value:5,observedAt:d(23),source:'owner',observationId:'o3'},ratingHistory:[rating('changed','o3',5,23)]});
+ rate(file,[rating('changed','o3',5,23)]);
  changed(await history(file,'tmdb_5',s,{limit:3,cursor}),'coverage_changed');
 }
 {
- // alias_set_changed: a third authorized lid appears between pages (a canonical claim, link entry and view row, so coverage stays complete).
+ // alias_set_changed: a third authorized lid appears between pages (a canonical claim).
  const {file,s}=fixture();
  const cursor=await cursorOf(file,s);
  claim(file,'film:tmdb:5','letterboxd','a3');
- putLinks(file,{...s.links,'letterboxd:a3':'tmdb-5'});view(file,'a3','tmdb-5');s.links['letterboxd:a3']='tmdb-5';s.bundles.a3={current:null,history:[]};
+ s.bundles.a3={current:null,history:[]};
  changed(await history(file,'tmdb_5',s,{limit:3,cursor}),'alias_set_changed');
 }
 {
- // coverage_changed: the link document changed (its etag joins the coverage token) while identity, aliases and sources stay the same.
+ // coverage_changed: the coverage degrading to incomplete (an open source observation) while identity, aliases and sources stay the same.
  const {file,s}=fixture();
  const cursor=await cursorOf(file,s);
- putLinks(file,{...s.links,'letterboxd:elsewhere':'other-fact'});
+ await openObservation(file);
  changed(await history(file,'tmdb_5',s,{limit:3,cursor}),'coverage_changed');
- // And coverage degrading to incomplete (an unsettled candidate reaches the fact key) is the same reason.
- const {file:file2,s:s2}=fixture();
- const cursor2=await cursorOf(file2,s2);
- putLinks(file2,{...s2.links,'letterboxd:cand':'tmdb-5'});
- changed(await history(file2,'tmdb_5',s2,{limit:3,cursor:cursor2}),'coverage_changed');
 }
 {
  // identity_moved: the identity read-set changed (the survivor's canonical revision) while the alias set is the same.
@@ -309,39 +299,32 @@ const changed=(out,reason)=>{assert.equal(out.http,409,JSON.stringify(out.body).
 
 // ---- Test 26c: incomplete coverage can never advertise `present` ----
 {
- // An unsettled candidate alias reaches the fact key: partial, the events of the authorized aliases only, no single current value stated.
+ // An open source observation of the Film: partial, every event stays, no single current value stated.
  const {file,s}=fixture();
- putLinks(file,{...s.links,'letterboxd:cand':'tmdb-5'});
+ await openObservation(file);
  const out=await history(file,'tmdb_5',s,{limit:100});
  assert.equal(out.http,200);
  const h=out.body.history;
  assert.deepEqual([h.status,h.reason,h.partial],['partial','coverage_incomplete',true]);
- assert.deepEqual([h.coverage.status,h.coverage.reason],['incomplete','unresolved_candidate']);
+ assert.deepEqual([h.coverage.status,h.coverage.reason],['incomplete','open_source_observation']);
  assert.ok(h.notes.includes('coverage_incomplete'));
  assert.deepEqual([h.current.rating.status,h.current.rating.values[0].value],['partial',4.5],'one value is never the single current value under incomplete coverage');
  assert.equal(h.current.prediction.status,'conflict','a known conflict is kept under incomplete coverage');
- assert.ok(h.events.every(e=>!JSON.stringify(e).includes('cand')),'the candidate alias is never read');
  assert.ok((await allPages(file,'tmdb_5',s,4)).every(p=>p.status==='partial'));
- // A seed absent from the link index is not proof of coverage, and its facts are unproven.
- const {file:file2,s:s2}=fixture();
- putLinks(file2,{'tmdb:5':'tmdb-5','letterboxd:a1':'tmdb-5'});
- const out2=await history(file2,'tmdb_5',s2,{limit:100});
- assert.deepEqual([out2.body.history.status,out2.body.history.coverage.reason],['partial','seed_absent_unproved']);
  // No current value at all: `unknown` with incomplete coverage, `absent` only with complete coverage.
- const none=()=>{const f=fixture();putRecord(f.file,'tmdb-5',{letterboxd:'a1',tmdb:'5'},{});return f;};
- const a=none();putLinks(a.file,{...a.s.links,'letterboxd:cand':'tmdb-5'});
- assert.equal((await history(a.file,'tmdb_5',a.s,{limit:100})).body.history.current.rating.status,'unknown');
- const b=none();
- assert.equal((await history(b.file,'tmdb_5',b.s,{limit:100})).body.history.current.rating.status,'absent');
+ const a=world(),sa=state();
+ await openObservation(a);
+ assert.equal((await history(a,'tmdb_5',sa,{limit:100})).body.history.current.rating.status,'unknown');
+ assert.equal((await history(world(),'tmdb_5',state(),{limit:100})).body.history.current.rating.status,'absent');
 }
 {
- // The ratings domain held (AIR-651: the two parts are independent on this route too): the Personal part is withdrawn typed, the predictions of the authorized aliases stay as read. Nothing of it reads as "nothing
+ // The Personal stage held (AIR-651: the two parts are independent on this route too): the Personal part is withdrawn typed, the predictions of the authorized aliases stay as read. Nothing of it reads as "nothing
  // recorded": the coverage is incomplete, the known prediction conflict is kept and the rating is `unknown`.
  const {file,s}=fixture();
- sqlite(file,"UPDATE ratings_domain_authority SET cutover='held' WHERE id=1");
+ sqlite(file,stageSql('A','held'));
  const out=await history(file,'tmdb_5',s,{limit:100});
  assert.equal(out.http,200);
- predictionsOnly(out,'ratings_held');
+ predictionsOnly(out,'stage_not_open');
  assert.equal(out.body.history.current.prediction.status,'conflict','a known conflict is kept without the ratings coverage');
  // One current value without the ratings coverage is `partial` with its value, none is `unknown`: never `present`, never `absent`.
  s.bundles.a2.current=null;
@@ -349,73 +332,35 @@ const changed=(out,reason)=>{assert.equal(out.http,409,JSON.stringify(out.body).
  assert.deepEqual([one.body.history.current.prediction.status,one.body.history.current.prediction.values.map(v=>v.value.predictedRating)],['partial',[4]]);
  s.bundles.a1.current=null;
  assert.deepEqual((await history(file,'tmdb_5',s,{limit:100})).body.history.current.prediction,{status:'unknown',values:[]});
- // The Personal-less history pages with its own cursor; when the ratings open again the event set changes and the old cursor is refused.
+ // The Personal-less history pages with its own cursor; when the stage opens again the event set changes and the old cursor is refused.
  const first=await history(file,'tmdb_5',s,{limit:1});
  const cursor=first.body.history.page.nextCursor;
  assert.ok(cursor);
  assert.equal((await history(file,'tmdb_5',s,{limit:1,cursor})).http,200);
- sqlite(file,"UPDATE ratings_domain_authority SET cutover='open' WHERE id=1");
+ sqlite(file,stageSql('A'));
  changed(await history(file,'tmdb_5',s,{limit:1,cursor}),'coverage_changed');
  // Neither part can be read: `unavailable` with both reasons, no events.
- sqlite(file,"UPDATE ratings_domain_authority SET cutover='held' WHERE id=1");
+ sqlite(file,stageSql('A','held'));
  const both=await history(file,'tmdb_5',s,{limit:100,source:{fail:'prediction'}});
  assert.deepEqual([both.http,both.body.history.status,both.body.history.events,both.body.history.predictions,both.body.history.personal],
-  [200,'unavailable',undefined,{status:'unavailable',reason:'prediction_unavailable'},{status:'unavailable',reason:'ratings_held'}]);
+  [200,'unavailable',undefined,{status:'unavailable',reason:'prediction_unavailable'},{status:'unavailable',reason:'stage_not_open'}]);
 }
 
-// ---- Review P1-1: fact attribution is the shared G1 evidence, never an injected record ----
+// ---- Review P1-1: fact attribution is the Film's own rows, never an injected record ----
 {
- // A source that tries to contribute a stranger's fact record has no channel to do so: the facts are the D1 records reached from the seeds.
+ // A source that tries to contribute a stranger's fact record has no channel to do so: the facts are the rows of the canonical Film.
  const {file,s}=fixture();
- const withExtra={...sourcesOf(s),async factRecords(){return [{alias:'letterboxd:stranger',factKey:'stranger-fact',status:'recorded',token:'x',value:{ratingHistory:[rating('changed','evil',1,1)],rating:{value:1,observedAt:d(1),source:'owner',observationId:'evil'}}}];}};
+ sqlite(file,"INSERT INTO film (id,contract_version,updated_at) VALUES ('film:stranger',1,"+q(AT)+");"+ratingSql('film:stranger',[rating('changed','evil',1,1)]));
+ const withExtra={...sourcesOf(s),async factRecords(){return [{alias:'letterboxd:stranger',factKey:'stranger-fact',status:'recorded',token:'x',value:{ratingHistory:[{kind:'changed',recordedAt:d(1),value:1,observationId:'evil'}]}}];}};
  const h=(await history(file,'tmdb_5',s,{limit:100,sources:withExtra})).body.history;
- assert.ok(!h.events.some(e=>JSON.stringify(e).includes('evil')));
+ assert.ok(!h.events.some(e=>JSON.stringify(e).includes('evil')||JSON.stringify(e).includes(observationId('evil'))));
  assert.equal(h.current.rating.values[0].value,4.5);
 }
 {
- // The proven path of each seed: a seed with no fact key (omitted from the index) leaves its facts unproven; extra index entries never join.
- const ev={seedRoots:{'letterboxd:a1':'k'},paths:{k:['k']},records:{k:{etag:'e',value:record('k',{letterboxd:'a1'}),hop:null,kind:null}}};
- assert.equal(factsFromEvidence(['letterboxd:a1'],ev).proven,true);
- assert.equal(factsFromEvidence(['letterboxd:a1','tmdb:5'],ev).proven,false,'an omitted seed is unproven');
- assert.deepEqual(factsFromEvidence(['letterboxd:a1'],{...ev,seedRoots:{...ev.seedRoots,'letterboxd:foreign':'k'}}).facts[0].aliases,['letterboxd:a1'],'only the authorized seeds name a fact');
- assert.equal(factsFromEvidence(['letterboxd:a1'],{...ev,records:{}}).proven,false,'a record the evidence does not hold');
- assert.equal(factsFromEvidence(['letterboxd:a1'],{...ev,records:{k:{...ev.records.k,value:{...ev.records.k.value,ratingHistory:'x'}}}}).proven,false,'a malformed history');
- assert.equal(factsFromEvidence(['letterboxd:a1'],null).proven,false);
-}
-{
- // One-hop redirect: the target record is the fact (as the legacy route reads it), stored under the target key; both seeds of one pair are one fact.
- const links={'tmdb:5':'old','letterboxd:a1':'old','letterboxd:a2':'tmdb-5'};
- const file=world({lids:['a1','a2'],links,facts:{old:{links:{letterboxd:'a1',tmdb:'5'},extra:{redirectTo:'tmdb-5'}},'tmdb-5':{links:{letterboxd:'a2',tmdb:'5'},extra:factExtra(3.5,'t1',4)}}});
- const h=(await history(file,'tmdb_5',state(),{limit:100})).body.history;
- assert.deepEqual(h.events.filter(e=>e.type==='rating').map(e=>[e.storageId,e.value]),[['fact:tmdb-5',3.5]],'the redirect target is read once');
- assert.deepEqual(h.events.find(e=>e.type==='rating').storageIds,['letterboxd:a1','letterboxd:a2','tmdb:5']);
- assert.equal(h.current.rating.values.length,1);
- // One-hop migration: the overlay of source and target (the legacy reader's union), under the target key, deduplicated by observation.
- const file2=world({lids:['a1'],links:{'tmdb:5':'src','letterboxd:a1':'src'},facts:{src:{links:{letterboxd:'a1',tmdb:'5'},extra:{migrating:{to:'tgt'},...factExtra(4,'m1',5)}},tgt:{links:{letterboxd:'a1',tmdb:'5'},extra:{ratingHistory:[rating('changed','m2',4.5,8)],rating:{value:4.5,observedAt:d(8),source:'owner',observationId:'m2'}}}}});
- const h2=(await history(file2,'tmdb_5',state(['a1']),{limit:100})).body.history;
- assert.deepEqual(h2.events.filter(e=>e.type==='rating').map(e=>[e.storageId,e.identity.split('|').slice(1,4).join('|')]),[['fact:tgt','rating|a|m1'],['fact:tgt','rating|a|m2']],'both sides count, once each');
- assert.equal(h2.current.rating.values[0].value,4.5);
- // A second hop is not proven: coverage is incomplete and no complete history is claimed.
- const file3=world({lids:['a1'],links:{'tmdb:5':'x','letterboxd:a1':'x'},facts:{x:{links:{letterboxd:'a1',tmdb:'5'},extra:{redirectTo:'y'}},y:{links:{letterboxd:'a1',tmdb:'5'},extra:{redirectTo:'z'}},z:{links:{letterboxd:'a1',tmdb:'5'},extra:{}}}});
- const h3=(await history(file3,'tmdb_5',state(['a1']),{limit:100})).body.history;
- assert.notEqual(h3.status,'present');assert.equal(h3.coverage.status,'incomplete');
- // Another alias of the same fact key that no authorized seed names stays an unresolved candidate: incomplete, never present.
- const extra=Object.fromEntries(Array.from({length:6},(_,i)=>['letterboxd:m'+i,'k0']));
- const file4=world({lids:['a1'],links:{'tmdb:5':'k0','letterboxd:a1':'k0',...extra},facts:{k0:{links:{letterboxd:'a1',tmdb:'5'},extra:{}}}});
- const h4=(await history(file4,'tmdb_5',state(['a1']),{limit:100})).body.history;
- assert.notEqual(h4.status,'present');assert.equal(h4.coverage.status,'incomplete');
- // A malformed record is evidence unavailable: its facts are never certified.
- const file5=world({lids:['a1'],facts:{'tmdb-5':{links:{letterboxd:'a1',tmdb:'5'}}}});
- putDocument(file5,'letterboxd/facts/films/tmdb-5.json',{schemaVersion:1,factKey:'tmdb-5',links:{}});
- const h5=(await history(file5,'tmdb_5',state(['a1']),{limit:100})).body.history;
- assert.deepEqual([h5.status,h5.coverage.reason],['partial','ratings_evidence_unavailable']);
- assert.equal(h5.current.rating.status,'unknown');
-}
-{
- // A fact record that moves in D1 while the history is read (here: during a source read) fences the whole answer: generation_moved.
+ // Fact rows that move while the history is read (here: during a source read) fence the whole answer: generation_moved.
  const {file,s}=fixture();
  const base=sourcesOf(s);
- const moving={...base,async diaryState(...args){putRecord(file,'tmdb-5',{letterboxd:'a1',tmdb:'5'},{rating:{value:1,observedAt:d(25),source:'owner',observationId:'zz'},ratingHistory:[rating('changed','zz',1,25)]});return base.diaryState(...args);}};
+ const moving={...base,async diaryState(...args){rate(file,[rating('changed','zz',1,25)]);return base.diaryState(...args);}};
  const out=await history(file,'tmdb_5',s,{limit:100,sources:moving});
  assert.deepEqual([out.http,out.body.history.status,out.body.history.reason],[200,'unavailable','generation_moved']);
 }
@@ -467,7 +412,7 @@ const changed=(out,reason)=>{assert.equal(out.http,409,JSON.stringify(out.body).
  assert.deepEqual(missingSeen.map(i=>[i.source,i.token.startsWith('absent:')]).sort(),[['diaryHistory',true],['diaryState',true]]);
 }
 {
- // Version evidence is inside the fence: a version reader that moves a source (or a ratings document) is caught; the version tokens are rechecked too.
+ // Version evidence is inside the fence: a version reader that moves a source (or a rating fact) is caught; the version tokens are rechecked too.
  const {file,s}=fixture();
  const SHA='c'.repeat(64),KEY='enrichment/films/a1/predictions/versions/'+SHA+'.json';
  s.bundles.a1={current:{...prediction(20,4),r2Key:KEY,contentSha256:SHA},history:[]};
@@ -489,9 +434,10 @@ const changed=(out,reason)=>{assert.equal(out.http,409,JSON.stringify(out.body).
  const issued=(await history(file,'tmdb_5',late,{limit:1})).body.history.page.nextCursor;
  changed(await movesLate('diaryState',{cursor:issued}),'source_changed');
  assert.deepEqual([(await movesLate('profile')).body.history.status,(await movesLate('profile')).body.history.reason],['unavailable','generation_moved'],'a moved Predictions object still refuses the page');
- const movesRatings=await history(file,'tmdb_5',s,{limit:100,source:{versions:async arg=>{putLinks(file,{...s.links,'letterboxd:late':'other'});return verify(arg);}}});
- assert.deepEqual([movesRatings.body.history.status,movesRatings.body.history.reason],['unavailable','generation_moved'],'a ratings document moved by the version read');
- putLinks(file,s.links);
+ let moved=false;
+ const twin=fixture().file;
+ const movesRatings=await history(twin,'tmdb_5',s,{limit:100,source:{versions:async arg=>{if(!moved){moved=true;rate(twin,[rating('changed','late-version',4.5,24)]);}return verify(arg);}}});
+ assert.deepEqual([movesRatings.body.history.status,movesRatings.body.history.reason],['unavailable','generation_moved'],'a rating fact moved by the version read');
  const movesVersion=await history(file,'tmdb_5',s,{limit:100,source:{versions:async arg=>{s.versionTokens[KEY]='obj-etag-2';return verify(arg);}}});
  assert.deepEqual([movesVersion.body.history.status,movesVersion.body.history.reason],['unavailable','generation_moved'],'the version object itself moved');
  s.versionTokens={};
@@ -591,8 +537,8 @@ const changed=(out,reason)=>{assert.equal(out.http,409,JSON.stringify(out.body).
  assert.equal(outRecheck.http,200);
  assert.equal(outRecheck.body.sectionsUnavailable,undefined);
  assert.deepEqual([outRecheck.body.identity.verdict,outRecheck.body.history.status,outRecheck.body.history.reason],['found','unavailable','budget_exceeded']);
- // A fact document that changes during the readback is caught by the shared ratings fence, which runs after the readback.
- const changingRecheck={...base,async recheck(list,ctx){putRecord(file,'tmdb-5',{letterboxd:'a1',tmdb:'5'},{rating:{value:2,observedAt:d(26),source:'owner',observationId:'late'},ratingHistory:[rating('changed','late',2,26)]});return base.recheck(list,ctx);}};
+ // A fact row that changes during the readback is caught by the ratings fence, which runs after the readback.
+ const changingRecheck={...base,async recheck(list,ctx){rate(file,[rating('changed','late',2,26)]);return base.recheck(list,ctx);}};
  const outChanging=await history(file,'tmdb_5',s,{limit:100,sources:changingRecheck});
  assert.deepEqual([outChanging.http,outChanging.body.history.status,outChanging.body.history.reason],[200,'unavailable','generation_moved']);
  // The sources receive the request's real budget object and their limits.
@@ -662,31 +608,10 @@ const changed=(out,reason)=>{assert.equal(out.http,409,JSON.stringify(out.body).
  assert.deepEqual(part.current.prediction.values.length,1,'the readable alias value is visible, not certified');
 }
 {
- // Fact records: a rating needs an explicit `value` member (a number, or null for a known unrated state); anything else is unproven.
- const ev=(rating_)=>({seedRoots:{'letterboxd:a1':'k'},paths:{k:['k']},records:{k:{etag:'e',value:record('k',{letterboxd:'a1'},{rating:rating_,ratingHistory:[]}),hop:null,kind:null}}});
- for(const bad of [{},{value:'bad'},{value:Number.NaN},{value:undefined},{observedAt:d(1)},[],'x',5,{value:0},{value:0.3},{value:5.5},{value:4.25},{value:-1},{value:Infinity},{value:'4'},{value:true}])assert.equal(factsFromEvidence(['letterboxd:a1'],ev(bad)).proven,false,JSON.stringify(bad));
- for(const good of [undefined,null,{value:null},{value:3.5,observedAt:d(1)},{value:0.5},{value:5},{value:1}])assert.equal(factsFromEvidence(['letterboxd:a1'],ev(good)).proven,true,JSON.stringify(good));
- assert.equal(factsFromEvidence(['letterboxd:a1'],{...ev(null),records:{k:{...ev(null).records.k,value:{...ev(null).records.k.value,ratingHistory:[1]}}}}).proven,false,'a history entry that is not an object');
- // Integration: a stored record whose rating has no value member is unproven; an explicit null value is a known unrated state, present with value null.
- const bad=world({lids:['a1'],facts:{'tmdb-5':{links:{letterboxd:'a1',tmdb:'5'},extra:{rating:{},ratingHistory:[]}}}});
- const hb=(await history(bad,'tmdb_5',state(['a1']),{limit:100})).body.history;
- assert.deepEqual([hb.status,hb.reason,hb.current.rating.status],['partial','ratings_facts_unproven','unknown']);
- const unrated=world({lids:['a1'],facts:{'tmdb-5':{links:{letterboxd:'a1',tmdb:'5'},extra:{rating:{value:null,observedAt:d(3),source:'owner',observationId:'u'},ratingHistory:[]}}}});
+ // A stored "no rating" is a known unrated state: present with value null.
+ const unrated=world({lids:['a1'],ratings:[rating('first_observed','u',null,3)]});
  const hu=(await history(unrated,'tmdb_5',state(['a1']),{limit:100})).body.history;
  assert.deepEqual([hu.status,hu.current.rating.status,hu.current.rating.values[0].value],['present','present',null]);
-}
-{
- // Two distinct migrating sources of one target: the union of both and the target, no silent loss; the same source reached twice changes nothing.
- const rec=(key,observation,value,day,extra={})=>({value:record(key,{letterboxd:'a1',tmdb:'5'},{ratingHistory:[rating('changed',observation,value,day)],rating:{value,observedAt:d(day),source:'owner',observationId:observation},...extra}),etag:key+'-e',hop:extra.migrating?.to??null,kind:extra.migrating?'migrating':null});
- const evidence={seedRoots:{'letterboxd:a1':'s1','letterboxd:a2':'s2','tmdb:5':'s1'},paths:{s1:['s1','t'],s2:['s2','t']},
-  records:{s1:rec('s1','m1',3,2,{migrating:{to:'t'}}),s2:rec('s2','m2',4,3,{migrating:{to:'t'}}),t:rec('t','m3',4.5,5)}};
- const out=factsFromEvidence(['letterboxd:a1','letterboxd:a2','tmdb:5'],evidence);
- assert.equal(out.proven,true);
- assert.equal(out.facts.length,1);
- assert.deepEqual(out.facts[0].aliases,['letterboxd:a1','letterboxd:a2','tmdb:5']);
- const events=buildAliasHistory({lids:['a1','a2'],facts:out.facts,coverageComplete:true}).events.filter(e=>e.type==='rating').map(e=>e.identity.split('|').slice(1,4).join('|')).sort();
- assert.deepEqual(events,['rating|a|m1','rating|a|m2','rating|a|m3'],'both sources and the target');
- assert.equal(factsFromEvidence(['tmdb:5','letterboxd:a1'],evidence).facts[0].record.ratingHistory.length,2,'one source reached through two seeds is one overlay');
 }
 {
  // The legacy log keeps the ORIGINAL ordinal of an entry in the stored log: filtering upstream never renumbers, so an event does not change identity when
@@ -697,7 +622,7 @@ const changed=(out,reason)=>{assert.equal(out.http,409,JSON.stringify(out.body).
  const h=(await history(file,'tmdb_5',s,{limit:100})).body.history;
  assert.deepEqual(h.events.filter(e=>e.type==='legacy_rating').map(e=>[e.identity,e.storageIds[0]]),[['legacy-log|legacy|0','a1'],['legacy-log|legacy|1','a2'],['legacy-log|legacy|2','tmdb_5']]);
  // A Film that only knows tmdb_5 sees the same identity for the same entry.
- const only=world({lids:[],links:{'tmdb:5':'tmdb-5'},facts:{'tmdb-5':{links:{tmdb:'5'}}}});
+ const only=world({lids:[]});
  const so=state([]);so.legacy=s.legacy;
  const ho=(await history(only,'tmdb_5',so,{limit:100})).body.history;
  assert.deepEqual(ho.events.filter(e=>e.type==='legacy_rating').map(e=>e.identity),['legacy-log|legacy|2']);
@@ -748,7 +673,7 @@ const changed=(out,reason)=>{assert.equal(out.http,409,JSON.stringify(out.body).
  const built=buildAliasHistory({lids:['x','y'],movies:[],bundles:{x:bundle,y:bundle},coverageComplete:true});
  assert.deepEqual(built.events.map(e=>e.identity),['x|prediction|current|0','y|prediction|current|0']);
  const fact=(rating_)=>({factKey:'k',aliases:['letterboxd:x'],record:{ratingHistory:[rating_]}});
- const once=buildAliasHistory({lids:['x'],facts:[fact(rating('changed','o',4,5)),{...fact(rating('changed','o',4,5)),aliases:['tmdb:1']}],coverageComplete:true});
+ const once=buildAliasHistory({lids:['x'],facts:[fact(assembled('changed','o',4,5)),{...fact(assembled('changed','o',4,5)),aliases:['tmdb:1']}],coverageComplete:true});
  assert.equal(once.events.length,1);assert.deepEqual(once.events[0].storageIds,['letterboxd:x','tmdb:1']);
  assert.equal(historyEventId('a1','diary|k'),'a1|diary|k');
  assert.deepEqual(buildAliasHistory({lids:[],movies:[]}).events,[]);
@@ -762,11 +687,11 @@ const changed=(out,reason)=>{assert.equal(out.http,409,JSON.stringify(out.body).
  personalOnly(failing,'prediction_unavailable');
 }
 {
- // No authorized storage id (a TV-only Film): `unknown`, the TV number is never a storage key; a cursor never applies to it.
+ // No authorized storage id (a TV-only Film): no Predictions part, the rating rows are still read; the TV number is never a storage key; a cursor never applies to it.
  const file=blank();film(file,'film:tv9',[['tmdb_tv','9']]);
  const out=await history(file,'tmdb_tv:9',state([]));
  assert.equal(out.http,200);
- assert.deepEqual([out.body.history.status,out.body.history.reason],['unknown','no_authorized_alias']);
+ assert.deepEqual([out.body.history.status,out.body.history.reason,out.body.history.events],['partial','no_authorized_alias',[]]);
  changed(await history(file,'tmdb_tv:9',state([]),{cursor:encodeHistoryCursor(0,Object.fromEntries(['survivor','aliases','identity','coverage','sources'].map(name=>[name,'sha256:'+'1'.repeat(64)])))}),'identity_moved');
 }
 {
@@ -870,11 +795,11 @@ const changed=(out,reason)=>{assert.equal(out.http,409,JSON.stringify(out.body).
  const record=list=>({onQuery:(text,...rest)=>{list.push(text+' '+JSON.stringify(rest));}});
  await readFilmAggregate(env(file,record(seen)),'tmdb_5');
  assert.ok(seen.length>0);
- // The control: the probe sees the bound keys, so the history read of the same Film does name the D1 history documents.
+ // The control: the probe sees statements and bound keys, so the history read of the same Film does name the Diary rows.
  const control=[],own={...env(file,record(control)),BUCKET:{head:async()=>null,get:async()=>null}};
  await readFilmHistory(own,'tmdb_5',{sources:createFilmHistorySources(own)});
- for(const key of [HISTORY_SOURCE_KEYS.diaryHistory,HISTORY_SOURCE_KEYS.diaryState])assert.ok(control.some(text=>text.includes(key)),'the history reads '+key);
- for(const key of [HISTORY_SOURCE_KEYS.diaryHistory,HISTORY_SOURCE_KEYS.diaryState,HISTORY_SOURCE_KEYS.legacyLog])
+ for(const table of ['personal_viewing','personal_diary_cursor'])assert.ok(control.some(text=>text.includes(table)),'the history reads '+table);
+ for(const key of ['personal_viewing','personal_diary_cursor',HISTORY_SOURCE_KEYS.legacyLog])
   assert.ok(!seen.some(text=>text.includes(key)),'the aggregate reads no history source: '+key);
 }
 {
@@ -913,4 +838,4 @@ const changed=(out,reason)=>{assert.equal(out.http,409,JSON.stringify(out.body).
  for(const name of ['display','watchlist','availability','predictions'])assert.notEqual(tight.body[name]?.status,'present',name+': never presented as complete under a tight ceiling');
 }
 
-console.log('film-history-aggregate: multi-alias history over the AIR-646 resolver and the AIR-647 candidate coverage; fact records are the shared G1 evidence; stable <storageId>|<sourceEventId> identities with deduplication; cursor bound to survivor, alias set, identity read-set, coverage token and source tokens; typed 409 history_changed (identity_moved, alias_set_changed, coverage_changed, source_changed); mandatory source tokens and E1 recheck incl. version evidence; bounded sources; value-based current status; incomplete coverage or Diary never present; pure read; dormant.');
+console.log('film-history-aggregate: multi-alias history over the AIR-646 resolver; rating facts are the relational rows of the canonical Film; stable <storageId>|<sourceEventId> identities with deduplication; cursor bound to survivor, alias set, identity read-set, coverage token and source tokens; typed 409 history_changed (identity_moved, alias_set_changed, coverage_changed, source_changed); mandatory source tokens and E1 recheck incl. version evidence; bounded sources; value-based current status; incomplete coverage or Diary never present; pure read; dormant.');

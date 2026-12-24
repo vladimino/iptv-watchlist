@@ -10,13 +10,10 @@
 //  * a cursor bound to the canonical survivor, the alias set, the identity read-set digest, the candidate-coverage token and the source tokens;
 //  * typed invalidation `409 history_changed` with `identity_moved`, `alias_set_changed`, `coverage_changed` or `source_changed`;
 //  * `present` only with complete candidate coverage, every source readable and valid, and a complete Diary read; otherwise `partial`.
-// The event shapes are the legacy builders' own (src/domain/film-history.js, loaded below), and the one-hop migration overlay is the legacy reader's own
-// (LetterboxdFacts.overlay) and its rating invariant (LetterboxdFacts.validValue), and the immutable-version pointer rule is the maintained one
-// (predictionVersionLinked), so the readers cannot drift apart.
+// The event shapes are the legacy builders' own (src/domain/film-history.js, loaded below), and the immutable-version pointer rule is the maintained one (predictionVersionLinked), so the readers cannot drift apart.
 //
-// Ratings facts are read once, by the authority the Stage A marker names (AIR-996, `readRatingFacts`). With a recorded flip they are the relational rows of the canonical Film (`src/personal-rating-history.js`), fenced by
-// their own after-read; no alias and no frozen document takes part. Before a flip they are the bounded G1 evidence of `readRatings` (the same bytes the coverage read and the after-statement fences), reached only through
-// the proven path of an authorized seed. An injected reader can neither add a record nor change one.
+// Ratings facts are read once (AIR-996, `readRatingFacts`): with a recorded Stage A flip they are the relational rows of the canonical Film (`src/personal-rating-history.js`), fenced by
+// their own after-read; no alias takes part. Before a flip there is no rating source and the Personal part is `personal_unavailable` (AIR-1039). An injected reader can neither add a record nor change one.
 //
 // Source contract (every injected reader): `reader(args, {budget, limits})` -> {status, token, bytes, scanned, value?}.
 //   status  `recorded` | `missing` | `unreadable` | `over_cap`; a recorded value of the wrong shape is `invalid` (never read as empty).
@@ -41,7 +38,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import {database} from './film-person-authority.js';
 import {readFilmAggregateIdentity,REQUEST_STATEMENT_BUDGET} from './film-aggregate-resolver.js';
-import {aliases as authorizedAliases,readRatings,countedDatabase,fenceOf} from './film-aggregate.js';
+import {aliases as authorizedAliases,countedDatabase,fenceOf} from './film-aggregate.js';
 import {readPersonalRatingHistory} from './personal-rating-history.js';
 
 export const FILM_HISTORY_AGGREGATE_CONTRACT='film-history-aggregate/v1';
@@ -65,7 +62,6 @@ export const HISTORY_CHANGED_REASONS=['identity_moved','alias_set_changed','cove
 
 const legacy=vm.runInNewContext(fs.readFileSync(new URL('./domain/film-history.js',import.meta.url),'utf8')
  +'\n;({historyTime,historyValue,predictionHistoryEvent,ratingHistoryEvent,legacyRatingEvent,diaryViewingEvent,compareHistoryEvents})',{});
-const letterboxdFacts=vm.runInNewContext(fs.readFileSync(new URL('./letterboxd-facts.js',import.meta.url),'utf8')+'\n;LetterboxdFacts',{});
 const versionRule=vm.runInNewContext(fs.readFileSync(new URL('./domain/prediction-versions.js',import.meta.url),'utf8')+'\n;({predictionVersionLinked})',{});
 const plain=value=>JSON.parse(JSON.stringify(value));
 const digestOf=value=>'sha256:'+sha256Hex(JSON.stringify(value));
@@ -107,47 +103,13 @@ export function parseHistoryPage({limit,cursor}={}){
  return {limit:size,offset:parsed.offset,cursor:parsed};
 }
 
-// ---- the fact records of the authorized seeds, from the shared G1 evidence ----
-// One proven path per seed: the seed's fact key, followed one hop by the same rule the coverage walk used. A redirect reads the target (as the legacy
-// route does); a migration reads the overlay of source and target (the legacy overlay), stored under the target key. A seed with no proven path, a record
-// the evidence does not hold, or a record whose history is malformed is UNPROVEN: it contributes nothing and the rating facts are never certified.
-// -> {facts:[{factKey, aliases, record}], proven:boolean}
-export function factsFromEvidence(seeds,evidence){
- const byKey=new Map();
- let proven=true;
- const put=(factKey,alias,record,overlaid,source=null)=>{
-  const held=byKey.get(factKey);
-  // An overlay is the union of its records, so it supersedes a plain read of the same target key; two plain reads of one key are the same shared bytes.
-  // Two different migrating sources of one target are merged as the union of both and the target (the overlay is idempotent): no source's events are lost.
-  if(!held||(overlaid&&!held.overlaid))byKey.set(factKey,{factKey,aliases:new Set([...(held?.aliases||[]),alias]),record,overlaid,sources:new Set(overlaid?[source.factKey]:[])});
-  else{
-   held.aliases.add(alias);
-   if(overlaid&&!held.sources.has(source.factKey)){held.record=letterboxdFacts.overlay(source.value,held.record);held.sources.add(source.factKey);}
-  }
- };
- // A fact record the history can use: its history is a list of objects, and a rating, when present, is an object with an explicit `value` member that holds the
- // maintained rating invariant (0.5..5 in half-star steps, or null for a known unrated state). A rating without a value member, or out of range, is not a known state.
- const sound=value=>isObject(value)&&(value.ratingHistory===undefined||Array.isArray(value.ratingHistory)&&value.ratingHistory.every(isObject))
-  &&(value.rating===undefined||value.rating===null||isObject(value.rating)&&Object.hasOwn(value.rating,'value')&&(value.rating.value===null||letterboxdFacts.validValue('rating',value.rating.value)));
- for(const seed of seeds){
-  const root=evidence?.seedRoots?.[seed],path=evidence?.paths?.[root],start=evidence?.records?.[root];
-  if(root===undefined||!path||!start||!sound(start.value)){proven=false;continue;}
-  if(!start.kind){put(root,seed,start.value,false);continue;}
-  const hop=path[1],end=hop===undefined?null:evidence.records[hop];
-  if(!end||end.kind||!sound(end.value)){proven=false;continue;}
-  if(start.kind==='redirect')put(hop,seed,end.value,false);
-  else put(hop,seed,letterboxdFacts.overlay(start.value,end.value),true,{factKey:root,value:start.value});
- }
- return {facts:[...byKey.values()].map(item=>({factKey:item.factKey,aliases:[...item.aliases].sort(),record:item.record})).sort((a,b)=>a.factKey<b.factKey?-1:1),proven};
-}
-
 // ---- pure assembly over records the caller has already read ----
-// `facts` are [{factKey, aliases:[<link-index alias>], record}] (see factsFromEvidence). `bundles` maps an authorized storage id to its prediction bundle,
+// `facts` are [{factKey, aliases, record}] (see `factsOf` in src/personal-rating-history.js). `bundles` maps an authorized storage id to its prediction bundle,
 // or to null when that source was not readable and valid. `diary.history` is the stored Diary history; only entries of an authorized lid join.
 // `proof` says which inputs were readable and valid: {predictions, ratings}; a current value is stated as present/absent only with that proof (and with
 // complete coverage), a known conflict is kept without it.
 const PREDICTION_VALUE_FIELDS=['predictedRating','probability4Plus','confidence'];
-export function buildAliasHistory({lids=[],movies=[],bundles={},filmBundle=null,facts:factList=[],legacyLog=null,diary=null,filmId:diaryFilmId=null,profile=null,coverageComplete=false,candidateLids=[],proof={predictions:true,ratings:true}}){
+export function buildAliasHistory({lids=[],movies=[],bundles={},filmBundle=null,facts:factList=[],legacyLog=null,diary=null,filmId:diaryFilmId=null,profile=null,coverageComplete=false,proof={predictions:true,ratings:true}}){
  const storageIds=[...lids,...movies.map(n=>'tmdb_'+n)].sort(),known=new Set(storageIds);
  const byId=new Map(),notes=new Set(),records=new Map();
  const add=(event,storageId,sourceEventId,holders)=>{
@@ -203,7 +165,7 @@ export function buildAliasHistory({lids=[],movies=[],bundles={},filmBundle=null,
   // The identity uses the entry's ORIGINAL ordinal in the stored log, so filtering upstream never renumbers an event.
   if(known.has(id)){const event=legacy.legacyRatingEvent(entry,entry.ordinal);add(event,'legacy-log',event.identity,[id]);}
  }
- // Diary: every entry of every authorized lid; a candidate lid outside the authorized set is excluded and named. An entry that names this Film by its id belongs to it with or
+ // Diary: every entry of every authorized lid. An entry that names this Film by its id belongs to it with or
  // without a lid (ADR 0275 decision 4).
  for(const entry of Object.values(diary?.history?.entries||{})){
   const lid=entry?.identity?.type==='letterboxd_lid'?entry.identity.value:null;
@@ -213,7 +175,6 @@ export function buildAliasHistory({lids=[],movies=[],bundles={},filmBundle=null,
   const event=legacy.diaryViewingEvent(entry,{lid,via:authorized?'authorized_alias':'film_id'});
   add(event,holder,event.identity,[holder]);
  }
- for(const lid of [...new Set(candidateLids)].sort())if(!lids.includes(lid))notes.add('diary_lid_not_authorized:'+lid);
  const events=[...byId.values()].sort(legacy.compareHistoryEvents);
  // Notes: known gaps of the history.
  const typed=type=>events.filter(e=>e.type===type);
@@ -310,8 +271,9 @@ function accepted(source,result,limits){
  return !SHAPES[source](result.value)?{status:'invalid',token,value:null}:{status,token,value:result.value};
 }
 
-// The ratings part of one history, by the authority the Stage A marker names: the relational rows of the canonical Film once the flip is recorded, the G1 document evidence before it. Both answer
-// {state:'open', coverage, reached:{facts, proven}, after} or a typed refusal, and both keep one statement reserved for `after`. The relational rows need no alias; the documents do (null without one).
+// The ratings part of one history: the relational rows of the canonical Film once the Stage A flip is recorded. -> {state:'open', coverage, reached:{facts, proven}, after} or a typed refusal, and an open
+// answer keeps one statement reserved for `after`. The relational rows need no alias. Before a recorded flip there is no rating source (AIR-1039: the document evidence is retired): the part is
+// `unavailable`, or `null` when the Film has no authorized alias either.
 async function readRatingFacts(env,budget,resolution,set){
  const db=countedDatabase(database(env),budget),fence=fenceOf(budget,1);
  if(!fence)return {state:'budget'};
@@ -325,9 +287,7 @@ async function readRatingFacts(env,budget,resolution,set){
  }
  fence.release();
  if(relational.state!=='legacy')return relational;
- if(!set.storageIds.length)return null;
- const ratings=await readRatings(db,budget,resolution,set);
- return ratings.state==='open'?{state:'open',coverage:ratings.coverage,reached:factsFromEvidence(set.seeds,ratings.evidence),after:ratings.after}:ratings;
+ return set.storageIds.length?{state:'unavailable',reason:'personal_unavailable'}:null;
 }
 
 // The sources of the Personal part. Every other consumed object (route, bundles, profile, version evidence) belongs to the Predictions part.
@@ -387,7 +347,7 @@ async function readHistorySection(env,resolution,budget,sources,page){
  const read=await readRatingFacts(env,budget,resolution,set);
  if(read?.state==='budget')return unavailableHistory('budget_exceeded');
  const byFilm=!!routeFailure||route.route==='film_id';
- // The legacy bundles are keyed by alias, and before a Stage A flip the rating documents are too: without an alias neither part has a source.
+ // The legacy bundles are keyed by alias, and before a Stage A flip there are no rating rows: without an alias neither part has a source.
  if(!byFilm&&!read)return withoutAlias(page);
  const ratings=read?.state==='open'?read:null,personalProblem=ratings?null:read?read.reason:'no_authorized_alias';
  // The ratings fence reservation is consumed on every path: the E1 after-read of the reader, or, when the history fails first, a best-effort read in `finally`. A failed fence read is typed (`fence.failure`); a
@@ -440,11 +400,10 @@ async function readOpenHistory(resolution,budget,sources,page,set,ratings,person
  // Coverage is a claim of the ratings evidence: with the Personal part withdrawn it is incomplete, and no legacy current value is certified by it.
  let coverage=personalOn?ratings.coverage:withdrawnCoverage(personalFailure);
 
- const candidateLids=reached.facts.map(item=>item.record.links?.letterboxd).filter(lid=>typeof lid==='string'&&/^[A-Za-z0-9_-]{1,80}$/.test(lid));
  const state=diaryState.value,diaryComplete=personalOn&&diaryHistory.status==='recorded'&&diaryState.status==='recorded'&&state.lastOutcome==='complete'&&state.coverage?.reachedEnd===true&&!state.resumePage;
  const build=()=>{
   const out=buildAliasHistory({filmId:resolution.filmId,lids:set.lids,movies:set.movies,bundles,facts:personalOn?reached.facts:[],legacyLog:personalOn?legacyLog.value:null,diary:personalOn?{history:diaryHistory.value}:null,profile:profile.value,
-   coverageComplete:coverage.status==='complete',candidateLids:personalOn?candidateLids:[],proof:{predictions:predictionsProved,ratings:personalOn&&reached.proven}});
+   coverageComplete:coverage.status==='complete',proof:{predictions:predictionsProved,ratings:personalOn&&reached.proven}});
   if(predictionFailure)out.current.prediction={status:'unknown',reason:predictionFailure,values:[]};
   if(personalOn&&diaryHistory.status!=='recorded')out.notes.push('diary_history_'+diaryHistory.status);
   if(personalOn&&!diaryComplete)out.notes.push('diary_coverage_partial');
@@ -453,7 +412,7 @@ async function readOpenHistory(resolution,budget,sources,page,set,ratings,person
  };
  let built=build();
 
- // The tokens. Fact records are bound through the coverage token (their etags are in it), so a changed record is `coverage_changed`; the sources digest
+ // The tokens. The sources digest
  // holds the objects the caller read. Version evidence is page-local and is deliberately not part of the cursor binding (below).
  const tokens={
   survivor:digestOf(resolution.filmId),
@@ -509,7 +468,7 @@ async function readOpenHistory(resolution,budget,sources,page,set,ratings,person
   if(event.version.status!=='linked')versionProblem=true;
  }
  // E1: every source token, version evidence included, is read back AFTER all reads through the same counted, bounded read interface, and the shared ratings
- // fence (which fences the fact records) runs AFTER that phase, so a document that moves during the readback is caught. A budget error of the readback is the
+ // fence runs AFTER that phase, so a document that moves during the readback is caught. A budget error of the readback is the
  // typed `budget_exceeded` (it propagates), never a "move"; a readback that differs from what was read is `generation_moved`.
  const expected=plain([...list,...checks]);
  const readback=await sources.recheck(expected,{budget,limits:HISTORY_SOURCE_LIMITS.recheck});
@@ -586,10 +545,9 @@ async function readRelationalOpen(resolution,budget,sources,page,set,ratings,per
  if(personalOn)reached=ratings.reached;
  let coverage=personalOn?ratings.coverage:withdrawnCoverage(personalFailure);
  let complete=coverage.status==='complete';
- const candidateLids=reached.facts.map(item=>item.record.links?.letterboxd).filter(lid=>typeof lid==='string'&&/^[A-Za-z0-9_-]{1,80}$/.test(lid));
  const filmBundle={filmId:resolution.filmId,status:prediction.status,bundle:prediction.status==='recorded'?prediction.value:null,...(predictionFailure?{reason:predictionFailure}:{})};
  const build=withPersonal=>buildAliasHistory({filmId:resolution.filmId,lids:set.lids,movies:set.movies,filmBundle,facts:withPersonal?reached.facts:[],legacyLog:withPersonal?legacyLog.value:null,
-  diary:withPersonal?{history:diaryHistory.value}:null,profile:null,coverageComplete:withPersonal&&complete,candidateLids:withPersonal?candidateLids:[],
+  diary:withPersonal?{history:diaryHistory.value}:null,profile:null,coverageComplete:withPersonal&&complete,
   proof:{predictions:predictionsProved,ratings:withPersonal&&reached.proven}});
  let built=build(personalOn);
  if(personalOn&&diaryHistory.status!=='recorded')built.notes.push('diary_history_'+diaryHistory.status);

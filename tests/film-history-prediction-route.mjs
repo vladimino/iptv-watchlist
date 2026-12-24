@@ -12,6 +12,7 @@ import {readFilmHistory} from '../src/film-history-aggregate.js';
 import {createFilmHistorySources} from '../src/film-history-sources.js';
 import {createPredictionReadFacade} from '../src/film-prediction-read-facade.js';
 import {createFilmPredictionRepository,versionIdOf} from '../src/film-prediction-repository.js';
+import {FLIPPED_SQL,ratingSql} from './support/flipped-personal.mjs';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-film-history-route-'));
 const chain=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
@@ -47,17 +48,6 @@ const CONFIRM=q(JSON.stringify({by:'owner',at:AT,source:'synthetic'}));
 let request=0;
 const retire=(file,filmId,movie,tv,lid)=>sqlite(file,`INSERT INTO tmdb_retirement_decision (request_id,film_id,kind,lid,movie_id,tv_id,evidence_json,confirmation_json,origin,payload_json,recorded_at) VALUES ('r${request++}',${q(filmId)},'retire',${q(lid)},${q(movie)},${q(tv)},'{}',${CONFIRM},'owner_request','{}',${q(AT)})`);
 const sha256=text=>crypto.createHash('sha256').update(text).digest('hex');
-// An owned ratings document, split as src/ratings-d1.js splits it (the etag is the SHA-256 of the joined text).
-function putDocument(file,key,value,{partBytes=60000}={}){
- const text=JSON.stringify(value),etag=sha256(text),parts=[];
- for(let at=0;at<text.length;at+=partBytes)parts.push(text.slice(at,at+partBytes));
- if(!parts.length)parts.push('');
- sqlite(file,`DELETE FROM ratings_document WHERE key=${q(key)};`+parts.map((body,part)=>`INSERT INTO ratings_document (key,part,body,etag,updated_at) VALUES (${q(key)},${part},${q(body)},${q(etag)},${q(AT)});`).join(''));
-}
-const record=(factKey,links,extra={})=>({schemaVersion:1,factKey,links:{letterboxd:links.letterboxd??null,tmdb:links.tmdb??null},redirectTo:null,migrating:null,...extra});
-const putRecord=(file,factKey,links,extra)=>putDocument(file,'letterboxd/facts/films/'+factKey+'.json',record(factKey,links,extra));
-const putLinks=(file,index)=>putDocument(file,'letterboxd/facts/links.json',index);
-const view=(file,alias,factKey,{watched=null,rating=null,known=0}={})=>sqlite(file,`INSERT OR REPLACE INTO ratings_view (alias_id,fact_key,watched,actual_rating,watchlist,rating_known,updated_at) VALUES (${q(alias)},${q(factKey)},${q(watched)},${q(rating)},NULL,${known},${q(AT)})`);
 const pointer=(file,storageId,rating,{sha='c'.repeat(64)}={})=>sqlite(file,`INSERT OR REPLACE INTO prediction_pointer (film_id,taste_profile_version,taste_profile_hash,fingerprint_hash,fingerprint_schema_version,prediction_prompt_version,predicted_rating,r2_key,content_sha256,updated_at,display_json) VALUES (${q(storageId)},3,'h','f',1,1,${q(rating)},${q('enrichment/films/'+storageId+'/predictions/x.json')},${q(sha)},${q(AT)},'{"band":"x"}')`);
 const show=(file,storageId,start,channel='ch1')=>sqlite(file,`INSERT INTO published_epg_show (programme_run_id,film_id,channel_id,start_ms,end_ms,channel,epg_title,basis,match_reason) VALUES ('${RUN}',${q(storageId)},${q(channel)},${start},${start+5400000},'Channel','T','programme',NULL)`);
 let snapshotVersion=0;
@@ -104,13 +94,10 @@ const factory=db=>createPredictionReadFacade({repository:createFilmPredictionRep
 const worldOf=({aliases=true}={})=>{
  const file=blank();
  film(file,'film:tmdb:5',aliases?[['tmdb','5'],['letterboxd','l5']]:[]);
- if(aliases){
-  putLinks(file,{'tmdb:5':'tmdb-5','letterboxd:l5':'tmdb-5'});
-  putRecord(file,'tmdb-5',{letterboxd:'l5',tmdb:'5'});
-  view(file,'tmdb_5','tmdb-5',{watched:1,rating:4,known:1});view(file,'l5','tmdb-5',{watched:1,rating:4,known:1});
- }
+ sqlite(file,FLIPPED_SQL);
  return file;
 };
+const rated=file=>sqlite(file,ratingSql('film:tmdb:5',[{kind:'first_observed',at:AT,value:4,id:'o1'}]));
 const historyOf=async(file,{predictionRead=factory,options={},limit=100,cursor,tweak,id='tmdb_5',budgetLimit}={})=>{
  const DB=d1Standin(file,options);const env={DB,BUCKET:noBucket};
  const sources=createFilmHistorySources(env,{predictionRead});
@@ -194,7 +181,7 @@ const sqlSeen=[];
  assert.equal(rf.status,'recorded');
  assert.ok(readback.bytes>0&&readback.scanned>=2,'the recheck charges the lineage and generation rows and bytes it read: '+JSON.stringify([readback.bytes,readback.scanned]));
  // the cumulative ceiling refuses instead of admitting silently
- putRecord(file,'tmdb-5',{letterboxd:'l5',tmdb:'5'},{rating:{value:4,observedAt:AT,source:'owner',observationId:'o1'},ratingHistory:[{kind:'first_observed',recordedAt:AT,value:4,observedAt:AT,source:'owner',observationId:'o1'}]});
+ rated(file);
  const tight=await historyOf(file,{tweak:sources=>({...sources,async predictionByFilm(args,ctx){return sources.predictionByFilm(args,{...ctx,limits:{maxBytes:50,maxScanned:5000}});}})});
  assert.deepEqual([tight.body.history.status,tight.body.history.reason,tight.body.history.predictions,tight.body.history.personal],['partial','history_source_over_cap',{status:'unavailable',reason:'history_source_over_cap'},{status:'read'}],JSON.stringify(tight.body.history));
  assert.deepEqual([tight.body.history.current.prediction,predictionEvents(tight),tight.body.history.sources.filmPredictions],[{status:'unknown',reason:'history_source_over_cap',values:[]},[],[]],'an unread prediction is unknown, never absent');
@@ -226,8 +213,9 @@ const sqlSeen=[];
  const noAlias=worldOf({aliases:false});relational(noAlias,'film:tmdb:5',{replaced:[[3,1]]});
  const a=await historyOf(noAlias,{id:'film:tmdb:5'});
  assert.equal(a.http,200,JSON.stringify(a.body));
- assert.deepEqual([a.body.history.status,a.body.history.reason],['partial','no_authorized_alias']);
- assert.deepEqual(a.body.history.personal,{status:'unavailable',reason:'no_authorized_alias'});
+ assert.deepEqual([a.body.history.status,a.body.history.reason],['partial','diary_coverage_partial']);
+ // The rating rows need no alias: the Personal part is read.
+ assert.deepEqual(a.body.history.personal,{status:'read'});
  assert.equal(a.body.history.current.prediction.status,'present');
  assert.deepEqual(a.body.history.events.map(e=>e.type),['prediction','prediction'],'no Personal fact is manufactured');
  // ratings not open
@@ -238,9 +226,9 @@ const sqlSeen=[];
  assert.equal(u.body.history.personal.status,'unavailable');assert.equal(u.body.history.status,'partial');
  assert.equal(u.body.history.current.prediction.status,'present');
  // ratings moved during the read: the Personal facts are withdrawn, the independently fenced Predictions part stays
- const moved=worldOf();relational(moved,'film:tmdb:5');
+ const moved=worldOf();relational(moved,'film:tmdb:5');rated(moved);
  let flipped=false;
- const m=await historyOf(moved,{tweak:sources=>({...sources,recheck:async(list,ctx)=>{sqlite(moved,"UPDATE ratings_view SET actual_rating=2 WHERE alias_id='l5';UPDATE ratings_document SET etag='moved' WHERE key='letterboxd/facts/links.json'");flipped=true;return sources.recheck(list,ctx);}})});
+ const m=await historyOf(moved,{tweak:sources=>({...sources,recheck:async(list,ctx)=>{sqlite(moved,"UPDATE personal_fact SET value=2,rev=rev+1 WHERE film_id='film:tmdb:5'");flipped=true;return sources.recheck(list,ctx);}})});
  assert.equal(m.http,200,JSON.stringify(m.body));
  assert.ok(flipped);
  assert.equal(m.body.history.current.prediction.status,'present');
@@ -249,7 +237,7 @@ const sqlSeen=[];
 }
 // 6. Route problems and a moved route: the Predictions are typed unavailable, no legacy fallback, no mixed answer. AIR-651: an unreadable route hides no proved Personal fact; a route that MOVES still refuses the page.
 {
- const file=worldOf();relational(file,'film:tmdb:5');putRecord(file,'tmdb-5',{letterboxd:'l5',tmdb:'5'},{rating:{value:4,observedAt:AT,source:'owner',observationId:'o1'},ratingHistory:[{kind:'first_observed',recordedAt:AT,value:4,observedAt:AT,source:'owner',observationId:'o1'}]});
+ const file=worldOf();relational(file,'film:tmdb:5');rated(file);
  const bad=await historyOf(file,{predictionRead:db=>createPredictionReadFacade({repository:createFilmPredictionRepository(db),readRoute:async()=>{throw new Error('boom');}})});
  assert.deepEqual([bad.body.history.status,bad.body.history.reason],['partial','prediction_unavailable'],JSON.stringify(bad.body.history));
  const seenBad=[];
@@ -266,7 +254,7 @@ const sqlSeen=[];
  // Neither part: no history, both reasons.
  const heldRatings=worldOf();sqlite(heldRatings,"UPDATE ratings_domain_authority SET cutover='held' WHERE id=1");
  const nothing=await historyOf(heldRatings,{predictionRead:boom});
- assert.deepEqual([nothing.http,nothing.body.history.status,nothing.body.history.reason,nothing.body.history.events,nothing.body.history.personal],[200,'unavailable','prediction_unavailable',undefined,{status:'unavailable',reason:'ratings_held'}]);
+ assert.deepEqual([nothing.http,nothing.body.history.status,nothing.body.history.reason,nothing.body.history.events,nothing.body.history.personal],[200,'unavailable','prediction_unavailable',undefined,{status:'unavailable',reason:'ratings_unavailable'}]);
  let reads=0;
  const moving=db=>createPredictionReadFacade({repository:createFilmPredictionRepository(db),readRoute:async()=>({route:'film_id',token:'m'+(reads++>=3?'2':'1')})});
  const moved=await historyOf(file,{predictionRead:moving});
@@ -282,7 +270,8 @@ const sqlSeen=[];
  assert.equal(ok.body.history.current.prediction.status,'present',JSON.stringify(ok.body.history));
  const plain=await historyOf(file);
  assert.ok(ok.calls.queries+ok.calls.statements>plain.calls.queries+plain.calls.statements,'route statements are paid by the request');
- assert.ok(ok.calls.queries+ok.calls.statements<=40);
+ // The flipped Personal part reads the Stage B rows too: 41 statements in this world.
+ assert.ok(ok.calls.queries+ok.calls.statements<=41);
 }
 // 7. Read-only.
 {
@@ -335,7 +324,7 @@ const sqlSeen=[];
  const world=worldOf();relational(world,'film:tmdb:5',{replaced:[[3,1]]});
  const full=await historyOf(world,{predictionRead:counted});
  const used=full.calls.queries+full.calls.statements;
- assert.ok(used<=40,'a normal film stays at half of the request ceiling: '+used);
+ assert.ok(used<=41,'a normal film stays about half of the request ceiling (the flipped Personal part reads the Stage B rows too): '+used);
  const reasons=new Set();
  for(let limit=1;limit<=used+1;limit++){
   const r=await historyOf(world,{predictionRead:counted,budgetLimit:limit});
@@ -358,7 +347,7 @@ const sqlSeen=[];
  const bare=worldOf({aliases:false});relational(bare,'film:tmdb:5',{replaced:[[2,1],[3,2],[4,3],[5,4]]});
  const first=await historyOf(bare,{limit:2,id:'film:tmdb:5'});
  assert.equal(first.http,200,JSON.stringify(first.body));
- assert.equal(first.body.history.personal.reason,'no_authorized_alias');
+ assert.deepEqual(first.body.history.personal,{status:'read'});
  assert.ok(first.body.history.page.total>=5&&first.body.history.page.nextCursor,JSON.stringify(first.body.history.page));
  let walked=first.body.history.events.map(e=>e.identity),cursor=first.body.history.page.nextCursor,pages=1;
  while(cursor){
