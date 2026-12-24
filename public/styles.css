@@ -121,20 +121,33 @@ html.film-screen .status-footer,html.events-screen .status-footer{margin-top:28p
 .film-facts-line>p:not(:empty){position:relative;padding-left:18px}
 .film-facts-line>p:not(:empty)::before{content:"·";position:absolute;left:6px}
 .film-hero .film-chips:empty{display:none}
+.film-watchlist{display:inline-flex;align-items:center;gap:6px;width:max-content;margin:4px 0 0;padding:4px 12px;border-radius:999px;background:var(--lime);color:#1b2515;font-size:13px;font-weight:700}
+.film-watchlist[hidden]{display:none}
 .film-page-synopsis{margin:4px 0 0;font-size:16px;line-height:1.6;overflow-wrap:anywhere}
 .film-columns{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,1fr);gap:0 28px;align-items:start}
 .film-columns>div{min-width:0}
 .film-columns:has(>div:empty){display:block}
-.film-score-card{display:flex;align-items:center;gap:16px;padding:14px 18px;border:1px solid var(--line);border-radius:12px;background:var(--surface)}
-.film-mine{flex:0 0 108px;min-width:0}
-.film-mine-label{display:block;color:var(--lime);font-size:11px;letter-spacing:.08em;text-transform:uppercase}
-.film-mine strong{display:block;color:var(--lime);font-size:44px;line-height:1.15}
-.film-mine p{margin:2px 0 0;font-size:12px;color:var(--muted)}
-.film-forecast{flex:1;min-width:0;border-left:1px solid var(--line);padding-left:16px;color:var(--muted);font-size:13px}
-.film-forecast p{margin:4px 0 0}
-.film-forecast .film-forecast-head strong{color:var(--text);font-size:20px}
+/* «Для тебя»: the rating and the forecast are two numbers of one size; chance and confidence are the third column. */
+.film-score{container-type:inline-size}
+.film-score-card{display:grid;grid-template-columns:minmax(84px,auto) minmax(84px,auto) minmax(152px,1fr);gap:0 12px;align-items:center;padding:14px;border:1px solid var(--line);border-radius:12px;background:var(--surface)}
+.film-mine,.film-forecast{min-width:0;align-self:start}
+.film-mine-label,.film-forecast-head{display:block;font-size:11px;letter-spacing:.08em;text-transform:uppercase}
+.film-mine-label{color:var(--lime)}
+.film-mine strong,.film-forecast strong{display:block;font-size:44px;line-height:1.15;font-variant-numeric:tabular-nums}
+.film-mine strong{color:var(--lime)}
+.film-forecast strong{color:var(--blue)}
+.film-mine p,.film-forecast p{margin:2px 0 0;font-size:12px;color:var(--muted)}
+.film-forecast{grid-column:2 / -1;border-left:1px solid var(--line);padding-left:12px}
+.film-forecast .film-forecast-head{margin:0;font-size:11px;color:var(--blue)}
+.film-forecast:has(+.film-evidence){grid-column:auto}
+.film-evidence{min-width:0;border-left:1px solid var(--line);padding-left:12px;color:var(--muted);font-size:12px}
+@container (max-width:383px){
+.film-score-card{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+.film-forecast,.film-forecast:has(+.film-evidence){grid-column:2}
+.film-evidence{grid-column:1 / -1;border-left:0;border-top:1px solid var(--line);padding:10px 0 0;margin-top:10px}
+}
 /* Label and value share a line and the bar takes the next one, so the card fits a narrow column. */
-.film-meters{display:grid;grid-template-columns:minmax(0,1fr) auto;grid-auto-flow:row dense;gap:4px 8px;align-items:center;max-width:240px;margin-top:8px}
+.film-meters{display:grid;grid-template-columns:minmax(0,1fr) auto;grid-auto-flow:row dense;gap:4px 8px;align-items:center}
 .film-meters>.film-chance,.film-meters>.film-scale{grid-column:1/-1;margin-bottom:4px}
 .film-meters b{color:var(--text)}
 .film-chance{height:8px;border-radius:4px;background:var(--line);overflow:hidden}
@@ -142,7 +155,7 @@ html.film-screen .status-footer,html.events-screen .status-footer{margin-top:28p
 .film-scale{display:flex;gap:3px}
 .film-scale i{flex:1;height:8px;border-radius:2px;background:var(--line)}
 .film-scale i.on{background:var(--lime)}
-.film-forecast .film-scale i.on{background:var(--blue)}
+.film-evidence .film-scale i.on{background:var(--blue)}
 .film-why{display:flex;flex-direction:column;gap:8px;margin-top:14px}
 .film-why-item{display:flex;gap:14px;align-items:flex-start;margin:0;padding:12px 16px;border:1px solid var(--line);border-radius:10px;background:var(--surface);font-size:15px;line-height:1.5;overflow-wrap:anywhere}
 .film-why-mark{flex:none;width:24px;height:24px;border-radius:50%;background:var(--lime);color:var(--bg);font-size:18px;font-weight:700;line-height:22px;text-align:center}
@@ -159,7 +172,7 @@ html.film-screen .status-footer,html.events-screen .status-footer{margin-top:28p
 .film-links #film-screen-history:has(.film-history){order:1;flex-basis:100%}
 .film-link{padding:10px 0;min-height:40px;border:0;background:none;color:var(--lime);font:inherit;font-size:14px;cursor:pointer}
 .film-link[hidden]{display:none}
-.film-compare{box-sizing:border-box;width:min(900px,calc(100vw - 24px));max-height:calc(100vh - 48px);overflow:auto;padding:20px;border:1px solid #465044;border-radius:14px;background:var(--surface);color:var(--text)}
+.film-compare{--films:1;--label:130px;box-sizing:border-box;width:min(max(460px,calc(var(--label) + var(--films) * 200px + 42px)),calc(100vw - 24px));max-width:calc(100vw - 24px);max-height:calc(100vh - 48px);overflow:auto;padding:20px;border:1px solid #465044;border-radius:14px;background:var(--surface);color:var(--text)}
 .film-compare::backdrop{background:rgba(0,0,0,.65)}
 .film-compare-head{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:12px}
 .film-compare-head h2{margin:0;font-size:18px}
@@ -168,8 +181,9 @@ html.film-screen .status-footer,html.events-screen .status-footer{margin-top:28p
 .film-compare .person-input,.film-compare .person-options{width:100%;max-width:none}
 .film-compare .person-options{position:static;max-height:220px}
 .film-compare-scroll{position:relative;overflow-x:auto}
-.film-compare-matrix{width:100%;margin-top:14px;border-collapse:collapse}
-.film-compare-matrix th,.film-compare-matrix td{min-width:96px;padding:8px;text-align:left;vertical-align:middle;border-bottom:1px solid var(--line);font-size:14px;overflow-wrap:normal;word-break:keep-all}
+.film-compare-matrix{table-layout:fixed;width:100%;min-width:calc(var(--label) + var(--films) * 98px);margin-top:14px;border-collapse:collapse}
+.film-compare-matrix thead th:first-child{width:var(--label)}
+.film-compare-matrix th,.film-compare-matrix td{padding:8px;text-align:left;vertical-align:middle;border-bottom:1px solid var(--line);font-size:14px;overflow-wrap:break-word}
 .film-compare-matrix tbody th{color:var(--muted);font-size:13px;font-weight:500}
 .film-compare-matrix td.is-missing{color:var(--muted)}
 .film-compare-open{padding:0;border:0;background:none;color:var(--lime);font:inherit;font-weight:650;text-align:left;text-decoration:underline;text-underline-offset:3px}
@@ -223,9 +237,11 @@ html.film-screen .status-footer,html.events-screen .status-footer{margin-top:28p
 .film-people-tiles .person-card a:hover+.person-card-body .person-card-name a,.film-people-tiles .person-card-name a:hover{color:var(--lime)}
 .film-people-tiles .person-card a:focus-visible{outline:2px solid var(--lime);outline-offset:2px}
 /* The hit area starts at the name's line and grows downwards only, so it takes no tap from the lines and the portrait above. */
-.film-people-tiles .credit-filter{margin:-1px -6px -13px 2px;padding:0 0 8px;vertical-align:bottom}
-.film-people-tiles .credit-filter::before{inset:0 4px 8px}
-@media(max-width:760px){.film-people-tiles .credit-filter{width:44px;height:44px;margin:-1px -12px -25px -4px;padding:0 0 20px}.film-people-tiles .credit-filter::before{inset:0 10px 20px}}
+/* The filter sits in the portrait corner whatever the length of the name; a 44 px target with a 30 px disc. */
+.film-people-tiles .person-card{position:relative}
+.film-people-tiles .credit-filter{position:absolute;top:0;right:0;width:44px;height:44px;margin:0;padding:0;color:var(--text)}
+.film-people-tiles .credit-filter::before{inset:7px;background:rgba(16,20,17,.82)}
+.film-people-tiles .credit-filter:hover{color:var(--lime)}
 @media(max-width:760px){.film-people-tiles{grid-template-columns:repeat(auto-fill,minmax(92px,1fr))}}
 /* Ten actors in one row on a wide screen; narrower ones fit as many as the column holds. */
 @media(min-width:1200px){.film-people-tiles{grid-template-columns:repeat(10,minmax(0,1fr));gap:12px 8px}.film-people-tiles .person-card-name{font-size:12px;line-height:1.3}}
@@ -235,11 +251,10 @@ html.film-screen .status-footer,html.events-screen .status-footer{margin-top:28p
 .credit-item{display:inline-block;max-width:100%}
 /* The control follows its name on the same line: the name's right padding holds the room and wraps with the last letters,
    and the negative margins leave the control no width of its own, so it cannot drop to a line alone. */
-.credit-item>:has(+.credit-filter),.person-card-name>:has(+.credit-filter){padding-right:26px}
+.credit-item>:has(+.credit-filter){padding-right:26px}
 /* In the narrow tiles the reserved room split a long surname mid-word: the word stays whole there and the control wraps alone when it does not fit. */
 .film-people-tiles .person-card-name{overflow-wrap:break-word}
-.film-people-tiles .person-card-name>:has(+.credit-filter){display:inline-block;width:min-content;max-width:100%;padding-right:0;vertical-align:bottom}
-.film-people-tiles .person-card-name:not(:has(.credit-filter)){width:min-content;max-width:100%}
+.film-people-tiles .person-card-name{width:min-content;max-width:100%}
 .credit-filter{display:inline-flex;align-items:center;justify-content:center;isolation:isolate;position:relative;width:32px;height:32px;margin:-4px -4px -4px -26px;padding:0;border:0;border-radius:50%;background:none;color:var(--muted);vertical-align:middle}
 .credit-filter::before{content:"";position:absolute;inset:4px;z-index:-1;border:1px solid #465044;border-radius:50%}
 .credit-filter:hover{color:var(--lime)}
@@ -274,15 +289,14 @@ html.film-screen .status-footer,html.events-screen .status-footer{margin-top:28p
 @media(max-width:760px){.film-similar-cards{grid-template-columns:1fr}.film-similar-card{max-width:none}.film-similar-card .film-head{padding-right:110px}}
 @media(max-width:410px){.film-similar-card.has-score .film-head{padding-top:84px;padding-right:17px}.film-similar-card.has-both-scores .film-head{padding-top:156px}}
 @media(max-width:760px){
+.film-compare{--label:120px}
+.film-compare-matrix th,.film-compare-matrix td{padding-left:4px;padding-right:4px}
 .film-page-poster,.film-page-poster.no-poster{width:148px;height:222px}
 .film-screen h1{font-size:30px;overflow-wrap:break-word}
 .film-title-row{flex-wrap:wrap}
 .film-hero-actions{margin-left:auto}
 }@media(max-width:1100px){.film-columns{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:760px){.film-hero{grid-template-columns:minmax(0,1fr);gap:16px}
-.film-score-card{flex-direction:column;align-items:stretch;gap:12px}
-.film-mine{flex:none}
-.film-forecast{border-left:0;padding-left:0;border-top:1px solid var(--line);padding-top:10px}
 .film-trait{grid-template-columns:minmax(0,1fr) 72px 76px;gap:8px;min-height:40px}
 .film-show-list .show-row{grid-template-columns:72px minmax(0,1fr);gap:2px 10px}
 .film-show-list .channel{grid-column:2}

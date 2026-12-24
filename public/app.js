@@ -648,6 +648,8 @@ function renderFilmShell(){
  PageTitle.set(film?PageTitle.film(name,film.year):PageTitle.of(id?text[0]:'Фильм не найден'));
  if(identity)identity.textContent=filmScreen||'';
  if(status)status.textContent=film?filmListNote(film):id?text[1]:'';
+ // Only a proven membership is marked; «Не в watchlist» and an unread one stay in the status line.
+ const listed=$('#film-screen-watchlist');if(listed)listed.hidden=film?.read?.watchlist?.member!==true;
  if(!film&&id&&resolved.status!=='loading'&&(filmCompareIds.length||filmCompareById.has(String(id)))){filmCompareIds=[];filmCompareById.delete(String(id));filmCompareFilm=null;closeFilmCompare();const input=$('#film-compare-input');if(input)input.value='';}
  const retry=$('#film-screen-retry');
  if(retry)retry.hidden=!(!film&&id&&(resolved.status==='unavailable'||resolved.status==='error'));
@@ -1535,7 +1537,8 @@ function filmScore(film){
   const chance=Number.isFinite(prediction.probability4Plus)?Math.max(0,Math.min(100,Math.round(prediction.probability4Plus*100))):null,confidence=confidenceText(prediction.confidence),assessed=evidenceConfidenceHtml(prediction.confidenceAssessment,prediction.fingerprintHash);
   const state=prediction.freshnessUnknown?'актуальность неизвестна':prediction.stale?'ожидает пересчёта':prediction.compatibility==='compatible'&&Number.isInteger(prediction.tasteProfileVersion)?`по профилю v${prediction.tasteProfileVersion}`:'';
   const meters=(chance===null?'':`<span>шанс 4.0+</span><span class="film-chance" role="img" aria-label="Шанс 4.0 и выше: ${chance}%"><i style="width:${chance}%"></i></span><b>${chance}%</b>`)+(confidence?`<span>${assessed?'уверенность модели':'уверенность'}</span>${scaleHtml(CONFIDENCE_LEVEL[prediction.confidence]||0)}<b>${escapeHTML(confidence)}</b>`:'');
-  forecast=`<div class="film-forecast"><p class="film-forecast-head">прогноз <strong>${Number(prediction.predictedRating).toFixed(1)}</strong></p>${meters?`<div class="film-meters">${meters}</div>`:''}${state?`<p class="film-missing">${state}</p>`:''}${assessed}</div>`;
+  const side=(meters?`<div class="film-meters">${meters}</div>`:'')+assessed;
+  forecast=`<div class="film-forecast"><p class="film-forecast-head">прогноз</p><strong>${Number(prediction.predictedRating).toFixed(1)}</strong>${state?`<p class="film-missing">${state}</p>`:''}</div>${side?`<div class="film-evidence">${side}</div>`:''}`;
  }else forecast=`<div class="film-forecast is-empty"><p class="film-forecast-head">прогноз</p><p class="film-missing">${forecastState?.state==='unavailable'?'Прогноз не загрузился':'Прогноза пока нет'}</p>${forecastState?.state==='unavailable'?retry:''}</div>`;
  return `<section class="film-section film-score" aria-label="Оценка и прогноз"><h2>Для тебя</h2><div class="film-score-card">${rating}${forecast}</div>${filmWhy(prediction)}</section>`;
 }
@@ -1618,6 +1621,8 @@ function renderFilmCompare(){
  setFilmHtml('film-compare-chosen',chosen.map(item=>`<li><button type="button" class="film-chip" data-compare-remove="${escapeHTML(String(item.id))}" aria-label="Убрать из сравнения: ${escapeHTML(filmCompareLabel(item))}">${escapeHTML(filmCompareLabel(item))} ×</button></li>`).join(''));
  if(input){input.disabled=full;input.placeholder=full?'Выбрано три фильма':'Название другого фильма';}
  setFilmHtml('film-compare-result',filmCompare(film));
+ // The dialog is as wide as its table needs: CSS derives both from the number of film columns.
+ $('#film-compare')?.style?.setProperty?.('--films',String(chosen.length+1));
 }
 function openFilmCompare(){const dialog=$('#film-compare'),film=currentFilm();if(!dialog||!film||film.catalogRoute)return;
  // A film page holds the view back for a moment; comparing needs it now.
