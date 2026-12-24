@@ -1,13 +1,10 @@
 // AIR-843 (ADR 0246 node I6b) adopted at AIR-915 G5. Synthetic worlds only, on the REAL migration chain plus the
 // STAGED Personal schema (scratch SQLite files via the AIR-836 support harness; nothing is applied anywhere). Covered:
-//  A  typed unavailable: no schema, no binding, closed/held/moved markers; preview capture never falls back
+//  A  typed unavailable: no schema, no binding, closed/held/moved markers
 //  B  handover status refuses before an open Stage C; the composed fence; a fact write does not
 //     trip the fence after G5; an explicit leftover bump still does; etag and Stage A marker drift still refuse
 //  B2 after C open: skip ratings_document, pin I5b revs, ratings d1/open without generation; fact writes do not
 //     trip; an executor rev change does
-//  C  ZIP preview: one-batch coherent capture, outcomes decided on the captured rows with the retained comparator
-//     and proven equal to the AIR-836 writer's outcomes, token bound to the captured rows, drift on fact/floor
-//     commits, typed unavailable on read failure
 //  D  no version-token segment (COUNT+SUM(rev) collides under reassignment: regression with a real merge), and
 //     the read-only operator report from scripts/ (the database file is byte-identical after every read)
 //  E  inventory completeness over src/ and scripts/, and the Worker bundle wires the seam
@@ -25,7 +22,7 @@ import {migrationFiles,migrationHead} from './migration-head.mjs';
 import {CONTROL_SQL} from './personal-g1-numbered.mjs';
 
 import {workerBundle} from './worker-bundle.mjs';
-const {readStageStatus,readHandoverStatus,sameHandoverEvidence,combinedFenceStatements,archivePreviewObservation,capturePreview,previewOutcomes,checkPreviewToken}=exits;
+const {readStageStatus,readHandoverStatus,sameHandoverEvidence,combinedFenceStatements}=exits;
 const KEY='lb-x',SRC='letterboxd:x';
 const tick=clock();
 const write=(env,filmId,kind,observation,extra={})=>writeObservation(env,{filmId,kind,observation,sourceKey:SRC,now:tick,...extra});
@@ -34,17 +31,14 @@ const R=(value,at,source,extra)=>obs(KEY,'rating',value,at,source,extra);
 const rejects=async(promise,code)=>{await assert.rejects(promise,error=>{assert.ok(error instanceof PersonalFactsError,String(error));assert.equal(error.code,code);return true;});};
 const sha=file=>crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 const seedWatchlist=(file,generationNumber=3)=>sql(file,`INSERT INTO watchlist_authority VALUES (1,'d1',${generationNumber},'open') ON CONFLICT(id) DO UPDATE SET mode='d1',generation=excluded.generation,writes='open';`);
-const arch=(value,at,ref='sha-x')=>archivePreviewObservation({factKey:KEY,fact:'rating',value,observedAt:at,sourceRef:ref});
 
-// ---- A  typed unavailable, mixed markers, no fallback in capture ----
+// ---- A  typed unavailable, mixed markers ----
 {
  const bare=world({template:before,ratingsD1:false});
  const bareEnv={DB:d1Standin(bare.file)};
  for(const stage of ['A','B','C'])assert.deepEqual(await readStageStatus(bareEnv,{stage}),{stage,state:'unavailable',reason:'stage_not_open',detail:'schema_absent'},stage);
- assert.equal((await capturePreview(bareEnv,['film:a'])).state,'unavailable');
  assert.equal((await readHandoverStatus(bareEnv)).ok,false);
  assert.deepEqual(await readStageStatus({},{stage:'A'}),{stage:'A',state:'unavailable',reason:'personal_unavailable',detail:'no_database_binding'});
- assert.deepEqual(await capturePreview({},['film:a']),{state:'unavailable',reason:'personal_unavailable',detail:'no_database_binding'});
  await rejects(readStageStatus(bareEnv,{stage:'D'}),'invalid_stage');
  for(const [setup,reason] of [
   [w=>{},'stage_not_open'],
@@ -55,8 +49,6 @@ const arch=(value,at,ref='sha-x')=>archivePreviewObservation({factKey:KEY,fact:'
   setup(w);
   const status=await readStageStatus(w.env,{stage:'A'});
   assert.equal(status.state,'unavailable');assert.equal(status.reason,reason);
-  const captured=await capturePreview(w.env,['film:a']);
-  assert.equal(captured.state,'unavailable');assert.equal(captured.reason,reason);
  }
  const onlyB=world({stageA:false,stageB:true});
  assert.equal((await readStageStatus(onlyB.env,{stage:'A'})).state,'unavailable');
@@ -137,112 +129,6 @@ const arch=(value,at,ref='sha-x')=>archivePreviewObservation({factKey:KEY,fact:'
  assert.equal(combinedFenceStatements(fresh.evidence,'1'),null);
 }
 
-// ---- C  coherent capture, outcome parity with the writer, token bound to captured rows ----
-{
- // one batch: marker + facts + floors are a single db.batch call
- const w=world();
- await write(w.env,'film:a','rating',await R(4,'2026-12-01T10:00:00.000Z','owner',{sourceRef:'c1'}),{compatBump:false});
- const batchesBefore=w.env.DB.calls.batches,statementsBefore=w.env.DB.calls.statements;
- const capture=await capturePreview(w.env,['film:a','film:b']);
- assert.equal(w.env.DB.calls.batches,batchesBefore+1,'capture is one batch');
- assert.equal(w.env.DB.calls.statements,statementsBefore+3,'marker, facts and floors ride the same batch');
- assert.equal(capture.state,'captured');assert.equal(capture.generation,1);assert.equal(capture.flipGeneration,1);
- assert.equal(capture.factRows,1);assert.equal(capture.floorRows,0);assert.equal(capture.films,2);
- assert.deepEqual(await checkPreviewToken(w.env,capture),{status:'stable',changed:[]});
- // the token is bound to the captured rows: outcomes from the old capture differ from a fresh capture after a write
- const incoming=await arch(4.5,'2026-12-03T10:00:00.000Z');
- assert.equal(previewOutcomes(capture,[{filmId:'film:a',kind:'rating',observation:incoming}])[0].outcome,'replaces');
- await write(w.env,'film:a','rating',await R(5,'2026-12-05T10:00:00.000Z','owner',{sourceRef:'c2'}),{compatBump:false});
- assert.equal(previewOutcomes(capture,[{filmId:'film:a',kind:'rating',observation:incoming}])[0].outcome,'replaces','the captured rows still decide');
- const freshCapture=await capturePreview(w.env,['film:a']);
- assert.equal(previewOutcomes(freshCapture,[{filmId:'film:a',kind:'rating',observation:incoming}])[0].outcome,'older','the fresh rows decide differently');
- assert.deepEqual(await checkPreviewToken(w.env,capture),{status:'drift',changed:['personal_facts_revision']});
- // a compat bump alone (no row change) is not drift; a floor-only commit is
- sql(w.file,"UPDATE ratings_domain_authority SET generation=generation+1 WHERE id=1;");
- assert.deepEqual(await checkPreviewToken(w.env,freshCapture),{status:'stable',changed:[]});
- const revBefore=factRow(w.file,'film:a','rating').rev;
- await floor(w.env,'film:a','rating',await R(4,'2026-12-01T12:00:00.000Z','letterboxd_films_list',{sourceRef:'scan-c'}),{compatBump:false});
- assert.equal(factRow(w.file,'film:a','rating').rev,revBefore,'the floor commit left the fact rev unchanged');
- assert.deepEqual(await checkPreviewToken(w.env,freshCapture),{status:'drift',changed:['personal_facts_revision']});
- // writes outside the previewed set are not drift
- const ow=world();
- await write(ow.env,'film:a','rating',await R(4,'2026-12-01T10:00:00.000Z','owner',{sourceRef:'o1'}),{compatBump:false});
- const ocapture=await capturePreview(ow.env,['film:a']);
- await write(ow.env,'film:b','rating',await R(2,'2026-12-01T11:00:00.000Z','owner',{sourceRef:'o2'}),{compatBump:false});
- assert.deepEqual(await checkPreviewToken(ow.env,ocapture),{status:'stable',changed:[]});
- // marker movement: reopen at a new generation drifts, leaving the flip generation is unavailable
- const mw=world();
- const mcapture=await capturePreview(mw.env,['film:a']);
- sql(mw.file,"UPDATE personal_stage SET generation=2,flip_generation=2 WHERE stage='A';");
- assert.deepEqual(await checkPreviewToken(mw.env,mcapture),{status:'drift',changed:['personal_stage_generation']});
- sql(mw.file,"UPDATE personal_stage SET generation=3 WHERE stage='A';");
- assert.deepEqual(await checkPreviewToken(mw.env,mcapture),{status:'unavailable',changed:['personal_stage_unavailable']});
- // an unproven token proves nothing, bad ids are typed refusals, and unreadable rows fail closed typed (no throw)
- assert.deepEqual(await checkPreviewToken(mw.env,{state:'unavailable',reason:'stage_not_open'}),{status:'unavailable',changed:['personal_preview_token_invalid']});
- assert.deepEqual(await checkPreviewToken(mw.env,null),{status:'unavailable',changed:['personal_preview_token_invalid']});
- await rejects(capturePreview(mw.env,['not-a-film']),'invalid_film_id');
- await rejects(capturePreview(mw.env,'film:a'),'invalid_film_id');
- assert.throws(()=>previewOutcomes({state:'unavailable',reason:'stage_not_open',detail:'schema_absent'},[]),error=>error instanceof PersonalFactsError&&error.code==='stage_not_open');
- const broken={DB:{prepare:()=>({bind:()=>({first:async()=>{throw new Error('boom');},all:async()=>{throw new Error('boom');}})}),batch:async()=>{throw new Error('boom');}}};
- assert.deepEqual(await capturePreview(broken,['film:a']),{state:'unavailable',reason:'personal_unavailable',detail:'preview_capture'});
- assert.deepEqual(await checkPreviewToken(broken,mcapture),{status:'unavailable',changed:['personal_unavailable']});
- const goodCapture=await capturePreview(ow.env,['film:a']);
- assert.deepEqual(await checkPreviewToken(broken,goodCapture),{status:'unavailable',changed:['personal_unavailable']});
- // parity: preview outcomes on captured rows equal the real writer's outcomes for the same observations
- const parity=async(name,setup,observation,expected)=>{
-  const pw=world();
-  await setup(pw);
-  const pc=await capturePreview(pw.env,['film:a']);
-  const [outcome]=previewOutcomes(pc,[{filmId:'film:a',kind:'rating',observation}]);
-  assert.equal(outcome.outcome,expected,name+' preview outcome');
-  const written=await write(pw.env,'film:a','rating',observation,{compatBump:false});
-  assert.equal(written.outcome,expected,name+' writer outcome');
-  assert.equal(outcome.outcome,written.outcome,name+' parity');
-  return {pw,outcome,pc};
- };
- await parity('new',async()=>{},await arch(4,'2026-12-01T10:00:00.000Z'),'new');
- await parity('replaces',async pw=>{await write(pw.env,'film:a','rating',await R(4,'2026-12-01T10:00:00.000Z','owner',{sourceRef:'s1'}),{compatBump:false});},await arch(5,'2026-12-02T10:00:00.000Z'),'replaces');
- await parity('older',async pw=>{await write(pw.env,'film:a','rating',await R(4,'2026-12-05T10:00:00.000Z','owner',{sourceRef:'s2'}),{compatBump:false});},await arch(5,'2026-12-02T10:00:00.000Z'),'older');
- { // unchanged: the incoming observation is the stored one (same id), decided before the tie-break
-  const same=await arch(4,'2026-12-01T10:00:00.000Z','same-ref');
-  const pw=world();
-  await write(pw.env,'film:a','rating',same,{compatBump:false});
-  const pc=await capturePreview(pw.env,['film:a']);
-  const [outcome]=previewOutcomes(pc,[{filmId:'film:a',kind:'rating',observation:same}]);
-  assert.equal(outcome.outcome,'unchanged','equal-id preview outcome');
-  assert.equal((await write(pw.env,'film:a','rating',same,{compatBump:false})).outcome,'unchanged','equal-id writer outcome');
- }
- await parity('clear rating',async pw=>{await write(pw.env,'film:a','rating',await R(4,'2026-12-01T10:00:00.000Z','owner',{sourceRef:'s3'}),{compatBump:false});},await arch(null,'2026-12-02T10:00:00.000Z'),'replaces');
- { // floor dominance: a newer scan floor beats an older incoming observation in preview and writer alike
-  const pw=world();
-  await write(pw.env,'film:a','rating',await R(5,'2026-12-10T10:00:00.000Z','owner',{sourceRef:'s4'}),{compatBump:false});
-  await floor(pw.env,'film:a','rating',await R(5,'2026-12-10T10:00:00.000Z','letterboxd_films_list',{sourceRef:'scan-s4'}),{compatBump:false});
-  const pc=await capturePreview(pw.env,['film:a']);
-  const incoming=await arch(4,'2026-12-05T10:00:00.000Z');
-  const [outcome]=previewOutcomes(pc,[{filmId:'film:a',kind:'rating',observation:incoming}]);
-  assert.equal(outcome.outcome,'older','floor dominance preview outcome');
-  assert.equal(outcome.current.value,5);
-  assert.equal((await write(pw.env,'film:a','rating',incoming,{compatBump:false})).outcome,'older','floor dominance writer outcome');
- }
- // residual P1.2: outcomes are restricted to the captured set; the digest pins the selected set itself
- {
-  const w=world();
-  await write(w.env,'film:b','rating',await R(5,'2026-12-10T10:00:00.000Z','owner',{sourceRef:'x1'}),{compatBump:false});
-  const onlyA=await capturePreview(w.env,['film:a']);
-  const incomingB=await arch(4,'2026-12-01T10:00:00.000Z');
-  assert.throws(()=>previewOutcomes(onlyA,[{filmId:'film:b',kind:'rating',observation:incomingB}]),error=>error instanceof PersonalFactsError&&error.code==='film_not_captured'&&error.detail==='film:b','an uncaptured film is rejected before the comparator, even though b has a newer rating');
-  // the valid captured-empty case still decides: a is captured with no rows and reports new
-  assert.equal(previewOutcomes(onlyA,[{filmId:'film:a',kind:'rating',observation:await arch(4,'2026-12-01T10:00:00.000Z')}])[0].outcome,'new');
-  const empty=world();
-  const ab=await capturePreview(empty.env,['film:a','film:b']);
-  const ba=await capturePreview(empty.env,['film:b','film:a']);
-  const justA=await capturePreview(empty.env,['film:a']);
-  assert.equal(ab.digest,ba.digest,'the canonical digest is order-insensitive over the selected set');
-  assert.notEqual(justA.digest,ab.digest,'the digest pins the selected set even when every row set is empty');
-  assert.deepEqual(await checkPreviewToken(empty.env,ab),{status:'stable',changed:[]});
- }
-}
-
 // ---- D  no version-token segment (reassignment collision regression) + read-only operator report ----
 {
  assert.equal(exits.readPersonalVersion,undefined,'no count/sum version segment is exported');
@@ -265,13 +151,10 @@ const arch=(value,at,ref='sha-x')=>archivePreviewObservation({factKey:KEY,fact:'
  assert.equal(report.compat.state,'observed');assert.equal(report.compat.generation,0,'G5 writers no longer bump the legacy generation');
  assert.equal(report.exits.bumpRequired,false);
  assert.equal(report.exits.total,CONSUMER_INVENTORY.length);
- assert.deepEqual(report.exits.byDisposition,{'adopted-g5':4,'retired-g5':3,'retained-compat':11});
- const capture=await capturePreview(w.env,['film:y']);
- previewOutcomes(capture,[]);
- await checkPreviewToken(w.env,capture);
+ assert.deepEqual(report.exits.byDisposition,{'adopted-g5':2,'retired-g5':3,'retained-compat':10});
  await readHandoverStatus(w.env);
  await readStageStatus(w.env,{stage:'B'});
- assert.equal(sha(w.file),beforeHash,'operator/status/preview reads write nothing');
+ assert.equal(sha(w.file),beforeHash,'operator and status reads write nothing');
 }
 
 // ---- E  inventory completeness (per file) and dormancy ----
@@ -290,18 +173,17 @@ const arch=(value,at,ref='sha-x')=>archivePreviewObservation({factKey:KEY,fact:'
   assert.ok(fs.existsSync(entry.file),entry.file+' exists');
   if(!entry.indirect)assert.ok(/ratings_domain_authority/.test(fs.readFileSync(entry.file,'utf8')),entry.file+' names the legacy marker');
  }
- assert.equal(CONSUMER_INVENTORY.length,18);
- assert.equal(CONSUMER_INVENTORY.filter(entry=>entry.indirect).length,1,'only the archive preview reaches the marker indirectly, through ratingsGate');
+ assert.equal(CONSUMER_INVENTORY.length,15);
+ assert.equal(CONSUMER_INVENTORY.filter(entry=>entry.indirect).length,0,'no consumer reaches the marker indirectly');
  // no path literals banned by the src inventory scans appear in the src seam (the inventory data lives in scripts/)
  const seam=fs.readFileSync('src/personal-consumer-exits.js','utf8');
  for(const banned of ['letterboxd-admission-cutover-production','letterboxd-admission-freeze-audit','film-aggregate','personal-aggregate'])
   assert.ok(!seam.includes(banned),'the src seam does not name '+banned+' (inventory data lives in scripts/)');
  assert.ok(/personal-consumer-exits/.test(fs.readFileSync('build.mjs','utf8')),'the bundle includes the G5 seam');
  assert.ok(/PersonalConsumerExits/.test(fs.readFileSync('src/worker.js','utf8')),'handover wires the G5 seam');
- assert.ok(/PersonalConsumerExits/.test(fs.readFileSync('src/admin/letterboxd-archive.js','utf8')),'ZIP wires the G5 seam');
- assert.ok(!/personal-consumer-exits|capturePreview|combinedFenceStatements|previewOutcomes/.test(fs.readFileSync('src/ratings-d1.js','utf8')),'ratings-d1.js does not import the seam');
+ assert.ok(!/personal-consumer-exits|combinedFenceStatements/.test(fs.readFileSync('src/ratings-d1.js','utf8')),'ratings-d1.js does not import the seam');
  const bundle=fs.readFileSync(workerBundle().index,'utf8');
- for(const name of ['capturePreview','previewOutcomes','combinedFenceStatements','personal_facts_revision'])
+ for(const name of ['readHandoverStatus','combinedFenceStatements'])
   assert.ok(bundle.includes(name),'the bundle contains '+name);
  assert.deepEqual(migrationFiles().filter(name=>/personal/i.test(name)),['0073_personal_facts_g1_candidate.sql','0089_personal_sync_run_working.sql','0090_personal_import_chunk_candidates.sql','0093_personal_stage_c_fields.sql'],'the Personal schema is the numbered G1 file plus the Stage C carriers 0089, 0090 and 0093');
  assert.equal(migrationHead(),Number(ACTIVE.at(-1).slice(0,4)),'the migration head is the active chain only');

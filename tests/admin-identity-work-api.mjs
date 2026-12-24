@@ -76,7 +76,6 @@ var FilmPersonAuthority = {database: env => env.DB, many: (db, sql, params) => d
 `, context);
 vm.runInContext(scoped('src/domain/identity-work-inventory.js', 'IdentityWorkInventory'), context);
 vm.runInContext(SOURCE, context);
-const Candidates = vm.runInContext('LetterboxdRatedCandidates', context);
 
 async function get(query = '', method = 'GET') {
   const url = 'https://iptv.test/api/admin/identity-work' + query;
@@ -115,15 +114,15 @@ assert.equal(tally.gets.length + tally.lists.length, 0, 'a refused query reads n
   assert.equal(result.body.coverage.film, undefined, 'a lane that was not asked for has no coverage entry');
 }
 
-// ---- a candidate write no longer creates the retired registry; the archive is listed unindexed ----
+// ---- an archive the retired registry does not know is listed unindexed ----
 reset();
-await Candidates.registerCandidates({BUCKET: {...bucket, put: async (key, value, options) => {const current = records.get(key); if (options?.onlyIf?.etagMatches && current?.etag !== options.onlyIf.etagMatches) return null; if (options?.onlyIf?.etagDoesNotMatch === '*' && current) return null; const etag = 'w' + (++version); records.set(key, {text: value, etag}); return {etag};}}}, {sha: SHA.A, generatedAt: iso(11), chunk: 0, rows: [{code: 'Aa1', disposition: 'pending', reason: null, rating: 4, name: 'First', year: 2020}]});
+seed('letterboxd/imports/' + SHA.A + '/rated-candidates.json', doc(SHA.A, [candidate('Aa1', 'pending', {name: 'First', year: 2020})]));
 {
   tally.gets.length = 0;
   const result = await lbc();
   assert.equal(result.status, 200);
   const lane = result.body.coverage.letterboxd_rated_candidate;
-  assert.equal(records.has(REGISTRY), false, 'candidate writers do not create letterboxd/imports/registry.json');
+  assert.equal(records.has(REGISTRY), false, 'the read does not create letterboxd/imports/registry.json');
   assert.deepEqual(result.body.rows.map(row => row.key), ['lbc:' + SHA.A + ':Aa1']);
   assert.deepEqual([lane.enumeration.state, lane.enumeration.registered, lane.enumeration.listed, lane.enumeration.unindexed], ['partial', 0, 1, 1]);
   assert.deepEqual([lane.page.state, lane.page.indexed, lane.page.archiveSha256], ['read_whole', false, SHA.A]);

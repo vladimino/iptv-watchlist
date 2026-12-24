@@ -46,7 +46,6 @@ assert.doesNotMatch(fs.readFileSync('src/worker.js','utf8'),/gate\.cutover==='he
 assert.doesNotMatch(fs.readFileSync('src/discovery.js','utf8'),/gate\.cutover==='held'/);
 for(const retired of ['importPublished','activatePublished','sealPublished','releasePublished','revertPublished'])assert.equal(typeof PublishedEpg[retired],'undefined',retired+' is retired');
 assert.equal(fs.existsSync('scripts/published-epg-authority.mjs'),false);
-assert.doesNotMatch(fs.readFileSync('src/admin/letterboxd-archive.js','utf8').replace(/\/\/.*$/gm,''),/\.put\(|\.delete\(|\.list\(|\bfetch\(|console\.|waitUntil|caches\.|\benv\.(?!BUCKET\b)\w/);
 assert.doesNotMatch(fs.readFileSync('scripts/published-epg-production.mjs','utf8'),/time_travel\/restore/);
 
 const projected=generationProjection({programmeRunId:'run-1',phase:'published',expectedProgrammeRunId:null,publishedAt:'2026-11-01T00:00:00.000Z',films:[{filmId:'film:heat',shows:[{channelId:'ch',channel:'One',startMs:10,endMs:20,epgTitle:'Heat',basis:'title_year',matchReason:null}]}]});

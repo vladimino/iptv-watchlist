@@ -90,7 +90,6 @@ for(const [file,text] of texts)for(const m of text.matchAll(/([A-Za-z_$][A-Za-z0
 const FILE_SITES={
  'src/admin/discovery-recovery.js':{r2:11,wrapper:0,dynamic:9},
  'src/admin/film-title-route.js':{r2:1,wrapper:0,dynamic:0},
- 'src/admin/letterboxd-archive-apply.js':{r2:2,wrapper:0,dynamic:1}, // AIR-558: -1 write, the candidates-rollback marker of the retired archive rollback
  'src/admin/person-name-route.js':{r2:1,wrapper:0,dynamic:1},
  'src/mcp-admin-actions.js':{r2:2,wrapper:0,dynamic:1},   // AIR-1089: the confirmation issued by admin_execute (admin/actions/mcp/v1/<idempotencyKey>.json, create-only) and its executedAt mark on the same key; not a projector input
  'src/canonical-producer-events.js':{r2:1,wrapper:0,dynamic:1},   // AIR-594 / ADR 0208: the immutable canonical_producer events (events/items/<reverse-timestamp>-<id>.json, create-only) put by the hourly drain from the D1 outcome rows; not a projector input; the hourly Producer reconcile only
@@ -109,7 +108,6 @@ const FILE_SITES={
  'src/filter-presets.js':{r2:1,wrapper:0,dynamic:0},
  'src/letterboxd-diary.js':{r2:1,wrapper:1,dynamic:2},
  'src/letterboxd-facts.js':{r2:1,wrapper:0,dynamic:0},
- 'src/letterboxd-rated-candidates.js':{r2:1,wrapper:0,dynamic:0}, // ADR 0246 G5: -1 r2 and -1 dynamic, retired letterboxd/imports/registry.json projection; remaining put is the candidate/admissions CAS. Not an enrichment projector input
  'src/letterboxd-ratings.js':{r2:1,wrapper:6,dynamic:6}, // AIR-604: +2 wrappers and +2 dynamic, both on REMOVAL_LOOKUP_KEY (an existing queue key, not a projector input): the pause extension (pausedUntil = max) and the release of a claim after a mid-flight cooldown skip. AIR-79 D-3: -1 wrapper and -1 dynamic, the migration witness write of the removed migrate(); the ratings queue and cursor writers are not projector inputs
  'src/metadata-cache.js':{r2:1,wrapper:0,dynamic:0},
  'src/owner-review-d1.js':{r2:1,wrapper:0,dynamic:0}, // ADR 0162: -1 r2, the env.BUCKET.put of the retired mode-r2 commit; only the mirror put after a d1 commit remains
