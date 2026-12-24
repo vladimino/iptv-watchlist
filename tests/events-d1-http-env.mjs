@@ -689,3 +689,15 @@ const code=async p=>{try{await p;return null;}catch(error){return error.code||er
 }
 
 console.log('events-d1-http-env: ok');
+
+{
+ // Optional pacing spaces request starts; without it nothing sleeps.
+ const waits=[];
+ const fake=fakeEndpoint(world());
+ const paced=createHttpD1Env({endpoint:'https://api.example.test/client/v4',accountId:'a'.repeat(32),apiToken:'token',databaseId:'b'.repeat(36),fetchImpl:fake.fetchImpl,minIntervalMs:60000,sleep:async ms=>{waits.push(ms);}});
+ await paced.env.DB.prepare('SELECT 1').all();
+ await paced.env.DB.prepare('SELECT 1').all();
+ await paced.env.DB.prepare('SELECT 1').all();
+ assert.equal(waits.length,2);
+ assert.ok(waits[0]>50000&&waits[0]<=60000&&waits[1]>110000&&waits[1]<=120000,JSON.stringify(waits));
+}
