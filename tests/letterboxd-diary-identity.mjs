@@ -39,6 +39,7 @@ const run = file => vm.runInContext(fs.readFileSync(file, 'utf8').replace(/^expo
 run('src/domain/tmdb-tv-identity.js'); run('src/sources.js');
 vm.runInContext(scoped('src/upstream-cooldown.js', 'UpstreamCooldown'), ctx); // AIR-604: in scope before any call, as in the bundle
 vm.runInContext(scoped('src/letterboxd-match.js', 'LetterboxdMatch') + '\n' + scopedReplacing('src/letterboxd-identity.js', 'LetterboxdIdentity', 'const normTitle=LetterboxdMatch.normTitle;\n') + '\n' + scoped('src/domain/letterboxd-rated-admission.js', 'LetterboxdRatedAdmission'), ctx);
+if(vm.runInContext('typeof PersonalGuards',ctx)==='undefined')vm.runInContext((await import('../scripts/bundle-scope.mjs')).scopedImports('src/personal-guards.js','PersonalGuards','',{extra:['PersonalGuardError']}),ctx);
 for (const file of ['src/letterboxd-facts.js', 'src/letterboxd-rated-candidates.js', process.env.DIARY_IDENTITY_SRC || 'src/letterboxd-diary-identity.js']) run(file);
 installRawViewProjection(ctx); // AIR-558
 const Facts = vm.runInContext('LetterboxdFacts', ctx), Identity = vm.runInContext('LetterboxdDiaryIdentity', ctx);

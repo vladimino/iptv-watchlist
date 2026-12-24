@@ -10,6 +10,7 @@
 // read-only producer status tool measures exactly these writes on its own and re-proves each one; (G) its CLI and read-only binding boundary; (H) the Sync's
 // epoch fence; (I) the interruption points of the bridge-to-claim handoff (kill after the handoff, lost handoff write plus kill, lost final write, a
 // mismatched intent, gate off).
+import {OPEN_C_SQL, EMPTY_MANIFEST_SQL, installStageC} from './reservation-guard-fixture.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -20,6 +21,7 @@ import {pathToFileURL} from 'node:url';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {scoped, scopedReplacing} from '../scripts/bundle-scope.mjs';
+await installStageC();
 
 const webcryptoHash = text => createHash('sha256').update(text).digest('hex');
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'iptv-air559-rehearsal-'));
@@ -52,6 +54,7 @@ const template = path.join(root, 'template.sqlite');
 {
   const chain = fs.readdirSync('migrations').filter(name => /^\d{4}_.*\.sql$/.test(name)).sort();
   assert.equal(sqlite(template, chain.map(name => fs.readFileSync('migrations/' + name, 'utf8')).join('\n')).status, 0);
+sqlite(template,OPEN_C_SQL+EMPTY_MANIFEST_SQL);
   sqlite(template,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
   const EMPTY = '4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
   assert.equal(sqlite(template, "UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;"
@@ -117,8 +120,10 @@ const provePairs = pairs => {
 const ClaimSeen = {get LETTERBOXD_CLAIM_ACTIVATED() {return !claimMode.off;}, ensureLetterboxdClaims: (e, input) => {claimMode.calls++; if (claimMode.hang) return new Promise(() => {}); provePairs(input.pairs); return withStageA(() => Claim.ensureLetterboxdClaims(e, claimMode.off ? {...input, enabled: false} : input));}};
 const ctx = vm.createContext({URL, Date, Map, Set, JSON, TextEncoder, TextDecoder, Uint8Array, AbortSignal, crypto: webcrypto, structuredClone, console: {...console, log: () => {}},
   RatingsD1, CanonicalCatalogReader: Reader, CanonicalRatedAdmission, CanonicalLetterboxdClaim: ClaimSeen});
+Object.assign(ctx,{PersonalStageC:globalThis.PersonalStageC});
 for (const name of ['domain/tmdb-tv-identity.js', 'sources.js']) vm.runInContext(fs.readFileSync(path.join(SRC, name), 'utf8'), ctx);
 vm.runInContext(scoped(path.join(SRC, 'letterboxd-match.js'), 'LetterboxdMatch') + '\n' + scopedReplacing(path.join(SRC, 'letterboxd-identity.js'), 'LetterboxdIdentity', 'const normTitle=LetterboxdMatch.normTitle;\n') + '\n' + scoped(path.join(SRC, 'domain/letterboxd-rated-admission.js'), 'LetterboxdRatedAdmission'), ctx);
+if(vm.runInContext('typeof PersonalGuards',ctx)==='undefined')vm.runInContext((await import('../scripts/bundle-scope.mjs')).scopedImports(path.join(SRC, 'personal-guards.js'),'PersonalGuards','',{extra:['PersonalGuardError']}),ctx);
 for (const name of ['letterboxd-facts.js', 'letterboxd-rated-candidates.js', 'letterboxd-diary-identity.js']) vm.runInContext(fs.readFileSync(path.join(SRC, name), 'utf8'), ctx);
 vm.runInContext("globalThis.derivedViewIndex=async env=>RatingsD1.overlayView(env,{});globalThis.viewIndexD1Version=async env=>'d1:r'+(await RatingsD1.readRatingsAuthority(env?.DB??null,env)).generation;", ctx);
 const Facts = vm.runInContext('LetterboxdFacts', ctx), Identity = vm.runInContext('LetterboxdDiaryIdentity', ctx);

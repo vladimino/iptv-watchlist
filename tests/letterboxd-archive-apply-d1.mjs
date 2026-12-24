@@ -2,6 +2,7 @@
 // from src/admin/letterboxd-archive-apply.js as text and run in a vm over the REAL adapter, the REAL Ratings store and a sqlite D1 stand-in; the registration of the candidates is a recording stub.
 // Covered: at `d1` the write-once result is a D1 document (no R2 put), a second commit of the same plan is a replay, another plan is `chunk_conflict`, a read answers from D1, a closed or unreadable marker is
 // unavailable storage (never the R2 copy), and at `r2` the delivered R2 path is unchanged (an etagDoesNotMatch put).
+import {OPEN_C_SQL, EMPTY_MANIFEST_SQL, installStageC, seedAdmissionDoc, readAdmissionDoc} from './reservation-guard-fixture.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -13,6 +14,7 @@ import * as RatingsD1 from '../src/ratings-d1.js';
 import * as LetterboxdAdmissionAuthority from '../src/letterboxd-admission-authority.js';
 import {sqliteSync} from './sqlite-session.mjs';
 import {d1Standin} from './d1-standin.mjs';
+await installStageC();
 
 const root=fs.mkdtempSync(path.join(process.env.TMPDIR||os.tmpdir(),'iptv-archive-apply-d1-'));
 process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});
@@ -21,6 +23,7 @@ const rows=(file,text)=>{const r=sqliteSync(['-json','-bail',file],{input:'PRAGM
 const files=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
 const template=path.join(root,'template.sqlite');
 sqlite(template,files.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'));
+sqlite(template,OPEN_C_SQL+EMPTY_MANIFEST_SQL);
 const STAMP='2026-11-26T10:00:00.000Z';
 const q=text=>"'"+String(text).replace(/'/g,"''")+"'";
 let copies=0;
@@ -31,7 +34,7 @@ const fresh=mode=>{
  if(mode==='d1'){sqlite(file,"UPDATE letterboxd_admission_authority SET mode='d1',generation=2,activated_at='"+STAMP+"'");const body=JSON.stringify({schemaVersion:1,complete:true,count:0,keys:[],inventorySha256:createHash('sha256').update('[]').digest('hex')});sqlite(file,'INSERT INTO ratings_document (key,part,body,etag,updated_at) VALUES ('+q('letterboxd/imports/documents-manifest.json')+',0,'+q(body)+','+q(createHash('sha256').update(body).digest('hex'))+','+q(STAMP)+')');}
  return file;
 };
-const getDoc=(file,key)=>{const found=rows(file,'SELECT body FROM ratings_document WHERE key='+q(key)+' ORDER BY part');return found.length?JSON.parse(found.map(row=>row.body).join('')):null;};
+const getDoc=(file,key)=>readAdmissionDoc(file,key);
 
 const source=fs.readFileSync('src/admin/letterboxd-archive-apply.js','utf8');
 const take=(kind,name)=>{const head='^'+(kind==='async'?'async ':'')+'function '+name+'\\(';const match=new RegExp(head+'[^\\n]*\\}$','m').exec(source)||new RegExp(head+'.*?^}','ms').exec(source);assert.ok(match,name+' exists');return match[0];};
@@ -40,6 +43,7 @@ const registered=[];const registeredNow=()=>registered.length>0;
 const puts=[];const r2=new Map();
 const ctx=vm.createContext({RatingsD1,LetterboxdAdmissionAuthority,JSON,Object,Number,Promise,Error,Date,Map,Set,structuredClone,TextEncoder,Uint8Array,crypto:webcrypto,
  LetterboxdFacts:{FactsError},LetterboxdRatedCandidates:{registerCandidates:async (_env,input)=>{registered.push(input);return {added:input.rows.map(row=>row.code),kept:[]};}}});
+Object.assign(ctx,{PersonalStageC:globalThis.PersonalStageC});
 vm.runInContext(scoped('src/letterboxd-admission-documents.js','LetterboxdAdmissionDocuments'),ctx);
 vm.runInContext([take('sync','lbaImportObject'),take('async','lbaObject'),take('sync','lbaCandidateEntries'),take('async','lbaCommitCandidates'),'globalThis.api={lbaObject,lbaCommitCandidates,lbaImportObject};'].join('\n'),ctx);
 const api=ctx.api;

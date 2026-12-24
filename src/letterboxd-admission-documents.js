@@ -10,7 +10,6 @@ export const MANIFEST_SCHEMA=1;
 
 function failed(code,cause){const error=new Error(code);error.code=code;if(cause)error.cause=cause;return error;}
 const ratingsAssert=sql=>'UPDATE ratings_domain_cas SET ok=CASE WHEN '+sql+' THEN 1 ELSE 0 END WHERE id=1';
-const MANIFEST_PRESENT="EXISTS (SELECT 1 FROM ratings_document WHERE key=? AND part=0)";
 
 // Is this one of the moved document keys (the manifest included)? Pure.
 export function isAdmissionDocumentKey(key){return RatingsD1.admissionDocumentKey(key);}
@@ -55,9 +54,6 @@ async function requireManifest(env){
  return {manifest,listed};
 }
 
-// AIR-608: the production reader's manifest contract, for the offline cutover operator to prove an imported manifest before the flip. Read only; throws the same typed errors the readers throw.
-export async function validateStoredManifest(env){const {listed}=await requireManifest(env);return {keys:listed.size};}
-
 // -> {value,etag}; `value` is null for a document that is absent after a complete import. Never reads R2.
 export async function readDocument(env,key){
  const {listed}=await requireManifest(env);
@@ -76,16 +72,9 @@ export async function casDocument(env,key,empty,apply,{extra=[],authority}={}){
  for(let attempt=0;attempt<5;attempt++){
   const fresh=authority||(await LetterboxdAdmissionAuthority.admissionRouteNow(env)).authority;
   const condition=LetterboxdAdmissionAuthority.d1BatchCondition(fresh);
-  // After Stage C is open the complete-import manifest is the I5b row, not a leftover `ratings_document`. A held or moved C marker fails closed.
-  let manifestGuard=[ratingsAssert(MANIFEST_PRESENT),[MANIFEST_KEY]];
-  if(typeof PersonalStageC!=='undefined'&&typeof PersonalStageC.stageCMarker==='function'){
-   const marker=await PersonalStageC.stageCMarker(env);
-   if(marker.authority==='unavailable')throw failed('ratings_domain_unavailable');
-   if(marker.authority==='d1'){
-    if(typeof PersonalStageC.stageCManifestGuard!=='function')throw failed('ratings_domain_unavailable');
-    manifestGuard=PersonalStageC.stageCManifestGuard();
-   }
-  }
+  // The commit asserts the complete-import manifest row (I5b). Without an open Stage C there is no document write; a held or moved C marker fails closed.
+  if(typeof PersonalStageC==='undefined'||(await PersonalStageC.stageCMarker(env)).authority!=='d1')throw failed('ratings_domain_unavailable');
+  const manifestGuard=PersonalStageC.stageCManifestGuard();
   const guards=[LetterboxdAdmissionAuthority.authorityAssertion(ratingsAssert,condition),manifestGuard];
   const current=await RatingsD1.readOwned(env,key,{admission:true});
   if(!current.owned)throw failed('admission_documents_unavailable');

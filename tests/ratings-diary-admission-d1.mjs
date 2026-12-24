@@ -1,6 +1,7 @@
 // AIR-602 (card A1), review of PR #1018: the REAL Ratings Diary phase (`LetterboxdRatings.start` / `step`, `src/letterboxd-ratings.js`, the run record, the event) over the REAL Ratings D1 store and the REAL canonical writers of the
 // generated Worker bundle, at the admission marker `r2` and `d1`. The Diary phase calls `LetterboxdDiaryIdentity.resolve` with no route of its own (the check's default is `ratings_diary`) and the Letterboxd Sync's env.
 // Offline: a sqlite D1 stand-in with the real migrations, synthetic pages, no network, no production.
+import {OPEN_C_SQL, EMPTY_MANIFEST_SQL, installStageC} from './reservation-guard-fixture.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -13,6 +14,7 @@ import {sqliteSync} from './sqlite-session.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {makeBucket,makeClock,makeNetwork,loadContext,baseEnv,diaryPage,diaryRow,QUEUE,CURSOR,SEPARATE,plain,g} from './ratings-harness.mjs';
 import {workerBundle} from './worker-bundle.mjs';
+await installStageC();
 
 const WB=workerBundle();
 const bundle=fs.readFileSync(WB.index,'utf8');
@@ -22,6 +24,7 @@ const sqlite=(file,text)=>{const r=sqliteSync(['-bail',file],{input:'PRAGMA fore
 const rows=(file,text)=>{const r=sqliteSync(['-json','-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text+';',encoding:'utf8',maxBuffer:1<<26});if(r.status!==0)throw new Error(r.stderr);const o=r.stdout.trim();return o?JSON.parse(o):[];};
 const template=path.join(root,'template.sqlite');
 sqlite(template,fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort().map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'));
+sqlite(template,OPEN_C_SQL+EMPTY_MANIFEST_SQL);
 sqlite(template,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
 const EMPTY='4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
 const OPEN="UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;"
@@ -62,6 +65,7 @@ async function world(file){
  }
  vm.runInContext('"use strict";'+fs.readFileSync('src/domain/tmdb-tv-identity.js','utf8'),ctx);
  vm.runInContext(scoped('src/letterboxd-match.js','LetterboxdMatch')+'\n'+scopedReplacing('src/letterboxd-identity.js','LetterboxdIdentity','const normTitle=LetterboxdMatch.normTitle;\n')+'\n'+scoped('src/domain/letterboxd-rated-admission.js','LetterboxdRatedAdmission')+'\n'+scoped('src/domain/letterboxd-import-registry.js','LetterboxdImportRegistry'),ctx);
+ if(vm.runInContext('typeof PersonalGuards',ctx)==='undefined')vm.runInContext((await import('../scripts/bundle-scope.mjs')).scopedImports('src/personal-guards.js','PersonalGuards','',{extra:['PersonalGuardError']}),ctx);
  for(const source of ['src/letterboxd-rated-candidates.js','src/letterboxd-diary-identity.js'])vm.runInContext(fs.readFileSync(source,'utf8'),ctx);
  vm.runInContext("globalThis.derivedViewIndex=async env=>RatingsD1.overlayView(env,{});globalThis.viewIndexD1Version=async env=>'d1:r'+(await RatingsD1.readRatingsAuthority(env?.DB??null,env)).generation;",ctx);
  const env=baseEnv(bucket,{...SEPARATE,TMDB_API_READ_ACCESS_TOKEN:'fixture-token',DB:d1Standin(file)});

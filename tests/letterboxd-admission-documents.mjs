@@ -4,6 +4,7 @@
 // unreadable marker refuse, d1 routes); a d1 document store without a COMPLETE import manifest fails closed for reads and writes (absent or partial import never reads as empty); a stale compare-and-swap retries against the
 // new revision and two concurrent writers both land; a caller assertion that does not hold refuses the WHOLE batch (nothing written, `refused`), and one that holds commits with the document; a marker that moves between
 // the read and the commit refuses the batch; the byte bound; the bounded archive listing.
+import {OPEN_C_SQL, installStageC} from './reservation-guard-fixture.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -15,6 +16,7 @@ import * as RatingsD1 from '../src/ratings-d1.js';
 import * as LetterboxdAdmissionAuthority from '../src/letterboxd-admission-authority.js';
 import {sqliteSync} from './sqlite-session.mjs';
 import {d1Standin} from './d1-standin.mjs';
+await installStageC();
 
 const root=fs.mkdtempSync(path.join(process.env.TMPDIR||os.tmpdir(),'iptv-admission-documents-'));
 process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});
@@ -23,6 +25,7 @@ const rows=(file,text)=>{const r=sqliteSync(['-json','-bail',file],{input:'PRAGM
 const files=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
 const template=path.join(root,'template.sqlite');
 sqlite(template,files.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'));
+sqlite(template,OPEN_C_SQL);
 const STAMP='2026-11-26T10:00:00.000Z';
 const sqlText=text=>"'"+String(text).replace(/'/g,"''")+"'";
 let copies=0;
@@ -43,6 +46,7 @@ const EMPTY=manifestOf();
 const KEY='letterboxd/imports/'+SHA+'/rated-candidates.json',RECEIPT='letterboxd/imports/'+SHA+'/chunks/3.receipt.json',MANIFEST='letterboxd/imports/documents-manifest.json';
 
 const ctx=vm.createContext({RatingsD1,LetterboxdAdmissionAuthority,JSON,Object,Number,Promise,Error,Date,Map,Set,structuredClone,TextEncoder,Uint8Array,crypto:webcrypto});
+Object.assign(ctx,{PersonalStageC:globalThis.PersonalStageC});
 vm.runInContext(scoped('src/letterboxd-admission-documents.js','LetterboxdAdmissionDocuments'),ctx);
 const Docs=vm.runInContext('LetterboxdAdmissionDocuments',ctx);
 // the adapter runs in a vm: compare its results through JSON (cross-realm deepStrictEqual)

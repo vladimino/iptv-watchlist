@@ -1,5 +1,6 @@
 // AIR-489 / ADR 0166, review of PR #720 (fifth): the partial-commit recovery on the REAL ratings D1 path (RatingsD1 over a sqlite D1 stand-in, marker d1/open).
 // The facts, the alias index, the pending document and ratings_view are D1 documents/rows; faults are injected into D1 batches. Synthetic pages, stub canonical writer.
+import {OPEN_C_SQL, installStageC} from './reservation-guard-fixture.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -9,6 +10,7 @@ import {webcrypto} from 'node:crypto';
 import * as RatingsD1 from '../src/ratings-d1.js';
 import {d1Standin} from './d1-standin.mjs';
 import {scoped, scopedReplacing} from '../scripts/bundle-scope.mjs';
+await installStageC();
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'iptv-air489-d1-'));
 const MIGRATIONS = ['0001_schema_v1', '0002_generation_stage', '0003_candidate_show_identity', '0004_projection_state', '0005_film_sync_state', '0006_metadata_cache', '0007_prediction_authority', '0008_published_epg_authority', '0010_ratings_authority'];
@@ -22,6 +24,7 @@ function database() {
   }});
   for (const name of MIGRATIONS) db.sql(fs.readFileSync('migrations/' + name + '.sql', 'utf8'));
   db.sql("UPDATE ratings_domain_authority SET mode='d1', cutover='open', generation=3");
+  db.sql(OPEN_C_SQL);
   return db;
 }
 const r2 = new Map(), etags = new Map(); let rev = 0;
@@ -49,8 +52,10 @@ const applied = [], seenGuard = [];
 const ctx = vm.createContext({URL, Date, Map, Set, JSON, TextEncoder, TextDecoder, Uint8Array, AbortSignal, crypto: webcrypto, structuredClone, console: {...console, log: () => {}}, RatingsD1,
   CanonicalCatalogReader: {catalogReaderGate: async () => ({mode: 'd1', state: 'open', generation: 2}), catalogFilmIdentityBridge: async () => ({state: 'absent'}), catalogTitlesFromD1: async () => ({})},
   CanonicalRatedAdmission: {applyRatedAdmissionRetention: async (env, input) => {seenGuard.push(env.effectGuard || null); applied.push(input); return {state: 'complete', applied: 1, failed: 0, unknown: 0, preflightFailed: 0, deferred: 0, refused: 0, units: [{kind: 'film_admission', state: 'applied'}]};}}});
+Object.assign(ctx,{PersonalStageC:globalThis.PersonalStageC});
 for (const file of ['src/domain/tmdb-tv-identity.js', 'src/sources.js']) vm.runInContext(fs.readFileSync(file, 'utf8'), ctx);
 vm.runInContext(scoped('src/letterboxd-match.js', 'LetterboxdMatch') + '\n' + scopedReplacing('src/letterboxd-identity.js', 'LetterboxdIdentity', 'const normTitle=LetterboxdMatch.normTitle;\n') + '\n' + scoped('src/domain/letterboxd-rated-admission.js', 'LetterboxdRatedAdmission'), ctx);
+if(vm.runInContext('typeof PersonalGuards',ctx)==='undefined')vm.runInContext((await import('../scripts/bundle-scope.mjs')).scopedImports('src/personal-guards.js','PersonalGuards','',{extra:['PersonalGuardError']}),ctx);
 for (const file of ['src/letterboxd-facts.js', 'src/letterboxd-rated-candidates.js', process.env.DIARY_IDENTITY_SRC || 'src/letterboxd-diary-identity.js']) vm.runInContext(fs.readFileSync(file, 'utf8'), ctx);
 // AIR-558: the facts reader takes the ratings-only view index from the Worker's derivedViewIndex; this context has no Worker, so the same two derivations are bound here (ratings_view aliases over the D1 stand-in, the D1 version token).
 vm.runInContext("globalThis.derivedViewIndex=async env=>RatingsD1.overlayView(env,{});globalThis.viewIndexD1Version=async env=>'d1:r'+(await RatingsD1.readRatingsAuthority(env?.DB??null,env)).generation;",ctx);

@@ -7,6 +7,7 @@
 // receipt digests); other-archive evidence does not settle; kept legacy evidence is honored before the
 // predicate; a history change between refusal and finalization refuses the terminal CAS (no false review);
 // old-then-new attach and new-then-old present convergence on one Film.
+import {OPEN_C_SQL, EMPTY_MANIFEST_SQL, installStageC, seedAdmissionDoc, readAdmissionDoc} from './reservation-guard-fixture.mjs';
 import assert from 'node:assert/strict';
 import {createHash, webcrypto} from 'node:crypto';
 import fs from 'node:fs';
@@ -22,6 +23,7 @@ import {admitRatedArchiveUnified} from '../src/letterboxd-rated-archive-unified.
 import {loadPageTools} from '../scripts/letterboxd-identity-resolve.mjs';
 
 import {workerBundle} from './worker-bundle.mjs';
+await installStageC();
 const tools = loadPageTools();
 const root = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'iptv-rated-wiring-'));
 process.on('exit', () => {try {fs.rmSync(root, {recursive: true, force: true});} catch {}});
@@ -30,6 +32,7 @@ const rows = (file, text) => {const r = sqliteSync(['-json', '-bail', file], {in
 const files = fs.readdirSync('migrations').filter(name => /^\d{4}_.*\.sql$/.test(name)).sort();
 const template = path.join(root, 'template.sqlite');
 sqlite(template, files.map(name => fs.readFileSync('migrations/' + name, 'utf8')).join('\n'));
+sqlite(template,OPEN_C_SQL+EMPTY_MANIFEST_SQL);
 sqlite(template,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
 const EMPTY = '4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
 const OPEN = "UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;"
@@ -40,13 +43,13 @@ const NOW = Date.parse('2026-12-08T10:00:00.000Z');
 const MANIFEST = 'letterboxd/imports/documents-manifest.json';
 const EMPTY_MANIFEST = {schemaVersion: 1, complete: true, count: 0, keys: [], inventorySha256: createHash('sha256').update('[]').digest('hex')};
 const sqlText = text => "'" + String(text).replace(/'/g, "''") + "'";
-const setDocD1 = (file, key, value) => {const body = JSON.stringify(value); sqlite(file, 'DELETE FROM ratings_document WHERE key=' + sqlText(key) + ';INSERT INTO ratings_document (key,part,body,etag,updated_at) VALUES (' + sqlText(key) + ',0,' + sqlText(body) + ',' + sqlText(createHash('sha256').update(body).digest('hex')) + ',' + sqlText(STAMP) + ')');};
-const getDocD1 = (file, key) => {const found = rows(file, 'SELECT body FROM ratings_document WHERE key=' + sqlText(key) + ' ORDER BY part'); return found.length ? JSON.parse(found.map(row => row.body).join('')) : null;};
+const setDocD1=(file,key,value)=>seedAdmissionDoc(file,key,value);
+const getDocD1=(file,key)=>readAdmissionDoc(file,key);
 let copies = 0;
 const fresh = () => {
   const file = path.join(root, 'w-' + (copies++) + '.sqlite'); fs.copyFileSync(template, file); sqlite(file, OPEN);
   sqlite(file, "UPDATE letterboxd_admission_authority SET mode='closed',generation=1;UPDATE letterboxd_admission_authority SET mode='d1',generation=2,activated_at='" + STAMP + "'");
-  setDocD1(file, MANIFEST, EMPTY_MANIFEST);
+  
   return file;
 };
 const bucket = {async get() {return null;}, async put() {throw new Error('no R2 at d1');}, async delete() {throw new Error('no R2 delete');}, async list() {throw new Error('no R2 list');}};
@@ -82,10 +85,12 @@ const begin = built.indexOf('const LetterboxdAdmissionD1=(()=>{');
 const end = built.indexOf('\n})();', begin) + '\n})();'.length;
 assert.ok(start > 0 && begin > start, 'bundle slice anchors');
 const ctx = vm.createContext({URL, Response, Request, Headers, Date, Map, Set, JSON, Object, Number, Promise, TextEncoder, TextDecoder, Uint8Array, AbortSignal, crypto: webcrypto, structuredClone, setTimeout, clearTimeout, console: {...console, log: () => {}}, RatingsD1, fetch: fetchImpl});
+Object.assign(ctx,{PersonalStageC:globalThis.PersonalStageC});
 vm.runInContext(built.slice(start, end), ctx);
 for (const file of ['src/domain/tmdb-tv-identity.js', 'src/sources.js']) vm.runInContext(fs.readFileSync(file, 'utf8').replace(/^export default/m, 'globalThis.x='), ctx);
 vm.runInContext(scoped('src/letterboxd-match.js', 'LetterboxdMatch') + '\n' + scopedReplacing('src/letterboxd-identity.js', 'LetterboxdIdentity', 'const normTitle=LetterboxdMatch.normTitle;\n') + '\n' + scoped('src/domain/letterboxd-rated-admission.js', 'LetterboxdRatedAdmission') + '\n' + scoped('src/domain/letterboxd-import-registry.js', 'LetterboxdImportRegistry'), ctx);
 vm.runInContext(scopedImports('src/domain/letterboxd-lid-only-proof.js', 'LetterboxdLidOnlyProof', 'const {TMDB_STATES,pageTmdbObservation}=LetterboxdRatedAdmission;\nconst {LID_ONLY_PROOF_VERSION,lidOnlyProofDigest,normalizeFilmUrl}=LetterboxdLidOnlyDigest;'), ctx);
+if(vm.runInContext('typeof PersonalGuards',ctx)==='undefined')vm.runInContext((await import('../scripts/bundle-scope.mjs')).scopedImports('src/personal-guards.js','PersonalGuards','',{extra:['PersonalGuardError']}),ctx);
 for (const file of ['src/letterboxd-facts.js', 'src/letterboxd-rated-candidates.js', 'src/letterboxd-diary-identity.js']) vm.runInContext(fs.readFileSync(file, 'utf8'), ctx);
 vm.runInContext(scopedImports('src/domain/letterboxd-attach-root.js', 'LetterboxdAttachRoot', 'const {agreementNorm}=LetterboxdRatedAdmission;\nconst {normalizeFilmUrl}=LetterboxdLidOnlyDigest;'), ctx);
 vm.runInContext(scopedImports('src/claim-ledger-veto.js', 'ClaimLedgerVeto', 'const {failed,one}=FilmPersonAuthority;\nconst {HISTORICAL_INFERRED_RULE}=IdentityEvidenceVocabulary;'), ctx);

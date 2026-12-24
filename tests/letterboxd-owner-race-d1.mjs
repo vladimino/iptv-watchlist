@@ -12,8 +12,10 @@ import * as WatchlistD1 from '../src/watchlist-d1.js';
 import {admissionStep} from '../src/letterboxd-sync-admission.js';
 import {d1Standin} from './d1-standin.mjs';
 import {RESERVATION_SQL, DIARY_KEY, guardOf, splitRows} from './reservation-guard-fixture.mjs';
+import {OPEN_C_SQL, installStageC} from './reservation-guard-fixture.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {scoped, scopedReplacing} from '../scripts/bundle-scope.mjs';
+await installStageC();
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'iptv-owner-race-'));
 process.on('exit', () => {try {fs.rmSync(root, {recursive: true, force: true});} catch { /* best effort */ }});
@@ -25,6 +27,7 @@ function open() {
   const file = path.join(root, 'db-' + (n++) + '.sqlite'); fs.copyFileSync(template, file);
   const db = d1Standin(file);
   db.sql("UPDATE ratings_domain_authority SET mode='d1', cutover='open', generation=3");
+  db.sql(OPEN_C_SQL);
   db.sql("UPDATE watchlist_authority SET mode='d1', generation=1 WHERE id=1");
   return db;
 }
@@ -35,8 +38,10 @@ const fetchMock = async url => {calls.push(String(url)); return {status: 404, ok
 const ctx = vm.createContext({URL, Date, Map, Set, JSON, TextEncoder, TextDecoder, Uint8Array, AbortSignal, crypto: webcrypto, structuredClone, console: {...console, log: () => {}}, RatingsD1, fetch: fetchMock,
   CanonicalCatalogReader: {catalogReaderGate: async () => ({mode: 'd1', state: 'open', generation: 2}), catalogFilmIdentityBridge: async (e, lid) => bridgeState[lid] || {state: 'absent'}, catalogTitlesFromD1: async () => ({})},
   CanonicalRatedAdmission: {applyRatedAdmissionRetention: async () => ({state: 'complete', applied: 1, failed: 0, unknown: 0, preflightFailed: 0, deferred: 0, refused: 0, units: [{kind: 'film_admission', state: 'applied'}]})}});
+Object.assign(ctx,{PersonalStageC:globalThis.PersonalStageC});
 for (const file of ['src/domain/tmdb-tv-identity.js', 'src/sources.js']) vm.runInContext(fs.readFileSync(file, 'utf8'), ctx);
 vm.runInContext(scoped('src/letterboxd-match.js', 'LetterboxdMatch') + '\n' + scopedReplacing('src/letterboxd-identity.js', 'LetterboxdIdentity', 'const normTitle=LetterboxdMatch.normTitle;\n') + '\n' + scoped('src/domain/letterboxd-rated-admission.js', 'LetterboxdRatedAdmission'), ctx);
+if(vm.runInContext('typeof PersonalGuards',ctx)==='undefined')vm.runInContext((await import('../scripts/bundle-scope.mjs')).scopedImports('src/personal-guards.js','PersonalGuards','',{extra:['PersonalGuardError']}),ctx);
 for (const file of ['src/letterboxd-facts.js', 'src/letterboxd-rated-candidates.js', process.env.DIARY_IDENTITY_SRC || 'src/letterboxd-diary-identity.js']) vm.runInContext(fs.readFileSync(file, 'utf8'), ctx);
 vm.runInContext("globalThis.derivedViewIndex=async env=>RatingsD1.overlayView(env,{});globalThis.viewIndexD1Version=async env=>'d1:r'+(await RatingsD1.readRatingsAuthority(env?.DB??null,env)).generation;", ctx);
 const Facts = vm.runInContext('LetterboxdFacts', ctx), Identity = vm.runInContext('LetterboxdDiaryIdentity', ctx);

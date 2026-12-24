@@ -341,26 +341,13 @@ function writeStatements(key,text,etag,now,previousEtag,mode){
 // mode and epoch, and the etag it had when the step was admitted. Every authoritative commit made through such an env asserts
 // in its own batch that this document is unchanged, so a commit from a stale epoch or mode is refused with the data.
 // AIR-599 (fifth and sixth review of PR #1009): an env may carry `effectGuard: {sql, params}`, the check reservation of a Letterboxd identity effect (built by `LetterboxdFacts.reservationGuard`: a boolean over the
-// reconstructed check document, boundary-safe across its parts). Every Ratings commit made through it asserts that in its own batch, so an effect whose reservation was released, taken over or voided by an owner action
+// Stage C check row). Every Ratings commit made through it asserts that in its own batch, so an effect whose reservation was released, taken over or voided by an owner action
 // is refused at commit, not merely not started. Internal code only, never request input.
-const RESERVATION_SQL=/^\(EXISTS \(SELECT 1 FROM ratings_document WHERE key=\? AND instr\(body,\?\)>0\) OR EXISTS \(SELECT 1 FROM ratings_document a JOIN ratings_document b /;
-function rowsReservationSql(){return typeof PersonalGuards!=='undefined'?PersonalGuards.RESERVATION_ROWS_SQL:null;}
-function effectGuardStatements(env,guard=env?.effectGuard){
- if(guard===undefined||guard===null)return [];
- if(typeof guard.sql!=='string'||!Array.isArray(guard.params))throw failed('ratings_domain_fence');
- const rowsSql=rowsReservationSql();
- if(rowsSql&&guard.sql===rowsSql){
-  if(guard.params.length!==1)throw failed('ratings_domain_fence');
-  return [["UPDATE ratings_domain_cas SET ok=CASE WHEN "+guard.sql+" THEN 1 ELSE 0 END WHERE id=1",guard.params]];
- }
- if(!RESERVATION_SQL.test(guard.sql)||guard.params.length!==6)throw failed('ratings_domain_fence');
- return [["UPDATE ratings_domain_cas SET ok=CASE WHEN "+guard.sql+" THEN 1 ELSE 0 END WHERE id=1",guard.params]];
-}
-async function resolvedEffectGuard(env){
+function effectGuardStatements(env){
  const guard=env?.effectGuard;
- if(guard===undefined||guard===null)return null;
- if(typeof PersonalGuards!=='undefined'&&typeof PersonalGuards.stageCReservationGuard==='function')return PersonalGuards.stageCReservationGuard(database(env),guard);
- return guard;
+ if(guard===undefined||guard===null)return [];
+ if(typeof PersonalGuards==='undefined'||guard.sql!==PersonalGuards.RESERVATION_ROWS_SQL||!Array.isArray(guard.params)||guard.params.length!==1)throw failed('ratings_domain_fence');
+ return [[PersonalGuards.RESERVATION_ROWS_WRAPPER,guard.params]];
 }
 // ADR 0222 / PR #1018 review: an env may carry `admissionGuards`, the operation-history assertions (`guard.statement` of the Letterboxd admission coordinator) of the identity the caller observed. Every Ratings commit made through it
 // asserts them in its own batch, so an irreversible effect (a link, a fact, a claim) planned against a history that has since moved is refused whole, never half done. Internal code only, never request input; only that
@@ -378,19 +365,17 @@ function admissionGuardStatements(env){
   return [item[0],item[1]];
  });
 }
-function epochFence(env,guard){return [...epochFenceBase(env),...effectGuardStatements(env,guard===undefined?env?.effectGuard:guard),...admissionGuardStatements(env)];}
 async function resolvedEpochFence(env){
- const guard=await resolvedEffectGuard(env);
  const fence=env?.ratingsFence;
  const route=stageC();
  if(route&&fence&&fence.guard===undefined&&typeof route.executorFenceStatements==='function'){
   const moved=await route.executorFenceStatements(env,fence);
   if(moved){
    const rest=epochFenceBase({...env,ratingsFence:{...fence,key:fence.key,etag:fence.etag}}).slice(1);
-   return [...moved,...rest,...effectGuardStatements(env,guard),...admissionGuardStatements(env)];
+   return [...moved,...rest,...effectGuardStatements(env),...admissionGuardStatements(env)];
   }
  }
- return [...epochFenceBase(env),...effectGuardStatements(env,guard),...admissionGuardStatements(env)];
+ return [...epochFenceBase(env),...effectGuardStatements(env),...admissionGuardStatements(env)];
 }
 function epochFenceBase(env){
  const fence=env?.ratingsFence;

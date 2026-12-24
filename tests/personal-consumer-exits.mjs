@@ -291,11 +291,11 @@ const arch=(value,at,ref='sha-x')=>archivePreviewObservation({factKey:KEY,fact:'
   assert.ok(fs.existsSync(entry.file),entry.file+' exists');
   if(!entry.indirect)assert.ok(/ratings_domain_authority/.test(fs.readFileSync(entry.file,'utf8')),entry.file+' names the legacy marker');
  }
- assert.equal(CONSUMER_INVENTORY.length,34);
+ assert.equal(CONSUMER_INVENTORY.length,33);
  assert.equal(CONSUMER_INVENTORY.filter(entry=>entry.indirect).length,1,'only the archive preview reaches the marker indirectly, through ratingsGate');
  // no path literals banned by the src inventory scans appear in the src seam (the inventory data lives in scripts/)
  const seam=fs.readFileSync('src/personal-consumer-exits.js','utf8');
- for(const banned of ['canonical-letterboxd-claim','letterboxd-admission-documents-import','letterboxd-admission-cutover-production','letterboxd-admission-freeze-audit','film-aggregate','personal-claim-planner','personal-aggregate'])
+ for(const banned of ['canonical-letterboxd-claim','letterboxd-admission-cutover-production','letterboxd-admission-freeze-audit','film-aggregate','personal-claim-planner','personal-aggregate'])
   assert.ok(!seam.includes(banned),'the src seam does not name '+banned+' (inventory data lives in scripts/)');
  assert.ok(/personal-consumer-exits/.test(fs.readFileSync('build.mjs','utf8')),'the bundle includes the G5 seam');
  assert.ok(/PersonalConsumerExits/.test(fs.readFileSync('src/worker.js','utf8')),'handover wires the G5 seam');

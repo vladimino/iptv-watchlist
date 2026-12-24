@@ -283,7 +283,6 @@
  "migration-0058-canonical-person.mjs": 6,
  "admin-reverse-verification-real-composition.mjs": 6,
  "migration-pattern-limit.mjs": 6,
- "letterboxd-admission-import.mjs": 6,
  "canonical-producer-schema.mjs": 6,
  "letterboxd-sync.mjs": 6,
  "footer-memory.mjs": 6,
