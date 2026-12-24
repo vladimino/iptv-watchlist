@@ -119,7 +119,7 @@ They take effect only when the corresponding delivery ships; until then the earl
 
 **Owner decision, 25 December 2026** (AIR-1126): the taste-profile publication of [ADR 0031](0031-selective-prediction-profile-compatibility.md) is published on `/mcp/site` through `admin_preview` and `admin_execute`. It is not an `/api/admin/` write, so this record had not decided it. The five capability conditions above apply; the writer, its validation, the owner approval of a selective impact and the version compare-and-swap are unchanged. `/mcp` and the external Prediction client still cannot publish. No other write outside the admin API is decided by this amendment.
 
-**Approval source:** APPROVAL_LINK
+**Approval source:** [Delivery Controller record on the pull request](https://github.com/vladimino/iptv-watchlist/pull/2211)
 
 ## Alternatives considered
 
