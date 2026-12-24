@@ -2851,7 +2851,7 @@ function renderFinds(now=nowMs()){
  syncFindsPeople();
  const scope=findsScope(),context=findsContext();
  const list=findsFresh()?buildFinds(findsSource.films,now,scope,context):[];
- const person=context.people,blocked=!context.valid||context.viewing==='rewatch';
+ const person=context.people,blocked=!context.valid||context.viewing==='rewatch'||context.startedOnly&&!startedIds.size;
  const shown=!!(person?.active&&findsFresh()&&!blocked);
  const pending=shown&&person.pending;
  // AIR-1051: with «Особо жду» on and its list unread, the Finds route refuses too; the page already says why, so no second «каталог недоступен» hides that message.
