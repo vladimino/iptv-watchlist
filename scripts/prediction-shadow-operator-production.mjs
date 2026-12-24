@@ -34,7 +34,7 @@ export const STAGED = Object.freeze({
 });
 // Quantity budgets stay hard, sized for the whole corpus with headroom: the 20000 requests of the first pin ended a --commit after 2478 of 5944 Films. `seconds: Infinity` is the wall-clock opt-out.
 export const CORPUS_BUDGET = Object.freeze({requests: 100000, statements: 2000000, boundValues: 20000000, requestBytes: 2 * 1024 * 1024 * 1024, seconds: Infinity});
-// About 750 requests per five minutes. The Cloudflare REST API limit of 1200 is shared with every other call of the account, and it blocks for up to five minutes: a 429 (the request was not executed) is waited out.
+// About 750 requests per five minutes. The Cloudflare REST API limit of 1200 is shared with every other call of the same user or token, and it blocks for up to five minutes: a 429 (the request was not executed) is waited out.
 export const CORPUS_MIN_INTERVAL_MS = 400;
 export const CORPUS_RATE_LIMIT_WAITS_MS = Object.freeze([30000, 60000, 120000, 300000, 300000, 300000]);
 export const R2_PREFETCH_PARALLEL = 16;

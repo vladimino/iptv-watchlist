@@ -6,9 +6,10 @@
 //
 // A batch is ONE HTTP request with `{batch:[{sql,params}]}`, which D1 runs as one transaction. A failed statement rejects the whole batch with its message, as the binding does (the publisher classifies by message).
 // A write whose outcome is unknown (the connection failed after sending, a transient status, a success body that does not prove every statement) is NEVER retried here: it throws `write_uncertain`.
+// The one opt-in exception is `rateLimitWaitsMs` (default none): HTTP 429 means the rate limit refused the request without executing it, so reads and writes are waited out and sent again.
 // A statement is a read when it is SELECT, or WITH / WITH RECURSIVE whose remaining text has no INSERT/UPDATE/DELETE/REPLACE/DROP/ALTER/ATTACH/PRAGMA/CREATE (the prediction lineage key seek is this shape).
 // WITH … INSERT/UPDATE and every other mutating statement stay writes and are never retried. A SQL read that is refused as transient (HTTP 429/5xx, transport/timeout, provider overloaded/busy) may be retried
-// when `retries` is a positive integer. Each attempt is budgeted before it is sent. Default `retries` is 0 (Events staging: nothing is redispatched). Metadata is never retried. Credential refusals and ordinary SQL rejections are never retried.
+// when `retries` is a positive integer. Each attempt is budgeted before it is sent. Default `retries` is 0 (Events staging: nothing is redispatched without `rateLimitWaitsMs`). Metadata is never retried. Credential refusals and ordinary SQL rejections are never retried.
 export class BudgetExceeded extends Error{constructor(what,limit,used){super('events staging budget exceeded: '+what+' '+used+'/'+limit);this.name='BudgetExceeded';this.code='budget_exceeded';this.what=what;this.limit=limit;this.used=used;}}
 export class WriteUncertain extends Error{constructor(message){super(message);this.name='WriteUncertain';this.code='write_uncertain';}}
 
