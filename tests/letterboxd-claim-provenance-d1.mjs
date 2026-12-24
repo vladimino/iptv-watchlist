@@ -13,10 +13,14 @@ import path from 'node:path';
 import vm from 'node:vm';
 import {webcrypto} from 'node:crypto';
 import * as RatingsD1 from '../src/ratings-d1.js';
+import {installStageC} from './reservation-guard-fixture.mjs';
+import {STAGE_A_OPEN_SQL} from './stage-a-consumed.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 
 const SRC = process.env.CLAIM_SRC ? path.resolve(process.env.CLAIM_SRC) : path.resolve('src');
+await installStageC();
+
 const {planLetterboxdClaim} = await import(path.join(SRC, 'canonical-letterboxd-claim.js'));
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'iptv-air559-prov-'));
 process.on('exit', () => {try {fs.rmSync(root, {recursive: true, force: true});} catch {/* best effort */}});
@@ -30,10 +34,10 @@ const template = path.join(root, 'template.sqlite');
     + "UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;"
     + "INSERT INTO canonical_receipt_watermark (id,marker_generation,entries,film_count,film_max_revision,person_count,person_max_revision,taken_at) VALUES (1,2,0,0,0,0,0,'2026-11-11T09:00:00.000Z');"
     + "INSERT INTO canonical_receipt_baseline_seal (id,film_digest,person_digest,sealed_at) VALUES (1,'" + EMPTY + "','" + EMPTY + "','2026-11-11T09:00:01.000Z');"
-    + "UPDATE ratings_domain_authority SET mode='d1',cutover='open',generation=3 WHERE id=1;").status, 0);
+    + "UPDATE ratings_domain_authority SET mode='d1',cutover='open',generation=3 WHERE id=1;" + STAGE_A_OPEN_SQL).status, 0);
 }
 
-const ctx = vm.createContext({URL, Date, Map, Set, JSON, TextEncoder, TextDecoder, Uint8Array, AbortSignal, crypto: webcrypto, structuredClone, console: {...console, log: () => {}}, RatingsD1});
+const ctx = vm.createContext({URL, Date, Map, Set, JSON, TextEncoder, TextDecoder, Uint8Array, AbortSignal, crypto: webcrypto, structuredClone, console: {...console, log: () => {}}, RatingsD1, PersonalStageA: globalThis.PersonalStageA, PersonalFacts: globalThis.PersonalFacts, PersonalGuards: globalThis.PersonalGuards});
 vm.runInContext(fs.readFileSync(path.join(SRC, 'letterboxd-facts.js'), 'utf8'), ctx);
 vm.runInContext("globalThis.derivedViewIndex=async env=>RatingsD1.overlayView(env,{});globalThis.viewIndexD1Version=async env=>'d1:r'+(await RatingsD1.readRatingsAuthority(env?.DB??null,env)).generation;", ctx);
 const Facts = vm.runInContext('LetterboxdFacts', ctx);
@@ -62,15 +66,15 @@ const inferred = (lid, tmdb, extra = {}) => ({lid, tmdb, facts: {watched: true, 
 const verified = (lid, tmdb) => ({lid, tmdb, facts: {watched: true}, effectiveOn: {}});
 const diaryFirst = (env, lid) => Facts.applyDiaryEvidence(env, [{lid, watchedDate: '2026-11-01', rating: 4, ratingState: 'rated', sourceRef: 'diary:viewing:' + lid}]);
 const plan = async (env, lid, tmdb) => {const out = await planLetterboxdClaim(env, {lid, tmdb}); return [out.verdict, out.reason];};
-const record = async (env, lid) => {const links = (await RatingsD1.readOwned(env, 'letterboxd/facts/links.json')).value || {}; const key = links['letterboxd:' + lid]; return key ? (await RatingsD1.readOwned(env, 'letterboxd/facts/films/' + key + '.json')).value : null;};
+const rowsOf = async (env, sql) => (await env.DB.prepare(sql).all()).results;
 
 // ADR 0258: a new inferred item is refused before any link or claim. Historical marks stay covered by tests/canonical-letterboxd-claim.mjs.
 {
   const {env, film} = setup(); film('101');
   await diaryFirst(env, 'Df1');
   await assert.rejects(() => commit(env, [inferred('Df1', '101')]), error => error.code === 'invalid_request');
-  const stored = await record(env, 'Df1');
-  assert.equal(stored.links.tmdb ?? null, null);
+  assert.deepEqual(await rowsOf(env, "SELECT * FROM film_external_id WHERE value='Df1'"), [], 'the refused item claims nothing');
+  assert.deepEqual(await rowsOf(env, "SELECT * FROM personal_fact"), [], 'and writes no fact');
   const verifiedOut = await commit(env, [verified('Vf1', '101')]);
   assert.equal(verifiedOut.replay, false);
   assert.notDeepEqual(await plan(env, 'Vf1', '101'), ['not_proved', 'ratings_link_inferred']);

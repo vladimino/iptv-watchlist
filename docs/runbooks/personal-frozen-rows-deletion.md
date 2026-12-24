@@ -2,7 +2,7 @@
 
 **Status: both slices were executed on 23 December 2026 ([slice 1](../evidence/d1-migration/air-996-personal-frozen-rows-deletion-2026-12-23.md), [slice 2](../evidence/d1-migration/air-996-personal-fact-records-deletion-2026-12-23.md)); do not run them again.** Nothing further is authorized. The text below is the plan as executed, kept for recovery and history.
 
-Scope is row deletion (`DELETE`) and exact-key object deletion. `DROP TABLE` is **not** possible: the Worker still holds pre-flip SQL against `ratings_document`, and a schema change is a separate numbered migration.
+Scope is row deletion (`DELETE`) and exact-key object deletion. `DROP TABLE` is not part of it: a schema change is a separate numbered migration. (The Worker's pre-flip SQL against `ratings_document` that also blocked a drop when this runbook was written was removed by AIR-1039.)
 
 ## Preconditions
 

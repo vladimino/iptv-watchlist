@@ -205,9 +205,7 @@ void pendingLegacy;
  }
  assert.deepEqual(bySpelling.lid1.prediction,bySpelling.tmdb_1.prediction,'the same prediction once, whichever spelling is asked');
  assert.ok(relational()>before,'the relational tables answered');
- // Ratings unavailable or moved never degrade the Prediction attribution: no Ratings read exists on this branch
- sql(w.file,"DELETE FROM ratings_view");
- sql(w.file,"DELETE FROM ratings_document");
+ // A second read without any Ratings data never degrades the Prediction attribution: no Ratings read exists on this branch
  const noRatings=await diag('tmdb_1');
  assert.equal(noRatings.identity.status,'present');assert.equal(noRatings.identity.attribution,'canonical');assert.equal(noRatings.fingerprint.presence,'recorded');
  // queue-specific facts are P17d: no queue computation is claimed here, and nothing leaks from the legacy holders

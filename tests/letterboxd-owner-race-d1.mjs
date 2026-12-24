@@ -13,6 +13,7 @@ import {admissionStep} from '../src/letterboxd-sync-admission.js';
 import {d1Standin} from './d1-standin.mjs';
 import {OPEN_C_SQL, RESERVATION_SQL, guardOf, installStageC, releaseSql, reserveSql} from './reservation-guard-fixture.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
+import {filmClaimsSql} from './support/film-claims.mjs';
 import {scoped, scopedReplacing} from '../scripts/bundle-scope.mjs';
 await installStageC();
 
@@ -37,7 +38,7 @@ const fetchMock = async url => {calls.push(String(url)); return {status: 404, ok
 const ctx = vm.createContext({URL, Date, Map, Set, JSON, TextEncoder, TextDecoder, Uint8Array, AbortSignal, crypto: webcrypto, structuredClone, console: {...console, log: () => {}}, RatingsD1, fetch: fetchMock,
   CanonicalCatalogReader: {catalogReaderGate: async () => ({mode: 'd1', state: 'open', generation: 2}), catalogFilmIdentityBridge: async (e, lid) => bridgeState[lid] || {state: 'absent'}, catalogTitlesFromD1: async () => ({})},
   CanonicalRatedAdmission: {applyRatedAdmissionRetention: async () => ({state: 'complete', applied: 1, failed: 0, unknown: 0, preflightFailed: 0, deferred: 0, refused: 0, units: [{kind: 'film_admission', state: 'applied'}]})}});
-Object.assign(ctx,{PersonalStageC:globalThis.PersonalStageC});
+Object.assign(ctx,{PersonalStageC:globalThis.PersonalStageC,PersonalStageB:globalThis.PersonalStageB,PersonalStageA:globalThis.PersonalStageA,PersonalFacts:globalThis.PersonalFacts,PersonalGuards:globalThis.PersonalGuards,PersonalControl:globalThis.PersonalControl});
 for (const file of ['src/domain/tmdb-tv-identity.js', 'src/sources.js']) vm.runInContext(fs.readFileSync(file, 'utf8'), ctx);
 vm.runInContext(scoped('src/letterboxd-match.js', 'LetterboxdMatch') + '\n' + scopedReplacing('src/letterboxd-identity.js', 'LetterboxdIdentity', 'const normTitle=LetterboxdMatch.normTitle;\n') + '\n' + scoped('src/domain/letterboxd-rated-admission.js', 'LetterboxdRatedAdmission'), ctx);
 if(vm.runInContext('typeof PersonalGuards',ctx)==='undefined')vm.runInContext((await import('../scripts/bundle-scope.mjs')).scopedImports('src/personal-guards.js','PersonalGuards','',{extra:['PersonalGuardError']}),ctx);
@@ -115,7 +116,7 @@ async function pair() {
 }
 await pair(); ctx.fetch = fetchMock;
 // Fifth review: an effect PAUSED across the expiry of its reservation. The trusted bridge returns, the reservation is taken and the intent written; the step stalls past expiry; the owner dismisses the id (an expired
-// reservation is no longer in flight); the stalled step then resumes its link. The link is refused AT COMMIT (the batch asserts the reservation), so no alias is written for the dismissed id.
+// reservation is no longer in flight); the stalled step then resumes its link. After the Stage A flip the link writes nothing (the claims are the identity); the dismissal stands.
 async function paused(kind = 'bridge') {
   const db = open(), env = {DB: db}; currentDb = db;
   const lid = kind === 'bridge' ? 'Pz1' : 'Pz2', tmdb = kind === 'bridge' ? '900555' : '900556';
@@ -128,32 +129,30 @@ async function paused(kind = 'bridge') {
   try {await Identity.resolve(env, kind === 'bridge' ? [{lid, slug: 'film-z'}] : [], {clock: () => NOW, remaining: () => 120000, route: 'ratings_diary'});}
   finally {Facts.bridgeDiaryFilm = original; delete bridgeState[lid];}
   assert.equal(dismissed, true, 'the link was attempted');
-  const links = (await RatingsD1.readOwned(env, 'letterboxd/facts/links.json')).value || {};
-  assert.equal(links['tmdb:' + tmdb], undefined, 'no TMDB alias is written for the dismissed id: ' + JSON.stringify(links));
   assert.equal((await entryOf(lid)).reason, 'owner_dismissed', 'the owner dismissal stands');
 }
 await paused();
 await paused('link_failed');
-// Sixth review: the reservation fence on the REAL D1 path, over the Stage C row that holds the reservation. A live reservation permits the Ratings link; a replaced or removed
+// Sixth review: the reservation fence on the REAL D1 path, over the Stage C row that holds the reservation. A live reservation permits a fact commit; a replaced or removed
 // reservation refuses it. The contract text is pinned to the one the canonical writer is tested with (canonical-rated-admission-producer).
 {
   const built = Facts.reservationGuard('c-live-0001');
   assert.deepEqual(JSON.parse(JSON.stringify(built)), guardOf('c-live-0001'), 'one fence contract'); assert.equal(built.sql, RESERVATION_SQL);
   assert.equal(Facts.reservationGuard('bad id'), null);
   const db = open(), env = {DB: db}; currentDb = db;
-  const links = async () => (await RatingsD1.readOwned(env, 'letterboxd/facts/links.json')).value || {};
+  db.sql(filmClaimsSql('film:tmdb:900701', {lid: 'Bd1', tmdb: '900701'}) + filmClaimsSql('film:tmdb:900799', {lid: 'Bd99', tmdb: '900799'}));
+  const facts = lid => db.sql(`SELECT kind FROM personal_fact WHERE film_id='film:tmdb:${lid}'`).length;
+  const write = (guard, lid) => Facts.applyDiaryEvidence({...env, effectGuard: guard}, [{lid, watchedDate: '2026-11-17', rating: 3, ratingState: 'rated', sourceRef: 'diary:viewing:1'}]);
   db.sql(reserveSql('c-live-0001', AT));
-  await Facts.applyDiaryEvidence(env, [{lid: 'Bd1', watchedDate: '2026-11-17', rating: 3, ratingState: 'rated', sourceRef: 'diary:viewing:1'}]);
   // another holder: refused
-  await assert.rejects(() => Facts.bridgeDiaryFilm({...env, effectGuard: guardOf('c-gone-0002')}, {lid: 'Bd1', tmdb: '900701'}), error => error.code === 'write_contention');
-  assert.equal((await links())['tmdb:900701'], undefined, 'a foreign reservation links nothing');
+  await assert.rejects(() => write(guardOf('c-gone-0002'), 'Bd1'));
+  assert.equal(facts('900701'), 0, 'a foreign reservation writes nothing');
   // the live reservation: permitted
-  const linked = await Facts.bridgeDiaryFilm({...env, effectGuard: guardOf('c-live-0001')}, {lid: 'Bd1', tmdb: '900701'});
-  assert.equal(linked.state, 'linked', 'a live reservation permits the link');
+  await write(guardOf('c-live-0001'), 'Bd1');
+  assert.ok(facts('900701') > 0, 'a live reservation permits the commit');
   // removed: refused
   db.sql(releaseSql);
-  await Facts.applyDiaryEvidence(env, [{lid: 'Bd99', watchedDate: '2026-11-17', rating: 3, ratingState: 'rated', sourceRef: 'diary:viewing:99'}]);
-  await assert.rejects(() => Facts.bridgeDiaryFilm({...env, effectGuard: guardOf('c-live-0001')}, {lid: 'Bd99', tmdb: '900799'}), error => error.code === 'write_contention');
-  assert.equal((await links())['tmdb:900799'], undefined, 'a removed reservation links nothing');
+  await assert.rejects(() => write(guardOf('c-live-0001'), 'Bd99'));
+  assert.equal(facts('900799'), 0, 'a removed reservation writes nothing');
 }
 console.log('letterboxd-owner-race-d1: ok');

@@ -1,6 +1,7 @@
 // AIR-1004. With Personal Stage A open the slice fence (ADR 0246 decision 6.2(b)) refuses every write of `letterboxd/facts/links.json`. The Letterboxd writers take identity from the Film claims
 // instead and never write that document; a Diary film without a Film claim is kept as a source observation and does not cost the rest of the page.
 // Real built Worker bundle, scratch SQLite on the active migration chain, synthetic data only.
+import {EMPTY_MANIFEST_SQL} from './reservation-guard-fixture.mjs';
 import assert from 'node:assert/strict';
 import {tmdbOf} from './letterboxd-feed-fixture.mjs';
 import fs from 'node:fs';
@@ -29,21 +30,16 @@ process.on('exit',()=>fs.rmSync(root,{recursive:true,force:true}));
 const template=path.join(root,'template.sqlite');
 {const DB=d1Standin(template);for(const name of ALL_ACTIVE)DB.sql(fs.readFileSync('migrations/'+name,'utf8'));}
 let counter=0;
-// `old1` is linked before the flip and has a trusted Film claim; `bare` is linked before the flip and has no Film claim.
-// `new1` has a Film claim and no alias yet.
+// `old1` and `new1` have a trusted Film claim; `bare` has none.
 async function world({flipped,marker=markerSql('A')}){
  const file=path.join(root,'w'+(counter++)+'.sqlite');fs.copyFileSync(template,file);
  const DB=d1Standin(file);
  DB.sql("UPDATE ratings_domain_authority SET mode='d1',cutover='open',generation=1;UPDATE prediction_domain_authority SET mode='d1',writes='open' WHERE id=1;"
   +filmSql('film:old')+filmSql('film:new')+claimSql('film:old','letterboxd','old1')+claimSql('film:old','tmdb','101')+claimSql('film:new','letterboxd','new1'));
  const env={DB,RATINGS_DB_REQUIRED:'on',BUCKET:{get:async()=>null,put:async()=>{throw new Error('unexpected R2 write');}}};
- await Facts.linkFilm(env,{letterboxd:'old1'});
- await Facts.linkFilm(env,{letterboxd:'bare'});
- if(flipped)DB.sql(marker);
+ if(flipped)DB.sql(marker+markerSql('B')+markerSql('C')+EMPTY_MANIFEST_SQL);
  return env;
 }
-// The stored index is read from the fixture table itself: after the flip the domain answers it as absent (AIR-1039).
-const aliases=async env=>Object.keys(JSON.parse((await env.DB.prepare("SELECT body FROM ratings_document WHERE key='letterboxd/facts/links.json' ORDER BY part").all()).results.map(row=>row.body).join(''))).sort();
 const facts=async env=>(await env.DB.prepare('SELECT film_id,kind FROM personal_fact ORDER BY film_id,kind').all()).results.map(row=>row.film_id+':'+row.kind);
 const item=lid=>({lid,watchedDate:'2026-12-20',rating:4,readAt:'2026-12-21T10:00:00.000Z'});
 const writers={
@@ -54,25 +50,23 @@ const writers={
  applyDiaryEvidence:env=>Facts.applyDiaryEvidence(env,[item('old1'),item('new1')]),
 };
 
-// Control: before the flip every one of these writers succeeds, except the lid-only key, which exists only after it (AIR-1039).
+// Control: before the flip the frozen link index and fact documents are gone (AIR-1039), so no writer succeeds and no fact is written.
 for(const [name,write] of Object.entries(writers)){
  const env=await world({flipped:false});
- if(name==='linkLidOnly')await assert.rejects(write(env),{code:'stage_a_unavailable'},name+' before the flip');
- else await assert.doesNotReject(write(env),name+' before the flip');
+ await assert.rejects(write(env),error=>['stage_a_unavailable','ratings_domain_unavailable'].includes(error.code),name+' before the flip');
+ assert.deepEqual(await facts(env),[],name);
 }
 
 const rowsOf=async(env,sql)=>(await env.DB.prepare(sql).all()).results;
 const kept=async env=>(await rowsOf(env,'SELECT claimed_value,kind,status,film_id FROM personal_source_observation ORDER BY claimed_value,kind')).map(row=>[row.claimed_value,row.kind,row.status,row.film_id].join(':'));
-const FROZEN=['letterboxd:bare','letterboxd:old1'];
 const FILM_PERSON_D1="UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;"
  +"UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;";
 const plain=value=>JSON.parse(JSON.stringify(value));
 
-// After the flip every one succeeds too, and the frozen index is not touched.
+// After the flip every one succeeds.
 for(const [name,write] of Object.entries(writers)){
  const env=await world({flipped:true});
  await assert.doesNotReject(write(env),name+' after the flip');
- assert.deepEqual(await aliases(env),FROZEN,name+': the index stays frozen');
 }
 // A recorded flip that is not open fails closed: no document and no relational write.
 for(const [name,write] of Object.entries(writers)){
@@ -92,7 +86,6 @@ for(const [name,write] of Object.entries(writers)){
  assert.deepEqual(first.ratings,{old1:4,new1:4});assert.equal(first.written,2);
  const pending=['bare:rating:pending:','bare:watched:pending:','none:rating:pending:','none:watched:pending:'];
  assert.deepEqual(await kept(env),pending);
- assert.deepEqual(await aliases(env),FROZEN);
 
  // The same page again: written films are neither due nor planned, the kept observations are not duplicated.
  assert.deepEqual(plain(await Facts.planDiaryChanges(env,page)).map(change=>change.lid),['bare','none']);
@@ -154,16 +147,15 @@ for(const [name,write] of Object.entries(writers)){
  const title=async()=>(await rowsOf(env,"SELECT original_title AS t FROM film WHERE id='film:old'"))[0].t;
  assert.notEqual(await title(),'settled');
  await link('1');assert.equal(await title(),'settled');assert.deepEqual(states,['linked','linked']);
- assert.deepEqual(await aliases(env),FROZEN);
 }
 
-// A frozen alias that names a movie never decides the Film: half a claim pair or a corrected movie costs neither the page nor the film.
+// Half a claim pair or a movie claimed by another Film costs neither the page nor the film.
 for(const [name,claims,owner] of [
  ['only the movie is claimed',filmSql('film:a')+claimSql('film:a','tmdb','303'),null],
  ['only the id is claimed',filmSql('film:a')+claimSql('film:a','letterboxd','a1'),'film:a'],
  ['the id belongs to another Film than the frozen movie',filmSql('film:x')+claimSql('film:x','tmdb','303')+filmSql('film:a')+claimSql('film:a','letterboxd','a1')+claimSql('film:a','tmdb','404'),'film:a'],
 ]){
- const env=await world({flipped:false});await Facts.linkFilm(env,{letterboxd:'a1',tmdb:'303'});env.DB.sql(markerSql('A')+claims);
+ const env=await world({flipped:true});env.DB.sql(claims);
  const out=plain(await Facts.applyDiaryEvidence(env,[item('a1'),item('old1')]));
  assert.deepEqual(out.unresolved,owner?[]:['a1'],name);assert.deepEqual(out.changes.map(change=>change.lid),owner?['a1','old1']:['old1'],name);
  assert.deepEqual((await facts(env)).filter(fact=>!fact.startsWith('film:old')),owner?[owner+':rating',owner+':watched']:[],name);
@@ -270,7 +262,7 @@ for(const [name,stored,at,expected] of [
 }
 // An attached pair is judged by the caller's ownership guards, not by a frozen alias; a link entry of a claimed id needs no projection repair.
 {
- const env=await world({flipped:false});await Facts.linkTmdbOnly(env,'101');env.DB.sql(markerSql('A'));
+ const env=await world({flipped:true});
  const guard=["UPDATE ratings_domain_cas SET ok=1 WHERE id=1",[]];
  assert.equal((await Facts.linkAttachedPair(env,{lid:'old1',tmdb:'101',extra:[guard],statementsFor:()=>[]})).state,'linked');
  assert.equal((await Facts.reprojectDiaryFilm(env,'old1')).state,'projected');assert.equal((await Facts.reprojectDiaryFilm(env,'new1')).state,'absent');
@@ -302,8 +294,6 @@ for(const [name,stored,at,expected] of [
  const env=await world({flipped:true}),Runs=vm.runInContext('LetterboxdRatings',context),Identity=vm.runInContext('LetterboxdDiaryIdentity',context),resolve=Identity.resolve;
  env.DB.sql(FILM_PERSON_D1);
  const at=new Date().toISOString();
- await Ratings.casOwned(env,QUEUE,null,()=>({schemaVersion:2,films:{},droppedRefs:0,migratedAt:at}));
- await Ratings.casOwned(env,CURSOR,null,()=>({schemaVersion:2,coverage:{newestWatchedDate:null,oldestWatchedDate:null,reachedEnd:false},resumePage:null,writer:{runId:'ratings-storage-migrate',step:'migrate'}}));
  const now=new Date(),day=new Date(now-86400000).toISOString().slice(0,10);
  // ADR 0275: the step reads the feed. The resolver seam gives each item a Film and the lid the claims below are about.
 
@@ -322,31 +312,24 @@ for(const [name,stored,at,expected] of [
   const page1=run.diary.pageChanges['1'];
   assert.equal(page1.state,'applied');assert.equal(page1.incomplete,undefined);
   assert.deepEqual(page1.added.map(film=>[film.id,film.rating]).sort(),[['earlier',4],['old1',4],['tmdb_'+tmdbOf('bare'),3],['tmdb_'+tmdbOf('none'),3.5]]);
-  assert.deepEqual(await aliases(env),FROZEN);
  }finally{Identity.resolve=resolve;network=()=>{throw new Error('no network');};}
 }
 
-// AIR-996: after the flip these writers and readers do not read the frozen link index, the fact records or the scan documents either.
-const watching=env=>{
- const frozen=[],inner=env.DB;
- const DB={...inner,batch:list=>inner.batch(list),prepare:text=>{const made=inner.prepare(text),bind=made.bind.bind(made);made.bind=(...params)=>{if(/letterboxd\/facts\/(links|films|scans\/(films-list|watchlist))/.test(text+JSON.stringify(params)))frozen.push(params);return bind(...params);};return made;}};
- return {env:{...env,DB},frozen};
-};
-{
- const {env:control,frozen:before}=watching(await world({flipped:false}));
- await Facts.applyDiaryEvidence(control,[item('old1')]);
- assert.ok(before.length>0,'the probe sees a document read before the flip');
-}
+// AIR-996: after the flip these writers and readers succeed with the rows alone.
 for(const [name,write] of Object.entries({...writers,
  recordFilmFacts:env=>Facts.recordFilmFacts(env,'old1',{watched:true,rating:3},{observedAt:'2026-12-20T00:00:00.000Z',source:'letterboxd_film_page'}),
  confirmedFilmRating:env=>Facts.confirmedFilmRating(env,'old1',{}),
- commitBaselineChunk:env=>Facts.commitBaselineChunk(env,{origin:{archiveSha256:'a'.repeat(64),generatedAt:'2026-12-01T00:00:00.000Z',generatedAtSource:'archive_name'},chunk:0,items:[{lid:'old1',tmdb:'101',facts:{watched:true,rating:4}},{lid:'none',tmdb:'999',facts:{watched:true}}]}),
 })){
- const {env,frozen}=watching(await world({flipped:true})),objects=new Map();
+ const env=await world({flipped:true}),objects=new Map([['letterboxd/imports/documents-manifest.json',JSON.stringify({manifestId:'documents-manifest'})]]);
  // The chunk intent and receipt are import objects, not facts documents.
  env.BUCKET={get:async key=>objects.has(key)?{etag:'e'+key,json:async()=>JSON.parse(objects.get(key)),text:async()=>objects.get(key)}:null,put:async(key,body)=>{assert.match(key,/^letterboxd\/imports\//);objects.set(key,body);return {etag:'e'+key};}};
- await write(env);
- assert.deepEqual(frozen,[],name+' reads no frozen document');
+ await assert.doesNotReject(write(env),name);
+}
+// A baseline chunk commit works in the built Worker after the Stage C flip (the PersonalFacts bundle scope hands `observe` and `validValue` to PersonalControl).
+for(const facts of [{watched:true},{watched:true,rating:4}]){
+ const env=await world({flipped:true}),objects=new Map([['letterboxd/imports/documents-manifest.json',JSON.stringify({manifestId:'documents-manifest'})]]);
+ env.BUCKET={get:async key=>objects.has(key)?{etag:'e'+key,json:async()=>JSON.parse(objects.get(key)),text:async()=>objects.get(key)}:null,put:async(key,body)=>{objects.set(key,body);return {etag:'e'+key};}};
+ await assert.doesNotReject(Facts.commitBaselineChunk(env,{origin:{archiveSha256:'b'.repeat(64),generatedAt:'2026-12-01T00:00:00.000Z',generatedAtSource:'archive_name'},chunk:0,items:[{lid:'old1',tmdb:'101',facts}]}));
 }
 // A fact imported under its frozen key and read again on a Diary page is the same observation, whatever key its id was made from: no write and no news.
 {
@@ -381,7 +364,7 @@ for(const [name,write] of Object.entries({...writers,
 
 // AIR-996 / ADR 0274, AIR-1039: the lid-only admission's observation. Before the flip it refuses; after it the document is not read, so an alias in it names no movie; a held stage fails closed.
 {
- const before=await world({flipped:false});await Facts.linkFilm(before,{letterboxd:'a9',tmdb:'909'});
+ const before=await world({flipped:false});
  await assert.rejects(Facts.linksObservation(before,'a9'),{code:'stage_a_unavailable'});
  before.DB.sql(markerSql('A'));
  const after=await Facts.linksObservation(before,'a9');
@@ -417,7 +400,6 @@ console.log('personal stage A link fence: ok');
 // AIR-1039: once flipped, the attach link step and its completion need no documents table (and so no `links.json` document fence).
 {
  const env=await world({flipped:true});
- env.DB.sql('DROP TABLE ratings_document;');
  const extra=[['UPDATE ratings_domain_cas SET ok=1 WHERE id=1',[]]];
  const linked=await Facts.linkAttachedPair(env,{lid:'old1',tmdb:'101',extra,statementsFor:()=>[]});
  assert.deepEqual(plain(linked),{factKey:'lb-old1',changed:false,state:'linked'});

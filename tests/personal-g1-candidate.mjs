@@ -270,7 +270,7 @@ let measured=null;
  assert.ok(!/personal-reassignment/.test(build),'the build does not bundle the reassignment writers');
  // The ratings writer on the G1 schema: personal_stage now exists (probe present) but holds NO row, so every slice fence passes and the legacy
  // ratings-owned writes keep their effect; no stage is opened, no flip is recorded. A hypothetical flipped stage (negative control, scratch only) would abort.
- const {sliceFenceStatement}=await import('../src/ratings-d1.js');
+ const {sliceFenceStatement}=await import('../src/personal-guards.js');
  const made=copy(base72);sqlite(made,candidate.text);
  assert.equal(count(made,'ratings_domain_cas'),1);
  for(const stage of ['A','B','C']){

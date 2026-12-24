@@ -12,6 +12,7 @@ import path from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import {ratingsMutableKey, ratingsRunActivity, readRatingsRun} from '../src/ratings-d1.js';
 import {createD1Adapter, D1Error, DEFAULT_ENDPOINT, renderSql} from './d1-adapter.mjs';
+import * as PersonalStageC from '../src/personal-stage-c-route.js';
 import {ExportError} from './migration-export.mjs';
 import {createReadOnlyClient, readCredentials} from './r2-snapshot-export.mjs';
 
@@ -142,6 +143,7 @@ async function writerReport(client,binding,now,marker){
  const projectionState=row?.leaseUntil&&Date.parse(row.leaseUntil)>now?'active':'idle';
  let ratingsState='absent';
  if(marker?.mode==='d1'){
+  globalThis.PersonalStageC??=PersonalStageC; // the run lease is the relational `personal_sync_run` row
   const live=await readRatingsRun(binding);
   ratingsState=ratingsRunActivity(live.value,now);
  }else{
