@@ -62,7 +62,7 @@ Reconstruction limits: every row with a canonical Film id is counted (the Worker
 
 - Run `e0d9baed`: `published_at` 16:01:20, row created 16:02:41, marked replayed 16:10:02 (about 9 minutes after `published_at`). The previous run was marked at 16:39:18 on 23 December.
 - Show rows starting within 24 hours after each query: 308 at 15:20 (the previous publication was almost a day old) and 4,271 at 16:29. Days +1 to +6 held 71 to 217 rows each after the publication.
-- `GET /api/guide/*` requests logged between 13:39 and 16:31: **none**. So no real request was observed across or after this publication.
+- `GET /api/guide/*` requests logged between 13:39 and 16:31: **none**. So no real request was observed across or after this publication up to 16:31; see the follow-up below.
 
 ## Natural use
 
@@ -70,8 +70,30 @@ The section was requested on both days (23 Dec 19 to 23 h, 24 Dec 08 to 13 h) by
 
 ## Not measured
 
-- Latency of the index after the new publication, and any request during the replay window (16:01 to 16:10): none occurred; the window was also missed by the replay, so the carry-over read has no production `rows_read`.
+- Any request during the replay window (16:01 to 16:10): none occurred (the index latency after the publication is in the follow-up below); this work's two statement replays (15:20 and 16:29) also fell outside that window, so the carry-over read has no production `rows_read`.
 - `rows_read` and payload of `/api/guide/cards`, and the live response bytes of either route (needs an authorized HTTP read).
 - D1 query insights (`d1QueriesAdaptiveGroups`) did not list the index's head and show-row statements, so they could not confirm the replayed `rows_read`; the cause is not established.
 - The commit of the deployed Worker versions was not matched to `e8bdc921c`.
 - Mobile use and owner acceptance.
+
+## Follow-up: requests after the publication (24 December, queried 16:58 UTC)
+
+The owner confirmed using `/guide` after the 16:01 publication (roughly 16:10 to 17:00), favourites included. Workers Observability (`telemetry/query`, events of `iptv`, 16:01 to 16:58) showed requests from 16:49:13 to 16:54:11 only; why nothing is logged earlier in the owner's approximate range is not established. All 18 requests of the routes below answered `200` with outcome `ok`. Milliseconds; nearest-rank percentiles (with fewer than 20 samples p95 is the maximum).
+
+| Route | Requests | Wall min / median / p95 / max | CPU min / median / p95 / max |
+| --- | ---: | --- | --- |
+| `GET /api/guide/index` | 1 | 1269 | 545 |
+| `GET /api/guide/cards` | 8 | 270 / 353 / 1211 / 1211 | 16 / 24 / 73 / 73 |
+| `GET /api/channel-favourites` | 8 | 7 / 20 / 36 / 36 | 0 / 0 / 5 / 5 |
+| `POST /api/channel-favourites` | 1 | 33 | 2 |
+
+- Card requests carried 3 to 24 Films. Two Worker versions answered (`0ce4e477` up to 16:51:24, `7b025bf9` from 16:52:42).
+- This is the first observed index read on the new publication. One sample is not a latency distribution; it is close to the earlier median (wall 1341, CPU 552), from a different version mix.
+- The one index request came after the run was marked replayed (16:10:02), so the replay window is still unobserved.
+- One favourites write is logged in the queried window (16:01 to 16:58). The same route adds and removes, and the logs as read here do not say which it was; a second write was not seen.
+- Response bytes are not in these logs.
+
+## Notes on the figures above
+
+- The watched-mark statement was given 7,358 Film ids, the 16:29 reconstruction holds 7,342 Films. The id set of that separate measurement was not recorded, so the difference of 16 is not reconciled.
+- The [ADR 0284](../../adr/0284-programme-section-choose-films-by-tv-channel.md) estimate (863 KB, 123 KB gzip) has `films` as `[filmId, runtime]`. The Watchlist and watched marks were added to `films` later (AIR-1044), so the two payload shapes differ. Two `0` values add about 4 bytes per Film (about 29 KB of 2.15 MB), which does not explain the gap.
