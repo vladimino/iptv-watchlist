@@ -12,13 +12,13 @@ Every accepted show of the window `[asOf − 72 h, asOf + 168 h)`, without card 
 {"asOf": 1766400000000, "epoch": "[\"run\",5,null,true]", "state": "complete", "reasons": [],
  "window": {"fromMs": 1766140800000, "toMs": 1767004800000},
  "categories": [{"key": "кино", "name": "Кино", "position": 0}],
- "channels": [{"channelId": "ch001", "name": "Первый", "category": "кино", "shows": [[1766390000, 1766397200, 0, {"basis": "discovery", "matchReason": null}]]}],
+ "channels": [{"channelId": "ch001", "name": "Первый", "category": "кино", "shows": [[1766390000, 1766397200, 0], [1766400000, null, 0, {"basis": "title_duration", "matchReason": "…"}]]}],
  "films": [["film:tmdb:1", 100, 1, 0]],
  "facts": {"watchlist": "ok", "watched": "ok"},
  "selected": null}
 ```
 
-- `asOf`, `window` are milliseconds; `start` and `end` of a show are Unix seconds, `end` may be `null`. The third element is a position in `films`; `films` holds `[filmId, runtimeMinutes|null, watchlist, watched]`.
+- `asOf`, `window` are milliseconds; `start` and `end` of a show are Unix seconds, `end` may be `null`. The fourth element `{basis, matchReason}` is present only where `basis` is `title_duration` (the page's «≈» hint); a show without it has three elements ([ADR 0284 Amendment 1](../../adr/0284-programme-section-choose-films-by-tv-channel.md#amendment-1-accepted-air-1102-the-shows-fourth-element-only-for-a-title_duration-match)). The third element is a position in `films`; `films` holds `[filmId, runtimeMinutes|null, watchlist, watched]`.
 - `watchlist` and `watched` are `1`, `0` or `null`. `watchlist` is membership (`watchlist_film`, under its authority marker); `watched` is the watched mark of the cards (a watched fact or a stored rating, `personal_fact`, only while Personal Stage A is open). `watched: 0` means "no watched mark", also when the history coverage of the Film is incomplete.
 - `facts` is `{watchlist, watched}`, each `ok` or `unavailable`. `unavailable` (authority closed, unreadable or moved during the read, or the read failed) makes that element `null` on every Film; it does not fail the request and changes neither `state` nor `reasons`. `epoch` does not cover these two marks.
 - `epoch` is opaque: compare it as a whole. It is a freshness hint.

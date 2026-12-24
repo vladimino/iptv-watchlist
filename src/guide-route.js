@@ -46,7 +46,10 @@ export async function guideIndex(env,params,{nowMs=Date.now()}={}){
   let channel=channels.get(show.channelId);
   if(!channel)channels.set(show.channelId,channel={rowName:null,shows:[]});
   channel.rowName??=show.channel;
-  channel.shows.push([show.startMs/1000,show.endMs===null?null:show.endMs/1000,position,{basis:show.basis,matchReason:show.matchReason}]);
+  // ADR 0284 Amendment 1: the fourth element is sent only for a `title_duration` match, the one basis the page draws («≈» and its reason).
+  const row=[show.startMs/1000,show.endMs===null?null:show.endMs/1000,position];
+  if(show.basis==='title_duration')row.push({basis:show.basis,matchReason:show.matchReason});
+  channel.shows.push(row);
  }
 
  const facts=await windowFacts(env,films.map(([filmId])=>filmId));

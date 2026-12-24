@@ -15,6 +15,10 @@ const series = (n, from = NOW - 100 * HOUR) => Array.from({length: n}, (_, i) =>
   ]});
   assert.deepEqual(list.map(s => [s.start - NOW, s.channelId, s.filmId]), [[-HOUR, 'a', 'f1'], [0, 'a', 'f1'], [0, 'a', 'f2'], [0, 'b', 'f2']]);
   assert.deepEqual([list[3].end, list[3].basis, list[2].runtime, list[1].end], [null, 'title_duration', 90, NOW + HOUR]);
+  // ADR 0284 Amendment 1: a show without flags is not a title match, and the previous shape (flags on every show) reads the same.
+  assert.deepEqual([list[1].basis, list[1].matchReason], [null, null]);
+  const old = M.flatten({films: [['f1', null]], channels: [{channelId: 'a', name: 'A', shows: [[sec(NOW), null, 0, {basis: 'discovery', matchReason: null}]]}]});
+  assert.deepEqual([old[0].basis, old[0].matchReason, old[0].filmId], ['discovery', null, 'f1']);
 }
 // The 72-hour edge is exact to the millisecond.
 assert.equal(M.alive([show(NOW - 72 * HOUR), show(NOW - 72 * HOUR + 1)], NOW).length, 1);

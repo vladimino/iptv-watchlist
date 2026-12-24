@@ -47,12 +47,12 @@ const sec=ms=>ms/1000;
  assert.deepEqual(body.categories,[{key:'кино',name:'Кино',position:0},{key:'спорт',name:'Спорт',position:1}]);
  assert.deepEqual(body.films,[[F[0],100,0,null],[F[1],null,0,null],[F[2],null,0,null]]);
  assert.deepEqual(body.facts,{watchlist:'ok',watched:'unavailable'});
- const flags={basis:'discovery',matchReason:null};
+ // ADR 0284 Amendment 1: only a `title_duration` show has the fourth element.
  assert.deepEqual(body.channels,[
-  {channelId:'ch001',name:'Первый',category:'спорт',shows:[[sec(BASE-4*H),sec(BASE-2*H),0,flags]]},
-  {channelId:'ch002',name:'Второй',category:'кино',shows:[[sec(BASE+3*H),null,1,{basis:'title_duration',matchReason:'r'}],[sec(BASE+100*H),sec(BASE+102*H),0,flags]]},
-  {channelId:'ch003',name:'Третий',category:null,shows:[[sec(BASE+5*H),sec(BASE+7*H),2,flags]]},
-  {channelId:'ch009',name:'Девятый',category:'спорт',shows:[[sec(BASE+6*H),sec(BASE+8*H),2,flags]]},
+  {channelId:'ch001',name:'Первый',category:'спорт',shows:[[sec(BASE-4*H),sec(BASE-2*H),0]]},
+  {channelId:'ch002',name:'Второй',category:'кино',shows:[[sec(BASE+3*H),null,1,{basis:'title_duration',matchReason:'r'}],[sec(BASE+100*H),sec(BASE+102*H),0]]},
+  {channelId:'ch003',name:'Третий',category:null,shows:[[sec(BASE+5*H),sec(BASE+7*H),2]]},
+  {channelId:'ch009',name:'Девятый',category:'спорт',shows:[[sec(BASE+6*H),sec(BASE+8*H),2]]},
  ]);
  const chosen=async channel=>{const answer=await guideIndex(db,params('channel='+encodeURIComponent(channel)),{nowMs:NOW});assert.deepEqual(answer.body.channels,body.channels,'the parameter does not filter');return answer.body.selected;};
  assert.deepEqual(await chosen('ch004'),{channelId:'ch004',name:'Пустой',known:true});

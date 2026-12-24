@@ -20,7 +20,7 @@ const GuideModel = (() => {
     const chosen = Object.entries(effective(filters, facts)).filter(([, value]) => value !== 'all');
     return chosen.length ? shows.filter(show => chosen.every(([name, value]) => show[name] === (value === 'yes' ? 1 : 0))) : shows;
   }
-  // `flags` of a show: an object {basis, matchReason}.
+  // `flags` of a show: {basis, matchReason}, sent only for a `title_duration` match (ADR 0284 Amendment 1); absent otherwise.
   function flatten(index) {
     const films = Array.isArray(index?.films) ? index.films : [], seen = new Set(), out = [];
     for (const channel of Array.isArray(index?.channels) ? index.channels : []) {
