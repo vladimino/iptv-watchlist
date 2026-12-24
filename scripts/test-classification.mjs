@@ -2600,9 +2600,6 @@ export const FILES={
  "person-search-index-enrichment.mjs": {
   "suite": "core"
  },
- "person-search-index-demotion.mjs": {
-  "suite": "core"
- },
  "person-search-index-writer-bytes.mjs": {
   "suite": "core"
  },
@@ -3336,12 +3333,6 @@ export const FILES={
   "suite": "core"
  },
  "persist-watchlist-tail.mjs": {
-  "suite": "core"
- },
- "person-dictionary-demotion.mjs": {
-  "suite": "core"
- },
- "person-dictionary-demotion-production.mjs": {
   "suite": "core"
  },
  "person-dictionary-retirement.mjs": {

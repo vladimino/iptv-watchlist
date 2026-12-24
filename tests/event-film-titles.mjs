@@ -143,7 +143,7 @@ const canonical=async(file,filmId)=>{const answer=(await ReadModel.displayTitles
  const all=localized.pages.flatMap(page=>page.events);
  assert.equal(new Set(all.map(e=>e.id)).size,all.length,'no duplicate event across pages');
  for(const event of all){
-  if(event.type==='started')assert.equal(event.film.title,event.film.id==='21io'?'Эпидемия':'Рецензированное',event.id);
+  if(event.type==='started'){assert.equal(event.film.title,event.film.id==='21io'?'Эпидемия':'Рецензированное',event.id);assert.match(event.film.filmId,/^film:/,event.id+': the response names the canonical Film');}
   else{assert.equal(event.added[0].title,'Автоматическое',event.id);assert.equal(event.removed[0].title,'Gone '+event.id.replace('l','l'),event.id+': no localization keeps the stored text');}
  }
  assert.deepEqual(localized.writes,[]);

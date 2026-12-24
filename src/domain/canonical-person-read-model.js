@@ -3,11 +3,11 @@
 
 import {candidateOfFact, compareCandidates, displayable, evidenceOf, rankOf, tierOf} from './person-name-policy.js';
 
-// Decision 6: owner, credible external, validated provisional AI, historical bridge, missing. The ranking, the proof each tier needs and the mapping of a persisted fact to a candidate are the ONE
+// Decision 6: owner, credible external, validated provisional AI, missing (AIR-980: the historical bridge tier is retired). The ranking, the proof each tier needs and the mapping of a persisted fact to a candidate are the ONE
 // shared leaf `person-name-policy.js` (the Person Enrichment writer, card S5, consumes the same functions); nothing here validates a name. The public `tier` is the decision 6 group.
-export const NAME_TIERS = Object.freeze(['owner', 'external', 'ai', 'historical_bridge']);
-const GROUP = Object.freeze({owner: 'owner', wikidata_ru_label: 'external', tmdb_ru_translation: 'external', tmdb_aka: 'external', ai: 'ai', bridge: 'historical_bridge'});
-const STATUS = Object.freeze({owner: 'owner', external: 'external', ai: 'provisional', historical_bridge: 'historical'});
+export const NAME_TIERS = Object.freeze(['owner', 'external', 'ai']);
+const GROUP = Object.freeze({owner: 'owner', wikidata_ru_label: 'external', tmdb_ru_translation: 'external', tmdb_aka: 'external', ai: 'ai'});
+const STATUS = Object.freeze({owner: 'owner', external: 'external', ai: 'provisional'});
 
 // One stored fact -> its decision 6 group, or null when it is NOT an accepted display name (it stays a searchable alias of type `unverified`): an English or unproven value, a bare external or AI row without the
 // persisted proof of person-name-policy.js, a reviewed value of no known authority.
@@ -71,7 +71,7 @@ export function nameFactOf(row, language) {
   return {origin: 'source', recordId: row.record_id, status: null, source: row.source, authority: null, value: row.value, language: lang, provenance, sourceVersion: row.source_version, observedAt: row.observed_at, scopeSpans: Number(row.scope_spans) === 1};
 }
 const NAME_FACT_COLUMNS = ['origin', 'record_id', 'status', 'source', 'authority', 'value', 'provenance_json', 'source_version', 'observed_at', 'scope_spans'];
-// The dictionary status of an accepted name, as the Person dictionary reads publish it: an owner or external name is reviewed; an AI or historical-bridge name stays provisional.
+// The dictionary status of an accepted name, as the Person dictionary reads publish it: an owner or external name is reviewed; an AI name stays provisional.
 export const dictionaryNameStatus = status => (status === 'owner' || status === 'external' ? 'reviewed' : 'provisional');
 // The display name of one canonical credit row of CREDIT_SELECTION_SQL (src/film-person-authority.js): the decision 6 preferred name of the holder over the facts of ALL its
 // member records; a missing name keeps status `missing` and displays the original-alphabet name, as a legacy credit displays its alias. A legacy row (name_facts NULL)

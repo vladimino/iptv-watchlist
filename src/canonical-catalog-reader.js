@@ -253,6 +253,42 @@ export async function catalogFilmIdentityBridge(env,id){
  return found;
 }
 
+// «Начал просмотр»: every spelling of the Films behind the given ids. `ids` are storage ids (Letterboxd id, `tmdb_<n>`), `tmdb_tv:<n>` or `film:` ids; a redirected
+// `film:` id is followed to its survivor. Only trusted, non-conflicting claims with one owner name a Film. -> Map<given id,{filmId,ids:[film id, Letterboxd ids, tmdb_<n>]}>; an unproven id is
+// absent. Reads only, a fixed number of statements; a mark itself is still decided by `catalogStartedFilm` on its storage id.
+const SPELLING_OWNERS_SQL="SELECT film_id,scheme,value FROM film_external_id WHERE trusted=1 AND conflicting=0 AND ((scheme='letterboxd' AND value IN (SELECT value FROM json_each(?))) OR (scheme='tmdb' AND value IN (SELECT value FROM json_each(?))) OR (scheme='tmdb_tv' AND value IN (SELECT value FROM json_each(?))))";
+const SPELLING_REDIRECT_SQL='SELECT from_id,to_film_id FROM film_redirect WHERE from_id IN (SELECT value FROM json_each(?))';
+const SPELLING_CLAIMS_SQL="SELECT film_id,scheme,value FROM film_external_id WHERE trusted=1 AND conflicting=0 AND scheme IN ('letterboxd','tmdb') AND film_id IN (SELECT value FROM json_each(?)) ORDER BY film_id,scheme,value";
+export async function startedFilmSpellings(env,ids){
+ const db=database(env),list=[...new Set(ids)].filter(id=>typeof id==='string'),out=new Map();
+ if(!db||!list.length)return out;
+ const films=[],lids=[],tmdb=[],tv=[];
+ for(const id of list){
+  if(id.startsWith('film:'))films.push(id);
+  else if(id.startsWith('tmdb_tv:'))tv.push(id.slice(8));
+  else if(/^tmdb_[1-9]\d{0,11}$/.test(id))tmdb.push(id.slice(5));
+  else if(LID.test(id))lids.push(id);
+ }
+ const owners=new Map(),own=(key,film)=>owners.set(key,(owners.get(key)||new Set()).add(film));
+ if(lids.length||tmdb.length||tv.length)for(const row of await many(db,SPELLING_OWNERS_SQL,[JSON.stringify(lids),JSON.stringify(tmdb),JSON.stringify(tv)]))own((row.scheme==='tmdb'?'tmdb_':row.scheme==='tmdb_tv'?'tmdb_tv:':'')+row.value,String(row.film_id));
+ if(films.length){
+  const moved=new Map((await many(db,SPELLING_REDIRECT_SQL,[JSON.stringify(films)])).map(row=>[row.from_id,row.to_film_id]));
+  for(const id of films)own(id,moved.get(id)||id);
+ }
+ const wanted=[...new Set([...owners.values()].filter(set=>set.size===1).map(set=>[...set][0]))];
+ if(!wanted.length)return out;
+ const claims=new Map();
+ for(const row of await many(db,SPELLING_CLAIMS_SQL,[JSON.stringify(wanted)])){
+  if(!claims.has(row.film_id))claims.set(row.film_id,[]);
+  claims.get(row.film_id).push(row.scheme==='tmdb'?'tmdb_'+row.value:String(row.value));
+ }
+ for(const [id,set] of owners){
+  const filmId=set.size===1?[...set][0]:null;
+  if(filmId&&claims.has(filmId))out.set(id,{filmId,ids:[filmId,...claims.get(filmId)]});
+ }
+ return out;
+}
+
 // AIR-721. The Films that stored events refer to, and their CURRENT display title (GET /api/events presentation). Presentation only: nothing is written and the stored event is never changed.
 // A reference is {scheme:'tmdb'|'letterboxd',value,tmdb?}; the Film it names is the ONE owner of that trusted, non-conflicting external claim (never a title, a year or a slug, and a bare movie id is no proof by
 // itself). The owner must then pass the bulk identity proof (catalogFilmIdentityProofs: not a redirect source, no conflicting or contested claim, no active retirement, canonical_identity agreeing) and carry the SAME
@@ -312,6 +348,7 @@ export async function catalogEventFilmTitles(env,refs,titleReader,{years=false}=
  if(!wanted.size)return out;
  const {gate,proven}=await provenClaimFilms(env,wanted);
  if(!proven.size)return out;
+ out.films=proven;
  const films=[...new Set(proven.values())],names=new Map(),missing=[];
  for(let at=0;at<films.length;at+=EVENT_FILM_CHUNK){
   const answer=await titleReader(films.slice(at,at+EVENT_FILM_CHUNK));
@@ -785,7 +822,7 @@ export async function catalogTitlesFromD1(env,films,gate){
 }
 
 const PEOPLE_MODE=`(SELECT mode FROM canonical_person_authority WHERE id=1)`;
-const PEOPLE_SQL=`SELECT p.role_id AS role_id,d.value AS value,d.status AS status,d.authority AS authority FROM person_dimension d INNER JOIN person p ON p.id=d.person_id WHERE d.dimension='localization' AND d.status IN ('provisional','reviewed') AND d.value IS NOT NULL AND d.value<>'' AND p.id IN (SELECT value FROM json_each(?)) ORDER BY p.role_id, CASE d.status WHEN 'reviewed' THEN 0 ELSE 1 END LIMIT CASE WHEN ${PEOPLE_MODE} IS NOT 'canonical' THEN ? ELSE 0 END`;
+const PEOPLE_SQL=`SELECT p.role_id AS role_id,d.value AS value,d.status AS status,d.authority AS authority FROM person_dimension d INNER JOIN person p ON p.id=d.person_id WHERE d.dimension='localization' AND d.status IN ('provisional','reviewed') AND COALESCE(d.source,'')<>'dictionary' AND COALESCE(d.authority,'')<>'dictionary' AND d.value IS NOT NULL AND d.value<>'' AND p.id IN (SELECT value FROM json_each(?)) ORDER BY p.role_id, CASE d.status WHEN 'reviewed' THEN 0 ELSE 1 END LIMIT CASE WHEN ${PEOPLE_MODE} IS NOT 'canonical' THEN ? ELSE 0 END`;
 // Canonical dictionary rows: follow a retired id (at most eight redirects) to the current holder and return that holder's name facts.
 // The anchor LIMIT is 0 unless the mode is canonical, so a legacy read does not walk person_redirect or person_record.
 const PEOPLE_HOP=`WITH RECURSIVE hop(person_id,cur,n) AS (SELECT value,value,0 FROM json_each(?) WHERE ${PEOPLE_MODE}='canonical' UNION ALL SELECT h.person_id,r.to_person_id,h.n+1 FROM hop h INNER JOIN person_redirect r ON r.from_id=h.cur WHERE h.n<8)`;
