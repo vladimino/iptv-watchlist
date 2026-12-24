@@ -380,43 +380,73 @@ const films = w => w.rows('SELECT COUNT(*) AS n FROM film')[0].n;
   assert.deepEqual(trace, ['ask', 'sleep', 'ask', 'sleep', 'ask', 'sleep']);
 }
 
-// ---- one film failing at TMDB or Letterboxd is listed and the others go on; an outage lists nothing; a refused token pauses ----
+// ---- failing films never hold the others: listed once a source answered since, or after a day; a long outage lists nothing for a day; a refused token pauses ----
 const resume = async w => {
   assert.equal(await job.ensureImport(w.env, {now: Date.parse((await summaryOf(w)).resumeAfter) + 1000}), 'started');
   let out = 'started';
   for (let n = 0; n < 20 && out === 'started'; n++) out = (await runToEnd(w)).outcome;
   return out;
 };
-const attempts = w => w.rows('SELECT COALESCE(SUM(attempts),0) AS n FROM letterboxd_import_film')[0].n;
-for (const [name, broken] of [['tmdb 5xx', url => url.includes('/movie/700401') ? http(503) : null],
-  ['tmdb timeout', url => {if (url.includes('/movie/700401')) throw Object.assign(new Error('t'), {name: 'TimeoutError'}); return null;}],
-  ['letterboxd 5xx', url => url.endsWith('/Br1') ? http(502) : null]]) {
-  const w = world(0);
-  add('Br1', '700401'); add('Br2', '700402'); add('Br3', '700403');
-  assert.equal((await start(w, small([['Br1', 4], ['Br2', 3], ['Br3', 2]]))).status, 202);
-  hook = broken;
+const failures = w => w.rows('SELECT code,attempts FROM letterboxd_import_film WHERE attempts>0 ORDER BY code').map(row => [row.code, row.attempts]);
+const aDayLater = w => w.sql("UPDATE letterboxd_import_film SET identity_json=json_set(identity_json,'$.firstAt','2026-01-01T00:00:00.000Z') WHERE identity_json IS NOT NULL;");
+const drive = async (w, turns) => {
   let outcome = (await runToEnd(w)).outcome;
-  for (let n = 0; n < 5 && outcome === 'paused'; n++) outcome = await resume(w);
-  hook = null;
+  for (let n = 0; n < turns && outcome === 'paused'; n++) outcome = await resume(w);
+  return outcome;
+};
+const job5 = async (codes, base) => {
+  const w = world(0);
+  codes.forEach((lid, n) => add(lid, String(base + n)));
+  assert.equal((await start(w, small(codes.map(lid => [lid, 3])))).status, 202);
+  return w;
+};
+const listedNames = async w => (await summaryOf(w)).unrecognised.map(row => row.name).sort();
+for (const [name, fail] of [['tmdb 5xx', () => http(503)], ['tmdb timeout', () => {throw Object.assign(new Error('t'), {name: 'TimeoutError'});}], ['letterboxd 5xx', () => http(502)]]) {
+  const tmdb = name.startsWith('tmdb');
+  // broken films sorted first: the healthy ones are asked, then the broken ones are listed
+  const codes = ['Br1', 'Br2', 'Br3', 'Br4', 'Br5'];
+  const w = await job5(codes, 700401);
+  hook = url => (tmdb ? /\/movie\/70040[123]\?/.test(url) : /boxd\.it\/Br[123]$/.test(url)) ? fail() : null;
+  assert.equal(await drive(w, 30), 'completed', name);
+  assert.deepEqual([(await summaryOf(w)).newFilms.added, await listedNames(w)], [2, ['Film Br1', 'Film Br2', 'Film Br3']], name);
+  // sorted last: nothing answers after their first failure, so they wait out the day, rotating, and are then listed
+  const last = await job5(codes, 700411);
+  hook = url => (tmdb ? /\/movie\/70041[345]\?/.test(url) : /boxd\.it\/Br[345]$/.test(url)) ? fail() : null;
+  assert.equal(await drive(last, 11), 'paused', name);
+  assert.deepEqual(failures(last), [['Br3', 4], ['Br4', 4], ['Br5', 4]], name + ': the failing films take turns');
+  aDayLater(last);
+  let outcome = 'paused';
+  for (let n = 0; n < 10 && outcome === 'paused'; n++) outcome = await resume(last);
   assert.equal(outcome, 'completed', name);
-  const done = await summaryOf(w);
-  assert.deepEqual([done.newFilms.added, done.unrecognised.map(row => [row.name, row.reason])], [2, [['Film Br1', 'film_unavailable']]], name);
+  assert.deepEqual([(await summaryOf(last)).newFilms.added, await listedNames(last)], [2, ['Film Br3', 'Film Br4', 'Film Br5']], name);
+  hook = null;
 }
 {
-  const w = world(0);
-  const codes = ['Ou1', 'Ou2', 'Ou3', 'Ou4', 'Ou5'];
-  codes.forEach((lid, n) => add(lid, String(700501 + n)));
-  assert.equal((await start(w, small(codes.map(lid => [lid, 3])))).status, 202);
+  const w = await job5(['Ou1', 'Ou2', 'Ou3', 'Ou4', 'Ou5'], 700501);
   hook = url => url.includes('themoviedb') ? http(503) : null;
-  assert.equal((await runToEnd(w)).outcome, 'paused');
-  for (let n = 0; n < 12; n++) assert.equal(await resume(w), 'paused');
-  assert.deepEqual([(await summaryOf(w)).unrecognised, (await summaryOf(w)).pausedReason, attempts(w)], [[], 'upstream_5xx', 2]);
+  assert.equal(await drive(w, 24), 'paused');
+  assert.deepEqual([await listedNames(w), (await summaryOf(w)).pausedReason, failures(w).map(([, n]) => n)], [[], 'upstream_5xx', [5, 5, 5, 5, 5]]);
+  const before = failures(w);
   hook = url => url.includes('themoviedb') ? http(401) : null;
   for (let n = 0; n < 4; n++) assert.equal(await resume(w), 'paused');
-  assert.deepEqual([(await summaryOf(w)).unrecognised, (await summaryOf(w)).pausedReason, attempts(w)], [[], 'tmdb_unavailable', 2]);
+  assert.deepEqual([await listedNames(w), (await summaryOf(w)).pausedReason, failures(w)], [[], 'tmdb_unavailable', before]);
   hook = null;
   assert.equal(await resume(w), 'completed');
-  assert.deepEqual([(await summaryOf(w)).newFilms.added, (await summaryOf(w)).unrecognised], [5, []]);
+  assert.deepEqual([(await summaryOf(w)).newFilms.added, await listedNames(w)], [5, []]);
+}
+// a film found through a claim is no answer of a source
+{
+  const w = world(1);
+  add('Cl1', '700601'); add('Cl2', '700602');
+  assert.equal((await start(w, small([['Cl1', 3], ['Cl2', 3]]))).status, 202);
+  hook = url => url.includes('/movie/700601') ? http(503) : null;
+  await stepOnce(w); await stepOnce(w);
+  w.sql(`DELETE FROM film_external_id WHERE film_id='${filmId(0)}' AND scheme='letterboxd';INSERT INTO film_external_id VALUES ('${filmId(0)}','letterboxd','Cl2',1,0,NULL);`);
+  assert.equal(await job.ensureImport(w.env, {now: Date.parse((await summaryOf(w)).resumeAfter) + 1000}), 'started');
+  await stepOnce(w);
+  assert.equal(w.rows("SELECT film_id FROM letterboxd_import_film WHERE code='Cl2'")[0].film_id, filmId(0), 'found through the claim');
+  assert.equal(w.rows("SELECT json_extract(identity_json,'$.answered') AS n FROM letterboxd_import_film WHERE code='Cl1'")[0].n, 0);
+  hook = null;
 }
 
 // ---- a job that fails keeps how far it got ----
