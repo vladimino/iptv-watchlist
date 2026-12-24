@@ -120,6 +120,7 @@ const mergeInput=args=>({action:'merge',personIds:args.personIds,revisions:args.
 const undoInput=args=>({action:'undo',personId:args.personId,revision:args.revision,mergeId:args.mergeId});
 const personOf=input=>input.action==='merge'?String(input.personIds?.[0]):input.personId;
 const ledger=(personId,env)=>editor(env,personId,{ownerLedger:true});
+const PROVEN=['applied','replayed','noop'];
 const personAction=({name,summary,preview,confirm,input,read})=>register({
  name,summary,preview:{...preview,read:read??((args,env)=>editor(env,personOf(input(args)),{ownerPreview:input(args)}))},confirm,
  capability:capability(name,'person',10),
@@ -135,8 +136,10 @@ const personAction=({name,summary,preview,confirm,input,read})=>register({
   const command=input(stored.args),response=await editor(env,personOf(command),{ownerConfirm:{input:command,digest:confirmation.pin}});
   if(!response.ok)return response;
   const body=await response.json();
-  // `skipped` is not an execution (the writer route is closed): answering it as success would let this confirmation write after its expiry, when the route opens.
-  return body.result?.state==='skipped'?refuse('writer_not_open',409,{result:body.result}):Response.json(body);
+  // The framework marks every success as executed, and the mark lets an expired confirmation run again. So only a proven outcome is a success: `skipped` (route closed), `unknown`, `pending`,
+  // `abandoned`, `absent` or anything new is a refusal, or this confirmation could write after its expiry.
+  const state=body.result?.state;
+  return PROVEN.includes(state)?Response.json(body):refuse(state==='skipped'?'writer_not_open':'not_proven',409,{result:body.result??null});
  },
  readback:(confirmation,env,stored)=>ledger(personOf(input(stored.args)),env),
 });

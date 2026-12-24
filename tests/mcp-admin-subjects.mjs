@@ -107,6 +107,23 @@ await browser(personTwin,route(TA),{personId:TA,ownerConfirm:{input:preferInput,
 const nameFacts=env=>rows(env.file,"SELECT person_id,value,authority FROM person_dimension WHERE dimension='localization' ORDER BY person_id,value");
 assert.deepEqual(nameFacts(person),nameFacts(personTwin));
 
+// A transient storage failure of the writer batch leaves an unproven outcome: it is refused, leaves no execution mark, and after the expiry the confirmation never reaches the writer.
+{
+ const flaky=twin(personFile),prepare=flaky.DB.prepare.bind(flaky.DB),batch=flaky.DB.batch.bind(flaky.DB),sqls=new WeakMap();
+ const tag=(statement,sql)=>{sqls.set(statement,sql);const bind=statement.bind?.bind(statement);if(bind)statement.bind=(...values)=>tag(bind(...values),sql);return statement;};
+ let broke=0;
+ flaky.DB.prepare=sql=>tag(prepare(sql),sql);
+ flaky.DB.batch=async list=>{if(!broke&&list.some(statement=>/UPDATE person_record_external_id/.test(sqls.get(statement)||''))){broke++;throw new Error('D1_ERROR: Network connection lost');}return batch(list);};
+ const issued=ok(await confirm(flaky,'person_owner_command',{personId:TA,revision:rev(flaky.file,TA),ownerOperation:'reject',recordId:TD,keyScheme:'imdb_nm',ownerValue:IMDB})).confirmation;
+ const conflicting=()=>rows(flaky.file,`SELECT conflicting FROM person_record_external_id WHERE record_id='${TD}' AND scheme='imdb_nm'`)[0].conflicting;
+ assert.equal((await run(flaky,'person_owner_command',issued)).error,true);assert.equal(broke,1);
+ const repeat=await run(flaky,'person_owner_command',issued);
+ assert.equal(repeat.error,true,JSON.stringify(repeat.data));assert.equal(repeat.data.refusal,'not_proven',JSON.stringify(repeat.data));
+ assert.equal([...flaky.BUCKET.objects.values()].some(value=>JSON.parse(value.text).executedAt),false);
+ await later(()=>refused(flaky,()=>run(flaky,'person_owner_command',issued),'confirmation_expired'));
+ assert.equal(conflicting(),0);
+}
+
 // reject one key row and detach a record, through the receipted writers
 for(const [args,check] of [
  [{ownerOperation:'reject',recordId:TD,keyScheme:'imdb_nm',ownerValue:IMDB},()=>assert.equal(rows(personFile,`SELECT conflicting FROM person_record_external_id WHERE record_id='${TD}' AND scheme='imdb_nm'`)[0].conflicting,1)],
