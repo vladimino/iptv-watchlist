@@ -6,6 +6,10 @@ Access is the existing owner-only Cloudflare Access application in front of the 
 
 Source: [`src/admin/read.js`](../../../src/admin/read.js) (handlers and snapshot), [`src/admin-live-reader.js`](../../../src/admin-live-reader.js) (live Film and Person queues), [`src/domain/admin-query.js`](../../../src/domain/admin-query.js) (pure paging, bundled into the Worker script as the `AdminQuery` namespace by `scoped` in `scripts/bundle-scope.mjs`), [`src/admin/client.js`](../../../src/admin/client.js) and [`public/admin.js`](../../../public/admin.js) (the page). Tests: [`tests/admin-read-api.mjs`](../../../tests/admin-read-api.mjs), [`tests/admin-shell.mjs`](../../../tests/admin-shell.mjs). The read model, the queue rules and the design constraints are in the [admin read contract](../domain/admin-read-contract.md).
 
+## MCP admin reads
+
+`/mcp/site` publishes `admin_inventory` and `admin_settings` ([MCP reference](mcp.md#admin-reads-on-mcpsite)). They call the handlers of the routes on this page in process, under the MCP path's own owner check: there is no second projection, and a change of a route's answer changes the tool's answer. `tests/mcp-admin-reads.mjs` compares the two.
+
 ## What is read
 
 Exactly these objects, in this order, on every request. There is no `BUCKET.list`, no per-result read and no other key.

@@ -43,9 +43,9 @@ MCP uses stateless Streamable HTTP with JSON replies. `probe_read` and `feature_
 
 An Access JWT must not be forwarded into an internal continuation hop or exposed in logs. Policy, application audience and live authorization are deployment settings, **not** a code-only test result. External ChatGPT Scheduled Tasks have separate state and approvals. See [MCP operations](../runbooks/mcp-connectivity.md) and [scheduled tasks ADR](../adr/0005-external-chatgpt-tasks.md).
 
-## Target publications (not delivered)
+## Three publications (cut not delivered)
 
-[ADR 0293](../adr/0293-three-mcp-publications-and-target-tool-contract.md) (**Accepted**) targets three owner-only endpoints, `/mcp`, `/mcp/site` and `/mcp/ops`, each with its own Access coverage and audience check. The diagram above and the text before this section describe the single endpoint that exists.
+[ADR 0293](../adr/0293-three-mcp-publications-and-target-tool-contract.md) (**Accepted**) targets three owner-only endpoints. The diagram above and the text before this section describe `/mcp`, which is unchanged. `/mcp/site` and `/mcp/ops` are routed by the Worker over the same transport and verifier, but each requires its own Access audience (`MCP_SITE_ACCESS_AUD`, `MCP_OPS_ACCESS_AUD`) **and** the `ADMIN_OWNER_EMAIL` identity, has its own tool registry. `/mcp/ops` publishes `probe_read` and the [operators and diagnostics](../reference/api/mcp.md#mcpops-operators-and-diagnostics), which run the `/mcp` handlers; `/mcp/site` publishes only `probe_read` so far. Without that configuration they refuse every request. Their Access applications and connectors are not configured by this delivery ([owner steps](../runbooks/mcp-connectivity.md#enabling-mcpsite-and-mcpops-air-1092), [contract](../reference/api/mcp.md#publications)).
 
 ## Owner-only routes of the EPG diagnostic canary (AIR-455)
 

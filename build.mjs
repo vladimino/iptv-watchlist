@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {bundleAdmin} from './src/admin/bundle.js';
+import {mcpPublicationSources} from './scripts/mcp-publication-sources.mjs';
 import {scoped,scopedImports,scopedReplacing,scopePersonIdentity,scopedEpgPriority,scopedDiscoveryAuthority,scopedIdentityEvidence,scopedFilmAggregate,scopedCanonicalPosters,scopedPredictionReaders,scopedPersonSearchOperator} from './scripts/bundle-scope.mjs';
 const assets={};
 for(const [path,file,type] of [['/','index.html','text/html'],['/styles.css','styles.css','text/css'],['/app.js','app.js','text/javascript'],['/admin','admin.html','text/html'],['/admin.css','admin.css','text/css']]) assets[path]={body:fs.readFileSync('public/'+file,'utf8'),type};
@@ -283,7 +284,7 @@ writeAtomic('dist/server/index.js',[
   'const {CHAIN_BOUNDARY_MARGIN_MS,CHAIN_CREATE_ATTEMPTS,CHAIN_FLOOR_D1_CALLS,CHAIN_FLOOR_D1_STATEMENTS,CHAIN_LEASE_MS,CHAIN_MAX_SLICES,CHAIN_QUIET_MS,CHAIN_REBASE_CAP,CHAIN_SLICE_DEADLINE_MS,CHAIN_SLICE_SIZE,successorDecision,operationCost,admitOperation,leaseRemainingMs,snapshotLabel,generationOrder,producerInstanceId,requireFence,proofGatedRecoverable,ledgerStateOf,recoveryClassOf,producerNotBefore,handoffAdmission,leaseExpired,STOP_TRIES,READBACK_MAX,REPLAY_TRIES,REPLAY_READS,FINALIZER_READS}=ProducerFence;\n'+
   'const {drainOutcomes,outcomeId,readOutcomeSchema,readOutcomeSchemaDetail}=CanonicalProducerEvents;\n'+
   'const {recoveryTransitionEvent,streakNoticeEvent,claimEvent,epochEndEvent,emitTelemetry,newProgress,noteSlice}=CanonicalProducerTelemetry;\n'+
-  'const {claimChain,completeChain,handoffChain,launchChain,listNonterminalChains,markWorkEntered,parseReleasePin,pinChainReleases,renewChainLease,readChain,readChainRun,rebaseChain,recordHeldOutcome,recoverChain,recoverIdentityChain,IDENTITY_RECOVERY_CODE,relaunchChain,reopenChain,reopenRepairChain,completeRepairChain,stopChain,supersedeChain,takeoverChain,yieldChain}=CanonicalProducerChain;\n'+
+  'const {claimChain,completeChain,handoffChain,launchChain,listNonterminalChains,markWorkEntered,parseReleasePin,pinChainReleases,renewChainLease,readChain,readChainRun,rebaseChain,recordHeldOutcome,recoverChain,recoverIdentityChain,IDENTITY_RECOVERY_CODE,relaunchChain,reopenChain,reopenRepairChain,completeRepairChain,stopChain,publishedGuards,supersedeChain,takeoverChain,yieldChain}=CanonicalProducerChain;\n'+
   'const {epgRunForGeneration,liveFilmIdentityResults,settleResult,unitResultColumnProbe}=CanonicalProducerStore;\n'+
   'const composeOwedPass=(...a)=>CanonicalProducerOwedStage.composeOwedPass(...a);\n'+
   'const owedRetryBindings=(...a)=>CanonicalProducerOwedStage.owedRetryBindings(...a);'),
@@ -439,6 +440,8 @@ writeAtomic('dist/server/index.js',[
  fs.readFileSync('src/prediction-diagnostics.js','utf8'),
  fs.readFileSync('src/feature-flags.js','utf8'),
  fs.readFileSync('src/mcp.js','utf8'),
+ // AIR-1083: the registry of /mcp/site and /mcp/ops, then every module of src/mcp-tools/ in name order. A new module needs no edit here.
+ mcpPublicationSources(),
  fs.readFileSync('src/continuation.js','utf8'),
  fs.readFileSync('src/filter-presets.js','utf8'),
  scoped('src/enrichment-projection.js','EnrichmentProjection'),
@@ -499,6 +502,10 @@ writeAtomic('dist/server/index.js',[
   'const {readFactAuthorities,watchedFilmSql}=PersonFilmFacts;\n'+
   'const {createPredictionReadFacade,DORMANT_ROUTE,MAX_FILMS_PER_CALL}=FilmPredictionReadFacade;\n'+
   'const madridDayKey=(...args)=>OrchestrationPolicy.madridDayKey(...args);'),
+ // AIR-1072 (ADR 0291 section 9): the storage side of the Notification Center routes; reached only when NOTIFICATIONS is on.
+ scopedImports('src/notification-api.js','NotificationApi','const {database,many,one}=FilmPersonAuthority;\n'+
+  'const {readAvailabilityByFilm}=AvailabilityReader;\n'+
+  'const {NOTIFICATION_REDIRECT_HOPS}=NotificationReconciler;'),
  scopedImports('src/film-page-sections.js','FilmPageSections','const {database,readBatch}=FilmPersonAuthority;\n'+
   'const {identityFenceStatement}=FilmAggregateResolver;\n'+
   'const {aliases}=FilmAggregate;\n'+

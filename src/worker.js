@@ -727,6 +727,50 @@ async function anticipatedRoute(request,env,url){
  // AIR-1066: a real change publishes its Event in the same batch; a request that changes nothing reads no title and publishes nothing.
  try{return json(await AnticipationEvents.setAnticipationVisible(env,found.filmId,body.anticipated,()=>anticipationEventFilm(env,found)));}catch(error){logAnticipatedFault('write',error);return fault();}
 }
+// AIR-1072 (ADR 0291 section 9): the Notification Center API. With NOTIFICATIONS not `on` the routes do not exist: nothing is read or written. GET/HEAD write nothing (ADR 0107);
+// a POST needs a same-origin Origin and an exact small JSON body. An unreadable store is a typed 503, never an empty feed.
+async function notificationRoute(request,env,url){
+ if(env.NOTIFICATIONS!=='on')return json({error:'Not found'},404);
+ const path=url.pathname,read=request.method==='GET'||request.method==='HEAD';
+ const item=/^\/api\/notifications\/([1-9]\d{0,15})\/read$/.exec(path);
+ const settings=path==='/api/notification-settings',feed=path==='/api/notifications',all=path==='/api/notifications/read-all';
+ if(!settings&&!feed&&!all&&!item)return json({error:'Not found'},404);
+ const fault=(stage,error)=>{
+  const text=value=>value==null?null:String(value).slice(0,300);
+  console.error(JSON.stringify({event:'notifications_unavailable',stage,code:text(error?.code),message:text(error?.message),cause:text(error?.cause?.message)}));
+  return json({error:'Notifications are not readable right now',code:'notifications_unavailable'},503);
+ };
+ const invalid=error=>json({error,code:'invalid_request'},400);
+ if(read){
+  if(!feed&&!settings)return json({error:'Method not allowed'},405);
+  const cursor=feed?url.searchParams.get('cursor'):null,after=cursor?NotificationApi.parseNotificationCursor(cursor):null;
+  if(cursor&&!after)return invalid('Invalid cursor');
+  let answer;
+  try{answer=feed?await NotificationApi.readNotificationFeed(env,{after,displayTitles:ids=>canonicalDisplayTitles(env,ids)}):await NotificationApi.readNotificationSettings(env);}
+  catch(error){const refused=fault(feed?'feed':'settings',error);return request.method==='HEAD'?new Response(null,{status:503,headers:{'Cache-Control':'no-store'}}):refused;}
+  return request.method==='HEAD'?new Response(null,{status:200,headers:{'Cache-Control':'no-store'}}):json(answer);
+ }
+ if(request.method!=='POST'||feed)return json({error:'Method not allowed'},405);
+ if(request.headers.get('Origin')!==url.origin)return json({error:'Origin not allowed'},403);
+ if(!/^application\/json(\s*;|$)/i.test(request.headers.get('Content-Type')||''))return json({error:'Expected application/json'},415);
+ const text=await request.text();
+ if(text.length>512)return json({error:'Request too large'},400);
+ let body;try{body=JSON.parse(text);}catch{return json({error:'Invalid JSON'},400);}
+ const keys=body&&typeof body==='object'&&!Array.isArray(body)?Object.keys(body).sort().join():'';
+ if(item){
+  if(keys!=='read'||typeof body.read!=='boolean'||!Number.isSafeInteger(Number(item[1])))return invalid('Expected exactly read (boolean)');
+  try{
+   const answer=await NotificationApi.setNotificationRead(env,Number(item[1]),body.read);
+   return answer?json(answer):json({error:'No such notification',code:'notification_not_found'},404);
+  }catch(error){return fault('read',error);}
+ }
+ if(all){
+  if(keys!=='upTo'||!Number.isSafeInteger(body.upTo)||body.upTo<1)return invalid('Expected exactly upTo (notification id)');
+  try{return json(await NotificationApi.readAllNotifications(env,body.upTo));}catch(error){return fault('read_all',error);}
+ }
+ if(keys!=='enabled,kind'||!NotificationApi.NOTIFICATION_KINDS.includes(body.kind)||typeof body.enabled!=='boolean')return invalid('Expected exactly kind (anticipated or find) and enabled (boolean)');
+ try{return json(await NotificationApi.setNotificationSetting(env,body.kind,body.enabled));}catch(error){return fault('settings_write',error);}
+}
 // The only record of why a bell click answered 503: the typed code, the message and the underlying database error. Bounded; no request content.
 function logAnticipatedFault(stage,error){
  const text=value=>value==null?null:String(value).slice(0,300);
@@ -3798,6 +3842,8 @@ async function routeRequest(request,env,execution){
  const url=new URL(request.url);
  try{
  if(url.pathname==='/mcp')return await mcpRoute(request,env,execution);
+ // AIR-1083 (ADR 0293): the site and ops publications, each with its own Access audience and the owner check; unconfigured refuses every request.
+ if(url.pathname==='/mcp/site'||url.pathname==='/mcp/ops')return await mcpRoute(request,env,execution,mcpPublication(url.pathname));
  // AIR-648 (ADR 0216, ADR 0107): the internal FilmAggregateV1 read. Registered BEFORE the storage gate below: a refused request (credential, method) must touch no storage at all.
  if(url.pathname==='/api/internal/film-aggregate')return await filmAggregateInternalRoute(request,env);
  if(url.pathname.startsWith('/api/')){
@@ -3962,6 +4008,9 @@ async function routeRequest(request,env,execution){
   }}
   if(url.pathname==='/api/catalog/watched')return await catalogWatchedRoute(request,env,url);
   if(url.pathname==='/api/anticipated')return await anticipatedRoute(request,env,url);
+  if(url.pathname==='/api/notifications')return await notificationRoute(request,env,url);
+  if(url.pathname.startsWith('/api/notifications/'))return await notificationRoute(request,env,url);
+  if(url.pathname==='/api/notification-settings')return await notificationRoute(request,env,url);
   if(url.pathname==='/api/status'&&request.method==='GET')return json(await syncStatus(env));
   if(url.pathname==='/api/integrations/tmdb/status'&&request.method==='GET'){
    if(!env.TMDB_API_READ_ACCESS_TOKEN)return json({connected:false,stage:'missing_secret'},503);

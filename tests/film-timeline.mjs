@@ -62,26 +62,26 @@ assert.deepEqual(requests,['/api/catalog/film-id/dia?sections=watchlist,availabi
 await tick();await tick();
 assert.match(html(),/data-history-action="open"/);assert.match(query('#film-screen-score').innerHTML,/4\.5/);
 
-// Prediction → Diary viewing → rating observation in one chronology, in the API's order.
+// Predictions, Diary viewings and rating observations in one chronology, newest first.
 await run(`filmHistoryAction('open')`);
 assert.deepEqual(requests,['/api/catalog/film-id/dia?sections=watchlist,availability,personal,predictions','/api/enrichment/history?filmId=dia&limit=100']);
-order('Прогноз 3.0','5 сент. 2026','Просмотр','Оценка 4.0 впервые замечена','Прогноз 4.0','20 сент. 2026','2 просмотра за день','Оценка 4.0 → 4.5','25 сент. 2026','Просмотр','возможно, больше');
+order('25 сент. 2026','Просмотр','возможно, больше','Оценка 4.5 было 4.0','20 сент. 2026','2 просмотра за день','Прогноз 4.0','5 сент. 2026','Просмотр','моя оценка 4.0 впервые замечена','Прогноз 3.0');
 {
  const page=html(),plain=text();
- assert.match(plain,/then, &lt;b&gt;x&lt;\/b&gt;|then, <b>x<\/b>/,'the old prediction keeps its own rationale');assert.doesNotMatch(page,/<b>x<\/b>/,'stored text is escaped');
- assert.match(plain,/Основной риск старый риск/);
+ assert.match(plain,/Совпадает со вкусом: then/,'the old prediction keeps its own rationale');assert.match(page,/&lt;b&gt;x&lt;\/b&gt;/);assert.doesNotMatch(page,/<b>x<\/b>/,'stored text is escaped');
+ assert.match(plain,/Основной риск: старый риск/);assert.equal((page.match(/<details class="history-why"><summary>Почему так/g)||[]).length,2,'the rationale is folded per prediction');
  // Of the lineage only the taste model version is shown; no disclaimers and no technical fields.
- assert.match(plain,/модель вкуса v\d/);
+ assert.match(plain,/модель v\d/);
  assert.doesNotMatch(plain,/История неполная|Diary прочитан не полностью|Ограничения данных|отпечаток v|промпт v|Не сохранено|runId|по расписанию|вручную ·  ?модель|без неизменяемой версии|версия (подтверждена|не )|заменён|lid |slug /);
- assert.doesNotMatch(page,/history-notes/);
+ assert.doesNotMatch(page,/history-notes|history-summary/);
+ for(const name of ['Прогноз','Оценка','Просмотр из Diary'])assert.match(page,new RegExp('<span class="history-icon" role="img" aria-label="'+name+'"'),'each type has its own named icon');
  assert.equal((page.match(/history-current">сейчас/g)||[]).length,2,'the current prediction and the event that applied the current rating are marked');
- assert.match(page,/<time datetime="2026-09-05">5 сент\. 2026 г?\.?<\/time>/,'a Diary day is shown as that calendar day');
- assert.match(plain,/Diary Letterboxd · дата просмотра 5 сент\. 2026/,'a Diary-dated rating observation shows the watched day, not 02:00 Madrid');
+ assert.match(page,/<time datetime="2026-09-05">5 сент\. <small>2026<\/small><\/time>/,'a Diary day is shown as that calendar day');
+ assert.doesNotMatch(plain,/Оценка 4\.0/,'the rating this very Diary entry produced shares its line');
  assert.doesNotMatch(plain,/5 сент\. 2026( г\.)?,? 0[12]:00/,'no invented time of day');
- assert.match(plain,/оценки в записях: 3\.5, 5\.0 · пересмотров 1/,'several viewings of one day stay one event with their ratings');
- assert.match(plain,/оценка в записи: 2\.0 · пересмотр: неизвестно/);assert.match(plain,/Изменения записи: оценка: 3\.5 → 4\.0/);
- assert.match(plain,/Оценка 4\.5 · вручную/,'the summary rating is the rating observation, never a rating at a Diary entry');
- assert.match(plain,/Diary 4\+ просмотра · последний 25 сент\. 2026 г?\.? ?· пересмотров 1\+/);
+ assert.match(plain,/оценки в записях: 3\.5, 5\.0 Diary Letterboxd · пересмотров 1/,'several viewings of one day stay one event with their ratings');
+ assert.match(plain,/оценка в записи 2\.0 Diary Letterboxd · пересмотр: неизвестно/);assert.match(plain,/Изменения записи: оценка: 3\.5 → 4\.0/);
+ assert.match(plain,/Оценка 4\.5 было 4\.0 сейчас вручную/,'the current rating is the observation, never a rating at a Diary entry');
  assert.doesNotMatch(plain,/1\.0/,'a viewing of another lid with the same slug is never shown');
  assert.match(page,/data-history-action="close"/);
 }
@@ -92,24 +92,24 @@ run(`filmHistoryAction('close')`);assert.match(html(),/data-history-action="open
 
 // Through the TMDB id: the same Diary, no predictions stored under that id.
 await open('tmdb_501');
-assert.doesNotMatch(text(),/Прогноз \d/);assert.match(text(),/2 просмотра за день/);assert.match(text(),/Прогноз не сохранён/);
+assert.doesNotMatch(text(),/Прогноз \d/);assert.match(text(),/2 просмотра за день/);
 
 // Lids that disagree: no Diary, said so; the rating history stays.
 await open('dia-old');
-assert.match(text(),/Diary не показан: идентификаторы расходятся/);assert.doesNotMatch(text(),/просмотра за день/);assert.match(text(),/Оценка 4\.0 → 4\.5/);
+assert.match(text(),/Просмотры из Diary не показаны: идентификаторы расходятся/);assert.doesNotMatch(text(),/просмотра за день/);assert.match(text(),/Оценка 4\.5 было 4\.0/);assert.match(text(),/Оценка 4\.0 впервые замечена/,'without its Diary entry the observation keeps its own line');
 
 // A film without anything stored and without a Diary link: an empty, honest answer.
 await open('tmdb_777');
-assert.match(text(),/Событий в истории нет/);assert.match(text(),/Diary не привязан к фильму/);assert.match(text(),/Оценка наблюдений нет/);
+assert.match(text(),/Событий в истории нет/);assert.match(text(),/Diary не привязан к фильму/);assert.doesNotMatch(text(),/Прогноз \d|Оценка \d/);
 
 // Production today: no Diary history stored.
 {
  const saved=records.get('letterboxd/diary/history.json');records.delete('letterboxd/diary/history.json');
  await open('dia');
- assert.match(text(),/Diary история Diary не сохранена/);assert.doesNotMatch(text(),/просмотра за день/);
+ assert.match(text(),/История Diary не сохранена/);assert.doesNotMatch(text(),/просмотра за день/);
  set('letterboxd/diary/history.json','{broken');
  await open('dia');
- assert.match(text(),/Не удалось загрузить просмотры\./);assert.match(html(),/Повторить/);assert.match(text(),/история Diary не читается/);
+ assert.match(text(),/Не удалось загрузить просмотры\./);assert.match(html(),/Повторить/);
  set('letterboxd/diary/history.json',saved);
 }
 
@@ -119,9 +119,9 @@ assert.match(text(),/Событий в истории нет/);assert.match(text
  set('enrichment/films/long/predictions.json',{current:{filmId:'long',predictedRating:4,generatedAt:d(15)},history});
  await open('long');
  assert.match(html(),/<details class="history-earlier"><summary>Ранние события · 4<\/summary>/);
+ assert.ok(html().indexOf('Ранние события')>html().indexOf('<ol class="history-list">'),'the older events are folded under the newest');order('15 сент.','11 сент.','Ранние события','1 сент.');
  assert.equal((html().match(/<li class="history-event/g)||[]).length,12,'every event is rendered');
- assert.match(html(),/<ol class="history-list" start="5">/);
-}
+ }
 
 // Paging: a change between pages restarts from the first page and never mixes versions or duplicates events.
 {
@@ -135,7 +135,7 @@ assert.match(text(),/Событий в истории нет/);assert.match(text
   return respond(200,body([event('b',d(2),2),event('c',d(3),3)],null,{partial:true}));};
  requests.length=0;await open('dia');
  assert.deepEqual(requests,['/api/enrichment/history?filmId=dia&limit=100','/api/enrichment/history?filmId=dia&limit=100&cursor=2.x','/api/enrichment/history?filmId=dia&limit=100','/api/enrichment/history?filmId=dia&limit=100&cursor=2.y']);
- order('Прогноз 1.0','Прогноз 2.0','Прогноз 3.0');assert.equal((html().match(/Прогноз 2\.0/g)||[]).length,1,'an event repeated across pages is shown once');
+ order('Прогноз 3.0','Прогноз 2.0','Прогноз 1.0');assert.equal((text().match(/Прогноз 2\.0/g)||[]).length,1,'an event repeated across pages is shown once');
  assert.doesNotMatch(text(),/История неполная|Не удалось/,'a partial page without a failed source says nothing more');
  // A history that keeps changing gives up with an explicit message.
  scripted=url=>url.includes('cursor=')?respond(409,{error:'history_changed'}):respond(200,body([event('a',d(1),1)],'1.z'));
@@ -153,7 +153,7 @@ assert.match(text(),/Событий в истории нет/);assert.match(text
  const rating={status:'present',values:[{value:4.5,provenance:{source:'owner',observedAt:d(22),observationId:'o2'}}]};
  const envelope=(prediction,events)=>respond(200,{contract:'film-history-aggregate-v1',identity:{verdict:'found'},history:{status:'partial',reason:'version_unverified',current:{prediction,rating},partial:true,notes:[],events,page:{nextCursor:null},sources:{diaryHistory:['recorded']}}});
  scripted=()=>envelope(agree,[{type:'prediction',at:d(20),position:'current',predictedRating:4,identity:'letterboxd:dia|prediction|current|0',storageId:'letterboxd:dia',version:{status:'missing'},missingFields:[]},{type:'rating',kind:'changed',value:4.5,previous:{value:4},observationId:'o2',identity:'fact|rating|o2',source:'owner',at:d(22)},{type:'diary_viewing',at:'2026-09-05',atPrecision:'day',watchedDate:'2026-09-05',viewings:1,viewingsCertain:true,rewatch:false,identity:'diary|1',ratingAtEntry:4}]);
- await open('dia');assert.match(text(),/Прогноз 4\.0/);assert.doesNotMatch(text(),/letterboxd:dia/,'a storage id never reaches the page');assert.match(text(),/4\.5 · вручную/);assert.match(html(),/history-current">сейчас/);assert.match(text(),/1\+ просмотр/,'a partial page does not claim an exact Diary count');
+ await open('dia');assert.match(text(),/Прогноз 4\.0/);assert.doesNotMatch(text(),/letterboxd:dia/,'a storage id never reaches the page');assert.match(text(),/Оценка 4\.5 было 4\.0/);assert.match(html(),/history-current">сейчас/);
  const partialPrediction={status:'partial',values:[{storageId:'<lid>',value:{predictedRating:4,probability4Plus:.5,confidence:'high'}}]};
  scripted=()=>envelope(partialPrediction,[{type:'prediction',position:'current',predictedRating:4,identity:'p',storageId:'<lid>',at:d(20),version:{status:'none'},missingFields:[]}]);
  await open('dia');assert.match(text(),/не полностью подтверждён/);assert.equal((html().match(/history-current">сейчас/g)||[]).length,0,'partial evidence is not marked current');assert.doesNotMatch(html(),/<lid>|&lt;lid&gt;/);
@@ -161,7 +161,8 @@ assert.match(text(),/Событий в истории нет/);assert.match(text
  await open('dia');assert.match(text(),/Не удалось загрузить историю|Часть истории не загрузилась/);assert.doesNotMatch(text(),/Событий в истории нет/);
  const split={status:'conflict',values:[{storageId:'letterboxd:dia',value:{predictedRating:4,probability4Plus:.5,confidence:'high'}},{storageId:'tmdb:501',value:{predictedRating:4,probability4Plus:.2,confidence:'low'}}]};
  scripted=()=>envelope(split,[{type:'prediction',position:'current',predictedRating:4,identity:'a',storageId:'letterboxd:dia',at:d(20),version:{status:'none'},missingFields:[]},{type:'prediction',position:'current',predictedRating:4,identity:'b',storageId:'tmdb:501',at:d(21),version:{status:'none'},missingFields:[]}]);
- await open('dia');assert.match(text(),/конфликт:/);assert.match(text(),/шанс 50%/);assert.match(text(),/шанс 20%/);assert.equal((html().match(/history-current">сейчас/g)||[]).length,0,'a conflict marks no winner');
+ await open('dia');assert.equal((html().match(/history-current">два действующих/g)||[]).length,2,'both current predictions are marked');assert.equal((html().match(/history-current">сейчас/g)||[]).length,0,'a conflict marks no winner');assert.doesNotMatch(text(),/расходятся/,'each value has its own event');
+ scripted=()=>envelope(split,[]);await open('dia');assert.match(text(),/Действующие прогнозы расходятся: 4\.0 шанс 50% уверенность высокая · 4\.0 шанс 20% уверенность низкая/,'values without an event are listed');
  scripted=()=>respond(200,{contract:'film-history-aggregate-v1',identity:{verdict:'found'},history:{status:'unavailable',reason:'history_source_over_cap',token:null,tokenStatus:'unavailable'}});
  await open('dia');assert.match(text(),/Не удалось загрузить историю/);assert.doesNotMatch(text(),/Событий в истории нет/);
  let kept=0;scripted=url=>{kept++;return url.includes('cursor=')?respond(200,{contract:'film-history-aggregate-v1',history:{status:'unavailable',reason:'budget_exceeded'}}):respond(200,{contract:'film-history-aggregate-v1',history:{status:'partial',current:{prediction:{status:'absent',values:[]},rating:{status:'unknown',values:[]}},events:[{type:'prediction',position:'history',predictedRating:1,identity:'only',at:d(1),version:{status:'none'},missingFields:[]}],page:{nextCursor:'h1.next'},notes:[]}})};
@@ -192,24 +193,24 @@ assert.match(text(),/Событий в истории нет/);assert.match(text
  run(`films.push({id:'leg',title:'Легаси',genres:[],directors:[],actors:[],shows:[]})`);
  requests.length=0;await open('leg');
  assert.deepEqual(requests,['/api/catalog/film-id/leg?sections=watchlist,availability,personal,predictions','/api/enrichment/history?filmId=leg&limit=100']);
- order('Зафиксирована оценка 4.0 (ранее данных не было)','Повторно зафиксирована оценка 4.0','Оценка 4.0 → 4.5','При проверке оценка не обнаружена (ранее 4.5)','При проверке оценка не зафиксирована');
+ order('При проверке оценка не зафиксирована','При проверке оценка не обнаружена (ранее 4.5)','Оценка 4.0 → 4.5','Повторно зафиксирована оценка 4.0','Зафиксирована оценка 4.0 (ранее данных не было)');
  const plain=text(),page=html();
  assert.equal((page.match(/<li class="history-event history-legacy_rating/g)||[]).length,5,'every legacy entry of the film stays an event, never another film');
  assert.equal((plain.match(/старый журнал наблюдений · список фильмов Letterboxd/g)||[]).length,4);assert.match(plain,/старый журнал наблюдений · страница фильма Letterboxd/);
- assert.match(page,/<time datetime="2026-10-12T14:59:00\.000Z">/,'the null/null check keeps its time');
+ assert.match(page,/<time datetime="2026-10-12T14:59:00\.000Z" title="12 окт\. 2026[^"]*16:59">/,'the null/null check keeps its time');
  assert.doesNotMatch(plain,/без оценки → без оценки|без оценки →|→ без оценки/,'no arrow between missing values');
  assert.equal((plain.match(/→/g)||[]).length,1,'an arrow only for a real change');
  const legacyText=(page.match(/<li class="history-event history-legacy_rating[\s\S]*?<\/li>/g)||[]).join(' ');
  assert.doesNotMatch(legacyText,/удален|не смотрел/i,'a missing rating is never called removed or unwatched');assert.doesNotMatch(page,/tester/,'no account URL');
- assert.match(plain,/Оценка наблюдений нет/,'a legacy entry never becomes the current rating');assert.match(plain,/Diary записей нет/);
- assert.doesNotMatch(page,/history-current">сейчас/,'no legacy entry is marked current');
+ 
+ assert.doesNotMatch(page,/history-current">сейчас/,'a legacy entry never becomes the current rating');
 }
 // The legacy log of the earlier films is still read; `dia` keeps its real current rating and Diary next to legacy entries.
 {
  set('enrichment/diagnostics/rating-observations.json',[{filmId:'dia',before:null,after:null,observedAt:d(10),source:'letterboxd_public_films'}]);
  await open('dia');
- order('Оценка 4.0 впервые замечена','При проверке оценка не зафиксирована','Прогноз 4.0');
- assert.match(text(),/Оценка 4\.5 · вручную/);assert.match(text(),/Diary 4\+ просмотра/);
+ order('Прогноз 4.0','При проверке оценка не зафиксирована','моя оценка 4.0 впервые замечена');
+ assert.match(text(),/Оценка 4\.5 было 4\.0 сейчас/);
 }
 
 // AIR-651: the Personal part (ratings, legacy log, Diary) and the Predictions part are read independently. A withdrawn part is named in plain Russian, the other one stays, the summary of the withdrawn part is
@@ -224,34 +225,33 @@ assert.match(text(),/Событий в истории нет/);assert.match(text
  const none=reason=>({status:'unknown',reason,values:[]});
  const answer=history=>()=>respond(200,{contract:'film-history-aggregate/v1',identity:{verdict:'found'},history:{status:'partial',partial:true,notes:[],page:{nextCursor:null},sources:{diaryHistory:['recorded']},...history}});
  const show=async history=>{scripted=answer(history);await open('dia');const plain=text();assert.doesNotMatch(plain,rawCode);assert.doesNotMatch(plain,formal);return plain;};
- const summary=()=>/<dl class="history-summary">[\s\S]*?<\/dl>/.exec(html())[0];
 
  const complete=await show({status:'present',partial:false,current:{prediction,rating},events:[viewing,forecast,rated]});
- assert.doesNotMatch(complete,/История неполная|не прочитан|Не удалось|неизвестно/);assert.match(complete,/шанс 70% уверенность высокая/,'the confidence is Russian in the summary too');
+ assert.doesNotMatch(complete,/История неполная|не прочитан|Не удалось|неизвестно/);assert.doesNotMatch(complete,/high|medium/,'the confidence is never shown as a code');
  // The film_id route names a Personal part that was read: nothing is withdrawn.
  assert.doesNotMatch(await show({status:'present',partial:false,personal:{status:'read'},current:{prediction,rating},events:[forecast,rated]}),/Не удалось/);
 
  for(const reason of ['ratings_held','stage_not_open','marker_generation_mismatch','personal_unavailable','ratings_unavailable','ratings_document_malformed','history_source_unavailable','history_source_over_cap','generation_moved','a_reason_of_tomorrow']){
   const plain=await show({reason,personal:{status:'unavailable',reason},current:{prediction:{...prediction,status:'partial'},rating:none(reason)},events:[forecast],sources:{diaryHistory:[]},notes:['coverage_incomplete']});
   assert.match(plain,/Не удалось загрузить оценки и просмотры\./,reason);assert.match(html(),/Повторить/);
-  assert.match(plain,/Прогноз 4\.0/);assert.match(summary(),/<dt>Оценка<\/dt><dd>неизвестно/);assert.match(summary(),/<dt>Diary<\/dt><dd>неизвестно/);assert.match(summary(),/<dt>Прогноз<\/dt><dd>4\.0/);
+  assert.match(plain,/Прогноз 4\.0/);
   assert.doesNotMatch(plain,negative,reason+': a withdrawn part is not a negative fact');
  }
  for(const reason of ['prediction_unavailable','history_source_unavailable','history_source_over_cap','a_reason_of_tomorrow']){
   const plain=await show({reason,predictions:{status:'unavailable',reason},current:{prediction:none(reason),rating},events:[viewing,rated]});
   assert.match(plain,/Не удалось загрузить прогнозы\./,reason);assert.match(html(),/Повторить/);
-  assert.match(summary(),/<dt>Прогноз<\/dt><dd>неизвестно/);assert.match(summary(),/<dt>Оценка<\/dt><dd>4\.5/);assert.match(summary(),/<dt>Diary<\/dt><dd>1\+ просмотр/);
+  assert.match(plain,/Оценка 4\.5/);assert.match(plain,/▶ Просмотр/);
   assert.doesNotMatch(plain,negative,reason);
  }
  // A Film without a storage alias: its ratings are read, its predictions cannot be; that is not a momentary failure and the Diary was not read.
  {
   const plain=await show({reason:'no_authorized_alias',predictions:{status:'unknown',reason:'no_authorized_alias'},current:{prediction:none('no_authorized_alias'),rating},events:[rated],sources:{diaryHistory:[]}});
-  assert.doesNotMatch(plain,/Не удалось/,'nothing to retry');assert.match(summary(),/<dt>Прогноз<\/dt><dd>неизвестно/);assert.doesNotMatch(plain,negative);
+  assert.doesNotMatch(plain,/Не удалось/,'nothing to retry');assert.match(plain,/Прогнозы неизвестны/);assert.doesNotMatch(plain,negative);
  }
  // The other part holds nothing: it is not called shown.
  {
   const plain=await show({reason:'ratings_held',personal:{status:'unavailable',reason:'ratings_held'},current:{prediction:{status:'absent',values:[]},rating:none('ratings_held')},events:[],sources:{diaryHistory:[]}});
-  assert.match(plain,/Не удалось загрузить оценки и просмотры\./);assert.doesNotMatch(plain,/прогнозы показаны|Событий в истории нет/);assert.match(summary(),/<dt>Прогноз<\/dt><dd>не сохранён/,'a proved absence of the part that was read stays an absence');
+  assert.match(plain,/Не удалось загрузить оценки и просмотры\./);assert.doesNotMatch(plain,/прогнозы показаны|Событий в истории нет/);
  }
  // Both parts withdrawn, or any typed refusal: one short message with a retry; no reason code reaches the page.
  for(const reason of ['prediction_unavailable','ratings_held','generation_moved','a_reason_of_tomorrow',undefined]){
@@ -280,6 +280,21 @@ scripted=()=>respondPartial({status:'partial',reason:'coverage_incomplete',curre
 await open('dia');assert.match(text(),/Показаны не все записи/);assert.doesNotMatch(text(),/наблюдений нет|не сохран/);
 scripted=()=>respondPartial({status:'partial',reason:'diary_coverage_partial',current:{prediction:{status:'absent',values:[]},rating:{status:'absent',values:[]}},events:[],page:{nextCursor:null},notes:[]});
 await open('dia');assert.doesNotMatch(text(),/не сохран|наблюдений нет|записей нет|Не удалось|Повторить|не все записи/);
+scripted=null;
+
+// A viewing and a rating share a line only when the observation names that very entry, with its one rating on its watched day.
+{
+ const viewing={type:'diary_viewing',at:'2026-09-05',atPrecision:'day',watchedDate:'2026-09-05',sourceKey:'viewing:1',viewings:1,viewingsCertain:true,rewatch:false,ratingAtEntry:4,identity:'v'};
+ const rating={type:'rating',kind:'changed',value:4,previous:{value:4.5},source:'letterboxd_diary',sourceRef:'diary:viewing:1',observedAt:'2026-09-05T00:00:00.000Z',observationId:'o',identity:'r'};
+ const rows=(v,r)=>{ui.rowsSeed=[v,r];return run('historyRows(rowsSeed).length');};
+ assert.equal(rows(viewing,rating),1);
+ for(const change of [{sourceRef:'diary:viewing:2'},{source:'owner'},{value:5},{observedAt:'2026-09-06T00:00:00.000Z'},{kind:'rolled_back'}])assert.equal(rows(viewing,{...rating,...change}),2,JSON.stringify(change));
+ assert.equal(rows({...viewing,viewings:2,ratingAtEntry:null},rating),2,'several viewings of a day are not one rating');
+}
+
+// Events without a time are never shown as the newest ones.
+scripted=()=>respondPartial({status:'present',current:{prediction:{status:'absent',values:[]},rating:{status:'absent',values:[]}},events:[{type:'rating',kind:'changed',value:4,previous:{value:5},source:'owner',at:'2026-09-01T00:00:00.000Z',observationId:'a',identity:'dated'},{type:'diary_viewing',at:null,atPrecision:'day',watchedDate:null,viewings:1,viewingsCertain:true,rewatch:false,ratingAtEntry:4,identity:'undated'}],page:{nextCursor:null},notes:[]});
+await open('dia');assert.ok(text().indexOf('дата неизвестна')>text().indexOf('Оценка 5'),'the undated event follows the dated one');
 scripted=null;
 
 // An id the API would refuse: no request, a plain message.
