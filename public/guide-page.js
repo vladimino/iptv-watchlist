@@ -104,6 +104,8 @@ const GuidePage = (() => {
   const HORIZON = 'Дальше суток в программе только фильмы из Watchlist: другие фильмы пока известны лишь на сутки после обновления программы';
   const PARTIAL = new Set(['replay_not_complete', 'reference_less_run', 'unbound_rows', 'stale_binding', 'identity_fanout', 'channel_catalog_unavailable']);
   const CATEGORY_KEY = 'guide.categories', CHANNEL_KEY = 'guide.channel', FILTER_KEY = 'guide.filters', NONE = '';
+  // ADR 0294: the owner's favourite channels. «Избранное» is a tree category under this key; FAVOURITE is also the row mark.
+  const FAVOURITES_URL = '/api/channel-favourites', FAVOURITES_CONTRACT = 'channel-favourites/1', FAVOURITE = '@favourites';
   const FILTERS = [['watchlist', 'В Watchlist'], ['watched', 'Просмотрено']], CHOICES = [['all', 'Все'], ['yes', 'Да'], ['no', 'Нет']];
   const escape = value => String(value).replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
   const madrid = (ms, options) => new Intl.DateTimeFormat('ru', {timeZone: 'Europe/Madrid', ...options}).format(new Date(ms));
@@ -124,6 +126,8 @@ const GuidePage = (() => {
   let filters = {watchlist: 'all', watched: 'all'}, picked = false, openSelected = false;
   const expanded = new Set();
   let timer = null, saveTimer = null, epochAsked = null, listening = false;
+  // ADR 0294: `favourites` is meaningful only while `favouritesState` is 'ready'. `choosing` is true while the default channel waits for the first answer.
+  let favourites = new Set(), favouritesState = 'loading', favouritesTurn = 0, saving = false, saveFailed = null, choosing = false;
 
   const now = () => Date.now();
   // With the filter on and the list not read, nothing is known about the shows: neither all of them nor none.
@@ -170,7 +174,7 @@ const GuidePage = (() => {
       } finally {
         indexPromise = null;
         // The channel changed while this read was in flight: ask again when the answer cannot name the new one.
-        if (active && !indexError && channel !== asked && !whole().length) readIndex();
+        if (active && !indexError && channel && channel !== asked && !whole().length) readIndex();
       }
     })();
     return indexPromise;
@@ -290,18 +294,100 @@ const GuidePage = (() => {
     for (const [, group] of drawn) group.channels.sort((a, b) => a.name.localeCompare(b.name, 'ru'));
     return drawn;
   }
-  // The feed always shows one channel (ADR 0288): without one in the address it is the last chosen, else the first of the first category.
+  const byName = (a, b) => a.name.localeCompare(b.name, 'ru');
+  // The first favourite that the category lists: with a show the filters leave (any show while they cannot be counted).
+  function firstFavourite() {
+    if (favouritesState !== 'ready') return null;
+    const all = M.alive(shows, now()), listed = new Set((gap() ? all : filtered(all)).map(show => show.channelId));
+    return (index?.channels || []).map(item => ({id: String(item.channelId), name: item.name || String(item.channelId)}))
+      .filter(item => favourites.has(item.id) && listed.has(item.id)).sort(byName)[0]?.id ?? null;
+  }
+  // The feed always shows one channel (ADR 0288): without one in the address it is the last chosen, else the first favourite (ADR 0294), else
+  // the first of the first category. That default waits for the favourites to be read or to fail, so a slow read cannot change what is remembered.
   // The choice is written into the address, so it is a permanent link and travels to a Film page and back.
   function chooseChannel() {
+    choosing = false;
     if (!index) return;
     const has = id => index.channels.some(item => String(item.channelId) === id);
     if (!channel || picked && !has(channel)) {
-      channel = groups()[0]?.[1].channels[0]?.id ?? null;
+      if (favouritesState === 'loading') {channel = null; choosing = true; return;}
+      channel = firstFavourite() ?? groups()[0]?.[1].channels[0]?.id ?? null;
       if (!channel) return;
       address();
     }
     if (has(channel)) store(CHANNEL_KEY, channel);
   }
+
+  // ADR 0294 decision 8: read on page load, on return to a visible tab and after each write. Only the latest read may answer, and none that a
+  // write has overtaken. Anything but the contract means unavailable, never «not a favourite».
+  async function readFavourites() {
+    const turn = ++favouritesTurn;
+    let next = null;
+    try {
+      const body = await getJson(FAVOURITES_URL);
+      if (body.contract === FAVOURITES_CONTRACT && Array.isArray(body.items) && body.items.every(item => typeof item?.channelId === 'string')) {
+        next = new Set(body.items.map(item => item.channelId));
+      }
+    } catch {}
+    if (turn !== favouritesTurn || saving) return;
+    favourites = next || new Set();
+    favouritesState = next ? 'ready' : 'unavailable';
+    if (saveFailed && next && next.has(saveFailed.channelId) === saveFailed.favourite) saveFailed = null;
+    onFavourites();
+  }
+  function onFavourites() {
+    if (!active) return;
+    if (choosing) {
+      chooseChannel();
+      view = restore ? restore.view : M.initialView(list(), now());
+      paint();
+      readCards();
+    } else paint();
+  }
+  async function toggleFavourite() {
+    if (saving || !channel) return;
+    if (favouritesState !== 'ready') {
+      if (favouritesState === 'unavailable') readFavourites();
+      return;
+    }
+    const channelId = channel, favourite = !favourites.has(channelId);
+    const set = on => {favourites = new Set(favourites); if (on) favourites.add(channelId); else favourites.delete(channelId);};
+    saving = true;
+    saveFailed = null;
+    favouritesTurn++;
+    set(favourite);
+    paint();
+    let saved = false;
+    try {
+      const response = await fetch(FAVOURITES_URL, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({channelId, favourite})});
+      saved = response.ok;
+    } catch {}
+    saving = false;
+    if (!saved) {set(!favourite); saveFailed = {channelId, favourite};}
+    if (active) paint();
+    await readFavourites();
+  }
+  // The one control of the relation, beside the channel name. A channel the index cannot name has it only while it is a favourite, so it can
+  // be removed.
+  function paintStar(named) {
+    const star = $('.guide-star'), note = $('.guide-star-note');
+    const ready = favouritesState === 'ready', on = ready && favourites.has(channel);
+    const shown = !!(channel && index && (named || on));
+    star.hidden = !shown;
+    const reason = ready ? '' : favouritesState === 'loading' ? 'Избранное загружается' : 'Избранное сейчас недоступно';
+    const label = reason || (on ? 'Убрать из избранного' : 'В избранное');
+    star.textContent = on ? '★' : '☆';
+    star.title = label;
+    star.setAttribute('aria-label', label);
+    if (ready) star.setAttribute('aria-pressed', String(on)); else star.removeAttribute('aria-pressed');
+    // aria-disabled, not disabled: a disabled button drops keyboard focus while its write is running.
+    star.setAttribute('aria-disabled', String(!ready || saving));
+    star.setAttribute('aria-busy', String(saving));
+    const message = !shown ? '' : reason || (saveFailed?.channelId === channel ? 'Не удалось сохранить. Нажми на звезду ещё раз.' : '');
+    note.textContent = message;
+    note.hidden = !message;
+  }
+
   function address() {
     if (window.location.pathname.replace(/\/+$/, '') !== '/guide') return;
     const url = new URL(window.location.href);
@@ -326,23 +412,34 @@ const GuidePage = (() => {
     // The category of the selected channel is open when the screen opens or the channel changes; after that the owner's choice holds.
     if (openSelected && selected !== undefined) {openSelected = false; saved[selected] = true; store(CATEGORY_KEY, JSON.stringify(saved));}
     const open = key => query ? true : saved[key] ?? key === selected;
-    const button = item => `<button type="button" class="guide-ch" data-guide-channel="${escape(item.id)}" aria-pressed="${item.id === channel}"><span>${escape(item.name)}</span><span class="guide-count">${count(counts.get(item.id) || 0)}</span></button>`;
+    const button = (item, group) => `<button type="button" class="guide-ch" data-guide-channel="${escape(item.id)}"${group === FAVOURITE ? ' data-guide-in="favourites"' : ''} aria-pressed="${item.id === channel}"><span>${escape(item.name)}</span><span class="guide-count">${count(counts.get(item.id) || 0)}</span></button>`;
     const info = channel ? channelInfo(channel) : null;
     // The total under the filters: a header, not a control.
     let html = `<div class="guide-all"><span>Все каналы</span><span class="guide-count">${index ? count(counted.length) : ''}</span></div>`;
     // A permanent link to a channel without a show keeps the selection visible.
     if (channel && index && !index.channels.some(item => String(item.channelId) === channel)) html += button({id: channel, name: info.name});
-    for (const [key, group] of drawn) {
-      const matches = query ? group.channels.filter(item => item.name.toLocaleLowerCase('ru').includes(query)) : group.channels;
-      if (!matches.length) continue;
-      const total = group.channels.reduce((sum, item) => sum + (counts.get(item.id) || 0), 0);
-      html += `<div class="guide-group">${head(`data-guide-category="${escape(key)}"`, open(key), group.name, count(total), key === selected)}`
-        + `${open(key) ? `<div class="guide-group-channels">${matches.map(button).join('')}</div>` : ''}</div>`;
+    const group = (key, name, channels, isOpen, current) => {
+      const matches = query ? channels.filter(item => item.name.toLocaleLowerCase('ru').includes(query)) : channels;
+      if (!matches.length) return '';
+      const total = channels.reduce((sum, item) => sum + (counts.get(item.id) || 0), 0);
+      return `<div class="guide-group">${head(`data-guide-category="${escape(key)}"`, isOpen, name, count(total), current)}`
+        + `${isOpen ? `<div class="guide-group-channels">${matches.map(item => button(item, key)).join('')}</div>` : ''}</div>`;
+    };
+    // ADR 0294: «Избранное» repeats favourite channels first; they stay in their own categories and «Все каналы» counts each show once.
+    if (favouritesState === 'ready') {
+      const chosen = all.flatMap(([, item]) => item.channels).filter(item => favourites.has(item.id) && listedChannel(item));
+      // A selected favourite that the index does not list stays listed, so both of its rows agree.
+      if (channel && index && favourites.has(channel) && !chosen.some(item => item.id === channel)) chosen.push({id: channel, name: info.name});
+      chosen.sort(byName);
+      html += group(FAVOURITE, 'Избранное', chosen, query ? true : saved[FAVOURITE] ?? true, chosen.some(item => item.id === channel));
     }
+    for (const [key, item] of drawn) html += group(key, item.name, item.channels, open(key), key === selected);
     const node = $('.guide-channels');
     if (node.guideHtml !== html) {
       const focused = node.contains(document.activeElement) ? document.activeElement : null;
-      const selector = focused && ['data-guide-category', 'data-guide-channel'].map(name => focused.hasAttribute(name) ? `[${name}="${CSS.escape(focused.getAttribute(name))}"]` : null).find(Boolean);
+      let selector = focused && ['data-guide-category', 'data-guide-channel'].map(name => focused.hasAttribute(name) ? `[${name}="${CSS.escape(focused.getAttribute(name))}"]` : null).find(Boolean);
+      // A favourite has two rows: the focus stays in the one it was in.
+      if (selector && focused.hasAttribute('data-guide-channel')) selector += focused.hasAttribute('data-guide-in') ? '[data-guide-in]' : ':not([data-guide-in])';
       node.innerHTML = html;
       node.guideHtml = html;
       if (selector) node.querySelector(selector)?.focus({preventScroll: true});
@@ -354,6 +451,7 @@ const GuidePage = (() => {
       || (String(index.selected?.channelId) === channel ? index.selected.name : '')) || '' : '';
     if (title.textContent !== named) title.textContent = named;
     title.hidden = !named;
+    paintStar(named);
     paintFilters();
     const toggle = $('.guide-toggle');
     toggle.setAttribute('aria-expanded', String(panelOpen));
@@ -410,7 +508,7 @@ const GuidePage = (() => {
   const more = (key, name, text) => block(key, `<div class="guide-more"><button type="button" class="catalog-button" ${name}>${text}</button></div>`);
   function feedBlocks() {
     if (unavailable) return [block('failed', '<div class="guide-empty"><p>Программу сейчас прочитать не удалось</p><button type="button" class="catalog-button" data-guide-retry>Повторить</button></div>')];
-    if (!index) return Array.from({length: 3}, (_, i) => block('skeleton' + i, '<div class="movie-card guide-skeleton" aria-hidden="true"></div>'));
+    if (!index || choosing) return Array.from({length: 3}, (_, i) => block('skeleton' + i, '<div class="movie-card guide-skeleton" aria-hidden="true"></div>'));
     const current = list(), {from, to} = M.range(current, view), time = now();
     const blocks = status(), warning = hooks.warning?.();
     if (warning) blocks.push(block('warning', `<p class="guide-note guide-warning" role="alert">${escape(warning)}</p>`));
@@ -462,7 +560,7 @@ const GuidePage = (() => {
     paintWindow();
     reconcile($('.guide-feed'), feedBlocks());
     dress();
-    if (restore && index && !gap()) {
+    if (restore && index && !gap() && !choosing) {
       if (restore.anchor) place(restore.anchor);
       // Repeated while the cards arrive and change the heights above.
       if (!requested.size && list().slice(...Object.values(M.range(list(), view))).every(show => cards.has(show.filmId))) restore = null;
@@ -496,7 +594,7 @@ const GuidePage = (() => {
   // The view and the first visible show live in the history entry, so Back and a reload return to them.
   function save() {
     clearTimeout(saveTimer);
-    if (!active || !index || restore || gap() || window.location.pathname.replace(/\/+$/, '') !== '/guide') return;
+    if (!active || !index || restore || choosing || gap() || window.location.pathname.replace(/\/+$/, '') !== '/guide') return;
     window.history.replaceState({...window.history.state, guide: {view, anchor: view ? anchorCard() : null, filters}}, '', window.location.href);
   }
 
@@ -516,6 +614,7 @@ const GuidePage = (() => {
       if (id !== channel) hooks.select(id); else paint();
       return;
     }
+    if (target.closest?.('[data-guide-favourite]')) {toggleFavourite(); return;}
     if (target.closest?.('.guide-toggle')) {panelOpen = !panelOpen; paintChannels(); return;}
     const category = target.closest?.('[data-guide-category]');
     if (category) {
@@ -615,7 +714,7 @@ const GuidePage = (() => {
     root.innerHTML = '<div class="guide-workspace"><button type="button" class="guide-toggle" aria-expanded="false" aria-controls="guide-side"><span></span> · фильтры</button>'
       + '<aside class="guide-side" id="guide-side" aria-label="Каналы и фильтры"><input type="search" class="facet-search guide-search" placeholder="Найти канал" aria-label="Найти канал">'
       + FILTERS.map(([name, label]) => filterRow(name, label, CHOICES)).join('') + filterRow('anticipated', 'Особо жду', CHOICES.slice(0, 2)) + '<div class="guide-channels"></div></aside>'
-      + '<div class="guide-main"><div class="guide-heading"><h1>Программа</h1><span class="guide-window"></span></div><h2 class="guide-channel-name"></h2><section class="guide-feed" aria-label="Показы"></section></div></div>';
+      + '<div class="guide-main"><div class="guide-heading"><h1>Программа</h1><span class="guide-window"></span></div><div class="guide-channel-head"><h2 class="guide-channel-name"></h2><button type="button" class="guide-star" data-guide-favourite hidden></button><small class="guide-star-note" role="status" hidden></small></div><section class="guide-feed" aria-label="Показы"></section></div></div>';
     root.querySelector('.guide-search').addEventListener('input', event => {search = event.target.value; paintChannels();});
     root.addEventListener('click', onClick);
   }
@@ -625,7 +724,7 @@ const GuidePage = (() => {
     if (typeof onAnticipatedChange === 'function') onAnticipatedChange(onAnticipated);
     document.addEventListener('visibilitychange', () => {
       if (!active) return;
-      if (document.hidden) save(); else refresh();
+      if (document.hidden) save(); else {refresh(); readFavourites();}
     });
     window.addEventListener('pagehide', save);
     window.addEventListener('scroll', () => {
@@ -664,6 +763,7 @@ const GuidePage = (() => {
     paint();
     const empty = index && channel && !whole().length;
     // A history navigation to a channel without a show reads the index again, as does a name the index in memory does not hold.
+    readFavourites();
     if (!index || empty && (options.navigation === 'pop' || String(index.selected?.channelId ?? '') !== channel)) readIndex();
     else readCards();
   }
