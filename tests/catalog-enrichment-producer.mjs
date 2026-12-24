@@ -62,12 +62,12 @@ const filmJson=file=>JSON.parse(rows(file,`SELECT film_json AS j FROM catalog_en
  assert.equal(up.calls.length,4,'boxd.it + the film page, TMDB, Wikidata: at most four requests for the acquisition');
  assert.deepEqual(meta(w.file),{year:1999,runtime:136,synopsis:'tm synopsis',poster:'https://image.tmdb.org/t/p/w500/ru.jpg',url:'https://letterboxd.com/film/the-matrix/',genres_json:'["Sci-Fi"]'},'Letterboxd fills every blank core field first (the fixed provider order), EXCEPT the synopsis and the poster: a verified Russian TMDB value outranks the assumed-English synopsis and the unlabelled poster of Letterboxd on a blank field (ADR 0224)');
  assert.deepEqual(loc(w.file),[{source:'tmdb',value:'Матрица'}],'the tmdb source writes its own row from its own response; wikidata has none, letterboxd has no Russian title');
- assert.deepEqual(credits(w.file).map(c=>c.person_id),['person:actor/neo','person:actor/trinity','person:director/lana'],'credits come from ONE namespace, the Letterboxd one; no TMDB persons are added');
- assert.equal(rows(file0(w),"SELECT COUNT(*) AS n FROM person WHERE id LIKE 'person:tmdb_%'")[0].n,0);
+ assert.deepEqual(credits(w.file).map(c=>c.person_id),['person:tmdb_actor/11','person:tmdb_director/12'],'credits come from ONE namespace, the TMDB one (ADR 0269 amendment 2026-12-24); no Letterboxd persons are added');
+ assert.equal(rows(file0(w),"SELECT COUNT(*) AS n FROM person WHERE id NOT LIKE 'person:tmdb_%'")[0].n,0);
  const st=states(w.file);
  assert.equal(st['core:letterboxd:0'],'complete');assert.equal(st['core:tmdb:0'],'complete');
  assert.equal(st['localization:tmdb:0'],'complete');assert.equal(st['localization:wikidata:0'],'complete_with_gaps');assert.equal(st['localization:letterboxd:0'],'not_applicable','a source with no typed title coverage is neither a failure nor a verified absence');
- assert.equal(st['credits:letterboxd:0'],'complete');
+ assert.equal(st['credits:tmdb:0'],'complete');assert.equal(st['credits:letterboxd:0'],'not_applicable');
  assert.equal(filmJson(w.file).agreedAnchorDigest,filmJson(w.file).anchorDigest,'the agreement is recorded for the exact anchors');
  assert.ok(rows(w.file,`SELECT metadata_at FROM film_sync_state WHERE film_id='${FILM}'`)[0].metadata_at,'metadata_at is set only when every core field is non-blank');
  const idle=await step(w,up,at(12));
@@ -164,7 +164,7 @@ function file0(w){return w.file;}
  assert.equal((await step(none,upstream({}),at(11))).state,'not_active','no control row: dormant');
 }
 
-// ---- Letterboxd unavailable: TMDB waits for core and credits; its own localization row needs only its own anchor ----
+// ---- Letterboxd unavailable: TMDB waits for core; its credits (ADR 0269 amendment 2026-12-24) and its own localization row needs only its own anchor ----
 {
  const w=await world();
  await step(w,upstream({lb:'transport'}));
@@ -172,7 +172,7 @@ function file0(w){return w.file;}
  const result=await step(w,up,at(11));
  assert.equal(result.state,'done');assert.deepEqual(result.report.transport.map(t=>t.source),['letterboxd']);
  assert.equal(meta(w.file),null,'TMDB core waits for the earlier source');
- assert.deepEqual(credits(w.file),[],'credits wait for the agreement');
+ assert.deepEqual(credits(w.file).map(c=>c.person_id),['person:tmdb_actor/11','person:tmdb_director/12'],'TMDB credits do not wait for Letterboxd');
  assert.deepEqual(loc(w.file),[{source:'tmdb',value:'Матрица'}],'a source\'s own localization row needs only that source\'s anchor');
  const lbRow=PR.rowView(rows(w.file,"SELECT * FROM catalog_enrichment_state WHERE part='core' AND source='letterboxd'")[0]);
  assert.equal(lbRow.status,'due');assert.equal(lbRow.pendingSince,at(11),'pending_since is set by the first upstream transport outcome');assert.equal(lbRow.transportStreak,1);assert.equal(lbRow.failures,0,'transport consumes no failure');

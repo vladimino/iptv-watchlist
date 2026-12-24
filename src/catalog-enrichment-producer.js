@@ -259,10 +259,19 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
  const plans=Object.fromEntries(Plan.SOURCES.map(source=>[source,publishedPlan(source)]));
  // AIR-817 (ADR 0269 Decision 4): credit choice is LOCAL and made BEFORE any fetch. Mixed occupancy is visible, not a write freeze: applicable anchors and any published C1 expected set choose the source; extras of the other namespace stay. A single namespace whose source is not applicable still writes nothing. Only the credits rows of THIS step change; held and needs_attention rows are never rewritten; no row is created.
  const publishedSource=['letterboxd','tmdb'].find(source=>plans[source]&&applicable.includes(source))||null;
- const choice=Plan.creditSource(context.credits.map(item=>item.person_id),applicable,{publishedSource});
+ // ADR 0269 amendment 2026-12-24: Letterboxd is kept once it has ANSWERED with credits for this Film (a published plan, resumed without waiting; credits this producer wrote, also after a re-arm drops the plan; or settled rows), so it
+ // needs no refetch and the choice never moves back. A held row of a superseded anchor is no such evidence. A TMDB list verified empty hands the credits back to Letterboxd.
+ const lbRows=[...byKey.values()].filter(row=>row.part==='credits'&&row.source==='letterboxd'&&row.reason!=='superseded_plan');
+ const lbStored=applicable.includes('letterboxd')&&context.credits.some(item=>Plan.namespaceOf(item.person_id)==='letterboxd');
+ // a settled row with no stored Letterboxd credit (an empty list) is no answer
+ const lbSettled=row=>(lbStored&&['complete','complete_with_gaps'].includes(row.status)&&row.reason!=='credits_other_namespace')||(row.status==='due'&&row.reason==='name_link_pending');
+ const letterboxdKept=!lbRows.some(row=>row.status==='needs_attention')&&(!!plans.letterboxd||lbRows.some(row=>row.film?.wroteCredits)||(lbRows.length>0&&lbRows.every(lbSettled)));
+ const tmdbEmpty=[...byKey.values()].some(row=>row.part==='credits'&&row.source==='tmdb'&&row.status==='complete_with_gaps'&&row.reason==='tmdb_no_credits');
+ const choice=Plan.creditSource(context.credits.map(item=>item.person_id),applicable,{publishedSource,letterboxdKept,tmdbEmpty});
  let gapSettled=0;
  if(choice.source&&(!onlyParts||onlyParts.includes('credits'))){
-  const occupancy=[...byKey.values()].filter(row=>row.part==='credits'&&row.source===choice.source&&row.status==='complete_with_gaps'&&row.reason==='credits_other_namespace');
+  // A row the earlier preference typed `other_credit_source` reopens when its source is now the chosen one. No scan finds it: the Film is picked through its own due rows (for the earlier choice, the Letterboxd credits row).
+  const occupancy=[...byKey.values()].filter(row=>row.part==='credits'&&row.source===choice.source&&((row.status==='complete_with_gaps'&&row.reason==='credits_other_namespace')||(row.status==='not_applicable'&&['other_credit_source','credits_namespace_not_applicable'].includes(row.reason))));
   for(const row of occupancy){
    const next={...row,status:'due',reason:null,gaps:null,failures:0,transportStreak:0,pendingSince:null,retryAt:null,dueSince:now};
    await putRow(env,ctx,next,{expectEpoch:row.refreshEpoch});byKey.set(key(row),next);
@@ -292,20 +301,20 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
   }
  }
  report.gapSettled=gapSettled;
- // AIR-1013 (ADR 0276, and ADR 0283 for a Film admitted as TMDB TV): under Letterboxd credits on a Film with a trusted TMDB id the same step links the two sources' Persons, and needs BOTH complete lists. Unwritten credits are still completed from D1 alone;
+ // AIR-1013 (ADR 0276, and ADR 0283 for a Film admitted as TMDB TV): under Letterboxd credits, or TMDB credits on a Film that already stores Letterboxd ones, on a Film with a trusted TMDB id the same step links the two sources' Persons, and needs BOTH complete lists. Unwritten credits are still completed from D1 alone;
  // once the link of a plan is pending (`nameLink` of the Film row) its credits are all stored, and its rows are fetched again.
  let linking=false;
  // The link state of the Film, `{key, failures, transportStreak, pendingSince}` under `nameLink` of the Film row while the link is pending: one owner, so no other path that rewrites a credits row can reset or hide it.
  // what the TMDB list of the link answers for: the movie anchor, else the lone trusted TV id (never an enrichment source)
  let linkTarget=context.anchors.tmdb?{scheme:'tmdb',id:context.anchors.tmdb.value}:null;
  const linkKey=digestOfPlan=>digestOfPlan+'|'+(linkTarget?.scheme==='tmdb_tv'?'tv:':'')+linkTarget?.id;
- if(choice.source==='letterboxd'&&dueRows.some(row=>row.part==='credits'&&row.source==='letterboxd')){
+ if((choice.source==='letterboxd'||(choice.source==='tmdb'&&(lbStored||!!known.nameLink)&&applicable.includes('letterboxd')))&&dueRows.some(row=>row.part==='credits'&&row.source===choice.source)){
   if(!linkTarget){const tv=await readTvLinkAnchor(db(env),filmId);if(tv)linkTarget={scheme:'tmdb_tv',id:tv};}
   if(linkTarget){const schema=await readPersonSchema(env);linking=schema.verdict==='ready'&&schema.mode==='canonical';}
  }
  // AIR-1013: a plan persisted before the names were kept (two-element items) cannot name a Person, so it is replaced by a fresh fetch and never resumed.
  const namesKept=plan=>plan.rows.every(row=>row.expected.items.every(item=>item.length>2));
- const resumeRows=dueRows.filter(row=>row.part==='credits'&&plans[row.source]&&plans[row.source].rows.includes(row)&&namesKept(plans[row.source])&&!(linking&&row.source==='letterboxd'&&known.nameLink?.key===linkKey(plans[row.source].digest)));
+ const resumeRows=dueRows.filter(row=>row.part==='credits'&&plans[row.source]&&plans[row.source].rows.includes(row)&&namesKept(plans[row.source])&&!(linking&&known.nameLink?.key===linkKey(plans[row.source].digest)));
  const otherCreditRow=item=>item.part==='credits'&&choice.source&&item.source!==choice.source&&(['due','deferred_repair'].includes(item.status)||(item.status==='complete_with_gaps'&&item.reason==='credits_other_namespace'));
  const typeOtherCreditSource=async()=>{
   if(!(choice.source&&(!onlyParts||onlyParts.includes('credits'))))return;
@@ -317,10 +326,13 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
  if(!!context.anchors.letterboxd&&known.agreedAnchorDigest!==digest&&toFetch.includes('letterboxd')&&!toFetch.includes('tmdb')&&(!onlyParts||onlyParts.includes('core'))&&['due','deferred_repair'].includes(rowOf('core','tmdb')?.status)&&!rowOf('core','tmdb').failureClass)toFetch.push('tmdb');
  // A recorded Letterboxd agreement is required for credits writes. A published plan must not skip that check: without a fetch the gate stays closed, pending_since is never set, and the due credits rows remain immediately runnable.
  const agreementNeeded=!!context.anchors.letterboxd&&known.agreedAnchorDigest!==digest;
- if(agreementNeeded&&dueRows.some(row=>row.part==='credits')){
+ if(agreementNeeded&&choice.source==='letterboxd'&&dueRows.some(row=>row.part==='credits')){
   const lbBackoff=[...byKey.values()].some(row=>row.source==='letterboxd'&&row.part!=='film'&&row.retryAt&&row.retryAt>now);
   if(!lbBackoff&&!toFetch.includes('letterboxd'))toFetch.push('letterboxd');
  }
+ // TMDB credits beside stored Letterboxd ones ask the page too, for the link: its failure holds back no TMDB write.
+ const lbWaitUntil=[...byKey.values()].filter(row=>row.source==='letterboxd'&&row.part!=='film'&&row.retryAt&&row.retryAt>now).map(row=>row.retryAt).sort().pop()||null;
+ if(linking&&choice.source==='tmdb'&&!lbWaitUntil&&!toFetch.includes('letterboxd'))toFetch.push('letterboxd');
  if(!toFetch.length&&!resumeRows.length){
   await typeOtherCreditSource();
   return {state:'idle',gapSettled};
@@ -613,7 +625,8 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
  }
  progress.stage='credits';
  // ---- credits: one namespace per Film, the expected set paged into chunk rows, Persons first ----
- const creditsDue=dueRows.some(row=>row.part==='credits');
+ // only the chosen source's own due rows: a fetch made for another part never rewrites a held or settled credits plan because the other source's row is due
+ const creditsDue=dueRows.some(row=>row.part==='credits'&&row.source===choice.source);
  // a complete response whose credits section is unreadable is repairable too: it backs off and is rechecked, never read as "no credits"
  {const source=['letterboxd','tmdb'].find(name=>answers[name]?.status==='ok'&&answers[name].credits?.status==='unreadable');
   const row=source&&rowOf('credits',source);
@@ -637,11 +650,21 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
    expected={items:chunks.flatMap(chunk=>chunk.items),gaps:(planRows.find(row=>row.gaps)?.gaps)||[]};
    digestOfSet=plans[choice.source].digest;
   }
-  const lbOld=Plan.fallbackElapsed(pendingSince.letterboxd,now);
-  const gateOpen=!hasLb||agreed||(choice.source!=='letterboxd'&&lbOld);
+  // ADR 0269 amendment 2026-12-24: a TMDB list is fetched by the verified TMDB id and waits for no Letterboxd agreement; a known disagreement has already stopped the step.
+  const gateOpen=!hasLb||agreed||choice.source==='tmdb';
   if(expected&&gateOpen){
    // A verified empty expected set has no chunk slots, so the published-plan invariant total>=1 never holds and the due row would otherwise stay immediately runnable.
-   if(!expected.items.length){
+   if(!expected.items.length&&choice.source==='tmdb'&&hasLb){
+    // ADR 0269 amendment 2026-12-24: a verified empty TMDB list on a Film with Letterboxd is typed and hands the credits back to Letterboxd (its row reopens). An unreadable list is not this case: it stays repairable.
+    const current=await readRows(env,filmId);
+    // the reopened Letterboxd row waits out a backoff its other parts already hold, so the fallback asks no failing page early
+    const lbRetry=current.filter(item=>item.source==='letterboxd'&&item.part!=='film'&&item.retryAt>now).map(item=>item.retryAt).sort().pop()||null;
+    for(const row of current.filter(item=>item.part==='credits')){
+     if(row.source==='tmdb'&&['due','deferred_repair'].includes(row.status))await putRow(env,ctx,{...row,status:'complete_with_gaps',reason:'tmdb_no_credits',gaps:['tmdb_no_credits'],sourceVersion:creditsVersion??row.sourceVersion,failures:0,retryAt:null,pendingSince:null},{expectEpoch:row.refreshEpoch});
+     if(row.source==='letterboxd'&&row.reason==='other_credit_source')await putRow(env,ctx,{...row,status:'due',reason:null,failures:0,transportStreak:0,pendingSince:null,retryAt:lbRetry,dueSince:now},{expectEpoch:row.refreshEpoch});
+    }
+    report.gaps.push('tmdb_no_credits');
+   }else if(!expected.items.length){
     const gaps=(expected.gaps||[]).map(item=>item.gap||item);
     const status=gaps.length?'complete_with_gaps':'complete';
     for(const row of [...byKey.values()].filter(item=>item.part==='credits'&&item.source===choice.source&&['due','deferred_repair'].includes(item.status))){
@@ -727,13 +750,16 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
       const held=async()=>{const row=await one(db(env),'SELECT CASE WHEN '+lease.sql+' THEN 1 ELSE 0 END AS lease,CASE WHEN '+fence.sql+' THEN 1 ELSE 0 END AS control',[...lease.params,...fence.params]);return Number(row?.lease)!==1?'lease':Number(row.control)!==1?'control':null;};
       const localStop=async()=>stopped||=await mayWrite()||await held();
       const tv=linkTarget.scheme==='tmdb_tv';
+      // under TMDB credits the Letterboxd list is the second answer of this step; it is absent while the page backs off
+      const page=choice.source==='letterboxd'?null:answers.letterboxd;
+      const lbList=choice.source==='letterboxd'?fresh:page?.status==='ok'&&page.credits?.status==='ok'?page.credits.items:null;
       let answer=tv?null:answers.tmdb;
       if(!answer){
        try{answer=await (tv?sources.fetchTmdbTv:sources.fetchTmdb)(env,{id:linkTarget.id,coordinator,fetchImpl});}
        catch(error){logFilmFailure(filmId,filmFailure(error,'fetch'),{source:'tmdb'});answer={status:'transport',reason:'network_error'};}
        report.fetched.push('tmdb');
       }
-      const result=answer.status==='ok'&&answer.credits?.status==='ok'?await linkFilmCreditNames(env,{filmId,tmdbId:linkTarget.id,tmdbScheme:linkTarget.scheme,letterboxd:fresh,tmdb:answer.credits.items,at:now,limit:NAME_LINK_LIMIT,guards:[lease,fence],canWrite:async()=>!await localStop()}):null;
+      const result=lbList&&answer.status==='ok'&&answer.credits?.status==='ok'?await linkFilmCreditNames(env,{filmId,tmdbId:linkTarget.id,tmdbScheme:linkTarget.scheme,letterboxd:lbList,tmdb:answer.credits.items,at:now,limit:NAME_LINK_LIMIT,guards:[lease,fence],canWrite:async()=>!await localStop()}):null;
       report.nameLink=nameLinkCounts(result);
       if(result&&['linked','claimed','ambiguous','conflicts','failed'].some(name=>report.nameLink[name]))console.log(JSON.stringify({event:'c1_name_link',filmId,...report.nameLink}));
       // a batch refused by the fence itself arrives as a failed pair: ask again before counting it
@@ -747,7 +773,10 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
       };
       // pairs left over after progress are written at once; a step that leaves pairs without writing any backs off like a failure
       const progressed=!!result&&result.deferred.length>0&&result.linked.length+result.claimed.length>0;
-      if(answer.status==='transport')await settle('name_link_pending',{type:'transport',cooldownUntil:answer.cooldownUntil});
+      if(!lbList&&!page)await putRow(env,ctx,{...waiting,retryAt:lbWaitUntil});
+      else if(!lbList&&page.status==='transport')await settle('name_link_pending',{type:'transport',cooldownUntil:page.cooldownUntil});
+      else if(!lbList)await settle('name_link_no_letterboxd_credits');
+      else if(answer.status==='transport')await settle('name_link_pending',{type:'transport',cooldownUntil:answer.cooldownUntil});
       else if(!result)await settle('name_link_no_tmdb_credits');
       // the TV id is outside the anchor set of the plan, so a change of it since the read is seen here: the row stays due and the next pass reads the anchor again
       else if(tv&&result.state==='unanchored')await putRow(env,ctx,waiting);
@@ -760,9 +789,8 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
    }
   }
  }
- // Closed agreement gate: credits stay due until agreement or, for a non-Letterboxd credit namespace, the existing 72 h fallback. They must not remain immediately runnable. Park them on the Letterboxd retry already recorded by transport or repair; invent no new timeout and do not start the fallback without a transport outcome. A Letterboxd credit namespace does not open on that fallback, so parking continues after 72 h while the gate stays closed.
- const lbOld=Plan.fallbackElapsed(rowOf('core','letterboxd')?.pendingSince,now);
- const creditsGateClosed=hasLb&&!agreed&&(choice.source==='letterboxd'||!lbOld);
+ // Closed agreement gate (Letterboxd credits only): the credits stay due until agreement and must not remain immediately runnable. Park them on the Letterboxd retry already recorded by transport or repair; invent no new timeout.
+ const creditsGateClosed=hasLb&&!agreed&&choice.source==='letterboxd';
  if(creditsDue&&choice.source&&creditsGateClosed){
   const parkUntil=[...byKey.values()].filter(row=>row.source==='letterboxd'&&row.part!=='film'&&row.retryAt&&row.retryAt>now).map(row=>row.retryAt).sort()[0]||null;
   if(parkUntil){
@@ -773,12 +801,12 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
   }
  }
  // AIR-1036: a Letterboxd page that fails for itself (404, unreadable) holds the whole core while its own row backs off. The TMDB core row waits until the same time, so TMDB is not asked again every tick and the
- // Person lane is not held. A transport failure keeps its own path (72 h fallback and the first-core next-tick retry).
+ // Person lane is not held. ADR 0269 amendment 2026-12-24: a TRANSPORT failure parks it the same way, except for a Watchlist first core (next-tick retry): without the park the core turn re-asks TMDB forever.
  // The park changes `retry_at` only, so it starts from the STORED rows: the settle writes above do not update `byKey`, and writing back a stale copy would erase what they stored.
  if(hasLb&&!agreed&&!core.complete){
   const stored=await readRows(env,filmId);
   const [lbCore,tmdbCore]=['letterboxd','tmdb'].map(source=>stored.find(row=>row.part==='core'&&row.source===source));
-  if(lbCore?.failureClass==='repairable'&&lbCore.retryAt>now&&['due','deferred_repair'].includes(tmdbCore?.status)&&(!tmdbCore.retryAt||tmdbCore.retryAt<=now)){
+  if((lbCore?.failureClass==='repairable'||(!firstCore&&lbCore?.failureClass==='transport'))&&lbCore.retryAt>now&&['due','deferred_repair'].includes(tmdbCore?.status)&&(!tmdbCore.retryAt||tmdbCore.retryAt<=now)){
    await putRow(env,ctx,{...tmdbCore,retryAt:lbCore.retryAt},{expectEpoch:tmdbCore.refreshEpoch});
   }
  }

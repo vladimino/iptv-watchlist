@@ -37,6 +37,8 @@ async function world({lid=null,tmdb='603'}={}){
  const generation=rows(file,'SELECT generation FROM catalog_enrichment_control')[0].generation;
  const lease=await S.acquireLease(env,{leaseId:'lease-'+n+'-aaaaaaaa',now:T});
  if(tmdb){const [signal]=await S.runnableSignals(env,{now:at(1),universal:true});assert.equal((await S.consumeSignal(env,{signal,generation,leaseId:lease.leaseId,now:at(1),universal:true})).consumed,true);}
+ // ADR 0269 amendment 2026-12-24: a movie with a TMDB id takes Letterboxd credits only where Letterboxd already holds them; a Letterboxd world here stands for that
+ if(lid&&tmdb)assert.equal(sqlite(file,`INSERT INTO catalog_enrichment_state (film_id,part,source,slot,status,reason,due_since,updated_at) VALUES ('${FILM}','credits','letterboxd',0,'due','name_link_pending','${T}','${T}')`).status,0);
  return {file,env,generation,leaseId:lease.leaseId};
 }
 const step=(w,fetchImpl,now=at(10),over={})=>PR.processFilm(w.env,{filmId:FILM,leaseId:w.leaseId,generation:w.generation,now,tools,fetchImpl,env:w.env,...over});

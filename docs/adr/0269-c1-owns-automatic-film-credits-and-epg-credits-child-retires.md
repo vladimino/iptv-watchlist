@@ -7,6 +7,7 @@
 **Related work:** [AIR-817](https://trello.com/c/Rqg2B3EJ) (D8b); neighbours that stay independent: [AIR-818](https://trello.com/c/FRFgtI1w) (D8c metadata), [AIR-897](https://trello.com/c/vdnOqIlv) (predictions O2/X2), [AIR-711](https://trello.com/c/f4Q3DTBX) (Stage 1 held)
 **Supersedes:** None. It **amends** the D8b credits-retirement criterion of [ADR 0244](0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md); the required-child set of [ADR 0228](0228-per-film-identity-isolation-in-the-canonical-producer-pass.md) decisions 9 and 11 and [ADR 0266](0266-producer-identity-quarantine-and-same-generation-repair.md) decision 3; the repair-lite plan shape of [ADR 0238](0238-canonical-producer-fast-recovery-on-the-existing-tick-and-unbounded-epoch-identity.md) as qualified by 0266; and [ADR 0211](0211-catalog-enrichment-producer.md) decision 2 mixed-occupancy freeze (“both namespaces → no credits written”; source never reopened for extras of another namespace). ADR 0219’s one-namespace **write** rule is unchanged.
 **Superseded by:** None
+**Amendment:** 2026-12-24, TMDB is the primary credits source (**Accepted**, [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2192#issuecomment-8043855211)); see [the amendment](#amendment-2026-12-24-tmdb-is-the-primary-credits-source). It replaces the source preference of Decision 4.1.
 
 ## Context
 
@@ -170,3 +171,30 @@ Code rollback after step 2 restores EPG emission only for new passes; stored C1 
 ## Follow-ups
 
 - AIR-818 D8c metadata; AIR-897 O2-with-gaps (not PASS); AIR-711 remains held.
+
+## Amendment 2026-12-24: TMDB is the primary credits source
+
+**Status:** Accepted 2026-12-24 by the Product Owner. **Approval source:** [PR 2192 comment](https://github.com/vladimino/iptv-watchlist/pull/2192#issuecomment-8043855211).
+
+**Decision.** For a Film with a trusted, non-conflicting, unretired TMDB **movie** id, TMDB is the primary credits source. Its credits do not wait for Letterboxd: neither for the Letterboxd page nor for the recorded agreement. A known identity disagreement still stops the Film. This replaces "Letterboxd when that source is applicable, otherwise TMDB" (Decision 4.1) and the agreement gate of [ADR 0211](0211-catalog-enrichment-producer.md) decision 2 for TMDB credits only. Core fields and titles are unchanged.
+
+Letterboxd remains the credits source:
+
+- where TMDB is not applicable: no TMDB movie id. A TMDB **TV** id is not an enrichment anchor ([ADR 0262](0262-letterboxd-first-admission-may-verify-a-tmdb-tv-id.md), [ADR 0283](0283-a-tmdb-tv-film-links-letterboxd-and-tmdb-persons.md)), so such a Film behaves as before;
+- where Letterboxd has already answered with credits for the Film (a published plan, credits this producer wrote, or a settled row beside stored Letterboxd credits). The credits are not replanned and the choice does not move back. A row settled on an empty list is not an answer;
+- where the TMDB answer is a **verified empty** credit list: the TMDB row settles as `complete_with_gaps` / `tmdb_no_credits` and the Letterboxd row reopens. This minimal fallback is an engineering reading of "TMDB not applicable".
+
+An **unreadable** TMDB credit list, a failed answer or a transport failure has no fallback: the TMDB row backs off and is rechecked.
+
+**Rows already typed `not_applicable` / `other_credit_source` or `credits_namespace_not_applicable`.** No migration, manual write or scan. Such a Film is picked through its own due rows (normally the Letterboxd credits row), and that step reopens the TMDB row, epoch-fenced. A Film with no due row is not revisited, whatever its rows say (kept Letterboxd credits, an empty list, or none). While a Letterboxd failure, transport included, holds the core, the TMDB core row waits for the same retry (a transport failure never parks a Watchlist first core), so TMDB is not asked again on every core turn.
+
+**Writes and order.** Add-only, as before. Stored Letterboxd credits stay and keep their ordinals; missing TMDB pairs are appended after the highest ordinal of their role, so legacy entries are listed first.
+
+**Identity risk.** TMDB credits are written on the trusted TMDB id before the Letterboxd page has agreed with it. Writes are add-only, so if a later page answer shows a disagreement, those credits and Persons stay until corrected separately.
+
+**Person linking.** [ADR 0276](0276-same-film-original-name-links-letterboxd-and-tmdb-person.md) also runs when TMDB is the chosen source and the Film already stores Letterboxd credits (or a link is pending): otherwise one human would have two cards on one Film. The step asks the Letterboxd page too, and needs both lists. A page that fails or backs off holds back no TMDB write; the last TMDB credits row stays `due` (`name_link_pending`) and is retried on the ordinary ladder. A permanently missing page is rechecked at most about once a day.
+
+**Consequences.**
+
+- A Person known only from a Letterboxd credit on another Film and the same human in a TMDB cast are two Persons until a link finds them, so duplicate cards can appear. A Film with no stored Letterboxd credit is not linked.
+- Full TMDB casts add many Persons, which then enter Person enrichment.
