@@ -5,14 +5,14 @@ import {createGateReuse,database,many,one} from './film-person-authority.js';
 import {countingEnv,rateOf,epgPublicationWindow,EPG_RECHECK_MS} from './catalog-enrichment-drain.js';
 import {readControl} from './catalog-enrichment-store.js';
 import {reportTick} from './catalog-enrichment-episode-d1.js';
-import {scopeOn,consumeSignals,consumeDemoted,peekDue,settleNameReceipts,runUnit,unitKey,aiPage,runAi,personExecutorSelected} from './person-enrichment-lane.js';
-import {readAiCursor,writeAiCursor,AI_REST_MS,demotedIds,demotedWork,mootSignals,rearmRechecks,metrics,claimMetrics} from './person-enrichment-store.js';
+import {scopeOn,consumeSignals,consumeSignalsOf,peekDue,settleNameReceipts,runUnit,unitKey,aiPage,runAi,personExecutorSelected} from './person-enrichment-lane.js';
+import {readAiCursor,writeAiCursor,AI_REST_MS,mootSignals,rearmRechecks,metrics,claimMetrics} from './person-enrichment-store.js';
 import {nextLane} from './person-enrichment-plan.js';
 import {priorityWork} from './person-enrichment-priority.js';
 import {initPersonTick,tallyPersonUnit,tallyPersonAi} from './person-enrichment-counters.js';
 
 export const LEASE_PROJECTION='person_enrichment',TICK_PREFIX='person:';
-export const PERSON_BUDGET=Object.freeze({statements:1500,reserve:100,sliceMs:30000,overheadShare:1/3,guardMs:10000,demotedSignals:10,demotedWindow:25,prioritySignals:10,demotedUnits:5});
+export const PERSON_BUDGET=Object.freeze({statements:1500,reserve:100,sliceMs:30000,overheadShare:1/3,guardMs:10000,prioritySignals:10});
 export const DUTY=0.5;
 export const MIN_SLEEP_MS=5000;
 export const OVERLOAD_DELAYS_MS=Object.freeze([60e3,2*60e3,4*60e3,8*60e3,15*60e3]);
@@ -101,7 +101,7 @@ export async function drainPerson(rawEnv,{runId,clock=()=>new Date().toISOString
   let baseLive=0,baseBackground=0;
   try{for(const row of await many(database(env),RECENT_TICKS_SQL,[new Date(startedMs-TICK_WINDOW_MS).toISOString(),TICK_PREFIX,'person;'])){const c=JSON.parse(row.counts_json);baseLive+=Number(c.committedLive)||0;baseBackground+=Number(c.committedBackground)||0;}}catch{/* no baseline */}
   // a thrown AI unit leaves its row unchanged: the first one of a slice only skips that row or page, the second turns AI off for the slice. `spared`: failures that do not stop the slice
-  let aiThrows=0,priorityThrows=0,spared=0,overloaded=false,aiCursor=null,aiSettled=false,demotedUnits=0;
+  let aiThrows=0,priorityThrows=0,spared=0,overloaded=false,aiCursor=null,aiSettled=false;
   const aiOn=()=>typeof personAi==='function'&&aiThrows<2;
   const skip=new Set();
   // The TIME share of the slice that signal admission and maintenance may take while units are due: statements are not the measure, one costs what the placement of the instance makes it cost
@@ -112,12 +112,7 @@ export async function drainPerson(rawEnv,{runId,clock=()=>new Date().toISOString
   };
   const failed=(stage,error)=>{counts.personErrors++;counts.lastError=String(error?.code||'person_'+stage).slice(0,80);logFailure(stage,error);if(failureClass(error)==='d1_overloaded')overloaded=true;};
 
-  // the demoted Persons first, then the FIFO inbox inside its share of the slice (AIR-816: admission must not take the whole run while units are due)
-  let demoted={ids:[],queue:[]};
-  try{
-   demoted.ids=await demotedIds(env);
-   await overhead(async canStart=>{counts.personSignals+=await consumeDemoted(env,{ids:demoted.ids,generation,leaseId,now:clock(),canStart,limit:limits.demotedSignals});});
-  }catch(error){spared++;demoted.ids=[];failed('demoted',error);}
+  // the FIFO inbox inside its share of the slice (AIR-816: admission must not take the whole run while units are due)
   let consumed=0;
   const inbox=(options)=>overhead(async canStart=>{
    const n=await consumeSignals(env,{scope,generation,leaseId,now:clock(),canStart});
@@ -138,19 +133,13 @@ export async function drainPerson(rawEnv,{runId,clock=()=>new Date().toISOString
   const loadPriority=async()=>{
    try{
     const loaded=await priorityWork(env,{now:clock(),aiOn:aiOn(),skip,key:unitKey,
-     consume:ids=>overhead(async canStart=>{const n=await consumeDemoted(env,{ids,generation,leaseId,now:clock(),canStart,limit:limits.prioritySignals});counts.personSignals+=n;return n;}),
-     aiItem:async(ids,after)=>{const {persons,next}=await aiPage(env,{now:clock(),ids,after,unnamed:false});return {next,item:persons.length?{source:'ai-page',personId:'',part:'name',dueSince:'',aiPage:true,priority:true,persons}:null};}});
+     consume:ids=>overhead(async canStart=>{const n=await consumeSignalsOf(env,{ids,generation,leaseId,now:clock(),canStart,limit:limits.prioritySignals});counts.personSignals+=n;return n;}),
+     aiItem:async(ids,after)=>{const {persons,next}=await aiPage(env,{now:clock(),ids,after});return {next,item:persons.length?{source:'ai-page',personId:'',part:'name',dueSince:'',aiPage:true,priority:true,persons}:null};}});
     priority={queue:loaded.queue.map(item=>({...item,priority:true})),done:!loaded.queue.length};
    }catch(error){priority={queue:[],done:true};spared++;failed('priority',error);}
   };
-  try{
-   demoted.queue=await demotedWork(env,{ids:demoted.ids,now:clock(),limit:limits.demotedWindow,aiOn:aiOn()});
-   // the page follows due AI retries too: a retry that stays due must not keep the never-attempted demoted Persons off their page
-   if(demoted.queue.every(item=>item.source==='ai')&&aiOn()&&demoted.ids.length)demoted.queue.push({source:'ai-page',personId:'',part:'name',dueSince:'',aiPage:true,demoted:true});
-  }catch(error){spared++;demoted={ids:[],queue:[]};failed('demoted',error);}
-
   // one step walks the AI page list at most once: from where it began to the end, then from the head up to that place
-  const walks={ordinary:{start:undefined,wrapped:false},demoted:{start:undefined,wrapped:false}};
+  const walk={start:undefined,wrapped:false};
   const resting=()=>{const w=aiCursor.ordinary;return w.after===null&&w.restUntil!==null&&w.restUntil>clock();};
 
   // The stop controls, the lease and the publication hold are re-read every `guardMs`, not before every unit: every write batch asserts control, lease, owner and scope itself
@@ -169,18 +158,13 @@ export async function drainPerson(rawEnv,{runId,clock=()=>new Date().toISOString
     if(hold)return finish('held',{until:Number.isFinite(hold.until)?hold.until:Date.parse(clock())+EPG_RECHECK_MS});
    }
    const alive=item=>item.aiPage||!skip.has(unitKey(item));
-   demoted.queue=demoted.queue.filter(item=>alive(item)&&(aiOn()||(item.source!=='ai'&&!item.aiPage)));
    priority.queue=priority.queue.filter(item=>alive(item)&&(aiOn()||(item.source!=='ai'&&!item.aiPage)));
    if(!priority.queue.length&&!priority.done)await loadPriority();
-   let pick=demotedUnits<limits.demotedUnits?demoted.queue[0]:null,klass=null;
-   if(pick)demotedUnits++;
-   else{
-    const due=await peekDue(env,{now:clock(),skip,aiOn:aiOn()});
-    if(priority.queue[0])due.live=priority.queue[0];
-    if(aiOn()&&!aiSettled&&!due.background&&!resting())due.background={source:'ai-page',personId:'',part:'name',dueSince:'',aiPage:true};
-    klass=nextLane({personLive:!!due.live,personHistory:!!due.background,committedLive:baseLive+counts.committedLive,committedBackground:baseBackground+counts.committedBackground});
-    pick=klass?due[klass]:demoted.queue[0];
-   }
+   const due=await peekDue(env,{now:clock(),skip,aiOn:aiOn()});
+   if(priority.queue[0])due.live=priority.queue[0];
+   if(aiOn()&&!aiSettled&&!due.background&&!resting())due.background={source:'ai-page',personId:'',part:'name',dueSince:'',aiPage:true};
+   const klass=nextLane({personLive:!!due.live,personHistory:!!due.background,committedLive:baseLive+counts.committedLive,committedBackground:baseBackground+counts.committedBackground});
+   const pick=klass?due[klass]:null;
    if(!pick){
     // no unit is due: the share lapses, the rest of the slice admits signals
     await inbox({lapsed:true});
@@ -195,9 +179,8 @@ export async function drainPerson(rawEnv,{runId,clock=()=>new Date().toISOString
   }
 
   async function run(pick,klass){
-   demoted.queue=demoted.queue.filter(item=>pick.aiPage||unitKey(item)!==unitKey(pick));
    priority.queue=priority.queue.filter(item=>item!==pick&&(item.aiPage||unitKey(item)!==unitKey(pick)));
-   const commit=()=>{counts.personUnits++;if(klass==='live')counts.committedLive++;else if(klass)counts.committedBackground++;};
+   const commit=()=>{counts.personUnits++;if(klass==='live')counts.committedLive++;else counts.committedBackground++;};
    try{
     if(pick.priority&&pick.aiPage){
      const ran=await runAi(env,{persons:pick.persons,aiRunner:personAi,generation,leaseId,now:clock()});
@@ -207,11 +190,11 @@ export async function drainPerson(rawEnv,{runId,clock=()=>new Date().toISOString
      if(ran.ran===true||ran.settled>0)commit();
     }else if(pick.aiPage){
      // one page of the AI fallback; the walk continues where the last slice left it (stored before the model call, so a thrown page is passed by it too)
-     const key=pick.demoted?'demoted':'ordinary',w=aiCursor[key],walk=walks[key];
+     const w=aiCursor.ordinary;
      if(walk.start===undefined)walk.start=w.after;
      const from=w.after;
      if(from===null)w.asked=false;
-     const page=await aiPage(env,{now:clock(),after:from,until:walk.wrapped?walk.start:null,...(pick.demoted?{ids:demoted.ids}:{})});
+     const page=await aiPage(env,{now:clock(),after:from,until:walk.wrapped?walk.start:null});
      w.after=page.next??(walk.wrapped?walk.start:null);
      await writeAiCursor(env,aiCursor);
      let ran;
@@ -221,9 +204,8 @@ export async function drainPerson(rawEnv,{runId,clock=()=>new Date().toISOString
       if(!ran||ran.ran)w.asked=true;
       if(page.next===null){
        // the end of the list: a whole pass that asked nothing rests; else a walk that began past the head goes on from the head
-       if(key==='ordinary'&&!walk.wrapped&&!w.asked)w.restUntil=new Date(Date.parse(clock())+AI_REST_MS).toISOString();
-       if(!walk.wrapped&&(w.asked||key==='demoted')&&walk.start!==null)walk.wrapped=true;
-       else if(pick.demoted)demoted.queue=demoted.queue.filter(item=>item!==pick);
+       if(!walk.wrapped&&!w.asked)w.restUntil=new Date(Date.parse(clock())+AI_REST_MS).toISOString();
+       if(!walk.wrapped&&w.asked&&walk.start!==null)walk.wrapped=true;
        else aiSettled=true;
       }
       if(asked!==w.asked||(page.next===null&&w.restUntil!==null))await writeAiCursor(env,aiCursor);

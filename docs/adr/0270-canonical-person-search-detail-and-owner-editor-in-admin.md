@@ -9,6 +9,7 @@
 **Superseded by:** None  
 **Amended by:** [ADR 0273](0273-admin-reads-owning-d1-facts-live-and-by-bounded-reads.md) (Accepted 2026-12-23; [owner decision](https://github.com/vladimino/iptv-watchlist/pull/1932#issuecomment-7973116129)): Admin queues, health and limbo stop keeping the pinned snapshot and read the owning D1 facts live, once the corresponding slice switches.
 **Amends:** [ADR 0236](0236-canonical-person-lifecycle-and-person-enrichment.md) decision 1, narrowly (decision 7): a merged-away Person id may return only through the exact undo of that merge
+**Amended by ADR 0296:** [ADR 0296](0296-owner-film-and-people-admin-with-platform-checked-person-names.md) (Accepted 2026-12-24; [owner decision](https://github.com/vladimino/iptv-watchlist/pull/2199#issuecomment-8046900185)): on the Admin page the name command saves with one press (preview and confirm without a separate screen), and the Person card no longer offers key rejection, detach or adding a name variant. The server commands are unchanged.
 **Extended by ADR 0271:** [ADR 0271](0271-person-catalog-public-read-contract-and-person-pages.md) (Accepted 2026-12-22) adds the public Person catalog and page that this record keeps out of its scope
 
 ## Context

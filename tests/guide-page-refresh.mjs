@@ -35,7 +35,7 @@ const clear = id => {timers = timers.filter(timer => timer.id !== id);};
 const saved = new Map();
 const storage = {getItem: key => saved.get(key) ?? null, setItem: (key, value) => {saved.set(key, value);}};
 const GuidePage = new Function('window', 'document', 'fetch', 'setTimeout', 'clearTimeout', 'localStorage',
-  fs.readFileSync('public/guide-page.js', 'utf8') + '\nreturn GuidePage;')(window, document, fetch, set, clear, storage);
+  fs.readFileSync('public/filters.js', 'utf8') + fs.readFileSync('public/guide-page.js', 'utf8') + '\nreturn GuidePage;')(window, document, fetch, set, clear, storage);
 const flush = () => new Promise(resolve => setImmediate(resolve));
 async function advance(ms) {
   const end = clock + ms;

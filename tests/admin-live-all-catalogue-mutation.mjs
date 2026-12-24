@@ -5,7 +5,8 @@ import fs from 'node:fs';
 
 const MUTANTS=[
  ['a retired Film is not counted',"const ALL_LIVE_FILM='NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=f.id)';","const ALL_LIVE_FILM='1';",'src/admin-live-reader.js'],
- ['a conflicting claim proves nothing',"+scheme+\"' AND c.trusted=1 AND c.conflicting=0)\"","+scheme+\"' AND c.trusted=1)\"",'src/admin-live-reader.js'],
+ ['a conflicting claim proves nothing',"') AND c.trusted=1 AND c.conflicting=0)\"","') AND c.trusted=1)\"",'src/admin-live-reader.js'],
+ ['a verified TV identity is resolved in the all-catalogue count',"PROVEN('tmdb','tmdb_tv')","PROVEN('tmdb')",'src/admin-live-reader.js'],
  ['metadata-failed counts only core and credits that need attention',"AND f.status='needs_attention' THEN","THEN",'src/admin-live-reader.js'],
  ['a title queue has no number over all catalogue',"if(!ADMIN_LIVE_ALL_COUNTED.includes(code))return film(code,{count:null,uncounted:true});","",'src/admin/read.js'],
  ['all catalogue People are read in batches of 500',"size=all?ADMIN_LIVE_BATCH:ADMIN_LIVE_PERSON_BATCH","size=ADMIN_LIVE_PERSON_BATCH",'src/admin-live-reader.js'],

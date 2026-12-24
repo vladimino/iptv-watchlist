@@ -8,7 +8,7 @@
 **Supersedes:** None  
 **Amends:** [ADR 0066](0066-ephemeral-letterboxd-archive-preview.md), [ADR 0170](0170-unified-identity-work-inventory.md), [ADR 0243](0243-canonical-film-search-and-read-contract.md) and [ADR 0270](0270-canonical-person-search-detail-and-owner-editor-in-admin.md), as listed in [Retain, amend, supersede](#retain-amend-supersede)  
 **Superseded by:** None  
-**Amended by:** [ADR 0292](0292-letterboxd-archive-import-is-one-server-side-job.md) (Accepted 2026-12-24; [owner decision](https://github.com/vladimino/iptv-watchlist/pull/2121#issuecomment-8031070982)): the S8 archive preview is retired instead of accepted, and S9 waits for the acceptance of the new import and the removal of the old flow.
+**Amended by:** [ADR 0292](0292-letterboxd-archive-import-is-one-server-side-job.md) (Accepted 2026-12-24; [owner decision](https://github.com/vladimino/iptv-watchlist/pull/2121#issuecomment-8031070982)): the S8 archive preview is retired instead of accepted, and S9 waits for the acceptance of the new import and the removal of the old flow. [ADR 0296](0296-owner-film-and-people-admin-with-platform-checked-person-names.md) (Accepted 2026-12-24; [owner record](https://github.com/vladimino/iptv-watchlist/pull/2199#issuecomment-8046900185)): on the Films and People screens choice P1's "all catalogue" filter and queues are removed, as are the identity, metadata, external-id and prediction queues; the read API is unchanged.
 
 ## Context
 
@@ -286,4 +286,12 @@ Product Owner decision of 2026-12-23 for slice S8 ([AIR-1031](https://trello.com
 - **The preview switches although four matches change.** The delivery table says that the slice does not switch if one archive cannot give the same matches. A read-only production comparison found four programme mini-series (`daU4`, `g97G`, `3tCe`, `1IUo`) whose programme document holds a movie TMDB id that their claims do not trust. With that id the preview held them as identity conflicts; with claim links they have no movie id, are compared and belong to the apply batches. The other 392 programme films are unchanged. The Product Owner selected: accept and switch ([evidence](../evidence/architecture/air-1031-admin-live-archive-preview-2026-12-23.md)).
 - **What the run's programme document still supplies:** the title inputs (title, original, Russian title, aliases, year). Its TMDB id is not a link.
 - **Not covered by this decision:** with the published EPG in D1 every preview reports drift, so no chunk is confirmable. That behaviour predates the slice and is unchanged.
+
+## Amendment 2026-12-24 (6): a verified TV identity is a TMDB identity
+
+**Accepted** 2026-12-24 by the Product Owner for [AIR-1123](https://trello.com/c/lGPlTtvF) (option: accept the clarification), [approval source](https://github.com/vladimino/iptv-watchlist/pull/2201#issuecomment-8047542701). Clarification of the Film `identity-unresolved` row of section 3; where that row differs, this section applies. It was written when the row was compared with production: the six programme Films in the queue were all series or mini-series with a trusted Letterboxd claim and a trusted `tmdb_tv` claim ([ADR 0283](0283-a-tmdb-tv-film-links-letterboxd-and-tmdb-persons.md)).
+
+- A Film is `resolved` when it has a trusted, non-conflicting Letterboxd claim and a trusted, non-conflicting TMDB claim of either typed scheme: `tmdb` (movie) or `tmdb_tv`. The two number spaces stay separate.
+- A record known only by a TMDB id, or only by a Letterboxd id, is still unresolved. A member with no Film still counts.
+- The same rule applies to the all-catalogue count, the review record (`canonicalIdentity` is `tmdb_tv:<n>` for a TV Film) and Data Health. No claim, writer or resolver changes, and nothing is written.
 
