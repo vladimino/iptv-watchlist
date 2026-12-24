@@ -133,8 +133,9 @@ const goItems=(env,items,options={})=>admitWatchlistItems(env,items,{fenceOldWri
  assert.deepEqual([(await classify(rawCheck(noCode,{followCode:'Zz9'}))).state,(await classify(rawCheck(noCode,{followCode:'Zz9'}))).reason],['conflict','original_code_mismatch']);
  assert.deepEqual([(await classify(verifiedCheck(),{})).state],['verified']);
  assert.equal((await classify(rawCheck(REAL,{followCode:'Zz9'}))).reason,'original_code_mismatch','a present follow naming another code refuses whatever the page says');
- // No independently agreeing TMDB document, no year agreement, no document at all: never verified.
- const disagree=await classify(rawCheck(REAL,{}, {detail:{...DETAIL,release_date:'1995-01-01'}}));
+ // ADR 0277 Amendment 1: a distant release year is not compared; a document of another movie id, or none, never verifies.
+ assert.equal((await classify(rawCheck(REAL,{}, {detail:{...DETAIL,release_date:'1995-01-01'}}))).state,'verified');
+ const disagree=await classify(rawCheck(REAL,{}, {detail:{...DETAIL,id:99}}));
  assert.deepEqual([disagree.state,disagree.retry],['unresolved','definite'],JSON.stringify(disagree));
  assert.deepEqual([(await classify({fetched:verifiedCheck().fetched})).state,(await classify({fetched:verifiedCheck().fetched})).reason],['unresolved','detail_missing']);
  // No common-root fallback: a landing the attach root cannot normalize refuses instead of using any caller digest.
