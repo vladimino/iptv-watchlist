@@ -260,7 +260,8 @@ const CLOCK=new Set(['generatedAt','evaluatedAt','observedAt','checkedAt','nextS
  assert.deepEqual([rows['film:tmdb:10'].title,rows['film:tmdb:10'].identity],[null,'identity_unknown'],'a conflicting claim is not composed with the catalog Film of the same number');
  assert.deepEqual([rows['film:tmdb:11'].title,rows['film:tmdb:11'].identity],[null,'not_in_catalog']);
  assert.deepEqual([rows['film:tmdb:12'].title,rows['film:tmdb:12'].identity],[null,'catalog_conflict'],'two catalog Films for one canonical Film: no guess');
- assert.ok(rows['film:tmdb:6'].hot!==undefined&&rows['film:tmdb:6'].discoveredAt===L.AT);
+ assert.ok(Object.values(rows).every(row=>row.hot===true),'every next Hot row carries the queue lane, also an unknown one');
+ assert.equal(rows['film:tmdb:6'].discoveredAt,L.AT);
  assert.deepEqual(status.legacy,[]);assert.deepEqual(status.legacyR2,[]);
  // A redirected id is not composed under the survivor's catalog Film.
  L.sqlite(file,"INSERT INTO film (id,contract_version,updated_at) VALUES ('film:old:6',1,'"+L.AT+"');INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:old:6','film:tmdb:6','"+L.AT+"');");

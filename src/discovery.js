@@ -2863,9 +2863,10 @@ function catalogFilmById(catalog,id){
 // AIR-921: the public rows of the next hot predictions. A legacy queue names catalog ids, looked up directly. A computed queue (the `film_id` Predictions route) names canonical `film.id`s, which
 // are not catalog keys: each is resolved by the one identity contract (pair veto) to its authorized public spellings, exactly one catalog Film must carry one of them, and the identity is fenced
 // again after the composition. Anything else (unresolved, retired, conflicting, no or several catalog Films, a moved identity) keeps the canonical id with typed-unknown fields, never a guess.
+// AIR-858: `hot` is the queue's own lane, not a fact of the catalog Film. Both routes of `pipelineQueueRead` pass hot-lane ids only, so every row is hot, also one whose Film is unknown; no show field is read.
 async function nextHotRows(env,queue,nextIds,catalog){
  const ids=(nextIds||[]).slice(0,5);
- const fields=f=>({title:f?.title||null,tmdbId:f?.tmdbId||null,hot:f?filmIsHot(f):null,discoveredAt:f?.discoveredAt||null});
+ const fields=f=>({title:f?.title||null,tmdbId:f?.tmdbId||null,hot:true,discoveredAt:f?.discoveredAt||null});
  if(!queue?.computed)return ids.map(id=>({filmId:id,...fields(catalogFilmById(catalog,id))}));
  const unknown=(id,identity)=>({filmId:id,...fields(undefined),identity});
  if(!ids.length)return [];
