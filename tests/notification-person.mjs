@@ -288,7 +288,7 @@ async function started(options){
  assert.equal((await call(R)).body.subscriptions[0].personId,ANNA);
  assert.equal((await call(R,{method:'HEAD'})).status,200);
  const feed=(await call('/api/notifications')).body;
- assert.deepEqual([feed.items[0].reasons[0].kind,feed.items[0].reasons[0].details.name],['person','Anna']);
+ assert.deepEqual([feed.groups[0].key,feed.groups[0].person.name,feed.groups[0].items[0].showing.state],[ANNA,'Anna','soon'],'the reconciled reason forms the group of the Person');
  assert.equal(hash(),before,'GET and HEAD write nothing');
  assert.deepEqual((await call('/api/notification-settings')).body.settings.map(row=>row.kind),['anticipated','find','person']);
  assert.deepEqual((await call('/api/notification-settings',{method:'POST',body:{kind:'person',enabled:false}})).body.settings[2],{kind:'person',enabled:false});

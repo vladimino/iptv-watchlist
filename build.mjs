@@ -517,8 +517,9 @@ writeAtomic('dist/server/index.js',[
  // AIR-1072 (ADR 0291 section 9): the storage side of the Notification Center routes.
  scopedImports('src/notification-api.js','NotificationApi','const {database,many,one}=FilmPersonAuthority;\n'+
   'const {readAvailabilityByFilm}=AvailabilityReader;\n'+
-  'const {NOTIFICATION_REDIRECT_HOPS}=NotificationReconciler;\n'+
-  'const {personSubscriptionsPresent}=PersonSubscriptions;'),
+  'const {NOTIFICATION_REDIRECT_HOPS,notificationPersonNames}=NotificationReconciler;\n'+
+  'const {personSubscriptionsPresent}=PersonSubscriptions;\n'+
+  'const {showPhase,AVAILABILITY_SOON_MS}=FilmAvailability;'),
  scopedImports('src/film-page-sections.js','FilmPageSections','const {database,readBatch}=FilmPersonAuthority;\n'+
   'const {identityFenceStatement}=FilmAggregateResolver;\n'+
   'const {aliases}=FilmAggregate;\n'+
