@@ -662,13 +662,22 @@ function adminFinishUnknownTitle(kept, view) {
   if (adminTitleReviewLanded(kept, view)) {
     adminTitleDrop();
     delete form.dataset.requestId;
+    const input = adminTitleInput(form, kept.effect);
+    if (kept.effect === 'add_alias' && input && adminTitleTyped(form, kept.effect) === kept.value) input.value = '';
+    adminTitleSync(form);
     if (result) {
       result.textContent = kept.effect === 'add_alias' ? 'Вариант добавлен.' : 'Название сохранено.';
       if (typeof result.focus === 'function') result.focus();
     }
     return;
   }
-  if (form) adminRestoreTitleAttempt(form, kept);
+  // Text typed over the sent one is the owner's newer choice: the old command is not repeated over it.
+  const typed = adminTitleTyped(form, kept.effect);
+  if (typed && typed !== kept.value) {
+    adminTitleDrop();
+    delete form.dataset.requestId;
+    adminTitleSync(form);
+  } else adminRestoreTitleAttempt(form, kept);
   if (result) {
     result.textContent = adminTitleUnknownText(kept);
     if (typeof result.focus === 'function') result.focus();
@@ -681,6 +690,8 @@ function adminBindTitleReview(detail) {
   const result = form.querySelector('[data-title-result]');
   const discardAttempt = () => { delete form.dataset.requestId; adminTitleDrop(); };
   form.addEventListener('input', () => {
+    // While a request is in flight its command stays held, so its outcome is still reported.
+    if (form.dataset.busy === '1') return adminTitleSync(form);
     discardAttempt();
     if (result && form.dataset.busy !== '1') result.textContent = '';
     adminTitleSync(form);
@@ -704,10 +715,15 @@ function adminBindTitleReview(detail) {
     adminTitleSync(form);
     result.textContent = 'Записываем…';
     const keptBody = JSON.parse(JSON.stringify(body));
-    const reread = () => Promise.resolve(onAdminRefresh()).then(view => {
+    // The page is read again for the new title; adminShowDetail carries over what was typed and not sent.
+    const reread = () => {
+      form.dataset.sent = keptBody.effect;
+      form.dataset.sentValue = keptBody.value;
+      return Promise.resolve(onAdminTitleSaved([storedId, keptBody.filmId])).then(view => {
       if (!adminTitleFrozen(storedId, keptBody.requestId)) return;
       adminFinishUnknownTitle(keptBody, view);
-    });
+      });
+    };
     adminSaveFilmTitle(storedId, body).then(response => {
       form.dataset.busy = '0';
       if (response.ok) {
@@ -725,6 +741,8 @@ function adminBindTitleReview(detail) {
         return;
       }
       adminTitleSync(form);
+      const typed = adminTitleTyped(form, keptBody.effect);
+      if (typed !== keptBody.value) discardAttempt();
       if (!adminTitleFrozen(storedId, body.requestId)) {
         result.textContent = 'Поле изменено. Отправьте ещё раз.';
         result.focus();
@@ -1153,11 +1171,12 @@ function adminShowDetail(view, state, saved) {
   const form = detail && detail.querySelector('[data-title-review]');
   const ids = form ? [form.dataset.storedId, form.dataset.filmId].concat(adminFormNavIds(form)) : [];
   if (!ids.includes(state.id)) return adminDetail(view);
-  if (view.mode !== 'ready' || !view.entity || !saved.some(id => ids.includes(id)) || form.dataset.busy === '1' || form.dataset.requestId) return adminPlaceCatalog();
+  if (view.mode !== 'ready' || !view.entity || !saved.some(id => ids.includes(id)) || (!form.dataset.sent && (form.dataset.busy === '1' || form.dataset.requestId))) return adminPlaceCatalog();
   const typed = ['[data-title-manual]', '[data-title-alias]'].map(selector => {
     const input = form.querySelector(selector);
     const stored = selector === '[data-title-manual]' ? form.dataset.current || '' : '';
-    return input && input.value !== stored ? {selector, value: input.value, start: input.selectionStart, end: input.selectionEnd, direction: input.selectionDirection, focused: document.activeElement === input} : null;
+    const sent = form.dataset.sent && input === adminTitleInput(form, form.dataset.sent) && input.value.replace(/\s+/g, ' ').trim() === form.dataset.sentValue;
+    return input && !sent && input.value !== stored ? {selector, value: input.value, start: input.selectionStart, end: input.selectionEnd, direction: input.selectionDirection, focused: document.activeElement === input} : null;
   }).filter(Boolean);
   adminDetail(view);
   const next = typed.length && detail.querySelector('[data-title-review]');

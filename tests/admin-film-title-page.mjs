@@ -136,11 +136,18 @@ const context = vm.createContext({
   },
 });
 vm.runInContext(page, context);
-context.onAdminRefresh = () => {
+// The page read after a card save goes through the real adminShowDetail; only the drawing of the card is stood in.
+context.onAdminTitleSaved = ids => {
   refreshes++;
-  if (formAfterRefresh) formAfterRefresh();
-  else buildForm();
-  context.adminBindTitleReview(detail);
+  const real = {detail: context.adminDetail, place: context.adminPlaceCatalog};
+  context.adminDetail = () => {
+    if (formAfterRefresh) formAfterRefresh();
+    else buildForm(refreshView.entity?.preferred || '');
+    context.adminBindTitleReview(detail);
+  };
+  context.adminPlaceCatalog = () => {};
+  context.adminShowDetail(refreshView.mode === 'ready' ? {...refreshView, entity: refreshView.entity || {}} : refreshView, {id: 'd5'}, ids);
+  Object.assign(context, {adminDetail: real.detail, adminPlaceCatalog: real.place});
   return Promise.resolve(refreshView);
 };
 
@@ -381,6 +388,52 @@ for (const [error, status, words] of [['version_conflict', 409, /уже изме
   await press();
   assert.equal(parts.result.textContent, 'Такой вариант уже есть. Новой записи нет.');
   assert.equal(parts.manual.value, 'Основное');
+  context.adminTitleDrop();
+}
+
+// A card save redraws the card: the field that was not sent keeps its text, in both directions, and so does text typed while the request is in flight.
+{
+  const card = () => {
+    const form = detail.querySelector('[data-title-review]');
+    return {form, manual: form.querySelector('[data-title-manual]'), alias: form.querySelector('[data-title-alias]'), add: form.querySelector('[data-title-add]'), result: form.querySelector('[data-title-result]')};
+  };
+  const type = (parts, input, value) => {input.value = value; fire(parts.form, 'input', input);};
+  const added = value => ({mode: 'ready', entity: {preferred: 'Старое', aliases: [{value}], titleReview: {reviews: [{requestId: 'req-fixed', effect: 'alias_added', to: {value}, version: {after: 'v2'}}]}}});
+  const ok = {ok: true, status: 200, error: null, body: {ok: true, changed: true}};
+
+  reset(ok, added('Вариант'));
+  let parts = buildForm('Старое');
+  context.adminBindTitleReview(detail);
+  type(parts, parts.manual, 'Набираю имя');
+  type(parts, parts.alias, 'Вариант');
+  for (const fn of parts.add.listeners.get('click')) fn({});
+  await posted();
+  assert.deepEqual([card().manual.value, card().alias.value, card().result.textContent], ['Набираю имя', '', 'Вариант добавлен.']);
+
+  reset(ok, landed('Новое'));
+  parts = buildForm('Старое');
+  context.adminBindTitleReview(detail);
+  type(parts, parts.alias, 'Набираю вариант');
+  await save(parts, 'Новое');
+  assert.deepEqual([card().manual.value, card().alias.value, card().result.textContent], ['Новое', 'Набираю вариант', 'Название сохранено.']);
+
+  reset(ok, added('Вариант'));
+  parts = buildForm('Старое');
+  context.adminBindTitleReview(detail);
+  context.editOnSave = () => {type(parts, parts.alias, 'Следующий'); type(parts, parts.manual, 'Во время записи');};
+  type(parts, parts.alias, 'Вариант');
+  for (const fn of parts.add.listeners.get('click')) fn({});
+  await posted();
+  assert.deepEqual([card().manual.value, card().alias.value, card().result.textContent], ['Во время записи', 'Следующий', 'Вариант добавлен.']);
+
+  // An unknown outcome does not put the sent text back over a newer one, and the old command is not repeated.
+  reset({ok: false, status: 503, error: 'readback_failed', body: null}, {mode: 'ready', entity: {preferred: 'Старое'}});
+  parts = buildForm('Старое');
+  context.adminBindTitleReview(detail);
+  context.editOnSave = () => type(parts, parts.manual, 'Передумал');
+  await save(parts, 'Первое');
+  assert.equal(card().manual.value, 'Передумал');
+  context.editOnSave = null;
   context.adminTitleDrop();
 }
 
