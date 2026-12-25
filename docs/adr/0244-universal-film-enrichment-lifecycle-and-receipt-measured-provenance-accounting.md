@@ -338,5 +338,5 @@ This amendment authorizes no manual run, production write, flag, migration or R2
 
 ## Amendment 2026-12-25: the «Постеры» admin section is removed
 
-Owner decision. The page `/admin/posters` and the HTTP route `GET /api/admin/posters` are deleted, together with the unbundled page runner `src/admin/posters-run.js`. Node D8a's coverage derivation is unchanged: Admin health, the Monitor stream `catalog_posters` and the `posters` view of the MCP tool `admin_inventory` still read it. `POST /api/enrichment/catalog/posters` (ADR 0048) is not affected. Mentions of the page or its GET route in this and earlier ADRs are history.
+**Accepted** 2026-12-25 (owner decision: remove the admin page only; poster coverage, sweep and monitoring stay; [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2307#issuecomment-8075100346)). The page `/admin/posters` and the HTTP route `GET /api/admin/posters` are deleted, together with the unbundled page runner `src/admin/posters-run.js`. Node D8a's coverage derivation is unchanged: Admin health, the Monitor stream `catalog_posters` and the `posters` view of the MCP tool `admin_inventory` still read it. `POST /api/enrichment/catalog/posters` (ADR 0048) is not affected. Mentions of the page or its GET route in this and earlier ADRs are history.
 
