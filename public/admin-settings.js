@@ -19,6 +19,7 @@ function settingsRender(){
  notice.hidden=!text;
  const stopped=background?.stopAll?.paused===true;
  settingsEl('#background-banner').hidden=!stopped;
+ settingsEl('#background-banner-title').textContent=backgroundBanner(background);
  const resume=settingsEl('#background-resume-all');
  resume.innerHTML=BACKGROUND_ICON.resume+'<span>Возобновить всё</span>';
  resume.disabled=busy;

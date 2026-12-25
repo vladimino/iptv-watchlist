@@ -126,7 +126,7 @@ function dashboardBuild(facts,env,now){
   :job.state==='failed'?dashboardTile('archive','Архив Letterboxd','r','ошибка импорта')
   :job.state==='paused'?dashboardTile('archive','Архив Letterboxd','y','импорт на паузе')
   :dashboardTile('archive','Архив Letterboxd','g','идёт импорт');
- const pauses=[...(stoppedAll?[]:processes.filter(tile=>held.has(tile.id)).map(tile=>tile.name)),paused&&'обогащение',drain&&'Watchlist',env.MONITOR!=='on'&&'мониторинг'].filter(Boolean);
+ const pauses=[...(stoppedAll?[]:processes.filter(tile=>held.has(tile.id)).map(tile=>tile.name)),paused&&'обогащение',drain&&'Watchlist',env.MONITOR!=='on'&&'мониторинг',!stoppedAll&&pauseRows.notifications?.paused===true&&'Центр уведомлений'].filter(Boolean);
  const settingsKnown=!!control&&!!sync?.mode&&sync.health!=='unreadable'&&sync.health!=='quarantined';
  const sections=[
   {...dashboardTile('films','Фильмы','n','—','не считается'),href:'/admin/films'},
@@ -145,7 +145,8 @@ function dashboardBuild(facts,env,now){
   if(tile.state!=='r'&&tile.state!=='y'||stoppedAll&&held.has(tile.id))continue;
   const names=streamsOf[tile.id]??[tile.id];
   const issues=(monitor?.openIssues??[]).filter(issue=>names.includes(monitor.streams.find(item=>item.issues?.some(entry=>entry.key===issue.key))?.stream));
-  for(const issue of issues)covered.add(issue.key);
+  // AIR-1157: a pause does not answer an open Monitor issue; it stays listed on its own below.
+  if(!held.has(tile.id))for(const issue of issues)covered.add(issue.key);
   if(held.has(tile.id)){actions.push({state:'y',title:{text:tile.name+': на паузе'},sub:'',action:{label:'Открыть настройки',href:'/admin/settings'}});continue;}
   const settings=(tile.id==='enrichment'&&paused)||(tile.id==='monitoring'&&env.MONITOR!=='on');
   const failing=tile.id==='monitoring'&&tile.value==='не доставляет';

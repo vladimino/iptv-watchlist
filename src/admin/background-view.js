@@ -30,6 +30,11 @@ function backgroundConfirm(key,name,resume,stopped){
  const effect=BACKGROUND_EFFECT[key][resume?1:0];
  return {title:(resume?'Возобновить: ':'Поставить на паузу: ')+name+'?',text:effect+(resume&&stopped?' Пока всё фоновое остановлено, процесс не заработает: сначала «Возобновить всё».':''),button:resume?'Возобновить':'Пауза',resume};
 }
+// «с 25.12.2026, 21:08» in Madrid time; an unread time adds nothing.
+function backgroundSince(at){
+ const time=Date.parse(at||'');
+ return Number.isFinite(time)?' с '+new Intl.DateTimeFormat('ru-RU',{timeZone:'Europe/Madrid',day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'}).format(time):'';
+}
 // The rows of one read. `background` is the answer of GET /api/admin/background, `catalog` the control of GET /api/admin/settings; null means that read failed: the state is unknown and its button is off.
 // A row's `action` is what one confirmed click sends: {kind:'background',process,paused} or {kind:'catalog',action,revision}. `paused` tints the row; `resume` says which way its button goes.
 function backgroundRows(background,catalog){
@@ -42,8 +47,10 @@ function backgroundRows(background,catalog){
   if(key==='enrichment'){
    const paused=control?.state==='paused';
    if(control&&['active','paused'].includes(control.state))offer(paused,{kind:'catalog',action:paused?'resume':'pause',revision:control.revision});
-   if(stopped)row.state='остановлено';
-   else if(control)row.state=paused?'на паузе':control.state==='active'?'включено':'не активировано';
+   if(paused)row.state='на паузе'+backgroundSince(control.updatedAt);
+   else if(stopped)row.state='остановлено';
+   else if(control)row.state=control.state==='active'?'включено':'не активировано';
+   if(stopped&&!paused){row.button=null;row.action=null;}
    row.paused=stopped||paused;
    if(!stopped&&control?.state==='active')row.dot='on';
    return row;
@@ -52,12 +59,16 @@ function backgroundRows(background,catalog){
   const own=background.processes?.[key]?.paused===true;
   if(background.available)offer(own,{kind:'background',process:key,paused:!own});
   const waits=key==='people'&&control?.state==='paused';
-  row.state=stopped?'остановлено':own?'на паузе':waits?'стоит: обогащение на паузе':'включено';
+  row.state=own?'на паузе'+backgroundSince(background.processes[key].changedAt):stopped?'остановлено':waits?'стоит: обогащение на паузе':'включено';
+  if(stopped&&!own){row.button=null;row.action=null;}
   row.paused=stopped||own||waits;
   row.dot=row.paused?'off':'on';
   if(key==='letterboxd'&&background.watchlistDrained===true&&!row.paused)row.state='включено · новые сканы Watchlist выключены отдельно';
   return row;
  });
+}
+function backgroundBanner(background){
+ return background?.stopAll?.paused?'ВСЁ ФОНОВОЕ ОСТАНОВЛЕНО'+backgroundSince(background.stopAll.changedAt):'';
 }
 function backgroundNotice(background){
  if(!background)return 'Состояние пауз не прочитано: управление заблокировано.';

@@ -13,7 +13,7 @@ const build = fs.readFileSync('build.mjs', 'utf8');
 const css = fs.readFileSync('public/admin.css', 'utf8');
 
 // ---- static boundary ----
-for (const id of ['background-notice', 'background-outcome', 'background-list', 'background-stop', 'background-confirm', 'background-confirm-title', 'background-confirm-text', 'background-confirm-yes', 'background-banner', 'background-resume-all', 'settings-attention-section', 'settings-attention']) assert.match(html, new RegExp(`id="${id}"`), id);
+for (const id of ['background-notice', 'background-outcome', 'background-list', 'background-stop', 'background-confirm', 'background-confirm-title', 'background-confirm-text', 'background-confirm-yes', 'background-banner', 'background-banner-title', 'background-resume-all', 'settings-attention-section', 'settings-attention']) assert.match(html, new RegExp(`id="${id}"`), id);
 assert.match(html, /<script src="\/admin-settings\.js"><\/script>/);
 assert.match(html, /<a href="\/admin\/settings" aria-current="page" data-return-carry>Настройки<\/a><\/nav>/);
 assert.doesNotMatch(html, /fetch\(|\/api\//);
@@ -104,12 +104,13 @@ const settle = async () => {for (let i = 0; i < 20; i++) await new Promise(resol
 }
 // Every pause and resume asks in plain words; cancel sends nothing. Paused rows are marked and resume buttons differ.
 {
-  const some = {...pauses, processes: {...pauses.processes, posters: {paused: true}}};
+  const some = {...pauses, processes: {...pauses.processes, posters: {paused: true, changedAt: at}}};
   const view = run({catalog: readOf('active'), background: some, answer: () => ({body: {ok: true, outcome: 'applied'}})});
   await settle();
   const list = view.node('#background-list').innerHTML;
   assert.equal(list.match(/is-paused/g).length, 1);
   assert.equal(list.match(/background-button is-resume/g).length, 1);
+  assert.match(list, /на паузе с 27\.11\.2026, 11:00/);
   view.click('#background-list', 6);
   assert.equal(view.node('#background-confirm-title').textContent, 'Возобновить: Постеры?');
   assert.match(view.node('#background-confirm-text').textContent, /снова будут обновляться/);
@@ -125,10 +126,13 @@ const settle = async () => {for (let i = 0; i < 20; i++) await new Promise(resol
 }
 // All stopped: the banner, every row marked, resume-all asks too.
 {
-  const view = run({catalog: readOf('active'), background: {...pauses, stopAll: {paused: true}}, answer: () => ({body: {ok: true, outcome: 'applied'}})});
+  const view = run({catalog: readOf('active'), background: {...pauses, stopAll: {paused: true, changedAt: at}, processes: {...pauses.processes, posters: {paused: true, changedAt: at}}}, answer: () => ({body: {ok: true, outcome: 'applied'}})});
   await settle();
   assert.equal(view.node('#background-banner').hidden, false);
   assert.equal(view.node('#background-stop').hidden, true);
+  assert.equal(view.node('#background-banner-title').textContent, 'ВСЁ ФОНОВОЕ ОСТАНОВЛЕНО с 27.11.2026, 11:00');
+  assert.doesNotMatch(view.node('#background-list').innerHTML, /is-pause"/, 'no per-row pause while everything is stopped');
+  assert.equal(view.node('#background-list').innerHTML.match(/is-resume/g).length, 1, 'an own pause can still be lifted');
   assert.equal(view.node('#background-list').innerHTML.match(/is-paused/g).length, 9);
   view.click('#background-resume-all', 0);
   assert.equal(view.posts().length, 0);
