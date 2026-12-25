@@ -1018,6 +1018,12 @@ export async function projectItems(env,ids,base,moodFacet,shared={}){
 export const FILM_PREDICTION_HEAD_SQL='SELECT a.mode AS mode,p.version AS version,p.profile_hash AS profileHash,p.lineage_json AS lineage FROM prediction_domain_authority a LEFT JOIN prediction_profile p ON p.active=1 WHERE a.id=1';
 export const FILM_PREDICTION_ROWS_SQL='SELECT k.value AS storageId,p.display_json AS display,f.features_json AS features FROM json_each(?) k LEFT JOIN prediction_pointer p ON p.film_id=k.value LEFT JOIN prediction_fingerprint f ON f.film_id=k.value ORDER BY k.key';
 export const filmPredictionHeadStatement=()=>[FILM_PREDICTION_HEAD_SQL,[]];
+// analytics_query (AIR-1127): every kept version (current and lineage) of the given storage ids with its generation time, and their current fingerprints. Field-narrow, no R2.
+const VERSION_FIELDS="film_id AS storageId,predicted_rating AS predictedRating,taste_profile_version AS profileVersion,fingerprint_hash AS fingerprintHash,json_extract(display_json,'$.probability4Plus') AS probability4Plus,json_extract(display_json,'$.confidence') AS confidence,json_extract(display_json,'$.generatedAt') AS generatedAt";
+export const PREDICTION_VERSIONS_SQL='SELECT '+VERSION_FIELDS+' FROM prediction_pointer WHERE film_id IN (SELECT value FROM json_each(?)) UNION ALL SELECT '+VERSION_FIELDS+' FROM prediction_lineage WHERE film_id IN (SELECT value FROM json_each(?))';
+export const predictionVersionsStatement=storageIds=>[PREDICTION_VERSIONS_SQL,[JSON.stringify(storageIds),JSON.stringify(storageIds)]];
+export const PREDICTION_FINGERPRINTS_SQL='SELECT film_id AS storageId,fingerprint_hash AS fingerprintHash,features_json AS features FROM prediction_fingerprint WHERE film_id IN (SELECT value FROM json_each(?))';
+export const predictionFingerprintsStatement=storageIds=>[PREDICTION_FINGERPRINTS_SQL,[JSON.stringify(storageIds)]];
 export const filmPredictionRowsStatement=storageIds=>[FILM_PREDICTION_ROWS_SQL,[JSON.stringify(storageIds)]];
 // Pure: the head row -> {authoritative, profile, problem?}. A profile that cannot be read is null with its reason: it leaves the freshness unknown and hides no prediction.
 export function filmPredictionHead(row){
