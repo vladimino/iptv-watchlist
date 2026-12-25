@@ -48,10 +48,10 @@ const CLOCK=new Set(['generatedAt','evaluatedAt','observedAt','checkedAt','nextS
  const file=await L.baseWorld();
  const dormant=L.loadBundle('dormant'),unwired=L.loadBundle('unwired');
  assert.equal(typeof dormant.wiring,'object');assert.equal(unwired.wiring,undefined);assert.equal(unwired.filmState,undefined);
- assert.deepEqual(L.plain(await dormant.wiring.route(L.envOf(file).env)),{route:'legacy',token:'dormant'});
+ assert.deepEqual(L.plain(await dormant.wiring.route(L.envOf(file).env)),{route:'legacy',token:'serving:0'});
  for(const [name,fn] of Object.entries(CONSUMERS)){
   const a=await call(dormant,file,fn),b=await call(unwired,file,fn);
-  // The one designed difference (P17a): a routed legacy history also fences on the route token (`legacy:dormant`), so its opaque `sources` digest differs; every fact is the same.
+  // The one designed difference (P17a): a routed legacy history also fences on the route token (`legacy:serving:0`), so its opaque `sources` digest differs; every fact is the same.
   // The request clock (`generatedAt` and the like) is not a fact of either bundle.
   const opaque=value=>JSON.parse(JSON.stringify(value??null,(key,item)=>name==='history'&&key==='sources'&&typeof item==='string'&&item.startsWith('sha256:')?'<sources digest>':CLOCK.has(key)?'<now>':item));
   assert.deepEqual(opaque(a.out),opaque(b.out),name+': the dormant bundle answers what the unwired bundle answers');

@@ -99,7 +99,7 @@ const base = await world();
   // One batch of seven statements. The default answer carries its own closing fence inside its base batch; here the domain batch carries it instead.
   assert.equal(FILM_PAGE_STATEMENTS, 7);
   assert.equal(full.calls.batches - plainAnswer.calls.batches, 1, 'one more round trip for four domains');
-  assert.equal(full.calls.queries, plainAnswer.calls.queries, 'no read outside a batch is added');
+  assert.equal(full.calls.queries - plainAnswer.calls.queries, 2, 'outside a batch only the serving-marker reads around the predictions section (P11a W5)');
   assert.equal(full.calls.statements - plainAnswer.calls.statements, 6, 'seven domain statements, minus the fence the base batch does not repeat');
   console.log('measured: default ' + JSON.stringify(plainAnswer.calls) + ', all sections ' + JSON.stringify(full.calls));
 

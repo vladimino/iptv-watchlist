@@ -62,3 +62,15 @@ Lease issuing (P17e/P11), the film_id marker and its in-batch guard (P11), the o
 A run pins the `manifestHash` and run id it was created under. Every entry point that uses the stored manifest (`hold`, `submit`, `complete`, successor recovery of a predecessor) first applies one check: the manifest must carry the run's id and exactly the run's pinned `manifestHash`. A valid, internally consistent manifest that is not the run's own is refused with `manifest_conflict` / `run_pin` before any intent is reconciled, promoted or dropped and before a terminal Event is emitted; the refusal writes nothing and keeps the pending intents. No new storage or hash protocol is involved.
 
 The check sits at the entry boundary, before any write: `complete` and successor recovery apply it (on each fresh run revision) BEFORE `healRetries` or any run persist, and the same-run `start` replay applies it next to its pin comparison. A pending retry heal under a mismatched pin therefore refuses `manifest_conflict`/`run_pin` with zero writes; restoring the pin restores the heal and the recovery.
+
+## film.id runtime at the `film_id` route
+
+[`src/film-prediction-runtime.js`](../../../src/film-prediction-runtime.js) composes the planner, the runner and their providers; `src/enrichment.js` routes `prediction_batch_start`, `_manifest`, `_hold`, `_submit`, `_heartbeat` and `_complete` to it when the serving marker says `film_id`. An unreadable marker refuses with `prediction_route_unreadable`; there is no fallback to legacy.
+
+- The answers keep the legacy shape, so the Scheduled Task prompt does not change. A canonical Film id is spelled with `--` for `:` on the wire; the Worker fills `inputDigest` from the stored manifest.
+- Not served at this route: `dryRun` of a submit (`dry_run_not_served`) and manifest `part=item` (held items are committed with `useHeld`).
+- Not adapted: queue refresh, `enrichment_queue`, the queue and pipeline status routes and the run telemetry of the legacy runner. The computed queue status of P17d answers only its own consumers.
+- Observation tokens name the authority each selection relation is read from, not its data revision; per-Film input, pointer and basis are re-pinned at commit.
+- The canonical material-change fact compares stored year, runtime, synopsis and genres digests; credits and original title are not compared.
+- A planner verdict of a Film that has no present prediction is `stale` and never a migration.
+- A Film with unknown eligibility ahead in the ranking makes the selection `unknown`, and the start refuses `selection_unknown`.

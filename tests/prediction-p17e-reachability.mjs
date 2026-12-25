@@ -1,14 +1,14 @@
 // AIR-921 (ADR 0245 P17e): the static half of the "no reachable new branch" proof shared by the dormant-module tests of P2/P5/P17. Since P17e the read modules ARE in the Worker bundle, so
-// "nothing imports it" is replaced by: the module enters only through `scopedPredictionReaders` and the wiring module, the ONE route seam of the bundle is the dormant seam (legacy, no planner,
-// no context, no recovery), the wiring hands the repository to the readers only as its read projection, and no Worker entry imports the module. The dynamic half (the built dormant bundle
+// "nothing imports it" is replaced by: the module enters only through `scopedPredictionReaders` and the wiring module, the ONE route seam of the bundle is the serving marker seam (legacy while the marker is absent or legacy;
+// providers of the runtime assembly), the wiring hands the repository to the readers only as its read projection, and no Worker entry imports the module. The dynamic half (the built dormant bundle
 // never reads a `film_prediction_*` table and equals the unwired bundle) is tests/prediction-p17e-bundle.mjs; every route under a non-legacy seam is tests/prediction-p17e-route-sweep.mjs.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {PREDICTION_WIRING_LINE} from '../scripts/bundle-scope.mjs';
-import {DORMANT_SEAM,DORMANT_TOKEN,REPOSITORY_READ_METHODS,readOnlyRepository} from '../src/film-prediction-wiring.js';
+import {DORMANT_SEAM,MARKER_SEAM,DORMANT_TOKEN,REPOSITORY_READ_METHODS,readOnlyRepository} from '../src/film-prediction-wiring.js';
 
-export const BUNDLE_ENTRANCES=Object.freeze(['src/film-prediction-wiring.js','scripts/bundle-scope.mjs']);
+export const BUNDLE_ENTRANCES=Object.freeze(['src/film-prediction-wiring.js','src/film-prediction-runtime.js','scripts/bundle-scope.mjs']);
 // Offline measurement tools that import a dormant module to seed or drive synthetic fixtures. They are never part of the Worker bundle: each must stay outside the closure of every Worker entry (below).
 export const OFFLINE_TOOLS=Object.freeze(['scripts/footer-memory-profile.mjs','scripts/air-854-availability-providers-workerd.mjs']);
 
@@ -27,8 +27,9 @@ export async function assertBundleReachability(module,{allowed=[]}={}){
  assert.ok(body.includes(module),module+' is scoped by scopedPredictionReaders');
  assert.ok(!scope.replace(body,'').includes("'"+module+"'"),module+' is scoped nowhere else in the bundle');
  assert.ok(!fs.readFileSync('build.mjs','utf8').includes(base),'build.mjs names no prediction reader module directly');
- // The ONE seam of the bundle is dormant.
- assert.match(PREDICTION_WIRING_LINE,/createPredictionWiring\(FilmPredictionWiring\.DORMANT_SEAM\)/);
+ // The ONE seam of the bundle is the persisted serving marker, completed with the runtime providers (P11a W5); the dormant seam stays the offline default.
+ assert.match(PREDICTION_WIRING_LINE,/createPredictionWiring\(\{\.\.\.FilmPredictionWiring\.MARKER_SEAM,\.\.\.predictionSeamProviders\(\)\}\)/);
+ assert.deepEqual(await MARKER_SEAM.route({}),{route:'legacy',token:'serving:0'});
  assert.deepEqual(await DORMANT_SEAM.route(),{route:'legacy',token:DORMANT_TOKEN});
  assert.equal(DORMANT_SEAM.planner,null);assert.equal(DORMANT_SEAM.context,null);assert.equal(DORMANT_SEAM.recovery,null);
  // The readers get the repository only as its read projection.

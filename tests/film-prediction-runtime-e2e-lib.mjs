@@ -1,0 +1,74 @@
+// AIR-891 (ADR 0245 P11a W5): the built Worker on the fenced-and-flipped real schema. MCP batch start -> submit writes a film.id prediction. Offline: an in-memory R2, a local Access key.
+import assert from 'node:assert/strict';
+import {webcrypto} from 'node:crypto';
+import * as PredictionD1 from '../src/prediction-d1.js';
+import {sql} from './prediction-d1-flow-lib.mjs';
+
+const TEAM='https://team.cloudflareaccess.com',AUD='e2e-audience-0123456789',SITE='https://iptv.example';
+const encode=value=>Buffer.from(typeof value==='string'?value:JSON.stringify(value)).toString('base64url');
+const memoryBucket=()=>{const records=new Map(),etags=new Map();let revision=0;return {records,
+ async get(key){return records.has(key)?{etag:etags.get(key),size:records.get(key).length,json:async()=>JSON.parse(records.get(key)),text:async()=>records.get(key)}:null;},
+ async put(key,value,options={}){const c=options.onlyIf;if(c?.etagDoesNotMatch==='*'&&records.has(key)||c?.etagMatches&&c.etagMatches!==etags.get(key))return null;records.set(key,String(value));etags.set(key,String(++revision));return {etag:etags.get(key)};},
+ async head(key){return records.has(key)?{etag:etags.get(key)}:null;},async list(){return {objects:[],truncated:false};},async delete(key){records.delete(key);}};};
+
+export async function runtimeEndToEnd({file,db,profileHash}){
+ const pair=await webcrypto.subtle.generateKey({name:'RSASSA-PKCS1-v1_5',modulusLength:2048,publicExponent:new Uint8Array([1,0,1]),hash:'SHA-256'},true,['sign','verify']);
+ const jwk={...await webcrypto.subtle.exportKey('jwk',pair.publicKey),kid:'kid-1'};
+ const realFetch=globalThis.fetch;
+ globalThis.fetch=async input=>{if(String(input?.url??input)===TEAM+'/cdn-cgi/access/certs')return Response.json({keys:[jwk]});throw new Error('Unexpected network access: '+String(input?.url??input));};
+ try{
+  const worker=(await import('../dist/server/index.js')).default;
+  const now=Math.floor(Date.now()/1000),input=encode({alg:'RS256',kid:'kid-1',typ:'JWT'})+'.'+encode({aud:[AUD],email:'owner@example.test',exp:now+600,iat:now,nbf:now,iss:TEAM,sub:'owner',type:'app'});
+  const jwt=input+'.'+Buffer.from(await webcrypto.subtle.sign('RSASSA-PKCS1-v1_5',pair.privateKey,new TextEncoder().encode(input))).toString('base64url');
+  const env={DB:db,BUCKET:memoryBucket(),PREDICTION_DB_REQUIRED:'on',MCP_ACCESS_TEAM_DOMAIN:TEAM,MCP_ACCESS_AUD:AUD};
+  let calls=0;
+  const tool=async(name,args)=>{
+   const waiting=[],response=await worker.fetch(new Request(SITE+'/mcp',{method:'POST',headers:{'Content-Type':'application/json',Accept:'application/json, text/event-stream','MCP-Protocol-Version':'2025-11-25','Cf-Access-Jwt-Assertion':jwt},body:JSON.stringify({jsonrpc:'2.0',id:++calls,method:'tools/call',params:{name,arguments:args}})}),env,{waitUntil:promise=>waiting.push(promise)});
+   const body=await response.json();await Promise.allSettled(waiting);
+   assert.ok(body.result,name+': '+JSON.stringify(body));
+   const text=body.result.content?.[0]?.text;
+   let data=body.result.structuredContent;if(!data){try{data=JSON.parse(text);}catch{data={text};}}
+   return {isError:body.result.isError===true,data,text};
+  };
+  const profile={version:3,profileHash,profile:{ratingScale:'Half stars'}};
+  env.BUCKET.records.set('enrichment/profile/versions/3.json',JSON.stringify(profile));
+  await PredictionD1.saveMutable(env,'enrichment/profile/current.json',profile);
+  env.BUCKET.records.set('programme.json',JSON.stringify({runId:'p1',films:[]}));env.BUCKET.records.set('sync.json',JSON.stringify({runId:'p1',stage:'complete'}));
+  return await scenario({file,tool,env});
+ }finally{globalThis.fetch=realFetch;}
+}
+
+async function scenario({file,tool}){
+ sql(file,"UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1");
+ for(const id of ['film:1','film:2'])sql(file,`INSERT INTO film_metadata (film_id,schema_version,year,runtime,synopsis,genres_json,payload_json,updated_at) VALUES ('${id}',1,2020,100,'A heist goes wrong.','["Drama"]','{}','2026-12-15T10:00:00.000Z')`);
+ sql(file,"UPDATE published_epg_authority SET mode='d1',cutover='open',programme_run_id='p1',generation=generation+1,finalized_run_id='p1',finalized_at='2026-12-15T10:00:00.000Z' WHERE id=1");
+ const dry=await tool('prediction_batch_start',{taskId:'task00',trigger:'scheduled',dryRun:true});
+ assert.equal(dry.data.status,'dry_run',dry.text);assert.equal(sql(file,'SELECT COUNT(*) n FROM prediction_run_manifest')[0].n,0,'a dry run writes nothing');
+ const start=await tool('prediction_batch_start',{taskId:'task00',trigger:'scheduled',capacity:{remainingPercent:100}});
+ assert.equal(start.isError,false,start.text);
+ const {runId,lease:{epoch},films}=start.data,versions=()=>sql(file,'SELECT COUNT(*) n FROM film_prediction_version')[0].n,before=versions();
+ assert.equal(start.data.status,'running');
+ assert.deepEqual(films.map(film=>[film.filmId,film.plan]),[['film--1','prediction_only'],['film--2','prediction_only']]);
+ assert.ok(start.data.profile&&start.data.contract&&!films[0].inputDigest,'the legacy answer shape');
+ assert.equal((await tool('prediction_batch_manifest',{runId,taskId:'task00',part:'film',filmId:'film--1'})).data.film.filmId,'film--1');
+ assert.equal((await tool('prediction_heartbeat',{runId,taskId:'task00'})).data.status,'running');
+ const prediction={predictedRating:4,probability4Plus:.6,confidence:'medium',matchSignals:['Investigation'],mainRisk:'Mixed payoff',moodLabels:['мрачный','напряжённый']};
+ const items=[{filmId:'film--1',prediction}];
+ const submitted=await tool('prediction_batch_submit',{runId,epoch,taskId:'task00',items});
+ assert.equal(submitted.isError,false,submitted.text);
+ assert.equal(versions(),before+1,submitted.text);
+ assert.equal(submitted.data.results[0].filmId,'film--1');
+ assert.deepEqual(submitted.data.pendingFilmIds,['film--2']);
+ assert.equal(sql(file,"SELECT v.predicted_rating r FROM film_prediction_pointer p JOIN film_prediction_version v ON v.film_id=p.film_id AND v.version_id=p.version_id WHERE p.film_id='film:1'")[0].r,4);
+ assert.equal(sql(file,'SELECT new_commits n FROM prediction_serving WHERE id=1')[0].n,1);
+ const held=await tool('prediction_batch_hold',{runId,epoch,taskId:'task00',items:[{filmId:'film--2',prediction}]});
+ assert.equal(held.isError,false,held.text);
+ assert.deepEqual((await tool('prediction_batch_manifest',{runId,taskId:'task00',part:'hold'})).data.filmIds,['film--2']);
+ const used=await tool('prediction_batch_submit',{runId,epoch,taskId:'task00',useHeld:true});
+ assert.equal(used.isError,false,used.text);
+ assert.equal(versions(),before+2,used.text);
+ const completed=await tool('prediction_complete',{runId,taskId:'task00'});
+ assert.equal(completed.isError,false,completed.text);
+ assert.equal((await tool('prediction_heartbeat',{runId,taskId:'task00'})).isError,true);
+ console.log('film prediction runtime end to end: ok');
+}

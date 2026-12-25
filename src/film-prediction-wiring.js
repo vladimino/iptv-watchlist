@@ -13,7 +13,7 @@
 // The seam also carries what only P11 can supply (the planner providers X1-X4 with the active selection context, and the canonical recovery provider). The dormant seam supplies none of them, so a
 // `film_id` branch that needs them answers a typed refusal instead of an invented fact.
 //
-// `MARKER_SEAM` reads the persisted marker of P11a; the bundle still names `DORMANT_SEAM` until the runtime assembly of P11 swaps it in.
+// The bundle names `MARKER_SEAM` (the persisted marker of P11a) completed with the providers of src/film-prediction-runtime.js; `DORMANT_SEAM` is the offline default.
 //
 // The repository handed to the facade is a READ-ONLY projection: its writers (commit, settle, import, profile) are not reachable from any reader built here.
 import {createFilmPredictionRepository} from './film-prediction-repository.js';
@@ -32,7 +32,8 @@ export const MARKER_SEAM=Object.freeze({
  route:async env=>{
   const db=env?.DB;
   if(!db||typeof db.prepare!=='function')return {route:ROUTES.legacy,token:'serving:0'};
-  const serving=await readServing(db);
+  // the lazy binding of `databaseOf` below answers `d1_binding_required` on its first statement: no binding is the legacy authority too
+  const serving=await readServing(db).catch(error=>{if(error?.code==='d1_binding_required')return {keyScheme:'legacy',generation:0};throw error;});
   return {route:serving.keyScheme==='film_id'?ROUTES.filmId:ROUTES.legacy,token:'serving:'+serving.generation};
  },
  planner:null,context:null,recovery:null,

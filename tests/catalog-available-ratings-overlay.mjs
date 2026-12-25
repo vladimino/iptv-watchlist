@@ -1,6 +1,6 @@
 // AIR-903. GET /api/catalog/available overlays the ratings domain by the ids of the request's own
 // keys (catalog, programme, watchlist, metadata lids that share those TMDB ids), including the
-// production DORMANT_SEAM legacy path. It does not page alias_id>? ORDER BY alias_id LIMIT 300 and
+// production legacy path of the serving marker. It does not page alias_id>? ORDER BY alias_id LIMIT 300 and
 // does not loadJSON enrichment/view-index.json. GET writes nothing.
 import fs from 'node:fs';
 import vm from 'node:vm';
@@ -18,7 +18,7 @@ const route=workerSrc.slice(start,end);
 assert.equal(route.includes("loadJSON(env,ENRICHMENT_KEY+'view-index.json')"),false,'legacy Finds GET does not loadJSON the derived view');
 assert.equal(route.includes('derivedViewIndex(env,{ratingsOnly:true})'),false,'Finds GET does not page the ratings-only view');
 assert.ok(route.includes('overlayFindsRatings'),'Finds GET overlays ratings after catalog and metadata');
-assert.ok(route.includes('ratingsOnly:!!predictionScope'),'the live DORMANT_SEAM path still calls overlayFindsRatings');
+assert.ok(route.includes('ratingsOnly:!!predictionScope'),'the live legacy-marker path still calls overlayFindsRatings');
 assert.match(route,/d1Page\?\{catalog,programme:\{films:\[\]\},watchlist:\{films:\[\]\},metadata\}/,'D1 page overlay is the catalog page, not programme/watchlist members');
 assert.ok(workerSrc.includes('viewItems(env,ids.slice')||workerSrc.includes('RatingsD1.viewItems(env,ids.slice'),'Finds GET uses the bounded viewItems IN');
 assert.ok(workerSrc.includes('PredictionD1.projectItems(env,ids.slice'),'the legacy path overlays forecasts by PK IN, not derivedIndex pages');
@@ -124,7 +124,7 @@ await vm.runInContext(`overlayFindsRatings({},{
  watchlist:{films:[]},
  metadata:{}
 })`,context);
-assert.ok(projects>0,'the live DORMANT_SEAM overlay also projectItems');
+assert.ok(projects>0,'the live legacy-marker overlay also projectItems');
 projects=0;
 await vm.runInContext(`overlayFindsRatings({},{
  catalog:{tmdb_593:{id:'tmdb_593',tmdbId:'593'}},
@@ -158,8 +158,8 @@ assert.equal(typeof bundle.catalogAvailableRoute,'function');
 assert.equal(typeof bundle.viewRead.select,'function');
 const pin=L.envOf(file);
 const selected=await bundle.viewRead.select(pin.env);
-assert.equal(selected.legacy,true,'DORMANT_SEAM select is legacy, so predictionScope is null');
-assert.equal(selected.token,'dormant');
+assert.equal(selected.legacy,true,'legacy-marker select is legacy, so predictionScope is null');
+assert.equal(selected.token,'serving:0');
 const routeSrc=bundle.catalogAvailableRoute.toString();
 assert.equal(/view-index\.json/.test(routeSrc),false,'production catalogAvailableRoute does not loadJSON the derived view');
 assert.ok(/overlayFindsRatings/.test(routeSrc),'production catalogAvailableRoute always calls overlayFindsRatings');
@@ -191,4 +191,4 @@ assert.equal(pruned.ratedUnseen.actualRating,4);
 assert.equal(pruned.pred.prediction.predictedRating,4);
 assert.equal(pruned.shell,undefined);
 
-console.log('catalog-available ratings overlay: DORMANT_SEAM production bundle uses viewItems and reads no retired ratings table');
+console.log('catalog-available ratings overlay: legacy-marker production bundle uses viewItems and reads no retired ratings table');

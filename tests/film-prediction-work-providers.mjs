@@ -106,6 +106,6 @@ await planner.diagnostics(context);
 // ---- dormant and read only ----
 const walk=dir=>fs.readdirSync(dir,{withFileTypes:true}).flatMap(e=>e.isDirectory()?walk(path.join(dir,e.name)):/\.(js|mjs)$/.test(e.name)?[path.join(dir,e.name)]:[]);
 const own=path.join('src','film-prediction-work-providers.js');
-assert.deepEqual([...walk('src'),...walk('scripts'),'build.mjs'].filter(f=>f!==own&&!/test-classification/.test(f)&&fs.readFileSync(f,'utf8').includes('film-prediction-work-providers')),[],'nothing names the module');
+assert.deepEqual([...walk('src'),...walk('scripts'),'build.mjs'].filter(f=>f!==own&&!/test-classification/.test(f)&&fs.readFileSync(f,'utf8').includes('film-prediction-work-providers')),['src/film-prediction-runtime.js','scripts/bundle-scope.mjs'],'only the runtime assembly names the module');
 assert.doesNotMatch(fs.readFileSync(own,'utf8').replace(/\/\/.*$/gm,''),/\b(INSERT|UPDATE|DELETE|REPLACE|CREATE|ALTER|DROP)\s+(INTO|TABLE|INDEX|OR|FROM|film|personal|watchlist)|\bfetch\(|\.put\(/,'the module only reads');
 console.log('film-prediction-work-providers: ok');

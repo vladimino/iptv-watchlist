@@ -606,11 +606,11 @@ assert.equal(Run.retryAtOf({failedAtMs:1000,attempts:9}),1000+6*3600000);
  assert.equal(snapshot(old),before);
 }
 
-// ---- 15. dormant -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+// ---- 15. reached only through the runtime assembly -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 {
  const walk=d=>fs.readdirSync(d,{withFileTypes:true}).flatMap(e=>e.isDirectory()?walk(path.join(d,e.name)):/\.(js|mjs)$/.test(e.name)?[path.join(d,e.name)]:[]);
  const importers=[...walk('src'),...walk('scripts')].filter(f=>f!==path.join('src','film-prediction-runner.js')&&fs.readFileSync(f,'utf8').includes('film-prediction-runner'));
- assert.deepEqual(importers.filter(f=>!/test-classification/.test(f)),[]);
+ assert.deepEqual(importers.filter(f=>!/test-classification/.test(f)).sort(),['scripts/bundle-scope.mjs','src/enrichment.js','src/film-prediction-runtime.js'],'the runtime assembly, its bundle scope and the typed errors the routed handlers answer');
  const source=fs.readFileSync('src/film-prediction-runner.js','utf8').replace(/\/\/.*$/gm,'');
  assert.equal(/film_prediction_/.test(source),false);
  assert.equal(/\bfetch\(|\bR2\b|BUCKET/.test(source),false);

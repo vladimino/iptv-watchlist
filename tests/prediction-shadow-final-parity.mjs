@@ -163,10 +163,8 @@ const FLIP = ['--flip', '--confirm', 'flip', '--epoch', '1'];
 const serving = d => readServing(d);
 assert.deepEqual(await serving(db), {installed: true, keyScheme: 'legacy', generation: 0, newCommits: 0});
 await assert.rejects(() => run(db, ['--flip', '--epoch', '1']), /go_required/);
-// the repository's own gap refuses the flip until the runtime is assembled
-const unassembled = await CUT.runCutover({args: CUT.parseArgs([...FLIP, '--target', 'iptv']), db, now: () => Date.parse(T)});
-assert.equal(unassembled.problem, 'flip_refused');
-assert.match(unassembled.blockers[0], /^runtime_not_assembled/);
+// the bundle names the marker seam, so the runtime no longer blocks the flip
+assert.deepEqual(CUT.RUNTIME_BLOCKERS, []);
 assert.deepEqual((await run(db, ['--flip', '--confirm', 'flip', '--epoch', '2'])).blockers, ['epoch_differs']);
 const small = await run(db, FLIP, {limits: {...CUT.FLIP_LIMITS, statements: 5}});
 assert.equal(small.problem, 'batch_exceeds_limits');
@@ -226,3 +224,6 @@ await assert.rejects(() => run(db, ['--unflip', '--confirm', 'unflip', '--genera
 assert.throws(() => sql(world.file, "UPDATE prediction_serving SET key_scheme='legacy', generation=2"), /closed_after_new_commit/);
 assert.equal((await serving(db)).keyScheme, 'film_id');
 console.log('prediction shadow final parity: ok');
+// ---- P11a W5: the built Worker on this fenced and flipped world. --------------------------------------------------------------------------------------------------------------------------------
+const {runtimeEndToEnd}=await import('./film-prediction-runtime-e2e-lib.mjs');
+await runtimeEndToEnd({file:world.file,db:world.db,profileHash:PROFILE});
