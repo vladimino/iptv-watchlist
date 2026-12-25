@@ -237,6 +237,32 @@ function arm(db){db.sql("UPDATE published_epg_authority SET mode='d1' WHERE id=1
  assert.equal(saved,true);
  assert.deepEqual((await readMembers(db,'run-b','watchlist')).map(row=>row.filmId),['film:heat','film:ronin']);
  assert.equal(one(db,'SELECT COUNT(*) FROM film'),0);
+ // AIR-1133: publish, withheld and both replacements leave no staging rows; headers and chunk hashes stay.
+ assert.equal(one(db,"SELECT COUNT(*) FROM published_epg_stage WHERE state='published'"),5);
+ assert.equal(one(db,'SELECT COUNT(*) FROM published_epg_stage_row'),0);
+ assert.ok(one(db,'SELECT COUNT(*) FROM published_epg_stage_chunk')>=5);
+}
+
+// AIR-1133: a commit that fails AFTER the delete rolls the whole batch back, so the rows survive, on the publish and on the replace path.
+{
+ const db=arm(open());
+ const shows=[{channelId:'ch',start:1,end:2}];
+ const body=programme('run-r',[film('film:heat',{shows})]),list=watch([film('film:heat')]);
+ const input={programmeRunId:'run-r',phase:'published',expectedProgrammeRunId:null,programme:body,watchlist:list};
+ const fail="CREATE TRIGGER air1133_fail BEFORE UPDATE OF state ON published_epg_stage WHEN NEW.state='published' BEGIN SELECT RAISE(ABORT,'boom'); END";
+ db.sql(fail);
+ await assert.rejects(publishGeneration({DB:db},input,{now:0,claimTtlMs:1000,owner:'writer-a'}),/published_epg_unavailable/);
+ const staged=one(db,'SELECT COUNT(*) FROM published_epg_stage_row');
+ assert.ok(staged>0);
+ assert.equal((await readShows(db,'run-r')).length,0);
+ db.sql('DROP TRIGGER air1133_fail');
+ await publishGeneration({DB:db},input,{now:5000,claimTtlMs:1000,owner:'writer-b'});
+ assert.equal((await readShows(db,'run-r')).length,1);
+ assert.equal(one(db,'SELECT COUNT(*) FROM published_epg_stage_row'),0);
+ db.sql(fail);
+ await assert.rejects(patchProgramme({DB:db},'run-r',programme('run-r',[film('film:heat',{shows:[]})]),{now:6000}),/published_epg_unavailable/);
+ assert.ok(one(db,'SELECT COUNT(*) FROM published_epg_stage_row')>0);
+ assert.equal((await readShows(db,'run-r')).length,1,'the replaced shows are still there');
 }
 
 {
@@ -250,6 +276,7 @@ function arm(db){db.sql("UPDATE published_epg_authority SET mode='d1' WHERE id=1
  const list=watch([film('film:heat')]);
  await assert.rejects(publishGeneration({DB:db},{programmeRunId:'run-c',phase:'published',expectedProgrammeRunId:null,programme:body,watchlist:list},{now:0,claimTtlMs:1000,owner:'writer-a'}),/published_epg_unavailable/);
  assert.equal((await readAuthority(db)).programmeRunId,null);
+ assert.ok(one(db,'SELECT COUNT(*) FROM published_epg_stage_row')>0,'a failed commit keeps the staged rows');
  await assert.rejects(publishGeneration({DB:db},{programmeRunId:'run-c',phase:'published',expectedProgrammeRunId:null,programme:body,watchlist:list},{now:0,claimTtlMs:1000,owner:'writer-b'}),/published_epg_lease/);
  kill=false;
  const resumed=await publishGeneration({DB:db},{programmeRunId:'run-c',phase:'published',expectedProgrammeRunId:null,programme:body,watchlist:list},{now:5000,claimTtlMs:1000,owner:'writer-b'});

@@ -231,14 +231,14 @@ async function removalRun({entry,eventPresent,member}){
  ctx.ev=(over={})=>({id:'r-ratings',type:'ratings',at:'2026-11-05T16:38:00.000Z',runId:'r',trigger:'scheduled',state:'finished',cause:null,coverage:'recent_window',diary:{pages:1,rows:50,added:1,updated:0,written:1,unchanged:49,skipped:0,conflicts:0},removal:{pending:0,checked:0,rated:0,resolved:0},...over});
  const html=over=>vm.runInContext('eventHTML(ev('+JSON.stringify(over||{})+'))',ctx);
  let text=html();
- assert.match(text,/Рейтинги обновлены/);assert.match(text,/Diary: записей проверено<\/dt><dd>50</);assert.match(text,/Новых фактов<\/dt><dd>1</);assert.match(text,/Без изменений<\/dt><dd>49</);assert.match(text,/Удалений обработано<\/dt><dd>0</);
- assert.match(text,/последняя страница Diary, не вся история/);assert.match(text,/datetime="2026-11-05T16:38:00.000Z"/);assert.match(text,/17:38|5 нояб/);
+ assert.match(text,/Оценки обновлены/);assert.match(text,/Diary: записей проверено<\/dt><dd>50</);assert.match(text,/Новых фактов<\/dt><dd>1</);assert.match(text,/Без изменений<\/dt><dd>49</);assert.match(text,/Удалений обработано<\/dt><dd>0</);
+ assert.doesNotMatch(text,/последняя страница Diary|Произошло/);assert.match(text,/datetime="2026-11-05T16:38:00.000Z"/);assert.match(text,/17:38|5 нояб/);
  text=html({removal:{pending:2,checked:1,rated:1,resolved:0}});assert.match(text,/Оценок удалённых фильмов найдено<\/dt><dd>1</);assert.match(text,/Удалений обработано<\/dt><dd>0</);
  text=html({diary:{pages:1,rows:50,added:0,updated:0,written:0,unchanged:50,skipped:0,conflicts:0}});assert.match(text,/Новых фактов<\/dt><dd>0</,'a no-change run says zero');
  text=html({state:'error',cause:'blocked',diary:{pages:0,rows:0,added:0,updated:0,written:0,unchanged:0,skipped:0,conflicts:0}});
- assert.match(text,/Проверка рейтингов завершена с ошибкой/);assert.match(text,/Letterboxd заблокировал запрос/);assert.doesNotMatch(text,/Рейтинги обновлены/);
- text=html({state:'unknown',cause:'abandoned'});assert.match(text,/Проверка рейтингов прервана/);assert.match(text,/Выполнение прервано/);
- text=html({cause:'<img src=x>',state:'error',diary:{rows:'<b>1</b>',written:'x'}});assert.doesNotMatch(text,/<img|<b>/,'values are not interpolated unescaped');assert.match(text,/записей проверено<\/dt><dd>0</);
- assert.match(vm.runInContext("eventHTML({id:'e',type:'epg',at:'2026-11-05T16:00:00.000Z',films:1,archive:2,future:3,broadcasts:4})",ctx),/Обновлён EPG/,'legacy types render as before');
+ assert.match(text,/Оценки не обновились/);assert.match(text,/Letterboxd заблокировал запрос/);assert.doesNotMatch(text,/Оценки обновлены/);
+ text=html({state:'unknown',cause:'abandoned'});assert.match(text,/Проверка оценок прервана/);assert.match(text,/Выполнение прервано/);
+ text=html({cause:'<img src=x>',state:'error',diary:{rows:'<b>1</b>',written:'x'}});assert.doesNotMatch(text,/<img|<b>/,'values are not interpolated unescaped');assert.match(text,/записей проверено<\/dt><dd>неизвестно</);
+ assert.match(vm.runInContext("eventHTML({id:'e',type:'epg',at:'2026-11-05T16:00:00.000Z',films:1,archive:2,future:3,broadcasts:4})",ctx),/фильм(а|ов)? из watchlist в программе/,'legacy types render as before');
 }
 console.log('AIR-361 ratings event: one event per run with the real end time, no-change and error runs, crash between D1 and R2, carried bounded delivery, unknown close and the Events UI passed');

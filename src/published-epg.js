@@ -725,6 +725,8 @@ function claimStillHeld(stage,claim,now,ttl){
 const PAUSE_CLEAR_SQL="UPDATE discovery_epg_priority SET state='clear', owed_day_key=NULL, override_day_key=NULL WHERE id=1 AND (state<>'clear' OR override_day_key IS NOT NULL) AND EXISTS (SELECT 1 FROM published_epg_authority e, discovery_authority a WHERE e.id=1 AND a.id=1 AND e.programme_run_id=? AND a.published_programme_run_id=e.programme_run_id AND e.madrid_run_key IS NOT NULL AND (e.madrid_run_key=discovery_epg_priority.owed_day_key OR e.madrid_run_key=discovery_epg_priority.override_day_key))";
 // ADR 0175: the certificate column. With it present the pointer batch no longer clears the pause: only the certify batch does, after `sync.json` is complete.
 const PAUSE_CLEAR_CERT_SQL=PAUSE_CLEAR_SQL.replace("AND e.madrid_run_key IS NOT NULL AND","AND e.finalized_run_id=e.programme_run_id AND e.madrid_run_key IS NOT NULL AND");
+// AIR-1133. A published stage is never read again (`ensureClaim` answers `done`), so its rows leave in the batch that copied them. The header and `_stage_chunk` stay: they still recognise a repeat of the run.
+const DROP_STAGE_ROWS_SQL='DELETE FROM published_epg_stage_row WHERE programme_run_id=?';
 async function certPresent(db){
  const row=await one(db,"SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table' AND name='published_epg_authority' AND sql LIKE '%finalized_run_id%'");
  return Number(row?.n)===1;
@@ -755,6 +757,7 @@ async function commitPublish(db,stage,claim,authority,expected,now,ttl){
   ...(paused&&!cert?[[PAUSE_CLEAR_SQL,[stage.target]]]:[]),
   ['INSERT INTO published_epg_generation (programme_run_id,phase,published_at,payload_sha256,created_at) VALUES (?,?,?,?,?)',[stage.target,stage.phase,stage.publishedAt,stage.sha,stamp]],
   ...copyStatements(stage.target,stage.id,stage.refs===true,stage.attached),
+  [DROP_STAGE_ROWS_SQL,[stage.id]],
   ['UPDATE published_epg_stage SET state=\'published\', updated_at=? WHERE programme_run_id=? AND owner_token=? AND claim_nonce=? AND claim_generation=? AND state=\'validated\'',[stamp,stage.id,stage.owner,claim.nonce,claim.generation]],
   [FENCE_SQL,[]],
  ]);
@@ -784,6 +787,7 @@ async function commitReplace(db,stage,claim,authority,kind,now,ttl){
   ...clears,
   ...copyStatements(stage.target,stage.id,stage.refs===true,stage.attached),
   ['UPDATE published_epg_generation SET payload_sha256=? WHERE programme_run_id=?',[stage.sha,stage.target]],
+  [DROP_STAGE_ROWS_SQL,[stage.id]],
   ['UPDATE published_epg_stage SET state=\'published\', updated_at=? WHERE programme_run_id=? AND owner_token=? AND claim_nonce=? AND claim_generation=? AND state=\'validated\'',[stamp,stage.id,stage.owner,claim.nonce,claim.generation]],
   [FENCE_SQL,[]],
  ]);

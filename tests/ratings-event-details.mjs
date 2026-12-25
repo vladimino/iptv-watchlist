@@ -362,20 +362,21 @@ const queueEntry=(slug,eventKey,eventAt)=>({url:`https://letterboxd.com/film/${s
  const base={id:'r-ratings',type:'ratings',at:'2026-11-09T16:00:00.000Z',runId:'r',trigger:'scheduled',state:'finished',cause:null,coverage:'recent_window',diary:{pages:1,rows:50,added:1,updated:0,written:1,unchanged:49,skipped:0,conflicts:0},removal:{pending:0,checked:0,rated:1,resolved:1}};
  ctx.ev=base;const html=details=>{ctx.ev={...base,...(details?{details}:{})};return vm.runInContext('eventHTML(ev)',ctx);};
  let text=html();
- assert.doesNotMatch(text,/event-group/,'an event without details keeps the short summary');assert.match(text,/Diary: записей проверено/);
+ assert.doesNotMatch(text,/event-films/,'an event without details keeps the short summary');assert.match(text,/Diary: записей проверено/);
  text=html({added:[{id:'a',title:'Фильм А',year:2001,tmdb:'111',rating:4},{id:'b',title:'Фильм Б',year:2010,tmdb:null,rating:null}],updated:[{id:'u',title:'Фильм У',year:1990,tmdb:'222',from:3,rating:4.5},{id:'n',title:'Новая оценка',year:2000,tmdb:null,from:null,rating:3.5}],rated:[{id:'r',title:'Удалённый',year:1999,tmdb:null,rating:3.5}],resolved:[{id:'r',title:'Удалённый',year:1999,tmdb:null,rating:3.5}],more:{added:3}});
- assert.match(text,/Новые просмотры и оценки · 5/,'the header counts the films and the remainder');
- assert.match(text,/<a href="\/film\/tmdb_111">Фильм А \(2001\)<\/a> · 4\.0 ★/);assert.match(text,/Фильм Б \(2010\) · просмотр без оценки/,'a watched film without a rating is a view, not a rating');
- assert.match(text,/<a href="\/film\/tmdb_222">Фильм У \(1990\)<\/a> · 3\.0 → 4\.5 ★/);assert.match(text,/Новая оценка \(2000\) · оценка добавлена: 3\.5 ★/,'no invented earlier rating');
+ assert.match(text,/<p class="event-title">Оценки обновлены<\/p>/,'with a remainder the headline claims no count');
+ assert.match(text,/<a href="\/film\/tmdb_111">Фильм А \(2001\)<\/a><\/span><span class="event-stars"[^>]*>4 ★/);assert.match(text,/Просмотры без оценки<\/p><ul class="event-films"><li><span>Фильм Б \(2010\)<\/span><\/li>/,'a watched film without a rating is a view, not a rating');
+ assert.match(text,/<a href="\/film\/tmdb_222">Фильм У \(1990\)<\/a><\/span><span class="event-stars"[^>]*>3 → 4,5 ★/);assert.match(text,/Новая оценка \(2000\)<\/span><span class="event-stars"[^>]*>3,5 ★/,'no invented earlier rating');
  assert.doesNotMatch(text,/<a href="[^"]*">Фильм Б/,'no link without a TMDB id');assert.match(text,/ещё 3 без детализации/);
- assert.match(text,/Найдена оценка удалённого из watchlist фильма · 1/);assert.match(text,/Оценка записана в событие об удалении · 1/);assert.match(text,/Удалённый \(1999\) · 3\.5 ★/);
+ assert.match(text,/Оценка записана в событие об удалении/);assert.match(text,/Удалённый \(1999\)<\/span><span class="event-stars"[^>]*>3,5 ★/);
  text=html({added:[{id:'lid123',title:null,year:null,tmdb:null,rating:4},{id:'x',title:'<img src=x onerror=1>',year:2000,tmdb:'1"><b>',rating:4.2}]});
- assert.match(text,/Название недоступно · 4\.0 ★/);assert.doesNotMatch(text,/lid123/,'a technical id is never shown as a title');
- assert.doesNotMatch(text,/<img|<b>/,'values are escaped');assert.doesNotMatch(text,/<a href=[^>]*tmdb_1/,'a malformed TMDB id makes no link');assert.doesNotMatch(text,/4\.2/,'only half-star ratings are shown');
- text=html({added:[],more:{}});assert.doesNotMatch(text,/event-group/,'no empty group');
- text=html({incomplete:true});assert.match(text,/Часть изменений не удалось назвать/,'an incomplete capture is stated');assert.doesNotMatch(text,/event-group/);
+ assert.match(text,/Название недоступно<\/span><span class="event-stars"[^>]*>4 ★/);assert.doesNotMatch(text,/lid123/,'a technical id is never shown as a title');
+ assert.doesNotMatch(text,/<img|<b>/,'values are escaped');assert.doesNotMatch(text,/<a href=[^>]*tmdb_1/,'a malformed TMDB id makes no link');assert.doesNotMatch(text,/4[.,]2 ★/,'only half-star ratings are shown');
+ text=html({added:[],more:{}});assert.doesNotMatch(text,/event-films/,'no empty group');
+ text=html({incomplete:true});assert.match(text,/Часть изменений не удалось назвать/,'an incomplete capture is stated');assert.doesNotMatch(text,/event-films/);
  text=html({incomplete:true,added:[{id:'a',title:'Фильм А',year:2001,tmdb:null,rating:4}]});assert.match(text,/список неполный/);assert.match(text,/Фильм А \(2001\)/);
- text=html({added:'x',updated:{},rated:[null,1,'s'],more:{rated:-1}});assert.doesNotMatch(text,/event-group/,'malformed details draw nothing');
+ text=html({incomplete:true,added:[{id:'a',title:'Фильм А',year:2001,tmdb:null,rating:4}]});assert.match(text,/<p class="event-title">Оценки обновлены<\/p>/,'an incomplete capture claims no count');assert.doesNotMatch(text,/Добавлена 1 оценка/);
+ text=html({added:'x',updated:{},rated:[null,1,'s'],more:{rated:-1}});assert.doesNotMatch(text,/event-films/,'malformed details draw nothing');
 }
 // AIR-694: a step that loses its lease logs ONE bounded diagnostic line (enums and millisecond counts only) and answers `lease_lost`; a real run record shows an unknown result with null groups.
 {

@@ -8,7 +8,7 @@ vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+fs.readFil
 context.older={id:'old',type:'enrichment',at:'2026-10-09T18:04:20Z',added:4,updated:0,remaining:144,stage:'complete'};
 context.latest={id:'new',type:'enrichment',at:'2026-10-09T19:12:41Z',added:4,updated:0,remaining:282,stage:'complete'};
 const html=vm.runInContext('eventHTML(latest,older)',context);
-assert.match(html,/Прогнозы рассчитаны/,'remaining backlog does not make a completed batch partial');
+assert.match(html,/Спрогнозировано 4 фильма/,'remaining backlog does not make a completed batch partial');
 assert.match(html,/144 \+ 142 поступило − 4 готово = 282/,'event explains growth between runs');
 assert.doesNotMatch(html,/Прогнозы обновлены частично/);
 context.partial={...context.latest,stage:'partial',failed:1,reason:'quota'};
@@ -18,8 +18,8 @@ assert.match(vm.runInContext('eventHTML(partial,older)',context),/Пакет п�
  const hour={id:'discovery-hour-a30f67e93a11-20261111T10',type:'discovery',kind:'hour',at:'2026-11-11T10:00:00.000Z',from:'2026-11-11T09:00:00.000Z',generation:'a30f67e9',status:'running',reason:null,chunks:2,checked:20,added:3,reused:2,screenedOut:4,touched:0,tmdbCalls:10,queueEmpty:false,remaining:7,incomplete:false,error:null};
  const card=event=>{context.discoveryEvent=event;return vm.runInContext('eventHTML(discoveryEvent)',context);};
  let html=card(hour);
- assert.match(html,/Найдено новых фильмов: 3/);assert.match(html,/<dt>Разобрано наблюдений<\/dt><dd>20<\/dd>/);assert.match(html,/<dt>Осталось в очереди<\/dt><dd>7<\/dd>/);
- assert.match(html,/Повторно использовано: 2 · отсеяно: 4 · запросов к TMDB: 10/);assert.match(html,/Период: с /);assert.match(html,/data-event-id="discovery-hour-a30f67e93a11-20261111T10"/);
+ assert.match(html,/Найдено 3 новых фильма/);assert.match(html,/<dt>Разобрано наблюдений<\/dt><dd>20<\/dd>/);assert.match(html,/<dt>Осталось в очереди<\/dt><dd>7<\/dd>/);
+ assert.match(html,/<dt>Повторно использовано<\/dt><dd>2<\/dd>.*<dt>Отсеяно<\/dt><dd>4<\/dd>.*<dt>Запросов к TMDB<\/dt><dd>10<\/dd>/);assert.match(html,/<dt>Период с<\/dt>/);assert.match(html,/data-event-id="discovery-hour-a30f67e93a11-20261111T10"/);
  html=card({...hour,added:0});assert.match(html,/Новых фильмов не найдено/);assert.match(html,/<dt>Новых фильмов<\/dt><dd>0<\/dd>/,'a proven zero is shown');
  html=card({...hour,added:0,checked:0,chunks:0});assert.match(html,/Discovery запущен, полезного прогресса за час нет/);assert.doesNotMatch(html,/Discovery работает/,'zero work is never shown as working');
  html=card({...hour,added:0,checked:0,chunks:0,status:'empty',queueEmpty:true,remaining:0});assert.match(html,/Очередь Discovery пуста/);assert.match(html,/<dd>пуста<\/dd>/);
@@ -92,33 +92,33 @@ assert.match(vm.runInContext('eventHTML(partial,older)',context),/Пакет п�
  const realIdle=card({...hour,status:'idle',reason:'backlog_empty',queueEmpty:false,remaining:0,chunks:0,checked:0,added:0});
  assert.match(realIdle,/запуска не требовалось/,'an idle report that did not prove the queue empty stays idle');assert.doesNotMatch(realIdle,/Очередь Discovery пуста/);
  const hostileNotice=card({...notice,id:'discovery-hour-<b>',status:'<svg onload=1>',reason:'<script>',added:'<img src=x onerror=alert(1)>'});
- assert.doesNotMatch(hostileNotice,/<img|<script|<svg|onerror|onload/,'hostile fields never become markup');
+ assert.doesNotMatch(hostileNotice.replace(/<span class="event-icon".*?<\/span>/,''),/<img|<script|<svg|onerror|onload/,'hostile fields never become markup');
  const hostile=card({...hour,id:'discovery-hour-<b>',added:'<img src=x onerror=alert(1)>',checked:'<script>alert(1)</script>',reused:{toString(){return '<i>';}},screenedOut:-5,tmdbCalls:1.5,remaining:'<u>',status:'<svg onload=1>',from:'<s>',error:'<script>'});
- assert.doesNotMatch(hostile,/<img|<script|<svg|<i>|<u>|<s>|onerror|onload/,'hostile fields never become markup');assert.match(hostile,/data-event-id="discovery-hour-&lt;b&gt;"/);
+ assert.doesNotMatch(hostile.replace(/<span class="event-icon".*?<\/span>/,''),/<img|<script|<svg|<i>|<u>|<s>|onerror|onload/,'hostile fields never become markup');assert.match(hostile,/data-event-id="discovery-hour-&lt;b&gt;"/);
  html=card({...hour,from:'not a date'});assert.doesNotMatch(html,/Invalid|NaN/);
- html=card({...hour,kind:'run',startedAt:'2026-11-10T12:00:00.000Z'});assert.match(html,/Найдено новых фильмов: 3/,'legacy per-chain events keep their card');
+ html=card({...hour,kind:'run',startedAt:'2026-11-10T12:00:00.000Z'});assert.match(html,/Найдено 3 новых фильма/,'legacy per-chain events keep their card');
 }
 console.log('Activity UI: completed batch, growing queue and partial failure labels passed');
 context.hotEvent={id:'adaptive',type:'enrichment',at:'2026-10-11T17:00:00Z',queueSchemaVersion:3,batchSize:20,added:20,hotRemaining:200,coldRemaining:4000,stage:'complete'};
-const adaptiveHTML=vm.runInContext('eventHTML(hotEvent)',context);assert.match(adaptiveHTML,/Добавлено: 20/);assert.match(adaptiveHTML,/В окне просмотра ждут прогноза: 200/);assert.doesNotMatch(adaptiveHTML,/4000|hash|prompt/i);
+const adaptiveHTML=vm.runInContext('eventHTML(hotEvent)',context);assert.match(adaptiveHTML,/<dt>Добавлено<\/dt><dd>20<\/dd>/);assert.match(adaptiveHTML,/<dt>В окне ждут прогноза<\/dt><dd>200<\/dd>/);assert.doesNotMatch(adaptiveHTML,/4000|hash|prompt/i);
 context.hotEvent.reason='quota';context.hotEvent.stage='partial';assert.match(vm.runInContext('eventHTML(hotEvent)',context),/лимит использования/);
 
 context.itemProgress={id:'progress',type:'enrichment',at:'2026-10-12T05:00:00Z',queueSchemaVersion:4,stage:'running',added:48,failed:2,hotRemaining:100,coldRemaining:50};
-let itemHTML=vm.runInContext('eventHTML(itemProgress)',context);assert.match(itemHTML,/Добавлено: 48/);assert.match(itemHTML,/не удалось: 2/);assert.doesNotMatch(itemHTML,/прерван/);
+let itemHTML=vm.runInContext('eventHTML(itemProgress)',context);assert.match(itemHTML,/<dt>Добавлено<\/dt><dd>48<\/dd>/);assert.match(itemHTML,/<dt>Не удалось<\/dt><dd>2<\/dd>/);assert.doesNotMatch(itemHTML,/прерван/);
 context.itemFinal={...context.itemProgress,stage:'complete',stopReason:'eligible_queue_empty',reason:null};itemHTML=vm.runInContext('eventHTML(itemFinal)',context);assert.doesNotMatch(itemHTML,/прерван/);
 context.itemFinal.stage='partial';context.itemFinal.reason='format_error_storm';assert.match(vm.runInContext('eventHTML(itemFinal)',context),/проход прерван/);
 
-context.systemStop={...context.itemFinal,queueSchemaVersion:5,stage:'partial',reason:'quota',added:0,hotRemaining:100,coldRemaining:50};const stopHTML=vm.runInContext('eventHTML(systemStop)',context);assert.match(stopHTML,/Прогнозы приостановлены/);assert.match(stopHTML,/Причина: quota/);assert.match(stopHTML,/Добавлено: 0/);assert.doesNotMatch(stopHTML,/hash|token|prompt/);
+context.systemStop={...context.itemFinal,queueSchemaVersion:5,stage:'partial',reason:'quota',added:0,hotRemaining:100,coldRemaining:50};const stopHTML=vm.runInContext('eventHTML(systemStop)',context);assert.match(stopHTML,/Прогнозы приостановлены/);assert.match(stopHTML,/Причина: quota/);assert.match(stopHTML,/<dt>Добавлено<\/dt><dd>0<\/dd>/);assert.doesNotMatch(stopHTML,/hash|token|prompt/);
 
 context.startEvent={type:'enrichment',stage:'started',queueSchemaVersion:5,at:'2026-10-12T10:00:00Z',hotRemaining:100,coldRemaining:10,currentBatchSize:12};assert.match(vm.runInContext('eventHTML(startEvent)',context),/Прогнозы запущены/);context.startEvent.stage='resumed';assert.match(vm.runInContext('eventHTML(startEvent)',context),/Прогнозы продолжены/);
-context.richStart={type:'enrichment',stage:'resumed',runState:'recovered',queueSchemaVersion:6,at:'2026-10-12T11:00:00Z',delta:{added:0,updated:0,failed:0,predictionGain:0},snapshot:{coverage:{currentPredictionsTotal:300,confirmedFilmsTotal:400,windowCurrentPredictions:80,windowFilmsTotal:100,localPercent:75,windowPercent:80},queue:{hotPending:20,coldPending:100},currentBatchSize:12}};let richHTML=vm.runInContext('eventHTML(richStart)',context);assert.match(richHTML,/Прогнозы восстановлены/);assert.match(richHTML,/Локальная база: 300 из 400 · 75%/);assert.match(richHTML,/Окно просмотра: 80 из 100 · 80%/);assert.match(richHTML,/20 в окне · 100 вне окна/);assert.match(richHTML,/Текущий пакет: 12/);
-context.richProgress={type:'enrichment',stage:'running',queueSchemaVersion:6,at:'2026-10-12T12:00:00Z',delta:{added:50,updated:2,failed:1,predictionGain:48},snapshot:{coverage:{currentPredictionsTotal:348,confirmedFilmsTotal:400,windowCurrentPredictions:90,windowFilmsTotal:100,localPercent:87,windowPercent:90},queue:{hotPending:10,coldPending:52}},batchesProcessed:4};richHTML=vm.runInContext('eventHTML(richProgress)',context);assert.match(richHTML,/С начала запуска: добавлено 50 · пересчитано 2 · не удалось 1 · \+48 актуальных прогнозов/);assert.match(richHTML,/Локальная база: 348 из 400 · 87%/);assert.match(richHTML,/пакетов обработано: 4/);
+context.richStart={type:'enrichment',stage:'resumed',runState:'recovered',queueSchemaVersion:6,at:'2026-10-12T11:00:00Z',delta:{added:0,updated:0,failed:0,predictionGain:0},snapshot:{coverage:{currentPredictionsTotal:300,confirmedFilmsTotal:400,windowCurrentPredictions:80,windowFilmsTotal:100,localPercent:75,windowPercent:80},queue:{hotPending:20,coldPending:100},currentBatchSize:12}};let richHTML=vm.runInContext('eventHTML(richStart)',context);assert.match(richHTML,/Прогнозы восстановлены/);assert.match(richHTML,/Локальная база: 300 из 400 · 75%/);assert.match(richHTML,/Окно просмотра: 80 из 100 · 80%/);assert.match(richHTML,/20 в окне · 100 вне окна/);assert.match(richHTML,/<dt>Текущий пакет<\/dt><dd>12<\/dd>/);
+context.richProgress={type:'enrichment',stage:'running',queueSchemaVersion:6,at:'2026-10-12T12:00:00Z',delta:{added:50,updated:2,failed:1,predictionGain:48},snapshot:{coverage:{currentPredictionsTotal:348,confirmedFilmsTotal:400,windowCurrentPredictions:90,windowFilmsTotal:100,localPercent:87,windowPercent:90},queue:{hotPending:10,coldPending:52}},batchesProcessed:4};richHTML=vm.runInContext('eventHTML(richProgress)',context);assert.match(richHTML,/<dt>Добавлено с начала запуска<\/dt><dd>50<\/dd>.*<dt>Пересчитано<\/dt><dd>2<\/dd>.*<dt>Не удалось<\/dt><dd>1<\/dd>.*<dt>Актуальных прогнозов<\/dt><dd>\+48<\/dd>/);assert.match(richHTML,/Локальная база: 348 из 400 · 87%/);assert.match(richHTML,/<dt>Пакетов обработано<\/dt><dd>4<\/dd>/);
 context.storedTenths={type:'enrichment',stage:'complete',queueSchemaVersion:6,at:'2026-10-24T09:06:33.620Z',stopReason:'queue_empty',delta:{added:0,updated:0,failed:0,predictionGain:0},snapshot:{coverage:{currentPredictionsTotal:2257,confirmedFilmsTotal:2260,windowCurrentPredictions:1829,windowFilmsTotal:1832,localPercent:99.9,windowPercent:99.8},queue:{hotPending:3,coldPending:0}}};richHTML=vm.runInContext('eventHTML(storedTenths)',context);assert.match(richHTML,/Локальная база: 2257 из 2260 · 99,9%/);assert.match(richHTML,/Окно просмотра: 1829 из 1832 · 99,8%/);assert.doesNotMatch(richHTML,/100%/);
 // A stored queue_empty with films still outstanding (older events without slices) renders the stored counters and a neutral remainder; history is not rewritten.
-assert.match(richHTML,/Осталось: 3 в окне · 0 вне окна/);assert.match(richHTML,/Остались фильмы без прогноза\./);assert.match(richHTML,/Причина: queue_empty/);assert.doesNotMatch(richHTML,/Очередь обработана полностью|ожида(ет|ют) повторной попытки|готов/);
+assert.match(richHTML,/<dt>Осталось в очереди<\/dt><dd>3 в окне · 0 вне окна<\/dd>/);assert.match(richHTML,/Остались фильмы без прогноза\./);assert.match(richHTML,/Причина: queue_empty/);assert.doesNotMatch(richHTML,/Очередь обработана полностью|ожида(ет|ют) повторной попытки|готов/);
 context.drained={...context.storedTenths,snapshot:{...context.storedTenths.snapshot,coverage:{currentPredictionsTotal:2260,confirmedFilmsTotal:2260,windowCurrentPredictions:1812,windowFilmsTotal:1812,localPercent:100,windowPercent:100},queue:{hotPending:0,coldPending:0,outstanding:0,eligibleNow:0,deferredByRetry:0,nextRetryAt:null}}};richHTML=vm.runInContext('eventHTML(drained)',context);assert.match(richHTML,/Все фильмы с актуальными прогнозами\./);assert.doesNotMatch(richHTML,/без (актуального )?прогноза/);
 // Legacy zero counters are not evidence of a drained queue: with the same snapshot saying 2257 of 2260, the text stays neutral.
-context.legacyZero={...context.storedTenths,snapshot:{...context.storedTenths.snapshot,queue:{hotPending:0,coldPending:0}}};richHTML=vm.runInContext('eventHTML(legacyZero)',context);assert.doesNotMatch(richHTML,/Все фильмы с актуальными прогнозами/);assert.match(richHTML,/Остаток очереди в этой записи не сохранён\./);assert.match(richHTML,/Осталось: 0 в окне · 0 вне окна/);
+context.legacyZero={...context.storedTenths,snapshot:{...context.storedTenths.snapshot,queue:{hotPending:0,coldPending:0}}};richHTML=vm.runInContext('eventHTML(legacyZero)',context);assert.doesNotMatch(richHTML,/Все фильмы с актуальными прогнозами/);assert.match(richHTML,/Остаток очереди в этой записи не сохранён\./);assert.match(richHTML,/<dt>Осталось в очереди<\/dt><dd>0 в окне · 0 вне окна<\/dd>/);
 context.legacyZeroFull={...context.legacyZero,snapshot:{...context.storedTenths.snapshot,coverage:{currentPredictionsTotal:2260,confirmedFilmsTotal:2260,windowCurrentPredictions:1812,windowFilmsTotal:1812,localPercent:100,windowPercent:100},queue:{hotPending:0,coldPending:0}}};richHTML=vm.runInContext('eventHTML(legacyZeroFull)',context);assert.doesNotMatch(richHTML,/Все фильмы с актуальными прогнозами/,'missing slices stay unknown even when coverage happens to be complete');assert.match(richHTML,/Остаток очереди в этой записи не сохранён\./);
 // Explicit slices that contradict the stored coverage do not claim full coverage either.
 context.contradictory={...context.storedTenths,snapshot:{...context.storedTenths.snapshot,queue:{hotPending:0,coldPending:0,outstanding:0,eligibleNow:0,deferredByRetry:0,nextRetryAt:null}}};richHTML=vm.runInContext('eventHTML(contradictory)',context);assert.doesNotMatch(richHTML,/Все фильмы с актуальными прогнозами/);assert.match(richHTML,/Остались фильмы без прогноза\./);
@@ -129,7 +129,7 @@ assert.match(richHTML,/Осталось 5 фильмов без актуальн
 context.readyNow={...context.deferredOne,snapshot:{...context.deferredOne.snapshot,queue:{hotPending:4,coldPending:0,outstanding:4,eligibleNow:4,deferredByRetry:0,nextRetryAt:null}}};richHTML=vm.runInContext('eventHTML(readyNow)',context);assert.match(richHTML,/Остались 4 фильма без актуального прогноза\. 4 фильма готовы к следующему запуску\./);assert.doesNotMatch(richHTML,/повторной попытки/);
 context.noRetryData={...context.deferredOne,snapshot:{...context.deferredOne.snapshot,queue:{hotPending:1,coldPending:0}}};richHTML=vm.runInContext('eventHTML(noRetryData)',context);assert.match(richHTML,/Остались фильмы без прогноза\./);assert.doesNotMatch(richHTML,/не раньше|повторной попытки/,'no backoff is claimed without stored slices');
 context.quotaStop={...context.deferredMany,stage:'partial',stopReason:'quota'};richHTML=vm.runInContext('eventHTML(quotaStop)',context);assert.match(richHTML,/Прогнозы приостановлены/);assert.match(richHTML,/Достигнут доступный лимит/);assert.doesNotMatch(richHTML,/без (актуального )?прогноза|повторной попытки/);
-context.startDeferred={...context.richStart,snapshot:{...context.richStart.snapshot,queue:{hotPending:20,coldPending:100,outstanding:120,eligibleNow:19,deferredByRetry:1,nextRetryAt:'2026-10-12T12:00:00Z'}}};assert.match(vm.runInContext('eventHTML(startDeferred)',context),/20 в окне · 100 вне окна · отложены до повтора: 1/);
+context.startDeferred={...context.richStart,snapshot:{...context.richStart.snapshot,queue:{hotPending:20,coldPending:100,outstanding:120,eligibleNow:19,deferredByRetry:1,nextRetryAt:'2026-10-12T12:00:00Z'}}};assert.match(vm.runInContext('eventHTML(startDeferred)',context),/<dt>Осталось в очереди<\/dt><dd>20 в окне · 100 вне окна<\/dd><\/div><div><dt>Отложены до повтора<\/dt><dd>1<\/dd>/);
 context.storedExact={...context.storedTenths,snapshot:{coverage:{currentPredictionsTotal:2260,confirmedFilmsTotal:2260,windowCurrentPredictions:1812,windowFilmsTotal:1812,localPercent:100,windowPercent:100},queue:{hotPending:0,coldPending:0}}};richHTML=vm.runInContext('eventHTML(storedExact)',context);assert.match(richHTML,/Локальная база: 2260 из 2260 · 100%/);assert.match(richHTML,/Окно просмотра: 1812 из 1812 · 100%/);assert.doesNotMatch(richHTML,/100,0%/);
 context.storedInteger={...context.richStart,snapshot:{...context.richStart.snapshot,coverage:{...context.richStart.snapshot.coverage,localPercent:75,windowPercent:80}}};richHTML=vm.runInContext('eventHTML(storedInteger)',context);assert.match(richHTML,/Локальная база: 300 из 400 · 75%/);assert.match(richHTML,/Окно просмотра: 80 из 100 · 80%/);
 context.richFinal={...context.richProgress,stage:'partial',stopReason:'quota'};richHTML=vm.runInContext('eventHTML(richFinal)',context);assert.match(richHTML,/Причина: quota/);assert.match(richHTML,/Достигнут доступный лимит/);assert.doesNotMatch(richHTML,/hash|token|prompt|stack/i);
@@ -140,13 +140,13 @@ context.richFinal={...context.richProgress,stage:'partial',stopReason:'quota'};r
   return vm.runInContext('eventHTML(v2event)',context);
  };
  let html=v2();
- assert.match(html,/Пакет прогнозов обработан/);assert.match(html,/В пакете: 5 · новых 5 · пересчитано 0 · не удалось 0/);
+ assert.match(html,/Спрогнозировано 5 фильмов/);assert.match(html,/<dt>В пакете<\/dt><dd>5<\/dd>.*<dt>Новых прогнозов<\/dt><dd>5<\/dd>.*<dt>Пересчитано<\/dt><dd>0<\/dd>.*<dt>Не удалось<\/dt><dd>0<\/dd>/);
  assert.match(html,/20 фильмов готовы к следующему запуску/);assert.doesNotMatch(html,/manifest_spent|Причина:/);
  assert.doesNotMatch(html,/Прогнозы обновлены|Прогнозы запущены|Прогнозы приостановлены/);
  html=v2({failed:3,added:2,updated:0,selectedCount:5});
- assert.match(html,/Пакет прогнозов обработан с ошибками/);assert.match(html,/В пакете: 5 · новых 2 · пересчитано 0 · не удалось 3/);
+ assert.match(html,/Спрогнозировано 2 фильма/);assert.match(html,/Не удалось получить прогноз: 3 фильма/);assert.match(html,/<dt>В пакете<\/dt><dd>5<\/dd>.*<dt>Новых прогнозов<\/dt><dd>2<\/dd>.*<dt>Пересчитано<\/dt><dd>0<\/dd>.*<dt>Не удалось<\/dt><dd>3<\/dd>/);
  html=v2({failed:0,added:2,updated:3,selectedCount:5});
- assert.match(html,/Пакет прогнозов обработан/);assert.match(html,/В пакете: 5 · новых 2 · пересчитано 3 · не удалось 0/);assert.doesNotMatch(html,/успешно |остаются для повторной попытки/);
+ assert.match(html,/Спрогнозировано 5 фильмов/);assert.match(html,/<dt>В пакете<\/dt><dd>5<\/dd>.*<dt>Новых прогнозов<\/dt><dd>2<\/dd>.*<dt>Пересчитано<\/dt><dd>3<\/dd>.*<dt>Не удалось<\/dt><dd>0<\/dd>/);assert.doesNotMatch(html,/успешно |остаются для повторной попытки/);
  html=v2({failed:3,added:2,updated:0,selectedCount:5});
  assert.match(html,/остаются для повторной попытки/);assert.doesNotMatch(html,/прерван|manifest_spent|Причина:/);
  html=v2({stage:'partial',stopReason:'quota',failed:0,added:1,selectedCount:5});
@@ -157,38 +157,38 @@ context.richFinal={...context.richProgress,stage:'partial',stopReason:'quota'};r
  assert.match(html,/Остаток очереди в этой записи не сохранён|данные об очереди неполные|без прогноза/i);
  const historic={id:'old-spent',type:'enrichment',at:'2026-11-15T13:07:00.000Z',queueSchemaVersion:6,stage:'complete',stopReason:'manifest_spent',delta:{added:5,updated:0,failed:0,predictionGain:5},snapshot:{coverage:{currentPredictionsTotal:300,confirmedFilmsTotal:400,windowCurrentPredictions:80,windowFilmsTotal:100,localPercent:75,windowPercent:80},queue:{hotPending:20,coldPending:100,outstanding:120,eligibleNow:20,deferredByRetry:0,nextRetryAt:null}}};
  context.v2event=historic;html=vm.runInContext('eventHTML(v2event)',context);
- assert.match(html,/Прогнозы обновлены/);assert.match(html,/Причина: manifest_spent/);assert.doesNotMatch(html,/Пакет прогнозов обработан/);
+ assert.match(html,/Прогнозы обновлены/);assert.match(html,/Причина: manifest_spent/);assert.doesNotMatch(html,/Пакет прогнозов обработан|Спрогнозировано/);
  // Named-film details (compact snapshot on the event). Old objects without details keep the packet counters and coverage.
  html=v2();
- assert.doesNotMatch(html,/Обработано:/);
+ assert.doesNotMatch(html,/<dt>Обработано<\/dt>/);
  html=(()=>{context.v2event={id:'enrichment-run',type:'enrichment',at:'2026-11-16T12:00:00.000Z',queueSchemaVersion:6,presentation:'batch_v2_terminal',protocol:'batch_v2',stage:'complete',stopReason:'manifest_spent',reason:null,selectedCount:5,hotRemaining:20,coldRemaining:100,delta:{added:5,updated:0,failed:0,predictionGain:5},added:5,updated:0,failed:0,details:{processed:5,success:[{filmId:'tmdb_1',title:'Alpha',year:2021,status:'created',rating:3.5,source:{kinds:['web_research','metadata'],accesses:['full_text'],authors:['Jane Reviewer']}},{filmId:'tmdb_2',title:'Beta',year:2020,status:'created',rating:4,source:{kinds:['model_knowledge']}}],failure:[]}};return vm.runInContext('eventHTML(v2event)',context);})();
- assert.match(html,/Пакет прогнозов обработан/);assert.match(html,/Обработано: 5/);assert.match(html,/Осталось в очереди: hot 20 · cold 100/);
- assert.match(html,/Успешно добавлены прогнозы · 2/);assert.match(html,/href="\/film\/tmdb_1"/);assert.match(html,/Alpha \(2021\)<\/a> · 3\.5 ★/);
+ assert.match(html,/Спрогнозировано 2 фильма/);assert.match(html,/<dt>Обработано<\/dt><dd>5<\/dd>/);assert.match(html,/<dt>Осталось в очереди<\/dt><dd>hot 20 · cold 100<\/dd>/);
+ assert.match(html,/href="\/film\/tmdb_1"/);assert.match(html,/Alpha \(2021\)<\/a><\/span><span class="event-stars"[^>]*>3,5 ★/);
  assert.match(html,/Источник: веб-исследование, метаданные \(полный текст\) · Jane Reviewer/);assert.match(html,/Источник: знания модели/);
- assert.doesNotMatch(html,/Локальная база|Окно просмотра|В пакете:|coverage|Не удалось получить прогноз|manifest_spent/);
+ assert.doesNotMatch(html,/Локальная база|Окно просмотра|В пакете|coverage|Не удалось получить прогноз|manifest_spent/);
  const mixed=(()=>{context.v2event={id:'enrichment-run',type:'enrichment',at:'2026-11-16T12:00:00.000Z',queueSchemaVersion:6,presentation:'batch_v2_terminal',protocol:'batch_v2',stage:'complete',stopReason:'manifest_spent',hotRemaining:4,coldRemaining:8,delta:{added:1,updated:1,failed:2},details:{processed:4,success:[{filmId:'tmdb_1',title:'New',year:2022,status:'created',rating:3,source:{kinds:['metadata']}},{filmId:'tmdb_2',title:'Old',year:2019,status:'recalculated',rating:4.5,source:{}}],failure:[{filmId:'tmdb_3',title:'Fail',year:2018,kind:'parse_error',attempts:2},{filmId:'tmdb_4',title:'Parked',year:2017,kind:'parse_error',attempts:10,exhausted:true}]}};return vm.runInContext('eventHTML(v2event)',context);})();
- assert.match(mixed,/Пакет прогнозов обработан с ошибками/);assert.match(mixed,/Добавлены\/обновлены прогнозы · 2/);
+ assert.match(mixed,/Спрогнозировано 2 фильма/);assert.match(mixed,/Не удалось получить прогноз: 2 фильма/);
  assert.match(mixed,/Источник: не указан/);assert.match(mixed,/Не удалось получить прогноз · 2/);
  assert.match(mixed,/Fail \(2018\)<\/a> · Не удалось разобрать ответ модели · неудачных попыток: 2/);
  assert.match(mixed,/Достигнут лимит повторных попыток · неудачных попыток: 10/);
  assert.doesNotMatch(mixed,/прерван|Локальная база/);
  const interrupted=(()=>{context.v2event={id:'enrichment-run',type:'enrichment',at:'2026-11-16T12:00:00.000Z',queueSchemaVersion:6,presentation:'batch_v2_terminal',protocol:'batch_v2',stage:'partial',stopReason:'quota',hotRemaining:null,coldRemaining:null,delta:{added:0,updated:0,failed:0},details:{processed:0,success:[],failure:[]}};return vm.runInContext('eventHTML(v2event)',context);})();
- assert.match(interrupted,/Пакет прогнозов прерван/);assert.match(interrupted,/Обработано: 0/);assert.match(interrupted,/hot нет данных · cold нет данных/);
- assert.match(interrupted,/Достигнут доступный лимит/);assert.doesNotMatch(interrupted,/Успешно добавлены|Не удалось получить прогноз ·/);
+ assert.match(interrupted,/Пакет прогнозов прерван/);assert.match(interrupted,/<dt>Обработано<\/dt><dd>0<\/dd>/);assert.match(interrupted,/hot нет данных · cold нет данных/);
+ assert.match(interrupted,/Достигнут доступный лимит/);assert.doesNotMatch(interrupted,/event-films|Не удалось получить прогноз ·/);
  const blockedStart=(()=>{context.v2event={id:'enrichment-run',type:'enrichment',at:'2026-11-16T21:12:00.000Z',queueSchemaVersion:6,presentation:'batch_v2_terminal',protocol:'batch_v2',stage:'partial',stopReason:'storage_error',reason:'storage_error',hotRemaining:223,coldRemaining:6391,delta:{added:0,updated:0,failed:0},added:0,failed:0,details:{processed:0,success:[],failure:[]},snapshot:{coverage:{currentPredictionsTotal:3626,confirmedFilmsTotal:10237,windowCurrentPredictions:409,windowFilmsTotal:642,localPercent:35.4,windowPercent:63.7},queue:{hotPending:223,coldPending:6391}}};return vm.runInContext('eventHTML(v2event)',context);})();
- assert.match(blockedStart,/Пакет прогнозов прерван/);assert.match(blockedStart,/Обработано: 0/);assert.match(blockedStart,/hot 223 · cold 6391/);
+ assert.match(blockedStart,/Пакет прогнозов прерван/);assert.match(blockedStart,/<dt>Обработано<\/dt><dd>0<\/dd>/);assert.match(blockedStart,/hot 223 · cold 6391/);
  assert.match(blockedStart,/не удалось сохранить/);assert.doesNotMatch(blockedStart,/Прогнозы приостановлены|Локальная база|Окно просмотра|35,4%|63,7%|Причина: storage_error|Не удалось получить прогноз ·/);
  // AIR-508 owner rejection 18 Nov: the stored safe code is shown beside the sentence, still without coverage.
  assert.match(blockedStart,/Код: <code>storage_error<\/code>/);
  const codeOf=(fields)=>{context.v2event={id:'enrichment-run',type:'enrichment',at:'2026-11-18T06:32:49.956Z',queueSchemaVersion:6,presentation:'batch_v2_terminal',protocol:'batch_v2',stage:'partial',hotRemaining:0,coldRemaining:6632,delta:{added:0,updated:0,failed:0},details:{processed:0,success:[],failure:[]},...fields};return vm.runInContext('eventHTML(v2event)',context);};
  const real=codeOf({stopReason:'storage_error',reason:'storage_error'});
- assert.match(real,/Пакет прогнозов прерван/);assert.match(real,/Обработано: 0/);assert.match(real,/hot 0 · cold 6632/);assert.match(real,/Код: <code>storage_error<\/code>/);assert.match(real,/Часть результатов не удалось сохранить/);assert.doesNotMatch(real,/Локальная база|Окно просмотра|%/);
+ assert.match(real,/Пакет прогнозов прерван/);assert.match(real,/<dt>Обработано<\/dt><dd>0<\/dd>/);assert.match(real,/hot 0 · cold 6632/);assert.match(real,/Код: <code>storage_error<\/code>/);assert.match(real,/Часть результатов не удалось сохранить/);assert.doesNotMatch(real,/Локальная база|Окно просмотра|%/);
  const external=codeOf({stopReason:'external_termination'});
  assert.match(external,/Код: <code>external_termination<\/code>/);assert.match(external,/остановлен извне/);assert.doesNotMatch(external,/storage_error/);
  assert.match(codeOf({stopReason:'api_error'}),/Код: <code>api_error<\/code>/);assert.match(codeOf({stopReason:'lease_lost'}),/Код: <code>lease_lost<\/code>/);
  for(const unknown of [{},{stopReason:'<img src=x onerror=alert(1)>'},{stopReason:'Error: at /srv/app.js:10 secret=abc'}]){const html=codeOf(unknown);assert.match(html,/Код не указан/);assert.doesNotMatch(html,/<img|onerror|secret|app\.js|<code>/);}
  const zero=(()=>{context.v2event={id:'enrichment-run',type:'enrichment',at:'2026-11-16T12:00:00.000Z',queueSchemaVersion:6,presentation:'batch_v2_terminal',protocol:'batch_v2',stage:'complete',stopReason:'manifest_spent',hotRemaining:11,coldRemaining:2,delta:{added:0,updated:0,failed:0},details:{processed:5,success:[],failure:[]}};return vm.runInContext('eventHTML(v2event)',context);})();
- assert.match(zero,/Пакет прогнозов обработан/);assert.doesNotMatch(zero,/Код/);assert.match(zero,/Обработано: 5/);assert.doesNotMatch(zero,/прерван|Успешно добавлены|Не удалось получить прогноз ·/);
+ assert.match(zero,/Пакет прогнозов обработан/);assert.doesNotMatch(zero,/Код/);assert.match(zero,/<dt>Обработано<\/dt><dd>5<\/dd>/);assert.doesNotMatch(zero,/прерван|Успешно добавлены|Не удалось получить прогноз ·/);
  const hostile=(()=>{context.v2event={id:'enrichment-run',type:'enrichment',at:'2026-11-16T12:00:00.000Z',queueSchemaVersion:6,presentation:'batch_v2_terminal',protocol:'batch_v2',stage:'complete',hotRemaining:0,coldRemaining:0,delta:{added:1,failed:1},details:{processed:2,success:[{filmId:'tmdb_1',title:'<img src=x onerror=alert(1)>',year:2020,status:'created',rating:3,source:{kinds:['web_research'],authors:['<script>x</script>']}}],failure:[{filmId:'javascript:alert(1)',title:'Bad',year:2011,kind:'<b>',attempts:1}]}};return vm.runInContext('eventHTML(v2event)',context);})();
  assert.doesNotMatch(hostile,/<img|<script>|javascript:alert/);assert.match(hostile,/href="\/film\/tmdb_1"/);assert.doesNotMatch(hostile,/href="\/film\/javascript/);
  const missingTitle=(()=>{context.v2event={id:'enrichment-run',type:'enrichment',at:'2026-11-16T12:00:00.000Z',queueSchemaVersion:6,presentation:'batch_v2_terminal',protocol:'batch_v2',stage:'complete',hotRemaining:1,coldRemaining:0,delta:{added:1,failed:0},details:{processed:1,success:[{filmId:'tmdb_9',status:'created',rating:2.5,source:{kinds:['metadata']}}],failure:[]}};return vm.runInContext('eventHTML(v2event)',context);})();
@@ -198,12 +198,12 @@ context.richFinal={...context.richProgress,stage:'partial',stopReason:'quota'};r
 }
 context.removalEvent={id:'removal',type:'watchlist',at:'2026-10-23T10:00:00Z',total:1,added:[{id:'stay',title:'Stay',year:2021}],removed:[{id:'gone',title:'Gone',year:2019,rating:4.5,ratingObservedAt:'2026-10-23T12:00:00Z'},{id:'missing',title:'Missing',year:2018},{id:'bad',title:'Bad',year:2017,rating:4.2}]};
 const removalHTML=vm.runInContext('eventHTML(removalEvent)',context);
-assert.match(removalHTML,/<h3>Просмотрены · 1<\/h3>[\s\S]*Gone \(2019\)<\/a> · 4\.5 ★/);
-assert.match(removalHTML,/<h3>Остальные удаления · 2<\/h3>[\s\S]*Missing \(2018\)[\s\S]*Bad \(2017\)/);
-assert.match(removalHTML,/<h3>Добавлены фильмы · 1<\/h3>[\s\S]*Stay \(2021\)/);
-assert.ok(removalHTML.indexOf('Просмотрены')<removalHTML.indexOf('Остальные удаления')&&removalHTML.indexOf('Остальные удаления')<removalHTML.indexOf('Добавлены фильмы'));
-assert.equal(removalHTML.includes('event-group'),true);
-assert.doesNotMatch(removalHTML,/Missing \(2018\) ·|Bad \(2017\) ·|Stay \(2021\) ·|4\.2|ratingObservedAt|letterboxd|watchedAt|чистка|diary/i);
+assert.match(removalHTML,/Просмотрен · 1<\/p>[\s\S]*Gone \(2019\)<\/a><\/span><span class="event-stars"[^>]*>4,5 ★/);
+assert.match(removalHTML,/Удалён из списка · 2<\/p>[\s\S]*Missing \(2018\)[\s\S]*Bad \(2017\)/);
+assert.match(removalHTML,/Добавлены · 1<\/p>[\s\S]*Stay \(2021\)/);
+assert.ok(removalHTML.indexOf('Просмотрен ·')<removalHTML.indexOf('Удалён из списка')&&removalHTML.indexOf('Удалён из списка')<removalHTML.indexOf('Добавлены ·'));
+assert.equal(removalHTML.includes('event-group-title'),true);
+assert.doesNotMatch(removalHTML,/Missing \(2018\) ·|Bad \(2017\) ·|Stay \(2021\) ·|4[.,]2 ★|ratingObservedAt|letterboxd|watchedAt|чистка|diary/i);
 assert.match(removalHTML,/href="\/film\/gone"/);assert.match(removalHTML,/href="\/film\/missing"/);assert.match(removalHTML,/href="\/film\/stay"/);
 assert.equal((removalHTML.match(/<a /g)||[]).length,4,'every named film in the three groups is a link');
 context.unsafeEvent={id:'unsafe',type:'watchlist',at:'2026-10-23T10:00:00Z',total:1,added:[{id:'tmdb_999',title:'<b>Nope</b>',year:2020},{id:'bad id',title:'Broken',year:2010},{title:'No id',year:2001}],removed:[]};
@@ -218,20 +218,20 @@ assert.match(apiHTML,/href="\/film\/tmdb_165"/);assert.match(apiHTML,/href="\/fi
 context.untrustedTmdb={id:'tv-id',type:'watchlist',at:'2026-10-23T10:00:00Z',total:1,added:[{id:'show',title:'Show',year:1999,tmdbId:'99'}],removed:[]};
 assert.doesNotMatch(vm.runInContext('eventHTML(untrustedTmdb)',context),/href="\/film\/tmdb_99"/);
 assert.match(vm.runInContext('eventHTML(untrustedTmdb)',context),/href="\/film\/show"/);
-assert.match(apiHTML,/Gone \(1999\)<\/a> · 4\.0 ★/);
+assert.match(apiHTML,/Gone \(1999\)<\/a><\/span><span class="event-stars"[^>]*>4 ★/);
 assert.match(vm.runInContext('eventHTML(unstartedEvent)',context),/Снял отметку/);
 assert.doesNotMatch(vm.runInContext('eventHTML(unstartedEvent)',context),/href=/);
 context.ratedOnly={id:'rated-only',type:'watchlist',at:'2026-10-23T10:00:00Z',total:0,added:[],removed:[{id:'one',title:'One',year:2001,rating:5},{id:'two',title:'Two',year:2002,rating:0.5}]};
-const ratedHTML=vm.runInContext('eventHTML(ratedOnly)',context);assert.match(ratedHTML,/<h3>Просмотрены · 2<\/h3>/);assert.match(ratedHTML,/One \(2001\)<\/a> · 5\.0 ★/);assert.match(ratedHTML,/Two \(2002\)<\/a> · 0\.5 ★/);assert.doesNotMatch(ratedHTML,/Остальные удаления|Добавлены фильмы/);
+const ratedHTML=vm.runInContext('eventHTML(ratedOnly)',context);assert.match(ratedHTML,/Просмотрен · 2<\/p>/);assert.match(ratedHTML,/One \(2001\)<\/a><\/span><span class="event-stars"[^>]*>5 ★/);assert.match(ratedHTML,/Two \(2002\)<\/a><\/span><span class="event-stars"[^>]*>0,5 ★/);assert.doesNotMatch(ratedHTML,/Удалён из списка|Добавлены ·/);
 context.unknownOnly={id:'unknown-only',type:'watchlist',at:'2026-10-23T10:00:00Z',total:0,added:[],removed:[{id:'legacy',title:'Legacy',year:2001},{id:'plain',title:'Plain',year:2002}]};
-const unknownHTML=vm.runInContext('eventHTML(unknownOnly)',context);assert.match(unknownHTML,/<h3>Остальные удаления · 2<\/h3>/);assert.match(unknownHTML,/Legacy \(2001\)/);assert.match(unknownHTML,/Plain \(2002\)/);assert.doesNotMatch(unknownHTML,/Просмотрены|Добавлены фильмы|★/);
+const unknownHTML=vm.runInContext('eventHTML(unknownOnly)',context);assert.match(unknownHTML,/Удалён из списка · 2<\/p>/);assert.match(unknownHTML,/Legacy \(2001\)/);assert.match(unknownHTML,/Plain \(2002\)/);assert.doesNotMatch(unknownHTML,/Просмотрен ·|Добавлены ·|★/);
 context.lateEvent={id:'same-event',type:'watchlist',at:'2026-10-23T10:00:00Z',total:0,added:[],removed:[{id:'soon',title:'Soon',year:2014}]};
-let lateHTML=vm.runInContext('eventHTML(lateEvent)',context);assert.match(lateHTML,/<h3>Остальные удаления · 1<\/h3>/);assert.match(lateHTML,/Soon \(2014\)/);assert.doesNotMatch(lateHTML,/Просмотрены|★/);
+let lateHTML=vm.runInContext('eventHTML(lateEvent)',context);assert.match(lateHTML,/Удалён из списка · 1<\/p>/);assert.match(lateHTML,/Soon \(2014\)/);assert.doesNotMatch(lateHTML,/Просмотрен ·|★/);
 context.lateEvent.removed[0].rating=4;context.lateEvent.removed[0].ratingObservedAt='2026-10-23T12:00:00.000Z';
-lateHTML=vm.runInContext('eventHTML(lateEvent)',context);assert.equal(context.lateEvent.id,'same-event');assert.match(lateHTML,/<h3>Просмотрены · 1<\/h3>[\s\S]*Soon \(2014\)<\/a> · 4\.0 ★/);assert.doesNotMatch(lateHTML,/Остальные удаления|ratingObservedAt/);
+lateHTML=vm.runInContext('eventHTML(lateEvent)',context);assert.equal(context.lateEvent.id,'same-event');assert.match(lateHTML,/Просмотрен · 1<\/p>[\s\S]*Soon \(2014\)<\/a><\/span><span class="event-stars"[^>]*>4 ★/);assert.doesNotMatch(lateHTML,/Удалён из списка|ratingObservedAt/);
 context.tasteEvent={id:'taste-profile-3',type:'taste_profile',at:'2026-11-02T20:15:00.000Z',fromVersion:2,toVersion:3,changedFields:['horrorPreferences'],scope:'selective'};
 let tasteHTML=vm.runInContext('eventHTML(tasteEvent)',context);
-assert.match(tasteHTML,/Модель вкуса обновлена/);assert.match(tasteHTML,/Версия 2 → 3/);assert.match(tasteHTML,/Изменены предпочтения для хорроров/);assert.match(tasteHTML,/Влияние: выборочное/);
+assert.match(tasteHTML,/>Модель вкуса<\/span>/);assert.match(tasteHTML,/Версия 2 → 3/);assert.match(tasteHTML,/Изменены предпочтения для хорроров/);assert.match(tasteHTML,/Влияние: выборочное/);
 assert.match(tasteHTML,/21:15/,'the publication time is shown in Europe/Madrid');
 assert.doesNotMatch(tasteHTML,/horrorPreferences|profileHash|approval|declarationSha256/);
 context.tasteMany={...context.tasteEvent,changedFields:['horrorPreferences','comedyPreferences'],scope:'global'};
@@ -247,8 +247,8 @@ const unknownTypeHTML=vm.runInContext('eventHTML(unknownType)',context);assert.m
  const base={id:'discovery-a',type:'discovery',kind:'run',at:'2026-11-10T13:05:00.000Z',startedAt:'2026-11-10T12:00:00.000Z',status:'finished',reason:'backlog_empty',chunks:3,checked:30,added:6,reused:3,screenedOut:6,touched:0,tmdbCalls:15,remaining:0,queueEmpty:true,error:null};
  const card=event=>{context.discoveryEvent=event;return vm.runInContext('eventHTML(discoveryEvent)',context);};
  let html=card(base);
- assert.match(html,/Найдено новых фильмов: 6/);assert.match(html,/<dt>Разобрано наблюдений<\/dt><dd>30<\/dd>/);assert.match(html,/<dt>Осталось в очереди<\/dt><dd>пуста<\/dd>/);
- assert.match(html,/Повторно использовано: 3 · отсеяно: 6 · запросов к TMDB: 15/);assert.match(html,/data-event-id="discovery-a"/);
+ assert.match(html,/Найдено 6 новых фильмов/);assert.match(html,/<dt>Разобрано наблюдений<\/dt><dd>30<\/dd>/);assert.match(html,/<dt>Осталось в очереди<\/dt><dd>пуста<\/dd>/);
+ assert.match(html,/<dt>Повторно использовано<\/dt><dd>3<\/dd>.*<dt>Отсеяно<\/dt><dd>6<\/dd>.*<dt>Запросов к TMDB<\/dt><dd>15<\/dd>/);assert.match(html,/data-event-id="discovery-a"/);
  html=card({...base,added:0});assert.match(html,/Новых фильмов не найдено/);assert.match(html,/<dt>Новых фильмов<\/dt><dd>0<\/dd>/,'a zero is shown, not hidden');
  html=card({...base,added:0,checked:0,chunks:1});assert.match(html,/Очередь Discovery пуста/);
  html=card({...base,added:0,checked:0,chunks:1,remaining:4,queueEmpty:false});assert.match(html,/Новых изменений нет/);assert.doesNotMatch(html,/Очередь Discovery пуста/,'0 checked with 4 left is not an empty queue');assert.match(html,/<dd>4<\/dd>/);
@@ -259,7 +259,7 @@ const unknownTypeHTML=vm.runInContext('eventHTML(unknownType)',context);assert.m
  html=card({...base,status:'stopped',reason:'executor_not_workflow',queueEmpty:false});assert.match(html,/Прогон Discovery остановлен/);
  html=card({id:'x',type:'discovery',at:'2026-11-10T13:05:00.000Z'});assert.match(html,/activity-event/);assert.match(html,/Новых изменений нет/,'a bare event still renders without a crash');
  const hostile=card({...base,id:'discovery-<b>',added:'<img src=x onerror=alert(1)>',checked:'<script>alert(1)</script>',reused:{toString(){return '<i>';}},screenedOut:-5,tmdbCalls:1.5,remaining:'<u>',status:'<svg onload=1>',kind:'<s>',error:'<script>'});
- assert.doesNotMatch(hostile,/<img|<script|<svg|<i>|<u>|<s>|onerror|onload/,'hostile fields never become markup');
+ assert.doesNotMatch(hostile.replace(/<span class="event-icon".*?<\/span>/,''),/<img|<script|<svg|<i>|<u>|<s>|onerror|onload/,'hostile fields never become markup');
  assert.match(hostile,/data-event-id="discovery-&lt;b&gt;"/,'the id attribute is escaped');
  for(const legacy of [{id:'e',type:'epg',at:'2026-11-10T13:05:00.000Z',films:1,archive:0,future:1,broadcasts:2}])assert.doesNotMatch(card(legacy),/Discovery/,'other types do not render the Discovery card');
 }
@@ -268,7 +268,7 @@ const unknownTypeHTML=vm.runInContext('eventHTML(unknownType)',context);assert.m
  const card=event=>{context.skippedEvent=event;return vm.runInContext('eventHTML(skippedEvent)',context);};
  const base={id:'enrichment-skipped-req-1',type:'enrichment',at:'2026-11-20T10:15:00.000Z',stage:'skipped',protocol:'batch_v2',presentation:'batch_v2_skipped',reason:'already_running',requestId:'req-1',trigger:'scheduled',holderRunId:'9ffedadf-38e0-4c44-acc7-4b742ca6d260',holderAgeMs:420000};
  let html=card(base);
- assert.match(html,/Запуск прогнозов пропущен: предыдущий ещё выполняется/);assert.match(html,/Попытка запуска \(по расписанию\) отклонена/);
+ assert.match(html,/Запуск прогнозов пропущен<\/p><p class="event-line">Предыдущий ещё выполняется/);assert.match(html,/Попытка запуска \(по расписанию\) отклонена/);
  assert.match(html,/Выполняется пакет <code>9ffedadf<\/code> · работает 7 мин/);assert.match(html,/Запрос: <code>req-1<\/code>\. Код: <code>already_running<\/code>/);
  assert.match(html,/data-event-id="enrichment-skipped-req-1"/);
  assert.doesNotMatch(html,/Пакет прогнозов|Обработано|Осталось|Не удалось|error|ошиб|0 фильмов/i,'neutral: not a packet, not an error, no processed or remaining count');
@@ -278,7 +278,7 @@ const unknownTypeHTML=vm.runInContext('eventHTML(unknownType)',context);assert.m
  // AIR-575 (ADR 0190): a start refused because the catalog was held is the same neutral card with its own fixed sentence; the cause is read through a fixed list, never printed as stored.
  {const heldBase={id:'enrichment-skipped-req-h',type:'enrichment',at:'2026-11-21T16:05:00.000Z',stage:'skipped',protocol:'batch_v2',presentation:'batch_v2_skipped',reason:'catalog_held',cause:'discovery_incomplete',requestId:'req-h',trigger:'scheduled'};
   let held=card(heldBase);
-  assert.match(held,/Запуск прогнозов пропущен: каталог временно недоступен/);assert.match(held,/Попытка запуска \(по расписанию\) отклонена: каталог ещё загружается\. Фильмы не обрабатывались\./);
+  assert.match(held,/Запуск прогнозов пропущен<\/p><p class="event-line">Каталог временно недоступен/);assert.match(held,/Попытка запуска \(по расписанию\) отклонена: каталог ещё загружается\. Фильмы не обрабатывались\./);
   assert.match(held,/Запрос: <code>req-h<\/code>\. Код: <code>prediction_catalog_held<\/code> · причина: <code>discovery_incomplete<\/code>/);assert.match(held,/data-event-id="enrichment-skipped-req-h"/);
   assert.doesNotMatch(held,/предыдущий ещё выполняется|Выполняется пакет|already_running|Пакет прогнозов|Обработано|Осталось|error|ошиб/i,'neutral, and not the lease-refusal text');
   assert.match(card({...heldBase,cause:'discovery_fence'}),/отклонена: каталог временно закрыт для чтения\. Фильмы не обрабатывались\./);
@@ -296,6 +296,6 @@ const unknownTypeHTML=vm.runInContext('eventHTML(unknownType)',context);assert.m
 context.delayed={id:'late',type:'epg',at:'2026-11-29T12:00:00.000Z',occurredAt:'2026-11-29T11:26:00.000Z',films:1,archive:0,future:0,broadcasts:1};
 const delayedHTML=vm.runInContext('eventHTML(delayed)',context);
 assert.match(delayedHTML,/<time datetime="2026-11-29T12:00:00.000Z">/);
-assert.match(delayedHTML,/Произошло:/);
+assert.doesNotMatch(delayedHTML,/Произошло:/);
 assert.doesNotMatch(vm.runInContext('eventHTML({id:"same",type:"epg",at:"2026-11-29T12:00:00.000Z",occurredAt:"2026-11-29T12:00:00.000Z",films:1,archive:0,future:0,broadcasts:1})',context),/Произошло:/);
 console.log('Activity UI: taste-profile publication event, unknown scope, unknown type and the Discovery tick card passed');
