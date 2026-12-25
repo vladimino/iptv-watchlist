@@ -1276,12 +1276,15 @@ async function skippedEpisodeIdentity(env,{holder,reason,cause}){
   if(reason!=='catalog_held')return isText(holder?.runId,60)&&SAFE_LOG_ID.test(holder.runId)?'running-'+holder.runId:null;
   const last=(await loadJSON(env,ENRICHMENT_KEY+'latest-run.json'))?.runId;
   return 'held-'+(CATALOG_HELD_CODES.includes(cause)?cause:'unknown')+'-'+(isText(last,40)&&SAFE_LOG_ID.test(last)?last:'none');
- }catch{return null;}
+ // A held episode whose anchor cannot be read is not recorded (false): a per-request id would repeat an already announced cause. The next readable refusal records it.
+ }catch{return reason==='catalog_held'?false:null;}
 }
 async function auxRecordSkipped(env,aux,{requestId,body,holder,reason,cause}){
  try{
   const id=safeRequestId(requestId)||crypto.randomUUID();
-  const identity=await skippedEpisodeIdentity(env,{holder,reason,cause})||id;
+  const episode=await skippedEpisodeIdentity(env,{holder,reason,cause});
+  if(episode===false)return false;
+  const identity=episode||id;
   const event={...skippedStartEvent({requestId:id,body,holder,reason,cause,at:new Date().toISOString()}),id:'enrichment-skipped-'+identity};
   const out=await PredictionAux.admitOutbox(auxDb(env),aux,{kind:'skipped',identity,event:admitAuxEvent(env,event),journalKey:auxJournalKey(admitAuxEvent(env,event)),fence:'target'});
   if(out.refused==='cap'){logEventOutbox({skippedCapRefused:1});return false;}

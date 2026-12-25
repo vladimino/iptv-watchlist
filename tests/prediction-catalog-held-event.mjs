@@ -138,7 +138,11 @@ ctx.skippedEpisodeIdentity=episodeIdentity;
  assert.equal((await api('complete',{runId:completed.data.runId,reason:'quota'})).status,200);
  const before=held().length;
  await withGate(gate,()=>start('req-ep-1'));await withGate(gate,()=>start('req-ep-2'));
- assert.equal(held().length,before+1,'one Event for '+cause);assert.equal(held().at(-1).cause,cause);}
+ assert.equal(held().length,before+1,'one Event for '+cause);assert.equal(held().at(-1).cause,cause);
+ // The episode anchor cannot be read: the refusal is answered as before and writes no second Event under a per-request id.
+ let failed=0;w.hooks.query=text=>{if(/FROM prediction_run WHERE latest=1/.test(text)){failed++;throw new Error('unreadable');}};
+ try{const out=await withGate(gate,()=>start('req-ep-unread'));assert.equal(out.status,503);assert.equal(out.data.code,'prediction_catalog_held');}finally{w.hooks.query=null;}
+ assert.ok(failed>0,'the anchor read was exercised');assert.equal(held().length,before+1);assert.equal(outboxRow(w,'skipped:req-ep-unread'),null);}
 
 // AIR-1108 through prediction_complete: a run that completes with nothing created, recalculated or failed writes no terminal Event and no outbox row, also on replay, and owes nothing.
 // The empty selection is set on the stored run record; the completion handler itself is the production one.
