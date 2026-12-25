@@ -16,6 +16,7 @@ export const PREFIX_ROUTES={
  '/api/admin/identity-work':['/api/admin/identity-work','/api/admin/identity-work?type=letterboxd_rated_candidate&limit=5'],
  '/api/admin/channels/':['/api/admin/channels','/api/admin/channels?q=sport&queue=unclassified&limit=5'],
  '/api/admin/background':['/api/admin/background'], // AIR-1157 (ADR 0303): the pause switches, a pure read
+ '/api/admin/background/run':['/api/admin/background/run'], // ADR 0306: POST-only owner run-now; a GET answers 405 and does nothing
  '/api/admin/settings':['/api/admin/settings'],
  '/api/admin/settings/catalog-enrichment':['/api/admin/settings/catalog-enrichment'],
  '/api/admin/prediction-recovery':['/api/admin/prediction-recovery?film=w1'],
