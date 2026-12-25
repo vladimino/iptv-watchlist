@@ -26,7 +26,7 @@
 .people-list>li{min-width:0;position:relative}
 .people-list .person-bell{position:absolute;top:8px;right:8px}
 .people-list .person-bell .person-bell-button{width:36px;height:36px}
-.people-list li:has(.person-bell-button) .person-card-body{padding-right:40px}
+.people-list li:has(.person-bell-button) .person-card-body>:not(.person-card-counts){padding-right:40px}
 .people-list .person-bell-message{position:absolute;right:0;top:calc(100% + 4px);width:max-content;max-width:220px;padding:5px 9px;border-radius:7px;background:#2c211d;z-index:2}
 .people-list .person-card{display:grid;grid-template-columns:72px minmax(0,1fr);align-items:start;gap:10px;padding:10px;border:1px solid var(--line);border-radius:11px;background:var(--surface)}
 .people-list a.person-card:hover{border-color:#748e47}
@@ -38,4 +38,4 @@
 .people-more p{margin:0 0 8px;font-size:14px;color:#e3c48e}.people-more p:empty{display:none}
 .people-more .catalog-button{min-width:180px}.people-more .catalog-button[hidden]{display:none}
 .people-more .catalog-button[aria-disabled=true]{opacity:.6;cursor:progress}
-@media(max-width:760px){.people-list .person-bell .person-bell-button{width:44px;height:44px}.people-list li:has(.person-bell-button) .person-card-body{padding-right:48px}.people-search{margin-top:18px}.people-sort select{min-height:44px}.people-sort select{flex:1;font-size:16px}}
+@media(max-width:760px){.people-list .person-bell .person-bell-button{width:44px;height:44px}.people-list li:has(.person-bell-button) .person-card-body>:not(.person-card-counts){padding-right:48px}.people-search{margin-top:18px}.people-sort select{min-height:44px}.people-sort select{flex:1;font-size:16px}}
