@@ -297,6 +297,14 @@ scripted=()=>respondPartial({status:'present',current:{prediction:{status:'absen
 await open('dia');assert.ok(text().indexOf('дата неизвестна')>text().indexOf('Оценка 5'),'the undated event follows the dated one');
 scripted=null;
 
+// A current rating older than the rating history is shown last and without a date, never with the time it was last seen.
+const unrecorded=(events,notes=['rating_history_starts_after_current_value'])=>()=>respondPartial({status:'present',current:{prediction:{status:'absent',values:[]},rating:{status:'present',values:[{value:4.5,provenance:{observationId:'x',observedAt:'2026-12-24T18:55:00.000Z'}}]}},events,page:{nextCursor:null},notes});
+const rewatch={type:'diary_viewing',at:'2026-12-24',atPrecision:'day',watchedDate:'2026-12-24',viewings:1,viewingsCertain:true,rewatch:true,ratingAtEntry:4.5,identity:'w'};
+scripted=unrecorded([rewatch]);await open('dia');
+assert.match(text(),/Пересмотр.*дата неизвестна.*Оценка 4\.5 сейчас поставлена до начала истории оценок/);assert.doesNotMatch(text(),/18:55|19:55/);
+scripted=unrecorded([rewatch],[]);await open('dia');assert.doesNotMatch(text(),/поставлена до начала/,'without the gap note nothing is added');
+scripted=null;
+
 // An id the API would refuse: no request, a plain message.
 requests.length=0;run(`filmScreen='bad.id';renderFilmShell()`);
 assert.match(text(),/История недоступна для этого идентификатора/);assert.doesNotMatch(html(),/data-history-action/);assert.equal(requests.length,0);
