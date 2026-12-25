@@ -2,6 +2,7 @@
 
 | Report | Capture and scope | Verdict | Used by | Later / authority |
 | --- | --- | --- | --- | --- |
+| [AIR-1132: unattached airing history rows attached](air-1132-attach-2026-12-25.md) | 25 Dec 2026, owner-approved one-off production write, finished 07:42:44 UTC | Executed; 124,324 rows attached and verified, 6,379 left NULL | AIR-1132 | Production state read live |
 | [AIR-1133: published EPG staging row cleanup](air-1133-epg-stage-rows-cleanup-2026-12-25.md) | 25 Dec 2026, owner-approved production removal of 1,208,129 staging rows of 548 published stages | Executed; headers and chunks unchanged; 24 slots accepted as lost | AIR-1133 | Production state read live |
 | [AIR-1038: frozen Stage C copies in R2](air-1038-personal-ratings-r2-copies-deletion-2026-12-23.md) | 23 Dec 2026, owner-authorized deletion of two R2 objects with readback | Executed | [AIR-1038](https://trello.com/c/c1yCGzQT) | Production state read live |
 | [AIR-996: slice 2 deletion of fact records](air-996-personal-fact-records-deletion-2026-12-23.md) | 23 Dec 2026, owner-authorized production deletion of 2287 rows and 467 R2 objects, with independent readback | Executed; relational facts unchanged | [AIR-996](https://trello.com/c/gGJNCd75), deletion plan | Production state read live |
