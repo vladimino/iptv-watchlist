@@ -10,7 +10,7 @@ import {makeBucket,makeClock,makeNetwork,loadContext,baseEnv,diaryPages,migrated
 const T0=Date.parse('2026-10-31T08:00:00.000Z');
 const eq=(actual,expected,message)=>assert.deepEqual(plain(actual),plain(expected),message);
 // AIR-1093 (ADR 0293): the moved operators and diagnostics are served by /mcp/ops, under the owner's identity and that path's audience.
-const OPS_TOOLS=new Set(['discovery_workflow_rollover','epg_workflow_rollover','person_search_index_operator','discovery_archive_head_operator','prediction_queue_overview','prediction_pending','prediction_film_diagnostics','epg_status','epg_pipeline_status','ratings_sync_status','feature_flags','film_localization_diagnose']);
+const OPS_TOOLS=new Set(['discovery_workflow_rollover','epg_workflow_rollover','person_search_index_operator','prediction_queue_overview','prediction_pending','prediction_film_diagnostics','epg_status','epg_pipeline_status','ratings_sync_status','feature_flags','film_localization_diagnose']);
 const mcpPath=name=>OPS_TOOLS.has(name)?'/mcp/ops':'/mcp';
 const TEAM='https://probe-team.cloudflareaccess.com',AUD='a1'.repeat(32),SITE='https://iptv.example';
 const signing=await webcrypto.subtle.generateKey({name:'RSASSA-PKCS1-v1_5',modulusLength:2048,publicExponent:new Uint8Array([1,0,1]),hash:'SHA-256'},true,['sign','verify']);

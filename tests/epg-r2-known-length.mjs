@@ -64,7 +64,10 @@ async function publishSynthetic(env,full){
  const manifest={schemaVersion:1,manifestId,parentManifestId:null,segmentCount:64,hash:'fnv1a32-utf8',segments:Array.from({length:64},(_,index)=>({segment:index,object:index===segment?segmentKey:null,sha256:index===segment?segmentSha:null,items:index===segment?1:0,bytes:0})),totals:{items:ARCHIVED,bytes:10},upsertedKeys:[reentry.key],writer:{runId:OLD,kind:'split'}};
  await env.BUCKET.put(segmentKey,segmentText,{httpMetadata:{contentType:'application/json'}});
  await env.BUCKET.put(ledgerArchiveManifestKey(manifestId),JSON.stringify(manifest),{httpMetadata:{contentType:'application/json'}});
- await env.BUCKET.put('epg/discovery-archive/v1/current.json',JSON.stringify({manifestId}),{httpMetadata:{contentType:'application/json'}});
+ // No Discovery D1 domain in this workerd fixture: the archive head is supplied to the two seam functions.
+ const manifestSha=[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(manifest))))].map(b=>b.toString(16).padStart(2,'0')).join('');
+ discoveryArchiveHead=async()=>({state:'d1',manifestId,sha256:manifestSha,revision:0});
+ advanceDiscoveryArchiveHead=async()=>{};
  const sample=new TextEncoder().encode(JSON.stringify(storedRow(0,1))).byteLength;
  const wider=new TextEncoder().encode(JSON.stringify(storedRow(0,2))).byteLength;
  const pad=full?Math.max(8,Math.round(((43116001/ACTIVE)-sample)/Math.max(1,wider-sample))+1):1;

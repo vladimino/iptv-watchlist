@@ -6,7 +6,7 @@
 // each one, the active ledger plus its archive holds exactly what one ever-growing ledger holds (R2 and D1), nothing is deleted, and the
 // backlog falls by the cap whatever the flow. Local stand-ins only: no Cloudflare, TMDB or production.
 import assert from 'node:assert/strict';
-import {context,call,sql,DAY,BASE,titles,runId,keyOf,POINTER,world,envOf,bootstrap,commit,r2Union,assertParity,d1Counts} from './discovery-bounded-lib.mjs';
+import {context,call,sql,DAY,BASE,titles,runId,keyOf,archiveHead,setHeadManifest,world,envOf,bootstrap,commit,r2Union,assertParity,d1Counts} from './discovery-bounded-lib.mjs';
 
 const UNIVERSE=500,WINDOW=30,SHIFT=11,CAP=40;
 // Candidate i is in the scan of day d when its slot is inside a window that moves by SHIFT slots a day: about a third of one day's scan
@@ -46,7 +46,7 @@ const d1Active=file=>sql(file,"SELECT observation_key AS k, seen_in_latest AS s 
 async function generation(state,model,day,mode,cap){
  context.ledgerDrainCap=()=>cap;
  const latest=scanOf(day),scanKeys=keysOf(latest),plan=expected(model.active,scanKeys,mode,cap);
- const archiveBefore=d1Counts(state.file).archive||0,pointerBefore=state.bkt.json(POINTER)?.manifestId||null;
+ const archiveBefore=d1Counts(state.file).archive||0,pointerBefore=archiveHead(state).manifestId;
  await commit(state,day,mode,{latest});
  const label='day '+day+' ('+(mode||'unset')+')';
  const check=assertParity(state,label);
@@ -70,7 +70,7 @@ async function generation(state,model,day,mode,cap){
   assert.equal(plan.drained,Math.min(cap,plan.absentBacklog),label+': a commit archives at most the cap of the backlog');
   const archiveRows=(d1Counts(state.file).archive||0)-archiveBefore;
   assert.equal(archiveRows,plan.archived.size,label+': one D1 archive row per archived observation: '+plan.fresh+' fresh and '+plan.drained+' of the backlog');
-  assert.equal(state.bkt.json(POINTER)?.manifestId!==pointerBefore,plan.archived.size>0,label+': the archive pointer moves exactly when something is archived');
+  assert.equal(archiveHead(state).manifestId!==pointerBefore,plan.archived.size>0,label+': the archive pointer moves exactly when something is archived');
   // The rows D1 holds for the held backlog are active and not seen; nothing is retiring.
   const rows=d1Active(state.file),notSeen=rows.filter(row=>Number(row.s)===0).length;
   assert.equal(notSeen,plan.backlog,label+': D1 holds exactly the held backlog as active, not-seen rows');
@@ -150,13 +150,13 @@ async function generation(state,model,day,mode,cap){
  await generation(a.state,a.model,7,'bounded',CAP);
  // The twin B: the day-7 commit dies when the generation document is stored, after the archive pointer has moved.
  context.ledgerDrainCap=()=>CAP;
- const pointerBefore=b.state.bkt.json(POINTER).manifestId,publishedBefore=b.state.published.programmeRunId;
+ const pointerBefore=archiveHead(b.state).manifestId,publishedBefore=b.state.published.programmeRunId;
  let failed=false;
  b.state.bkt.onPut=async key=>{if(!failed&&/^epg\/generations\/.*\/discovery-latest\.json$/.test(key)){failed=true;throw new Error('R2 unavailable');}};
  const stopped=await commit(b.state,7,'bounded',{latest:scanOf(7),expectThrow:true});
  b.state.bkt.onPut=null;
  assert.match(String(stopped.error.message),/R2 unavailable/);
- assert.notEqual(b.state.bkt.json(POINTER).manifestId,pointerBefore,'the archive pointer had moved');
+ assert.notEqual(archiveHead(b.state).manifestId,pointerBefore,'the archive pointer had moved');
  assert.equal(b.state.published.programmeRunId,publishedBefore,'the previous generation is still the published one');
  r2Union(b.state);
  await generation(b.state,b.model,7,'bounded',CAP);
@@ -177,20 +177,21 @@ async function generation(state,model,day,mode,cap){
  for(let day=1;day<=5;day++)await generation(state,model,day,'frozen',CAP);
  await generation(state,model,6,'bounded',CAP);
  context.ledgerDrainCap=()=>CAP;
- const stable=()=>JSON.stringify({pointer:state.bkt.json(POINTER),d1:d1Counts(state.file),writes:state.bkt.puts.filter(key=>key!=='sync.json'&&key!==POINTER).length,published:state.published.programmeRunId});
- const before=stable(),real=state.bkt.objects.get(POINTER);
- await state.bkt.put(POINTER,JSON.stringify({manifestId:'missing-manifest'}));
- const writes=()=>state.bkt.puts.filter(key=>key!=='sync.json'&&key!==POINTER).length,writesBefore=writes();
+ const stable=()=>JSON.stringify({pointer:archiveHead(state),d1:d1Counts(state.file),writes:state.bkt.puts.filter(key=>key!=='sync.json').length,published:state.published.programmeRunId});
+ const before=stable(),real=archiveHead(state);
+ setHeadManifest(state,'missing-manifest',real.sha256);
+ const writes=()=>state.bkt.puts.filter(key=>key!=='sync.json').length,writesBefore=writes();
  let stopped=await commit(state,7,'bounded',{latest:scanOf(7),expectThrow:true});
  assert.match(String(stopped.error.message),/manifest missing/);
- state.bkt.objects.set(POINTER,real);
+ setHeadManifest(state,real.manifestId,real.sha256);
  assert.equal(writes(),writesBefore,'a missing manifest stops before any archive write');
  const fence=state.published.fence;
  call('PublishedEpg');
+ const realCurrent=context.PublishedEpg.currentGeneration;
  context.PublishedEpg.currentGeneration=async()=>({programmeRunId:state.published.programmeRunId,phase:'published',fence:'someone-else'});
  stopped=await commit(state,7,'bounded',{latest:scanOf(7),expectThrow:true});
  assert.match(String(stopped.error.message),/fence lost/);
- context.PublishedEpg.currentGeneration=async()=>({programmeRunId:state.published.programmeRunId,phase:'published',fence:state.published.fence});
+ context.PublishedEpg.currentGeneration=realCurrent;
  assert.equal(state.published.fence,fence);
  assert.equal(stable(),before,'nothing changed');
 }

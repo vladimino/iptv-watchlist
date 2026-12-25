@@ -14,6 +14,7 @@
 //
 // Usage: node scripts/discovery-archive-window-benchmark.mjs --output /absolute/dir/outside/repo [--total 21000] [--archived 26000] [--seen 20500] [--churn 3500] [--latency-scale 0.02] [--concurrency 1,2,3]
 import fs from 'node:fs';
+import {OFFLINE_HEAD,installArchiveHeadStandin} from './discovery-archive-head-standin.mjs';
 import path from 'node:path';
 import vm from 'node:vm';
 import {webcrypto} from 'node:crypto';
@@ -44,6 +45,7 @@ function loadWorker(concurrency){
   }
   vm.runInContext(source,context);
  }
+ installArchiveHeadStandin(context,{persist:true});
  return context;
 }
 async function commit(store,day,mode,latest,concurrency=null){
@@ -58,7 +60,7 @@ async function build(dir,{total,archived,seen}){
  await commit(store,1,'bounded',scan(total,1));
  await commit(store,2,undefined,scan(seen,2));
  await commit(store,3,'bounded',scan(seen,3));
- const archive=JSON.parse(fs.readFileSync(path.join(base,encodeURIComponent('epg/discovery-archive/v1/current.json')),'utf8'));
+ const archive=JSON.parse(fs.readFileSync(path.join(base,encodeURIComponent(OFFLINE_HEAD)),'utf8'));
  const manifest=JSON.parse(fs.readFileSync(path.join(base,encodeURIComponent('epg/discovery-archive/v1/manifests/'+archive.manifestId+'.json')),'utf8'));
  const shape={archiveSegments:manifest.segments.filter(entry=>entry.object).length,archiveMB:Math.round(manifest.totals.bytes/1e5)/10,archiveItems:manifest.totals.items};
  fs.writeFileSync(path.join(dir,'shape.json'),JSON.stringify(shape));

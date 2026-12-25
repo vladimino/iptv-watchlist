@@ -9,7 +9,7 @@
 //   BOUNDED_CAP=4000           the departure budget for that run (default: the code's)
 import assert from 'node:assert/strict';
 import * as Authority from '../src/discovery-authority.js';
-import {context,call,sql,DAY,BASE,scan,runId,merge,keyOf,POINTER,world,envOf,takeLease,bootstrap,commit,r2Union,assertParity,d1Counts} from './discovery-bounded-lib.mjs';
+import {context,call,sql,DAY,BASE,scan,runId,merge,keyOf,archiveHead,setHeadManifest,world,envOf,takeLease,bootstrap,commit,r2Union,assertParity,d1Counts} from './discovery-bounded-lib.mjs';
 
 
 if(!process.env.BOUNDED_PERF){
@@ -22,13 +22,13 @@ if(!process.env.BOUNDED_PERF){
  for(const [day,mode,effective] of plan){
   const previous=r2Union(state),previousKeys=new Set(previous.doc.items.map(item=>item.key));
   const latest=scan(day),latestKeys=new Set(latest.map(item=>keyOf(item)));
-  const pointerBefore=state.bkt.json(POINTER)?.manifestId||null;
+  const pointerBefore=archiveHead(state).manifestId;
   const done=await commit(state,day,mode);
   const check=assertParity(state,'day '+day+' ('+effective+')');
   assert.equal(check.doc.ledgerMode??'full',effective,'day '+day+': the generation records the mode the planner used');
   const activeKeys=new Set(check.doc.items.map(item=>item.key));
   const departed=[...previousKeys].filter(key=>!activeKeys.has(key)),reentered=[...latestKeys].filter(key=>!previousKeys.has(key)&&previous.map.has(key));
-  const counts=d1Counts(state.file),pointerAfter=state.bkt.json(POINTER)?.manifestId||null;
+  const counts=d1Counts(state.file),pointerAfter=archiveHead(state).manifestId;
   if(effective==='bounded'){
    assert.deepEqual([...activeKeys].sort(),[...latestKeys].sort(),'day '+day+': a bounded active ledger is exactly the latest scan');
    assert.ok(check.doc.items.every(item=>item.seenInLatestSnapshot===true),'day '+day+': every bounded row was seen');
@@ -113,21 +113,21 @@ if(!process.env.BOUNDED_PERF){
   const state2=world();
   await bootstrap(state2,0);
   await commit(state2,1,'full');await commit(state2,2,'bounded');await commit(state2,3,'frozen');
-  const snapshot=()=>JSON.stringify({pointer:state2.bkt.json(POINTER),d1:d1Counts(state2.file),transfer:sql(state2.file,'SELECT state, programme_run_id FROM discovery_transfer')[0],authority:sql(state2.file,'SELECT programme_run_id, published_programme_run_id FROM discovery_authority')[0]});
+  const snapshot=()=>JSON.stringify({pointer:archiveHead(state2),d1:d1Counts(state2.file),transfer:sql(state2.file,'SELECT state, programme_run_id FROM discovery_transfer')[0],authority:sql(state2.file,'SELECT programme_run_id, published_programme_run_id FROM discovery_authority')[0]});
   const stable=snapshot();
   // (a) The manifest the pointer names is missing: the commit stops before any write.
-  const realPointer=state2.bkt.objects.get(POINTER);
-  await state2.bkt.put(POINTER,JSON.stringify({manifestId:'missing-manifest'}));
+  const real=archiveHead(state2);
+  setHeadManifest(state2,'missing-manifest',real.sha256);
   let stopped=await commit(state2,4,'bounded',{expectThrow:true});
   assert.match(String(stopped.error.message),/manifest missing/);
-  state2.bkt.objects.set(POINTER,realPointer);
+  setHeadManifest(state2,real.manifestId,real.sha256);
   assert.equal(snapshot(),stable,'a missing manifest changes nothing');
   // (b) The published generation moved under the commit: the archive fence stops it and the pointer is not swapped.
-  const fenceBefore=state2.published.fence;
+  const fenceBefore=state2.published.fence,realCurrent=context.PublishedEpg.currentGeneration;
   context.PublishedEpg.currentGeneration=async()=>({programmeRunId:state2.published.programmeRunId,phase:'published',fence:'someone-else'});
   stopped=await commit(state2,4,'bounded',{expectThrow:true});
   assert.match(String(stopped.error.message),/fence lost/);
-  context.PublishedEpg.currentGeneration=async()=>({programmeRunId:state2.published.programmeRunId,phase:'published',fence:state2.published.fence});
+  context.PublishedEpg.currentGeneration=realCurrent;
   assert.equal(state2.published.fence,fenceBefore);
   assert.equal(snapshot(),stable,'a lost fence changes nothing');
   // (c) A named segment version is missing: a re-entry cannot be read, so the commit stops rather than lose history.
@@ -140,7 +140,7 @@ if(!process.env.BOUNDED_PERF){
   stopped=await commit(state2,4,'bounded',{expectThrow:true});
   state2.bkt.onPut=null;
   assert.match(String(stopped.error.message),/R2 unavailable/);
-  assert.notEqual(state2.bkt.json(POINTER).manifestId,JSON.parse(stable).pointer.manifestId,'the archive pointer had already moved');
+  assert.notEqual(archiveHead(state2).manifestId,JSON.parse(stable).pointer.manifestId,'the archive pointer had already moved');
   assert.equal(JSON.stringify(d1Counts(state2.file)),JSON.stringify(JSON.parse(stable).d1),'D1 was not touched by the stopped commit');
   assert.equal(sql(state2.file,'SELECT state FROM discovery_transfer')[0].state,'committed');
   // A reader of the still-published generation sees its own manifest: nothing it needs was overwritten.
@@ -159,11 +159,11 @@ if(!process.env.BOUNDED_PERF){
   state2.full=merge(state2.full,scan(5),{replaceShows:true,programmeRunId:runId(5)});
   assertParity(state2,'day 5 (bounded, seal resumed)');
   // (f) Rollback R1: the flag goes back to unset. Nothing is rebuilt or deleted, departures stop, re-entry still reads the archive.
-  const pointer=state2.bkt.json(POINTER).manifestId,archiveRows=d1Counts(state2.file).archive||0;
+  const pointer=archiveHead(state2).manifestId,archiveRows=d1Counts(state2.file).archive||0;
   await commit(state2,6,'frozen');
   const rolled=assertParity(state2,'day 6 (rollback to frozen)');
   assert.equal(rolled.doc.ledgerMode,'frozen');
-  assert.equal(state2.bkt.json(POINTER).manifestId,pointer,'a frozen commit writes no archive');
+  assert.equal(archiveHead(state2).manifestId,pointer,'a frozen commit writes no archive');
   assert.equal(d1Counts(state2.file).archive||0,archiveRows,'and archives no D1 row');
  }
  console.log('discovery bounded D1 rehearsal ok');

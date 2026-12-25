@@ -97,7 +97,7 @@ export function activationStatements({programmeRunId}={}){
  // Personal facts are served from the relational rows only, once Stage A is open at its flip generation;
  // the Diary (B) and control (C) records likewise.
  statements.push("INSERT INTO personal_stage (stage,state,generation,flip_generation,updated_at) VALUES "+['A','B','C'].map(stage=>"('"+stage+"','open',1,1,'"+LOCAL_AT+"')").join(','));
- if(programmeRunId)statements.push({sql:"UPDATE discovery_authority SET mode='d1', cutover='open', programme_run_id=?, published_programme_run_id=? WHERE id=1",params:[programmeRunId,programmeRunId]});
+ if(programmeRunId)statements.push({sql:"UPDATE discovery_authority SET mode='d1', cutover='open', archive_head_state='d1', programme_run_id=?, published_programme_run_id=? WHERE id=1",params:[programmeRunId,programmeRunId]});
  return statements;
 }
 
@@ -243,7 +243,7 @@ export async function installLocalD1(env,{catalog=null,statements=[],canonical=[
  const count=rows.length+statements.length;
  await run(db,activationStatements({}));
  const programmeRunId=await publishFromBucket(env);
- await run(db,[{sql:"UPDATE discovery_authority SET mode='d1', cutover='open', programme_run_id=?, published_programme_run_id=? WHERE id=1",params:[programmeRunId,programmeRunId]}]);
+ await run(db,[{sql:"UPDATE discovery_authority SET mode='d1', cutover='open', archive_head_state='d1', programme_run_id=?, published_programme_run_id=? WHERE id=1",params:[programmeRunId,programmeRunId]}]);
  if(catalog)await seedLocalEvents(env,{catalog,at});
  return {schemaVersion:migrated.version,migrations:migrated.files,rows:count,canonicalRows:catalog?0:rows.length,programmeRunId};
 }

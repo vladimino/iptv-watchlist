@@ -1,6 +1,7 @@
 // ADR 0085. Discovery stays on R2 until its own marker is d1 and cutover open.
 // These are local sqlite stand-ins. Nothing here calls Cloudflare, TMDB, or production D1.
 import assert from 'node:assert/strict';
+import {installArchiveHeadStandin} from '../scripts/discovery-archive-head-standin.mjs';
 import {spawnSync} from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -1066,6 +1067,8 @@ blockedLoad.db.sql("UPDATE discovery_lease SET lease_id='gone', expires_at=0 WHE
 await assert.rejects(()=>Authority.acquireLease(envFor(blockedLoad.db),{programmeRunId:'run-old'}),error=>error.code==='discovery_incomplete');
 await assert.rejects(()=>Authority.routeRead(envFor(blockedLoad.db),'epg/discovery-latest.json'),error=>error.code==='discovery_incomplete');
 
+// The schema here predates the archive head columns; the publication below needs only a proven empty head.
+installArchiveHeadStandin(httpContext);
 const published=migrated();
 open(published.db);
 const publishedInner=new MemoryBucket();

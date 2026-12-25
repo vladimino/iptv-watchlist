@@ -5,6 +5,7 @@
 // Optional volume flags: --ledger --latest --catalog --watch --archived --target-bytes
 // Parent (default): runs the stream and legacy children and prints their summaries.
 import fs from 'node:fs';
+import {installArchiveHeadStandin} from './discovery-archive-head-standin.mjs';
 import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
@@ -85,6 +86,7 @@ for(const file of ['src/domain/scored-resolution.js','src/domain/resolution-acce
  vm.runInContext(fs.readFileSync(file,'utf8').replace('export default','globalThis.worker=').replace('export const DiscoveryContinuation','const DiscoveryContinuation'),context);
 }
 vm.runInContext(scoped('src/published-epg.js','PublishedEpg'),context);
+installArchiveHeadStandin(context);
 const call=code=>vm.runInContext(code,context);
 const keyOf=call('raw=>discoveryCandidateKey(raw)');
 const segmentOf=call('key=>ledgerArchiveSegment(key,64)');

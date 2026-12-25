@@ -9,10 +9,12 @@ import vm from 'node:vm';
 import {createHash,webcrypto} from 'node:crypto';
 import {scoped} from '../scripts/bundle-scope.mjs';
 import {loadWorker} from '../scripts/discovery-ledger-offline.mjs';
+import {installArchiveHeadStandin} from '../scripts/discovery-archive-head-standin.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {withLedgerMode} from './ledger-mode-fixture.mjs';
 
 const context=loadWorker();
+installArchiveHeadStandin(context);
 const call=code=>vm.runInContext(code,context);
 let encodedBytes=0;
 {

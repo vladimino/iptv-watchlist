@@ -6,7 +6,13 @@ import {migrated, sql} from './prediction-d1-flow-lib.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {migrationStatements} from '../scripts/published-epg-production.mjs';
 import * as Op from '../scripts/d1-migration-window-production.mjs';
-import {PROPOSED_DDL} from './support/discovery-archive-head.mjs';
+// The DDL of the design (docs/reference/data/discovery-archive-head.md).
+const DESIGN_DDL=`
+ALTER TABLE discovery_authority ADD COLUMN archive_head_state TEXT NOT NULL DEFAULT 'r2' CHECK (archive_head_state IN ('r2','held','d1'));
+ALTER TABLE discovery_authority ADD COLUMN archive_manifest_id TEXT CHECK (archive_manifest_id IS NULL OR length(archive_manifest_id) BETWEEN 1 AND 80);
+ALTER TABLE discovery_authority ADD COLUMN archive_manifest_sha256 TEXT CHECK ((archive_manifest_sha256 IS NULL) = (archive_manifest_id IS NULL) AND (archive_manifest_sha256 IS NULL OR (length(archive_manifest_sha256) = 64 AND archive_manifest_sha256 NOT GLOB '*[^0-9a-f]*')));
+ALTER TABLE discovery_authority ADD COLUMN archive_revision INTEGER NOT NULL DEFAULT 0 CHECK (archive_revision >= 0);
+`;
 
 const M97 = fs.readFileSync('migrations/0097_discovery_archive_head.sql', 'utf8');
 const COLUMNS = ['archive_head_state', 'archive_manifest_id', 'archive_manifest_sha256', 'archive_revision'];
@@ -24,7 +30,7 @@ assert.equal(Op.filePinned(Op.V96_MANIFEST[0], Buffer.from(M97)), true);
 // The statements the operator would send: the guard, the four columns of the reviewed design, the version step.
 const statements = migrationStatements(M97);
 assert.equal(statements.length, 6);
-assert.deepEqual(statements.slice(1, 5), PROPOSED_DDL.trim().split('\n').map(line => line.replace(/;$/, '')), 'the columns are the design DDL, byte for byte');
+assert.deepEqual(statements.slice(1, 5), DESIGN_DDL.trim().split('\n').map(line => line.replace(/;$/, '')), 'the columns are the design DDL, byte for byte');
 assert.match(statements[0], /^INSERT INTO schema_contract \(id, version, note\)\nSELECT 0, 0, 'refused'/);
 assert.match(statements[5], /SET version = 97[\s\S]*WHERE id = 1 AND version = 96$/);
 

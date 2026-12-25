@@ -17,9 +17,11 @@ context.DiscoveryAuthority=Authority;
 export const call=code=>vm.runInContext(code,context);
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-bounded-d1-'));
 const chain=['0001_schema_v1','0002_generation_stage','0003_candidate_show_identity','0004_projection_state','0005_film_sync_state','0006_metadata_cache','0007_prediction_authority','0008_published_epg_authority','0009_owner_review_authority','0010_ratings_authority','0011_discovery_authority','0012_discovery_seal'];
+// Only the four head columns of 0097: the numbered file refuses a partial chain.
+const headColumns=()=>fs.readFileSync('migrations/0097_discovery_archive_head.sql','utf8').split('\n').filter(line=>line.startsWith('ALTER TABLE discovery_authority')).join('\n');
 let n=0;
 export const sql=(file,text)=>{const r=sqliteSync(['-json','-bail',file],{input:text+';',encoding:'utf8',maxBuffer:1<<28});if(r.status!==0)throw new Error(r.stderr);const o=r.stdout.trim();return o?JSON.parse(o):[];};
-export const migrate=()=>{const file=path.join(root,'b-'+(n++)+'.sqlite');const r=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+chain.map(x=>fs.readFileSync('migrations/'+x+'.sql','utf8')).join('\n'),encoding:'utf8'});if(r.status!==0)throw new Error(r.stderr);sql(file,"UPDATE discovery_authority SET mode='d1', cutover='open' WHERE id=1");return file;};
+export const migrate=()=>{const file=path.join(root,'b-'+(n++)+'.sqlite');const r=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+chain.map(x=>fs.readFileSync('migrations/'+x+'.sql','utf8')).join('\n')+'\n'+headColumns(),encoding:'utf8'});if(r.status!==0)throw new Error(r.stderr);sql(file,"UPDATE discovery_authority SET mode='d1', cutover='open', archive_head_state='d1' WHERE id=1");return file;};
 export const plain=value=>JSON.parse(JSON.stringify(value));
 
 // What the planner and the seal need of R2: string and stream puts, conditional puts (create-only and etag match), ranged gets
@@ -65,17 +67,25 @@ export function scan(day,universe=100){
 export const runId=day=>'00000000-0000-4000-8000-'+String(day).padStart(12,'0');
 export const merge=call('mergeDiscoveryCandidates'),keyOf=call('discoveryCandidateKey');
 export const POINTER='epg/discovery-archive/v1/current.json';
+export const archiveHead=state=>sql(state.file,'SELECT archive_manifest_id AS manifestId, archive_manifest_sha256 AS sha256, archive_revision AS revision FROM discovery_authority WHERE id=1')[0];
+export const setHeadManifest=(state,id,sha)=>sql(state.file,"UPDATE discovery_authority SET archive_manifest_id='"+id+"', archive_manifest_sha256='"+sha+"' WHERE id=1");
 
 export function world(){
  const file=migrate(),bkt=bucket();
  const state={file,bkt,published:null,full:[],generation:0};
  context.PublishedEpg={
   async readAuthority(){return {cutover:'open',mode:'d1'};},
-  async currentGeneration(){return state.published?{programmeRunId:state.published.programmeRunId,phase:'published',fence:state.published.fence}:null;},
+  async currentGeneration(env){
+  // The stub is global; the env names the world it was made for.
+  const world=env?.testState??state;
+  if(!world.published)return null;
+  // The D1 row the head advance is bound to follows the stubbed publication.
+  sql(world.file,"UPDATE published_epg_authority SET mode='d1', cutover='open', programme_run_id='"+world.published.programmeRunId+"', generation="+world.generation+" WHERE id=1");
+  return {programmeRunId:world.published.programmeRunId,generation:world.generation,phase:'published',fence:world.published.fence};},
  };
  return state;
 }
-export const envOf=(state,mode)=>withLedgerMode({DB:d1Standin(state.file,{maxBinds:100}),BUCKET:state.bkt,discoveryLease:null},mode);
+export const envOf=(state,mode)=>withLedgerMode({DB:d1Standin(state.file,{maxBinds:100}),BUCKET:state.bkt,discoveryLease:null,testState:state},mode);
 export async function takeLease(env,file){sql(file,'UPDATE discovery_lease SET expires_at=1 WHERE id=1');const lease=await call('acquireDiscoveryLease')(env,'epg');assert.ok(lease,'a lease');return lease;}
 
 // The first generation is installed the way a cutover leaves it: one full ledger in the R2 generation copy and the same rows in D1.
