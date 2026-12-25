@@ -1,6 +1,6 @@
 # Retirement of the legacy projector tables, migration 0104: apply plan (AIR-1065)
 
-**Status: applied; do not re-apply.** There is no dated 0104 apply record in the repository; the [0105 apply evidence](../evidence/d1-migration/air-1134-0105-apply-2026-12-25.md) shows version 104 with a verified chain before that apply. The text below is the plan. Present schema state is read live.
+**Status: applied on 24 Dec 2026 ([apply record](../evidence/d1-migration/air-1065-0104-apply-2026-12-24.md)); do not re-apply.** The text below is the plan. Present schema state is read live.
 
 ## Scope and pins
 
