@@ -233,6 +233,7 @@
   "d1-migration-window-v105.mjs": 22,
   "d1-migration-window-v106.mjs": 22,
   "migration-0107-enrichment-signal-pending.mjs": 8,
+  "migration-0108-person-name-check.mjs": 8,
   "migration-0106-airing-history.mjs": 8,
   "airing-history.mjs": 8,
  "migration-0100-catalog-enrichment-occupancy-index.mjs": 8,
