@@ -19,6 +19,10 @@ Acceptance requires a score of at least 0.82, no contradiction on the leader, a 
 
 `confidence` is the leader's score, including when that leader is not accepted. `trusted: true` is recorded evidence for a known alias. It does not skip a collision, a missing year on a short title, or a contradiction. Records that share a TMDB id are combined first: titles, original titles, and aliases stay available for the match, and `sources` is the number of input rows. When those copies disagree, year and runtime use the value closest to the observation. The result has one row per TMDB id, ordered by score and then by that id, so the input order does not change the decision.
 
+## When TMDB is searched
+
+The resolver searches TMDB unless a catalogue Film with the exact title has a year compatible with the observed one (the years differ by at most one, or either is unknown). A same-title Film of another year does not stop the search. A searched hit passes the same scoring and movie-detail gate ([ADR 0303](../../adr/0303-search-tmdb-when-no-catalogue-year-is-compatible.md)).
+
 ## Movie-detail verification
 
 The chunk asks the gate once from the score. When that result is `needs_verification` and the score is `accepted`, the Worker requests `GET /movie/{id}` with credits, translations, and alternative titles, then asks the gate again with that payload. The catalog builder is the same function the legacy movie-detail path uses. There is no second film writer.
