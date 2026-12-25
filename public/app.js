@@ -233,6 +233,22 @@ function placeActivity(){
  const activity=document.querySelector('.activity'),host=eventsScreen?$('#events-screen'):guideScreen?$('#guide-screen .guide-side'):$('#filters');
  if(activity&&host&&typeof host.appendChild==='function'&&activity.parentNode!==host)host.appendChild(activity);
 }
+// Each filter button wears the icon and colour of what it filters, from the same tables as the cards and the result badges. «Все события» / «Все» stay neutral.
+function decorateEventFilters(){
+ for(const button of document.querySelectorAll('#events-types [data-event-type]')){
+  const type=button.dataset.eventType,kind=type!=='all'&&EVENT_KINDS[type];
+  if(!kind)continue;
+  const [,icon,color]=kind;
+  button.classList.add('event-chip');button.style.setProperty('--c',color);
+  button.insertAdjacentHTML('afterbegin',`<svg aria-hidden="true" viewBox="0 0 24 24">${EVENT_ICONS[icon]}</svg>`);
+ }
+ for(const button of document.querySelectorAll('#events-results [data-event-result]')){
+  const result=button.dataset.eventResult,badge=EVENT_STATUS_BADGES[result];
+  if(!badge)continue;
+  button.classList.add('event-chip',`event-status-${result}`);button.style.setProperty('--c','var(--st)');
+  button.insertAdjacentHTML('afterbegin',`<span class="event-status-icon" aria-hidden="true">${badge.icon}</span>`);
+ }
+}
 function syncEventTypeButtons(){
  for(const button of document.querySelectorAll('#events-types [data-event-type]'))button.setAttribute('aria-pressed',String(button.dataset.eventType===eventTypeFilterId));
 }
@@ -986,16 +1002,25 @@ const WATCHLIST_REASON_TEXT=Object.assign(Object.create(null),{effect_failed:'Н
 function watchlistReasonText(event){const reason=event&&typeof event.reason==='string'?event.reason:'';return reason&&Object.prototype.hasOwnProperty.call(WATCHLIST_REASON_TEXT,reason)?WATCHLIST_REASON_TEXT[reason]:(reason?'Причина не из известного списка.':'');}
 function watchlistFilms(event){return {added:Array.isArray(event.added)?event.added:null,removed:Array.isArray(event.removed)?event.removed:null};}
 // The groups of the card, its headline and the toast count the same three parts in one order. A removed film with a stored rating is «watched»; a removed
-// film without one (older events included) is only known to be removed.
+// film without one (older events included) is only known to be removed. The stored lists are capped, so the totals come from `addedCount` / `removedCount`
+// (the list length for events written without them).
 function watchlistParts(event){
- const diff=watchlistFilms(event),removed=diff.removed||[],rating=f=>eventRating(Number(f.rating));
- return {watched:removed.filter(rating),added:diff.added||[],gone:removed.filter(f=>!rating(f))};
+ const diff=watchlistFilms(event),added=diff.added||[],removed=diff.removed||[],rating=f=>eventRating(Number(f.rating));
+ const total=(count,list)=>Number.isInteger(count)&&count>list.length?count:list.length;
+ const addedTotal=total(event.addedCount,added),removedTotal=total(event.removedCount,removed);
+ return {watched:removed.filter(rating),added,gone:removed.filter(f=>!rating(f)),addedTotal,removedTotal,addedCut:addedTotal>added.length,removedCut:removedTotal>removed.length};
 }
-const watchlistCounts=({watched,added,gone})=>[['просмотрено',watched],['добавлено',added],['удалено',gone]].filter(([,list])=>list.length).map(([word,list])=>`${word} ${list.length}`).join(', ');
+// When the removed list is cut, how many of all removed films were watched is unknown: only their one total is named.
+const watchlistCounts=({watched,gone,addedTotal,removedTotal,removedCut})=>[['просмотрено',removedCut?0:watched.length],['добавлено',addedTotal],['удалено',removedCut?0:gone.length],['убрано из списка',removedCut?removedTotal:0]].filter(([,n])=>n).map(([word,n])=>`${word} ${n}`).join(', ');
+function watchlistPartialLines({watched,added,gone,addedTotal,removedTotal,addedCut,removedCut}){
+ return [addedCut?`Список неполный: из добавленных показано ${added.length} из ${addedTotal}.`:null,removedCut?`Список неполный: из убранных показано ${watched.length+gone.length} из ${removedTotal}; сколько из остальных просмотрено, неизвестно.`:null];
+}
 function watchlistLegacy(event){return !Object.prototype.hasOwnProperty.call(event,'outcome')&&!Object.prototype.hasOwnProperty.call(event,'status');}
 // «Состав без изменений» needs a confirmed no_change, or a success commit whose two diff arrays are both present and empty. A missing array is not an empty one.
 function watchlistQuiet(event){
  if(eventPresentationStatus(event)!=='success')return false;
+ const {addedTotal,removedTotal}=watchlistParts(event);
+ if(addedTotal||removedTotal)return false;
  if(event.outcome==='no_change')return true;
  const diff=watchlistFilms(event);
  return (event.outcome==='committed'||watchlistLegacy(event))&&diff.added!==null&&diff.removed!==null&&diff.added.length===0&&diff.removed.length===0;
@@ -1014,7 +1039,7 @@ function eventMatchesResult(event,id){
 function eventMatchesFilters(event,typeId,resultId){return KNOWN_EVENT_TYPES.has(event&&event.type)&&eventMatchesType(event,typeId)&&eventMatchesResult(event,resultId);}
 function eventStatusBadgeHTML(event){
  const status=eventPresentationStatus(event),badge=status&&EVENT_STATUS_BADGES[status];
- return badge?`<span class="event-status event-status-${status}"><span class="event-status-icon" aria-hidden="true">${badge.icon}</span>${badge.label}</span>`:'';
+ return badge?`<span class="event-status event-status-${status}" title="${badge.label}"><span class="event-status-icon" aria-hidden="true">${badge.icon}</span><span class="event-status-label">${badge.label}</span></span>`:'';
 }
 const EVENT_SEARCH_TARGET=10;
 // AIR-595: the one sentence of the EPG-priority pause, for the hourly report and for the notice of an hour whose close the pause refused.
@@ -3540,6 +3565,7 @@ function initCatalogSearch(){
 }
 async function init(){
  redirectCatalogLink();
+ decorateEventFilters();
  bindControls();
  initCatalogSearch();
  if(typeof startAnticipated==='function'){onAnticipatedChange(onAnticipatedList);onAnticipatedFailure(onAnticipatedPressFailed);startAnticipated();}
@@ -4107,11 +4133,12 @@ function epgCard(event){
 }
 function watchlistCard(event){
  const status=eventPresentationStatus(event),parts=watchlistParts(event),{watched,added,gone}=parts;
+ const removedHeading=(word,list)=>`${word} · ${parts.removedCut?'показано ':''}${list.length}`;
  const total=eventInt(event.total)?`Всего в списке ${event.total}`:'Всего в списке: неизвестно';
  const counts=watchlistCounts(parts),change=counts&&counts[0].toUpperCase()+counts.slice(1);
  const title=status!=='success'?watchlistEventTitle(event):watchlistQuiet(event)?(event.baseline?'Исходный сохранённый список':'Состав без изменений'):change||'Обновлён watchlist';
- const body=eventFilmList(`Просмотрено · ${watched.length}`,watched.length?watched.map(f=>[eventFilmHTML(f),eventStars(Number(f.rating))]):[])+eventFilmList(`Добавлено · ${added.length}`,added.map(f=>[eventFilmHTML(f),'']))+eventFilmList(`Удалено · ${gone.length}`,gone.map(f=>[eventFilmHTML(f),'']));
- return {title,lines:[status==='success'?total:watchlistReasonText(event)],body};
+ const body=eventFilmList(removedHeading('Просмотрено',watched),watched.length?watched.map(f=>[eventFilmHTML(f),eventStars(Number(f.rating))]):[])+eventFilmList(`Добавлено · ${parts.addedTotal}`,added.map(f=>[eventFilmHTML(f),'']))+eventFilmList(removedHeading('Удалено',gone),gone.map(f=>[eventFilmHTML(f),'']));
+ return {title,lines:[status==='success'?total:watchlistReasonText(event),...watchlistPartialLines(parts)],body};
 }
 // AIR-410 (ADR 0111): the hourly Discovery report (`kind:'hour'`), the start of work, a failed report and the older per-chain card. Every number is read through a
 // strict integer check and every sentence is fixed text chosen by kind and status, so nothing from the stored event reaches the page as markup. A part the report
