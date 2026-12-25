@@ -13,7 +13,7 @@ const memoryBucket=()=>{const records=new Map(),etags=new Map();let revision=0;r
  async put(key,value,options={}){const c=options.onlyIf;if(c?.etagDoesNotMatch==='*'&&records.has(key)||c?.etagMatches&&c.etagMatches!==etags.get(key))return null;records.set(key,String(value));etags.set(key,String(++revision));return {etag:etags.get(key)};},
  async head(key){return records.has(key)?{etag:etags.get(key)}:null;},async list(){return {objects:[],truncated:false};},async delete(key){records.delete(key);}};};
 
-export async function runtimeEndToEnd({file,db,profileHash}){
+export async function runtimeEndToEnd({file,db,profileHash,after=null}){
  const pair=await webcrypto.subtle.generateKey({name:'RSASSA-PKCS1-v1_5',modulusLength:2048,publicExponent:new Uint8Array([1,0,1]),hash:'SHA-256'},true,['sign','verify']);
  const jwk={...await webcrypto.subtle.exportKey('jwk',pair.publicKey),kid:'kid-1'};
  const realFetch=globalThis.fetch;
@@ -36,7 +36,8 @@ export async function runtimeEndToEnd({file,db,profileHash}){
   env.BUCKET.records.set('enrichment/profile/versions/3.json',JSON.stringify(profile));
   await PredictionD1.saveMutable(env,'enrichment/profile/current.json',profile);
   env.BUCKET.records.set('programme.json',JSON.stringify({runId:'p1',films:[]}));env.BUCKET.records.set('sync.json',JSON.stringify({runId:'p1',stage:'complete'}));
-  return await scenario({file,tool,env});
+  await scenario({file,tool,env});
+  if(after)await after({file,tool,env,worker,jwt,site:SITE});
  }finally{globalThis.fetch=realFetch;}
 }
 
