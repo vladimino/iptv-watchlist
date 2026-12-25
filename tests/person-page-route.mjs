@@ -8,7 +8,8 @@ import {d1Standin} from './d1-standin.mjs';
 import {workerBundle} from './worker-bundle.mjs';
 import * as Shape from './support/person-catalog-shapes.mjs';
 import {world,canonize,seedPerson,ownerName,credit,exec,rows,merge,counting,rev,writeEnv,AT,q} from './support/person-search-fixture.mjs';
-import {GUIDE_CARDS_MAX,guideFilmCards,filmCardFacts,filmPredictionMarks,filmPredictionRatings,personPageDetail,personPageFilmography,personPageStats,personPageToWatch} from '../src/person-page-route.js';
+import {GUIDE_CARDS_MAX,guideFilmCards,filmCardFacts,filmPredictionMarks,filmPredictionRatings,personPageDetail,personPageFilmography,personPageStats,personPageToWatch,latinNameOf} from '../src/person-page-route.js';
+import {projectAliases} from '../src/domain/canonical-person-read-model.js';
 import {readPersonGate} from '../src/canonical-person-reader.js';
 import {personDocumentStatus} from '../src/person-document-route.js';
 import {personFilmsByYearSql} from '../src/person-filmography-reader.js';
@@ -524,4 +525,11 @@ for(const mark of [/AS first FROM film_person_credit_record c /,/GROUP BY film_i
  assert.equal(await cost(F.slice(0,GUIDE_CARDS_MAX)),await cost([F[0]]));
 }
 
+// Through the real alias projection: a stored Latin alias is found under a Russian original, an unverified value is not.
+{
+ const source=projectAliases({aliases:[{value:'Хью Джекман',kind:'name',type:'name',recordId:'person:tmdb_1'},{value:'Hugh Jackman',kind:'name',type:'name',recordId:'person:letterboxd_1'}],facts:[],preferred:{value:'Хью Джекман'}});
+ assert.equal(latinNameOf('Хью Джекман',source.items??source),'Hugh Jackman');
+ const unverified=projectAliases({aliases:[],facts:[{value:'Wrong Name',recordId:'person:x',source:'ai'}],preferred:{value:'Имя'}});
+ assert.equal(latinNameOf('Имя',unverified.items??unverified),null);
+}
 console.log('person-page-route: PASS');

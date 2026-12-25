@@ -93,9 +93,9 @@ function portraitOf(portrait){
 // The Latin spelling of the header, the Admin card rule: some Persons keep a Russian spelling as the original, then a stored Latin name is taken (not an aka if there is another).
 const CYRILLIC=/\p{Script=Cyrillic}/u,LATIN=/\p{Script=Latin}/u;
 const latinText=value=>typeof value==='string'&&LATIN.test(value)&&!CYRILLIC.test(value);
-function latinNameOf(original,aliases){
+export function latinNameOf(original,aliases){
  if(latinText(original))return original;
- const latin=(aliases||[]).filter(item=>item&&item.accepted!==false&&(item.kind||'name')==='name'&&latinText(item.value));
+ const latin=(aliases||[]).filter(item=>item&&item.type!=='unverified'&&(item.kind||'name')==='name'&&latinText(item.value));
  return (latin.find(item=>item.type!=='aka')||latin[0])?.value??null;
 }
 export async function personPageDetail(rawEnv,segment){
