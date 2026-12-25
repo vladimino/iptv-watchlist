@@ -499,7 +499,7 @@ async function fillUnknownCurrentBasis(w,filmId,basis,{ready}){
 {
  const walk=d=>fs.readdirSync(d,{withFileTypes:true}).flatMap(e=>e.isDirectory()?walk(path.join(d,e.name)):/\.(js|mjs)$/.test(e.name)?[path.join(d,e.name)]:[]);
  const importers=[...walk('src'),...walk('scripts')].filter(f=>f!==path.join('src','film-prediction-baseline.js')&&fs.readFileSync(f,'utf8').includes('film-prediction-baseline'));
- assert.deepEqual(importers.filter(f=>!/test-classification/.test(f)),[],'P10 baseline stays dormant');
+ assert.deepEqual(importers.filter(f=>!/test-classification/.test(f)),[path.join('scripts','prediction-baseline-production.mjs')],'P10 baseline stays dormant in the Worker: only its offline operator imports it');
 }
 
 console.log('prediction-g8-mode-aware-wiring: ok');
