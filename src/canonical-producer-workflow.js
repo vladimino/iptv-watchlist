@@ -1,5 +1,6 @@
 // AIR-497 / ADR 0141. Bounded Producer Workflow chain. Dormant unless the Film/Person marker is d1/open
 // AND env.PRODUCER_WORKFLOW exists. Launched ONLY from hourly reconcileProducerChain. No new cron, flag or Task.
+import {parkWhileHeld} from './background-pause.js';
 import {database,many,one,readAuthority} from './film-person-authority.js';
 import {readDocument,readMembers,readAuthority as readPublished} from './published-epg.js';
 import {buildEpgPlan,runEpgProducerPass,retryEpgProducerResults,readCanonicalFreshness,classifyProducerError,createCauseRecorder,diagnoseFailure,interpretApply,applyEpgUnits,planEpgUnitsWithRefusals,epgEvent} from './canonical-producer-driver.js';
@@ -854,6 +855,8 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
  // AIR-572: `step` is a Cloudflare RPC stub. Its methods are callable but expose no `.bind`/`.call`/`.apply`, so the method is
  // invoked directly on the stub (`step.do(...)`), never detached or bound. Without a step (an offline run) the callback runs inline.
  const doStep=(name,fn)=>step&&step.do?step.do(name,fn):fn();
+ // AIR-1157 (ADR 0303): a paused catalog processing sleeps before it claims anything.
+ if(!await parkWhileHeld(env,'producer',step,{count:0}))return {state:'background_paused'};
  // ADR 0141 D5 (AIR-572): ONE meter for the whole instance, from its first read through the claim, every invocation and the end path. Every Producer operation is admitted
  // first at its a-priori ceiling with the end reserve kept (`admitOperation`), so the instance never leaves its headroom and always has room to stop or hand over.
  const instance={calls:0,statements:0,batches:0};

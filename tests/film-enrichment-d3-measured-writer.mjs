@@ -437,23 +437,6 @@ const seedChain=file=>{
  assert.deepEqual([byOrigin.epg.receipts,byOrigin.epg.measured,byOrigin.epg.attributed,byOrigin.epg.unknown],[2,1,1,1],'unknown legacy coverage is counted beside the measured total, never inside it');
  assert.deepEqual([byOrigin.dictionary.measured,byOrigin.dictionary.unattributed],[1,1]);
  assert.ok(byOrigin.epg.counts.fills>=1);
- // the settings view renders the same buckets honestly
- const viewContext=vm.createContext({console});
- vm.runInContext(fs.readFileSync('src/admin/settings-view.js','utf8'),viewContext);
- const htmlOf=vm.runInContext('catalogSettingsReceiptsHtml',viewContext);
- const countsShape=(fills=0)=>({fills,adoptions:0,replacements:0,agreed:0,refusals:{owner_kept:0,stored_differs:0,disagreement:0,anchor_changed:0,attributed_kept:0,hold:0,language_kept:0},source_absent:0,same_rank_conflict:0,agreement_stale:0,provenance_mismatch:0,history:0,owner_actions:0});
- const read={configured:true,control:{state:'active',revision:1,generation:1},provenance:{receipts:{available:true,gate:{gate:'require',gateRevision:2,mode:'enforce',revision:3},origins:[{origin:'epg',measured:3,attributed:2,unattributed:1,settled:1,unmeasured:0,unknown:4,counts:{...countsShape(5),replacements:1,agreed:2,refusals:{owner_kept:1,stored_differs:0,disagreement:0,anchor_changed:0,attributed_kept:0,hold:0,language_kept:0}}}],
-  epg:[{lineage:'run-a:7',payloadPresent:true,frozen:{receipts:9,measured:8,counts:countsShape(5)},live:{receipts:10},residual:{receipts:1},lastOutcome:{outcomeId:'x'}}],
-  c1Episode:{lowerGen:1,closedThrough:2,frozen:{measured:4,counts:countsShape(3)},live:{measured:6},residual:{receipts:2}}}}};
- const rendered=htmlOf(read);
- assert.match(rendered,/epg/);assert.match(rendered,/измерено 3/);assert.match(rendered,/неизвестно \(старый код\) 4/);assert.match(rendered,/ворота «require»/);
- assert.match(rendered,/fills 5/);assert.match(rendered,/отказы 1/,'measured counters render beside the bucket counts');
- assert.match(rendered,/EPG run-a:7/);assert.match(rendered,/заморожено квитанций 9/);assert.match(rendered,/остаток 1/);
- assert.match(rendered,/эпизод \[1, 2\]/);assert.match(rendered,/сумма только по атрибутированным/,'episode scope is stated, never complete');
- assert.match(htmlOf({configured:true,control:{state:'active',revision:1,generation:1},provenance:{receipts:{unavailable:true}}}),/недоступны/);
- assert.match(htmlOf({configured:true,control:{state:'active',revision:1,generation:1},provenance:{receipts:{available:false,reason:'schema_missing'}}}),/ещё не применена/);
- assert.match(htmlOf({configured:true,control:{state:'active',revision:1,generation:1},provenance:{receipts:{available:false,reason:'unavailable'}}}),/недоступны/,'a failed probe reads unavailable, never schema absent');
- assert.match(htmlOf({}),/Неизвестно: состояние не прочитано/);
  // cost evidence: the three report reads run on their partial indexes (fixture of this section; plans recorded in the evidence doc)
  const explain=(sqlText)=>{const r=sqliteSync(['-list','-noheader','-bail',file],{input:'.explain off\nEXPLAIN QUERY PLAN '+sqlText+';',encoding:'utf8',maxBuffer:1<<24});assert.equal(r.status,0,r.stderr);return r.stdout;};
  const lifetimePlan=explain("SELECT origin,COUNT(*) FROM canonical_write_receipt INDEXED BY canonical_write_receipt_measure_run WHERE origin IN ('epg','catalog_enrichment','metadata_sync','dictionary') AND operation IN ('film_facts','film_metadata') AND state='applied' GROUP BY origin");

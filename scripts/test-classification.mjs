@@ -148,6 +148,9 @@ export const FILES={
  "admin-channels-page.mjs": {
   "suite": "core"
  },
+ "background-pause.mjs": {
+  "suite": "core"
+ },
  "admin-settings-page.mjs": {
   "suite": "core"
  },
