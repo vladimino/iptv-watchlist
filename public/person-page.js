@@ -88,7 +88,12 @@ const PersonPage=(()=>{
  }
  // The mark and target rules of the film cards (public/app.js letterboxdTarget), from the trusted claims the API sends.
  const letterboxdHTML=film=>typeof letterboxdLink==='function'?letterboxdLink({letterboxdLid:film.letterboxdLid,tmdbId:film.tmdbId,canonicalIdentity:film.tmdbId?'tmdb:'+film.tmdbId:''},{catalog:true}):'';
- const creditsText=film=>[Array.isArray(film.directors)&&film.directors.length?'Реж. '+film.directors.join(', '):'',Array.isArray(film.genres)?film.genres.join(', ').toLocaleLowerCase('ru'):''].filter(Boolean).join(' · ');
+ // A director with a canonical Person id (`directorIds`, aligned with `directors`) is a link to the Person; without one the name is plain text (ADR 0271 decision 1).
+ function directorHTML(name,personId){
+  const href=text(personId)?PersonCard.href(personId):null;
+  return href?`<a class="credit-link" data-person-link href="${esc(href)}">${esc(name)}</a>`:esc(name);
+ }
+ const creditsHTML=film=>[Array.isArray(film.directors)&&film.directors.length?'Реж. '+film.directors.map((name,index)=>directorHTML(name,film.directorIds?.[index])).join(', '):'',esc(Array.isArray(film.genres)?film.genres.join(', ').toLocaleLowerCase('ru'):'')].filter(Boolean).join(' · ');
  function filmHTML(film){
   const title=titleView(film),original=text(film.originalTitle),href=CatalogSearch.filmLink(film.filmId),poster=CatalogSearch.posterSrc(film.poster),watched=watchedMark(film.watched);
   const label=`<span>${esc(title.text)}</span>${title.note?`<span class="title-note">${esc(title.note)}</span>`:''}`;
@@ -100,7 +105,7 @@ const PersonPage=(()=>{
   return `<li class="person-film${watched?' is-watched':''}"><span class="person-film-poster"><span class="person-film-poster-empty">Нет постера</span>${poster?`<img src="${esc(poster)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">`:''}${watched?'<span class="person-film-seen">Просмотрен</span>':''}</span>`
    +`<div class="person-film-info"><h4>${href?`<a class="film-open" href="${esc(href)}" data-film-id="${esc(film.filmId)}">${label}</a>`:label}${letterboxdHTML(film)}</h4>`
    +`<p class="person-film-meta">${[title.text===original?'':original,Number.isInteger(film.year)?String(film.year):''].filter(Boolean).map(esc).join(' · ')}</p>`
-   +`<p class="person-film-roles">${esc(roles)}</p><p class="person-film-credits">${esc(creditsText(film))}</p><p class="person-film-tags">${tags}</p></div>`
+   +`<p class="person-film-roles">${esc(roles)}</p><p class="person-film-credits">${creditsHTML(film)}</p><p class="person-film-tags">${tags}</p></div>`
    +`<div class="person-film-mine">${badgeHTML(film.rating,film.watched)}${prediction?`<p class="person-film-prediction">${esc(prediction)}</p>`:''}</div></li>`;
  }
  // The server orders the films (without a year last, in both directions); the pages are only grouped by year here.
@@ -158,16 +163,13 @@ const PersonPage=(()=>{
  }
 
  // ---- the page ------------------------------------------------------------------------------------------------------------------------
- const chip=(name,value,label)=>`<button type="button" class="search-scope" data-person-filter="${name}" data-value="${value}" aria-pressed="false">${label}</button>`;
- const SHELL=`<p class="person-back"><a href="/people" data-person-link>Все люди</a></p>
+ // The filters are static markup of index.html in the sidebar (context.filters), as on «Люди»: behind «Фильтры» on a phone, above the events.
+ const SHELL=`<p class="person-back"><a href="/people" data-person-link data-person-back>К списку</a></p>
 <div class="person-header"><div class="person-header-portrait" data-person-part="portrait"></div><div class="person-header-copy"><div class="person-title-row"><h1 id="person-title" tabindex="-1" data-person-part="name"></h1><span data-person-part="bell"></span></div><p class="person-original" data-person-part="original"></p><p data-person-part="roles"></p><div data-person-part="counters"></div><div data-person-part="attribution"></div>
 <p role="status" data-person-part="state"></p><div class="catalog-actions"><button type="button" class="catalog-button" data-person-action="reload" hidden>Повторить</button></div></div></div>
 <div data-person-part="stats"></div>
 <div data-person-part="towatch"></div>
 <section class="person-filmography" data-person-part="filmography" aria-labelledby="person-filmography-title"><h2 id="person-filmography-title" tabindex="-1" data-person-part="heading">Фильмография</h2>
-<div class="search-scopes" role="group" aria-label="Роль">${chip('role','','Все роли')}${ROLES.map(role=>chip('role',role,ROLE_TEXT[role])).join('')}</div>
-<div class="search-scopes" role="group" aria-label="Просмотр">${chip('status','','Все')}${chip('status','watched','Просмотренные')}${chip('status','unmarked','Без отметки о просмотре')}</div>
-<div class="search-scopes" role="group" aria-label="Наличие">${chip('watchlist','1','В Watchlist')}${chip('programme','1','В программе (Архив и Скоро)')}</div>
 <p class="catalog-sort"><label for="person-order">Порядок</label> <select id="person-order" data-person-part="order"><option value="new">Сначала новые</option><option value="old">Сначала старые</option></select></p>
 <p class="catalog-status" role="status" data-person-part="status"></p><p class="person-warning" data-person-part="programme" hidden>Программа: данные неполные. Отсутствие отметки «Архив» или «Скоро» не значит, что фильма нет в программе.</p>
 <div data-person-part="films"></div><p class="person-tail" role="status" data-person-part="tail"></p>
@@ -186,6 +188,26 @@ const PersonPage=(()=>{
  const action=name=>model.root.querySelector(`[data-person-action="${name}"]`);
  const noFilms=()=>({films:[],next:null,incomplete:false,loaded:false});
 
+ const selectedCount=filters=>[filters.role,filters.status,filters.watchlist,filters.programme].filter(Boolean).length;
+ // The role control exists only for a Person with both roles in the whole filmography (the header's server fact, never the loaded page).
+ const oneRole=person=>person.roles.filter(role=>ROLES.includes(role)).length<2;
+ const sidebars=new WeakMap();
+ function bindSidebar(panel){
+  if(!panel)return null;
+  let side=sidebars.get(panel);
+  if(!side){
+   side={panel,buttons:[...panel.querySelectorAll('[data-person-filter]')],roles:panel.querySelector('[data-person-roles]'),reset:panel.querySelector('[data-person-reset]')};
+   for(const button of side.buttons)button.addEventListener('click',()=>{
+    if(!model)return;
+    const name=button.dataset.personFilter,value=typeof model.filters[name]==='boolean'?!model.filters[name]:button.dataset.value;
+    if(value!==model.filters[name])setFilters({[name]:value});
+   });
+   side.reset?.addEventListener('click',()=>{if(model)setFilters(NO_FILTERS);});
+   sidebars.set(panel,side);
+  }
+  panel.hidden=false;
+  return side;
+ }
  function paintStats(){
   const {state,person,stats,toWatch}=model,found=state==='found';
   // Until the statistics answer, only the catalog size is claimed; a failed read says so.
@@ -209,13 +231,20 @@ const PersonPage=(()=>{
   part('state').textContent=found?'':STATE[state][1];
   action('reload').hidden=state!=='unavailable';
   part('filmography').hidden=!found&&state!=='loading';
+  paintFilters();
  }
  function paintFilters(){
-  for(const button of model.root.querySelectorAll('[data-person-filter]')){
-   const value=model.filters[button.dataset.personFilter];
-   button.setAttribute('aria-pressed',String(typeof value==='boolean'?value:value===button.dataset.value));
+  const {side,filters,context,state,person}=model,count=selectedCount(filters);
+  part('order').value=filters.order;
+  if(context.summary){context.summary.hidden=false;context.summary.textContent=count?'выбрано: '+count:'Все фильмы';}
+  if(!side)return;
+  side.panel.hidden=state!=='found'&&state!=='loading';
+  if(side.roles)side.roles.hidden=!(state==='found'&&!oneRole(person));
+  for(const button of side.buttons){
+   const value=filters[button.dataset.personFilter];
+   if(typeof value==='boolean')FilterUI.paintSwitch(button,value);else button.setAttribute('aria-pressed',String(value===button.dataset.value));
   }
-  part('order').value=model.filters.order;
+  FilterUI.paintReset(side.reset,count);
  }
  function statusText(){
   const {list,loading,failure,filters}=model,shown=list.films.length;
@@ -249,7 +278,10 @@ const PersonPage=(()=>{
   if(model!==current||page!==current.page)return false;
   if(answered(body)&&Array.isArray(body.person?.roles)&&text(body.personId)&&PersonCard.href(body.personId)){
    current.state='found';current.person=body.person;
-   if(body.personId!==current.personId){current.personId=body.personId;current.context.replace(pageHref(current.personId,current.filters));}
+   // A role left in the address of a Person with one role would only repeat the list or empty it: it is dropped.
+   const stale=!!current.filters.role&&oneRole(body.person);
+   if(stale)current.filters={...current.filters,role:''};
+   if(stale||body.personId!==current.personId){current.personId=body.personId;current.context.replace(pageHref(current.personId,current.filters));}
   }else current.state=body?.verdict==='absent'||body?.verdict==='invalid'?body.verdict:'unavailable';
   paintHeader();
   if(current.state==='found')loadStats(current,page);
@@ -280,6 +312,8 @@ const PersonPage=(()=>{
   current.filmsAbort?.abort();current.filmsAbort=new AbortController();
   current.loading=more?'more':'first';current.failure='';current.notice=notice;
   if(current.list.films.length)paintStatus();else paintFilms();
+  // A role from the address is asked only after the header has proved that the Person has two roles.
+  if(current.filters.role&&current.state!=='found'){await current.header;if(model!==current||run!==current.run)return;}
   const [body,found]=await Promise.all([read(filmographyPath(current.personId,current.filters,cursor),'person-filmography/1',current.filmsAbort.signal),current.header]);
   if(model!==current||run!==current.run)return;
   current.loading='';
@@ -318,16 +352,15 @@ const PersonPage=(()=>{
   loadFilms();
  }
 
+ const NO_FILTERS=Object.freeze({role:'',status:'',watchlist:false,programme:false});
+
  // ---- events: one delegated set per root ------------------------------------------------------------------------------------------------
  function onClick(event){
   if(!model)return;
-  const filter=event.target.closest?.('[data-person-filter]'),button=event.target.closest?.('[data-person-action]');
-  if(filter){
-   const name=filter.dataset.personFilter,toggle=typeof model.filters[name]==='boolean',value=toggle?!model.filters[name]:filter.dataset.value;
-   if(value!==model.filters[name])setFilters({[name]:value});
-  }else if(button){
+  const button=event.target.closest?.('[data-person-action]');
+  if(button){
    const name=button.dataset.personAction;
-   if(name==='reset'){setFilters({role:'',status:'',watchlist:false,programme:false});part('heading').focus();}
+   if(name==='reset'){setFilters(NO_FILTERS);part('heading').focus();}
    else if(name==='reload'){loadPage();part('name').focus();}
    // All roles and no Watchlist filter, so that the list is the counted set.
    else if(name==='towatch'){setFilters({role:'',status:'unmarked',watchlist:false,programme:true});part('heading').focus();}
@@ -351,6 +384,8 @@ const PersonPage=(()=>{
   const memory=context.navigation==='pop'&&personId!==null?remembered.get(pageHref(personId,filters)):null;
   model={root,context,personId,filters,state:'loading',person:null,list:noFilms(),loading:'',failure:'',notice:'',moved:false,page:0,run:0,scroll:0};
   root.innerHTML=SHELL;
+  model.side=bindSidebar(context.filters);
+  if(typeof PersonCatalog!=='undefined')root.querySelector('[data-person-back]').setAttribute('href',PersonCatalog.lastHref());
   window.addEventListener('scroll',onScroll,{passive:true});
   if(typeof PersonBell!=='undefined')PersonBell.start();
   paintFilters();
@@ -376,8 +411,10 @@ const PersonPage=(()=>{
    if(remembered.size>REMEMBERED_MAX)remembered.delete(remembered.keys().next().value);
   }
   model.pageAbort?.abort();model.filmsAbort?.abort();window.removeEventListener('scroll',onScroll);
+  if(model.side)model.side.panel.hidden=true;
+  if(model.context.summary)model.context.summary.hidden=true;
   model=null;
  }
- // `badgeHTML`, `creditsText` and `letterboxdHTML` are also the /films card's (AIR-1035): one wording of one fact.
- return {show,hide,readFilters,query,titleView,noteText,ratingView,predictionText,filmHTML,filmsHTML,badgeHTML,creditsText,letterboxdHTML};
+ // `badgeHTML`, `creditsHTML` and `letterboxdHTML` are also the /films card's (AIR-1035): one wording of one fact.
+ return {show,hide,readFilters,query,titleView,noteText,ratingView,predictionText,filmHTML,filmsHTML,badgeHTML,creditsHTML,letterboxdHTML};
 })();

@@ -1,6 +1,6 @@
 // ADR 0271 decision 2: the `/people` screen, the consumer of `GET /api/catalog/persons` (`person-catalog/1`, docs/reference/api/catalog.md).
 // Contract with app.js (the route hook): `show(root, context)` on every entry, `hide()` before the screen is left or re-entered.
-//  context = {navigation:'load'|'push'|'pop', url:URL, segment, personId, replace(href), open(href), openFilm(id)}
+//  context = {navigation:'load'|'push'|'pop'|'back', url:URL, segment, personId, replace(href), open(href), openFilm(id)}
 //  - replace(href) rewrites this entry's URL (filters) and keeps the `return` parameter; open(href) pushes a Person URL.
 //  - On 'pop', location and `context.url` already name the new entry when hide() runs: key remembered pages and scroll by the URL last shown or replaced.
 // What the screen promises:
@@ -11,6 +11,8 @@
 // Card links are ordinary `a[data-person-link]`: app.js opens them.
 const PersonCatalog=(()=>{
  const PAGE='/people',API='/api/catalog/persons',CONTRACT='person-catalog/1';
+ // The list last shown (filters, sort, search) for «К списку» of a Person page; kept across visits.
+ const LAST_KEY='people.last';
  const DEBOUNCE_MS=300,AUTO_CONTINUE_MAX=3,QUERY_MAX_CHARS=200,SKELETONS=6;
  // Lists remembered for Back and Forward in one visit; the oldest is dropped, and that entry then reads its first page.
  const MEMORY_MAX=10;
@@ -56,6 +58,9 @@ const PersonCatalog=(()=>{
  }
  const withParams=(path,query)=>{const text=query.toString();return path+(text?'?'+text:'');};
  const pageHref=state=>withParams(PAGE,params(state));
+ const storageOf=owner=>{try{return (owner??globalThis).localStorage??null;}catch{return null;}};
+ function rememberList(state,owner){try{storageOf(owner)?.setItem(LAST_KEY,params(state).toString());}catch{}}
+ function lastHref(owner){let stored='';try{stored=storageOf(owner)?.getItem(LAST_KEY)||'';}catch{}return pageHref(parse(stored));}
  function requestPath(state,cursor){const query=params(state);if(cursor)query.set('cursor',cursor);return withParams(API,query);}
  // A changed text keeps an order the owner chose; the default order follows the text (relevance with it, the watched count without).
  function change(state,patch){
@@ -280,6 +285,7 @@ const PersonCatalog=(()=>{
    const again=model.fallback&&patch.sort==='watched';
    if(pageHref(next)===pageHref(model.state)&&!again)return paintControls();
    model.state=next;if(again)model.fallback=false;paintControls();
+   rememberList(next,deps.window);
    context.replace(pageHref(next));
    load({reset:true});
   }
@@ -325,7 +331,9 @@ const PersonCatalog=(()=>{
    if(!target)return;
    hide();
    root=target;context=next;scrollY=0;
-   const state=parse(next.url.search),held=next.navigation==='pop'?memory.get(pageHref(state)):null;
+   // 'back' is «К списку» of a Person page: a new history entry that restores the loaded pages and the scroll like Back.
+   const state=parse(next.url.search),held=next.navigation==='pop'||next.navigation==='back'?memory.get(pageHref(state)):null;
+   rememberList(state,deps.window);
    // A bell pressed since the «Особо жду» list was left makes that list out of date: it is read again.
    const kept=held&&!(state.subscribed&&held.bell!==(bell?.version()??0))?held:null;
    model=kept?{...kept.model}:fresh(state);
@@ -347,5 +355,5 @@ const PersonCatalog=(()=>{
  }
 
  const screen=typeof window==='undefined'?{show(){},hide(){}}:create({fetch:(...args)=>fetch(...args),window,document});
- return {show:screen.show,hide:screen.hide,create,parse,selectedCount,scenarioFilters,scenarioQuery,normalize,change,pageHref,requestPath,failure,message,notes,DEBOUNCE_MS,AUTO_CONTINUE_MAX,MEMORY_MAX};
+ return {show:screen.show,hide:screen.hide,lastHref,create,parse,selectedCount,scenarioFilters,scenarioQuery,normalize,change,pageHref,requestPath,failure,message,notes,DEBOUNCE_MS,AUTO_CONTINUE_MAX,MEMORY_MAX};
 })();

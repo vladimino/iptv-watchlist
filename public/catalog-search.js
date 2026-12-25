@@ -177,7 +177,7 @@ const CatalogSearch=(()=>{
 
  // ---- card facts (AIR-1035) --------------------------------------------------------------------------------------------------------
  // `film-cards/1`, read after a search page is painted, keyed by its film ids. An unread answer is shown as «нет данных», never as a zero or an absence.
- const UNREAD_FACTS=Object.freeze({directors:null,genres:[],letterboxdLid:null,tmdbId:null,watched:{mark:'unavailable',coverage:'unavailable'},rating:{state:'unavailable',value:null},prediction:null,watchlist:null,programme:null});
+ const UNREAD_FACTS=Object.freeze({directors:null,directorIds:null,genres:[],letterboxdLid:null,tmdbId:null,watched:{mark:'unavailable',coverage:'unavailable'},rating:{state:'unavailable',value:null},prediction:null,watchlist:null,programme:null});
  const cardsPath=ids=>CARDS_PATH+'?'+new URLSearchParams(ids.map(id=>['id',id])).toString();
 
  // ---- markup ---------------------------------------------------------------------------------------------------------------------
@@ -199,13 +199,13 @@ const CatalogSearch=(()=>{
   const note=facts&&person?person.noteText(facts.watched,facts.rating):'';
   if(note)tags.push(`<span class="person-film-note">${esc(note)}</span>`);
   const meta=[original&&original!==view.text?original:'',Number.isInteger(item.year)?String(item.year):''].filter(Boolean).join(' · ');
-  const credits=facts&&person?person.creditsText(facts):'';
+  const credits=facts&&person?person.creditsHTML(facts):'';
   const badge=facts&&person?person.badgeHTML(facts.rating,facts.watched):'';
   const prediction=facts&&person?person.predictionText(facts.prediction):'';
   const letterboxd=facts&&person?person.letterboxdHTML(facts):'';
   const match=matchNote(item),how=entry.how;
   const notes=[how,match].filter(Boolean).map(line=>`<p class="catalog-note${item.matchedStale&&line===match?' catalog-note-stale':''}">${esc(line)}</p>`).join('');
-  return `<li class="catalog-item"><article class="movie-card catalog-card${watched?' is-watched':''}${badge?' has-badge':''}" data-film-id="${esc(item.filmId)}">${art}<div class="film-info"><h3>${title}${letterboxd}</h3>${watched?'<span class="person-film-seen">Просмотрен</span>':''}${meta?`<p class="original">${esc(meta)}</p>`:''}${credits?`<p class="catalog-credits">${esc(credits)}</p>`:''}${tags.length?`<div class="film-tags">${tags.join('')}</div>`:''}${prediction?`<p class="catalog-prediction">${esc(prediction)}</p>`:''}${notes}</div>${badge?`<div class="catalog-card-mine">${badge}</div>`:''}</article></li>`;
+  return `<li class="catalog-item"><article class="movie-card catalog-card${watched?' is-watched':''}${badge?' has-badge':''}" data-film-id="${esc(item.filmId)}">${art}<div class="film-info"><h3>${title}${letterboxd}</h3>${watched?'<span class="person-film-seen">Просмотрен</span>':''}${meta?`<p class="original">${esc(meta)}</p>`:''}${credits?`<p class="catalog-credits">${credits}</p>`:''}${tags.length?`<div class="film-tags">${tags.join('')}</div>`:''}${prediction?`<p class="catalog-prediction">${esc(prediction)}</p>`:''}${notes}</div>${badge?`<div class="catalog-card-mine">${badge}</div>`:''}</article></li>`;
  }
  function verdictHTML(entry){
   const view=verdictView(entry.entry);

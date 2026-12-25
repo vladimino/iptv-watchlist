@@ -57,13 +57,16 @@ function open(){
   (/\/(stats|to-watch)$/.test(path)?blocks:pending).push({path,signal,resolve,reject});
  });
  const context=vm.createContext({document,window,fetch,URL,URLSearchParams,AbortController,setTimeout,clearTimeout});
+ // The sidebar filters and the «Фильтры» summary are the static markup of index.html.
+ const panel=new Node(document,'div'),summary=new Node(document,'span');
+ const index=read('public/index.html');panel.innerHTML=index.slice(index.indexOf('<section class="person-filters"'),index.indexOf('<section class="events-types" id="events-types"'));
  vm.runInContext(letterboxdSource,context);
- vm.runInContext(['return-home','catalog-search','person-card','person-page'].map(name=>read('public/'+name+'.js')).join('\n')+'\nglobalThis.Page=PersonPage;',context);
+ vm.runInContext(['return-home','filters','catalog-search','person-card','person-page'].map(name=>read('public/'+name+'.js')).join('\n')+'\nglobalThis.Page=PersonPage;',context);
  const page={
-  Page:context.Page,root,window,document,pending,blocks,replaced,
+  Page:context.Page,root,panel,summary,window,document,pending,blocks,replaced,
   show(href,navigation='load',personId){
    const url=new URL(href,'https://iptv.test'),segment=url.pathname.split('/')[2];
-   context.Page.show(root,{navigation,url,segment,personId:personId===undefined?decodeURIComponent(segment):personId,replace:value=>replaced.push(value)});
+   context.Page.show(root,{navigation,url,segment,personId:personId===undefined?decodeURIComponent(segment):personId,replace:value=>replaced.push(value),filters:panel.querySelector('section.person-filters'),summary});
   },
   async answer(match,body,{status=200,check=true}={}){
    const fits=item=>typeof match==='string'?item.path===match:match.test(item.path),queue=pending.some(fits)?pending:blocks,index=queue.findIndex(fits);
@@ -76,7 +79,7 @@ function open(){
   part:name=>root.querySelector(`[data-person-part="${name}"]`),
   text:name=>page.part(name).textContent,
   action:name=>root.querySelector(`[data-person-action="${name}"]`),
-  filter:(name,value)=>root.querySelectorAll(`[data-person-filter="${name}"]`).find(node=>value===undefined||node.dataset.value===value),
+  filter:(name,value)=>panel.querySelectorAll(`[data-person-filter="${name}"]`).find(node=>value===undefined||node.dataset.value===value),
   films:()=>root.querySelectorAll('a.film-open').map(link=>link.dataset.filmId),
   years:()=>root.querySelectorAll('h3').map(node=>node.textContent)
  };
@@ -188,14 +191,14 @@ for(const [body,options,name,reload] of [
 
 // ---- redirect: the address is replaced, filters kept ---------------------------------------------------------------------------------------
 {
- const page=open();page.show('/person/person%3Aactor%2F7?role=actor');
- await page.answer(/7\/filmography\?role=actor$/,{...list([film('a')],{next:'c1'}),verdict:'redirected',requestedId:'person:actor/7'});
+ const page=open();page.show('/person/person%3Aactor%2F7?order=old');
+ await page.answer(/7\/filmography\?order=old$/,{...list([film('a')],{next:'c1'}),verdict:'redirected',requestedId:'person:actor/7'});
  assert.deepEqual(page.films(),[],'the films wait for the header that names their Person');
  await page.answer(/7$/,fixture('detail-redirected'));
- assert.deepEqual(page.replaced,[HREF+'?role=actor']);assert.deepEqual(page.films(),['film:a']);
+ assert.deepEqual(page.replaced,[HREF+'?order=old']);assert.deepEqual(page.films(),['film:a']);
  page.action('more').fire('click');
- assert.equal(page.pending.at(-1).path,LIST+'?role=actor&cursor=c1','the survivor is asked from now on');
- await page.answer(LIST+'?role=actor&cursor=c1',list([film('b')]));
+ assert.equal(page.pending.at(-1).path,LIST+'?order=old&cursor=c1','the survivor is asked from now on');
+ await page.answer(LIST+'?order=old&cursor=c1',list([film('b')]));
  assert.deepEqual(page.films(),['film:a','film:b'],'the cursor given under the old id continues at the survivor');assert.equal(page.action('more').hidden,true);
 }
 // A header answer of an outdated read changes neither the page nor the address.
@@ -232,7 +235,8 @@ for(const films of [[null],[{...film('a'),roles:null}]]){
 {
  const page=await opened([film('a')],{},HREF+'?role=nobody&status=unmarked&programme=1&order=old&return=%2F%3Fq%3Da');
  assert.equal(page.filter('status','unmarked').getAttribute('aria-pressed'),'true');assert.equal(page.filter('role','').getAttribute('aria-pressed'),'true');
- assert.equal(page.filter('programme').getAttribute('aria-pressed'),'true');assert.equal(page.part('order').value,'old');
+ assert.equal(page.filter('programme').getAttribute('aria-checked'),'true');
+ assert.equal(page.summary.textContent,'выбрано: 2');assert.equal(page.part('order').value,'old');
 }
 {
  const page=await opened([film('a')]);
@@ -253,6 +257,32 @@ for(const films of [[null],[{...film('a'),roles:null}]]){
  assert.equal(page.text('status'),'Нет фильмов с такими условиями.');
  page.action('reset').fire('click');
  assert.deepEqual(page.replaced,[HREF+'?order=old']);assert.equal(page.pending[0].path,LIST+'?order=old');
+}
+
+// ---- the role control is decided by the whole filmography (the header), never by the loaded page --------------------------------------------
+{
+ const roles=page=>page.panel.querySelector('div[data-person-roles]');
+ const both=await opened([film('a',{roles:['actor']})],{next:'c1'});
+ assert.equal(roles(both).hidden,false,'a loaded page with one role does not hide the control');
+ // A stale role of a single-role Person is dropped before any film is asked, so it cannot empty the list.
+ const page=open();page.show(HREF+'?role=director&status=watched');
+ assert.equal(page.pending.length,1,'a role from the address waits for the header');
+ await page.answer(API,{...found,person:{...found.person,roles:['actor']}});
+ assert.equal(roles(page).hidden,true);assert.deepEqual(page.replaced,[HREF+'?status=watched']);
+ assert.deepEqual(page.pending.map(item=>item.path),[LIST+'?status=watched']);
+ const two=open();two.show(HREF+'?role=director');
+ await two.answer(API,found);assert.deepEqual(two.pending.map(item=>item.path),[LIST+'?role=director']);
+}
+
+// ---- «К списку» and director links --------------------------------------------------------------------------------------------------------
+{
+ const page=await opened([film('a',{directors:['Один','Два'],directorIds:['person:director/1']})]);
+ const back=page.root.querySelector('a[data-person-back]');
+ assert.equal(back.textContent,'К списку');assert.equal(back.getAttribute('href'),'/people');
+ const links=page.root.querySelectorAll('a.credit-link');
+ assert.deepEqual(links.map(link=>[link.textContent,link.getAttribute('href')]),[['Один','/person/person%3Adirector%2F1']]);
+ assert.ok(page.root.querySelector('p.person-film-credits').textContent.startsWith('Реж. Один, Два'));
+ page.Page.hide();assert.equal(page.panel.querySelector('section.person-filters').hidden,true);assert.equal(page.summary.hidden,true);
 }
 
 // ---- pages: every film, no repeat, years joined, typed failures ----------------------------------------------------------------------------

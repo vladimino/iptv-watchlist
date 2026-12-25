@@ -27,7 +27,7 @@
       </div>
     </div>
     <div class="workspace">
-      <button class="filter-toggle" id="filter-toggle" aria-expanded="false" aria-controls="filters">Фильтры <span id="filter-summary">Все фильмы</span><span data-catalog-filter-summary hidden></span><span data-people-filter-summary hidden></span></button>
+      <button class="filter-toggle" id="filter-toggle" aria-expanded="false" aria-controls="filters">Фильтры <span id="filter-summary">Все фильмы</span><span data-catalog-filter-summary hidden></span><span data-people-filter-summary hidden></span><span data-person-filter-summary hidden></span></button>
       <aside class="filters" id="filters" aria-label="Фильтры фильмов">
         <section class="catalog-filters" data-catalog-filters hidden aria-label="Фильтры каталога">
           <div class="filter-title f-head"><h2>Фильтры</h2><button type="button" class="reset" data-catalog-filter-reset>Сбросить</button></div>
@@ -46,6 +46,12 @@
           <div class="people-filter-group" role="group" aria-label="Роль"><span class="f-label">Роль</span><div class="f-seg"><button type="button" data-people-role="" aria-pressed="true">Все</button><button type="button" data-people-role="actor" aria-pressed="false">Актёры</button><button type="button" data-people-role="director" aria-pressed="false">Режиссёры</button><button type="button" data-people-role="both" aria-pressed="false">Обе роли</button></div></div>
           <div class="f-switches" role="group" aria-label="Фильмы человека"><button type="button" class="f-switch" role="switch" aria-checked="false" data-people-presence="watched"><span>Есть просмотренные</span><i aria-hidden="true"></i></button><button type="button" class="f-switch" role="switch" aria-checked="false" data-people-presence="watchlist"><span>Есть в Watchlist</span><i aria-hidden="true"></i></button></div>
           <div class="people-filter-group" role="group" aria-label="Показы"><span class="f-label">Показы</span><div class="f-seg"><button type="button" data-people-shows="" aria-pressed="true">Все</button><button type="button" data-people-shows="archive" aria-pressed="false">Есть в архиве</button><button type="button" data-people-shows="soon" aria-pressed="false">Скоро</button></div><p class="people-shows-note" data-people-shows-note hidden>Сейчас: в архиве или скоро.</p></div>
+        </section>
+        <section class="person-filters" data-person-filters hidden aria-label="Фильтры фильмографии">
+          <div class="filter-title f-head"><h2>Фильтры</h2><button type="button" class="reset" data-person-reset disabled>Сбросить</button></div>
+          <div class="people-filter-group" role="group" aria-label="Роль" data-person-roles hidden><span class="f-label">Роль</span><div class="f-seg"><button type="button" data-person-filter="role" data-value="" aria-pressed="true">Все</button><button type="button" data-person-filter="role" data-value="actor" aria-pressed="false">Актёр</button><button type="button" data-person-filter="role" data-value="director" aria-pressed="false">Режиссёр</button></div></div>
+          <div class="people-filter-group" role="group" aria-label="Просмотр"><span class="f-label">Просмотр</span><div class="f-seg"><button type="button" data-person-filter="status" data-value="" aria-pressed="true">Все</button><button type="button" data-person-filter="status" data-value="watched" aria-pressed="false">Просмотренные</button><button type="button" data-person-filter="status" data-value="unmarked" aria-pressed="false">Без отметки о просмотре</button></div></div>
+          <div class="f-switches" role="group" aria-label="Наличие"><button type="button" class="f-switch" role="switch" aria-checked="false" data-person-filter="watchlist" data-value="1"><span>В Watchlist</span><i aria-hidden="true"></i></button><button type="button" class="f-switch" role="switch" aria-checked="false" data-person-filter="programme" data-value="1"><span>В программе (Архив и Скоро)</span><i aria-hidden="true"></i></button></div>
         </section>
         <section class="events-types" id="events-types" hidden aria-labelledby="events-types-title">
           <h2 id="events-types-title">Тип событий</h2>
