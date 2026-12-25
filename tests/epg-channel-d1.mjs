@@ -324,4 +324,30 @@ assert.equal((await Channel.setOverride(sneaky,{expectedRevision:1,channelId:'ch
  assert.equal((await Channel.setOverride(racerAt,{expectedRevision:2,channelId:'ch001',policy:'deny_all',note:'mine',now:T})).ok,false,'same policy and note, different time: not acknowledged');
 }
 
+// ===== 9. a list of owner decisions: one batch of fixed size, one revision, all or nothing =====
+{
+ const ids=Array.from({length:Channel.MAX_DECISIONS+1},(_,i)=>'ch'+(2000+i));
+ const many_=Channel.planImport({groups:[{name:'Movies',policy:'discover'}],entries:ids.map(id=>({sourceId:'tvg_'+id.slice(2),name:id,group:'Movies'}))});
+ const bulk=fresh({maxBinds:100});
+ assert.equal((await Channel.commitImport(bulk.db,{expectedRevision:0,sourceSha256:SHA('a'),plan:many_,now:T})).ok,true);
+ const listed=(count,value)=>ids.slice(0,count).map(channelId=>({channelId,value}));
+ const set=(changes,extra={})=>Channel.setDecisions(bulk.db,{expectedRevision:1,kind:'override',changes,now:T,...extra});
+ const stored=()=>rows(bulk.file,'SELECT COUNT(*) AS n FROM epg_channel WHERE override_policy IS NOT NULL')[0].n;
+ assert.deepEqual(await set(listed(201,'deny_all')),{ok:false,reason:'invalid'},'over the list cap');
+ assert.deepEqual(await set([]),{ok:false,reason:'invalid'});
+ assert.deepEqual(await set([...listed(2,'deny_all'),...listed(1,'discover')]),{ok:false,reason:'invalid'},'a duplicate id');
+ assert.deepEqual(await set([...listed(2,'deny_all'),{channelId:'ch999',value:'deny_all'}]),{ok:false,reason:'unknown_channel',channelIds:['ch999']});
+ assert.deepEqual(await set([{channelId:ids[0],value:'movies'},{channelId:ids[1],value:'ghost'}],{kind:'category'}),{ok:false,reason:'unknown_category',channelIds:[ids[1]]});
+ assert.deepEqual(await set(listed(200,'deny_all'),{expectedRevision:2}),{ok:false,reason:'conflict'});
+ assert.equal(stored(),0);
+ const before_=bulk.db.calls.statements;
+ assert.deepEqual(await set(listed(200,'deny_all'),{note:'n'}),{ok:true,revision:2});
+ assert.equal(bulk.db.calls.statements-before_,4,'the batch does not grow with the list');
+ assert.equal(stored(),200);
+ const lossyBulk={prepare:sql=>bulk.db.prepare(sql),batch:async statements=>{await bulk.db.batch(statements);throw new Error('reply lost');}};
+ assert.deepEqual(await Channel.setDecisions(lossyBulk,{expectedRevision:2,kind:'category',changes:listed(200,'movies'),note:'n',now:T}),{ok:true,revision:3},'an applied list whose reply was lost is success');
+ assert.deepEqual(await Channel.setDecisions(bulk.db,{expectedRevision:3,kind:'override',changes:listed(200,null),now:T}),{ok:true,revision:4});
+ assert.equal(stored(),0);
+}
+
 console.log('EPG Channel authority: guarded inert migration v32, show keys untouched, provider id normalization, XMLTV-only channels, owner policy override > owner category > provider category > known_only, one bounded snapshot and no per-channel reads, revision CAS, fail-safe known_only states, lost-reply classification, nothing in src reaches the tables.');

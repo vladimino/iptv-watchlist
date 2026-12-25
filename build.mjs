@@ -47,9 +47,6 @@ assets['/admin-identity-revoke.js']={body:bundleAdmin([fs.readFileSync('src/admi
 // ADR 0181: the owner group workflow for one movie. Its own page and script: the read-only queue and the revoke page never share this bundle.
 assets['/admin/identity/group']={body:fs.readFileSync('public/admin-identity-group.html','utf8'),type:'text/html'};
 assets['/admin-identity-group.js']={body:bundleAdmin([fs.readFileSync('src/admin/identity-group-client.js','utf8'),fs.readFileSync('src/admin/identity-group-view.js','utf8'),fs.readFileSync('public/admin-identity-group.js','utf8')]),type:'text/javascript'};
-assets['/admin/posters']={body:fs.readFileSync('public/admin-posters.html','utf8'),type:'text/html'};
-// The poster page: the GET client and the page script. src/admin/posters-run.js, the runner of the maintenance route, is no longer bundled (AIR-816).
-assets['/admin-posters.js']={body:bundleAdmin([fs.readFileSync('src/admin/client.js','utf8'),fs.readFileSync('src/admin/posters-client.js','utf8'),fs.readFileSync('public/admin-posters.js','utf8')]),type:'text/javascript'};
 assets['/admin/settings']={body:fs.readFileSync('public/admin-settings.html','utf8'),type:'text/html'};
 // Card CU (AIR-611): the settings page. The GET client, the explicit POST client of the owner control route, the pure view logic and the page script.
 assets['/admin-settings.js']={body:bundleAdmin([fs.readFileSync('src/admin/client.js','utf8'),fs.readFileSync('src/admin/settings-client.js','utf8'),fs.readFileSync('src/admin/settings-view.js','utf8'),fs.readFileSync('public/admin-settings.js','utf8')]),type:'text/javascript'};
@@ -133,7 +130,7 @@ writeAtomic('dist/server/index.js',[
  scoped('src/catalog-enrichment-plan.js','CatalogEnrichmentPlan'),
  scopedImports('src/event-authority.js','EventAuthority','const {database,failed,one,many}=FilmPersonAuthority;'),
  scopedImports('src/event-record-store.js','EventRecordStore','const {requireD1Route,d1BatchCondition,legacyBatchCondition,fenceStatement,FENCE_VIOLATION}=EventAuthority;'),
- scopedImports('src/anticipation-events.js','AnticipationEvents','const {database}=FilmPersonAuthority;\nconst {publishEvent}=EventRecordStore;\nconst {anticipationChangeStatement,clearAnticipation,readAnticipation}=FilmAnticipation;\nconst {touchFilm}=PersonalUpdated;'),
+ scopedImports('src/anticipation-events.js','AnticipationEvents','const {database}=FilmPersonAuthority;\nconst {eventWitnessStatements,planEventInsert,publishEvent}=EventRecordStore;\nconst {anticipationChangeStatement,clearAnticipation,clearInertAnticipation,listAnticipated,readAnticipation}=FilmAnticipation;\nconst {personalTouchStatements,touchFilm}=PersonalUpdated;'),
  scopedImports('src/event-legacy-shape.js','EventLegacyShape',''),
  scopedImports('src/event-record-reader.js','EventRecordReader','const {eventRecordSchemaVerdict,PROBE_SQL,INLINE_MAX_REFS}=EventRecordStore;\n'+
   'const {requireD1Route}=EventAuthority;'),
@@ -593,14 +590,15 @@ writeAtomic('dist/server/index.js',[
  scopedImports('src/person-enrichment-plan.js','PersonEnrichmentPlan','const {nextClass}=CatalogEnrichmentPlan;\n'+
   'const {RANK,EVIDENCE_KEYS,hasCyrillic,clean,tierOf,rankOf,displayable,sufficient,compareCandidates,candidateOfFact,evidenceOf}=PersonNamePolicy;'),
  scopedImports('src/person-enrichment-sources.js','PersonEnrichmentSources','const {clean,causeDigest}=PersonEnrichmentPlan;'),
- scopedImports('src/person-enrichment-ai.js','PersonEnrichmentAi','const {clean,hasCyrillic,causeDigest}=PersonEnrichmentPlan;'),
  scoped('src/domain/person-name-check.js','DomainPersonNameCheck'),
+ scopedImports('src/person-enrichment-ai.js','PersonEnrichmentAi','const {clean,hasCyrillic,causeDigest}=PersonEnrichmentPlan;\n'+
+  'const {FIRST_VOICE}=DomainPersonNameCheck;'),
  scopedImports('src/person-name-check.js','PersonNameCheck','const {database,many,one}=FilmPersonAuthority;\n'+
   'const {controlGuard,personLeaseGuard}=CatalogEnrichmentPlan;\n'+
   'const {nameFactOf,preferredName}=CanonicalPersonReadModel;\n'+
   'const {declaredLanguage}=LocalizationResolution;\n'+
   'const {retryAt}=PersonEnrichmentPlan;\n'+
-  'const {runBatch,MAX_BATCH}=PersonEnrichmentAi;\n'+
+  'const {runBatch,requestFor,MAX_BATCH}=PersonEnrichmentAi;\n'+
   'const {NAME_CHECK_VERSION,FIRST_VOICE,SECOND_VOICE,THIRD_VOICE,OMITTED_CAP,BROKEN_CAP,inputName,nextVoice,decideVerdict}=DomainPersonNameCheck;'),
  scopedImports('src/person-enrichment-store.js','PersonEnrichmentStore','const {database,failed,many,one}=FilmPersonAuthority;\n'+
   'const {controlGuard,leaseGuard:drainLeaseGuard,personLeaseGuard:leaseGuard}=CatalogEnrichmentPlan;'),
@@ -608,7 +606,7 @@ writeAtomic('dist/server/index.js',[
   'const backoff=retryAt;\n'+
   'const {declaredLanguage}=LocalizationResolution;\n'+
   'const {lookup,lookupPortrait}=PersonEnrichmentSources;\n'+
-  'const {runBatch,ATTEMPT_CAP,BROKEN_CAP,PROMPT_VERSION,DEFAULT_MODEL,inputDigest,scriptOf}=PersonEnrichmentAi;\n'+
+  'const {runBatch,ATTEMPT_CAP,BROKEN_CAP,PROMPT_VERSION,DEFAULT_MODEL,STRONG_MODEL,inputDigest,scriptOf}=PersonEnrichmentAi;\n'+
   'const {readScope,recordOutcome,outcomeStatement,aiOutcomeStatement,readAiState,answeredDigestOf}=PersonEnrichmentStore;'),
  scopedImports('src/person-enrichment-writer.js','PersonEnrichmentWriter','const {database,failed,many,one,assertWritable,readAuthority}=FilmPersonAuthority;\n'+
   'const {fenced}=CanonicalMutations;\n'+

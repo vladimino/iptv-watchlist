@@ -1,141 +1,250 @@
-// Channel admin page (AIR-562). Reads the staged Channel snapshot, edits owner decisions, and imports an M3U that is parsed HERE: only normalized
-// {sourceId,name,group} entries go to the server. Policy is staged, not applied to EPG (see the banner). Nothing runs on page open but one read.
-const CHANNELS_PAGE_SIZE = 50;
+// Channel admin page (AIR-562). Lists the channels, sets the policy of one or of several at once, sets the owner category of one, and imports an M3U that is
+// parsed HERE: only normalized {sourceId,name,group} entries go to the server. Nothing runs on page open but one read.
+const CHANNELS_PAGE_SIZE = 100;
+const CHANNELS_POLICIES = [['discover', 'Искать новые'], ['known_only', 'Только известные'], ['deny_all', 'Не сканировать']];
+// A write's outcome is unknown when no answer arrived or it cannot be read: a platform 5xx (a resource limit, a timeout) can follow a committed batch.
+const CHANNELS_UNKNOWN = ['network', 'unreadable', 'readback_failed', 'storage_unavailable'];
+const channelsUnknown = result => CHANNELS_UNKNOWN.includes(result.error) || (result.status >= 500 && result.error !== 'channel_authority_unavailable');
+const CHANNELS_NOT_SEEN = 'Ответа не было, и изменения в базе не видно.';
+const CHANNELS_STILL_UNKNOWN = 'Неизвестно, сохранилось ли. Обнови страницу, прежде чем повторять.';
 const CHANNELS_ERROR_TEXT = {
-  stale_revision: 'Данные изменились после того, как страница их прочитала. Список перечитан: повтори изменение.',
-  channel_authority_unavailable: 'Хранилище каналов недоступно или неполное. Ничего не изменено.',
-  storage_unavailable: 'Хранилище не подтвердило запись. Итог неизвестен: перечитай список, прежде чем повторять.',
-  readback_failed: 'Запись прошла, но перечитать её не удалось. Перечитай список, прежде чем повторять.',
-  confirmation_required: 'Нужно явное подтверждение.',
-  unknown_channel: 'Такого канала нет. Новые каналы вручную не создаются.',
-  unknown_category: 'Такой категории нет.',
-  invalid_import: 'Сервер отклонил набор каналов. Ничего не записано.',
-  body_too_large: 'Набор слишком большой. Ничего не записано.',
-  network: 'Сервер недоступен. Итог неизвестен: перечитай список, прежде чем повторять.',
+  stale_revision: 'Пока ты смотрел, каналы изменились. Список обновлён, повтори.',
+  channel_authority_unavailable: 'Каналы сейчас недоступны. Ничего не изменено.',
+  storage_unavailable: 'Неизвестно, сохранилось ли. Проверь список, прежде чем повторять.',
+  readback_failed: 'Неизвестно, сохранилось ли. Проверь список, прежде чем повторять.',
+  network: 'Нет ответа сервера. Неизвестно, сохранилось ли: проверь список, прежде чем повторять.',
+  unknown_channel: 'Такого канала больше нет. Ничего не изменено.',
+  unknown_category: 'Такой категории нет. Ничего не изменено.',
+  invalid_import: 'Сервер не принял плейлист. Ничего не записано.',
+  body_too_large: 'Плейлист слишком большой. Ничего не записано.',
 };
-const channelsState = {data: null, items: [], offset: 0, parsed: null, submission: null, sourceSha: null, importRequestId: null, preview: null, busy: false};
+const channelsState = {data: null, items: [], ids: [], policy: '', unlisted: false, selected: new Set(), open: null, bulk: null, busy: false, load: 0,
+  view: 0, pending: true, parsed: null, submission: null, sourceSha: null, importRequestId: null, preview: null};
 const channelsEl = selector => document.querySelector(selector);
 function channelsEscape(value) {
   return String(value ?? '').replace(/[&<>"']/g, char => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[char]));
 }
-function channelsDate(value) {
-  if (!value) return 'нет';
-  const parsed = typeof value === 'number' ? value : Date.parse(value);
-  if (!Number.isFinite(parsed)) return String(value);
-  return new Intl.DateTimeFormat('ru-RU', {timeZone: 'Europe/Madrid', day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit'}).format(new Date(parsed)) + ' Madrid';
+const channelsPolicyName = policy => (CHANNELS_POLICIES.find(item => item[0] === policy) || [null, 'Как в категории'])[1];
+function channelsPlural(n, one, few, many) {
+  const a = n % 10, b = n % 100;
+  return a === 1 && b !== 11 ? one : a >= 2 && a <= 4 && (b < 12 || b > 14) ? few : many;
 }
+const channelsCountText = n => `${n} ${channelsPlural(n, 'канал', 'канала', 'каналов')}`;
 function channelsMessage(text, error) {
   const node = channelsEl('#channels-message');
   node.hidden = !text;
   node.textContent = text || '';
-  node.className = 'admin-state' + (error ? ' admin-state-error' : '');
+  node.className = 'admin-note' + (error ? ' is-failed' : '');
   if (text) node.focus();
 }
 function channelsErrorText(result) {
-  const detail = result.body && Array.isArray(result.body.errors) && result.body.errors.length ? ' Первая причина: ' + result.body.errors[0].code + (result.body.errors[0].index !== undefined ? ' (запись ' + (result.body.errors[0].index + 1) + ')' : '') + '.' : '';
-  return (CHANNELS_ERROR_TEXT[result.error] || 'Ошибка ' + result.error + '. Ничего не изменено.') + detail;
-}
-function channelsCategoryKey(name) {return String(name).normalize('NFC').trim().replace(/\s+/g, ' ').toLowerCase();}
-function channelsFilters() {
-  return {q: channelsEl('#channels-q').value.trim(), category: channelsEl('#channels-category').value, policy: channelsEl('#channels-policy').value, source: channelsEl('#channels-source').value, queue: channelsEl('#channels-queue').checked ? 'unclassified' : ''};
-}
-
-function channelsRenderActivation(activation) {
-  const view = EpgChannelAdmin.activationView(activation);
-  channelsEl('#channels-eyebrow').textContent = view.eyebrow;
-  return view;
+  return CHANNELS_ERROR_TEXT[result.error] || 'Не получилось (' + result.error + '). Ничего не изменено.';
 }
 function channelsSavedClause() {
   return EpgChannelAdmin.activationView(channelsState.data && channelsState.data.activation).saved;
 }
-function channelsRenderStatus() {
-  const data = channelsState.data;
-  channelsRenderActivation(data && data.activation);
-  const body = channelsEl('#channels-status-body');
-  if (!data || !data.available) {
-    body.textContent = 'Схема Channel (миграция 0032) ещё не применена в этой базе: чтение и запись отключены, ничего не создаётся неявно. Первое применение и первый импорт — отдельный шаг владельца.';
-    channelsEl('#channels-import').hidden = true;
-    channelsEl('#channels-list-section').hidden = true;
-    return;
-  }
-  const t = data.totals;
-  body.innerHTML = `<b>Ревизия ${data.revision}</b> (последний импорт — ${data.importRevision}${data.empty ? ', данных ещё нет' : ''}). ${EpgChannelAdmin.activationView(data.activation).status}<br>` +
-    `Каналов ${t.channels} · неклассифицированных ${t.unclassified} · нет в последнем импорте ${t.unlisted} · ручных политик ${t.overrides} · итог: discover ${t.byPolicy.discover}, deny_all ${t.byPolicy.deny_all}, known_only ${t.byPolicy.known_only}` +
-    (data.presence.available ? '' : '<br><span class="muted">Последние показы в EPG сейчас недоступны.</span>');
-  channelsEl('#channels-import').hidden = false;
-  channelsEl('#channels-list-section').hidden = false;
-  const select = channelsEl('#channels-category');
-  const current = select.value;
-  select.innerHTML = '<option value="">любая</option><option value="none">без категории</option>' + data.categories.map(c => `<option value="${channelsEscape(c.key)}">${channelsEscape(c.name)} · ${c.policy} (${c.channels})</option>`).join('');
-  select.value = [...select.options].some(o => o.value === current) ? current : '';
+function channelsCategoryKey(name) {return String(name).normalize('NFC').trim().replace(/\s+/g, ' ').toLowerCase();}
+function channelsFilters() {
+  return {q: channelsEl('#channels-q').value.trim(), category: channelsEl('#channels-category').value, policy: channelsState.policy, source: channelsState.unlisted ? 'unlisted' : ''};
 }
 
-function channelsItemHtml(row) {
-  const cats = channelsState.data.categories;
+// ---- list ---------------------------------------------------------------------------------------------------------------------------------------
+function channelsRenderFilters() {
+  const data = channelsState.data;
+  channelsEl('#channels-policy').innerHTML = [['', 'Все', data.totals.channels], ...CHANNELS_POLICIES.map(([key, name]) => [key, name, data.totals.byPolicy[key]])]
+    .map(([key, name, count]) => `<button type="button" data-policy="${key}" aria-pressed="${channelsState.policy === key}">${name} <small>${count}</small></button>`).join('');
+  const select = channelsEl('#channels-category');
+  const current = select.value;
+  select.innerHTML = '<option value="">Все категории</option><option value="none">Без категории</option>' + data.categories.map(c => `<option value="${channelsEscape(c.key)}">${channelsEscape(c.name)}</option>`).join('');
+  select.value = [...select.options].some(o => o.value === current) ? current : '';
+  channelsEl('#channels-unlisted').setAttribute('aria-pressed', String(channelsState.unlisted));
+  channelsEl('#channels-unlisted').hidden = !data.totals.unlisted && !channelsState.unlisted;
+}
+function channelsEditorHtml(row) {
   const owner = row.ownerCategory ? row.ownerCategory.key : '';
-  const categoryOptions = '<option value="">— без категории владельца —</option>' + cats.map(c => `<option value="${channelsEscape(c.key)}"${c.key === owner ? ' selected' : ''}>${channelsEscape(c.name)} · ${c.policy}</option>`).join('');
-  const policies = ['', 'discover', 'deny_all', 'known_only'].map(p => `<option value="${p}"${(row.overridePolicy || '') === p ? ' selected' : ''}>${p || '— без ручной политики —'}</option>`).join('');
-  const presence = row.publishedFilmShows ? `опубликованных показов фильмов: ${row.publishedFilmShows.shows}, последний ${channelsDate(row.publishedFilmShows.lastStartMs)}` : 'нет опубликованных показов фильмов (это не значит, что канал не в эфире)';
-  const basis = {override: 'ручная политика', owner_category: 'категория владельца', category: 'категория провайдера', unclassified: 'не классифицирован'}[row.effective.basis];
-  return `<li class="channels-item" data-channel="${channelsEscape(row.channelId)}">
-    <header><h3>${channelsEscape(row.name || row.channelId)}</h3><span class="muted">${channelsEscape(row.channelId)}${row.sourceId ? ' · ' + channelsEscape(row.sourceId) : ' · только XMLTV'}</span>
-      <span class="channels-chip channels-chip-${row.effective.policy}">${row.effective.policy} · ${basis}</span>${row.listed ? '' : '<span class="channels-chip">нет в последнем импорте</span>'}</header>
-    <div class="muted">Категория провайдера: ${row.category ? channelsEscape(row.category.name) : 'нет'}${row.ownerCategory ? ' · владельца: ' + channelsEscape(row.ownerCategory.name) : ''} · ${presence}</div>
-    <div class="channels-edit">
-      <label class="limbo-field">Категория владельца<select data-field="category">${categoryOptions}</select></label>
-      <label class="limbo-field">Заметка к категории<input type="text" data-field="category-note" maxlength="500" value="${channelsEscape(row.ownerCategoryNote || '')}"></label>
-      <button type="button" class="admin-more" data-action="save-category">Сохранить категорию</button>
-      <label class="limbo-field">Ручная политика<select data-field="policy">${policies}</select></label>
-      <label class="limbo-field">Заметка к политике<input type="text" data-field="policy-note" maxlength="500" value="${channelsEscape(row.overrideNote || '')}"></label>
-      <button type="button" class="admin-more" data-action="save-policy">Сохранить политику</button>
-    </div></li>`;
+  const provider = row.category ? 'Как в плейлисте: ' + row.category.name : 'Без категории';
+  const categories = `<option value="">${channelsEscape(provider)}</option>` + channelsState.data.categories.map(c => `<option value="${channelsEscape(c.key)}"${c.key === owner ? ' selected' : ''}>${channelsEscape(c.name)}</option>`).join('');
+  const notes = [row.overrideNote, row.ownerCategoryNote].filter(Boolean).map(channelsEscape).join(' · ');
+  return `<div class="ch-editor">
+    <div class="f-seg" role="group" aria-label="Политика канала">${[...CHANNELS_POLICIES, ['', 'Как в категории']].map(([key, name]) => `<button type="button" data-set="${key}" aria-pressed="${(row.overridePolicy || '') === key}">${name}</button>`).join('')}</div>
+    <select class="ch-select" data-field="category" aria-label="Категория канала">${categories}</select>
+    <small class="ch-meta">${channelsEscape(row.channelId)}${notes ? ' · ' + notes : ''}</small></div>`;
+}
+function channelsItemHtml(row) {
+  const id = channelsEscape(row.channelId);
+  const name = channelsEscape(row.name || row.channelId);
+  const category = (row.ownerCategory || row.category || {}).name;
+  const open = channelsState.open === row.channelId;
+  return `<li class="ch-item" data-channel="${id}">
+    <div class="ch-row">
+      <label class="ch-pick"><input type="checkbox" data-select aria-label="Выбрать ${name}"${channelsState.selected.has(row.channelId) ? ' checked' : ''}></label>
+      <button type="button" class="pl-row" data-open aria-expanded="${open}">
+        <span class="pl-name">${name}<i>${channelsEscape(category || '')}${row.listed ? '' : ' · нет в плейлисте'}</i></span>
+        <span class="ch-policy ch-policy-${row.effective.policy}">${channelsPolicyName(row.effective.policy)}</span>
+      </button>
+    </div>${open ? channelsEditorHtml(row) : ''}</li>`;
 }
 function channelsRenderItems() {
   const data = channelsState.data;
   channelsEl('#channels-items').innerHTML = channelsState.items.map(channelsItemHtml).join('');
-  channelsEl('#channels-count').textContent = data ? `Найдено ${data.page.total}, показано ${channelsState.items.length}.` : '';
-  channelsEl('#channels-more').hidden = !data || data.page.next === null;
+  channelsEl('#channels-more').hidden = data.page.next === null;
+  channelsRenderSelection();
+}
+function channelsRenderSelection() {
+  const size = channelsState.selected.size, total = channelsState.ids.length;
+  const all = channelsEl('#channels-all');
+  all.checked = total > 0 && size === total;
+  all.indeterminate = size > 0 && size < total;
+  all.disabled = !total || channelsState.pending;
+  channelsEl('#channels-count').textContent = channelsState.pending ? 'Обновляю список…' : total ? (size ? `Выбрано ${size} из ${total}` : `Выбрать все · ${total}`) : 'Ничего не найдено';
+  channelsRenderBulk();
+}
+function channelsRenderBulk() {
+  const bar = channelsEl('#channels-bulk');
+  const size = channelsState.selected.size, bulk = channelsState.bulk;
+  bar.hidden = !size;
+  if (!size) {bar.innerHTML = ''; return;}
+  if (!bulk) {
+    bar.innerHTML = `<b>${channelsCountText(size)}</b><div class="f-seg" role="group" aria-label="Политика для выбранных">${[...CHANNELS_POLICIES, ['', 'Как в категории']].map(([key, name]) => `<button type="button" data-bulk="${key}">${name}</button>`).join('')}</div><button type="button" class="pc-link" data-bulk-clear>Снять выбор</button>`;
+    return;
+  }
+  const p = bulk.preview, name = channelsPolicyName(bulk.policy || '');
+  const text = !p.writes ? `«${name}»: у выбранных уже так.`
+    : `«${name}»: политика изменится у ${p.changes} из ${p.selected}.` + (p.pinned ? ` Ещё у ${p.pinned} политика та же, но перестанет зависеть от категории.` : '');
+  bar.innerHTML = `<p role="status">${channelsEscape(text)}</p><div class="ch-actions">${p.writes ? '<button type="button" class="pc-button" data-bulk-apply>Применить</button>' : ''}<button type="button" class="pc-button is-quiet" data-bulk-cancel>${p.writes ? 'Отмена' : 'Понятно'}</button></div>`;
 }
 
 async function channelsLoad({append = false, keep = 0} = {}) {
-  const offset = append ? channelsState.items.length : 0;
-  const limit = append ? CHANNELS_PAGE_SIZE : Math.min(Math.max(keep, CHANNELS_PAGE_SIZE), 200);
-  const result = await getChannels({...channelsFilters(), offset, limit});
-  if (!result.ok) {
-    channelsRenderActivation(result.body && result.body.activation);
-    channelsEl('#channels-status-body').textContent = channelsErrorText(result);
+  const turn = ++channelsState.load;
+  const filters = channelsFilters();
+  let items = append ? channelsState.items : [];
+  const want = append ? items.length + CHANNELS_PAGE_SIZE : Math.max(keep, CHANNELS_PAGE_SIZE);
+  let result;
+  do {
+    result = await getChannels({...filters, offset: items.length, limit: want - items.length, ids: 1});
+    if (turn !== channelsState.load) return false;
+    if (!result.ok || !result.body.available) break;
+    items = items.concat(result.body.channels);
+  } while (items.length < want && result.body.page.next !== null);
+  const loading = channelsEl('#channels-loading');
+  if (!result.ok || !result.body.available) {
+    loading.hidden = false;
+    loading.textContent = result.ok ? 'Каналы ещё не подключены.' : 'Не удалось прочитать каналы. Обнови страницу.';
+    channelsEl('#channels-content').hidden = true;
     return false;
   }
+  // A selection names channels of one revision and one filter: anything else drops it.
+  const sameList = channelsState.data && channelsState.data.revision === result.body.revision;
+  if (!sameList) channelsState.bulk = null;
+  channelsState.pending = false;
   channelsState.data = result.body;
-  channelsState.items = append ? channelsState.items.concat(result.body.channels || []) : (result.body.channels || []);
-  channelsRenderStatus();
-  if (result.body.available) channelsRenderItems();
+  channelsState.items = items;
+  channelsState.ids = result.body.ids || [];
+  const known = new Set(channelsState.ids);
+  channelsState.selected = new Set([...channelsState.selected].filter(id => known.has(id)));
+  loading.hidden = true;
+  channelsEl('#channels-content').hidden = false;
+  channelsRenderFilters();
+  channelsRenderItems();
   return true;
 }
-
-async function channelsSave(node, action) {
-  if (channelsState.busy) return;
-  const li = node.closest('.channels-item');
-  const channelId = li.dataset.channel;
-  const note = li.querySelector(action === 'save-policy' ? '[data-field=policy-note]' : '[data-field=category-note]').value.trim() || null;
-  const fields = {channelId, note, expectedRevision: channelsState.data.revision, requestId: channelsRequestId()};
-  channelsState.busy = true;
-  node.disabled = true;
-  let result;
-  if (action === 'save-policy') result = await saveChannelOverride({...fields, policy: li.querySelector('[data-field=policy]').value || null});
-  else result = await saveChannelCategory({...fields, categoryKey: li.querySelector('[data-field=category]').value || null});
-  channelsState.busy = false;
-  node.disabled = false;
-  if (!result.ok) {
-    channelsMessage(channelsErrorText(result), true);
-    if (result.error === 'stale_revision' || result.error === 'readback_failed' || result.error === 'storage_unavailable' || result.error === 'network') await channelsLoad({keep: channelsState.items.length});
-    return;
-  }
-  channelsMessage((result.body.changed ? 'Сохранено' : 'Уже сохранено в таком виде, запись не понадобилась') + `: ревизия ${result.body.revision}. ${channelsSavedClause()}`, false);
-  await channelsLoad({keep: channelsState.items.length});
+// The filter is changing: the ids on the page belong to the previous one, so nothing can be selected or previewed until the new list arrives.
+function channelsInvalidate() {
+  channelsState.load++;
+  channelsState.view++;
+  channelsState.pending = true;
+  channelsState.ids = [];
+  channelsState.selected.clear();
+  channelsState.bulk = null;
+  channelsState.open = null;
+  if (channelsState.data) channelsRenderItems();
+}
+function channelsRefilter() {
+  channelsInvalidate();
+  channelsLoad({});
 }
 
-// ---- import -------------------------------------------------------------------------------------------------------------------------------------
+// ---- one channel --------------------------------------------------------------------------------------------------------------------------------
+async function channelsSave(channelId, kind, value) {
+  if (channelsState.busy) return;
+  const row = channelsState.items.find(item => item.channelId === channelId);
+  const fields = {channelId, expectedRevision: channelsState.data.revision, requestId: channelsRequestId()};
+  channelsState.busy = true;
+  try {
+    // The stored note of this decision is sent back, so a change on this page does not erase it.
+    const result = kind === 'policy'
+      ? await saveChannelOverride({...fields, policy: value || null, note: value ? row.overrideNote : null})
+      : await saveChannelCategory({...fields, categoryKey: value || null, note: value ? row.ownerCategoryNote : null});
+    if (result.ok) channelsMessage(`${result.body.changed ? 'Сохранено' : 'Уже так'}. ${channelsSavedClause()}`, false);
+    else if (channelsUnknown(result)) await channelsReadBackOne(channelId, kind, value);
+    else channelsMessage(channelsErrorText(result), true);
+    await channelsLoad({keep: channelsState.items.length});
+  } finally {
+    channelsState.busy = false;
+  }
+}
+async function channelsReadBackOne(channelId, kind, value) {
+  const check = await getChannels({q: channelId, limit: 4000, ids: 1});
+  const now = check.ok && check.body.available ? check.body.channels.find(item => item.channelId === channelId) : null;
+  if (!now) return channelsMessage(CHANNELS_STILL_UNKNOWN, true);
+  const stored = kind === 'policy' ? now.overridePolicy : now.ownerCategory && now.ownerCategory.key;
+  if ((stored || '') === value) channelsMessage(`Сохранено. ${channelsSavedClause()}`, false);
+  else channelsMessage(`${CHANNELS_NOT_SEEN} Можно повторить.`, true);
+}
+
+// ---- several channels ---------------------------------------------------------------------------------------------------------------------------
+async function channelsBulkPreview(policy) {
+  if (channelsState.busy || !channelsState.selected.size) return;
+  channelsState.busy = true;
+  const channelIds = [...channelsState.selected], view = channelsState.view;
+  try {
+    const result = await previewChannelBulk({channelIds, policy: policy || null});
+    // The filter changed meanwhile: this answer is about channels that are no longer selected.
+    if (view !== channelsState.view) return;
+    if (!result.ok) {channelsMessage(result.error === 'network' ? 'Нет ответа сервера. Ничего не изменено.' : channelsErrorText(result), true); return;}
+    channelsMessage('', false);
+    if (result.body.revision !== channelsState.data.revision) await channelsLoad({keep: channelsState.items.length});
+    if (view !== channelsState.view) return;
+    channelsState.bulk = {channelIds, policy: policy || null, revision: result.body.revision, preview: result.body.preview, requestId: channelsRequestId()};
+    channelsRenderSelection();
+  } finally {
+    channelsState.busy = false;
+  }
+}
+async function channelsBulkApply(button) {
+  const bulk = channelsState.bulk;
+  if (channelsState.busy || !bulk) return;
+  channelsState.busy = true;
+  button.disabled = true;
+  const view = channelsState.view;
+  try {
+    const result = await saveChannelBulk({channelIds: bulk.channelIds, policy: bulk.policy, expectedRevision: bulk.revision, requestId: bulk.requestId});
+    let text, failed = false, done = false;
+    if (result.ok) {
+      text = `${result.body.written ? 'Сохранено' : 'Уже так'}: ${channelsCountText(bulk.channelIds.length)}. ${channelsSavedClause()}`;
+      done = true;
+    } else if (channelsUnknown(result)) {
+      // The outcome is unknown: ask the store what is left to change instead of guessing.
+      const check = await previewChannelBulk({channelIds: bulk.channelIds, policy: bulk.policy});
+      failed = !check.ok || check.body.preview.writes > 0;
+      if (!check.ok) text = CHANNELS_STILL_UNKNOWN;
+      else if (check.body.preview.writes) text = `${CHANNELS_NOT_SEEN} ${view === channelsState.view ? 'Выбор сохранён, можно повторить.' : 'Можно повторить.'}`;
+      else {text = `Сохранено: ${channelsCountText(bulk.channelIds.length)}. ${channelsSavedClause()}`; done = true;}
+    } else {
+      text = channelsErrorText(result);
+      failed = true;
+    }
+    if (done && view === channelsState.view) channelsState.selected.clear();
+    channelsState.bulk = null;
+    channelsMessage(text, failed);
+    await channelsLoad({keep: channelsState.items.length});
+    channelsRenderSelection();
+  } finally {
+    channelsState.busy = false;
+  }
+}
+
+// ---- playlist -----------------------------------------------------------------------------------------------------------------------------------
 function channelsStoredPolicy(name) {
   const key = channelsCategoryKey(name);
   const found = (channelsState.data.categories || []).find(c => c.key === key);
@@ -149,45 +258,44 @@ function channelsRenderParsed() {
   preview.innerHTML = '';
   if (!parsed) {box.hidden = true; box.innerHTML = ''; return;}
   const blockers = EpgChannelAdmin.importBlockers(parsed);
-  const blocking = blockers.length > 0;
   const TEXT = {
-    missing_tvg_id: n => `${n} записей #EXTINF без tvg-id`,
-    orphan_extinf: n => `${n} записей #EXTINF без строки потока`,
-    unsafe_value: n => `${n} записей, где имя или группа похожи на ссылку или секрет`,
+    missing_tvg_id: n => `записей без tvg-id: ${n}`,
+    orphan_extinf: n => `записей без адреса потока: ${n}`,
+    unsafe_value: n => `названий, похожих на ссылку или пароль: ${n}`,
     truncated: () => 'файл слишком длинный',
-    no_channels: () => 'в файле нет каналов с tvg-id',
-    unreadable: () => 'файл не удалось прочитать',
+    no_channels: () => 'в файле нет каналов',
+    unreadable: () => 'файл не читается',
   };
   box.hidden = false;
-  box.innerHTML = `<p><b>${parsed.entries.length}</b> каналов, <b>${parsed.groups.length}</b> групп.</p>` +
-    (blocking ? `<div class="admin-state admin-state-error" role="alert"><b>Импорт заблокирован: файл неполный или повреждён.</b> Частичный файл нельзя принять за полный: каналы, которых в нём нет, потеряли бы категорию. Исправь файл и выбери его заново.<ul>${blockers.map(b => `<li>${channelsEscape(TEXT[b.code](b.count))}</li>`).join('')}</ul>${parsed.examples.length ? '<p class="muted">Первые строки файла с проблемой: ' + parsed.examples.map(e => e.line).join(', ') + '.</p>' : ''}</div>` : '') +
-    (blocking ? '' : `<h3>Политика групп</h3><p class="muted">Новые группы по умолчанию known_only; у известных подставлена сохранённая политика.</p><div class="channels-groups">${parsed.groups.map((g, n) => `<label><span>${channelsEscape(g)}</span><select data-group="${n}">${['known_only', 'discover', 'deny_all'].map(p => `<option value="${p}"${p === channelsStoredPolicy(g) ? ' selected' : ''}>${p}</option>`).join('')}</select></label>`).join('')}</div><button type="button" id="channels-preview-btn" class="admin-refresh">Проверить разницу</button>`);
+  if (blockers.length) {
+    box.innerHTML = `<div class="admin-state admin-state-error" role="alert"><b>Этот файл неполный или повреждён, загрузить его нельзя.</b><ul>${blockers.map(b => `<li>${channelsEscape(TEXT[b.code](b.count))}</li>`).join('')}</ul>${parsed.examples.length ? 'Строки: ' + parsed.examples.map(e => e.line).join(', ') : ''}</div>`;
+    return;
+  }
+  box.innerHTML = `<p><b>${channelsCountText(parsed.entries.length)}</b></p><div class="ch-groups">${parsed.groups.map((g, n) => `<label><span>${channelsEscape(g)}</span><select class="ch-select" data-group="${n}">${CHANNELS_POLICIES.map(([key, name]) => `<option value="${key}"${key === channelsStoredPolicy(g) ? ' selected' : ''}>${name}</option>`).join('')}</select></label>`).join('')}</div><button type="button" id="channels-preview-btn" class="pc-button">Что изменится</button>`;
 }
 function channelsSubmission() {
   const parsed = channelsState.parsed;
   const groups = parsed.groups.map((name, n) => ({name, policy: channelsEl(`[data-group="${n}"]`).value}));
   return {groups, entries: parsed.entries};
 }
-function channelsListHtml(title, items, render) {
-  if (!items.length) return '';
-  return `<h3>${title} (${items.length})</h3><ul>${items.map(render).join('')}</ul>`;
+function channelsListHtml(title, total, items, render) {
+  if (!total) return '';
+  return `<details><summary>${title}: ${total}</summary><ul>${items.map(x => `<li>${render(x)}</li>`).join('')}</ul></details>`;
 }
 function channelsRenderPreview(answer) {
   const p = answer.preview, t = p.totals, it = p.items;
   const box = channelsEl('#channels-preview');
-  const idName = x => `${channelsEscape(x.channelId)}${x.name ? ' · ' + channelsEscape(x.name) : ''}`;
+  const name = x => channelsEscape(x.name || x.channelId);
+  const categories = [...p.categories.added.map(c => `новая: ${c.name}, ${channelsPolicyName(c.policy)}`), ...p.categories.policyChanged.map(c => `${c.name}: ${channelsPolicyName(c.from)} → ${channelsPolicyName(c.to)}`), ...p.categories.removed.map(c => `нет в файле: ${c.name}`)];
   box.hidden = false;
-  box.innerHTML = `<div class="channels-diff"><h3>Разница с ревизией ${answer.revision}</h3>` +
-    (answer.unchanged ? '<p class="admin-state">Этот набор уже сохранён: запись ничего не изменит.</p>' : '') +
-    `<p>Новых ${t.new} · переименованных ${t.renamed} · сменили категорию ${t.changedCategory} · нет в файле ${t.unlisted} · без изменений ${t.unchanged} · итоговая политика изменится у ${t.effectivePolicyChanges} · ручных политик сохранено ${t.overridesKept} · категорий владельца сохранено ${t.ownerCategoriesKept}.</p>` +
-    (p.capped ? `<p class="muted">Списки ниже обрезаны до ${p.itemCap} строк на раздел.</p>` : '') +
-    channelsListHtml('Новые', it.new, x => `<li>${idName(x)}${x.category ? ' → ' + channelsEscape(x.category) : ''}</li>`) +
-    channelsListHtml('Переименованы', it.renamed, x => `<li>${channelsEscape(x.channelId)}: ${channelsEscape(x.from || '—')} → ${channelsEscape(x.to)}</li>`) +
-    channelsListHtml('Сменили категорию', it.changedCategory, x => `<li>${idName(x)}: ${channelsEscape(x.from || 'нет')} → ${channelsEscape(x.to || 'нет')}</li>`) +
-    channelsListHtml('Нет в файле (не удаляются, категория провайдера снимается)', it.unlisted, x => `<li>${idName(x)}${x.from ? ' (была: ' + channelsEscape(x.from) + ')' : ''}</li>`) +
-    channelsListHtml('Конфликты с решениями владельца (решение сохраняется)', it.conflicts, x => `<li>${channelsEscape(x.channelId)}: ${channelsEscape(x.kind)} — ${channelsEscape(x.detail)}</li>`) +
-    (p.categories.added.length || p.categories.removed.length || p.categories.policyChanged.length ? `<h3>Категории</h3><ul>${p.categories.added.map(c => `<li>добавлена ${channelsEscape(c.name)} · ${c.policy}</li>`).join('')}${p.categories.policyChanged.map(c => `<li>${channelsEscape(c.name)}: ${c.from} → ${c.to}</li>`).join('')}${p.categories.removed.map(c => `<li>больше не объявлена ${channelsEscape(c.name)}${c.keptForOwner ? ' (остаётся: на неё назначены каналы владельца)' : ''}</li>`).join('')}</ul>` : '') +
-    (answer.unchanged ? '' : `<label class="channels-check"><input id="channels-confirm" type="checkbox"> Подтверждаю запись ревизии ${answer.revision + 1}. В EPG это не применяется, ничего не удаляется.</label><button type="button" id="channels-commit-btn" class="admin-refresh" disabled>Записать импорт</button>`) + '</div>';
+  box.innerHTML = `<p class="ch-summary">${answer.unchanged ? 'Этот плейлист уже загружен.' : `Политика изменится: ${channelsCountText(t.effectivePolicyChanges)}. Твои решения по каналам останутся.`}</p>` +
+    channelsListHtml('Новые', t.new, it.new, name) +
+    channelsListHtml('Переименованы', t.renamed, it.renamed, x => `${channelsEscape(x.from || x.channelId)} → ${channelsEscape(x.to)}`) +
+    channelsListHtml('Сменили категорию', t.changedCategory, it.changedCategory, x => `${name(x)}: ${channelsEscape(x.from || 'нет')} → ${channelsEscape(x.to || 'нет')}`) +
+    channelsListHtml('Пропали из файла (не удаляются)', t.unlisted, it.unlisted, name) +
+    channelsListHtml('Расходятся с твоими настройками (настройки остаются)', t.conflicts, it.conflicts, x => `${channelsEscape((channelsState.items.find(item => item.channelId === x.channelId) || {}).name || x.channelId)}: ${x.kind === 'override_retained' ? 'своя политика' : 'своя категория'}`) +
+    channelsListHtml('Категории', categories.length, categories, channelsEscape) +
+    (answer.unchanged ? '' : '<button type="button" id="channels-commit-btn" class="pc-button">Загрузить плейлист</button>');
 }
 
 async function channelsFile(file) {
@@ -201,10 +309,14 @@ async function channelsFile(file) {
 async function channelsPreview() {
   if (channelsState.busy) return;
   channelsState.busy = true;
-  channelsState.submission = channelsSubmission();
-  const result = await previewChannelImport(channelsState.submission);
-  channelsState.busy = false;
-  if (!result.ok) {channelsMessage(channelsErrorText(result), true); return;}
+  let result;
+  try {
+    channelsState.submission = channelsSubmission();
+    result = await previewChannelImport(channelsState.submission);
+  } finally {
+    channelsState.busy = false;
+  }
+  if (!result.ok) {channelsMessage(result.error === 'network' ? 'Нет ответа сервера. Ничего не изменено.' : channelsErrorText(result), true); return;}
   channelsMessage('', false);
   channelsState.preview = result.body;
   channelsState.importRequestId = channelsState.importRequestId || channelsRequestId();
@@ -214,35 +326,86 @@ async function channelsCommit(button) {
   if (channelsState.busy || !channelsState.preview) return;
   channelsState.busy = true;
   button.disabled = true;
-  const result = await commitChannelImport(channelsState.submission, {sourceSha256: channelsState.sourceSha, expectedRevision: channelsState.preview.revision, requestId: channelsState.importRequestId});
-  channelsState.busy = false;
-  if (!result.ok) {
-    channelsMessage(channelsErrorText(result), true);
+  try {
+    const result = await commitChannelImport(channelsState.submission, {sourceSha256: channelsState.sourceSha, expectedRevision: channelsState.preview.revision, requestId: channelsState.importRequestId});
+    if (result.ok) return channelsImported(result.body.idempotent ? 'Этот плейлист уже загружен' : 'Плейлист загружен');
     button.disabled = false;
+    if (channelsUnknown(result)) {
+      // Ask the store whether it now holds exactly this playlist.
+      const check = await previewChannelImport(channelsState.submission);
+      if (check.ok && check.body.unchanged) return channelsImported('Плейлист загружен');
+      if (check.ok) {channelsState.preview = check.body; channelsRenderPreview(check.body);}
+      channelsMessage(check.ok ? `${CHANNELS_NOT_SEEN} Можно повторить.` : CHANNELS_STILL_UNKNOWN, true);
+      await channelsLoad({});
+      return;
+    }
+    channelsMessage(channelsErrorText(result), true);
     if (result.error === 'stale_revision') {channelsState.preview = null; await channelsLoad({}); channelsRenderParsed();}
-    return;
+  } finally {
+    channelsState.busy = false;
   }
-  const r = result.body;
-  channelsMessage(`${r.idempotent ? 'Этот набор уже был сохранён' : 'Импорт записан'}: ревизия ${r.revision}, каналов ${r.receipt.channels}, категорий ${r.receipt.categories}. Квитанция ${r.receipt.requestId}. ${channelsSavedClause()}`, false);
+}
+function channelsImported(text) {
+  channelsMessage(`${text}. ${channelsSavedClause()}`, false);
   channelsState.parsed = null; channelsState.preview = null; channelsState.importRequestId = null;
   channelsEl('#channels-file').value = '';
   channelsRenderParsed();
-  await channelsLoad({});
+  channelsImportToggle(false);
+  channelsRefilter();
+}
+function channelsImportToggle(open) {
+  channelsEl('#channels-import').hidden = !open;
+  channelsEl('#channels-import-toggle').setAttribute('aria-expanded', String(open));
 }
 
 function channelsInit() {
-  channelsEl('#channels-filters').addEventListener('submit', event => {event.preventDefault(); channelsLoad({});});
-  channelsEl('#channels-more').addEventListener('click', () => channelsLoad({append: true}));
-  channelsEl('#channels-items').addEventListener('click', event => {
-    const button = event.target.closest('[data-action]');
-    if (button) channelsSave(button, button.dataset.action);
+  let typing = null;
+  channelsEl('#channels-filters').addEventListener('submit', event => {event.preventDefault(); clearTimeout(typing); channelsRefilter();});
+  channelsEl('#channels-q').addEventListener('input', () => {clearTimeout(typing); channelsInvalidate(); typing = setTimeout(channelsRefilter, 250);});
+  channelsEl('#channels-category').addEventListener('change', channelsRefilter);
+  channelsEl('#channels-policy').addEventListener('click', event => {
+    const button = event.target.closest('[data-policy]');
+    if (button) {channelsState.policy = button.dataset.policy; channelsRefilter();}
   });
+  channelsEl('#channels-unlisted').addEventListener('click', () => {channelsState.unlisted = !channelsState.unlisted; channelsRefilter();});
+  channelsEl('#channels-more').addEventListener('click', () => {if (!channelsState.pending) channelsLoad({append: true});});
+  channelsEl('#channels-all').addEventListener('change', event => {
+    if (channelsState.busy || channelsState.pending) return channelsRenderSelection();
+    channelsState.selected = new Set(event.target.checked ? channelsState.ids : []);
+    channelsState.bulk = null;
+    channelsRenderItems();
+  });
+  channelsEl('#channels-items').addEventListener('change', event => {
+    const item = event.target.closest('.ch-item');
+    if (event.target.matches('[data-field=category]')) return channelsSave(item.dataset.channel, 'category', event.target.value);
+    if (!event.target.matches('[data-select]')) return;
+    if (channelsState.busy || channelsState.pending) {event.target.checked = !event.target.checked; return;}
+    channelsState.selected[event.target.checked ? 'add' : 'delete'](item.dataset.channel);
+    channelsState.bulk = null;
+    channelsRenderSelection();
+  });
+  channelsEl('#channels-items').addEventListener('click', event => {
+    const set = event.target.closest('[data-set]');
+    if (set) return channelsSave(set.closest('.ch-item').dataset.channel, 'policy', set.dataset.set);
+    const open = event.target.closest('[data-open]');
+    if (!open) return;
+    const id = open.closest('.ch-item').dataset.channel;
+    channelsState.open = channelsState.open === id ? null : id;
+    channelsRenderItems();
+  });
+  channelsEl('#channels-bulk').addEventListener('click', event => {
+    const target = event.target.closest('button');
+    if (!target || channelsState.busy) return;
+    if (target.hasAttribute('data-bulk')) return channelsBulkPreview(target.dataset.bulk);
+    if (target.hasAttribute('data-bulk-apply')) return channelsBulkApply(target);
+    if (target.hasAttribute('data-bulk-clear')) {channelsState.selected.clear(); return channelsRenderItems();}
+    channelsState.bulk = null;
+    channelsRenderBulk();
+  });
+  channelsEl('#channels-import-toggle').addEventListener('click', () => channelsImportToggle(channelsEl('#channels-import').hidden));
   channelsEl('#channels-file').addEventListener('change', event => channelsFile(event.target.files && event.target.files[0]));
   channelsEl('#channels-parsed').addEventListener('click', event => {if (event.target.id === 'channels-preview-btn') channelsPreview();});
   channelsEl('#channels-parsed').addEventListener('change', () => {channelsState.preview = null; channelsEl('#channels-preview').hidden = true;});
-  channelsEl('#channels-preview').addEventListener('change', event => {
-    if (event.target.id === 'channels-confirm') channelsEl('#channels-commit-btn').disabled = !event.target.checked;
-  });
   channelsEl('#channels-preview').addEventListener('click', event => {if (event.target.id === 'channels-commit-btn') channelsCommit(event.target);});
   channelsLoad({});
 }

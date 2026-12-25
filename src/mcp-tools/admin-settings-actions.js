@@ -5,7 +5,8 @@ const text=max=>({type:'string',minLength:1,maxLength:max});
 const objects=max=>({type:'array',maxItems:max,items:{type:'object'}});
 const properties={
  groups:objects(100),entries:objects(4000),sourceSha256:{type:'string',pattern:'^[0-9a-f]{64}$'},expectedRevision:{type:'integer',minimum:0,maximum:Number.MAX_SAFE_INTEGER},
- channelId:text(200),policy:{type:'string',enum:['deny_all','discover','known_only','']},categoryKey:{type:'string',maxLength:160},note:{type:'string',maxLength:500},
+ channelIds:mcpAdminChannelIds,changes:mcpAdminChannelChanges,
+ note:{type:'string',maxLength:500},
  enrichmentControl:{type:'string',enum:['pause','resume']},enrichmentFilmId:{type:'string',pattern:'^film:[A-Za-z0-9:._-]{1,190}$'},enrichmentPart:{type:'string',enum:['core','credits','localization']},
  enrichmentSource:{type:'string',enum:['letterboxd','tmdb','wikidata']},enrichmentRows:objects(60),personExecutor:{type:'string',enum:['on','off']},
  lane:{type:'string',enum:['diary_identity','diary_backlog','watchlist_admission']},lids:{type:'array',minItems:1,maxItems:50,items:{type:'string',pattern:'^[A-Za-z0-9_-]{1,80}$'}},
@@ -26,16 +27,6 @@ const snapshotOf=async env=>{
  const snapshot=await EpgChannelD1.readSnapshot(env.DB);
  return snapshot.ok?{snapshot}:{error:channelUnavailable(snapshot,env)};
 };
-const channelState=async(channelId,env)=>{
- const {error,snapshot}=await snapshotOf(env);
- if(error)return {error};
- const channel=snapshot.channels.get(channelId);
- if(!channel)return {error:channelError('unknown_channel',404)};
- return {state:{revision:snapshot.revision,channel:EpgChannelAdmin.channelView(channel,snapshot.categories,null),
-  categories:[...snapshot.categories.values()].map(category=>({key:category.categoryKey,name:category.name,policy:category.policy}))}};
-};
-const channelRead=async(channelId,env)=>{const {error,state}=await channelState(channelId,env);return error||Response.json(state);};
-
 register({
  name:'channel_import',summary:'replace the channel classification with one COMPLETE parsed playlist; a cut list unlists channels, and one over the 64 KiB request limit is UI-only',
  preview:{required:['groups','entries'],read:(args,env)=>channelPreview(env,args)},
@@ -51,21 +42,80 @@ register({
  run:(confirmation,env,stored)=>{const {groups,entries,sourceSha256,expectedRevision}=stored.args;return channelImport(env,{groups,entries,sourceSha256,expectedRevision,requestId:confirmation.idempotencyKey,confirm:true});},
  readback:async(confirmation,env)=>{const {error,snapshot}=await snapshotOf(env);return error||Response.json({revision:snapshot.revision,channels:snapshot.channels.size,categories:snapshot.categories.size});},
 });
-for(const [name,kind,field,summary] of [['channel_override','override','policy','set the owner policy of one channel (an empty policy clears it)'],['channel_category','category','categoryKey','set the owner category of one channel (an empty categoryKey clears it)']]){
+// Owner decisions of a LIST of channels (one entry is the ordinary case): one confirm, one run, one new revision, all or nothing.
+// The answer must stay under the 512 KiB cap with 200 channels, or a successful write would look failed. So a listed channel is compact: category keys only (names
+// and policies are in `categories`), notes cut to 80 characters, and the run readback carries neither names nor notes (the receipt holds the written note).
+const CHANNEL_NOTE_SHOWN=80;
+const shownNote=note=>note&&note.length>CHANNEL_NOTE_SHOWN?note.slice(0,CHANNEL_NOTE_SHOWN)+'…':note??null;
+const channelDecided=(channel,categories)=>{
+ const view=EpgChannelAdmin.channelView(channel,categories,null);
+ return {channelId:view.channelId,overridePolicy:view.overridePolicy,ownerCategory:view.ownerCategory?.key??null,effective:view.effective};
+};
+const channelRow=(channel,categories)=>({...channelDecided(channel,categories),name:channel.name??null,listed:channel.listed!==false,category:channel.categoryKey??null,
+ overrideNote:shownNote(channel.overrideNote),ownerCategoryNote:shownNote(channel.ownerCategoryNote)});
+const channelStates=async(channelIds,env,row=channelRow)=>{
+ const {error,snapshot}=await snapshotOf(env);
+ if(error)return {error};
+ const unknown=channelIds.filter(channelId=>!snapshot.channels.has(channelId));
+ if(unknown.length)return {error:channelError('unknown_channel',404,{channelIds:unknown})};
+ return {state:{revision:snapshot.revision,channels:channelIds.map(channelId=>row(snapshot.channels.get(channelId),snapshot.categories))},snapshot};
+};
+const channelsRead=async(channelIds,env)=>{
+ if(new Set(channelIds).size!==channelIds.length)return refuse('duplicate_channel',400);
+ const {error,state,snapshot}=await channelStates(channelIds,env);
+ return error||Response.json({...state,categories:[...snapshot.categories.values()].map(category=>({key:category.categoryKey,name:category.name,policy:category.policy}))});
+};
+// -> {changes:[{channelId,value|null}]} | {error:Response}. The entry keys are closed here: the argument check of the framework does not look inside an entry.
+const channelChanges=(entries,kind)=>{
+ const ids=new Set(),changes=[];
+ for(const entry of entries){
+  if(Object.keys(entry).sort().join(',')!=='channelId,value'||!EpgChannelD1.isChannelId(entry.channelId)||typeof entry.value!=='string')return {error:refuse('invalid_change',400,{entry})};
+  if(ids.has(entry.channelId))return {error:refuse('duplicate_channel',400,{channelIds:[entry.channelId]})};
+  ids.add(entry.channelId);
+  const value=entry.value||null,bad=channelValueError(value,kind);
+  if(bad)return {error:refuse(bad,400,{channelIds:[entry.channelId]})};
+  changes.push({channelId:entry.channelId,value});
+ }
+ return {changes};
+};
+for(const [name,kind,summary] of [['channel_override','override','set the owner policy of up to '+MCP_ADMIN_CHANNEL_LIST_MAX+' channels at once, all or nothing: changes is [{channelId, value}], value deny_all, discover, known_only or "" to clear; note applies to every entry, and omitting it clears the existing notes of the listed channels'],
+ ['channel_category','category','set the owner category of up to '+MCP_ADMIN_CHANNEL_LIST_MAX+' channels at once, all or nothing: changes is [{channelId, value}], value a category key of the preview or "" to clear; note applies to every entry, and omitting it clears the existing notes of the listed channels']]){
  register({
   name,summary,
-  preview:{required:['channelId'],read:({channelId},env)=>channelRead(channelId,env)},
-  confirm:{required:['channelId',field,'expectedRevision'],optional:['note']},
+  preview:{required:['channelIds'],read:({channelIds},env)=>channelsRead(channelIds,env)},
+  confirm:{required:['changes','expectedRevision'],optional:['note']},
   capability:capability(name),
-  async observe(args,env){
-   const {error,state}=await channelState(args.channelId,env);
-   if(error)return error;
-   if(state.revision!==args.expectedRevision)return refuse('stale_revision',409,{currentRevision:state.revision});
-   return observed(name,args.channelId,'revision.'+state.revision,[args[field],args.note??null,state.revision],state);
+  async observe({changes:entries,expectedRevision,note=null},env){
+   const input=channelChanges(entries,kind);
+   if(input.error)return input.error;
+   if(!EpgChannelAdmin.validateNote(note))return refuse('invalid_note',400);
+   const plan=await channelDecisionPlan(env,{changes:input.changes,note},kind);
+   if(plan.error)return plan.error;
+   if(plan.snapshot.revision!==expectedRevision)return refuse('stale_revision',409,{currentRevision:plan.snapshot.revision});
+   const response=await channelsRead(input.changes.map(change=>change.channelId),env),state=await response.json();
+   if(!response.ok)return Response.json(state,{status:response.status});
+   const pending=new Set(plan.pending.map(change=>change.channelId));
+   return observed(name,'channels','revision.'+expectedRevision,[input.changes,note,expectedRevision],
+    {...state,changedChannelIds:[...pending],unchangedChannelIds:input.changes.map(change=>change.channelId).filter(channelId=>!pending.has(channelId))});
   },
   applied:executed,
-  run:(confirmation,env,stored)=>{const {channelId,expectedRevision,note}=stored.args;return channelDecision(env,{channelId,expectedRevision,note,[field]:stored.args[field]||null,requestId:confirmation.idempotencyKey,confirm:true},kind);},
-  readback:(confirmation,env,stored)=>channelRead(stored.args.channelId,env),
+  async run(confirmation,env,stored){
+   const {changes:entries,expectedRevision,note=null}=stored.args;
+   // A confirmation of the earlier single-channel contract has no list; it expires within ten minutes of the deploy.
+   if(!entries)return refuse('confirmation_mismatch',409);
+   const {changes,error}=channelChanges(entries,kind);
+   if(error)return error;
+   const written=await channelDecisionWrite(env,{changes,note,expectedRevision},kind);
+   if(written.error)return written.error;
+   const changedChannelIds=written.pending.map(change=>change.channelId),changed=changedChannelIds.length>0;
+   return Response.json({ok:true,mode:kind,idempotent:!changed,changed,revision:written.revision,previousRevision:changed?expectedRevision:undefined,
+    changedChannelIds,unchangedChannelIds:changes.map(change=>change.channelId).filter(channelId=>!changedChannelIds.includes(channelId)),
+    receipt:{requestId:confirmation.idempotencyKey,changes,note,revision:written.revision},activation:channelActivation(env)});
+  },
+  async readback(confirmation,env,stored){
+   const {error,state}=await channelStates((stored.args.changes||[]).map(change=>change.channelId),env,channelDecided);
+   return error||Response.json(state);
+  },
  });
 }
 

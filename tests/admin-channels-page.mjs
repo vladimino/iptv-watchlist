@@ -2,6 +2,7 @@
 // the client, sends only normalized entries, never touches EPG / Discovery / TMDB / R2, and writes only after an explicit confirmation.
 import fs from 'node:fs';
 import assert from 'node:assert/strict';
+import vm from 'node:vm';
 import {spawnSync} from 'node:child_process';
 import {bundleAdmin} from '../src/admin/bundle.js';
 import {scoped} from '../scripts/bundle-scope.mjs';
@@ -14,26 +15,22 @@ const build = fs.readFileSync('build.mjs', 'utf8');
 const css = fs.readFileSync('public/admin.css', 'utf8');
 const bundle = bundleAdmin([scoped('src/domain/epg-channel-admin.js', 'EpgChannelAdmin'), client, page]);
 
-for (const id of ['channels-status-body', 'channels-message', 'channels-import', 'channels-file', 'channels-parsed', 'channels-preview', 'channels-list-section', 'channels-filters', 'channels-q', 'channels-category', 'channels-policy', 'channels-source', 'channels-queue', 'channels-items', 'channels-more']) assert.match(html, new RegExp(`id="${id}"`), id);
+for (const id of ['channels-loading', 'channels-message', 'channels-import', 'channels-file', 'channels-parsed', 'channels-preview', 'channels-list-section', 'channels-filters', 'channels-q', 'channels-category', 'channels-policy', 'channels-unlisted', 'channels-all', 'channels-items', 'channels-more', 'channels-bulk']) assert.match(html, new RegExp(`id="${id}"`), id);
 assert.match(html, /<a href="\/admin\/channels" aria-current="page" data-return-carry>Каналы<\/a>/);
 assert.match(html, /<script src="\/admin-channels\.js"><\/script>/);
-assert.doesNotMatch(html, /не применяется|вступят в силу/, 'the static banner claims neither state: the page renders the API activation state');
-assert.match(html, /id="channels-eyebrow"[^>]*>[^<]*ЗАГРУЖАЕТСЯ/, 'until the read answers, the banner says the state is loading');
+assert.match(html, /href="\/filters\.css"/, 'the shared filter controls');
+assert.doesNotMatch(html + page, /admin-refresh|admin-more|limbo-field|admin-intro/, 'no old admin controls and no explanatory paragraph');
+assert.doesNotMatch(page, /publishedFilmShows|lastStartMs/, 'no showings or broadcast facts on the page');
 {
  const Admin = await import('../src/domain/epg-channel-admin.js');
  const on = Admin.activationView({state: 'active'});
- assert.equal(Admin.activationView({state: 'not_active'}).mode, 'unknown', 'AIR-565: the retired staged state is no longer a known state');
- assert.equal(on.mode, 'on'); assert.match(on.eyebrow, /ВКЛЮЧЕНА/); assert.doesNotMatch(on.eyebrow + on.status + on.saved, /не применя|не читает|не включён/, 'the enabled state never says the policy is off');
- assert.match(on.saved, /следующей естественной генерацией/); assert.match(on.status, /событии «Обновлён EPG»/, 'enabled-for-next-scan is told apart from the revision the last generation applied');
- for (const bad of [undefined, null, {}, {state: 'weird'}, 'active', 7]) {
+ assert.equal(on.mode, 'on'); assert.match(on.saved, /следующего обновления программы/);
+ for (const bad of [undefined, null, {}, {state: 'weird'}, {state: 'not_active'}, 'active', 7]) {
   const view = Admin.activationView(bad);
-  assert.equal(view.mode, 'unknown', String(JSON.stringify(bad)) + ' is unknown'); assert.match(view.eyebrow, /НЕИЗВЕСТНО/); assert.match(view.status, /не считайте/);
+  assert.equal(view.mode, 'unknown', String(JSON.stringify(bad)) + ' is unknown'); assert.match(view.saved, /неизвестно/);
  }
- assert.doesNotMatch(page, /В EPG не применено|не применяется, ни один скан/, 'the page script hard-codes no staged wording: receipts use the API state');
  assert.match(page, /channelsSavedClause\(\)[\s\S]*channelsSavedClause\(\)/, 'both the save and the import receipt use the activation clause');
- assert.match(page, /channelsRenderActivation\(result\.body && result\.body\.activation\)/, 'a failed read renders the state it carried, or unknown');
 }
-assert.match(html, /не запускают EPG, Discovery и TMDB/);
 assert.doesNotMatch(html, /fetch\(|\/api\//);
 assert.match(build, /assets\['\/admin\/channels'\]/);
 assert.match(build, /assets\['\/admin-channels\.js'\]/);
@@ -43,31 +40,120 @@ assert.match(build, /fs\.readFileSync\('src\/admin\/channels\.js','utf8'\)/, 'th
 assert.doesNotMatch(page, /\bfetch\(/, 'the page reaches the API only through the client');
 assert.doesNotMatch(bundle, /Authorization|Bearer|api\.themoviedb\.org|TMDB_|\/api\/sync|\/api\/enrichment|\/mcp|resolver-lease|localStorage|sessionStorage|XMLHttpRequest|sendBeacon|\.url\b/, 'no token, no other route, no storage, no stream URL field');
 assert.equal((client.match(/method:'POST'/g) || []).length, 1, 'one POST call site');
-assert.deepEqual([...client.matchAll(/postChannels\('([^']+)'/g)].map(m => m[1]).sort(), ['/category', '/import', '/override', '/preview']);
+assert.deepEqual([...client.matchAll(/postChannels\('([^']+)'/g)].map(m => m[1]).sort(), ['/bulk', '/bulk-preview', '/category', '/import', '/override', '/preview']);
 assert.match(client, /CHANNELS_API='\/api\/admin\/channels'/);
 assert.match(client, /'X-IPTV-Admin-Action':CHANNELS_ACTION_HEADER/);
-for (const call of ['commitChannelImport', 'saveChannelOverride', 'saveChannelCategory']) assert.match(client, new RegExp(call + '=.*confirm:true'), call + ' always sends the explicit confirmation');
+for (const call of ['commitChannelImport', 'saveChannelOverride', 'saveChannelCategory', 'saveChannelBulk']) assert.match(client, new RegExp(call + '=.*confirm:true'), call + ' always sends the explicit confirmation');
 assert.doesNotMatch(client, /previewChannelImport=.*confirm/, 'a preview needs no confirmation and writes nothing');
 // The import payload is built from normalized fields only.
 assert.match(client, /groups:submission\.groups,entries:submission\.entries/);
 assert.doesNotMatch(client + page, /rawPlaylist|rawText/, 'the raw playlist is never put in a request');
-// The commit button exists only after a preview and stays disabled until the checkbox is ticked.
-assert.match(page, /id="channels-commit-btn" class="admin-refresh" disabled/);
-assert.match(page, /event\.target\.id === 'channels-confirm'\) channelsEl\('#channels-commit-btn'\)\.disabled = !event\.target\.checked/);
-// A partial or damaged playlist can never be imported: the page asks the pure module and renders no preview button when anything blocks.
+// The commit button exists only after a preview, and a bulk write only after a preview that would change something.
+assert.match(page, /answer\.unchanged \? '' : '<button type="button" id="channels-commit-btn"/);
+assert.match(page, /p\.writes \? '<button type="button" class="pc-button" data-bulk-apply>/);
+// A partial or damaged playlist can never be imported: the page asks the pure module and returns before the preview button exists.
 assert.match(page, /EpgChannelAdmin\.importBlockers\(parsed\)/);
-assert.match(page, /\(blocking \? '' : `<h3>Политика групп<\/h3>[\s\S]*id="channels-preview-btn"/, 'the preview button exists only when nothing blocks');
+assert.match(page, /if \(blockers\.length\) \{[\s\S]*?return;\n  \}[\s\S]*id="channels-preview-btn"/, 'the preview button exists only when nothing blocks');
 assert.doesNotMatch(page, /missingId|orphan\b.*warn|Предупреждения/, 'a dropped entry is no longer a mere warning');
-// The category note and the policy note are independent decisions with independent inputs.
-assert.match(page, /data-field="category-note"[^>]*value="\$\{channelsEscape\(row\.ownerCategoryNote \|\| ''\)\}"/);
-assert.match(page, /data-field="policy-note"[^>]*value="\$\{channelsEscape\(row\.overrideNote \|\| ''\)\}"/);
-assert.match(page, /action === 'save-policy' \? '\[data-field=policy-note\]' : '\[data-field=category-note\]'/);
-assert.doesNotMatch(page, /overrideNote \|\| row\.ownerCategoryNote|data-field=note/, 'one shared note input is gone');
-assert.match(page, /нет опубликованных показов фильмов \(это не значит, что канал не в эфире\)/, 'presence is labelled as published Film shows');
-// Nothing starts on open but the one read.
-assert.equal((page.match(/\bgetChannels\(/g) || []).length, 1);
+assert.match(page, /channelsListHtml\([^\n]*t\.conflicts, it\.conflicts/, 'the preview lists what differs from the owner decisions');
+// A change on this page sends the stored note of that decision back, so it is not erased.
+assert.match(page, /note: value \? row\.overrideNote : null/);
+assert.match(page, /note: value \? row\.ownerCategoryNote : null/);
+// Two reads in the page: the list, and the read back of one channel after a save whose answer was lost.
+assert.equal((page.match(/\bgetChannels\(/g) || []).length, 2);
 assert.match(page, /channelsInit\(\);\s*$/);
-assert.match(css, /\.channels-groups label\{grid-template-columns:minmax\(0,1fr\)\}/, 'a mobile layout exists');
+assert.match(css, /\.ch-groups label\{grid-template-columns:minmax\(0,1fr\)\}/, 'a mobile layout exists');
+
+// Behaviour: the served script against a fake DOM and a fake API. A write whose answer is a platform 5xx or an unreadable 2xx is UNKNOWN: it is read back,
+// «Ничего не изменено» is never claimed and the page never stays busy.
+{
+ const store = {revision: 1, policy: {a: null, b: null}, category: {a: null, b: null}, plan: 'old'};
+ let fault = null, checkBroken = false, hold = null;
+ const json = body => new Response(JSON.stringify(body), {status: 200});
+ const row = id => ({channelId: id, name: id, listed: true, category: null, ownerCategory: store.category[id] ? {key: store.category[id], name: 'K'} : null, overridePolicy: store.policy[id], overrideNote: null, ownerCategoryNote: null, effective: {policy: store.policy[id] || 'known_only'}});
+ const commit = (path, body) => {
+  store.revision += 1;
+  if (path === '/override') store.policy[body.channelId] = body.policy;
+  if (path === '/category') store.category[body.channelId] = body.categoryKey;
+  if (path === '/bulk') for (const id of body.channelIds) store.policy[id] = body.policy;
+  if (path === '/import') store.plan = 'new';
+ };
+ const fetch = async (url, init) => {
+  const [path, query] = url.replace('/api/admin/channels', '').split('?');
+  if (init.method !== 'POST') {
+   const q = new URLSearchParams(query).get('q');
+   const channels = ['a', 'b'].filter(id => !q || id === q).map(row);
+   return json({available: true, revision: store.revision, channels, ids: channels.map(c => c.channelId), categories: [], totals: {channels: 2, unlisted: 0, byPolicy: {}}, page: {next: null}, activation: {state: 'active'}});
+  }
+  const body = JSON.parse(init.body);
+  if (path === '/bulk-preview') {
+   if (hold) await hold;
+   if (checkBroken) return new Response('<html>', {status: 200});
+   return json({revision: store.revision, preview: {selected: body.channelIds.length, writes: body.channelIds.filter(id => store.policy[id] !== body.policy).length, changes: 1, pinned: 0}});
+  }
+  if (path === '/preview') return checkBroken ? new Response('error code: 1102', {status: 503}) : json({revision: store.revision, unchanged: store.plan === 'new', preview: {totals: {}, items: {}, categories: {added: [], policyChanged: [], removed: []}}});
+  if (fault.commits) commit(path, body);
+  return new Response(fault.body, {status: fault.status});
+ };
+ const nodes = new Map();
+ const node = selector => {
+  if (!nodes.has(selector)) nodes.set(selector, {value: '', innerHTML: '', textContent: '', options: [], on: {}, addEventListener(type, fn) {this.on[type] = fn;}, setAttribute() {}, focus() {}});
+  return nodes.get(selector);
+ };
+ const context = vm.createContext({document: {querySelector: node}, fetch, crypto, TextEncoder, URLSearchParams, setTimeout, clearTimeout});
+ vm.runInContext(bundle, context);
+ const run = code => vm.runInContext(code, context);
+ const settle = () => new Promise(resolve => setTimeout(resolve, 10));
+ const message = () => node('#channels-message').textContent;
+ const done = expected => {
+  assert.match(message(), expected);
+  assert.doesNotMatch(message(), /Ничего не изменено|Не получилось/);
+  assert.equal(run('channelsState.busy'), false, 'the page is usable again');
+ };
+ await settle();
+ const faults = [{status: 503, body: 'error code: 1102'}, {status: 500, body: '{"oops":1}'}, {status: 524, body: ''}, {status: 200, body: '<html>'}];
+ for (const answer of faults) for (const commits of [true, false]) {
+  const seen = commits ? /^(Сохранено|Плейлист загружен)/ : /изменения в базе не видно/;
+  fault = {...answer, commits};
+  for (const [kind, value] of [['policy', 'deny_all'], ['category', 'kino']]) {
+   store.policy.a = null; store.category.a = null;
+   await run(`channelsSave('a', '${kind}', '${value}')`);
+   done(seen);
+  }
+  store.policy.a = store.policy.b = null;
+  await run("channelsState.selected = new Set(['a', 'b']); channelsBulkPreview('discover')");
+  await run('channelsBulkApply({})');
+  done(seen);
+  store.plan = 'old';
+  await run(`channelsState.submission = {groups: [], entries: []}; channelsState.preview = {revision: ${store.revision}}; channelsCommit({})`);
+  await settle();
+  done(seen);
+ }
+ // The read back fails too: say that nobody knows.
+ fault = {status: 503, body: '', commits: true};
+ store.policy.a = store.policy.b = null;
+ await run("channelsState.selected = new Set(['a', 'b']); channelsBulkPreview('discover')");
+ checkBroken = true;
+ await run('channelsBulkApply({})');
+ done(/^Неизвестно, сохранилось ли/);
+ store.plan = 'old';
+ await run('channelsState.preview = {revision: 1}; channelsCommit({})');
+ done(/^Неизвестно, сохранилось ли/);
+ checkBroken = false;
+ // While a new filter is loading (or still being typed), nothing of the old list can be selected.
+ node('#channels-q').on.input();
+ node('#channels-all').on.change({target: {checked: true}});
+ assert.equal(run('channelsState.selected.size'), 0, 'select all names no channel of the previous filter');
+ await new Promise(resolve => setTimeout(resolve, 300));
+ node('#channels-all').on.change({target: {checked: true}});
+ assert.equal(run('channelsState.selected.size'), 2);
+ // A preview still in flight when the filter changes is dropped.
+ let release; hold = new Promise(resolve => {release = resolve;});
+ const late = run("channelsBulkPreview('deny_all')");
+ run('channelsRefilter()'); release(); await late; await settle();
+ assert.equal(run('channelsState.bulk'), null);
+ assert.equal(run('channelsState.busy'), false);
+}
 
 // The served page is the one built from these files.
 const WB=workerBundle();

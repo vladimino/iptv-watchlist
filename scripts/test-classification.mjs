@@ -151,12 +151,6 @@ export const FILES={
  "admin-posters-api.mjs": {
   "suite": "core"
  },
- "admin-posters-page.mjs": {
-  "suite": "core"
- },
- "admin-posters-run.mjs": {
-  "suite": "core"
- },
  "admin-prediction-recovery-api.mjs": {
   "suite": "core"
  },
