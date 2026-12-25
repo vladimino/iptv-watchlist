@@ -85,7 +85,13 @@ for(const [name,fetch] of [
  assert.equal(N.reasonText({kind:'anticipated'}),'Особо жду');
  assert.equal(N.reasonText({kind:'find',details:{predictedRating:4.5,confidence:'medium'}}),'Находка: прогноз 4.5');
  assert.equal(N.reasonText({kind:'find',details:{predictedRating:4,confidence:'high'}}),'Находка: прогноз 4.0, уверенность высокая');
- assert.equal(N.reasonText({kind:'person'}),'','stage 1 has no Person reason');
+ // Stage 2 (AIR-1136): role, name and the first known show recorded with the reason.
+ const firstShow={startMs:Date.parse('2026-12-27T20:00:00Z'),channelId:'c1',channel:'Канал'};
+ assert.equal(N.reasonText({kind:'person',details:{name:'Дени Вильнёв',roles:['director'],firstShow}},NOW),'Режиссёр: Дени Вильнёв · первый показ 27 декабря, 21:00, Канал');
+ assert.equal(N.reasonText({kind:'person',details:{name:'Анна',roles:['actor','director']}},NOW),'Режиссёр и актёр: Анна');
+ assert.equal(N.reasonText({kind:'person',details:{name:null,roles:['actor']}},NOW),'Актёр: имя неизвестно');
+ assert.equal(N.reasonText({kind:'person'},NOW),'Любимая персона');
+ assert.equal(N.reasonText({kind:'rare'},NOW),'','a kind without words stays silent');
  assert.equal(N.availabilityText({state:'unknown'},NOW),'Доступность сейчас неизвестна');
  assert.equal(N.availabilityText({state:'unavailable'},NOW),'Сейчас нет известных показов');
  assert.equal(N.availabilityText({state:'soon',nextStartMs:Date.parse('2026-12-25T20:00:00Z')},NOW),'Скоро: 25 декабря, 21:00');
@@ -165,9 +171,11 @@ const settingsBody={contract:'notification-settings/1',settings:[{kind:'anticipa
  fail=false;
  await history.press({'data-notify-retry':''});
  assert.match(list.innerHTML,/film%3A1/);
- // AIR-1135: the server lists `person` once the stage 2 table exists; this UI draws its two types only.
+ // AIR-1136: the server lists `person` once the stage 2 table exists, and only then is «Любимые персоны» drawn.
  const stage2=await mounted('https://iptv.test/notifications',url=>url.startsWith('/api/notification-settings')?{body:{...settingsBody,settings:[...settingsBody.settings,{kind:'person',enabled:true}]}}:{body:page([item(1)])},{history:true});
- assert.deepEqual([...stage2.byId.get('notify-settings').innerHTML.matchAll(/data-notify-kind="(\w+)"/g)].map(found=>found[1]),['anticipated','find']);
+ assert.deepEqual([...stage2.byId.get('notify-settings').innerHTML.matchAll(/data-notify-kind="(\w+)"/g)].map(found=>found[1]),['anticipated','find','person']);
+ assert.match(stage2.byId.get('notify-settings').innerHTML,/Любимые персоны/);
+ assert.ok(!history.byId.get('notify-settings').innerHTML.includes('Любимые персоны'),'not listed by the server, not drawn');
  assert.equal(history.byId.get('notify-read-all').getAttribute('aria-disabled'),'false');
  const gone=await mounted('https://iptv.test/notifications',()=>({status:404,body:null}),{history:true});
  assert.ok(!gone.byId.get('notify-feed').innerHTML.includes('Загружаем'),'a flag turned off under an open page does not load for ever');
@@ -175,7 +183,7 @@ const settingsBody={contract:'notification-settings/1',settings:[{kind:'anticipa
 // ---- the page: the bell is not this entry, and the history document exists only with the flag on ----
 {
  const source=fs.readFileSync('public/notifications.js','utf8'),index=fs.readFileSync('public/index.html','utf8');
- assert.ok(!/person|персон/i.test(source),'no Person control in stage 1');
+ assert.ok(!source.includes('person-subscriptions'),'the feed shows Person reasons; the bell is person-bell.js');
  assert.ok(!index.includes('class="notify'),'no static control: it is drawn only after the feed answers');
  const {default:worker}=await import(pathToFileURL(workerBundle().index).href);
  const open=async(route,flag)=>worker.fetch(new Request('https://iptv.test'+route),flag===undefined?{}:{NOTIFICATIONS:flag},{waitUntil(){}});

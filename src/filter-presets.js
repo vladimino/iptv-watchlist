@@ -57,7 +57,7 @@ function normalizeFilmsQuery(params){
 function normalizePeopleQuery(params){
  const out=new URLSearchParams({page:'people'});
  if(['actor','director','both'].includes(params.get('role')))out.append('role',params.get('role'));
- for(const key of ['watched','watchlist'])if(params.get(key)==='1')out.append(key,'1');
+ for(const key of ['subscribed','watched','watchlist'])if(params.get(key)==='1')out.append(key,'1');
  const shows=['archive','soon','programme'].find(key=>params.get(key)==='1');if(shows)out.append(shows,'1');
  return out.toString();
 }

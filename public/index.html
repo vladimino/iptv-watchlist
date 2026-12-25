@@ -42,6 +42,7 @@
         <section class="people-filters" data-people-filters hidden aria-label="Фильтры людей">
           <div class="filter-title f-head"><h2>Фильтры</h2><button type="button" class="reset" data-people-reset disabled>Сбросить</button></div>
           <section class="presets" data-scenarios="people"></section>
+          <div class="f-switches" role="group" aria-label="Подписки" data-people-subscribed hidden><button type="button" class="f-switch" role="switch" aria-checked="false" data-people-presence="subscribed"><span>Особо жду</span><i aria-hidden="true"></i></button></div>
           <div class="people-filter-group" role="group" aria-label="Роль"><span class="f-label">Роль</span><div class="f-seg"><button type="button" data-people-role="" aria-pressed="true">Все</button><button type="button" data-people-role="actor" aria-pressed="false">Актёры</button><button type="button" data-people-role="director" aria-pressed="false">Режиссёры</button><button type="button" data-people-role="both" aria-pressed="false">Обе роли</button></div></div>
           <div class="f-switches" role="group" aria-label="Фильмы человека"><button type="button" class="f-switch" role="switch" aria-checked="false" data-people-presence="watched"><span>Есть просмотренные</span><i aria-hidden="true"></i></button><button type="button" class="f-switch" role="switch" aria-checked="false" data-people-presence="watchlist"><span>Есть в Watchlist</span><i aria-hidden="true"></i></button></div>
           <div class="people-filter-group" role="group" aria-label="Показы"><span class="f-label">Показы</span><div class="f-seg"><button type="button" data-people-shows="" aria-pressed="true">Все</button><button type="button" data-people-shows="archive" aria-pressed="false">Есть в архиве</button><button type="button" data-people-shows="soon" aria-pressed="false">Скоро</button></div><p class="people-shows-note" data-people-shows-note hidden>Сейчас: в архиве или скоро.</p></div>
@@ -237,6 +238,7 @@
   <script src="/film-search.js"></script>
   <script src="/catalog-search.js"></script>
   <script src="/person-card.js"></script>
+  <script src="/person-bell.js"></script>
   <script src="/person-catalog.js"></script>
   <script src="/person-page.js"></script>
   <script src="/guide-page.js"></script>

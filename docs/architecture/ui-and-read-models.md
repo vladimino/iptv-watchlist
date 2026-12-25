@@ -349,12 +349,17 @@ A bell toggle on programme cards, Finds cards and the Film page sets one owner p
 `public/notifications.js` (with `notifications.css`) is the only client of the [Notification Center API](../reference/api/notifications.md). The programme shell (`index.html`) and the history document `/notifications` (`notifications.html`) load it.
 
 - **Gate.** Nothing is in the HTML: the script reads the feed once and draws the entry only after an answer. With the flag off the answer is `404`, so there is no icon, badge or text, and the Worker answers `404` for `/notifications` too. An unreadable store (`503`) shows the icon with «Уведомления сейчас недоступны», never an empty feed.
-- **Header entry.** A mailbox (inbox) icon at the right end of the top menu with the unread count (`99+` above 99); a bell still means only the «Особо жду» subscription. It opens a list of the newest five (a full-width sheet at 760 px and below) with «Все прочитать», «Вся история» and «Настройки». The admin pages have their own header and no entry.
-- **History page.** A separate document with the same navigation, grouped by Madrid day, 20 per page («Показать ещё»), and the two type settings («Особо жду», «Исключительная находка»). The home target travels in `return`.
+- **Header entry.** A mailbox (inbox) icon at the right end of the top menu with the unread count (`99+` above 99); a bell means only a subscription control. It opens a list of the newest five (a full-width sheet at 760 px and below) with «Все прочитать», «Вся история» and «Настройки». The admin pages have their own header and no entry.
+- **History page.** A separate document with the same navigation, grouped by Madrid day, 20 per page («Показать ещё»), and the type settings («Особо жду», «Исключительная находка», and «Любимые персоны» once stage 2 storage exists). The home target travels in `return`.
 - **Rows.** Current canonical title (the original only as a labelled fallback), poster on the history page, reasons (with «добавлено позже»), current availability or «Доступность сейчас неизвестна», and a link `/film/<film.id>`.
 - **Read state** changes only by its buttons; opening the list, the page or a Film writes nothing. «Все прочитать» sends the newest id the page has seen. The list is read again on open, window focus and tab return; there is no timer.
 
-Stage 2 (Person subscriptions and their bell) does not exist. The feed is separate from Events.
+The feed is separate from Events.
 
-The server side of stage 2 (AIR-1135) adds no control: the client draws its two type settings and ignores the `person` row, and it has no text for a `person` reason yet (such a row shows the Film and availability only). The Person bell, the settings entry and the reason text are implementation step 9 of the ADR.
+### Stage 2: the Person bell (AIR-1136, ADR 0291 step 9)
+
+- **Bell.** `public/person-bell.js` draws «Сообщать о фильмах в программе» on `/people` cards and beside the name on `/person/<id>`, over `GET`/`POST /api/person-subscriptions`. A bell means only a subscription; the header entry stays the mailbox. Nothing is drawn until the list is read, so with the flag off or the table absent there is no bell. It reads the list on entering either screen and on tab return. One write per Person runs at a time; a press meanwhile and the second click of a double click do nothing. A refused write restores the state and says so.
+- **Filter «Особо жду».** The first switch of the «Люди» filters (`subscribed=1`, kept by «Сценарии»). The server applies it over the whole catalog ([route](../reference/api/catalog.md#person-list-route-air-997)). It is hidden while the subscriptions cannot be read, unless the address already has it. Switching a bell off leaves the card in the shown list; the next read drops it.
+- **Feed and settings.** A `person` reason reads «Режиссёр: Имя · первый показ 27 декабря, 21:00, Канал» (the fact recorded when it was added). The setting «Любимые персоны» is drawn when the server lists the `person` type.
+- **Events.** A Person bell publishes no Event (ADR 0291 section 9).
 
