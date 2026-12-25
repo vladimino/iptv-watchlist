@@ -20,11 +20,9 @@ const ADMIN_MCP_VIEWS={
  person_queue:{required:['queue'],optional:['population','q','limit','cursor'],read:(args,env)=>adminMcpGet(adminReadRoute,'people',env,args)},
  film_search:{required:['q'],optional:['limit','cursor'],read:(args,env)=>adminMcpGet(adminReadRoute,'film-search',env,args)},
  film:{required:['id'],optional:[],read:({id},env)=>adminMcpGet(adminReadRoute,'film-id/'+adminMcpSegment(id),env)},
- film_record:{required:['id'],optional:[],read:({id},env)=>adminMcpGet(adminReadRoute,'films/'+adminMcpSegment(id),env)},
  film_metadata:{required:['id'],optional:['cursor'],read:({id,...params},env)=>adminMcpGet(adminFilmMetadataRoute,'films/'+adminMcpSegment(id)+'/metadata',env,params)},
  person_search:{required:['q'],optional:['limit','cursor'],read:(args,env)=>adminMcpGet(adminReadRoute,'person-search',env,args)},
  person:{required:['id'],optional:[],read:({id},env)=>adminMcpGet(adminReadRoute,'person-id/'+adminMcpSegment(id),env)},
- person_record:{required:['id'],optional:[],read:({id},env)=>adminMcpGet(adminReadRoute,'people/'+adminMcpSegment(id),env)},
  person_filmography:{required:['id'],optional:['limit','cursor'],read:({id,...params},env)=>adminMcpGet(adminReadRoute,'person-id/'+adminMcpSegment(id)+'/filmography',env,params)},
  identity_work:{optional:['type','disposition','include','archive','q','limit','cursor'],read:(args,env)=>adminMcpGet(adminIdentityWorkRoute,'identity-work',env,args)},
  limbo:{optional:['kind','subsystem','cause','causes','age','attention','limit','cursor'],read:(args,env)=>adminMcpGet(adminLimboRoute,'limbo',env,args)},
@@ -77,7 +75,7 @@ const adminMcpAnnotations={readOnlyHint:true,destructiveHint:false,idempotentHin
 mcpPublish('/mcp/site',{
  instructions:'admin_inventory and admin_settings read the Admin pages\' own answers and write nothing; a null count or an unavailable reason means unknown, never zero.',
  tools:[
-  {definition:{name:'admin_inventory',title:'Admin inventory',description:'One bounded, read-only Admin read, chosen by "view": overview, health (Data Health), film_queue, person_queue, film_search, film, film_record, film_metadata, person_search, person, person_record, person_filmography, identity_work, limbo, discovery_recovery, discovery_receipt, identity_receipt, group_receipt, prediction_recovery (id = Film), prediction_recovery_cohort (id = cohort), posters, channels. Lists are paged by the server (cursor or offset). Versions, revisions and pins are returned as they are.',
+  {definition:{name:'admin_inventory',title:'Admin inventory',description:'One bounded, read-only Admin read, chosen by "view": overview, health (Data Health), film_queue, person_queue, film_search, film, film_metadata, person_search, person, person_filmography, identity_work, limbo, discovery_recovery, discovery_receipt, identity_receipt, group_receipt, prediction_recovery (id = Film), prediction_recovery_cohort (id = cohort), posters, channels. Lists are paged by the server (cursor or offset). Versions, revisions and pins are returned as they are.',
    inputSchema:{type:'object',properties:ADMIN_MCP_PROPERTIES,required:['view'],additionalProperties:false},annotations:adminMcpAnnotations},
    handler:async(args,{env})=>{
     const refusal=adminMcpRefusal(args);

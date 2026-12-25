@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
-import {filmQueue,searchFilms} from '../src/domain/admin-query.js';
+import {filmQueueMatches} from '../src/domain/admin-query.js';
 
 const domain=fs.readFileSync('src/domain/film-person.js','utf8'),review=fs.readFileSync('src/domain/film-title-review.js','utf8');
 // Offline contract: pure and dependency-free. The Worker bundle loads it; these functions do not write.
@@ -285,15 +285,9 @@ assert.equal(fromMissing.film.aliases.map(alias=>alias.value).includes('Hokum'),
 const projection=titleReviewProjection(corrected);
 assert.equal(projection.preferred,'Легенда Зорро');
 assert.equal(titleReviewProjection(missing).preferred,null,'an original title is not a preferred title');
-const byNew=searchFilms([projection,titleReviewProjection(missing)],{query:'легенда зорро',limit:5});
-deepEqual(byNew.items.map(item=>item.id),['film:28nq']);
-const byOld=searchFilms([projection,titleReviewProjection(missing)],{query:'Легенда о Зорро',limit:5});
-deepEqual(byOld.items.map(item=>item.id),['film:28nq']);
-const byEpg=searchFilms([projection],{query:'Зорро (2005)',limit:5});
-assert.equal(byEpg.items.length,1);
-deepEqual(filmQueue([projection,titleReviewProjection(provisional)],{queue:'localization-provisional',limit:5}).items.map(item=>item.id),['film:28nq'],'only the provisional record is queued');
-assert.equal(filmQueue([projection],{queue:'localization-provisional',limit:5}).items.length,0,'a reviewed film leaves the provisional queue');
-assert.equal(filmQueue([titleReviewProjection(refreshed)],{queue:'localization-conflict',limit:5}).items.length,1,'a held automatic value is visible as a conflict');
+deepEqual(filmQueueMatches([projection,titleReviewProjection(provisional)],'localization-provisional').map(item=>item.id),['film:28nq'],'only the provisional record is queued');
+assert.equal(filmQueueMatches([projection],'localization-provisional').length,0,'a reviewed film leaves the provisional queue');
+assert.equal(filmQueueMatches([titleReviewProjection(refreshed)],'localization-conflict').length,1,'a held automatic value is visible as a conflict');
 
 // An explicit promote records the effect and still keeps a programme alias of the old title.
 const seeded={...provisional,aliases:[{kind:'title',value:'Легенда о Зорро',provenance:{source:'programme'}},...provisional.aliases]};

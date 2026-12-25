@@ -35,7 +35,6 @@ assert.match(worker,/refreshPredictionQueue\(env,report,'programme_updated'\)/);
 assert.match(fs.readFileSync('src/discovery.js','utf8'),/PublishedEpg\.currentGeneration\(env\)/);
 assert.doesNotMatch(fs.readFileSync('src/published-epg.js','utf8'),/INTO candidate |INTO film |prediction_domain|film_person_credit|(INTO|UPDATE|DELETE FROM) watchlist_film/);
 assert.doesNotMatch(fs.readFileSync('src/admin/read.js','utf8'),/env\.DB\b/);
-assert.match(fs.readFileSync('src/admin/read.js','utf8'),/PublishedEpg\.currentGeneration\(env\)/);
 assert.doesNotMatch(fs.readFileSync('src/worker.js','utf8'),/PublishedEpg\.repairMirrors\(/);
 assert.doesNotMatch(fs.readFileSync('src/admin/read.js','utf8'),/PublishedEpg\.repairMirrors\(/);
 assert.match(fs.readFileSync('src/epg-orchestration.js','utf8'),/PublishedEpg\.repairMirrors/);
@@ -333,24 +332,6 @@ function arm(db){db.sql("UPDATE published_epg_authority SET mode='d1' WHERE id=1
 }
 
 // AIR-537 slice 3: the block that ran the retired enrichment projector (dry) against the published D1 generation is gone with the runner.
-{
- const db=arm(open());
- const body={runId:'run-d1',updatedAt:'2026-11-01T12:00:00.000Z',films:[]};
- await publishGeneration({DB:db},{programmeRunId:'run-d1',phase:'published',expectedProgrammeRunId:null,programme:body,watchlist:{updatedAt:'2026-11-01T12:00:00.000Z',films:[]}},{now:0});
- const bucket=new MemoryBucket();
- const seen=[];
- const wrapped={async get(key){seen.push(key);return bucket.get(key);},async put(key,value,options){return bucket.put(key,value,options);}};
- await wrapped.put('epg/published-generation.json',JSON.stringify({phase:'published',programmeRunId:'run-stale'}));
- await wrapped.put('epg/generations/run-stale/programme.json',JSON.stringify({runId:'run-stale',updatedAt:'2026-11-01T12:00:00.000Z',films:[{id:'film:other',shows:[]}]}));
- const context=vm.createContext({PublishedEpg,crypto:webcrypto,TextEncoder,TextDecoder,console});
- vm.runInContext(fs.readFileSync('src/admin/read.js','utf8'),context,{filename:'src/admin/read.js'});
- const snapshot=await context.adminLoadSnapshot({DB:db,BUCKET:wrapped},false);
- assert.equal(snapshot.info.programmeRunId,'run-d1');
- assert.equal(snapshot.programme.body.runId,'run-d1');
- assert.equal(snapshot.pointer.authority,'d1');
- assert.equal(seen.includes('epg/generations/run-stale/programme.json'),false);
- assert.equal(snapshot.programme.body.runId,'run-d1');
-}
 
 {
  await assert.rejects(readAuthority(undefined),/published_epg_unavailable/);

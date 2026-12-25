@@ -70,7 +70,7 @@ Failure scenario: call `system_status`, then `automation_status` with the failed
 | `health`, `posters` | none |
 | `film_queue`, `person_queue` | **`queue`**, `population`, `q`, `limit`, `cursor` |
 | `film_search`, `person_search` | **`q`**, `limit`, `cursor` |
-| `film`, `film_record`, `person`, `person_record` | **`id`** |
+| `film`, `person` | **`id`** |
 | `film_metadata` | **`id`**, `cursor` |
 | `person_filmography` | **`id`**, `limit`, `cursor` |
 | `identity_work` | `type`, `disposition`, `include`, `archive`, `q`, `limit`, `cursor` |

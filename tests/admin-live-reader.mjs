@@ -1,6 +1,6 @@
 // AIR-1023 / ADR 0273: the Admin live read model. This test scopes its own copy of the module (under another name, so a mutated copy can be tested) into the BUILT Worker bundle with the preamble of
-// build.mjs, and runs it over the real migration chain. Parity is measured against TODAY's projection of the same data: the programme
-// document of the published run, the D1 dictionaries of the current Admin snapshot and `adminProjection`, counted by the same queue library. Every difference is listed below. Offline only.
+// build.mjs, and runs it over the real migration chain. Parity is measured against the recorded output of the retired Admin snapshot
+// projection of the same data, counted by the same queue library. Every difference is listed below. Offline only.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -30,10 +30,10 @@ const scope = scopedImports(process.env.ADMIN_LIVE_READER_FILE || 'src/admin-liv
   'const {loadSnapshotReviews,ownerText}=OwnerReview;',
 ].join('\n'));
 const script = built.replace(/^export default /m, 'globalThis.__default=').replace(/^export\s*\{[^}]*\};?/gm, '').replace(/^export\s+/gm, '')
-  + '\n' + scope + '\nglobalThis.__t={parseFilm,AdminLiveReader:AdminLiveReaderUnderTest,AdminQuery,adminProjection,adminProgrammePeople,CanonicalCatalogReader,FilmPersonAuthority};';
+  + '\n' + scope + '\nglobalThis.__t={parseFilm,AdminLiveReader:AdminLiveReaderUnderTest,AdminQuery,CanonicalCatalogReader,FilmPersonAuthority};';
 const context = vm.createContext({console, crypto: webcrypto, TextEncoder, TextDecoder, URL, URLSearchParams, Response, Request, Headers, fetch: async () => { throw new Error('no network'); }, setTimeout, clearTimeout, AbortController, AbortSignal, atob, btoa, structuredClone, performance});
 vm.runInContext(script, context, {filename: path.join(os.tmpdir(), 'admin-live-bundle.js')});
-const {parseFilm, AdminLiveReader: Live, AdminQuery, adminProjection, adminProgrammePeople, CanonicalCatalogReader, FilmPersonAuthority} = context.__t;
+const {parseFilm, AdminLiveReader: Live, AdminQuery, CanonicalCatalogReader, FilmPersonAuthority} = context.__t;
 const plain = value => JSON.parse(JSON.stringify(value));
 const rejects = (promise, code) => assert.rejects(promise, error => error.code === code || assert.fail(String(error.code || error.stack)));
 
@@ -185,12 +185,9 @@ assert.deepEqual(missing.items.map(item => [item.state, item.to]), [['not_found'
 
 assert.deepEqual(record('bare').localizationConflicts, [], 'a stored conflict of automatic sources does not enter');
 
-// ---- TODAY'S projection of the same data ----
-const gate = await CanonicalCatalogReader.catalogReaderGate(env);
-const titles = plain(await CanonicalCatalogReader.catalogTitlesFromD1(env, body.films, gate));
-const names = plain(await CanonicalCatalogReader.catalogPeopleFromD1(env, plain(adminProgrammePeople(body)), gate));
-assert.equal(names[H.slice(7)], undefined, 'AIR-980: a dictionary-era row is no name in today\'s dictionary either');
-const today = plain(adminProjection(body, titles, names, AT, {films: {...reviews.films, tmdb_5: ownerEntry('Пять'), held: ownerEntry('Решено')}, people: reviews.people}));
+// ---- the retired Admin snapshot's projection of the same data ----
+// Recorded from `adminProjection` on this world before AIR-1032 removed the snapshot loader; the differences below stay asserted against it.
+const today = JSON.parse(fs.readFileSync('tests/fixtures/admin-live-reader-snapshot-projection.json', 'utf8'));
 
 const members = (records, queue, key, unit) => records.filter(item => AdminQuery[unit === 'film' ? 'filmQueueCounts' : 'personQueueCounts']([item])[queue] === 1).map(key).sort();
 const FILM_QUEUES = ['localization-missing', 'localization-provisional', 'localization-conflict', 'identity-unresolved', 'identity-ambiguous', 'identity-rejected', 'metadata-missing', 'metadata-stale', 'metadata-failed', 'external-id-conflict'];

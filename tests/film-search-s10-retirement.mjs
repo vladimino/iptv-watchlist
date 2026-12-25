@@ -1,6 +1,6 @@
 // AIR-940 (ADR 0243 S10): inventory that the leftover search/status dual paths are gone.
 // Zero hits: private Latin NFD folds in Main and Admin, consumer constants, Admin `?search=canonical` dual path,
-// document-based HTML status. Retained on purpose: Finds `findsTitleKey`, queue snapshot `AdminQuery.searchFilms`,
+// document-based HTML status. Retained on purpose: Finds `findsTitleKey`, queue-scoped `AdminQuery.filmQueueMatches`,
 // EPG `memberTmdbOwners`, programme browsing.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -40,7 +40,7 @@ assert.match(status, /FilmDetailRoute\.filmDetailVerdict/, 'HTML status is the i
 assert.match(status, /return 200/, 'a missing FilmDetailRoute fails closed as HTML 200');
 assert.match(worker, /^const findsTitleKey=/m, 'Finds suppression is retained');
 
-assert.match(read('src/domain/admin-query.js'), /export function searchFilms/, 'queue snapshot search is retained');
+assert.match(read('src/domain/admin-query.js'), /export function filmQueueMatches/, 'queue-scoped search is retained');
 const leftoverScopedAdminQuery = walk('tests').filter(file => {
   const text = read(file);
   return /scoped\(\s*['"]src\/domain\/admin-query\.js['"]/.test(text) || /\['src\/domain\/admin-query\.js','AdminQuery'\]/.test(text);

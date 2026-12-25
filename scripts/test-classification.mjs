@@ -163,10 +163,10 @@ export const FILES={
  "admin-prediction-recovery-page.mjs": {
   "suite": "core"
  },
- "admin-query.mjs": {
+ "admin-programme-read-guard.mjs": {
   "suite": "core"
  },
- "admin-read-api.mjs": {
+ "admin-query.mjs": {
   "suite": "core"
  },
  "admin-shell.mjs": {
@@ -1544,10 +1544,6 @@ export const FILES={
  },
  "availability-binding-discovery.mjs": {
   "suite": "core"
- },
- "admin-availability-consumer.mjs": {
-  "suite": "core",
-  "note": "AIR-857. The running and the switched Worker, both built, on the same synthetic database. After the switch PR the parity half goes and the reachability proof stays."
  },
  "availability-reader.mjs": {
   "suite": "core"
@@ -3478,9 +3474,6 @@ export const FILES={
   "suite": "core"
  },
  "person-identity-projection.mjs": {
-  "suite": "core"
- },
- "person-name-editor.mjs": {
   "suite": "core"
  },
  "person-name-check.mjs": {

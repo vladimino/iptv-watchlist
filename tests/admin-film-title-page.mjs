@@ -533,54 +533,6 @@ for (const [answer, effect] of [[reply(409, {reason: 'version_conflict'}), 'prom
   assert.match(html, /Мошенница → Аферистка · 01\.11\.2026, 12:00 \(Мадрид\) · прокат/);
   assert.match(html, /добавлен вариант «Кино»/);
   assert.doesNotMatch(html, /Invalid Date/);
-  assert.match(context.adminAliases({aliases: [{value: 'Л. Норд'}]}, 'person'), /<summary>Другие имена \(1\)<\/summary>/);
-}
-
-// The programme Person name form keeps its command per Person.
-const detail = element('section');
-detail.attrs.id = 'admin-detail';
-document.querySelector = selector => selector === '#admin-detail' ? detail : detail.querySelector(selector);
-{
-  context.adminNameDrop();
-  const status = field('p', {id: 'admin-name-status'});
-  const manual = field('input', {id: 'admin-name-manual'});
-  manual.value = 'Новое имя';
-  const basis = field('textarea', {id: 'admin-name-basis'});
-  const add = field('button', {'data-name-add': '', 'data-name-effect': 'add_alias', type: 'submit'});
-  const promote = field('button', {'data-name-promote': '', 'data-name-effect': 'promote', type: 'submit'});
-  const form = field('form', {id: 'admin-name-form'});
-  form.id = 'admin-name-form';
-  form.dataset.personId = 'person:a';
-  for (const child of [status, manual, basis, add, promote]) form.append(child);
-  promote.closest = () => form;
-  detail.children = [form];
-  vm.runInContext('adminLive.entity = {id: "person:a", nameReview: {version: "name-review:1:a", preferred: {value: "Старое"}}};', context);
-  const posts = [];
-  const previousPost = context.adminPost;
-  context.adminPost = async (path, body) => { posts.push(JSON.parse(JSON.stringify(body))); return {ok: false, status: 0, error: 'network', body: null}; };
-  await context.onAdminNameSubmit({target: form, preventDefault() {}});
-  const original = JSON.parse(JSON.stringify(posts[0]));
-  context.onAdminNameFocus({target: promote});
-  assert.equal(form.dataset.requestId, original.requestId);
-  assert.equal(context.adminNameFrozen('person:a', original.requestId).effect, 'add_alias');
-  await context.onAdminNameSubmit({target: form, preventDefault() {}, submitter: promote});
-  assert.deepEqual(posts[1], original);
-  const other = field('form', {id: 'admin-name-form'});
-  other.dataset.personId = 'person:b';
-  const otherStatus = field('p', {id: 'admin-name-status'});
-  otherStatus.textContent = 'карточка B';
-  other.append(otherStatus);
-  detail.children = [other];
-  context.adminFinishUnknownName(original, {mode: 'ready', kind: 'person', id: 'person:a', entity: {id: 'person:a', nameReview: {reviews: [{requestId: original.requestId, linkedFrom: null, effect: 'alias_added'}], roleLinks: [], preferred: {value: 'Старое'}}}});
-  assert.equal(otherStatus.textContent, 'карточка B');
-  assert.equal(other.dataset.requestId, undefined);
-  assert.equal(context.adminNamePending.personId, 'person:a');
-  detail.children = [form];
-  context.adminRestoreNameAttempt(form, context.adminNamePending.command);
-  assert.equal(form.dataset.requestId, original.requestId);
-  assert.match(status.textContent, /Неизвестно, записалось ли имя/);
-  context.adminPost = previousPost;
-  context.adminNameDrop();
 }
 
 console.log('admin film title page: the list, the card and its save keep drafts, caret and unknown commands');

@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
-import {personQueue,searchPeople} from '../src/domain/admin-query.js';
+import {personQueueMatches} from '../src/domain/admin-query.js';
 
 const domain=fs.readFileSync('src/domain/film-person.js','utf8'),review=fs.readFileSync('src/domain/person-name-review.js','utf8'),titleReview=fs.readFileSync('src/domain/film-title-review.js','utf8');
 // Offline contract: pure, dependency-free, outside the Worker bundle and outside every runtime writer.
@@ -368,15 +368,10 @@ assert.equal(fromMissing.person.aliases.some(alias=>alias.value==='Chris Pratt')
 const projection=personNameProjection(corrected);
 assert.equal(projection.preferred,'Крис Прэтт');
 assert.equal(personNameProjection(director).preferred,null,'an original credit is not a preferred name');
-deepEqual(searchPeople([projection,personNameProjection(other)],{query:'крис прэтт',limit:5}).items.map(item=>item.id),[actor.id]);
-deepEqual(searchPeople([projection,personNameProjection(other)],{query:'Крис Пратт',limit:5}).items.map(item=>item.id),[actor.id]);
-assert.equal(searchPeople([projection],{query:'Chris Pratt',limit:5}).items.length,1);
-deepEqual(personQueue([projection,personNameProjection(actor)],{queue:'localization-provisional',limit:5}).items.map(item=>item.id),[actor.id],'only the provisional record is queued');
-assert.equal(personQueue([projection],{queue:'localization-provisional',limit:5}).items.length,0,'a reviewed person leaves the provisional queue');
-assert.equal(personQueue([personNameProjection(refreshed)],{queue:'localization-conflict',limit:5}).items.length,1,'a held automatic value is visible as a conflict');
+deepEqual(personQueueMatches([projection,personNameProjection(actor)],'localization-provisional').map(item=>item.id),[actor.id],'only the provisional record is queued');
+assert.equal(personQueueMatches([projection],'localization-provisional').length,0,'a reviewed person leaves the provisional queue');
+assert.equal(personQueueMatches([personNameProjection(refreshed)],'localization-conflict').length,1,'a held automatic value is visible as a conflict');
 // Two reviewed roles of the same human are two search rows with a collision flag, not one merged record.
-const twoRoles=searchPeople([projection,personNameProjection(linkedDirector)],{query:'Крис Прэтт',limit:5});
-deepEqual(twoRoles.items.map(item=>[item.id,item.collision]),[[actor.id,true],[director.id,true]]);
 
 // Adding an alias does not replace the preferred name. Promoting keeps the previous preferred selectable.
 const sandra=personView({roleId:'actor/sandra-bullock',original:'Sandra Bullock',cacheName:'Сандра Буллок',now:NOW});
@@ -396,8 +391,6 @@ assert.equal(added.person.aliases.filter(alias=>alias.value==='Сандра Ба
 assert.equal(added.person.aliases.find(alias=>alias.value==='Сандра Баллок').provenance.authority,'owner');
 const addedSearch=personNameProjection(added.person);
 assert.equal(addedSearch.preferred,'Сандра Буллок');
-assert.equal(searchPeople([addedSearch],{query:'Сандра Баллок',limit:5}).items.length,1);
-assert.equal(searchPeople([addedSearch],{query:'Сандра Буллок',limit:5}).items.length,1);
 const duplicate=applyPersonNameReview(added.person,{personId:sandra.id,requestId:'add-2',mode:'manual',value:'Сандра Баллок',expectedVersion:added.version,effect:'add_alias'},NOW);
 assert.equal(duplicate.ok,true);
 assert.equal(duplicate.changed,false);

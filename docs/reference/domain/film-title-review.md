@@ -23,7 +23,7 @@ A title review is **not** an identity merge or split, a bulk update, a re-enrich
 | `reviews[]` | The audit trail stored on the Film as `titleReviews` |
 | `heldConflicts` | Count of `localizationConflicts`, the automatic values held back by reviewed precedence |
 
-`titleReviewProjection(film)` returns the Film in the [AIR-123 record shape](admin-read-contract.md#air-123-query-contract): `preferred` is the localized value or `null`, never the original title. Search finds a reviewed Film by its new title and still by the old title through the alias; a reviewed Film leaves the `localization-provisional` queue, and a held automatic value shows in `localization-conflict`.
+`titleReviewProjection(film)` returns the Film in the record shape the [admin queries](admin-read-contract.md#query-library-contract) read: `preferred` is the localized value or `null`, never the original title. Search finds a reviewed Film by its new title and still by the old title through the alias; a reviewed Film leaves the `localization-provisional` queue, and a held automatic value shows in `localization-conflict`.
 
 ## Command
 
