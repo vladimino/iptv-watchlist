@@ -1274,7 +1274,7 @@ A row means "a run published at or after the start time still listed this Film i
 
 ## Predictions serving marker (migration 0109, not applied)
 
-[`migrations/0109_prediction_serving_marker.sql`](../../../migrations/0109_prediction_serving_marker.sql) ([ADR 0245](../../adr/0245-d1-native-predictions-film-id-ownership-computed-selection-and-retirement-of-the-queue-document.md) decision 16) adds the one-row STRICT table `prediction_serving` and follows a complete version 108.
+[`migrations/0109_prediction_serving_marker.sql`](../../../migrations/0109_prediction_serving_marker.sql) ([ADR 0245](../../adr/0245-d1-native-predictions-film-id-ownership-computed-selection-and-retirement-of-the-queue-document.md) decision 16) adds the one-row STRICT table `prediction_serving` and follows a complete version 108. It is applied only by the operator window `--window v108` ([apply plan](../../runbooks/prediction-serving-marker-0109-apply.md)) under its own owner GO.
 
 | Column | Meaning |
 | --- | --- |
