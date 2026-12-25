@@ -24,6 +24,7 @@ const app = scoped('src/domain/film-search.js','FilmSearch')+'\n'+fs.readFileSyn
   assert.match(css, /@media\(prefers-reduced-motion:reduce\)\{\.activity-spinner\{animation:none/, 'and respects reduced motion');
   assert.match(css, /\.activity-loading\[hidden\],\.activity-end\[hidden\]\{display:none\}/);
   assert.match(css, /html\.events-screen \.activity-scroll\{max-height:calc\(100dvh - 220px\)\}/, 'the expanded list is the same scroll container');
+  assert.match(css, /@media\(min-width:761px\)\{html\.events-screen \.events-main\{position:relative;min-height:calc\(100dvh - 165px\)\}/, 'on desktop the list reaches the bottom of a filter column taller than the window');
   assert.match(html, /<footer class="status-footer"/);
   assert.doesNotMatch(css, /html\.events-screen \.status-footer\{display:\s*none/);
 }
