@@ -241,10 +241,15 @@ assert.match(buildSource,/scopedImports\('src\/person-enrichment-status\.js','Pe
 
 console.log('Footer person enrichment: every state on the real schema, calm production default, typed unknown, separate names and portraits, honest Film wait, tick progress input, zero-write and bounded reads, programme and admin rendering passed');
 
-// ---- AIR-1152: the «Метаданные» queue reads the drain's measurement from a bounded tick window; no tick with one means no field.
-{const file=world({rows:[]});const t=setup(file);
- assert.equal((await t.footer()).body.personBacklog??null,null);
+// ---- AIR-1152: the drain's measurement is read only with the details of a capped backlog; a failed read is named, no measurement is null.
+{const file=world({rows:[]});let broken=false;const t=setup(file,{onQuery:async text=>{if(broken&&/\$\.personBacklog/.test(text))throw new Error('D1_ERROR: boom');}});
+ const read=async(part,capped)=>plain(await vm.runInContext('footerStatus',t.ctx)(t.env,part,capped));
+ assert.equal((await read('recognition',true)).personBacklog,null);
  exec(file,`INSERT INTO catalog_enrichment_tick (tick_id,state,started_at,finished_at,counts_json) VALUES ('ce-measured','finished','${iso(T0)}','${iso(T0)}','{"personBacklog":936371}')`);
- const {body}=await t.footer();
- assert.deepEqual(body.personBacklog,{count:936371,at:iso(T0)});}
-console.log('Footer person backlog measurement: bounded read, absent without a measurement passed');
+ t.statements.length=0;
+ for(const [part,capped] of [['state',true],['index',true],['recognition',false]])assert.equal('personBacklog' in await read(part,capped),false,part);
+ assert.ok(!t.statements.some(text=>/\$\.personBacklog/.test(text)),'not read for a closed footer or an exact count');
+ assert.deepEqual((await read('recognition',true)).personBacklog,{count:936371,at:iso(T0)});
+ broken=true;const failed=await read('recognition',true);
+ assert.equal(failed.personBacklog,null);assert.ok(failed.degraded.includes('person_backlog'));}
+console.log('Footer person backlog measurement: details and capped only, bounded, failure named passed');

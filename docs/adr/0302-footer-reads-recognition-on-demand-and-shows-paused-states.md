@@ -32,3 +32,12 @@ The footer adds no writer, table or migration. Person counts are absent until th
 ## Recovery and migration boundary
 
 Reverting the code restores the previous footer. No migration, flag or data write is involved.
+
+## Amendment 1 (2026-12-25, AIR-1152): the Person work-row queue
+
+**Status:** Proposed, 2026-12-25. **Approval source:** not documented (the owner asked for a queue on the «Метаданные» card; acceptance of this amendment is pending).
+
+1. The «Метаданные» card may show the Person **work rows** that are due or deferred, named as tasks («задач по людям»), never as people. This narrows «Person counts are absent» under Consequences: counts of people stay absent until the trigger-maintained aggregate exists, and decision 2 (no count pass for the footer) stands.
+2. Below 10,000 the number comes from the capped Person status read the footer already makes. Above it the card shows the drain's existing hourly measurement (`personBacklog` of a `catalog_enrichment_tick` row) with its time, when it is at most 3 hours old, and otherwise «больше 10 000».
+3. The measurement is read only with the details open and only while the capped read is at its cap. **Read cost:** at most the newest 500 tick rows per such read, every 60 seconds while the details stay open. A failed read is logged and named in `degraded`.
+4. An empty queue is «очередь: по людям пуста», only when the card is working.

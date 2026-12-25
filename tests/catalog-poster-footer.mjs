@@ -95,7 +95,7 @@ const expectations=[
 for(const [source,level,problem,left,last] of expectations){
  const a=cardOf([{...stateless,...source}],appJs),b=cardOf([{...stateless,...source}],unwrapped);
  assert.deepEqual(a,b,'the two footer renderers agree for '+source.code);
- assert.equal(a.level,level,source.code);assert.match(a.problem,problem);assert.equal([a.extra,a.queue&&'очередь: '+a.queue].filter(Boolean).join(' · '),left,source.code);assert.equal(a.last,last,source.code);
+ assert.equal(a.level,level,source.code);assert.match(a.problem,problem);assert.equal([a.extra,a.queue&&'очередь: '+a.queue].filter(Boolean).join(' · '),left,source.code);assert.equal(a.last&&a.last.replace(/\u00a0/g,' '),last,source.code);
 }
 assert.equal(cardOf([],appJs),null,'an older server without the source draws no card rather than inventing one');
 

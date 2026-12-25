@@ -27,7 +27,9 @@ function footerInt(value){return Number.isInteger(value)&&value>=0?value:null;}
 function footerCount(value){return footerInt(value)===null?'нет данных':value.toLocaleString('ru');}
 function footerPercent(current,total){return footerInt(current)===null||footerInt(total)===null||!total?'нет данных':`${(Math.floor(current/total*1000)/10).toLocaleString('ru',{maximumFractionDigits:1})}%`;}
 // A moment in Madrid: the time today, «вчера»/«завтра» with the time, otherwise the date. Anything unreadable is null, so its row is not drawn.
-function footerWhen(value,now){const ms=Date.parse(value);if(!Number.isFinite(ms))return null;const time=madridStamp(ms,{hour:'2-digit',minute:'2-digit'}),day=madridDay(ms);if(day===madridDay(now))return time;if(day===madridDay(now-86400000))return `вчера ${time}`;if(day===madridDay(now+86400000))return `завтра ${time}`;return madridStamp(ms,{day:'numeric',month:'short'}).replace(/\./g,'');}
+// Spaces inside a date or time are non-breaking.
+function footerNowrap(text){return text.replace(/ /g,'\u00a0');}
+function footerWhen(value,now){const ms=Date.parse(value);if(!Number.isFinite(ms))return null;const time=madridStamp(ms,{hour:'2-digit',minute:'2-digit'}),day=madridDay(ms);if(day===madridDay(now))return time;if(day===madridDay(now-86400000))return footerNowrap(`вчера ${time}`);if(day===madridDay(now+86400000))return footerNowrap(`завтра ${time}`);return footerNowrap(madridStamp(ms,{day:'numeric',month:'short'}).replace(/\./g,''));}
 function footerUncovered(source){return source.id==='canonical_producer'&&(source.coverage>0||!!source.repair);}
 // Paused, off and open coverage are their own states: none of them is «Работает».
 function footerSourceLevel(source){
@@ -39,25 +41,26 @@ function footerSourceLevel(source){
 function footerProblem(source){return FOOTER_PROBLEM[footerUncovered(source)&&footerSourceLevel(source)==='open'&&source.code!=='producer_lagging'?'producer_open':source.code]||FOOTER_STATE_TEXT[source.state]||'нет данных';}
 // A Russian count with its word: 1 название, 2 названия, 5 названий.
 function footerPlural(n,[one,few,many]){const ten=n%10,hundred=n%100;return `${n.toLocaleString('ru')} ${ten===1&&hundred!==11?one:ten>=2&&ten<=4&&(hundred<12||hundred>14)?few:many}`;}
-// Open Person work rows (tasks, not people). The footer's own bounded read is exact below its cap; above it the drain's last hourly measurement is shown, and without a fresh one «больше N».
-function footerPersonTasks(facts,sources,now){
+// Open Person work rows (tasks, not people), as {queue,note}. The footer's own bounded read is exact below its cap; above it the drain's last hourly measurement is shown with its time, and without a fresh one «больше N».
+function footerPersonTasks(facts,sources,level,now){
+ const answer=(queue,note='')=>({queue,note});
  const words=['задача по людям','задачи по людям','задач по людям'],s=sources.person_enrichment,names=footerInt(s?.names?.backlog),portraits=footerInt(s?.portraits?.backlog);
- if(names===null||portraits===null)return '';
- if(!s.lowerBound)return footerPlural(names+portraits,words);
- const measured=facts.state?.personBacklog,count=footerInt(measured?.count),age=now-Date.parse(measured?.at);
- if(count!==null&&count>=names+portraits&&age<FOOTER_MEASURE_MAX_AGE_MS)return footerPlural(count,words);
- return `больше ${footerPlural(names+portraits-1,words)}`;
+ if(names===null||portraits===null)return answer('');
+ if(!s.lowerBound)return answer(names+portraits?footerPlural(names+portraits,words):level==='ok'?'по людям пуста':'');
+ const measured=facts.recognition?.personBacklog,count=footerInt(measured?.count),age=now-Date.parse(measured?.at);
+ if(count!==null&&count>=names+portraits&&age<FOOTER_MEASURE_MAX_AGE_MS)return answer(footerPlural(count,words),`на ${footerWhen(measured.at,now)}`);
+ return answer(`больше ${footerPlural(names+portraits-1,words)}`);
 }
 // What one automation still has to do, only from numbers that were read: `queue` follows «очередь:», `extra` is its other counts. «пуста» only for one that works.
 function footerRemainder(key,facts,sources,level,now,last){
- const count=footerInt,n=value=>value.toLocaleString('ru'),empty=level==='ok'?'пуста':'',left=(queue,extra='')=>({queue,extra});
+ const count=footerInt,n=value=>value.toLocaleString('ru'),empty=level==='ok'?'пуста':'',left=(queue,extra='')=>({queue,extra,note:''});
  const waiting=value=>value===null?'':value?n(value):empty;
  if(key==='predictions'){const c=facts.index?.coverage||{},total=count(c.confirmedFilmsTotal),current=count(c.currentPredictionsTotal);return left(total===null||current===null||current>total?'':waiting(total-current));}
  if(key==='resolver'){const ready=count(facts.recognition?.epgTmdb?.finds?.ready);return left(ready===null?'':ready?footerPlural(ready,['название','названия','названий']):empty);}
  if(key==='producer'){const s=sources.canonical_producer,total=count(s?.unitCount),done=count(s?.processed),open=count(s?.coverage);
   if(open>0)return left('',`не закрыто: ${n(open)}`);
   return left(total===null||done===null||done>total?'':waiting(total-done));}
- if(key==='metadata')return left(footerPersonTasks(facts,sources,now));
+ if(key==='metadata')return footerPersonTasks(facts,sources,level,now);
  if(key==='posters'){const s=sources.posters,week=s?.lastWeek||{},parts=[];
   if(count(week.checked)!==null)parts.push(`проверено ${n(week.checked)}`);
   if(count(week.hydrated)!==null)parts.push(`новых ${n(week.hydrated)}`);
@@ -78,7 +81,7 @@ function footerView(facts,now=Date.now()){
   total:footerCount(known?collection.total:null),watched:footerCount(known?collection.watched:null),rated:footerCount(known?collection.rated:null),watchlist:footerCount(known?collection.watchlist:null),
   missing:footerCount(missing),local:footerPercent(coverage.currentPredictionsTotal,coverage.confirmedFilmsTotal),localNote:share(coverage.currentPredictionsTotal,coverage.confirmedFilmsTotal),localMeter:fill(coverage.currentPredictionsTotal,coverage.confirmedFilmsTotal),
   window:footerPercent(coverage.windowCurrentPredictions,coverage.windowFilmsTotal),windowNote:share(coverage.windowCurrentPredictions,coverage.windowFilmsTotal),windowMeter:fill(coverage.windowCurrentPredictions,coverage.windowFilmsTotal),
-  taste:profile?`Модель вкуса v${profile.version}${footerWhen(profile.updatedAt,now)?` · обновлена ${madridStamp(Date.parse(profile.updatedAt),{day:'numeric',month:'short'}).replace(/\./g,'')}`:''}`:'Модель вкуса: нет данных',
+  taste:profile?`Модель вкуса v${profile.version}${footerWhen(profile.updatedAt,now)?` · обновлена ${footerNowrap(madridStamp(Date.parse(profile.updatedAt),{day:'numeric',month:'short'}).replace(/\./g,''))}`:''}`:'Модель вкуса: нет данных',
   cards:[],line:null,finds:[]};
  const sources=Object.fromEntries((state?.integrations?.sources||[]).map(source=>[source.id,source])),schedule=state?.schedule||{};
  for(const item of FOOTER_AUTOMATIONS){
@@ -98,14 +101,14 @@ function footerView(facts,now=Date.now()){
  const finds=facts.recognition?.epgTmdb?.finds||{};
  add(view.finds,'Названий известно',finds.known);add(view.finds,'распознано',finds.recognized);add(view.finds,'в очереди сейчас',finds.ready);add(view.finds,'ждут повторной попытки',finds.retry);
  add(view.finds,'неоднозначные',finds.ambiguous,'warn');add(view.finds,'не найдены после 5 попыток',finds.notFound,'warn');add(view.finds,'не фильмы, отсеяны',finds.nonfilm,'muted');
- const read=footerWhen(facts.recognition?.generatedAt,now);view.findsAt=read?`на ${read}`:'';
+ const read=footerWhen(facts.recognition?.generatedAt,now);view.findsAt=read?footerNowrap(`на ${read}`):'';
  return view;
 }
 function footerEscape(value){return String(value).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
 function footerBadge(level){const [glyph,label]=FOOTER_BADGE[level];return `<span class="footer-badge is-${level}" role="img" aria-label="${label}">${glyph}</span>`;}
 function footerCard(card){
  const e=footerEscape,times=(card.last?`<span>последнее <b>${e(card.last)}</b></span>`:'')+(card.next?`<span class="footer-next">следующее <b>${e(card.next)}</b></span>`:'');
- const body=[`<span>${e(card.text)}</span>`,card.problem?`<span class="footer-problem">${e(card.problem)}</span>`:'',card.extra?`<span>${e(card.extra)}</span>`:'',card.queue?`<span>очередь: <b>${e(card.queue)}</b></span>`:''].join('');
+ const body=[`<span>${e(card.text)}</span>`,card.problem?`<span class="footer-problem">${e(card.problem)}</span>`:'',card.extra?`<span>${e(card.extra)}</span>`:'',card.queue?`<span>очередь: <b>${e(card.queue)}</b>${card.note?` · <span class="footer-nowrap">${e(card.note)}</span>`:''}</span>`:''].join('');
  return `<li class="footer-card is-${card.level}" data-automation="${card.key}" style="--c:${card.color}"><div class="footer-card-head"><span class="footer-tile"><svg aria-hidden="true" viewBox="0 0 24 24">${card.icon}</svg></span><span class="footer-card-name">${e(card.name)}</span>${footerBadge(card.level)}</div>${body}${times?`<span class="footer-times">${times}</span>`:''}</li>`;
 }
 function footerQueueBlock(title,help,rows){return rows.length?`<section class="footer-box"><h3>${title}</h3><p>${help}</p><dl>${rows.map(row=>`<div${row.tone?` class="is-${row.tone}"`:''}><dt>${footerEscape(row.label)}</dt><dd>${footerEscape(row.value)}</dd></div>`).join('')}</dl></section>`:'';}
@@ -158,7 +161,7 @@ async function readFooterPart(part,signal){
  let failure='network';
  const shared=keptFooterPart(part,FOOTER_SHARE_MS);
  if(shared){try{if(part==='state')footerHealthLost=false;showFooterPart(part,shared.data);return {at:shared.at};}catch{/* an unreadable stored answer is read again */}}
- try{const response=await fetch('/api/enrichment/footer/status?part='+part,signal?{signal}:undefined);if(!response.ok){failure='http_'+(Number.isInteger(response.status)?response.status:'error');throw new Error(failure);}failure='bad_json';const data=await response.json();failure='render';if(part==='state')footerHealthLost=false;renderFooterStatus(data);footerShown.add(part);storeFooterPart(part,data);return {at:Date.now()};}
+ try{const response=await fetch('/api/enrichment/footer/status?part='+part+(part==='recognition'&&footerFacts.state?.integrations?.sources?.some(source=>source.id==='person_enrichment'&&source.lowerBound)?'&backlog=capped':''),signal?{signal}:undefined);if(!response.ok){failure='http_'+(Number.isInteger(response.status)?response.status:'error');throw new Error(failure);}failure='bad_json';const data=await response.json();failure='render';if(part==='state')footerHealthLost=false;renderFooterStatus(data);footerShown.add(part);storeFooterPart(part,data);return {at:Date.now()};}
  catch{return {failure:signal?.aborted?'timeout':failure};}
 }
 // The queue numbers behind «Показать детали», read when the details are opened and never by the 60-second refresh.

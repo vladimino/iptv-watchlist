@@ -24,11 +24,11 @@ assert.match(css,/@media\(max-width:620px\)\{[^\n]*\.footer-top/,'narrow screens
 const context=vm.createContext({Date,Intl,URL,Set,Map});
 vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+app.replace(/init\(\);\s*$/,''),context);
 const NOW=Date.parse('2026-11-08T13:00:00Z');
-const view=facts=>{context.facts=facts;context.at=NOW;return JSON.parse(vm.runInContext('JSON.stringify(footerView(facts,at))',context));};
+const view=facts=>{context.facts=facts;context.at=NOW;return JSON.parse(vm.runInContext('JSON.stringify(footerView(facts,at))',context).replace(/\u00a0/g,' '));};
 const source=(id,extra={})=>({id,state:'healthy',code:'ok',lastSuccessAt:'2026-11-08T11:00:00Z',lastFailureAt:null,...extra});
 const coverage={confirmedFilmsTotal:2260,currentPredictionsTotal:2257,windowFilmsTotal:1832,windowCurrentPredictions:1829};
 const index={coverage,collection:{state:'ok',total:1234,watched:800,rated:700,watchlist:50},profile:{version:7,updatedAt:'2026-11-05T12:00:00Z'}};
-const ru=value=>value.toLocaleString('ru');
+const ru=value=>value.toLocaleString('ru').replace(/\u00a0/g,' ');
 const ids=['predictions','letterboxd_watchlist','letterboxd_ratings','epg','resolver','canonical_producer','catalog_enrichment','posters'];
 const healthy={integrations:{sources:ids.map(id=>source(id))},schedule:{epg:'2026-11-08T16:00:00Z',watchlist:'2026-11-08T14:00:00Z'}};
 
@@ -62,19 +62,22 @@ assert.equal(v.cards[0].problem,'дозаполнение фильмов тре�
 // Queue blocks: only read numbers, a known zero included.
 v=view({recognition:{generatedAt:'2026-11-08T13:00:00Z',epgTmdb:{finds:{known:100,recognized:80,ready:0,retry:null,ambiguous:3}}}});
 assert.deepEqual(v.finds.map(row=>[row.label,row.value]),[['Названий известно','100'],['распознано','80'],['в очереди сейчас','0'],['неоднозначные','3']]);
-assert.equal(v.findsAt,'на 14:00');
+assert.equal(v.findsAt,'на\u00a014:00');
 // «Находки» counts titles ready to be looked up now; «пуста» only for a known zero of a working automation.
 const resolver=(finds,extra={})=>view({state:{integrations:{sources:[source('resolver',extra)]}},recognition:{epgTmdb:{finds}}}).cards[0].queue.replace(/[\u00a0\u202f]/g,' ');
 assert.equal(resolver({ready:341}),'341 название');assert.equal(resolver({ready:1002}),'1 002 названия');assert.equal(resolver({ready:0}),'пуста');
 assert.equal(resolver({ready:0},{state:'off',code:'x'}),'');assert.equal(resolver({}),'');
-// «Метаданные» counts Person tasks (work rows), never people: exact below the cap, above it the drain's fresh measurement, otherwise «больше N».
-const tasks=(person,personBacklog)=>view({state:{integrations:{sources:[source('person_enrichment',person)]},personBacklog}}).cards[0].queue.replace(/[\u00a0\u202f]/g,' ');
+// «Метаданные» counts Person tasks (work rows), never people: exact below the cap, above it the drain's fresh measurement with its time, otherwise «больше N».
+const metadata=(person,personBacklog)=>{const card=view({state:{integrations:{sources:[source('person_enrichment',person)]}},recognition:{personBacklog}}).cards[0];return [card.queue.replace(/[\u00a0\u202f]/g,' '),card.note];};
 const capped={names:{backlog:9000},portraits:{backlog:1001},lowerBound:true};
-assert.equal(tasks({names:{backlog:2},portraits:{backlog:1},lowerBound:false}),'3 задачи по людям');
-assert.equal(tasks(capped,{count:936371,at:'2026-11-08T12:00:00Z'}),'936 371 задача по людям');
-assert.equal(tasks(capped,{count:936371,at:'2026-11-08T08:00:00Z'}),'больше 10 000 задач по людям','an old measurement is not shown');
-assert.equal(tasks(capped),'больше 10 000 задач по людям');
-assert.equal(tasks({names:{backlog:null},portraits:{backlog:null}},{count:5,at:'2026-11-08T12:00:00Z'}),'','an unread backlog has no number');
+assert.deepEqual(metadata({names:{backlog:2},portraits:{backlog:1},lowerBound:false}),['3 задачи по людям','']);
+assert.deepEqual(metadata(capped,{count:936371,at:'2026-11-08T12:00:00Z'}),['936 371 задача по людям','на 13:00']);
+assert.deepEqual(metadata(capped,{count:936371,at:'2026-11-08T08:00:00Z'}),['больше 10 000 задач по людям',''],'an old measurement is not shown');
+assert.deepEqual(metadata(capped),['больше 10 000 задач по людям','']);
+const empty={names:{backlog:0},portraits:{backlog:0},lowerBound:false};
+assert.deepEqual(metadata(empty),['по людям пуста','']);
+assert.deepEqual(metadata({...empty,state:'waiting',code:'person_paused'}),['',''],'no «пуста» for a paused lane');
+assert.deepEqual(metadata({names:{backlog:null},portraits:{backlog:null}},{count:5,at:'2026-11-08T12:00:00Z'}),['',''],'an unread backlog has no number');
 assert.equal('people' in v,false);
 // With nothing working there is no «остальное работает · 0 из N».
 v=view({state:{integrations:{sources:[source('epg',{state:'failed',code:'epg_http'}),source('resolver',{state:'failed',code:'x'})]}}});

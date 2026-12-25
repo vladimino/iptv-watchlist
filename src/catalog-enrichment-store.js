@@ -714,11 +714,12 @@ export async function readPersonStatusInputs(env,{now}){
 
 // AIR-1152: the footer's bounded read of Catalog Enrichment: the control row, the latest run among the last 200 ticks (Person ticks are skipped) and the number of
 // the Monitor's open incidents of this stream. Undefined where the schema or the control row is absent.
-// The newest Person backlog the drain measured (work rows that are due or deferred, about once an hour), from a bounded read of the newest ticks. null = none among them, or unread.
+// The newest Person backlog the drain measured (work rows that are due or deferred, about once an hour), from a bounded read of the newest ticks. null = none among them or no tick table; a failed read throws.
 export async function readFooterPersonBacklog(env){
- try{const row=await one(db(env),"SELECT started_at,json_extract(counts_json,'$.personBacklog') AS n FROM (SELECT started_at,counts_json FROM catalog_enrichment_tick ORDER BY started_at DESC LIMIT 500) WHERE json_extract(counts_json,'$.personBacklog') IS NOT NULL ORDER BY started_at DESC LIMIT 1");
-  return Number.isInteger(row?.n)&&row.n>=0?{count:row.n,at:row.started_at}:null;}
- catch{return null;}
+ let row;
+ try{row=await one(db(env),"SELECT started_at,json_extract(counts_json,'$.personBacklog') AS n FROM (SELECT started_at,counts_json FROM catalog_enrichment_tick ORDER BY started_at DESC LIMIT 500) WHERE json_extract(counts_json,'$.personBacklog') IS NOT NULL ORDER BY started_at DESC LIMIT 1");}
+ catch(error){if(absentTable(error))return null;throw new Error('catalog_enrichment_footer_unread',{cause:error});}
+ return Number.isInteger(row?.n)&&row.n>=0?{count:row.n,at:row.started_at}:null;
 }
 export async function readFooterFacts(env){
  const handle=db(env);
