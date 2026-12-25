@@ -104,6 +104,8 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
 {
  const made=await arrange({placeholder:true});
 {made.db.sql("INSERT INTO film_metadata (film_id,schema_version,year,poster,url,genres_json,payload_json,updated_at) VALUES ('film:tmdb:90',1,2021,'https://image.tmdb.org/t/p/w342/poster.jpg','https://letterboxd.com/film/new1/','[\"Drama\"]','{}','"+PAST+"')");}
+ // AIR-1122: the owner's variant of the Film reaches the titles the page searches.
+ made.db.sql("INSERT INTO film_alias (film_id,kind,value,provenance_json) VALUES ('film:tmdb:90','owner_title','Вариант владельца',NULL),('film:tmdb:90','letterboxd_short_code','zz9',NULL)");
  const before=fs.readFileSync(made.file);
  for(const route of ['/api/programme','/api/watchlist']){
   const r=await call(route,made);
@@ -123,6 +125,7 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
   assert.equal(up.titleState,'title_missing',route+': the absence is typed');
   assert.equal(up.titleLabel,'original',route+': the page labels the original');
   assert.ok((up.aliases||[]).includes('New Film'),route+': the member title stays searchable');
+  assert.ok(up.aliases.includes('Вариант владельца')&&!up.aliases.includes('zz9'),route+': the owner variant is searchable, no other alias kind is served');
   assert.equal(r.body.films[0].tmdbId,'42',route+': an existing non-placeholder member is untouched');
   assert.deepEqual(r.writes,[],route+' writes nothing');assert.deepEqual(r.bucket.writes,[]);
  }

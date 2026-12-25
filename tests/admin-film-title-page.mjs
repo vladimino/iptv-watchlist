@@ -471,6 +471,28 @@ for (const [answer, effect] of [[reply(409, {reason: 'version_conflict'}), 'prom
   assert.doesNotMatch(chips(), /Опечтка/);
 }
 
+// The card left and opened again while a removal is in flight: the card on screen is the one read after the answer.
+{
+  await reset();
+  const withVariant = version => {
+    const value = card('film:a', {title: 'Аферистка', version});
+    value.review.item.titleReview.options = version === 'v1' ? [{value: 'Опечтка', provenance: {source: 'owner', authority: 'owner', added: 'alias'}}] : [];
+    return value;
+  };
+  cards['film:a'] = withVariant('v1');
+  draw('film:a');
+  respond = held(reply(200, {ok: true, changed: true}));
+  form().fire('click', {target: {closest: selector => selector === '[data-title-remove]' ? {getAttribute: () => 'Опечтка'} : null}});
+  await tick();
+  draw('film:b');
+  draw('film:a');
+  cards['film:a'] = withVariant('v2');
+  release();
+  await tick();
+  assert.deepEqual([result(), form().dataset.version], ['Вариант удалён: Опечтка', 'v2']);
+  assert.doesNotMatch($('[data-title-variants]').innerHTML, /Опечтка/);
+}
+
 // A card without a form says why: two saved records do not go away by repeating.
 {
   const closed = reason => context.adminTitleClosed({filmId: 'film:a', review: {state: 'unavailable', reason}});
