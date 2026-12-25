@@ -1,8 +1,8 @@
-// AIR-1112 (ADR 0296 decisions 1 and 6): the list of «Люди» without a search: the People of the live programme queue `localization-missing`, one line each (name, role). A line opens the card, where the name is saved;
+// AIR-1112 (ADR 0296 decisions 1 and 6): the list of «Люди» without a search: the People of the whole catalogue in the live queue `localization-missing`, by canonical id, one line each (name, role). A line opens the card, where the name is saved;
 // a saved Person leaves the list and the next one is offered. It reads through the existing GET routes, writes nothing and stores nothing.
 // `adminEscape`, `adminUrl` come from the page script and `adminCall` and the person reads from the modules bundled with it.
 const ADMIN_NAMELESS_PAGE = 20;
-// One press reads at most this many queue batches: the names that are missing are sparse among all People of the programme.
+// One press reads at most this many queue batches.
 const ADMIN_NAMELESS_BATCHES = 6;
 const ADMIN_NAMELESS_PARALLEL = 4;
 const adminNameless = {seq: 0, host: null, visible: false, rows: [], next: null, status: 'loading', current: '', deps: {}};
@@ -16,7 +16,7 @@ function adminNamelessFoot(model) {
   if (model.status === 'loading') return '<p class="pl-note" role="status">Читаю…</p>';
   if (model.status === 'unavailable') return '<p class="pl-note" role="alert">Список сейчас недоступен. Это не значит, что все имена есть.</p>';
   if (model.status === 'error') return '<p class="pl-note" role="alert">Список не прочитан. <button type="button" class="pc-link" data-nameless-restart>Повторить</button></p>';
-  const empty = model.rows.length ? '' : `<p class="pl-note" role="status">${model.next ? 'Пока никого не нашлось, список прочитан не весь.' : 'У всех людей из программы есть имя по-русски.'}</p>`;
+  const empty = model.rows.length ? '' : `<p class="pl-note" role="status">${model.next ? 'Пока никого не нашлось, список прочитан не весь.' : 'У всех людей есть имя по-русски.'}</p>`;
   return empty + (model.next ? '<button type="button" class="pc-link pl-more" data-nameless-more>Показать ещё</button>' : '');
 }
 function adminNamelessMarkup(model) {
@@ -88,7 +88,7 @@ async function adminNamelessLoad(restart) {
   else adminNamelessPaintFoot();
   const found = [];
   for (let batch = 0; batch < ADMIN_NAMELESS_BATCHES && found.length < ADMIN_NAMELESS_PAGE; batch += 1) {
-    const result = await adminCall('/people', {queue: 'localization-missing', limit: ADMIN_NAMELESS_PAGE, cursor}, {fetch: adminNameless.deps.fetch});
+    const result = await adminCall('/people', {queue: 'localization-missing', population: 'all', limit: ADMIN_NAMELESS_PAGE, cursor}, {fetch: adminNameless.deps.fetch});
     if (seq !== adminNameless.seq) return;
     const body = result.body;
     if (!result.ok || !body || !Array.isArray(body.items)) {

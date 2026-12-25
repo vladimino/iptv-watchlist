@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import {webcrypto} from 'node:crypto';
 import {createHttpD1Env} from './events-d1-http-env.mjs';
-import {readOnly} from './admin-live-conflict-count.mjs';
+import {readOnly} from './admin-live-read-only.mjs';
 
 const http=createHttpD1Env({endpoint:'https://api.cloudflare.com/client/v4',accountId:process.env.D1_BACKFILL_ACCOUNT_ID,apiToken:process.env.D1_BACKFILL_API_TOKEN,databaseId:process.env.D1_DATABASE_ID,retries:2,
  budget:{requests:5000,statements:6000,seconds:900}});
