@@ -1809,11 +1809,12 @@ function historyWhen(event){
 }
 function historyEventHTML({event,rating},marks){
  const mark=marks.get(event.identity)||(rating&&marks.get(rating.identity));
+ // The mark sits under the date, so it never breaks the event's own text.
  const flag=mark?` <span class="${mark.current?'history-current':'history-flag'}">${mark.text}</span>`:'';
- const body=event.type==='prediction'?historyPredictionEvent(event,flag):event.type==='rating'?historyRatingEvent(event,flag):event.type==='legacy_rating'?historyLegacyEvent(event,flag):event.type==='diary_viewing'?historyDiaryEvent(event,flag,rating):'';
+ const body=event.type==='prediction'?historyPredictionEvent(event,''):event.type==='rating'?historyRatingEvent(event,''):event.type==='legacy_rating'?historyLegacyEvent(event,''):event.type==='diary_viewing'?historyDiaryEvent(event,'',rating):'';
  if(!body)return '';
  const [name,sign]=HISTORY_TYPES[event.type];
- return `<li class="history-event history-${escapeHTML(event.type)}${mark?.current?' is-current':''}"><div class="history-when">${historyWhen(event)}</div><div class="history-rail"><span class="history-icon" role="img" aria-label="${name}" title="${name}">${sign}</span></div><div class="history-body">${body}</div></li>`;
+ return `<li class="history-event history-${escapeHTML(event.type)}${mark?.current?' is-current':''}"><div class="history-when">${historyWhen(event)}${flag}</div><div class="history-rail"><span class="history-icon" role="img" aria-label="${name}" title="${name}">${sign}</span></div><div class="history-body">${body}</div></li>`;
 }
 // A viewing and a rating observation are one line only when the stored data proves it: the observation names this Diary entry
 // (`diary:<entry key>`) and carries its one rating on its watched day. Anything else stays two lines.
@@ -1904,7 +1905,7 @@ function historyUndatedRatings(data,events,marks){
  const moved=text==='сейчас'&&newest.length>0&&newest.every(event=>event.ratingAtEntry===values[0]);
  if(moved)marks.set(newest.at(-1).identity,{text,current:true});
  const current=rating.status!=='partial',flag=text&&!moved?` <span class="${current?'history-current':'history-flag'}">${text}</span>`:'';
- return values.map(value=>`<li class="history-event history-rating${flag&&current?' is-current':''}"><div class="history-when">${historyWhen({at:null,atPrecision:'day'})}</div><div class="history-rail"><span class="history-icon" role="img" aria-label="Оценка" title="Оценка">★</span></div><div class="history-body"><p>Оценка <b class="history-number">${escapeHTML(historyRating(value))}</b>${flag}</p><p class="history-meta">поставлена до начала истории оценок</p></div></li>`);
+ return values.map(value=>`<li class="history-event history-rating${flag&&current?' is-current':''}"><div class="history-when">${historyWhen({at:null,atPrecision:'day'})}${flag}</div><div class="history-rail"><span class="history-icon" role="img" aria-label="Оценка" title="Оценка">★</span></div><div class="history-body"><p>Оценка <b class="history-number">${escapeHTML(historyRating(value))}</b></p><p class="history-meta">поставлена до начала истории оценок</p></div></li>`);
 }
 // Newest first; the older events are folded under the list.
 function filmHistoryBody(){
