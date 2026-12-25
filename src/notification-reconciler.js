@@ -109,6 +109,11 @@ async function predictionsOf(env,filmIds,{readRoute=DORMANT_ROUTE,repository=nul
 }
 const isFind=answer=>answer?.state==='present'&&(answer.predictedRating>=NOTIFICATION_FIND_RATING||(answer.predictedRating>=NOTIFICATION_FIND_HIGH_RATING&&answer.confidence==='high'));
 
+// The current Russian-first display name of each surviving Person id, null when the record has none. The feed routes use the same reader.
+export async function notificationPersonNames(db,personIds){
+ return new Map((await manyFor(db,NAMES_SQL,personIds)).map(row=>[row.person_id,canonicalCreditName(row,declaredLanguage).name??null]));
+}
+
 // The credits of the given Persons (surviving id -> {family}). Throws when the Person authority cannot be read: the credit table is authoritative only in `canonical` mode.
 async function creditsOf(env,persons){
  if((await readPersonGate(env)).authority.mode!=='canonical')throw new Error('person_authority_unavailable');
@@ -132,7 +137,7 @@ async function personReasons(env,{films,persons,add}){
  if(!authorities.personal.ok)throw new Error('facts_unavailable');
  const viewed=new Set((await manyFor(db,VIEWED_SQL,[...found.keys()].flatMap(id=>films.get(id).family))).map(row=>row.film_id));
  const open=[...found].filter(([filmId])=>!films.get(filmId).family.some(id=>viewed.has(id)));
- const names=new Map((await manyFor(db,NAMES_SQL,[...new Set(open.flatMap(([,of])=>[...of.keys()]))])).map(row=>[row.person_id,canonicalCreditName(row,declaredLanguage).name??null]));
+ const names=await notificationPersonNames(db,[...new Set(open.flatMap(([,of])=>[...of.keys()]))]);
  for(const [filmId,of] of open)for(const [personId,roles] of of){
   add(filmId,'person',{personId,name:names.get(personId)??null,roles:[...roles].sort()},personId,persons.get(personId).family);
  }

@@ -1,39 +1,53 @@
-# Notification Center (`notifications/1`)
+# Notification Center (`notifications/2`)
 
 The owner's feed of viewing opportunities, separate from Events and the Monitor ([ADR 0291](../../adr/0291-notification-center-reconciles-one-notification-per-film-episode.md) section 9, AIR-1072). Notifications are written by the hourly [reconciling step](../../architecture/persistence-and-migration.md#notification-center-state-adr-0291-stage-1); these routes read them and change only the read state, the type settings and (stage 2) the Person subscriptions. There is no `rare` setting, no MCP tool, Event, email or push. The UI is described in [UI and read models](../../architecture/ui-and-read-models.md#notification-center-stage-1-adr-0291-air-1073).
 
 **Access.** The routes sit behind the Worker's owner-only Access application. All answers are `Cache-Control: no-store`. There is no feature flag: the temporary `NOTIFICATIONS` flag is [retired](../feature-flags.md) (AIR-1142).
 
-## Feed
+## Groups (AIR-1143)
 
-`GET /api/notifications?cursor=` (and `HEAD`). Newest first by (`createdAt`, `id`), 20 per page:
+The feed is grouped by reason. It replaced the flat `notifications/1` page; `public/notifications.js` is its only client. A notification is in **exactly one** group, decided by priority: `anticipated`, then `person`, then `find`; between two Persons the earlier reason wins, then the smaller stored id. A stored Person or Film id that was merged since answers as its survivor. So the group counts of a view add up to its total. Nothing about groups is stored.
+
+`GET /api/notifications` (and `HEAD`) lists groups, the one with the newest notification first, 10 per page, each with its first 3 rows:
 
 ```json
-{"contract":"notifications/1","unread":3,"latestId":42,"next":"2026-12-24T09:00:00.000Z_23","items":[
- {"id":42,"filmId":"<film.id>","episodeAt":"…","createdAt":"…","readAt":null,
-  "reasons":[{"kind":"find","addedAt":"…","addedLater":false,"details":{"predictedRating":4.5,"confidence":"medium","firstShow":{"startMs":0,"channelId":"…","channel":"…"}}}],
-  "film":{"title":"…","titleState":"resolved","originalTitle":"…","year":2024,"poster":null},
-  "availability":{"state":"available","nextStartMs":null,"appearsAtMs":null,"archiveUntilMs":0}}]}
+{"contract":"notifications/2","unread":3,"total":40,"latestId":42,"nextGroups":null,"groups":[
+ {"key":"person:…","kind":"person","person":{"id":"person:…","name":"…"},"count":12,"unread":3,"latestAt":"…","next":"2026-12-24T09:00:00.000Z_23","items":[
+  {"id":42,"filmId":"<film.id>","createdAt":"…","readAt":null,
+   "film":{"title":"…","titleState":"resolved","originalTitle":"…","year":2024,"poster":null},
+   "also":[{"kind":"find"}],"find":{"predictedRating":4.5,"confidence":"medium"},"addedLater":false,
+   "showing":{"state":"recording","startMs":0,"channel":"…"}}]}]}
 ```
+
+| Query | Meaning |
+| --- | --- |
+| `unread=1` | Only unread notifications (AIR-1141), over the whole history: the same groups, `count` and order computed over them |
+| `cursor=` | The next page of groups (`nextGroups`) |
+| `group=<key>&cursor=` | One group, 20 rows per page after the item cursor (`next`): `{contract, group, unread, total, latestId, items, next}`. Keys: `anticipated`, `find`, `person:…` |
+| `brief=1` | The header list: 5 groups of 2 rows, titles only (`id`, `filmId`, `createdAt`, `readAt`, `film`), no availability read. Not combined with `group` or `cursor` |
+
+A malformed cursor or group, or another value of `unread` or `brief`, is `400`.
 
 | Field | Meaning |
 | --- | --- |
-| `unread` | Unread notifications (not Films, shows or reasons), over the whole store |
-| `latestId` | The newest notification id, `null` when there is none; the `upTo` of "mark all" |
-| `next` | Opaque cursor of the next page, `null` on the last one; a malformed cursor is `400` |
-| `filmId` | The surviving canonical Film: a stored id that was merged since is resolved through `film_redirect` |
-| `reasons` | `anticipated`, `find` or `person`, oldest first. A `person` reason's `details` is `{personId, name, roles, firstShow}` (`roles`: `actor`, `director`; `name` may be `null`; the id is the one of that moment). `addedLater`: appended after the notification was created. `details` is the fact recorded at that moment |
+| `unread`, `total` | Unread and all notifications (not Films, shows or reasons), over the whole store |
+| `latestId` | The newest notification id, `null` when there is none; the `upTo` of the "mark read" requests |
+| `kind`, `person` | `anticipated`, `find` or `person`; a `person` group has the surviving id and current name (the name recorded with the reason only when the current record has none). No gender or role |
+| `count`, `unread` of a group | Notifications of the group in this view, and the unread ones |
+| `also` | The other reasons of the notification: `{kind}` or `{kind:"person",person}` |
+| `find` | The predicted rating and confidence recorded with the `find` reason, else `null` |
+| `addedLater` | Some reason was appended after the notification was created (ADR 0291 decision 4) |
 | `film` | Current canonical display title. `titleState` is `resolved`, `title_missing` (with `titleFallback`, the original title), `title_conflict` or `unavailable` |
-| `availability` | **Current** availability from the by-film reader ([ADR 0114](../../adr/0114-film-availability-lifecycle.md) states `available`, `soon`, `unavailable`), or `{"state":"unknown"}` when it cannot be proven, including an incomplete read that found no show |
+| `showing` | **Current** availability from the by-film reader ([ADR 0114](../../adr/0114-film-availability-lifecycle.md)): `recording` (the ready show that stays longest), `soon` (on air or within 24 hours; the show whose recording appears first), `later` (the next known show, further than 24 hours), `none`, or `unknown`; with `startMs` and `channel` for the first three. An incomplete read never says `none`. The reader is asked 10 Films at a time, so its caps (50 shows per Film, 500 per request) are not exhausted by the page itself |
 
-`GET /api/notifications?unread=1&cursor=` (AIR-1141) is the same document holding only unread notifications, over the whole history, in the same order with the same cursor; `unread` and `latestId` still describe the whole store. The cursor is a position, so marking rows read between two pages skips nothing. It reads the unread rows through the partial index `notification_unread` and sorts them, so its cost follows the unread count. Any other value of `unread` is `400`.
+**Cost.** Every request is a fixed number of statements. Without a new index or stored group, counting per group reads every notification of the view once, with one primary-key lookup of its reasons: the unread view and the header list cost the unread count (partial index `notification_unread`), the all view costs the history. A group page walks the feed index `notification_feed` and stops at a full page (worst case, a group with few old rows: one pass over the history). Measured offline on SQLite at 10,000 notifications (1,400 unread): all groups about 30 ms and 50,000 full-scan steps, unread groups about 6 ms, a dense group page about 1 ms, a group with no match about 10 ms. These are not D1 production measurements.
 
 ## Read state
 
 Per notification, shared by all devices. Only these two requests change it.
 
 - `POST /api/notifications/{id}/read` with `{"read":true|false}`: idempotent; a read notification keeps its first `readAt`. Answers `{"id","readAt","unread"}`; an unknown id is `404`, `notification_not_found`.
-- `POST /api/notifications/read-all` with `{"upTo":<notification id>}`: marks every unread notification with an id not greater than `upTo` (send the feed's `latestId`, so one that arrived later stays unread). Answers `{"unread"}`.
+- `POST /api/notifications/read-all` with `{"upTo":<notification id>}` and optionally `"group":<key>`: marks every unread notification (of that group, as it is decided at write time) with an id not greater than `upTo`, so one that arrived after the view was read stays unread. Answers `{"unread"}`. It cannot be undone by one request; the UI asks first.
 
 ## Settings
 
