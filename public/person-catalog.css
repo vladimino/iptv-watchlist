@@ -1,8 +1,10 @@
-/* ADR 0271: layout of the /people screen. The shared card is in person-card.css, the search box, chips and buttons are those of styles.css. */
+/* ADR 0271: layout of the /people screen. The shared card is in person-card.css, the search box and buttons are those of styles.css, the sidebar controls those of filters.css. */
 .people-search{margin:24px 0 14px}
-.people-bar{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 10px}
-.people-bar .search-scope{min-height:36px;white-space:normal;text-align:left}
-.people-bar .search-scope:hover{border-color:var(--lime)}
+.people-filters{min-width:0}
+.people-filter-group{margin:0 0 16px}
+.people-filter-group .f-label{display:block}
+.people-shows-note{margin:6px 0 0;font-size:12px;color:var(--muted)}
+.people-shows-note[hidden]{display:none}
 .people-sort{flex-wrap:wrap;margin:0 0 18px}
 .people-sort select{min-height:36px}
 .people-message{margin:0 0 14px}
@@ -31,4 +33,4 @@
 .people-more p{margin:0 0 8px;font-size:14px;color:#e3c48e}.people-more p:empty{display:none}
 .people-more .catalog-button{min-width:180px}.people-more .catalog-button[hidden]{display:none}
 .people-more .catalog-button[aria-disabled=true]{opacity:.6;cursor:progress}
-@media(max-width:760px){.people-search{margin-top:18px}.people-bar .search-scope,.people-sort select{min-height:44px}.people-sort select{flex:1;font-size:16px}}
+@media(max-width:760px){.people-search{margin-top:18px}.people-sort select{min-height:44px}.people-sort select{flex:1;font-size:16px}}
