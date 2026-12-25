@@ -219,7 +219,7 @@ function adminCanonicalPanel(detail) {
 
 // The facts of the typed Film read (AIR-649). A fact that was not proved is «неизвестно» or «не удалось прочитать», never «нет»;
 // server reason codes are not shown. A read or a section that failed offers one retry of the same read.
-const ADMIN_FILM_SECTION_NAMES = ['credits', 'personal', 'predictions', 'availability'];
+const ADMIN_FILM_SECTION_NAMES = ['credits', 'personal', 'predictions'];
 
 function adminFilmReadFailed(read) {
   if (!read || read.state !== 'found') return true;
@@ -234,10 +234,10 @@ function adminFilmReadMarkup(read) {
 function adminFilmReadBody(read) {
   const retry = adminFilmReadFailed(read) ? '<button type="button" data-admin-film-read-retry>Попробуй ещё раз</button>' : '';
   if (read.state !== 'found') {
-    return `<section data-admin-film-read-state="${adminEscape(read.state)}" aria-label="Сведения о фильме"><p class="muted" role="status">Не удалось прочитать оценку, прогноз, людей и показы. Это не значит, что их нет.</p>${retry}</section>`;
+    return `<section data-admin-film-read-state="${adminEscape(read.state)}" aria-label="Сведения о фильме"><p class="muted" role="status">Не удалось прочитать оценку, прогноз, людей. Это не значит, что их нет.</p>${retry}</section>`;
   }
   const lost = retry ? '<p class="muted" role="status">Часть сведений прочитать не удалось.</p>' : '';
-  return lost + retry + adminFilmScoreMarkup(read.sections) + adminFilmPeopleMarkup(read.sections.credits) + adminFilmShowsMarkup(read.sections.availability);
+  return lost + retry + adminFilmScoreMarkup(read.sections) + adminFilmPeopleMarkup(read.sections.credits);
 }
 
 function adminFilmScoreMarkup(sections) {
@@ -283,23 +283,6 @@ function adminFilmPeopleMarkup(credits) {
     return `<div><dt>${label}</dt><dd>${value}</dd></div>`;
   }).join('');
   return wrap('found', `<dl>${rows}</dl>`);
-}
-
-function adminFilmShowsMarkup(availability) {
-  const state = availability?.state || 'unavailable';
-  const wrap = body => `<section class="admin-catalog-shows" data-admin-catalog-shows="${adminEscape(state)}" aria-label="Показы"><h3>Показы</h3>${body}</section>`;
-  const shows = (state === 'present' || state === 'partial') && Array.isArray(availability.shows) ? availability.shows : null;
-  if (state === 'unavailable') return wrap('<p class="muted">Показы сейчас прочитать не удалось</p>');
-  if (!shows || (!shows.length && state === 'partial')) return wrap('<p class="muted">Показы неизвестны: неполное расписание не значит, что показов нет</p>');
-  if (!shows.length) return wrap('<p class="muted">Нет показов в текущем окне программы</p>');
-  const rows = shows.slice(0, 8).map(show => {
-    const channel = adminEscape(show && show.channel ? show.channel : 'канал');
-    const when = adminMadridWhen(show && show.start) || 'время неизвестно';
-    return `<div><dt>${channel}</dt><dd>${when}</dd></div>`;
-  }).join('');
-  const more = shows.length > 8 ? `<p class="muted">ещё ${shows.length - 8}</p>` : '';
-  const cut = state === 'partial' ? `<p class="muted">${availability.reason === 'shows_limit' ? 'Показана только часть показов' : 'Список показов может быть неполным'}</p>` : '';
-  return wrap(`${cut}<dl>${rows}</dl>${more}`);
 }
 
 // Reads the same typed Film read again and repaints only that block, so a title draft on the card stays.
@@ -531,7 +514,7 @@ function adminTitleForm(record, navigation) {
   const review = record.titleReview;
   if (!review || !review.version || !record.storedId) return '';
   const current = adminFilmCurrentTitle(review);
-  return `<section class="title-review"><form data-title-review data-film-id="${adminEscape(review.filmId || '')}"${navigation ? ` data-canonical-id="${adminEscape(navigation.canonicalId)}" data-nav-ids="${adminEscape(navigation.ids.join(' '))}"` : ''} data-stored-id="${adminEscape(record.storedId)}" data-version="${adminEscape(review.version)}" data-current="${adminEscape(current)}"><label>Название по-русски <input type="text" name="manual" maxlength="200" autocomplete="off" value="${adminEscape(current)}" data-title-manual></label><button type="submit" data-title-save>Сохранить</button><p class="title-review-result" data-title-result role="status" tabindex="-1"></p></form></section>`;
+  return `<section class="title-review"><form data-title-review data-film-id="${adminEscape(review.filmId || '')}"${navigation ? ` data-canonical-id="${adminEscape(navigation.canonicalId)}" data-nav-ids="${adminEscape(navigation.ids.join(' '))}"` : ''} data-stored-id="${adminEscape(record.storedId)}" data-version="${adminEscape(review.version)}" data-current="${adminEscape(current)}"><label>Название по-русски <input type="text" name="manual" maxlength="200" autocomplete="off" value="${adminEscape(current)}" data-title-manual></label><button type="submit" data-title-save>Сохранить</button><label>Другой вариант названия <input type="text" name="alias" maxlength="200" autocomplete="off" data-title-alias></label><button type="button" data-title-add>Добавить вариант</button><p class="title-review-result" data-title-result role="status" tabindex="-1"></p></form></section>`;
 }
 
 // The command that was posted and whose outcome is still unknown. A refresh replaces the card and
@@ -552,26 +535,34 @@ function adminTitleFrozen(storedId, requestId) {
   return pending.command;
 }
 
-function adminTitleTyped(form) {
-  const manual = form.querySelector('[data-title-manual]');
-  return manual ? manual.value.replace(/\s+/g, ' ').trim() : '';
+// «Сохранить» names the Film; «Добавить вариант» keeps the name and records one more title to find it by.
+function adminTitleInput(form, effect) {
+  return form.querySelector(effect === 'add_alias' ? '[data-title-alias]' : '[data-title-manual]');
 }
 
-function adminTitleBlocked(form) {
-  const typed = adminTitleTyped(form);
-  if (!typed) return 'Введите название по-русски.';
-  return typed === (form.dataset.current || '') ? 'Это название уже сохранено.' : '';
+function adminTitleTyped(form, effect) {
+  const input = adminTitleInput(form, effect);
+  return input ? input.value.replace(/\s+/g, ' ').trim() : '';
+}
+
+function adminTitleBlocked(form, effect) {
+  const typed = adminTitleTyped(form, effect);
+  if (!typed) return effect === 'add_alias' ? 'Введите другой вариант названия.' : 'Введите название по-русски.';
+  if (typed !== (form.dataset.current || '')) return '';
+  return effect === 'add_alias' ? 'Это уже основное название.' : 'Это название уже сохранено.';
 }
 
 function adminTitleSync(form) {
   if (!form) return;
-  const save = form.querySelector('[data-title-save]');
-  if (!save) return;
-  const frozen = !!(form.dataset.requestId && adminTitleFrozen(form.dataset.storedId, form.dataset.requestId));
-  const blocked = adminTitleBlocked(form);
-  save.disabled = form.dataset.busy === '1' || (!frozen && !!blocked);
-  if (blocked) save.setAttribute('title', blocked);
-  else adminClearAttr(save, 'title');
+  const frozen = form.dataset.requestId ? adminTitleFrozen(form.dataset.storedId, form.dataset.requestId) : null;
+  for (const [selector, effect] of [['[data-title-save]', 'promote'], ['[data-title-add]', 'add_alias']]) {
+    const button = form.querySelector(selector);
+    if (!button) continue;
+    const blocked = adminTitleBlocked(form, effect);
+    button.disabled = form.dataset.busy === '1' || (frozen?.effect !== effect && !!blocked);
+    if (blocked) button.setAttribute('title', blocked);
+    else adminClearAttr(button, 'title');
+  }
 }
 
 function adminClearAttr(node, name) {
@@ -581,6 +572,8 @@ function adminClearAttr(node, name) {
 }
 
 const ADMIN_TITLE_UNKNOWN_TEXT = 'Неизвестно, записалось ли название. Нажмите «Сохранить» ещё раз: это будет та же запись, без второй правки.';
+const ADMIN_ALIAS_UNKNOWN_TEXT = 'Неизвестно, записался ли вариант. Нажмите «Добавить вариант» ещё раз: это будет та же запись, без второй правки.';
+function adminTitleUnknownText(command) { return command.effect === 'add_alias' ? ADMIN_ALIAS_UNKNOWN_TEXT : ADMIN_TITLE_UNKNOWN_TEXT; }
 
 function adminTitleRequestId(){return globalThis.crypto&&crypto.randomUUID?crypto.randomUUID():'film-title-'+Date.now()+'-'+Math.random().toString(36).slice(2);}
 // No proof either way: the same command must be kept and sent again.
@@ -595,12 +588,12 @@ function adminTitleRefusalText(reason){
 
 function adminRestoreTitleAttempt(form, kept) {
   if (!form || !kept || !kept.requestId) return;
-  const manual = form.querySelector('[data-title-manual]');
-  if (manual) manual.value = kept.value || '';
+  const input = adminTitleInput(form, kept.effect);
+  if (input) input.value = kept.value || '';
   delete form.dataset.busy;
   form.dataset.requestId = kept.requestId;
   const result = form.querySelector('[data-title-result]');
-  if (result) result.textContent = ADMIN_TITLE_UNKNOWN_TEXT;
+  if (result) result.textContent = adminTitleUnknownText(kept);
   adminTitleSync(form);
 }
 
@@ -612,6 +605,9 @@ function adminTitleReviewLanded(kept, view) {
   if (!kept || typeof kept.requestId !== 'string' || !kept.requestId || !review) return false;
   const entry = (review.reviews || []).find(item => item && item.requestId === kept.requestId);
   if (!entry || !entry.version || typeof entry.version.after !== 'string' || !entry.version.after) return false;
+  if (kept.effect === 'add_alias') {
+    return entry.effect === 'alias_added' && !!entry.to && entry.to.value === kept.value && (entity.aliases || []).some(alias => alias && alias.value === kept.value);
+  }
   if (entry.effect === 'alias_added') return false;
   const preferred = entity.preferred || (review.preferred && review.preferred.value);
   return preferred === kept.value;
@@ -667,14 +663,14 @@ function adminFinishUnknownTitle(kept, view) {
     adminTitleDrop();
     delete form.dataset.requestId;
     if (result) {
-      result.textContent = 'Название сохранено.';
+      result.textContent = kept.effect === 'add_alias' ? 'Вариант добавлен.' : 'Название сохранено.';
       if (typeof result.focus === 'function') result.focus();
     }
     return;
   }
   if (form) adminRestoreTitleAttempt(form, kept);
   if (result) {
-    result.textContent = ADMIN_TITLE_UNKNOWN_TEXT;
+    result.textContent = adminTitleUnknownText(kept);
     if (typeof result.focus === 'function') result.focus();
   }
 }
@@ -682,7 +678,6 @@ function adminFinishUnknownTitle(kept, view) {
 function adminBindTitleReview(detail) {
   const form = detail && detail.querySelector ? detail.querySelector('[data-title-review]') : null;
   if (!form) return;
-  const manual = form.querySelector('[data-title-manual]');
   const result = form.querySelector('[data-title-result]');
   const discardAttempt = () => { delete form.dataset.requestId; adminTitleDrop(); };
   form.addEventListener('input', () => {
@@ -693,15 +688,14 @@ function adminBindTitleReview(detail) {
   const kept = adminTitlePending && adminTitleFrozen(form.dataset.storedId, adminTitlePending.command.requestId);
   if (kept) adminRestoreTitleAttempt(form, kept);
   else adminTitleSync(form);
-  form.addEventListener('submit', event => {
-    event.preventDefault();
+  const send = effect => {
     if (form.dataset.busy === '1') return;
     const storedId = form.dataset.storedId;
     let body = adminTitleFrozen(storedId, form.dataset.requestId);
-    if (!body) {
-      const blocked = adminTitleBlocked(form);
+    if (!body || body.effect !== effect) {
+      const blocked = adminTitleBlocked(form, effect);
       if (blocked) { result.textContent = blocked; if (typeof result.focus === 'function') result.focus(); return; }
-      body = {filmId: form.dataset.filmId, requestId: adminTitleRequestId(), mode: 'manual', value: adminTitleTyped(form), expectedVersion: form.dataset.version, effect: 'promote'};
+      body = {filmId: form.dataset.filmId, requestId: adminTitleRequestId(), mode: 'manual', value: adminTitleTyped(form, effect), expectedVersion: form.dataset.version, effect};
       adminTitleHold(storedId, body);
       body = adminTitleFrozen(storedId, body.requestId);
     }
@@ -717,10 +711,11 @@ function adminBindTitleReview(detail) {
     adminSaveFilmTitle(storedId, body).then(response => {
       form.dataset.busy = '0';
       if (response.ok) {
-        if (response.body && response.body.changed === false && !response.body.idempotent) {
+        const duplicate = response.body && response.body.reason === 'duplicate_alias';
+        if (duplicate || (response.body && response.body.changed === false && !response.body.idempotent)) {
           discardAttempt();
           adminTitleSync(form);
-          result.textContent = 'Это название уже сохранено. Новой записи нет.';
+          result.textContent = duplicate ? 'Такой вариант уже есть. Новой записи нет.' : 'Это название уже сохранено. Новой записи нет.';
           if (typeof result.focus === 'function') result.focus();
           return;
         }
@@ -731,12 +726,12 @@ function adminBindTitleReview(detail) {
       }
       adminTitleSync(form);
       if (!adminTitleFrozen(storedId, body.requestId)) {
-        result.textContent = 'Поле изменено. Нажмите «Сохранить» ещё раз.';
+        result.textContent = 'Поле изменено. Отправьте ещё раз.';
         result.focus();
         return;
       }
       if (adminTitleUnknown(response)) {
-        result.textContent = response.error === 'network' ? 'Нет ответа от сервера. Нажмите «Сохранить» ещё раз: это будет та же запись, без второй правки.' : ADMIN_TITLE_UNKNOWN_TEXT;
+        result.textContent = response.error === 'network' ? 'Нет ответа от сервера. Нажмите ту же кнопку ещё раз: это будет та же запись, без второй правки.' : adminTitleUnknownText(keptBody);
         result.focus();
         if (response.error === 'readback_failed') reread();
         return;
@@ -745,6 +740,19 @@ function adminBindTitleReview(detail) {
       result.textContent = adminTitleRefusalText(response.error);
       result.focus();
     });
+  };
+  // Enter sends the field it was pressed in.
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    send('promote');
+  });
+  const add = form.querySelector('[data-title-add]');
+  if (add) add.addEventListener('click', () => send('add_alias'));
+  const alias = form.querySelector('[data-title-alias]');
+  if (alias) alias.addEventListener('keydown', event => {
+    if (event.key !== 'Enter' || event.isComposing) return;
+    event.preventDefault();
+    send('add_alias');
   });
 }
 
@@ -1146,17 +1154,23 @@ function adminShowDetail(view, state, saved) {
   const ids = form ? [form.dataset.storedId, form.dataset.filmId].concat(adminFormNavIds(form)) : [];
   if (!ids.includes(state.id)) return adminDetail(view);
   if (view.mode !== 'ready' || !view.entity || !saved.some(id => ids.includes(id)) || form.dataset.busy === '1' || form.dataset.requestId) return adminPlaceCatalog();
-  const input = form.querySelector('[data-title-manual]');
-  const typed = input && input.value !== (form.dataset.current || '') ? {value: input.value, start: input.selectionStart, end: input.selectionEnd, direction: input.selectionDirection, focused: document.activeElement === input} : null;
+  const typed = ['[data-title-manual]', '[data-title-alias]'].map(selector => {
+    const input = form.querySelector(selector);
+    const stored = selector === '[data-title-manual]' ? form.dataset.current || '' : '';
+    return input && input.value !== stored ? {selector, value: input.value, start: input.selectionStart, end: input.selectionEnd, direction: input.selectionDirection, focused: document.activeElement === input} : null;
+  }).filter(Boolean);
   adminDetail(view);
-  const next = typed && detail.querySelector('[data-title-review]');
-  const field = next && next.querySelector('[data-title-manual]');
-  if (!field) return;
-  field.value = typed.value;
+  const next = typed.length && detail.querySelector('[data-title-review]');
+  if (!next) return;
+  for (const draft of typed) {
+    const field = next.querySelector(draft.selector);
+    if (!field) continue;
+    field.value = draft.value;
+    if (!draft.focused) continue;
+    field.focus();
+    if (field.setSelectionRange) field.setSelectionRange(draft.start, draft.end, draft.direction);
+  }
   adminTitleSync(next);
-  if (!typed.focused) return;
-  field.focus();
-  if (field.setSelectionRange) field.setSelectionRange(typed.start, typed.end, typed.direction);
 }
 
 function adminShow(view, state, saved) {

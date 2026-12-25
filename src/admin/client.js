@@ -80,7 +80,7 @@ function adminCanonicalDetailView(result){
 // AIR-649: the facts under the canonical Film card (score, forecast, people, showings) are the typed Film read of the public film page,
 // `GET /api/catalog/film-id/<film.id>` with its four domain sections. Nothing is saved; a failed or foreign answer is a typed state with
 // no facts in it, never a "no".
-const ADMIN_FILM_SECTIONS='watchlist,availability,personal,predictions';
+const ADMIN_FILM_SECTIONS='watchlist,personal,predictions';
 function adminFilmReadId(detail){
  return detail&&(detail.verdict==='found'||detail.verdict==='redirected')&&typeof detail.filmId==='string'&&detail.filmId?detail.filmId:null;
 }

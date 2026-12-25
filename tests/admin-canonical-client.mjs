@@ -193,7 +193,7 @@ const ids = list => JSON.stringify(Array.from(list, item => item.id));
   const asked = () => calls.filter(call => call.startsWith('/api/catalog/'));
   calls.length = 0;
   const outsider = await load({...base, id: 'film:n1'});
-  assert.deepEqual(asked(), ['/api/catalog/film-id/film%3An1?sections=watchlist,availability,personal,predictions']);
+  assert.deepEqual(asked(), ['/api/catalog/film-id/film%3An1?sections=watchlist,personal,predictions']);
   assert.equal(outsider.canonicalDetail.filmRead.state, 'found');
   assert.equal(outsider.canonicalDetail.filmRead.sections.personal.rating.value, 4);
   calls.length = 0;

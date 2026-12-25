@@ -1,4 +1,4 @@
-// Admin canonical Film card: the facts of the typed Film read of Main `/film/film:<id>` (scores, people, shows; AIR-649).
+// Admin canonical Film card: the facts of the typed Film read of Main `/film/film:<id>` (scores and people; AIR-649).
 // Owner visual of Four Brothers: identity-only stub (title, original, aliases, film:20o6, letterboxd+tmdb claims,
 // not_in_snapshot so title/metadata actions stay hidden). The read paints its sections; it does not invent a programme record,
 // an unproved fact is never «нет», and a failed read offers «Попробуй ещё раз».
@@ -43,14 +43,12 @@ assert.match(hydrated, /твоя оценка<\/dt><dd>3\.5 · просмотр�
 assert.match(hydrated, /прогноз<\/dt><dd>4\.6 · 80%</);
 assert.match(hydrated, /Режиссёр<\/dt><dd>Джон Синглтон/);
 assert.match(hydrated, /В ролях<\/dt><dd>Марк Уолберг/);
-assert.match(hydrated, /Нет показов в текущем окне программы/);
+assert.doesNotMatch(hydrated, /Показ|показ/);
 assert.match(hydrated, /нет в текущей программе/, 'owner title/metadata actions stay unavailable outside the programme');
 assert.doesNotMatch(hydrated, RETRY);
 
 const shown = card({availability: {state: 'partial', reason: 'shows_limit', shows: [{channel: 'Кино ТВ', start: Date.parse('2026-12-20T18:00:00.000Z')}]}});
-assert.match(shown, /Кино ТВ/);
-assert.match(shown, /Мадрид/);
-assert.match(shown, /Показана только часть показов/);
+assert.doesNotMatch(shown, /Показ|показ|Кино ТВ/, 'the Admin card has no showings');
 
 // Proven absence is «нет»; an unknown is not.
 const absent = card({personal: {state: 'present', watched: {state: 'unknown'}, rating: {state: 'absent'}, coverage: {state: 'complete'}}, predictions: {state: 'absent', prediction: null}});
@@ -64,7 +62,6 @@ const unknown = card({
 });
 assert.match(unknown, /твоя оценка<\/dt><dd>неизвестно/);
 assert.match(unknown, /прогноз<\/dt><dd>неизвестно</);
-assert.match(unknown, /Показы неизвестны/);
 assert.match(unknown, /Режиссёр<\/dt><dd>неизвестно/);
 assert.doesNotMatch(unknown, />нет<|Нет показов|не указаны|no_verified_alias|no_stored_prediction/);
 assert.match(card({predictions: {...sections.predictions, freshness: {state: 'stale', reason: 'recovery_requested'}}}), /4\.6 · 80% · ожидает пересчёта</);
@@ -98,5 +95,5 @@ assert.match(block.innerHTML, RETRY);
 answer = new Response(JSON.stringify({contract: 'film-detail/1', verdict: 'found', filmId: 'film:20o6', sections}), {status: 200});
 await press();
 assert.match(block.innerHTML, /3\.5 · просмотрен/);
-assert.deepEqual(asked, Array(2).fill('/api/catalog/film-id/film%3A20o6?sections=watchlist,availability,personal,predictions'));
+assert.deepEqual(asked, Array(2).fill('/api/catalog/film-id/film%3A20o6?sections=watchlist,personal,predictions'));
 console.log('admin-canonical-overlay: ok');

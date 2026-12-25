@@ -104,10 +104,12 @@ function buildForm(current = '') {
   const manual = field('input', {'data-title-manual': '', name: 'manual'});
   manual.value = current;
   const save = field('button', {'data-title-save': '', type: 'submit'});
+  const alias = field('input', {'data-title-alias': '', name: 'alias'});
+  const add = field('button', {'data-title-add': '', type: 'button'});
   const result = field('p', {'data-title-result': ''});
-  for (const child of [manual, save, result]) form.append(child);
+  for (const child of [manual, save, alias, add, result]) form.append(child);
   detail.children = [form];
-  return {form, manual, save, result};
+  return {form, manual, save, alias, add, result};
 }
 
 const document = {
@@ -235,7 +237,8 @@ for (const [error, status, words] of [['version_conflict', 409, /уже изме
   const card = detail.innerHTML;
   assert.match(card, /Название по-русски <input [^>]*value="Аферистка"/);
   assert.equal((card.match(/data-title-save>Сохранить</g) || []).length, 1);
-  assert.doesNotMatch(card, /Добавить вариант|Сделать предпочтительным|type="radio"|name="basis"|Мошенница<\/span>/);
+  assert.equal((card.match(/data-title-add>Добавить вариант</g) || []).length, 1);
+  assert.doesNotMatch(card, /Сделать предпочтительным|type="radio"|name="basis"|Мошенница<\/span>/);
   assert.doesNotMatch(card, /film:d5<|>dictionary<|2026-11-01T|Invalid Date/);
   assert.match(card, /<summary>Журнал \(2\)<\/summary>/);
   assert.match(card, /Мошенница → Аферистка · 01\.11\.2026, 12:00 \(Мадрид\) · прокат/);
@@ -356,6 +359,29 @@ for (const [error, status, words] of [['version_conflict', 409, /уже изме
   queue.adminLive.state = {view: 'films', q: 'one'};
   await queue.adminRenderTitleQueue(queue.adminLive.state);
   assert.equal(host.hidden, true, 'a search hides the queue');
+}
+
+// «Добавить вариант» sends the second field as an alias; the title field and the preferred title are not touched.
+{
+  context.adminTitleDrop();
+  saved = [];
+  context.nextResponse = {ok: false, status: 0, error: 'network', body: null};
+  const parts = buildForm('Основное');
+  context.adminBindTitleReview(detail);
+  assert.equal(parts.add.disabled, true);
+  parts.alias.value = 'Второе  название';
+  for (const fn of parts.form.listeners.get('input')) fn({target: parts.alias});
+  assert.equal(parts.add.disabled, false);
+  const press = async () => {for (const fn of parts.add.listeners.get('click')) fn({}); await new Promise(resolve => setTimeout(resolve, 0));};
+  await press();
+  await press();
+  assert.deepEqual([saved[0].body.effect, saved[0].body.mode, saved[0].body.value], ['add_alias', 'manual', 'Второе название']);
+  assert.deepEqual(saved[1].body, saved[0].body, 'an unknown variant is resent as it is');
+  context.nextResponse = {ok: true, status: 200, body: {ok: true, changed: false, reason: 'duplicate_alias'}};
+  await press();
+  assert.equal(parts.result.textContent, 'Такой вариант уже есть. Новой записи нет.');
+  assert.equal(parts.manual.value, 'Основное');
+  context.adminTitleDrop();
 }
 
 // After a queue save the page is read again. The open card is redrawn only when that cannot cost typed text.
