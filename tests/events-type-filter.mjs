@@ -43,7 +43,8 @@ const app = fs.readFileSync('public/app.js', 'utf8');
   assert.match(css, /html\.film-screen \.results\{display:none!important\}|html\.film-screen \.search-panel,html\.film-screen \.results\{display:none!important\}/, 'on the film page only the programme column is replaced');
   assert.match(css, /\.events-type-options button\[aria-pressed=true\]\{/, 'the pressed type is visibly active');
   assert.match(css, /\.events-main\[hidden\]\{display:none\}/);
-  assert.match(css, /@media\(max-width:760px\)\{[^@]*\.events-type-options\{flex-direction:row;flex-wrap:wrap\}/, 'narrow screens: the types wrap above the feed');
+  assert.match(css, /\.events-type-options\{display:flex;flex-direction:column;/, 'the filters are one column');
+  assert.doesNotMatch(css, /\.events-type-options\{[^}]*(flex-direction:row|flex-wrap:wrap|grid)/, 'at every width, never a tag cloud');
 }
 
 // 3. The pure mapping.

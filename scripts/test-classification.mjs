@@ -947,9 +947,17 @@ export const FILES={
   "suite": "core",
   "note": "AIR-1057. Numbered 0097 Discovery archive head columns: design DDL equality, pin, refusals (version 95, partial schema, repeat, missing trigger, table, marker row or 0096 object), populated marker preserved, constraints, defaults r2, no downgrade. Assignment is not an apply GO."
  },
+  "d1-migration-window-v107.mjs": {
+   "suite": "core",
+   "note": "AIR-1115. The shared operator window v107 to v108 for numbered 0108 (Person name check storage; 0107 must already be applied): pins and reference, status, one atomic apply, refusals before any write, lost-response classification."
+  },
   "d1-migration-window-v106.mjs": {
    "suite": "core",
    "note": "AIR-946. The shared operator window v106 to v107 for numbered 0107 (pending enrichment signal index; 0106 must already be applied): pins and reference, status, one atomic apply, refusals before any write, lost-response classification."
+  },
+  "migration-0108-person-name-check.mjs": {
+   "suite": "core",
+   "note": "AIR-1115. Numbered 0108 Person name check storage (ADR 0296): refusals (version 106, missing contract, trigger or predecessor, taken names, repeat), two empty STRICT tables and their constraints, no downgrade. Assignment is not an apply GO."
   },
   "migration-0107-enrichment-signal-pending.mjs": {
    "suite": "core",
