@@ -1,6 +1,7 @@
 // AIR-1130: the Watchlist datasets (watchlist, watchlist_adds) of analytics_query through the REAL built Worker, over the full migration chain (sqlite D1 stand-in that throws on any write). Synthetic data only.
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import {spawnSync} from 'node:child_process';
 import * as L from './prediction-p17e-bundle-lib.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import * as Store from '../src/event-record-store.js';
@@ -103,6 +104,23 @@ assert.deepEqual(await films('watchlist_adds',[{field:'stillListed',op:'eq',valu
 
 // The accuracy metrics need an actual rating.
 for(const op of ['mae','calibration'])assert.equal((await call({dataset:'watchlist',metrics:[{op}]})).structuredContent.error,'invalid_arguments');
+
+// The history's check of the current run searches the slot, not the whole run.
+const historySql=wrapped.texts.find(text=>text.includes('CROSS JOIN airing_history'));
+const plan=spawnSync('sqlite3',[file,'EXPLAIN QUERY PLAN '+historySql],{encoding:'utf8'});
+assert.match(plan.stdout,/published_epg_show_by_generation \(programme_run_id=\? AND start_ms=\?\)/,plan.stdout+plan.stderr);
+
+// A retired Film id in an add reference and in the history counts for the survivor.
+L.film(file,F(8),[['letterboxd','lid8']]);
+sqlite(file,`INSERT INTO film_redirect (from_id,to_film_id,at) VALUES (${q(F(8))},${q(F(5))},${q(AT)});`+slot('history',8,'r',-20));
+await event('2026-04-10',[8]);
+const merged=await query('watchlist',{filters:[{field:'filmId',op:'eq',value:F(5)}],groupBy:['addedDate','lastAiredDate']});
+assert.deepEqual(merged.groups.map(group=>group.key),[{addedDate:'2026-04-10',lastAiredDate:day(-20)}]);
+
+// Without a current run a Film with no retained airing is unknown, not "not shown"; the history still answers for the others.
+sqlite(file,"UPDATE published_epg_authority SET cutover='held' WHERE id=1;");
+const noRun=await query('watchlist',{groupBy:['aired']});
+assert.deepEqual([by(noRun,'aired'),noRun.unknown.groupBy,noRun.coverage.airing.currentRun],[{yes:2},{aired:3},false]);
 
 // Without the history table (0106 not applied) every airing fact is unknown, never "not shown".
 sqlite(file,'DROP TABLE airing_history;');
