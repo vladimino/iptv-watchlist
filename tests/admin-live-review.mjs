@@ -105,6 +105,31 @@ sqlite(file, "INSERT INTO published_epg_member (programme_run_id,kind,ordinal,fi
 const again = await card();
 assert.equal(again.item.storedId, 'heatlid', 'the existing owner entry is reused');
 assert.equal((await post('tmdb_949', {...command, requestId: 'req-6'})).status, 404, 'a second entry under the programme key is refused');
+// ---- removing a variant the owner added: only that one, from the card, the stored entry and the `film_alias` row ---------------------------------------------------------------------------
+const variantRows = async value => Number((await db.prepare(`SELECT COUNT(*) AS n FROM film_alias WHERE kind='owner_title' AND value='${value}'`).first()).n);
+let now = (await card()).item;
+const added = await post('heatlid', {filmId: now.id, requestId: 'req-add', mode: 'manual', effect: 'add_alias', value: 'Опечтка', expectedVersion: now.titleReview.version});
+assert.equal(added.status, 200, JSON.stringify(added.body));
+assert.equal(await variantRows('Опечтка'), 1);
+now = (await card()).item;
+const drop = (requestId, value, version) => post('heatlid', {filmId: now.id, requestId, mode: 'alias', effect: 'remove_alias', value, expectedVersion: version});
+const automatic = await drop('req-auto', 'Heat', now.titleReview.version);
+assert.deepEqual([automatic.status, automatic.body.reason], [400, 'not_owner_variant'], 'an automatic title is not removed here');
+const removed = await drop('req-del', 'Опечтка', now.titleReview.version);
+assert.equal(removed.status, 200, JSON.stringify(removed.body));
+assert.equal(removed.body.changed, true);
+assert.equal(await variantRows('Опечтка'), 0, 'catalogue search and the Film page read this row');
+now = (await card()).item;
+assert.equal(now.preferred, 'Жара', 'the title is untouched');
+assert.equal(now.titleReview.options.some(option => option.value === 'Опечтка'), false);
+assert.equal(now.titleReview.reviews.at(-1).effect, 'alias_removed');
+assert.equal((await drop('req-del', 'Опечтка', 'old')).body.idempotent, true, 'the same command repeated is one removal');
+
+// ---- two owner entries of one Film: no key is chosen, and the card says that a repeat does not help ---------------------------------------------------------------------------------
+sqlite(file, "INSERT INTO owner_review_entry (kind,source_key,payload_json,identity_link,identity_state,generation) SELECT kind,'tmdb_949',payload_json,identity_link,identity_state,generation FROM owner_review_entry WHERE source_key='heatlid'");
+assert.equal((await card()).reason, 'two_owner_entries');
+sqlite(file, "DELETE FROM owner_review_entry WHERE source_key='tmdb_949'");
+
 sqlite(file, "UPDATE published_epg_authority SET cutover='held' WHERE id=1");
 const held = await post('heatlid', {...command, requestId: 'req-7'});
 assert.equal(held.status, 503);

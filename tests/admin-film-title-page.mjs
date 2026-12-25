@@ -438,12 +438,45 @@ for (const [answer, effect] of [[reply(409, {reason: 'version_conflict'}), 'prom
   assert.doesNotMatch(chips(), /data-title-variant="Аферистка"/);
   type(alias(), 'Черновик');
   const chip = $('[data-title-variant]');
-  form().fire('click', {target: {closest: () => chip}});
+  form().fire('click', {target: {closest: selector => selector === '[data-title-variant]' ? chip : null}});
   assert.deepEqual([title().value, alias().value, posts.length], ['Мошенница', 'Черновик', 0]);
   respond = saved();
   press();
   await tick();
   assert.deepEqual([posts[0].body.effect, posts[0].body.value], ['promote', 'Мошенница']);
+}
+
+// «×» stands only on a variant the owner added. It sends one removal, keeps the drafts, and an unknown outcome repeats the same command.
+{
+  await reset();
+  cards['film:a'] = card('film:a', {title: 'Аферистка'});
+  cards['film:a'].review.item.titleReview.options = [{value: 'Опечтка', provenance: {source: 'owner', authority: 'owner', added: 'alias'}}, {value: 'Словарное', provenance: {source: 'dictionary'}}];
+  draw('film:a');
+  const chips = () => $('[data-title-variants]').innerHTML;
+  assert.deepEqual([...chips().matchAll(/data-title-remove="([^"]*)"/g)].map(found => found[1]), ['Опечтка']);
+  assert.match(chips(), /aria-label="Удалить вариант «Опечтка»"/);
+  const cross = {getAttribute: () => 'Опечтка'};
+  const remove = () => form().fire('click', {target: {closest: selector => selector === '[data-title-remove]' ? cross : null}});
+  type(title(), 'Черновик');
+  respond = () => null;
+  remove();
+  await tick();
+  assert.deepEqual([posts[0].body.effect, posts[0].body.mode, posts[0].body.value], ['remove_alias', 'alias', 'Опечтка']);
+  assert.match(result(), /Неизвестно, удалился ли вариант/);
+  respond = () => { cards['film:a'] = card('film:a', {title: 'Аферистка', version: 'v2'}); return reply(200, {ok: true, changed: true}); };
+  remove();
+  await tick();
+  assert.deepEqual(posts[1].body, posts[0].body);
+  assert.deepEqual([result(), title().value, form().dataset.version], ['Вариант удалён: Опечтка', 'Черновик', 'v2']);
+  assert.doesNotMatch(chips(), /Опечтка/);
+}
+
+// A card without a form says why: two saved records do not go away by repeating.
+{
+  const closed = reason => context.adminTitleClosed({filmId: 'film:a', review: {state: 'unavailable', reason}});
+  assert.match(closed('two_owner_entries'), /две твои сохранённые записи.*Повтор не поможет.*<code>film:a<\/code>/);
+  assert.match(closed('ambiguous_review_subject'), /двумя ключами.*Повтор не поможет/);
+  assert.match(closed('snapshot_unavailable'), /повторите позже/);
 }
 
 // The journal is one closed block and shows Madrid time.

@@ -478,6 +478,9 @@ writeAtomic('dist/server/index.js',[
   'const {declaredLanguage}=LocalizationResolution;\n'+
   'const {openPersonGate,readCanonicalPerson}=CanonicalPersonReader;\n'+
   'const {PERSON_FILM_ID_SQL,readAllPersonFilms,readPersonFilmsByYear}=PersonFilmographyReader;\n'+
+  'const {listAnticipated}=FilmAnticipation;\n'+
+  'const {compareFilmSearchText,genreKey,genresOf:genreNamesOf,startedFilmsStatement}=FilmSearchReader;\n'+
+  'const {normalizeFilmSearchText}=FilmSearch;\n'+
   'const {displayTitles:canonicalDisplayTitles,resolveRedirects,canonicalReaderMode}=CanonicalReadModel;\n'+
   'const {listStartedIds,readAuthority:readStartedAuthority}=StartedD1;\n'+
   'const {personFaultReason,resolvePersonInput}=PersonSearchReader;\n'+

@@ -278,6 +278,20 @@ const moved = plain([...(await Live.readAdminLiveNameFacts(env, [B, 'person:acto
 assert.deepEqual(moved.map(([, item]) => [item.state, item.to]), [['found', undefined], ['redirected', B], ['not_found', undefined]], 'a merge between two reads is typed');
 assert.equal(access.stats.written, 0, 'every read above wrote nothing');
 
+// ---- AsFNr3Zs: an old owner-review name never overrides the name saved on the Person card ----
+exec(file, `UPDATE owner_review_entry SET payload_json=${q(JSON.stringify({...reviews.people[A], ...ownerEntry('Старая Запись')}))} WHERE kind='person' AND source_key=${q(A)};`);
+const [carded] = plain(await Live.readAdminLivePeople(env, [A])).items;
+assert.equal(carded.preferred, 'Анна Владельца');
+assert.deepEqual([carded.name.value, carded.name.tier, carded.localization.value], ['Анна Владельца', 'owner', 'Анна Владельца']);
+assert.ok(carded.aliases.some(alias => (alias.value ?? alias) === 'Anna Review Alias'), 'the stored review variants stay searchable');
+// The programme route overlays the stored reviews first and paints the canonical cast after, so the card name is what GET /api/programme answers.
+const route = {films: [{id: 'heat', actors: [{id: A.slice(7), name: 'Программное Имя'}], directors: []}]};
+context.__data = route;context.__env = env;
+context.__store = {contractVersion: 1, people: {['person:' + A.slice(7)]: ownerEntry('Старая Запись')}};
+await vm.runInContext('(async()=>{overlaySurfacePeople(__data,__store);await applyEmbeddedCast(__env,__data);})()', context);
+assert.equal(route.films[0].actors.find(person => person.id === A.slice(7)).name, 'Анна Владельца');
+exec(file, `UPDATE owner_review_entry SET payload_json=${q(JSON.stringify(reviews.people[A]))} WHERE kind='person' AND source_key=${q(A)};`);
+
 // ---- unreadable and held facts are typed, never zero ----
 exec(file, 'ALTER TABLE catalog_enrichment_state RENAME TO catalog_enrichment_state_x;');
 const partial = plain(await Live.readAdminLiveFilms(env, programme));

@@ -128,14 +128,16 @@ function resolveEntries(kind,list,links,entries,inputs,policy){
  const candidates=ownerCandidatesFromEntries(entries);
  const out=new Map();
  for(const id of list){
-  const owned=links.get(id).flatMap(link=>candidates.get(link)||[]);
+  const input=inputs.get(id);
+  let owned=links.get(id).flatMap(link=>candidates.get(link)||[]);
+  // Person: the latest owner choice wins. A name saved on the card (owner dimension) retires every stored review that is not newer than it. Film values are unchanged.
+  if(kind==='person'&&input.owner)owned=owned.filter(item=>Date.parse(item.at)>Date.parse(input.owner.at));
   const distinct=[...new Set(owned.map(item=>item.value))];
   if(distinct.length>1){
    // Conflicting owner values on one entity: no value is chosen and no lower tier replaces them; the conflict is the visible outcome.
    out.set(id,{value:null,tier:'owner_conflict',source:null,held:[],rejected:[],ownerConflict:owned.map(item=>({value:item.value,sourceKey:item.sourceKey,link:item.link,at:item.at}))});
    continue;
   }
-  const input=inputs.get(id);
   if(owned.length)input.owner={value:owned[0].value,at:owned.map(item=>item.at).filter(Boolean).sort().at(-1)??null};
   const value=kind==='film'?resolveFilmTitle(input,policy):resolveLocalization(input);
   out.set(id,{value:value.value,tier:value.tier,source:value.source,held:value.held,rejected:value.rejected});

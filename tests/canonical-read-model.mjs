@@ -124,6 +124,12 @@ const run=(file,sql)=>sqlite(file,sql);
  assert.deepEqual(tiers('film:tmdb:4'),['none',null],'an unlinked owner entry belongs to no film');
  const people=await readPersons(e,['person:actor/a']);
  assert.deepEqual([people.items.get('person:actor/a').name.tier,people.items.get('person:actor/a').name.value],['owner','Актёр владельца']);
+ // The latest owner choice wins: a name saved on the Person card retires an older stored review, and never a newer one.
+ const card=at=>run(file,`INSERT OR REPLACE INTO person_dimension (person_id,dimension,status,source,value,authority,updated_at) VALUES ('person:actor/a','localization','reviewed','owner','Из карточки','owner','${at}')`);
+ const shown=async()=>(await readPersons(e,['person:actor/a'])).items.get('person:actor/a').name.value;
+ card('2026-11-06T10:00:00.000Z');assert.equal(await shown(),'Актёр владельца','a review newer than the card keeps winning');
+ card(AT);assert.equal(await shown(),'Из карточки','the same moment: the card');
+ card('2026-11-08T10:00:00.000Z');assert.equal(await shown(),'Из карточки','a newer card name wins');
  // Without the owner domain the precedence cannot be proven: fail closed.
  run(file,'DROP INDEX owner_review_entry_identity;DROP TABLE owner_review_entry');
  await assert.rejects(()=>readFilms(e,['film:tmdb:1']),code('canonical_read_owner_unavailable'));
