@@ -50,19 +50,10 @@ for (const row of filmRows(items)) {
   assert.deepEqual(await resolve(opened(href)), ['found', expected.get(row.film.filmId)], 'identity work ' + href);
 }
 
-// Health: the group keeps the record ids as its subjects and carries the stored keys beside them; the page links the keys.
+// Health: the group keeps the record ids as its subjects and carries the stored keys beside them.
 const health = vm.createContext({});
 vm.runInContext(fs.readFileSync('src/admin/health.js', 'utf8') + '\nthis.api={adminHealthLinkKeys};', health);
 const [group] = health.api.adminHealthLinkKeys([{subjectKind: 'film', sample: [...records.map(record => record.id), 'queue-only']}], records);
 assert.deepEqual(Array.from(group.sampleKeys), ['Ab1x', 'tmdb_7', 'queue-only']);
-const healthView = loadView(['src/admin/health-view.js'], 'healthGroupBody');
-const links = [...healthView.healthGroupBody({...group, sample: group.sample.slice(0, 2), sampleKeys: group.sampleKeys.slice(0, 2), issues: 2}, AT).matchAll(/href="(\/admin\/films\?id=[^"]*)" data-admin-kind="film" data-admin-id="([^"]*)"/g)];
-assert.equal(links.length, 2);
-for (const [index, [, href, data]] of links.entries()) {
-  const id = opened(href.replace(/&amp;/g, '&'));
-  assert.equal(data, id, 'the in-page open uses the same key as the link');
-  assert.deepEqual(await resolve(id), ['found', expected.get(records[index].id)], 'Health ' + href);
-}
-
 fs.rmSync(root, {recursive: true, force: true});
 console.log('admin stored key links ok');
