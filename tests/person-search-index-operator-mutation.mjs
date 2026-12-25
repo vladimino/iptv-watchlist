@@ -48,6 +48,7 @@ const MUTANTS = [
   ['a pass of this code that ended is revived', "if (!pass.pinsStable && pass.hard.schemaDigest === undefined && ", "if (!pass.pinsStable && "],
   ['an end that no version move explains is revived', "context.schemaVersion > pass.hard.schemaVersion && pinsHold", "pinsHold"],
   ['a kept pass does not move to the newer pins', "if (pass.pinsStable) pass.hard = hardPins(current);", ""],
+  ['the opening batch does not assert the definitions', "        db.prepare(fenced.assertSql(schema.condition)).bind(...schema.params),\n", ""],
   ['the checkpoint write is unconditional', "onlyIf: etag ? {etagMatches: etag} : {etagDoesNotMatch: '*'}", "onlyIf: {}"],
   ['strays are not counted', "const strayCount = async db => Number((await one(db, STRAYS_SQL)).n);", "const strayCount = async () => 0;"],
   ['the gate assumes a complete walk', "const complete = !!pass.completedAt && pendingCount(pass) === 0;", "const complete = true;"],

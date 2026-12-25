@@ -9,7 +9,7 @@
 //                count, record count, sum of the Person revisions, sum of the member records' revisions). Writers may run: at the end every fingerprint is recomputed in one query, only moved ranges are walked
 //                again and their counts REPLACED, until none moved. Only a change of a hard pin (authority, Film/Person gate, the schema the verdicts depend on, builder version, marker) ends the pass.
 //                The schema pin is not the global version (src/person-search-schema-pin.js): an unrelated migration leaves the pass running.
-//   open_marker  confirmGo, requestId, the expect pins and the passId of a complete clean pass at most 60 minutes old. It settles again (at most 20 walks), then ONE batch asserts the hard pins, the global
+//   open_marker  confirmGo, requestId, the expect pins and the passId of a complete clean pass at most 60 minutes old. It settles again (at most 20 walks), then ONE batch asserts the hard pins (the schema by its definitions), the global
 //                count and revision sums of that last fingerprint read and the structure of the index, and opens.
 // Why the fingerprints are enough (the member records' sum is needed): every writer of a name input or membership bumps, in its own batch, the revision of the holder Person or of one of its member records (some bump only the record), and it
 // keeps the unit of the holder exact in that same batch (S2).
@@ -20,7 +20,7 @@ import {fenced} from './canonical-mutations.js';
 import {personSearchIndexSchemaState} from './person-search-index-writer.js';
 import {PERSON_SEARCH_BUILDER_VERSION} from './domain/person-search-index.js';
 import {evaluatePersonSearchActivationGate, planPersonSearchBackfillPage, readPersonSearchMarker} from './person-search-index-reconciler.js';
-import {personSearchSchemaMoveIsUnrelated, readPersonSearchSchemaPin} from './person-search-schema-pin.js';
+import {personSearchSchemaAssertion, personSearchSchemaMoveIsUnrelated, readPersonSearchSchemaPin} from './person-search-schema-pin.js';
 import {PERSON_SEARCH_MIGRATIONS} from './person-search-migrations.js';
 
 export const PERSON_SEARCH_OPERATOR_MODES = Object.freeze(['status', 'dry_run', 'apply', 'parity', 'open_marker']);
@@ -324,9 +324,11 @@ async function openMarker(env, db, context, args, {now, migrations}) {
     const settledVerdict = personSearchPassVerdict(pass);
     if (!settledVerdict.ok) return refuse(409, mode, 'gate_refused', {gate: settledVerdict.reasons, writes: 0});
     const [persons, records, revisions] = [0, 1, 2].map(i => read.prints.reduce((n, print) => n + print[i], 0));
+    const schema = personSearchSchemaAssertion(context.schemaPin);
     try {
       await db.batch([
         ...pinStatements(db, args, context),
+        db.prepare(fenced.assertSql(schema.condition)).bind(...schema.params),
         db.prepare(fenced.assertSql("(SELECT COUNT(*) FROM person)=? AND (SELECT COUNT(*) FROM person_record)=? AND (SELECT COALESCE(SUM(revision),0) FROM canonical_revision WHERE kind='person')=?")).bind(persons, records, revisions),
         ...Object.values(BROKEN).map(condition => db.prepare(fenced.assertSql('NOT ' + condition)).bind()),
         db.prepare("UPDATE person_search_state SET state='open' WHERE id=1 AND state='closed'").bind(),

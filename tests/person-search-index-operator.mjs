@@ -10,8 +10,8 @@ import * as Store from '../src/canonical-person-store.js';
 import {planPersonSearchBackfillPage} from '../src/person-search-index-reconciler.js';
 import {personSearchResponse} from '../src/person-search-reader.js';
 import {personSearchIndexOperator, PERSON_SEARCH_PASS_PREFIX, PERSON_SEARCH_PASS_RANGES_MAX} from '../src/person-search-index-operator.js';
-import {PERSON_SEARCH_MIGRATIONS, personSearchMigrationTargets} from '../src/person-search-migrations.js';
-import {PERSON_SEARCH_PINNED_TABLES} from '../src/person-search-schema-pin.js';
+import {PERSON_SEARCH_MIGRATIONS, personSearchMigrationTargets, readPersonSearchMigrations} from '../src/person-search-migrations.js';
+import {PERSON_SEARCH_PINNED_TABLES, personSearchSqlTargets, personSearchSqlTokens, personSearchTableKey, readPersonSearchSchemaPin} from '../src/person-search-schema-pin.js';
 
 globalThis.fetch = () => { throw new Error('network is forbidden'); };
 console.log = () => {};
@@ -646,10 +646,64 @@ const rewrite = (env, key, change) => { const object = env.BUCKET.objects.get(ke
   await applyAll(env);
   const clean = await fullPass(env);
   assert.equal((await open(env, clean.body.passId)).body.marker, 'open');
-  const read = new Set(seen.flatMap(text => [...text.matchAll(/\b(?:FROM|JOIN|UPDATE|INTO)\s+([a-z_]+)/g)].map(match => match[1])));
+  // Any identifier that names a stored table or view counts, however it is joined or quoted.
+  const tables = new Set(rows(file, "SELECT name FROM sqlite_master WHERE type IN ('table','view')").map(item => item.name.toLowerCase()));
+  const named = text => personSearchSqlTokens(text).map(token => token.word ?? token.name).filter(name => tables.has(name));
+  assert.deepEqual(named('SELECT 1 FROM person p, "film_person_credit" c, main . [person_alias] a'), ['person', 'film_person_credit', 'person_alias']);
+  const read = new Set(seen.flatMap(named));
   // film_person_cas is the write-only table of the batch assertions; schema_contract is the version this pin replaces.
-  for (const other of ['json_each', 'pragma_table_info', 'sqlite_master', 'schema_contract', 'film_person_cas', 'r']) read.delete(other);
+  for (const other of ['schema_contract', 'film_person_cas']) read.delete(other);
   assert.deepEqual([...read].filter(table => !PERSON_SEARCH_PINNED_TABLES.includes(table)), []);
+}
+
+// ---- 17. reading SQL: every spelling of a written table; what cannot be read ends a pass; cascades; duplicate numbers ----
+{
+  for (const [sql, table] of [
+    ['DELETE FROM"person";', 'person'], ['INSERT INTO[person_record] (record_id) VALUES (1)', 'person_record'], ['UPDATE`person` SET id=id', 'person'], ['UPDATE OR IGNORE"person" SET id=id', 'person'],
+    ['UPDATE main . person SET id=id', 'person'], ['UPDATE "main"."person" SET id=id', 'person'], ['ALTER TABLE"person" ADD COLUMN x', 'person'], ['DELETE/* c */FROM/**/person', 'person'],
+    ['DELETE -- c\n FROM\n-- d\nperson', 'person'], ['INSERT OR REPLACE INTO person VALUES (1)', 'person'], ["DELETE FROM 'Person'", 'person'], ['REPLACE INTO"person_dimension" VALUES (1)', 'person_dimension'],
+    ['CREATE TABLE IF NOT EXISTS[person] (id)', 'person'], ['ALTER TABLE x RENAME TO"person"', 'person'], ['CREATE INDEX i ON"person"(id)', 'person'],
+    ['CREATE TRIGGER t AFTER INSERT ON x BEGIN DELETE FROM"person"; END', 'person'],
+  ]) {
+    assert.ok(personSearchSqlTargets(sql).targets.includes(table), sql);
+    assert.ok(personSearchMigrationTargets(sql).targets.includes(personSearchTableKey(table)), sql);
+  }
+  assert.deepEqual(personSearchSqlTargets("SELECT 'DELETE FROM person', replace(a,'x','y') -- UPDATE person\n/* DELETE FROM person */").writes, []);
+  assert.deepEqual(personSearchSqlTargets('CREATE TRIGGER t BEFORE UPDATE OF id ON x BEGIN INSERT INTO y VALUES (1) ON CONFLICT(a) DO UPDATE SET a=1; END').writes, ['y']);
+  for (const sql of ["DELETE FROM 'person", 'UPDATE /* open', 'DELETE FROM (person)', 'INSERT INTO ;']) assert.deepEqual(personSearchMigrationTargets(sql), {targets: null, drops: true}, sql);
+  assert.deepEqual(Object.entries(PERSON_SEARCH_MIGRATIONS).filter(([, item]) => !item.targets), [], 'every numbered migration is read');
+
+  const directory = fs.mkdtempSync((process.env.TMPDIR || '/tmp') + '/person-search-migrations-');
+  const write2 = (name, sql) => fs.writeFileSync(directory + '/' + name, sql);
+  write2('0001_a.sql', 'DELETE FROM person'); write2('0001_b.sql', 'DROP INDEX i; DELETE FROM other'); write2('0002_a.sql', "DELETE FROM 'x"); write2('0002_b.sql', 'SELECT 1');
+  const merged = readPersonSearchMigrations(new URL('file://' + directory + '/'));
+  assert.deepEqual([merged[1].targets, merged[1].drops, merged[2].targets], [['person', 'other'].map(personSearchTableKey).sort(), true, null]);
+  fs.rmSync(directory, {recursive: true, force: true});
+
+  const namesOf = async sql => { const file = copy(v104); exec(file, sql); return (await readPersonSearchSchemaPin(d1Standin(file))).names; };
+  const chain = await namesOf('CREATE TABLE grand (id TEXT PRIMARY KEY); CREATE TABLE parent (id TEXT PRIMARY KEY, g TEXT REFERENCES grand(id) ON UPDATE NO ACTION ON DELETE CASCADE);' +
+    'CREATE TABLE late (id TEXT PRIMARY KEY); CREATE TABLE plain (id TEXT PRIMARY KEY);' +
+    'ALTER TABLE person_dimension ADD COLUMN p TEXT REFERENCES parent(id) ON DELETE SET NULL; ALTER TABLE person_record_alias ADD COLUMN l TEXT REFERENCES"late"(id) MATCH FULL ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED;' +
+    'ALTER TABLE person_record ADD COLUMN n TEXT REFERENCES plain(id) ON DELETE NO ACTION');
+  assert.deepEqual(['grand', 'parent', 'late', 'plain'].map(name => chain.has(name)), [true, true, true, false]);
+  // tbl_name keeps the spelling of its statement
+  const cased = copy(v104), pinOf = async () => (await readPersonSearchSchemaPin(d1Standin(cased))).digest;
+  const before = await pinOf();
+  exec(cased, 'CREATE INDEX cased_probe ON PERSON_DIMENSION (updated_at)');
+  assert.notEqual(await pinOf(), before);
+  assert.ok((await namesOf('CREATE TABLE probe (id TEXT); CREATE TRIGGER probe_writes AFTER INSERT ON PROBE BEGIN DELETE FROM"Person_Dimension" WHERE 0; END')).has('probe'));
+}
+
+// ---- 18. a definition that changes between the pins of open_marker and its batch rolls the batch back ----
+for (const sql of ['CREATE TRIGGER probe_late AFTER UPDATE ON person_dimension BEGIN SELECT 1; END', 'DROP INDEX person_record_by_person', 'CREATE TABLE probe (id TEXT); CREATE TRIGGER probe_late AFTER INSERT ON probe BEGIN DELETE FROM person_localization_source; END']) {
+  const file = copy(v104);
+  let armed = false;
+  const env = envOf(file, {onBatch: statements => { if (armed && !/^\s*SELECT/i.test(statements[0].text)) { armed = false; exec(file, sql); } }});
+  const clean = await fullPass(env);
+  const args = await write(env, {mode: 'open_marker', passId: clean.body.passId});
+  armed = true;
+  const out = await run(env, args);
+  assert.deepEqual([out.body.reason, marker(file)], ['pins_moved_since_pass', 'closed'], sql);
 }
 
 process.stdout.write('person-search-index-operator: ok\n');
