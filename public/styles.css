@@ -138,6 +138,9 @@ html.film-screen .status-footer,html.events-screen .status-footer{margin-top:28p
 .film-mine strong{color:var(--lime)}
 .film-forecast strong{color:var(--blue)}
 .film-mine p,.film-forecast p{margin:2px 0 0;font-size:12px;color:var(--muted)}
+/* Nothing to show is one quiet line under its label, never a placeholder number; two empty facts share the card evenly. */
+.film-score-card>.is-empty>.film-missing{margin-top:8px;font-size:14px;line-height:20px}.film-score-card>.is-empty>.film-missing::first-letter{text-transform:uppercase}
+.film-score-card:has(>.film-mine.is-empty+.film-forecast.is-empty){grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
 .film-forecast{grid-column:2 / -1;border-left:1px solid var(--line);padding-left:12px}
 .film-forecast .film-forecast-head{margin:0;font-size:11px;color:var(--blue)}
 .film-forecast:has(+.film-evidence){grid-column:auto}
