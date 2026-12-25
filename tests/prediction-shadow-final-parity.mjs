@@ -226,4 +226,5 @@ assert.equal((await serving(db)).keyScheme, 'film_id');
 console.log('prediction shadow final parity: ok');
 // ---- P11a W5: the built Worker on this fenced and flipped world. --------------------------------------------------------------------------------------------------------------------------------
 const {runtimeEndToEnd}=await import('./film-prediction-runtime-e2e-lib.mjs');
-await runtimeEndToEnd({file:world.file,db:world.db,profileHash:PROFILE});
+const {consumersAfterFlip}=await import('./film-prediction-runtime-consumers-lib.mjs');
+await runtimeEndToEnd({file:world.file,db:world.db,profileHash:PROFILE,after:consumersAfterFlip});

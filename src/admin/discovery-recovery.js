@@ -888,6 +888,8 @@ function peQueuePresent(queue,filmId){
 }
 async function peReconcileQueue(env,filmId){
  const id=String(filmId);
+ // ADR 0245: a retired queue document offers no Film to anyone and migration 0109 refuses its write, so there is nothing to reconcile.
+ try{if(await predictionQueueRetired(env))return {outcome:'absent'};}catch{return {outcome:'unknown'};}
  let head=null;
  try{head=await readQueueHead(env);}catch{return {outcome:'unknown'};}
  if(!head?.current)return {outcome:'absent'};
