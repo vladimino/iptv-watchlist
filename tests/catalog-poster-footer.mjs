@@ -71,37 +71,33 @@ for(const [name,spec,[state,code]] of CASES){
 
 // Client: both footer renderers give the same six rows and copy; the new row is in all three markups.
 const html=fs.readFileSync('public/index.html','utf8'),inject=fs.readFileSync('public/status-footer.js','utf8'),app=fs.readFileSync('public/app.js','utf8');
-for(const [name,text] of [['index.html',html],['status-footer.js',inject]])assert.match(text,/<div data-integration="posters"[^>]*><dt>Постеры<\/dt><dd id="integration-posters">/,name+': the Постеры row');
 for(const [name,text] of [['app.js',app],['status-footer.js',inject]]){
- assert.match(text,/\['integration-posters','posters'\]/,name);
- for(const code of ['poster_idle','poster_hydrated','poster_retry_scheduled','poster_overdue','poster_stalled','poster_lost','poster_failed'])assert.match(text,new RegExp(code+':'),name+' '+code);
+ assert.match(text,/key:'posters',name:'Постеры',ids:\['posters'\]/,name);
+ for(const code of ['poster_overdue','poster_stalled','poster_lost','poster_failed'])assert.match(text,new RegExp(code+':'),name+' '+code);
 }
 const unwrapped=inject.replace(/^\(\(\) => \{/m,'').replace(/\}\)\(\);\s*$/,''),appJs=app.replace(/init\(\);\s*$/,'');
-const line=(source,file)=>{
+const cardOf=(sources,file)=>{
  const context=vm.createContext({Date,Intl,URL,Set,Map,document:{querySelector:()=>null,body:null,addEventListener(){}},setInterval(){}});
  vm.runInContext(file,context);
- context.input={generatedAt:'2026-11-17T10:00:00Z',integrations:{aggregate:'attention',sources:[source]}};
- return vm.runInContext('footerStatusText(input)',context).integrations.posters;
+ context.input={state:{integrations:{sources},schedule:{posters:'2026-11-22T03:24:00.000Z'}}};
+ return JSON.parse(vm.runInContext("JSON.stringify(footerView(input,Date.parse('2026-11-17T10:00:00Z')).cards[0]??null)",context));
 };
 const stateless={id:'posters',role:'source',lastSuccessAt:null,lastFailureAt:null,freshnessAt:null,nextAttemptAt:null,lastWeek:null};
 const expectations=[
- [{state:'healthy',code:'poster_idle',lastSuccessAt:'2026-11-15T03:24:00.000Z',freshnessAt:'2026-11-15T03:24:00.000Z',lastWeek:{checked:5,hydrated:0,noPoster:3,pending:0},nextAttemptAt:'2026-11-22T03:24:00.000Z'},/^работает/,/проверено 5 · новых постеров 0 · без постера 3 · ждут 0/],
- [{state:'waiting',code:'poster_retry_scheduled',nextAttemptAt:'2026-11-17T12:00:00.000Z'},/^ожидает · повторная попытка запланирована/,/следующая попытка/],
- [{state:'degraded',code:'poster_overdue'},/^требует внимания · еженедельная проверка не выполнена вовремя/,/./],
- [{state:'degraded',code:'poster_stalled'},/зависла или отчёт не доставлен/,/./],
- [{state:'degraded',code:'poster_lost'},/пропали/,/./],
- [{state:'failed',code:'poster_failed'},/^сбой · проверка постеров не удалась/,/./],
- [{state:'unknown',code:'no_data'},/^нет данных$/,/^нет данных$/],
+ [{state:'healthy',code:'poster_idle',lastSuccessAt:'2026-11-15T03:24:00.000Z',lastWeek:{checked:5,hydrated:0,noPoster:3,pending:0}},'ok',/^$/,'очередь пуста','15 нояб'],
+ [{state:'waiting',code:'poster_retry_scheduled',lastWeek:{pending:4}},'ok',/^$/,'ждут 4',null],
+ [{state:'degraded',code:'poster_overdue'},'warn',/еженедельная проверка не выполнена вовремя/,'',null],
+ [{state:'degraded',code:'poster_stalled'},'warn',/зависла или отчёт не доставлен/,'',null],
+ [{state:'degraded',code:'poster_lost'},'warn',/пропали/,'',null],
+ [{state:'failed',code:'poster_failed'},'fail',/проверка постеров не удалась/,'',null],
+ [{state:'unknown',code:'no_data'},'warn',/^нет данных$/,'',null],
 ];
-for(const [source,first,second] of expectations){
- const a=line({...stateless,...source},appJs),b=line({...stateless,...source},unwrapped);
- assert.equal(a,b,'the two footer renderers agree for '+source.code);assert.match(a,first);assert.match(a,second);
+for(const [source,level,problem,left,last] of expectations){
+ const a=cardOf([{...stateless,...source}],appJs),b=cardOf([{...stateless,...source}],unwrapped);
+ assert.deepEqual(a,b,'the two footer renderers agree for '+source.code);
+ assert.equal(a.level,level,source.code);assert.match(a.problem,problem);assert.equal(a.left,left,source.code);assert.equal(a.last,last,source.code);
 }
-{
- const context=vm.createContext({Date,Intl,URL,Set,Map});vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+app.replace(/init\(\);\s*$/,''),context);
- context.input={generatedAt:'2026-11-17T10:00:00Z',integrations:{aggregate:'healthy',sources:[]}};
- assert.equal(vm.runInContext('footerStatusText(input)',context).integrations.posters,'','an older server without the source hides the row rather than inventing one');
-}
+assert.equal(cardOf([],appJs),null,'an older server without the source draws no card rather than inventing one');
 
 // Events: card, filter and detail for completed, deferred and failed; nothing stored reaches the page as markup.
 const ctx=vm.createContext({Date,Intl,URL,Set,Map});vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+fs.readFileSync('public/return-home.js','utf8')+app.replace(/init\(\);\s*$/,''),ctx);

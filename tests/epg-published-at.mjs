@@ -222,9 +222,8 @@ assert.equal(node.textContent,'Обновлено '+stamp(DONE));
 vm.runInContext('report={updatedAt:'+JSON.stringify(SCAN)+',window:report.window,stats:report.stats};updateProgrammeStatus();',ui);
 assert.equal(node.textContent,'Обновлено — нет данных');
 
-const footerUi=ui.footerStatusText({integrations:{sources:[{id:'epg',state:'healthy',code:'ok',lastSuccessAt:DONE}]},epgTmdb:{}});
-assert.equal(footerUi.epgUpdated,stamp(DONE));
-assert.equal(footerUi.epgSummary,stamp(DONE));
+const epgCard=source=>{ui.facts={state:{integrations:{sources:[{id:'epg',...source}]}}};ui.at=now;return JSON.parse(vm.runInContext('JSON.stringify(footerView(facts,at).cards[0])',ui));};
+assert.equal(epgCard({state:'healthy',code:'ok',lastSuccessAt:DONE}).last,ui.madridStamp(Date.parse(DONE),{hour:'2-digit',minute:'2-digit'}),'«Программа» shows the publication time');
 
 // AIR-518 header: age comes from the published completion, the window from the clock and the feed's real shows; they are separate states.
 const H=3600000,clock=Date.parse('2026-11-17T09:00:00Z');
@@ -238,10 +237,10 @@ assert.doesNotMatch(headerStatus(NEW_DONE,clock-H).coverage,/устарел/);
 // DST: 25 Oct 2026 Madrid falls back at 03:00 CEST → 02:00 CET.
 assert.equal(ui.madridStamp(Date.parse('2026-10-24T22:30:00Z')),'25 окт., 00:30');
 assert.equal(ui.madridStamp(Date.parse('2026-10-25T02:30:00Z')),'25 окт., 03:30');
-const recoveredUi=ui.footerStatusText({integrations:{sources:[{id:'epg',state:'healthy',code:'ok',lastSuccessAt:NEW_DONE,lastFailureAt:null,lastAttempt:{outcome:'recovered',code:'epg_failed'}}]},epgTmdb:{}});
-assert.equal(recoveredUi.epgSummary,ui.madridStamp(Date.parse(NEW_DONE)));
+const recoveredCard=epgCard({state:'healthy',code:'ok',lastSuccessAt:NEW_DONE,lastFailureAt:null,lastAttempt:{outcome:'recovered',code:'epg_failed'}});
+assert.deepEqual([recoveredCard.level,recoveredCard.problem],['ok','']);
 assert.equal(ui.madridStamp(Date.parse(NEW_DONE)),'16 нояб., 20:17','16.11 publication in Madrid time');
-const unprovenUi=ui.footerStatusText({integrations:{sources:[{id:'epg',state:'unknown',code:'epg_unproven',lastSuccessAt:OLD}]},epgTmdb:{}});
-assert.match(unprovenUi.integrations.epg,/не подтверждена/);
+const unproven=epgCard({state:'unknown',code:'epg_unproven',lastSuccessAt:OLD});
+assert.match(unproven.problem,/не подтверждена/);
 
 console.log('EPG publishedAt UX clock: header, footer and events share completion time; scan/start are not shown');
