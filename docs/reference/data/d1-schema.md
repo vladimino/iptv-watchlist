@@ -1271,3 +1271,15 @@ A row means "a run published at or after the start time still listed this Film i
 | `updated_at` | Time of the last write. |
 
 `person_duplicate_dismissal` holds one row per pair the owner declared different: `person_low`, `person_high` (ordered, `person_low < person_high`, together the key) and `dismissed_at`. It is a queue preference, not identity evidence.
+
+## Predictions serving marker (migration 0109, not applied)
+
+[`migrations/0109_prediction_serving_marker.sql`](../../../migrations/0109_prediction_serving_marker.sql) ([ADR 0245](../../adr/0245-d1-native-predictions-film-id-ownership-computed-selection-and-retirement-of-the-queue-document.md) decision 16) adds the one-row STRICT table `prediction_serving` and follows a complete version 108.
+
+| Column | Meaning |
+| --- | --- |
+| `key_scheme` | `legacy` (inserted) or `film_id`: which authority serves Predictions. |
+| `generation` | Moves by one with every change of `key_scheme`. |
+| `new_commits` | 1 after the first relational prediction write under `film_id`; from then `film_id` cannot be left. |
+
+Triggers: the row is permanent; the change to `film_id` needs a fenced control row with no new-authority commit; while `film_id` serves, inserts, updates and deletes of `prediction_queue`, `prediction_pointer`, `prediction_lineage` and `prediction_fingerprint` are refused. Readers: [`src/film-prediction-serving.js`](../../../src/film-prediction-serving.js). Only writer: the [cutover operator](../../runbooks/prediction-cutover-closure.md).
