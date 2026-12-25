@@ -3,7 +3,7 @@
 **Status:** Accepted
 **Decision date:** 2026-12-25
 **Selected option:** A button only; no background or bulk check; a wrong code and its marks move at once, with «Вернуть как было»
-**Approval source:** APPROVAL_LINK
+**Approval source:** [Product Owner decision, recorded on the PR](https://github.com/vladimino/iptv-watchlist/pull/2261#issuecomment-8063392810)
 **Related work:** [AIR-1121](https://trello.com/c/oZ7UmqGx)
 **Supersedes:** None. It **amends** [ADR 0255 Amendment 1](0255-historical-inferred-letterboxd-tmdb-pairs-are-accepted-by-a-versioned-rule-as-inferred-trusted-claims.md#amendment-1-accepted-air-1039-the-writer-and-the-owner-correction-have-no-tool), point 3
 **Superseded by:** None
