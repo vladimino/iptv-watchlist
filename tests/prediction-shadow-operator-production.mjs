@@ -678,5 +678,7 @@ console.log('prediction-shadow-operator-production: ok');
  assert.equal(await pin({file, operationDigest: 'a'}), first);
  assert.notEqual(await pin({}), first, 'live genres moved the pin');
  assert.notEqual(await pin({file, operationDigest: 'b'}), first, 'another operation never reuses the inputs');
+ fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('film:1', 'film:9'));
+ await assert.rejects(pin({file, operationDigest: 'b'}), {code: 'comparison_inputs_invalid'});
  assert.equal(P.parseArgs(['--commit', '--supplement', '--absorb-journal']).absorbJournal, true);
 }

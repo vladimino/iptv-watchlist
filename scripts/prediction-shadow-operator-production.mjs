@@ -306,12 +306,14 @@ export async function readComparisonInputs(db, mapping) {
 // They are kept beside the checkpoint file, for one operation digest. The completed pass must still equal the reviewed manifest.
 export async function frozenComparisonInputs(db, mapping, {file = null, operationDigest = null} = {}) {
   if (file && fs.existsSync(file)) {
-    const held = JSON.parse(fs.readFileSync(file, 'utf8'));
+    let held;
+    try { held = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { stop('comparison_inputs_invalid', file); }
+    if (!held?.inputs || held.digest !== sha256Hex(canonicalJson({operationDigest: held.operationDigest, inputs: held.inputs}))) stop('comparison_inputs_invalid', file);
     if (held.operationDigest === operationDigest) return held.inputs;
   }
   const inputs = await readComparisonInputs(db, mapping);
   if (file) {
-    fs.writeFileSync(file + '.tmp', JSON.stringify({operationDigest, inputs}));
+    fs.writeFileSync(file + '.tmp', JSON.stringify({operationDigest, inputs, digest: sha256Hex(canonicalJson({operationDigest, inputs}))}));
     fs.renameSync(file + '.tmp', file);
   }
   return inputs;
