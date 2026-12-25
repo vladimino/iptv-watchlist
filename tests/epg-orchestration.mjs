@@ -43,6 +43,9 @@ let databases=0;
 // 2. The migration: refused below a complete version 16, applied on one, writes no row, and the version never goes down.
 const chain=['0001_schema_v1','0002_generation_stage','0003_candidate_show_identity','0004_projection_state','0005_film_sync_state','0006_metadata_cache','0007_prediction_authority','0008_published_epg_authority','0009_owner_review_authority','0010_ratings_authority','0011_discovery_authority','0012_discovery_seal','0013_film_person_authority','0014_localization_source','0015_film_admission','0016_tmdb_retirement_decision'];
 const migration=fs.readFileSync('migrations/0017_epg_orchestration.sql','utf8');
+// AIR-1157 (ADR 0303): only the pause read fails; the instance must go on as running.
+const brokenPause=DB=>({prepare:sql=>{if(sql.includes('background_pause'))throw new Error('D1_ERROR: overloaded');return DB.prepare(sql);},batch:statements=>DB.batch(statements),exec:sql=>DB.exec(sql)});
+
 function database(upTo=chain.length,{apply=true}={}){
  const file=path.join(root,'e-'+(databases++)+'.sqlite');
  const db=d1Standin(file);
@@ -955,6 +958,15 @@ for(const stage of ['epg','seal']){
   assert.notEqual(ran.reason,'step_lease_held');assert.ok(h.state.calls.length>=1);
   assert.ok(h.state.calls.every(c=>c.fence&&c.fence.revision===1));
   const after=(await h.epg.readLease(h.env)).record;assert.equal(after.released,true,'the executor releases its lease after the action');
+ }
+ // AIR-1157: a failed pause read does not put a running programme to sleep.
+ {
+  const due=Date.parse('2026-11-07T16:00:00Z');
+  const h=cloudflare({pipeline:pipeline({metadataSteps:1})});
+  h.context.BackgroundPause=await import('../src/background-pause.js');
+  await h.epg.ensure(h.env,{now:due});
+  const out=await h.epg.act({...h.env,DB:brokenPause(h.env.DB)},{runKey:'2026-11-07',series:0,epoch:1,id:'epg_20261107_0',now:()=>due+1000,random:()=>0.5});
+  assert.notEqual(out.reason,'background_paused');assert.ok(h.state.calls.length>=1,'the step ran');
  }
  // (h) Review of 9cdb66a: a renewal that loses to close_admission must not let the old holder through. The mode revision moves between the
  // first read and the renewal while the holder and the release flag stay intact; an expired lease in the fallback read fails too; a

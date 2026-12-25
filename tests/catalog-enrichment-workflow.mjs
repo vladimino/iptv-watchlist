@@ -71,6 +71,14 @@ const deps=(fetchImpl,extra={})=>({tools:{},fetchImpl,clock,...extra});
  assert.equal((await W.run(w.env,{instance:'../x'},null,deps(up))).stop,'invalid_instance','an instance id has a strict shape');
 }
 
+// AIR-1157 (ADR 0303): only the pause read fails; the instance must go on as running.
+const brokenPause=DB=>({prepare:sql=>{if(sql.includes('background_pause'))throw new Error('D1_ERROR: overloaded');return DB.prepare(sql);},batch:statements=>DB.batch(statements),exec:sql=>DB.exec(sql)});
+{
+ const w=world({films:1});
+ const out=await W.run({...w.env,DB:brokenPause(w.env.DB)},{instance:'ce-00000001'},mockStep(),deps(upstream(),{budget:{...BUDGET,handoverAt:1}}));
+ assert.equal(out.stop,'handover','a failed pause read neither pauses nor retires a running instance');
+}
+
 // ---- placement: every instance is created next to D1 (AIR-816: an instance placed far from the WEUR primary drains 5-6x slower) ----
 {
  const w=world({films:1});

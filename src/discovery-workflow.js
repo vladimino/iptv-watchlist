@@ -1662,6 +1662,7 @@ async function runDiscoveryWorkflow(rawEnv,payload,step){
  // prove the successor runs the deployed version without waiting for its first checkpoint. Best effort: a refused or lost write changes nothing, and every
  // later checkpoint carries the same field. It never takes ownership: it writes only while the record already names this instance and series.
  const ownVersion=discoveryWorkerVersion(rawEnv)?{versionId:discoveryWorkerVersion(rawEnv)}:{};
+ const parks={count:0};
  try{
    if(ownVersion.versionId){
     // A fixed step name outside the numbered sequence, so every later step keeps the name it had without this step.
@@ -1675,6 +1676,8 @@ async function runDiscoveryWorkflow(rawEnv,payload,step){
     if(versionStep&&versionStep.__counted===1)tally.total+=Number(versionStep.spent)||0;
    }
    for(;;){
+    // AIR-1157 (ADR 0303): a step boundary. A paused Discovery sleeps here and then continues with the same ownership checks.
+    if(typeof BackgroundPause!=='undefined'&&!await BackgroundPause.parkWhileHeld(rawEnv,'discovery',step,parks))return {stopped:true,reason:'background_paused',chunks,instanceId:ownId};
     const gate=await doStep('owner',()=>workflowOwnerGate(env,ownId,series));
     if(!gate.owned)return {stopped:true,reason:'not_owner',chunks,instanceId:ownId};
     // Quarantine and hold are read before the plan. The plan would otherwise roll the instance over at the chunk cap or the

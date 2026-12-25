@@ -59,6 +59,8 @@ async function dashboardFacts(env,now){
    return {total:snapshot.channels.size,unclassified};
   },
   archive:async()=>({job:await dashboardFirst(env,DASHBOARD_IMPORT_SQL)}),
+  // AIR-1157 (ADR 0303): the owner's pauses, at most nine rows.
+  pause:()=>BackgroundPause.readBackgroundPause(env),
  };
  const names=Object.keys(reads),results=await Promise.all(names.map(name=>dashboardRead(reads[name])));
  return Object.fromEntries(names.map((name,i)=>[name,results[i]]));
@@ -107,6 +109,16 @@ function dashboardBuild(facts,env,now){
   monitoring,
  ];
 
+ // AIR-1157 (ADR 0303): a paused process is never green, whatever its last success says; an unread pause takes green away.
+ const pauseRead=facts.pause,pauseUnread=!!pauseRead&&!pauseRead.ok,pauseRows=pauseRead?.value?.rows??{},stoppedAll=pauseRows.all?.paused===true;
+ const held=new Set();
+ for(const tile of processes){
+  if(tile.id==='monitoring')continue;
+  const key=tile.id==='ratings'||tile.id==='watchlist'?'letterboxd':tile.id;
+  const own=pauseRows[key]?.paused===true,waits=tile.id==='people'&&paused;
+  if(stoppedAll||own||waits){held.add(tile.id);Object.assign(tile,{state:'y',value:stoppedAll?'остановлено':'на паузе'});}
+  else if(pauseUnread&&tile.state==='g')tile.state='n';
+ }
  const channels=value('channels'),archive=value('archive'),job=archive?.job??null;
  const archiveTile=!archive?dashboardTile('archive','Архив Letterboxd','n','—','не прочитан')
   :!job?dashboardTile('archive','Архив Letterboxd','n','—','импорт не запускался')
@@ -114,7 +126,7 @@ function dashboardBuild(facts,env,now){
   :job.state==='failed'?dashboardTile('archive','Архив Letterboxd','r','ошибка импорта')
   :job.state==='paused'?dashboardTile('archive','Архив Letterboxd','y','импорт на паузе')
   :dashboardTile('archive','Архив Letterboxd','g','идёт импорт');
- const pauses=[paused&&'обогащение',drain&&'Watchlist',env.MONITOR!=='on'&&'мониторинг'].filter(Boolean);
+ const pauses=[...(stoppedAll?[]:processes.filter(tile=>held.has(tile.id)).map(tile=>tile.name)),paused&&'обогащение',drain&&'Watchlist',env.MONITOR!=='on'&&'мониторинг',!stoppedAll&&pauseRows.notifications?.paused===true&&'Центр уведомлений'].filter(Boolean);
  const settingsKnown=!!control&&!!sync?.mode&&sync.health!=='unreadable'&&sync.health!=='quarantined';
  const sections=[
   {...dashboardTile('films','Фильмы','n','—','не считается'),href:'/admin/films'},
@@ -122,7 +134,7 @@ function dashboardBuild(facts,env,now){
   {...dashboardTile('limb','Лимб','n','—','не считается'),href:'/admin/limb'},
   {...(channels?dashboardTile('channels','Каналы',channels.unclassified?'y':'g',channels.unclassified?channels.unclassified+' без категории':'все с категорией','из '+channels.total):dashboardTile('channels','Каналы','n','—','не прочитаны')),href:'/admin/channels'},
   {...archiveTile,href:'/admin/letterboxd'},
-  {...dashboardTile('settings','Настройки',pauses.length?'y':settingsKnown?'g':'n',pauses.length?'есть паузы':settingsKnown?'всё включено':'—',pauses.join(', ')),href:'/admin/settings'},
+  {...(stoppedAll?dashboardTile('settings','Настройки','r','всё остановлено'):dashboardTile('settings','Настройки',pauses.length?'y':settingsKnown&&!pauseUnread?'g':'n',pauses.length?'есть паузы':settingsKnown&&!pauseUnread?'всё включено':'—',[...new Set(pauses)].join(', '))),href:'/admin/settings'},
  ];
 
  // One action per process that is not green and not merely unknown, then the owner's own queues.
@@ -130,16 +142,19 @@ function dashboardBuild(facts,env,now){
  const streamsOf={ratings:['letterboxd','ratings'],watchlist:['letterboxd'],enrichment:['catalog_enrichment'],people:['person_enrichment'],producer:['canonical_producer'],posters:['catalog_posters']};
  const covered=new Set();
  for(const tile of processes){
-  if(tile.state!=='r'&&tile.state!=='y')continue;
+  if(tile.state!=='r'&&tile.state!=='y'||stoppedAll&&held.has(tile.id))continue;
   const names=streamsOf[tile.id]??[tile.id];
   const issues=(monitor?.openIssues??[]).filter(issue=>names.includes(monitor.streams.find(item=>item.issues?.some(entry=>entry.key===issue.key))?.stream));
-  for(const issue of issues)covered.add(issue.key);
+  // AIR-1157: a pause does not answer an open Monitor issue; it stays listed on its own below.
+  if(!held.has(tile.id))for(const issue of issues)covered.add(issue.key);
+  if(held.has(tile.id)){actions.push({state:'y',title:{text:tile.name+': на паузе'},sub:'',action:{label:'Открыть настройки',href:'/admin/settings'}});continue;}
   const settings=(tile.id==='enrichment'&&paused)||(tile.id==='monitoring'&&env.MONITOR!=='on');
   const failing=tile.id==='monitoring'&&tile.value==='не доставляет';
   const title=failing?{text:'Мониторинг: сообщения не доставляются'}:tile.id==='predictions'?{text:'Прогнозы не считаются',since:predictionAt}:{text:tile.name+(settings&&paused?': на паузе':tile.state==='r'?': не работает':': нужно внимание')};
   actions.push({state:tile.state,title,sub:tile.id==='predictions'?'Проверь задачи прогнозов в ChatGPT.':'',
    action:settings?{label:'Открыть настройки',href:'/admin/settings'}:{label:'Скопировать подробности',copy:[tile.name,...(failing?['сбой доставки '+undelivered.at+': '+undelivered.reason]:[]),...issues.map(issue=>issue.key+' с '+issue.firstSeenAt),...(predictionAt&&tile.id==='predictions'?['последний успех '+predictionAt]:[]),...(!issues.length&&epgAt&&tile.id==='epg'?['программа опубликована '+epgAt]:[])].join('\n')}});
  }
+ if(stoppedAll)actions.push({state:'r',title:{text:'Всё фоновое остановлено'},sub:'',action:{label:'Открыть настройки',href:'/admin/settings'}});
  // An open Monitor issue that no tile shows is still the owner's to see.
  for(const issue of monitor?.openIssues??[])if(!covered.has(issue.key))actions.push({state:issue.critical?'r':'y',title:{text:'Мониторинг: открытая проблема',since:issue.firstSeenAt},sub:issue.key,action:{label:'Скопировать подробности',copy:issue.key+' с '+issue.firstSeenAt}});
  if(job?.state==='failed')actions.push({state:'r',title:{text:'Импорт архива Letterboxd не завершён'},sub:'',action:{label:'Открыть архив',href:'/admin/letterboxd'}});

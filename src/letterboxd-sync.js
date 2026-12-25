@@ -6,6 +6,7 @@
 // Watchlist repository of AIR-569 and the ratings adapter plug in without a second authority or a second writer.
 // INERT: the mode table is empty by default, which reads as `external`, so `ensure` creates nothing. No cron or binding names this
 // module (AIR-571). Everything here is D1 (env.DB) plus one create-only R2 put per Event; it reads no EPG, Discovery or resolver state.
+import {parkWhileHeld} from './background-pause.js';
 import {applyFailure, cooldownMs} from './domain/orchestration-policy.js';
 import {readEventAuthority, eventRoute, withLegacyEventWrite, legacyBatchCondition, fenceStatement, FENCE_VIOLATION} from './event-authority.js';
 import {planEventInsert, publishEvent} from './event-record-store.js';
@@ -876,9 +877,11 @@ async function recordMissed(env, mode, current, now) {
 // ports.ratings.run(ctx) / ports.watchlist.run(ctx) / ports.reconcile.run(ctx) each perform ONE bounded action and return
 //   {done:true, outcome, at, ...details}  or  {done:false, wakeAt?}.  A port that throws yields an `error` outcome for that source only.
 const isPort = port => port && typeof port.run === 'function';
-async function runPhase(env, port, ctx, name, allowed, step, nameOf) {
+async function runPhase(env, port, ctx, name, allowed, step, nameOf, parks) {
   if (!isPort(port)) return {outcome: name === 'reconcile' ? 'skipped' : name === 'watchlist' ? 'disabled' : 'error', at: iso(ctx.now()), reason: 'port_absent'};
   for (let i = 0; i < LIMITS.stepCap; i++) {
+    // AIR-1157 (ADR 0303): a step boundary. A pause longer than the slot window ends the phase as interrupted.
+    if (!await parkWhileHeld(env, 'letterboxd', step, parks)) return {outcome: 'interrupted', at: iso(ctx.now()), reason: 'background_paused'};
     if (ctx.now() >= ctx.deadline) return {outcome: 'interrupted', at: iso(ctx.now()), reason: 'window_elapsed'};
     const result = await step.do(nameOf(name), () => port.run(ctx).catch(error => ({done: true, outcome: 'error', reason: classifyThrown(error)})));
     if (result?.done !== false) {
@@ -934,6 +937,7 @@ export async function run(env, payload, step, hooks = {}) {
   const now = hooks.now || (() => Date.now()), ports = hooks.ports || {};
   const nextDue = nextSlot(key).dueAt;
   let counter = 0;
+  const parks = {count: 0};
   const nameOf = prefix => prefix + '-' + (counter++);
   const entry = await step.do(nameOf('admit'), async () => {
     const adm = await admit(env, {slotKey: key, series, epoch});
@@ -950,10 +954,10 @@ export async function run(env, payload, step, hooks = {}) {
     return {ok: !!await updateSlot(env, adm.slot, epoch, {...fields, run_id: entry.runId, updated_at: iso(now())}).catch(() => null)};
   });
   // Phase 1. A failure here never blocks phase 2 (T7).
-  const ratings = await runPhase(env, ports.ratings, ctx, 'ratings', RATINGS_OUTCOMES, step, nameOf);
+  const ratings = await runPhase(env, ports.ratings, ctx, 'ratings', RATINGS_OUTCOMES, step, nameOf, parks);
   await advance({phase: 'watchlist', ratings_outcome: ratings.outcome, ratings_at: ratings.at});
   // Phase 2. Attempted once per slot once it succeeded; a Diary failure or rate limit does not cancel it, and its failure does not undo phase 1 (T8).
-  const watchlist = entry.watchlist || await runPhase(env, ports.watchlist, ctx, 'watchlist', WATCHLIST_OUTCOMES, step, nameOf);
+  const watchlist = entry.watchlist || await runPhase(env, ports.watchlist, ctx, 'watchlist', WATCHLIST_OUTCOMES, step, nameOf, parks);
   const carry = watchlistCarry(watchlist);
   await advance({phase: 'reconciliation', watchlist_outcome: watchlist.outcome, watchlist_at: watchlist.at, ...(carry ? {watchlist_summary: carry} : {})});
   if (['committed', 'no_change'].includes(watchlist.outcome)) await noteWatchlistWake(env, now());
@@ -977,6 +981,7 @@ export async function run(env, payload, step, hooks = {}) {
       admissionCursor = Array.isArray(gate.cursor) ? gate.cursor : null;
       admissionStop = 'step_cap';
       for (let i = 0; i < LIMITS.stepCap; i++) {
+        if (!await parkWhileHeld(env, 'letterboxd', step, parks)) { admissionStop = 'background_paused'; break; }
         if (ctx.now() >= ctx.deadline) { admissionStop = 'deadline'; break; }
         const result = await step.do(nameOf('admission'), () => ports.watchlist.continueAdmission(ctx, {cursor: admissionCursor}).catch(() => ({more: false, reason: 'admission_failed', resolved: 0, terminal: 0, pending: null, counts: null}))).catch(() => null);
         if (!result || typeof result !== 'object') { admissionSteps.push({more: false, reason: 'step_failed', resolved: 0, terminal: 0, pending: null, counts: null}); admissionStop = 'step_failed'; break; }
@@ -1002,10 +1007,10 @@ export async function run(env, payload, step, hooks = {}) {
     await step.sleepUntil(nameOf(name), new Date(wake));
     return true;
   };
-  let reconcile = await runPhase(env, ports.reconcile, ctx, 'reconcile', ['done', 'deferred', 'error', 'skipped'], step, nameOf);
+  let reconcile = await runPhase(env, ports.reconcile, ctx, 'reconcile', ['done', 'deferred', 'error', 'skipped'], step, nameOf, parks);
   for (const ms of RETRY_PAUSES_MS) {
     if (reconcile.outcome !== 'error' || reconcile.interrupted || !TRANSIENT.includes(reconcile.reason) || !await pause('reconcile-retry', ms)) break;
-    reconcile = await runPhase(env, ports.reconcile, ctx, 'reconcile', ['done', 'deferred', 'error', 'skipped'], step, nameOf);
+    reconcile = await runPhase(env, ports.reconcile, ctx, 'reconcile', ['done', 'deferred', 'error', 'skipped'], step, nameOf, parks);
   }
   // The AIR-361 contract is complete only when the run ended, which phase 3 does; either phase may hand it over.
   // An interruption the reconciliation phase met (its own run record, or a lost lease in the removal phase) travels beside the Ratings outcome; it never changes a finished Diary outcome and never adds a third Event.

@@ -1272,6 +1272,10 @@ A row means "a run published at or after the start time still listed this Film i
 
 `person_duplicate_dismissal` holds one row per pair the owner declared different: `person_low`, `person_high` (ordered, `person_low < person_high`, together the key) and `dismissed_at`. It is a queue preference, not identity evidence.
 
+## Background pause (migration 0110, not applied)
+
+[`migrations/0110_background_pause.sql`](../../../migrations/0110_background_pause.sql) ([ADR 0303](../../adr/0303-owner-pause-of-background-work.md)) adds the STRICT table `background_pause`: `process` (primary key: `all`, `epg`, `discovery`, `letterboxd`, `people`, `producer`, `posters`, `predictions`, `notifications`), `paused` (0/1), `revision`, `changed_at`, `changed_by`. No row means not paused. The only writer is `POST /api/admin/background` (`src/background-pause.js`); every background start reads at most two rows. An absent table holds nothing; a failed read holds the process. Schema version 110; [apply runbook](../../runbooks/background-pause-0110-apply.md).
+
 ## Predictions serving marker (migration 0109)
 
 [`migrations/0109_prediction_serving_marker.sql`](../../../migrations/0109_prediction_serving_marker.sql) ([ADR 0245](../../adr/0245-d1-native-predictions-film-id-ownership-computed-selection-and-retirement-of-the-queue-document.md) decision 16) adds the one-row STRICT table `prediction_serving` and follows a complete version 108. It is applied only by the operator window `--window v108` ([apply plan](../../runbooks/prediction-serving-marker-0109-apply.md)) under its own owner GO. Applied 25 December 2026 ([evidence](../../evidence/d1-migration/air-891-0109-apply-2026-12-25.md)).
