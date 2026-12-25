@@ -1,4 +1,4 @@
-# ADR 0294: favourite channels are a typed owner relation shown as a category of «Программа»
+# ADR 0294: favourite channels are a typed owner relation shown as a block of «Программа»
 
 **Status:** Accepted  
 **Original decision date:** 2026-12-24  
@@ -18,7 +18,7 @@ Code facts this design rests on: a Channel is `epg_channel.channel_id`, the XMLT
 
 1. **Relation.** A new STRICT table `channel_favourite(channel_id TEXT PRIMARY KEY CHECK (length(channel_id) BETWEEN 1 AND 100), added_at TEXT NOT NULL)`. The key is the XMLTV id itself; there is no foreign key, so every channel the guide shows can be a favourite. Presence is membership. It copies no Channel fact and does not depend on category, policy, programme shows or filters. No authority marker, no R2 copy, no producer, no Event. The migration number is assigned by the owner when implementation starts.
 2. **Control.** One star beside the channel name above the feed adds or removes the selected channel. The tree has no star buttons.
-3. **Category.** «Избранное» is the first category of the tree, under «Все каналы», collapsible like the others, its channels ordered by name. A favourite stays in its own category too. «Все каналы» counts each show once. The channel search narrows «Избранное» as well. Both rows of the selected channel and both of their category headers are marked; «Избранное» is open by default, and the channel's own category still opens as before.
+3. **Category** (amended by Amendment 1). «Избранное» is the first category of the tree, under «Все каналы», collapsible like the others, its channels ordered by name. A favourite stays in its own category too. «Все каналы» counts each show once. The channel search narrows «Избранное» as well. Both rows of the selected channel and both of their category headers are marked; «Избранное» is open by default, and the channel's own category still opens as before.
 4. **Empty favourite.** A favourite with no show under the current filters is not listed, as any other channel (ADR 0288 Amendment 1); the selected channel stays listed. «Избранное» with no listed channel is hidden. Membership is kept.
 5. **Entry.** `/guide` without `?channel` still opens the remembered channel when the index lists it. Otherwise it opens the first listed favourite, else the first channel of the first category. That default choice waits until the favourites read has succeeded or failed, so a slow read cannot make another channel the remembered one.
 6. **API** (owner-only Access, the Worker route like `/api/anticipated`):
@@ -26,6 +26,12 @@ Code facts this design rests on: a Channel is `epg_channel.channel_id`, the XMLT
    - `POST /api/channel-favourites` with exactly `{channelId, favourite}`; same `Origin`, `application/json`, bounded body. Adding twice keeps the first `added_at`; removing an absent row succeeds. The id is a string of 1 to 100 characters, otherwise `400`. The answer states the resulting membership.
 7. **Failure.** While the list is loading or cannot be read (including before the migration is applied) there is no «Избранное» category, the star is disabled and says why, and the rest of the section works. It is never shown as «not favourite». A failed write restores the previous state and can be retried. Nothing deletes a row except the owner's removal.
 8. **Consistency.** The list is read on page load, on return to a visible tab and after each write, so another device's change arrives without a reload. The guide index and card routes do not change.
+
+## Amendment 1 (2026-12-25, AIR-1137)
+
+**Status:** Accepted, 2026-12-25. **Approval source:** [Approval source](TBD)
+
+«Избранное» is not a collapsible category. It is a framed block under «Все каналы», above the «Категории» heading, always open, with no header total. The selected channel's rows are marked in the block and in its own category, and only that category's name is marked. The rest of decisions 3 and 4 stands: ordering by name, the search, the counts, and hiding the block when it lists no channel.
 
 ## Alternatives considered
 
