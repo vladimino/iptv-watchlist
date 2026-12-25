@@ -71,6 +71,11 @@ function adminMergeProgress(progress) {
   if (progress.decisionRegistered && !progress.evidenceRemoved) lines.push('Решение зарегистрировано; повторное подтверждение с тем же просмотром продолжит его.');
   return lines.length ? `<ul class="admin-person-list" data-merge-progress>${lines.map(line => `<li>${adminEscape(line)}</li>`).join('')}</ul>` : '';
 }
+// «2 человека», «5 человек», «21 человек», «22 человека».
+function adminMergePeople(count) {
+  const last = count % 10, tail = count % 100;
+  return count + (last >= 2 && last <= 4 && (tail < 12 || tail > 14) ? ' человека' : ' человек');
+}
 // `nameOf` turns a person id into the name the owner knows it by: this card, the picked person, or «другой человек».
 function adminMergeEffects(preview, nameOf) {
   const e = preview.effects || {};
@@ -84,7 +89,7 @@ function adminMergeEffects(preview, nameOf) {
     rows.push(li('Ничего не копируется и не удаляется: имена, связи, фильмы и портреты остаются. Слияние можно отменить.'));
   } else {
     const restored = e.restored || [];
-    rows.push(li(`Вернутся отдельно: ${restored.length === 1 ? nameOf(restored[0].personId) : restored.length + ' человека'}.`));
+    rows.push(li(`Вернутся отдельно: ${restored.length === 1 ? nameOf(restored[0].personId) : adminMergePeople(restored.length)}.`));
     rows.push(li('Старые адреса страниц вернутся как были.'));
     rows.push(li('Записи, появившиеся после слияния, уходят вместе со своей записью. Больше ничего не меняется.'));
   }
@@ -109,7 +114,8 @@ function adminPersonMergeEditor(person, state, ctx) {
   const lock = busy ? ' disabled' : '';
   const pick = ctx && ctx.pick && ctx.pick.personId && ctx.pick.personId !== person.personId ? ctx.pick : null;
   const own = (person.name && person.name.value) || person.originalName || 'этот человек';
-  const nameOf = id => id === person.personId ? own : ctx && ctx.pick && id === ctx.pick.personId ? (ctx.pick.name || 'другой человек') : 'другой человек';
+  // Two duplicates can carry the same name: the labels of the previewed merge say which is which and in what films, and stay with that preview.
+  const nameOf = id => st.labels && st.labels[id] ? st.labels[id] : id === person.personId ? own : ctx && ctx.pick && id === ctx.pick.personId ? (ctx.pick.name || 'другой человек') : 'другой человек';
   let panel = '';
   if (st.phase === 'preview') panel = adminMergePreviewPanel(st, nameOf);
   else if (st.phase === 'result') panel = `<div class="admin-owner-result" data-merge-state="result" tabindex="-1" data-merge-result="${adminEscape(st.result.state)}" role="status"><p><b>${adminEscape(ADMIN_MERGE_RESULT_TEXT[st.result.state] || st.result.state)}</b></p><button type="button" data-merge-act="reload">Перечитать карточку</button></div>`;
