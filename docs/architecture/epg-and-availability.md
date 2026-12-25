@@ -102,7 +102,7 @@ flowchart LR
 
 ## Airing history capture ([ADR 0298](../adr/0298-airing-history-is-one-compact-row-per-broadcast-slot.md))
 
-The batch that moves the published pointer also copies the outgoing run's already started show rows into `airing_history`, one row per `(channel_id, start_ms)`. It is inert while the table of migration `0106` is absent, never blocks a publication, and nothing reads or deletes the rows yet. Columns, rules and the fallback are in the [D1 schema contract](../reference/data/d1-schema.md#airing-history-migration-0106).
+The batch that moves the published pointer also copies the outgoing run's already started show rows into `airing_history`, one row per `(channel_id, start_ms)`. It is inert while the table of migration `0106` is absent, never blocks a publication, and nothing deletes the rows. They are read by `analytics_query` on `/mcp/site` ([datasets `watchlist` and `airings`](../reference/api/mcp.md#analytics-on-mcpsite)). Columns, rules and the fallback are in the [D1 schema contract](../reference/data/d1-schema.md#airing-history-migration-0106).
 
 ## Completed programme read ([ADR 0142](../adr/0142-epg-owned-generation-addressed-discovery-slots.md), stage 4a)
 
