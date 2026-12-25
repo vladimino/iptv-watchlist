@@ -42,6 +42,8 @@ register({
  run:(confirmation,env,stored)=>{const {groups,entries,sourceSha256,expectedRevision}=stored.args;return channelImport(env,{groups,entries,sourceSha256,expectedRevision,requestId:confirmation.idempotencyKey,confirm:true});},
  readback:async(confirmation,env)=>{const {error,snapshot}=await snapshotOf(env);return error||Response.json({revision:snapshot.revision,channels:snapshot.channels.size,categories:snapshot.categories.size});},
 });
+// note: omitted (undefined) keeps each stored note, "" clears (stored as null), any other string replaces.
+const noteOf=note=>note===''?null:note;
 // Owner decisions of a LIST of channels (one entry is the ordinary case): one confirm, one run, one new revision, all or nothing.
 // The answer must stay under the 512 KiB cap with 200 channels, or a successful write would look failed. So a listed channel is compact: category keys only (names
 // and policies are in `categories`), notes cut to 80 characters, and the run readback carries neither names nor notes (the receipt holds the written note).
@@ -78,14 +80,15 @@ const channelChanges=(entries,kind)=>{
  }
  return {changes};
 };
-for(const [name,kind,summary] of [['channel_override','override','set the owner policy of up to '+MCP_ADMIN_CHANNEL_LIST_MAX+' channels at once, all or nothing: changes is [{channelId, value}], value deny_all, discover, known_only or "" to clear; note applies to every entry, and omitting it clears the existing notes of the listed channels'],
- ['channel_category','category','set the owner category of up to '+MCP_ADMIN_CHANNEL_LIST_MAX+' channels at once, all or nothing: changes is [{channelId, value}], value a category key of the preview or "" to clear; note applies to every entry, and omitting it clears the existing notes of the listed channels']]){
+for(const [name,kind,summary] of [['channel_override','override','set the owner policy of up to '+MCP_ADMIN_CHANNEL_LIST_MAX+' channels at once, all or nothing: changes is [{channelId, value}], value deny_all, discover, known_only or "" to clear; note applies to every entry: omitted keeps the stored note of each channel, "" clears it; a cleared value drops its note'],
+ ['channel_category','category','set the owner category of up to '+MCP_ADMIN_CHANNEL_LIST_MAX+' channels at once, all or nothing: changes is [{channelId, value}], value a category key of the preview or "" to clear; note applies to every entry: omitted keeps the stored note of each channel, "" clears it; a cleared value drops its note']]){
  register({
   name,summary,
   preview:{required:['channelIds'],read:({channelIds},env)=>channelsRead(channelIds,env)},
   confirm:{required:['changes','expectedRevision'],optional:['note']},
   capability:capability(name),
-  async observe({changes:entries,expectedRevision,note=null},env){
+  async observe({changes:entries,expectedRevision,note:given},env){
+   const note=noteOf(given);
    const input=channelChanges(entries,kind);
    if(input.error)return input.error;
    if(!EpgChannelAdmin.validateNote(note))return refuse('invalid_note',400);
@@ -95,12 +98,12 @@ for(const [name,kind,summary] of [['channel_override','override','set the owner 
    const response=await channelsRead(input.changes.map(change=>change.channelId),env),state=await response.json();
    if(!response.ok)return Response.json(state,{status:response.status});
    const pending=new Set(plan.pending.map(change=>change.channelId));
-   return observed(name,'channels','revision.'+expectedRevision,[input.changes,note,expectedRevision],
+   return observed(name,'channels','revision.'+expectedRevision,[input.changes,given??null,expectedRevision],
     {...state,changedChannelIds:[...pending],unchangedChannelIds:input.changes.map(change=>change.channelId).filter(channelId=>!pending.has(channelId))});
   },
   applied:executed,
   async run(confirmation,env,stored){
-   const {changes:entries,expectedRevision,note=null}=stored.args;
+   const {changes:entries,expectedRevision}=stored.args,note=noteOf(stored.args.note);
    // A confirmation of the earlier single-channel contract has no list; it expires within ten minutes of the deploy.
    if(!entries)return refuse('confirmation_mismatch',409);
    const {changes,error}=channelChanges(entries,kind);
