@@ -51,9 +51,13 @@ async function adminMissingLoad(){
  if(adminMissing.rows.length&&adminMissing.ready)adminMissing.ready(adminMissing.rows[0]);
  return view;
 }
-// The next page is added under the lines already there.
-async function adminMissingMore(){
- if(!adminMissing.next||adminMissing.status==='loading')return;
+// The next page is added under the lines already there. One load at a time: a second call gets the one in flight.
+function adminMissingMore(){
+ if(adminMissing.status==='loading')return adminMissing.pending;
+ if(!adminMissing.next)return Promise.resolve();
+ return adminMissing.pending=adminMissingAppend();
+}
+async function adminMissingAppend(){
  const seq=++adminMissing.seq;
  adminMissing.status='loading';
  adminMissingPaint();
@@ -68,6 +72,7 @@ async function adminMissingMore(){
  adminMissingPaint();
 }
 // Removes a saved Film (any of its ids). -> the line that takes its place (the next one, else the previous), null when it was not listed or the list is empty. Only its own node is touched.
+// When the line was the last one loaded and a next page exists, the page is read first and the answer is a promise of the line.
 function adminMissingDrop(ids){
  for(const id of ids)adminMissing.saved.add(id);
  const at=adminMissing.rows.findIndex(row=>ids.includes(row.id));
@@ -75,8 +80,10 @@ function adminMissingDrop(ids){
  const [row]=adminMissing.rows.splice(at,1),host=adminMissing.host;
  const node=host&&host.querySelectorAll?[...host.querySelectorAll('[data-missing-row]')].find(item=>item.getAttribute('data-missing-row')===row.id):null;
  if(node)node.remove();
- if(!adminMissing.rows.length){adminMissingPaint();adminMissingMore();}
- return adminMissing.rows[at]||adminMissing.rows[at-1]||null;
+ const successor=()=>adminMissing.rows[at]||adminMissing.rows[at-1]||null;
+ if(!adminMissing.rows.length)adminMissingPaint();
+ if(at<adminMissing.rows.length||(!adminMissing.next&&adminMissing.status!=='loading'))return successor();
+ return adminMissingMore().then(successor);
 }
 function adminMissingBind(host,openRecord,ready){
  if(!host)return;

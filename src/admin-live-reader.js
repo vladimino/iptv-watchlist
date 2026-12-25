@@ -188,7 +188,9 @@ export async function readAdminLivePopulation(env,{kind,population='programme',a
 const UNTITLED_SQL="SELECT f.id AS id,(EXISTS (SELECT 1 FROM watchlist_film w WHERE w.film_id=f.id) OR EXISTS (SELECT 1 FROM personal_fact p WHERE p.film_id=f.id AND p.kind='watched' AND p.value=1)) AS mine,"
  +"COALESCE(f.discovered_at_ms,0) AS found,COALESCE(m.year,0) AS year FROM film f LEFT JOIN film_metadata m ON m.film_id=f.id WHERE NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=f.id) "
  +"AND NOT EXISTS (SELECT 1 FROM film_localization_source s WHERE s.film_id=f.id) AND NOT EXISTS (SELECT 1 FROM film_dimension d WHERE d.film_id=f.id AND d.dimension='localization' AND d.value IS NOT NULL "
- +"AND ((d.status='reviewed' AND COALESCE(CASE WHEN json_valid(d.provenance_json) THEN json_extract(d.provenance_json,'$.projection') END,'')<>'owner_review') OR (d.status='provisional' AND d.source IS NOT NULL AND d.source NOT IN ('owner','dictionary','reviewed'))))";
+ +"AND ((d.status='reviewed' AND COALESCE(CASE WHEN json_valid(d.provenance_json) THEN json_extract(d.provenance_json,'$.projection') END,'')<>'owner_review') OR (d.status='provisional' AND d.source IS NOT NULL AND d.source NOT IN ('owner','dictionary','reviewed')))) "
+ // A title the owner saved lives only in the owner review: such a Film is no candidate. `+o.kind` keeps the lookup on the identity index.
+ +"AND NOT EXISTS (SELECT 1 FROM owner_review_entry o WHERE o.identity_link=f.id AND +o.kind='film' AND o.identity_state='verified' AND CASE WHEN json_valid(o.payload_json) THEN json_extract(o.payload_json,'$.localization.status')='reviewed' AND json_extract(o.payload_json,'$.localization.provenance.authority')='owner' AND TRIM(COALESCE(json_extract(o.payload_json,'$.localization.value'),''))<>'' ELSE 0 END)";
 // Most useful first: in the published programme, then watched or in the Watchlist, then the rest; inside each the newest in the catalogue, then the newest year.
 const untitledOrder=(a,b)=>a[0]-b[0]||b[1]-a[1]||b[2]-a[2]||byText(a[3],b[3]);
 function untitledAfter(raw){

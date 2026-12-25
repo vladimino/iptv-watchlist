@@ -845,7 +845,14 @@ async function adminTitleSettle(sentForm, storedId, kept, response, since) {
     }
     const saved = promoted ? 'Сохранено: ' + kept.value : 'Вариант добавлен: ' + kept.value;
     const ids = [kept.filmId, sentForm.dataset.canonicalId].concat(adminFormNavIds(sentForm)).filter(Boolean);
-    const next = promoted ? adminMissingDrop(ids) : null;
+    let next = promoted ? adminMissingDrop(ids) : null;
+    if (next && next.then) {
+      // The next page is being read: the sent version must not go out again meanwhile.
+      if (form) { form.dataset.busy = '1'; adminTitleSync(form); }
+      next = await next;
+      form = adminTitleOnScreen(storedId);
+      if (form) form.dataset.busy = '0';
+    }
     if (!form) return adminNote(saved);
     if (next && form === sentForm && since === adminTouched && !adminState().q && !adminTitleDraftElsewhere(form)) {
       adminNote(saved);

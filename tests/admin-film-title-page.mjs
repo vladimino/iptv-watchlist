@@ -276,6 +276,20 @@ for (const inFlight of [false, true]) {
   assert.deepEqual(listed(), ['film:b', 'film:c']);
 }
 
+// Saving the last loaded line reads the next page first and opens the line that follows.
+{
+  await reset();
+  const rows = ids => ids.map(id => ({filmId: 'film:' + id, originalTitle: 'Original ' + id, year: 2001}));
+  queue = params => (params.get('cursor') ? {items: rows(['c']), nextCursor: null} : {items: rows(['a', 'b']), nextCursor: 'next'});
+  await context.adminMissingLoad();
+  draw('film:b');
+  type(title(), 'Второй');
+  press();
+  await tick();
+  assert.equal(url.id, 'film:c');
+  assert.deepEqual(listed(), ['film:a', 'film:c']);
+}
+
 // Text typed over the sent title while in flight stays, and the card does not move on.
 {
   await reset();
