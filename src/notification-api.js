@@ -1,15 +1,18 @@
-// AIR-1072 / ADR 0291 (Accepted) section 9, stage 1: the storage side of the Notification Center routes: the feed with its unread count, read state and the two type settings. No persons.
+// AIR-1072 / ADR 0291 (Accepted) section 9: the storage side of the Notification Center routes: the feed with its unread count, read state and the type settings (`person` only while the stage 2 table exists, AIR-1135).
 //
 // The reads issue only SELECT statements (ADR 0107). The writes touch only `notification.read_at` and `notification_setting`; episodes, reasons and the pass row belong to the reconciling step.
 // Everything goes through `db.prepare(...).bind(...)`: the production binding is a raw D1 binding. A film id stored before a merge is resolved through `film_redirect` at read time.
 import {database,many,one} from './film-person-authority.js';
 import {readAvailabilityByFilm} from './availability-reader.js';
 import {NOTIFICATION_REDIRECT_HOPS} from './notification-reconciler.js';
+import {personSubscriptionsPresent} from './person-subscriptions.js';
 
 export const NOTIFICATION_FEED_CONTRACT='notifications/1';
 export const NOTIFICATION_SETTINGS_CONTRACT='notification-settings/1';
 export const NOTIFICATION_PAGE=20;
 export const NOTIFICATION_KINDS=Object.freeze(['anticipated','find']);
+// Stage 2: the type exists only once its storage does.
+export const notificationKinds=async env=>await personSubscriptionsPresent(env)?[...NOTIFICATION_KINDS,'person']:NOTIFICATION_KINDS;
 
 // Keyset pages, newest first, over the index notification_feed (created_at, id).
 const PAGE_SQL='SELECT id,film_id,episode_at,created_at,read_at FROM notification ORDER BY created_at DESC,id DESC LIMIT ?';
@@ -124,7 +127,7 @@ export async function readAllNotifications(env,upTo,{nowMs=Date.now()}={}){
 
 export async function readNotificationSettings(env){
  const stored=new Map((await many(database(env),SETTINGS_SQL)).map(row=>[row.kind,Number(row.enabled)===1]));
- return {contract:NOTIFICATION_SETTINGS_CONTRACT,settings:NOTIFICATION_KINDS.map(kind=>({kind,enabled:stored.get(kind)??true}))};
+ return {contract:NOTIFICATION_SETTINGS_CONTRACT,settings:(await notificationKinds(env)).map(kind=>({kind,enabled:stored.get(kind)??true}))};
 }
 export async function setNotificationSetting(env,kind,enabled,{nowMs=Date.now()}={}){
  await database(env).prepare(SETTING_SQL).bind(kind,enabled?1:0,new Date(nowMs).toISOString()).run();
