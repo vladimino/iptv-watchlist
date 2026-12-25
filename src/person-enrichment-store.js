@@ -102,6 +102,13 @@ export async function bootstrapPage(env,{generation,leaseId,now,limit=200}){
 // ---- the indexed due selection of one cohort, keyset paged ----
 // `aiOn` says whether an AI runner is configured: an `ai` row is the AI step's own retry state and is dispatched ONLY to that step, so with no runner it is never selected (nothing of the lane is runnable for it).
 const workOf=row=>({personId:row.person_id,part:row.part,source:row.source,status:row.status,cohort:row.cohort,planEpoch:Number(row.plan_epoch),parentEpoch:row.parent_epoch===null||row.parent_epoch===undefined?null:Number(row.parent_epoch),sourceVersion:row.source_version??null,refreshEpoch:Number(row.refresh_epoch),revision:Number(row.revision),failures:Number(row.failures),retryAt:row.retry_at??null,dueSince:row.due_since,cursor:[row.retry_at??'',row.due_since,row.person_id,row.part,row.source]});
+// Owner decision (2026-12-25): the overdue AI name retries of history Persons, taken ahead of the ordinary history rows. Those never tried have no `retry_at`, so they sort first in `dueWork` and a dated retry behind ~100k of
+// them is never reached. A range seek on `person_enrichment_state_runnable` over the rows whose retry time is set and has passed (no row-value cursor: it would become the lower bound and walk the never-tried rows).
+export const AI_RETRY_SQL=`SELECT person_id,part,source,status,cohort,plan_epoch,refresh_epoch,revision,failures,retry_at,due_since,source_version,(SELECT plan_epoch FROM person_enrichment_state p WHERE p.person_id=person_enrichment_state.person_id AND p.part='person') AS parent_epoch FROM person_enrichment_state WHERE cohort='history' AND part<>'person' AND status IN ('due','deferred_repair') AND COALESCE(retry_at,'')>'' AND COALESCE(retry_at,'')<=? AND source='ai' AND part='name' AND status='due' AND ${SCOPE_ON} ORDER BY COALESCE(retry_at,''),due_since,person_id LIMIT ?`;
+export async function dueAiRetries(env,{now,limit}){
+ instant(now);
+ return (await many(db(env),AI_RETRY_SQL,[now,limit])).map(workOf);
+}
 export async function dueWork(env,{now,cohort,after=null,limit=50,aiOn=false}){
  instant(now);
  const k=after||['','','','',''];

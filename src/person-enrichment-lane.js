@@ -4,7 +4,7 @@
 //   peek      the next due unit per class (live: cohorts live and new, background: history), by the indexed due selection;
 //   run       ONE unit through stepWork and the production writer port, with the production reader;
 //   ai        one eligible batch through stepAi, only when the caller injected a runner (`src/worker.js` passes the native Workers AI runner, null without the `AI` binding).
-import {readScope,runnableSignals,consumeSignal,dueWork,signalsOfPersons} from './person-enrichment-store.js';
+import {readScope,runnableSignals,consumeSignal,dueWork,dueAiRetries,signalsOfPersons} from './person-enrichment-store.js';
 import {stepWork,stepAi} from './person-enrichment-producer.js';
 import {commitPersonEnrichment} from './person-enrichment-writer.js';
 import {settlePersonReceipts} from './canonical-person-owner-editor.js';
@@ -54,11 +54,13 @@ async function consumeList(env,{signals,generation,leaseId,now,canStart}){
  return consumed;
 }
 // The head of each class: the earliest due unit of the live cohorts and of history. The Persons of Watchlist and programme Films are selected apart, from the Films' credits (`person-enrichment-priority.js`, ADR 0287), and take the
-// live class ahead of these heads. `skip` holds unit keys that came back without progress in this run. `aiOn`: an `ai` row is dispatched only when an AI runner is configured.
+// live class ahead of these heads. Within history the overdue AI name retries go first (owner decision 2026-12-25); they stay in the background class. `skip` holds unit keys that came back without progress in this run. `aiOn`: an `ai` row is dispatched only when an AI runner is configured.
 export async function peekDue(env,{now,skip,aiOn=false}){
  const out={live:null,background:null};
  for(const cohort of ['live','new','history']){
-  const work=(await dueWork(env,{now,cohort,limit:10,aiOn})).find(row=>!skip.has(unitKey(row)));
+  const open=row=>!skip.has(unitKey(row));
+  let work=cohort==='history'&&aiOn?(await dueAiRetries(env,{now,limit:10})).find(open):undefined;
+  work??=(await dueWork(env,{now,cohort,limit:10,aiOn})).find(open);
   const klass=personClass(cohort);
   if(work&&(!out[klass]||String(work.dueSince)<String(out[klass].dueSince)))out[klass]=work;
  }
