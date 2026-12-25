@@ -1,9 +1,9 @@
 # ADR 0305: A dead TMDB movie id moves to its successor when one IMDb id proves it
 
-**Status:** Proposed  
-**Original decision date:** not yet finalized (the owner chose the direction "automatic by IMDb" on 2026-12-25)  
+**Status:** Accepted  
+**Original decision date:** 2026-12-25  
 **Recorded at:** 2026-12-25  
-**Approval source:** none yet. The Controller records the owner's ADR-specific decision before merge ([ADR merge gate](../process/agent-workflow.md#adr-merge-gate)).  
+**Approval source:** [Product Owner decision record](https://github.com/vladimino/iptv-watchlist/pull/2319#issuecomment-8078216484) (option: accept, including the IMDb redirect request)  
 **Related work:** [ADR 0256](0256-verified-eligible-tmdb-movie-is-sufficient-and-the-reverse-lookup-is-retired.md), [ADR 0057](0057-tmdb-tv-identity-and-retired-movie-ids.md), [ADR 0009](0009-canonical-film-person-identity.md), [ADR 0211](0211-catalog-enrichment-producer.md), [ADR 0213](0213-film-identity-evidence-ledger.md)  
 **Supersedes:** None  
 **Superseded by:** None
@@ -26,9 +26,9 @@ TMDB removes duplicate movie records. A Film whose only identity is such an id a
 10. **Pacing.** At most two Films per enrichment run. A Film is asked again no earlier than seven days later, or one day after an outage, a cooldown or a failed `/find`. The next attempt is stored on the Film's existing enrichment state row. No new table or migration.
 11. **Observability.** Every attempt logs `catalog_enrichment_dead_tmdb` with the outcome and what each source answered, including the IMDb redirect request (`imdbPage`).
 
-**For the owner's decision:** IMDb's conditions of use restrict automated access. Item 3 is one request for one title, at the pacing of item 10, reads only the redirect target and works around no refusal; accepting this record accepts that request.
+**Accepted with the decision:** IMDb's conditions of use restrict automated access. Item 3 is one request for one title, at the pacing of item 10, reads only the redirect target and works around no refusal; accepting this record accepts that request.
 
-## Amendments, when accepted
+## Amendments
 
 - **ADR 0256:** an automatic reverse lookup is allowed for this one case: reading the Letterboxd page of a dead TMDB id **as evidence of its IMDb id**. It never adds a Letterboxd claim. The ban stands everywhere else.
 - **ADR 0057:** decision 3 (owner-confirmed retirement) gains this exception for movie-to-movie successors only. Movie-to-TV stays owner-confirmed, and no `tmdb_retirement_decision` row is written by this path.

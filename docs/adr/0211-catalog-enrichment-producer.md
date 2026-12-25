@@ -1,5 +1,7 @@
 # ADR 0211: Admitted Films are enriched by a canonical catalog-enrichment producer from Letterboxd, TMDB and Wikidata, independent of EPG airing
 
+> Amended 2026-12-25 by [ADR 0305](0305-a-dead-tmdb-movie-id-moves-to-its-imdb-proven-successor.md) for a dead TMDB movie id only.
+
 **Status:** Accepted  
 **Original decision date:** 2026-11-24 ([consolidated owner choices](https://github.com/vladimino/iptv-watchlist/pull/975#issuecomment-7140090124), [0211-7 = B](https://github.com/vladimino/iptv-watchlist/pull/975#issuecomment-7141202861), then the [final disposition](https://github.com/vladimino/iptv-watchlist/pull/975#issuecomment-7141800326))  
 **Recorded at:** 2026-11-24. Revised the same day after the [design review of the package](https://github.com/vladimino/iptv-watchlist/pull/975#pullrequestreview-6039232220), its [re-review](https://github.com/vladimino/iptv-watchlist/pull/975#pullrequestreview-6040005516), the [second re-review](https://github.com/vladimino/iptv-watchlist/pull/975#pullrequestreview-6040703398) and the [consolidated owner choices](https://github.com/vladimino/iptv-watchlist/pull/975#issuecomment-7140090124).  
