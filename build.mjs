@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {bundleAdmin} from './src/admin/bundle.js';
+import {withSiteHeader} from './scripts/site-header.mjs';
 import {mcpPublicationSources} from './scripts/mcp-publication-sources.mjs';
 import {scoped,scopedImports,scopedReplacing,scopePersonIdentity,scopedEpgPriority,scopedDiscoveryAuthority,scopedIdentityEvidence,scopedFilmAggregate,scopedCanonicalPosters,scopedPredictionReaders,scopedPersonSearchOperator} from './scripts/bundle-scope.mjs';
 const assets={};
@@ -58,6 +59,8 @@ assets['/admin-channels.js']={body:bundleAdmin([scoped('src/domain/epg-channel-a
 assets['/admin/letterboxd']={body:fs.readFileSync('public/admin-letterboxd.html','utf8'),type:'text/html'};
 // The owner's archive import page (ADR 0292): the two requests and the pure view over the job read.
 assets['/admin-letterboxd.js']={body:bundleAdmin([fs.readFileSync('src/admin/letterboxd-import-client.js','utf8'),fs.readFileSync('src/admin/letterboxd-import-view.js','utf8'),fs.readFileSync('public/admin-letterboxd.js','utf8')]),type:'text/javascript'};
+// Every page carries the one site header (src/site-header.html); a page without its marker fails the build.
+for(const asset of new Set(Object.values(assets)))if(asset.type==='text/html')asset.body=withSiteHeader(asset.body);
 // Many test files run this build concurrently while others import dist/server/index.js. Each output is written to a private temporary file and renamed
 // into place (an atomic replace), so a reader sees the previous complete file or the new complete one, never a missing or partial one. Anything else
 // left in dist from an older layout is removed after the new files are in place.

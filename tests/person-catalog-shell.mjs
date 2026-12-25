@@ -5,9 +5,10 @@ import vm from 'node:vm';
 import {pathToFileURL} from 'node:url';
 import {fixture} from './support/person-catalog-shapes.mjs';
 import {workerBundle} from './worker-bundle.mjs';
+import {readPage} from '../scripts/site-header.mjs';
 
 const read=path=>fs.readFileSync(path,'utf8');
-const html=read('public/index.html'),app=read('public/app.js');
+const html=readPage('public/index.html'),app=read('public/app.js');
 
 // The static page: the screens say they are unavailable before any script, the modules load before app.js, and the main navigation has one entry, to /people.
 for(const id of ['people-screen','person-screen'])assert.match(html,new RegExp('<section id="'+id+'"[^>]* hidden[^>]*>.*недоступ'));
