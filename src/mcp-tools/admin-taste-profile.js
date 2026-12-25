@@ -28,7 +28,7 @@ const published=async(args,current)=>{
 const done=(outcome,current,args,extra={})=>Response.json({ok:true,outcome,version:args.profileVersion,...summary(current),...extra});
 
 mcpAdminAction({
- name:'taste_profile_publish',summary:'publish a new Taste Profile version (profile, profileVersion, changeImpact after the first version; read taste_profile first; expectedProfileVersion at confirm)',
+ name:'taste_profile_publish',summary:'publish a new Taste Profile version (read taste_profile first; changeImpact is needed after the first version; expectedProfileVersion is the current version, 0 when none)',
  properties,
  preview:{required:['profile','profileVersion'],optional:['changeImpact'],read:dryRun},
  confirm:{required:['profile','profileVersion','expectedProfileVersion'],optional:['changeImpact']},

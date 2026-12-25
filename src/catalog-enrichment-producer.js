@@ -755,6 +755,23 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
       // under TMDB credits the Letterboxd list is the second answer of this step; it is absent while the page backs off
       const page=choice.source==='letterboxd'?null:answers.letterboxd;
       const lbList=choice.source==='letterboxd'?fresh:page?.status==='ok'&&page.credits?.status==='ok'?page.credits.items:null;
+      // Under TMDB credits no unit of the expected set names the stored Letterboxd Persons, and a link names only the pairs it matches: a stored one without a name takes it from this page (fill-only), before the link moves its record.
+      let namesLeft=false;
+      if(choice.source==='tmdb'&&lbList){
+       const listed=new Map(Plan.expectedCredits('letterboxd',lbList).items.map(item=>[item.personId+'|'+item.role,item]));
+       const owed=context.credits.map(item=>listed.get(item.person_id+'|'+item.role)).filter(Boolean);
+       const holders=new Map((await many(db(env),'SELECT id,role_id,contract_version FROM person WHERE id IN (SELECT value FROM json_each(?))',[JSON.stringify(owed.map(item=>item.personId))])).map(item=>[item.id,item]));
+       const owes=await aliasGaps(db(env),[...holders.keys()]);
+       const guards=[Plan.anchorSetGuard(filmId,context.anchors),Plan.epochGuard(filmId,{part:'credits',source:choice.source,slot:linkRow.slot,refreshEpoch:linkRow.refreshEpoch,planEpoch:filmRow.planEpoch}),lease,fence];
+       for(const item of new Map(owed.map(entry=>[entry.personId,entry])).values()){
+        const row=holders.get(item.personId),names=sourceNameAliases(item);
+        if(!row||!owes(item.personId,names).length)continue;
+        {const stop=await localStop();if(stop)return partial(report,stop);}
+        const unit=await runUnit(env,{kind:'person',unitKey:unitKeys.person(item.personId),input:{id:item.personId,at:now,person:{roleId:row.role_id,contractVersion:Number(row.contract_version),aliases:names},guards},now:()=>now});
+        report.units.push({part:'person',state:unit.state});
+        if(!['applied','noop','settled'].includes(unit.state))namesLeft=true;
+       }
+      }
       let answer=tv?null:answers.tmdb;
       if(!answer){
        try{answer=await (tv?sources.fetchTmdbTv:sources.fetchTmdb)(env,{id:linkTarget.id,coordinator,fetchImpl});}
@@ -785,6 +802,7 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
       else if(progressed)await putRow(env,ctx,waiting);
       else if(result.failed.length)await settle('name_link_failed');
       else if(result.deferred.length)await settle('name_link_no_progress');
+      else if(namesLeft)await settle('name_link_failed');
       else{await saveLink(null);await putRow(env,ctx,linkRow);}
      }
     }

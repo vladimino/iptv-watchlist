@@ -36,6 +36,40 @@ const rows=()=>sql(file,'SELECT film_id,subscribed_at FROM film_anticipation');
 const refused=async(work,refusal)=>{const before=JSON.stringify([rows(),events()]),result=await work();assert.equal(result.error,true,JSON.stringify(result));assert.equal(result.data?.refusal??result.data?.error,refusal,JSON.stringify(result.data));assert.equal(JSON.stringify([rows(),events()]),before,'nothing may be written');};
 const on={bellFilmId:'tmdb_10',bell:'on'},off={bellFilmId:'film:a',bell:'off'};
 
+// The published contract (tools/list): every action states the exact keys of both stages, and they are the keys the refusals enforce.
+{
+ const response=await bundle.worker.fetch(new Request(SITE+'/mcp/site',{method:'POST',headers:{'Content-Type':'application/json',Accept:'application/json, text/event-stream','MCP-Protocol-Version':'2025-11-25','Cf-Access-Jwt-Assertion':jwt},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/list'})}),env,{waitUntil(){}});
+ const {tools}=(await response.json()).result,published=Object.fromEntries(tools.map(entry=>[entry.name,entry]));
+ const {description,inputSchema}=published.admin_preview;
+ assert.match(description,/read of the current subject, not a preview of that change/);
+ assert.match(published.admin_execute.description,/keys admin_preview lists under confirm/);
+ assert.ok(!('bell' in inputSchema.properties)&&!('favouriteOperation' in inputSchema.properties));
+ assert.ok(description.includes('[preview: bellFilmId; confirm: bellFilmId, bell]'));
+ assert.ok(description.includes('[preview: channelId; confirm: channelId, favouriteOperation]'));
+ assert.ok(description.includes('the target bell "on" or "off" is given at confirm'));
+ assert.ok(description.includes('the target favouriteOperation "add" or "remove" is given at confirm'));
+ const names=keys=>keys==='none'?[]:keys.split(', ').map(key=>key.replace('?',''));
+ // A key of the publication that the action does not list is refused with exactly the listed keys.
+ const foreign=(schema,allowed)=>Object.keys(schema.properties).find(name=>!['action','step','idempotencyKey','confirmation',...allowed].includes(name));
+ for(const action of inputSchema.properties.action.enum){
+  const listed=description.match(new RegExp('(?:Actions: |; )'+action+': .*?\\[preview: ([^;\\]]+); confirm: ([^\\]]+)\\]'));
+  assert.ok(listed,action);
+  const read=names(listed[1]),change=names(listed[2]),execute=published.admin_execute.inputSchema;
+  const preview=await tool('admin_preview',{action,[foreign(inputSchema,read)]:'x'});
+  assert.equal(preview.text,'action "'+action+'" accepts only '+['action',...read].join(', ')+'.');
+  const issue=await tool('admin_execute',{action,step:'confirm',[foreign(execute,change)]:'x'});
+  assert.equal(issue.text,'action "'+action+'" step "confirm" accepts only '+['action','step','idempotencyKey',...change].join(', ')+'.');
+ }
+}
+// The target state is in no preview schema, so preview refuses it; confirm needs it. Neither call writes.
+for(const bell of ['on','off']){
+ const refusedPreview=await tool('admin_preview',{action:'anticipated_bell',bellFilmId:'tmdb_10',bell});
+ assert.equal(refusedPreview.error,true);
+ assert.match(refusedPreview.text,/^admin_preview accepts only action, /);
+}
+assert.equal((await confirm({bellFilmId:'tmdb_10'})).text,'action "anticipated_bell" step "confirm" requires "bell".');
+assert.deepEqual([rows(),events()],[[],[]]);
+
 assert.deepEqual(ok(await tool('anticipated_get',{})),{contract:'anticipated/1',total:0,films:[],nextOffset:null});
 assert.deepEqual(ok(await tool('admin_preview',{action:'anticipated_bell',bellFilmId:'tmdb_10'})),{httpStatus:200,filmId:'film:a',anticipated:false,subscribedAt:null});
 await refused(()=>confirm({bellFilmId:'tmdb_999',bell:'on'}),'film_not_in_catalog');

@@ -54,6 +54,10 @@ for(const [ru,reason] of [['Bruce Уиллис','mixed_script'],['Брюс <b>',
  assert.equal(verdict.rejected.find(r=>r.id===good[0].id)?.reason,reason,String(reason));
 }
 assert.equal(validateBatch(items,[null,{}]).rejected.length,2);
+// a nickname in guillemets is part of the name; an unpaired or leading-only mark is not accepted
+const named=ru=>validateBatch(items,[{id:good[0].id,ru,confidence:'high'},...good.slice(1)]);
+assert.equal(named('Крейг «Радио Мэн» Кастальдо').accepted.find(a=>a.id===good[0].id)?.value,'Крейг «Радио Мэн» Кастальдо');
+for(const ru of ['Крейг «Радио Кастальдо','Крейг Радио» Кастальдо','Крейг »Радио« Кастальдо','«»'])assert.ok(!named(ru).accepted.some(a=>a.id===good[0].id),ru);
 // the check is shape and script only: an accepted name says nothing about semantic quality, and is labelled so
 assert.equal(validateBatch(items,JSON.stringify(good)).accepted[0].quality,'shape_only');
 // the prompt carries the script of the original and a hint when supplied

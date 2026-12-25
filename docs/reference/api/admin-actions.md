@@ -222,7 +222,7 @@ Not covered: bulk exclusion of the AIR-500 inventory, a schema change to `discov
 
 AIR-1089 ([ADR 0293](../../adr/0293-three-mcp-publications-and-target-tool-contract.md#admin-writes-over-mcp)). [`src/mcp-admin-actions.js`](../../../src/mcp-admin-actions.js) is the framework, [`src/mcp-tools/admin-recovery.js`](../../../src/mcp-tools/admin-recovery.js) the recovery actions, `tests/mcp-admin-actions.mjs` the acceptance. Only `/mcp/site`, after the Worker verified the path's Access audience and the configured owner. Each writer is the function behind the Admin route (`*Apply(env, body)`); the route keeps its own Origin, header and Access checks.
 
-1. `admin_preview {action, ...}` writes nothing and returns eligibility, scope and pin.
+1. `admin_preview {action, ...}` writes nothing. It takes `action` and only the action's preview arguments (the tables below). Where the chosen change (target value or operation) is a confirm argument only, the preview is a read of the current subject, not a preview of that change: it takes no such argument and returns no eligibility or pin specific to it (for example `anticipated_bell`, `channel_favourite`). Otherwise it previews the change given. It returns the versions, revisions or pins confirm needs, where the action has them. The published description of `admin_preview` ends every action with its exact keys as `[preview: …; confirm: …]`, generated from the registry (`?` marks an optional key; confirm also takes `step` and `idempotencyKey`). An argument outside the list is refused before any read.
 2. `admin_execute {action, step: "confirm", idempotencyKey, ...}` issues the confirmation. It is the writer's own confirmation where it has one; for `catalog_policy_exclude` and the prediction recovery actions the framework issues it with the same [library](#confirmation-and-issuance) and a ten minute expiry. The issued confirmation is stored in R2 at `admin/actions/mcp/v1/<idempotencyKey>.json`. A repeated confirm with the same key and arguments returns it; other arguments are `idempotency_conflict`. One exception: for the four Discovery actions the writer stores its own issuance first, so if the R2 put of this record then fails, a retry with the same key answers `idempotency_conflict`. Confirm again with a new key; the orphaned issuance cannot be run over MCP (`confirmation_missing`) and expires unused.
 3. `admin_execute {action, step: "run", confirmation}` requires the stored confirmation field for field and the same action (`confirmation_missing`, `confirmation_mismatch`, `invalid_request`), then the writer takes its fresh read and compare-and-swap. The answer is the writer's receipt plus `readback`; `readback.error = readback_unavailable` means unread, not failed. After a lost reply the same call replays the receipt without a second write. After the expiry only a confirmation with proof of its own execution is replayed: the writer's receipt, or for `prediction_recovery_cancel` the `executedAt` mark in the stored record. The same target state produced by someone else is not proof (`confirmation_expired`).
 
@@ -295,7 +295,7 @@ A refusal of the publisher keeps its `code` as `refusal` (`invalid_profile` for 
 
 [`src/mcp-tools/favourites.js`](../../../src/mcp-tools/favourites.js), acceptance `tests/mcp-site-programme.mjs`. The writer is `setChannelFavourite`, the service of [`POST /api/channel-favourites`](channel-favourites.md). It is not an `/api/admin/` route; the owner put it in scope on 25 December 2026. The framework issues the confirmation (ten minutes); a replay after the run is proved by the `executedAt` mark.
 
-| Action | Preview arguments | Confirm arguments | Compare-and-swap at run |
+| Action | Preview arguments (read of the current membership) | Confirm arguments (besides `step`, `idempotencyKey`) | Compare-and-swap at run |
 | --- | --- | --- | --- |
 | `channel_favourite` | `channelId` | `channelId`, `favouriteOperation` (`add`, `remove`) | a fresh read: a membership already as asked is `noop` without a write; removed and added again since the confirmation is `stale_state`. For `add` the confirmed state is "absent", so a channel added and removed again since the confirmation is not detected and is added |
 
@@ -305,9 +305,9 @@ The id is the one `programme_search` returns. As on the route, it is not checked
 
 `anticipated_bell` (`src/mcp-tools/owner-anticipated.js`) is an owner action outside `/api/admin/` (owner decision of 25 December 2026). It writes through `setAnticipationVisible`, the writer of [`POST /api/anticipated`](anticipated.md#write), so a change publishes the same Event in the same batch.
 
-| Stage | Arguments | Answer |
+| Stage | Arguments besides `action` | Answer |
 | --- | --- | --- |
-| preview | `bellFilmId` (`tmdb_<n>`, `tmdb_tv:<n>`, Letterboxd id or `film:<id>`) | `filmId`, `anticipated`, `subscribedAt` |
+| preview (read of the current bell; no `bell`) | `bellFilmId` (`tmdb_<n>`, `tmdb_tv:<n>`, Letterboxd id or `film:<id>`) | `filmId`, `anticipated`, `subscribedAt` |
 | step `confirm` | `bellFilmId`, `bell` (`on`, `off`), `idempotencyKey` | a confirmation of that Film and its current state, valid 10 minutes |
 | step `run` | `confirmation` | the state after the write and a readback |
 

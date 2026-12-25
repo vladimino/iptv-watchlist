@@ -109,6 +109,21 @@ for(const page of ['ok','down']){
  assert.ok(tmRows().every(row=>row.status.startsWith('complete')),JSON.stringify(tmRows()));
 }
 
+// ---- TMDB chosen: a stored Letterboxd credit saved without a name takes it from the page this step reads, linked or not ----
+{
+ const w=await prepared();
+ for(const slug of ['neo','morpheus']){
+  await mutatePerson(w.env,{id:'person:actor/'+slug,expectedRevision:0,at:T,person:{roleId:'actor/'+slug,contractVersion:1}});
+  sqlite(w.file,`INSERT INTO film_person_credit (film_id,person_id,role,ordinal) VALUES ('${FILM}','person:actor/${slug}','actor',${slug==='neo'?0:1})`);
+ }
+ sqlite(w.file,`DELETE FROM catalog_enrichment_state WHERE part='credits';INSERT INTO catalog_enrichment_state (film_id,part,source,slot,status,reason,due_since,updated_at) VALUES ('${FILM}','credits','letterboxd',0,'not_applicable','other_credit_source','${T}','${T}'),('${FILM}','credits','tmdb',0,'due',NULL,'${T}','${T}')`);
+ // Morpheus is not in the TMDB cast, so no link can ever name them
+ await quiet(()=>step(w,upstream({lb:lbPage({actors:castOf(['Neo','Morpheus'])}),tm:tmdbOf(['Neo'])}),at(11)));
+ assert.deepEqual(aliases(w.file,'person:actor/morpheus'),named('Morpheus'));
+ assert.deepEqual(legacyAliases(w.file,'person:actor/morpheus'),named('Morpheus'));
+ assert.ok(aliases(w.file,'person:actor/neo').some(row=>row.kind==='name'&&row.value==='Neo'),JSON.stringify(aliases(w.file,'person:actor/neo')));
+}
+
 // ---- the guarded writes of the link never wake the producer: their assertions only NAME anchor tables ----
 {
  const w=await prepared();

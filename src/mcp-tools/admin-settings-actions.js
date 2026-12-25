@@ -37,7 +37,7 @@ const channelState=async(channelId,env)=>{
 const channelRead=async(channelId,env)=>{const {error,state}=await channelState(channelId,env);return error||Response.json(state);};
 
 register({
- name:'channel_import',summary:'replace the channel classification with one COMPLETE parsed playlist (groups, entries); a cut list unlists channels, and one over the 64 KiB request limit is UI-only',
+ name:'channel_import',summary:'replace the channel classification with one COMPLETE parsed playlist; a cut list unlists channels, and one over the 64 KiB request limit is UI-only',
  preview:{required:['groups','entries'],read:(args,env)=>channelPreview(env,args)},
  confirm:{required:['groups','entries','sourceSha256','expectedRevision']},
  capability:capability('channel_import',10),
@@ -51,7 +51,7 @@ register({
  run:(confirmation,env,stored)=>{const {groups,entries,sourceSha256,expectedRevision}=stored.args;return channelImport(env,{groups,entries,sourceSha256,expectedRevision,requestId:confirmation.idempotencyKey,confirm:true});},
  readback:async(confirmation,env)=>{const {error,snapshot}=await snapshotOf(env);return error||Response.json({revision:snapshot.revision,channels:snapshot.channels.size,categories:snapshot.categories.size});},
 });
-for(const [name,kind,field,summary] of [['channel_override','override','policy','set the owner policy of one channel (channelId; an empty policy clears it)'],['channel_category','category','categoryKey','set the owner category of one channel (channelId; an empty categoryKey clears it)']]){
+for(const [name,kind,field,summary] of [['channel_override','override','policy','set the owner policy of one channel (an empty policy clears it)'],['channel_category','category','categoryKey','set the owner category of one channel (an empty categoryKey clears it)']]){
  register({
   name,summary,
   preview:{required:['channelId'],read:({channelId},env)=>channelRead(channelId,env)},
@@ -76,7 +76,7 @@ const settingsRead=async env=>{
 };
 const controlRead=async env=>{const {error,state}=await settingsRead(env);return error||Response.json({control:state.control,scopes:state.scopes,draining:state.draining});};
 register({
- name:'catalog_enrichment_control',summary:'pause or resume Catalog Enrichment (enrichmentControl)',
+ name:'catalog_enrichment_control',summary:'pause or resume Catalog Enrichment (enrichmentControl is "pause" or "resume")',
  preview:{read:(args,env)=>controlRead(env)},
  confirm:{required:['enrichmentControl','expectedRevision']},
  capability:capability('catalog_enrichment_control'),
@@ -103,7 +103,7 @@ const enrichmentRows=async(filmId,env)=>{
 };
 const retryInput=(args,requestId)=>catalogEnrichmentRequest({action:'retry',filmId:args.enrichmentFilmId,part:args.enrichmentPart,source:args.enrichmentSource,expectedRows:args.enrichmentRows,requestId});
 register({
- name:'catalog_enrichment_retry',summary:'retry the failed Catalog Enrichment rows of one Film (enrichmentFilmId; enrichmentRows are the preview rows)',
+ name:'catalog_enrichment_retry',summary:'retry the failed Catalog Enrichment rows of one Film (enrichmentRows are the preview rows)',
  preview:{required:['enrichmentFilmId'],read:({enrichmentFilmId},env)=>enrichmentRows(enrichmentFilmId,env)},
  confirm:{required:['enrichmentFilmId','enrichmentRows'],optional:['enrichmentPart','enrichmentSource']},
  capability:capability('catalog_enrichment_retry',10),
@@ -127,7 +127,7 @@ register({
 
 const executorRead=async env=>{const {error,state}=await settingsRead(env);return error||(state.personExecutor?Response.json({personExecutor:state.personExecutor}):refuse('unavailable',503));};
 register({
- name:'person_enrichment_executor',summary:'switch the Person enrichment executor on or off (personExecutor)',
+ name:'person_enrichment_executor',summary:'switch the Person enrichment executor on or off (personExecutor is "on" or "off")',
  preview:{read:(args,env)=>executorRead(env)},
  confirm:{required:['personExecutor']},
  capability:capability('person_enrichment_executor'),
@@ -156,7 +156,7 @@ const checkRead=async({lane,lids},env)=>{
 const checkInput=args=>identityOwnerRequest({action:args.ownerDecision,lane:args.lane,lids:args.lids,why:args.why,version:args.checkVersion??null,
  ...(args.ledgerRows===undefined?{}:{rows:args.ledgerRows}),...(args.slugs===undefined?{}:{slugs:args.slugs})});
 register({
- name:'identity_work_owner_action',summary:'requeue or dismiss lids of the shared Letterboxd check (lane, lids, ownerDecision, why; checkVersion is the preview version, omitted when it is null)',
+ name:'identity_work_owner_action',summary:'requeue or dismiss lids of the shared Letterboxd check (checkVersion is the preview version, omitted when it is null)',
  preview:{required:['lane','lids'],read:(args,env)=>checkRead(args,env)},
  confirm:{required:['lane','lids','ownerDecision','why'],optional:['checkVersion','ledgerRows','slugs']},
  capability:capability('identity_work_owner_action',10),
@@ -190,7 +190,7 @@ const lidState=async(lid,env)=>{
 };
 const lidIntent=(confirmation,env)=>LetterboxdLidAttach.readIntent(env,confirmation.idempotencyKey);
 register({
- name:'letterboxd_lid_recheck',summary:'re-check one lid-only Film at Letterboxd and TMDB and attach its movie (lid)',
+ name:'letterboxd_lid_recheck',summary:'re-check one lid-only Film at Letterboxd and TMDB and attach its movie',
  preview:{required:['lid'],read:async({lid},env)=>{const {error,plan}=await lidState(lid,env);return error||Response.json({lid,...plan});}},
  confirm:{required:['lid']},
  capability:{...capability('letterboxd_lid_recheck',10),budget:{maxRecords:1,maxWritesPerRecord:10,externalCallsPerRecord:8}},
