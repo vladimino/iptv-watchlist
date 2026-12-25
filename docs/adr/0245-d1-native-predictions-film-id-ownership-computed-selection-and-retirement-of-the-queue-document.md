@@ -373,7 +373,7 @@ The existing HOLD remains until the full offline cycle is proven and independent
 ## Amendment 2 (2026-12-25): a synopsis that only changed its language is not material
 
 **Decision date:** 2026-12-25 (Product Owner; selected option: a change of synopsis language only is not material and triggers no regeneration; the alternative, every synopsis digest change is material, is rejected).
-**Approval source:** APPROVAL_SOURCE_URL
+**Approval source:** https://github.com/vladimino/iptv-watchlist/pull/2255#issuecomment-8063096268
 **Amends:** the `synopsis` row of the material fields in decision 7 and its application to the B1 baseline. Year, runtime, genres, credits, original title, the appearance or loss of a synopsis, and a rewrite in the same language stay material.
 
 The rule is deterministic, uses no model call and no new stored state (`src/prediction-synopsis-change.js`):
