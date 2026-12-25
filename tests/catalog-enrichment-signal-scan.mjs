@@ -47,7 +47,7 @@ assert.ok(statements.length>=6,'the Film lane reads its signals through at least
 for(const text of statements){
  const plan=sqliteSync(['-bail',file],{input:'EXPLAIN QUERY PLAN '+text.replace(/;\s*$/,'')+';',encoding:'utf8'}).stdout;
  assert.ok(!plan.includes('enrichment_signal_by_state'),'a Film-lane signal read must not walk the pending set of every kind:\n'+text.slice(0,160)+'\n'+plan);
- assert.match(plan,/sqlite_autoindex_enrichment_signal_1 \(kind=\?\)/,'a Film-lane signal read searches by kind:\n'+plan);
+ assert.match(plan,/enrichment_signal_pending \(kind=\?\)/,'a Film-lane signal read searches by kind:\n'+plan);
 }
 // Behaviour is unchanged: the only runnable signal is the live Film's `present`; the Person inbox is never selected by the Film lane.
 const runnable=await S.runnableSignals(env,{now:T,universal:true});

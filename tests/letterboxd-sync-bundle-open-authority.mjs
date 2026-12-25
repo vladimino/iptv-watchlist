@@ -1,6 +1,7 @@
 // AIR-697 second slice. The BUNDLED Worker (dist/server/index.js, built here) runs whole Letterboxd Sync slots on the full migration chain with the authorities OPEN as in production: Film/Person d1/open,
 // Letterboxd admission d1, Watchlist d1, Ratings d1. The identity resolver, the canonical writer, the receipts and the membership reconciliation are the real ones; only the network is a deterministic
 // fixture (Letterboxd pages and the TMDB movie API). Offline: no network, no Cloudflare, nothing applied to production.
+import {SIGNAL_PENDING_INDEX} from './support/enrichment-signal-index.mjs';
 import {holdNames, holdRead} from './on-hold-chain.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -69,6 +70,7 @@ const fakeFetch = async (url) => {
 // Their schema_contract bookkeeping rows expect the full chain and are left out, as is the Watchlist listing capability section at the end of 0073 (not part of this test).
 for (const name of personal) db.sql(fs.readFileSync('migrations/' + name, 'utf8').replace(/INSERT INTO schema_contract[\s\S]*?;\n/g, '').split('CREATE TABLE watchlist_listing_evidence')[0]);
 db.sql(OPEN_C_SQL + EMPTY_MANIFEST_SQL);
+db.sql(SIGNAL_PENDING_INDEX);
 
 const bucket = makeBucket();
 const env = {DB: db, BUCKET: bucket, LETTERBOXD_USERNAME: 'demo-user', EPG_XML_URL: 'https://epg.test/x.xml', METADATA_CACHE_DB_OPTIONAL: 'standin', TMDB_API_READ_ACCESS_TOKEN: 'fixture-token'};

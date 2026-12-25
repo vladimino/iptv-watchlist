@@ -1,5 +1,6 @@
 // AIR-816: Person signal admission is bounded to a share of a drain step while Film work is due (ADR 0236 section 5: Person work takes "a bounded share of a run" and a Person backlog cannot delay a Film item).
 // The real migration chain, the real drain at the Workflow's step budget, a large pending Person backlog and due Films. Providers are injected: no network, no model, no production.
+import {SIGNAL_PENDING_INDEX} from './support/enrichment-signal-index.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -23,6 +24,7 @@ const template=path.join(root,'template.sqlite');
 const APPLIED=process.env.PERSON_SEARCH_0092==='1';
 const migrations=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)&&(APPLIED||Number(name.slice(0,4))<92)).sort().map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n');
 run1(template,migrations);
+if(!APPLIED)run1(template,SIGNAL_PENDING_INDEX);
 assert.equal(rows(template,"SELECT COUNT(*) n FROM sqlite_master WHERE name='person_search_term'")[0].n,APPLIED?1:0);
 run1(template,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
 const EMPTY='4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
