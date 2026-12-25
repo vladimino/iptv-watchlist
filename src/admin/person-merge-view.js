@@ -132,11 +132,17 @@ function adminMergeFound(found) {
   if (!found.rows.length) return '<p class="pl-note" role="status">Никого не нашлось.</p>';
   return '<ul class="pl-list">' + found.rows.map(row => `<li><button type="button" class="pl-row" data-merge-act="choose" data-merge-partner="${adminEscape(row.id)}"><span class="pl-name">${adminEscape(adminPersonTitle(row))}${row.originalName && row.originalName !== adminPersonTitle(row) ? ` <i>${adminEscape(row.originalName)}</i>` : ''}${adminPersonFormerName(row)}</span><span class="pl-role">${adminPersonRoles(row.roles)}</span></button></li>`).join('') + '</ul>';
 }
+// A merge is shown and confirmed only when the two People on screen are exactly the two of its input. An undo names no sides.
+function adminMergeSidesMatch(state) {
+  if (!state.preview || state.preview.action !== 'merge') return true;
+  const wanted = ((state.input && state.input.personIds) || []).slice().sort().join('\n');
+  return (state.sides || []).map(side => side.id).sort().join('\n') === wanted;
+}
 // state: {phase: idle|busy|preview|result|refused, open?, query?, found?, sides?, preview?, result?, error?: {code, status, bound?, blockers?, progress?, conflict?}, ledger}.
 function adminPersonMergeEditor(person, state) {
   const st = state || {phase: 'idle', ledger: {state: 'loading'}};
   let panel = '';
-  if (st.phase === 'preview') panel = adminMergePreviewPanel(st, person);
+  if (st.phase === 'preview' && adminMergeSidesMatch(st)) panel = adminMergePreviewPanel(st, person);
   else if (st.phase === 'result') panel = `<div class="pc-ok" data-merge-state="result" tabindex="-1" data-merge-result="${adminEscape(st.result.state)}" role="status">${adminEscape(ADMIN_MERGE_RESULT_TEXT[st.result.state] || st.result.state)} <button type="button" class="pc-link" data-merge-act="reload">Обновить карточку</button></div>`;
   else if (st.phase === 'refused') {
     const err = st.error;
