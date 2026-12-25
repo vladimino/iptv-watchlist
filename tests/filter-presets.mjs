@@ -112,6 +112,12 @@ assert.equal(normalized('page=guide&watchlist=all&watched=1&anticipated=yes&chan
 assert.equal(new URLSearchParams(normalized('page=guide&channel=A++B')).get('channel'),'A  B','a channel id is kept verbatim');
 assert.equal(normalized('page=guide&channel=a%0Ab'),'page=guide');
 const films='page=films&cwatch=1&canticipated=1&cstarted=1&carchive=1&csoon=1&cgenre=%D0%94%D1%80%D0%B0%D0%BC%D0%B0&cyfrom=1990&cyto=2026&cseen=no&crate=low';
+// AIR-1137: `page=people` keeps the filters only; «Есть в архиве» wins over «Скоро» and both replace the old `programme`.
+assert.equal(normalized('page=people&role=both&watched=1&watchlist=1&soon=1'),'page=people&role=both&watched=1&watchlist=1&soon=1');
+assert.equal(normalized('page=people&q=x&sort=name&role=writer&watched=0&archive=1&soon=1&programme=1'),'page=people&archive=1');
+assert.equal(normalized('page=people&programme=1'),'page=people&programme=1');
+// AIR-1136: «Особо жду» is kept too.
+assert.equal(normalized('page=people&subscribed=1&watched=1'),'page=people&subscribed=1&watched=1');
 assert.equal(normalized(films),films);
 for(const rate of ['4','3','low','none'])assert.equal(normalized('page=films&crate='+rate),'page=films&crate='+rate);
 assert.equal(normalized('page=films&q=x&csort=alphabetical&genre=x&cwatch=0&cgenre=nope&cyfrom=1800&cseen=any&crate=5'),'page=films');

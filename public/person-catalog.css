@@ -1,8 +1,11 @@
-/* ADR 0271: layout of the /people screen. The shared card is in person-card.css, the search box, chips and buttons are those of styles.css. */
+/* ADR 0271: layout of the /people screen. The shared card is in person-card.css, the search box and buttons are those of styles.css, the sidebar controls those of filters.css. */
 .people-search{margin:24px 0 14px}
-.people-bar{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 10px}
-.people-bar .search-scope{min-height:36px;white-space:normal;text-align:left}
-.people-bar .search-scope:hover{border-color:var(--lime)}
+.people-filters{min-width:0}
+.people-filter-group{margin:0 0 16px}
+.people-filter-group .f-label{display:block}
+.people-shows-note{margin:6px 0 0;font-size:12px;color:var(--muted)}
+.people-shows-note[hidden]{display:none}
+.people-filters .f-switches[hidden]{display:none}
 .people-sort{flex-wrap:wrap;margin:0 0 18px}
 .people-sort select{min-height:36px}
 .people-message{margin:0 0 14px}
@@ -20,7 +23,11 @@
 @media(max-width:560px){.people-list{grid-template-columns:minmax(0,1fr)}}
 @media(min-width:1800px){.people-list{grid-template-columns:repeat(5,minmax(0,1fr))}}
 .people-list[data-old=true]:not([data-skeleton]){opacity:.5}
-.people-list>li{min-width:0}
+.people-list>li{min-width:0;position:relative}
+.people-list .person-bell{position:absolute;top:8px;right:8px}
+.people-list .person-bell .person-bell-button{width:36px;height:36px}
+.people-list li:has(.person-bell-button) .person-card-body{padding-right:40px}
+.people-list .person-bell-message{position:absolute;right:0;top:calc(100% + 4px);width:max-content;max-width:220px;padding:5px 9px;border-radius:7px;background:#2c211d;z-index:2}
 .people-list .person-card{display:grid;grid-template-columns:72px minmax(0,1fr);align-items:start;gap:10px;padding:10px;border:1px solid var(--line);border-radius:11px;background:var(--surface)}
 .people-list a.person-card:hover{border-color:#748e47}
 .people-list .person-card-name{font-size:16px;overflow-wrap:break-word;hyphens:auto}
@@ -31,4 +38,4 @@
 .people-more p{margin:0 0 8px;font-size:14px;color:#e3c48e}.people-more p:empty{display:none}
 .people-more .catalog-button{min-width:180px}.people-more .catalog-button[hidden]{display:none}
 .people-more .catalog-button[aria-disabled=true]{opacity:.6;cursor:progress}
-@media(max-width:760px){.people-search{margin-top:18px}.people-bar .search-scope,.people-sort select{min-height:44px}.people-sort select{flex:1;font-size:16px}}
+@media(max-width:760px){.people-list .person-bell .person-bell-button{width:44px;height:44px}.people-list li:has(.person-bell-button) .person-card-body{padding-right:48px}.people-search{margin-top:18px}.people-sort select{min-height:44px}.people-sort select{flex:1;font-size:16px}}

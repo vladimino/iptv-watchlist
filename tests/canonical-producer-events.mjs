@@ -461,6 +461,22 @@ async function claimed(env,{nonce='bbbbbbbb-0000-0000-0000-000000000000',generat
  assert.equal(outcomes(file).length,11,'every row kept');
 }
 
+// ---- 7b. AIR-1108: a passed outcome with a recorded run, nothing applied, nothing failed and nothing open is not news: acknowledged without an Event, never owed again ----
+{
+ const file=database(),env=envOf(file),bucket=env.BUCKET;
+ const add=(epoch,applied,failed,recorded)=>sqlite(file,"INSERT INTO canonical_producer_outcome (id,programme_run_id,input_generation,outcome,owner_epoch,at,run_recorded,n_applied,n_failed,open_at_completion,state,attempts,next_attempt_at,created_at) VALUES ('"+id('passed',epoch)+"','run-p',10,'passed',"+epoch+",'"+AT+"',"+recorded+","+(recorded?applied:'NULL')+","+(recorded?failed:'NULL')+","+(recorded?0:'NULL')+",'pending',0,'"+AT+"','"+AT+"')");
+ add(1,0,0,1);add(2,1,0,1);add(3,0,1,1);add(4,0,0,0);
+ const stats=await Events.drainOutcomes(env,{nowMs:T0+H});
+ assert.deepEqual([stats.taken,stats.suppressed,stats.delivered,stats.failed],[4,1,3,0]);
+ const quiet={outcome:'passed',run_recorded:1,n_applied:0,n_failed:0};
+ assert.equal(Events.outcomeHasNews({...quiet,open_at_completion:0}),false);
+ for(const open_at_completion of [null,undefined,1])assert.equal(Events.outcomeHasNews({...quiet,open_at_completion}),true,'unknown or open is news: '+open_at_completion);
+ assert.equal(items(bucket).some(k=>k.includes(id('passed',1))),false);assert.equal(items(bucket).length,3,'a change, a failure and an unrecorded run stay news');
+ assert.equal(outcomes(file).every(r=>r.state==='delivered'),true);
+ assert.equal((await Events.readOutcomeDelivery({DB:d1Standin(file)})).pending,0,'nothing owed');
+ assert.equal((await Events.drainOutcomes(env,{nowMs:T0+2*H})).taken,0,'never retried');assert.equal(items(bucket).length,3);
+}
+
 // ---- 8. The Monitor fact: visibility only ------------------------------------------------------------------------------------
 {
  const file=database();
@@ -493,12 +509,12 @@ async function claimed(env,{nonce='bbbbbbbb-0000-0000-0000-000000000000',generat
  assert.equal(status(stop),'interrupted');assert.equal(status({...stop,recovery:'owner'}),'error');assert.equal(status({...stop,recovery:null}),'warning');
  assert.equal(status({...stop,outcome:'held',recovery:'owner'}),'error');assert.equal(status({...base,outcome:'superseded'}),'interrupted');assert.equal(status({...base,outcome:'mystery'}),null);
  let h=card(base);
- assert.match(h,/Обновление каталога завершено</);assert.match(h,/<dt>Обработано<\/dt><dd>10<\/dd>/);assert.match(h,/Поколение программы: 10 · проход 1/);assert.match(h,/Длительность: 1 ч 45 мин/);assert.doesNotMatch(h,/фильм/i);
+ assert.match(h,/Обновлено 5 записей каталога<\/p><p class="event-line">Проверено 10 за 1 ч 45 мин</);assert.match(h,/<dt>Обработано<\/dt><dd>10<\/dd>/);assert.match(h,/<dt>Поколение программы<\/dt><dd>10 · проход 1<\/dd>/);assert.match(h,/<dt>Длительность<\/dt><dd>1 ч 45 мин<\/dd>/);assert.doesNotMatch(h,/фильм/i);
  h=card(stop);
- assert.match(h,/допускает автоматический повтор/);assert.doesNotMatch(h,/продолжится автоматически/,'eligibility, never a promise');assert.doesNotMatch(h,/Если повтор не состоится, появится отдельное событие/,'no unconditional promise of a future event');assert.match(h,/Это не обещание/);assert.match(h,/вытесненная новой публикацией, не повторяется и отдельного события не получает/);
+ assert.match(h,/Допускает автоматический повтор/);assert.doesNotMatch(h,/продолжится автоматически/,'eligibility, never a promise');assert.doesNotMatch(h,/Если повтор не состоится, появится отдельное событие/,'no unconditional promise of a future event');assert.match(h,/Это не обещание/);
  assert.match(h,/<dt>Обработано<\/dt><dd>неизвестно<\/dd>/);assert.match(h,/<code>producer_cas_lost<\/code>/);
  h=card({...stop,outcome:'held',recovery:'owner'});assert.match(h,/Автоматический повтор обновления каталога не состоялся/);assert.match(h,/event-status-error/);
- for(const variant of [base,{...base,failed:2},{...base,openResults:3},{...base,failed:null,openResults:null},stop,{...stop,recovery:'owner'},{...stop,recovery:null},{...stop,outcome:'held',recovery:'owner'},{...base,outcome:'superseded'},{...base,outcome:'mystery'}]){const text=card(variant);assert.match(text,/<p>[^<]*(Обновление каталога|обновления каталога)/,'every outcome title uses the product name');assert.doesNotMatch(text,/[Оо]богащени/,'no «Обогащение» in the Canonical Producer card');}
+ for(const variant of [base,{...base,failed:2},{...base,openResults:3},{...base,failed:null,openResults:null},stop,{...stop,recovery:'owner'},{...stop,recovery:null},{...stop,outcome:'held',recovery:'owner'},{...base,outcome:'superseded'},{...base,outcome:'mystery'}]){const text=card(variant);assert.match(text,/<p class="event-title">[^<]*(Обновление каталога|обновления каталога|записей каталога)/,'every outcome title uses the product name');assert.doesNotMatch(text,/[Оо]богащени/,'no «Обогащение» in the Canonical Producer card');}
  h=card({...stop,reason:'<img src=x onerror=1>',recoveryClass:'<script>',chain:{epoch:'<b>'},unitCount:'7'});
  assert.doesNotMatch(h,/<img|<script|<b>|onerror/);assert.match(h,/<dt>Единиц в плане<\/dt><dd>неизвестно<\/dd>/);
  assert.ok(vm.runInContext("eventMatchesFilters({type:'canonical_producer',outcome:'held',recovery:'owner'},'canonical_producer','error')",ctx));
@@ -511,7 +527,7 @@ async function claimed(env,{nonce='bbbbbbbb-0000-0000-0000-000000000000',generat
  assert.equal(status(Events.outcomeEvent(rowOf({outcome:'repaired',n_coverage_open:0}))),'success');
  const unknown=Events.outcomeEvent(rowOf({outcome:'not_a_known_outcome'}));
  assert.equal(unknown.hold,'unknown_outcome');assert.equal(status(unknown),'warning');
- assert.match(card(unknown),/неизвестный исход/);assert.match(card(repaired),/Открыто покрытие/);
+ assert.match(card(unknown),/Неизвестный исход/);assert.match(card(repaired),/Открыто покрытие/);
  assert.equal(Events.outcomeId('run-p','repaired',4),Events.outcomeId('run-p','repaired',4));
  assert.ok(String(Events.outcomeId('run-p','repaired',4)).endsWith('-e4-repaired'));
  assert.throws(()=>Events.outcomeInsert({id:'x',outcome:'repaired',at:'2026-11-25T08:55:00.000Z',programmeRunId:'run-p',epoch:4,state:'complete'}),error=>error.code==='film_person_invalid');

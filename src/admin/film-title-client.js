@@ -25,143 +25,64 @@ async function adminReadTitleQueue(){
  return {state:'ready',items,more:true};
 }
 
-// Drafts, row messages and commands of an unknown outcome live here, so a re-read of the queue keeps them. `saved` stays until the section is left.
-const adminTitleQueue={seq:0,view:null,drafts:new Map(),notes:new Map(),pending:new Map(),busy:new Set(),cards:new Map(),saved:'',pendingRead:null};
-
-function adminTitleQueueHost(){const host=document.querySelector('#admin-title-queue');return host&&'innerHTML' in host?host:null;}
-// The queue belongs to «Фильмы» without a search; on a narrow screen an open card takes its place.
-function adminPlaceTitleQueue(cardFocus){
- const host=adminTitleQueueHost();if(!host)return;
- const state=adminLive.state;
- host.hidden=!state||state.view!=='films'||!!state.q||cardFocus||!adminTitleQueue.view;
+// The list of «Фильмы» without a search: one line each (title, year). A line opens the card, where the title is saved; a saved Film leaves the list and the next one is offered.
+const adminMissing={seq:0,host:null,visible:false,rows:[],status:'loading',current:'',saved:new Set(),ready:null};
+function adminMissingRow(row){
+ const current=adminMissing.current===row.id?' aria-current="true"':'';
+ return `<li data-missing-row="${adminEscape(row.id)}">${adminFilmLine(row.id,adminUrl({view:'films',kind:'film',id:row.id,q:'',sort:''}),current,row.title,row.year)}</li>`;
 }
-
-function adminRenderTitleQueue(state){
- if(!adminTitleQueueHost())return null;
- if(state.view!=='films'||state.q){adminTitleQueue.saved='';adminPlaceTitleQueue(false);return null;}
- const seq=++adminTitleQueue.seq;
- const pending=adminReadTitleQueue().then(view=>{
-  if(seq!==adminTitleQueue.seq)return view;
-  adminTitleQueue.view=view;
-  adminPaintTitleQueue();
-  return view;
- });
- adminTitleQueue.pendingRead=pending;
- return pending;
+function adminMissingMarkup(model){
+ const foot=model.status==='loading'?'<p class="pl-note" role="status">Читаю…</p>'
+  :model.status==='error'?'<p class="pl-note" role="alert">Список не прочитан. <button type="button" class="pc-link" data-missing-restart>Повторить</button></p>'
+  :model.rows.length?'':'<p class="pl-note" role="status">Список пуст.</p>';
+ return `<h2 id="admin-title-queue-heading" class="pl-title">Без названия по-русски</h2><ul class="pl-list">${model.rows.map(adminMissingRow).join('')}</ul><div data-missing-foot>${foot}</div>`;
 }
-
-function adminTitleQueueRow(item){
- const id=item.filmId,name=item.originalTitle||item.epgTitle||'без названия';
- const card=adminTitleQueue.cards.get(id);
- const poster=card&&card.poster?`<img src="${adminEscape(card.poster)}" alt="" width="56" height="84" loading="lazy" referrerpolicy="no-referrer">`:'';
- const state=adminLive.state||adminState();
- return `<li class="title-queue-row" data-title-row="${adminEscape(id)}"><span class="title-queue-poster" data-title-poster="${adminEscape(id)}">${poster}</span><div class="title-queue-body"><a class="title-queue-name" href="${adminEscape(adminUrl({...state,kind:'film',id}))}" data-admin-kind="film" data-admin-id="${adminEscape(id)}">${adminEscape(name)}</a>${item.year?`<span class="title-queue-year">${adminEscape(item.year)}</span>`:''}<form data-title-queue="${adminEscape(id)}"><input type="text" maxlength="200" autocomplete="off" aria-label="${adminEscape('Название по-русски: '+name)}" placeholder="Название по-русски" value="${adminEscape(adminTitleQueue.drafts.get(id)||'')}"><button type="submit"${adminTitleQueue.busy.has(id)?' disabled':''}>Сохранить</button></form><p class="title-queue-note" role="status">${adminEscape(adminTitleQueue.notes.get(id)||'')}</p></div></li>`;
+function adminMissingPaint(){if(adminMissing.host)adminMissing.host.innerHTML=adminMissingMarkup(adminMissing);}
+async function adminMissingLoad(){
+ const seq=++adminMissing.seq;
+ Object.assign(adminMissing,{rows:[],status:'loading'});
+ adminMissingPaint();
+ const view=await adminReadTitleQueue();
+ if(seq!==adminMissing.seq)return view;
+ adminMissing.status=view.state;
+ adminMissing.rows=view.state==='ready'?view.items.filter(item=>!adminMissing.saved.has(item.filmId)).map(item=>({id:item.filmId,title:item.originalTitle||item.epgTitle||'без названия',year:item.year||''})):[];
+ adminMissingPaint();
+ if(adminMissing.rows.length&&adminMissing.ready)adminMissing.ready(adminMissing.rows[0]);
+ return view;
 }
-
-// The list is written once and then patched row by row: a row that stays is never replaced, so its caret, selection and IME composition survive a save of another row.
-function adminPaintTitleQueue(){
- const host=adminTitleQueueHost(),view=adminTitleQueue.view;
- if(!host||!view)return;
- let list=host.querySelector('[data-title-queue-list]');
- if(!list){
-  host.innerHTML='<h2 id="admin-title-queue-heading"></h2><div data-title-queue-status></div><ul data-title-queue-list></ul>';
-  list=host.querySelector('[data-title-queue-list]');
- }
- const ready=view.state==='ready',items=ready?view.items:[];
- const saved=adminTitleQueue.saved?`<p class="title-queue-saved" role="status">${adminEscape(adminTitleQueue.saved)}</p>`:'';
- const note=!ready?'<p class="admin-state admin-state-error" role="alert">Не удалось прочитать список. Это не значит, что он пуст.</p><button type="button" data-title-queue-retry>Прочитать ещё раз</button>':items.length?'':'<p class="muted">У всех фильмов программы есть название по-русски.</p>';
- host.querySelector('#admin-title-queue-heading').innerHTML='Нет названия по-русски'+(items.length?` <small>${items.length}${view.more?'+':''}</small>`:'');
- host.querySelector('[data-title-queue-status]').innerHTML=saved+note;
- // A failed read proves nothing about the rows already shown.
- if(ready){
-  const rows=new Map([...list.querySelectorAll('[data-title-row]')].map(row=>[row.getAttribute('data-title-row'),row]));
-  const wanted=new Set(items.map(item=>item.filmId));
-  for(const [id,row] of rows)if(!wanted.has(id))row.remove();
-  let after=null;
-  for(const item of items){
-   let row=rows.get(item.filmId);
-   if(!row){
-    if(after)after.insertAdjacentHTML('afterend',adminTitleQueueRow(item));
-    else list.insertAdjacentHTML('afterbegin',adminTitleQueueRow(item));
-    row=adminTitleQueueRowNode(item.filmId);
-   }
-   after=row;
-  }
- }
- adminPlaceCatalog();
- for(const item of items)adminTitleQueuePoster(item.filmId);
+// Removes a saved Film (any of its ids). -> the line that takes its place (the next one, else the previous), null when it was not listed or the list is empty. Only its own node is touched.
+function adminMissingDrop(ids){
+ for(const id of ids)adminMissing.saved.add(id);
+ const at=adminMissing.rows.findIndex(row=>ids.includes(row.id));
+ if(at<0)return null;
+ const [row]=adminMissing.rows.splice(at,1),host=adminMissing.host;
+ const node=host&&host.querySelectorAll?[...host.querySelectorAll('[data-missing-row]')].find(item=>item.getAttribute('data-missing-row')===row.id):null;
+ if(node)node.remove();
+ if(!adminMissing.rows.length)adminMissingPaint();
+ return adminMissing.rows[at]||adminMissing.rows[at-1]||null;
 }
-
-function adminTitleQueueRowNode(filmId){
- const host=adminTitleQueueHost();
- return host?[...host.querySelectorAll('[data-title-row]')].find(row=>row.getAttribute('data-title-row')===filmId)||null:null;
-}
-
-// The poster is the one the film card shows. A row without it stays usable.
-function adminTitleQueuePoster(filmId){
- if(adminTitleQueue.cards.has(filmId))return;
- adminTitleQueue.cards.set(filmId,{poster:null});
- adminCall('/film-id/'+encodeURIComponent(filmId)).then(answer=>{
-  const poster=answer.ok&&answer.body&&answer.body.verdict&&answer.body.verdict.sections&&answer.body.verdict.sections.metadata&&answer.body.verdict.sections.metadata.poster;
-  if(typeof poster!=='string'||!poster.startsWith('https://'))return;
-  adminTitleQueue.cards.set(filmId,{poster});
-  const host=adminTitleQueueHost();
-  const slot=host&&host.querySelectorAll?[...host.querySelectorAll('[data-title-poster]')].find(node=>node.getAttribute('data-title-poster')===filmId):null;
-  if(slot)slot.innerHTML=`<img src="${adminEscape(poster)}" alt="" width="56" height="84" loading="lazy" referrerpolicy="no-referrer">`;
- });
-}
-
-// Only the row's message and button change; its input is the owner's.
-function adminTitleQueueNote(filmId,text){
- adminTitleQueue.notes.set(filmId,text);
- const row=adminTitleQueueRowNode(filmId);
- if(!row)return;
- row.querySelector('.title-queue-note').textContent=text;
- row.querySelector('button').disabled=adminTitleQueue.busy.has(filmId);
-}
-
-// One press, one preferred title. The versions come from the film card read just before the write; a command of unknown outcome is sent again as it is.
-async function adminTitleQueueSave(filmId){
- if(adminTitleQueue.busy.has(filmId))return;
- const value=(adminTitleQueue.drafts.get(filmId)||'').replace(/\s+/g,' ').trim();
- if(!value){adminTitleQueueNote(filmId,'Введите название по-русски.');return;}
- adminTitleQueue.busy.add(filmId);
- const done=text=>{adminTitleQueue.busy.delete(filmId);adminTitleQueueNote(filmId,text);};
- adminTitleQueueNote(filmId,'Записываем…');
- let held=adminTitleQueue.pending.get(filmId);
- if(!held||held.command.value!==value){
-  const card=await adminCall('/film-id/'+encodeURIComponent(filmId));
-  const review=card.body&&card.body.review;
-  if(!card.ok||!review||review.state==='unavailable')return done('Не удалось прочитать карточку фильма. Название не записано, повторите позже.');
-  const item=review.state==='member'?review.item:null;
-  if(!item||!item.storedId||!item.titleReview||!item.titleReview.version)return done('Сейчас изменить название этого фильма нельзя. Название не изменено.');
-  const current=adminFilmCurrentTitle(item.titleReview);
-  if(current&&current!==value)return done('У фильма уже есть название «'+current+'». Чтобы изменить его, откройте карточку.');
-  held={storedId:item.storedId,command:{filmId:item.titleReview.filmId,requestId:adminTitleRequestId(),mode:'manual',value,expectedVersion:item.titleReview.version,effect:'promote'}};
-  adminTitleQueue.pending.set(filmId,held);
- }
- const response=await adminSaveFilmTitle(held.storedId,held.command);
- if(!response.ok){
-  if(adminTitleUnknown(response))return done(response.error==='network'?'Нет ответа от сервера. Нажмите «Сохранить» ещё раз: это будет та же запись, без второй правки.':ADMIN_TITLE_UNKNOWN_TEXT);
-  adminTitleQueue.pending.delete(filmId);
-  return done(adminTitleRefusalText(response.error));
- }
- for(const map of [adminTitleQueue.pending,adminTitleQueue.drafts,adminTitleQueue.notes])map.delete(filmId);
- adminTitleQueue.busy.delete(filmId);
- adminTitleQueue.saved='Сохранено: «'+value+'».';
- if(adminTitleQueue.view&&adminTitleQueue.view.items)adminTitleQueue.view={...adminTitleQueue.view,items:adminTitleQueue.view.items.filter(item=>item.filmId!==filmId)};
- adminPaintTitleQueue();
- // The results and the queue are read again, so the new title shows; a card on screen keeps what the owner typed into it.
- return onAdminTitleSaved([filmId,held.command.filmId,held.storedId]);
-}
-
-function adminBindTitleQueue(){
- const host=adminTitleQueueHost();if(!host||!host.addEventListener)return;
- const idOf=target=>{const form=target&&target.closest?target.closest('[data-title-queue]'):null;return form?form.getAttribute('data-title-queue'):null;};
- host.addEventListener('input',event=>{const id=idOf(event.target);if(!id)return;adminTitleQueue.drafts.set(id,event.target.value);adminTitleQueue.notes.delete(id);});
- host.addEventListener('submit',event=>{const id=idOf(event.target);if(!id)return;event.preventDefault();adminTitleQueueSave(id);});
+function adminMissingBind(host,openRecord,ready){
+ if(!host)return;
+ adminMissing.host=host;
+ adminMissing.ready=ready||null;
  host.addEventListener('click',event=>{
-  if(event.target.closest&&event.target.closest('[data-title-queue-retry]'))return void adminRenderTitleQueue(adminLive.state||adminState());
-  if(event.target.closest&&event.target.closest('[data-admin-id]'))onAdminResult(event);
+  const target=event.target;
+  if(!target||!target.closest)return;
+  if(target.closest('[data-missing-restart]'))return void adminMissingLoad();
+  openRecord(event);
  });
+}
+// The list is on screen in «Фильмы» without a search; each time it comes back it is read again. The line of the open card is marked without repainting.
+function adminMissingSync(state){
+ const host=adminMissing.host;if(!host)return;
+ const show=state.view==='films'&&!state.q;
+ host.hidden=!show;
+ adminMissing.current=state.view==='films'?state.id:'';
+ if(host.querySelectorAll)for(const link of host.querySelectorAll('[data-admin-id]')){
+  if(link.getAttribute('data-admin-id')===adminMissing.current)link.setAttribute('aria-current','true');
+  else link.removeAttribute('aria-current');
+ }
+ if(show===adminMissing.visible)return;
+ adminMissing.visible=show;
+ if(show)adminMissingLoad();
 }

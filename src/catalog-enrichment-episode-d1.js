@@ -184,7 +184,7 @@ export const episodeHourEventId=(lower,key)=>`ceep-${lower}-hour-${key}`;
 export function ticksHaveProgress(ticks){
  for(const t of ticks){
   const c=stopOf(t.counts_json);
-  if(whole(c?.units)>0||whole(c?.steps)>0||whole(c?.errors)>0||whole(c?.failedStatements)>0)return true;
+  if(whole(c?.units)>0||whole(c?.errors)>0||whole(c?.failedStatements)>0)return true;
   // ADR 0268 addendum (AIR-981 U4): a PROVEN committed Person unit is useful work. Attempts alone (guarded_out) and failed/deferred (counted only after a commit) add no other trigger.
   if(whole(c?.personCommitted)>0&&PERSON_SUM_KEYS.every(key=>whole(c[key])!==null))return true;
  }
@@ -270,7 +270,8 @@ const COLUMN={sql_warning:'warning_delivered_at',enrichment_error:'error_deliver
 export const episodeEventId=(lower,kind)=>kind==='final'?`ceep-${lower}-final`:`ceep-${lower}-${kind}-1`;
 const UNKNOWN_COUNTS={units:null,filmSteps:null,errors:null,failedStatements:null};
 const COUNT_KEYS=['units','filmSteps','errors','failedStatements'];
-const zeroWork=row=>row.units===0&&row.film_steps===0&&row.errors===0&&row.failed_statements===0;
+// AIR-1108: film steps alone (attempts that applied nothing) are not news. NULL (unknown) totals are.
+const zeroWork=row=>row.units===0&&row.errors===0&&row.failed_statements===0;
 const unknownCount=value=>!Number.isInteger(value)||value<0;
 export function countsNeedFill(counts){
  if(!counts||typeof counts!=='object'||Array.isArray(counts))return true;
@@ -364,7 +365,9 @@ export async function presentEpisodeEventCounts(env,events){
 // The owed predicate, the same text as the partial index of the staged episode schema: a proven zero-work interval owes no final (its row stays as history).
 // AIR-804 keep: reachability is this predicate + `next_attempt_at`, never an anti-join on `event_record`. A delivered mark without an Event is not owed; a NULL mark without an Event is.
 const OWED_WHERE="((first_warning_gen IS NOT NULL AND warning_delivered_at IS NULL) OR (first_error_gen IS NOT NULL AND error_delivered_at IS NULL) OR (closed_through IS NOT NULL AND final_delivered_at IS NULL AND NOT (units IS 0 AND film_steps IS 0 AND errors IS 0 AND failed_statements IS 0)))";
-export const OWED_EPISODES_QUERY=`SELECT lower_gen,closed_through,closed_at,close_reason,units,film_steps,errors,failed_statements,by_source_json,provenance_json,first_warning_gen,first_error_gen,warning_delivered_at,error_delivered_at,final_delivered_at,attempts,next_attempt_at FROM catalog_enrichment_episode WHERE ${OWED_WHERE} AND next_attempt_at<=? ORDER BY next_attempt_at,lower_gen LIMIT ?`;
+// AIR-1108: `OWED_WHERE` stays verbatim so the partial index still applies; this narrows it, so a steps-only final is never owed (no migration).
+const NEWS_WHERE="((first_warning_gen IS NOT NULL AND warning_delivered_at IS NULL) OR (first_error_gen IS NOT NULL AND error_delivered_at IS NULL) OR NOT (units IS 0 AND errors IS 0 AND failed_statements IS 0))";
+export const OWED_EPISODES_QUERY=`SELECT lower_gen,closed_through,closed_at,close_reason,units,film_steps,errors,failed_statements,by_source_json,provenance_json,first_warning_gen,first_error_gen,warning_delivered_at,error_delivered_at,final_delivered_at,attempts,next_attempt_at FROM catalog_enrichment_episode WHERE ${OWED_WHERE} AND ${NEWS_WHERE} AND next_attempt_at<=? ORDER BY next_attempt_at,lower_gen LIMIT ?`;
 const readTick=(handle,gen)=>one(handle,'SELECT attempt_gen,finished_at,counts_json FROM catalog_enrichment_tick WHERE attempt_gen=?',[gen]);
 // -> {taken, delivered, failed}. Only on the D1 Events route; the legacy route never receives an episode Event. Delivery is independent of sealing: transitions are delivered at every terminal tick boundary.
 export async function deliverEpisodes(env,{nowMs=Date.now(),limit=EPISODE_DELIVERY_MAX}={}){
@@ -414,7 +417,7 @@ export async function deliverEpisodes(env,{nowMs=Date.now(),limit=EPISODE_DELIVE
 const HOUR_EPISODES_QUERY="SELECT lower_gen,closed_through,closed_at FROM catalog_enrichment_episode WHERE closed_through IS NULL UNION ALL SELECT lower_gen,closed_through,closed_at FROM catalog_enrichment_episode WHERE lower_gen=(SELECT MAX(lower_gen) FROM catalog_enrichment_episode WHERE closed_through IS NOT NULL)";
 // A Person commit is useful work only when the tick carries the FULL integer key set (same proof as freezePersonHour), so an hour never publishes Film zeros without a Person section. json_type guards a string/real 'x'>0.
 const PERSON_USEFUL_SQL=PERSON_SUM_KEYS.map(k=>`json_type(counts_json,'$.${k}')='integer'`).join(' AND ')+" AND json_extract(counts_json,'$.personCommitted')>0";
-const HOUR_TICKS_QUERY="SELECT substr(finished_at,1,4)||substr(finished_at,6,2)||substr(finished_at,9,2)||'t'||substr(finished_at,12,2) AS hour_key, MAX(CASE WHEN json_extract(counts_json,'$.units')>0 OR json_extract(counts_json,'$.steps')>0 OR json_extract(counts_json,'$.errors')>0 OR json_extract(counts_json,'$.failedStatements')>0 OR ("+PERSON_USEFUL_SQL+") THEN 1 ELSE 0 END) AS useful FROM catalog_enrichment_tick WHERE attempt_gen>=? AND (? IS NULL OR attempt_gen<=?) AND finished_at IS NOT NULL AND state IN ('finished','stopped') GROUP BY 1 ORDER BY 1";
+const HOUR_TICKS_QUERY="SELECT substr(finished_at,1,4)||substr(finished_at,6,2)||substr(finished_at,9,2)||'t'||substr(finished_at,12,2) AS hour_key, MAX(CASE WHEN json_extract(counts_json,'$.units')>0 OR json_extract(counts_json,'$.errors')>0 OR json_extract(counts_json,'$.failedStatements')>0 OR ("+PERSON_USEFUL_SQL+") THEN 1 ELSE 0 END) AS useful FROM catalog_enrichment_tick WHERE attempt_gen>=? AND (? IS NULL OR attempt_gen<=?) AND finished_at IS NOT NULL AND state IN ('finished','stopped') GROUP BY 1 ORDER BY 1";
 const HOUR_BODY_SQL=n=>"SELECT attempt_gen,state,counts_json,finished_at FROM catalog_enrichment_tick WHERE attempt_gen>=? AND (? IS NULL OR attempt_gen<=?) AND finished_at IS NOT NULL AND state IN ('finished','stopped') AND ("+Array.from({length:Math.max(1,n|0)},()=>'(finished_at>=? AND finished_at<?)').join(' OR ')+')';
 // ADR 0290: the Person section of an hour comes from the Person executor's ticks (no episode generation), bounded by the start index over the hour and the minute before it
 const PERSON_HOUR_SQL="SELECT state,counts_json,finished_at FROM catalog_enrichment_tick WHERE started_at>=? AND started_at<? AND tick_id>='person:' AND tick_id<'person;' AND finished_at>=? AND finished_at<? AND state IN ('finished','stopped')";

@@ -47,7 +47,7 @@ const ADMIN_MERGE_REFUSAL_TEXT = {
   aborted: 'Запрос прерван. Результат записи неизвестен: перечитай карточку.',
 };
 const ADMIN_MERGE_RESULT_TEXT = {
-  applied: 'Готово. Карточка перечитана с сервера.',
+  applied: 'Готово.',
   replayed: 'Эта команда уже была записана раньше. Повторно ничего не записано.',
   noop: 'Писать было нечего.',
   skipped: 'Решение принято, но запись пока закрыта. В каталог ничего не записано.',
@@ -76,61 +76,77 @@ function adminMergePeople(count) {
   const last = count % 10, tail = count % 100;
   return count + (last >= 2 && last <= 4 && (tail < 12 || tail > 14) ? ' человека' : ' человек');
 }
-// `nameOf` turns a person id into the name the owner knows it by: this card, the picked person, or «другой человек».
-function adminMergeEffects(preview, nameOf) {
-  const e = preview.effects || {};
-  const li = text => `<li>${adminEscape(text)}</li>`;
-  const rows = [];
-  if (preview.action === 'merge') {
-    rows.push(li(`Останется: ${nameOf(e.survivor)}. Вольётся: ${(e.retired || []).map(nameOf).join(', ')}.`));
-    rows.push(li(`Перейдёт записей: ${(e.movedRecords || []).length}, связей: ${(e.movedKeyRows || []).length}.`));
-    if (((e.redirects && e.redirects.written) || []).length) rows.push(li('Старая страница влитого человека будет открывать оставшегося.'));
-    if ((e.foreignSame || []).length) rows.push(li('Есть и другие решения «это тот же человек» рядом с этими людьми.'));
-    rows.push(li('Ничего не копируется и не удаляется: имена, связи, фильмы и портреты остаются. Слияние можно отменить.'));
-  } else {
-    const restored = e.restored || [];
-    rows.push(li(`Вернутся отдельно: ${restored.length === 1 ? nameOf(restored[0].personId) : adminMergePeople(restored.length)}.`));
-    rows.push(li('Старые адреса страниц вернутся как были.'));
-    rows.push(li('Записи, появившиеся после слияния, уходят вместе со своей записью. Больше ничего не меняется.'));
+function adminMergeButtons(confirm, cancel) {
+  return `<div class="pc-actions"><button type="button" class="pc-button" data-merge-act="confirm">${confirm}</button><button type="button" class="pc-link" data-merge-act="cancel">${cancel}</button></div>`;
+}
+// One of the two People of a merge: photo, name, original, roles and films, so that two People of one name can be told apart.
+function adminMergeSide(side, survivor) {
+  const films = side.films === null ? '<p class="pl-note">Фильмы не прочитаны</p>'
+    : side.films.length ? `<ul>${side.films.map(film => `<li>${adminEscape(film.title)}${film.year ? ' <span>' + adminEscape(film.year) + '</span>' : ''}</li>`).join('')}</ul>` : '<p class="pl-note">Фильмов нет</p>';
+  const photo = side.portrait ? `<img src="${adminEscape(side.portrait)}" alt="" referrerpolicy="no-referrer" width="84" height="126">` : '<span class="pc-nophoto">Нет фото</span>';
+  return `<div class="pc-side">${photo}<b>${adminEscape(side.name)}</b>${side.original && side.original !== side.name ? `<span>${adminEscape(side.original)}</span>` : ''}<span>${adminPersonRoles(side.roles)}</span>${films}${survivor ? '<span class="pc-keeps">эта карточка останется</span>' : ''}</div>`;
+}
+// Who sets of merged-in records were: after a merge their names are among the aliases of the Person that stayed. A name two People share is listed once, so those without one of their own are told as people of the same name.
+function adminMergeWho(person, groups) {
+  const names = [];
+  let same = 0;
+  for (const recordIds of groups) {
+    const ids = new Set(recordIds || []);
+    const own = (person.aliases || []).filter(item => item && item.kind !== 'original_credit' && ids.has(item.recordId));
+    const found = own.find(item => item.accepted) || own.find(item => !adminPersonCyrillic(item.value)) || own[0];
+    const match = [...ids].map(id => /^person:(?:tmdb_)?(actor|director)\//.exec(String(id))).find(Boolean);
+    const role = match ? ' (' + ADMIN_PERSON_ROLE_TEXT[match[1]] + ')' : '';
+    if (found) names.push('«' + found.value + '»' + role);
+    else same += 1;
   }
-  return rows.join('');
+  const kept = (person.name && person.name.value) || person.originalName;
+  if (same) names.push((same > 1 ? adminMergePeople(same) : 'человек') + (kept ? ' с тем же именем, что «' + kept + '»' : ''));
+  return names.join('; ');
 }
-function adminMergePreviewPanel(state, nameOf) {
-  const p = state.preview;
-  const title = p.action === 'merge' ? 'Просмотр: слияние людей' : 'Просмотр: отмена слияния';
-  return `<div class="admin-owner-preview" data-merge-state="preview" tabindex="-1" role="group" aria-label="${title}"><h4>${title}</h4><p class="muted">Пока ничего не записано. Запись только после подтверждения.</p><ul class="admin-person-list" data-merge-effects>${adminMergeEffects(p, nameOf)}</ul>`
-    + '<div class="admin-owner-actions"><button type="button" class="admin-owner-confirm" data-merge-act="confirm">Подтвердить и записать</button> <button type="button" data-merge-act="cancel">Отмена</button></div></div>';
+function adminMergeWhen(at) {
+  const date = new Date(at);
+  return Number.isNaN(date.getTime()) ? '' : new Intl.DateTimeFormat('ru-RU', {timeZone: 'Europe/Madrid', day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit'}).format(date);
 }
-function adminMergeLedger(ledger) {
-  if (!ledger || ledger.state === 'loading') return '<p class="muted" data-merge-ledger="loading">Читаю журнал слияний…</p>';
-  if (ledger.state === 'error') return '<p class="muted" data-merge-ledger="error">Журнал слияний не прочитан.</p>';
-  if (!ledger.items.length) return '<p class="muted" data-merge-ledger="empty">Этот человек пока ни с кем не объединялся.</p>';
-  return '<ul class="admin-person-list" data-merge-ledger="ready">' + ledger.items.map(item => `<li data-merge-id="${adminEscape(item.mergeId)}">Слияние ${adminEscape(String(item.at).slice(0, 10).split('-').reverse().join('.'))}, влито записей: ${adminEscape((item.recordIds || []).length)} <button type="button" data-merge-act="undo" data-merge-id="${adminEscape(item.mergeId)}">Отменить это слияние</button></li>`).join('') + '</ul>';
+function adminMergePreviewPanel(state, person) {
+  const p = state.preview, e = p.effects || {}, sides = state.sides || [];
+  const nameOf = id => (sides.find(side => side.id === id) || {}).name || 'другой человек';
+  if (p.action === 'merge') {
+    const question = sides.length === 2 ? `Объединить ${adminEscape(sides[0].name)} и ${adminEscape(sides[1].name)}?` : 'Объединить этих людей?';
+    const foreign = (e.foreignSame || []).length ? '<p class="pc-warn" data-merge-foreign>Есть и другие решения «это тот же человек» рядом с этими людьми.</p>' : '';
+    return `<div class="pc-confirm" data-merge-state="preview" tabindex="-1" role="group" aria-labelledby="admin-merge-question"><h4 id="admin-merge-question">${question}</h4><div class="pc-sides">${sides.map(side => adminMergeSide(side, side.id === e.survivor)).join('')}</div>${foreign}${adminMergeButtons('Объединить', 'Отмена')}</div>`;
+  }
+  const who = adminMergeWho(person, (e.restored || []).map(group => group.recordIds));
+  return `<div class="pc-confirm" data-merge-state="preview" tabindex="-1" role="group" aria-labelledby="admin-merge-question"><h4 id="admin-merge-question">Отменить объединение?</h4><p>Вернутся отдельно: ${adminEscape(who)}.</p>${adminMergeButtons('Отменить объединение', 'Оставить как есть')}</div>`;
 }
-// state: {phase: idle|busy|preview|result|refused, preview?, result?, error?: {code, status, bound?, blockers?, progress?, conflict?}, ledger, draft?: {partner}}; ctx: {pick: {personId, name}|null}.
-function adminPersonMergeEditor(person, state, ctx) {
+// Past merges of this Person, only when there are any.
+function adminMergeLedger(ledger, person) {
+  if (ledger && ledger.state === 'error') return '<p class="pl-note" data-merge-ledger="error">Прежние объединения не прочитаны.</p>';
+  if (!ledger || ledger.state !== 'ready' || !ledger.items.length) return `<span hidden data-merge-ledger="${ledger && ledger.state === 'ready' ? 'empty' : 'loading'}"></span>`;
+  return '<ul class="pc-ledger" data-merge-ledger="ready">' + ledger.items.map(item => `<li data-merge-id="${adminEscape(item.mergeId)}">Объединено ${adminEscape(adminMergeWhen(item.at))}: ${adminEscape(adminMergeWho(person, [item.recordIds]))} <button type="button" class="pc-link" data-merge-act="undo" data-merge-id="${adminEscape(item.mergeId)}">Отменить</button></li>`).join('') + '</ul>';
+}
+// The People found for the second half of a merge. `found`: null (nothing typed yet) | {state: busy|ready|error, rows}.
+function adminMergeFound(found) {
+  if (!found) return '';
+  if (found.state === 'busy') return '<p class="pl-note" role="status">Ищу…</p>';
+  if (found.state === 'error') return '<p class="pl-note" role="alert">Поиск сейчас недоступен.</p>';
+  if (!found.rows.length) return '<p class="pl-note" role="status">Никого не нашлось.</p>';
+  return '<ul class="pl-list">' + found.rows.map(row => `<li><button type="button" class="pl-row" data-merge-act="choose" data-merge-partner="${adminEscape(row.id)}"><span class="pl-name">${adminEscape(adminPersonTitle(row))}${row.originalName && row.originalName !== adminPersonTitle(row) ? ` <i>${adminEscape(row.originalName)}</i>` : ''}${adminPersonFormerName(row)}</span><span class="pl-role">${adminPersonRoles(row.roles)}</span></button></li>`).join('') + '</ul>';
+}
+// state: {phase: idle|busy|preview|result|refused, open?, query?, found?, sides?, preview?, result?, error?: {code, status, bound?, blockers?, progress?, conflict?}, ledger}.
+function adminPersonMergeEditor(person, state) {
   const st = state || {phase: 'idle', ledger: {state: 'loading'}};
-  const busy = st.phase === 'busy';
-  const lock = busy ? ' disabled' : '';
-  const pick = ctx && ctx.pick && ctx.pick.personId && ctx.pick.personId !== person.personId ? ctx.pick : null;
-  const own = (person.name && person.name.value) || person.originalName || 'этот человек';
-  // Two duplicates can carry the same name: the labels of the previewed merge say which is which and in what films, and stay with that preview.
-  const nameOf = id => st.labels && st.labels[id] ? st.labels[id] : id === person.personId ? own : ctx && ctx.pick && id === ctx.pick.personId ? (ctx.pick.name || 'другой человек') : 'другой человек';
   let panel = '';
-  if (st.phase === 'preview') panel = adminMergePreviewPanel(st, nameOf);
-  else if (st.phase === 'result') panel = `<div class="admin-owner-result" data-merge-state="result" tabindex="-1" data-merge-result="${adminEscape(st.result.state)}" role="status"><p><b>${adminEscape(ADMIN_MERGE_RESULT_TEXT[st.result.state] || st.result.state)}</b></p><button type="button" data-merge-act="reload">Перечитать карточку</button></div>`;
+  if (st.phase === 'preview') panel = adminMergePreviewPanel(st, person);
+  else if (st.phase === 'result') panel = `<div class="pc-ok" data-merge-state="result" tabindex="-1" data-merge-result="${adminEscape(st.result.state)}" role="status">${adminEscape(ADMIN_MERGE_RESULT_TEXT[st.result.state] || st.result.state)} <button type="button" class="pc-link" data-merge-act="reload">Обновить карточку</button></div>`;
   else if (st.phase === 'refused') {
     const err = st.error;
-    const retry = ADMIN_MERGE_RETRIABLE.includes(err.code) && st.input && st.preview ? ' <button type="button" data-merge-act="confirm">Повторить то же подтверждение</button>' : '';
-    panel = `<div class="admin-owner-refused" data-merge-state="refused" tabindex="-1" data-merge-code="${adminEscape(err.code)}" role="alert"><p><b>${adminEscape(adminMergeRefusalText(err.code))}</b></p>${adminMergeBlockers(err.blockers)}${adminMergeProgress(err.progress)}`
-      + `${err.conflict ? '<p class="muted">Есть противоречащие решения об этих людях.</p>' : ''}<p>${retry}<button type="button" data-merge-act="reload">Перечитать карточку</button></p></div>`;
-  } else if (busy) panel = '<p class="muted" data-merge-state="busy" role="status">Работаю…</p>';
-  const pickRow = pick ? `<p data-merge-pick-row>Выбран в поиске: <b>${adminEscape(pick.name || 'другой человек')}</b> <button type="button" data-merge-act="merge-picked"${lock}>Слить с этим человеком</button></p>` : '<p class="muted">Найди другого человека поиском, нажми «Выбрать для слияния» и вернись сюда.</p>';
-  return `<section class="admin-merge-editor" data-merge-editor data-merge-revision="${adminEscape(person.revision)}"><h3>Слияние и отмена</h3>`
-    + '<p class="muted">Слияние делает две карточки одним человеком. Кто останется, решают доказательства, а не ты. Любое действие сначала показывает точные последствия и ничего не пишет; запись идёт только после твоего подтверждения.</p>'
-    + `${pickRow}<h4>Прежние слияния</h4>${adminMergeLedger(st.ledger)}<div class="admin-owner-panel" data-merge-panel aria-live="polite">${panel}</div></section>`;
-}
-function adminMergePickButton(row, picked) {
-  const on = picked && picked.personId === row.id;
-  return `<button type="button" class="admin-merge-pick" data-merge-pick="${adminEscape(row.id)}" data-merge-name="${adminEscape(row.name || row.originalName || 'без имени')}" aria-pressed="${on ? 'true' : 'false'}">${on ? 'Выбран для слияния' : 'Выбрать для слияния'}</button>`;
+    const retry = ADMIN_MERGE_RETRIABLE.includes(err.code) && st.input && st.preview ? '<button type="button" class="pc-button" data-merge-act="confirm">Повторить то же подтверждение</button>' : '';
+    panel = `<div class="pc-error" data-merge-state="refused" tabindex="-1" data-merge-code="${adminEscape(err.code)}" role="alert"><p>${adminEscape(adminMergeRefusalText(err.code))}</p>${adminMergeBlockers(err.blockers)}${adminMergeProgress(err.progress)}`
+      + `${err.conflict ? '<p>Есть противоречащие решения об этих людях.</p>' : ''}<div class="pc-actions">${retry}<button type="button" class="pc-link" data-merge-act="reload">Обновить карточку</button></div></div>`;
+  } else if (st.phase === 'busy') panel = '<p class="pl-note" data-merge-state="busy" role="status">Работаю…</p>';
+  // The search stays under the confirmation's place: it is hidden once a second Person is chosen.
+  const search = st.open && (st.phase === 'idle' || st.phase === 'refused')
+    ? `<div class="pc-find"><div class="pc-field"><input class="pc-input" type="search" maxlength="200" autocomplete="off" placeholder="Имя второго человека" aria-label="Объединить с: имя второго человека" data-merge-query value="${adminEscape(st.query || '')}"><button type="button" class="pc-link" data-merge-act="close">Отмена</button></div><div data-merge-found aria-live="polite">${adminMergeFound(st.found)}</div></div>` : '';
+  const open = !st.open && st.phase === 'idle' ? '<button type="button" class="pc-link pc-dupe" data-merge-act="open">Это дубль? Объединить с…</button>' : '';
+  return `<section class="admin-merge-editor pc-merge" data-merge-editor data-merge-person="${adminEscape(person.personId)}" data-merge-revision="${adminEscape(person.revision)}"><div data-merge-ledger-slot>${adminMergeLedger(st.ledger, person)}</div>${open}${search}<div aria-live="polite" data-merge-panel>${panel}</div></section>`;
 }

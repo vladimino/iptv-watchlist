@@ -6,7 +6,7 @@
 const Notifications=(()=>{
  const FEED='/api/notifications',SETTINGS='/api/notification-settings',PAGE='/notifications';
  const SHORT=5,ZONE='Europe/Madrid';
- const KINDS=[['anticipated','Особо жду'],['find','Исключительная находка']];
+ const KINDS=[['anticipated','Особо жду'],['find','Исключительная находка'],['person','Любимые персоны']];
  const MAILBOX='<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M3 13l3-8h12l3 8v6H3z"/><path d="M3 13h5a4 4 0 0 0 8 0h5"/></svg>';
  const escape=value=>String(value??'').replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
 
@@ -21,8 +21,19 @@ const Notifications=(()=>{
   if(minutes<1440)return Math.floor(minutes/60)+' ч назад';
   return dayLabel(iso,now);
  }
- function reasonText(reason){
+ // ADR 0291 section 10: «Режиссёр: Имя», with the first known show recorded when the reason appeared.
+ function personText(details,now){
+  const roles=Array.isArray(details?.roles)?details.roles:[],director=roles.includes('director'),actor=roles.includes('actor');
+  const role=director&&actor?'Режиссёр и актёр':director?'Режиссёр':actor?'Актёр':'';
+  const name=typeof details?.name==='string'&&details.name.trim()?details.name.trim():'';
+  const who=role?`${role}: ${name||'имя неизвестно'}`:name||'Любимая персона';
+  const start=details?.firstShow?.startMs,channel=details?.firstShow?.channel;
+  if(!Number.isFinite(start)||start<=0)return who;
+  return `${who} · первый показ ${dayLabel(start,now)}, ${timeText(start)}${channel?', '+channel:''}`;
+ }
+ function reasonText(reason,now=Date.now()){
   if(reason?.kind==='anticipated')return 'Особо жду';
+  if(reason?.kind==='person')return personText(reason.details,now);
   if(reason?.kind!=='find')return '';
   const rating=reason.details?.predictedRating,sure=reason.details?.confidence==='high';
   return typeof rating==='number'?`Находка: прогноз ${rating.toFixed(1)}${sure?', уверенность высокая':''}`:'Исключительная находка';
@@ -45,8 +56,8 @@ const Notifications=(()=>{
  const filmHref=id=>/^film:[\x21-\x7e]{1,200}$/.test(String(id))?'/film/'+encodeURIComponent(id):null;
 
  // ---- rows ----
- function reasonsHtml(item){
-  return (item.reasons||[]).map(reason=>{const text=reasonText(reason);return text?`<span class="notify-reason">${escape(text)}${reason.addedLater?' <em>добавлено позже</em>':''}</span>`:'';}).join('');
+ function reasonsHtml(item,now){
+  return (item.reasons||[]).map(reason=>{const text=reasonText(reason,now);return text?`<span class="notify-reason">${escape(text)}${reason.addedLater?' <em>добавлено позже</em>':''}</span>`:'';}).join('');
  }
  function rowHtml(item,{full=false,now=Date.now(),home='/',busy=false}={}){
   const unread=!item.readAt,film=item.film||{},title=titleOf(film),path=filmHref(item.filmId);
@@ -58,7 +69,7 @@ const Notifications=(()=>{
    +`<span class="notify-dot" role="img" aria-label="${unread?'Не прочитано':'Прочитано'}"></span>${poster}`
    +`<div class="notify-body">${href?`<a class="notify-title" href="${escape(href)}">${name}</a>`:`<span class="notify-title">${name}</span>`}`
    +(title.note?`<span class="notify-note">${escape(title.note)}</span>`:'')
-   +reasonsHtml(item)
+   +reasonsHtml(item,now)
    +`<span class="notify-meta">${escape(availabilityText(item.availability,now))}${full?'':' · '+escape(ago(item.createdAt,now))}</span></div>`
    +`<button type="button" class="notify-mark" data-notify-read="${Number(item.id)}" data-read="${unread}" aria-label="${escape((unread?'Отметить прочитанным: ':'Вернуть в непрочитанные: ')+title.text)}" aria-busy="${busy}">${full?action:(unread?'✓':'↺')}</button></li>`;
  }
@@ -203,7 +214,8 @@ const Notifications=(()=>{
   }
   function settingsHtml(state){
    if(state.settingsStatus==='unavailable')return '<p class="notify-status">Настройки сейчас недоступны.</p>';
-   return KINDS.map(([kind,label])=>`<label class="notify-setting"><input type="checkbox" data-notify-kind="${kind}"${state.settings?.[kind]?' checked':''}${state.settings&&!state.pending.has('setting:'+kind)?'':' disabled'}><span>${label}</span></label>`).join('');
+   // The server lists `person` only once its storage exists (ADR 0291 stage 2).
+   return KINDS.filter(([kind])=>kind!=='person'||state.settings&&'person' in state.settings).map(([kind,label])=>`<label class="notify-setting"><input type="checkbox" data-notify-kind="${kind}"${state.settings?.[kind]?' checked':''}${state.settings&&!state.pending.has('setting:'+kind)?'':' disabled'}><span>${label}</span></label>`).join('');
   }
   function render(){
    const state=feed.state;

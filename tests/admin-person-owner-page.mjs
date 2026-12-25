@@ -52,7 +52,7 @@ assert.equal(detail.person.revision, rev(file, TA), 'the S4 detail carries the r
   const card = api.adminPersonDetailPanel({detail, films: [], shown: 0, next: null}, {kind: 'person', id: TA});
   assert.match(card, /data-owner-editor/);
   assert.match(card, /data-owner-act="save"/);
-  assert.doesNotMatch(card, /data-owner-act="(prefer|add_alias|reject|reverse|detach)"|Отделить|Отклонить|Добавить вариант|Предпросмотр|Связи|TMDB|IMDb/i, 'no key, record, variant or technical control');
+  assert.doesNotMatch(card, /data-owner-act="(prefer|add_alias|reject|reverse|detach)"|Отделить|Отклонить|Добавить вариант|Предпросмотр|Связи|IMDb/i, 'no key, record, variant or technical control');
   assert.doesNotMatch(card, /<form|method=/i);
   assert.doesNotMatch(card, /Здесь ничего изменить нельзя/);
   for (const [name, mutated] of [['redirected', {...detail, verdict: 'redirected', redirectedFrom: 'person:old/1'}], ['legacy', {...detail, authority: {mode: 'legacy', generation: 1}}], ['no revision', {...detail, person: {...detail.person, revision: undefined}}]]) {
@@ -63,8 +63,8 @@ assert.equal(detail.person.revision, rev(file, TA), 'the S4 detail carries the r
   assert.doesNotMatch(api.adminPersonOwnerEditor(detail.person, {phase: 'idle', draft: {value: '"><script>'}}), /<script>/, 'the value is escaped');
   // an original kept in Russian is never shown as the original when a Latin name is on record, and not at all without one
   const russian = {...detail, person: {...detail.person, name: {value: 'Эбби Ли Кершоу', tier: 'owner'}, originalName: 'Эбби Ли', aliases: [{value: 'Эбби Ли', kind: 'name'}, {value: 'Abbey Lee', kind: 'name'}]}};
-  assert.match(api.adminPersonDetailPanel({detail: russian, films: [], shown: 0, next: null}, {kind: 'person', id: TA}), /Оригинал: Abbey Lee/);
-  assert.doesNotMatch(api.adminPersonDetailPanel({detail: {...russian, person: {...russian.person, aliases: []}}, films: [], shown: 0, next: null}, {kind: 'person', id: TA}), /Оригинал/);
+  assert.match(api.adminPersonDetailPanel({detail: russian, films: [], shown: 0, next: null}, {kind: 'person', id: TA}), /<p class="pc-original">Abbey Lee<\/p>/);
+  assert.doesNotMatch(api.adminPersonDetailPanel({detail: {...russian, person: {...russian.person, aliases: []}}, films: [], shown: 0, next: null}, {kind: 'person', id: TA}), /pc-original/);
 }
 
 // 2. an empty name asks the server for nothing; a lost preview writes nothing and says so
@@ -111,6 +111,39 @@ assert.equal(detail.person.revision, rev(file, TA), 'the S4 detail carries the r
   assert.equal(posts('ownerConfirm').length, count);
 }
 
+// 4b. a late answer never paints over the card of another Person, and a failure is still told
+{
+  let html = '<other card>';
+  const lost = [];
+  const other = {querySelector: selector => (selector === '[data-owner-editor]' ? {getAttribute: () => 'person:other', get outerHTML() { return html; }, set outerHTML(value) { html = value; }} : selector === '[data-owner-value]' ? {value: 'Имя'} : null), addEventListener() {}};
+  const mount = api.adminPersonOwnerMount(other, detail.person, {fetch: async () => { throw new Error('offline'); }, lost: text => lost.push(text)});
+  await mount.click({target: {closest: () => ({getAttribute: () => 'save'})}});
+  assert.equal(html, '<other card>');
+  assert.match(lost[0], /Имя не записано/);
+}
+
+// 4c. the next save waits for the re-read after the previous one, so it pins the new revision
+{
+  const person = {personId: 'person:x/1', revision: 1};
+  const sent = [];
+  let finish;
+  const answer = body => ({ok: true, status: 200, json: async () => body});
+  const fetch = async (_path, init) => { const body = JSON.parse(init.body); if (body.ownerPreview) { sent.push(body.ownerPreview.revision); return answer({ok: true, preview: {digest: 'd'}}); } return answer({ok: true, result: {state: 'applied'}}); };
+  const quiet = {querySelector: selector => (selector === '[data-owner-value]' ? {value: 'Имя'} : null), addEventListener() {}};
+  const mount = api.adminPersonOwnerMount(quiet, person, {fetch, saved: () => new Promise(resolve => { finish = () => { person.revision = 2; resolve(); }; })});
+  const press = () => mount.click({target: {closest: () => ({getAttribute: () => 'save'})}});
+  const first = press();
+  await new Promise(resolve => setTimeout(resolve, 20));
+  const second = press();
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.deepEqual(sent, [1]);
+  finish();
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.deepEqual(sent, [1, 2]);
+  finish();
+  await Promise.all([first, second]);
+}
+
 // 5. a confirm without a clear answer is an UNKNOWN outcome, sent once; the scope gate is typed
 {
   const current = await read();
@@ -149,6 +182,7 @@ assert.match(api.adminPersonOwnerEditor(detail.person, {phase: 'busy'}), /disabl
   const page = fs.readFileSync('public/admin.js', 'utf8');
   assert.match(page, /adminPersonOwnerMount\(host, detail\.person/);
   assert.match(page, /reload: \(\) => adminRender\(\)/);
+  assert.match(page, /saved: \(outcome, untouched\) => adminNameSaved\(/);
   for (const f of ['src/admin/person-owner-view.js', 'src/admin/person-owner-client.js', 'src/admin/person-merge-view.js', 'src/admin/person-merge-client.js']) assert.doesNotMatch(fs.readFileSync(f, 'utf8'), /localStorage|sessionStorage|caches\.|programme\.json|adminLoadSnapshot|XMLHttpRequest/, f);
   assert.doesNotMatch(fs.readFileSync('src/admin/person-owner-client.js', 'utf8'), /setTimeout|setInterval|retry/i, 'the controller never retries a write');
 }

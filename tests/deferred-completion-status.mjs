@@ -38,7 +38,7 @@ const event=plain([...records].find(([key,value])=>key.startsWith('events/items/
 assert.equal(event.stopReason,'eligible_queue_empty');assert.equal(event.stage,'complete');
 const eventHTML=render('eventHTML',event);
 // A v2 terminal Event renders its per-film groups (ADR 0146): the saved films and the failed one, never a claim that the queue was processed completely.
-assert.match(eventHTML,/Осталось в очереди: hot 1 · cold 0\./);assert.match(eventHTML,/Успешно добавлены прогнозы · 2/);assert.match(eventHTML,/Не удалось получить прогноз · 1/);
+assert.match(eventHTML,/<dt>Осталось в очереди<\/dt><dd>hot 1 · cold 0<\/dd>/);assert.match(eventHTML,/Спрогнозировано 2 фильма/);assert.match(eventHTML,/Не удалось получить прогноз · 1/);
 assert.doesNotMatch(eventHTML,FORBIDDEN);assert.doesNotMatch(eventHTML,/приостановлен|прерван/);
 // The footer reads the same slices from the stored queue, read-only, and keeps the schedule estimate apart from the film retry time.
 const writesBefore=revision;
@@ -60,7 +60,7 @@ const drained=(await api('complete',{runId:start.runId})).data;
 assert.equal(drained.stopReason,'queue_empty');assert.deepEqual(plain(drained.snapshot.queue),{hotPending:0,coldPending:0,outstanding:0,eligibleNow:0,deferredByRetry:0,retryExhausted:0,nextRetryAt:null});
 assert.equal(drained.snapshot.coverage.currentPredictionsTotal,3);assert.equal(drained.snapshot.coverage.localPercent,100);
 const drainedHTML=render('eventHTML',plain([...records].find(([key,value])=>key.startsWith('events/items/')&&value.id==='enrichment-'+start.runId)[1]));
-assert.match(drainedHTML,/Пакет прогнозов обработан<\/p>/);assert.match(drainedHTML,/Осталось в очереди: hot 0 · cold 0\./);assert.doesNotMatch(drainedHTML,/без (актуального )?прогноза|повторной попытки/);
+assert.match(drainedHTML,/<p class="event-title">Спрогнозирован/);assert.match(drainedHTML,/<dt>Осталось в очереди<\/dt><dd>hot 0 · cold 0<\/dd>/);assert.doesNotMatch(drainedHTML,/без (актуального )?прогноза|повторной попытки/);
 const drainedFooter=render('footerStatusText',await (await ctx.worker.fetch(new Request('https://site.example/api/enrichment/footer/status'),env)).json());
 assert.equal(drainedFooter.runLine,'завершён · все фильмы с актуальными прогнозами');assert.equal(drainedFooter.deferred,'нет');assert.equal(drainedFooter.nextBatch,'очередь пуста');
 console.log('Deferred completion status (batch v2): one hot film deferred by retry → eligible_queue_empty with 2/3, queue slices in the Event snapshot and footer, honest v2 Event and footer texts without "processed completely", read-only footer, and a drained queue after the retry passed');

@@ -1,4 +1,4 @@
-/* AIR-1106: the shared look of the filter sidebars of the main page, «Фильмы» and «Программа». The shared behaviour is in filters.js. */
+/* AIR-1106: the shared look of the filter sidebars of the main page, «Фильмы», «Программа» and «Люди». The shared behaviour is in filters.js. */
 :root{--f-side:322px;--f-on:#303b26;--f-edge:#465044}
 @media(max-width:1279px){:root{--f-side:260px}}
 @media(max-width:1130px){:root{--f-side:220px}}

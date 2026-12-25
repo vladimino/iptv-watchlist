@@ -145,7 +145,7 @@ assert.ok(reply.written>=1);
 assert.equal(pub('ratings-open'),undefined,'a run frozen without a mode stays legacy after the flag is on');
 assert.equal(await row('ratings-open'),null);
 const terminal=async(mode,id,flag)=>{
- objects.set('letterboxd/ratings/run.json',{etag:++etag,body:{runId:id,state:'finished',finishedAt:at,trigger:'scheduled',diary:{counts:{pages:1,rows:1,added:0,updated:0},facts:{written:0,unchanged:0,skipped:0,conflicts:0}},...(mode===2?{publicationMode:2}:{})}});
+ objects.set('letterboxd/ratings/run.json',{etag:++etag,body:{runId:id,state:'finished',finishedAt:at,trigger:'scheduled',diary:{counts:{pages:1,rows:1,added:1,updated:0},facts:{written:1,unchanged:0,skipped:0,conflicts:0}},...(mode===2?{publicationMode:2}:{})}});
  env.EVENTS_PUBLICATION=flag;
 };
 await terminal(2,'own-frozen','off');
@@ -176,7 +176,7 @@ const openSlot=async(key,due,claimFlag)=>{
  assert.equal(early.at,watchAt);
  assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM letterboxd_slot_event WHERE slot_key=?').bind(key).first()).n,0,'the reference exists before any outbox row');
  assert.equal(pub(id),undefined);
- const closed=await slotCtx.closeSlot(env,updated,{status:'finished',ratings:{outcome:'finished',at:ratingsAt},watchlist:{outcome:'committed',at:watchAt,snapshotVersion:1,total:1},epoch:1,now:Date.parse(due)+700000});
+ const closed=await slotCtx.closeSlot(env,updated,{status:'finished',ratings:{outcome:'finished',at:ratingsAt},watchlist:{outcome:'committed',at:watchAt,snapshotVersion:1,total:1,addedCount:1},epoch:1,now:Date.parse(due)+700000});
  assert.equal(closed.closed,true);
  const after=await slotCtx.slotEventRef(env,key);
  assert.equal(after.eventKey,early.eventKey);

@@ -9,22 +9,25 @@ function adminMergeCall(person, payload, deps) {
   return adminPost('/people/' + encodeURIComponent(person.personId) + '/name-review', {personId: person.personId, ...payload}, {fetch: deps.fetch});
 }
 function adminPersonMergeMount(host, person, deps) {
-  const state = {phase: 'idle', ledger: {state: 'loading'}, draft: {partner: ''}, ...(deps.initial || {})};
-  const slot = () => host.querySelector('[data-merge-editor]');
+  const state = {phase: 'idle', ledger: {state: 'loading'}, open: false, query: '', found: null, ...(deps.initial || {})};
+  // The host outlives the card: a late answer must never paint over the merge block of another Person.
+  const slot = () => { const node = host.querySelector('[data-merge-editor]'); const owner = node && node.getAttribute ? node.getAttribute('data-merge-person') : null; return owner && owner !== person.personId ? null : node; };
   const paint = () => {
-    // A preview of the picked person must not stay confirmable after the pick has changed.
-    const picked = deps.pick ? deps.pick() : null;
-    if (state.phase === 'preview' && state.pickedId && (!picked || picked.personId !== state.pickedId)) { state.phase = 'idle'; state.preview = null; state.input = null; state.pickedId = null; }
     const node = slot();
-    if (node) node.outerHTML = adminPersonMergeEditor(person, state, {pick: deps.pick ? deps.pick() : null});
-    if (state.phase !== 'idle' && state.phase !== 'busy') { const panel = host.querySelector('[data-merge-state]'); if (panel && typeof panel.focus === 'function') panel.focus(); }
+    if (!node) return;
+    const doc = node.ownerDocument, active = doc ? doc.activeElement : null;
+    const free = !active || active === doc.body || Boolean(node.contains && node.contains(active));
+    node.outerHTML = adminPersonMergeEditor(person, state);
+    if (free && state.phase !== 'idle' && state.phase !== 'busy') { const panel = host.querySelector('[data-merge-state]'); if (panel && typeof panel.focus === 'function') panel.focus(); }
   };
-  const readPartner = () => { const field = host.querySelector('[data-merge-partner]'); if (field && typeof field.value === 'string') state.draft.partner = field.value.trim(); return state.draft.partner; };
   async function loadLedger() {
     const result = await adminMergeCall(person, {ownerLedger: true}, deps);
     if (result.ok && result.body && result.body.ok && Array.isArray(result.body.ledger)) state.ledger = {state: 'ready', items: result.body.ledger};
     else state.ledger = {state: 'error', code: result.error || 'network'};
-    paint();
+    // Only the ledger node changes, so a name being typed into the search of the second Person is not repainted.
+    const part = slot() && host.querySelector('[data-merge-ledger-slot]');
+    if (part) part.innerHTML = adminMergeLedger(state.ledger, person);
+    else paint();
   }
   async function previewOf(input) {
     state.phase = 'busy'; paint();
@@ -33,51 +36,79 @@ function adminPersonMergeMount(host, person, deps) {
     else { state.phase = 'refused'; state.error = adminMergeFailure(result); state.preview = null; state.input = null; }
     paint();
   }
-  // «этот человек «Имя» (фильмы: …)»: up to three films tell two people of one name apart. An unread list only leaves them out.
-  async function label(which, of) {
-    const films = await loadAdminPersonFilmography(of.personId, {fetch: deps.fetch, limit: 3});
-    const titles = films.state === 'ready' ? films.films.filter(film => film.readable).slice(0, 3).map(film => (film.title || film.titleFallback || film.originalTitle || 'без названия') + (film.year ? ', ' + film.year : '')) : [];
-    const name = (of.name && of.name.value) || of.originalName || 'без имени';
-    return `${which} «${name}» (${titles.length ? 'фильмы: ' + titles.join('; ') : 'фильмы не прочитаны'})`;
+  // What tells two People of one name apart: photo, original name, roles and up to five films. An unread list only says so.
+  async function side(of, portrait) {
+    const films = await loadAdminPersonFilmography(of.personId, {fetch: deps.fetch, limit: 5});
+    const original = adminPersonLatinName(of.originalName, of.aliases) || of.originalName || null;
+    return {
+      id: of.personId, name: (of.name && of.name.value) || original || 'без имени', original, roles: of.roles || [],
+      portrait: portrait && portrait.status === 'present' ? adminPersonPortraitUrl(portrait.reference) : null,
+      films: films.state === 'ready' ? films.films.filter(film => film.readable).slice(0, 5).map(film => ({title: film.title || film.titleFallback || film.originalTitle || 'без названия', year: film.year})) : null,
+    };
   }
+  const readDetail = async id => adminPersonDetailView(await adminCall(adminPersonPath(id), {}, {fetch: deps.fetch}));
   // The other Person is read through the S4 detail route: it must be a live (found) Person, and its revision is the one the preview pins.
   async function mergeWith(partnerId) {
     if (!partnerId || partnerId === person.personId) { state.phase = 'refused'; state.error = {code: 'person_owner_input_invalid', status: 400}; paint(); return; }
     state.phase = 'busy'; paint();
-    const raw = await adminCall(adminPersonPath(partnerId), {}, {fetch: deps.fetch});
-    const detail = adminPersonDetailView(raw);
+    const detail = await readDetail(partnerId);
     if (detail.verdict === 'redirected') { state.phase = 'refused'; state.error = {code: 'partner_redirected', status: 409}; paint(); return; }
     if ((detail.verdict !== 'found' && detail.verdict !== 'conflict') || !detail.person || !Number.isSafeInteger(detail.person.revision)) { state.phase = 'refused'; state.error = {code: 'partner_unavailable', status: 409}; paint(); return; }
-    state.labels = {[person.personId]: await label('этот человек', person), [detail.person.personId]: await label('выбранный в поиске', detail.person)};
+    const own = await readDetail(person.personId);
+    state.sides = [await side(person, own.portrait), await side(detail.person, detail.portrait)];
     return previewOf({action: 'merge', personIds: [person.personId, detail.person.personId], revisions: {[person.personId]: person.revision, [detail.person.personId]: detail.person.revision}});
   }
   async function confirm() {
     if (!state.input || !state.preview) return;
     const {input, preview: shown} = state;
+    const since = deps.touched ? deps.touched() : 0;
     state.phase = 'busy'; paint();
     const result = await adminMergeCall(person, {ownerConfirm: {input, digest: shown.digest}}, deps);
     if (result.ok && result.body && result.body.ok && result.body.result) {
-      state.phase = 'result'; state.result = result.body.result; paint();
-      if (state.result.state === 'applied' && deps.reload) { if (deps.keep) deps.keep(state.result); await deps.reload(); }
+      const untouched = !deps.touched || deps.touched() === since;
+      state.phase = 'result'; state.result = result.body.result; state.open = false; paint();
+      if (state.result.state === 'applied' && deps.reload) { if (deps.keep) deps.keep(state.result); await deps.reload(shown, untouched); }
       return;
     }
     state.phase = 'refused'; state.error = adminMergeFailure(result); paint();
+    if (!slot() && deps.lost) deps.lost(adminMergeRefusalText(state.error.code));
   }
+  // The search of the second Person. Only the answers node is repainted, so the field keeps its caret.
+  let searchSeq = 0, timer = null;
+  const paintFound = () => { const node = slot() && host.querySelector('[data-merge-found]'); if (node) node.innerHTML = adminMergeFound(state.found); };
+  async function search() {
+    const query = state.query.trim(), seq = ++searchSeq;
+    if (!query) { state.found = null; paintFound(); return; }
+    state.found = {state: 'busy', rows: []}; paintFound();
+    const view = await loadAdminPersonSearch({q: query, sort: ''}, {fetch: deps.fetch});
+    if (seq !== searchSeq) return;
+    state.found = view.state === 'ready' ? {state: 'ready', rows: view.items.filter(row => row.id && row.id !== person.personId).slice(0, 8)} : {state: 'error', rows: []};
+    paintFound();
+  }
+  const onInput = event => {
+    const field = event.target && event.target.closest ? event.target.closest('[data-merge-query]') : null;
+    if (!field) return;
+    state.query = String(field.value || '');
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(search, 250);
+  };
   const onClick = async event => {
     const target = event.target && event.target.closest ? event.target.closest('[data-merge-act]') : null;
     if (!target) return;
     const act = target.getAttribute('data-merge-act');
+    if (act === 'open') { state.open = true; paint(); const field = host.querySelector('[data-merge-query]'); if (field && field.focus) field.focus(); return; }
+    if (act === 'close') { state.open = false; state.query = ''; state.found = null; state.phase = 'idle'; state.preview = null; state.input = null; searchSeq += 1; paint(); return; }
+    if (act === 'choose') return mergeWith(target.getAttribute('data-merge-partner'));
     if (act === 'confirm') return confirm();
     if (act === 'cancel') { state.phase = 'idle'; state.preview = null; state.input = null; paint(); return; }
     if (act === 'reload') { if (deps.reload) await deps.reload(); return; }
-    if (act === 'merge-typed') return mergeWith(readPartner());
-    if (act === 'merge-picked') { const picked = deps.pick ? deps.pick() : null; state.pickedId = picked && picked.personId; return mergeWith(picked && picked.personId); }
-    if (act === 'undo') return previewOf({action: 'undo', personId: person.personId, revision: person.revision, mergeId: target.getAttribute('data-merge-id')});
+    if (act === 'undo') { state.open = false; state.sides = []; return previewOf({action: 'undo', personId: person.personId, revision: person.revision, mergeId: target.getAttribute('data-merge-id')}); }
   };
-  // The host outlives a re-render: the previous controller's listener is removed, so one click is handled once.
-  if (host.__mergeClick && host.removeEventListener) host.removeEventListener('click', host.__mergeClick);
-  host.__mergeClick = onClick;
+  // The host outlives a re-render: the previous controller's listeners are removed, so one click is handled once.
+  if (host.removeEventListener) { if (host.__mergeClick) host.removeEventListener('click', host.__mergeClick); if (host.__mergeInput) host.removeEventListener('input', host.__mergeInput); }
+  host.__mergeClick = onClick; host.__mergeInput = onInput;
   host.addEventListener('click', onClick);
+  host.addEventListener('input', onInput);
   if (!deps.initial || deps.initial.ledger === undefined) loadLedger();
-  return {state, paint, click: onClick, loadLedger};
+  return {state, paint, click: onClick, input: onInput, loadLedger, search};
 }

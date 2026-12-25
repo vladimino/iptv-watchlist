@@ -167,23 +167,23 @@ async function wholeRun({ratings,watchlist,reconcile=okPort('done'),now=T('2026-
 {
  const a=await wholeRun({ratings:okPort('error',{reason:'network'}),watchlist:okPort('committed',{snapshotVersion:7,total:10})});
  const ev=[...a.b.map.values()].map(JSON.parse);
- assert.equal(ev.find(x=>x.type==='ratings').status,'error');assert.equal(ev.find(x=>x.type==='watchlist').status,'success');
+ assert.equal(ev.find(x=>x.type==='ratings').status,'error');assert.equal(ev.find(x=>x.type==='watchlist'),undefined,'AIR-1108: an unchanged watchlist is not news');
  assert.equal((await Sync.readSlot(a.e,a.started.slot)).watchlist.outcome,'committed');
  const b=await wholeRun({ratings:okPort('finished'),watchlist:okPort('incomplete',{reason:'page_missing'})});
  const evb=[...b.b.map.values()].map(JSON.parse);
  assert.equal(evb.find(x=>x.type==='ratings').status,'success');assert.equal(evb.find(x=>x.type==='watchlist').outcome,'incomplete');assert.equal(evb.find(x=>x.type==='watchlist').addedCount,0);assert.equal(evb.find(x=>x.type==='watchlist').removedCount,0);
  // A port that throws is an error of its own source only.
  const c=await wholeRun({ratings:{run:async()=>{throw new Error('boom');}},watchlist:okPort('no_change')});
- const evc=[...c.b.map.values()].map(JSON.parse);assert.equal(evc.find(x=>x.type==='ratings').outcome,'error');assert.equal(evc.find(x=>x.type==='watchlist').status,'noop');
- // Both rate limited: both Events say so, one watchlist attempt (T9). No-op emits both Events (T10).
+ const evc=[...c.b.map.values()].map(JSON.parse);assert.equal(evc.find(x=>x.type==='ratings').outcome,'error');assert.equal(evc.find(x=>x.type==='watchlist'),undefined,'AIR-1108: a clean no-op writes no Event');
+ // Both rate limited: both Events say so, one watchlist attempt (T9). AIR-1108: an unchanged watchlist writes no Event; a Diary phase that brought no contract is unknown and stays news.
  let calls=0;const d=await wholeRun({ratings:okPort('rate_limited'),watchlist:{run:async()=>{calls++;return {done:true,outcome:'rate_limited'};}}});
  assert.equal(calls,1);assert.deepEqual([...d.b.map.values()].map(x=>JSON.parse(x).status),['warning','warning']);
- const n=await wholeRun({ratings:okPort('noop'),watchlist:okPort('no_change')});assert.equal(n.b.map.size,2);
+ const n=await wholeRun({ratings:okPort('noop'),watchlist:okPort('no_change')});assert.deepEqual([...n.b.map.values()].map(x=>JSON.parse(x).type),['ratings']);
  // A disabled/absent Watchlist port fails closed and still yields both Events honestly (not a success).
  const z=await wholeRun({ratings:okPort('finished'),watchlist:undefined});
  const evz=[...z.b.map.values()].map(JSON.parse);assert.equal(evz.find(x=>x.type==='watchlist').outcome,'disabled');assert.equal(evz.find(x=>x.type==='watchlist').status,'warning');
  // Reconciliation deferred/error never changes either Event and never makes a third one.
- const r=await wholeRun({ratings:okPort('finished'),watchlist:okPort('committed'),reconcile:okPort('deferred')});assert.equal(r.b.map.size,2);assert.equal((await Sync.readSlot(r.e,r.started.slot)).reconciliation,'deferred');
+ const r=await wholeRun({ratings:okPort('finished'),watchlist:okPort('committed'),reconcile:okPort('deferred')});assert.equal(r.b.map.size,1,'the unchanged watchlist writes none');assert.equal((await Sync.readSlot(r.e,r.started.slot)).reconciliation,'deferred');
 }
 // 5c. Phases run in order and reconciliation follows the scan of the same run.
 {
@@ -333,7 +333,7 @@ async function wholeRun({ratings,watchlist,reconcile=okPort('done'),now=T('2026-
  await wholeRun({ratings:okPort('finished'),watchlist:noCommit});assert.deepEqual(none,['w'],'no commit, no effects step');
  const failing={...mk('watchlist'),afterRecorded:async()=>{throw new Error('boom');}};
  const r=await wholeRun({ratings:okPort('finished'),watchlist:failing,reconcile:okPort('done')});assert.equal(r.result.reason,'complete','a failing effects hook never fails the slot');
- assert.equal(r.b.map.size,2);
+ assert.equal(r.b.map.size,1);
 }
 // 5c4. A failed effects drain is retried in the same run, after the slot is closed, a bounded number of times; a drained retry ends it.
 {
@@ -356,7 +356,7 @@ async function wholeRun({ratings,watchlist,reconcile=okPort('done'),now=T('2026-
 // 6. Outbox durability: a delivery outage leaves two pending rows; the next tick delivers; a found key is marked delivered; no scan is gated.
 {
  const b=bucket();b.setFail(true);
- const {e,f,started}=await wholeRun({ratings:okPort('finished'),watchlist:okPort('no_change'),b});
+ const {e,f,started}=await wholeRun({ratings:okPort('finished'),watchlist:okPort('committed',{addedCount:1,added:[{lid:'a'}]}),b});
  assert.equal(b.map.size,0);assert.deepEqual(f.db.sql("SELECT type,status,attempts FROM letterboxd_slot_event ORDER BY type").map(x=>x.status),['pending','pending']);
  assert.equal((await Sync.readSlot(e,started.slot)).status,'finished','a delivery outage never reopens or fails a slot');
  // The next slot is claimed and run while the previous Events are still pending.
@@ -368,7 +368,7 @@ async function wholeRun({ratings,watchlist,reconcile=okPort('done'),now=T('2026-
  // Crash between the two puts: one key already exists; delivery marks it delivered with no second write.
  const b2=bucket(),g=fresh(),e2=env({db:g.db,bucket:b2});await activate(e2);
  const st=await Sync.ensure(e2,{now:T('2026-11-21T09:40:00Z')});
- b2.setFail(true);await Sync.run(e2,{slotKey:st.slot,series:0,epoch:1},step(),{now:()=>T('2026-11-21T09:41:00Z'),ports:{ratings:okPort('finished'),watchlist:okPort('no_change'),reconcile:okPort('done')}});
+ b2.setFail(true);await Sync.run(e2,{slotKey:st.slot,series:0,epoch:1},step(),{now:()=>T('2026-11-21T09:41:00Z'),ports:{ratings:okPort('finished'),watchlist:okPort('committed',{addedCount:1,added:[{lid:'a'}]}),reconcile:okPort('done')}});
  b2.setFail(false);b2.map.set(Sync.eventObjectKey(g.db.sql("SELECT at FROM letterboxd_slot_event WHERE type='ratings'")[0].at,'lbsync-20261121T1030-ratings'),'{"pre":1}');
  const rec=await Sync.deliverEvents(e2,{now:T('2026-11-21T20:00:00Z')});assert.equal(rec.delivered,2);assert.equal(b2.map.size,2);
  assert.deepEqual(g.db.sql("SELECT status FROM letterboxd_slot_event").map(x=>x.status),['delivered','delivered']);

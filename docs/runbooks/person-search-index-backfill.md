@@ -177,18 +177,29 @@ Then plan again.
 * The Persons are cut into id ranges of at most `limit`. Before a range is read, its fingerprint is stored: Person count, record count, sum of the Person revisions and sum of the member records' revisions.
 * When no range is pending, all fingerprints are recomputed in one query. A range that moved is walked again and its counts are replaced. The pass is complete when none moved. `movedRanges` and `pendingRanges` show the progress.
 * A completed pass is checked again on every further call, so its answer is current at that call. A stored `complete` read any other way is historical.
-* Only a hard pin ends a pass (`pins_moved`, start again): Person authority mode or generation, Film/Person gate or generation, schema version, the builder contract version, the marker.
+* Only a hard pin ends a pass (`pins_moved`, start again): Person authority mode or generation, Film/Person gate or generation, [the schema the verdicts depend on](#the-schema-pin-of-a-pass), the builder contract version, the marker. A migration that touches none of that does not end it.
 * `read_failed` keeps what was walked; repeat the call with the same `passId`.
 
 `gate.ok: true` requires `missing = stale = extra = unavailable = retiredWithoutRedirect = strays = 0` and authority `canonical`. `retiredWithoutRedirect` counts Persons with no record and no redirect: never admitted, so unsearchable. It blocks the gate and needs a separate decision, not a repeat. If differences remain, run step 3 again and start a new pass.
 
 A stray (index rows whose Person row is gone) cannot be created while D1 enforces the foreign keys and `apply` does not remove one: a non-zero `strays` is a stop.
 
+### The schema pin of a pass
+
+A pass does not pin the global `schema_contract` version. It pins two things, both fail closed (`src/person-search-schema-pin.js`):
+
+* **The live definitions:** a digest of the `sqlite_master` entries of every table the planner, the fingerprints, the stray count, the structure check and the hard pins read (`person`, `person_redirect`, `person_record`, `person_dimension`, `person_localization_source`, `person_record_alias`, `canonical_revision`, `canonical_person_authority`, `film_person_authority`, the three `person_search_*` tables), with their indexes and triggers, and every trigger elsewhere that writes one of them. A change with no version move ends the pass too; `open_marker` also asserts inside its batch that every trigger and every object on those tables is as it read them.
+* **The migrations in between:** the fingerprints cannot see a data write that moves no revision, so each version above the pass's own must be a migration file of the deployed commit (read at build time, no list to maintain) that writes and redefines none of those tables, nor a table that reaches one through a trigger or a chain of cascading foreign keys. A file that cannot be read, or a version the Worker does not know ends the pass.
+
+The `expected*` pins of `apply` and `open_marker` stay the current global version: they cover one batch. Read them with `status` right before the call.
+
+**A pass stored before this pin** has the version and no digest. It is judged by the migration files alone, and a `DROP TRIGGER`, `DROP INDEX` or `DROP VIEW` in between also ends it. If such a pass was already marked `pins_moved` and nothing but a forward version move over unrelated migrations differs from its stored pins, the next `parity` call with its `passId` resumes it: the walked ranges are kept and settled against their fingerprints. The checkpoint does not record why a pass ended. Authority and Film/Person generations only grow, so an end by them stays; a marker closed and opened again in between (only by hand, with the rollback below) would not be seen, so do not resume a pass across a rollback.
+
 ## Step 5: open the readiness marker (owner GO: open the Person search readiness marker)
 
 `{"mode":"open_marker","passId":"<id>","confirmGo":true,"requestId":"<id>","expectedAuthorityGeneration":<n>,"expectedSchemaVersion":<v>}`.
 
-The call needs a complete clean pass, completed at most 60 minutes ago (`pass_expired`) under the same hard pins (`pins_moved_since_pass`). It recomputes the fingerprints and walks at most 20 moved ranges (`pass_behind`: run `parity` again with the same `passId`). Then ONE batch asserts the hard pins, the global Person count, record count and revision sum of that last read, and the structure (every Person with a record has a sort row; every named sort row has a term; no sort row for a Person without a record), and opens. A writer that lands in between rolls the batch back; the call tries three times. `index_structure_broken` names what is broken. An open marker answers `already: true`.
+The call needs a complete clean pass, completed at most 60 minutes ago (`pass_expired`) under hard pins that still hold (`pins_moved_since_pass`). It recomputes the fingerprints and walks at most 20 moved ranges (`pass_behind`: run `parity` again with the same `passId`). Then ONE batch asserts the hard pins, the global Person count, record count and revision sum of that last read, and the structure (every Person with a record has a sort row; every named sort row has a term; no sort row for a Person without a record), and opens. A writer that lands in between rolls the batch back; the call tries three times. `index_structure_broken` names what is broken. An open marker answers `already: true`.
 
 Readback: `status` shows `marker: "open"`; `GET /api/admin/person-search?q=<a name>` answers results instead of `person_search_index_unbuilt`; a further parity pass is still clean. Rollback (manual, authorized write path): `UPDATE person_search_state SET state = 'closed' WHERE id = 1;` returns the reader to the typed `unavailable` immediately; no unit changes.
 

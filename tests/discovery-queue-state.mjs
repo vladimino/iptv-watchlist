@@ -35,6 +35,8 @@ function setup(){
  return Object.assign(world,{store,clock,bucket,ctx,env,posts,liveness,M:g(ctx,'Monitor'),call:name=>vm.runInContext(name,ctx)});
 }
 const W=setup();
+// AIR-1108: a proven-empty hour writes no Event; section 6 tests the proof the report carries, so every hour is made news here (the predicate is tested in discovery-events.mjs).
+W.ctx.discoveryHourIsNews=()=>true;
 const {bucket,clock,env}=W;
 const put=(key,value)=>{if(value===undefined&&key==='monitor/state.json')W.store.reset();else if(value===undefined)bucket.records.delete(key);else{bucket.records.set(key,structuredClone(value));bucket.etags.set(key,'s'+Math.random());}};
 const writes=()=>bucket.log.filter(item=>item.op==='put'||item.op==='delete').map(item=>item.key);

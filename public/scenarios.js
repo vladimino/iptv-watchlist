@@ -1,5 +1,5 @@
 'use strict';
-// AIR-1106: the saved «Сценарии» block of the main page, «Фильмы» and «Программа». The presets of all pages are one document with one ETag and
+// AIR-1106: the saved «Сценарии» block of the main page, «Фильмы», «Программа» and «Люди». The presets of all pages are one document with one ETag and
 // one limit, so they are read and written here once; each mounted view lists only its own page. What a scenario holds and what applying it does
 // stays in each page's script.
 const Scenarios = (() => {
@@ -66,7 +66,7 @@ const Scenarios = (() => {
     finally {store.saving = false;}
   }
 
-  // `page` is 'main', 'guide' or 'films'. `getQuery()` answers the filters on screen without `page`, or null while they cannot be saved.
+  // `page` is 'main', 'guide', 'films' or 'people'. `getQuery()` answers the filters on screen without `page`, or null while they cannot be saved.
   // `apply(query)` may answer (or resolve to) a line for the owner. `isCurrent(query)` says whether a stored query is what is on screen.
   function mount(root, {page = 'main', getQuery, apply, isCurrent, note = ''}) {
     if (!root) return null;

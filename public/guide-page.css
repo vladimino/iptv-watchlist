@@ -9,17 +9,26 @@ html.guide-screen .status-footer{margin-top:28px}
 .guide-side .presets{flex:none;margin:-8px 0 8px}
 .guide-filter{display:flex;flex-direction:column;margin-bottom:6px}
 .guide-filter-note{text-align:right;font-size:11px;color:var(--muted)}
-.guide-channels{display:flex;flex-direction:column;gap:4px}
-.guide-cat{display:flex;gap:8px;align-items:center;width:100%;min-height:36px;text-align:left;background:var(--raised);border:0;border-radius:6px;padding:7px 8px;cursor:pointer;color:#cdd6c4;font:700 11px/1.4 Inter,-apple-system,sans-serif;letter-spacing:.8px;text-transform:uppercase}
-.guide-cat span:nth-child(2){flex:1;min-width:0;overflow-wrap:anywhere}
-.guide-group{display:flex;flex-direction:column;gap:2px}
-.guide-group-channels{display:flex;flex-direction:column;gap:1px;margin-left:11px;padding-left:10px;border-left:1px solid var(--line)}
-.guide-cat.is-selected{background:var(--f-on);color:var(--lime)}
-.guide-all{display:flex;justify-content:space-between;gap:8px;padding:7px 8px;color:var(--muted);font:700 11px/1.4 Inter,-apple-system,sans-serif;letter-spacing:.8px;text-transform:uppercase}
-.guide-ch{display:flex;justify-content:space-between;align-items:center;gap:8px;width:100%;min-height:30px;text-align:left;padding:5px 8px;border:0;border-radius:6px;background:transparent;color:var(--text);font:inherit;font-size:14px;cursor:pointer}
-.guide-ch span:first-child{min-width:0;overflow-wrap:anywhere}
+.guide-channels{display:flex;flex-direction:column}
+/* AIR-1137: the channel tree without plates: categories divided by lines, channels indented, «Избранное» a block that does not collapse.
+   Only the selected channel has a bright background; the category that holds it has a lime name. */
+.guide-all,.guide-sec{color:var(--muted);font:700 11px/1.45 Inter,-apple-system,sans-serif;letter-spacing:.9px;text-transform:uppercase;padding:0 14px}
+.guide-all{display:flex;justify-content:space-between;gap:8px}
+.guide-sec{margin:20px 0 8px}
+.guide-fav{display:flex;flex-direction:column;gap:2px;background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:6px}
+.guide-group{border-bottom:1px solid var(--line);padding:4px 0}
+.guide-cat,.guide-ch{display:flex;align-items:center;gap:10px;width:100%;text-align:left;border:0;border-radius:8px;background:transparent;color:var(--text);font:inherit;font-size:14px;cursor:pointer}
+.guide-cat{min-height:42px;padding:8px 14px;font-weight:600}
+.guide-ch{min-height:38px;padding:7px 14px}
+.guide-cat:hover,.guide-ch:hover{background:var(--raised)}
+.guide-cat:focus-visible,.guide-ch:focus-visible{outline-offset:-2px}
+.guide-chevron{flex:none;width:10px;color:var(--muted);transition:transform .12s}
+.guide-cat[aria-expanded=true] .guide-chevron{transform:rotate(90deg)}
+.guide-cat span:nth-child(2),.guide-ch span:first-child{flex:1;min-width:0;overflow-wrap:anywhere}
+.guide-cat.is-selected span:nth-child(2){color:var(--lime)}
+.guide-group-channels{display:flex;flex-direction:column;gap:2px;padding:2px 0 8px 20px}
 .guide-ch[aria-pressed=true]{background:var(--f-on);color:var(--lime);font-weight:600}
-.guide-count{margin-left:auto;font-size:12px;font-weight:400;color:var(--muted)}
+.guide-count{margin-left:auto;font-size:12px;font-weight:400;color:var(--muted);font-variant-numeric:tabular-nums}
 .guide-main{flex:1;min-width:0;max-width:860px;display:flex;flex-direction:column;gap:8px;padding-top:12px}
 .guide-heading{display:flex;align-items:baseline;gap:4px 12px;flex-wrap:wrap}
 .guide-heading h1{font-size:21px;letter-spacing:0;margin:0}

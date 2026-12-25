@@ -108,7 +108,7 @@ const ctx=vm.createContext({Date,Intl,URL,Set,Map});vm.runInContext(scoped('src/
 const base={id:'catalog_posters:2026-11-15T00:00:00.000Z:final',type:'catalog_posters',at:'2026-11-15T03:30:00.000Z',outcome:'completed',final:true,weekStart:'2026-11-15T00:00:00.000Z',runId:'catalog_posters-2026-11-15',scanned:9,due:5,checked:5,hydrated:2,noPoster:3,retryable:0,deferredBusy:0,pending:0,rateLimit:false,durationMs:1200};
 const card=event=>{ctx.ev=event;return vm.runInContext('eventHTML(ev)',ctx);};
 let card1=card(base);
-assert.match(card1,/Постеры каталога проверены/);assert.match(card1,/<dt>Проверено<\/dt><dd>5<\/dd>/);assert.match(card1,/<dt>Постеров добавлено<\/dt><dd>2<\/dd>/);assert.match(card1,/<dt>Нет постера на TMDB<\/dt><dd>3<\/dd>/);assert.match(card1,/data-event-id="catalog_posters:/);assert.match(card1,/<time datetime="2026-11-15T03:30:00.000Z">/);assert.match(card1,/не ошибка/);
+assert.match(card1,/Добавлено 2 постера/);assert.match(card1,/<dt>Проверено<\/dt><dd>5<\/dd>/);assert.match(card1,/<dt>Постеров добавлено<\/dt><dd>2<\/dd>/);assert.match(card1,/<dt>Нет постера на TMDB<\/dt><dd>3<\/dd>/);assert.match(card1,/data-event-id="catalog_posters:/);assert.match(card1,/<time datetime="2026-11-15T03:30:00.000Z">/);
 card1=card({...base,id:'catalog_posters:2026-11-15T00:00:00.000Z:deferred',outcome:'deferred',final:false,pending:4,retryable:1,deferredBusy:1,nextRetryAt:'2026-11-17T12:00:00.000Z'});
 assert.match(card1,/Проверка постеров отложена/);assert.match(card1,/не итог недели/);assert.match(card1,/Следующая попытка не раньше/);assert.match(card1,/<dt>Ещё в очереди<\/dt><dd>4<\/dd>/);assert.doesNotMatch(card1,/проверены/,'a deferred report is never shown as final success');
 card1=card({...base,outcome:'failed',final:true});

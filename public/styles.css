@@ -352,8 +352,6 @@ html.film-screen .page-heading,html.film-screen .demo-note,html.film-screen .sea
 .event-status{--st:#a2ada2;display:inline-flex;align-items:center;gap:6px;margin:0 0 7px;padding:1px 9px 1px 3px;border:1px solid var(--st);border-radius:999px;color:var(--st);font-size:12px;line-height:1.5;font-weight:500}.event-status-icon{display:inline-grid;place-items:center;width:16px;height:16px;border-radius:50%;background:var(--st);color:#101411;font-size:10px;font-weight:700;line-height:1}.event-status-success{--st:#9fd47a}.event-status-warning{--st:#e6c35c}.event-status-interrupted{--st:#abc7e0}.event-status-error{--st:#f08a7e}
 .events-results{margin-top:-8px}html.events-screen .activity-event .event-status{font-size:13px}
 /* AIR-557 (owner return): the date and the result marker share one header. Compact feed: stacked as approved. /events: one row, date left, marker flush right; it wraps without overlap on a narrow screen. */
-.event-head{display:block}.event-head .event-status{margin:0 0 7px}
-html.events-screen .event-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 12px;margin:0 0 7px}html.events-screen .event-head time{margin:0;min-width:0}html.events-screen .event-head .event-status{margin:0 0 0 auto}
 
 .toast-region{position:fixed;top:12px;right:12px;z-index:1000;display:flex;flex-direction:column;gap:8px;width:min(320px,calc(100vw - 24px));max-height:calc(100dvh - 24px);overflow:hidden;pointer-events:none}
 .toast{pointer-events:auto;display:flex;align-items:center;gap:10px;width:100%;padding:10px 12px;border:1px solid var(--line,#444);border-left-width:4px;border-radius:8px;background:var(--panel,#1c1c20);color:inherit;font:inherit;text-align:left;cursor:pointer;box-shadow:0 4px 16px rgba(0,0,0,.35);animation:toast-in .18s ease-out}
@@ -367,7 +365,7 @@ html.events-screen .event-head{display:flex;flex-wrap:wrap;align-items:center;ju
 /* AIR-935 (ADR 0243 S7): «Весь каталог», on /films only (AIR-1035). Elsewhere the markup is `hidden`. */
 .search-scope:focus-visible,.catalog-button:focus-visible,.catalog-sort select:focus-visible{outline:2px solid var(--lime);outline-offset:3px}
 /* Film and Events screens keep the established live sidebar: the catalog presentation only applies on the home screen. */
-html:not(.film-screen):not(.events-screen) .workspace.is-catalog .filters>:not(.activity):not(.catalog-filters){display:none}
+html:not(.film-screen):not(.events-screen) .workspace.is-catalog .filters>:not(.activity):not(.catalog-filters):not(.people-filters){display:none}
 html:not(.film-screen):not(.events-screen) .workspace.is-catalog #filter-summary{display:none}
 html.film-screen .catalog-filters,html.events-screen .catalog-filters,.catalog-filters[hidden]{display:none}
 .catalog-filters{min-width:0}
@@ -445,3 +443,23 @@ html:not(.film-screen):not(.events-screen) .workspace.is-catalog .results>:not(#
 .film-hero-actions .anticipated-button{width:40px;height:40px;border-color:var(--line);background:var(--surface);color:var(--text)}
 .film-hero-actions .anticipated-button[aria-pressed=true]{background:var(--lime);border-color:var(--lime);color:#1b2515}
 @media(max-width:760px){.movie-card .anticipated{right:16px;bottom:14px}.movie-card>.started-action~.anticipated{right:66px}}
+/* AIR-1108: one card for every event. */
+.activity-event{display:flex;gap:10px;background:#191e1a;border:1px solid #313931;border-radius:12px;padding:12px;margin:0 0 8px}
+.activity-event.event-card-warning{border-color:#8a6d33}.activity-event.event-card-error{border-color:#94504a}.activity-event.event-card-interrupted{border-color:#5d665d}
+.event-icon{flex:none;width:28px;height:28px;border-radius:8px;background:color-mix(in srgb,var(--c) 14%,transparent);color:var(--c);display:grid;place-items:center}
+.event-icon svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.event-main{flex:1;min-width:0}
+.event-head{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;margin:0 0 4px}
+.event-kind{font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase}
+.activity-event .event-head time{display:inline;margin:0;white-space:nowrap}
+.event-head .event-status{margin:0 0 0 auto;white-space:nowrap}
+.activity-event .event-title{font-weight:600;margin:3px 0 0}
+.activity-event .event-line{color:var(--muted);font-size:13px;margin:2px 0 0}
+.activity-event .event-group-title{color:var(--muted);font-size:13px;margin:10px 0 0}
+.activity-event .event-films{list-style:none;padding:0;margin:6px 0 0;font-size:14px}
+.activity-event .event-films li{display:flex;justify-content:space-between;gap:10px;margin:0;padding:2px 0}
+.event-stars{white-space:nowrap}
+.activity-event a{color:#dce8d2;text-underline-offset:2px}
+.activity-event .event-details{margin-top:6px}.activity-event .event-details summary{color:#abc7e0;font-size:12.5px;padding:6px 0}
+.activity-event .event-details dl{color:var(--muted)}.activity-event .event-details dl div{border-top:1px solid #262d26;padding:3px 0;margin:0}.activity-event .event-details dd{text-align:right;color:#cfd5cb}
+html.events-screen .activity-event{padding:12px 14px;gap:12px}html.events-screen .event-icon{width:34px;height:34px;border-radius:9px}html.events-screen .event-icon svg{width:19px;height:19px}

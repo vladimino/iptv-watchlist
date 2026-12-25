@@ -28,30 +28,31 @@ for(const [gate,cause] of GATES){
  const id='req-held-'+cause,answer=await withGate(gate,()=>start(id));
  assert.equal(answer.status,503);assert.equal(answer.data.code,'prediction_catalog_held');assert.equal(answer.data.cause,cause);assert.equal(answer.data.reason,'catalog_held');assert.ok(!answer.data.runId&&!answer.data.films,'no run is claimed');
  const events=held().filter(e=>e.requestId===id);assert.equal(events.length,1,'one Event for '+cause);const e=events[0];
- assert.equal(e.id,'enrichment-skipped-'+id);assert.equal(e.type,'enrichment');assert.equal(e.stage,'skipped');assert.equal(e.protocol,'batch_v2');assert.equal(e.presentation,'batch_v2_skipped');
+ assert.equal(e.id,'enrichment-skipped-held-'+cause+'-none','the identity is the cause since the last completed batch');assert.equal(e.type,'enrichment');assert.equal(e.stage,'skipped');assert.equal(e.protocol,'batch_v2');assert.equal(e.presentation,'batch_v2_skipped');
  assert.equal(e.reason,'catalog_held');assert.equal(e.cause,cause);assert.equal(e.trigger,'scheduled');assert.ok(Number.isFinite(Date.parse(e.at)));
  for(const field of ['runId','holderRunId','holderAgeMs','added','updated','failed','processed','details','queueSchemaVersion','films','filmId'])assert.ok(!(field in e),'no '+field+' on a refused attempt');
- assert.equal(outboxRow(w,'skipped:'+id).state,'delivered','the durable D1 row is delivered');
+ assert.equal(outboxRow(w,'skipped:held-'+cause+'-none').state,'delivered','the durable D1 row is delivered');
 }
 assert.equal(tables(),state0,'a catalog_held start changes no run, lease or queue');
 assert.equal(journal().filter(e=>e.type==='enrichment'&&e.presentation!=='batch_v2_skipped').length,0,'no run, stop or terminal Event');
 assert.equal(outboxRows(w).filter(row=>row.state==='pending').length,0,'delivered Events leave nothing pending');
 {// GET /api/events is D1-only (AIR-797); the skipped Events stay in the R2 journal and the read writes nothing
  const before=records.size,read=await ctx.worker.fetch(new Request('https://site.example/api/events'),env);
- assert.equal(read.status,503);for(const cause of ['discovery_fence','discovery_incomplete'])assert.ok(journal().some(x=>x.id==='enrichment-skipped-req-held-'+cause&&x.reason==='catalog_held'&&x.cause===cause));
+ assert.equal(read.status,503);for(const cause of ['discovery_fence','discovery_incomplete'])assert.ok(journal().some(x=>x.id==='enrichment-skipped-held-'+cause+'-none'&&x.reason==='catalog_held'&&x.cause===cause));
  assert.equal(records.size,before,'the read writes nothing');}
 
 // 2. Identity is the request: a replay is one journal item with the same time, another request id (even within the same hour) is another Event.
-{const at=held().find(e=>e.requestId==='req-held-discovery_fence').at,keys=()=>[...records.keys()].filter(k=>k.startsWith('events/items/')&&k.endsWith('-enrichment-skipped-req-held-discovery_fence.json'));
+{const at=held().find(e=>e.requestId==='req-held-discovery_fence').at,keys=()=>[...records.keys()].filter(k=>k.startsWith('events/items/')&&k.endsWith('-enrichment-skipped-held-discovery_fence-none.json'));
  const before=keys();assert.equal(before.length,1);await new Promise(r=>setTimeout(r,25));
  const replay=await withGate(GATES[0][0],()=>start('req-held-discovery_fence'));assert.equal(replay.status,503);
  assert.deepEqual(keys(),before,'a replayed request id writes no second journal item');assert.equal(held().find(e=>e.requestId==='req-held-discovery_fence').at,at,'same time');
  const count=held().length;
  const other=await withGate(GATES[0][0],()=>start('req-held-other',{trigger:'manual'}));assert.equal(other.status,503);
- assert.equal(held().length,count+1,'a different request id is not merged');assert.equal(held().find(e=>e.requestId==='req-held-other').trigger,'manual');
- const unkeyed=await withGate(GATES[1][0],()=>api('batch/start',{scope:'watchlist_all',mode:'queued',manifestSize:2}));assert.equal(unkeyed.status,503);
- assert.equal(held().length,count+2,'a request without X-Request-Id still leaves one Event (Worker-generated id)');
- const generated=held().find(e=>!['req-held-discovery_fence','req-held-discovery_incomplete','req-held-other'].includes(e.requestId));assert.ok(generated&&!('trigger' in generated),'no trigger is guessed when the request states none');}
+ assert.equal(held().length,count,'AIR-1108: the same cause again is not news');
+ await withGate(GATES[0][0],()=>api('batch/start',{scope:'watchlist_all',mode:'queued',manifestSize:2}));assert.equal(held().length,count,'nor without X-Request-Id');
+ assert.equal(outboxRows(w).filter(row=>row.state==='pending').length,0,'a repeat owes nothing');}
+// The sections below test the delivery of one record per refusal; the episode identity is switched off for them.
+const episodeIdentity=ctx.skippedEpisodeIdentity;ctx.skippedEpisodeIdentity=async()=>null;
 
 // 3. Not a catalog_held refusal: a dry run, a rejected body, a successful start and the global gate cleared write none; the gate does not change a lease refusal.
 {const count=held().length;
@@ -129,3 +130,32 @@ assert.equal(outboxRows(w).filter(row=>row.state==='pending').length,0,'delivere
  assert.equal(dual.status,503);assert.equal(held().some(e=>e.requestId==='req-held-dual'),false,'the stated limitation: a row that cannot be written loses this one Event, never the answer');assert.equal(outboxRow(w,'skipped:req-held-dual'),null);}
 
 console.log('Catalog-held start (AIR-575): one neutral Event per refused request on the gate, preflight and lease paths, replay is one item, another request id is another, dry run / 409 / already_running / success write none, journal outage recovered by the outbox, no run, lease or queue change');
+
+// AIR-1108 through the production path: one Event per cause until a batch completes, then the same cause is announced again.
+ctx.skippedEpisodeIdentity=episodeIdentity;
+{const gate=GATES[0][0],cause=GATES[0][1];
+ const completed=await start('req-ep-done');assert.equal(completed.data.status,'running',JSON.stringify(completed.data).slice(0,160));
+ assert.equal((await api('complete',{runId:completed.data.runId,reason:'quota'})).status,200);
+ const before=held().length;
+ await withGate(gate,()=>start('req-ep-1'));await withGate(gate,()=>start('req-ep-2'));
+ assert.equal(held().length,before+1,'one Event for '+cause);assert.equal(held().at(-1).cause,cause);
+ // The episode anchor cannot be read: the refusal is answered as before and writes no second Event under a per-request id.
+ let failed=0;w.hooks.query=text=>{if(/FROM prediction_run WHERE latest=1/.test(text)){failed++;throw new Error('unreadable');}};
+ try{const out=await withGate(gate,()=>start('req-ep-unread'));assert.equal(out.status,503);assert.equal(out.data.code,'prediction_catalog_held');}finally{w.hooks.query=null;}
+ assert.ok(failed>0,'the anchor read was exercised');assert.equal(held().length,before+1);assert.equal(outboxRow(w,'skipped:req-ep-unread'),null);}
+
+// AIR-1108 through prediction_complete: a run that completes with nothing created, recalculated or failed writes no terminal Event and no outbox row, also on replay, and owes nothing.
+// The empty selection is set on the stored run record; the completion handler itself is the production one.
+{const started=await start('req-zero');assert.equal(started.data.status,'running',JSON.stringify(started.data).slice(0,160));
+ const id=started.data.runId,record=await ctx.checkedRun(w.env,id);record.selectedIds=[];record.mode='manual';await ctx.savePredictionRun(w.env,record);
+ const before=journal().length;
+ for(const attempt of ['first','replay']){
+  const done=await api('complete',{runId:id});assert.equal(done.status,200,attempt+' '+JSON.stringify(done.data).slice(0,200));
+  assert.deepEqual([done.data.status,done.data.counts.created,done.data.counts.recalculated,done.data.counts.failed],['complete',0,0,0],attempt);
+  assert.equal(journal().length,before,attempt+': no Event');assert.equal(outboxRow(w,id),null,attempt+': nothing owed');
+ }
+ assert.equal(outboxRow(w,id),null);
+ {const report=await ctx.deliverPendingEvents(w.env);assert.deepEqual([report.failed,report.quarantined],[0,0]);
+  assert.equal((await ctx.checkedRun(w.env,id)).status,'complete');assert.equal(outboxRow(w,id),null,'auxDeliverPending admits no row from latest-run');assert.equal(journal().some(e=>e.id==='enrichment-'+id),false);}
+ const next=await start('req-after-zero');assert.equal(next.data.status,'running','the lease was released');assert.equal(journal().some(e=>e.id==='enrichment-'+id),false,'a later start recovers nothing');assert.equal(outboxRow(w,id),null);
+ assert.equal((await api('complete',{runId:next.data.runId,reason:'quota'})).status,200);}
