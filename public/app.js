@@ -1664,7 +1664,7 @@ function filmChips(film){const {mechanics,moods}=filmFingerprintFacts(film);retu
 // The level comes from the stored fingerprint value, never from the shown word. Pace has no order and stays text.
 const EXECUTION_LEVELS={none:0,weak:1,low:1,medium:2,mixed:2,strong:3,high:3};
 function executionScale(dimension,value){return dimension!=='pace'&&Object.hasOwn(EXECUTION_LEVELS,value)?scaleHtml(EXECUTION_LEVELS[value]):'';}
-function filmFingerprint(film){const {mechanics,moods,execution}=filmFingerprintFacts(film),ordered=[...execution.filter(item=>item.id!=='pace'),...execution.filter(item=>item.id==='pace')];const body=ordered.length?`<div class="film-execution">${ordered.map(item=>`<button type="button" class="film-trait is-${item.id==='pace'?'text':'scale'}" data-facet-kind="execution" data-facet-value="${escapeHTML(item.value)}" data-facet-dimension="${escapeHTML(item.id)}"><span class="film-trait-name">${escapeHTML(item.name)}</span>${executionScale(item.id,item.value)}<span class="film-trait-value">${escapeHTML(item.label)}</span></button>`).join('')}</div>`:`<p class="film-missing">${mechanics.length||moods.length?'Уровни характеристик не сохранены':fingerprintMissing(film)}</p>`;return `<section class="film-section film-fingerprint" aria-label="Характер фильма"><h2>Характер фильма</h2>${body}</section>`;}
+function filmFingerprint(film){const {mechanics,moods,execution}=filmFingerprintFacts(film),ordered=[...execution.filter(item=>item.id!=='pace'),...execution.filter(item=>item.id==='pace')];const body=ordered.length?`<div class="film-execution">${ordered.map(item=>`<button type="button" class="film-trait is-${item.id==='pace'?'text':'scale'}" data-facet-kind="execution" data-facet-value="${escapeHTML(item.value)}" data-facet-dimension="${escapeHTML(item.id)}"><span class="film-trait-name">${escapeHTML(item.name)}</span>${executionScale(item.id,item.value)}<span class="film-trait-value">${escapeHTML(item.label)}</span></button>`).join('')}</div>`:`<div class="film-empty-card"><p class="film-missing">${mechanics.length||moods.length?'Уровни характеристик не сохранены':fingerprintMissing(film)}</p></div>`;return `<section class="film-section film-fingerprint" aria-label="Характер фильма"><h2>Характер фильма</h2>${body}</section>`;}
 function fingerprintMissing(film){if(!filmAnswered(film))return filmWaiting(film)?'Загружаем…':'Характеристики не загрузились';const read=film?.read?.predictions;if(!read||read.state==='present'||read.state==='absent')return 'Характеристики не сохранены';return read.state==='unavailable'?'Характеристики сейчас прочитать не удалось':'Характеристики неизвестны';}
 function selectFacet(kind,value,dimension){if(kind==='mechanics'){if(!Object.hasOwn(MECHANIC_LABELS,value))return;state.mechanics.add(value);}else if(kind==='moods'){if(!Object.hasOwn(MOOD_LABELS,value))return;state.moods.add(value);}else if(kind==='execution'){if(!dimension||!Object.hasOwn(EXECUTION_VALUES,dimension)||!Object.hasOwn(EXECUTION_VALUES[dimension],value))return;state.execution[dimension].add(value);}else return;render();}
 function showFacetValue(text){const value=String(text||'');return value?value.charAt(0).toLocaleUpperCase('ru')+value.slice(1):'';}
@@ -3328,7 +3328,7 @@ function bindControls(){
  $('#runtime-max').addEventListener('input',e=>{state.maxRuntime=e.target.value===''?null:Number(e.target.value);render();});
  document.querySelectorAll('[data-runtime-max]').forEach(b=>b.addEventListener('click',()=>applyFilters({maxRuntime:b.dataset.runtimeMax==='any'?null:Number(b.dataset.runtimeMax)})));
  $('#filter-toggle').addEventListener('click',()=>{const b=$('#filter-toggle');const open=b.getAttribute('aria-expanded')!=='true';b.setAttribute('aria-expanded',String(open));$('#filters').dataset.open=String(open);});
- const statusDetails=$('#status-details');statusDetails.addEventListener('toggle',()=>{$('#status-details-label').textContent=statusDetails.open?'Скрыть детали':'Показать детали';});
+ const statusDetails=$('#status-details');statusDetails.addEventListener('toggle',()=>{$('#status-details-label').textContent=statusDetails.open?'Скрыть детали':'Показать детали';heavyTurn('footer-details',()=>loadFooterDetails());});
  const typeGroup=$('#events-types');if(typeGroup)typeGroup.addEventListener('click',event=>{const button=event.target.closest?.('[data-event-type]');if(button)selectEventType(button.dataset.eventType);});const resultGroup=$('#events-results');if(resultGroup)resultGroup.addEventListener('click',event=>{const button=event.target.closest?.('[data-event-result]');if(button)selectEventResult(button.dataset.eventResult);});
  const activityExpand=$('#activity-expand');if(activityExpand)activityExpand.addEventListener('click',()=>openEventsScreen(activityExpand));
  const peopleLink=$('#nav-people');if(peopleLink){
@@ -3619,15 +3619,7 @@ function runDeferredLoads(){
 
 function loadEnrichment(options={}){return heavyTurn('enrichment',signal=>loadEnrichmentNow({...options,signal}));}
 async function loadEnrichmentNow(options={}){if(enrichmentLoading)return 'busy';enrichmentLoading=true;const wanted=filterStateKey(state);try{const response=await fetchUserRead(enrichmentViewUrl(),{signal:options.signal});if(!response.ok)throw new Error();const data=await response.json();if(!data||typeof data.films!=='object')throw new Error();const key=JSON.stringify(data);enrichmentFilterKey=wanted;if(key===enrichmentKey){if(enrichmentUnavailable){enrichmentUnavailable=false;renderPreservingScroll();}return true;}enrichmentKey=key;enrichment=data;ratingsLoaded=true;enrichmentUnavailable=false;updateFacetOptions();renderPreservingScroll();return true;}catch{enrichmentUnavailable=true;enrichmentFilterKey=wanted;if(!ratingsLoaded&&!options.quiet)render();return false;}finally{enrichmentLoading=false;}}
- const FOOTER_RUN_STATUS={idle:'не запускался',running:'выполняется',completed:'завершён',blocked:'приостановлен',interrupted:'прерван'};
-const INTEGRATION_STATE={healthy:'работает',degraded:'требует внимания',failed:'сбой',stale:'давний успех',unknown:'нет данных',off:'выключено',running:'выполняется',waiting:'ожидает'};
-const INTEGRATION_CODE={ok:'',stale:'последний успех давно',no_data:'',running:'',ratings_blocked:'список оценок временно недоступен',ratings_challenge:'Letterboxd ответил проверкой',ratings_cooldown:'запрос пропущен: общий cooldown',watchlist_rate_limited:'watchlist ограничен, причина не подтверждена',watchlist_cooldown:'запрос watchlist пропущен: общий cooldown',watchlist_http_429:'watchlist ответил 429',watchlist_challenge:'watchlist ответил проверкой',watchlist_unavailable:'watchlist недоступен',watchlist_held:'запись watchlist удержана',watchlist_incomplete:'watchlist прочитан не полностью',ratings_incomplete:'список оценок прочитан не полностью',ratings_rate_limit:'слишком много запросов',ratings_failed:'оценки прочитать не удалось',ratings_unreadable:'хранилище оценок не ответило',ratings_held:'хранилище оценок удержано',ratings_pending:'чтение оценок не завершилось, причина неизвестна',watchlist_failed:'watchlist прочитать не удалось',watchlist_stuck:'синхронизация не завершилась',epg_http:'загрузка EPG не удалась',epg_window:'EPG не покрывает текущее окно',epg_parse:'разбор EPG не удался',epg_failed:'обновление EPG не завершилось',epg_unproven:'публикация этого поколения не подтверждена',resolver_waiting:'',resolver_backoff:'распознавание подождёт: слишком много запросов',resolver_unconfigured:'распознавание не настроено',resolver_failed:'распознавание остановилось',resolver_no_recent_progress:'нет подтверждённого выполнения · вероятна внешняя блокировка; проверь Usage',queue_empty:'очередь пуста',resolver_epg_priority:'пауза на время обновления программы',resolver_handoff:'смена программы',resolver_unconfirmed:'состояние очереди не подтверждено',prediction_interrupted:'запуск прерван',prediction_blocked:'прогнозы приостановлены',prediction_runs_interrupted:'часть запусков прервалась',prediction_no_recent_progress:'нет подтверждённого прогресса прогнозов',poster_idle:'',poster_hydrated:'на прошлой неделе найдены новые постеры',poster_retry_scheduled:'повторная попытка запланирована',poster_overdue:'еженедельная проверка не выполнена вовремя',poster_stalled:'проверка зависла или отчёт не доставлен',poster_lost:'данные проверки постеров пропали',poster_failed:'проверка постеров не удалась',metadata_attention:'метаданные и локализация требуют внимания',producer_current:'актуально для опубликованной программы',producer_partial:'проход завершён, покрытие ещё открыто',producer_repair_exhausted:'восстановление идентификации исчерпало эпохи',producer_repair_stalled:'восстановление идентификации без прогресса',producer_coverage_unknown:'покрытие каталога не прочитано',producer_running:'',producer_waiting:'ждёт запуска',producer_no_publication:'нет опубликованной программы',producer_lagging:'отстаёт от публикации',producer_stalled:'нет подтверждённого прогресса больше 2 ч',producer_failed:'остановлено, будет автоматический повтор',producer_blocked:'остановлено, нужно решение владельца',producer_held:'приостановлено при поставке',producer_unconfirmed:'движение не подтверждено: монитор давно не обновлял отметку прогресса',producer_unreadable:'статус не прочитан',person_not_activated:'не активировано',person_disabled:'отключено в настройках',person_paused:'общий запуск каталога приостановлен',person_bootstrapping:'первичный обход персон',person_active:'',person_between_runs:'ждёт очередного запуска',person_waiting_film:'ждёт очередь фильмов',person_idle:'работы нет',person_backoff_wait:'ждёт повторной попытки',person_stale:'нет подтверждённого прогресса больше 2 ч',person_stuck:'нет подтверждённого прогресса больше 6 ч',person_failing:'остались только повторы после ошибок',person_progress_unread:'прогресс не подтверждён',person_unreadable:'статус не прочитан'};
-// AIR-593. «Обогащение каталога» (canonical Producer): the stop reason by its recovery class only, never a raw code or identifier.
-const PRODUCER_REASON={identity:'конфликт идентификации фильма',transient:'временный сбой хранилища или сети',receipt:'конфликт подтверждения записи',authority:'каталог закрыт для записи',terminal:'ошибка данных или настройки',fail_closed:'неклассифицированная ошибка',exhausted:'автоматические повторы исчерпаны'};
-// The Producer counts processing units, not films. An unknown count says «нет данных», never 0; a held or unreadable status shows no stale numbers.
-function producerDetail(source,stamp){if(source?.id!=='canonical_producer'||['unreadable','held_by_delivery'].includes(source.status))return [];const int=value=>Number.isInteger(value)&&value>=0?value:null,n=value=>value.toLocaleString('ru'),done=int(source.processed),total=int(source.unitCount),failed=int(source.failedUnits),units=value=>value%10===1&&value%100!==11?'единицы':'единиц',parts=[];if(source.publishedAt)parts.push(`EPG от ${stamp(source.publishedAt)}`);if(source.reason)parts.push(`причина: ${PRODUCER_REASON[source.reason]||PRODUCER_REASON.fail_closed}`);if(source.status!=='current'&&source.code!=='producer_no_publication'&&source.code!=='producer_waiting')parts.push(done!==null&&total!==null?`обработано ${n(done)} из ${n(total)} ${units(total)}`:'обработано: нет данных');if(failed)parts.push(`с ошибкой: ${n(failed)}`);if(source.coverage===null&&source.status==='coverage_unknown')parts.push('покрытие: неизвестно');else if(int(source.coverage)&&source.coverage>0)parts.push(`открыто покрытие: ${n(source.coverage)}`);if(source.repair==='exhausted')parts.push('восстановление идентификации исчерпало эпохи');if(source.repair==='stalled')parts.push('восстановление идентификации без прогресса');if(int(source.phaseA))parts.push(`фаза A: ${n(source.phaseA)}`);if(int(source.phaseB))parts.push(`фаза B: ${n(source.phaseB)}`);if(int(source.recoveredSources))parts.push(`восстановлено источников: ${n(source.recoveredSources)}`);if(source.recoveredFilms===null&&int(source.recoveredSources))parts.push('разных фильмов: неизвестно');else if(int(source.recoveredFilms))parts.push(`разных фильмов: ${n(source.recoveredFilms)}`);if(source.unannounced===null&&int(source.recoveredSources))parts.push('не объявлено: неизвестно');else if(int(source.unannounced))parts.push(`не объявлено в этом поколении: ${n(source.unannounced)}`);if(int(source.unannouncedOlder))parts.push(`не объявлено из прежних поколений: ${n(source.unannouncedOlder)}`);if(source.nextAttemptAt)parts.push(`повтор не раньше ${stamp(source.nextAttemptAt)}`);if(source.status==='stalled')parts.push(source.progressAt?`последний прогресс ${stamp(source.progressAt)}`:'прогресс не подтверждён');return parts;}
-function personDetail(source,stamp){if(source?.id!=='person_enrichment'||['off','unknown'].includes(source.state))return [];const int=value=>Number.isInteger(value)&&value>=0?value:null,n=value=>value.toLocaleString('ru'),low=source.lowerBound===true,queue=value=>{const v=int(value);return v===null?'нет данных':v===0&&!low?'очередь пуста':`ждут ${low?'не менее ':''}${n(v)}`;},shown=value=>int(value)===null?'нет данных':n(value),parts=[`имена: ${queue(source.names?.backlog)}`,`портреты: ${queue(source.portraits?.backlog)}`];if(int(source.names?.failing)||int(source.portraits?.failing))parts.push(`повторы после ошибок, не менее: имена ${shown(source.names?.failing)}, портреты ${shown(source.portraits?.failing)}`);if(int(source.names?.complete)!==null)parts.push(`имён готово: ${n(source.names.complete)}`);if(int(source.portraits?.present)!==null)parts.push(`персон с портретом: ${n(source.portraits.present)}`);if(int(source.inboxPending))parts.push(`сигналов в очереди: ${n(source.inboxPending)}`);if(source.nextRetryAt&&['person_failing','person_backoff_wait'].includes(source.code))parts.push(`повтор не раньше ${stamp(source.nextRetryAt)}`);if(!source.progressAt&&!source.lastSuccessAt&&['running','waiting','degraded'].includes(source.state)&&source.code!=='person_paused'&&source.code!=='person_waiting_film')parts.push('прогресс не подтверждён');return parts;}
-const FOOTER_RUN_REASON={queue_empty:'',eligible_queue_empty:'остались фильмы без прогноза',manifest_spent:'пакет манифеста исчерпан',retry_backoff:'остались фильмы без прогноза',quota:'лимит',time_budget:'лимит времени',parse_error:'ошибка формата',storage_error:'ошибка хранения',model_error:'ошибка модели',model_unavailable:'модель недоступна',api_error:'ошибка API',lease_lost:'сеанс потерян',lease_expired:'сеанс истёк',profile_changed:'модель вкуса обновлена',format_error_storm:'ошибки формата',external_termination:'внешняя остановка',priority_changed:'приоритет обновлён'};
+ // Run outcome wording of the Events screen (the footer does not use it).
 function formatCoveragePercent(value){const number=Number(value);return Number.isFinite(number)?`${number.toLocaleString('ru',{maximumFractionDigits:1})}%`:'';}
 const NORMAL_RUN_REASONS=['queue_empty','eligible_queue_empty','manifest_spent','retry_backoff'];
 function retryStamp(ms,referenceMs){return madridStamp(ms,madridDay(ms)===madridDay(referenceMs)?{hour:'2-digit',minute:'2-digit'}:{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});}
@@ -3648,96 +3640,178 @@ function queueOutcomeText(queue,referenceMs=Date.now(),coverage=null){
  if(eligible>0)return {state:'ready',short:`${count(eligible)} ${ready(eligible)} к следующему запуску`,long:`${head} ${count(eligible)} ${ready(eligible)} к следующему запуску${deferred>0?`, ${count(deferred)} ${waits(deferred)} повторной попытки${when}`:''}.`};
  return {state:'waiting',short:`${count(outstanding)} без актуального прогноза`,long:head};
 }
-function footerStatusText(data){
- const n=value=>(Number.isFinite(Number(value))?Number(value):0).toLocaleString('ru'),finiteCount=value=>typeof value==='number'&&Number.isFinite(value)?value:null,pct=value=>finiteCount(value)===null?'':` · ${formatCoveragePercent(value)}`,coverageLine=(current,total,percent)=>{const left=finiteCount(current),right=finiteCount(total);return left===null||right===null?'нет данных':`${left.toLocaleString('ru')}/${right.toLocaleString('ru')} с актуальным прогнозом${pct(percent)}`;},date=(value,options)=>{const ms=typeof value==='number'?value:Date.parse(value);return Number.isFinite(ms)?new Intl.DateTimeFormat('ru',{timeZone:'Europe/Madrid',...options}).format(new Date(ms)):'—';};
- const c=data.coverage||{},p=data.predictions||{},epg=data.epgTmdb||{},watchlist=data.watchlist||{},run=data.lastRun,profile=data.profile;
- const local=coverageLine(c.currentPredictionsTotal,c.confirmedFilmsTotal,c.localPercent);
- const windowCoverage=coverageLine(c.windowCurrentPredictions,c.windowFilmsTotal,c.windowPercent);
- const active=run?.status==='running',runStatus=run?FOOTER_RUN_STATUS[run.status]||'завершён':'не запускался',outcome=queueOutcomeText({...p,hotPending:p.pendingHot,coldPending:p.pendingCold},Number.isFinite(Date.parse(data.generatedAt))?Date.parse(data.generatedAt):Date.now(),c),normalRun=!!run&&!active&&(!run.reason||NORMAL_RUN_REASONS.includes(run.reason))&&['completed','blocked'].includes(run.status);
- let runReason=active||!run?'':normalRun?(outcome?.short??FOOTER_RUN_REASON[run.reason]??''):run.reason?FOOTER_RUN_REASON[run.reason]||'ошибка':'';
- if(!active&&run?.reason==='quota'){const confirmed=date(run.finishedAt,{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});runReason=confirmed==='—'?'лимит использования':`лимит использования · подтверждено ${confirmed}`;}
- const runLine=`${runStatus}${runReason?` · ${runReason}`:''}`;
- const deferredLine=Number.isInteger(p.deferredByRetry)?p.deferredByRetry?`${n(p.deferredByRetry)} ${filmWord(p.deferredByRetry)}${p.nextRetryAt?` · не раньше ${date(p.nextRetryAt,{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})}`:''}`:'нет':'нет данных';
- const integrations=data.integrations||{},attention=integrations.attentionCount||0,attentionWord=attention%10===1&&attention%100!==11?'требует':'требуют',resolverUnconfirmed=(integrations.sources||[]).some(source=>source.id==='resolver'&&source.code==='resolver_no_recent_progress');
- let integrationAggregate=integrations.aggregate==='failed'?'есть сбой':integrations.aggregate==='attention'?`${attention.toLocaleString('ru')} ${attentionWord} внимания`:integrations.aggregate==='healthy'?'всё работает':'нет данных';
- if(resolverUnconfirmed&&integrations.aggregate==='attention')integrationAggregate=attention===1?'распознавание: нет подтверждённого выполнения':`${integrationAggregate} · распознавание без подтверждённого выполнения`;
- const stamp=value=>date(value,{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});
- const integrationLine=source=>{if(!source)return 'нет данных';const word=INTEGRATION_STATE[source.state]||'нет данных',detail=INTEGRATION_CODE[source.code]||'',ratings=source.id==='letterboxd_ratings',since=ratings&&source.code==='ratings_pending'&&source.pendingSince?`синхронизация ${stamp(source.pendingSince)}`:'',failure=['failed','degraded'].includes(source.state)&&source.code!=='ratings_pending'&&source.lastFailureAt?`ошибка ${stamp(source.lastFailureAt)}`:'',batch=source.lastBatchAt?`последний пакет ${stamp(source.lastBatchAt)}`:'',gate=source.state==='waiting'&&source.gateAt?`не раньше ${stamp(source.gateAt)}`:'',when=source.lastSuccessAt&&source.state!=='unknown'&&source.lastSuccessAt!==source.lastBatchAt?`${source.code==='queue_empty'?'проверено':'успех'} ${stamp(source.lastSuccessAt)}`:'',posters=source.id==='posters',week=posters&&source.lastWeek?`за неделю: проверено ${source.lastWeek.checked??'—'} · новых постеров ${source.lastWeek.hydrated??'—'} · без постера ${source.lastWeek.noPoster??'—'} · ждут ${source.lastWeek.pending??'—'}`:'',next=posters&&source.nextAttemptAt&&source.state!=='unknown'?`${source.state==='waiting'?'следующая попытка':'ожидалась'} ${stamp(source.nextAttemptAt)}`:'',seen=posters&&source.freshnessAt&&source.state!=='unknown'&&source.freshnessAt!==source.lastSuccessAt?`данные от ${stamp(source.freshnessAt)}`:'';return [word,detail&&detail!==word?detail:'',...producerDetail(source,stamp),...personDetail(source,stamp),gate,batch,since,failure,when,week,next,seen].filter(Boolean).join(' · ');};
- const byId=Object.fromEntries((integrations.sources||[]).map(source=>[source.id,source]));
- // AIR-389. The compact footer reads a known count or says "нет данных": an unreadable source is never shown as 0 or as healthy.
- const collection=data.collection||{},unseen=data.recommendations?.newUnseen||{},known=value=>Number.isInteger(value)?value:null,count=value=>known(value)===null?'нет данных':known(value).toLocaleString('ru');
- const collectionOk=collection.state==='ok',unseenOk=unseen.state==='ok',newTotal=unseenOk&&known(unseen.rating40to44)!==null&&known(unseen.rating45plus)!==null?unseen.rating40to44+unseen.rating45plus:null;
- const epgSource=byId.epg,epgUpdated=epgSource?.lastSuccessAt?stamp(epgSource.lastSuccessAt):'нет данных';
- const epgKnown=data.epgTmdb&&typeof data.epgTmdb==='object';
- return {profile:profile?`v${profile.version} · обновлена ${date(profile.updatedAt,{day:'numeric',month:'short'})}`:'не настроена',local,windowCoverage,runLabel:active?'Текущий run':'Последний run',runHeading:active?'Текущий запуск':'Последний запуск',runLine,nextLine:'Следующий запуск по расписанию: —',localDetail:local,windowDetail:windowCoverage,pendingHot:n(p.pendingHot),pendingCold:n(p.pendingCold),cacheOffWindow:n(c.cacheOffWindowTotal),pendingOffWindow:n(p.pendingOffWindow),deferred:deferredLine,currentBatch:p.currentBatch?.size?`${n(p.currentBatch.size)} фильмов`:'нет активного',nextBatch:p.nextBatchSize&&!(Number.isInteger(p.eligibleNow)&&p.eligibleNow===0)?`до ${n(p.nextBatchSize)} ${p.nextBatchSize%10===1&&p.nextBatchSize%100!==11?'фильма':'фильмов'}`:outcome?.state==='drained'?'очередь пуста':outcome?.state==='deferred'?'ждёт повторной попытки':outcome&&outcome.state!=='unknown'?'нет готовых фильмов':'нет данных',epgRecognized:n(epg.recognizedFilms),epgPending:n(epg.pendingRecognition),epgHistory:n(epg.historicalUnresolved),epgConfirmed:n(epg.confirmedMovies),epgCache:n(epg.cacheOffWindow),epgCoverage:epg.epgStart||epg.epgEnd?`${date(epg.epgStart,{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})} — ${date(epg.epgEnd,{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})}`:'—',epgChannels:n(epg.channels),epgChecked:n(epg.checkedTransmissions),watchlistFilms:n(watchlist.films),watchlistUpdated:date(watchlist.updatedAt,{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}),watchlistMetadata:n(watchlist.metadataMissing),watchlistTitles:n((watchlist.titleMissing||0)+(watchlist.titleProvisional||0)),runStarted:date(run?.startedAt,{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}),runAdded:run&&finiteCount(run.added)===null?'нет данных':n(run?.added),runFailed:run&&finiteCount(run.failed)===null?'нет данных':n(run?.failed),runResult:`${runStatus}${runReason?` · ${runReason}`:''}`,nextRun:'—',profileVersion:profile?`v${profile.version}`:'—',profileUpdated:date(profile?.updatedAt,{day:'numeric',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'}),integrationAggregate,integrations:{letterboxd_watchlist:integrationLine(byId.letterboxd_watchlist),letterboxd_ratings:integrationLine(byId.letterboxd_ratings),epg:integrationLine(byId.epg),resolver:integrationLine(byId.resolver),canonical_producer:byId.canonical_producer?integrationLine(byId.canonical_producer):'',person_enrichment:byId.person_enrichment?integrationLine(byId.person_enrichment):'',predictions:integrationLine(byId.predictions),posters:byId.posters?integrationLine(byId.posters):'',metadata:byId.metadata?integrationLine(byId.metadata):''},
-  collectionSummary:collectionOk?`${count(collection.total)} ${filmWord(collection.total)}`:'нет данных',collectionTotal:collectionOk?count(collection.total):'нет данных',collectionWatched:collectionOk?count(collection.watched):'нет данных',collectionRated:collectionOk?count(collection.rated):'нет данных',collectionWatchlist:collectionOk?count(collection.watchlist):'нет данных',
-  newSummary:newTotal===null?'нет данных':newTotal===0?'нет':`${newTotal.toLocaleString('ru')} · 4.5+: ${count(unseen.rating45plus)}`,new45:unseenOk?count(unseen.rating45plus):'нет данных',new40:unseenOk?count(unseen.rating40to44):'нет данных',
-  epgSummary:epgSource?.lastSuccessAt?(epgSource.state==='stale'?`${epgUpdated} · давно`:epgUpdated):'нет данных',epgUpdated,epgHorizon:epg.epgEnd?`до ${stamp(epg.epgEnd)}`:'нет данных',epgRecognizedText:epgKnown?count(epg.recognizedFilms):'нет данных',epgPendingText:epgKnown?count(epg.pendingRecognition):'нет данных'};
+const FOOTER_STATE_TEXT={healthy:'работает',degraded:'требует внимания',failed:'сбой',stale:'давний успех',unknown:'нет данных',off:'выключено',running:'выполняется',waiting:'ожидает'};
+// The problem of a source in the owner's words. A code without a phrase reads as its state; no raw code, phase or identifier reaches the page.
+const FOOTER_PROBLEM={stale:'последний успех давно',ratings_blocked:'список оценок временно недоступен',ratings_challenge:'Letterboxd ответил проверкой',ratings_cooldown:'запрос пропущен: общий cooldown',ratings_incomplete:'список оценок прочитан не полностью',ratings_rate_limit:'слишком много запросов',ratings_failed:'оценки прочитать не удалось',ratings_unreadable:'хранилище оценок не ответило',ratings_held:'хранилище оценок удержано',ratings_pending:'чтение оценок не завершилось',watchlist_rate_limited:'watchlist ограничен, причина не подтверждена',watchlist_cooldown:'запрос watchlist пропущен: общий cooldown',watchlist_http_429:'watchlist ответил 429',watchlist_challenge:'watchlist ответил проверкой',watchlist_unavailable:'watchlist недоступен',watchlist_held:'запись watchlist удержана',watchlist_incomplete:'watchlist прочитан не полностью',watchlist_failed:'watchlist прочитать не удалось',watchlist_stuck:'синхронизация не завершилась',epg_http:'загрузка программы не удалась',epg_window:'программа не покрывает текущее окно',epg_parse:'разбор программы не удался',epg_failed:'обновление программы не завершилось',epg_unproven:'публикация программы не подтверждена',resolver_backoff:'слишком много запросов, подождёт',resolver_unconfigured:'распознавание не настроено',resolver_failed:'распознавание остановилось',resolver_no_recent_progress:'нет подтверждённого выполнения',resolver_unconfirmed:'состояние очереди не подтверждено',prediction_interrupted:'запуск прерван',prediction_blocked:'прогнозы приостановлены',prediction_runs_interrupted:'часть запусков прервалась',prediction_no_recent_progress:'нет прогресса больше часа',poster_overdue:'еженедельная проверка не выполнена вовремя',poster_stalled:'проверка зависла или отчёт не доставлен',poster_lost:'данные проверки пропали',poster_failed:'проверка постеров не удалась',metadata_attention:'метаданные и локализация требуют внимания',producer_repair_exhausted:'восстановление идентификации исчерпано',producer_repair_stalled:'восстановление идентификации без прогресса',producer_coverage_unknown:'покрытие каталога не прочитано',producer_stalled:'нет прогресса больше 2 ч',producer_failed:'остановлено, будет повтор',producer_blocked:'остановлено, нужно твоё решение',producer_held:'приостановлено при поставке',producer_unconfirmed:'движение не подтверждено',enrichment_attention:'дозаполнение фильмов требует внимания',enrichment_off:'фильмы: приостановлено',enrichment_stopped:'последний запуск остановлен',person_paused:'персоны: приостановлено',person_disabled:'персоны: выключено',person_not_activated:'персоны: не включены',producer_partial:'есть незакрытые пункты покрытия',producer_lagging:'отстаёт от программы',producer_open:'есть незакрытые пункты покрытия',person_stale:'нет прогресса по людям больше 2 ч',person_stuck:'нет прогресса по людям больше 6 ч',person_failing:'по людям остались только повторы после ошибок',person_progress_unread:'прогресс по людям не подтверждён',person_unreadable:'статус людей не прочитан'};
+// The eight automations of the footer: the sources each one reads, its icon and colour (the Events feed's) and what it does.
+const FOOTER_AUTOMATIONS=[
+ {key:'predictions',name:'Прогнозы',ids:['predictions'],color:'#f0a9c8',icon:'<path d="M12 3l2 6.5 6.5 2.5-6.5 2.5L12 21l-2-6.5L3.5 12 10 9.5z"/>',text:'прогнозные оценки фильмов'},
+ {key:'watchlist',name:'Watchlist',ids:['letterboxd_watchlist'],color:'#abc7e0',icon:'<path d="M6 4h12v16l-6-4-6 4z"/>',text:'список из Letterboxd'},
+ {key:'ratings',name:'Оценки',ids:['letterboxd_ratings'],color:'#f2d06b',icon:'<path d="M12 3.5l2.6 5.4 5.9.8-4.3 4.1 1 5.9L12 17l-5.2 2.7 1-5.9-4.3-4.1 5.9-.8z"/>',text:'оценки и просмотры из Letterboxd'},
+ {key:'epg',name:'Программа',ids:['epg'],color:'#c3b4ee',icon:'<path d="M4 7h16v12H4zM8 3l4 4 4-4"/>',text:'телепрограмма, привязка показов к фильмам, русские названия'},
+ {key:'resolver',name:'Находки',ids:['resolver'],color:'#8fd8c4',icon:'<circle cx="11" cy="11" r="6.5"/><path d="M16 16l5 5"/>',text:'распознаёт передачи, не привязанные к фильмам'},
+ {key:'producer',name:'Каталог',ids:['canonical_producer'],color:'#b9c7a8',icon:'<path d="M12 4l9 5-9 5-9-5zM3 14l9 5 9-5"/>',text:'переносит программу в карточки фильмов и людей'},
+ {key:'metadata',name:'Метаданные',ids:['catalog_enrichment','person_enrichment','metadata'],color:'#a9cfd6',icon:'<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/>',text:'дозаполняет фильмы, локализация и портреты'},
+ {key:'posters',name:'Постеры',ids:['posters'],color:'#e8a98c',icon:'<path d="M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4"/>',text:'ищет новые постеры'}];
+const FOOTER_BADGE={ok:['✓','Работает'],warn:['!','Внимание'],fail:['✕','Сбой'],off:['–','Выключено'],open:['…','Не закрыто']};
+const FOOTER_RANK={ok:0,off:1,open:2,warn:3,fail:4};
+function footerInt(value){return Number.isInteger(value)&&value>=0?value:null;}
+function footerCount(value){return footerInt(value)===null?'нет данных':value.toLocaleString('ru');}
+function footerPercent(current,total){return footerInt(current)===null||footerInt(total)===null||!total?'нет данных':`${(Math.floor(current/total*1000)/10).toLocaleString('ru',{maximumFractionDigits:1})}%`;}
+// A moment in Madrid: the time today, «вчера»/«завтра» with the time, otherwise the date. Anything unreadable is null, so its row is not drawn.
+function footerWhen(value,now){const ms=Date.parse(value);if(!Number.isFinite(ms))return null;const time=madridStamp(ms,{hour:'2-digit',minute:'2-digit'}),day=madridDay(ms);if(day===madridDay(now))return time;if(day===madridDay(now-86400000))return `вчера ${time}`;if(day===madridDay(now+86400000))return `завтра ${time}`;return madridStamp(ms,{day:'numeric',month:'short'}).replace(/\./g,'');}
+function footerUncovered(source){return source.id==='canonical_producer'&&(source.coverage>0||!!source.repair);}
+// Paused, off and open coverage are their own states: none of them is «Работает».
+function footerSourceLevel(source){
+ if(source.state==='failed')return 'fail';
+ if(['degraded','stale','unknown'].includes(source.state))return 'warn';
+ if(['producer_partial','producer_lagging','enrichment_stopped'].includes(source.code)||footerUncovered(source))return 'open';
+ return source.state==='off'||source.code==='person_paused'?'off':'ok';
 }
-const FOOTER_VALUES=[['summary-collection','collectionSummary'],['summary-forecast','local'],['summary-new','newSummary'],['summary-epg','epgSummary'],['summary-automation','integrationAggregate'],
- ['detail-collection-total','collectionTotal'],['detail-collection-watched','collectionWatched'],['detail-collection-rated','collectionRated'],['detail-collection-watchlist','collectionWatchlist'],
- ['detail-forecast-local','local'],['detail-forecast-window','windowCoverage'],['detail-new-45','new45'],['detail-new-40','new40'],['detail-taste','profile'],
- ['detail-epg-updated','epgUpdated'],['detail-epg-horizon','epgHorizon'],['detail-epg-recognized','epgRecognizedText'],['detail-epg-pending','epgPendingText']];
-// AIR-993: the footer is read in three parts, one after another, and each part fills only its own lines; the rest keep «загрузка…» until their part answers.
-const FOOTER_READ_PARTS=['state','index','recognition'];
-const FOOTER_PART_IDS={state:['summary-epg','summary-automation','detail-taste','detail-epg-updated','detail-epg-horizon'],recognition:['detail-epg-recognized','detail-epg-pending'],
- index:['summary-collection','summary-forecast','summary-new','detail-collection-total','detail-collection-watched','detail-collection-rated','detail-collection-watchlist','detail-forecast-local','detail-forecast-window','detail-new-45','detail-new-40']};
+function footerProblem(source){return FOOTER_PROBLEM[footerUncovered(source)&&footerSourceLevel(source)==='open'&&source.code!=='producer_lagging'?'producer_open':source.code]||FOOTER_STATE_TEXT[source.state]||'нет данных';}
+// The queue remainder of one automation, only from a number that was read; no number, no line.
+function footerRemainder(key,facts,sources,level,now){
+ const count=footerInt,n=value=>value.toLocaleString('ru'),empty=level==='ok'?'очередь пуста':'';
+ if(key==='predictions'){const c=facts.index?.coverage||{},total=count(c.confirmedFilmsTotal),current=count(c.currentPredictionsTotal);return total===null||current===null?'':total>current?`ждут ${n(total-current)}`:empty;}
+ if(key==='resolver'){const pending=count(facts.recognition?.epgTmdb?.pendingRecognition);return pending===null?'':pending?`ждут ${n(pending)} передач`:empty;}
+ if(key==='producer'){const s=sources.canonical_producer,total=count(s?.unitCount),done=count(s?.processed),open=count(s?.coverage);
+  if(open>0)return `не закрыто: ${n(open)}`;
+  return total===null||done===null||done>total?'':done<total?`осталось ${n(total-done)} из ${n(total)}`:empty;}
+ if(key==='posters'){const s=sources.posters,week=s?.lastWeek||{},parts=[];
+  if(count(week.checked)!==null)parts.push(`проверено ${n(week.checked)}`);
+  if(count(week.hydrated)!==null)parts.push(`новых постеров ${n(week.hydrated)}`);
+  const pending=count(week.pending);if(pending)parts.push(`ждут ${n(pending)}`);else if(pending===0&&empty)parts.push(empty);
+  const marked=footerWhen(s?.freshnessAt,now);if(marked)parts.push(`отметка ${marked}`);
+  return parts.join(' · ');}
+ return '';
+}
+// Everything the footer shows, from the parts read so far. Pure: the DOM is painted from this answer alone.
+function footerView(facts,now=Date.now()){
+ const state=facts.state||null,index=facts.index||null,collection=index?.collection,coverage=index?.coverage||{},profile=state?.profile||index?.profile,known=collection?.state==='ok';
+ const missing=footerInt(coverage.confirmedFilmsTotal)===null||footerInt(coverage.currentPredictionsTotal)===null?null:coverage.confirmedFilmsTotal-coverage.currentPredictionsTotal;
+ const share=(current,total)=>footerInt(current)===null||footerInt(total)===null?'':` · ${current.toLocaleString('ru')} из ${total.toLocaleString('ru')}`;
+ const view={
+  total:footerCount(known?collection.total:null),watched:footerCount(known?collection.watched:null),rated:footerCount(known?collection.rated:null),watchlist:footerCount(known?collection.watchlist:null),
+  missing:footerCount(missing),local:footerPercent(coverage.currentPredictionsTotal,coverage.confirmedFilmsTotal),localNote:`вся база${share(coverage.currentPredictionsTotal,coverage.confirmedFilmsTotal)}`,
+  window:footerPercent(coverage.windowCurrentPredictions,coverage.windowFilmsTotal),windowNote:`окно просмотра${share(coverage.windowCurrentPredictions,coverage.windowFilmsTotal)}`,
+  taste:profile?`Модель вкуса v${profile.version}${footerWhen(profile.updatedAt,now)?` · обновлена ${madridStamp(Date.parse(profile.updatedAt),{day:'numeric',month:'short'}).replace(/\./g,'')}`:''}`:'Модель вкуса: нет данных',
+  cards:[],line:null,finds:[]};
+ const sources=Object.fromEntries((state?.integrations?.sources||[]).map(source=>[source.id,source])),schedule=state?.schedule||{};
+ for(const item of FOOTER_AUTOMATIONS){
+  const own=item.ids.map(id=>sources[id]).filter(Boolean);if(!own.length)continue;
+  const worst=own.reduce((a,b)=>FOOTER_RANK[footerSourceLevel(b)]>FOOTER_RANK[footerSourceLevel(a)]?b:a),level=footerSourceLevel(worst);
+  const last=own.map(s=>Date.parse(s.lastSuccessAt||(s.id==='posters'?s.freshnessAt:null))).filter(Number.isFinite);
+  view.cards.push({...item,level,problem:level==='ok'?'':footerProblem(worst),last:last.length?footerWhen(new Date(Math.max(...last)).toISOString(),now):null,nextAt:schedule[item.key]||null,next:footerWhen(schedule[item.key],now),left:footerRemainder(item.key,facts,sources,level,now)});
+ }
+ if(view.cards.length){
+  const broken=view.cards.filter(card=>card.level!=='ok'),level=broken.reduce((worst,card)=>FOOTER_RANK[card.level]>FOOTER_RANK[worst]?card.level:worst,'ok');
+  if(!broken.length){
+   const upcoming=view.cards.filter(card=>Date.parse(card.nextAt)>now).sort((a,b)=>Date.parse(a.nextAt)-Date.parse(b.nextAt)),first=upcoming.filter(card=>card.nextAt===upcoming[0].nextAt);
+   view.line={level,text:'Всё работает',extra:first.length?`следующее: ${first.map(card=>card.name).join(' и ')} · ${first[0].next}`:''};
+  }else view.line={level,text:broken.length===1?`${broken[0].name}: ${broken[0].problem}`:[['Требуют внимания',broken.filter(card=>FOOTER_RANK[card.level]>=FOOTER_RANK.warn)],['Не всё идёт',broken.filter(card=>FOOTER_RANK[card.level]<FOOTER_RANK.warn)]].filter(([,cards])=>cards.length).map(([title,cards])=>`${title}: ${cards.map(card=>card.name).join(', ')}`).join(' · '),extra:view.cards.length>broken.length?`остальное работает · ${view.cards.length-broken.length} из ${view.cards.length}`:''};
+ }
+ const add=(list,label,value,tone='')=>{if(footerInt(value)!==null)list.push({label,value:value.toLocaleString('ru'),tone:tone==='warn'&&!value?'':tone});};
+ const finds=facts.recognition?.epgTmdb?.finds||{};
+ add(view.finds,'Названий известно',finds.known);add(view.finds,'распознано',finds.recognized);add(view.finds,'в очереди сейчас',finds.ready);add(view.finds,'ждут повторной попытки',finds.retry);
+ add(view.finds,'неоднозначные',finds.ambiguous,'warn');add(view.finds,'не найдены после 5 попыток',finds.notFound,'warn');add(view.finds,'не фильмы, отсеяны',finds.nonfilm,'muted');
+ const read=footerWhen(facts.recognition?.generatedAt,now);view.findsAt=read?`на ${read}`:'';
+ return view;
+}
+function footerEscape(value){return String(value).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
+function footerBadge(level){const [glyph,label]=FOOTER_BADGE[level];return `<span class="footer-badge is-${level}" role="img" aria-label="${label}">${glyph}</span>`;}
+function footerCard(card){
+ const e=footerEscape,times=[card.last?`<span>был <b>${e(card.last)}</b></span>`:'',card.next?`<span>будет <b>${e(card.next)}</b></span>`:''].join('');
+ const note=[card.problem?`<span class="footer-problem">${e(card.problem)}</span>`:'',card.left?`<span>${e(card.left)}</span>`:''].filter(Boolean).join(' · ');
+ return `<li class="footer-card is-${card.level}" data-automation="${card.key}" style="--c:${card.color}"><span class="footer-tile"><svg aria-hidden="true" viewBox="0 0 24 24">${card.icon}</svg></span><div class="footer-card-body"><span class="footer-card-name">${e(card.name)}</span><span>${e(card.text)}</span>${times?`<span class="footer-times">${times}</span>`:''}${note?`<span>${note}</span>`:''}</div>${footerBadge(card.level)}</li>`;
+}
+function footerQueueBlock(title,help,rows){return rows.length?`<section class="footer-box"><h3>${title}</h3><p>${help}</p><dl>${rows.map(row=>`<div${row.tone?` class="is-${row.tone}"`:''}><dt>${footerEscape(row.label)}</dt><dd>${footerEscape(row.value)}</dd></div>`).join('')}</dl></section>`:'';}
+const FOOTER_VALUES=['total','watched','rated','watchlist','missing','local','localNote','window','windowNote','taste'];
+// AIR-993: the footer is read in parts, one after another. `state` and `index` are read on every refresh; `recognition` (the Discovery ledger) only while the details are open.
+const FOOTER_READ_PARTS=['state','index'];
+const FOOTER_PART_VALUES={state:['taste'],index:FOOTER_VALUES,recognition:[]};
+const footerFacts={};
 // The parts that have been on screen at least once: a later failure of such a part is a stale reading, not a missing one.
 const footerShown=new Set();
 // The pages of one browser share the last good answer of each part: one under 30 seconds old is shown without a read, an older one stands in (dated) when the read fails.
-const FOOTER_STORE='iptv.footer',FOOTER_SHARE_MS=30000,FOOTER_KEEP_MS=86400000;
+const FOOTER_STORE='iptv.footer.2',FOOTER_SHARE_MS=30000,FOOTER_KEEP_MS=86400000;
 function storedFooter(){try{const kept=JSON.parse(window.localStorage?.getItem(FOOTER_STORE)||'null');return kept&&typeof kept==='object'?kept:{};}catch{return {};}}
 function keptFooterPart(part,maxAge){const kept=storedFooter()[part],age=Date.now()-kept?.at;return kept?.data&&age>=0&&age<maxAge?kept:null;}
 function storeFooterPart(part,data){try{window.localStorage?.setItem(FOOTER_STORE,JSON.stringify({...storedFooter(),[part]:{at:Date.now(),data}}));}catch{/* a full or blocked store only costs the next page a read */}}
 function showFooterPart(part,data){renderFooterStatus(data);footerShown.add(part);}
-const FOOTER_INTEGRATIONS=[['integration-watchlist','letterboxd_watchlist'],['integration-ratings','letterboxd_ratings'],['integration-epg','epg'],['integration-resolver','resolver'],['integration-producer','canonical_producer'],['integration-person','person_enrichment'],['integration-predictions','predictions'],['integration-posters','posters'],['integration-metadata','metadata']];
-function renderFooterStatus(data){
- const text=footerStatusText(data);
- const own=data.part?FOOTER_PART_IDS[data.part]||[]:null;
- for(const [id,key] of FOOTER_VALUES){if(own&&!own.includes(id))continue;const node=$('#'+id);if(node)node.textContent=text[key];}
- if(data.part&&data.part!=='state')return;
- const metadata=$('[data-integration="metadata"]');if(metadata)metadata.hidden=!text.integrations.metadata;
- const posterRow=$('[data-integration="posters"]');if(posterRow)posterRow.hidden=!text.integrations.posters;
- // AIR-593: the row is absent only when this Worker has no Producer source at all; an unreadable source stays visible as «нет данных».
- const producerRow=$('[data-integration="canonical_producer"]');if(producerRow)producerRow.hidden=!text.integrations.canonical_producer;
- // AIR-981 U2: «Обогащение персон» is a separate row, absent only where this Worker has no Person source; an unreadable source stays visible as «нет данных»/«статус не прочитан».
- const personRow=$('[data-integration="person_enrichment"]');if(personRow)personRow.hidden=!text.integrations.person_enrichment;
- for(const [id,key] of FOOTER_INTEGRATIONS){const node=$('#'+id),source=(data.integrations?.sources||[]).find(item=>item.id===key);if(!node)continue;node.textContent=text.integrations[key];node.classList.remove('is-failed','is-attention');if(source?.state==='failed')node.classList.add('is-failed');else if(source&&['degraded','stale','unknown'].includes(source.state))node.classList.add('is-attention');}
- const automation=$('#summary-automation');if(automation){automation.classList.remove('is-failed','is-attention');if(data.integrations?.aggregate==='failed')automation.classList.add('is-failed');else if(data.integrations?.aggregate==='attention')automation.classList.add('is-attention');}
- const stale=$('#status-stale-note');if(stale){stale.hidden=true;stale.textContent='';}
+function paintFooterLine(level,text,extra=''){
+ const line=$('#footer-line'),badge=$('#footer-badge'),more=$('#footer-line-extra');
+ if(line)line.textContent=text;if(more)more.textContent=extra;
+ if(badge)badge.innerHTML=level?footerBadge(level):'';
 }
-// A failed refresh keeps the last confirmed counts on screen as a stale snapshot, says how old it is, and shows health (EPG, automation) as unavailable:
-// an old "всё работает" is never presented as the current state.
+function renderFooterStatus(data){
+ const parts=data.part?[data.part]:['state','index','recognition'];
+ for(const part of parts)footerFacts[part]=data;
+ const view=footerView(footerFacts);
+ for(const key of FOOTER_VALUES){if(!parts.some(part=>FOOTER_PART_VALUES[part].includes(key)))continue;const node=$('#footer-'+key);if(node)node.textContent=view[key];}
+ // The health line and the cards belong to `state`: another part may add a queue number but never restores health after a failed read.
+ if(footerFacts.state&&!footerHealthLost){
+  if(view.line)paintFooterLine(view.line.level,view.line.text,view.line.extra);else paintFooterLine('warn','статус недоступен');
+  const cards=$('#footer-cards');if(cards)cards.innerHTML=view.cards.map(footerCard).join('');
+ }
+ const queues=$('#footer-queues');if(queues)queues.innerHTML=footerQueueBlock('Фильмы из «Находок»',['названия из программы → фильмы',view.findsAt].filter(Boolean).join(' · '),view.finds);
+ const heading=$('#footer-queues-title');if(heading)heading.hidden=!view.finds.length;
+ if(parts.includes('state')){const stale=$('#status-stale-note');if(stale){stale.hidden=true;stale.textContent='';}}
+}
+// A failed refresh keeps the last confirmed counts on screen as a stale snapshot, says how old it is, and shows health as unavailable:
+// an old «Всё работает» is never presented as the current state.
+let footerHealthLost=false;
 function markFooterStale(){const stale=$('#status-stale-note');if(stale){stale.hidden=false;stale.textContent=footerReadAt?`Не удалось обновить. Показаны данные от ${madridStamp(footerReadAt)}.`:'Не удалось обновить.';}}
-function markFooterUnreadable(){const unavailable='статус недоступен';markFooterStale();for(const id of ['summary-epg','summary-automation']){const node=$('#'+id);if(node){node.classList.remove('is-failed');node.classList.add('is-attention');node.textContent=unavailable;}}for(const id of ['integration-watchlist','integration-ratings','integration-epg','integration-resolver','integration-producer','integration-person','integration-predictions','integration-posters','integration-metadata']){const node=$('#'+id);if(!node)continue;node.classList.remove('is-failed','is-attention');node.classList.add('is-attention');node.textContent=unavailable;}}
-function markFooterUnavailable(parts=FOOTER_READ_PARTS){const unavailable='статус недоступен';for(const id of parts.flatMap(part=>FOOTER_PART_IDS[part]).filter(id=>id.startsWith('summary-'))){const node=$('#'+id);if(node){node.textContent=unavailable;node.classList.remove('is-failed');node.classList.add('is-attention');}}}
+function markFooterUnreadable(){footerHealthLost=true;markFooterStale();paintFooterLine('warn','статус недоступен');const cards=$('#footer-cards');if(cards)cards.innerHTML='';}
+function markFooterUnavailable(parts=FOOTER_READ_PARTS){for(const key of new Set(parts.flatMap(part=>FOOTER_PART_VALUES[part]))){const node=$('#footer-'+key);if(node)node.textContent='статус недоступен';}if(parts.includes('state'))paintFooterLine('warn','статус недоступен');}
 // AIR-519. The kind of the last failed read stays on the stale note as `data-failure` (http_<status>, timeout, network, bad_json, render) and is removed
 // by the next good read; nothing new is shown. A read that has not answered in FOOTER_READ_TIMEOUT_MS is aborted, so one hung request cannot stop the polling.
 const FOOTER_READ_TIMEOUT_MS=45000;
 function footerFailure(kind){const note=$('#status-stale-note');if(!note||!note.dataset)return;if(kind)note.dataset.failure=kind;else delete note.dataset.failure;}
+// One part: a shared answer under 30 seconds old, otherwise a read. Answers null on success, else the kind of the failure.
+async function readFooterPart(part,signal){
+ let failure='network';
+ const shared=keptFooterPart(part,FOOTER_SHARE_MS);
+ if(shared){try{if(part==='state')footerHealthLost=false;showFooterPart(part,shared.data);return {at:shared.at};}catch{/* an unreadable stored answer is read again */}}
+ try{const response=await fetch('/api/enrichment/footer/status?part='+part,signal?{signal}:undefined);if(!response.ok){failure='http_'+(Number.isInteger(response.status)?response.status:'error');throw new Error(failure);}failure='bad_json';const data=await response.json();failure='render';if(part==='state')footerHealthLost=false;renderFooterStatus(data);footerShown.add(part);storeFooterPart(part,data);return {at:Date.now()};}
+ catch{return {failure:signal?.aborted?'timeout':failure};}
+}
+// The queue numbers behind «Показать детали», read when the details are opened and never by the 60-second refresh.
+let footerDetailsLoading=false;
+async function loadFooterDetails(){
+ if(footerDetailsLoading||!$('#status-details')?.open)return;footerDetailsLoading=true;
+ const controller=typeof AbortController==='function'?new AbortController():null,timer=controller&&typeof setTimeout==='function'?setTimeout(()=>controller.abort(),FOOTER_READ_TIMEOUT_MS):null;
+ const note=$('#footer-details-note');
+ try{
+  if(note){note.hidden=footerShown.has('recognition');note.textContent='Загружаем очереди…';}
+  const result=await readFooterPart('recognition',controller?.signal);
+  if(note){note.hidden=!result.failure;note.textContent=result.failure?'Очередь «Находок» не прочитана.':'';}
+ }finally{if(timer!==null&&typeof clearTimeout==='function')clearTimeout(timer);footerDetailsLoading=false;}
+}
 async function loadPredictionQueue(options={}){
  if(footerLoading)return 'busy';footerLoading=true;
  const controller=typeof AbortController==='function'?new AbortController():null,timer=controller&&typeof setTimeout==='function'?setTimeout(()=>controller.abort(),FOOTER_READ_TIMEOUT_MS):null;
  const failed=[];let kind=null,oldest=Date.now();
  try{
   for(const part of FOOTER_READ_PARTS){
-   let failure='network';
-   const shared=keptFooterPart(part,FOOTER_SHARE_MS);
-   if(shared){try{showFooterPart(part,shared.data);oldest=Math.min(oldest,shared.at);continue;}catch{/* an unreadable stored answer is read again */}}
-   try{const response=await fetch('/api/enrichment/footer/status?part='+part,controller?{signal:controller.signal}:undefined);if(!response.ok){failure='http_'+(Number.isInteger(response.status)?response.status:'error');throw new Error(failure);}failure='bad_json';const data=await response.json();failure='render';renderFooterStatus(data);footerShown.add(part);storeFooterPart(part,data);}
-   catch{failed.push(part);kind=controller?.signal?.aborted?'timeout':failure;
-    // A stored answer replaces an empty line, under the date it was read.
-    const kept=keptFooterPart(part,FOOTER_KEEP_MS);
-    if(kept&&!footerShown.has(part)){try{showFooterPart(part,kept.data);footerReadAt=footerReadAt?Math.min(footerReadAt,kept.at):kept.at;}catch{}}
-    // Health already on screen stops being current at once, not after the slower parts.
-    if(part==='state'&&footerShown.has(part))markFooterUnreadable();}
+   const result=await readFooterPart(part,controller?.signal);
+   if(!result.failure){oldest=Math.min(oldest,result.at);continue;}
+   failed.push(part);kind=result.failure;
+   // A stored answer replaces an empty line, under the date it was read.
+   const kept=keptFooterPart(part,FOOTER_KEEP_MS);
+   if(kept&&!footerShown.has(part)){try{showFooterPart(part,kept.data);footerReadAt=footerReadAt?Math.min(footerReadAt,kept.at):kept.at;}catch{}}
+   // Health already on screen stops being current at once, not after the slower parts.
+   if(part==='state'&&footerShown.has(part))markFooterUnreadable();
   }
-  if(!failed.length){footerReady=true;footerReadAt=oldest;footerFailure(null);return true;}
-  footerFailure(kind);
-  if(failed.includes('state')&&footerShown.has('state'))markFooterUnreadable();else if(footerShown.size)markFooterStale();
-  const missing=failed.filter(part=>!footerShown.has(part));
-  if(!options.quiet&&missing.length)markFooterUnavailable(missing);
-  return false;
+  if(!failed.length){footerReady=true;footerReadAt=oldest;footerFailure(null);}
+  else{
+   footerFailure(kind);
+   if(failed.includes('state')&&footerShown.has('state'))markFooterUnreadable();else if(footerShown.size)markFooterStale();
+   const missing=failed.filter(part=>!footerShown.has(part));
+   if(!options.quiet&&missing.length)markFooterUnavailable(missing);
+  }
+  // Open details are read again with every refresh, so their numbers do not stay at the first opening. The line is settled first.
+  await loadFooterDetails();
+  return !failed.length;
  }finally{if(timer!==null&&typeof clearTimeout==='function')clearTimeout(timer);footerLoading=false;}
 }
 function endedPhrase(at,now){const hours=Math.max(0,Math.floor((now-at)/3600000));let previous=now;const today=madridDay(now);do{previous-=3600000;}while(madridDay(previous)===today);if(madridDay(at)===madridDay(previous))return 'вчера';if(hours<1)return 'только что';return `${hours} ч назад`;}

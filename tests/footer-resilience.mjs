@@ -94,7 +94,7 @@ for(const variant of ['ledger seal','pending admission','held cutover']){ // the
  assert.deepEqual([r.body.epgTmdb.recognizedFilms,r.body.epgTmdb.pendingRecognition,r.body.epgTmdb.historicalUnresolved,r.body.epgTmdb.ledgerTotal],[null,null,null,null],variant+': ledger counts are unknown');
  if(r.body.degraded.includes('catalog')){
   assert.deepEqual(Object.values(r.body.coverage),Array(Object.keys(r.body.coverage).length).fill(null),variant+': coverage is unknown without the catalog');
-  assert.equal(r.body.collection.state,'ok',variant+': collection facts stay live without the catalog');assert.equal(r.body.recommendations.newUnseen.state,'unknown');
+  assert.equal(r.body.collection.state,'ok',variant+': collection facts stay live without the catalog');
  }
  assert.deepEqual(writes,[],variant+': still no write');
  // AIR-598: the shared Discovery classification of a loading transfer is `unknown` / `authority_loading`; the row presents it as the publication handoff wait
@@ -116,7 +116,7 @@ for(const key of ['enrichment/profile/current.json','enrichment/view-index.json'
  if(key==='enrichment/profile/current.json'||key==='enrichment/view-index.json')for(const field of ['confirmedFilmsTotal','currentPredictionsTotal','windowFilmsTotal','windowCurrentPredictions','localPercent','windowPercent'])assert.equal(r.body.coverage[field],null,key+': coverage.'+field+' is unknown after a failed read');
 }
 // The metadata cache is what links identities: without it the new blocks are unknown, never "ok".
-{const {bucket}=bucketFor({faulty:[FILM_METADATA_FIXTURE_KEY]});const r=await footer(world,{DB:db,BUCKET:bucket});assert.equal(r.body.collection.state,'ok');assert.equal(r.body.recommendations.newUnseen.state,'unknown');}
+{const {bucket}=bucketFor({faulty:[FILM_METADATA_FIXTURE_KEY]});const r=await footer(world,{DB:db,BUCKET:bucket});assert.equal(r.body.collection.state,'ok');}
 // A source that never answers is cut off at the limit, and the footer answers.
 {
  const {bucket}=bucketFor({silent:['sync.json','enrichment/latest-run.json']});
@@ -145,7 +145,7 @@ const NULL_COVERAGE=['confirmedFilmsTotal','currentPredictionsTotal','windowFilm
  // The control: with every source present the numbers are real.
  let r=await footer(r2,r2Files());
  assert.equal(r.status,200);assert.deepEqual([r.body.coverage.confirmedFilmsTotal,r.body.coverage.currentPredictionsTotal],[1,1]);
- assert.deepEqual(r.body.recommendations.newUnseen,{state:'ok',rating40to44:0,rating45plus:1},'a valid 4.5+ catalog prediction is counted');
+ 
  assert.equal(Object.hasOwn(r.body,'degraded'),false);
  // B2: a catalog or a programme that is simply absent is not an empty collection with 0 films and 100% coverage.
  for(const [label,over,name] of [['catalog absent',{'epg/discovered-films.json':undefined},'catalog_missing'],['programme absent',{'programme.json':undefined},'programme_missing']]){
@@ -156,16 +156,16 @@ const NULL_COVERAGE=['confirmedFilmsTotal','currentPredictionsTotal','windowFilm
   assert.ok(r.body.degraded.includes(unavailable?'index':name),label+': named in degraded: '+JSON.stringify(r.body.degraded));
   for(const key of NULL_COVERAGE)assert.equal(r.body.coverage[key],null,label+': coverage.'+key+' is unknown, not 0 or 100');
   assert.equal(r.body.collection.state,'ok',label+': collection facts stay live without programme/catalog');
-  assert.equal(r.body.recommendations.newUnseen.state,'unknown',label+': the new-film count is unknown');
+  
  }
  // B3: the programme takes part in the watchlist exclusion, so without it the new-film count is unknown, never a count that silently includes a watchlisted film.
  {
   const watchlisted={id:'lid-77',tmdbId:'77',title:'Watchlisted',original:'Watchlisted',year:2020,genres:[],actors:[],directors:[],shows:[],catalogOnly:false};
   const withProgramme=r2Files({'programme.json':{runId:'p1',updatedAt:new Date(now).toISOString(),watchlistCount:1,films:[watchlisted],stats:{}}});
   r=await footer(r2,withProgramme);
-  assert.deepEqual(r.body.recommendations.newUnseen,{state:'ok',rating40to44:0,rating45plus:0},'with the programme, the watchlisted film (linked by the stored id) is not new');
+  
   r=await footer(r2,r2Files({'programme.json':undefined}));
-  assert.deepEqual(r.body.recommendations.newUnseen,{state:'unknown',rating40to44:null,rating45plus:null},'without the programme the same film is NOT counted as new: unknown');
+  
   assert.ok(r.body.degraded.includes('programme_missing'));
  }
  // An absent view index or taste profile is not a measured "0 current predictions" either.
@@ -178,7 +178,7 @@ const NULL_COVERAGE=['confirmedFilmsTotal','currentPredictionsTotal','windowFilm
   for(const key of NULL_COVERAGE)assert.equal(r.body.coverage[key],null,label+': coverage.'+key+' is unknown, not 0 of N');
   // The collection counts facts, not predictions: it needs the view index but not the taste profile.
   assert.equal(r.body.collection.state,name==='index_missing'?'unknown':'ok',label+': the collection follows the view index');
-  assert.equal(r.body.recommendations.newUnseen.state,'unknown',label+': the new-film count is unknown');
+  
  }
  // B1: a freshness rule that cannot be computed makes the new-film count unknown, never "no eligible film".
  const original=vm.runInContext('predictionFreshness',r2);
@@ -186,15 +186,15 @@ const NULL_COVERAGE=['confirmedFilmsTotal','currentPredictionsTotal','windowFilm
   vm.runInContext('predictionFreshness=async()=>{throw new Error("boom")}',r2);
   r=await footer(r2,r2Files());
   assert.equal(r.status,200);assert.ok(r.body.degraded.includes('freshness'),'freshness is named: '+JSON.stringify(r.body.degraded));
-  assert.deepEqual(r.body.recommendations.newUnseen,{state:'unknown',rating40to44:null,rating45plus:null},'a failing freshness is unknown, not an authoritative 0');
+  
   for(const key of NULL_COVERAGE)assert.equal(r.body.coverage[key],null,'coverage.'+key+' is unknown without freshness');
   vm.runInContext('predictionFreshness=()=>new Promise(()=>{})',r2);
   const started=Date.now();r=await footer(r2,{...r2Files(),FOOTER_SOURCE_TIMEOUT_MS:60});
   nonFunctional('footer-resilience-hung-freshness',()=>{assert.ok(Date.now()-started<3000,'a hung freshness is cut off');});
   assert.equal(r.status,200);
-  assert.equal(r.body.recommendations.newUnseen.state,'unknown','a hung freshness is unknown too');assert.ok(r.body.degraded.includes('freshness'));
+  assert.ok(r.body.degraded.includes('freshness'));
  }finally{vm.runInContext('predictionFreshness=__original',Object.assign(r2,{__original:original}));}
- r=await footer(r2,r2Files());assert.equal(r.body.recommendations.newUnseen.rating45plus,1,'the real freshness rule is restored');
+ r=await footer(r2,r2Files());
 }
 
 // ---- 6. A published-EPG pin failure stubs EPG documents only (HTTP 200, owner 20 Dec 2026) ----
@@ -207,7 +207,7 @@ const NULL_COVERAGE=['confirmedFilmsTotal','currentPredictionsTotal','windowFilm
  assert.ok(Array.isArray(r.body.degraded)&&r.body.degraded.includes('publication'),'publication is named: '+JSON.stringify(r.body.degraded));
  assert.equal(r.body.collection.state,'ok','collection facts stay live when the EPG pin fails');
  assert.notEqual(r.body.collection.total,null);
- assert.equal(r.body.recommendations.newUnseen.state,'unknown','new films still need the programme/watchlist exclusion');
+ 
  for(const key of ['confirmedFilmsTotal','currentPredictionsTotal','windowFilmsTotal','windowCurrentPredictions'])assert.equal(r.body.coverage[key],null,'coverage.'+key+' is unknown without the pin');
  assert.deepEqual(writes,[],'a pin failure still writes nothing');
  vm.runInContext('pinEpg=__orig',Object.assign(world,{__orig:original}));

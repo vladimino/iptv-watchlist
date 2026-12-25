@@ -7,7 +7,7 @@ import {world,sql,rows,one,claimSql,clock,obs,STAMP} from './personal-facts-supp
 import {d1Standin} from './d1-standin.mjs';
 import {writeObservation} from '../src/personal-facts.js';
 import {LISTING_SQL} from './personal-g1-numbered.mjs';
-import {findsPersonalRoute,attachViewPersonalRoute,footerPersonalRoute,freezePersonalRoute,resolveConsumerItems} from '../src/personal-consumer-route.js';
+import {findsPersonalRoute,attachViewPersonalRoute,freezePersonalRoute,resolveConsumerItems} from '../src/personal-consumer-route.js';
 import {LISTING_CATALOGUE_SQL} from '../src/watchlist-d1.js';
 import {LISTING_PIN_SQL} from '../src/watchlist-listing-evidence.js';
 import {workerBundle} from './worker-bundle.mjs';
@@ -62,12 +62,6 @@ const catalogFilm=(id,tmdbId)=>({id,tmdbId:String(tmdbId),canonicalIdentity:'tmd
  assert.equal(view.films.tmdb_101.actualRating,null,'stale legacy shadows do not survive the typed attach');
  assert.equal(view.films.tmdb_102.actualRating,4);
  assert.equal(view.films.tmdb_101.prediction.predictedRating,4.2);
- const footer=await footerPersonalRoute(w.env,[
-  {address:{key:'tmdb_101',tmdbId:'101'},predictionBucket:'45plus'},
-  {address:{key:'tmdb_102',tmdbId:'102'},predictionBucket:'45plus'},
-  {address:{key:'tmdb_103',tmdbId:'103'},predictionBucket:'40to44'}
- ]);
- assert.deepEqual(footer,{state:'ok',rating40to44:0,rating45plus:1});
  const freezeRated=await freezePersonalRoute(w.env,'tmdb_102');
  assert.equal(freezeRated.disposition.disposition,'rated');
  assert.equal(freezeRated.actualAtFreeze,4);

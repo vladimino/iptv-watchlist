@@ -5,7 +5,7 @@
 // their own retirement. No write.
 import {database,many,readAuthority} from './film-person-authority.js';
 import {readFilm} from './personal-facts.js';
-import {readPersonalConsumerAuthority,readPersonalConsumerTerms,readFindsPersonalExclusions,attachPersonalToEntries,readFooterPersonalCounts,diagnosticsRatingDisposition} from './personal-consumers.js';
+import {readPersonalConsumerAuthority,readPersonalConsumerTerms,readFindsPersonalExclusions,attachPersonalToEntries,diagnosticsRatingDisposition} from './personal-consumers.js';
 
 const TMDB_KEY=/^tmdb_([1-9]\d{0,11})$/;
 const LID=/^[A-Za-z0-9_-]{1,80}$/;
@@ -153,19 +153,6 @@ export async function attachViewPersonalRoute(env,films){
   for(const [key,term] of terms.terms)reads.set(key,term.read);
   return {state:'ok',films:attachPersonalToEntries(films,reads)};
  }catch{return {state:'unavailable',reason:'unavailable'};}
-}
-
-export async function footerPersonalRoute(env,items){
- const authority=await consumerAuthority(env);
- if(authority.authority==='legacy')return {state:'legacy'};
- if(authority.authority!=='d1')return {state:'unknown',rating40to44:null,rating45plus:null};
- if(await identityUnavailable(env))return {state:'unknown',rating40to44:null,rating45plus:null};
- try{
-  const addresses=(items||[]).map(item=>item.address);
-  const resolved=await resolveConsumerItems(env,addresses);
-  const byKey=new Map(resolved.map(item=>[item.key,item]));
-  return await readFooterPersonalCounts(env,(items||[]).map(item=>({address:byKey.get(item.address.key)||{key:item.address.key,filmId:null,sourceKeys:[]},predictionBucket:item.predictionBucket})));
- }catch{return {state:'unknown',rating40to44:null,rating45plus:null};}
 }
 
 export async function freezePersonalRoute(env,filmKey){
