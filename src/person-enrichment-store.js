@@ -161,9 +161,11 @@ export async function deferThrownWork(env,{work,generation,now}){
 // The AI row of one Person, as the caller read it: {revision, status, sourceVersion, planEpoch, failures, attempts, broken} or null.
 // `attempts` (AIR-1003) counts the readable model answers for `sourceVersion`, kept as `attempts:N` in `gaps_json`: unlike `failures` it survives a causal re-arm, and rows written before it read as 0. `broken` counts, the same way, the broken answers to requests for this Person alone.
 const countOf=(row,name)=>Number(new RegExp('"'+name+':(\\d+)"').exec(row.gaps_json||'')?.[1]||0);
+// The `strong` token of `gaps_json`: the stronger model (owner decision 2026-12-25) has already answered for this `sourceVersion`.
+const askedStrong=row=>(row.gaps_json||'').includes('"strong"');
 export async function readAiState(env,personId){
- const row=await one(db(env),"SELECT revision,status,source_version,plan_epoch,failures,gaps_json FROM person_enrichment_state WHERE person_id=? AND part='name' AND source='ai'",[personId]);
- return row?{revision:Number(row.revision),status:row.status,sourceVersion:row.source_version??null,planEpoch:Number(row.plan_epoch),failures:Number(row.failures),attempts:countOf(row,'attempts'),broken:countOf(row,'broken')}:null;
+ const row=await one(db(env),"SELECT revision,status,reason,source_version,plan_epoch,failures,gaps_json FROM person_enrichment_state WHERE person_id=? AND part='name' AND source='ai'",[personId]);
+ return row?{revision:Number(row.revision),status:row.status,reason:row.reason??null,strong:askedStrong(row),sourceVersion:row.source_version??null,planEpoch:Number(row.plan_epoch),failures:Number(row.failures),attempts:countOf(row,'attempts'),broken:countOf(row,'broken')}:null;
 }
 // A TERMINAL answer only: a due / deferred_repair row is a failed attempt, never an answer, so it never suppresses a retry.
 export const answeredDigestOf=row=>row&&(row.status==='complete'||row.status==='complete_with_gaps')?row.sourceVersion:null;

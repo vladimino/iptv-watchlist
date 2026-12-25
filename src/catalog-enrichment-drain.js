@@ -670,11 +670,13 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
  // measured tokens and cost of a model batch are summed as they are; an unknown usage is counted as unknown, never as zero (ADR 0236: measured/unknown token and cost contract)
  // AIR-1003: `personAiWrittenByAttempt` {"1".."5": committed answers} appears only once one was written
  const addPersonAi=ran=>{
-  if(ran.unusable)counts.personAiUnusable++;
+  if(ran.unusable)counts.personAiUnusable+=ran.unusableCalls||1;
+  if(ran.strongAsked)counts.personAiStrongAsked=(counts.personAiStrongAsked||0)+ran.strongAsked;
+  if(ran.strongWritten)counts.personAiStrongWritten=(counts.personAiStrongWritten||0)+ran.strongWritten;
   counts.personAiExhausted+=ran.exhausted||0;
   counts.personAiBrokenExhausted+=ran.brokenExhausted||0;
   for(const [attempt,n] of Object.entries(ran.writtenByAttempt||{})){const by=counts.personAiWrittenByAttempt||={};by[attempt]=(by[attempt]||0)+n;}
-  addPersonCost(ran.cost);
+  for(const cost of ran.costs||[ran.cost])addPersonCost(cost);
  };
  const addPersonCost=cost=>{if(!cost)return;if(cost.known){counts.personAiTokens+=cost.inputTokens+cost.outputTokens;counts.personAiMicroUsd+=Math.round(cost.usd*1e6);}else counts.personAiUnknown++;};
  // AIR-1003: the step's Person floor.

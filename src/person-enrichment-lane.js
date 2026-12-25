@@ -94,12 +94,14 @@ const NAMED_SQL=`EXISTS (SELECT 1 FROM person_record r CROSS JOIN person_localiz
   AND ((l.source='wikidata' AND json_extract(l.provenance_json,'$.kind')='ru_label') OR (l.source='tmdb' AND json_extract(l.provenance_json,'$.kind') IN ('ru_translation','aka')))
   AND json_extract(l.provenance_json,'$.language')='ru' AND json_extract(l.provenance_json,'$.languageBasis')='explicit' AND trim(json_extract(l.provenance_json,'$.languageValue'))=trim(l.value) AND l.value GLOB '*[А-Яа-яЁё]*'
   AND ${proofText('$.proof.key')} AND ${proofText('$.proof.responseDigest')})`;
+// A name refused before the stronger model was introduced (owner decision 2026-12-25) is selected once more; `stepAi` marks the row `strong` with the answer, which closes this door. No reset write and no migration.
+const NOT_YET_STRONG=`(a.status='complete_with_gaps' AND COALESCE(a.reason,'') IN ('model_null','model_exhausted') AND COALESCE(a.gaps_json,'') NOT LIKE '%"strong"%')`;
 export async function aiPage(env,{now,after=null,until=null,limit=AI_PAGE,ids=null}){
  const only=ids?' AND p.person_id IN (SELECT value FROM json_each(?))':'';
  const rows=await many(database(env),`SELECT p.person_id,p.plan_epoch,p.cohort FROM person_enrichment_state p WHERE p.part='person' AND p.cohort='history' AND p.status='active' AND p.person_id>?${until===null?'':' AND p.person_id<=?'}
   AND NOT ${NAMED_SQL}
   AND NOT EXISTS (SELECT 1 FROM person_enrichment_state w WHERE w.person_id=p.person_id AND w.part='name' AND w.source IN ('tmdb','wikidata') AND w.status IN ('due','deferred_repair','needs_attention'))
-  AND NOT EXISTS (SELECT 1 FROM person_enrichment_state a WHERE a.person_id=p.person_id AND a.part='name' AND a.source='ai' AND (a.status IN ('complete','complete_with_gaps','not_applicable') OR COALESCE(a.retry_at,'')>? OR a.status='due'))${only}
+  AND NOT EXISTS (SELECT 1 FROM person_enrichment_state a WHERE a.person_id=p.person_id AND a.part='name' AND a.source='ai' AND ((a.status IN ('complete','complete_with_gaps','not_applicable') AND NOT ${NOT_YET_STRONG}) OR COALESCE(a.retry_at,'')>? OR a.status='due'))${only}
   ORDER BY p.person_id LIMIT ?`,[after??'',...(until===null?[]:[until]),now,...(ids?[JSON.stringify(ids)]:[]),limit]);
  const persons=[];
  for(const row of rows){
