@@ -117,7 +117,8 @@ const FILE_SITES={
  // the two former putStable calls of that key (replacePart, writeMirrors) go through it, so wrapper and dynamic sites each lose one and the direct puts gain two.
  // AIR-982: +1 r2 put and +1 dynamic, the parity pass checkpoint `person-search-backfill/air-982/<passId>.json` of the owner-only Person search index operator. Not a projector input, not on a Discovery,
  // admin-recovery or publication path.
- 'src/person-search-index-operator.js':{r2:1,wrapper:0,dynamic:1},
+ // AIR-980: +1 r2 put and +1 dynamic, `writeAutorun` of the run state `person-search-backfill/air-982/autorun.json` of the self-running parity pass (two-minute cron), and the empty pass checkpoint `start` creates. Not a projector input either.
+ 'src/person-search-index-operator.js':{r2:3,wrapper:0,dynamic:3},
  'src/published-epg.js':{r2:5,wrapper:7,dynamic:7},
  // AIR-410: +1 for writeDiscoveryEvent, the create-only put of one `discovery` Events Log entry (events/items/..., not a projector input).
  // ADR 0118: writeDiscoveryEvent now has a second put, the compare-and-swap replacement of a report_failed notice by the report of the same hour (events/items/..., not a projector input).

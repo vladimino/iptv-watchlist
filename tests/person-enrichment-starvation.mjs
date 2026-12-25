@@ -1,4 +1,5 @@
 // AIR-1003: Person units are not starved by the bootstrap admission backlog. Real migrated schema, the production drain, injected providers.
+import {SIGNAL_PENDING_INDEX} from './support/enrichment-signal-index.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -26,6 +27,7 @@ const template=path.join(root,'template.sqlite');
 const APPLIED=process.env.PERSON_SEARCH_0092==='1';
 const migrations=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)&&(APPLIED||Number(name.slice(0,4))<92)).sort().map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n');
 assert.equal(sqlite(template,migrations).status,0);
+if(!APPLIED)assert.equal(sqlite(template,SIGNAL_PENDING_INDEX).status,0);
 assert.equal(rows(template,"SELECT COUNT(*) n FROM sqlite_master WHERE name='person_search_term'")[0].n,APPLIED?1:0);
 sqlite(template,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
 const VERIFY="UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;";
