@@ -10,161 +10,187 @@ const context=vm.createContext({URL,URLSearchParams,Intl,Date,console,encodeURIC
 vm.runInContext(fs.readFileSync('public/return-home.js','utf8')+fs.readFileSync('public/notifications.js','utf8')+'\n;globalThis.N=Notifications;',context);
 const N=context.N,plain=value=>JSON.parse(JSON.stringify(value));
 const NOW=Date.parse('2026-12-24T12:00:00.000Z');
-const item=(id,extra={})=>({id,filmId:'film:'+id,episodeAt:'2026-12-24T09:00:00.000Z',createdAt:new Date(NOW-(100-id)*60000).toISOString(),readAt:null,
- reasons:[{kind:'find',addedAt:'',addedLater:false,details:{predictedRating:4,confidence:'high'}}],film:{title:'Фильм '+id,titleState:'resolved',originalTitle:'F',year:2024,poster:null},availability:{state:'unknown'},...extra});
-const page=(items,{unread=items.length,next=null,latestId=Math.max(0,...items.map(row=>row.id))||null}={})=>({contract:'notifications/1',items,unread,next,latestId});
+const EVA={id:'person:tmdb_actor/1',name:'Ева Грин'};
+const item=(id,extra={})=>({id,filmId:'film:'+id,createdAt:new Date(NOW-(100-id)*60000).toISOString(),readAt:null,film:{title:'Фильм '+id,titleState:'resolved',originalTitle:'F',year:2024,poster:null},
+ also:[],find:null,addedLater:false,showing:{state:'none',startMs:null,channel:null},...extra});
 
-function api(answers){
+// A server of `notifications/2` over rows {id,group,readAt}: the groups by their newest row, `preview` rows each, 20 per group page.
+function server(rows,{groupPage=10}={}){
  const calls=[];
- const fetch=async(url,options={})=>{
-  calls.push([options.method||'GET',url,options.body?JSON.parse(options.body):null]);
-  const answer=answers(url,options,calls.length);
-  return {status:answer.status??200,ok:(answer.status??200)<300,json:async()=>answer.body};
+ const api=(url,options)=>{
+  const unreadRows=()=>rows.filter(row=>!row.readAt),head=()=>({contract:'notifications/2',unread:unreadRows().length,total:rows.length,latestId:Math.max(0,...rows.map(row=>row.id))||null});
+  if(options.method==='POST'){
+   const body=JSON.parse(options.body);
+   if(url.endsWith('/read-all')){for(const row of rows)if(row.id<=body.upTo&&(!body.group||row.group===body.group))row.readAt??='x';return {body:{unread:unreadRows().length}};}
+   const row=rows.find(found=>url.includes('/'+found.id+'/'));row.readAt=body.read?'x':null;
+   return {body:{id:row.id,readAt:row.readAt,unread:unreadRows().length}};
+  }
+  const query=new URL(url,'https://iptv.test').searchParams,upTo=Number(query.get('upTo')||1e9),view=(query.has('unread')?unreadRows():rows).filter(row=>row.id<=upTo).sort((a,b)=>b.id-a.id),brief=query.has('brief');
+  const itemsOf=key=>view.filter(row=>row.group===key);
+  const card=row=>item(row.id,{readAt:row.readAt,...(row.showing?{showing:row.showing}:{})});
+  if(query.has('group')){
+   const found=itemsOf(query.get('group')).filter(row=>row.id<Number(query.get('cursor')||1e9));
+   return {body:{...head(),group:query.get('group'),items:found.slice(0,20).map(card),next:found.length>20?String(found[19].id):null}};
+  }
+  const keys=[...new Set(view.map(row=>row.group))],from=Number(query.get('cursor')||0),shown=keys.slice(from,from+(brief?5:groupPage));
+  return {body:{...head(),nextGroups:from+shown.length<keys.length?String(from+shown.length):null,groups:shown.map(key=>{
+   const own=itemsOf(key),preview=own.slice(0,brief?2:3),kind=key.startsWith('person:')?'person':key;
+   return {key,kind,person:kind==='person'?EVA:null,count:own.length,unread:own.filter(row=>!row.readAt).length,latestAt:card(own[0]).createdAt,items:preview.map(card),next:own.length>preview.length?String(preview.at(-1).id):null};
+  })}};
  };
- return {calls,feed:N.store({fetch,now:()=>NOW})};
+ const fetch=async(url,options={})=>{calls.push([options.method||'GET',url,options.body?JSON.parse(options.body):null]);const answer=api(url,options);return {status:200,ok:true,json:async()=>plain(answer.body)};};
+ return {calls,api,fetch,feed:N.store({fetch,now:()=>NOW})};
 }
+const settle=async()=>{for(let i=0;i<20;i++)await new Promise(resolve=>setImmediate(resolve));};
+const ids=group=>plain(group.items.map(row=>row.id));
 
 // ---- feed route answers 404: one read, nothing to show, no write ----
 {
- const {calls,feed}=api(()=>({status:404,body:{error:'Not found'}}));
+ const calls=[];
+ const feed=N.store({fetch:async(url,options={})=>{calls.push(options.method||'GET');return {status:404,ok:false,json:async()=>null};}});
  await feed.load();
- assert.deepEqual([feed.state.status,feed.state.items.length,feed.state.unread],['hidden',0,0]);
- assert.deepEqual(calls.map(call=>call[0]),['GET']);
+ assert.deepEqual([feed.state.status,feed.state.menu.length,feed.state.unread],['hidden',0,0]);
+ assert.deepEqual(calls,['GET']);
 }
 // ---- only 404 hides: every other failure of the first read is shown, never an empty feed ----
 for(const [name,fetch] of [
  ['503',async()=>({status:503,ok:false,json:async()=>null})],
- ['500',async()=>({status:500,ok:false,json:async()=>null})],
  ['network',async()=>{throw new TypeError('fetch failed');}],
  ['200 not JSON',async()=>({status:200,ok:true,json:async()=>{throw new SyntaxError('Unexpected token <');}})],
- ['200 other JSON',async()=>({status:200,ok:true,json:async()=>({})})],
+ ['200 other JSON',async()=>({status:200,ok:true,json:async()=>({contract:'notifications/1',items:[]})})],
 ]){
  const feed=N.store({fetch});
  assert.equal(feed.state.status,'loading');
  await feed.load();
  assert.equal(feed.state.status,'unavailable',name);
 }
-// ---- read state changes only on an explicit call; mark all is bounded by the newest seen id; a refused write changes nothing ----
+// ---- the grouped unread view: a read row leaves, the group stays filled and reachable to its end, counts follow ----
 {
- let refuse=false;
- const {calls,feed}=api((url,options)=>{
-  if(options.method!=='POST')return url.includes('cursor=')?{body:page([item(1)],{unread:3,latestId:3})}:{body:page([item(3),item(2)],{unread:3,next:'cursor_2'})};
-  if(refuse)return {status:503,body:null};
-  if(url.endsWith('/read-all'))return {body:{unread:0}};
-  const {read}=JSON.parse(options.body);
-  return {body:{id:3,readAt:read?'2026-12-24T12:00:00.000Z':null,unread:read?2:3}};
- });
- await feed.load();
+ const rows=Array.from({length:30},(_,n)=>({id:n+1,group:n<5?'find':EVA.id,readAt:null}));
+ const {calls,feed}=server(rows);
+ await feed.load();await feed.openView(true);await settle();
  assert.ok(calls.every(call=>call[0]==='GET'),'loading writes nothing');
- await feed.more();
- assert.deepEqual(plain(feed.state.items.map(row=>row.id)),[3,2,1]);
- await feed.load();
- assert.deepEqual(plain(feed.state.items.map(row=>row.id)),[3,2,1],'a refresh keeps the older pages already shown');
- await feed.setRead(3,true);
- assert.deepEqual(calls.at(-1),['POST','/api/notifications/3/read',{read:true}]);
- assert.deepEqual([feed.state.unread,!!feed.state.items[0].readAt],[2,true]);
- refuse=true;
- await feed.setRead(3,false);
- assert.deepEqual([feed.state.unread,!!feed.state.items[0].readAt,!!feed.state.error],[2,true,true]);
- refuse=false;
- await feed.readAll();
- assert.deepEqual(calls.at(-1),['POST','/api/notifications/read-all',{upTo:3}]);
- assert.deepEqual([feed.state.unread,feed.state.items.filter(row=>!row.readAt).length,feed.state.error],[0,0,'']);
+ const view=feed.state.view;
+ assert.deepEqual(plain(view.groups.map(group=>[group.key,group.count,group.items.length])),[[EVA.id,25,3],['find',5,3]]);
+ for(const id of [30,29,28]){await feed.setRead(id,true);await settle();}
+ const [eva]=view.groups;
+ assert.deepEqual([eva.count,eva.unread,eva.items.length>0,feed.state.unread],[22,22,true,27],'emptied preview refills from the group page');
+ while(eva.next){await feed.moreGroup(EVA.id);}
+ assert.deepEqual(ids(eva),Array.from({length:22},(_,n)=>27-n),'every row of the group is reachable');
+ // One group only, bounded by the newest notification the view has seen.
+ rows.push({id:31,group:'find',readAt:null});   // arrives after the view was read
+ await feed.readAll(view.latestId,'find');await settle();
+ assert.deepEqual(calls.find(call=>call[1].endsWith('read-all'))[2],{upTo:30,group:'find'});
+ assert.equal(rows.at(-1).readAt,null,'created after the view was loaded: stays unread');
+ await feed.readAll(31);await settle();
+ assert.deepEqual([view.groups.length,feed.state.unread,feed.state.menu.length],[0,0,0]);
 }
-// ---- the unread view (AIR-1141): read from the server, a read row leaves, older ones refill it, «Все прочитать» empties it, the header list is untouched ----
+// ---- all view: a mark keeps the row, undo returns it; more groups load on request; a refresh with nothing new keeps opened rows ----
 {
- const rows=Array.from({length:45},(_,n)=>item(45-n));
- const {calls,feed}=api((url,options)=>{
-  const unread=()=>rows.filter(row=>!row.readAt);
-  if(options.method==='POST'){
-   if(url.endsWith('/read-all')){const {upTo}=JSON.parse(options.body);for(const row of rows)if(row.id<=upTo)row.readAt??='x';return {body:{unread:unread().length}};}
-   const row=rows.find(found=>url.includes('/'+found.id+'/'));row.readAt=JSON.parse(options.body).read?'x':null;
-   return {body:{id:row.id,readAt:row.readAt,unread:unread().length}};
-  }
-  const query=new URL(url,'https://iptv.test').searchParams,from=Number(query.get('cursor')||100);
-  const found=(query.has('unread')?unread():rows).filter(row=>row.id<from);
-  return {body:page(found.slice(0,20).map(row=>({...row})),{unread:unread().length,latestId:45,next:found.length>20?String(found[19].id):null})};
- });
- const settle=async()=>{for(let i=0;i<10;i++)await new Promise(resolve=>setImmediate(resolve));};
- const ids=list=>plain(list.map(row=>row.id));
- await feed.load();
- await feed.setUnreadOnly(true);
- assert.deepEqual([calls.at(-1)[1],feed.state.queue.items.length],['/api/notifications?unread=1',20]);
- await feed.setRead(45,true);await settle();
- assert.deepEqual([ids(feed.state.queue.items).includes(45),feed.state.queue.items.length>=20,feed.state.unread],[false,true,44]);
- assert.deepEqual([feed.state.items.length,!!feed.state.items[0].readAt],[20,true],'the header list keeps the row, as read');
- for(const id of ids(feed.state.queue.items)){await feed.setRead(id,true);await settle();}
- assert.deepEqual([ids(feed.state.queue.items),feed.state.unread,feed.state.queue.next],[[5,4,3,2,1],5,null],'never empty while older unread ones exist');
- await feed.setRead(45,false);await settle();
- assert.equal(feed.state.queue.items[0].id,45,'returned to unread, back in its place');
- await feed.readAll(true);await settle();
- assert.deepEqual([feed.state.queue.items.length,feed.state.queue.next,feed.state.unread],[0,null,0]);
- await feed.setUnreadOnly(false);
- assert.deepEqual([feed.state.queue.on,feed.state.items.length],[false,20]);
+ const rows=Array.from({length:12},(_,n)=>({id:n+1,group:'person:'+n,readAt:null}));
+ rows.push(...Array.from({length:6},(_,n)=>({id:100+n,group:'find',readAt:null})));
+ const {calls,feed}=server(rows);
+ await feed.load();await feed.openView(false);await settle();
+ const view=feed.state.view;
+ assert.deepEqual([view.groups.length,!!view.nextGroups,calls.some(call=>call[1]==='/api/notifications?brief=1&unread=1')],[10,true,true]);
+ await feed.moreGroups();
+ assert.deepEqual([view.groups.length,view.nextGroups],[13,null]);
+ await feed.moreGroup('find');
+ assert.equal(view.groups[0].items.length,6);
+ await feed.load();await settle();
+ assert.equal(view.groups[0].items.length,6,'nothing new: opened rows stay');
+ await feed.setRead(105,true);
+ assert.deepEqual([view.groups[0].count,view.groups[0].unread,!!view.groups[0].items[0].readAt],[6,5,true]);
+ await feed.setRead(105,false);
+ assert.deepEqual([view.groups[0].unread,view.groups[0].items[0].readAt],[6,null]);
+ rows.push({id:200,group:'find',readAt:null});
+ await feed.load();await settle();
+ assert.equal(view.groups[0].count,7,'something new: the view is read again');
 }
-// ---- a mark made here hides the row only from answers requested before it: another device may return it to unread ----
+// ---- a background refresh keeps what was opened and replaces its content: only the showings changed ----
 {
- const rows=[item(2),item(1)];
- let held=null,release=null;
- const unread=()=>page(rows.filter(row=>!row.readAt).map(row=>({...row})),{latestId:2});
- const {feed}=api((url,options)=>{
-  if(options.method==='POST'){const row=rows.find(found=>url.includes('/'+found.id+'/'));row.readAt='x';return {body:{id:row.id,readAt:row.readAt,unread:1}};}
-  // The answer is taken when it is asked for, and delivered when released.
-  const answer={body:url.includes('unread=1')?unread():page(rows.map(row=>({...row})))};
-  return held&&url.includes('unread=1')?new Promise(resolve=>{release=()=>resolve(answer);}):answer;
- });
- const ids=()=>plain(feed.state.queue.items.map(row=>row.id));
- await feed.setUnreadOnly(true);
- held=true;
- const late=feed.load();
- await feed.setRead(2,true);
- held=false;release();await late;
- assert.deepEqual(ids(),[1],'an answer requested before the mark does not bring the row back');
- await feed.load();
- assert.deepEqual(ids(),[1]);
- rows[0].readAt=null;   // another device
- await feed.load();
- assert.deepEqual(ids(),[2,1],'a later answer is believed');
+ const rows=Array.from({length:30},(_,n)=>({id:n+1,group:'person:'+(n%12),readAt:null}));
+ rows.push(...Array.from({length:30},(_,n)=>({id:100+n,group:'find',readAt:null})));
+ const {calls,feed}=server(rows);
+ await feed.load();await feed.openView(false);await settle();
+ const view=feed.state.view;
+ await feed.moreGroups();await feed.moreGroup('find');
+ assert.deepEqual([view.groups.length,view.groups[0].items.length],[13,23]);
+ for(const row of rows)row.showing={state:'recording',startMs:NOW,channel:'Новый'};
+ await feed.load();await settle();
+ assert.deepEqual([view.groups.length,view.groups[0].items.length],[13,23],'the opened groups and rows stay');
+ assert.ok(view.groups.every(group=>group.items.every(row=>row.showing.channel==='Новый')),'and every row is current');
+ assert.ok(calls.some(call=>call[1].includes('group=find')&&call[1].includes('upTo=129')),'later pages are bounded by the view');
+}
+// ---- the count asked for is what gets marked, although a notification arrived before a later page of groups was loaded ----
+{
+ const rows=Array.from({length:12},(_,n)=>({id:n+1,group:'person:'+n,readAt:null}));
+ const {feed}=server(rows);
+ await feed.load();await feed.openView(true);await settle();
+ const view=feed.state.view;
+ rows.push({id:13,group:'person:0',readAt:null});   // arrives in a group of the second page
+ await feed.moreGroups();
+ const late=view.groups.find(group=>group.key==='person:0');
+ assert.deepEqual([late.count,late.unread,view.unread],[1,1,12]);
+ await feed.readAll(view.latestId,'person:0');await settle();
+ assert.deepEqual(rows.filter(row=>row.readAt).map(row=>row.id),[1]);
+}
+// ---- a refused write changes nothing and says so ----
+{
+ const {api}=server([{id:1,group:'find',readAt:null}]);
+ const feed=N.store({fetch:async(url,options={})=>options.method==='POST'?{status:503,ok:false,json:async()=>null}:{status:200,ok:true,json:async()=>api(url,options).body}});
+ await feed.load();await feed.openView(true);await settle();
+ await feed.setRead(1,true);
+ assert.deepEqual([feed.state.unread,feed.state.view.groups[0].items.length,!!feed.state.error],[1,1,true]);
 }
 // ---- the two type settings, and no other ----
 {
- const {calls,feed}=api((url,options)=>({body:{contract:'notification-settings/1',settings:[{kind:'anticipated',enabled:true},{kind:'find',enabled:options.method!=='POST'}]}}));
+ const calls=[];
+ const feed=N.store({fetch:async(url,options={})=>{calls.push([options.method||'GET',url,options.body?JSON.parse(options.body):null]);
+  return {status:200,ok:true,json:async()=>({contract:'notification-settings/1',settings:[{kind:'anticipated',enabled:true},{kind:'find',enabled:options.method!=='POST'}]})};}});
  await feed.loadSettings();
  assert.deepEqual(plain(feed.state.settings),{anticipated:true,find:true});
  await feed.setSetting('find',false);
  assert.deepEqual(calls.at(-1),['POST','/api/notification-settings',{kind:'find',enabled:false}]);
  assert.equal(feed.state.settings.find,false);
 }
-// ---- words and rows ----
+// ---- words, groups and rows ----
 {
- assert.equal(N.reasonText({kind:'anticipated'}),'','the label says it');
- assert.equal(N.reasonText({kind:'find',details:{predictedRating:4.5,confidence:'medium'}}),'Прогноз 4.5');
- assert.equal(N.reasonText({kind:'find',details:{predictedRating:4,confidence:'high'}}),'Прогноз 4.0, уверенность высокая');
- // Stage 2 (AIR-1136): role, name and the first known show recorded with the reason.
- const firstShow={startMs:Date.parse('2026-12-27T20:00:00Z'),channelId:'c1',channel:'Канал'};
- assert.equal(N.reasonText({kind:'person',details:{name:'Дени Вильнёв',roles:['director'],firstShow}},NOW),'Режиссёр: Дени Вильнёв · первый показ 27 декабря, 21:00, Канал');
- assert.equal(N.reasonText({kind:'person',details:{name:'Анна',roles:['actor','director']}},NOW),'Режиссёр и актёр: Анна');
- assert.equal(N.reasonText({kind:'person',details:{name:null,roles:['actor']}},NOW),'Актёр: имя неизвестно');
- assert.equal(N.reasonText({kind:'person'},NOW),'');
- assert.equal(N.reasonText({kind:'rare'},NOW),'','a kind without words stays silent');
- assert.equal(N.availabilityText({state:'unknown'},NOW),'Доступность сейчас неизвестна');
- assert.equal(N.availabilityText({state:'unavailable'},NOW),'Сейчас нет известных показов');
- assert.equal(N.availabilityText({state:'soon',nextStartMs:Date.parse('2026-12-25T20:00:00Z')},NOW),'Скоро: 25 декабря, 21:00');
+ const at=Date.parse('2026-12-24T20:00:00Z');
+ assert.equal(N.showText({state:'recording',startMs:at,channel:'Канал'},NOW),'Запись есть: 24 дек, 21:00 · Канал');
+ assert.equal(N.showText({state:'soon',startMs:at,channel:'Канал'},NOW),'Скоро: 24 дек, 21:00 · Канал');
+ assert.equal(N.showText({state:'later',startMs:at,channel:null},NOW),'В программе: 24 дек, 21:00');
+ assert.equal(N.showText({state:'none'},NOW),'Сейчас нет известных показов');
+ assert.equal(N.showText({state:'unknown'},NOW),'Показы сейчас неизвестны');
+ // «added» in Europe/Madrid: today, yesterday, a date, another year.
+ assert.deepEqual(['2026-12-24T09:12:00Z','2026-12-23T21:40:00Z','2026-12-22T23:30:00Z','2026-12-20T05:00:00Z','2025-12-20T05:00:00Z'].map(iso=>N.addedText(iso,NOW)),
+  ['сегодня, 10:12','вчера, 22:40','вчера, 00:30','20 дек, 06:00','20 дек 2025, 06:00']);
+ assert.deepEqual([1,2,5,11,21,22].map(N.notificationsText),['1 уведомление','2 уведомления','5 уведомлений','11 уведомлений','21 уведомление','22 уведомления']);
+ assert.deepEqual([1,2,5,11,31].map(N.unreadText),['1 непрочитанное','2 непрочитанных','5 непрочитанных','11 непрочитанных','31 непрочитанное']);
+ assert.equal(N.markedText(1),'1 уведомление будет помечено прочитанным.');
+ assert.equal(N.markedText(137),'137 уведомлений будут помечены прочитанными.');
  assert.deepEqual(plain(N.titleOf({titleState:'title_missing',titleFallback:{value:'Alpha'}})),{text:'Alpha',note:'оригинальное название'});
- assert.deepEqual([N.badgeText(3),N.badgeText(120)],['3','99+']);
- const row=N.rowHtml(item(7,{film:{title:'<b>"x"',titleState:'resolved'},reasons:[{kind:'anticipated',addedLater:true}]}),{now:NOW,full:true,home:'/?q=a'});
- assert.match(row,/href="\/film\/film%3A7\?return=%2F%3Fq%3Da"/,'the Film page by film.id, with the way back');
- assert.match(row,/добавлено позже/);
- // AIR-1141: every reason carries the label of its kind, in the header list and on the page; the detail does not repeat it; no bell.
- const three=item(8,{reasons:[{kind:'anticipated'},{kind:'find',details:{predictedRating:4.5}},{kind:'person',details:{name:'Анна',roles:['actor']}},{kind:'rare'}]});
- for(const full of [false,true]){
-  const html=N.rowHtml(three,{now:NOW,full});
-  assert.deepEqual([...html.matchAll(/class="notify-kind is-(\w+)"><svg[\s\S]*?<\/svg>([^<]+)</g)].map(found=>[found[1],found[2]]),[['anticipated','Особо жду'],['find','Исключительная находка'],['person','Любимая персона']]);
-  assert.ok(html.includes('<span class="notify-detail">Прогноз 4.5</span>')&&html.includes('<span class="notify-detail">Актёр: Анна</span>'));
- }
- assert.ok(!row.includes('<b>'),'escaped');
- assert.equal(N.filmHref('tmdb_1'),null);
- assert.match(N.historyHtml([item(7)],{now:NOW}),/<h2 class="notify-day">24 декабря<\/h2>/);
+ assert.deepEqual([N.badgeText(3),N.badgeText(120),N.filmHref('tmdb_1')],['3','99+',null]);
+
+ const group={key:EVA.id,kind:'person',person:EVA,count:12,unread:12,items:[item(7,{film:{title:'<b>"x"',titleState:'resolved',year:2007},addedLater:true,also:[{kind:'find'}],find:{predictedRating:4.5}})],next:'c'};
+ const html=N.groupHtml(group,{now:NOW,home:'/?q=a',unreadView:true});
+ assert.match(html,/<a href="\/person\/person%3Atmdb_actor%2F1">Ева Грин<\/a>/);
+ assert.match(html,/Любимая персона · 12 непрочитанных</);
+ assert.match(html,/Пометить группу прочитанной/);
+ assert.match(html,/осталось 11/);
+ assert.match(html,/href="\/film\/film%3A7\?return=%2F%3Fq%3Da"/,'the Film page by film.id, with the way back');
+ assert.match(html,/также: исключительная находка \(прогноз 4\.5\) · <em>причина добавлена позже<\/em>/);
+ assert.match(html,/<span>добавлено<\/span>/);
+ assert.ok(!html.includes('<b>')&&!/Актёр|Актриса|Режиссёр/.test(html),'escaped; no role is named');
+ const all=N.groupHtml({...group,person:null,key:'anticipated',kind:'anticipated',count:3,unread:0,next:null},{now:NOW});
+ assert.match(all,/Особо жду[\s\S]*>3 уведомления<[\s\S]*aria-disabled="true"/);
+ assert.ok(all.includes('M6 16V11a6'),'the bell of «Особо жду»');
+ const find=N.groupHtml({key:'find',kind:'find',person:null,count:2,unread:1,items:[item(2,{find:{predictedRating:4,confidence:'high'},also:[{kind:'person',person:EVA}]})],next:null},{now:NOW});
+ assert.match(find,/прогноз 4\.0, уверенность высокая · также: <a href="\/person\/[^"]+">Ева Грин<\/a>/);
+ assert.match(find,/2 уведомления · 1 непрочитанное/);
+ const menu=N.menuHtml([{...group,latestAt:'2026-12-24T09:12:00Z'}],{now:NOW,history:'/notifications?show=unread'});
+ assert.match(menu,/последнее: сегодня, 10:12/);
+ assert.match(menu,/notify-menu-count[^>]*>12</);
 }
 // ---- mount over a minimal DOM: the entry and its badge, the history page states, click wiring, the way back, focus ----
 function element(attributes={}){
@@ -178,74 +204,89 @@ function element(attributes={}){
  return node;
 }
 async function mounted(href,answer,{history=false}={}){
- const calls=[],listeners={},byId=new Map(),masthead=element();
+ const calls=[],listeners={},byId=new Map(),masthead=element(),dialogs=[];
  const doc={activeElement:null,hidden:false,querySelector:selector=>selector==='.masthead'?masthead:null,
+  body:{appendChild(node){dialogs.push(node);}},
   getElementById:id=>{if(!history)return null;if(!byId.has(id)){const node=element();node.doc=doc;byId.set(id,node);}return byId.get(id);},
-  createElement:()=>{const host=element();host.doc=doc;for(const name of ['.notify-button','.notify-panel','.notify-badge']){const child=element();child.doc=doc;host.children.set(name,child);}return host;},
+  createElement:tag=>{
+   const node=element();node.doc=doc;
+   if(tag==='dialog'){node.showModal=()=>{node.shown=true;};node.remove=()=>{node.shown=false;};node.close=()=>{for(const listener of node.listeners.close)listener();};return node;}
+   for(const name of ['.notify-button','.notify-panel','.notify-badge']){const child=element();child.doc=doc;node.children.set(name,child);}
+   return node;
+  },
   addEventListener(type,listener){(listeners[type]??=[]).push(listener);}};
- const fetch=async(url,options={})=>{calls.push([options.method||'GET',url,options.body?JSON.parse(options.body):null]);const {status=200,body}=answer(url,options);return {status,ok:status<300,json:async()=>body};};
+ const fetch=async(url,options={})=>{calls.push([options.method||'GET',url,options.body?JSON.parse(options.body):null]);const {status=200,body}=answer(url,options);return {status,ok:status<300,json:async()=>plain(body)};};
  const feed=N.store({fetch,now:()=>NOW});
  N.mount(doc,{location:{href,hash:''},addEventListener(){}},feed);
- const settle=async()=>{for(let i=0;i<10;i++)await new Promise(resolve=>setImmediate(resolve));};
  // A press on the element carrying these attributes.
- const press=async(attributes,extra={})=>{
-  const target=element(attributes);target.closest=selector=>Object.keys(attributes).some(name=>selector.includes('['+name+']'))?target:null;
-  for(const listener of listeners.click)listener({target,composedPath:()=>[masthead.appended[0]],...extra});
+ const press=async attributes=>{
+  const target=element(attributes);target.doc=doc;target.closest=selector=>Object.keys(attributes).some(name=>selector.includes('['+name+']'))?target:null;
+  for(const listener of listeners.click)listener({target,composedPath:()=>[masthead.appended[0]]});
   await settle();
  };
+ // The answer given in the open confirmation dialog.
+ const choose=async name=>{const node=dialogs.at(-1),target={closest:selector=>selector==='['+name+']'?target:null};for(const listener of node.listeners.click)listener({target});await settle();};
  await settle();
  const host=masthead.appended[0],part=name=>host.children.get(name);
- return {calls,doc,masthead,host,part,press,settle,feed,byId,open:async()=>{for(const listener of part('.notify-button').listeners.click)listener();await settle();}};
+ return {calls,doc,masthead,host,part,press,choose,dialogs,feed,byId,open:async()=>{for(const listener of part('.notify-button').listeners.click)listener();await settle();}};
 }
 const settingsBody={contract:'notification-settings/1',settings:[{kind:'anticipated',enabled:true},{kind:'find',enabled:true}]};
 {
  const off=await mounted('https://iptv.test/',()=>({status:404,body:null}));
  assert.deepEqual([off.masthead.appended.length,off.masthead.classList.contains('has-notify')],[0,false],'no feed route: no entry at all');
 
- let unread=2;
- const ui=await mounted('https://iptv.test/guide?channel=one',(url,options)=>{
-  if(options.method!=='POST')return {body:page([item(2),item(1)],{unread})};
-  if(url.endsWith('/read-all'))return {body:{unread:unread=0}};
-  return {body:{id:2,readAt:'2026-12-24T12:00:00.000Z',unread:unread=1}};
- });
+ const rows=[{id:1,group:'find',readAt:null},{id:2,group:EVA.id,readAt:null}];
+ const ui=await mounted('https://iptv.test/guide?channel=one',server(rows).api);
  assert.deepEqual([ui.part('.notify-badge').textContent,ui.part('.notify-badge').hidden,ui.masthead.classList.contains('has-notify')],['2',false,true]);
  assert.equal(ui.part('.notify-button').getAttribute('aria-label'),'Уведомления, непрочитанных: 2');
  await ui.open();
  const html=ui.part('.notify-panel').innerHTML,back='return='+encodeURIComponent('/guide?channel=one');
- assert.ok(html.includes('/film/film%3A2?'+back)&&html.includes('/notifications?'+back),'links of the «Программа» screen lead back to it');
+ assert.match(html,/Уведомления · 2/);
+ assert.match(html,/Ева Грин[\s\S]*Фильм 2[\s\S]*Исключительные находки/);
+ assert.ok(html.includes('/notifications?show=unread&'+back)||html.includes('/notifications?show=unread&amp;'+back),'links of the «Программа» screen lead back to it');
  assert.ok(ui.calls.every(call=>call[0]==='GET'),'opening writes nothing');
- await ui.press({'data-notify-read':'2','data-read':'true'});
- assert.deepEqual([ui.calls.at(-1),ui.part('.notify-badge').textContent],[['POST','/api/notifications/2/read',{read:true}],'1']);
+ // Mark all asks first; «Отмена» writes nothing.
  await ui.press({'data-notify-all':''});
- assert.deepEqual([ui.calls.at(-1),ui.part('.notify-badge').hidden],[['POST','/api/notifications/read-all',{upTo:2}],true]);
- assert.match(ui.part('.notify-panel').innerHTML,/data-notify-all aria-disabled="true"/,'stays focusable');
- assert.ok(!/data-notify-all disabled/.test(ui.part('.notify-panel').innerHTML));
+ assert.match(ui.dialogs.at(-1).innerHTML,/2 уведомления будут помечены прочитанными\. Отменить это действие нельзя\./);
+ assert.match(ui.dialogs.at(-1).innerHTML,/data-notify-cancel autofocus/);
+ await ui.choose('data-notify-cancel');
+ assert.ok(ui.calls.every(call=>call[0]==='GET'));
+ await ui.press({'data-notify-all':''});
+ await ui.choose('data-notify-confirm');
+ assert.deepEqual([ui.calls.find(call=>call[0]==='POST'),ui.part('.notify-badge').hidden],[['POST','/api/notifications/read-all',{upTo:2}],true]);
+ assert.match(ui.part('.notify-panel').innerHTML,/data-notify-all aria-disabled="true"[\s\S]*/,'stays focusable');
+ assert.match(ui.part('.notify-panel').innerHTML,/Непрочитанных уведомлений нет\./);
  const sent=ui.calls.length;
  await ui.press({'data-notify-all':'','aria-disabled':'true'});
  assert.equal(ui.calls.length,sent,'nothing left to read, nothing sent');
 
- // The history page: a failed first read is shown with a retry, which recovers.
+ // The history page: a failed first read is shown with a retry, which recovers; counters on both tabs.
  let fail=true;
- const history=await mounted('https://iptv.test/notifications',url=>url.startsWith('/api/notification-settings')?{body:settingsBody}:fail?{status:500,body:null}:{body:page([item(1)])},{history:true});
+ const store=server([{id:1,group:'find',readAt:null},{id:2,group:EVA.id,readAt:'x'}]);
+ const history=await mounted('https://iptv.test/notifications',(url,options)=>url.startsWith('/api/notification-settings')?{body:settingsBody}:fail?{status:500,body:null}:store.api(url,options),{history:true});
  const list=history.byId.get('notify-feed');
  assert.match(list.innerHTML,/сейчас недоступны[\s\S]*data-notify-retry/);
- assert.equal(history.part('.notify-button').getAttribute('aria-label'),'Уведомления');
  fail=false;
  await history.press({'data-notify-retry':''});
  assert.match(list.innerHTML,/film%3A1/);
- // AIR-1136: the server lists `person` once the stage 2 table exists, and only then is «Любимые персоны» drawn.
- const queued=await mounted('https://iptv.test/notifications?show=unread',url=>url.startsWith('/api/notification-settings')?{body:settingsBody}:{body:page([])},{history:true});
+ assert.deepEqual([history.byId.get('notify-count-all').textContent,history.byId.get('notify-count-unread').textContent],['2','1']);
+ assert.equal(history.byId.get('notify-view-all').getAttribute('aria-pressed'),'true','«Все» by default');
+ // A group mark asks with the group's own count and sends the view's bound.
+ await history.press({'data-notify-group-read':'find'});
+ assert.match(history.dialogs.at(-1).innerHTML,/Пометить находки прочитанными\?[\s\S]*1 уведомление будет помечено прочитанным/);
+ await history.choose('data-notify-confirm');
+ assert.deepEqual(history.calls.find(call=>call[0]==='POST'),['POST','/api/notifications/read-all',{upTo:2,group:'find'}]);
+ await history.press({'data-notify-view':'unread'});
+ assert.ok(history.calls.some(call=>call[1]==='/api/notifications?unread=1'));
+
+ const queued=await mounted('https://iptv.test/notifications?show=unread',url=>url.startsWith('/api/notification-settings')?{body:settingsBody}:server([]).api(url,{}),{history:true});
  assert.equal(queued.calls.filter(call=>call[1]==='/api/notifications?unread=1').length,1,'the choice survives a reload through the address, read once');
  assert.match(queued.byId.get('notify-feed').innerHTML,/Непрочитанных уведомлений нет\./);
  assert.equal(queued.byId.get('notify-view-unread').getAttribute('aria-pressed'),'true');
- assert.equal(history.byId.get('notify-view-all').getAttribute('aria-pressed'),'true','«Все» by default');
- await history.press({'data-notify-view':'unread'});
- assert.equal(history.calls.at(-1)[1],'/api/notifications?unread=1');
- const stage2=await mounted('https://iptv.test/notifications',url=>url.startsWith('/api/notification-settings')?{body:{...settingsBody,settings:[...settingsBody.settings,{kind:'person',enabled:true}]}}:{body:page([item(1)])},{history:true});
+ // AIR-1136: the server lists `person` once the stage 2 table exists, and only then is «Любимые персоны» drawn.
+ const stage2=await mounted('https://iptv.test/notifications',url=>url.startsWith('/api/notification-settings')?{body:{...settingsBody,settings:[...settingsBody.settings,{kind:'person',enabled:true}]}}:server([]).api(url,{}),{history:true});
  assert.deepEqual([...stage2.byId.get('notify-settings').innerHTML.matchAll(/data-notify-kind="(\w+)"/g)].map(found=>found[1]),['anticipated','find','person']);
- assert.match(stage2.byId.get('notify-settings').innerHTML,/Любимые персоны/);
  assert.ok(!history.byId.get('notify-settings').innerHTML.includes('Любимые персоны'),'not listed by the server, not drawn');
- assert.equal(history.byId.get('notify-read-all').getAttribute('aria-disabled'),'false');
  const gone=await mounted('https://iptv.test/notifications',()=>({status:404,body:null}),{history:true});
  assert.ok(!gone.byId.get('notify-feed').innerHTML.includes('Загружаем'),'a feed route gone under an open page does not load for ever');
 }

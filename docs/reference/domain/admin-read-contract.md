@@ -127,7 +127,7 @@ The bounded design is:
 | Work | State |
 | --- | --- |
 | Pure query library | Storage-neutral queue predicates, counts and the queue-scoped text match; bundled into the Worker as the `AdminQuery` namespace and not into the page |
-| `/admin/films` and `/admin/people` pages | Live client over the canonical Film and Person search and detail routes with the owner's Access session; search and record in the URL, cursors in memory; «Фильмы» also reads the one programme queue `localization-missing`, «Люди» no queue ([page](../api/admin.md#the-page)) |
+| `/admin/films` and `/admin/people` pages | Live client over the canonical Film and Person search and detail routes with the owner's Access session; search and record in the URL, cursors in memory; «Фильмы» also reads the one queue `localization-missing` over all catalogue, «Люди» no queue ([page](../api/admin.md#the-page)) |
 | Fingerprint and prediction queues | Not served by the route (`queue_unavailable`): that state is under `enrichment/`, which the queue read does not load. A later card decides whether a bounded read of the view index or a publish-time index serves them |
 | Letterboxd archive preview (deleted by AIR-1081; historical row) | Programme members are `published_epg_member` of the current run and a member's TMDB link is its Film's claim; the run's programme document supplies only the title inputs ([AIR-1031](https://trello.com/c/vSrTTnNw), [route contract](../api/admin.md#letterboxd-archive-preview-post-apiadminletterboxd-archivepreview)). Matcher rules and the no-write preview are unchanged |
 | Point read of one prediction via MCP `prediction_film_diagnostics` | Prediction diagnosis only. Not a catalog search |
@@ -230,6 +230,7 @@ The Film queues are `localization-missing`, `localization-provisional`, `localiz
 | `readAdminLiveNameFacts(env, personIds, {aliases})` | per Person the shared preferred name, the key states of the canonical Person card, or `redirected` / `not_found`; four statements per batch, one more for aliases |
 | `readAdminLivePeople(env, personIds, {aliases, runId})` | the queue-library records over those facts |
 | `readAdminLivePersonQueue(env, {queue, query, after, limit, matches})` | one keyset batch (200) of the programme People, or (`population: 'all'`, 500) of all canonical People, under one gate: the predicate reads only the facts the queue asks, and only served rows (or, with a query, the batch's matches) are read whole |
+| `readAdminLiveUntitled(env, {after, limit})` | one page of the Films with no stored title over all catalogue, most useful first ([order](../api/admin.md#all-catalogue-queues)): Film records plus `next` and `examined` |
 | `countAdminLiveCatalogue(env)` | the all-catalogue counts SQL can compute (Film identity, metadata, external id) and the Film and Person totals; each Film predicate is equal to the queue predicate over the reader's record (`tests/admin-live-all-catalogue.mjs`) |
 | `countAdminLiveConflictAdditions(env)` | Films and People the live `localization-conflict` queue adds over today's (`scripts/admin-live-conflict-count.mjs` runs it read-only against D1) |
 

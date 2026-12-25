@@ -181,6 +181,38 @@ export async function readAdminLivePopulation(env,{kind,population='programme',a
  return {...head,...page(rows.map(personItem),limit,item=>item.key)};
 }
 
+// ---- «Нет названия по-русски» over all catalogue (ADR 0296 amendment) ----
+
+// The candidates: every live Film that has no stored value the title resolver could take (no automatic source row; no reviewed or provisional localization value, an owner projection aside). A superset of the
+// queue, not the rule: the caller's predicate judges each served candidate by the facts of `filmRecords`. No numbered migration: each check is a primary-key lookup of one Film.
+const UNTITLED_SQL="SELECT f.id AS id,(EXISTS (SELECT 1 FROM watchlist_film w WHERE w.film_id=f.id) OR EXISTS (SELECT 1 FROM personal_fact p WHERE p.film_id=f.id AND p.kind='watched' AND p.value=1)) AS mine,"
+ +"COALESCE(f.discovered_at_ms,0) AS found,COALESCE(m.year,0) AS year FROM film f LEFT JOIN film_metadata m ON m.film_id=f.id WHERE NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=f.id) "
+ +"AND NOT EXISTS (SELECT 1 FROM film_localization_source s WHERE s.film_id=f.id) AND NOT EXISTS (SELECT 1 FROM film_dimension d WHERE d.film_id=f.id AND d.dimension='localization' AND d.value IS NOT NULL "
+ +"AND ((d.status='reviewed' AND COALESCE(CASE WHEN json_valid(d.provenance_json) THEN json_extract(d.provenance_json,'$.projection') END,'')<>'owner_review') OR (d.status='provisional' AND d.source IS NOT NULL AND d.source NOT IN ('owner','dictionary','reviewed')))) "
+ // A title the owner saved lives only in the owner review: such a Film is no candidate. `+o.kind` keeps the lookup on the identity index.
+ +"AND NOT EXISTS (SELECT 1 FROM owner_review_entry o WHERE o.identity_link=f.id AND +o.kind='film' AND o.identity_state='verified' AND CASE WHEN json_valid(o.payload_json) THEN json_extract(o.payload_json,'$.localization.status')='reviewed' AND json_extract(o.payload_json,'$.localization.provenance.authority')='owner' AND TRIM(COALESCE(json_extract(o.payload_json,'$.localization.value'),''))<>'' ELSE 0 END)";
+// Most useful first: in the published programme, then watched or in the Watchlist, then the rest; inside each the newest in the catalogue, then the newest year.
+const untitledOrder=(a,b)=>a[0]-b[0]||b[1]-a[1]||b[2]-a[2]||byText(a[3],b[3]);
+function untitledAfter(raw){
+ let value=null;
+ try{value=JSON.parse(raw);}catch{}
+ if(!Array.isArray(value)||value.length!==4||!value.slice(0,3).every(Number.isFinite)||typeof value[3]!=='string')throw failed('admin_live_invalid');
+ return value;
+}
+// One page of candidates after the position `after` (the order is computed here; the whole candidate list is small: 1,360 of 16,190 Films on 2026-12-25). -> {items (Film records), unavailable, next, examined, readAt}
+export async function readAdminLiveUntitled(env,{after=null,limit,readAt=new Date().toISOString()}){
+ bounded(limit);
+ const from=after===null?null:untitledAfter(after);
+ const gate=await filmGate(env),db=database(env),reviews=await reviewsOf(env);
+ const {keys}=await programmeKeys(env),programme=new Set();
+ for(const batch of slices(keys))for(const id of mappedFilms(await mapKeys(db,batch)))programme.add(id);
+ const ordered=(await read(db,UNTITLED_SQL,[])).map(row=>[programme.has(row.id)?0:flag(row.mine)?1:2,Number(row.found),Number(row.year),row.id]).sort(untitledOrder);
+ const rest=from===null?ordered:ordered.filter(item=>untitledOrder(item,from)>0),page=rest.slice(0,limit);
+ const answer=await filmRecords(env,gate,page.map(item=>({key:item[3],filmId:item[3],mapping:'mapped'})),reviews,null);
+ await filmStill(env,gate);
+ return {...answer,next:rest.length>page.length?JSON.stringify(page[page.length-1]):null,examined:page.length,readAt};
+}
+
 // ---- Film facts (sections 3 and 4) ----
 
 async function titlesOf(env,ids,gate){

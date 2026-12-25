@@ -3621,6 +3621,10 @@ export const FILES={
   "kind": "mutation",
   "note": "Three wrong model-input adapters must each fail a P0 case. The passing adapter stays in prediction-model-input.mjs."
  },
+ "prediction-baseline-operator.mjs": {
+  "suite": "core",
+  "note": "AIR-890 (ADR 0245 P10): the observed-baseline operator on the real schema: SELECT-only dry run, digest-bound idempotent compare-and-set apply, proven staleness not hidden. Offline, scratch sqlite."
+ },
  "prediction-p0-existing-facts.mjs": {
   "suite": "core",
   "note": "AIR-810 pins the current contract of main (work key, queue functions, Hot order, held-drain read counts). Counts only, no heap or wall-clock bound."
@@ -3852,6 +3856,9 @@ export const FILES={
   "suite": "core"
  },
  "letterboxd-sync.mjs": {
+  "suite": "core"
+ },
+ "letterboxd-sync-tick.mjs": {
   "suite": "core"
  },
  "letterboxd-sync-watchlist.mjs": {
