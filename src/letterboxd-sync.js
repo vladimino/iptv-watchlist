@@ -417,14 +417,19 @@ export async function slotEventRef(env, slotKey, sourceRunId = null) {
 }
 
 // ---- the owner's mode switch (same three-step pattern as ADR 0090 decision 4) ---------------------------------------------
-async function instanceStatus(binding, id) {
+// AIR-1147: the binding's `get(id)` throws `instance.not_found` for a missing id, and (workerd) for ANY failure of the status read, so that text is never a proof of absence. A recovery reads it as
+// `absent`, because it only re-creates the SAME id (a live instance answers `already exists`). A `gate` that would admit another writer on absence keeps it `unknown`.
+async function instanceStatus(binding, id, {gate = false} = {}) {
   if (!binding || typeof binding.get !== 'function') return 'unknown';
   try {
     const instance = await binding.get(id);
     const status = typeof instance?.status === 'function' ? await instance.status() : instance?.status;
     const name = typeof status === 'string' ? status : status?.status;
     return typeof name === 'string' ? name : 'unknown';
-  } catch (error) { return /not found|does not exist|unknown instance/i.test(String(error?.message || '')) ? 'absent' : 'unknown'; }
+  } catch (error) {
+    const message = String(error?.message || '');
+    return /not found|does not exist|unknown instance/i.test(message) || (!gate && /instance\.not_found/i.test(message)) ? 'absent' : 'unknown';
+  }
 }
 // Drain: no slot of this executor is running on a live instance.
 async function drainState(env) {
@@ -432,7 +437,7 @@ async function drainState(env) {
   try { slots = await recentSlots(env, 4); } catch { return 'unreadable'; }
   for (const slot of slots) {
     if (slot.closedAt || !slot.instanceId) continue;
-    const status = await instanceStatus(env.LETTERBOXD_WORKFLOW, slot.instanceId);
+    const status = await instanceStatus(env.LETTERBOXD_WORKFLOW, slot.instanceId, {gate: true});
     if (status === 'unknown') return 'unreadable';
     if (!ENDED.includes(status)) return 'instance_live';
   }
@@ -472,7 +477,7 @@ async function canarySettled(env, held, now) {
   if (!slot) return now >= windowEnd ? {settled: true} : {settled: false, why: 'canary_pending'};
   if (slot.closedAt) return {settled: true};
   if (now < windowEnd) return {settled: false, why: 'canary_in_progress'};
-  const status = slot.instanceId ? await instanceStatus(env.LETTERBOXD_WORKFLOW, slot.instanceId) : 'absent';
+  const status = slot.instanceId ? await instanceStatus(env.LETTERBOXD_WORKFLOW, slot.instanceId, {gate: true}) : 'absent';
   return ENDED.includes(status) ? {settled: true} : {settled: false, why: 'canary_instance_live'};
 }
 // An EARLIER retarget of a hold that cannot have been claimed yet (AIR-571, 22 Nov 2026): the owner may move the canary to a strictly earlier slot while the held slot is still BEFORE its own due instant and has no
@@ -842,7 +847,8 @@ async function recoverUnclosed(env, mode, slot, current, status, now, random, de
   }
   const cooling = Date.parse(slot.cooldownUntil || '');
   if (Number.isFinite(cooling) && cooling > now) return {started: false, reason: 'cooldown', until: slot.cooldownUntil, delivery, missed};
-  const series = slot.series + 1;
+  // AIR-1147: an `absent` answer may be a failed status read of a live instance, so it never moves to a new series: the same id is created again (still a counted failure).
+  const series = status === 'absent' ? slot.series : slot.series + 1;
   const next = await updateSlot(env, slot, mode.epoch, {series, instance_id: slotInstanceId(slot.key, series), status: 'claimed', budget_consecutive: applied.budget.consecutive, budget_total: applied.budget.total, cooldown_until: applied.cooldownUntil, failure_code: code, updated_at: iso(now)}, tick.writeId).catch(error => ({error}));
   if (next?.error) return {started: false, reason: classifyThrown(next.error), delivery, missed};
   if (!next) return {started: false, reason: 'write_conflict', delivery, missed};

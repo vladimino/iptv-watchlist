@@ -1411,6 +1411,28 @@ for(const stage of ['epg','seal']){
   const stale=await h.epg.run(h.env,{runKey:day,series:0,epoch:1},r.step,{now:r.clock,clock:r.clock,random:()=>0.5});
   assert.equal(stale.reason,'not_owner');assert.equal(h.wf.creates.filter(c=>c.id===succ).length,1);
  }
+ {// AIR-1147: `get` answering `instance.not_found` for the recorded owner of a plain run (no seal claim). The same series and id are created again (attached when the instance is
+ // alive: workerd throws this for any failed status read), counted once; inside the cooldown nothing more is spent. The drain gate keeps the same answer unreadable.
+  for(const live of [false,true]){
+   const h=cloudflare({pipeline:pipeline({metadataSteps:1})});
+   await h.epg.ensure(h.env,{now:due0});
+   const id=(await control(h)).instanceId;
+   if(!live)h.wf.instances.delete(id);
+   const get=h.wf.get;h.wf.get=async()=>{throw new Error('instance.not_found');};
+   const out=await h.epg.ensure(h.env,{now:due0+60000,random:()=>0.5});
+   assert.deepEqual([out.started,out.attached,out.instanceId],[true,live,id],JSON.stringify(out));
+   const rec=await control(h);assert.deepEqual([rec.series,rec.instanceId,rec.phase,rec.budget.consecutive,rec.failure.code],[0,id,'starting',1,'create_uncertain']);
+   assert.deepEqual([...new Set(h.wf.creates.map(c=>c.id))],[id]);
+   assert.equal((await h.epg.ensure(h.env,{now:Date.parse(rec.cooldownUntil)-1,random:()=>0.5})).reason,'cooldown');eq((await control(h)).budget,rec.budget);
+   assert.equal(await h.epg.drainState(h.env,due0+60000),'unreadable');
+   h.wf.get=get;
+  }
+  const h=cloudflare({pipeline:pipeline({metadataSteps:1})});
+  await h.epg.ensure(h.env,{now:due0});
+  h.wf.get=async()=>{throw new Error('internal error');};
+  assert.equal((await h.epg.ensure(h.env,{now:due0+60000})).reason,'status_unknown');
+  assert.equal(h.wf.creates.length,1);assert.equal((await control(h)).budget.consecutive,0);
+ }
  {// status unreadable (404 vs platform error): fail closed, a visible create_uncertain with a cooldown, no spin, then the cron recovers
   const {h,r}=await (async()=>{const h=cloudflare({pipeline:pipeline({metadataSteps:1})});const r=runner(h,{startAt:due0});await h.epg.ensure(h.env,{now:due0});return {h,r};})();
   const realDo=r.step.do;let lost=false;
