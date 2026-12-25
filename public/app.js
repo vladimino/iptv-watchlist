@@ -983,6 +983,13 @@ function eventPresentationStatus(event){
 const WATCHLIST_REASON_TEXT=Object.assign(Object.create(null),{effect_failed:'Не завершена обработка предыдущего обновления',effects_pending:'Не завершена обработка предыдущего обновления',page_limit:'Список прочитан не до конца: слишком много страниц',total_missing:'Список прочитан не до конца: нет полного числа',total_changed:'Список изменился во время чтения',empty_page:'Список прочитан не до конца: пустая страница',duplicate:'Список прочитан не до конца: повтор фильма',pagination_url:'Список прочитан не до конца: ссылка на следующую страницу не принята',count_mismatch:'Список прочитан не до конца: число фильмов не сошлось',page1_changed:'Список изменился во время чтения',incomplete:'Список прочитан не до конца',upstream_cooldown:'Letterboxd ограничил частоту запросов',http_429:'Letterboxd ограничил частоту запросов',http_403:'Letterboxd отклонил запрос',http_5xx:'Letterboxd временно недоступен',network_error:'Связь с Letterboxd не удалась',watchlist_repository_absent:'Хранилище watchlist недоступно',draining:'Идёт завершение предыдущего обновления',port_absent:'Обновление watchlist не настроено',commit_failed:'Не удалось сохранить список',window_elapsed:'Закончилось окно запуска',step_cap:'Исчерпан лимит шагов',budget_exhausted:'Исчерпан лимит повторов',instance_errored:'Запуск завершился сбоем',instance_terminated:'Запуск был остановлен',create_uncertain:'Не удалось подтвердить запуск'});
 function watchlistReasonText(event){const reason=event&&typeof event.reason==='string'?event.reason:'';return reason&&Object.prototype.hasOwnProperty.call(WATCHLIST_REASON_TEXT,reason)?WATCHLIST_REASON_TEXT[reason]:(reason?'Причина не из известного списка.':'');}
 function watchlistFilms(event){return {added:Array.isArray(event.added)?event.added:null,removed:Array.isArray(event.removed)?event.removed:null};}
+// The groups of the card, its headline and the toast count the same three parts in one order. A removed film with a stored rating is «watched»; a removed
+// film without one (older events included) is only known to be removed.
+function watchlistParts(event){
+ const diff=watchlistFilms(event),removed=diff.removed||[],rating=f=>eventRating(Number(f.rating));
+ return {watched:removed.filter(rating),added:diff.added||[],gone:removed.filter(f=>!rating(f))};
+}
+const watchlistCounts=({watched,added,gone})=>[['просмотрено',watched],['добавлено',added],['удалено',gone]].filter(([,list])=>list.length).map(([word,list])=>`${word} ${list.length}`).join(', ');
 function watchlistLegacy(event){return !Object.prototype.hasOwnProperty.call(event,'outcome')&&!Object.prototype.hasOwnProperty.call(event,'status');}
 // «Состав без изменений» needs a confirmed no_change, or a success commit whose two diff arrays are both present and empty. A missing array is not an empty one.
 function watchlistQuiet(event){
@@ -4078,11 +4085,9 @@ function epgCard(event){
  return {title,lines:[title===films?null:films,epgHorizonLine(event),`${eventCount(event.archive)} в архиве · ${eventCount(event.future)} в ближайшие сутки`],rows:[['Всего показов',eventCount(event.broadcasts)]],extra:epgPolicyDetails(event)};
 }
 function watchlistCard(event){
- const diff=watchlistFilms(event),status=eventPresentationStatus(event),removed=diff.removed||[],added=diff.added||[];
- const rating=f=>eventRating(Number(f.rating));
- const watched=removed.filter(rating),gone=removed.filter(f=>!rating(f));
+ const status=eventPresentationStatus(event),parts=watchlistParts(event),{watched,added,gone}=parts;
  const total=eventInt(event.total)?`Всего в списке ${event.total}`:'Всего в списке: неизвестно';
- const change=[added.length?`Добавлено ${added.length}`:'',removed.length?`${added.length?'убрано':pluralRu(removed.length,'Убран','Убрано','Убрано')} ${removed.length}`:''].filter(Boolean).join(', ');
+ const counts=watchlistCounts(parts),change=counts&&counts[0].toUpperCase()+counts.slice(1);
  const title=status!=='success'?watchlistEventTitle(event):watchlistQuiet(event)?(event.baseline?'Исходный сохранённый список':'Состав без изменений'):change||'Обновлён watchlist';
  const body=eventFilmList(`Просмотрено · ${watched.length}`,watched.length?watched.map(f=>[eventFilmHTML(f),eventStars(Number(f.rating))]):[])+eventFilmList(`Добавлено · ${added.length}`,added.map(f=>[eventFilmHTML(f),'']))+eventFilmList(`Удалено · ${gone.length}`,gone.map(f=>[eventFilmHTML(f),'']));
  return {title,lines:[status==='success'?total:watchlistReasonText(event)],body};
@@ -4234,8 +4239,8 @@ function eventToastDetail(event){
   case 'watchlist':{
    const status=eventPresentationStatus(event);
    if(status!=='success')return watchlistReasonText(event);
-   const diff=watchlistFilms(event),a=diff.added?diff.added.length:0,r=diff.removed?diff.removed.length:0;
-   if(a||r)return [a?`добавлено ${a}`:'',r?`удалено ${r}`:''].filter(Boolean).join(', ');
+   const counts=watchlistCounts(watchlistParts(event));
+   if(counts)return counts;
    return watchlistQuiet(event)?(event.baseline?'исходный список':'состав без изменений'):'';
   }
   case 'epg':return int(event.films)?`фильмов с показами: ${event.films}`:'';

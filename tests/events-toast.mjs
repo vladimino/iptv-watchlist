@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 
 const src = fs.readFileSync('public/app.js', 'utf8');
 const grab = (from, to) => src.slice(src.indexOf(from), src.indexOf(to, src.indexOf(from)));
-const production = grab('const EVENT_STATUS_BADGES', 'function eventResultFrom') + grab('const PRESENTATION_ERROR_CODES', 'function eventMatchesResult') + src.match(/^const NORMAL_RUN_REASONS=.*$/m)[0];
+const production = grab('const EVENT_STATUS_BADGES', 'function eventResultFrom') + grab('const PRESENTATION_ERROR_CODES', 'function eventMatchesResult') + src.match(/^const NORMAL_RUN_REASONS=.*$/m)[0] + '\n' + src.match(/^const eventRating=.*$/m)[0];
 const block = src.slice(src.indexOf('// AIR-707'), src.indexOf('function initFilmCompare('));
 const css = fs.readFileSync('public/styles.css', 'utf8');
 assert.match(css, /\.toast-region\{position:fixed;top:12px;right:12px/);
