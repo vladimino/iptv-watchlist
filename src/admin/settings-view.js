@@ -36,10 +36,11 @@ const catalogSettingsKnown=read=>catalogSettingsValidRead(read)&&read.configured
 // The films that need the owner, in plain words (AIR-1157). Each button carries its row index; the request is built by catalogSettingsRetryBody from the SAME read and names exactly that one row.
 const CATALOG_SETTINGS_PART_TEXT={film:'какой это фильм',core:'основные сведения',credits:'участники',ratings:'оценки',localization:'русское название',poster:'постер'};
 function catalogSettingsAttentionHtml(read){
- if(!catalogSettingsKnown(read)||!Array.isArray(read.attention)||!read.attention.length)return '';
+ if(!catalogSettingsKnown(read)||!Array.isArray(read.attention))return '<li class="background-row"><span>Список не прочитан: есть ли такие фильмы, сейчас неизвестно.</span></li>';
+ if(!read.attention.length)return '';
  return read.attention.map((row,index)=>{
   const what=[CATALOG_SETTINGS_PART_TEXT[row.part]||'сведения',row.source!=='*'?row.source:null,row.slot?'№ '+(Number(row.slot)+1):null].filter(Boolean).join(' · ');
-  return `<li class="background-row"><span class="background-text"><a href="/admin/films?id=${encodeURIComponent(row.filmId)}">${catalogSettingsEscape(row.filmId)}</a><span class="muted">${catalogSettingsEscape(what+': '+(CATALOG_SETTINGS_STATUS_TEXT[row.status]||'нужно внимание'))}</span></span><button type="button" class="admin-more background-button settings-retry" data-retry-index="${index}">Повторить</button></li>`;
+  return `<li class="background-row"><span class="background-text"><a href="/admin/films?id=${encodeURIComponent(row.filmId)}">${catalogSettingsEscape(row.title||'Название не прочитано')}</a><span class="muted">${catalogSettingsEscape(what+': '+(CATALOG_SETTINGS_STATUS_TEXT[row.status]||'нужно внимание'))}</span></span><button type="button" class="admin-more background-button settings-retry" data-retry-index="${index}">Повторить</button></li>`;
  }).join('')+(read.attentionTruncated?'<li class="background-row"><span class="muted">Показаны не все.</span></li>':'');
 }
 // ONE explicit row. The server selects `expectedRows` filtered by part and source and resets exactly those rows, so naming only the clicked row (with its own slot, status and updatedAt) keeps the click from widening to other rows of the Film.

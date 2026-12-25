@@ -20,6 +20,7 @@ The owner asked for a Settings page that lists every background process, pauses 
 - A held process refuses new prediction runs with `background_paused`; a run already started may finish; `dryRun` is allowed.
 - Monitoring and its alerts are never held (owner decision). Actions the owner starts by hand keep working, including the Letterboxd archive import and the Person search index run, and their own reconcile.
 - Catalog Enrichment keeps its existing pause as its own switch; that switch also stops the people executor. People have a separate pause.
+- Every pause and resume on the page asks for confirmation. «Обзор» reads the same rows: a held process is never green and «stop all» is shown as red; an unread pause takes green away.
 - While 0110 is not applied the page says that pause and «stop all» are unavailable and that they stop nothing.
 
 Delivered by the change: code. Not done by it: applying 0110 (separate owner GO).

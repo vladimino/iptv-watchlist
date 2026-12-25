@@ -13,7 +13,7 @@ const build = fs.readFileSync('build.mjs', 'utf8');
 const css = fs.readFileSync('public/admin.css', 'utf8');
 
 // ---- static boundary ----
-for (const id of ['background-notice', 'background-outcome', 'background-list', 'background-stop', 'background-confirm', 'settings-attention-section', 'settings-attention']) assert.match(html, new RegExp(`id="${id}"`), id);
+for (const id of ['background-notice', 'background-outcome', 'background-list', 'background-stop', 'background-confirm', 'background-confirm-title', 'background-confirm-text', 'background-confirm-yes', 'background-banner', 'background-resume-all', 'settings-attention-section', 'settings-attention']) assert.match(html, new RegExp(`id="${id}"`), id);
 assert.match(html, /<script src="\/admin-settings\.js"><\/script>/);
 assert.match(html, /<a href="\/admin\/settings" aria-current="page" data-return-carry>Настройки<\/a><\/nav>/);
 assert.doesNotMatch(html, /fetch\(|\/api\//);
@@ -71,6 +71,8 @@ const settle = async () => {for (let i = 0; i < 20; i++) await new Promise(resol
   const view = run({catalog: readOf('active'), answer: sent => ({body: {ok: true, outcome: 'applied', action: sent.action, requestId: sent.requestId}})});
   await settle();
   view.click('#background-list', 3);
+  assert.equal(view.posts().length, 0, 'a row click only asks');
+  view.click('#background-confirm-yes', 0);
   await settle();
   assert.equal(view.posts().length, 1);
   assert.equal(view.posts()[0].path, '/api/admin/settings/catalog-enrichment');
@@ -83,6 +85,8 @@ const settle = async () => {for (let i = 0; i < 20; i++) await new Promise(resol
   const view = run({catalog: readOf('paused'), answer: () => ({status: 502, raw: '<html>bad gateway</html>'})});
   await settle();
   view.click('#background-list', 3);
+  assert.equal(view.posts().length, 0, 'a row click only asks');
+  view.click('#background-confirm-yes', 0);
   await settle();
   assert.match(view.node('#background-outcome').textContent, /итог неизвестен/);
   assert.equal(view.posts().length, 1);
@@ -94,9 +98,56 @@ const settle = async () => {for (let i = 0; i < 20; i++) await new Promise(resol
   view.click('#background-stop', 0);
   assert.equal(view.node('#background-confirm').open, true);
   assert.equal(view.posts().length, 0);
-  view.click('#background-confirm-stop', 0);
+  view.click('#background-confirm-yes', 0);
   await settle();
   assert.deepEqual(view.posts().map(r => r.body), [{process: 'all', paused: true}]);
+}
+// Every pause and resume asks in plain words; cancel sends nothing. Paused rows are marked and resume buttons differ.
+{
+  const some = {...pauses, processes: {...pauses.processes, posters: {paused: true}}};
+  const view = run({catalog: readOf('active'), background: some, answer: () => ({body: {ok: true, outcome: 'applied'}})});
+  await settle();
+  const list = view.node('#background-list').innerHTML;
+  assert.equal(list.match(/is-paused/g).length, 1);
+  assert.equal(list.match(/background-button is-resume/g).length, 1);
+  view.click('#background-list', 6);
+  assert.equal(view.node('#background-confirm-title').textContent, 'Возобновить: Постеры?');
+  assert.match(view.node('#background-confirm-text').textContent, /снова будут обновляться/);
+  view.click('#background-cancel', 0);
+  view.click('#background-confirm-yes', 0);
+  await settle();
+  assert.equal(view.posts().length, 0, 'cancelled');
+  view.click('#background-list', 0);
+  assert.match(view.node('#background-confirm-text').textContent, /перестанет обновляться/);
+  view.click('#background-confirm-yes', 0);
+  await settle();
+  assert.deepEqual(view.posts().map(r => r.body), [{process: 'epg', paused: true}]);
+}
+// All stopped: the banner, every row marked, resume-all asks too.
+{
+  const view = run({catalog: readOf('active'), background: {...pauses, stopAll: {paused: true}}, answer: () => ({body: {ok: true, outcome: 'applied'}})});
+  await settle();
+  assert.equal(view.node('#background-banner').hidden, false);
+  assert.equal(view.node('#background-stop').hidden, true);
+  assert.equal(view.node('#background-list').innerHTML.match(/is-paused/g).length, 9);
+  view.click('#background-resume-all', 0);
+  assert.equal(view.posts().length, 0);
+  assert.equal(view.node('#background-confirm-title').textContent, 'Возобновить всё фоновое?');
+  view.click('#background-confirm-yes', 0);
+  await settle();
+  assert.deepEqual(view.posts().map(r => r.body), [{process: 'all', paused: false}]);
+}
+// Attention rows carry titles; a list that could not be read is said, not hidden.
+{
+  const titled = run({catalog: readOf('active', {attention: [{filmId: 'film:a', title: 'Матрица', part: 'core', source: 'tmdb', slot: 0, status: 'needs_attention', updatedAt: at}]})});
+  await settle();
+  assert.match(titled.node('#settings-attention').innerHTML, />Матрица<\/a>/);
+  for (const catalog of [readOf('active', {attention: null}), {hello: 1}]) {
+    const view = run({catalog});
+    await settle();
+    assert.equal(view.node('#settings-attention-section').hidden, false);
+    assert.match(view.node('#settings-attention').innerHTML, /Список не прочитан/);
+  }
 }
 // Retry names exactly the clicked row, never the other rows of the Film.
 {
