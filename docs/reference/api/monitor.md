@@ -99,7 +99,7 @@ The Discovery stream reads the small Discovery records once through the shared r
 
 ## Catalog poster stream
 
-`catalog_posters` is the canonical poster coverage of the catalogue (AIR-816, [ADR 0244](../../adr/0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md) node D8a), the same derivation as [`GET /api/admin/posters`](admin.md#poster-coverage). It is evaluated by the hourly `Monitor.run` and by `GET /api/monitor/status`, from D1 SELECTs only: one aggregate over `film` and `film_metadata`, then the exact facts of the Films without a displayable poster, in chunks. It reads no R2 poster object, calls no TMDB and writes nothing.
+`catalog_posters` is the canonical poster coverage of the catalogue (AIR-816, [ADR 0244](../../adr/0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md) node D8a), the same derivation as the [`posters` view of `admin_inventory`](admin.md#poster-coverage). It is evaluated by the hourly `Monitor.run` and by `GET /api/monitor/status`, from D1 SELECTs only: one aggregate over `film` and `film_metadata`, then the exact facts of the Films without a displayable poster, in chunks. It reads no R2 poster object, calls no TMDB and writes nothing.
 
 | State | When | Facts |
 | --- | --- | --- |

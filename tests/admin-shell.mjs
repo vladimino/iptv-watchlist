@@ -69,10 +69,9 @@ assert.doesNotMatch(build, /assets\['\/admin\/limbo'\]/);
 assert.match(build, /bundleAdmin\(\[fs\.readFileSync\('src\/admin\/client\.js','utf8'\),fs\.readFileSync\('src\/admin\/film-title-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/film-metadata-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/film-letterboxd-check-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-name-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-view\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-owner-view\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-owner-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-merge-view\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-merge-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-missing-names\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-duplicates\.js','utf8'\),fs\.readFileSync\('public\/admin\.js','utf8'\)\]\)/);
 const limboHtml = fs.readFileSync('public/admin-limbo.html', 'utf8');
 const letterboxdHtml = fs.readFileSync('public/admin-letterboxd.html', 'utf8');
-const postersHtml = fs.readFileSync('public/admin-posters.html', 'utf8');
 const identityHtml = fs.readFileSync('public/admin-identity.html', 'utf8');
-const expectedNav = [['/admin', 'Обзор'], ['/admin/films', 'Фильмы'], ['/admin/people', 'Люди'], ['/admin/letterboxd', 'Архив Letterboxd'], ['/admin/limb', 'Лимб'], ['/admin/identity', 'Идентификация'], ['/admin/posters', 'Постеры'], ['/admin/channels', 'Каналы'], ['/admin/settings', 'Настройки']];
-for (const [name, source] of [['admin', html], ['letterboxd', letterboxdHtml], ['limb', limboHtml], ['identity', identityHtml], ['posters', postersHtml]]) {
+const expectedNav = [['/admin', 'Обзор'], ['/admin/films', 'Фильмы'], ['/admin/people', 'Люди'], ['/admin/letterboxd', 'Архив Letterboxd'], ['/admin/limb', 'Лимб'], ['/admin/identity', 'Идентификация'], ['/admin/channels', 'Каналы'], ['/admin/settings', 'Настройки']];
+for (const [name, source] of [['admin', html], ['letterboxd', letterboxdHtml], ['limb', limboHtml], ['identity', identityHtml]]) {
   const nav = source.match(/<nav class="admin-views"[^>]*>[\s\S]*?<\/nav>/);
   assert.ok(nav, name);
   const links = [...nav[0].matchAll(/<a\b([^>]*)>([^<]*)<\/a>/g)].map(match => [match[1].match(/href="([^"]+)"/)[1], match[2]]);

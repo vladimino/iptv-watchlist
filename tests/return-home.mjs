@@ -95,7 +95,7 @@ const R = vm.runInContext('ReturnHome', helperContext);
 
 // 6. Markup: every page, public and admin, carries the one site header of src/site-header.html; admin pages have no return button of their own.
 {
-  const pages = {'public/admin.html': 'admin', 'public/admin-overview.html': 'overview', 'public/admin-letterboxd.html': 'letterboxd', 'public/admin-limbo.html': 'limbo', 'public/admin-identity.html': 'identity', 'public/admin-identity-group.html': 'group', 'public/admin-identity-revoke.html': 'revoke', 'public/admin-posters.html': 'posters', 'public/admin-settings.html': 'settings', 'public/admin-channels.html': 'channels', 'public/admin-actions.html': 'actions'};
+  const pages = {'public/admin.html': 'admin', 'public/admin-overview.html': 'overview', 'public/admin-letterboxd.html': 'letterboxd', 'public/admin-limbo.html': 'limbo', 'public/admin-identity.html': 'identity', 'public/admin-identity-group.html': 'group', 'public/admin-identity-revoke.html': 'revoke', 'public/admin-settings.html': 'settings', 'public/admin-channels.html': 'channels', 'public/admin-actions.html': 'actions'};
   const index = readPage('public/index.html');
   const navOf = html => html.match(/<nav class="main-nav"[\s\S]*?<\/nav>/)[0];
   assert.deepEqual(fs.readdirSync('public').filter(name => /^admin.*\.html$/.test(name)).map(name => 'public/' + name).sort(), Object.keys(pages).sort(), 'every admin page is checked');
@@ -117,10 +117,10 @@ const R = vm.runInContext('ReturnHome', helperContext);
       assert.ok(center > helper && center < script, name + ': the helper, the Notification Center, the page script');
     }
   }
-  for (const file of ['public/admin.html', 'public/admin-overview.html', 'public/admin-letterboxd.html', 'public/admin-limbo.html', 'public/admin-identity.html', 'public/admin-posters.html', 'public/admin-channels.html', 'public/admin-settings.html']) {
+  for (const file of ['public/admin.html', 'public/admin-overview.html', 'public/admin-letterboxd.html', 'public/admin-limbo.html', 'public/admin-identity.html', 'public/admin-channels.html', 'public/admin-settings.html']) {
     const nav = fs.readFileSync(file, 'utf8').match(/<nav class="admin-views"[\s\S]*?<\/nav>/)[0];
     const anchors = nav.match(/<a [^>]*>/g);
-    assert.equal(anchors.length, 9, file);
+    assert.equal(anchors.length, 8, file);
     for (const anchor of anchors) assert.match(anchor, /data-return-carry/, file + ': ' + anchor + ' keeps the target through the sections');
   }
   assert.match(fs.readFileSync('public/admin-actions.html', 'utf8'), /<a class="admin-home" href="\/admin" data-return-carry>К данным<\/a>/);
