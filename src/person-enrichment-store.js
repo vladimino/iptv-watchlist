@@ -143,6 +143,13 @@ export async function recordOutcome(env,{work,outcome,generation,leaseId,now}){
  try{moved=await db(env).prepare(sql+' RETURNING revision').bind(...params).first();}catch(error){throw failed('film_person_unavailable',error);}
  return moved?{recorded:true}:{recorded:false,reason:'guarded_out'};
 }
+// A lookup unit that THREW wrote neither effect nor outcome (one atomic batch). This records the attempt on its row: one more on `transport_streak` (the next recorded outcome sets it again) and the same 1/5/15/60 minute
+// deferral a thrown Film gets. `failures` and the revision are untouched. Matched on the revision the unit read.
+export async function deferThrownWork(env,{work,generation,now}){
+ instant(now);
+ const control=controlGuard(generation);
+ await db(env).prepare(`UPDATE person_enrichment_state SET transport_streak=transport_streak+1,retry_at=strftime('%Y-%m-%dT%H:%M:%fZ',?,'+'||(CASE transport_streak WHEN 0 THEN 1 WHEN 1 THEN 5 WHEN 2 THEN 15 ELSE 60 END)||' minutes'),updated_at=? WHERE person_id=? AND part=? AND source=? AND revision=? AND status IN ('due','deferred_repair') AND ${control.sql}`).bind(now,now,work.personId,work.part,work.source,work.revision,...control.params).run();
+}
 // The durable outcome of ONE Workers AI item (the `name`/`ai` row is created on first use). `work` carries the parent epoch the plan saw; the same guards as every other outcome.
 // The AI row of one Person, as the caller read it: {revision, status, sourceVersion, planEpoch, failures, attempts, broken} or null.
 // `attempts` (AIR-1003) counts the readable model answers for `sourceVersion`, kept as `attempts:N` in `gaps_json`: unlike `failures` it survives a causal re-arm, and rows written before it read as 0. `broken` counts, the same way, the broken answers to requests for this Person alone.

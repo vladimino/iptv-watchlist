@@ -6,7 +6,7 @@ import {countingEnv,rateOf,epgPublicationWindow,EPG_RECHECK_MS} from './catalog-
 import {readControl} from './catalog-enrichment-store.js';
 import {reportTick} from './catalog-enrichment-episode-d1.js';
 import {scopeOn,consumeSignals,consumeSignalsOf,peekDue,settleNameReceipts,runUnit,unitKey,aiPage,runAi,personExecutorSelected} from './person-enrichment-lane.js';
-import {readAiCursor,writeAiCursor,AI_REST_MS,mootSignals,rearmRechecks,metrics,claimMetrics} from './person-enrichment-store.js';
+import {readAiCursor,writeAiCursor,AI_REST_MS,mootSignals,rearmRechecks,metrics,claimMetrics,deferThrownWork} from './person-enrichment-store.js';
 import {nextLane} from './person-enrichment-plan.js';
 import {priorityWork} from './person-enrichment-priority.js';
 import {initPersonTick,tallyPersonUnit,tallyPersonAi,tallyNameCheck} from './person-enrichment-counters.js';
@@ -230,6 +230,7 @@ export async function drainPerson(rawEnv,{runId,clock=()=>new Date().toISOString
     if(pick.source==='ai'||pick.aiPage){aiThrows++;spared++;}
     if(!pick.aiPage)skip.add(unitKey(pick)); // a thrown page is passed by its cursor
     failed('unit',error);
+    if(pick.source!=='ai'&&!pick.aiPage)try{await deferThrownWork(env,{work:pick,generation,now:clock()});}catch{/* the in-slice skip still holds */}
     // a head of priority units that throw must not stop all Person work: the second one turns the priority off for the slice and skips the rest of that head, and neither counts towards the three errors that end it
     if(pick.priority&&!pick.aiPage&&priorityThrows<2){spared++;if(++priorityThrows===2){for(const item of priority.queue)if(!item.aiPage)skip.add(unitKey(item));priority={queue:[],done:true};}}
    }
