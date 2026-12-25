@@ -15,7 +15,7 @@ const register=spec=>mcpAdminAction({properties,...spec});
 const subjectKey=confirmation=>({idempotencyKey:confirmation.idempotencyKey});
 
 register({
- name:'discovery_reconsider',summary:'lift the terminal fence of one discovery observation (key)',
+ name:'discovery_reconsider',summary:'lift the terminal fence of one discovery observation',
  preview:{required:['key'],optional:['pin'],read:(args,env)=>recovery('discovery-recovery',args,env)},
  confirm:{required:['key','pin']},
  issue:(args,env)=>drConfirmApply(env,{...args,accepted:true}),
@@ -23,7 +23,7 @@ register({
  readback:(confirmation,env)=>recovery('discovery-recovery/receipt',subjectKey(confirmation),env),
 });
 register({
- name:'discovery_identity_correct',summary:'assign or reject one movie id on one observation (key, effect, tmdbId, basis; supersedes names a saved action)',
+ name:'discovery_identity_correct',summary:'assign or reject one movie id on one observation (supersedes names a saved action)',
  preview:{required:['key'],optional:['pin'],read:(args,env)=>recovery('discovery-recovery',args,env)},
  confirm:{required:['key','pin','effect','tmdbId','basis'],optional:['supersedes']},
  issue:({supersedes,...args},env)=>diConfirmApply(env,{...args,accepted:true,...(supersedes?{supersedes:{requestId:supersedes}}:{})}),
@@ -31,7 +31,7 @@ register({
  readback:(confirmation,env)=>recovery('discovery-recovery/identity-receipt',subjectKey(confirmation),env),
 });
 register({
- name:'discovery_identity_revoke',summary:'revoke one saved identity correction (key, requestId of that action, basis)',
+ name:'discovery_identity_revoke',summary:'revoke one saved identity correction (requestId is that of the saved action)',
  preview:{required:['key','requestId'],read:(args,env)=>recovery('discovery-recovery/revoke-preview',args,env)},
  confirm:{required:['key','pin','requestId','basis']},
  issue:(args,env)=>dvConfirmApply(env,{...args,accepted:true}),
@@ -39,7 +39,7 @@ register({
  readback:(confirmation,env)=>recovery('discovery-recovery/identity-receipt',subjectKey(confirmation),env),
 });
 register({
- name:'discovery_identity_group_assign',summary:'assign one movie to up to ten selected observations (tmdbId, keys, basis)',
+ name:'discovery_identity_group_assign',summary:'assign one movie to up to ten selected observations (keys are chosen from the preview rows)',
  preview:{required:['tmdbId'],read:(args,env)=>recovery('discovery-recovery/group-preview',args,env)},
  confirm:{required:['tmdbId','pin','keys','basis']},
  issue:(args,env)=>igConfirmApply(env,{...args,accepted:true}),
@@ -53,7 +53,7 @@ const policyVersion=async body=>await adminDigest(JSON.stringify([body.policy??n
 // The writer's own action record of this idempotency key: written only after its exclusion landed.
 const policyExecuted=async(idempotencyKey,filmId,env)=>{const object=await env.BUCKET.get(peActionKey(idempotencyKey)),record=object?await object.json():null;return record?.filmId===filmId&&Boolean(record.receipt);};
 register({
- name:'catalog_policy_exclude',summary:'exclude one documentary or concert-recording Film from Discovery admission (filmId)',
+ name:'catalog_policy_exclude',summary:'exclude one documentary or concert-recording Film from Discovery admission',
  preview:{required:['filmId'],read:(args,env)=>recovery('discovery-recovery/policy-exclude',args,env)},
  confirm:{required:['filmId']},
  capability:{id:'catalog_policy_exclude',version:1,subjectKinds:['film'],healthActionCode:'catalog_policy_exclude',budget:{maxRecords:1,maxWritesPerRecord:3},compensation:{kind:'manual'}},
@@ -77,7 +77,7 @@ register({
 // ADR 0165. The writer re-runs its own preview and requires the same scopeHash (its compare-and-swap) and replays by idempotency key.
 const cohortGet=(cohortId,env)=>get(adminPredictionRecoveryIntentRoute,'prediction-recovery-intent/cohort',{id:cohortId},env);
 register({
- name:'prediction_recovery_intent',summary:'confirm a bounded prediction recovery intent (films as a comma list, mode, ttlHours)',
+ name:'prediction_recovery_intent',summary:'confirm a bounded prediction recovery intent (films is a comma list; scopeHash is the preview one)',
  preview:{required:['films','mode'],optional:['ttlHours'],read:(args,env)=>get(adminPredictionRecoveryIntentRoute,'prediction-recovery-intent/preview',args,env)},
  confirm:{required:['films','mode','scopeHash'],optional:['ttlHours']},
  capability:{id:'prediction_recovery_intent',version:1,subjectKinds:['cohort'],healthActionCode:'prediction_recovery_intent',budget:{maxRecords:1,maxWritesPerRecord:10},compensation:{kind:'manual',guidance:'Cancel the cohort with prediction_recovery_cancel.'}},
@@ -94,7 +94,7 @@ register({
  readback:async(confirmation,env)=>cohortGet(confirmation.subject.id,env),
 });
 register({
- name:'prediction_recovery_cancel',summary:'cancel a confirmed prediction recovery cohort (cohortId)',
+ name:'prediction_recovery_cancel',summary:'cancel a confirmed prediction recovery cohort',
  preview:{required:['cohortId'],read:({cohortId},env)=>cohortGet(cohortId,env)},
  confirm:{required:['cohortId']},
  capability:{id:'prediction_recovery_cancel',version:1,subjectKinds:['cohort'],healthActionCode:'prediction_recovery_cancel',budget:{maxRecords:1,maxWritesPerRecord:10}},
