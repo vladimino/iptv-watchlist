@@ -55,9 +55,18 @@ const Notifications=(()=>{
  // The permanent Film page by film.id.
  const filmHref=id=>/^film:[\x21-\x7e]{1,200}$/.test(String(id))?'/film/'+encodeURIComponent(id):null;
 
+ // The Person of a reason is a link when the reason holds its canonical id (ADR 0271 decision 1: never by name).
+ function reasonMarkup(reason,text){
+  const id=reason?.kind==='person'?reason.details?.personId:null,name=typeof reason?.details?.name==='string'?reason.details.name.trim():'';
+  const at=id&&name?text.indexOf(name):-1;
+  let href=null;try{href=typeof id==='string'?'/person/'+encodeURIComponent(id):null;}catch{}
+  if(at<0||!href)return escape(text);
+  return `${escape(text.slice(0,at))}<a class="notify-person" href="${escape(href)}">${escape(name)}</a>${escape(text.slice(at+name.length))}`;
+ }
+
  // ---- rows ----
  function reasonsHtml(item,now){
-  return (item.reasons||[]).map(reason=>{const text=reasonText(reason,now);return text?`<span class="notify-reason">${escape(text)}${reason.addedLater?' <em>добавлено позже</em>':''}</span>`:'';}).join('');
+  return (item.reasons||[]).map(reason=>{const text=reasonText(reason,now);return text?`<span class="notify-reason">${reasonMarkup(reason,text)}${reason.addedLater?' <em>добавлено позже</em>':''}</span>`:'';}).join('');
  }
  function rowHtml(item,{full=false,now=Date.now(),home='/',busy=false}={}){
   const unread=!item.readAt,film=item.film||{},title=titleOf(film),path=filmHref(item.filmId);

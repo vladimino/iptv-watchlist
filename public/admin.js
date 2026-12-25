@@ -269,7 +269,13 @@ function adminFilmPeopleMarkup(credits) {
   const personName = person => [person?.name?.value ?? person?.name, person?.originalName, person?.original].find(value => typeof value === 'string' && value.trim());
   const roles = ['director', 'actor'].map(role => {
     const own = credits.people.filter(person => person?.role === role);
-    const names = own.map(personName).filter(Boolean).map(name => adminEscape(name.trim()));
+    const names = own.map(person => {
+      const name = personName(person);
+      if (!name) return null;
+      const text = adminEscape(name.trim());
+      // Only a canonical Person id makes a link; a name is never matched to an identity.
+      return typeof person.personId === 'string' && person.personId ? `<a href="/person/${adminEscape(encodeURIComponent(person.personId))}">${text}</a>` : text;
+    }).filter(Boolean);
     const summary = credits.roles?.[role];
     const incomplete = names.length < own.length || summary?.unnamed > 0 || summary?.truncated === true;
     return {role, names, incomplete, empty: !names.length && !incomplete && !!summary};

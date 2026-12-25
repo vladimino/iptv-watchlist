@@ -42,7 +42,7 @@ assert.ok(read('public/admin.html').includes("document.title = '"+PageTitle.admi
 
 // 3. The programme page: direct load, navigation, loading, failure and late answers.
 const source=scoped('src/domain/film-availability.js','FilmAvailability')+'\n'+scoped('src/domain/film-search.js','FilmSearch')+'\n'
- +['return-home','catalog-search','person-card','person-page'].map(name=>read('public/'+name+'.js')).join('\n')+'\n'+read('public/app.js');
+ +['return-home','filters','catalog-search','person-card','person-page'].map(name=>read('public/'+name+'.js')).join('\n')+'\n'+read('public/app.js');
 const tick=async()=>{for(let i=0;i<20;i++)await new Promise(resolve=>setImmediate(resolve));};
 
 function element(){

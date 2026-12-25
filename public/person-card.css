@@ -1,9 +1,9 @@
 /* ADR 0271: the Person screens' frame and the shared card and portrait. Page layout lives in person-catalog.css and person-page.css. */
 /* The programme's two-column frame stays. On «Люди» the sidebar holds its own filters above the compact events feed, behind «Фильтры» on a phone, as on «Фильмы»;
-   on a Person page it holds only the feed (and, as there is no button, is not shown on a phone). */
+   a Person page holds its filmography filters there the same way. */
 html.people-screen .page-heading,html.people-screen .demo-note,html.people-screen .search-panel,html.people-screen .results,html.people-screen #filter-summary,html.people-screen [data-catalog-filter-summary],html.people-screen .filters>:not(.activity):not(.people-filters),
-html.person-screen .page-heading,html.person-screen .demo-note,html.person-screen .search-panel,html.person-screen .results,html.person-screen .filter-toggle,html.person-screen .filters>:not(.activity){display:none!important}
-html:not(.people-screen) [data-people-filter-summary],.people-filters[hidden]{display:none}
+html.person-screen .page-heading,html.person-screen .demo-note,html.person-screen .search-panel,html.person-screen .results,html.person-screen #filter-summary,html.person-screen [data-catalog-filter-summary],html.person-screen .filters>:not(.activity):not(.person-filters){display:none!important}
+html:not(.people-screen) [data-people-filter-summary],html:not(.person-screen) [data-person-filter-summary],.people-filters[hidden],.person-filters[hidden],.person-filters [hidden]{display:none}
 .person-screen-root{min-width:0}
 .person-screen-root h1:focus{outline:none}
 .person-portrait{position:relative;display:block;flex:none;width:100%;aspect-ratio:2/3;overflow:hidden;border-radius:8px;background:var(--raised)}

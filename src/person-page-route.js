@@ -142,7 +142,7 @@ async function creditsOf(env,ids,sql){
  for(const row of await many(database(env),sql,[JSON.stringify(ids)])){const entry=found.get(row.film_id),credit=canonicalCreditName(row,declaredLanguage),name=text(credit.name);entry.credited++;if(name)entry.people.push({holder:row.person_id,name,originalName:text(row.original)});}
  return found;
 }
-const directorsOf=async(env,ids)=>new Map([...await creditsOf(env,ids,DIRECTORS_SQL)].map(([id,entry])=>[id,entry.people.map(person=>person.name)]));
+const directorsOf=async(env,ids)=>new Map([...await creditsOf(env,ids,DIRECTORS_SQL)].map(([id,entry])=>[id,entry.people]));
 // The Letterboxd link facts: only trusted, non-conflicting claims, and only when a scheme names exactly one value. Never derived from a title.
 const LINK_CLAIMS_SQL="SELECT film_id,scheme,MIN(value) AS value FROM film_external_id WHERE film_id IN (SELECT value FROM json_each(?)) AND scheme IN ('letterboxd','tmdb') GROUP BY film_id,scheme HAVING COUNT(*)=1 AND MIN(trusted)=1 AND MAX(conflicting)=0";
 async function linksOf(env,ids){
@@ -165,7 +165,8 @@ async function factsOf(env,ids,rows,{authorities,programme,nowMs,predictions,dir
   predictions?orNull(rows.then(byId=>predictions(ids.map(filmId=>({filmId,genres:genresOf(byId.get(filmId)?.genres_json)}))))):null,
   directors?orNull(directorsOf(env,ids)):null,orNull(linksOf(env,ids)),
  ]);
- const of=filmId=>({directors:named?.get(filmId)??null,genres:genresOf(byId.get(filmId)?.genres_json).filter(text),letterboxdLid:links?.get(filmId)?.letterboxd??null,tmdbId:links?.get(filmId)?.tmdb??null,
+ // `directorIds[i]` is the canonical Person of `directors[i]` (the holder of the credit record): a name is never matched to an identity.
+ const of=filmId=>({directors:named?.get(filmId)?.map(person=>person.name)??null,directorIds:named?.get(filmId)?.map(person=>person.holder)??null,genres:genresOf(byId.get(filmId)?.genres_json).filter(text),letterboxdLid:links?.get(filmId)?.letterboxd??null,tmdbId:links?.get(filmId)?.tmdb??null,
   ...personal.get(filmId),prediction:forecast?.get(filmId)||{...UNREAD_PREDICTION},watchlist:listed.get(filmId),programme:marks.marks.get(filmId)??null});
  return {programme:marks,of,linksRead:!!links};
 }
