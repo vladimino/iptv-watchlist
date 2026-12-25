@@ -83,12 +83,3 @@ After merge and deploy, the AIR-739 L3 admission GO is a separate operation. Nat
 **Consequences.** Busy hours that only enrich Persons now publish a card. Hour bodies after deploy may include `person`; consumers must treat it as optional. No schema, trigger, flag, scheduler or migration; the body is stored in `event_record.details` JSON.
 
 **Boundary.** No production write, flag, Task or Access change is authorised.
-
-## Amendment 2026-12-25: a retried failure does not warn
-
-**Status:** Accepted 2026-12-25 by the Product Owner. **Approval source:** PENDING.
-
-The badge of a `progress` or `final` Event is Warning only when the period has `errors` or `failedStatements` and committed nothing (`units` 0 and no committed Person record). Otherwise the counters stay in the details and the badge is Success (no badge while a counter is unknown). It replaces the final-badge sentence of ADR 0233 for that case. The one-per-episode `sql_warning` and `enrichment_error` Events, the Monitor and the stored payloads are unchanged.
-
-Basis: on 2026-12-25 the failed Films logged since 2026-12-24 had been retried (19 of 20 settled, the twentieth queued).
-

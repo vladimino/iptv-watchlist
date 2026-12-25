@@ -90,7 +90,7 @@ const html = event => run(`eventHTML(${JSON.stringify(event)})`);
   once(card,'не число фильмов с ошибкой');once(card,'вся очередь обработана');
 }
 {
-  // ADR 0268 amendment: a retried failure warns only when the period committed nothing.
+  // A retried failure warns only when the period committed nothing.
   const badge=(report,counts,person)=>run(`eventPresentationStatus(${JSON.stringify({type:'catalog_enrichment',report,counts,person})})`);
   const busy={units:5,filmSteps:3,errors:2,failedStatements:11},idle={...busy,units:0};
   for(const report of ['progress','final']){

@@ -953,7 +953,7 @@ function eventPresentationStatus(event){
    if(event.report==='transition')return event.transition==='sql_warning'?'warning':event.transition==='enrichment_error'?'error':null;
    if(event.report==='final'||event.report==='progress'){
     if(!counts)return null;
-    // ADR 0268 amendment: a failed operation is retried by a later run, so it warns only when the period got nothing done.
+    // A failed operation is retried by a later run, so it warns only when the period got nothing done.
     if(enrichmentNothingDone(event))return 'warning';
     return ['units','filmSteps','errors','failedStatements'].every(key=>int(counts[key]))?'success':null;
    }
