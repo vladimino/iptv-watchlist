@@ -1,0 +1,508 @@
+// AIR-982, AIR-980: the owner-only Person search index operator, sections 13 to 20: hard pins and lost passes, read faults, cost, the schema pin, the self-running pass and concurrent writers.
+// The first half is tests/person-search-index-operator.mjs. Offline only.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import {d1Standin} from './d1-standin.mjs';
+import {PERSON_SEARCH_BUILDER_VERSION} from '../src/domain/person-search-index.js';
+import {bulkPersons, exec, rows, q} from './support/person-search-fixture.mjs';
+import {planPersonSearchBackfillPage} from '../src/person-search-index-reconciler.js';
+import {personSearchIndexOperator, advancePersonSearchAutorun, PERSON_SEARCH_AUTORUN, PERSON_SEARCH_PASS_PREFIX} from '../src/person-search-index-operator.js';
+import {PERSON_SEARCH_MIGRATIONS, personSearchMigrationTargets, readPersonSearchMigrations} from '../src/person-search-migrations.js';
+import {PERSON_SEARCH_PINNED_TABLES, personSearchSqlTargets, personSearchSqlTokens, personSearchTableKey, readPersonSearchSchemaPin} from '../src/person-search-schema-pin.js';
+import {NAMES, bucket, envOf, run, count, MOVE_GENERATION, marker, units, addAlias, staged, copy, write, applyAll, fullPass, open, P6, H, base} from './support/person-search-operator-fixture.mjs';
+
+// ---- 13. hard pins end a pass for good; too many moved ranges; concurrent calls of one pass; read faults ----
+{
+  const file = copy(base), env = envOf(file);
+  await applyAll(env);
+  for (const sql of [MOVE_GENERATION, 'UPDATE schema_contract SET version=version+1 WHERE id=1', "UPDATE film_person_authority SET cutover='held',generation=generation+1 WHERE id=1"]) {
+    const own = copy(file), ownEnv = envOf(own, {}, env.BUCKET);
+    const first = await run(ownEnv, {mode: 'parity', limit: 2});
+    exec(own, sql);
+    const second = await run(ownEnv, {mode: 'parity', passId: first.body.passId, limit: 2});
+    assert.deepEqual([second.status, second.body.reason, second.body.complete, second.body.pages], [409, 'pins_moved', false, 0], sql);
+    assert.equal((await run(ownEnv, {mode: 'parity', passId: first.body.passId})).body.reason, 'pins_moved');
+  }
+  const versioned = await fullPass(env);
+  const key = PERSON_SEARCH_PASS_PREFIX + versioned.body.passId + '.json';
+  const stored = env.BUCKET.objects.get(key);
+  assert.equal(JSON.parse(stored.body).hard.builderVersion, PERSON_SEARCH_BUILDER_VERSION);
+  stored.body = JSON.stringify({...JSON.parse(stored.body), hard: {...JSON.parse(stored.body).hard, builderVersion: 0}});
+  assert.equal((await open(env, versioned.body.passId)).body.reason, 'pins_moved_since_pass', 'another builder contract cannot open');
+  assert.equal((await run(env, {mode: 'parity', passId: versioned.body.passId})).body.reason, 'pins_moved');
+
+  const many = copy(base), manyEnv = envOf(many);
+  bulkPersons(many, Array.from({length: 45}, (_, n) => ['person:actor/bulk-' + String(n).padStart(2, '0'), 'Bulk Name ' + n]));
+  assert.equal((await run(manyEnv, await write(manyEnv, {mode: 'apply', limit: 50, pages: 20}))).status, 200);
+  const behind = await fullPass(manyEnv);
+  assert.ok(behind.body.ranges > 20 && behind.body.gate.ok, JSON.stringify(behind.body));
+  exec(many, "INSERT INTO canonical_revision (kind,id,revision,updated_at) SELECT 'person',id,1,'x' FROM person WHERE true ON CONFLICT(kind,id) DO UPDATE SET revision=revision+1");
+  assert.deepEqual([(await open(manyEnv, behind.body.passId)).body.reason, marker(many)], ['pass_behind', 'closed']);
+  let caught = await run(manyEnv, {mode: 'parity', passId: behind.body.passId, limit: 2, pages: 20});
+  for (let n = 0; !caught.body.complete && n < 100; n++) caught = await run(manyEnv, {mode: 'parity', passId: behind.body.passId, limit: 2, pages: 20});
+  assert.equal((await open(manyEnv, behind.body.passId)).body.marker, 'open');
+
+  const start = await run(env, {mode: 'parity', limit: 2});
+  const get = env.BUCKET.get;
+  let waiting = [];
+  env.BUCKET.get = async id => { const value = await get(id); await new Promise(resolve => { waiting.push(resolve); if (waiting.length === 2) waiting.forEach(done => done()); }); return value; };
+  const both = await Promise.all([1, 2].map(() => run(env, {mode: 'parity', passId: start.body.passId, limit: 2})));
+  assert.deepEqual(both.map(out => out.body.reason || 'ok').sort(), ['ok', 'pass_changed_concurrently']);
+  env.BUCKET.get = get;
+
+  const prepare = env.DB.prepare.bind(env.DB);
+  let reads = 0;
+  env.DB.prepare = sql => { if (sql.includes('AS redirected') && ++reads === 2) throw new Error('D1_ERROR: network connection lost SECRET'); return prepare(sql); };
+  const faulted = await run(env, {mode: 'parity', limit: 2, pages: 20});
+  assert.deepEqual([faulted.status, faulted.body.reason, faulted.body.failureClass, faulted.body.counts.examined], [503, 'read_failed', 'transport', 2]);
+  assert.ok(!JSON.stringify(faulted.body).includes('SECRET'));
+  env.DB.prepare = prepare;
+  assert.equal((await run(env, {mode: 'parity', passId: faulted.body.passId, limit: 50, pages: 20})).body.complete, true);
+  delete env.BUCKET;
+  assert.equal((await run(env, {mode: 'parity'})).body.reason, 'storage_unavailable');
+}
+
+// ---- 14. the Film/Person hold, failure classes, read faults and the dry run's own answers ----
+{
+  const HOLD = "UPDATE film_person_authority SET cutover='held',generation=generation+1 WHERE id=1";
+  const file = copy(base), env = envOf(file);
+  let armed = true;
+  const racing = envOf(file, {onBatch: statements => { if (armed && !/^\s*SELECT/i.test(statements[0].text)) { armed = false; exec(file, HOLD); } }});
+  const out = await run(racing, await write(racing, {mode: 'apply'}));
+  assert.deepEqual([out.body.reason, out.body.failureClass, out.body.batchIndex, units(file)], ['film_person_held', 'fence', 0, 0]);
+  const held = await run(env, await write(env, {mode: 'apply'}));
+  assert.deepEqual([held.body.reason, held.body.writes], ['film_person_held', 0]);
+
+  for (const [message, failureClass] of [['D1_ERROR: network connection lost', 'transport'], ['UNIQUE constraint failed: x.y', 'constraint'], ['D1 DB is overloaded', 'overloaded'], ['CHECK constraint failed: ok >= 1', 'fence'], ['something SECRET', 'unknown']]) {
+    const own = envOf(copy(base), {onBatch: statements => { if (!/^\s*SELECT/i.test(statements[0].text)) throw new Error(message); }});
+    const failed = await run(own, await write(own, {mode: 'apply'}));
+    assert.deepEqual([failed.body.reason, failed.body.failureClass, failed.body.batchIndex], ['batch_refused_or_unconfirmed', failureClass, 0], message);
+    assert.ok(!JSON.stringify(failed.body).includes('SECRET'));
+  }
+  const fault = envOf(copy(base));
+  let calls = 0;
+  const planPage = (db, options) => { if (++calls === 3) throw new Error('D1_ERROR: network connection lost'); return planPersonSearchBackfillPage(db, options); };
+  const read = await run(fault, await write(fault, {mode: 'apply', limit: 2, pages: 20}), {planPage});
+  assert.deepEqual([read.body.reason, read.body.pages, read.body.failureClass], ['read_failed', 1, 'transport']);
+  assert.ok(read.body.next, 'the last settled cursor is kept');
+
+  const dry = envOf(copy(base));
+  const coded = async (db, options) => { const result = await planPersonSearchBackfillPage(db, options); result.unavailableByCode = {'Yolkin Test!': 1}; return result; };
+  const answer = await run(dry, {mode: 'dry_run', limit: 2, pages: 20}, {planPage: coded});
+  assert.deepEqual(Object.keys(answer.body.unavailableByCode), ['person_search_unit_unbuildable']);
+  // pinsStable is about the hard pins only: a data writer does not move it, a pin that moves during the call does
+  for (const [change, stable] of [[`UPDATE canonical_revision SET revision=revision+1 WHERE kind='person' AND id=${q(H)}`, true], [MOVE_GENERATION, false], [HOLD, false]]) {
+    const file = copy(base);
+    let pages = 0;
+    const moving = async (db, options) => { const result = await planPersonSearchBackfillPage(db, options); if (++pages === 2) exec(file, change); return result; };
+    assert.equal((await run(envOf(file), {mode: 'dry_run', limit: 2, pages: 20}, {planPage: moving})).body.pinsStable, stable, change);
+  }
+}
+
+// ---- 15. cost: a page reads rows in proportion to the page. No statement of dry_run, apply or a parity range walk scans a stored table (production holds 241 000 Persons) ----
+{
+  const file = copy(base);
+  let seen = [];
+  const env = envOf(file, {onQuery: text => { seen.push(text); }, onBatch: statements => { seen.push(...statements.map(item => item.text)); }});
+  const scans = async (args, expected) => {
+    seen = [];
+    const out = await run(env, args);
+    assert.equal(out.status, 200, JSON.stringify(out.body));
+    const statements = [...seen];
+    assert.ok(statements.length > 5, args.mode);
+    const found = [];
+    for (const text of statements) {
+      for (const {detail} of (await env.DB.prepare('EXPLAIN QUERY PLAN ' + text).all()).results) {
+        // json_each over a bound list and a VALUES list are not stored tables; sqlite_master is the schema catalog, read for the schema pin, whose size does not grow with the data
+        if (/\bSCAN (?!(\d+ )?CONSTANT|\d+-ROW VALUES)/.test(detail) && !/VIRTUAL TABLE|sqlite_master/.test(detail)) found.push(detail.replace(/^\W+/, '').split(' ').slice(0, 2).join(' '));
+      }
+    }
+    assert.deepEqual([...new Set(found)], expected, args.mode + ' scans');
+    return out;
+  };
+  await scans({mode: 'dry_run', limit: 2}, []);
+  await scans(await write(env, {mode: 'apply', limit: 2}), []);
+  await scans(await write(env, {mode: 'apply', limit: 2}), []);
+  // the one count of the Persons starts a pass; a continued pass reads it from its checkpoint
+  const started = await scans({mode: 'parity', limit: 2}, ['SCAN person']);
+  await scans({mode: 'parity', passId: started.body.passId, limit: 2}, []);
+}
+
+// ---- 16. under a writer that never stops, one parity call reads the whole catalog at most twice ----
+{
+  const file = copy(base);
+  await applyAll(envOf(file));
+  let settles = 0;
+  // a settle binds several ranges, a range walk one
+  const env = envOf(file, {onQuery: text => { if (text.includes('AS members') && text.includes('],[')) { settles += 1; exec(file, `UPDATE canonical_revision SET revision=revision+1 WHERE kind='person' AND id=${q(H)}`); } }});
+  const out = await run(env, {mode: 'parity', limit: 2, pages: 20});
+  assert.deepEqual([out.status, out.body.complete, settles], [200, false, 2], JSON.stringify(out.body));
+}
+// ---- 16. the schema pin: the real numbered migrations over the pass. An unrelated one keeps it, a change that can reach a verdict ends it ----
+const LATEST = Math.max(...Object.keys(PERSON_SEARCH_MIGRATIONS).map(Number));
+const numbered = version => fs.readFileSync('migrations/' + fs.readdirSync('migrations').find(name => name.startsWith(String(version).padStart(4, '0') + '_')), 'utf8');
+const versionOf = file => Number(rows(file, 'SELECT version FROM schema_contract WHERE id=1')[0].version);
+// The index of the numbered 0092 is the staged file, already in the fixture: its version step alone, then every later file as it is, up to 0104.
+const atHundredFour = async () => {
+  const file = copy(base);
+  await applyAll(envOf(file));
+  exec(file, 'UPDATE schema_contract SET version=92 WHERE id=1');
+  for (let version = 93; version <= 104; version++) exec(file, numbered(version));
+  assert.equal(versionOf(file), 104);
+  return file;
+};
+const v104 = await atHundredFour();
+const startPass = async (file, store = bucket(), deps) => {
+  const env = envOf(file, {}, store);
+  const first = await run(env, {mode: 'parity', limit: 2}, deps);
+  assert.deepEqual([first.status, first.body.complete], [200, false], JSON.stringify(first.body));
+  return {env, passId: first.body.passId, key: PERSON_SEARCH_PASS_PREFIX + first.body.passId + '.json'};
+};
+const resume = (env, passId, deps) => run(env, {mode: 'parity', passId, limit: 2, pages: 20}, deps);
+const checkpoint = (env, key) => JSON.parse(env.BUCKET.objects.get(key).body);
+const rewrite = (env, key, change) => { const object = env.BUCKET.objects.get(key); const pass = JSON.parse(object.body); change(pass); object.body = JSON.stringify(pass); };
+
+// The real 0105 lands in the middle of a pass: it goes on, completes and opens the marker.
+{
+  const file = copy(v104), {env, passId, key} = await startPass(file);
+  const before = checkpoint(env, key);
+  exec(file, numbered(105));
+  assert.equal(versionOf(file), 105);
+  const out = await resume(env, passId);
+  assert.deepEqual([out.status, out.body.complete, out.body.pinsStable, out.body.gate?.ok], [200, true, true, true], JSON.stringify(out.body));
+  assert.deepEqual([checkpoint(env, key).hard.schemaVersion, checkpoint(env, key).hard.schemaDigest], [105, before.hard.schemaDigest]);
+  assert.equal((await open(env, passId)).body.marker, 'open');
+  // the same between the pass and the opening
+  const other = copy(v104), complete = envOf(other);
+  const clean = await fullPass(complete);
+  exec(other, numbered(105));
+  assert.equal((await open(complete, clean.body.passId)).body.marker, 'open');
+}
+
+// Anything that can reach a verdict ends the pass: a redefinition of a pinned table, its index or trigger (with no version move), a trigger elsewhere that writes one, a migration that writes one, a
+// version this code does not know.
+{
+  for (const sql of [
+    'ALTER TABLE person_record_alias ADD COLUMN extra TEXT',
+    'DROP INDEX person_record_by_person',
+    'CREATE INDEX person_dimension_probe ON person_dimension (updated_at)',
+    'CREATE TRIGGER probe_on_dimension AFTER UPDATE ON person_dimension BEGIN SELECT 1; END',
+    'DROP TRIGGER person_record_immutable',
+    'CREATE TABLE probe (id TEXT); CREATE TRIGGER probe_writes AFTER INSERT ON probe BEGIN DELETE FROM person_localization_source WHERE person_id=new.id; END',
+    'UPDATE schema_contract SET version=' + (LATEST + 1) + ' WHERE id=1',
+  ]) {
+    const file = copy(v104), {env, passId} = await startPass(file);
+    exec(file, sql);
+    const out = await resume(env, passId);
+    assert.deepEqual([out.status, out.body.reason, out.body.pages], [409, 'pins_moved', 0], sql);
+  }
+  for (const writes of ['UPDATE person_dimension SET value=value WHERE 0', 'DELETE FROM person_search_term WHERE 0', 'ALTER TABLE person ADD COLUMN x TEXT']) {
+    const migrations = {...PERSON_SEARCH_MIGRATIONS, 105: personSearchMigrationTargets(writes)};
+    const file = copy(v104), {env, passId} = await startPass(file);
+    exec(file, 'UPDATE schema_contract SET version=105 WHERE id=1');
+    assert.equal((await resume(env, passId, {migrations})).body.reason, 'pins_moved', writes);
+  }
+  // unrelated DDL with no version move changes nothing
+  const file = copy(v104), {env, passId} = await startPass(file);
+  exec(file, "CREATE TABLE probe (id TEXT, kind TEXT CHECK (kind='person')); CREATE INDEX probe_index ON probe (id)");
+  assert.equal((await resume(env, passId)).body.complete, true);
+}
+
+// A checkpoint of the code before this pin (the global version, no digest), ended by nothing but 0105, resumes with what it had walked.
+{
+  const legacy = async (change = () => {}, sql = numbered(105), deps) => {
+    const file = copy(v104), {env, passId, key} = await startPass(file);
+    exec(file, sql);
+    // what the old operator stored on its refusal
+    rewrite(env, key, pass => { delete pass.hard.schemaDigest; pass.pinsStable = false; change(pass); });
+    return {env, passId, key, walked: checkpoint(env, key).ranges.filter(range => range.p).length, out: await resume(env, passId, deps)};
+  };
+  const saved = await legacy();
+  assert.deepEqual([saved.out.status, saved.out.body.complete, saved.out.body.gate?.ok], [200, true, true], JSON.stringify(saved.out.body));
+  assert.ok(saved.walked > 0 && saved.out.body.counts.examined === 5 && saved.out.body.movedRanges === 0, JSON.stringify(saved.out.body));
+  assert.equal(saved.out.body.pages, saved.out.body.ranges - saved.walked, 'the walked ranges are not walked again');
+  assert.ok(checkpoint(saved.env, saved.key).hard.schemaDigest);
+  const refused = async (label, ...args) => assert.equal((await legacy(...args)).out.body.reason, 'pins_moved', label);
+  await refused('another marker', pass => { pass.hard.marker = 'open'; });
+  await refused('another generation', pass => { pass.hard.authorityGeneration -= 2; });
+  await refused('no version move explains the end', pass => { pass.hard.schemaVersion = 105; });
+  for (const sql of ['DROP TRIGGER film_person_authority_no_delete', 'DROP INDEX unrelated_index', 'UPDATE person_record SET person_id=person_id WHERE 0']) {
+    await refused(sql, undefined, numbered(105), {migrations: {...PERSON_SEARCH_MIGRATIONS, 105: personSearchMigrationTargets(sql)}});
+  }
+  // a pass of the current code that ended stays ended
+  const file = copy(v104), {env, passId, key} = await startPass(file);
+  exec(file, numbered(105));
+  rewrite(env, key, pass => { pass.pinsStable = false; });
+  assert.equal((await resume(env, passId)).body.reason, 'pins_moved');
+}
+
+// Every table the operator and the planner read is pinned.
+{
+  const file = copy(base), seen = [];
+  const env = envOf(file, {onQuery: text => { seen.push(text); }, onBatch: statements => { seen.push(...statements.map(item => item.text)); }});
+  await applyAll(env);
+  const clean = await fullPass(env);
+  assert.equal((await open(env, clean.body.passId)).body.marker, 'open');
+  // Any identifier that names a stored table or view counts, however it is joined or quoted.
+  const tables = new Set(rows(file, "SELECT name FROM sqlite_master WHERE type IN ('table','view')").map(item => item.name.toLowerCase()));
+  const named = text => personSearchSqlTokens(text).map(token => token.word ?? token.name).filter(name => tables.has(name));
+  assert.deepEqual(named('SELECT 1 FROM person p, "film_person_credit" c, main . [person_alias] a'), ['person', 'film_person_credit', 'person_alias']);
+  const read = new Set(seen.flatMap(named));
+  // film_person_cas is the write-only table of the batch assertions; schema_contract is the version this pin replaces.
+  for (const other of ['schema_contract', 'film_person_cas']) read.delete(other);
+  assert.deepEqual([...read].filter(table => !PERSON_SEARCH_PINNED_TABLES.includes(table)), []);
+}
+
+// ---- 17. reading SQL: every spelling of a written table; what cannot be read ends a pass; cascades; duplicate numbers ----
+{
+  for (const [sql, table] of [
+    ['DELETE FROM"person";', 'person'], ['INSERT INTO[person_record] (record_id) VALUES (1)', 'person_record'], ['UPDATE`person` SET id=id', 'person'], ['UPDATE OR IGNORE"person" SET id=id', 'person'],
+    ['UPDATE main . person SET id=id', 'person'], ['UPDATE "main"."person" SET id=id', 'person'], ['ALTER TABLE"person" ADD COLUMN x', 'person'], ['DELETE/* c */FROM/**/person', 'person'],
+    ['DELETE -- c\n FROM\n-- d\nperson', 'person'], ['INSERT OR REPLACE INTO person VALUES (1)', 'person'], ["DELETE FROM 'Person'", 'person'], ['REPLACE INTO"person_dimension" VALUES (1)', 'person_dimension'],
+    ['CREATE TABLE IF NOT EXISTS[person] (id)', 'person'], ['ALTER TABLE x RENAME TO"person"', 'person'], ['CREATE INDEX i ON"person"(id)', 'person'],
+    ['CREATE TRIGGER t AFTER INSERT ON x BEGIN DELETE FROM"person"; END', 'person'],
+  ]) {
+    assert.ok(personSearchSqlTargets(sql).targets.includes(table), sql);
+    assert.ok(personSearchMigrationTargets(sql).targets.includes(personSearchTableKey(table)), sql);
+  }
+  assert.deepEqual(personSearchSqlTargets("SELECT 'DELETE FROM person', replace(a,'x','y') -- UPDATE person\n/* DELETE FROM person */").writes, []);
+  assert.deepEqual(personSearchSqlTargets('CREATE TRIGGER t BEFORE UPDATE OF id ON x BEGIN INSERT INTO y VALUES (1) ON CONFLICT(a) DO UPDATE SET a=1; END').writes, ['y']);
+  for (const sql of ["DELETE FROM 'person", 'UPDATE /* open', 'DELETE FROM (person)', 'INSERT INTO ;']) assert.deepEqual(personSearchMigrationTargets(sql), {targets: null, drops: true}, sql);
+  assert.deepEqual(Object.entries(PERSON_SEARCH_MIGRATIONS).filter(([, item]) => !item.targets), [], 'every numbered migration is read');
+
+  const directory = fs.mkdtempSync((process.env.TMPDIR || '/tmp') + '/person-search-migrations-');
+  const write2 = (name, sql) => fs.writeFileSync(directory + '/' + name, sql);
+  write2('0001_a.sql', 'DELETE FROM person'); write2('0001_b.sql', 'DROP INDEX i; DELETE FROM other'); write2('0002_a.sql', "DELETE FROM 'x"); write2('0002_b.sql', 'SELECT 1');
+  const merged = readPersonSearchMigrations(new URL('file://' + directory + '/'));
+  assert.deepEqual([merged[1].targets, merged[1].drops, merged[2].targets], [['person', 'other'].map(personSearchTableKey).sort(), true, null]);
+  fs.rmSync(directory, {recursive: true, force: true});
+
+  const namesOf = async sql => { const file = copy(v104); exec(file, sql); return (await readPersonSearchSchemaPin(d1Standin(file))).names; };
+  const chain = await namesOf('CREATE TABLE grand (id TEXT PRIMARY KEY); CREATE TABLE parent (id TEXT PRIMARY KEY, g TEXT REFERENCES grand(id) ON UPDATE NO ACTION ON DELETE CASCADE);' +
+    'CREATE TABLE late (id TEXT PRIMARY KEY); CREATE TABLE plain (id TEXT PRIMARY KEY);' +
+    'ALTER TABLE person_dimension ADD COLUMN p TEXT REFERENCES parent(id) ON DELETE SET NULL; ALTER TABLE person_record_alias ADD COLUMN l TEXT REFERENCES"late"(id) MATCH FULL ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED;' +
+    'ALTER TABLE person_record ADD COLUMN n TEXT REFERENCES plain(id) ON DELETE NO ACTION');
+  assert.deepEqual(['grand', 'parent', 'late', 'plain'].map(name => chain.has(name)), [true, true, true, false]);
+  // tbl_name keeps the spelling of its statement
+  const cased = copy(v104), pinOf = async () => (await readPersonSearchSchemaPin(d1Standin(cased))).digest;
+  const before = await pinOf();
+  exec(cased, 'CREATE INDEX cased_probe ON PERSON_DIMENSION (updated_at)');
+  assert.notEqual(await pinOf(), before);
+  assert.ok((await namesOf('CREATE TABLE probe (id TEXT); CREATE TRIGGER probe_writes AFTER INSERT ON PROBE BEGIN DELETE FROM"Person_Dimension" WHERE 0; END')).has('probe'));
+}
+
+// ---- 18. a definition that changes between the pins of open_marker and its batch rolls the batch back ----
+for (const sql of ['CREATE TRIGGER probe_late AFTER UPDATE ON person_dimension BEGIN SELECT 1; END', 'DROP INDEX person_record_by_person', 'CREATE TABLE probe (id TEXT); CREATE TRIGGER probe_late AFTER INSERT ON probe BEGIN DELETE FROM person_localization_source; END']) {
+  const file = copy(v104);
+  let armed = false;
+  const env = envOf(file, {onBatch: statements => { if (armed && !/^\s*SELECT/i.test(statements[0].text)) { armed = false; exec(file, sql); } }});
+  const clean = await fullPass(env);
+  const args = await write(env, {mode: 'open_marker', passId: clean.body.passId});
+  armed = true;
+  const out = await run(env, args);
+  assert.deepEqual([out.body.reason, marker(file)], ['pins_moved_since_pass', 'closed'], sql);
+}
+
+// ---- 19. the self-running parity pass (AIR-980) ----
+{
+  const KEY = PERSON_SEARCH_PASS_PREFIX + 'autorun.json';
+  const file = await staged(); let queries = 0;
+  const env = envOf(file, {onQuery: () => { queries += 1; }, onBatch: () => { queries += 1; }});
+  await applyAll(env);
+  const NOON = Date.parse('2026-12-26T12:00:00Z');
+  let at = NOON;
+  const tick = deps => advancePersonSearchAutorun(env, {now: () => at, ...deps});
+  const state = () => JSON.parse(env.BUCKET.objects.get(KEY).body);
+  const start = async extra => run(env, await write(env, {mode: 'start', ...extra}), {now: () => at});
+  const answer = body => ({operator: async () => ({status: body.ok ? 200 : 409, body})});
+
+  // idle: no run, no D1 query, no object
+  queries = 0;
+  assert.equal(await tick(), null);
+  assert.deepEqual([queries, env.BUCKET.objects.has(KEY)], [0, false]);
+  assert.equal((await run(env, {})).body.autorun, undefined);
+  assert.equal((await run(env, {mode: 'start'})).body.reason, 'confirm_required');
+  assert.equal((await start({expectedSchemaVersion: 1})).body.reason, 'schema_version_moved');
+  assert.equal((await start({passId: '00000000-0000-0000-0000-000000000000'})).body.reason, 'pass_unknown');
+
+  // adopts a pass in progress and finishes it, writing nothing to the index
+  const manual = await run(env, {mode: 'parity', limit: 2});
+  assert.equal(manual.body.complete, false);
+  const before = units(file);
+  assert.equal((await start({passId: manual.body.passId})).body.autorun.running, true);
+  assert.equal((await start({})).body.reason, 'autorun_running');
+  queries = 0;
+  await tick();
+  assert.deepEqual([state().running, state().stopped, state().passId, state().progress.gate.ok], [false, 'complete', manual.body.passId, true], JSON.stringify(state()));
+  assert.deepEqual([units(file), marker(file)], [before, 'closed']);
+  const shown = (await run(env, {})).body.autorun;
+  assert.equal(shown.progress.examined, 5);
+  assert.doesNotMatch(JSON.stringify(shown), NAMES);
+  queries = 0;
+  assert.equal(await tick(), null);
+  assert.equal(queries, 0);
+
+  // lease, EPG window, stop during a portion
+  await start({});
+  let release, entered = 0;
+  const slow = {operator: () => { entered += 1; return new Promise(resolve => { release = resolve; }); }};
+  const first = tick(slow);
+  while (!release) await new Promise(resolve => setImmediate(resolve));
+  assert.equal(await tick(slow), null, 'leased');
+  assert.equal(entered, 1);
+  assert.equal((await run(env, {mode: 'stop'})).body.autorun.stopped, 'owner');
+  release({body: {ok: true, complete: false}});
+  await first;
+  assert.deepEqual([state().running, state().stopped], [false, 'owner'], 'the stop stands');
+  assert.equal((await run(env, {mode: 'stop'})).body.already, true);
+  at += PERSON_SEARCH_AUTORUN.leaseMs;
+  await start({});
+  for (const time of ['15:30', '16:00', '17:29']) { at = Date.parse('2026-12-26T' + time + ':00Z'); assert.equal(await tick(slow), null, time); }
+  assert.equal(entered, 1);
+
+  // overload backs off and stops after three in a row; a success resets the count
+  at = NOON + 86400000;
+  const overloaded = answer({ok: false, reason: 'read_failed', failureClass: 'overloaded'});
+  await tick(overloaded);
+  assert.equal(await tick(overloaded), null, 'backing off');
+  at += PERSON_SEARCH_AUTORUN.backoffMs; await tick(answer({ok: true, complete: false}));
+  assert.equal(state().overloads, 0);
+  for (let i = 0; i < 3; i += 1) { at += PERSON_SEARCH_AUTORUN.backoffMs; await tick(overloaded); }
+  assert.deepEqual([state().stopped, state().overloads], ['overloaded', 3]);
+
+  // every other stop is final at once
+  const counts = {examined: 1, missing: 0, stale: 0, extra: 0, unavailable: 0, retiredWithoutRedirect: 0, strays: 0};
+  for (const [deps, reason] of [
+    [answer({ok: true, complete: false, counts: {...counts, stale: 1}}), 'defects'],
+    [answer({ok: false, reason: 'pins_moved'}), 'pins_moved'],
+    [answer({ok: false, reason: 'read_failed', failureClass: 'unknown'}), 'unknown_error'],
+    [{operator: async () => { throw new Error('boom'); }}, 'unknown_error'],
+    [answer({ok: false, reason: 'index_schema_absent'}), 'index_schema_absent'],
+  ]) {
+    at = NOON + 2 * 86400000;
+    assert.equal((await start({})).body.ok, true);
+    await tick(deps);
+    assert.deepEqual([state().running, state().stopped], [false, reason]);
+    assert.equal(await tick(slow), null);
+  }
+  // portions cut off by the platform, and a settle that never converges
+  await start({});
+  env.BUCKET.objects.get(KEY).body = JSON.stringify({...state(), unfinished: PERSON_SEARCH_AUTORUN.unfinishedMax});
+  await tick(slow);
+  assert.equal(state().stopped, 'portion_never_finished');
+  await start({});
+  for (let i = 0; i < PERSON_SEARCH_AUTORUN.movedPortionsMax; i += 1) await tick(answer({ok: true, complete: false, movedSettles: 1}));
+  assert.equal(state().stopped, 'not_converging');
+}
+
+// ---- 20. a writer between the two reads of a page is not a defect; a stored defect is one (AIR-980, real parity) ----
+{
+  const KEY = PERSON_SEARCH_PASS_PREFIX + 'autorun.json';
+  const file = await staged();
+  await applyAll(envOf(file));
+  let armed = false, fired = 0, onTerms = async () => {};
+  const env = envOf(file, {onQuery: async text => { if (armed && text.includes('FROM person_search_term INDEXED BY person_search_term_by_person WHERE person_id IN')) { armed = false; fired += 1; await new Promise(resolve => setTimeout(resolve, 200)); await onTerms(); } }});
+  let at = Date.parse('2026-12-26T09:00:00Z');
+  const tick = () => advancePersonSearchAutorun(env, {now: () => at});
+  const state = () => JSON.parse(env.BUCKET.objects.get(KEY).body);
+  const start = async extra => run(env, await write(env, {mode: 'start', ...extra}), {now: () => at});
+
+  onTerms = () => addAlias(file, H, 'Hong Concurrent');
+  const started = await start({});
+  const passId = started.body.autorun.passId;
+  assert.ok(env.BUCKET.objects.has(PERSON_SEARCH_PASS_PREFIX + passId + '.json'), 'the pass exists before the first portion');
+  armed = true;
+  // one range of two Persons per portion, so the portion with the race does not reach a settle that would heal it
+  const small = () => advancePersonSearchAutorun(env, {now: () => at, operator: (e, a) => personSearchIndexOperator({now: () => at})(e, {...a, limit: 2, pages: 1})});
+  await small();
+  assert.equal(fired, 1);
+  assert.deepEqual([state().running, state().progress.defects.stale, state().progress.pendingRanges > 0], [true, 0, true], JSON.stringify(state()));
+  for (let i = 0; i < 20 && state().running; i += 1) await small();
+  assert.deepEqual([state().stopped, state().passId, state().progress.gate.ok], ['complete', passId, true], JSON.stringify(state()));
+
+  // stop during the first portion: the pass, its progress and the released lease stay
+  onTerms = async () => { await run(env, {mode: 'stop'}, {now: () => at}); };
+  const second = (await start({})).body.autorun.passId;
+  armed = true;
+  await tick();
+  assert.deepEqual([state().running, state().stopped, state().passId, state().leaseUntil, state().unfinished, state().progress.examined], [false, 'owner', second, 0, 0, 5], JSON.stringify(state()));
+  assert.equal((await start({passId: second})).body.ok, true);
+  await tick();
+  assert.equal(state().stopped, 'complete');
+
+  // a first portion that throws keeps the pass id
+  const third = (await start({})).body.autorun.passId;
+  await advancePersonSearchAutorun(env, {now: () => at, operator: async () => { throw new Error('boom'); }});
+  assert.deepEqual([state().stopped, state().passId], ['unknown_error', third]);
+
+  // resume after each stop that leaves the pass clean
+  const stops = {
+    owner: async () => { await run(env, {mode: 'stop'}); },
+    overloaded: async () => { for (let i = 0; i < 3; i += 1) { at += PERSON_SEARCH_AUTORUN.backoffMs; await advancePersonSearchAutorun(env, {now: () => at, operator: async () => ({body: {ok: false, reason: 'authority_unreadable'}})}); } },
+    portion_never_finished: async () => { env.BUCKET.objects.get(KEY).body = JSON.stringify({...state(), unfinished: PERSON_SEARCH_AUTORUN.unfinishedMax}); await tick(); },
+    not_converging: async () => { for (let i = 0; i < PERSON_SEARCH_AUTORUN.movedPortionsMax; i += 1) await advancePersonSearchAutorun(env, {now: () => at, operator: async () => ({body: {ok: true, complete: false, movedSettles: 1}})}); },
+  };
+  for (const [reason, stop] of Object.entries(stops)) {
+    at = Date.parse('2026-12-27T09:00:00Z');
+    assert.equal((await start({passId: third})).body.ok, true, reason);
+    await stop();
+    assert.equal(state().stopped, reason);
+    at = Date.parse('2026-12-27T09:00:00Z');
+    assert.equal((await start({passId: third})).body.ok, true, 'resume after ' + reason);
+    await tick();
+    assert.equal(state().stopped, 'complete', 'resume after ' + reason);
+  }
+
+  // the edges of the EPG window
+  await start({passId: third});
+  for (const [time, runs] of [['15:30:00', false], ['17:29:59', false], ['17:30:00', true]]) {
+    at = Date.parse('2026-12-28T' + time + 'Z');
+    assert.equal(!!await tick(), runs, time);
+  }
+  await start({passId: third});
+  at = Date.parse('2026-12-28T15:29:59Z');
+  assert.ok(await tick(), '15:29:59');
+
+  // a real defect stops, and neither it nor moved pins can be resumed
+  exec(file, `UPDATE person_search_sort SET sort_key='zzz' WHERE person_id=${q(P6)}`);
+  const broken = (await start({})).body.autorun.passId;
+  await tick();
+  assert.deepEqual([state().stopped, state().progress.defects.stale], ['defects', 1]);
+  assert.equal((await start({passId: broken})).body.reason, 'pass_has_defects');
+  await applyAll(env);
+  const moved = (await start({})).body.autorun.passId;
+  exec(file, MOVE_GENERATION);
+  await tick();
+  assert.equal(state().stopped, 'pins_moved');
+  assert.equal((await start({passId: moved})).body.reason, 'pass_pins_moved');
+
+  // a long healthy run with transient re-checks is not stopped; one range that moves under every read is
+  at = Date.parse('2026-12-29T09:00:00Z');
+  const recheck = (examined, pendingRanges) => advancePersonSearchAutorun(env, {now: () => at, operator: async () => ({body: {ok: true, complete: false, movedRanges: 1, movedSettles: 0, pendingRanges, counts: {examined, missing: 0, stale: 0, extra: 0, unavailable: 0, retiredWithoutRedirect: 0, strays: 0}}})});
+  await start({});
+  for (let i = 1; i <= 2 * PERSON_SEARCH_AUTORUN.stalledPortionsMax; i += 1) await recheck(i, 1);
+  assert.deepEqual([state().running, state().stalledPortions, state().movedPortions], [true, 0, 0]);
+  for (let i = 0; i < PERSON_SEARCH_AUTORUN.stalledPortionsMax; i += 1) await recheck(2 * PERSON_SEARCH_AUTORUN.stalledPortionsMax, 1);
+  assert.equal(state().stopped, 'not_converging');
+
+  // a final write that throws loses neither the stop reason nor the counters and back-off
+  const failing = () => {
+    let puts = 0;
+    return {...env, BUCKET: {get: key => env.BUCKET.get(key), put: (key, ...rest) => { if (key === KEY && ++puts === 2) throw new Error('network'); return env.BUCKET.put(key, ...rest); }}};
+  };
+  await start({});
+  await advancePersonSearchAutorun(failing(), {now: () => at, operator: async () => ({body: {ok: false, reason: 'authority_unreadable'}})});
+  assert.deepEqual([state().running, state().overloads, state().notBefore, state().portions, state().leaseUntil, state().unfinished], [true, 1, at + PERSON_SEARCH_AUTORUN.backoffMs, 1, 0, 0]);
+  at += PERSON_SEARCH_AUTORUN.backoffMs;
+  await advancePersonSearchAutorun(failing(), {now: () => at, operator: async () => ({body: {ok: false, reason: 'pins_moved'}})});
+  assert.deepEqual([state().running, state().stopped], [false, 'pins_moved']);
+
+  // a state object that cannot be read or written is logged, never silent
+  const logged = [], log = console.log;
+  console.log = line => logged.push(line);
+  await advancePersonSearchAutorun({...env, BUCKET: {get: async () => { throw new Error('network'); }}});
+  console.log = log;
+  assert.match(logged.join(), /state_unreadable/);
+}
+
+process.stdout.write('person-search-index-operator-pass: ok\n');

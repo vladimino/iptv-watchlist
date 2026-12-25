@@ -167,3 +167,19 @@ The eight scheduled runs of 17 to 24 December started between 10:04 and 11:52 UT
 **Cause.** Growth, not a hang. The file took 194 to 225 s in the four runs before. [#2227](https://github.com/vladimino/iptv-watchlist/pull/2227) (`a76d8c84`, AIR-980) made the test that every mutant runs about twice as long and added 7 mutants (52 to 59). The independent review measured that test alone: about 9 s before, 15 s with the new source and the old cases, 19 to 20 s with both. The larger part is therefore the operator itself: every `readContext` now calls `readPersonSearchSchemaPin`, which reads `sqlite_master` and tokenises trigger SQL again on each closure pass, about 16 ms per call on the SQLite stand-in. For an owner-only operator this is acceptable; the cost on production D1 was not measured. A local run without the limit killed all 59 mutants and none ran longer than 24 s.
 
 **Repair.** The harness is a library with three part files, the pattern of `canonical-producer-driver-mutation`. Each part checks every anchor and the unmutated test first, then runs its third (20, 20 and 19 mutants). Two halves took 115 s and 105 s alone on a local machine, which the review judged too close to the limit beside other heavy files on CI. No mutant was removed and the 300 s limit is unchanged. The full group is run on the branch before merge; the part times are in the pull request.
+
+## The same harness on a slow run (addendum, 25 Dec 2026, afternoon)
+
+**Failure.** Scheduled run [51809675333](https://github.com/vladimino/iptv-watchlist/actions/runs/51809675333) on `fc63d56d` (15:48 UTC): performance and rehearsal green, mutation 44 of 45. `person-search-index-operator-mutation-b.mjs` was stopped at 300 s; the other two parts took 279 s and 247 s. This describes attempt 1. The controller re-ran the mutation job once on the same commit for comparison: attempt 2 passed in 944.1 s of wall time with the parts at 282, 239 and 209 s, so the run now shows success. That is not a green scheduled run for the acceptance of AIR-983.
+
+**Two causes together.** First, the whole mutation group was slower: 1,073.5 s of wall time against 651.7 s that morning, and most mutation files took 1.4 to 1.8 times as long (median about 1.6), files that did not change included. The performance group, on another runner, took 1.07 times as long. A slow shared runner is the likely explanation, not a proven one. Second, [#2239](https://github.com/vladimino/iptv-watchlist/pull/2239) (`dd14aa9e`, AIR-980) added the self-running pass to the test that every mutant runs. That test took 20 s that morning and 27 s now, alone on the same machine type, and the three parts slowed down 1.85 to 2.2 times, more than nearly all other files.
+
+**Repair.** More part files would only move the limit, because every mutant ran the whole growing test. The test is now two core files of about 12 s each: `person-search-index-operator.mjs` (sections 1 to 12) and `person-search-index-operator-pass.mjs` (sections 13 to 20), with the shared scratch world in `tests/support/person-search-operator-fixture.mjs`. All 217 assertion calls are kept. The harness runs first the file that is expected to kill the mutant and the other one only when the first passes, so a mutant still survives only when both pass. Of 60 mutants, 40 die in the first file and 20 in the second.
+
+| Part (alone, same machine) | Before | After |
+| --- | --- | --- |
+| 1 | 85 s | 48 s |
+| 2 | 92 s | 53 s |
+| 3 | 76 s | 52 s |
+
+No mutant was removed and the 300 s limit is unchanged.
