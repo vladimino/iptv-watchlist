@@ -38,7 +38,7 @@ const PARITY_SETTLES_MAX = 2;
 const OPEN_ATTEMPTS = 3;
 // The self-running pass (AIR-980). One portion per cron firing; the lease covers the longest possible cron invocation, so a portion never overlaps another.
 const AUTORUN_KEY = PERSON_SEARCH_PASS_PREFIX + 'autorun.json';
-export const PERSON_SEARCH_AUTORUN = Object.freeze({limit: 50, pages: 5, leaseMs: 15 * 60 * 1000, backoffMs: 30 * 60 * 1000, overloadsMax: 3, unfinishedMax: 3, movedPortionsMax: 40});
+export const PERSON_SEARCH_AUTORUN = Object.freeze({limit: 50, pages: 5, leaseMs: 15 * 60 * 1000, backoffMs: 30 * 60 * 1000, overloadsMax: 3, unfinishedMax: 3, movedPortionsMax: 40, stalledPortionsMax: 40});
 // 15:30 to 17:30 UTC is left to the EPG run.
 const PAUSE_FROM = 15 * 60 + 30, PAUSE_TO = 17 * 60 + 30;
 const DEFECTS = ['missing', 'stale', 'extra', 'unavailable', 'retiredWithoutRedirect', 'strays'];
@@ -272,7 +272,7 @@ async function parity(env, db, context, args, {limit, pages, now, migrations}) {
   // Counted once per pass and kept in the checkpoint: the count reads every Person. The cap leaves about three times headroom in what the settle query can bind, so growth during a pass does not matter.
   pass.minimumLimit ??= Math.ceil(Number((await one(db, 'SELECT COUNT(*) AS n FROM person')).n) / PERSON_SEARCH_PASS_RANGES_MAX);
   if (limit < pass.minimumLimit) return refuse(400, 'parity', 'invalid_limit', {minimumLimit: pass.minimumLimit});
-  let done = 0, rewalked = 0, settles = 0, failure = null;
+  let done = 0, rewalked = 0, settles = 0, movedSettles = 0, failure = null;
   // The one revival: a pass stored before the digest existed, ended by nothing but a version move that is now shown to be unrelated. Its walked ranges are still settled against their fingerprints.
   if (!pass.pinsStable && pass.hard.schemaDigest === undefined && context.schemaVersion > pass.hard.schemaVersion && pinsHold(pass.hard, context, migrations)) pass.pinsStable = true;
   const judge = current => {
@@ -293,6 +293,7 @@ async function parity(env, db, context, args, {limit, pages, now, migrations}) {
         pass.completedAt = new Date(now()).toISOString();
         break;
       }
+      movedSettles += 1;
       rewalked += moved;
       pass.completedAt = null;
       if (done >= pages || settles >= PARITY_SETTLES_MAX) break;
@@ -305,7 +306,7 @@ async function parity(env, db, context, args, {limit, pages, now, migrations}) {
   if (!pass.pinsStable) pass.completedAt = null;
   const saved = await env.BUCKET.put(passKey(passId), JSON.stringify(pass), {httpMetadata: {contentType: 'application/json'}, onlyIf: etag ? {etagMatches: etag} : {etagDoesNotMatch: '*'}});
   if (!saved) return refuse(409, 'parity', 'pass_changed_concurrently', {passId});
-  const view = {...passView(passId, pass), pages: done, movedRanges: rewalked};
+  const view = {...passView(passId, pass), pages: done, movedRanges: rewalked, movedSettles};
   if (!pass.pinsStable) return refuse(409, 'parity', 'pins_moved', view);
   if (failure) { log({mode: 'parity', outcome: 'read_failed', failureClass: failure}); return refuse(503, 'parity', 'read_failed', {...view, failureClass: failure}); }
   return reply(200, {ok: true, mode: 'parity', ...view, gate: view.complete ? personSearchPassVerdict(pass) : null, expect: expectOf(context)});
@@ -385,13 +386,14 @@ async function saveAutorun(env, state, etag) {
     return null;
   }
 }
-// The object changed under a portion (a `stop`, or a `stop` and a new `start`): the owner's fields stand; the lease of this portion is released and its progress kept.
-async function releaseAutorun(env, claimed, next) {
+// The final write of a portion did not land. Untouched since the claim (the write threw): the whole result is written again, stop reason, counters and back-off included. Changed (a `stop`, or a `stop`
+// and a new `start`): the owner's fields stand; the lease of this portion is released and its progress kept.
+async function releaseAutorun(env, claimed, claimEtag, next) {
   for (let attempt = 0; attempt < 3; attempt += 1) {
     const stored = await readAutorun(env);
     if (!stored || stored.state.leaseUntil !== claimed.leaseUntil) return;
     const own = stored.state.passId === next.passId ? {progress: next.progress, portions: next.portions, updatedAt: next.updatedAt} : {};
-    if (await saveAutorun(env, {...stored.state, ...own, leaseUntil: 0, unfinished: 0}, stored.etag)) return;
+    if (await saveAutorun(env, stored.etag === claimEtag ? next : {...stored.state, ...own, leaseUntil: 0, unfinished: 0}, stored.etag)) return;
   }
 }
 // What `status` shows: the lease and the request id stay inside.
@@ -414,7 +416,7 @@ async function startAutorun(env, context, args, {now}) {
   const passId = args.passId ?? crypto.randomUUID();
   if (args.passId === undefined && !await env.BUCKET.put(passKey(passId), JSON.stringify(newPass(context)), {httpMetadata: {contentType: 'application/json'}, onlyIf: {etagDoesNotMatch: '*'}})) return refuse(409, mode, 'pass_changed_concurrently', {writes: 0});
   const state = {running: true, stopped: null, passId, requestId: args.requestId, startedAt: new Date(now()).toISOString(), updatedAt: null,
-    portions: 0, overloads: 0, unfinished: 0, movedPortions: 0, notBefore: 0, leaseUntil: stored?.state.leaseUntil ?? 0, progress: null};
+    portions: 0, overloads: 0, unfinished: 0, movedPortions: 0, stalledPortions: 0, notBefore: 0, leaseUntil: stored?.state.leaseUntil ?? 0, progress: null};
   if (!await writeAutorun(env, state, stored?.etag)) return refuse(409, mode, 'autorun_changed_concurrently', {writes: 0});
   log({mode, requestId: args.requestId, outcome: 'started'});
   return reply(200, {ok: true, mode, autorun: autorunView(state), writes: 1});
@@ -451,8 +453,13 @@ function afterPortion(state, {body}, at) {
   }
   next.overloads = 0;
   if (body.complete) return stop(body.gate.ok ? 'complete' : 'gate_refused');
-  if (body.movedRanges) next.movedPortions = state.movedPortions + 1;
-  return next.movedPortions >= PERSON_SEARCH_AUTORUN.movedPortionsMax ? stop('not_converging') : next;
+  // Two bounds that a long healthy walk does not reach. A settle comes only after the whole walk, so portions whose settle still found movement are counted over the run (each reads the whole catalog).
+  if (body.movedSettles) next.movedPortions = state.movedPortions + 1;
+  // A range that moves under every read is never accepted and blocks the walk: portions in a row that re-checked and got nowhere.
+  const before = state.progress;
+  const stalled = body.movedRanges && !body.movedSettles && before && body.counts.examined <= before.examined && body.pendingRanges >= before.pendingRanges;
+  next.stalledPortions = stalled ? state.stalledPortions + 1 : 0;
+  return next.movedPortions >= PERSON_SEARCH_AUTORUN.movedPortionsMax || next.stalledPortions >= PERSON_SEARCH_AUTORUN.stalledPortionsMax ? stop('not_converging') : next;
 }
 
 // One cron firing: at most one parity portion. With no run it is one R2 read and nothing else. It calls no other mode, so it never writes the index or the marker.
@@ -481,7 +488,7 @@ export async function advancePersonSearchAutorun(env, {now = () => Date.now(), o
     answer = {body: {ok: false, reason: 'unhandled', failureClass: personSearchFailureClass(error)}};
   }
   const next = {...afterPortion(state, answer, now()), leaseUntil: 0};
-  if (!await saveAutorun(env, next, claim.etag)) await releaseAutorun(env, claimed, next).catch(error => log({mode: 'autorun', outcome: 'state_unreadable', failureClass: personSearchFailureClass(error)}));
+  if (!await saveAutorun(env, next, claim.etag)) await releaseAutorun(env, claimed, claim.etag, next).catch(error => log({mode: 'autorun', outcome: 'state_unreadable', failureClass: personSearchFailureClass(error)}));
   log({mode: 'autorun', portions: next.portions, outcome: next.stopped ?? (answer.body.ok ? 'advanced' : 'retry_later')});
   return next;
 }

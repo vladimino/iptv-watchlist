@@ -794,7 +794,7 @@ for (const sql of ['CREATE TRIGGER probe_late AFTER UPDATE ON person_dimension B
   await tick(slow);
   assert.equal(state().stopped, 'portion_never_finished');
   await start({});
-  for (let i = 0; i < PERSON_SEARCH_AUTORUN.movedPortionsMax; i += 1) await tick(answer({ok: true, complete: false, movedRanges: 1}));
+  for (let i = 0; i < PERSON_SEARCH_AUTORUN.movedPortionsMax; i += 1) await tick(answer({ok: true, complete: false, movedSettles: 1}));
   assert.equal(state().stopped, 'not_converging');
 }
 
@@ -819,7 +819,7 @@ for (const sql of ['CREATE TRIGGER probe_late AFTER UPDATE ON person_dimension B
   const small = () => advancePersonSearchAutorun(env, {now: () => at, operator: (e, a) => personSearchIndexOperator({now: () => at})(e, {...a, limit: 2, pages: 1})});
   await small();
   assert.equal(fired, 1);
-  assert.deepEqual([state().running, state().progress.defects.stale, state().movedPortions], [true, 0, 1], JSON.stringify(state()));
+  assert.deepEqual([state().running, state().progress.defects.stale, state().progress.pendingRanges > 0], [true, 0, true], JSON.stringify(state()));
   for (let i = 0; i < 20 && state().running; i += 1) await small();
   assert.deepEqual([state().stopped, state().passId, state().progress.gate.ok], ['complete', passId, true], JSON.stringify(state()));
 
@@ -843,7 +843,7 @@ for (const sql of ['CREATE TRIGGER probe_late AFTER UPDATE ON person_dimension B
     owner: async () => { await run(env, {mode: 'stop'}); },
     overloaded: async () => { for (let i = 0; i < 3; i += 1) { at += PERSON_SEARCH_AUTORUN.backoffMs; await advancePersonSearchAutorun(env, {now: () => at, operator: async () => ({body: {ok: false, reason: 'authority_unreadable'}})}); } },
     portion_never_finished: async () => { env.BUCKET.objects.get(KEY).body = JSON.stringify({...state(), unfinished: PERSON_SEARCH_AUTORUN.unfinishedMax}); await tick(); },
-    not_converging: async () => { for (let i = 0; i < PERSON_SEARCH_AUTORUN.movedPortionsMax; i += 1) await advancePersonSearchAutorun(env, {now: () => at, operator: async () => ({body: {ok: true, complete: false, movedRanges: 1}})}); },
+    not_converging: async () => { for (let i = 0; i < PERSON_SEARCH_AUTORUN.movedPortionsMax; i += 1) await advancePersonSearchAutorun(env, {now: () => at, operator: async () => ({body: {ok: true, complete: false, movedSettles: 1}})}); },
   };
   for (const [reason, stop] of Object.entries(stops)) {
     at = Date.parse('2026-12-27T09:00:00Z');
@@ -878,6 +878,27 @@ for (const sql of ['CREATE TRIGGER probe_late AFTER UPDATE ON person_dimension B
   await tick();
   assert.equal(state().stopped, 'pins_moved');
   assert.equal((await start({passId: moved})).body.reason, 'pass_pins_moved');
+
+  // a long healthy run with transient re-checks is not stopped; one range that moves under every read is
+  at = Date.parse('2026-12-29T09:00:00Z');
+  const recheck = (examined, pendingRanges) => advancePersonSearchAutorun(env, {now: () => at, operator: async () => ({body: {ok: true, complete: false, movedRanges: 1, movedSettles: 0, pendingRanges, counts: {examined, missing: 0, stale: 0, extra: 0, unavailable: 0, retiredWithoutRedirect: 0, strays: 0}}})});
+  await start({});
+  for (let i = 1; i <= 2 * PERSON_SEARCH_AUTORUN.stalledPortionsMax; i += 1) await recheck(i, 1);
+  assert.deepEqual([state().running, state().stalledPortions, state().movedPortions], [true, 0, 0]);
+  for (let i = 0; i < PERSON_SEARCH_AUTORUN.stalledPortionsMax; i += 1) await recheck(2 * PERSON_SEARCH_AUTORUN.stalledPortionsMax, 1);
+  assert.equal(state().stopped, 'not_converging');
+
+  // a final write that throws loses neither the stop reason nor the counters and back-off
+  const failing = () => {
+    let puts = 0;
+    return {...env, BUCKET: {get: key => env.BUCKET.get(key), put: (key, ...rest) => { if (key === KEY && ++puts === 2) throw new Error('network'); return env.BUCKET.put(key, ...rest); }}};
+  };
+  await start({});
+  await advancePersonSearchAutorun(failing(), {now: () => at, operator: async () => ({body: {ok: false, reason: 'authority_unreadable'}})});
+  assert.deepEqual([state().running, state().overloads, state().notBefore, state().portions, state().leaseUntil, state().unfinished], [true, 1, at + PERSON_SEARCH_AUTORUN.backoffMs, 1, 0, 0]);
+  at += PERSON_SEARCH_AUTORUN.backoffMs;
+  await advancePersonSearchAutorun(failing(), {now: () => at, operator: async () => ({body: {ok: false, reason: 'pins_moved'}})});
+  assert.deepEqual([state().running, state().stopped], [false, 'pins_moved']);
 
   // a state object that cannot be read or written is logged, never silent
   const logged = [], log = console.log;

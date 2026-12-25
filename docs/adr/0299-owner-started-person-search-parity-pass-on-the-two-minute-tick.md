@@ -5,7 +5,7 @@
 **Recorded at:** 2026-12-25  
 **Approval source:** [Product Owner decision in chat, 2026-12-25, relayed on PR 2239](https://github.com/vladimino/iptv-watchlist/pull/2239#issuecomment-8061194975)  
 **Related work:** [AIR-980](https://trello.com/c/hWC41MdJ), [PR #2239](https://github.com/vladimino/iptv-watchlist/pull/2239)  
-**Supersedes:** None. It qualifies [ADR 0174](0174-discovery-only-fast-recovery-cron.md) and [ADR 0259](0259-catalog-enrichment-fast-recovery-on-the-existing-two-minute-tick.md) (a further participant of the two-minute firing), [ADR 0238](0238-canonical-producer-fast-recovery-on-the-existing-tick-and-unbounded-epoch-identity.md) decision 6 (the shared invocation budget) and [ADR 0270](0270-canonical-person-search-detail-and-owner-editor-in-admin.md) decision 9 (one owner GO covers one started run).  
+**Supersedes:** None. It qualifies [ADR 0174](0174-discovery-only-fast-recovery-cron.md) and [ADR 0259](0259-catalog-enrichment-fast-recovery-on-the-existing-two-minute-tick.md) (a further participant of the two-minute firing), [ADR 0238](0238-canonical-producer-fast-recovery-on-the-existing-tick-and-unbounded-epoch-identity.md) section 6.1 (the shared invocation budget) and [ADR 0270](0270-canonical-person-search-detail-and-owner-editor-in-admin.md) decision 9 (one owner GO covers one started run).  
 **Superseded by:** None
 
 ## Context
@@ -23,7 +23,7 @@ One owner `start` call (`confirmGo` and the expect pins) lets the existing `1-59
 
 ## Consequences
 
-An idle firing costs one R2 read. A running one adds D1 reads and CPU to the shared invocation; independent promises isolate exceptions only (ADR 0238 6.1). Offline, through the bundled Worker with all three other participants eligible (`tests/canonical-producer-combined-tick.mjs`): a portion of 5 pages with its settle gave a firing of 93 D1 statements and 13 R2 operations in total, and the dearest shape measured (settle, 4 moved ranges, settle) 69 and 13 with the others mostly idle, both under the 1000 queries of one invocation. Production CPU time, rows read per portion and behaviour against production D1 latency are not measured.
+An idle firing costs one R2 read. A running one adds D1 reads and CPU to the shared invocation; independent promises isolate exceptions only (ADR 0238 6.1). Offline, through the bundled Worker with all three other participants eligible (`tests/canonical-producer-combined-tick.mjs`): a portion of 5 pages with its settle gave a firing of 93 D1 statements and 13 R2 operations in total, and the dearest shape measured (settle, 4 moved ranges, settle) 69 and 13 with the others mostly idle, both far under the 10,000 D1 queries of one invocation on Workers Paid ([D1 limits](https://developers.cloudflare.com/d1/platform/limits/), read 2026-12-25). Production CPU time, rows read per portion and behaviour against production D1 latency are not measured.
 
 ## Recovery and migration boundary
 

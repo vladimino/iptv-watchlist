@@ -213,7 +213,7 @@ const seedDiscovery=async w=>{
   const entry=note(label,w,run);
   const autorun=(await call({})).autorun;
   assert.deepEqual([autorun.stopped,autorun.portions,autorun.progress.examined,autorun.progress.gate.ok],['complete',1,250,true],JSON.stringify(autorun));
-  assert.ok(entry.d1Statements+entry.r2Operations<1000,label+': under the 1000 D1 queries of one invocation');
+  assert.ok(entry.d1Statements+entry.r2Operations<1000,label+': well under the 10,000 D1 queries of one invocation');
   return started.autorun.passId;
  };
  await stopDue(w);
