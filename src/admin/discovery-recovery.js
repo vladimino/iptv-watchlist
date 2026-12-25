@@ -1109,9 +1109,11 @@ async function adminIsFilmRoute(request,env,url){
   if(!!previous?.ownerIsFilm===body.isFilm)return json({...read.body,changed:false});
   if(read.stored.decisionHash!==body.expectedDecisionHash)return drRefused('record_changed',409);
   if(previous?.status==='verified')return drRefused('not_eligible',409,{reason:'already_resolved'});
+  // Only a row the rules screen can be marked: the write resets attempts and a terminal state, which an undo does not bring back.
+  if(body.isFilm&&!read.body.ruleReason&&!read.body.storedReason)return drRefused('not_eligible',409,{reason:'not_screened'});
   const at=new Date().toISOString(),carried=ownerMarkerCarry(previous);
   delete carried.ownerIsFilm;
-  // A fresh, immediately actionable decision either way: the next chunk searches it, or screens it again after an undo.
+  // A fresh, immediately actionable decision either way: a chunk searches it once it is in the current window, or screens it again after an undo.
   const next={status:'needs_verification',attempts:0,checkedAt:at,...carried,...(body.isFilm?{ownerIsFilm:{at}}:{})};
   const wrote=await DiscoveryAuthority.writeDecisionDelta(env,{[key]:{previous,next}},{lease,writer:'owner_is_film'});
   if(!wrote.written.includes(key))return drRefused('record_changed',409);
