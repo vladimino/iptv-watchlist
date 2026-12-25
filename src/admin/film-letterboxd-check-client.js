@@ -13,11 +13,17 @@ const ADMIN_FILM_CHECK_UNCHANGED={
  target_has_code:'Letterboxd указывает на фильм, к которому уже привязана другая запись Letterboxd. Ничего не изменили.',
 };
 const adminStars=rating=>'★'.repeat(Math.floor(rating))+(rating%1?'½':'');
-// What moved, in the words of the card: the rating, else the views; a code without marks moves alone.
+// What moved, in the words of the card: the rating only when it really is the right Film's now, else the views; a code without marks moves alone.
 function adminFilmCheckMoved(moved){
- if(moved&&moved.rating!=null)return 'Твоя оценка '+adminStars(moved.rating)+(moved.watched||moved.viewings?' и просмотр':'')+' теперь у фильма';
+ if(moved&&moved.rating!=null&&moved.kept==null)return 'Твоя оценка '+adminStars(moved.rating)+(moved.watched||moved.viewings?' и просмотр':'')+' теперь у фильма';
  if(moved&&(moved.watched||moved.viewings))return 'Твой просмотр теперь у фильма';
  return 'Запись Letterboxd теперь у фильма';
+}
+// Both Films had a rating: which one stayed. The other is kept and «Вернуть как было» returns it.
+function adminFilmCheckConflict(moved){
+ if(moved&&moved.kept!=null)return ` У него уже есть более новая оценка ${adminStars(moved.kept)} — она осталась. Оценку ${adminStars(moved.rating)} сохранили: «Вернуть как было» вернёт её.`;
+ if(moved&&moved.replaced!=null)return ` Его прежнюю, более старую оценку ${adminStars(moved.replaced)} отложили: «Вернуть как было» вернёт её.`;
+ return '';
 }
 // `view` is the read of the card or the answer of a press.
 function adminFilmCheckMarkup(view,busy){
@@ -25,7 +31,7 @@ function adminFilmCheckMarkup(view,busy){
  if(view.state==='moved'){
   const to=view.to;
   const problem=view.result==='error'?'<p class="pc-error" role="alert">Не получилось. Попробуй ещё раз.</p>':view.reason?`<p class="pc-error" role="alert">${adminEscape(ADMIN_FILM_CHECK_UNCHANGED[view.reason]||'Вернуть не получилось. Ничего не изменили.')}</p>`:'';
-  return `<p class="pc-ok" role="status">Исправили. ${adminFilmCheckMoved(view.moved)} «${adminEscape(to.title)}»${to.year?' ('+adminEscape(to.year)+')':''}.</p><div class="pc-check-actions">${button('open','Открыть')}${button('undo','Вернуть как было',true)}</div>${problem}`;
+  return `<p class="pc-ok" role="status">Исправили. ${adminFilmCheckMoved(view.moved)} «${adminEscape(to.title)}»${to.year?' ('+adminEscape(to.year)+')':''}.${adminFilmCheckConflict(view.moved)}</p><div class="pc-check-actions">${button('open','Открыть')}${button('undo','Вернуть как было',true)}</div>${problem}`;
  }
  if(view.state!=='available')return '';
  let answer='';

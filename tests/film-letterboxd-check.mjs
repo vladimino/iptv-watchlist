@@ -59,6 +59,7 @@ const factSql = (table, id, kind, value, key, source = 'letterboxd_films_list', 
   ? `INSERT INTO personal_fact (film_id,kind,value,observed_at,source,source_key,observation_id,rev,updated_at) VALUES ('${id}','${kind}',${value},'${at}','${source}','${key}','${hex([id, kind, key, at].join())}',1,'${at}');`
   : `INSERT INTO personal_floor (film_id,kind,value,observed_at,source,source_key,observation_id,updated_at) VALUES ('${id}','${kind}',${value},'${at}','${source}','${key}','${hex(['floor', id, kind, key, at].join())}','${at}');`;
 const viewingSql = (id, key, lid) => `INSERT INTO personal_viewing (film_id,viewing_key,key_basis,viewing_id,watched_date,viewings,viewings_certain,ratings_at_entry_json,rewatch,identity_lid,aliases_json,changes_json,first_observed_at,observed_at,page,rev,updated_at) VALUES ('${id}','${key}','viewing_id','${key}','2026-01-02',1,1,'[null]','false','${lid}','[]','[]','${STAMP}','${STAMP}',1,1,'${STAMP}');`;
+const history = (id, film, value, source, observation, at) => `INSERT INTO personal_rating_history (event_id,origin_film_id,film_id,entry_kind,occurrence,recorded_at,value,observed_at,source,observation_id,prev_present) VALUES ('${id}','${film}','${film}','first_observed',0,'${at}',${value},'${at}','${source}','${observation}',0);`;
 function world(extra = '') {
   const file = path.join(root, 'w' + Math.random().toString(36).slice(2) + '.sqlite');
   migratedCopy(file);
@@ -106,7 +107,7 @@ const later = () => ({...options, now: () => '2026-12-25T11:00:00.000Z'});
   const w = world(filmSql('film:b', 200) + factSql('fact', 'film:b', 'watched', 1, 'tmdb:200', 'owner', '2027-01-01T00:00:00.000Z')); page('abcd', 200);
   const before = w.state();
   const out = await check.checkLetterboxdFilm(w.env, 'film:a', options);
-  assert.equal(out.result, 'fixed'); assert.equal(out.to.filmId, 'film:b'); assert.deepEqual(out.moved, {rating: 4, watched: true, viewings: 1});
+  assert.equal(out.result, 'fixed'); assert.equal(out.to.filmId, 'film:b'); assert.deepEqual(out.moved, {rating: 4, watched: true, viewings: 1, kept: null, replaced: null});
   const after = w.state();
   assert.deepEqual(after.claims.map(c => c.film_id), ['film:b']);
   assert.deepEqual(after.facts.map(f => [f.film_id, f.kind, f.source_key]), [['film:b', 'rating', 'letterboxd:abcd'], ['film:b', 'watched', 'tmdb:200']]);
@@ -129,11 +130,24 @@ const later = () => ({...options, now: () => '2026-12-25T11:00:00.000Z'});
 // The right film already holds its own newer rating: that one stays, the moved one is kept aside, and both return on undo.
 {
   const w = world(filmSql('film:b', 200) + factSql('fact', 'film:b', 'rating', 2, 'letterboxd_export:' + hex('other'), 'letterboxd_export', '2026-12-20T00:00:00.000Z')); page('abcd', 200);
+  // the right film's own history of that export rating: it was there before the move and never leaves it
+  w.sql(history('hB', 'film:b', 2, 'letterboxd_export', w.state().facts.find(f => f.film_id === 'film:b').observation_id, '2026-12-20T00:00:00.000Z'));
   const before = w.state();
-  assert.equal((await check.checkLetterboxdFilm(w.env, 'film:a', options)).result, 'fixed');
+  const out = await check.checkLetterboxdFilm(w.env, 'film:a', options);
+  assert.equal(out.result, 'fixed');
+  assert.deepEqual([out.moved.rating, out.moved.kept, out.moved.replaced], [4, 2, null]);
   assert.deepEqual(w.state().facts.filter(f => f.kind === 'rating').map(f => [f.film_id, f.value]), [['film:b', 2]]);
+  // a later read of the code writes on B, then is superseded: its event goes back with the undo
+  w.sql(history('hLater', 'film:b', 3, 'letterboxd_films_list', hex('later read'), '2026-12-25T10:30:00.000Z'));
   assert.equal((await check.undoLetterboxdCheck(w.env, 'film:a', later())).result, 'restored');
   assert.deepEqual(w.state().facts, before.facts);
+  assert.deepEqual(w.state().history, [{event_id: 'h1', film_id: 'film:a'}, {event_id: 'hB', film_id: 'film:b'}, {event_id: 'hLater', film_id: 'film:a'}]);
+}
+// The right film's older rating is set aside, and the answer says so.
+{
+  const w = world(filmSql('film:b', 200) + factSql('fact', 'film:b', 'rating', 2, 'tmdb:200', 'owner', '2026-11-01T00:00:00.000Z')); page('abcd', 200);
+  const out = await check.checkLetterboxdFilm(w.env, 'film:a', options);
+  assert.deepEqual([out.moved.rating, out.moved.kept, out.moved.replaced], [4, null, 2]);
 }
 // The right film is not in the catalog yet: it is admitted, then the marks move. The receiving film already holding another code is refused.
 {

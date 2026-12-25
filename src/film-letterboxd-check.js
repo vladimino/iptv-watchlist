@@ -62,7 +62,7 @@ export async function readLetterboxdCheck(env,filmId){
  if(!FILM_ID.test(String(filmId)))throw failed('film_person_invalid');
  const db=database(env);
  const moved=await one(db,MOVED_SQL,[RECHECK_SOURCE,filmId]);
- if(moved){
+ if(moved&&!(await one(db,"SELECT 1 AS x FROM film_external_id WHERE film_id=? AND scheme='letterboxd'",[filmId]))){
   const recheck=parse(moved.provenance_json)?.recheck;
   return {state:'moved',lid:String(moved.value),to:await filmLabel(env,db,moved.film_id,recheck?.year??null),moved:recheck?.marks??null};
  }
@@ -75,7 +75,7 @@ async function readSide(db,filmId){
  const [facts,floors,history,viewings,lineage,observations]=await Promise.all([
   many(db,'SELECT '+FACT_COLUMNS+' FROM personal_fact WHERE film_id=?',[filmId]),
   many(db,'SELECT '+FLOOR_COLUMNS+' FROM personal_floor WHERE film_id=?',[filmId]),
-  many(db,'SELECT event_id,source,observation_id FROM personal_rating_history WHERE film_id=?',[filmId]),
+  many(db,'SELECT event_id,source,observation_id,recorded_at FROM personal_rating_history WHERE film_id=?',[filmId]),
   many(db,'SELECT '+VIEWING_COLUMNS+' FROM personal_viewing WHERE film_id=?',[filmId]),
   many(db,'SELECT legacy_key FROM personal_lineage WHERE film_id=?',[filmId]),
   many(db,'SELECT '+OBSERVATION_KEY+" AS item_key,source_key FROM personal_source_observation WHERE film_id=? AND status IN ('attributed','duplicate')",[filmId])]);
@@ -117,7 +117,9 @@ async function personalMove(db,{from,to,lid,reassignmentId,undo,at}){
  const aside=undo?(await many(db,'SELECT item_kind,film_id,row_json FROM personal_displaced WHERE reassignment_id=?',[undo])).map(item=>({kind:item.item_kind,filmId:item.film_id,row:parse(item.row_json)})).filter(item=>item.row):[];
  const inLedger=(kind,key)=>ledger.some(item=>item.item_kind===kind&&item.item_key===key);
  const selected=(table,row)=>undo?row.source!=='owner'&&(row.source_key==='letterboxd:'+lid||inLedger(table,row.kind)&&factOfCode(row,lid)):factOfCode(row,lid);
- const moved={rating:null,watched:false,viewings:0};
+ const movedAt=undo?(await one(db,'SELECT created_at FROM personal_reassignment WHERE reassignment_id=?',[undo]))?.created_at:null;
+ // What arrived, for the card: `kept` is the right Film's own newer rating that stayed, `replaced` its older one that was set aside.
+ const moved={rating:null,watched:false,viewings:0,kept:null,replaced:null};
  const statements=[...guardStatements(marker,[source,target]),
   ['INSERT INTO personal_reassignment (reassignment_id,kind,from_film_id,to_film_id,reverses,state,created_at) VALUES (?,?,?,?,?,?,?)',[reassignmentId,undo?'split':'merge',from,to,undo??null,'applied',at]]];
  const item=(kind,key)=>statements.push(['INSERT INTO personal_reassignment_item (reassignment_id,item_kind,item_key,moved_rev,snapshot_json) VALUES (?,?,?,NULL,NULL)',[reassignmentId,kind,key]]);
@@ -135,7 +137,13 @@ async function personalMove(db,{from,to,lid,reassignmentId,undo,at}){
   if(going){
    // The ledger names a mark only when it really arrived: «Вернуть как было» never takes the right Film's own one.
    if(!held||toRow.observation_id!==held.observation_id)item(table,kind);
-   if(table==='fact'){if(kind==='rating')moved.rating=going.value==null?null:Number(going.value);else moved.watched=Number(going.value)===1;}
+   if(table==='fact'){
+    if(kind==='watched')moved.watched=Number(going.value)===1;
+    else{
+     moved.rating=going.value==null?null:Number(going.value);
+     if(held&&held.value!=null&&Number(held.value)!==moved.rating)moved[toRow.observation_id===held.observation_id?'kept':'replaced']=Number(held.value);
+    }
+   }
    // Both Films held this mark: the one that did not stay is kept for «Вернуть как было», under the Film it belonged to.
    if(held)if(toRow.observation_id===held.observation_id)setAside(table,kind,from,going);else setAside(table,kind,to,held);
   }
@@ -179,9 +187,11 @@ async function personalMove(db,{from,to,lid,reassignmentId,undo,at}){
 
  // History, lineage and source observations: the ledger item first, then the holder change the schema trigger checks against it.
  const kept=new Set(source.facts.concat(source.floors).filter(row=>!factOfCode(row,lid)).map(row=>row.observation_id));
- const goingIds=new Set(source.facts.concat(source.floors).filter(row=>factOfCode(row,lid)).map(row=>row.observation_id));
+ // Back: only the events the move named, and those recorded after it under the code. What the right Film held before the move stays, also when it came by an export.
+ const goingIds=new Set([...source.facts.filter(row=>selected('fact',row)),...source.floors.filter(row=>selected('floor',row))].map(row=>row.observation_id));
+ const since=row=>String(row.recorded_at)>String(movedAt)&&(goingIds.has(row.observation_id)||String(row.source).startsWith('letterboxd')&&row.source!=='letterboxd_export'&&!kept.has(row.observation_id));
  const sets=[
-  ['history','personal_rating_history','event_id',source.history.filter(row=>undo?inLedger('history',row.event_id)||goingIds.has(row.observation_id):String(row.source).startsWith('letterboxd')&&!kept.has(row.observation_id)).map(row=>row.event_id)],
+  ['history','personal_rating_history','event_id',source.history.filter(row=>undo?inLedger('history',row.event_id)||since(row):String(row.source).startsWith('letterboxd')&&!kept.has(row.observation_id)).map(row=>row.event_id)],
   ['lineage','personal_lineage','legacy_key',source.lineage.filter(row=>row.legacy_key==='lb-'+lid).map(row=>row.legacy_key)],
   ['source_observation','personal_source_observation',OBSERVATION_KEY,source.observations.filter(row=>row.source_key==='letterboxd:'+lid||(undo?inLedger('source_observation',row.item_key):row.source_key.startsWith('letterboxd_export:'))).map(row=>row.item_key)]];
  for(const [kind,table,key,list] of sets){

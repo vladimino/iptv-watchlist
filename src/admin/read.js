@@ -634,6 +634,15 @@ async function adminLiveOverview(env,url){
   return adminError('storage_unavailable',503);
  }
 }
+async function adminLivePersonDuplicates(env){
+ if(!adminLiveLoaded())return adminError('storage_unavailable',503);
+ try{return json({contract:'admin-person-duplicates/1',...await AdminLiveReader.readAdminLivePersonDuplicates(env)});}
+ catch(error){
+  const refused=adminStorageRefusal(error);if(refused)return refused;
+  if(error?.code==='programme_unavailable')return adminError('programme_unavailable',503);
+  return adminError('storage_unavailable',503);
+ }
+}
 async function adminReadRoute(request,env,url){
  if(request.method!=='GET')return adminError('method_not_allowed',405);
  const rest=url.pathname.slice('/api/admin/'.length);
@@ -663,6 +672,8 @@ async function adminReadRoute(request,env,url){
  // ADR 0273 (AIR-1025): so are the Person queues and the overview. `people` without a queue and `people/<id>` stay on the snapshot until slice S9.
  if(rest==='people'&&url.searchParams.has('queue'))return adminLivePersonQueue(env,url);
  if(rest==='overview')return adminLiveOverview(env,url);
+ // AIR-1113: the duplicate candidates, computed on read. Matched before `people/<id>`.
+ if(rest==='people/duplicates')return adminLivePersonDuplicates(env);
  let kind=null,id=null;
  if(rest==='people')kind='person';
  else if(rest.startsWith('films/')){kind='film';id=rest.slice('films/'.length);}
