@@ -301,8 +301,10 @@ scripted=null;
 const unrecorded=(events,notes=['rating_history_starts_after_current_value'])=>()=>respondPartial({status:'present',current:{prediction:{status:'absent',values:[]},rating:{status:'present',values:[{value:4.5,provenance:{observationId:'x',observedAt:'2026-12-24T18:55:00.000Z'}}]}},events,page:{nextCursor:null},notes});
 const rewatch={type:'diary_viewing',at:'2026-12-24',atPrecision:'day',watchedDate:'2026-12-24',viewings:1,viewingsCertain:true,rewatch:true,ratingAtEntry:4.5,identity:'w'};
 scripted=unrecorded([rewatch]);await open('dia');
-assert.match(text(),/Пересмотр.*дата неизвестна.*Оценка 4\.5 сейчас поставлена до начала истории оценок/);assert.doesNotMatch(text(),/18:55|19:55/);
+assert.match(text(),/Пересмотр.*4\.5 сейчас.*дата неизвестна.*Оценка 4\.5 поставлена до начала истории оценок/,'the newest rated viewing with the current value is the current one');assert.doesNotMatch(text(),/18:55|19:55/);
 scripted=unrecorded([rewatch],[]);await open('dia');assert.doesNotMatch(text(),/поставлена до начала/,'without the gap note nothing is added');
+scripted=unrecorded([{...rewatch,ratingAtEntry:4}]);await open('dia');assert.match(text(),/Оценка 4\.5 сейчас поставлена до начала/,'a viewing with another value leaves the current mark on the undated row');
+for(const later of [{...rewatch,at:'2026-12-25',watchedDate:'2026-12-25',viewings:2,ratingAtEntry:null,ratingsAtEntry:[3,4],identity:'two'},{...rewatch,ratingAtEntry:3,identity:'same-day'}]){scripted=unrecorded([rewatch,later]);await open('dia');assert.match(text(),/Оценка 4\.5 сейчас поставлена до начала/,later.identity);}
 const legacy=after=>({type:'legacy_rating',at:'2026-08-01T00:00:00.000Z',observedAt:'2026-08-01T00:00:00.000Z',before:3,after,identity:'l'});
 scripted=unrecorded([legacy(3.5)]);await open('dia');assert.match(text(),/поставлена до начала/,'a legacy entry with another value does not stand for the current rating');
 for(const event of [legacy(4.5),{type:'rating',kind:'changed',value:4,previous:{value:5},source:'owner',at:'2026-09-01T00:00:00.000Z',observationId:'a',identity:'dated'}]){scripted=unrecorded([event]);await open('dia');assert.doesNotMatch(text(),/поставлена до начала/,event.type);}
