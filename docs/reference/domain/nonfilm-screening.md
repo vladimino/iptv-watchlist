@@ -49,11 +49,28 @@ Fail-safe rules that keep a film out of the screen:
 - A missing description, duration or identity is never a reason to screen: the `S-EE` form needs a valid duration and a repeat, and a singleton stem in a scan is kept.
 - On a `known_only` channel a programme that one of these forms would screen does not claim its slot, like any other screened non-film, so a competing known Film on the same channel and start is kept.
 
-The screen does not read a stored decision. An observation that is already in the ledger leaves the active ledger by the ordinary seal and archive when the next scan no longer contains it; no decision is rewritten and nothing is deleted. Forms that are deliberately **not** screened: an abbreviated `<Title>", N сезон, K с.` marker, a season alone (`<Title> 2 сезон`), `Эпизод N` and `Season N`, a series label that is not `мини-сериал`, a numeric suffix without the placeholder and the repeat, and every ordinal below 7.
+The screen does not read a stored decision. An observation that is already in the ledger leaves the active ledger by the ordinary seal and archive when the next scan no longer contains it; no decision is rewritten and nothing is deleted. Forms that are deliberately **not** screened: an abbreviated `<Title>", N сезон, K с.` marker, a season alone (`<Title> 2 сезон`, which the [series rule](#series-and-show-rule-film-search-stage) excludes later, at film search), `Эпизод N` and `Season N`, a series label that is not `мини-сериал`, a numeric suffix without the placeholder and the repeat, and every ordinal below 7.
+
+## Series and show rule (film-search stage)
+
+[ADR 0301](../../adr/0301-series-and-show-titles-are-not-films.md). `seriesNonfilmReason()` runs inside `screenedNonfilmReason()` only. The scan does not use it, so the observation stays in the ledger with a stored `excluded_nonfilm` reason.
+
+| Reason | Forms |
+| --- | --- |
+| `series_part` | `N-я серия`, `N серия`, `N-я - M-я серии`, `N с.` |
+| `season_label` | `N сезон`, `N-й сезон` |
+| `hash_number` | `#N` |
+| `show_list` | `Уральские пельмени`, `КСТАТИ #`, `Я себя знаю` (`SHOW_TITLES` in [source](../../../src/sources.js); extend on an owner decision) |
+
+Exception: a part number (series or `#N`) of at most 2 with a year in the observation or its title is a film aired in parts. A season label and the show list have no exception. A verified decision, a confirmed TMDB identity and the owner's «Это фильм» outrank the rule. `Сезон N`, sport, `выпуск` and trailing numbers are not part of it.
+
+**Stuck observations.** A terminal, backed-off or out-of-window row is never selected for TMDB, so each paged chunk also reads one keyset page (`SCREEN_PAGE_SQL`, cursor `screenAfter` in the Discovery status) of unresolved active rows whose title can match, and stores the exclusion. It only takes effect while Discovery chunks run.
+
+**«Это фильм».** `GET` and `POST /api/admin/discovery-recovery/is-film` ([Admin API](../api/admin.md#is-film)). The mark `ownerIsFilm` stays on the decision and outranks all rules of this stage. It does not reach the scan screens: an observation that `scanEPG` drops leaves the ledger.
 
 ## Reversibility
 
-A stored `excluded_nonfilm` decision is not permanent. When the current rule no longer screens the candidate's title, `resolutionActionability` treats the candidate as actionable again, and the next normal discovery chunk resolves it like any other current observation; a confirmed `confirmedTmdbId` is promoted to `verified` in the cheap pass without TMDB. Until that happens the stored decision stays as it is: there is no backfill, no R2 cleanup and no rewrite of historical or expired candidates. A candidate that is not current is not re-checked. A rule that still screens the title keeps the stored decision unchanged, including its original reason code. Film/Person readers continue to treat a stored `excluded_nonfilm` decision as "no Film" until the resolver replaces it.
+A stored `excluded_nonfilm` decision is not permanent (for one the current rule still screens, use «Это фильм» above). When the current rule no longer screens the candidate's title, `resolutionActionability` treats the candidate as actionable again, and the next normal discovery chunk resolves it like any other current observation; a confirmed `confirmedTmdbId` is promoted to `verified` in the cheap pass without TMDB. Until that happens the stored decision stays as it is: there is no backfill, no R2 cleanup and no rewrite of historical or expired candidates. A candidate that is not current is not re-checked. A rule that still screens the title keeps the stored decision unchanged, including its original reason code. Film/Person readers continue to treat a stored `excluded_nonfilm` decision as "no Film" until the resolver replaces it.
 
 ## Measurement
 

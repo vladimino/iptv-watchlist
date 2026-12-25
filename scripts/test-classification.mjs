@@ -3960,6 +3960,9 @@ export const FILES={
  "scored-resolution.mjs": {
   "suite": "core"
  },
+ "series-nonfilm-screening.mjs": {
+  "suite": "core"
+ },
  "serial-episode-screening.mjs": {
   "suite": "core"
  },
