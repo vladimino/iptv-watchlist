@@ -4010,6 +4010,21 @@ const unitsTitle=n=>`${pluralRu(n,'Обработана','Обработано',
 function enrichmentProblemLines(counts){return [eventInt(counts.failedStatements)&&counts.failedStatements>0?ENRICHMENT_STOP_LINES.sql(counts.failedStatements):null,eventInt(counts.errors)&&counts.errors>0?ENRICHMENT_STOP_LINES.errors(counts.errors):null];}
 // Items the producer counted as not written after 3 consecutive failures; 0 for an Event stored without the field.
 function enrichmentStuck(event){return eventInt(event.stuck)?event.stuck:0;}
+// Which items are stuck (the payload's bounded `stuckItems`); an Event without the list draws nothing here.
+const STUCK_PART_TEXT={core:'сведения о фильме',credits:'актёры и режиссёры',localization:'перевод названия',film:'проверка идентификаторов',name:'имя',portrait:'портрет'};
+function enrichmentStuckList(event,total){
+ if(!total||!Array.isArray(event.stuckItems))return '';
+ const items=event.stuckItems.filter(item=>(item?.kind==='film'||item?.kind==='person')&&typeof item.id==='string'&&item.id);
+ if(!items.length)return '';
+ const lines=items.map(item=>{
+  const film=item.kind==='film',named=typeof item.name==='string'?item.name.trim():'';
+  const text=film&&item.titleState==='title_conflict'?'Названия расходятся':!named?(film?'Название недоступно':'Имя неизвестно'):item.titleLabel==='original_title'?`${named}, исходное название`:named;
+  const parts=(Array.isArray(item.parts)?item.parts:[]).map(part=>Object.hasOwn(STUCK_PART_TEXT,part)?STUCK_PART_TEXT[part]:null).filter(Boolean).join(', ');
+  const href=film?filmHref(item.id):'/person/'+encodeURIComponent(item.id);
+  return `<li><a href="${escapeHTML(href)}">${escapeHTML(text)}</a>${parts?` — ${parts}`:''}${eventInt(item.attempts)?` · попыток: ${item.attempts}`:''}</li>`;
+ }).join('');
+ return `<p class="event-group-title">Что не записано</p><ul class="event-stuck">${lines}</ul>${total>items.length?`<p class="event-note">и ещё ${(total-items.length).toLocaleString('ru')}</p>`:''}`;
+}
 // Errors, failed SQL operations or stuck items in a period that committed no Film unit and no Person record.
 function enrichmentNothingDone(event){
  const counts=event.counts&&typeof event.counts==='object'?event.counts:{};
@@ -4053,7 +4068,7 @@ function catalogEnrichmentEpisodeCard(event){
  const problems=event.report==='transition'||enrichmentNothingDone(event);
  const stuck=event.report==='transition'?0:enrichmentStuck(event);
  if(stuck)rows.push(['Не записано после 3 попыток',num(stuck)]);
- return {title,lines:[enrichmentScopeLine(event),...(problems?enrichmentProblemLines(counts):[]),...(stuck?[`${countRu(stuck,'объект не записан','объекта не записаны','объектов не записаны')} после нескольких попыток`]:[])],rows,notes};
+ return {title,lines:[enrichmentScopeLine(event),...(problems?enrichmentProblemLines(counts):[]),...(stuck?[`${countRu(stuck,'объект не записан','объекта не записаны','объектов не записаны')} после нескольких попыток`]:[])],rows,notes,extra:enrichmentStuckList(event,stuck)};
 }
 // What the card covers, visible up front: a completed hour, the whole work, or the first observation of a problem.
 function enrichmentScopeLine(event){

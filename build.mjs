@@ -583,7 +583,10 @@ writeAtomic('dist/server/index.js',[
   'const {fetchLetterboxd,fetchTmdb,fetchTmdbTv,fetchWikidata}=CatalogEnrichmentSources;\n'+
   'const {readProvenance,confidenceOf,storedValue,valueDigest,addCounts:addProvenance,emptyCounts:emptyProvenanceCounts}=FilmMetadataProvenance;\n'+
   'const {readTitleSource,classifyStoredOriginalTitleG2}=TitleSourceCarrier;\n'),
- scopedImports('src/catalog-enrichment-episode-d1.js','CatalogEnrichmentEpisodeD1','const {database,many,one}=FilmPersonAuthority;\n'+
+ scopedImports('src/catalog-enrichment-episode-d1.js','CatalogEnrichmentEpisodeD1','const {database,many,one,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL}=FilmPersonAuthority;\n'+
+  'const {displayTitles}=CanonicalReadModel;\n'+
+  'const {canonicalCreditName}=CanonicalPersonReadModel;\n'+
+  'const {declaredLanguage}=LocalizationResolution;\n'+
   'const {publishEvent}=EventRecordStore;\n'+
   'const {readEventAuthority,eventRoute}=EventAuthority;\n'+
   'const {episodeProvenance}=CanonicalReceiptMeasure;\n'),
