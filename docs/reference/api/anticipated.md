@@ -29,11 +29,11 @@ The owner's subscription to a canonical Film ([ADR 0285](../../adr/0285-anticipa
 
 ## MCP
 
-On [`/mcp/site`](mcp.md#mcpsite-особо-жду-air-1124) the tool `anticipated_get` answers the same active list, and the admin action [`anticipated_bell`](admin-actions.md#особо-жду-bell-air-1124) sets or clears the bell through the writer of the `POST` below, with the same identity rules and Events. The browser checks of the route (method, `Origin`, `Content-Type`) do not apply there.
+On [`/mcp/site`](mcp.md#mcpsite-особо-жду-air-1124) the tool `anticipated_get` answers the same active list, and the admin action [`anticipated_bell`](admin-actions.md#особо-жду-bell-air-1124) sets or clears the bells of up to 25 Films at once, all or nothing, through the list form of the writer of the `POST` below, with the same identity rules and Events. The browser checks of the route (method, `Origin`, `Content-Type`) do not apply there.
 
 ## Events
 
-A write that changes the active state publishes one `anticipated` or `unanticipated` [Event](../domain/events.md#anticipation-events-anticipated-unanticipated) in the same D1 batch as the change ([ADR 0285 Amendment 2](../../adr/0285-anticipated-films-are-a-separate-owner-preference.md#amendment-2-proposed-air-1066-a-bell-click-that-changes-the-subscription-publishes-an-event), Proposed). If the Event cannot be written, nothing changes and the answer is `503`, `anticipated_unavailable`. A request that changes nothing publishes nothing and does not depend on Events. The manual watched mark, the Diary and a merge publish nothing.
+A write that changes the active state publishes one `anticipated` or `unanticipated` [Event](../domain/events.md#anticipation-events-anticipated-unanticipated) in the same D1 batch as the change ([ADR 0285 Amendment 2](../../adr/0285-anticipated-films-are-a-separate-owner-preference.md#amendment-2-proposed-air-1066-a-bell-click-that-changes-the-subscription-publishes-an-event), Proposed). If the Event cannot be written, nothing changes and the answer is `503`, `anticipated_unavailable`. A request that changes nothing publishes nothing and does not depend on Events. The manual watched mark, the Diary and a merge publish nothing. A [list change over MCP](admin-actions.md#особо-жду-bell-air-1124) publishes one Event per changed Film, all in the one batch with all the changes.
 
 ## Manual watched mark
 
