@@ -320,6 +320,10 @@ async function started(now,shows=[],setup=()=>{}){
  assert.deepEqual([paused.result.mode,paused.w.episode('film:a').episode_at,paused.w.episode('film:a').silent,paused.w.episode('film:b').episode_at,paused.w.notes()],
   ['rebaseline','2027-01-06T07:00:00.000Z',1,'2027-01-01T10:00:00.000Z',[]]);
 
+ // A rebaseline with unreadable subscriptions still silences the return, so no later pass announces it.
+ const blind=(await returned('2027-01-09T10:00:00Z',{setup:w=>{bell(w);w.run("UPDATE notification_pass SET last_success_at='2027-01-02T06:30:00.000Z';");w.run('ALTER TABLE personal_viewing RENAME TO held_viewing;');}}));
+ assert.deepEqual([blind.result.mode,blind.w.episode('film:a').silent,blind.w.episode('film:a').last_show_start_ms,blind.w.notes()],['rebaseline',1,at('2027-01-09T10:00:00Z'),[]]);
+
  // Unreadable subscriptions: a Film whose answer depends on them is left untouched and decided later; a shorter gap is written as usual.
  const broken=(await returned('2027-01-05T10:00:00Z',{setup:w=>{bell(w);w.run('ALTER TABLE personal_viewing RENAME TO held_viewing;');}}));
  assert.deepEqual([broken.w.episode('film:a').last_show_start_ms,broken.w.episode('film:b').last_show_start_ms,broken.w.notes()],[at('2027-01-01T20:00:00Z'),at('2027-01-01T21:00:00Z'),[]]);

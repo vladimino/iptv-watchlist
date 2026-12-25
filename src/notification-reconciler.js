@@ -318,7 +318,8 @@ async function pass(env,{nowMs,predictions,read,only=null}){
   const own=family.get(filmId),rows=own.map(id=>stored.get(id)).filter(Boolean),retired=rows.filter(row=>row.filmId!==filmId).map(row=>row.filmId);
   const held=rows.length?combineEpisodes(rows):null;
   // `short`: the 3-day rule applies. `unsure`: the subscriptions cannot be read, so either rule may apply.
-  const short=own.some(id=>subscriptions?.has(id)),unsure=!subscriptions;
+  // A rebaseline cannot skip a Film (the pause would be announced later); it writes silently, so it measures with the short gap.
+  const short=own.some(id=>subscriptions?.has(id))||!subscriptions&&mode==='rebaseline',unsure=!subscriptions&&mode!=='rebaseline';
   const film={...show,family:own,retired,short,unsure,stored:stored.get(filmId)??null,held,merged:held?.merged??[]};
   films.set(filmId,film);
   // The shows a gap can end at: every one later than everything known. The 3-day rule reads them all, because an older show can still be in the window (it spans
