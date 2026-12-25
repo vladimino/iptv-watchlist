@@ -307,7 +307,7 @@ for (const when of [FIRST_READ, FIRST_WRITE]) {
   const stored = r.after.admissions.find(row => row.film_id === replaced && row.state === 'current');
   assert.equal(stored?.payload_json?.poster, 'https://image.example/replaced.jpg', 'the replaced record was not reverted to the projection\'s snapshot');
 }
-// 7. ADR 0303: in the paged chunk a same-title catalog Film of another year does not stop the TMDB search.
+// 7. ADR 0304: in the paged chunk a same-title catalog Film of another year does not stop the TMDB search.
 {
   observations.splice(0, observations.length, {n: 101, title: 'Фильм 101', year: 1933});
   const w = await build(true);
@@ -320,5 +320,15 @@ for (const when of [FIRST_READ, FIRST_WRITE]) {
   await chunk(w);
   assert.deepEqual(searches, ['Фильм 101']);
   assert.deepEqual(decisionsOf(w.file).map(row => [row.status, row.tmdb_id]), [['verified', '2101']]);
+}
+// 8. ADR 0304: the paged chunk admits no new Film on a runtime outside max(10 minutes, 12%).
+{
+  const w = await build(true);
+  w.ctx.fetch = async url => new Response(JSON.stringify(new URL(String(url)).pathname.includes('/search/movie')
+    ? {total_pages: 1, results: [{id: 2101, title: 'Фильм 101', original_title: 'Фильм 101', release_date: '1933-01-01'}]}
+    : {id: 2101, title: 'Фильм 101', original_title: 'Фильм 101', release_date: '1933-01-01', runtime: 120, genres: [{id: 18, name: 'Drama'}], overview: 'Описание', credits: {cast: [], crew: []}, translations: {translations: []}, alternative_titles: {titles: []}}));
+  await chunk(w);
+  assert.deepEqual(decisionsOf(w.file).map(row => [row.status, row.payload_json.reason]), [['needs_verification', 'new_film_runtime_mismatch']]);
+  assert.equal(admissionsOf(w.file).some(row => row.film_id === 'tmdb_2101'), false);
 }
 console.log('discovery chunk catalog projection ok', JSON.stringify({chunks: projected.outcomes.length, added, hydrated, byIdReads: projected.reads.records.length, firstRead: first.length}));

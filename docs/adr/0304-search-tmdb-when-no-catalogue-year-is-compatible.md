@@ -1,4 +1,4 @@
-# ADR 0303: Search TMDB when no same-title catalogue Film has a compatible year
+# ADR 0304: Search TMDB when no same-title catalogue Film has a compatible year
 
 **Status:** Proposed  
 **Original decision date:** 2026-12-25  

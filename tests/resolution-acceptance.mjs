@@ -335,6 +335,35 @@ assert.equal(policyBound('quiet days|2014','Quiet Days',2014,102,'88012',[{id:10
 assert.equal(policyBound('band live in paris|2012','Band Live in Paris',2012,100,'88013',[{id:10402,name:'Music'}],{categories:['Фильм'],overview:'Two musicians live in Paris and form a band.',genreIds:[10402]}).reason,'concert_recording');
 assert.equal(policyBound('ordinary film|1995','Ordinary Film',1995,170,'949',[{id:18,name:'Drama'},{id:80,name:'Crime'}]).outcome,'detail_verified');
 
+// ADR 0304: a new catalog Film needs the exact title, a known year within one and a runtime within max(10 minutes, 12%). A catalog Film keeps the wider rules.
+{
+ const card=(title,year,runtime)=>({authority:'tmdb_detail',evidence:{movie:{id:11,title,original:title,year,runtime,genres:[{id:18,name:'Drama'}]}}});
+ const gateFor=(year,duration,runtime,newFilm,releaseYear=1984)=>{
+  const observation=observe('long title here|'+year,'Long Title Here',year,duration);
+  const scored=score(observation,[film('11','Long Title Here',releaseYear,runtime)]);
+  return bound(scored,{observation,newFilm,tmdbDetail:card('Long Title Here',releaseYear,runtime)});
+ };
+ for(const [year,duration,runtime] of [[1984,110,100],[1984,90,100],[1984,112,100],[1985,224,200],[1983,100,100]])assert.equal(gateFor(year,duration,runtime,true).outcome,'detail_verified',String([year,duration,runtime]));
+ for(const [year,duration,runtime] of [[1984,113,100],[1984,87,100],[1984,125,100],[1984,225,200]]){
+  const held=gateFor(year,duration,runtime,true);
+  assert.equal(held.outcome,'needs_verification',String([year,duration,runtime]));
+  assert.equal(held.reason,'new_film_runtime_mismatch');
+  assert.equal(held.transition,null);
+  assert.equal(gateFor(year,duration,runtime,false).outcome,'detail_verified','a catalog Film keeps the wider tolerance');
+ }
+ const noYear=gateFor(null,100,100,true);
+ assert.equal(noYear.outcome,'needs_verification');
+ assert.equal(noYear.reason,'new_film_year_unknown');
+ assert.equal(gateFor(null,100,100,false).outcome,'detail_verified');
+ // A structural title form is not the exact title.
+ const observation=observe('1 long title here|1984','Long Title Here 1',1984,100);
+ const scored=score(observation,[{tmdbId:'11',title:'Long Title Here',original:'Long Title Here',year:1984,runtime:100,structural:{reason:'part_suffix',query:'long title here',matched:'long title here'}}]);
+ assert.equal(scored.status,'accepted');
+ const detail=card('Long Title Here',1984,100);
+ assert.equal(bound(scored,{observation,newFilm:true,tmdbDetail:detail}).reason,'new_film_title_not_exact');
+ assert.equal(bound(scored,{observation,newFilm:false,tmdbDetail:detail}).outcome,'detail_verified');
+}
+
 console.log('Scored identity acceptance passed.');
 
 // AIR-501 / ADR 0169: the owner writer reads concert and documentary words on a card with no feature genre; the detail gate and the programme overlay do not.
