@@ -92,11 +92,13 @@ export async function drainPerson(rawEnv,{runId,clock=()=>new Date().toISOString
   const room=()=>counter.statements+limits.reserve<limits.statements&&Date.parse(clock())-startedMs<limits.sliceMs;
   const aiCost=cost=>{if(!cost)return;if(cost.known){counts.personAiTokens+=cost.inputTokens+cost.outputTokens;counts.personAiMicroUsd+=Math.round(cost.usd*1e6);}else counts.personAiUnknown++;};
   const addAi=ran=>{
-   if(ran.unusable)counts.personAiUnusable++;
+   if(ran.unusable)counts.personAiUnusable+=ran.unusableCalls||1;
+   if(ran.strongAsked)counts.personAiStrongAsked=(counts.personAiStrongAsked||0)+ran.strongAsked;
+   if(ran.strongWritten)counts.personAiStrongWritten=(counts.personAiStrongWritten||0)+ran.strongWritten;
    counts.personAiExhausted+=ran.exhausted||0;
    counts.personAiBrokenExhausted+=ran.brokenExhausted||0;
    for(const [attempt,n] of Object.entries(ran.writtenByAttempt||{})){const by=counts.personAiWrittenByAttempt||={};by[attempt]=(by[attempt]||0)+n;}
-   aiCost(ran.cost);
+   for(const cost of ran.costs||[ran.cost])aiCost(cost);
   };
   // the background (history) share is measured in committed units across slices: the newest ticks of this executor BY TIME are the baseline (tick ids carry unpadded slice numbers)
   let baseLive=0,baseBackground=0;
