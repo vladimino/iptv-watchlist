@@ -42,13 +42,15 @@ async function scenario({file,tool}){
  sql(file,"UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1");
  for(const id of ['film:1','film:2'])sql(file,`INSERT INTO film_metadata (film_id,schema_version,year,runtime,synopsis,genres_json,payload_json,updated_at) VALUES ('${id}',1,2020,100,'A heist goes wrong.','["Drama"]','{}','2026-12-15T10:00:00.000Z')`);
  sql(file,"UPDATE published_epg_authority SET mode='d1',cutover='open',programme_run_id='p1',generation=generation+1,finalized_run_id='p1',finalized_at='2026-12-15T10:00:00.000Z' WHERE id=1");
+ // a new Film with no stored prediction or fingerprint: the full plan
+ sql(file,"INSERT INTO film (id, contract_version, original_title, updated_at) VALUES ('film:9',1,'Film 9','2026-12-15T10:00:00.000Z');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:9','tmdb','9',1,0);INSERT INTO film_metadata (film_id,schema_version,year,runtime,synopsis,genres_json,payload_json,updated_at) VALUES ('film:9',1,2021,95,'A new case.','[\"Drama\"]','{}','2026-12-15T10:00:00.000Z')");
  const dry=await tool('prediction_batch_start',{taskId:'task00',trigger:'scheduled',dryRun:true});
  assert.equal(dry.data.status,'dry_run',dry.text);assert.equal(sql(file,'SELECT COUNT(*) n FROM prediction_run_manifest')[0].n,0,'a dry run writes nothing');
  const start=await tool('prediction_batch_start',{taskId:'task00',trigger:'scheduled',capacity:{remainingPercent:100}});
  assert.equal(start.isError,false,start.text);
  const {runId,lease:{epoch},films}=start.data,versions=()=>sql(file,'SELECT COUNT(*) n FROM film_prediction_version')[0].n,before=versions();
  assert.equal(start.data.status,'running');
- assert.deepEqual(films.map(film=>[film.filmId,film.plan]),[['film--1','prediction_only'],['film--2','prediction_only']]);
+ assert.deepEqual(films.map(film=>[film.filmId,film.plan]).sort(),[['film--1','prediction_only'],['film--2','prediction_only'],['film--9','fingerprint_and_prediction']]);
  assert.ok(start.data.profile&&start.data.contract&&!films[0].inputDigest,'the legacy answer shape');
  assert.equal((await tool('prediction_batch_manifest',{runId,taskId:'task00',part:'film',filmId:'film--1'})).data.film.filmId,'film--1');
  assert.equal((await tool('prediction_heartbeat',{runId,taskId:'task00'})).data.status,'running');
@@ -58,7 +60,7 @@ async function scenario({file,tool}){
  assert.equal(submitted.isError,false,submitted.text);
  assert.equal(versions(),before+1,submitted.text);
  assert.equal(submitted.data.results[0].filmId,'film--1');
- assert.deepEqual(submitted.data.pendingFilmIds,['film--2']);
+ assert.deepEqual(submitted.data.pendingFilmIds.sort(),['film--2','film--9']);
  assert.equal(sql(file,"SELECT v.predicted_rating r FROM film_prediction_pointer p JOIN film_prediction_version v ON v.film_id=p.film_id AND v.version_id=p.version_id WHERE p.film_id='film:1'")[0].r,4);
  assert.equal(sql(file,'SELECT new_commits n FROM prediction_serving WHERE id=1')[0].n,1);
  const held=await tool('prediction_batch_hold',{runId,epoch,taskId:'task00',items:[{filmId:'film--2',prediction}]});
@@ -67,6 +69,10 @@ async function scenario({file,tool}){
  const used=await tool('prediction_batch_submit',{runId,epoch,taskId:'task00',useHeld:true});
  assert.equal(used.isError,false,used.text);
  assert.equal(versions(),before+2,used.text);
+ const document=(await tool('enrichment_schema',{})).data;
+ const fingerprint={fingerprintSchemaVersion:start.data.contract.fingerprintSchemaVersion,plotMechanics:['heist','investigation'],execution:Object.fromEntries(Object.entries(document.fingerprint?.execution??{}).map(([key,value])=>[key,Array.isArray(value)?(value.find(v=>String(v).includes('unknown'))??value[0]):value])),moodLabels:['мрачный','напряжённый'],strengths:['A causal puzzle'],risks:['Mixed payoff'],confidence:'medium',sourceBasis:'model_knowledge',sourceRefs:[]};
+ const full=await tool('prediction_batch_submit',{runId,epoch,taskId:'task00',items:[{filmId:'film--9',fingerprint,prediction}]});
+ assert.equal(versions(),before+3,full.text);
  const completed=await tool('prediction_complete',{runId,taskId:'task00'});
  assert.equal(completed.isError,false,completed.text);
  assert.equal((await tool('prediction_heartbeat',{runId,taskId:'task00'})).isError,true);
