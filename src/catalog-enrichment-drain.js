@@ -5,7 +5,7 @@
 //   handover   the statement budget: the caller creates the successor;   paused / generation_moved   the control;   lease_lost / lease_held   the lease;   yield   the EPG publication window (injected predicate).
 // There are NO throughput quotas here (no 2-Film bound, no tick deadline): the only budgets are safety budgets: statements (failing and replayed calls included), steps and the lease. A local stop never counts toward the
 // 72 h fallback and sets no cooldown: the producer step handles outcomes, this module only schedules.
-import {backgroundHeld} from './background-pause.js';
+import {backgroundPaused} from './background-pause.js';
 import {createGateReuse,database,many,one} from './film-person-authority.js';
 import {ANCHOR_WHERE,DISAGREES,FRONT_CAUSE,LOCKED_CORE,OCCUPANCY_PART_WHERE,RUNNABLE_PART_WHERE,UNIVERSAL_SQL,acquireLease,catchupMarkedPreference,catchupStep,consumeSignal,justifiedFilms,mootPending,mootPresent,readCatchup,readControl,readUniversal,releaseLease,renewLease,runnableSignals,seedAhead} from './catalog-enrichment-store.js';
 import {anchorDigest,applicableSources,computeAnchors,nextClass,priorityClass,universalPriorityClass} from './catalog-enrichment-plan.js';
@@ -575,7 +575,7 @@ export async function earliestWake(env,{now,universal=false,strict=false,aiOn=ty
   }catch(error){if(strict)throw error;}
  }
  try{if(!deferPerson)personWake=await nextPersonWake(env,{now,aiOn});}catch(error){if(strict)throw error;personWake=null;}
- if(personWake&&await backgroundHeld(env,'people'))personWake=null; // AIR-1157 (ADR 0303): paused people are not a wake reason
+ if(personWake&&await backgroundPaused(env,'people'))personWake=null; // AIR-1157 (ADR 0303): paused people are not a wake reason
  const times=[part?.at,anchor?.at,signal,pass?.at,personWake].filter(Boolean).sort();
  return times[0]??null;
 }
@@ -599,7 +599,7 @@ export async function hasRunnableWork(env,{now,reader=undefined,state=null,aiOn=
   try{outstanding=await outstandingWatchlistCore(env,{now,occurrences});}catch{outstanding=[];}
  }
  // Person is not a reason to stay runnable while a Watchlist first-core obligation exists (including backoff); otherwise park recheck cancels a backoff park and the inbox eats the next slice
- if(!outstanding.length&&await hasPersonRunnable(env,{now,aiOn})&&!await backgroundHeld(env,'people'))return true; // scope off or a pre-0065 schema reads false inside the store; any other failure makes the proof unknown, as for the Film side
+ if(!outstanding.length&&await hasPersonRunnable(env,{now,aiOn})&&!await backgroundPaused(env,'people'))return true; // scope off or a pre-0065 schema reads false inside the store; any other failure makes the proof unknown, as for the Film side
  const due=await dueFilms(env,{now,universal,occurrences,availability:'none'});
  // The leased drain always performs the version wake. Only probe it here if it could change the decision.
  return due.live.length+due.background.length+due.core.live.length+due.core.background.length+due.addressed.length>0||due.incomplete||repairPending(env);
@@ -832,7 +832,7 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
    try{
     personScope=await personScopeOn(env);
     if(personScope?.executor)personScope=null; // ADR 0290: the Person executor is selected
-    if(personScope&&await backgroundHeld(env,'people'))personScope=null; // AIR-1157 (ADR 0303): the owner's pause of people
+    if(personScope&&await backgroundPaused(env,'people'))personScope=null; // AIR-1157 (ADR 0303): the owner's pause of people
     if(personScope&&!outstanding.length){
      initPersonTick(counts); // AIR-981: the proven Person counters exist only in a tick whose lane ran
      personStage='signals';

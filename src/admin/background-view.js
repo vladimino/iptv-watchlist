@@ -45,5 +45,5 @@ function backgroundNotice(background){
 }
 function backgroundRowsHtml(rows){
  const escape=value=>String(value).replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
- return rows.map((row,index)=>`<li class="background-row"><span class="background-dot" data-dot="${row.dot}" aria-hidden="true"></span><span class="background-text"><strong>${escape(row.name)}</strong><span class="muted">${escape([row.state,row.schedule].filter(Boolean).join(' · '))}</span></span>${row.button?`<button type="button" class="admin-more background-button" data-row="${index}" aria-label="${escape(row.button+': '+row.name)}"${row.action?'':' disabled'}>${escape(row.button)}</button>`:''}</li>`).join('');
+ return rows.map((row,index)=>`<li class="background-row"><span class="background-dot" data-dot="${row.dot}" aria-hidden="true"></span><span class="background-text"><strong>${escape(row.name)}</strong><span class="muted">${escape([row.state==='включено'?'':row.state,row.schedule].filter(Boolean).join(' · '))}</span></span>${row.button?`<button type="button" class="admin-more background-button" data-row="${index}" aria-label="${escape(row.button+': '+row.name)}"${row.action?'':' disabled'}>${escape(row.button)}</button>`:''}</li>`).join('');
 }

@@ -49,9 +49,7 @@ assets['/admin/identity/group']={body:fs.readFileSync('public/admin-identity-gro
 assets['/admin-identity-group.js']={body:bundleAdmin([fs.readFileSync('src/admin/identity-group-client.js','utf8'),fs.readFileSync('src/admin/identity-group-view.js','utf8'),fs.readFileSync('public/admin-identity-group.js','utf8')]),type:'text/javascript'};
 assets['/admin/settings']={body:fs.readFileSync('public/admin-settings.html','utf8'),type:'text/html'};
 // Card CU (AIR-611): the settings page. The GET client, the explicit POST client of the owner control route, the pure view logic and the page script.
-assets['/admin-settings.js']={body:bundleAdmin([fs.readFileSync('src/admin/client.js','utf8'),fs.readFileSync('src/admin/settings-client.js','utf8'),fs.readFileSync('src/admin/settings-view.js','utf8'),fs.readFileSync('public/admin-settings.js','utf8')]),type:'text/javascript'};
-// AIR-1157 (ADR 0303): the background processes of the same page. A second classic script after admin-settings.js, whose client functions it uses.
-assets['/admin-background.js']={body:bundleAdmin([fs.readFileSync('src/admin/background-view.js','utf8'),fs.readFileSync('public/admin-background.js','utf8')]),type:'text/javascript'};
+assets['/admin-settings.js']={body:bundleAdmin([fs.readFileSync('src/admin/client.js','utf8'),fs.readFileSync('src/admin/settings-client.js','utf8'),fs.readFileSync('src/admin/settings-view.js','utf8'),fs.readFileSync('src/admin/background-view.js','utf8'),fs.readFileSync('public/admin-settings.js','utf8')]),type:'text/javascript'};
 assets['/admin/channels']={body:fs.readFileSync('public/admin-channels.html','utf8'),type:'text/html'};
 // AIR-562: the Channel page. The pure parse/validate/view module is the same source the Worker scopes; the playlist is parsed in the page and only normalized entries are sent.
 assets['/admin-channels.js']={body:bundleAdmin([scoped('src/domain/epg-channel-admin.js','EpgChannelAdmin'),fs.readFileSync('src/admin/channels-client.js','utf8'),fs.readFileSync('public/admin-channels.js','utf8')]),type:'text/javascript'};
@@ -701,7 +699,7 @@ writeAtomic('dist/server/index.js',[
  scopedImports('src/person-enrichment-status.js','PersonEnrichmentStatus','const {database}=FilmPersonAuthority;'),
  scopedImports('src/catalog-enrichment-availability.js','CatalogEnrichmentAvailability','const {database,one}=FilmPersonAuthority;\n'+
   'const {readAvailabilityByFilm}=AvailabilityReader;'),
- scopedImports('src/catalog-enrichment-drain.js','CatalogEnrichmentDrain','const {backgroundHeld}=BackgroundPause;\n'+'const {initPersonTick,tallyPersonUnit,tallyPersonAi,tallyNameCheck}=PersonEnrichmentCounters;\nconst {runNameCheck}=PersonNameCheck;\n'+
+ scopedImports('src/catalog-enrichment-drain.js','CatalogEnrichmentDrain','const {backgroundPaused}=BackgroundPause;\n'+'const {initPersonTick,tallyPersonUnit,tallyPersonAi,tallyNameCheck}=PersonEnrichmentCounters;\nconst {runNameCheck}=PersonNameCheck;\n'+
   'const {createGateReuse,database,many,one}=FilmPersonAuthority;\n'+
   'const {reportTick,admissionOpen}=CatalogEnrichmentEpisodeD1;\n'+
   'const {ANCHOR_WHERE,DISAGREES,FRONT_CAUSE,LOCKED_CORE,OCCUPANCY_PART_WHERE,RUNNABLE_PART_WHERE,UNIVERSAL_SQL,acquireLease,catchupMarkedPreference,catchupStep,consumeSignal,justifiedFilms,mootPending,mootPresent,readCatchup,readControl,readUniversal,releaseLease,renewLease,runnableSignals,seedAhead}=CatalogEnrichmentStore;\n'+
@@ -715,7 +713,7 @@ writeAtomic('dist/server/index.js',[
   'const {readAiCursor,writeAiCursor,AI_REST_MS,mootSignals:mootPersonSignals,rearmRechecks:rearmPersonRechecks,nextWake:nextPersonWake,hasRunnable:hasPersonRunnable,metrics:personMetrics,claimMetrics:claimPersonMetrics,deferThrownWork}=PersonEnrichmentStore;\n'+
   'const {nextLane,pickInLane}=PersonEnrichmentPlan;\n'+
   'const {priorityWork:priorityPersonWork}=PersonEnrichmentPriority;\n'),
-scopedImports('src/person-enrichment-executor.js','PersonEnrichmentRunner','const {backgroundHeld}=BackgroundPause;\n'+'const {createGateReuse,database,many,one}=FilmPersonAuthority;\n'+
+scopedImports('src/person-enrichment-executor.js','PersonEnrichmentRunner','const {backgroundHeld,backgroundPaused}=BackgroundPause;\n'+'const {createGateReuse,database,many,one}=FilmPersonAuthority;\n'+
   'const {countingEnv,rateOf,epgPublicationWindow,EPG_RECHECK_MS}=CatalogEnrichmentDrain;\n'+
   'const {readControl}=CatalogEnrichmentStore;\n'+
   'const {reportTick}=CatalogEnrichmentEpisodeD1;\n'+
@@ -724,7 +722,7 @@ scopedImports('src/person-enrichment-executor.js','PersonEnrichmentRunner','cons
   'const {nextLane}=PersonEnrichmentPlan;\n'+
   'const {priorityWork}=PersonEnrichmentPriority;\n'+
   'const {initPersonTick,tallyPersonUnit,tallyPersonAi,tallyNameCheck}=PersonEnrichmentCounters;\nconst {runNameCheck}=PersonNameCheck;\n'),
-scopedImports('src/catalog-enrichment-workflow.js','CatalogEnrichmentRunner','const {backgroundHeld}=BackgroundPause;\n'+'const {drain,hasRunnableWork,idleProof,BUDGET,DEFER_MINUTES,countingEnv}=CatalogEnrichmentDrain;\n'+
+scopedImports('src/catalog-enrichment-workflow.js','CatalogEnrichmentRunner','const {backgroundHeld,backgroundPaused}=BackgroundPause;\n'+'const {drain,hasRunnableWork,idleProof,BUDGET,DEFER_MINUTES,countingEnv}=CatalogEnrichmentDrain;\n'+
   'const {readControl,readUniversal}=CatalogEnrichmentStore;\n'+
   'const {closeHourlyEpisodeProgress,deliverEpisodes,sealEpisode,readAttemptGenChecked}=CatalogEnrichmentEpisodeD1;\n'),
  scoped('src/domain/letterboxd-rated-admission.js','LetterboxdRatedAdmission'),

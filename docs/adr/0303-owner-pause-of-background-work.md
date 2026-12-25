@@ -15,7 +15,7 @@ The owner asked for a Settings page that lists every background process, pauses 
 ## Decision
 
 - One table `background_pause` (migration 0110): one row per process (`epg`, `discovery`, `letterboxd`, `people`, `producer`, `posters`, `predictions`, `notifications`) and `all`. No row means not paused.
-- Every cron branch, Workflow step boundary and prediction batch start reads at most two rows (its own and `all`). No table: not held. A failed read: a start is held; a running Workflow that has not seen a pause goes on to its own step, whose existing database retry handles the failure, and one already parked stays parked.
+- Every cron branch, Workflow step boundary and prediction batch start reads at most two rows (its own and `all`). No table: not held. A failed read: a start is held; a running Workflow (EPG, Discovery, Letterboxd, catalog processing, enrichment, people) that has not read a pause goes on to its own step, whose existing database retry handles the failure, and one already parked stays parked.
 - A held Workflow sleeps in 15-minute steps at a boundary and continues the same instance; nothing is leased or charged while it sleeps. After a bounded number of sleeps it ends and its reconcile starts it again. Catalog Enrichment retires its instance through its existing pause path.
 - A held process refuses new prediction runs with `background_paused`; a run already started may finish; `dryRun` is allowed.
 - Monitoring and its alerts are never held (owner decision). Actions the owner starts by hand keep working, including the Letterboxd archive import and the Person search index run, and their own reconcile.

@@ -8,7 +8,7 @@
 //     and a send that throws (the instance is not running) is read as "no live owner" and creates one. A lost kick is recovered by the reconcile.
 //   - A `waitForEvent` that times out THROWS and would fail the instance, so it is wrapped and the timeout is the due-time wake.
 //   - HANDOVER: at the statement budget the predecessor records the successor by compare-and-swap, creates it (idempotent by id) and stops; the successor writes only after it acquires its own lease.
-import {backgroundHeld} from './background-pause.js';
+import {backgroundHeld,backgroundPaused} from './background-pause.js';
 import {drain,hasRunnableWork,idleProof,BUDGET,DEFER_MINUTES,countingEnv} from './catalog-enrichment-drain.js';
 import {readControl,readUniversal} from './catalog-enrichment-store.js';
 import {closeHourlyEpisodeProgress,deliverEpisodes,sealEpisode,readAttemptGenChecked} from './catalog-enrichment-episode-d1.js';
@@ -329,7 +329,7 @@ export async function run(rawEnv,payload,step,deps={}){
   if(!controlRead.ok)ended(round,'control');
   const control=controlRead.value;
   // AIR-1157 (ADR 0303): «stop all» ends the instance by the same path as the control pause; the reconcile cron starts a new one after the resume.
-  const held=await backgroundHeld(rawEnv,'enrichment');
+  const held=await backgroundPaused(rawEnv,'enrichment');
   if(held||control.state!=='active'){if(await required('retire',round,()=>settle(env,id,'retired'))===false)return {stop:'superseded',rounds:round};return {stop:held||control.state==='paused'?'paused':'not_active',rounds:round};}
   // the remaining instance budget bounds this step; with less left than one step needs, the instance hands over without starting it
   const spent=spentNow();

@@ -19,6 +19,11 @@ export async function backgroundHeld(env,process){
   return 'unreadable';
  }
 }
+// The check of a RUNNING instance: only a pause that was READ holds it. A failed read lets it go on to its own step, whose database retry handles the failure.
+export async function backgroundPaused(env,process){
+ const held=await backgroundHeld(env,process);
+ return held==='unreadable'?null:held;
+}
 // A Workflow step boundary: sleeps while the process is held and then lets the instance continue where it was, so no work is lost and no retry budget is spent. When nothing is held it
 // adds no step. `parks` is one counter per instance (sleep names must be unique). false: still held after BACKGROUND_PARK_LIMIT sleeps (or a step that cannot sleep); the caller ends
 // the instance and the domain's own reconcile starts it again after the resume. Only a READ pause parks a running instance: when the first read fails, the instance goes on and its
