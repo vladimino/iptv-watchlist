@@ -159,3 +159,11 @@ The eight scheduled runs of 17 to 24 December started between 10:04 and 11:52 UT
 **Cause 2, lost coverage.** In `letterboxd-diary-identity-mutation.mjs` the mutant "TMDB detail agreement is skipped" survived. [#2196](https://github.com/vladimino/iptv-watchlist/pull/2196) (`9ea013b8`, AIR-1107) stopped comparing title and year and removed the only two Diary cases that reached that line. The remaining rule (the document is that movie id and not a TV document) is still in the code. `tests/letterboxd-diary-identity.mjs` (core) now has a case for a different id and one for a TV document.
 
 **Harness gap found on the way.** This harness did not run its tests on the unmutated module, so a test that already fails made it report every mutant as killed. It now requires the three tests to pass first.
+
+## A mutation file outgrew the file limit (addendum, 25 Dec 2026)
+
+**Failure.** Scheduled run [51739154917](https://github.com/vladimino/iptv-watchlist/actions/runs/51739154917) on `68ddf0b6` (06:24 UTC): performance and rehearsal green, mutation 42 of 43. `person-search-index-operator-mutation.mjs` was stopped at the 300 s file limit.
+
+**Cause.** Growth, not a hang. The file took 194 to 225 s in the four runs before. [#2227](https://github.com/vladimino/iptv-watchlist/pull/2227) (`a76d8c84`, AIR-980) added 7 mutants (52 to 59) and more cases to the test that every mutant runs. A local run without the limit killed all 59 mutants and none ran longer than 24 s.
+
+**Repair.** The harness is a library with two part files, as `canonical-producer-driver-mutation` already is. Each part checks every anchor and the unmutated test first, then runs its half: 30 and 29 mutants, 115 s and 105 s locally, one part at a time. No mutant was removed and the 300 s limit is unchanged.

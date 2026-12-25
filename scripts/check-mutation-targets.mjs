@@ -66,12 +66,14 @@ const HARNESSES=[
  harness('film-person-e6-measure-mutation',([name,from],scope)=>({name,file:'scripts/'+scope.FILE,anchors:[from]}),{consts:['FILE']}),
  harness('letterboxd-diary-identity-mutation',FIXED('src/letterboxd-diary-identity.js'),{rule:'present'}),
  harness('person-owner-preview-mutation',([name,from,,,file],scope)=>({name,file:file||scope.FILE,anchors:[from]}),{consts:['FILE']}),
- harness('person-search-index-operator-mutation',FIXED('src/person-search-index-operator.js')),
+ harness('person-search-index-operator-mutation-lib',FIXED('src/person-search-index-operator.js')),
 ];
 // Runner files that hold no mutant list of their own and import a covered harness.
 const DELEGATES={
  'tests/canonical-producer-driver-mutation.mjs':'tests/canonical-producer-driver-mutation-lib.mjs',
  'tests/canonical-producer-driver-mutation-b.mjs':'tests/canonical-producer-driver-mutation-lib.mjs',
+ 'tests/person-search-index-operator-mutation.mjs':'tests/person-search-index-operator-mutation-lib.mjs',
+ 'tests/person-search-index-operator-mutation-b.mjs':'tests/person-search-index-operator-mutation-lib.mjs',
 };
 // Mutation files without source anchors: the concrete reason is required. A file listed here that gains an anchor rule fails the check.
 const NOT_COVERED={

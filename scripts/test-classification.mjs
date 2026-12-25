@@ -2658,6 +2658,15 @@ export const FILES={
   "suite": "core",
   "note": "AIR-982: the owner-only Person search index operator end to end on scratch SQLite: refusals, fenced batches, concurrent writer, partial failure and resume, parity pass, marker opening, reader answers."
  },
+ "person-search-index-operator-mutation-b.mjs": {
+  "suite": "non-functional",
+  "kind": "mutation",
+  "note": "Every assertion is that a one-rule mutant is killed by the matching functional test, or that a neutral edit is not. That measures how effective the tests are. It is not a check of production behaviour."
+ },
+ "person-search-index-operator-mutation-lib.mjs": {
+  "suite": "support",
+  "note": "Library of runMutationPart. Executing this file runs no check. The two part files import it and run the mutant-kill checks in the non-functional suite."
+ },
  "person-search-index-operator-mutation.mjs": {
   "suite": "non-functional",
   "kind": "mutation",
