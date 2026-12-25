@@ -2,7 +2,7 @@
 // as an untrusted `tmdb_dead` row (never a `tmdb` claim again), so the old address still resolves. No claim is changed on any doubt: every refusal is typed and logged.
 import {database,failed,many,one} from './film-person-authority.js';
 import {mutateFilm} from './canonical-mutations.js';
-import {fetchImdbFromWikidata,fetchImdbFromLetterboxd,findTmdbByImdb} from './catalog-enrichment-sources.js';
+import {fetchImdbFromWikidata,fetchImdbFromLetterboxd,findTmdbByImdb,fetchImdbRedirect} from './catalog-enrichment-sources.js';
 
 export const DEAD_SCHEME='tmdb_dead';
 export const RECHECK_MS=7*24*3600000;
@@ -54,8 +54,15 @@ export async function followDeadTmdbId(env,{filmId,tmdbId,contractVersion,now,co
  const unavailable=[wikidata,letterboxd].some(answer=>answer.status==='transport'&&!['forbidden','challenge'].includes(answer.reason));
  if(!ids.length)return end('no_imdb_evidence',{retry:unavailable?UNAVAILABLE_RECHECK_MS:RECHECK_MS});
  if(ids.length>1)return end('imdb_ids_disagree');
- const imdb=ids[0];
- const found=await findTmdbByImdb(env,{imdbId:imdb,coordinator,fetchImpl});
+ let imdb=ids[0],redirectedFrom=null;
+ let found=await findTmdbByImdb(env,{imdbId:imdb,coordinator,fetchImpl});
+ // the id of the dead record can itself be a merged IMDb title: one redirect step, only when TMDB knows nothing under the old id
+ if(found.status==='ok'&&!found.tv&&!found.movies.length){
+  const redirect=await fetchImdbRedirect(env,{imdbId:imdb,coordinator,fetchImpl});
+  sources.imdbPage=redirect.status==='ok'?'redirect':redirect.reason;
+  if(redirect.status==='ok'){redirectedFrom=imdb;imdb=redirect.id;found=await findTmdbByImdb(env,{imdbId:imdb,coordinator,fetchImpl});}
+  else if(redirect.status==='transport'&&!['forbidden','challenge'].includes(redirect.reason))return end('imdb_unresolved',{retry:UNAVAILABLE_RECHECK_MS,imdb});
+ }
  if(found.status!=='ok')return end('find_'+found.reason,{retry:UNAVAILABLE_RECHECK_MS,imdb});
  if(found.tv)return end('imdb_is_tv',{imdb});
  if(found.movies.length!==1)return end(found.movies.length?'imdb_several_movies':'imdb_unresolved',{imdb});
@@ -66,7 +73,7 @@ export async function followDeadTmdbId(env,{filmId,tmdbId,contractVersion,now,co
  await record({tmdbId,checkedAt:now,nextAt:new Date(Date.parse(now)+UNAVAILABLE_RECHECK_MS).toISOString(),reason:'moving'});
  const stored=await one(db,'SELECT canonical_identity FROM film WHERE id=?',[filmId]);
  const revision=Number((await one(db,"SELECT revision FROM canonical_revision WHERE kind='film' AND id=?",[filmId]))?.revision??0);
- const proof={adr:'0302',imdb,evidence:evidence.map(([name])=>name),observedAt:now};
+ const proof={adr:'0302',imdb,...(redirectedFrom?{imdbRedirectedFrom:redirectedFrom}:{}),evidence:evidence.map(([name])=>name),observedAt:now};
  await mutateFilm(env,{id:filmId,expectedRevision:revision,at:now,requireExisting:true,
   film:{contractVersion,...(stored?.canonical_identity?{canonicalIdentity:'tmdb:'+successor}:{}),
    removeExternalIds:[{scheme:'tmdb',value:tmdbId}],

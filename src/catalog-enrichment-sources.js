@@ -10,7 +10,7 @@ import {allowedHop,isFilmPage,isChallenge,pageEvidence} from './letterboxd-ident
 import {UpstreamCooldownSkip} from './upstream-cooldown.js';
 import {selectRussianTitle,selectSynopsis,selectPoster,mapGenres,readYear,readRuntime,readOriginalTitle} from './catalog-enrichment-plan.js';
 
-export const TIMEOUT_MS=Object.freeze({tmdb:12000,letterboxd:15000,wikidata:15000});
+export const TIMEOUT_MS=Object.freeze({tmdb:12000,letterboxd:15000,wikidata:15000,imdb:10000});
 export const WIKIDATA_USER_AGENT='WatchlistAirtime/1.0 (personal film programme)';
 export const POSTER_BASE='https://image.tmdb.org/t/p/w500';
 const LID=/^[A-Za-z0-9]{1,16}$/;
@@ -149,6 +149,19 @@ export async function fetchImdbFromLetterboxd(env,{tmdbId,coordinator=null,fetch
  if(evidence.kind!=='page')return failedAnswer(evidence.kind,{httpStatus:response.status});
  if(evidence.tmdbIds.length!==1||evidence.tmdbIds[0]!==String(tmdbId)||evidence.tmdbTypes.join()!=='movie')return failedAnswer('page_names_another_record',{httpStatus:response.status});
  return {status:'ok',ids:[...new Set([...html.matchAll(/href="https?:\/\/(?:www\.)?imdb\.com\/title\/(tt\d{7,10})(?=[\/"?])/g)].map(match=>match[1]))]};
+}
+// A merged IMDb title id answers with a redirect to the surviving one. Only that id is read, from `Location`; the page is never followed or parsed. A refusal, a non-redirect or an unreadable target is no evidence.
+export async function fetchImdbRedirect(env,{imdbId,coordinator=null,fetchImpl=fetch,timeoutMs=TIMEOUT_MS.imdb}){
+ if(!IMDB.test(String(imdbId)))return failedAnswer('invalid_anchor');
+ const url='https://www.imdb.com/title/'+imdbId+'/';
+ const sent=await send({coordinator,fetchImpl,url,init:{redirect:'manual',headers:{accept:'text/html','user-agent':WIKIDATA_USER_AGENT}},timeoutMs});
+ if(sent.answer)return sent.answer;
+ const {response}=sent;
+ if(!(response.status>=300&&response.status<400))return response.ok?failedAnswer('no_redirect',{httpStatus:response.status}):failureOf(response.status);
+ let target=null;
+ try{target=new URL(response.headers?.get?.('location')||'',url);}catch{target=null;}
+ const id=target&&target.protocol==='https:'&&target.hostname==='www.imdb.com'?/^\/title\/(tt\d{7,10})\/?$/.exec(target.pathname)?.[1]:null;
+ return id&&id!==imdbId?{status:'ok',id}:failedAnswer('unexpected_redirect',{httpStatus:response.status});
 }
 // TMDB's own answer for one IMDb id: how many movies and how many TV records (shows, seasons, episodes) carry it.
 export async function findTmdbByImdb(env,{imdbId,coordinator=null,fetchImpl=fetch,timeoutMs=TIMEOUT_MS.tmdb}){

@@ -10,18 +10,21 @@
 
 ## Context
 
-TMDB removes duplicate movie records. A Film whose only identity is such an id answers `404` for ever: its core enrichment stays in `deferred_repair`, and nothing changes it. On 2026-12-25 production held four such Films. Two have a live duplicate of the same work, found by the IMDb id of the removed record. One has an IMDb id that resolves to nothing. One has an IMDb id that is now a TV show. None of the two successor ids existed as a Film. All four Films are TMDB-only.
+TMDB removes duplicate movie records. A Film whose only identity is such an id answers `404` for ever: its core enrichment stays in `deferred_repair`, and nothing changes it. On 2026-12-25 production held four such Films. Two have a live duplicate of the same work, found by the IMDb id of the removed record. One has a merged IMDb id: TMDB knows nothing under it, and IMDb redirects it to the surviving title. One has an IMDb id that is now a TV show. None of the two successor ids existed as a Film. All four Films are TMDB-only.
 
 ## Decision
 
 1. **Trigger.** The trusted TMDB movie id of a Film answers `404` and the TMDB core part is already in `deferred_repair` (repeated failures, never one answer).
 2. **Evidence: the IMDb id of the removed record**, from Wikidata (`P4947` = the dead id, `P345`) and from `https://letterboxd.com/tmdb/<id>/`. The Letterboxd page counts only when it names that movie id itself. A refusal or failure of either source is **no evidence**, never an absence, and is not worked around.
-3. **Proof.** All observed IMDb ids are one and the same, and TMDB `/find` returns exactly one movie and no TV record for it. Anything else moves nothing.
-4. **Effect.** The Film keeps its `film.id`. In one fenced writer batch the dead `tmdb` claim is removed, the successor becomes the trusted `tmdb` claim with the proof in its provenance, `canonical_identity` follows when it named the dead id, and the dead id is kept as an **untrusted** row of the scheme `tmdb_dead`. Identity readers do not read that scheme. A lookup of the dead movie id opens the Film.
-5. **Refresh.** The anchor change makes ordinary enrichment re-read the Film from the successor. Credits written under the dead id are not held for the owner: it is the same work.
-6. **Scope.** The automatic path does nothing, and logs why, for a Film with a Letterboxd claim, a second or untrusted TMDB or TV claim, an owner-held identity, an owner retirement decision, a rated admission, or a different `canonical_identity`. It also does nothing when the successor id is already claimed or spelled by another Film.
-7. **Pacing.** At most two Films per enrichment run. A Film is asked again no earlier than seven days later, or one day after an outage, a cooldown or a failed `/find`. The next attempt is stored on the Film's existing enrichment state row. No new table or migration.
-8. **Observability.** Every attempt logs `catalog_enrichment_dead_tmdb` with the outcome and what each source answered.
+3. **Merged IMDb ids.** When TMDB `/find` knows nothing under that id (no movie, no TV), `https://www.imdb.com/title/<tt>/` is requested once without following redirects, and only the `tt` id of its `Location` is taken. A refusal, a non-redirect or an unreadable target is no evidence.
+4. **Proof.** All observed IMDb ids are one and the same, and TMDB `/find` returns exactly one movie and no TV record for it. Anything else moves nothing.
+5. **Effect.** The Film keeps its `film.id`. In one fenced writer batch the dead `tmdb` claim is removed, the successor becomes the trusted `tmdb` claim with the proof in its provenance, `canonical_identity` follows when it named the dead id, and the dead id is kept as an **untrusted** row of the scheme `tmdb_dead`. Identity readers do not read that scheme. A lookup of the dead movie id opens the Film.
+6. **Refresh.** The anchor change makes ordinary enrichment re-read the Film from the successor. Credits written under the dead id are not held for the owner: it is the same work.
+7. **Scope.** The automatic path does nothing, and logs why, for a Film with a Letterboxd claim, a second or untrusted TMDB or TV claim, an owner-held identity, an owner retirement decision, a rated admission, or a different `canonical_identity`. It also does nothing when the successor id is already claimed or spelled by another Film.
+8. **Pacing.** At most two Films per enrichment run. A Film is asked again no earlier than seven days later, or one day after an outage, a cooldown or a failed `/find`. The next attempt is stored on the Film's existing enrichment state row. No new table or migration.
+9. **Observability.** Every attempt logs `catalog_enrichment_dead_tmdb` with the outcome and what each source answered, including the IMDb redirect request (`imdbPage`).
+
+**For the owner's decision:** IMDb's conditions of use restrict automated access. Item 3 is one request for one title, at the pacing of item 8, reads only the redirect target and works around no refusal; accepting this record accepts that request.
 
 ## Amendments, when accepted
 
@@ -44,6 +47,8 @@ TMDB removes duplicate movie records. A Film whose only identity is such an id a
 - The lookup by the dead id covers the Film page read, not every reader of a stored spelling.
 - A source that records the successor wrongly would move the Film wrongly. The dead id and the proof stay stored, so a move can be reversed by hand.
 - A `403` from Letterboxd goes through the shared upstream cooldown and so pauses other Letterboxd requests for its normal duration.
+- `www.imdb.com` is not reachable from the development container. The redirect of `tt34147499` to `tt28608909` was observed by the owner in a browser; whether the Worker receives it is unknown. The log shows it after deploy.
+- IMDb is not one of the upstream cooldown scopes; the pacing of item 8 is the only limit on these requests.
 - Whether Letterboxd answers this address to the Worker is unknown: it refused the development container with `403`. The log shows it after deploy.
 
 ## Recovery and migration boundary
@@ -52,5 +57,5 @@ Code only, no migration. A revert stops further moves; it does not undo one. The
 
 ## Evidence
 
-- Read-only production reads of 2026-12-25: four Films with a `not_found` TMDB core part, each with a single trusted `tmdb` claim and no Letterboxd claim; neither successor id claimed.
+- Read-only production reads of 2026-12-25: four Films with a `not_found` TMDB core part, each with a single trusted `tmdb` claim and no Letterboxd claim; neither successor id claimed; the successor of the merged IMDb case (`1300891`) is unclaimed too.
 - `tests/catalog-enrichment-dead-tmdb.mjs`.

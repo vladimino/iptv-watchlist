@@ -43,11 +43,12 @@ async function world({lid='abc',tmdb='603',control=true,scope='rated'}={}){
 const step=(w,fetchImpl,now=at(10),over={})=>PR.processFilm(w.env,{filmId:FILM,leaseId:w.leaseId,generation:w.generation,now,tools,fetchImpl,env:w.env,...over});
 const DEAD='603',NEW='999',PAGE='https://letterboxd.com/film/dead-one/';
 const page=(tmdb,imdb)=>`<html><head><meta property="og:title" content="X (1999)"><script type="application/ld+json">{"name":"X","releasedEvent":[{"startDate":"1999"}]}</script></head><body data-tmdb-id="${tmdb}" data-tmdb-type="movie"><a href="http://www.imdb.com/title/${imdb}/maindetails">IMDb</a></body></html>`;
-function upstream({wd=['tt1111111'],lb='forbidden',find={movie_results:[{id:Number(NEW)}],tv_results:[]}}={}){
+function upstream({wd=['tt1111111'],lb='forbidden',find={movie_results:[{id:Number(NEW)}],tv_results:[]},merged={}}={}){
  const calls=[];
  const impl=async url=>{
   url=String(url);calls.push(url);
-  if(url.startsWith('https://api.themoviedb.org/3/find/'))return res(200,JSON.stringify(find));
+  if(url.startsWith('https://www.imdb.com/title/'))return merged.status?res(merged.status,'',merged.location?{location:merged.location}:{}):res(403,'Forbidden');
+  if(url.startsWith('https://api.themoviedb.org/3/find/'))return res(200,JSON.stringify(merged.to&&url.includes(merged.from)?{movie_results:[],tv_results:[]}:find));
   if(url.startsWith('https://api.themoviedb.org/3/movie/'+NEW))return res(200,JSON.stringify(movie({id:Number(NEW)})));
   if(url.startsWith('https://api.themoviedb.org/'))return res(404,'{}');
   if(url.startsWith('https://query.wikidata.org/'))return res(200,JSON.stringify({results:{bindings:decodeURIComponent(url).includes('P345')?wd.map(value=>({imdb:{value}})):[]}}));
@@ -91,6 +92,22 @@ const reset=w=>sqlite(w.file,"UPDATE catalog_enrichment_state SET retry_at=NULL 
 {
  const w=await dead();
  assert.equal((await attempt(w,upstream({wd:[],lb:'tt2222222'}))).reason,'tmdb_successor');
+}
+// A merged IMDb title: the old id resolves to nothing, IMDb's redirect names the surviving one.
+{
+ const w=await dead();
+ const merged={from:'tt1111111',to:true,status:301,location:'/title/tt3333333/?ref_=x'};
+ assert.equal((await attempt(w,upstream({merged}))).reason,'tmdb_successor');
+ const proof=JSON.parse(rows(w.file,"SELECT provenance_json AS p FROM film_external_id WHERE scheme='tmdb'")[0].p);
+ assert.deepEqual([proof.imdb,proof.imdbRedirectedFrom],['tt3333333','tt1111111']);
+}
+// A refusal, a plain page or a foreign or same-id target is no evidence.
+for(const merged of [{},{status:200},{status:301,location:'https://example.com/title/tt3333333/'},{status:301,location:'/title/tt1111111/'}]){
+ const w=await dead();
+ const up=upstream({find:{movie_results:[],tv_results:[]},merged});
+ assert.equal((await attempt(w,up)).report.deadTmdb.reason,'imdb_unresolved');
+ assert.equal(up.calls.filter(url=>url.startsWith('https://www.imdb.com/')).length,1);
+ assert.deepEqual(claims(w.file),untouched);
 }
 // Every doubt moves nothing.
 for(const [name,options,reason] of [
