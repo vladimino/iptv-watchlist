@@ -91,7 +91,7 @@ function personalStageBBundle(){
 function personalConsumerBundle(){
  const listingPreamble='const {database}=FilmPersonAuthority;const {readListingCapability,guardOf,LISTING_CATALOGUE_SQL,listingObjectsExact}=WatchlistD1;';
  const consumersPreamble='const {database}=FilmPersonAuthority;const {deriveFilm,markerState,readFilms,PersonalFactsError,READ_MAX_FILMS}=PersonalFacts;const {everListed,readListingEvidenceState,EVER_LISTED_MAX_KEYS}=WatchlistListingEvidence;';
- const routePreamble='const {database,many,readAuthority}=FilmPersonAuthority;const {readFilm}=PersonalFacts;const {readPersonalConsumerAuthority,readPersonalConsumerTerms,readFindsPersonalExclusions,attachPersonalToEntries,readFooterPersonalCounts,diagnosticsRatingDisposition}=PersonalConsumers;';
+ const routePreamble='const {database,many,readAuthority}=FilmPersonAuthority;const {readFilm}=PersonalFacts;const {readPersonalConsumerAuthority,readPersonalConsumerTerms,readFindsPersonalExclusions,attachPersonalToEntries,diagnosticsRatingDisposition}=PersonalConsumers;';
  return scopedImports('src/watchlist-listing-evidence.js','WatchlistListingEvidence',listingPreamble)+'\n'+scopedImports('src/personal-consumers.js','PersonalConsumers',consumersPreamble)+'\n'+scopedImports('src/personal-consumer-route.js','PersonalConsumerRoute',routePreamble);
 }
 const DIST_FILES=['dist/server/index.js','dist/server/workflow-entry.js'];
@@ -696,7 +696,7 @@ writeAtomic('dist/server/index.js',[
   'const {TOP_BILLED}=PersonEnrichmentPriority;'),
  scopedImports('src/person-enrichment-counters.js','PersonEnrichmentCounters',''),
  scopedImports('src/person-enrichment-status.js','PersonEnrichmentStatus','const {database}=FilmPersonAuthority;'),
- scopedImports('src/catalog-enrichment-availability.js','CatalogEnrichmentAvailability','const {database,one}=FilmPersonAuthority;\n'+
+  scopedImports('src/catalog-enrichment-availability.js','CatalogEnrichmentAvailability','const {database,one}=FilmPersonAuthority;\n'+
   'const {readAvailabilityByFilm}=AvailabilityReader;'),
  scopedImports('src/catalog-enrichment-drain.js','CatalogEnrichmentDrain','const {initPersonTick,tallyPersonUnit,tallyPersonAi,tallyNameCheck}=PersonEnrichmentCounters;\nconst {runNameCheck}=PersonNameCheck;\n'+
   'const {createGateReuse,database,many,one}=FilmPersonAuthority;\n'+

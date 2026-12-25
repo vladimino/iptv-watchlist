@@ -152,7 +152,6 @@ const record=(body,key)=>(body.records||[]).find(item=>item.key===key);
  assert.equal(mid.body.collection.state,'ok','identity timeout stubs metadata, not collection facts already in the index');
  assert.ok(mid.body.collection.total>=1,'collection total stays live from the index');
  assert.ok(mid.body.degraded.includes('metadata'),'the failed identity read is named');
- assert.equal(mid.body.recommendations.newUnseen.state,'unknown','a failed identity read is unknown, never an empty link set');
 }
 {
  seedFooter();
@@ -218,7 +217,6 @@ const record=(body,key)=>(body.records||[]).find(item=>item.key===key);
  for(const key of ['metadata.json','titles.json'])assert.deepEqual(record(local.body,key),{key,uploadedAt:null,etag:null,value:null},key);
  seedFooter();
  const shown=await footer({FILM_PERSON_DB_OPTIONAL:'standin'});assert.equal(shown.status,200);noMirror('the stand-in footer');
- assert.equal(shown.body.recommendations.newUnseen.state,'unknown','no canonical metadata is unknown, never "nothing is linked"');assert.equal(shown.body.collection.state,'ok');
 }
 
 function seedH95Footer(){
@@ -259,8 +257,6 @@ function assertUnbridgedFooter(body,label){
  assert.equal(body.collection.watchlist,1,label+': one watchlist lid');
  assert.equal(body.collection.watched,1,label+': watched stays the unbridged lid');
  assert.ok(body.collection.total>=2,label+': catalog tmdb:7 is a second identity, not merged: '+JSON.stringify(body.collection));
- assert.equal(body.recommendations.newUnseen.state,'ok',label);
- assert.equal(body.recommendations.newUnseen.rating45plus,1,label+': unproven lid must not hide the catalog film from newUnseen');
 }
 
 {
