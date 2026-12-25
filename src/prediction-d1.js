@@ -1023,7 +1023,7 @@ const VERSION_FIELDS="film_id AS storageId,predicted_rating AS predictedRating,t
 export const PREDICTION_VERSIONS_SQL='SELECT '+VERSION_FIELDS+' FROM prediction_pointer WHERE film_id IN (SELECT value FROM json_each(?)) UNION ALL SELECT '+VERSION_FIELDS+' FROM prediction_lineage WHERE film_id IN (SELECT value FROM json_each(?))';
 export const predictionVersionsStatement=storageIds=>[PREDICTION_VERSIONS_SQL,[JSON.stringify(storageIds),JSON.stringify(storageIds)]];
 // analytics_query (AIR-1130): the current version of the given storage ids only.
-export const PREDICTION_CURRENT_SQL='SELECT '+VERSION_FIELDS+' FROM prediction_pointer WHERE film_id IN (SELECT value FROM json_each(?))';
+export const PREDICTION_CURRENT_SQL='SELECT '+VERSION_FIELDS+",json_extract(display_json,'$.stale') AS stale FROM prediction_pointer WHERE film_id IN (SELECT value FROM json_each(?))";
 export const predictionCurrentStatement=storageIds=>[PREDICTION_CURRENT_SQL,[JSON.stringify(storageIds)]];
 export const PREDICTION_FINGERPRINTS_SQL='SELECT film_id AS storageId,fingerprint_hash AS fingerprintHash,features_json AS features FROM prediction_fingerprint WHERE film_id IN (SELECT value FROM json_each(?))';
 export const predictionFingerprintsStatement=storageIds=>[PREDICTION_FINGERPRINTS_SQL,[JSON.stringify(storageIds)]];

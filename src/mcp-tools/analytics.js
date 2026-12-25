@@ -460,8 +460,161 @@ const loadWatchlistAdds=(env,run,query)=>loadTaste(env,run,query,async(_,authori
   diary:diary&&{newestWatchedDate:diary.newest,oldestWatchedDate:diary.oldest,reachedEnd:Number(diary.reachedEnd)===1}}};
 });
 
+// ---- dataset airings -----------------------------------------------------------------------------------------------------------------------------------------------------------
+// The TV programme that has been on air (AIR-1131): one row per broadcast slot of the airing history (ADR 0298) and, for the last publication cycle, of the current run's started slots.
+// History grows without end, so every read is bounded by a Madrid date window: the filters on `date` set it, the default is the last 7 days and no window is wider than 31.
+const WINDOW_DEFAULT_DAYS=7,WINDOW_MAX_DAYS=31,SLOTS_MAX=200000,CHANNELS_LISTED_MAX=200;
+const SLOT_COLUMNS='channel_id,start_ms,channel,basis,film_id,canonical_film_id';
+const HISTORY_SLOTS_SQL='SELECT '+SLOT_COLUMNS+' FROM airing_history INDEXED BY airing_history_by_start WHERE start_ms>=? AND start_ms<? ORDER BY start_ms LIMIT ?';
+const LIVE_SLOTS_SQL='SELECT '+SLOT_COLUMNS+' FROM published_epg_show INDEXED BY published_epg_show_by_generation WHERE programme_run_id=? AND start_ms>=? AND start_ms<? AND start_ms<=? ORDER BY start_ms LIMIT ?';
+const HISTORY_SINCE_SQL='SELECT start_ms AS ms FROM airing_history INDEXED BY airing_history_by_start ORDER BY start_ms LIMIT 1';
+// One seek per Film: its earliest retained slot. As in HISTORY_AIRED_SQL, a slot the current run lists under another film is not the history's.
+const FIRST_AIRED_SQL='SELECT j.value AS film_id,(SELECT h.start_ms FROM airing_history h INDEXED BY airing_history_by_film WHERE h.canonical_film_id=j.value '
+ +'AND NOT EXISTS (SELECT 1 FROM published_epg_show s INDEXED BY published_epg_show_by_generation WHERE s.programme_run_id=? AND s.start_ms=h.start_ms AND s.channel_id=h.channel_id AND s.film_id IS NOT h.film_id AND s.start_ms<=?) '
+ +'ORDER BY h.start_ms LIMIT 1) AS first FROM json_each(?) j';
+// The channels of the latest import that no policy excludes (owner override, then owner category, then provider category).
+const CHANNELS_SQL='SELECT e.channel_id AS id,e.name AS name FROM epg_channel e LEFT JOIN epg_channel_category o ON o.category_key=e.owner_category_key LEFT JOIN epg_channel_category p ON p.category_key=e.category_key '
+ +"WHERE e.last_seen_revision=(SELECT import_revision FROM epg_channel_revision WHERE id=1) AND COALESCE(e.override_policy,o.policy,p.policy,'known_only')<>'deny_all' ORDER BY e.channel_id";
+const WEEKDAYS=['sun','mon','tue','wed','thu','fri','sat'];
+const SLOT_FIELDS={date:{type:'date'},week:stringField,month:stringField,weekday:stringField,hour:numberField,channelId:stringField,channel:stringField,basis:stringField,attached:stringField,filmId:stringField,
+ repeat:stringField,filmSeen:stringField,watchlist:stringField,watched:stringField,rating:numberField,find:stringField,...PREDICTION_FIELDS};
+
+const shiftDay=(day,days)=>new Date(Date.parse(day)+days*86400000).toISOString().slice(0,10);
+// The window of the filters on `date`; `ne` and `in` bound nothing and only filter inside it.
+function slotWindow(filters,today){
+ const lows=[],highs=[];
+ for(const {field,op,value} of filters){
+  if(field!=='date')continue;
+  if(op==='eq'){lows.push(value);highs.push(value);}
+  else if(op==='gte')lows.push(value);
+  else if(op==='gt')lows.push(shiftDay(value,1));
+  else if(op==='lastDays')lows.push(shiftDay(today,1-value));
+  else if(op==='lte')highs.push(value);
+  else if(op==='lt')highs.push(shiftDay(value,-1));
+ }
+ const to=highs.sort()[0]??today,from=lows.sort().at(-1)??shiftDay(to,1-WINDOW_DEFAULT_DAYS);
+ if(from>to)return {refused:'invalid_arguments',message:'The date window is empty: from '+from+' to '+to+'.'};
+ const days=daysBetween(from,to)+1;
+ if(days>WINDOW_MAX_DAYS)return {refused:'window_too_wide',message:'airings reads at most '+WINDOW_MAX_DAYS+' days a call; the filters on date give '+from+' to '+to+'. Narrow them (gte and lte) and ask period by period.'};
+ return {from,to,days,defaulted:lows.length===0};
+}
+
+// Calendar facts of a start, in Madrid; computed once per hour (the offset is a whole number of hours).
+function slotClock(){
+ const hours=new Map(),hourFormat=new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/Madrid',hour:'2-digit',hourCycle:'h23'});
+ return ms=>{
+  const key=Math.floor(ms/3600000);
+  let facts=hours.get(key);
+  if(!facts){
+   const date=madridDay(ms),weekday=new Date(date+'T00:00:00Z').getUTCDay();
+   hours.set(key,facts={date,week:shiftDay(date,-((weekday+6)%7)),month:date.slice(0,7),weekday:WEEKDAYS[weekday],hour:Number(hourFormat.format(ms))});
+  }
+  return facts;
+ };
+}
+
+// Channels with no attached slot in the window. A channel whose broadcasts were never identified leaves no history, so this is not proof that it shows no film.
+async function channelCoverage(run,slots){
+ let channels;
+ try{channels=await run(CHANNELS_SQL);}catch{return {state:'unavailable'};}
+ if(!channels.length)return {state:'unavailable'};
+ const attached=new Set(),unattached=new Map();
+ for(const slot of slots){if(slot.film)attached.add(slot.channel_id);else unattached.set(slot.channel_id,(unattached.get(slot.channel_id)||0)+1);}
+ const without=channels.filter(channel=>!attached.has(channel.id));
+ return {state:'ok',listed:channels.length,withAttachedFilm:channels.length-without.length,withoutAttachedFilm:without.length,
+  withoutAttachedFilmButWithUnattachedSlots:without.filter(channel=>unattached.has(channel.id)).length,
+  channels:without.slice(0,CHANNELS_LISTED_MAX).map(channel=>({channelId:channel.id,name:channel.name,unattachedSlots:unattached.get(channel.id)??0})),truncated:without.length>CHANNELS_LISTED_MAX,
+  meaning:'withoutAttachedFilm: no slot attached to a film is recorded in the window (of every listed channel, whatever the other filters); not proof that the channel shows no films'};
+}
+
+async function loadAirings(env,run,query){
+ const window=slotWindow(query.filters,madridDay(Date.now()));
+ if(window.refused)return window;
+ if((await FilmPersonAuthority.readAuthority(env))?.state!=='open')return {refused:'film_catalog_unavailable'};
+ if(!(await run(PublishedEpg.AIRING_HISTORY_PROBE_SQL)).length)return {refused:'airing_history_unavailable'};
+ const fromMs=OrchestrationPolicy.madridInstant(window.from,0,0),toMs=OrchestrationPolicy.madridInstant(shiftDay(window.to,1),0,0);
+ // The run is named before the history is read: a publication in between only moves its slots into the history too.
+ const current=(await run(EPG_RUN_SQL))[0]?.run??null;
+ const cutoff=current===null?null:(await run('SELECT '+PublishedEpg.AIRING_HISTORY_CUTOFF+' AS ms',[current]))[0]?.ms??null;
+ const history=await run(HISTORY_SLOTS_SQL,[fromMs,toMs,SLOTS_MAX+1]);
+ const live=cutoff===null?[]:await run(LIVE_SLOTS_SQL,[current,fromMs,toMs,cutoff,SLOTS_MAX+1]);
+ // One row per slot; for the same slot the current run wins over the history (ADR 0298).
+ const bySlot=new Map();
+ const slotKey=row=>row.channel_id+'\n'+row.start_ms;
+ for(const row of history)bySlot.set(slotKey(row),row);
+ // A live row not attached yet keeps the canonical Film the history holds for the same film, as the capture writer does.
+ for(const row of live){
+  const key=slotKey(row),kept=bySlot.get(key);
+  if(row.canonical_film_id===null&&kept?.film_id===row.film_id)row.canonical_film_id=kept.canonical_film_id;
+  bySlot.set(key,row);
+ }
+ if(history.length>SLOTS_MAX||live.length>SLOTS_MAX||bySlot.size>SLOTS_MAX)return {refused:'result_too_large',message:'Over '+SLOTS_MAX+' slots in the window: use fewer days.'};
+ const slots=[...bySlot.values()];
+ history.length=0;live.length=0;bySlot.clear();
+
+ const stored=JSON.stringify([...new Set(slots.map(slot=>slot.canonical_film_id).filter(Boolean))]);
+ const moved=new Map((await run(REDIRECTS_FROM_SQL,[stored])).map(row=>[row.from_id,row.to_film_id]));
+ for(const slot of slots)slot.film=slot.canonical_film_id===null?null:moved.get(slot.canonical_film_id)??slot.canonical_film_id;
+ const ids=[...new Set(slots.map(slot=>slot.film).filter(Boolean))];
+
+ const used=usedFields(query),coverage={};
+ const first=new Map();
+ if(used.has('repeat')||used.has('filmSeen')){
+  const survivor=new Map((await run(REDIRECTS_TO_SQL,[JSON.stringify(ids)])).map(row=>[row.from_id,row.to_film_id]));
+  for(const row of await run(FIRST_AIRED_SQL,[current,cutoff,JSON.stringify([...ids,...survivor.keys()])])){
+   const id=survivor.get(row.film_id)??row.film_id;
+   if(row.first!==null)first.set(id,Math.min(row.first,first.get(id)??row.first));
+  }
+  // A Film known only from the current run starts with its first slot here.
+  for(const slot of slots)if(slot.film)first.set(slot.film,Math.min(slot.start_ms,first.get(slot.film)??slot.start_ms));
+ }
+ let authorities=null,members=null,watched=null,predictions=null;
+ const find=used.has('find');
+ if(find||used.has('watchlist')||used.has('watched')||used.has('rating')){
+  authorities=await PersonFilmFacts.readFactAuthorities(env);
+  if(find||used.has('watchlist')){
+   if(authorities.watchlist.ok)members=new Set((await run(PersonFilmFacts.WATCHLIST_FILM_IDS_SQL)).map(row=>row.film_id));
+   coverage.watchlist={state:members?'ok':'unavailable'};
+  }
+  if(find||used.has('watched')||used.has('rating')){
+   if(authorities.personal.ok)watched=new Map((await run(WATCHED_SQL())).map(row=>[row.film_id,row.rating===null?null:Number(row.rating)]));
+   coverage.personal={state:watched?'ok':'unavailable'};
+  }
+ }
+ if(find||usesAny(used,PREDICTION_FIELDS)){
+  predictions=await currentPredictions(env,run,ids);
+  coverage.predictions=predictions?{state:'ok',films:ids.length,withPrediction:[...predictions.values()].filter(Boolean).length}:{state:'unavailable',reason:'prediction_history_unavailable'};
+ }
+ // A Find of the Finds page: found by Discovery, not on the Watchlist, not watched, its current prediction over the floor. Unknown until a fact settles it.
+ const findOf=(basis,member,seen,prediction)=>{
+  if(basis!==null&&basis!=='discovery'||member==='yes'||seen==='yes'||prediction&&(!prediction.confidence||!availableStrong(prediction)))return 'no';
+  return basis===null||member===null||seen===null||!prediction?null:'yes';
+ };
+
+ // A row carries only the fields the query names: a month is over 100,000 slots.
+ const clock=slotClock(),named=[...used];
+ let attached=0;
+ const rows=slots.map(slot=>{
+  const id=slot.film,member=id&&members?flag(members.has(id)):null,seen=id&&watched?flag(watched.has(id)):null,prediction=id?predictions?.get(id)??null:null,start=id?first.get(id)??null:null;
+  if(id)attached++;
+  const facts={...clock(slot.start_ms),channelId:slot.channel_id,channel:slot.channel,basis:slot.basis,attached:flag(!!id),filmId:id,
+   repeat:start===null?null:flag(slot.start_ms>start),filmSeen:start===null?null:start<fromMs?'known':'new',
+   watchlist:member,watched:seen,rating:id?watched?.get(id)??null:null,find:find&&id?findOf(slot.basis,member,seen,prediction):null,
+   predictedRating:prediction?.predictedRating??null,probability4Plus:typeof prediction?.probability4Plus==='number'?prediction.probability4Plus:null,profileVersion:prediction?.profileVersion??null,confidence:prediction?.confidence??null};
+  const row={};
+  for(const name of named)row[name]=facts[name];
+  return row;
+ });
+ if(used.has('channel')||used.has('channelId'))coverage.channels=await channelCoverage(run,slots);
+ const since=(await run(HISTORY_SINCE_SQL))[0]?.ms??null;
+ return {rows,meta:{window:{from:window.from,to:window.to,days:window.days,defaulted:window.defaulted,maxDays:WINDOW_MAX_DAYS},dataSince:{history:since===null?null:madridDay(since)},
+   coverage:{slots:rows.length,attached,unattached:rows.length-attached,films:ids.length,currentRun:cutoff!==null,...coverage,
+    meaning:'slots listed by a publication at or after their start, not proof of broadcast; only slots attached to a film (or once matched to one) are recorded; repeat and filmSeen compare with the retained history only'}},
+  finish:async()=>authorities&&!PersonFilmFacts.sameFactAuthorities(authorities,await PersonFilmFacts.readFactAuthorities(env))?'facts_moved':null};
+}
+
 const DATASETS={prediction_outcomes:{fields:OUTCOME_FIELDS,load:loadPredictionOutcomes},films:{fields:FILMS_FIELDS,load:loadFilms},viewings:{fields:VIEWINGS_FIELDS,load:loadViewings},
- watchlist:{fields:WATCHLIST_FIELDS,load:loadWatchlist},watchlist_adds:{fields:ADDS_FIELDS,load:loadWatchlistAdds}};
+ watchlist:{fields:WATCHLIST_FIELDS,load:loadWatchlist},watchlist_adds:{fields:ADDS_FIELDS,load:loadWatchlistAdds},airings:{fields:SLOT_FIELDS,load:loadAirings}};
 
 // ---- tool -----------------------------------------------------------------------------------------------------------------------------------------------------------------------
 const reply=payload=>({result:{content:[{type:'text',text:JSON.stringify(payload)}],structuredContent:payload}});
@@ -476,7 +629,7 @@ async function analyticsQuery(args,{env}){
  let rowsRead=0;
  const run=async(sql,params=[])=>{const answer=await db.prepare(sql).bind(...params).all();if(!answer||answer.success===false||!Array.isArray(answer.results))throw new Error('analytics_read_failed');rowsRead+=Number(answer.meta?.rows_read)||0;return answer.results;};
  const loaded=await dataset.load(env,run,query);
- if(loaded.refused)return refuse(loaded.refused);
+ if(loaded.refused)return refuse(loaded.refused,loaded.message?{message:loaded.message}:{});
  const {kept,unknown}=applyFilters(loaded.rows,query.filters,days=>OrchestrationPolicy.madridDayKey(Date.now()-(days-1)*86400000));
  const result=query.groupBy.length?grouped(kept,query):null;
  if(result?.tooLarge)return refuse('result_too_large',{message:'Over '+GROUP_KEYS_MAX+' groups: use fewer groupBy fields or filters.'});
@@ -492,7 +645,7 @@ const fieldNames=[...new Set(Object.values(DATASETS).flatMap(dataset=>Object.key
 const fieldName={type:'string',enum:fieldNames};
 mcpPublish('/mcp/site',{tools:[{
  definition:{name:'analytics_query',title:'Analytics query',
-  description:'Read-only statistics over a named dataset: filter, group by up to two fields, compute metrics. Dataset films: one row per watched film with its current rating; dataset viewings: one row per viewing with the rating of that Diary entry. Both have releaseYear, decade, runtime, runtimeBucket, genre, genreCombination, director and actor (all credited cast); director and actor groups carry `names`. Country is not stored. avg ignores unrated rows: ask countKnown_rating for the number behind it. stddev is the sample deviation, null below two values. Dataset prediction_outcomes: the first dated viewing of each film against the latest prediction generated before that day (Europe/Madrid); rewatches and ratings without a date are excluded and counted in `exclusions`. error = actual minus predicted, so positive `bias` means the prediction was too low. The actual rating is the rating of the Diary entry; a viewing without one is excluded (noRatingAtEntry). Fingerprint fields (mood, plotMechanic, execution.*) are unknown unless the current fingerprint is the one the prediction used. Every group has its n; small n proves little. Unknown values are in no group and counted under `unknown`; a filter drops them. Filter ops: eq, ne, in; numbers and dates also gt, gte, lt, lte; dates also lastDays. calibration needs 30 outcomes; mae, bias, exactMatchRate and calibration exist only for prediction_outcomes. Dataset watchlist: one row per film now on the Watchlist, with the film facts of films plus rating, viewing (first: no watched mark; rewatch), anticipated, addedDate and daysOnList (from the Events: the day the sync observed the add, not the day it was made on Letterboxd; a sync Event keeps at most 100 adds and 100 removals; unknown when no add is recorded), predictedRating, probability4Plus, confidence, profileVersion, aired, lastAiredDate, daysSinceAired. Airing facts cover only the retained airing history: aired=no is not "never shown", and while the history is not available they are unknown (see coverage.airing). Dataset watchlist_adds: one row per recorded add, removed films included, with daysToWatch (to the first dated viewing on or after the add), watchedAfterAdd, viewing, stillListed, removedDate. Metric names in having and sort: the op, or op_field (avg_actualRating), and n.',
+  description:'Read-only statistics over a named dataset: filter, group by up to two fields, compute metrics. Dataset films: one row per watched film with its current rating; dataset viewings: one row per viewing with the rating of that Diary entry. Both have releaseYear, decade, runtime, runtimeBucket, genre, genreCombination, director and actor (all credited cast); director and actor groups carry `names`. Country is not stored. avg ignores unrated rows: ask countKnown_rating for the number behind it. stddev is the sample deviation, null below two values. Dataset prediction_outcomes: the first dated viewing of each film against the latest prediction generated before that day (Europe/Madrid); rewatches and ratings without a date are excluded and counted in `exclusions`. error = actual minus predicted, so positive `bias` means the prediction was too low. The actual rating is the rating of the Diary entry; a viewing without one is excluded (noRatingAtEntry). Fingerprint fields (mood, plotMechanic, execution.*) are unknown unless the current fingerprint is the one the prediction used. Every group has its n; small n proves little. Unknown values are in no group and counted under `unknown`; a filter drops them. Filter ops: eq, ne, in; numbers and dates also gt, gte, lt, lte; dates also lastDays. calibration needs 30 outcomes; mae, bias, exactMatchRate and calibration exist only for prediction_outcomes. Dataset watchlist: one row per film now on the Watchlist, with the film facts of films plus rating, viewing (first: no watched mark; rewatch), anticipated, addedDate and daysOnList (from the Events: the day the sync observed the add, not the day it was made on Letterboxd; a sync Event keeps at most 100 adds and 100 removals; unknown when no add is recorded), predictedRating, probability4Plus, confidence, profileVersion, aired, lastAiredDate, daysSinceAired. Airing facts cover only the retained airing history: aired=no is not "never shown", and while the history is not available they are unknown (see coverage.airing). Dataset watchlist_adds: one row per recorded add, removed films included, with daysToWatch (to the first dated viewing on or after the add), watchedAfterAdd, viewing, stillListed, removedDate. Dataset airings: the TV programme that has been on air, one row per broadcast slot (channel and start), with date, week (its Monday), month, weekday (mon..sun), hour (all Europe/Madrid), channelId, channel, basis, attached, filmId, repeat (the film had an earlier retained slot), filmSeen (new: first retained slot inside the window; known: before it), watchlist, watched, rating, find (a Find of the Finds page by current facts), predictedRating, probability4Plus, confidence, profileVersion. It always reads a date window: filters on date (eq, gt, gte, lt, lte, lastDays) set it, default the last 7 days, at most 31 days; the answer states it in `window`. Unique films: countDistinct filmId; repeat share: group by repeat; channels without films: group or filter by channelId and read coverage.channels. The history is short (dataSince) and is not proof of broadcast; unattached slots are unknown, never zero. Metric names in having and sort: the op, or op_field (avg_actualRating), and n.',
   inputSchema:{type:'object',properties:{
    dataset:{type:'string',enum:Object.keys(DATASETS)},
    filters:items({field:fieldName,op:{type:'string',enum:['eq','ne','in',...COMPARE,'lastDays']},value:{}},['field','op','value'],FILTERS_MAX),
