@@ -2551,6 +2551,10 @@ export const FILES={
   "suite": "core",
   "note": "AIR-982 S5: the Admin Person UI (search/browse, typed states, Person card, filmography) driven over the real S4 routes and fixture DB; read-only, GET-only, no snapshot."
  },
+ "admin-person-missing-names.mjs": {
+  "suite": "core",
+  "note": "AIR-1112: the «Нет имени по-русски» list of «Люди» (queue pages, Latin name, three films, one-press save, refused and unknown outcomes) over a stubbed fetch."
+ },
  "admin-person-bundle.mjs": {
   "suite": "core",
   "note": "AIR-982 S4: the same routes through the built Worker bundle; zero D1/R2/fetch effects."
@@ -3249,6 +3253,10 @@ export const FILES={
  },
  "mcp-admin-subjects.mjs": {
   "suite": "core"
+ },
+ "mcp-admin-taste-profile.mjs": {
+  "suite": "core",
+  "note": "AIR-1126: taste-profile publication over admin_preview / admin_execute through the built Worker: dry run writes nothing, version conflict, lost reply and concurrent runs publish once."
  },
  "mcp-admin-settings-actions.mjs": {
   "suite": "core",

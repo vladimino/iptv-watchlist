@@ -1194,7 +1194,7 @@ const ADMIN_CHROME = {
   },
   people: {
     section: 'Люди',
-    description: 'Страница владельца: поиск людей по всему каталогу и карточка человека. Имя записывается только после подтверждения.',
+    description: 'Страница владельца: поиск людей по всему каталогу и карточка человека. Русское имя записывается по нажатию «Сохранить».',
     search: 'Имя человека',
     empty: 'Такого человека нет.',
   },
@@ -1276,6 +1276,7 @@ function adminRender(saved) {
   const state = adminState();
   adminLive.state = state;
   adminShowView(state.view);
+  if (typeof adminNamelessSync === 'function') adminNamelessSync(state);
   if (state.view === 'health') {
     const pending = adminRenderHealth();
     adminLive.pending = pending;
@@ -1632,6 +1633,7 @@ function startAdmin() {
   document.querySelector('#admin-search').addEventListener('input', onAdminSearch);
   document.querySelector('#admin-results').addEventListener('click', onAdminResult);
   document.querySelector('#admin-results').addEventListener('change', onAdminSort);
+  if (typeof adminNamelessBind === 'function') adminNamelessBind(document.querySelector('#admin-nameless'), onAdminResult);
   document.querySelector('#admin-detail').addEventListener('click', onAdminDetailClick);
   document.querySelector('#admin-detail').addEventListener('submit', onAdminNameSubmit);
   document.querySelector('#admin-detail').addEventListener('input', onAdminNameEdit);

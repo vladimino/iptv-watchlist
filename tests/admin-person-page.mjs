@@ -224,7 +224,7 @@ await open('?q=' + enc('клинт'));
   fetchRoute = (url, init) => live.handle(url, init);
 }
 
-// ================= 5. the Person card: found, with portrait provenance, names, keys, records, redirects, enrichment =================
+// ================= 5. the Person card: found, with portrait provenance, names, redirects =================
 await open('?kind=person&id=' + enc(SURVIVOR));
 {
   const html = card();
@@ -284,9 +284,7 @@ await open('?kind=person&id=' + enc(SURVIVOR));
   await open('?kind=person&id=' + enc(K));
   html = card();
   assert.match(html, /data-admin-person-detail="conflict"/);
-  assert.match(html, /data-admin-person-key-conflict/);
-  assert.match(html, /<b>Wikidata<\/b> · (занята другим человеком|спорная)/);
-  assert.match(html, /class="admin-person-conflict"/);
+  assert.doesNotMatch(html, /data-admin-person-key-conflict|Wikidata|Связи|спорные данные|data-owner-keys|data-owner-records|Другие имена/, 'ADR 0296 decision 7: keys, records and variants are not on the card');
   await open('?kind=person&id=' + enc(N));
   html = card();
   assert.match(html, /Имени по-русски нет: показано оригинальное|нет имени/, 'a Person with no accepted name shows its state, not a lower tier as a name');
@@ -308,8 +306,7 @@ await open('?kind=person&id=' + enc(SURVIVOR));
   assert.match(html, /data-admin-person-detail="unavailable"/, 'a lost network is a typed unavailable card, not an empty one');
   // an unreadable portrait host is never loaded; an unusable portrait and a missing portrait are stated
   await open('?kind=person&id=' + enc(Y));
-  assert.match(card(), /data-admin-person-portrait="unusable"/);
-  assert.match(card(), /лицензия не позволяет показ/);
+  assert.doesNotMatch(card(), /data-admin-person-portrait|лицензия не позволяет/, 'only a portrait that can be shown is on the card');
   assert.equal(call('adminPersonPortraitUrl', 'https://evil.example/x.jpg'), null);
   assert.equal(call('adminPersonPortraitUrl', 'https://image.tmdb.org/t/p/w500/a"onerror=x.jpg'), null);
   assert.equal(call('adminPersonPortraitUrl', 'javascript:alert(1)'), null);
@@ -377,7 +374,7 @@ await open('?kind=person&id=' + enc(SURVIVOR));
   const render = reference => record(call('adminPersonDetailPanel', {detail: call('adminPersonDetailView', {ok: true, status: 200, error: null, body: body(reference)}), films: null}, {q: '', kind: 'person', id: 'x', queue: '', sort: ''}));
   const html = render('https://image.tmdb.org/t/p/w500/a.jpg');
   assert.doesNotMatch(html, /<img src=x|onerror=alert\(1\)>|"onerror/i, 'a hostile name, alias, key and portrait source never become markup');
-  assert.ok((html.match(/&lt;img src=x onerror=alert\(1\)&gt;/g) || []).length >= 4, 'the hostile text is shown escaped in several fields');
+  assert.ok((html.match(/&lt;img src=x onerror=alert\(1\)&gt;/g) || []).length >= 2, 'the hostile text is shown escaped in several fields');
   assert.equal((html.match(/<img\b/g) || []).length, 1, 'only the one portrait image');
   assert.match(html, /<img src="https:\/\/image\.tmdb\.org\/t\/p\/w500\/a\.jpg" alt="Портрет: &lt;img/);
   for (const bad of ['https://image.tmdb.org.evil.com/x.jpg', 'https://image.tmdb.org@evil.com/x.jpg', 'https://image.tmdb.org:444/x.jpg', 'https://user:pw@image.tmdb.org/x.jpg', 'HTTPS://image.tmdb.org/x.jpg', '//evil.com/x.jpg', 'http://image.tmdb.org/x.jpg', 'https://image.tmdb.org', 'https://commons.wikimedia.org/wiki/File:X.jpg', 'https://evil.com/https://image.tmdb.org/x.jpg', 'https://image.tmdb.org/x"onerror=1']) {
