@@ -134,7 +134,7 @@ export function attachTmdbIds(rows, claims) {
   });
 }
 
-// Limbo items become rows of their own lanes, unchanged inside `source`. Several issues of one Film are one row.
+// Limb items become rows of their own lanes, unchanged inside `source`. Several issues of one Film are one row.
 export function filmRows(items) {
   const byFilm = new Map();
   for (const item of Array.isArray(items) ? items : []) {
@@ -231,7 +231,7 @@ export function observationRows(items) {
       title: item.observation?.title ?? null, year: item.observation?.year ?? null, shortCode: null, archiveSha256: null,
       provenance: [{source: 'discovery_observation', ref: item.subjectId}],
       observedAt: item.evidence?.observedAt ?? null, lastProgressAt: item.age?.lastProgressAt ?? null, ageMs: typeof item.age?.ms === 'number' ? item.age.ms : null,
-      // The Limbo reader carries no canonical movie proof for an observation, so no Film link is claimed (a tmdb_tv id never is one).
+      // The Limb reader carries no canonical movie proof for an observation, so no Film link is claimed (a tmdb_tv id never is one).
       film: null, observedHints: [], source: {item},
     });
   }

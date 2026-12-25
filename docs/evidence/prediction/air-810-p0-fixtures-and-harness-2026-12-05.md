@@ -53,7 +53,7 @@ Result at capture: 119 pass, 37 not_delivered, 0 fail. Fixture digest `991cb957c
 - `recoveryBatchSlots(N)` equals the ADR formula for N = 0 to 300.
 - The Hot lane order of the real `queue/reconcile` equals the oracle comparator on a six-Film world (expiry for rank 0 only, then availability, earliest start, id).
 - Held-drain baseline (AIR-748): a **historical measurement** of the old runner, not production OOM proof, not a target and not a claim that the runner is repaired: inside the `stage_drain` window the stored queue is read once and the published programme zero times for an unchanged generation, identical for 2 and 5 held rows. The reusable target scenarios do not require constant reads.
-- Retirement inventory of decision 12: 11 entries, structure only; hit counts at capture were queue document 12, queue writers 10, queue tools 6, limbo reader 4, mutable mirrors 6, dormant modules 4, one each for `peReconcileQueue`, recovery overlay, programme model metadata, ratings coverage coupling and deferred start. They are recorded here, not pinned, because P12/P13 must lower them.
+- Retirement inventory of decision 12: 11 entries, structure only; hit counts at capture were queue document 12, queue writers 10, queue tools 6, limb reader 4, mutable mirrors 6, dormant modules 4, one each for `peReconcileQueue`, recovery overlay, programme model metadata, ratings coverage coupling and deferred start. They are recorded here, not pinned, because P12/P13 must lower them.
 - Every AIR-712 evidence file is readable.
 
 ## Interpretation points

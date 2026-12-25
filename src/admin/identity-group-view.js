@@ -185,7 +185,7 @@ function groupFilmResultsHtml(items) {
   }).join('') + '</ul>';
 }
 
-// The worklist rows carry the queue's own words (status = the limbo cause, reason = the source's reason). The owner sees Russian text; an unknown code
+// The worklist rows carry the queue's own words (status = the limb cause, reason = the source's reason). The owner sees Russian text; an unknown code
 // gets a Russian fallback and the raw identifier only as a secondary technical detail, escaped.
 const GROUP_QUEUE_STATUS = {
   pending: 'ожидает проверки', retry_eligible: 'можно повторить', stalled: 'застряло', backoff: 'ждёт по backoff', manual_review: 'нужен ручной разбор',

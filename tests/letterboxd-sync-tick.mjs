@@ -31,7 +31,7 @@ async function world({active=true}={}){
  const instances=new Map(),created=[];
  const wf={instances,created,createFault:null,getFault:null,
   async create({id,params}){const fault=this.createFault?.(id);if(fault==='lost'){instances.set(id,'running');created.push(id);throw new Error('internal error');}if(fault)throw new Error('internal error');if(instances.has(id))throw new Error('instance.already_exists');instances.set(id,'running');created.push(id);return {id,params};},
-  async get(id){this.getFault?.(id);if(!instances.has(id))throw new Error('instance not found');return {status:async()=>({status:instances.get(id)})};}};
+  async get(id){this.getFault?.(id);if(!instances.has(id))throw new Error('instance.not_found');return {status:async()=>({status:instances.get(id)})};}};
  const env={DB:db,LETTERBOXD_WORKFLOW:wf,BUCKET:{async put(){return {};}}};
  if(active){const at=T('2026-11-21T09:00:00Z');
   assert.equal((await Sync.switchMode(env,{action:'close_admission',target:'cloudflare'},GOOD,at)).closed,true);
@@ -76,14 +76,15 @@ for(const [stage,reason,when] of [
  assert.equal(r.result.started,true);assert.deepEqual(r.line.faults,['claim_read:d1_unavailable']);
  assert.deepEqual(w.wf.created,['lbsync_20261121_1030_0']);assert.deepEqual(row(w.db),fresh);
 }
-// 3b. The read back fails through every attempt: the tick says so, and the next hourly tick recovers the unclosed claim as before.
+// 3b. The read back fails through every attempt: the tick says so, and the next hourly tick recovers the unclosed claim: the binding answers `instance.not_found`, the SAME id is created and the failure counted (AIR-1147).
 {
  const w=await world();let down=true;w.faults.push({when:(m,sql,seen)=>down&&claimed(seen)&&reads(sql),times:99});
  const r=await tick(w.env);
  assert.equal(r.result.started,false);assert.deepEqual([r.line.attempts,r.slept],[3,[30000,90000]]);
  assert.deepEqual(r.line.faults,['claim_read:d1_unavailable','slot_read:d1_unavailable','slot_read:d1_unavailable']);
  down=false;
- const next=await tick(w.env,TICK+3600000);assert.equal(next.result.started,true);assert.equal(next.result.series,1);
+ const next=await tick(w.env,TICK+3600000);assert.equal(next.result.started,true);assert.equal(next.result.series,0);
+ assert.deepEqual(w.wf.created,['lbsync_20261121_1030_0']);assert.deepEqual([row(w.db).series,row(w.db).c,row(w.db).t],[0,1,1]);
 }
 // 4. D1 down for the whole tick: both pauses, one line, nothing thrown, nothing written.
 {
@@ -117,6 +118,27 @@ for(const lost of [false,true]){
  let g=0;w.wf.getFault=()=>{if(!g++)throw new Error('platform down');};
  const r=await tick(w.env,TICK+3600000);
  assert.equal(r.result.reason,'in_progress');assert.deepEqual([r.line.attempts,r.line.faults],[2,['instance_status:status_unknown']]);
+}
+// 7b. AIR-1147: workerd answers `instance.not_found` for ANY failed status read, a live instance included. The same id is created again, the live instance answers `already exists`: one instance, no new series.
+for(const message of ['instance.not_found','(instance.not_found) Provided Instance ID does not exist']){
+ const w=await world();await tick(w.env);
+ let g=0;w.wf.getFault=()=>{if(!g++)throw new Error(message);};
+ const r=await tick(w.env,TICK+3600000);
+ assert.deepEqual([r.result.started,r.result.attached,r.result.series],[true,true,0],message);
+ assert.deepEqual(w.wf.created,['lbsync_20261121_1030_0']);assert.deepEqual([row(w.db).series,row(w.db).c],[0,1]);
+}
+// 7c. AIR-1147: the drain and the canary gate never read a bare `instance.not_found` as absence: a failed status read must not admit another writer or release a canary.
+{
+ const w=await world();await tick(w.env);
+ w.wf.getFault=()=>{throw new Error('instance.not_found');};
+ assert.equal((await Sync.switchMode(w.env,{action:'close_admission',target:'external'},GOOD,TICK+60000)).refused,'drain_not_started');
+ w.db.sql("UPDATE letterboxd_sync_mode SET mode='switching', target='external', from_mode='cloudflare' RETURNING id");
+ const done=await Sync.switchMode(w.env,{action:'complete'},GOOD,TICK+60000);
+ assert.deepEqual([done.refused,done.drain],['drain_not_verified','unreadable'],JSON.stringify(done));
+ w.db.sql("UPDATE letterboxd_sync_mode SET mode='cloudflare', target=NULL, from_mode=NULL, drain='canary:"+SLOT+"' RETURNING id");
+ const mode=await Sync.readMode(w.env);
+ const held=await Sync.switchMode(w.env,{action:'canary',slot:'2026-11-21T2230',expectEpoch:mode.epoch,expectRevision:mode.revision},GOOD,T('2026-11-21T16:00:00Z'));
+ assert.equal(held.why,'canary_instance_live',JSON.stringify(held));
 }
 // 8. Deliberate outcomes are never retried, and each is still logged.
 {

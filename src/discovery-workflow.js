@@ -875,6 +875,8 @@ async function runWorkflowChunk(env,meter,options={}){
   return {threw:true,progress:saved,usefulProgress:false,busy:false,error:diagnosticErrorCode(e),phase:workflowFailurePhase(e),saved};
  }
 }
+// AIR-1147: `get(id)` throws `instance.not_found` for a missing id, and (workerd) for ANY failure of the status read. Reading it as `absent` is safe here because every
+// recovery of an absent owner re-creates the SAME instance id, so a live instance is only attached to.
 async function workflowInstanceStatus(binding,id){
  if(!binding||typeof binding.get!=='function')return 'unknown';
  try{
@@ -883,7 +885,7 @@ async function workflowInstanceStatus(binding,id){
   const name=typeof status==='string'?status:status?.status;
   return typeof name==='string'?name:'unknown';
  }catch(e){
-  return /not found|does not exist|unknown instance/i.test(String(e?.message||''))?'absent':'unknown';
+  return /not found|does not exist|unknown instance|instance\.not_found/i.test(String(e?.message||''))?'absent':'unknown';
  }
 }
 async function createWorkflowInstance(env,programmeRunId,series,instanceId,etag,recovery,previous,options={}){

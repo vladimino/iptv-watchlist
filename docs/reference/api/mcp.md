@@ -82,7 +82,7 @@ Failure scenario: call `system_status`, then `automation_status` with the failed
 | `prediction_recovery_cohort` | **`id`** (cohort) |
 | `channels` | `q`, `category`, `policy`, `source`, `queue`, `offset`, `limit` |
 
-Page limits are the routes' own (25 for queues and limbo, 100 for channels; see [admin API](admin.md)). `limit` above a route's bound is refused or clamped exactly as that route does. Byte limit: an answer above 512 KiB is refused whole as `response_too_large`, never cut. Action previews (`group-preview`, `revoke-preview`, `policy-exclude`, the recovery intent preview) and execution are not published here (AIR-1089).
+Page limits are the routes' own (25 for queues and limb, 100 for channels; see [admin API](admin.md)). `limit` above a route's bound is refused or clamped exactly as that route does. Byte limit: an answer above 512 KiB is refused whole as `response_too_large`, never cut. Action previews (`group-preview`, `revoke-preview`, `policy-exclude`, the recovery intent preview) and execution are not published here (AIR-1089).
 
 ### Admin actions on `/mcp/site`
 

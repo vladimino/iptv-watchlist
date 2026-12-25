@@ -85,14 +85,19 @@ const EpgOrchestration=(()=>{
   try{const a=await PublishedEpg.readAuthority(env);return {ready:a.ready===true,error:false};}
   catch{return {ready:false,error:true};}
  }
- async function instanceStatus(binding,id){
+ // AIR-1147: `get(id)` throws `instance.not_found` for a missing id, and (workerd) for ANY failure of the status read, so that text is never a proof of absence. A recovery reads
+ // it as `absent`, because it only re-creates the SAME id. The drain `gate`, which admits another writer on absence, keeps it `unknown`.
+ async function instanceStatus(binding,id,{gate=false}={}){
   if(!binding||typeof binding.get!=='function')return 'unknown';
   try{
    const instance=await binding.get(id);
    const status=typeof instance?.status==='function'?await instance.status():instance?.status;
    const name=typeof status==='string'?status:status?.status;
    return typeof name==='string'?name:'unknown';
-  }catch(e){return /not found|does not exist|unknown instance/i.test(String(e?.message||''))?'absent':'unknown';}
+  }catch(e){
+   const message=String(e?.message||'');
+   return /not found|does not exist|unknown instance/i.test(message)||(!gate&&/instance\.not_found/i.test(message))?'absent':'unknown';
+  }
  }
  const createError=error=>/already exists|already_exists|duplicate/i.test(String(error?.name||'')+' '+String(error?.message||''))?'exists':'uncertain';
  // An error thrown by a step, by class only: its message is never copied into a record.
@@ -211,7 +216,7 @@ const EpgOrchestration=(()=>{
   if(control.malformed)return 'unreadable';
   // AIR-484: a control phase of `done` or `stopped` does not prove the Workflow ended (its last step may still run), so the status is read for any recorded instance.
   if(control.record.instanceId){
-   const status=await instanceStatus(env.EPG_WORKFLOW,control.record.instanceId);
+   const status=await instanceStatus(env.EPG_WORKFLOW,control.record.instanceId,{gate:true});
    if(status==='unknown')return 'unreadable';
    if(!ENDED.includes(status))return 'instance_live';
   }
@@ -823,13 +828,14 @@ function frozenDay(run){
     }
     // A claimed seal whose successor reports `complete` while sync.json still says `seal` is contradictory evidence: fail closed.
     const code=claim&&status==='complete'?'evidence_contradictory':status==='errored'?'instance_errored':status==='absent'?'create_uncertain':'instance_terminated';
-    if(claim&&status==='absent'&&Number.isFinite(cooling)&&cooling>now)return {started:false,reason:'cooldown',until:control.cooldownUntil};
+    if(status==='absent'&&Number.isFinite(cooling)&&cooling>now)return {started:false,reason:'cooldown',until:control.cooldownUntil};
     // AIR-917: the instance of a series whose interrupted step was already counted ends: one fault, one charge (the interruption keeps its failure label and budget).
     // Unsafe outcomes (a contradictory claimed seal, for example) are never deduplicated. A terminal outcome is the same already-counted attempt only while no step has committed
     // since the interruption was counted (`lastStep.at` is older than `interrupted.countedAt`); a later step that ended busy or without progress is a distinct attempt.
     const counted=code!=='evidence_contradictory'&&control.failure?.code==='step_interrupted'&&control.interrupted?.series===control.series&&!(Date.parse(control.lastStep?.at||'')>=Date.parse(control.interrupted?.countedAt||''));
     const applied=counted?{budget:control.budget,cooldownUntil:control.cooldownUntil,quarantine:null}:policy().applyFailure(control.budget,{code},{now,phase:control.checkpoint?.phase??null,checkpoint:control.checkpoint?.key??null,random});
-    const keepStarting=claim&&status==='absent';
+    // AIR-1147: an `absent` answer may be a failed status read of a live instance, so it never moves to a new series, with or without a seal claim.
+    const keepStarting=status==='absent';
     const pinned=!claim&&(code==='instance_errored'||code==='instance_terminated')?await pinRun(env,control.runKey):null;
     // The terminal evidence is not consumed while the run identity cannot be read: the transition is deferred (nothing charged, nothing written, no successor).
     if(pinned?.state==='unreadable')return {started:false,reason:'evidence_unreadable',instanceId:control.instanceId};
@@ -838,7 +844,7 @@ function frozenDay(run){
     if(code==='evidence_contradictory')return {started:false,reason:'evidence_contradictory',instanceId:control.instanceId};
     if(applied.quarantine)return {started:false,reason:'quarantined',scope:'run'};
     if(keepStarting){
-     // The claim names this id already: the same id is created (idempotent) or attached, never a new one for a create that never landed.
+     // The record names this id already: the same id is created (idempotent) or attached, never a new one for a create that never landed.
      const created=await createSuccessor(env,{runKey,series:control.series,epoch:mode.record.epoch});
      if(created.uncertain)return {started:false,reason:'create_uncertain',instanceId:control.instanceId};
      return {started:true,attached:!created.created,instanceId:control.instanceId,runKey,series:control.series};

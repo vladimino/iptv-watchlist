@@ -158,7 +158,7 @@ const R = vm.runInContext('ReturnHome', helperContext);
   assert.equal(R.fromSearch(health.slice(health.indexOf('?'))), target);
   const limbo = vm.runInContext("limboUrl({kind:'',subsystem:'metadata',age:'',attention:'now',causes:null})", context);
   assert.equal(limbo.split('?')[0], '/admin/limb');
-  assert.equal(R.fromSearch(limbo.slice(limbo.indexOf('?'))), target, 'the limbo URL keeps the target');
+  assert.equal(R.fromSearch(limbo.slice(limbo.indexOf('?'))), target, 'the limb URL keeps the target');
   assert.match(limbo, /subsystem=metadata/);
   // Without a target nothing is added; a hostile one is dropped.
   context.window.location.search = '?q=1';

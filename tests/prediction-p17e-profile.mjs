@@ -4,8 +4,8 @@
 //     Both routes compute the WHOLE footer (no degraded block, the same collection, coverage from each route's own authority, no legacy prediction table under `film_id`), within the
 //     128 MB Worker heap and under D1's 1,000 queries per invocation. 21,000 Discovery rows: only `catalog` is degraded, the same on both routes (existing Discovery bound).
 //  2. GET /api/admin/health on both routes at --max-old-space-size=70: 200, no degraded block, under 1,000 invocations, no legacy prediction table under `film_id`.
-//  3. The owner Limbo scenario: /api/admin/limbo, /api/admin/identity-work and the sequential pair at --max-old-space-size=70 on both routes, each request under 1,000 invocations,
-//     with full counts. Under `film_id` the computed queue makes every outstanding canonical Film a Limbo subject (~7,700 Film states against ~800).
+//  3. The owner Limb scenario: /api/admin/limbo, /api/admin/identity-work and the sequential pair at --max-old-space-size=70 on both routes, each request under 1,000 invocations,
+//     with full counts. Under `film_id` the computed queue makes every outstanding canonical Film a Limb subject (~7,700 Film states against ~800).
 // Recorded in docs/evidence/prediction/air-921-p17e-bundle-integration-2026-12-13.md.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -98,6 +98,6 @@ nonFunctional('prediction-p17e-production-size',()=>{
  }
  fs.rmSync(root,{recursive:true,force:true});
  console.log(JSON.stringify(report));
- console.log('prediction P17e profile: footer, health, Limbo and identity-work under 1,000 D1 invocations on both routes, footer within its heap, health, Limbo, identity-work and the pair at 70 MB, no legacy read under film_id, no write');
+ console.log('prediction P17e profile: footer, health, Limb and identity-work under 1,000 D1 invocations on both routes, footer within its heap, health, Limb, identity-work and the pair at 70 MB, no legacy read under film_id, no write');
 });
 console.log('prediction P17e profile: the profiler seam option reads the bundle seam line');

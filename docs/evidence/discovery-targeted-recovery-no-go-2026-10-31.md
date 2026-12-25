@@ -1,6 +1,6 @@
 # Targeted recovery of one discovery observation: bounded NO-GO for execution, 31 October 2026
 
-[AIR-282](https://trello.com/c/YpCzctKo) · offline code reading and tests. Prerequisites: [AIR-279](https://trello.com/c/uM2rACiO) (limbo inventory) and [AIR-280](https://trello.com/c/ijIEPgm1) (guarded owner action contract).
+[AIR-282](https://trello.com/c/YpCzctKo) · offline code reading and tests. Prerequisites: [AIR-279](https://trello.com/c/uM2rACiO) (limb inventory) and [AIR-280](https://trello.com/c/ijIEPgm1) (guarded owner action contract).
 
 **Captured at:** 2026-10-31 UTC, against `main` `bbb9efe3`. Line numbers below refer to that commit.
 
@@ -20,7 +20,7 @@ Can the owner retry or reconsider **one** stalled or failed discovery observatio
 
 - **The candidate exists in one place only:** inside the published generation's discovery ledger `epg/generations/<run>/discovery-latest.json`. That object was 36,072,532 bytes on 30 October with 19,821 active candidates after the AIR-222 split. Its activity window (`seenInLatestSnapshot`, `shows`, `lastSeenAt`) and its evidence key (title, year, durations, shows) decide whether the resolver will look the observation up at all (`candidateActivity`, `candidateEvidence`, `src/discovery.js:12–19`).
 - **The decision exists in one place only:** in `epg/discovery-resolution.json`, one map of every observation key (1,552,986 bytes on 30 October).
-- **The admin reads exclude both by design:** `GET /api/admin/*`, `/api/admin/health` and `/api/admin/limbo` never read the ledger, the resolution map, the lease or the continuation. The limbo inventory reports observations as `available: false`, `reason: no_bounded_projection` (`src/admin/limbo.js`).
+- **The admin reads exclude both by design:** `GET /api/admin/*`, `/api/admin/health` and `/api/admin/limbo` never read the ledger, the resolution map, the lease or the continuation. The limb inventory reports observations as `available: false`, `reason: no_bounded_projection` (`src/admin/limbo.js`).
 - **Consequence:** a preview of one observation needs either a new bounded projection, written by the discovery writer, or a GET that parses the ledger. Parsing the ledger is the allocation that ended production requests with `exceededMemory` ([memory pressure](epg-memory-pressure-2026-10-27.md), [Diary profile](epg-diary-oom-profile-2026-10-30.md)), so it is excluded.
 
 ### 2. The decisions have no per-record version and are rewritten whole

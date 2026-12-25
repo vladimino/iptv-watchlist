@@ -13,7 +13,7 @@ import {standinProgramme} from './support/admin-live-standin.mjs';
 import * as DI from '../src/domain/discovery-observation-index.js';
 
 const source=fs.readFileSync('src/admin/limbo.js','utf8');
-assert.doesNotMatch(source,/loadJSON|saveJSON|recoverStopEvents|enrichmentView|BUCKET\.(?:put|list|delete|head)|\.put\(|\.list\(|\.delete\(|\bfetch\(|waitUntil|discovery-latest|discovery-resolution|discovered-films|enrichment\/films|get\('programme\.json'|\.prepare\(|readFilmState|refreshPredictionQueue/,'the limbo read never writes, lists, scans films, falls back or reaches another store');
+assert.doesNotMatch(source,/loadJSON|saveJSON|recoverStopEvents|enrichmentView|BUCKET\.(?:put|list|delete|head)|\.put\(|\.list\(|\.delete\(|\bfetch\(|waitUntil|discovery-latest|discovery-resolution|discovered-films|enrichment\/films|get\('programme\.json'|\.prepare\(|readFilmState|refreshPredictionQueue/,'the limb read never writes, lists, scans films, falls back or reaches another store');
 assert.match(source,/ENRICHMENT_KEY\+'prediction-queue\.json'/);
 assert.match(source,/ENRICHMENT_KEY\+'view-index\.json'/);
 assert.doesNotMatch(source,/adminLoadSnapshot|stale_pin|limboEncodePin/,'no snapshot and no list pin');
@@ -21,7 +21,7 @@ assert.match(fs.readFileSync('src/worker.js','utf8'),/url\.pathname==='\/api\/ad
 const build=fs.readFileSync('build.mjs','utf8');
 assert.match(build,/scoped\('src\/domain\/data-health\.js','DataHealth'\)/);
 assert.match(build,/scoped\('src\/domain\/limbo-inventory\.js','LimboInventory'\)/);
-assert.ok(build.indexOf('src/admin/read.js')<build.indexOf('src/admin/limbo.js')&&build.indexOf('src/admin/limbo.js')<build.indexOf("src/worker.js','utf8'),\n].join("),'the limbo module follows the read module and precedes the Worker entry');
+assert.ok(build.indexOf('src/admin/read.js')<build.indexOf('src/admin/limbo.js')&&build.indexOf('src/admin/limbo.js')<build.indexOf("src/worker.js','utf8'),\n].join("),'the limb module follows the read module and precedes the Worker entry');
 assert.match(build,/assets\['\/admin\/limb'\]/);
 assert.doesNotMatch(build,/assets\['\/admin\/limbo'\]/);
 assert.match(build,/src\/admin\/limbo-client\.js/);
@@ -197,9 +197,9 @@ assert.deepEqual([overdue.cause,overdue.progress.status,overdue.reason,overdue.p
 // Metadata: missing is actionable; the age of stored metadata is not judged (D1 keeps no fetch time), as in Health.
 assert.equal(find('metadata/stale/film:film:stale2'),undefined,'an old programme copy is not judged stale');
 assert.equal(find('metadata/incomplete/film:film:blank3').cause,'retry_eligible');
-assert.equal(all.some(item=>item.subjectId==='film:fresh1'),false,'a healthy film is not in limbo');
+assert.equal(all.some(item=>item.subjectId==='film:fresh1'),false,'a healthy film is not in limb');
 assert.equal(all.some(item=>item.subjectId==='film:blank3'&&item.subsystem==='identity'),false,'a Letterboxd film kept without TMDB is not an identity defect');
-assert.equal(all.some(item=>item.subsystem==='poster'),false,'posters are not limbo items');
+assert.equal(all.some(item=>item.subsystem==='poster'),false,'posters are not limb items');
 // A catalog film the programme does not carry: a minimal record with the queue's generation, no programme link claims.
 const catalog=find('prediction/stuck/film:film:tmdb:5551');
 assert.deepEqual([catalog.cause,catalog.film.storedId,catalog.film.inProgramme,catalog.film.title,catalog.film.identity.status,catalog.age.days],['stalled','tmdb_5551',false,null,null,30]);
@@ -582,7 +582,7 @@ for(const mode of ['moved','index_flips_between_calls']){
  assert.equal(r.status,200);assert.equal(r.body.attention.checked,false);assert.equal(r.body.attention.now,null);
 }
 assert.equal(puts.length,writesBefore,'a GET never writes');assert.equal(fetches.length,fetchesBefore,'no outbound request');
-// The same state through the real /api/admin/identity-work route (film and EPG lanes; the Letterboxd lane reads no limbo).
+// The same state through the real /api/admin/identity-work route (film and EPG lanes; the Letterboxd lane reads no limb).
 for(const mode of ['moved','index_flips_between_calls']){
  setIndexMode(mode);
  if(mode==='index_flips_between_calls'){await call('/api/admin/identity-work?type=film');}
@@ -668,4 +668,4 @@ r=await call('/api/admin/limbo');assert.equal(r.body.coverage.observations.avail
  }finally{context.derivedViewIndex=realDerived;context.viewIndexD1Version=realVersion;resetCache();}
 }
 
-console.log('Admin limbo API: reads, causes, filters, keyset pages, changes between pages, projection lag, missing objects, warm isolate and the observation index passed');
+console.log('Admin limb API: reads, causes, filters, keyset pages, changes between pages, projection lag, missing objects, warm isolate and the observation index passed');

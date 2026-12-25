@@ -4,7 +4,7 @@
 
 ## Scope
 
-[ADR 0243](../../adr/0243-canonical-film-search-and-read-contract.md) decisions 5 to 10, slice S8: the owner Admin free-text and id Film lookup and the Film detail read the shared canonical reader, identity verdict and display-title responsibility instead of `AdminQuery.searchFilms` over the pinned programme snapshot. Queues, health, limbo, the Person group and every owner review action keep their existing contract. The delivery is consumer wiring only: the snapshot routes are unchanged and the page consumes the canonical routes only behind the client constant `ADMIN_CANONICAL_CONSUMER_ENABLED` (shipped `false`) together with `?search=canonical`, so the production consumer switch and the owner visual acceptance stay separate steps and the rollback is setting the constant back to `false`.
+[ADR 0243](../../adr/0243-canonical-film-search-and-read-contract.md) decisions 5 to 10, slice S8: the owner Admin free-text and id Film lookup and the Film detail read the shared canonical reader, identity verdict and display-title responsibility instead of `AdminQuery.searchFilms` over the pinned programme snapshot. Queues, health, limb, the Person group and every owner review action keep their existing contract. The delivery is consumer wiring only: the snapshot routes are unchanged and the page consumes the canonical routes only behind the client constant `ADMIN_CANONICAL_CONSUMER_ENABLED` (shipped `false`) together with `?search=canonical`, so the production consumer switch and the owner visual acceptance stay separate steps and the rollback is setting the constant back to `false`.
 
 ## Inventory of the paths this replaces
 
@@ -14,7 +14,7 @@
 | Admin Film detail and navigation id | record id from the snapshot (`film:<storedId>`) | `GET /api/admin/film-id/<segment>` calls `FilmDetailRoute.filmDetailVerdict`; the link id is the canonical `film.id` |
 | Admin display title of a search row and the detail heading | `adminFilmRecord` projection (`preferred`) | the shared `displayTitles` output (`title`, `titleState`, typed conflict) |
 | Owner review record and actions of a published Film | snapshot record | unchanged; attached to the canonical detail through the verdict's trusted claims |
-| Quality queues, query combined with a queue, overview, health, limbo, Person search and detail | pinned snapshot | unchanged |
+| Quality queues, query combined with a queue, overview, health, limb, Person search and detail | pinned snapshot | unchanged |
 
 ## Method and results
 
