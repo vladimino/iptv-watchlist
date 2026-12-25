@@ -1,0 +1,123 @@
+// ADR 0306: the owner's «Запустить сейчас». One press calls the SAME function the schedule calls (`ports`), once: every gate, lease, cooldown, budget and slot rule of that
+// path stays. Before it: the owner's pause (ADR 0303), then a durable per-process claim, one `projection_run` row `owner_run:<process>` (no migration), so two presses never run the
+// same path together and a repeat inside the interval is answered without running anything. The answer is a closed outcome code with a plain sentence; nothing is retried here.
+export const RUN_NOW_PROCESSES=Object.freeze(['epg','discovery','letterboxd','enrichment','people','producer','posters','notifications']);
+// Predictions are computed by external ChatGPT Scheduled Tasks: the server cannot start them.
+export const RUN_NOW_UNAVAILABLE=Object.freeze({predictions:'external_runner'});
+export const RUN_CLAIM_MS=10*60000;
+export const RUN_INTERVAL_MS=Object.freeze({posters:10*60000,notifications:10*60000});
+export const RUN_DEFAULT_INTERVAL_MS=60000;
+export const RUN_NOW_TEXT=Object.freeze({
+ started:'Запущено. Результат появится в статусе процесса.',
+ done:'Проход выполнен.',
+ partial:'Выполнена часть работы, остальное процесс доделает по расписанию.',
+ already_running:'Уже идёт. Второй запуск не начат.',
+ just_ran:'Только что запускали. Повторить можно чуть позже.',
+ already_done:'За текущий период всё уже сделано. Следующий запуск по расписанию.',
+ not_due:'Ещё не время: сегодняшний запуск по расписанию впереди.',
+ nothing_to_do:'Запускать нечего: новой работы нет, либо она уже идёт.',
+ waiting:'Пауза источника или повтора после сбоя. Раньше срока запустить нельзя.',
+ paused:'Процесс на паузе. Сначала снимите паузу.',
+ off:'Процесс выключен в настройках: запускать нечего.',
+ blocked:'Процесс остановлен защитой и ждёт разбора. Кнопка её не обходит.',
+ not_ready:'Нет готовых данных для запуска.',
+ busy:'Занято другой записью. Попробуйте позже.',
+ failed:'Проход не удался.',
+ unknown:'Неизвестно, начался ли запуск. Проверьте статус перед повтором.',
+ unavailable:'Сейчас запустить нельзя: хранилище или исполнитель недоступны.',
+ external_runner:'Прогнозы считают внешние задачи ChatGPT по своему расписанию. Сервер их запустить не может.',
+});
+const answer=(outcome,extra={})=>{
+ const until=Number.isFinite(extra.until)?new Date(extra.until).toISOString():extra.until;
+ return {outcome,text:RUN_NOW_TEXT[outcome],...(until?{until}:{}),...(extra.reason?{reason:String(extra.reason).slice(0,60)}:{})};
+};
+// ---- one mapping per scheduled path: its own typed result -> the closed outcome ----
+const started=result=>answer(result.attached?'already_running':'started');
+function epg(result){
+ if(result?.started===true)return started(result);
+ const reason=result?.reason;
+ const outcome={in_progress:'already_running',complete:'already_done',not_due:'not_due',cooldown:'waiting',quarantined:'blocked',external:'off',switch_in_progress:'off',write_conflict:'busy',create_uncertain:'unknown'}[reason]||'unavailable';
+ return answer(outcome,{reason,until:result?.until??result?.dueAt});
+}
+function discovery(result){
+ if(result?.started===true)return started(result);
+ const reason=result?.reason;
+ const outcome={in_progress:'already_running',recovery_waiting:'waiting',epg_priority:'waiting',projector_window:'waiting',recovery_exhausted:'blocked',stopped:'blocked',generation_unpublished:'not_ready',generation_handoff:'not_ready',
+  write_conflict:'busy',start_uncertain:'unknown',intent_uncertain:'unknown'}[reason]||'unavailable';
+ return answer(outcome,{reason,until:result?.dueAt??result?.windowUntil});
+}
+function letterboxd(result){
+ if(result?.started===true)return started(result);
+ const reason=result?.reason;
+ const outcome={in_progress:'already_running',complete:'already_done',cooldown:'waiting',quarantined:'blocked',canary_hold:'blocked',external:'off',switch_in_progress:'off',write_conflict:'busy',create_uncertain:'unknown',status_unknown:'unknown',closed_interrupted:'failed'}[reason]||'unavailable';
+ return answer(outcome,{reason,until:result?.until});
+}
+function enrichment(result){
+ if(result?.kicked===true)return answer(result.mode==='running'?'already_running':'started');
+ const reason=result?.reason;
+ const outcome={not_active:'off',nothing_runnable:'nothing_to_do',background_paused:'paused',contended:'busy'}[reason]||'unavailable';
+ return answer(outcome,{reason});
+}
+function people(result){
+ if(result?.result==='created')return answer('started');
+ if(result?.result==='running')return answer('already_running');
+ if(result?.result==='held')return answer(result.reason==='background_paused'?'paused':'off',{reason:result.reason});
+ return answer('unavailable',{reason:result?.result});
+}
+function producer(result){
+ if(result?.ran!==true){
+  const reason=result?.reason;
+  return answer({held_by_delivery:'off',dormant:'off',epg_not_open:'not_ready',workflow_unavailable:'unavailable',marker_unreadable:'unavailable',authority_unreadable:'unavailable'}[reason]||'failed',{reason});
+ }
+ if(['launched','takeover','relaunch','reopen','recover'].some(key=>Number(result[key])>0))return answer('started');
+ if(Number(result.identityCapped)>0||Number(result.held)>0)return answer('blocked',{reason:'held'});
+ if(Number(result.wait)>0||Number(result.identityWait)>0)return answer('waiting');
+ return answer('nothing_to_do',{reason:result.reason});
+}
+function posters(result){
+ const state=result?.state;
+ if(state==='completed')return answer('done');
+ if(state==='pending')return answer('partial');
+ if(state==='idle')return answer('already_done');
+ if(state==='stalled')return answer('blocked',{reason:result.reason});
+ return answer('failed',{reason:result?.reason});
+}
+function notifications(result){
+ if(result?.outcome==='ok')return answer('done');
+ if(['window_unavailable','awaiting_replay'].includes(result?.outcome))return answer('not_ready',{reason:result.outcome});
+ return answer('failed',{reason:result?.outcome});
+}
+const OUTCOMES={epg,discovery,letterboxd,enrichment,people,producer,posters,notifications};
+
+// -> null (claimed) | the answer of a refused claim
+async function claim(env,projection,lease,now){
+ const at=new Date(now).toISOString();
+ const taken=await env.DB.prepare('INSERT INTO projection_run (projection,lease_id,lease_until,started_at) VALUES (?,?,?,?) ON CONFLICT(projection) DO UPDATE SET lease_id=excluded.lease_id,lease_until=excluded.lease_until,started_at=excluded.started_at,finished_at=NULL WHERE projection_run.lease_until IS NULL OR projection_run.lease_until<=? RETURNING lease_id')
+  .bind(projection,lease,new Date(now+RUN_CLAIM_MS).toISOString(),at,at).first();
+ if(taken)return null;
+ const row=await env.DB.prepare('SELECT lease_until,finished_at FROM projection_run WHERE projection=?').bind(projection).first();
+ return answer(row&&!row.finished_at?'already_running':'just_ran',{until:row?.lease_until});
+}
+// `ports.run[process](env,now)` is the scheduled call; `ports.held(env,process)` the pause read; `ports.before[process](env,now)` an optional pure read that answers without running.
+export async function runNow(env,process,{ports,now=Date.now(),lease=crypto.randomUUID()}){
+ if(Object.hasOwn(RUN_NOW_UNAVAILABLE,process))return answer(RUN_NOW_UNAVAILABLE[process]);
+ if(!RUN_NOW_PROCESSES.includes(process))return null;
+ const held=await ports.held(env,process);
+ if(held)return answer(held==='unreadable'?'unavailable':'paused',{reason:held==='all'?'stop_all':held==='unreadable'?'pause_unreadable':'process_paused'});
+ const projection='owner_run:'+process;
+ try{
+  const early=ports.before?.[process]?await ports.before[process](env,now):null;
+  if(early)return answer(early.outcome,early);
+  const refused=await claim(env,projection,lease,now);
+  if(refused)return refused;
+ }catch{return answer('unavailable',{reason:'storage_unavailable'});}
+ let result;
+ try{result=OUTCOMES[process](await ports.run[process](env,now));}
+ catch{result=answer('failed',{reason:'exception'});}
+ try{
+  const finished=new Date().toISOString();
+  await env.DB.prepare('UPDATE projection_run SET lease_id=NULL,finished_at=?,lease_until=?,outcome=? WHERE projection=? AND lease_id=?')
+   .bind(finished,new Date(Date.parse(finished)+(RUN_INTERVAL_MS[process]||RUN_DEFAULT_INTERVAL_MS)).toISOString(),result.outcome,projection,lease).run();
+ }catch{/* the claim expires by itself */}
+ return result;
+}

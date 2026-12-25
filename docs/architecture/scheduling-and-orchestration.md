@@ -645,6 +645,8 @@ flowchart LR
 
 Every cron branch, Workflow step boundary and prediction batch start asks `backgroundHeld` first: one read of at most two rows of `background_pause` (the process and `all`).
 
+The owner's run-now ([ADR 0306](../adr/0306-owner-run-now-of-background-processes.md), Proposed) enters the same functions as the schedule, behind the same pause read and a per-process claim.
+
 ```mermaid
 flowchart LR
     owner["Settings page"] -->|"owner POST"| table[("D1 background_pause")]
