@@ -682,7 +682,7 @@ writeAtomic('dist/server/index.js',[
   'const {measureStatements}=FilmSearchIndexWriter;\n'+
   'const {writerRoute}=CanonicalWriterRoute;\n'+
   'const {readOverlayDispositions}=CanonicalPersonOwnerOverlay;'),
- scopedImports('src/person-enrichment-lane.js','PersonEnrichmentLane','const {readScope,runnableSignals,consumeSignal,dueWork,signalsOfPersons}=PersonEnrichmentStore;\n'+
+ scopedImports('src/person-enrichment-lane.js','PersonEnrichmentLane','const {readScope,runnableSignals,consumeSignal,dueWork,dueAiRetries,signalsOfPersons}=PersonEnrichmentStore;\n'+
   'const {stepWork,stepAi}=PersonEnrichmentProducer;\n'+
   'const {commitPersonEnrichment}=PersonEnrichmentWriter;\n'+
   'const {settlePersonReceipts}=CanonicalPersonOwnerEditor;\n'+
