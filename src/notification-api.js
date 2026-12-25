@@ -17,6 +17,10 @@ export const notificationKinds=async env=>await personSubscriptionsPresent(env)?
 // Keyset pages, newest first, over the index notification_feed (created_at, id).
 const PAGE_SQL='SELECT id,film_id,episode_at,created_at,read_at FROM notification ORDER BY created_at DESC,id DESC LIMIT ?';
 const NEXT_PAGE_SQL='SELECT id,film_id,episode_at,created_at,read_at FROM notification WHERE (created_at,id)<(?,?) ORDER BY created_at DESC,id DESC LIMIT ?';
+// The unread view (AIR-1141) reads only the unread rows: the partial index notification_unread finds them and they are sorted in the statement, so the cost
+// follows the unread count, not the history. The keyset is the same as above, so a row read meanwhile moves no page boundary.
+const UNREAD_PAGE_SQL='SELECT id,film_id,episode_at,created_at,read_at FROM notification INDEXED BY notification_unread WHERE read_at IS NULL ORDER BY created_at DESC,id DESC LIMIT ?';
+const UNREAD_NEXT_PAGE_SQL='SELECT id,film_id,episode_at,created_at,read_at FROM notification INDEXED BY notification_unread WHERE read_at IS NULL AND (created_at,id)<(?,?) ORDER BY created_at DESC,id DESC LIMIT ?';
 // The partial index notification_unread serves the count and "mark all".
 const UNREAD_SQL='SELECT COUNT(*) AS n FROM notification WHERE read_at IS NULL';
 const LATEST_SQL='SELECT MAX(id) AS id FROM notification';
@@ -71,10 +75,10 @@ async function availabilityOf(env,ids,{nowMs,read}){
 const detailsOf=text=>{try{return JSON.parse(text);}catch{return null;}};
 
 // `after` is a parsed cursor or null. `displayTitles(ids)` is the canonical title reader, injected by the Worker.
-export async function readNotificationFeed(env,{after=null,nowMs=Date.now(),displayTitles,readAvailability=readAvailabilityByFilm}={}){
+export async function readNotificationFeed(env,{after=null,unreadOnly=false,nowMs=Date.now(),displayTitles,readAvailability=readAvailabilityByFilm}={}){
  const db=database(env);
  const [page,unread,latest]=await db.batch([
-  after?db.prepare(NEXT_PAGE_SQL).bind(after[0],after[1],NOTIFICATION_PAGE+1):db.prepare(PAGE_SQL).bind(NOTIFICATION_PAGE+1),
+  after?db.prepare(unreadOnly?UNREAD_NEXT_PAGE_SQL:NEXT_PAGE_SQL).bind(after[0],after[1],NOTIFICATION_PAGE+1):db.prepare(unreadOnly?UNREAD_PAGE_SQL:PAGE_SQL).bind(NOTIFICATION_PAGE+1),
   db.prepare(UNREAD_SQL).bind(),
   db.prepare(LATEST_SQL).bind(),
  ]);

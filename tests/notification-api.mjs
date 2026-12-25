@@ -89,6 +89,21 @@ for(const flag of [undefined,'off','ON']){
  for(const cursor of ['x','2026-12-01T00:00:00.000Z_0'])assert.equal((await call('/api/notifications?cursor='+cursor)).status,400);
 }
 
+// ---- the unread view (AIR-1141): the whole history, keyset pages that survive a mark between them, reads only ----
+{
+ const before=hash();
+ const first=(await call('/api/notifications?unread=1')).body;
+ assert.ok(statements.every(text=>/^\s*(SELECT|WITH)\b/i.test(text)),'reads only');
+ assert.deepEqual([first.unread,first.latestId,first.items.length,first.items.some(item=>item.id===2)],[21,22,20,false]);
+ assert.deepEqual([(await call('/api/notifications?unread=1&cursor='+encodeURIComponent(first.next))).body.items.map(item=>item.id),hash()===before],[[1],true]);
+ exec('UPDATE notification SET read_at=created_at WHERE id IN (22,21,20);');
+ const rest=(await call('/api/notifications?unread=1&cursor='+encodeURIComponent(first.next))).body;
+ assert.deepEqual([rest.items.map(item=>item.id),rest.next,rest.unread],[[1],null,18],'no row skipped after marks');
+ assert.deepEqual((await call('/api/notifications?unread=1')).body.items.map(item=>item.id),[19,18,17,16,15,14,13,12,11,10,9,8,7,6,5,4,3,1]);
+ exec('UPDATE notification SET read_at=NULL WHERE id IN (22,21,20);');
+ for(const value of ['0','true',''])assert.equal((await call('/api/notifications?unread='+value)).status,400,value);
+}
+
 // ---- unprovable availability is unknown, never "no show" ----
 {
  exec("UPDATE published_epg_authority SET cutover='held';");
@@ -101,6 +116,7 @@ for(const flag of [undefined,'off','ON']){
  const plan=async text=>(await d1Standin(file).prepare('EXPLAIN QUERY PLAN '+text).all()).results.map(row=>row.detail).join(' | ');
  assert.match(await plan("SELECT id FROM notification WHERE (created_at,id)<('x',1) ORDER BY created_at DESC,id DESC LIMIT 21"),/SEARCH notification USING (COVERING )?INDEX notification_feed/);
  assert.match(await plan('SELECT COUNT(*) FROM notification WHERE read_at IS NULL'),/notification_unread/);
+ assert.match(await plan("SELECT id,film_id FROM notification INDEXED BY notification_unread WHERE read_at IS NULL AND (created_at,id)<('x',1) ORDER BY created_at DESC,id DESC LIMIT 21"),/notification_unread/);
 }
 
 // ---- mutation guards ----

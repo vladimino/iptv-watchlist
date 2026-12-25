@@ -71,6 +71,37 @@ for(const [name,fetch] of [
  assert.deepEqual(calls.at(-1),['POST','/api/notifications/read-all',{upTo:3}]);
  assert.deepEqual([feed.state.unread,feed.state.items.filter(row=>!row.readAt).length,feed.state.error],[0,0,'']);
 }
+// ---- the unread view (AIR-1141): read from the server, a read row leaves, older ones refill it, «Все прочитать» empties it, the header list is untouched ----
+{
+ const rows=Array.from({length:45},(_,n)=>item(45-n));
+ const {calls,feed}=api((url,options)=>{
+  const unread=()=>rows.filter(row=>!row.readAt);
+  if(options.method==='POST'){
+   if(url.endsWith('/read-all')){const {upTo}=JSON.parse(options.body);for(const row of rows)if(row.id<=upTo)row.readAt??='x';return {body:{unread:unread().length}};}
+   const row=rows.find(found=>url.includes('/'+found.id+'/'));row.readAt=JSON.parse(options.body).read?'x':null;
+   return {body:{id:row.id,readAt:row.readAt,unread:unread().length}};
+  }
+  const query=new URL(url,'https://iptv.test').searchParams,from=Number(query.get('cursor')||100);
+  const found=(query.has('unread')?unread():rows).filter(row=>row.id<from);
+  return {body:page(found.slice(0,20).map(row=>({...row})),{unread:unread().length,latestId:45,next:found.length>20?String(found[19].id):null})};
+ });
+ const settle=async()=>{for(let i=0;i<10;i++)await new Promise(resolve=>setImmediate(resolve));};
+ const ids=list=>plain(list.map(row=>row.id));
+ await feed.load();
+ await feed.setUnreadOnly(true);
+ assert.deepEqual([calls.at(-1)[1],feed.state.queue.items.length],['/api/notifications?unread=1',20]);
+ await feed.setRead(45,true);await settle();
+ assert.deepEqual([ids(feed.state.queue.items).includes(45),feed.state.queue.items.length>=20,feed.state.unread],[false,true,44]);
+ assert.deepEqual([feed.state.items.length,!!feed.state.items[0].readAt],[20,true],'the header list keeps the row, as read');
+ for(const id of ids(feed.state.queue.items)){await feed.setRead(id,true);await settle();}
+ assert.deepEqual([ids(feed.state.queue.items),feed.state.unread,feed.state.queue.next],[[5,4,3,2,1],5,null],'never empty while older unread ones exist');
+ await feed.setRead(45,false);await settle();
+ assert.equal(feed.state.queue.items[0].id,45,'returned to unread, back in its place');
+ await feed.readAll(true);await settle();
+ assert.deepEqual([feed.state.queue.items.length,feed.state.queue.next,feed.state.unread],[0,null,0]);
+ await feed.setUnreadOnly(false);
+ assert.deepEqual([feed.state.queue.on,feed.state.items.length],[false,20]);
+}
 // ---- the two type settings, and no other ----
 {
  const {calls,feed}=api((url,options)=>({body:{contract:'notification-settings/1',settings:[{kind:'anticipated',enabled:true},{kind:'find',enabled:options.method!=='POST'}]}}));
@@ -82,15 +113,15 @@ for(const [name,fetch] of [
 }
 // ---- words and rows ----
 {
- assert.equal(N.reasonText({kind:'anticipated'}),'Особо жду');
- assert.equal(N.reasonText({kind:'find',details:{predictedRating:4.5,confidence:'medium'}}),'Находка: прогноз 4.5');
- assert.equal(N.reasonText({kind:'find',details:{predictedRating:4,confidence:'high'}}),'Находка: прогноз 4.0, уверенность высокая');
+ assert.equal(N.reasonText({kind:'anticipated'}),'','the label says it');
+ assert.equal(N.reasonText({kind:'find',details:{predictedRating:4.5,confidence:'medium'}}),'Прогноз 4.5');
+ assert.equal(N.reasonText({kind:'find',details:{predictedRating:4,confidence:'high'}}),'Прогноз 4.0, уверенность высокая');
  // Stage 2 (AIR-1136): role, name and the first known show recorded with the reason.
  const firstShow={startMs:Date.parse('2026-12-27T20:00:00Z'),channelId:'c1',channel:'Канал'};
  assert.equal(N.reasonText({kind:'person',details:{name:'Дени Вильнёв',roles:['director'],firstShow}},NOW),'Режиссёр: Дени Вильнёв · первый показ 27 декабря, 21:00, Канал');
  assert.equal(N.reasonText({kind:'person',details:{name:'Анна',roles:['actor','director']}},NOW),'Режиссёр и актёр: Анна');
  assert.equal(N.reasonText({kind:'person',details:{name:null,roles:['actor']}},NOW),'Актёр: имя неизвестно');
- assert.equal(N.reasonText({kind:'person'},NOW),'Любимая персона');
+ assert.equal(N.reasonText({kind:'person'},NOW),'');
  assert.equal(N.reasonText({kind:'rare'},NOW),'','a kind without words stays silent');
  assert.equal(N.availabilityText({state:'unknown'},NOW),'Доступность сейчас неизвестна');
  assert.equal(N.availabilityText({state:'unavailable'},NOW),'Сейчас нет известных показов');
@@ -100,6 +131,13 @@ for(const [name,fetch] of [
  const row=N.rowHtml(item(7,{film:{title:'<b>"x"',titleState:'resolved'},reasons:[{kind:'anticipated',addedLater:true}]}),{now:NOW,full:true,home:'/?q=a'});
  assert.match(row,/href="\/film\/film%3A7\?return=%2F%3Fq%3Da"/,'the Film page by film.id, with the way back');
  assert.match(row,/добавлено позже/);
+ // AIR-1141: every reason carries the label of its kind, in the header list and on the page; the detail does not repeat it; no bell.
+ const three=item(8,{reasons:[{kind:'anticipated'},{kind:'find',details:{predictedRating:4.5}},{kind:'person',details:{name:'Анна',roles:['actor']}},{kind:'rare'}]});
+ for(const full of [false,true]){
+  const html=N.rowHtml(three,{now:NOW,full});
+  assert.deepEqual([...html.matchAll(/class="notify-kind is-(\w+)"><svg[\s\S]*?<\/svg>([^<]+)</g)].map(found=>[found[1],found[2]]),[['anticipated','Особо жду'],['find','Исключительная находка'],['person','Любимая персона']]);
+  assert.ok(html.includes('<span class="notify-detail">Прогноз 4.5</span>')&&html.includes('<span class="notify-detail">Актёр: Анна</span>'));
+ }
  assert.ok(!row.includes('<b>'),'escaped');
  assert.equal(N.filmHref('tmdb_1'),null);
  assert.match(N.historyHtml([item(7)],{now:NOW}),/<h2 class="notify-day">24 декабря<\/h2>/);
@@ -172,6 +210,13 @@ const settingsBody={contract:'notification-settings/1',settings:[{kind:'anticipa
  await history.press({'data-notify-retry':''});
  assert.match(list.innerHTML,/film%3A1/);
  // AIR-1136: the server lists `person` once the stage 2 table exists, and only then is «Любимые персоны» drawn.
+ const queued=await mounted('https://iptv.test/notifications?show=unread',url=>url.startsWith('/api/notification-settings')?{body:settingsBody}:{body:page([])},{history:true});
+ assert.equal(queued.calls.filter(call=>call[1]==='/api/notifications?unread=1').length,1,'the choice survives a reload through the address, read once');
+ assert.match(queued.byId.get('notify-feed').innerHTML,/Непрочитанных уведомлений нет\./);
+ assert.equal(queued.byId.get('notify-view-unread').getAttribute('aria-pressed'),'true');
+ assert.equal(history.byId.get('notify-view-all').getAttribute('aria-pressed'),'true','«Все» by default');
+ await history.press({'data-notify-view':'unread'});
+ assert.equal(history.calls.at(-1)[1],'/api/notifications?unread=1');
  const stage2=await mounted('https://iptv.test/notifications',url=>url.startsWith('/api/notification-settings')?{body:{...settingsBody,settings:[...settingsBody.settings,{kind:'person',enabled:true}]}}:{body:page([item(1)])},{history:true});
  assert.deepEqual([...stage2.byId.get('notify-settings').innerHTML.matchAll(/data-notify-kind="(\w+)"/g)].map(found=>found[1]),['anticipated','find','person']);
  assert.match(stage2.byId.get('notify-settings').innerHTML,/Любимые персоны/);

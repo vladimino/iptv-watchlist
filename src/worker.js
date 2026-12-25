@@ -767,8 +767,10 @@ async function notificationRoute(request,env,url){
   if(!feed&&!settings)return json({error:'Method not allowed'},405);
   const cursor=feed?url.searchParams.get('cursor'):null,after=cursor?NotificationApi.parseNotificationCursor(cursor):null;
   if(cursor&&!after)return invalid('Invalid cursor');
+  const unread=feed?url.searchParams.get('unread'):null;
+  if(unread!==null&&unread!=='1')return invalid('Invalid unread filter');
   let answer;
-  try{answer=feed?await NotificationApi.readNotificationFeed(env,{after,displayTitles:ids=>canonicalDisplayTitles(env,ids)}):await NotificationApi.readNotificationSettings(env);}
+  try{answer=feed?await NotificationApi.readNotificationFeed(env,{after,unreadOnly:unread==='1',displayTitles:ids=>canonicalDisplayTitles(env,ids)}):await NotificationApi.readNotificationSettings(env);}
   catch(error){const refused=fault(feed?'feed':'settings',error);return request.method==='HEAD'?new Response(null,{status:503,headers:{'Cache-Control':'no-store'}}):refused;}
   return request.method==='HEAD'?new Response(null,{status:200,headers:{'Cache-Control':'no-store'}}):json(answer);
  }
