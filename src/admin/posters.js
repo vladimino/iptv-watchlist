@@ -1,8 +1,8 @@
-// Owner-only poster coverage read behind the existing Cloudflare Access application: GET /api/admin/posters (AIR-816, ADR 0244 node D8a). The numbers
-// are the ONE canonical derivation (`CanonicalPosterRead.canonicalPosterCoverage`), the same one Admin health and the Monitor read: canonical Films with a
-// displayable `film_metadata.poster`, and the rest split into "core not enriched yet", "the source has none" and "unproved". Every fact is D1; no R2
-// object, no Discovery row, no TMDB call, no lease, no write. A failed read is `null` numbers with a problem code, never zero. It offers no run: the
-// maintenance route POST /api/enrichment/catalog/posters writes `discovery_admission.poster`, which is not the poster any proven Film shows.
+// Poster coverage of the canonical catalogue (AIR-816, ADR 0244 node D8a). `adminPosterCoverage` is read by Admin health; `adminPostersRoute` answers the
+// `posters` view of the MCP tool `admin_inventory`, called in process (there is no HTTP route and no admin page). The numbers are the ONE canonical
+// derivation (`CanonicalPosterRead.canonicalPosterCoverage`), the same one Admin health and the Monitor read: canonical Films with a displayable
+// `film_metadata.poster`, and the rest split into "core not enriched yet", "the source has none" and "unproved". Every fact is D1; no R2 object, no
+// Discovery row, no TMDB call, no lease, no write. A failed read is `null` numbers with a problem code, never zero.
 // The contract is docs/reference/api/admin.md.
 async function adminPosterCoverage(env){
  if(typeof CanonicalPosterRead==='undefined')return {coverage:null,gaps:null};

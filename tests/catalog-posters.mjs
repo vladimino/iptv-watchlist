@@ -261,18 +261,6 @@ assert.equal(r.status,409);assert.equal(r.body.generationChanged,true);assert.eq
 assert.deepEqual(fetches,[],'no TMDB request after the generation changed under the lease');
 assert.deepEqual([...new Set(puts)],[LEASE],'only the lease is acquired and released');assert.equal(records.get(LEASE).expiresAt,0,'the lease is released');
 assert.equal(records.get(COPY2).tmdb_1.poster,null);assert.equal(records.get(COPY).tmdb_1.poster,null);assert.equal(records.get(LIVE).tmdb_1.poster,null);
-// The page's sweep carries the fence on every call, the first included, and stops on the refusal with nothing sent to G2.
-{
- const {runPosterSweep}=await import('../src/admin/posters-run.js');
- seed();const bodies=[],calls=[];
- const call=async body=>{bodies.push(structuredClone(body));const mark={fetches:fetches.length,puts:puts.length};const answer=await post(body,{});calls.push({fetches:fetches.slice(mark.fetches),puts:puts.slice(mark.puts)});if(bodies.length===1)publishG2();return {ok:answer.status===200,status:answer.status,body:answer.body};};
- const receipt=await runPosterSweep({confirmation:{programmeRunId:G1,cursor:null,limit:1,calls:5},call,now:()=>Date.now()});
- assert.equal(receipt.stop,'generation_changed');assert.equal(receipt.calls.length,2);
- assert.deepEqual(bodies.map(body=>body.expectedProgrammeRunId),[G1,G1],'every call carries the confirmed generation');
- assert.equal(calls[0].fetches.length,1);assert.deepEqual(calls[1].fetches,[],'the refused call made no TMDB request');assert.deepEqual(calls[1].puts,[],'the refused call wrote nothing');
- assert.equal(etags.get(COPY2),'g2-copy','nothing reached the G2 copy');assert.equal(records.get(COPY2).tmdb_1.poster,null);
-}
-
 // 16. Every outcome carries the record's display fields from the catalog already read: bounded title text and an integer year.
 seed();records.get(LIVE).tmdb_6.title='x'.repeat(500);records.get(LIVE).tmdb_3.title={html:'<b>'};records.get(LIVE).tmdb_3.year='2001';
 fetches=[];r=await post({dryRun:false,limit:5},{});

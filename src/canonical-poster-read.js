@@ -1,6 +1,6 @@
 // AIR-816 (ADR 0244 node D8a, live poster switch): bounded SELECT-only readers of the canonical poster facts, composed into the AIR-961
 // verdict (`canonical-poster-verdict/v2`). At an open Film/Person marker, Finds, the Film page, programme and Watchlist paint
-// `film_metadata.poster` through CanonicalCatalogReader (no Letterboxd-cache or discovery_admission fallback). `/api/admin/posters`,
+// `film_metadata.poster` through CanonicalCatalogReader (no Letterboxd-cache or discovery_admission fallback). the MCP `posters` view,
 // Admin health and Monitor read the ONE coverage derivation at the end of this file (`canonicalPosterCoverage`). The weekly writer, the R2
 // negatives index, the weekly outbox and the public footer's poster row stay on their existing paths until retirement.
 //
@@ -206,7 +206,7 @@ export async function readCanonicalPosters(db,filmIds,options={}){
  return out;
 }
 
-// ---- coverage of the whole canonical catalogue: `/api/admin/posters`, Admin health and Monitor ----
+// ---- coverage of the whole canonical catalogue: the MCP `posters` view, Admin health and Monitor ----
 // Derived on every read from `film`, `film_metadata` and the enrichment state; nothing is stored. Every canonical Film is in exactly ONE class:
 //   withPoster        a displayable (`https://`) canonical poster
 //   awaitingCore      no poster yet and Catalog Enrichment still owes the Film its core metadata (reasons `core_due`, `anchors_due`, `not_registered`)

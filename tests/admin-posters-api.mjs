@@ -1,4 +1,4 @@
-// GET /api/admin/posters (AIR-816): the canonical poster coverage over the real migration chain, through the real derivation and the real route source. It reads D1 only, writes
+// The `posters` view of the MCP tool admin_inventory (AIR-816): the canonical poster coverage over the real migration chain, through the real derivation and the real route source. It reads D1 only, writes
 // nothing, calls nobody, and answers `null` with a problem code when a fact is unreadable. The classes themselves are proven in tests/canonical-poster-read.mjs.
 import fs from 'node:fs';
 import os from 'node:os';
@@ -23,7 +23,7 @@ exec(film('film:shown') + meta('film:shown', 'https://image.test/a.jpg') + film(
 
 const source = fs.readFileSync('src/admin/posters.js', 'utf8');
 assert.doesNotMatch(source, /BUCKET|\.prepare\(|\bfetch\(|waitUntil|discovery_admission'|Lease\(/, 'the route has no store, network or lease of its own');
-assert.match(fs.readFileSync('src/worker.js', 'utf8'), /url\.pathname==='\/api\/admin\/posters'\)return await adminPostersRoute\(request,env\);/);
+assert.doesNotMatch(fs.readFileSync('src/worker.js', 'utf8'), /\/api\/admin\/posters/, 'no HTTP route: the handler answers the MCP view only');
 let titleReader = async (env, ids) => ({titles: new Map(ids.map(id => [id, id === 'film:http' ? {value: ' Название ', tier: 'owner'} : id === 'film:bare00' ? {value: 'Спор', tier: 'owner_conflict'} : {value: null, tier: 'none'}]))});
 const context = vm.createContext({Response, Date, Map, Object, CanonicalPosterRead, canonicalDisplayTitles: (env, ids) => titleReader(env, ids),
   json: (body, status = 200) => new Response(JSON.stringify(body), {status}), adminError: (error, status) => new Response(JSON.stringify({error}), {status})});
