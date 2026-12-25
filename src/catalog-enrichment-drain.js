@@ -13,6 +13,7 @@ import {usableCoreField,usableCoreReadiness} from './film-readiness.js';
 import {AVAILABILITY_PRIORITY_PAGE,availabilityPriorityFacts,openAvailabilityPriority} from './catalog-enrichment-availability.js';
 import {reportTick,admissionOpen} from './catalog-enrichment-episode-d1.js';
 import {processFilm,CODE_VERSION} from './catalog-enrichment-producer.js';
+import {DEAD_IDS_PER_RUN} from './catalog-enrichment-dead-tmdb.js';
 import {scopeOn as personScopeOn,consumeSignals as consumePersonSignals,consumeSignalsOf as consumePersonSignalsOf,peekDue as peekPersonDue,settleNameReceipts as settlePersonReceipts,runUnit as runPersonUnit,unitKey as personUnitKey,aiPage as personAiPage,runAi as runPersonAi} from './person-enrichment-lane.js';
 import {readAiCursor,writeAiCursor,AI_REST_MS,mootSignals as mootPersonSignals,rearmRechecks as rearmPersonRechecks,nextWake as nextPersonWake,hasRunnable as hasPersonRunnable,metrics as personMetrics,claimMetrics as claimPersonMetrics,deferThrownWork} from './person-enrichment-store.js';
 import {nextLane,pickInLane} from './person-enrichment-plan.js';
@@ -688,6 +689,7 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
  // AIR-1003: one step walks the AI page list at most once: from where this step began to the end, then from the head up to that place
  const walk={start:undefined,wrapped:false};
  const resting=()=>{const w=aiCursor.ordinary;return w.after===null&&w.restUntil!==null&&w.restUntil>clock();};
+ const deadIds={left:DEAD_IDS_PER_RUN}; // ADR 0305: the successor lookups one run may make
  const skip=new Set(),addressedSkip=new Set(); // `addressedSkip`: a core-only (addressed) pick that came back idle is not a reason to skip the Film's other runnable parts
  // AIR-816: what Person signal admission has spent in this step, and whether the last pick saw Film work (assumed until the first pick has looked)
  let signalStatements=0,filmWaiting=true;
@@ -950,7 +952,7 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
      if(hold){held=hold;return true;}
      gate.holdSuspected=false;return false;}};
    const progress={};
-   try{step=await processFilm(env,{progress,filmId:pick.filmId,leaseId,generation,now:clock(),tools,fetchImpl,coordinator,budget:gate,universal,firstCore,...(pickAddressed?{parts:pickAddressed.recent?RECENT_ADD_PARTS:ADDRESSED_PARTS}:coreTurn?{parts:['core'],coreTurn}:{})});}
+   try{step=await processFilm(env,{progress,deadIds,filmId:pick.filmId,leaseId,generation,now:clock(),tools,fetchImpl,coordinator,budget:gate,universal,firstCore,...(pickAddressed?{parts:pickAddressed.recent?RECENT_ADD_PARTS:ADDRESSED_PARTS}:coreTurn?{parts:['core'],coreTurn}:{})});}
    catch(error){
     // Reactive yield (ADR 0219 decision 6): a storage or authority failure defers THIS Film for the rest of the run and the independent work continues; repeated failures back the whole run off. Never a crash.
     // AIR-816: the tick keeps `<code or error name>@<stage>` and each throw is one log line, so a defect that repeats is not the bare word "error".

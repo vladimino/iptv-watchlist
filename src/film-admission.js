@@ -52,12 +52,15 @@ export function verifiedAdmission(key,item){
 // that already carries the movie id stays one Film), else the target is the new id film:tmdb:<n>. Any row for the id that is not that owner's
 // own trusted row (an untrusted or conflicting claim on this or another Film, even beside a trusted owner) leaves the id `held`: it is
 // ambiguous identity evidence, and a verified receipt proves the incoming observation but does not erase an earlier explicit classification.
+const NOT_DEAD_GUARD="NOT EXISTS (SELECT 1 FROM film_external_id WHERE scheme='tmdb_dead' AND value=?)";
 export async function resolveAdmissionFilm(env,tmdb){
  const db=database(env);
  if(!db)throw failed('film_person_unavailable');
  const claims=await many(db,"SELECT film_id,trusted,conflicting FROM film_external_id WHERE scheme='tmdb' AND value=?",[String(tmdb)]);
  const owner=claims.find(row=>row.trusted===1&&row.conflicting===0)?.film_id??null;
- const held=claims.some(row=>!(row.trusted===1&&row.conflicting===0&&row.film_id===owner))?'untrusted_or_conflicting_claim':null;
+ // ADR 0305: an id TMDB removed and that its Film has left is never admitted again, on that Film or as a new one.
+ const dead=await one(db,"SELECT film_id FROM film_external_id WHERE scheme='tmdb_dead' AND value=? LIMIT 1",[String(tmdb)]);
+ const held=dead?'retired_tmdb_id':claims.some(row=>!(row.trusted===1&&row.conflicting===0&&row.film_id===owner))?'untrusted_or_conflicting_claim':null;
  const id=owner||'film:tmdb:'+tmdb;
  const [film,revision,redirect]=await Promise.all([one(db,'SELECT id FROM film WHERE id=?',[id]),one(db,'SELECT revision FROM canonical_revision WHERE kind=? AND id=?',['film',id]),one(db,'SELECT to_film_id FROM film_redirect WHERE from_id=?',[id])]);
  return {id,exists:!!film,revision:Number(revision?.revision??0),redirected:!!redirect,owner,held,claims:claims.length};
@@ -121,6 +124,7 @@ export async function admitRatedFilm(env,input){
  // trusted one, and exactly that one must exist when an owner was found. An untrusted or conflicting claim that appears, or a row that changes, fails the batch.
  statements.push([fenced.assertSql("NOT EXISTS (SELECT 1 FROM film_external_id WHERE scheme='tmdb' AND value=? AND NOT (film_id IS ? AND trusted=1 AND conflicting=0))"),[admission.tmdb,target.owner]]);
  statements.push([fenced.assertSql("(SELECT COUNT(*) FROM film_external_id WHERE scheme='tmdb' AND value=?)=?"),[admission.tmdb,target.owner?1:0]]);
+ statements.push([fenced.assertSql(NOT_DEAD_GUARD),[admission.tmdb]]);
  statements.push(["INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES (?,1,?,?,?) ON CONFLICT(id) DO UPDATE SET canonical_identity=COALESCE(film.canonical_identity,excluded.canonical_identity),original_title=COALESCE(film.original_title,excluded.original_title),updated_at=excluded.updated_at",[id,'tmdb:'+admission.tmdb,admission.title,at]]);
  statements.push(["INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES (?,'tmdb',?,1,0,?) ON CONFLICT(film_id,scheme,value) DO NOTHING",[id,admission.tmdb,stable({source:'letterboxd_rated_admission',receiptKey:RATED_RECEIPT_KEY,archiveSha256:admission.archiveSha256})]]);
  statements.push(["INSERT INTO film_alias (film_id,kind,value,provenance_json) VALUES (?,'letterboxd_short_code',?,?) ON CONFLICT(film_id,kind,value) DO NOTHING",[id,admission.sourceCode,stable({source:'letterboxd_rated_admission',archiveSha256:admission.archiveSha256})]]);
@@ -182,6 +186,7 @@ async function admitRatedFilmD1(env,input,{admission,expected,at,requestId,gate,
  statements.push([fenced.assertSql('NOT EXISTS (SELECT 1 FROM film_redirect WHERE from_id=?)'),[id]]);
  statements.push([fenced.assertSql("NOT EXISTS (SELECT 1 FROM film_external_id WHERE scheme='tmdb' AND value=? AND NOT (film_id IS ? AND trusted=1 AND conflicting=0))"),[admission.tmdb,target.owner]]);
  statements.push([fenced.assertSql("(SELECT COUNT(*) FROM film_external_id WHERE scheme='tmdb' AND value=?)=?"),[admission.tmdb,target.owner?1:0]]);
+ statements.push([fenced.assertSql(NOT_DEAD_GUARD),[admission.tmdb]]);
  statements.push(["INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES (?,1,?,?,?) ON CONFLICT(id) DO UPDATE SET canonical_identity=COALESCE(film.canonical_identity,excluded.canonical_identity),original_title=COALESCE(film.original_title,excluded.original_title),updated_at=excluded.updated_at",[id,'tmdb:'+admission.tmdb,admission.title,at]]);
  statements.push(["INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES (?,'tmdb',?,1,0,?) ON CONFLICT(film_id,scheme,value) DO NOTHING",[id,admission.tmdb,stable({source:'letterboxd_rated_admission',receiptKey:D1_RECEIPT_KEY})]]);
  statements.push(["INSERT INTO film_alias (film_id,kind,value,provenance_json) VALUES (?,'letterboxd_short_code',?,?) ON CONFLICT(film_id,kind,value) DO NOTHING",[id,admission.sourceCode,stable({source:'letterboxd_rated_admission',receiptKey:D1_RECEIPT_KEY})]]);
