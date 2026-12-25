@@ -149,6 +149,8 @@ async function previewName(env, input, id, holder) {
   const name = detail.name;
   const folded = foldName(input.value);
   const before = {value: name.value ?? null, tier: name.tier ?? 'missing', source: name.source ?? null, conflicts: (name.conflicts || []).map(item => item.value)};
+  // The name this command replaces stays a variant the owner can switch back to: the same batch stores it as an alias.
+  const replaced = input.action === 'prefer' && before.value !== null && foldName(before.value) !== folded ? before.value : null;
   let unitProbe, effects;
   if (input.action === 'prefer') {
     if (name.value !== null && name.tier === 'owner' && foldName(name.value) === folded) throw failed('person_owner_already_effective');
@@ -158,7 +160,10 @@ async function previewName(env, input, id, holder) {
       name: {before, after: {value: input.value, tier: 'owner', otherOwnerValues: before.tier === 'owner' ? others : []}},
       note: 'Одно владельческое имя записывается на запись-носитель; самое новое решение владельца выигрывает, прежние значения остаются в списке имён.',
     };
-    unitProbe = world => world.setLocalization(carrierId, {status: 'reviewed', source: 'owner', authority: 'owner', value: input.value, provenance_json: JSON.stringify(ownerProvenance(id, '0'.repeat(64))), observed_at: PLACEHOLDER_AT});
+    unitProbe = world => {
+      world.setLocalization(carrierId, {status: 'reviewed', source: 'owner', authority: 'owner', value: input.value, provenance_json: JSON.stringify(ownerProvenance(id, '0'.repeat(64))), observed_at: PLACEHOLDER_AT});
+      if (replaced !== null) world.upsertAlias(carrierId, {kind: 'name', value: replaced, source: 'previous', type: 'name', observed_at: PLACEHOLDER_AT}, {mode: 'ignore'});
+    };
   } else {
     const same = detail.aliases.some(item => foldName(item.value) === folded) || !!(await one(db, "SELECT 1 AS x FROM person_record_alias a JOIN person_record r ON r.record_id=a.record_id WHERE r.person_id=? AND a.kind='name' AND a.value=?", [input.personId, input.value]));
     if (same) throw failed('person_owner_already_effective');
@@ -273,12 +278,17 @@ async function storedNameCommand(env, input, id) {
   return row ? {previewDigest: JSON.parse(row.provenance_json).previewDigest ?? null} : null;
 }
 
+// No `ownerCommand` mark: the replay check of a command reads that mark.
+function replacedAlias(input, value) {
+  return value !== null && foldName(value) !== foldName(input.value) ? {aliases: [{kind: 'name', value, provenance: {authority: 'owner', source: 'previous'}}]} : {};
+}
+
 async function writeName(env, input, id, preview, at) {
   const route = await writerRoute(env);
   if (route.writer !== 'canonical') return {state: 'skipped', reason: 'film_person_route_not_open'};
   const provenance = ownerProvenance(id, preview.digest);
   const person = input.action === 'prefer'
-    ? {localization: {status: 'reviewed', source: 'owner', sourceVersion: 'owner_editor', provenance, value: input.value, updatedAt: at, attempts: 0, nextAction: 'none'}}
+    ? {localization: {status: 'reviewed', source: 'owner', sourceVersion: 'owner_editor', provenance, value: input.value, updatedAt: at, attempts: 0, nextAction: 'none'}, ...replacedAlias(input, preview.effects.name.before.value)}
     : {aliases: [{kind: 'name', value: input.value, provenance}]};
   let written;
   try {

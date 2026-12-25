@@ -85,6 +85,8 @@ export function conflictParams(kind,id,conflict){
 
 const CONFLICT_INSERT='INSERT INTO localization_conflict (id,entity_kind,entity_id,value,source,provenance_json,authority,reason,at) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING';
 const ALIAS_INSERT='INSERT INTO person_alias (person_id,kind,value,provenance_json) VALUES (?,?,?,?) ON CONFLICT(person_id,kind,value) DO NOTHING';
+// The name `prefer` replaces must stay visible: a stored row of the same value takes the mark, unless it is the owner's already (that one is listed). Its other fields, the command mark among them, stay.
+const ALIAS_PREVIOUS="INSERT INTO person_alias (person_id,kind,value,provenance_json) VALUES (?,?,?,?) ON CONFLICT(person_id,kind,value) DO UPDATE SET provenance_json=json_patch(COALESCE(person_alias.provenance_json,'{}'),excluded.provenance_json) WHERE CASE WHEN json_valid(COALESCE(person_alias.provenance_json,'{}')) THEN COALESCE(json_extract(person_alias.provenance_json,'$.authority'),'')<>'owner' ELSE 0 END";
 const LOCALIZATION_UPSERT=`INSERT INTO person_dimension (person_id,${COLUMNS}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(person_id,dimension) DO UPDATE SET status=excluded.status,source=excluded.source,source_version=excluded.source_version,provenance_json=excluded.provenance_json,value=excluded.value,authority=excluded.authority,last_error=excluded.last_error,failure_reason=excluded.failure_reason,retry_at=excluded.retry_at,attempts=excluded.attempts,next_action=excluded.next_action,updated_at=excluded.updated_at WHERE person_dimension.status<>'reviewed' OR (excluded.status='reviewed' AND excluded.authority='owner')`;
 const HOLD="status='reviewed' AND NOT (value IS ?) AND NOT (authority='owner' AND ?='reviewed' AND ?='owner')";
 
@@ -147,7 +149,7 @@ export function planPersonState(input,stored=null){
  // AIR-982 S6a (ADR 0270 decision 6): the owner's name variant. A legacy `person_alias` row of kind `name` whose provenance names the owner; the SAME batch mirrors it into the record's shadow aliases
  // (stateShadowStatements), which is where the canonical reader and the search unit read it. `ON CONFLICT DO NOTHING` keeps a stored alias of the same value as it is.
  for(const item of person.aliases||[]){
-  statements.push([ALIAS_INSERT,[id,'name',item.value,json(item.provenance)]]);
+  statements.push([item.provenance?.source==='previous'?ALIAS_PREVIOUS:ALIAS_INSERT,[id,'name',item.value,json(item.provenance)]]);
   out.aliases.push({kind:'name',value:item.value});
  }
  if(person.identity){
@@ -209,7 +211,14 @@ async function planStateSearchIndex(db,{id,stored,plan,planned,at}){
  const held=plan.heldIncoming?.value??null;
  const rows=new Map(legacy.map(row=>[row.kind+'\u0000'+row.value,row]));
  const add=(kind,value,provenance)=>{const key=kind+'\u0000'+value;if(!rows.has(key))rows.set(key,{kind,value,provenance_json:provenance});};
- for(const [sql,params] of plan.statements)if(sql===ALIAS_INSERT)add(params[1],params[2],params[3]);
+ for(const [sql,params] of plan.statements){
+  if(sql===ALIAS_INSERT)add(params[1],params[2],params[3]);
+  else if(sql===ALIAS_PREVIOUS){
+   const key=params[1]+'\u0000'+params[2],have=rows.get(key);
+   let old=null;try{old=JSON.parse(have?.provenance_json??'null');}catch{continue;}
+   if(!have||old?.authority!=='owner')rows.set(key,{kind:params[1],value:params[2],provenance_json:JSON.stringify({...old,...JSON.parse(params[3])})});
+  }
+ }
  if(held!==null&&heldReason(stored,plan.heldIncoming))add('name',held,json(plan.heldIncoming.provenance));
  const mirrored=await readMirroredAliasRows(db,id,[...rows.values()]);
  return planPersonSearchMaintenance(db,{assertSql:fenced.assertSql,personIds:[planned.holder],admits:[id],present:true,apply:world=>{

@@ -318,6 +318,12 @@ export async function readAdminLiveReview(env,{filmId=null,storedId=null}={}){
  if(items[0].state)return done({state:'not_member'});
  const aliases=(await read(db,'SELECT a.kind AS kind,a.value AS value,a.provenance_json AS provenance_json FROM film_alias a WHERE a.film_id=? ORDER BY a.kind,a.value',[target]))
   .filter(row=>TITLE_ALIAS_KINDS.includes(row.kind)).map(row=>({value:row.value,provenance:parsed(row.provenance_json)}));
+ // A title a source brought is a variant too, also one that arrived after the owner named the Film (ADR 0296 amendment): it is offered, never swapped in.
+ for(const row of await read(db,'SELECT s.source AS source,s.value AS value FROM film_localization_source s WHERE s.film_id=? ORDER BY s.source',[target])){
+  const same=aliases.find(item=>item.value===row.value);
+  if(same)same.provenance={...(same.provenance||{}),imported:row.source};
+  else aliases.push({value:row.value,provenance:{source:row.source,imported:row.source,importedOnly:true}});
+ }
  return done({state:'member',key,filmId:target,facts:items[0],aliases});
 }
 function parsed(value){try{return value?JSON.parse(value):null;}catch{return null;}}

@@ -171,3 +171,65 @@ const receipts=file=>sql(file,"SELECT operation,state,planned_revision,applied_r
  assert.equal(result.ran,false);assert.equal(called,0);assert.equal(sources(file).length,0);
 }
 console.log('person-enrichment-writer: ok');
+// ADR 0296 amendment: the owner names a Person first; names the sources bring later never replace that name and stand in the card's list, each to be made the main one.
+{
+ const {previewOwnerCommand,confirmOwnerCommand}=await import('../src/canonical-person-owner-preview.js');
+ const {readCanonicalPerson}=await import('../src/canonical-person-reader.js');
+ const file=await world();const env=await prime(file);
+ exec(file,"UPDATE canonical_person_authority SET mode='canonical',generation=1 WHERE id=1; UPDATE owner_review_authority SET mode='d1',generation=5,writes='open' WHERE id=1;");
+ const command=async(action,value)=>{const input={action,personId:PID,revision:rev(file),value};const preview=await previewOwnerCommand(env,input);const done=await confirmOwnerCommand(env,{input,digest:preview.digest});assert.equal(done.state,'applied');};
+ const {adminPersonNameRows}=new Function('adminEscape',fs.readFileSync('src/admin/person-owner-view.js','utf8')+'\nreturn {adminPersonNameRows};')(value=>String(value));
+ const listed=async()=>{const person=await readCanonicalPerson(env,PID);return {name:person.name.value,rows:[...adminPersonNameRows(person).matchAll(/<span>([^<]*)<\/span><small>([^<]*)<\/small>/g)].map(found=>found[1]+' | '+found[2]),person};};
+
+ // a variant of the owner without a language (the shape of «Сандра Баллок»): accepted false, language null, still listed as theirs
+ await command('prefer','Брюс Уиллис');
+ await command('add_alias','Брюс Виллис');
+ let now=await listed();
+ const own=now.person.aliases.find(item=>item.value==='Брюс Виллис');
+ assert.deepEqual([own.source,own.language,own.accepted],['owner',null,false]);
+ assert.deepEqual(now.rows,['Брюс Виллис | добавлен тобой']);
+
+ // TMDB, Wikidata and the AI fallback answer later: the owner name stays, each answer is listed
+ const work=await next(env,'tmdb');
+ assert.equal((await stepWork(env,{work,deps:depsOf(file),generation:7,leaseId:LEASE,now:AT})).status,'applied');
+ const wiki=await next(env,'wikidata');
+ assert.equal((await stepWork(env,{work:wiki,deps:depsOf(file,{readPerson:async()=>({keys:{wikidata:'Q2680'},original:'Bruce Willis',effective:null,revision:rev(file)}),fetchImpl:respond({entities:{Q2680:{id:'Q2680',labels:{ru:{value:'Брюс Уилис (Wikidata)'},en:{value:'Bruce Willis'}}}}})}),generation:7,leaseId:LEASE,now:AT})).status,'guarded_out','the fixture record carries no wikidata key');
+ const runner=async(model,body)=>{const ids=[...body.messages[1].content.matchAll(/"id":"([^"]+)"/g)].map(found=>found[1]);return {response:JSON.stringify(ids.map(id=>({id,ru:'Брюс Уиллис младший',confidence:'high'}))),usage:{prompt_tokens:200,completion_tokens:60}};};
+ const ai=await stepAi(env,{persons:[{personId:PID,cohort:'history',effective:null,keys:{tmdb_person:'62',wikidata:'Q2680'},lookups:{tmdb:'done',wikidata:'absent'},original:'Bruce Willis',aliases:[],revision:rev(file),parentEpoch:0,planEpoch:0}],deps:{aiRunner:runner,commit:(e,input)=>commitPersonEnrichment(e,input)},generation:7,leaseId:LEASE,now:AT});
+ assert.ok(ai.written?.includes(PID),JSON.stringify(ai));
+ now=await listed();
+ assert.equal(now.name,'Брюс Уиллис','the owner name is not replaced by a source');
+ assert.ok(now.rows.includes('Брюс Вилис | TMDB'),now.rows.join('; '));
+ assert.ok(now.rows.includes('Брюс Уиллис младший | ИИ'),now.rows.join('; '));
+
+ // «Сделать главным» and back: the name that was replaced stays in the list, also one the owner typed
+ await command('prefer','Брюс Вилис');
+ now=await listed();
+ assert.equal(now.name,'Брюс Вилис');
+ assert.ok(now.rows.includes('Брюс Уиллис | было раньше'),now.rows.join('; '));
+ await command('prefer','Брюс Уиллис');
+ now=await listed();
+ assert.equal(now.name,'Брюс Уиллис');
+ assert.ok(now.rows.some(row=>row.startsWith('Брюс Вилис |')),now.rows.join('; '));
+}
+// The name `prefer` replaces stays listed also when its value is already stored for the Person from another source, with no language.
+{
+ const {previewOwnerCommand,confirmOwnerCommand}=await import('../src/canonical-person-owner-preview.js');
+ const {readCanonicalPerson}=await import('../src/canonical-person-reader.js');
+ const file=await world();const env=await prime(file);
+ exec(file,"UPDATE canonical_person_authority SET mode='canonical',generation=1 WHERE id=1; UPDATE owner_review_authority SET mode='d1',generation=5,writes='open' WHERE id=1;");
+ const prefer=async value=>{const input={action:'prefer',personId:PID,revision:rev(file),value};const preview=await previewOwnerCommand(env,input);assert.equal((await confirmOwnerCommand(env,{input,digest:preview.digest})).state,'applied');};
+ const {adminPersonNameRows}=new Function('adminEscape',fs.readFileSync('src/admin/person-owner-view.js','utf8')+'\nreturn {adminPersonNameRows};')(value=>String(value));
+ const marked=async value=>(adminPersonNameRows(await readCanonicalPerson(env,PID)).match(new RegExp('<span>'+value+'</span><small>([^<]*)</small>'))||[])[1];
+ const record=(value,source)=>exec(file,`INSERT INTO person_record_alias (record_id,person_id,kind,value,source,language,type,observed_at,provenance_json) VALUES ('${PID}','${PID}','name','${value}','${source}',NULL,'name','${AT}',NULL);`);
+ await prefer('Первое Имя');
+ // a legacy row of the carrier record without provenance
+ exec(file,`INSERT INTO person_alias (person_id,kind,value,provenance_json) VALUES ('${PID}','name','Первое Имя',NULL);`);
+ record('Первое Имя','tmdb');
+ await prefer('Второе Имя');
+ assert.equal(await marked('Первое Имя'),'было раньше');
+ // a shadow row of another source that sorts before the mark
+ record('Второе Имя','ai');
+ await prefer('Третье Имя');
+ assert.equal(await marked('Второе Имя'),'было раньше');
+}
