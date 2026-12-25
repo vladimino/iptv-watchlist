@@ -12,6 +12,7 @@ import {migratedCopyOf} from './schema-template.mjs';
 import {STAGE_A_OPEN_SQL} from './stage-a-consumed.mjs';
 import {markerSql} from './personal-facts-support.mjs';
 import {EMPTY_MANIFEST_SQL} from './reservation-guard-fixture.mjs';
+import * as EpgChannel from '../src/epg-channel-d1.js';
 import {admitVerifiedLidOnly} from '../src/letterboxd-admission-d1.js';
 import {lidOnlyProofDigest} from '../src/domain/letterboxd-lid-only-digest.js';
 
@@ -98,24 +99,95 @@ assert.equal(imported.result.data.receipt.channels,2);assert.equal(imported.resu
 assert.equal((await unchanged(env,()=>run(env,'channel_import',imported.confirmation))).data.idempotent,true);
 assert.equal((await later(()=>unchanged(env,()=>run(env,'channel_import',imported.confirmation)))).data.idempotent,true,'a lost reply is answered after the expiry too');
 await browser(web.env,'/api/admin/channels/import','epg_channel_admin',{...playlist,sourceSha256:SHA,expectedRevision:0,requestId:'web-request-1',confirm:true});
-const channelId=rows(mcp.file,'SELECT channel_id FROM epg_channel ORDER BY channel_id LIMIT 1')[0].channel_id;
-const seen=await preview(env,{action:'channel_override',channelId});
-const never=(await confirm(env,'channel_override',{channelId,policy:'known_only',expectedRevision:seen.revision})).data.confirmation;
+const [channelId,otherId]=rows(mcp.file,'SELECT channel_id FROM epg_channel ORDER BY channel_id').map(row=>row.channel_id);
+const both=value=>[channelId,otherId].map(id=>({channelId:id,value}));
+const revisionOf=()=>Number(rows(mcp.file,'SELECT revision FROM epg_channel_revision')[0].revision);
+const overrides=()=>rows(mcp.file,'SELECT override_policy FROM epg_channel ORDER BY channel_id').map(row=>row.override_policy);
+const seen=await preview(env,{action:'channel_override',channelIds:[otherId,channelId]});
+assert.deepEqual([seen.revision,seen.channels.map(channel=>channel.channelId)],[1,[otherId,channelId]],'the state of every listed channel in the requested order');
+await refused(env,()=>tool(env,'admin_preview',{action:'channel_override',channelIds:[channelId,'ch999']}),'unknown_channel');
+await refused(env,()=>tool(env,'admin_preview',{action:'channel_override',channelIds:[channelId,channelId]}),'duplicate_channel');
+assert.match((await tool(env,'admin_preview',{action:'channel_override',channelId})).text,/accepts only action, channelIds/,'the single-channel form is retired');
+assert.match((await confirm(env,'channel_override',{channelId,policy:'deny_all',expectedRevision:1})).text,/accepts only/);
+// One bad entry refuses the whole list: no confirmation, nothing written.
+const rejects=(changes,refusal,extra={})=>refused(env,()=>confirm(env,'channel_override',{changes,expectedRevision:1,...extra}),refusal);
+await rejects([...both('deny_all'),{channelId:'ch999',value:'deny_all'}],'unknown_channel');
+await rejects([...both('deny_all'),{channelId,value:'discover'}],'duplicate_channel');
+await rejects([{channelId,value:'deny_all'},{channelId:otherId,value:'allow'}],'invalid_policy');
+await rejects([{channelId,value:'deny_all',policy:'discover'}],'invalid_change');
+await rejects([{channelId:'tvg_101',value:'deny_all'}],'invalid_change');
+await rejects(both('deny_all'),'invalid_note',{note:'http://secret.example/token'});
+await refused(env,()=>confirm(env,'channel_override',{changes:both('deny_all'),expectedRevision:7}),'stale_revision');
+assert.match((await confirm(env,'channel_override',{changes:[],expectedRevision:1})).text,/out of bounds/);
+assert.match((await confirm(env,'channel_override',{changes:Array.from({length:201},(_,i)=>({channelId:'ch'+(1000+i),value:'discover'})),expectedRevision:1})).text,/out of bounds/);
+await refused(env,()=>confirm(env,'channel_category',{changes:[{channelId,value:seen.categories[0].key},{channelId:otherId,value:'ghost'}],expectedRevision:1}),'unknown_category');
+
+const never=(await confirm(env,'channel_override',{changes:both('known_only'),expectedRevision:seen.revision})).data.confirmation;
 await later(()=>refused(env,()=>run(env,'channel_override',never),'confirmation_expired'));
 await refused(env,()=>run(env,'channel_override',{...never,expiresAt:'2099-01-01T00:00:00.000Z'}),'confirmation_mismatch');
 await refused(env,()=>run(env,'channel_category',never),'confirmation_mismatch');
-const overridden=await done(env,'channel_override',{channelId,policy:'deny_all',note:'n',expectedRevision:seen.revision});
-assert.equal(overridden.result.data.readback.channel.overridePolicy,'deny_all');
+
+// Atomicity on the real schema: the second channel cannot be written, so neither is and the revision stays.
+const atomic=(await confirm(env,'channel_override',{changes:both('deny_all'),note:'n',expectedRevision:1})).data.confirmation;
+sql(mcp.file,`CREATE TRIGGER test_refuse BEFORE UPDATE OF override_policy ON epg_channel WHEN NEW.channel_id='${otherId}' BEGIN SELECT RAISE(ABORT,'CHECK constraint failed: test'); END;`);
+await refused(env,()=>run(env,'channel_override',atomic),'stale_revision');
+assert.deepEqual([revisionOf(),overrides()],[1,[null,null]]);
+sql(mcp.file,'DROP TRIGGER test_refuse;');
+// A row that is silently not updated fails the count fence too.
+sql(mcp.file,`CREATE TRIGGER test_skip BEFORE UPDATE OF override_policy ON epg_channel WHEN NEW.channel_id='${otherId}' BEGIN SELECT RAISE(IGNORE); END;`);
+await refused(env,()=>run(env,'channel_override',atomic),'stale_revision');
+assert.deepEqual([revisionOf(),overrides()],[1,[null,null]]);
+sql(mcp.file,'DROP TRIGGER test_skip;');
+
+const overridden=await done(env,'channel_override',{changes:both('deny_all'),note:'n',expectedRevision:1});
+assert.deepEqual([overridden.result.data.revision,overridden.result.data.changedChannelIds,overridden.result.data.unchangedChannelIds],[2,[channelId,otherId],[]],'one revision for the whole list');
+assert.deepEqual(overridden.result.data.readback.channels.map(channel=>channel.overridePolicy),['deny_all','deny_all']);
+const repeated=await unchanged(env,()=>run(env,'channel_override',overridden.confirmation));
+assert.deepEqual([repeated.data.idempotent,repeated.data.revision,repeated.data.unchangedChannelIds],[true,2,[channelId,otherId]]);
+assert.equal((await later(()=>unchanged(env,()=>run(env,'channel_override',overridden.confirmation)))).data.idempotent,true);
 // The writer's compare-and-swap: the earlier confirmation was issued on a revision that has moved.
 await refused(env,()=>run(env,'channel_override',never),'stale_revision');
-const category=seen.categories[0].key,revision=overridden.result.data.revision;
-await done(env,'channel_category',{channelId,categoryKey:category,expectedRevision:revision});
-await browser(web.env,'/api/admin/channels/override','epg_channel_admin',{channelId,policy:'deny_all',note:'n',expectedRevision:1,requestId:'web-request-2',confirm:true});
-await browser(web.env,'/api/admin/channels/category','epg_channel_admin',{channelId,categoryKey:category,expectedRevision:2,requestId:'web-request-3',confirm:true});
-parity(mcp.env,web.env,['epg_channel','epg_channel_category']);
-const cleared=await done(env,'channel_override',{channelId,policy:'',expectedRevision:revision+1});
-assert.equal(cleared.result.data.readback.channel.overridePolicy,null);
-await browser(web.env,'/api/admin/channels/override','epg_channel_admin',{channelId,policy:null,expectedRevision:3,requestId:'web-request-4',confirm:true});
+
+// Unchanged entries are reported and not rewritten.
+const mixed=(await confirm(env,'channel_override',{changes:[{channelId,value:'deny_all'},{channelId:otherId,value:'discover'}],note:'n',expectedRevision:2})).data;
+assert.deepEqual([mixed.preview.changedChannelIds,mixed.preview.unchangedChannelIds],[[otherId],[channelId]]);
+const applied=await run(env,'channel_override',mixed.confirmation);
+assert.deepEqual([applied.data.revision,applied.data.changedChannelIds,applied.data.unchangedChannelIds],[3,[otherId],[channelId]]);
+assert.deepEqual(rows(mcp.file,'SELECT revision FROM epg_channel ORDER BY channel_id').map(row=>row.revision),[2,3]);
+
+const category=seen.categories[0].key;
+const categorized=await done(env,'channel_category',{changes:both(category),expectedRevision:3});
+assert.deepEqual([categorized.result.data.revision,categorized.result.data.readback.channels.map(channel=>channel.ownerCategory)],[4,[category,category]]);
+for(const [index,[path_,body]] of [['override',{channelId,policy:'deny_all',note:'n'}],['override',{channelId:otherId,policy:'deny_all',note:'n'}],['override',{channelId:otherId,policy:'discover',note:'n'}],
+ ['category',{channelId,categoryKey:category}],['category',{channelId:otherId,categoryKey:category}]].entries())
+ await browser(web.env,'/api/admin/channels/'+path_,'epg_channel_admin',{...body,expectedRevision:index+1,requestId:'web-request-'+(10+index),confirm:true});
+// Revisions differ (one per list here, one per channel in the browser); every owner decision is the same.
+const decisions=side=>rows(side.file,'SELECT channel_id,override_policy,override_note,owner_category_key,owner_category_note FROM epg_channel ORDER BY channel_id');
+assert.deepEqual(decisions(mcp),decisions(web),'browser parity of epg_channel');
+parity(mcp.env,web.env,['epg_channel_category']);
+const cleared=await done(env,'channel_override',{changes:both(''),expectedRevision:4});
+assert.deepEqual([cleared.result.data.revision,cleared.result.data.readback.channels.map(channel=>channel.overridePolicy)],[5,[null,null]]);
+
+// The worst case of a channel list: 200 channels, 100 categories, long Cyrillic names and notes of both kinds at their maximum. A write must never look failed
+// because its answer is over the 512 KiB cap.
+{
+ const big=worldOf(),ru=(length,tail='')=>'я'.repeat(length-tail.length)+tail;
+ const groups=Array.from({length:100},(_,i)=>({name:ru(100,String(1000+i)),policy:'discover'}));
+ const ids=Array.from({length:200},(_,i)=>'ch'+(2000+i));
+ const plan=EpgChannel.planImport({groups,entries:ids.map((id,i)=>({sourceId:'tvg_'+id.slice(2),name:ru(200,id),group:groups[i%100].name}))});
+ assert.equal((await EpgChannel.commitImport(big.env.DB,{expectedRevision:0,sourceSha256:SHA,plan,now:T})).ok,true);
+ const note=ru(500),key=EpgChannel.categoryKeyOf(groups[0].name);
+ const setAll=(revision,kind,value)=>EpgChannel.setDecisions(big.env.DB,{expectedRevision:revision,kind,changes:ids.map(channelId=>({channelId,value})),note,now:T});
+ assert.equal((await setAll(1,'override','deny_all')).ok,true);assert.equal((await setAll(2,'category',key)).ok,true);
+ const fits=answer=>{assert.equal(answer.error,false,answer.text?.slice(0,300));const bytes=Buffer.byteLength(answer.text);assert.ok(bytes<400*1024,'answer of '+bytes+' bytes');return answer.data;};
+ let revision=3;
+ for(const [action,value] of [['channel_override','known_only'],['channel_category',EpgChannel.categoryKeyOf(groups[1].name)]]){
+  fits(await tool(big.env,'admin_preview',{action,channelIds:ids}));
+  const issued=fits(await confirm(big.env,action,{changes:ids.map(channelId=>({channelId,value})),note:ru(500,'2'),expectedRevision:revision}));
+  const written=fits(await run(big.env,action,issued.confirmation));
+  assert.deepEqual([written.revision,written.changedChannelIds.length,written.readback.channels.length],[++revision,200,200]);
+ }
+}
 
 // ---- Catalog Enrichment ----
 const control=(await preview(env,{action:'catalog_enrichment_control'})).control;

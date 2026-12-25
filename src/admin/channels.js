@@ -148,35 +148,64 @@ async function channelImport(env,body){
  return json({ok:true,mode:'import',idempotent:false,changed:true,previousRevision:body.expectedRevision,revision:fresh.revision,receipt:receipt(fresh.revision),activation:channelActivation(env)});
 }
 
+// The owner decisions of a list of channels, shared by the route (one channel) and the MCP actions (a list). -> {error:Response} | {snapshot,decisions,pending}:
+// `pending` are the entries whose stored value or note differs from the request; all entries must name a known channel and category, else the whole list is refused.
+async function channelDecisionPlan(env,{changes,note},kind){
+ const db=env.DB;if(!db)return {error:channelError('channel_authority_unavailable',503,{reason:'unavailable'})};
+ const snapshot=await EpgChannelD1.readSnapshot(db);
+ if(!snapshot.ok)return {error:channelUnavailable(snapshot,env)};
+ const isOverride=kind==='override';
+ const refused=(error,status,list)=>({error:channelError(error,status,{channelIds:list.map(change=>change.channelId)})});
+ const unknown=changes.filter(change=>!snapshot.channels.has(change.channelId));
+ if(unknown.length)return refused('unknown_channel',404,unknown);
+ if(!isOverride){
+  const uncategorized=changes.filter(change=>change.value!==null&&!snapshot.categories.has(change.value));
+  if(uncategorized.length)return refused('unknown_category',400,uncategorized);
+ }
+ // An entry that already is exactly this request (a retry, or a repeat) is not written again.
+ const pending=changes.filter(({channelId,value})=>{
+  const stored=snapshot.channels.get(channelId);
+  const current=isOverride?stored.overridePolicy:stored.ownerCategoryKey;
+  const currentNote=isOverride?stored.overrideNote:stored.ownerCategoryNote;
+  return !((current??null)===value&&(value===null||(currentNote??null)===note));
+ });
+ return {snapshot,pending};
+}
+const channelValueError=(value,kind)=>{
+ if(kind==='override')return value===null||EpgChannelD1.POLICIES.includes(value)?null:'invalid_policy';
+ return value===null||(typeof value==='string'&&value&&value.length<=160)?null:'invalid_category';
+};
+
+// Writes the pending entries of a validated list in one batch and one new revision, then reads them back. -> {error:Response} | {revision,pending}
+async function channelDecisionWrite(env,{changes,note,expectedRevision},kind){
+ const db=env.DB;
+ const plan=await channelDecisionPlan(env,{changes,note},kind);
+ if(plan.error)return plan;
+ const {snapshot,pending}=plan;
+ // Nothing to write, whatever revision the caller read.
+ if(!pending.length)return {revision:snapshot.revision,pending};
+ if(snapshot.revision!==expectedRevision)return {error:channelStale(snapshot)};
+ const result=await EpgChannelD1.setDecisions(db,{expectedRevision,kind,changes:pending,note,now:channelNow()});
+ if(!result.ok)return {error:channelFailure(result,await channelFresh(db,snapshot))};
+ const fresh=await channelReadback(db,next=>next.revision===result.revision&&pending.every(({channelId,value})=>{
+  const row=next.channels.get(channelId);
+  return row&&((kind==='override'?row.overridePolicy:row.ownerCategoryKey)??null)===value;
+ }));
+ if(!fresh)return {error:channelError('readback_failed',503,{outcome:'unknown',recovery:'Reload the snapshot to see whether the change was stored.'})};
+ return {revision:fresh.revision,pending};
+}
+
 async function channelDecision(env,body,kind){
  const db=env.DB;if(!db)return channelError('channel_authority_unavailable',503,{reason:'unavailable'});
  const invalid=channelWriteFields(body,{needChannel:true});if(invalid)return invalid;
  const note=body.note===undefined?null:body.note;
- const isOverride=kind==='override';
- const value=isOverride?body.policy:body.categoryKey;
- if(value===undefined)return channelError(isOverride?'invalid_policy':'invalid_category',400);
- if(isOverride&&value!==null&&!EpgChannelD1.POLICIES.includes(value))return channelError('invalid_policy',400);
- if(!isOverride&&value!==null&&(typeof value!=='string'||!value||value.length>160))return channelError('invalid_category',400);
- const snapshot=await EpgChannelD1.readSnapshot(db);
- if(!snapshot.ok)return channelUnavailable(snapshot,env);
- const stored=snapshot.channels.get(body.channelId);
- if(!stored)return channelError('unknown_channel',404);
- if(!isOverride&&value!==null&&!snapshot.categories.has(value))return channelError('unknown_category',400);
- const current=isOverride?stored.overridePolicy:stored.ownerCategoryKey;
- const currentNote=isOverride?stored.overrideNote:stored.ownerCategoryNote;
- const answer=(revision,changed)=>({ok:true,mode:kind,idempotent:!changed,changed,channelId:body.channelId,revision,previousRevision:changed?body.expectedRevision:undefined,receipt:{requestId:body.requestId,channelId:body.channelId,value,note:value===null?null:note,revision},activation:channelActivation(env)});
- // The stored decision already is exactly this request (a retry, or a repeat): nothing is written, whatever revision the caller read.
- if((current??null)===value&&(value===null||(currentNote??null)===note))return json(answer(snapshot.revision,false));
- if(snapshot.revision!==body.expectedRevision)return channelStale(snapshot);
- const args={expectedRevision:body.expectedRevision,channelId:body.channelId,note,now:channelNow()};
- const result=isOverride?await EpgChannelD1.setOverride(db,{...args,policy:value}):await EpgChannelD1.setOwnerCategory(db,{...args,categoryKey:value});
- if(!result.ok)return channelFailure(result,await channelFresh(db,snapshot));
- const fresh=await channelReadback(db,next=>{
-  const row=next.channels.get(body.channelId);
-  return next.revision===result.revision&&row&&((isOverride?row.overridePolicy:row.ownerCategoryKey)??null)===value;
- });
- if(!fresh)return channelError('readback_failed',503,{outcome:'unknown',recovery:'Reload the snapshot to see whether the change was stored.'});
- return json(answer(fresh.revision,true));
+ const value=kind==='override'?body.policy:body.categoryKey;
+ if(value===undefined)return channelError(kind==='override'?'invalid_policy':'invalid_category',400);
+ const bad=channelValueError(value,kind);if(bad)return channelError(bad,400);
+ const written=await channelDecisionWrite(env,{changes:[{channelId:body.channelId,value}],note,expectedRevision:body.expectedRevision},kind);
+ if(written.error)return written.error;
+ const changed=written.pending.length>0;
+ return json({ok:true,mode:kind,idempotent:!changed,changed,channelId:body.channelId,revision:written.revision,previousRevision:changed?body.expectedRevision:undefined,receipt:{requestId:body.requestId,channelId:body.channelId,value,note:value===null?null:note,revision:written.revision},activation:channelActivation(env)});
 }
 
 async function adminChannelsRoute(request,env,url){
