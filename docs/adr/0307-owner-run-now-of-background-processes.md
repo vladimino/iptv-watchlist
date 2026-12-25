@@ -1,9 +1,9 @@
 # ADR 0307: the owner's «Запустить сейчас» makes the scheduled call once
 
-**Status:** Proposed  
+**Status:** Accepted  
 **Original decision date:** 2026-12-25  
 **Recorded at:** 2026-12-25  
-**Approval source:** not documented  
+**Approval source:** https://github.com/vladimino/iptv-watchlist/pull/2325#issuecomment-8079456049  
 **Related work:** the pull request of this change; [ADR 0303](0303-owner-pause-of-background-work.md)  
 **Supersedes:** None  
 **Superseded by:** None
@@ -36,7 +36,7 @@ No schema change. A Worker rollback removes the route; the claim rows are ignore
 
 ## Evidence
 
-- **Original decision:** not documented
+- **Original decision:** https://github.com/vladimino/iptv-watchlist/pull/2325#issuecomment-8079456049
 - **Implementation:** the pull request of this change
 - **Dated verification:** offline tests only (`tests/background-run.mjs`)
 - **Uncertainty:** duration of a synchronous posters or notifications pass started from a request is not measured in production.
