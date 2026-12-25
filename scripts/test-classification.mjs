@@ -1331,6 +1331,9 @@ export const FILES={
  "catalog-enrichment-producer.mjs": {
   "suite": "core"
  },
+ "catalog-enrichment-dead-tmdb.mjs": {
+  "suite": "core"
+ },
  "film-external-id-conflict-seek.mjs": {
   "suite": "core"
  },
