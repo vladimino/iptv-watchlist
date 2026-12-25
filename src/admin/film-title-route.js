@@ -25,6 +25,7 @@ function filmTitleStored(doc,storedId,requestId,version,applied){
   const value=applied.review.to&&applied.review.to.value;
   return (slice.aliases||[]).some(alias=>alias&&alias.value===value);
  }
+ if(applied&&applied.review&&applied.review.effect==='alias_removed')return !(slice.aliases||[]).some(alias=>alias&&alias.value===applied.review.to.value);
  return true;
 }
 async function filmTitlePersist(env,snapshot,next){

@@ -607,5 +607,9 @@ a.pc-film:hover .pc-film-title{color:var(--lime)}
 .pc .pc-chip:hover:enabled{border-color:var(--lime);color:var(--lime)}
 .pc .pc-chip small{color:var(--muted);font-size:11px;white-space:nowrap}
 .pc .pc-chip:disabled{opacity:.45}
+.pc-variant{display:inline-flex;align-items:stretch;max-width:100%;border:1px solid #3d4735;border-radius:999px}
+.pc-variant .pc-chip{min-width:0;padding-right:6px;border:0;border-radius:999px 0 0 999px}
+.pc .pc-variant-x{flex:none;min-width:34px;padding:0 10px 0 4px;border:0;border-radius:0 999px 999px 0;background:none;color:var(--muted);font:inherit;font-size:17px;line-height:1;opacity:.6;cursor:pointer}
+.pc .pc-variant-x:hover,.pc .pc-variant-x:focus-visible{color:var(--text);opacity:1}
 .pc-credits a{color:inherit;text-decoration:underline;text-decoration-color:#566450;text-underline-offset:3px}
 .pc-credits a:hover{color:var(--lime);text-decoration-color:var(--lime)}

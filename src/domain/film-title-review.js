@@ -88,6 +88,7 @@ function titleReviewEffect(command){
  if(!command||command.effect==null)return {ok:true,effect:null};
  if(command.effect==='promote')return {ok:true,effect:'preferred_changed'};
  if(command.effect==='add_alias')return {ok:true,effect:'alias_added'};
+ if(command.effect==='remove_alias')return {ok:true,effect:'alias_removed'};
  return titleReviewFailure('invalid_effect');
 }
 // Shape checks: the command on its own against the Film's identity. These hold for a replay as
@@ -147,6 +148,16 @@ function applyTitleAlias(film,command,at,checked){
  review.version.after=titleReviewVersion(next);
  return {ok:true,idempotent:false,changed:true,film:next,review,version:review.version.after};
 }
+// Removes one variant the owner added, and nothing else: an automatic title, the original and the preferred value are not the owner's to delete here.
+function applyTitleAliasRemoval(film,command,at,checked){
+ const value=checked.value;
+ const own=reviewTitleAliases(film).some(alias=>alias.value===value&&alias.provenance?.authority===TITLE_REVIEW_AUTHORITY&&alias.provenance.added==='alias');
+ if(!own)return titleReviewFailure('not_owner_variant');
+ const review={contractVersion:TITLE_REVIEW_CONTRACT_VERSION,requestId:command.requestId,filmId:film.id,at:stamp(at),mode:command.mode,authority:TITLE_REVIEW_AUTHORITY,basis:checked.basis,selectedFrom:null,effect:'alias_removed',from:{value:film.localization?.value??null,status:film.localization?.status??'missing',source:film.localization?.source??null},to:{value,status:film.localization?.status??'missing'},version:{before:checked.version,after:null}};
+ const next={...film,localization:film.localization??null,aliases:(film.aliases||[]).filter(alias=>!((alias.kind||'title')==='title'&&alias.value===value)),titleReviews:[...(film.titleReviews||[]),review]};
+ review.version.after=titleReviewVersion(next);
+ return {ok:true,idempotent:false,changed:true,film:next,review,version:review.version.after};
+}
 // Applies one review. The result carries the next Film, the audit entry and the new version.
 // A repeated requestId with the same payload replays the earlier outcome without a second change,
 // even with a stale or missing expectedVersion: the state checks guard new changes, not retries.
@@ -161,6 +172,7 @@ function applyTitleReview(film,command,at){
  const checked=validateTitleReview(film,command);
  if(!checked.ok)return checked;
  if(shape.effect==='alias_added')return applyTitleAlias(film,command,at,checked);
+ if(shape.effect==='alias_removed')return applyTitleAliasRemoval(film,command,at,checked);
  const {value,basis,selected}=checked;
  if(film.localization?.status==='reviewed'&&film.localization.value===value)return {ok:true,idempotent:false,changed:false,film,review:null,version:checked.version};
  // selectedFrom names where the picked text came from: an alias reports its own source (epg, letterboxd, wikidata...).
