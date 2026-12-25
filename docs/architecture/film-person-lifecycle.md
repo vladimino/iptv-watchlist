@@ -644,3 +644,16 @@ The per-tick Person counters (`personAttempted`, `personCommitted`, `personNames
 ## Same-film link of Letterboxd and TMDB Persons (AIR-1013, [ADR 0276](../adr/0276-same-film-original-name-links-letterboxd-and-tmdb-person.md), Accepted)
 
 This section adds no diagram. The diagrams above are unchanged: after the C1 credits unit, on a Film with Letterboxd credits and a trusted TMDB id, C1 reads the TMDB credit list as evidence and links the two sources' Persons through the reversible membership ledger; no TMDB credit is written. A Film admitted as TMDB TV does the same with the series' aggregate credits ([ADR 0283](../adr/0283-a-tmdb-tv-film-links-letterboxd-and-tmdb-persons.md), Accepted). Contract: [canonical Person](../reference/domain/canonical-person.md#linking-the-letterboxd-and-tmdb-records-of-one-human-air-1013), [Catalog Enrichment credits](../reference/domain/catalog-enrichment.md#credits).
+
+## Owner check of one Letterboxd code ([ADR 0299](../adr/0299-owner-checks-one-film-against-letterboxd-and-moves-its-marks.md))
+
+```mermaid
+flowchart LR
+  press["Owner press on the Film card"] --> page["One Letterboxd page, then the named TMDB title"]
+  page -->|same title| same["Nothing written"]
+  page -->|cannot open or unclear| later["Nothing written"]
+  page -->|another title| batch["One D1 batch: claim, marks of the code, reassignment ledger"]
+  batch --> right["Right Film"]
+  right -->|Вернуть как было| batch
+```
+
