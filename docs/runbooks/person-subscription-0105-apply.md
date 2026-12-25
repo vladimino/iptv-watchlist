@@ -18,7 +18,7 @@ One atomic batch. No retry, restore or downgrade.
 
 ## Compatibility, risk and cost
 
-Compatible additive: one new empty STRICT table. No existing object changes and no table row other than `schema_contract` is written. No runtime code reads or writes the table, so the Worker behaves the same before and after. No backfill, no pipeline pause and no quiet window. The cost is schema writes only. Later stage 2 code exposes the Person bell only while the table exists ([ADR 0291](../adr/0291-notification-center-reconciles-one-notification-per-film-episode.md), implementation step 7).
+Compatible additive: one new empty STRICT table. No existing object changes and no table row other than `schema_contract` is written. Worker code that carries AIR-1135 probes for the table: before the apply the Person route answers `503`, the settings list two types and the pass skips the `person` kind; after it, with `NOTIFICATIONS` on, the route and the `person` setting appear without a deploy. Nothing changes in the feed until a subscription is created. No backfill, no pipeline pause and no quiet window. The cost is schema writes only. The Person bell UI is later work and likewise appears only while the table exists ([ADR 0291](../adr/0291-notification-center-reconciles-one-notification-per-film-episode.md), implementation step 7).
 
 ## Readback
 

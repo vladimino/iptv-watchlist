@@ -355,3 +355,6 @@ A bell toggle on programme cards, Finds cards and the Film page sets one owner p
 - **Read state** changes only by its buttons; opening the list, the page or a Film writes nothing. «Все прочитать» sends the newest id the page has seen. The list is read again on open, window focus and tab return; there is no timer.
 
 Stage 2 (Person subscriptions and their bell) does not exist. The feed is separate from Events.
+
+The server side of stage 2 (AIR-1135) adds no control: the client draws its two type settings and ignores the `person` row, and it has no text for a `person` reason yet (such a row shows the Film and availability only). The Person bell, the settings entry and the reason text are implementation step 9 of the ADR.
+

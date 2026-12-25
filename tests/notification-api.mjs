@@ -24,6 +24,8 @@ const file=path.join(root,'w.sqlite');
 migratedCopy(file);
 const exec=text=>{const r=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<28});if(r.status!==0)throw new Error(r.stderr);};
 const sql=text=>{const r=sqliteSync(['-json',file],{input:text+';',encoding:'utf8',maxBuffer:1<<28});if(r.status!==0)throw new Error(r.stderr);return r.stdout.trim()?JSON.parse(r.stdout):[];};
+// Stage 1 schema: the stage 2 table of 0105 is not applied (tests/notification-person.mjs covers it).
+exec('DROP TABLE person_subscription;');
 exec("UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;"
  +"UPDATE published_epg_authority SET mode='d1',cutover='open',generation=5;");
 const film=(id,tmdb,title)=>exec(insert('film',{id,contract_version:1,updated_at:T,original_title:title})+insert('canonical_revision',{kind:'film',id,revision:1,updated_at:T})+(tmdb?insert('film_external_id',{film_id:id,scheme:'tmdb',value:tmdb,trusted:1,conflicting:0}):''));
@@ -110,10 +112,10 @@ for(const flag of [undefined,'off','ON']){
  assert.equal((await call(route,{method:'POST',body:{read:true},type:'text/plain'})).status,415);
  for(const body of ['{',{},{read:1},{read:true,x:1},'x'.repeat(600)])assert.equal((await call(route,{method:'POST',body})).status,400,JSON.stringify(body));
  for(const body of [{},{upTo:0},{upTo:'22'}])assert.equal((await call('/api/notifications/read-all',{method:'POST',body})).status,400);
+ assert.deepEqual([(await call('/api/person-subscriptions')).status,(await call('/api/person-subscriptions')).body.code],[503,'person_subscriptions_unavailable'],'the table is absent');
  for(const body of [{kind:'person',enabled:true},{kind:'rare',enabled:true},{kind:'find'}])assert.equal((await call('/api/notification-settings',{method:'POST',body})).status,400);
  assert.equal((await call(route)).status,405);
  assert.equal((await call('/api/notifications',{method:'POST',body:{}})).status,405);
- assert.equal((await call('/api/person-subscriptions')).status,404,'no Person route in stage 1');
  assert.equal((await call('/api/notifications/0/read',{method:'POST',body:{read:true}})).status,404);
  assert.equal(hash(),before);
 }

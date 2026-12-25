@@ -495,8 +495,14 @@ writeAtomic('dist/server/index.js',[
   'const {stageBMarker,readOwned:readStageBOwned}=PersonalStageB;\n'),
  scopedImports('src/prediction-aux-d1.js','PredictionAux','const {writerGuardStatement,commitHeadStatement,eventStatements}=PredictionMigrationControl;'),
  scopedPredictionReaders(),
+ // AIR-1135 (ADR 0291 stage 2): the Person bell storage; unused while its table is absent.
+ scopedImports('src/person-subscriptions.js','PersonSubscriptions','const {database,many,one}=FilmPersonAuthority;'),
  // AIR-1070 (ADR 0291): the reconciling step of the Notification Center; inert unless NOTIFICATIONS is on.
- scopedImports('src/notification-reconciler.js','NotificationReconciler','const {database,many,one}=FilmPersonAuthority;\n'+
+ scopedImports('src/notification-reconciler.js','NotificationReconciler','const {database,many,one,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL}=FilmPersonAuthority;\n'+
+  'const {personSubscriptionsPresent,readSubscribedPersons}=PersonSubscriptions;\n'+
+  'const {readPersonGate}=CanonicalPersonReader;\n'+
+  'const {canonicalCreditName}=CanonicalPersonReadModel;\n'+
+  'const {declaredLanguage}=LocalizationSources;\n'+
   'const {readGuideWindow}=AvailabilityReader;\n'+
   'const {anticipationPresent,listAnticipated}=FilmAnticipation;\n'+
   'const {readFactAuthorities,watchedFilmSql}=PersonFilmFacts;\n'+
@@ -505,7 +511,8 @@ writeAtomic('dist/server/index.js',[
  // AIR-1072 (ADR 0291 section 9): the storage side of the Notification Center routes; reached only when NOTIFICATIONS is on.
  scopedImports('src/notification-api.js','NotificationApi','const {database,many,one}=FilmPersonAuthority;\n'+
   'const {readAvailabilityByFilm}=AvailabilityReader;\n'+
-  'const {NOTIFICATION_REDIRECT_HOPS}=NotificationReconciler;'),
+  'const {NOTIFICATION_REDIRECT_HOPS}=NotificationReconciler;\n'+
+  'const {personSubscriptionsPresent}=PersonSubscriptions;'),
  scopedImports('src/film-page-sections.js','FilmPageSections','const {database,readBatch}=FilmPersonAuthority;\n'+
   'const {identityFenceStatement}=FilmAggregateResolver;\n'+
   'const {aliases}=FilmAggregate;\n'+
