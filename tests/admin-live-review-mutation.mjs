@@ -9,7 +9,7 @@ import {pathToFileURL} from 'node:url';
 
 const SOURCE='src/admin-live-reader.js';
 const MUTANTS=[
- ['two members are never narrowed to one',"if(owned.length>1||!owned.length&&members.length>1)return done({state:'ambiguous'});",""],
+ ['two members are never narrowed to one',"if(owned.length>1||!owned.length&&members.length>1)return done({state:'ambiguous',ownerEntries:owned.length>1});",""],
  ['an existing owner entry is reused','let key=owned[0]??','let key='],
  ['only the current published run counts',"m.programme_run_id=? AND","?<>'' AND"],
  ['only title rows are title variants',".filter(row=>TITLE_ALIAS_KINDS.includes(row.kind))",""],
