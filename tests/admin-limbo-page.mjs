@@ -93,15 +93,15 @@ const bucket = {
     const text = JSON.stringify(records.get(key));
     return {etag: etags.get(key) || 'e-' + key, uploaded: new Date('2026-10-30T07:00:00.000Z'), json: async () => JSON.parse(text), text: async () => text};
   },
-  async put() {throw new Error('the limbo page never writes');},
-  async list() {throw new Error('the limbo page never lists');},
+  async put() {throw new Error('the limb page never writes');},
+  async list() {throw new Error('the limb page never lists');},
 };
 const NOW = Date.parse('2026-10-30T12:00:00.000Z'), H = 3600000, D = 86400000;
 const iso = ms => new Date(NOW + ms).toISOString();
 const FrozenDate = class extends Date {constructor(...args) {super(...(args.length ? args : [NOW]));} static now() {return NOW;}};
 const workerContext = vm.createContext({Response, Request, Headers, URL, URLSearchParams, AbortSignal, Date: FrozenDate, Intl, Map, Set, JSON, TextEncoder, TextDecoder, Uint8Array, Uint32Array, DataView, atob, btoa, crypto: webcrypto, console, setTimeout, structuredClone,
   ASSETS: {}, INITIAL_PERSONAL_RATINGS: {}, FILM_TITLE_DICTIONARY: [], PERSON_NAME_DICTIONARY: [],
-  fetch: async () => {throw new Error('the Worker makes no outbound request for the limbo page');}});
+  fetch: async () => {throw new Error('the Worker makes no outbound request for the limb page');}});
 vm.runInContext(scoped('src/domain/discovery-observation-index.js', 'DiscoveryIndex'), workerContext);
 for (const file of ['src/domain/film-person.js', 'src/domain/prediction-versions.js', 'src/domain/film-history.js', 'src/sources.js', 'src/discovery.js', 'src/domain/prediction-confidence.js', 'src/enrichment.js', 'src/letterboxd-diary.js', 'src/filter-presets.js']) vm.runInContext(fs.readFileSync(file, 'utf8'), workerContext);
 vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+scopedImports('src/domain/admin-query.js','AdminQuery','const {normalizeFilmSearchText:fold}=FilmSearch;'), workerContext);
@@ -686,4 +686,4 @@ assert.equal(run('limboPosts.confirm'), 0);
 assert.equal(run('limboPosts.execute'), 0);
 await run('loadLimboLive = globalThis._loadLimboLive');
 
-console.log('Admin limbo page: URL filters, history, pagination by cursor, empty, error and keyboard passed');
+console.log('Admin limb page: URL filters, history, pagination by cursor, empty, error and keyboard passed');

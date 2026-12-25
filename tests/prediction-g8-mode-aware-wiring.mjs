@@ -438,6 +438,32 @@ async function fillUnknownCurrentBasis(w,filmId,basis,{ready}){
  assert.equal(unresolved,'stale_input','P6 pinProblem: an unresolved stored witness is stale, never same');
 }
 
+// ---- ADR 0245 Amendment 2: the planner treats a language-only synopsis change as not material, a same-language rewrite as material -----------------
+for(const holder of [false,true]){
+ const w=world(),id=await seedCast(w,110);
+ if(holder)w.mode('canonical');
+ w.setMeta(id,{synopsis:'A heist goes wrong.'});
+ plantPrediction(w,id,M.persistedBasisOf(await w.read(id)));
+ const change=async(synopsis,old,at)=>{
+  w.setMeta(id,{synopsis});
+  w.sql(`INSERT INTO film_metadata_history (film_id,field,reason,old_value_text,write_key,at) VALUES (${q(id)},'synopsis','replaced',${q(JSON.stringify(old))},${q('k'+at)},${q(at)})`);
+  await fillCurrentBasis(w,id);
+  return (await plannerOf(w,{holder}).inspect([id],CTX))[0];
+ };
+ const translated=await change('Ограбление пошло не так.','A heist goes wrong.','2026-12-20T00:00:00.000Z');
+ assert.equal(translated.work,null,JSON.stringify(translated));
+ assert.equal(translated.possibly,false,'holder '+holder);
+ const cells=async()=>{const p=plannerOf(w,{holder}),d=await p.diagnostics(CTX),all=Object.values(d.categories);return {possibly:all.reduce((n,c)=>n+c.possibly,0),unclassified:all.reduce((n,c)=>n+c.unclassified,0),proven:all.reduce((n,c)=>n+c.provenRefresh,0),statements:d.measured.statements};};
+ const quiet=await cells();
+ assert.deepEqual([quiet.possibly,quiet.unclassified,quiet.proven],[0,0,0],'diagnostics, holder '+holder);
+ assert.ok(quiet.statements>=5,'the residual reads are counted: '+quiet.statements);
+ {const p=plannerOf(w,{holder});await p.inspect([id],CTX);assert.equal(p.stats.statements,3);}
+ const rewritten=await change('Старый моряк возвращается домой.','Ограбление пошло не так.','2026-12-21T00:00:00.000Z');
+ assert.equal(rewritten.work,'refresh','holder '+holder);
+ const loud=await cells();
+ assert.deepEqual([loud.possibly,loud.unclassified,loud.proven],[1,0,1],'diagnostics, holder '+holder);
+}
+
 // ---- 7. P10 writes observed_baseline and never generated_with -----------------------------------------------------------------------------------
 {
  const w=world(),id=await seedCast(w,100);
@@ -499,7 +525,7 @@ async function fillUnknownCurrentBasis(w,filmId,basis,{ready}){
 {
  const walk=d=>fs.readdirSync(d,{withFileTypes:true}).flatMap(e=>e.isDirectory()?walk(path.join(d,e.name)):/\.(js|mjs)$/.test(e.name)?[path.join(d,e.name)]:[]);
  const importers=[...walk('src'),...walk('scripts')].filter(f=>f!==path.join('src','film-prediction-baseline.js')&&fs.readFileSync(f,'utf8').includes('film-prediction-baseline'));
- assert.deepEqual(importers.filter(f=>!/test-classification/.test(f)),[],'P10 baseline stays dormant');
+ assert.deepEqual(importers.filter(f=>!/test-classification/.test(f)),[path.join('scripts','prediction-baseline-production.mjs')],'P10 baseline stays dormant in the Worker: only its offline operator imports it');
 }
 
 console.log('prediction-g8-mode-aware-wiring: ok');

@@ -724,6 +724,8 @@ The binding `LETTERBOXD_WORKFLOW`, the cron `30 * * * *` and the mode row are th
 - **Status and monitor.** `status().letterboxdSync` and a `letterboxd` monitor stream carry the slot read model while the executor is `switching` or `cloudflare`, with a signal per source (a failed Diary and a failed or incomplete Watchlist alert separately; a rate limit is recorded as delayed and never alerts); with no mode row both are absent, so today's status and monitor are unchanged.
 - **Legacy writer fence.** While the Letterboxd mode is `switching` or `cloudflare`, `RatingsOrchestration.externalGate` refuses `start` and `step` (`external_writer_fenced`), an old instance's `admit` is refused, so the two Diary writers can never both be admitted. Setting the Ratings mode to `external` alone is not that fence.
 
+A recorded instance that the binding reports as `instance.not_found` is recovered by creating the same id again, never a new series, and the drain and canary gates do not treat it as absent ([reading a missing Workflow instance](../reference/orchestration-reliability.md#reading-a-missing-workflow-instance-air-1147); the same rule covers the EPG and Discovery recovery).
+
 Operating the slots is described in the [Letterboxd Sync runbook](../runbooks/letterboxd-sync.md); the numeric budgets are in the [orchestration reliability reference](../reference/orchestration-reliability.md#letterboxd-sync-slots).
 
 ## Target derivation of work (Accepted target, [ADR 0237](../adr/0237-d1-native-target-architecture.md); not current behavior)

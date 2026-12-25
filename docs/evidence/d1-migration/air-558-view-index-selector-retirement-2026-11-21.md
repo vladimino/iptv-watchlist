@@ -15,7 +15,7 @@ Repository change and documentation only. **No production operation was performe
 
 ## Delivered in code
 
-- The view index is **always** derived from D1 (`derivedViewIndex` in `src/worker.js`; `footerViewIndex` in `src/enrichment.js`; Admin health, Admin limbo and prediction recovery; `LetterboxdFacts.readJSON` ratings-only). There is no selector and no raw fallback; a domain that is not authoritative refuses with its own code (503).
+- The view index is **always** derived from D1 (`derivedViewIndex` in `src/worker.js`; `footerViewIndex` in `src/enrichment.js`; Admin health, Admin limb and prediction recovery; `LetterboxdFacts.readJSON` ratings-only). There is no selector and no raw fallback; a domain that is not authoritative refuses with its own code (503).
 - `VIEW_INDEX_SOURCE` stays in the `feature_flags` registry as retired (`retired: true`, `effective: null`). A set binding is inert and `r2` is no rollback; absence is the target state.
 - `GET /api/enrichment/diagnostics/export` group `global` no longer returns the view index.
 - Both legacy backfill routes are removed entirely and answer an ordinary 404.
@@ -28,7 +28,7 @@ Repository change and documentation only. **No production operation was performe
 | Kind | Retired item |
 | --- | --- |
 | Read selector | `VIEW_INDEX_SOURCE` (`viewIndexSource`, `viewIndexIsD1`); the `r2` branch of every reader |
-| Raw readers | `loadJSON` raw base plus overlays, the footer streaming reader over the raw object, the raw branches of Admin health, Admin limbo and prediction recovery, the raw reader of the Letterboxd facts layer, the raw object in the `global` diagnostics export |
+| Raw readers | `loadJSON` raw base plus overlays, the footer streaming reader over the raw object, the raw branches of Admin health, Admin limb and prediction recovery, the raw reader of the Letterboxd facts layer, the raw object in the `global` diagnostics export |
 | Raw writers | `updateViewIndex` (prediction submit, batch submit, fingerprint write), `ensureInitialRatings`, the mood backfill, the fingerprint-view backfill, the Letterboxd compare-and-swap writers on the view index |
 | Enrichment routes | `POST /api/enrichment/moods/backfill`, `POST /api/enrichment/fingerprint-view/backfill` (ordinary 404) |
 | Baseline CLI | commands `rollback` and `unlink`, the `rollback.json` output file, the `--lid` option |

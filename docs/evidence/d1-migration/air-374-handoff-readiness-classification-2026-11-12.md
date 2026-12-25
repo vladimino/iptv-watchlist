@@ -19,7 +19,7 @@ Reproduce (offline; builds the chain once, about a second): import `fresh` and `
 | 10 | `exception_not_accepted:` | `blank_never_overwrites`, `reviewed_owner_rows_protected`, `redirected_film_refused`, `credits_not_pruned_by_the_planner`, `external_ids_not_pruned_by_the_planner`, `updated_at_is_write_time`, `held_localization_not_recorded`, `noop_write_keeps_updated_at`, `canonical_identity_requires_trusted_tmdb`, `credit_ordinals_kept` |
 | 1 | `receipts_protocol_unregistered` | (no atomic operation in `PRODUCER_OPERATIONS`) |
 | 4 | `producer_not_wired:` | `epg_commit`, `metadata_sync`, `discovery_admission`, `rated_admission_retention` |
-| 11 | `reader_not_moved:` | catalog film route optional `metadata.json`; catalog available route `metadata.json`; `ratingsFilmLabels` `metadata.json` and `titles.json`; `metadataSync` working set (writer); `epgSync` title and people localization (writer); admin read; admin limbo; admin health source list; admin Letterboxd archive `metadata.json`; footer `metadata.json`; migration export of the mirrors (group global) |
+| 11 | `reader_not_moved:` | catalog film route optional `metadata.json`; catalog available route `metadata.json`; `ratingsFilmLabels` `metadata.json` and `titles.json`; `metadataSync` working set (writer); `epgSync` title and people localization (writer); admin read; admin limb; admin health source list; admin Letterboxd archive `metadata.json`; footer `metadata.json`; migration export of the mirrors (group global) |
 | 3 | `empty_class_not_loaded:` | `ratedAdmission:0/708`, `retention:0/401`, `retirement:0/4` |
 | **29** | | 10 + 1 + 4 + 11 + 3 |
 
@@ -95,7 +95,7 @@ Decision E1 (12 Nov 2026): `metadata.json` is the live, D1-authoritative **metad
 | `ratingsFilmLabels` `metadata.json` and `titles.json` (`src/worker.js`) | `metadata.json` and `titles.json` | freeze, not moved | P4c-2 | Mixed: the `titles.json` part is frozen at open and must read D1; the metadata part may be an exception. Likely stays a move. |
 | footer `metadata.json` (`src/enrichment.js`) | `metadata.json` (with programme, watchlist) | freeze, not moved | P4c-2 (the plan names no separate stage; this is a reading) | Exception candidate: metadata-cache semantics. Also a `catalogLidTmdb` consumer. |
 | admin read `titles.json`, `people.json` (`src/admin/read.js`) | `titles.json`, `people.json` | freeze, not moved | P4c-1 | Not metadata cache: stays a move to D1. |
-| admin limbo `titles.json`, `people.json` (`src/admin/limbo.js`) | `titles.json`, `people.json` | freeze, not moved | P4c-1 | Not metadata cache: stays a move to D1. |
+| admin limb `titles.json`, `people.json` (`src/admin/limbo.js`) | `titles.json`, `people.json` | freeze, not moved | P4c-1 | Not metadata cache: stays a move to D1. |
 | admin health source list `titles.json`, `people.json` (`src/admin/health.js`) | source list naming the dictionaries | freeze, not moved | P4c-1 | Not metadata cache: stays a move (or a source-list change). |
 | admin Letterboxd archive `metadata.json` (`src/admin/letterboxd-archive.js`) | `metadata.json` | freeze, not moved | P4c-1 | Exception candidate: metadata-cache semantics; admin stage. Audit confirms. |
 | `metadataSync` `titles.json`, `people.json`, `metadata.json` working set, writer (`src/worker.js`) | writer and reader of all three | freeze, not moved | Not named in the plan; follows the metadata producer (P3b) and the P4c-4 registry change | Mixed: the metadata part is metadata-cache; the dictionary part is frozen at `open`. |

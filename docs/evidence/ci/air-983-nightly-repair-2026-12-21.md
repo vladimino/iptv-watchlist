@@ -43,7 +43,7 @@ Owner decision (21 Dec 2026): exclude `tests/catalog-available-retention.mjs` fr
 | footer, 9,300 rows: legacy cold 2.9, warm 5.3, live-heap (GC per statement) 11.8; film_id cold 5.5, warm 10.6, live 64.9 | 101 |
 | footer, 18,800 rows: legacy 5.7 / 11.1 / 23.7; film_id 7.1 / 13.4 / 112.6 | 174 |
 | footer, 21,000 rows (both routes) | 5 |
-| health, Limbo, identity-work and the pair at 70 MB (both routes) | about 114 |
+| health, Limb, identity-work and the pair at 70 MB (both routes) | about 114 |
 
 **What was checked for waste.** The migration chain replays in under 1 s per fixture (not worth the AIR-987 template); the bundle is built once by the file (AIR-989's shared bundle does not apply: it is a different build of the profile seam); the three fixtures differ in size and cannot be shared without shrinking a scale; the two film_id live-heap runs are about 40% of the file and are the measurement the 128 MB heap assertion needs; the legacy live runs (35 s) are recorded in the report but not asserted, they were left in place because dropping them would remove reported data and was not required once the limit holds. No repeated fixture, bundle or migration work was found, so no code change reduces the duration without dropping a measurement or a scale.
 
@@ -72,7 +72,7 @@ Owner decision (21 Dec 2026): exclude `tests/catalog-available-retention.mjs` fr
 
 **Limits.** The check proves that an anchor is found, not that its mutant is killed or still means the same rule; that stays with the nightly. No existing harness declares an expected number of occurrences, so no such option was added. For the few schema mutators that do not use the shared `once` helper, the check applies what the mutator itself asserts and that it changes the text.
 
-## Limbo pair out of memory at 70 MB: the reads hold less (addendum, 23 Dec 2026)
+## Limb pair out of memory at 70 MB: the reads hold less (addendum, 23 Dec 2026)
 
 **Failure.** Scheduled nightly [51321544695](https://github.com/vladimino/iptv-watchlist/actions/runs/51321544695) on `7eaceb60` failed only `prediction-p17e-profile.mjs`: V8 heap out of memory in the sequential pair `/api/admin/limbo?limit=25&attention=now`, `/api/admin/identity-work?limit=25`, route `film_id`, at `--max-old-space-size=70`. There was no margin before: the last green commit `213d256d` passed at 70 and failed at 69.
 
@@ -99,11 +99,11 @@ What the pair held (forced GC at each step, `film_id`, second request): about 13
 
 The live peak is now in the second load (the observation list is read while the cached one is still held), no longer in the evaluation.
 
-**Same answers.** Status and body of 69 legacy and 61 `film_id` requests are byte-identical before and after on the same fixtures with a frozen clock, and so are the statements, invocations and rows of each request: admin health, Limbo (unfiltered, attention, kind, subsystem, cause, several causes, age, an invalid cause) and identity-work (every lane, dispositions, resolved, search), with their next-cursor pages and, on legacy, a pinned page. The Limbo next-cursor requests of that set all answer `400 stale_cursor`, before and after (see the finding below), so Limbo paging was compared separately with the `~` of the pin escaped: 24 legacy and 18 `film_id` requests, all `200`, byte-identical. `prediction-p17e-profile.mjs` and the nightly scenarios of `footer-memory.mjs` pass with their 70 MB cap and assertions unchanged.
+**Same answers.** Status and body of 69 legacy and 61 `film_id` requests are byte-identical before and after on the same fixtures with a frozen clock, and so are the statements, invocations and rows of each request: admin health, Limb (unfiltered, attention, kind, subsystem, cause, several causes, age, an invalid cause) and identity-work (every lane, dispositions, resolved, search), with their next-cursor pages and, on legacy, a pinned page. The Limb next-cursor requests of that set all answer `400 stale_cursor`, before and after (see the finding below), so Limb paging was compared separately with the `~` of the pin escaped: 24 legacy and 18 `film_id` requests, all `200`, byte-identical. `prediction-p17e-profile.mjs` and the nightly scenarios of `footer-memory.mjs` pass with their 70 MB cap and assertions unchanged.
 
 **Limits.** Synthetic fixtures; Node with a capped old space, not workerd; production memory was not measured. The margin at 70 MB is 6 MB on `film_id`; bundle growth will keep consuming it. A cold-isolate request still holds the published programme, its records and the observation list in the isolate caches by design.
 
-**Finding, not fixed here (existing behaviour).** With a coordination read the Limbo pin is `L3|...|absent~absent~absent~d1`. `encodeURIComponent` leaves `~` as it is, and `limboDecodeCursor` splits the cursor at the first `~`, inside the pin, so every Limbo next page is refused with `stale_cursor` while the observation index is readable and holds records. Reproduced on the fixtures at `b0356204` on both routes; not checked in production.
+**Finding, not fixed here (existing behaviour).** With a coordination read the Limb pin is `L3|...|absent~absent~absent~d1`. `encodeURIComponent` leaves `~` as it is, and `limboDecodeCursor` splits the cursor at the first `~`, inside the pin, so every Limb next page is refused with `stale_cursor` while the observation index is readable and holds records. Reproduced on the fixtures at `b0356204` on both routes; not checked in production.
 
 ## The `film_id` footer without Personal facts, and a Finds fixture before the flip (addendum, 24 Dec 2026)
 

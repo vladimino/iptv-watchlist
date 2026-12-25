@@ -194,9 +194,17 @@ async function reset(open = 'film:a') {
   queue = null;
   await context.adminMissingLoad();
   assert.match($('#admin-title-queue').innerHTML, /Список не прочитан/);
-  queue = params => params.get('cursor') ? {items: [], nextCursor: null} : {items: [], nextCursor: 'next'};
+  const asked = [];
+  queue = params => (asked.push([params.get('population'), params.get('cursor')]), params.get('cursor') ? {items: [], nextCursor: null} : {items: [], nextCursor: 'next'});
   await context.adminMissingLoad();
   assert.match($('#admin-title-queue').innerHTML, /Список пуст/);
+  assert.deepEqual(asked, [['all', null], ['all', 'next']], 'the whole catalogue, and an empty page is walked');
+  queue = params => ({items: [{filmId: params.get('cursor') ? 'film:z' : 'film:a', originalTitle: 'x'}], nextCursor: params.get('cursor') ? null : 'next'});
+  await context.adminMissingLoad();
+  assert.match($('#admin-title-queue').innerHTML, /data-missing-more="">Показать ещё/);
+  await context.adminMissingMore();
+  assert.deepEqual(listed(), ['film:a', 'film:z'], 'the next page is added below');
+  assert.doesNotMatch($('#admin-title-queue').innerHTML, /data-missing-more/);
   context.adminMissingSync({view: 'films', q: 'x', id: ''});
   assert.equal($('#admin-title-queue').hidden, true, 'a search hides the list');
 }
@@ -266,6 +274,20 @@ for (const inFlight of [false, true]) {
   assert.equal(form().dataset.version, 'v2', 'the card touched during a save is read again');
   assert.equal($('#admin-detail-title').textContent, 'Первый');
   assert.deepEqual(listed(), ['film:b', 'film:c']);
+}
+
+// Saving the last loaded line reads the next page first and opens the line that follows.
+{
+  await reset();
+  const rows = ids => ids.map(id => ({filmId: 'film:' + id, originalTitle: 'Original ' + id, year: 2001}));
+  queue = params => (params.get('cursor') ? {items: rows(['c']), nextCursor: null} : {items: rows(['a', 'b']), nextCursor: 'next'});
+  await context.adminMissingLoad();
+  draw('film:b');
+  type(title(), 'Второй');
+  press();
+  await tick();
+  assert.equal(url.id, 'film:c');
+  assert.deepEqual(listed(), ['film:a', 'film:c']);
 }
 
 // Text typed over the sent title while in flight stays, and the card does not move on.

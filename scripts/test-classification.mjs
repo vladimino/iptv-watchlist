@@ -101,7 +101,7 @@ export const FILES={
  "admin-live-limbo-mutation.mjs": {
   "suite": "non-functional",
   "kind": "mutation",
-  "note": "AIR-1030: one-rule mutants of live Limbo and identity work in the built bundle; each is killed by admin-live-limbo."
+  "note": "AIR-1030: one-rule mutants of live Limb and identity work in the built bundle; each is killed by admin-live-limbo."
  },
  "admin-live-limbo.mjs": {
   "suite": "core"
@@ -1140,7 +1140,7 @@ export const FILES={
   "kind": "performance",
   "timeoutMs": 600000,
   "timeoutNote": "AIR-983: nightly limit of this file only (default 300000). Measured: 288 s on a green CI run (50919941082) and over 300 s on the next one (50926082859) on the same code, 455 s locally; the time is three production-scale fixture builds (9,300, 18,800 and 21,000 rows, each with about 4,000 real P2 writer commits) and about twenty child profiles, the film_id live-heap runs (GC at every statement) taking about half of it. No repeated fixture, bundle or migration work was found (one replay of the migration chain is under 1 s). 600 s is about twice the CI duration; the file keeps every assertion and its scale.",
-  "note": "AIR-921. Core: the profiler's --route option reads the bundle's seam line. Scenario prediction-p17e-production-size: whole-endpoint heap, CPU, wall, statement, D1 invocation and row profiles of the footer at 9,300 and 21,000 candidates, admin health, Limbo and identity-work (each under 1,000 D1 invocations), on the legacy and the simulated film_id route of the built Worker. The correctness of both routes is in prediction-p17e-bundle.mjs and prediction-p17e-route-sweep.mjs."
+  "note": "AIR-921. Core: the profiler's --route option reads the bundle's seam line. Scenario prediction-p17e-production-size: whole-endpoint heap, CPU, wall, statement, D1 invocation and row profiles of the footer at 9,300 and 21,000 candidates, admin health, Limb and identity-work (each under 1,000 D1 invocations), on the legacy and the simulated film_id route of the built Worker. The correctness of both routes is in prediction-p17e-bundle.mjs and prediction-p17e-route-sweep.mjs."
  },
  "prediction-view-reader.mjs": {
   "suite": "core"
@@ -2929,7 +2929,7 @@ export const FILES={
  "film-prediction-computed-diagnostics.mjs": {
   "suite": "split",
   "kind": "performance",
-  "note": "AIR-948 audit: two films prove the limbo read does not GET the 2 MB object. The 400-film setup and the host heap delta are nightly."
+  "note": "AIR-948 audit: two films prove the limb read does not GET the 2 MB object. The 400-film setup and the host heap delta are nightly."
  },
  "film-prediction-consumer-composition.mjs": {
   "suite": "core"
@@ -3010,7 +3010,7 @@ export const FILES={
  "footer-memory.mjs": {
   "suite": "split",
   "kind": "performance",
-  "note": "AIR-519. Equivalence of the indexed D1 identity claims, the copy-free coverage and the projected footer blocks, and the degraded malformed record stay in core. The production-sized heap and CPU reproduction is scenario footer-memory-production-size; the owner Limbo pair under a heap cap is scenario owner-limbo-memory-production-size."
+  "note": "AIR-519. Equivalence of the indexed D1 identity claims, the copy-free coverage and the projected footer blocks, and the degraded malformed record stay in core. The production-sized heap and CPU reproduction is scenario footer-memory-production-size; the owner Limb pair under a heap cap is scenario owner-limbo-memory-production-size."
  },
  "footer-resilience.mjs": {
   "suite": "split",
@@ -3628,6 +3628,10 @@ export const FILES={
   "kind": "mutation",
   "note": "Three wrong model-input adapters must each fail a P0 case. The passing adapter stays in prediction-model-input.mjs."
  },
+ "prediction-baseline-operator.mjs": {
+  "suite": "core",
+  "note": "AIR-890 (ADR 0245 P10): the observed-baseline operator on the real schema: SELECT-only dry run, digest-bound idempotent compare-and-set apply, proven staleness not hidden. Offline, scratch sqlite."
+ },
  "prediction-p0-existing-facts.mjs": {
   "suite": "core",
   "note": "AIR-810 pins the current contract of main (work key, queue functions, Hot order, held-drain read counts). Counts only, no heap or wall-clock bound."
@@ -3859,6 +3863,9 @@ export const FILES={
   "suite": "core"
  },
  "letterboxd-sync.mjs": {
+  "suite": "core"
+ },
+ "letterboxd-sync-tick.mjs": {
   "suite": "core"
  },
  "letterboxd-sync-watchlist.mjs": {

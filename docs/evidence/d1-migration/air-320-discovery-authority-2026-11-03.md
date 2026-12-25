@@ -38,6 +38,6 @@ Same file, still only the temporary SQLite. These cases answer the blocking revi
 - Production D1 and production R2 were not opened.
 - `0009`, `0010` and `0011` were not applied to any database outside the temporary directory. The ratings marker in those files was not set to `d1`.
 - The marker was not set to `d1` anywhere except that temporary file, inside the test.
-- The limbo page was not opened in a browser.
+- The limb page was not opened in a browser.
 - Worker CPU on a production-sized ledger was not measured. The statement cap is asserted on the local batches above, not on a live generation.
 - This note does not authorize schema apply, import, hold, seal, activation, discovery, or TMDB.
