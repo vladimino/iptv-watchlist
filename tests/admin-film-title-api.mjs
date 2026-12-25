@@ -1,5 +1,5 @@
 // POST /api/admin/films/<storedId>/title-review: one owner title, conditional write of admin/owner-reviews.json,
-// replay, a conflicting requestId, a stale screen token, and the title on the programme, watchlist and admin reads.
+// replay, a conflicting requestId, a stale screen token, and the title on the programme, watchlist and the review record.
 // The published programme, the dictionaries and D1 are not written. A GET does not write.
 import fs from 'node:fs';
 import vm from 'node:vm';
@@ -67,12 +67,11 @@ vm.runInContext(fs.readFileSync('src/admin/owner-reviews.js', 'utf8'), context);
 vm.runInContext(routeSource, context);
 vm.runInContext(fs.readFileSync('src/worker.js', 'utf8').replace('export default', 'globalThis.worker='), context);
 const worker = context.worker;
-const resetCache = () => vm.runInContext('ADMIN_SNAPSHOT_CACHE=null', context);
 const execution = {waitUntil() { throw new Error('no background work'); }};
 
 const film = {id: 'd5', tmdbId: '555', title: 'Dict Film', original: 'Dict Film', year: 2001, metadataAt: AT, synopsis: 's', peopleVersion: 1, directors: [], actors: [], shows: [], aliases: ['Прокатное имя', DICTIONARY]};
 function seed({overlay = true} = {}) {
-  records.clear(); etags.clear(); gets = []; puts = []; failPuts = 0; race = null; corruptReadback = false; overlayGets = 0; resetCache();
+  records.clear(); etags.clear(); gets = []; puts = []; failPuts = 0; race = null; corruptReadback = false; overlayGets = 0;
   records.set(POINTER, {phase: 'published', programmeRunId: G1, publishedAt: AT}); etags.set(POINTER, 'ptr-1');
   const programme = {runId: G1, updatedAt: AT, watchlistCount: 1, films: [structuredClone(film)], people: {directors: [], actors: []}, stats: {}};
   records.set(programmeKey, programme); etags.set(programmeKey, 'prog-1');
@@ -96,6 +95,13 @@ async function call(path, {method = 'GET', body, headers = {}} = {}) {
   const text = await response.text();
   return {status: response.status, body: text ? JSON.parse(text) : null};
 }
+// The record a title form shows: the same point read the POST checks its version against (AIR-1027).
+async function card() {
+  const subject = await context.adminReviewSubject(env, {storedId: 'd5'});
+  assert.equal(subject.state, 'member');
+  const item = {...subject.record, titleReview: context.adminTitleReview(subject.record)};
+  return {status: 200, body: JSON.parse(JSON.stringify({item}))};
+}
 function post(path, body, extra = {}) {
   return call(path, {method: 'POST', body, headers: {'Content-Type': 'application/json', Origin: ORIGIN, 'Cf-Access-Jwt-Assertion': 'owner-session', 'X-IPTV-Admin-Action': 'film_title_review', ...extra}});
 }
@@ -103,7 +109,7 @@ const overlay = () => records.get(OVERLAY);
 const audit = () => overlay().films.d5.titleReviews;
 
 seed();
-let detail = await call('/api/admin/films/film%3Ad5');
+let detail = await card();
 assert.equal(detail.status, 200, JSON.stringify(detail.body));
 assert.equal(detail.body.item.preferred, DICTIONARY);
 assert.equal(detail.body.item.titleReview.filmId, 'film:d5');
@@ -121,8 +127,6 @@ assert.ok(detail.body.item.aliases.some(alias => alias.value === 'Из слов�
 assert.ok(detail.body.item.aliases.some(alias => alias.value === 'Прокатное имя' && alias.provenance.source === 'programme'));
 assert.deepEqual(puts, [], 'GET writes nothing');
 const version = detail.body.item.titleReview.version;
-const pin = detail.body.pin;
-assert.match(pin, /^2\|/);
 const programmeBefore = snapshotText('programme.json');
 const titlesBefore = snapshotText('titles.json');
 const peopleBefore = snapshotText('people.json');
@@ -210,20 +214,14 @@ const generationBefore = snapshotText(programmeKey);
 }
 
 {
-  const again = await call('/api/admin/films/film%3Ad5');
+  const again = await card();
   assert.equal(again.body.item.preferred, OWNER);
   assert.equal(again.body.item.localization.provenance.authority, 'owner');
   assert.equal(again.body.item.titleReview.reviews.length, 1);
   assert.ok(again.body.item.aliases.some(alias => alias.value === DICTIONARY), 'the dictionary title stays an alias');
-  const found = await call('/api/admin/films/film%3Ad5');
+  const found = await card();
   assert.equal(found.body.item.preferred, OWNER);
   assert.ok(found.body.item.aliases.some(alias => alias.value === DICTIONARY));
-  const stalePin = await call('/api/admin/people?q=kept&pin=' + encodeURIComponent(pin));
-  assert.equal(stalePin.status, 409);
-  assert.equal(stalePin.body.error, 'stale_pin');
-  const oldShape = await call('/api/admin/people?q=kept&pin=' + encodeURIComponent('1|' + G1 + '|ptr-1|prog-1|titles-1|people-1'));
-  assert.equal(oldShape.status, 400);
-  assert.equal(oldShape.body.error, 'invalid_pin');
 }
 
 {
@@ -254,7 +252,7 @@ const generationBefore = snapshotText(programmeKey);
 {
   puts = [];
   failPuts = 1;
-  const fresh = await call('/api/admin/films/film%3Ad5');
+  const fresh = await card();
   const retry = await post('/api/admin/films/d5/title-review', {filmId: 'film:d5', requestId: 'req-2', mode: 'alias', value: 'Dict Film', expectedVersion: fresh.body.item.titleReview.version});
   assert.equal(retry.status, 200, JSON.stringify(retry.body));
   assert.equal(retry.body.changed, true);
@@ -266,21 +264,21 @@ const generationBefore = snapshotText(programmeKey);
 seed();
 {
   puts = [];
-  detail = await call('/api/admin/films/film%3Ad5');
+  detail = await card();
   race = {contractVersion: 1, films: {d5: {filmId: 'film:d5', localization: {status: 'reviewed', value: 'Чужая правка', provenance: {authority: 'owner', source: 'owner'}}, aliases: [], titleReviews: [], localizationConflicts: []}}, people: {kept: {name: 'Не трогать'}}};
   const lost = await post('/api/admin/films/d5/title-review', {filmId: 'film:d5', requestId: 'req-race', mode: 'manual', value: OWNER, expectedVersion: detail.body.item.titleReview.version, basis: 'карточка проката'});
   assert.equal(lost.status, 409, JSON.stringify(lost.body));
   assert.equal(lost.body.reason, 'version_conflict');
   assert.equal(overlay().films.d5.localization.value, 'Чужая правка');
   assert.equal(JSON.stringify(overlay()).includes(OWNER), false);
-  const reloaded = await call('/api/admin/films/film%3Ad5');
+  const reloaded = await card();
   assert.equal(reloaded.body.item.preferred, 'Чужая правка');
 }
 
 seed({overlay: false});
 {
   puts = [];
-  detail = await call('/api/admin/films/film%3Ad5');
+  detail = await card();
   const created = await post('/api/admin/films/d5/title-review', {filmId: 'film:d5', requestId: 'req-create', mode: 'manual', value: OWNER, expectedVersion: detail.body.item.titleReview.version});
   assert.equal(created.status, 200, JSON.stringify(created.body));
   assert.equal(puts[0].onlyIf.etagDoesNotMatch, '*');
@@ -293,7 +291,7 @@ seed({overlay: false});
 
 seed();
 {
-  detail = await call('/api/admin/films/film%3Ad5');
+  detail = await card();
   corruptReadback = true;
   overlayGets = 0;
   const failed = await post('/api/admin/films/d5/title-review', {filmId: 'film:d5', requestId: 'req-back', mode: 'manual', value: OWNER, expectedVersion: detail.body.item.titleReview.version});
@@ -301,19 +299,19 @@ seed();
   assert.equal(failed.body.reason, 'readback_failed');
   assert.equal(failed.body.ok, undefined);
   corruptReadback = false;
-  const seen = await call('/api/admin/films/film%3Ad5');
+  const seen = await card();
   assert.equal(seen.body.item.preferred, OWNER, 'a failed readback still stored the title, and the next read shows it');
   assert.equal(seen.body.item.titleReview.reviews.length, 1);
 }
 
 seed();
 {
-  detail = await call('/api/admin/films/film%3Ad5');
+  detail = await card();
   const picked = await post('/api/admin/films/d5/title-review', {filmId: 'film:d5', requestId: 'req-alias-dictionary', mode: 'alias', value: 'Из словаря', expectedVersion: detail.body.item.titleReview.version});
   assert.equal(picked.status, 200, JSON.stringify(picked.body));
   assert.equal(picked.body.changed, true);
   assert.equal(overlay().films.d5.localization.value, 'Из словаря');
-  const again = await call('/api/admin/films/film%3Ad5');
+  const again = await card();
   const programmePick = await post('/api/admin/films/d5/title-review', {filmId: 'film:d5', requestId: 'req-alias-programme', mode: 'alias', value: 'Прокатное имя', expectedVersion: again.body.item.titleReview.version});
   assert.equal(programmePick.status, 200, JSON.stringify(programmePick.body));
   assert.equal(programmePick.body.changed, true);
@@ -324,7 +322,7 @@ seed();
 seed();
 {
   puts = [];
-  detail = await call('/api/admin/films/film%3Ad5');
+  detail = await card();
   const peopleBeforeAlias = JSON.stringify(overlay().people);
   const added = await post('/api/admin/films/d5/title-review', {filmId: 'film:d5', requestId: 'req-alias', mode: 'manual', value: 'Мошенница', basis: 'Вариант перевода', effect: 'add_alias', expectedVersion: detail.body.item.titleReview.version});
   assert.equal(added.status, 200, JSON.stringify(added.body));
@@ -347,11 +345,11 @@ seed();
   const reused = await post('/api/admin/films/d5/title-review', {filmId: 'film:d5', requestId: 'req-alias', mode: 'manual', value: 'Мошенница', basis: 'Вариант перевода', effect: 'promote', expectedVersion: added.body.version});
   assert.equal(reused.status, 409);
   assert.equal(reused.body.reason, 'request_id_reused');
-  const again = await call('/api/admin/films/film%3Ad5');
+  const again = await card();
   assert.equal(again.body.item.preferred, DICTIONARY);
   assert.ok(again.body.item.aliases.some(alias => alias.value === 'Мошенница'));
   assert.equal(again.body.item.localization.provenance.authority, undefined);
-  const byAlias = await call('/api/admin/films/film%3Ad5');
+  const byAlias = await card();
   assert.ok(byAlias.body.item.aliases.some(alias => alias.value === 'Мошенница'));
   assert.equal(byAlias.body.item.preferred, DICTIONARY);
   const programme = await call('/api/programme');
@@ -366,13 +364,13 @@ seed();
   assert.equal(duplicate.body.changed, false);
   assert.equal(duplicate.body.reason, 'duplicate_alias');
   assert.equal(puts.length, putsBefore, 'a duplicate alias does not put');
-  const fresh = await call('/api/admin/films/film%3Ad5');
+  const fresh = await card();
   const promoted = await post('/api/admin/films/d5/title-review', {filmId: 'film:d5', requestId: 'req-alias-promote', mode: 'alias', value: 'Мошенница', effect: 'promote', expectedVersion: fresh.body.item.titleReview.version});
   assert.equal(promoted.status, 200, JSON.stringify(promoted.body));
   assert.equal(promoted.body.titleReview.preferred.value, 'Мошенница');
   assert.equal(promoted.body.titleReview.preferred.authority, 'owner');
   assert.ok(overlay().films.d5.aliases.some(alias => alias.value === DICTIONARY && alias.provenance.previousPreferred === true));
-  const back = await call('/api/admin/films/film%3Ad5');
+  const back = await card();
   const restored = await post('/api/admin/films/d5/title-review', {filmId: 'film:d5', requestId: 'req-alias-restore', mode: 'alias', value: DICTIONARY, effect: 'promote', expectedVersion: back.body.item.titleReview.version});
   assert.equal(restored.status, 200, JSON.stringify(restored.body));
   assert.equal(restored.body.titleReview.preferred.value, DICTIONARY);

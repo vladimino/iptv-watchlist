@@ -205,9 +205,6 @@ const catalog=find('prediction/stuck/film:film:tmdb:5551');
 assert.deepEqual([catalog.cause,catalog.film.storedId,catalog.film.inProgramme,catalog.film.title,catalog.film.identity.status,catalog.age.days],['stalled','tmdb_5551',false,null,null,30]);
 assert.deepEqual([catalog.links.film,catalog.links.filmUnavailable],[null,'not_in_programme'],'the catalogue detail reads the programme only: no link that would answer 404');
 assert.deepEqual([stalled.links.film,stalled.links.filmUnavailable],['/admin?kind=film&id=stalled4',null]);
-// Every film link the inventory gives opens a record in the catalogue detail route.
-for(const item of all.filter(entry=>entry.links.film)){const detail=await call('/api/admin/films/'+encodeURIComponent(item.film.id));assert.equal(detail.status,200,item.links.film);}
-const missingDetail=await call('/api/admin/films/'+encodeURIComponent('film:tmdb:5551'));assert.equal(missingDetail.status,404,'the queue-only film really is absent from the catalogue detail');
 // Counts cover the whole inventory and agree with the items.
 assert.equal(r.body.counts.total,all.length);
 assert.equal(r.body.counts.byCause.stalled,all.filter(item=>item.cause==='stalled').length);

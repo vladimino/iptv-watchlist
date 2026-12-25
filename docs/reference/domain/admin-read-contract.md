@@ -68,8 +68,8 @@ Authority is per domain, as [authority per domain](../../architecture/persistenc
 | `programme.json` | Published programme the public UI reads | Replaced at EPG commit together with the generation copies of `discovery-latest.json` and `discovered-films.json` |
 | `epg/published-generation.json` | Pointer to that generation | A new pointer does not prove the scored resolver finished that generation |
 | `watchlist.json` | Watchlist films without shows | `GET /api/watchlist` may **return** programme films when `updatedAt` differs; it does not write that substitution back |
-| `film_dimension`, `person_dimension` (D1) | Provisional titles and Person names | Outside the EPG generation. The version a pin carries is `d1:<Film/Person generation>`. The former R2 mirrors `titles.json` and `people.json` are not read ([AIR-819](https://trello.com/c/yIs9S6AZ)) |
-| `film_metadata` (D1) | Canonical Film metadata (the archive preview that read it here is deleted, AIR-1081) | Separate from the programme pin. The R2 mirror `metadata.json` is not read |
+| `film_dimension`, `person_dimension` (D1) | Provisional titles and Person names | Outside the EPG generation. The former R2 mirrors `titles.json` and `people.json` are not read ([AIR-819](https://trello.com/c/yIs9S6AZ)) |
+| `film_metadata` (D1) | Canonical Film metadata | The R2 mirror `metadata.json` is not read |
 | `epg/discovery-latest.json`, `epg/discovery-resolution.json` | Observation ledger and decisions | Hot path of the resolver AIR-69 is watching. Not an admin catalog |
 | `epg/discovered-films.json` | Verified discovered catalog | Generation-pinned shows. Still not a search index |
 | `epg/resolver-lease.json`, `epg/resolver-continuation.json` | In-flight resolver coordination | Do not read these on an admin page load |
@@ -78,7 +78,7 @@ Authority is per domain, as [authority per domain](../../architecture/persistenc
 | Lifecycle `*.lifecycle.json` sidecars | Computed by `readLifecycle` | Forbidden from replacing `discovery-latest` or predictions. Nothing in the Worker writes them on a GET |
 | D1 `film` / `person` tables | Offline and future migration | Empty of production authority until a separate cutover |
 
-One admin response must name its pin, and that pin must cover every object the page was built from. [ADR 0008](../../adr/0008-atomic-epg-publication.md) makes the published generation the coherent EPG snapshot for programme, discovery-latest, and discovered-films. The D1 dictionaries stay outside that object and change on their own, so the same `programmeRunId` does not mean the same search page. The AIR-124 pin is the generation id plus the version of the generation programme object and of both dictionaries. `skew` only reports a snapshot without dictionaries or clocks. It still returns the page. `stale_pin` means the caller asked to continue against a version tuple that is no longer the tuple just read, so the handler returns no items. The read order and the negative cases are in the AIR-124 section. [ADR 0007](../../adr/0007-persistent-discovery-evidence.md) keeps the resolution ledger as candidate evidence, not canonical Film. An unresolved observation is not a Film row. Those rows are a third set and are not part of `programme.json`.
+An Admin answer is composed from the owning facts at request time and names no pin: there is no Admin snapshot or projection ([ADR 0273](../../adr/0273-admin-reads-owning-d1-facts-live-and-by-bounded-reads.md); the programme snapshot and its pin were removed in slice S9, AIR-1032). The published generation of [ADR 0008](../../adr/0008-atomic-epg-publication.md) still names which members are in the programme. [ADR 0007](../../adr/0007-persistent-discovery-evidence.md) keeps the resolution ledger as candidate evidence, not canonical Film. An unresolved observation is not a Film row.
 
 ## GET side effects and safe reads
 
@@ -98,7 +98,7 @@ These GETs do not write, and they still are not an admin query:
 - `GET /api/enrichment/diagnostics/export` does not write. `group=global` reads a fixed key list that includes `programme.json` and `epg/discovered-films.json`. `group=films` lists `enrichment/films/` 24 keys at a time. That is a prefix scan, not a search index. Admin search must not use it.
 - MCP reads that stay off the write tools: `probe_read`, `epg_status`, `epg_pipeline_status`, `enrichment_schema`, `enrichment_profile`, `enrichment_runner`, `enrichment_queue`, `prediction_queue_overview`, `prediction_film_diagnostics` (one stored film id), `prediction_pending` (one page of queue ids, limit 1–20). None of them is a Film/Person text search. `prediction_pending` is the pagination shape to copy: a pinned snapshot, an opaque cursor, and no storage list.
 
-The live admin route is `GET /api/admin/*` ([contract](../api/admin.md)). Its snapshot routes read the four objects below and nothing else; the overview and the queues are [live reads](#live-reads-of-owning-facts-accepted-target-adr-0273). There is still no in-Worker call to `readLifecycle`.
+The live admin route is `GET /api/admin/*` ([contract](../api/admin.md)). Its reads are [live reads](#live-reads-of-owning-facts-accepted-target-adr-0273). There is still no in-Worker call to `readLifecycle`.
 
 ## Search without a full R2 scan
 
@@ -117,19 +117,18 @@ What is not safe to project on every admin open:
 
 The bounded design is:
 
-1. The pure library (`src/domain/admin-query.js`) searches and classifies arrays the caller already holds. No I/O.
+1. The pure library (`src/domain/admin-query.js`) classifies and filters arrays the caller already holds. No I/O.
 2. The `/admin` page holds no data of its own: it reads the live route with the owner's browser session and shows what the route returns.
-3. The live route loads one immutable snapshot: the published-generation pointer, `epg/generations/<programmeRunId>/programme.json`, the D1 titles and Person names, and `admin/owner-reviews.json`. It projects that snapshot and runs the library functions in memory. A later page is served only when every version in the pin still matches, including the review object's etag. A warm isolate keeps that projection, keyed by the full version tuple, and drops it when any version changes. It does not list the bucket, and a matching `programmeRunId` is not proof that the dictionaries or the review object are unchanged.
+3. The live route reads owning D1 facts by bounded batches and keyset cursors. It does not list the bucket and holds nothing between requests.
 4. Quality rows that exist only on the discovery ledger (an unresolved observation with no programme film) need a **generation-scoped index object written at EPG publish**, not a GET. That writer is a separate change and is not part of the live route.
 
 ## What is live and what is not
 
 | Work | State |
 | --- | --- |
-| Pure query library | Storage-neutral functions and deterministic tests; bundled into the Worker as the `AdminQuery` namespace (`scoped`) and no longer into the page |
+| Pure query library | Storage-neutral queue predicates, counts and the queue-scoped text match; bundled into the Worker as the `AdminQuery` namespace and not into the page |
 | `/admin/films` and `/admin/people` pages | Live client over the canonical Film and Person search and detail routes with the owner's Access session; search and record in the URL, cursors in memory; «Фильмы» also reads the one programme queue `localization-missing`, «Люди» no queue ([page](../api/admin.md#the-page)) |
-| Programme-snapshot search and queues | Live, read-only, over the pinned published generation, the two dictionaries and `admin/owner-reviews.json` |
-| Fingerprint and prediction queues | Not served by the route (`queue_unavailable`): that state is under `enrichment/`, which the snapshot read does not load. A later card decides whether a bounded read of the view index or a publish-time index serves them |
+| Fingerprint and prediction queues | Not served by the route (`queue_unavailable`): that state is under `enrichment/`, which the queue read does not load. A later card decides whether a bounded read of the view index or a publish-time index serves them |
 | Letterboxd archive preview (deleted by AIR-1081; historical row) | Programme members are `published_epg_member` of the current run and a member's TMDB link is its Film's claim; the run's programme document supplies only the title inputs ([AIR-1031](https://trello.com/c/vSrTTnNw), [route contract](../api/admin.md#letterboxd-archive-preview-post-apiadminletterboxd-archivepreview)). Matcher rules and the no-write preview are unchanged |
 | Point read of one prediction via MCP `prediction_film_diagnostics` | Prediction diagnosis only. Not a catalog search |
 | Limbo inventory of stuck and waiting films | Live, read-only: `GET /api/admin/limbo` reads the live Film records of the published programme (no snapshot, no list pin, keyset cursor; [AIR-1030](https://trello.com/c/P6ww8exa)) plus the prediction queue and the view index and evaluates the [data health model](data-health.md#limbo-inventory) ([route contract](../api/admin.md#limbo-inventory)). Films and unresolved EPG observations (from the Discovery observation index, whose coverage is declared partial: only observations that already have a decision); no Letterboxd candidates |
@@ -138,44 +137,19 @@ The bounded design is:
 | Reviewed-name write ([AIR-54](https://trello.com/c/yKtj1ahy)) | Live as [`POST /api/admin/people/<id>/name-review`](../api/admin.md#person-name-confirmation-post-apiadminpeopleidname-review). `effect: add_alias` stores one alias and does not replace the preferred name. `effect: promote`, and a command that omits `effect`, review the preferred name. Either way the route writes the `people` map of `admin/owner-reviews.json` and copies `films`. The catalogue GET stays a read |
 | Reviewed-title write ([AIR-53](https://trello.com/c/gkuy1awG)) | Live as [`POST /api/admin/films/<storedId>/title-review`](../api/admin.md#film-title-review-post-apiadminfilmsstoredidtitle-review). `effect: add_alias` stores one alias and does not replace the preferred title. `effect: promote`, and a command that omits `effect`, review the preferred title. Either way the route writes one `films` entry of `admin/owner-reviews.json` and copies `people`. The catalogue GET stays a read |
 
-## AIR-123 query contract
+## Query library contract
 
-Implement a storage-neutral module. It accepts records and returns pages. It must not import the Worker, the R2 SDK, `fetch`, or the domain reader. Callers may build records with `filmView` / `personView` in their own tests; the query module itself stays pure.
-
-Film record fields the functions read: `id`, `preferred` (localized value or null), `originalTitle`, `epgTitle`, `aliases[]`, `externalIds[]`, `identity`, `metadata`, `localization`, `fingerprint`, `prediction`, `localizationConflicts`, and optional `storedId`. Person record fields: `id`, `roleId`, `preferred`, `original`, `aliases[]`, `externalIds[]`, `localization`, `localizationConflicts`. Ignore unknown fields. Do not require synopsis, shows, or prediction payloads.
+`src/domain/admin-query.js` is pure: it takes records and returns rows or counts, and imports only the shared title folding. `build.mjs` adds it to the Worker script as the `AdminQuery` namespace (`scopedImports` in `scripts/bundle-scope.mjs`). Paging, search over a whole record set, record lookup and the SHA-256 cursor served only the programme snapshot and were removed with it (AIR-1032); catalogue search is [`film-search` and `person-search`](../api/admin.md#routes).
 
 ```text
-searchFilms(records, { query, limit, cursor }) -> { pin: null, items, nextCursor }
-searchPeople(records, { query, limit, cursor }) -> { pin: null, items, nextCursor }
-filmQueue(records, { queue, limit, cursor }) -> { pin: null, items, nextCursor }
-personQueue(records, { queue, limit, cursor }) -> { pin: null, items, nextCursor }
-getFilm(records, id) -> record | null
-getPerson(records, id) -> record | null
+filmQueueCounts(records) / personQueueCounts(records) -> {<queue>: number} | { error: 'invalid_records' }
+filmQueueMatches(records, queue, query?) / personQueueMatches(records, queue, query?) -> records of the queue, in the order given
+queryHasText(query) -> boolean
 ```
 
-- `pin` is always `null` from the library. The live route names its own pin beside the page. The offline cursor is still bound to the records array the caller passed: a different array is `stale_cursor` even when ids match.
-- `limit` is required and must be an integer from 1 to 25. The function does not substitute a default. A missing, non-integer, or out-of-range value returns `{ error: 'invalid_limit' }` and no `items`. The HTTP adapter and the page client are the only places that choose 25, and they pass that integer in. The library never sees an omitted limit.
-- `cursor` is opaque. It is valid only for the same records array, the same query or queue, and the same limit. A mismatched cursor returns an error result `{ error: 'stale_cursor' }`, not an empty page.
-- Sort a search by rank, then `id` ascending with `en` comparison. Ranks: `0` exact external id, `1` exact preferred, `2` exact original or alias, `3` prefix of any of those, `4` substring. Tokens of a multi-word query are AND. Fold Latin diacritics, map `ё`/`Ё` to `е`, and compare case-insensitively. Do not score synopsis.
-- Two records with the same folded preferred title are both returned. Each item includes `collision: true` when another item on the full result, not only the page, shares that folded title. Do not merge them. This flag is a search result, not the identity collision in [ADR 0009](../../adr/0009-canonical-film-person-identity.md). It does not authorize linking films or unifying two Person role ids.
-- `filmQueue` accepts every code in the table above. `personQueue` accepts only `localization-missing`, `localization-provisional`, `localization-conflict`, and `external-id-conflict`. Any other code is `{ error: 'unknown_queue' }`.
-- `getFilm` / `getPerson` follow no redirects. Redirects are data on the record, not a hidden hop.
-- Items are the supplied records plus `rank` and `collision` on searches. Do not drop fields and do not add a model score.
-
-Tests must cover empty query (error, not "all records"), empty records, the rank order, Cyrillic `ё`, a collision, every queue code, a stale cursor, a missing `limit`, and `limit` values `0`, `26`, and `1.5`. `limit` 1 and `limit` 25 succeed. No network. The library tests must not accept a call that omits `limit`.
-
-The library is `src/domain/admin-query.js`. `build.mjs` adds it to the Worker script as the `AdminQuery` namespace (`scoped` in `scripts/bundle-scope.mjs` wraps the module in one constant, so none of its helpers becomes a global of the concatenated script). `public/app.js` does not import it, and the `/admin.js` asset no longer carries it: the page reads the route. Beside the paging functions the module exports `filmQueueCounts` / `personQueueCounts` (the count of every queue over an array) and `filmQueueRecords` / `personQueueRecords` (the sorted records of one queue, for a search narrowed by a queue); they follow the same rules as the pages and return `{ error }` for a non-array or an unknown code.
-
-These choices fix points the signature alone leaves open:
-
-- An error result is `{ error, pin: null }` and has no `items`. Check `invalid_records` when `records` is not an array, then `invalid_limit`, then `invalid_query` or `unknown_queue`, then `stale_cursor`. Non-object entries inside the array are skipped.
-- `invalid_query` is a missing, non-string, or blank query, including a query that folds to no tokens. The library does not apply the 200-character HTTP cap and does not coerce `"25"` into a limit. The route parses the query string before the call.
-- Exact ranks 0–2 compare the whole folded query. Otherwise every token must match, and the record rank is the worst token rank. `epgTitle` and a person's `original` rank with original and alias. External ids match `value` only. `roleId` and synopsis are not search fields.
-- Folding strips Latin diacritics, maps `ё` to `е`, folds case, and turns other punctuation into spaces.
-- Queue rows are ordered by `id` with `en` comparison. They are copies without `rank` or `collision`. `fingerprint-not-current` and `prediction-not-current` include a missing status because the rule is `!== 'current'`. The other queues require the listed status. `resolving` is in none of them.
-- `collision` is true only for a non-empty folded `preferred` shared by two or more rows of the full result. An empty preferred is not a collision.
-- The cursor is opaque. It binds the operation, the folded query or queue code, the limit, and a SHA-256 of `JSON.stringify(records)` in caller order. The same ids with a different field, a different key order, or a different array are `stale_cursor`. An unreadable cursor is `stale_cursor` as well.
-- `getFilm` and `getPerson` return the first caller record with that `id`, or `null`. They do not copy it and do not read `redirects`.
+- `personQueue*` knows only `localization-missing`, `localization-provisional`, `localization-conflict` and `external-id-conflict`; the Film codes are the table above. An unknown code or a non-array matches nothing.
+- With a query, every token must match the preferred title or name, the original, the EPG title, an alias or an external id value. Folding strips Latin diacritics, maps `ё` to `е`, folds case and turns other punctuation into spaces. A query that folds to nothing matches nothing. Synopsis is not searched.
+- A matched row carries `collision: true` when another row of the same result has the same folded preferred title. It is not the identity collision of [ADR 0009](../../adr/0009-canonical-film-person-identity.md) and authorizes no linking.
 
 ## Fixture shell, the superseded boundary
 
@@ -203,111 +177,20 @@ The page was `public/admin.html`, `public/admin.css`, and `public/admin.js`, and
 
 ## Live API requirements
 
-These are the design constraints the live route satisfies; `src/admin/read.js` implements them and [the route contract](../api/admin.md) is the request-level description. The route is a read-only adapter behind the existing Access application. Routes, all `GET` (the implementation adds `/api/admin/overview` for the queue counts):
+`src/admin/read.js` implements the route; [the route contract](../api/admin.md) is the request-level description. It is a read-only adapter behind the existing Access application: only `GET` for reads, no write path, no delivered event, and no read of the resolver lease, the continuation, the resolution ledger or `discovery-latest.json`. Collection routes default a missing `limit` to 25 and refuse anything that is not an integer from 1 to 25 with 400 `invalid_limit`.
 
-- `/api/admin/films?q=&queue=&limit=&cursor=` — `q` without `queue` is 400 `invalid_query` ([AIR-940](https://trello.com/c/vNY1z8kR)); catalogue Film search is `GET /api/admin/film-search`. Queue listing and queue-scoped search are live reads with no pin ([ADR 0273](../../adr/0273-admin-reads-owning-d1-facts-live-and-by-bounded-reads.md), AIR-1024).
-- `/api/admin/films/:id?pin=`
-- `/api/admin/people?q=&queue=&limit=&cursor=&pin=`
-- `/api/admin/people/:id?pin=`
-
-The handler loads only `epg/published-generation.json`, the generation programme object, the owner-review overlay and the D1 titles and Person names. It builds library records from that programme and those dictionaries, then calls the library functions with an explicit `limit`. It does not import a write path, delivers no event, and does not read the resolver lease, the continuation, the resolution ledger, or `discovery-latest.json`.
-
-The catalogue body is `epg/generations/<programmeRunId>/programme.json`, not the live root `programme.json`. `loadJSON` already prefers the generation object after reading the published pointer. Root `programme.json` can still hold the previous generation until `copyEpgGeneration` finishes, so reading the new pointer together with the root file would join two generations. AIR-124 does not fall back to the root key.
-
-Read order for one snapshot:
-
-1. GET `epg/published-generation.json`. Require `phase === 'published'` and a `programmeRunId`. Keep the object etag.
-2. GET `epg/generations/<programmeRunId>/programme.json`. Require `body.runId` to equal that `programmeRunId`. Keep the object etag. If the object is missing, or `runId` differs, stop. Do not read root `programme.json` instead.
-3. GET the pointer again. If its etag or `programmeRunId` differs from step 1, discard the programme body. One full retry is allowed. A second mismatch returns 503 `programme_unavailable` when the client sent no pin, and 409 `stale_pin` when it did. Do not pair the first programme body with the second pointer.
-4. Read the D1 titles and Person names of the films and people the programme names (`catalogTitlesFromD1`, `catalogPeopleFromD1`). Their version is `d1:<generation>` of the Film/Person marker. A failed read is a 503. Only the explicit local stand-in has no dictionary: an empty map and an empty version.
-5. GET `admin/owner-reviews.json` and keep its etag. A missing object is an empty document and an empty version, not a 503. This read does not write it.
-
-Each version of an R2 object is the raw R2 etag. If the object exists and the etag is empty, hash the loaded bytes and use that hash. A missing etag is not "unchanged". `updatedAt` is not the match key: the dictionaries have no document clock, and two different bodies can share a timestamp.
-
-The handler may keep one immutable in-memory projection, replaced as a whole and keyed by the version tuple. Reuse it only after every version in the tuple has been checked again. A matching `programmeRunId` is not that check. The cache is not a new R2 object and is not written from EPG publish.
-
-Page size follows one rule. The library requires an integer `limit` from 1 to 25 and does not default. The route applies the default at the HTTP boundary of the collection routes: a missing `limit` query parameter becomes 25 before the library is called. A present value that is not an integer from 1 to 25 is 400 `invalid_limit`, and the library is not called. Detail routes do not take `limit`. The page client uses the same split: it passes 25 and never calls the route without a limit.
-
-Performance:
-
-- A cold snapshot is the pointer, the generation programme object, the pointer again, the two dictionaries and `admin/owner-reviews.json`. No `BUCKET.list`. No per-result R2 get. No TMDB and no model call.
-- A warm isolate adds only the version checks for a tuple it already holds.
-- The response body for a page stays a projection, not the raw programme object.
-
-Snapshot pin, returned on every success. It is an opaque server value. Clients send it back as `pin` and do not assemble it from `programmeRunId`.
-
-```text
-pin: {
-  programmeRunId,
-  generationEtag,
-  programmeEtag,
-  titlesVersion,
-  peopleVersion,
-  reviewsVersion,
-  programmeUpdatedAt,
-  titlesUpdatedAt,
-  peopleUpdatedAt,
-  skew,
-  skewReasons
-}
-```
-
-`titlesVersion` and `peopleVersion` are `d1:<generation>`, or null under the explicit local stand-in. `reviewsVersion` is the etag, the content hash, or null when that object is absent. `programmeUpdatedAt` is the JSON clock when the body has one, otherwise the R2 `uploaded` time, otherwise null; `titlesUpdatedAt` and `peopleUpdatedAt` are always null. A pin matches only when `programmeRunId`, `generationEtag`, `programmeEtag`, `titlesVersion`, `peopleVersion` and `reviewsVersion` all match the tuple just read. The timestamp fields are not a match key. The HTTP pin is version `2`; a version `1` pin does not parse.
-
-`skew` is diagnostic. A true value still returns the page, and a cursor minted for that pin stays valid while the versions match. `skewReasons` may contain:
-
-| Reason | When |
-| --- | --- |
-| `dictionary_missing` | The explicit local stand-in, which has no D1 dictionary |
-| `timestamp_missing` | The same stand-in, and the programme has neither a JSON `updatedAt` nor an R2 `uploaded` time |
-
-At an open Film/Person marker `skewReasons` is empty: the D1 dictionaries are read with the snapshot and have no clock of their own. The former reasons `titles_newer`, `people_newer` and `dictionary_older` compared the upload times of the R2 mirrors and are gone with that read (AIR-819).
-
-`stale_pin` means the request cannot be continued safely. The client sent a pin whose versions are not the tuple just read, including a move of only the Film/Person generation or a change of only `admin/owner-reviews.json`. The handler returns 409 `{ error: 'stale_pin' }` and no `items`. It does not fill the page from the new tuple under the old pin. The client starts again without a pin.
-
-Errors:
-
-| Status | `error` | When |
-| --- | --- | --- |
-| 400 | `invalid_limit` | `limit` is present and is not an integer 1–25. An omitted `limit` becomes 25 and is not an error |
-| 400 | `invalid_query` | `q` is present and blank, or longer than 200 characters |
-| 400 | `invalid_pin` | `pin` is present and cannot be parsed. A pin that parses but does not match the loaded versions is 409, not 400 |
-| 400 | `unknown_queue` | `queue` is not in the table above |
-| 400 | `stale_cursor` | The request pin matches the loaded tuple, but the cursor was not minted for that pin, query, queue, and limit |
-| 404 | `not_found` | Id is absent from the programme object in the matched pin |
-| 409 | `stale_pin` | The supplied pin differs in `programmeRunId` or in any of `generationEtag`, `programmeEtag`, `titlesVersion`, `peopleVersion`, `reviewsVersion` |
-| 503 | `programme_unavailable` | The pointer is missing, not `published`, or the generation programme object is missing or has a different `runId`. No sync is started, and root `programme.json` is not used as a substitute |
-
-A 5xx from R2 is a failure of this read. The handler does not retry into a writer. The page shows the error state and does not fall back to the fixture.
-
-`nextCursor` is null on the last page. The cursor encodes the full pin tuple, the query or queue, the limit, and the last item id. It is not an R2 list cursor. A cursor minted for an older titles or people version is `stale_pin` while the request still carries that old pin, and `stale_cursor` when the request pin already matches the new tuple. Either response omits `items`.
-
-Negative cases covered by `tests/admin-read-api.mjs`:
-
-| After the pin was minted | Request | Response |
-| --- | --- | --- |
-| Only the Film/Person generation moves | The same pin, or a cursor minted for it | 409 `stale_pin`, no `items` |
-| The published generation or the programme etag changes | The same pin, or a cursor minted for it | 409 `stale_pin`, no `items`. Page 2 of generation A is not filled with films from generation B |
-| The local stand-in has no dictionary, and every version is unchanged | No pin, then the pin from that response | 200 with `skew` and `dictionary_missing`. The next page sent with that pin is 200 |
-| The generation programme object is missing, or its `runId` disagrees with the pointer | Any | 503 `programme_unavailable`. Root `programme.json` is not read |
-| `limit` is omitted | A search | 200, and the library is called with `limit` 25 |
-| `limit` is `0`, `26`, `1.5`, or `abc` | A search | 400 `invalid_limit`, and the library is not called |
-
-Where the implementation fixes a point this section left open: the pin is one opaque string beside a readable `snapshot` object; the cursor carries the pin it was minted under in front of the library cursor; `now` for every dimension is the programme clock, so a snapshot projects identically on every isolate; the fingerprint and prediction queues answer `queue_unavailable` instead of counting every film as not current; an exception from the R2 binding is 503 `storage_unavailable`.
+`tests/admin-programme-read-guard.mjs` fails if an Admin module reads the run's programme document anywhere but the places it names.
 
 ## Risks and the checks that hold
 
 | Risk | What would go wrong | Check before enablement |
 | --- | --- | --- |
 | Writing GET | An admin poll repairs events or seeds a rating | The admin handlers call no writer and not `enrichmentView` (a test checks the source), and `tests/get-write-audit.mjs` holds every GET to no effect |
-| Bucket scan | Opening `/admin` lists the bucket or `enrichment/films/` | The handler reads only `epg/published-generation.json`, `epg/generations/<runId>/programme.json`, and `admin/owner-reviews.json`, plus bounded D1 SELECTs. Assert no `list` and no fallback to root `programme.json` |
+| Bucket scan | Opening `/admin` lists the bucket or `enrichment/films/` | The reads are bounded D1 SELECTs and named keys; `tests/get-side-effects.mjs` records them |
 | Resolver interference | A search reads the lease, continuation, or resolution ledger and is mistaken for AIR-69 activity | Those keys are absent from the handler. AIR-69 is closed or explicitly still excluded |
-| `skew` treated as a failed read | A missing dictionary hides a valid page | `skew: true` still returns `items`. The local stand-in expects 200 and `dictionary_missing` |
-| Stale continuation | Page 2 keeps generation A after only the Film/Person generation, or the published generation, changes | 409 `stale_pin` and no `items` for each of those changes |
-| `programmeRunId` used as the whole pin | The same run id with a new Film/Person generation returns the next page | The match key includes `titlesVersion` and `peopleVersion`. The generation-only case expects 409 |
+| Stale continuation | A publication between pages breaks paging | Live cursors are keyset and bound to no data version |
 | Anonymous admin | A new route is excluded from Access | No Access bypass. The route stays on the existing Worker hostname. No token in the client |
 | Page reaching another API | The page script calls a writer or another route | Bundle test: the page bundle names only `/api/admin`, sends the catalogue GETs and the one confirmed film-title POST with the browser session, and carries no token |
-| D1 mistaken for production | Admin reads an empty or stale SQLite | The route does not open D1. The contract says R2 programme snapshot |
 | Schema edit | An alias index is added to frozen `0001` | No migration in the admin PRs |
 | Publish-path change | A new index object is written from EPG commit | Not part of the read route; a separate card |
 | Private data in git | A fixture copies the live watchlist | Fixture ids and titles are synthetic. Review the fixture file |
@@ -325,7 +208,7 @@ The scored resolver ([AIR-69](https://trello.com/c/FlcWZX7W)) was accepted befor
 
 ## Live reads of owning facts (Accepted target, [ADR 0273](../../adr/0273-admin-reads-owning-d1-facts-live-and-by-bounded-reads.md))
 
-Current behavior for the **Film quality queues** since [AIR-1024](https://trello.com/c/Mw2z3pt8) (slice S2) and for the **Person quality queues** and the overview since [AIR-1025](https://trello.com/c/RNE658lu) (slice S3), with the explicit all-catalogue population since [AIR-1026](https://trello.com/c/YoB728Uf) (slice S4, [route contract](../api/admin.md#all-catalogue-queues)); for every other surface the sections above stay the contract until it switches. The target replaces the pinned snapshot and in-memory paging with:
+Current behavior for the **Film quality queues** since [AIR-1024](https://trello.com/c/Mw2z3pt8) (slice S2) and for the **Person quality queues** and the overview since [AIR-1025](https://trello.com/c/RNE658lu) (slice S3), with the explicit all-catalogue population since [AIR-1026](https://trello.com/c/YoB728Uf) (slice S4, [route contract](../api/admin.md#all-catalogue-queues)); the pinned snapshot and in-memory paging that preceded it are removed (AIR-1032). The model:
 
 - **Population:** programme members of the current published run, read per request (default), or all admitted Films and People (explicit filter). An unmapped or doubly owned member is a typed row without an action.
 - **Queues:** predicates over current facts. A predicate that cannot be evaluated is `unavailable`, never `0`.

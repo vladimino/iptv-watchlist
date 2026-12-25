@@ -76,7 +76,6 @@ async function filmTitleApply(env,storedId,command){
    if(persisted.reason==='commit_unknown'||persisted.reason==='readback_failed'||persisted.reason==='writes_held'||persisted.reason==='owner_review_unavailable'||persisted.reason==='overlay_invalid')return json({error:'storage_unavailable',reason:persisted.reason},503);
    continue;
   }
-  ADMIN_SNAPSHOT_CACHE=null;
   let normalized;
   if(persisted.legacy){
    const back=await bucket.get(OWNER_REVIEWS_KEY);

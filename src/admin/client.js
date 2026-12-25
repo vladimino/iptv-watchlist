@@ -27,7 +27,6 @@ async function adminCall(path,params,options={}){
  if(!response.ok)return {ok:false,status:response.status,error:body&&typeof body.error==='string'?body.error:body&&body.error&&typeof body.error==='object'&&typeof (body.error.reason||body.error.code)==='string'?(body.error.reason||body.error.code):'http_'+response.status,body};
  return {ok:true,status:response.status,error:null,body};
 }
-function adminDetailPath(kind,id){return (kind==='person'?'/people/':'/films/')+encodeURIComponent(id);}
 function adminEmptyView(state){
  return {demo:false,limit:ADMIN_PAGE_LIMIT,mode:'ready',error:null,query:state.q,kind:state.kind,id:state.id,entity:null,entityMissing:false,filmResults:[],personResults:[],filmNext:null,personNext:null,partial:{}};
 }
@@ -90,7 +89,7 @@ async function loadAdminLive(state,options={}){
  const plain={fetch:options.fetch,signal:options.signal};
  const settled=promise=>promise.then(value=>value.state==='aborted'?{error:'aborted'}:{ok:true,view:value});
  const calls=[];
- // AIR-982 S5: the Person group and card are the canonical Person reads (person-search, person-id), never the programme snapshot.
+ // AIR-982 S5: the Person group and card are the canonical Person reads (person-search, person-id), never the programme document.
  if(people)calls.push(['search',settled(loadAdminPersonSearch(state,plain))]);
  else calls.push(['search',adminCall(ADMIN_CANONICAL_SEARCH,adminCanonicalParams(state),plain)]);
  if(state.id&&people)calls.push(['person',settled(loadAdminPersonDetail(state.id,plain))]);
@@ -105,7 +104,7 @@ async function loadAdminLive(state,options={}){
   if(by.person)adminPersonDetailInto(view,by.person.view);
   return view;
  }
- // canonical search: explicit error, no fallback to the snapshot
+ // canonical search: explicit error, no fallback
  const search=by.search;
  if(!search.ok){view.mode='error';view.error=search.error;return view;}
  if(!adminCanonicalEnvelope(search.body)){view.mode='error';view.error='bad_envelope';return view;}

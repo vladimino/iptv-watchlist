@@ -80,18 +80,9 @@ export function adminRoute(file, options = {}) {
     PersonSearchReader: SearchReader, PersonDetailRoute: DetailRoute, CanonicalPersonOwnerPreview, FilmSearchReader, FilmDetailRoute, CanonicalReadModel, FilmAggregateResolver,
     fetch: () => { counters.fetch += 1; throw new Error('network must not be touched'); },
   });
-  // `options.programme`: the snapshot routes (queues, `people/<id>`) read a projection of this programme by the real query library instead of the refusing stub.
-  if (options.programme) {
-    for (const source of ['src/domain/film-person.js', 'src/domain/person-name-review.js']) vm.runInContext(fs.readFileSync(source, 'utf8'), context);
-    vm.runInContext(scoped('src/domain/film-search.js', 'FilmSearch') + '\n' + scopedImports('src/domain/admin-query.js', 'AdminQuery', 'const {normalizeFilmSearchText:fold}=FilmSearch;'), context);
-  }
   vm.runInContext(fs.readFileSync(JSON.parse(process.env.PERSONPAGE_SOURCE_MAP || '{}')['src/admin/read.js'] ?? 'src/admin/read.js', 'utf8'), context);
   context.__count = () => { counters.snapshot += 1; };
   vm.runInContext('adminLoadSnapshot=async()=>{__count();throw new Error("snapshot stub")}', context);
-  if (options.programme) {
-    context.__programme = options.programme;
-    vm.runInContext('adminLoadSnapshot=async()=>({records:adminProjection(__programme,{},{},"' + AT + '",null),tuple:{programmeRunId:"r",generationEtag:"g",programmeEtag:"p",titlesVersion:null,peopleVersion:null,reviewsVersion:null},info:{},filmPersonGate:null})', context);
-  }
   const bucket = new Proxy({}, {get() { throw new Error('object storage must not be touched'); }});
   const env = () => ({DB: d1Standin(file, {rowStats: stats, onQuery: text => { counters.statements.push(text); }, ...(options.standin || {})}), BUCKET: bucket});
   const route = vm.runInContext('adminReadRoute', context);
