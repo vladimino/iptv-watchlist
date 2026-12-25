@@ -1,4 +1,4 @@
-// AIR-919 (ADR 0245 node P17c): the DORMANT bounded reader of the prediction facts of the view consumers (catalog available, Finds, Similar, film page, footer, health, limbo).
+// AIR-919 (ADR 0245 node P17c): the DORMANT bounded reader of the prediction facts of the view consumers (catalog available, Finds, Similar, film page, footer, health, limb).
 // Not imported by the Worker bundle (the real bundle wiring is P17e, AIR-921); no route reads it, so it changes no behaviour while the route stays `legacy`.
 //
 // The consumers still hold the legacy storage ids (a Letterboxd id or `tmdb_<n>`) and their responses keep those keys. This module does four separate things:

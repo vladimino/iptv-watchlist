@@ -18,9 +18,9 @@ for (const id of ['iw-section', 'iw-form', 'iw-type', 'iw-disposition', 'iw-q', 
 assert.match(html, /<h1>Единая очередь идентификации<\/h1>/, 'its own page, with its own H1');
 assert.match(html, /<a href="\/admin\/identity" aria-current="page" data-return-carry>Идентификация<\/a>/, 'its own tab is the current one');
 assert.ok(html.indexOf('<a href="/admin/limb" data-return-carry>Лимб</a><a href="/admin/identity"') > 0 && html.indexOf('data-return-carry>Идентификация</a><a href="/admin/posters"') > 0, 'the tab sits between Лимб and Постеры');
-assert.match(html, /<script src="\/admin-identity\.js"><\/script>/); assert.doesNotMatch(html, /admin-limbo\.js/, 'the Limbo script is not loaded here');
-assert.ok(!limboHtml.includes('iw-section') && !limboHtml.includes('id="iw-') && !limboHtml.includes('Единая очередь идентификации'), 'the Limbo page no longer holds the identity queue');
-assert.doesNotMatch(html, /id="limbo-/, 'and this page holds nothing of the Limbo queue');
+assert.match(html, /<script src="\/admin-identity\.js"><\/script>/); assert.doesNotMatch(html, /admin-limbo\.js/, 'the Limb script is not loaded here');
+assert.ok(!limboHtml.includes('iw-section') && !limboHtml.includes('id="iw-') && !limboHtml.includes('Единая очередь идентификации'), 'the Limb page no longer holds the identity queue');
+assert.doesNotMatch(html, /id="limbo-/, 'and this page holds nothing of the Limb queue');
 assert.doesNotMatch(html, /<details[^>]*\bopen\b/, 'panels stay closed');
 assert.match(html, /<label class="limbo-field iw-q-field" for="iw-q">/);
 assert.match(html, /Только чтение: ничего не запускается и не меняется/);
@@ -31,7 +31,7 @@ assert.deepEqual([...text.iwClient.matchAll(/adminCall\('([^']+)'/g)].map(match 
 assert.match(build, /assets\['\/admin\/identity'\]=\{body:fs\.readFileSync\('public\/admin-identity\.html'/, 'the page is registered');
 assert.match(build, /assets\['\/admin-identity\.js'\]=\{body:bundleAdmin\(\[fs\.readFileSync\('src\/admin\/client\.js','utf8'\),fs\.readFileSync\('src\/admin\/identity-work-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/identity-work-view\.js','utf8'\),fs\.readFileSync\('public\/admin-identity-work\.js','utf8'\)\]\)/, 'its own bundle: client, identity client, view, controller');
 const limboBundle = build.slice(build.indexOf("assets['/admin-limbo.js']"), build.indexOf("assets['/admin/identity']"));
-assert.ok(!/identity-work|admin-identity/.test(limboBundle.replace(/\/\/[^\n]*/g, '')), 'the Limbo bundle holds no identity file: the two pages never share a bundle');
+assert.ok(!/identity-work|admin-identity/.test(limboBundle.replace(/\/\/[^\n]*/g, '')), 'the Limb bundle holds no identity file: the two pages never share a bundle');
 assert.match(css, /\.iw-more\[hidden\]/, 'the show-more button honours hidden despite display:block of .admin-more');
 
 // ---- bundle in one scope, as the page runs it ----

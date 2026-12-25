@@ -1,8 +1,8 @@
 // The two owner pages /admin/limb and /admin/identity, on the code the Worker actually serves. Both page scripts are assets of the built Worker (the files build.mjs
-// makes, run after `return-home.js` as the pages load them) and run in a vm over a generic DOM stand-in. Earlier the identity queue was a section of the Limbo page and
+// makes, run after `return-home.js` as the pages load them) and run in a vm over a generic DOM stand-in. Earlier the identity queue was a section of the Limb page and
 // shared one bundle with it; the start order between the two files threw «Cannot access 'iwLive' before initialization» on the live page. They are now two pages with two
 // bundles, and this test holds that apart: each page starts only its own script, sends exactly one initial GET to its own route and none to the other's, throws nothing, and
-// the identity queue is not part of the Limbo page again. It also reads the nav of every owner page and asks the built Worker for both routes.
+// the identity queue is not part of the Limb page again. It also reads the nav of every owner page and asks the built Worker for both routes.
 import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
@@ -23,7 +23,7 @@ const PAGES = {
   identity: {route: '/admin/identity', script: '/admin-identity.js', own: 'identity-work', other: 'limbo', ownPath: /^\/api\/admin\/identity-work\?limit=25$/},
 };
 
-// ---- the served pages: routes, nav, no identity queue on the Limbo page ----
+// ---- the served pages: routes, nav, no identity queue on the Limb page ----
 const NAV = [['/admin/films', 'Фильмы'], ['/admin/people', 'Люди'], ['/admin/health', 'Здоровье данных'], ['/admin/letterboxd', 'Архив Letterboxd'], ['/admin/limb', 'Лимб'], ['/admin/identity', 'Идентификация'], ['/admin/posters', 'Постеры'], ['/admin/channels', 'Каналы'], ['/admin/settings', 'Настройки']];
 for (const route of ['/admin', '/admin/health', '/admin/letterboxd', '/admin/limb', '/admin/identity', '/admin/posters', '/admin/channels']) {
   const asset = ASSETS[route];
@@ -40,14 +40,14 @@ for (const route of ['/admin', '/admin/health', '/admin/letterboxd', '/admin/lim
   const identity = ASSETS['/admin/identity'].body, limb = ASSETS['/admin/limb'].body;
   assert.match(identity, /<h1>Единая очередь идентификации<\/h1>/);
   assert.match(identity, /<script src="\/admin-identity\.js"><\/script>/);
-  assert.doesNotMatch(identity, /admin-limbo\.js|id="limbo-/, 'the identity page holds nothing of the Limbo page');
-  assert.doesNotMatch(limb, /iw-section|id="iw-|Единая очередь идентификации|admin-identity\.js/, 'the Limbo page no longer holds the identity queue, nested or linked');
+  assert.doesNotMatch(identity, /admin-limbo\.js|id="limbo-/, 'the identity page holds nothing of the Limb page');
+  assert.doesNotMatch(limb, /iw-section|id="iw-|Единая очередь идентификации|admin-identity\.js/, 'the Limb page no longer holds the identity queue, nested or linked');
   assert.match(limb, /<script src="\/admin-limbo\.js"><\/script>/);
   const limboJs = ASSETS['/admin-limbo.js'].body, identityJs = ASSETS['/admin-identity.js'].body;
-  assert.doesNotMatch(limboJs, /iwLive|startIdentityWork|loadIdentityWork|identity-work|iwIdle|iwAfterLimbo/, 'the Limbo bundle holds no identity code');
-  assert.doesNotMatch(identityJs, /startLimbo|limboLive|loadLimboLive|\/limbo\b|prediction-recovery|discovery-recovery/, 'the identity bundle holds no Limbo code');
+  assert.doesNotMatch(limboJs, /iwLive|startIdentityWork|loadIdentityWork|identity-work|iwIdle|iwAfterLimbo/, 'the Limb bundle holds no identity code');
+  assert.doesNotMatch(identityJs, /startLimbo|limboLive|loadLimboLive|\/limbo\b|prediction-recovery|discovery-recovery/, 'the identity bundle holds no Limb code');
   assert.ok(limboJs.includes('function startLimbo()') && identityJs.includes('function startIdentityWork()'));
-  assert.equal((limboJs.match(/\bstartLimbo\(\);/g) || []).length, 1, 'one start of the Limbo page, at the end of its own script');
+  assert.equal((limboJs.match(/\bstartLimbo\(\);/g) || []).length, 1, 'one start of the Limb page, at the end of its own script');
   assert.equal((identityJs.match(/\bstartIdentityWork\(\);/g) || []).length, 1, 'one start of the identity page');
 }
 
@@ -131,7 +131,7 @@ for (const page of ['limb', 'identity']) {
     assert.equal(own(p).length, 1, page + ': exactly one initial GET to its own route');
     assert.match(own(p)[0].path, p.spec.ownPath);
     assert.deepEqual(foreign(p), [], page + ': no request at all to the other page\'s route');
-    if (page === 'limb') assert.ok(wired(p, '#limbo-refresh', 'click'), 'the Limbo refresh button is wired');
+    if (page === 'limb') assert.ok(wired(p, '#limbo-refresh', 'click'), 'the Limb refresh button is wired');
     else {
       assert.ok(wired(p, '#iw-form', 'submit'), 'the identity form is wired');
       for (const id of ['#iw-reset', '#iw-refresh', '#iw-more', '#iw-reload', '#iw-retry']) assert.ok(wired(p, id, 'click'), id + ' is wired');
@@ -166,4 +166,4 @@ for (const page of ['limb', 'identity']) {
     p.done();
   }
 }
-console.log('admin-limb-startup: two pages, two served bundles; each starts only its own read, sends one GET to its own route and none to the other, throws nothing; the identity queue is not on the Limbo page; eight tabs on every owner page');
+console.log('admin-limb-startup: two pages, two served bundles; each starts only its own read, sends one GET to its own route and none to the other, throws nothing; the identity queue is not on the Limb page; eight tabs on every owner page');

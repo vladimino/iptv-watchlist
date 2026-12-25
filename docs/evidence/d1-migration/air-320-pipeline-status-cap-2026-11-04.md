@@ -14,4 +14,4 @@ Local proof is `tests/discovery-pipeline-d1-status.mjs` (36999 active rows plus 
 
 ## Verdict
 
-**Reader defect confirmed on the live marker; the local walk matches `ledgerCounts`.** A production status read after this deploy is a separate check. It is not Finds, Admin limbo, or a discovery writer.
+**Reader defect confirmed on the live marker; the local walk matches `ledgerCounts`.** A production status read after this deploy is a separate check. It is not Finds, Admin limb, or a discovery writer.

@@ -88,7 +88,7 @@ if (process.argv.includes('--build')) {
   for (let i = 0; i < 5; i++) sql += `INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES (${q('film:tmdb:' + tmdbOf(i * 11 + 1))},'tmdb',${q(tmdbOf(i * 11 + 2))},0,1,NULL);\n`;
   // Discovery (d1/open): the catalog is the current admissions.
   for (const [id, film] of Object.entries(catalog)) sql += `INSERT INTO discovery_admission (film_id,tmdb_id,media_kind,canonical_identity,generation,state,payload_json) VALUES (${q(id)},${q(film.tmdbId)},'movie',${q(film.canonicalIdentity)},1,'current',${q(JSON.stringify(film))});\n`;
-  // Discovery observations with a decision, as the owner Limbo reads them (GET /api/admin/limbo, /api/admin/identity-work): the cap of the D1 observation index
+  // Discovery observations with a decision, as the owner Limb reads them (GET /api/admin/limbo, /api/admin/identity-work): the cap of the D1 observation index
   // (3,000) active observations, each with its decision and one to six shows. OBS=0 builds none.
   {
     const {decisionHash} = await import(pathToFileURL(path.join(cwd, 'src/discovery-authority.js')));

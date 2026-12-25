@@ -8,7 +8,7 @@
 // way is passed as "not supplied" so the evaluator reports it as unknown instead of healthy.
 const ADMIN_HEALTH_SAMPLE=10;
 const ADMIN_HEALTH_UNBOUNDED={
- observations:'The unresolved observations live in the resolution ledger, which this read does not open; the limbo inventory is their bounded view.',
+ observations:'The unresolved observations live in the resolution ledger, which this read does not open; the limb inventory is their bounded view.',
  letterboxd:'The baseline import leaves per-chunk receipts under letterboxd/imports/<sha256>/ and no summary object; finding the latest one would list the bucket.',
 };
 

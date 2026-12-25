@@ -37,10 +37,10 @@ assets['/admin/films']=assets['/admin'];
 assets['/admin/people']=assets['/admin'];
 assets['/admin/limb']={body:fs.readFileSync('public/admin-limbo.html','utf8'),type:'text/html'};
 assets['/admin-limbo.js']={body:bundleAdmin([fs.readFileSync('src/admin/client.js','utf8'),fs.readFileSync('src/admin/limbo-client.js','utf8'),fs.readFileSync('src/admin/prediction-recovery-view.js','utf8'),fs.readFileSync('src/admin/discovery-recovery-view.js','utf8'),fs.readFileSync('public/admin-limbo.js','utf8')]),type:'text/javascript'};
-// The unified identity queue is its own page with its own script: the Limbo page and this one never share a bundle, so each starts only its own read.
+// The unified identity queue is its own page with its own script: the Limb page and this one never share a bundle, so each starts only its own read.
 assets['/admin/identity']={body:fs.readFileSync('public/admin-identity.html','utf8'),type:'text/html'};
 assets['/admin-identity.js']={body:bundleAdmin([fs.readFileSync('src/admin/client.js','utf8'),fs.readFileSync('src/admin/identity-work-client.js','utf8'),fs.readFileSync('src/admin/identity-work-view.js','utf8'),fs.readFileSync('public/admin-identity-work.js','utf8')]),type:'text/javascript'};
-// ADR 0178: the owner revoke workflow of one saved identity correction. Its own page and script: the read-only queue above and the Limbo page never share this bundle.
+// ADR 0178: the owner revoke workflow of one saved identity correction. Its own page and script: the read-only queue above and the Limb page never share this bundle.
 assets['/admin/identity/revoke']={body:fs.readFileSync('public/admin-identity-revoke.html','utf8'),type:'text/html'};
 assets['/admin-identity-revoke.js']={body:bundleAdmin([fs.readFileSync('src/admin/identity-revoke-client.js','utf8'),fs.readFileSync('src/admin/identity-revoke-view.js','utf8'),fs.readFileSync('public/admin-identity-revoke.js','utf8')]),type:'text/javascript'};
 // ADR 0181: the owner group workflow for one movie. Its own page and script: the read-only queue and the revoke page never share this bundle.
