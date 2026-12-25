@@ -293,6 +293,7 @@ function channelsRenderPreview(answer) {
     channelsListHtml('Переименованы', t.renamed, it.renamed, x => `${channelsEscape(x.from || x.channelId)} → ${channelsEscape(x.to)}`) +
     channelsListHtml('Сменили категорию', t.changedCategory, it.changedCategory, x => `${name(x)}: ${channelsEscape(x.from || 'нет')} → ${channelsEscape(x.to || 'нет')}`) +
     channelsListHtml('Пропали из файла (не удаляются)', t.unlisted, it.unlisted, name) +
+    channelsListHtml('Расходятся с твоими настройками (настройки остаются)', t.conflicts, it.conflicts, x => `${channelsEscape((channelsState.items.find(item => item.channelId === x.channelId) || {}).name || x.channelId)}: ${x.kind === 'override_retained' ? 'своя политика' : 'своя категория'}`) +
     channelsListHtml('Категории', categories.length, categories, channelsEscape) +
     (answer.unchanged ? '' : '<button type="button" id="channels-commit-btn" class="pc-button">Загрузить плейлист</button>');
 }

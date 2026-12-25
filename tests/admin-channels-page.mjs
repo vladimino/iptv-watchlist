@@ -55,6 +55,7 @@ assert.match(page, /p\.writes \? '<button type="button" class="pc-button" data-b
 assert.match(page, /EpgChannelAdmin\.importBlockers\(parsed\)/);
 assert.match(page, /if \(blockers\.length\) \{[\s\S]*?return;\n  \}[\s\S]*id="channels-preview-btn"/, 'the preview button exists only when nothing blocks');
 assert.doesNotMatch(page, /missingId|orphan\b.*warn|Предупреждения/, 'a dropped entry is no longer a mere warning');
+assert.match(page, /channelsListHtml\([^\n]*t\.conflicts, it\.conflicts/, 'the preview lists what differs from the owner decisions');
 // A change on this page sends the stored note of that decision back, so it is not erased.
 assert.match(page, /note: value \? row\.overrideNote : null/);
 assert.match(page, /note: value \? row\.ownerCategoryNote : null/);
