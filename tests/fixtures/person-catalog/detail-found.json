@@ -5,7 +5,7 @@
  "person": {
   "personId": "person:actor/1",
   "name": "Анна Пример",
-  "originalName": "Anna Example",
+  "originalName": "Anna Example", "latinName": "Anna Example",
   "roles": [
    "actor",
    "director"

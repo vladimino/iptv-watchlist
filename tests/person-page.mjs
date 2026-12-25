@@ -160,7 +160,7 @@ async function opened(films,options,href=HREF){
 }
 {
  const page=open();page.show(HREF);
- await page.answer(API,{...found,person:{...found.person,counters:{films:null,watched:null},originalName:found.person.name}});
+ await page.answer(API,{...found,person:{...found.person,counters:{films:null,watched:null},originalName:found.person.name,latinName:null}});
  await page.answer(/stats$/,new Error('offline'),{check:false});
  assert.equal(page.text('counters'),'Фильмов в каталоге: нет данных · Просмотрено: нет данных');assert.equal(page.text('original'),'');
 }
