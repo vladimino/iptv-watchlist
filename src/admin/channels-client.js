@@ -16,6 +16,8 @@ async function channelsCall(path,init,options){
  let body=null;
  try{body=await response.json();}catch{body=null;}
  if(!response.ok)return {ok:false,status:response.status,error:body&&typeof body.error==='string'?body.error:'http_'+response.status,body};
+ // A 2xx that is not a readable JSON object says nothing about what happened: never a success.
+ if(!body||typeof body!=='object')return {ok:false,status:response.status,error:'unreadable',body:null};
  return {ok:true,status:response.status,error:null,body};
 }
 function channelsQuery(params){

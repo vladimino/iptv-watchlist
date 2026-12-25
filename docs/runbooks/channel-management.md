@@ -19,7 +19,7 @@ Owner procedure for classifying EPG channels with the [Channel admin](../referen
 
 1. Filter, then tick channels, or tick «Выбрать все» to take every channel the filters match (also those not loaded yet). Changing a filter drops the selection.
 2. Choose the policy in the bar at the bottom. The page asks the server how many channels would change and shows it; nothing is written until «Применить».
-3. The whole selection is written as one revision, or not at all. If the answer is lost, the page asks the server again how many are left to change and says whether the change is visible; the selection is kept when it is not.
+3. The whole selection is written as one revision, or not at all. If the answer is lost or unreadable (including a platform error page), the page asks the server again how many are left to change and says whether the change is visible; the selection is kept when it is not.
 
 ## Import a new playlist
 

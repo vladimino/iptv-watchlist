@@ -32,7 +32,7 @@ function channelUnavailable(snapshot,env){
  return channelError('channel_authority_unavailable',503,{reason:snapshot.reason,activation:channelActivation(env)});
 }
 function channelOffset(value){const n=Number(value);return Number.isInteger(n)&&n>=0&&n<=1000000?n:0;}
-function channelLimit(value){const n=Number(value);return Number.isInteger(n)&&n>=1?Math.min(n,CHANNEL_PAGE_MAX):CHANNEL_PAGE_DEFAULT;}
+function channelLimit(value,max=CHANNEL_PAGE_MAX){const n=Number(value);return Number.isInteger(n)&&n>=1?Math.min(n,max):CHANNEL_PAGE_DEFAULT;}
 
 async function channelList(request,env,url){
  const db=env.DB;
@@ -44,7 +44,9 @@ async function channelList(request,env,url){
  }
  const params=url.searchParams;
  const filters={q:(params.get('q')||'').slice(0,100),category:(params.get('category')||'').slice(0,160),policy:params.get('policy')||'',source:params.get('source')||'',queue:params.get('queue')||''};
- const presence=await channelPresence(db);
+ // `ids=1` is the Admin page: it reloads every row it shows in one read (one snapshot), and it uses no show presence.
+ const whole=params.get('ids')==='1';
+ const presence=whole?null:await channelPresence(db);
  const rows=[...snapshot.channels.values()].map(channel=>EpgChannelAdmin.channelView(channel,snapshot.categories,presence));
  const counts=new Map();let unclassified=0,unlisted=0,overrides=0;
  const byPolicy={deny_all:0,discover:0,known_only:0};
@@ -57,7 +59,7 @@ async function channelList(request,env,url){
   if(key!==null)counts.set(key,(counts.get(key)||0)+1);
  }
  const matched=EpgChannelAdmin.filterChannels(rows,filters);
- const offset=channelOffset(params.get('offset')),limit=channelLimit(params.get('limit'));
+ const offset=channelOffset(params.get('offset')),limit=channelLimit(params.get('limit'),whole?EpgChannelD1.MAX_CHANNELS:CHANNEL_PAGE_MAX);
  const page=matched.slice(offset,offset+limit);
  return json({
   available:true,revision:snapshot.revision,importRevision:snapshot.importRevision,empty:snapshot.empty,sourceSha256:snapshot.sourceSha256,
@@ -66,7 +68,7 @@ async function channelList(request,env,url){
   categories:[...snapshot.categories.values()].sort((a,b)=>a.position-b.position).map(category=>({key:category.categoryKey,name:category.name,policy:category.policy,position:category.position,channels:counts.get(category.categoryKey)||0})),
   channels:page,page:{offset,limit,total:matched.length,next:offset+limit<matched.length?offset+limit:null},filters,
   // `ids=1`: every matched id, so «select all filtered» names exactly the channels of this revision (bounded by MAX_CHANNELS).
-  ...(params.get('ids')==='1'?{ids:matched.map(row=>row.channelId)}:{}),
+  ...(whole?{ids:matched.map(row=>row.channelId)}:{}),
  });
 }
 

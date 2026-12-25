@@ -2,7 +2,11 @@
 // parsed HERE: only normalized {sourceId,name,group} entries go to the server. Nothing runs on page open but one read.
 const CHANNELS_PAGE_SIZE = 100;
 const CHANNELS_POLICIES = [['discover', 'Искать новые'], ['known_only', 'Только известные'], ['deny_all', 'Не сканировать']];
-const CHANNELS_UNKNOWN = ['network', 'readback_failed', 'storage_unavailable'];
+// A write's outcome is unknown when no answer arrived or it cannot be read: a platform 5xx (a resource limit, a timeout) can follow a committed batch.
+const CHANNELS_UNKNOWN = ['network', 'unreadable', 'readback_failed', 'storage_unavailable'];
+const channelsUnknown = result => CHANNELS_UNKNOWN.includes(result.error) || (result.status >= 500 && result.error !== 'channel_authority_unavailable');
+const CHANNELS_NOT_SEEN = 'Ответа не было, и изменения в базе не видно.';
+const CHANNELS_STILL_UNKNOWN = 'Неизвестно, сохранилось ли. Обнови страницу, прежде чем повторять.';
 const CHANNELS_ERROR_TEXT = {
   stale_revision: 'Пока ты смотрел, каналы изменились. Список обновлён, повтори.',
   channel_authority_unavailable: 'Каналы сейчас недоступны. Ничего не изменено.',
@@ -15,7 +19,7 @@ const CHANNELS_ERROR_TEXT = {
   body_too_large: 'Плейлист слишком большой. Ничего не записано.',
 };
 const channelsState = {data: null, items: [], ids: [], policy: '', unlisted: false, selected: new Set(), open: null, bulk: null, busy: false, load: 0,
-  parsed: null, submission: null, sourceSha: null, importRequestId: null, preview: null};
+  view: 0, pending: true, parsed: null, submission: null, sourceSha: null, importRequestId: null, preview: null};
 const channelsEl = selector => document.querySelector(selector);
 function channelsEscape(value) {
   return String(value ?? '').replace(/[&<>"']/g, char => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[char]));
@@ -91,8 +95,8 @@ function channelsRenderSelection() {
   const all = channelsEl('#channels-all');
   all.checked = total > 0 && size === total;
   all.indeterminate = size > 0 && size < total;
-  all.disabled = !total;
-  channelsEl('#channels-count').textContent = total ? (size ? `Выбрано ${size} из ${total}` : `Выбрать все · ${total}`) : 'Ничего не найдено';
+  all.disabled = !total || channelsState.pending;
+  channelsEl('#channels-count').textContent = channelsState.pending ? 'Обновляю список…' : total ? (size ? `Выбрано ${size} из ${total}` : `Выбрать все · ${total}`) : 'Ничего не найдено';
   channelsRenderBulk();
 }
 function channelsRenderBulk() {
@@ -117,7 +121,7 @@ async function channelsLoad({append = false, keep = 0} = {}) {
   const want = append ? items.length + CHANNELS_PAGE_SIZE : Math.max(keep, CHANNELS_PAGE_SIZE);
   let result;
   do {
-    result = await getChannels({...filters, offset: items.length, limit: Math.min(want - items.length, 200), ids: 1});
+    result = await getChannels({...filters, offset: items.length, limit: want - items.length, ids: 1});
     if (turn !== channelsState.load) return false;
     if (!result.ok || !result.body.available) break;
     items = items.concat(result.body.channels);
@@ -132,6 +136,7 @@ async function channelsLoad({append = false, keep = 0} = {}) {
   // A selection names channels of one revision and one filter: anything else drops it.
   const sameList = channelsState.data && channelsState.data.revision === result.body.revision;
   if (!sameList) channelsState.bulk = null;
+  channelsState.pending = false;
   channelsState.data = result.body;
   channelsState.items = items;
   channelsState.ids = result.body.ids || [];
@@ -143,10 +148,19 @@ async function channelsLoad({append = false, keep = 0} = {}) {
   channelsRenderItems();
   return true;
 }
-function channelsRefilter() {
+// The filter is changing: the ids on the page belong to the previous one, so nothing can be selected or previewed until the new list arrives.
+function channelsInvalidate() {
+  channelsState.load++;
+  channelsState.view++;
+  channelsState.pending = true;
+  channelsState.ids = [];
   channelsState.selected.clear();
   channelsState.bulk = null;
   channelsState.open = null;
+  if (channelsState.data) channelsRenderItems();
+}
+function channelsRefilter() {
+  channelsInvalidate();
   channelsLoad({});
 }
 
@@ -156,55 +170,78 @@ async function channelsSave(channelId, kind, value) {
   const row = channelsState.items.find(item => item.channelId === channelId);
   const fields = {channelId, expectedRevision: channelsState.data.revision, requestId: channelsRequestId()};
   channelsState.busy = true;
-  // The stored note of this decision is sent back, so a change on this page does not erase it.
-  const result = kind === 'policy'
-    ? await saveChannelOverride({...fields, policy: value || null, note: value ? row.overrideNote : null})
-    : await saveChannelCategory({...fields, categoryKey: value || null, note: value ? row.ownerCategoryNote : null});
-  channelsState.busy = false;
-  if (result.ok) channelsMessage(`${result.body.changed ? 'Сохранено' : 'Уже так'}. ${channelsSavedClause()}`, false);
-  else channelsMessage(channelsErrorText(result), true);
-  await channelsLoad({keep: channelsState.items.length});
+  try {
+    // The stored note of this decision is sent back, so a change on this page does not erase it.
+    const result = kind === 'policy'
+      ? await saveChannelOverride({...fields, policy: value || null, note: value ? row.overrideNote : null})
+      : await saveChannelCategory({...fields, categoryKey: value || null, note: value ? row.ownerCategoryNote : null});
+    if (result.ok) channelsMessage(`${result.body.changed ? 'Сохранено' : 'Уже так'}. ${channelsSavedClause()}`, false);
+    else if (channelsUnknown(result)) await channelsReadBackOne(channelId, kind, value);
+    else channelsMessage(channelsErrorText(result), true);
+    await channelsLoad({keep: channelsState.items.length});
+  } finally {
+    channelsState.busy = false;
+  }
+}
+async function channelsReadBackOne(channelId, kind, value) {
+  const check = await getChannels({q: channelId, limit: 4000, ids: 1});
+  const now = check.ok && check.body.available ? check.body.channels.find(item => item.channelId === channelId) : null;
+  if (!now) return channelsMessage(CHANNELS_STILL_UNKNOWN, true);
+  const stored = kind === 'policy' ? now.overridePolicy : now.ownerCategory && now.ownerCategory.key;
+  if ((stored || '') === value) channelsMessage(`Сохранено. ${channelsSavedClause()}`, false);
+  else channelsMessage(`${CHANNELS_NOT_SEEN} Можно повторить.`, true);
 }
 
 // ---- several channels ---------------------------------------------------------------------------------------------------------------------------
 async function channelsBulkPreview(policy) {
   if (channelsState.busy || !channelsState.selected.size) return;
   channelsState.busy = true;
-  const channelIds = [...channelsState.selected];
-  const result = await previewChannelBulk({channelIds, policy: policy || null});
-  channelsState.busy = false;
-  if (!result.ok) {channelsMessage(result.error === 'network' ? 'Нет ответа сервера. Ничего не изменено.' : channelsErrorText(result), true); return;}
-  channelsMessage('', false);
-  if (result.body.revision !== channelsState.data.revision) await channelsLoad({keep: channelsState.items.length});
-  channelsState.bulk = {channelIds, policy: policy || null, revision: result.body.revision, preview: result.body.preview, requestId: channelsRequestId()};
-  channelsRenderSelection();
+  const channelIds = [...channelsState.selected], view = channelsState.view;
+  try {
+    const result = await previewChannelBulk({channelIds, policy: policy || null});
+    // The filter changed meanwhile: this answer is about channels that are no longer selected.
+    if (view !== channelsState.view) return;
+    if (!result.ok) {channelsMessage(result.error === 'network' ? 'Нет ответа сервера. Ничего не изменено.' : channelsErrorText(result), true); return;}
+    channelsMessage('', false);
+    if (result.body.revision !== channelsState.data.revision) await channelsLoad({keep: channelsState.items.length});
+    if (view !== channelsState.view) return;
+    channelsState.bulk = {channelIds, policy: policy || null, revision: result.body.revision, preview: result.body.preview, requestId: channelsRequestId()};
+    channelsRenderSelection();
+  } finally {
+    channelsState.busy = false;
+  }
 }
 async function channelsBulkApply(button) {
   const bulk = channelsState.bulk;
   if (channelsState.busy || !bulk) return;
   channelsState.busy = true;
   button.disabled = true;
-  const result = await saveChannelBulk({channelIds: bulk.channelIds, policy: bulk.policy, expectedRevision: bulk.revision, requestId: bulk.requestId});
-  let text, failed = false;
-  if (result.ok) {
-    text = `${result.body.written ? 'Сохранено' : 'Уже так'}: ${channelsCountText(bulk.channelIds.length)}. ${channelsSavedClause()}`;
-    channelsState.selected.clear();
-  } else if (CHANNELS_UNKNOWN.includes(result.error)) {
-    // The outcome is unknown: ask the store what is left to change instead of guessing.
-    const check = await previewChannelBulk({channelIds: bulk.channelIds, policy: bulk.policy});
-    failed = !check.ok || check.body.preview.writes > 0;
-    if (!check.ok) text = 'Неизвестно, сохранилось ли. Обнови страницу, прежде чем повторять.';
-    else if (check.body.preview.writes) text = 'Ответа не было, и изменения в базе не видно. Выбор сохранён, можно повторить.';
-    else {text = `Сохранено: ${channelsCountText(bulk.channelIds.length)}. ${channelsSavedClause()}`; channelsState.selected.clear();}
-  } else {
-    text = channelsErrorText(result);
-    failed = true;
+  const view = channelsState.view;
+  try {
+    const result = await saveChannelBulk({channelIds: bulk.channelIds, policy: bulk.policy, expectedRevision: bulk.revision, requestId: bulk.requestId});
+    let text, failed = false, done = false;
+    if (result.ok) {
+      text = `${result.body.written ? 'Сохранено' : 'Уже так'}: ${channelsCountText(bulk.channelIds.length)}. ${channelsSavedClause()}`;
+      done = true;
+    } else if (channelsUnknown(result)) {
+      // The outcome is unknown: ask the store what is left to change instead of guessing.
+      const check = await previewChannelBulk({channelIds: bulk.channelIds, policy: bulk.policy});
+      failed = !check.ok || check.body.preview.writes > 0;
+      if (!check.ok) text = CHANNELS_STILL_UNKNOWN;
+      else if (check.body.preview.writes) text = `${CHANNELS_NOT_SEEN} ${view === channelsState.view ? 'Выбор сохранён, можно повторить.' : 'Можно повторить.'}`;
+      else {text = `Сохранено: ${channelsCountText(bulk.channelIds.length)}. ${channelsSavedClause()}`; done = true;}
+    } else {
+      text = channelsErrorText(result);
+      failed = true;
+    }
+    if (done && view === channelsState.view) channelsState.selected.clear();
+    channelsState.bulk = null;
+    channelsMessage(text, failed);
+    await channelsLoad({keep: channelsState.items.length});
+    channelsRenderSelection();
+  } finally {
+    channelsState.busy = false;
   }
-  channelsState.busy = false;
-  channelsState.bulk = null;
-  channelsMessage(text, failed);
-  await channelsLoad({keep: channelsState.items.length});
-  channelsRenderSelection();
 }
 
 // ---- playlist -----------------------------------------------------------------------------------------------------------------------------------
@@ -271,9 +308,13 @@ async function channelsFile(file) {
 async function channelsPreview() {
   if (channelsState.busy) return;
   channelsState.busy = true;
-  channelsState.submission = channelsSubmission();
-  const result = await previewChannelImport(channelsState.submission);
-  channelsState.busy = false;
+  let result;
+  try {
+    channelsState.submission = channelsSubmission();
+    result = await previewChannelImport(channelsState.submission);
+  } finally {
+    channelsState.busy = false;
+  }
   if (!result.ok) {channelsMessage(result.error === 'network' ? 'Нет ответа сервера. Ничего не изменено.' : channelsErrorText(result), true); return;}
   channelsMessage('', false);
   channelsState.preview = result.body;
@@ -284,16 +325,27 @@ async function channelsCommit(button) {
   if (channelsState.busy || !channelsState.preview) return;
   channelsState.busy = true;
   button.disabled = true;
-  const result = await commitChannelImport(channelsState.submission, {sourceSha256: channelsState.sourceSha, expectedRevision: channelsState.preview.revision, requestId: channelsState.importRequestId});
-  channelsState.busy = false;
-  if (!result.ok) {
-    channelsMessage(channelsErrorText(result), true);
+  try {
+    const result = await commitChannelImport(channelsState.submission, {sourceSha256: channelsState.sourceSha, expectedRevision: channelsState.preview.revision, requestId: channelsState.importRequestId});
+    if (result.ok) return channelsImported(result.body.idempotent ? 'Этот плейлист уже загружен' : 'Плейлист загружен');
     button.disabled = false;
+    if (channelsUnknown(result)) {
+      // Ask the store whether it now holds exactly this playlist.
+      const check = await previewChannelImport(channelsState.submission);
+      if (check.ok && check.body.unchanged) return channelsImported('Плейлист загружен');
+      if (check.ok) {channelsState.preview = check.body; channelsRenderPreview(check.body);}
+      channelsMessage(check.ok ? `${CHANNELS_NOT_SEEN} Можно повторить.` : CHANNELS_STILL_UNKNOWN, true);
+      await channelsLoad({});
+      return;
+    }
+    channelsMessage(channelsErrorText(result), true);
     if (result.error === 'stale_revision') {channelsState.preview = null; await channelsLoad({}); channelsRenderParsed();}
-    else if (CHANNELS_UNKNOWN.includes(result.error)) await channelsLoad({});
-    return;
+  } finally {
+    channelsState.busy = false;
   }
-  channelsMessage(`${result.body.idempotent ? 'Этот плейлист уже загружен' : 'Плейлист загружен'}. ${channelsSavedClause()}`, false);
+}
+function channelsImported(text) {
+  channelsMessage(`${text}. ${channelsSavedClause()}`, false);
   channelsState.parsed = null; channelsState.preview = null; channelsState.importRequestId = null;
   channelsEl('#channels-file').value = '';
   channelsRenderParsed();
@@ -308,16 +360,16 @@ function channelsImportToggle(open) {
 function channelsInit() {
   let typing = null;
   channelsEl('#channels-filters').addEventListener('submit', event => {event.preventDefault(); clearTimeout(typing); channelsRefilter();});
-  channelsEl('#channels-q').addEventListener('input', () => {clearTimeout(typing); typing = setTimeout(channelsRefilter, 250);});
+  channelsEl('#channels-q').addEventListener('input', () => {clearTimeout(typing); channelsInvalidate(); typing = setTimeout(channelsRefilter, 250);});
   channelsEl('#channels-category').addEventListener('change', channelsRefilter);
   channelsEl('#channels-policy').addEventListener('click', event => {
     const button = event.target.closest('[data-policy]');
     if (button) {channelsState.policy = button.dataset.policy; channelsRefilter();}
   });
   channelsEl('#channels-unlisted').addEventListener('click', () => {channelsState.unlisted = !channelsState.unlisted; channelsRefilter();});
-  channelsEl('#channels-more').addEventListener('click', () => channelsLoad({append: true}));
+  channelsEl('#channels-more').addEventListener('click', () => {if (!channelsState.pending) channelsLoad({append: true});});
   channelsEl('#channels-all').addEventListener('change', event => {
-    if (channelsState.busy) return channelsRenderSelection();
+    if (channelsState.busy || channelsState.pending) return channelsRenderSelection();
     channelsState.selected = new Set(event.target.checked ? channelsState.ids : []);
     channelsState.bulk = null;
     channelsRenderItems();
@@ -326,7 +378,7 @@ function channelsInit() {
     const item = event.target.closest('.ch-item');
     if (event.target.matches('[data-field=category]')) return channelsSave(item.dataset.channel, 'category', event.target.value);
     if (!event.target.matches('[data-select]')) return;
-    if (channelsState.busy) {event.target.checked = !event.target.checked; return;}
+    if (channelsState.busy || channelsState.pending) {event.target.checked = !event.target.checked; return;}
     channelsState.selected[event.target.checked ? 'add' : 'delete'](item.dataset.channel);
     channelsState.bulk = null;
     channelsRenderSelection();

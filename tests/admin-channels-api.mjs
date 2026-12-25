@@ -167,6 +167,9 @@ const batchesOf = db => db.calls.batches;
   const list = await call(env, '');
   assert.deepEqual([list.body.available, list.body.revision, list.body.importRevision, list.body.totals.channels, list.body.totals.byPolicy], [true, 1, 1, 3, {deny_all: 2, discover: 1, known_only: 0}]);
   assert.equal(list.body.presence.available, true);
+  // the page's read (`ids=1`) may take every row at once and reads no show presence
+  const whole = await call(env, '?ids=1&limit=4000');
+  assert.deepEqual([whole.body.page.limit, whole.body.ids.length, whole.body.presence.available], [4000, 3, false]);
   // published FILM-show presence: a channel with one published Film show reports it; a channel without one reports null (not "absent from the EPG")
   sqlite(file, "PRAGMA foreign_keys=OFF; UPDATE published_epg_authority SET programme_run_id='run-1' WHERE id=1; INSERT INTO published_epg_show (programme_run_id,film_id,channel_id,start_ms) VALUES ('run-1','f1','ch001',1700000000000);");
   const withShow = Object.fromEntries((await call(env, '')).body.channels.map(c => [c.channelId, c]));

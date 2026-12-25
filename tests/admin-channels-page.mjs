@@ -2,6 +2,7 @@
 // the client, sends only normalized entries, never touches EPG / Discovery / TMDB / R2, and writes only after an explicit confirmation.
 import fs from 'node:fs';
 import assert from 'node:assert/strict';
+import vm from 'node:vm';
 import {spawnSync} from 'node:child_process';
 import {bundleAdmin} from '../src/admin/bundle.js';
 import {scoped} from '../scripts/bundle-scope.mjs';
@@ -57,10 +58,101 @@ assert.doesNotMatch(page, /missingId|orphan\b.*warn|Предупреждения
 // A change on this page sends the stored note of that decision back, so it is not erased.
 assert.match(page, /note: value \? row\.overrideNote : null/);
 assert.match(page, /note: value \? row\.ownerCategoryNote : null/);
-// Nothing starts on open but the one read.
-assert.equal((page.match(/\bgetChannels\(/g) || []).length, 1);
+// Two reads in the page: the list, and the read back of one channel after a save whose answer was lost.
+assert.equal((page.match(/\bgetChannels\(/g) || []).length, 2);
 assert.match(page, /channelsInit\(\);\s*$/);
 assert.match(css, /\.ch-groups label\{grid-template-columns:minmax\(0,1fr\)\}/, 'a mobile layout exists');
+
+// Behaviour: the served script against a fake DOM and a fake API. A write whose answer is a platform 5xx or an unreadable 2xx is UNKNOWN: it is read back,
+// «Ничего не изменено» is never claimed and the page never stays busy.
+{
+ const store = {revision: 1, policy: {a: null, b: null}, category: {a: null, b: null}, plan: 'old'};
+ let fault = null, checkBroken = false, hold = null;
+ const json = body => new Response(JSON.stringify(body), {status: 200});
+ const row = id => ({channelId: id, name: id, listed: true, category: null, ownerCategory: store.category[id] ? {key: store.category[id], name: 'K'} : null, overridePolicy: store.policy[id], overrideNote: null, ownerCategoryNote: null, effective: {policy: store.policy[id] || 'known_only'}});
+ const commit = (path, body) => {
+  store.revision += 1;
+  if (path === '/override') store.policy[body.channelId] = body.policy;
+  if (path === '/category') store.category[body.channelId] = body.categoryKey;
+  if (path === '/bulk') for (const id of body.channelIds) store.policy[id] = body.policy;
+  if (path === '/import') store.plan = 'new';
+ };
+ const fetch = async (url, init) => {
+  const [path, query] = url.replace('/api/admin/channels', '').split('?');
+  if (init.method !== 'POST') {
+   const q = new URLSearchParams(query).get('q');
+   const channels = ['a', 'b'].filter(id => !q || id === q).map(row);
+   return json({available: true, revision: store.revision, channels, ids: channels.map(c => c.channelId), categories: [], totals: {channels: 2, unlisted: 0, byPolicy: {}}, page: {next: null}, activation: {state: 'active'}});
+  }
+  const body = JSON.parse(init.body);
+  if (path === '/bulk-preview') {
+   if (hold) await hold;
+   if (checkBroken) return new Response('<html>', {status: 200});
+   return json({revision: store.revision, preview: {selected: body.channelIds.length, writes: body.channelIds.filter(id => store.policy[id] !== body.policy).length, changes: 1, pinned: 0}});
+  }
+  if (path === '/preview') return checkBroken ? new Response('error code: 1102', {status: 503}) : json({revision: store.revision, unchanged: store.plan === 'new', preview: {totals: {}, items: {}, categories: {added: [], policyChanged: [], removed: []}}});
+  if (fault.commits) commit(path, body);
+  return new Response(fault.body, {status: fault.status});
+ };
+ const nodes = new Map();
+ const node = selector => {
+  if (!nodes.has(selector)) nodes.set(selector, {value: '', innerHTML: '', textContent: '', options: [], on: {}, addEventListener(type, fn) {this.on[type] = fn;}, setAttribute() {}, focus() {}});
+  return nodes.get(selector);
+ };
+ const context = vm.createContext({document: {querySelector: node}, fetch, crypto, TextEncoder, URLSearchParams, setTimeout, clearTimeout});
+ vm.runInContext(bundle, context);
+ const run = code => vm.runInContext(code, context);
+ const settle = () => new Promise(resolve => setTimeout(resolve, 10));
+ const message = () => node('#channels-message').textContent;
+ const done = expected => {
+  assert.match(message(), expected);
+  assert.doesNotMatch(message(), /Ничего не изменено|Не получилось/);
+  assert.equal(run('channelsState.busy'), false, 'the page is usable again');
+ };
+ await settle();
+ const faults = [{status: 503, body: 'error code: 1102'}, {status: 500, body: '{"oops":1}'}, {status: 524, body: ''}, {status: 200, body: '<html>'}];
+ for (const answer of faults) for (const commits of [true, false]) {
+  const seen = commits ? /^(Сохранено|Плейлист загружен)/ : /изменения в базе не видно/;
+  fault = {...answer, commits};
+  for (const [kind, value] of [['policy', 'deny_all'], ['category', 'kino']]) {
+   store.policy.a = null; store.category.a = null;
+   await run(`channelsSave('a', '${kind}', '${value}')`);
+   done(seen);
+  }
+  store.policy.a = store.policy.b = null;
+  await run("channelsState.selected = new Set(['a', 'b']); channelsBulkPreview('discover')");
+  await run('channelsBulkApply({})');
+  done(seen);
+  store.plan = 'old';
+  await run(`channelsState.submission = {groups: [], entries: []}; channelsState.preview = {revision: ${store.revision}}; channelsCommit({})`);
+  await settle();
+  done(seen);
+ }
+ // The read back fails too: say that nobody knows.
+ fault = {status: 503, body: '', commits: true};
+ store.policy.a = store.policy.b = null;
+ await run("channelsState.selected = new Set(['a', 'b']); channelsBulkPreview('discover')");
+ checkBroken = true;
+ await run('channelsBulkApply({})');
+ done(/^Неизвестно, сохранилось ли/);
+ store.plan = 'old';
+ await run('channelsState.preview = {revision: 1}; channelsCommit({})');
+ done(/^Неизвестно, сохранилось ли/);
+ checkBroken = false;
+ // While a new filter is loading (or still being typed), nothing of the old list can be selected.
+ node('#channels-q').on.input();
+ node('#channels-all').on.change({target: {checked: true}});
+ assert.equal(run('channelsState.selected.size'), 0, 'select all names no channel of the previous filter');
+ await new Promise(resolve => setTimeout(resolve, 300));
+ node('#channels-all').on.change({target: {checked: true}});
+ assert.equal(run('channelsState.selected.size'), 2);
+ // A preview still in flight when the filter changes is dropped.
+ let release; hold = new Promise(resolve => {release = resolve;});
+ const late = run("channelsBulkPreview('deny_all')");
+ run('channelsRefilter()'); release(); await late; await settle();
+ assert.equal(run('channelsState.bulk'), null);
+ assert.equal(run('channelsState.busy'), false);
+}
 
 // The served page is the one built from these files.
 const WB=workerBundle();
