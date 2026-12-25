@@ -453,6 +453,8 @@ html:not(.film-screen):not(.events-screen) .workspace.is-catalog .results>:not(#
 .event-kind{font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase}
 .activity-event .event-head time{display:inline;margin:0;white-space:nowrap}
 .event-head .event-status{margin:0 0 0 auto;white-space:nowrap}
+/* The compact feed shows the result as its icon alone; the word stays for screen readers and as the tooltip. /events keeps both. */
+html:not(.events-screen) .event-head .event-status{position:relative;gap:0;padding:0;border:0}html:not(.events-screen) .event-status-label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 .activity-event .event-title{font-weight:600;margin:3px 0 0}
 .activity-event .event-line{color:var(--muted);font-size:13px;margin:2px 0 0}
 .activity-event .event-group-title{color:var(--muted);font-size:13px;margin:10px 0 0}

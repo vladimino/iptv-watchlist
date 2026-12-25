@@ -1022,7 +1022,7 @@ function eventMatchesResult(event,id){
 function eventMatchesFilters(event,typeId,resultId){return KNOWN_EVENT_TYPES.has(event&&event.type)&&eventMatchesType(event,typeId)&&eventMatchesResult(event,resultId);}
 function eventStatusBadgeHTML(event){
  const status=eventPresentationStatus(event),badge=status&&EVENT_STATUS_BADGES[status];
- return badge?`<span class="event-status event-status-${status}"><span class="event-status-icon" aria-hidden="true">${badge.icon}</span>${badge.label}</span>`:'';
+ return badge?`<span class="event-status event-status-${status}" title="${badge.label}"><span class="event-status-icon" aria-hidden="true">${badge.icon}</span><span class="event-status-label">${badge.label}</span></span>`:'';
 }
 const EVENT_SEARCH_TARGET=10;
 // AIR-595: the one sentence of the EPG-priority pause, for the hourly report and for the notice of an hour whose close the pause refused.

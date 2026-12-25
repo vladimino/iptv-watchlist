@@ -294,13 +294,13 @@ assert.equal(run("withEventResult('/events?result=error&result=warning','success
   for (const name of ['success', 'warning', 'interrupted', 'error']) {
     const badge = run(`eventStatusBadgeHTML(${JSON.stringify(name === 'success' ? {type: 'epg'} : name === 'warning' ? {type: 'discovery', kind: 'report_failed'} : name === 'interrupted' ? {type: 'discovery', status: 'superseded'} : {type: 'catalog_posters', outcome: 'failed'})})`);
     assert.match(badge, new RegExp(`event-status-${name}`));
-    assert.match(badge, /<span class="event-status-icon" aria-hidden="true">.<\/span>(Успех|Предупреждение|Прервано|Ошибка)<\/span>$/);
+    assert.match(badge, /title="(Успех|Предупреждение|Прервано|Ошибка)"><span class="event-status-icon" aria-hidden="true">.<\/span><span class="event-status-label">\1<\/span><\/span>$/);
     assert.match(css, new RegExp(`\\.event-status-${name}\\{--st:#`));
   }
   assert.equal(run("eventStatusBadgeHTML({type:'future_type'})"), '', 'no result, no badge');
   // One header holds the date and the marker, then the title follows on its own line (owner return of AIR-557).
   const head = run("eventHTML({id:'e1',at:'2026-11-20T10:00:00Z',type:'epg',films:1,archive:1,future:1,broadcasts:1})");
-  assert.match(head, /<li class="activity-event" data-event-id="e1"><span class="event-icon"[^>]*><svg.*?<\/svg><\/span><div class="event-main"><div class="event-head"><span class="event-kind"[^>]*>Программа<\/span><time datetime="2026-11-20T10:00:00Z">[^<]*<\/time><span class="event-status event-status-success"><span class="event-status-icon" aria-hidden="true">.<\/span>Успех<\/span><\/div><p class="event-title">/);
+  assert.match(head, /<li class="activity-event" data-event-id="e1"><span class="event-icon"[^>]*><svg.*?<\/svg><\/span><div class="event-main"><div class="event-head"><span class="event-kind"[^>]*>Программа<\/span><time datetime="2026-11-20T10:00:00Z">[^<]*<\/time><span class="event-status event-status-success" title="Успех"><span class="event-status-icon" aria-hidden="true">.<\/span><span class="event-status-label">Успех<\/span><\/span><\/div><p class="event-title">/);
   const quiet = run("eventHTML({id:'e3',at:'2026-11-20T10:00:00Z',type:'future_type'})");
   assert.match(quiet, /<time[^>]*>[^<]*<\/time><\/div>/);
   assert.doesNotMatch(quiet, /event-status/);
@@ -311,6 +311,7 @@ assert.equal(run("withEventResult('/events?result=error&result=warning','success
   // Layout CSS (AIR-1108): one wrapping row with the marker flush right, in the compact feed and on /events.
   assert.match(css, /\.event-head\{display:flex;flex-wrap:wrap;/);
   assert.match(css, /\.event-head \.event-status\{margin:0 0 0 auto;/, 'flush right, also when it wraps');
+  assert.match(css, /html:not\(\.events-screen\) \.event-status-label\{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset\(50%\)\}/, 'the compact feed shows the icon alone and keeps the word for screen readers');
 }
 // AIR-694: the card of a Ratings event interrupted by a lost lease — new honest shape and the already stored fallback shape — has the interrupted badge, the «Прервано» filter and no fictitious zero counters.
 {
