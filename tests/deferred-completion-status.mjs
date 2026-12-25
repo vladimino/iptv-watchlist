@@ -49,7 +49,7 @@ assert.deepEqual({pendingHot:footer.predictions.pendingHot,pendingCold:footer.pr
 assert.notEqual(footer.predictions.nextRetryAt,footer.predictions.nextScheduledRun);
 const painted=body=>{ui.value=body;return JSON.parse(vm.runInContext('JSON.stringify(footerView({state:value,index:value}))',ui));};
 const footerText=painted(footer);
-assert.equal(footerText.cards.find(card=>card.key==='predictions').left,'ждут 1');
+assert.equal(footerText.cards.find(card=>card.key==='predictions').queue,'1');
 assert.deepEqual([footerText.missing,footerText.local,footerText.window],['1','66,6%','66,6%']);
 assert.doesNotMatch(JSON.stringify(footerText),FORBIDDEN);
 assert.doesNotMatch(JSON.stringify(footer),FORBIDDEN);assert.doesNotMatch(JSON.stringify(footer),/Bearer|token/);
@@ -63,5 +63,5 @@ assert.equal(drained.snapshot.coverage.currentPredictionsTotal,3);assert.equal(d
 const drainedHTML=render('eventHTML',plain([...records].find(([key,value])=>key.startsWith('events/items/')&&value.id==='enrichment-'+start.runId)[1]));
 assert.match(drainedHTML,/<p class="event-title">Спрогнозирован/);assert.match(drainedHTML,/<dt>Осталось в очереди<\/dt><dd>hot 0 · cold 0<\/dd>/);assert.doesNotMatch(drainedHTML,/без (актуального )?прогноза|повторной попытки/);
 const drainedFooter=painted(await (await ctx.worker.fetch(new Request('https://site.example/api/enrichment/footer/status'),env)).json());
-assert.equal(drainedFooter.cards.find(card=>card.key==='predictions').left,'очередь пуста');assert.deepEqual([drainedFooter.missing,drainedFooter.local],['0','100%']);
+assert.equal(drainedFooter.cards.find(card=>card.key==='predictions').queue,'пуста');assert.deepEqual([drainedFooter.missing,drainedFooter.local],['0','100%']);
 console.log('Deferred completion status (batch v2): one hot film deferred by retry → eligible_queue_empty with 2/3, queue slices in the Event snapshot and footer, honest v2 Event and footer texts without "processed completely", read-only footer, and a drained queue after the retry passed');

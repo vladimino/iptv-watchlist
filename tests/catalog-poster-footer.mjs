@@ -84,8 +84,8 @@ const cardOf=(sources,file)=>{
 };
 const stateless={id:'posters',role:'source',lastSuccessAt:null,lastFailureAt:null,freshnessAt:null,nextAttemptAt:null,lastWeek:null};
 const expectations=[
- [{state:'healthy',code:'poster_idle',lastSuccessAt:'2026-11-15T03:24:00.000Z',lastWeek:{checked:5,hydrated:0,noPoster:3,pending:0}},'ok',/^$/,'проверено 5 · новых постеров 0 · очередь пуста','15 нояб'],
- [{state:'waiting',code:'poster_retry_scheduled',lastWeek:{pending:4}},'ok',/^$/,'ждут 4',null],
+ [{state:'healthy',code:'poster_idle',lastSuccessAt:'2026-11-15T03:24:00.000Z',lastWeek:{checked:5,hydrated:0,noPoster:3,pending:0}},'ok',/^$/,'проверено 5 · новых 0 · очередь: пуста','15 нояб'],
+ [{state:'waiting',code:'poster_retry_scheduled',lastWeek:{pending:4}},'ok',/^$/,'очередь: 4',null],
  [{state:'degraded',code:'poster_overdue'},'warn',/еженедельная проверка не выполнена вовремя/,'',null],
  [{state:'degraded',code:'poster_stalled'},'warn',/зависла или отчёт не доставлен/,'',null],
  [{state:'degraded',code:'poster_lost'},'warn',/пропали/,'',null],
@@ -95,7 +95,7 @@ const expectations=[
 for(const [source,level,problem,left,last] of expectations){
  const a=cardOf([{...stateless,...source}],appJs),b=cardOf([{...stateless,...source}],unwrapped);
  assert.deepEqual(a,b,'the two footer renderers agree for '+source.code);
- assert.equal(a.level,level,source.code);assert.match(a.problem,problem);assert.equal(a.left,left,source.code);assert.equal(a.last,last,source.code);
+ assert.equal(a.level,level,source.code);assert.match(a.problem,problem);assert.equal([a.extra,a.queue&&'очередь: '+a.queue].filter(Boolean).join(' · '),left,source.code);assert.equal(a.last,last,source.code);
 }
 assert.equal(cardOf([],appJs),null,'an older server without the source draws no card rather than inventing one');
 

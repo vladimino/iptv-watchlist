@@ -76,12 +76,12 @@ The programme page, the film screen and the expanded events screen share one sta
 
 | Behind «Показать детали» | Content |
 | --- | --- |
-| Автоматизации | Eight cards with the icons and colours of the events feed: Прогнозы, Watchlist, Оценки, Программа, Находки, Каталог, Метаданные (Catalog Enrichment, Person enrichment and metadata, the worst of them), Постеры. Each has a short description, a badge, «был», «будет» and the queue remainder |
+| Автоматизации | Eight cards with the icons and colours of the events feed: Прогнозы, Watchlist, Оценки, Программа, Находки, Каталог, Метаданные (Catalog Enrichment, Person enrichment and metadata, the worst of them), Постеры. Each has a short description, a badge, «последнее», «следующее» and, where a number was read, «очередь: …» (for «Находки»: titles ready to be looked up now, read with the details; for «Метаданные»: Person work rows, shown as tasks, never as people; Film work is not counted) |
 | Очереди · Фильмы из «Находок» | названий известно, распознано, в очереди сейчас, ждут повторной попытки, неоднозначные, не найдены после 5 попыток, не фильмы отсеяны, shown only for counts that were read |
 
 The link «Здоровье данных» opens `/admin/health`. **No number means no row:** a value that was not read, or has no source, is not drawn. There is no next start for «Прогнозы» (the Worker does not observe the external Scheduled Tasks), and there is no row «дозаполняются». The 60-second refresh reads only the `state` and `index` parts; the `recognition` part (the Discovery ledger) is read when the details are opened and with each refresh while they stay open.
 
-**Recognition read on demand ([ADR 0302](../adr/0302-footer-reads-recognition-on-demand-and-shows-paused-states.md), Proposed).** The footer adds no counting pass. It shows no Person counts: the only cheap read of the Person backlog is capped and counts work rows, not people. A queue block without rows is hidden.
+**Recognition read on demand ([ADR 0302](../adr/0302-footer-reads-recognition-on-demand-and-shows-paused-states.md), Proposed).** The footer adds no counting pass. It shows no counts of people: the Person backlog counts work rows and appears only on the «Метаданные» card as tasks. A queue block without rows is hidden.
 
 **States.** A paused or switched-off automation, a stopped Catalog Enrichment run, and a Producer that is lagging or has open coverage are shown as such, never as working, and no queue is called empty for them.
 

@@ -63,7 +63,7 @@ vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+app.replac
 // The «Метаданные» card drawn from the Person source alone, and the whole set of cards as the page paints it.
 const view=body=>{ui.payload=body;return JSON.parse(vm.runInContext('JSON.stringify(footerView({state:payload,index:payload}))',ui));};
 const own=body=>view({...body,integrations:{...body.integrations,sources:body.integrations.sources.filter(item=>item.id==='person_enrichment')}}).cards[0];
-const row=body=>{const card=own(body);return [card.problem,card.left].filter(Boolean).join(' · ').replace(/[\u00a0\u202f]/g,' ');};
+const row=body=>{const card=own(body);return card.problem.replace(/[\u00a0\u202f]/g,' ');};
 const painted=body=>{ui.payload=body;return vm.runInContext('footerView({state:payload,index:payload,recognition:payload}).cards.map(footerCard).join("")',ui);};
 async function adminRender(body){
  const nodes=new Map(),node=()=>({textContent:'',hidden:false,open:false,dataset:{},classList:{remove(){},add(){}},addEventListener(){}});
@@ -240,3 +240,11 @@ assert.match(buildSource,/scopedImports\('src\/person-enrichment-status\.js','Pe
 }
 
 console.log('Footer person enrichment: every state on the real schema, calm production default, typed unknown, separate names and portraits, honest Film wait, tick progress input, zero-write and bounded reads, programme and admin rendering passed');
+
+// ---- AIR-1152: the «Метаданные» queue reads the drain's measurement from a bounded tick window; no tick with one means no field.
+{const file=world({rows:[]});const t=setup(file);
+ assert.equal((await t.footer()).body.personBacklog??null,null);
+ exec(file,`INSERT INTO catalog_enrichment_tick (tick_id,state,started_at,finished_at,counts_json) VALUES ('ce-measured','finished','${iso(T0)}','${iso(T0)}','{"personBacklog":936371}')`);
+ const {body}=await t.footer();
+ assert.deepEqual(body.personBacklog,{count:936371,at:iso(T0)});}
+console.log('Footer person backlog measurement: bounded read, absent without a measurement passed');

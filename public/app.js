@@ -3648,13 +3648,15 @@ const FOOTER_AUTOMATIONS=[
  {key:'predictions',name:'Прогнозы',ids:['predictions'],color:'#f0a9c8',icon:'<path d="M12 3l2 6.5 6.5 2.5-6.5 2.5L12 21l-2-6.5L3.5 12 10 9.5z"/>',text:'прогнозные оценки фильмов'},
  {key:'watchlist',name:'Watchlist',ids:['letterboxd_watchlist'],color:'#abc7e0',icon:'<path d="M6 4h12v16l-6-4-6 4z"/>',text:'список из Letterboxd'},
  {key:'ratings',name:'Оценки',ids:['letterboxd_ratings'],color:'#f2d06b',icon:'<path d="M12 3.5l2.6 5.4 5.9.8-4.3 4.1 1 5.9L12 17l-5.2 2.7 1-5.9-4.3-4.1 5.9-.8z"/>',text:'оценки и просмотры из Letterboxd'},
- {key:'epg',name:'Программа',ids:['epg'],color:'#c3b4ee',icon:'<path d="M4 7h16v12H4zM8 3l4 4 4-4"/>',text:'телепрограмма, привязка показов к фильмам, русские названия'},
+ {key:'epg',name:'Программа',ids:['epg'],color:'#c3b4ee',icon:'<path d="M4 7h16v12H4zM8 3l4 4 4-4"/>',text:'телепрограмма'},
  {key:'resolver',name:'Находки',ids:['resolver'],color:'#8fd8c4',icon:'<circle cx="11" cy="11" r="6.5"/><path d="M16 16l5 5"/>',text:'распознаёт передачи, не привязанные к фильмам'},
  {key:'producer',name:'Каталог',ids:['canonical_producer'],color:'#b9c7a8',icon:'<path d="M12 4l9 5-9 5-9-5zM3 14l9 5 9-5"/>',text:'переносит программу в карточки фильмов и людей'},
  {key:'metadata',name:'Метаданные',ids:['catalog_enrichment','person_enrichment','metadata'],color:'#a9cfd6',icon:'<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/>',text:'дозаполняет фильмы, локализация и портреты'},
  {key:'posters',name:'Постеры',ids:['posters'],color:'#e8a98c',icon:'<path d="M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4"/>',text:'ищет новые постеры'}];
 const FOOTER_BADGE={ok:['✓','Работает'],warn:['!','Внимание'],fail:['✕','Сбой'],off:['–','Выключено'],open:['…','Не закрыто']};
 const FOOTER_RANK={ok:0,off:1,open:2,warn:3,fail:4};
+// The drain measures the Person backlog about hourly; an older measurement is not shown.
+const FOOTER_MEASURE_MAX_AGE_MS=3*3600000;
 function footerInt(value){return Number.isInteger(value)&&value>=0?value:null;}
 function footerCount(value){return footerInt(value)===null?'нет данных':value.toLocaleString('ru');}
 function footerPercent(current,total){return footerInt(current)===null||footerInt(total)===null||!total?'нет данных':`${(Math.floor(current/total*1000)/10).toLocaleString('ru',{maximumFractionDigits:1})}%`;}
@@ -3669,21 +3671,34 @@ function footerSourceLevel(source){
  return source.state==='off'||source.code==='person_paused'?'off':'ok';
 }
 function footerProblem(source){return FOOTER_PROBLEM[footerUncovered(source)&&footerSourceLevel(source)==='open'&&source.code!=='producer_lagging'?'producer_open':source.code]||FOOTER_STATE_TEXT[source.state]||'нет данных';}
-// The queue remainder of one automation, only from a number that was read; no number, no line.
-function footerRemainder(key,facts,sources,level,now){
- const count=footerInt,n=value=>value.toLocaleString('ru'),empty=level==='ok'?'очередь пуста':'';
- if(key==='predictions'){const c=facts.index?.coverage||{},total=count(c.confirmedFilmsTotal),current=count(c.currentPredictionsTotal);return total===null||current===null?'':total>current?`ждут ${n(total-current)}`:empty;}
- if(key==='resolver'){const pending=count(facts.recognition?.epgTmdb?.pendingRecognition);return pending===null?'':pending?`ждут ${n(pending)} передач`:empty;}
+// A Russian count with its word: 1 название, 2 названия, 5 названий.
+function footerPlural(n,[one,few,many]){const ten=n%10,hundred=n%100;return `${n.toLocaleString('ru')} ${ten===1&&hundred!==11?one:ten>=2&&ten<=4&&(hundred<12||hundred>14)?few:many}`;}
+// Open Person work rows (tasks, not people). The footer's own bounded read is exact below its cap; above it the drain's last hourly measurement is shown, and without a fresh one «больше N».
+function footerPersonTasks(facts,sources,now){
+ const words=['задача по людям','задачи по людям','задач по людям'],s=sources.person_enrichment,names=footerInt(s?.names?.backlog),portraits=footerInt(s?.portraits?.backlog);
+ if(names===null||portraits===null)return '';
+ if(!s.lowerBound)return footerPlural(names+portraits,words);
+ const measured=facts.state?.personBacklog,count=footerInt(measured?.count),age=now-Date.parse(measured?.at);
+ if(count!==null&&count>=names+portraits&&age<FOOTER_MEASURE_MAX_AGE_MS)return footerPlural(count,words);
+ return `больше ${footerPlural(names+portraits-1,words)}`;
+}
+// What one automation still has to do, only from numbers that were read: `queue` follows «очередь:», `extra` is its other counts. «пуста» only for one that works.
+function footerRemainder(key,facts,sources,level,now,last){
+ const count=footerInt,n=value=>value.toLocaleString('ru'),empty=level==='ok'?'пуста':'',left=(queue,extra='')=>({queue,extra});
+ const waiting=value=>value===null?'':value?n(value):empty;
+ if(key==='predictions'){const c=facts.index?.coverage||{},total=count(c.confirmedFilmsTotal),current=count(c.currentPredictionsTotal);return left(total===null||current===null||current>total?'':waiting(total-current));}
+ if(key==='resolver'){const ready=count(facts.recognition?.epgTmdb?.finds?.ready);return left(ready===null?'':ready?footerPlural(ready,['название','названия','названий']):empty);}
  if(key==='producer'){const s=sources.canonical_producer,total=count(s?.unitCount),done=count(s?.processed),open=count(s?.coverage);
-  if(open>0)return `не закрыто: ${n(open)}`;
-  return total===null||done===null||done>total?'':done<total?`осталось ${n(total-done)} из ${n(total)}`:empty;}
+  if(open>0)return left('',`не закрыто: ${n(open)}`);
+  return left(total===null||done===null||done>total?'':waiting(total-done));}
+ if(key==='metadata')return left(footerPersonTasks(facts,sources,now));
  if(key==='posters'){const s=sources.posters,week=s?.lastWeek||{},parts=[];
   if(count(week.checked)!==null)parts.push(`проверено ${n(week.checked)}`);
-  if(count(week.hydrated)!==null)parts.push(`новых постеров ${n(week.hydrated)}`);
-  const pending=count(week.pending);if(pending)parts.push(`ждут ${n(pending)}`);else if(pending===0&&empty)parts.push(empty);
-  const marked=footerWhen(s?.freshnessAt,now);if(marked)parts.push(`отметка ${marked}`);
-  return parts.join(' · ');}
- return '';
+  if(count(week.hydrated)!==null)parts.push(`новых ${n(week.hydrated)}`);
+  const marked=Date.parse(s?.freshnessAt);
+  if(Number.isFinite(marked)&&madridDay(marked)!==(Number.isFinite(last)?madridDay(last):null))parts.push(`отметка ${footerWhen(s.freshnessAt,now)}`);
+  return left(waiting(count(week.pending)),parts.join(' · '));}
+ return left('');
 }
 // Everything the footer shows, from the parts read so far. Pure: the DOM is painted from this answer alone.
 function footerView(facts,now=Date.now()){
@@ -3704,7 +3719,7 @@ function footerView(facts,now=Date.now()){
   const own=item.ids.map(id=>sources[id]).filter(Boolean);if(!own.length)continue;
   const worst=own.reduce((a,b)=>FOOTER_RANK[footerSourceLevel(b)]>FOOTER_RANK[footerSourceLevel(a)]?b:a),level=footerSourceLevel(worst);
   const last=own.map(s=>Date.parse(s.lastSuccessAt||(s.id==='posters'?s.freshnessAt:null))).filter(Number.isFinite);
-  view.cards.push({...item,level,problem:level==='ok'?'':footerProblem(worst),last:last.length?footerWhen(new Date(Math.max(...last)).toISOString(),now):null,nextAt:schedule[item.key]||null,next:footerWhen(schedule[item.key],now),left:footerRemainder(item.key,facts,sources,level,now)});
+  view.cards.push({...item,level,problem:level==='ok'?'':footerProblem(worst),last:last.length?footerWhen(new Date(Math.max(...last)).toISOString(),now):null,nextAt:schedule[item.key]||null,next:footerWhen(schedule[item.key],now),...footerRemainder(item.key,facts,sources,level,now,last.length?Math.max(...last):NaN)});
  }
  if(view.cards.length){
   const broken=view.cards.filter(card=>card.level!=='ok'),level=broken.reduce((worst,card)=>FOOTER_RANK[card.level]>FOOTER_RANK[worst]?card.level:worst,'ok');
@@ -3723,9 +3738,9 @@ function footerView(facts,now=Date.now()){
 function footerEscape(value){return String(value).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
 function footerBadge(level){const [glyph,label]=FOOTER_BADGE[level];return `<span class="footer-badge is-${level}" role="img" aria-label="${label}">${glyph}</span>`;}
 function footerCard(card){
- const e=footerEscape,times=[card.last?`<span>был <b>${e(card.last)}</b></span>`:'',card.next?`<span>будет <b>${e(card.next)}</b></span>`:''].join('');
- const note=[card.problem?`<span class="footer-problem">${e(card.problem)}</span>`:'',card.left?`<span>${e(card.left)}</span>`:''].filter(Boolean).join(' · ');
- return `<li class="footer-card is-${card.level}" data-automation="${card.key}" style="--c:${card.color}"><span class="footer-tile"><svg aria-hidden="true" viewBox="0 0 24 24">${card.icon}</svg></span><div class="footer-card-body"><span class="footer-card-name">${e(card.name)}</span><span>${e(card.text)}</span>${times?`<span class="footer-times">${times}</span>`:''}${note?`<span>${note}</span>`:''}</div>${footerBadge(card.level)}</li>`;
+ const e=footerEscape,times=(card.last?`<span>последнее <b>${e(card.last)}</b></span>`:'')+(card.next?`<span class="footer-next">следующее <b>${e(card.next)}</b></span>`:'');
+ const body=[`<span>${e(card.text)}</span>`,card.problem?`<span class="footer-problem">${e(card.problem)}</span>`:'',card.extra?`<span>${e(card.extra)}</span>`:'',card.queue?`<span>очередь: <b>${e(card.queue)}</b></span>`:''].join('');
+ return `<li class="footer-card is-${card.level}" data-automation="${card.key}" style="--c:${card.color}"><div class="footer-card-head"><span class="footer-tile"><svg aria-hidden="true" viewBox="0 0 24 24">${card.icon}</svg></span><span class="footer-card-name">${e(card.name)}</span>${footerBadge(card.level)}</div>${body}${times?`<span class="footer-times">${times}</span>`:''}</li>`;
 }
 function footerQueueBlock(title,help,rows){return rows.length?`<section class="footer-box"><h3>${title}</h3><p>${help}</p><dl>${rows.map(row=>`<div${row.tone?` class="is-${row.tone}"`:''}><dt>${footerEscape(row.label)}</dt><dd>${footerEscape(row.value)}</dd></div>`).join('')}</dl></section>`:'';}
 const FOOTER_VALUES=['total','watched','rated','watchlist','missing','local','localNote','window','windowNote','taste'];
