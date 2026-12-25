@@ -63,6 +63,16 @@ A run pins the `manifestHash` and run id it was created under. Every entry point
 
 The check sits at the entry boundary, before any write: `complete` and successor recovery apply it (on each fresh run revision) BEFORE `healRetries` or any run persist, and the same-run `start` replay applies it next to its pin comparison. A pending retry heal under a mismatched pin therefore refuses `manifest_conflict`/`run_pin` with zero writes; restoring the pin restores the heal and the recovery.
 
+## Statement cost (AIR-891)
+
+D1 charges and limits by `rows_read`, so a statement over many Films reads each fact relation once:
+
+- A provider relation may carry a `full` form (one pass over its source) beside the `keyed` one. Statements that visit the whole catalog use `full`; named Films (`inspect`), the recovery driver and the flat Cold partitions keep keyed lookups. The availability pass serves both Hot and earliest start.
+- The content policy relation is one table with a `CASE`; title and synopsis normalization runs only in the branches that need text, behind a `LIMIT -1 OFFSET 0` barrier so SQLite cannot copy the replace chains into every reference.
+- `inspect` reads the named Films only; `diagnostics` compares the stored synopsis digests of predicted Films first and reads facts for the differing ones alone.
+
+A whole-catalog selection page is still proportional to the catalog (the planner orders by computed facts): see the [measured numbers](../../evidence/prediction/air-891-selection-rows-read-2026-12-25.md). `tests/film-prediction-selection-rows-read.mjs` caps them at a tenth of production shape. No migration or index is involved.
+
 ## film.id runtime at the `film_id` route
 
 [`src/film-prediction-runtime.js`](../../../src/film-prediction-runtime.js) composes the planner, the runner and their providers; `src/enrichment.js` routes `prediction_batch_start`, `_manifest`, `_hold`, `_submit`, `_heartbeat` and `_complete` to it when the serving marker says `film_id`. An unreadable marker refuses with `prediction_route_unreadable`; there is no fallback to legacy.
@@ -76,5 +86,5 @@ The check sits at the entry boundary, before any write: `complete` and successor
 - Observation tokens name the authority each selection relation is read from, not its data revision; per-Film input, pointer and basis are re-pinned at commit.
 - The canonical material-change fact compares stored year, runtime, synopsis and genres digests; credits and original title are not compared.
 - A planner verdict of a Film that has no present prediction is `stale` and never a migration.
-- A Film with unknown eligibility (no metadata, or a content policy the stored text cannot decide) is never selected and never blocks a start. When the ready Films do not fill the batch, the selection ends `unknown` (not `exhausted`) and the start still runs them, listing those Films in `unknownEligibility` (at most `size` of them).
+- A Film with unknown eligibility (no metadata, or a content policy the stored text cannot decide) is never selected and never blocks a start. When the ready Films do not fill the batch, the selection ends `unknown` (not `exhausted`) and the start still runs them, listing those Films in `unknownEligibility` (at most `size` of them). The MCP and HTTP `batch_start` answers carry the list as `unknownEligibility` (wire ids) when it is not empty: started (whole, envelope and rejoin), dry run and `idle`.
 - Any other `unknown` selection ending (a failed read, a Film the planner cannot classify) makes the start refuse `selection_unknown`.

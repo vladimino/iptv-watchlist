@@ -4484,10 +4484,12 @@ async function filmManifest(env,runId,taskId){
  return {manifest};
 }
 // The stored manifest of a run in the legacy start shape. An answer that cannot be shown whole (a part that is not readable, or over the manifest budget) is the envelope: every part is read by prediction_batch_manifest.
+// Films left out because their eligibility cannot be decided (at most `size` of them): the caller sees them instead of a silently shorter or empty batch.
+const filmUnknownEligibility=ids=>Array.isArray(ids)&&ids.length?{unknownEligibility:ids.map(filmWireId)}:{};
 async function filmStartAnswer(runtime,manifest,{lease,size,envelope}){
  const part=await filmModelView(runtime),profilePart=await part(manifest,'profile'),contractPart=await part(manifest,'contract'),films=[];
  for(const entry of manifest.films){const film=await part(manifest,'film',entry.filmId);if(film.ok)films.push(film.part.film);}
- const head={status:'running',runId:manifest.runId,protocol:BATCH_PROTOCOL,dryRun:false,lease:{expiresAt:lease.expiresAt,ttlMs:RUNNER_LEASE_TTL,epoch:lease.epoch},limits:batchLimits(),manifestFormat:BATCH_MANIFEST_FORMAT,manifestHash:manifest.manifestHash,manifestSize:size,filmsSelected:manifest.films.length};
+ const head={status:'running',runId:manifest.runId,protocol:BATCH_PROTOCOL,dryRun:false,lease:{expiresAt:lease.expiresAt,ttlMs:RUNNER_LEASE_TTL,epoch:lease.epoch},limits:batchLimits(),manifestFormat:BATCH_MANIFEST_FORMAT,manifestHash:manifest.manifestHash,manifestSize:size,filmsSelected:manifest.films.length,...filmUnknownEligibility(manifest.selection?.unknownEligibility)};
  const answer=batchStartAnswer({...head,films,...(profilePart.ok?{profile:profilePart.part.profile}:{}),...(contractPart.ok?{contract:contractPart.part.contract}:{})});
  const whole=profilePart.ok&&contractPart.ok&&films.length===manifest.films.length&&!envelope&&batchBytes(answer)<=BATCH_RUNNER.maxManifestBytes;
  return json(whole?answer:{...head,kind:'envelope',parts:[{kind:'profile'},{kind:'contract'},...manifest.films.map(entry=>({kind:'film',filmId:filmWireId(entry.filmId)}))]});
@@ -4521,7 +4523,7 @@ async function filmBatchStart(env,body){
  if(dryRun){
   const out=await runner.start({...args,dryRun:true});
   if(!out.ok)return filmRefusalAnswer(out);
-  return json({status:'dry_run',dryRun:true,protocol:BATCH_PROTOCOL,filmsSelected:out.manifest.films.length,films:out.manifest.selectedIds.map(filmId=>({filmId:filmWireId(filmId)})),skipped:out.manifest.skipped.length,ending:out.manifest.ending});
+  return json({status:'dry_run',dryRun:true,protocol:BATCH_PROTOCOL,filmsSelected:out.manifest.films.length,films:out.manifest.selectedIds.map(filmId=>({filmId:filmWireId(filmId)})),skipped:out.manifest.skipped.length,ending:out.manifest.ending,...filmUnknownEligibility(out.manifest.selection?.unknownEligibility)});
  }
  const lease=await runnerLease(env,runId,'acquire',ids.keyHash?ids:null);
  if(lease.status!=='owned')return (ids.keyHash&&await filmRejoin(env,ids,{size:sized.size,envelope}))||json(leaseRefusalAnswer(lease),409);
@@ -4534,7 +4536,7 @@ async function filmBatchStart(env,body){
   const gated=await filmGated(env,{runId,epoch:lease.epoch,requestId:runId},async held=>{
    const out=await runner.start({...args,lease:held});
    if(!out.ok)return filmRefusalAnswer(out,{runId});
-   if(out.status!=='started')return json({status:'idle',reason:out.reason,runId,protocol:BATCH_PROTOCOL,filmsSelected:0,films:[],...scheduledRunFields()});
+   if(out.status!=='started')return json({status:'idle',reason:out.reason,runId,protocol:BATCH_PROTOCOL,filmsSelected:0,films:[],...filmUnknownEligibility(out.unknownEligibility),...scheduledRunFields()});
    started=true;
    return filmStartAnswer(runtime,out.manifest,{lease,size:sized.size,envelope});
   });

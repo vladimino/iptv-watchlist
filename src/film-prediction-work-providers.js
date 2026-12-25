@@ -46,7 +46,9 @@ export function basisProvider(){
  const title=`trim(COALESCE(f.original_title,''),${WHITESPACE})<>''`;
  const signature="(SELECT group_concat(x.token,'|') FROM (SELECT cr.role||':'||cr.person_id AS token FROM film_person_credit cr WHERE cr.film_id=f.id ORDER BY cr.role,cr.ordinal) x)";
  const joins=SCALARS.map(([name])=>`LEFT JOIN film_metadata_field f_${name} ON f_${name}.film_id=f.id AND f_${name}.field='${name}'`).join(' ');
- return relationOf(`SELECT f.id AS film_id, ${BASIS_VERSION} AS basis_version, ${columns.join(', ')}, CASE WHEN ${title} THEN 'present' ELSE 'missing' END AS original_title_state, CASE WHEN ${title} THEN f.original_title END AS original_title, CASE WHEN EXISTS (SELECT 1 FROM film_person_credit c1 WHERE c1.film_id=f.id) THEN 'present' ELSE 'missing' END AS credits_state, ${signature} AS credits_signature, m.people_version AS credits_people_version FROM film f LEFT JOIN film_metadata m ON m.film_id=f.id ${joins}`);
+ const of=from=>`SELECT f.id AS film_id, ${BASIS_VERSION} AS basis_version, ${columns.join(', ')}, CASE WHEN ${title} THEN 'present' ELSE 'missing' END AS original_title_state, CASE WHEN ${title} THEN f.original_title END AS original_title, CASE WHEN EXISTS (SELECT 1 FROM film_person_credit c1 WHERE c1.film_id=f.id) THEN 'present' ELSE 'missing' END AS credits_state, ${signature} AS credits_signature, m.people_version AS credits_people_version FROM ${from} LEFT JOIN film_metadata m ON m.film_id=f.id ${joins}`;
+ // `full`: the stored basis is compared only with a present pointer, so a statement over many Films reads the current basis of the predicted Films and not of the catalog (AIR-891).
+ return Object.freeze({...relationOf(of('film f')),full:relationOf(of("film_prediction_pointer pp CROSS JOIN film f ON f.id=pp.film_id AND pp.state='present'"))});
 }
 
 // When a REFRESH need arose (decision 3), for diagnostics of age only: the earliest of the causes that carry a recorded time: an invalidated current fingerprint, an active recovery cohort, the activation of the

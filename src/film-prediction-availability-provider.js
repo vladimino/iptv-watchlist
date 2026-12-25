@@ -67,8 +67,14 @@ export function availabilityProviders({programmeRunId,nowMs,carryRunId=null,with
  const facts=(last,first,earliest)=>`CASE WHEN ${last}<=${clock.nowMs+LAST_CHANCE_MS-HOT_BACK_MS} THEN 0 ELSE 1 END AS rank, ${last}+${HOT_BACK_MS-clock.nowMs} AS expires_in_ms, CASE WHEN ${first}<${clock.availableBeforeMs} THEN 1 ELSE 0 END AS available, ${earliest} AS earliest_start_ms`;
  const earliest=film=>withStarts?over(film,'MIN(e.start_ms)'):'NULL',ofFilm=window('y.id');
  const current='NOT EXISTS (SELECT 1 FROM film_redirect z WHERE z.from_id=y.id)';
+ // The whole publication in ONE pass: the rows are grouped by the three values validity depends on (stored Film id and the two references), so the survivor walk and the claim probes run once per group and not once per
+ // show (AIR-891: per-row validation and the per-Film keyed form inside a whole-catalog statement read ~1.5M rows a page on production). `sql` of `hot` and `full` of `start` are this pass.
+ const groups=`(SELECT s.canonical_film_id AS canonical_film_id, s.source_tmdb AS source_tmdb, s.source_lid AS source_lid, MIN(s.start_ms) AS earliest_ms, MAX(CASE WHEN ${inWindow('s')} THEN s.start_ms END) AS last_ms, MIN(CASE WHEN ${inWindow('s')} THEN s.start_ms END) AS first_ms FROM ${byRun} WHERE ${counted('s')} AND s.canonical_film_id IS NOT NULL GROUP BY 1,2,3)`;
+ // CAST: an expression column has no affinity, and then SQLite builds no automatic index for the join by film id (a scan of the pass per Film)
+ const groupSurvivor=survivorOf('g0.canonical_film_id');
+ const films=`SELECT CAST(${groupSurvivor} AS TEXT) AS film_id, MIN(g0.earliest_ms) AS earliest_ms, MAX(g0.last_ms) AS last_ms, MIN(g0.first_ms) AS first_ms FROM ${groups} g0 WHERE ${groupSurvivor} IS NOT NULL AND ${validFor('g0',groupSurvivor)} GROUP BY 1`;
  const hot={
-  sql:`SELECT g.film_id AS film_id, ${facts('g.last_ms','g.first_ms',earliest('g.film_id'))} FROM (SELECT ${survivor} AS film_id, MAX(s.start_ms) AS last_ms, MIN(s.start_ms) AS first_ms FROM ${byRun} WHERE ${counted('s')} AND ${inWindow('s')} AND ${survivor} IS NOT NULL AND ${validFor('s',survivor)} GROUP BY 1) g`,binds:[],
+  sql:`SELECT g.film_id AS film_id, ${facts('g.last_ms','g.first_ms',withStarts?'g.earliest_ms':'NULL')} FROM (${films}) g WHERE g.last_ms IS NOT NULL`,binds:[],
   keyed:{sql:`SELECT y.id AS film_id, ${facts(ofFilm('MAX(e.start_ms)'),ofFilm('MIN(e.start_ms)'),earliest('y.id'))} FROM film y WHERE ${current} AND ${ofFilm('MIN(e.start_ms)')} IS NOT NULL`,binds:[]},
  };
  if(!withStarts)return {hot};
@@ -76,7 +82,10 @@ export function availabilityProviders({programmeRunId,nowMs,carryRunId=null,with
  const start={
   sql:`SELECT ${survivor} AS film_id, s.start_ms AS earliest_start_ms FROM ${byRun} WHERE ${counted('s')} AND ${outside('s.start_ms')} AND ${survivor} IS NOT NULL AND ${validFor('s',survivor)} AND NOT EXISTS (${ancestorsOf(survivor)} SELECT 1 FROM anc CROSS JOIN published_epg_show e INDEXED BY published_epg_show_by_film WHERE e.canonical_film_id=anc.id AND ${counted('e')} AND e.start_ms<=s.start_ms AND (e.start_ms<s.start_ms OR e.rowid<s.rowid) AND ${validFor('e',survivor)})`,binds:[],
   keyed:{sql:`SELECT y.id AS film_id, ${earliest('y.id')} AS earliest_start_ms FROM film y WHERE ${current} AND ${outside(earliest('y.id'))}`,binds:[]},
+  full:{sql:`SELECT g.film_id AS film_id, g.earliest_ms AS earliest_start_ms FROM (${films}) g WHERE ${outside('g.earliest_ms')}`,binds:[]},
  };
+ // A statement over many Films needs both relations: one pass carries both. A Film that is not Hot has no rank, and its earliest start is the whole publication's, which is the start relation's row.
+ hot.full={sql:`SELECT g.film_id AS film_id, CASE WHEN g.last_ms IS NULL THEN NULL WHEN g.last_ms<=${clock.nowMs+LAST_CHANCE_MS-HOT_BACK_MS} THEN 0 ELSE 1 END AS rank, g.last_ms+${HOT_BACK_MS-clock.nowMs} AS expires_in_ms, CASE WHEN g.first_ms<${clock.availableBeforeMs} THEN 1 ELSE 0 END AS available, g.earliest_ms AS earliest_start_ms FROM (${films}) g`,binds:[],carriesStarts:true};
  return {hot,start};
 }
 

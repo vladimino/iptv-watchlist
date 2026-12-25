@@ -33,17 +33,17 @@ export function admissionProvider({orderExpr,policy=null,modelInputReady='1',inp
  if(typeof orderExpr!=='string'||!orderExpr.trim())throw new Error('admission_order_expression_required');
  if(policy!==null&&(!policy||typeof policy.sql!=='string'))throw new Error('admission_policy_relation_shape');
  const clock=admissionClockSql({discriminators});
- const ex=EXCLUDED_CLASSES.map(c=>`'${c}'`).join(',');
- const known=[...CLEAR_CLASSES].map(c=>`'${c}'`).join(',');
- // a LEFT JOIN (not a nested scalar subquery) keeps the statement shallow: SQLite's parser stack is small and the planner nests this relation again
- const verdict=policy
-  ?`CASE WHEN p.policy_class IN (${ex}) THEN 0 WHEN p.policy_class IN (${known}) THEN 1 END`
-  :'NULL';
+ // a LEFT JOIN (not a nested scalar subquery) keeps the statement shallow: SQLite's parser stack is small and the planner nests this relation again.
+ // Every mention of the policy class is a copy of the whole policy expression once SQLite flattens the join (AIR-891), so each column names it once: `CASE x WHEN` evaluates x once.
+ const of=(excluded,clear,unknown)=>`CASE p.policy_class ${EXCLUDED_CLASSES.map(c=>`WHEN '${c}' THEN ${excluded}`).join(' ')} ${[...CLEAR_CLASSES].map(c=>`WHEN '${c}' THEN ${clear}`).join(' ')} ELSE ${unknown} END`;
+ const verdict=policy?of(0,1,'NULL'):'NULL',undecided=policy?of(0,0,1):'1';
+ // with no discriminator the clock is NULL for every Film: no join, and no read for it
+ const timed=discriminators.length>0;
  const sql=`SELECT f.id AS film_id, ${orderExpr} AS discovered_ms,
   CASE WHEN NOT (${STRUCTURAL}) THEN 0 ELSE ${verdict} END AS eligible,
-  CASE WHEN (${STRUCTURAL}) AND ${verdict} IS NULL THEN 1 ELSE 0 END AS eligibility_unknown,
-  ${modelInputReady} AS model_input_ready, ${inputAvailableMs} AS input_available_ms, clk.admitted_ms AS admitted_ms FROM film f${policy?` LEFT JOIN (${policy.sql}) p ON p.film_id=f.id`:''} LEFT JOIN (${clock.sql}) clk ON clk.film_id=f.id`;
- return {sql,binds:[...(policy?.binds||[]),...clock.binds]};
+  CASE WHEN (${STRUCTURAL}) THEN ${undecided} ELSE 0 END AS eligibility_unknown,
+  ${modelInputReady} AS model_input_ready, ${inputAvailableMs} AS input_available_ms, ${timed?'clk.admitted_ms':'NULL'} AS admitted_ms FROM film f${policy?` LEFT JOIN (${policy.sql}) p ON p.film_id=f.id`:''}${timed?` LEFT JOIN (${clock.sql}) clk ON clk.film_id=f.id`:''}`;
+ return {sql,binds:[...(policy?.binds||[]),...(timed?clock.binds:[])]};
 }
 
 // POLICY FROM CANONICAL METADATA, exact where the code is decidable in SQL, typed unknown elsewhere (never imitated). Inputs, all stored: `film_metadata.genres_json` (genre NAME strings) and `synopsis`, the presented title (best
@@ -78,23 +78,28 @@ export function canonicalPolicyRelation(){
  const strong=(text,phrases)=>'('+hit("' '||"+text+"||' '",phrases)+' OR instr('+text+",'концертн')>0)";
  const P=PERFORMANCE_PHRASES,O=OVERVIEW_PHRASES;
  const rawT=strong('lt',P),rawS=strong('ls',O),nrmT=strong('tn',P),nrmS=strong('sn',O);
- const sureT='('+rawT+' OR (at AND '+nrmT+'))',sureS='('+rawS+' OR (asy AND '+nrmS+'))';
- const music="CASE WHEN "+sureT+" OR "+sureS+" THEN 'concert' WHEN at AND asy THEN 'clear' END";
- const proven="CASE WHEN "+sureT+" AND "+sureS+" THEN 'concert' WHEN (at AND NOT "+nrmT+") OR (asy AND NOT "+nrmS+") THEN 'clear' END";
- const sql="SELECT film_id, CASE\n"
-  +"  WHEN NOT json_valid(genres_json) OR json_type(genres_json)<>'array' THEN NULL\n"
+ const AT="(at0 AND instr(tn,'  ')=0)",ASY="(asy0 AND instr(sn,'  ')=0)";
+ const sureT='('+rawT+' OR ('+AT+' AND '+nrmT+'))',sureS='('+rawS+' OR ('+ASY+' AND '+nrmS+'))';
+ const music="CASE WHEN "+sureT+" OR "+sureS+" THEN 'concert' WHEN "+AT+" AND "+ASY+" THEN 'clear' END";
+ const proven="CASE WHEN "+sureT+" AND "+sureS+" THEN 'concert' WHEN ("+AT+" AND NOT "+nrmT+") OR ("+ASY+" AND NOT "+nrmS+") THEN 'clear' END";
+ // Planner cost: the relation is one table (`film_metadata`) with a CASE, so SQLite seeks it by film id and never materializes it for a page. The title and synopsis work runs only in the two branches that need text,
+ // as a correlated scalar subquery whose levels carry `LIMIT -1 OFFSET 0`: without that barrier SQLite flattens them and copies every replace chain into every reference (AIR-891: "out of memory" / millions of rows).
+ // `at` / `asy` (the text is ASCII and no run of spaces is left) are written into the decision, not a level of their own: SQLite's parser stack is small and the planner nests this relation again.
+ const text=decision=>"(SELECT "+decision+" FROM (\n"
+  +"   SELECT "+ASCII_OK('ttl')+" AS at0, "+ASCII_OK('syn')+" AS asy0, lower(ttl) AS lt, lower(syn) AS ls, "+collapse(wsChain('t1'))+" AS tn, "+collapse(wsChain('s1'))+" AS sn FROM (\n"
+  +"    SELECT ttl, syn, "+replaceChain('lower(ttl)',PUNCT)+" AS t1, "+replaceChain('lower(syn)',PUNCT)+" AS s1 FROM (\n"
+  +"    SELECT COALESCE(a.synopsis,'') AS syn,\n"
+  +"     COALESCE((SELECT d.value FROM film_dimension d WHERE d.film_id=a.film_id AND d.dimension='localization' AND d.status IN ('provisional','reviewed') AND d.value IS NOT NULL AND d.value<>'' ORDER BY CASE d.status WHEN 'reviewed' THEN 0 ELSE 1 END LIMIT 1),'')\n"
+  +"     ||' '||COALESCE(f.original_title,'')\n"
+  +"     ||' '||COALESCE((SELECT group_concat(x.value,' ') FROM film_alias x INDEXED BY sqlite_autoindex_film_alias_1 WHERE x.film_id=a.film_id),'') AS ttl FROM film f WHERE f.id=a.film_id\n"
+  +"    LIMIT -1 OFFSET 0) a0 LIMIT -1 OFFSET 0) b))";
+ const sql="SELECT a.film_id AS film_id, CASE\n"
+  +"  WHEN NOT json_valid(a.genres_json) OR json_type(a.genres_json)<>'array' THEN NULL\n"
   +"  WHEN EXISTS (SELECT 1 FROM json_each(a.genres_json) j WHERE j.type<>'text' OR j.value NOT IN ("+quoted(ALL_NAMES)+")) THEN NULL\n"
   +"  WHEN "+inList(DOC_NAMES)+" THEN 'documentary'\n"
   +"  WHEN "+inList(FEATURE_NAMES)+" THEN 'clear'\n"
-  +"  WHEN "+inList(MUSIC_NAMES)+" THEN ("+music+")\n"
-  +"  WHEN "+inList(TV_NAMES)+" OR json_array_length(genres_json)=0 THEN ("+proven+")\n"
-  +"  END AS policy_class FROM (\n"
-  +"   SELECT d.*, (at0 AND instr(tn,'  ')=0) AS at, (asy0 AND instr(sn,'  ')=0) AS asy FROM (\n   SELECT c.*, "+ASCII_OK('ttl')+" AS at0, "+ASCII_OK('syn')+" AS asy0, lower(ttl) AS lt, lower(syn) AS ls, "+collapse('t1')+" AS tn, "+collapse('s1')+" AS sn FROM (\n"
-  +"    SELECT b.*, "+wsChain(replaceChain('lower(ttl)',PUNCT))+" AS t1, "+wsChain(replaceChain('lower(syn)',PUNCT))+" AS s1 FROM (\n"
-  +"    SELECT m.film_id AS film_id, m.genres_json AS genres_json, COALESCE(m.synopsis,'') AS syn,\n"
-  +"     COALESCE((SELECT d.value FROM film_dimension d WHERE d.film_id=m.film_id AND d.dimension='localization' AND d.status IN ('provisional','reviewed') AND d.value IS NOT NULL AND d.value<>'' ORDER BY CASE d.status WHEN 'reviewed' THEN 0 ELSE 1 END LIMIT 1),'')\n"
-  +"     ||' '||COALESCE((SELECT f.original_title FROM film f WHERE f.id=m.film_id),'')\n"
-  +"     ||' '||COALESCE((SELECT group_concat(x.value,' ') FROM (SELECT value FROM film_alias WHERE film_id=m.film_id ORDER BY kind,value) x),'') AS ttl\n"
-  +"    FROM film_metadata m) b) c) d) a";
+  +"  WHEN "+inList(MUSIC_NAMES)+" THEN "+text(music)+"\n"
+  +"  WHEN "+inList(TV_NAMES)+" OR json_array_length(a.genres_json)=0 THEN "+text(proven)+"\n"
+  +"  END AS policy_class FROM film_metadata a";
  return {sql,binds:[]};
 }

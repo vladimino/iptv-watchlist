@@ -44,12 +44,16 @@ async function scenario({file,tool}){
  sql(file,"UPDATE published_epg_authority SET mode='d1',cutover='open',programme_run_id='p1',generation=generation+1,finalized_run_id='p1',finalized_at='2026-12-15T10:00:00.000Z' WHERE id=1");
  // a new Film with no stored prediction or fingerprint: the full plan
  sql(file,"INSERT INTO film (id, contract_version, original_title, updated_at) VALUES ('film:9',1,'Film 9','2026-12-15T10:00:00.000Z');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:9','tmdb','9',1,0);INSERT INTO film_metadata (film_id,schema_version,year,runtime,synopsis,genres_json,payload_json,updated_at) VALUES ('film:9',1,2021,95,'A new case.','[\"Drama\"]','{}','2026-12-15T10:00:00.000Z')");
+ // a Film with a genre outside the vocabulary: its content policy is unknown: left out and named
+ sql(file,"INSERT INTO film (id, contract_version, original_title, updated_at) VALUES ('film:8',1,'Film 8','2026-12-15T10:00:00.000Z');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:8','tmdb','8',1,0);INSERT INTO film_metadata (film_id,schema_version,year,runtime,synopsis,genres_json,payload_json,updated_at) VALUES ('film:8',1,2020,100,'A film.','[\"Nonsense\"]','{}','2026-12-15T10:00:00.000Z')");
  const dry=await tool('prediction_batch_start',{taskId:'task00',trigger:'scheduled',dryRun:true});
+ assert.deepEqual(dry.data.unknownEligibility,['film--8'],dry.text);
  assert.equal(dry.data.status,'dry_run',dry.text);assert.equal(sql(file,'SELECT COUNT(*) n FROM prediction_run_manifest')[0].n,0,'a dry run writes nothing');
  const start=await tool('prediction_batch_start',{taskId:'task00',trigger:'scheduled',capacity:{remainingPercent:100}});
  assert.equal(start.isError,false,start.text);
  const {runId,lease:{epoch},films}=start.data,versions=()=>sql(file,'SELECT COUNT(*) n FROM film_prediction_version')[0].n,before=versions();
  assert.equal(start.data.status,'running');
+ assert.deepEqual(start.data.unknownEligibility,['film--8']);
  assert.deepEqual(films.map(film=>[film.filmId,film.plan]).sort(),[['film--1','prediction_only'],['film--2','prediction_only'],['film--9','fingerprint_and_prediction']]);
  assert.ok(start.data.profile&&start.data.contract&&!films[0].inputDigest,'the legacy answer shape');
  const again=await tool('prediction_batch_start',{taskId:'task00',trigger:'scheduled',capacity:{remainingPercent:100}});
@@ -88,5 +92,7 @@ async function scenario({file,tool}){
  const completed=await tool('prediction_complete',{runId,taskId:'task00'});
  assert.equal(completed.isError,false,completed.text);
  assert.equal((await tool('prediction_heartbeat',{runId,taskId:'task00'})).isError,true);
+ const idle=await tool('prediction_batch_start',{taskId:'task15',trigger:'scheduled',capacity:{remainingPercent:100}});
+ assert.equal(idle.data.status,'idle',idle.text);assert.equal(idle.data.reason,'nothing_selectable');assert.deepEqual(idle.data.unknownEligibility,['film--8'],idle.text);
  console.log('film prediction runtime end to end: ok');
 }
