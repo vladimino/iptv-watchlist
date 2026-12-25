@@ -45,7 +45,7 @@ assert.deepEqual([v.total,v.watched,v.missing,v.local],['0','0','0','нет да
 for(const broken of [{},{collection:{state:'unknown',total:5},coverage:{}},{collection:{state:'ok',total:'12',watched:1.5},coverage:{confirmedFilmsTotal:10,currentPredictionsTotal:Number.NaN}}]){
  v=view({index:broken});
  for(const key of ['total','watched','missing','local','window'])assert.equal(v[key],'нет данных',key);
- assert.deepEqual([v.cards.length,v.line,v.finds.length,v.people.length],[0,null,0,0],'nothing read, nothing claimed');
+ assert.deepEqual([v.cards.length,v.line,v.finds.length],[0,null,0],'nothing read, nothing claimed');
 }
 // Problems are named in words, never by code; one broken automation is named, several are listed.
 v=view({index,state:{integrations:{sources:[...healthy.integrations.sources.filter(s=>s.id!=='letterboxd_ratings'),source('letterboxd_ratings',{state:'degraded',code:'ratings_blocked'})]}}});
@@ -57,18 +57,16 @@ assert.doesNotMatch(JSON.stringify(v.line)+v.cards.map(card=>card.problem).join(
 // «Метаданные» reads the worst of its sources, Catalog Enrichment included.
 v=view({state:{integrations:{sources:[source('person_enrichment'),source('catalog_enrichment',{state:'degraded',code:'enrichment_attention'})]}}});
 assert.equal(v.cards[0].problem,'дозаполнение фильмов требует внимания');
-// Queue blocks: only read numbers, a known zero included; the People numbers carry the time they were counted, and old counts are not shown.
-const people={queue:{at:'2026-11-08T12:00:00Z',nameQueued:5,portraitQueued:0},full:{at:'2026-11-07T20:00:00Z',total:247000,russian:null,portraits:6878,absent:0,needsDecision:2}};
-v=view({recognition:{generatedAt:'2026-11-08T13:00:00Z',epgTmdb:{finds:{known:100,recognized:80,ready:0,retry:null,ambiguous:3}},people}});
+// Queue blocks: only read numbers, a known zero included.
+v=view({recognition:{generatedAt:'2026-11-08T13:00:00Z',epgTmdb:{finds:{known:100,recognized:80,ready:0,retry:null,ambiguous:3}}}});
 assert.deepEqual(v.finds.map(row=>[row.label,row.value]),[['Названий известно','100'],['распознано','80'],['в очереди сейчас','0'],['неоднозначные','3']]);
-assert.deepEqual(v.people.map(row=>row.label),['Всего людей','с портретом','имя в очереди','портрет в очереди','нет в источниках','требуют твоего решения']);
-assert.equal(v.peopleAt,'очередь на 13:00 · остальное на 7 нояб 21:00');assert.equal(v.findsAt,'на 14:00');
-v=view({recognition:{people:{queue:{...people.queue,at:'2026-11-08T08:00:00Z'},full:{...people.full,at:'2026-11-06T08:00:00Z'}}}});
-assert.deepEqual([v.people,v.peopleAt],[[],''],'a count older than its limit is not presented as current');
-// The «Метаданные» card takes the same numbers from the same source; a live backlog never overrides a counted zero.
-const metadata=extra=>view({state:{integrations:{sources:[source('person_enrichment',{names:{backlog:5000},portraits:{backlog:5000}})]}},...extra}).cards[0].left;
-assert.equal(metadata({recognition:{people}}),'персоны на 13:00: 5 ждут имя');
-assert.equal(metadata({}),'');
+assert.equal(v.findsAt,'на 14:00');
+// No Person number is exact and cheap to read, so the capped work backlog is shown neither as a card remainder nor as a block.
+v=view({state:{integrations:{sources:[source('person_enrichment',{names:{backlog:5000},portraits:{backlog:5000},lowerBound:true})]}}});
+assert.equal(v.cards[0].left,'');assert.equal('people' in v,false);
+// With nothing working there is no «остальное работает · 0 из N».
+v=view({state:{integrations:{sources:[source('epg',{state:'failed',code:'epg_http'}),source('resolver',{state:'failed',code:'x'})]}}});
+assert.equal(v.line.extra,'');
 // Paused, off and open coverage are never «Работает», and no queue is called empty for them.
 for(const [id,extra,level,problem] of [
  ['catalog_enrichment',{state:'off',code:'enrichment_off'},'off','фильмы: приостановлено'],
@@ -95,6 +93,7 @@ assert.equal(v.cards[0].left,'проверено 5 · новых постеро�
  assert.match(shown.get('#footer-queues').innerHTML,/Названий известно/);
  assert.equal(shown.has('#footer-total'),false,'the recognition part leaves the collection alone');
  assert.equal(shown.has('#footer-line'),false,'and the status line');
+ assert.doesNotMatch(shown.get('#footer-queues').innerHTML,/Люди/);
 }
 const adminFooterJs=fs.readFileSync('public/status-footer.js','utf8');
 const sliceStart='const FOOTER_STATE_TEXT=';

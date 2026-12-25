@@ -47,7 +47,7 @@ function setup(file,{onQuery=null}={}){
  const ctx=loadContext({net,clock,FakeDate,crypto});
  const statements=[];
  vm.runInContext(scoped('src/film-person-authority.js','FilmPersonAuthority')+'\n'+scoped('src/catalog-enrichment-plan.js','CatalogEnrichmentPlan'),ctx);
- vm.runInContext(scopedImports('src/catalog-enrichment-store.js','CatalogEnrichmentStore','const {database,failed,many,one,reuseSchemaFact}=FilmPersonAuthority;\nconst {controlGuard,leaseGuard}=CatalogEnrichmentPlan;\n')+'\n'+scopedImports('src/person-enrichment-status.js','PersonEnrichmentStatus','const {database}=FilmPersonAuthority;')+'\n'+scopedImports('src/footer-people-store.js','FooterPeopleStore','const {database}=FilmPersonAuthority;'),ctx);
+ vm.runInContext(scopedImports('src/catalog-enrichment-store.js','CatalogEnrichmentStore','const {database,failed,many,one,reuseSchemaFact}=FilmPersonAuthority;\nconst {controlGuard,leaseGuard}=CatalogEnrichmentPlan;\n')+'\n'+scopedImports('src/person-enrichment-status.js','PersonEnrichmentStatus','const {database}=FilmPersonAuthority;'),ctx);
  ctx.fetch=async()=>new Response('',{status:200});
  const env=baseEnv(bucket,{DB:file?d1Standin(file,{onQuery:async text=>{statements.push(text);if(onQuery)await onQuery(text);},onBatch:async()=>{throw new Error('the footer GET must not batch-write');}}):undefined});
  const footer=async()=>{const before=bucket.log.length;const response=await ctx.worker.fetch(new Request('https://site.example/api/enrichment/footer/status'),env);assert.equal(response.status,200);const body=plain(await response.json());
@@ -240,27 +240,3 @@ assert.match(buildSource,/scopedImports\('src\/person-enrichment-status\.js','Pe
 }
 
 console.log('Footer person enrichment: every state on the real schema, calm production default, typed unknown, separate names and portraits, honest Film wait, tick progress input, zero-write and bounded reads, programme and admin rendering passed');
-
-// ---- AIR-1152: the «Люди» numbers are stored counts: one writer (the hourly cron), the queue hourly and the rest every 6 h, the GET only reads the row.
-{const file=world({rows:[{person:1,part:'name',source:'tmdb',status:'due',failures:1},{person:1,part:'portrait',source:'tmdb',status:'due'},
-  {person:2,part:'name',source:'tmdb',status:'complete_with_gaps'},{person:3,part:'name',source:'tmdb',status:'needs_attention'}]});
- exec(file,"INSERT INTO person_search_sort (person_id,sort_key,unnamed,indexed_partial) VALUES ('person:tmdb_actor/1','anna',0,0),('person:tmdb_actor/2','анна',0,0),('person:tmdb_actor/3','',1,0)");
- exec(file,"UPDATE person_search_state SET state='open' WHERE id=1");
- let broken=null;
- const t=setup(file,{onQuery:async text=>{if(broken&&broken.test(text))throw new Error('D1_ERROR: boom');}});
- const Store=()=>vm.runInContext('FooterPeopleStore',t.ctx),refresh=now=>Store().refreshFooterPeople(t.env,{now});
- assert.equal((await t.footer()).body.people,null,'nothing counted yet: no rows, not zeros');
- assert.deepEqual(plain((await refresh(T0)).refreshed),['queue','full']);
- t.statements.length=0;
- const {body}=await t.footer();
- assert.deepEqual(body.people,{queue:{at:iso(T0),nameQueued:1,portraitQueued:1,deferred:1},full:{at:iso(T0),total:3,russian:1,portraits:0,absent:1,needsDecision:1,filmNeedsDecision:0}});
- assert.deepEqual(t.statements.filter(text=>SQL_WRITE.test(text)),[],'the GET writes nothing');
- assert.ok(!t.statements.some(text=>/FROM person_search_sort|GROUP BY person_id|INDEXED BY person_enrichment_state_runnable/.test(text)),'the GET counts nothing');
- assert.equal((await refresh(T0+10*MIN)).reason,'fresh');
- assert.deepEqual(plain((await refresh(T0+H)).refreshed),['queue'],'the queue is hourly, the full counts wait');
- broken=/GROUP BY person_id/;
- assert.deepEqual(plain((await refresh(T0+6*H))),{refreshed:['queue'],failed:['full']});
- assert.equal((await t.footer()).body.people.full.at,iso(T0),'a failed count keeps the previous numbers with their own time, never a partial group');
- assert.equal((await refresh(T0+6*H+10*MIN)).reason,'fresh','a failed count is not retried before its next turn');
-}
-console.log('Footer people snapshot: two dated groups, cadence, failure keeps the last numbers, read-only GET passed');

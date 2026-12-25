@@ -21,8 +21,6 @@ const FOOTER_AUTOMATIONS=[
  {key:'posters',name:'Постеры',ids:['posters'],color:'#e8a98c',icon:'<path d="M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4"/>',text:'ищет новые постеры'}];
 const FOOTER_BADGE={ok:['✓','Работает'],warn:['!','Внимание'],fail:['✕','Сбой'],off:['–','Выключено'],open:['…','Не закрыто']};
 const FOOTER_RANK={ok:0,off:1,open:2,warn:3,fail:4};
-// The People queue counts are hourly and the other counts six-hourly; older than this they are not shown as current.
-const FOOTER_PEOPLE_MAX_AGE_MS={queue:3*3600000,full:24*3600000};
 function footerInt(value){return Number.isInteger(value)&&value>=0?value:null;}
 function footerCount(value){return footerInt(value)===null?'нет данных':value.toLocaleString('ru');}
 function footerPercent(current,total){return footerInt(current)===null||footerInt(total)===null||!total?'нет данных':`${(Math.floor(current/total*1000)/10).toLocaleString('ru',{maximumFractionDigits:1})}%`;}
@@ -37,12 +35,6 @@ function footerSourceLevel(source){
  return source.state==='off'||source.code==='person_paused'?'off':'ok';
 }
 function footerProblem(source){return FOOTER_PROBLEM[footerUncovered(source)&&footerSourceLevel(source)==='open'&&source.code!=='producer_lagging'?'producer_open':source.code]||FOOTER_STATE_TEXT[source.state]||'нет данных';}
-// A counted group that is young enough to show, with the date and time it was counted; otherwise null.
-function footerCounted(group,kind,now){
- const at=Date.parse(group?.at);if(!Number.isFinite(at)||now-at>FOOTER_PEOPLE_MAX_AGE_MS[kind])return null;
- const time=madridStamp(at,{hour:'2-digit',minute:'2-digit'});
- return {...group,label:madridDay(at)===madridDay(now)?time:`${madridStamp(at,{day:'numeric',month:'short'}).replace(/\./g,'')} ${time}`};
-}
 // The queue remainder of one automation, only from a number that was read; no number, no line.
 function footerRemainder(key,facts,sources,level,now){
  const count=footerInt,n=value=>value.toLocaleString('ru'),empty=level==='ok'?'очередь пуста':'';
@@ -51,10 +43,6 @@ function footerRemainder(key,facts,sources,level,now){
  if(key==='producer'){const s=sources.canonical_producer,total=count(s?.unitCount),done=count(s?.processed),open=count(s?.coverage);
   if(open>0)return `не закрыто: ${n(open)}`;
   return total===null||done===null||done>total?'':done<total?`осталось ${n(total-done)} из ${n(total)}`:empty;}
- // One source for the Person queue numbers: the hourly count, always with its time.
- if(key==='metadata'){const queue=footerCounted(facts.recognition?.people?.queue,'queue',now),parts=[];
-  for(const [value,word] of [[count(queue?.nameQueued),'имя'],[count(queue?.portraitQueued),'портрет']])if(value)parts.push(`${n(value)} ждут ${word}`);
-  return parts.length?`персоны на ${queue.label}: ${parts.join(' · ')}`:'';}
  if(key==='posters'){const s=sources.posters,week=s?.lastWeek||{},parts=[];
   if(count(week.checked)!==null)parts.push(`проверено ${n(week.checked)}`);
   if(count(week.hydrated)!==null)parts.push(`новых постеров ${n(week.hydrated)}`);
@@ -73,7 +61,7 @@ function footerView(facts,now=Date.now()){
   missing:footerCount(missing),local:footerPercent(coverage.currentPredictionsTotal,coverage.confirmedFilmsTotal),localNote:`вся база${share(coverage.currentPredictionsTotal,coverage.confirmedFilmsTotal)}`,
   window:footerPercent(coverage.windowCurrentPredictions,coverage.windowFilmsTotal),windowNote:`окно просмотра${share(coverage.windowCurrentPredictions,coverage.windowFilmsTotal)}`,
   taste:profile?`Модель вкуса v${profile.version}${footerWhen(profile.updatedAt,now)?` · обновлена ${madridStamp(Date.parse(profile.updatedAt),{day:'numeric',month:'short'}).replace(/\./g,'')}`:''}`:'Модель вкуса: нет данных',
-  cards:[],line:null,finds:[],people:[]};
+  cards:[],line:null,finds:[]};
  const sources=Object.fromEntries((state?.integrations?.sources||[]).map(source=>[source.id,source])),schedule=state?.schedule||{};
  for(const item of FOOTER_AUTOMATIONS){
   const own=item.ids.map(id=>sources[id]).filter(Boolean);if(!own.length)continue;
@@ -86,16 +74,12 @@ function footerView(facts,now=Date.now()){
   if(!broken.length){
    const upcoming=view.cards.filter(card=>Date.parse(card.nextAt)>now).sort((a,b)=>Date.parse(a.nextAt)-Date.parse(b.nextAt)),first=upcoming.filter(card=>card.nextAt===upcoming[0].nextAt);
    view.line={level,text:'Всё работает',extra:first.length?`следующее: ${first.map(card=>card.name).join(' и ')} · ${first[0].next}`:''};
-  }else view.line={level,text:broken.length===1?`${broken[0].name}: ${broken[0].problem}`:[['Требуют внимания',broken.filter(card=>FOOTER_RANK[card.level]>=FOOTER_RANK.warn)],['Не всё идёт',broken.filter(card=>FOOTER_RANK[card.level]<FOOTER_RANK.warn)]].filter(([,cards])=>cards.length).map(([title,cards])=>`${title}: ${cards.map(card=>card.name).join(', ')}`).join(' · '),extra:`остальное работает · ${view.cards.length-broken.length} из ${view.cards.length}`};
+  }else view.line={level,text:broken.length===1?`${broken[0].name}: ${broken[0].problem}`:[['Требуют внимания',broken.filter(card=>FOOTER_RANK[card.level]>=FOOTER_RANK.warn)],['Не всё идёт',broken.filter(card=>FOOTER_RANK[card.level]<FOOTER_RANK.warn)]].filter(([,cards])=>cards.length).map(([title,cards])=>`${title}: ${cards.map(card=>card.name).join(', ')}`).join(' · '),extra:view.cards.length>broken.length?`остальное работает · ${view.cards.length-broken.length} из ${view.cards.length}`:''};
  }
  const add=(list,label,value,tone='')=>{if(footerInt(value)!==null)list.push({label,value:value.toLocaleString('ru'),tone:tone==='warn'&&!value?'':tone});};
  const finds=facts.recognition?.epgTmdb?.finds||{};
  add(view.finds,'Названий известно',finds.known);add(view.finds,'распознано',finds.recognized);add(view.finds,'в очереди сейчас',finds.ready);add(view.finds,'ждут повторной попытки',finds.retry);
  add(view.finds,'неоднозначные',finds.ambiguous,'warn');add(view.finds,'не найдены после 5 попыток',finds.notFound,'warn');add(view.finds,'не фильмы, отсеяны',finds.nonfilm,'muted');
- const people=facts.recognition?.people||null,queue=footerCounted(people?.queue,'queue',now),full=footerCounted(people?.full,'full',now);
- add(view.people,'Всего людей',full?.total);add(view.people,'с русским именем',full?.russian);add(view.people,'с портретом',full?.portraits);add(view.people,'имя в очереди',queue?.nameQueued);add(view.people,'портрет в очереди',queue?.portraitQueued);add(view.people,'отложены после ошибки',queue?.deferred);add(view.people,'нет в источниках',full?.absent,'muted');add(view.people,'требуют твоего решения',full?.needsDecision,'warn');
- add(view.finds,'все фильмы каталога: требуют твоего решения',full?.filmNeedsDecision,'warn');
- view.peopleAt=[queue?`очередь на ${queue.label}`:'',full?`остальное на ${full.label}`:''].filter(Boolean).join(' · ');
  const read=footerWhen(facts.recognition?.generatedAt,now);view.findsAt=read?`на ${read}`:'';
  return view;
 }
@@ -135,8 +119,8 @@ function renderFooterStatus(data){
   if(view.line)paintFooterLine(view.line.level,view.line.text,view.line.extra);else paintFooterLine('warn','статус недоступен');
   const cards=$('#footer-cards');if(cards)cards.innerHTML=view.cards.map(footerCard).join('');
  }
- const queues=$('#footer-queues');if(queues)queues.innerHTML=footerQueueBlock('Фильмы из «Находок»',['названия из программы → фильмы',view.findsAt].filter(Boolean).join(' · '),view.finds)+footerQueueBlock('Люди',['имена и портреты',view.peopleAt].filter(Boolean).join(' · '),view.people);
- const heading=$('#footer-queues-title');if(heading)heading.hidden=!view.finds.length&&!view.people.length;
+ const queues=$('#footer-queues');if(queues)queues.innerHTML=footerQueueBlock('Фильмы из «Находок»',['названия из программы → фильмы',view.findsAt].filter(Boolean).join(' · '),view.finds);
+ const heading=$('#footer-queues-title');if(heading)heading.hidden=!view.finds.length;
  if(parts.includes('state')){const stale=$('#status-stale-note');if(stale){stale.hidden=true;stale.textContent='';}}
 }
 // A failed refresh keeps the last confirmed counts on screen as a stale snapshot, says how old it is, and shows health as unavailable:
@@ -184,14 +168,16 @@ async function loadPredictionQueue(options={}){
    // Health already on screen stops being current at once, not after the slower parts.
    if(part==='state'&&footerShown.has(part))markFooterUnreadable();
   }
-  // Open details are read again with every refresh, so their numbers do not stay at the first opening.
+  if(!failed.length){footerReady=true;footerReadAt=oldest;footerFailure(null);}
+  else{
+   footerFailure(kind);
+   if(failed.includes('state')&&footerShown.has('state'))markFooterUnreadable();else if(footerShown.size)markFooterStale();
+   const missing=failed.filter(part=>!footerShown.has(part));
+   if(!options.quiet&&missing.length)markFooterUnavailable(missing);
+  }
+  // Open details are read again with every refresh, so their numbers do not stay at the first opening. The line is settled first.
   await loadFooterDetails();
-  if(!failed.length){footerReady=true;footerReadAt=oldest;footerFailure(null);return true;}
-  footerFailure(kind);
-  if(failed.includes('state')&&footerShown.has('state'))markFooterUnreadable();else if(footerShown.size)markFooterStale();
-  const missing=failed.filter(part=>!footerShown.has(part));
-  if(!options.quiet&&missing.length)markFooterUnavailable(missing);
-  return false;
+  return !failed.length;
  }finally{if(timer!==null&&typeof clearTimeout==='function')clearTimeout(timer);footerLoading=false;}
 }
 const FOOTER_MARKUP = `<footer class="status-footer" aria-label="Состояние данных и прогнозов">
