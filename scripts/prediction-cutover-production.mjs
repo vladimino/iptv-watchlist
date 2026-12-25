@@ -14,7 +14,7 @@ export const FLIP_BLOCKERS=Object.freeze([
  'no_film_id_marker: nothing persisted says "film_id serves"; the runner cutover seam and the Worker route seam have no provider',
  'new_writers_refused_under_fence: the film.id repository and the run writer require control state open and marker mode d1; a fenced control row and fenced markers refuse them',
  'runtime_not_assembled: the P5/P6 planner, runner and providers are not wired into the Worker or the MCP prediction tools',
- 'no_final_parity_producer: completion() consumes a bound final parity result that no code produces',
+ 'final_parity_not_wired: scripts/prediction-shadow-final-parity.mjs produces the bound result, but no flip step runs it or calls completion()',
 ]);
 
 export class CutoverStop extends Error{constructor(code,detail){super(code+(detail?': '+detail:''));this.name='CutoverStop';this.code=code;}}

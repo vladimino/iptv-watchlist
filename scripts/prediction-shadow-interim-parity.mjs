@@ -56,6 +56,15 @@ export const HIGH_WATER_SQL = `SELECT (SELECT version FROM schema_contract WHERE
  (SELECT count(*) FROM film_prediction_pointer) AS shadowPointers, (SELECT count(*) FROM film_prediction_version) AS shadowVersions,
  (SELECT count(*) FROM film_prediction_fingerprint_generation) AS shadowGenerations, (SELECT count(*) FROM film_prediction_retry) AS shadowRetry`;
 
+// The rows the identity rule reads; the P11 final parity reads them again to prove they did not move.
+export async function readIdentityRows(query) {
+  return {
+    externalIds: await paged(query, {columns: 'film_id,scheme,value,conflicting', from: 'film_external_id', where: "trusted=1 AND scheme IN ('tmdb','letterboxd')", keys: ['film_id', 'scheme', 'value'], size: 5000}),
+    redirects: await query('SELECT from_id,to_film_id FROM film_redirect LIMIT 5000'),
+    lidFilms: await query("SELECT id FROM film WHERE id IN (SELECT 'film:'||film_id FROM prediction_pointer WHERE film_id NOT LIKE 'tmdb!_%' ESCAPE '!')"),
+  };
+}
+
 export async function readSnapshot(query) {
   const before = (await query(HIGH_WATER_SQL))[0];
   const data = {
@@ -63,9 +72,7 @@ export async function readSnapshot(query) {
     fingerprints: await paged(query, {columns: '*', from: 'prediction_fingerprint', keys: ['film_id']}),
     lineage: await paged(query, {columns: '*', from: 'prediction_lineage', keys: ['film_id', 'replaced_at']}),
     queueChunks: await query('SELECT seq,chunk_text FROM prediction_queue ORDER BY seq LIMIT 1000'),
-    externalIds: await paged(query, {columns: 'film_id,scheme,value,conflicting', from: 'film_external_id', where: "trusted=1 AND scheme IN ('tmdb','letterboxd')", keys: ['film_id', 'scheme', 'value'], size: 5000}),
-    redirects: await query('SELECT from_id,to_film_id FROM film_redirect LIMIT 5000'),
-    lidFilms: await query("SELECT id FROM film WHERE id IN (SELECT 'film:'||film_id FROM prediction_pointer WHERE film_id NOT LIKE 'tmdb!_%' ESCAPE '!')"),
+    ...await readIdentityRows(query),
     shadowPointers: await paged(query, {columns: '*', from: 'film_prediction_pointer', keys: ['film_id']}),
     shadowVersions: await paged(query, {columns: '*', from: 'film_prediction_version', keys: ['film_id', 'version_id'], size: 500}),
     shadowGenerations: await paged(query, {columns: 'film_id,generation_event_id,fingerprint_hash,schema_version,prompt_version,origin,produced,generated_at,invalidated_at', from: 'film_prediction_fingerprint_generation', keys: ['film_id', 'generation_event_id'], size: 1000}),

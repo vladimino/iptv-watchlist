@@ -1,0 +1,154 @@
+// ADR 0245 P11: the final parity producer on the real schema. One sqlite file holds the legacy authority and the film.id shadow filled by the real P8 operator;
+// the fence is the real P18 one and completion() consumes the produced result. Offline only.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import vm from 'node:vm';
+import * as L from '../src/prediction-legacy-holder-loader.js';
+import * as MC from '../src/prediction-migration-control.js';
+import * as OP from '../src/prediction-shadow-operator.js';
+import * as R from '../src/film-prediction-repository.js';
+import {finalParity, judge, readOnlyDb} from '../scripts/prediction-shadow-final-parity.mjs';
+import {readSnapshot} from '../scripts/prediction-shadow-interim-parity.mjs';
+import {canonicalJson} from '../src/catalog-enrichment-plan.js';
+import {fingerprintKey} from '../src/prediction-d1.js';
+import {sha256Hex} from '../src/sha256-sync.js';
+import {d1Standin} from './d1-standin.mjs';
+import {migrated, sql} from './prediction-d1-flow-lib.mjs';
+import {assess as assessRaw, fingerprintFixture} from './prediction-p0/assessor.mjs';
+
+const ASSESSOR = 'assessor-v1';
+const PROFILE = 'a'.repeat(64);
+const assess = Object.assign((...a) => assessRaw(...a), {contract: ASSESSOR});
+const T = '2026-12-15T10:00:00.000Z';
+const H = value => sha256Hex(canonicalJson(value));
+const q = text => "'" + String(text).replace(/'/g, "''") + "'";
+const lit = v => v == null ? 'NULL' : typeof v === 'number' ? String(v) : q(v);
+const utf8 = text => new TextEncoder().encode(text).length;
+const MAPPING = 'mapping-digest-air-925';
+
+function legacyWorld(){
+ const file = migrated(), objects = new Map();
+ const db = d1Standin(file);
+ const readObject = async (key, {maxBytes} = {}) => {
+  if(!objects.has(key)) return null;
+  const text = objects.get(key), bytes = utf8(text);
+  return {bytes, text: bytes > maxBytes ? null : text};
+ };
+ const put = (key, value) => { objects.set(key, typeof value === 'string' ? value : JSON.stringify(value)); };
+ const insert = (table, row) => sql(file, 'INSERT INTO ' + table + ' (' + Object.keys(row).join(',') + ') VALUES (' + Object.values(row).map(lit).join(',') + ')');
+ const fingerprintOf = (id, label, supported = 10) => {
+  const {fingerprintHash: _h, ...content} = fingerprintFixture({label, supported, notApplicable: 2, evidence: true});
+  const body = {...content, filmId: id};
+  body.fingerprintHash = H({...content, filmId: id});
+  return {body, hash: body.fingerprintHash, key: fingerprintKey(id, body.fingerprintHash), digest: H(body), schemaVersion: 1, prompt: 1};
+ };
+ const featuresJson = (fp, generatedAt) => JSON.stringify({fingerprintHash: fp.hash, fingerprintSchemaVersion: 1, fingerprintPromptVersion: 1, invalidatedAt: null, generatedAt, produced: 'generated', previous: null, plotMechanics: fp.body.plotMechanics, moodLabels: fp.body.moodLabels, execution: fp.body.execution, fields: ['plotMechanics']});
+ const writeFingerprintRow = (id, fp) => {
+  put(fp.key, fp.body);
+  insert('prediction_fingerprint', {film_id: id, fingerprint_hash: fp.hash, schema_version: 1, prompt_version: 1, generated_at: '2026-11-01T10:00:00.000Z', invalidated_at: null, r2_key: fp.key, content_sha256: fp.digest, features_json: featuresJson(fp, '2026-11-01T10:00:00.000Z')});
+ };
+ const predictionOf = (id, fp, {set = {}} = {}) => {
+  const payload = {filmId: id, predictedRating: 3.5, probability4Plus: 0.4, confidence: 'medium', generatedAt: '2026-11-02T10:00:00.000Z', tasteProfileVersion: 3, tasteProfileHash: PROFILE, fingerprintHash: fp.hash, fingerprintSchemaVersion: 1, fingerprintPromptVersion: 1, predictionPromptVersion: 2, runId: 'run-1', trigger: 'scheduled'};
+  Object.assign(payload, set);
+  const digest = H(payload), key = 'enrichment/films/' + encodeURIComponent(id) + '/predictions/' + digest + '.json';
+  return {payload, digest, key, at: '2026-11-02T10:00:00.000Z', profile: PROFILE};
+ };
+ const writePointer = (id, p, fp) => {
+  put(p.key, p.payload);
+  insert('prediction_pointer', {film_id: id, taste_profile_version: 3, taste_profile_hash: p.profile, fingerprint_hash: fp.hash, fingerprint_schema_version: 1, prediction_prompt_version: 2, predicted_rating: p.payload.predictedRating, r2_key: p.key, content_sha256: p.digest, updated_at: p.at, display_json: JSON.stringify(p.payload)});
+ };
+ return {file, db, readObject, fingerprintOf, writeFingerprintRow, predictionOf, writePointer, objectsPut: put};
+}
+
+const IDENTITY = {tmdb_1: 'film:1', tmdb_2: 'film:2'};
+const resolve = key => IDENTITY[key] ? {filmId: IDENTITY[key]} : {fence: 'identity_unproven'};
+const spellingsOf = filmId => Object.entries(IDENTITY).filter(([, f]) => f === filmId).map(([k]) => k);
+const domain = vm.runInNewContext(['profile-impact', 'prediction-compatibility', 'fingerprint-compatibility'].map(f => fs.readFileSync('src/domain/' + f + '.js', 'utf8')).join('\n') + '\n;({predictionTransitionCompatibility})', {});
+const BASE = JSON.parse(fs.readFileSync('src/enrichment.js', 'utf8').split('\n').find(line => line.startsWith('const FINGERPRINT_SCHEMA_BASE=')).replace('const FINGERPRINT_SCHEMA_BASE=', '').replace(/;\s*$/, ''));
+const compatibility = L.ruleCompatibility({evaluate: domain.predictionTransitionCompatibility, registry: [], target: {fingerprintSchemaVersion: 1, fingerprintPromptVersion: 1, predictionPromptVersion: 2}, profile: {version: 3, profileHash: PROFILE, lineage: [{version: 3, profileHash: PROFILE, changeImpact: null}]}, mode: {fingerprint: 'strict', prompt: 'strict', profile: 'strict'}, options: {vocabulary: BASE, digest: () => null}, optionsContract: 'fingerprint-options-v1', evaluatorVersion: 'adr0035-v1', metadataRevision: 'genres-r1', assessorContract: ASSESSOR});
+
+const world = legacyWorld();
+sql(world.file, "INSERT INTO film (id, contract_version, original_title, updated_at) VALUES ('film:1',1,'Film 1','" + T + "'),('film:2',1,'Film 2','" + T + "')");
+for(const [id, film] of [['1','film:1'],['2','film:2']]) sql(world.file, "INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES (" + q(film) + ",'tmdb'," + q(id) + ",1,0)");
+sql(world.file, "UPDATE prediction_domain_authority SET mode='d1' WHERE id=1");
+sql(world.file, "UPDATE prediction_aux_authority SET mode='closed', generation=1 WHERE id=1");
+sql(world.file, "UPDATE prediction_aux_authority SET mode='d1', generation=2, activated_at='2026-11-22T10:00:00.000Z' WHERE id=1");
+for(const [id, label] of [['tmdb_1', 'f1'], ['tmdb_2', 'f2']]){
+ const fp = world.fingerprintOf(id, label);
+ world.writeFingerprintRow(id, fp);
+ world.writePointer(id, world.predictionOf(id, fp), fp);
+}
+sql(world.file, "UPDATE prediction_migration_control SET journal_active=1, main_gen0=(SELECT generation FROM prediction_domain_authority WHERE id=1), aux_gen0=(SELECT generation FROM prediction_aux_authority WHERE id=1), recovery_rev0=(SELECT revision FROM prediction_recovery_revision WHERE id=1) WHERE id=1");
+for(const [table, file] of [['film_prediction_reconciliation_decision', 'film-prediction-reconciliation-decision'], ['film_prediction_shadow_artifact', 'prediction-shadow-artifact-witness']])
+ if(!sql(world.file, "SELECT COUNT(*) n FROM sqlite_master WHERE name=" + q(table))[0].n) sql(world.file, fs.readFileSync('migrations/staged/' + file + '.sql', 'utf8'));
+const {db} = world;
+const repo = R.createFilmPredictionRepository(db, {now: () => T, decisionHistory: true});
+const ctx = {legacyDb: db, relationalDb: db, repo, readObject: world.readObject, resolve, spellingsOf, compatibility, assess, mappingDigest: MAPPING, readMappingDigest: async () => MAPPING, journalLimits: {pageLimit: 50, maxPages: 20}, now: () => T};
+
+// Before any import: nothing is accounted.
+const empty = await finalParity(db);
+assert.equal(empty.done, false);
+assert.ok(empty.blockers.includes('old_writers_not_fenced'));
+assert.equal(empty.differences.unaccounted_version.count, 2);
+assert.equal(empty.differences.unaccounted_fingerprint.count, 2);
+
+const reviewed = await OP.runOfflineCycle(ctx);
+assert.equal(reviewed.review?.ok, true, JSON.stringify({problem: reviewed.problem, dry: reviewed.dry}));
+const committed = await OP.runOfflineCycle({...ctx, operation: reviewed.review.operation, commit: true, consume: true});
+assert.equal(sql(world.file, 'SELECT COUNT(*) n FROM film_prediction_pointer')[0].n, 2, JSON.stringify({problem: committed.problem, phase: committed.phase}));
+
+const open = await finalParity(db);
+assert.deepEqual(open.blockers, ['old_writers_not_fenced'], JSON.stringify(open.differences));
+
+await db.batch(MC.fenceStatements(0).map(([s, p]) => db.prepare(s).bind(...p)));
+const writes = () => JSON.stringify(sql(world.file, 'SELECT total_changes() n')) + sql(world.file, 'SELECT COUNT(*) n FROM prediction_change_journal')[0].n;
+const untouched = writes();
+const result = await finalParity(db);
+assert.equal(result.done, true, JSON.stringify({blockers: result.blockers, differences: result.differences}));
+assert.equal(writes(), untouched, 'the producer writes nothing');
+assert.deepEqual(result.films, ['film:1', 'film:2']);
+assert.equal((await finalParity(db)).digest, result.digest, 'deterministic');
+
+// completion() accepts the produced result against its own closing read.
+const completionReasons = async parity => {
+ const control = await MC.readControl(db);
+ const cp = {passId: MC.passIdOf(control), appliedSeq: control.journalHigh};
+ return (await MC.completion(db, cp, {finalParity: parity, films: result.films, identityScope: result.identityScope, coverage: await MC.verifyCoverage(db, control)})).reasons;
+};
+const reasons = await completionReasons(result);
+assert.ok(!reasons.some(r => /parity|identity/.test(r)), reasons.join());
+// a Film redirect between parity and completion is refused
+sql(world.file, "INSERT INTO film (id, contract_version, original_title, updated_at) VALUES ('film:3',1,'Film 3','" + T + "')");
+sql(world.file, "INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:2','film:3','" + T + "')");
+assert.ok((await completionReasons(result)).includes('stale_parity'));
+sql(world.file, "DELETE FROM film_redirect WHERE from_id='film:2'");
+
+// Each legacy-versus-shadow difference blocks.
+const data = (await readSnapshot(async text => (await db.prepare(text).all()).results)).data;
+assert.deepEqual(judge(data).differences, {});
+const names = change => { const copy = structuredClone(data); change(copy); return Object.keys(judge(copy).differences); };
+assert.ok(names(d => { d.shadowVersions[0].predicted_rating = 1; }).includes('wrong_version_column_predicted_rating'));
+assert.ok(names(d => { d.shadowPointers.shift(); d.shadowVersions.shift(); }).includes('unaccounted_version'));
+assert.ok(names(d => { d.shadowGenerations = []; }).includes('unaccounted_fingerprint'));
+assert.ok(names(d => { d.shadowGenerations[0].invalidated_at = T; }).includes('unaccounted_fingerprint'));
+assert.ok(names(d => { d.shadowGenerations[0].schema_version = 2; }).includes('unaccounted_fingerprint'));
+assert.ok(names(d => { d.shadowGenerations[0].prompt_version = 2; }).includes('unaccounted_fingerprint'));
+// unproven evidence accounts only for the fingerprint it names
+const evidence = hash => d => { const row = d.fingerprints[0]; d.shadowGenerations = []; d.reconciliation.push({film_id: 'film:1', historical_key: row.film_id, version_ref: 'e', kind: 'fingerprint', content_hash: hash || row.fingerprint_hash, classification: 'unproven'}); };
+const left = change => { const copy = structuredClone(data); change(copy); return judge(copy).differences.unaccounted_fingerprint.count; };
+assert.equal(left(evidence()), 1);
+assert.equal(left(evidence('f'.repeat(64))), 2, 'stale evidence of another fingerprint accounts for nothing');
+assert.ok(names(d => { d.shadowPointers[0].state = 'conflict'; }).includes('version_neither_current_nor_lineage'));
+assert.ok(names(d => { d.redirects = Array.from({length: 5000}, (_, i) => ({from_id: 'x' + i, to_film_id: 'y'})); }).includes('truncated_read'));
+// an identity change between the snapshot and the binding is not certified, although the binding itself is taken after it
+let waters = 0, armed = false;
+const racing = {
+ prepare: text => { if(text.includes('AS schemaVersion') && ++waters === 2) armed = true; return db.prepare(text); },
+ batch: statements => { if(armed){ armed = false; sql(world.file, "INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:2','film:3','" + T + "')"); } return db.batch(statements); },
+};
+const raced = await finalParity(racing);
+assert.equal(raced.done, false);
+assert.deepEqual(raced.blockers, ['identity_moved_during_read']);
+assert.throws(() => readOnlyDb(db).prepare('DELETE FROM film'), /not_select_only/);
+console.log('prediction shadow final parity: ok');
