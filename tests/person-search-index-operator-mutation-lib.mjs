@@ -1,6 +1,6 @@
 // AIR-982: mutation check of the guards of the Person search index operator (confirmGo, expect pins, batch fences, parity pass, activation gate). Each mutant is a copy of the operator with ONE rule
 // removed; tests/person-search-index-operator.mjs must FAIL on it. The resolve hook (tests/support/mutant-hooks.mjs) makes the mutant the module the test imports.
-// Two entry files run one half each (AIR-983): one file no longer fitted the 300 s file limit. Every part checks all anchors and the unmutated test first.
+// Three entry files run one third each (AIR-983): one file no longer fitted the 300 s file limit. Every part checks all anchors and the unmutated test first.
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import fs from 'node:fs';

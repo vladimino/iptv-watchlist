@@ -74,6 +74,7 @@ const DELEGATES={
  'tests/canonical-producer-driver-mutation-b.mjs':'tests/canonical-producer-driver-mutation-lib.mjs',
  'tests/person-search-index-operator-mutation.mjs':'tests/person-search-index-operator-mutation-lib.mjs',
  'tests/person-search-index-operator-mutation-b.mjs':'tests/person-search-index-operator-mutation-lib.mjs',
+ 'tests/person-search-index-operator-mutation-c.mjs':'tests/person-search-index-operator-mutation-lib.mjs',
 };
 // Mutation files without source anchors: the concrete reason is required. A file listed here that gains an anchor rule fails the check.
 const NOT_COVERED={
