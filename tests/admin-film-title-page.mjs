@@ -194,9 +194,17 @@ async function reset(open = 'film:a') {
   queue = null;
   await context.adminMissingLoad();
   assert.match($('#admin-title-queue').innerHTML, /Список не прочитан/);
-  queue = params => params.get('cursor') ? {items: [], nextCursor: null} : {items: [], nextCursor: 'next'};
+  const asked = [];
+  queue = params => (asked.push([params.get('population'), params.get('cursor')]), params.get('cursor') ? {items: [], nextCursor: null} : {items: [], nextCursor: 'next'});
   await context.adminMissingLoad();
   assert.match($('#admin-title-queue').innerHTML, /Список пуст/);
+  assert.deepEqual(asked, [['all', null], ['all', 'next']], 'the whole catalogue, and an empty page is walked');
+  queue = params => ({items: [{filmId: params.get('cursor') ? 'film:z' : 'film:a', originalTitle: 'x'}], nextCursor: params.get('cursor') ? null : 'next'});
+  await context.adminMissingLoad();
+  assert.match($('#admin-title-queue').innerHTML, /data-missing-more="">Показать ещё/);
+  await context.adminMissingMore();
+  assert.deepEqual(listed(), ['film:a', 'film:z'], 'the next page is added below');
+  assert.doesNotMatch($('#admin-title-queue').innerHTML, /data-missing-more/);
   context.adminMissingSync({view: 'films', q: 'x', id: ''});
   assert.equal($('#admin-title-queue').hidden, true, 'a search hides the list');
 }
