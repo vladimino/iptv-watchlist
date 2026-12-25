@@ -394,12 +394,13 @@ async function personRecords(env,list,{aliases:wantAliases=false,names=true,keys
   // The programme copy and the owner reviews are keyed by role: any record of the Person may be the one they name.
   const own=[...new Set([personId,...recordIds])];
   const copied=own.map(id=>copy?.people.get(id)).filter(Boolean),entry=reviews.people?.[own.find(id=>reviews.people?.[id])]||null;
-  const owner=ownerText(entry),programmeName=copied.map(item=>item.name).find(Boolean)??null;
+  // A name saved on the Person card (canonical owner fact) is the latest owner choice: the snapshot review form is retired in canonical mode, so a stored entry's name is older.
+  const carded=name?.status==='owner',owner=carded?null:ownerText(entry),programmeName=copied.map(item=>item.name).find(Boolean)??null;
   const accepted=owner??name?.accepted??null;
   const preferred=accepted??programmeName;
   const status=owner?'reviewed':name?.accepted!=null?dictionaryNameStatus(name.status):programmeName?'provisional':'missing';
   const original=copied.map(item=>item.original).find(Boolean)??name?.original??null;
-  const subject=entry?reviewedSubject(personId,{name,original,programmeName},entry,readAt):null;
+  const subject=entry?reviewedSubject(personId,{name,original,programmeName},carded?{...entry,localization:null}:entry,readAt):null;
   const reviewed=conflictItems(subject?.localizationConflicts,'review');
   const record={
    ...base,preferred:preferred??null,original:name?.original??copied.map(item=>item.original).find(Boolean)??null,
