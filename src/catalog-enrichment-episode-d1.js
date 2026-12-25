@@ -6,7 +6,10 @@
 //   - closeHourlyEpisodeProgress: create-only hourly progress Events from completed UTC hours that had useful work, computed from ticks (no new column, scheduler or flag). Silence on an empty hour. Residual of the close hour stays on the final. EPISODE_DELIVERY_MAX bounds unpublished owed hours of this invocation; an existing create-only id is a replay and does not consume the cap. Candidate hours are a cheap distinct-hour aggregate over the episode generation range (oldest first, no LIMIT / finished_at window). Existence is bind-limited PK IN of ids derived from those hours, not an anti-join. Full tick bodies are read only for the unpublished hours this invocation will mint.
 //   - deliverEpisodes: owed warning / error / final Events through `publishEvent` with a witness that marks the delivered column in the same batch; oldest due first, bounded, per-row backoff.
 // AIR-804 keep: the episode transport ack (`warning_delivered_at` / `error_delivered_at` / `final_delivered_at`, `attempts`, `next_attempt_at`) stays. Owed work is those NULL marks (and the owed index / backoff), not absence of `event_record` (ADR 0240 decision 2, class (c)). Tick `delivered_at` / `delivery_attempts` are leftover unused after AIR-927; no DROP here.
-import {database,many,one} from './film-person-authority.js';
+import {database,many,one,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL} from './film-person-authority.js';
+import {displayTitles} from './canonical-read-model.js';
+import {canonicalCreditName} from './domain/canonical-person-read-model.js';
+import {declaredLanguage} from './localization-resolution.js';
 import {publishEvent} from './event-record-store.js';
 import {readEventAuthority,eventRoute} from './event-authority.js';
 import {episodeProvenance} from './canonical-receipt-measure.js';
@@ -90,15 +93,49 @@ export async function countStuck(handle,{from,until}){
   return films===null||persons===null?null:films+persons;
  }catch{return null;}
 }
+// WHICH items are stuck (owner request 25 Dec 2026): the same rows and predicate, grouped per Film / Person, the most attempts first, at most STUCK_LIST_MAX in all. `parts` are the stuck parts; the UI words them.
+export const STUCK_LIST_MAX=20;
+const STUCK_ATTEMPTS='MAX(s.failures,s.transport_streak) AS attempts';
+export const STUCK_FILM_ITEMS_SQL=`SELECT q.film_id AS id,f.original_title AS original,json_group_array(q.part) AS parts,MAX(q.attempts) AS attempts FROM (SELECT s.film_id,s.part,${STUCK_ATTEMPTS} FROM catalog_enrichment_state s INDEXED BY catalog_enrichment_state_runnable WHERE s.cohort IN ('live','history') AND s.part<>'film' AND s.status IN ('due','deferred_repair') AND s.held=0 AND COALESCE(s.reason,'')<>'owner_blocked' AND ${STUCK_WHERE} UNION ALL SELECT s.film_id,s.part,${STUCK_ATTEMPTS} FROM catalog_enrichment_state s INDEXED BY catalog_enrichment_state_anchor WHERE s.cohort IN ('live','history') AND s.part='film' AND s.status='active' AND s.reason='check_anchors' AND s.held=0 AND ${STUCK_WHERE}) q JOIN film f ON f.id=q.film_id GROUP BY q.film_id ORDER BY attempts DESC,q.film_id LIMIT ${STUCK_LIST_MAX}`;
+export const STUCK_PERSON_ITEMS_SQL=`SELECT s.person_id AS id,json_group_array(s.part) AS parts,MAX(MAX(s.failures,s.transport_streak)) AS attempts FROM person_enrichment_state s INDEXED BY person_enrichment_state_runnable WHERE s.cohort IN ('live','new','history') AND s.part<>'person' AND s.status IN ('due','deferred_repair') AND ${STUCK_WHERE} GROUP BY s.person_id ORDER BY attempts DESC,s.person_id LIMIT ${STUCK_LIST_MAX}`;
+// The Person display name by the one canonical policy, the same SQL the credit readers use.
+const STUCK_PERSON_NAMES_SQL='SELECT j.value AS person_id,NULL AS name,'+PERSON_NAME_FACTS_SQL('j.value')+' AS name_facts,'+PERSON_ORIGINAL_SQL('j.value')+' AS original FROM json_each(?) j';
+// Names are presentation: a failed read leaves the Film's original title or no name, and never blocks the Event.
+async function stuckNames(env,handle,items){
+ const films=items.filter(item=>item.kind==='film'),persons=items.filter(item=>item.kind==='person');
+ let titles=new Map(),names=new Map();
+ if(films.length)try{titles=(await displayTitles(env,films.map(item=>item.id))).titles;}catch{/* the original title is shown */}
+ if(persons.length)try{names=new Map((await many(handle,STUCK_PERSON_NAMES_SQL,[JSON.stringify(persons.map(item=>item.id))])).map(row=>[row.person_id,canonicalCreditName(row,declaredLanguage).name??null]));}catch{/* no name, the link stays */}
+ return items.map(({kind,id,original,parts,attempts})=>{
+  const title=titles.get(id),conflict=title?.tier==='owner_conflict',fallback=kind==='film'&&!conflict&&!title?.value&&!!original;
+  const name=kind==='person'?names.get(id)??null:conflict?null:title?.value??original??null;
+  return {kind,id,name,...(conflict?{titleState:'title_conflict'}:{}),...(fallback?{titleLabel:'original_title'}:{}),parts,attempts};
+ });
+}
+// -> {} when the count is unknown, else {stuck} plus `stuckItems` when something is stuck and the list could be read.
+export async function stuckFacts(env,handle,window){
+ const stuck=await countStuck(handle,window);
+ if(stuck===null)return {};
+ if(!stuck)return {stuck};
+ try{
+  const binds=[window.from,new Date(Date.parse(window.until)+RETRY_SPAN_MS).toISOString(),window.from,window.until];
+  const rows=[
+   ...(await many(handle,STUCK_FILM_ITEMS_SQL,[...binds,...binds])).map(row=>({...row,kind:'film'})),
+   ...(await many(handle,STUCK_PERSON_ITEMS_SQL,binds)).map(row=>({...row,kind:'person'})),
+  ].map(row=>({...row,attempts:Number(row.attempts),parts:[...new Set(JSON.parse(row.parts))].sort()}))
+   .sort((a,b)=>b.attempts-a.attempts||(a.id<b.id?-1:a.id>b.id?1:0)).slice(0,STUCK_LIST_MAX);
+  return {stuck,stuckItems:await stuckNames(env,handle,rows)};
+ }catch{return {stuck};}
+}
 // The facts of a final's interval that its row does not freeze: the stuck items, and the Person records committed in it (by the ticks of either executor, over the start index).
 const FINAL_PERSON_SQL="SELECT SUM(CASE WHEN json_type(counts_json,'$.personCommitted')='integer' THEN json_extract(counts_json,'$.personCommitted') END) AS n FROM catalog_enrichment_tick WHERE started_at>=? AND started_at<=? AND state IN ('finished','stopped')";
-async function finalFacts(handle,row){
+async function finalFacts(env,handle,row){
  try{
   const from=(await one(handle,'SELECT started_at FROM catalog_enrichment_tick WHERE attempt_gen=?',[row.lower_gen]))?.started_at;
   if(!from||!row.closed_at)return {};
   const until=new Date(Date.parse(row.closed_at)+1).toISOString();
-  const stuck=await countStuck(handle,{from,until}),committed=whole((await one(handle,FINAL_PERSON_SQL,[from,row.closed_at]))?.n);
-  return {...(stuck===null?{}:{stuck}),...(committed>0?{person:{committed}}:{})};
+  const stuck=await stuckFacts(env,handle,{from,until}),committed=whole((await one(handle,FINAL_PERSON_SQL,[from,row.closed_at]))?.n);
+  return {...stuck,...(committed>0?{person:{committed}}:{})};
  }catch{return {};}
 }
 
@@ -342,14 +379,14 @@ export function personSection(person){
  }
  return out;
 }
-export function progressEventInput(row,hourKey,frozen,person=null,stuck=null){
+export function progressEventInput(row,hourKey,frozen,person=null,facts={}){
  const from=hourStartOf(hourKey);
  if(!from||!frozen)return null;
  const until=new Date(Date.parse(from)+HOUR_MS).toISOString();
  return {id:episodeHourEventId(row.lower_gen,hourKey),type:EPISODE_EVENT_TYPE,occurredAt:from,
   details:{report:'progress',episode:{lowerGen:row.lower_gen},hour:hourKey,from,until,
    counts:{units:frozen.units,filmSteps:frozen.film_steps,errors:frozen.errors,failedStatements:frozen.failed_statements},
-   bySource:frozen.by_source_json?JSON.parse(frozen.by_source_json):null,...(personSection(person)?{person:personSection(person)}:{}),...(whole(stuck)===null?{}:{stuck})},refs:[],sources:[]};
+   bySource:frozen.by_source_json?JSON.parse(frozen.by_source_json):null,...(personSection(person)?{person:personSection(person)}:{}),...facts},refs:[],sources:[]};
 }
 const HOUR_PRESENT_QUERY="SELECT attempt_gen,state,counts_json,finished_at FROM catalog_enrichment_tick WHERE attempt_gen>=? AND finished_at>=? AND finished_at<? AND finished_at IS NOT NULL AND state IN ('finished','stopped')";
 // GET /api/events presentation only (ADR 0107): fill unknown `counts` on already-stored transition/progress Events from the tick rows those payloads already name. SELECT-only; never writes or republishes.
@@ -418,7 +455,7 @@ export async function deliverEpisodes(env,{nowMs=Date.now(),limit=EPISODE_DELIVE
   for(const kind of owed){
    const column=COLUMN[kind];
    let input=null;
-   try{input=kind==='final'?finalEventInput(row,await finalFacts(handle,row)):transitionEventInput(row,kind,await readTick(handle,kind==='sql_warning'?row.first_warning_gen:row.first_error_gen));}catch{input=null;}
+   try{input=kind==='final'?finalEventInput(row,await finalFacts(env,handle,row)):transitionEventInput(row,kind,await readTick(handle,kind==='sql_warning'?row.first_warning_gen:row.first_error_gen));}catch{input=null;}
    if(!input){stats.failed++;allOk=false;continue;} // an unreadable first tick is never replaced by the current time or a guess
    const marked=`SELECT ${column} IS NOT NULL FROM catalog_enrichment_episode WHERE lower_gen=?`;
    const ack=handle.prepare(`UPDATE catalog_enrichment_episode SET ${column}=? WHERE lower_gen=? AND ${column} IS NULL`).bind(now,row.lower_gen);
@@ -521,7 +558,7 @@ export async function closeHourlyEpisodeProgress(env,{nowMs=Date.now(),limit=EPI
    let personTicks=[];
    const from=hourStartOf(hour),until=new Date(Date.parse(from)+HOUR_MS).toISOString();
    try{personTicks=await many(handle,PERSON_HOUR_SQL,[new Date(Date.parse(from)-60000).toISOString(),until,from,until]);}catch{/* no Person section, never a zero */}
-   const input=progressEventInput(row,hour,frozen,freezePersonHour([...hourTicks,...personTicks]),await countStuck(handle,{from,until}));
+   const input=progressEventInput(row,hour,frozen,freezePersonHour([...hourTicks,...personTicks]),await stuckFacts(env,handle,{from,until}));
    if(!input)continue;
    stats.taken++;
    let ok=false;

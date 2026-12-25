@@ -692,4 +692,47 @@ const throughTicks=(file,env,rows)=>{rows.forEach(([gen,counts,stop,state])=>tic
  const final=events(file).map(e=>JSON.parse(e.details)).find(body=>body.report==='final');
  assert.deepEqual([final.stuck,final.person],[2,{committed:2}]);
 }
+// ---- which items are stuck: a bounded named list from the same rows (owner request 25 Dec 2026) ----
+{
+ const file=migratedEpisodeD1();const env=run(file);
+ setRun(file,3);
+ await E.openAdmission(env,{now:NOW});
+ tick(file,4,{counts:{units:3,steps:1,errors:0,failedStatements:0},end:T0+2*60000});
+ setRun(file,4);
+ sql(file,"UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1;");
+ const at=T0+3*60000;
+ const film=(id,original,ru)=>sql(file,`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('${id}',2,NULL,'${original}','${iso(T0)}')`+(ru?`;INSERT INTO film_dimension (film_id,dimension,status,source,source_version,provenance_json,value,authority,updated_at) VALUES ('${id}','localization','provisional','wikidata','v1','{"sources":["x"]}','${ru}',NULL,'${iso(T0)}')`:''));
+ const part=(id,name,failures,streak=0)=>sql(file,`INSERT INTO catalog_enrichment_state (film_id,part,source,slot,status,failures,transport_streak,retry_at,due_since,updated_at) VALUES ('${id}','${name}','tmdb',0,'due',${failures},${streak},'${iso(at+HOUR)}','${iso(T0)}','${iso(at)}')`);
+ film('film:tmdb:1','Heat','Схватка');part('film:tmdb:1','localization',3);part('film:tmdb:1','credits',1,5);
+ film('film:tmdb:2','Nameless',null);part('film:tmdb:2','core',4);
+ sql(file,`INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('person:actor/al','actor/al',1,'${iso(T0)}');INSERT INTO person_record (record_id,person_id,source,created_at,updated_at) VALUES ('person:actor/al','person:actor/al','letterboxd','${iso(T0)}','${iso(T0)}');INSERT INTO person_record_alias (record_id,person_id,kind,value,source,type,observed_at) VALUES ('person:actor/al','person:actor/al','name','Al Pacino','test','original','${iso(T0)}');INSERT INTO person_enrichment_state (person_id,part,source,status,reason,cohort,failures,transport_streak,retry_at,due_since,updated_at) VALUES ('person:actor/al','name','ai','due','x','live',9,0,'${iso(at+HOUR)}','${iso(T0)}','${iso(at)}')`);
+ const window={from:iso(T0),until:iso(T0+HOUR)};
+ const facts=await E.stuckFacts(env,d1Standin(file),window);
+ assert.deepEqual(facts,{stuck:3,stuckItems:[
+  {kind:'person',id:'person:actor/al',name:'Al Pacino',parts:['name'],attempts:9},
+  {kind:'film',id:'film:tmdb:1',name:'Схватка',parts:['credits','localization'],attempts:5},
+  {kind:'film',id:'film:tmdb:2',name:'Nameless',titleLabel:'original_title',parts:['core'],attempts:4},
+ ]});
+ for(const text of [E.STUCK_FILM_ITEMS_SQL,E.STUCK_PERSON_ITEMS_SQL]){
+  const plan=(await env.DB.prepare('EXPLAIN QUERY PLAN '+text.replace(/\?/g,"'x'")).all()).results.map(row=>row.detail).join('\n');
+  assert.doesNotMatch(plan,/SCAN s(?! USING)/,plan);
+  assert.match(plan,/SEARCH s USING INDEX \w+_runnable/,plan);
+ }
+ // bounded: the count stays whole, the list stops at the cap
+ for(let n=10;n<40;n++){film(`film:tmdb:${n}`,'Many '+n,null);part(`film:tmdb:${n}`,'core',3);}
+ const many=await E.stuckFacts(env,d1Standin(file),window);
+ assert.equal(many.stuck,33);
+ assert.equal(many.stuckItems.length,E.STUCK_LIST_MAX);
+ assert.equal(many.stuckItems[0].name,'Al Pacino');
+ // a failed name or list read never blocks publication
+ sql(file,'ALTER TABLE owner_review_entry RENAME TO owner_review_entry_gone');
+ const held=await E.stuckFacts(env,d1Standin(file),window);
+ assert.equal(held.stuck,33);
+ assert.equal(held.stuckItems.find(item=>item.id==='film:tmdb:1').name,'Heat');
+ sql(file,'ALTER TABLE person_record_alias RENAME TO person_record_alias_gone');
+ assert.equal((await E.stuckFacts(env,d1Standin(file),window)).stuck,33);
+ await E.closeHourlyEpisodeProgress(env,{nowMs:T0+HOUR});
+ const body=JSON.parse(events(file)[0].details);
+ assert.deepEqual([body.stuck,body.stuckItems.length],[33,E.STUCK_LIST_MAX]);
+}
 console.log('catalog-enrichment-episode-d1: ok, AIR-804 keep, AIR-805 bounded reads');

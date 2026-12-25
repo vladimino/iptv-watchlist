@@ -113,6 +113,29 @@ const html = event => run(`eventHTML(${JSON.stringify(event)})`);
   assert.match(html(stuck),/<dt>Не записано после 3 попыток<\/dt><dd>2<\/dd>/);
   assert.match(run(`eventToastDetail(${JSON.stringify(stuck)})`),/не записано после повторов: 2/);
   assert.doesNotMatch(html({...stuck,stuck:0}),/после нескольких попыток|после 3 попыток/);
+  assert.doesNotMatch(html(stuck),/event-stuck/,'an Event without the list renders as before');
+  const items=[
+    {kind:'film',id:'film:tmdb:1',name:'Схватка',parts:['credits','localization'],attempts:5},
+    {kind:'person',id:'person:actor/al',name:'<Al>',parts:['name','portrait','later_part'],attempts:4},
+    {kind:'film',id:'film:tmdb:2',name:'Heat',titleLabel:'original_title',parts:['core','film'],attempts:3},
+    {kind:'film',id:'film:tmdb:3',name:null,titleState:'title_conflict',parts:['core'],attempts:3},
+    {kind:'person',id:'person:actor/x',name:null,parts:['name'],attempts:3}];
+  const listed=html({...stuck,stuck:25,stuckItems:items});
+  const details=listed.slice(listed.indexOf('<details'));
+  assert.match(details,/<li><a href="\/film\/film%3Atmdb%3A1">Схватка<\/a> — актёры и режиссёры, перевод названия · попыток: 5<\/li>/);
+  assert.match(details,/<a href="\/person\/person%3Aactor%2Fal">&lt;Al&gt;<\/a> — имя, портрет · попыток: 4/);
+  assert.match(details,/>Heat, исходное название<\/a> — сведения о фильме, проверка идентификаторов/);
+  assert.match(details,/>Названия расходятся<\/a>/);
+  assert.match(details,/>Имя неизвестно<\/a>/);
+  assert.match(details,/и ещё 20/);
+  assert.doesNotMatch(details,/later_part|>film:|>person:/);
+  assert.doesNotMatch(html({...stuck,stuck:5,stuckItems:items}),/и ещё/);
+}
+{
+  // Owner screenshot: in the narrow sidebar card a four-digit detail value broke inside the number («1 45» / «7»). The value column wraps only at real spaces (ru grouping is a no-break space); the label wraps instead.
+  const rule=/\.activity-event dd\{([^}]*)\}/.exec(fs.readFileSync('public/styles.css','utf8'))[1];
+  assert.match(rule,/overflow-wrap:normal/);
+  assert.match(rule,/word-break:normal/);
 }
 assert.equal(run(`eventMatchesType({type:'catalog_enrichment'},'catalog_enrichment')`), true);
 assert.equal(run(`eventMatchesType({type:'catalog_enrichment'},'canonical_producer')`), false);
