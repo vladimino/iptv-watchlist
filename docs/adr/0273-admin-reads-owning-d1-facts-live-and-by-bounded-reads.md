@@ -316,7 +316,7 @@ Product Owner decision of 2026-12-23 for slice S8 ([AIR-1031](https://trello.com
 
 ## Amendment 2026-12-25 (9): no Admin read of the programme document
 
-**Accepted** 2026-12-25 by the Product Owner for [AIR-1151](https://trello.com/c/BuNw5ApD) (option: the People list without a Russian name covers the whole canonical catalogue, and Admin stops reading the published programme document), [approval source](APPROVAL). Where the text above or an earlier amendment differs, this section applies; it closes the decision that point 5 of the amendment of 2026-12-23 left open.
+**Accepted** 2026-12-25 by the Product Owner for [AIR-1151](https://trello.com/c/BuNw5ApD) (option: the People list without a Russian name covers the whole canonical catalogue, and Admin stops reading the published programme document), [approval source](https://github.com/vladimino/iptv-watchlist/pull/2277#issuecomment-8065561423). Where the text above or an earlier amendment differs, this section applies; it closes the decision that point 5 of the amendment of 2026-12-23 left open.
 
 - **Owner decision.** The owner manages the catalogue, not showings: that was the point of moving to the canonical Person. No Admin answer reads the run's programme document. The publication gives Admin the run id and its membership only.
 - **What is gone.** EPG titles, programme title aliases and programme names are not searched or shown. A programme name no longer stands in for a missing accepted Person name: such a Person is `missing` over both populations. A member without a Film shows its stored key and no title. A conflict or a displaced name held only in that document is no longer counted.
