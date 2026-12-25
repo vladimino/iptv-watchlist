@@ -1,5 +1,5 @@
 // Pure view logic of the Catalog Enrichment controls on /admin/settings (card CU, AIR-611; ADR 0219; reduced by AIR-1157): no DOM, no network. The attention rows of the effective state and one honest outcome of a control answer.
-const CATALOG_SETTINGS_STATUS_TEXT={identity_disagreement:'расхождение идентичности',needs_attention:'нужно внимание',deferred_repair:'отложенный ремонт'};
+const CATALOG_SETTINGS_STATUS_TEXT={identity_disagreement:'источники расходятся',needs_attention:'нужно внимание',deferred_repair:'отложенный ремонт'};
 const CATALOG_SETTINGS_OUTCOME_TEXT={
  stale_revision:'Состояние изменилось после чтения. Ничего не записано.',
  stale_rows:'Строки изменились после чтения. Ничего не записано.',
