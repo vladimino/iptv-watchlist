@@ -45,6 +45,7 @@ These pages describe maintained operational boundaries under [authorization leve
 - [Discovery replayed-mark schema, migration 0091: applied 21 Dec 2026 (v91, AIR-976; ADR 0267 Accepted). Do not re-apply](discovery-replayed-mark-schema-0091-apply.md)
 - [`film.personal_updated_at`, migration 0096: applied 23 Dec 23:48 UTC, backfill pending (AIR-1035)](film-personal-updated-0096-apply.md)
 - [Retirement of `ratings_view` and `ratings_document`, migration 0103: applied (AIR-1040). Do not re-apply](ratings-tables-retirement-0103-apply.md)
+- [Person subscription table, migration 0105: not applied (AIR-1134)](person-subscription-0105-apply.md)
 - [Retirement of the legacy projector tables, migration 0104: not applied (AIR-1065)](legacy-projector-retirement-0104-apply.md)
 - [Favourite channels table, migration 0102: applied (AIR-1096). Do not re-apply](channel-favourite-0102-apply.md)
 - [Import a Letterboxd archive from the Admin](letterboxd-archive-import.md)
