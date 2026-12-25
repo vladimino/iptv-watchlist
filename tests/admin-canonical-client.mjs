@@ -166,11 +166,11 @@ const ids = list => JSON.stringify(Array.from(list, item => item.id));
 {
   const outsider = await load({...base, id: 'film:n1'});
   assert.equal(outsider.mode, 'ready');
-  assert.equal(outsider.entity, null);
+  assert.equal(outsider.entity.id, 'film:tmdb:5150', 'a Film outside the programme carries its review record (AIR-1122)');
   assert.equal(outsider.canonicalDetail.verdict, 'found');
   assert.equal(outsider.canonicalDetail.display.title.value, 'Нигде');
   assert.equal(JSON.stringify(outsider.canonicalDetail.aliases), JSON.stringify([{kind: 'alias', value: 'Nowhere Alias'}]));
-  assert.equal(outsider.canonicalDetail.review.state, 'not_in_snapshot');
+  assert.equal(outsider.canonicalDetail.review.state, 'member');
   const member = await load({...base, id: 'film:m1'});
   assert.equal(member.entity.storedId, 'heatlid');
   const missing = await load({...base, id: 'tmdb_424242'});
@@ -214,7 +214,7 @@ const ids = list => JSON.stringify(Array.from(list, item => item.id));
     filmPlan = () => json(body, status);
     const view = await load({...base, id: 'film:n1'});
     assert.equal(view.canonicalDetail.verdict, 'found', 'a failed Film read leaves the identity verdict');
-    assert.equal(view.canonicalDetail.review.state, 'not_in_snapshot');
+    assert.equal(view.canonicalDetail.review.state, 'member');
     assert.deepEqual({...view.canonicalDetail.filmRead}, {state, filmId: 'film:n1'}, 'no fact of a failed or foreign answer is kept');
   }
   filmPlan = () => { throw new Error('offline'); };
