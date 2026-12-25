@@ -12,6 +12,9 @@ function adminPersonMergeMount(host, person, deps) {
   const state = {phase: 'idle', ledger: {state: 'loading'}, draft: {partner: ''}, ...(deps.initial || {})};
   const slot = () => host.querySelector('[data-merge-editor]');
   const paint = () => {
+    // A preview of the picked person must not stay confirmable after the pick has changed.
+    const picked = deps.pick ? deps.pick() : null;
+    if (state.phase === 'preview' && state.pickedId && (!picked || picked.personId !== state.pickedId)) { state.phase = 'idle'; state.preview = null; state.input = null; state.pickedId = null; }
     const node = slot();
     if (node) node.outerHTML = adminPersonMergeEditor(person, state, {pick: deps.pick ? deps.pick() : null});
     if (state.phase !== 'idle' && state.phase !== 'busy') { const panel = host.querySelector('[data-merge-state]'); if (panel && typeof panel.focus === 'function') panel.focus(); }
@@ -30,6 +33,13 @@ function adminPersonMergeMount(host, person, deps) {
     else { state.phase = 'refused'; state.error = adminMergeFailure(result); state.preview = null; state.input = null; }
     paint();
   }
+  // «этот человек «Имя» (фильмы: …)»: up to three films tell two people of one name apart. An unread list only leaves them out.
+  async function label(which, of) {
+    const films = await loadAdminPersonFilmography(of.personId, {fetch: deps.fetch, limit: 3});
+    const titles = films.state === 'ready' ? films.films.filter(film => film.readable).slice(0, 3).map(film => (film.title || film.titleFallback || film.originalTitle || 'без названия') + (film.year ? ', ' + film.year : '')) : [];
+    const name = (of.name && of.name.value) || of.originalName || 'без имени';
+    return `${which} «${name}» (${titles.length ? 'фильмы: ' + titles.join('; ') : 'фильмы не прочитаны'})`;
+  }
   // The other Person is read through the S4 detail route: it must be a live (found) Person, and its revision is the one the preview pins.
   async function mergeWith(partnerId) {
     if (!partnerId || partnerId === person.personId) { state.phase = 'refused'; state.error = {code: 'person_owner_input_invalid', status: 400}; paint(); return; }
@@ -38,6 +48,7 @@ function adminPersonMergeMount(host, person, deps) {
     const detail = adminPersonDetailView(raw);
     if (detail.verdict === 'redirected') { state.phase = 'refused'; state.error = {code: 'partner_redirected', status: 409}; paint(); return; }
     if ((detail.verdict !== 'found' && detail.verdict !== 'conflict') || !detail.person || !Number.isSafeInteger(detail.person.revision)) { state.phase = 'refused'; state.error = {code: 'partner_unavailable', status: 409}; paint(); return; }
+    state.labels = {[person.personId]: await label('этот человек', person), [detail.person.personId]: await label('выбранный в поиске', detail.person)};
     return previewOf({action: 'merge', personIds: [person.personId, detail.person.personId], revisions: {[person.personId]: person.revision, [detail.person.personId]: detail.person.revision}});
   }
   async function confirm() {
@@ -60,7 +71,7 @@ function adminPersonMergeMount(host, person, deps) {
     if (act === 'cancel') { state.phase = 'idle'; state.preview = null; state.input = null; paint(); return; }
     if (act === 'reload') { if (deps.reload) await deps.reload(); return; }
     if (act === 'merge-typed') return mergeWith(readPartner());
-    if (act === 'merge-picked') { const picked = deps.pick ? deps.pick() : null; return mergeWith(picked && picked.personId); }
+    if (act === 'merge-picked') { const picked = deps.pick ? deps.pick() : null; state.pickedId = picked && picked.personId; return mergeWith(picked && picked.personId); }
     if (act === 'undo') return previewOf({action: 'undo', personId: person.personId, revision: person.revision, mergeId: target.getAttribute('data-merge-id')});
   };
   // The host outlives a re-render: the previous controller's listener is removed, so one click is handled once.

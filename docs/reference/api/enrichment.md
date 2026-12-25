@@ -19,6 +19,8 @@ This subsystem uses a separate `enrichment/` R2 namespace. It does not write pro
 
 `PUT /api/enrichment/profile` publishes a new immutable taste-profile version under the change-impact model of [ADR-0031](../../adr/0031-selective-prediction-profile-compatibility.md). Publishing is a separate owner-approved operation ([procedure](../../runbooks/taste-profile-publication.md)); the scheduled runner only reads the profile.
 
+The same publisher is called by the owner action `taste_profile_publish` on `/mcp/site` ([contract](admin-actions.md#taste-profile-publication-air-1126)).
+
 Body: `{version, schemaVersion: 1, profile, changeImpact, dryRun}`. `version` is an integer greater than the current one; `profile` passes the same field validation as before; `dryRun` is optional and boolean. `changeImpact` is required for every version after the first and refused on the first (HTTP 409 `from_mismatch`, there is no predecessor):
 
 ```json

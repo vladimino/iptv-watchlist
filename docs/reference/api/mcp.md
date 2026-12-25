@@ -23,7 +23,7 @@ Module `src/mcp-tools/programme.js`. All four are read-only (`readOnlyHint`), ta
 
 | Tool | Reads | Arguments | Page |
 | --- | --- | --- | --- |
-| `programme_search` | the «Программа» window read (`guideProgrammeSearch`, `src/guide-route.js`) and the guide card facts | `date`, `after`, `before` (`HH:MM`), `q`, `channels` (ids or names), `nextPerFilm`, `watched`, `watchlist`, `limit`, `cursor` | default 20, max 24 shows; `total`, `nextCursor` |
+| `programme_search` | the «Программа» window read (`guideProgrammeSearch`, `src/guide-route.js`) and the guide card facts | `date`, `after`, `before` (`HH:MM`), `q`, `channels` (ids or names), `nextPerFilm`, `watched`, `watchlist`, `favouritesOnly`, `limit`, `cursor` | default 20, max 24 shows; `total`, `nextCursor` |
 | `watchlist_get` | the Film search reader with `watchlist=true`, and the guide card facts | `q`, `genre`, `yearMin`, `yearMax`, `runtimeMax`, `watched`, `rated`, `available`, `sort`, `limit`, `cursor` | default 20, max 24 Films; `nextCursor`; `partialPage` when the reader spent its work bound |
 | `finds_search` | `catalogAvailableRoute`, the Finds route | `q`, `channels`, `genres`, `actorIds`, `directorIds`, `period`, `minPrediction`, `minProbability`, `yearFrom`, `yearTo`, `runtimeMax`, `lastChance`, `anticipated`, `started`, `limit`, `cursor` | default 20, max 20 Films; `truncated`; 5 shows per Film with `showsTotal` |
 | `events_search` | the D1 Event feed (`readEventFeed`) | `type`, `q`, `limit`, `cursor` | default and max 20 Events; 20 Films per Event with `filmsTotal`/`filmsTruncated`; `details` above 2000 characters are omitted and flagged |
@@ -86,7 +86,13 @@ Page limits are the routes' own (25 for queues and limbo, 100 for channels; see 
 
 ### Admin actions on `/mcp/site`
 
-`admin_preview` (`readOnlyHint: true`) and `admin_execute` (`readOnlyHint: false`, `destructiveHint: true`) publish an allowlist of owner actions over the same domain writers the Admin routes use, never the routes themselves. Both take `action`; arguments are closed per action and stage. `admin_execute` takes `step: "confirm"` (with a new `idempotencyKey`) or `step: "run"` (with the returned `confirmation` only). The actions (recovery, and [Film and Person actions](admin-actions.md#film-and-person-actions)), their arguments and the refusals are in [guarded owner actions](admin-actions.md#mcp-admin_preview-and-admin_execute). A confirmation does not prove that a human approved: the client's tool approval is that gate. Channel, Catalog Enrichment, identity-work and lid re-check actions (AIR-1091) and what stays UI-only are listed [there](admin-actions.md#channels-settings-identity-work-and-lid-re-check-air-1091).
+`admin_preview` (`readOnlyHint: true`) and `admin_execute` (`readOnlyHint: false`, `destructiveHint: true`) publish an allowlist of owner actions over the same domain writers the Admin routes use, never the routes themselves. Both take `action`; arguments are closed per action and stage. `admin_execute` takes `step: "confirm"` (with a new `idempotencyKey`) or `step: "run"` (with the returned `confirmation` only). The actions (recovery, and [Film and Person actions](admin-actions.md#film-and-person-actions)), their arguments and the refusals are in [guarded owner actions](admin-actions.md#mcp-admin_preview-and-admin_execute). A confirmation does not prove that a human approved: the client's tool approval is that gate. Channel, Catalog Enrichment, identity-work and lid re-check actions (AIR-1091) and what stays UI-only are listed [there](admin-actions.md#channels-settings-identity-work-and-lid-re-check-air-1091). `channel_favourite` (AIR-1125) is [here](admin-actions.md#favourite-channels-air-1125).
+
+### Favourite channels on `/mcp/site`
+
+AIR-1125, module `src/mcp-tools/favourites.js`: the read tool `favourite_channels_get`, the admin action `channel_favourite` and the `favouritesOnly` filter of `programme_search` ([contract](channel-favourites.md#mcp-mcpsite)).
+
+One of those actions, `taste_profile_publish` (AIR-1126), publishes a new taste-profile version through the publisher of `PUT /api/enrichment/profile`, not an Admin route: [contract and size limit](admin-actions.md#taste-profile-publication-air-1126). The Runner `/mcp` still cannot publish.
 
 ### `/mcp/ops` operators and diagnostics
 
