@@ -1,6 +1,6 @@
 # Person subscription table, migration 0105: apply plan (AIR-1134)
 
-**Status: not applied.** The apply needs its own owner GO under the [schema delivery gate](../process/agent-workflow.md#global-d1-schema-delivery-from-migration-0068). A merge or deploy does not run it. Present schema state is read live before any apply.
+**Status: applied 25 December 2026 00:21 UTC** ([evidence](../evidence/d1-migration/air-1134-0105-apply-2026-12-25.md)); do not run it again. It needed its own owner GO under the [schema delivery gate](../process/agent-workflow.md#global-d1-schema-delivery-from-migration-0068). A merge or deploy does not run it. Present schema state is read live before any apply.
 
 ## Scope and pins
 
@@ -18,7 +18,7 @@ One atomic batch. No retry, restore or downgrade.
 
 ## Compatibility, risk and cost
 
-Compatible additive: one new empty STRICT table. No existing object changes and no table row other than `schema_contract` is written. Worker code that carries AIR-1135 probes for the table: before the apply the Person route answers `503`, the settings list two types and the pass skips the `person` kind; after it, with `NOTIFICATIONS` on, the route and the `person` setting appear without a deploy. Nothing changes in the feed until a subscription is created. No backfill, no pipeline pause and no quiet window. The cost is schema writes only. The Person bell UI is later work and likewise appears only while the table exists ([ADR 0291](../adr/0291-notification-center-reconciles-one-notification-per-film-episode.md), implementation step 7).
+Compatible additive: one new empty STRICT table. No existing object changes and no table row other than `schema_contract` is written. Worker code that carries AIR-1135 probes for the table: without it the Person route answers `503`, the settings list two types and the pass skips the `person` kind; with it, and `NOTIFICATIONS` on, the route and the `person` setting exist from the deploy. Nothing changes in the feed until a subscription is created. No backfill, no pipeline pause and no quiet window. The cost is schema writes only. The Person bell UI is later work and likewise appears only while the table exists ([ADR 0291](../adr/0291-notification-center-reconciles-one-notification-per-film-episode.md), implementation step 7).
 
 ## Readback
 

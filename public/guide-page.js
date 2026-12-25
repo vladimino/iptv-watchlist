@@ -104,8 +104,8 @@ const GuidePage = (() => {
   const HORIZON = 'Дальше суток в программе только фильмы из Watchlist: другие фильмы пока известны лишь на сутки после обновления программы';
   const PARTIAL = new Set(['replay_not_complete', 'reference_less_run', 'unbound_rows', 'stale_binding', 'identity_fanout', 'channel_catalog_unavailable']);
   const CATEGORY_KEY = 'guide.categories', CHANNEL_KEY = 'guide.channel', FILTER_KEY = 'guide.filters', NONE = '';
-  // ADR 0294: the owner's favourite channels. «Избранное» is a tree category under this key; FAVOURITE is also the row mark.
-  const FAVOURITES_URL = '/api/channel-favourites', FAVOURITES_CONTRACT = 'channel-favourites/1', FAVOURITE = '@favourites', FAVOURITES_TIMEOUT_MS = 10000;
+  // ADR 0294: the owner's favourite channels.
+  const FAVOURITES_URL = '/api/channel-favourites', FAVOURITES_CONTRACT = 'channel-favourites/1', FAVOURITES_TIMEOUT_MS = 10000;
   const LISTED = [['all', 'Все'], ['yes', 'В списке'], ['no', 'Не в списке']], SEEN = [['all', 'Все'], ['no', 'Не смотрел'], ['yes', 'Смотрел']];
   const FILTERS = [['watchlist', 'Watchlist', LISTED], ['watched', 'Просмотр', SEEN]];
   const escape = value => String(value).replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
@@ -404,8 +404,8 @@ const GuidePage = (() => {
     hooks.addressed?.();
   }
 
-  const arrow = open => `<span aria-hidden="true">${open ? '▾' : '▸'}</span>`;
-  const head = (attrs, open, name, count, current) => `<button type="button" class="guide-cat${current ? ' is-selected' : ''}" ${attrs} aria-expanded="${open}"${current ? ' aria-current="true"' : ''}>${arrow(open)}<span>${escape(name)}</span><span class="guide-count">${count}</span></button>`;
+  // The chevron is turned by the stylesheet from aria-expanded.
+  const head = (attrs, open, name, count, current) => `<button type="button" class="guide-cat${current ? ' is-selected' : ''}" ${attrs} aria-expanded="${open}"${current ? ' aria-current="true"' : ''}><span class="guide-chevron" aria-hidden="true">▸</span><span>${escape(name)}</span><span class="guide-count">${count}</span></button>`;
   function paintChannels() {
     const counts = new Map(), counted = filtered(M.alive(shows, now()));
     for (const show of counted) counts.set(show.channelId, (counts.get(show.channelId) || 0) + 1);
@@ -420,28 +420,33 @@ const GuidePage = (() => {
     // The category of the selected channel is open when the screen opens or the channel changes; after that the owner's choice holds.
     if (openSelected && selected !== undefined) {openSelected = false; saved[selected] = true; store(CATEGORY_KEY, JSON.stringify(saved));}
     const open = key => query ? true : saved[key] ?? key === selected;
-    const button = (item, group) => `<button type="button" class="guide-ch" data-guide-channel="${escape(item.id)}"${group === FAVOURITE ? ' data-guide-in="favourites"' : ''} aria-pressed="${item.id === channel}"><span>${escape(item.name)}</span><span class="guide-count">${count(counts.get(item.id) || 0)}</span></button>`;
+    const button = (item, favourite) => `<button type="button" class="guide-ch" data-guide-channel="${escape(item.id)}"${favourite ? ' data-guide-in="favourites"' : ''} aria-pressed="${item.id === channel}"><span>${escape(item.name)}</span><span class="guide-count">${count(counts.get(item.id) || 0)}</span></button>`;
     const info = channel ? channelInfo(channel) : null;
     // The total under the filters: a header, not a control.
     let html = `<div class="guide-all"><span>Все каналы</span><span class="guide-count">${index ? count(counted.length) : ''}</span></div>`;
     // A permanent link to a channel without a show keeps the selection visible.
     if (channel && index && !index.channels.some(item => String(item.channelId) === channel)) html += button({id: channel, name: info.name});
+    const match = item => !query || item.name.toLocaleLowerCase('ru').includes(query);
+    const section = text => `<div class="guide-sec">${text}</div>`;
     const group = (key, name, channels, isOpen, current) => {
-      const matches = query ? channels.filter(item => item.name.toLocaleLowerCase('ru').includes(query)) : channels;
+      const matches = channels.filter(match);
       if (!matches.length) return '';
       const total = channels.reduce((sum, item) => sum + (counts.get(item.id) || 0), 0);
       return `<div class="guide-group">${head(`data-guide-category="${escape(key)}"`, isOpen, name, count(total), current)}`
-        + `${isOpen ? `<div class="guide-group-channels">${matches.map(item => button(item, key)).join('')}</div>` : ''}</div>`;
+        + `${isOpen ? `<div class="guide-group-channels">${matches.map(item => button(item)).join('')}</div>` : ''}</div>`;
     };
-    // ADR 0294: «Избранное» repeats favourite channels first; they stay in their own categories and «Все каналы» counts each show once.
+    // ADR 0294: «Избранное» repeats favourite channels first, in a block that does not collapse; they stay in their own categories and
+    // «Все каналы» counts each show once.
     if (favouritesState === 'ready') {
       const chosen = all.flatMap(([, item]) => item.channels).filter(item => favourites.has(item.id) && listedChannel(item));
       // A selected favourite that the index does not list stays listed, so both of its rows agree.
       if (channel && index && favourites.has(channel) && !chosen.some(item => item.id === channel)) chosen.push({id: channel, name: info.name});
-      chosen.sort(byName);
-      html += group(FAVOURITE, 'Избранное', chosen, query ? true : saved[FAVOURITE] ?? true, chosen.some(item => item.id === channel));
+      const matches = chosen.sort(byName).filter(match);
+      if (matches.length) html += section('<span aria-hidden="true">★ </span>Избранное')
+        + `<div class="guide-fav" role="group" aria-label="Избранное">${matches.map(item => button(item, true)).join('')}</div>`;
     }
-    for (const [key, item] of drawn) html += group(key, item.name, item.channels, open(key), key === selected);
+    const categories = drawn.map(([key, item]) => group(key, item.name, item.channels, open(key), key === selected)).join('');
+    if (categories) html += section('Категории') + categories;
     const node = $('.guide-channels');
     if (node.guideHtml !== html) {
       const focused = node.contains(document.activeElement) ? document.activeElement : null;

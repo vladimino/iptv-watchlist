@@ -47,123 +47,87 @@ const detail = await read();
 assert.equal(detail.verdict, 'found');
 assert.equal(detail.person.revision, rev(file, TA), 'the S4 detail carries the revision the editor pins');
 
-// 1. the card: the editor is the only write control, offered on the canonical found card only
+// 1. the card: the name is the only owner edit (ADR 0296 decision 7), offered on the canonical found card only
 {
   const card = api.adminPersonDetailPanel({detail, films: [], shown: 0, next: null}, {kind: 'person', id: TA});
   assert.match(card, /data-owner-editor/);
-  assert.match(card, /data-owner-act="prefer"/);
-  assert.match(card, /data-owner-act="add_alias"/);
-  assert.match(card, new RegExp('data-owner-act="reject" data-owner-record="' + TD + '" data-owner-scheme="imdb_nm"'));
-  assert.doesNotMatch(card, /data-owner-act="reject"[^>]*letterboxd_person/, 'a native key row has no reject button');
-  assert.match(card, new RegExp('data-owner-act="detach" data-owner-record="' + LA + '"'));
-  assert.doesNotMatch(card, /<form|method=/i, 'the editor is plain buttons, no form submit');
-  assert.doesNotMatch(card, /<button[^>]*>[^<]*(different|разн|Не тот же)/i, 'no standalone "different" button');
-  assert.doesNotMatch(card, /Здесь ничего изменить нельзя/, 'the card no longer claims to be read-only');
+  assert.match(card, /data-owner-act="save"/);
+  assert.doesNotMatch(card, /data-owner-act="(prefer|add_alias|reject|reverse|detach)"|Отделить|Отклонить|Добавить вариант|Предпросмотр|Связи|TMDB|IMDb/i, 'no key, record, variant or technical control');
+  assert.doesNotMatch(card, /<form|method=/i);
+  assert.doesNotMatch(card, /Здесь ничего изменить нельзя/);
   for (const [name, mutated] of [['redirected', {...detail, verdict: 'redirected', redirectedFrom: 'person:old/1'}], ['legacy', {...detail, authority: {mode: 'legacy', generation: 1}}], ['no revision', {...detail, person: {...detail.person, revision: undefined}}]]) {
     const html = api.adminPersonDetailPanel({detail: mutated, films: [], shown: 0, next: null}, {kind: 'person', id: TA});
     assert.doesNotMatch(html, /data-owner-editor/, name + ': no editor');
     assert.match(html, /Здесь ничего изменить нельзя/, name + ': read-only note');
   }
-  const html = api.adminPersonOwnerEditor({...detail.person, personId: TA, revision: 7, externalIds: [{scheme: 'imdb_nm', value: '"><img src=x>', assertions: [{recordId: 'r"<b>', trusted: true, conflicting: false}]}], records: []}, {phase: 'idle', draft: {value: '"><script>'}});
-  assert.doesNotMatch(html, /<img src=x>|<b>|<script>/, 'every value is escaped');
+  assert.doesNotMatch(api.adminPersonOwnerEditor(detail.person, {phase: 'idle', draft: {value: '"><script>'}}), /<script>/, 'the value is escaped');
+  // an original kept in Russian is never shown as the original when a Latin name is on record, and not at all without one
+  const russian = {...detail, person: {...detail.person, name: {value: 'Эбби Ли Кершоу', tier: 'owner'}, originalName: 'Эбби Ли', aliases: [{value: 'Эбби Ли', kind: 'name'}, {value: 'Abbey Lee', kind: 'name'}]}};
+  assert.match(api.adminPersonDetailPanel({detail: russian, films: [], shown: 0, next: null}, {kind: 'person', id: TA}), /Оригинал: Abbey Lee/);
+  assert.doesNotMatch(api.adminPersonDetailPanel({detail: {...russian, person: {...russian.person, aliases: []}}, films: [], shown: 0, next: null}, {kind: 'person', id: TA}), /Оригинал/);
 }
 
-// 2. preview: nothing is written, nothing is confirmed, the confirm step is explicit
+// 2. an empty name asks the server for nothing; a lost preview writes nothing and says so
 {
+  const ui = slotFor(detail);
+  ui.field.value = '   ';
+  await ui.press(attrs('save'));
+  assert.equal(ui.mount.state.phase, 'refused');
+  assert.equal(posts('ownerPreview').length, 0);
+  const offline = slotFor(detail, {fetch: async () => { throw new Error('offline'); }});
+  offline.field.value = 'Имя';
+  await offline.press(attrs('save'));
+  assert.match(offline.html, /data-owner-code="preview_network"/);
+  assert.match(offline.html, /Имя не записано/);
+}
+
+// 3. one press: preview, then confirm with that preview's digest; applied; the card is re-read
+{
+  const ui = slotFor(detail);
+  ui.field.value = 'Клинт Иствуд';
   const before = dbState();
-  const ui = slotFor(detail);
-  ui.field.value = 'Клинт Иствуд';
-  await ui.press(attrs('prefer'));
-  assert.equal(ui.mount.state.phase, 'preview');
-  assert.match(ui.html, /data-owner-state="preview"/);
-  assert.match(ui.html, /Клинт Иствуд/);
-  assert.match(ui.html, /Ничего ещё не записано/);
-  assert.match(ui.html, /data-owner-act="confirm"/);
-  assert.equal(dbState(), before, 'the preview wrote nothing');
-  assert.equal(posts('ownerConfirm').length, 0, 'no confirm is sent before the owner presses it');
-  await ui.press(attrs('cancel'));
-  assert.equal(ui.mount.state.phase, 'idle');
-  assert.equal(posts('ownerConfirm').length, 0);
-  await ui.press(attrs('confirm'));
-  assert.equal(posts('ownerConfirm').length, 0, 'a confirm with no preview is ignored');
-}
-
-// 3. confirm: only with the digest of the shown preview; applied; the card is re-read
-{
-  const ui = slotFor(detail);
-  ui.field.value = 'Клинт Иствуд';
-  await ui.press(attrs('prefer'));
-  const digest = ui.mount.state.preview.digest;
   reloads = 0;
-  await ui.press(attrs('confirm'));
+  await ui.press(attrs('save'));
+  assert.equal(posts('ownerPreview').length, 1);
   const sent = posts('ownerConfirm');
   assert.equal(sent.length, 1);
-  assert.equal(sent[0][2].ownerConfirm.digest, digest, 'the digest of the preview the owner saw');
-  assert.deepEqual(sent[0][2].ownerConfirm.input.value, 'Клинт Иствуд');
-  assert.equal(ui.mount.state.phase, 'result');
+  assert.match(sent[0][2].ownerConfirm.digest, /^[0-9a-f]{64}$/);
+  assert.equal(sent[0][2].ownerConfirm.input.value, 'Клинт Иствуд');
+  assert.notEqual(dbState(), before);
   assert.match(ui.html, /data-owner-result="applied"/);
   assert.equal(reloads, 1, 'the card is re-read from the server after an applied command');
   const fresh = await read();
   assert.deepEqual([fresh.person.name.value, fresh.person.name.tier], ['Клинт Иствуд', 'owner']);
-  assert.ok(fresh.person.revision > detail.person.revision);
 }
 
-// 4. replay: the same command again (a second tab) is shown as a replay, not as a second write
+// 4. a stale card is refused in words, nothing is confirmed, and a re-read is offered
 {
+  const count = posts('ownerConfirm').length;
   const ui = slotFor(detail);
-  ui.field.value = 'Клинт Иствуд';
-  await ui.press(attrs('prefer'));
-  assert.equal(ui.mount.state.phase, 'refused', 'a stale card cannot preview');
+  ui.field.value = 'Другое имя';
+  await ui.press(attrs('save'));
   assert.match(ui.html, /data-owner-code="person_owner_decision_stale"/);
-  assert.match(ui.html, /Перечитать карточку/, 'the stale state offers a re-read, never a retry');
-  const current = await read();
-  const again = slotFor(current);
-  again.field.value = 'Клинт Иствуд';
-  await again.press(attrs('prefer'));
-  assert.match(again.html, /data-owner-code="person_owner_already_effective"/);
+  assert.match(ui.html, /data-owner-act="reload"/);
+  assert.equal(posts('ownerConfirm').length, count);
 }
 
-// 5. a digest that no longer matches (the Person moved between preview and confirm) is a typed refusal, nothing is written
+// 5. a confirm without a clear answer is an UNKNOWN outcome, sent once; the scope gate is typed
 {
   const current = await read();
-  const ui = slotFor(current);
-  ui.field.value = 'Вариант';
-  await ui.press(attrs('add_alias'));
-  assert.equal(ui.mount.state.phase, 'preview');
-  const real = ui.mount.state.preview.digest;
-  ui.mount.state.preview.digest = '0'.repeat(64);
-  const before = dbState();
-  await ui.press(attrs('confirm'));
-  assert.match(ui.html, /data-owner-code="person_preview_digest_mismatch"/);
-  assert.match(ui.html, /Ничего не записано/);
-  assert.equal(dbState(), before);
-  ui.mount.state.phase = 'preview'; ui.mount.state.preview.digest = real;
-  await ui.press(attrs('confirm'));
-  assert.match(ui.html, /data-owner-result="applied"/);
-}
-
-// 6. key row and detach previews state their consequences; the scope gate and a lost network are typed
-{
-  const current = await read();
-  const ui = slotFor(current);
-  await ui.press(attrs('reject', {'data-owner-record': TD, 'data-owner-scheme': 'imdb_nm', 'data-owner-key': IMDB}));
-  assert.match(ui.html, /будет отклонена/);
-  await ui.press(attrs('cancel'));
-  await ui.press(attrs('detach', {'data-owner-record': LA}));
-  assert.match(ui.html, /Появится отдельный человек: запись \d/);
-  assert.match(ui.html, /Старые адреса страниц не меняются/);
-  await ui.press(attrs('cancel'));
+  let confirms = 0;
+  const lost = slotFor(current, {fetch: async (path, init) => { if (String(init?.body).includes('ownerConfirm')) { confirms += 1; throw new Error('lost'); } return h.fetch(path, init); }});
+  lost.field.value = 'Третье имя';
+  await lost.press(attrs('save'));
+  assert.equal(lost.mount.state.phase, 'unknown');
+  assert.match(lost.html, /неизвестно, записалось ли имя/);
+  assert.match(lost.html, /data-owner-act="reload"/);
+  assert.equal(confirms, 1, 'the write is never repeated');
   h.control.scope = false;
-  await ui.press(attrs('detach', {'data-owner-record': LA}));
-  assert.match(ui.html, /data-owner-code="scope_off"/);
+  const off = slotFor(current);
+  off.field.value = 'Четвёртое';
+  await off.press(attrs('save'));
+  assert.match(off.html, /data-owner-code="scope_off"/);
   h.control.scope = true;
-  const offline = slotFor(current, {fetch: async () => { throw new Error('offline'); }});
-  offline.field.value = 'Имя';
-  await offline.press(attrs('prefer'));
-  assert.match(offline.html, /data-owner-code="network"/, 'a lost preview is typed');
-  assert.match(offline.html, /Перечитать карточку/);
-  const down = ownerFailureHtml('network');
-  assert.match(down, /Исход неизвестен/);
 }
 function ownerFailureHtml(code) { return api.adminPersonOwnerEditor(detail.person, {phase: 'refused', error: {code}}); }
 
@@ -177,8 +141,8 @@ assert.match(ownerFailureHtml('something_new'), /Не получилось\. Н�
 assert.doesNotMatch(ownerFailureHtml('something_new').replace(/data-owner-code="[^"]*"/, ''), /something_new/);
 assert.match(api.adminPersonOwnerEditor(detail.person, {phase: 'refused', error: {code: 'film_person_fence'}}), /Состояние изменилось во время записи\. Ничего не записано/, 'an authority fence has its own text');
 assert.match(api.adminPersonOwnerEditor(detail.person, {phase: 'refused', error: {code: 'person_owner_unit_bound', bound: {statements: 950, bytes: 1}}}), /Слишком большое изменение за один раз/);
-for (const state of ['applied', 'replayed', 'noop', 'skipped']) assert.match(api.adminPersonOwnerEditor(detail.person, {phase: 'result', result: {state, commandId: 'oc-1'}}), new RegExp('data-owner-result="' + state + '"'));
-assert.match(api.adminPersonOwnerEditor(detail.person, {phase: 'busy'}), /data-owner-state="busy"[\s\S]*disabled|disabled[\s\S]*data-owner-state="busy"/);
+for (const state of ['applied', 'replayed', 'noop']) assert.match(api.adminPersonOwnerEditor(detail.person, {phase: 'result', result: {state, commandId: 'oc-1'}}), new RegExp('data-owner-result="' + state + '"'));
+assert.match(api.adminPersonOwnerEditor(detail.person, {phase: 'busy'}), /disabled[\s\S]*data-owner-state="busy"/);
 
 // 8. wiring: bundled, mounted by the page script, one POST helper, no GET or storage in the editor sources
 {

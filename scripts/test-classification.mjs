@@ -944,6 +944,18 @@ export const FILES={
   "suite": "core",
   "note": "AIR-1057. Numbered 0097 Discovery archive head columns: design DDL equality, pin, refusals (version 95, partial schema, repeat, missing trigger, table, marker row or 0096 object), populated marker preserved, constraints, defaults r2, no downgrade. Assignment is not an apply GO."
  },
+  "d1-migration-window-v105.mjs": {
+   "suite": "core",
+   "note": "AIR-1132. The shared operator window v105 to v106 for numbered 0106 (airing history; 0105 must already be applied): pins and reference, status, one atomic apply, refusals before any write, lost-response classification."
+  },
+  "migration-0106-airing-history.mjs": {
+   "suite": "core",
+   "note": "AIR-1132. Numbered 0106 airing_history: refusals (version 104, missing contract, trigger or predecessor, taken names, repeat), one empty STRICT table and two indexes, no downgrade. Assignment is not an apply GO."
+  },
+  "airing-history.mjs": {
+   "suite": "core",
+   "note": "AIR-1132 / ADR 0298. Airing history capture in the pointer batch (inert without the table, outgoing started slots, latest capture wins, never blocks a publication) and the gated one-off backfill."
+  },
   "d1-migration-window-v104.mjs": {
    "suite": "core",
    "note": "AIR-1134. The shared operator window v104 to v105 for numbered 0105 (person subscriptions; 0104 must already be applied): pins and reference, status, one atomic apply, refusals before any write, lost-response classification."
@@ -2563,6 +2575,10 @@ export const FILES={
   "suite": "core",
   "note": "AIR-982 S5: the Admin Person UI (search/browse, typed states, Person card, filmography) driven over the real S4 routes and fixture DB; read-only, GET-only, no snapshot."
  },
+ "admin-person-missing-names.mjs": {
+  "suite": "core",
+  "note": "AIR-1112: the «Нет имени по-русски» list of «Люди» (queue pages, Latin name, three films, one-press save, refused and unknown outcomes) over a stubbed fetch."
+ },
  "admin-person-bundle.mjs": {
   "suite": "core",
   "note": "AIR-982 S4: the same routes through the built Worker bundle; zero D1/R2/fetch effects."
@@ -3259,6 +3275,10 @@ export const FILES={
  "mcp-admin-actions.mjs": {
   "suite": "core"
  },
+ "mcp-anticipated.mjs": {
+  "suite": "core",
+  "note": "AIR-1124: the «Особо жду» read and bell action of /mcp/site through the built Worker: Event, replay, stale and expired confirmations, unavailable is never empty."
+ },
  "mcp-admin-subjects.mjs": {
   "suite": "core"
  },
@@ -3282,6 +3302,10 @@ export const FILES={
  "mcp-site-programme.mjs": {
   "suite": "core",
   "note": "AIR-1087 (ADR 0293). programme_search, watchlist_get, finds_search, events_search on /mcp/site through the built Worker: Madrid evening across DST, paging, negative cases, database unchanged."
+ },
+ "mcp-site-analytics.mjs": {
+  "suite": "core",
+  "note": "AIR-1127: analytics_query of /mcp/site through the built Worker: prediction outcomes before the Madrid day, exclusions, unknown apart from zero, accuracy parity, closed contract, no write."
  },
  "mcp-site-films.mjs": {
   "suite": "core",
@@ -3733,6 +3757,9 @@ export const FILES={
   "note": "AIR-903. Finds GET page SQL: published_epg_show window index, prediction floor, LIMIT 16, EXPLAIN SEARCH ratings_view PK. Identity SEARCH of those ids only. Plan shape, not wall-clock."
  },
  "published-epg-production.mjs": {
+  "suite": "core"
+ },
+ "published-epg-stage-cleanup.mjs": {
   "suite": "core"
  },
  "published-epg-stage-live-claim.mjs": {
