@@ -32,7 +32,7 @@ XMLTV `<category>` is copied onto the discovery candidate (`categories`, at most
 
 ## Serial-episode screen (scan only)
 
-`serialEpisodeReason()` and the same-scan pass `serialDashEpisodes()` in [source](../../../src/sources.js) add four forms. They run only in `scanEPG`, after the reliable-match precedence, and only for a programme whose whole normalized title matches **no** Film in the scan's known-title index (watchlist and catalog titles, originals, aliases and movie titles). The discovery cheap pass, `resolutionActionability` and the status counts do not evaluate them, so a stored `excluded_nonfilm` decision is never written, or re-opened, because of one of these forms.
+`serialEpisodeReason()` and the same-scan pass `serialDashEpisodes()` in [source](../../../src/sources.js) add four forms. They run only in `scanEPG`, after the reliable-match precedence, and only for a programme whose whole normalized title matches **no** Film in the scan's known-title index (watchlist and catalog titles, originals, aliases and movie titles). The discovery cheap pass, `resolutionActionability` and the status counts do not evaluate them, so a stored `excluded_nonfilm` decision is never written, or re-opened, because of one of these forms. A part number or season is judged separately at film search by the [series and show rule](#series-and-show-rule-film-search-stage).
 
 | Form | Rule | Reason in `serialFiltered` |
 | --- | --- | --- |
