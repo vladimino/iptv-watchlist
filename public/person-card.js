@@ -30,17 +30,19 @@ const PersonCard=(()=>{
   return `<p class="person-attribution">${escape(parts)}${link}</p>`;
  }
  const count=value=>Number.isInteger(value)&&value>=0?String(value):'нет данных';
+ // The second line is an original name in another script. A Cyrillic value there is another transcription and is not shown (owner, 25 Dec 2026).
+ function originalLine(person){const value=text(person?.originalName);return value&&!/\p{Script=Cyrillic}/u.test(value)&&value!==name(person)?value:'';}
  // A whole card is one link. Without a canonical personId it is not a link (a name is never used to guess an identity).
  // With a `control` (HTML of a button, which a link may not contain) the portrait and the name are linked separately and the
  // control is their sibling, last in order and placed over a portrait corner by CSS; the portrait link stays out of the tab order.
  function card(person,control=''){
-  const title=name(person),original=text(person?.originalName),roles=(person?.roles||[]).map(role=>ROLE_TEXT[role]).filter(Boolean).join(', ');
+  const title=name(person),original=originalLine(person),roles=(person?.roles||[]).map(role=>ROLE_TEXT[role]).filter(Boolean).join(', ');
   const counters=person?.counters?`<span class="person-card-counts"><span>Фильмов: ${count(person.counters.films)}</span><span>Видел: ${count(person.counters.watched)}</span></span>`:'';
-  const body=`${portrait(person?.portrait)}<span class="person-card-body"><span class="person-card-name">${escape(title)}</span>${original&&original!==title?`<span class="person-card-original">${escape(original)}</span>`:''}${roles?`<span class="person-card-roles">${escape(roles)}</span>`:''}${counters}</span>`;
+  const body=`${portrait(person?.portrait)}<span class="person-card-body"><span class="person-card-name">${escape(title)}</span>${original?`<span class="person-card-original">${escape(original)}</span>`:''}${roles?`<span class="person-card-roles">${escape(roles)}</span>`:''}${counters}</span>`;
   const link=text(person?.personId)?href(person.personId):null;
   if(control){
    const anchor=(content,attributes='')=>link?`<a data-person-link href="${escape(link)}"${attributes}>${content}</a>`:`<span>${content}</span>`;
-   return `<span class="person-card has-control">${anchor(portrait(person?.portrait),' tabindex="-1" aria-hidden="true"')}<span class="person-card-body"><span class="person-card-name">${anchor(escape(title))}</span>${original&&original!==title?`<span class="person-card-original">${escape(original)}</span>`:''}</span>${control}</span>`;
+   return `<span class="person-card has-control">${anchor(portrait(person?.portrait),' tabindex="-1" aria-hidden="true"')}<span class="person-card-body"><span class="person-card-name">${anchor(escape(title))}</span>${original?`<span class="person-card-original">${escape(original)}</span>`:''}</span>${control}</span>`;
   }
   return link?`<a class="person-card" data-person-link href="${escape(link)}">${body}</a>`:`<span class="person-card">${body}</span>`;
  }
@@ -51,5 +53,5 @@ const PersonCard=(()=>{
   image.remove();box.setAttribute('data-person-portrait','broken');
  }
  if(typeof document!=='undefined'&&typeof document.addEventListener==='function')document.addEventListener('error',onImageError,true);
- return {escape,portraitUrl,portrait,name,href,attribution,card,onImageError};
+ return {escape,portraitUrl,portrait,name,originalLine,href,attribution,card,onImageError};
 })();
