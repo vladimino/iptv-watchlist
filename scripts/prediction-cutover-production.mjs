@@ -31,8 +31,8 @@ export function parseArgs(argv){
   else if(arg==='--target')out.target=argv[++i];
   else if(arg==='--confirm')out.confirm=argv[++i];
   else if(['--epoch','--journal-head','--stage-rows'].includes(arg)){
-   const value=Number(argv[++i]);
-   if(!Number.isInteger(value)||value<0)stop('argument_invalid',arg);
+   const raw=argv[++i],value=Number(raw);
+   if(!/^\d+$/.test(raw??'')||!Number.isSafeInteger(value))stop('argument_invalid',arg);
    out[arg==='--epoch'?'epoch':arg==='--journal-head'?'journalHead':'stageRows']=value;
   }else stop('argument_unknown',arg);
  }
@@ -61,6 +61,8 @@ export function fenceBlockers(seen,{stageRows=0}={}){
  if(!ack)out.push('no_acknowledgement');
  else if(tail.some(row=>row.family!=='commit'))out.push('unabsorbed_events');
  else if(ack.appliedSeq!==head.seq)out.push('unacknowledged_commit_markers');
+ // a stream counter that moved without its commit marker being acknowledged is not caught by the sequence alone
+ else if(MC.STREAMS.some(k=>ack.applied[k]!==control.counters[k]))out.push('counters_past_acknowledgement');
  if(liveLeases)out.push('live_lease');
  if(stage.length!==stageRows)out.push('stage_count_differs');
  return out;
@@ -94,10 +96,23 @@ function fenceBatch(seen,{epoch,journalHead,stageRows},nowMs){
  return [
   cas('COALESCE(MAX(seq),0)=? FROM prediction_change_journal',[journalHead]),
   cas('COUNT(*) FROM prediction_shadow_ack WHERE pass_id=? AND applied_seq=?',[seen.passId,journalHead]),
+  cas('COUNT(*) FROM prediction_shadow_ack WHERE pass_id=? AND applied_main=(SELECT generation FROM prediction_domain_authority WHERE id=1) AND applied_aux=(SELECT generation FROM prediction_aux_authority WHERE id=1) AND applied_recovery=(SELECT revision FROM prediction_recovery_revision WHERE id=1)',[seen.passId]),
   cas('COUNT(*)=0 FROM prediction_lease WHERE expires_at>?',[nowMs]),
   cas('COUNT(*)=? FROM prediction_batch_stage',[stageRows]),
   ...MC.fenceStatements(epoch),
  ];
+}
+
+// A batch that committed is never reported as a plain failure: if the readback after it fails, say that the write may have landed.
+async function readBack(db,nowMs,written){
+ try{return await observe(db,nowMs);}
+ catch(error){return stop('write_may_have_landed',written+' was sent and accepted; the readback failed ('+String(error?.message||error).slice(0,160)+'). Read --status before repeating anything');}
+}
+
+export function productionTarget(env){
+ const target=readTarget(env);
+ if(target.databaseId!==PRODUCTION_DATABASE_ID)stop('target_mismatch','production database iptv only');
+ return target;
 }
 
 export async function runCutover({args,db,now=()=>Date.now()}){
@@ -107,6 +122,11 @@ export async function runCutover({args,db,now=()=>Date.now()}){
  if(mode in CONFIRM&&args.confirm!==CONFIRM[mode])stop('go_required','--confirm '+CONFIRM[mode]);
  if((mode==='fence'||mode==='reopen'||mode==='verify')&&args.epoch===null)stop('go_required','--epoch');
  if(mode==='fence'&&args.journalHead===null)stop('go_required','--journal-head');
+ // reopen is the way out of a fence: its statements carry their own guards and go first, so a failing preflight read cannot block it
+ if(mode==='reopen'){
+  await batch(db,MC.reopenStatements(args.epoch));
+  return report(mode,await readBack(db,now(),'the reopen'),{wrote:true});
+ }
  const seen=await observe(db,now());
  if(mode==='status')return report(mode,seen,{fenceBlockers:fenceBlockers(seen,args)});
  if(mode==='verify'){
@@ -123,27 +143,22 @@ export async function runCutover({args,db,now=()=>Date.now()}){
  if(mode==='advance-markers'){
   if(seen.control.state!=='open')stop('not_open');
   const done=await advanceMarkers(db,seen,new Date(now()).toISOString());
-  return report(mode,await observe(db,now()),done);
+  return report(mode,done.wrote?await readBack(db,now(),'the acknowledgement'):await observe(db,now()),done);
  }
- if(mode==='fence'){
-  const blockers=fenceBlockers(seen,args);
-  if(seen.control.fenceEpoch!==args.epoch)blockers.push('epoch_differs');
-  if(seen.head.seq!==args.journalHead)blockers.push('journal_head_differs');
-  if(blockers.length)return report(mode,seen,{problem:'fence_refused',blockers});
-  await batch(db,fenceBatch(seen,args,now()));
-  return report(mode,await observe(db,now()),{wrote:true,fenceEpoch:args.epoch+1,reopenWith:'--reopen --epoch '+(args.epoch+1)});
- }
- // reopen: the statements themselves require state fenced, this exact epoch and no new-authority commit
- await batch(db,MC.reopenStatements(args.epoch));
- return report(mode,await observe(db,now()),{wrote:true});
+ // fence
+ const blockers=fenceBlockers(seen,args);
+ if(seen.control.fenceEpoch!==args.epoch)blockers.push('epoch_differs');
+ if(seen.head.seq!==args.journalHead)blockers.push('journal_head_differs');
+ if(blockers.length)return report(mode,seen,{problem:'fence_refused',blockers});
+ await batch(db,fenceBatch(seen,args,now()));
+ return report(mode,await readBack(db,now(),'the fence'),{wrote:true,fenceEpoch:args.epoch+1,reopenWith:'--reopen --epoch '+(args.epoch+1)});
 }
 
 async function main(){
  const args=parseArgs(process.argv.slice(2));
  let db=null;
  if(args.mode!=='inert'){
-  const target=readTarget(process.env);
-  if(target.databaseId!==PRODUCTION_DATABASE_ID)stop('target_mismatch','production database iptv only');
+  const target=productionTarget(process.env);
   db=createHttpD1Env({endpoint:target.endpoint,accountId:target.accountId,apiToken:target.apiToken,databaseId:target.databaseId}).env.DB;
  }
  process.stdout.write(JSON.stringify(await runCutover({args,db}),null,1)+'\n');

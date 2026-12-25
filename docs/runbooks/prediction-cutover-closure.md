@@ -43,15 +43,17 @@ The absorbing supplement (`--commit --supplement --absorb-journal`, [shadow oper
 | 2 | P10 baseline for what moved | [baseline runbook](prediction-baseline.md) | hours for the whole corpus, short for a delta | plan digest reviewed, GO |
 | 3 | Preflight | `--status` (add `--stage-rows N` after reviewing the listed rows) | seconds | `fenceBlockers` empty; note `journalHead`, `control.fenceEpoch`, the stage rows |
 | 4 | Only if the blocker is `unacknowledged_commit_markers` | `--advance-markers --confirm ack-advance` | seconds | repeat step 3 |
-| 5 | Fence | `--fence --confirm fence --epoch E --journal-head S [--stage-rows N]` | seconds | owner GO naming E, S and N; a moved head, a live lease or another stage count rolls the batch back |
+| 5 | Fence | `--fence --confirm fence --epoch E --journal-head S [--stage-rows N]` | seconds | owner GO naming E, S and N; a moved head or stream counter, a live lease or another stage count rolls the batch back |
 | 6 | Readback | `--verify --epoch E+1` | seconds | `problems` empty |
 | 7 | Final parity and baseline coverage under the fence | interim parity script, baseline `--dry-run` | parity about 1 minute; a whole-corpus baseline dry run takes hours, use slices | any unexplained difference: reopen |
 | 8 | Flip | **not available** | n/a | stop here |
 | 9 | Reopen | `--reopen --confirm reopen --epoch E+1` | seconds | `state` open, modes `d1` |
 
+**Coverage checkpoint.** `--advance-markers` moves the acknowledged position and the applied vector but carries the stored coverage checkpoint (`coverage_json`) forward unchanged; it walks no coverage and certifies none. The checkpoint therefore lags the position until the next journal consumption walks it from where it stood. Each walk step covers one page (at most 500 commits), so after a tail longer than that the next consumption can stop with `generation_not_verified` or `coverage_incomplete` and must be run again. A final parity or completion step must read fresh coverage, never the stored checkpoint.
+
 Held stage rows are not touched by the fence or the reopen: they are preserved as evidence and listed by `--status`; `--stage-rows N` is the statement that they were reviewed.
 
-**Rollback boundary.** Steps 1 to 4 write shadow rows and the acknowledgement only; the legacy authority is unchanged. Steps 5 to 7 are reversible by step 9 while `new_commits=0`. No command here reverts data. After a reopen the fence epoch has moved, so an earlier reviewed operation is stale: another supplement needs a new `--review`; `--advance-markers` reads the live epoch and still works. A write of unknown outcome is read back with `--status` before anything is repeated.
+**Rollback boundary.** Steps 1 to 4 write shadow rows and the acknowledgement only; the legacy authority is unchanged. Steps 5 to 7 are reversible by step 9 while `new_commits=0`. No command here reverts data. After a reopen the fence epoch has moved, so an earlier reviewed operation is stale: another supplement needs a new `--review`; `--advance-markers` reads the live epoch and still works. `--reopen` sends its guarded statements before any read. `write_may_have_landed` means a batch was accepted and only its readback failed. A write of unknown outcome is read back with `--status` before anything is repeated.
 
 ## P11: closure, in the order of ADR 0245 decision 16
 
