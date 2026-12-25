@@ -3,7 +3,7 @@
 **Status:** Accepted  
 **Original decision date:** 2026-12-25  
 **Recorded at:** 2026-12-25  
-**Approval source:** APPROVAL_URL  
+**Approval source:** https://github.com/vladimino/iptv-watchlist/pull/2310#issuecomment-8075352637  
 **Related work:** AIR-1157 (https://trello.com/c/VRXRfExa)  
 **Supersedes:** None  
 **Superseded by:** None
@@ -39,7 +39,7 @@ Resume removes the hold without losing work. A Worker rollback ignores the table
 
 ## Evidence
 
-- **Original decision:** APPROVAL_URL
+- **Original decision:** https://github.com/vladimino/iptv-watchlist/pull/2310#issuecomment-8075352637
 - **Implementation:** the pull request of AIR-1157
 - **Dated verification:** offline tests only (`tests/background-pause.mjs`)
 - **Uncertainty:** behaviour with a real Workflow sleeping for days is not observed in production.
