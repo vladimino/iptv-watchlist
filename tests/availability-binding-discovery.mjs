@@ -11,6 +11,7 @@ import {sqliteSync} from './sqlite-session.mjs';
 import {MemoryBucket} from './memory-bucket.mjs';
 import * as Authority from '../src/discovery-authority.js';
 import * as Binding from '../src/availability-binding.js';
+import {standInBinding} from './typed-refs-fixture.mjs';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'iptv-availability-binding-discovery-'));
 process.on('exit', () => { try { fs.rmSync(root, {recursive: true, force: true}); } catch { /* best effort */ } });
@@ -60,6 +61,8 @@ UPDATE published_epg_authority SET mode='d1', cutover='open', programme_run_id='
 }
 const decision = (item, extra = {}) => ({status: 'verified', filmId: 'mem1', tmdbId: '101', canonicalIdentity: 'tmdb:101', identitySource: 'tmdb_detail', anchor: [90], evidenceKey: Authority.evidenceKey(item), ...extra});
 const refRows = file => rows(file, 'SELECT film_id, source_lid, source_tmdb, canonical_film_id FROM published_epg_show ORDER BY start_ms, channel_id');
+// Writes rows with references and no attachment (the guard of this stand-in never holds).
+const unattachedWriter = {...standInBinding, singlePlanValiditySql: x => '(' + x + ' IS NULL)'};
 const withBinding = (w, extra = {}) => ({...w.context, availabilityBinding: Binding, ...extra});
 const decide = (w, item, extra) => Authority.writeDecisionDelta(w.env, {[item.key]: {previous: null, next: decision(item, extra)}});
 const seedA = file => film(file, 'film:a', {tmdb: '101', lid: 'mem1'});
@@ -111,10 +114,12 @@ const memberItem = obs('a', {shows: slotShows(['c', 1, 90], ['d', 2, 90])});
   await decide(admitted, item, {filmId: 'tmdb_101'});
   await Authority.upsertAdmissions(admitted.env, {tmdb_101: {id: 'tmdb_101', tmdbId: '101', canonicalIdentity: 'tmdb:101', title: 'Catalog Film'}}, {lease: admitted.env.discoveryLease});
   assert.equal((await Authority.assignObservationSlots(admitted.env, {observationKey: 'u'}, withBinding(admitted))).outcomes.film_absent, 1, 'a current admission does not bypass the resolver');
-  // No binding module in scope: today's behaviour byte for byte (the legacy Film test).
+  // No binding module in scope: nothing is written (AIR-861: there is no legacy Film test).
   const unbound = await discoveryWorld([item], {seed: seedA, members: []});
   await decide(unbound, item, {filmId: 'tmdb_101'});
-  assert.equal((await Authority.assignObservationSlots(unbound.env, {observationKey: 'u'}, unbound.context)).outcomes.film_absent, 1, 'no binding module: the legacy Film test, no widening');
+  const refused = await Authority.assignObservationSlots(unbound.env, {observationKey: 'u'}, unbound.context);
+  assert.equal(refused.reason, 'source_refs_unavailable');
+  assert.equal(refRows(unbound.file).length, 0);
 }
 
 // ---- 3. Initial refusals (before the write): the resolver does not settle the references, so the observation is NOT eligible, for a legacy member as well ----
@@ -180,32 +185,20 @@ for (const [label, seed] of [
   void ledgerOnly;
 }
 
-// ---- 5. Off and absent schema: no binding call, no new statement, byte for byte the E1a behaviour ----
-for (const setting of [null, 'off', 'ON']) {
-  let calls = 0;
-  const spy = {...Binding, resolveAttachments: async (...a) => { calls++; return Binding.resolveAttachments(...a); }};
-  const w = await discoveryWorld([memberItem], {seed: seedA, setting});
-  await decide(w, memberItem);
-  assert.equal((await Authority.assignObservationSlots(w.env, {observationKey: 'a'}, {...w.context, availabilityBinding: spy})).outcomes.assigned, 2);
-  assert.equal(calls, 0, `setting ${setting}: the resolver is never called`);
-  assert.deepEqual(rows(w.file, 'SELECT COUNT(*) AS n FROM published_epg_show WHERE canonical_film_id IS NOT NULL'), [{n: 0}]);
-  const replayWorld = await discoveryWorld([memberItem], {seed: seedA, setting});
-  await decide(replayWorld, memberItem);
-  await Authority.replayUnassignedSlots(replayWorld.env, {}, {...replayWorld.context, availabilityBinding: spy});
-  assert.equal(calls, 0, `setting ${setting}: replay does not call the resolver`);
-  const idle = await Authority.bindUnattachedRows(replayWorld.env, {}, {...replayWorld.context, availabilityBinding: spy});
-  assert.equal(idle.inert, true, `setting ${setting}: the binder is inert`);
-  assert.equal(calls, 0);
-}
+// ---- 5. Absent schema: nothing is assigned, replayed or bound, and the resolver is not called ----
 {
-  // Schema without the columns (the chain only): the setting `on` is still inert.
   const file = path.join(root, 'old.sqlite');
   sqlite(file, chain.map(name => fs.readFileSync('migrations/' + name, 'utf8')).join('\n'));
   sqlite(file, OPEN_FILM_PERSON);
   sqlite(file, "UPDATE discovery_authority SET mode='d1', cutover='open' WHERE id=1; DROP TABLE discovery_epg_priority");
-  const env = {DB: d1Standin(file), BUCKET: new MemoryBucket(), AVAILABILITY_SOURCE_REFS: 'on'};
+  const env = {DB: d1Standin(file), BUCKET: new MemoryBucket()};
   const taken = await Authority.acquireLease(env, {programmeRunId: null});
-  assert.equal((await Authority.bindUnattachedRows(env, {}, {lease: taken.lease, availabilityBinding: Binding})).inert, true, 'absent columns: inert');
+  let calls = 0;
+  const spy = {...Binding, resolveAttachments: async (...a) => { calls++; return Binding.resolveAttachments(...a); }};
+  const context = {lease: taken.lease, availabilityBinding: spy};
+  assert.equal((await Authority.bindUnattachedRows(env, {}, context)).inert, true, 'absent columns: inert');
+  assert.equal((await Authority.replayUnassignedSlots(env, {programmeRunId: 'run-x'}, context)).outcomes.assigned, 0);
+  assert.equal(calls, 0);
 }
 
 // ---- 6. Replay: one resolution of the page, every admission source attaches, the same Film from different sources ----
@@ -231,7 +224,7 @@ for (const setting of [null, 'off', 'ON']) {
   const w = await discoveryWorld(items, {members, setting: 'on'});
   for (const [index, item] of items.entries()) await decide(w, item, {filmId: members[index][0], tmdbId: members[index][1]});
   // Assigned with no resolution possible (no canonical Film yet): every row is unattached.
-  assert.equal((await Authority.replayUnassignedSlots(w.env, {}, w.context)).outcomes.assigned, 4);
+  assert.equal((await Authority.replayUnassignedSlots(w.env, {}, {...w.context, availabilityBinding: unattachedWriter})).outcomes.assigned, 4);
   assert.deepEqual(rows(w.file, 'SELECT COUNT(*) AS n FROM published_epg_show WHERE canonical_film_id IS NULL'), [{n: 4}]);
   const idle = await Authority.bindUnattachedRows(w.env, {}, withBinding(w));
   assert.equal(idle.inert, false); assert.equal(idle.complete, true); assert.equal(idle.written, 0, 'nothing resolves yet: nothing is written'); assert.equal(idle.unattached, 4);
@@ -265,7 +258,7 @@ for (const setting of [null, 'off', 'ON']) {
   // Identity movement between resolve and write inside the binder: the statement guard refuses.
   const moved = await discoveryWorld([items[0]], {members: [['m0', '200']], seed: file => { film(file, 'film:m0', {tmdb: '200', lid: 'm0'}); film(file, 'film:z', {}); }, setting: 'on'});
   await decide(moved, items[0], {filmId: 'm0', tmdbId: '200'});
-  await Authority.replayUnassignedSlots(moved.env, {}, moved.context);              // no binding: row unattached
+  await Authority.replayUnassignedSlots(moved.env, {}, {...moved.context, availabilityBinding: unattachedWriter});   // row unattached
   const swap = {...Binding, resolveAttachments: async (...a) => { const out = await Binding.resolveAttachments(...a); sqlite(moved.file, "UPDATE film_external_id SET film_id='film:z' WHERE value='200'"); return out; }};
   const guarded = await Authority.bindUnattachedRows(moved.env, {}, {...moved.context, availabilityBinding: swap});
   assert.equal(guarded.attached, 1); assert.equal(guarded.written, 0, 'a claim moved between resolve and write binds nothing');
@@ -311,7 +304,7 @@ for (const setting of [null, 'off', 'ON']) {
   // binder: the tuple is counted as oversize, nothing is submitted, the rows stay NULL
   const b = await discoveryWorld([memberItem], {seed: file => { film(file, 'film:late', {}); }});
   await decide(b, memberItem);
-  await Authority.replayUnassignedSlots(b.env, {}, b.context);                        // legacy path: rows with references, no attachment
+  await Authority.replayUnassignedSlots(b.env, {}, {...b.context, availabilityBinding: unattachedWriter});                        // rows with references, no attachment
   sqlite(b.file, "INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:late','tmdb','101',1,0),('film:late','letterboxd','mem1',1,0)");
   const tooBig = await Authority.bindUnattachedRows(tap(b), {}, {...b.context, availabilityBinding: small});
   assert.equal(tooBig.oversize, 1); assert.equal(tooBig.written, 0); assert.equal(sent.length, 0, 'binder: no statement was submitted');
@@ -320,7 +313,7 @@ for (const setting of [null, 'off', 'ON']) {
   const mk = async () => { const w = await discoveryWorld([memberItem], {seed: seedA}); await decide(w, memberItem); return w; };
   const a2 = await mk(); await Authority.assignObservationSlots(tap(a2), {observationKey: 'a'}, withBinding(a2));
   const r2 = await mk(); await Authority.replayUnassignedSlots(tap(r2), {}, withBinding(r2));
-  const b2 = await discoveryWorld([memberItem], {seed: file => { film(file, 'film:late', {}); }}); await decide(b2, memberItem); await Authority.replayUnassignedSlots(b2.env, {}, b2.context);
+  const b2 = await discoveryWorld([memberItem], {seed: file => { film(file, 'film:late', {}); }}); await decide(b2, memberItem); await Authority.replayUnassignedSlots(b2.env, {}, {...b2.context, availabilityBinding: unattachedWriter});
   sqlite(b2.file, "INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:late','tmdb','101',1,0),('film:late','letterboxd','mem1',1,0)");
   assert.equal((await Authority.bindUnattachedRows(tap(b2), {}, withBinding(b2))).written, 2);
   assert.ok(sent.length > 0 && Math.max(...sent) <= Binding.ATTACH_STATEMENT_BYTES, 'every submitted statement is within the cap (largest ' + Math.max(...sent) + ')');
@@ -330,7 +323,7 @@ for (const setting of [null, 'off', 'ON']) {
 {
   const w = await discoveryWorld([memberItem], {seed: file => { film(file, 'film:late', {}); }});
   await decide(w, memberItem);
-  await Authority.replayUnassignedSlots(w.env, {}, w.context);
+  await Authority.replayUnassignedSlots(w.env, {}, {...w.context, availabilityBinding: unattachedWriter});
   sqlite(w.file, "INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:late','tmdb','101',1,0),('film:late','letterboxd','mem1',1,0)");
   const swap = {...Binding, resolveAttachments: async (...args) => { const out = await Binding.resolveAttachments(...args); refutes(w.file, 'film:late', 'mem1', '101', 'binder-race'); return out; }};
   const out = await Authority.bindUnattachedRows(w.env, {}, {...w.context, availabilityBinding: swap});
@@ -364,11 +357,6 @@ for (const setting of [null, 'off', 'ON']) {
     assert.deepEqual(refRows(x.file), [{film_id: 'mem1', source_lid: 'mem1', source_tmdb: '202', canonical_film_id: 'film:a'}], mode + ': the member storage key and typed LID are kept, bound to the one Film');
     if (mode === 'assign') assert.equal((await Authority.assignObservationSlots(x.env, {observationKey: 'm'}, withBinding(x))).outcomes.present, 1, 'duplicate detection uses the selected storage key');
   }
-  // The off path keeps its own duplicate detection (the decision's film id only).
-  const off = await discoveryWorld([memberItem], {seed: seedA, setting: 'off'});
-  await decide(off, memberItem);
-  await Authority.assignObservationSlots(off.env, {observationKey: 'a'}, withBinding(off));
-  assert.equal((await Authority.assignObservationSlots(off.env, {observationKey: 'a'}, withBinding(off))).outcomes.present, 2);
 }
 
 // ---- 12. The ACTUAL bound slot statement is measured: when it does not fit the cap the slot is deferred, nothing is written, nothing aborts ----

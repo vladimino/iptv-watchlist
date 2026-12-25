@@ -22,11 +22,6 @@ export const SOURCE_REFS_PROBE_SQL="SELECT (SELECT COUNT(*) FROM sqlite_master W
 // Typed path: the rows whose canonical attachment is this Film and that still carry a typed reference. Whether that attachment is current is the existing binder's verdict (`resolveAttachments`), not a raw claim row. NULL and reference-less rows are not in this seek.
 export const HELD_CANONICAL_SQL="SELECT DISTINCT h.source_lid AS source_lid, h.source_tmdb AS source_tmdb FROM published_epg_show h WHERE h.programme_run_id=? AND h.canonical_film_id=? AND h.canonical_film_id IS NOT NULL AND (h.source_lid IS NOT NULL OR h.source_tmdb IS NOT NULL)";
 // An active owner retirement of a TMDB movie. The legacy storage bridge must not treat that alias as a current showing.
-const RETIRED_SQL="SELECT r.movie_id AS movie_id FROM tmdb_retirement_decision r WHERE r.film_id=? AND r.kind='retire' AND NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision s WHERE s.supersedes_seq=r.seq)";
-// Legacy path (setting off or columns absent): one primary-key seek for the canonical id the legacy writer stored and for each authorized storage id (member lid or `tmdb_<n>`).
-export const legacyHeldSql=count=>{const n=Math.max(1,count|0);return "SELECT 1 AS n FROM published_epg_show h WHERE h.programme_run_id=? AND h.film_id IN ("+Array.from({length:n},()=>'?').join(',')+") LIMIT 1";};
-export const HELD_LEGACY_SQL=legacyHeldSql(1);
-export const HELD_SQL=HELD_LEGACY_SQL;
 
 const database=source=>source&&typeof source.prepare==='function'?source:(source?.DB&&typeof source.DB.prepare==='function'?source.DB:null);
 const one=async(db,sql,params=[])=>db.prepare(sql).bind(...params).first();
@@ -75,15 +70,14 @@ async function typedShowingProof(db,source,{filmId,programmeGeneration,stop,bind
  return {complete:true,held:false,heldUnverified:true,plan:null,validitySql:null};
 }
 
-// The same proof, for a caller that has just assigned a showing and must not repeat the title scan. The typed columns and setting are probed here.
+// The same proof, for a caller that has just assigned a showing and must not repeat the title scan. The typed columns are probed here.
 export async function currentShowingProof(source,{filmId,programmeGeneration,shouldStop,binding=null}={}){
  const db=database(source);
  if(!db||typeof filmId!=='string'||!filmId||typeof programmeGeneration!=='string'||!programmeGeneration)return {complete:false,reason:'shape'};
  try{
   const stop=typeof shouldStop==='function'?shouldStop:()=>false;
   if(stop())return {complete:false,reason:'stopped'};
-  const typed=source?.AVAILABILITY_SOURCE_REFS==='on'&&Number((await one(db,SOURCE_REFS_PROBE_SQL))?.n)===2;
-  if(!typed)return {complete:true,held:false,plan:null,validitySql:null};
+  if(Number((await one(db,SOURCE_REFS_PROBE_SQL))?.n)!==2)return {complete:false,reason:'source_refs_absent'};
   return await typedShowingProof(db,source,{filmId,programmeGeneration,stop,binding});
  }catch{return {complete:false,reason:'unavailable'};}
 }
@@ -114,19 +108,11 @@ export async function lookupCoverage(source,{filmId,programmeGeneration,normaliz
   const titlesFetched=await localizationFetched(db,filmId);
   const titles=[...new Set((await filmTitles(db,filmId)).map(value=>normalize(value)).filter(nonBlank))];
   if(titles.length>TITLES_MAX)return {complete:false,reason:'titles_cap',titles:titles.length};
-  const typed=source?.AVAILABILITY_SOURCE_REFS==='on'&&Number((await one(db,SOURCE_REFS_PROBE_SQL))?.n)===2;
-  let held=false,heldUnverified=false,plan=null,validitySql=null;
-  if(typed){
-   const proof=await typedShowingProof(db,source,{filmId,programmeGeneration,stop,binding});
-   if(!proof||proof.complete!==true)return {complete:false,reason:proof?.reason||'unavailable'};
-   held=proof.held===true;heldUnverified=proof.heldUnverified===true;plan=proof.plan??null;validitySql=proof.validitySql??null;
-  }else{
-   const claims=await many(db,"SELECT scheme, value FROM film_external_id WHERE film_id=? AND trusted=1 AND conflicting=0 AND scheme IN ('tmdb','letterboxd')",[filmId]);
-   const retired=new Set((await many(db,RETIRED_SQL,[filmId])).map(row=>String(row.movie_id)));
-   const storageIds=[...new Set(claims.filter(row=>!(row.scheme==='tmdb'&&retired.has(String(row.value)))).map(row=>row.scheme==='tmdb'?'tmdb_'+row.value:String(row.value)))];
-   const legacyIds=[filmId,...storageIds];
-   held=Boolean(await one(db,legacyHeldSql(legacyIds.length),[programmeGeneration,...legacyIds]));
-  }
+  // Fail closed: without the typed columns a held showing cannot be proven, so the lookup is incomplete.
+  if(Number((await one(db,SOURCE_REFS_PROBE_SQL))?.n)!==2)return {complete:false,reason:'source_refs_absent'};
+  const proof=await typedShowingProof(db,source,{filmId,programmeGeneration,stop,binding});
+  if(!proof||proof.complete!==true)return {complete:false,reason:proof?.reason||'unavailable'};
+  const held=proof.held===true,heldUnverified=proof.heldUnverified===true,plan=proof.plan??null,validitySql=proof.validitySql??null;
   const keys=[];
   let unresolved=0,nextDueMs=null;
   const seen=new Set();

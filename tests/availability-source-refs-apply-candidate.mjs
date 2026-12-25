@@ -4,8 +4,7 @@
 // docs/runbooks/availability-source-refs-apply.md). The staged E1a file has moved into this numbered
 // file: its structural guard and DDL statements are carried verbatim (the numbered header replaced
 // the staged header comments), wrapped by the predecessor guard and the version bump. Nothing here
-// applies to production or activates a writer: scratch SQLite only, and the setting stays off by
-// default. Admission to main and the apply remain gated; if the predecessor moves, guard, bump and
+// applies to production or activates a writer: scratch SQLite only. Admission to main and the apply remain gated; if the predecessor moves, guard, bump and
 // pins are recomputed and re-reviewed.
 // Proves over the real predecessor chain (0001..0068, built to the predecessor explicitly so a later
 // unrelated numbered migration cannot break this fixed worked example) with populated rows:
@@ -13,9 +12,8 @@
 // logical snapshot (`.dump`) unchanged; a clean apply keeps every pre-existing row and column and
 // leaves every new reference NULL; the four indexes are the ADR predicates and seek; the measured
 // index-build cost at volume is recorded (log line, no time assertion); old-column writes and the
-// E1a publisher/Discovery paths behave on the candidate schema exactly as on the staged one (E1a
-// compatibility fixtures only — they do not prove E1b on-path binding semantics, which the AIR-848
-// tests own); and the bounded readback the operator will run returns the expected values.
+// publisher and Discovery writers record typed references on the candidate schema (binding semantics
+// are owned by the AIR-848 tests); and the bounded readback the operator will run returns the expected values.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
@@ -25,6 +23,7 @@ import {d1Standin} from './d1-standin.mjs';
 import {MemoryBucket} from './memory-bucket.mjs';
 import * as Authority from '../src/discovery-authority.js';
 import * as PublishedEpg from '../src/published-epg.js';
+import {standInBinding} from './typed-refs-fixture.mjs';
 
 const NUMBERED = fs.readFileSync('migrations/0069_availability_source_refs.sql', 'utf8');
 // Pinned bytes of the provisional numbered file (blob 537b9559dbfbd0c8e9491b78c60151e3c931b69d at
@@ -183,45 +182,39 @@ const timings = Object.fromEntries([
 for (const name of INDEXES) assert.ok(sql(stepwise, `SELECT COUNT(*) AS n FROM sqlite_master WHERE name='${name}'`)[0].n === 1, name + ' built stepwise');
 console.log(JSON.stringify({air850CandidateCost: {rows: VOLUME_ROWS, wholeCandidateMs: volumeMs, stepwiseMs: timings}}));
 
-// ---- D. The E1a writers on the candidate schema: off writes nothing, on writes as staged ----
+// ---- D. The writers on the candidate schema (AIR-861: the setting is retired; typed references are always written) ----
 const memberA = {id: 'abc1', title: 'A', tmdbId: '101', tmdbLink: {status: 'resolved', link: {type: 'movie', id: 101}}, shows: [{channelId: 'c1', channel: 'One', start: 1000, end: 2000, epgTitle: 'A', basis: 'title_year', matchReason: null}]};
 const doc = (films, run) => ({runId: run, updatedAt: '2026-12-06T12:00:00.000Z', watchlistCount: films.length, films});
 const openAuthority = file => execText(file, "UPDATE published_epg_authority SET mode='d1', cutover='open'");
 const legacyProjection = file => sql(file, 'SELECT programme_run_id, film_id, channel_id, start_ms, end_ms, channel, epg_title, basis, match_reason FROM published_epg_show ORDER BY film_id');
-const publishOn = async (file, setting) => {
+const publishOn = async file => {
   openAuthority(file);
-  return PublishedEpg.publishGeneration({DB: d1Standin(file), BUCKET: new MemoryBucket(), ...(setting === undefined ? {} : {AVAILABILITY_SOURCE_REFS: setting})},
+  return PublishedEpg.publishGeneration({DB: d1Standin(file), BUCKET: new MemoryBucket()},
     {programmeRunId: 'run-a', phase: 'published', expectedProgrammeRunId: null, programme: doc([memberA], 'run-a'), watchlist: {updatedAt: '2026-12-06T12:00:00.000Z', films: []}}, {now: 0});
 };
-const legacyFile = copyOf(base);
-const legacyOut = await publishOn(legacyFile, undefined);
-const legacyShows = legacyProjection(legacyFile);
-for (const setting of [undefined, 'off']) {
-  const file = copyOf(base); applyCandidate(file);
-  const out = await publishOn(file, setting);
-  assert.equal(out.generation, legacyOut.generation, 'setting ' + setting + ': the generation moves as before');
-  assert.equal(version(file), CANDIDATE_VERSION, 'setting ' + setting + ': publishing does not move the schema version');
-  assert.deepEqual(legacyProjection(file), legacyShows, 'setting ' + setting + ': the same published shows as pre-schema');
-  assert.deepEqual(sql(file, 'SELECT source_lid, source_tmdb, canonical_film_id FROM published_epg_show'), [{source_lid: null, source_tmdb: null, canonical_film_id: null}], 'setting ' + setting + ': no reference is written');
+{
+  const before = copyOf(base); openAuthority(before);
+  const snapshot = dump(before);
+  await assert.rejects(PublishedEpg.publishGeneration({DB: d1Standin(before), BUCKET: new MemoryBucket()},
+    {programmeRunId: 'run-a', phase: 'published', expectedProgrammeRunId: null, programme: doc([memberA], 'run-a'), watchlist: {updatedAt: '2026-12-06T12:00:00.000Z', films: []}}, {now: 0}), error => error.code === 'published_epg_unavailable');
+  assert.equal(dump(before), snapshot, 'without the typed columns a publication is refused and writes nothing');
 }
 {
   const file = copyOf(base); applyCandidate(file);
-  await publishOn(file, 'on');
-  assert.deepEqual(legacyProjection(file), legacyShows, 'setting on: the legacy columns are identical');
+  await publishOn(file);
+  assert.equal(version(file), CANDIDATE_VERSION, 'publishing does not move the schema version');
   assert.deepEqual(sql(file, 'SELECT film_id, source_lid, source_tmdb, canonical_film_id FROM published_epg_show ORDER BY film_id'),
-    [{film_id: 'abc1', source_lid: 'abc1', source_tmdb: '101', canonical_film_id: null}], 'setting on: references where evidenced, canonical Film never written by E1a');
+    [{film_id: 'abc1', source_lid: 'abc1', source_tmdb: '101', canonical_film_id: null}], 'references where evidenced; the publisher writes no canonical Film without proof');
 }
-// Discovery assignment (member Film) on the candidate schema, condensed from the E1a matrix: the
-// legacy rows are the same with the setting off, and carry the references with it on. E1a
-// compatibility fixture only — E1b on-path binding semantics are proven by the AIR-848 tests.
+// Discovery assignment (member Film) on the candidate schema. The stand-in binder only admits the member; binding semantics are proven by the AIR-848 tests.
 const RUN = 'run-d', MIN = 60000, START = Date.parse('2026-11-15T12:00:00Z');
 const slotShows = (...items) => items.map(([channelId, hours, minutes]) => ({channelId, channel: 'Channel ' + channelId, start: START + hours * 3600000, end: START + hours * 3600000 + minutes * MIN}));
 const obs = (key, extra = {}) => ({key, title: 'Film ' + key, normalizedTitle: 'film ' + key, year: 2001, durations: [90], shows: slotShows(['c', 1, 90], ['d', 2, 90]), seenInLatestSnapshot: true, lastAiring: START + 3600000, ...extra});
-async function discoveryWorld(setting) {
+async function discoveryWorld() {
   const file = copyOf(base); applyCandidate(file);
   // The full chain carries the EPG priority pause; this smoke is not about it (the code supports its absence).
   execText(file, "UPDATE discovery_authority SET mode='d1', cutover='open' WHERE id=1; DROP TABLE discovery_epg_priority");
-  const env = {DB: d1Standin(file), BUCKET: new MemoryBucket(), discoveryLease: null, ...(setting === undefined ? {} : {AVAILABILITY_SOURCE_REFS: setting})};
+  const env = {DB: d1Standin(file), BUCKET: new MemoryBucket(), discoveryLease: null, AVAILABILITY_SOURCE_REFS: 'off'};
   const taken = await Authority.acquireLease(env, {programmeRunId: null});
   env.discoveryLease = taken.lease;
   const item = obs('a');
@@ -235,19 +228,15 @@ UPDATE published_epg_authority SET mode='d1', cutover='open', programme_run_id='
 const decision = item => ({status: 'verified', filmId: 'mem1', tmdbId: '101', canonicalIdentity: 'tmdb:101', identitySource: 'tmdb_detail', anchor: [90], evidenceKey: Authority.evidenceKey(item)});
 const legacyRows = file => sql(file, 'SELECT film_id, channel_id, start_ms, end_ms, channel, epg_title, basis, match_reason FROM published_epg_show ORDER BY start_ms, channel_id');
 const refRows = file => sql(file, 'SELECT film_id, source_lid, source_tmdb, canonical_film_id FROM published_epg_show ORDER BY start_ms, channel_id');
-let referenceRows = null;
-for (const setting of [undefined, 'on']) {
-  const world = await discoveryWorld(setting);
+{
+  const world = await discoveryWorld();
   await Authority.writeDecisionDelta(world.env, {a: {previous: null, next: decision(world.item)}});
-  assert.equal((await Authority.assignObservationSlots(world.env, {observationKey: 'a'})).outcomes.assigned, 2, 'setting ' + setting + ': assigns as before');
-  if (referenceRows === null) referenceRows = legacyRows(world.file);
-  assert.deepEqual(legacyRows(world.file), referenceRows, 'setting ' + setting + ': the same legacy columns');
-  const on = setting === 'on';
+  assert.equal((await Authority.assignObservationSlots(world.env, {observationKey: 'a'}, {availabilityBinding: standInBinding, lease: world.env.discoveryLease})).outcomes.assigned, 2, 'the member takes its slots; a leftover setting value is ignored');
   assert.deepEqual(refRows(world.file), [
-    {film_id: 'mem1', source_lid: on ? 'mem1' : null, source_tmdb: on ? '101' : null, canonical_film_id: null},
-    {film_id: 'mem1', source_lid: on ? 'mem1' : null, source_tmdb: on ? '101' : null, canonical_film_id: null},
-  ], 'setting ' + setting + ': member references only with the setting on');
-  assert.equal(version(world.file), CANDIDATE_VERSION, 'setting ' + setting + ': assigning does not move the schema version');
+    {film_id: 'mem1', source_lid: 'mem1', source_tmdb: '101', canonical_film_id: 'film:tmdb_101'},
+    {film_id: 'mem1', source_lid: 'mem1', source_tmdb: '101', canonical_film_id: 'film:tmdb_101'},
+  ], 'typed references are always written');
+  assert.equal(version(world.file), CANDIDATE_VERSION, 'assigning does not move the schema version');
 }
 
 console.log('availability source refs apply candidate (AIR-850): predecessor/duplicate/atomic refusals, populated preservation with NULL references, four index plans, measured build cost, publisher and Discovery compatibility on the candidate schema, bounded readback');

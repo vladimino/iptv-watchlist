@@ -15,6 +15,8 @@ import {MemoryBucket} from './memory-bucket.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {workerBundle} from './worker-bundle.mjs';
+import {addRefColumns,useStandInBinding} from './typed-refs-fixture.mjs';
+useStandInBinding();
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-air697-clock-'));
 process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});
@@ -26,6 +28,7 @@ const RUN='run-air697',MIN=60000,START=Date.parse('2026-11-29T20:00:00Z');
 const GENERATION=7;
 
 sql("UPDATE discovery_authority SET mode='d1', cutover='open' WHERE id=1");
+addRefColumns(file);
 const env={DB:d1Standin(file),BUCKET:new MemoryBucket(),discoveryLease:null};
 const taken=await Authority.acquireLease(env,{programmeRunId:null});
 env.discoveryLease=taken.lease;

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {addRefColumns,useStandInBinding} from './typed-refs-fixture.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -10,13 +11,14 @@ import {MemoryBucket} from './memory-bucket.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {migratedCopyOf} from './schema-template.mjs';
+useStandInBinding();
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-programme-catalog-d1-'));
 const chain=['0001_schema_v1','0002_generation_stage','0003_candidate_show_identity','0004_projection_state','0005_film_sync_state','0006_metadata_cache','0007_prediction_authority','0008_published_epg_authority','0009_owner_review_authority','0010_ratings_authority','0011_discovery_authority'];
 let databases=0;
 const migrated=()=>{
  const file=path.join(root,'a-'+(databases++)+'.sqlite');
- migratedCopyOf(file,chain);
+ migratedCopyOf(file,chain);addRefColumns(file);
  return file;
 };
 const sql=(file,text)=>{const result=sqliteSync(['-json','-bail',file],{input:text+';',encoding:'utf8',maxBuffer:1<<28});if(result.status!==0)throw new Error(result.stderr);const out=result.stdout.trim();return out?JSON.parse(out):[];};

@@ -24,7 +24,6 @@ const rangePlan=plan(literal(Coverage.rangeSql(Coverage.RANGE_BATCH),Array.from(
 assert.match(rangePlan,/SEARCH o USING (COVERING )?INDEX (discovery_observation_residence \(residence=\? AND observation_key>\? AND observation_key<\?\)|sqlite_autoindex_discovery_observation_1 \(source_key=\? AND observation_key>\? AND observation_key<\?\))/,rangePlan);
 assert.doesNotMatch(rangePlan,/SCAN o/,rangePlan);
 assert.match(rangePlan,/SEARCH d USING INDEX sqlite_autoindex_discovery_decision_1 \(observation_key=\?\)/,'the decision of each candidate is a primary key seek');
-assert.match(plan(literal(Coverage.legacyHeldSql(2),[RUN,'film:tmdb_1','tmdb_1'])),/SEARCH h USING (COVERING )?INDEX sqlite_autoindex_published_epg_show_1 \(programme_run_id=\? AND film_id=\?\)/);
 assert.match(plan(literal(Coverage.HELD_CANONICAL_SQL,[RUN,'film:tmdb_1'])),/SEARCH h USING (COVERING )?INDEX published_epg_show_by_film/);
 assert.doesNotMatch(plan(literal(Coverage.HELD_CANONICAL_SQL,[RUN,'film:tmdb_1'])),/SCAN h|SCAN published_epg_show/);
 
@@ -75,7 +74,7 @@ assert.equal(cooled.nextDueMs,Date.parse(sooner),'the earliest retry time of an 
 // Already assigned showings are read from the authoritative D1 rows (primary key prefix).
 assert.equal((await look()).held,false);
 sql(`INSERT INTO published_epg_show (programme_run_id, film_id, channel_id, start_ms, basis, match_reason) VALUES ('${RUN}','film:tmdb_1','c',1,'epg',NULL)`);
-assert.equal((await look()).held,true,'a showing the generation already holds is positive evidence');
+assert.equal((await look()).held,false,'a stored row without the typed canonical attachment is not proof');
 sql(`DELETE FROM published_epg_show WHERE film_id='film:tmdb_1'`);
 // Another generation's observations and an inactive residence are not candidates.
 sql("UPDATE discovery_observation SET programme_run_id='other' WHERE observation_key='film 1|2000'");
@@ -117,7 +116,7 @@ for(const count of [6,30]){
 sql(`INSERT INTO film_external_id (film_id, scheme, value, trusted, conflicting) VALUES ('film:tmdb_1','tmdb','1',1,0),('film:tmdb_1','letterboxd','lb1',1,0)`);
 sql(`INSERT INTO canonical_revision (kind, id, revision, updated_at) VALUES ('film','film:tmdb_1',1,'${T}')`);
 sql("UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1; UPDATE film_person_baseline SET state='verified' WHERE id=1; UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1; UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1");
-const typedDb={prepare:sqlText=>db.prepare(sqlText),batch:statements=>db.batch(statements),AVAILABILITY_SOURCE_REFS:'on'};
+const typedDb={prepare:sqlText=>db.prepare(sqlText),batch:statements=>db.batch(statements)};
 const typedLook=()=>Coverage.lookupCoverage(typedDb,{filmId:'film:tmdb_1',programmeGeneration:RUN,normalize,binding:Binding});
 sql(`INSERT INTO published_epg_show (programme_run_id, film_id, channel_id, start_ms, basis, match_reason, source_lid, source_tmdb, canonical_film_id) VALUES ('${RUN}','mem1','c',2,'discovery','film 1|2000','lb1','1','film:tmdb_1')`);
 const attached=await typedLook();
@@ -135,9 +134,7 @@ assert.equal((await typedLook()).held,false,'a conflicting typed reference is no
 sql(`DELETE FROM published_epg_show WHERE start_ms=2`);
 assert.equal((await look()).held,false);
 sql(`INSERT INTO published_epg_show (programme_run_id, film_id, channel_id, start_ms, basis, match_reason) VALUES ('${RUN}','tmdb_1','c',3,'discovery',NULL)`);
-assert.equal((await look()).held,true,'the legacy bridge accepts an authorized tmdb storage key');
-sql(`INSERT INTO tmdb_retirement_decision (request_id,film_id,kind,lid,movie_id,tv_id,evidence_json,confirmation_json,origin,payload_json,recorded_at) VALUES ('ret-legacy','film:tmdb_1','retire','lb1','1','8','{}','{"by":"owner","at":"${T}","source":"t"}','owner_request','{}','${T}')`);
-assert.equal((await look()).held,false,'the legacy bridge does not treat a retired tmdb alias as a current showing');
+assert.equal((await look()).held,false,'a reference-less row under a tmdb storage key is not a held showing (AIR-861: the storage-key bridge is retired)');
 sql(`DELETE FROM published_epg_show WHERE film_id='tmdb_1'`);
 const stopped=await Coverage.lookupCoverage(db,{filmId:'film:tmdb_1',programmeGeneration:RUN,normalize,shouldStop:()=>true});
 assert.deepEqual(stopped,{complete:false,reason:'stopped'});

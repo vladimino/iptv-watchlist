@@ -176,6 +176,7 @@ const mf=new Miniflare({
 try{
  const db=await mf.getD1Database('DB');
  for(const name of migrations)for(const statement of sqlStatements(fs.readFileSync('migrations/'+name+'.sql','utf8')))await db.exec(statement);
+ for(const [table,column] of [['published_epg_show','source_lid'],['published_epg_show','source_tmdb'],['published_epg_show','canonical_film_id'],['published_epg_stage_row','source_lid'],['published_epg_stage_row','source_tmdb']])await db.exec('ALTER TABLE '+table+' ADD COLUMN '+column+' TEXT');
  await db.exec("UPDATE published_epg_authority SET mode='d1', cutover='open', programme_run_id='"+OLD+"', generation=1, mirror_programme_run_id='"+OLD+"' WHERE id=1");
  const plain=await (await mf.dispatchFetch('http://worker.test/plain')).json();
  assert.equal(plain.ok,false);

@@ -1,5 +1,6 @@
 // AIR-976 (ADR 0267 decision 2). The mark follows the REAL replay path across chunks: only the chunk whose lap reaches the end of the key space may write it; a chunk that stops early, a resting
 // slice, a stale pass or a refused pass never does. Local sqlite stand-ins over the first eleven migrations plus the staged column; nothing here calls Cloudflare, TMDB or production D1.
+import {addRefColumns,useStandInBinding} from './typed-refs-fixture.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -8,6 +9,7 @@ import * as Authority from '../src/discovery-authority.js';
 import {MemoryBucket} from './memory-bucket.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
+useStandInBinding();
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'iptv-carry-over-replay-'));
 process.on('exit', () => { try { fs.rmSync(root, {recursive: true, force: true}); } catch { /* best effort */ } });
@@ -21,6 +23,7 @@ const OLD = 'run-old', NEW = 'run-new', MIN = 60000, START = Date.parse('2026-11
 const obs = (key, shows) => ({key, title: 'Film ' + key, normalizedTitle: 'film ' + key, year: 2001, durations: [90], shows, seenInLatestSnapshot: true, lastAiring: shows[0].start});
 const items = Array.from({length: 6}, (_, n) => obs('k' + n, [{channelId: 'c' + n, channel: 'Channel ' + n, start: START + (n + 1) * 3600000, end: START + (n + 1) * 3600000 + 90 * MIN}]));
 sql(file, "UPDATE discovery_authority SET mode='d1', cutover='open' WHERE id=1");
+ addRefColumns(file);
 const env = {DB: d1Standin(file), BUCKET: new MemoryBucket(), discoveryLease: null};
 const taken = await Authority.acquireLease(env, {programmeRunId: null});
 env.discoveryLease = taken.lease;

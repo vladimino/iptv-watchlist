@@ -841,6 +841,10 @@ export const FILES={
  "schema-template-contract.mjs": {
   "suite": "core"
  },
+ "typed-refs-fixture.mjs": {
+  "suite": "support",
+  "note": "AIR-861 library: typed source reference columns on partial scratch chains and stand-in binders. Executing this file runs no check."
+ },
  "schema-template.mjs": {
   "suite": "support",
   "note": "AIR-987 library: run-level schema template (real migration chain replayed once per upTo, copied per test). Executing this file runs no check; tests/schema-template-contract.mjs does."

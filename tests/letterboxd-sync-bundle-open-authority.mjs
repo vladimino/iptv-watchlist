@@ -16,6 +16,7 @@ import {makeBucket} from './ratings-harness.mjs';
 import * as PublishedEpg from '../src/published-epg.js';
 import {workerBundle} from './worker-bundle.mjs';
 import {OPEN_C_SQL, EMPTY_MANIFEST_SQL} from './reservation-guard-fixture.mjs';
+import {addRefColumns} from './typed-refs-fixture.mjs';
 
 // Fixture slot times are RELATIVE: shifted by a whole number of days so the first slot is never in the past
 // (the unified admission's receipt attempt windows are judged against the DB clock; a frozen past date reads
@@ -42,6 +43,7 @@ const OPEN = [
 ].join('\n');
 const file = path.join(root, 'db.sqlite');
 { const r = sqliteSync(['-bail', file], {input: 'PRAGMA foreign_keys=ON;\n' + chain + '\n' + OPEN}); assert.equal(r.status, 0, r.stderr); }
+addRefColumns(file);
 const db = d1Standin(file);
 
 // ---- deterministic Letterboxd and TMDB fixtures -------------------------------------------------------------------------------
@@ -311,9 +313,8 @@ db.sql("UPDATE discovery_status SET payload_json=json_set(payload_json,'$.replay
 const dueLap = await airChunk();
 assert.equal(dueLap.assignment.bulkResting, false, 'the next lap is due');
 const assigned = rows("SELECT COUNT(*) AS n FROM published_epg_show WHERE programme_run_id='" + AIR + "' AND basis='discovery'")[0].n;
-// The Sync slot creates film:tmdb:<n>. The replay accepts a non-member only when discovery_admission holds tmdb_<n>. This addition has no such row, so the due lap records film_absent and the slot stays unassigned.
-assert.equal(assigned, 0, 'the due lap does not assign a film the discovery admission does not hold');
-assert.ok(dueLap.assignment.film_absent >= 1, 'the due lap reports the missing discovery admission: ' + JSON.stringify(dueLap.assignment));
+// The Sync slot creates film:tmdb:<n>. The replay resolves the decision's typed reference to that canonical Film (AIR-861: no member or admission test), so the due lap assigns it.
+assert.equal(assigned, 1, 'the due lap assigns the addition by its canonical Film: ' + JSON.stringify(dueLap.assignment));
 
 // G. The real Sync.run reaches the wake before close. A proven-empty item queue stays idle; remaining items still admit a successor while the slot is open; a busy refusal still closes the slot.
 const wakeLogs = [];

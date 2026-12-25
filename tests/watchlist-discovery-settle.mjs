@@ -13,6 +13,7 @@ import * as Settle from '../src/watchlist-discovery-settle.js';
 import * as Authority from '../src/discovery-authority.js';
 import * as Binding from '../src/availability-binding.js';
 import {anchorDigest, computeAnchors} from '../src/catalog-enrichment-plan.js';
+import {addRefColumns,settleStubBinding as stubBinding} from './typed-refs-fixture.mjs';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-air697-settle-'));
 const names=holdNames();
@@ -32,6 +33,7 @@ fs.copyFileSync(base,effectCopy);
 assert.equal(spawnSync('sqlite3',['-bail',effectCopy],{input:'PRAGMA foreign_keys=ON; PRAGMA foreign_key_check(watchlist_effect);',encoding:'utf8'}).stdout,'');
 assert.notEqual(spawnSync('sqlite3',['-bail',effectCopy],{input:"PRAGMA foreign_keys=ON; INSERT INTO watchlist_effect (snapshot_id, effect, status, receipt, attempts, done_at) VALUES ('missing','discovery_handoff','pending',NULL,0,NULL);",encoding:'utf8'}).status,0,'the rebuilt effect still requires its snapshot');
 sqlite(base,holdRead('0059_watchlist_discovery_ack.sql'));
+addRefColumns(base);
 const refused=path.join(root,'refused.sqlite');
 fs.copyFileSync(base,refused);
 assert.notEqual(sqliteSync(['-bail',refused],{input:holdRead('0059_watchlist_discovery_ack.sql'),encoding:'utf8'}).status,0);
@@ -57,7 +59,7 @@ assert.equal(rows(file,"SELECT mode FROM watchlist_discovery_wake")[0].mode,'cap
 const publish=(films,id)=>Watchlist.publishSnapshot(db,films,{scanId:id,observedAt:T,runId:'run-'+id,slotKey:SLOT},{now:NOW,epoch:3});
 const ack=(snapshotId,kind,lid,version,extra={})=>Ack.acknowledgeChange(db,{snapshotId,kind,lid,version,state:'pending',dueAt:DUE,programmeGeneration:'prog-1',identity:Object.prototype.hasOwnProperty.call(extra,'identity')?extra.identity:'film:'+lid,...extra},{now:NOW,leaseId:'lease-1'});
 
-const rec=(overrides={})=>Ack.recordPendingReceipts(db,{leaseId:'lease-1',programmeGeneration:'prog-1',now:NOW,...overrides});
+const rec=(overrides={})=>Ack.recordPendingReceipts(db,{leaseId:'lease-1',programmeGeneration:'prog-1',binding:stubBinding,now:NOW,...overrides});
 
 const normalize=value=>String(value).toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
 const clock=()=>Date.now()+300000;
@@ -69,7 +71,7 @@ let receiptCursor=null;
 const record=async()=>{
  let total=0,last;
  for(let pass=0;pass<40;pass++){
-  last=await Ack.recordPendingReceipts(db,{leaseId:'lease-1',programmeGeneration:'prog-1',afterVersion:receiptCursor?.version??null,afterKind:receiptCursor?.kind??'',afterLid:receiptCursor?.lid??''});
+  last=await Ack.recordPendingReceipts(db,{leaseId:'lease-1',programmeGeneration:'prog-1',binding:stubBinding,afterVersion:receiptCursor?.version??null,afterKind:receiptCursor?.kind??'',afterLid:receiptCursor?.lid??''});
   total+=last.recorded||0;
   receiptCursor=last.resumeAfter||null;
   if(!last.ok||last.recorded||!last.resumeAfter)break;
@@ -85,7 +87,10 @@ const drainReceipts=async(source,programme)=>{
  }
  return last;
 };
-const settle=(extra={})=>Settle.settleReadyReceipts(db,{leaseId:'lease-1',programmeGeneration:'prog-1',normalize,assign:async()=>({outcomes:{},skipped:[],reason:null}),clock,...extra});
+// Settlement mechanics use a stand-in binder (AIR-861); the real binder is exercised in the typed section below.
+const heldProof=filmId=>({complete:true,keys:[],unresolved:0,held:true,plan:JSON.stringify({t:[[null,filmId.replace(/^.*tmdb_/,''),filmId]]}),validitySql:'(? IS NOT NULL)'});
+const typedInsert=(verb,filmId,start,basis,key)=>verb+" INTO published_epg_show (programme_run_id, film_id, channel_id, start_ms, basis, match_reason, source_tmdb, canonical_film_id) VALUES ('prog-1','"+filmId+"','c',"+start+",'"+basis+"',"+(key===null?'NULL':"'"+key+"'")+",'"+filmId.replace(/^.*tmdb_/,'')+"','"+(filmId.startsWith('film:')?filmId:'film:'+filmId)+"')";
+const settle=(extra={})=>Settle.settleReadyReceipts(db,{leaseId:'lease-1',programmeGeneration:'prog-1',normalize,assign:async()=>({outcomes:{},skipped:[],reason:null}),clock,binding:stubBinding,...extra});
 const state=lid=>rows(file,"SELECT state, reason, identity, metadata_state, serving_state, breach, revision, due_at FROM watchlist_discovery_ack WHERE lid='"+lid+"'")[0];
 const coreRow=id=>" INSERT INTO catalog_enrichment_state (film_id, part, source, slot, status, cohort, held, refresh_epoch, plan_epoch, failures, transport_streak, due_since, updated_at) VALUES ('"+id+"','core','tmdb',0,'complete','live',0,0,0,0,0,'"+T+"','"+T+"');";
 const addFilm=(n,{ready=true,title='Film '+n,year=2000,core=ready}={})=>sqlite(file,"INSERT INTO film (id, contract_version, canonical_identity, original_title, updated_at) VALUES ('film:tmdb_"+n+"',1,'tmdb_"+n+"','"+title+"','"+T+"'); INSERT INTO film_external_id (film_id, scheme, value, trusted, conflicting) VALUES ('film:tmdb_"+n+"','letterboxd','lb"+n+"',1,0);"+(ready?" INSERT INTO film_metadata (film_id, schema_version, year, runtime, synopsis, poster, url, genres_json, payload_json, updated_at) VALUES ('film:tmdb_"+n+"',1,"+year+",100,'s','p','u','[\"Drama\"]','{}','"+T+"');":"")+(core?coreRow('film:tmdb_'+n):''));
@@ -136,7 +141,7 @@ for(const lid of ['lb1','lb2','lb4']){assert.equal(state(lid).state,'pending');a
 const calls=[];
 const later=n=>()=>Date.now()+n;
 // The stub stands in for the guarded slot insert: like the real one it leaves the showing in the authoritative D1 row, which the terminal write then checks.
-const positive=async(key,filmId)=>{calls.push([key,filmId]);sqlite(file,"INSERT OR IGNORE INTO published_epg_show (programme_run_id, film_id, channel_id, start_ms, basis, match_reason) VALUES ('prog-1','"+filmId+"','c',1,'discovery','"+key+"')");return {outcomes:{assigned:1},skipped:[],reason:null};};
+const positive=async(key,filmId)=>{calls.push([key,filmId]);sqlite(file,typedInsert('INSERT OR IGNORE',filmId,1,'discovery',key));return {outcomes:{assigned:1},skipped:[],reason:null};};
 const withCoverage=(keys,extra={})=>async(filmId)=>({complete:true,keys,...extra});
 const settled=await settle({clock:later(3600000),assign:positive,candidatesFor:withCoverage(['obs-1'])});
 assert.equal(settled.ok,true,JSON.stringify(settled));
@@ -253,12 +258,12 @@ fs.copyFileSync(file,flaky);
 const flakyDb=d1Standin(flaky);
 let reads=0;
 const failing={prepare:sql=>{if(/FROM film_external_id/.test(sql)&&++reads>1)throw new Error('d1 read failed');return flakyDb.prepare(sql);},batch:statements=>flakyDb.batch(statements)};
-const failed=await Settle.settleReadyReceipts(failing,{leaseId:'lease-1',programmeGeneration:'prog-1',assign:positive,clock:later(105000000),limit:25});
+const failed=await Settle.settleReadyReceipts(failing,{leaseId:'lease-1',programmeGeneration:'prog-1',binding:stubBinding,assign:positive,clock:later(105000000),limit:25});
 assert.equal(failed.ok,false,JSON.stringify(failed));
 assert.equal(failed.reason,'unavailable');
 assert.equal(typeof failed.pending,'number','the progress so far is reported');
 // Coverage with unresolved candidates, an already held showing, cooldown, and proof that is re-checked at the terminal write.
-const showFor=filmId=>sqlite(file,"INSERT OR IGNORE INTO published_epg_show (programme_run_id, film_id, channel_id, start_ms, basis, match_reason) VALUES ('prog-1','"+filmId+"','c',1,'epg',NULL)");
+const showFor=filmId=>sqlite(file,typedInsert('INSERT OR IGNORE',filmId,1,'epg',null));
 const livePlus=extra=>[...live,film(11),film(13),film(15),film(16),...extra];
 const nowAt=n=>later(n);
 addFilm(30);addFilm(31);addFilm(32);addFilm(33);addFilm(34);
@@ -315,7 +320,7 @@ const drifted=await settle({clock:nowAt(200000000),assign:async(key,filmId)=>{sq
 assert.equal(drifted.ok,true,JSON.stringify(drifted));
 assert.equal(state('lb42').state,'pending','a core read-set that moved before the commit is not settled');
 sqlite(file,"UPDATE catalog_enrichment_state SET status='complete' WHERE film_id='film:tmdb_42' AND part='core'");
-// Legacy storage key: the showing is `tmdb_<n>`, not the canonical id. A budget stop leaves the receipt pending and does not rewrite it.
+// The storage key `tmdb_<n>` differs from the canonical id; the typed columns carry the Film. A budget stop leaves the receipt pending and does not rewrite it.
 addFilm(43);
 sqlite(file,"INSERT INTO film_external_id (film_id, scheme, value, trusted, conflicting) VALUES ('film:tmdb_43','tmdb','43',1,0)");
 assert.equal((await publishFresh(livePlus([film(30),film(31),film(32),film(33),film(34),film(40),film(41),film(42),film(43)]),'add43')).ok,true);
@@ -324,11 +329,11 @@ const due43=state('lb43').due_at;
 await settle({clock:nowAt(210000000),assign:positive,shouldStop:()=>true,limit:25});
 assert.equal(state('lb43').state,'pending');
 assert.equal(state('lb43').due_at,due43,'a stop before the receipt leaves its due time');
-sqlite(file,"INSERT INTO published_epg_show (programme_run_id, film_id, channel_id, start_ms, basis, match_reason) VALUES ('prog-1','tmdb_43','c',9,'discovery',NULL)");
+sqlite(file,typedInsert('INSERT','tmdb_43',9,'discovery',null));
 const limited=d1Standin(file,{exprDepth:100,maxBinds:100});
-const bridged=await Settle.settleReadyReceipts(limited,{leaseId:'lease-1',programmeGeneration:'prog-1',assign:positive,clock:nowAt(220000000),candidatesFor:async()=>({complete:true,keys:[],unresolved:0,held:true}),limit:25});
+const bridged=await Settle.settleReadyReceipts(limited,{leaseId:'lease-1',programmeGeneration:'prog-1',binding:stubBinding,assign:positive,clock:nowAt(220000000),candidatesFor:async filmId=>heldProof(filmId),limit:25});
 assert.equal(bridged.ok,true,JSON.stringify(bridged));
-assert.equal(state('lb43').state,'settled','the legacy bridge settles a tmdb storage key, and the terminal statement fits the provider limits');
+assert.equal(state('lb43').state,'settled','a row stored under a tmdb key settles by its typed Film, and the terminal statement fits the provider limits');
 // A terminal core whose current anchors report every field absent is typed absence, distinct from ready and from a missing core.
 addFilm(46,{ready:false,core:false});
 const digest46=await anchorDigest(computeAnchors([{scheme:'letterboxd',value:'lb46',trusted:1,conflicting:0,otherOwner:false,retired:false}]));
@@ -373,7 +378,7 @@ await record();
 sqlite(file,"UPDATE watchlist_discovery_ack SET programme_generation='prog-old', revision=revision+1, updated_at='"+T+"' WHERE lid='lb50' AND kind='added'; UPDATE watchlist_discovery_ack SET due_at='2099-01-01T00:00:00.000Z', revision=revision+1, updated_at='"+T+"' WHERE state='pending' AND lid<>'lb50'");
 let batches50=0;
 const counting={prepare:text=>db.prepare(text),batch:statements=>{batches50++;return db.batch(statements);}};
-await Settle.settleReadyReceipts(counting,{leaseId:'lease-1',programmeGeneration:'prog-1',clock:nowAt(270000000),limit:25,shouldStop:()=>batches50>=1,assign:positive,candidatesFor:async()=>({complete:true,keys:[],unresolved:0,held:true})});
+await Settle.settleReadyReceipts(counting,{leaseId:'lease-1',programmeGeneration:'prog-1',binding:stubBinding,clock:nowAt(270000000),limit:25,shouldStop:()=>batches50>=1,assign:positive,candidatesFor:async filmId=>heldProof(filmId)});
 assert.equal(batches50,1,'the terminal transition does not start a second batch after the re-pin');
 assert.equal(state('lb50').state,'pending');
 assert.equal(state('lb50').reason,'repinned');
@@ -385,7 +390,7 @@ sqlite(file,"UPDATE watchlist_discovery_ack SET due_at='2099-01-01T00:00:00.000Z
 const before56=state('lb56');
 let prep56=false,batches56=0,commits56=0;
 const preparing={prepare(text){if(String(text).includes('published_programme_run_id FROM discovery_authority'))prep56=true;return db.prepare(text);},batch(statements){batches56++;return db.batch(statements);}};
-await Settle.settleReadyReceipts(preparing,{leaseId:'lease-1',programmeGeneration:'prog-1',clock:nowAt(280000000),limit:25,shouldStop:()=>prep56,timedCommit:async write=>{commits56++;return write();},assign:positive,candidatesFor:async()=>({complete:true,keys:[],unresolved:1,held:false})});
+await Settle.settleReadyReceipts(preparing,{leaseId:'lease-1',programmeGeneration:'prog-1',binding:stubBinding,clock:nowAt(280000000),limit:25,shouldStop:()=>prep56,timedCommit:async write=>{commits56++;return write();},assign:positive,candidatesFor:async()=>({complete:true,keys:[],unresolved:1,held:false})});
 assert.equal(prep56,true,'the acknowledgement read the authority before deciding to write');
 assert.equal(batches56,0,'a deadline during acknowledgement preparation starts no batch');
 assert.equal(commits56,0,'the timed commit is not entered once preparation has crossed the deadline');
@@ -404,13 +409,12 @@ assert.equal(before20.programme,'prog-1');
 sqlite(file,"UPDATE discovery_authority SET programme_run_id='prog-2', published_programme_run_id='prog-2'; UPDATE discovery_lease SET programme_run_id='prog-2'; UPDATE published_epg_authority SET programme_run_id='prog-2';");
 assert.equal((await publishFresh([...live,film(11),film(13),film(15),film(16)],'rm20')).ok,true);
 assert.equal((await drainReceipts(db,'prog-2')).ok,true);
-const repinned=await Settle.settleReadyReceipts(db,{leaseId:'lease-1',programmeGeneration:'prog-2',assign:positive,clock:later(120000000),limit:25});
+const repinned=await Settle.settleReadyReceipts(db,{leaseId:'lease-1',programmeGeneration:'prog-2',binding:stubBinding,assign:positive,clock:later(120000000),limit:25});
 assert.equal(repinned.ok,true,JSON.stringify(repinned));
 const after20=rows(file,"SELECT state, reason, identity, programme_generation AS programme, revision FROM watchlist_discovery_ack WHERE lid='lb20' AND kind='added'")[0];
 assert.deepEqual([after20.state,after20.reason,after20.identity,after20.programme],['cancelled','superseded','film:tmdb_20','prog-2'],'cancelled under the current generation, identity kept');
 assert.equal(after20.revision,before20.revision+2,'one pending re-pin and one terminal transition');
 // Typed references are on. A real assignment writes the legacy storage key and the canonical Film as different ids. Settlement is positive only while the binder still authorizes that tuple, and the terminal statement stays inside the provider limits.
-sqlite(file,"ALTER TABLE published_epg_show ADD COLUMN source_lid TEXT; ALTER TABLE published_epg_show ADD COLUMN source_tmdb TEXT; ALTER TABLE published_epg_show ADD COLUMN canonical_film_id TEXT; ALTER TABLE published_epg_stage_row ADD COLUMN source_lid TEXT; ALTER TABLE published_epg_stage_row ADD COLUMN source_tmdb TEXT");
 sqlite(file,"UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1; UPDATE film_person_baseline SET state='verified' WHERE id=1; UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1; UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1");
 const typedEnv=Object.assign(d1Standin(file,{exprDepth:100,maxBinds:100}),{AVAILABILITY_SOURCE_REFS:'on',discoveryLease:{id:'lease-1'}});
 const prove=(filmId)=>CoverageLookup(filmId);

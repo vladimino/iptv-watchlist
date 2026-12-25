@@ -12,6 +12,7 @@ import {loadWorker} from '../scripts/discovery-ledger-offline.mjs';
 import {installArchiveHeadStandin} from '../scripts/discovery-archive-head-standin.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {withLedgerMode} from './ledger-mode-fixture.mjs';
+import {addRefColumns} from './typed-refs-fixture.mjs';
 
 const context=loadWorker();
 installArchiveHeadStandin(context);
@@ -154,6 +155,7 @@ function openDb(onBatch=null){
   if(name==='0008_published_epg_authority')db.sql(fs.readFileSync('migrations/0007_prediction_authority.sql','utf8'));
   db.sql(fs.readFileSync('migrations/'+name+'.sql','utf8'));
  }
+ addRefColumns(file);
  db.sql("UPDATE published_epg_authority SET mode='d1', cutover='open', programme_run_id='"+OLD+"', generation=1, mirror_programme_run_id='"+OLD+"' WHERE id=1");
  return db;
 }

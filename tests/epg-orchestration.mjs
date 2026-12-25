@@ -15,6 +15,7 @@ import * as Policy from '../src/domain/orchestration-policy.js';
 import * as MonitorPolicyModule from '../src/domain/monitor-policy.js';
 import * as PublishedEpg from '../src/published-epg.js';
 import {d1Standin} from './d1-standin.mjs';
+import {addRefColumns} from './typed-refs-fixture.mjs';
 
 const H=3600000,MIN=60000;
 const at=ms=>new Date(ms).toISOString();
@@ -48,6 +49,7 @@ function database(upTo=chain.length,{apply=true}={}){
  const db=d1Standin(file);
  for(const name of chain.slice(0,upTo))db.sql(fs.readFileSync('migrations/'+name+'.sql','utf8'));
  if(apply)db.sql(migration);
+ addRefColumns(file);
  return db;
 }
 const one=(db,sql)=>Object.values(db.sql(sql)[0]||{})[0];
@@ -768,10 +770,12 @@ for(const stage of ['epg','seal']){
 {
  const names=['0001_schema_v1','0002_generation_stage','0003_candidate_show_identity','0004_projection_state','0005_film_sync_state','0006_metadata_cache','0007_prediction_authority','0008_published_epg_authority'];
  const open=()=>{
-  const db=d1Standin(path.join(root,'fence-'+(databases++)+'.sqlite'));
+  const file=path.join(root,'fence-'+(databases++)+'.sqlite');
+  const db=d1Standin(file);
   for(const name of names)db.sql(fs.readFileSync('migrations/'+name+'.sql','utf8'));
   db.sql("UPDATE published_epg_authority SET mode='d1' WHERE id=1");
   db.sql(migration.match(/CREATE TABLE epg_orchestration_document \([\s\S]*?\) STRICT;/)[0]);
+  addRefColumns(file);
   return db;
  };
  const film=id=>({id,title:id,shows:[]});
@@ -807,8 +811,10 @@ for(const stage of ['epg','seal']){
  }
  {
   // No fence passed: the pre-AIR-348 behaviour is unchanged (and works without the table).
-  const db=d1Standin(path.join(root,'plain-'+(databases++)+'.sqlite'));
+  const file=path.join(root,'plain-'+(databases++)+'.sqlite');
+  const db=d1Standin(file);
   for(const name of names)db.sql(fs.readFileSync('migrations/'+name+'.sql','utf8'));
+  addRefColumns(file);
   db.sql("UPDATE published_epg_authority SET mode='d1' WHERE id=1");
   const ok=await PublishedEpg.publishGeneration({DB:db},input('run-a',null),{now:0});
   assert.equal(ok.pointed,true);

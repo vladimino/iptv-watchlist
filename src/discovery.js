@@ -1090,13 +1090,13 @@ async function resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,sour
  if(source.programmeRunId&&typeof DiscoveryAuthority.replayLapEnded==='function'&&DiscoveryAuthority.replayLapEnded(replayRun)&&typeof DiscoveryAuthority.markRunReplayed==='function'){
   await inPhase('replay_mark',()=>guarded(()=>DiscoveryAuthority.markRunReplayed(env,{programmeRunId:source.programmeRunId},{lease})));
  }
- // AIR-848 (ADR 0248 decision 5): the NULL-to-survivor binder shares this cheap pass, the pinned run and the replay time slice. Inert (no field in the summary, no statement) unless the setting is on, the staged columns are present and
+ // AIR-848 (ADR 0248 decision 5): the NULL-to-survivor binder shares this cheap pass, the pinned run and the replay time slice. Inert (no field in the summary, nothing written) unless the typed columns are present and
  // the binding module is in scope. It has its own keyset cursor and lap clock; it never reassigns, unbinds, schedules or creates a Film.
  const bindAfter=sameRun&&typeof last?.bindAfter==='string'?last.bindAfter:'';
  const bindLapAt=sameRun&&typeof last?.bindLapAt==='string'&&Number.isFinite(Date.parse(last.bindLapAt))?last.bindLapAt:null;
  const bindResting=!bindAfter&&!!bindLapAt&&Date.now()-Date.parse(bindLapAt)<PAGED_REPLAY_RELAP_MS;
  let bindRun=null;
- if(source.programmeRunId&&!bindResting&&env?.AVAILABILITY_SOURCE_REFS==='on'&&typeof DiscoveryAuthority.bindUnattachedRows==='function'){
+ if(source.programmeRunId&&!bindResting&&typeof DiscoveryAuthority.bindUnattachedRows==='function'){
   const out=await inPhase('availability_binding',()=>guarded(()=>DiscoveryAuthority.bindUnattachedRows(env,{programmeRunId:source.programmeRunId,after:bindAfter,...lapPace},{lease})));
   if(out&&!out.inert)bindRun=out;
  }
@@ -1107,9 +1107,8 @@ async function resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,sour
  const openLaps=laps?[laps.replay,laps.binder].filter(lap=>lap&&(lap.state==='unfinished'||lap.state==='refused')):[];
  const lapPending=openLaps.length>0,lapAdvanced=openLaps.some(lap=>lap.advanced);
  const nextBindLapAt=bindRun&&bindRun.complete===true&&!bindRun.stale?new Date().toISOString():bindLapAt;
- // The binder's cursor and lap clock live with the run: a chunk that skips the binder (the lap rests) or whose guarded call was refused carries the stored values forward unchanged (they reset on a new run by `sameRun`, and are
- // absent while the setting is off), so the next chunk neither starts a lap early nor loses its place.
- const bindState=env?.AVAILABILITY_SOURCE_REFS==='on'&&source.programmeRunId?(bindRun?{after:bindRun.after||'',lapAt:nextBindLapAt}:(bindAfter||bindLapAt?{after:bindAfter,lapAt:bindLapAt}:null)):null;
+ // The binder's cursor and lap clock live with the run: a chunk that skips the binder (the lap rests) or whose guarded call was refused carries the stored values forward unchanged (they reset on a new run by `sameRun`), so the next chunk neither starts a lap early nor loses its place.
+ const bindState=source.programmeRunId?(bindRun?{after:bindRun.after||'',lapAt:nextBindLapAt}:(bindAfter||bindLapAt?{after:bindAfter,lapAt:bindLapAt}:null)):null;
  // ADR 0232 decisions 4 to 7: due receipts are settled after the replay slice, at most five, ready first. The lookup and the guarded assignment stop on the chunk's persist deadline and renew the lease between units. A stop leaves the receipt pending and does not move the replay cursor. Nothing is inferred from an empty lookup. Never fails the chunk.
  if(source.programmeRunId&&lease?.id&&typeof WatchlistDiscoverySettle!=='undefined'){
   const settleStop=()=>Date.now()+cappedWriteMs()>=persistLimit();
