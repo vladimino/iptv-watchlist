@@ -148,7 +148,9 @@ export async function fetchImdbFromLetterboxd(env,{tmdbId,coordinator=null,fetch
  const evidence=pageEvidence(html,url,tools);
  if(evidence.kind!=='page')return failedAnswer(evidence.kind,{httpStatus:response.status});
  if(evidence.tmdbIds.length!==1||evidence.tmdbIds[0]!==String(tmdbId)||evidence.tmdbTypes.join()!=='movie')return failedAnswer('page_names_another_record',{httpStatus:response.status});
- return {status:'ok',ids:[...new Set([...html.matchAll(/href="https?:\/\/(?:www\.)?imdb\.com\/title\/(tt\d{7,10})(?=[\/"?])/g)].map(match=>match[1]))]};
+ // only the page's own IMDb button: a link to IMDb anywhere else (a review, a list) is somebody's text, not the record's id
+ const buttons=[...html.matchAll(/<a\b[^<>]*>/g)].map(match=>match[0]).filter(tag=>/\sdata-track-action="IMDb"(?=[\s/>])/.test(tag));
+ return {status:'ok',ids:[...new Set(buttons.map(tag=>/\shref="https?:\/\/(?:www\.)?imdb\.com\/title\/(tt\d{7,10})(?=[\/"?])/.exec(tag)?.[1]).filter(Boolean))]};
 }
 // A merged IMDb title id answers with a redirect to the surviving one. Only that id is read, from `Location`; the page is never followed or parsed. A refusal, a non-redirect or an unreadable target is no evidence.
 export async function fetchImdbRedirect(env,{imdbId,coordinator=null,fetchImpl=fetch,timeoutMs=TIMEOUT_MS.imdb}){
@@ -177,6 +179,24 @@ export async function findTmdbByImdb(env,{imdbId,coordinator=null,fetchImpl=fetc
  const lists=['movie_results','tv_results','tv_season_results','tv_episode_results'].map(name=>json?.[name]);
  if(!Array.isArray(lists[0])||!Array.isArray(lists[1]))return failedAnswer('unexpected_document',{httpStatus:response.status});
  return {status:'ok',movies:lists[0].map(item=>String(item?.id)),tv:lists.slice(1).reduce((sum,list)=>sum+(Array.isArray(list)?list.length:0),0)};
+}
+
+// What a successor record says about itself, to check it against the Film before a move (ADR 0302): every title it carries, its year and every director and cast member.
+export async function fetchTmdbIdentity(env,{id,coordinator=null,fetchImpl=fetch,timeoutMs=TIMEOUT_MS.tmdb}){
+ if(!/^[1-9]\d{0,11}$/.test(String(id)))return failedAnswer('invalid_anchor');
+ const token=typeof env?.TMDB_API_READ_ACCESS_TOKEN==='string'?env.TMDB_API_READ_ACCESS_TOKEN:'';
+ const url='https://api.themoviedb.org/3/movie/'+id+'?language=ru-RU&append_to_response=credits,translations,alternative_titles';
+ const sent=await send({coordinator,fetchImpl,url,init:{headers:{accept:'application/json',...(token?{authorization:'Bearer '+token}:{})}},timeoutMs});
+ if(sent.answer)return sent.answer;
+ const {response}=sent;
+ if(!response.ok)return failureOf(response.status);
+ let json;
+ try{json=JSON.parse(await textOf(response));}catch{return failedAnswer('unparsable_response',{httpStatus:response.status});}
+ if(!plainObject(json)||String(json.id)!==String(id))return failedAnswer('unexpected_document',{httpStatus:response.status});
+ const list=value=>Array.isArray(value)?value.filter(plainObject):[];
+ const titles=[json.title,json.original_title,...list(json.translations?.translations).map(item=>item.data?.title),...list(json.alternative_titles?.titles).map(item=>item.title)];
+ const people=[...list(json.credits?.cast),...list(json.credits?.crew).filter(isDirector)].map(item=>({id:String(item.id),names:[item.name,item.original_name].filter(value=>typeof value==='string')}));
+ return {status:'ok',titles:titles.filter(value=>typeof value==='string'&&value),year:isoYear(json.release_date),people};
 }
 
 // ---- TMDB TV: evidence of the name link only (ADR 0283) ----

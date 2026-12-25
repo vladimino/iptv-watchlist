@@ -87,7 +87,7 @@ export async function attachGates(env){
 }
 
 // ---- the durable state of a lid, from D1 only (read only) ----
-const RETIRED_SQL="SELECT 1 AS hit FROM tmdb_retirement_decision r WHERE r.movie_id=? AND r.kind='retire' AND NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision s WHERE s.supersedes_seq=r.seq) LIMIT 1";
+const RETIRED_SQL="SELECT 1 AS hit FROM tmdb_retirement_decision r WHERE r.movie_id=? AND r.kind='retire' AND NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision s WHERE s.supersedes_seq=r.seq) UNION ALL SELECT 1 FROM film_external_id WHERE scheme='tmdb_dead' AND value=?";
 const RETIRED_COND="NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision r WHERE r.movie_id=? AND r.kind='retire' AND NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision s WHERE s.supersedes_seq=r.seq))";
 // `film_lid_admission.film_id` resolves, through the redirect chain (a merge), to the survivor Film (ADR 0217 decision 8b: the requested lid still uniquely belongs to that survivor).
 const ADMISSION_RESOLVES="EXISTS (WITH RECURSIVE r(id,n) AS (SELECT film_id,0 FROM film_lid_admission WHERE lid=? UNION ALL SELECT f.to_film_id,r.n+1 FROM film_redirect f JOIN r ON f.from_id=r.id WHERE r.n<8) SELECT 1 FROM r WHERE id=?)";
@@ -124,7 +124,7 @@ export async function planAttachState(env,{lid}){
 export async function classifyMovie(env,{plan,tmdb}){
  const db=database(env);
  if(plan.strong)return {outcome:'owner_kept'};
- const [retired,claims]=await Promise.all([one(db,RETIRED_SQL,[tmdb]),many(db,"SELECT film_id FROM film_external_id WHERE scheme='tmdb' AND value=?",[tmdb])]);
+ const [retired,claims]=await Promise.all([one(db,RETIRED_SQL,[tmdb,tmdb]),many(db,"SELECT film_id FROM film_external_id WHERE scheme='tmdb' AND value=?",[tmdb])]);
  if(retired)return {outcome:'tmdb_retired'};
  if(claims.length)return {outcome:'tmdb_on_other_film',holder:claims[0].film_id};
  return null;

@@ -64,8 +64,9 @@ const TMDB=/^[1-9]\d{0,11}$/;
 const LID=/^[A-Za-z0-9_-]{1,80}$/;
 const HEX64=/^[0-9a-f]{64}$/;
 const SHORT=/^[A-Za-z0-9_-]{1,40}$/;
-const RETIRED_SQL="SELECT 1 AS hit FROM tmdb_retirement_decision r WHERE r.movie_id=? AND r.kind='retire' AND NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision s WHERE s.supersedes_seq=r.seq) LIMIT 1";
-const RETIRED_GUARD="NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision r WHERE r.movie_id=? AND r.kind='retire' AND NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision s WHERE s.supersedes_seq=r.seq))";
+// Both bind the movie id twice. An owner retirement, or an id its Film left because TMDB removed it (`tmdb_dead`, ADR 0302).
+const RETIRED_GUARD="NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision r WHERE r.movie_id=? AND r.kind='retire' AND NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision s WHERE s.supersedes_seq=r.seq)) AND NOT EXISTS (SELECT 1 FROM film_external_id WHERE scheme='tmdb_dead' AND value=?)";
+const RETIRED_SQL='SELECT 1 AS hit WHERE NOT ('+RETIRED_GUARD+')';
 const stable=value=>JSON.stringify(value===undefined?null:value);
 const clockOf=now=>typeof now==='function'?now:()=>(now||new Date().toISOString());
 const own=row=>Number(row.trusted)===1&&Number(row.conflicting)===0;
@@ -296,7 +297,7 @@ export async function planUnifiedAdmission(env,{tmdb,lid=null,evidence=null,sche
  for(const scheme of Object.keys(owners.schemes))if(owners.schemes[scheme].blocked)return outcomeOf('conflict',base,{reason:'claim_held_untrusted_or_conflicting',scheme});
  const resolved=new Set(Object.values(owners.schemes).map(item=>item.resolved).filter(Boolean));
  if(resolved.size>1)return outcomeOf('conflict',base,{reason:'split_owners',owners:[...resolved].sort()});
- if(media!=='tmdb_tv'&&await one(db,RETIRED_SQL,[t]))return outcomeOf('conflict',base,{reason:'tmdb_retired'});
+ if(media!=='tmdb_tv'&&await one(db,RETIRED_SQL,[t,t]))return outcomeOf('conflict',base,{reason:'tmdb_retired'});
  // The ledger veto of AIR-624 (ADR 0184): only for a full pair, only while the ledger exists. An absent row is not a refusal; an unresolved or restricted proposition is not proof.
  const ledger=l?(await identityEvidenceStatus(env))==='ready':false;
  // A pair is admitted with its evidence row (decision 2): without the ledger there is nowhere to record it and nothing is admitted.
@@ -418,7 +419,7 @@ export function unifiedStatements({plan,proof,at,requestId,admissionCondition,ma
   statements.push([A('NOT EXISTS (SELECT 1 FROM film_external_id WHERE film_id=? AND scheme=? AND NOT (trusted=1 AND conflicting=0))'),[id,scheme]]);
  }
  statements.push([A('COALESCE((SELECT canonical_identity FROM film WHERE id=?),?)=?'),[id,identity,identity]]);
- if(media!=='tmdb_tv')statements.push([A(RETIRED_GUARD),[t]]);
+ if(media!=='tmdb_tv')statements.push([A(RETIRED_GUARD),[t,t]]);
  // the ledger veto (AIR-624), through the ledger's own guard: a pair is admitted only with the ledger present
  // AIR-826: a statement of its own (the reduction hoisted to its `WITH`), never wrapped in the assertion's nested SELECT: D1 refuses an expression tree deeper than 100.
  const guard=claimLedgerGuardStatement(l,t,objectKindOf(media));
@@ -643,7 +644,7 @@ export function tmdbOnlyStatements({plan,proof,at,requestId,admissionCondition,m
  statements.push([A('NOT EXISTS (SELECT 1 FROM film_external_id WHERE film_id=? AND scheme=? AND value<>? AND trusted=1 AND conflicting=0)'),[id,'tmdb',t]]);
  statements.push([A('NOT EXISTS (SELECT 1 FROM film_external_id WHERE film_id=? AND scheme=? AND NOT (trusted=1 AND conflicting=0))'),[id,'tmdb']]);
  statements.push([A('COALESCE((SELECT canonical_identity FROM film WHERE id=?),?)=?'),[id,'tmdb:'+t,'tmdb:'+t]]);
- statements.push([A(RETIRED_GUARD),[t]]);
+ statements.push([A(RETIRED_GUARD),[t,t]]);
  if(stored)statements.push([A("EXISTS (SELECT 1 FROM discovery_admission WHERE media_kind='movie' AND tmdb_id=? AND state='current' AND canonical_identity=? AND generation=? AND observation_key IS ? AND payload_json=?)"),[t,proof.canonicalIdentity,proof.generation,proof.observationKey,proof.payloadJson]]);
  const owned=ownedAttemptCondition({origin:UNIFIED_ADMISSION_ORIGIN,operationKey:key,requestId:mark.requestId,attempt:mark.attempt});
  statements.push([A(owned.sql),owned.params]);

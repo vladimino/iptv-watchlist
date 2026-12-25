@@ -365,6 +365,7 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
  // outcomes onto every row of the source
  progress.stage='outcomes';
  const recovered=[];
+ const priorTmdbFailure=rowOf('core','tmdb')?.failureSignature??null; // ADR 0302: what put the part in repair, read before this run's outcome
  for(const [source,answer] of Object.entries(answers)){
   const rows=[...byKey.values()].filter(row=>row.source===source&&row.part!=='film'&&(!onlyParts||onlyParts.includes(row.part))&&['due','deferred_repair'].includes(row.status));
   const outcome=answer.status==='ok'?{type:'success'}:answer.status==='transport'?{type:'transport',cooldownUntil:answer.cooldownUntil,immediate:immediateCore}:answer.status==='disagreement'?{type:'owner_required'}:{type:'repairable',signature:answer.reason,responseDigest:await sha({source,reason:answer.reason,status:answer.httpStatus??null})};
@@ -410,7 +411,7 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
    .bind(now,...recovered.flatMap(([part,source])=>[part,source,now,filmId,cutoff,REPAIR_WAKE_LIMIT]),...guard.params).run().catch(()=>{});
  }
  // ADR 0302: the trusted TMDB movie id answers 404 and the core part is already in deferred repair. A paced, bounded look for the successor record of the same work.
- if(deadTmdbDue({answer:answers.tmdb,row:rowOf('core','tmdb'),anchor:tmdbAnchor,state:filmRow.film?.deadTmdb,now})&&deadIds.left>0){
+ if(deadTmdbDue({answer:answers.tmdb,row:rowOf('core','tmdb'),priorFailure:priorTmdbFailure,anchor:tmdbAnchor,state:filmRow.film?.deadTmdb,now})&&deadIds.left>0){
   const stop=await mayWrite();if(stop)return partial(report,stop);
   deadIds.left--;
   const found=await followDeadTmdbId(env,{filmId,tmdbId:tmdbAnchor.value,contractVersion:context.film.contractVersion,now,coordinator,fetchImpl,tools,

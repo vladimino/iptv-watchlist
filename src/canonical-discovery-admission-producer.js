@@ -48,6 +48,15 @@ export async function planAdmissionFilm(env,input){
  const holders=await many(db,"SELECT film_id,trusted,conflicting FROM film_external_id WHERE scheme='tmdb' AND value=?",[tmdbId]);
  const trusted=holders.filter(row=>row.trusted===1&&row.conflicting===0);
  if(trusted.length>1||holders.some(row=>!(row.trusted===1&&row.conflicting===0)&&!trusted.some(other=>other.film_id===row.film_id)))throw failed('identity_collision');
+ // ADR 0302: an id its Film left because TMDB removed it belongs to that Film: nothing is added and no Film is minted.
+ const moved=holders.length?[]:await many(db,"SELECT film_id FROM film_external_id WHERE scheme='tmdb_dead' AND value=?",[tmdbId]);
+ if(moved.length>1)throw failed('identity_collision');
+ if(moved.length){
+  const owner=moved[0].film_id;
+  if(await one(db,'SELECT 1 AS x FROM film_redirect WHERE from_id=?',[owner]))throw failed('film_person_redirect');
+  const stored=await one(db,'SELECT contract_version FROM film WHERE id=?',[owner]);
+  return {id:owner,exists:true,noop:true,action:'none',revision:await revisionOf(db,owner),contractVersion:stored.contract_version,add:[],title:null};
+ }
  const id=trusted[0]?.film_id||'film:tmdb:'+tmdbId;
  if(await one(db,'SELECT 1 AS x FROM film_redirect WHERE from_id=?',[id]))throw failed('film_person_redirect');
  const revision=await revisionOf(db,id);
@@ -68,7 +77,8 @@ async function writeUnit(env,input,requestId,ctx,clock){
  const plan=await planAdmissionFilm(env,input);
  if(plan.noop)return {id:plan.id,revision:plan.revision,already:true};
  return mutateFilm(env,{id:plan.id,expectedRevision:ctx.currentRevision,at:input.at,
-  film:{contractVersion:plan.contractVersion,...(plan.title?{originalTitle:plan.title}:{}),externalIds:plan.add},receiptMark:mark(ctx,clock)});
+  film:{contractVersion:plan.contractVersion,...(plan.title?{originalTitle:plan.title}:{}),externalIds:plan.add},
+  ...(plan.add.length?{guards:[{sql:"NOT EXISTS (SELECT 1 FROM film_external_id WHERE scheme='tmdb_dead' AND value=?)",params:[plan.add[0].value]}]}:{}),receiptMark:mark(ctx,clock)});
 }
 
 // The registry spec for `reconcileReceipts`. replan(receipt) -> the unit input ({tmdbId,title,at}) of the receipt's target, or null (the caller's re-plan reads the producer's own source: the current `discovery_admission` row).

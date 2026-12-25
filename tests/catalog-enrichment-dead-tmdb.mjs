@@ -8,6 +8,10 @@ import {sqliteSync} from './sqlite-session.mjs';
 import * as S from '../src/catalog-enrichment-store.js';
 import * as PR from '../src/catalog-enrichment-producer.js';
 import {catalogCanonicalFilmFromD1} from '../src/canonical-catalog-reader.js';
+import {resolveAdmissionFilm} from '../src/film-admission.js';
+import {planAdmissionFilm} from '../src/canonical-discovery-admission-producer.js';
+import {planUnifiedAdmission} from '../src/film-admission-unified.js';
+import {resolveSourceIdentitiesEach} from '../src/canonical-producer-workflow.js';
 import {res,tools,movie} from './catalog-enrichment-fixtures.mjs';
 import {migratedCopy} from './schema-template.mjs';
 
@@ -42,14 +46,17 @@ async function world({lid='abc',tmdb='603',control=true,scope='rated'}={}){
 }
 const step=(w,fetchImpl,now=at(10),over={})=>PR.processFilm(w.env,{filmId:FILM,leaseId:w.leaseId,generation:w.generation,now,tools,fetchImpl,env:w.env,...over});
 const DEAD='603',NEW='999',PAGE='https://letterboxd.com/film/dead-one/';
-const page=(tmdb,imdb)=>`<html><head><meta property="og:title" content="X (1999)"><script type="application/ld+json">{"name":"X","releasedEvent":[{"startDate":"1999"}]}</script></head><body data-tmdb-id="${tmdb}" data-tmdb-type="movie"><a href="http://www.imdb.com/title/${imdb}/maindetails">IMDb</a></body></html>`;
-function upstream({wd=['tt1111111'],lb='forbidden',find={movie_results:[{id:Number(NEW)}],tv_results:[]},merged={}}={}){
+const page=(tmdb,imdb)=>`<html><head><meta property="og:title" content="X (1999)"><script type="application/ld+json">{"name":"X","releasedEvent":[{"startDate":"1999"}]}</script></head><body data-tmdb-id="${tmdb}" data-tmdb-type="movie"><a href="http://www.imdb.com/title/${imdb}/maindetails" class="micro-button track-event" data-track-action="IMDb" target="_blank">IMDb</a><div class="review"><a href="https://www.imdb.com/title/tt9999999/">see also</a></div></body></html>`;
+function upstream({wd=['tt1111111'],lb='forbidden',successor={},during=null,find={movie_results:[{id:Number(NEW)}],tv_results:[]},merged={}}={}){
  const calls=[];
  const impl=async url=>{
   url=String(url);calls.push(url);
   if(url.startsWith('https://www.imdb.com/title/'))return merged.status?res(merged.status,'',merged.location?{location:merged.location}:{}):res(403,'Forbidden');
   if(url.startsWith('https://api.themoviedb.org/3/find/'))return res(200,JSON.stringify(merged.to&&url.includes(merged.from)?{movie_results:[],tv_results:[]}:find));
-  if(url.startsWith('https://api.themoviedb.org/3/movie/'+NEW))return res(200,JSON.stringify(movie({id:Number(NEW)})));
+  if(url.startsWith('https://api.themoviedb.org/3/movie/'+NEW)){
+   if(during&&url.includes('alternative_titles')&&!url.includes('images'))during();
+   return res(200,JSON.stringify(movie({id:Number(NEW),original_title:'Kept',...successor})));
+  }
   if(url.startsWith('https://api.themoviedb.org/'))return res(404,'{}');
   if(url.startsWith('https://query.wikidata.org/'))return res(200,JSON.stringify({results:{bindings:decodeURIComponent(url).includes('P345')?wd.map(value=>({imdb:{value}})):[]}}));
   if(url==='https://letterboxd.com/tmdb/'+DEAD+'/')return lb==='forbidden'?res(403,'Forbidden'):res(302,'',{location:PAGE});
@@ -142,5 +149,63 @@ for(const [name,options,reason] of [
  await attempt(w,up,21);
  assert.equal(up.calls.some(url=>url.includes('/find/')),false);
  assert.deepEqual(claims(w.file),untouched);
+}
+// The successor must look like the Film: a title or a person, and a close year.
+{
+ const other={original_title:'Other',title:'Other',translations:{translations:[]},alternative_titles:{titles:[]},credits:{cast:[{id:7,name:'Lead Actor'}],crew:[]}};
+ for(const [seed,successor,reason] of [
+  ['',other,'successor_does_not_match'],
+  [`INSERT INTO film_metadata (film_id,schema_version,year,genres_json,payload_json,updated_at) VALUES ('${FILM}',1,1990,'[]','{}','${T}')`,{},'successor_year_differs'],
+  [`UPDATE film SET original_title=NULL WHERE id='${FILM}'`,{},'successor_nothing_to_compare'],
+ ]){
+  const w=await dead();
+  if(seed)assert.equal(sqlite(w.file,seed).status,0);
+  assert.equal((await attempt(w,upstream({successor}))).report.deadTmdb.reason,reason);
+  assert.deepEqual(claims(w.file),untouched,reason);
+ }
+ // a shared cast member alone is enough, whatever the titles say
+ const w=await dead();
+ assert.equal(sqlite(w.file,`INSERT INTO person VALUES ('person:tmdb_actor/7','actor/tmdb_7',1,'${T}');INSERT INTO film_person_credit VALUES ('${FILM}','person:tmdb_actor/7','actor',0)`).status,0);
+ assert.equal((await attempt(w,upstream({successor:other}))).reason,'tmdb_successor');
+}
+// Outside the scope: nothing is asked and nothing moves.
+for(const [seed,reason] of [
+ [`INSERT INTO film_external_id VALUES ('${FILM}','letterboxd','abc',1,0,NULL)`,'has_letterboxd_claim'],
+ [`INSERT INTO film_external_id VALUES ('${FILM}','tmdb','604',0,0,NULL)`,'claims_not_single'],
+ [`UPDATE film SET canonical_identity='tmdb:604' WHERE id='${FILM}'`,'canonical_identity_differs'],
+ [`INSERT INTO film_dimension (film_id,dimension,status,attempts,next_action,updated_at) VALUES ('${FILM}','identity','reviewed',0,'none','${T}')`,'identity_owner_held'],
+]){
+ const w=await dead(),up=upstream();
+ assert.equal(sqlite(w.file,seed).status,0,reason);
+ const result=await attempt(w,up);
+ if(result.report?.deadTmdb)assert.equal(result.report.deadTmdb.reason,reason);
+ assert.equal(up.calls.some(url=>url.includes('/find/')),false,reason);
+ assert.equal(claims(w.file).some(row=>row.includes('tmdb_dead')),false,reason);
+}
+// A fact that appears while the sources are read fails the batch whole.
+{
+ const w=await dead();
+ const during=()=>sqlite(w.file,`INSERT OR IGNORE INTO film_external_id VALUES ('${FILM}','tmdb_tv','5',0,0,NULL)`);
+ assert.equal((await attempt(w,upstream({during}))).report.deadTmdb.reason,'write_refused');
+ assert.deepEqual(claims(w.file),[...untouched,FILM+' tmdb_tv 5 0']);
+}
+// Another 404 reason than not-found is not a removed record.
+{
+ const w=await dead(),up=upstream();
+ sqlite(w.file,"UPDATE catalog_enrichment_state SET failure_signature='unreadable_credits' WHERE part<>'film' AND source='tmdb'");
+ await attempt(w,up,20,{deadIds:{left:1}});
+ assert.equal(up.calls.some(url=>url.includes('/find/')),false);
+}
+// Afterwards the dead id belongs to the moved Film: no second claim and no new Film from any admission.
+{
+ const w=await dead();
+ await attempt(w,upstream());
+ const target=await resolveAdmissionFilm(w.env,DEAD);
+ assert.equal(target.held,'retired_tmdb_id');
+ const planned=await planAdmissionFilm(w.env,{tmdbId:DEAD,title:'X'});
+ assert.deepEqual([planned.id,planned.noop,planned.add],[FILM,true,[]]);
+ assert.equal((await planUnifiedAdmission(w.env,{tmdb:DEAD})).reason,'tmdb_retired');
+ const identity=await resolveSourceIdentitiesEach(w.env,['tmdb_'+DEAD]);
+ assert.equal(identity.byId.get('tmdb_'+DEAD).target,FILM);
 }
 console.log('catalog enrichment dead TMDB id: ok');
