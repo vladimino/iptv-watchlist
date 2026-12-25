@@ -89,6 +89,21 @@ const html = event => run(`eventHTML(${JSON.stringify(event)})`);
   const card=html(make({counts}));
   once(card,'не число фильмов с ошибкой');once(card,'вся очередь обработана');
 }
+{
+  // ADR 0268 amendment: a retried failure warns only when the period committed nothing.
+  const badge=(report,counts,person)=>run(`eventPresentationStatus(${JSON.stringify({type:'catalog_enrichment',report,counts,person})})`);
+  const busy={units:5,filmSteps:3,errors:2,failedStatements:11},idle={...busy,units:0};
+  for(const report of ['progress','final']){
+    assert.equal(badge(report,busy),'success',report);
+    assert.equal(badge(report,idle),'warning',report);
+    assert.equal(badge(report,idle,{committed:4}),'success',report);
+    assert.equal(badge(report,{...busy,filmSteps:null}),null,report);
+  }
+  const quiet=html({id:'r1',type:'catalog_enrichment',report:'progress',at:'2026-11-29T21:00:00.000Z',counts:busy});
+  assert.doesNotMatch(quiet,/<p class="event-line">11 операций записи не прошли/);
+  assert.match(quiet,/Неудачных SQL-операций/);
+  assert.match(html({id:'r2',type:'catalog_enrichment',report:'progress',at:'2026-11-29T21:00:00.000Z',counts:idle}),/<p class="event-line">11 операций записи не прошли/);
+}
 assert.equal(run(`eventMatchesType({type:'catalog_enrichment'},'catalog_enrichment')`), true);
 assert.equal(run(`eventMatchesType({type:'catalog_enrichment'},'canonical_producer')`), false);
 assert.equal(run(`eventMatchesType({type:'canonical_producer'},'canonical_producer')`), true);
@@ -130,8 +145,8 @@ const episode = over => ({type: 'catalog_enrichment', at: '2026-11-29T21:35:00.0
   assert.doesNotMatch(partial, /event-status-/);
   assert.doesNotMatch(partial, /уже записан/);
   assert.match(complete, /<dt>Обработок фильма<\/dt><dd>30<\/dd>/);
-    assert.match(complete, /Предупреждение/);
-  assert.match(complete, /352 операции записи не прошли/);
+    assert.match(complete, /Успех/);
+  assert.match(complete, /<dt>Неудачных SQL-операций<\/dt><dd>352<\/dd>/);
   assert.match(complete, /<dt>Ошибки<\/dt><dd>0<\/dd>/);
   assert.match(html(episode({id: 'ceep-15-final', report: 'final', counts: {units: 1, filmSteps: 1, errors: 0, failedStatements: 0}})), /<dt>Неудачных SQL-операций<\/dt><dd>0<\/dd>/);
   assert.doesNotMatch(complete, /Обработок фильма в запуске/);
@@ -183,7 +198,7 @@ assert.equal(run(`eventToastDetail(${JSON.stringify(make())})`), 'обработ
   live.fetch = async () => ({ok: true, json: async () => pages.shift()});
   vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+app.replace(/init\(\);\s*$/, ''), live);
   const legacy = {id: 'ce-legacy', type: 'catalog_enrichment', at: '2026-11-29T21:46:00.000Z', outcome: 'finished', stop: 'handover', counts: {films: 1, units: 7, errors: 0, failedStatements: 0}};
-  const final = {id: 'ceep-10-final', type: 'catalog_enrichment', at: '2026-11-29T21:40:00.000Z', report: 'final', stop: 'quiescence', counts: {units: 104, filmSteps: 30, errors: 0, failedStatements: 352}};
+  const final = {id: 'ceep-10-final', type: 'catalog_enrichment', at: '2026-11-29T21:40:00.000Z', report: 'final', stop: 'quiescence', counts: {units: 0, filmSteps: 30, errors: 0, failedStatements: 352}};
   const warning = {id: 'ceep-10-sql_warning-1', type: 'catalog_enrichment', at: '2026-11-29T21:50:00.000Z', report: 'transition', transition: 'sql_warning', counts: {failedStatements: 352, errors: null, units: null, filmSteps: null}};
   const ids = () => [...list.innerHTML.matchAll(/data-event-id="([^"]+)"/g)].map(m => m[1]);
   pages.push({events: [legacy], cursor: null});
