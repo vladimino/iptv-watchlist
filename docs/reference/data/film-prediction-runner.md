@@ -43,7 +43,13 @@ The film_id cutover marker is P11's and does not exist yet. Every entry re-reads
 
 `invalid_input`, `payload_too_large`, `lease_lost`, `gate_lost`, `run_not_found`, `run_finished`, `run_recovered`, `authority_closed`, `authority_moved`, `selection_unknown`, `selection_moved`, `retry_heal_pending`, `predecessor_foreign`, `manifest_conflict`, `stage_full`, `idempotency_collision`, `not_in_manifest`, `input_digest_mismatch`, `unavailable`.
 
+## Model view (AIR-891, dormant)
+
+`src/film-prediction-model-view.js` turns a stored manifest into what the model reads, part by part (`envelope`, `profile`, `contract`, one part per `film`), so no single tool result grows with the run. The stored manifest is the runner's pin: it carries no profile body, schema contract or stored fingerprint, and its `expected` and `basis` pins are not for the model. The view reads the profile version and the pinned fingerprint occurrence (both immutable) on each call, stores nothing, and refuses (`input_unavailable`, `stale_input`) instead of substituting. A film part is the legacy manifest's film without `lane`, plus `inputDigest`. Offline proof and sizes: `tests/film-prediction-model-view.mjs`. Nothing imports it.
+
 ## Seams and what is not delivered
+
+`src/film-prediction-runner-providers.js` (dormant) supplies the input reader, the compatibility verdict and the observation seam; nothing imports it.
 
 Lease issuing (P17e/P11), the film_id marker and its in-batch guard (P11), the owner facts behind the planner (P8 re-key), reader integration (P17e), retirement of the legacy runner and queue (P12) and any live activation. Nothing here authorizes a production operation.
 

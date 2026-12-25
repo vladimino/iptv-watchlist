@@ -2880,10 +2880,16 @@ export const FILES={
  "film-prediction-reconciler.mjs": {
   "suite": "core"
  },
+ "film-prediction-model-view.mjs": {
+  "suite": "core"
+ },
  "film-prediction-repository.mjs": {
   "suite": "core"
  },
  "film-prediction-runner.mjs": {
+  "suite": "core"
+ },
+ "film-prediction-runner-providers.mjs": {
   "suite": "core"
  },
  "film-prediction-selection.mjs": {
@@ -2916,6 +2922,9 @@ export const FILES={
   "suite": "core"
  },
  "film-prediction-availability-provider.mjs": {
+  "suite": "core"
+ },
+ "film-prediction-work-providers.mjs": {
   "suite": "core"
  },
  "film-prediction-bounded-admission-order.mjs": {
@@ -3662,6 +3671,9 @@ export const FILES={
  "prediction-shadow-backfill.mjs": {
   "suite": "core",
   "note": "AIR-888 (ADR 0245 P8 offline preparation): the dormant shadow backfill operator protocol (pinned snapshot token, owner envelopes, complete-group journal consumption with a persisted ack) on the real 0064/0068 schema; AIR-924 adds the staged unnumbered ack carrier (populated-predecessor preservation, bypass triggers, applied-vector cost measured as VM-step relations, three-stream resume). Counts are asserted as relations, no wall-clock or ceiling."
+ },
+ "prediction-shadow-final-parity.mjs": {
+  "suite": "core"
  },
  "prediction-shadow-interim-parity.mjs": {
   "suite": "core"

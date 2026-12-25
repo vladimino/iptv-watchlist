@@ -6,7 +6,7 @@ import fs from 'node:fs';
 const read = file => fs.readFileSync(file, 'utf8');
 const admin = ['src/admin-live-reader.js', ...fs.readdirSync('src/admin').filter(name => name.endsWith('.js')).map(name => 'src/admin/' + name),
   ...fs.readdirSync('src/mcp-tools').filter(name => name.startsWith('admin')).map(name => 'src/mcp-tools/' + name)].sort();
-const PROGRAMME = /(?<!LetterboxdAdmissionDocuments\.)\breadDocument\b|\breadCompletedProgramme\b|\breadProgrammeDocument\b|['"`](?:\.\/)?programme\.json['"`]|\/programme\.json|\b(?:FROM|JOIN) published_epg_document\b/g;
+const PROGRAMME = /(?<!LetterboxdAdmissionDocuments\.)\breadDocument(?:At)?\b|\breadCompletedShows\b|\breadCompletedProgramme\b|\breadProgrammeDocument\b|['"`](?:\.\/)?programme\.json['"`]|\/programme\.json|\b(?:FROM|JOIN) published_epg_document\b/g;
 const found = [];
 for (const file of admin) for (const match of read(file).match(PROGRAMME) || []) found.push(file + ' ' + match);
 assert.deepEqual(found.sort(), [
