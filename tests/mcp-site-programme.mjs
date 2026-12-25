@@ -35,7 +35,7 @@ const client=(db,bucket=new MemoryBucket())=>async(name,args={})=>{
  const env={DB:db,BUCKET:bucket,MCP_ACCESS_TEAM_DOMAIN:TEAM,MCP_SITE_ACCESS_AUD:AUD,ADMIN_OWNER_EMAIL:OWNER,EPG_CHECKPOINT_DB_OPTIONAL:'standin'};
  const response=await worker.fetch(new Request('https://x.test/mcp/site',{method:'POST',headers:{'Content-Type':'application/json',Accept:'application/json','MCP-Protocol-Version':'2025-11-25','Cf-Access-Jwt-Assertion':await token()},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name,arguments:args}})}),env,{waitUntil(){}});
  const {result,error}=await response.json();assert.equal(error,undefined,name);
- return result.isError?{refused:result.structuredContent}:result.structuredContent;
+ return result.isError?{refused:result.structuredContent??{text:result.content?.[0]?.text}}:result.structuredContent;
 };
 
 // ---- world ----
@@ -115,6 +115,10 @@ assert.equal(sha(),before,'the reads left the database byte for byte unchanged')
  assert.deepEqual(listed(await call('programme_search',{after:'21:00',favouritesOnly:true})),[]);
  assert.deepEqual(await call('admin_preview',{action:'channel_favourite',channelId:'ch2'}),{httpStatus:200,channelId:'ch2',favourite:false,addedAt:null,name:'Row ch2',inProgramme:true});
  assert.equal(sha(),before,'the favourite reads and the first preview write no database row');
+ // The target operation is in no preview schema, so preview refuses it; confirm needs it.
+ for(const favouriteOperation of ['add','remove'])assert.match((await call('admin_preview',{action:'channel_favourite',channelId:'ch2',favouriteOperation})).refused?.text??'',/^admin_preview accepts only action, /);
+ assert.equal((await confirm('ch2',undefined)).refused?.text,'action "channel_favourite" step "confirm" requires "favouriteOperation".');
+ assert.equal(sha(),before);
  const unchangedSha=sha();await confirm('ch2','add');assert.equal(sha(),unchangedSha,'confirm writes no database row');
  const added=await change('ch2','add');
  assert.deepEqual([added.done.outcome,added.done.favourite,added.done.readback.favourite],['applied',true,true]);

@@ -42,7 +42,7 @@ async function bellSubject(env,id){
 const bellRead=async(args,env)=>{const subject=await bellSubject(env,args.bellFilmId);return subject instanceof Response?subject:Response.json(subject.state);};
 const bellStateVersion=state=>state.anticipated?'on:'+state.subscribedAt:'off';
 mcpAdminAction({
- name:'anticipated_bell',summary:'set or clear the «Особо жду» bell of one Film (bellFilmId as tmdb_<n>, film:<id> or a Letterboxd id; bell "on" or "off")',
+ name:'anticipated_bell',summary:'set or clear the «Особо жду» bell of one Film (bellFilmId is tmdb_<n>, film:<id> or a Letterboxd id); preview reads the current bell, the target bell "on" or "off" is given at confirm',
  properties:{bellFilmId:{type:'string',minLength:1,maxLength:300},bell:{type:'string',enum:['on','off']}},
  preview:{required:['bellFilmId'],read:bellRead},
  confirm:{required:['bellFilmId','bell']},

@@ -28,7 +28,7 @@ const titleSubject=async(filmId,env)=>{
 const titleRead=async({canonicalFilmId},env)=>{const film=await titleSubject(canonicalFilmId,env);return film instanceof Response?asRefusal(film):Response.json({filmId:canonicalFilmId,titleReview:titleReviewState(film)});};
 const titleCommand=(args,film,requestId)=>({filmId:film.id,requestId,mode:args.titleMode,value:args.titleValue,expectedVersion:args.titleVersion,...(args.titleBasis===undefined?{}:{basis:args.titleBasis}),...(args.titleEffect===undefined?{}:{effect:args.titleEffect})});
 register({
- name:'film_title_review',summary:'set the preferred Russian title of one Film or add a variant (canonicalFilmId; titleValue, titleMode and titleVersion from the preview)',
+ name:'film_title_review',summary:'set the preferred Russian title of one Film or add a variant; titleVersion is the one preview returned',
  preview:{required:['canonicalFilmId'],read:titleRead},
  confirm:{required:['canonicalFilmId','titleValue','titleMode','titleVersion'],optional:['titleEffect','titleBasis']},
  capability:capability('film_title_review','film',2),
@@ -72,7 +72,7 @@ const metaBody=(args,requestId)=>{
 };
 const metaRecorded=async(env,requestId)=>(await filmMetaCommandRow(env.DB,requestId));
 register({
- name:'film_metadata',summary:'set, lock, release, revert or refresh the metadata of one Film (canonicalFilmId, metaOperation, expectedRevision; metaValue is JSON text; refresh takes the core rows of the preview as expectedRows)',
+ name:'film_metadata',summary:'set, lock, release, revert or refresh the metadata of one Film (metaValue is JSON text; expectedRevision is the preview revision; refresh takes the core rows of the preview as expectedRows)',
  preview:{required:['canonicalFilmId'],read:metaRead},
  confirm:{required:['canonicalFilmId','metaOperation','expectedRevision'],optional:['metaField','metaValue','historyRef','expectedRows']},
  capability:capability('film_metadata','film',10),
@@ -144,18 +144,18 @@ const personAction=({name,summary,preview,confirm,input,read})=>register({
  readback:(confirmation,env,stored)=>ledger(personOf(input(stored.args)),env),
 });
 personAction({
- name:'person_owner_command',summary:'prefer a name, add a name variant, reject or restore a key row, or detach records of one Person (personId, revision, ownerOperation)',
+ name:'person_owner_command',summary:'prefer a name, add a name variant, reject or restore a key row, or detach records of one Person',
  input:ownerInput,
  preview:{required:['personId','ownerOperation','revision'],optional:['ownerValue','recordId','keyScheme','recordIds']},
  confirm:{required:['personId','ownerOperation','revision'],optional:['ownerValue','recordId','keyScheme','recordIds']},
 });
 personAction({
- name:'person_merge',summary:'merge Persons who are the same human (personIds, revisions as {personId: revision})',
+ name:'person_merge',summary:'merge Persons who are the same human (revisions is {personId: revision})',
  input:mergeInput,
  preview:{required:['personIds','revisions']},confirm:{required:['personIds','revisions']},
 });
 personAction({
- name:'person_merge_undo',summary:'undo one merge a Person survived (personId alone lists the merges; then revision and mergeId)',
+ name:'person_merge_undo',summary:'undo one merge a Person survived (preview with personId alone lists the merges)',
  input:undoInput,
  preview:{required:['personId'],optional:['revision','mergeId']},confirm:{required:['personId','revision','mergeId']},
  read:(args,env)=>args.mergeId===undefined?ledger(args.personId,env):editor(env,args.personId,{ownerPreview:undoInput(args)}),
