@@ -1,6 +1,6 @@
 # Airing history table, migration 0106: apply plan (AIR-1132)
 
-**Status: not applied.** The apply needs its own owner GO under the [schema delivery gate](../process/agent-workflow.md#global-d1-schema-delivery-from-migration-0068). A merge or deploy does not run it. Present schema state is read live before any apply.
+**Status: applied 25 December 2026 05:05 UTC; do not re-apply** ([evidence](../evidence/d1-migration/air-1132-0106-apply-and-backfill-2026-12-25.md)). Natural acceptance (step 5 of the readback) is pending. The text below is the plan as approved. Present schema state is read live.
 
 ## Scope and pins
 
@@ -18,7 +18,7 @@ One atomic batch. No retry, restore or downgrade.
 
 ## Compatibility, risk and cost
 
-Compatible additive: one new empty table and two indexes; no existing object changes and no table row other than `schema_contract` is written. The deployed publisher probes for the table: once it exists, the next pointer publication adds one set-based statement to the publish batch ([schema contract](../reference/data/d1-schema.md#airing-history-migration-0106-not-applied)), and a failure of that statement is retried without it. No backfill, no pipeline pause and no quiet window.
+Compatible additive: one new empty table and two indexes; no existing object changes and no table row other than `schema_contract` is written. The deployed publisher probes for the table: once it exists, the next pointer publication adds one set-based statement to the publish batch ([schema contract](../reference/data/d1-schema.md#airing-history-migration-0106)), and a failure of that statement is retried without it. No backfill, no pipeline pause and no quiet window.
 
 ## Readback
 
