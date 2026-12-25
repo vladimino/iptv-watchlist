@@ -261,13 +261,14 @@ const store=(run,specs)=>{
   ...Object.fromEntries(texts.map(([name,statement])=>[name,planOf(large,concrete(statement))]))};
  for(const [name,plan] of Object.entries(plans)){
   assert.doesNotMatch(plan,/SCAN (s|e|x|r|z|o|y)\b/,name+': no scan of the shows, the claims, the redirects or the Films of a lookup');
-  assert.doesNotMatch(plan,/AUTOMATIC/,name+': no index built per statement');
+  // AIR-891: a statement over many Films materializes the one pass of the publication and joins it through one automatic index (aliases h and st); nothing else builds an index
+  assert.doesNotMatch(plan.replace(/SEARCH (h|st|g) USING AUTOMATIC[^\n]*/g,''),/AUTOMATIC/,name+': no other index built per statement');
  }
  assert.match(plans.startWalk,/published_epg_show_by_generation/);assert.doesNotMatch(plans.startWalk,/TEMP B-TREE/,'the start walk is in index order');
  for(const name of ['hotLookup','startLookup']){assert.match(plans[name],/SEARCH y USING .*INDEX/);assert.match(plans[name],/published_epg_show_by_film \(canonical_film_id=\? AND programme_run_id=\?/);assert.doesNotMatch(plans[name],/by_generation/);}
  assert.match(plans.cold_known_start,/published_epg_show_by_generation/);assert.match(plans.cold_known_start,/TEMP B-TREE FOR (RIGHT PART|LAST \d+ TERMS?) OF ORDER BY/);assert.doesNotMatch(plans.cold_known_start,/^\|  .--USE TEMP B-TREE FOR ORDER BY/m,'only the finished page is sorted whole, never the walk');
  // one walk of the run, as the driver; every join and every uniqueness probe is a lookup
- for(const [name,walks] of [['hot_candidates',1],['cold_known_start',1],['ready_work_by_category',0]])assert.equal(plans[name].split('published_epg_show_by_generation').length-1,walks,name+': walks of the run');
+ for(const [name,walks] of [['hot_candidates',1],['watchlist_candidates',1],['all_categories_one_statement',1],['cold_known_start',1],['ready_work_by_category',0]])assert.equal(plans[name].split('published_epg_show_by_generation').length-1,walks,name+': walks of the run');
  const page=concrete(planner.planStatements(context(NOW)).cold_known_start),steps=[small,large].map(file=>vmSteps(file,page));
  assert.ok(steps[1]<steps[0]*1.3,'a page of known starts does not grow with the run: '+steps);
  const point=[small,large].map(file=>vmSteps(file,lookup(providers.start)));assert.ok(point[1]<point[0]*1.3,'nor does a lookup: '+point);

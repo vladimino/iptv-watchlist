@@ -8,7 +8,7 @@
 //     join keyed by `film_id`, so the readiness predicate and the order are computed by D1 in one statement and no collection is ever decoded in code. A provider that is not given is the honest degraded state of its
 //     gate: no hot facts (nobody is Hot until X3), no membership, no watched facts (every Film is `unknown`, ranking U1), no current basis (material staleness is not selected until X2; see below).
 //       admission  (required) film_id, discovered_ms, eligible (0|1: admitted, not retired, not documentary or concert, lid-only exclusion closed unless its own gate is open), model_input_ready (0|1),
-//                  [input_available_ms], [eligibility_unknown], [admitted_ms]
+//                  [input_available_ms], [eligibility_unknown], [admitted_ms]. `eligibility_unknown` is `eligible IS NULL`: the fact statement derives it from `eligible`, so the eligibility of a Film is read once
 //       hot        film_id, rank (0|1), [expires_in_ms (rank 0 only)], available (0|1: now or today), earliest_start_ms   -- the last authoritative availability publication, 36 hours carry included (ADR 0154)
 //       membership film_id                                                                                               -- a current Watchlist member
 //       watched    film_id, state ('true'|'false')                                                                       -- only EXPLICIT evidence; every other Film is unknown (three values, INV-5)
@@ -62,7 +62,8 @@ const relation=(name,spec,required=false)=>{
  if(name==='need'&&!/\bneed_arose_ms\b/.test(spec.sql))throw new SelectionError('provider_invalid','need needs need_arose_ms');
  const walk={sql:'('+spec.sql+')',binds:spec.binds||[]};
  // `keyed` (optional): the SAME relation written for a lookup by `film_id`. A driver walks `sql`; every join and uniqueness probe reads `keyed`. Without it both are `sql`, and the statements are what they were.
- return {...walk,keyed:spec.keyed==null?walk:relation(name,{sql:spec.keyed.sql,binds:spec.keyed.binds})};
+ // `full` (optional): the SAME relation as ONE pass that a statement over many Films materializes once, instead of a keyed lookup per Film.
+ return {...walk,keyed:spec.keyed==null?walk:relation(name,{sql:spec.keyed.sql,binds:spec.keyed.binds}),full:spec.full==null?null:{...relation(name,{sql:spec.full.sql,binds:spec.full.binds}),carriesStarts:spec.full.carriesStarts===true}};
 };
 const PM="('present','missing')";
 const SYNOPSIS_DIFFERS="(ptr_state='present' AND cb_synopsis IS NOT NULL AND ((b_synopsis IS NOT NULL AND b_synopsis<>cb_synopsis) OR (gb_synopsis IS NOT NULL AND gb_synopsis<>cb_synopsis)))";
@@ -85,6 +86,10 @@ export const basisSql=({credits='raw'}={})=>{
  };
  return {version:build('b'),generation:build('gb')};
 };
+
+// Named Films go to the database in bounded sets: each id once and in order, so the joined chunks read like one statement.
+const ID_CHUNK=500;
+const idChunks=ids=>{const list=[...new Set(ids)].sort(),out=[];for(let at=0;at<list.length;at+=ID_CHUNK)out.push(list.slice(at,at+ID_CHUNK));return out;};
 
 export function createSelectionPlanner(db,{providers={},verdictOf=null,now=()=>Date.now(),pageSize=PAGE_SIZE,pageCeiling=PAGE_CEILING,retryBudget=RETRY_BUDGET,creditsCompare='raw',creditsProof=null}={}){
  if(creditsCompare!=='raw'&&creditsCompare!=='holder')throw new SelectionError('invalid_credits_compare');
@@ -124,7 +129,9 @@ export function createSelectionPlanner(db,{providers={},verdictOf=null,now=()=>D
  // `driver` chooses the relation the statement walks (the join order is FIXED with CROSS JOIN, so D1 starts from the small relation and probes the admitted set by `film_id`):
  //   'hot' the Hot relation (category 1), 'member' the Watchlist membership (category 2), 'recovery' the recovery intents, 'all' the admitted set (the Cold categories and the whole-catalog readers).
  // A category above the Cold ones therefore never scans the admitted set, and a manifest that those categories fill never reads it. The ranking is unchanged: the tier is the first key of the order.
- function factsCte(active,driver='all',{flat=false,driverState=null}={}){
+ // `ids` restricts the statement to those Films (driver and every relation), so named Films cost their own rows only. They are ONE bound JSON value behind the `named_films` CTE, so the statement text does not grow with
+ // their number (D1 refuses a statement over 100,000 bytes); callers pass at most `ID_CHUNK` of them. `need` joins the age relation, which only the counts use.
+ function factsCte(active,driver='all',{flat=false,driverState=null,ids=null,need=false}={}){
   const ctxValues=[new Date(active.now).toISOString(),active.profileHash,active.fingerprintSchemaVersion,active.fingerprintPromptVersion,active.predictionPromptVersion,active.profileVersion,retryBudget];
   // `flat` (the ordered Cold partitions): the context is written as literals and the per-Film COUNT window is dropped, so SQLite flattens the whole chain into ONE walk of the driver relation in the order of the
   // statement (no co-routine, no global sort). Uniqueness is proved on the returned rows by the keyed probes of the partition statement (see `partitionSql`), never dropped.
@@ -132,25 +139,42 @@ export function createSelectionPlanner(db,{providers={},verdictOf=null,now=()=>D
   const ctxNames=['now_iso','profile_hash','fp_schema','fp_prompt','pred_prompt','profile_version','budget'];
   const c=name=>flat?literal(ctxValues[ctxNames.indexOf(name)]):'c.'+name;
   const binds=flat?[]:[...ctxValues];
+  // never combined with `flat` (the Cold partitions name no Films)
+  const idSet=ids===null?null:'(SELECT film_id FROM named_films)';
+  if(ids!==null)binds.push(JSON.stringify(ids));
+  if(idSet!==null)driver='ids';
   const baseDriver=driver==='hot'?P.hot:driver==='member'?P.membership:driver==='recovery'?P.recovery:driver==='start'?P.start:driver==='watched'?P.watched:null;
-  const driverSpec=baseDriver&&driverState!==null?{sql:`(SELECT * FROM ${baseDriver.sql} WHERE state=?)`,binds:[...baseDriver.binds,driverState]}:baseDriver;
+  const driverSpec=driver==='ids'?{sql:'(SELECT DISTINCT film_id FROM named_films)',binds:[]}:baseDriver&&driverState!==null?{sql:`(SELECT * FROM ${baseDriver.sql} WHERE state=?)`,binds:[...baseDriver.binds,driverState]}:baseDriver;
   if(driver!=='all'&&!driverSpec)throw new SelectionError('driver_unavailable',driver);
   const head=flat?'FROM':'FROM ctx c CROSS JOIN';
   const from=driverSpec?`${head} ${driverSpec.sql} dr CROSS JOIN ${P.admission.sql} a ON a.film_id=dr.film_id`:`${head} ${P.admission.sql} a`;
   if(driverSpec)binds.push(...driverSpec.binds);
   const basis=P.basis?basisSql({credits:creditsCompare}):null;
-  const joins=[];const join=(spec,alias)=>{spec=spec.keyed||spec;joins.push(`LEFT JOIN ${spec.sql} ${alias} ON ${alias}.film_id=a.film_id`);binds.push(...spec.binds);};
+  // Named Films and the recovery intents are few: their lookups stay keyed. A statement over many Films reads the `full` pass once.
+  const many=!flat&&driver!=='ids'&&driver!=='recovery';
+  const joins=[];const join=(spec,alias,restrict=null,full=many)=>{
+   spec=(full&&spec.full)||spec.keyed||spec;
+   const sql=restrict===null?spec.sql:`(SELECT * FROM ${spec.sql} WHERE film_id IN ${restrict})`;
+   joins.push(`LEFT JOIN ${sql} ${alias} ON ${alias}.film_id=a.film_id`);binds.push(...spec.binds);
+  };
   binds.push(...P.admission.binds);
-  join(P.hot||{sql:'(SELECT NULL AS film_id,NULL AS rank,NULL AS expires_in_ms,NULL AS available,NULL AS earliest_start_ms WHERE 0)',binds:[]},'h');
-  join(P.membership||{sql:'(SELECT NULL AS film_id WHERE 0)',binds:[]},'m');
-  join(P.watched||{sql:"(SELECT NULL AS film_id,NULL AS state WHERE 0)",binds:[]},'w');
+  // a Hot-driven statement reuses the driver's row as the Hot fact
+  const hotFromDriver=driver==='hot';
+  if(!hotFromDriver)join(P.hot||{sql:'(SELECT NULL AS film_id,NULL AS rank,NULL AS expires_in_ms,NULL AS available,NULL AS earliest_start_ms WHERE 0)',binds:[]},'h',idSet);
+  const h=hotFromDriver?'dr':'h';
+  join(P.membership||{sql:'(SELECT NULL AS film_id WHERE 0)',binds:[]},'m',idSet);
+  join(P.watched||{sql:"(SELECT NULL AS film_id,NULL AS state WHERE 0)",binds:[]},'w',idSet);
   // a start-driven statement reuses the driver's own row as the start fact (no second join of the same relation): its raw leading key is the order key of the known-start partition
   const startFromDriver=driver==='start';
-  if(!startFromDriver)join(P.start||{sql:'(SELECT NULL AS film_id,NULL AS earliest_start_ms WHERE 0)',binds:[]},'st');
-  join(P.recovery||{sql:'(SELECT NULL AS film_id,NULL AS cohort_ms,NULL AS denied_version_id WHERE 0)',binds:[]},'rc');
-  join(P.need||{sql:'(SELECT NULL AS film_id,NULL AS need_arose_ms WHERE 0)',binds:[]},'nd');
-  if(P.basis)join(P.basis,'cb');
-  const text=`WITH ${flat?'':'ctx(now_iso,profile_hash,fp_schema,fp_prompt,pred_prompt,profile_version,budget) AS (VALUES (?,?,?,?,?,?,?)),\n'}f AS (SELECT a.film_id AS film_id,a.discovered_ms AS discovered_ms,a.eligible AS eligible,${/eligibility_unknown/.test(P.admission.sql)?'a.eligibility_unknown':'0'} AS eligibility_unknown,a.model_input_ready AS model_input_ready,${/input_available_ms/.test(P.admission.sql)?'a.input_available_ms':'NULL'} AS input_available_ms,${hasAdmittedMs?'a.admitted_ms':'NULL'} AS admitted_ms,
+  // one pass of the publication serves Hot and start together
+  const startFromHot=many&&!hotFromDriver&&!startFromDriver&&P.start!==null&&P.hot?.full?.carriesStarts===true;
+  // a Hot-driven statement keeps tier 0 only, where the order reads the Hot row's start: no start relation
+  if(!startFromDriver&&!startFromHot)join(hotFromDriver?{sql:'(SELECT NULL AS film_id,NULL AS earliest_start_ms WHERE 0)',binds:[]}:P.start||{sql:'(SELECT NULL AS film_id,NULL AS earliest_start_ms WHERE 0)',binds:[]},'st',idSet);
+  join(P.recovery||{sql:'(SELECT NULL AS film_id,NULL AS cohort_ms,NULL AS denied_version_id WHERE 0)',binds:[]},'rc',idSet);
+  join((need&&P.need)||{sql:'(SELECT NULL AS film_id,NULL AS need_arose_ms WHERE 0)',binds:[]},'nd',idSet);
+  // the stored basis is compared only with a present pointer; the holder mode also asks the current credits of Films without a prediction, so it reads the whole relation
+  if(P.basis)join(P.basis,'cb',idSet,many&&creditsCompare==='raw');
+  const text=`WITH ${flat?'':'ctx(now_iso,profile_hash,fp_schema,fp_prompt,pred_prompt,profile_version,budget) AS (VALUES (?,?,?,?,?,?,?)),\n'}${ids===null?'':'named_films(film_id) AS (SELECT value FROM json_each(?)),\n'}f AS (SELECT a.film_id AS film_id,a.discovered_ms AS discovered_ms,a.eligible AS eligible,a.model_input_ready AS model_input_ready,${/input_available_ms/.test(P.admission.sql)?'a.input_available_ms':'NULL'} AS input_available_ms,${hasAdmittedMs?'a.admitted_ms':'NULL'} AS admitted_ms,
   ${flat?'1':'COUNT(*) OVER (PARTITION BY a.film_id)'} AS rows_per_film,
   p.state AS ptr_state,p.version_id AS version_id,p.current_fingerprint_generation_id AS gen_id,g.film_id AS gen_film,g.fingerprint_hash AS cur_hash,g.invalidated_at AS cur_inv,
   g.schema_version AS g_schema,g.prompt_version AS g_prompt,g.prompt_version_source AS g_prompt_source,
@@ -159,8 +183,8 @@ export function createSelectionPlanner(db,{providers={},verdictOf=null,now=()=>D
   CASE WHEN t.attempts>=${c('budget')} THEN 1 ELSE 0 END AS exhausted,
   CASE WHEN t.retry_at IS NOT NULL AND t.retry_at>${c('now_iso')} THEN 1 ELSE 0 END AS backoff,
   CASE WHEN EXISTS (SELECT 1 FROM prediction_batch_stage s WHERE s.film_id=a.film_id) THEN 1 ELSE 0 END AS staged,
-  h.rank AS h_rank,h.expires_in_ms AS h_expires,h.available AS h_available,h.earliest_start_ms AS h_start,
-  CASE WHEN m.film_id IS NOT NULL THEN 1 ELSE 0 END AS member,w.state AS w_state,${startFromDriver?'dr':'st'}.earliest_start_ms AS s_start,${startFromDriver?'dr.earliest_start_ms':'NULL'} AS drv_start,nd.need_arose_ms AS need_ms,
+  ${h}.rank AS h_rank,${h}.expires_in_ms AS h_expires,${h}.available AS h_available,${h}.earliest_start_ms AS h_start,
+  CASE WHEN m.film_id IS NOT NULL THEN 1 ELSE 0 END AS member,w.state AS w_state,${startFromDriver?'dr':startFromHot?'h':'st'}.earliest_start_ms AS s_start,${startFromDriver?'dr.earliest_start_ms':'NULL'} AS drv_start,nd.need_arose_ms AS need_ms,
   rc.cohort_ms AS cohort_ms,${basis?`CASE WHEN (${basis.version.same}) AND (${basis.generation.same}) THEN 0 ELSE 1 END`:'1'} AS basis_possibly,${basis?`CASE WHEN (${basis.version.changed}) OR (${basis.generation.changed}) THEN 1 ELSE 0 END`:'0'} AS basis_changed,${basis?`CASE WHEN (${basis.version.otherSame}) AND (${basis.generation.otherSame}) THEN 0 ELSE 1 END`:'1'} AS basis_other_possibly,${basis?`CASE WHEN (${basis.version.beyondSynopsis}) AND (${basis.generation.beyondSynopsis}) THEN 0 ELSE 1 END`:'1'} AS basis_beyond_synopsis,
   b.id AS b_id,b.credits_state AS b_credits_state,b.credits_signature AS b_credits_sig,gb.id AS gb_id,gb.credits_state AS gb_credits_state,gb.credits_signature AS gb_credits_sig,${basis?'cb.credits_state':'NULL'} AS cb_credits_state,${basis?'cb.credits_signature':'NULL'} AS cb_credits_sig,CASE WHEN b.basis_version=1 THEN b.synopsis_digest END AS b_synopsis,CASE WHEN gb.basis_version=1 THEN gb.synopsis_digest END AS gb_synopsis,${basis?'CASE WHEN cb.basis_version=1 THEN cb.synopsis_digest END':'NULL'} AS cb_synopsis,
   CASE WHEN rc.film_id IS NOT NULL AND p.state='present' AND rc.denied_version_id=p.version_id THEN 1 ELSE 0 END AS recovery_denied
@@ -173,6 +197,7 @@ export function createSelectionPlanner(db,{providers={},verdictOf=null,now=()=>D
  LEFT JOIN film_prediction_basis gb ON gb.id=(SELECT gb2.id FROM film_prediction_basis gb2 WHERE gb2.film_id=p.film_id AND gb2.generation_event_id=p.current_fingerprint_generation_id ORDER BY CASE gb2.role WHEN 'generated_with' THEN 0 ELSE 1 END LIMIT 1)
  ${joins.join('\n ')}),
 k AS (SELECT f.*,
+  ${/eligibility_unknown/.test(P.admission.sql)?'CASE WHEN eligible IS NULL THEN 1 ELSE 0 END':'0'} AS eligibility_unknown,
   CASE WHEN ptr_state='present' THEN 1 ELSE 0 END AS has_pred,
   CASE WHEN h_rank IN (0,1) THEN 0 WHEN member=1 THEN 1 WHEN w_state='false' THEN 2 WHEN w_state='true' THEN 4 ELSE 3 END AS tier,
   CASE WHEN eligible=1 AND model_input_ready=1 AND exhausted=0 AND backoff=0 AND staged=0 THEN 1 ELSE 0 END AS ready,
@@ -334,6 +359,8 @@ versionId:row.version_id,generationId:row.gen_id,pointerState:row.ptr_state,prof
  // at-most-two probe of every configured provider relation by `film_id` (never a catalog-wide COUNT window), so a duplicate at the LIMIT boundary is seen on the returned row itself. The outer LIMIT keeps SQLite from
  // flattening the probes into the sorted inner walk.
  const COLS_OUT=COLS.replace('rows_per_film,','');
+ // Every row of a partition passed `ready=1`, so these three are constants. A flat statement is compiled as one SELECT, where every mention of `eligible` is one more copy of the whole admission expression (AIR-891).
+ const COLS_WALK=COLS_OUT.replace(',ready,',',1 AS ready,').replace(',eligible,eligibility_unknown,',',1 AS eligible,0 AS eligibility_unknown,');
  const partitionSql=(active,part,after,limit,seek=null)=>{
   const {text,binds}=factsCte(active,part.driver,{flat:true,driverState:part.driverState});
   // the leading key of a known-start partition: the start-driven walk orders by the driver's raw start (an index range), a watched-driven one by the computed start (it sorts its tier anyway)
@@ -355,7 +382,7 @@ versionId:row.version_id,generationId:row.gen_id,pointerState:row.ptr_state,prof
   const specs=[P.admission,P.hot,P.watched,P.start,P.recovery,P.need,P.basis].filter(Boolean).map(spec=>spec.keyed);
   const probes=specs.map(spec=>`(SELECT COUNT(*) FROM (SELECT 1 FROM ${spec.sql} x WHERE x.film_id=i.film_id LIMIT 2))`);
   const probeBinds=specs.flatMap(spec=>spec.binds);
-  return {text:`${text}\nSELECT ${COLS_OUT},MAX(0,${probes.join(',')}) AS rows_per_film FROM (SELECT ${COLS_OUT} FROM r WHERE ${where}${resume} ORDER BY ${order} LIMIT ?) i ORDER BY ${order} LIMIT -1`,binds:[...binds,...probeBinds,...resumeBinds,limit]};
+  return {text:`${text}\nSELECT ${COLS_OUT},MAX(0,${probes.join(',')}) AS rows_per_film FROM (SELECT ${COLS_WALK} FROM r WHERE ${where}${resume} ORDER BY ${order} LIMIT ?) i ORDER BY ${order} LIMIT -1`,binds:[...binds,...probeBinds,...resumeBinds,limit]};
  };
  // A partition driven by the watched-state relation is the cheapest walk while it is SPARSE (one scan of the proven rows, sorted by discovery). That relation has no discovery order, so every read of it scans and sorts the
  // whole tier: after `DRIVER_READS` full pages the tier is evidently not sparse, and the partition continues as the admission-order seek with the keyed state predicate (the same index walk as the no-watched-fact tier, resuming
@@ -531,8 +558,12 @@ versionId:row.version_id,generationId:row.gen_id,pointerState:row.ptr_state,prof
  async function inspect(filmIds,context){
   const active=activeOf(context);
   if(!Array.isArray(filmIds)||!filmIds.length)return [];
-  const {text,binds}=factsCte(active);
-  const rows=await applyResidualProofs(uniqueOf(await run(`${text}\nSELECT ${COLS} FROM r WHERE film_id IN (SELECT value FROM json_each(?)) ORDER BY film_id`,[...binds,JSON.stringify(filmIds)])));
+  const found=[];
+  for(const ids of idChunks(filmIds)){
+   const {text,binds}=factsCte(active,'all',{ids});
+   found.push(...await run(`${text}\nSELECT ${COLS} FROM r ORDER BY film_id`,binds));
+  }
+  const rows=await applyResidualProofs(uniqueOf(found));
   const verdicts=await verdictsOf(rows,active);
   return rows.map(row=>{
    const c=classifyRow(row,verdicts.get(row.film_id));
@@ -552,7 +583,7 @@ versionId:row.version_id,generationId:row.gen_id,pointerState:row.ptr_state,prof
  // age is proven, and `oldestAgeIsLowerBound` says that unknown-age work may be older.
  async function diagnostics(context){
   const active=activeOf(context);
-  const {text,binds}=factsCte(active);
+  const {text,binds}=factsCte(active,'all',{need:true});
   const rows=await run(`${text}\nSELECT tier,COUNT(*) AS possibly,SUM(CASE WHEN ptr_state IS NULL OR ptr_state='conflict' THEN 1 ELSE 0 END) AS missing,SUM(refresh_proven) AS proven_refresh,
    SUM(CASE WHEN (ptr_state IS NULL OR ptr_state='conflict') AND (${missingClock} IS NULL OR input_available_ms IS NULL) THEN 1 WHEN refresh_proven=1 AND (need_ms IS NULL OR input_available_ms IS NULL) THEN 1 ELSE 0 END) AS unknown_age,
    MIN(CASE WHEN (ptr_state IS NULL OR ptr_state='conflict') AND ${missingClock} IS NOT NULL AND input_available_ms IS NOT NULL THEN MAX(${missingClock},input_available_ms,COALESCE(backoff_end_ms,0)) WHEN refresh_proven=1 AND need_ms IS NOT NULL AND input_available_ms IS NOT NULL THEN MAX(need_ms,input_available_ms,COALESCE(backoff_end_ms,0)) END) AS oldest_ready_since_ms,
@@ -567,7 +598,16 @@ versionId:row.version_id,generationId:row.gen_id,pointerState:row.ptr_state,prof
   }
   // A differing synopsis is decided by the residual, not by SQL: those Films are read as rows and folded in, so a language-only change is not counted as unclassified work (ADR 0245 Amendment 2).
   if(P.basis){
-   const differing=await applyResidualProofs(uniqueOf(await run(`${text}\nSELECT ${COLS} FROM r WHERE ready=1 AND possibly=1 AND recovery_denied=0 AND ${SYNOPSIS_DIFFERS} ORDER BY film_id`,binds)));
+   // only a present prediction can differ, so this read covers the predicted Films and not the catalog
+   // only a present prediction can differ: the stored synopsis digests are compared first (a superset), and the fact statement is read for those Films alone
+   const basisRelation=(creditsCompare==='raw'&&P.basis.full)||P.basis.keyed;
+   const candidates=(await run(`SELECT p.film_id AS film_id FROM film_prediction_pointer p JOIN ${basisRelation.sql} cb ON cb.film_id=p.film_id WHERE p.state='present' AND EXISTS (SELECT 1 FROM film_prediction_basis b WHERE b.film_id=p.film_id AND (b.version_id=p.version_id OR b.generation_event_id=p.current_fingerprint_generation_id) AND b.synopsis_digest<>cb.synopsis_digest)`,[...basisRelation.binds])).map(row=>row.film_id);
+   const found=[];
+   for(const ids of idChunks(candidates)){
+    const narrow=factsCte(active,'all',{ids,need:true});
+    found.push(...await run(`${narrow.text}\nSELECT ${COLS} FROM r WHERE ready=1 AND possibly=1 AND recovery_denied=0 AND ${SYNOPSIS_DIFFERS} ORDER BY film_id`,narrow.binds));
+   }
+   const differing=await applyResidualProofs(uniqueOf(found));
    for(const row of differing){
     if(row.possibly!==1)continue;
     const cell=out[CATEGORY_OF_TIER[row.tier]];
@@ -580,7 +620,11 @@ versionId:row.version_id,generationId:row.gen_id,pointerState:row.ptr_state,prof
    }
   }
   for(const cell of Object.values(out)){cell.unclassified=cell.possibly-cell.missing-cell.provenRefresh;cell.oldestAgeIsLowerBound=cell.unknownAge>0;if(cell.oldestReadySinceMs!==null)cell.oldestAgeMs=active.now-cell.oldestReadySinceMs;}
-  const recovery=await run(`${text}\nSELECT COUNT(*) AS n,MAX(rows_per_film) AS max_rows FROM r WHERE ready=1 AND recovery_denied=1`,binds);
+  let recovery=[];
+  if(P.recovery){
+   const denied=factsCte(active,'recovery');
+   recovery=await run(`${denied.text}\nSELECT COUNT(*) AS n,MAX(rows_per_film) AS max_rows FROM r WHERE ready=1 AND recovery_denied=1`,denied.binds);
+  }
   if(recovery[0]?.n&&recovery[0].max_rows!==1)throw new SelectionError('provider_not_unique','a recovery Film has several provider rows');
   return {categories:out,recoveryWaiting:recovery[0]?.n||0,measured:{statements:stats.statements,rowsReturned:stats.rows}};
  }

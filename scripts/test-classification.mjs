@@ -2961,6 +2961,9 @@ export const FILES={
  "film-prediction-x1-ordered-provider.mjs": {
   "suite": "core"
  },
+ "film-prediction-selection-rows-read.mjs": {
+  "suite": "core"
+ },
  "film-prediction-x1-ordered-provider-scale.mjs": {
   "suite": "non-functional",
   "kind": "performance",

@@ -68,6 +68,7 @@ const DYNAMIC_INVENTORY = [
   ['scripts/air-854-availability-providers-workerd.mjs', 'table', 'INSERT INTO', 1, SCRIPT], // reaches no Person table
   ['scripts/air-855-enrichment-availability-workerd.mjs', 'into', 'INSERT INTO', 1, SCRIPT], // reaches no Person table
   ['scripts/air-857-admin-availability-workerd.mjs', 'table', 'INSERT INTO', 1, SCRIPT], // reaches no Person table
+  ['scripts/air-891-selection-scale.mjs', 'table', 'INSERT INTO', 1, SCRIPT], // film_person_credit rows in a disposable local database
   ['scripts/film-search-r2-harness.mjs', 'tableName', 'INSERT INTO', 1, SCRIPT],
   ['scripts/film-search-r2-harness.mjs', 'name', 'UPDATE', 1, SCRIPT],
 ];
