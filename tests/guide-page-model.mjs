@@ -22,12 +22,22 @@ const series = (n, from = NOW - 100 * HOUR) => Array.from({length: n}, (_, i) =>
 }
 // The 72-hour edge is exact to the millisecond.
 assert.equal(M.alive([show(NOW - 72 * HOUR), show(NOW - 72 * HOUR + 1)], NOW).length, 1);
-// First view (ADR 0288): the current show with one before it, and up to 8 after it.
+// First view (AIR-1140): a page of archive, the show on air and exactly one following show.
 {
-  const list = series(200);
-  assert.deepEqual(M.range(list, M.initialView(list, list[100].start)), {from: 99, to: 109});
-  assert.deepEqual(M.range(list, M.initialView(list, NOW + 1000 * HOUR)), {from: 198, to: 200});
+  const list = series(200).map(s => ({...s, end: s.start + HOUR / 2})), opened = now => M.range(list, M.initialView(list, now));
+  assert.deepEqual([opened(list[100].start), M.focusAt(list, list[100].start)], [{from: 76, to: 102}, 100]);
+  // Between two shows the ended one is archive and only the next one follows; with little archive there is no filling with later shows.
+  assert.deepEqual([opened(list[100].end), M.focusAt(list, list[100].end)], [{from: 77, to: 102}, 101]);
+  assert.deepEqual(opened(list[2].start), {from: 0, to: 4});
+  assert.deepEqual(opened(NOW + 1000 * HOUR), {from: 176, to: 200});
+  // An unknown end is taken from the runtime, else the show is not on air.
+  assert.deepEqual([M.focusAt([{...list[0], end: null, runtime: 90}], list[0].start + HOUR), M.focusAt([{...list[0], end: null}], list[0].start + HOUR)], [0, 1]);
   assert.equal(M.initialView([], NOW), null);
+  // As the clock moves the view reaches the new next show; a longer view is left as it is.
+  const view = M.initialView(list, list[100].start);
+  assert.deepEqual(M.range(list, M.reach(list, view, list[101].start)), {from: 76, to: 103});
+  const paged = M.extendLater(list, view);
+  assert.equal(M.reach(list, paged, list[101].start), paged);
 }
 // Pages of 24 in both directions, trimmed at the far end above 240.
 {
@@ -44,6 +54,7 @@ assert.equal(M.alive([show(NOW - 72 * HOUR), show(NOW - 72 * HOUR + 1)], NOW).le
 {
   const list = Array.from({length: 70}, (_, i) => show(NOW + HOUR, 'c' + String(i).padStart(2, '0'), 'f'));
   let view = M.initialView(list, NOW);
+  assert.deepEqual(M.range(list, view), {from: 0, to: 1});
   for (let i = 0; i < 4; i++) view = M.extendLater(list, view);
   assert.deepEqual(M.range(list, view), {from: 0, to: 70});
 }
@@ -54,13 +65,12 @@ assert.equal(M.alive([show(NOW - 72 * HOUR), show(NOW - 72 * HOUR + 1)], NOW).le
   const next = [...list, ...inserted].sort(M.compare);
   const moved = M.reanchor(list, view, anchor, next), {from, to} = M.range(next, moved.view), at = next.findIndex(s => s.filmId === 'f50');
   assert.deepEqual([at - from, to - at, M.compare(moved.anchor, anchor)], [10, 20, 0]);
-  // Near the end of the list a small view (the first one) gains no earlier show.
-  const end = M.initialView(list, list[90].start), again = M.reanchor(list, end, M.keyOf(list[89]), list);
-  assert.equal(M.range(list, again.view).from, M.range(list, end).from);
-  // A removed anchor gives its place to the next show; an index that shrank keeps at least a page.
+  // A repeated read of a small view adds neither an earlier nor a later show.
+  const end = M.initialView(list, list[5].start), again = M.reanchor(list, end, M.keyOf(list[3]), list, list[5].start);
+  assert.deepEqual(M.range(list, again.view), M.range(list, end));
+  // A removed anchor gives its place to the next show; without an anchor the view opens at now.
   assert.equal(M.reanchor(list, view, anchor, list.filter((_, i) => i !== 50)).anchor.filmId, 'f51');
-  const small = M.reanchor(list, {first: M.keyOf(list[50]), last: M.keyOf(list[52])}, M.keyOf(list[51]), list);
-  assert.equal(M.range(list, small.view).to - M.range(list, small.view).from, M.PAGE);
+  assert.deepEqual(M.reanchor(list, view, null, list, list[50].start).view, M.initialView(list, list[50].start));
   assert.deepEqual(M.reanchor(list, view, anchor, []), {view: null, anchor: null});
 }
 // A restored view whose shows have all left is not blank: a page from the next show in order (AIR-1044 review).
