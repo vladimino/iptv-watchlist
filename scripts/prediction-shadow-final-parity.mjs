@@ -13,7 +13,7 @@ import {createHttpD1Env} from './events-d1-http-env.mjs';
 import {readTarget} from './d1-adapter.mjs';
 
 // The unpaged reads of the P9 snapshot carry a LIMIT; a full one may be cut short and must not certify anything.
-export const SNAPSHOT_CAPS = Object.freeze({queueChunks: 1000, redirects: 5000, shadowLineage: 5000});
+export const SNAPSHOT_CAPS = Object.freeze({queueChunks: 1000, redirects: 5000, shadowLineage: 5000, shadowDecisions: 5000});
 
 export function readOnlyDb(db) {
   return {prepare: sql => db.prepare(assertSelectOnly(sql)), batch: statements => db.batch(statements)};
@@ -40,9 +40,13 @@ export function judge(data) {
   const occurrence = (filmId, r) => canonicalJson([filmId, r.fingerprint_hash, r.generated_at ?? null, r.schema_version ?? null, r.prompt_version ?? null, r.invalidated_at ?? null]);
   const occurrences = new Set(data.shadowGenerations.map(r => occurrence(r.film_id, r)));
   // Only an `unproven` row accounts for something that was not imported: a `chosen_current` or `lineage` claim without its relational row is a loss.
-  const excluded = data.reconciliation.filter(r => r.classification === 'unproven');
-  const records = new Set(excluded.map(r => r.film_id + '|' + r.historical_key + '|' + r.kind + '|' + r.content_hash));
-  const claimed = new Set(data.reconciliation.filter(r => r.classification !== 'unproven').map(r => r.film_id + '|' + r.historical_key + '|' + r.kind + '|' + r.content_hash));
+  // The effective classification of a source is its latest appended decision, else its first observation (0085); a non-unproven first observation stays a claim.
+  const sourceOf = r => canonicalJson([r.film_id, r.historical_key, r.version_ref]);
+  const decided = new Map(data.shadowDecisions.map(r => [sourceOf(r), r.classification]));
+  const effective = r => decided.get(sourceOf(r)) ?? r.classification;
+  const evidenceOf = r => r.film_id + '|' + r.historical_key + '|' + r.kind + '|' + r.content_hash;
+  const records = new Set(data.reconciliation.filter(r => effective(r) === 'unproven').map(evidenceOf));
+  const claimed = new Set(data.reconciliation.filter(r => r.classification !== 'unproven' || effective(r) !== 'unproven').map(evidenceOf));
 
   const films = new Set(data.shadowPointers.map(r => r.film_id));
   const unprovenVersions = [], notCarried = new Set(), missing = new Set();
