@@ -322,6 +322,9 @@ function recordNeedsVerification(decisions,candidate,score,now=Date.now(),reason
 }
 function scorePreview(candidate,score,gate,proposed){const row={observationKey:candidate.key,outcome:gate.outcome,reason:gate.reason,scoring:{scorerVersion:score.scorerVersion,status:score.status,reason:score.reason,confidence:score.confidence,score:score.score,acceptedTmdbId:score.acceptedTmdbId}};if(proposed?.length)row.proposedCandidates=proposed;if(gate.competingEditions?.length)row.competingEditions=gate.competingEditions;return row;}
 function searchHitCandidate(movie){return {tmdbId:String(movie.id),title:movie.title,original:movie.original_title,year:Number(movie.release_date?.slice(0,4))||null,runtime:movie.runtime??null,trusted:false};}
+// ADR 0303: the catalog answers a title only with an exact-title candidate the observed year does not contradict. A same-title Film of
+// another year does not stop the TMDB search; acceptance rules are unchanged.
+function catalogAnswersTitle(score){return score.considered.some(row=>row.title.quality===1&&row.year.relation!=='year_conflict');}
 async function scoredSearchCandidates(query,candidate){
  const found=[];
  for(const language of /[іїєґ]/i.test(candidate.title)?['uk-UA','ru-RU']:['ru-RU','uk-UA']){
@@ -1444,7 +1447,7 @@ async function resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,sour
    const observation={key:candidate.key,title:candidate.title,normalizedTitle:candidate.normalizedTitle,year:candidate.year??null,duration:candidate.duration??null,durations:candidate.durations};
    let score=scoreFilmResolution({observation,candidates});
    const rejectedTop=ownerRejected(previous,score.acceptedTmdbId);
-   const searched=rejectedTop||!score.considered.some(row=>row.title.quality===1);
+   const searched=rejectedTop||!catalogAnswersTitle(score);
    if(searched)candidates=[...candidates,...await scoredSearchCandidates(query,candidate)],score=scoreFilmResolution({observation,candidates});
    const proposed=[];
    let filmEntry=null,newFilm=false,seedMovie=null;
@@ -1672,7 +1675,7 @@ async function resolveDiscoveryChunk(env,report,limit,lease=null,checkpoint=null
    const observation={key:candidate.key,title:candidate.title,normalizedTitle:candidate.normalizedTitle,year:candidate.year??null,duration:candidate.duration??null,durations:candidate.durations};
    let score=scoreFilmResolution({observation,candidates});
    const rejectedTop=ownerRejected(decisions[candidate.key],score.acceptedTmdbId);
-   let searched=rejectedTop||!score.considered.some(row=>row.title.quality===1);
+   let searched=rejectedTop||!catalogAnswersTitle(score);
    if(searched)candidates=[...candidates,...await scoredSearchCandidates(query,candidate)],score=scoreFilmResolution({observation,candidates});
    const proposed=[];
    if(ownerRejected(decisions[candidate.key],score.acceptedTmdbId)){recordUncertain(decisions,candidate,'no_confident_match',now);preview[candidate.key]=scorePreview(candidate,score,{outcome:'candidate_decision',reason:'owner_rejected',candidateDecision:{status:'no_confident_match'}},proposed);await fence();await saveJSON(env,'epg/discovery-resolution.json',decisions);checked++;continue;}

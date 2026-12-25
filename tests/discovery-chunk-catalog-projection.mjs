@@ -179,7 +179,7 @@ async function build(projection) {
   assert.ok(taken.lease, JSON.stringify(taken));
   setup.discoveryLease = taken.lease;
   const item = (o, index) => {
-    const start = START + (index + 1) * MIN * 20, y = year(o.n);
+    const start = START + (index + 1) * MIN * 20, y = o.year ?? year(o.n);
     return {key: o.title.toLowerCase() + '|' + y, title: o.title, normalizedTitle: o.title.toLowerCase(), year: y, durations: [100], duration: 100,
       shows: [{channelId: 'c' + (index % 5), channel: 'Канал', start, end: start + 100 * MIN}, ...(index % 3 ? [{channelId: 'd' + (index % 5), channel: 'Канал', start: start + 5000 * MIN, end: start + 5000 * MIN + 100 * MIN}] : [])],
       seenInLatestSnapshot: true, lastAiring: start, description: text(o.n, 120), rawTitles: [o.title, 'х/ф ' + o.title], firstAiring: START - 3600000, airings: 1, lastSeenProgrammeRunId: RUN};
@@ -306,5 +306,19 @@ for (const when of [FIRST_READ, FIRST_WRITE]) {
   });
   const stored = r.after.admissions.find(row => row.film_id === replaced && row.state === 'current');
   assert.equal(stored?.payload_json?.poster, 'https://image.example/replaced.jpg', 'the replaced record was not reverted to the projection\'s snapshot');
+}
+// 7. ADR 0303: in the paged chunk a same-title catalog Film of another year does not stop the TMDB search.
+{
+  observations.splice(0, observations.length, {n: 101, title: 'Фильм 101', year: 1933});
+  const w = await build(true);
+  const searches = [];
+  w.ctx.fetch = async url => {
+    const u = new URL(String(url));
+    if (u.pathname.includes('/search/movie')) {searches.push(u.searchParams.get('query')); return new Response(JSON.stringify({total_pages: 1, results: [{id: 2101, title: 'Фильм 101', original_title: 'Фильм 101', release_date: '1933-01-01'}]}));}
+    return new Response(JSON.stringify({id: 2101, title: 'Фильм 101', original_title: 'Фильм 101', release_date: '1933-01-01', runtime: 100, genres: [{id: 18, name: 'Drama'}], overview: 'Описание', credits: {cast: [], crew: []}, translations: {translations: []}, alternative_titles: {titles: []}}));
+  };
+  await chunk(w);
+  assert.deepEqual(searches, ['Фильм 101']);
+  assert.deepEqual(decisionsOf(w.file).map(row => [row.status, row.tmdb_id]), [['verified', '2101']]);
 }
 console.log('discovery chunk catalog projection ok', JSON.stringify({chunks: projected.outcomes.length, added, hydrated, byIdReads: projected.reads.records.length, firstRead: first.length}));
