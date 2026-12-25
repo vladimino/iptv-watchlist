@@ -1272,9 +1272,9 @@ A row means "a run published at or after the start time still listed this Film i
 
 `person_duplicate_dismissal` holds one row per pair the owner declared different: `person_low`, `person_high` (ordered, `person_low < person_high`, together the key) and `dismissed_at`. It is a queue preference, not identity evidence.
 
-## Predictions serving marker (migration 0109, not applied)
+## Predictions serving marker (migration 0109)
 
-[`migrations/0109_prediction_serving_marker.sql`](../../../migrations/0109_prediction_serving_marker.sql) ([ADR 0245](../../adr/0245-d1-native-predictions-film-id-ownership-computed-selection-and-retirement-of-the-queue-document.md) decision 16) adds the one-row STRICT table `prediction_serving` and follows a complete version 108. It is applied only by the operator window `--window v108` ([apply plan](../../runbooks/prediction-serving-marker-0109-apply.md)) under its own owner GO.
+[`migrations/0109_prediction_serving_marker.sql`](../../../migrations/0109_prediction_serving_marker.sql) ([ADR 0245](../../adr/0245-d1-native-predictions-film-id-ownership-computed-selection-and-retirement-of-the-queue-document.md) decision 16) adds the one-row STRICT table `prediction_serving` and follows a complete version 108. It is applied only by the operator window `--window v108` ([apply plan](../../runbooks/prediction-serving-marker-0109-apply.md)) under its own owner GO. Applied 25 December 2026 ([evidence](../../evidence/d1-migration/air-891-0109-apply-2026-12-25.md)).
 
 | Column | Meaning |
 | --- | --- |
