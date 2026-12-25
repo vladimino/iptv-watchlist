@@ -28,3 +28,13 @@ One invocation does not establish a memory margin ([measurement](air-1071-notifi
 ## Not yet observed
 
 A natural notification, the Product Owner's acceptance of one, and the decision on removing the flag.
+
+## Flag removal (AIR-1142), 2026-12-25
+
+Owner decision of 2026-12-25: remove the temporary flag now. The code stopped reading it with
+[PR 2242](https://github.com/vladimino/iptv-watchlist/pull/2242) (merge `2ac7f23b`, main CI and deploy green). The Worker
+variable `NOTIFICATIONS` was then deleted by a settings patch that inherited every other binding; the resulting deployment
+(created 09:40:03 UTC) serves version `aa9abfb0-9e72-48fd-8d75-0a1c7f79815f` at 100 %. Readback: the binding names and types
+equal the previous set minus `NOTIFICATIONS`, and the compatibility date is unchanged. There is no configuration rollback any
+more; turning the feature off means reverting the code. A product check of the pages after this change was not run by the
+controller.
