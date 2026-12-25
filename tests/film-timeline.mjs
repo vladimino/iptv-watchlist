@@ -303,6 +303,9 @@ const rewatch={type:'diary_viewing',at:'2026-12-24',atPrecision:'day',watchedDat
 scripted=unrecorded([rewatch]);await open('dia');
 assert.match(text(),/Пересмотр.*дата неизвестна.*Оценка 4\.5 сейчас поставлена до начала истории оценок/);assert.doesNotMatch(text(),/18:55|19:55/);
 scripted=unrecorded([rewatch],[]);await open('dia');assert.doesNotMatch(text(),/поставлена до начала/,'without the gap note nothing is added');
+const legacy=after=>({type:'legacy_rating',at:'2026-08-01T00:00:00.000Z',observedAt:'2026-08-01T00:00:00.000Z',before:3,after,identity:'l'});
+scripted=unrecorded([legacy(3.5)]);await open('dia');assert.match(text(),/поставлена до начала/,'a legacy entry with another value does not stand for the current rating');
+for(const event of [legacy(4.5),{type:'rating',kind:'changed',value:4,previous:{value:5},source:'owner',at:'2026-09-01T00:00:00.000Z',observationId:'a',identity:'dated'}]){scripted=unrecorded([event]);await open('dia');assert.doesNotMatch(text(),/поставлена до начала/,event.type);}
 scripted=null;
 
 // An id the API would refuse: no request, a plain message.

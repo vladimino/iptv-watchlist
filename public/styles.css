@@ -230,7 +230,7 @@ html.film-screen .status-footer,html.events-screen .status-footer{margin-top:28p
 .history-prediction .history-icon,.history-prediction .history-number{color:var(--blue)}
 .history-rating .history-icon,.history-rating .history-number,.history-legacy_rating .history-icon{color:var(--lime)}.history-legacy_rating .history-icon{border-style:dashed}
 .history-diary_viewing .history-icon{border-radius:8px;color:#e3c48e;font-size:12px}.history-diary_viewing .history-number{color:var(--lime)}
-.history-body{min-width:0;padding:0 0 18px}.history-body p:first-child{padding-top:3px;line-height:20px}.history-body p{margin:0 0 2px;font-size:14px;line-height:1.5;overflow-wrap:anywhere}
+.history-body{min-width:0;padding:0 0 18px}.history-body p:first-child{padding-top:3px;line-height:20px}.history-body p:first-child::before{content:'\200b';font-size:21px;font-weight:750;line-height:1}.history-body p{margin:0 0 2px;font-size:14px;line-height:1.5;overflow-wrap:anywhere}
 .history-number{line-height:1;font-size:21px;font-weight:750}.history-fact,.history-meta{color:var(--muted)}.history-meta{font-size:12px!important}.history-warn{color:#e3c48e}
 .history-current,.history-flag{display:inline-block;margin-left:4px;padding:0 8px;border-radius:999px;background:var(--lime);color:#17241b;font-size:11px;font-weight:700}
 .history-flag{background:none;border:1px solid var(--line);color:var(--muted)}

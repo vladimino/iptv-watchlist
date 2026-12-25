@@ -1879,10 +1879,10 @@ function historyGapNotes(data,events){
 // A current rating older than the rating history has no event of its own. It is still shown, last and without a date:
 // `observedAt` is the last time the value was seen, not the day it was set.
 function historyUndatedRatings(data,events){
- if(!data.notes?.includes('rating_history_starts_after_current_value')||events.some(event=>event.type==='rating'||event.type==='legacy_rating'))return [];
+ if(!data.notes?.includes('rating_history_starts_after_current_value')||events.some(event=>event.type==='rating'))return [];
  const rating=data.current?.rating;
  if(!rating)return [];
- const typed=historyTyped(rating),values=[...new Set((typed?rating.values:[rating]).map(item=>item.value).filter(value=>value!==null&&value!==undefined))];
+ const typed=historyTyped(rating),values=[...new Set((typed?rating.values:[rating]).map(item=>item.value).filter(value=>value!==null&&value!==undefined&&!events.some(event=>event.type==='legacy_rating'&&event.after===value)))];
  const text=!typed||rating.status==='present'&&values.length===1?'сейчас':rating.status==='conflict'?(values.length===2?'два действующих':`действующих: ${values.length}`):rating.status==='partial'?'не полностью подтверждён':'';
  const current=rating.status!=='partial',flag=text?` <span class="${current?'history-current':'history-flag'}">${text}</span>`:'';
  return values.map(value=>`<li class="history-event history-rating${text&&current?' is-current':''}"><div class="history-when">${historyWhen({at:null,atPrecision:'day'})}</div><div class="history-rail"><span class="history-icon" role="img" aria-label="Оценка" title="Оценка">★</span></div><div class="history-body"><p>Оценка <b class="history-number">${escapeHTML(historyRating(value))}</b>${flag}</p><p class="history-meta">поставлена до начала истории оценок</p></div></li>`);
