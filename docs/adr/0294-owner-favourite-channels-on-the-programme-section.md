@@ -29,7 +29,7 @@ Code facts this design rests on: a Channel is `epg_channel.channel_id`, the XMLT
 
 ## Amendment 1 (2026-12-25, AIR-1137)
 
-**Status:** Accepted, 2026-12-25. **Approval source:** [Approval source](TBD)
+**Status:** Accepted, 2026-12-25. **Approval source:** [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2215#issuecomment-8050427538)
 
 «Избранное» is not a collapsible category. It is a framed block under «Все каналы», above the «Категории» heading, always open, with no header total. The selected channel's rows are marked in the block and in its own category, and only that category's name is marked. The rest of decisions 3 and 4 stands: ordering by name, the search, the counts, and hiding the block when it lists no channel.
 
