@@ -392,6 +392,28 @@ const HOUR=P0.HOUR,DAY=P0.DAY;
  assert.equal(plans.find(p=>p.id==='hot_candidates').lines.some(l=>/SCAN (a|fx_admission)\b/.test(l)),false,'the Hot statement does not scan the admitted set');
 }
 
+// AIR-891: named Films never grow the statement text (D1 refuses a statement over 100,000 bytes): several hundred differing digests are inspected and counted like one Film, across more than one id chunk.
+{
+ const count=620,rows=Array.from({length:count},(_,n)=>R('syn'+String(n+1).padStart(4,'0')+'-'+'x'.repeat(32),{cat:'watchlist',need:null}));
+ const w=world(rows);
+ sql(w.file,`UPDATE fx_basis SET synopsis_state='present',synopsis_digest='${hx('synopsis-new')}'`);
+ sql(w.file,`DROP TRIGGER film_prediction_basis_no_update; UPDATE film_prediction_basis SET synopsis_state='present',synopsis_digest='${hx('synopsis-old')}',synopsis_digest_source='field_row'`);
+ const lengths=[],db={...w.db,prepare:text=>{lengths.push(Buffer.byteLength(text));return w.db.prepare(text);}};
+ const planner=S.createSelectionPlanner(db,{providers:PROVIDERS,verdictOf:async facts=>new Map(facts.map(f=>[f.filmId,{verdict:'compatible',migration:false}]))});
+ const ids=rows.map(r=>fid(r.filmId));
+ const one=await planner.inspect([ids[0]],w.context),oneLength=Math.max(...lengths);
+ assert.deepEqual([one.length,one[0].work],[1,'refresh']);
+ lengths.length=0;
+ const all=await planner.inspect([...ids].reverse().concat(ids[0]),w.context);
+ assert.deepEqual(all.map(r=>r.filmId),ids,'every Film once, in order');
+ assert.deepEqual(all,all.map(r=>({...one[0],filmId:r.filmId})),'the same answer as for one Film');
+ const cell=(await planner.diagnostics(w.context)).categories.watchlist;
+ assert.deepEqual([cell.possibly,cell.provenRefresh,cell.unclassified],[count,count,0],'the counts agree with the inspection');
+ assert.ok(Math.max(...lengths)<=100000,'statement bytes: '+Math.max(...lengths));
+ lengths.length=0;await planner.inspect(ids.slice(0,400),w.context);
+ assert.equal(Math.max(...lengths),oneLength,'the fact statement text does not depend on the number of named Films');
+}
+
 // 20. Round 3 research harness (TEST-ONLY, never shipped): a full single pass over the Cold segment, to measure it against the shipped keyset traversal and to keep a regression of its DIVERGENT fault behaviour.
 // It reads the admitted set in film_id ranges through the shipped `page()` (the admission provider is wrapped to one range), keeps the top-N non-migration and migration candidates and the first unclassifiable one,
 // and replays them in the common-key order with the M2 cap. Ordinary candidates only (no recovery composition). Prior parity evidence: 61/61 P0 cases at 9b905bd, before the code left the planner.

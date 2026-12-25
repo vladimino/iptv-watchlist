@@ -69,7 +69,8 @@ D1 charges and limits by `rows_read`, so a statement over many Films reads each 
 
 - A provider relation may carry a `full` form (one pass over its source) beside the `keyed` one. Statements that visit the whole catalog use `full`; named Films (`inspect`), the recovery driver and the flat Cold partitions keep keyed lookups. The availability pass serves both Hot and earliest start.
 - The content policy relation is one table with a `CASE`; title and synopsis normalization runs only in the branches that need text, behind a `LIMIT -1 OFFSET 0` barrier so SQLite cannot copy the replace chains into every reference.
-- `inspect` reads the named Films only; `diagnostics` compares the stored synopsis digests of predicted Films first and reads facts for the differing ones alone.
+- `inspect` reads the named Films only; `diagnostics` compares the stored synopsis digests of predicted Films first and reads facts for the differing ones alone. Named Films are one bound JSON value, at most 500 per statement, so the statement text does not grow with their number (D1 limits a statement to 100,000 bytes).
+- A carried publication (`withStarts:false`, the pinned run not yet certified) has no `full` form of the availability relation: Hot stays keyed there, so the rows-read saving of the single availability pass does not apply to it.
 
 A whole-catalog selection page is still proportional to the catalog (the planner orders by computed facts): see the [measured numbers](../../evidence/prediction/air-891-selection-rows-read-2026-12-25.md). `tests/film-prediction-selection-rows-read.mjs` caps them at a tenth of production shape. No migration or index is involved.
 

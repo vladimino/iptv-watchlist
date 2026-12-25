@@ -87,6 +87,10 @@ export const basisSql=({credits='raw'}={})=>{
  return {version:build('b'),generation:build('gb')};
 };
 
+// Named Films go to the database in bounded sets: each id once and in order, so the joined chunks read like one statement.
+const ID_CHUNK=500;
+const idChunks=ids=>{const list=[...new Set(ids)].sort(),out=[];for(let at=0;at<list.length;at+=ID_CHUNK)out.push(list.slice(at,at+ID_CHUNK));return out;};
+
 export function createSelectionPlanner(db,{providers={},verdictOf=null,now=()=>Date.now(),pageSize=PAGE_SIZE,pageCeiling=PAGE_CEILING,retryBudget=RETRY_BUDGET,creditsCompare='raw',creditsProof=null}={}){
  if(creditsCompare!=='raw'&&creditsCompare!=='holder')throw new SelectionError('invalid_credits_compare');
  if(creditsCompare==='holder'&&typeof creditsProof!=='function')throw new SelectionError('credits_proof_required');
@@ -125,7 +129,8 @@ export function createSelectionPlanner(db,{providers={},verdictOf=null,now=()=>D
  // `driver` chooses the relation the statement walks (the join order is FIXED with CROSS JOIN, so D1 starts from the small relation and probes the admitted set by `film_id`):
  //   'hot' the Hot relation (category 1), 'member' the Watchlist membership (category 2), 'recovery' the recovery intents, 'all' the admitted set (the Cold categories and the whole-catalog readers).
  // A category above the Cold ones therefore never scans the admitted set, and a manifest that those categories fill never reads it. The ranking is unchanged: the tier is the first key of the order.
- // `ids` restricts the statement to those Films (driver and every relation), so named Films cost their own rows only. `need` joins the age relation, which only the counts use.
+ // `ids` restricts the statement to those Films (driver and every relation), so named Films cost their own rows only. They are ONE bound JSON value behind the `named_films` CTE, so the statement text does not grow with
+ // their number (D1 refuses a statement over 100,000 bytes); callers pass at most `ID_CHUNK` of them. `need` joins the age relation, which only the counts use.
  function factsCte(active,driver='all',{flat=false,driverState=null,ids=null,need=false}={}){
   const ctxValues=[new Date(active.now).toISOString(),active.profileHash,active.fingerprintSchemaVersion,active.fingerprintPromptVersion,active.predictionPromptVersion,active.profileVersion,retryBudget];
   // `flat` (the ordered Cold partitions): the context is written as literals and the per-Film COUNT window is dropped, so SQLite flattens the whole chain into ONE walk of the driver relation in the order of the
@@ -134,11 +139,12 @@ export function createSelectionPlanner(db,{providers={},verdictOf=null,now=()=>D
   const ctxNames=['now_iso','profile_hash','fp_schema','fp_prompt','pred_prompt','profile_version','budget'];
   const c=name=>flat?literal(ctxValues[ctxNames.indexOf(name)]):'c.'+name;
   const binds=flat?[]:[...ctxValues];
-  const idsText=ids===null?null:literal(JSON.stringify(ids));
-  const idSet=idsText===null?null:`(SELECT value FROM json_each(${idsText}))`;
+  // never combined with `flat` (the Cold partitions name no Films)
+  const idSet=ids===null?null:'(SELECT film_id FROM named_films)';
+  if(ids!==null)binds.push(JSON.stringify(ids));
   if(idSet!==null)driver='ids';
   const baseDriver=driver==='hot'?P.hot:driver==='member'?P.membership:driver==='recovery'?P.recovery:driver==='start'?P.start:driver==='watched'?P.watched:null;
-  const driverSpec=driver==='ids'?{sql:`(SELECT DISTINCT value AS film_id FROM json_each(${idsText}))`,binds:[]}:baseDriver&&driverState!==null?{sql:`(SELECT * FROM ${baseDriver.sql} WHERE state=?)`,binds:[...baseDriver.binds,driverState]}:baseDriver;
+  const driverSpec=driver==='ids'?{sql:'(SELECT DISTINCT film_id FROM named_films)',binds:[]}:baseDriver&&driverState!==null?{sql:`(SELECT * FROM ${baseDriver.sql} WHERE state=?)`,binds:[...baseDriver.binds,driverState]}:baseDriver;
   if(driver!=='all'&&!driverSpec)throw new SelectionError('driver_unavailable',driver);
   const head=flat?'FROM':'FROM ctx c CROSS JOIN';
   const from=driverSpec?`${head} ${driverSpec.sql} dr CROSS JOIN ${P.admission.sql} a ON a.film_id=dr.film_id`:`${head} ${P.admission.sql} a`;
@@ -168,7 +174,7 @@ export function createSelectionPlanner(db,{providers={},verdictOf=null,now=()=>D
   join((need&&P.need)||{sql:'(SELECT NULL AS film_id,NULL AS need_arose_ms WHERE 0)',binds:[]},'nd',idSet);
   // the stored basis is compared only with a present pointer; the holder mode also asks the current credits of Films without a prediction, so it reads the whole relation
   if(P.basis)join(P.basis,'cb',idSet,many&&creditsCompare==='raw');
-  const text=`WITH ${flat?'':'ctx(now_iso,profile_hash,fp_schema,fp_prompt,pred_prompt,profile_version,budget) AS (VALUES (?,?,?,?,?,?,?)),\n'}f AS (SELECT a.film_id AS film_id,a.discovered_ms AS discovered_ms,a.eligible AS eligible,a.model_input_ready AS model_input_ready,${/input_available_ms/.test(P.admission.sql)?'a.input_available_ms':'NULL'} AS input_available_ms,${hasAdmittedMs?'a.admitted_ms':'NULL'} AS admitted_ms,
+  const text=`WITH ${flat?'':'ctx(now_iso,profile_hash,fp_schema,fp_prompt,pred_prompt,profile_version,budget) AS (VALUES (?,?,?,?,?,?,?)),\n'}${ids===null?'':'named_films(film_id) AS (SELECT value FROM json_each(?)),\n'}f AS (SELECT a.film_id AS film_id,a.discovered_ms AS discovered_ms,a.eligible AS eligible,a.model_input_ready AS model_input_ready,${/input_available_ms/.test(P.admission.sql)?'a.input_available_ms':'NULL'} AS input_available_ms,${hasAdmittedMs?'a.admitted_ms':'NULL'} AS admitted_ms,
   ${flat?'1':'COUNT(*) OVER (PARTITION BY a.film_id)'} AS rows_per_film,
   p.state AS ptr_state,p.version_id AS version_id,p.current_fingerprint_generation_id AS gen_id,g.film_id AS gen_film,g.fingerprint_hash AS cur_hash,g.invalidated_at AS cur_inv,
   g.schema_version AS g_schema,g.prompt_version AS g_prompt,g.prompt_version_source AS g_prompt_source,
@@ -552,8 +558,12 @@ versionId:row.version_id,generationId:row.gen_id,pointerState:row.ptr_state,prof
  async function inspect(filmIds,context){
   const active=activeOf(context);
   if(!Array.isArray(filmIds)||!filmIds.length)return [];
-  const {text,binds}=factsCte(active,'all',{ids:filmIds});
-  const rows=await applyResidualProofs(uniqueOf(await run(`${text}\nSELECT ${COLS} FROM r ORDER BY film_id`,binds)));
+  const found=[];
+  for(const ids of idChunks(filmIds)){
+   const {text,binds}=factsCte(active,'all',{ids});
+   found.push(...await run(`${text}\nSELECT ${COLS} FROM r ORDER BY film_id`,binds));
+  }
+  const rows=await applyResidualProofs(uniqueOf(found));
   const verdicts=await verdictsOf(rows,active);
   return rows.map(row=>{
    const c=classifyRow(row,verdicts.get(row.film_id));
@@ -592,8 +602,12 @@ versionId:row.version_id,generationId:row.gen_id,pointerState:row.ptr_state,prof
    // only a present prediction can differ: the stored synopsis digests are compared first (a superset), and the fact statement is read for those Films alone
    const basisRelation=(creditsCompare==='raw'&&P.basis.full)||P.basis.keyed;
    const candidates=(await run(`SELECT p.film_id AS film_id FROM film_prediction_pointer p JOIN ${basisRelation.sql} cb ON cb.film_id=p.film_id WHERE p.state='present' AND EXISTS (SELECT 1 FROM film_prediction_basis b WHERE b.film_id=p.film_id AND (b.version_id=p.version_id OR b.generation_event_id=p.current_fingerprint_generation_id) AND b.synopsis_digest<>cb.synopsis_digest)`,[...basisRelation.binds])).map(row=>row.film_id);
-   const narrow=candidates.length?factsCte(active,'all',{ids:candidates,need:true}):null;
-   const differing=narrow?await applyResidualProofs(uniqueOf(await run(`${narrow.text}\nSELECT ${COLS} FROM r WHERE ready=1 AND possibly=1 AND recovery_denied=0 AND ${SYNOPSIS_DIFFERS} ORDER BY film_id`,narrow.binds))):[];
+   const found=[];
+   for(const ids of idChunks(candidates)){
+    const narrow=factsCte(active,'all',{ids,need:true});
+    found.push(...await run(`${narrow.text}\nSELECT ${COLS} FROM r WHERE ready=1 AND possibly=1 AND recovery_denied=0 AND ${SYNOPSIS_DIFFERS} ORDER BY film_id`,narrow.binds));
+   }
+   const differing=await applyResidualProofs(uniqueOf(found));
    for(const row of differing){
     if(row.possibly!==1)continue;
     const cell=out[CATEGORY_OF_TIER[row.tier]];
