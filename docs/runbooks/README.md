@@ -47,7 +47,7 @@ These pages describe maintained operational boundaries under [authorization leve
 - [Retirement of `ratings_view` and `ratings_document`, migration 0103: applied (AIR-1040). Do not re-apply](ratings-tables-retirement-0103-apply.md)
 - [Airing history table, migration 0106: not applied (AIR-1132)](airing-history-0106-apply.md)
 - [Airing history one-time backfill: not approved, not run (AIR-1132)](airing-history-backfill.md)
-- [Person subscription table, migration 0105: not applied (AIR-1134)](person-subscription-0105-apply.md)
+- [Person subscription table, migration 0105: applied 25 December 2026 (AIR-1134)](person-subscription-0105-apply.md)
 - [Retirement of the legacy projector tables, migration 0104: not applied (AIR-1065)](legacy-projector-retirement-0104-apply.md)
 - [Favourite channels table, migration 0102: applied (AIR-1096). Do not re-apply](channel-favourite-0102-apply.md)
 - [Import a Letterboxd archive from the Admin](letterboxd-archive-import.md)
