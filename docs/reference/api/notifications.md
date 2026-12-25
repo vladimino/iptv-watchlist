@@ -23,10 +23,11 @@ The feed is grouped by reason. It replaced the flat `notifications/1` page; `pub
 | --- | --- |
 | `unread=1` | Only unread notifications (AIR-1141), over the whole history: the same groups, `count` and order computed over them |
 | `cursor=` | The next page of groups (`nextGroups`) |
+| `upTo=<id>` | Leaves out notifications newer than `id`, from the rows and the group counts. The page sends its view's `latestId` with every later page, so what it counts is what its "mark read" marks. `unread`, `total` and `latestId` still describe the whole store. Not combined with `brief` |
 | `group=<key>&cursor=` | One group, 20 rows per page after the item cursor (`next`): `{contract, group, unread, total, latestId, items, next}`. Keys: `anticipated`, `find`, `person:…` |
 | `brief=1` | The header list: 5 groups of 2 rows, titles only (`id`, `filmId`, `createdAt`, `readAt`, `film`), no availability read. Not combined with `group` or `cursor` |
 
-A malformed cursor or group, or another value of `unread` or `brief`, is `400`.
+A malformed cursor, group or `upTo`, or another value of `unread` or `brief`, is `400`.
 
 | Field | Meaning |
 | --- | --- |

@@ -101,7 +101,7 @@ const shape=feed=>feed.groups.map(group=>[group.key,group.count,group.unread]);
  assert.deepEqual(Object.keys(brief.groups[0].items[0]).sort(),['createdAt','film','filmId','id','readAt']);
  assert.ok(!statements.some(text=>/published_epg/.test(text)),'no availability in the header list');
  assert.equal(hash(),before,'no GET or HEAD wrote');
- for(const query of ['cursor=x','cursor=2026-12-01T00:00:00.000Z_0','group=rare','group=person%3A','brief=0','brief=1&group=find','unread=0','unread=true','unread='])assert.equal((await call('/api/notifications?'+query)).status,400,query);
+ for(const query of ['cursor=x','cursor=2026-12-01T00:00:00.000Z_0','group=rare','group=person%3A','brief=0','brief=1&group=find','brief=1&upTo=3','upTo=x','unread=0','unread=true','unread='])assert.equal((await call('/api/notifications?'+query)).status,400,query);
 }
 
 // ---- the unread view: the same groups over the unread ones only; a page cursor survives a mark ----
@@ -184,6 +184,17 @@ const shape=feed=>feed.groups.map(group=>[group.key,group.count,group.unread]);
  assert.deepEqual(read('SELECT id FROM notification WHERE read_at IS NULL ORDER BY id').map(row=>row.id),[3,5,7]);
  assert.deepEqual((await post('/api/notifications/read-all',{upTo:7,group:'anticipated'})).body,{unread:2});
  assert.deepEqual((await post('/api/notifications/read-all',{upTo:7,group:'find'})).body,{unread:2},'a notification of a Person group is not a find');
+ // A Person with no current name is named as the reason recorded it, in the header list too.
+ const NAMELESS='person:tmdb_actor/7';
+ run(insert('person',{id:NAMELESS,role_id:NAMELESS.slice(7),contract_version:1,updated_at:T}));
+ add(8,'film:a',[['person',NAMELESS]]);
+ for(const route of ['/api/notifications?brief=1&unread=1','/api/notifications'])assert.equal((await get(route)).groups.find(group=>group.key===NAMELESS).person.name,'тогда',route);
+ // Later pages of a view are bounded by it: what arrived after is neither listed nor counted.
+ const bounded=await get('/api/notifications?upTo=6');
+ assert.deepEqual([shape(bounded).find(group=>group[0]===EVA),bounded.groups.some(group=>group.key===NAMELESS)],[[EVA,3,0],false]);
+ assert.deepEqual((await get('/api/notifications?upTo=6&group='+encodeURIComponent(EVA))).items.map(item=>item.id),[4,2,1]);
+ assert.equal((await call('/api/notifications?upTo=0',{environment})).status,400);
+ run('DELETE FROM notification_reason WHERE notification_id=8;DELETE FROM notification WHERE id=8;');
  // The group list pages: nothing is skipped or repeated.
  for(let n=0;n<12;n++){person('person:tmdb_actor/9'+n,'P'+n);add(20+n,'film:a',[['person','person:tmdb_actor/9'+n]]);}
  const one=await get('/api/notifications'),two=await get('/api/notifications?cursor='+encodeURIComponent(one.nextGroups));

@@ -25,9 +25,9 @@ function server(rows,{groupPage=10}={}){
    const row=rows.find(found=>url.includes('/'+found.id+'/'));row.readAt=body.read?'x':null;
    return {body:{id:row.id,readAt:row.readAt,unread:unreadRows().length}};
   }
-  const query=new URL(url,'https://iptv.test').searchParams,view=(query.has('unread')?unreadRows():rows).slice().sort((a,b)=>b.id-a.id),brief=query.has('brief');
+  const query=new URL(url,'https://iptv.test').searchParams,upTo=Number(query.get('upTo')||1e9),view=(query.has('unread')?unreadRows():rows).filter(row=>row.id<=upTo).sort((a,b)=>b.id-a.id),brief=query.has('brief');
   const itemsOf=key=>view.filter(row=>row.group===key);
-  const card=row=>item(row.id,{readAt:row.readAt});
+  const card=row=>item(row.id,{readAt:row.readAt,...(row.showing?{showing:row.showing}:{})});
   if(query.has('group')){
    const found=itemsOf(query.get('group')).filter(row=>row.id<Number(query.get('cursor')||1e9));
    return {body:{...head(),group:query.get('group'),items:found.slice(0,20).map(card),next:found.length>20?String(found[19].id):null}};
@@ -106,6 +106,34 @@ for(const [name,fetch] of [
  rows.push({id:200,group:'find',readAt:null});
  await feed.load();await settle();
  assert.equal(view.groups[0].count,7,'something new: the view is read again');
+}
+// ---- a background refresh keeps what was opened and replaces its content: only the showings changed ----
+{
+ const rows=Array.from({length:30},(_,n)=>({id:n+1,group:'person:'+(n%12),readAt:null}));
+ rows.push(...Array.from({length:30},(_,n)=>({id:100+n,group:'find',readAt:null})));
+ const {calls,feed}=server(rows);
+ await feed.load();await feed.openView(false);await settle();
+ const view=feed.state.view;
+ await feed.moreGroups();await feed.moreGroup('find');
+ assert.deepEqual([view.groups.length,view.groups[0].items.length],[13,23]);
+ for(const row of rows)row.showing={state:'recording',startMs:NOW,channel:'Новый'};
+ await feed.load();await settle();
+ assert.deepEqual([view.groups.length,view.groups[0].items.length],[13,23],'the opened groups and rows stay');
+ assert.ok(view.groups.every(group=>group.items.every(row=>row.showing.channel==='Новый')),'and every row is current');
+ assert.ok(calls.some(call=>call[1].includes('group=find')&&call[1].includes('upTo=129')),'later pages are bounded by the view');
+}
+// ---- the count asked for is what gets marked, although a notification arrived before a later page of groups was loaded ----
+{
+ const rows=Array.from({length:12},(_,n)=>({id:n+1,group:'person:'+n,readAt:null}));
+ const {feed}=server(rows);
+ await feed.load();await feed.openView(true);await settle();
+ const view=feed.state.view;
+ rows.push({id:13,group:'person:0',readAt:null});   // arrives in a group of the second page
+ await feed.moreGroups();
+ const late=view.groups.find(group=>group.key==='person:0');
+ assert.deepEqual([late.count,late.unread,view.unread],[1,1,12]);
+ await feed.readAll(view.latestId,'person:0');await settle();
+ assert.deepEqual(rows.filter(row=>row.readAt).map(row=>row.id),[1]);
 }
 // ---- a refused write changes nothing and says so ----
 {

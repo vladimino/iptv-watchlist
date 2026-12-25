@@ -108,11 +108,13 @@ const Notifications=(()=>{
  const validFeed=data=>data?.contract==='notifications/2'&&(Array.isArray(data.groups)||Array.isArray(data.items));
  function store({fetch:request,now=Date.now}){
   // status: 'loading' (not answered yet), 'hidden' (404: there is no feed), 'ready', 'unavailable' (every other failure; never shown as an empty feed).
-  const state={status:'loading',unread:0,total:0,latestId:null,menu:[],pending:new Set(),error:'',settings:null,settingsStatus:'loading'};
-  // The history page's view. `latestId` is the newest notification of the moment the view was read: the bound of its "mark" buttons.
-  const view=state.view={active:false,unreadOnly:false,status:'loading',groups:[],nextGroups:null,latestId:null};
+  // `menuUnread` and `latestId` are one header read: the count and the bound of its "mark all".
+ const state={status:'loading',unread:0,total:0,latestId:null,menuUnread:0,menu:[],pending:new Set(),error:'',settings:null,settingsStatus:'loading'};
+  // The history page's view. `latestId` is the newest notification of the moment the view was read: the bound of its "mark" buttons and of its later pages,
+  // so `unread` and the group counts are what those buttons mark.
+  const view=state.view={active:false,unreadOnly:false,status:'loading',groups:[],nextGroups:null,latestId:null,unread:0};
   // `writes` moves with every write, so an answer that crossed one is not believed; `epoch` moves when the view is started over.
-  const listeners=new Set();let writes=0,epoch=0,menuReading=null,viewReading=null;const loadingMore=new Set();
+  const listeners=new Set();let writes=0,epoch=0,opened=0,menuReading=null,viewReading=null;const loadingMore=new Set();
   const changed=()=>{for(const listener of listeners)listener(state);};
   async function call(url,body){
    const response=await request(url,body===undefined?{cache:'no-store'}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
@@ -127,29 +129,56 @@ const Notifications=(()=>{
     if(before===writes||attempt===2)return answer;
    }
   }
-  const viewUrl=(extra='')=>{const query=[view.unreadOnly?'unread=1':'',extra].filter(Boolean).join('&');return query?FEED+'?'+query:FEED;};
+  const viewUrl=(extra='',upTo=null)=>{const query=[view.unreadOnly?'unread=1':'',extra,upTo?'upTo='+upTo:''].filter(Boolean).join('&');return query?FEED+'?'+query:FEED;};
   async function readMenu(){
    const answer=await fresh(MENU);
    if(validFeed(answer.data)){
-    state.menu=answer.data.groups;state.unread=answer.data.unread;state.total=answer.data.total;state.latestId=answer.data.latestId;state.status='ready';
+    state.menu=answer.data.groups;state.unread=answer.data.unread;state.total=answer.data.total;state.latestId=answer.data.latestId;state.menuUnread=answer.data.unread;state.status='ready';
    }else if(answer.status===404){state.status='hidden';state.menu=[];state.unread=0;}
    // Only a 404 means "no feed": a server or network fault, or an unreadable answer, is shown as such with a retry.
    else state.status='unavailable';
    changed();
   }
-  // `keep`: a background refresh that found nothing new leaves the rows the owner has opened.
+  // The pages the owner has opened, read again over a fresh first page: rows, titles, names, showings and groups are current. null: a page could not be read.
+  async function reopen(first){
+   const bound=first.latestId;let groups=first.groups,next=first.nextGroups;
+   while(next&&groups.length<view.groups.length){
+    const {data}=await fresh(viewUrl('cursor='+encodeURIComponent(next),bound));
+    if(!validFeed(data))return null;
+    const known=new Set(groups.map(group=>group.key));
+    groups=[...groups,...data.groups.filter(group=>!known.has(group.key))];next=data.nextGroups;
+   }
+   for(const group of groups){
+    const held=view.groups.find(found=>found.key===group.key);
+    while(held&&group.next&&group.items.length<held.items.length){
+     const {data}=await fresh(viewUrl('group='+encodeURIComponent(group.key)+'&cursor='+encodeURIComponent(group.next),bound));
+     if(!validFeed(data))return null;
+     const known=new Set(group.items.map(item=>item.id));
+     group.items=[...group.items,...data.items.filter(item=>!known.has(item.id))];group.next=data.next;
+    }
+   }
+   return {groups,nextGroups:next};
+  }
+  // `keep`: a background refresh keeps what the owner has opened.
   async function readView(keep){
    const at=epoch;
-   const answer=await fresh(viewUrl());
-   if(at!==epoch)return;
-   const page=answer.data;
-   if(validFeed(page)){
-    // Compared with the view's own snapshot: the header read may already hold the newer counts.
-    const same=keep&&view.status==='ready'&&page.latestId===view.latestId&&page.unread===view.unread&&page.total===view.total;
-    state.unread=page.unread;state.total=page.total;
-    if(!same)Object.assign(view,{groups:page.groups,nextGroups:page.nextGroups,latestId:page.latestId,unread:page.unread,total:page.total});
-    view.status='ready';
-   }else view.status='unavailable';
+   // A mark or a "show more" that finished meanwhile starts the read over; after a few tries the shown view stays.
+   for(let attempt=0;attempt<3;attempt++){
+    const before=writes+opened;
+    const {data}=await fresh(viewUrl());
+    if(at!==epoch)return;
+    if(!validFeed(data)){view.status='unavailable';break;}
+    let pages=data;
+    if(keep&&view.status==='ready'){
+     pages=await reopen(data);
+     if(at!==epoch)return;
+     if(!pages)break;
+     if(before!==writes+opened)continue;
+    }
+    state.unread=data.unread;state.total=data.total;
+    Object.assign(view,{status:'ready',groups:pages.groups,nextGroups:pages.nextGroups,latestId:data.latestId,unread:data.unread});
+    break;
+   }
    changed();
   }
   const loadMenu=()=>menuReading||(menuReading=readMenu().finally(()=>{menuReading=null;}));
@@ -176,18 +205,18 @@ const Notifications=(()=>{
    const {data}=await fresh(url);
    if(at===epoch){
     loadingMore.delete(key);
-    if(validFeed(data)){state.error='';apply(data);}else state.error='Не удалось загрузить ещё. Попробуй ещё раз.';
+    if(validFeed(data)){state.error='';apply(data);opened++;}else state.error='Не удалось загрузить ещё. Попробуй ещё раз.';
     changed();
    }
   }
-  const moreGroups=()=>view.nextGroups?loadMore('groups',viewUrl('cursor='+encodeURIComponent(view.nextGroups)),data=>{
+  const moreGroups=()=>view.nextGroups?loadMore('groups',viewUrl('cursor='+encodeURIComponent(view.nextGroups),view.latestId),data=>{
    const known=new Set(view.groups.map(group=>group.key));
    view.groups=[...view.groups,...data.groups.filter(group=>!known.has(group.key))];view.nextGroups=data.nextGroups;
   }):Promise.resolve();
   function moreGroup(key){
    const group=view.groups.find(found=>found.key===key);
    if(!group?.next)return Promise.resolve();
-   return loadMore('group:'+key,viewUrl('group='+encodeURIComponent(key)+'&cursor='+encodeURIComponent(group.next)),data=>{
+   return loadMore('group:'+key,viewUrl('group='+encodeURIComponent(key)+'&cursor='+encodeURIComponent(group.next),view.latestId),data=>{
     const held=view.groups.find(found=>found.key===key);
     if(!held)return;
     const known=new Set(held.items.map(item=>item.id));
@@ -206,11 +235,11 @@ const Notifications=(()=>{
    changed();
   }
   const setRead=(id,read)=>write(id,`${FEED}/${id}/read`,{read},async data=>{
-   state.unread=data.unread;view.unread=data.unread;
+   state.unread=data.unread;
    const group=view.groups.find(found=>found.items.some(item=>item.id===id));
    if(group){
     const item=group.items.find(found=>found.id===id),delta=!!item.readAt===!!data.readAt?0:data.readAt?-1:1;
-    item.readAt=data.readAt;group.unread+=delta;
+    item.readAt=data.readAt;group.unread+=delta;view.unread+=delta;
     if(view.unreadOnly&&data.readAt){
      group.count+=delta;group.items=group.items.filter(found=>found.id!==id);
      if(group.count<1)view.groups=view.groups.filter(found=>found!==group);
@@ -293,7 +322,7 @@ const Notifications=(()=>{
    });
   }
   async function askAll(trigger,fromPage){
-   const upTo=fromPage?feed.state.view.latestId:feed.state.latestId,count=feed.state.unread;
+   const {view}=feed.state,upTo=fromPage?view.latestId:feed.state.latestId,count=fromPage?view.unread:feed.state.menuUnread;
    if(!upTo||!count||dialog)return;
    const agreed=await confirmMark('Пометить все прочитанными?',count);
    trigger.focus?.();
@@ -359,7 +388,7 @@ const Notifications=(()=>{
     paint(doc.getElementById('notify-feed'),pageHtml(state));
     doc.getElementById('notify-page-error').innerHTML=errorHtml(state);
     // aria-disabled, not disabled: a disabled button drops the keyboard focus after its own press.
-    doc.getElementById('notify-read-all').setAttribute('aria-disabled',String(!state.unread));
+    doc.getElementById('notify-read-all').setAttribute('aria-disabled',String(!state.view.unread));
     doc.getElementById('notify-count-all').textContent=counted?String(state.total):'';
     doc.getElementById('notify-count-unread').textContent=counted?String(state.unread):'';
     for(const [id,on] of [['notify-view-all',false],['notify-view-unread',true]])doc.getElementById(id).setAttribute('aria-pressed',String(state.view.unreadOnly===on));

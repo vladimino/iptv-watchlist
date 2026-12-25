@@ -766,14 +766,15 @@ async function notificationRoute(request,env,url){
  if(read){
   if(!feed&&!settings)return json({error:'Method not allowed'},405);
   const cursor=feed?url.searchParams.get('cursor'):null,after=cursor?NotificationApi.parseNotificationCursor(cursor):null;
-  const group=feed?url.searchParams.get('group'):null,brief=feed?url.searchParams.get('brief'):null;
+  const group=feed?url.searchParams.get('group'):null,brief=feed?url.searchParams.get('brief'):null,upTo=feed?url.searchParams.get('upTo'):null;
   if(cursor&&!after)return invalid('Invalid cursor');
   const unread=feed?url.searchParams.get('unread'):null;
   if(unread!==null&&unread!=='1')return invalid('Invalid unread filter');
   if(group!==null&&!NotificationApi.isNotificationGroup(group))return invalid('Invalid group');
-  if(brief!==null&&(brief!=='1'||group!==null||cursor!==null))return invalid('Invalid brief request');
+  if(upTo!==null&&(!/^[1-9]\d{0,15}$/.test(upTo)||!Number.isSafeInteger(Number(upTo))))return invalid('Invalid upTo');
+  if(brief!==null&&(brief!=='1'||group!==null||cursor!==null||upTo!==null))return invalid('Invalid brief request');
   let answer;
-  const options={after,unreadOnly:unread==='1',displayTitles:ids=>canonicalDisplayTitles(env,ids)};
+  const options={after,upTo:upTo===null?null:Number(upTo),unreadOnly:unread==='1',displayTitles:ids=>canonicalDisplayTitles(env,ids)};
   try{answer=!feed?await NotificationApi.readNotificationSettings(env):group?await NotificationApi.readNotificationGroup(env,group,options):await NotificationApi.readNotificationGroups(env,{...options,brief:brief==='1'});}
   catch(error){const refused=fault(feed?'feed':'settings',error);return request.method==='HEAD'?new Response(null,{status:503,headers:{'Cache-Control':'no-store'}}):refused;}
   return request.method==='HEAD'?new Response(null,{status:200,headers:{'Cache-Control':'no-store'}}):json(answer);

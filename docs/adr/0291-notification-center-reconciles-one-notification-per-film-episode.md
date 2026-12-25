@@ -3,7 +3,8 @@
 **Status:** Accepted  
 **Original decision date:** 2026-12-24  
 **Recorded at:** 2026-12-24  
-**Approval source:** [Product Owner decision](https://github.com/vladimino/iptv-watchlist/pull/2106#issuecomment-8028313110) (2026-12-24, Europe/Madrid; selected option: the record as written at `6d7f6360`, amended so that the header entry point is a mailbox (inbox) icon and the bell stays only the subscription control)  
+**Approval source:** [Product Owner decision](https://github.com/vladimino/iptv-watchlist/pull/2106#issuecomment-8028313110) (2026-12-24, Europe/Madrid; selected option: the record as written at `6d7f6360`, with one interface condition since moved out by Amendment 1)  
+**Amendment 1:** Accepted 2026-12-25, [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2260#issuecomment-8063416254): interface appearance removed from this record  
 **Related work:** [AIR-1012](https://trello.com/c/FnrrjF0f); [ADR 0285](0285-anticipated-films-are-a-separate-owner-preference.md) («Особо жду»), [ADR 0114](0114-film-availability-lifecycle.md), [ADR 0248](0248-availability-is-the-published-generation-related-to-film-id-at-write-and-read-by-film-id.md), [ADR 0267](0267-finds-keep-the-last-replayed-discovery-slots-until-the-pinned-run-replays.md), [ADR 0236](0236-canonical-person-lifecycle-and-person-enrichment.md), [ADR 0186](0186-letterboxd-sync-and-independent-watchlist-authority.md), [ADR 0246](0246-personal-facts-are-d1-native-relational-facts-by-film-id.md), [ADR 0107](0107-get-head-read-side-effect-boundary.md)  
 **Supersedes:** None  
 **Superseded by:** None
@@ -122,9 +123,9 @@ Delivery is inert: a temporary Worker flag `NOTIFICATIONS` (default off, registe
 
 ### 6. Read state
 
-Read state is per notification, stored in D1, shared by all devices. Only an explicit action changes it: mark read, mark unread, mark all read (bounded by the newest notification the client has seen). Opening the dropdown or a Film changes nothing. A reason appended to a read notification leaves it read and is shown as «добавлено позже» (owner decision).
+Read state is per notification, stored in D1, shared by all devices. Only an explicit action changes it: mark read, mark unread, mark all read (bounded by the newest notification the client has seen). Opening the dropdown or a Film changes nothing. A reason appended to a read notification leaves it read and stays distinguishable as added later (owner decision).
 
-The header entry point is a **mailbox (inbox) icon**, right of the top menu; its badge counts unread notifications, not Films, shows or reasons. A bell means only the subscription control (Film «Особо жду», and in stage 2 a Person).
+The unread count counts unread notifications, not Films, shows or reasons.
 
 ### 7. Persistence
 
@@ -151,76 +152,19 @@ Designed now, enabled later (owner decision). History starts about 3 November 20
 
 | Route | Effect |
 | --- | --- |
-| `GET /api/notifications?cursor=` | Newest first, keyset (`created_at`, id); unread count; each item has its reasons, the current canonical title and **current** availability from the by-film reader, or `unknown`. No write |
+| `GET /api/notifications?cursor=` | The owner's notifications, keyset-paged; unread count; reasons, the current canonical title and **current** availability from the by-film reader, or `unknown`. No write. Response shape and ordering are in the [API reference](../reference/api/notifications.md) |
 | `POST /api/notifications/{id}/read` `{read}` | Set or clear `read_at`; idempotent |
-| `POST /api/notifications/read-all` `{upTo}` | Read every notification not newer than `upTo` |
+| `POST /api/notifications/read-all` `{upTo}` | Read notifications not newer than `upTo`, never a newer one |
 | `GET`/`POST /api/notification-settings` | Read or change a type; stage 1 accepts only `anticipated` and `find` |
 | `GET`/`POST /api/person-subscriptions` (stage 2) | Read or set the Person bell |
 
 All routes are owner-only behind the existing Access boundary. GET and HEAD stay read-only and join the ADR 0107 audit. No MCP tool, Event, email or push.
 
-### 10. UI mockups
+## Amendment 1 (2026-12-25, AIR-1143)
 
-Parts marked «stage 2» do not exist in stage 1.
+**Status:** Accepted, 2026-12-25. **Approval source:** [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2260#issuecomment-8063416254)
 
-Desktop header, the mailbox icon to the right of the navigation:
-
-```text
-▶ в эфире   Главная  Программа  Фильмы  Люди  События        [Свежесть]  [📥 ②]
-                                                        ┌──────────────────────────────┐
-                                                        │ Уведомления     Все прочитать│
-                                                        │ ● Дюна: часть третья         │
-                                                        │   Особо жду                  │
-                                                        │   Скоро · 2 ч назад      [✓] │
-                                                        │ ○ Название фильма            │
-                                                        │   Находка: прогноз 4.5       │
-                                                        │   Сейчас нет известных показов│
-                                                        │ Вся история →    Настройки → │
-                                                        └──────────────────────────────┘
-```
-
-History page `/notifications`:
-
-```text
-Уведомления                         [Все прочитать]  [Настройки]
-24 декабря
- ● [постер]  Дюна: часть третья                      [Прочитано]
-             Особо жду
-             Режиссёр: Дени Вильнёв · добавлено позже   (stage 2)
-             Доступно сейчас
-23 декабря
- ○ [постер]  Название фильма                       [Непрочитано]
-             Прогноз 4.0, уверенность высокая
-             Сейчас нет известных показов
-                         [Показать ещё]
-```
-
-Person page and «Люди» list (stage 2, new):
-
-```text
-Дени Вильнёв            [🔔]   ← «Сообщать о фильмах в программе»
-Режиссёр · 9 фильмов
-```
-
-Settings (a section of the history page):
-
-```text
-[✓] Особо жду
-[✓] Исключительная находка
-[✓] Любимые персоны          (stage 2)
-```
-
-Mobile: the mailbox icon and badge stay in the header; a tap opens the list as a full-width sheet, one column, the same actions.
-
-```text
-┌───────────────────────┐   ┌───────────────────────┐
-│ ▶ в эфире      [📥 ②] │   │ Уведомления        ✕  │
-│ Главная Программа …   │   │ ● Дюна: часть третья  │
-│                       │   │   Особо жду · Скоро   │
-│                       │   │              [✓]      │
-│                       │   │ Вся история →         │
-└───────────────────────┘   └───────────────────────┘
-```
+Interface appearance is design, not an architectural decision. Removed from this record: section 10 (mockups and layout, including grouping by day), the header icon and bell appearance of section 6, the wording of interface labels, and the response ordering of the feed route. The current design is described in [UI and read models](../architecture/ui-and-read-models.md#notification-center-stage-1-adr-0291-air-1073) and the response in the [API reference](../reference/api/notifications.md). The unit, producer, episodes, reasons, baseline, read-state rules, subscription semantics, persistence and the safety boundary of the routes are unchanged.
 
 ## Alternatives considered
 
@@ -260,7 +204,7 @@ Stage 1 runs every row without its Person cases, and checks that no Person kind,
 | Reasons | several in one pass; appended later; 4.5 medium, 4.0 high, 4.0 medium; late prediction; late credit; actor and director; find once ever; rare never fires |
 | Personal | historically watched with bell (rewatch) notifies; new viewing stops; re-subscribe race; unknown watched state; authority unavailable |
 | Identity | Film merge and Person merge or split before and after a notification |
-| Feed | read, unread, mark all with a newer arrival, pagination, cross-device, current availability unknown, GET write audit, mobile and desktop |
+| Feed | read, unread, mark all with a newer arrival, pagination, cross-device, current availability unknown, GET write audit |
 
 ## Implementation plan and rollout (atomic; no cards are created by this record)
 
@@ -290,12 +234,12 @@ Product Owner, 24 December 2026:
 1. A new episode after 14 days without a known show in successfully published programmes.
 2. A Person notification is about the Film being in the programme, and subscribing to a Person notifies at once about their Films already there. The Film bell stays silent for shows already listed.
 3. Favourite Persons: unwatched Films only.
-4. A reason appended to a read notification leaves it read, marked «добавлено позже».
+4. A reason appended to a read notification leaves it read and stays distinguishable as added later.
 5. The available types are on by default.
 6. Exceptional find: rating ≥ 4.5, or 4.0 with high confidence.
 7. Rare guest: designed now, enabled later.
 8. Notifications for already built components come first; Person subscriptions are new functionality and follow in stage 2.
-9. ADR accepted, with the header entry point a mailbox (inbox) icon instead of a bell ([approval](https://github.com/vladimino/iptv-watchlist/pull/2106#issuecomment-8028313110)).
+9. ADR accepted ([approval](https://github.com/vladimino/iptv-watchlist/pull/2106#issuecomment-8028313110)).
 
 ## Evidence
 
