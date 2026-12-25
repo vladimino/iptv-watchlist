@@ -2594,6 +2594,10 @@ export const FILES={
   "suite": "core",
   "note": "AIR-1112: the «Нет имени по-русски» list of «Люди» (queue pages, Latin name, three films, one-press save, refused and unknown outcomes) over a stubbed fetch."
  },
+ "admin-person-duplicates.mjs": {
+  "suite": "core",
+  "note": "AIR-1113: the duplicate candidates of the built Worker (which pairs, zero writes), a merge and its undo through the real Admin client and write route, and the block of «Люди»."
+ },
  "admin-person-bundle.mjs": {
   "suite": "core",
   "note": "AIR-982 S4: the same routes through the built Worker bundle; zero D1/R2/fetch effects."

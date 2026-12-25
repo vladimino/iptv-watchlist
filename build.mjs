@@ -30,7 +30,7 @@ assets['/guide-page.css']={body:fs.readFileSync('public/guide-page.css','utf8'),
 assets['/admin/actions']={body:fs.readFileSync('public/admin-actions.html','utf8'),type:'text/html'};
 // The guarded action demonstration: the pure contract, the in-memory fixture executor, the presentation layer, the panel and the page script. The Worker never runs them.
 assets['/admin-actions.js']={body:bundleAdmin([fs.readFileSync('src/domain/admin-actions.js','utf8'),fs.readFileSync('src/admin/actions-fixture.js','utf8'),fs.readFileSync('src/admin/actions-presentation.js','utf8'),fs.readFileSync('src/admin/actions-view.js','utf8'),fs.readFileSync('public/admin-actions.js','utf8')]),type:'text/javascript'};
-assets['/admin.js']={body:bundleAdmin([fs.readFileSync('src/admin/client.js','utf8'),fs.readFileSync('src/admin/film-title-client.js','utf8'),fs.readFileSync('src/admin/film-metadata-client.js','utf8'),fs.readFileSync('src/admin/person-name-client.js','utf8'),fs.readFileSync('src/admin/person-client.js','utf8'),fs.readFileSync('src/admin/person-view.js','utf8'),fs.readFileSync('src/admin/person-owner-view.js','utf8'),fs.readFileSync('src/admin/person-owner-client.js','utf8'),fs.readFileSync('src/admin/person-merge-view.js','utf8'),fs.readFileSync('src/admin/person-merge-client.js','utf8'),fs.readFileSync('src/admin/person-missing-names.js','utf8'),fs.readFileSync('src/admin/health-view.js','utf8'),fs.readFileSync('public/admin.js','utf8')]),type:'text/javascript'};
+assets['/admin.js']={body:bundleAdmin([fs.readFileSync('src/admin/client.js','utf8'),fs.readFileSync('src/admin/film-title-client.js','utf8'),fs.readFileSync('src/admin/film-metadata-client.js','utf8'),fs.readFileSync('src/admin/person-name-client.js','utf8'),fs.readFileSync('src/admin/person-client.js','utf8'),fs.readFileSync('src/admin/person-view.js','utf8'),fs.readFileSync('src/admin/person-owner-view.js','utf8'),fs.readFileSync('src/admin/person-owner-client.js','utf8'),fs.readFileSync('src/admin/person-merge-view.js','utf8'),fs.readFileSync('src/admin/person-merge-client.js','utf8'),fs.readFileSync('src/admin/person-missing-names.js','utf8'),fs.readFileSync('src/admin/person-duplicates.js','utf8'),fs.readFileSync('src/admin/health-view.js','utf8'),fs.readFileSync('public/admin.js','utf8')]),type:'text/javascript'};
 assets['/admin/health']=assets['/admin'];
 // AIR-1110: «Фильмы» and «Люди» are sections of the same page; `/admin` itself opens one of them.
 assets['/admin/films']=assets['/admin'];
@@ -536,9 +536,10 @@ writeAtomic('dist/server/index.js',[
  // ADR 0273: the live Admin reader over the owning D1 facts; the Film queues (AIR-1024) and the review record (AIR-1027) of src/admin/read.js use it.
  scopedImports('src/admin-live-reader.js','AdminLiveReader','const {PROGRAMME_CAST_HEAD_SQL,PROGRAMME_CAST_SQL,PROGRAMME_ORDINAL_BOUND,PROGRAMME_ACTOR_LIMIT,programmeHolders,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL,database,failed,many,readAuthority,readServedMarker,readSource}=FilmPersonAuthority;\n'+
   'const {typedClaimVerdict}=CanonicalCatalogReader;\n'+
+  'const {PersonSearchIndex,readyVerdict,READY_SQL,NO_SUCH_SCHEMA}=PersonSearchIndexAccess;\n'+
   'const {displayTitles}=CanonicalReadModel;\n'+
   'const {parseTypedFilmId}=FilmAggregateResolver;\n'+
-  'const {externalIdProjectionBatch}=PersonKeys;\n'+
+  'const {externalIdProjectionBatch,nativeKeyOf}=PersonKeys;\n'+
   'const {openPersonGate}=CanonicalPersonReader;\n'+
   'const {canonicalCreditName,dictionaryNameStatus}=CanonicalPersonReadModel;\n'+
   'const {declaredLanguage}=LocalizationResolution;\n'+

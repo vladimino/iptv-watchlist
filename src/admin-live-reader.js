@@ -9,7 +9,8 @@ import {PROGRAMME_CAST_HEAD_SQL,PROGRAMME_CAST_SQL,PROGRAMME_ORDINAL_BOUND,PROGR
 import {typedClaimVerdict} from './canonical-catalog-reader.js';
 import {displayTitles} from './canonical-read-model.js';
 import {parseTypedFilmId} from './film-aggregate-resolver.js';
-import {externalIdProjectionBatch} from './canonical-person-key.js';
+import {externalIdProjectionBatch,nativeKeyOf} from './canonical-person-key.js';
+import {PersonSearchIndex,readyVerdict,READY_SQL,NO_SUCH_SCHEMA} from './person-search-index-access.js';
 import {openPersonGate} from './canonical-person-reader.js';
 import {canonicalCreditName,dictionaryNameStatus} from './domain/canonical-person-read-model.js';
 import {declaredLanguage} from './localization-resolution.js';
@@ -531,4 +532,49 @@ export async function countAdminLiveConflictAdditions(env){
   out[label]={population:items.length,today:items.filter(item=>item.todayConflict).length,live:live.length,added:added.length,addedOnlyByHeld:added.filter(item=>item.localizationConflicts.every(conflict=>conflict.origin==='held')).length};
  }
  return out;
+}
+
+// ---- duplicate candidates (AIR-1113, ADR 0296 decision 5) ----
+
+// Two records of the two People carry different values of one native key (ADR 0242): the merge writer refuses such a pair, so it is not offered.
+function nativeKeysDiffer(left,right){
+ for(const [scheme,values] of left){
+  const other=right.get(scheme);
+  if(other&&new Set([...values,...other]).size>1)return true;
+ }
+ return false;
+}
+// Computed on every read, stored nowhere: the pairs of programme People that share a full normalized name in the term index. A shared name is a candidate only, never identity proof.
+// -> {runId, readAt, pairs: [[personId, personId]]} in the order of the shared name, or {..., pairs: [], unavailable} while the term index is not open (never "no duplicates").
+export async function readAdminLivePersonDuplicates(env,{readAt=new Date().toISOString()}={}){
+ const held=await personGate(env),gate=await filmGate(env),db=database(env);
+ let ready;
+ try{ready=readyVerdict((await many(db,READY_SQL,[]))[0]);}
+ catch(error){
+  if(!NO_SUCH_SCHEMA.test(String(error?.message||error?.cause?.message||error)))throw failed('canonical_read_unavailable',error);
+  ready={state:'unbuilt'};
+ }
+ if(ready.state!=='open')return {runId:null,readAt,pairs:[],unavailable:'person_search_index_unbuilt'};
+ const {runId,keys}=await programmeKeys(env);
+ const holders=await holdersOf(db,mappedFilms(await mapKeys(db,keys)));
+ const names=PersonSearchIndex.namesOfMany(json(holders));
+ const byName=groupBy(await read(db,names.sql,names.params),'term');
+ const found=new Map();
+ for(const term of [...byName.keys()].sort(byText)){
+  const people=[...new Set(byName.get(term).map(row=>row.person_id))].sort(byText);
+  for(let a=0;a<people.length;a++)for(let b=a+1;b<people.length;b++)found.set(people[a]+'\u0000'+people[b],[people[a],people[b]]);
+ }
+ const involved=[...new Set([...found.values()].flat())];
+ const natives=new Map(involved.map(id=>[id,new Map()]));
+ if(involved.length)for(const row of await read(db,'SELECT r.person_id AS person_id,r.record_id AS record_id FROM json_each(?) j CROSS JOIN person_record r ON r.person_id=j.value',[json(involved)])){
+  const key=nativeKeyOf(row.record_id);
+  if(!key)continue;
+  const own=natives.get(row.person_id);
+  if(!own.has(key.scheme))own.set(key.scheme,new Set());
+  own.get(key.scheme).add(key.value);
+ }
+ const pairs=[...found.values()].filter(([a,b])=>!nativeKeysDiffer(natives.get(a),natives.get(b)));
+ await filmStill(env,gate);
+ await personStill(held);
+ return {runId,readAt,pairs};
 }

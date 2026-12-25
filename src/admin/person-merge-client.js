@@ -110,5 +110,5 @@ function adminPersonMergeMount(host, person, deps) {
   host.addEventListener('click', onClick);
   host.addEventListener('input', onInput);
   if (!deps.initial || deps.initial.ledger === undefined) loadLedger();
-  return {state, paint, click: onClick, input: onInput, loadLedger, search};
+  return {state, paint, click: onClick, input: onInput, loadLedger, search, offer: mergeWith};
 }
