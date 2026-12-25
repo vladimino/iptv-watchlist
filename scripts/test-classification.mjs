@@ -959,6 +959,10 @@ export const FILES={
    "suite": "core",
    "note": "AIR-1132 / ADR 0298. Airing history capture in the pointer batch (inert without the table, outgoing started slots, latest capture wins, never blocks a publication) and the gated one-off backfill."
   },
+  "airing-history-attach.mjs": {
+   "suite": "core",
+   "note": "AIR-1132. The gated one-off attach of unattached airing_history rows on the real migration chain: only unambiguous keys, dry run writes nothing, bounded statements seeking the primary key, resumable, verified, revertible from its manifest."
+  },
   "d1-migration-window-v104.mjs": {
    "suite": "core",
    "note": "AIR-1134. The shared operator window v104 to v105 for numbered 0105 (person subscriptions; 0104 must already be applied): pins and reference, status, one atomic apply, refusals before any write, lost-response classification."
