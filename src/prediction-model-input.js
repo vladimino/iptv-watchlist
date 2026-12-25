@@ -18,6 +18,7 @@ import {database,failed,many,readAuthority,readSource} from './film-person-autho
 import {CANONICAL_READ_CHUNK,displayPersonNames,displayTitles,resolveRedirects} from './canonical-read-model.js';
 import {catalogFilmIdentityProofs} from './canonical-catalog-reader.js';
 import {TITLE_SOURCE_ORDER,titleSourceValueBound} from './title-source-carrier.js';
+import {synopsisDifferenceIsLanguageOnly} from './prediction-synopsis-change.js';
 
 // ---- classification (ADR 0245 decision 7, verbatim; changing it needs an amendment) ------------------------------------------------------------------------------------------------------
 export const MATERIAL_FIELDS=Object.freeze(['genres','year','runtime','synopsis','directors','actors','originalTitle']);
@@ -244,7 +245,11 @@ export function compareBasis(stored,current){
 
 // Mode-aware comparison of a stored v1 basis against the current P3 record. Legacy mode keeps the raw string compare of compareBasis (exact for the legacy-compatible form). Canonical mode replaces only the credits fact with the holder-level proof of compareStoredCreditsBasis: identity regrouping is same, a proven add/remove/reorder is changed, an unproven witness is unknown. A proven change of any fact stands over an unknown credits proof. The origin mode of a stored token list is unknowable, so any stored list is compared this way.
 export async function compareBasisProof(env,filmId,stored,current){
- const raw=compareBasis(stored,current);
+ let raw=compareBasis(stored,current);
+ if(raw.changed.includes('synopsis')&&stored.synopsis_state==='present'&&current.basis.synopsis_state==='present'&&await synopsisDifferenceIsLanguageOnly(database(env),filmId,stored.synopsis_digest,current.basis.synopsis_digest)){
+  const changed=raw.changed.filter(name=>name!=='synopsis');
+  raw={...raw,changed,status:changed.length?'changed':raw.unknown.length?'unknown':'same'};
+ }
  if(!current||!current.basis||current.state!=='ready'||current.stable!==true)return raw;
  if(!stored||typeof stored!=='object'||Number(stored.basis_version)!==BASIS_VERSION)return raw;
  const db=database(env);

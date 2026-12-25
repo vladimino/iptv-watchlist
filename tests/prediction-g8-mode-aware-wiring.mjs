@@ -438,6 +438,25 @@ async function fillUnknownCurrentBasis(w,filmId,basis,{ready}){
  assert.equal(unresolved,'stale_input','P6 pinProblem: an unresolved stored witness is stale, never same');
 }
 
+// ---- ADR 0245 Amendment 2: the planner treats a language-only synopsis change as not material, a same-language rewrite as material -----------------
+for(const holder of [false,true]){
+ const w=world(),id=await seedCast(w,110);
+ if(holder)w.mode('canonical');
+ w.setMeta(id,{synopsis:'A heist goes wrong.'});
+ plantPrediction(w,id,M.persistedBasisOf(await w.read(id)));
+ const change=async(synopsis,old,at)=>{
+  w.setMeta(id,{synopsis});
+  w.sql(`INSERT INTO film_metadata_history (film_id,field,reason,old_value_text,write_key,at) VALUES (${q(id)},'synopsis','replaced',${q(JSON.stringify(old))},${q('k'+at)},${q(at)})`);
+  await fillCurrentBasis(w,id);
+  return (await plannerOf(w,{holder}).inspect([id],CTX))[0];
+ };
+ const translated=await change('Ограбление пошло не так.','A heist goes wrong.','2026-12-20T00:00:00.000Z');
+ assert.equal(translated.work,null,JSON.stringify(translated));
+ assert.equal(translated.possibly,false,'holder '+holder);
+ const rewritten=await change('Старый моряк возвращается домой.','Ограбление пошло не так.','2026-12-21T00:00:00.000Z');
+ assert.equal(rewritten.work,'refresh','holder '+holder);
+}
+
 // ---- 7. P10 writes observed_baseline and never generated_with -----------------------------------------------------------------------------------
 {
  const w=world(),id=await seedCast(w,100);

@@ -25,6 +25,7 @@
 // Honest cost model (reported, never capped): the predicate and the order are computed by D1 over the admitted set through keyed lookups of every fact (EXPLAIN evidence in the test), so a page costs a scan of the
 // admitted set and a temporary B-tree sort (this is NOT a resumable index-order walk: the order key is computed across domains), but at most `pageSize` rows are ever returned or decoded, a full manifest stops without a
 // tail scan, the code retains at most the requested manifest size of held or skipped migration Films (never a whole equal group), and the traversal ends in exactly one typed state. No stop ceiling is invented here.
+import {synopsisDifferenceIsLanguageOnly} from './prediction-synopsis-change.js';
 export const RETRY_BUDGET=10;           // ADR 0152, unchanged: ten saved retryable attempts exclude a Film from automatic selection
 export const PAGE_SIZE=100;             // an engineering page size of the keyset traversal, never a limit
 export const PAGE_CEILING=2000;         // the largest page the traversal grows to (decoded rows in memory); never a stop
@@ -71,12 +72,15 @@ export const basisSql=({credits='raw'}={})=>{
  const build=s=>{
   const same=(state,value)=>`(${s}.${state} IN ${PM} AND cb.${state} IN ${PM} AND ${s}.${state}=cb.${state} AND (${s}.${state}='missing' OR (${s}.${value} IS NOT NULL AND ${s}.${value}=cb.${value})))`;
   const changed=(state,value)=>`(${s}.${state} IN ${PM} AND cb.${state} IN ${PM} AND (${s}.${state}<>cb.${state} OR (${s}.${state}='present' AND ${s}.${value} IS NOT NULL AND ${s}.${value}<>cb.${value})))`;
+  // A synopsis digest inequality is neither same nor changed until the residual language proof (ADR 0245 Amendment 2); a presence change stays changed.
+  const scalarChanged=(state,value)=>state==='synopsis_state'?`(${s}.${state} IN ${PM} AND cb.${state} IN ${PM} AND ${s}.${state}<>cb.${state})`:changed(state,value);
   const creditsSame=same('credits_state','credits_signature');
   const creditsChanged=credits==='holder'
    ?`(${s}.credits_state IN ${PM} AND cb.credits_state IN ${PM} AND ${s}.credits_state<>cb.credits_state)`
    :changed('credits_state','credits_signature');
+  const beyond=parts.filter(([st])=>st!=='synopsis_state').map(([st,v])=>same(st,v)).concat(credits==='holder'?[]:[creditsSame]).join(' AND ');
   const head=`${s}.id IS NOT NULL AND cb.film_id IS NOT NULL AND ${s}.basis_version=1 AND cb.basis_version=1`;
-  return {same:head+' AND '+parts.map(([st,v])=>same(st,v)).join(' AND ')+' AND '+creditsSame,otherSame:head+' AND '+parts.map(([st,v])=>same(st,v)).join(' AND '),changed:head+' AND ('+parts.map(([st,v])=>changed(st,v)).join(' OR ')+' OR '+creditsChanged+')'};
+  return {beyondSynopsis:head+' AND '+beyond,same:head+' AND '+parts.map(([st,v])=>same(st,v)).join(' AND ')+' AND '+creditsSame,otherSame:head+' AND '+parts.map(([st,v])=>same(st,v)).join(' AND '),changed:head+' AND ('+parts.map(([st,v])=>scalarChanged(st,v)).join(' OR ')+' OR '+creditsChanged+')'};
  };
  return {version:build('b'),generation:build('gb')};
 };
@@ -156,8 +160,8 @@ export function createSelectionPlanner(db,{providers={},verdictOf=null,now=()=>D
   CASE WHEN EXISTS (SELECT 1 FROM prediction_batch_stage s WHERE s.film_id=a.film_id) THEN 1 ELSE 0 END AS staged,
   h.rank AS h_rank,h.expires_in_ms AS h_expires,h.available AS h_available,h.earliest_start_ms AS h_start,
   CASE WHEN m.film_id IS NOT NULL THEN 1 ELSE 0 END AS member,w.state AS w_state,${startFromDriver?'dr':'st'}.earliest_start_ms AS s_start,${startFromDriver?'dr.earliest_start_ms':'NULL'} AS drv_start,nd.need_arose_ms AS need_ms,
-  rc.cohort_ms AS cohort_ms,${basis?`CASE WHEN (${basis.version.same}) AND (${basis.generation.same}) THEN 0 ELSE 1 END`:'1'} AS basis_possibly,${basis?`CASE WHEN (${basis.version.changed}) OR (${basis.generation.changed}) THEN 1 ELSE 0 END`:'0'} AS basis_changed,${basis?`CASE WHEN (${basis.version.otherSame}) AND (${basis.generation.otherSame}) THEN 0 ELSE 1 END`:'1'} AS basis_other_possibly,
-  b.id AS b_id,b.credits_state AS b_credits_state,b.credits_signature AS b_credits_sig,gb.id AS gb_id,gb.credits_state AS gb_credits_state,gb.credits_signature AS gb_credits_sig,${basis?'cb.credits_state':'NULL'} AS cb_credits_state,${basis?'cb.credits_signature':'NULL'} AS cb_credits_sig,
+  rc.cohort_ms AS cohort_ms,${basis?`CASE WHEN (${basis.version.same}) AND (${basis.generation.same}) THEN 0 ELSE 1 END`:'1'} AS basis_possibly,${basis?`CASE WHEN (${basis.version.changed}) OR (${basis.generation.changed}) THEN 1 ELSE 0 END`:'0'} AS basis_changed,${basis?`CASE WHEN (${basis.version.otherSame}) AND (${basis.generation.otherSame}) THEN 0 ELSE 1 END`:'1'} AS basis_other_possibly,${basis?`CASE WHEN (${basis.version.beyondSynopsis}) AND (${basis.generation.beyondSynopsis}) THEN 0 ELSE 1 END`:'1'} AS basis_beyond_synopsis,
+  b.id AS b_id,b.credits_state AS b_credits_state,b.credits_signature AS b_credits_sig,gb.id AS gb_id,gb.credits_state AS gb_credits_state,gb.credits_signature AS gb_credits_sig,${basis?'cb.credits_state':'NULL'} AS cb_credits_state,${basis?'cb.credits_signature':'NULL'} AS cb_credits_sig,b.synopsis_digest AS b_synopsis,gb.synopsis_digest AS gb_synopsis,${basis?'cb.synopsis_digest':'NULL'} AS cb_synopsis,
   CASE WHEN rc.film_id IS NOT NULL AND p.state='present' AND rc.denied_version_id=p.version_id THEN 1 ELSE 0 END AS recovery_denied
  ${from}
  LEFT JOIN film_prediction_pointer p ON p.film_id=a.film_id
@@ -186,7 +190,7 @@ r AS (SELECT k.*,
  FROM k)`;
   return {text,binds};
  }
- const COLS='film_id,rows_per_film,drv_start,tier,k2,k3,k4,k5,k6,k7,ready,possibly,recovery_denied,refresh_proven,profile_differs,basis_possibly,basis_changed,basis_other_possibly,ptr_state,version_id,gen_id,gen_film,has_pred,exhausted,backoff,staged,eligible,eligibility_unknown,model_input_ready,member,w_state,cohort_ms,discovered_ms,input_available_ms,need_ms,backoff_end_ms,retry_at,attempts,cur_hash,bound_hash,cur_inv,v_profile,v_profile_version,v_schema,v_prompt,g_schema,g_prompt,g_prompt_source,b_id,b_credits_state,b_credits_sig,gb_id,gb_credits_state,gb_credits_sig,cb_credits_state,cb_credits_sig';
+ const COLS='film_id,rows_per_film,drv_start,tier,k2,k3,k4,k5,k6,k7,ready,possibly,recovery_denied,refresh_proven,profile_differs,basis_possibly,basis_changed,basis_other_possibly,ptr_state,version_id,gen_id,gen_film,has_pred,exhausted,backoff,staged,eligible,eligibility_unknown,model_input_ready,member,w_state,cohort_ms,discovered_ms,input_available_ms,need_ms,backoff_end_ms,retry_at,attempts,cur_hash,bound_hash,cur_inv,v_profile,v_profile_version,v_schema,v_prompt,g_schema,g_prompt,g_prompt_source,b_id,b_credits_state,b_credits_sig,gb_id,gb_credits_state,gb_credits_sig,cb_credits_state,cb_credits_sig,basis_beyond_synopsis,b_synopsis,gb_synopsis,cb_synopsis';
  const KEY='tier,k2,k3,k4,k5,k6,k7,film_id';
  const keyOf=row=>[row.tier,row.k2,row.k3,row.k4,row.k5,row.k6,row.k7,row.film_id];
 
@@ -201,12 +205,43 @@ r AS (SELECT k.*,
  // The unique-per-film contract of every provider relation: a Film with several rows would be emitted twice (or ranked by an arbitrary one of them), so it ends the traversal instead of being dropped silently.
  const uniqueOf=rows=>{for(const row of rows)if(row.rows_per_film!==1)throw new SelectionError('provider_not_unique',row.film_id+' has '+row.rows_per_film+' rows');return rows;};
  // Canonical residual: SQL holder mode leaves a present/present signature inequality neither same nor changed. The injected proof decides each persisted owner. Unknown stays a candidate and is never proven refresh.
+ // Synopsis residual (both modes): a differing digest is a change unless it is proven language-only; then that fact alone no longer keeps the Film a candidate.
+ const synopsisPairs=row=>['b','gb'].filter(prefix=>row[prefix+'_synopsis']!=null&&row.cb_synopsis!=null&&row[prefix+'_synopsis']!==row.cb_synopsis);
+ async function applyResidualProofs(rows){
+  if(!rows.length||!P.basis)return rows;
+  for(const row of rows){
+   if(row.ptr_state!=='present')continue;
+   const differing=synopsisPairs(row);
+   if(!differing.length)continue;
+   let material=false;
+   for(const prefix of differing)if(!await synopsisDifferenceIsLanguageOnly(db,row.film_id,row[prefix+'_synopsis'],row.cb_synopsis))material=true;
+   if(material)row.basis_changed=1;
+   else row.synopsis_cleared=true;
+  }
+  return applyCreditsProof(rows);
+ }
+ // Folds the two residuals into the row facts.
+ const settle=(row,creditsChanged,creditsOpen)=>{
+  if(creditsChanged)row.basis_changed=1;
+  if(creditsOpen&&!creditsChanged)row.basis_possibly=1;
+  // A same proof clears only its own candidate bit. Another unknown or unequal stored fact stays neither fresh nor stale.
+  if(!creditsChanged&&!creditsOpen&&(creditsCompare==='holder'||row.synopsis_cleared))row.basis_possibly=row.basis_changed===1||otherDiffers(row)?1:0;
+  row.refresh_proven=row.ptr_state==='present'&&(row.gen_film==null||row.cur_inv!=null||row.bound_hash!==row.cur_hash||row.basis_changed===1||row.recovery_denied===1)?1:0;
+  row.possibly=(row.ptr_state==null||row.ptr_state==='conflict'||row.gen_film==null||row.cur_inv!=null||row.bound_hash!==row.cur_hash||row.profile_differs===1||row.basis_possibly===1||row.recovery_denied===1)?1:0;
+ };
+ // Whether a stored fact other than a cleared synopsis or the credits proof is still not proven the same.
+ const otherDiffers=row=>row.synopsis_cleared?row.basis_beyond_synopsis===1:row.basis_other_possibly===1;
  async function applyCreditsProof(rows){
-  if(creditsCompare!=='holder'||!rows.length)return rows;
   const proven=state=>state==='present'||state==='missing';
   for(const row of rows){
-   if(row.ptr_state!=='present'||!P.basis)continue;
+   if(row.ptr_state!=='present')continue;
    let creditsChanged=false,creditsOpen=false;
+   if(creditsCompare!=='holder'){
+    // raw credits are decided in SQL; only a cleared synopsis needs folding, and an unrecorded owner or unequal credits stays a candidate
+    if(row.synopsis_cleared)settle(row,false,['b','gb'].some(prefix=>row[prefix+'_id']==null||row[prefix+'_credits_state']!==row.cb_credits_state||row[prefix+'_credits_sig']!==row.cb_credits_sig));
+    else if(synopsisPairs(row).length)settle(row,false,false);
+    continue;
+   }
    for(const prefix of ['b','gb']){
     if(row[prefix+'_id']==null){creditsOpen=true;continue;}
     const state=row[prefix+'_credits_state'],sig=row[prefix+'_credits_sig'],curState=row.cb_credits_state,curSig=row.cb_credits_sig;
@@ -217,12 +252,7 @@ r AS (SELECT k.*,
     if(proof&&proof.status==='changed')creditsChanged=true;
     else if(!proof||proof.status!=='same')creditsOpen=true;
    }
-   if(creditsChanged)row.basis_changed=1;
-   if(creditsOpen&&!creditsChanged)row.basis_possibly=1;
-   // A same credits proof clears only the credits-driven candidate bit. Another unknown or unequal stored fact stays neither fresh nor stale.
-   if(!creditsChanged&&!creditsOpen)row.basis_possibly=row.basis_other_possibly===1||row.basis_changed===1?1:0;
-   row.refresh_proven=row.ptr_state==='present'&&(row.gen_film==null||row.cur_inv!=null||row.bound_hash!==row.cur_hash||row.basis_changed===1||row.recovery_denied===1)?1:0;
-   row.possibly=(row.ptr_state==null||row.ptr_state==='conflict'||row.gen_film==null||row.cur_inv!=null||row.bound_hash!==row.cur_hash||row.profile_differs===1||row.basis_possibly===1||row.recovery_denied===1)?1:0;
+   settle(row,creditsChanged,creditsOpen);
   }
   return rows;
  }
@@ -278,7 +308,7 @@ versionId:row.version_id,generationId:row.gen_id,pointerState:row.ptr_state,prof
   const {text,binds}=factsCte(active,seg.driver);
   const keyColumns=recovery?'cohort_ms,'+KEY:KEY,tuple=after||[];
   const where=(recovery?'ready=1 AND recovery_denied=1':'ready=1 AND possibly=1 AND recovery_denied=0')+` AND ${seg.filter}`+(after?` AND (${keyColumns})>(${tuple.map(()=>'?').join(',')})`:'');
-  return applyCreditsProof(uniqueOf(await run(`${text}\nSELECT ${COLS} FROM r WHERE ${where} ORDER BY ${keyColumns} LIMIT ?`,[...binds,...tuple,limit])));
+  return applyResidualProofs(uniqueOf(await run(`${text}\nSELECT ${COLS} FROM r WHERE ${where} ORDER BY ${keyColumns} LIMIT ?`,[...binds,...tuple,limit])));
  }
  const cursorOf=(row,kind)=>kind==='recovery'?[row.cohort_ms,...keyOf(row)]:keyOf(row);
 
@@ -340,7 +370,7 @@ versionId:row.version_id,generationId:row.gen_id,pointerState:row.ptr_state,prof
    const active_=seek?{...part,driver:part.known?'start':'all',driverState:null}:part;
    const read=async(kind,n)=>{
     const {text,binds}=partitionSql(active,active_,after,n,kind);
-    const got=await applyCreditsProof(uniqueOf(await run(text,binds)));
+    const got=await applyResidualProofs(uniqueOf(await run(text,binds)));
     for(const row of got)if(!row||typeof row.film_id!=='string')throw new SelectionError('provider_not_unique',String(row?.film_id));
     return got;
    };
@@ -502,7 +532,7 @@ versionId:row.version_id,generationId:row.gen_id,pointerState:row.ptr_state,prof
   const active=activeOf(context);
   if(!Array.isArray(filmIds)||!filmIds.length)return [];
   const {text,binds}=factsCte(active);
-  const rows=await applyCreditsProof(uniqueOf(await run(`${text}\nSELECT ${COLS} FROM r WHERE film_id IN (SELECT value FROM json_each(?)) ORDER BY film_id`,[...binds,JSON.stringify(filmIds)])));
+  const rows=await applyResidualProofs(uniqueOf(await run(`${text}\nSELECT ${COLS} FROM r WHERE film_id IN (SELECT value FROM json_each(?)) ORDER BY film_id`,[...binds,JSON.stringify(filmIds)])));
   const verdicts=await verdictsOf(rows,active);
   return rows.map(row=>{
    const c=classifyRow(row,verdicts.get(row.film_id));

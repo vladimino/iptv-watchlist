@@ -22,6 +22,7 @@ A writing statement is refused locally. stdout is the summary; progress goes to 
 | --- | --- |
 | `counts.owners`, `counts.planned` | Current versions and fingerprint generations of `present` pointers; rows the apply will attempt |
 | `counts.provenStaleFilms`, `provenStaleByField` | Films that selection will refresh because the history proves a change after generation |
+| `counts.synopsisLanguageOnlyFilms` | Films whose synopsis changed language only; recorded with the current value, not refreshed for it |
 | `counts.unproven`, `unprovenReasons` | Owners left without a basis (not committable input); they stay `basis_unknown` |
 | `digest` | The binding of the plan file; the owner GO names it |
 

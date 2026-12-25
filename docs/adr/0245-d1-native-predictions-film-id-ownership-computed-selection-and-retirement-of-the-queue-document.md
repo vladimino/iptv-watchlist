@@ -370,6 +370,23 @@ Each node is its own card with real prerequisites; none is registered or started
 
 The existing HOLD remains until the full offline cycle is proven and independently reviewed.
 
+## Amendment 2 (2026-12-25): a synopsis that only changed its language is not material
+
+**Decision date:** 2026-12-25 (Product Owner; selected option: a change of synopsis language only is not material and triggers no regeneration; the alternative, every synopsis digest change is material, is rejected).
+**Approval source:** APPROVAL_SOURCE_URL
+**Amends:** the `synopsis` row of the material fields in decision 7 and its application to the B1 baseline. Year, runtime, genres, credits, original title, the appearance or loss of a synopsis, and a rewrite in the same language stay material.
+
+The rule is deterministic, uses no model call and no new stored state (`src/prediction-synopsis-change.js`):
+
+- The language of a value is its recorded tag when both values of a compared pair carry one, else its majority script (Cyrillic or Latin).
+- The Film's `film_metadata_history` is walked from the value the basis holds to the current value. The change is language-only when no two different values of the same language occur on that path.
+- Anything unproven stays material: the basis value is not found in history, or a script cannot be told.
+- The same rule serves the baseline, the basis comparison and computed selection.
+
+**Accepted limits.** One step that switches the language and rewrites the story at once counts as language-only. Provenance cannot separate it from a translation: it records source, language and identity anchor, not whether two texts say the same thing, and the older values usually carry no tag or anchor. A change between two languages of one script without tags (for example English to French) counts as material. A Film whose synopsis is excused stays a candidate of the SQL prefilter and is rejected by the residual read on each selection.
+
+**Baseline for proven staleness.** Where history proves a material change after generation, the observed baseline records the earlier value of the changed fact, so the baseline is not moved forward over a known change (decision 7, case 1) and the ordinary comparison selects the Film. An excused synopsis records the current value.
+
 ## Alternatives considered
 
 - **Keep the queue document as the selection store** with a smaller footprint or an incremental update. Rejected: it is the cause, not the symptom; it keeps derived state persisted, a global generation serializer and whole-document decodes, and it violates INV-8 and INV-14 (ADR 0237).

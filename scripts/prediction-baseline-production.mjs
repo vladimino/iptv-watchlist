@@ -9,6 +9,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {synopsisLanguageOnly} from '../src/prediction-synopsis-change.js';
 import {baselineInsertStatement} from '../src/film-prediction-baseline.js';
 import {readModelInputs,persistedBasisOf,personMode} from '../src/prediction-model-input.js';
 import {normalizeValue,valueDigest} from '../src/film-metadata-provenance.js';
@@ -27,7 +28,7 @@ const OWNERS_SQL=`SELECT p.film_id AS film_id,p.version_id AS version_id,v.gener
  LEFT JOIN film_prediction_fingerprint_generation g ON g.film_id=p.film_id AND g.generation_event_id=p.current_fingerprint_generation_id
  WHERE p.state='present' AND p.film_id>? ORDER BY p.film_id LIMIT ?`;
 const RECORDED_SQL='SELECT film_id,version_id,generation_event_id,role FROM film_prediction_basis WHERE film_id IN (SELECT value FROM json_each(?))';
-const HISTORY_SQL="SELECT film_id,field,old_value_text,at FROM film_metadata_history WHERE film_id IN (SELECT value FROM json_each(?)) AND field IN ('year','runtime','synopsis','genres') AND reason<>'merge_discarded' ORDER BY film_id,field,at,id";
+const HISTORY_SQL="SELECT film_id,field,old_value_text,old_language,new_language,new_value_digest,at FROM film_metadata_history WHERE film_id IN (SELECT value FROM json_each(?)) AND field IN ('year','runtime','synopsis','genres') AND reason<>'merge_discarded' ORDER BY film_id,field,at,id";
 
 const fail=(code,extra={})=>Object.assign(new Error(code),{code,...extra});
 const rowsOf=async(db,sql,...binds)=>{const result=await db.prepare(sql).bind(...binds).all();if(!result||result.success===false||!Array.isArray(result.results))throw fail('read_incomplete');return result.results;};
@@ -39,9 +40,10 @@ export function readOnlyEnv(env){
 }
 
 // The basis the Film had at `generatedAt`, where the history proves it differed. `rows` are the Film's history rows in (field, at) order. Pure.
-export function basisAtGeneration(current,rows,generatedAt){
+export function basisAtGeneration(current,rows,generatedAt,synopsis=null){
  const basis={...current},changed=[];
- if(!generatedAt)return {basis,changed};
+ let languageOnly=false;
+ if(!generatedAt)return {basis,changed,languageOnly};
  for(const field of HISTORY_FIELDS){
   if(current[field+'_state']!=='present'&&current[field+'_state']!=='missing')continue;
   const first=rows.find(row=>row.field===field&&row.at>generatedAt);
@@ -50,12 +52,14 @@ export function basisAtGeneration(current,rows,generatedAt){
   try{old=normalizeValue(field,first.old_value_text==null?null:JSON.parse(first.old_value_text));}catch{continue;} // an unreadable history value proves nothing
   const digest=old===null?null:valueDigest(old);
   if(digest===current[field+'_digest'])continue; // reverted, or a row that did not change the value
+  // ADR 0245 Amendment 2: a language-only synopsis change is not material, so the baseline holds the current value
+  if(field==='synopsis'&&digest!==null&&current[field+'_state']==='present'&&synopsisLanguageOnly(rows.filter(row=>row.field===field&&row.at>generatedAt),digest,synopsis)){languageOnly=true;continue;}
   basis[field+'_state']=old===null?'missing':'present';
   basis[field+'_digest']=digest;
   basis[field+'_digest_source']=old===null?null:'value';
   changed.push(field);
  }
- return {basis,changed};
+ return {basis,changed,languageOnly};
 }
 
 export const planDigest=plan=>sha256Hex(canonicalJson({version:plan.version,personAuthority:plan.personAuthority,owners:plan.owners}));
@@ -66,7 +70,7 @@ export async function dryRun(env,{now=()=>new Date().toISOString(),filmLimit=Inf
  const [schema]=await rowsOf(db,'SELECT version FROM schema_contract WHERE id=1');
  if(!schema||Number(schema.version)<102)throw fail('schema_behind');
  const personAuthority=await personMode(db);
- const counts={films:0,owners:0,planned:0,plannedVersions:0,plannedGenerations:0,provenStaleOwners:0,provenStaleFilms:0,alreadyGenerated:0,alreadyBaseline:0,unproven:0};
+ const counts={films:0,owners:0,planned:0,plannedVersions:0,plannedGenerations:0,provenStaleOwners:0,provenStaleFilms:0,synopsisLanguageOnlyFilms:0,alreadyGenerated:0,alreadyBaseline:0,unproven:0};
  const provenStaleByField={},unprovenReasons={},owners=[];
  let cursor=after;
  for(;;){
@@ -96,16 +100,17 @@ export async function dryRun(env,{now=()=>new Date().toISOString(),filmLimit=Inf
    const history=new Map();
    for(const row of await rowsOf(db,HISTORY_SQL,JSON.stringify(wanted))){if(!history.has(row.film_id))history.set(row.film_id,[]);history.get(row.film_id).push(row);}
    const observedAt=now(),records=await read(readEnv,wanted);
-   const stale=new Set();
+   const stale=new Set(),languageFilms=new Set();
    for(const item of pending){
     const record=records.get(item.filmId),current=persistedBasisOf(record);
     if(!current||!Number.isInteger(record.revision)){counts.unproven++;bump(unprovenReasons,record?.reason||'not_committable');continue;}
-    const {basis,changed}=basisAtGeneration(current,history.get(item.filmId)||[],item.generatedAt);
+    const {basis,changed,languageOnly}=basisAtGeneration(current,history.get(item.filmId)||[],item.generatedAt,record.fields?.synopsis?.value??null);
+    if(languageOnly)languageFilms.add(item.filmId);
     if(changed.length){counts.provenStaleOwners++;stale.add(item.filmId);for(const field of changed)bump(provenStaleByField,field);}
     owners.push({filmId:item.filmId,kind:item.kind,ownerId:item.ownerId,revision:record.revision,observedAt,basis,provenStale:changed});
     counts.planned++;counts[item.kind==='version'?'plannedVersions':'plannedGenerations']++;
    }
-   counts.provenStaleFilms+=stale.size;
+   counts.provenStaleFilms+=stale.size;counts.synopsisLanguageOnlyFilms+=languageFilms.size;
   }
   onProgress({films:counts.films,planned:counts.planned,unproven:counts.unproven});
   if(page.length<size)break;

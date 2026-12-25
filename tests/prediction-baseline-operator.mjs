@@ -57,17 +57,26 @@ const generated=await seed(7);             // a real generated_with version
  run(`INSERT INTO film_prediction_basis (film_id,version_id,role,${M.BASIS_COLUMNS.join(',')},recorded_at) VALUES (${q(generated.id)},${q(generated.vid)},'generated_with',${M.BASIS_COLUMNS.map(c=>q(basis[c])).join(',')},${q(AT)})`);
 }
 
+// synopsis replacements after generation: language only, a same-language rewrite, and a rewrite hidden behind a later translation
+const RU='Ограбление пошло не так.',RU2='Старый моряк возвращается домой.';
+const say=(film,text)=>run(`UPDATE film_metadata SET synopsis=${q(text)} WHERE film_id=${q(film.id)}`);
+const translated=await seed(8),rewritten=await seed(9),both=await seed(10);
+say(translated,RU);history(translated.id,'synopsis','A heist.','2026-12-09T00:00:00.000Z');
+say(rewritten,'A sailor returns home.');history(rewritten.id,'synopsis','A heist.','2026-12-09T00:00:00.000Z');
+say(both,RU2);history(both.id,'synopsis','A heist.','2026-12-09T00:00:00.000Z');history(both.id,'synopsis',RU,'2026-12-10T00:00:00.000Z');
+
 // ---- dry run: SELECT only ----
 const dirty=count();
 const plan=await P.dryRun(env,{now:()=>AT});
 assert.equal(count(),dirty,'the dry run writes nothing');
 assert.throws(()=>P.readOnlyEnv(env).DB.prepare('DELETE FROM film'),/write_refused/);
-assert.equal(plan.counts.films,7);
-assert.equal(plan.counts.owners,14);
+assert.equal(plan.counts.films,10);
+assert.equal(plan.counts.owners,20);
 assert.equal(plan.counts.alreadyGenerated,1);
-assert.equal(plan.counts.planned,13,JSON.stringify([plan.counts,plan.unprovenReasons]));
-assert.equal(plan.counts.provenStaleFilms,1);
-assert.deepEqual(plan.provenStaleByField,{genres:2});
+assert.equal(plan.counts.planned,19,JSON.stringify([plan.counts,plan.unprovenReasons]));
+assert.equal(plan.counts.provenStaleFilms,3);
+assert.equal(plan.counts.synopsisLanguageOnlyFilms,1);
+assert.deepEqual(plan.provenStaleByField,{genres:2,synopsis:4});
 const staleItem=plan.owners.find(o=>o.filmId===stale.id&&o.kind==='version');
 assert.equal(staleItem.basis.genres_digest,valueDigest(['Drama']));
 assert.deepEqual(staleItem.provenStale,['genres']);
@@ -83,9 +92,9 @@ const bounded=await P.applyPlan(env,plan,{digest:plan.digest,maxWrites:2,now:()=
 assert.equal(bounded.written,2);
 assert.equal(count(),dirty+2);
 const applied=await P.applyPlan(env,plan,{digest:plan.digest,now:()=>AT});
-assert.equal(applied.written,13-4-2,JSON.stringify(applied));
+assert.equal(applied.written,19-4-2,JSON.stringify(applied));
 assert.equal(applied.notWritten,6);
-assert.equal(count(),dirty+9);
+assert.equal(count(),dirty+15);
 assert.equal((await P.applyPlan(env,plan,{digest:plan.digest})).written,0,'a replay writes nothing');
 for(const film of [moved,repointed])assert.equal(run(`SELECT COUNT(*) AS n FROM film_prediction_basis WHERE film_id=${q(film.id)}`)[0].n,0);
 assert.deepEqual(run(`SELECT DISTINCT role,basis_status FROM film_prediction_basis WHERE role<>'generated_with'`),[{role:'observed_baseline',basis_status:'observed_unproven_interval'}]);
@@ -99,10 +108,23 @@ for(const film of [plain,before,reverted])assert.equal(M.compareBasis(stored(fil
 run(`UPDATE film_metadata SET year=2012 WHERE film_id=${q(plain.id)}`);
 assert.deepEqual(M.compareBasis(stored(plain),await current(plain)).changed,['year']);
 
+for(const film of [translated])assert.equal(M.compareBasis(stored(film),await current(film)).status,'same');
+for(const film of [rewritten,both])assert.deepEqual(M.compareBasis(stored(film),await current(film)).changed,['synopsis']);
 // ---- a second dry run covers only what is still missing ----
 const again=await P.dryRun(env,{now:()=>AT});
 assert.equal(again.counts.planned,2,'the moved Film');
-assert.equal(again.counts.alreadyBaseline,9);
+assert.equal(again.counts.alreadyBaseline,15);
+
+// ---- the same rule in the later comparison: a language switch after the baseline is not a change, a rewrite in that language is ----
+const later=await seed(11);
+{
+ const record=await current(later),basis=M.persistedBasisOf(record);
+ say(later,RU);history(later.id,'synopsis','A heist.','2026-12-26T00:00:00.000Z');
+ assert.deepEqual(M.compareBasis(basis,await current(later)).changed,['synopsis']);
+ assert.equal((await M.compareBasisProof(env,later.id,basis,await current(later))).status,'same');
+ say(later,RU2);history(later.id,'synopsis',RU,'2026-12-27T00:00:00.000Z');
+ assert.equal((await M.compareBasisProof(env,later.id,basis,await current(later))).status,'changed','a rewrite in the new language is material');
+}
 
 // ---- CLI ----
 const out=[];
@@ -115,6 +137,6 @@ await P.main(['--dry-run','--target','iptv','--plan',planFile],{stdout,stderr:qu
 const digest=JSON.parse(out.at(-1)).digest;
 await assert.rejects(P.main(['--apply','--target','iptv','--plan',planFile,'--plan-digest',digest],{stdout,envFactory}),{code:'confirm_required'});
 await P.main(['--apply','--target','iptv','--confirm','baseline-write','--plan',planFile,'--plan-digest',digest],{stdout,stderr:quiet,envFactory});
-assert.equal(JSON.parse(out.at(-1)).written,2);
+assert.equal(JSON.parse(out.at(-1)).written,4);
 assert.ok(!fs.readFileSync('build.mjs','utf8').includes('prediction-baseline-production'));
 console.log('prediction-baseline-operator: ok');
