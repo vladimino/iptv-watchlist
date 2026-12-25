@@ -1,6 +1,6 @@
 // Owner-only read API behind the existing Cloudflare Access application: GET /api/admin/*. Every answer is composed, at request time, from the facts of
-// their owning domains in D1 (ADR 0273): there is no Admin snapshot, pin or Admin-owned read model. This module reads no programme document; the one
-// Admin use of the run's copy is `programmeCopy` of src/admin-live-reader.js. Nothing here writes, starts work or calls another service.
+// their owning domains in D1 (ADR 0273): there is no Admin snapshot, pin or Admin-owned read model. No Admin read opens the published programme
+// document (ADR 0273 amendment 9). Nothing here writes, starts work or calls another service.
 // The contract is docs/reference/api/admin.md; the read model is docs/reference/domain/admin-read-contract.md.
 const ADMIN_FILM_PERSON_REFUSALS=['film_person_held','film_person_unavailable','film_person_generation_moved','canonical_read_unavailable','canonical_read_not_authoritative'];
 const adminStorageRefusal=error=>ADMIN_FILM_PERSON_REFUSALS.includes(error?.code)?json({error:'storage_unavailable',reason:error.code},503):null;
@@ -261,8 +261,8 @@ function adminLiveDistinct(records){
  return records.filter(record=>!seen.has(record.id)&&seen.add(record.id));
 }
 function adminLiveFilmRow(record){
- const {id,storedId,filmId,mapping,preferred,originalTitle,epgTitle,year,localization,identity,metadata,localizationConflicts,externalIds,collision}=record;
- return {live:true,id,storedId,filmId,mapping,preferred:preferred??null,originalTitle:originalTitle??null,epgTitle:epgTitle??null,year:year??null,localization:localization??null,identity:identity??null,metadata:metadata??null,
+ const {id,storedId,filmId,mapping,preferred,originalTitle,year,localization,identity,metadata,localizationConflicts,externalIds,collision}=record;
+ return {live:true,id,storedId,filmId,mapping,preferred:preferred??null,originalTitle:originalTitle??null,year:year??null,localization:localization??null,identity:identity??null,metadata:metadata??null,
   localizationConflicts:localizationConflicts||[],externalIds:externalIds||[],...(collision?{collision:true}:{})};
 }
 // The Film half of the overview. A count is the number of distinct records the queue's list would serve; a predicate that could not be read is `count:null` with its reason.
@@ -270,7 +270,7 @@ async function adminLiveFilmOverview(env,source){
  const unavailableOf=(reason,code)=>({code,kind:'film',count:null,unavailable:ADMIN_LIVE_FILM_UNAVAILABLE[code]||reason});
  const codes=[...ADMIN_FILM_QUEUES,...ADMIN_UNAVAILABLE_QUEUES];
  if(!adminLiveLoaded())return {films:null,runId:null,readAt:null,queues:codes.map(code=>unavailableOf('reader_unloaded',code))};
- const read=await AdminLiveReader.readAdminLiveProgramme(env,{kind:'film',programmeInputs:false,source});
+ const read=await AdminLiveReader.readAdminLiveProgramme(env,{kind:'film',source});
  const records=adminLiveDistinct(read.items),counts=AdminQuery.filmQueueCounts(records);
  const queues=codes.map(code=>{
   const reason=ADMIN_LIVE_FILM_UNAVAILABLE[code]||read.unavailable[code];
@@ -290,8 +290,7 @@ function adminLiveDecodeCursor(raw,bound){
   return Object.keys(bound).every(name=>value?.[name]===bound[name])&&typeof value.after==='string'&&value.after?value.after:null;
  }catch{return null;}
 }
-// One page: at most ADMIN_LIVE_BATCH members after the cursor are examined, so a page may be empty and still have a next cursor. The programme document is read only for a queue-scoped search, whose inputs
-// (EPG title, programme aliases) no owning fact holds. A `pin` of an older tab is ignored.
+// One page: at most ADMIN_LIVE_BATCH members after the cursor are examined, so a page may be empty and still have a next cursor. A queue-scoped search matches the facts of the records only. A `pin` of an older tab is ignored.
 async function adminLiveFilmQueue(env,url){
  const params=url.searchParams;
  let limit=ADMIN_LIMIT_DEFAULT,query=null;
@@ -330,7 +329,7 @@ async function adminLiveFilmQueue(env,url){
    typed=page.typed;
    members={runId:null,readAt:new Date().toISOString(),items:page.ids.map(id=>({key:id,filmId:id,mapping:'mapped'})),next:page.next};
   }else members=await AdminLiveReader.readAdminLivePopulation(env,{kind:'film',population,after});
-  const facts=await AdminLiveReader.readAdminLiveFilms(env,members.items,{runId:query===null?null:members.runId,readAt:members.readAt});
+  const facts=await AdminLiveReader.readAdminLiveFilms(env,members.items,{readAt:members.readAt});
   if(facts.unavailable[queue])return unavailable(facts.unavailable[queue]);
   // A search page of the shared reader is already matched by text: only the predicate is left, and every match of the page is served (the reader's page is its bound).
   const found=AdminQuery.filmQueueMatches(adminLiveDistinct(facts.items),queue,searched?null:query);
@@ -403,6 +402,36 @@ async function adminLivePersonQueue(env,url){
   return adminError('storage_unavailable',503);
  }
 }
+// AIR-1151 (ADR 0273 amendment 9): the People automatic enrichment cannot name, one keyset batch of the owner's Films per page; each candidate is judged by the `localization-missing` rule.
+const ADMIN_NAME_DEAD_END_CURSOR='admin-name-dead-end/1';
+async function adminLiveNameDeadEnd(env,url){
+ const params=url.searchParams;
+ let limit=ADMIN_LIMIT_DEFAULT,after=null;
+ if(params.has('limit')){const raw=params.get('limit');if(!/^(?:[1-9]|1\d|2[0-5])$/.test(raw))return adminError('invalid_limit',400);limit=Number(raw);}
+ const bound={v:ADMIN_NAME_DEAD_END_CURSOR,route:'people/name-dead-end',limit};
+ if(params.has('cursor')){
+  const raw=params.get('cursor');
+  try{after=raw&&raw.length<=ADMIN_CURSOR_MAX?JSON.parse(adminLiveDecodeCursor(raw,bound)):null;}catch{}
+  if(!Array.isArray(after)||after.length!==2||!after.every(part=>typeof part==='string'))return adminError('stale_cursor',400);
+ }
+ const answer=body=>json({contract:'admin-name-dead-end/1',limit,readAt:new Date().toISOString(),items:[],nextCursor:null,...body});
+ if(!adminLiveLoaded())return json({error:'storage_unavailable',reason:'reader_unloaded'},503);
+ try{
+  const found=await AdminNameDeadEnd.readNameDeadEnd(env,{after,limit});
+  if(found.unavailable)return answer({unavailable:{reason:found.unavailable}});
+  let items=[];
+  if(found.ids.length){
+   const read=await AdminLiveReader.readAdminLivePeople(env,found.ids);
+   if(read.unavailable['localization-missing'])return answer({unavailable:{reason:read.unavailable['localization-missing']}});
+   items=AdminQuery.personQueueMatches(read.items,'localization-missing',null).map(adminLivePersonRow);
+  }
+  return answer({examined:found.examined,items,nextCursor:found.next===null?null:adminLiveEncodeCursor({...bound,after:JSON.stringify(found.next)})});
+ }catch(error){
+  if(error?.code==='person_authority_legacy')return answer({unavailable:{reason:error.code}});
+  const refused=adminStorageRefusal(error);if(refused)return refused;
+  return adminError('storage_unavailable',503);
+ }
+}
 // The overview reads no snapshot: both halves are live (ADR 0273 S2 and S3).
 async function adminLiveOverview(env,url){
  const population=adminLivePopulation(url.searchParams);
@@ -459,5 +488,6 @@ async function adminReadRoute(request,env,url){
  if(rest==='overview')return adminLiveOverview(env,url);
   // AIR-1113: the duplicate candidates, computed on read.
   if(rest==='people/duplicates')return adminLivePersonDuplicates(env);
+  if(rest==='people/name-dead-end')return adminLiveNameDeadEnd(env,url);
  return adminError('not_found',404);
 }

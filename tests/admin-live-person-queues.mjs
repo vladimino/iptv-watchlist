@@ -71,7 +71,7 @@ const walk = async (queue, limit, query = '') => {
 };
 
 // ---- the programme People: directors and the first ten actors by PERSON, not by credit ----
-const MISSING = [...CAST.slice(0, 10), CLAIMER, NAMELESS, TWIN_A, TWIN_B, HOLDER].sort();
+const MISSING = [...CAST.slice(0, 10), CLAIMER, NAMELESS, PROG, TWIN_A, TWIN_B, HOLDER].sort();
 const missing = await walk('localization-missing', 25);
 const overview = await ok('/api/admin/overview');
 const queues = Object.fromEntries(overview.queues.filter(item => item.kind === 'person').map(item => [item.code, item]));
@@ -83,7 +83,7 @@ for (const code of ['localization-missing', 'localization-provisional', 'localiz
 }
 assert.deepEqual([...missing.found].sort(), MISSING);
 assert.deepEqual((await walk('external-id-conflict', 25)).found, [CLAIMER, TWIN_A, TWIN_B], 'a key that is another Person\'s native id, or that two Persons share, is a conflict');
-assert.equal((await walk('localization-provisional', 25)).found.includes(PROG), true, 'the programme name stands in for a missing accepted name');
+assert.equal((await walk('localization-provisional', 25)).found.includes(PROG), false, 'a name only the programme document holds is no name (ADR 0273 amendment 9)');
 assert.equal(snapshotLoads, 0, 'no queue or overview read loads the snapshot');
 
 // ---- a batch with nothing to show is an empty page with a continuation ----
@@ -101,10 +101,10 @@ for (const limit of [1, 3, 25]) {
 }
 // AIR-1053: punctuation only is a text that names nobody.
 assert.deepEqual((await walk('localization-missing', 25, '&q=' + encodeURIComponent('!!'))).found, []);
-// AIR-1053 (documented difference): the programme stand-in name exists over the programme only.
-assert.equal((await walk('localization-missing', 25)).found.includes(PROG), false);
+// Owner decision of 2026-12-25: the programme and the whole catalogue judge a Person by the same facts.
 assert.equal((await walk('localization-missing', 25, '&population=all')).found.includes(PROG), true);
 assert.equal((await walk('localization-provisional', 25, '&population=all')).found.includes(PROG), false);
+assert.ok(!access.seen.statements.some(text => /published_epg_document/.test(text)), 'no Person read opens the programme document');
 
 // ---- queue search ----
 assert.deepEqual((await walk('localization-missing', 1, '&q=' + encodeURIComponent('twin'))).found, [TWIN_A, TWIN_B]);

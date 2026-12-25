@@ -5,7 +5,7 @@ import fs from 'node:fs';import os from 'node:os';import path from 'node:path';
 import {Miniflare,convertV4MiniflareOptions} from 'miniflare';
 import {sqliteSync} from '../tests/sqlite-session.mjs';
 import * as Live from '../src/admin-live-reader.js';
-import {readOnly} from './admin-live-conflict-count.mjs';
+import {readOnly} from './admin-live-read-only.mjs';
 import {PROGRAMME_CREDITS_SQL,programmeHolders} from '../src/film-person-authority.js';
 
 const FILMS=15400,PEOPLE=241102,MEMBERS=387,CAST=40,POOL=9000,AT='2026-12-22T17:00:00.000Z';
@@ -60,14 +60,13 @@ const measure=async(name,run,size=out=>out.items.length)=>{seen=[];const from=pe
 await measure('programme Films, whole, one gate',()=>Live.readAdminLiveProgramme(env,{kind:'film'}));
 await measure('programme People (10-actor cap), whole, one gate',()=>Live.readAdminLiveProgramme(env,{kind:'person'}));
 const page=await measure('programme People keyset page (keys only)',()=>Live.readAdminLivePopulation(env,{kind:'person'}));
-await measure('programme People page facts (500)',()=>Live.readAdminLivePeople(env,page.items.map(item=>item.personId),{runId:'run1'}));
+await measure('programme People page facts (500)',()=>Live.readAdminLivePeople(env,page.items.map(item=>item.personId)));
 await measure('programme credit rows statement alone',async()=>{const rows=(await env.DB.prepare(PROGRAMME_CREDITS_SQL).bind(JSON.stringify(Array.from({length:MEMBERS},(_,n)=>'film:'+String(n).padStart(6,'0')))).all()).results;return {items:programmeHolders(rows)};});
 await measure('all credit holders of the programme Films, no actor cap',async()=>({items:(await env.DB.prepare("SELECT DISTINCT c.person_id FROM json_each(?) f CROSS JOIN film_person_credit_record c ON c.film_id=f.value").bind(JSON.stringify(Array.from({length:MEMBERS},(_,n)=>'film:'+String(n).padStart(6,'0')))).all()).results}));
 for(const kind of ['film','person'])for(const after of [null,kind==='film'?'film:010000':'person:actor/p200000']){
  const keys=await measure('all '+kind+' keyset page after '+after,()=>Live.readAdminLivePopulation(env,{kind,population:'all',after}));
  await measure('all '+kind+' page facts (500)',()=>kind==='film'?Live.readAdminLiveFilms(env,keys.items):Live.readAdminLivePeople(env,keys.items.map(item=>item.personId)));
 }
-await measure('conflict count for the owner, read-only guard',()=>Live.countAdminLiveConflictAdditions(readOnly(env)),out=>out.films.population+out.people.population);
 console.log(JSON.stringify(table,null,1));
 for(const [name,text] of [['all Films',"SELECT f.id AS id FROM film f WHERE f.id>'film:010000' AND NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=f.id) ORDER BY f.id LIMIT 501"],['all People',"SELECT p.id AS person_id FROM person p WHERE p.id>'person:actor/p200000' AND EXISTS (SELECT 1 FROM person_record r WHERE r.person_id=p.id) ORDER BY p.id LIMIT 501"]])
  console.log(name+': '+(await RAW.prepare('EXPLAIN QUERY PLAN '+text).all()).results.map(row=>row.detail).join(' | '));

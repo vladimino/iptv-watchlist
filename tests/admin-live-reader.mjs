@@ -171,14 +171,14 @@ exec(file, "UPDATE film_person_authority SET cutover='open',generation=generatio
 const live = plain(await Live.readAdminLiveProgramme(env, {kind: 'film'}));
 assert.deepEqual(live.unavailable, {});
 const record = key => live.items.find(item => item.storedId === key);
-assert.deepEqual(record('ghost'), {id: 'member:ghost', storedId: 'ghost', filmId: null, mapping: 'no_film', identity: {status: 'unresolved'}, preferred: null, originalTitle: 'Ghost', epgTitle: null, externalIds: [{scheme: 'letterboxd', value: 'ghost'}], aliases: []}, 'unmapped: typed, no link, nothing else claimed');
+assert.deepEqual(record('ghost'), {id: 'member:ghost', storedId: 'ghost', filmId: null, mapping: 'no_film', identity: {status: 'unresolved'}, preferred: null, originalTitle: null, externalIds: [{scheme: 'letterboxd', value: 'ghost'}], aliases: []}, 'unmapped: typed, no link, nothing else claimed');
 assert.equal(record('dual').mapping, 'claim_conflict', 'two owners');
 assert.deepEqual(record('heat').title, {state: 'value', value: 'Жара', tier: 'automatic', source: 'wikidata'});
 assert.deepEqual([record('mess').title.state, record('mess').preferred], ['absent', null], 'no title is no preferred value, as today');
-assert.deepEqual([record('held').localizationConflicts, record('held').todayConflict], [[], false], 'a value an automatic source holds against the accepted title is no conflict (owner decision, ADR 0273 amendment 2)');
+assert.deepEqual(record('held').localizationConflicts, [], 'a value an automatic source holds against the accepted title is no conflict (owner decision, ADR 0273 amendment 2)');
 assert.deepEqual(record('reviewed').localizationConflicts.map(item => [item.value, item.origin]), [['Спорно', 'review']], 'a conflict stored in an owner review keeps feeding the queue');
 assert.deepEqual([record('mess').metadata.failed, record('mess').metadata.enrichmentState, record('tmdb_5').metadata.enrichmentState], [true, true, false]);
-const paged = plain(await Live.readAdminLiveFilms(env, programme, {runId: 'run1'}));
+const paged = plain(await Live.readAdminLiveFilms(env, programme));
 assert.deepEqual(paged.items, live.items);
 const missing = plain(await Live.readAdminLiveFilms(env, [{key: 'x', filmId: 'film:nope'}, {key: 'y', filmId: 'film:gone'}]));
 assert.deepEqual(missing.items.map(item => [item.state, item.to]), [['not_found', undefined], ['redirected', 'film:out']], 'a missing row and a retired id are typed, never an empty record');
@@ -216,7 +216,7 @@ assert.deepEqual(difference(FILM_QUEUES, today.films, live.items, {before: item 
 
 const livePeople = plain(await Live.readAdminLiveProgramme(env, {kind: 'person', aliases: true}));
 assert.deepEqual(livePeople.unavailable, {});
-assert.deepEqual(plain(await Live.readAdminLivePeople(env, people, {aliases: true, runId: 'run1'})).items, livePeople.items);
+assert.deepEqual(plain(await Live.readAdminLivePeople(env, people, {aliases: true})).items, livePeople.items);
 const PERSON_QUEUES = ['localization-missing', 'localization-provisional', 'localization-conflict', 'external-id-conflict'];
 const todayIds = today.people.map(item => 'person:' + item.roleId).sort();
 // EVERY INTENDED DIFFERENCE of the programme People: canonical credits as they are now, one row per Person.
@@ -229,40 +229,33 @@ assert.deepEqual({lost: todayIds.filter(id => !people.includes(id)), gained: peo
 const same = todayIds.filter(id => people.includes(id));
 const shared = (records, key) => records.filter(item => same.includes(key(item)));
 assert.deepEqual(difference(PERSON_QUEUES, shared(today.people, item => 'person:' + item.roleId), shared(livePeople.items, item => item.personId), {before: item => 'person:' + item.roleId, after: item => item.personId}, 'person'), {
-  // A conflict only the programme copy holds (D) is gone; two automatic names of one tier (N) do not enter.
-  'localization-conflict': {lost: [D], gained: []},
+  // A name only the programme copy holds (P) is no name (ADR 0273 amendment 9).
+  'localization-missing': {lost: [], gained: [P]},
+  'localization-provisional': {lost: [P], gained: []},
+  // A conflict only the programme copy holds (D) is gone, as is the owner's displacement of a name only that copy held (EXTRA[1]); two automatic names of one tier (N) do not enter.
+  'localization-conflict': {lost: [D, EXTRA[1]].sort(), gained: []},
   // The key-conflict rule of the canonical Person card.
   'external-id-conflict': {lost: [], gained: [B]},
 });
 const liveOf = id => livePeople.items.find(item => item.personId === id), todayOf = id => today.people.find(item => 'person:' + item.roleId === id);
-for (const id of same) assert.deepEqual([liveOf(id).preferred, liveOf(id).localization.status], [todayOf(id).preferred, todayOf(id).localization.status], 'preferred name and status as today: ' + id);
+for (const id of same.filter(id => id !== P)) assert.deepEqual([liveOf(id).preferred, liveOf(id).localization.status], [todayOf(id).preferred, todayOf(id).localization.status], 'preferred name and status as today: ' + id);
 // The displaced name of an owner-reviewed Person stays a conflict and stays searchable.
-for (const [id, displaced] of [[EXTRA[0], 'Экстра Словарная'], [EXTRA[1], 'Экстра Из Программы']]) {
+for (const [id, displaced] of [[EXTRA[0], 'Экстра Словарная']]) {
   assert.deepEqual(liveOf(id).localizationConflicts.map(item => [item.value, item.reason, item.origin]), [[displaced, 'owner_kept', 'review']]);
   assert.ok(liveOf(id).aliases.some(alias => alias.value === displaced), 'searchable by ' + displaced);
   assert.ok(AdminQuery.personQueueCounts([todayOf(id)])['localization-conflict'] === 1 && todayOf(id).aliases.some(alias => alias.value === displaced), 'as today');
 }
-assert.deepEqual([record('cached').localizationConflicts, record('fresh').localizationConflicts, record('fresh').todayConflict], [[], [], false]);
-assert.deepEqual([liveOf(H).localization.status, liveOf(P).preferred, liveOf(P).localization.status, liveOf(D).preferred], ['missing', 'Прог Из Программы', 'provisional', null]);
+assert.deepEqual([record('cached').localizationConflicts, record('fresh').localizationConflicts], [[], []]);
+assert.deepEqual([liveOf(H).localization.status, liveOf(P).preferred, liveOf(P).localization.status, liveOf(D).preferred], ['missing', null, 'missing', null]);
 assert.deepEqual([liveOf(EXTRA[3]).preferred, liveOf(EXTRA[3]).localization.status], ['Экстра Черновая', 'provisional'], 'an accepted AI name stays provisional');
 
-// ---- search inputs: everything today's queue search reads is in the live record ----
+// ---- search inputs: what only the programme copy held is no longer searched (ADR 0273 amendment 9) ----
 const fold = value => String(value ?? '').toLocaleLowerCase('und').trim();
 const inputs = item => [item.preferred, item.originalTitle, item.epgTitle, item.original, ...(item.aliases || []).map(alias => alias.value), ...(item.externalIds || []).map(external => external.value)].filter(Boolean).map(fold);
 const gaps = (before, after, key) => Object.fromEntries(before.map(item => { const found = after.find(other => key.after(other) === key.before(item)); return found ? [key.before(item), inputs(item).filter(value => !inputs(found).includes(value))] : null; }).filter(entry => entry && entry[1].length));
-// No gap over the programme members: with the run's copy every input is kept. (All-catalogue records have no copy inputs.)
-assert.deepEqual(gaps(today.films, live.items, {before: item => item.storedId, after: item => item.storedId}), {});
-assert.deepEqual(gaps(today.people, livePeople.items, {before: item => 'person:' + item.roleId, after: item => item.personId}), {});
-
-// ---- the live conflict queue adds nothing over today (held and automatic values stay out) ----
-assert.deepEqual(plain(await Live.countAdminLiveConflictAdditions(env)), {
-  films: {population: 13, today: 2, live: 1, added: 0, addedOnlyByHeld: 0},
-  people: {population: 18, today: 4, live: 3, added: 0, addedOnlyByHeld: 0},
-});
-// The operator script runs the reader as a module, outside the bundle: the same counts through its read-only guard.
-const operator = await import('../scripts/admin-live-conflict-count.mjs');
-const offline = await import('../src/admin-live-reader.js');
-assert.deepEqual(await offline.countAdminLiveConflictAdditions(operator.readOnly(env)), plain(await Live.countAdminLiveConflictAdditions(env)));
+const filmGaps = gaps(today.films, live.items, {before: item => item.storedId, after: item => item.storedId});
+assert.deepEqual(filmGaps, {dual: ['71'], heat: ['heat epg', 'heat epg', 'heat alias'], verified: ['проверено']}, 'the programme TMDB id of an unmapped member, the EPG title, its aliases and a title only the copy held');
+assert.deepEqual(gaps(today.people, livePeople.items, {before: item => 'person:' + item.roleId, after: item => item.personId}), {[EXTRA[1]]: ['экстра из программы'], [P]: ['прог из программы']});
 
 // ---- the batched name-fact reader: the statement count does not depend on the number of Persons ----
 const bulk = Array.from({length: 500}, (_, i) => ['person:tmdb_actor/' + (1000 + i), 'Bulk ' + i]);
@@ -308,7 +301,6 @@ exec(file, "UPDATE owner_review_authority SET mode='r2' WHERE id=1;");
 const unreviewed = plain(await Live.readAdminLiveProgramme(env, {kind: 'film'}));
 assert.deepEqual(Object.keys(unreviewed.unavailable).sort(), ['localization-conflict', 'localization-missing', 'localization-provisional']);
 assert.ok(unreviewed.items.every(item => item.localization === undefined));
-await rejects(Live.countAdminLiveConflictAdditions(env), 'owner_review_unavailable');
 assert.deepEqual(Object.keys(plain(await Live.readAdminLivePeople(env, [A])).unavailable).sort(), ['localization-conflict', 'localization-missing', 'localization-provisional']);
 exec(file, "UPDATE owner_review_authority SET mode='d1' WHERE id=1;");
 exec(file, "UPDATE canonical_person_authority SET mode='legacy',generation=2 WHERE id=1;");

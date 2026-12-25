@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import {webcrypto} from 'node:crypto';
 import {createHttpD1Env} from './events-d1-http-env.mjs';
-import {readOnly} from './admin-live-conflict-count.mjs';
+import {readOnly} from './admin-live-read-only.mjs';
 
 // No R2 is read: every object is absent, and the profile (whose body lives in R2) is replaced by one SYNTHETIC object for both builds, so that the fingerprint and prediction dimensions are derived and can be
 // compared. Their verdicts are therefore not production verdicts: only the difference between the two builds means anything.

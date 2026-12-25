@@ -2603,6 +2603,10 @@ export const FILES={
   "suite": "core",
   "note": "AIR-982 S5: the Admin Person UI (search/browse, typed states, Person card, filmography) driven over the real S4 routes and fixture DB; read-only, GET-only, no snapshot."
  },
+ "admin-name-dead-end.mjs": {
+  "suite": "core",
+  "note": "AIR-1151: the dead-end People list of the built Worker over the real migration chain (who is listed, keyset walk, zero writes, no programme document, no statement scans a table)."
+ },
  "admin-person-missing-names.mjs": {
   "suite": "core",
   "note": "AIR-1112: the «Нет имени по-русски» list of «Люди» (queue pages, Latin name, three films, one-press save, refused and unknown outcomes) over a stubbed fetch."

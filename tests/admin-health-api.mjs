@@ -75,7 +75,7 @@ const liveFilm=item=>({id:'film:'+item.id,storedId:item.id,filmId:'film:'+item.i
  ...(item.metadataAt?{stored:{peopleVersion:item.peopleVersion??null,synopsisPresent:!!item.synopsis,creditsPresent:item.peopleVersion===1,genres:item.genres}}:{})});
 let liveFailure=null,liveUnavailable={};
 context.AdminLiveReader={readAdminLiveProgramme:async(readEnv,options)=>{
- assert.equal(JSON.stringify(options),JSON.stringify({kind:'film',programmeInputs:false,health:true}));
+ assert.equal(JSON.stringify(options),JSON.stringify({kind:'film',health:true}));
  if(liveFailure)throw Object.assign(new Error(liveFailure),{code:liveFailure});
  const pointer=records.get(POINTER);
  if(!pointer)throw Object.assign(new Error('programme_unavailable'),{code:'programme_unavailable'});

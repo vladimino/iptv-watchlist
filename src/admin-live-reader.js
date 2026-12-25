@@ -14,7 +14,7 @@ import {PersonSearchIndex,readyVerdict,READY_SQL,NO_SUCH_SCHEMA} from './person-
 import {openPersonGate} from './canonical-person-reader.js';
 import {canonicalCreditName,dictionaryNameStatus} from './domain/canonical-person-read-model.js';
 import {declaredLanguage} from './localization-resolution.js';
-import {currentGeneration,readDocument,readMembers} from './published-epg.js';
+import {currentGeneration,readMembers} from './published-epg.js';
 import {loadSnapshotReviews,ownerText} from './owner-review-d1.js';
 
 export const ADMIN_LIVE_BATCH=500;
@@ -85,7 +85,7 @@ async function mapKeys(db,keys){
 }
 const page=(rows,limit,keyOf)=>({items:rows.slice(0,limit),next:rows.length>limit?keyOf(rows[limit-1]):null});
 
-// ---- the two inputs of today's queues that are not canonical facts (read once, under the caller's gate) ----
+// ---- the one input of the queues that is not a canonical fact (read once, under the caller's gate) ----
 
 // The owner-review document through its own reader. Unreadable or not D1-authoritative: the localization queues are unavailable, because today's meaning includes it.
 async function reviewsOf(env){
@@ -95,35 +95,8 @@ async function reviewsOf(env){
   return {films:answer.body?.films||{},people:answer.body?.people||{}};
  }catch(error){return {reason:error?.code||'owner_review_unavailable'};}
 }
+// The published programme document is never read here (owner decision of 2026-12-25, ADR 0273 amendment 9): membership of the run is all Admin takes from the publication.
 const text=value=>(typeof value==='string'&&value?value:null);
-// What today's view takes from the published programme document of a run and no owning fact holds: search inputs (EPG title, title aliases, programme names), a programme name that stands in for a missing
-// accepted name, and the conflicts stored in that copy (used only to count what the live rules add). Nothing else is read from it: no fact, no membership.
-async function programmeCopy(env,runId){
- const body=await readDocument(env,runId,'programme');
- if(!body)throw failed('programme_unavailable');
- const films=new Map(),people=new Map();
- const person=item=>{
-  if(!text(item?.id))return;
-  const key='person:'+item.id.replace(/^person:/,''),entry=people.get(key)||{name:null,original:null,conflicted:false};
-  entry.original=entry.original||text(item.original);
-  if(!entry.name&&text(item.name)&&item.name!==item.original)entry.name=item.name;
-  entry.conflicted=entry.conflicted||(Array.isArray(item.nameConflicts)&&item.nameConflicts.length>0);
-  people.set(key,entry);
- };
- for(const film of Array.isArray(body.films)?body.films:[]){
-  for(const item of [...(film?.directors||[]),...(film?.actors||[])])person(item);
-  if(film?.id==null)continue;
-  const title=text(film.title);
-  films.set(String(film.id),{
-   epgTitle:title&&title!==film.original&&title!==film.titleRu?title:null,
-   original:text(film.original),tmdbId:film.tmdbId==null||film.tmdbId===''?null:String(film.tmdbId),
-   aliases:[text(film.titleRu),...(Array.isArray(film.aliases)?film.aliases:[]).map(item=>text(item)||text(item?.value))].filter(Boolean),
-   conflicts:Array.isArray(film.titleConflicts)?film.titleConflicts:[],
-  });
- }
- for(const item of [...(body.people?.directors||[]),...(body.people?.actors||[])])person(item);
- return {films,people};
-}
 const conflictItems=(list,origin)=>(Array.isArray(list)?list:[]).filter(item=>item&&typeof item==='object').map(item=>({value:item.value??null,source:item.source??null,reason:item.reason??null,origin}));
 function mergeConflicts(...lists){
  const out=new Map();
@@ -209,7 +182,7 @@ export async function readAdminLiveUntitled(env,{after=null,limit,readAt=new Dat
  for(const batch of slices(keys))for(const id of mappedFilms(await mapKeys(db,batch)))programme.add(id);
  const ordered=(await read(db,UNTITLED_SQL,[])).map(row=>[programme.has(row.id)?0:flag(row.mine)?1:2,Number(row.found),Number(row.year),row.id]).sort(untitledOrder);
  const rest=from===null?ordered:ordered.filter(item=>untitledOrder(item,from)>0),page=rest.slice(0,limit);
- const answer=await filmRecords(env,gate,page.map(item=>({key:item[3],filmId:item[3],mapping:'mapped'})),reviews,null);
+ const answer=await filmRecords(env,gate,page.map(item=>({key:item[3],filmId:item[3],mapping:'mapped'})),reviews);
  await filmStill(env,gate);
  return {...answer,next:rest.length>page.length?JSON.stringify(page[page.length-1]):null,examined:page.length,readAt};
 }
@@ -238,17 +211,16 @@ function titleFields(title,stored){
 }
 // The facts of up to ADMIN_LIVE_BATCH population items. `members` are Film items of readAdminLivePopulation, or {key, filmId} pairs. -> {items, unavailable, readAt}
 // An unmapped member carries identity `unresolved` and nothing else: it was not evaluated for any other predicate. A Film id with no row is {state:'not_found'}; a retired one {state:'redirected'}.
-// Pass the `runId` of a programme page to get today's programme inputs (search fields); all-catalogue records have none.
-export async function readAdminLiveFilms(env,members,{runId=null,readAt=new Date().toISOString()}={}){
+export async function readAdminLiveFilms(env,members,{readAt=new Date().toISOString()}={}){
  if(!Array.isArray(members)||members.length>ADMIN_LIVE_BATCH||members.some(item=>typeof item?.key!=='string'||(item.filmId!==null&&typeof item.filmId!=='string')))throw failed('admin_live_invalid');
- const gate=await filmGate(env),reviews=await reviewsOf(env),copy=runId?await programmeCopy(env,runId):null;
- const answer=await filmRecords(env,gate,members,reviews,copy);
+ const gate=await filmGate(env),reviews=await reviewsOf(env);
+ const answer=await filmRecords(env,gate,members,reviews);
  await filmStill(env,gate);
  return {...answer,readAt};
 }
 // The extra columns of one Film the data health model reads (AIR-1028), asked only by Health: what the metadata row holds, never its age, because D1 keeps no fetch time.
 const HEALTH_COLUMNS=",m.people_version AS people_version,COALESCE(m.synopsis,'')<>'' AS has_synopsis,m.genres_json AS genres_json,EXISTS (SELECT 1 FROM film_person_credit_record k WHERE k.film_id=f.id) AS has_credits";
-async function filmRecords(env,gate,members,reviews,copy,health=false){
+async function filmRecords(env,gate,members,reviews,health=false){
  const db=database(env),unavailable={};
  if(reviews.reason)for(const code of LOCALIZATION_QUEUES)unavailable[code]=reviews.reason;
  const requested=[...new Set(members.map(item=>item.filmId).filter(Boolean))],bound=[json(requested)];
@@ -268,11 +240,10 @@ async function filmRecords(env,gate,members,reviews,copy,health=false){
   for(const code of LOCALIZATION_QUEUES)unavailable[code]=error?.code||'canonical_read_unavailable';
  }
  const items=members.map(({key,filmId,mapping})=>{
-  const copied=copy?.films.get(key);
   if(filmId===null){
-   // No Film to judge: the row keeps what today's search finds it by.
-   const tmdb=/^tmdb_(\d+)$/.exec(key)?.[1]??copied?.tmdbId??null;
-   return {id:'member:'+key,storedId:key,filmId:null,mapping:mapping||'no_film',identity:{status:'unresolved'},preferred:null,originalTitle:copied?.original??null,epgTitle:copied?.epgTitle??null,externalIds:[...(key.startsWith('tmdb_')?[]:[{scheme:'letterboxd',value:key}]),...(tmdb?[{scheme:'tmdb',value:tmdb}]:[])],aliases:aliasItems(copied?.aliases||[])};
+   // No Film to judge: the row keeps only what its stored key says.
+   const tmdb=/^tmdb_(\d+)$/.exec(key)?.[1]??null;
+   return {id:'member:'+key,storedId:key,filmId:null,mapping:mapping||'no_film',identity:{status:'unresolved'},preferred:null,originalTitle:null,externalIds:[...(key.startsWith('tmdb_')?[]:[{scheme:'letterboxd',value:key}]),...(tmdb?[{scheme:'tmdb',value:tmdb}]:[])],aliases:[]};
   }
   if(redirects.has(filmId))return {id:filmId,storedId:key,filmId,state:'redirected',to:redirects.get(filmId)};
   const row=films.get(filmId);
@@ -285,20 +256,19 @@ async function filmRecords(env,gate,members,reviews,copy,health=false){
   const reviewKeys=[key,...externalIds.filter(item=>item.trusted&&!item.conflicting).map(item=>item.scheme==='letterboxd'?item.value:item.scheme==='tmdb'?'tmdb_'+item.value:null)];
   const entry=reviews.films?.[reviewKeys.find(item=>item&&reviews.films?.[item])]||null;
   const owner=ownerText(entry);
-  // Today's Film overlay: an entry is applied only with an owner title, aliases or title reviews, and then its conflicts REPLACE the programme copy's ones.
+  // Today's Film overlay: an entry is applied only with an owner title, aliases or title reviews, and then its conflicts REPLACE the list it was given.
   const overlaid=list=>conflictItems(adminApplyOwnerFilm({aliases:[],localizationConflicts:list},entry).localizationConflicts,'review');
   const conflicts=mergeConflicts(named.localizationConflicts,overlaid([]));
   const record={
    id:filmId,storedId:key,filmId,mapping:'mapped',
-   originalTitle:row.original_title??null,epgTitle:copied?.epgTitle??null,preferred:owner??named.title.value??null,year:row.year??null,
-   externalIds,aliases:aliasItems([...(aliases.get(filmId)||[]).map(item=>item.value),...(copied?.aliases||[]),...(Array.isArray(entry?.aliases)?entry.aliases.map(item=>text(item)||text(item?.value)):[])]),
+   originalTitle:row.original_title??null,preferred:owner??named.title.value??null,year:row.year??null,
+   externalIds,aliases:aliasItems([...(aliases.get(filmId)||[]).map(item=>item.value),...(Array.isArray(entry?.aliases)?entry.aliases.map(item=>text(item)||text(item?.value)):[])]),
    // A verified TV identity is a TMDB identity too: `tmdb` (movie) or `tmdb_tv`, never compared with each other.
    identity:{status:proven('letterboxd')&&(proven('tmdb')||proven('tmdb_tv'))?'resolved':'unresolved'},
    metadata:{status:flag(row.has_metadata)?'present':'missing',failed:states?state.some(item=>(item.part==='core'||item.part==='credits')&&item.status==='needs_attention'):null,enrichmentState:states?state.length>0:null},
    title:named.title,
   };
   if(titles&&!reviews.reason){record.localization=owner?{status:'reviewed',value:owner}:named.localization;record.localizationConflicts=conflicts;}
-  record.todayConflict=overlaid(copied?.conflicts||[]).length>0;
   if(health&&flag(row.has_metadata))record.stored={peopleVersion:row.people_version??null,synopsisPresent:flag(row.has_synopsis),creditsPresent:flag(row.has_credits),genres:parsed(row.genres_json)};
   return record;
  });
@@ -342,7 +312,7 @@ export async function readAdminLiveReview(env,{filmId=null,storedId=null}={}){
  }
  if(key===null||storedId!==null&&storedId!==key)return done({state:'not_member'});
  // No owner review here: the caller applies today's overlay, of the revision it will write against.
- const {items,unavailable}=await filmRecords(env,gate,[{key,filmId:target}],{films:{},people:{}},null);
+ const {items,unavailable}=await filmRecords(env,gate,[{key,filmId:target}],{films:{},people:{}});
  const unread=LOCALIZATION_QUEUES.map(code=>unavailable[code]).find(Boolean);
  if(unread)throw failed(unread);
  if(items[0].state)return done({state:'not_member'});
@@ -402,21 +372,21 @@ async function nameFacts(env,list,{aliases=false,names:wantNames=true,keys:wantK
  return {items,unavailable};
 }
 
-// The Person records of the queue library over the facts above. -> {items, unavailable, readAt}. Pass the `runId` of a programme page to get today's programme inputs.
-export async function readAdminLivePeople(env,ids,{aliases=false,runId=null,readAt=new Date().toISOString()}={}){
- const list=idList(ids),held=await personGate(env),gate=await filmGate(env),reviews=await reviewsOf(env),copy=runId?await programmeCopy(env,runId):null;
- const answer=await personRecords(env,list,{aliases},reviews,copy,readAt);
+// The Person records of the queue library over the facts above. -> {items, unavailable, readAt}
+export async function readAdminLivePeople(env,ids,{aliases=false,readAt=new Date().toISOString()}={}){
+ const list=idList(ids),held=await personGate(env),gate=await filmGate(env),reviews=await reviewsOf(env);
+ const answer=await personRecords(env,list,{aliases},reviews,readAt);
  await filmStill(env,gate);
  await personStill(held);
  return {...answer,readAt};
 }
-// Today's Person overlay of one owner-review entry over the live name (accepted, else the programme stand-in): the stored conflicts plus the `owner_kept` one for a name the owner's reviewed name displaced.
-function reviewedSubject(personId,{name,original,programmeName},entry,at){
+// Today's Person overlay of one owner-review entry over the live accepted name: the stored conflicts plus the `owner_kept` one for a name the owner's reviewed name displaced.
+function reviewedSubject(personId,{name,original},entry,at){
  const stored=name?.accepted!=null&&dictionaryNameStatus(name.status)==='reviewed'?{status:'reviewed',value:name.accepted,authority:name.status==='owner'?'owner':null}:null;
- const view=personView({roleId:personId.slice(7),original,cacheName:stored?null:name?.accepted??programmeName,storedReviewed:stored,now:at});
+ const view=personView({roleId:personId.slice(7),original,cacheName:stored?null:name?.accepted??null,storedReviewed:stored,now:at});
  return adminPersonSubject(view,entry,at);
 }
-async function personRecords(env,list,{aliases:wantAliases=false,names=true,keys=true,reviewedOriginals=false}={},reviews,copy,readAt){
+async function personRecords(env,list,{aliases:wantAliases=false,names=true,keys=true,reviewedOriginals=false}={},reviews,readAt){
  const originalFor=reviewedOriginals?ids=>ids.some(id=>reviews.people?.[id]):null;
  const facts=await nameFacts(env,list,{aliases:wantAliases,names,keys,originalFor}),unavailable={...facts.unavailable};
  if(reviews.reason)for(const code of LOCALIZATION_QUEUES)unavailable[code]=reviews.reason;
@@ -424,27 +394,25 @@ async function personRecords(env,list,{aliases:wantAliases=false,names=true,keys
   const base={id:personId,personId};
   if(person.state!=='found')return {...base,...person};
   const {name,externalIds,recordIds}=person;
-  // The programme copy and the owner reviews are keyed by role: any record of the Person may be the one they name.
+  // The owner reviews are keyed by role: any record of the Person may be the one they name.
   const own=[...new Set([personId,...recordIds])];
-  const copied=own.map(id=>copy?.people.get(id)).filter(Boolean),entry=reviews.people?.[own.find(id=>reviews.people?.[id])]||null;
+  const entry=reviews.people?.[own.find(id=>reviews.people?.[id])]||null;
   // A name saved on the Person card (canonical owner fact) is the latest owner choice: the snapshot review form is retired in canonical mode, so a stored entry's name is older.
-  const carded=name?.status==='owner',owner=carded?null:ownerText(entry),programmeName=copied.map(item=>item.name).find(Boolean)??null;
+  const carded=name?.status==='owner',owner=carded?null:ownerText(entry);
   const accepted=owner??name?.accepted??null;
-  const preferred=accepted??programmeName;
-  const status=owner?'reviewed':name?.accepted!=null?dictionaryNameStatus(name.status):programmeName?'provisional':'missing';
-  const original=copied.map(item=>item.original).find(Boolean)??name?.original??null;
-  const subject=entry?reviewedSubject(personId,{name,original,programmeName},carded?{...entry,localization:null}:entry,readAt):null;
+  const status=owner?'reviewed':name?.accepted!=null?dictionaryNameStatus(name.status):'missing';
+  const original=name?.original??null;
+  const subject=entry?reviewedSubject(personId,{name,original},carded?{...entry,localization:null}:entry,readAt):null;
   const reviewed=conflictItems(subject?.localizationConflicts,'review');
   const record={
-   ...base,preferred:preferred??null,original:name?.original??copied.map(item=>item.original).find(Boolean)??null,
+   ...base,preferred:accepted,original,
    name:name?{state:accepted===null?'absent':'value',value:accepted,tier:owner?'owner':name.status}:{state:'unavailable',value:null},
-   aliases:aliasItems([...(person.aliases||[]),...copied.flatMap(item=>[item.original,item.name]),...(subject?.aliases||[]).map(item=>item.value),...(Array.isArray(entry?.aliases)?entry.aliases.map(item=>text(item)||text(item?.value)):[])]),
+   aliases:aliasItems([...(person.aliases||[]),...(subject?.aliases||[]).map(item=>item.value),...(Array.isArray(entry?.aliases)?entry.aliases.map(item=>text(item)||text(item?.value)):[])]),
    // The key-conflict rule of the canonical Person card: a rejected assertion, or a key held by another or by several People. The role ids are today's search keys. Unreadable key holders are null, never "none".
    externalIds:externalIds?[...externalIds.map(item=>({scheme:item.scheme,value:item.value,holder:item.holder,conflicting:item.holder==='other'||item.holder==='ambiguous'||item.assertions.some(assertion=>assertion.conflicting)})),...recordIds.map(id=>({scheme:'letterboxd-role',value:id.slice(7),conflicting:false}))]:null,
    identity:{status:'resolved'},
-   todayConflict:copied.some(item=>item.conflicted)||reviewed.length>0,
   };
-  if(name&&!reviews.reason){record.localization={status,value:preferred??null};record.localizationConflicts=mergeConflicts(name.status==='owner'?conflictItems(name.conflicts,'canonical'):[],reviewed);}
+  if(name&&!reviews.reason){record.localization={status,value:accepted};record.localizationConflicts=mergeConflicts(name.status==='owner'?conflictItems(name.conflicts,'canonical'):[],reviewed);}
   return record;
  });
  return {items,unavailable};
@@ -465,17 +433,16 @@ export function adminLiveProgrammeSource(env){
  };
  return ()=>pending??=load();
 }
-// Every programme record of one kind: the gates, the membership, the owner reviews and the programme copy are read ONCE, then the facts in batches. -> {kind, runId, readAt, items, unavailable}
+// Every programme record of one kind: the gates, the membership and the owner reviews are read ONCE, then the facts in batches. -> {kind, runId, readAt, items, unavailable}
 // `counting:true` reads a Person's original name only where an owner review needs it: enough for the queue predicates, not for a row on screen.
-// `programmeInputs:false` leaves the programme document unread: its records carry no search inputs, programme stand-ins or `todayConflict` of the copy. Enough for counting queues.
 // `health:true` (Film records only, AIR-1028) adds `stored` to a record with a metadata row and `publishedAt` of the run to the answer.
-export async function readAdminLiveProgramme(env,{kind,aliases=false,programmeInputs=true,health=false,counting=false,source=adminLiveProgrammeSource(env),readAt=new Date().toISOString()}={}){
+export async function readAdminLiveProgramme(env,{kind,aliases=false,health=false,counting=false,source=adminLiveProgrammeSource(env),readAt=new Date().toISOString()}={}){
  if(kind!=='film'&&kind!=='person')throw failed('admin_live_invalid');
  const held=kind==='person'?await personGate(env):null,gate=await filmGate(env),db=database(env);
- const {runId,members,reviews}=await source(),copy=programmeInputs?await programmeCopy(env,runId):null;
+ const {runId,members,reviews}=await source();
  const batches=kind==='film'?slices(members):slices(await holdersOf(db,mappedFilms(members)));
  // The batches are independent point reads of one population: asked together, merged in order (AIR-1037).
- const answers=await Promise.all(batches.map(batch=>kind==='film'?filmRecords(env,gate,batch,reviews,copy,health):personRecords(env,batch,{aliases,reviewedOriginals:counting},reviews,copy,readAt)));
+ const answers=await Promise.all(batches.map(batch=>kind==='film'?filmRecords(env,gate,batch,reviews,health):personRecords(env,batch,{aliases,reviewedOriginals:counting},reviews,readAt)));
  const items=answers.flatMap(answer=>answer.items),unavailable=Object.assign({},...answers.map(answer=>answer.unavailable));
  const published=health?(await read(db,'SELECT g.published_at AS published_at FROM published_epg_generation g WHERE g.programme_run_id=?',[runId]))[0]?.published_at??null:undefined;
  await filmStill(env,gate);
@@ -536,13 +503,12 @@ export async function readAdminLivePersonQueue(env,{queue,population='programme'
  }
  const batch=rest.slice(0,size);
  const byKeys=queue==='external-id-conflict',reviews=await reviewsOf(env);
- const copy=!all&&(!byKeys||query!==null)?await programmeCopy(env,runId):null;
- const judged=await personRecords(env,batch,{names:!byKeys,keys:byKeys,reviewedOriginals:true},reviews,copy,readAt);
+ const judged=await personRecords(env,batch,{names:!byKeys,keys:byKeys,reviewedOriginals:true},reviews,readAt);
  let items=[];
  if(!judged.unavailable[queue]){
   const chosen=matches(judged.items,null).map(item=>item.id),wanted=query===null?chosen.slice(0,limit):chosen;
   if(wanted.length){
-   const whole=await personRecords(env,wanted,{aliases:query!==null},reviews,copy,readAt);
+   const whole=await personRecords(env,wanted,{aliases:query!==null},reviews,readAt);
    items=matches(whole.items,query);
   }
   judged.more=query===null&&chosen.length>limit;
@@ -553,18 +519,6 @@ export async function readAdminLivePersonQueue(env,{queue,population='programme'
  // A page cut at the limit counts the People up to its cursor only: the next page examines the rest.
  const examined=judged.more||items.length>limit?batch.indexOf(next)+1:batch.length;
  return {runId,readAt,total:holders?holders.length:null,examined,items:items.slice(0,limit),next,unavailable:judged.unavailable};
-}
-
-// What the live `localization-conflict` queue holds that today's does not, over the programme: the numbers the owner decides on before S2. Read-only. -> {films, people}, each {today, live, added, addedOnlyByHeld}
-export async function countAdminLiveConflictAdditions(env){
- const out={};
- for(const [kind,label] of [['film','films'],['person','people']]){
-  const {items,unavailable}=await readAdminLiveProgramme(env,{kind});
-  if(unavailable['localization-conflict'])throw failed(unavailable['localization-conflict']);
-  const live=items.filter(item=>item.localizationConflicts?.length),added=live.filter(item=>!item.todayConflict);
-  out[label]={population:items.length,today:items.filter(item=>item.todayConflict).length,live:live.length,added:added.length,addedOnlyByHeld:added.filter(item=>item.localizationConflicts.every(conflict=>conflict.origin==='held')).length};
- }
- return out;
 }
 
 // ---- duplicate candidates (AIR-1113, ADR 0296 decision 5) ----
