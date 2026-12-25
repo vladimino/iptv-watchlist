@@ -1,5 +1,5 @@
 // AIR-982 S6b-2: the owner MERGE and UNDO UI. The REAL markup (src/admin/person-merge-view.js, src/admin/person-view.js) and the REAL controller (src/admin/person-merge-client.js) driven over the REAL Admin write route, the real orchestration and the real
-// writers on scratch SQLite through a string-backed slot. Proves: the card carries the merge block on the canonical found card only; the pick button of the search results; every state is its own visible state (ledger, preview with the exact effects,
+// writers on scratch SQLite through a string-backed slot. Proves: the card carries the merge block on the canonical found card only; the search of the second Person inside the card; every state is its own visible state (ledger, preview with the exact effects,
 // confirm step, applied, replayed, typed refusal, every one of the 12 undo_not_exact blockers, partial-failure progress with a retry of the SAME confirmation, unit bound, stale); nothing is POSTed to the confirm route before the owner presses it; every
 // server value is escaped; no storage, no provider. MERGEUI_SOURCE_* points a source at a mutant (tests/admin-person-merge-mutation.mjs).
 import assert from 'node:assert/strict';
@@ -18,13 +18,14 @@ const sources = ['src/admin/client.js', 'src/admin/person-name-client.js', 'src/
 void srcOf;
 const escapeSource = fs.readFileSync('public/admin.js', 'utf8').match(/function adminEscape\(value\) \{[\s\S]*?\n\}/)[0];
 const ctx = vm.createContext({console, URL, URLSearchParams, Promise, JSON, Object, Array, Number, String, Map, Set, encodeURIComponent, setTimeout, clearTimeout, AbortController});
-vm.runInContext(escapeSource + '\nfunction adminUrl(state){return "/admin?id="+encodeURIComponent(state.id||"");}\n' + sources + '\nglobalThis.api={adminPersonMergeEditor,adminPersonMergeMount,adminPersonDetailPanel,adminMergePickButton,adminPersonHit,adminMergeRefusalText,adminMergeBlockers,ADMIN_MERGE_BLOCKER_TEXT,ADMIN_MERGE_REFUSAL_TEXT,ADMIN_MERGE_RESULT_TEXT};', ctx);
+vm.runInContext(escapeSource + '\nfunction adminUrl(state){return "/admin?id="+encodeURIComponent(state.id||"");}\n' + sources + '\nglobalThis.api={adminPersonMergeEditor,adminPersonMergeMount,adminPersonDetailPanel,adminPersonHit,adminMergeRefusalText,adminMergeBlockers,ADMIN_MERGE_BLOCKER_TEXT,ADMIN_MERGE_REFUSAL_TEXT,ADMIN_MERGE_RESULT_TEXT};', ctx);
 const api = ctx.api;
 
 // the controller's fetch: the S4 detail GET of the partner is served by the real detail route, the POSTs by the real write route
 const gets = [];
 const fetch = async (path, init = {}) => {
   const url = new URL(String(path), 'https://admin.test');
+  if (url.pathname === '/api/admin/person-search') return {ok: true, status: 200, json: async () => ({contract: 'person-search/1', items: [A1, B1].map(personId => ({personId, name: 'Ann', roles: ['actor']})), next: null})};
   const films = url.pathname.match(/^\/api\/admin\/person-id\/(.+)\/filmography$/);
   if (films) { const body = await personFilmographyResponse(h.env, films[1], url.searchParams); return {ok: true, status: 200, json: async () => body}; }
   const m = url.pathname.match(/^\/api\/admin\/person-id\/(.+)$/);
@@ -32,22 +33,20 @@ const fetch = async (path, init = {}) => {
   return h.fetch(path, init);
 };
 let reloads = 0;
-function slotFor(person, {initial = null, pick = null} = {}) {
-  let html = api.adminPersonMergeEditor(person, undefined, {pick});
+function slotFor(person, {initial = null} = {}) {
+  let html = api.adminPersonMergeEditor(person, undefined);
   const handlers = [];
-  const field = {value: ''};
   const host = {
     querySelector(selector) {
       if (selector === '[data-merge-editor]') return {get outerHTML() { return html; }, set outerHTML(value) { html = String(value); }};
-      if (selector === '[data-merge-partner]') return field;
       return null;
     },
     addEventListener(type, fn) { if (type === 'click') handlers.push(fn); },
   };
-  const state = {pick};
-  const mount = api.adminPersonMergeMount(host, person, {fetch, reload: async () => { reloads += 1; }, initial, pick: () => state.pick});
+  const mount = api.adminPersonMergeMount(host, person, {fetch, reload: async () => { reloads += 1; }, initial});
   const press = async attrs => { const el = {getAttribute: name => attrs[name] ?? null}; for (const fn of handlers) await fn({target: {closest: () => el}}); };
-  return {mount, press, field, state, get html() { return html; }};
+  const choose = partner => press({'data-merge-act': 'choose', 'data-merge-partner': partner});
+  return {mount, press, choose, get html() { return html; }};
 }
 const settle = () => new Promise(resolve => setTimeout(resolve, 20));
 const posts = type => h.log.requests.filter(([method, , body]) => method === 'POST' && body && body[type] !== undefined);
@@ -60,18 +59,14 @@ assert.equal(detail.verdict, 'found');
 {
   const card = api.adminPersonDetailPanel({detail, films: [], shown: 0, next: null}, {kind: 'person', id: A1});
   assert.match(card, /data-merge-editor/);
-  assert.doesNotMatch(card, /data-merge-act="merge-typed"|data-merge-partner/, 'no field asks the owner for an id');
-  assert.match(card, /Выбрать для слияния/);
+  assert.match(card, /Это дубль\? Объединить с…/);
+  assert.doesNotMatch(card, /data-merge-query|data-merge-pick|<form|method=/i, 'the search of the second Person opens on the link only');
   assert.match(card, /data-merge-ledger="loading"/);
-  assert.doesNotMatch(card, /<form|method=/i);
   for (const [name, mutated] of [['redirected', {...detail, verdict: 'redirected', redirectedFrom: 'person:old/1'}], ['legacy', {...detail, authority: {mode: 'legacy', generation: 1}}], ['no revision', {...detail, person: {...detail.person, revision: undefined}}]]) {
     assert.doesNotMatch(api.adminPersonDetailPanel({detail: mutated, films: [], shown: 0, next: null}, {kind: 'person', id: A1}), /data-merge-editor/, name + ': no merge block');
   }
   const hit = api.adminPersonHit({id: B1, name: 'Ann <b>X</b>', verdict: 'found', roles: [], canonicalPerson: true}, {kind: 'person', id: ''});
-  assert.match(hit, /data-merge-pick="person:actor\/ann-alpha"/);
-  assert.doesNotMatch(hit, /<b>X<\/b>/, 'the name is escaped in the pick attributes');
-  assert.match(api.adminMergePickButton({id: B1, name: 'x'}, {personId: B1}), /aria-pressed="true"/);
-  assert.doesNotMatch(api.adminPersonHit({id: null, verdict: 'absent', requested: 'x', canonicalPerson: true}, {kind: 'person'}), /data-merge-pick/, 'a typed verdict without a Person has no pick');
+  assert.doesNotMatch(hit, /<b>X<\/b>|<button/, 'a row is one escaped line with no button');
 }
 
 // 2. merge by typed id: preview writes nothing, the confirm step is explicit, applied, reload, ledger
@@ -80,19 +75,18 @@ assert.equal(detail.verdict, 'found');
   const ui = slotFor(detail.person);
   await settle();
   assert.match(ui.html, /data-merge-ledger="empty"/);
-  ui.field.value = B1;
-  await ui.press({'data-merge-act': 'merge-typed'});
+  await ui.choose(B1);
   assert.match(ui.html, /data-merge-state="preview"/);
-  assert.match(ui.html, /Останется: (?!person:)/);
-  assert.match(ui.html, /Слияние можно отменить/);
+  assert.match(ui.html, /Объединить (?!person:)[^?]+ и [^?]+\?/);
+  assert.match(ui.html, /эта карточка останется/);
+  assert.equal((ui.html.match(/class="pc-side"/g) || []).length, 2, 'photo and films of both People');
   assert.equal(posts('ownerConfirm').length, 0, 'nothing is confirmed by the preview');
   assert.equal(dbState(), before, 'the preview writes nothing');
-  assert.deepEqual(gets, [B1], 'the other Person is read through the detail route for its revision');
+  assert.deepEqual(gets, [B1, A1], 'the other Person is read through the detail route for its revision');
   await ui.press({'data-merge-act': 'cancel'});
   assert.doesNotMatch(ui.html, /data-merge-state="preview"/);
   assert.equal(posts('ownerConfirm').length, 0);
-  ui.field.value = B1;
-  await ui.press({'data-merge-act': 'merge-typed'});
+  await ui.choose(B1);
   const shown = ui.mount.state.preview;
   await ui.press({'data-merge-act': 'confirm'});
   assert.equal(posts('ownerConfirm').length, 1);
@@ -114,31 +108,27 @@ assert.equal(detail.verdict, 'found');
   assert.equal(rows(file, 'SELECT COUNT(*) n FROM person_redirect')[0].n, 0, 'the undo restored the ids');
 }
 
-// 3. pick from the search results, redirected / unavailable partner, self, stale
+// 3. the search of the second Person, redirected / unavailable partner, self, stale
 {
   const fresh = await read(A1);
-  const ui = slotFor(fresh.person, {pick: {personId: B1, name: 'Ann'}});
+  const ui = slotFor(fresh.person);
   await settle();
-  assert.match(ui.html, /data-merge-pick-row/);
-  await ui.press({'data-merge-act': 'merge-picked'});
-  assert.match(ui.html, /data-merge-state="preview"/);
-  assert.match(ui.html, /этот человек «[^»]+» \((фильмы: |фильмы не прочитаны)[^)]*\)/, 'two people of one name are told apart');
-  assert.match(ui.html, /выбранный в поиске «[^»]+» \(/);
-  ui.state.pick = {personId: C1, name: 'Other'};
-  ui.mount.paint();
-  assert.doesNotMatch(ui.html, /data-merge-state="preview"/, 'a changed pick drops the preview of the former one');
-  assert.equal(ui.mount.state.input, null);
-  ui.state.pick = null;
+  await ui.press({'data-merge-act': 'open'});
+  assert.match(ui.html, /data-merge-query/);
+  ui.mount.input({target: {closest: () => ({value: 'Ann'})}});
+  await ui.mount.search();
+  assert.equal(ui.mount.state.found.state, 'ready');
+  assert.ok(ui.mount.state.found.rows.length > 0 && ui.mount.state.found.rows.every(row => row.id !== A1), 'the Person itself is not offered');
+  await ui.press({'data-merge-act': 'close'});
+  assert.doesNotMatch(ui.html, /data-merge-query/);
   for (const [partner, code] of [['person:nobody/zzz', 'partner_unavailable'], [A1, 'person_owner_input_invalid']]) {
     const slot = slotFor(fresh.person);
-    slot.field.value = partner;
-    await slot.press({'data-merge-act': 'merge-typed'});
+    await slot.choose(partner);
     assert.match(slot.html, new RegExp('data-merge-code="' + code + '"'), partner);
   }
   // stale: the other Person moved between the preview and the confirm
   const slot = slotFor(fresh.person);
-  slot.field.value = B1;
-  await slot.press({'data-merge-act': 'merge-typed'});
+  await slot.choose(B1);
   exec(file, `UPDATE canonical_revision SET revision=revision+1 WHERE kind='person' AND id=${q(B1)};`);
   const before = dbState();
   await slot.press({'data-merge-act': 'confirm'});
@@ -153,34 +143,29 @@ assert.equal(detail.verdict, 'found');
   const fresh = await read(A1);
   const countBefore = posts('ownerPreview').length;
   const selfSlot = slotFor(fresh.person);
-  selfSlot.field.value = A1;
-  await selfSlot.press({'data-merge-act': 'merge-typed'});
+  await selfSlot.choose(A1);
   assert.equal(posts('ownerPreview').length, countBefore, 'a merge of a Person with itself asks the server for nothing');
   const real = fetch;
   const noRevision = async (path, init = {}) => { const m = String(path).match(/person-id\/(.+)$/); if (m && !init.method) { const body = await read(decodeURIComponent(m[1].split('?')[0])); return {ok: true, status: 200, json: async () => ({...body, person: {...body.person, revision: undefined}})}; } return real(path, init); };
   let html = api.adminPersonMergeEditor(fresh.person, undefined, {});
   const handlers = [];
-  const field = {value: B1};
-  const host = {querySelector: sel => (sel === '[data-merge-editor]' ? {get outerHTML() { return html; }, set outerHTML(v) { html = String(v); }} : sel === '[data-merge-partner]' ? field : null), addEventListener: (t, fn) => handlers.push(fn)};
+  const host = {querySelector: sel => (sel === '[data-merge-editor]' ? {get outerHTML() { return html; }, set outerHTML(v) { html = String(v); }} : null), addEventListener: (t, fn) => handlers.push(fn)};
   const mount = api.adminPersonMergeMount(host, fresh.person, {fetch: noRevision, reload: async () => {}, pick: () => null});
   await settle();
   const press = async attrs => { const el = {getAttribute: name => attrs[name] ?? null}; for (const fn of handlers) await fn({target: {closest: () => el}}); };
   const before = posts('ownerPreview').length;
-  await press({'data-merge-act': 'merge-typed'});
+  await press({'data-merge-act': 'choose', 'data-merge-partner': B1});
   assert.match(html, /data-merge-code="partner_unavailable"/, 'a partner without a revision is not previewed');
   assert.equal(posts('ownerPreview').length, before);
   // a refused preview leaves no preview to confirm
-  field.value = B1;
   const ok = slotFor(fresh.person);
-  ok.field.value = B1;
-  await ok.press({'data-merge-act': 'merge-typed'});
+  await ok.choose(B1);
   assert.ok(ok.mount.state.preview);
   exec(file, `UPDATE canonical_revision SET revision=revision+1 WHERE kind='person' AND id=${q(B1)};`);
   await ok.press({'data-merge-act': 'confirm'});
   assert.ok(ok.mount.state.preview, 'a refused confirmation keeps the preview and its digest for the owner to retry or cancel');
-  ok.field.value = B1;
-  exec(file, `UPDATE canonical_revision SET revision=revision+1 WHERE kind='person' AND id=${q(A1)};`);
-  await ok.press({'data-merge-act': 'merge-typed'});
+    exec(file, `UPDATE canonical_revision SET revision=revision+1 WHERE kind='person' AND id=${q(A1)};`);
+  await ok.choose(B1);
   assert.equal(ok.mount.state.preview, null, 'a refused preview leaves no preview to confirm');
   assert.equal(ok.mount.state.input, null);
   // a typed undo refusal reaches the markup through the real route: blockers travel
@@ -194,7 +179,20 @@ assert.equal(detail.verdict, 'found');
 // 3c. Russian plural of the undo preview
 {
   const text = count => api.adminPersonMergeEditor(detail.person, {phase: 'preview', ledger: {state: 'ready', items: []}, preview: {action: 'undo', effects: {restored: Array.from({length: count}, (_, i) => ({personId: 'p' + i}))}}}, {});
-  for (const [count, word] of [[2, 'человека'], [4, 'человека'], [5, 'человек'], [11, 'человек'], [12, 'человек'], [21, 'человек'], [22, 'человека']]) assert.match(text(count), new RegExp('Вернутся отдельно: ' + count + ' ' + word + '\\.'), String(count));
+  for (const [count, word] of [[2, 'человека'], [4, 'человека'], [5, 'человек'], [11, 'человек'], [12, 'человек'], [21, 'человек'], [22, 'человека']]) assert.match(text(count), new RegExp('Вернутся отдельно: ' + count + ' ' + word + '( с тем же именем[^<]*)?\\.'), String(count));
+}
+
+// 3d. who comes back, the date and time of a past merge, and the warning about other «same person» decisions
+{
+  const person = {personId: 'person:actor/kept', revision: 3, name: {value: 'Эбби Ли'}, aliases: [{value: 'Abbey Lee Kershaw', kind: 'name', recordId: 'person:director/abbey-lee'}]};
+  const undo = api.adminPersonMergeEditor(person, {phase: 'preview', ledger: {state: 'ready', items: [{mergeId: 'owner:a', at: '2026-11-03T09:05:00Z', recordIds: ['person:director/abbey-lee']}, {mergeId: 'owner:b', at: '2026-11-03T18:40:00Z', recordIds: ['person:actor/other']}]},
+    preview: {action: 'undo', effects: {restored: [{personId: 'x', recordIds: ['person:director/abbey-lee']}]}}});
+  assert.match(undo, /Вернутся отдельно: «Abbey Lee Kershaw» \(режиссёр\)\./);
+  assert.match(undo, /Объединено 03\.11\.2026,? 10:05: «Abbey Lee Kershaw»/);
+  assert.match(undo, /Объединено 03\.11\.2026,? 19:40: человек с тем же именем, что «Эбби Ли» \(актёр\)|Объединено 03\.11\.2026,? 19:40: человек с тем же именем, что «Эбби Ли»/);
+  const merge = foreignSame => api.adminPersonMergeEditor(person, {phase: 'preview', ledger: {state: 'ready', items: []}, sides: [], preview: {action: 'merge', effects: {foreignSame}}});
+  assert.match(merge([['a', 'b']]), /data-merge-foreign>Есть и другие решения/);
+  assert.doesNotMatch(merge([]), /data-merge-foreign/);
 }
 
 // 4. every typed refusal is a text; the 12 undo_not_exact blockers are each their own typed state; an unknown code is shown as the code
@@ -228,12 +226,11 @@ assert.equal(detail.verdict, 'found');
   const person = (await personDetailVerdict(hh.env, encodeURIComponent(A1))).person;
   let html = api.adminPersonMergeEditor(person, undefined, {});
   const handlers = [];
-  const field = {value: B1};
-  const host = {querySelector: s => (s === '[data-merge-editor]' ? {get outerHTML() { return html; }, set outerHTML(v) { html = String(v); }} : s === '[data-merge-partner]' ? field : null), addEventListener: (t, fn) => handlers.push(fn)};
+  const host = {querySelector: s => (s === '[data-merge-editor]' ? {get outerHTML() { return html; }, set outerHTML(v) { html = String(v); }} : null), addEventListener: (t, fn) => handlers.push(fn)};
   const mount = api.adminPersonMergeMount(host, person, {fetch: fetchOf, reload: async () => {}, pick: () => null});
   const press = async attrs => { const el = {getAttribute: name => attrs[name] ?? null}; for (const fn of handlers) await fn({target: {closest: () => el}}); };
   await settle();
-  await press({'data-merge-act': 'merge-typed'});
+  await press({'data-merge-act': 'choose', 'data-merge-partner': B1});
   const digest = mount.state.preview.digest;
   let seen = 0;
   const real = hh.env.DB;
@@ -257,7 +254,9 @@ assert.equal(detail.verdict, 'found');
 // 6. escaping: every server value that reaches the markup is escaped
 {
   const evil = '"><img src=x onerror=alert(1)>';
-  const html = api.adminPersonMergeEditor({personId: 'person:x/<b>', revision: 3}, {phase: 'preview', ledger: {state: 'ready', items: [{mergeId: evil, basis: evil, at: evil, retired: [evil], recordIds: [evil]}]}, draft: {partner: evil}, input: {}, preview: {action: 'merge', digest: 'a'.repeat(64), bound: {state: 'checked', units: 2, statements: 3, limit: {statements: 890}}, effects: {survivor: evil, retired: [evil], movedRecords: [{recordId: evil, fromPerson: evil}], movedKeyRows: [{scheme: evil, value: evil, recordId: evil}], redirects: {written: [{from: evil, to: evil}], repointed: []}, evidence: {links: [[evil, evil]], alreadyStored: []}}}}, {pick: {personId: evil, name: evil}});
+  const html = api.adminPersonMergeEditor({personId: 'person:x/<b>', revision: 3}, {phase: 'preview', ledger: {state: 'ready', items: [{mergeId: evil, basis: evil, at: evil, retired: [evil], recordIds: [evil]}]}, open: true, query: evil, input: {}, sides: [{id: evil, name: evil, original: evil + 'x', roles: [evil], portrait: null, films: [{title: evil, year: evil}]}, {id: evil, name: evil, original: null, roles: [], portrait: null, films: []}], preview: {action: 'merge', digest: 'a'.repeat(64), bound: {state: 'checked', units: 2, statements: 3, limit: {statements: 890}}, effects: {survivor: evil, retired: [evil], movedRecords: [{recordId: evil, fromPerson: evil}], movedKeyRows: [{scheme: evil, value: evil, recordId: evil}], redirects: {written: [{from: evil, to: evil}], repointed: []}, evidence: {links: [[evil, evil]], alreadyStored: []}}}});
+  const found = api.adminPersonMergeEditor({personId: 'p', revision: 1}, {phase: 'idle', open: true, query: evil, found: {state: 'ready', rows: [{id: evil, name: evil, originalName: evil, roles: [evil]}]}, ledger: {state: 'ready', items: []}});
+  assert.doesNotMatch(found, /<img/);
   assert.doesNotMatch(html, /<img|"[^"]*"\sonerror=|<b>person/, 'no raw markup from a server value');
   const refused = api.adminPersonMergeEditor({personId: 'p', revision: 1}, {phase: 'refused', ledger: {state: 'error', code: evil}, error: {code: evil, status: 409, blockers: [{code: evil, from: evil, recordId: evil, reason: evil}], conflict: [[evil, evil]], progress: {evidenceWritten: true}}}, {});
   assert.doesNotMatch(refused, /<img/); assert.match(refused, /&lt;img/);
@@ -268,5 +267,5 @@ for (const f of ['src/admin/person-merge-view.js', 'src/admin/person-merge-clien
 assert.equal(h.log.network, 0);
 const wired = fs.readFileSync('public/admin.js', 'utf8');
 assert.match(wired, /adminMountMergeEditor\(host, adminLive\.personFilms\)/);
-assert.match(wired, /onAdminMergePick\(event\)/);
+assert.doesNotMatch(wired, /adminMergePick/);
 console.log('admin-person-merge-page: ok');

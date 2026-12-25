@@ -27,53 +27,41 @@ const ADMIN_PERSON_VERDICT_TEXT = {
 };
 const ADMIN_PERSON_ROLE_TEXT = {director: 'режиссёр', actor: 'актёр'};
 const ADMIN_PERSON_NAME_STATE_TEXT = {name_missing: 'нет имени по-русски', name_conflict: 'спорное имя', owner_name_conflict: 'два разных имени от тебя'};
-const ADMIN_PERSON_TIER_TEXT = {owner: 'имя подтверждено тобой', external: 'имя не проверено', ai: 'имя не проверено'};
-const ADMIN_PERSON_MATCH_TEXT = {preferred: 'имя', name_fact: 'имя', original: 'оригинальное имя', alias: 'другое имя'};
 // Image bytes only: commons.wikimedia.org serves file pages, not images, so it stays a text reference.
 const ADMIN_PERSON_PORTRAIT_HOSTS = ['image.tmdb.org', 'upload.wikimedia.org'];
 
 function adminPersonReason(reason) {
   return ADMIN_PERSON_REASON_TEXT[reason] || (reason ? 'Не получилось прочитать. Повторите позже.' : '');
 }
+// «актёр, режиссёр» as quiet text.
 function adminPersonRoles(roles) {
-  return (roles || []).map(role => `<span class="admin-status admin-status-plain">${adminEscape(ADMIN_PERSON_ROLE_TEXT[role] || 'участник')}</span>`).join('');
+  return adminEscape((roles || []).map(role => ADMIN_PERSON_ROLE_TEXT[role] || 'участник').join(', '));
 }
-// The one display name of a Person card or row: the canonical name; the original-alphabet name only as a labelled fallback when none exists; a conflict or a missing name shows its state, never a lower tier.
+// The one display name of a Person card or row: the canonical name, else the original-alphabet name, else the state of the name.
 function adminPersonTitle(card) {
-  if (card.name) return {text: card.name, note: ''};
-  if (card.nameState === 'name_missing' && card.nameFallback) return {text: card.nameFallback, note: 'Имени по-русски нет: показано оригинальное.'};
-  return {text: ADMIN_PERSON_NAME_STATE_TEXT[card.nameState] || 'без имени', note: ''};
-}
-function adminPersonNameBadges(card) {
-  const badges = [];
-  if (card.nameState && ADMIN_PERSON_NAME_STATE_TEXT[card.nameState]) badges.push(`<span class="admin-status admin-status-conflict">${adminEscape(ADMIN_PERSON_NAME_STATE_TEXT[card.nameState])}${card.nameState === 'name_missing' && card.nameFallback ? ' · показано имя в оригинале' : ''}</span>`);
-  if (card.nameConflict && card.nameConflict.length) badges.push(`<span class="admin-status admin-status-conflict">варианты: ${card.nameConflict.map(item => adminEscape(item.value)).join(' · ')}</span>`);
-  return badges;
+  if (card.name) return card.name;
+  return card.nameFallback || ADMIN_PERSON_NAME_STATE_TEXT[card.nameState] || 'без имени';
 }
 
-// A row of the canonical Person search. Every row is one canonical person.id; a typed verdict without a Person is a row with no link and no competing id.
+// A row of the canonical Person search: one line, name and role. Every row is one canonical person.id; a typed verdict without a Person is a row with no link and no competing id.
 function adminPersonHit(row, state) {
-  const verdictText = ADMIN_PERSON_VERDICT_TEXT[row.verdict] || ADMIN_PERSON_VERDICT_TEXT.unavailable;
-  const verdict = row.verdict && row.verdict !== 'found' && row.verdict !== 'resolved' ? `<span class="admin-status admin-status-${row.verdict === 'redirected' ? 'plain' : 'conflict'}">${adminEscape(verdictText)}</span>` : '';
   if (!row.id) {
+    const verdictText = ADMIN_PERSON_VERDICT_TEXT[row.verdict] || ADMIN_PERSON_VERDICT_TEXT.unavailable;
     const reason = row.reason ? ' · ' + adminPersonReason(row.reason) : '';
-    return `<div class="admin-hit admin-hit-typed" data-admin-person-verdict="${adminEscape(row.verdict)}"><span class="admin-hit-title">${adminEscape(row.requested || 'Запрос')}</span><span class="admin-hit-meta">${adminEscape(verdictText)}${adminEscape(reason)}</span></div>`;
+    return `<div class="pl-row pl-row-typed" data-admin-person-verdict="${adminEscape(row.verdict)}"><span class="pl-name">${adminEscape(row.requested || 'Запрос')}</span><span class="pl-role">${adminEscape(verdictText)}${adminEscape(reason)}</span></div>`;
   }
-  const title = adminPersonTitle(row);
-  const badges = [verdict, ...adminPersonNameBadges(row), adminPersonRoles(row.roles)];
-  if (row.matched) {
-    const kind = ADMIN_PERSON_MATCH_TEXT[row.matched.kind] || 'имя';
-    badges.push(row.matchedStale
-      ? `<span class="admin-status admin-status-conflict">совпало с прежним именем «${adminEscape(row.matched.term || '')}» (сейчас человека зовут иначе)</span>`
-      : `<span class="admin-status admin-status-plain">совпало: ${adminEscape(kind)}</span>`);
-  }
-  const meta = row.originalName && row.originalName !== title.text && !adminPersonCyrillic(row.originalName) ? 'оригинал: ' + row.originalName : '';
   const current = state.kind === 'person' && state.id === row.id ? ' aria-current="true"' : '';
   const next = adminUrl({...state, kind: 'person', id: row.id});
-  return adminPersonHitLink(row, next, current, title, badges, meta) + adminMergePickButton(row, typeof adminMergePick === 'object' ? adminMergePick : null);
+  return adminPersonRowLink(row.id, next, current, adminPersonTitle(row), row.roles, adminPersonFormerName(row));
 }
-function adminPersonHitLink(row, next, current, title, badges, meta) {
-  return `<a class="admin-hit" href="${adminEscape(next)}" data-admin-kind="person" data-admin-id="${adminEscape(row.id)}"${current}><span class="admin-hit-title">${adminEscape(title.text)}</span><span class="admin-hit-meta">${adminEscape(meta)}</span><span class="admin-badges">${badges.join('')}</span></a>`;
+// A hit on a former name is never shown as a normal match (ADR 0270): one quiet line under the name.
+function adminPersonFormerName(row) {
+  if (!row.matchedStale) return '';
+  const term = row.matched && row.matched.term;
+  return `<small class="pl-former">совпало с прежним именем${term ? ' «' + adminEscape(term) + '»' : ''}</small>`;
+}
+function adminPersonRowLink(id, href, current, name, roles, former = '') {
+  return `<a class="pl-row" href="${adminEscape(href)}" data-admin-kind="person" data-admin-id="${adminEscape(id)}"${current}><span class="pl-name">${adminEscape(name)}${former}</span><span class="pl-role">${adminPersonRoles(roles)}</span></a>`;
 }
 
 function adminPersonUnavailable(group) {
@@ -90,14 +78,14 @@ function adminPersonNotice(notice) {
 // The Person group of the page: `group` is {state, rows, reason, unaffected, notice}, `next` the continuation cursor.
 function adminPersonGroup(group, next, state) {
   const rows = group && group.rows ? group.rows : [];
-  if (!group || group.state === 'unavailable') return `<section class="admin-group" data-admin-group="person"><h3>Люди</h3>${adminPersonUnavailable(group || {})}</section>`;
-  if (group.state === 'error' || group.state === 'stale_cursor') return `<section class="admin-group" data-admin-group="person"><h3>Люди</h3>${adminPersonNotice(group.state === 'stale_cursor' ? 'stale_cursor' : (group.reason || group.code || 'person_search_unavailable'))}</section>`;
-  const more = next ? '<button type="button" class="admin-more" data-admin-more="person">Показать ещё</button>' : '';
+  if (!group || group.state === 'unavailable') return `<section class="admin-group" data-admin-group="person">${adminPersonUnavailable(group || {})}</section>`;
+  if (group.state === 'error' || group.state === 'stale_cursor') return `<section class="admin-group" data-admin-group="person">${adminPersonNotice(group.state === 'stale_cursor' ? 'stale_cursor' : (group.reason || group.code || 'person_search_unavailable'))}</section>`;
+  const more = next ? '<button type="button" class="pc-link pl-more" data-admin-more="person">Показать ещё</button>' : '';
   const pending = !rows.length
-    ? (next ? '<p class="muted admin-continues" role="status">На этой странице совпадений нет, поиск продолжается: нажмите «Показать ещё».</p>' : '<p class="muted admin-continues" role="status" data-admin-exhausted="true">Людей по этому запросу нет: обход завершён.</p>')
+    ? (next ? '<p class="pl-note" role="status">Пока никого, поиск продолжается.</p>' : '<p class="pl-note" role="status" data-admin-exhausted="true">Никого не нашлось.</p>')
     : '';
-  const lag = group.indexLag || group.indexDropped ? `<p class="muted admin-person-lag" data-admin-person-lag="${adminEscape(group.indexLag)}">Часть имён ещё обновляется: не все результаты могут быть показаны.</p>` : '';
-  return `<section class="admin-group" data-admin-group="person"><h3>Люди <small>${rows.length}${next ? '+' : ''}</small></h3><div data-admin-person-notice>${adminPersonNotice(group.notice)}</div>${lag}${pending}<div class="admin-group-items">${rows.map(row => adminPersonHit(row, state)).join('')}</div>${more}</section>`;
+  const lag = group.indexLag || group.indexDropped ? `<p class="pl-note" data-admin-person-lag="${adminEscape(group.indexLag)}">Часть имён ещё обновляется: не все результаты могут быть показаны.</p>` : '';
+  return `<section class="admin-group" data-admin-group="person"><div data-admin-person-notice>${adminPersonNotice(group.notice)}</div>${lag}${pending}<div class="admin-group-items pl-list">${rows.map(row => adminPersonHit(row, state)).join('')}</div>${more}</section>`;
 }
 
 // ---- the Person card ---------------------------------------------------------------------------------------------------------------------------------
@@ -108,21 +96,22 @@ function adminPersonPortraitUrl(reference) {
   if (url.protocol !== 'https:' || url.username || url.password || url.port || url.pathname === '/' || !ADMIN_PERSON_PORTRAIT_HOSTS.includes(url.hostname)) return null;
   return reference;
 }
-// Only a portrait that can be shown is on the card; its licence and attribution stay: they are the terms under which the image is shown.
+// Only a portrait that can be shown is on the card. TMDB portraits carry no line under them (owner, 23 Dec 2026); other sources keep their licence line, the terms under which the image is shown.
 function adminPersonPortrait(portrait, name) {
-  if (!portrait) return `<section class="admin-person-portrait" data-admin-person-portrait="unknown"><h3>Портрет</h3><p class="muted">Портрет не прочитан.</p></section>`;
-  const license = [portrait.license, portrait.attribution].filter(Boolean).map(adminEscape).join(' · ');
-  const licenseLink = portrait.licenseUrl && /^https:\/\//.test(portrait.licenseUrl) ? ` · <a href="${adminEscape(portrait.licenseUrl)}" rel="noopener noreferrer" target="_blank">лицензия</a>` : '';
-  const terms = license || licenseLink ? `<p class="admin-provenance">${license}${licenseLink}</p>` : '';
-  if (portrait.status === 'present') {
-    const url = adminPersonPortraitUrl(portrait.reference);
-    const image = url
-      ? `<img src="${adminEscape(url)}" alt="Портрет: ${adminEscape(name)}" loading="lazy" decoding="async" referrerpolicy="no-referrer" width="160" height="240">`
-      : '<p class="muted">Портрет есть, но показать его нельзя.</p>';
-    return `<section class="admin-person-portrait" data-admin-person-portrait="present"><h3>Портрет</h3><figure>${image}</figure>${terms}</section>`;
+  const url = portrait && portrait.status === 'present' ? adminPersonPortraitUrl(portrait.reference) : null;
+  if (!url) return '';
+  let terms = '';
+  if (new URL(url).hostname !== 'image.tmdb.org') {
+    const license = [portrait.license, portrait.attribution].filter(Boolean).map(adminEscape).join(' · ');
+    const link = portrait.licenseUrl && /^https:\/\//.test(portrait.licenseUrl) ? ` · <a href="${adminEscape(portrait.licenseUrl)}" rel="noopener noreferrer" target="_blank">лицензия</a>` : '';
+    if (license || link) terms = `<figcaption>${license}${link}</figcaption>`;
   }
-  const text = portrait.status === 'unusable' ? 'Портрет не используется: лицензия не позволяет показ.' : 'Портрета нет.';
-  return `<section class="admin-person-portrait" data-admin-person-portrait="${adminEscape(portrait.status)}"><h3>Портрет</h3><p class="muted">${text}</p>${terms}</section>`;
+  return `<figure class="pc-photo" data-admin-person-portrait="present"><img src="${adminEscape(url)}" alt="Портрет: ${adminEscape(name)}" loading="lazy" decoding="async" referrerpolicy="no-referrer" width="120" height="180">${terms}</figure>`;
+}
+// The TMDB page of the Person: only a key this Person effectively holds (never one that another or several People carry).
+function adminPersonTmdbLink(externalIds) {
+  const key = (externalIds || []).find(item => item && item.scheme === 'tmdb_person' && /^[1-9]\d*$/.test(String(item.value)) && item.holder !== 'other' && item.holder !== 'ambiguous');
+  return key ? `<a href="https://www.themoviedb.org/person/${adminEscape(key.value)}" target="_blank" rel="noopener noreferrer">TMDB ↗</a>` : '';
 }
 // The original name is shown in Latin letters. Some records keep a Russian spelling as the original: then a Latin name of the Person is taken instead, and with none there is no original to show.
 const adminPersonCyrillic = value => /\p{Script=Cyrillic}/u.test(String(value || ''));
@@ -133,38 +122,31 @@ function adminPersonLatinName(original, aliases) {
   return found ? found.value : null;
 }
 
-// One film row of the back-filmography: a link to the canonical Film (the Film card of the same page), its roles, and the typed title state.
+// One compact film row of the back-filmography: title, year, role; a link to the canonical Film.
 function adminPersonFilmRow(film, state) {
-  if (!film.readable) return `<li><div class="admin-hit admin-hit-typed" data-admin-person-film="unreadable"><span class="admin-hit-title">Фильм сейчас не открывается</span><span class="admin-badges">${adminPersonRoles(film.roles)}</span></div></li>`;
-  const missing = film.titleState === 'title_missing';
-  const conflict = film.titleState === 'title_conflict';
-  const title = film.title || (missing && film.titleFallback ? film.titleFallback : (conflict ? 'спорное название' : (film.originalTitle || 'без названия')));
-  const badges = [adminPersonRoles(film.roles)];
-  if (conflict) badges.push(`<span class="admin-status admin-status-conflict">спорное название${film.titleConflict ? ': ' + film.titleConflict.map(item => adminEscape(item.value)).join(' · ') : ''}</span>`);
-  if (missing) badges.push(`<span class="admin-status admin-status-conflict">нет названия по-русски${film.titleFallback ? ' · показано оригинальное' : ''}</span>`);
-  if (film.inWatchlist) badges.push('<span class="admin-status admin-status-plain">в списке</span>');
-  const meta = [film.year ? String(film.year) : null, film.originalTitle && film.originalTitle !== title ? 'оригинал: ' + film.originalTitle : null].filter(Boolean).join(' · ');
-  return `<li><a class="admin-hit admin-person-film" href="${adminEscape(adminUrl({...state, kind: 'film', id: film.filmId}))}" data-admin-kind="film" data-admin-id="${adminEscape(film.filmId)}"><span class="admin-hit-title">${adminEscape(title)}</span><span class="admin-hit-meta">${adminEscape(meta)}</span><span class="admin-badges">${badges.join('')}</span></a></li>`;
+  if (!film.readable) return `<li><div class="pc-film" data-admin-person-film="unreadable"><span class="pc-film-title">Фильм сейчас не открывается</span><span class="pc-film-year"></span><span class="pc-film-role">${adminPersonRoles(film.roles)}</span></div></li>`;
+  const title = film.title || film.titleFallback || (film.titleState === 'title_conflict' && film.titleConflict && film.titleConflict[0] ? film.titleConflict[0].value : film.originalTitle) || 'без названия';
+  return `<li><a class="pc-film" href="${adminEscape(adminUrl({...state, kind: 'film', id: film.filmId}))}" data-admin-kind="film" data-admin-id="${adminEscape(film.filmId)}"><span class="pc-film-title">${adminEscape(title)}</span><span class="pc-film-year">${adminEscape(film.year || '')}</span><span class="pc-film-role">${adminPersonRoles(film.roles)}</span></a></li>`;
 }
 // A filmography answer that is a typed stop (first page or a later one): the reason, the retired Film when there is one, and a restart.
 function adminPersonFilmsStop(films) {
   const reason = films.state === 'error' ? films.code : films.reason;
   const stale = reason === 'person_cursor_stale';
-  return `<div class="admin-state ${stale ? 'admin-state-stale' : 'admin-state-error'} admin-person-state" role="alert" data-admin-person-films-stop="${adminEscape(reason || films.verdict || '')}"><span>${adminEscape(adminPersonReason(reason))}</span><button type="button" class="admin-refresh" data-admin-person-films-restart>Начать список заново</button></div>`;
+  return `<div class="admin-state ${stale ? 'admin-state-stale' : 'admin-state-error'} admin-person-state" role="alert" data-admin-person-films-stop="${adminEscape(reason || films.verdict || '')}"><span>${adminEscape(adminPersonReason(reason))}</span><button type="button" class="pc-link" data-admin-person-films-restart>Начать список заново</button></div>`;
 }
 function adminPersonFilmography(model, state) {
   const films = model.films;
-  const head = '<h3 id="admin-person-films-title">Фильмография';
+  const head = '<h3 id="admin-person-films-title">Фильмы</h3>';
   if (!films) return '';
   if (films.state === 'typed' || films.state === 'error') {
     const reason = films.state === 'error' ? films.code : films.reason;
-    return `<section class="admin-person-films" data-admin-person-films="typed" data-admin-person-films-reason="${adminEscape(reason || films.verdict || '')}" aria-labelledby="admin-person-films-title">${head}</h3>${adminPersonFilmsStop(films)}</section>`;
+    return `<section class="admin-person-films" data-admin-person-films="typed" data-admin-person-films-reason="${adminEscape(reason || films.verdict || '')}" aria-labelledby="admin-person-films-title">${head}${adminPersonFilmsStop(films)}</section>`;
   }
   const shown = model.shown || [];
   const stopped = model.stopped ? adminPersonFilmsStop(model.stopped) : '';
-  const more = model.next && !model.stopped ? '<button type="button" class="admin-more" data-admin-person-films-more>Показать ещё фильмы</button>' : '';
+  const more = model.next && !model.stopped ? '<button type="button" class="pc-link pl-more" data-admin-person-films-more>Показать ещё фильмы</button>' : '';
   const status = model.stopped ? 'Показана часть фильмографии: продолжение остановлено.' : model.next ? 'Показана часть фильмографии.' : (shown.length ? 'Показана вся фильмография.' : 'Фильмов у этого человека нет.');
-  return `<section class="admin-person-films" data-admin-person-films="ready" aria-labelledby="admin-person-films-title">${head} <small>${shown.length}${model.next ? '+' : ''}</small></h3><p class="muted">Все фильмы человека, в том числе вне текущей программы.</p><ul class="admin-film-list" data-admin-person-film-items>${shown.map(film => adminPersonFilmRow(film, state)).join('')}</ul><p class="muted" role="status" aria-live="polite" data-admin-person-films-status>${adminEscape(status)}</p>${stopped}${more}</section>`;
+  return `<section class="admin-person-films" data-admin-person-films="ready" aria-labelledby="admin-person-films-title">${head}<ul class="pc-films" data-admin-person-film-items>${shown.map(film => adminPersonFilmRow(film, state)).join('')}</ul><p class="${shown.length ? 'sr-only' : 'pl-note'}" role="status" aria-live="polite" data-admin-person-films-status>${adminEscape(status)}</p>${stopped}${more}</section>`;
 }
 
 // The typed states of the card that carry no Person.
@@ -175,8 +157,8 @@ function adminPersonDetailTyped(detail) {
     invalid: ['Запрос не распознан', 'Найдите человека по имени.'],
     unavailable: ['Чтение недоступно', 'Карточка не показана и ничем не заменена.'],
   }[detail.verdict] || ['Чтение недоступно', 'Карточка не показана.'];
-  const reason = detail.reason ? `<p class="muted">${adminEscape(adminPersonReason(detail.reason))}</p>` : '';
-  return `<section class="admin-canonical admin-person-card" data-admin-person-detail="${adminEscape(detail.verdict)}"><p class="eyebrow">ЧЕЛОВЕК</p><h2 id="admin-detail-title" tabindex="-1">${adminEscape(text[0])}</h2><p class="muted">${adminEscape(text[1])}</p>${reason}</section>`;
+  const reason = detail.reason ? `<p class="pl-note">${adminEscape(adminPersonReason(detail.reason))}</p>` : '';
+  return `<section class="admin-person-card pc" data-admin-person-detail="${adminEscape(detail.verdict)}"><h2 id="admin-detail-title" tabindex="-1">${adminEscape(text[0])}</h2><p class="pl-note">${adminEscape(text[1])}</p>${reason}</section>`;
 }
 function adminPersonDetailPanel(model, state) {
   const detail = model.detail;
@@ -185,17 +167,14 @@ function adminPersonDetailPanel(model, state) {
   // The name editor and the merge are offered only on the canonical, non-redirected card: a redirected id is a former Person, and a legacy catalogue has no canonical Person to decide on.
   const editable = detail.authority && detail.authority.mode === 'canonical' && (detail.verdict === 'found' || detail.verdict === 'conflict') && Number.isSafeInteger(person.revision);
   const latin = adminPersonLatinName(person.originalName, person.aliases);
-  const title = adminPersonTitle({name: person.name && person.name.value, nameState: person.nameState, nameFallback: latin || (person.nameFallback && person.nameFallback.value), id: person.personId});
-  const tier = person.name && ADMIN_PERSON_TIER_TEXT[person.name.tier] ? `<span class="admin-status admin-status-plain">${adminEscape(ADMIN_PERSON_TIER_TEXT[person.name.tier])}</span>` : '';
-  const verdictBadge = detail.verdict === 'redirected' ? `<span class="admin-status admin-status-plain">${adminEscape(ADMIN_PERSON_VERDICT_TEXT.redirected)}</span>` : '';
-  const badges = [verdictBadge, tier, ...adminPersonNameBadges({nameState: person.nameState, nameFallback: person.nameFallback && person.nameFallback.value, nameConflict: detail.conflicts && detail.conflicts.name ? detail.conflicts.name.candidates : null}), adminPersonRoles(person.roles)].join('');
+  const title = adminPersonTitle({name: person.name && person.name.value, nameState: person.nameState, nameFallback: latin || (person.nameFallback && person.nameFallback.value)});
+  const original = latin && latin !== title ? `<p class="pc-original">${adminEscape(latin)}</p>` : '';
+  const meta = [adminPersonRoles(person.roles), adminPersonTmdbLink(person.externalIds)].filter(Boolean).join('<span aria-hidden="true">·</span>');
   const redirected = detail.verdict === 'redirected' && detail.redirectedFrom
-    ? '<p class="admin-provenance" data-admin-person-redirect>Открыт человек, с которым объединили запрошенного.</p>' : '';
+    ? '<p class="pc-warn" data-admin-person-redirect>Открыт человек, с которым объединили запрошенного.</p>' : '';
   const nameConflict = detail.conflicts && detail.conflicts.name
-    ? `<p class="admin-provenance" data-admin-person-name-conflict>Есть несколько вариантов имени: ${detail.conflicts.name.candidates.map(item => adminEscape(item.value)).join(' · ')}. Основное не выбрано.</p>` : '';
-  const original = latin && latin !== title.text ? `<p class="admin-original">Оригинал: ${adminEscape(latin)}</p>` : '';
-  const head = `<p class="eyebrow">ЧЕЛОВЕК</p><h2 id="admin-detail-title" tabindex="-1">${adminEscape(title.text)}</h2>${title.note ? `<p class="admin-provenance">${adminEscape(title.note)}</p>` : ''}${original}<div class="admin-badges">${badges}</div>`;
-  const portrait = detail.portrait && detail.portrait.status === 'present' ? adminPersonPortrait(detail.portrait, title.text) : '';
-  return `<section class="admin-canonical admin-person-card" data-admin-person-detail="${adminEscape(detail.verdict)}">${head}${redirected}${nameConflict}${editable ? adminPersonOwnerEditor(person, {phase: 'idle'}) : '<p class="muted admin-outside-note">Здесь ничего изменить нельзя.</p>'}${portrait}`
-    + `${adminPersonFilmography(model, state)}${editable ? adminPersonMergeEditor(person, undefined, {pick: typeof adminMergePick === 'object' ? adminMergePick : null}) : ''}</section>`;
+    ? `<p class="pc-warn" data-admin-person-name-conflict>Есть другой вариант имени: ${detail.conflicts.name.candidates.map(item => adminEscape(item.value)).join(' · ')}</p>` : '';
+  const head = `<header class="pc-head">${adminPersonPortrait(detail.portrait, title)}<div class="pc-who"><h2 id="admin-detail-title" tabindex="-1">${adminEscape(title)}</h2>${original}<p class="pc-meta">${meta}</p>${redirected}${nameConflict}</div></header>`;
+  return `<section class="admin-person-card pc" data-admin-person-detail="${adminEscape(detail.verdict)}">${head}${editable ? adminPersonOwnerEditor(person, {phase: 'idle'}) : '<p class="pl-note">Здесь ничего изменить нельзя.</p>'}`
+    + `${adminPersonFilmography(model, state)}${editable ? adminPersonMergeEditor(person) : ''}</section>`;
 }
