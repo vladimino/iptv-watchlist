@@ -137,7 +137,10 @@ const subscriptions = file => sql(file, 'SELECT * FROM film_anticipation ORDER B
   const line = pattern => app.match(pattern)[0];
   const context = vm.createContext({});
   vm.runInContext(app.slice(app.indexOf('const EVENT_TYPE_FILTERS='), app.indexOf('function eventTypeFrom(')) + line(/function eventMatchesType[\s\S]*?\n}\n/), context);
-  for (const type of ['anticipated', 'unanticipated']) assert.equal(vm.runInContext(`eventMatchesType({type:'${type}'},'watchlist')`, context), true);
+  for (const type of ['anticipated', 'unanticipated']) {
+    assert.equal(vm.runInContext(`eventMatchesType({type:'${type}'},'anticipated')`, context), true);
+    assert.equal(vm.runInContext(`eventMatchesType({type:'${type}'},'watchlist')`, context), false);
+  }
   for (const words of ['Подписался на уведомления про', 'Отменил подписку на уведомления про']) assert.ok(app.includes(`'${words}'`), words);
 }
 // AIR-1075: the card links the Film by its canonical id, for the events already stored too (the served `filmId` comes from the stored details); no record changes.

@@ -26,10 +26,10 @@ const app = fs.readFileSync('public/app.js', 'utf8');
   assert.match(panel, /role="group" aria-label="Тип событий"/, 'a button group');
   const buttons = [...panel.matchAll(/<button type="button" data-event-type="([a-z_]+)" aria-pressed="(true|false)">([^<]+)<\/button>/g)].map(match => match.slice(1, 4));
   assert.deepEqual(buttons, [
-    ['all', 'true', 'Все события'], ['watchlist', 'false', 'Watchlist и просмотр'], ['epg', 'false', 'Программа'], ['discovery', 'false', 'Находки'],
+    ['all', 'true', 'Все события'], ['watchlist', 'false', 'Watchlist'], ['started', 'false', 'Просмотр'], ['anticipated', 'false', 'Подписка'], ['epg', 'false', 'Программа'], ['discovery', 'false', 'Находки'],
     ['ratings', 'false', 'Оценки'], ['enrichment', 'false', 'Прогнозы'], ['taste_profile', 'false', 'Модель вкуса'], ['catalog_posters', 'false', 'Постеры'],
-    ['canonical_producer', 'false', 'Каталог'],
-  ], 'nine buttons (AIR-594 adds «Каталог» last), «Все события» pressed by default, kinds of event only: no «Пропущенные» (AIR-584)');
+    ['canonical_producer', 'false', 'Каталог'], ['catalog_enrichment', 'false', 'Метаданные'],
+  ], 'twelve buttons, one per card type label (AIR-1108), «Все события» pressed by default, kinds of event only: no «Пропущенные» (AIR-584)');
   assert.doesNotMatch(html, /data-event-type="skipped"|Пропущенные/, 'AIR-584: the skipped presentation has no type button anywhere in the markup');
 }
 
@@ -54,8 +54,8 @@ const pureRun = code => vm.runInContext(code, pure);
 {
   const mapping = {
     all: ['watchlist', 'started', 'unstarted', 'epg', 'discovery', 'ratings', 'enrichment', 'taste_profile', 'canonical_producer', 'catalog_enrichment', 'diary_viewing', 'some_future_type', undefined, ''],
-    canonical_producer: ['canonical_producer', 'catalog_enrichment'],
-    watchlist: ['watchlist', 'started', 'unstarted'], epg: ['epg'], discovery: ['discovery'], ratings: ['ratings'], enrichment: ['enrichment'], taste_profile: ['taste_profile'],
+    canonical_producer: ['canonical_producer'], catalog_enrichment: ['catalog_enrichment'],
+    watchlist: ['watchlist'], started: ['started', 'unstarted'], anticipated: [], epg: ['epg'], discovery: ['discovery'], ratings: ['ratings'], enrichment: ['enrichment'], taste_profile: ['taste_profile'],
   };
   const everything = mapping.all;
   for (const [id, expected] of Object.entries(mapping)) {
@@ -71,7 +71,7 @@ const pureRun = code => vm.runInContext(code, pure);
     assert.equal(matches(event, 'all'), true, event.reason + ': «Все события» shows it');
     for (const other of ['watchlist', 'epg', 'discovery', 'ratings', 'taste_profile', 'catalog_posters', 'canonical_producer']) assert.equal(matches(event, other), false, event.reason + ' is not ' + other);
   }
-  assert.equal(pureRun("EVENT_TYPE_FILTERS.map(item=>item.id).join()"), 'all,watchlist,epg,discovery,ratings,enrichment,taste_profile,catalog_posters,canonical_producer', 'the order of the earlier kinds is unchanged; AIR-594 appends the Producer');
+  assert.equal(pureRun("EVENT_TYPE_FILTERS.map(item=>item.id).join()"), 'all,watchlist,started,anticipated,epg,discovery,ratings,enrichment,taste_profile,catalog_posters,canonical_producer,catalog_enrichment', 'one filter per card type label (AIR-1108)');
   assert.equal(pureRun("EVENT_TYPE_FILTERS.some(item=>item.id==='skipped'||'presentation' in item)"), false, 'no filter is a presentation');
   assert.equal(pureRun("eventTypeFrom('?type=skipped')"), 'all', 'the legacy `?type=skipped` falls back to «Все события»');
   assert.equal(pureRun("eventTypeFrom('?type=skipped&type=epg')"), 'epg', 'and does not hide a valid type after it');
@@ -104,7 +104,7 @@ function node(selector, extra = {}) {
 const filters = node('#filters'), eventsMain = node('#events-screen', {hidden: true}), activity = node('.activity'), list = node('#activity-list'), status = node('#activity-status');
 const more = node('#activity-more', {hidden: true, textContent: 'Более давние события'}), typePanel = node('#events-types', {hidden: true}), expand = node('#activity-expand'), returnLink = node('#return-home', {hidden: true});
 filters.appendChild(activity);
-const typeButtons = ['all', 'watchlist', 'epg', 'discovery', 'ratings', 'enrichment', 'taste_profile'].map(id => node('[data-event-type=' + id + ']', {dataset: {eventType: id}}));
+const typeButtons = ['all', 'watchlist', 'started', 'epg', 'discovery', 'ratings', 'enrichment', 'taste_profile'].map(id => node('[data-event-type=' + id + ']', {dataset: {eventType: id}}));
 const classes = new Set();
 const document = {
   hidden: false, addEventListener() {}, removeEventListener() {},
@@ -198,7 +198,7 @@ assert.equal(activity.parentNode, eventsMain, 'the one feed node is now in the m
 assert.equal(filters.children.includes(activity), false, 'and no longer in the sidebar: it is never rendered twice');
 assert.equal(typePanel.hidden, false);
 assert.equal(eventsMain.hidden, false);
-assert.deepEqual(pressed(), ['true', 'false', 'false', 'false', 'false', 'false', 'false']);
+assert.deepEqual(pressed(), ['true', 'false', 'false', 'false', 'false', 'false', 'false', 'false']);
 assert.equal(shownIds().length, 8, 'AIR-700: the unknown type is not drawn');
 assert.equal(requests.length, 1, '«Все события» does not scan the archive');
 await sleep(30);
@@ -206,12 +206,12 @@ assert.equal(requests.length, 1, 'and nothing happens by itself later');
 
 // 4.2 Each type is a single selection; the choice is in the URL of the same history entry next to the return target.
 const entries = stack.length;
-const expectations = {watchlist: ['s1', 'w1', 'u1'], epg: ['e1', 'e0'], discovery: ['d1'], ratings: ['r1'], enrichment: ['p1'], taste_profile: ['t1']};
+const expectations = {watchlist: ['w1'], started: ['s1', 'u1'], epg: ['e1', 'e0'], discovery: ['d1'], ratings: ['r1'], enrichment: ['p1'], taste_profile: ['t1']};
 for (const [id, expected] of Object.entries(expectations)) {
   run(`selectEventType(${JSON.stringify(id)})`);
   await settle();
   assert.deepEqual(shownIds().sort(), [...expected].sort(), id);
-  assert.deepEqual(pressed(), ['all', 'watchlist', 'epg', 'discovery', 'ratings', 'enrichment', 'taste_profile'].map(name => String(name === id)), id + ': exactly one button is active');
+  assert.deepEqual(pressed(), ['all', 'watchlist', 'started', 'epg', 'discovery', 'ratings', 'enrichment', 'taste_profile'].map(name => String(name === id)), id + ': exactly one button is active');
   const url = new URL(win.location.href);
   assert.equal(url.pathname, '/events');
   assert.equal(url.searchParams.get('type'), id);
@@ -337,7 +337,7 @@ await reset(chain([0, 0, 4, 8]));
 win.history.replaceState(null, '', 'https://iptv.example/events?return=' + encodeURIComponent('/?q=x') + '&type=ratings');
 run('eventsScreen=false;applyEventsScreen(true)');
 assert.equal(run('eventTypeFilterId'), 'ratings', 'the type comes from the URL');
-assert.equal(pressed()[4], 'true');
+assert.equal(pressed()[5], 'true');
 assert.equal(requests.length, 0, 'nothing is requested before the feed has loaded');
 await run('loadEvents(false)');
 await settle();
@@ -350,7 +350,7 @@ await settle();
 assert.equal(run('eventTypeFilterId'), 'epg');
 win.history.back();
 assert.equal(run('eventTypeFilterId'), 'ratings', 'Back restores the previous choice and its button');
-assert.equal(pressed()[4], 'true');
+assert.equal(pressed()[5], 'true');
 win.history.forward();
 assert.equal(run('eventTypeFilterId'), 'epg', 'Forward restores the next one');
 await settle();
@@ -481,7 +481,7 @@ assert.equal(more.textContent, 'Повторить');
   win.history.replaceState(null, '', 'https://iptv.example' + legacy);
   run('eventsScreen=false;applyEventsScreen(true)');
   assert.equal(run('eventTypeFilterId'), 'all', 'the removed type is not active');
-  assert.deepEqual(pressed(), ['true', 'false', 'false', 'false', 'false', 'false', 'false'], '«Все события» is the pressed button');
+  assert.deepEqual(pressed(), ['true', 'false', 'false', 'false', 'false', 'false', 'false', 'false'], '«Все события» is the pressed button');
   assert.equal(run('eventResultFilterId'), 'warning', 'the result axis is kept');
   await run('loadEvents(false)');
   await settle();
@@ -509,4 +509,4 @@ assert.equal(more.textContent, 'Повторить');
   assert.match(app, /if\(filmIdFromLocation\(\)\)\{syncFilmReturn\(\);return;\}/);
 }
 
-console.log('Events type filter: shared frame, seven single-select types, URL parameter with deep link and Back/Forward, guarded sequential automatic pagination (zero-match pages, exhausted cursor, cancellation, error with retry, repeated cursor, reuse of loaded events) and one feed node passed');
+console.log('Events type filter: shared frame, single-select types, URL parameter with deep link and Back/Forward, guarded sequential automatic pagination (zero-match pages, exhausted cursor, cancellation, error with retry, repeated cursor, reuse of loaded events) and one feed node passed');

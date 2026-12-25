@@ -89,7 +89,8 @@ const html = event => run(`eventHTML(${JSON.stringify(event)})`);
   const card=html(make({counts}));
   once(card,'не число фильмов с ошибкой');once(card,'вся очередь обработана');
 }
-assert.equal(run(`eventMatchesType({type:'catalog_enrichment'},'canonical_producer')`), true);
+assert.equal(run(`eventMatchesType({type:'catalog_enrichment'},'catalog_enrichment')`), true);
+assert.equal(run(`eventMatchesType({type:'catalog_enrichment'},'canonical_producer')`), false);
 assert.equal(run(`eventMatchesType({type:'canonical_producer'},'canonical_producer')`), true);
 assert.equal(run(`eventMatchesType({type:'catalog_posters'},'canonical_producer')`), false);
 assert.equal(run(`eventMatchesResult({type:'catalog_enrichment',outcome:'stopped',stop:'yield',counts:{}},'interrupted')`), true);

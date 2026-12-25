@@ -198,10 +198,10 @@ context.richFinal={...context.richProgress,stage:'partial',stopReason:'quota'};r
 }
 context.removalEvent={id:'removal',type:'watchlist',at:'2026-10-23T10:00:00Z',total:1,added:[{id:'stay',title:'Stay',year:2021}],removed:[{id:'gone',title:'Gone',year:2019,rating:4.5,ratingObservedAt:'2026-10-23T12:00:00Z'},{id:'missing',title:'Missing',year:2018},{id:'bad',title:'Bad',year:2017,rating:4.2}]};
 const removalHTML=vm.runInContext('eventHTML(removalEvent)',context);
-assert.match(removalHTML,/Просмотрен · 1<\/p>[\s\S]*Gone \(2019\)<\/a><\/span><span class="event-stars"[^>]*>4,5 ★/);
-assert.match(removalHTML,/Удалён из списка · 2<\/p>[\s\S]*Missing \(2018\)[\s\S]*Bad \(2017\)/);
-assert.match(removalHTML,/Добавлены · 1<\/p>[\s\S]*Stay \(2021\)/);
-assert.ok(removalHTML.indexOf('Просмотрен ·')<removalHTML.indexOf('Удалён из списка')&&removalHTML.indexOf('Удалён из списка')<removalHTML.indexOf('Добавлены ·'));
+assert.match(removalHTML,/Просмотрено · 1<\/p>[\s\S]*Gone \(2019\)<\/a><\/span><span class="event-stars"[^>]*>4,5 ★/);
+assert.match(removalHTML,/Удалено · 2<\/p>[\s\S]*Missing \(2018\)[\s\S]*Bad \(2017\)/);
+assert.match(removalHTML,/Добавлено · 1<\/p>[\s\S]*Stay \(2021\)/);
+assert.ok(removalHTML.indexOf('Просмотрено ·')<removalHTML.indexOf('Добавлено ·')&&removalHTML.indexOf('Добавлено ·')<removalHTML.indexOf('Удалено ·'));
 assert.equal(removalHTML.includes('event-group-title'),true);
 assert.doesNotMatch(removalHTML,/Missing \(2018\) ·|Bad \(2017\) ·|Stay \(2021\) ·|4[.,]2 ★|ratingObservedAt|letterboxd|watchedAt|чистка|diary/i);
 assert.match(removalHTML,/href="\/film\/gone"/);assert.match(removalHTML,/href="\/film\/missing"/);assert.match(removalHTML,/href="\/film\/stay"/);
@@ -222,13 +222,13 @@ assert.match(apiHTML,/Gone \(1999\)<\/a><\/span><span class="event-stars"[^>]*>4
 assert.match(vm.runInContext('eventHTML(unstartedEvent)',context),/Снял отметку/);
 assert.doesNotMatch(vm.runInContext('eventHTML(unstartedEvent)',context),/href=/);
 context.ratedOnly={id:'rated-only',type:'watchlist',at:'2026-10-23T10:00:00Z',total:0,added:[],removed:[{id:'one',title:'One',year:2001,rating:5},{id:'two',title:'Two',year:2002,rating:0.5}]};
-const ratedHTML=vm.runInContext('eventHTML(ratedOnly)',context);assert.match(ratedHTML,/Просмотрен · 2<\/p>/);assert.match(ratedHTML,/One \(2001\)<\/a><\/span><span class="event-stars"[^>]*>5 ★/);assert.match(ratedHTML,/Two \(2002\)<\/a><\/span><span class="event-stars"[^>]*>0,5 ★/);assert.doesNotMatch(ratedHTML,/Удалён из списка|Добавлены ·/);
+const ratedHTML=vm.runInContext('eventHTML(ratedOnly)',context);assert.match(ratedHTML,/Просмотрено · 2<\/p>/);assert.match(ratedHTML,/One \(2001\)<\/a><\/span><span class="event-stars"[^>]*>5 ★/);assert.match(ratedHTML,/Two \(2002\)<\/a><\/span><span class="event-stars"[^>]*>0,5 ★/);assert.doesNotMatch(ratedHTML,/Удалено|Добавлено ·/);
 context.unknownOnly={id:'unknown-only',type:'watchlist',at:'2026-10-23T10:00:00Z',total:0,added:[],removed:[{id:'legacy',title:'Legacy',year:2001},{id:'plain',title:'Plain',year:2002}]};
-const unknownHTML=vm.runInContext('eventHTML(unknownOnly)',context);assert.match(unknownHTML,/Удалён из списка · 2<\/p>/);assert.match(unknownHTML,/Legacy \(2001\)/);assert.match(unknownHTML,/Plain \(2002\)/);assert.doesNotMatch(unknownHTML,/Просмотрен ·|Добавлены ·|★/);
+const unknownHTML=vm.runInContext('eventHTML(unknownOnly)',context);assert.match(unknownHTML,/Удалено · 2<\/p>/);assert.match(unknownHTML,/Legacy \(2001\)/);assert.match(unknownHTML,/Plain \(2002\)/);assert.doesNotMatch(unknownHTML,/Просмотрено ·|Добавлено ·|★/);
 context.lateEvent={id:'same-event',type:'watchlist',at:'2026-10-23T10:00:00Z',total:0,added:[],removed:[{id:'soon',title:'Soon',year:2014}]};
-let lateHTML=vm.runInContext('eventHTML(lateEvent)',context);assert.match(lateHTML,/Удалён из списка · 1<\/p>/);assert.match(lateHTML,/Soon \(2014\)/);assert.doesNotMatch(lateHTML,/Просмотрен ·|★/);
+let lateHTML=vm.runInContext('eventHTML(lateEvent)',context);assert.match(lateHTML,/Удалено · 1<\/p>/);assert.match(lateHTML,/Soon \(2014\)/);assert.doesNotMatch(lateHTML,/Просмотрено ·|★/);
 context.lateEvent.removed[0].rating=4;context.lateEvent.removed[0].ratingObservedAt='2026-10-23T12:00:00.000Z';
-lateHTML=vm.runInContext('eventHTML(lateEvent)',context);assert.equal(context.lateEvent.id,'same-event');assert.match(lateHTML,/Просмотрен · 1<\/p>[\s\S]*Soon \(2014\)<\/a><\/span><span class="event-stars"[^>]*>4 ★/);assert.doesNotMatch(lateHTML,/Удалён из списка|ratingObservedAt/);
+lateHTML=vm.runInContext('eventHTML(lateEvent)',context);assert.equal(context.lateEvent.id,'same-event');assert.match(lateHTML,/Просмотрено · 1<\/p>[\s\S]*Soon \(2014\)<\/a><\/span><span class="event-stars"[^>]*>4 ★/);assert.doesNotMatch(lateHTML,/Удалено|ratingObservedAt/);
 context.tasteEvent={id:'taste-profile-3',type:'taste_profile',at:'2026-11-02T20:15:00.000Z',fromVersion:2,toVersion:3,changedFields:['horrorPreferences'],scope:'selective'};
 let tasteHTML=vm.runInContext('eventHTML(tasteEvent)',context);
 assert.match(tasteHTML,/>Модель вкуса<\/span>/);assert.match(tasteHTML,/Версия 2 → 3/);assert.match(tasteHTML,/Изменены предпочтения для хорроров/);assert.match(tasteHTML,/Влияние: выборочное/);

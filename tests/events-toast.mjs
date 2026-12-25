@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 
 const src = fs.readFileSync('public/app.js', 'utf8');
 const grab = (from, to) => src.slice(src.indexOf(from), src.indexOf(to, src.indexOf(from)));
-const production = grab('const EVENT_STATUS_BADGES', 'function eventResultFrom') + grab('const PRESENTATION_ERROR_CODES', 'function eventMatchesResult') + src.match(/^const NORMAL_RUN_REASONS=.*$/m)[0];
+const production = grab('const EVENT_STATUS_BADGES', 'function eventResultFrom') + grab('const PRESENTATION_ERROR_CODES', 'function eventMatchesResult') + src.match(/^const NORMAL_RUN_REASONS=.*$/m)[0] + '\n' + src.match(/^const eventRating=.*$/m)[0];
 const block = src.slice(src.indexOf('// AIR-707'), src.indexOf('function initFilmCompare('));
 const css = fs.readFileSync('public/styles.css', 'utf8');
 assert.match(css, /\.toast-region\{position:fixed;top:12px;right:12px/);
@@ -103,12 +103,13 @@ await refresh(page([ev('m2', 31000), ev('m1', 30000), ev('e', 10000)]));
 assert.equal(region.children.length, 2, 'missed events appear on recovery');
 advance(10000);
 
-// Product names (owner decision AIR-707): both processes keep their own title; the shared filter is «Каталог».
+// Product names (owner decision AIR-707): both processes keep their own title; AIR-1108: each has its own filter.
 {
   const code = src.split('\n').filter(line => !line.trim().startsWith('//')).join('\n');
   assert.doesNotMatch(code, /Обогащение: производитель/);
   assert.match(code, /canonical_producer:'Обновление каталога',catalog_enrichment:'Обогащение метаданных'/);
-  assert.match(code, /\{id:'canonical_producer',label:'Каталог',types:\['canonical_producer','catalog_enrichment'\]\}/, 'one shared filter, same URL id, both types');
+  assert.match(code, /\{id:'canonical_producer',label:'Каталог',types:\['canonical_producer'\]\}/, 'same URL id, narrower meaning');
+  assert.match(code, /\{id:'catalog_enrichment',label:'Метаданные',types:\['catalog_enrichment'\]\}/);
   assert.match(fs.readFileSync('public/index.html', 'utf8'), /data-event-type="canonical_producer" aria-pressed="false">Каталог</);
 }
 await refresh(page([ev('ce1', 50000, 'catalog_enrichment', {outcome: 'finished', stop: 'handover'}), ev('cp1', 50001, 'canonical_producer', {outcome: 'passed', failed: 0, openResults: 0}), ev('e', 10000)]));
