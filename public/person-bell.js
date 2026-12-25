@@ -47,7 +47,7 @@ const PersonBell=(()=>{
   }catch{}
   // An answer that crossed a write may be older than it.
   if(before!==writes||pending.size)return;
-  // A passing fault keeps the list already read, and with it the message of a refused write; only a 404 (the flag is off) takes a shown bell away.
+  // A passing fault keeps the list already read, and with it the message of a refused write; only a 404 (no such route) takes a shown bell away.
   if(!next&&!off&&status==='ready')return;
   ids=next??new Set();status=next?'ready':'unavailable';
   changed();

@@ -24,7 +24,7 @@ function api(answers){
  return {calls,feed:N.store({fetch,now:()=>NOW})};
 }
 
-// ---- flag off: one read, nothing to show, no write ----
+// ---- feed route answers 404: one read, nothing to show, no write ----
 {
  const {calls,feed}=api(()=>({status:404,body:{error:'Not found'}}));
  await feed.load();

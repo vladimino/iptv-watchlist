@@ -1041,7 +1041,7 @@ export const FILES={
  },
  "notification-reconciler.mjs": {
   "suite": "core",
-  "note": "AIR-1070, ADR 0291. The Notification Center reconciling step on the real migration chain: inert with the flag off, episodes and covered days, silent baseline and rebaseline, anticipated and find, personal facts, merged Films, overlapping passes, the built Worker hourly tick."
+  "note": "AIR-1070, ADR 0291. The Notification Center reconciling step on the real migration chain: episodes and covered days, silent baseline and rebaseline, anticipated and find, personal facts, merged Films, overlapping passes, the built Worker hourly tick."
  },
  "notification-person.mjs": {
   "suite": "core",
@@ -1049,11 +1049,11 @@ export const FILES={
  },
  "notification-api.mjs": {
   "suite": "core",
-  "note": "AIR-1072, ADR 0291. The Notification Center routes of the built Worker: inert with the flag off, feed pages, unread count, merged Films, current availability, GET writes nothing, POST guards, read state and settings."
+  "note": "AIR-1072, ADR 0291. The Notification Center routes of the built Worker: feed pages, unread count, merged Films, current availability, GET writes nothing, POST guards, read state and settings."
  },
  "notification-ui.mjs": {
   "suite": "core",
-  "note": "AIR-1073, ADR 0291. The Notification Center UI against a mocked API: nothing drawn or written with the flag off, explicit read state, the two type settings, escaping, film.id links; the built Worker serves /notifications only with the flag on."
+  "note": "AIR-1073, ADR 0291. The Notification Center UI against a mocked API: nothing drawn or written when the feed route answers 404, explicit read state, the two type settings, escaping, film.id links; the built Worker serves /notifications."
  },
  "anticipation-events.mjs": {
   "suite": "core",

@@ -1,5 +1,5 @@
 // AIR-1070 (ADR 0291, stage 1): the reconciling step of the Notification Center on the real migration chain: episodes and covered days, the silent baseline and rebaseline, the reasons `anticipated` and `find`,
-// personal facts, merged Films, inertness with the flag off. Offline scratch sqlite behind the D1 stand-in; no production, provider or network.
+// personal facts, merged Films, inertness. Offline scratch sqlite behind the D1 stand-in; no production, provider or network.
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
