@@ -6,7 +6,10 @@ import fs from 'node:fs';
 import {fixture,list as frozen} from './support/person-catalog-shapes.mjs';
 
 const source=fs.readFileSync('public/person-catalog.js','utf8'),card=fs.readFileSync('public/person-card.js','utf8');
-const Screen=new Function(card+'\n'+source+'\nreturn PersonCatalog;')();
+const filtersUi=fs.readFileSync('public/filters.js','utf8'),index=fs.readFileSync('public/index.html','utf8');
+const Screen=new Function(filtersUi+'\n'+card+'\n'+source+'\nreturn PersonCatalog;')();
+// The sidebar is the static markup of index.html.
+const sidebar=index.slice(index.indexOf('<section class="people-filters"'),index.indexOf('<section class="events-types" id="events-types"'));
 const tick=async()=>{for(let i=0;i<4;i++)await new Promise(resolve=>setImmediate(resolve));};
 assert.doesNotMatch(source,/localStorage|sessionStorage|setInterval|XMLHttpRequest/,'no storage and no polling');
 
@@ -90,18 +93,22 @@ const page=(ids,extra={})=>({contract:'person-catalog/1',state:'ok',items:ids.ma
 function open(search='',{navigation='push',observer}={}){
  const calls=[],timers=new Map();let timerId=0;
  const window={scrollY:0,listeners:new Set(),addEventListener(_,listener){this.listeners.add(listener);},removeEventListener(_,listener){this.listeners.delete(listener);},scrollTo(_,y){this.scrollY=y;}};
- const screen=Screen.create({window,document:doc,...(observer?{scrollTail:Tail,IntersectionObserver:observer}:{}),setTimeout:(run,ms)=>{assert.equal(ms,Screen.DEBOUNCE_MS);timers.set(++timerId,run);return timerId;},clearTimeout:id=>timers.delete(id),
+ const root=new Element('section');root.root=true;
+ const side=new Element('aside');side.root=true;side.innerHTML=sidebar;
+ const panel=side.querySelector('[data-people-filters]'),summary=new Element('span');
+ const views=[],ensured=[],scenarios={ensure:()=>{ensured.push(1);return Promise.resolve();},mount:(node,options)=>{const view={node,options,refreshed:0,refresh(){this.refreshed++;}};views.push(view);return view;}};
+ const screen=Screen.create({window,scenarios,document:doc,...(observer?{scrollTail:Tail,IntersectionObserver:observer}:{}),setTimeout:(run,ms)=>{assert.equal(ms,Screen.DEBOUNCE_MS);timers.set(++timerId,run);return timerId;},clearTimeout:id=>timers.delete(id),
   fetch:(path,options)=>new Promise((resolve,reject)=>{
    calls.push({path,signal:options.signal,
     answer:async(body,http=200)=>{frozen(body);resolve({status:http,json:async()=>body});await tick();},
     raw:async(http,json)=>{resolve({status:http,json});await tick();},
     drop:async()=>{reject(new Error('offline'));await tick();}});
   })});
- const root=new Element('section');root.root=true;
- const app={screen,root,window,calls,timers,replaced:[],current:'/people'+search,
-  show(href,kind){app.current=href;screen.show(root,{navigation:kind,url:new URL(href,'https://iptv.test'),replace(value){app.replaced.push(value);app.current=value;}});},
+ const app={screen,root,window,side,panel,summary,views,ensured,calls,timers,replaced:[],current:'/people'+search,
+  show(href,kind){app.current=href;screen.show(root,{navigation:kind,url:new URL(href,'https://iptv.test'),replace(value){app.replaced.push(value);app.current=value;},filters:panel,summary});},
   at:name=>root.querySelector(`[data-people-${name}]`),
-  chip:(name,value)=>root.querySelectorAll(`[data-people-${name}]`).find(item=>item.getAttribute('data-people-'+name)===value),
+  chip:(name,value)=>side.querySelectorAll(`[data-people-${name}]`).find(item=>item.getAttribute('data-people-'+name)===value),
+  press:name=>side.querySelector(`[data-people-${name}]`),
   type(value){app.at('query').value=value;app.at('query').fire('input');},
   async wait(){for(const [id,run] of [...timers]){timers.delete(id);run();}await tick();},
   scroll(y){window.scrollY=y;for(const listener of window.listeners)listener();},
@@ -187,11 +194,15 @@ function fakeObserver(){
  assert.equal(app.calls[2].path,'/api/catalog/persons?q=%D0%90%D0%BD%D0%BD%D0%B0&role=actor','a click takes the waiting text with it');
  assert.equal(app.at('list').dataset.old,'true','the previous cards stay until the answer');
  assert.deepEqual(app.names(),['Человек 7']);
- for(const id of ['watched','watchlist','programme'])app.chip('presence',id).fire('click');
+ for(const id of ['watched','watchlist'])app.chip('presence',id).fire('click');
+ app.chip('shows','archive').fire('click');
  app.at('sort').value='films:desc';app.at('sort').fire('change');
- assert.equal(app.current,'/people?q=%D0%90%D0%BD%D0%BD%D0%B0&role=actor&watched=1&watchlist=1&programme=1&sort=films');
+ assert.equal(app.current,'/people?q=%D0%90%D0%BD%D0%BD%D0%B0&role=actor&watched=1&watchlist=1&archive=1&sort=films');
  assert.equal(app.calls.at(-1).path,app.current.replace('/people','/api/catalog/persons'));
- assert.equal(app.chip('presence','watched').getAttribute('aria-pressed'),'true');
+ assert.equal(app.chip('presence','watched').getAttribute('aria-checked'),'true');
+ assert.equal(app.chip('shows','archive').getAttribute('aria-pressed'),'true');
+ assert.equal(app.press('reset').textContent,'Сбросить (4)');
+ assert.equal(app.summary.textContent,'выбрано: 4');
  assert.equal(app.chip('role','').getAttribute('aria-pressed'),'false');
  await app.calls.at(-1).answer(page([],{programme:{state:'incomplete'}}));
  assert.equal(app.status(),'Никто не подходит под выбранные фильтры.');
@@ -208,6 +219,37 @@ function fakeObserver(){
  assert.match(app.status(),/Никого не нашли/);
  await app.act('clear');
  assert.equal(app.current,'/people?sort=name');assert.equal(app.at('query').value,'');
+}
+{ // the sidebar: «Скоро», the old `programme` address, the reset, saved scenarios and leaving the screen
+ const app=open('?programme=1&sort=name');
+ assert.equal(app.panel.hidden,false);
+ assert.equal(app.press('shows-note').hidden,false,'the old address means both and has no segment');
+ assert.deepEqual(['','archive','soon'].map(id=>app.chip('shows',id).getAttribute('aria-pressed')),['false','false','false']);
+ assert.equal(app.press('reset').textContent,'Сбросить (1)');
+ app.chip('shows','soon').fire('click');
+ assert.equal(app.current,'/people?soon=1&sort=name');
+ assert.equal(app.press('shows-note').hidden,true);
+ app.press('reset').fire('click');
+ assert.equal(app.current,'/people?sort=name');
+ assert.equal(app.press('reset').disabled,true);
+ assert.equal(app.summary.textContent,'Все люди');
+ assert.equal(app.views.length,1);
+ const {options}=app.views[0];
+ assert.equal(options.page,'people');
+ app.at('query').value='Анна';
+ options.apply('page=people&role=director&watched=1&archive=1');
+ assert.equal(app.current,'/people?q=%D0%90%D0%BD%D0%BD%D0%B0&role=director&watched=1&archive=1&sort=name','a scenario changes the filters and keeps the text and the order');
+ assert.equal(options.getQuery(),'role=director&watched=1&archive=1','no text and no order are saved');
+ assert.equal(options.isCurrent('page=people&role=director&watched=1&archive=1'),true);
+ assert.equal(options.isCurrent('page=people&role=director'),false);
+ app.screen.hide();
+ assert.equal(app.panel.hidden,true);assert.equal(app.summary.hidden,true);
+ app.show('/people','push');
+ assert.equal(app.views.length,1,'the sidebar is bound once');
+ assert.equal(app.ensured.length,2,'every show asks for the saved scenarios, without waiting for the deferred reads');
+ app.chip('role','actor').fire('click');
+ assert.equal(app.calls.at(-1).path,'/api/catalog/persons?role=actor','one request per click');
+ assert.equal(app.calls.filter(call=>call.path==='/api/catalog/persons?role=actor').length,1);
 }
 { // an empty page that has `next` is continued, then handed to the owner; «никого» only at the end
  const app=open('?q=a');

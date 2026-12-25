@@ -74,14 +74,15 @@ The switch «Особо жду» after «Последний шанс» (AIR-1051
 - «Программа» (`/guide`) has its own «Особо жду» switch (third sidebar filter) ([ADR 0285](../../adr/0285-anticipated-films-are-a-separate-owner-preference.md) amendment 1), `anticipated=1` in its own address, not shared with the main page; a «Программа» scenario keeps it. The browser narrows the window index by `filmId`; the API is unchanged. Loading and unavailable are said as such, with no counters.
 - It is kept by filter presets, «Сбросить» turns it off, and the mobile filter summary counts it.
 
-## «Сценарии» on the three pages (AIR-1106)
+## «Сценарии» on the pages (AIR-1106)
 
-`public/scenarios.js` (`Scenarios.mount(root, {page, getQuery, apply, isCurrent})`) is the one block of the main page, «Фильмы» and «Программа»: list, save, rename, update, delete, confirmations and the «current» mark. All views share one read of the document and one `ETag`, so a write on one page is not a conflict on the next; a `412` reads the list again and replays nothing. At the limit the block says that the 30 scenarios are counted over all pages, however few the page lists.
+`public/scenarios.js` (`Scenarios.mount(root, {page, getQuery, apply, isCurrent})`) is the one block of the main page, «Фильмы», «Программа» and «Люди»: list, save, rename, update, delete, confirmations and the «current» mark. All views share one read of the document and one `ETag`, so a write on one page is not a conflict on the next; a `412` reads the list again and replays nothing. At the limit the block says that the 30 scenarios are counted over all pages, however few the page lists.
 
 | Page | A scenario holds | Applying it |
 | --- | --- | --- |
 | Main | The main page's address state | Replaces the address state in the current history entry |
 | «Фильмы» | The catalog filters only | Sets every filter; the search text and the order stay |
+| «Люди» | Role, the two switches and «Показы» | Sets every filter; the search text and the order stay |
 | «Программа» | The three filters and the selected channel | Sets controls, address, `localStorage` and the history entry together and starts the view at now. A channel the server does not know keeps the current one, and the block says so; a known channel without a show is selected |
 
 ## Saved filter presets: API and storage contract
@@ -94,7 +95,10 @@ A preset is a named, normalized filter query of one page. One document `{schemaV
 | --- | --- |
 | absent (main page) | The main page's URL keys, including `period` `archive`/`soon` (old `future`), `shortlist` `soon` (old `today`) and `rating` `3.5`/`4`/`4.5`/`3`/`low`/`none` |
 | `guide` («Программа») | `watchlist` and `watched` (`yes`/`no`; absent is «Все»), `anticipated=1`, `channel` (one channel id, at most 100 characters, no control characters) |
+| `people` («Люди») | `role` (`actor`/`director`/`both`), `watched=1`, `watchlist=1` and one of `archive=1`, `soon=1`, `programme=1`. The search text `q` and the order are not kept |
 | `films` («Фильмы») | `cwatch`, `canticipated`, `cstarted`, `carchive`, `csoon` (`1`), `cgenre` (a catalog genre), `cyfrom`, `cyto` (1900 to 2099), `cseen` (`yes`/`no`), `crate` (`4`/`3`/`low`/`none`). The search text `q` and the order `csort` are not kept |
+
+Code older than AIR-1137 refuses `page=people` on write and reads a document holding it as unreadable, so a rollback needs those scenarios deleted first.
 
 Code older than AIR-1106 ignores `page`: it drops the keys it does not know on read, and its next preset write stores them that way.
 
