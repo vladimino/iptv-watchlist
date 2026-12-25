@@ -643,9 +643,14 @@ export const FILES={
   "kind": "mutation",
   "note": "Every assertion is that a one-rule mutant is killed by the matching functional test, or that a neutral edit is not. That measures how effective the tests are. It is not a check of production behaviour."
  },
+ "canonical-producer-driver-mutation-c.mjs": {
+  "suite": "non-functional",
+  "kind": "mutation",
+  "note": "Every assertion is that a one-rule mutant is killed by the matching functional test, or that a neutral edit is not. That measures how effective the tests are. It is not a check of production behaviour."
+ },
  "canonical-producer-driver-mutation-lib.mjs": {
   "suite": "support",
-  "note": "Library of runMutationPart. Executing this file runs no check. The two driver part files import it and run the mutant-kill checks in the non-functional suite."
+  "note": "Library of runMutationPart. Executing this file runs no check. The three driver part files import it and run the mutant-kill checks in the non-functional suite."
  },
  "canonical-producer-driver-mutation.mjs": {
   "suite": "non-functional",
@@ -2688,6 +2693,10 @@ export const FILES={
   "suite": "core",
   "note": "AIR-982 S3: read-only Person search index reconciler/backfill planner on scratch SQLite with the staged schema: fresh backfill, resume, idempotent re-run, drift repair, retired sources, strays, gate, marker never opened, batch bounds."
  },
+ "person-search-index-operator-pass.mjs": {
+  "suite": "core",
+  "note": "AIR-982, AIR-980: the same operator, sections 13 to 20: hard pins and lost passes, read faults, cost, the schema pin over the real migrations, the self-running pass, concurrent writers."
+ },
  "person-search-index-operator.mjs": {
   "suite": "core",
   "note": "AIR-982: the owner-only Person search index operator end to end on scratch SQLite: refusals, fenced batches, concurrent writer, partial failure and resume, parity pass, marker opening, reader answers."
@@ -2947,6 +2956,9 @@ export const FILES={
   "note": "AIR-896: VM steps of every generated no-start admission-walk continuation statement of a full traversal on the real v78 schema at 2,000 and 8,000 films (two seeks: flat). Functional order, plans, read-only and typed failures stay in core (film-prediction-bounded-admission-order.mjs)."
  },
  "film-prediction-x1-ordered-provider.mjs": {
+  "suite": "core"
+ },
+ "film-prediction-selection-rows-read.mjs": {
   "suite": "core"
  },
  "film-prediction-x1-ordered-provider-scale.mjs": {

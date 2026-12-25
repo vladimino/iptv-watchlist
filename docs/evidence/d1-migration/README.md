@@ -2,6 +2,7 @@
 
 | Report | Capture and scope | Verdict | Used by | Later / authority |
 | --- | --- | --- | --- | --- |
+| [AIR-1065: migration 0104 applied](air-1065-0104-apply-2026-12-24.md) | 24 Dec 2026 19:50:58 UTC: one `--window v103` apply under the owner GO; natural acceptance 25 Dec | Schema 103 to 104, the three legacy projector tables and the `enrichment` row removed; readback and EPG and Discovery runs hold | AIR-1065 | Production state read live |
 | [AIR-1132: unattached airing history rows attached](air-1132-attach-2026-12-25.md) | 25 Dec 2026, owner-approved one-off production write, finished 07:42:44 UTC | Executed; 124,324 rows attached and verified, 6,379 left NULL | AIR-1132 | Production state read live |
 | [AIR-1133: published EPG staging row cleanup](air-1133-epg-stage-rows-cleanup-2026-12-25.md) | 25 Dec 2026, owner-approved production removal of 1,208,129 staging rows of 548 published stages | Executed; headers and chunks unchanged; 24 slots accepted as lost | AIR-1133 | Production state read live |
 | [AIR-1038: frozen Stage C copies in R2](air-1038-personal-ratings-r2-copies-deletion-2026-12-23.md) | 23 Dec 2026, owner-authorized deletion of two R2 objects with readback | Executed | [AIR-1038](https://trello.com/c/c1yCGzQT) | Production state read live |

@@ -254,6 +254,29 @@ const states=file=>rows(file,"SELECT part,source,status,reason FROM person_enric
  console.log(plan);
 }
 
+// Owner decision (2026-12-25): an overdue AI name retry of a history Person goes ahead of the ordinary history rows, which have no retry time and therefore sorted before it for ever.
+{
+ const w=await world();
+ const past='2026-12-03T10:00:00.000Z',future='2026-12-07T10:00:00.000Z';
+ const add=(id,source,part,cohort,status,retryAt)=>assert.equal(sqlite(w.file,`INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('${id}','${id.slice(7)}',1,'${T}');INSERT INTO person_enrichment_state (person_id,part,source,status,reason,cohort,due_since,retry_at,updated_at) VALUES ('${id}','${part}','${source}','${status}','t','${cohort}','${T}',${retryAt?`'${retryAt}'`:'NULL'},'${T}');`).status,0);
+ for(let i=0;i<12;i++)add(`person:actor/plain${i}`,'tmdb','name','history','due',null);
+ add('person:actor/later','ai','name','history','due',future);
+ add('person:actor/broken','tmdb','name','history','due',past); // another source keeps the ordinary order
+ const pick=async(over={})=>(await Lane.peekDue(w.env,{now:T,skip:new Set(),aiOn:true,...over})).background?.personId;
+ assert.match(await pick(),/plain/,'a retry that is not due yet does not move ahead');
+ add('person:actor/overdue','ai','name','history','due',past);
+ assert.equal(await pick(),'person:actor/overdue');
+ assert.match(await pick({aiOn:false}),/plain/,'no AI runner: no AI row');
+ assert.match(await pick({skip:new Set(['person:actor/overdue|name|ai'])}),/plain/,'a unit that made no progress gives way');
+ assert.equal((await Lane.peekDue(w.env,{now:T,skip:new Set(),aiOn:true})).live,null,'it stays in the background class: the class shares are unchanged');
+ // the read is a range seek on the retry time: the never-tried backlog is not walked
+ let sql='';const prepare=w.env.DB.prepare.bind(w.env.DB);
+ w.env.DB.prepare=text=>{if(text.includes("source='ai' AND part='name'")&&text.includes('ORDER BY'))sql=text;return prepare(text);};
+ await pick();
+ const plan=(await prepare('EXPLAIN QUERY PLAN '+sql).bind(T,10).all()).results.map(row=>row.detail).join('\n');
+ assert.match(plan,/person_enrichment_state_runnable \(cohort=\? AND <expr>>\? AND <expr><\?\)/,plan);
+}
+
 // P1.1: production-shaped provider requests. TMDB carries the read-access Bearer token, Wikidata the identifying User-Agent, both through the shared upstream cooldown coordinator under a timeout signal; an enforced cooldown is a wait
 // that sends nothing and counts no failure.
 {

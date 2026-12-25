@@ -118,6 +118,8 @@ const DYNAMIC_INVENTORY = [
   // AIR-855 offline cost measurement: the helper fills a disposable local D1 with the schema; the Film tables it reaches are film, film_external_id and film_redirect (plus canonical_revision and the published_epg tables). Never a runtime writer.
   ['scripts/air-855-enrichment-availability-workerd.mjs', 'into', 'INSERT INTO', 1, SCRIPT],
   ['scripts/air-857-admin-availability-workerd.mjs', 'table', 'INSERT INTO', 1, SCRIPT],
+  // AIR-891 offline cost measurement: the helper fills a disposable local D1; the Film tables it reaches are film, film_alias, film_dimension and film_redirect. Never a runtime writer.
+  ['scripts/air-891-selection-scale.mjs', 'table', 'INSERT INTO', 1, SCRIPT],
   // AIR-899 R2 offline shadow load helper: INSERT INTO ${tableName} / UPDATE ${name} for export closure tables only (never production).
   ['scripts/film-search-r2-harness.mjs', 'tableName', 'INSERT INTO', 1, SCRIPT],
   ['scripts/film-search-r2-harness.mjs', 'name', 'UPDATE', 1, SCRIPT],
