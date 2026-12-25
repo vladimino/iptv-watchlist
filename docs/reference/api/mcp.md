@@ -138,6 +138,31 @@ Two differences from the Person page:
 - While Predictions answer from the `legacy` route the page shows no prediction. The tool reads the stored prediction pointers of the Film's trusted ids (one claims read and one batch per page, the Film page's reader and key precedence) and marks them `state: "stored"`: freshness is not decided there; `film_prediction` decides it for one Film. `none` means no stored pointer, `unavailable` means it cannot be told; neither is a low rating.
 - `minPredictedRating` filters on the server over whole source pages, at most 6 per call. `scanned` counts the films read, those `withoutPrediction` and those `predictionUnavailable`. A page may be short or empty while `next` is present; no match is skipped. A `stored` rating that passes the filter may be stale: confirm with `film_prediction`. `programme.state` is `incomplete` when any source page of the call was. `status: "unmarked"` means no watched mark, not proven unwatched (`watched.coverage`).
 
+### Analytics on `/mcp/site`
+
+AIR-1127, module `src/mcp-tools/analytics.js`. `analytics_query` is one read-only tool with a closed, allowlisted contract; the caller sends no SQL. Every call reads the owning D1 facts and derives the rows: no table, projection or cache is added.
+
+**Arguments.** `dataset` (required, `prediction_outcomes`), `filters` (up to 10 of `{field, op, value}`), `groupBy` (up to 2 fields), `metrics` (up to 10 of `{op, field?}`, default `count`), `having` (up to 5 of `{metric, op, value}`), `sort` (up to 3 of `{by, dir}`, default `n` descending), `limit` (groups, 1-200, default 50). A field, operator or metric outside the allowlist refuses with `invalid_arguments`, and so do an empty range (a lower bound above the upper one) and a date that is not a calendar day.
+
+- **Operators.** `eq`, `ne`, `in`; numbers and dates also `gt`, `gte`, `lt`, `lte`; dates also `lastDays` (today and the previous N-1 Madrid days). A row whose value is unknown matches no filter on that field, `ne` included, and is counted in `unknown.filters`.
+- **Metrics.** `count`; `countDistinct`, `distribution` (any field); `avg`, `min`, `max` (numeric fields); `mae`, `bias`, `exactMatchRate`, `calibration` (no field). `error` is actual minus predicted, so a positive `bias` means the prediction was too low. `calibration` is the Brier score and five P(4+) bins of the accuracy diagnostics, `null` under 30 outcomes. A metric is named `op` or `op_field` in `having` and `sort`, next to `n`.
+- **Groups.** Every group carries its `n`. A multi-valued field (genre, mood, plot mechanic) counts a row in each value. A row with an unknown value is in no group and counted in `unknown.groupBy`. `totalGroups` shows how many groups `limit` cut from.
+
+**Dataset `prediction_outcomes`.** One row per first dated viewing of a Film that has a rating and a stored prediction made before it.
+
+- The actual rating is the rating of the Diary entry (`personal_viewing.rating_at_entry`, owner decision). The current personal rating is never used: it may be that of a rewatch. The entries of the first day count together; if they do not agree on a rating, the day has none.
+- The prediction is the latest kept version (current or lineage) generated strictly before `watched_date` starts in Europe/Madrid; a version from the same day does not count. At most 80 replaced versions are kept per Film, so an older one may be gone.
+- Excluded and counted in `exclusions`: `rewatchViewings` (every later viewing, and a first known day the Diary marks as rewatches only), `undatedViewings`, `undatedRatings` (rated Films with no dated viewing), `noRatingAtEntry`, `noPrediction`, `noPredictionBeforeWatch`. A viewing whose rewatch mark is unknown is kept and counted in `coverage.rewatchUnknown`.
+- `coverage` also gives the outcomes with fingerprint traits and the Diary's date range; `dataSince` gives the earliest kept prediction of a viewed Film and the earliest outcome.
+- **Fields.** `filmId`, `watchedDate`, `watchedMonth`, `watchedYear`, `actualRating`, `predictedRating`, `probability4Plus`, `error`, `absError`, `genre`, `profileVersion`, `confidence`, `mood`, `plotMechanic`, `execution.*`. The three trait kinds are known only when the current fingerprint has the hash the version was made from.
+- **`sourceBasis` is not a field:** it is stored only in the immutable fingerprint body in R2, not in an indexed D1 column, and this read does not fetch a body per Film.
+- **Authority.** The history is read from `prediction_pointer` and `prediction_lineage`, the authority of the served route. At the `film_id` route the dataset refuses with `prediction_history_unavailable`: it does not read the relational prediction tables ([ADR 0245](../../adr/0245-relational-prediction-domain.md)).
+- **Refusals.** `film_catalog_unavailable`, `personal_unavailable` (a closed personal or Diary stage), `prediction_history_unavailable`, `facts_moved`, `result_too_large`, `analytics_unavailable`.
+
+A further dataset is an entry of `DATASETS` in the module: its field types and a row loader.
+
+**Measured cost.** Local workerd D1 (Miniflare) over the current migration chain, synthetic data: 15,994 Films each with a current prediction and a fingerprint, 32,000 replaced versions, 3,000 rated Films with one dated viewing each. The dataset statements read about 99,000 rows (`meta.rows_read`) in under a second; the authority reads are not included. The cost grows with the number of viewed Films, not with the catalog. `work.rowsRead` in the answer reports the live figure of the dataset statements.
+
 ## Architecture
 
 ```text

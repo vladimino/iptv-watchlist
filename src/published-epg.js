@@ -725,6 +725,8 @@ function claimStillHeld(stage,claim,now,ttl){
 const PAUSE_CLEAR_SQL="UPDATE discovery_epg_priority SET state='clear', owed_day_key=NULL, override_day_key=NULL WHERE id=1 AND (state<>'clear' OR override_day_key IS NOT NULL) AND EXISTS (SELECT 1 FROM published_epg_authority e, discovery_authority a WHERE e.id=1 AND a.id=1 AND e.programme_run_id=? AND a.published_programme_run_id=e.programme_run_id AND e.madrid_run_key IS NOT NULL AND (e.madrid_run_key=discovery_epg_priority.owed_day_key OR e.madrid_run_key=discovery_epg_priority.override_day_key))";
 // ADR 0175: the certificate column. With it present the pointer batch no longer clears the pause: only the certify batch does, after `sync.json` is complete.
 const PAUSE_CLEAR_CERT_SQL=PAUSE_CLEAR_SQL.replace("AND e.madrid_run_key IS NOT NULL AND","AND e.finalized_run_id=e.programme_run_id AND e.madrid_run_key IS NOT NULL AND");
+// AIR-1133. A published stage is never read again (`ensureClaim` answers `done`), so its rows leave in the batch that copied them. The header and `_stage_chunk` stay: they still recognise a repeat of the run.
+const DROP_STAGE_ROWS_SQL='DELETE FROM published_epg_stage_row WHERE programme_run_id=?';
 async function certPresent(db){
  const row=await one(db,"SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table' AND name='published_epg_authority' AND sql LIKE '%finalized_run_id%'");
  return Number(row?.n)===1;
@@ -732,6 +734,43 @@ async function certPresent(db){
 async function pausePresent(db){
  const row=await one(db,"SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='discovery_epg_priority'");
  return !!row;
+}
+// ADR 0298 / AIR-1132. One row per broadcast slot, kept indefinitely (nothing deletes from it). The pointer batch copies the OUTGOING run's slots that had started by that run's own `published_at`
+// (else `created_at`). A later capture of a slot wins and an unchanged row is not rewritten; a same-film capture without a reference or canonical Film keeps the known one. Inert while the table (0106) is absent.
+export const AIRING_HISTORY_COLUMNS='channel_id,start_ms,end_ms,channel,epg_title,basis,film_id,source_lid,source_tmdb,canonical_film_id';
+export const AIRING_HISTORY_SELECT='SELECT s.channel_id,s.start_ms,s.end_ms,s.channel,s.epg_title,s.basis,s.film_id,s.source_lid,s.source_tmdb,s.canonical_film_id FROM published_epg_show s INDEXED BY published_epg_show_by_generation';
+export const AIRING_HISTORY_CUTOFF="(SELECT CAST(ROUND((julianday(COALESCE(g.published_at,g.created_at))-2440587.5)*86400000) AS INTEGER) FROM published_epg_generation g WHERE g.programme_run_id=?)";
+const KEPT=column=>`COALESCE(excluded.${column},CASE WHEN excluded.film_id IS airing_history.film_id THEN airing_history.${column} END)`;
+const HISTORY_VALUES=[...['end_ms','channel','epg_title','basis','film_id'].map(column=>[column,'excluded.'+column]),...['source_lid','source_tmdb','canonical_film_id'].map(column=>[column,KEPT(column)])];
+export const AIRING_HISTORY_CAPTURE_SQL='INSERT INTO airing_history ('+AIRING_HISTORY_COLUMNS+') '+AIRING_HISTORY_SELECT+' WHERE s.programme_run_id=? AND s.start_ms<='+AIRING_HISTORY_CUTOFF
+ +' ORDER BY s.channel_id,s.start_ms,s.film_id ON CONFLICT(channel_id,start_ms) DO UPDATE SET '+HISTORY_VALUES.map(([column,value])=>column+'='+value).join(',')
+ +' WHERE ('+HISTORY_VALUES.map(([,value])=>value).join(',')+') IS NOT ('+HISTORY_VALUES.map(([column])=>'airing_history.'+column).join(',')+')';
+export const AIRING_HISTORY_PROBE_SQL="SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='airing_history'";
+// An unreadable probe omits the statement: the history never blocks a publication.
+async function airingHistoryPresent(db){
+ try{return !!await one(db,AIRING_HISTORY_PROBE_SQL);}catch{return false;}
+}
+function logHistory(event,fields){try{console.log(JSON.stringify({event,...fields}));}catch{}}
+// The pointer batch with its two optional parts. A refused fence or conflict is the ordinary answer and is never retried. Any other failure is retried without the history statement first, then without the
+// attachment statements (each batch is one transaction, so nothing of a failed attempt remains): the ordinary publish must survive. Returns what the committed attempt carried.
+async function commitPointer(db,stage,claim,authority,expected,now,ttl,attached,history){
+ const attempts=[{attached,history}];
+ if(history)attempts.push({attached,history:false});
+ if(attached)attempts.push({attached:null,history:false});
+ for(let index=0;;index++){
+  const attempt=attempts[index];
+  const startedMs=Date.now();
+  try{
+   await commitPublish(db,{...stage,...attempt},claim,authority,expected,now,ttl);
+   if(attempt.history)logHistory('airing_history_capture',{runId:stage.target,outgoingRunId:expected,commitMs:Date.now()-startedMs});
+   else if(history)logHistory('airing_history_capture_missed',{runId:stage.target,outgoingRunId:expected});
+   return attempt;
+  }catch(error){
+   if(index===attempts.length-1||error?.code==='published_epg_fence'||error?.code==='published_epg_conflict')throw error;
+   // A lost response may hide a committed batch: a retry would then only replace this error with a fence refusal.
+   if(attempt.history&&await one(db,'SELECT 1 AS ok FROM published_epg_generation WHERE programme_run_id=?',[stage.target]).catch(()=>null))throw error;
+  }
+ }
 }
 async function commitPublish(db,stage,claim,authority,expected,now,ttl){
  const stamp=new Date(now).toISOString();
@@ -750,11 +789,14 @@ async function commitPublish(db,stage,claim,authority,expected,now,ttl){
   ...epgFenceStatements(stage.epgFence),
   claimStillHeld(stage,claim,now,ttl),
   [FENCE_SQL,[]],
+  // Before the move, so the fence that follows `move` still reads the pointer statement's own change count.
+  ...(stage.history===true?[[AIRING_HISTORY_CAPTURE_SQL,[expected,expected]]]:[]),
   move,
   [FENCE_SQL,[]],
   ...(paused&&!cert?[[PAUSE_CLEAR_SQL,[stage.target]]]:[]),
   ['INSERT INTO published_epg_generation (programme_run_id,phase,published_at,payload_sha256,created_at) VALUES (?,?,?,?,?)',[stage.target,stage.phase,stage.publishedAt,stage.sha,stamp]],
   ...copyStatements(stage.target,stage.id,stage.refs===true,stage.attached),
+  [DROP_STAGE_ROWS_SQL,[stage.id]],
   ['UPDATE published_epg_stage SET state=\'published\', updated_at=? WHERE programme_run_id=? AND owner_token=? AND claim_nonce=? AND claim_generation=? AND state=\'validated\'',[stamp,stage.id,stage.owner,claim.nonce,claim.generation]],
   [FENCE_SQL,[]],
  ]);
@@ -784,6 +826,7 @@ async function commitReplace(db,stage,claim,authority,kind,now,ttl){
   ...clears,
   ...copyStatements(stage.target,stage.id,stage.refs===true,stage.attached),
   ['UPDATE published_epg_generation SET payload_sha256=? WHERE programme_run_id=?',[stage.sha,stage.target]],
+  [DROP_STAGE_ROWS_SQL,[stage.id]],
   ['UPDATE published_epg_stage SET state=\'published\', updated_at=? WHERE programme_run_id=? AND owner_token=? AND claim_nonce=? AND claim_generation=? AND state=\'validated\'',[stamp,stage.id,stage.owner,claim.nonce,claim.generation]],
   [FENCE_SQL,[]],
  ]);
@@ -810,7 +853,7 @@ async function chooseLayout(db,stageId,rows,statementCap,byteCap){
  return current;
 }
 async function stageCommit(db,spec,options){
- let attachment=null;
+ let attachment=null,historyMissed=false;
  const now=Number.isFinite(options.now)?options.now:Date.now();
  const ttl=Number.isFinite(options.claimTtlMs)?options.claimTtlMs:CLAIM_TTL_MS;
  if(ttl<1000||ttl>60*60*1000)throw failed('published_epg_lease');
@@ -846,14 +889,10 @@ async function stageCommit(db,spec,options){
   try{
    if(spec.replace)await commitReplace(db,{...stage,owner,epgFence:options.epgFence??null,guards:options.guards??null},claim,authority,spec.replace,now,ttl);
    else{
-    try{await commitPublish(db,{...stage,owner,epgFence:options.epgFence??null,attached:planned?.statements??null},claim,authority,spec.expected,now,ttl);}
-    catch(error){
-     // The attachment statements are the only part of the commit batch that is new. A refused fence is the ordinary stale-publish answer and is never retried. Any other failure of a batch that carried
-     // them is retried ONCE without them (the batch is one transaction, so nothing of the first attempt remains): the ordinary publish must survive, and the binder attaches the rows later.
-     if(!planned?.statements||error?.code==='published_epg_fence'||error?.code==='published_epg_conflict')throw error;
-     attachment={...attachment,fallback:true};
-     await commitPublish(db,{...stage,owner,epgFence:options.epgFence??null},claim,authority,spec.expected,now,ttl);
-    }
+    const history=spec.phase==='published'&&spec.expected!=null&&await airingHistoryPresent(db);
+    const committed=await commitPointer(db,{...stage,owner,epgFence:options.epgFence??null},claim,authority,spec.expected,now,ttl,planned?.statements??null,history);
+    if(planned?.statements&&!committed.attached)attachment={...attachment,fallback:true};
+    if(history&&!committed.history)historyMissed=true;
    }
   }catch(error){
    if(error?.code==='published_epg_fence'){
@@ -869,7 +908,7 @@ async function stageCommit(db,spec,options){
   }
  }
  const after=await readAuthority(db);
- return {...after,...(attachment?{attachment}:{}),...(refsReason?{refsReason}:{})};
+ return {...after,...(historyMissed?{historyMissed}:{}),...(attachment?{attachment}:{}),...(refsReason?{refsReason}:{})};
 }
 
 // ADR 0185. The EPG checkpoint marker is `d1` when the checkpoint rows are the authority of `stage=complete`. Only then the certificate also requires the checkpoint
@@ -971,7 +1010,7 @@ export async function publishGeneration(env,input,options={}){
  const logical=logicalRows(programme,watchlist,programmeText,watchlistText,refsRequested);
  const authority=await stageCommit(db,{refsRequested,stageId:programmeRunId,target:programmeRunId,phase,sha,publishedAt:input.publishedAt??programme?.updatedAt??null,expected:input.expectedProgrammeRunId??null,madridRunKey:/^\d{4}-\d{2}-\d{2}$/.test(input.madridRunKey||'')?input.madridRunKey:null,logical},options);
  if(phase==='published'&&authority.programmeRunId!==programmeRunId)throw failed('published_epg_fence');
- return {programmeRunId,phase,replay:false,pointed:phase==='published',authoritative:true,generation:authority.generation,...(authority.attachment?{attachment:authority.attachment}:{}),...(authority.refsReason?{refsReason:authority.refsReason}:{})};
+ return {programmeRunId,phase,replay:false,pointed:phase==='published',authoritative:true,generation:authority.generation,...(authority.historyMissed?{historyMissed:true}:{}),...(authority.attachment?{attachment:authority.attachment}:{}),...(authority.refsReason?{refsReason:authority.refsReason}:{})};
 }
 
 async function replacePart(env,target,kind,programme,watchlist,options){

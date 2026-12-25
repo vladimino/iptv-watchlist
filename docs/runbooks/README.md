@@ -45,6 +45,8 @@ These pages describe maintained operational boundaries under [authorization leve
 - [Discovery replayed-mark schema, migration 0091: applied 21 Dec 2026 (v91, AIR-976; ADR 0267 Accepted). Do not re-apply](discovery-replayed-mark-schema-0091-apply.md)
 - [`film.personal_updated_at`, migration 0096: applied 23 Dec 23:48 UTC, backfill pending (AIR-1035)](film-personal-updated-0096-apply.md)
 - [Retirement of `ratings_view` and `ratings_document`, migration 0103: applied (AIR-1040). Do not re-apply](ratings-tables-retirement-0103-apply.md)
+- [Airing history table, migration 0106: not applied (AIR-1132)](airing-history-0106-apply.md)
+- [Airing history one-time backfill: not approved, not run (AIR-1132)](airing-history-backfill.md)
 - [Person subscription table, migration 0105: applied 25 December 2026 (AIR-1134)](person-subscription-0105-apply.md)
 - [Retirement of the legacy projector tables, migration 0104: not applied (AIR-1065)](legacy-projector-retirement-0104-apply.md)
 - [Favourite channels table, migration 0102: applied (AIR-1096). Do not re-apply](channel-favourite-0102-apply.md)
@@ -151,5 +153,6 @@ These pages describe maintained operational boundaries under [authorization leve
 - [Identity evidence manifest import: dry run, owner GO, load, seal, chunks, resume and stop](identity-evidence-manifest-import.md) (AIR-639, ADR 0215 decision 7; the operator contract of the reconstruction import path; dormant, no production dry run or import without its own GO)
 - [Personal G1: relational schema and Watchlist listing capture as one atomic D1 batch](personal-g1-apply.md) (AIR-900, ADR 0246 sections 6.4 and 7.1; numbered 0073, applied 10 Dec 2026; consumes only the admitted numbered file, no hold; exact pins, recovery decision tree and GO template; authorizes nothing)
 - [Watchlist listing evidence: freeze, seed (G2), catch-up and seal (G3) operator package](watchlist-listing-evidence-seed-seal.md) (AIR-901, ADR 0246 7.1; prepared offline, exact GO envelopes, stop rules and lost-reply reconciliation; authorizes nothing)
+- [Published EPG stage row cleanup: one-off removal of the staging rows of published stages](published-epg-stage-cleanup.md) (AIR-1133; dry run by default, pins and `--confirm-go`, one stage per batch, stops on a live claim; authorizes nothing)
 
 Historical, non-authoritative Sites and R2 migration steps are in [archive](../archive/README.md). Contracts, ADRs and dated experiments have separate roles in the [documentation index](../README.md).

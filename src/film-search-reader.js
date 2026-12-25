@@ -512,7 +512,7 @@ async function probe(ctx,filmIds,{names=false,sort=false}={}){
  return out;
 }
 
-function genresOf(json){
+export function genresOf(json){
  try{
   const list=JSON.parse(json||'[]');
   return (Array.isArray(list)?list:[]).map(item=>normalizeFilmSearchText(typeof item==='string'?item:item?.name??'')).filter(Boolean);
@@ -520,7 +520,7 @@ function genresOf(json){
 }
 // One genre has several stored names (TMDB ru-RU, the Letterboxd mapping and English); the groups follow PROFILE_GENRE_ALIASES of src/domain/prediction-compatibility.js.
 const GENRE_SYNONYMS=[['история','исторический','history'],['музыка','музыкальный','music'],['телевизионный фильм','телефильм','tv movie']];
-const genreKey=name=>GENRE_SYNONYMS.find(group=>group.includes(name))?.[0]??name;
+export const genreKey=name=>GENRE_SYNONYMS.find(group=>group.includes(name))?.[0]??name;
 const passesAvailability=(filters,state)=>(filters.available==null||(state==='available')===filters.available)&&(filters.soon==null||(state==='soon')===filters.soon);
 function passesFilters(ctx,filmId,probed){
  const filters=ctx.request.filters,{anticipated,started,archive}=ctx;
