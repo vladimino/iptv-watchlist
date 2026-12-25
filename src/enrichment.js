@@ -1748,6 +1748,8 @@ async function settlePreviousRun(env,heldRunId=null){
 // `capture` (an object) receives the inputs of the rebuild that was written (report, profile, index, catalog), so a caller that needs them
 // next does not read the same large objects again in the same request.
 async function refreshPredictionQueue(env,report,trigger='reconcile',{beforeWrite=null,amend=null,capture=null}={}){
+ // ADR 0245 (P11a): once film_id serves, the queue document has no consumer and migration 0109 refuses its write: there is nothing to rebuild.
+ if(typeof PredictionWiring!=='undefined'&&(await PredictionWiring.route(env)).route==='film_id')return null;
  for(let attempt=0;attempt<PREDICTION_QUEUE_ATTEMPTS;attempt++){
   await predictionQueuePause(attempt);
   // The queue is read before its inputs, so a rebuild never rests on a profile, index or programme older than the queue it

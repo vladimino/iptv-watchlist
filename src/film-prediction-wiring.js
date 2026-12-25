@@ -13,15 +13,30 @@
 // The seam also carries what only P11 can supply (the planner providers X1-X4 with the active selection context, and the canonical recovery provider). The dormant seam supplies none of them, so a
 // `film_id` branch that needs them answers a typed refusal instead of an invented fact.
 //
+// `MARKER_SEAM` reads the persisted marker of P11a; the bundle still names `DORMANT_SEAM` until the runtime assembly of P11 swaps it in.
+//
 // The repository handed to the facade is a READ-ONLY projection: its writers (commit, settle, import, profile) are not reachable from any reader built here.
 import {createFilmPredictionRepository} from './film-prediction-repository.js';
 import {createPredictionReadFacade,ROUTES} from './film-prediction-read-facade.js';
 import {createFilmStateReader,legacySentinel} from './film-prediction-film-state.js';
 import {createComputedDiagnostics,ComputedDiagnosticsError} from './film-prediction-computed-diagnostics.js';
 import {createPredictionViewRead,resolveStorageKeys} from './prediction-view-reader.js';
+import {readServing} from './film-prediction-serving.js';
 
 export const DORMANT_TOKEN='dormant';
 export const DORMANT_SEAM=Object.freeze({route:async()=>({route:ROUTES.legacy,token:DORMANT_TOKEN}),planner:null,context:null,recovery:null});
+
+// The route seam of the persisted serving marker (migration 0109, src/film-prediction-serving.js): one indexed read of the caller's DB. An environment without a D1 binding, or a database without the
+// marker table, is the legacy authority; an unreadable or invalid marker throws and `route()` below refuses. It supplies no planner, context or recovery provider: those are the runtime assembly of P11.
+export const MARKER_SEAM=Object.freeze({
+ route:async env=>{
+  const db=env?.DB;
+  if(!db||typeof db.prepare!=='function')return {route:ROUTES.legacy,token:'serving:0'};
+  const serving=await readServing(db);
+  return {route:serving.keyScheme==='film_id'?ROUTES.filmId:ROUTES.legacy,token:'serving:'+serving.generation};
+ },
+ planner:null,context:null,recovery:null,
+});
 
 // The read methods of the P2 repository a reader may call. Anything else (every writer, settle, import, profile write) is absent from the projection.
 export const REPOSITORY_READ_METHODS=Object.freeze(['readCurrent','readState','readViewFacts','readFooterFacts','readPopulation','readMoodPage','readViewPage','readFilm','readVersion','readGeneration','readGenerationsByContent','readLineage','readLineageFacts','readGenerationFacts','readRetry','readReconciliation','readProfile','readVersionPairs']);
