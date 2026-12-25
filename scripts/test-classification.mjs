@@ -1901,6 +1901,9 @@ export const FILES={
  "diary-first-ratings.mjs": {
   "suite": "core"
  },
+ "epg-title-glued-tail.mjs": {
+  "suite": "core"
+ },
  "discovery-activity.mjs": {
   "suite": "core"
  },
