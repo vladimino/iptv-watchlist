@@ -1,12 +1,12 @@
 # Person name check storage, migration 0108: apply plan (AIR-1115, AIR-1116)
 
-**Status: not applied; number 0108 is proposed and not yet assigned by the owner.** The apply needs its own owner GO under the [schema delivery gate](../process/agent-workflow.md#global-d1-schema-delivery-from-migration-0068). A merge or deploy does not run it. Present schema state is read live before any apply.
+**Status: not applied; the owner assigned number 0108 on 25 Dec 2026 ([decision](https://github.com/vladimino/iptv-watchlist/pull/2247#issuecomment-8064316415)); that is not an apply GO.** The apply needs its own owner GO under the [schema delivery gate](../process/agent-workflow.md#global-d1-schema-delivery-from-migration-0068). A merge or deploy does not run it. Present schema state is read live before any apply.
 
 ## Scope and pins
 
 - Target: production D1 `iptv` (`3fba0e0a-44e9-4a3a-a7ba-edaee6bcafcb`). Predecessor: a complete, accepted version 107 ([0107](enrichment-signal-pending-0107-apply.md)).
 - File [`migrations/0108_person_name_check.sql`](../../migrations/0108_person_name_check.sql): SHA-256 `49a0d296900817d7d67ac123cc88bb60bf15db3cf380a0326f2007a77afcabf5`, git blob `bad43e53cf0d2f9ae3f565c773e61df4a2dc55f2`.
-- Accountable Controller: the lead session of the ADR 0296 stream. It asks the owner for the GO, hands the apply to the Executor, reads the result back independently and records acceptance.
+- Accountable Controller: the lead session of the ADR 0296 stream. It asks the owner for the apply GO, hands the apply to the Executor, reads the result back independently and records acceptance.
 - Execution actor: the AIR-1116 Executor session named by that Controller, not the Controller itself. It runs the operator once.
 - Operator: the existing window operator, `--window v107`, with the `D1_BACKFILL_*` variables. `--status` prints the digests the GO names.
 
@@ -19,7 +19,7 @@ One atomic batch. No retry, restore or downgrade.
 
 ## Predecessor state
 
-On 25 Dec 2026 a read-only query of production, from a session other than the one that applied 0107, read version 107, the index `enrichment_signal_pending`, the no-downgrade trigger and neither new table name. The [0107 evidence](../evidence/d1-migration/air-946-0107-apply-2026-12-25.md) records the apply and the readback by the applying session; no separate acceptance record was found. The Controller records acceptance of 0107 before the numbered merge.
+On 25 Dec 2026 a read-only query of production, from a session other than the one that applied 0107, read version 107, the index `enrichment_signal_pending`, the no-downgrade trigger and neither new table name. The [0107 evidence](../evidence/d1-migration/air-946-0107-apply-2026-12-25.md) records the apply and the readback by the applying session; no separate acceptance record was found. The owner does not treat the pending acceptance of 0107 as a blocker for the numbered merge ([decision](https://github.com/vladimino/iptv-watchlist/pull/2247#issuecomment-8064316415)); that acceptance stays open, and the apply of 0108 still requires an accepted version 107.
 
 ## Compatibility, risk and cost
 
