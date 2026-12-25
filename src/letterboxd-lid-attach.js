@@ -87,8 +87,9 @@ export async function attachGates(env){
 }
 
 // ---- the durable state of a lid, from D1 only (read only) ----
-const RETIRED_SQL="SELECT 1 AS hit FROM tmdb_retirement_decision r WHERE r.movie_id=? AND r.kind='retire' AND NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision s WHERE s.supersedes_seq=r.seq) UNION ALL SELECT 1 FROM film_external_id WHERE scheme='tmdb_dead' AND value=?";
-const RETIRED_COND="NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision r WHERE r.movie_id=? AND r.kind='retire' AND NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision s WHERE s.supersedes_seq=r.seq))";
+// Both bind the movie id twice. An owner retirement, or an id its Film left because TMDB removed it (`tmdb_dead`, ADR 0305).
+const RETIRED_COND="NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision r WHERE r.movie_id=? AND r.kind='retire' AND NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision s WHERE s.supersedes_seq=r.seq)) AND NOT EXISTS (SELECT 1 FROM film_external_id WHERE scheme='tmdb_dead' AND value=?)";
+const RETIRED_SQL='SELECT 1 AS hit WHERE NOT ('+RETIRED_COND+')';
 // `film_lid_admission.film_id` resolves, through the redirect chain (a merge), to the survivor Film (ADR 0217 decision 8b: the requested lid still uniquely belongs to that survivor).
 const ADMISSION_RESOLVES="EXISTS (WITH RECURSIVE r(id,n) AS (SELECT film_id,0 FROM film_lid_admission WHERE lid=? UNION ALL SELECT f.to_film_id,r.n+1 FROM film_redirect f JOIN r ON f.from_id=r.id WHERE r.n<8) SELECT 1 FROM r WHERE id=?)";
 const strongIdentity=row=>!!row&&(row.status==='reviewed'||row.authority==='owner');
@@ -171,7 +172,7 @@ export async function attachLidTmdb(env,input){
  statements.push([fenced.assertSql("EXISTS (SELECT 1 FROM film_external_id WHERE film_id=? AND scheme='letterboxd' AND value=? AND trusted=1 AND conflicting=0) AND (SELECT COUNT(*) FROM film_external_id WHERE scheme='letterboxd' AND value=?)=1 AND "+ADMISSION_RESOLVES),[id,lid,lid,lid,id]]);
  // No `tmdb` claim of the movie of any trust on any Film, no other `tmdb` claim on this Film, `canonical_identity` null, no live retirement of the movie, the identity dimension neither reviewed nor owner.
  statements.push([fenced.assertSql("NOT EXISTS (SELECT 1 FROM film_external_id WHERE scheme='tmdb' AND value=?) AND NOT EXISTS (SELECT 1 FROM film_external_id WHERE film_id=? AND scheme='tmdb') AND (SELECT canonical_identity FROM film WHERE id=?) IS NULL"),[tmdb,id,id]]);
- statements.push([fenced.assertSql(RETIRED_COND+" AND NOT EXISTS (SELECT 1 FROM film_dimension WHERE film_id=? AND dimension='identity' AND (status='reviewed' OR authority='owner'))"),[tmdb,id]]);
+ statements.push([fenced.assertSql(RETIRED_COND+" AND NOT EXISTS (SELECT 1 FROM film_dimension WHERE film_id=? AND dimension='identity' AND (status='reviewed' OR authority='owner'))"),[tmdb,tmdb,id]]);
  // The writes.
  statements.push(["INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES (?,'tmdb',?,1,0,?)",[id,tmdb,stable({source:'owner_action',adr:'0217',evidence:proof.attachRoot})]]);
  statements.push(["UPDATE film SET canonical_identity=?,updated_at=? WHERE id=? AND canonical_identity IS NULL",['tmdb:'+tmdb,at,id]]);
@@ -207,7 +208,7 @@ export function ownershipCondition({id,lid,tmdb}){
  return {sql:"EXISTS (SELECT 1 FROM film_external_id WHERE film_id=? AND scheme='letterboxd' AND value=? AND trusted=1 AND conflicting=0) AND (SELECT COUNT(*) FROM film_external_id WHERE scheme='letterboxd' AND value=?)=1"
   +" AND EXISTS (SELECT 1 FROM film_external_id WHERE film_id=? AND scheme='tmdb' AND value=? AND trusted=1 AND conflicting=0) AND (SELECT COUNT(*) FROM film_external_id WHERE scheme='tmdb' AND value=?)=1"
   +" AND EXISTS (SELECT 1 FROM film WHERE id=? AND canonical_identity=?) AND NOT EXISTS (SELECT 1 FROM film_redirect WHERE from_id=?) AND "+ADMISSION_RESOLVES+' AND '+RETIRED_COND,
-  params:[id,lid,lid,id,tmdb,tmdb,id,'tmdb:'+tmdb,id,lid,id,tmdb]};
+  params:[id,lid,lid,id,tmdb,tmdb,id,'tmdb:'+tmdb,id,lid,id,tmdb,tmdb]};
 }
 // The read of that state: `ok`, or the typed reason it does not hold. A violation read from durable rows is PROVED (a correction after the attach), never a transient condition.
 async function readOwnership(env,intent){

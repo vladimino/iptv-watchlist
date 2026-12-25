@@ -195,7 +195,7 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
   delete next.supersededKept; // the finding belongs to the OLD anchor set: invalidated here, re-derived by the next settled evaluation under the new one
   if(corrected){
    next.agreedAnchorDigest=null;next.disagreement=null;
-   // ADR 0302: a dead movie id replaced by its proven successor is the same work, so credits written under it are not held for the owner
+   // ADR 0305: a dead movie id replaced by its proven successor is the same work, so credits written under it are not held for the owner
    const sameWork=!!previous.tmdb&&!!await one(db(env),'SELECT 1 AS x FROM film_external_id WHERE film_id=? AND scheme=? AND value=?',[filmId,DEAD_SCHEME,previous.tmdb])&&previous.letterboxd===nowAnchors.letterboxd;
    const superseded=context.rows.filter(row=>row.part==='credits'&&row.status!=='not_applicable'&&row.film?.wroteCredits);
    next.writtenUnderSupersededAnchor=[...(known.writtenUnderSupersededAnchor||[]),...(known.writtenFields||[]).map(field=>({field,anchor:previous}))];
@@ -365,7 +365,7 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
  // outcomes onto every row of the source
  progress.stage='outcomes';
  const recovered=[];
- const priorTmdbFailure=rowOf('core','tmdb')?.failureSignature??null; // ADR 0302: what put the part in repair, read before this run's outcome
+ const priorTmdbFailure=rowOf('core','tmdb')?.failureSignature??null; // ADR 0305: what put the part in repair, read before this run's outcome
  for(const [source,answer] of Object.entries(answers)){
   const rows=[...byKey.values()].filter(row=>row.source===source&&row.part!=='film'&&(!onlyParts||onlyParts.includes(row.part))&&['due','deferred_repair'].includes(row.status));
   const outcome=answer.status==='ok'?{type:'success'}:answer.status==='transport'?{type:'transport',cooldownUntil:answer.cooldownUntil,immediate:immediateCore}:answer.status==='disagreement'?{type:'owner_required'}:{type:'repairable',signature:answer.reason,responseDigest:await sha({source,reason:answer.reason,status:answer.httpStatus??null})};
@@ -410,7 +410,7 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
   await db(env).prepare(`UPDATE catalog_enrichment_state SET retry_at=NULL,updated_at=? WHERE rowid IN (SELECT id FROM (${arms})) AND ${guard.sql}`)
    .bind(now,...recovered.flatMap(([part,source])=>[part,source,now,filmId,cutoff,REPAIR_WAKE_LIMIT]),...guard.params).run().catch(()=>{});
  }
- // ADR 0302: the trusted TMDB movie id answers 404 and the core part is already in deferred repair. A paced, bounded look for the successor record of the same work.
+ // ADR 0305: the trusted TMDB movie id answers 404 and the core part is already in deferred repair. A paced, bounded look for the successor record of the same work.
  if(deadTmdbDue({answer:answers.tmdb,row:rowOf('core','tmdb'),priorFailure:priorTmdbFailure,anchor:tmdbAnchor,state:filmRow.film?.deadTmdb,now})&&deadIds.left>0){
   const stop=await mayWrite();if(stop)return partial(report,stop);
   deadIds.left--;

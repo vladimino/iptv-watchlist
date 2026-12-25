@@ -135,7 +135,7 @@ export function resolveIdentity(raw,{claims=[],films=new Set(),redirects=new Map
   const found=[...new Set(rows.map(row=>row.film_id))];
   if(found.length>1||(found.length===1&&claims.length>rows.length)||(found.length===0&&claims.length>0))return {refused:'producer_identity_ambiguous'};
   if(found.length===1){const decided=follow(found[0],'movie_claim');return decided.refused?decided:{...decided,movie};}
-  // ADR 0302: an id its Film left because TMDB removed it names that Film.
+  // ADR 0305: an id its Film left because TMDB removed it names that Film.
   const left=claims.length?[]:moved.get(movie)||[];
   if(left.length){
    if(left.length>1)return {refused:'producer_identity_ambiguous'};
@@ -295,7 +295,7 @@ function planFromSealed({programme,watchlist,watchMembers,previousIds=[],resolve
   seen.add(id);
   const proofs=uniqueGuards(guards.get(id));
   const facts=filmFactsOf(byFilm.get(id)||{id},membershipOwned?undefined:true);
-  // ADR 0302: a source that still spells the removed movie id carries the removed record's facts. Only membership applies to the moved Film.
+  // ADR 0305: a source that still spells the removed movie id carries the removed record's facts. Only membership applies to the moved Film.
   if(left.has(id)){facts.film.canonicalIdentity=null;facts.film.originalTitle=null;delete facts.metadata;delete facts.dimensions;delete facts.sync;}
   films.push({id,facts:{...facts,...(proofs.length?{guards:proofs}:{})}});
  }
@@ -507,7 +507,7 @@ async function runIdentityRepair(env,{snap,fence,at,P,epoch,chain,noteEnd,stopWi
   const g=identity.byId.get(row.unit_id)?.guards||[];
   if(g.length){if(!guards.has(target))guards.set(target,[]);guards.get(target).push(...g);}
  }
- const planned=planFromSealed({programme:snap.programme,watchlist:snap.watchlist,watchMembers:snap.members,previousIds:[],resolved,guards,membershipOwned:snap.membershipOwned===true});
+ const planned=planFromSealed({programme:snap.programme,watchlist:snap.watchlist,watchMembers:snap.members,previousIds:[],resolved,guards,membershipOwned:snap.membershipOwned===true,left:identity.left});
  const targets=new Set(resolved.values());
  const films=planned.films.filter(item=>targets.has(item.id));
  const credits=planned.credits.filter(item=>targets.has(item.filmId));

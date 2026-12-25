@@ -687,7 +687,7 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
  // AIR-1003: one step walks the AI page list at most once: from where this step began to the end, then from the head up to that place
  const walk={start:undefined,wrapped:false};
  const resting=()=>{const w=aiCursor.ordinary;return w.after===null&&w.restUntil!==null&&w.restUntil>clock();};
- const deadIds={left:DEAD_IDS_PER_RUN}; // ADR 0302: the successor lookups one run may make
+ const deadIds={left:DEAD_IDS_PER_RUN}; // ADR 0305: the successor lookups one run may make
  const skip=new Set(),addressedSkip=new Set(); // `addressedSkip`: a core-only (addressed) pick that came back idle is not a reason to skip the Film's other runnable parts
  // AIR-816: what Person signal admission has spent in this step, and whether the last pick saw Film work (assumed until the first pick has looked)
  let signalStatements=0,filmWaiting=true;

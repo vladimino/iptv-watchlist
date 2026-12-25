@@ -48,14 +48,14 @@ export async function planAdmissionFilm(env,input){
  const holders=await many(db,"SELECT film_id,trusted,conflicting FROM film_external_id WHERE scheme='tmdb' AND value=?",[tmdbId]);
  const trusted=holders.filter(row=>row.trusted===1&&row.conflicting===0);
  if(trusted.length>1||holders.some(row=>!(row.trusted===1&&row.conflicting===0)&&!trusted.some(other=>other.film_id===row.film_id)))throw failed('identity_collision');
- // ADR 0302: an id its Film left because TMDB removed it belongs to that Film: nothing is added and no Film is minted.
+ // ADR 0305: an id its Film left because TMDB removed it belongs to that Film: nothing is added and no Film is minted.
  const moved=holders.length?[]:await many(db,"SELECT film_id FROM film_external_id WHERE scheme='tmdb_dead' AND value=?",[tmdbId]);
  if(moved.length>1)throw failed('identity_collision');
  if(moved.length){
   const owner=moved[0].film_id;
   if(await one(db,'SELECT 1 AS x FROM film_redirect WHERE from_id=?',[owner]))throw failed('film_person_redirect');
   const stored=await one(db,'SELECT contract_version FROM film WHERE id=?',[owner]);
-  return {id:owner,exists:true,noop:true,action:'none',revision:await revisionOf(db,owner),contractVersion:stored.contract_version,add:[],title:null};
+  return {id:owner,exists:true,noop:true,action:'none',revision:await revisionOf(db,owner),contractVersion:stored.contract_version,add:[],title:null,moved:true};
  }
  const id=trusted[0]?.film_id||'film:tmdb:'+tmdbId;
  if(await one(db,'SELECT 1 AS x FROM film_redirect WHERE from_id=?',[id]))throw failed('film_person_redirect');
@@ -199,6 +199,8 @@ export async function discoveryLocalizationUnit(env,row,at){
  if(!proof)return null;
  const plan=await planAdmissionFilm(env,{tmdbId:row.tmdb_id,title:null});
  // The Film must exist AND already hold the admission's trusted tmdb claim (a non-empty `plan.add` means the claim is not there yet: the film unit has not settled, so nothing is published).
+ // ADR 0305: the observation is of a removed record; the fence would refuse it for the moved Film, so nothing is planned.
+ if(plan.moved)return null;
  if(!plan.exists||plan.add.length)return {absent:true};
  const source={source:'discovery',value:proof.languageValue,sourceVersion:DISCOVERY_LOCALIZATION_SOURCE_VERSION,provenance:{upstream:proof.source,language:proof.language,languageBasis:proof.languageBasis,languageValue:proof.languageValue},observedAt:proof.observedAt};
  const inputs=await readProjectionInputs(env,plan.id,[source]);

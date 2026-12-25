@@ -87,7 +87,7 @@ export async function catalogCanonicalFilmFromD1(env,tmdbId,options={}){
    const rows=await many(db,'SELECT film_id,trusted,conflicting FROM film_external_id WHERE scheme=? AND value=?',[scheme,tmdbId]);
    // ALL claims of the typed id are read and judged by the shared rule.
    const {state,owner}=typedClaimVerdict(rows);
-   // ADR 0302: an absent movie id that a Film replaced with its successor still opens that Film.
+   // ADR 0305: an absent movie id that a Film replaced with its successor still opens that Film.
    const replaced=state==='absent'&&scheme==='tmdb'&&!options?.replaced?await one(db,"SELECT e.value AS value FROM film_external_id d JOIN film_external_id e ON e.film_id=d.film_id AND e.scheme='tmdb' AND e.trusted=1 AND e.conflicting=0 WHERE d.scheme='tmdb_dead' AND d.value=? LIMIT 1",[tmdbId]):null;
    if(replaced)return catalogCanonicalFilmFromD1(env,String(replaced.value),{...options,replaced:true});
    if(state!=='found')result={state};

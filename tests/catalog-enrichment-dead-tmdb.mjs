@@ -1,4 +1,4 @@
-// ADR 0302: a Film whose trusted TMDB movie id answers 404 moves to its successor only on a single IMDb proof. Real migrated schema, injected responses, synthetic ids.
+// ADR 0305: a Film whose trusted TMDB movie id answers 404 moves to its successor only on a single IMDb proof. Real migrated schema, injected responses, synthetic ids.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -9,7 +9,7 @@ import * as S from '../src/catalog-enrichment-store.js';
 import * as PR from '../src/catalog-enrichment-producer.js';
 import {catalogCanonicalFilmFromD1} from '../src/canonical-catalog-reader.js';
 import {resolveAdmissionFilm} from '../src/film-admission.js';
-import {planAdmissionFilm} from '../src/canonical-discovery-admission-producer.js';
+import {planAdmissionFilm,discoveryLocalizationUnit} from '../src/canonical-discovery-admission-producer.js';
 import {planUnifiedAdmission} from '../src/film-admission-unified.js';
 import {resolveSourceIdentitiesEach} from '../src/canonical-producer-workflow.js';
 import {res,tools,movie} from './catalog-enrichment-fixtures.mjs';
@@ -205,6 +205,9 @@ for(const [seed,reason] of [
  const planned=await planAdmissionFilm(w.env,{tmdbId:DEAD,title:'X'});
  assert.deepEqual([planned.id,planned.noop,planned.add],[FILM,true,[]]);
  assert.equal((await planUnifiedAdmission(w.env,{tmdb:DEAD})).reason,'tmdb_retired');
+ // a stale Russian title of the removed record is not planned for the moved Film at all
+ const entry={tmdbId:DEAD,canonicalIdentity:'tmdb:'+DEAD,title:'Матрица',titleSource:{source:'tmdb',language:'ru',languageBasis:'explicit',languageValue:'Матрица',observedAt:T}};
+ assert.equal(await discoveryLocalizationUnit(w.env,{tmdb_id:DEAD,payload_json:JSON.stringify(entry),generation:1},T),null);
  const identity=await resolveSourceIdentitiesEach(w.env,['tmdb_'+DEAD]);
  assert.equal(identity.byId.get('tmdb_'+DEAD).target,FILM);
 }

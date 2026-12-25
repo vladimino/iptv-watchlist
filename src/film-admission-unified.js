@@ -64,7 +64,7 @@ const TMDB=/^[1-9]\d{0,11}$/;
 const LID=/^[A-Za-z0-9_-]{1,80}$/;
 const HEX64=/^[0-9a-f]{64}$/;
 const SHORT=/^[A-Za-z0-9_-]{1,40}$/;
-// Both bind the movie id twice. An owner retirement, or an id its Film left because TMDB removed it (`tmdb_dead`, ADR 0302).
+// Both bind the movie id twice. An owner retirement, or an id its Film left because TMDB removed it (`tmdb_dead`, ADR 0305).
 const RETIRED_GUARD="NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision r WHERE r.movie_id=? AND r.kind='retire' AND NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision s WHERE s.supersedes_seq=r.seq)) AND NOT EXISTS (SELECT 1 FROM film_external_id WHERE scheme='tmdb_dead' AND value=?)";
 const RETIRED_SQL='SELECT 1 AS hit WHERE NOT ('+RETIRED_GUARD+')';
 const stable=value=>JSON.stringify(value===undefined?null:value);

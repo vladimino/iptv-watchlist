@@ -1,4 +1,4 @@
-// ADR 0302: a Film whose trusted TMDB movie id answers 404 moves to the surviving TMDB record of the same work when an IMDb id of the dead record resolves to exactly one movie. The Film keeps its `film.id`; the dead id stays
+// ADR 0305: a Film whose trusted TMDB movie id answers 404 moves to the surviving TMDB record of the same work when an IMDb id of the dead record resolves to exactly one movie. The Film keeps its `film.id`; the dead id stays
 // as an untrusted `tmdb_dead` row (never a `tmdb` claim again), so the old address still resolves. No claim is changed on any doubt: every refusal is typed and logged.
 import {database,failed,many,one} from './film-person-authority.js';
 import {mutateFilm} from './canonical-mutations.js';
@@ -101,7 +101,7 @@ export async function followDeadTmdbId(env,{filmId,tmdbId,contractVersion,now,co
  await record({tmdbId,checkedAt:now,nextAt:new Date(Date.parse(now)+UNAVAILABLE_RECHECK_MS).toISOString(),reason:'moving'});
  const stored=await one(db,'SELECT canonical_identity FROM film WHERE id=?',[filmId]);
  const revision=Number((await one(db,"SELECT revision FROM canonical_revision WHERE kind='film' AND id=?",[filmId]))?.revision??0);
- const proof={adr:'0302',imdb,...(redirectedFrom?{imdbRedirectedFrom:redirectedFrom}:{}),evidence:evidence.map(([name])=>name),observedAt:now};
+ const proof={adr:'0305',imdb,...(redirectedFrom?{imdbRedirectedFrom:redirectedFrom}:{}),evidence:evidence.map(([name])=>name),observedAt:now};
  try{
  await mutateFilm(env,{id:filmId,expectedRevision:revision,at:now,requireExisting:true,
   film:{contractVersion,...(stored?.canonical_identity?{canonicalIdentity:'tmdb:'+successor}:{}),

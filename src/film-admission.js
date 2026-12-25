@@ -58,7 +58,7 @@ export async function resolveAdmissionFilm(env,tmdb){
  if(!db)throw failed('film_person_unavailable');
  const claims=await many(db,"SELECT film_id,trusted,conflicting FROM film_external_id WHERE scheme='tmdb' AND value=?",[String(tmdb)]);
  const owner=claims.find(row=>row.trusted===1&&row.conflicting===0)?.film_id??null;
- // ADR 0302: an id TMDB removed and that its Film has left is never admitted again, on that Film or as a new one.
+ // ADR 0305: an id TMDB removed and that its Film has left is never admitted again, on that Film or as a new one.
  const dead=await one(db,"SELECT film_id FROM film_external_id WHERE scheme='tmdb_dead' AND value=? LIMIT 1",[String(tmdb)]);
  const held=dead?'retired_tmdb_id':claims.some(row=>!(row.trusted===1&&row.conflicting===0&&row.film_id===owner))?'untrusted_or_conflicting_claim':null;
  const id=owner||'film:tmdb:'+tmdb;

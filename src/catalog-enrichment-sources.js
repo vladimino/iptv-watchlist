@@ -108,7 +108,7 @@ export async function fetchTmdb(env,{id,coordinator=null,fetchImpl=fetch,timeout
  return {status:'ok',httpStatus:response.status,...parsed,hints:[]};
 }
 
-// ---- the successor of a dead TMDB movie id (ADR 0302): the IMDb id of the dead record from Wikidata and from its Letterboxd page, and TMDB /find ----
+// ---- the successor of a dead TMDB movie id (ADR 0305): the IMDb id of the dead record from Wikidata and from its Letterboxd page, and TMDB /find ----
 const IMDB=/^tt\d{7,10}$/;
 export async function fetchImdbFromWikidata(env,{tmdbId,coordinator=null,fetchImpl=fetch,timeoutMs=TIMEOUT_MS.wikidata}){
  if(!/^[1-9]\d{0,11}$/.test(String(tmdbId)))return failedAnswer('invalid_anchor');
@@ -181,7 +181,7 @@ export async function findTmdbByImdb(env,{imdbId,coordinator=null,fetchImpl=fetc
  return {status:'ok',movies:lists[0].map(item=>String(item?.id)),tv:lists.slice(1).reduce((sum,list)=>sum+(Array.isArray(list)?list.length:0),0)};
 }
 
-// What a successor record says about itself, to check it against the Film before a move (ADR 0302): every title it carries, its year and every director and cast member.
+// What a successor record says about itself, to check it against the Film before a move (ADR 0305): every title it carries, its year and every director and cast member.
 export async function fetchTmdbIdentity(env,{id,coordinator=null,fetchImpl=fetch,timeoutMs=TIMEOUT_MS.tmdb}){
  if(!/^[1-9]\d{0,11}$/.test(String(id)))return failedAnswer('invalid_anchor');
  const token=typeof env?.TMDB_API_READ_ACCESS_TOKEN==='string'?env.TMDB_API_READ_ACCESS_TOKEN:'';

@@ -1,4 +1,4 @@
-# ADR 0302: A dead TMDB movie id moves to its successor when one IMDb id proves it
+# ADR 0305: A dead TMDB movie id moves to its successor when one IMDb id proves it
 
 **Status:** Proposed  
 **Original decision date:** not yet finalized (the owner chose the direction "automatic by IMDb" on 2026-12-25)  
@@ -26,7 +26,7 @@ TMDB removes duplicate movie records. A Film whose only identity is such an id a
 10. **Pacing.** At most two Films per enrichment run. A Film is asked again no earlier than seven days later, or one day after an outage, a cooldown or a failed `/find`. The next attempt is stored on the Film's existing enrichment state row. No new table or migration.
 11. **Observability.** Every attempt logs `catalog_enrichment_dead_tmdb` with the outcome and what each source answered, including the IMDb redirect request (`imdbPage`).
 
-**For the owner's decision:** IMDb's conditions of use restrict automated access. Item 3 is one request for one title, at the pacing of item 9, reads only the redirect target and works around no refusal; accepting this record accepts that request.
+**For the owner's decision:** IMDb's conditions of use restrict automated access. Item 3 is one request for one title, at the pacing of item 10, reads only the redirect target and works around no refusal; accepting this record accepts that request.
 
 ## Amendments, when accepted
 
@@ -49,11 +49,11 @@ TMDB removes duplicate movie records. A Film whose only identity is such an id a
 - The identity-state snapshot the producer takes of a source id reads `tmdb` claims only. Other readers of a stored `tmdb_<id>` spelling (event links, predictions, showings) are not redirected.
 - A Film with a Letterboxd claim is not moved, because its page agreement could then block it.
 - Predictions, showings and marks stored under the old `tmdb_<id>` spelling are not rewritten. The Film is predicted and matched again under the successor.
-- The lookup by the dead id covers the Film page read, not every reader of a stored spelling.
+- Only the Film page read and the admission and producer paths of item 9 follow the dead id. Other readers of a stored spelling do not.
 - A source that records the successor wrongly would move the Film wrongly. The dead id and the proof stay stored, so a move can be reversed by hand.
 - A `403` from Letterboxd goes through the shared upstream cooldown and so pauses other Letterboxd requests for its normal duration.
 - `www.imdb.com` is not reachable from the development container. The redirect of `tt34147499` to `tt28608909` was observed by the owner in a browser; whether the Worker receives it is unknown. The log shows it after deploy.
-- IMDb is not one of the upstream cooldown scopes; the pacing of item 9 is the only limit on these requests.
+- IMDb is not one of the upstream cooldown scopes; the pacing of item 10 is the only limit on these requests.
 - Whether Letterboxd answers this address to the Worker is unknown: it refused the development container with `403`. The log shows it after deploy.
 
 ## Recovery and migration boundary

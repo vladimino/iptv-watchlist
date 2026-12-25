@@ -54,7 +54,7 @@ const INVENTORY = [
   ['src/film-localization-reconciler.js', 'film_dimension', 'UPDATE', 1, exempt('same: projection row only; see S3b')],
   ['src/film-dimension-retirement.js', 'film_dimension', 'DELETE FROM', 1, exempt('retires only fingerprint, prediction and unlocked metadata copy rows (RETIRABLE_DIMENSIONS); never identity or localization, so no name or title input changes')],
   ['src/film-dimension-retirement.js', 'film_dimension', 'INSERT INTO', 1, exempt('restores the pre-image of exactly those retired rows (recovery); the same three dimensions, no name or title input')],
-  ['src/catalog-enrichment-dead-tmdb.js', 'film_dimension', 'UPDATE', 1, exempt('ADR 0302: rewrites only the tmdbId noted in the identity dimension provenance, in the batch of the fenced Film writer; no name or title input changes')],
+  ['src/catalog-enrichment-dead-tmdb.js', 'film_dimension', 'UPDATE', 1, exempt('ADR 0305: rewrites only the tmdbId noted in the identity dimension provenance, in the batch of the fenced Film writer; no name or title input changes')],
   ['src/letterboxd-lid-attach.js', 'film', 'UPDATE', 1, exempt('sets canonical_identity only (WHERE it is NULL); original_title, aliases and every title input are untouched')],
   ['src/film-discovery-order.js', 'film', 'UPDATE', 3, exempt('writes only the discovery-order columns and their provenance. original_title, aliases and every title input are untouched, so the derived search index does not change')],
   ['src/film-search-index-unit.js', 'film_alias', 'INSERT INTO', 1, coveredBy('tests/film-title-any-film.mjs')],
