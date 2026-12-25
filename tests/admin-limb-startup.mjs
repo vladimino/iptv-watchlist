@@ -24,8 +24,8 @@ const PAGES = {
 };
 
 // ---- the served pages: routes, nav, no identity queue on the Limb page ----
-const NAV = [['/admin/films', 'Фильмы'], ['/admin/people', 'Люди'], ['/admin/health', 'Здоровье данных'], ['/admin/letterboxd', 'Архив Letterboxd'], ['/admin/limb', 'Лимб'], ['/admin/identity', 'Идентификация'], ['/admin/posters', 'Постеры'], ['/admin/channels', 'Каналы'], ['/admin/settings', 'Настройки']];
-for (const route of ['/admin', '/admin/health', '/admin/letterboxd', '/admin/limb', '/admin/identity', '/admin/posters', '/admin/channels']) {
+const NAV = [['/admin', 'Обзор'], ['/admin/films', 'Фильмы'], ['/admin/people', 'Люди'], ['/admin/letterboxd', 'Архив Letterboxd'], ['/admin/limb', 'Лимб'], ['/admin/identity', 'Идентификация'], ['/admin/posters', 'Постеры'], ['/admin/channels', 'Каналы'], ['/admin/settings', 'Настройки']];
+for (const route of ['/admin', '/admin/films', '/admin/letterboxd', '/admin/limb', '/admin/identity', '/admin/posters', '/admin/channels']) {
   const asset = ASSETS[route];
   assert.ok(asset, route + ' is a served page');
   const nav = asset.body.match(/<nav class="admin-views"[^>]*>[\s\S]*?<\/nav>/);
@@ -33,8 +33,7 @@ for (const route of ['/admin', '/admin/health', '/admin/letterboxd', '/admin/lim
   const links = [...nav[0].matchAll(/<a\b([^>]*)>([^<]*)<\/a>/g)].map(match => [match[1].match(/href="([^"]+)"/)[1], match[2]]);
   assert.deepEqual(links, NAV, route + ': the same nine tabs in the same order');
   const current = [...nav[0].matchAll(/<a\b([^>]*aria-current="page"[^>]*)>([^<]*)<\/a>/g)].map(match => match[1].match(/href="([^"]+)"/)[1]);
-  // /admin/health is the catalog document (the page script marks the health tab at runtime), so its served markup marks the catalog tab.
-  assert.deepEqual(current, [route === '/admin/health' || route === '/admin' ? '/admin/films' : route], route + ': exactly its own tab is current');
+  assert.deepEqual(current, [route], route + ': exactly its own tab is current');
 }
 {
   const identity = ASSETS['/admin/identity'].body, limb = ASSETS['/admin/limb'].body;
