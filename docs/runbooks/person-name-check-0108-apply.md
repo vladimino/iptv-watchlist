@@ -1,6 +1,6 @@
 # Person name check storage, migration 0108: apply plan (AIR-1115, AIR-1116)
 
-**Status: not applied; the owner assigned number 0108 on 25 Dec 2026 ([decision](https://github.com/vladimino/iptv-watchlist/pull/2247#issuecomment-8064316415)); that is not an apply GO.** The apply needs its own owner GO under the [schema delivery gate](../process/agent-workflow.md#global-d1-schema-delivery-from-migration-0068). A merge or deploy does not run it. Present schema state is read live before any apply.
+**Status: applied 25 Dec 2026 15:29:35 UTC ([evidence](../evidence/d1-migration/air-1116-0108-apply-2026-12-25.md)); do not re-apply. Independent Controller acceptance (step 3) is pending.** The apply ran under the owner GO, by the Predictions session because 0108 blocked 0109. The sections below are the plan as written for the apply.
 
 ## Scope and pins
 
@@ -19,7 +19,7 @@ One atomic batch. No retry, restore or downgrade.
 
 ## Predecessor state
 
-On 25 Dec 2026 a read-only query of production, from a session other than the one that applied 0107, read version 107, the index `enrichment_signal_pending`, the no-downgrade trigger and neither new table name. The [0107 evidence](../evidence/d1-migration/air-946-0107-apply-2026-12-25.md) records the apply and the readback by the applying session; no separate acceptance record was found. The owner does not treat the pending acceptance of 0107 as a blocker for the numbered merge ([decision](https://github.com/vladimino/iptv-watchlist/pull/2247#issuecomment-8064316415)); that acceptance stays open, and the apply of 0108 still requires an accepted version 107.
+The [0107 evidence](../evidence/d1-migration/air-946-0107-apply-2026-12-25.md) records the apply and the readback by the applying session. 0107 was accepted on 25 Dec 2026 by the owner's decision on an independent read-only check (comment on [AIR-946](https://trello.com/c/HMHo39uc)).
 
 ## Compatibility, risk and cost
 
