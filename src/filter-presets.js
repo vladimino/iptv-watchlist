@@ -30,7 +30,7 @@ function presetSearchScope(value){
  return !ordered.length||(ordered.length===1&&ordered[0]==='titles')?'':ordered.join(',');
 }
 // AIR-1106: `page` inside the stored query names the page a preset belongs to. No marker is the main page; «Программа» is `page=guide`, the
-// «Фильмы» catalog is `page=films`. The limit of 30 presets is shared by all pages.
+// «Фильмы» catalog is `page=films`, «Люди» is `page=people`. The limit of 30 presets is shared by all pages.
 // The keys and values of `guide` are those of public/guide-page.js (channel is a channel id, the same pattern as `CHANNEL_ID` in src/guide-route.js).
 function normalizeGuideQuery(params){
  const out=new URLSearchParams({page:'guide'});
@@ -52,12 +52,21 @@ function normalizeFilmsQuery(params){
  keep('crate',value=>['4','3','low','none'].includes(value));
  return out.toString();
 }
+// The keys and values of `people` are the filters of public/person-catalog.js. The search text and the order are not kept, as for `films`.
+// «Есть в архиве» wins over «Скоро», and either replaces the old `programme` (both).
+function normalizePeopleQuery(params){
+ const out=new URLSearchParams({page:'people'});
+ if(['actor','director','both'].includes(params.get('role')))out.append('role',params.get('role'));
+ for(const key of ['watched','watchlist'])if(params.get(key)==='1')out.append(key,'1');
+ const shows=['archive','soon','programme'].find(key=>params.get(key)==='1');if(shows)out.append(shows,'1');
+ return out.toString();
+}
 function normalizePresetQuery(input){
  const source=String(input??'');
  if(source.length>MAX_PRESET_QUERY)return null;
  const params=new URLSearchParams(source.replace(/^\?/,''));
  // An unknown page is refused rather than read as the main page, which would drop its keys and show it there.
- if(params.has('page'))return params.get('page')==='guide'?normalizeGuideQuery(params):params.get('page')==='films'?normalizeFilmsQuery(params):null;
+ if(params.has('page'))return params.get('page')==='guide'?normalizeGuideQuery(params):params.get('page')==='films'?normalizeFilmsQuery(params):params.get('page')==='people'?normalizePeopleQuery(params):null;
  const url=new URL('https://iptv.example/');
  const add=(key,value)=>url.searchParams.append(key,String(value));
  // The page writes `soon`; `today` and `future` are the old names it still reads (AIR-434).

@@ -365,7 +365,7 @@ html.film-screen .page-heading,html.film-screen .demo-note,html.film-screen .sea
 /* AIR-935 (ADR 0243 S7): «Весь каталог», on /films only (AIR-1035). Elsewhere the markup is `hidden`. */
 .search-scope:focus-visible,.catalog-button:focus-visible,.catalog-sort select:focus-visible{outline:2px solid var(--lime);outline-offset:3px}
 /* Film and Events screens keep the established live sidebar: the catalog presentation only applies on the home screen. */
-html:not(.film-screen):not(.events-screen) .workspace.is-catalog .filters>:not(.activity):not(.catalog-filters){display:none}
+html:not(.film-screen):not(.events-screen) .workspace.is-catalog .filters>:not(.activity):not(.catalog-filters):not(.people-filters){display:none}
 html:not(.film-screen):not(.events-screen) .workspace.is-catalog #filter-summary{display:none}
 html.film-screen .catalog-filters,html.events-screen .catalog-filters,.catalog-filters[hidden]{display:none}
 .catalog-filters{min-width:0}

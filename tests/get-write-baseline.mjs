@@ -37,7 +37,7 @@ export const PREFIX_ROUTES={
 };
 // Reads the dispatcher serves through a pattern, not a prefix: the typed Film read, and the operational Discovery status view (AIR-430), a query variant of two audited routes.
 export const SAMPLES=['/api/enrichment/pipeline/status?view=operational','/api/enrichment/discovery/status?view=operational','/api/catalog/available?anticipated=1','/api/catalog/film-id/tmdb_42?sections=watchlist,availability,personal,predictions','/api/catalog/search?limit=1','/api/catalog/search?sort=availability&limit=1','/api/catalog/search?soon=true&limit=1','/api/catalog/film-cards?id=film%3Aone','/api/guide/index','/api/guide/index?channel=ch001','/api/guide/cards?film=film%3Aone','/api/catalog/film-id/tmdb_11','/api/catalog/film-id/12345678',
- '/api/catalog/persons','/api/catalog/persons?role=both&watched=1&watchlist=1&programme=1&sort=watched','/api/catalog/persons?q=tmdb_person%3A1',
+ '/api/catalog/persons','/api/catalog/persons?role=both&watched=1&watchlist=1&programme=1&sort=watched','/api/catalog/persons?archive=1','/api/catalog/persons?soon=1&sort=name','/api/catalog/persons?q=tmdb_person%3A1',
   '/api/catalog/person/person%3Aactor%2Fone','/api/catalog/person/tmdb_person%3A1','/api/catalog/person/person%3Aactor%2Fone/filmography','/api/catalog/person/person%3Aactor%2Fone/stats','/api/catalog/person/person%3Aactor%2Fone/to-watch','/api/catalog/person/person%3Aactor%2Fone/filmography?role=actor&status=watched&watchlist=1&programme=1&order=old&limit=5'];
 // A query a route needs to reach its real code (without it the route answers 400).
 export const QUERY={'/api/catalog/film-cards':'?id=film%3Aone','/api/enrichment/history':'?filmId=w1','/api/letterboxd/diary':'?filmId=w1'};
