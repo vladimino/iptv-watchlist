@@ -319,7 +319,7 @@ for (const [preferred, original] of [[null, null], ['', ' '], ['!!!', null], [' 
 // ---- 10a. «Особо жду» (AIR-1136): only subscribed Persons, over the whole list and every plan ----
 {
   const chosen = [P(2), P(5), P(14), ALIASED];
-  const env = () => ({...counting(file).env, NOTIFICATIONS: 'on'});
+  const env = () => counting(file).env;
   const walk = async input => { const seen = []; let cursor; do { const {http, body} = await ask({subscribed: '1', limit: '1', ...input, ...(cursor ? {cursor} : {})}, {}, env()); assert.equal(http, 200, JSON.stringify(body)); seen.push(...idsOf(body)); cursor = body.next; } while (cursor); return seen; };
   assert.deepEqual(refusal(await ask({subscribed: '1'}, {}, env())), [503, 'unavailable', 'person_subscriptions_unavailable'], 'no table yet');
   // Only the table of 0105: this fixture's chain ends before the versions that migration checks for.
@@ -339,7 +339,7 @@ for (const [preferred, original] of [[null, null], ['', ' '], ['!!!', null], [' 
     const all = idsOf((await ask({...input, sort: 'name', limit: '50'})).body);
     assert.deepEqual((await walk({...input, sort: 'name'})).sort(), all.filter(id => chosen.includes(id)).sort(), JSON.stringify(input));
   }
-  for (const off of [counting(file).env, {...counting(file).env, NOTIFICATIONS: 'off'}]) assert.deepEqual(refusal(await ask({subscribed: '1'}, {}, off)), [503, 'unavailable', 'person_subscriptions_unavailable']);
+  assert.equal((await ask({subscribed: '1'}, {}, {...env(), NOTIFICATIONS: 'off'})).http, 200, 'the retired binding changes nothing');
   assert.deepEqual(refusal(await ask({subscribed: '2'})), [400, 'invalid_request', 'invalid_subscribed']);
   exec(file, "DELETE FROM person_subscription; DELETE FROM person_redirect WHERE from_id='person:actor/retired';");
 }

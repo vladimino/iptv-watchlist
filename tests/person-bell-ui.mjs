@@ -61,7 +61,7 @@ for(const refusal of [[404,{}],[503,{code:'person_subscriptions_unavailable'}],[
  assert.deepEqual([app.node.message().hidden,app.bell.version()],[false,0]);
  assert.match(app.node.message().textContent,/Не удалось сохранить/);
 }
-// Offline: the write and the re-read both fail, the bell and its message stay. A later 404 (flag off) takes it away.
+// Offline: the write and the re-read both fail, the bell and its message stay. A later 404 takes it away.
 {
  let reads=0;
  const app=open(method=>method!=='GET'?[500,{}]:++reads===1?list():reads===2?[503,{}]:[404,{}]);

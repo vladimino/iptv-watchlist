@@ -21,7 +21,7 @@ assets['/status-footer.js']={body:fs.readFileSync('public/status-footer.js','utf
 // AIR-935 (ADR 0243 S7): the Main catalog search. The programme page loads it before app.js.
 assets['/catalog-search.js']={body:fs.readFileSync('public/catalog-search.js','utf8'),type:'text/javascript'};
 for(const name of ['person-card','person-catalog','person-page']){assets['/'+name+'.js']={body:fs.readFileSync('public/'+name+'.js','utf8'),type:'text/javascript'};assets['/'+name+'.css']={body:fs.readFileSync('public/'+name+'.css','utf8'),type:'text/css'};}
-// AIR-1073 (ADR 0291): the Notification Center UI. The history page is served only with NOTIFICATIONS on; without it the script draws nothing.
+// AIR-1073 (ADR 0291): the Notification Center UI.
 assets['/notifications']={body:fs.readFileSync('public/notifications.html','utf8'),type:'text/html'};
 assets['/notifications.js']={body:fs.readFileSync('public/notifications.js','utf8'),type:'text/javascript'};
 assets['/notifications.css']={body:fs.readFileSync('public/notifications.css','utf8'),type:'text/css'};
@@ -500,7 +500,7 @@ writeAtomic('dist/server/index.js',[
   'const {stageBMarker,readOwned:readStageBOwned}=PersonalStageB;\n'),
  scopedImports('src/prediction-aux-d1.js','PredictionAux','const {writerGuardStatement,commitHeadStatement,eventStatements}=PredictionMigrationControl;'),
  scopedPredictionReaders(),
- // AIR-1070 (ADR 0291): the reconciling step of the Notification Center; inert unless NOTIFICATIONS is on.
+ // AIR-1070 (ADR 0291): the reconciling step of the Notification Center.
  scopedImports('src/notification-reconciler.js','NotificationReconciler','const {database,many,one,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL}=FilmPersonAuthority;\n'+
   'const {personSubscriptionsPresent,readSubscribedPersons}=PersonSubscriptions;\n'+
   'const {readPersonGate}=CanonicalPersonReader;\n'+
@@ -511,7 +511,7 @@ writeAtomic('dist/server/index.js',[
   'const {readFactAuthorities,watchedFilmSql}=PersonFilmFacts;\n'+
   'const {createPredictionReadFacade,DORMANT_ROUTE,MAX_FILMS_PER_CALL}=FilmPredictionReadFacade;\n'+
   'const madridDayKey=(...args)=>OrchestrationPolicy.madridDayKey(...args);'),
- // AIR-1072 (ADR 0291 section 9): the storage side of the Notification Center routes; reached only when NOTIFICATIONS is on.
+ // AIR-1072 (ADR 0291 section 9): the storage side of the Notification Center routes.
  scopedImports('src/notification-api.js','NotificationApi','const {database,many,one}=FilmPersonAuthority;\n'+
   'const {readAvailabilityByFilm}=AvailabilityReader;\n'+
   'const {NOTIFICATION_REDIRECT_HOPS}=NotificationReconciler;\n'+

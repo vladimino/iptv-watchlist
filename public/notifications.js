@@ -3,7 +3,7 @@
 //
 // AIR-1141: the history page can show only the unread ones, a queue: it is read from the server over the whole history and a row marked read leaves it.
 // The header list is always the newest of all.
-// Nothing is drawn until the feed has answered. With NOTIFICATIONS off every route answers 404, so no control, badge or text exists.
+// Nothing is drawn until the feed has answered. If the feed route answers 404, no control, badge or text exists.
 // Only an explicit button changes the read state: opening the list, the page or a Film changes nothing.
 const Notifications=(()=>{
  const FEED='/api/notifications',SETTINGS='/api/notification-settings',PAGE='/notifications';
@@ -109,12 +109,12 @@ const Notifications=(()=>{
  const order=(a,b)=>b.createdAt.localeCompare(a.createdAt)||b.id-a.id;
  const validFeed=data=>data?.contract==='notifications/1'&&Array.isArray(data.items);
  function store({fetch:request,now=Date.now}){
-  // status: 'loading' (not answered yet), 'hidden' (404: the flag is off), 'ready', 'unavailable' (every other failure; never shown as an empty feed).
+  // status: 'loading' (not answered yet), 'hidden' (404: there is no feed), 'ready', 'unavailable' (every other failure; never shown as an empty feed).
   const state={status:'loading',items:[],unread:0,latestId:null,next:null,paged:false,pending:new Set(),error:'',settings:null,settingsStatus:'loading'};
-  // The unread view of the history page. `epoch` moves when the queue is started over, so an older answer is dropped; `readHere` keeps a page that was read
-  // before a mark from bringing the marked row back.
+  // The unread view of the history page. `epoch` moves when the queue is started over, so an older answer is dropped; `readHere` (row id -> the number
+  // of its mark) keeps a page that was requested before the mark from bringing the marked row back. A later request is believed: the row may be unread again.
   const queue=state.queue={on:false,status:'loading',items:[],latestId:null,next:null,paged:false};
-  const listeners=new Set(),readHere=new Set();let writes=0,reading=null,epoch=0,queueMore=null,queueReading=null,filling=false;
+  const listeners=new Set(),readHere=new Map();let marks=0,writes=0,reading=null,epoch=0,queueMore=null,queueReading=null,filling=false;
   const changed=()=>{for(const listener of listeners)listener(state);};
   async function call(url,body){
    const response=await request(url,body===undefined?{cache:'no-store'}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
@@ -134,13 +134,14 @@ const Notifications=(()=>{
     if(!keep){state.next=page.next;state.paged=false;}
     state.unread=page.unread;state.latestId=page.latestId;state.status='ready';
    }else if(answer.status===404){state.status='hidden';state.items=[];state.unread=0;}
-   // Only a 404 means "off": a server or network fault, or an unreadable answer, is shown as such with a retry.
+   // Only a 404 means "no feed": a server or network fault, or an unreadable answer, is shown as such with a retry.
    else state.status='unavailable';
    changed();
   }
-  const stillUnread=rows=>rows.filter(item=>!item.readAt&&!readHere.has(item.id));
+  // `since` is `marks` at the moment the answer was requested.
+  const stillUnread=(rows,since)=>rows.filter(item=>!item.readAt&&!(readHere.get(item.id)>since));
   async function readQueue(){
-   const at=epoch,before=writes;
+   const at=epoch,before=writes,since=marks;
    let answer;
    try{answer=await call(UNREAD_FEED);}catch{answer={status:0,data:null};}
    if(at!==epoch)return;
@@ -148,7 +149,7 @@ const Notifications=(()=>{
     const page=answer.data,ids=new Set(page.items.map(item=>item.id)),last=page.items[page.items.length-1];
     const keep=queue.paged&&page.next!==null&&queue.items.some(item=>ids.has(item.id));
     // Of the older pages only what lies beyond the new first page is kept: anything inside it and not listed is no longer unread.
-    queue.items=stillUnread(keep?[...page.items,...queue.items.filter(item=>!ids.has(item.id)&&order(last,item)<0)]:page.items);
+    queue.items=stillUnread(keep?[...page.items,...queue.items.filter(item=>!ids.has(item.id)&&order(last,item)<0)]:page.items,since);
     if(!keep){queue.next=page.next;queue.paged=false;}
     queue.latestId=page.latestId;queue.status='ready';
     if(before===writes)state.unread=page.unread;
@@ -158,14 +159,14 @@ const Notifications=(()=>{
   }
   // false: nothing was added (a fault, or the queue was started over meanwhile).
   async function readQueueMore(){
-   const cursor=queue.next,at=epoch;
+   const cursor=queue.next,at=epoch,since=marks;
    let added=false;
    try{
     const {data}=await call(UNREAD_FEED+'&cursor='+encodeURIComponent(cursor));
     if(!validFeed(data))throw new Error('unreadable');
     if(at!==epoch||queue.next!==cursor)return false;
     const known=new Set(queue.items.map(item=>item.id));
-    queue.items=[...queue.items,...stillUnread(data.items).filter(item=>!known.has(item.id))];queue.next=data.next;queue.paged=true;state.error='';added=true;
+    queue.items=[...queue.items,...stillUnread(data.items,since).filter(item=>!known.has(item.id))];queue.next=data.next;queue.paged=true;state.error='';added=true;
    }catch{state.error='Не удалось загрузить ещё. Попробуй ещё раз.';}
    changed();
    return added;
@@ -217,7 +218,7 @@ const Notifications=(()=>{
   }
   const setRead=(id,read)=>write(id,`${FEED}/${id}/read`,{read},data=>{
    state.items=state.items.map(item=>item.id===id?{...item,readAt:data.readAt}:item);state.unread=data.unread;
-   if(data.readAt){readHere.add(id);queue.items=queue.items.filter(item=>item.id!==id);fill();}
+   if(data.readAt){readHere.set(id,++marks);queue.items=queue.items.filter(item=>item.id!==id);fill();}
    // Returned to unread (from the header list): its place in the queue is the server's answer.
    else{readHere.delete(id);restartQueue();}
   });

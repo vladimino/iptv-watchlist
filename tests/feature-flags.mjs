@@ -130,6 +130,9 @@ const facts=l('LETTERBOXD_FACTS');
 assert.deepEqual([facts.state,facts.raw,facts.retired,facts.valid,facts.issue,facts.effective],['set','on',true,false,'retired',null],'the retired facts switch is inert and the production on is visible (ADR 0054)');
 assert.deepEqual(live.report.summary,{registered:REGISTERED.length,set:12,absent:REGISTERED.length-12,invalid:12,redacted:0});
 
+const notifications=entry((await flags({NOTIFICATIONS:'on'})).report,'NOTIFICATIONS');
+assert.deepEqual([notifications.state,notifications.raw,notifications.retired,notifications.valid,notifications.issue,notifications.effective],['set','on',true,false,'retired',null],'the retired Notification Center switch is inert and the production on is visible (AIR-1142)');
+
 // 3. No leakage: a value outside the known tokens is reported by shape only.
 const leaky=await flags({D1_ENRICHMENT_WRITE:'sk-'+SECRET,LETTERBOXD_FACTS:'On',LETTERBOXD_DIARY_HISTORY:{token:SECRET},LIFECYCLE_LOCALIZATION:'on:metadata,'+SECRET,DISCOVERY_LEDGER_MODE:'bounded ',REMOVAL_RATING_LOOKUP:'on'.repeat(150)});
 assert.doesNotMatch(leaky.text,new RegExp(SECRET),'a value outside the known tokens never leaves the Worker');

@@ -1,5 +1,5 @@
 // AIR-1136 (ADR 0291 sections 9 and 10, stage 2 step 9): the Person bell «Сообщать о фильмах в программе» over `person-subscriptions/1`, shared by /people and /person/<id>.
-// A bell means only this subscription control. Nothing is drawn until the list has been read: with NOTIFICATIONS off (404) or without the table (503) there is no bell.
+// A bell means only this subscription control. Nothing is drawn until the list has been read: when the route is missing (404) or the table is (503) there is no bell.
 // One write at a time per Person: a press while it runs, and the second click of a double click, do nothing. A classic script loaded before the Person screens.
 const PersonBell=(()=>{
  const URL_PATH='/api/person-subscriptions',CONTRACT='person-subscriptions/1';
@@ -47,7 +47,7 @@ const PersonBell=(()=>{
   }catch{}
   // An answer that crossed a write may be older than it.
   if(before!==writes||pending.size)return;
-  // A passing fault keeps the list already read, and with it the message of a refused write; only a 404 (the flag is off) takes a shown bell away.
+  // A passing fault keeps the list already read, and with it the message of a refused write; only a 404 (no such route) takes a shown bell away.
   if(!next&&!off&&status==='ready')return;
   ids=next??new Set();status=next?'ready':'unavailable';
   changed();

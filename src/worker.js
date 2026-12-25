@@ -749,10 +749,9 @@ async function channelFavouritesRoute(request,env,url){
  try{return json({contract:ChannelFavourites.CHANNEL_FAVOURITES_CONTRACT,...await ChannelFavourites.setChannelFavourite(env,body.channelId,body.favourite)});}
  catch(error){console.error(JSON.stringify({event:'channel_favourites_unavailable',stage:'write',message:String(error?.message??'').slice(0,200)}));return fault();}
 }
-// AIR-1072 (ADR 0291 section 9): the Notification Center API. With NOTIFICATIONS not `on` the routes do not exist: nothing is read or written. GET/HEAD write nothing (ADR 0107);
+// AIR-1072 (ADR 0291 section 9): the Notification Center API. GET/HEAD write nothing (ADR 0107);
 // a POST needs a same-origin Origin and an exact small JSON body. An unreadable store is a typed 503, never an empty feed.
 async function notificationRoute(request,env,url){
- if(env.NOTIFICATIONS!=='on')return json({error:'Not found'},404);
  const path=url.pathname,read=request.method==='GET'||request.method==='HEAD';
  const item=/^\/api\/notifications\/([1-9]\d{0,15})\/read$/.exec(path);
  const settings=path==='/api/notification-settings',feed=path==='/api/notifications',all=path==='/api/notifications/read-all';
@@ -797,10 +796,9 @@ async function notificationRoute(request,env,url){
  if(keys!=='enabled,kind'||!kinds.includes(body.kind)||typeof body.enabled!=='boolean')return invalid('Expected exactly kind (one of '+kinds.join(', ')+') and enabled (boolean)');
  try{return json(await NotificationApi.setNotificationSetting(env,body.kind,body.enabled));}catch(error){return fault('settings_write',error);}
 }
-// AIR-1135 (ADR 0291 section 9, stage 2): the Person bell. It does not exist while NOTIFICATIONS is off; while the table of migration 0105 is absent it answers a typed 503. GET/HEAD write nothing.
+// AIR-1135 (ADR 0291 section 9, stage 2): the Person bell. While the table of migration 0105 is absent it answers a typed 503. GET/HEAD write nothing.
 // A subscribe commits first and then runs the reconciling step for that Person after the answer, best effort: its failure never changes the answer and the hourly pass is the retry.
 async function personSubscriptionRoute(request,env,url,execution){
- if(env.NOTIFICATIONS!=='on')return json({error:'Not found'},404);
  const read=request.method==='GET'||request.method==='HEAD';
  if(!read&&request.method!=='POST')return json({error:'Method not allowed'},405);
  const unavailable=(stage,error)=>{
@@ -3987,7 +3985,7 @@ execution.waitUntil(Promise.resolve().then(()=>typeof CanonicalProducerWorkflow!
 execution.waitUntil(Promise.resolve().then(()=>typeof CatalogEnrichmentRunner!=='undefined'&&typeof CatalogEnrichmentRunner.reconcileFast==='function'?CatalogEnrichmentRunner.reconcileFast(env,{}):undefined).catch(()=>{}));return;}
 execution.waitUntil(Promise.resolve().then(()=>clearFinishedStartedMarks(env,{now:at})).catch(()=>{}));
 const reconcile=Promise.resolve().then(()=>typeof reconcileDiscoveryWorkflow==='function'?reconcileDiscoveryWorkflow(env,{scheduled:true,now:at}):undefined);const settled=reconcile.then(()=>{},()=>{});const head=new Promise(resolve=>{const timer=setTimeout(resolve,SCHEDULED_RECONCILE_HEAD_MS);settled.then(()=>{clearTimeout(timer);resolve();});});execution.waitUntil((async()=>{await head;await Promise.allSettled([reconcile,typeof EpgOrchestration==='undefined'?Promise.resolve():EpgOrchestration.ensure(env,{now:Date.now()}),typeof Monitor==='undefined'?Promise.resolve():Monitor.run(env,{now:controller.scheduledTime||Date.now()}),typeof reconcilePredictionOrdering==='function'?reconcilePredictionOrdering(env,{now:Date.now()}):Promise.resolve()]);})());
-// AIR-1070 (ADR 0291): the Notification Center step is an independent promise of the hourly tick with its own catch, after the same head start. With NOTIFICATIONS not `on` it reads and writes nothing.
+// AIR-1070 (ADR 0291): the Notification Center step is an independent promise of the hourly tick with its own catch, after the same head start.
 execution.waitUntil(head.then(()=>typeof NotificationReconciler!=='undefined'?NotificationReconciler.reconcileNotifications(env,{predictions:typeof PredictionWiring!=='undefined'?{readRoute:()=>PredictionWiring.route(env),repository:PredictionWiring.repositoryFor(env)}:{}}):undefined).catch(()=>{}));},
 async fetch(request,env,execution){return observeUserRead(request,await routeRequest(request,env,execution));}
 };
@@ -4216,7 +4214,7 @@ async function routeRequest(request,env,execution){
  }
  if((request.method==='GET'||request.method==='HEAD')&&url.pathname==='/admin/limbo'){const target=new URL(request.url);target.pathname='/admin/limb';return new Response(null,{status:302,headers:{Location:target.pathname+target.search,'Cache-Control':'no-store'}});}
  const filmDocument=/^\/film\/([^/]{1,1024})$/.exec(url.pathname);
- const page=url.pathname==='/events'?'/':filmDocument?'/':url.pathname==='/films'||url.pathname==='/guide'?'/':url.pathname,personDocument=/^\/person\/([^/]{1,1024})$/.exec(url.pathname),asset=url.pathname==='/notifications'&&env.NOTIFICATIONS!=='on'?null:ASSETS[url.pathname==='/people'||personDocument?'/':page]; // ADR 0291: no history page while the flag is off
+ const page=url.pathname==='/events'?'/':filmDocument?'/':url.pathname==='/films'||url.pathname==='/guide'?'/':url.pathname,personDocument=/^\/person\/([^/]{1,1024})$/.exec(url.pathname),asset=ASSETS[url.pathname==='/people'||personDocument?'/':page];
  if(asset&&(request.method==='GET'||request.method==='HEAD')){
   // AIR-531: the HTTP status of a film permalink document follows what the page will say (404 absent, 410 retired, 409 conflict, 503/500 unavailable); the shell is the same.
   // ADR 0271: the Person document's status (and a redirect's location) is decided by its own module.

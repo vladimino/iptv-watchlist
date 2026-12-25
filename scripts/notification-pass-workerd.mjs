@@ -71,7 +71,7 @@ const counted=(db,total)=>{const add=m=>{total.statements++;total.rowsRead+=m?.r
  const wrap=s=>({raw:s,bind:(...a)=>wrap(s.bind(...a)),async all(){const r=await s.all();add(r.meta);return r;},async first(){const r=await s.all();add(r.meta);return r.results[0]??null;},async run(){const r=await s.run();add(r.meta);return r;}});
  return {prepare:sql=>wrap(db.prepare(sql)),async batch(list){const rs=await db.batch(list.map(x=>x.raw));rs.forEach(r=>add(r.meta));total.batches++;return rs;}};};
 export default {async fetch(request,env){const total={statements:0,batches:0,rowsRead:0,rowsWritten:0};let line=null;
- const person=new URL(request.url).searchParams.get('person'),bound={DB:counted(env.DB,total),NOTIFICATIONS:'on'},options={log:l=>{line=JSON.parse(l);}};
+ const person=new URL(request.url).searchParams.get('person'),bound={DB:counted(env.DB,total)},options={log:l=>{line=JSON.parse(l);}};
  const result=await (person?__notifications.reconcilePersonNotifications(bound,person,options):__notifications.reconcileNotifications(bound,options));
  return Response.json({result,line,d1:total});}};`);
 fs.writeFileSync(config,JSON.stringify({name:'air1071',main:entry,compatibility_date:'2026-10-18',compatibility_flags:['nodejs_compat'],limits:{cpu_ms:120000},d1_databases:[{binding:'DB',database_name:'iptv',database_id:'00000000-0000-4000-8000-000000001071'}]}));

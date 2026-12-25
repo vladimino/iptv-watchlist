@@ -256,7 +256,7 @@ let measured=null;
  assert.deepEqual(readers['src/film-search-reader.js'],['personal_fact','personal_stage'],'AIR-1035: the watched and my-rating filters of the public Film search; behind its own Stage A open check; read-only');
  assert.deepEqual(readers['src/letterboxd-archive-job.js'],['personal_fact','personal_guard','personal_viewing'],'ADR 0292: the archive import reads stored facts and viewings and fences its batches; closed while LETTERBOXD_ARCHIVE_IMPORT is not on');
  assert.deepEqual(readers['src/letterboxd-facts.js'],['personal_fact','personal_floor'],'G5 confirmedFilmRating reads Stage A facts');
- assert.deepEqual(readers['src/notification-reconciler.js'],['personal_viewing'],'ADR 0291: any viewing is watched evidence that excludes a find; read-only, behind the Personal authority check and NOTIFICATIONS');
+ assert.deepEqual(readers['src/notification-reconciler.js'],['personal_viewing'],'ADR 0291: any viewing is watched evidence that excludes a find; read-only, behind the Personal authority check');
  assert.deepEqual(readers['src/person-film-facts.js'],['personal_fact'],'ADR 0271: the watched predicate of the public Person reads; the Stage A marker and the per-Film facts come through src/personal-consumers.js');
  assert.deepEqual(readers['src/published-epg.js'],['personal_fact','personal_stage'],'G5 Finds consumed SQL uses personal_fact after Stage A open');
  assert.deepEqual(readers['src/ratings-d1.js'],['personal_fact','personal_stage'],'slice fence plus G5 overlayFactView');

@@ -1,5 +1,5 @@
 // AIR-1072 (ADR 0291 section 9, stage 1): the Notification Center routes of the built Worker on the real migration chain, over a production-shaped D1 binding (prepare/bind only):
-// inert with the flag off, the feed (order, keyset pages, unread count, canonical title, current availability, merged Films), GET writing nothing, the mutation guards, read state and settings.
+// the leftover NOTIFICATIONS binding ignored, the feed (order, keyset pages, unread count, canonical title, current availability, merged Films), GET writing nothing, the mutation guards, read state and settings.
 // Offline scratch sqlite behind the D1 stand-in; no production, provider or network.
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
@@ -11,6 +11,7 @@ import {d1Standin} from './d1-standin.mjs';
 import {migratedCopy} from './schema-template.mjs';
 import {workerBundle} from './worker-bundle.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
+import {UNREAD_PAGE_SQL,UNREAD_NEXT_PAGE_SQL,UNREAD_SQL} from '../src/notification-api.js';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-notification-api-'));
 process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});
@@ -47,8 +48,8 @@ note(22,'film:a',stamp(22),[['find',stamp(22)],['anticipated',stamp(23)]]);
 
 let statements=[];
 const bucket=new Proxy({},{get(){throw new Error('R2 touched');}});
-const env=(flag='on')=>({BUCKET:bucket,DB:d1Standin(file,{maxBinds:100,exprDepth:100,compoundSelect:5,onQuery:text=>{statements.push(text);}}),NOTIFICATIONS:flag});
-async function call(route,{method='GET',body,origin=SITE,type='application/json',flag='on',environment}={}){
+const env=flag=>({BUCKET:bucket,DB:d1Standin(file,{maxBinds:100,exprDepth:100,compoundSelect:5,onQuery:text=>{statements.push(text);}}),NOTIFICATIONS:flag});
+async function call(route,{method='GET',body,origin=SITE,type='application/json',flag,environment}={}){
  statements=[];
  const headers={};
  if(method==='POST'){if(origin)headers.Origin=origin;if(type)headers['Content-Type']=type;}
@@ -58,11 +59,11 @@ async function call(route,{method='GET',body,origin=SITE,type='application/json'
 }
 const hash=()=>crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 
-// ---- flag off: the routes do not exist and nothing is read ----
-for(const flag of [undefined,'off','ON']){
- for(const [route,options] of [['/api/notifications',{}],['/api/notification-settings',{}],['/api/notifications/1/read',{method:'POST',body:{read:true}}],['/api/notifications/read-all',{method:'POST',body:{upTo:22}}]]){
-  const before=hash(),answer=await call(route,{...options,flag:flag??''});
-  assert.deepEqual([answer.status,statements.length,hash()===before],[404,0,true],route+' '+flag);
+// ---- the retired NOTIFICATIONS binding (AIR-1142) changes nothing: with any value, or none, the reads answer and write nothing ----
+for(const flag of [undefined,'off','ON','on']){
+ for(const route of ['/api/notifications','/api/notification-settings']){
+  const before=hash(),answer=await call(route,{flag});
+  assert.deepEqual([answer.status,statements.length>0,statements.every(text=>/^\s*(SELECT|WITH)\b/i.test(text)),hash()===before],[200,true,true,true],route+' '+flag);
  }
 }
 
@@ -115,8 +116,9 @@ for(const flag of [undefined,'off','ON']){
 {
  const plan=async text=>(await d1Standin(file).prepare('EXPLAIN QUERY PLAN '+text).all()).results.map(row=>row.detail).join(' | ');
  assert.match(await plan("SELECT id FROM notification WHERE (created_at,id)<('x',1) ORDER BY created_at DESC,id DESC LIMIT 21"),/SEARCH notification USING (COVERING )?INDEX notification_feed/);
- assert.match(await plan('SELECT COUNT(*) FROM notification WHERE read_at IS NULL'),/notification_unread/);
- assert.match(await plan("SELECT id,film_id FROM notification INDEXED BY notification_unread WHERE read_at IS NULL AND (created_at,id)<('x',1) ORDER BY created_at DESC,id DESC LIMIT 21"),/notification_unread/);
+ assert.match(await plan(UNREAD_SQL),/notification_unread/);
+ assert.match(await plan(UNREAD_NEXT_PAGE_SQL),/notification_unread/);
+ assert.match(await plan(UNREAD_PAGE_SQL),/notification_unread/);
 }
 
 // ---- mutation guards ----

@@ -12,7 +12,7 @@ Current interface contracts, not a grant of production writer access:
 - [Run-step diagnostic provenance](run-diagnostics.md)
 - [«Особо жду»: the owner's Film subscriptions, `GET`/`POST /api/anticipated` (ADR 0285)](anticipated.md)
 - [Favourite channels of «Программа», `GET`/`POST /api/channel-favourites` (ADR 0294)](channel-favourites.md)
-- [Notification Center: feed, read state and type settings, `/api/notifications` and `/api/notification-settings` (ADR 0291 stage 1; behind `NOTIFICATIONS`)](notifications.md)
+- [Notification Center: feed, read state and type settings, `/api/notifications` and `/api/notification-settings` (ADR 0291 stage 1)](notifications.md)
 - [Read-only prediction queue diagnostics](prediction-diagnostics.md)
 - [Read-only per-film prediction, rating and Diary viewing history](film-history.md)
 - `GET /api/enrichment/quality` is retired and answers `410` (AIR-996): the report read the frozen Letterboxd fact records.
