@@ -192,48 +192,31 @@
     <section id="guide-screen" hidden aria-label="Программа"></section>
     <footer class="status-footer" aria-label="Состояние данных и прогнозов">
       <div class="footer-status">
-        <div class="status-summary" role="status" aria-live="polite">
-          <div class="status-row"><span>Коллекция</span><strong id="summary-collection">загрузка…</strong></div>
-          <div class="status-row status-row-coverage"><span>Прогнозы</span><strong id="summary-forecast">загрузка…</strong></div>
-          <div class="status-row"><span>Новые 4.0+</span><strong id="summary-new">загрузка…</strong></div>
-          <div class="status-row"><span>EPG</span><strong id="summary-epg">загрузка…</strong></div>
-          <div class="status-row"><span>Автоматизация</span><strong id="summary-automation">загрузка…</strong></div>
+        <div class="footer-top">
+          <section class="footer-box" aria-labelledby="footer-collection-title"><h3 id="footer-collection-title">Моя коллекция</h3><div class="footer-numbers">
+            <p><b id="footer-total">загрузка…</b><span>всего фильмов</span></p>
+            <p><b id="footer-watched">—</b><span>просмотрено</span></p>
+            <p><b id="footer-rated">—</b><span>оценено</span></p>
+            <p><b id="footer-watchlist">—</b><span>в watchlist</span></p>
+          </div></section>
+          <section class="footer-box" aria-labelledby="footer-coverage-title"><h3 id="footer-coverage-title">Покрытие прогнозами</h3><div class="footer-numbers">
+            <p class="footer-wide"><b id="footer-missing">загрузка…</b><span>без прогноза</span></p>
+            <p><b id="footer-local">—</b><span id="footer-localNote">вся база</span></p>
+            <p><b id="footer-window">—</b><span id="footer-windowNote">окно просмотра</span></p>
+          </div><p class="footer-taste" id="footer-taste">Модель вкуса: —</p></section>
         </div>
         <p class="status-stale-note" id="status-stale-note" hidden></p>
+        <p class="footer-line" role="status" aria-live="polite"><span id="footer-badge"></span><strong id="footer-line">загрузка…</strong><span id="footer-line-extra"></span></p>
         <div class="footer-bar">
         <details class="footer-details" id="status-details">
           <summary><span id="status-details-label">Показать детали</span></summary>
           <div class="footer-details-body">
-            <section aria-labelledby="status-collection-title"><h3 id="status-collection-title">Моя коллекция</h3><p class="status-section-help">Счётчики пересекаются, а не складываются: один фильм может быть и в watchlist, и просмотренным, и оценённым.</p><dl>
-              <div><dt title="Уникальные фильмы: watchlist, программа, каталог и фильмы с сохранёнными фактами. Один фильм считается один раз.">Всего фильмов</dt><dd id="detail-collection-total">—</dd></div>
-              <div><dt title="Фильмы с подтверждённым фактом просмотра. Отсутствие в watchlist или Diary просмотром не считается.">Просмотрено</dt><dd id="detail-collection-watched">—</dd></div>
-              <div><dt title="Фильмы с сохранённой оценкой.">Оценено</dt><dd id="detail-collection-rated">—</dd></div>
-              <div><dt>В watchlist</dt><dd id="detail-collection-watchlist">—</dd></div>
-            </dl></section>
-            <section aria-labelledby="status-forecast-title"><h3 id="status-forecast-title">Рекомендации</h3><p class="status-section-help">Новые: фильмы каталога вне watchlist, которые ты не смотрел и не оценивал, с актуальным прогнозом, шансом 4+ не ниже 70% и неснижённой уверенностью.</p><dl>
-              <div><dt title="Фильмы всей локальной базы с прогнозом, актуальным для текущей модели вкуса.">Прогнозы · вся база</dt><dd id="detail-forecast-local">—</dd></div>
-              <div><dt title="Фильмы, которые идут в окне просмотра, с актуальным прогнозом.">Прогнозы · окно просмотра</dt><dd id="detail-forecast-window">—</dd></div>
-              <div><dt>Новые · 4.5 и выше</dt><dd id="detail-new-45">—</dd></div>
-              <div><dt>Новые · от 4.0 до 4.4</dt><dd id="detail-new-40">—</dd></div>
-              <div><dt>Модель вкуса</dt><dd id="detail-taste">—</dd></div>
-            </dl></section>
-            <section aria-labelledby="status-programme-title"><h3 id="status-programme-title">Кинопрограмма</h3><p class="status-section-help">Распознанные фильмы и кандидаты считаются по-разному: кандидат — передача из EPG, которая ещё не опознана как фильм.</p><dl>
-              <div><dt title="Последняя подтверждённая загрузка EPG, а не время открытия страницы.">Обновление EPG</dt><dd id="detail-epg-updated">—</dd></div>
-              <div><dt title="Конец горизонта передач, известных на сейчас.">Известные передачи</dt><dd id="detail-epg-horizon">—</dd></div>
-              <div><dt title="Уникальные фильмы TMDB, распознанные среди кандидатов текущего EPG.">Распознано фильмов</dt><dd id="detail-epg-recognized">—</dd></div>
-              <div><dt title="Кандидаты текущего эфира, которым ещё нужно сопоставление. Это не фильмы.">Ждут распознавания</dt><dd id="detail-epg-pending">—</dd></div>
-            </dl></section>
-            <section aria-labelledby="status-integrations-title"><h3 id="status-integrations-title">Автоматизация</h3><p class="status-section-help" id="status-integrations-help">«Нет данных» не значит сбой, а ожидание повторной попытки не авария. Подробности: события и диагностика.</p><dl id="status-integration-list">
-              <div data-integration="letterboxd_watchlist"><dt>Watchlist</dt><dd id="integration-watchlist">—</dd></div>
-              <div data-integration="letterboxd_ratings"><dt>Оценки</dt><dd id="integration-ratings">—</dd></div>
-              <div data-integration="epg"><dt>Загрузка EPG</dt><dd id="integration-epg">—</dd></div>
-              <div data-integration="resolver"><dt>Распознавание</dt><dd id="integration-resolver">—</dd></div>
-              <div data-integration="canonical_producer"><dt title="Перенос опубликованной программы в каталог фильмов и людей. Считаются единицы обработки, а не фильмы.">Обогащение каталога</dt><dd id="integration-producer">—</dd></div>
-              <div data-integration="person_enrichment" hidden><dt title="Имена и портреты людей каталога. Считаются персоны, а не фильмы. Очередь не обязана быть пустой.">Обогащение персон</dt><dd id="integration-person">—</dd></div>
-              <div data-integration="predictions"><dt>Прогнозы</dt><dd id="integration-predictions">—</dd></div>
-              <div data-integration="posters" hidden><dt>Постеры</dt><dd id="integration-posters">—</dd></div>
-              <div data-integration="metadata" hidden><dt>Метаданные</dt><dd id="integration-metadata">—</dd></div>
-            </dl><a class="status-events-link" id="status-health-link" href="/admin/health" data-return-carry>Диагностика</a></section>
+            <h3>Автоматизации</h3>
+            <ul class="footer-cards" id="footer-cards"></ul>
+            <p class="status-stale-note" id="footer-details-note" hidden></p>
+            <h3 id="footer-queues-title" hidden>Очереди</h3>
+            <div class="footer-queues" id="footer-queues"></div>
+            <a class="status-events-link" id="status-health-link" href="/admin/health" data-return-carry>Здоровье данных</a>
           </div>
         </details>
         <a class="footer-admin-link" href="/admin" data-return-carry>Админка</a>

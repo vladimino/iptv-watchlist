@@ -127,7 +127,7 @@ assert.equal(hiddenTick,null);
 document.hidden=false;
 handler('document','visibilitychange')();
 await untilIdle();
-assert.equal(calls.length,8,'returning to a visible tab refreshes once');
+assert.equal(calls.length,7,'returning to a visible tab refreshes once');
 assert.deepEqual([...new Set(calls)].sort(),['/api/catalog/available','/api/enrichment/footer/status','/api/enrichment/view','/api/events','/api/programme','/api/started']);
 run('stopLiveRefresh()');
 
@@ -138,7 +138,7 @@ resetTraffic();
 handler('window','focus')();
 handler('document','visibilitychange')();
 await untilIdle();
-assert.equal(calls.length,8,'focus and visibility in the same turn share one refresh');
+assert.equal(calls.length,7,'focus and visibility in the same turn share one refresh');
 run('stopLiveRefresh()');
 
 resetTraffic();
@@ -148,7 +148,7 @@ const second=run('runLiveRefresh()');
 await tickOver();
 assert.deepEqual([...calls].sort(),['/api/events','/api/programme','/api/started']);
 await untilIdle();
-assert.equal(calls.length,16,'a refresh requested while one is running waits for a single follow-up');
+assert.equal(calls.length,14,'a refresh requested while one is running waits for a single follow-up');
 assert.equal(maxHeavyInFlight,1,'never two of the large reads at once');
 assert.ok(maxInFlight<=3,'one refresh does not overlap its own requests');
 assert.deepEqual(calls.filter(url=>HEAVY.has(url)).slice(0,4),['/api/programme','/api/enrichment/view','/api/catalog/available','/api/enrichment/footer/status'],'the programme first, then the view, Finds and the footer');
@@ -214,7 +214,7 @@ run('state.to=1990');
 run('installProgramme({updatedAt:"2026-10-18T15:00:00Z",window:{from:1,to:90000000},films:[{id:"film-1",title:"Второй",original:"First",year:2031,genres:["Драма"],shows:[]}],people:{directors:[{id:"d1",name:"Нолан",original:"Nolan"}],actors:[]}})');
 assert.equal(run('state.to'),1990,'an explicit year range stays in place');
 
-const coverage=el('#summary-forecast').textContent;
+const coverage=el('#footer-localNote').textContent;
 const eventsHtml=el('#activity-list').innerHTML;
 el('#activity-status').textContent='события на месте';
 failed.add('/api/enrichment/footer/status');
@@ -222,14 +222,13 @@ failed.add('/api/events');
 const failedRefresh=run('runLiveRefresh()');
 await untilIdle();
 await failedRefresh;
-assert.match(coverage,/1\/2/,'the footer had a measured coverage before the failure');
+assert.match(coverage,/1 из 2/,'the footer had a measured coverage before the failure');
 // Health is no longer presented as current; the counts stay as a labelled stale snapshot.
-assert.equal(el('#summary-automation').textContent,'статус недоступен','a footer error stops presenting the last health reading as current');
-assert.equal(el('#summary-epg').textContent,'статус недоступен');
+assert.equal(el('#footer-line').textContent,'статус недоступен','a footer error stops presenting the last health reading as current');
 assert.equal(el('#status-stale-note').hidden,false);
 assert.match(el('#status-stale-note').textContent,/^Не удалось обновить\. Показаны данные от /);
 assert.equal(el('#status-stale-note').dataset.failure,'http_503','AIR-519: the kind of the failed footer read is kept as data, not shown');
-assert.match(el('#summary-forecast').textContent,/1\/2/,'the last measured coverage is kept, beside the stale note');
+assert.match(el('#footer-localNote').textContent,/1 из 2/,'the last measured coverage is kept, beside the stale note');
 assert.equal(el('#activity-list').innerHTML,eventsHtml);
 assert.equal(el('#activity-status').textContent,'события на месте');
 failed.delete('/api/enrichment/footer/status');
@@ -238,7 +237,7 @@ footer={...footer,coverage:{...footer.coverage,currentPredictionsTotal:9,confirm
 const recoveredFooter=run('loadPredictionQueue({quiet:true})');
 await untilIdle();
 await recoveredFooter;
-assert.match(el('#summary-forecast').textContent,/9/);
+assert.match(el('#footer-localNote').textContent,/9 из 9/);
 assert.equal(el('#status-stale-note').hidden,true,'the next good read removes the stale note');
 assert.equal(Object.hasOwn(el('#status-stale-note').dataset,'failure'),false,'and the failure kind');
 // AIR-586: a warm 503 of the programme keeps the last good snapshot on screen, says the refresh failed, and the next good read restores the normal status.

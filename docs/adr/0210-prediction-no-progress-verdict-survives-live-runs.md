@@ -6,7 +6,8 @@
 **Approval source:** [Product Owner decision on AIR-596, 24 Nov 2026 15:10 Europe/Madrid](https://trello.com/c/t9Tx7Yy0#comment-6b059ad7fc48bbdfb1ab2391): ADR 0210 accepted with option A (the shared verdict before the live lease, unknown never healthy, the clock from existing history / `queue.lastBatch` / Monitor evidence, the held incident with recovery on the incident baseline or proven zero eligible work, typed Telegram evidence), including the documented bounded-history and conservative legacy limitations. Options B (a new writer field), C (a counter proxy) and D (a D1 scan) were not chosen. Not a GO for any production operation.  
 **Related work:** [AIR-596](https://trello.com/c/t9Tx7Yy0); incident [AIR-588](https://trello.com/c/vyxbU1l0) and its [health RCA comment](https://trello.com/c/vyxbU1l0#comment-6b0560f01036576bc55fcc50); [AIR-556](https://trello.com/c/ZjqzW7EB) ([ADR 0182](0182-prediction-progress-policy-shared-by-footer-and-monitor.md)); [AIR-573](https://trello.com/c/4pD66DLd) ([ADR 0193](0193-deferred-batch-start-with-server-issued-key.md) decision 9); parallel monitor work [AIR-592](https://trello.com/c/c0d7VD4P) (not touched)  
 **Supersedes:** In part [ADR 0182](0182-prediction-progress-policy-shared-by-footer-and-monitor.md): decision 5 (a live run counts as running before any verdict) and, in decision 3, the moved processed counter as a progress time. Extends [ADR 0193](0193-deferred-batch-start-with-server-issued-key.md) decision 9 (the orphan-start reason) with its priority over a live lease. Every other decision of both ADRs stays in force.  
-**Superseded by:** None
+**Superseded by:** None  
+**Amended by:** [ADR 0302](0302-footer-reads-recognition-on-demand-and-shows-paused-states.md) (2026-12-25): footer wording of `prediction_no_recent_progress`.
 
 ## Context
 

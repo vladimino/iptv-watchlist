@@ -37,7 +37,7 @@ const read=async()=>{const response=await context.worker.fetch(new Request('http
 seed();
 let data=await read();
 assert.deepEqual(data.collection,{state:'ok',total:0,watched:0,rated:0,watchlist:0},'an empty collection is zeros with a known state');
-assert.deepEqual(data.recommendations.newUnseen,{state:'ok',rating40to44:0,rating45plus:0});
+assert.ok(!('recommendations' in data),'AIR-1152: the new-films block is no longer computed');
 
 // Overlap, not sum: one film is watchlisted, watched and rated at once; the same film appears under a Letterboxd id and a catalog id.
 seed({
@@ -88,27 +88,16 @@ seed({watchlistObject:{films:'nope'}});
 data=await read();assert.equal(data.collection.state,'ok');assert.equal(data.collection.watchlist,null);
 // AIR-558: an unavailable D1-derived view index (the derivation throws) is what 'no view index' means now; the fixture seam is swapped for a throwing reader and put back.
 seed({});vm.runInContext("footerViewIndex=async()=>{throw Object.assign(new Error('view_index_d1_unavailable'),{code:'view_index_d1_unavailable'});}",context);
-data=await read();assert.equal(data.collection.state,'unknown','no view index: unknown');assert.equal(data.recommendations.newUnseen.state,'unknown');installViewIndexFixture(context);installFooterMetadataFixture(context);// AIR-819
+data=await read();assert.equal(data.collection.state,'unknown','no view index: unknown');installViewIndexFixture(context);installFooterMetadataFixture(context);// AIR-819
 
 // Ratings are numbers. null, '', false and strings are not ratings, in the index and in the compiled seed, and a cleared rating never excludes a candidate.
 seed({seedRatings:{'lid-null':null,'lid-empty':'','lid-false':false,'lid-string':'4','lid-nan':NaN,'lid-ok':3.5,'lid-zero':0},index:{'lid-idx-null':{actualRating:null},'lid-idx-empty':{actualRating:''},'lid-idx-false':{actualRating:false},'lid-idx-ok':{actualRating:5}}});
 data=await read();
 assert.equal(data.collection.rated,3,'only 3.5, 0 (a real, finite number) and 5 are ratings: '+JSON.stringify(data.collection));
-seed({catalog:{tmdb_60:verified('tmdb_60',60)},metadata:{'lid-60':{id:'lid-60',tmdbId:'60'}},index:{tmdb_60:pred('60',4.8),'lid-60':{actualRating:null}},seedRatings:{'lid-60':null}});
-data=await read();
-assert.equal(data.recommendations.newUnseen.rating45plus,1,'a cleared (null) rating, in the index or the seed, does not exclude a new film');
-seed({catalog:{tmdb_60:verified('tmdb_60',60)},metadata:{'lid-60':{id:'lid-60',tmdbId:'60'}},index:{tmdb_60:pred('60',4.8)},seedRatings:{'lid-60':''}});
-data=await read();assert.equal(data.recommendations.newUnseen.rating45plus,1,'an empty seed value is not a rating');
-seed({catalog:{tmdb_60:verified('tmdb_60',60)},metadata:{'lid-60':{id:'lid-60',tmdbId:'60'}},index:{tmdb_60:pred('60',4.8)},seedRatings:{'lid-60':4}});
-data=await read();assert.equal(data.recommendations.newUnseen.rating45plus,0,'a real seeded rating on the linked id excludes it');
-
-// The metadata cache links identities no other record links: without it the blocks are unknown, never "ok".
+// An unreadable or absent metadata cache does not stub the collection facts.
 const linked={catalog:{tmdb_41:verified('tmdb_41',41)},index:{tmdb_41:pred('41',4.8),'lid-41':{watched:true}}};
-seed({...linked,metadata:{'lid-41':{id:'lid-41',tmdbId:'41'}}});
-data=await read();assert.deepEqual(data.recommendations.newUnseen,{state:'ok',rating40to44:0,rating45plus:0},'with the metadata link the watched film is not new');
 seed({...linked,metadata:null});
 data=await read();
-assert.equal(data.recommendations.newUnseen.state,'unknown','metadata absent: the watched film is not counted as new');assert.equal(data.recommendations.newUnseen.rating45plus,null);
 assert.equal(data.collection.state,'ok','metadata absent: collection facts stay live');
 assert.equal(data.collection.watched,1);
 // An unreadable metadata object (a read that fails) is the same.
@@ -118,71 +107,13 @@ seed({...linked});records.set(FILM_METADATA_FIXTURE_KEY,{});
  const response=await context.worker.fetch(new Request('https://site.example/api/enrichment/footer/status'),failing);
  assert.equal(response.status,200,'a metadata failure does not fail the footer');
  const failed=await response.json();
- assert.equal(failed.recommendations.newUnseen.state,'unknown');assert.equal(failed.collection.state,'ok','metadata failure does not stub collection facts');
+ assert.equal(failed.collection.state,'ok','metadata failure does not stub collection facts');
  assert.ok(failed.coverage&&failed.integrations,'the rest of the footer is intact');
 }
-// An empty, readable metadata cache is a real "nothing is linked".
-seed({...linked,metadata:{}});
-data=await read();assert.equal(data.collection.state,'ok');assert.equal(data.recommendations.newUnseen.rating45plus,1,'without a stored link the unlinked watched id is not taken for this film');
-// A non-object metadata value is not readable.
-seed({...linked,metadata:[]});data=await read();assert.equal(data.collection.state,'ok');assert.equal(data.recommendations.newUnseen.state,'unknown');
-
-// ---- New and interesting ----
-const catalog4={
- tmdb_10:verified('tmdb_10',10),tmdb_11:verified('tmdb_11',11),tmdb_12:verified('tmdb_12',12),tmdb_13:verified('tmdb_13',13),tmdb_14:verified('tmdb_14',14),tmdb_15:verified('tmdb_15',15),
- tmdb_16:verified('tmdb_16',16),tmdb_17:verified('tmdb_17',17),tmdb_18:verified('tmdb_18',18),tmdb_19:verified('tmdb_19',19),tmdb_20:verified('tmdb_20',20),tmdb_21:verified('tmdb_21',21),
-};
-const unverified={...film('tmdb_30',30),canonicalIdentity:null};
-seed({
- catalog:{...catalog4,tmdb_30:unverified},
- watchlist:[film('lid-w',16)],
- index:{
-  tmdb_10:pred('10',4.0),                           // 4.0: lower range
-  tmdb_11:pred('11',4.49),                          // still lower
-  tmdb_12:pred('12',4.5),                           // upper range
-  tmdb_13:pred('13',4.9),                           // upper
-  tmdb_14:pred('14',3.9),                           // below the floor
-  tmdb_15:pred('15',4.7,{probability:.69}),         // chance too low
-  tmdb_16:pred('16',4.8),                           // on the watchlist (linked by stored id)
-  tmdb_17:{...pred('17',4.8),watched:true},         // watched
-  tmdb_18:{...pred('18',4.8),actualRating:3},       // rated
-  tmdb_19:pred('19',4.8,{version:6,profileHash:'old'}), // not current for the profile
-  tmdb_20:pred('20',4.8,{confidence:'low'}),        // low confidence
-  tmdb_21:{...pred('21',4.8),watchlist:false},      // a watchlist fact, either value, is membership
-  tmdb_30:pred('30',4.9),                           // unverified identity
- },
-});
-data=await read();
-assert.deepEqual(data.recommendations.newUnseen,{state:'ok',rating40to44:2,rating45plus:2},JSON.stringify(data.recommendations.newUnseen));
-// The thresholds do not overlap.
-assert.equal(data.recommendations.newUnseen.rating40to44+data.recommendations.newUnseen.rating45plus,4);
-
-// Duplicate records of one identity count once, at the best current prediction.
-seed({catalog:{tmdb_40:verified('tmdb_40',40),alias_40:{...verified('alias_40',40)}},index:{tmdb_40:pred('40',4.0),alias_40:pred('a40',4.8)}});
-data=await read();
-assert.deepEqual(data.recommendations.newUnseen,{state:'ok',rating40to44:0,rating45plus:1},'one film, the best current prediction decides the range');
-// An unlinked watched fact under a Letterboxd id does not hide a catalog film (no invented link), a linked one does.
-seed({catalog:{tmdb_41:verified('tmdb_41',41)},index:{tmdb_41:pred('41',4.8),'lid-41':{watched:true}}});
-data=await read();assert.equal(data.recommendations.newUnseen.rating45plus,1,'an unlinked watched id is not taken for this film');
-seed({catalog:{tmdb_41:verified('tmdb_41',41)},watchlist:[film('lid-41',41,{})],index:{tmdb_41:pred('41',4.8)}});
-data=await read();assert.equal(data.recommendations.newUnseen.rating45plus,0,'on the watchlist through the stored link');
-seed({catalog:{tmdb_41:verified('tmdb_41',41)},metadata:{'lid-41':{id:'lid-41',tmdbId:'41'}},index:{tmdb_41:pred('41',4.8),'lid-41':{watched:true}}});
-data=await read();assert.equal(data.recommendations.newUnseen.rating45plus,0,'watched through a link the metadata cache stores');
-// A changed taste profile makes every older prediction not current.
-seed({catalog:{tmdb_42:verified('tmdb_42',42)},index:{tmdb_42:pred('42',4.8)}});
-records.set('enrichment/profile/current.json',{version:8,updatedAt:'2026-10-13T08:00:00Z',profileHash:'profile-8',profile:{}});
-data=await read();assert.deepEqual(data.recommendations.newUnseen,{state:'ok',rating40to44:0,rating45plus:0},'stale for the new taste version: not counted, not unknown');
-// No profile: unknown.
-seed({catalog:{tmdb_42:verified('tmdb_42',42)},index:{tmdb_42:pred('42',4.8)},profile:false});
-data=await read();assert.equal(data.recommendations.newUnseen.state,'unknown');
-// An unreadable watchlist makes the new-film count unknown rather than too large.
-seed({catalog:{tmdb_42:verified('tmdb_42',42)},index:{tmdb_42:pred('42',4.8)},watchlistObject:null});
-data=await read();assert.equal(data.recommendations.newUnseen.state,'unknown');
-
 // ---- Read only, and the legacy fields stay ----
-seed({catalog:catalog4,index:{tmdb_10:pred('10',4.2)},watchlist:[film('lid-w',1)]});
+seed({catalog:{tmdb_10:verified('tmdb_10',10)},index:{tmdb_10:pred('10',4.2)},watchlist:[film('lid-w',1)]});
 writes.length=0;data=await read();
 assert.deepEqual(writes,[],'the footer GET writes nothing');
 for(const key of ['schemaVersion','generatedAt','profile','coverage','predictions','epgTmdb','watchlist','lastRun','integrations'])assert.ok(Object.hasOwn(data,key),'legacy field kept: '+key);
 assert.equal(data.schemaVersion,1);
-console.log('Footer collection: one film per verified identity (no invented TMDB↔LID link), watched/rated/watchlist overlap and never exceed the total, unknown is not zero, new-film counts follow the Finds floor in two non-overlapping ranges and ignore watchlisted, consumed, stale, low-confidence and unverified films, and the route stays a read passed');
+console.log('Footer collection: one film per verified identity (no invented TMDB↔LID link), watched/rated/watchlist overlap and never exceed the total, unknown is not zero, the new-films block is gone');
