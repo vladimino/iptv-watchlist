@@ -3818,7 +3818,8 @@ function ratingsCard(event){
  if(status!=='success'){
   title=status==='interrupted'?'Проверка оценок прервана':'Оценки не обновились';
   if(cause)lines.push(`${cause}${phase?` (этап: ${phase})`:''}`);
- }else if(!summary.rest&&(summary.added||summary.changed))title=ratingsTitle(summary.added,summary.changed);
+ }else if(details?.incomplete===true)title='Оценки обновлены';
+ else if(!summary.rest&&(summary.added||summary.changed))title=ratingsTitle(summary.added,summary.changed);
  else if(!summary.rest&&summary.unrated.length)title=`${pluralRu(summary.unrated.length,'Добавлен','Добавлено','Добавлено')} ${countRu(summary.unrated.length,'просмотр','просмотра','просмотров')} без оценки`;
  else if(!details&&d&&d.written===0)title='Новых оценок нет';
  else title='Оценки обновлены';
@@ -4017,8 +4018,6 @@ function catalogEnrichmentEpisodeCard(event){
  if(rows.some(([label])=>label==='Обработок фильма'))notes.push(event.report==='progress'?'«Обработок фильма» — сумма шагов за завершённый час UTC, не число разных фильмов и не итог эпизода.':event.report==='transition'?'«Обработок фильма» — шаги тика первого наблюдения, не число разных фильмов и не итог эпизода.':'«Обработок фильма» — сумма шагов за эпизод, не число разных фильмов.');
  if(eventInt(counts.failedStatements)&&counts.failedStatements>0||observed('failedStatements')!=null)notes.push('Неудачные SQL-операции — это не число фильмов с ошибкой.');
  if(event.report==='progress')notes.push('Счётчики — дельта завершённого часа UTC, а не накопленный итог эпизода.');
- if(eventInt(counts.failedStatements)&&counts.failedStatements>0||observed('failedStatements')!=null)notes.push('Неудачные SQL-операции — это не число фильмов с ошибкой.');
- if(event.report==='progress')notes.push('Счётчики — дельта завершённого часа UTC, а не накопленный итог эпизода.');
  if(event.report==='transition')notes.push('Это первое наблюдение проблемы в эпизоде, а не итог эпизода.');
  if(person)notes.push('Персоны: это подтверждённые записи за час, не число изменённых Персон — запись могла совпасть с прежним значением.');
  return {title,lines:[enrichmentScopeLine(event),...enrichmentProblemLines(counts)],rows,notes};
@@ -4046,8 +4045,6 @@ function catalogEnrichmentCard(event){
  const prov=event.provenance&&typeof event.provenance==='object'?event.provenance:null;
  const notes=[`Причина остановки: ${stop?`<code>${stop}</code>${stops[stop]?` — ${stops[stop]}`:''}`:'не указана'}.`,`Операций SQL: ${num(counts.statements)} · шагов: ${num(counts.steps)} · записано сразу: ${num(counts.committedLive)} · фоном: ${num(counts.committedBackground)} · уступок: ${num(counts.yields)} · расхождений: ${num(counts.disagreements)}.`,...enrichmentSourceNotes(event,num)];
  notes.push('«Единицы» — записанные единицы работы; «обработки фильма» — шаги этого запуска, не обязательно разные фильмы, и они не складываются в итог цепочки.');
- if(eventInt(counts.failedStatements)&&counts.failedStatements>0)notes.push('Неудачные SQL-операции — это не число фильмов с ошибкой.');
- if(stop==='handover')notes.push('Передача следующему запуску не означает, что вся очередь обработана.');
  if(eventInt(counts.failedStatements)&&counts.failedStatements>0)notes.push('Неудачные SQL-операции — это не число фильмов с ошибкой.');
  if(stop==='handover')notes.push('Передача следующему запуску не означает, что вся очередь обработана.');
  if(prov)notes.push(`Происхождение полей: предложено ${num(prov.offered)}, заполнено ${num(prov.fills)}, принято ${num(prov.adoptions)}, заменено ${num(prov.replacements)}, согласовано ${num(prov.agreed)}.`);

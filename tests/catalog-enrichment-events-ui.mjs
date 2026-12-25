@@ -80,6 +80,15 @@ const html = event => run(`eventHTML(${JSON.stringify(event)})`);
   assert.match(first,/<p class="event-line">Первое наблюдение<\/p>/);assert.match(first,/а не итог эпизода/);
   assert.match(html({id:'p',type:'catalog_enrichment',report:'progress',at:'2026-11-29T21:00:00.000Z',counts,person:{attempted:1,committed:1,namesWritten:1,portraitsWritten:0,failed:0,deferred:0}}),/не число изменённых Персон/);
 }
+{
+  // each caveat appears exactly once
+  const counts={units:2,filmSteps:1,errors:0,failedStatements:3};
+  const once=(out,text)=>assert.equal(out.split(text).length-1,1,text);
+  const hour=html({id:'o1',type:'catalog_enrichment',report:'progress',at:'2026-11-29T21:00:00.000Z',counts});
+  once(hour,'не число фильмов с ошибкой');once(hour,'Счётчики — дельта');
+  const card=html(make({counts}));
+  once(card,'не число фильмов с ошибкой');once(card,'вся очередь обработана');
+}
 assert.equal(run(`eventMatchesType({type:'catalog_enrichment'},'canonical_producer')`), true);
 assert.equal(run(`eventMatchesType({type:'canonical_producer'},'canonical_producer')`), true);
 assert.equal(run(`eventMatchesType({type:'catalog_posters'},'canonical_producer')`), false);

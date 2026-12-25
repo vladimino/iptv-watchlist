@@ -375,6 +375,7 @@ const queueEntry=(slug,eventKey,eventAt)=>({url:`https://letterboxd.com/film/${s
  text=html({added:[],more:{}});assert.doesNotMatch(text,/event-films/,'no empty group');
  text=html({incomplete:true});assert.match(text,/Часть изменений не удалось назвать/,'an incomplete capture is stated');assert.doesNotMatch(text,/event-films/);
  text=html({incomplete:true,added:[{id:'a',title:'Фильм А',year:2001,tmdb:null,rating:4}]});assert.match(text,/список неполный/);assert.match(text,/Фильм А \(2001\)/);
+ text=html({incomplete:true,added:[{id:'a',title:'Фильм А',year:2001,tmdb:null,rating:4}]});assert.match(text,/<p class="event-title">Оценки обновлены<\/p>/,'an incomplete capture claims no count');assert.doesNotMatch(text,/Добавлена 1 оценка/);
  text=html({added:'x',updated:{},rated:[null,1,'s'],more:{rated:-1}});assert.doesNotMatch(text,/event-films/,'malformed details draw nothing');
 }
 // AIR-694: a step that loses its lease logs ONE bounded diagnostic line (enums and millisecond counts only) and answers `lease_lost`; a real run record shows an unknown result with null groups.
