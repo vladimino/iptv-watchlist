@@ -304,3 +304,12 @@ Product Owner decision of 2026-12-23 for slice S8 ([AIR-1031](https://trello.com
 - **Series.** A `tmdb_tv:<n>` entry key is linked to its Film like a `tmdb_<n>` key, so the owner title of a series is shown and found.
 - **Revoke and rollback.** The rows are derived from the owner entries. Removing a variant or the whole entry removes its rows in the same commit; a Film merge or retirement carries them with the other aliases. A code revert leaves existing rows in place: they stay searchable and the older code does not remove them. Removing them then is a separate owner-approved operation (delete the `owner_title` rows and rebuild the affected search index entries). No migration.
 - **Older variants.** Variants saved before this change get their row at the next owner commit that touches that Film's entry. No backfill is authorized.
+
+## Amendment 2026-12-25 (8): the duplicate candidates may exceed the row limit
+
+**Accepted** 2026-12-25 by the Product Owner for [AIR-1113](https://trello.com/c/FGdRwo3Z) (option: allow), [approval source](https://github.com/vladimino/iptv-watchlist/pull/2253#issuecomment-8063677092). Where section 7 differs, this section applies.
+
+- **Owner decision.** `GET /api/admin/people/duplicates` may exceed the limit of 20,000 rows read for a queue or list page. No new numeric ceiling was chosen. The same decision covers the Films list without a Russian title, recorded with [ADR 0296](0296-owner-film-and-people-admin-with-platform-checked-person-names.md).
+- **Dated verification.** 26,193 rows read, 0 written (production, 25 December 2026, the route's statements run read-only, authority gates not counted): run 1, members 399, claims 1,194, casts 7,270, name rows 17,049, records 280.
+- **Why not under the limit:** the pairs are a property of all programme People (ADR 0296 decision 5), so the name rows of all of them are read. Matching preferred names only would read less and miss matches on an original or stored name.
+- **Frequency (engineering choice):** only when the owner opens the block, and again after a merge or an undo made with the block open.

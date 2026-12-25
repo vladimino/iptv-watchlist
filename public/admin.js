@@ -333,7 +333,7 @@ function adminMergeApplied(person, preview, untouched) {
   adminNote(preview && preview.action === 'undo' ? 'Объединение отменено' : 'Объединено');
   if (preview && preview.action === 'merge' && typeof adminNamelessDrop === 'function') for (const id of effects.retired || []) adminNamelessDrop(id);
   // The pairs have changed either way: a merge removes them, an undo brings them back.
-  if (typeof adminDuplicatesLoad === 'function') adminDuplicatesLoad();
+  if (typeof adminDuplicatesRefresh === 'function') adminDuplicatesRefresh();
   const state = adminState();
   if (state.id !== person.personId || untouched === false) return null;
   if (preview && preview.action === 'merge' && effects.survivor && effects.survivor !== person.personId) return adminOpenPerson(effects.survivor, 'replace');
@@ -361,10 +361,14 @@ let adminMergeShown = null, adminMergeShownId = '', adminMergeWanted = null;
 function adminOfferMerge(id, partner) {
   if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
   if (adminState().id === id && adminMergeShownId === id && document.querySelector('[data-merge-editor]')) return adminMergeShown.offer(partner);
-  adminMergeWanted = {id, partner};
+  const wanted = adminMergeWanted = {id, partner};
   adminWrite({view: 'people', q: '', kind: 'person', id, sort: ''}, 'push');
   adminClearCard();
-  return adminRender();
+  // The wish lives as long as this read: a failed one, or going elsewhere first, never leaves a confirmation waiting for a later visit.
+  return adminRender().then(view => {
+    if (adminMergeWanted === wanted) adminMergeWanted = null;
+    return view;
+  });
 }
 
 function adminDetailHost() {

@@ -37,9 +37,14 @@ const until = async done => { for (let i = 0; i < 500 && !done(); i += 1) await 
 const opened = [];
 const listHost = {innerHTML: '', hidden: true, addEventListener() {}};
 api.adminDuplicatesBind(listHost, (id, partner) => opened.push([id, partner]), {fetch});
+const duplicateReads = () => access.seen.statements.filter(text => text.includes('person_search_term')).length;
+const press = name => api.adminDuplicatesClick({target: {closest: selector => (selector === name ? {} : null)}});
+const unopened = duplicateReads();
 api.adminDuplicatesSync({view: 'people', q: ''});
 await settle();
-await until(() => listHost.innerHTML);
+assert.match(listHost.innerHTML, /Показать возможные дубли/);
+assert.equal(duplicateReads(), unopened, 'nothing is computed until the block is opened');
+await press('[data-duplicates-open]');
 assert.equal(listHost.hidden, false);
 assert.match(listHost.innerHTML, /Возможные дубли/);
 assert.match(listHost.innerHTML, /<span class="pl-name">John Doe<\/span><span class="pl-role">актёр<\/span>/, 'one name when both are the same');
@@ -86,4 +91,55 @@ await refused.merge.offer('person:tmdb_actor/102');
 assert.equal(refused.merge.state.phase, 'refused');
 assert.match(refused.html(), /это один человек, поэтому слияния нет/);
 assert.doesNotMatch(refused.html(), />person_[a-z_]+</);
+// The answers of the previews come out of order: only the latest pair is ever shown or confirmed, on one controller and after the card is mounted again.
+const THIRD = 'person:tmdb_actor/101';
+const held = [];
+const slowFetch = (path, init = {}) => {
+  const command = init.body ? JSON.parse(init.body) : null;
+  if (command && command.ownerPreview && command.ownerPreview.personIds && command.ownerPreview.personIds.includes(TMDB)) {
+    return new Promise(resolve => held.push(() => resolve(fetch(path, init))));
+  }
+  return fetch(path, init);
+};
+for (const remount of [false, true]) {
+  let html = '';
+  const host = {addEventListener() {}, removeEventListener() {}, querySelector: selector => (selector === '[data-merge-editor]' ? {set outerHTML(value) { html = String(value); }} : null)};
+  const person = await card(LB);
+  const sent = [];
+  const watched = (path, init = {}) => { const command = init.body ? JSON.parse(init.body) : null; if (command && command.ownerConfirm) { sent.push(command.ownerConfirm.input.personIds); return Promise.resolve({ok: false, status: 500, json: async () => ({})}); } return slowFetch(path, init); };
+  const options = {fetch: watched, reload: async () => {}};
+  const first = api.adminPersonMergeMount(host, person, options);
+  held.length = 0;
+  const slow = first.offer(TMDB);
+  await until(() => held.length);
+  const current = remount ? api.adminPersonMergeMount(host, person, options) : first;
+  await current.offer(THIRD);
+  assert.equal(current.state.phase, 'preview', 'the later pair has its own answer');
+  const shownNow = html;
+  held[0]();
+  await slow;
+  assert.equal(html, shownNow, 'a late answer paints nothing (remount: ' + remount + ')');
+  assert.deepEqual([...current.state.input.personIds].sort(), [LB, THIRD].sort());
+  await current.click({target: {closest: () => ({getAttribute: name => (name === 'data-merge-act' ? 'confirm' : null)})}});
+  assert.deepEqual(sent.map(ids => [...ids].sort()), [[LB, THIRD].sort()], 'the confirmation carries the pair on screen');
+}
+
+// A preview whose input is not the pair on screen is neither shown nor confirmable.
+{
+  const mixed = await mount(LB, {initial: {phase: 'preview', sides: [{id: LB}, {id: THIRD}], input: {action: 'merge', personIds: [LB, TMDB]}, preview: {action: 'merge', digest: 'x', effects: {}}}});
+  mixed.merge.paint();
+  assert.doesNotMatch(mixed.html(), /data-merge-act="confirm"/);
+}
+
+// A pair chosen on a card that could not be read does not wait for a later visit of that card.
+{
+  const page = fs.readFileSync('public/admin.js', 'utf8');
+  const offer = page.match(/function adminOfferMerge\([^)]*\) \{[\s\S]*?\n\}/)[0];
+  const box = vm.createContext({Promise, document: {activeElement: null, querySelector: () => null}});
+  vm.runInContext("let adminMergeShown=null,adminMergeShownId='',adminMergeWanted=null;function adminState(){return {id:''}}function adminWrite(){}function adminClearCard(){}function adminRender(){return Promise.resolve()}\n" + offer + '\nglobalThis.run=()=>adminOfferMerge("a","b");globalThis.wanted=()=>adminMergeWanted;', box);
+  const pending = box.run();
+  assert.ok(box.wanted());
+  await pending;
+  assert.equal(box.wanted(), null);
+}
 console.log('admin person duplicates OK');
