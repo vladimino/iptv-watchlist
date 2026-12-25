@@ -17,7 +17,7 @@ export function createInputReader(db){
 
 // ---- compatibility verdict ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 // The stored generation in the shape the ADR 0035 fingerprint rule reads: the D1 columns are the authority for hash, versions and invalidation, the content supplies only the features the selectors read.
-const fingerprintOf=(generation,features)=>({fingerprintHash:generation.row.fingerprint_hash,fingerprintSchemaVersion:generation.row.schema_version,fingerprintPromptVersion:generation.row.prompt_version,
+const generationFingerprint=(generation,features)=>({fingerprintHash:generation.row.fingerprint_hash,fingerprintSchemaVersion:generation.row.schema_version,fingerprintPromptVersion:generation.row.prompt_version,
  invalidatedAt:generation.row.invalidated_at,plotMechanics:Array.isArray(features.plotMechanics)?features.plotMechanics:undefined,
  execution:features.execution!==null&&typeof features.execution==='object'&&!Array.isArray(features.execution)?features.execution:undefined});
 
@@ -47,7 +47,7 @@ export function createCompatibilityProvider({db,repository,rule,recovery}){
   const denied=recovery.deniesFingerprint({filmId,generationId:eventId,fingerprintHash:generation.row.fingerprint_hash});
   if(typeof denied!=='boolean')return unknown('recovery_unproven');
   if(denied)return generate('recovery_denied');
-  if(current.usable(fingerprintOf(generation,features),record?.modelMetadata?.genres??null)!==true)return generate('contract_stale');
+  if(current.usable(generationFingerprint(generation,features),record?.modelMetadata?.genres??null)!==true)return generate('contract_stale');
   // decision 7: a proven change of the material input since this generation makes it stale. An unknown legacy basis is neither fresh by claim nor stale by that fact (B1).
   const basis=generation.basis?.generated_with??generation.basis?.observed_baseline??null;
   if(basis&&(await compareBasisProof(env,filmId,basisFromRow(basis),record)).status==='changed')return generate('material_changed');
