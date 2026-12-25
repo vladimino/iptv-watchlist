@@ -83,9 +83,9 @@ for(const mode of ['legacy','pub2']){
  assert.equal(first.saved,true,mode+': the workflow record lives in D1');
  const listed=()=>mode==='pub2'?[...records.keys()].filter(key=>key.startsWith('events/pub/')).map(key=>records.get(key)).filter(event=>event?.type==='discovery'):events();
  void listed;
- // one confirmation, then silence: every quiet hour advances lastClosedHour by a real compare-and-swap and costs no event
- assert.equal((await closed(environment,0)).closed,true);
- const afterFirst=await readRecord(environment);assert.deepEqual([afterFirst.report.lastStatus,afterFirst.report.episodeOpen],['empty',false]);
+ // AIR-1108: silence from the first empty hour: every quiet hour advances lastClosedHour by a real compare-and-swap and costs no event
+ assert.equal((await closed(environment,0)).reason,'idle_unchanged');
+ const afterFirst=await readRecord(environment);assert.deepEqual([afterFirst.report.lastClosedHour,afterFirst.report.episodeOpen],[call('discoveryHourStamp')(BASE),false]);
  const published=[...records.keys()].filter(key=>key.startsWith('events/')).length;
  let generation=generationOf(db);
  for(let n=1;n<=6;n++){
@@ -97,26 +97,22 @@ for(const mode of ['legacy','pub2']){
  for(const n of [2,6]){const replay=await closed(environment,n);assert.match(replay.reason,/^(already_closed|stale_hour)$/);}
  assert.equal(generationOf(db),generation,'a replay writes nothing');
 
- // work: the checkpoint swap opens the episode and appends the start; delivery puts it in the mode's store under its own id
- let started=false;
+ // AIR-1108: work opens the episode in the checkpoint swap and writes no start Event; an hour with no new film is silent and still fenced
  const outcome={summary:{checked:8,added:2,reused:0,screenedOut:0,touched:0,tmdbCalls:1,remaining:5,cheapRemaining:0,error:null,usefulProgress:true,discoveryReason:null},usefulProgress:true,continuation:null};
- const saved=await call('settleWorkflowIfOwner')(environment,INSTANCE,record=>{const episode=call('discoveryEpisodePatch')(record,call('workflowProgressPatch')(record,{outcome,pinned:GENERATION,series:0,chunks:1,meter:{statements:0,batches:0},tally:{total:0},chunkKey:INSTANCE+':1',ownVersion:{}}),outcome,GENERATION,BASE+7*HOUR+5000);started=episode.started;return episode.patch;});
- assert.equal(saved.saved,true);assert.equal(started,true);
- const pending=await outboxOf(environment);assert.deepEqual(pending.map(event=>event.kind),['resumed']);
- await call('deliverDiscoveryOutbox')(environment);
- assert.deepEqual(await outboxOf(environment),[],mode+': delivered');
- const all=[...records.entries()].filter(([key])=>key.includes(pending[0].id));
- assert.equal(all.length>=1,true,mode+': the start is stored under its own identity: '+pending[0].id);
- assert.equal(records.has('events/pub/'+pending[0].id+'.json'),false,mode+': AIR-799 leftover intervals admit no pub');
- assert.equal(eventKeys().some(key=>key.startsWith('events/items/')&&key.endsWith(pending[0].id+'.json')),true,mode+': the start is on the items key');
- // the next hour reports the work with its deltas, in the same mode; then the proven-empty hour that ends it, then silence
+ const saved=await call('settleWorkflowIfOwner')(environment,INSTANCE,record=>call('discoveryEpisodePatch')(record,call('workflowProgressPatch')(record,{outcome,pinned:GENERATION,series:0,chunks:1,meter:{statements:0,batches:0},tally:{total:0},chunkKey:INSTANCE+':d1',ownVersion:{}}),outcome));
+ assert.equal(saved.saved,true);assert.equal((await readRecord(environment)).report.episodeOpen,true);
+ assert.deepEqual(await outboxOf(environment),[],mode+': no start is owed');
+ // the hour with the added films is the one Event, on the items key in either mode; then silence
  queueProof={...queueProof,remaining:5,empty:false};
- assert.equal((await closed(environment,8)).closed,true);
+ const before=eventKeys().length;
+ assert.equal((await closed(environment,8)).closed,true);assert.equal(eventKeys().length,before+1,mode);
+ assert.deepEqual(await outboxOf(environment),[],mode+': delivered');
  queueProof={remaining:0,cheapRemaining:0,error:null,empty:true,incomplete:false,unconfirmed:false,reason:null};
- assert.equal((await closed(environment,9)).closed,true);
- assert.equal((await closed(environment,10)).reason,'idle_unchanged');
- const record=await readRecord(environment);assert.deepEqual([record.report.episodeOpen,record.report.lastStatus],[false,'empty']);
+ for(const n of [9,10])assert.equal((await closed(environment,n)).reason,'idle_unchanged',mode+' hour '+n);
+ assert.equal(eventKeys().length,before+1);
+ assert.equal(events().some(event=>event.kind==='resumed'),false);
+ const record=await readRecord(environment);assert.equal(record.report.episodeOpen,false,'the proven-empty hour closes the episode, silently');
 
 }
 
-console.log('Discovery events on D1 authority: quiet-hour fence, episode start in legacy and pub:2 modes passed');
+console.log('Discovery events on D1 authority: quiet-hour fence, no start Event, one Event for added films in legacy and pub:2 modes passed');

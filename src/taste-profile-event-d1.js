@@ -55,10 +55,14 @@ export function legacyEventOf(current){
  return {id:tasteProfileEventId(version),type:TASTE_PROFILE_EVENT_TYPE,at,fromVersion,toVersion:version,changedFields,scope};
 }
 
+// AIR-1108: a version that changed no content owes no Event (the census uses this same predicate).
+export const tasteProfileUnchanged=current=>current?.changeImpact?.scope==='identity'&&!(Array.isArray(current.changeImpact.changedFields)&&current.changeImpact.changedFields.length);
+
 // Pure. The shared publisher's input for a committed current record: -> {ok:true,input,event} | {ok:false,code}. Only a version this publisher wrote (`tasteProfileEventExpected === true`) is owed.
 export function tasteProfileEventInput(current){
  if(!isObject(current))return {ok:false,code:'taste_event_version_invalid'};
  if(current.tasteProfileEventExpected!==true)return {ok:false,code:'taste_event_not_expected'};
+ if(tasteProfileUnchanged(current))return {ok:false,code:'taste_event_no_change'};
  const event=legacyEventOf(current);
  if(!event)return {ok:false,code:'taste_event_version_invalid'};
  const occurredAt=eventOccurredAt(event.at);
@@ -109,7 +113,7 @@ export async function publishTasteProfileEvent(env,current,{readLive,ports={}}={
  if(live.version!==current.version||live.profileHash!==current.profileHash)return {recorded:false,outcome:'superseded',reason:'taste_event_not_current',retryable:false,currentVersion:live.version};
  // The Event is made from the LIVE record only.
  const mapped=tasteProfileEventInput(live);
- if(!mapped.ok)return mapped.code==='taste_event_not_expected'?{recorded:false,outcome:'not_owed',reason:mapped.code,retryable:false}:refused(mapped.code);
+ if(!mapped.ok)return ['taste_event_not_expected','taste_event_no_change'].includes(mapped.code)?{recorded:false,outcome:'not_owed',reason:mapped.code,retryable:false}:refused(mapped.code);
  const {input}=mapped;
  const suppliedMap=tasteProfileEventInput(current);
  const snapshotDiffered=!suppliedMap.ok||JSON.stringify(suppliedMap.input)!==JSON.stringify(input);

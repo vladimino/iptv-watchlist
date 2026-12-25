@@ -133,7 +133,7 @@ async function producerWorld(flag){
  env.producerFence={...fence,outcomes:false};
  await Store.openEpgRun(env,{runKey:'epg:run-p:10',sourceGeneration:'run-p:10',fingerprint:SHA,units:[],at:AT});
  const passedAt=iso(T0+5*60000);
- sqlite(file,"UPDATE canonical_producer_run SET pass_state='passed',applied_generation=source_generation,open_at_completion=0,completed_at='"+passedAt+"',updated_at='"+passedAt+"',revision=revision+1 WHERE run_key='epg:run-p:10'");
+ sqlite(file,"UPDATE canonical_producer_run SET pass_state='passed',applied_generation=source_generation,n_applied=1,open_at_completion=0,completed_at='"+passedAt+"',updated_at='"+passedAt+"',revision=revision+1 WHERE run_key='epg:run-p:10'");
  fence.revision=rows(file,"SELECT revision FROM canonical_producer_chain WHERE programme_run_id='"+P+"'")[0].revision;
  await Chain.completeChain(env,{fence,revision:fence.revision,at:iso(T0+40*60000)});
  delete env.producerFence;
@@ -214,6 +214,8 @@ function posterWorld(flag){
  const file=world();
  const env={DB:withFaults(d1Standin(file)),BUCKET:bucket};
  if(flag)env.EVENTS_PUBLICATION=flag;
+ // AIR-1108: a week with nothing found writes no Event; this section tests delivery, so the week already published its deferred warning and its final is owed.
+ objects.set(Posters.CHECKPOINT_KEY,{etag:++etag,body:{schemaVersion:1,runId:'catalog_posters-2026-11-29',weekStart:'2026-11-29T00:00:00.000Z',status:'pending',lastAttemptAt:'2026-11-29T10:00:00.000Z',nextRetryAt:'2026-11-29T11:00:00.000Z',retryAttempts:1,deferredReported:true,outbox:[]}});
  return {file,env};
 }
 {

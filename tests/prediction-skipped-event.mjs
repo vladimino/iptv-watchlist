@@ -28,11 +28,11 @@ const first=await start('req-skip-1');
 assert.equal(first.status,200);assert.equal(first.data.status,'already_running');assert.equal(first.data.runId,runId);assert.ok(!first.data.films);
 assert.equal(filmTables(),state0,'a skipped start changes no run, lease or queue');
 {const events=skipped();assert.equal(events.length,1,'one Event');const e=events[0];
- assert.equal(e.id,'enrichment-skipped-req-skip-1');assert.equal(e.type,'enrichment');assert.equal(e.stage,'skipped');assert.equal(e.reason,'already_running');assert.equal(e.protocol,'batch_v2');
+ assert.equal(e.id,'enrichment-skipped-running-'+runId,'the identity is the blocking run');assert.equal(e.type,'enrichment');assert.equal(e.stage,'skipped');assert.equal(e.reason,'already_running');assert.equal(e.protocol,'batch_v2');
  assert.equal(e.requestId,'req-skip-1');assert.equal(e.trigger,'scheduled');assert.equal(e.holderRunId,runId);assert.ok(Number.isFinite(e.holderAgeMs)&&e.holderAgeMs>=0);
  assert.ok(!('runId' in e)&&!('added' in e)&&!('processed' in e)&&!('details' in e)&&!('queueSchemaVersion' in e),'no run identity and no processed count is claimed');
  assert.ok(Number.isFinite(Date.parse(e.at)));
- assert.equal(outboxRow(w,'skipped:req-skip-1').state,'delivered','the durable D1 row is delivered');
+ assert.equal(outboxRow(w,'skipped:running-'+runId).state,'delivered','the durable D1 row is delivered');
  assert.equal(outboxRows(w).filter(row=>row.state==='pending').length,0,'a delivered Event leaves nothing pending');
  // GET /api/events is D1-only (AIR-797); the skipped Event stays in the R2 journal and the read writes nothing
  const before=records.size,read=await ctx.worker.fetch(new Request('https://site.example/api/events'),env);
@@ -42,10 +42,12 @@ assert.equal(filmTables(),state0,'a skipped start changes no run, lease or queue
 {const at=skipped()[0].at;
  const again=await start('req-skip-1');assert.equal(again.data.status,'already_running');
  assert.equal(skipped().length,1,'a replayed request id is not a second Event');assert.equal(skipped()[0].at,at,'the first record is read back: same time, same journal key');
- assert.equal([...records.keys()].filter(k=>k.startsWith('events/items/')&&k.endsWith('-enrichment-skipped-req-skip-1.json')).length,1);
+ assert.equal([...records.keys()].filter(k=>k.startsWith('events/items/')&&k.endsWith('-enrichment-skipped-running-'+runId+'.json')).length,1);
  const other=await start('req-skip-2',{trigger:'manual'});assert.equal(other.data.status,'already_running');
- const events=skipped();assert.equal(events.length,2,'a different request id is not merged');assert.deepEqual(events.map(e=>e.requestId).sort(),['req-skip-1','req-skip-2']);
- assert.equal(events.find(e=>e.requestId==='req-skip-2').trigger,'manual');}
+ const events=skipped();assert.equal(events.length,1,'AIR-1108: a repeat behind the same running run is not news');assert.equal(events[0].requestId,'req-skip-1');
+ assert.equal(outboxRows(w).filter(row=>row.state==='pending').length,0,'the repeat owes nothing');}
+// The sections below test the delivery of one record per refusal; the episode identity (checked above and in section 9) is switched off for them.
+const episodeIdentity=ctx.skippedEpisodeIdentity;ctx.skippedEpisodeIdentity=async()=>null;
 
 // 3. Not a skipped start: a dry run beside a live run, a refusal with 409 and a lease status other than already_running write no skipped Event.
 {const before=skipped().length;
@@ -108,3 +110,13 @@ assert.equal(filmTables(),state0,'a skipped start changes no run, lease or queue
 }
 
 console.log('Skipped Predictions start (AIR-548): one neutral Event per refused request on both paths, replay is one item, another request id is another, dry run, 409 and other lease statuses write none, a journal outage never changes the answer and the outbox recovers it, the runner keeps one terminal Event.');
+// 9. AIR-1108 through the production path: one Event per blocking run; the next blocking run is a new reason.
+ctx.skippedEpisodeIdentity=episodeIdentity;
+{const a=await start('req-ep-holder-a');assert.equal(a.data.status,'running',JSON.stringify(a.data).slice(0,160));const before=skipped().length;
+ for(const id of ['req-ep-1','req-ep-2','req-ep-3'])assert.equal((await start(id)).data.status,'already_running');
+ assert.equal(skipped().length,before+1);
+ assert.equal((await api('complete',{runId:a.data.runId,reason:'quota'})).status,200);
+ const b=await start('req-ep-holder-b');assert.equal(b.data.status,'running');assert.equal((await start('req-ep-4')).data.status,'already_running');
+ assert.equal(skipped().length,before+2,'another blocking run is announced again');
+ assert.equal((await api('complete',{runId:b.data.runId,reason:'quota'})).status,200);}
+

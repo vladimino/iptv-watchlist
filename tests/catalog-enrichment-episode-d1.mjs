@@ -222,6 +222,16 @@ const throughTicks=(file,env,rows)=>{rows.forEach(([gen,counts,stop,state])=>tic
  assert.equal(events(file).length,0,'no Event is invented');
  assert.equal(episodes(file).length,2,'the closed row stays as history (and the successor is open)');
 }
+ // AIR-1108: steps without a written unit are not news: no hour Event, no final owed, never retried; the sealed row keeps the steps.
+{
+ const file=migratedEpisodeD1();const env=run(file);setRun(file,1);await E.openAdmission(env,{now:NOW});
+ tick(file,2,{counts:{units:0,steps:3,errors:0,failedStatements:0},end:T0+2*60000});setRun(file,2);
+ assert.equal((await E.closeHourlyEpisodeProgress(env,{nowMs:T0+3*HOUR})).taken,0,'a steps-only hour');
+ assert.equal((await E.sealEpisode(env,{now:NOW})).sealed,true);
+ const row=episodes(file)[0];assert.deepEqual([row.units,row.film_steps],[0,3]);
+ for(const n of [6,7]){const stats=await E.deliverEpisodes(env,{nowMs:T0+n*HOUR});assert.deepEqual([stats.taken,stats.delivered],[0,0]);}
+ assert.equal(events(file).length,0);
+}
 
 // ---- stop: an unused open row is removed at a confirmed stop; an observed one is sealed without a successor ----
 {
