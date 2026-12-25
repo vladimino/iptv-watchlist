@@ -23,5 +23,5 @@ A cloud container can be restarted or reclaimed while the session waits. A proce
 
 1. Before launch, find out whether the operation resumes (checkpoint) or starts over, and say so to the owner with the expected duration.
 2. Start a tracked background command (`run_in_background`, `timeout: 7200000`) that runs the operation, or watches its exit file and process. It reports the end or the death at once.
-3. Past the two-hour limit, restart the watcher when it stops. Keep a `send_later` check no more than 25 minutes ahead as the backstop, and rerun a resumable write from its checkpoint.
+3. Past the two-hour limit, restart the watcher when it stops. The owner allows session timers (`send_later`, at most 25 minutes ahead) for long operations and CI, for checks only (owner decision of 25 Dec 2026). A timer grants no new production write: a resumable write is rerun from its checkpoint only under the operation authorization that already covers it.
 4. On every wake and after every restart notice, check the process and the exit file before anything else.
