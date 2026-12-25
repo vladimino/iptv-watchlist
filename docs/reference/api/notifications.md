@@ -26,6 +26,8 @@ The owner's feed of viewing opportunities, separate from Events and the Monitor 
 | `film` | Current canonical display title. `titleState` is `resolved`, `title_missing` (with `titleFallback`, the original title), `title_conflict` or `unavailable` |
 | `availability` | **Current** availability from the by-film reader ([ADR 0114](../../adr/0114-film-availability-lifecycle.md) states `available`, `soon`, `unavailable`), or `{"state":"unknown"}` when it cannot be proven, including an incomplete read that found no show |
 
+`GET /api/notifications?unread=1&cursor=` (AIR-1141) is the same document holding only unread notifications, over the whole history, in the same order with the same cursor; `unread` and `latestId` still describe the whole store. The cursor is a position, so marking rows read between two pages skips nothing. It reads the unread rows through the partial index `notification_unread` and sorts them, so its cost follows the unread count. Any other value of `unread` is `400`.
+
 ## Read state
 
 Per notification, shared by all devices. Only these two requests change it.
