@@ -34,7 +34,7 @@ A dry run costs about 15 D1 requests per Film and is paced under the REST API li
 
 - A fact filled from blank to a value writes no history row. A fact that first appeared after generation is baselined as present at generation and is never detected.
 - Original title and credits have no change history.
-- History rows of reason `merge_discarded` belong to the discarded Film and are ignored: a value that changed only through a Film merge is not proven.
+- History rows of reason `merge_discarded` are ignored, including the one that records the survivor's previous value when a merge replaces it: a value that changed only through a Film merge is not proven.
 - A baseline row of another `basis_version` compares as `unknown`; the language-only excuse applies to version 1 only and the rule itself does not change the stored form.
 - Computed diagnostics read the Films whose synopsis digest differs as rows and run the residual, so their cost grows with that population.
 
