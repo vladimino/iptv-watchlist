@@ -233,6 +233,22 @@ function placeActivity(){
  const activity=document.querySelector('.activity'),host=eventsScreen?$('#events-screen'):guideScreen?$('#guide-screen .guide-side'):$('#filters');
  if(activity&&host&&typeof host.appendChild==='function'&&activity.parentNode!==host)host.appendChild(activity);
 }
+// Each filter button wears the icon and colour of what it filters, from the same tables as the cards and the result badges. «Все события» / «Все» stay neutral.
+function decorateEventFilters(){
+ for(const button of document.querySelectorAll('#events-types [data-event-type]')){
+  const type=button.dataset.eventType,kind=type!=='all'&&EVENT_KINDS[type];
+  if(!kind)continue;
+  const [,icon,color]=kind;
+  button.classList.add('event-chip');button.style.setProperty('--c',color);
+  button.insertAdjacentHTML('afterbegin',`<svg aria-hidden="true" viewBox="0 0 24 24">${EVENT_ICONS[icon]}</svg>`);
+ }
+ for(const button of document.querySelectorAll('#events-results [data-event-result]')){
+  const result=button.dataset.eventResult,badge=EVENT_STATUS_BADGES[result];
+  if(!badge)continue;
+  button.classList.add('event-chip',`event-status-${result}`);button.style.setProperty('--c','var(--st)');
+  button.insertAdjacentHTML('afterbegin',`<span class="event-status-icon" aria-hidden="true">${badge.icon}</span>`);
+ }
+}
 function syncEventTypeButtons(){
  for(const button of document.querySelectorAll('#events-types [data-event-type]'))button.setAttribute('aria-pressed',String(button.dataset.eventType===eventTypeFilterId));
 }
@@ -3546,6 +3562,7 @@ function initCatalogSearch(){
  catalogSearch.start();
 }
 async function init(){
+ decorateEventFilters();
  redirectCatalogLink();
  bindControls();
  initCatalogSearch();

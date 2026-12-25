@@ -274,6 +274,28 @@ assert.equal(run("eventMatchCount('enrichment')"), 1);
 assert.equal(run("eventMatchCount('all','all')"), 11, 'both axes «all» count everything and need no scan');
 run("eventResultFilterId='all';loadedEvents.clear()");
 
+// The filter buttons take icon and colour from the card and badge tables; «all» stays neutral.
+{
+  const fake = dataset => ({dataset, classes: [], vars: {}, html: '', classList: {}, style: {}});
+  const make = dataset => {const b = fake(dataset); b.classList.add = (...c) => b.classes.push(...c); b.style.setProperty = (k, v) => {b.vars[k] = v;}; b.insertAdjacentHTML = (_, h) => {b.html = h + b.html;}; return b;};
+  const types = run('EVENT_TYPE_FILTERS.map(f => f.id)').map(id => make({eventType: id}));
+  const results = run('EVENT_RESULT_FILTERS.map(f => f.id)').map(id => make({eventResult: id}));
+  ctx.document.querySelectorAll = selector => selector.startsWith('#events-types') ? types : results;
+  run('decorateEventFilters()');
+  ctx.document.querySelectorAll = () => [];
+  for (const b of types.slice(1)) {
+    const [, icon, color] = run(`EVENT_KINDS['${b.dataset.eventType}']`);
+    assert.equal(b.vars['--c'], color);
+    assert.ok(b.html.includes(run(`EVENT_ICONS['${icon}']`)), b.dataset.eventType);
+  }
+  for (const b of results.slice(1)) {
+    assert.ok(b.classes.includes('event-status-' + b.dataset.eventResult));
+    assert.ok(b.html.includes(run(`EVENT_STATUS_BADGES['${b.dataset.eventResult}'].icon`)));
+  }
+  assert.deepEqual([types[0].html, results[0].html, types[0].classes.length + results[0].classes.length], ['', '', 0]);
+  assert.match(css, /\.events-type-options button\[aria-pressed=true\]\{font-weight:700;box-shadow:inset/, 'selection is not colour alone');
+}
+
 // URL: the two parameters are independent and every other parameter stays byte for byte.
 assert.equal(run("eventResultFrom('?result=warning&type=skipped')"), 'warning');
 assert.equal(run("eventTypeFrom('?result=warning&type=skipped')"), 'all', 'AIR-584: the removed type falls back to «Все события», the result stays');
