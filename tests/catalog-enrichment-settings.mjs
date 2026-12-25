@@ -145,6 +145,7 @@ const req=over=>({action:'pause',expectedRevision:2,requestId:'req-00000001',...
  // a failed read is reported as unavailable, never as zero
  const broken=await call(baseEnv({DB:d1Standin(file,{rewrite:text=>/FROM catalog_enrichment_tick WHERE tick_id NOT LIKE 'person:%' AND state IN/.test(text)?'SELECT * FROM no_such_table_x':text})}),'/api/admin/settings',{method:'GET',payload:undefined,type:null,action:null,token:null,origin:null});
  assert.equal(broken.body.provenance?.outcomes?.unavailable,true,'an unreadable outbox is "unavailable", not zeros');
+ assert.ok(active.body.attention.every(row=>'title' in row),'every attention row carries its title or null');
  const list=active.body.attention;
  assert.deepEqual(list.map(item=>item.part+':'+item.status),['film:identity_disagreement','credits:deferred_repair'].sort((a,b)=>list.findIndex(x=>x.part+':'+x.status===a)-list.findIndex(x=>x.part+':'+x.status===b)));
  const film=list.find(item=>item.part==='film');

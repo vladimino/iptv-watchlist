@@ -72,6 +72,13 @@ const run=(w,fetchImpl,over={})=>E.drainPerson(w.env,{runId:'run-'+(tick++)+'-'+
 const exec=(w,text)=>{const r=sqlite(w.file,text);assert.equal(r.status,0,r.stderr);};
 const one=(w,text)=>rows(w.file,text)[0].n;
 const STEP={statements:2500,sliceMs:1e9}; // the test clock moves per reading: the statement budget bounds a slice
+// AIR-1157 (ADR 0303): only the pause read fails; the instance must go on as running.
+const brokenPause=DB=>({prepare:sql=>{if(sql.includes('background_pause'))throw new Error('D1_ERROR: overloaded');return DB.prepare(sql);},batch:statements=>DB.batch(statements),exec:sql=>DB.exec(sql)});
+{
+ const w=await world();
+ const out=await run({env:{...w.env,DB:brokenPause(w.env.DB)}},provider());
+ assert.notEqual(out.stop,'paused','a failed pause read does not stop a running people slice');
+}
 const BIG={statements:20000,sliceMs:1e9};
 const UNITS=5;
 // `history` Persons with a key, already admitted; `backlog` bootstrap admissions still pending

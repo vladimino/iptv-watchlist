@@ -433,7 +433,7 @@ const fast=(w,at)=>quiet(()=>W.reconcileFast(w.env,{clock:()=>at}));
  // the dispatch is registered on the SAME firing as an independent promise with its own catch, and the periodic reconcile is unchanged
  const src=fs.readFileSync('src/worker.js','utf8');
  assert.match(src,/CatalogEnrichmentRunner\.reconcileFast\(env,\{\}\):undefined\)\.catch\(\(\)=>\{\}\)/);
- assert.match(src,/controller\.cron===CatalogEnrichmentRunner\.CRON\)\{execution\.waitUntil\(Promise\.resolve\(\)\.then\(\(\)=>CatalogEnrichmentRunner\.reconcile\(env,\{\}\)\)/);
+ assert.match(src,/controller\.cron===CatalogEnrichmentRunner\.CRON\)\{execution\.waitUntil\(unlessHeld\('enrichment',\(\)=>CatalogEnrichmentRunner\.reconcile\(env,\{\}\)\)/);
  assert.equal(W.CRON,'11-59/15 * * * *');
 }
 

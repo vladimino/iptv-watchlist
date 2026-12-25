@@ -166,7 +166,7 @@ for(const dir of ['src','scripts']){
   return {starts,waited,timers,get cleared(){return cleared;}};
  };
  let r=await run(()=>Promise.resolve());
- await r.waited;assert.deepEqual(r.starts,['reconcile','epg','monitor'],'fast success: reconcile first, each member exactly once, no Ratings executor');assert.equal(r.cleared,1,'the unused head-start timer is cancelled');
+ await r.waited;assert.deepEqual(r.starts,['reconcile','monitor','epg'], /* AIR-1157: EPG starts after its pause read; the Monitor is never gated */ 'fast success: reconcile first, each member exactly once, no Ratings executor');assert.equal(r.cleared,1,'the unused head-start timer is cancelled');
  r=await run(()=>Promise.reject(new Error('boom')));
  await r.waited;assert.equal(r.starts.length,3,'rejection never blocks the others');assert.equal(r.starts.filter(x=>x==='ratings').length,0,'a rejected reconcile starts no Ratings instance');assert.equal(r.starts.filter(x=>x==='projector').length,0);
  let release;r=await run(()=>new Promise(res=>{release=res;}));

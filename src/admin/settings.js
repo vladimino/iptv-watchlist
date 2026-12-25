@@ -117,13 +117,13 @@ async function catalogEnrichmentEffective(env){
  // ADR 0260: the owner switch of the Letterboxd resource-class cooldown, read apart from the mode (an absent column or row is null: isolation is off); class rows are listed with their `scope` key like any other.
  out.resourceIsolation=await all('SELECT resource_isolation FROM upstream_coordination WHERE id = 1').then(rows=>rows[0]?.resource_isolation??null).catch(()=>null);
  out.cooldowns=await all('SELECT scope,until_at,reason FROM upstream_cooldown ORDER BY scope').then(rows=>rows.map(row=>({scope:row.scope,untilAt:Number(row.until_at),reason:row.reason}))).catch(()=>[]);
- const attention=await all(`SELECT film_id,part,source,slot,status,reason,failure_class,failure_signature,failures,transport_streak,pending_since,retry_at,updated_at,film_json FROM catalog_enrichment_state WHERE status IN ('identity_disagreement','needs_attention','deferred_repair') ORDER BY updated_at DESC,film_id LIMIT ?`,[CATALOG_ENRICHMENT_ATTENTION_LIMIT+1]).catch(()=>[]);
- out.attention=attention.slice(0,CATALOG_ENRICHMENT_ATTENTION_LIMIT).map(row=>{
+ const attention=await all(`SELECT film_id,part,source,slot,status,reason,failure_class,failure_signature,failures,transport_streak,pending_since,retry_at,updated_at,film_json FROM catalog_enrichment_state WHERE status IN ('identity_disagreement','needs_attention','deferred_repair') ORDER BY updated_at DESC,film_id LIMIT ?`,[CATALOG_ENRICHMENT_ATTENTION_LIMIT+1]).catch(()=>null);
+ out.attention=attention&&attention.slice(0,CATALOG_ENRICHMENT_ATTENTION_LIMIT).map(row=>{
   let film=null;try{film=row.film_json?JSON.parse(row.film_json):null;}catch{film=null;}
   return {filmId:row.film_id,part:row.part,source:row.source,slot:Number(row.slot),status:row.status,reason:row.reason,failureClass:row.failure_class,failureSignature:row.failure_signature,failures:Number(row.failures),transportStreak:Number(row.transport_streak),pendingSince:row.pending_since,retryAt:row.retry_at,updatedAt:row.updated_at,
    lists:film?{fallbackFill:film.fallbackFill||[],unconfirmedAgreement:film.unconfirmedAgreement||[],writtenUnderSupersededAnchor:film.writtenUnderSupersededAnchor||[],supersededKept:film.supersededKept||[],disagreement:film.disagreement||null}:null,retry:{action:'retry',filmId:row.film_id,part:row.part==='film'?undefined:row.part,source:row.source==='*'?undefined:row.source}};
  });
- out.attentionTruncated=attention.length>CATALOG_ENRICHMENT_ATTENTION_LIMIT;
+ out.attentionTruncated=!!attention&&attention.length>CATALOG_ENRICHMENT_ATTENTION_LIMIT;
  out.provenance=await catalogProvenanceTotals(first,all,db);
  return out;
 }
@@ -216,10 +216,20 @@ async function catalogEnrichmentWake(env){
  try{return await CatalogEnrichmentRunner.kick(env);}catch{return null;}
 }
 
+// The page names the Films of the attention rows (AIR-1157): the canonical display title, else the original title, by point reads of at most the listed ids. A failed title read leaves null and never fails the state.
+async function catalogAttentionTitles(env,state){
+ const ids=[...new Set((state.attention||[]).map(row=>row.filmId))];
+ if(!ids.length)return state;
+ let titles=new Map(),originals=new Map();
+ try{titles=(await CanonicalReadModel.displayTitles(env,ids)).titles;}catch{/* the original title is shown */}
+ try{originals=new Map((await env.DB.prepare('SELECT id,original_title FROM film WHERE id IN (SELECT value FROM json_each(?))').bind(JSON.stringify(ids)).all()).results.map(row=>[row.id,row.original_title]));}catch{/* no name */}
+ state.attention=state.attention.map(row=>({...row,title:titles.get(row.filmId)?.value||originals.get(row.filmId)||null}));
+ return state;
+}
 async function adminSettingsRoute(request,env,url){
  if(url.pathname==='/api/admin/settings'){
   if(request.method!=='GET'&&request.method!=='HEAD')return adminError('method_not_allowed',405);
-  try{return json(await catalogEnrichmentEffective(env));}catch{return adminError('unavailable',503);}
+  try{return json(await catalogAttentionTitles(env,await catalogEnrichmentEffective(env)));}catch{return adminError('unavailable',503);}
  }
  if(url.pathname!=='/api/admin/settings/catalog-enrichment')return adminError('not_found',404);
  if(request.method!=='POST')return adminError('method_not_allowed',405);

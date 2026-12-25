@@ -818,3 +818,5 @@ The card shows the current Russian name read-only, one empty field with «Доб
 ## Live Admin reads (Accepted target, [ADR 0273](../../adr/0273-admin-reads-owning-d1-facts-live-and-by-bounded-reads.md))
 
 No route, field or error code on this page changes with the decision itself. When a surface switches, its `pin` parameter and `stale_pin` answer go away, its cursor binds the route, population, queue, query and limit only, and the answer reports `readAt` and the published run id for information. The Limb and identity work lists use keyset cursors without a list pin. Pins of observation actions, recovery, group assignment and a Letterboxd candidate document are unchanged.
+
+The dashboard also reads `background_pause` (at most nine rows, [ADR 0303](../../adr/0303-owner-pause-of-background-work.md)); a paused process tile is never green.

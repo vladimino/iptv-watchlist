@@ -54,6 +54,7 @@ const INVENTORY = [
   ['src/film-localization-reconciler.js', 'film_dimension', 'UPDATE', 1, exempt('same: projection row only; see S3b')],
   ['src/film-dimension-retirement.js', 'film_dimension', 'DELETE FROM', 1, exempt('retires only fingerprint, prediction and unlocked metadata copy rows (RETIRABLE_DIMENSIONS); never identity or localization, so no name or title input changes')],
   ['src/film-dimension-retirement.js', 'film_dimension', 'INSERT INTO', 1, exempt('restores the pre-image of exactly those retired rows (recovery); the same three dimensions, no name or title input')],
+  ['src/catalog-enrichment-dead-tmdb.js', 'film_dimension', 'UPDATE', 1, exempt('ADR 0305: rewrites only the tmdbId noted in the identity dimension provenance, in the batch of the fenced Film writer; no name or title input changes')],
   ['src/letterboxd-lid-attach.js', 'film', 'UPDATE', 1, exempt('sets canonical_identity only (WHERE it is NULL); original_title, aliases and every title input are untouched')],
   ['src/film-discovery-order.js', 'film', 'UPDATE', 3, exempt('writes only the discovery-order columns and their provenance. original_title, aliases and every title input are untouched, so the derived search index does not change')],
   ['src/film-search-index-unit.js', 'film_alias', 'INSERT INTO', 1, coveredBy('tests/film-title-any-film.mjs')],
@@ -195,7 +196,7 @@ for (const [file, table, verb, , disposition] of ALL) {
 }
 // Exemptions never hide a runtime writer of a name or title input: scripts are the only offline exemptions and src exemptions are the named ones above.
 assert.deepEqual(ALL.filter(entry => entry[4].disposition === 'exempt' && entry[0].startsWith('src/')).map(entry => entry[0] + ' ' + entry[1]).sort(), [
-  'src/film-dimension-retirement.js film_dimension', 'src/film-dimension-retirement.js film_dimension', 'src/film-discovery-order.js film', 'src/film-localization-reconciler.js film_dimension', 'src/film-localization-reconciler.js film_dimension', 'src/film-search-index-writer.js film_alias', 'src/letterboxd-lid-attach.js film', 'src/personal-updated.js film',
+  'src/catalog-enrichment-dead-tmdb.js film_dimension', 'src/film-dimension-retirement.js film_dimension', 'src/film-dimension-retirement.js film_dimension', 'src/film-discovery-order.js film', 'src/film-localization-reconciler.js film_dimension', 'src/film-localization-reconciler.js film_dimension', 'src/film-search-index-writer.js film_alias', 'src/letterboxd-lid-attach.js film', 'src/personal-updated.js film',
 ]);
 // AIR-875: the frozen legacy repository and the offline import tools are deleted. Permanent detection: the file must stay gone and no source or script may construct or name it, so a runtime writer of the index inputs cannot reappear silently.
 {

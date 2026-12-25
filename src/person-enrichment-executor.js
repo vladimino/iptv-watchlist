@@ -1,6 +1,7 @@
 // AIR-697 (ADR 0290). The Person Enrichment executor: its own Workflow instance, lease, statement budget and tick rows, independent of the Film queue of the Catalog Enrichment drain. The typed Person state, producer, writer,
 // signals, selection order (ADR 0287) and cooldowns are the drain's. It works only while the owner selector row says `executor` (amendment: staged activation); the Catalog Enrichment control (pause) and the `person` scope row stop it too.
 // Load: one instance, a fixed duty cycle (`DUTY`: it sleeps as long as it worked), a doubling pause while D1 answers `overloaded`, and no write under an EPG publication hold.
+import {backgroundHeld,backgroundPaused} from './background-pause.js';
 import {createGateReuse,database,many,one} from './film-person-authority.js';
 import {countingEnv,rateOf,epgPublicationWindow,EPG_RECHECK_MS} from './catalog-enrichment-drain.js';
 import {readControl} from './catalog-enrichment-store.js';
@@ -61,6 +62,7 @@ export async function drainPerson(rawEnv,{runId,clock=()=>new Date().toISOString
  const stopped=async stop=>{try{await releasePersonLease(env,{leaseId,now:clock()});}catch{/* the lease expires */}return finish(stop);};
  const control=await readControl(env);
  if(control.state!=='active')return stopped(control.state==='paused'?'paused':'not_active');
+ if(await backgroundPaused(env,'people'))return stopped('paused'); // AIR-1157 (ADR 0303): the owner's pause of people, or «stop all»
  if(!await personExecutorSelected(env))return stopped('not_selected');
  const generation=control.generation;
  const scope=await scopeOn(env);
@@ -159,6 +161,7 @@ export async function drainPerson(rawEnv,{runId,clock=()=>new Date().toISOString
     checkedAt=now();
     const fresh=await readControl(env);
     if(fresh.state!=='active')return finish(fresh.state==='paused'?'paused':'not_active');
+    if(await backgroundPaused(env,'people'))return finish('paused');
     if(fresh.generation!==generation)return finish('generation_moved');
     if(!await personExecutorSelected(env))return finish('not_selected');
     if(!await acquirePersonLease(env,{leaseId,now:clock()}))return finish('lease_lost');
@@ -261,6 +264,7 @@ export async function reconcilePerson(env,{clock=Date.now,create=null}={}){
   if(!await personExecutorSelected(env))return {result:'held',reason:'not_selected'};
   const control=await readControl(env);
   if(control.state!=='active')return {result:'held',reason:'control'};
+  if(await backgroundHeld(env,'people'))return {result:'held',reason:'background_paused'};
   if(!await scopeOn(env))return {result:'held',reason:'scope_off'};
   if(!await releasedOrExpired(env,new Date(clock()).toISOString()))return {result:'running'};
   const id=instanceId(clock());

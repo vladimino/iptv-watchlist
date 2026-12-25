@@ -101,6 +101,26 @@ const undelivered = context.__build(facts({monitor: monitor({lastDeliveryFailure
 assert.equal(byId(undelivered).monitoring.state, 'r');
 assert.ok(undelivered.actions.some(item => item.title.text === 'Мониторинг: сообщения не доставляются' && /http_403/.test(item.action.copy)));
 
+// AIR-1157: the owner's pauses. A paused process is never green, stop-all is loud and is one action, an unread pause takes green away.
+const pauseRows = (...list) => ok({available: true, rows: Object.fromEntries(list.map(name => [name, {paused: true}]))});
+const onePaused = judged({pause: pauseRows('epg', 'letterboxd')});
+for (const id of ['epg', 'ratings', 'watchlist']) assert.deepEqual([onePaused[id].state, onePaused[id].value], ['y', 'на паузе'], id);
+assert.equal(onePaused.discovery.state, 'g');
+assert.equal(onePaused.settings.state, 'y');
+const stoppedTiles = judged({pause: pauseRows('all')});
+for (const id of ['epg', 'discovery', 'ratings', 'watchlist', 'enrichment', 'people', 'predictions']) assert.notEqual(stoppedTiles[id].state, 'g', id);
+assert.deepEqual([stoppedTiles.settings.state, stoppedTiles.settings.value], ['r', 'всё остановлено']);
+assert.equal(stoppedTiles.monitoring.state, 'g');
+const unread = judged({pause: no});
+for (const id of ['epg', 'discovery', 'settings']) assert.equal(unread[id].state, 'n', id);
+const stoppedBody = context.__build(facts({monitor: healthy, pause: pauseRows('all')}), {MONITOR: 'on'}, now);
+assert.equal(stoppedBody.actions.filter(item => /останов/i.test(item.title.text)).length, 1);
+
+const notificationsOnly = judged({pause: pauseRows('notifications')});
+assert.deepEqual([notificationsOnly.settings.state, notificationsOnly.settings.sub], ['y', 'Центр уведомлений']);
+const pausedWithIssue = context.__build(facts({monitor: monitor({streams: [{stream: 'predictions', state: 'degraded', issues: [{key: 'predictions_no_progress'}]}], openIssues: [{key: 'predictions_no_progress', critical: true, firstSeenAt: recent}]}), clocks: ok({}), pause: pauseRows('predictions')}), {MONITOR: 'on'}, now);
+assert.ok(pausedWithIssue.actions.some(item => item.state === 'r' && item.sub === 'predictions_no_progress'), 'a critical issue of a paused process stays listed');
+
 // The page renders that answer: escaped, one tile per entry, a working control per action.
 const page = vm.createContext({Intl, Date});
 vm.runInContext(fs.readFileSync('public/admin-overview.js', 'utf8'), page);

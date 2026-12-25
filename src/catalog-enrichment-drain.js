@@ -5,6 +5,7 @@
 //   handover   the statement budget: the caller creates the successor;   paused / generation_moved   the control;   lease_lost / lease_held   the lease;   yield   the EPG publication window (injected predicate).
 // There are NO throughput quotas here (no 2-Film bound, no tick deadline): the only budgets are safety budgets: statements (failing and replayed calls included), steps and the lease. A local stop never counts toward the
 // 72 h fallback and sets no cooldown: the producer step handles outcomes, this module only schedules.
+import {backgroundPaused} from './background-pause.js';
 import {createGateReuse,database,many,one} from './film-person-authority.js';
 import {ANCHOR_WHERE,DISAGREES,FRONT_CAUSE,LOCKED_CORE,OCCUPANCY_PART_WHERE,RUNNABLE_PART_WHERE,UNIVERSAL_SQL,acquireLease,catchupMarkedPreference,catchupStep,consumeSignal,justifiedFilms,mootPending,mootPresent,readCatchup,readControl,readUniversal,releaseLease,renewLease,runnableSignals,seedAhead} from './catalog-enrichment-store.js';
 import {anchorDigest,applicableSources,computeAnchors,nextClass,priorityClass,universalPriorityClass} from './catalog-enrichment-plan.js';
@@ -12,6 +13,7 @@ import {usableCoreField,usableCoreReadiness} from './film-readiness.js';
 import {AVAILABILITY_PRIORITY_PAGE,availabilityPriorityFacts,openAvailabilityPriority} from './catalog-enrichment-availability.js';
 import {reportTick,admissionOpen} from './catalog-enrichment-episode-d1.js';
 import {processFilm,CODE_VERSION} from './catalog-enrichment-producer.js';
+import {DEAD_IDS_PER_RUN} from './catalog-enrichment-dead-tmdb.js';
 import {scopeOn as personScopeOn,consumeSignals as consumePersonSignals,consumeSignalsOf as consumePersonSignalsOf,peekDue as peekPersonDue,settleNameReceipts as settlePersonReceipts,runUnit as runPersonUnit,unitKey as personUnitKey,aiPage as personAiPage,runAi as runPersonAi} from './person-enrichment-lane.js';
 import {readAiCursor,writeAiCursor,AI_REST_MS,mootSignals as mootPersonSignals,rearmRechecks as rearmPersonRechecks,nextWake as nextPersonWake,hasRunnable as hasPersonRunnable,metrics as personMetrics,claimMetrics as claimPersonMetrics,deferThrownWork} from './person-enrichment-store.js';
 import {nextLane,pickInLane} from './person-enrichment-plan.js';
@@ -574,6 +576,7 @@ export async function earliestWake(env,{now,universal=false,strict=false,aiOn=ty
   }catch(error){if(strict)throw error;}
  }
  try{if(!deferPerson)personWake=await nextPersonWake(env,{now,aiOn});}catch(error){if(strict)throw error;personWake=null;}
+ if(personWake&&await backgroundPaused(env,'people'))personWake=null; // AIR-1157 (ADR 0303): paused people are not a wake reason
  const times=[part?.at,anchor?.at,signal,pass?.at,personWake].filter(Boolean).sort();
  return times[0]??null;
 }
@@ -597,7 +600,7 @@ export async function hasRunnableWork(env,{now,reader=undefined,state=null,aiOn=
   try{outstanding=await outstandingWatchlistCore(env,{now,occurrences});}catch{outstanding=[];}
  }
  // Person is not a reason to stay runnable while a Watchlist first-core obligation exists (including backoff); otherwise park recheck cancels a backoff park and the inbox eats the next slice
- if(!outstanding.length&&await hasPersonRunnable(env,{now,aiOn}))return true; // scope off or a pre-0065 schema reads false inside the store; any other failure makes the proof unknown, as for the Film side
+ if(!outstanding.length&&await hasPersonRunnable(env,{now,aiOn})&&!await backgroundPaused(env,'people'))return true; // scope off or a pre-0065 schema reads false inside the store; any other failure makes the proof unknown, as for the Film side
  const due=await dueFilms(env,{now,universal,occurrences,availability:'none'});
  // The leased drain always performs the version wake. Only probe it here if it could change the decision.
  return due.live.length+due.background.length+due.core.live.length+due.core.background.length+due.addressed.length>0||due.incomplete||repairPending(env);
@@ -686,6 +689,7 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
  // AIR-1003: one step walks the AI page list at most once: from where this step began to the end, then from the head up to that place
  const walk={start:undefined,wrapped:false};
  const resting=()=>{const w=aiCursor.ordinary;return w.after===null&&w.restUntil!==null&&w.restUntil>clock();};
+ const deadIds={left:DEAD_IDS_PER_RUN}; // ADR 0305: the successor lookups one run may make
  const skip=new Set(),addressedSkip=new Set(); // `addressedSkip`: a core-only (addressed) pick that came back idle is not a reason to skip the Film's other runnable parts
  // AIR-816: what Person signal admission has spent in this step, and whether the last pick saw Film work (assumed until the first pick has looked)
  let signalStatements=0,filmWaiting=true;
@@ -832,6 +836,7 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
    try{
     personScope=await personScopeOn(env);
     if(personScope?.executor)personScope=null; // ADR 0290: the Person executor is selected
+    if(personScope&&await backgroundPaused(env,'people'))personScope=null; // AIR-1157 (ADR 0303): the owner's pause of people
     if(personScope&&!outstanding.length){
      initPersonTick(counts); // AIR-981: the proven Person counters exist only in a tick whose lane ran
      personStage='signals';
@@ -947,7 +952,7 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
      if(hold){held=hold;return true;}
      gate.holdSuspected=false;return false;}};
    const progress={};
-   try{step=await processFilm(env,{progress,filmId:pick.filmId,leaseId,generation,now:clock(),tools,fetchImpl,coordinator,budget:gate,universal,firstCore,...(pickAddressed?{parts:pickAddressed.recent?RECENT_ADD_PARTS:ADDRESSED_PARTS}:coreTurn?{parts:['core'],coreTurn}:{})});}
+   try{step=await processFilm(env,{progress,deadIds,filmId:pick.filmId,leaseId,generation,now:clock(),tools,fetchImpl,coordinator,budget:gate,universal,firstCore,...(pickAddressed?{parts:pickAddressed.recent?RECENT_ADD_PARTS:ADDRESSED_PARTS}:coreTurn?{parts:['core'],coreTurn}:{})});}
    catch(error){
     // Reactive yield (ADR 0219 decision 6): a storage or authority failure defers THIS Film for the rest of the run and the independent work continues; repeated failures back the whole run off. Never a crash.
     // AIR-816: the tick keeps `<code or error name>@<stage>` and each throw is one log line, so a defect that repeats is not the bare word "error".

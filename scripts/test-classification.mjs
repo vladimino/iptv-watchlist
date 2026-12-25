@@ -148,6 +148,9 @@ export const FILES={
  "admin-channels-page.mjs": {
   "suite": "core"
  },
+ "background-pause.mjs": {
+  "suite": "core"
+ },
  "admin-settings-page.mjs": {
   "suite": "core"
  },
@@ -1329,6 +1332,9 @@ export const FILES={
   "suite": "core"
  },
  "catalog-enrichment-producer.mjs": {
+  "suite": "core"
+ },
+ "catalog-enrichment-dead-tmdb.mjs": {
   "suite": "core"
  },
  "film-external-id-conflict-seek.mjs": {
