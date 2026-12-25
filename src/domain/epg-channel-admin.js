@@ -10,12 +10,11 @@ export const SUBMISSION_LIMITS=Object.freeze({entries:4000,groups:100,sourceId:2
 export const PREVIEW_ITEM_CAP=200;
 
 // What the page says about activation, from the API's `activation.state` and nothing else: 'active' (every scan applies the policy, unconditionally since AIR-565) or anything
-// else, including a missing or failed read, which is `unknown` and claims neither. `saved` is the clause appended to a save or import receipt. A saved revision applies
-// to the NEXT natural EPG generation; which revision the last generation already applied is in its `epg` event (policy.revision), not on this page.
+// else, including a missing or failed read, which is `unknown` and claims neither. `saved` is the clause appended to a save or import receipt.
 export function activationView(activation){
  const state=activation&&typeof activation==='object'?activation.state:null;
- if(state==='active')return {mode:'on',eyebrow:'ВЛАДЕЛЕЦ · ПОЛИТИКА ВКЛЮЧЕНА: ПРИМЕНИТСЯ СО СЛЕДУЮЩЕЙ ГЕНЕРАЦИЕЙ EPG',status:'Политика <b>включена</b>: каждая естественная генерация EPG читает один снимок политики. Сохранённая ревизия применится со следующей генерацией; какая ревизия уже применена последней генерацией — указано в её событии «Обновлён EPG».',saved:'Применится со следующей естественной генерацией EPG.'};
- return {mode:'unknown',eyebrow:'ВЛАДЕЛЕЦ · СОСТОЯНИЕ ВКЛЮЧЕНИЯ ПОЛИТИКИ НЕИЗВЕСТНО',status:'Состояние включения политики не получено: не считайте, что она применяется или что не применяется.',saved:'Состояние включения политики неизвестно.'};
+ if(state==='active')return {mode:'on',saved:'Подействует со следующего обновления программы.'};
+ return {mode:'unknown',saved:'Когда это подействует, сейчас неизвестно.'};
 }
 const POLICY_SET=['deny_all','discover','known_only'];
 
@@ -143,6 +142,22 @@ export function filterChannels(rows,{q='',category='',policy='',source='',queue=
   if(needle&&!(row.channelId.toLowerCase().includes(needle)||(row.sourceId||'').toLowerCase().includes(needle)||(row.name||'').toLowerCase().includes(needle)))return false;
   return true;
  });
+}
+
+// ---- bulk override --------------------------------------------------------------------------------------------------------------------------------
+// What setting `policy` (null clears the override) on these channels would do. `writes`: rows whose override differs; `changes`: channels whose effective
+// policy differs; `pinned`: rows written whose effective policy stays the same (the decision becomes the owner's). Nothing is written here.
+export function bulkOverridePreview(snapshot,channelIds,policy){
+ const out={selected:channelIds.length,unknown:0,writes:0,changes:0,pinned:0};
+ for(const channelId of channelIds){
+  const channel=snapshot.channels.get(channelId);
+  if(!channel){out.unknown+=1;continue;}
+  if((channel.overridePolicy??null)===policy)continue;
+  out.writes+=1;
+  if(effectiveOf(channel,snapshot.categories).policy!==effectiveOf({...channel,overridePolicy:policy},snapshot.categories).policy)out.changes+=1;
+  else if(policy!==null)out.pinned+=1;
+ }
+ return out;
 }
 
 // ---- preview ------------------------------------------------------------------------------------------------------------------------------------------

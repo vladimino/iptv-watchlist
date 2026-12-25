@@ -44,7 +44,7 @@ const LARGE = /\b(FROM|JOIN)\s+(film|person|credit|film_metadata|film_external_i
 assert.deepEqual(access.seen.statements.filter(text => LARGE.test(text)), []);
 const source = fs.readFileSync('src/admin/dashboard.js', 'utf8');
 const statements = [...source.matchAll(/^const (DASHBOARD_\w+_SQL)=(["'])(.*)\2;$/gm)].map(match => [match[1], match[3]]);
-assert.equal(statements.length, 6);
+assert.equal(statements.length, 5);
 for (const [name, text] of statements) {
   const run = sqliteSync([file], {input: 'EXPLAIN QUERY PLAN ' + text.replace(/\?/g, "''") + ';', encoding: 'utf8'});
   assert.equal(run.status, 0, run.stderr);
@@ -53,7 +53,7 @@ for (const [name, text] of statements) {
 
 // Judgement, over supplied facts.
 const now = Date.parse('2026-12-25T12:00:00.000Z'), ok = value => ({ok: true, value}), no = {ok: false, value: null};
-const names = ['monitor', 'clocks', 'epg', 'sync', 'discovery', 'control', 'executor', 'filmTick', 'personTick', 'posters', 'channels', 'archive'];
+const names = ['monitor', 'clocks', 'epg', 'sync', 'discovery', 'control', 'filmTick', 'personTick', 'posters', 'channels', 'archive'];
 const facts = extra => ({...Object.fromEntries(names.map(name => [name, no])), ...extra});
 const monitor = extra => ok({mode: 'on', stored: true, heartbeatAgeMs: 1000, alerting: true, transport: 'telegram', openIssues: [], streams: [], ...extra});
 const stalled = context.__build(facts({
@@ -75,6 +75,28 @@ assert.ok(stalled.actions.some(item => item.action.href === '/admin/settings'));
 const silent = context.__build(facts({monitor: monitor({heartbeatAgeMs: 24 * 3600000, streams: [{stream: 'predictions', state: 'healthy', issues: []}]})}), {MONITOR: 'on'}, now);
 assert.equal(byId(silent).predictions.state, 'n');
 assert.equal(byId(silent).monitoring.state, 'r');
+
+// What this request could not read, or what failed, is never green under a healthy verdict; a worse verdict still shows.
+const healthy = monitor({streams: ['epg', 'discovery', 'letterboxd', 'ratings', 'catalog_enrichment', 'predictions'].map(stream => ({stream, state: 'healthy', issues: []}))});
+const recent = '2026-12-25T11:00:00.000Z';
+const sources = extra => ({mode: 'cloudflare', health: 'healthy', sources: {ratings: {lastSuccessAt: recent, lastOutcome: 'finished'}, watchlist: {lastSuccessAt: recent, lastOutcome: 'committed'}}, ...extra});
+const judged = extra => byId(context.__build(facts({monitor: healthy, epg: ok({at: recent}), sync: ok(sources()), discovery: ok({state: 'empty'}), control: ok({state: 'active'}), clocks: ok({}), ...extra}), {MONITOR: 'on'}, now));
+const green = judged({});
+for (const id of ['epg', 'discovery', 'ratings', 'watchlist', 'enrichment', 'predictions', 'settings', 'monitoring']) assert.equal(green[id].state, 'g', id);
+for (const [name, id] of [['epg', 'epg'], ['discovery', 'discovery'], ['control', 'enrichment'], ['control', 'settings'], ['clocks', 'predictions'], ['sync', 'ratings'], ['sync', 'watchlist'], ['sync', 'settings']]) assert.equal(judged({[name]: no})[id].state, 'n', name + ' unread: ' + id);
+for (const health of ['unreadable', 'quarantined']) {
+  const tiles = judged({sync: ok({mode: null, health})});
+  for (const id of ['ratings', 'watchlist', 'settings']) assert.equal(tiles[id].state, 'n', health + ': ' + id);
+}
+assert.equal(judged({sync: ok(sources({health: 'quarantined'}))}).watchlist.state, 'n');
+const broken = judged({sync: ok(sources({sources: {ratings: {lastSuccessAt: recent, lastOutcome: 'error'}, watchlist: {lastSuccessAt: null, lastOutcome: null, evidence: 'unreadable'}}}))});
+assert.equal(broken.ratings.state, 'y');
+assert.equal(broken.watchlist.state, 'n');
+assert.equal(judged({epg: no, monitor: monitor({streams: [{stream: 'epg', state: 'degraded', issues: []}]})}).epg.state, 'r');
+// Alerts that fail to deliver are not a working Monitor.
+const undelivered = context.__build(facts({monitor: monitor({lastDeliveryFailure: {at: recent, reason: 'http_403'}})}), {MONITOR: 'on'}, now);
+assert.equal(byId(undelivered).monitoring.state, 'r');
+assert.ok(undelivered.actions.some(item => item.title.text === 'Мониторинг: сообщения не доставляются' && /http_403/.test(item.action.copy)));
 
 // The page renders that answer: escaped, one tile per entry, a working control per action.
 const page = vm.createContext({Intl, Date});

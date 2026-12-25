@@ -16,6 +16,8 @@ async function channelsCall(path,init,options){
  let body=null;
  try{body=await response.json();}catch{body=null;}
  if(!response.ok)return {ok:false,status:response.status,error:body&&typeof body.error==='string'?body.error:'http_'+response.status,body};
+ // A 2xx that is not a readable JSON object says nothing about what happened: never a success.
+ if(!body||typeof body!=='object')return {ok:false,status:response.status,error:'unreadable',body:null};
  return {ok:true,status:response.status,error:null,body};
 }
 function channelsQuery(params){
@@ -32,3 +34,5 @@ const previewChannelImport=(submission,options)=>postChannels('/preview',{groups
 const commitChannelImport=(submission,fields,options)=>postChannels('/import',{groups:submission.groups,entries:submission.entries,sourceSha256:fields.sourceSha256,expectedRevision:fields.expectedRevision,requestId:fields.requestId,confirm:true},options);
 const saveChannelOverride=(fields,options)=>postChannels('/override',{channelId:fields.channelId,policy:fields.policy,note:fields.note||null,expectedRevision:fields.expectedRevision,requestId:fields.requestId,confirm:true},options);
 const saveChannelCategory=(fields,options)=>postChannels('/category',{channelId:fields.channelId,categoryKey:fields.categoryKey,note:fields.note||null,expectedRevision:fields.expectedRevision,requestId:fields.requestId,confirm:true},options);
+const previewChannelBulk=(fields,options)=>postChannels('/bulk-preview',{channelIds:fields.channelIds,policy:fields.policy},options);
+const saveChannelBulk=(fields,options)=>postChannels('/bulk',{channelIds:fields.channelIds,policy:fields.policy,expectedRevision:fields.expectedRevision,requestId:fields.requestId,confirm:true},options);

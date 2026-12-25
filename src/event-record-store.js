@@ -378,7 +378,7 @@ function errorOf(error){
 // no row (an already delivered acknowledgement) must name the owning domain's `settled` condition {sql, binds}: it is evaluated at commit
 // and must prove the intended durable state (the same witness already delivered), else the whole publication aborts with
 // `event_witness_unmatched`. A zero-change success without such a proof is impossible.
-function witnessStatements(env,witness){
+export function eventWitnessStatements(env,witness){
  const out=[];
  for(const item of witness){
   // A real D1PreparedStatement has its own `statement` field (the SQL string): only a non-string `statement` marks the wrapper form.
@@ -555,7 +555,7 @@ export async function planStagedFinalization(env,event,{registerLegacyKey=true,a
  const route=authority??await requireD1Route(env);
  const gen=await digestOf(eventBody({id:input.id,type:input.type,occurredAt:input.occurred,phase:input.phase,details:input.details,refs:input.refs,sources:input.sources}));
  const fence=fenceStatement(env,d1BatchCondition(route));
- const acknowledge=witnessStatements(env,witness);
+ const acknowledge=eventWitnessStatements(env,witness);
  if(head===undefined){budget.spend();head=await env.DB.prepare("SELECT gen,rev_digest,child_count FROM event_record WHERE id=?").bind(input.id).first();}
  // The batch is a COMMITTING step: the final batch and the read-back are reserved on the SAME budget BEFORE the caller commits, so a budget never expires after a commit. A composed caller calls
  // `reserve()` right before it runs `statements`, and `confirm(env)` afterwards.
@@ -702,7 +702,7 @@ async function runBatch(env,statements){
 async function attemptOnce(env,input,gen,witness,registerLegacyKey,authority,archive=null){
  const state=await snapshot(env,input.id);
  const fence=fenceStatement(env,archive?legacyBatchCondition(authority,{allowClosed:true}):d1BatchCondition(authority));
- const acknowledge=witnessStatements(env,witness);
+ const acknowledge=eventWitnessStatements(env,witness);
  if(!state){
   if(!archive&&input.id.length>LIVE_ID_MAX)throw fault('event_invalid_id');
   const legacyKey=archive?archive.legacyKey:registerLegacyKey?legacyKeyOf(input.id,input.occurred):null;

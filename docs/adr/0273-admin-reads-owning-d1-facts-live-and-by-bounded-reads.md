@@ -327,9 +327,11 @@ Product Owner decision of 2026-12-23 for slice S8 ([AIR-1031](https://trello.com
 
 ## Amendment 2026-12-25 (10): the admin home «Обзор»
 
-The owner approved a mockup of a new admin home on 2026-12-25: traffic-light tiles for every Admin section and background process, and a list of actions. It replaces the «Здоровье данных» page.
+**Status:** Accepted, 2026-12-25 (owner; selected options: build «Обзор» from the shown mockup, «Да, делай», and merge it with the Films, People and Limb counters to follow, «Мержить, счётчики следом»). **Approval source:** [Delivery Controller record of the Product Owner decision](https://github.com/vladimino/iptv-watchlist/pull/2311#issuecomment-8076076002). The owner was not separately asked about the itemised list of data problems, which leaves the Admin UI.
+
+The new admin home has traffic-light tiles for every Admin section and background process, and a list of actions. It replaces the «Здоровье данных» page.
 
 - **One bounded read.** `GET /api/admin/dashboard` reads point records, the newest scheduler ticks over a 48-hour index window, and the small Channel, import job and Monitor incident tables. No statement of it scans or counts a table that grows with the catalogue.
-- **Verdicts are not recomputed.** Process verdicts are the Monitor's stored ones. With the Monitor off, unread or silent for more than three hours they are unknown, shown grey and never green.
+- **Verdicts are not recomputed.** Process verdicts are the Monitor's stored ones; with the Monitor off, unread or silent for more than three hours they are unknown. The programme, Ratings and Watchlist tiles are also coloured by the age of their last success, so they keep a colour without the Monitor. A tile whose own source cannot be read, is quarantined or has failed is never green, and a failed alert delivery is shown as a fault of the Monitor.
 - **No cheap number, no number.** Films, People and Limb have no bounded honest count, so their tiles are grey. Catalog Enrichment disagreements and its queue size are not shown for the same reason: counting them walks `catalog_enrichment_state`.
 - **The health page is retired.** `/admin/health` redirects to `/admin`. `GET /api/admin/health` and its evaluator stay for the MCP Admin reads.

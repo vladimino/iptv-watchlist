@@ -107,21 +107,22 @@ assert.equal(sha(),before,'the reads left the database byte for byte unchanged')
 // ---- favourite channels (AIR-1125): the read tool, the admin action and the programme filter ----
 {
  const run=confirmation=>call('admin_execute',{action:'channel_favourite',step:'run',confirmation});
- let keys=0;const confirm=(channelId,favouriteOperation,idempotencyKey='favourite-key-'+String(++keys).padStart(6,'0'))=>call('admin_execute',{action:'channel_favourite',step:'confirm',idempotencyKey,channelId,favouriteOperation});
+ let keys=0;const confirmList=(changes,idempotencyKey='favourite-key-'+String(++keys).padStart(6,'0'))=>call('admin_execute',{action:'channel_favourite',step:'confirm',idempotencyKey,changes});
+ const confirm=(channelId,value)=>confirmList([{channelId,value}]);
  const members=async()=>(await call('favourite_channels_get')).channels.map(item=>item.channelId);
  const change=async(channelId,operation)=>{const issued=await confirm(channelId,operation);assert.equal(issued.refused,undefined,JSON.stringify(issued));const done=await run(issued.confirmation);assert.equal(done.refused,undefined,JSON.stringify(done));return {done,confirmation:issued.confirmation};};
  // A readable empty list is a known zero: an empty search, not a refusal.
  assert.deepEqual(await call('favourite_channels_get'),{total:0,channels:[],nextCursor:null});
  assert.deepEqual(listed(await call('programme_search',{after:'21:00',favouritesOnly:true})),[]);
- assert.deepEqual(await call('admin_preview',{action:'channel_favourite',channelId:'ch2'}),{httpStatus:200,channelId:'ch2',favourite:false,addedAt:null,name:'Row ch2',inProgramme:true});
+ assert.deepEqual(await call('admin_preview',{action:'channel_favourite',channelIds:['ch2']}),{httpStatus:200,channels:[{channelId:'ch2',favourite:false,addedAt:null,name:'Row ch2',inProgramme:true}]});
  assert.equal(sha(),before,'the favourite reads and the first preview write no database row');
- // The target operation is in no preview schema, so preview refuses it; confirm needs it.
- for(const favouriteOperation of ['add','remove'])assert.match((await call('admin_preview',{action:'channel_favourite',channelId:'ch2',favouriteOperation})).refused?.text??'',/^admin_preview accepts only action, /);
- assert.equal((await confirm('ch2',undefined)).refused?.text,'action "channel_favourite" step "confirm" requires "favouriteOperation".');
+ // The target is given at confirm only; preview refuses it.
+ assert.match((await call('admin_preview',{action:'channel_favourite',channelIds:['ch2'],changes:[{channelId:'ch2',value:'add'}]})).refused?.text??'',/^admin_preview accepts only action, /);
+ assert.equal((await call('admin_execute',{action:'channel_favourite',step:'confirm',idempotencyKey:'favourite-key-nochange'})).refused?.text,'action "channel_favourite" step "confirm" requires "changes".');
  assert.equal(sha(),before);
  const unchangedSha=sha();await confirm('ch2','add');assert.equal(sha(),unchangedSha,'confirm writes no database row');
  const added=await change('ch2','add');
- assert.deepEqual([added.done.outcome,added.done.favourite,added.done.readback.favourite],['applied',true,true]);
+ assert.deepEqual([added.done.outcome,added.done.changedChannelIds,added.done.readback.channels[0].favourite],['applied',['ch2'],true]);
  assert.deepEqual(listed(await call('programme_search',{after:'21:00',favouritesOnly:true})).map(row=>row[1]),[F[2],F[3]]);
  assert.deepEqual(listed(await call('programme_search',{after:'21:00',favouritesOnly:true,channels:['ch1']})),[]);
  assert.equal(listed(await call('programme_search',{after:'21:00',favouritesOnly:false})).length,3);
@@ -133,11 +134,31 @@ assert.equal(sha(),before,'the reads left the database byte for byte unchanged')
  const first=await call('favourite_channels_get',{limit:1}),second=await call('favourite_channels_get',{limit:1,cursor:first.nextCursor});
  assert.deepEqual([first.total,[...first.channels,...second.channels].map(item=>[item.channelId,item.name,item.inProgramme]).sort(),second.nextCursor],[2,[['ch2','Row ch2',true],['gone.example',null,false]],null]);
  for(const bad of [{limit:0},{limit:201},{cursor:'junk'}])assert.equal((await call('favourite_channels_get',bad)).refused?.error,'invalid_arguments',JSON.stringify(bad));
- // Refusals: nothing to change, an invalid id, a forged or unknown confirmation.
- assert.equal((await confirm('ch2','add')).refused.error,'no_change');
- assert.equal((await confirm('ch1','remove')).refused.error,'no_change');
- assert.equal((await confirm('a\u0000b','add')).refused.error,'invalid_channel');
- assert.equal((await confirm('x'.repeat(101),'add')).refused.error,'invalid_channel');
+ // Refusals refuse the whole list and write nothing.
+ const good={channelId:'ch1',value:'add'};
+ for(const [bad,refusal] of [[{channelId:'a\u0000b',value:'add'},'invalid_channel'],[{channelId:'x'.repeat(101),value:'add'},'invalid_channel'],[{channelId:'ch3',value:'maybe'},'invalid_change'],[{channelId:'ch3',value:'add',extra:1},'invalid_change'],[good,'duplicate_channel']])
+  assert.equal((await confirmList([good,bad])).refused?.error,refusal,JSON.stringify(bad));
+ // An unchanged entry is reported, not refused; a list of nothing but unchanged entries writes nothing, also when repeated.
+ const mixed=await confirmList([{channelId:'ch2',value:'add'},{channelId:'ch1',value:'remove'},{channelId:'ch3',value:'add'}]);
+ assert.deepEqual([mixed.preview.changedChannelIds,mixed.preview.unchangedChannelIds],[['ch3'],['ch2','ch1']]);
+ const mixedDone=await run(mixed.confirmation);
+ assert.deepEqual([mixedDone.outcome,mixedDone.changedChannelIds,mixedDone.readback.channels.map(row=>row.favourite)],['applied',['ch3'],[true,false,true]]);
+ const idle=await confirm('ch3','add'),idleSha=sha();
+ assert.deepEqual([(await run(idle.confirmation)).outcome,sha()===idleSha],['noop',true]);
+ await change('ch3','remove');
+ // One entry that moved since the confirmation refuses the whole list.
+ const twoAdds=await confirmList([{channelId:'ch1',value:'add'},{channelId:'ch2',value:'remove'}]);
+ await change('ch2','remove');NOW+=1000;await change('ch2','add');
+ const beforeStale=sha();
+ assert.deepEqual((({error,channelIds})=>[error,channelIds])((await run(twoAdds.confirmation)).refused),['stale_state',['ch2']]);
+ assert.equal(sha(),beforeStale);
+ // A failing statement in the middle of the batch leaves the whole list unwritten.
+ const atomic=await confirmList([{channelId:'ch1',value:'add'},{channelId:'ch3',value:'add'}]);
+ d1Standin(file).sql("CREATE TRIGGER favourite_fault BEFORE INSERT ON channel_favourite WHEN NEW.channel_id='ch3' BEGIN SELECT RAISE(ABORT,'fault'); END");
+ const beforeFault=sha();
+ assert.equal((await run(atomic.confirmation)).refused.error,'channel_favourites_unavailable');
+ assert.equal(sha(),beforeFault);
+ d1Standin(file).sql('DROP TRIGGER favourite_fault');
  const removal=await confirm('ch2','remove');
  assert.equal((await run({...removal.confirmation,idempotencyKey:'favourite-never-issued'})).refused.error,'confirmation_missing');
  assert.equal((await run({...removal.confirmation,expiresAt:'2099-01-01T00:00:00.000Z'})).refused.error,'confirmation_mismatch');
@@ -152,10 +173,26 @@ assert.equal(sha(),before,'the reads left the database byte for byte unchanged')
  NOW-=7201000;
  await change('gone.example','remove');await change('ch2','remove');
  assert.deepEqual(await members(),[]);
+ // The largest list: 200 ids of 100 two-byte characters with long names. Every answer stays far under the 512 KiB cap and both requests under 64 KiB.
+ {
+  const ids=Array.from({length:200},(_,index)=>String(index).padStart(3,'0')+'ж'.repeat(97));
+  assert.equal((await call('admin_preview',{action:'channel_favourite',channelIds:[...ids,'one-more']})).refused?.text,'action "channel_favourite" "channelIds" has the wrong type or is out of bounds.');
+  const fits=(value,limit=512*1024)=>{assert.equal(value.refused,undefined,JSON.stringify(value).slice(0,300));const bytes=Buffer.byteLength(JSON.stringify(value));assert.ok(bytes<limit,'answer of '+bytes+' bytes');return value;};
+  for(const value of ['add','remove']){
+   const changes=ids.map(channelId=>({channelId,value}));
+   assert.ok(Buffer.byteLength(JSON.stringify(changes))<60*1024);
+   fits(await call('admin_preview',{action:'channel_favourite',channelIds:ids}));
+   const issued=fits(await confirmList(changes));
+   assert.ok(Buffer.byteLength(JSON.stringify(issued.confirmation))<4096);
+   const done=fits(await run(issued.confirmation));
+   assert.deepEqual([done.changedChannelIds.length,done.readback.channels.length],[200,200]);
+  }
+  assert.deepEqual(await members(),[]);
+ }
  // Without the table the list is unknown: every surface refuses.
  const pending=await confirm('ch1','add');
  d1Standin(file).sql('ALTER TABLE channel_favourite RENAME TO channel_favourite_away');
- for(const answer of [await call('favourite_channels_get'),await call('programme_search',{after:'21:00',favouritesOnly:true}),await call('admin_preview',{action:'channel_favourite',channelId:'ch1'}),await confirm('ch1','add'),await run(pending.confirmation)])
+ for(const answer of [await call('favourite_channels_get'),await call('programme_search',{after:'21:00',favouritesOnly:true}),await call('admin_preview',{action:'channel_favourite',channelIds:['ch1']}),await confirm('ch1','add'),await run(pending.confirmation)])
   assert.equal(answer.refused?.error,'channel_favourites_unavailable',JSON.stringify(answer));
  assert.equal(listed(await call('programme_search',{after:'21:00'})).length,3,'the unfiltered search does not depend on the table');
  d1Standin(file).sql('ALTER TABLE channel_favourite_away RENAME TO channel_favourite');

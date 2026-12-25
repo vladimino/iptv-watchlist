@@ -1,13 +1,27 @@
 // Owner-only admin home «Обзор»: GET /api/admin/dashboard. One read of traffic-light tiles (admin sections and background processes) and the owner's actions.
 // Every statement is a point read, an index walk over a short time window, or a table that stays small (channels, import jobs, monitor incidents): no statement
-// scans or counts the catalogue (ADR 0273 ceiling, amendment 10). Process verdicts are the Monitor's stored ones; a source that cannot be read is grey ('n'),
-// never green. Films, People and Limb have no cheap honest number, so they are grey. Nothing is written and no provider is called.
+// scans or counts the catalogue (ADR 0273 ceiling, amendment 10). Process verdicts are the Monitor's stored ones, worsened by the tile's own read; a tile whose
+// own source cannot be read or has failed is never green. Films, People and Limb have no cheap honest number, so they are grey. Nothing is written and no provider is called.
 const DASHBOARD_HOUR=3600000,DASHBOARD_MONITOR_STALE_MS=3*DASHBOARD_HOUR;
 const DASHBOARD_RANK={g:1,n:0,y:2,r:3};
 // The worst of the known verdicts; with none known the answer is unknown.
 function dashboardWorst(...states){
  const known=states.filter(state=>state&&state!=='n');
  return known.length?known.reduce((a,b)=>DASHBOARD_RANK[b]>DASHBOARD_RANK[a]?b:a):'n';
+}
+// The tile's own read against the Monitor's verdict: what this request could not read is never green, a worse verdict still shows.
+const dashboardOwn=(own,verdict)=>own==='n'&&verdict==='g'?'n':dashboardWorst(own,verdict);
+// A read that proves nothing by itself: when it fails it only takes away a green verdict.
+const dashboardReadable=(read,verdict)=>!read&&verdict==='g'?'n':verdict;
+// A Watchlist or Ratings source: the sync read model answers without throwing when it cannot read, so no mode, a quarantine or unreadable evidence is unknown,
+// and a last outcome that is not a success is not green.
+const DASHBOARD_UNPROVEN=['held','absent','contradictory','malformed','unknown','unreadable'];
+function dashboardSource(sync,name,now){
+ const source=sync?.mode&&sync.health!=='unreadable'&&sync.health!=='quarantined'?sync.sources?.[name]:null,at=sync?.sources?.[name]?.lastSuccessAt??null;
+ if(!source||DASHBOARD_UNPROVEN.includes(source.evidence))return {at,state:'n'};
+ const age=dashboardAge(at,now,13*DASHBOARD_HOUR,48*DASHBOARD_HOUR),outcome=source.lastOutcome;
+ if(outcome==='unknown')return {at,state:dashboardOwn('n',age)};
+ return {at,state:dashboardWorst(age,outcome&&!['finished','noop','committed','no_change'].includes(outcome)?'y':'n')};
 }
 const dashboardStream=state=>state==='healthy'||state==='waiting'?'g':state==='delayed'?'y':state==='degraded'||state==='stale'||state==='failed'?'r':'n';
 // Age of the last proven success: fresh is green, late is yellow, very late is red, no time is unknown.
@@ -21,7 +35,6 @@ const dashboardFirst=(env,sql,...params)=>env.DB.prepare(sql).bind(...params).fi
 
 const DASHBOARD_EPG_SQL='SELECT g.published_at AS at FROM published_epg_authority a JOIN published_epg_generation g ON g.programme_run_id=a.programme_run_id WHERE a.id=1';
 const DASHBOARD_CONTROL_SQL='SELECT state FROM catalog_enrichment_control WHERE id=1';
-const DASHBOARD_EXECUTOR_SQL="SELECT outcome FROM projection_run WHERE projection='person_enrichment_executor'";
 const DASHBOARD_FILM_TICK_SQL="SELECT started_at AS at FROM catalog_enrichment_tick INDEXED BY catalog_enrichment_tick_recent WHERE started_at>=? AND tick_id NOT LIKE 'person:%' ORDER BY started_at DESC LIMIT 1";
 const DASHBOARD_PERSON_TICK_SQL="SELECT started_at AS at FROM catalog_enrichment_tick INDEXED BY catalog_enrichment_tick_recent WHERE started_at>=? AND tick_id>='person:' AND tick_id<'person;' ORDER BY started_at DESC LIMIT 1";
 const DASHBOARD_IMPORT_SQL='SELECT state,created_at,finished_at FROM letterboxd_import_job ORDER BY created_at DESC,id DESC LIMIT 1';
@@ -35,7 +48,6 @@ async function dashboardFacts(env,now){
   sync:()=>LetterboxdSync.readModel(env,{now}),
   discovery:async()=>(await readDiscoveryQueue(env)).queue,
   control:()=>dashboardFirst(env,DASHBOARD_CONTROL_SQL),
-  executor:()=>dashboardFirst(env,DASHBOARD_EXECUTOR_SQL),
   filmTick:()=>dashboardFirst(env,DASHBOARD_FILM_TICK_SQL,since),
   personTick:()=>dashboardFirst(env,DASHBOARD_PERSON_TICK_SQL,since),
   posters:async()=>typeof CatalogPosterWeekly==='undefined'?null:CatalogPosterWeekly.readStatus(env,{monitorOn:env.MONITOR==='on',nowMs:now}),
@@ -61,25 +73,24 @@ function dashboardBuild(facts,env,now){
  const stream=name=>heartbeatOk?dashboardStream(monitor.streams.find(item=>item.stream===name)?.state):'n';
  const word=(state,ok='работает')=>state==='g'?ok:state==='y'?'задерживается':state==='r'?'не работает':'—';
 
- const epgAt=value('epg')?.at??null,epgState=dashboardWorst(stream('epg'),dashboardAge(epgAt,now,30*DASHBOARD_HOUR,48*DASHBOARD_HOUR));
- const queue=value('discovery'),discoveryState=stream('discovery');
+ const epgAt=value('epg')?.at??null,epgState=dashboardOwn(dashboardAge(epgAt,now,30*DASHBOARD_HOUR,48*DASHBOARD_HOUR),stream('epg'));
+ const queue=value('discovery'),discoveryState=dashboardReadable(queue,stream('discovery'));
  const sync=value('sync'),syncStream=dashboardWorst(stream('letterboxd'),stream('ratings'));
- const source=name=>{
-  const at=sync?.sources?.[name]?.lastSuccessAt??null;
-  return {at,state:sync?dashboardWorst(syncStream,dashboardAge(at,now,13*DASHBOARD_HOUR,48*DASHBOARD_HOUR)):'n'};
- };
+ const source=name=>{const own=dashboardSource(sync,name,now);return {at:own.at,state:dashboardOwn(own.state,syncStream)};};
  const ratings=source('ratings'),watchlist=source('watchlist'),drain=sync?.mode==='switching';
  const control=value('control')?.state??null,paused=control==='paused';
- const enrichmentState=!facts.control.ok||control===null||control==='inactive'?'n':paused?'y':stream('catalog_enrichment');
+ const enrichmentState=control==='inactive'?'n':paused?'y':dashboardReadable(control!==null,stream('catalog_enrichment'));
  const personState=stream('person_enrichment');
  const posters=value('posters'),posterState=!posters?'n':posters.state==='healthy_idle'||posters.state==='waiting'?'g':posters.state==='overdue'||posters.state==='stalled'?'y':posters.state==='failed'?'r':'n';
- const predictionAt=value('clocks')?.predictions?.progressAt??null,predictionState=stream('predictions');
+ const predictionAt=value('clocks')?.predictions?.progressAt??null,predictionState=dashboardReadable(value('clocks'),stream('predictions'));
  const idleDays=predictionAt?Math.floor((now-Date.parse(predictionAt))/(24*DASHBOARD_HOUR)):null;
+ const undelivered=monitor?.lastDeliveryFailure??null;
  const monitoring=!monitor?dashboardTile('monitoring','Мониторинг','n','—','не прочитан')
   :monitor.mode!=='on'?dashboardTile('monitoring','Мониторинг','y','выключен')
   :!monitor.stored?dashboardTile('monitoring','Мониторинг','n','—','ещё не запускался')
   :!heartbeatOk?dashboardTile('monitoring','Мониторинг','r','не отвечает',{prefix:'последний запуск ',at:monitor.heartbeatAt})
   :!monitor.alerting?dashboardTile('monitoring','Мониторинг','y','некуда слать')
+  :undelivered?dashboardTile('monitoring','Мониторинг','r','не доставляет',{prefix:'сбой ',at:undelivered.at})
   :dashboardTile('monitoring','Мониторинг','g',monitor.transport==='telegram'?'Telegram':'вебхук','включён');
 
  const processes=[
@@ -103,7 +114,7 @@ function dashboardBuild(facts,env,now){
   :job.state==='paused'?dashboardTile('archive','Архив Letterboxd','y','импорт на паузе')
   :dashboardTile('archive','Архив Letterboxd','g','идёт импорт');
  const pauses=[paused&&'обогащение',drain&&'Watchlist',env.MONITOR!=='on'&&'мониторинг'].filter(Boolean);
- const settingsKnown=facts.control.ok&&facts.sync.ok;
+ const settingsKnown=!!control&&!!sync?.mode&&sync.health!=='unreadable'&&sync.health!=='quarantined';
  const sections=[
   {...dashboardTile('films','Фильмы','n','—','не считается'),href:'/admin/films'},
   {...dashboardTile('persons','Люди','n','—','не считается'),href:'/admin/people'},
@@ -123,9 +134,10 @@ function dashboardBuild(facts,env,now){
   const issues=(monitor?.openIssues??[]).filter(issue=>names.includes(monitor.streams.find(item=>item.issues?.some(entry=>entry.key===issue.key))?.stream));
   for(const issue of issues)covered.add(issue.key);
   const settings=(tile.id==='enrichment'&&paused)||(tile.id==='monitoring'&&env.MONITOR!=='on');
-  const title=tile.id==='predictions'?{text:'Прогнозы не считаются',since:predictionAt}:{text:tile.name+(settings&&paused?': на паузе':tile.state==='r'?': не работает':': нужно внимание')};
+  const failing=tile.id==='monitoring'&&tile.value==='не доставляет';
+  const title=failing?{text:'Мониторинг: сообщения не доставляются'}:tile.id==='predictions'?{text:'Прогнозы не считаются',since:predictionAt}:{text:tile.name+(settings&&paused?': на паузе':tile.state==='r'?': не работает':': нужно внимание')};
   actions.push({state:tile.state,title,sub:tile.id==='predictions'?'Проверь задачи прогнозов в ChatGPT.':'',
-   action:settings?{label:'Открыть настройки',href:'/admin/settings'}:{label:'Скопировать подробности',copy:[tile.name,...issues.map(issue=>issue.key+' с '+issue.firstSeenAt),...(predictionAt&&tile.id==='predictions'?['последний успех '+predictionAt]:[]),...(!issues.length&&epgAt&&tile.id==='epg'?['программа опубликована '+epgAt]:[])].join('\n')}});
+   action:settings?{label:'Открыть настройки',href:'/admin/settings'}:{label:'Скопировать подробности',copy:[tile.name,...(failing?['сбой доставки '+undelivered.at+': '+undelivered.reason]:[]),...issues.map(issue=>issue.key+' с '+issue.firstSeenAt),...(predictionAt&&tile.id==='predictions'?['последний успех '+predictionAt]:[]),...(!issues.length&&epgAt&&tile.id==='epg'?['программа опубликована '+epgAt]:[])].join('\n')}});
  }
  // An open Monitor issue that no tile shows is still the owner's to see.
  for(const issue of monitor?.openIssues??[])if(!covered.has(issue.key))actions.push({state:issue.critical?'r':'y',title:{text:'Мониторинг: открытая проблема',since:issue.firstSeenAt},sub:issue.key,action:{label:'Скопировать подробности',copy:issue.key+' с '+issue.firstSeenAt}});

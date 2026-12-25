@@ -3,13 +3,9 @@
 // Not here: a playlist that does not fit the 64 KiB request, every step that uploads the Letterboxd ZIP, and the identity steps of the archive flow that ADR 0292 retires.
 const text=max=>({type:'string',minLength:1,maxLength:max});
 const objects=max=>({type:'array',maxItems:max,items:{type:'object'}});
-// The list cap of the channel decisions (EpgChannelD1.MAX_DECISIONS, declared later in the bundle). It fits the 64 KiB request and, with the compact rows below,
-// the 512 KiB answer at the longest names and notes (tests/mcp-admin-settings-actions.mjs); D1 does not bound it (the write is a fixed number of set-based statements).
-const CHANNEL_LIST_MAX=200;
 const properties={
  groups:objects(100),entries:objects(4000),sourceSha256:{type:'string',pattern:'^[0-9a-f]{64}$'},expectedRevision:{type:'integer',minimum:0,maximum:Number.MAX_SAFE_INTEGER},
- channelIds:{type:'array',minItems:1,maxItems:CHANNEL_LIST_MAX,items:text(200)},
- changes:{type:'array',minItems:1,maxItems:CHANNEL_LIST_MAX,items:{type:'object',properties:{channelId:{type:'string'},value:{type:'string'}},required:['channelId','value'],additionalProperties:false}},
+ channelIds:mcpAdminChannelIds,changes:mcpAdminChannelChanges,
  note:{type:'string',maxLength:500},
  enrichmentControl:{type:'string',enum:['pause','resume']},enrichmentFilmId:{type:'string',pattern:'^film:[A-Za-z0-9:._-]{1,190}$'},enrichmentPart:{type:'string',enum:['core','credits','localization']},
  enrichmentSource:{type:'string',enum:['letterboxd','tmdb','wikidata']},enrichmentRows:objects(60),personExecutor:{type:'string',enum:['on','off']},
@@ -82,8 +78,8 @@ const channelChanges=(entries,kind)=>{
  }
  return {changes};
 };
-for(const [name,kind,summary] of [['channel_override','override','set the owner policy of up to '+CHANNEL_LIST_MAX+' channels at once, all or nothing: changes is [{channelId, value}], value deny_all, discover, known_only or "" to clear; note applies to every entry, and omitting it clears the existing notes of the listed channels'],
- ['channel_category','category','set the owner category of up to '+CHANNEL_LIST_MAX+' channels at once, all or nothing: changes is [{channelId, value}], value a category key of the preview or "" to clear; note applies to every entry, and omitting it clears the existing notes of the listed channels']]){
+for(const [name,kind,summary] of [['channel_override','override','set the owner policy of up to '+MCP_ADMIN_CHANNEL_LIST_MAX+' channels at once, all or nothing: changes is [{channelId, value}], value deny_all, discover, known_only or "" to clear; note applies to every entry, and omitting it clears the existing notes of the listed channels'],
+ ['channel_category','category','set the owner category of up to '+MCP_ADMIN_CHANNEL_LIST_MAX+' channels at once, all or nothing: changes is [{channelId, value}], value a category key of the preview or "" to clear; note applies to every entry, and omitting it clears the existing notes of the listed channels']]){
  register({
   name,summary,
   preview:{required:['channelIds'],read:({channelIds},env)=>channelsRead(channelIds,env)},

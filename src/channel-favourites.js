@@ -24,12 +24,20 @@ export async function listChannelFavourites(env){
  return results.map(row=>({channelId:row.channel_id,addedAt:row.added_at}));
 }
 
-// Idempotent set-state; the answer is the membership read back in the same batch. `addedAt` is null when off.
-export async function setChannelFavourite(env,channelId,favourite,{now=Date.now}={}){
+// The ONE writer: idempotent set-state of one or many channels, `changes` = [{channelId, favourite}] with distinct ids. All writes and the read back are ONE batch (one
+// transaction), so a list lands whole or not at all. The answer is the membership in the order of `changes`; `addedAt` is null when off.
+export async function setChannelFavourites(env,changes,{now=Date.now}={}){
  const db=database(env);
  if(!db)throw unavailable();
- const write=favourite?db.prepare(ADD_SQL).bind(channelId,new Date(now()).toISOString()):db.prepare(REMOVE_SQL).bind(channelId);
- const [,read]=await db.batch([write,db.prepare(READ_SQL).bind(channelId)]);
- const row=read.results?.[0];
- return {channelId,favourite:!!row,addedAt:row?.added_at??null};
+ const at=new Date(now()).toISOString();
+ const writes=changes.map(({channelId,favourite})=>favourite?db.prepare(ADD_SQL).bind(channelId,at):db.prepare(REMOVE_SQL).bind(channelId));
+ const results=await db.batch([...writes,...changes.map(({channelId})=>db.prepare(READ_SQL).bind(channelId))]);
+ return changes.map(({channelId},index)=>{
+  const row=results[changes.length+index].results?.[0];
+  return {channelId,favourite:!!row,addedAt:row?.added_at??null};
+ });
+}
+export async function setChannelFavourite(env,channelId,favourite,options){
+ const [state]=await setChannelFavourites(env,[{channelId,favourite}],options);
+ return state;
 }

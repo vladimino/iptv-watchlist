@@ -107,7 +107,7 @@ const seen=await preview(env,{action:'channel_override',channelIds:[otherId,chan
 assert.deepEqual([seen.revision,seen.channels.map(channel=>channel.channelId)],[1,[otherId,channelId]],'the state of every listed channel in the requested order');
 await refused(env,()=>tool(env,'admin_preview',{action:'channel_override',channelIds:[channelId,'ch999']}),'unknown_channel');
 await refused(env,()=>tool(env,'admin_preview',{action:'channel_override',channelIds:[channelId,channelId]}),'duplicate_channel');
-assert.match((await tool(env,'admin_preview',{action:'channel_override',channelId})).text,/accepts only action, channelIds/,'the single-channel form is retired');
+assert.match((await tool(env,'admin_preview',{action:'channel_override',channelId})).text,/accepts only action, /,'the single-channel form is retired');
 assert.match((await confirm(env,'channel_override',{channelId,policy:'deny_all',expectedRevision:1})).text,/accepts only/);
 // One bad entry refuses the whole list: no confirmation, nothing written.
 const rejects=(changes,refusal,extra={})=>refused(env,()=>confirm(env,'channel_override',{changes,expectedRevision:1,...extra}),refusal);
