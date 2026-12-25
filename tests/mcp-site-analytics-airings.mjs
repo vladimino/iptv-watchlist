@@ -17,7 +17,8 @@ const token=input+'.'+Buffer.from(await crypto.webcrypto.subtle.sign('RSASSA-PKC
 // ---- the world: five Films, three listed channels and one excluded ----
 const file=L.blank(),F=n=>'film:tmdb:'+n;
 for(let n=1;n<=5;n++)L.film(file,F(n),[['tmdb',String(n)]]);
-const day=offset=>new Date(Date.now()+offset*86400000).toISOString().slice(0,10);
+// The product's days are Europe/Madrid ones, which after Madrid midnight are a day ahead of UTC.
+const day=offset=>new Date(Date.parse(new Date().toLocaleDateString('en-CA',{timeZone:'Europe/Madrid'}))+offset*86400000).toISOString().slice(0,10);
 const ms=(offset,hour=12)=>Date.parse(day(offset)+'T'+String(hour).padStart(2,'0')+':00:00.000Z');
 sqlite(file,"INSERT OR REPLACE INTO personal_stage (stage,state,generation,flip_generation,updated_at) VALUES ('A','open',3,3,"+q(AT)+"),('B','open',1,1,"+q(AT)+');'
  +`INSERT INTO watchlist_film (film_id,updated_at) VALUES (${q(F(2))},${q(AT)});`
