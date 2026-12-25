@@ -1,5 +1,5 @@
 'use strict';
-// AIR-1106: the shared behaviour of the filter sidebars of the main page, «Фильмы» and «Программа»: the on/off switch and the «Сбросить»
+// AIR-1106: the shared behaviour of the filter sidebars of the main page, «Фильмы», «Программа» and «Люди»: the on/off switch and the «Сбросить»
 // button with the number of selected filters. The looks are in filters.css; what a filter means stays in each page's script.
 const FilterUI = (() => {
   // `label` and `attributes` are markup of our own code, never owner or provider text.

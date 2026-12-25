@@ -317,6 +317,7 @@ function applyPersonScreen(route,navigation){
  personScreenModule(personScreen)?.show?.($(personScreen.kind==='people'?'#people-screen':'#person-screen'),{
   navigation,url:new URL(window.location.href),segment:personScreen.segment,personId:personScreen.personId,
   replace(href){window.history.replaceState(window.history.state,'',ReturnHome.keep(href,new URL(window.location.href).search));refreshReturnLinks();},
+  filters:$('[data-people-filters]'),summary:$('[data-people-filter-summary]'),
   open:openPersonRoute,openFilm
  });
 }

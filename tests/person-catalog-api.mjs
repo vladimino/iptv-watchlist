@@ -45,7 +45,7 @@ exec(file, `INSERT INTO person_portrait_source (record_id,person_id,source,statu
 const WATCHED = new Set([1, 3, 4, 6].map(F)), WATCHLIST = new Set([2, 3, 9, 14].map(F)), PROGRAMME = [F(3), F(7), F(8)];
 canonize(file);
 
-const programme = (state = 'complete', filmIds = PROGRAMME) => async () => ({state, reason: state === 'complete' ? null : 'window_truncated', marks: new Map(), filmIds});
+const programme = (state = 'complete', filmIds = PROGRAMME) => async () => ({state, reason: state === 'complete' ? null : 'window_truncated', marks: new Map(filmIds.map(id => [id, id === F(8) ? 'soon' : 'archive'])), filmIds});
 const ask = async (input, deps = {}, env = counting(file).env) => {
   const answer = await Catalog.personCatalogResponse(env, input, {programme: programme(), ...deps});
   frozenList(answer.body);
@@ -69,16 +69,16 @@ const idsOf = body => body.items.map(item => item.personId);
   // The exact requests the /people screen builds (public/person-catalog.js `requestPath`): every state it can hold is read back as the same search, filters, order and direction.
   const Screen = vm.runInNewContext(fs.readFileSync('public/person-catalog.js', 'utf8') + ';PersonCatalog', {URLSearchParams, PersonCard: {escape: String}});
   let states = 0;
-  for (const text of ['', 'клинт иствуд', 'O\'Brien & Co + 1']) for (const role of ['', 'actor', 'director', 'both']) for (let bits = 0; bits < 8; bits += 1) for (const [sort, dir] of [[], ['relevance'], ['name', 'asc'], ['name', 'desc'], ['films', 'asc'], ['films', 'desc'], ['watched', 'asc'], ['watched', 'desc']]) {
-    const state = Screen.normalize({q: text, role, watched: bits & 1, watchlist: bits & 2, programme: bits & 4, sort, dir});
+  for (const text of ['', 'клинт иствуд', 'O\'Brien & Co + 1']) for (const role of ['', 'actor', 'director', 'both']) for (let bits = 0; bits < 32; bits += 1) for (const [sort, dir] of [[], ['relevance'], ['name', 'asc'], ['name', 'desc'], ['films', 'asc'], ['films', 'desc'], ['watched', 'asc'], ['watched', 'desc']]) {
+    const state = Screen.normalize({q: text, role, watched: bits & 1, watchlist: bits & 2, programme: bits & 4, archive: bits & 8, soon: bits & 16, sort, dir});
     const url = new URL(Screen.requestPath(state, 'next'), 'https://x'), request = parse(Object.fromEntries(url.searchParams.entries()));
     assert.equal(url.pathname, '/api/catalog/persons');
-    assert.deepEqual([request.order, request.direction, request.filters, request.q, request.cursor, request.limit], [state.sort, state.dir, {role: role || null, watched: !!(bits & 1), watchlist: !!(bits & 2), programme: !!(bits & 4)}, text, 'next', 25], url.search);
+    assert.deepEqual([request.order, request.direction, request.filters, request.q, request.cursor, request.limit], [state.sort, state.dir, {role: role || null, watched: !!(bits & 1), watchlist: !!(bits & 2), programme: !!(bits & 4) && !(bits & 24), archive: !!(bits & 8), soon: !!(bits & 16) && !(bits & 8)}, text, 'next', 25], url.search);
     states += 1;
   }
-  assert.equal(states, 768);
+  assert.equal(states, 3072);
   assert.deepEqual(refusal(await ask({q: Array.from({length: 60}, (_, i) => 'w' + i).join(' ')})).slice(0, 2), [400, 'invalid_request'], 'a query with too many words');
-  for (const [input, reason] of [[{role: 'writer'}, 'invalid_role'], [{watched: '0'}, 'invalid_watched'], [{watchlist: 'true'}, 'invalid_watchlist'], [{programme: '2'}, 'invalid_programme'], [{sort: 'alphabetical'}, 'invalid_sort'], [{dir: 'up'}, 'invalid_direction'], [{sort: 'films', dir: 'up'}, 'invalid_direction'],
+  for (const [input, reason] of [[{role: 'writer'}, 'invalid_role'], [{watched: '0'}, 'invalid_watched'], [{watchlist: 'true'}, 'invalid_watchlist'], [{programme: '2'}, 'invalid_programme'], [{archive: '2'}, 'invalid_archive'], [{soon: 'yes'}, 'invalid_soon'], [{sort: 'alphabetical'}, 'invalid_sort'], [{dir: 'up'}, 'invalid_direction'], [{sort: 'films', dir: 'up'}, 'invalid_direction'],
     [{sort: 'relevance'}, 'sort_requires_query'], [{q: 'a', dir: 'desc'}, 'direction_not_supported'], [{limit: '51'}, 'invalid_limit'], [{q: 'a'.repeat(201)}, 'query_too_long']]) {
     assert.deepEqual(refusal(await ask(input)), [400, 'invalid_request', reason], JSON.stringify(input));
   }
@@ -172,6 +172,21 @@ async function walk(input, deps) {
   assert.ok(wide > 40, traversals + ' traversals, ' + wide + ' of several pages');
   const tied = expected(people, {}).filter(person => person.key === 'same name');
   assert.ok(tied.length >= 3, 'equal names are ordered by id');
+}
+
+// ---- the window split: «Есть в архиве» and «Скоро» are one presence filter each, `programme` is both ----
+{
+  const people = stored(), has = (person, ids) => ids.some(id => person.films.has(id));
+  const shapes = [[{archive: '1'}, person => has(person, [F(3), F(7)])], [{soon: '1'}, person => has(person, [F(8)])], [{archive: '1', soon: '1'}, person => has(person, [F(3), F(7)]) && has(person, [F(8)])],
+    [{programme: '1'}, person => has(person, PROGRAMME)], [{soon: '1', watchlist: '1'}, person => has(person, [F(8)]) && has(person, [...WATCHLIST])]];
+  for (const [filters, keeps] of shapes) for (const sort of ['name', 'films']) {
+    const want = expected(people, {sort}).filter(keeps).map(person => person.id);
+    const {items, first} = await walk({...filters, sort, limit: '5'});
+    assert.deepEqual([items.map(item => item.personId), first.total, first.programme], [want, want.length, {state: 'complete'}], JSON.stringify([filters, sort]));
+    const text = (await walk({...filters, sort, q: 'common', limit: '50'})).items.map(item => item.personId);
+    assert.deepEqual(text, want.filter(id => people.find(person => person.id === id).key.startsWith('common')), JSON.stringify(['text', filters, sort]));
+  }
+  assert.deepEqual(idsOf((await ask({soon: '1'}, {programme: programme('complete', [F(3)])})).body), [], 'an archive Film is not «Скоро»');
 }
 
 // ---- 5. the card ----
@@ -312,6 +327,11 @@ const NOW = Date.parse(AT), H = 3600000;
   assert.deepEqual([body.programme, idsOf(body).sort()], [{state: 'complete'}, want.map(person => person.id).sort()]);
   // A stored show without a canonical Film makes the window partial: true members stay, absence is not proven, and the answer says so.
   exec(file, `INSERT INTO published_epg_show (programme_run_id,film_id,channel_id,start_ms,end_ms,channel,epg_title,basis) VALUES ('run-1','unbound','c9',${NOW},${NOW + H},'C','T','title_year');`);
+  // Film 1 is in the archive (its show ended), Film 2 only airs later.
+  for (const [filter, film] of [['archive', F(1)], ['soon', F(2)]]) {
+    const one = await ask({[filter]: '1', limit: '50'}, {programme: undefined, now: () => NOW});
+    assert.deepEqual(idsOf(one.body).sort(), stored().filter(person => person.films.has(film)).map(person => person.id).sort(), filter);
+  }
   const partial = await ask({programme: '1', limit: '50'}, {programme: undefined, now: () => NOW});
   assert.deepEqual([partial.http, partial.body.programme, idsOf(partial.body)], [200, {state: 'incomplete'}, idsOf(body)]);
   exec(file, "DELETE FROM published_epg_show WHERE film_id='unbound'");
@@ -360,7 +380,7 @@ const NOW = Date.parse(AT), H = 3600000;
   // Every statement, those of a read batch included, under the D1 limits on bound parameters, compound SELECTs and expression depth.
   const statements = [], stats = {read: 0, written: 0};
   const env = {DB: d1Standin(file, {rowStats: stats, maxBinds: 100, compoundSelect: 5, exprDepth: 100, onQuery: text => { statements.push(text); }, onBatch: list => { statements.push(...list.map(item => item.text)); }})};
-  const requests = [{}, {sort: 'name'}, {sort: 'name', role: 'both'}, {role: 'both'}, {watched: '1'}, {watchlist: '1'}, {programme: '1'}, {watched: '1', watchlist: '1', programme: '1', role: 'both'}, {sort: 'films'}, {sort: 'watched', watched: '1'}, {sort: 'watched', programme: '1'}, {q: 'common', watched: '1', watchlist: '1', programme: '1'}, {q: 'common', sort: 'watched'}, {q: ALIASED}];
+  const requests = [{}, {sort: 'name'}, {sort: 'name', role: 'both'}, {role: 'both'}, {watched: '1'}, {watchlist: '1'}, {programme: '1'}, {archive: '1'}, {soon: '1', watched: '1'}, {watched: '1', watchlist: '1', programme: '1', role: 'both'}, {sort: 'films'}, {sort: 'watched', watched: '1'}, {sort: 'watched', programme: '1'}, {q: 'common', watched: '1', watchlist: '1', programme: '1'}, {q: 'common', sort: 'watched'}, {q: ALIASED}];
   for (const input of requests) {
     const before = statements.length;
     assert.equal((await ask({...input, limit: '3'}, {}, env)).http, 200);

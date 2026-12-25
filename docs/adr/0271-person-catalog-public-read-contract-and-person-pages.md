@@ -12,6 +12,8 @@
 **Navigation amendment approval source:** [PR comment](https://github.com/vladimino/iptv-watchlist/pull/2016#issuecomment-7996441433)  
 **Amendment:** 2026-12-24, the Film page cast (section 5 and decision 4; see "Amendment 2026-12-24: Film page cast"). Status remains **Accepted**.  
 **Cast amendment approval source:** [PR comment](https://github.com/vladimino/iptv-watchlist/pull/2143#issuecomment-8034881746)  
+**Amendment (Proposed):** 2026-12-24, the catalog programme filter is split into «Есть в архиве» and «Скоро» (decisions 1 and 2; see "Proposed amendment 2026-12-24: catalog archive and soon filters"). The record itself stays **Accepted**.  
+**Catalog window amendment approval source:** [Approval source](TBD)  
 **Related work:** [AIR-1001](https://trello.com/c/4kZccJ4o) (P1, this record); AIR-997 to AIR-1000 (P2 to P5); [AIR-982](https://trello.com/c/vgbkePXK) (shared index and reader). Builds on [ADR 0236](0236-canonical-person-lifecycle-and-person-enrichment.md), [ADR 0242](0242-native-person-key-is-role-neutral-identity.md), [ADR 0243](0243-canonical-film-search-and-read-contract.md) and [ADR 0270](0270-canonical-person-search-detail-and-owner-editor-in-admin.md)  
 **Supersedes:** None  
 **Superseded by:** None  
@@ -115,6 +117,16 @@ P2 starts on inert code but user acceptance needs, verified live: the applied an
 - The actors block shows the first ten; the rest are behind «Показать ещё N», where N is the number still folded. They come from the answer already read, with no second request. The 200-per-role read bound is unchanged.
 - «Ещё N без имени» is not shown. «Показаны не все участники» still says that a read is partial. A blank name is still never rendered.
 - This replaces, for the Film page only, the "all actors, no ten-item cap, no «Показать всех»" and «Ещё N без имени» clauses of section 5 and decision 4.
+
+## Proposed amendment 2026-12-24: catalog archive and soon filters
+
+**Status:** Proposed. **Approval source:** [Approval source](TBD). **Work:** AIR-1137.
+
+**Question for the Product Owner:** may the `/people` catalog filter «Есть в архиве» and «Скоро» separately, instead of only «Архив и Скоро» together?
+
+- `GET /api/catalog/persons` and the `/people` URL gain `archive=1` and `soon=1`. Each is a presence filter of decision 2 over one of the two `filmAvailability` states, the same meaning as the «Фильмы» catalog: `archive` is `available`, `soon` is `soon` (a Film that is available and also airs later is `available` only). Given both, a Person needs both, possibly through different Films.
+- `programme=1` stays and keeps its meaning (either state), so old links and cursors work. The screen offers «Показы: Все / Есть в архиве / Скоро»; an old `programme=1` address shows no segment and a short note.
+- Unchanged: the one window read, typed `incomplete` and `unavailable`, no new state, and the Person page filmography (`programme=1` only).
 
 ## Alternatives considered
 
