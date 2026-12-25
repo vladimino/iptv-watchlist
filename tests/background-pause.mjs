@@ -58,3 +58,33 @@ const worker = fs.readFileSync('src/worker.js', 'utf8');
 assert.ok(!/unlessHeld\([^)]*Monitor\.run/.test(worker));
 assert.match(fs.readFileSync('src/enrichment.js', 'utf8'), /batch\/start'&&request\.method==='POST'&&body\?\.dryRun!==true&&[^\n]*backgroundHeld\(env,'predictions'\)/);
 console.log('background-pause: ok');
+
+// The admin route: the write guards, the unapplied database, and the page rows.
+const vm = await import('node:vm');
+const module_ = await import('../src/background-pause.js');
+const api = vm.createContext({BackgroundPause: module_, json: (data, status = 200) => ({status, data}), adminError: (code, status) => ({status, data: {error: code}}),
+  mcpMediaType: value => value, identityOwnerAccess: async () => ({ok: true, by: 'owner'}), identityOwnerBody: async request => ({value: request.body}), console, Date});
+vm.runInContext(fs.readFileSync('src/admin/background.js', 'utf8') + '\nthis.route=adminBackgroundRoute;', api);
+const url = {origin: 'https://x.test'};
+const post = (body, headers = {}) => ({method: 'POST', body, headers: new Map(Object.entries({Origin: url.origin, 'X-IPTV-Admin-Action': 'background_pause', 'Content-Type': 'application/json', ...headers}))});
+const applied = migrated(110), db = {DB: d1Standin(applied)};
+assert.equal((await api.route(post({process: 'epg', paused: true}, {Origin: 'https://other'}), db, url)).status, 403);
+assert.equal((await api.route(post({process: 'epg', paused: true}, {'X-IPTV-Admin-Action': 'x'}), db, url)).status, 403);
+assert.equal((await api.route(post({process: 'monitor', paused: true}), db, url)).status, 400);
+const done = await api.route(post({process: 'epg', paused: true}), db, url);
+assert.equal(done.data.outcome, 'applied');
+assert.equal(done.data.state.processes.epg.paused, true);
+const unapplied = {DB: d1Standin(migrated(109))};
+assert.equal((await api.route(post({process: 'all', paused: true}), unapplied, url)).data.error, 'schema_missing');
+const readUnapplied = (await api.route({method: 'GET'}, unapplied, url)).data;
+assert.equal(readUnapplied.available, false);
+const view = vm.createContext({});
+vm.runInContext(fs.readFileSync('src/admin/background-view.js', 'utf8') + '\nthis.rows=backgroundRows;this.notice=backgroundNotice;', view);
+const catalog = {configured: true, control: {state: 'paused', revision: 3}};
+assert.match(view.notice(readUnapplied), /0110.*ничего не остановлено/);
+assert.ok(view.rows(readUnapplied, catalog).filter(r => !['enrichment', 'monitor'].includes(r.key)).every(r => r.action === null), 'no dead buttons act while unapplied');
+const rows = view.rows(done.data.state, catalog);
+assert.equal(rows.find(r => r.key === 'people').state, 'стоит: обогащение на паузе');
+assert.equal(rows.find(r => r.key === 'epg').button, 'Возобновить');
+assert.equal(rows.find(r => r.key === 'monitor').button, null);
+console.log('background-pause admin: ok');
