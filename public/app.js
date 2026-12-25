@@ -1589,7 +1589,7 @@ function filmWaiting(film){return film?.detailCredits?.state==='loading'||filmTy
 function filmScore(film){
  if(!filmAnswered(film)){
   const waiting=filmWaiting(film),line=text=>`<p class="film-missing"${waiting?' role="status"':''}>${waiting?'Загружаем…':text}</p>`,retry=waiting?'':'<button type="button" class="history-action" data-score-retry>Повторить</button>';
-  return `<section class="film-section film-score" aria-label="Оценка и прогноз"><h2>Для тебя</h2><div class="film-score-card"><div class="film-mine is-empty"><span class="film-mine-label">Моя оценка</span><strong>—</strong>${line('Оценка не загрузилась')}${retry}</div><div class="film-forecast is-empty"><p class="film-forecast-head">прогноз</p>${line('Прогноз не загрузился')}</div></div></section>`;
+  return `<section class="film-section film-score" aria-label="Оценка и прогноз"><h2>Для тебя</h2><div class="film-score-card"><div class="film-mine is-empty"><span class="film-mine-label">Моя оценка</span>${line('Оценка не загрузилась')}${retry}</div><div class="film-forecast is-empty"><p class="film-forecast-head">прогноз</p>${line('Прогноз не загрузился')}</div></div></section>`;
  }
  const personalState=film?.read?.personal.state,forecastState=film?.read?.predictions;
  const item=filmItem(film),actual=item.actualRating,prediction=item.prediction;
@@ -1600,7 +1600,7 @@ function filmScore(film){
  const retry='<button type="button" class="history-action" data-score-retry>Повторить</button>';
  const note=rated?'':personalState==='unavailable'?'Оценка не загрузилась':unread||!film?.read?.personal.complete&&(ratingUnproved||aggregateUnproved(film,'personal','rating'))?'Оценка неизвестна':'ещё не ставил';
  const seen=item.watched===true?'<p><span>Просмотрен</span></p>':'',noteLine=note?`<p class="film-missing">${note}</p>${personalState==='unavailable'?retry:''}`:'';
- const rating=`<div class="film-mine${rated?'':' is-empty'}"><span class="film-mine-label">Моя оценка</span><strong>${rated?Number(actual).toFixed(1):'—'}</strong>${rated?seen+noteLine:noteLine+seen}</div>`;
+ const rating=`<div class="film-mine${rated?'':' is-empty'}"><span class="film-mine-label">Моя оценка</span>${rated?`<strong>${Number(actual).toFixed(1)}</strong>`:''}${rated?seen+noteLine:noteLine+seen}</div>`;
  let forecast;
  if(prediction&&Number.isFinite(prediction.predictedRating)){
   const chance=Number.isFinite(prediction.probability4Plus)?Math.max(0,Math.min(100,Math.round(prediction.probability4Plus*100))):null,confidence=confidenceText(prediction.confidence),assessed=evidenceConfidenceHtml(prediction.confidenceAssessment,prediction.fingerprintHash);
