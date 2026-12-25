@@ -202,6 +202,16 @@ export function createPredictionViewRead({facadeFor,recoveryFor=null}){
      for(const [key,state] of Object.entries(answer.byKey))if(state.filmId)owners.set(key,ownerRecordOf(state.filmId,state));
      return answer;
     },
+    // AIR-999: the view facts of canonical Films by film.id (no storage key, no identity round), in the facade's pages under this route observation. Closed by `still`.
+    async readFilms(filmIds){
+     const films={},ids=[...new Set(filmIds)];
+     for(let at=0;at<ids.length;at+=MAX_FILMS_PER_CALL){
+      const page=await facade.viewFacts(ids.slice(at,at+MAX_FILMS_PER_CALL));
+      if(page.route!==pinned.route||page.token!==pinned.token)throw refuse('prediction_view_route_moved');
+      Object.assign(films,page.films);
+     }
+     return films;
+    },
     // AIR-649: a caller that read one Film's facts in its own batch hands over their proved owner, so `recovery()` below judges them exactly like facts `read` returned. Keyed by the canonical id.
     adopt(filmId,facts){owners.set(filmId,ownerRecordOf(filmId,{...facts,currentGenerationId:facts.fingerprint?.generationEventId??null,fingerprintHash:facts.fingerprint?.fingerprintHash??null}));},
     async recovery(){

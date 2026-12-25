@@ -31,38 +31,60 @@ async function cursorPerson(db, env, id) {
   try { return (await locatePerson(db, env, id)).id; }
   catch (error) { if (error?.code === 'person_read_invalid') throw failed('person_cursor_invalid'); throw error; }
 }
+// A sorted or computed-filter cursor keeps [scope, ...tuple]: the sort tuple of the last film of the page, whose last item is its film id.
+const arrangedAfter = (text, scope) => {
+  let value;
+  try { value = JSON.parse(text); } catch { return null; }
+  return Array.isArray(value) && value.length === 4 && value[0] === scope && (value[1] === null || typeof value[1] === 'string' || Number.isFinite(value[1])) && (value[2] === null || Number.isSafeInteger(value[2])) && typeof value[3] === 'string' && value[3] ? value.slice(1) : null;
+};
+const filmOfRow = row => ({filmId: row.film_id, roles: ROLES.filter(name => Number(row[name]) === 1), year: row.year === null || row.year === undefined ? null : Number(row.year)});
+// `arrange` (optional) takes over order and pagination for an order or a filter that SQL over this Person cannot answer (title, my rating, genre, forecast): it gets the WHOLE filmography that passes
+// `role` and `filters` and returns {films:[{filmId,roles,year,sort:[primary,year,filmId]}], compare(tupleA,tupleB)} with the films it keeps, in order. Above PERSON_STATS_MAX_FILMS the answer is `tooLarge`, never cut.
 // -> {found, moved, id, redirected, films, nextCursor}. `moved`: the membership changed between the lookup and the page; no film is returned.
 export async function readPersonFilmsByYear(env, input = {}) {
   const requested = input.personId;
   const limit = pageLimit(input.limit);
   const role = input.role ?? null, order = input.order ?? 'new', scope = input.scope ?? '', filters = input.filters ?? [];
-  if (limit === null || (role !== null && !ROLES.includes(role)) || !['new', 'old'].includes(order)) throw failed('person_read_invalid');
+  const arrange = input.arrange ?? null;
+  if (limit === null || (role !== null && !ROLES.includes(role)) || !(arrange || ['new', 'old'].includes(order))) throw failed('person_read_invalid');
   const db = database(env);
   const located = await locatePerson(db, env, requested);
   let after = null;
   if (input.cursor !== undefined && input.cursor !== null) {
     const cursor = decodeCursor(input.cursor);
-    after = cursor && cursor.kind === 'film' && cursor.role === role ? yearAfter(cursor.after, scope) : null;
+    after = cursor && cursor.kind === 'film' && cursor.role === role ? (arrange ? arrangedAfter : yearAfter)(cursor.after, scope) : null;
     if (!after) throw failed('person_cursor_invalid');
     // A cursor of a Person that now resolves to this one (a merge) is stale; one of any other Person is not a cursor of this list.
     if (cursor.personId !== located.id && (await cursorPerson(db, env, cursor.personId)) !== located.id) throw failed('person_cursor_invalid');
     if (!located.found || cursor.personId !== located.id || cursor.member !== await membershipDigest(located.id, located.recordIds)) throw failed('person_cursor_stale');
   }
   if (!located.found) return {found: false, moved: false, id: located.id, redirected: located.redirected, films: [], nextCursor: null};
-  const query = personFilmsByYearSql({role, order, filters, after, limit});
+  const query = arrange ? personFilmsByYearSql({role, filters, limit: PERSON_STATS_MAX_FILMS}) : personFilmsByYearSql({role, order, filters, after, limit});
   const [rows, members, retired] = await readBatch(db, [
     [query.sql, [located.id, ...query.params], 'many'],
     ['SELECT record_id FROM person_record WHERE person_id=? ORDER BY record_id', [located.id], 'many'],
-    ...(filters.length ? [[RETIRED_CREDIT_SQL, [located.id], 'one']] : []),
+    ...(filters.length || arrange ? [[RETIRED_CREDIT_SQL, [located.id], 'one']] : []),
   ]);
   const member = await membershipDigest(located.id, located.recordIds);
   if (member !== await membershipDigest(located.id, members.map(row => row.record_id))) return {found: true, moved: true, id: located.id, redirected: located.redirected, films: [], nextCursor: null};
-  const page = rows.slice(0, limit);
+  if (arrange && rows.length > PERSON_STATS_MAX_FILMS) return {found: true, moved: false, tooLarge: true, id: located.id, redirected: located.redirected, films: [], nextCursor: null};
+  const page = arrange ? [] : rows.slice(0, limit);
   const gone = retired ?? page.filter(row => row.retired_to).map(row => ({film_id: row.film_id, to_film_id: row.retired_to}))[0];
   if (gone) { const error = failed('person_filmography_noncanonical'); error.filmId = gone.film_id; error.redirectedTo = gone.to_film_id; throw error; }
-  const films = page.map(row => ({filmId: row.film_id, roles: ROLES.filter(name => Number(row[name]) === 1), year: row.year === null || row.year === undefined ? null : Number(row.year)}));
-  const last = films[films.length - 1];
-  return {found: true, moved: false, id: located.id, redirected: located.redirected, films, nextCursor: rows.length > limit ? encodeCursor({kind: 'film', personId: located.id, role, after: JSON.stringify([scope, last.year, last.filmId]), member}) : null};
+  let films, more, tail;
+  if (arrange) {
+    const arranged = await arrange(rows.map(filmOfRow));
+    const rest = after ? arranged.films.filter(film => arranged.compare(film.sort, after) > 0) : arranged.films;
+    more = rest.length > limit;
+    const kept = rest.slice(0, limit);
+    films = kept.map(({filmId, roles, year}) => ({filmId, roles, year}));
+    tail = () => [scope, ...kept[kept.length - 1].sort];
+  } else {
+    films = page.map(filmOfRow);
+    more = rows.length > limit;
+    tail = () => [scope, films[films.length - 1].year, films[films.length - 1].filmId];
+  }
+  return {found: true, moved: false, id: located.id, redirected: located.redirected, films, nextCursor: more ? encodeCursor({kind: 'film', personId: located.id, role, after: JSON.stringify(tail()), member}) : null};
 }
 // AIR-1020. The WHOLE filtered filmography for the Person statistics: the same statement as a page, so a number and the list it describes never disagree. Above the cap the read is refused, never cut.
 export const PERSON_STATS_MAX_FILMS = 2000;
