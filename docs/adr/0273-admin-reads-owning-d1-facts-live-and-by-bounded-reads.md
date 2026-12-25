@@ -34,7 +34,7 @@ Every Admin answer is composed, at request time, from the facts of their owning 
 | --- | --- | --- |
 | P1: who quality queues and health cover | The programme by default, with an explicit "all catalogue" filter | programme only; whole catalogue only |
 | P2: consistency of lists and queues | Everything live: no shared snapshot pin and no pinning of the published run | frozen cross-domain snapshot (a materialized model); pinning only the run (the author's recommendation) |
-| P3: queues that are always empty | Revive or remove: `external-id-conflict` from claims and `metadata-failed` from enrichment `needs_attention`; remove Film `identity-ambiguous` and `identity-rejected` (Limbo covers those observations); a queue that cannot be backed shows "unavailable" | keep showing zero |
+| P3: queues that are always empty | Revive or remove: `external-id-conflict` from claims and `metadata-failed` from enrichment `needs_attention`; remove Film `identity-ambiguous` and `identity-rejected` (Limb covers those observations); a queue that cannot be backed shows "unavailable" | keep showing zero |
 | P4: title review | Keep today's restriction to Films in the programme | every admitted Film |
 | Stale metadata queue | Remove it | redefine it as an overdue enrichment refresh |
 | Queues over all catalogue that cannot be counted cheaply | Show them without a number, openable, with the long walk accepted (asked about Person name queues) | a number, or hiding them |
@@ -93,12 +93,12 @@ flowchart LR
 - Over all catalogue, a count is returned where SQL can compute it without restating a shared rule and within section 7: the Film identity, metadata and external-id queues. The Film title queues, the Person name queues and Person `external-id-conflict` are shown without a number, can be opened and page to the end. The owner selected this for Person name queues. It is extended to Film title queues (shared resolver per record) and to Person `external-id-conflict` (its rule asks who else holds each key, across 241,102 People, and is not expected to fit the overview limit). Both extensions were accepted on 2026-12-23.
 - An unavailable or uncounted queue stays visible and can be opened: it shows its reason, or its list. Today the page hides a queue whose count is zero or absent; only a counted zero may stay hidden.
 
-### 5. Diagnostics, Limbo and identity work
+### 5. Diagnostics, Limb and identity work
 
 - **Health** for the programme evaluates the same population with the existing health model. D1 holds no fetch time, so age-based metadata staleness cannot be judged. Today's `metadataState` answers `stale` for a present record without `metadataAt`, and treating it as fresh would read healthy. S6 therefore changes the model, not only its inputs: the composer declares the metadata age unevaluated, `metadataState` then makes no freshness judgement, and `DataHealth` adds one `metadata` subsystem issue of category incomplete with a new reason `metadata_age_unknown`, so the subsystem is never `clear` or `clear_in_scope`. S6b and S7 use the same input. Missing and partial metadata are still reported.
 - **Health for all catalogue** (not built: [amendment (4)](#amendment-2026-12-23-4-no-all-catalogue-data-health)) uses the same model over one keyset batch of Films per request and names how many were examined. Its groups are identity, localization and metadata (per batch, coverage partial) and posters (the existing canonical coverage, full counts). Fingerprint and prediction are "not evaluated" until ADR 0245 provides computed facts. No health rule is restated in SQL.
-- **Limbo** evaluates current facts on each request and has no list pin and no 409. The programme tuple, the prediction queue version, the view index version (which moves on every prediction or ratings commit) and the coordination versions stop being part of it. Its items keep the health model's order (severity, category, subsystem, subject kind, subject id, issue id), which is total. The cursor holds the contract, filter, limit, the evaluation clock of the first page and the order key of the last item served; the next page starts strictly after that key. An item whose severity changes between pages may repeat or be skipped. Totals and counts are per request.
-- **Identity work** pages its Film, observation and Diary lanes by their own order, not the health order: age, oldest first with unknown age last, then row key. The cursor holds that age and key; the evaluation clock in the cursor keeps ages stable between pages. It no longer pins the Limbo tuple or the archive registry. A cursor inside one Letterboxd archive keeps that candidate document's etag, and the admission lane keeps its authority generation check: both are versioned objects.
+- **Limb** evaluates current facts on each request and has no list pin and no 409. The programme tuple, the prediction queue version, the view index version (which moves on every prediction or ratings commit) and the coordination versions stop being part of it. Its items keep the health model's order (severity, category, subsystem, subject kind, subject id, issue id), which is total. The cursor holds the contract, filter, limit, the evaluation clock of the first page and the order key of the last item served; the next page starts strictly after that key. An item whose severity changes between pages may repeat or be skipped. Totals and counts are per request.
+- **Identity work** pages its Film, observation and Diary lanes by their own order, not the health order: age, oldest first with unknown age last, then row key. The cursor holds that age and key; the evaluation clock in the cursor keeps ages stable between pages. It no longer pins the Limb tuple or the archive registry. A cursor inside one Letterboxd archive keeps that candidate document's etag, and the admission lane keeps its authority generation check: both are versioned objects.
 - Whether an observation action is available is judged live. The action itself, discovery recovery, group assignment and prediction recovery keep their own pins and refusals.
 - Prediction facts keep coming from the route ADR 0245 controls. Removing the programme document from these reads does not depend on that route's flip.
 
@@ -129,7 +129,7 @@ A slice does not merge if a request exceeds 200 statements or a limit below; the
 | One record or card review | 2,000 | not above baseline |
 | Health, programme | 100,000 | not above baseline |
 | Health, all catalogue, one batch | 20,000 | 2,000 ms (no baseline) |
-| Limbo; identity work | 100,000 each | not above baseline |
+| Limb; identity work | 100,000 each | not above baseline |
 | All-catalogue overview | 1,000,000 | 2,000 ms (no baseline) |
 | Archive preview | 100,000 | not above baseline |
 
@@ -158,8 +158,8 @@ At 241,102 People the limits above are expected to hold only with the Person que
 | Contract | Disposition |
 | --- | --- |
 | [ADR 0237](0237-d1-native-target-architecture.md), 0245, 0246, 0244, 0236, 0242 | Retain; their domains keep ownership of facts and writers |
-| [ADR 0243](0243-canonical-film-search-and-read-contract.md) and [ADR 0270](0270-canonical-person-search-detail-and-owner-editor-in-admin.md): queues, health and limbo keep the pinned snapshot until their own card | This record is that card's decision |
-| [ADR 0170](0170-unified-identity-work-inventory.md): identity work validates the Limbo snapshot tuple | Amend: keyset lanes; it validates only the candidate document and authority generation of section 5 |
+| [ADR 0243](0243-canonical-film-search-and-read-contract.md) and [ADR 0270](0270-canonical-person-search-detail-and-owner-editor-in-admin.md): queues, health and limb keep the pinned snapshot until their own card | This record is that card's decision |
+| [ADR 0170](0170-unified-identity-work-inventory.md): identity work validates the Limb snapshot tuple | Amend: keyset lanes; it validates only the candidate document and authority generation of section 5 |
 | [ADR 0248](0248-availability-is-the-published-generation-related-to-film-id-at-write-and-read-by-film-id.md) | Retain. Admin stops reading the programme document; the publisher's sealed reads stay |
 | [ADR 0072](0072-owner-reviewed-localization-overlay.md) and owner-review writers | Retain; the whole-document commit is not changed here |
 | [Admin read contract](../reference/domain/admin-read-contract.md) and [Admin API](../reference/api/admin.md) pin, snapshot and in-memory `AdminQuery` paging | Superseded per surface at each switch, deleted at removal |
@@ -184,7 +184,7 @@ flowchart TD
     s4["S4 all-catalogue filter"]
     s5["S5 Film card review and title review by point read"]
     s6["S6 Health switch, programme"]
-    s7["S7 Limbo and identity work switch"]
+    s7["S7 Limb and identity work switch"]
     s8["S8 archive preview matches by claims"]
     s9["S9 remove snapshot, pin and old routes"]
     s1 --> s2
@@ -204,14 +204,14 @@ flowchart TD
 
 | Slice | Real prerequisite | Live on merge | Production acceptance (works in production) |
 | --- | --- | --- | --- |
-| S0 | none | Health, Limbo and identity links use the stored key | sampled links open a found or redirected card |
+| S0 | none | Health, Limb and identity links use the stored key | sampled links open a found or redirected card |
 | S1 | acceptance of this record | nothing | none; fixtures prove parity with today's projection and list every intended difference |
 | S2 | S1; measurement gate | Live to the owner at once, no flag: Film counts, lists, queue search and queue card from D1; P3 Film changes and removal of `metadata-stale`; unavailable queues stay visible; Film pin handling gone from the page. Until the other of S2 and S3 lands, the overview still loads the snapshot for the other kind | each count equals a read-only SQL or resolver readback, or the difference is listed (titles, metadata-missing, identity); the Film queue routes read no programme document |
 | S3 | S1; measurement gate | batched name-fact reader; Person counts and lists from D1; the queue card is the canonical Person card; the page walks empty batches by itself ([amendment](#amendment-2026-12-23-evidence-statement-count-and-the-owner-of-the-page-walk)) | same checks for Person queues; within 200 statements for the real population; a sparse queue continues over empty pages until a row or the end, shows how much was examined and can be stopped |
 | S4 | S2, S3; measurement gate | the "all catalogue" filter; uncounted queues visible and openable | default view unchanged; SQL counts match readbacks; a sparse queue walks to its end |
 | S5 | S1; measurement gate | review overlay and title precondition by point read | a member Film and a non-member Film card behave as before; title options compared with today's and differences listed; the owner's first title review shows conflict, replay and readback as before |
 | S6 | S2 (same facts and definitions); measurement gate | programme Health without the programme document; the `metadata_age_unknown` model change | same-day comparison of groups with the previous answer, differences explained |
-| S7 | S6; measurement gate | Limbo and identity work with keyset cursors, without the programme, queue, index or coordination pins | paging survives a publication and a prediction commit with no 409; observation actions still refuse stale pins |
+| S7 | S6; measurement gate | Limb and identity work with keyset cursors, without the programme, queue, index or coordination pins | paging survives a publication and a prediction commit with no 409; observation actions still refuse stale pins |
 | S8 | S1; measurement gate; agreement of the owners of [AIR-623](https://trello.com/c/ogwMreGD) and the Letterboxd archive | archive preview takes programme members and links from claims; matcher and its title and metadata inputs unchanged in meaning | one archive gives the same matches; if it cannot, the slice does not switch |
 | S9 | S0, S4, S5, S7, S8 accepted in production; `canonical_person_authority` read back as `canonical` in production | snapshot loader, pin, `films/<id>`, `people`, legacy name review and unused paging removed | every Admin screen works; a source test fails if Admin reads the programme document |
 
@@ -228,7 +228,7 @@ The [AIR-857](https://trello.com/c/dGqVvdHr) switch edits the same loader. It is
 | Bounded cost | the section 7 gate: statement, row and time record per switching slice |
 | Typed absent, unknown, conflict | unmapped member, two owners, held authority, missing row fixtures |
 | Population | programme and all-catalogue fixtures, including a Film outside the programme |
-| Live cursors | publication, edit, merge and prediction commit between two pages of lists, Limbo and identity work: no 409, documented drift only |
+| Live cursors | publication, edit, merge and prediction commit between two pages of lists, Limb and identity work: no 409, documented drift only |
 | Actions unchanged | existing title, name, metadata, discovery and recovery tests pass; stale pins of versioned objects still refuse |
 | Access and zero-write GET | existing GET write audit covers every changed route |
 | Production behaviour | the per-slice acceptance above, recorded as dated evidence |

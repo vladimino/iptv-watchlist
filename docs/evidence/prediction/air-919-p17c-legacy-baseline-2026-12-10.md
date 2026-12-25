@@ -2,7 +2,7 @@
 
 Captured 10 Dec 2026 (UTC) on main `533c1c9`. Level L0: a migrated sqlite D1 stand-in with synthetic production-shaped rows. No production read or write, no R2, no network, no model. Harness: `scripts/prediction-view-baseline.mjs` (`node --no-warnings --expose-gc scripts/prediction-view-baseline.mjs 200,2000,10000,21000`). Heap is `process.memoryUsage().heapUsed` sampled every millisecond in a Node process, **not** the 70 MB Worker isolate scenario `owner-limbo-memory-production-size`, which is measured separately.
 
-What is measured: `PredictionD1.derivedIndex` (`src/prediction-d1.js`), the input of `derivedViewIndex` and so of `/api/enrichment/view`, `/api/catalog/available`, Finds, Similar, footer, health and limbo. Each film has one `prediction_pointer` row (`display_json` of about 480 bytes) and one `prediction_fingerprint` row (`features_json` of about 250 bytes).
+What is measured: `PredictionD1.derivedIndex` (`src/prediction-d1.js`), the input of `derivedViewIndex` and so of `/api/enrichment/view`, `/api/catalog/available`, Finds, Similar, footer, health and limb. Each film has one `prediction_pointer` row (`display_json` of about 480 bytes) and one `prediction_fingerprint` row (`features_json` of about 250 bytes).
 
 | Films | Statements | Rows returned | Output JSON | Heap peak | Heap retained | Outcome |
 | ---: | ---: | ---: | ---: | ---: | ---: | --- |

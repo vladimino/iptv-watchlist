@@ -1,4 +1,4 @@
-// Browser client of the limbo inventory route, behind the same Cloudflare Access session as the page. One GET per view
+// Browser client of the limb inventory route, behind the same Cloudflare Access session as the page. One GET per view
 // to /api/admin/limbo with the filter from the URL and one more GET per "show more" with the cursor of the last page; the
 // list has no pin (ADR 0273). One GET to /api/admin/prediction-recovery per film the owner opens. It stores nothing and
 // sends no credential. This file never repeats a POST.

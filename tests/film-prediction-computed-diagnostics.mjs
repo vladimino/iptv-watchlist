@@ -1,4 +1,4 @@
-// AIR-920 (ADR 0245 node P17d): dormant computed diagnostics on the real migration chain. Both routes, exact counts against an unclassified frontier, retry and recovery, pending pages, per-film causes, hot-parity classification with no queue read, health counts, and a limbo film_id read that does not GET the queue object.
+// AIR-920 (ADR 0245 node P17d): dormant computed diagnostics on the real migration chain. Both routes, exact counts against an unclassified frontier, retry and recovery, pending pages, per-film causes, hot-parity classification with no queue read, health counts, and a limb film_id read that does not GET the queue object.
 import {assertBundleReachability} from './prediction-p17e-reachability.mjs';
 import {nonFunctional} from './suite-gate.mjs';
 import assert from 'node:assert/strict';
@@ -296,7 +296,7 @@ function world(routeMode='film_id',contextValue=CONTEXT){
  });
  vm.runInContext(fs.readFileSync('src/admin/limbo.js','utf8'),context,{filename:'src/admin/limbo.js'});
  const snapshot=await context.adminLimboLoad({BUCKET:bucket},NOW);
- assert.equal(gets.length,0,'film_id limbo does not GET the queue object or the view index');
+ assert.equal(gets.length,0,'film_id limb does not GET the queue object or the view index');
  assert.equal(texts.some(text=>/prediction-queue/.test(text)),false);
  assert.equal(snapshot.films.find(film=>film.id==='rec-hot').prediction.status,'missing');
  assert.ok(snapshot.films.some(film=>film.id==='film:cold'&&film.inProgramme===false));
@@ -432,7 +432,7 @@ await nonFunctional('film-prediction-computed-diagnostics-heap',async()=>{
  const grown=process.memoryUsage().heapUsed-before;
  assert.equal(gets.length,0);
  assert.ok(snapshot.films.length>400,String(snapshot.films.length));
- assert.ok(grown<48*1024*1024,'new-path limbo heap delta '+grown);
+ assert.ok(grown<48*1024*1024,'new-path limb heap delta '+grown);
 });
 
 {

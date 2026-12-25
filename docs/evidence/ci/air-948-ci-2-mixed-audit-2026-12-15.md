@@ -16,7 +16,7 @@ Wall times are one core job of the delivered run [49578759839](https://github.co
 | `discovery-admission-packed.mjs` | 7.3 s | retain | The 8,312-film write is the packed-admission contract. `newTrips * 350` is a modelled round-trip cap, and `localMs` is only logged |
 | `prediction-identity-reader.mjs` | 6.5 s | retain | Sixteen films prove the read binding. Heap is logged, not asserted |
 | `prediction-coverage-reader.mjs` | 6.2 s | retain | Coverage and the fat-record chunk bound. Heap is logged, not asserted |
-| `film-prediction-computed-diagnostics.mjs` | 5.1 s | split | Two films prove the limbo read does not GET the 2 MB object and that both films are projected. The 400-film setup and the host heap delta under 48 MB run nightly. That delta is host heap, not a provider limit |
+| `film-prediction-computed-diagnostics.mjs` | 5.1 s | split | Two films prove the limb read does not GET the 2 MB object and that both films are projected. The 400-film setup and the host heap delta under 48 MB run nightly. That delta is host heap, not a provider limit |
 | `discovery-chunk-memory.mjs` | 4.6 s | retain | The chunk must release its inputs and keep the same decisions. That is a resource bound |
 | `prediction-overlay-index.mjs` | 4.3 s | retain | The production-shaped overlay asserts query counts and field parity. Wall time is only logged |
 | `discovery-status-memory.mjs` | 3.0 s | retain | Status must not follow ledger size in statement count. Milliseconds are only logged |

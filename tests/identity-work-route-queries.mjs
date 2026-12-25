@@ -1,5 +1,5 @@
 // AIR-623: the D1 queries of the WHOLE route GET /api/admin/identity-work, counted on the real production bundle (the harness of the GET
-// side-effect audit) against a D1 stand-in at admission marker `d1`: the candidate lane, the Limbo lanes and everything the route reads
+// side-effect audit) against a D1 stand-in at admission marker `d1`: the candidate lane, the Limb lanes and everything the route reads
 // around them. This is the measured basis of the route reserve for the archive evidence read; it is not a proof for a larger world, so the
 // world is stated next to every number. The route is read only: the audit sees no write.
 import assert from 'node:assert/strict';
@@ -47,9 +47,9 @@ assert.equal(candidateLane.body.rows.length, 25);
 assert.deepEqual(Object.keys(allLanes.body.coverage).sort(), ['diary_identity', 'epg_observation', 'film', 'letterboxd_rated_candidate', 'watchlist_admission']);
 assert.equal(allLanes.body.coverage.letterboxd_rated_candidate.page.state, 'read_whole');
 assert.equal(allLanes.body.rows.some(row => row.type === 'letterboxd_rated_candidate'), true);
-console.log('identity-work route at marker d1 (703 verified candidates in the page archive, audit Limbo world): candidate lane ' + candidateLane.queries + ' D1 queries, film lane only ' + limboOnly.queries + ', all lanes ' + allLanes.queries + '; R2 reads ' + candidateLane.r2Reads + ' / ' + limboOnly.r2Reads + ' / ' + allLanes.r2Reads);
-// The audit world has no Discovery observations. Limbo reads the shows of all its observations in ONE statement (the keys are one JSON parameter, AIR-1030), so a full index
-// adds at most 1 statement, whatever its size. It is the one extrapolation here: the other variable reads of the route (the Limbo issue reads, the Watchlist admission
+console.log('identity-work route at marker d1 (703 verified candidates in the page archive, audit Limb world): candidate lane ' + candidateLane.queries + ' D1 queries, film lane only ' + limboOnly.queries + ', all lanes ' + allLanes.queries + '; R2 reads ' + candidateLane.r2Reads + ' / ' + limboOnly.r2Reads + ' / ' + allLanes.r2Reads);
+// The audit world has no Discovery observations. Limb reads the shows of all its observations in ONE statement (the keys are one JSON parameter, AIR-1030), so a full index
+// adds at most 1 statement, whatever its size. It is the one extrapolation here: the other variable reads of the route (the Limb issue reads, the Watchlist admission
 // page, the diary document) are not shown bounded by this fixture, so the result is an estimate for this world and not a universal bound.
 const authoritySource = fs.readFileSync('src/discovery-authority.js', 'utf8');
 assert.match(authoritySource, /FROM discovery_observation_show WHERE source_key='active' AND observation_key IN \(SELECT value FROM json_each\(\?\)\)/);

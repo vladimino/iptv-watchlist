@@ -41,7 +41,7 @@ for (const broken of [{verdict: 'brand_new'}, {execute: {...okAnswer.assessment.
   assert.match(html, /Невозможно достоверно объяснить состояние наблюдения/);
   assert.doesNotMatch(html, /data-obs-recovery-accept|data-obs-recovery-confirm/, 'no action on an unexplained answer');
 }
-// ADR 0178 / AIR-132, review of PR 796: the Limbo detail offers a read-only entry to the revoke page for a PROVEN saved action only.
+// ADR 0178 / AIR-132, review of PR 796: the Limb detail offers a read-only entry to the revoke page for a PROVEN saved action only.
 {
   const withRevoke = revoke => ({...okAnswer, identity: {available: false, reason: 'index_not_current', coverage: {}}, revoke});
   const proven = V.obsRecoveryPanelHtml(withRevoke({requestId: 'req-original-000001', effect: 'assign', tmdbId: '41', available: true, reason: 'eligible'}), {slot: 'o1'});

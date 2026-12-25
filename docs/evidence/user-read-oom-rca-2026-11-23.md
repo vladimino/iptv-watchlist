@@ -22,7 +22,7 @@ From 19 November every failure of these routes with outcome `exceededMemory` is 
 | 23 Nov 18:16:25, 18:22:06 | 19:16, 19:22 | `e0e6fe7a` (AIR-583, deployed 17:00:36) | all four, 8.9–9.6 s | `exceededMemory` |
 | 23 Nov 19:24:08, 19:27:57, 19:28:06, 19:29:17, 19:29:24 | 20:24–20:29 | `5b50cc66` (AIR-585, deployed 19:19:41) | all four, 7.5–8.8 s | `exceededMemory` (20 requests) |
 
-Other `exceededMemory` events of the week are other routes and not part of this RCA: the owner Limbo pair on 18 November ([AIR-528](owner-limbo-memory-air-528-2026-11-18.md)) and three single `POST /mcp` calls (19 November 17:49, 20 November 16:26, 23 November 14:47). Between the clusters the same four requests answered 200 (for example three full page loads at 18:46:59–18:48:30 on 23 November). The failure is intermittent and is **not tied to one deploy**: it spans at least fifteen versions. The 503 the browser shows for these requests is Cloudflare's answer to the ended isolate, not a Worker response.
+Other `exceededMemory` events of the week are other routes and not part of this RCA: the owner Limb pair on 18 November ([AIR-528](owner-limbo-memory-air-528-2026-11-18.md)) and three single `POST /mcp` calls (19 November 17:49, 20 November 16:26, 23 November 14:47). Between the clusters the same four requests answered 200 (for example three full page loads at 18:46:59–18:48:30 on 23 November). The failure is intermittent and is **not tied to one deploy**: it spans at least fifteen versions. The 503 the browser shows for these requests is Cloudflare's answer to the ended isolate, not a Worker response.
 
 ### Each of the four reads the whole Discovery catalog
 

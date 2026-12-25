@@ -13,7 +13,7 @@ export const LIST_CHUNK = 50;
 export const PAYLOAD_MAX = 32 * 1024;
 // One request budget for the whole read, not only a per-statement bound. Cloudflare allows 1000 D1 queries per Worker
 // invocation (Workers Paid, https://developers.cloudflare.com/d1/platform/limits/). The read gets that limit minus a reserve
-// for what the same request already reads (Limbo lanes, admission proof, registry). Exhausting it is `unreadable`, never "no evidence".
+// for what the same request already reads (Limb lanes, admission proof, registry). Exhausting it is `unreadable`, never "no evidence".
 export const D1_QUERIES_PER_INVOCATION = 1000;
 export const ROUTE_QUERY_RESERVE = 200;
 export const REQUEST_BUDGET = {queries: D1_QUERIES_PER_INVOCATION - ROUTE_QUERY_RESERVE};

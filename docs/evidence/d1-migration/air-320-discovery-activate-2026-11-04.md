@@ -38,6 +38,6 @@ A separate read-only query at 22:27:36 UTC. That query sent no write.
 
 **Activation holds for the marker.** Readers and writers of the discovery ledger, decisions, catalog admission, status, scores, continuation, workflow record and lease use D1 while `mode` is `d1` and `cutover` is `open`. They do not fall back to R2.
 
-**Not done by this activation.** A GET of `/api/enrichment/pipeline/status` after the flip still reported `ledgerTotal` 0 on a Worker that loaded the whole D1 ledger only below 20,000 rows. That is a reader defect, not missing rows. Finds, Admin limbo and one natural D1 discovery writer were not exercised. There is no command that returns `d1` to `r2`.
+**Not done by this activation.** A GET of `/api/enrichment/pipeline/status` after the flip still reported `ledgerTotal` 0 on a Worker that loaded the whole D1 ledger only below 20,000 rows. That is a reader defect, not missing rows. Finds, Admin limb and one natural D1 discovery writer were not exercised. There is no command that returns `d1` to `r2`.
 
 **Limits.** Operator stdout and D1 inspect queries. No Time Travel restore. Bookmark prefixes stay truncated. Full etags and SHA-256 are not published here.
