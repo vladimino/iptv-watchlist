@@ -35,6 +35,7 @@ const healthy={integrations:{sources:ids.map(id=>source(id))},schedule:{epg:'202
 let v=view({index,state:healthy});
 assert.deepEqual([v.total,v.watched,v.rated,v.watchlist,v.missing],[ru(1234),ru(800),ru(700),ru(50),'3']);
 assert.equal(v.local,'99,8%','floored, never rounded up to 100%');assert.equal(v.window,'99,8%');
+assert.match(v.localNote,/^2.257 из 2.260$/);assert.equal(v.localMeter,2257/2260*100);
 assert.match(v.taste,/^Модель вкуса v7 · обновлена 5 нояб/);
 assert.deepEqual(v.cards.map(card=>card.name),['Прогнозы','Watchlist','Оценки','Программа','Находки','Каталог','Метаданные','Постеры']);
 assert.equal(v.line.text,'Всё работает');assert.equal(v.line.extra,'следующее: Watchlist · 15:00','the nearest planned start, Madrid time');
@@ -42,6 +43,7 @@ assert.equal(v.cards[3].next,'17:00');assert.equal(v.cards[0].next,null,'no inve
 // A known zero stays zero; an unknown or non-integer number is «нет данных», never 0 or 100%.
 v=view({index:{collection:{state:'ok',total:0,watched:0,rated:0,watchlist:0},coverage:{confirmedFilmsTotal:0,currentPredictionsTotal:0,windowFilmsTotal:0,windowCurrentPredictions:0}}});
 assert.deepEqual([v.total,v.watched,v.missing,v.local],['0','0','0','нет данных']);
+assert.deepEqual([v.localNote,v.localMeter,v.windowNote,v.windowMeter],['',null,'',null],'an unknown share has no count line and no bar');
 for(const broken of [{},{collection:{state:'unknown',total:5},coverage:{}},{collection:{state:'ok',total:'12',watched:1.5},coverage:{confirmedFilmsTotal:10,currentPredictionsTotal:Number.NaN}}]){
  v=view({index:broken});
  for(const key of ['total','watched','missing','local','window'])assert.equal(v[key],'нет данных',key);

@@ -3689,11 +3689,14 @@ function footerRemainder(key,facts,sources,level,now){
 function footerView(facts,now=Date.now()){
  const state=facts.state||null,index=facts.index||null,collection=index?.collection,coverage=index?.coverage||{},profile=state?.profile||index?.profile,known=collection?.state==='ok';
  const missing=footerInt(coverage.confirmedFilmsTotal)===null||footerInt(coverage.currentPredictionsTotal)===null?null:coverage.confirmedFilmsTotal-coverage.currentPredictionsTotal;
- const share=(current,total)=>footerInt(current)===null||footerInt(total)===null?'':` · ${current.toLocaleString('ru')} из ${total.toLocaleString('ru')}`;
+ // A share that is unknown has no bar and no «N из M» line: an empty bar would read as 0%.
+ const counted=(current,total)=>footerInt(current)!==null&&footerInt(total)!==null&&total>0;
+ const share=(current,total)=>counted(current,total)?`${current.toLocaleString('ru')} из ${total.toLocaleString('ru')}`:'';
+ const fill=(current,total)=>counted(current,total)?Math.min(100,current/total*100):null;
  const view={
   total:footerCount(known?collection.total:null),watched:footerCount(known?collection.watched:null),rated:footerCount(known?collection.rated:null),watchlist:footerCount(known?collection.watchlist:null),
-  missing:footerCount(missing),local:footerPercent(coverage.currentPredictionsTotal,coverage.confirmedFilmsTotal),localNote:`вся база${share(coverage.currentPredictionsTotal,coverage.confirmedFilmsTotal)}`,
-  window:footerPercent(coverage.windowCurrentPredictions,coverage.windowFilmsTotal),windowNote:`окно просмотра${share(coverage.windowCurrentPredictions,coverage.windowFilmsTotal)}`,
+  missing:footerCount(missing),local:footerPercent(coverage.currentPredictionsTotal,coverage.confirmedFilmsTotal),localNote:share(coverage.currentPredictionsTotal,coverage.confirmedFilmsTotal),localMeter:fill(coverage.currentPredictionsTotal,coverage.confirmedFilmsTotal),
+  window:footerPercent(coverage.windowCurrentPredictions,coverage.windowFilmsTotal),windowNote:share(coverage.windowCurrentPredictions,coverage.windowFilmsTotal),windowMeter:fill(coverage.windowCurrentPredictions,coverage.windowFilmsTotal),
   taste:profile?`Модель вкуса v${profile.version}${footerWhen(profile.updatedAt,now)?` · обновлена ${madridStamp(Date.parse(profile.updatedAt),{day:'numeric',month:'short'}).replace(/\./g,'')}`:''}`:'Модель вкуса: нет данных',
   cards:[],line:null,finds:[]};
  const sources=Object.fromEntries((state?.integrations?.sources||[]).map(source=>[source.id,source])),schedule=state?.schedule||{};
@@ -3747,7 +3750,9 @@ function renderFooterStatus(data){
  const parts=data.part?[data.part]:['state','index','recognition'];
  for(const part of parts)footerFacts[part]=data;
  const view=footerView(footerFacts);
- for(const key of FOOTER_VALUES){if(!parts.some(part=>FOOTER_PART_VALUES[part].includes(key)))continue;const node=$('#footer-'+key);if(node)node.textContent=view[key];}
+ for(const key of FOOTER_VALUES){if(!parts.some(part=>FOOTER_PART_VALUES[part].includes(key)))continue;const node=$('#footer-'+key);if(!node)continue;
+  if(key==='taste')node.innerHTML=footerEscape(view.taste).replace(/ (v\d+)/,' <strong>$1</strong>');else node.textContent=view[key];}
+ if(parts.includes('index'))for(const key of ['localMeter','windowMeter']){const meter=$('#footer-'+key);if(meter){meter.hidden=view[key]===null;meter.style?.setProperty?.('--fill',`${view[key]??0}%`);}}
  // The health line and the cards belong to `state`: another part may add a queue number but never restores health after a failed read.
  if(footerFacts.state&&!footerHealthLost){
   if(view.line)paintFooterLine(view.line.level,view.line.text,view.line.extra);else paintFooterLine('warn','статус недоступен');
@@ -3762,7 +3767,7 @@ function renderFooterStatus(data){
 let footerHealthLost=false;
 function markFooterStale(){const stale=$('#status-stale-note');if(stale){stale.hidden=false;stale.textContent=footerReadAt?`Не удалось обновить. Показаны данные от ${madridStamp(footerReadAt)}.`:'Не удалось обновить.';}}
 function markFooterUnreadable(){footerHealthLost=true;markFooterStale();paintFooterLine('warn','статус недоступен');const cards=$('#footer-cards');if(cards)cards.innerHTML='';}
-function markFooterUnavailable(parts=FOOTER_READ_PARTS){for(const key of new Set(parts.flatMap(part=>FOOTER_PART_VALUES[part]))){const node=$('#footer-'+key);if(node)node.textContent='статус недоступен';}if(parts.includes('state'))paintFooterLine('warn','статус недоступен');}
+function markFooterUnavailable(parts=FOOTER_READ_PARTS){for(const key of new Set(parts.flatMap(part=>FOOTER_PART_VALUES[part]))){const node=$('#footer-'+key);if(node)node.textContent=key.endsWith('Note')?'':'статус недоступен';}if(parts.includes('state'))paintFooterLine('warn','статус недоступен');}
 // AIR-519. The kind of the last failed read stays on the stale note as `data-failure` (http_<status>, timeout, network, bad_json, render) and is removed
 // by the next good read; nothing new is shown. A read that has not answered in FOOTER_READ_TIMEOUT_MS is aborted, so one hung request cannot stop the polling.
 const FOOTER_READ_TIMEOUT_MS=45000;
