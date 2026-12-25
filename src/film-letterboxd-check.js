@@ -50,11 +50,12 @@ function subjectOf(rows){
 // The code this Film's card gave away and has not taken back.
 const MOVED_SQL="SELECT film_id,value,trusted,conflicting,provenance_json FROM film_external_id WHERE scheme='letterboxd' AND trusted=1 AND conflicting=0 AND json_extract(provenance_json,'$.source')=? AND json_extract(provenance_json,'$.recheck.from')=? ORDER BY json_extract(provenance_json,'$.recheck.at') DESC LIMIT 1";
 
-async function filmLabel(env,db,filmId){
+// `named` is the year the Letterboxd page named: it stands in for a Film admitted a moment ago, which has no metadata yet. Two Films can share a title.
+async function filmLabel(env,db,filmId,named=null){
  const row=await one(db,'SELECT original_title,(SELECT year FROM film_metadata WHERE film_id=film.id) AS year FROM film WHERE id=?',[filmId]);
  let title=null;
  try{title=(await displayTitles(env,[filmId])).titles.get(filmId)?.value??null;}catch{/* the original title is shown when the title read cannot answer */}
- return {filmId,title:title||row?.original_title||'без названия',year:row?.year??null};
+ return {filmId,title:title||row?.original_title||'без названия',year:row?.year??named};
 }
 // The read of the card. No write, no upstream call.
 export async function readLetterboxdCheck(env,filmId){
@@ -63,7 +64,7 @@ export async function readLetterboxdCheck(env,filmId){
  const moved=await one(db,MOVED_SQL,[RECHECK_SOURCE,filmId]);
  if(moved){
   const recheck=parse(moved.provenance_json)?.recheck;
-  return {state:'moved',lid:String(moved.value),to:await filmLabel(env,db,moved.film_id),moved:recheck?.marks??null};
+  return {state:'moved',lid:String(moved.value),to:await filmLabel(env,db,moved.film_id,recheck?.year??null),moved:recheck?.marks??null};
  }
  const subject=subjectOf(await claimsOf(db,filmId));
  return subject?{state:'available',lid:subject.lid}:{state:'none'};
@@ -253,7 +254,7 @@ export async function checkLetterboxdFilm(env,filmId,{fetchImpl,tools,now=()=>ne
  const reassignmentId=LEDGER_PREFIX+subject.lid+':'+at;
  const previous={trusted:Number(subject.claim.trusted),conflicting:Number(subject.claim.conflicting),provenance:subject.claim.provenance_json??null};
  await move(env,{from:filmId,to,lid:subject.lid,claim:subject.claim,reassignmentId,at,
-  provenance:moved=>JSON.stringify({source:RECHECK_SOURCE,adr:300,tmdb,proofDigest:verdict.proofDigest,recheck:{from:filmId,at,reassignmentId,marks:moved,previous}})});
+  provenance:moved=>JSON.stringify({source:RECHECK_SOURCE,adr:300,tmdb,proofDigest:verdict.proofDigest,recheck:{from:filmId,year:verdict.year??null,at,reassignmentId,marks:moved,previous}})});
  return {result:'fixed',...await readLetterboxdCheck(env,filmId)};
 }
 

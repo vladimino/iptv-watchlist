@@ -142,6 +142,7 @@ const later = () => ({...options, now: () => '2026-12-25T11:00:00.000Z'});
   assert.equal(out.result, 'fixed', JSON.stringify(out));
   assert.equal(w.rows(`SELECT film_id FROM film_external_id WHERE scheme='tmdb' AND value='300'`)[0].film_id, out.to.filmId);
   assert.equal(w.state().claims[0].film_id, out.to.filmId);
+  assert.equal(out.to.year, 2010, 'a Film without metadata yet is named with the year of the page');
 }
 {
   const w = world(filmSql('film:b', 200) + `INSERT INTO film_external_id VALUES ('film:b','letterboxd','zzzz',1,0,NULL);`); page('abcd', 200);
