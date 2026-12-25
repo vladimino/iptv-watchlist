@@ -29,7 +29,6 @@ const VIEWS=[
  [{view:'group_receipt',groupKey:'nothing'},'/api/admin/discovery-recovery/group-receipt?groupKey=nothing'],
  [{view:'prediction_recovery',id:'w1'},'/api/admin/prediction-recovery?film=w1'],
  [{view:'prediction_recovery_cohort',id:'pr_000000000000000000000000'},'/api/admin/prediction-recovery-intent/cohort?id=pr_000000000000000000000000'],
- [{view:'posters'},'/api/admin/posters'],
  [{view:'channels',q:'sport',queue:'unclassified',limit:5},'/api/admin/channels?q=sport&queue=unclassified&limit=5'],
 ];
 
@@ -61,13 +60,19 @@ for(const build of worlds){
 }
 
 const scenario=await buildScenario('d1');
+// `posters` has no Admin page or HTTP route: the handler is reached only here. Its answers are proven in tests/admin-posters-api.mjs.
+for(const build of worlds){
+ const world=await build(),{body}=await call(world,'admin_inventory',{view:'posters'}),answer=body.result?.structuredContent;
+ assert.ok(answer&&(answer.httpStatus===200&&answer.schemaVersion===2||answer.httpStatus===503),'posters @ '+world.name+': '+JSON.stringify(body));
+}
+assert.equal((await probe.run(scenario,['/api/admin/posters'])).status,404);
 const listed=await probe.run(scenario,null,{env:access,mcp:{path:'/mcp/site',method:'tools/list'}});
 const tools=JSON.parse(listed.body).result.tools.filter(tool=>tool.name.startsWith('admin_'));
 assert.ok(tools.some(tool=>tool.name==='admin_inventory')&&tools.some(tool=>tool.name==='admin_settings'));
 for(const tool of tools.filter(tool=>['admin_inventory','admin_settings'].includes(tool.name))){
  assert.equal(tool.annotations.readOnlyHint,true);assert.equal(tool.inputSchema.additionalProperties,false);
 }
-assert.deepEqual([...tools.find(tool=>tool.name==='admin_inventory').inputSchema.properties.view.enum].sort(),[...new Set(VIEWS.map(([args])=>args.view))].sort(),'every view is tested');
+assert.deepEqual([...tools.find(tool=>tool.name==='admin_inventory').inputSchema.properties.view.enum].sort(),[...new Set([...VIEWS.map(([args])=>args.view),'posters'])].sort(),'every view is tested');
 
 const refused=async(name,args,pattern)=>{const {body}=await call(scenario,name,args);assert.equal(body.result?.isError,true,JSON.stringify(body));assert.match(body.result.content[0].text,pattern);};
 await refused('admin_inventory',{},/"view" must be one of/);

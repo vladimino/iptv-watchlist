@@ -11,7 +11,6 @@ import {MemoryBucket} from './memory-bucket.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {scoped,scopedImports} from '../scripts/bundle-scope.mjs';
-import {runPosterSweep} from '../src/admin/posters-run.js';
 import {migratedCopyOf} from './schema-template.mjs';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-poster-d1-'));
@@ -203,7 +202,7 @@ const withLease=async(db,body)=>{
  }
  db.sql("UPDATE discovery_authority SET mode='d1', cutover='open' WHERE id=1");
 
- // 5. A D1 batch that fails after the dry run, TMDB and the lease is an uncertain write: 503 `writeUncertain`, no remembered answer saved, and the admin runner stops without a retry.
+ // 5. A D1 batch that fails after the dry run, TMDB and the lease is an uncertain write: 503 `writeUncertain`, no remembered answer saved.
  db.sql("UPDATE discovery_admission SET payload_json=json_set(payload_json,'$.poster',NULL) WHERE film_id='tmdb_1'");
  let armed=true;
  const flaky={prepare:sql=>db.prepare(sql),batch:async statements=>{if(armed&&statements.some(item=>String(item.text).includes("json_set(payload_json,'$.poster'")&&String(item.text).startsWith('UPDATE discovery_admission')))throw new Error('D1_ERROR: connection lost');return db.batch(statements);}};
@@ -211,8 +210,6 @@ const withLease=async(db,body)=>{
  const failed=await post({dryRun:false,limit:10},{DB:flaky});
  assert.equal(failed.status,503,JSON.stringify(failed.body));assert.equal(failed.body.writeUncertain,true);assert.ok(Array.isArray(failed.body.retryable)&&failed.body.retryable.includes('tmdb_1'));
  assert.ok(!r2Writes.includes('epg/catalog-poster-negatives.json'),'nothing remembered after an uncertain write');
- const receipt=await runPosterSweep({confirmation:{programmeRunId:RUN,limit:10,calls:5,cursor:null},now:Date.now,call:async body=>{const response=await post(body,{DB:flaky});return {ok:response.status===200,status:response.status,body:response.body};}});
- assert.equal(receipt.stop,'write_uncertain');assert.equal(receipt.calls.length,1,'no blind retry');
  armed=false;
 }
 console.log('catalog-posters-d1: ok');

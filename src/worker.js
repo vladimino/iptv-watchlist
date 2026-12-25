@@ -3969,7 +3969,6 @@ async function routeRequest(request,env,execution){
   if(url.pathname==='/api/admin/background')return await adminBackgroundRoute(request,env,url); // AIR-1157 (ADR 0303): pause of background processes
   if(url.pathname==='/api/admin/settings')return await adminSettingsRoute(request,env,url); // AIR-605: the effective state of the Catalog Enrichment Producer (a pure read)
   if(url.pathname==='/api/admin/settings/catalog-enrichment')return await adminSettingsRoute(request,env,url); // AIR-605: its owner control (pause, resume, retry), POST only
-  if(url.pathname==='/api/admin/posters')return await adminPostersRoute(request,env);
   if(url.pathname==='/api/admin/prediction-recovery')return await adminPredictionRecoveryRoute(request,env,url);
   if(url.pathname.startsWith('/api/admin/prediction-recovery-intent/'))return await adminPredictionRecoveryIntentRoute(request,env,url);
   if(url.pathname.startsWith('/api/admin/letterboxd-archive/'))return await adminLetterboxdArchiveRoute(request,env,url);
