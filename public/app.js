@@ -190,7 +190,8 @@ function currentPathname(){return new URL(window.location.href).pathname.replace
 function onHomeScreen(){return currentPathname()==='/'&&!eventsRequested()&&!filmIdFromLocation();}
 function homeTarget(){const here=new URL(window.location.href);return onHomeScreen()?ReturnHome.ofHomeLocation(here):ReturnHome.fromSearch(here.search);}
 function refreshReturnLinks(){ReturnHome.decorate(document,homeTarget());}
-function syncReturnLink(){const link=$('#return-home');if(link)link.hidden=!(filmScreen||eventsScreen||personScreen);refreshReturnLinks();markNav();}
+// A Person page has its own one way back, «К списку»; the navigation keeps the home and the programme.
+function syncReturnLink(){const link=$('#return-home');if(link)link.hidden=!(filmScreen||eventsScreen||personScreen&&personScreen.kind!=='person');refreshReturnLinks();markNav();}
 // ADR 0284: the «Программа» screen (/guide) is its own module, GuidePage (guide-page.js); this file routes to it and draws one of its cards.
 let guideScreen=false;
 function guideRequested(){return currentPathname()==='/guide';}
@@ -303,7 +304,7 @@ function applyPersonScreen(route,navigation){
  if(previous)personScreenModule(previous)?.hide?.();
  else movieScrollY=window.scrollY||0;
  personScreen=route||null;
- // The phone drawer opened on «Люди» must not stay over a Person page, which has no button to close it.
+ // The phone drawer opened on «Люди» starts closed on a Person page.
  if(personScreen?.kind==='person'){const toggle=$('#filter-toggle'),filters=$('#filters');toggle?.setAttribute?.('aria-expanded','false');if(filters?.dataset)filters.dataset.open='false';}
  if(typeof runDeferredLoadsOnLeaving==='function')runDeferredLoadsOnLeaving();
  for(const [kind,name] of [['people','people-screen'],['person','person-screen']]){
@@ -319,7 +320,7 @@ function applyPersonScreen(route,navigation){
  personScreenModule(personScreen)?.show?.($(personScreen.kind==='people'?'#people-screen':'#person-screen'),{
   navigation,url:new URL(window.location.href),segment:personScreen.segment,personId:personScreen.personId,
   replace(href){window.history.replaceState(window.history.state,'',ReturnHome.keep(href,new URL(window.location.href).search));refreshReturnLinks();},
-  filters:$('[data-people-filters]'),summary:$('[data-people-filter-summary]'),
+  filters:$(personScreen.kind==='people'?'[data-people-filters]':'[data-person-filters]'),summary:$(personScreen.kind==='people'?'[data-people-filter-summary]':'[data-person-filter-summary]'),
   open:openPersonRoute,openFilm
  });
 }
@@ -361,7 +362,7 @@ function redirectCatalogLink(){
  const next=typeof CatalogSearch==='undefined'?null:CatalogSearch.legacyFilmsHref(window.location.href);
  if(next)window.history.replaceState(window.history.state,'',next);
 }
-function openPersonRoute(href){
+function openPersonRoute(href,navigation='push'){
  const route=personRouteFromLocation(href);
  if(!route)return;
  const fromHome=fromStartScreen(),target=originTarget();
@@ -372,7 +373,7 @@ function openPersonRoute(href){
  if(filmScreen)applyFilmScreen(null);
  if(eventsScreen)applyEventsScreen(false);
  applyGuideScreen(false);
- applyPersonScreen(route,'push');
+ applyPersonScreen(route,navigation);
 }
 function filmHref(id){return '/film/'+encodeURIComponent(String(id));}
 // AIR-387. One permanent URL per film: `/film/tmdb_<n>` for a TMDB movie, with the Letterboxd id kept as an alias that opens the same page.
@@ -3190,7 +3191,7 @@ function addChannelFilter(name){
 }
 function onMovieClick(event){
  const personLink=event.target.closest?.('a[data-person-link]');
- if(personLink){if(!plainFilmActivation(event))return;event.preventDefault?.();openPersonRoute(personLink.getAttribute('href'));return;}
+ if(personLink){if(!plainFilmActivation(event))return;event.preventDefault?.();openPersonRoute(personLink.getAttribute('href'),personLink.hasAttribute?.('data-person-back')?'back':'push');return;}
  const filmChannel=event.target.closest?.('a[data-film-channel]');
  if(filmChannel){if(!plainFilmActivation(event))return;event.preventDefault?.();openGuide(filmChannel.dataset.filmChannel);return;}
  const channel=event.target.closest?.('[data-channel]');

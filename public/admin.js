@@ -188,7 +188,13 @@ function adminFilmCredits(credits) {
   if (credits.state !== 'resolved' || !Array.isArray(credits.people)) return '<p class="pl-note">Режиссёр и актёры не прочитаны.</p>';
   const personName = person => [person?.name?.value ?? person?.name, person?.originalName, person?.original].find(value => typeof value === 'string' && value.trim());
   const rows = ['director', 'actor'].map(role => {
-    const names = credits.people.filter(person => person?.role === role).map(personName).filter(Boolean).map(name => adminEscape(name.trim()));
+    const names = credits.people.filter(person => person?.role === role).map(person => {
+      const name = personName(person);
+      if (!name) return '';
+      const text = adminEscape(name.trim());
+      // Only a canonical Person id makes a link; a name is never matched to an identity.
+      return typeof person.personId === 'string' && person.personId ? `<a href="/person/${adminEscape(encodeURIComponent(person.personId))}">${text}</a>` : text;
+    }).filter(Boolean);
     if (!names.length) return '';
     const label = role === 'actor' ? 'В ролях' : (names.length > 1 ? 'Режиссёры' : 'Режиссёр');
     const rest = role === 'actor' && names.length > ADMIN_CAST_SHOWN ? ` и ещё ${names.length - ADMIN_CAST_SHOWN}` : '';

@@ -59,19 +59,19 @@ function adminPersonOwnerMount(host, person, deps) {
     if (!paint() && deps.lost) deps.lost(state.phase === 'unknown' ? ADMIN_OWNER_UNKNOWN_TEXT : adminOwnerRefusalText(outcome.code));
   }
   const onClick = async event => {
-    const chip = event.target && event.target.closest ? event.target.closest('[data-owner-variant]') : null;
-    if (chip && chip.getAttribute('data-owner-variant') !== null) {
+    const target = event.target && event.target.closest ? event.target.closest('[data-owner-act]') : null;
+    const act = target && target.getAttribute('data-owner-act');
+    if (!act) {
       // A variant only fills the field: «Сохранить» makes it the name.
-      const field = host.querySelector('[data-owner-value]');
+      const chip = event.target && event.target.closest ? event.target.closest('[data-owner-variant]') : null;
+      const value = chip && chip.getAttribute('data-owner-variant');
+      const field = value && host.querySelector('[data-owner-value]');
       if (!field || state.phase === 'busy') return;
-      field.value = chip.getAttribute('data-owner-variant');
-      state.draft = {value: field.value};
+      field.value = value;
+      state.draft = {value};
       if (field.focus && !(deps.narrow && deps.narrow())) field.focus();
       return;
     }
-    const target = event.target && event.target.closest ? event.target.closest('[data-owner-act]') : null;
-    if (!target) return;
-    const act = target.getAttribute('data-owner-act');
     if (act === 'save') return save();
     if (act === 'reload' && deps.reload) await deps.reload();
   };

@@ -29,6 +29,7 @@ a.notify-title:hover{color:var(--lime)}
 .notify-note,.notify-meta{font-size:12px}
 .notify-reason{font-size:13px;color:#d5dcd2}
 .notify-reason em{font-style:normal;font-size:12px;color:var(--blue)}
+.notify-person{color:inherit;text-underline-offset:2px}.notify-person:hover{color:var(--lime)}
 .notify-mark{flex:none;min-width:40px;min-height:40px;padding:0 10px;border:1px solid var(--line);border-radius:8px;background:none;color:var(--muted);font-size:13px}
 .notify-mark:hover{color:var(--lime);border-color:#465044}
 .notify-mark[aria-busy=true]{opacity:.5}

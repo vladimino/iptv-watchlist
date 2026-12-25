@@ -33,6 +33,7 @@ assert.match(shown, /2005<span aria-hidden="true">·<\/span><a href="https:\/\/w
 assert.match(shown, /<img src="https:\/\/image\.tmdb\.org\/t\/p\/w500\/x\.jpg"/);
 assert.match(shown, /Другие названия: <span>Четыре брата<\/span>/);
 assert.match(shown, /Режиссёр<\/dt><dd>Джон Синглтон</);
+assert.match(card({sections: {metadata: identity.sections.metadata, credits: {state: 'resolved', people: [{role: 'director', name: 'Джон', personId: 'person:director/j s'}]}}}), /<dd><a href="\/person\/person%3Adirector%2Fj%20s">Джон<\/a><\/dd>/, 'a canonical Person id makes a link');
 assert.match(shown, /В ролях<\/dt><dd>Actor 1, [^<]*Actor 6 и ещё 2</);
 assert.match(shown, /Здесь название изменить нельзя/);
 assert.doesNotMatch(shown, /Показ|оценк|прогноз|letterboxd|Programme spelling|<button|<input/i);

@@ -11,7 +11,15 @@ const Screen=new Function(filtersUi+'\n'+card+'\n'+source+'\nreturn PersonCatalo
 // The sidebar is the static markup of index.html.
 const sidebar=index.slice(index.indexOf('<section class="people-filters"'),index.indexOf('<section class="events-types" id="events-types"'));
 const tick=async()=>{for(let i=0;i<4;i++)await new Promise(resolve=>setImmediate(resolve));};
-assert.doesNotMatch(source,/localStorage|sessionStorage|setInterval|XMLHttpRequest/,'no storage and no polling');
+assert.doesNotMatch(source,/sessionStorage|setInterval|XMLHttpRequest/,'no polling');
+// «К списку» of a Person page: only the address of the list last shown is stored.
+{
+ const store=new Map(),owner={localStorage:{getItem:key=>store.get(key)??null,setItem:(key,value)=>store.set(key,value)}};
+ assert.equal(Screen.lastHref(owner),'/people');
+ store.set('people.last','q=%D0%B0&role=actor&watched=1');
+ assert.equal(Screen.lastHref(owner),'/people?q=%D0%B0&role=actor&watched=1');
+ assert.equal(Screen.lastHref({get localStorage(){throw new Error('blocked');}}),'/people');
+}
 
 // ---- 1. pure contract ----------------------------------------------------------------------------------------------------------
 const url=search=>Screen.pageHref(Screen.parse(search));
