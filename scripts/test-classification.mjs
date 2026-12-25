@@ -3739,6 +3739,9 @@ export const FILES={
  "published-epg-production.mjs": {
   "suite": "core"
  },
+ "published-epg-stage-cleanup.mjs": {
+  "suite": "core"
+ },
  "published-epg-stage-live-claim.mjs": {
   "suite": "core",
   "note": "AIR-946 O4c. The unnumbered partial index preserves stage rows and the schema version, refuses a second apply and a missing table, and the 0080-shaped envelope on a throwaway copy refuses a wrong predecessor and a duplicate. The publication window is unchanged. No VM-step gate."
