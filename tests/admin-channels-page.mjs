@@ -190,6 +190,51 @@ assert.match(css, /\.ch-groups label\{grid-template-columns:minmax\(0,1fr\)\}/, 
  assert.equal(chip.attrs['aria-pressed'], 'false'); assert.doesNotMatch(chip.innerHTML, /✕/);
 }
 
+// A preview must not outlive the list it was made for: a channel classified elsewhere leaves the queue, and a reload that fails or is overtaken proves nothing.
+for (const scenario of ['pruned', 'failed', 'overtaken', 'same']) {
+ const posted = [], nodes = new Map();
+ let revision = 1, queue = ['b', 'c'], broken = false, hold = null;
+ const node = selector => {
+  if (!nodes.has(selector)) nodes.set(selector, {value: '', innerHTML: '', textContent: '', options: [], on: {}, addEventListener(type, fn) {this.on[type] = fn;}, setAttribute() {}, focus() {}});
+  return nodes.get(selector);
+ };
+ const fetch = async (url, init) => {
+  if (init.method === 'POST') {
+   posted.push([url.split('/').pop(), JSON.parse(init.body).channelIds]);
+   revision = 2;
+   if (scenario === 'pruned') queue = ['c'];
+   if (scenario === 'failed') broken = true;
+   return new Response(JSON.stringify({revision, preview: {selected: 2, writes: 2, changes: 2, pinned: 0}}));
+  }
+  if (broken) return new Response('<html>', {status: 503});
+  const answer = JSON.stringify({available: true, revision, channels: [], ids: queue, categories: [], totals: {channels: 3, unclassified: queue.length, unlisted: 0, byPolicy: {}}, page: {next: null}});
+  if (hold) await hold;
+  return new Response(answer);
+ };
+ const window = {location: {href: 'https://admin.test/admin/channels?queue=unclassified', search: '?queue=unclassified'}};
+ const context = vm.createContext({document: {querySelector: node}, window, fetch, crypto, TextEncoder, URL, URLSearchParams, setTimeout, clearTimeout});
+ vm.runInContext(bundle, context);
+ const run = code => vm.runInContext(code, context);
+ const settle = () => new Promise(resolve => setTimeout(resolve, 10));
+ await settle();
+ node('#channels-all').on.change({target: {checked: true}});
+ let release;
+ if (scenario === 'overtaken') hold = new Promise(resolve => {release = resolve;});
+ const preview = run("channelsBulkPreview('discover')");
+ if (scenario === 'overtaken') { await settle(); hold = null; await run('channelsLoad({append: true})'); release(); }
+ await preview;
+ if (scenario === 'same') assert.deepEqual([...run('channelsState.bulk.channelIds')], ['b', 'c'], 'a new revision with the same selection keeps the preview');
+ else {
+  assert.equal(run('channelsState.bulk'), null, scenario + ': nothing left to apply');
+  assert.doesNotMatch(node('#channels-bulk').innerHTML, /data-bulk-apply/, scenario);
+  assert.match(node('#channels-message').textContent, /список изменился/, scenario);
+  await run('channelsBulkApply({})');
+  assert.deepEqual(posted.map(([path]) => path), ['bulk-preview'], scenario + ': no bulk write');
+ }
+ if (scenario === 'pruned') assert.deepEqual(run('[...channelsState.selected].join()'), 'c');
+ assert.equal(run('channelsState.busy'), false);
+}
+
 // The served page is the one built from these files.
 const WB=workerBundle();
 const served = fs.readFileSync(WB.index, 'utf8');

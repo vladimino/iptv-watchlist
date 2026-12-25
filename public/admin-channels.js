@@ -7,6 +7,7 @@ const CHANNELS_UNKNOWN = ['network', 'unreadable', 'readback_failed', 'storage_u
 const channelsUnknown = result => CHANNELS_UNKNOWN.includes(result.error) || (result.status >= 500 && result.error !== 'channel_authority_unavailable');
 const CHANNELS_NOT_SEEN = 'Ответа не было, и изменения в базе не видно.';
 const CHANNELS_STILL_UNKNOWN = 'Неизвестно, сохранилось ли. Обнови страницу, прежде чем повторять.';
+const CHANNELS_LIST_CHANGED = 'Пока ты смотрел, список изменился. Ничего не изменено: проверь выбор и нажми политику ещё раз.';
 const CHANNELS_ERROR_TEXT = {
   stale_revision: 'Пока ты смотрел, каналы изменились. Список обновлён, повтори.',
   channel_authority_unavailable: 'Каналы сейчас недоступны. Ничего не изменено.',
@@ -208,8 +209,16 @@ async function channelsBulkPreview(policy) {
     if (view !== channelsState.view) return;
     if (!result.ok) {channelsMessage(result.error === 'network' ? 'Нет ответа сервера. Ничего не изменено.' : channelsErrorText(result), true); return;}
     channelsMessage('', false);
-    if (result.body.revision !== channelsState.data.revision) await channelsLoad({keep: channelsState.items.length});
+    let loaded = true;
+    if (result.body.revision !== channelsState.data.revision) loaded = await channelsLoad({keep: channelsState.items.length});
     if (view !== channelsState.view) return;
+    // A preview speaks about exactly the selected channels. A reload may have pruned one (classified elsewhere), failed or been overtaken: keep nothing to apply.
+    if (!loaded || channelIds.length !== channelsState.selected.size || !channelIds.every(id => channelsState.selected.has(id))) {
+      channelsState.bulk = null;
+      channelsRenderSelection();
+      channelsMessage(CHANNELS_LIST_CHANGED, true);
+      return;
+    }
     channelsState.bulk = {channelIds, policy: policy || null, revision: result.body.revision, preview: result.body.preview, requestId: channelsRequestId()};
     channelsRenderSelection();
   } finally {
