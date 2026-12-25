@@ -4198,6 +4198,8 @@ async function routeRequest(request,env,execution){
   // AIR-997 (ADR 0271): the user catalog of Persons, `person-catalog/1`. A read route that writes nothing (ADR 0107); while the Person index is unbuilt it answers the typed 503.
   if(url.pathname==='/api/catalog/persons'&&(request.method==='GET'||request.method==='HEAD')){
    const answered=await PersonCatalogReader.personCatalogResponse(env,Object.fromEntries(url.searchParams.entries()));
+   // AIR-993: a refusal leaves its typed reason in the log; no query text or id.
+   if(answered.http>=500)console.log(JSON.stringify({event:'person_catalog_unavailable',code:answered.body?.error?.code??null,reason:answered.body?.error?.reason??null,filters:['watched','watchlist','programme','archive','soon','subscribed'].filter(key=>url.searchParams.get(key)==='1')}));
    if(request.method==='HEAD')return new Response(null,{status:answered.http,headers:{'Cache-Control':'no-store'}});
    return json(answered.body,answered.http);
   }
