@@ -99,8 +99,12 @@ div.guide-skeleton{border:1px solid var(--line);border-radius:10px}
 .guide-star{width:44px;height:44px}
 .guide-main{padding-top:0}
 .movie-card.guide-card{grid-template-columns:52px minmax(0,1fr);gap:6px 10px;padding:9px}
- .guide-card>.soon-badge{right:-6px}
- .guide-card:has(>.soon-badge) .guide-actions{margin-right:14px}
+ /* AIR-1139: on a phone the hourglass sits in the time row, left of the eye; neither touches the other or the rating badge. */
+ .guide-card>.soon-badge{top:12px;right:9px}
+ .guide-card:has(.started-action)>.soon-badge{right:53px}
+ .guide-card:has(>.soon-badge) .guide-when{padding-right:32px}
+ .guide-card .guide-when:has(.started-action){padding-right:46px}
+ .guide-card:has(>.soon-badge) .guide-when:has(.started-action){padding-right:76px}
  .guide-mine{width:56px;margin-left:8px}
  .guide-mine .person-film-badge{min-height:52px;border-radius:10px}
  .guide-mine .person-film-badge b{font-size:19px}
@@ -108,13 +112,13 @@ div.guide-skeleton{border:1px solid var(--line);border-radius:10px}
  .guide-forecast{min-height:52px;border-radius:10px}
  .guide-forecast b{font-size:18px}
  .guide-forecast span{font-size:8px}
-.guide-when{grid-column:1/-1;display:flex;align-items:center;gap:4px 10px;flex-wrap:wrap}
+.guide-when{grid-column:1/-1;display:flex;align-items:center;align-content:center;gap:2px 10px;flex-wrap:wrap;min-height:32px}
 .guide-time{font-size:16px}
-.guide-status{margin:0}
-.guide-progress{order:9;width:calc(100% - 104px);margin:0}
+.guide-status{flex:1;min-width:0;margin:0;line-height:1.2}
+.guide-progress{order:9;width:100%;margin:0}
 .guide-card .poster{grid-column:1;width:52px;height:78px}
 .guide-body{grid-column:2}
-.guide-actions{margin:-8px -4px -4px auto}
+.guide-actions{position:absolute;top:3px;right:5px;margin:0}
 .guide-card .started-button{width:44px;height:44px;min-height:44px}
 .guide-expand{min-height:44px;min-width:44px;text-align:left}
 .movie-card.guide-skeleton{min-height:110px}
