@@ -784,6 +784,16 @@ assert.equal(Run.retryAtOf({failedAtMs:1000,attempts:9}),1000+6*3600000);
   assert.equal(shared.manifest.selection.outcome,'filled');
   assert.equal(shared.manifest.selection.unclassifiedTail,true,'a filled manifest reports its unscanned tail instead of claiming it is empty');
  }
+ // the real planner with a Film of unknown eligibility: the ready Films run, the unknown one is left out and reported; the ending is never `exhausted`
+ {
+  const partial=Sel.createSelectionPlanner(w.db,{providers:{admission:{sql:"SELECT film_id,discovered_ms,CASE WHEN film_id='film:1' THEN NULL ELSE eligible END AS eligible,CASE WHEN film_id='film:1' THEN 1 ELSE 0 END AS eligibility_unknown,model_input_ready,input_available_ms FROM fx_admission"}},verdictOf:async facts=>new Map(facts.map(f=>[f.filmId,{verdict:'stale',migration:false}])),now:()=>w.time});
+  const out=await w.build({planner:partial,compat}).start({runId:'dry6',size:10,context:CONTEXT3,profile:PROFILE,dryRun:true});
+  assert.equal(out.ok,true,JSON.stringify(out));
+  assert.equal(out.manifest.selection.outcome,'unknown');
+  assert.deepEqual(out.manifest.selection.unknownEligibility,['film:1']);
+  assert.ok(out.manifest.selectedIds.length&&!out.manifest.selectedIds.includes('film:1'));
+  assert.equal(out.manifest.drained,false);
+ }
  // the real planner ending `unknown` (the rule cannot classify a Film): no manifest, nothing written
  {
   const unknownPlanner=Sel.createSelectionPlanner(w.db,{providers:{admission:{sql:'SELECT film_id,discovered_ms,eligible,model_input_ready,input_available_ms FROM fx_admission'}},verdictOf:async facts=>new Map(facts.map(f=>[f.filmId,{verdict:'unknown'}])),now:()=>w.time});

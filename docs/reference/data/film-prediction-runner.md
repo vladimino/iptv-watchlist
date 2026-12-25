@@ -76,4 +76,5 @@ The check sits at the entry boundary, before any write: `complete` and successor
 - Observation tokens name the authority each selection relation is read from, not its data revision; per-Film input, pointer and basis are re-pinned at commit.
 - The canonical material-change fact compares stored year, runtime, synopsis and genres digests; credits and original title are not compared.
 - A planner verdict of a Film that has no present prediction is `stale` and never a migration.
-- A Film with unknown eligibility ahead in the ranking makes the selection `unknown`, and the start refuses `selection_unknown`.
+- A Film with unknown eligibility (no metadata, or a content policy the stored text cannot decide) is never selected and never blocks a start. When the ready Films do not fill the batch, the selection ends `unknown` (not `exhausted`) and the start still runs them, listing those Films in `unknownEligibility` (at most `size` of them).
+- Any other `unknown` selection ending (a failed read, a Film the planner cannot classify) makes the start refuse `selection_unknown`.
