@@ -16,7 +16,8 @@ import {scopeOn as personScopeOn,consumeSignals as consumePersonSignals,consumeS
 import {readAiCursor,writeAiCursor,AI_REST_MS,mootSignals as mootPersonSignals,rearmRechecks as rearmPersonRechecks,nextWake as nextPersonWake,hasRunnable as hasPersonRunnable,metrics as personMetrics,claimMetrics as claimPersonMetrics} from './person-enrichment-store.js';
 import {nextLane,pickInLane} from './person-enrichment-plan.js';
 import {priorityWork as priorityPersonWork} from './person-enrichment-priority.js';
-import {initPersonTick,tallyPersonUnit,tallyPersonAi} from './person-enrichment-counters.js';
+import {initPersonTick,tallyPersonUnit,tallyPersonAi,tallyNameCheck} from './person-enrichment-counters.js';
+import {runNameCheck} from './person-name-check.js';
 import {addCounts as addProvenance,emptyCounts as emptyProvenanceCounts} from './film-metadata-provenance.js';
 import {filmFailure,logFilmFailure} from './catalog-enrichment-producer.js';
 
@@ -663,7 +664,7 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
  }catch{/* a repair wake never blocks the run */}
  let result;
  // Films this run processed without any progress (blocked, waiting, nothing due): not picked again in this run, so a deferred or blocked Film can never keep a run spinning.
- const personSkip=new Set();let aiCursor=null,aiSettled=false,receiptsSettled=false,personDown=false,personMeasured=false;
+ const personSkip=new Set();let aiCursor=null,aiSettled=false,receiptsSettled=false,personDown=false,personMeasured=false,namesChecked=false;
  // measured tokens and cost of a model batch are summed as they are; an unknown usage is counted as unknown, never as zero (ADR 0236: measured/unknown token and cost contract)
  // AIR-1003: `personAiWrittenByAttempt` {"1".."5": committed answers} appears only once one was written
  const addPersonAi=ran=>{
@@ -841,6 +842,8 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
      if(room()){const rearmed=await rearmPersonRechecks(env,{generation,leaseId,now:clock()});counts.personRearmed+=rearmed;consumed+=rearmed;}
      // coverage, retries and backlog of the Person state by the existing `metrics` read. It scans the whole state table, so it runs at most about once an hour across instances (`claimMetrics`). A tick without the keys was not measured: never 0.
      if(!personMeasured&&room()){personMeasured=true;try{if(await claimPersonMetrics(env,{now:clock()})){const m=await personMetrics(env);counts.personBacklog=m.backlog;counts.personComplete=m.complete;counts.personTotal=m.total;counts.personRetries=m.rows.reduce((sum,row)=>sum+row.retries,0);counts.personPortraitPresent=m.portrait?.present??0;counts.personPortraitAbsent=m.portrait?.absent??0;counts.personPortraitUnusable=m.portrait?.unusable??0;counts.personPortraitFailing=m.portrait?.failing??0;counts.personPortraitSourcesPresent=m.portraitSources?.present??0;counts.personPortraitSourcesAbsent=m.portraitSources?.absent??0;counts.personPortraitSourcesUnusable=m.portraitSources?.unusable??0;}}catch{/* a failed measurement is simply not reported */}}
+     // ADR 0296: one bounded pass of the name check per run; off unless its switch is on. A failure is its own and stops nothing.
+     if(!namesChecked&&room()){namesChecked=true;try{const checked=await runNameCheck(env,{runner:personAi,generation,leaseId,now:clock()});tallyNameCheck(counts,checked);addPersonCost(checked.cost);}catch(error){counts.personErrors++;sparedErrors++;logPersonFailure('name_check',error);}}
      personStage='select';
      if(aiOn()&&!aiCursor)aiCursor=await readAiCursor(env);
      personPicks=await peekPersonDue(env,{now:clock(),skip:personSkip,aiOn:aiOn()});

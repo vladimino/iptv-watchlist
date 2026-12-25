@@ -613,7 +613,7 @@ const walk = async (env, input) => {
   const walkDir = dir => { for (const entry of fs.readdirSync(dir, {withFileTypes: true})) { const full = path.join(dir, entry.name); if (entry.isDirectory()) walkDir(full); else if (/\.(js|mjs)$/.test(entry.name) && !/canonical-person-reader\.js$|canonical-person-read-model\.js$|person-name-policy\.js$|^person-enrichment-[a-z]+\.js$/.test(entry.name) && /canonical-person-read(er|-model)|person-name-policy/.test(fs.readFileSync(full, 'utf8'))) importers.push(full); } };
   walkDir('src');
   // The shared credit selection derives its canonical names through the pure name policy. The catalog reader also imports S7 for the identity route.
-  const policyOnly = ['src/film-aggregate.js', 'src/prediction-model-input.js', 'src/person-search-index-writer.js', 'src/film-credits-reader.js'];
+  const policyOnly = ['src/person-name-check.js', 'src/film-aggregate.js', 'src/prediction-model-input.js', 'src/person-search-index-writer.js', 'src/film-credits-reader.js'];
   const importLines = file => fs.readFileSync(file, 'utf8').split('\n').filter(line => /^\s*import\s/.test(line)).join('\n');
   for (const file of policyOnly) assert.ok(!/canonical-person-reader/.test(importLines(file)), file + ' imports only the pure read model, not the reader');
   assert.match(importLines('src/canonical-catalog-reader.js'), /canonical-person-reader/, 'the catalog reader imports S7');
@@ -628,7 +628,7 @@ const walk = async (env, input) => {
   walkEnrichment('src');
   // the ONE Worker integration point is the Catalog Enrichment drain, which runs the Person lane only while the `person` scope row is on (default off; see tests/person-enrichment-lane.mjs)
   // AIR-980: the O5 dictionary-demotion operator that also imported person-enrichment-store is deleted; the drain is the only importer.
-  assert.deepEqual(enrichmentImporters.slice().sort(), ['src/catalog-enrichment-drain.js'].sort(), 'only the Catalog Enrichment drain imports the Person Enrichment modules');
+  assert.deepEqual(enrichmentImporters.slice().sort(), ['src/catalog-enrichment-drain.js', 'src/person-name-check.js'].sort(), 'only the Catalog Enrichment drain and the name check it runs (ADR 0296, off by default) import the Person Enrichment modules');
   // AIR-756: they are bundled as scopes in front of the drain, which is their only caller (the lane is a no-op while the `person` scope row is off)
   for (const name of ['store', 'producer', 'writer', 'lane', 'plan', 'sources', 'ai']) assert.ok(build.includes("'src/person-enrichment-" + name + ".js'"), 'the build scopes person-enrichment-' + name);
   assert.ok(build.indexOf("'src/person-enrichment-lane.js'") < build.indexOf("'src/catalog-enrichment-drain.js'"), 'the lane is scoped before the drain that calls it');
