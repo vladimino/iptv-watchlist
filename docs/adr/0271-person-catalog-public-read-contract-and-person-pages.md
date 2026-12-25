@@ -13,7 +13,7 @@
 **Amendment:** 2026-12-24, the Film page cast (section 5 and decision 4; see "Amendment 2026-12-24: Film page cast"). Status remains **Accepted**.  
 **Cast amendment approval source:** [PR comment](https://github.com/vladimino/iptv-watchlist/pull/2143#issuecomment-8034881746)  
 **Amendment:** 2026-12-25, filter lists, URL and API parameters and interface design moved out of this record at the owner's request (see "Amendment 2026-12-25"). Status remains **Accepted**.  
-**Amendment 2026-12-25 approval source:** [Approval source](TBD)  
+**Amendment 2026-12-25 approval source:** [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2222#issuecomment-8051571795)  
 **Related work:** [AIR-1001](https://trello.com/c/4kZccJ4o) (P1, this record); AIR-997 to AIR-1000 (P2 to P5); [AIR-982](https://trello.com/c/vgbkePXK) (shared index and reader). Builds on [ADR 0236](0236-canonical-person-lifecycle-and-person-enrichment.md), [ADR 0242](0242-native-person-key-is-role-neutral-identity.md), [ADR 0243](0243-canonical-film-search-and-read-contract.md) and [ADR 0270](0270-canonical-person-search-detail-and-owner-editor-in-admin.md)  
 **Supersedes:** None  
 **Superseded by:** None  
@@ -163,6 +163,6 @@ The default order is a contract of the [catalog API](../reference/api/catalog.md
 
 ## Amendment 2026-12-25: filter lists and interface design moved out
 
-**Status:** Accepted. **Date:** 2026-12-25. **Approval source:** [Approval source](TBD). **Work:** AIR-1137.
+**Status:** Accepted. **Date:** 2026-12-25. **Approval source:** [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2222#issuecomment-8051571795). **Work:** AIR-1137.
 
 At the owner's request this record keeps architecture only. The filter and sort lists and the URL and API parameters are maintained in the [catalog API](../reference/api/catalog.md#person-catalog-reads-accepted-target-air-1001) and [programme filters](../reference/domain/programme-filters.md); screen, navigation and card design in the catalog API screen sections and [UI and read models](../architecture/ui-and-read-models.md). Changing them needs no amendment here unless it changes a principle of this record. No earlier approval is withdrawn.
