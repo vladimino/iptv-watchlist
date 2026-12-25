@@ -95,7 +95,7 @@ const noR2Catalog=h=>{assert.deepEqual(h.r2Writes.filter(key=>key.includes('disc
  h.r2Writes.length=0;h.fetches.length=0;await h.fire('2026-11-16T03:24:00Z');assert.deepEqual(h.r2Writes,[]);assert.deepEqual(h.fetches,[]);
 }
 
-// 2. A zero-due week while Discovery HOLDS the lease: no lease write, no TMDB, no catalog write, one successful weekly report (two checkpoint CAS + one event put).
+// 2. A zero-due week while Discovery HOLDS the lease: no lease write, no TMDB, no catalog write, one successful weekly report (one checkpoint CAS and, AIR-1108, no Event).
 {
  const h=await harness({tmdb_2:film('tmdb_2',2,{poster:POSTER+'/kept.jpg'}),tmdb_3:film('tmdb_3',3)});
  // tmdb_3 has no poster and a held 90-day verdict: nothing is due.
@@ -109,9 +109,9 @@ const noR2Catalog=h=>{assert.deepEqual(h.r2Writes.filter(key=>key.includes('disc
  assert.deepEqual(h.fetches,[],'no TMDB call, and no TMDB credential was needed');
  noR2Catalog(h);
  const cp=await h.checkpoint();assert.equal(cp.status,'completed','busy Discovery does not defer an empty week');assert.equal(cp.retryAttempts,0);assert.equal(cp.summary.due,0);
- assert.equal(h.r2Writes.filter(key=>key===CP).length,2,'two checkpoint CAS');assert.equal(h.r2Writes.filter(key=>key.startsWith('events/items/')).length,1,'one event put');
+ assert.equal(h.r2Writes.filter(key=>key===CP).length,1,'one checkpoint CAS');assert.equal(h.r2Writes.filter(key=>key.startsWith('events/items/')).length,0,'no event put');assert.deepEqual(cp.outbox,[],'nothing owed');
  assert.equal(h.r2Writes.filter(key=>key===NEG).length,0,'no negative index write');
- const evs=await h.events();assert.equal(evs.length,1);assert.equal(evs[0].outcome,'completed');assert.equal(evs[0].due,0);
+ assert.equal((await h.events()).length,0);
 }
 
 // 3. Due work with a busy lease defers (nothing written, no TMDB), then resumes on the next daily firing once Discovery is free. An EPG-priority pause defers the same way.

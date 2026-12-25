@@ -1,13 +1,10 @@
-// The film-title form on /admin. A 503 readback_failed can follow a put that already landed, so the
-// page must not say the title is unchanged and must keep the requestId for a replay. A reread that
-// already shows the submitted title says it is stored.
+// The Film card of «Фильмы» and its list without a Russian title, driven through the real page script over a small DOM. A save never moves the caret or erases a draft; after it the next untitled Film opens
+// with the caret in the field only when the owner did nothing else. An unknown outcome keeps the same command. The last block keeps the programme Person name form.
 import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
 
-const page = fs.readFileSync('public/return-home.js', 'utf8') + '\n' + fs.readFileSync('public/admin.js', 'utf8').replace(/\nstartAdmin\(\);\s*$/, '\n');
-assert.match(page, /readback_failed/);
-assert.match(page, /adminFinishUnknownTitle/);
+const page = fs.readFileSync('public/return-home.js', 'utf8') + '\n' + fs.readFileSync('src/admin/client.js', 'utf8') + '\n' + fs.readFileSync('src/admin/film-title-client.js', 'utf8') + '\n' + fs.readFileSync('src/admin/film-letterboxd-check-client.js', 'utf8') + '\n' + fs.readFileSync('public/admin.js', 'utf8').replace(/\nstartAdmin\(\);\s*$/, '\n');
 
 function element(name) {
   const node = {
@@ -58,940 +55,484 @@ function field(name, attrs) {
   return node;
 }
 
-const detail = element('section');
-detail.attrs.id = 'admin-detail';
-function buildForm() {
-  const form = field('form', {'data-title-review': ''});
-  form.dataset.filmId = 'film:d5';
-  form.dataset.storedId = 'd5';
-  form.dataset.version = 'title-review:1:abc';
-  const radio = field('input', {name: 'title-review-choice', type: 'radio'});
-  radio.value = 'Из словаря';
-  radio.checked = true;
-  const manual = field('input', {'data-title-manual': '', name: 'manual'});
-  const basis = field('textarea', {name: 'basis'});
-  const add = field('button', {'data-title-add': '', 'data-title-effect': 'add_alias', type: 'submit'});
-  const promote = field('button', {'data-title-promote': '', 'data-title-effect': 'promote', type: 'submit'});
-  const result = field('p', {'data-title-result': ''});
-  const preview = field('p', {'data-title-preview': ''});
-  for (const child of [radio, manual, basis, preview, add, promote, result]) form.append(child);
-  detail.children = [form];
-  return {form, manual, basis, add, promote, result, radio};
+// Markup written by the page, parsed into nodes that keep their identity; attribute, id, class and tag selectors, space separated.
+function miniDom(tag, attrs = {}) {
+  const listeners = {};
+  const matches = (item, part) => part[0] === '[' ? part.slice(1, -1).split('=')[0] in item.attrs && (!part.includes('=') || item.attrs[part.slice(1, -1).split('=')[0]] === part.slice(part.indexOf('"') + 1, -2))
+    : part[0] === '#' ? item.attrs.id === part.slice(1) : part[0] === '.' ? String(item.attrs.class || '').split(' ').includes(part.slice(1)) : item.tag === part;
+  const dataset = new Proxy({}, {
+    get: (_, key) => node.attrs['data-' + key.replace(/[A-Z]/g, c => '-' + c.toLowerCase())],
+    set: (_, key, value) => { node.attrs['data-' + key.replace(/[A-Z]/g, c => '-' + c.toLowerCase())] = String(value); return true; },
+    deleteProperty: (_, key) => delete node.attrs['data-' + key.replace(/[A-Z]/g, c => '-' + c.toLowerCase())],
+  });
+  const node = {
+    tag, attrs, dataset, children: [], parent: null, value: attrs.value || '', disabled: false, hidden: 'hidden' in attrs, open: 'open' in attrs, listeners,
+    classList: {toggle(name, on) {const set = new Set(String(attrs.class || '').split(' ').filter(Boolean)); if (on) set.add(name); else set.delete(name); attrs.class = [...set].join(' ');}},
+    getAttribute: key => attrs[key] ?? null,
+    setAttribute(key, value) {attrs[key] = String(value);},
+    removeAttribute(key) {delete attrs[key];},
+    addEventListener(type, fn) {(listeners[type] ||= []).push(fn);},
+    fire(type, event = {}) {for (const fn of listeners[type] || []) fn({preventDefault() {}, target: node, ...event});},
+    focus() {document.activeElement = node;},
+    elements: () => node.children.filter(child => typeof child !== 'string'),
+    all: () => node.elements().flatMap(child => [child, ...child.all()]),
+    querySelectorAll(selector) {
+      const parts = selector.split(' ');
+      return node.all().filter(item => {
+        let at = item;
+        if (!matches(at, parts.at(-1))) return false;
+        for (let i = parts.length - 2; i >= 0; i--) {
+          do at = at.parent; while (at && !matches(at, parts[i]));
+          if (!at) return false;
+        }
+        return true;
+      });
+    },
+    querySelector: selector => node.querySelectorAll(selector)[0] || null,
+    remove() {node.parent.children.splice(node.parent.children.indexOf(node), 1);},
+    get innerHTML() {return node.children.map(child => typeof child === 'string' ? child : `<${child.tag}${Object.entries(child.attrs).map(([key, value]) => ` ${key}="${value}"`).join('')}>${child.innerHTML}${['img', 'input'].includes(child.tag) ? '' : `</${child.tag}>`}`).join('');},
+    set innerHTML(html) {
+      node.children = [];
+      let open = node;
+      for (const [token, close, name, rest] of String(html).matchAll(/<(\/?)([a-z0-9]+)([^>]*)>|[^<]+/g)) {
+        if (!name) open.children.push(token);
+        else if (close) open = open.parent;
+        else {
+          const child = miniDom(name, Object.fromEntries([...rest.matchAll(/([a-z0-9-]+)(?:="([^"]*)")?/g)].map(match => [match[1], match[2] || ''])));
+          child.parent = open;
+          open.children.push(child);
+          if (name !== 'img' && name !== 'input') open = child;
+        }
+      }
+    },
+    set outerHTML(html) {
+      const holder = miniDom('div');
+      holder.innerHTML = html;
+      for (const child of holder.children) child.parent = node.parent;
+      node.parent.children.splice(node.parent.children.indexOf(node), 1, ...holder.children);
+    },
+    set textContent(text) {node.children = [String(text)];},
+    get textContent() {return node.children.map(child => typeof child === 'string' ? child : child.textContent).join('');},
+  };
+  return node;
 }
 
-const document = {
-  activeElement: null,
-  querySelector(selector) {
-    if (selector === '#admin-detail') return detail;
-    return detail.querySelector(selector);
-  },
-};
-let saved = [];
-let refreshView = {mode: 'ready', entity: {preferred: 'Словарный фильм'}};
-let refreshes = 0;
-let formAfterRefresh = null;
+const root = miniDom('body');
+root.innerHTML = '<input id="admin-search"><p id="admin-note" hidden></p><div id="admin-title-queue" hidden></div><div id="admin-results"></div><article id="admin-detail"><div id="admin-detail-body"></div></article>';
+const document = {activeElement: null, querySelector: selector => root.querySelector(selector), querySelectorAll: selector => root.querySelectorAll(selector)};
+const $ = selector => root.querySelector(selector);
+let ids = 0, posts = [], respond = null, cards = {}, queue = null, renders = [], url = {view: 'films', q: '', id: ''}, holdRender = null;
 const context = vm.createContext({
   document, URL, URLSearchParams, Promise, Date, Intl, JSON, Object, Array, String, Number, Boolean, Map, Set, Error, RegExp, Math,
-  crypto: {randomUUID: () => 'req-fixed'},
-  setTimeout, clearTimeout,
-  // AIR-635: the provenance panel has its own test (admin-film-metadata-page.mjs); here it renders nothing
-  adminFilmMetadataSection: () => '', adminBindFilmMetadata: () => {},
-  adminSaveFilmTitle: async (id, body) => {
-    saved.push({id, body});
-    if (typeof context.editOnSave === 'function') context.editOnSave();
-    return context.nextResponse;
+  crypto: {randomUUID: () => 'req-' + (++ids)}, setTimeout, clearTimeout,
+  adminFilmMetadataSection: () => '<details data-film-metadata></details>', adminBindFilmMetadata: () => {},
+  fetch: async (address, init) => {
+    if (init?.method === 'POST') {
+      posts.push({url: address, body: JSON.parse(init.body)});
+      const answer = await respond(JSON.parse(init.body));
+      if (!answer) throw new Error('offline');
+      return answer;
+    }
+    const path = new URL(address, 'https://admin.test');
+    if (path.pathname === '/api/admin/films') {
+      const body = typeof queue === 'function' ? queue(path.searchParams) : queue;
+      return {ok: !!body, status: body ? 200 : 503, json: async () => body || {}};
+    }
+    const id = decodeURIComponent(path.pathname.split('/').pop());
+    return {ok: true, status: 200, json: async () => cards[id]};
   },
 });
 vm.runInContext(page, context);
-context.onAdminRefresh = () => {
-  refreshes++;
-  if (formAfterRefresh) formAfterRefresh();
-  else buildForm();
-  context.adminBindTitleReview(detail);
-  return Promise.resolve(refreshView);
-};
+const run = code => vm.runInContext(code, context);
+// The address and the page read stand in; the card is drawn by the real adminDetail.
+context.adminState = () => ({view: url.view, q: url.q, kind: 'film', id: url.id, sort: ''});
+context.adminWrite = state => {url = {view: state.view, q: state.q, id: state.id};};
+context.adminUrl = state => '/admin/films?id=' + state.id;
+context.adminPlaceCatalog = () => {};
+const view = id => {const built = context.adminCanonicalDetailView({body: cards[id]}); return {mode: 'ready', id, kind: 'film', entity: built.entity, canonicalDetail: built.detail};};
+const draw = id => {url.id = id; context.adminDetail(view(id));};
+context.adminRender = async () => {renders.push(url.id); if (holdRender) await holdRender; const id = url.id; draw(id); return view(id);};
 
-function refreshWithoutChoice() {
-  formAfterRefresh = () => {
-    const built = buildForm();
-    built.form.dataset.version = 'title-review:1:moved';
-    built.form.children = built.form.children.filter(child => child !== built.radio);
+const card = (id, {title = '', original = 'Original ' + id, version = 'v1', reviews = []} = {}) => ({
+  verdict: {verdict: 'found', filmId: id, display: title ? {state: 'resolved', title: {value: title}} : {state: 'title_missing'}, claims: [{scheme: 'tmdb', value: '949'}],
+    sections: {metadata: {originalTitle: original, year: 2001, poster: null, otherTitles: []}, credits: {state: 'resolved', people: [{role: 'director', name: 'Режиссёр'}]}}},
+  review: {state: 'member', item: {storedId: id.slice(5), preferred: title || original, originalTitle: original, aliases: [], titleReview: {filmId: id, version, preferred: title ? {status: 'reviewed', value: title} : {status: 'missing', value: original}, reviews}}},
+});
+const reply = (status, body) => ({ok: status < 300, status, json: async () => body});
+const saved = () => reply(200, {ok: true, changed: true});
+const tick = async () => {for (let i = 0; i < 12; i++) await new Promise(resolve => setTimeout(resolve, 0));};
+const form = () => $('#admin-detail [data-title-review]');
+const title = () => $('#admin-detail [data-title-manual]');
+const alias = () => $('#admin-detail [data-title-alias]');
+const result = () => $('#admin-detail [data-title-result]').textContent;
+const note = () => ($('#admin-note').hidden ? '' : $('#admin-note').textContent);
+const listed = () => root.querySelectorAll('#admin-title-queue [data-missing-row]').map(row => row.getAttribute('data-missing-row'));
+const type = (input, value) => {context.adminTouch(); input.value = value; form().fire('input', {target: input});};
+const press = () => {context.adminTouch(); form().fire('submit');};
+const add = () => {context.adminTouch(); $('#admin-detail [data-title-add]').fire('click');};
+let release;
+const held = answer => () => new Promise(resolve => {release = () => resolve(answer);});
+
+run('adminMissingBind(document.querySelector("#admin-title-queue"), () => {}, null)');
+async function reset(open = 'film:a') {
+  context.adminTitleDrop();
+  posts = []; renders = []; holdRender = null; respond = saved; url = {view: 'films', q: '', id: ''}; document.activeElement = null;
+  cards = {'film:a': card('film:a'), 'film:b': card('film:b'), 'film:c': card('film:c')};
+  queue = {items: ['a', 'b', 'c'].map(id => ({filmId: 'film:' + id, originalTitle: 'Original ' + id, year: 2001})).concat({filmId: null, originalTitle: 'Unmapped'}), nextCursor: null};
+  run('adminMissing.saved.clear(); adminMissing.visible = false; adminTitleFlights.clear(); adminNote("")');
+  context.adminMissingSync(context.adminState());
+  await tick();
+  draw(open);
+}
+
+// The list: one line each with title and year; a failed read is not an empty list; an empty page with a cursor is walked.
+{
+  await reset();
+  assert.deepEqual(listed(), ['film:a', 'film:b', 'film:c']);
+  assert.match($('#admin-title-queue').innerHTML, />Original a<\/span><span class="pl-role">2001</);
+  assert.doesNotMatch($('#admin-title-queue').innerHTML, /Unmapped|<input|программ|Показ/);
+  queue = null;
+  await context.adminMissingLoad();
+  assert.match($('#admin-title-queue').innerHTML, /Список не прочитан/);
+  const asked = [];
+  queue = params => (asked.push([params.get('population'), params.get('cursor')]), params.get('cursor') ? {items: [], nextCursor: null} : {items: [], nextCursor: 'next'});
+  await context.adminMissingLoad();
+  assert.match($('#admin-title-queue').innerHTML, /Список пуст/);
+  assert.deepEqual(asked, [['all', null], ['all', 'next']], 'the whole catalogue, and an empty page is walked');
+  queue = params => ({items: [{filmId: params.get('cursor') ? 'film:z' : 'film:a', originalTitle: 'x'}], nextCursor: params.get('cursor') ? null : 'next'});
+  await context.adminMissingLoad();
+  assert.match($('#admin-title-queue').innerHTML, /data-missing-more="">Показать ещё/);
+  await context.adminMissingMore();
+  assert.deepEqual(listed(), ['film:a', 'film:z'], 'the next page is added below');
+  assert.doesNotMatch($('#admin-title-queue').innerHTML, /data-missing-more/);
+  context.adminMissingSync({view: 'films', q: 'x', id: ''});
+  assert.equal($('#admin-title-queue').hidden, true, 'a search hides the list');
+}
+
+// The card: poster or none, the title field and «Сохранить» first, a quiet second field, nothing else to press; the original is never put into the field.
+{
+  await reset();
+  const html = $('#admin-detail').innerHTML;
+  assert.match(html, /Название по-русски<\/label>.*Сохранить<\/button>.*Другой вариант названия<\/label>.*Режиссёр/);
+  assert.equal(title().value, '');
+  assert.equal(root.querySelectorAll('#admin-detail button').length, 2);
+  assert.match(html, /themoviedb\.org\/movie\/949/);
+  assert.doesNotMatch(html, /Показ|оценк|прогноз/i);
+  press();
+  assert.equal(posts.length, 0);
+  assert.equal(result(), 'Введите название по-русски.');
+}
+
+// Nothing else done: the next untitled Film opens at once with the caret in its field, and the saved line leaves the list.
+{
+  await reset();
+  type(title(), '  Первый   фильм ');
+  press();
+  await tick();
+  assert.deepEqual(posts[0].body, {filmId: 'film:a', requestId: posts[0].body.requestId, mode: 'manual', value: 'Первый фильм', expectedVersion: 'v1', effect: 'promote'});
+  assert.equal(posts[0].url, '/api/admin/films/a/title-review');
+  assert.equal(url.id, 'film:b');
+  assert.equal(document.activeElement, title());
+  assert.deepEqual(listed(), ['film:b', 'film:c']);
+  assert.equal(note(), 'Сохранено: Первый фильм');
+}
+
+// While the next card loads the old one is already gone, and what the owner does meanwhile keeps the caret.
+{
+  await reset();
+  let load;
+  holdRender = new Promise(resolve => {load = resolve;});
+  type(title(), 'Первый');
+  press();
+  await tick();
+  assert.equal(title(), null, 'no old field to type into');
+  const search = $('#admin-search');
+  context.adminTouch();
+  search.focus();
+  load();
+  await tick();
+  assert.equal(document.activeElement, search);
+}
+
+// A draft in the other field, typed before the press or in flight, keeps the card: the facts are read again in place, nothing typed or focused is replaced.
+for (const inFlight of [false, true]) {
+  await reset();
+  type(title(), 'Первый');
+  if (!inFlight) type(alias(), 'Черновик');
+  respond = held(saved());
+  press();
+  const nodes = [title(), alias()];
+  if (inFlight) type(alias(), 'Черновик');
+  alias().focus();
+  cards['film:a'] = card('film:a', {title: 'Первый', version: 'v2'});
+  release();
+  await tick();
+  assert.equal(url.id, 'film:a');
+  assert.deepEqual([title(), alias()], nodes);
+  assert.deepEqual([title().value, alias().value, result()], ['Первый', 'Черновик', 'Название сохранено.']);
+  assert.equal(document.activeElement, alias());
+  assert.equal(form().dataset.version, 'v2', 'the card touched during a save is read again');
+  assert.equal($('#admin-detail-title').textContent, 'Первый');
+  assert.deepEqual(listed(), ['film:b', 'film:c']);
+}
+
+// Saving the last loaded line reads the next page first and opens the line that follows.
+{
+  await reset();
+  const rows = ids => ids.map(id => ({filmId: 'film:' + id, originalTitle: 'Original ' + id, year: 2001}));
+  queue = params => (params.get('cursor') ? {items: rows(['c']), nextCursor: null} : {items: rows(['a', 'b']), nextCursor: 'next'});
+  await context.adminMissingLoad();
+  draw('film:b');
+  type(title(), 'Второй');
+  press();
+  await tick();
+  assert.equal(url.id, 'film:c');
+  assert.deepEqual(listed(), ['film:a', 'film:c']);
+}
+
+// Text typed over the sent title while in flight stays, and the card does not move on.
+{
+  await reset();
+  type(title(), 'Первый');
+  respond = held(saved());
+  press();
+  type(title(), 'Передумал');
+  press();
+  assert.equal(posts.length, 1, 'a second press while the first is in flight writes nothing');
+  cards['film:a'] = card('film:a', {title: 'Первый', version: 'v2'});
+  release();
+  await tick();
+  assert.deepEqual([url.id, title().value, form().dataset.current], ['film:a', 'Передумал', 'Первый']);
+}
+
+// Another card opened meanwhile is not touched; the outcome is named at the top.
+for (const [answer, words] of [[saved(), /^Сохранено: Первый$/], [reply(409, {reason: 'version_conflict'}), /^Не сохранено \(«Original film:a»\): .*уже изменилось/], [null, /^Не сохранено \(«Original film:a»\): Нет ответа/]]) {
+  await reset();
+  type(title(), 'Первый');
+  respond = held(answer);
+  press();
+  context.adminTouch();
+  draw('film:c');
+  type(title(), 'Чужой черновик');
+  title().focus();
+  release();
+  await tick();
+  assert.deepEqual([url.id, title().value, result()], ['film:c', 'Чужой черновик', '']);
+  assert.equal(document.activeElement, title());
+  assert.match(note(), words);
+  assert.deepEqual(renders, []);
+}
+
+// Back on a card whose save is still in flight: it is busy and sends nothing.
+{
+  await reset();
+  type(title(), 'Первый');
+  respond = held(saved());
+  press();
+  draw('film:c');
+  draw('film:a');
+  type(title(), 'Ещё');
+  press();
+  assert.equal(posts.length, 1);
+  cards['film:a'] = card('film:a', {title: 'Первый', version: 'v2'});
+  release();
+  await tick();
+  assert.deepEqual([url.id, title().value, form().dataset.version], ['film:a', 'Ещё', 'v2']);
+}
+
+// «Добавить вариант» (and Enter in its field) keeps the card: the sent text leaves its field, the title draft stays.
+{
+  await reset();
+  type(title(), 'Набираю название');
+  type(alias(), 'Вариант');
+  cards['film:a'] = card('film:a', {version: 'v2'});
+  cards['film:a'].review.item.titleReview.options = [{value: 'Вариант', provenance: {source: 'owner', added: 'alias'}}];
+  context.adminTouch();
+  alias().fire('keydown', {key: 'Enter'});
+  await tick();
+  assert.deepEqual([posts[0].body.effect, posts[0].body.value], ['add_alias', 'Вариант']);
+  assert.deepEqual([url.id, title().value, alias().value, result(), form().dataset.version], ['film:a', 'Набираю название', '', 'Вариант добавлен.', 'v2']);
+  assert.match($('[data-title-variants]').innerHTML, /data-title-variant="Вариант"><span>Вариант<\/span><small>добавлен тобой<\/small>/);
+  assert.deepEqual(listed(), ['film:a', 'film:b', 'film:c']);
+  respond = () => reply(200, {ok: true, changed: false, reason: 'duplicate_alias'});
+  type(alias(), 'Вариант');
+  add();
+  await tick();
+  assert.equal(result(), 'Такой вариант уже есть.');
+}
+
+// An unknown outcome keeps the same command, also after another card; an edited field is a new one.
+{
+  await reset();
+  respond = () => null;
+  type(title(), 'Первый');
+  press();
+  await tick();
+  assert.match(result(), /Нет ответа от сервера/);
+  draw('film:c');
+  draw('film:a');
+  assert.equal(title().value, 'Первый');
+  press();
+  await tick();
+  assert.deepEqual(posts[1].body, posts[0].body);
+  type(title(), 'Второй');
+  press();
+  await tick();
+  assert.notEqual(posts[2].body.requestId, posts[0].body.requestId);
+}
+
+// readback_failed: the reread proves the save by its audit entry, or the command stays.
+for (const landed of [true, false]) {
+  await reset();
+  respond = body => {
+    cards['film:a'] = card('film:a', landed ? {title: 'Первый', version: 'v2', reviews: [{requestId: body.requestId, effect: 'preferred_changed', to: {value: 'Первый'}, version: {after: 'v2'}}]} : {});
+    return reply(503, {reason: 'readback_failed'});
   };
+  type(title(), 'Первый');
+  press();
+  await tick();
+  assert.equal(title().value, 'Первый');
+  assert.match(result(), landed ? /^Название сохранено\.$/ : /Неизвестно, записалось ли название/);
+  assert.equal(run('adminTitlePending') === null, landed);
 }
 
-async function submit(parts, {manual = '', basis = '', prefer = false} = {}) {
-  parts.manual.value = manual;
-  parts.basis.value = basis;
-  const button = prefer ? parts.promote : parts.add;
-  parts.form.dataset.intent = prefer ? 'promote' : 'add_alias';
-  button.disabled = false;
-  const event = {preventDefault() { this.defaultPrevented = true; }, defaultPrevented: false, submitter: button};
-  for (const fn of parts.form.listeners.get('submit')) fn(event);
-  await new Promise(resolve => setTimeout(resolve, 0));
-  await new Promise(resolve => setTimeout(resolve, 0));
-  await new Promise(resolve => setTimeout(resolve, 0));
+// Refusals are words, drop the command and keep the card.
+for (const [status, reason, words] of [[409, 'version_conflict', /уже изменилось/], [400, 'invalid_title', /не подходит/], [404, 'missing_film', /нельзя/], [503, 'writes_held', /приостановлена/], [403, 'forbidden', /не изменено/]]) {
+  await reset();
+  respond = () => reply(status, {reason});
+  type(title(), 'Первый');
+  press();
+  await tick();
+  assert.match(result(), words, reason);
+  assert.doesNotMatch(result(), /_/);
+  assert.equal(run('adminTitlePending'), null, reason);
+  assert.equal(url.id, 'film:a');
 }
 
+// A version conflict reads the card again and keeps the drafts, so the next press saves. A title changed elsewhere is shown, not replaced by the draft on its own.
 {
-  saved = []; refreshes = 0;
-  context.editOnSave = null;
-  formAfterRefresh = null;
-  refreshWithoutChoice();
-  context.nextResponse = {ok: false, status: 503, error: 'readback_failed', body: {error: 'storage_unavailable', reason: 'readback_failed'}};
-  refreshView = {mode: 'ready', entity: {preferred: 'Словарный фильм'}};
-  const parts = buildForm();
-  context.adminBindTitleReview(detail);
-  await submit(parts, {manual: 'Хозяйское название', basis: 'карточка'});
-  const form = detail.querySelector('[data-title-review]');
-  const result = form.querySelector('[data-title-result]');
-  assert.equal(refreshes, 1);
-  assert.equal(form.dataset.version, 'title-review:1:moved');
-  assert.equal(form.querySelector('input[name="title-review-choice"]'), null);
-  assert.equal(result.textContent.includes('не изменено'), false, result.textContent);
-  assert.match(result.textContent, /Неизвестно, записалось ли название/);
-  assert.equal(form.dataset.requestId, 'req-fixed');
-  assert.equal(form.querySelector('[data-title-manual]').value, 'Хозяйское название');
-  assert.equal(form.querySelector('[name="basis"]').value, 'карточка');
-  assert.equal(form.dataset.intent, 'add_alias', 'an add_alias retry stays an add');
-  assert.equal(form.dataset.requestId, 'req-fixed');
-  assert.equal(saved[0].body.effect, 'add_alias');
-  context.nextResponse = {ok: true, status: 200, error: null, body: {ok: true, changed: false, idempotent: true}};
-  const replay = {preventDefault() {}, defaultPrevented: false};
-  for (const fn of form.listeners.get('submit')) fn(replay);
-  await new Promise(resolve => setTimeout(resolve, 0));
-  assert.equal(saved.length, 2);
-  assert.deepEqual(saved[1].body, saved[0].body);
-  assert.equal(saved[0].body.expectedVersion, 'title-review:1:abc');
-  assert.equal(saved[0].body.filmId, 'film:d5');
-  assert.notEqual(form.dataset.version, saved[1].body.expectedVersion);
-  formAfterRefresh = null;
+  await reset();
+  type(title(), 'Мой');
+  type(alias(), 'Черновик');
+  const nodes = [title(), alias()];
+  respond = () => { cards['film:a'] = card('film:a', {title: 'Чужой', version: 'v7'}); return reply(409, {reason: 'version_conflict'}); };
+  press();
+  await tick();
+  assert.match(result(), /уже изменилось/);
+  assert.deepEqual([title(), alias()], nodes);
+  assert.deepEqual([title().value, alias().value, form().dataset.version, form().dataset.current, $('#admin-detail-title').textContent], ['Мой', 'Черновик', 'v7', 'Чужой', 'Чужой']);
+  respond = saved();
+  press();
+  await tick();
+  assert.equal(posts[1].body.expectedVersion, 'v7');
 }
 
-{
-  saved = []; refreshes = 0;
-  context.editOnSave = null;
-  formAfterRefresh = null;
-  context.adminTitleDrop();
-  context.nextResponse = {ok: false, status: 503, error: 'readback_failed', body: {error: 'storage_unavailable', reason: 'readback_failed'}};
-  refreshView = {mode: 'ready', entity: {preferred: 'Хозяйское название', titleReview: {reviews: [{requestId: 'req-fixed', effect: 'preferred_changed', to: {value: 'Хозяйское название'}, version: {after: 'title-review:1:landed'}}]}}};
-  const parts = buildForm();
-  context.adminBindTitleReview(detail);
-  await submit(parts, {manual: 'Хозяйское название', prefer: true});
-  const form = detail.querySelector('[data-title-review]');
-  const result = form.querySelector('[data-title-result]');
-  assert.equal(result.textContent, 'Название записано. Карточка сверена.');
-  assert.equal(result.textContent.includes('не изменено'), false);
-  assert.equal(form.dataset.requestId, undefined);
-  assert.equal(context.adminTitleFrozen('d5', 'req-fixed'), null);
-  assert.equal(refreshes, 1);
+// A card that could not be read again (after a conflict or a save) is read before the next write.
+for (const [answer, effect] of [[reply(409, {reason: 'version_conflict'}), 'promote'], [saved(), 'add_alias']]) {
+  await reset();
+  const stored = cards['film:a'];
+  respond = () => { delete cards['film:a']; return typeof answer === 'function' ? answer() : answer; };
+  type(effect === 'promote' ? title() : alias(), 'Первый');
+  const send = () => effect === 'promote' ? press() : add();
+  send();
+  await tick();
+  assert.equal(posts.length, 1);
+  assert.equal(form().dataset.stale, '1');
+  type(effect === 'promote' ? title() : alias(), 'Второй');
+  send();
+  await tick();
+  assert.equal(posts.length, 1, 'nothing is written over a version that was not read');
+  assert.match(result(), /не прочитана/);
+  cards['film:a'] = card('film:a', {version: 'v9'});
+  send();
+  await tick();
+  assert.deepEqual([posts[1].body.expectedVersion, posts[1].body.value], ['v9', 'Второй']);
+  cards['film:a'] = stored;
 }
 
+// The other Russian titles are offered under the field. One press fills it and writes nothing; «Сохранить» then promotes that title.
 {
-  saved = []; refreshes = 0;
-  context.editOnSave = null;
-  refreshWithoutChoice();
-  context.nextResponse = {ok: false, status: 503, error: 'readback_failed', body: {error: 'storage_unavailable', reason: 'readback_failed'}};
-  refreshView = {mode: 'ready', entity: {preferred: 'Словарный фильм'}};
-  const parts = buildForm();
-  context.adminBindTitleReview(detail);
-  await submit(parts, {manual: 'Хозяйское название', basis: 'карточка'});
-  const form = detail.querySelector('[data-title-review]');
-  const manual = form.querySelector('[data-title-manual]');
-  manual.value = 'Другое название';
-  for (const fn of form.listeners.get('input')) fn({target: manual});
-  assert.equal(form.dataset.requestId, undefined);
-  assert.equal(context.adminTitleFrozen('d5', 'req-fixed'), null);
-  form.querySelector('[data-title-add]').disabled = false;
-  context.nextResponse = {ok: true, status: 200, error: null, body: {ok: true, changed: true}};
-  const replay = {preventDefault() {}, defaultPrevented: false};
-  for (const fn of form.listeners.get('submit')) fn(replay);
-  await new Promise(resolve => setTimeout(resolve, 0));
-  assert.equal(saved[1].body.value, 'Другое название');
-  assert.equal(saved[1].body.expectedVersion, 'title-review:1:moved');
-  assert.notDeepEqual(saved[1].body, saved[0].body);
-  formAfterRefresh = null;
+  await reset();
+  cards['film:a'] = card('film:a', {title: 'Аферистка', reviews: [{from: {value: 'Мошенница'}, to: {value: 'Аферистка'}, effect: 'preferred_changed'}]});
+  draw('film:a');
+  const chips = () => $('[data-title-variants]').innerHTML;
+  assert.match(chips(), /data-title-variant="Мошенница"><span>Мошенница<\/span><small>было раньше<\/small>/);
+  assert.doesNotMatch(chips(), /data-title-variant="Аферистка"/);
+  type(alias(), 'Черновик');
+  const chip = $('[data-title-variant]');
+  form().fire('click', {target: {closest: selector => selector === '[data-title-variant]' ? chip : null}});
+  assert.deepEqual([title().value, alias().value, posts.length], ['Мошенница', 'Черновик', 0]);
+  respond = saved();
+  press();
+  await tick();
+  assert.deepEqual([posts[0].body.effect, posts[0].body.value], ['promote', 'Мошенница']);
 }
 
+// «×» stands only on a variant the owner added. It sends one removal, keeps the drafts, and an unknown outcome repeats the same command.
 {
-  saved = []; refreshes = 0;
-  formAfterRefresh = null;
-  context.nextResponse = {ok: false, status: 503, error: 'readback_failed', body: {error: 'storage_unavailable', reason: 'readback_failed'}};
-  context.editOnSave = () => {
-    const form = detail.querySelector('[data-title-review]');
-    const manual = form.querySelector('[data-title-manual]');
-    manual.value = 'Уже другое';
-    for (const fn of form.listeners.get('input')) fn({target: manual});
+  await reset();
+  cards['film:a'] = card('film:a', {title: 'Аферистка'});
+  cards['film:a'].review.item.titleReview.options = [{value: 'Опечтка', provenance: {source: 'owner', authority: 'owner', added: 'alias'}}, {value: 'Словарное', provenance: {source: 'dictionary'}}];
+  draw('film:a');
+  const chips = () => $('[data-title-variants]').innerHTML;
+  assert.deepEqual([...chips().matchAll(/data-title-remove="([^"]*)"/g)].map(found => found[1]), ['Опечтка']);
+  assert.match(chips(), /aria-label="Удалить вариант «Опечтка»"/);
+  const cross = {getAttribute: () => 'Опечтка'};
+  const remove = () => form().fire('click', {target: {closest: selector => selector === '[data-title-remove]' ? cross : null}});
+  type(title(), 'Черновик');
+  respond = () => null;
+  remove();
+  await tick();
+  assert.deepEqual([posts[0].body.effect, posts[0].body.mode, posts[0].body.value], ['remove_alias', 'alias', 'Опечтка']);
+  assert.match(result(), /Неизвестно, удалился ли вариант/);
+  respond = () => { cards['film:a'] = card('film:a', {title: 'Аферистка', version: 'v2'}); return reply(200, {ok: true, changed: true}); };
+  remove();
+  await tick();
+  assert.deepEqual(posts[1].body, posts[0].body);
+  assert.deepEqual([result(), title().value, form().dataset.version], ['Вариант удалён: Опечтка', 'Черновик', 'v2']);
+  assert.doesNotMatch(chips(), /Опечтка/);
+}
+
+// The card left and opened again while a removal is in flight: the card on screen is the one read after the answer.
+{
+  await reset();
+  const withVariant = version => {
+    const value = card('film:a', {title: 'Аферистка', version});
+    value.review.item.titleReview.options = version === 'v1' ? [{value: 'Опечтка', provenance: {source: 'owner', authority: 'owner', added: 'alias'}}] : [];
+    return value;
   };
-  const parts = buildForm();
-  context.adminBindTitleReview(detail);
-  await submit(parts, {manual: 'Хозяйское название'});
-  context.editOnSave = null;
-  const form = detail.querySelector('[data-title-review]');
-  assert.equal(refreshes, 0);
-  assert.match(form.querySelector('[data-title-result]').textContent, /Поле изменено/);
-  assert.equal(form.dataset.requestId, undefined);
-  assert.equal(context.adminTitleFrozen('d5', 'req-fixed'), null);
-  assert.equal(form.querySelector('[data-title-manual]').value, 'Уже другое');
+  cards['film:a'] = withVariant('v1');
+  draw('film:a');
+  respond = held(reply(200, {ok: true, changed: true}));
+  form().fire('click', {target: {closest: selector => selector === '[data-title-remove]' ? {getAttribute: () => 'Опечтка'} : null}});
+  await tick();
+  draw('film:b');
+  draw('film:a');
+  cards['film:a'] = withVariant('v2');
+  release();
+  await tick();
+  assert.deepEqual([result(), form().dataset.version], ['Вариант удалён: Опечтка', 'v2']);
+  assert.doesNotMatch($('[data-title-variants]').innerHTML, /Опечтка/);
 }
 
+// A card without a form says why: two saved records do not go away by repeating.
 {
-  saved = []; refreshes = 0;
-  formAfterRefresh = null;
-  context.editOnSave = null;
-  context.nextResponse = {ok: false, status: 0, error: 'network', body: null};
-  const parts = buildForm();
-  context.adminBindTitleReview(detail);
-  await submit(parts, {manual: 'Хозяйское название', basis: 'карточка'});
-  assert.equal(refreshes, 0);
-  assert.equal(parts.form.dataset.requestId, 'req-fixed');
-  parts.form.dataset.version = 'title-review:1:moved';
-  context.nextResponse = {ok: true, status: 200, error: null, body: {ok: true, changed: false, idempotent: true}};
-  const replay = {preventDefault() {}, defaultPrevented: false};
-  for (const fn of parts.form.listeners.get('submit')) fn(replay);
-  await new Promise(resolve => setTimeout(resolve, 0));
-  assert.deepEqual(saved[1].body, saved[0].body);
-  assert.equal(saved[1].body.expectedVersion, 'title-review:1:abc');
+  const closed = reason => context.adminTitleClosed({filmId: 'film:a', review: {state: 'unavailable', reason}});
+  assert.match(closed('two_owner_entries'), /две твои сохранённые записи.*Повтор не поможет.*<code>film:a<\/code>/);
+  assert.match(closed('ambiguous_review_subject'), /двумя ключами.*Повтор не поможет/);
+  assert.match(closed('snapshot_unavailable'), /повторите позже/);
 }
 
+// The journal is one closed block and shows Madrid time.
 {
-  saved = []; refreshes = 0;
-  context.nextResponse = {ok: false, status: 400, error: 'invalid_title', body: {error: 'invalid_title', reason: 'invalid_title'}};
-  const parts = buildForm();
-  context.adminBindTitleReview(detail);
-  await submit(parts, {manual: 'Хозяйское название'});
-  assert.equal(refreshes, 0);
-  assert.equal(parts.form.dataset.requestId, undefined);
-  assert.equal(context.adminTitleFrozen('d5', 'req-fixed'), null);
-  assert.match(parts.result.textContent, /Название не изменено/);
+  await reset();
+  cards['film:a'] = card('film:a', {title: 'Аферистка', reviews: [{from: {value: 'Мошенница'}, to: {value: 'Аферистка'}, at: '2026-11-01T11:00:00.000Z', basis: 'прокат'}, {effect: 'alias_added', to: {value: 'Кино'}, at: 'не дата'}]});
+  draw('film:a');
+  const html = $('#admin-detail').innerHTML;
+  assert.match(html, /<summary>Журнал \(2\)<\/summary>/);
+  assert.match(html, /Мошенница → Аферистка · 01\.11\.2026, 12:00 \(Мадрид\) · прокат/);
+  assert.match(html, /добавлен вариант «Кино»/);
+  assert.doesNotMatch(html, /Invalid Date/);
 }
 
-{
-  const programme = Array.from({length: 40}, (_, index) => ({value: `Tytul ${index} 영화`, origin: 'alias', provenance: {source: 'programme'}}));
-  const record = {
-    storedId: 'd5',
-    preferred: 'Аферистка',
-    originalTitle: 'I Care a Lot',
-    aliases: [
-      ...programme.map(option => ({kind: 'title', value: option.value, provenance: option.provenance})),
-      {kind: 'title', value: 'Мошенница', provenance: {source: 'dictionary'}},
-    ],
-    titleReview: {
-      version: 'title-review:1:abc',
-      filmId: 'film:d5',
-      preferred: {value: 'Аферистка', status: 'reviewed', source: 'dictionary'},
-      options: [
-        {value: 'Аферистка', origin: 'preferred', provenance: {source: 'dictionary'}},
-        {value: 'Кино', origin: 'alias', provenance: {source: 'programme'}},
-        ...programme,
-        {value: 'Мошенница', origin: 'alias', provenance: {source: 'dictionary'}},
-        {value: 'Своё старое', origin: 'alias', provenance: {source: 'letterboxd', authority: 'owner'}},
-        {value: 'Без источника', origin: 'alias', provenance: {authority: 'dictionary'}},
-        {value: 'Чужой источник', origin: 'alias', provenance: {source: 'programme', authority: 'dictionary'}},
-      ],
-      reviews: [{to: {value: 'Аферистка'}, at: '2026-01-01T00:00:00.000Z', basis: 'прокат'}],
-    },
-  };
-  const html = context.adminTitleForm(record);
-  const radios = html.match(/type="radio"/g) || [];
-  assert.equal(radios.length, 5, 'current preferred plus dictionary or owner; programme text stays out');
-  assert.match(html, /Аферистка<\/span> <small class="muted">текущее предпочтительное<\/small>/);
-  assert.equal(html.includes('Tytul'), false);
-  assert.equal(html.includes('Кино'), false, 'Cyrillic programme text is not a Russian choice');
-  assert.match(html, /Мошенница/);
-  assert.match(html, /Своё старое/);
-  assert.match(html, /Без источника/);
-  assert.match(html, /Чужой источник/);
-  const capped = context.adminTitleForm({...record, titleReview: {...record.titleReview, options: Array.from({length: 6}, (_, index) => ({value: `Словарь ${index}`, origin: 'alias', provenance: {source: 'dictionary'}}))}});
-  assert.equal((capped.match(/type="radio"/g) || []).length, 6, 'the current preferred stays outside the five ordinary choices');
-  assert.equal(capped.includes('Словарь 5'), false);
-  assert.match(html, /data-title-manual/);
-  assert.match(html, /Добавить вариант/);
-  assert.match(html, /Сделать предпочтительным/);
-  assert.doesNotMatch(html, /Использовать как предпочтительное|data-title-prefer|Сохранить вариант/);
-  assert.match(html, /data-title-preview[^>]*hidden/);
-  assert.doesNotMatch(html, /Добавится альтернативное название/);
-  assert.doesNotMatch(html, /История правок/);
-  assert.doesNotMatch(html, /прокат/, 'the form does not carry the audit');
-  assert.doesNotMatch(html, /Выбрать из известных/);
-  const journal = context.adminTitleJournal(record);
-  assert.match(journal, /<details class="title-review-journal"><summary>Журнал \(1\)<\/summary>/);
-  assert.doesNotMatch(journal, / open/);
-  assert.match(journal, /прокат/);
-  assert.equal(context.adminTitleJournal({titleReview: {reviews: []}}), '');
-  const aliases = context.adminAliases(record);
-  assert.match(aliases, /<summary>Другие названия \(41\)<\/summary>/);
-  assert.match(aliases, /Tytul 0/);
-  assert.match(aliases, /Мошенница/);
-  assert.equal(aliases.includes('type="radio"'), false);
-  assert.equal(aliases.includes('<details'), true);
-  assert.equal(aliases.includes(' open'), false);
-  const person = context.adminAliases({aliases: [{value: 'Л. Норд', provenance: {source: 'dictionary'}}]}, 'person');
-  assert.match(person, /<summary>Другие имена \(1\)<\/summary>/);
-  assert.match(person, /source: dictionary/, 'a person alias still shows its provenance');
-  assert.equal(person.includes('Другие названия'), false);
-  const titled = context.adminAliases({aliases: [{value: 'Аферистка', kind: 'title', provenance: {source: 'owner', authority: 'owner', requestId: 'req-secret', added: 'alias'}}]}, 'film');
-  assert.match(titled, /Аферистка/);
-  assert.doesNotMatch(titled, /· title/);
-  assert.doesNotMatch(titled, /req-secret/, 'a film alias request id stays out of the title list');
-  assert.doesNotMatch(titled, /admin-provenance/);
-  const personKind = context.adminAliases({aliases: [{value: 'Л. Норд', kind: 'name', provenance: {source: 'dictionary'}}]}, 'person');
-  assert.match(personKind, /Л\. Норд · name/);
-  const trusted = context.adminFilmTechnical({
-    id: 'film:care', storedId: 'care', canonicalIdentity: 'tmdb:601666',
-    externalIds: [{scheme: 'tmdb', value: '601666', trusted: true, conflicting: false}],
-    aliases: [{value: 'Аферистка', kind: 'title', provenance: {source: 'owner', authority: 'owner', requestId: 'req-secret', added: 'alias'}}],
-  });
-  assert.match(trusted, /tmdb:601666/);
-  assert.match(trusted, /tmdb 601666 · доверенный/);
-  assert.match(trusted, /· title/);
-  assert.match(trusted, /req-secret/);
-  assert.doesNotMatch(trusted, /Внешних id нет/);
-  const conflicting = context.adminFilmTechnical({
-    id: 'film:care', storedId: 'care', canonicalIdentity: 'tmdb:601666',
-    externalIds: [{scheme: 'tmdb', value: '601666', trusted: false, conflicting: true}, {scheme: 'tmdb', value: '601666', trusted: false, conflicting: true}],
-  });
-  assert.match(conflicting, /tmdb:601666/);
-  assert.equal((conflicting.match(/tmdb 601666/g) || []).length, 1, 'an exact duplicate external row is one row');
-  assert.match(conflicting, /не доверенный/);
-  assert.match(conflicting, /конфликт/);
-  assert.doesNotMatch(conflicting, /Внешних id нет/);
-  assert.match(context.adminAliases({aliases: []}, 'person'), /Других имён нет/);
-  assert.match(context.adminAliases({aliases: []}, 'film'), /Других названий нет/);
-  assert.match(context.adminAliases({aliases: []}), /Других названий нет/);
-  context.adminDetail({mode: 'ready', kind: 'film', id: 'd5', entity: record});
-  const filmCard = detail.innerHTML;
-  assert.match(filmCard, /data-title-review/);
-  assert.match(filmCard, /Добавить вариант/);
-  assert.match(filmCard, /Сделать предпочтительным/);
-  assert.match(filmCard, /<summary>Другие названия \(41\)<\/summary>/);
-  assert.doesNotMatch(filmCard, /id="admin-name-form"/);
-  assert.ok(filmCard.indexOf('Оригинал:') < filmCard.indexOf('data-title-review') && filmCard.indexOf('data-title-review') < filmCard.indexOf('<h3>Сводка</h3>'));
-  context.adminDetail({
-    mode: 'ready', kind: 'person', id: 'person:actor/lot',
-    entity: {
-      id: 'person:actor/lot', preferred: 'Актриса', original: 'Actor',
-      aliases: [{value: 'A. Lot', provenance: {source: 'letterboxd'}}],
-      nameReview: {
-        version: 'name-review:1:lot', original: 'Actor',
-        preferred: {value: 'Актриса', status: 'provisional', source: 'wikidata'},
-        options: [{value: 'Актриса', origin: 'preferred', provenance: {source: 'wikidata'}, preferred: true}],
-        collisions: [{id: 'person:director/lot', original: 'Actor', reason: 'same_original', version: 'name-review:1:role', linked: false}],
-        reviews: [], roleLinks: [],
-      },
-    },
-  });
-  const personCard = detail.innerHTML;
-  assert.match(personCard, /id="admin-name-form"/);
-  assert.match(personCard, /Добавить вариант/);
-  assert.match(personCard, /Сделать предпочтительным/);
-  assert.match(personCard, /name="person-name-role"/);
-  assert.match(personCard, /admin-folded/);
-  assert.match(personCard, /<summary>Другие имена \(1\)<\/summary>/);
-  assert.doesNotMatch(personCard, /data-title-review/);
-  assert.doesNotMatch(personCard, /Сохранить вариант|Использовать как предпочтительное/);
-}
-
-{
-  saved = []; refreshes = 0;
-  formAfterRefresh = null;
-  context.nextResponse = {ok: false, status: 503, error: 'readback_failed', body: {reason: 'readback_failed'}};
-  refreshView = {mode: 'ready', entity: {preferred: 'Хозяйское название'}};
-  const parts = buildForm();
-  context.adminBindTitleReview(detail);
-  await submit(parts, {manual: 'Хозяйское название', prefer: true});
-  const form = detail.querySelector('[data-title-review]');
-  assert.match(form.querySelector('[data-title-result]').textContent, /Неизвестно, записалось ли название/);
-  assert.doesNotMatch(form.querySelector('[data-title-result]').textContent, /Карточка сверена/);
-  assert.equal(form.dataset.requestId, 'req-fixed', 'a matching preferred title without the audit is not success');
-  assert.equal(form.dataset.intent, 'promote', 'a promote retry shows the same effect');
-  const add = form.querySelector('[data-title-add]');
-  for (const fn of form.listeners.get('focusin') || []) fn({target: add});
-  assert.equal(form.dataset.requestId, 'req-fixed', 'focus on the other button keeps the unknown command');
-  assert.equal(form.dataset.intent, 'promote');
-  assert.equal(context.adminTitleFrozen('d5', 'req-fixed').effect, 'promote');
-  const manual = form.querySelector('[data-title-manual]');
-  manual.value = 'Другое название';
-  for (const fn of form.listeners.get('input')) fn({target: manual});
-  assert.equal(form.dataset.requestId, undefined, 'editing the field drops the frozen command');
-  assert.equal(context.adminTitleFrozen('d5', 'req-fixed'), null);
-}
-
-{
-  saved = []; refreshes = 0;
-  formAfterRefresh = null;
-  context.nextResponse = {ok: false, status: 503, error: 'readback_failed', body: {reason: 'readback_failed'}};
-  refreshView = {mode: 'ready', entity: {preferred: 'Словарный фильм', aliases: [{value: 'Хозяйское название', provenance: {source: 'owner', authority: 'owner', added: 'alias'}}], titleReview: {reviews: [{requestId: 'req-fixed', effect: 'alias_added', to: {value: 'Хозяйское название'}, version: {after: 'title-review:1:alias'}}]}}};
-  const parts = buildForm();
-  context.adminBindTitleReview(detail);
-  await submit(parts, {manual: 'Хозяйское название'});
-  const form = detail.querySelector('[data-title-review]');
-  assert.equal(form.querySelector('[data-title-result]').textContent, 'Вариант записан. Предпочтительное название не изменилось.');
-  assert.equal(form.dataset.requestId, undefined);
-}
-
-{
-  saved = []; refreshes = 0;
-  formAfterRefresh = null;
-  context.nextResponse = {ok: false, status: 503, error: 'readback_failed', body: {reason: 'readback_failed'}};
-  refreshView = {mode: 'ready', entity: {preferred: 'Словарный фильм', aliases: [], titleReview: {options: [{value: 'Хозяйское название', origin: 'epg'}], reviews: [{requestId: 'req-fixed', effect: 'alias_added', to: {value: 'Хозяйское название'}, version: {after: 'title-review:1:alias'}}]}}};
-  const parts = buildForm();
-  context.adminBindTitleReview(detail);
-  await submit(parts, {manual: 'Хозяйское название', basis: 'карточка'});
-  const form = detail.querySelector('[data-title-review]');
-  assert.match(form.querySelector('[data-title-result]').textContent, /Неизвестно, записалось ли название/);
-  assert.doesNotMatch(form.querySelector('[data-title-result]').textContent, /Вариант записан/);
-  assert.equal(form.dataset.requestId, 'req-fixed', 'an EPG option is not a stored alias');
-  context.nextResponse = {ok: true, status: 200, error: null, body: {ok: true, changed: false, idempotent: true}};
-  const replay = {preventDefault() {}, defaultPrevented: false};
-  for (const fn of form.listeners.get('submit')) fn(replay);
-  await new Promise(resolve => setTimeout(resolve, 0));
-  assert.equal(saved.length, 2);
-  assert.deepEqual(saved[1].body, saved[0].body);
-  assert.equal(saved[1].body.effect, 'add_alias');
-  assert.equal(saved[1].body.expectedVersion, 'title-review:1:abc');
-  assert.equal(saved[1].body.requestId, 'req-fixed');
-}
-
-{
-  saved = []; refreshes = 0;
-  formAfterRefresh = null;
-  context.nextResponse = {ok: false, status: 503, error: 'readback_failed', body: {reason: 'readback_failed'}};
-  refreshView = {mode: 'ready', entity: {preferred: 'Словарный фильм', aliases: [{value: 'Хозяйское название', provenance: {source: 'epg'}}], titleReview: {reviews: [{requestId: 'req-fixed', effect: 'alias_added', to: {value: 'Хозяйское название'}, version: {after: 'title-review:1:alias'}}]}}};
-  const parts = buildForm();
-  context.adminBindTitleReview(detail);
-  await submit(parts, {manual: 'Хозяйское название'});
-  const form = detail.querySelector('[data-title-review]');
-  assert.match(form.querySelector('[data-title-result]').textContent, /Неизвестно, записалось ли название/);
-  assert.equal(form.dataset.requestId, 'req-fixed', 'a programme alias of the same text is not the owner alias');
-  assert.equal(context.adminTitleFrozen('d5', 'req-fixed').effect, 'add_alias');
-  assert.equal(context.adminTitleFrozen('d5', 'req-fixed').expectedVersion, 'title-review:1:abc');
-}
-
-{
-  const heterogeneous = Array.from({length: 37}, (_, index) => ({value: `Alias ${index}`, origin: 'alias', provenance: {source: index % 2 ? 'programme' : 'wikidata'}}));
-  const before = {
-    storedId: 'care', preferred: 'Аферистка', originalTitle: 'I Care a Lot',
-    aliases: heterogeneous.map(option => ({kind: 'title', value: option.value, provenance: option.provenance})),
-    titleReview: {
-      version: 'title-review:1:care', filmId: 'film:care',
-      preferred: {value: 'Аферистка', status: 'provisional', source: 'wikidata'},
-      options: [{value: 'Аферистка', origin: 'preferred', provenance: {source: 'wikidata'}}, ...heterogeneous, {value: 'I Care a Lot', origin: 'original', provenance: {source: 'letterboxd'}}],
-      reviews: [],
-    },
-  };
-  const initial = context.adminTitleForm(before);
-  const initialRadios = [...initial.matchAll(/name="title-review-choice" value="([^"]+)"/g)].map(match => match[1]);
-  assert.deepEqual(initialRadios, ['Аферистка']);
-  assert.doesNotMatch(initial, /Мошенница/);
-  assert.doesNotMatch(initial, /name="title-review-choice" value="I Care a Lot"/);
-  assert.doesNotMatch(initial, /name="title-review-choice" value="Alias 0"/);
-  const addedRecord = {
-    ...before,
-    aliases: [...before.aliases, {kind: 'title', value: 'Мошенница', provenance: {source: 'owner', authority: 'owner', added: 'alias'}}],
-    titleReview: {
-      ...before.titleReview,
-      options: [...before.titleReview.options, {value: 'Мошенница', origin: 'alias', provenance: {source: 'owner', authority: 'owner', added: 'alias'}}],
-      reviews: [{effect: 'alias_added', at: '2026-11-01T11:00:00.000Z', to: {value: 'Мошенница'}, from: {value: 'Аферистка'}}],
-    },
-  };
-  const added = context.adminTitleForm(addedRecord);
-  const addedRadios = [...added.matchAll(/name="title-review-choice" value="([^"]+)"/g)].map(match => match[1]);
-  assert.deepEqual(addedRadios, ['Аферистка', 'Мошенница']);
-  assert.doesNotMatch(added, /добавлен вариант/);
-  const addedJournal = context.adminTitleJournal(addedRecord);
-  assert.match(addedJournal, /добавлен вариант «Мошенница» · 01\.11\.2026, 12:00 \(Мадрид\)/);
-  assert.doesNotMatch(addedJournal, /Аферистка → Мошенница/);
-  assert.doesNotMatch(addedJournal, /2026-11-01T|Invalid Date/);
-  const blankWhen = context.adminTitleHistory({reviews: [{effect: 'alias_added', at: 'не дата', to: {value: 'Мошенница'}}]});
-  assert.match(blankWhen, /добавлен вариант «Мошенница»/);
-  assert.doesNotMatch(blankWhen, /Invalid Date|Мадрид/);
-  const legacy = context.adminTitleForm({
-    storedId: 'care', preferred: 'Мошенница', originalTitle: 'I Care a Lot',
-    aliases: [{value: 'Аферистка', provenance: {source: 'programme'}}, {value: 'Кино', provenance: {source: 'programme'}}],
-    titleReview: {
-      version: 'title-review:1:legacy', filmId: 'film:care',
-      preferred: {value: 'Мошенница', status: 'reviewed', source: 'owner', authority: 'owner'},
-      options: [
-        {value: 'Мошенница', origin: 'preferred', provenance: {source: 'owner', authority: 'owner'}},
-        {value: 'Аферистка', origin: 'alias', provenance: {source: 'programme'}},
-        {value: 'Кино', origin: 'alias', provenance: {source: 'programme'}},
-        {value: 'I Care a Lot', origin: 'original', provenance: {source: 'letterboxd'}},
-      ],
-      reviews: [{from: {value: 'Аферистка', status: 'provisional'}, to: {value: 'Мошенница', status: 'reviewed'}}],
-    },
-  });
-  const legacyRadios = [...legacy.matchAll(/name="title-review-choice" value="([^"]+)"/g)].map(match => match[1]);
-  assert.deepEqual(legacyRadios, ['Мошенница', 'Аферистка']);
-  assert.match(legacy, /Аферистка<\/span> <small class="muted">было предпочтительным<\/small>/);
-  assert.doesNotMatch(legacy, /name="title-review-choice" value="Кино"/);
-  assert.doesNotMatch(legacy, /name="title-review-choice" value="I Care a Lot"/);
-  const latin = context.adminTitleForm({
-    storedId: 'care', originalTitle: 'I Care a Lot',
-    titleReview: {version: 'title-review:1:latin', filmId: 'film:care', preferred: {value: 'I Care a Lot', status: 'missing'}, options: [{value: 'I Care a Lot', origin: 'original', provenance: {source: 'letterboxd'}}], reviews: []},
-  });
-  assert.doesNotMatch(latin, /type="radio"/);
-  assert.match(latin, /Сейчас: <b>нет<\/b>/);
-  const pinned = context.adminTitleForm({
-    storedId: 'care',
-    titleReview: {
-      version: 'title-review:1:pin', filmId: 'film:care',
-      preferred: {value: 'Аферистка', status: 'provisional', source: 'wikidata'},
-      options: [
-        {value: 'Аферистка', origin: 'preferred', provenance: {source: 'wikidata'}},
-        {value: 'Старое', origin: 'alias', provenance: {source: 'programme', previousPreferred: true, historicalSource: 'programme'}},
-        ...Array.from({length: 6}, (_, index) => ({value: `Словарь ${index}`, origin: 'alias', provenance: {source: 'dictionary'}})),
-      ],
-      reviews: [],
-    },
-  });
-  const pinnedRadios = [...pinned.matchAll(/name="title-review-choice" value="([^"]+)"/g)].map(match => match[1]);
-  assert.deepEqual(pinnedRadios, ['Аферистка', 'Старое', 'Словарь 0', 'Словарь 1', 'Словарь 2', 'Словарь 3', 'Словарь 4']);
-  assert.match(pinned, /текущее предпочтительное/);
-  assert.match(pinned, /было предпочтительным/);
-  const marks = html => [...html.matchAll(/name="title-review-choice" value="([^"]+)"> <span>[^<]*<\/span> <small class="muted">([^<]*)<\/small>/g)].map(match => [match[1], match[2]]);
-  const foreign = Array.from({length: 36}, (_, index) => ({value: `Alias ${index}`, origin: 'alias', provenance: {source: index % 2 ? 'programme' : 'wikidata'}}));
-  const firstPromote = {from: {value: 'Аферистка', status: 'provisional', source: 'wikidata'}, to: {value: 'Мошенница', status: 'reviewed'}, at: '2026-11-01T11:23:58.438Z', basis: 'Вариант перевода'};
-  const secondPromote = {from: {value: 'Мошенница', status: 'reviewed', source: 'owner'}, to: {value: 'Аферистка', status: 'reviewed'}, at: '2026-11-01T14:53:34.457Z', basis: 'Это и есть главный вариант'};
-  const restored = {
-    id: 'film:mcHk', storedId: 'mcHk', preferred: 'Аферистка', originalTitle: 'I Care a Lot', year: 2020,
-    canonicalIdentity: 'tmdb:601666',
-    aliases: [
-      ...foreign.map(option => ({kind: 'title', value: option.value, provenance: option.provenance})),
-      {kind: 'title', value: 'Мошенница', provenance: {source: 'programme'}},
-      {kind: 'title', value: 'I Care a Lot', provenance: {source: 'letterboxd'}},
-    ],
-    localization: {status: 'reviewed', source: 'owner'},
-    identity: {status: 'resolved', source: 'watchlist'},
-    externalIds: [{scheme: 'tmdb', value: '601666', trusted: true}],
-    localizationConflicts: [],
-    titleReview: {
-      version: 'title-review:1:mch', filmId: 'film:mcHk',
-      preferred: {value: 'Аферистка', status: 'reviewed', source: 'owner', authority: 'owner'},
-      options: [
-        {value: 'Аферистка', origin: 'preferred', provenance: {source: 'owner', authority: 'owner'}},
-        {value: 'Мошенница', origin: 'alias', provenance: {source: 'programme'}},
-        ...foreign,
-        {value: 'I Care a Lot', origin: 'original', provenance: {source: 'letterboxd'}},
-      ],
-      reviews: [firstPromote, secondPromote],
-    },
-  };
-  const restoredForm = context.adminTitleForm(restored);
-  assert.deepEqual(marks(restoredForm), [['Аферистка', 'текущее предпочтительное'], ['Мошенница', 'было предпочтительным']]);
-  assert.doesNotMatch(restoredForm, /name="title-review-choice" value="I Care a Lot"/);
-  assert.doesNotMatch(restoredForm, /name="title-review-choice" value="Alias 0"/);
-  assert.doesNotMatch(restoredForm, /Журнал|История правок/);
-  const promotedAgain = {
-    ...restored,
-    preferred: 'Мошенница',
-    titleReview: {
-      ...restored.titleReview,
-      preferred: {value: 'Мошенница', status: 'reviewed', source: 'owner', authority: 'owner'},
-      options: [
-        {value: 'Мошенница', origin: 'preferred', provenance: {source: 'owner', authority: 'owner'}},
-        {value: 'Аферистка', origin: 'alias', provenance: {source: 'programme', previousPreferred: true}},
-        ...foreign,
-        {value: 'I Care a Lot', origin: 'original', provenance: {source: 'letterboxd'}},
-      ],
-      reviews: [firstPromote, secondPromote, {from: {value: 'Аферистка', status: 'reviewed'}, to: {value: 'Мошенница', status: 'reviewed'}, at: '2026-11-01T15:10:00.000Z', basis: 'Снова вариант'}],
-    },
-  };
-  assert.deepEqual(marks(context.adminTitleForm(promotedAgain)), [['Мошенница', 'текущее предпочтительное'], ['Аферистка', 'было предпочтительным']]);
-  context.adminDetail({mode: 'ready', kind: 'film', id: 'mcHk', entity: restored});
-  const card = detail.innerHTML;
-  const order = ['data-title-review', '<h3>Сводка</h3>', 'Другие названия', 'Технические сведения', '<h3>Другие статусы</h3>', 'title-review-journal'].map(token => card.indexOf(token));
-  assert.ok(order.every((index, place) => index > (order[place - 1] ?? -1)), order.join(','));
-  assert.match(card, /<details class="title-review-journal"><summary>Журнал \(2\)<\/summary>/);
-  assert.doesNotMatch(card, /<details class="title-review-journal" open/);
-  assert.match(card, /Аферистка → Мошенница · 01\.11\.2026, 12:23 \(Мадрид\) · Вариант перевода/);
-  assert.match(card, /Мошенница → Аферистка · 01\.11\.2026, 15:53 \(Мадрид\) · Это и есть главный вариант/);
-  assert.doesNotMatch(card, /2026-11-01T/);
-  assert.equal(context.adminMadridWhen('2026-11-01T15:53:53.944Z'), '01.11.2026, 16:53 (Мадрид)');
-  assert.equal(context.adminMadridWhen('2026-07-01T14:53:00.000Z'), '01.07.2026, 16:53 (Мадрид)');
-  assert.equal(context.adminMadridWhen('не дата'), '');
-  assert.equal(context.adminMadridWhen(''), '');
-  assert.equal(card.slice(0, card.indexOf('Технические сведения')).includes('tmdb:601666'), false);
-  assert.equal(context.adminTitleJournal({...restored, titleReview: {...restored.titleReview, reviews: []}}), '');
-  context.adminDetail({mode: 'ready', kind: 'film', id: 'mcHk', entity: {...restored, titleReview: {...restored.titleReview, reviews: []}}});
-  assert.doesNotMatch(detail.innerHTML, /Журнал|История правок/);
-  const personJournal = context.adminNameForm({id: 'person:actor/bruce-willis', original: 'Bruce Willis', nameReview: {version: 'v', original: 'Bruce Willis', preferred: {value: 'Брюс Уиллис'}, options: [], collisions: [], reviews: [{at: '2026-11-01T11:00:00.000Z', mode: 'manual', from: {value: 'Брюс Виллис'}, to: {value: 'Брюс Уиллис'}}], roleLinks: []}});
-  assert.match(personJournal, /01\.11\.2026, 12:00 \(Мадрид\) · manual · Брюс Виллис → Брюс Уиллис/);
-  assert.doesNotMatch(personJournal, /2026-11-01T/);
-  assert.match(personJournal, /<summary>Журнал<\/summary>/);
-  assert.doesNotMatch(personJournal, /Журнал \(/);
-  assert.doesNotMatch(personJournal, /title-review-journal/);
-  const personSummer = context.adminNameForm({id: 'person:actor/bruce-willis', original: 'Bruce Willis', nameReview: {version: 'v', original: 'Bruce Willis', preferred: {value: 'Брюс Уиллис'}, options: [], collisions: [], reviews: [{at: '2026-07-01T14:53:00.000Z', mode: 'manual', from: {value: 'Брюс Виллис'}, to: {value: 'Брюс Уиллис'}}], roleLinks: []}});
-  assert.match(personSummer, /01\.07\.2026, 16:53 \(Мадрид\) · manual · Брюс Виллис → Брюс Уиллис/);
-  assert.doesNotMatch(personSummer, /2026-07-01T|Invalid Date/);
-}
-
-function fire(form, type, target) {
-  const event = {target, preventDefault() { this.defaultPrevented = true; }, defaultPrevented: false};
-  for (const fn of form.listeners.get(type) || []) fn(event);
-  return event;
-}
-
-async function posted() {
-  await new Promise(resolve => setTimeout(resolve, 0));
-  await new Promise(resolve => setTimeout(resolve, 0));
-}
-
-function exclusionForm() {
-  const parts = buildForm();
-  parts.form.dataset.current = 'Метод исключения';
-  parts.radio.value = 'Метод исключения';
-  parts.radio.checked = false;
-  const other = field('input', {name: 'title-review-choice', type: 'radio'});
-  other.value = 'Нет другого выбора';
-  const third = field('input', {name: 'title-review-choice', type: 'radio'});
-  third.value = 'Так получилось';
-  parts.form.append(other);
-  parts.form.append(third);
-  return {...parts, other, third};
-}
-
-function pick(parts, radio) {
-  for (const choice of parts.form.querySelectorAll('input[name="title-review-choice"]')) choice.checked = choice === radio;
-  fire(parts.form, 'change', radio);
-}
-
-{
-  saved = []; refreshes = 0; formAfterRefresh = null;
-  context.adminTitleDrop();
-  context.nextResponse = {ok: true, status: 200, error: null, body: {ok: true, changed: true, idempotent: false}};
-  const parts = exclusionForm();
-  context.adminBindTitleReview(detail);
-  pick(parts, parts.other);
-  assert.equal(saved.length, 0, 'choosing another radio does not post');
-  assert.equal(parts.form.dataset.intent, 'promote');
-  assert.equal(parts.add.disabled, true);
-  assert.equal(parts.promote.disabled, false);
-  const preview = parts.form.querySelector('[data-title-preview]');
-  assert.equal(preview.hidden, false);
-  assert.equal(preview.textContent, 'Сейчас: Метод исключения → Станет: Нет другого выбора. Предпочтительное название изменится во всех карточках и поиске.');
-  fire(parts.form, 'submit', parts.form);
-  await posted();
-  assert.equal(saved.length, 1);
-  assert.deepEqual(saved[0].body, {
-    filmId: 'film:d5', requestId: 'req-fixed', mode: 'alias', value: 'Нет другого выбора',
-    expectedVersion: 'title-review:1:abc', effect: 'promote',
-  });
-  assert.equal(refreshes, 1);
-  assert.equal(parts.result.textContent, 'Сверяю карточку.');
-  assert.doesNotMatch(parts.result.textContent, /записано|Карточка сверена/);
-  assert.match(detail.querySelector('[data-title-result]').textContent, /Неизвестно, записалось ли название/);
-}
-
-{
-  saved = []; refreshes = 0; formAfterRefresh = null;
-  context.adminTitleDrop();
-  context.nextResponse = {ok: true, status: 200, error: null, body: {ok: true, changed: true}};
-  const parts = exclusionForm();
-  context.adminBindTitleReview(detail);
-  pick(parts, parts.other);
-  pick(parts, parts.third);
-  assert.equal(saved.length, 0, 'switching radios before save does not post');
-  assert.equal(parts.other.checked, false);
-  assert.equal(parts.third.checked, true);
-  assert.equal(parts.form.dataset.intent, 'promote');
-  assert.match(parts.form.querySelector('[data-title-preview]').textContent, /Станет: Так получилось/);
-  fire(parts.form, 'submit', parts.form);
-  await posted();
-  assert.equal(saved.length, 1);
-  assert.equal(saved[0].body.mode, 'alias');
-  assert.equal(saved[0].body.effect, 'promote');
-  assert.equal(saved[0].body.value, 'Так получилось');
-  assert.equal(saved[0].body.expectedVersion, 'title-review:1:abc');
-}
-
-{
-  saved = []; refreshes = 0;
-  context.adminTitleDrop();
-  const parts = exclusionForm();
-  context.adminBindTitleReview(detail);
-  pick(parts, parts.other);
-  assert.equal(parts.add.disabled, true);
-  assert.match(parts.add.getAttribute('title'), /Этот вариант уже есть/);
-  assert.equal(parts.promote.disabled, false);
-  assert.match(parts.form.querySelector('[data-title-preview]').textContent, /Станет: Нет другого выбора/);
-  const addEvent = {preventDefault() {}, defaultPrevented: false, submitter: parts.add};
-  for (const fn of parts.form.listeners.get('submit')) fn(addEvent);
-  await posted();
-  assert.equal(saved.length, 0);
-  assert.equal(refreshes, 0);
-  assert.match(parts.result.textContent, /Этот вариант уже есть/);
-}
-
-{
-  saved = []; refreshes = 0;
-  context.adminTitleDrop();
-  const parts = exclusionForm();
-  context.adminBindTitleReview(detail);
-  pick(parts, parts.radio);
-  assert.equal(parts.form.dataset.intent, '');
-  assert.equal(parts.add.disabled, true);
-  assert.equal(parts.promote.disabled, true);
-  assert.equal(parts.result.textContent, 'Это уже предпочтительное название.');
-  assert.equal(parts.form.querySelector('[data-title-preview]').hidden, true);
-  const promoteEvent = {preventDefault() {}, defaultPrevented: false, submitter: parts.promote};
-  for (const fn of parts.form.listeners.get('submit')) fn(promoteEvent);
-  assert.equal(parts.promote.disabled, true);
-  assert.equal(parts.form.querySelector('[data-title-preview]').hidden, true);
-  assert.doesNotMatch(parts.form.querySelector('[data-title-preview]').textContent, /Станет/);
-  fire(parts.form, 'submit', parts.form);
-  await posted();
-  assert.equal(saved.length, 0);
-  assert.equal(refreshes, 0);
-}
-
-{
-  saved = []; refreshes = 0; formAfterRefresh = null;
-  context.adminTitleDrop();
-  context.nextResponse = {ok: true, status: 200, error: null, body: {ok: true, changed: true}};
-  const parts = exclusionForm();
-  context.adminBindTitleReview(detail);
-  pick(parts, parts.other);
-  parts.manual.value = 'Новая афера';
-  fire(parts.form, 'input', parts.manual);
-  assert.equal(parts.other.checked, false);
-  assert.equal(parts.radio.checked, false);
-  assert.equal(parts.third.checked, false);
-  assert.equal(parts.form.dataset.intent, 'add_alias');
-  assert.match(parts.form.querySelector('[data-title-preview]').textContent, /Добавится вариант «Новая афера»/);
-  assert.match(parts.form.querySelector('[data-title-preview]').textContent, /Предпочтительное название не изменится/);
-  fire(parts.form, 'submit', parts.form);
-  await posted();
-  assert.equal(saved.length, 1);
-  assert.deepEqual(saved[0].body, {
-    filmId: 'film:d5', requestId: 'req-fixed', mode: 'manual', value: 'Новая афера',
-    expectedVersion: 'title-review:1:abc', effect: 'add_alias',
-  });
-  assert.equal(refreshes, 1);
-}
-
-{
-  saved = []; refreshes = 0; formAfterRefresh = null;
-  context.adminTitleDrop();
-  context.nextResponse = {ok: true, status: 200, error: null, body: {ok: true, changed: true}};
-  const parts = exclusionForm();
-  context.adminBindTitleReview(detail);
-  parts.manual.value = 'Новая афера';
-  fire(parts.form, 'input', parts.manual);
-  fire(parts.form, 'change', parts.promote);
-  parts.manual.value = 'Другая афера';
-  fire(parts.form, 'input', parts.manual);
-  assert.equal(parts.form.dataset.intent, 'promote', 'arming promote survives a later edit');
-  assert.match(parts.form.querySelector('[data-title-preview]').textContent, /Сейчас: Метод исключения → Станет: Другая афера/);
-  fire(parts.form, 'submit', parts.form);
-  await posted();
-  assert.equal(saved.length, 1);
-  assert.equal(saved[0].body.mode, 'manual');
-  assert.equal(saved[0].body.effect, 'promote');
-  assert.equal(saved[0].body.value, 'Другая афера');
-}
-
-{
-  saved = []; refreshes = 0;
-  context.adminTitleDrop();
-  const parts = exclusionForm();
-  context.adminBindTitleReview(detail);
-  fire(parts.form, 'submit', parts.form);
-  await posted();
-  assert.equal(saved.length, 0);
-  assert.equal(refreshes, 0);
-  assert.equal(parts.result.textContent, 'Выберите вариант или введите название.');
-  assert.equal(document.activeElement, parts.result);
-}
-
-{
-  saved = []; refreshes = 0; formAfterRefresh = null;
-  context.adminTitleDrop();
-  context.nextResponse = {ok: true, status: 200, error: null, body: {ok: true, changed: false, reason: 'duplicate_alias'}};
-  const parts = exclusionForm();
-  context.adminBindTitleReview(detail);
-  parts.manual.value = 'Чужой вариант';
-  fire(parts.form, 'input', parts.manual);
-  fire(parts.form, 'submit', parts.form);
-  await posted();
-  assert.equal(saved.length, 1);
-  assert.equal(saved[0].body.effect, 'add_alias');
-  assert.equal(refreshes, 0, 'a duplicate answer does not reload the card');
-  assert.equal(parts.result.textContent, 'Такой вариант уже есть. Новой записи нет.');
-  assert.equal(document.activeElement, parts.result);
-  assert.equal(parts.form.dataset.requestId, undefined);
-  assert.equal(detail.querySelector('[data-title-result]'), parts.result);
-}
-
-{
-  saved = []; refreshes = 0; formAfterRefresh = null;
-  context.adminTitleDrop();
-  context.nextResponse = {ok: true, status: 200, error: null, body: {ok: true, changed: false}};
-  const parts = exclusionForm();
-  context.adminBindTitleReview(detail);
-  parts.manual.value = 'Другое название';
-  fire(parts.form, 'input', parts.manual);
-  fire(parts.form, 'change', parts.promote);
-  const sameEvent = {preventDefault() {}, defaultPrevented: false, submitter: parts.promote};
-  for (const fn of parts.form.listeners.get('submit')) fn(sameEvent);
-  await posted();
-  assert.equal(saved.length, 1);
-  assert.equal(saved[0].body.effect, 'promote');
-  assert.equal(saved[0].body.value, 'Другое название');
-  assert.equal(refreshes, 0);
-  assert.equal(parts.result.textContent, 'Название уже такое. Новой записи нет.');
-  assert.equal(document.activeElement, parts.result);
-}
-
-{
-  saved = []; refreshes = 0; formAfterRefresh = null;
-  context.adminTitleDrop();
-  context.nextResponse = {ok: true, status: 200, error: null, body: {ok: true, changed: false, idempotent: true}};
-  const parts = exclusionForm();
-  context.adminBindTitleReview(detail);
-  parts.manual.value = 'Новая афера';
-  fire(parts.form, 'input', parts.manual);
-  fire(parts.form, 'submit', parts.form);
-  await posted();
-  assert.equal(saved.length, 1);
-  assert.equal(saved[0].body.effect, 'add_alias');
-  assert.equal(refreshes, 1, 'an idempotent replay still reloads the card that landed');
-  assert.doesNotMatch(detail.querySelector('[data-title-result]').textContent, /Карточка сверена/);
-}
-
-{
-  saved = []; refreshes = 0; formAfterRefresh = null;
-  context.adminTitleDrop();
-  context.nextResponse = {ok: true, status: 200, error: null, body: {ok: true, changed: true, readback: true}};
-  refreshView = {mode: 'ready', kind: 'film', id: 'd5', entity: {preferred: 'Нет другого выбора', titleReview: {reviews: [{requestId: 'req-fixed', effect: 'preferred_changed', to: {value: 'Нет другого выбора'}, version: {after: 'title-review:1:landed'}}]}}};
-  const parts = exclusionForm();
-  context.adminBindTitleReview(detail);
-  pick(parts, parts.other);
-  fire(parts.form, 'submit', parts.form);
-  await posted();
-  const proved = detail.querySelector('[data-title-result]');
-  assert.equal(proved.textContent, 'Название записано. Карточка сверена.');
-  assert.equal(detail.querySelector('[data-title-review]').dataset.requestId, undefined);
-}
-
-{
-  saved = []; refreshes = 0;
-  context.adminTitleDrop();
-  context.nextResponse = {ok: false, status: 503, error: 'readback_failed', body: {reason: 'readback_failed'}};
-  refreshView = {mode: 'ready', entity: {preferred: 'Словарный фильм'}};
-  const parts = buildForm();
-  context.adminBindTitleReview(detail);
-  await submit(parts, {manual: 'Хозяйское название'});
-  const other = buildForm();
-  other.form.dataset.storedId = 'other';
-  other.form.dataset.filmId = 'film:other';
-  detail.children = [other.form];
-  context.adminBindTitleReview(detail);
-  assert.equal(other.form.dataset.requestId, undefined, 'another film does not show the pending command');
-  assert.equal(context.adminTitleFrozen('d5', 'req-fixed').value, 'Хозяйское название');
-  const back = buildForm();
-  detail.children = [back.form];
-  context.adminBindTitleReview(detail);
-  assert.equal(back.form.dataset.requestId, 'req-fixed', 'returning to the film keeps the unknown command');
-  assert.equal(back.manual.value, 'Хозяйское название');
-  assert.match(back.result.textContent, /Неизвестно, записалось ли название/);
-}
-
-{
-  saved = []; refreshes = 0;
-  context.adminTitleDrop();
-  context.nextResponse = {ok: false, status: 503, error: 'readback_failed', body: {reason: 'readback_failed'}};
-  refreshView = {mode: 'ready', entity: {preferred: 'Словарный фильм'}};
-  const parts = buildForm();
-  context.adminBindTitleReview(detail);
-  await submit(parts, {manual: 'Хозяйское название'});
-  const form = detail.querySelector('[data-title-review]');
-  const original = JSON.parse(JSON.stringify(saved[0].body));
-  for (const fn of form.listeners.get('focusin') || []) fn({target: form.querySelector('[data-title-promote]')});
-  assert.equal(form.dataset.requestId, original.requestId);
-  assert.equal(context.adminTitleFrozen('d5', original.requestId).effect, 'add_alias');
-  context.nextResponse = {ok: false, status: 0, error: 'network', body: null};
-  const retry = {preventDefault() {}, defaultPrevented: false, submitter: form.querySelector('[data-title-promote]')};
-  for (const fn of form.listeners.get('submit')) fn(retry);
-  await posted();
-  assert.equal(saved.length, 2);
-  assert.deepEqual(saved[1].body, original);
-}
-
-{
-  saved = [];
-  context.adminTitleDrop();
-  const originalRefresh = context.onAdminRefresh;
-  let release;
-  const gate = new Promise(resolve => { release = resolve; });
-  context.onAdminRefresh = () => gate;
-  context.nextResponse = {ok: true, status: 200, error: null, body: {ok: true, changed: true, readback: true}};
-  const parts = buildForm();
-  context.adminBindTitleReview(detail);
-  const pendingSubmit = submit(parts, {manual: 'Хозяйское название'});
-  await new Promise(resolve => setTimeout(resolve, 0));
-  const other = buildForm();
-  other.form.dataset.storedId = 'other';
-  other.form.dataset.filmId = 'film:other';
-  other.result.textContent = 'карточка B';
-  detail.children = [other.form];
-  context.window = {location: new URL('http://127.0.0.1/admin?kind=film&id=film:other')};
-  release({mode: 'ready', kind: 'film', id: 'd5', entity: {id: 'film:d5', storedId: 'd5', preferred: 'Хозяйское название', aliases: [{value: 'Хозяйское название', provenance: {source: 'owner', authority: 'owner', added: 'alias'}}], titleReview: {reviews: [{requestId: 'req-fixed', effect: 'alias_added', to: {value: 'Хозяйское название'}, version: {after: 'title-review:1:landed'}}]}}});
-  await pendingSubmit;
-  assert.equal(other.result.textContent, 'карточка B');
-  assert.equal(other.form.dataset.requestId, undefined);
-  assert.equal(context.adminTitleFrozen('d5', 'req-fixed').value, 'Хозяйское название');
-  delete context.window;
-  const back = buildForm();
-  detail.children = [back.form];
-  context.adminBindTitleReview(detail);
-  assert.equal(back.form.dataset.requestId, 'req-fixed');
-  assert.match(back.result.textContent, /Неизвестно, записалось ли название/);
-  assert.doesNotMatch(back.result.textContent, /Карточка сверена/);
-  context.onAdminRefresh = originalRefresh;
-  context.adminTitleDrop();
-}
-
-{
-  context.adminNameDrop();
-  const status = field('p', {id: 'admin-name-status'});
-  const manual = field('input', {id: 'admin-name-manual'});
-  manual.value = 'Новое имя';
-  const basis = field('textarea', {id: 'admin-name-basis'});
-  const add = field('button', {'data-name-add': '', 'data-name-effect': 'add_alias', type: 'submit'});
-  const promote = field('button', {'data-name-promote': '', 'data-name-effect': 'promote', type: 'submit'});
-  const form = field('form', {id: 'admin-name-form'});
-  form.id = 'admin-name-form';
-  form.dataset.personId = 'person:a';
-  for (const child of [status, manual, basis, add, promote]) form.append(child);
-  promote.closest = () => form;
-  detail.children = [form];
-  vm.runInContext('adminLive.entity = {id: "person:a", nameReview: {version: "name-review:1:a", preferred: {value: "Старое"}}};', context);
-  const posts = [];
-  const previousPost = context.adminPost;
-  context.adminPost = async (path, body) => { posts.push(JSON.parse(JSON.stringify(body))); return {ok: false, status: 0, error: 'network', body: null}; };
-  await context.onAdminNameSubmit({target: form, preventDefault() {}});
-  const original = JSON.parse(JSON.stringify(posts[0]));
-  context.onAdminNameFocus({target: promote});
-  assert.equal(form.dataset.requestId, original.requestId);
-  assert.equal(context.adminNameFrozen('person:a', original.requestId).effect, 'add_alias');
-  await context.onAdminNameSubmit({target: form, preventDefault() {}, submitter: promote});
-  assert.deepEqual(posts[1], original);
-  const other = field('form', {id: 'admin-name-form'});
-  other.dataset.personId = 'person:b';
-  const otherStatus = field('p', {id: 'admin-name-status'});
-  otherStatus.textContent = 'карточка B';
-  other.append(otherStatus);
-  detail.children = [other];
-  context.adminFinishUnknownName(original, {mode: 'ready', kind: 'person', id: 'person:a', entity: {id: 'person:a', nameReview: {reviews: [{requestId: original.requestId, linkedFrom: null, effect: 'alias_added'}], roleLinks: [], preferred: {value: 'Старое'}}}});
-  assert.equal(otherStatus.textContent, 'карточка B');
-  assert.equal(other.dataset.requestId, undefined);
-  assert.equal(context.adminNamePending.personId, 'person:a');
-  detail.children = [form];
-  context.adminRestoreNameAttempt(form, context.adminNamePending.command);
-  assert.equal(form.dataset.requestId, original.requestId);
-  assert.match(status.textContent, /Неизвестно, записалось ли имя/);
-  context.adminPost = previousPost;
-  context.adminNameDrop();
-}
-
-console.log('admin film title page: unknown readback keeps the request, a matching reread says stored');
+console.log('admin film title page: the list, the card and its save keep drafts, caret and unknown commands');

@@ -16,7 +16,7 @@ export function standinLiveReader(filmsOf, {titleOf, aliasesOf = () => []} = {})
   };
 }
 
-// AIR-1030: the same for `readAdminLiveProgramme` as Limbo and identity work call it: the Film records of a fixture programme with the run and its publication time.
+// AIR-1030: the same for `readAdminLiveProgramme` as Limb and identity work call it: the Film records of a fixture programme with the run and its publication time.
 // `world()` answers {runId, publishedAt, films} of the current run, or null without one. The real reader is covered by tests/admin-live-health.mjs and tests/admin-live-limbo.mjs.
 export function standinProgramme(world) {
   const claim = (scheme, value) => ({scheme, value: String(value), trusted: true, conflicting: false});

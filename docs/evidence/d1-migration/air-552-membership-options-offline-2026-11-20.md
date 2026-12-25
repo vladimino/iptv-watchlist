@@ -13,7 +13,7 @@ Searched `src` for uses of the index as a map (`index?.[id]`, `Object.keys`, `Ob
 | Reader | What it takes from the entry | Absent entry equals an empty entry |
 | --- | --- | --- |
 | Admin health dimensions (`adminHealthDimensions`) | `item.fingerprintHash`, `item.prediction` | yes |
-| Limbo (`src/admin/limbo.js`) | `entry.prediction`, `entry.fingerprintHash` | yes |
+| Limb (`src/admin/limbo.js`) | `entry.prediction`, `entry.fingerprintHash` | yes |
 | Queue and freshness (`freshness.indexed`, `index?.[id]`) | prediction and fingerprint fields | yes |
 | Footer facts and counts | `watched`, `actualRating` (with the seed), `watchlist` booleans | yes |
 | Finds and catalog exclusion (`accept(item)`, `catalogMergedItem`) | `watched`, `actualRating`, `watchlist`, prediction | yes |

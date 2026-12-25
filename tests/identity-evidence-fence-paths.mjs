@@ -39,15 +39,16 @@ const migration=fs.readFileSync('migrations/0056_identity_evidence_commit_witnes
 // ===== 2. film_external_id: every insert site, and which can carry the bridge-claim shape =====
 {
  const sites=sitesOf(/INTO film_external_id/g);
- assert.deepEqual(sites,{'src/canonical-mutations.js':2,'src/film-admission-unified.js':1,'src/film-admission.js':3,'src/letterboxd-lid-attach.js':1},'the only Film external id insert sites');
- // The bridge-claim shape (provenance source ratings_alias_bridge with adr 0184) is constructed in ONE module.
+ // ADR 0300: the third canonical-mutations site moves an existing `letterboxd` claim between Films (provenance owner_film_check); it never builds the bridge shape.
+ assert.deepEqual(sites,{'src/canonical-mutations.js':3,'src/film-admission-unified.js':1,'src/film-admission.js':3,'src/letterboxd-lid-attach.js':1},'the only Film external id insert sites');
+ // ADR 0295: nothing constructs the bridge-claim shape (provenance source ratings_alias_bridge with adr 0184) any more.
  const constructors=Object.entries(Object.fromEntries(text)).filter(([,body])=>/LETTERBOXD_CLAIM_SOURCE|source:\s*'ratings_alias_bridge'/.test(body)&&/adr:\s*'0184'/.test(body)).map(([file])=>file);
- assert.deepEqual(constructors,['src/canonical-letterboxd-claim.js'],'one constructor of the fenced provenance');
+ assert.deepEqual(constructors,[],'no constructor of the fenced provenance');
  // Every other insert site writes another scheme, another source or another adr, so the trigger leaves it alone.
  const admission=text.get('src/film-admission.js');
  assert.ok(!/ratings_alias_bridge/.test(admission)&&!/'0184'/.test(admission));
  assert.ok(!/ratings_alias_bridge/.test(text.get('src/letterboxd-lid-attach.js')));
- // The generic upsert (canonical-mutations) is the claim's writer and carries its witness through `evidence`; the merge insert writes `trusted = 0`.
+ // The generic upsert (canonical-mutations) carries a witness through `evidence`; the merge insert writes `trusted = 0`.
  assert.ok(/SELECT \?,scheme,value,0,conflicting,provenance_json FROM film_external_id/.test(text.get('src/canonical-mutations.js')),'the merge transfer inserts untrusted rows');
  assert.ok(/WHEN NEW\.scheme = 'letterboxd' AND NEW\.trusted = 1 AND NEW\.conflicting = 0/.test(migration));
 }

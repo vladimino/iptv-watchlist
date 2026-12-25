@@ -35,6 +35,7 @@ const IDENTITY_READERS=Object.freeze([
 ]);
 const ALIAS_KEEP=Object.freeze([
  'src/film-search-index-writer.js',
+ 'src/film-search-index-unit.js', // AIR-1122: the owner variants of a Film, read only to write or remove its `owner_title` rows; never identity.
  'src/film-search-reader.js',
  'src/film-prediction-admission-provider.js',
  'src/watchlist-discovery-coverage.js',

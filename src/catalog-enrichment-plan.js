@@ -183,18 +183,17 @@ export function namespaceOf(personId){
  return match[1].startsWith('tmdb_')?'tmdb':'letterboxd';
 }
 // existing: the person ids of the Film's credits; applicable: the applicable sources. -> {source|null, gap|null}
-// ADR 0269 Decision 4: source choice uses applicable anchors and any already-published C1 expected set, not mixed occupancy of stored extras.
-// Preference among applicable sources stays Letterboxd, otherwise TMDB. A published one-source plan is not switched because extras of the other namespace exist.
-// Mixed extras stay visible as gap `credits_other_namespace` but do not freeze writes when a source can be chosen. One namespace: that source, only when it is applicable. None: letterboxd if anchored, else tmdb.
-export function creditSource(existing,applicable,{publishedSource}={}){
+// ADR 0269 amendment 2026-12-24: with a TMDB anchor TMDB is the primary credit source, whatever namespaces are already stored; it does not wait for Letterboxd. Letterboxd is the source where TMDB is not applicable, where the Film's
+// Letterboxd has already answered with credits for the Film (`letterboxdKept`: nothing is refetched and the choice does not move back), and where the TMDB answer was a verified empty list (`tmdbEmpty`).
+// Without TMDB the earlier rule stands: a published Letterboxd plan, otherwise the one stored namespace only when it is applicable, otherwise Letterboxd. Mixed extras stay visible as gap `credits_other_namespace` and never freeze writes.
+export function creditSource(existing,applicable,{publishedSource,letterboxdKept=false,tmdbEmpty=false}={}){
  const spaces=new Set((existing||[]).map(namespaceOf).filter(Boolean));
- const mixed=spaces.size>1;
- const gap=mixed?'credits_other_namespace':null;
+ const gap=spaces.size>1?'credits_other_namespace':null;
+ const lb=applicable.includes('letterboxd');
  let source=null;
- if((publishedSource==='letterboxd'||publishedSource==='tmdb')&&applicable.includes(publishedSource))source=publishedSource;
- else if(spaces.size===1){const only=[...spaces][0];if(applicable.includes(only))source=only;}
- else if(applicable.includes('letterboxd'))source='letterboxd';
+ if(lb&&(letterboxdKept||tmdbEmpty))source='letterboxd';
  else if(applicable.includes('tmdb'))source='tmdb';
+ else if(lb&&(publishedSource==='letterboxd'||spaces.size!==1||spaces.has('letterboxd')))source='letterboxd';
  return {source,gap};
 }
 // The expected set of a source's COMPLETE response: every supported credit (actor, director), deduplicated by (person, role), in source order. A Letterboxd credit whose id would be the display name is a gap

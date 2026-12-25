@@ -18,6 +18,7 @@
    "directors": [
     "Анна Пример"
    ],
+   "directorIds": ["person:director/0"],
    "genres": [
     "Фантастика",
     "Приключения"
@@ -52,6 +53,7 @@
    "year": null,
    "poster": null,
    "directors": null,
+   "directorIds": null,
    "genres": [],
    "letterboxdLid": null,
    "tmdbId": null,

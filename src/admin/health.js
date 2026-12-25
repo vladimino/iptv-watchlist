@@ -8,7 +8,7 @@
 // way is passed as "not supplied" so the evaluator reports it as unknown instead of healthy.
 const ADMIN_HEALTH_SAMPLE=10;
 const ADMIN_HEALTH_UNBOUNDED={
- observations:'The unresolved observations live in the resolution ledger, which this read does not open; the limbo inventory is their bounded view.',
+ observations:'The unresolved observations live in the resolution ledger, which this read does not open; the limb inventory is their bounded view.',
  letterboxd:'The baseline import leaves per-chunk receipts under letterboxd/imports/<sha256>/ and no summary object; finding the latest one would list the bucket.',
 };
 
@@ -109,7 +109,7 @@ function adminHealthLinkKeys(groups,films){
 // The metadata age is not evaluated (D1 keeps no fetch time). A `needs_attention` enrichment state is a failed, terminal metadata dimension, as the `metadata-failed` queue reads it.
 function adminHealthRecord(record,now){
  const proven=scheme=>record.state?null:record.externalIds?.find(item=>item.scheme===scheme&&item.trusted&&!item.conflicting)?.value??null;
- const film={id:record.id,storedId:record.storedId,identity:identityState({letterboxdId:proven('letterboxd'),tmdbId:proven('tmdb'),now})};
+ const film={id:record.id,storedId:record.storedId,identity:identityState({letterboxdId:proven('letterboxd'),tmdbId:proven('tmdb'),tmdbTvId:proven('tmdb_tv'),now})};
  if(record.filmId===null||record.state)return film;
  const stored=record.stored;
  const metadata=metadataState({present:!!stored,ageUnevaluated:true,peopleVersion:stored?.peopleVersion??(stored?.creditsPresent?1:null),synopsisPresent:stored?.synopsisPresent===true,failure:record.metadata.failed?'needs_attention':null,now});

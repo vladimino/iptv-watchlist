@@ -31,7 +31,8 @@ const owner = (kind, key, link, value, generation = 5) => `INSERT INTO owner_rev
 const projected = (filmId, value) => `INSERT INTO film_dimension (film_id,dimension,status,source,source_version,provenance_json,value,authority,updated_at) VALUES (${q(filmId)},'localization','reviewed','owner','1','{"projection":"owner_review"}',${q(value)},'owner','${AT}');`;
 
 const deep = Array.from({length: 9}, (_, i) => film('film:deep' + i) + redirect('film:deep' + i, i ? 'film:deep' + (i - 1) : 'film:deeptarget')).join('');
-const WORLD = film('film:movie', [['tmdb', '1'], ['letterboxd', 'l1']]) + metadata('film:movie') + source('film:movie', 'tmdb', 'Фильм') + source('film:movie', 'letterboxd', 'Movie')
+const alias = (filmId, kind, value) => `INSERT INTO film_alias (film_id,kind,value,provenance_json) VALUES (${q(filmId)},'${kind}',${q(value)},NULL);`;
+const WORLD = film('film:movie', [['tmdb', '1'], ['letterboxd', 'l1']]) + metadata('film:movie') + alias('film:movie', 'owner_title', 'Вариант владельца') + alias('film:movie', 'title', 'Automatic') + source('film:movie', 'tmdb', 'Фильм') + source('film:movie', 'letterboxd', 'Movie')
   + person('person:tmdb_actor/1', 'film:movie', 'actor', 0, 'Актёр') + person('person:tmdb_actor/2', 'film:movie', 'actor', 1, null) + person('person:tmdb_director/3', 'film:movie', 'director', 0, 'Director')
   + person('person:tmdb_actor/4', 'film:movie', 'actor', 2, 'Disputed') + owner('person', 'a', 'person:tmdb_actor/4', 'One') + owner('person', 'b', 'person:tmdb_actor/4', 'Two')
   + `INSERT INTO person_portrait_source (record_id,person_id,source,status,reference,license,license_url,attribution,observed_at,updated_at,provenance_json) VALUES ('person:tmdb_actor/1','person:tmdb_actor/1','tmdb','present','/face.jpg',NULL,NULL,NULL,'${AT}','${AT}',NULL);`
@@ -75,6 +76,7 @@ for (const mode of ['legacy', 'canonical']) {
   assert.equal(sha(file), before, 'no GET writes');
   // the cases are what they claim to be
   assert.equal(seen.tmdb_1.answer.sections.credits.authority, mode);
+  assert.deepEqual(seen.tmdb_1.answer.sections.metadata.otherTitles, ['Вариант владельца'], 'the default read serves the owner variants, and no other alias');
   assert.equal(seen.tmdb_1.answer.display.title.value, 'Решение владельца', 'a retired id keeps its owner decision');
   assert.equal(seen.tmdb_2.answer.display.title.value, 'Живое', 'an unbacked owner projection is stale');
   assert.equal(seen.tmdb_3.answer.display.state, 'title_conflict');
@@ -83,7 +85,7 @@ for (const mode of ['legacy', 'canonical']) {
   assert.equal(seen.tmdb_10.answer.display.state, 'unavailable', 'a too deep retired-id set is refused by the readers, not by this batch');
   for (const segment of ['tmdb_1', 'l1', 'film%3Amovie', 'film%3Aold', 'only', 'tmdb_2', 'tmdb_3', 'tmdb_4']) assert.equal(seen[segment].trips, 3, mode + ' ' + segment + ' round trips');
   for (const segment of ['tmdb_9', 'tmdb_7', 'tmdb_8', 'tmdb_555', 'film%3Anone']) assert.equal(seen[segment].trips, 2, mode + ' ' + segment + ' round trips');
-  assert.equal(seen.tmdb_1.statements, mode === 'legacy' ? 19 : 17);
+  assert.equal(seen.tmdb_1.statements, mode === 'legacy' ? 20 : 18);
   // the HTML document asks for the status only
   const db = d1Standin(file), status = await filmDetailVerdict({DB: db}, 'tmdb_1', {statusOnly: true});
   assert.deepEqual([status.htmlStatus, db.calls.queries + db.calls.batches], [200, 2]);

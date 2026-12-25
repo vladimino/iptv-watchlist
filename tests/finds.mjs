@@ -301,7 +301,7 @@ assert.match(app,/findsSource=\{\.\.\.findsSource,error:true\};\n\s+catalogFilte
  });
  const page=[pageFilm('tmdb_11134',11134,'Один',1985,-10),pageFilm('tmdb_31606',31606,'Два',1990,-8),pageFilm('tmdb_10753',10753,'Три',1999,-6)];
  const runId='933bc87b-1111-4111-8111-111111111111';
- vm.runInContext("films=[];enrichment={profile:null,films:{}};state.sort='personal';state.sortExplicit=true;state.genres=new Set(['Боевик']);state.from=1985;state.to=1999;state.channels=new Set(['Первый']);state.startedOnly=false;state.viewing='any';state.minActualRating=null;",ui);
+ vm.runInContext("films=[];enrichment={profile:null,films:{}};state.sort='personal';state.sortExplicit=true;state.genres=new Set(['Боевик']);state.from=1985;state.to=1999;state.channels=new Set(['Первый']);state.startedOnly=false;state.viewing='any';state.myRating=null;",ui);
  vm.runInContext(`report={runId:${JSON.stringify(runId)},films:[]};findsSource={films:${JSON.stringify(page)},programmeRunId:${JSON.stringify(runId)},generatedAt:null,ready:true,error:false,watchedMarkEnabled:true,personReader:{mode:'legacy',generation:1}};`,ui);
  assert.deepEqual(ids(run('renderFinds(now)',null)),['tmdb_11134','tmdb_31606','tmdb_10753'],'a 200 page of three GET films paints under genre Боевик, years 1985–1999, channel, sort=personal, personReader legacy');
  assert.equal(nodes['#finds'].hidden,false);

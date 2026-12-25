@@ -17,13 +17,13 @@ assert.equal(PageTitle.admin(),'Админка · В эфире');
 assert.deepEqual(['home','films','people','events','programme','film','person'].map(PageTitle.section),
  ['В эфире','Фильмы · В эфире','Люди · В эфире','События · В эфире','Программа · В эфире','Фильм · В эфире','Человек · В эфире']);
 assert.deepEqual(['/','/films','/people','/events','/guide','/unknown'].map(PageTitle.sectionAt),['home','films','people','events','programme','home']);
-assert.equal(PageTitle.admin('Каталог'),'Админка: Каталог · В эфире');
+assert.equal(PageTitle.admin('Фильмы'),'Админка: Фильмы · В эфире');
 
 // 2. Every HTML entrypoint states its title before any script.
 const ENTRYPOINTS={
  'index.html':PageTitle.of(''),
  'notifications.html':PageTitle.of('Уведомления'),
- 'admin.html':PageTitle.admin('Каталог'),
+ 'admin.html':PageTitle.admin('Фильмы'),
  'admin-actions.html':PageTitle.admin('Ручные операции'),
  'admin-channels.html':PageTitle.admin('Каналы'),
  'admin-identity.html':PageTitle.admin('Идентификация'),
@@ -37,12 +37,12 @@ const ENTRYPOINTS={
 assert.deepEqual(fs.readdirSync('public').filter(name=>name.endsWith('.html')).sort(),Object.keys(ENTRYPOINTS).sort(),'a new page needs a title here');
 for(const [name,title] of Object.entries(ENTRYPOINTS))assert.equal(read('public/'+name).match(/<title>(.*)<\/title>/)[1],title,name);
 // The section names are the ones of the admin navigation, and the health view of admin.html uses the same convention.
-for(const section of ['Каталог','Здоровье данных','Архив Letterboxd','Лимб','Идентификация','Постеры','Каналы','Настройки'])assert.ok(read('public/admin.html').includes('>'+section+'</a>'),section);
+for(const section of ['Фильмы','Люди','Здоровье данных','Архив Letterboxd','Лимб','Идентификация','Постеры','Каналы','Настройки'])assert.ok(read('public/admin.html').includes('>'+section+'</a>'),section);
 assert.ok(read('public/admin.html').includes("document.title = '"+PageTitle.admin('Здоровье данных')+"'"));
 
 // 3. The programme page: direct load, navigation, loading, failure and late answers.
 const source=scoped('src/domain/film-availability.js','FilmAvailability')+'\n'+scoped('src/domain/film-search.js','FilmSearch')+'\n'
- +['return-home','catalog-search','person-card','person-page'].map(name=>read('public/'+name+'.js')).join('\n')+'\n'+read('public/app.js');
+ +['return-home','filters','catalog-search','person-card','person-page'].map(name=>read('public/'+name+'.js')).join('\n')+'\n'+read('public/app.js');
 const tick=async()=>{for(let i=0;i<20;i++)await new Promise(resolve=>setImmediate(resolve));};
 
 function element(){

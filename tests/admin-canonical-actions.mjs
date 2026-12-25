@@ -11,7 +11,7 @@ sqlite(file, "INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:ol
 vm.runInContext(fs.readFileSync('src/domain/film-title-review.js', 'utf8'), adminContext);
 const route = vm.runInContext('adminReadRoute', adminContext);
 const read = fs => fs;
-const client = ['src/admin/client.js', 'src/admin/film-title-client.js', 'src/admin/film-metadata-client.js', 'src/admin/person-client.js', 'src/admin/person-view.js'].map(f => fs.readFileSync(f, 'utf8')).join('\n');
+const client = ['src/admin/client.js', 'src/admin/film-title-client.js', 'src/admin/film-metadata-client.js', 'src/admin/film-letterboxd-check-client.js', 'src/admin/person-client.js', 'src/admin/person-view.js'].map(f => fs.readFileSync(f, 'utf8')).join('\n');
 const page = fs.readFileSync('public/return-home.js', 'utf8') + '\n' + fs.readFileSync('public/admin.js', 'utf8').replace(/\nstartAdmin\(\);\s*$/, '\n');
 
 const loose = () => new Proxy(function () {}, {get: (t, key) => (key === 'hidden' || key === 'disabled' ? false : key === 'classList' ? {add() {}, remove() {}, toggle() {}, contains: () => false} : key === 'style' ? {} : key === 'dataset' ? {} : key === 'textContent' || key === 'value' || key === 'innerHTML' ? '' : () => null), set: () => true, apply: () => null});
@@ -104,7 +104,7 @@ for (const id of ['film:m1', 'tmdb_949', 'film:old']) {
   // success: the readback proves the command in this very card
   call('adminTitleHold', 'heatlid', kept());
   call('adminFinishUnknownTitle', kept(), landedView(view));
-  assert.match(form.result.textContent, /Название записано/, id + ': the landed command is reported on its own card');
+  assert.match(form.result.textContent, /Название сохранено/, id + ': the landed command is reported on its own card');
   assert.equal(vm.runInContext('adminTitlePending', context), null, id + ': and released');
   // a readback of another canonical Film never paints this card
   call('adminTitleHold', 'heatlid', kept());
@@ -119,7 +119,7 @@ for (const id of ['film:m1', 'tmdb_949', 'film:old']) {
   form.result.textContent = '';
   restored = spy();
   call('adminFinishUnknownTitle', kept(), {...view, entity: null, canonicalDetail: {...view.canonicalDetail, review: {state: 'unavailable', reason: 'stale_pin'}}});
-  assert.doesNotMatch(form.result.textContent, /Название записано/);
+  assert.doesNotMatch(form.result.textContent, /Название сохранено/);
   assert.notEqual(vm.runInContext('adminTitlePending', context), null);
   call('adminTitleDrop');
   // navigation away to another Film or record: the command is not recognised and nothing is painted

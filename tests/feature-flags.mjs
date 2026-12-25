@@ -57,7 +57,7 @@ async function tool(environment,name,args,{assertion=jwt,execution={waitUntil(){
  return {response,body};
 }
 
-const REGISTERED=['LIFECYCLE_LOCALIZATION','DISCOVERY_LEDGER_MODE','DISCOVERY_EXECUTOR','REMOVAL_RATING_LOOKUP','LETTERBOXD_DIARY_HISTORY','D1_ENRICHMENT_WRITE','D1_ENRICHMENT_WINDOW','D1_ENRICHMENT_BULK','MONITOR','EPG_CHANNEL_POLICY','MONITOR_TRANSPORT','EVENTS_PUBLICATION','AVAILABILITY_SOURCE_REFS','NOTIFICATIONS','LETTERBOXD_ARCHIVE_IMPORT','VIEW_INDEX_SOURCE','RATINGS_PIPELINE','SCORED_RESOLUTION','RATINGS_REFRESH','FINDS_TITLE_EXCLUSION','FINDS_WATCHED_MARK','PREDICTION_PROFILE_COMPATIBILITY','PREDICTION_VERSION_OBJECTS','FINGERPRINT_VERSION_OBJECTS','PREDICTION_FINGERPRINT_COMPATIBILITY','CATALOG_POSTER_HYDRATION','PREDICTION_MATERIALIZATION','LETTERBOXD_BASELINE_IMPORT','LETTERBOXD_FACTS'];
+const REGISTERED=['LIFECYCLE_LOCALIZATION','DISCOVERY_LEDGER_MODE','DISCOVERY_EXECUTOR','REMOVAL_RATING_LOOKUP','LETTERBOXD_DIARY_HISTORY','D1_ENRICHMENT_WRITE','D1_ENRICHMENT_WINDOW','D1_ENRICHMENT_BULK','MONITOR','EPG_CHANNEL_POLICY','MONITOR_TRANSPORT','EVENTS_PUBLICATION','AVAILABILITY_SOURCE_REFS','NOTIFICATIONS','PERSON_NAME_CHECK','LETTERBOXD_ARCHIVE_IMPORT','VIEW_INDEX_SOURCE','RATINGS_PIPELINE','SCORED_RESOLUTION','RATINGS_REFRESH','FINDS_TITLE_EXCLUSION','FINDS_WATCHED_MARK','PREDICTION_PROFILE_COMPATIBILITY','PREDICTION_VERSION_OBJECTS','FINGERPRINT_VERSION_OBJECTS','PREDICTION_FINGERPRINT_COMPATIBILITY','CATALOG_POSTER_HYDRATION','PREDICTION_MATERIALIZATION','LETTERBOXD_BASELINE_IMPORT','LETTERBOXD_FACTS'];
 const SECRET='SECRET-CANARY-7f3a9c';
 // An env that refuses enumeration and storage, and records every name read.
 function guarded(values){
@@ -129,6 +129,9 @@ assert.deepEqual([posters.state,posters.raw,posters.retired,posters.valid,poster
 const facts=l('LETTERBOXD_FACTS');
 assert.deepEqual([facts.state,facts.raw,facts.retired,facts.valid,facts.issue,facts.effective],['set','on',true,false,'retired',null],'the retired facts switch is inert and the production on is visible (ADR 0054)');
 assert.deepEqual(live.report.summary,{registered:REGISTERED.length,set:12,absent:REGISTERED.length-12,invalid:12,redacted:0});
+
+const notifications=entry((await flags({NOTIFICATIONS:'on'})).report,'NOTIFICATIONS');
+assert.deepEqual([notifications.state,notifications.raw,notifications.retired,notifications.valid,notifications.issue,notifications.effective],['set','on',true,false,'retired',null],'the retired Notification Center switch is inert and the production on is visible (AIR-1142)');
 
 // 3. No leakage: a value outside the known tokens is reported by shape only.
 const leaky=await flags({D1_ENRICHMENT_WRITE:'sk-'+SECRET,LETTERBOXD_FACTS:'On',LETTERBOXD_DIARY_HISTORY:{token:SECRET},LIFECYCLE_LOCALIZATION:'on:metadata,'+SECRET,DISCOVERY_LEDGER_MODE:'bounded ',REMOVAL_RATING_LOOKUP:'on'.repeat(150)});

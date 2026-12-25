@@ -31,7 +31,7 @@ function binding(){
    if(instances.has(id))throw new Error('already exists');
    instances.set(id,'running');
   },
-  async get(id){if(this.statusUnknown)throw new Error('platform down');if(!instances.has(id))throw new Error('instance not found');return {status:async()=>({status:instances.get(id)})};}};
+  async get(id){if(this.statusUnknown)throw new Error('platform down');if(!instances.has(id))throw new Error('instance.not_found');return {status:async()=>({status:instances.get(id)})};}};
 }
 function world({control={},sync,mode={},lease=null,version='v-new',authority={ready:true},db:dbOptions={}}={}){
  const file=path.join(root,'r-'+(databases++)+'.sqlite');

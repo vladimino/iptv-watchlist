@@ -1,12 +1,9 @@
 // Browser client of the owner-only admin API behind the same Cloudflare Access session as the page. It sends GET
-// requests to /api/admin/* with the snapshot pin it holds, assembles one page view from the overview, the two searches
-// and the detail read, and reports the pin and error states of each answer. It stores nothing and sends no
+// requests to /api/admin/*, assembles the view of one section («Фильмы» or «Люди») from its search and its detail read, and
+// reports the error states of each answer. The recovery reads of «Лимб» pass the pin they hold. It stores nothing and sends no
 // credential: the browser session is the only authorization. The Person name confirmation posts from its own client.
 const ADMIN_API='/api/admin';
 const ADMIN_PAGE_LIMIT=25;
-const ADMIN_FILM_QUEUE_CODES=['localization-missing','localization-provisional','localization-conflict','identity-unresolved','metadata-missing','metadata-failed','external-id-conflict','fingerprint-not-current','prediction-not-current'];
-const ADMIN_PERSON_QUEUE_CODES=['localization-missing','localization-provisional','localization-conflict','external-id-conflict'];
-
 function adminSearchParams(params,pin){
  const search=new URLSearchParams();
  for(const [name,value] of Object.entries(params||{})){
@@ -30,19 +27,13 @@ async function adminCall(path,params,options={}){
  if(!response.ok)return {ok:false,status:response.status,error:body&&typeof body.error==='string'?body.error:body&&body.error&&typeof body.error==='object'&&typeof (body.error.reason||body.error.code)==='string'?(body.error.reason||body.error.code):'http_'+response.status,body};
  return {ok:true,status:response.status,error:null,body};
 }
-function adminDetailPath(kind,id){return (kind==='person'?'/people/':'/films/')+encodeURIComponent(id);}
-function adminQueueKinds(queue){
- return {film:!queue||ADMIN_FILM_QUEUE_CODES.includes(queue),person:!queue||ADMIN_PERSON_QUEUE_CODES.includes(queue)};
-}
-function adminEmptyView(state,options){
- return {demo:false,pin:options.pin||null,snapshot:options.snapshot||null,limit:ADMIN_PAGE_LIMIT,mode:'ready',error:null,query:state.q,queue:state.queue,kind:state.kind,id:state.id,entity:null,entityMissing:false,filmResults:[],personResults:[],filmNext:null,personNext:null,queues:options.queues||[],unavailableQueues:options.unavailableQueues||[],scope:state.q||state.queue?'results':'overview'};
+function adminEmptyView(state){
+ return {demo:false,limit:ADMIN_PAGE_LIMIT,mode:'ready',error:null,query:state.q,kind:state.kind,id:state.id,entity:null,entityMissing:false,filmResults:[],personResults:[],filmNext:null,personNext:null,partial:{}};
 }
 // Canonical Film search and detail by film.id over the shared read contract (ADR 0243 S8, S10).
-// The Film group and Film detail use GET /api/admin/film-search and GET /api/admin/film-id/<segment> whenever no quality queue is chosen.
-// A queue shows its own lists, live reads of the owning facts with no pin (ADR 0273): a Film queue row opens the canonical Film card, a Person queue row the canonical Person card. There is no consumer constant and no `?search=canonical` dual path.
+// «Фильмы» uses GET /api/admin/film-search and GET /api/admin/film-id/<segment>; «Люди» uses the canonical Person reads below.
 const ADMIN_CANONICAL_SEARCH='/film-search';
 const ADMIN_CANONICAL_CONTRACT='film-search/1';
-function adminCanonicalOn(state){return !!state&&!state.queue;}
 // Without a query the catalogue is browsed alphabetically; with one the default is relevance. The sort is part of the traversal key.
 function adminCanonicalSort(state){return state&&state.q&&state.sort!=='alphabetical'?'relevance':'alphabetical';}
 function adminCanonicalKey(state){return JSON.stringify([state?.q||'',adminCanonicalSort(state)]);}
@@ -77,7 +68,7 @@ function adminCanonicalAppend(shown,incoming){
 function adminCanonicalPage(body){
  return {items:body.items.map(adminCanonicalRow).filter(Boolean),next:typeof body.next==='string'&&body.next?body.next:null,unavailable:Array.isArray(body.unavailable)?body.unavailable:[],workBound:body.workBound===true,indexLag:Number(body.indexLag)||0};
 }
-function adminCanonicalDetailView(result,heldPin){
+function adminCanonicalDetailView(result){
  const body=result.body||{};
  const verdict=body.verdict&&typeof body.verdict==='object'?body.verdict:null;
  let review=body.review&&typeof body.review==='object'?{state:body.review.state,reason:body.review.reason||null}:null;
@@ -85,161 +76,60 @@ function adminCanonicalDetailView(result,heldPin){
  const entity=body.review&&body.review.state==='member'?body.review.item||null:null;
  return {detail,entity,missing:detail.verdict==='absent'||detail.verdict==='invalid',hasVerdict:!!verdict};
 }
-// AIR-649: the facts under the canonical Film card (score, forecast, people, showings) are the typed Film read of the public film page,
-// `GET /api/catalog/film-id/<film.id>` with its four domain sections. Nothing is saved; a failed or foreign answer is a typed state with
-// no facts in it, never a "no".
-const ADMIN_FILM_SECTIONS='watchlist,availability,personal,predictions';
-function adminFilmReadId(detail){
- return detail&&(detail.verdict==='found'||detail.verdict==='redirected')&&typeof detail.filmId==='string'&&detail.filmId?detail.filmId:null;
-}
-function adminFilmReadView(filmId,response,body){
- const verdict=body&&typeof body==='object'?body.verdict:null;
- if(response.ok&&body?.contract==='film-detail/1'&&(verdict==='found'||verdict==='redirected')&&body.filmId===filmId&&body.sections&&typeof body.sections==='object')return {state:'found',filmId,sections:body.sections};
- if(verdict==='absent'||verdict==='retired'||verdict==='conflict')return {state:verdict,filmId};
- if(verdict==='unavailable'||response.status===503)return {state:'unavailable',filmId};
- return {state:'error',filmId};
-}
-async function adminFilmRead(filmId,options={}){
- const fetchImpl=options.fetch||globalThis.fetch;
- let response;
- try{response=await fetchImpl('/api/catalog/film-id/'+encodeURIComponent(filmId)+'?sections='+ADMIN_FILM_SECTIONS,{headers:{Accept:'application/json'},credentials:'same-origin',...(options.signal?{signal:options.signal}:{})});}
- catch(error){return error&&error.name==='AbortError'?{state:'aborted',filmId}:{state:'error',filmId};}
- let body=null;
- try{body=await response.json();}catch{body=null;}
- return adminFilmReadView(filmId,response,body);
-}
 function adminPersonDetailInto(view,loaded){
  const films=loaded.films&&loaded.films.state==='ready'?loaded.films:null;
  view.personDetail={detail:loaded.detail,films:loaded.films,shown:films?films.films.slice():[],next:films?films.next:null};
  view.entityMissing=loaded.detail.verdict==='absent'||loaded.detail.verdict==='invalid';
 }
-// The page view in canonical mode. The canonical search and detail answers stand on their own: a failing or stale snapshot-dependent answer (queue overview,
-// Person group, Person detail, review overlay) marks only its own part in `view.partial` and never replaces or hides them. A held pin is neither dropped nor
-// mixed: snapshot answers that disagree with it, or with each other, are all marked stale and none is adopted.
-async function loadAdminCanonical(state,options={}){
- const view=adminEmptyView(state,options);
- view.canonical=true;view.partial={};view.canonicalKey=adminCanonicalKey(state);
- const pin=options.pin||null,common={fetch:options.fetch,signal:options.signal,pin};
+// The page view of one section for one URL state: its search and the opened record. Every typed state of an answer stays on screen as such.
+async function loadAdminLive(state,options={}){
+ const view=adminEmptyView(state);
+ const people=state.kind==='person';
+ view.canonicalKey=adminCanonicalKey(state);
  const plain={fetch:options.fetch,signal:options.signal};
- const calls=[];
- calls.push(['canonicalFilms',adminCall(ADMIN_CANONICAL_SEARCH,adminCanonicalParams(state),plain)]);
- if(!options.queues)calls.push(['overview',adminCall('/overview',{population:state.population||null},common)]);
- // AIR-982 S5: the Person group and the Person card are the canonical Person reads (person-search, person-id), never the programme snapshot. They carry no pin and their typed states stay on screen as such.
  const settled=promise=>promise.then(value=>value.state==='aborted'?{error:'aborted'}:{ok:true,view:value});
- calls.push(['canonicalPeople',settled(loadAdminPersonSearch(state,plain))]);
- if(state.id&&state.kind==='person')calls.push(['canonicalPerson',settled(loadAdminPersonDetail(state.id,plain))]);
- else if(state.id)calls.push(['canonicalDetail',adminCall('/film-id/'+encodeURIComponent(state.id),{},plain)]);
+ const calls=[];
+ // AIR-982 S5: the Person group and card are the canonical Person reads (person-search, person-id), never the programme document.
+ if(people)calls.push(['search',settled(loadAdminPersonSearch(state,plain))]);
+ else calls.push(['search',adminCall(ADMIN_CANONICAL_SEARCH,adminCanonicalParams(state),plain)]);
+ if(state.id&&people)calls.push(['person',settled(loadAdminPersonDetail(state.id,plain))]);
+ else if(state.id)calls.push(['film',adminCall('/film-id/'+encodeURIComponent(state.id),{},plain)]);
  const answers=await Promise.all(calls.map(([name,promise])=>promise.then(result=>[name,result])));
  if(answers.some(([,result])=>result.error==='aborted')){view.mode='aborted';return view;}
  const by=Object.fromEntries(answers);
- // canonical search: explicit error, no fallback to the snapshot
- const search=by.canonicalFilms;
- if(!search.ok){view.mode='error';view.error=search.error;view.pin=pin;return view;}
- if(!adminCanonicalEnvelope(search.body)){view.mode='error';view.error='bad_envelope';view.pin=pin;return view;}
+ if(people){
+  const found=by.search.view;
+  view.personCanonical=found.state==='ready'?{state:'ready',rows:found.items,indexLag:found.indexLag,indexDropped:found.indexDropped,workBound:found.workBound,notice:null}:{...found,rows:[],notice:null};
+  view.personResults=view.personCanonical.rows;view.personNext=found.state==='ready'?found.next:null;
+  if(by.person)adminPersonDetailInto(view,by.person.view);
+  return view;
+ }
+ // canonical search: explicit error, no fallback
+ const search=by.search;
+ if(!search.ok){view.mode='error';view.error=search.error;return view;}
+ if(!adminCanonicalEnvelope(search.body)){view.mode='error';view.error='bad_envelope';return view;}
  const page=adminCanonicalPage(search.body);
  view.filmResults=page.items;view.filmNext=page.next;view.canonicalSearch=page;
- // snapshot-dependent answers: collect the pins, then decide together
- const snapshotAnswers=[];
- for(const name of ['overview']){
-  const result=by[name];
-  if(!result)continue;
-  if(result.ok&&typeof result.body?.pin==='string')snapshotAnswers.push([name,result.body.pin]);
- }
- const detailAnswer=by.canonicalDetail;
- const built=detailAnswer?adminCanonicalDetailView(detailAnswer):null;
- const pins=new Set(snapshotAnswers.map(([,value])=>value));
- const disagree=pins.size>1||(pin&&pins.size===1&&!pins.has(pin));
- const adopt=snapshotAnswers.length>0&&!disagree?[...pins][0]:null;
- // AIR-1024 (ADR 0273): the Film card carries no page pin: its review answer is never compared with, or adopted as, the snapshot pin of the Person parts.
- for(const [name,result] of Object.entries(by)){
-  if(name==='canonicalFilms'||name==='canonicalDetail'||name==='canonicalPeople'||name==='canonicalPerson')continue;
-  if(!result.ok){view.partial[name]=result.status===409?'stale_pin':result.error;continue;}
-  if(disagree){view.partial[name]='stale_pin';continue;}
-  const body=result.body||{};
-  if(name==='overview'){view.queues=body.queues||[];view.unavailableQueues=body.unavailableQueues||[];view.counts=body.counts||null;}
-  if(body.snapshot)view.snapshot=body.snapshot;
- }
- const people=by.canonicalPeople.view;
- view.personCanonical=people.state==='ready'?{state:'ready',rows:people.items,indexLag:people.indexLag,indexDropped:people.indexDropped,workBound:people.workBound,notice:null}:{...people,rows:[],notice:null};
- view.personResults=view.personCanonical.rows;view.personNext=people.state==='ready'?people.next:null;
- if(by.canonicalPerson){
-  adminPersonDetailInto(view,by.canonicalPerson.view);
- }
- if(adopt)view.pin=adopt;else view.pin=pin;
- if(built){
+ if(by.film){
+  const built=adminCanonicalDetailView(by.film);
   view.canonicalDetail=built.detail;
-  if(!built.hasVerdict)view.partial.detail=detailAnswer.error;
+  if(!built.hasVerdict)view.partial.detail=by.film.error;
   else{view.entity=built.entity;view.entityMissing=built.missing;}
-  if(!await adminAttachFilmRead(view,options)){view.mode='aborted';return view;}
- }
- return view;
-}
-// The typed public facts under the canonical Film card (AIR-649). False only when the read was cancelled.
-async function adminAttachFilmRead(view,options){
- const readId=adminFilmReadId(view.canonicalDetail);
- if(!readId)return true;
- const filmRead=await adminFilmRead(readId,{fetch:options.fetch,signal:options.signal});
- if(filmRead.state==='aborted')return false;
- view.canonicalDetail={...view.canonicalDetail,filmRead};
- return true;
-}
-// The page view for one URL state. `options.queues` is what the page already holds; the overview is fetched only when no queue list is held. A queue carries no snapshot pin (ADR 0273): its pages are live reads,
-// each of one bounded batch (`examined`, of `total` People), so a page may be empty and still continue.
-async function loadAdminLive(state,options={}){
- if(adminCanonicalOn(state))return loadAdminCanonical(state,options);
- const view=adminEmptyView(state,options);
- const plain={fetch:options.fetch,signal:options.signal};
- const kinds=adminQueueKinds(state.queue);
- if(state.queue&&!kinds.film&&!kinds.person){view.mode='error';view.error='unknown_queue';return view;}
- const calls=[];
- // `recordOnly`: the walk on the page stays, so only the opened record is read.
- const lists=!options.recordOnly;
- if(lists&&!options.queues)calls.push(['overview',adminCall('/overview',{population:state.population||null},plain)]);
- const params={q:state.q||null,queue:state.queue||null,limit:ADMIN_PAGE_LIMIT,population:state.population||null};
- if(lists&&kinds.film)calls.push(['films',adminCall('/films',params,plain)]);
- if(lists&&kinds.person)calls.push(['people',adminCall('/people',params,plain)]);
- if(state.id&&state.kind==='person')calls.push(['canonicalPerson',loadAdminPersonDetail(state.id,plain).then(value=>value.state==='aborted'?{error:'aborted'}:{ok:true,view:value})]);
- else if(state.id)calls.push(['canonicalDetail',adminCall('/film-id/'+encodeURIComponent(state.id),{},plain)]);
- const answers=await Promise.all(calls.map(([name,promise])=>promise.then(result=>[name,result])));
- if(answers.some(([,result])=>result.error==='aborted')){view.mode='aborted';return view;}
- const failed=answers.find(([name,result])=>!result.ok&&name!=='canonicalDetail'&&name!=='canonicalPerson');
- if(failed){view.mode='error';view.error=failed[1].error;return view;}
- for(const [name,result] of answers){
-  const body=result.body||{};
-  if(name==='overview'){view.queues=body.queues||[];view.unavailableQueues=body.unavailableQueues||[];view.counts=body.counts||null;}
-  if(name==='films'){view.filmResults=body.items||[];view.filmNext=body.nextCursor||null;view.filmUnavailable=body.unavailable?.reason||null;view.filmExamined=body.examined||0;view.filmTyped=body.typed||[];}
-  if(name==='people'){view.personResults=body.items||[];view.personNext=body.nextCursor||null;view.personUnavailable=body.unavailable?.reason||null;view.personExamined=body.examined||0;view.personTotal=body.total??null;}
-  if(name==='canonicalPerson')adminPersonDetailInto(view,result.view);
- }
- const card=answers.find(([name])=>name==='canonicalDetail')?.[1];
- if(card){
-  const built=adminCanonicalDetailView(card);
-  view.canonicalDetail=built.detail;
-  if(!built.hasVerdict){view.mode='error';view.error=card.error;return view;}
-  view.entity=built.entity;view.entityMissing=built.missing;
-  if(!await adminAttachFilmRead(view,options)){view.mode='aborted';return view;}
  }
  return view;
 }
 // The next page of one group. A stale cursor or a failed read is reported, never silently refilled.
 async function loadAdminMore(state,kind,cursor,options={}){
- if(kind==='film'&&adminCanonicalOn(state)){
-  const canonical=await adminCall(ADMIN_CANONICAL_SEARCH,adminCanonicalParams(state,cursor),{fetch:options.fetch,signal:options.signal});
-  if(!canonical.ok)return {mode:'error',error:canonical.error,items:[],nextCursor:null};
-  if(!adminCanonicalEnvelope(canonical.body))return {mode:'error',error:'bad_envelope',items:[],nextCursor:null};
-  const page=adminCanonicalPage(canonical.body);
-  return {mode:'ready',error:null,items:page.items,nextCursor:page.next};
- }
- if(kind==='person'&&adminCanonicalOn(state)){
+ if(kind==='person'){
   const page=await loadAdminPersonSearch(state,{cursor,fetch:options.fetch,signal:options.signal});
   if(page.state==='aborted')return {mode:'aborted',error:'aborted',items:[],nextCursor:null};
   if(page.state==='ready')return {mode:'ready',error:null,items:page.items,nextCursor:page.next,person:true};
   if(page.state==='stale_cursor')return {mode:'person_stale',error:'stale_cursor',items:[],nextCursor:null,person:true};
   return {mode:'error',error:page.reason||page.code||'person_search_unavailable',items:[],nextCursor:null,person:true};
  }
- const result=await adminCall(kind==='person'?'/people':'/films',{q:state.q||null,queue:state.queue||null,limit:ADMIN_PAGE_LIMIT,cursor,population:state.population||null},{fetch:options.fetch,signal:options.signal});
- if(!result.ok)return {mode:'error',error:result.error,items:[],nextCursor:null};
- // A queue that stopped being readable answers 200 with no rows and no cursor: that is a reason, never the end of the walk (ADR 0273).
- if(result.body?.unavailable)return {mode:'unavailable',error:result.body.unavailable.reason,items:[],nextCursor:null};
- return {mode:'ready',error:null,items:result.body.items||[],nextCursor:result.body.nextCursor||null,examined:result.body.examined||0};
+ const canonical=await adminCall(ADMIN_CANONICAL_SEARCH,adminCanonicalParams(state,cursor),{fetch:options.fetch,signal:options.signal});
+ if(!canonical.ok)return {mode:'error',error:canonical.error,items:[],nextCursor:null};
+ if(!adminCanonicalEnvelope(canonical.body))return {mode:'error',error:'bad_envelope',items:[],nextCursor:null};
+ const page=adminCanonicalPage(canonical.body);
+ return {mode:'ready',error:null,items:page.items,nextCursor:page.next};
 }

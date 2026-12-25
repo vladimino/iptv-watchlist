@@ -101,4 +101,34 @@ saved=puts.length;
 assert.equal((await call('DELETE','/api/ui/filter-presets/00000000-0000-4000-8000-000000000000','"overflow"')).status,500);
 assert.equal(puts.length,saved);
 assert.equal(records.get('ui/filter-presets.json').presets.length,31);
+
+// AIR-1106: the values the page writes survive, the old ones still do, and `page` scopes a preset to «Программа» or «Фильмы».
+const normalized=query=>context.normalizePresetQuery(query);
+for(const query of ['period=soon','period=future','shortlist=soon','shortlist=today','rating=3','rating=low','rating=none','rating=4.5'])assert.equal(normalized(query),query);
+assert.equal(normalized('shortlist=soon&period=soon'),'shortlist=soon&period=soon');
+assert.equal(normalized('period=all&shortlist=now&rating=2.5'),'');
+assert.equal(normalized('channel=one&watched=yes&watchlist=no&anticipated=1&q=x&sort=title&page=guide'),'page=guide&watchlist=no&watched=yes&anticipated=1&channel=one');
+assert.equal(normalized('page=guide&watchlist=all&watched=1&anticipated=yes&channel='),'page=guide');
+assert.equal(new URLSearchParams(normalized('page=guide&channel=A++B')).get('channel'),'A  B','a channel id is kept verbatim');
+assert.equal(normalized('page=guide&channel=a%0Ab'),'page=guide');
+const films='page=films&cwatch=1&canticipated=1&cstarted=1&carchive=1&csoon=1&cgenre=%D0%94%D1%80%D0%B0%D0%BC%D0%B0&cyfrom=1990&cyto=2026&cseen=no&crate=low';
+// AIR-1137: `page=people` keeps the filters only; «Есть в архиве» wins over «Скоро» and both replace the old `programme`.
+assert.equal(normalized('page=people&role=both&watched=1&watchlist=1&soon=1'),'page=people&role=both&watched=1&watchlist=1&soon=1');
+assert.equal(normalized('page=people&q=x&sort=name&role=writer&watched=0&archive=1&soon=1&programme=1'),'page=people&archive=1');
+assert.equal(normalized('page=people&programme=1'),'page=people&programme=1');
+// AIR-1136: «Особо жду» is kept too.
+assert.equal(normalized('page=people&subscribed=1&watched=1'),'page=people&subscribed=1&watched=1');
+assert.equal(normalized(films),films);
+for(const rate of ['4','3','low','none'])assert.equal(normalized('page=films&crate='+rate),'page=films&crate='+rate);
+assert.equal(normalized('page=films&q=x&csort=alphabetical&genre=x&cwatch=0&cgenre=nope&cyfrom=1800&cseen=any&crate=5'),'page=films');
+for(const query of ['page=other','page=','page=main&started=1'])assert.equal(normalized(query),null,query);
+// The catalog's own value domains, so the two lists cannot drift apart.
+const catalog=fs.readFileSync('public/catalog-search.js','utf8');
+const listOf=(source,name)=>source.match(new RegExp(name+'=(\\[[^\\]]*\\])'))[1];
+assert.equal(listOf(fs.readFileSync('src/filter-presets.js','utf8'),'PRESET_CATALOG_GENRES'),listOf(catalog,'const GENRES'));
+records.delete('ui/filter-presets.json');etags.delete('ui/filter-presets.json');
+assert.equal((await call('POST','/api/ui/filter-presets','"none"',{name:'Чужая страница',query:'page=other'})).status,400);
+const scoped=await call('POST','/api/ui/filter-presets','"none"',{name:'Эфир',query:'page=guide&channel=one'});
+assert.equal(scoped.status,201);
+assert.equal(scoped.body.presets[0].query,'page=guide&channel=one');
 console.log('Filter presets: conditional R2 document, normalization, limit and read-only GET passed');

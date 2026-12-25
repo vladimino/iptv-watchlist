@@ -79,7 +79,8 @@ for(const [file,text] of texts){
 // receiver fails, so a write that the primitive list cannot see by name cannot arrive silently.
 // AIR-673: `settled` and `labels` are the in-memory per-step results of the Diary check (src/letterboxd-diary-identity.js): an id whose lid-only ownership no longer holds is removed from them, never from storage.
 // AIR-402: index, group, sequence and merged are the in-memory lookups of the view build (src/domain/film-person-reader.js, orderedFilmIndex and its caller): Maps built from the view, never storage.
-const IN_MEMORY=new Set(['films','wanted','store.inflight','stillMissing','rows','reentryGroups.groups','map','latestGroups.groups','byTmdb','byLid','also','index','group','sequence','merged','EPG_PHASE_SINKS','settled','labels','EPG_TRACE','skipUntil','matched','discovery','deferredKeys','coreOnly']);   // AIR-455: EPG_PHASE_SINKS; AIR-374 P3c: skipUntil is the per-binding WeakMap of the cached projector-route skip (src/canonical-discovery-admission-producer.js), never storage is the Map of the diagnostic canary's own run markers (src/worker.js), never storage // AIR-480 stage 1: matched and discovery are the local Maps of scanEPG, pruned after the stream when a slot has two owners. // AIR-492: deferredKeys is the in-memory set of this hop's fairness fences.
+// AIR-1111: the busy, pending and notes collections of the «Фильмы» title queue (src/admin/film-title-client.js): browser memory only.
+const IN_MEMORY=new Set(['adminTitleQueue.busy','adminTitleQueue.pending','adminTitleQueue.notes','films','wanted','store.inflight','stillMissing','rows','reentryGroups.groups','map','latestGroups.groups','byTmdb','byLid','also','index','group','sequence','merged','EPG_PHASE_SINKS','settled','labels','EPG_TRACE','skipUntil','matched','discovery','deferredKeys','coreOnly']);   // AIR-455: EPG_PHASE_SINKS; AIR-374 P3c: skipUntil is the per-binding WeakMap of the cached projector-route skip (src/canonical-discovery-admission-producer.js), never storage is the Map of the diagnostic canary's own run markers (src/worker.js), never storage // AIR-480 stage 1: matched and discovery are the local Maps of scanEPG, pruned after the stream when a slot has two owners. // AIR-492: deferredKeys is the in-memory set of this hop's fairness fences.
 const receivers=new Map();
 for(const [file,text] of texts)for(const m of text.matchAll(/([A-Za-z_$][A-Za-z0-9_$.]*)\.(put|delete|createMultipartUpload|resumeMultipartUpload)\(/g)){
  const who=m[1],method=m[2];
@@ -90,8 +91,6 @@ for(const [file,text] of texts)for(const m of text.matchAll(/([A-Za-z_$][A-Za-z0
 const FILE_SITES={
  'src/admin/discovery-recovery.js':{r2:11,wrapper:0,dynamic:9},
  'src/admin/film-title-route.js':{r2:1,wrapper:0,dynamic:0},
- 'src/admin/letterboxd-archive-apply.js':{r2:2,wrapper:0,dynamic:1}, // AIR-558: -1 write, the candidates-rollback marker of the retired archive rollback
- 'src/admin/person-name-route.js':{r2:1,wrapper:0,dynamic:1},
  'src/mcp-admin-actions.js':{r2:2,wrapper:0,dynamic:1},   // AIR-1089: the confirmation issued by admin_execute (admin/actions/mcp/v1/<idempotencyKey>.json, create-only) and its executedAt mark on the same key; not a projector input
  'src/canonical-producer-events.js':{r2:1,wrapper:0,dynamic:1},   // AIR-594 / ADR 0208: the immutable canonical_producer events (events/items/<reverse-timestamp>-<id>.json, create-only) put by the hourly drain from the D1 outcome rows; not a projector input; the hourly Producer reconcile only
  'src/catalog-poster-weekly.js':{r2:2,wrapper:0,dynamic:1},   // ADR 0179 (AIR-543): the weekly poster checkpoint (epg/catalog-poster-weekly.json) and the immutable catalog_posters events (events/items/<reverse-timestamp>-<id>.json); neither is a projector input
@@ -109,7 +108,6 @@ const FILE_SITES={
  'src/filter-presets.js':{r2:1,wrapper:0,dynamic:0},
  'src/letterboxd-diary.js':{r2:1,wrapper:1,dynamic:2},
  'src/letterboxd-facts.js':{r2:1,wrapper:0,dynamic:0},
- 'src/letterboxd-rated-candidates.js':{r2:1,wrapper:0,dynamic:0}, // ADR 0246 G5: -1 r2 and -1 dynamic, retired letterboxd/imports/registry.json projection; remaining put is the candidate/admissions CAS. Not an enrichment projector input
  'src/letterboxd-ratings.js':{r2:1,wrapper:6,dynamic:6}, // AIR-604: +2 wrappers and +2 dynamic, both on REMOVAL_LOOKUP_KEY (an existing queue key, not a projector input): the pause extension (pausedUntil = max) and the release of a claim after a mid-flight cooldown skip. AIR-79 D-3: -1 wrapper and -1 dynamic, the migration witness write of the removed migrate(); the ratings queue and cursor writers are not projector inputs
  'src/metadata-cache.js':{r2:1,wrapper:0,dynamic:0},
  'src/owner-review-d1.js':{r2:1,wrapper:0,dynamic:0}, // ADR 0162: -1 r2, the env.BUCKET.put of the retired mode-r2 commit; only the mirror put after a d1 commit remains
@@ -118,7 +116,8 @@ const FILE_SITES={
  // the two former putStable calls of that key (replacePart, writeMirrors) go through it, so wrapper and dynamic sites each lose one and the direct puts gain two.
  // AIR-982: +1 r2 put and +1 dynamic, the parity pass checkpoint `person-search-backfill/air-982/<passId>.json` of the owner-only Person search index operator. Not a projector input, not on a Discovery,
  // admin-recovery or publication path.
- 'src/person-search-index-operator.js':{r2:1,wrapper:0,dynamic:1},
+ // AIR-980: +1 r2 put and +1 dynamic, `writeAutorun` of the run state `person-search-backfill/air-982/autorun.json` of the self-running parity pass (two-minute cron), and the empty pass checkpoint `start` creates. Not a projector input either.
+ 'src/person-search-index-operator.js':{r2:3,wrapper:0,dynamic:3},
  'src/published-epg.js':{r2:5,wrapper:7,dynamic:7},
  // AIR-410: +1 for writeDiscoveryEvent, the create-only put of one `discovery` Events Log entry (events/items/..., not a projector input).
  // ADR 0118: writeDiscoveryEvent now has a second put, the compare-and-swap replacement of a report_failed notice by the report of the same hour (events/items/..., not a projector input).

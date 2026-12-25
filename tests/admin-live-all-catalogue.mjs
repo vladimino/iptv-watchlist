@@ -38,6 +38,10 @@ exec(file, [
   film('b-failed', 'Сбой', {tmdb: '2', state: 'needs_attention'}),
   film('c-conflict', 'Спор', {tmdb: '3', conflicting: 1}),
   film('d-bare', null, {metadata: false}),
+  film('f-tv', 'Сериал'),
+  `INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:f-tv','tmdb_tv','9',1,0);`,
+  // A retired movie id stays untrusted beside the verified TV id.
+  `INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:f-tv','tmdb','8',0,0);`,
   film('e-retired', null, {metadata: false, state: 'needs_attention'}),
   `INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:e-retired','film:a-prog',${q(AT)});`,
   credit(PROG, PROG, 'film:a-prog', 'director', 0),
@@ -79,10 +83,10 @@ assert.deepEqual((await ok('/api/admin/films?queue=identity-unresolved')).items,
 
 // ---- all catalogue: numbers only where SQL computes them ----
 const all = await ok('/api/admin/overview?population=all');
-assert.deepEqual([all.population, all.counts], ['all', {films: 4, people: 514}], 'a retired Film is not counted');
+assert.deepEqual([all.population, all.counts], ['all', {films: 5, people: 514}], 'a retired Film is not counted');
 const films = byCode(all, 'film'), people = byCode(all, 'person');
 assert.deepEqual(['identity-unresolved', 'metadata-missing', 'metadata-failed', 'external-id-conflict'].map(code => films[code].count), [2, 1, 1, 1]);
-assert.deepEqual([films['metadata-failed'].evaluated, films['metadata-failed'].population], [2, 4]);
+assert.deepEqual([films['metadata-failed'].evaluated, films['metadata-failed'].population], [2, 5]);
 for (const code of ['localization-missing', 'localization-provisional', 'localization-conflict']) assert.deepEqual([films[code].count, films[code].uncounted], [null, true], code);
 for (const item of Object.values(people)) assert.deepEqual([item.count, item.uncounted], [null, true], item.code);
 for (const code of ['fingerprint-not-current', 'prediction-not-current']) assert.equal(films[code].unavailable, 'predictions_domain_not_read');
@@ -91,6 +95,16 @@ for (const code of ['fingerprint-not-current', 'prediction-not-current']) assert
 for (const code of ['identity-unresolved', 'metadata-missing', 'metadata-failed', 'external-id-conflict']) assert.equal((await walk('films', code, '&limit=1')).found.length, films[code].count, code);
 assert.deepEqual((await walk('films', 'identity-unresolved', '&limit=1')).found, ['film:c-conflict', 'film:d-bare']);
 assert.deepEqual((await walk('films', 'localization-missing')).found, ['film:d-bare'], 'a Film outside the programme');
+// ADR 0296 amendment: untitled Films, most useful first (programme, then watched or watchlisted, then newest), one bounded page at a time.
+exec(file, [film('g-new', null), film('h-old', null), film('i-seen', null), film('j-prog', null),
+  "UPDATE film SET discovered_at_ms=2000 WHERE id='film:g-new';", "UPDATE film SET discovered_at_ms=1000 WHERE id='film:h-old';",
+  `INSERT INTO watchlist_film (film_id,updated_at) VALUES ('film:i-seen',${q(AT)});`,
+  `INSERT INTO published_epg_member (programme_run_id,kind,ordinal,film_id) VALUES ('run1','programme',1,'j-prog');`].join('\n'));
+assert.deepEqual((await walk('films', 'localization-missing', '&limit=2')).found, ['film:j-prog', 'film:i-seen', 'film:g-new', 'film:h-old', 'film:d-bare']);
+// A Film the owner titled is stored in the owner review only: it is no candidate any more, so no page is wasted on it.
+exec(file, `INSERT INTO owner_review_entry (kind,source_key,payload_json,identity_link,identity_state,generation) VALUES ('film','i-seen',${q(JSON.stringify({localization: {status: 'reviewed', value: 'Увиденный', provenance: {authority: 'owner'}}}))},'film:i-seen','verified',1);`);
+const titled = await walk('films', 'localization-missing', '&limit=2');
+assert.deepEqual([titled.found, titled.pages.reduce((sum, page) => sum + page.examined, 0)], [['film:j-prog', 'film:g-new', 'film:h-old', 'film:d-bare'], 4]);
 const missing = await walk('people', 'localization-missing');
 assert.deepEqual(missing.found, [PROG, HOLDER, CLAIMER, OUTSIDE].sort());
 const sparse = await walk('people', 'external-id-conflict');

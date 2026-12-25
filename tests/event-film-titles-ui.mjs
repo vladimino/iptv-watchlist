@@ -27,22 +27,23 @@ assert.ok(!started.includes('Outcast'));
 const watch=card(by(localized,'wl'));
 for(const title of ['Эпидемия','Рецензированное','Автоматическое','No Ru','Retired Snapshot','Conflict Snapshot','Redirect Snapshot','Unknown Snapshot'])assert.ok(watch.includes(title),'the watchlist card shows «'+title+'»');
 assert.ok(!watch.includes('Old A')&&!watch.includes('Outcast'));
-page.d=by(localized,'pr').details;const predictions=vm.runInContext('predictionDetailsHTML(d)',page);
+page.d=by(localized,'pr').details;const predictions=vm.runInContext('predictionDetailsHTML(d)+predictionTechnicalHTML(d)',page);
 assert.ok(predictions.includes('Рецензированное')&&predictions.includes('Автоматическое')&&!predictions.includes('Pred EN'),'prediction details');
 // the historical Ratings group «Оценка записана в событие об удалении» through the real ratingsDetailsHTML and eventHTML
 page.r=by(localized,'rt').details;page.q=by(plain,'rt').details;
-const resolvedNow=vm.runInContext('ratingsDetailsHTML(r)',page),resolvedBefore=vm.runInContext('ratingsDetailsHTML(q)',page);
+const ratingsCardOf=details=>{page.rc={id:'rt-card',type:'ratings',at:'2026-11-29T14:00:00.000Z',state:'finished',details};return vm.runInContext('eventHTML(rc)',page);};
+const resolvedNow=ratingsCardOf(page.r),resolvedBefore=ratingsCardOf(page.q);
 assert.ok(resolvedNow.includes('Оценка записана в событие об удалении'),'the group is drawn');
 assert.ok(resolvedNow.includes('Рецензированное')&&resolvedNow.includes('Resolved Conflict')&&resolvedNow.includes('Resolved Unknown')&&!resolvedNow.includes('Resolved EN'),'proven film named, conflict and unknown keep their text');
 assert.deepEqual(hrefs(resolvedNow),hrefs(resolvedBefore),'the same links');
-assert.ok(resolvedNow.includes('4.5 ★')&&resolvedNow.includes('2.0 ★')&&resolvedNow.includes('3.0 ★'),'the same ratings');
-const group=html=>html.slice(html.indexOf('<details class="event-group" open><summary><h3>Оценка записана'));
+assert.ok(resolvedNow.includes('4,5 ★')&&resolvedNow.includes('2 ★')&&resolvedNow.includes('3 ★'),'the same ratings');
+const group=html=>{const from=html.indexOf('<p class="event-group-title">Оценка записана');return html.slice(from,html.indexOf('</ul>',from));};
 assert.equal(group(resolvedNow).replace('Рецензированное','Resolved EN'),group(resolvedBefore),'only the title string differs (count and layout identical)');
-assert.match(group(resolvedNow),/· 3<\/h3>/,'the count of the group is unchanged');
+assert.equal(group(resolvedNow).match(/<li>/g).length,3,'the count of the group is unchanged');
 assert.ok(card(by(localized,'rt')).includes('Рецензированное'),'and through eventHTML');
 const unknown=card(by(localized,'un'));
 assert.ok(unknown.includes('Unknown'),'an unproven identity keeps its stored text in the card');
-const timeless=html=>html.replace(/datetime="[^"]+"/g,'datetime').replace(/\d{1,2} \S+\. \d{4} г., \d{2}:\d{2}/g,'DATE');
+const timeless=html=>html.replace(/datetime="[^"]+"/g,'datetime').replace(/(<time datetime[^>]*>)[^<]*(<\/time>)/g,'$1DATE$2');
 assert.equal(timeless(card(by(localized,'ep'))),timeless(card(by(plain,'ep'))),'an event without a film reference renders exactly as before');
 
 // ---- the toast: a title-only refresh never creates a toast, and the line shows the current title
@@ -76,7 +77,7 @@ assert.deepEqual([...ctx.loadedEvents.keys()].sort(),localized.events.map(e=>e.i
 assert.equal(eventToastDetail(by(localized,'st')),'Эпидемия (1995)','the toast line shows the current title');
 assert.equal(eventToastDetail(by(plain,'st')),'Outcast (1995)');
 page.o={added:[{id:'tmdb_104',title:'Kandahar',titleLabel:'original_title',tmdb:'104',rating:3}]};
-assert.match(vm.runInContext('ratingsDetailsHTML(o)',page),/>Kandahar, исходное название<\/a> · 3\.0 ★/,'a Ratings line labels the original title');
+assert.match(vm.runInContext('ratingsDetailsHTML(o)',page),/>Kandahar, исходное название<\/a><\/span><span class="event-stars"[^>]*>3 ★/,'a Ratings line labels the original title');
 const blank={id:'blank-started',type:'started',at:'2026-11-29T14:00:00.000Z',film:{id:'one',title:null,year:1999,tmdb:'11'}};
 const blankCard=card(blank);
 assert.match(blankCard,/Название недоступно \(1999\)/,'a started event with no stored title says so and keeps the year');

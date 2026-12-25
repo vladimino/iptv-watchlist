@@ -20,11 +20,9 @@ const ADMIN_MCP_VIEWS={
  person_queue:{required:['queue'],optional:['population','q','limit','cursor'],read:(args,env)=>adminMcpGet(adminReadRoute,'people',env,args)},
  film_search:{required:['q'],optional:['limit','cursor'],read:(args,env)=>adminMcpGet(adminReadRoute,'film-search',env,args)},
  film:{required:['id'],optional:[],read:({id},env)=>adminMcpGet(adminReadRoute,'film-id/'+adminMcpSegment(id),env)},
- film_record:{required:['id'],optional:[],read:({id},env)=>adminMcpGet(adminReadRoute,'films/'+adminMcpSegment(id),env)},
  film_metadata:{required:['id'],optional:['cursor'],read:({id,...params},env)=>adminMcpGet(adminFilmMetadataRoute,'films/'+adminMcpSegment(id)+'/metadata',env,params)},
  person_search:{required:['q'],optional:['limit','cursor'],read:(args,env)=>adminMcpGet(adminReadRoute,'person-search',env,args)},
  person:{required:['id'],optional:[],read:({id},env)=>adminMcpGet(adminReadRoute,'person-id/'+adminMcpSegment(id),env)},
- person_record:{required:['id'],optional:[],read:({id},env)=>adminMcpGet(adminReadRoute,'people/'+adminMcpSegment(id),env)},
  person_filmography:{required:['id'],optional:['limit','cursor'],read:({id,...params},env)=>adminMcpGet(adminReadRoute,'person-id/'+adminMcpSegment(id)+'/filmography',env,params)},
  identity_work:{optional:['type','disposition','include','archive','q','limit','cursor'],read:(args,env)=>adminMcpGet(adminIdentityWorkRoute,'identity-work',env,args)},
  limbo:{optional:['kind','subsystem','cause','causes','age','attention','limit','cursor'],read:(args,env)=>adminMcpGet(adminLimboRoute,'limbo',env,args)},
@@ -36,10 +34,6 @@ const ADMIN_MCP_VIEWS={
  prediction_recovery_cohort:{required:['id'],optional:[],read:(args,env)=>adminMcpGet(adminPredictionRecoveryIntentRoute,'prediction-recovery-intent/cohort',env,args)},
  posters:adminMcpList(()=>adminPostersRoute,'posters'),
  channels:{optional:['q','category','policy','source','queue','offset','limit'],read:(args,env)=>adminMcpGet(adminChannelsRoute,'channels',env,args)},
- // The status read of the Letterboxd archive identity step. The handler takes a JSON body, so it gets one; it answers `writes:false` and reads one candidate document.
- letterboxd_identity_status:{required:['archiveSha256'],optional:[],read:(args,env)=>lbaBucket(env)
-  ?lbaIdentityStatus(new Request(ADMIN_MCP_ORIGIN,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(args)}),env)
-  :Response.json({error:'storage_unavailable'},{status:503})},
 };
 
 const adminMcpText=max=>({type:'string',minLength:1,maxLength:max});
@@ -47,7 +41,7 @@ const ADMIN_MCP_PROPERTIES={
  view:{type:'string',enum:Object.keys(ADMIN_MCP_VIEWS)},
  id:adminMcpText(200),q:adminMcpText(200),queue:adminMcpText(60),population:{type:'string',enum:['programme','all']},
  limit:{type:'integer',minimum:1,maximum:100},offset:{type:'integer',minimum:0,maximum:1000000},cursor:adminMcpText(8000),pin:adminMcpText(2000),
- type:adminMcpText(60),disposition:adminMcpText(60),include:adminMcpText(20),archive:adminMcpText(64),archiveSha256:adminMcpText(64),
+ type:adminMcpText(60),disposition:adminMcpText(60),include:adminMcpText(20),archive:adminMcpText(64),
  kind:adminMcpText(60),subsystem:adminMcpText(60),cause:adminMcpText(100),causes:{type:'array',maxItems:40,items:adminMcpText(100)},age:{type:'integer',minimum:0,maximum:999},attention:adminMcpText(10),
  key:adminMcpText(600),idempotencyKey:adminMcpText(100),groupKey:adminMcpText(200),category:adminMcpText(160),policy:adminMcpText(40),source:adminMcpText(100),
 };
@@ -81,7 +75,7 @@ const adminMcpAnnotations={readOnlyHint:true,destructiveHint:false,idempotentHin
 mcpPublish('/mcp/site',{
  instructions:'admin_inventory and admin_settings read the Admin pages\' own answers and write nothing; a null count or an unavailable reason means unknown, never zero.',
  tools:[
-  {definition:{name:'admin_inventory',title:'Admin inventory',description:'One bounded, read-only Admin read, chosen by "view": overview, health (Data Health), film_queue, person_queue, film_search, film, film_record, film_metadata, person_search, person, person_record, person_filmography, identity_work, limbo, discovery_recovery, discovery_receipt, identity_receipt, group_receipt, prediction_recovery (id = Film), prediction_recovery_cohort (id = cohort), posters, channels, letterboxd_identity_status. Lists are paged by the server (cursor or offset). Versions, revisions and pins are returned as they are.',
+  {definition:{name:'admin_inventory',title:'Admin inventory',description:'One bounded, read-only Admin read, chosen by "view": overview, health (Data Health), film_queue, person_queue, film_search, film, film_metadata, person_search, person, person_filmography, identity_work, limbo, discovery_recovery, discovery_receipt, identity_receipt, group_receipt, prediction_recovery (id = Film), prediction_recovery_cohort (id = cohort), posters, channels. Lists are paged by the server (cursor or offset). Versions, revisions and pins are returned as they are.',
    inputSchema:{type:'object',properties:ADMIN_MCP_PROPERTIES,required:['view'],additionalProperties:false},annotations:adminMcpAnnotations},
    handler:async(args,{env})=>{
     const refusal=adminMcpRefusal(args);

@@ -1,13 +1,19 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {bundleAdmin} from './src/admin/bundle.js';
+import {withSiteHeader} from './scripts/site-header.mjs';
 import {mcpPublicationSources} from './scripts/mcp-publication-sources.mjs';
 import {scoped,scopedImports,scopedReplacing,scopePersonIdentity,scopedEpgPriority,scopedDiscoveryAuthority,scopedIdentityEvidence,scopedFilmAggregate,scopedCanonicalPosters,scopedPredictionReaders,scopedPersonSearchOperator} from './scripts/bundle-scope.mjs';
 const assets={};
 for(const [path,file,type] of [['/','index.html','text/html'],['/styles.css','styles.css','text/css'],['/app.js','app.js','text/javascript'],['/admin','admin.html','text/html'],['/admin.css','admin.css','text/css']]) assets[path]={body:fs.readFileSync('public/'+file,'utf8'),type};
+// AIR-1106: the shared filter sidebar styles and behaviour of the main page, «Фильмы», «Программа» and «Люди».
+assets['/filters.css']={body:fs.readFileSync('public/filters.css','utf8'),type:'text/css'};
+assets['/filters.js']={body:fs.readFileSync('public/filters.js','utf8'),type:'text/javascript'};
+assets['/scenarios.js']={body:fs.readFileSync('public/scenarios.js','utf8'),type:'text/javascript'};
 assets['/scroll-tail.js']={body:fs.readFileSync('public/scroll-tail.js','utf8'),type:'text/javascript'};
 assets['/return-home.js']={body:fs.readFileSync('public/return-home.js','utf8'),type:'text/javascript'};
 assets['/anticipated.js']={body:fs.readFileSync('public/anticipated.js','utf8'),type:'text/javascript'};
+assets['/person-bell.js']={body:fs.readFileSync('public/person-bell.js','utf8'),type:'text/javascript'};
 // AIR-433 (ADR 0114): the film availability lifecycle, one pure module for the browser and the Worker; the same source is scoped into the Worker bundle below.
 assets['/film-availability.js']={body:scoped('src/domain/film-availability.js','FilmAvailability'),type:'text/javascript'};
 // AIR-940 (ADR 0243 S10): the one Film-search fold, same source the Worker already scopes; the programme page loads it before app.js.
@@ -16,7 +22,7 @@ assets['/status-footer.js']={body:fs.readFileSync('public/status-footer.js','utf
 // AIR-935 (ADR 0243 S7): the Main catalog search. The programme page loads it before app.js.
 assets['/catalog-search.js']={body:fs.readFileSync('public/catalog-search.js','utf8'),type:'text/javascript'};
 for(const name of ['person-card','person-catalog','person-page']){assets['/'+name+'.js']={body:fs.readFileSync('public/'+name+'.js','utf8'),type:'text/javascript'};assets['/'+name+'.css']={body:fs.readFileSync('public/'+name+'.css','utf8'),type:'text/css'};}
-// AIR-1073 (ADR 0291): the Notification Center UI. The history page is served only with NOTIFICATIONS on; without it the script draws nothing.
+// AIR-1073 (ADR 0291): the Notification Center UI.
 assets['/notifications']={body:fs.readFileSync('public/notifications.html','utf8'),type:'text/html'};
 assets['/notifications.js']={body:fs.readFileSync('public/notifications.js','utf8'),type:'text/javascript'};
 assets['/notifications.css']={body:fs.readFileSync('public/notifications.css','utf8'),type:'text/css'};
@@ -25,14 +31,17 @@ assets['/guide-page.css']={body:fs.readFileSync('public/guide-page.css','utf8'),
 assets['/admin/actions']={body:fs.readFileSync('public/admin-actions.html','utf8'),type:'text/html'};
 // The guarded action demonstration: the pure contract, the in-memory fixture executor, the presentation layer, the panel and the page script. The Worker never runs them.
 assets['/admin-actions.js']={body:bundleAdmin([fs.readFileSync('src/domain/admin-actions.js','utf8'),fs.readFileSync('src/admin/actions-fixture.js','utf8'),fs.readFileSync('src/admin/actions-presentation.js','utf8'),fs.readFileSync('src/admin/actions-view.js','utf8'),fs.readFileSync('public/admin-actions.js','utf8')]),type:'text/javascript'};
-assets['/admin.js']={body:bundleAdmin([fs.readFileSync('src/admin/client.js','utf8'),fs.readFileSync('src/admin/film-title-client.js','utf8'),fs.readFileSync('src/admin/film-metadata-client.js','utf8'),fs.readFileSync('src/admin/person-name-client.js','utf8'),fs.readFileSync('src/admin/person-client.js','utf8'),fs.readFileSync('src/admin/person-view.js','utf8'),fs.readFileSync('src/admin/person-owner-view.js','utf8'),fs.readFileSync('src/admin/person-owner-client.js','utf8'),fs.readFileSync('src/admin/person-merge-view.js','utf8'),fs.readFileSync('src/admin/person-merge-client.js','utf8'),fs.readFileSync('src/admin/health-view.js','utf8'),fs.readFileSync('public/admin.js','utf8')]),type:'text/javascript'};
+assets['/admin.js']={body:bundleAdmin([fs.readFileSync('src/admin/client.js','utf8'),fs.readFileSync('src/admin/film-title-client.js','utf8'),fs.readFileSync('src/admin/film-metadata-client.js','utf8'),fs.readFileSync('src/admin/film-letterboxd-check-client.js','utf8'),fs.readFileSync('src/admin/person-name-client.js','utf8'),fs.readFileSync('src/admin/person-client.js','utf8'),fs.readFileSync('src/admin/person-view.js','utf8'),fs.readFileSync('src/admin/person-owner-view.js','utf8'),fs.readFileSync('src/admin/person-owner-client.js','utf8'),fs.readFileSync('src/admin/person-merge-view.js','utf8'),fs.readFileSync('src/admin/person-merge-client.js','utf8'),fs.readFileSync('src/admin/person-missing-names.js','utf8'),fs.readFileSync('src/admin/person-duplicates.js','utf8'),fs.readFileSync('src/admin/health-view.js','utf8'),fs.readFileSync('public/admin.js','utf8')]),type:'text/javascript'};
 assets['/admin/health']=assets['/admin'];
+// AIR-1110: «Фильмы» and «Люди» are sections of the same page; `/admin` itself opens one of them.
+assets['/admin/films']=assets['/admin'];
+assets['/admin/people']=assets['/admin'];
 assets['/admin/limb']={body:fs.readFileSync('public/admin-limbo.html','utf8'),type:'text/html'};
 assets['/admin-limbo.js']={body:bundleAdmin([fs.readFileSync('src/admin/client.js','utf8'),fs.readFileSync('src/admin/limbo-client.js','utf8'),fs.readFileSync('src/admin/prediction-recovery-view.js','utf8'),fs.readFileSync('src/admin/discovery-recovery-view.js','utf8'),fs.readFileSync('public/admin-limbo.js','utf8')]),type:'text/javascript'};
-// The unified identity queue is its own page with its own script: the Limbo page and this one never share a bundle, so each starts only its own read.
+// The unified identity queue is its own page with its own script: the Limb page and this one never share a bundle, so each starts only its own read.
 assets['/admin/identity']={body:fs.readFileSync('public/admin-identity.html','utf8'),type:'text/html'};
 assets['/admin-identity.js']={body:bundleAdmin([fs.readFileSync('src/admin/client.js','utf8'),fs.readFileSync('src/admin/identity-work-client.js','utf8'),fs.readFileSync('src/admin/identity-work-view.js','utf8'),fs.readFileSync('public/admin-identity-work.js','utf8')]),type:'text/javascript'};
-// ADR 0178: the owner revoke workflow of one saved identity correction. Its own page and script: the read-only queue above and the Limbo page never share this bundle.
+// ADR 0178: the owner revoke workflow of one saved identity correction. Its own page and script: the read-only queue above and the Limb page never share this bundle.
 assets['/admin/identity/revoke']={body:fs.readFileSync('public/admin-identity-revoke.html','utf8'),type:'text/html'};
 assets['/admin-identity-revoke.js']={body:bundleAdmin([fs.readFileSync('src/admin/identity-revoke-client.js','utf8'),fs.readFileSync('src/admin/identity-revoke-view.js','utf8'),fs.readFileSync('public/admin-identity-revoke.js','utf8')]),type:'text/javascript'};
 // ADR 0181: the owner group workflow for one movie. Its own page and script: the read-only queue and the revoke page never share this bundle.
@@ -50,6 +59,8 @@ assets['/admin-channels.js']={body:bundleAdmin([scoped('src/domain/epg-channel-a
 assets['/admin/letterboxd']={body:fs.readFileSync('public/admin-letterboxd.html','utf8'),type:'text/html'};
 // The owner's archive import page (ADR 0292): the two requests and the pure view over the job read.
 assets['/admin-letterboxd.js']={body:bundleAdmin([fs.readFileSync('src/admin/letterboxd-import-client.js','utf8'),fs.readFileSync('src/admin/letterboxd-import-view.js','utf8'),fs.readFileSync('public/admin-letterboxd.js','utf8')]),type:'text/javascript'};
+// Every page carries the one site header (src/site-header.html); a page without its marker fails the build.
+for(const asset of new Set(Object.values(assets)))if(asset.type==='text/html')asset.body=withSiteHeader(asset.body);
 // Many test files run this build concurrently while others import dist/server/index.js. Each output is written to a private temporary file and renamed
 // into place (an atomic replace), so a reader sees the previous complete file or the new complete one, never a missing or partial one. Anything else
 // left in dist from an older layout is removed after the new files are in place.
@@ -59,9 +70,8 @@ function personalStageBundle(){
  const routePreamble='const {database}=FilmPersonAuthority;const {writeObservation,publishFloor,readFilm,rowObservation}=PersonalFacts;const {guardsFromEnv,ALIAS_OWNER_GUARD_SQL}=PersonalGuards;';
  const withoutLoader=source=>source.replace("import fs from 'node:fs';\nimport vm from 'node:vm';\n",'').replace(/const retained=vm\.runInNewContext\([\s\S]*?\{crypto:globalThis\.crypto,TextEncoder\}\);/,'const retained=LetterboxdFacts;');
  const aggregatePreamble='const {database}=FilmPersonAuthority;const {deriveFilm,markerState}=PersonalFacts;const {sha256Hex}=Sha256Sync;';
- const claimPreamble='const {database,failed,many,one,readAuthority}=FilmPersonAuthority;const {PersonalFactsError,STAGE_OPEN_SQL,markerState}=PersonalFacts;const {claimLedgerAcceptedPairStatement,readAcceptedPairDecision}=ClaimLedgerVeto;';
- const exitsPreamble='const {database}=FilmPersonAuthority;const {markerState,STAGE_OPEN_SQL,rowObservation,applyObservation,compareObservations,observe,PersonalFactsError}=PersonalFacts;';
- return scopedImports('src/personal-guards.js','PersonalGuards','',{extra:['PersonalGuardError']})+'\n'+scopedImports('src/personal-facts.js','PersonalFacts',factsPreamble,{transform:withoutLoader,extra:['PersonalFactsError','applyObservation','compareObservations','observe','validValue']})+'\n'+scopedImports('src/personal-consumer-exits.js','PersonalConsumerExits',exitsPreamble)+'\n'+scopedImports('src/personal-aggregate.js','PersonalAggregate',aggregatePreamble)+'\n'+scopedImports('src/personal-rating-history.js','PersonalRatingHistory','const {sha256Hex}=Sha256Sync;const {PERSONAL_AGGREGATE_SQL,personalReadFromRow}=PersonalAggregate;')+'\n'+scopedImports('src/personal-claim-planner.js','PersonalClaimPlanner',claimPreamble)+'\n'+scopedImports('src/personal-stage-a-route.js','PersonalStageA',routePreamble);
+ const exitsPreamble='const {database}=FilmPersonAuthority;const {markerState,STAGE_OPEN_SQL,PersonalFactsError}=PersonalFacts;';
+ return scopedImports('src/personal-guards.js','PersonalGuards','',{extra:['PersonalGuardError']})+'\n'+scopedImports('src/personal-facts.js','PersonalFacts',factsPreamble,{transform:withoutLoader,extra:['PersonalFactsError','applyObservation','compareObservations','observe','validValue']})+'\n'+scopedImports('src/personal-consumer-exits.js','PersonalConsumerExits',exitsPreamble)+'\n'+scopedImports('src/personal-aggregate.js','PersonalAggregate',aggregatePreamble)+'\n'+scopedImports('src/personal-rating-history.js','PersonalRatingHistory','const {sha256Hex}=Sha256Sync;const {PERSONAL_AGGREGATE_SQL,personalReadFromRow}=PersonalAggregate;')+'\n'+scopedImports('src/personal-stage-a-route.js','PersonalStageA',routePreamble);
 }
 // Stage C routing is in the Worker and inert until stage C is open at its flip generation. personal-control.js loads the Diary
 // classifier from letterboxd-diary-identity.js, so this bundle follows that module. The Worker binds LetterboxdDiaryIdentity.
@@ -369,17 +379,6 @@ writeAtomic('dist/server/index.js',[
   'const {readCheckpoint,writeCheckpoint,OUTBOX_MAX}=CatalogPosterWeekly;'),
  scoped('src/ratings-d1.js','RatingsD1'),
  scoped('src/letterboxd-admission-documents.js','LetterboxdAdmissionDocuments'),
- scopedImports('src/canonical-film-external-ids-producer.js','CanonicalFilmExternalIds','const {RETRY_POLICY,defineOperation,digestOf,receiptedWrite}=CanonicalReceipts;\n'+
-  'const {mutateFilm}=CanonicalMutations;\n'+
-  'const {SOURCE_CHANGED,producerRequestId}=CanonicalProducerAdapters;\n'+
-  'const {CONTENT_REFUSALS}=CanonicalPersonAdapters;\n'+
-  'const {database,failed,many,one}=FilmPersonAuthority;\n'+
-  'const {writerRoute}=CanonicalWriterRoute;'),
- scopedImports('src/canonical-letterboxd-claim.js','CanonicalLetterboxdClaim','const {database,failed,many,one,readAuthority}=FilmPersonAuthority;\n'+
-  'const {applyFilmExternalIds}=CanonicalFilmExternalIds;\n'+
-  'const {readOwned}=RatingsD1;\n'+
-  'const {claimFenceEvidence}=IdentityEvidenceWriter;\n'+
-  'const planRelationalLetterboxdClaim=(env,input)=>PersonalClaimPlanner.planRelationalLetterboxdClaim(env,input);'),
  fs.readFileSync('src/letterboxd-facts.js','utf8'),
  scoped('src/domain/film-availability.js','FilmAvailability'),
  scopedFilmAggregate(),
@@ -482,13 +481,20 @@ writeAtomic('dist/server/index.js',[
   'const {declaredLanguage}=LocalizationResolution;\n'+
   'const {openPersonGate,readCanonicalPerson}=CanonicalPersonReader;\n'+
   'const {PERSON_FILM_ID_SQL,readAllPersonFilms,readPersonFilmsByYear}=PersonFilmographyReader;\n'+
+  'const {listAnticipated}=FilmAnticipation;\n'+
+  'const {compareFilmSearchText,genreKey,genresOf:genreNamesOf,startedFilmsStatement}=FilmSearchReader;\n'+
+  'const {normalizeFilmSearchText}=FilmSearch;\n'+
   'const {displayTitles:canonicalDisplayTitles,resolveRedirects,canonicalReaderMode}=CanonicalReadModel;\n'+
   'const {listStartedIds,readAuthority:readStartedAuthority}=StartedD1;\n'+
   'const {personFaultReason,resolvePersonInput}=PersonSearchReader;\n'+
   'const {personDetailEntry}=PersonDetailRoute;\n'+
   'const {PROGRAMME_MARKS_MAX,UNREAD_PERSONAL,filmInJsonSql,programmeState,readFactAuthorities,readPersonalMarks,readProgrammeMarks,readProgrammeSet,readWatchlistMarks,sameFactAuthorities,watchedFilmSql,watchlistFilmSql}=PersonFilmFacts;'),
  scopedImports('src/person-document-route.js','PersonDocumentRoute','const {personPageIdentity}=PersonPageRoute;'),
+ // AIR-1135 (ADR 0291 stage 2): the Person bell storage; unused while its table is absent.
+ scopedImports('src/person-subscriptions.js','PersonSubscriptions','const {database,many,one}=FilmPersonAuthority;'),
  scopedImports('src/person-catalog-reader.js','PersonCatalogReader','const {normalizeFilmSearchText}=FilmSearch;\n'+
+  'const {database}=FilmPersonAuthority;\n'+
+  'const {personSubscriptionsPresent,readSubscribedPersons}=PersonSubscriptions;\n'+
   'const {NAMED_PERSONS_SQL,PersonSearchError,encodePersonSearchCursor,hydratePersonCards,openPersonSearchCursor,parsePersonSearchRequest,personQueryDigest,personSearchCompleteSet,personSearchContext,personSearchGate,personSearchIndexVerdict,personSearchReads,searchPersons}=PersonSearchReader;\n'+
   'const {JSON_FILM_IDS_SQL,WATCHED_FILM_IDS_SQL,WATCHLIST_FILM_IDS_SQL,filmInJsonSql,programmeState,readFactAuthorities,readProgrammeSet,sameFactAuthorities,watchedFilmSql,watchlistFilmSql}=PersonFilmFacts;\n'+
   'const {UNREAD_PORTRAIT,personPortraits}=FilmCredits;'),
@@ -500,17 +506,23 @@ writeAtomic('dist/server/index.js',[
   'const {stageBMarker,readOwned:readStageBOwned}=PersonalStageB;\n'),
  scopedImports('src/prediction-aux-d1.js','PredictionAux','const {writerGuardStatement,commitHeadStatement,eventStatements}=PredictionMigrationControl;'),
  scopedPredictionReaders(),
- // AIR-1070 (ADR 0291): the reconciling step of the Notification Center; inert unless NOTIFICATIONS is on.
- scopedImports('src/notification-reconciler.js','NotificationReconciler','const {database,many,one}=FilmPersonAuthority;\n'+
+ // AIR-1070 (ADR 0291): the reconciling step of the Notification Center.
+ scopedImports('src/notification-reconciler.js','NotificationReconciler','const {database,many,one,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL}=FilmPersonAuthority;\n'+
+  'const {personSubscriptionsPresent,readSubscribedPersons}=PersonSubscriptions;\n'+
+  'const {readPersonGate}=CanonicalPersonReader;\n'+
+  'const {canonicalCreditName}=CanonicalPersonReadModel;\n'+
+  'const {declaredLanguage}=LocalizationResolution;\n'+
   'const {readGuideWindow}=AvailabilityReader;\n'+
   'const {anticipationPresent,listAnticipated}=FilmAnticipation;\n'+
   'const {readFactAuthorities,watchedFilmSql}=PersonFilmFacts;\n'+
   'const {createPredictionReadFacade,DORMANT_ROUTE,MAX_FILMS_PER_CALL}=FilmPredictionReadFacade;\n'+
   'const madridDayKey=(...args)=>OrchestrationPolicy.madridDayKey(...args);'),
- // AIR-1072 (ADR 0291 section 9): the storage side of the Notification Center routes; reached only when NOTIFICATIONS is on.
+ // AIR-1072 (ADR 0291 section 9): the storage side of the Notification Center routes.
  scopedImports('src/notification-api.js','NotificationApi','const {database,many,one}=FilmPersonAuthority;\n'+
   'const {readAvailabilityByFilm}=AvailabilityReader;\n'+
-  'const {NOTIFICATION_REDIRECT_HOPS}=NotificationReconciler;'),
+  'const {NOTIFICATION_REDIRECT_HOPS,notificationPersonNames}=NotificationReconciler;\n'+
+  'const {personSubscriptionsPresent}=PersonSubscriptions;\n'+
+  'const {showPhase,AVAILABILITY_SOON_MS}=FilmAvailability;'),
  scopedImports('src/film-page-sections.js','FilmPageSections','const {database,readBatch}=FilmPersonAuthority;\n'+
   'const {identityFenceStatement}=FilmAggregateResolver;\n'+
   'const {aliases}=FilmAggregate;\n'+
@@ -531,9 +543,10 @@ writeAtomic('dist/server/index.js',[
  // ADR 0273: the live Admin reader over the owning D1 facts; the Film queues (AIR-1024) and the review record (AIR-1027) of src/admin/read.js use it.
  scopedImports('src/admin-live-reader.js','AdminLiveReader','const {PROGRAMME_CAST_HEAD_SQL,PROGRAMME_CAST_SQL,PROGRAMME_ORDINAL_BOUND,PROGRAMME_ACTOR_LIMIT,programmeHolders,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL,database,failed,many,readAuthority,readServedMarker,readSource}=FilmPersonAuthority;\n'+
   'const {typedClaimVerdict}=CanonicalCatalogReader;\n'+
+  'const {PersonSearchIndex,readyVerdict,READY_SQL,NO_SUCH_SCHEMA}=PersonSearchIndexAccess;\n'+
   'const {displayTitles}=CanonicalReadModel;\n'+
   'const {parseTypedFilmId}=FilmAggregateResolver;\n'+
-  'const {externalIdProjectionBatch}=PersonKeys;\n'+
+  'const {externalIdProjectionBatch,nativeKeyOf}=PersonKeys;\n'+
   'const {openPersonGate}=CanonicalPersonReader;\n'+
   'const {canonicalCreditName,dictionaryNameStatus}=CanonicalPersonReadModel;\n'+
   'const {declaredLanguage}=LocalizationResolution;\n'+
@@ -578,6 +591,14 @@ writeAtomic('dist/server/index.js',[
   'const {RANK,EVIDENCE_KEYS,hasCyrillic,clean,tierOf,rankOf,displayable,sufficient,compareCandidates,candidateOfFact,evidenceOf}=PersonNamePolicy;'),
  scopedImports('src/person-enrichment-sources.js','PersonEnrichmentSources','const {clean,causeDigest}=PersonEnrichmentPlan;'),
  scopedImports('src/person-enrichment-ai.js','PersonEnrichmentAi','const {clean,hasCyrillic,causeDigest}=PersonEnrichmentPlan;'),
+ scoped('src/domain/person-name-check.js','DomainPersonNameCheck'),
+ scopedImports('src/person-name-check.js','PersonNameCheck','const {database,many,one}=FilmPersonAuthority;\n'+
+  'const {controlGuard,personLeaseGuard}=CatalogEnrichmentPlan;\n'+
+  'const {nameFactOf,preferredName}=CanonicalPersonReadModel;\n'+
+  'const {declaredLanguage}=LocalizationResolution;\n'+
+  'const {retryAt}=PersonEnrichmentPlan;\n'+
+  'const {runBatch,MAX_BATCH}=PersonEnrichmentAi;\n'+
+  'const {NAME_CHECK_VERSION,FIRST_VOICE,SECOND_VOICE,THIRD_VOICE,OMITTED_CAP,BROKEN_CAP,inputName,nextVoice,decideVerdict}=DomainPersonNameCheck;'),
  scopedImports('src/person-enrichment-store.js','PersonEnrichmentStore','const {database,failed,many,one}=FilmPersonAuthority;\n'+
   'const {controlGuard,leaseGuard:drainLeaseGuard,personLeaseGuard:leaseGuard}=CatalogEnrichmentPlan;'),
  scopedImports('src/person-enrichment-producer.js','PersonEnrichmentProducer','const {decideName,mayReplace,rankOf,aiEligible,candidateOfFact,clean,retryAt,recheckAt,causeDigest}=PersonEnrichmentPlan;\n'+
@@ -658,7 +679,7 @@ writeAtomic('dist/server/index.js',[
   'const {measureStatements}=FilmSearchIndexWriter;\n'+
   'const {writerRoute}=CanonicalWriterRoute;\n'+
   'const {readOverlayDispositions}=CanonicalPersonOwnerOverlay;'),
- scopedImports('src/person-enrichment-lane.js','PersonEnrichmentLane','const {readScope,runnableSignals,consumeSignal,dueWork,demotedSignals}=PersonEnrichmentStore;\n'+
+ scopedImports('src/person-enrichment-lane.js','PersonEnrichmentLane','const {readScope,runnableSignals,consumeSignal,dueWork,signalsOfPersons}=PersonEnrichmentStore;\n'+
   'const {stepWork,stepAi}=PersonEnrichmentProducer;\n'+
   'const {commitPersonEnrichment}=PersonEnrichmentWriter;\n'+
   'const {settlePersonReceipts}=CanonicalPersonOwnerEditor;\n'+
@@ -666,13 +687,13 @@ writeAtomic('dist/server/index.js',[
   'const {personClass}=PersonEnrichmentPlan;\n'+
   'const {database,many,one}=FilmPersonAuthority;'),
  scopedImports('src/person-enrichment-priority.js','PersonEnrichmentPriority','const {database,many,one}=FilmPersonAuthority;\n'+
-  'const {demotedSignals}=PersonEnrichmentStore;\n'+
+  'const {signalsOfPersons}=PersonEnrichmentStore;\n'+
   'const {WATCHED_FILM_IDS_SQL}=PersonFilmFacts;'),
  scopedImports('src/person-enrichment-counters.js','PersonEnrichmentCounters',''),
  scopedImports('src/person-enrichment-status.js','PersonEnrichmentStatus','const {database}=FilmPersonAuthority;'),
  scopedImports('src/catalog-enrichment-availability.js','CatalogEnrichmentAvailability','const {database,one}=FilmPersonAuthority;\n'+
   'const {readAvailabilityByFilm}=AvailabilityReader;'),
- scopedImports('src/catalog-enrichment-drain.js','CatalogEnrichmentDrain','const {initPersonTick,tallyPersonUnit,tallyPersonAi}=PersonEnrichmentCounters;\n'+
+ scopedImports('src/catalog-enrichment-drain.js','CatalogEnrichmentDrain','const {initPersonTick,tallyPersonUnit,tallyPersonAi,tallyNameCheck}=PersonEnrichmentCounters;\nconst {runNameCheck}=PersonNameCheck;\n'+
   'const {createGateReuse,database,many,one}=FilmPersonAuthority;\n'+
   'const {reportTick,admissionOpen}=CatalogEnrichmentEpisodeD1;\n'+
   'const {ANCHOR_WHERE,DISAGREES,FRONT_CAUSE,LOCKED_CORE,OCCUPANCY_PART_WHERE,RUNNABLE_PART_WHERE,UNIVERSAL_SQL,acquireLease,catchupMarkedPreference,catchupStep,consumeSignal,justifiedFilms,mootPending,mootPresent,readCatchup,readControl,readUniversal,releaseLease,renewLease,runnableSignals,seedAhead}=CatalogEnrichmentStore;\n'+
@@ -682,19 +703,19 @@ writeAtomic('dist/server/index.js',[
   'const {processFilm,CODE_VERSION}=CatalogEnrichmentProducer;\n'+
   'const {filmFailure,logFilmFailure}=CatalogEnrichmentProducer;\n'+
   'const {addCounts:addProvenance,emptyCounts:emptyProvenanceCounts}=FilmMetadataProvenance;\n'+
-  'const {scopeOn:personScopeOn,consumeSignals:consumePersonSignals,consumeDemoted:consumeDemotedSignals,peekDue:peekPersonDue,settleNameReceipts:settlePersonReceipts,runUnit:runPersonUnit,unitKey:personUnitKey,aiPage:personAiPage,runAi:runPersonAi}=PersonEnrichmentLane;\n'+
-  'const {readAiCursor,writeAiCursor,AI_REST_MS,demotedIds,demotedWork,mootSignals:mootPersonSignals,rearmRechecks:rearmPersonRechecks,nextWake:nextPersonWake,hasRunnable:hasPersonRunnable,metrics:personMetrics,claimMetrics:claimPersonMetrics}=PersonEnrichmentStore;\n'+
+  'const {scopeOn:personScopeOn,consumeSignals:consumePersonSignals,consumeSignalsOf:consumePersonSignalsOf,peekDue:peekPersonDue,settleNameReceipts:settlePersonReceipts,runUnit:runPersonUnit,unitKey:personUnitKey,aiPage:personAiPage,runAi:runPersonAi}=PersonEnrichmentLane;\n'+
+  'const {readAiCursor,writeAiCursor,AI_REST_MS,mootSignals:mootPersonSignals,rearmRechecks:rearmPersonRechecks,nextWake:nextPersonWake,hasRunnable:hasPersonRunnable,metrics:personMetrics,claimMetrics:claimPersonMetrics,deferThrownWork}=PersonEnrichmentStore;\n'+
   'const {nextLane,pickInLane}=PersonEnrichmentPlan;\n'+
   'const {priorityWork:priorityPersonWork}=PersonEnrichmentPriority;\n'),
 scopedImports('src/person-enrichment-executor.js','PersonEnrichmentRunner','const {createGateReuse,database,many,one}=FilmPersonAuthority;\n'+
   'const {countingEnv,rateOf,epgPublicationWindow,EPG_RECHECK_MS}=CatalogEnrichmentDrain;\n'+
   'const {readControl}=CatalogEnrichmentStore;\n'+
   'const {reportTick}=CatalogEnrichmentEpisodeD1;\n'+
-  'const {scopeOn,consumeSignals,consumeDemoted,peekDue,settleNameReceipts,runUnit,unitKey,aiPage,runAi,personExecutorSelected}=PersonEnrichmentLane;\n'+
-  'const {readAiCursor,writeAiCursor,AI_REST_MS,demotedIds,demotedWork,mootSignals,rearmRechecks,metrics,claimMetrics}=PersonEnrichmentStore;\n'+
+  'const {scopeOn,consumeSignals,consumeSignalsOf,peekDue,settleNameReceipts,runUnit,unitKey,aiPage,runAi,personExecutorSelected}=PersonEnrichmentLane;\n'+
+  'const {readAiCursor,writeAiCursor,AI_REST_MS,mootSignals,rearmRechecks,metrics,claimMetrics,deferThrownWork}=PersonEnrichmentStore;\n'+
   'const {nextLane}=PersonEnrichmentPlan;\n'+
   'const {priorityWork}=PersonEnrichmentPriority;\n'+
-  'const {initPersonTick,tallyPersonUnit,tallyPersonAi}=PersonEnrichmentCounters;\n'),
+  'const {initPersonTick,tallyPersonUnit,tallyPersonAi,tallyNameCheck}=PersonEnrichmentCounters;\nconst {runNameCheck}=PersonNameCheck;\n'),
 scopedImports('src/catalog-enrichment-workflow.js','CatalogEnrichmentRunner','const {drain,hasRunnableWork,idleProof,BUDGET,DEFER_MINUTES,countingEnv}=CatalogEnrichmentDrain;\n'+
   'const {readControl,readUniversal}=CatalogEnrichmentStore;\n'+
   'const {closeHourlyEpisodeProgress,deliverEpisodes,sealEpisode,readAttemptGenChecked}=CatalogEnrichmentEpisodeD1;\n'),
@@ -755,8 +776,6 @@ scopedImports('src/catalog-enrichment-workflow.js','CatalogEnrichmentRunner','co
 // AIR-1076: the engine of the one-press archive import.
 scopedImports('src/domain/letterboxd-archive-import.js','LetterboxdArchiveImport','const {readExportRows,CsvError}=LetterboxdExport;const {archiveGeneratedAt,readLetterboxdArchive,ArchiveError}=LetterboxdArchiveZip;const {applyObservation,compareObservations,observe}=PersonalFacts;'),
  fs.readFileSync('src/admin/letterboxd-import.js','utf8'),
- scoped('src/domain/letterboxd-archive-preview.js','LetterboxdArchivePreview'),
- scoped('src/domain/letterboxd-archive-apply.js','LetterboxdArchiveApply'),
  scopedImports('src/letterboxd-rated-archive-unified.js','LetterboxdRatedArchiveUnified','const {pageEvidence}=LetterboxdIdentity;\n'+
   'const {identityEvidenceStatus,planIdentityEvidence,readEvidence}=IdentityEvidence;\n'+
   'const {tmdbCheckState}=LetterboxdRatedAdmission;\n'+
@@ -765,7 +784,8 @@ scopedImports('src/domain/letterboxd-archive-import.js','LetterboxdArchiveImport
  fs.readFileSync('src/letterboxd-rated-candidates.js','utf8'),
 // AIR-1078 (ADR 0292): the import job, its Workflow body and its tick. Closed while LETTERBOXD_ARCHIVE_IMPORT is not `on`.
  scopedImports('src/letterboxd-archive-job.js','LetterboxdArchiveJob','const {database}=FilmPersonAuthority;\nconst {readImportArchive,planImport}=LetterboxdArchiveImport;\nconst {readFactStates,bulkFactStatements,rowObservation}=PersonalFacts;\nconst {viewingMarker,bulkViewingStatements,viewingRowToEntry,VIEWING_COLUMNS}=PersonalDiary;\nconst {pageEvidence}=LetterboxdIdentity;const {pageTmdbObservation}=LetterboxdRatedAdmission;const {admitRatedArchiveUnified}=LetterboxdRatedArchiveUnified;const {SYSTEMIC}=FilmAdmissionUnified;'),
- fs.readFileSync('src/admin/letterboxd-archive.js','utf8'),
+ // AIR-1121 (ADR 0300): «Это не тот фильм», one Film checked on the owner's press.
+ scopedImports('src/film-letterboxd-check.js','FilmLetterboxdCheck','const {database,failed,many,one,readAuthority}=FilmPersonAuthority;\nconst {STAGE_OPEN_SQL,markerState,compareObservations,rowObservation,KINDS}=PersonalFacts;\nconst {letterboxdClaimMoveStatements}=CanonicalMutations;const {displayTitles}=CanonicalReadModel;\nconst {classifyRatedArchiveCheck}=LetterboxdRatedArchiveUnified;const {pageEvidence}=LetterboxdIdentity;const {pageTmdbObservation}=LetterboxdRatedAdmission;\nconst {TMDB_DIARY_PROOF_KIND,admitUnified,tmdbDiaryProofDigest}=FilmAdmissionUnified;'),
  scoped('src/epg-channel-d1.js','EpgChannelD1'),
  scoped('src/domain/epg-channel-admin.js','EpgChannelAdmin'),
  scopedImports('src/guide-route.js','GuideRoute','const {readGuideEpoch,readGuideWindow}=AvailabilityReader;\n'+
@@ -789,10 +809,10 @@ scopedImports('src/domain/letterboxd-archive-import.js','LetterboxdArchiveImport
  scopedImports('src/domain/discovery-identity-group.js','DiscoveryIdentityGroup','const {identityCommand,identityMovieId,identityVersion}=DiscoveryIdentity;'),
  fs.readFileSync('src/admin/discovery-recovery.js','utf8'),
  fs.readFileSync('src/admin/identity-group.js','utf8'),
- fs.readFileSync('src/admin/letterboxd-archive-apply.js','utf8'),
  fs.readFileSync('src/admin/owner-reviews.js','utf8'),
  fs.readFileSync('src/admin/film-title-route.js','utf8'),
  fs.readFileSync('src/admin/film-metadata-route.js','utf8'),
+ fs.readFileSync('src/admin/film-letterboxd-check.js','utf8'),
  fs.readFileSync('src/admin/person-name-route.js','utf8'),
  scoped('src/watchlist-discovery-ack.js','WatchlistDiscoveryAck'),
  scoped('src/watchlist-discovery-coverage.js','WatchlistDiscoveryCoverage'),

@@ -90,7 +90,7 @@ const preSwitchPage={...structuredClone(d1First),cursor:oldCursor};
  assert.deepEqual(ids(list),legacyIds);
  assert.match(list.innerHTML,/Фильм 44/,'the compact Watchlist summary of the legacy page is rendered');
  const expanded=html=>html.match(/<li class="activity-event" data-event-id="h44">.*?<\/li><\/ul><\/details>/s)?.[0]??'';
- assert.match(expanded(list.innerHTML),/<details class="event-group" open><summary><h3>Добавлены фильмы · 1<\/h3><\/summary><ul><li><a href="\/film\/tmdb_1044">Фильм 44 \(2004\)<\/a>/,'the expanded content of the Watchlist Event: its added-films group with the film link');
+ assert.match(list.innerHTML,/<p class="event-group-title">Добавлено · 1<\/p><ul class="event-films"><li><span><a href="\/film\/tmdb_1044">Фильм 44 \(2004\)<\/a>/,'the expanded content of the Watchlist Event: its added-films group with the film link');
 
  // --- failure first: the recovery's first-page reload fails; the loaded history and the old cursor are kept ---
  setResponder(url=>url.includes('cursor='+encodeURIComponent(oldCursor))?{status:400}:null);

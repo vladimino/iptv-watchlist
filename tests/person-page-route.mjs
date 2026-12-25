@@ -8,7 +8,7 @@ import {d1Standin} from './d1-standin.mjs';
 import {workerBundle} from './worker-bundle.mjs';
 import * as Shape from './support/person-catalog-shapes.mjs';
 import {world,canonize,seedPerson,ownerName,credit,exec,rows,merge,counting,rev,writeEnv,AT,q} from './support/person-search-fixture.mjs';
-import {GUIDE_CARDS_MAX,guideFilmCards,filmCardFacts,filmPredictionMarks,personPageDetail,personPageFilmography,personPageStats,personPageToWatch} from '../src/person-page-route.js';
+import {GUIDE_CARDS_MAX,guideFilmCards,filmCardFacts,filmPredictionMarks,filmPredictionRatings,personPageDetail,personPageFilmography,personPageStats,personPageToWatch} from '../src/person-page-route.js';
 import {readPersonGate} from '../src/canonical-person-reader.js';
 import {personDocumentStatus} from '../src/person-document-route.js';
 import {personFilmsByYearSql} from '../src/person-filmography-reader.js';
@@ -297,6 +297,53 @@ for(const params of [{},{status:'unmarked'},{watchlist:'1'}]){const answer=await
   const scope={read:async keys=>({byKey:Object.fromEntries(keys.map(key=>[key,{state,filmId,entry:{prediction:prediction(2)}}]))}),recovery:async()=>provider,still:async()=>{}};
   assert.equal((await filmPredictionMarks(env,[{filmId:F[0],genres:[]}],{scope,freshnessOf})).get(F[0]).state,expected,state+' '+filmId);
  }
+}
+
+// ---- genre, «Особо жду», «Начатые», forecast and the sorted orders: over the whole filmography, before the page is cut ----
+{
+ const world=copy('filters',/CREATE TABLE film_anticipation[\s\S]*?STRICT;/.exec(fs.readFileSync('migrations/0095_film_anticipation.sql','utf8'))[0]+"\nUPDATE started_authority SET mode='d1',generation=1 WHERE id=1;"
+  +"INSERT INTO started_mark (id,started,started_at,last_event_json,rev) VALUES ('tmdb_1002',1,NULL,NULL,1),('tmdb_1045',1,NULL,NULL,1),('tmdb_1003',0,NULL,NULL,1);"
+  +`INSERT INTO film_anticipation (film_id,subscribed_at,subscribed_on) VALUES (${q(F[1])},'${AT}','${AT.slice(0,10)}'),(${q(F[44])},'${AT}','${AT.slice(0,10)}');`
+  +`UPDATE film_metadata SET genres_json='["Комедия"]' WHERE film_id IN (${q(F[5])},${q(F[33])},${q(F[57])});`);
+ const env={DB:d1Standin(world)};
+ assert.deepEqual(ids((await walk(env,SURVIVOR,{anticipated:'1',limit:'1'})).films),[F[44],F[1]]);
+ assert.deepEqual(ids((await walk(env,SURVIVOR,{started:'1'})).films),[F[45],F[2]]);
+ // The genre is matched as on /films, in both directions of the year order and page by page.
+ assert.deepEqual(ids((await walk(env,SURVIVOR,{genre:'комедия',limit:'1'})).films),[F[33],F[5],F[57]]);
+ assert.deepEqual(ids((await walk(env,SURVIVOR,{genre:'Комедия',order:'old',limit:'2'})).films),[F[5],F[33],F[57]]);
+ assert.deepEqual(ids((await walk(env,SURVIVOR,{genre:'Комедия',role:'actor'})).films),[F[33],F[57]]);
+ assert.deepEqual((await list(env,SURVIVOR,{genre:'Вестерн'})).body.films,[]);
+ // My rating: rated films high to low, then everything unrated or unknown, newest first; no film is lost or repeated.
+ const rated=(await walk(env,SURVIVOR,{order:'rating',limit:'7'})).films;
+ assert.deepEqual(ids(rated).slice(0,4),[F[51],F[52],F[56],F[55]]);
+ assert.equal(new Set(ids(rated)).size,N);
+ // By title: the display title, else the original one; a Film with neither is last. Pages keep the one order.
+ const named=(await walk(env,SURVIVOR,{order:'title',limit:'9'})).films;
+ assert.deepEqual([named.length,new Set(ids(named)).size,ids(named).slice(0,3),ids(named).at(-2),ids(named).at(-1)],[N,N,[F[0],F[1],F[10]],F[56],F[9]]);
+ // A cursor belongs to its filters and order.
+ const first=(await list(env,SURVIVOR,{order:'title',limit:'2'})).body.next;
+ for(const other of [{order:'rating'},{order:'title',genre:'Комедия'},{}])assert.equal((await list(env,SURVIVOR,{...other,cursor:first})).body.reason,'person_cursor_invalid',JSON.stringify(other));
+ // Forecast: the shown number of the whole filmography; an unproven one is left out and said, nothing proven refuses.
+ const ratings=known=>async wanted=>({ratings:new Map(wanted.filter(film=>known[film]).map(film=>[film,known[film]])),unknown:new Set(wanted.filter(film=>film===F[7]&&known.doubt))});
+ const got=await list(env,SURVIVOR,{min_prediction:'4'},{predictionRatings:ratings({[F[3]]:4,[F[8]]:3.9,[F[50]]:4.6})});
+ assert.deepEqual([ids(got.body.films),got.body.predictions],[[F[50],F[3]],undefined]);
+ assert.equal((await list(env,SURVIVOR,{min_prediction:'4'},{predictionRatings:ratings({doubt:true,[F[3]]:4})})).body.predictions,'incomplete');
+ for(const deps of [{},{predictionRatings:async()=>null},{predictionRatings:async()=>{throw new Error('x');}},{predictionRatings:async wanted=>({ratings:new Map(),unknown:new Set(wanted)})}])
+  assert.deepEqual([(await list(env,SURVIVOR,{min_prediction:'4'},deps)).status,(await list(env,SURVIVOR,{min_prediction:'4'},deps)).body.reason],[503,'prediction_unavailable']);
+ // An unreadable authority refuses, never empties.
+ for(const [params,from,reason] of [[{anticipated:'1'},'FROM film_anticipation','anticipation_unavailable'],[{started:'1'},'FROM started_mark','started_unavailable'],[{order:'rating'},'personal_stage','personal_stage_unreadable']]){
+  const answer=await list(broken(world,from),SURVIVOR,params);
+  assert.equal(answer.status,503,reason);
+  if(params.order!=='rating')assert.equal(answer.body.reason,reason);
+ }
+ for(const bad of [{order:'x'},{anticipated:'2'},{started:'x'},{min_prediction:'2'},{genre:'!!!'}])assert.equal((await list(env,SURVIVOR,bad)).status,400,JSON.stringify(bad));
+ // Nothing is written and the statement count does not grow with the page.
+ const measured=counting(world);await list(measured.env,SURVIVOR,{order:'title',genre:'Комедия',anticipated:'1'});
+ assert.equal(measured.stats.written,0);
+ const scope={readFilms:async wanted=>({[wanted[0]]:{state:'present',fingerprintState:'current',prediction:{predictedRating:4}},[wanted[1]]:{state:'absent'},[wanted[2]]:{state:'conflict'}}),still:async()=>{}};
+ const proven=await filmPredictionRatings([F[0],F[1],F[2]],{scope});
+ assert.deepEqual([[...proven.ratings],[...proven.unknown]],[[[F[0],4]],[F[2]]]);
+ assert.equal(await filmPredictionRatings([F[0]],{scope:null}),null);
 }
 
 // ---- the shared facts module used as sets and counts (the Person list) ----

@@ -8,7 +8,7 @@
 **Supersedes:** None  
 **Amends:** [ADR 0066](0066-ephemeral-letterboxd-archive-preview.md), [ADR 0170](0170-unified-identity-work-inventory.md), [ADR 0243](0243-canonical-film-search-and-read-contract.md) and [ADR 0270](0270-canonical-person-search-detail-and-owner-editor-in-admin.md), as listed in [Retain, amend, supersede](#retain-amend-supersede)  
 **Superseded by:** None  
-**Amended by:** [ADR 0292](0292-letterboxd-archive-import-is-one-server-side-job.md) (Accepted 2026-12-24; [owner decision](https://github.com/vladimino/iptv-watchlist/pull/2121#issuecomment-8031070982)): the S8 archive preview is retired instead of accepted, and S9 waits for the acceptance of the new import and the removal of the old flow.
+**Amended by:** [ADR 0292](0292-letterboxd-archive-import-is-one-server-side-job.md) (Accepted 2026-12-24; [owner decision](https://github.com/vladimino/iptv-watchlist/pull/2121#issuecomment-8031070982)): the S8 archive preview is retired instead of accepted, and S9 waits for the acceptance of the new import and the removal of the old flow. [ADR 0296](0296-owner-film-and-people-admin-with-platform-checked-person-names.md) (Accepted 2026-12-24; [owner record](https://github.com/vladimino/iptv-watchlist/pull/2199#issuecomment-8046900185)): on the Films and People screens choice P1's "all catalogue" filter and queues are removed, as are the identity, metadata, external-id and prediction queues; the read API is unchanged.
 
 ## Context
 
@@ -34,7 +34,7 @@ Every Admin answer is composed, at request time, from the facts of their owning 
 | --- | --- | --- |
 | P1: who quality queues and health cover | The programme by default, with an explicit "all catalogue" filter | programme only; whole catalogue only |
 | P2: consistency of lists and queues | Everything live: no shared snapshot pin and no pinning of the published run | frozen cross-domain snapshot (a materialized model); pinning only the run (the author's recommendation) |
-| P3: queues that are always empty | Revive or remove: `external-id-conflict` from claims and `metadata-failed` from enrichment `needs_attention`; remove Film `identity-ambiguous` and `identity-rejected` (Limbo covers those observations); a queue that cannot be backed shows "unavailable" | keep showing zero |
+| P3: queues that are always empty | Revive or remove: `external-id-conflict` from claims and `metadata-failed` from enrichment `needs_attention`; remove Film `identity-ambiguous` and `identity-rejected` (Limb covers those observations); a queue that cannot be backed shows "unavailable" | keep showing zero |
 | P4: title review | Keep today's restriction to Films in the programme | every admitted Film |
 | Stale metadata queue | Remove it | redefine it as an overdue enrichment refresh |
 | Queues over all catalogue that cannot be counted cheaply | Show them without a number, openable, with the long walk accepted (asked about Person name queues) | a number, or hiding them |
@@ -93,12 +93,12 @@ flowchart LR
 - Over all catalogue, a count is returned where SQL can compute it without restating a shared rule and within section 7: the Film identity, metadata and external-id queues. The Film title queues, the Person name queues and Person `external-id-conflict` are shown without a number, can be opened and page to the end. The owner selected this for Person name queues. It is extended to Film title queues (shared resolver per record) and to Person `external-id-conflict` (its rule asks who else holds each key, across 241,102 People, and is not expected to fit the overview limit). Both extensions were accepted on 2026-12-23.
 - An unavailable or uncounted queue stays visible and can be opened: it shows its reason, or its list. Today the page hides a queue whose count is zero or absent; only a counted zero may stay hidden.
 
-### 5. Diagnostics, Limbo and identity work
+### 5. Diagnostics, Limb and identity work
 
 - **Health** for the programme evaluates the same population with the existing health model. D1 holds no fetch time, so age-based metadata staleness cannot be judged. Today's `metadataState` answers `stale` for a present record without `metadataAt`, and treating it as fresh would read healthy. S6 therefore changes the model, not only its inputs: the composer declares the metadata age unevaluated, `metadataState` then makes no freshness judgement, and `DataHealth` adds one `metadata` subsystem issue of category incomplete with a new reason `metadata_age_unknown`, so the subsystem is never `clear` or `clear_in_scope`. S6b and S7 use the same input. Missing and partial metadata are still reported.
 - **Health for all catalogue** (not built: [amendment (4)](#amendment-2026-12-23-4-no-all-catalogue-data-health)) uses the same model over one keyset batch of Films per request and names how many were examined. Its groups are identity, localization and metadata (per batch, coverage partial) and posters (the existing canonical coverage, full counts). Fingerprint and prediction are "not evaluated" until ADR 0245 provides computed facts. No health rule is restated in SQL.
-- **Limbo** evaluates current facts on each request and has no list pin and no 409. The programme tuple, the prediction queue version, the view index version (which moves on every prediction or ratings commit) and the coordination versions stop being part of it. Its items keep the health model's order (severity, category, subsystem, subject kind, subject id, issue id), which is total. The cursor holds the contract, filter, limit, the evaluation clock of the first page and the order key of the last item served; the next page starts strictly after that key. An item whose severity changes between pages may repeat or be skipped. Totals and counts are per request.
-- **Identity work** pages its Film, observation and Diary lanes by their own order, not the health order: age, oldest first with unknown age last, then row key. The cursor holds that age and key; the evaluation clock in the cursor keeps ages stable between pages. It no longer pins the Limbo tuple or the archive registry. A cursor inside one Letterboxd archive keeps that candidate document's etag, and the admission lane keeps its authority generation check: both are versioned objects.
+- **Limb** evaluates current facts on each request and has no list pin and no 409. The programme tuple, the prediction queue version, the view index version (which moves on every prediction or ratings commit) and the coordination versions stop being part of it. Its items keep the health model's order (severity, category, subsystem, subject kind, subject id, issue id), which is total. The cursor holds the contract, filter, limit, the evaluation clock of the first page and the order key of the last item served; the next page starts strictly after that key. An item whose severity changes between pages may repeat or be skipped. Totals and counts are per request.
+- **Identity work** pages its Film, observation and Diary lanes by their own order, not the health order: age, oldest first with unknown age last, then row key. The cursor holds that age and key; the evaluation clock in the cursor keeps ages stable between pages. It no longer pins the Limb tuple or the archive registry. A cursor inside one Letterboxd archive keeps that candidate document's etag, and the admission lane keeps its authority generation check: both are versioned objects.
 - Whether an observation action is available is judged live. The action itself, discovery recovery, group assignment and prediction recovery keep their own pins and refusals.
 - Prediction facts keep coming from the route ADR 0245 controls. Removing the programme document from these reads does not depend on that route's flip.
 
@@ -129,7 +129,7 @@ A slice does not merge if a request exceeds 200 statements or a limit below; the
 | One record or card review | 2,000 | not above baseline |
 | Health, programme | 100,000 | not above baseline |
 | Health, all catalogue, one batch | 20,000 | 2,000 ms (no baseline) |
-| Limbo; identity work | 100,000 each | not above baseline |
+| Limb; identity work | 100,000 each | not above baseline |
 | All-catalogue overview | 1,000,000 | 2,000 ms (no baseline) |
 | Archive preview | 100,000 | not above baseline |
 
@@ -158,8 +158,8 @@ At 241,102 People the limits above are expected to hold only with the Person que
 | Contract | Disposition |
 | --- | --- |
 | [ADR 0237](0237-d1-native-target-architecture.md), 0245, 0246, 0244, 0236, 0242 | Retain; their domains keep ownership of facts and writers |
-| [ADR 0243](0243-canonical-film-search-and-read-contract.md) and [ADR 0270](0270-canonical-person-search-detail-and-owner-editor-in-admin.md): queues, health and limbo keep the pinned snapshot until their own card | This record is that card's decision |
-| [ADR 0170](0170-unified-identity-work-inventory.md): identity work validates the Limbo snapshot tuple | Amend: keyset lanes; it validates only the candidate document and authority generation of section 5 |
+| [ADR 0243](0243-canonical-film-search-and-read-contract.md) and [ADR 0270](0270-canonical-person-search-detail-and-owner-editor-in-admin.md): queues, health and limb keep the pinned snapshot until their own card | This record is that card's decision |
+| [ADR 0170](0170-unified-identity-work-inventory.md): identity work validates the Limb snapshot tuple | Amend: keyset lanes; it validates only the candidate document and authority generation of section 5 |
 | [ADR 0248](0248-availability-is-the-published-generation-related-to-film-id-at-write-and-read-by-film-id.md) | Retain. Admin stops reading the programme document; the publisher's sealed reads stay |
 | [ADR 0072](0072-owner-reviewed-localization-overlay.md) and owner-review writers | Retain; the whole-document commit is not changed here |
 | [Admin read contract](../reference/domain/admin-read-contract.md) and [Admin API](../reference/api/admin.md) pin, snapshot and in-memory `AdminQuery` paging | Superseded per surface at each switch, deleted at removal |
@@ -184,7 +184,7 @@ flowchart TD
     s4["S4 all-catalogue filter"]
     s5["S5 Film card review and title review by point read"]
     s6["S6 Health switch, programme"]
-    s7["S7 Limbo and identity work switch"]
+    s7["S7 Limb and identity work switch"]
     s8["S8 archive preview matches by claims"]
     s9["S9 remove snapshot, pin and old routes"]
     s1 --> s2
@@ -204,14 +204,14 @@ flowchart TD
 
 | Slice | Real prerequisite | Live on merge | Production acceptance (works in production) |
 | --- | --- | --- | --- |
-| S0 | none | Health, Limbo and identity links use the stored key | sampled links open a found or redirected card |
+| S0 | none | Health, Limb and identity links use the stored key | sampled links open a found or redirected card |
 | S1 | acceptance of this record | nothing | none; fixtures prove parity with today's projection and list every intended difference |
 | S2 | S1; measurement gate | Live to the owner at once, no flag: Film counts, lists, queue search and queue card from D1; P3 Film changes and removal of `metadata-stale`; unavailable queues stay visible; Film pin handling gone from the page. Until the other of S2 and S3 lands, the overview still loads the snapshot for the other kind | each count equals a read-only SQL or resolver readback, or the difference is listed (titles, metadata-missing, identity); the Film queue routes read no programme document |
 | S3 | S1; measurement gate | batched name-fact reader; Person counts and lists from D1; the queue card is the canonical Person card; the page walks empty batches by itself ([amendment](#amendment-2026-12-23-evidence-statement-count-and-the-owner-of-the-page-walk)) | same checks for Person queues; within 200 statements for the real population; a sparse queue continues over empty pages until a row or the end, shows how much was examined and can be stopped |
 | S4 | S2, S3; measurement gate | the "all catalogue" filter; uncounted queues visible and openable | default view unchanged; SQL counts match readbacks; a sparse queue walks to its end |
 | S5 | S1; measurement gate | review overlay and title precondition by point read | a member Film and a non-member Film card behave as before; title options compared with today's and differences listed; the owner's first title review shows conflict, replay and readback as before |
 | S6 | S2 (same facts and definitions); measurement gate | programme Health without the programme document; the `metadata_age_unknown` model change | same-day comparison of groups with the previous answer, differences explained |
-| S7 | S6; measurement gate | Limbo and identity work with keyset cursors, without the programme, queue, index or coordination pins | paging survives a publication and a prediction commit with no 409; observation actions still refuse stale pins |
+| S7 | S6; measurement gate | Limb and identity work with keyset cursors, without the programme, queue, index or coordination pins | paging survives a publication and a prediction commit with no 409; observation actions still refuse stale pins |
 | S8 | S1; measurement gate; agreement of the owners of [AIR-623](https://trello.com/c/ogwMreGD) and the Letterboxd archive | archive preview takes programme members and links from claims; matcher and its title and metadata inputs unchanged in meaning | one archive gives the same matches; if it cannot, the slice does not switch |
 | S9 | S0, S4, S5, S7, S8 accepted in production; `canonical_person_authority` read back as `canonical` in production | snapshot loader, pin, `films/<id>`, `people`, legacy name review and unused paging removed | every Admin screen works; a source test fails if Admin reads the programme document |
 
@@ -228,7 +228,7 @@ The [AIR-857](https://trello.com/c/dGqVvdHr) switch edits the same loader. It is
 | Bounded cost | the section 7 gate: statement, row and time record per switching slice |
 | Typed absent, unknown, conflict | unmapped member, two owners, held authority, missing row fixtures |
 | Population | programme and all-catalogue fixtures, including a Film outside the programme |
-| Live cursors | publication, edit, merge and prediction commit between two pages of lists, Limbo and identity work: no 409, documented drift only |
+| Live cursors | publication, edit, merge and prediction commit between two pages of lists, Limb and identity work: no 409, documented drift only |
 | Actions unchanged | existing title, name, metadata, discovery and recovery tests pass; stale pins of versioned objects still refuse |
 | Access and zero-write GET | existing GET write audit covers every changed route |
 | Production behaviour | the per-slice acceptance above, recorded as dated evidence |
@@ -287,3 +287,29 @@ Product Owner decision of 2026-12-23 for slice S8 ([AIR-1031](https://trello.com
 - **What the run's programme document still supplies:** the title inputs (title, original, Russian title, aliases, year). Its TMDB id is not a link.
 - **Not covered by this decision:** with the published EPG in D1 every preview reports drift, so no chunk is confirmable. That behaviour predates the slice and is unchanged.
 
+## Amendment 2026-12-24 (6): a verified TV identity is a TMDB identity
+
+**Accepted** 2026-12-24 by the Product Owner for [AIR-1123](https://trello.com/c/lGPlTtvF) (option: accept the clarification), [approval source](https://github.com/vladimino/iptv-watchlist/pull/2201#issuecomment-8047542701). Clarification of the Film `identity-unresolved` row of section 3; where that row differs, this section applies. It was written when the row was compared with production: the six programme Films in the queue were all series or mini-series with a trusted Letterboxd claim and a trusted `tmdb_tv` claim ([ADR 0283](0283-a-tmdb-tv-film-links-letterboxd-and-tmdb-persons.md)).
+
+- A Film is `resolved` when it has a trusted, non-conflicting Letterboxd claim and a trusted, non-conflicting TMDB claim of either typed scheme: `tmdb` (movie) or `tmdb_tv`. The two number spaces stay separate.
+- A record known only by a TMDB id, or only by a Letterboxd id, is still unresolved. A member with no Film still counts.
+- The same rule applies to the all-catalogue count, the review record (`canonicalIdentity` is `tmdb_tv:<n>` for a TV Film) and Data Health. No claim, writer or resolver changes, and nothing is written.
+
+## Amendment 2026-12-25 (7): any admitted Film has a title review, and owner variants are Film aliases
+
+**Accepted** 2026-12-25 by the Product Owner for [AIR-1122](https://trello.com/c/fWp7CVyr) (option A: any catalogue Film can get a Russian title, and an alternative translation is found everywhere), [approval source](https://github.com/vladimino/iptv-watchlist/pull/2221#issuecomment-8051563515). It replaces choice P4 ("title review stays restricted to programme Films") and the membership sentence of section 6.
+
+- **Subject.** Any admitted Film can be reviewed, in the current published programme or not. A Film has one owner entry: when one exists it is reused whatever key the programme spells the Film by. Without one, the key is the programme member's, otherwise a trusted claim of the Film (Letterboxd, `tmdb`, `tmdb_tv`). Several owner entries, or several members and no entry, choose no key (`ambiguous_review_subject`). A Film with no such key has no review.
+- **Variants.** The owner commit, and only it, writes each owner variant (`provenance.added: 'alias'`, owner authority) as a `film_alias` row of kind `owner_title` and deletes the row when the entry no longer holds the variant. This runs in the batch that writes the entry, with the search index units, under the same Film revision and owner generation proofs. It adds no identity rule and no resolver.
+- **Series.** A `tmdb_tv:<n>` entry key is linked to its Film like a `tmdb_<n>` key, so the owner title of a series is shown and found.
+- **Revoke and rollback.** The rows are derived from the owner entries. Removing a variant or the whole entry removes its rows in the same commit; a Film merge or retirement carries them with the other aliases. A code revert leaves existing rows in place: they stay searchable and the older code does not remove them. Removing them then is a separate owner-approved operation (delete the `owner_title` rows and rebuild the affected search index entries). No migration.
+- **Older variants.** Variants saved before this change get their row at the next owner commit that touches that Film's entry. No backfill is authorized.
+
+## Amendment 2026-12-25 (8): the duplicate candidates may exceed the row limit
+
+**Accepted** 2026-12-25 by the Product Owner for [AIR-1113](https://trello.com/c/FGdRwo3Z) (option: allow), [approval source](https://github.com/vladimino/iptv-watchlist/pull/2253#issuecomment-8063677092). Where section 7 differs, this section applies.
+
+- **Owner decision.** `GET /api/admin/people/duplicates` may exceed the limit of 20,000 rows read for a queue or list page. No new numeric ceiling was chosen. The same decision covers the Films list without a Russian title, recorded with [ADR 0296](0296-owner-film-and-people-admin-with-platform-checked-person-names.md).
+- **Dated verification.** 26,193 rows read, 0 written (production, 25 December 2026, the route's statements run read-only, authority gates not counted): run 1, members 399, claims 1,194, casts 7,270, name rows 17,049, records 280.
+- **Why not under the limit:** the pairs are a property of all programme People (ADR 0296 decision 5), so the name rows of all of them are read. Matching preferred names only would read less and miss matches on an original or stored name.
+- **Frequency (engineering choice):** only when the owner opens the block, and again after a merge or an undo made with the block open.

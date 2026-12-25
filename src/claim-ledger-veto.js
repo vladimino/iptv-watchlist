@@ -1,6 +1,6 @@
 // AIR-624 (ADR 0184 amendment, Accepted, option B). The additional veto for one proposition:
 // same_work(letterboxd_lid, tmdb_movie), stored in canonical order.
-// Not called by the claim planner. A later activation has to wire this same reduction; this file does not change live claim behaviour.
+// The claim planner it was written for is retired (ADR 0295).
 // AIR-847: the typed Film resolver imports classifyClaimLedger for its opt-in pairVeto read, so this module is scoped into the Worker bundle with it; nothing routed calls the veto.
 // Ratings marks stay the positive proof. Absence of a row is not a refusal.
 // Any in-force owner assert, including a reconstructed or null-root one, disagrees with an in-force owner

@@ -10,7 +10,7 @@ import {
 // Pure and offline: no storage, network or clock of its own.
 const source = fs.readFileSync('src/domain/data-health.js', 'utf8');
 assert.doesNotMatch(source, /\bfetch\b|BUCKET|cloudflare:|node:|\bimport\b|\brequire\(|Date\.now|new Date\(\)|Math\.random|R2|D1/);
-// The Worker receives the library only as the DataHealth namespace, for the owner health and limbo reads; the public pages never see it.
+// The Worker receives the library only as the DataHealth namespace, for the owner health and limb reads; the public pages never see it.
 assert.match(fs.readFileSync('build.mjs', 'utf8'), /scoped\('src\/domain\/data-health\.js','DataHealth'\)/);
 assert.equal(fs.readFileSync('build.mjs', 'utf8').includes("fs.readFileSync('src/domain/data-health.js'"), false);
 assert.equal(fs.readFileSync('public/admin-limbo.js', 'utf8').includes('data-health'), false);

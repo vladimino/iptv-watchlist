@@ -19,6 +19,7 @@ const post = async (storedId, command) => {
   const response = await vm.runInContext('filmTitleReviewRoute', context)(request, env, url);
   return {status: response.status, body: await response.json()};
 };
+const card_of = async id => (await get('/api/admin/film-id/' + encodeURIComponent(id))).body.review;
 const card = async (query = '') => (await get('/api/admin/film-id/' + encodeURIComponent('film:m1') + query)).body.review;
 sqlite(file, `INSERT INTO film_alias (film_id,kind,value,provenance_json) VALUES ('film:m1','title','Схватка','{"source":"programme"}'),('film:m1','title','Heat','{"source":"epg"}'),('film:m1','letterboxd_short_code','zz9',NULL);`);
 
@@ -45,6 +46,17 @@ assert.equal(statements.slice(beforeRecord).some(sql => /credit/i.test(sql)), fa
 assert.equal(statements.some(sql => /^\s*(INSERT|UPDATE|DELETE|REPLACE)/i.test(sql)), false, 'a card read writes nothing');
 assert.equal(rowStats.written, 0);
 assert.equal(counters.snapshot, 0, 'the snapshot is never loaded');
+
+// a member of an older run does not count
+sqlite(file, `INSERT INTO published_epg_generation (programme_run_id,phase,published_at,payload_sha256,created_at) VALUES ('run-0','published','${T}','z','${T}');INSERT INTO published_epg_member (programme_run_id,kind,ordinal,film_id) VALUES ('run-0','programme',0,'tmdb_949');`);
+assert.equal((await card()).state, 'member');
+// two members of one Film and no owner entry yet: no key is chosen
+sqlite(file, "INSERT INTO published_epg_member (programme_run_id,kind,ordinal,film_id) VALUES ('run-1','programme',1,'tmdb_949')");
+assert.equal((await card()).reason, 'ambiguous_review_subject');
+const two = await post('heatlid', {filmId: item.id, requestId: 'req-two', mode: 'alias', value: 'Схватка', expectedVersion: item.titleReview.version});
+assert.equal(two.status, 409);
+assert.equal(two.body.reason, 'ambiguous_review_subject');
+sqlite(file, "DELETE FROM published_epg_member WHERE film_id='tmdb_949'");
 
 // ---- the write, its readback, the replay and the conflict -------------------------------------------------------------------------------------------------------------------------
 const command = {filmId: item.id, requestId: 'req-1', mode: 'alias', value: 'Схватка', expectedVersion: item.titleReview.version};
@@ -73,20 +85,51 @@ assert.equal(second.status, 200, JSON.stringify(second.body));
 assert.equal(second.body.titleReview.preferred.value, 'Жара', 'a variant stored by the first review stays selectable');
 
 // ---- membership -------------------------------------------------------------------------------------------------------------------------------------------------------------------
-assert.equal((await get('/api/admin/film-id/' + encodeURIComponent('film:n1'))).body.review.state, 'not_in_snapshot');
-const outsider = await post('tmdb_5150', {filmId: 'film:tmdb_5150', requestId: 'req-4', mode: 'manual', value: 'Нет', expectedVersion: 'x'});
+// AIR-1122: a Film outside the programme is reviewed too, under the key of its own claim
+const free = (await card_of('film:n1'));
+assert.equal(free.state, 'member', JSON.stringify(free));
+const freed = await post(free.item.storedId, {filmId: free.item.id, requestId: 'req-n1', mode: 'manual', value: 'Свободный', expectedVersion: free.item.titleReview.version});
+assert.equal(freed.status, 200, JSON.stringify(freed.body));
+assert.equal((await card_of('film:n1')).item.preferred, 'Свободный');
+const outsider = await post('tmdb_999999', {filmId: 'film:tmdb_999999', requestId: 'req-4', mode: 'manual', value: 'Нет', expectedVersion: 'x'});
 assert.equal(outsider.status, 404);
 assert.equal(outsider.body.reason, 'missing_film');
 sqlite(file, "INSERT INTO published_epg_member (programme_run_id,kind,ordinal,film_id) VALUES ('run-1','programme',1,'tmdb_949')");
-assert.equal((await card()).reason, 'ambiguous_review_subject');
-const two = await post('heatlid', {...command, requestId: 'req-5'});
-assert.equal(two.status, 409);
-assert.equal(two.body.reason, 'ambiguous_review_subject');
+assert.equal((await card()).item.storedId, 'heatlid', 'with an owner entry, two members of one Film still name that one entry');
 sqlite(file, "DELETE FROM published_epg_member WHERE film_id='tmdb_949'");
-// a member of an older run is not a member
+// a member of an older run is not a member; the Film stays reviewable under the key its owner entry already has
 sqlite(file, `INSERT INTO published_epg_generation (programme_run_id,phase,published_at,payload_sha256,created_at) VALUES ('run-2','published','${T}','y','${T}');UPDATE published_epg_authority SET programme_run_id='run-2',generation=2 WHERE id=1;`);
-assert.equal((await card()).state, 'not_in_snapshot');
-assert.equal((await post('heatlid', {...command, requestId: 'req-6'})).status, 404);
+assert.equal((await card()).item.storedId, 'heatlid');
+// it comes back to the programme under another key: the same entry is edited, never a second one
+sqlite(file, "INSERT INTO published_epg_member (programme_run_id,kind,ordinal,film_id) VALUES ('run-2','programme',0,'tmdb_949')");
+const again = await card();
+assert.equal(again.item.storedId, 'heatlid', 'the existing owner entry is reused');
+assert.equal((await post('tmdb_949', {...command, requestId: 'req-6'})).status, 404, 'a second entry under the programme key is refused');
+// ---- removing a variant the owner added: only that one, from the card, the stored entry and the `film_alias` row ---------------------------------------------------------------------------
+const variantRows = async value => Number((await db.prepare(`SELECT COUNT(*) AS n FROM film_alias WHERE kind='owner_title' AND value='${value}'`).first()).n);
+let now = (await card()).item;
+const added = await post('heatlid', {filmId: now.id, requestId: 'req-add', mode: 'manual', effect: 'add_alias', value: 'Опечтка', expectedVersion: now.titleReview.version});
+assert.equal(added.status, 200, JSON.stringify(added.body));
+assert.equal(await variantRows('Опечтка'), 1);
+now = (await card()).item;
+const drop = (requestId, value, version) => post('heatlid', {filmId: now.id, requestId, mode: 'alias', effect: 'remove_alias', value, expectedVersion: version});
+const automatic = await drop('req-auto', 'Heat', now.titleReview.version);
+assert.deepEqual([automatic.status, automatic.body.reason], [400, 'not_owner_variant'], 'an automatic title is not removed here');
+const removed = await drop('req-del', 'Опечтка', now.titleReview.version);
+assert.equal(removed.status, 200, JSON.stringify(removed.body));
+assert.equal(removed.body.changed, true);
+assert.equal(await variantRows('Опечтка'), 0, 'catalogue search and the Film page read this row');
+now = (await card()).item;
+assert.equal(now.preferred, 'Жара', 'the title is untouched');
+assert.equal(now.titleReview.options.some(option => option.value === 'Опечтка'), false);
+assert.equal(now.titleReview.reviews.at(-1).effect, 'alias_removed');
+assert.equal((await drop('req-del', 'Опечтка', 'old')).body.idempotent, true, 'the same command repeated is one removal');
+
+// ---- two owner entries of one Film: no key is chosen, and the card says that a repeat does not help ---------------------------------------------------------------------------------
+sqlite(file, "INSERT INTO owner_review_entry (kind,source_key,payload_json,identity_link,identity_state,generation) SELECT kind,'tmdb_949',payload_json,identity_link,identity_state,generation FROM owner_review_entry WHERE source_key='heatlid'");
+assert.equal((await card()).reason, 'two_owner_entries');
+sqlite(file, "DELETE FROM owner_review_entry WHERE source_key='tmdb_949'");
+
 sqlite(file, "UPDATE published_epg_authority SET cutover='held' WHERE id=1");
 const held = await post('heatlid', {...command, requestId: 'req-7'});
 assert.equal(held.status, 503);

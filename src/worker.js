@@ -118,6 +118,7 @@ async function viewPredictionMerge(scope,index,keys,{sameFilm=[]}={}){
 }
 // ADR 0271: the prediction marks of one filmography page, through the same scoped reader and currency rule as every view consumer. At the `legacy` route there is no scope and the marks stay `unavailable`.
 const personPagePredictions=async(env,films)=>PersonPageRoute.filmPredictionMarks(env,films,{scope:await viewPredictionSelect(env),freshnessOf:async recovery=>predictionFreshnessWith(recovery,await loadJSON(env,profileKey))});
+const personPageRatings=async(env,filmIds)=>PersonPageRoute.filmPredictionRatings(filmIds,{scope:await viewPredictionSelect(env)});
 // ADR 0284: the marks of the «Программа» cards, the same reader with the chip inputs of the stored fingerprint.
 const guideCardPredictions=async(env,films)=>PersonPageRoute.filmPredictionMarks(env,films,{scope:await viewPredictionSelect(env),freshnessOf:async recovery=>predictionFreshnessWith(recovery,await loadJSON(env,profileKey)),presentation:{moodFacet:canonicalMoodFacet,moodGroups:moodPresentationGroups}});
 const loadJSON=async(env,key,options=null)=>{
@@ -749,10 +750,9 @@ async function channelFavouritesRoute(request,env,url){
  try{return json({contract:ChannelFavourites.CHANNEL_FAVOURITES_CONTRACT,...await ChannelFavourites.setChannelFavourite(env,body.channelId,body.favourite)});}
  catch(error){console.error(JSON.stringify({event:'channel_favourites_unavailable',stage:'write',message:String(error?.message??'').slice(0,200)}));return fault();}
 }
-// AIR-1072 (ADR 0291 section 9): the Notification Center API. With NOTIFICATIONS not `on` the routes do not exist: nothing is read or written. GET/HEAD write nothing (ADR 0107);
+// AIR-1072 (ADR 0291 section 9): the Notification Center API. GET/HEAD write nothing (ADR 0107);
 // a POST needs a same-origin Origin and an exact small JSON body. An unreadable store is a typed 503, never an empty feed.
 async function notificationRoute(request,env,url){
- if(env.NOTIFICATIONS!=='on')return json({error:'Not found'},404);
  const path=url.pathname,read=request.method==='GET'||request.method==='HEAD';
  const item=/^\/api\/notifications\/([1-9]\d{0,15})\/read$/.exec(path);
  const settings=path==='/api/notification-settings',feed=path==='/api/notifications',all=path==='/api/notifications/read-all';
@@ -766,9 +766,16 @@ async function notificationRoute(request,env,url){
  if(read){
   if(!feed&&!settings)return json({error:'Method not allowed'},405);
   const cursor=feed?url.searchParams.get('cursor'):null,after=cursor?NotificationApi.parseNotificationCursor(cursor):null;
+  const group=feed?url.searchParams.get('group'):null,brief=feed?url.searchParams.get('brief'):null,upTo=feed?url.searchParams.get('upTo'):null;
   if(cursor&&!after)return invalid('Invalid cursor');
+  const unread=feed?url.searchParams.get('unread'):null;
+  if(unread!==null&&unread!=='1')return invalid('Invalid unread filter');
+  if(group!==null&&!NotificationApi.isNotificationGroup(group))return invalid('Invalid group');
+  if(upTo!==null&&(!/^[1-9]\d{0,15}$/.test(upTo)||!Number.isSafeInteger(Number(upTo))))return invalid('Invalid upTo');
+  if(brief!==null&&(brief!=='1'||group!==null||cursor!==null||upTo!==null))return invalid('Invalid brief request');
   let answer;
-  try{answer=feed?await NotificationApi.readNotificationFeed(env,{after,displayTitles:ids=>canonicalDisplayTitles(env,ids)}):await NotificationApi.readNotificationSettings(env);}
+  const options={after,upTo:upTo===null?null:Number(upTo),unreadOnly:unread==='1',displayTitles:ids=>canonicalDisplayTitles(env,ids)};
+  try{answer=!feed?await NotificationApi.readNotificationSettings(env):group?await NotificationApi.readNotificationGroup(env,group,options):await NotificationApi.readNotificationGroups(env,{...options,brief:brief==='1'});}
   catch(error){const refused=fault(feed?'feed':'settings',error);return request.method==='HEAD'?new Response(null,{status:503,headers:{'Cache-Control':'no-store'}}):refused;}
   return request.method==='HEAD'?new Response(null,{status:200,headers:{'Cache-Control':'no-store'}}):json(answer);
  }
@@ -787,11 +794,42 @@ async function notificationRoute(request,env,url){
   }catch(error){return fault('read',error);}
  }
  if(all){
-  if(keys!=='upTo'||!Number.isSafeInteger(body.upTo)||body.upTo<1)return invalid('Expected exactly upTo (notification id)');
-  try{return json(await NotificationApi.readAllNotifications(env,body.upTo));}catch(error){return fault('read_all',error);}
+  if(keys!=='upTo'&&keys!=='group,upTo'||!Number.isSafeInteger(body.upTo)||body.upTo<1||keys!=='upTo'&&!NotificationApi.isNotificationGroup(body.group))return invalid('Expected upTo (notification id) and optionally group');
+  try{return json(await NotificationApi.readAllNotifications(env,body.upTo,{group:body.group??null}));}catch(error){return fault('read_all',error);}
  }
- if(keys!=='enabled,kind'||!NotificationApi.NOTIFICATION_KINDS.includes(body.kind)||typeof body.enabled!=='boolean')return invalid('Expected exactly kind (anticipated or find) and enabled (boolean)');
+ let kinds;
+ try{kinds=await NotificationApi.notificationKinds(env);}catch(error){return fault('settings_write',error);}
+ if(keys!=='enabled,kind'||!kinds.includes(body.kind)||typeof body.enabled!=='boolean')return invalid('Expected exactly kind (one of '+kinds.join(', ')+') and enabled (boolean)');
  try{return json(await NotificationApi.setNotificationSetting(env,body.kind,body.enabled));}catch(error){return fault('settings_write',error);}
+}
+// AIR-1135 (ADR 0291 section 9, stage 2): the Person bell. While the table of migration 0105 is absent it answers a typed 503. GET/HEAD write nothing.
+// A subscribe commits first and then runs the reconciling step for that Person after the answer, best effort: its failure never changes the answer and the hourly pass is the retry.
+async function personSubscriptionRoute(request,env,url,execution){
+ const read=request.method==='GET'||request.method==='HEAD';
+ if(!read&&request.method!=='POST')return json({error:'Method not allowed'},405);
+ const unavailable=(stage,error)=>{
+  if(error)console.error(JSON.stringify({event:'person_subscriptions_unavailable',stage,message:String(error?.message??'').slice(0,200),cause:String(error?.cause?.message??'').slice(0,200)}));
+  return request.method==='HEAD'?new Response(null,{status:503,headers:{'Cache-Control':'no-store'}}):json({error:'Person subscriptions are not available right now',code:'person_subscriptions_unavailable'},503);
+ };
+ let body=null;
+ if(!read){
+  if(request.headers.get('Origin')!==url.origin)return json({error:'Origin not allowed'},403);
+  if(!/^application\/json(\s*;|$)/i.test(request.headers.get('Content-Type')||''))return json({error:'Expected application/json'},415);
+  const text=await request.text();
+  if(text.length>1024)return json({error:'Request too large'},400);
+  try{body=JSON.parse(text);}catch{return json({error:'Invalid JSON'},400);}
+  const keys=body&&typeof body==='object'&&!Array.isArray(body)?Object.keys(body).sort().join():'';
+  if(keys!=='personId,subscribed'||typeof body.personId!=='string'||!/^person:[^\s]{1,293}$/.test(body.personId)||typeof body.subscribed!=='boolean')return json({error:'Expected exactly personId and subscribed (boolean)',code:'invalid_request'},400);
+ }
+ let answer;
+ try{
+  if(!await PersonSubscriptions.personSubscriptionsPresent(env))return unavailable('table');
+  answer=read?await PersonSubscriptions.readPersonSubscriptions(env):await PersonSubscriptions.setPersonSubscription(env,body.personId,body.subscribed);
+ }catch(error){return unavailable(read?'read':'write',error);}
+ if(read)return request.method==='HEAD'?new Response(null,{status:200,headers:{'Cache-Control':'no-store'}}):json(answer);
+ if(!answer)return json({error:'No such person',code:'person_not_found'},404);
+ if(answer.subscribed)execution?.waitUntil?.(Promise.resolve().then(()=>NotificationReconciler.reconcilePersonNotifications(env,answer.personId)).catch(()=>{}));
+ return json(answer);
 }
 // The only record of why a bell click answered 503: the typed code, the message and the underlying database error. Bounded; no request content.
 function logAnticipatedFault(stage,error){
@@ -1250,7 +1288,7 @@ function availableCreditHit(people,wanted){
  return wanted.some(value=>ids.has(value)||ids.has(value.startsWith('person:')?value.slice(7):'person:'+value));
 }
 function availablePageQuery(request){
- const empty={channels:null,genres:[],period:'all',from:1900,to:null,maxRuntime:null,mechanics:[],moods:[],execution:[],lastChanceOnly:false,anticipatedOnly:false,minPrediction:null,minProbability:null,startedOnly:false,viewing:'any',minActualRating:null,search:'',actors:[],directors:[],person:false};
+ const empty={channels:null,genres:[],period:'all',from:1900,to:null,maxRuntime:null,mechanics:[],moods:[],execution:[],lastChanceOnly:false,anticipatedOnly:false,minPrediction:null,minProbability:null,startedOnly:false,viewing:'any',myRating:null,search:'',actors:[],directors:[],person:false};
  if(!request||typeof request.url!=='string')return empty;
  let params;
  try{params=new URL(request.url).searchParams;}catch{return empty;}
@@ -1260,7 +1298,7 @@ function availablePageQuery(request){
  const year=key=>/^\d{4}$/.test(params.get(key)||'')?Number(params.get(key)):null;
  const from=year('from'),to=year('to');
  const runtime=params.get('runtime');
- const prediction=Number(params.get('prediction')),chance=Number(params.get('chance')),rating=Number(params.get('rating'));
+ const prediction=Number(params.get('prediction')),chance=Number(params.get('chance')),rating=params.get('rating');
  const execution=[];
  for(const item of params.getAll('execution')){
   const separator=item.indexOf(':');
@@ -1285,7 +1323,8 @@ function availablePageQuery(request){
   minProbability:[0.5,0.7,0.85].includes(chance)?chance:null,
   startedOnly:params.get('started')==='1',
   viewing:params.get('viewing')==='rewatch'||params.get('viewing')==='new'?params.get('viewing'):'any',
-  minActualRating:Number.isFinite(rating)&&rating>0?rating:null,
+  // «Моя оценка» (AIR-1106): a range name of the main page, or the number of an old link. No find is rated, so only its presence matters.
+  myRating:rating==='low'||rating==='none'||Number(rating)>0?rating:null,
   search:(params.get('q')||'').trim(),
   actors,
   directors,
@@ -1294,7 +1333,7 @@ function availablePageQuery(request){
 }
 // «Недосмотрено» is a cut of the D1 page; without that path the Finds answer stays empty under it.
 function availablePageEmpty(query,d1Page){
- return !!query&&(query.startedOnly&&!d1Page||query.viewing==='rewatch'||query.minActualRating!=null);
+ return !!query&&(query.startedOnly&&!d1Page||query.viewing==='rewatch'||query.myRating!=null);
 }
 function emptyAvailableAnswer(programmeRunId,pinned,now){
  const from=now-CATALOG_ARCHIVE_MS,to=now+CATALOG_FUTURE_MS;
@@ -1592,8 +1631,19 @@ function epgPolicyEventFields(report){
  else if(registration&&!registration.ok)fields.warning={code:'channel_registration_failed',reason:registration.reason??null};
  return fields;
 }
-function epgEvent(report,id){const cutoff=Date.parse(report.updatedAt);const archive=f=>f.shows.some(s=>s.start>=cutoff-72*3600000&&s.start<cutoff),future=f=>f.shows.some(s=>s.start>=cutoff&&s.start<cutoff+24*3600000);return {id,type:'epg',at:report.updatedAt,films:report.stats.uniqueFilms??report.films.filter(f=>f.shows?.length).length,archive:report.films.filter(archive).length,future:report.films.filter(future).length,broadcasts:report.films.reduce((n,f)=>n+f.shows.length,0),...epgPolicyEventFields(report)};}
+// AIR-1108: the programme horizon. The scan already measures the whole feed (earliest and latest programme start); a report without those two facts falls back to
+// the shows of the published films (earliest start to latest end). Omitted when neither is known.
+function epgHorizonFields(report){
+ let from=Infinity,to=-Infinity;
+ const feedFrom=report.stats?.epgStart,feedTo=report.stats?.epgEnd;
+ if(Number.isFinite(feedFrom)&&Number.isFinite(feedTo)&&feedFrom<=feedTo){from=feedFrom;to=feedTo;}
+ else for(const film of report.films)for(const show of film.shows||[]){const start=Number(show.start),end=Number(show.end);if(!Number.isFinite(start))continue;from=Math.min(from,start);to=Math.max(to,Number.isFinite(end)&&end>start?end:start);}
+ return Number.isFinite(from)?{programmeFrom:new Date(from).toISOString(),programmeTo:new Date(to).toISOString()}:{};
+}
+function epgEvent(report,id){const cutoff=Date.parse(report.updatedAt);const archive=f=>f.shows.some(s=>s.start>=cutoff-72*3600000&&s.start<cutoff),future=f=>f.shows.some(s=>s.start>=cutoff&&s.start<cutoff+24*3600000);return {id,type:'epg',at:report.updatedAt,films:report.stats.uniqueFilms??report.films.filter(f=>f.shows?.length).length,archive:report.films.filter(archive).length,future:report.films.filter(future).length,broadcasts:report.films.reduce((n,f)=>n+f.shows.length,0),...epgHorizonFields(report),...epgPolicyEventFields(report)};}
 function watchlistEvent(before,after,oldReport,report,id){const oldIds=new Set((before?.films||[]).map(f=>String(f.id))),newIds=new Set(after.films.map(f=>String(f.id)));return {id,type:'watchlist',at:after.updatedAt,total:after.films.length,baseline:!before,added:before?after.films.filter(f=>!oldIds.has(String(f.id))).map(f=>eventFilm(f,eventTitles(report))):[],removed:before?before.films.filter(f=>!newIds.has(String(f.id))).map(f=>eventRemovedFilm(f,eventTitles(oldReport))):[]};}
+// AIR-1108: an unchanged watchlist is not news, so the run record never carries (and never owes) its Event.
+function watchlistNews(event){return !!(event.baseline||event.added?.length||event.removed?.length);}
 async function publicationRowForRemoval(env,id){
  if(typeof readRemovalPublicationRow!=='function')return null;
  return readRemovalPublicationRow(env,id);
@@ -1746,11 +1796,23 @@ function canonicalPosterReader(env){
  if(!db)return;
  return ids=>CanonicalPosterRead.readCanonicalPosters(db,ids);
 }
+// AIR-1122: the owner's title variants of the painted Films, one indexed statement for the whole list.
+function canonicalOwnerAliasReader(env){
+ if(typeof FilmPersonAuthority==='undefined'||typeof FilmPersonAuthority.database!=='function')return;
+ const db=FilmPersonAuthority.database(env);
+ if(!db)return;
+ return async ids=>{
+  const {results}=await db.prepare("SELECT a.film_id,a.value FROM json_each(?) j CROSS JOIN film_alias a ON a.film_id=j.value AND a.kind='owner_title' ORDER BY a.film_id,a.value").bind(JSON.stringify(ids)).all();
+  const out=new Map();
+  for(const row of results){if(!out.has(row.film_id))out.set(row.film_id,[]);out.get(row.film_id).push(row.value);}
+  return out;
+ };
+}
 async function presentSurfaceTitles(env,films){
  if(!Array.isArray(films)||!films.length||typeof CanonicalCatalogReader==='undefined'||typeof CanonicalCatalogReader.applySurfaceTitles!=='function')return;
  const model=typeof CanonicalReadModel==='undefined'?null:CanonicalReadModel;
  if(!model||typeof model.displayTitles!=='function')return;
- await CanonicalCatalogReader.applySurfaceTitles(env,films,ids=>canonicalDisplayTitles(env,ids),canonicalPosterReader(env));
+ await CanonicalCatalogReader.applySurfaceTitles(env,films,ids=>canonicalDisplayTitles(env,ids),canonicalPosterReader(env),canonicalOwnerAliasReader(env));
 }
 function recountCanonicalPosterCoverage(answer){
  if(!answer||!Array.isArray(answer.films)||!answer.posterCoverage)return;
@@ -3712,7 +3774,7 @@ async function epgSync(env,run){
  // before the pointer moved) rebuilds them. A watchlist event that reports removals keeps its key: the removal hand-over (pending
  // on the run, or already in the removal queue) references it, and a rescan yields the same delta. Nothing is written to the journal here; finishSync writes the events after the publication.
  const supersededEpg=run.events?.find(item=>item?.type==='epg');
- if(run.watchlistSnapshot&&(!run.events||supersededEpg?.at!==report.updatedAt)){run.events=[freezeJournalEvent(env,supersededEpg,epgEvent(report,run.runId+'-epg'))];delete run.watchlistRemovalFilms;delete run.removalRefs;await saveJSON(env,'sync.json',run);}else if(!run.events||supersededEpg?.at!==report.updatedAt){const priorWatch=run.events?.find(item=>item?.type==='watchlist'),priorKey=priorWatch&&Number.isFinite(Date.parse(priorWatch.at))?removalEventKey(priorWatch):null,anchored=!!priorKey&&removalRefItems(run.removalRefs).some(item=>item.ref?.eventKey===priorKey);const before=await loadJSON(env,'watchlist.json');const fresh=freezeJournalEvent(env,priorWatch,watchlistEvent(before,nextWatchlist,previous,report,run.runId+'-watchlist'));run.events=[anchored?priorWatch:fresh,freezeJournalEvent(env,supersededEpg,epgEvent(report,run.runId+'-epg'))];if(!anchored){const removed=new Set((fresh.removed||[]).map(film=>String(film.id)));const films=(before?.films||[]).filter(film=>removed.has(String(film.id))).map(removalLookupFilm).filter(Boolean);if(films.length)run.watchlistRemovalFilms=films;else delete run.watchlistRemovalFilms;const ownId=run.runId+'-watchlist',ownKey=key=>key==='events/pub/'+ownId+'.json'||key.endsWith('-'+ownId+'.json');const prior=removalRefItems(run.removalRefs).filter(item=>!ownKey(String(item.ref?.eventKey||'')));if(prior.length)run.removalRefs=storedRemovalRefs(prior);else delete run.removalRefs;delete run.watchlistEventFixed;}await saveJSON(env,'sync.json',run);}
+ if(run.watchlistSnapshot&&(!run.events||supersededEpg?.at!==report.updatedAt)){run.events=[freezeJournalEvent(env,supersededEpg,epgEvent(report,run.runId+'-epg'))];delete run.watchlistRemovalFilms;delete run.removalRefs;await saveJSON(env,'sync.json',run);}else if(!run.events||supersededEpg?.at!==report.updatedAt){const priorWatch=run.events?.find(item=>item?.type==='watchlist'),priorKey=priorWatch&&Number.isFinite(Date.parse(priorWatch.at))?removalEventKey(priorWatch):null,anchored=!!priorKey&&removalRefItems(run.removalRefs).some(item=>item.ref?.eventKey===priorKey);const before=await loadJSON(env,'watchlist.json');const fresh=freezeJournalEvent(env,priorWatch,watchlistEvent(before,nextWatchlist,previous,report,run.runId+'-watchlist'));run.events=[...(anchored?[priorWatch]:watchlistNews(fresh)?[fresh]:[]),freezeJournalEvent(env,supersededEpg,epgEvent(report,run.runId+'-epg'))];if(!anchored){const removed=new Set((fresh.removed||[]).map(film=>String(film.id)));const films=(before?.films||[]).filter(film=>removed.has(String(film.id))).map(removalLookupFilm).filter(Boolean);if(films.length)run.watchlistRemovalFilms=films;else delete run.watchlistRemovalFilms;const ownId=run.runId+'-watchlist',ownKey=key=>key==='events/pub/'+ownId+'.json'||key.endsWith('-'+ownId+'.json');const prior=removalRefItems(run.removalRefs).filter(item=>!ownKey(String(item.ref?.eventKey||'')));if(prior.length)run.removalRefs=storedRemovalRefs(prior);else delete run.removalRefs;delete run.watchlistEventFixed;}await saveJSON(env,'sync.json',run);}
  if(gate.active&&await flushRemovalHandover(env,run))await saveJSON(env,'sync.json',run);
  previous=null;
  const liveCatalog=typeof PublishedEpg!=='undefined'?await PublishedEpg.currentGeneration(env):null;
@@ -3931,17 +3993,19 @@ if(typeof CatalogEnrichmentRunner!=='undefined'&&controller.cron===CatalogEnrich
 // AIR-534 (ADR 0174): the Discovery-only fast cron reconciles the Workflow and nothing else: no hourly report, no EPG, Ratings or Monitor.
 if(typeof CatalogPosterWeekly!=='undefined'&&controller.cron===CatalogPosterWeekly.CRON){execution.waitUntil(Promise.resolve().then(()=>CatalogPosterWeekly.run(env,{now:at,events:typeof CatalogPosterEventsD1!=='undefined'&&typeof EventAuthority!=='undefined'?{deliver:CatalogPosterEventsD1.deliverOwedPosterEvents,guard:EventAuthority.guardLegacyEventWrite,bracket:EventAuthority.withLegacyEventWrite}:null})).catch(()=>{}));return;}
 // AIR-571 E: the Letterboxd Sync cron (dormant: the trigger is added by the activation step, never by a deploy). It runs `ensure` only: nothing of the hourly EPG, Ratings, Discovery or Monitor work.
-if(typeof LetterboxdSync!=='undefined'&&controller.cron===LetterboxdSync.CRON){execution.waitUntil(Promise.resolve().then(()=>LetterboxdSync.ensure(env,{now:at,ports:letterboxdPorts(env)})).catch(()=>{}));return;}
+if(typeof LetterboxdSync!=='undefined'&&controller.cron===LetterboxdSync.CRON){execution.waitUntil(Promise.resolve().then(()=>LetterboxdSync.ensure(env,{now:at,ports:letterboxdPorts(env)})).catch(error=>LetterboxdSync.tickLog({started:false,reason:LetterboxdSync.classifyThrown(error),stage:'ports'})));return;}
 if(typeof DISCOVERY_FAST_CRON==='string'&&controller.cron===DISCOVERY_FAST_CRON){execution.waitUntil(Promise.resolve().then(()=>typeof reconcileDiscoveryRecovery==='function'?reconcileDiscoveryRecovery(env,{now:at}):undefined).catch(()=>{}));
 // AIR-1078 (ADR 0292 section 3): the same firing restarts a dead archive import instance, as an independent promise with its own catch. While LETTERBOXD_ARCHIVE_IMPORT is not `on` it reads nothing.
 if(typeof LetterboxdArchiveJob!=='undefined'&&LetterboxdArchiveJob.importEnabled(env))execution.waitUntil(Promise.resolve().then(()=>LetterboxdArchiveJob.ensureImport(env,{})).catch(()=>{}));
 // AIR-772 / ADR 0238 decision 6: the Producer fast path rides the SAME firing as an independent promise with its own catch (an exception of one never reaches the other; no new cron, Task or flag). The Producer path reads the REAL execution clock at its decision and at its CAS (ADR 0238 decision 5), never the nominal fire time.
 execution.waitUntil(Promise.resolve().then(()=>typeof CanonicalProducerWorkflow!=='undefined'&&typeof CanonicalProducerWorkflow.reconcileProducerRecovery==='function'?CanonicalProducerWorkflow.reconcileProducerRecovery(env,{}):undefined).catch(()=>{}));
 // AIR-814 / ADR 0259: Catalog Enrichment's domain-owned fast recovery rides the SAME firing as a third independent promise with its own catch (no new cron, Task or flag); the periodic `11-59/15` reconcile is unchanged.
-execution.waitUntil(Promise.resolve().then(()=>typeof CatalogEnrichmentRunner!=='undefined'&&typeof CatalogEnrichmentRunner.reconcileFast==='function'?CatalogEnrichmentRunner.reconcileFast(env,{}):undefined).catch(()=>{}));return;}
+execution.waitUntil(Promise.resolve().then(()=>typeof CatalogEnrichmentRunner!=='undefined'&&typeof CatalogEnrichmentRunner.reconcileFast==='function'?CatalogEnrichmentRunner.reconcileFast(env,{}):undefined).catch(()=>{}));
+// AIR-980: the owner-started Person search parity pass takes one portion on the SAME firing, as its own promise with its own catch. With no run started it is one R2 read.
+execution.waitUntil(Promise.resolve().then(()=>typeof PersonSearchIndexOperator!=='undefined'?PersonSearchIndexOperator.advancePersonSearchAutorun(env):undefined).catch(()=>{}));return;}
 execution.waitUntil(Promise.resolve().then(()=>clearFinishedStartedMarks(env,{now:at})).catch(()=>{}));
 const reconcile=Promise.resolve().then(()=>typeof reconcileDiscoveryWorkflow==='function'?reconcileDiscoveryWorkflow(env,{scheduled:true,now:at}):undefined);const settled=reconcile.then(()=>{},()=>{});const head=new Promise(resolve=>{const timer=setTimeout(resolve,SCHEDULED_RECONCILE_HEAD_MS);settled.then(()=>{clearTimeout(timer);resolve();});});execution.waitUntil((async()=>{await head;await Promise.allSettled([reconcile,typeof EpgOrchestration==='undefined'?Promise.resolve():EpgOrchestration.ensure(env,{now:Date.now()}),typeof Monitor==='undefined'?Promise.resolve():Monitor.run(env,{now:controller.scheduledTime||Date.now()}),typeof reconcilePredictionOrdering==='function'?reconcilePredictionOrdering(env,{now:Date.now()}):Promise.resolve()]);})());
-// AIR-1070 (ADR 0291): the Notification Center step is an independent promise of the hourly tick with its own catch, after the same head start. With NOTIFICATIONS not `on` it reads and writes nothing.
+// AIR-1070 (ADR 0291): the Notification Center step is an independent promise of the hourly tick with its own catch, after the same head start.
 execution.waitUntil(head.then(()=>typeof NotificationReconciler!=='undefined'?NotificationReconciler.reconcileNotifications(env,{predictions:typeof PredictionWiring!=='undefined'?{readRoute:()=>PredictionWiring.route(env),repository:PredictionWiring.repositoryFor(env)}:{}}):undefined).catch(()=>{}));},
 async fetch(request,env,execution){return observeUserRead(request,await routeRequest(request,env,execution));}
 };
@@ -4003,6 +4067,7 @@ async function routeRequest(request,env,execution){
   if(url.pathname.startsWith('/api/admin/letterboxd-archive/'))return await adminLetterboxdArchiveRoute(request,env,url);
   if(url.pathname==='/api/admin/discovery-recovery')return await adminDiscoveryRecoveryRoute(request,env,url);
   if(url.pathname.startsWith('/api/admin/discovery-recovery/'))return await adminDiscoveryReconsiderRoute(request,env,url);
+  if(url.pathname.startsWith('/api/admin/films/')&&url.pathname.endsWith('/letterboxd-check'))return await adminFilmLetterboxdCheckRoute(request,env,url); // AIR-1121 (ADR 0300): «Это не тот фильм», GET is a pure read, POST is owner-only
   if(url.pathname.startsWith('/api/admin/films/')&&url.pathname.endsWith('/metadata'))return await adminFilmMetadataRoute(request,env,url); // AIR-634 (PV3): the owner metadata API of one Film, GET is a pure read, POST is owner-only
   if(request.method==='POST'&&url.pathname.startsWith('/api/admin/films/')&&url.pathname.endsWith('/title-review'))return await filmTitleReviewRoute(request,env,url);
   if(url.pathname.startsWith('/api/admin/people/')&&url.pathname.endsWith('/name-review'))return await adminPersonNameRoute(request,env,url);
@@ -4140,7 +4205,7 @@ async function routeRequest(request,env,execution){
   // ADR 0271: one Person, its header and its filmography. The module answers the frozen shapes; the status follows the verdict.
   {const person=/^\/api\/catalog\/person\/([^/]+)(?:\/(filmography|stats|to-watch))?$/.exec(url.pathname);if(person&&(request.method==='GET'||request.method==='HEAD')){
    if(typeof PersonPageRoute==='undefined')return json({contract:'person-'+(person[2]||'detail')+'/1',verdict:'unavailable',reason:'route_unloaded'},503);
-   const answered=person[2]==='filmography'?await PersonPageRoute.personPageFilmography(env,person[1],url.searchParams,{predictions:films=>personPagePredictions(env,films)}):person[2]==='stats'?await PersonPageRoute.personPageStats(env,person[1]):person[2]==='to-watch'?await PersonPageRoute.personPageToWatch(env,person[1]):await PersonPageRoute.personPageDetail(env,person[1]);
+   const answered=person[2]==='filmography'?await PersonPageRoute.personPageFilmography(env,person[1],url.searchParams,{predictions:films=>personPagePredictions(env,films),predictionRatings:filmIds=>personPageRatings(env,filmIds)}):person[2]==='stats'?await PersonPageRoute.personPageStats(env,person[1]):person[2]==='to-watch'?await PersonPageRoute.personPageToWatch(env,person[1]):await PersonPageRoute.personPageDetail(env,person[1]);
    if(request.method==='HEAD')return new Response(null,{status:answered.status,headers:{'Cache-Control':'no-store'}});
    return json(answered.body,answered.status);
   }}
@@ -4150,6 +4215,7 @@ async function routeRequest(request,env,execution){
   if(url.pathname==='/api/notifications')return await notificationRoute(request,env,url);
   if(url.pathname.startsWith('/api/notifications/'))return await notificationRoute(request,env,url);
   if(url.pathname==='/api/notification-settings')return await notificationRoute(request,env,url);
+  if(url.pathname==='/api/person-subscriptions')return await personSubscriptionRoute(request,env,url,execution);
   if(url.pathname==='/api/status'&&request.method==='GET')return json(await syncStatus(env));
   if(url.pathname==='/api/integrations/tmdb/status'&&request.method==='GET'){
    if(!env.TMDB_API_READ_ACCESS_TOKEN)return json({connected:false,stage:'missing_secret'},503);
@@ -4169,7 +4235,7 @@ async function routeRequest(request,env,execution){
  }
  if((request.method==='GET'||request.method==='HEAD')&&url.pathname==='/admin/limbo'){const target=new URL(request.url);target.pathname='/admin/limb';return new Response(null,{status:302,headers:{Location:target.pathname+target.search,'Cache-Control':'no-store'}});}
  const filmDocument=/^\/film\/([^/]{1,1024})$/.exec(url.pathname);
- const page=url.pathname==='/events'?'/':filmDocument?'/':url.pathname==='/films'||url.pathname==='/guide'?'/':url.pathname,personDocument=/^\/person\/([^/]{1,1024})$/.exec(url.pathname),asset=url.pathname==='/notifications'&&env.NOTIFICATIONS!=='on'?null:ASSETS[url.pathname==='/people'||personDocument?'/':page]; // ADR 0291: no history page while the flag is off
+ const page=url.pathname==='/events'?'/':filmDocument?'/':url.pathname==='/films'||url.pathname==='/guide'?'/':url.pathname,personDocument=/^\/person\/([^/]{1,1024})$/.exec(url.pathname),asset=ASSETS[url.pathname==='/people'||personDocument?'/':page];
  if(asset&&(request.method==='GET'||request.method==='HEAD')){
   // AIR-531: the HTTP status of a film permalink document follows what the page will say (404 absent, 410 retired, 409 conflict, 503/500 unavailable); the shell is the same.
   // ADR 0271: the Person document's status (and a redirect's location) is decided by its own module.

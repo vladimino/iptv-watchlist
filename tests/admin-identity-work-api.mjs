@@ -1,6 +1,6 @@
 // AIR-527 (ADR 0170): GET /api/admin/identity-work over a fake R2 and a fake D1. Covers leftover registry reads,
 // unindexed archives, registry orphans, registry_stale, oversized and unreadable documents, a truncated listing, admission proof by
-// archive AND short code, per-archive paging with one candidate document per request, stale_cursor, no list pin (ADR 0273 S7), lane order with the Limbo
+// archive AND short code, per-archive paging with one candidate document per request, stale_cursor, no list pin (ADR 0273 S7), lane order with the Limb
 // lanes, and the read-only boundary: no put, no delete, one delimiter list, only SELECT statements, no outbound request.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -17,7 +17,7 @@ assert.match(fs.readFileSync('src/worker.js', 'utf8'), /url\.pathname==='\/api\/
 const build = fs.readFileSync('build.mjs', 'utf8');
 assert.match(build, /scoped\('src\/domain\/letterboxd-import-registry\.js','LetterboxdImportRegistry'\)/);
 assert.match(build, /scoped\('src\/domain\/identity-work-inventory\.js','IdentityWorkInventory'\)/);
-assert.ok(build.indexOf('src/admin/limbo.js') < build.indexOf('src/admin/identity-work.js') && build.indexOf('src/admin/identity-work.js') < build.lastIndexOf('src/worker.js'), 'the route follows the limbo module and precedes the Worker entry');
+assert.ok(build.indexOf('src/admin/limbo.js') < build.indexOf('src/admin/identity-work.js') && build.indexOf('src/admin/identity-work.js') < build.lastIndexOf('src/worker.js'), 'the route follows the limb module and precedes the Worker entry');
 assert.ok(build.indexOf('letterboxd-import-registry.js') < build.indexOf('src/letterboxd-rated-candidates.js'), 'the registry scope precedes the candidate writers that call it');
 
 const NOW = Date.parse('2026-11-18T12:00:00.000Z'), DAY = 86400000;
@@ -76,7 +76,6 @@ var FilmPersonAuthority = {database: env => env.DB, many: (db, sql, params) => d
 `, context);
 vm.runInContext(scoped('src/domain/identity-work-inventory.js', 'IdentityWorkInventory'), context);
 vm.runInContext(SOURCE, context);
-const Candidates = vm.runInContext('LetterboxdRatedCandidates', context);
 
 async function get(query = '', method = 'GET') {
   const url = 'https://iptv.test/api/admin/identity-work' + query;
@@ -115,15 +114,15 @@ assert.equal(tally.gets.length + tally.lists.length, 0, 'a refused query reads n
   assert.equal(result.body.coverage.film, undefined, 'a lane that was not asked for has no coverage entry');
 }
 
-// ---- a candidate write no longer creates the retired registry; the archive is listed unindexed ----
+// ---- an archive the retired registry does not know is listed unindexed ----
 reset();
-await Candidates.registerCandidates({BUCKET: {...bucket, put: async (key, value, options) => {const current = records.get(key); if (options?.onlyIf?.etagMatches && current?.etag !== options.onlyIf.etagMatches) return null; if (options?.onlyIf?.etagDoesNotMatch === '*' && current) return null; const etag = 'w' + (++version); records.set(key, {text: value, etag}); return {etag};}}}, {sha: SHA.A, generatedAt: iso(11), chunk: 0, rows: [{code: 'Aa1', disposition: 'pending', reason: null, rating: 4, name: 'First', year: 2020}]});
+seed('letterboxd/imports/' + SHA.A + '/rated-candidates.json', doc(SHA.A, [candidate('Aa1', 'pending', {name: 'First', year: 2020})]));
 {
   tally.gets.length = 0;
   const result = await lbc();
   assert.equal(result.status, 200);
   const lane = result.body.coverage.letterboxd_rated_candidate;
-  assert.equal(records.has(REGISTRY), false, 'candidate writers do not create letterboxd/imports/registry.json');
+  assert.equal(records.has(REGISTRY), false, 'the read does not create letterboxd/imports/registry.json');
   assert.deepEqual(result.body.rows.map(row => row.key), ['lbc:' + SHA.A + ':Aa1']);
   assert.deepEqual([lane.enumeration.state, lane.enumeration.registered, lane.enumeration.listed, lane.enumeration.unindexed], ['partial', 0, 1, 1]);
   assert.deepEqual([lane.page.state, lane.page.indexed, lane.page.archiveSha256], ['read_whole', false, SHA.A]);
@@ -274,7 +273,7 @@ seed(docKey(SHA.A), doc(SHA.A, [candidate('Aa1', 'pending'), candidate('Bb2', 'n
   assert.deepEqual((await lbc('&q=bb2')).body.rows.map(row => row.shortCode), ['Bb2']);
 }
 
-// ---- the Limbo lanes: lane order, one list, coverage, and a candidate lane that survives an unavailable Limbo ----
+// ---- the Limb lanes: lane order, one list, coverage, and a candidate lane that survives an unavailable Limb ----
 reset();
 const issue = (id, cause, ageMs) => ({kind: 'film', subjectId: id, subsystem: 'metadata', cause, reason: 'r', film: {id, title: 'T ' + id, year: 2000}, age: {ms: ageMs, lastProgressAt: iso(2)}, evidence: {observedAt: iso(0)}});
 const obs = (key, cause, ageMs) => ({kind: 'observation', subjectId: key, subsystem: 'identity', cause, reason: 'z', observation: {title: 'Obs ' + key, year: 1999}, age: {ms: ageMs}, evidence: {}});
@@ -308,7 +307,7 @@ limboItems = [issue('tmdb_1', 'stalled', 3 * DAY), issue('tmdb_2', 'pending', 8 
   assert.equal(epgRow.film, null);
   const narrow = await get('?limit=1');
   assert.deepEqual(narrow.body.rows[0].observedHints, [], 'the candidate is on another page: not observed, so no hint');
-  // an unavailable Limbo leaves the candidate lane readable and says so, never "none"
+  // an unavailable Limb leaves the candidate lane readable and says so, never "none"
   limboMode = 'unavailable';
   const down = await get('?limit=5');
   assert.deepEqual(down.body.rows.map(row => row.type), ['letterboxd_rated_candidate', 'letterboxd_rated_candidate']);

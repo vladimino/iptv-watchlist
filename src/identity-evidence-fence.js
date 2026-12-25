@@ -101,20 +101,6 @@ export function historyFence({controlWriter,historyWriter,key,payload,evidenceKe
  };
 }
 
-// The witness and the consume assertion of ONE bridge claim insert (`film_external_id`, scheme `letterboxd`). `tmdb` is the `provenance_json.tmdb` the claim writes; a rooted claim names the
-// evidence key of its bridge row (`evidenceKey`), a rootless one is exempt (ADR 0215 decision 5). Same placement as `historyFence`: `before` after the bridge row, before the claim's
-// `film_external_id` insert; `after` right after it.
-export function claimFence({filmId,lid,tmdb,evidenceKey=null,assertSql}={}){
- if(typeof filmId!=='string'||!filmId||typeof lid!=='string'||!lid||typeof tmdb!=='string'||!tmdb||typeof assertSql!=='function')throw invalid('claim_effect');
- const exempt=evidenceKey===null||evidenceKey===undefined;
- if(!exempt&&(typeof evidenceKey!=='string'||!HEX64.test(evidenceKey)))throw invalid('witness_keys');
- const sql=WITNESS+" SELECT 'claim',?,?,?,'',c.writer,c.generation,?,?,?,NULL FROM identity_evidence_writer AS c WHERE "+ACTIVE;
- return {
-  before:[[sql,[filmId,lid,tmdb,exempt?'exempt':'evidence',exempt?EXEMPT_REASONS.claim:null,exempt?null:evidenceKey,'claim_alias_bridge']]],
-  after:[consume(assertSql,'claim',filmId)],
- };
-}
-
 // The witness and the consume assertion of ONE transfer opening (`discovery_transfer` into `loading`): `before` goes immediately before the opening update, `after` right after it. The ref2 value is read in the
 // same statement, so the witness names the pre-update `batches` the trigger compares with. Nothing is inserted unless `discovery_decision` is `pending` or `on` (nothing to fence otherwise).
 export function openFence({assertSql}={}){

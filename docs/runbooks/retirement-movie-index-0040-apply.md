@@ -8,7 +8,7 @@
 
 ## What the apply does, and does not
 
-- **Does:** one execution of `migrations/0040_tmdb_retirement_decision_movie_index.sql`: the non-unique, non-partial index `tmdb_retirement_decision_movie` on `tmdb_retirement_decision (movie_id)` and the version change 39 to 40. The legacy movie-id readers (`RETIREMENT_SQL` in `src/canonical-catalog-reader.js`, `RETIRED_SQL` in `src/canonical-letterboxd-claim.js`) are index-served by it too and return the same rows.
+- **Does:** one execution of `migrations/0040_tmdb_retirement_decision_movie_index.sql`: the non-unique, non-partial index `tmdb_retirement_decision_movie` on `tmdb_retirement_decision (movie_id)` and the version change 39 to 40. The legacy movie-id readers (`RETIREMENT_SQL` in `src/canonical-catalog-reader.js`, `RETIRED_SQL` in the since retired `src/canonical-letterboxd-claim.js`) are index-served by it too and return the same rows.
 - **Does not:** write any ledger row (the only row that changes is the single `schema_contract` row), change `0016`, its triggers or the view `tmdb_retirement_current`, retirement or restore semantics, a writer, a marker, an authority, a lease, a public API, a flag, a Task or any Worker code, or activate the resolver. Offline proof: `tests/migration-0040-retirement-movie-index.mjs`.
 
 ## Prerequisites (checked immediately before the GO is used, not remembered)

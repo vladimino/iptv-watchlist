@@ -86,6 +86,8 @@ function reset(config,{d1=false}={}){
  }
  env={DB:db,BUCKET:bucket,EVENTS_PUBLICATION:config};
 }
+// AIR-1108: these sections test where an hourly report is published, so every hour is made news; the real predicate is tested in discovery-events.mjs.
+ctx.discoveryHourIsNews=()=>true;ctx.discoveryPauseIsPlanned=()=>false;
 const withConfig=config=>({...env,EVENTS_PUBLICATION:config});
 const rowOf=n=>db.sql("SELECT seq,type,occurred_at,published_at,payload_key FROM event_publication WHERE id='"+idOf(n)+"'")[0];
 const rowCount=()=>db.sql('SELECT COUNT(*) AS n FROM event_publication')[0].n;

@@ -583,7 +583,7 @@ const appliedIn=list=>list.some(item=>/SET state='applied'/.test(item.text));
  const walk=dir=>fs.readdirSync(dir,{withFileTypes:true}).flatMap(entry=>entry.isDirectory()?walk(path.join(dir,entry.name)):/\.js$/.test(entry.name)?[path.join(dir,entry.name)]:[]);
  const sources=walk('src').filter(file=>file.replace(/\\/g,'/')!=='src/receipt-operation-key.js');
  const callers=sources.filter(file=>/\b(runOperationKey|reconcileOperationKey)\(/.test(fs.readFileSync(file,'utf8').replace(/\/\/.*$/gm,'')));
- assert.ok(callers.length>=5,'the callers are found: '+callers.join(', '));
+ assert.ok(callers.length>=4,'the callers are found: '+callers.join(', '));
  for(const file of callers){
   const text=fs.readFileSync(file,'utf8').replace(/\/\/.*$/gm,'');
   assert.ok(/\bwitness\b/.test(text),file+' states its access path (witness) for the applied receipts of its key');
@@ -683,7 +683,6 @@ const appliedIn=list=>list.some(item=>/SET state='applied'/.test(item.text));
   'src/film-admission-unified.js':{run:1,reconcile:0,nullWitness:0,underKey:5},
   'src/letterboxd-admission-d1.js':{run:2,reconcile:1,nullWitness:1},
   'src/letterboxd-lid-attach.js':{run:1,reconcile:0,nullWitness:1},
-  'src/letterboxd-rated-candidates.js':{run:1,reconcile:0,nullWitness:1},
  };
  for(const [file,want] of Object.entries(sites)){
   assert.equal(count(file,/\brunOperationKey\(/g),want.run,file+': runOperationKey call sites');

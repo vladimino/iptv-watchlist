@@ -232,7 +232,8 @@ export async function run(env,{now=Date.now(),events=null}={}){
  const next={schemaVersion:SCHEMA_VERSION,runId:resumed?checkpoint.runId:'catalog_posters-'+sweepWeek.slice(0,10),weekStart:sweepWeek,status,lastScheduledAt:iso(now),lastAttemptAt:iso(now),lastCompletedAt:status==='completed'?iso(now):(resumed?checkpoint.lastCompletedAt:null),cursor:status==='pending'?cursor:null,nextRetryAt:status==='pending'?iso(nextRetryAt):null,retryAttempts:attempts,rateLimitStreak:streak,deferredReported:resumed?checkpoint.deferredReported:false,summary,outbox:carried};
  let kind=null;
  if(status==='pending'&&!next.deferredReported){kind='deferred';next.deferredReported=true;}
- if(status!=='pending')kind='final';
+ // AIR-1108: a completed week that found no poster and left nothing to retry is not news. A week that already published its `deferred` warning is still closed by a `final`.
+ if(status!=='pending'&&(status!=='completed'||summary.hydrated>0||summary.retryable>0||next.deferredReported))kind='final';
  if(kind){
   const entry={id:eventId(sweepWeek,kind),at:iso(now),payload:eventPayload(kind,next,summary,now),deliveredAt:null,...(typeof publicationAdmits==='function'&&publicationAdmits(env)?{pub:2}:{})};
   next.outbox=[...next.outbox.filter(item=>item.id!==entry.id),entry];

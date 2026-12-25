@@ -156,8 +156,6 @@ Nothing to operate yet: migration 0065 is applied (AIR-873) and the Person lane 
 
 **Person units are not moving (AIR-1003).** Read-only checks, on ordinary ticks: `personUnits` in `counts_json` should be above 0 whenever Person work is due and no Watchlist first-core obligation is outstanding; `personSignals` is bounded per step while Film work waits (AIR-816, above); Worker logs `catalog_enrichment_person_lane_failed` (`stage`, `class`) name a swallowed failure. Do not run heavy diagnostic queries over the Person tables while D1 reports overload. Rollback is a revert of the code; written names and consumed signals stay. A unit is not a name (cooldown and `no_proven_key` no-ops count).
 
-**Remove the demoted priority after natural acceptance.** It is temporary: once the demoted Persons have names (or typed absences), delete the `demoted*` path of the drain, lane and store. Until then every step with Person work reads the whole `person_changed` range once, also when nothing demoted is left, and a demoted Person the model never answers is retried about every 6 h ahead of history.
-
 A tick with `films: 0`, high `personUnits` and Film work due is the defect fixed for AIR-816 (live Person units taking the step from background Films). `lastError` `film_person_unavailable@core` is the store's wrapper of a D1 failure: read the `catalog_enrichment_film_failed` log line, whose `class` (for example `d1_overloaded`) names the cause.
 
 ### Activating the Person scope (O4)

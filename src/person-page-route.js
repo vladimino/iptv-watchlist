@@ -1,7 +1,7 @@
 // AIR-997 / ADR 0271 decisions 3, 5 and 7: the public read API of ONE Person. Exact answers: docs/reference/api/catalog.md, "Frozen response shapes".
 //
 //   GET|HEAD /api/catalog/person/<segment>                `person-detail/1`       header, roles, counters, portrait
-//   GET|HEAD /api/catalog/person/<segment>/filmography    `person-filmography/1`  ?role ?status ?watchlist ?programme ?order ?limit ?cursor
+//   GET|HEAD /api/catalog/person/<segment>/filmography    `person-filmography/1`  ?role ?status ?watchlist ?programme ?anticipated ?started ?genre ?min_prediction ?order ?limit ?cursor
 //   GET|HEAD /api/catalog/person/<segment>/stats          `person-stats/1`        watched progress and my ratings over the WHOLE filmography (AIR-1020)
 //   GET|HEAD /api/catalog/person/<segment>/to-watch       `person-to-watch/1`     unmarked films of the current programme; separate because the window read is slow
 //
@@ -16,6 +16,9 @@ import {canonicalCreditName} from './domain/canonical-person-read-model.js';
 import {declaredLanguage} from './localization-resolution.js';
 import {openPersonGate,readCanonicalPerson} from './canonical-person-reader.js';
 import {PERSON_FILM_ID_SQL,readAllPersonFilms,readPersonFilmsByYear} from './person-filmography-reader.js';
+import {listAnticipated} from './film-anticipation.js';
+import {compareFilmSearchText,genreKey,genresOf as genreNamesOf,startedFilmsStatement} from './film-search-reader.js';
+import {normalizeFilmSearchText} from './domain/film-search.js';
 import {displayTitles as canonicalDisplayTitles,resolveRedirects,canonicalReaderMode} from './canonical-read-model.js';
 import {personFaultReason,resolvePersonInput} from './person-search-reader.js';
 import {personDetailEntry} from './person-detail-route.js';
@@ -101,13 +104,23 @@ export async function personPageDetail(rawEnv,segment){
 // ---- filmography ----
 const flag=(params,name)=>{const value=params.get(name);if(value===null||value==='')return false;if(value==='1')return true;throw refuse('invalid','invalid_'+name);};
 const choice=(params,name,allowed)=>{const value=params.get(name);if(value===null||value==='')return null;if(allowed.includes(value))return value;throw refuse('invalid','invalid_'+name);};
+// The forecast presets of the home page («Прогноз»).
+const PREDICTION_PRESETS=['3.5','4','4.5'];
+function genreParam(params){
+ const value=params.get('genre');
+ if(value===null||value==='')return null;
+ const genre=normalizeFilmSearchText(value);
+ if(!genre||value.length>60)throw refuse('invalid','invalid_genre');
+ return genre;
+}
 export function parseFilmographyQuery(params){
  const limitText=params.get('limit')||String(PERSON_PAGE_DEFAULT_LIMIT);
  const limit=/^\d{1,3}$/.test(limitText)?Number(limitText):0;
  if(limit<1||limit>PERSON_PAGE_MAX_LIMIT)throw refuse('invalid','invalid_limit');
- const query={role:choice(params,'role',['actor','director']),status:choice(params,'status',['watched','unmarked']),watchlist:flag(params,'watchlist'),programme:flag(params,'programme'),order:choice(params,'order',['new','old'])||'new',limit,cursor:params.get('cursor')||null};
+ const query={role:choice(params,'role',['actor','director']),status:choice(params,'status',['watched','unmarked']),watchlist:flag(params,'watchlist'),programme:flag(params,'programme'),anticipated:flag(params,'anticipated'),started:flag(params,'started'),genre:genreParam(params),minPrediction:Number(choice(params,'min_prediction',PREDICTION_PRESETS))||null,order:choice(params,'order',['new','old','rating','title'])||'new',limit,cursor:params.get('cursor')||null};
  // Everything that decides WHICH films a cursor walks and in what order (the role is bound by the cursor itself).
- return {...query,scope:[query.order,query.status||'',query.watchlist?'l':'',query.programme?'p':''].join('.')};
+ const extra=[query.anticipated?'a':'',query.started?'s':'',query.genre??'',query.minPrediction??''];
+ return {...query,scope:[query.order,query.status||'',query.watchlist?'l':'',query.programme?'p':'',...(extra.some(Boolean)?extra:[])].join('.')};
 }
 // The predicates of the request, or a refusal when the authority of one cannot be read.
 async function filtersOf(env,query,authorities,nowMs){
@@ -126,6 +139,19 @@ async function filtersOf(env,query,authorities,nowMs){
   if(programme.state==='unavailable')throw refuse('unavailable','programme_unavailable');
   filters.push({sql:filmInJsonSql(PERSON_FILM_ID_SQL),params:[JSON.stringify(programme.filmIds)]});
  }
+ // «Особо жду»: the active subscriptions, by the one predicate of film-anticipation.js, as on /films.
+ if(query.anticipated){
+  let items;
+  try{items=await listAnticipated(env);}catch{throw refuse('unavailable','anticipation_unavailable');}
+  filters.push({sql:filmInJsonSql(PERSON_FILM_ID_SQL),params:[JSON.stringify(items.map(item=>item.filmId))]});
+ }
+ // «Начатые»: the Films with a «Начал просмотр» mark, matched by the statement of /films; only the d1 mark store answers.
+ if(query.started){
+  const read=await orNull(readStartedAuthority(env).then(state=>state.state==='d1'?listStartedIds(env):null));
+  if(!read?.ok)throw refuse('unavailable','started_unavailable');
+  const statement=startedFilmsStatement(read.ids);
+  filters.push({sql:PERSON_FILM_ID_SQL+' IN ('+statement.sql+')',params:statement.params});
+ }
  return {filters,authorities,programme};
 }
 const FILM_ROWS_SQL='SELECT f.id AS film_id,f.original_title,m.poster,m.genres_json FROM film f LEFT JOIN film_metadata m ON m.film_id=f.id WHERE f.id IN (SELECT value FROM json_each(?))';
@@ -142,7 +168,7 @@ async function creditsOf(env,ids,sql){
  for(const row of await many(database(env),sql,[JSON.stringify(ids)])){const entry=found.get(row.film_id),credit=canonicalCreditName(row,declaredLanguage),name=text(credit.name);entry.credited++;if(name)entry.people.push({holder:row.person_id,name,originalName:text(row.original)});}
  return found;
 }
-const directorsOf=async(env,ids)=>new Map([...await creditsOf(env,ids,DIRECTORS_SQL)].map(([id,entry])=>[id,entry.people.map(person=>person.name)]));
+const directorsOf=async(env,ids)=>new Map([...await creditsOf(env,ids,DIRECTORS_SQL)].map(([id,entry])=>[id,entry.people]));
 // The Letterboxd link facts: only trusted, non-conflicting claims, and only when a scheme names exactly one value. Never derived from a title.
 const LINK_CLAIMS_SQL="SELECT film_id,scheme,MIN(value) AS value FROM film_external_id WHERE film_id IN (SELECT value FROM json_each(?)) AND scheme IN ('letterboxd','tmdb') GROUP BY film_id,scheme HAVING COUNT(*)=1 AND MIN(trusted)=1 AND MAX(conflicting)=0";
 async function linksOf(env,ids){
@@ -165,7 +191,8 @@ async function factsOf(env,ids,rows,{authorities,programme,nowMs,predictions,dir
   predictions?orNull(rows.then(byId=>predictions(ids.map(filmId=>({filmId,genres:genresOf(byId.get(filmId)?.genres_json)}))))):null,
   directors?orNull(directorsOf(env,ids)):null,orNull(linksOf(env,ids)),
  ]);
- const of=filmId=>({directors:named?.get(filmId)??null,genres:genresOf(byId.get(filmId)?.genres_json).filter(text),letterboxdLid:links?.get(filmId)?.letterboxd??null,tmdbId:links?.get(filmId)?.tmdb??null,
+ // `directorIds[i]` is the canonical Person of `directors[i]` (the holder of the credit record): a name is never matched to an identity.
+ const of=filmId=>({directors:named?.get(filmId)?.map(person=>person.name)??null,directorIds:named?.get(filmId)?.map(person=>person.holder)??null,genres:genresOf(byId.get(filmId)?.genres_json).filter(text),letterboxdLid:links?.get(filmId)?.letterboxd??null,tmdbId:links?.get(filmId)?.tmdb??null,
   ...personal.get(filmId),prediction:forecast?.get(filmId)||{...UNREAD_PREDICTION},watchlist:listed.get(filmId),programme:marks.marks.get(filmId)??null});
  return {programme:marks,of,linksRead:!!links};
 }
@@ -202,8 +229,75 @@ export async function filmCardFacts(rawEnv,params,{predictions=null,nowMs=Date.n
  }catch(error){return refusalOf(contract,error);}
 }
 
+// ---- genre, forecast and the sorted orders ----
+// Both filters and both orders work over the WHOLE filtered filmography before the page is cut, with set reads keyed by its ids; an authority that cannot be read refuses, never empties the list.
+const nullsLast=(a,b,by)=>a===null?b===null?0:1:b===null?-1:by(a,b);
+// Tuples are [primary, year, filmId]. `rating`: my rating high to low, unrated or unknown last (never zero). `title`: the canonical display title, a Film without one last. Ties: year (new first), then id.
+function sortComparator(order){
+ const primary=order==='rating'?(a,b)=>nullsLast(a,b,(x,y)=>y-x):order==='title'?(a,b)=>nullsLast(a,b,compareFilmSearchText):()=>0;
+ const year=order==='title'?()=>0:(a,b)=>nullsLast(a,b,(x,y)=>order==='old'?x-y:y-x);
+ return (a,b)=>primary(a[0],b[0])||year(a[1],b[1])||compareFilmSearchText(a[2],b[2]);
+}
+const TITLE_BATCH=200,TITLE_KEY_MAX=160;
+// The key of /films «По названию»: the folded display title, else the folded original title.
+async function titleKeys(env,ids){
+ const keys=new Map();
+ try{
+  const rows=await filmRowsOf(env,ids);
+  for(let at=0;at<ids.length;at+=TITLE_BATCH){
+   const {titles}=await canonicalDisplayTitles(env,ids.slice(at,at+TITLE_BATCH));
+   for(const [filmId,entry] of titles){const {title}=titleOf(entry);keys.set(filmId,(normalizeFilmSearchText(title??'')||normalizeFilmSearchText(rows.get(filmId)?.original_title??'')).slice(0,TITLE_KEY_MAX)||null);}
+  }
+ }catch{throw refuse('unavailable','title_unavailable');}
+ return keys;
+}
+function arrangement(env,query,{authorities,predictionRatings},outcome){
+ const sorted=query.order==='rating'||query.order==='title';
+ if(!sorted&&!query.genre&&!query.minPrediction)return null;
+ if(query.order==='rating'&&!authorities.personal.ok)throw refuse('unavailable',authorities.personal.reason);
+ return async all=>{
+  let films=all;
+  if(query.genre&&films.length){
+   const wanted=genreKey(query.genre);
+   const rows=await filmRowsOf(env,films.map(film=>film.filmId));
+   films=films.filter(film=>genreNamesOf(rows.get(film.filmId)?.genres_json).map(genreKey).includes(wanted));
+  }
+  if(query.minPrediction&&films.length){
+   const read=predictionRatings?await orNull(predictionRatings(films.map(film=>film.filmId))):null;
+   // Nothing proven at all is a failed read, not an empty result.
+   if(!read||read.unknown.size===films.length)throw refuse('unavailable','prediction_unavailable');
+   if(films.some(film=>read.unknown.has(film.filmId)))outcome.predictions='incomplete';
+   films=films.filter(film=>read.ratings.get(film.filmId)>=query.minPrediction);
+  }
+  let primary=()=>null;
+  if(query.order==='title'){const keys=await titleKeys(env,films.map(film=>film.filmId));primary=filmId=>keys.get(filmId)??null;}
+  if(query.order==='rating'&&films.length){
+   const marks=await readPersonalMarks(env,films.map(film=>film.filmId));
+   if(films.every(film=>marks.get(film.filmId).rating.state==='unavailable'))throw refuse('unavailable','personal_unavailable');
+   primary=filmId=>{const {rating}=marks.get(filmId);return rating.state==='rated'?rating.value:null;};
+  }
+  const compare=sortComparator(query.order);
+  return {compare,films:films.map(film=>({...film,sort:[primary(film.filmId),film.year,film.filmId]})).sort((a,b)=>compare(a.sort,b.sort))};
+ };
+}
+
+// The predicted rating of canonical Films for the «Прогноз» filter, as the cards show it (a stale number counts, as on the home page). The scoped view reader, keyed by film.id in set reads.
+// null at the `legacy` route; `unknown` holds the Films whose prediction is not proven either way.
+export async function filmPredictionRatings(filmIds,{scope}){
+ if(!scope)return null;
+ const facts=await scope.readFilms(filmIds),ratings=new Map(),unknown=new Set();
+ for(const filmId of filmIds){
+  const fact=facts[filmId];
+  if(fact?.state==='present'&&fact.fingerprintState!=='unknown'&&Number.isFinite(fact.prediction?.predictedRating))ratings.set(filmId,fact.prediction.predictedRating);
+  else if(fact?.state!=='absent')unknown.add(filmId);
+ }
+ await scope.still();
+ return {ratings,unknown};
+}
+
+// `deps.predictionRatings(filmIds)` -> filmPredictionRatings, passed by the Worker; without it the «Прогноз» filter is refused.
 // `deps.predictions([{filmId,genres}])` -> Map(filmId -> prediction mark) | null; the Worker passes the one prediction reader (filmPredictionMarks below). Without it every mark is `unavailable`.
-export async function personPageFilmography(rawEnv,segment,params,{predictions=null,nowMs=Date.now()}={}){
+export async function personPageFilmography(rawEnv,segment,params,{predictions=null,predictionRatings=null,nowMs=Date.now()}={}){
  const contract=PERSON_PAGE_FILMOGRAPHY_CONTRACT;
  try{
   const query=parseFilmographyQuery(params),gate=await opening(rawEnv),env=gate.env;
@@ -213,14 +307,17 @@ export async function personPageFilmography(rawEnv,segment,params,{predictions=n
   // A cursor whose Person is gone is stale, not a proven absence of the Person the walk started with.
   try{who=await identify(env,segment);}catch(error){if(query.cursor&&error instanceof Refusal&&error.verdict==='absent')throw refuse('unavailable','person_cursor_stale');throw error;}
   const facts=await filtersOf(env,query,await factsOpen,nowMs);
-  const page=await readPersonFilmsByYear(env,{personId:who.personId,role:query.role,order:query.order,limit:query.limit,cursor:query.cursor,scope:query.scope,filters:facts.filters});
+  const outcome={};
+  const arrange=arrangement(env,query,{authorities:facts.authorities,predictionRatings},outcome);
+  const page=await readPersonFilmsByYear(env,{personId:who.personId,role:query.role,order:query.order,limit:query.limit,cursor:query.cursor,scope:query.scope,filters:facts.filters,arrange});
   if(!page.found||page.moved||page.id!==who.personId)throw refuse('unavailable','person_moved');
+  if(page.tooLarge)throw refuse('unavailable','person_filmography_too_large');
   const {films,programme}=await filmsOf(env,page.films,{...facts,nowMs,predictions});
   // Both closing fences run after the last content read; they do not depend on each other.
   const [factsNow,person]=await Promise.all([readFactAuthorities(env),still(gate).then(()=>null,error=>error)]);
   if(!sameFactAuthorities(facts.authorities,factsNow))throw refuse('unavailable','film_facts_moved');
   if(person)throw person;
-  return reply(contract,who.redirected?'redirected':'found',head(who,{order:query.order,films,...(page.nextCursor?{next:page.nextCursor}:{}),programme:programmeState(programme)}));
+  return reply(contract,who.redirected?'redirected':'found',head(who,{order:query.order,films,...(page.nextCursor?{next:page.nextCursor}:{}),programme:programmeState(programme),...outcome}));
  }catch(error){return refusalOf(contract,error);}
 }
 

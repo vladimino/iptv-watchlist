@@ -21,7 +21,8 @@ const rows=(file,text)=>{const result=sqliteSync(['-json','-bail',file],{input:t
 const version=file=>Number(rows(file,'SELECT version FROM schema_contract WHERE id=1')[0].version);
 const objects=file=>rows(file,"SELECT type,name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name").map(item=>item.type+':'+item.name);
 const RETIRED=['table:identity_assertion','table:identity_rule_version','table:identity_application',// retired by 0054 (AIR-625), empty in production
- 'table:ratings_view','table:ratings_document','index:ratings_view_fact_key'];// retired by 0103 (AIR-1040), empty in production
+ 'table:ratings_view','table:ratings_document','index:ratings_view_fact_key',// retired by 0103 (AIR-1040), empty in production
+ 'table:projector_window','table:projection_state','table:projection_fence'];// retired by 0104 (AIR-1065)
 let copies=0;
 const copyOf=(file,name)=>{const target=file.replace(/\.sqlite$/,'-'+name+'-'+(copies++)+'.sqlite');fs.copyFileSync(file,target);return target;};
 const dump=file=>{const result=sqliteSync([file,'.dump'],{encoding:'utf8',maxBuffer:1<<30});if(result.status!==0)throw new Error(result.stderr);return String(result.stdout).split('\n');};

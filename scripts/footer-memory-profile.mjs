@@ -2,7 +2,7 @@
 // Synthetic only: no production object is read. Sizes and authority state follow production as read on 17 November 2026: R2 view index 11.3 MB,
 // catalog 8.0 MB (served from D1 `discovery_admission`, Discovery d1/open), programme 2.6 MB and watchlist 1.4 MB (published EPG generation in D1),
 // Film/Person d1/open (11,352 films, 12,168 external ids, 10,865 localizations), predictions d1 (4,061 fingerprints, 3.1 MB; 4,061 pointers,
-// 3.2 MB; profile, queue and latest run in D1), ratings d1/open, Stage A flipped (personal_fact rows of 4,487 marks and ratings).
+// 3.2 MB; profile, queue and latest run in D1), ratings d1/open, Personal Stages A, B and C flipped (personal_fact rows of 4,487 marks and ratings).
 //   node scripts/footer-memory-profile.mjs --build [--fixtures DIR]     build the fixtures once: R2 objects as files and the D1 database as sqlite
 //   (CATALOG=12255 sets the number of admitted catalog films, default 9,300: AIR-586 measures the production catalog of 23 November 2026)
 //   node [--max-old-space-size=MB] scripts/footer-memory-profile.mjs [--fixtures DIR] [--concurrent C] [--requests K] [--dump body.json] [--freeze]
@@ -88,7 +88,7 @@ if (process.argv.includes('--build')) {
   for (let i = 0; i < 5; i++) sql += `INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES (${q('film:tmdb:' + tmdbOf(i * 11 + 1))},'tmdb',${q(tmdbOf(i * 11 + 2))},0,1,NULL);\n`;
   // Discovery (d1/open): the catalog is the current admissions.
   for (const [id, film] of Object.entries(catalog)) sql += `INSERT INTO discovery_admission (film_id,tmdb_id,media_kind,canonical_identity,generation,state,payload_json) VALUES (${q(id)},${q(film.tmdbId)},'movie',${q(film.canonicalIdentity)},1,'current',${q(JSON.stringify(film))});\n`;
-  // Discovery observations with a decision, as the owner Limbo reads them (GET /api/admin/limbo, /api/admin/identity-work): the cap of the D1 observation index
+  // Discovery observations with a decision, as the owner Limb reads them (GET /api/admin/limbo, /api/admin/identity-work): the cap of the D1 observation index
   // (3,000) active observations, each with its decision and one to six shows. OBS=0 builds none.
   {
     const {decisionHash} = await import(pathToFileURL(path.join(cwd, 'src/discovery-authority.js')));
@@ -112,14 +112,14 @@ if (process.argv.includes('--build')) {
     sql += `INSERT INTO prediction_pointer (film_id,taste_profile_version,taste_profile_hash,fingerprint_hash,fingerprint_schema_version,prediction_prompt_version,predicted_rating,r2_key,content_sha256,updated_at,display_json) VALUES (${q(id)},7,${q(P7)},'f',${fpSchema},${promptVersion},${display.predictedRating},${q('pv/' + id)},${q('a'.repeat(64))},${q(T)},${q(JSON.stringify(display))});\n`;
     sql += `INSERT INTO prediction_fingerprint (film_id,fingerprint_hash,schema_version,prompt_version,generated_at,invalidated_at,r2_key,content_sha256,features_json) VALUES (${q(id)},'f',${fpSchema},1,${q(T)},NULL,${q('fp/' + id)},${q('b'.repeat(64))},${q(JSON.stringify(f))});\n`;
   }
-  // Ratings (d1/open, Stage A flipped): the owner's marks and ratings as `personal_fact` rows of the Film that holds the alias.
+  // Ratings (d1/open, Stages A, B and C flipped): the owner's marks and ratings as `personal_fact` rows of the Film that holds the alias.
   const fact = (scheme, value, kind, factValue) => `INSERT OR IGNORE INTO personal_fact (film_id,kind,value,observed_at,source,source_key,observation_id,rev,updated_at) SELECT film_id,${q(kind)},${factValue},${q(T)},'owner',film_id,${q(sha(scheme + value + kind))},1,${q(T)} FROM film_external_id WHERE scheme=${q(scheme)} AND value=${q(value)} AND trusted=1 AND conflicting=0;\n`;
   for (let i = 0; i < N_VIEW; i++) {
     const [scheme, value] = i < 4000 ? ['tmdb', tmdbOf(i * 2)] : ['letterboxd', lidOf(i - 4000)];
     sql += fact(scheme, value, 'watched', i % 3 ? 1 : 0);
     if (i % 4) sql += fact(scheme, value, 'rating', (1 + i % 9) / 2);
   }
-  sql += `INSERT INTO personal_stage (stage,state,generation,flip_generation,updated_at) VALUES ('A','open',1,1,${q(T)});\n`;
+  sql += `INSERT INTO personal_stage (stage,state,generation,flip_generation,updated_at) VALUES ('A','open',1,1,${q(T)}),('B','open',1,1,${q(T)}),('C','open',1,1,${q(T)});\n`;
   sql += 'COMMIT;\n';
   sql += "UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;\n";
   sql += "UPDATE discovery_authority SET mode='d1', cutover='open', programme_run_id='"+G1+"', published_programme_run_id='"+G1+"' WHERE id=1;UPDATE prediction_domain_authority SET mode='d1' WHERE id=1;UPDATE ratings_domain_authority SET mode='d1',cutover='open' WHERE id=1;UPDATE published_epg_authority SET mode='d1' WHERE id=1;UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1;\n";

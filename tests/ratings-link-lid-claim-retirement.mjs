@@ -1,6 +1,6 @@
 // AIR-958 / ADR 0241 decision 10: retirement of the Ratings-specific bridge as a permanent prerequisite of a live lid claim.
 // Code search: unified LID-first identity settles without bridgeDiaryFilm success; Discovery TMDB-first never names a lid.
-// KEEP: ADR 0184 Ratings proof, claim_pending of already-linked pairs, inferred-import receipts, Personal factKey intake.
+// ADR 0295 retired the ADR 0184 claim producer. KEEP: inferred-import receipts, Personal factKey intake.
 // Real schema: LID-first unified admission writes both claims with no Ratings documents. No Worker, Watchlist edit, flag or production write.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -16,16 +16,15 @@ const strip=text=>text.replace(/\/\*[\s\S]*?\*\//g,'').replace(/\/\/.*$/gm,'');
 const identity=fs.readFileSync('src/letterboxd-diary-identity.js','utf8');
 const identityCode=strip(identity);
 assert.ok(identityCode.includes('settleUnifiedLidClaim'),'unified LID-first identity has a Ratings-independent settlement');
+assert.ok(!identityCode.includes('handoff('),'no lid claim handoff remains (ADR 0295)');
 assert.equal((identity.match(/await settleUnifiedLidClaim\(item,tmdb,src\)/g)||[]).length,2,'Diary and Watchlist unified paths share the settlement');
 const diary=identity.slice(identity.indexOf('const resolveAtD1Unified'),identity.indexOf('const resolveAtD1Watchlist'));
 const watch=identity.slice(identity.indexOf('const resolveAtD1Watchlist'),identity.indexOf('const resolveAtD1='));
 for(const [name,block] of [['Diary',diary],['Watchlist',watch]]){
  assert.ok(!block.includes('link_failed'),name+' unified path must not fail identity on a Ratings miss');
  assert.ok(!block.includes('link_conflict'),name+' unified path must not fail identity on a Ratings conflict');
- assert.ok(!block.includes('handoff('),name+' unified path must not hand off a live lid claim to ADR 0184');
 }
-assert.ok(identity.includes("record(item,linked.state==='conflict'?'link_conflict':'link_failed'"),'legacy writer still gates on the Ratings link (KEEP historical repair)');
-assert.ok(identity.includes("prior.reason===CLAIM_REASON&&claimDue(prior)&&String(prior.tmdb)===String(own.tmdb))claimPairs.push"),'claim_pending of an already-linked pair is still served (KEEP historical repair)');
+assert.ok(identity.includes("record(item,linked.state==='conflict'?'link_conflict':'link_failed'"),'legacy writer still gates on the Ratings link (KEEP link repair)');
 assert.ok(identity.includes("if(!own.factKey&&route!=='watchlist_admission'){counts.skipped++;"),'Diary still skips intake without a Personal record; Watchlist LID-first does not (AIR-905 G5)');
 
 const discovery=strip(fs.readFileSync('src/discovery-unified-admission.js','utf8'));
@@ -33,16 +32,10 @@ assert.match(discovery,/admitUnified\(env,\{tmdb:built\.proof\.tmdb/);
 assert.ok(!/\blid:/.test(discovery),'Discovery TMDB-first admission never names a lid');
 assert.ok(!/ensureLetterboxdClaims/.test(discovery),'Discovery does not offer a lid claim');
 
-const claim=fs.readFileSync('src/canonical-letterboxd-claim.js','utf8');
-assert.ok(claim.includes('planRelationalLetterboxdClaim(env,{lid:l,tmdb:t})'),'the historical repair is proven by the Stage A relational planner (AIR-1039)');
-assert.ok(claim.includes("out('not_proved','stage_a_unavailable')"));
-assert.ok(claim.includes('LETTERBOXD_CLAIM_SOURCE'));
-
 const facts=fs.readFileSync('src/letterboxd-facts.js','utf8');
 assert.ok(facts.includes('admitInferredFilm, admitInferredAtD1, the pre-canonical link) are retired'),'AIR-910 inferred trusted-claim and pre-canonical link stay retired');
 assert.ok(facts.includes('Historical receipts stay readable'),'historical inferred R2 receipts stay readable');
-assert.ok(facts.includes('ensureChunkClaims'),'baseline import still offers verified pairs after the chunk receipt (KEEP repair)');
-assert.ok(facts.includes("item.identity!=='inferred'"),'inferred import items are still never offered a trusted claim');
+assert.ok(!/ensureChunkClaims|ensureLetterboxdClaims/.test(facts),'the baseline import offers no lid claim (ADR 0295)');
 assert.ok(!/function admitInferredFilm/.test(strip(facts)),'admitInferredFilm is not a live writer');
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-s11c-'));

@@ -100,6 +100,10 @@ flowchart LR
     check -->|yes| only["B only"]
 ```
 
+## Airing history capture ([ADR 0298](../adr/0298-airing-history-is-one-compact-row-per-broadcast-slot.md))
+
+The batch that moves the published pointer also copies the outgoing run's already started show rows into `airing_history`, one row per `(channel_id, start_ms)`. It is inert while the table of migration `0106` is absent, never blocks a publication, and nothing deletes the rows. They are read by `analytics_query` on `/mcp/site` ([datasets `watchlist` and `airings`](../reference/api/mcp.md#analytics-on-mcpsite)). Columns, rules and the fallback are in the [D1 schema contract](../reference/data/d1-schema.md#airing-history-migration-0106).
+
 ## Completed programme read ([ADR 0142](../adr/0142-epg-owned-generation-addressed-discovery-slots.md), stage 4a)
 
 The published programme has two reads. The **sealed read** (`PublishedEpg.readDocument`) returns the document the EPG sync stored; it is internal to publication (staging, the publish commit, the watchlist part, membership checks). The **completed read** (`PublishedEpg.readCompletedProgramme`, and `readDocumentAt` for the `programme` kind) adds the rows Discovery assigned to the run (`published_epg_show.basis = 'discovery'`) with one statement: each member's `shows` are completed and sorted by `(start, channelId)` with `availableUntil` recomputed, and the Films of the run that are not members are listed in the additive `catalogFilms` (identity and shows only; no Film data yet). With no assigned row the completed programme equals the sealed document. Assigned rows never change `published_epg_authority.generation`, the members or the watchlist document, so the existing generation check around a read still proves the sealed part, and every Discovery writer changes the assigned rows of an observation in one transaction. The **keyed read** (`PublishedEpg.readKeyedShowsAt`, AIR-867) returns the shows the completed read would hold for a given list of storage keys, from the show rows only, with the same fence and the same carry-over predicate; the Watchlist composition uses it for members without a stored record. It is a narrower form of the completed read, not the `film.id` availability reader of [ADR 0248](../adr/0248-availability-is-the-published-generation-related-to-film-id-at-write-and-read-by-film-id.md): it decides no identity, uses no `canonical_film_id`, and retires with the other storage-key readers (E6) when the composition moves to that reader.
@@ -296,7 +300,7 @@ The programme document stays the sealed record of one publication and the source
 - The carry-over between the pin and the replay would apply through the same shared predicate as the Finds readers.
 - The answer names `(pinned run, generation, carry run, replay mark)`, a hint that makes the client read the list again; rows that move inside one of those appear at the next read. Nothing is persisted.
 
-## Notification Center reader of the window ([ADR 0291](../adr/0291-notification-center-reconciles-one-notification-per-film-episode.md), stage 1; behind `NOTIFICATIONS`, default off)
+## Notification Center reader of the window ([ADR 0291](../adr/0291-notification-center-reconciles-one-notification-per-film-episode.md), stage 1)
 
 A consumer of the published window by `film.id`, not a second producer or availability authority (`src/notification-reconciler.js`, AIR-1070). Its input is `readGuideWindow`: every accepted show from `now − 72 h` to the stored 7-day future, including the carried Discovery rows; an `unavailable` answer writes nothing. `ok` and `partial` are both accepted; the baseline and rebaseline also require the pinned run to be marked replayed.
 

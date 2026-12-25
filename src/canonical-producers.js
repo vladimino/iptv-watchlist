@@ -58,7 +58,7 @@ export const PRODUCER_WIRING=Object.freeze([
  Object.freeze({name:'epg_commit',site:'Producer Workflow chain from EpgOrchestration.ensure (canonical-producer-workflow.js)',requires:identityRequiredChildren()}),
  Object.freeze({name:'metadata_sync',site:'metadataSync (worker.js)',requires:Object.freeze(['film_metadata','film_sync_state','localization_source','localization_conflict','film_localization_projection'])}),
  Object.freeze({name:'discovery_admission',site:'Discovery catalog admission (discovery-authority.js)',requires:Object.freeze(['film_mutation'])}),
- Object.freeze({name:'rated_admission_retention',site:'rated admission and watchlist retention (letterboxd-rated-candidates.js, letterboxd-facts.js, worker.js persistScan)',requires:Object.freeze(['film_admission','film_retention'])}),
+ Object.freeze({name:'rated_admission_retention',site:'rated admission and watchlist retention (letterboxd-diary-identity.js, letterboxd-facts.js, worker.js persistScan)',requires:Object.freeze(['film_admission','film_retention'])}),
 ]);
 // P3c: the Discovery admission registers its atomic `film_mutation` spec. The registry is static, so its re-plan is the honest "no source here" (null): a receipt that reaches the generic registry is never replayed blind. The REAL settlement is
 // the origin's own inline reconcile, which binds the same spec to the environment and re-plans from the current `discovery_admission` row (`discoveryAdmissionRegistry` in src/canonical-discovery-admission-producer.js, called by `admitDiscoveryFilms`).

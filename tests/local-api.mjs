@@ -65,13 +65,6 @@ assert.equal(overview.queues.find(item=>item.kind==='film'&&item.code==='identit
 assert.equal(overview.queues.find(item=>item.kind==='film'&&item.code==='localization-missing').count,2,'the shared title resolver: the seeded local rows are no title candidate, and movie-1 carries its reviewed title');
 const unresolved=await get('/api/admin/films?queue=identity-unresolved');
 assert.deepEqual(unresolved.items.map(item=>[item.id,item.identity.status,item.localization.status]),[['film:movie-2','unresolved','missing'],['film:movie-3','unresolved','missing']]);
-const movie1=await get('/api/admin/films/film:movie-1');
-assert.deepEqual([movie1.item.id,movie1.item.identity.status,movie1.item.localization.status],['film:movie-1','resolved','missing']);
-assert.equal(movie1.item.canonicalIdentity,'tmdb:900001');
-const adminPeople=await get('/api/admin/people?q=actor');
-assert.deepEqual(adminPeople.items.map(item=>[item.id,item.preferred,item.localization.status]),[['person:actor/actor-1',null,'missing'],['person:actor/actor-2','Актёр 2','provisional']]);
-const adminDetail=await get('/api/admin/people/person:director/director-1');
-assert.equal(adminDetail.item.original,'Director1');
 const health=await get('/api/admin/health');
 assert.equal(health.filmRead.runId,'local-fixture');
 assert.deepEqual([health.pin,health.snapshot],[undefined,undefined],'health is a live read: no snapshot and no pin');
@@ -146,8 +139,6 @@ assert.equal(blockedBody.films,undefined);
   assert.equal(snapOverview.queues.find(item=>item.kind==='film'&&item.code==='identity-unresolved').count,0,'the snapshot TMDB claim is trusted in D1');
   const snapFilms=await get('/api/admin/films?queue=localization-missing',snapEnv);
   assert.deepEqual(snapFilms.items.map(item=>[item.id,item.identity.status,item.localization.status]),[['film:snap-1','resolved','missing']]);
-  const snapPeople=await get('/api/admin/people?q=snap',snapEnv);
-  assert.deepEqual(snapPeople.items.map(item=>[item.id,item.preferred,item.localization.status]),[['person:actor/snap-a','Снимок Актёр','provisional'],['person:director/snap-d',null,'missing']]);
   assert.equal((await get('/api/started',snapEnv)).ids[0],'snap-1');
   const snapView=await get('/api/enrichment/view',snapEnv);
   // The operator's Personal row is what the footer counts; a member without a prediction entry has no view entry (as for any flipped store).

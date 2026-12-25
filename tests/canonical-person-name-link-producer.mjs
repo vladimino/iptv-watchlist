@@ -36,6 +36,8 @@ async function world({lid='abc',tmdb='603'}={}){
  const file=copy();
  sqlite(file,`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('${FILM}',2,NULL,'Kept','${T}');`+(tmdb?`INSERT INTO film_external_id VALUES ('${FILM}','tmdb','${tmdb}',1,0,NULL);`:'')+(lid?`INSERT INTO film_external_id VALUES ('${FILM}','letterboxd','${lid}',1,0,NULL);`:'')+
   `DELETE FROM enrichment_signal;INSERT INTO catalog_enrichment_control (id,state,generation,revision,updated_at,updated_by) VALUES (1,'inactive',0,1,'${T}','owner');UPDATE catalog_enrichment_control SET state='active',generation=1,revision=2;INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('rated',1,1,1,'${T}');INSERT INTO enrichment_signal (kind,subject,source,part,version,state,armed_at) VALUES ('admitted','tmdb:${tmdb}','rated','',1,'pending','${T}');`);
+ // The link runs under Letterboxd credits, which a movie with a TMDB id keeps only where Letterboxd already holds them (ADR 0269 amendment 2026-12-24): the seeded row stands for that.
+ if(lid)sqlite(file,`INSERT INTO catalog_enrichment_state (film_id,part,source,slot,status,reason,due_since,updated_at) VALUES ('${FILM}','credits','letterboxd',0,'due','name_link_pending','${T}','${T}')`);
  const env={DB:d1Standin(file)};
  const generation=rows(file,'SELECT generation FROM catalog_enrichment_control')[0].generation;
  const lease=await S.acquireLease(env,{leaseId:'lease-'+n+'-aaaaaaaa',now:T});
@@ -77,6 +79,35 @@ const asked=impl=>impl.calls.filter(url=>url.includes('themoviedb')).length;
 const quiet=async fn=>{const log=console.log,lines=[];console.log=line=>lines.push(String(line));try{return [await fn(),lines];}finally{console.log=log;}};
 const liveRow=file=>rows(file,"SELECT status,retry_at,reason,failures FROM catalog_enrichment_state WHERE part='credits' AND source='letterboxd' ORDER BY slot");
 async function prepared(){const w=await world();canonical(w);await step(w,upstream({}),at(10));return w;}
+
+// ---- ADR 0269 amendment 2026-12-24: stored Letterboxd credits, TMDB chosen: the link still runs, one card per human ----
+for(const page of ['ok','down']){
+ const w=await prepared();
+ const lb=lbPage({actors:castOf(['Neo','Trinity'])}),tm=tmdbOf(['Neo','Trinity']);
+ await quiet(()=>step(w,upstream({lb,tm:'transport'}),at(11)));
+ // Trinity is already credited on the Film under TMDB as well
+ await mutatePerson(w.env,{id:'person:tmdb_actor/101',expectedRevision:0,at:T,person:{roleId:'tmdb_actor/101',contractVersion:1,aliases:[{kind:'name',value:'Trinity'}]}});
+ sqlite(w.file,`INSERT INTO film_person_credit (film_id,person_id,role,ordinal) VALUES ('${FILM}','person:tmdb_actor/101','actor',50);`+
+  `UPDATE catalog_enrichment_state SET film_json=json_remove(film_json,'$.nameLink') WHERE part='film';DELETE FROM catalog_enrichment_state WHERE part='credits';`+
+  `INSERT INTO catalog_enrichment_state (film_id,part,source,slot,status,reason,due_since,updated_at) VALUES ('${FILM}','credits','letterboxd',0,'due',NULL,'${T}','${T}'),('${FILM}','credits','tmdb',0,'not_applicable','other_credit_source','${T}','${T}');`+
+  `UPDATE catalog_enrichment_state SET retry_at=NULL,failures=0 WHERE part<>'film';`);
+ const tmRows=()=>rows(w.file,"SELECT status,reason,retry_at FROM catalog_enrichment_state WHERE part='credits' AND source='tmdb'");
+ let now=1000;
+ const lease=async()=>{w.leaseId=(await S.acquireLease(w.env,{leaseId:'lease-l'+now+'-aaaaaaaa',now:at(now)})).leaseId;};
+ await lease();
+ if(page==='down'){
+  await quiet(()=>step(w,upstream({lb:'transport',tm}),at(now)));
+  assert.ok(credits(w.file).some(row=>row.person_id==='person:tmdb_actor/100'),'a failing page holds back no TMDB write');
+  assert.ok(tmRows().some(row=>row.status==='due'&&row.reason==='name_link_pending'&&row.retry_at),JSON.stringify(tmRows()));
+  now=200000;await lease();
+ }
+ const [done]=await quiet(()=>step(w,upstream({lb,tm}),at(now)));
+ assert.equal(done.report.nameLink?.state,'done',page+' '+JSON.stringify([done.report,tmRows()]));
+ const shown=(await cast(w)).names;
+ assert.equal(Object.keys(shown).length,3,page+' one card per human: '+JSON.stringify(shown));
+ assert.equal(holder(w.file,'person:tmdb_actor/101'),holder(w.file,'person:actor/trinity'),'both already credited on the Film are merged');
+ assert.ok(tmRows().every(row=>row.status.startsWith('complete')),JSON.stringify(tmRows()));
+}
 
 // ---- the guarded writes of the link never wake the producer: their assertions only NAME anchor tables ----
 {

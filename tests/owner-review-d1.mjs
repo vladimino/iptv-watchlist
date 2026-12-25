@@ -42,7 +42,6 @@ assert.match(fs.readFileSync('build.mjs','utf8'),/scopedImports\('src\/owner-rev
 assert.equal(fs.existsSync('scripts/owner-review-authority.mjs'),false,'the import, activate and revert script is retired (ADR 0162)');
 assert.match(fs.readFileSync('migrations/0009_owner_review_authority.sql','utf8'),/version >= 8 AND version < 9/);
 assert.match(fs.readFileSync('src/admin/film-title-route.js','utf8'),/owner_review_too_large[\s\S]{0,240},413\)/);
-assert.match(fs.readFileSync('src/admin/person-name-route.js','utf8'),/owner_review_too_large[\s\S]{0,240},413\)/);
 assert.doesNotMatch(fs.readFileSync('src/admin/film-title-route.js','utf8'),/programme\.json|titles\.json|people\.json|published-generation|\.prepare\(|D1/);
 assert.doesNotMatch(fs.readFileSync('src/worker.js','utf8'),/OWNER_REVIEW_DB_OPTIONAL/);
 assert.doesNotMatch(fs.readFileSync('wrangler.jsonc','utf8'),/OWNER_REVIEW_DB_OPTIONAL/);
@@ -320,10 +319,6 @@ async function activated(){
   assert.equal(body.films[0].titleAuthority,'owner');
   assert.equal(body.films[0].directors[0].name,'Ада');
   assert.equal(JSON.stringify(body).includes('Зеркало'),false);
-  const admin=await worker.fetch(new Request('http://127.0.0.1/api/admin/films/film%3Aheat'),env,ctx);
-  const item=await admin.json();
-  assert.equal(admin.status,200,epgMode+'/'+reviewMode+' admin '+JSON.stringify(item));
-  assert.equal(item.item.preferred,'Хозяин');
   assert.equal(puts.includes(OWNER_REVIEWS_KEY),false,epgMode+'/'+reviewMode);
  }
  for(const [epgMode,breakIt] of [['d1','drop'],['d1','marker']]){
@@ -337,10 +332,6 @@ async function activated(){
   assert.equal(body.reason,'owner_review_unavailable');
   assert.equal(body.films,undefined);
   assert.equal(JSON.stringify(body).includes('Зеркало'),false);
-  const admin=await worker.fetch(new Request('http://127.0.0.1/api/admin/films/film%3Aheat'),env,ctx);
-  const item=await admin.json();
-  assert.equal(admin.status,503,JSON.stringify(item));
-  assert.equal(item.reason,'owner_review_unavailable');
   assert.equal(puts.includes(OWNER_REVIEWS_KEY),false);
   assert.equal(bucket.objects.get(OWNER_REVIEWS_KEY).text.includes('Зеркало'),true);
  }
@@ -359,12 +350,6 @@ async function activated(){
  assert.equal(body.films[0].title,'После');
  const after=one(raced.db,'SELECT generation FROM owner_review_authority');
  assert.equal(after,before+1);
- const admin=await worker.fetch(new Request('http://127.0.0.1/api/admin/films/film%3Aheat'),env,ctx);
- const item=await admin.json();
- assert.equal(admin.status,200,JSON.stringify(item));
- assert.equal(item.item.preferred,'После');
- const pin=item.pin.split('|').map(decodeURIComponent);
- assert.equal(pin.at(-1),'d1:'+after);
  assert.equal(raced.puts.includes(OWNER_REVIEWS_KEY),false);
 }
 

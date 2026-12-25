@@ -5,17 +5,22 @@
   <title>Уведомления · В эфире</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%23d9f279'/%3E%3Cpath d='M11 8v16l13-8z' fill='%23171b17'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/filters.css">
   <link rel="stylesheet" href="/notifications.css">
 </head>
 <body>
-  <header class="masthead"><div class="brand"><span class="brand-icon" aria-hidden="true">▶</span>в эфире<span class="brand-sub">/ watchlist</span></div><nav class="main-nav" aria-label="Основная навигация"><a id="nav-home" href="/" data-return-home data-home-only>Главная</a><a id="nav-guide" href="/guide" data-return-carry>Программа</a><a id="nav-films" href="/films" data-return-carry>Фильмы</a><a id="nav-people" href="/people" data-return-carry>Люди</a><a id="nav-events" href="/events" data-return-carry>События</a></nav></header>
+  <!--site-header-->
   <main>
     <a class="return-home" data-return-home href="/">На главную</a>
     <section class="notify-page" id="notify-page" aria-labelledby="notify-page-title">
       <div class="notify-page-head">
         <h1 id="notify-page-title">Уведомления</h1>
-        <button type="button" class="notify-link" id="notify-read-all" data-notify-all aria-disabled="true">Все прочитать</button>
+        <button type="button" class="notify-action" id="notify-read-all" data-notify-all aria-disabled="true"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M3 10l9-7 9 7v10H3zM3 10l9 7 9-7"/></svg><span>Пометить все прочитанными</span></button>
         <a href="#settings">Настройки</a>
+      </div>
+      <div class="f-seg notify-view" role="group" aria-label="Какие уведомления показывать">
+        <button type="button" id="notify-view-all" data-notify-view="all" aria-pressed="true">Все <b id="notify-count-all"></b></button>
+        <button type="button" id="notify-view-unread" data-notify-view="unread" aria-pressed="false">Непрочитанные <b id="notify-count-unread"></b></button>
       </div>
       <div id="notify-page-error"></div>
       <div id="notify-feed" tabindex="-1"><p class="notify-status">Загружаем…</p></div>

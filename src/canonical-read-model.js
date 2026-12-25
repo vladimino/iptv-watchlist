@@ -128,14 +128,16 @@ function resolveEntries(kind,list,links,entries,inputs,policy){
  const candidates=ownerCandidatesFromEntries(entries);
  const out=new Map();
  for(const id of list){
-  const owned=links.get(id).flatMap(link=>candidates.get(link)||[]);
+  const input=inputs.get(id);
+  let owned=links.get(id).flatMap(link=>candidates.get(link)||[]);
+  // Person: the latest owner choice wins. A name saved on the card (owner dimension) retires every stored review that is not newer than it. Film values are unchanged.
+  if(kind==='person'&&input.owner)owned=owned.filter(item=>Date.parse(item.at)>Date.parse(input.owner.at));
   const distinct=[...new Set(owned.map(item=>item.value))];
   if(distinct.length>1){
    // Conflicting owner values on one entity: no value is chosen and no lower tier replaces them; the conflict is the visible outcome.
    out.set(id,{value:null,tier:'owner_conflict',source:null,held:[],rejected:[],ownerConflict:owned.map(item=>({value:item.value,sourceKey:item.sourceKey,link:item.link,at:item.at}))});
    continue;
   }
-  const input=inputs.get(id);
   if(owned.length)input.owner={value:owned[0].value,at:owned.map(item=>item.at).filter(Boolean).sort().at(-1)??null};
   const value=kind==='film'?resolveFilmTitle(input,policy):resolveLocalization(input);
   out.set(id,{value:value.value,tier:value.tier,source:value.source,held:value.held,rejected:value.rejected});
@@ -283,7 +285,7 @@ async function boundedCredits(db,list){
 // AIR-649: the base part of the typed Film detail read for ONE surviving Film, as statements for the caller's single D1 batch (one snapshot, so the owner marker needs no before/after read and
 // every row agrees) and a pure assembly by the same rules as readFilms and displayTitles. It covers the ordinary case only: `assemble` THROWS on anything those readers treat specially (a
 // redirected or missing Film, a looping, too deep or too wide retired-id set), and the caller then runs them unchanged. It reads only what the detail answer serves.
-// -> {specs, assemble(answers) -> {title, item:{id, originalTitle, metadata, credits}}}; `title` is the displayTitles entry, `credits` null without `withCredits`.
+// -> {specs, assemble(answers) -> {title, item:{id, originalTitle, aliases (owner variants only), metadata, credits}}}; `title` is the displayTitles entry, `credits` null without `withCredits`.
 export function filmDetailRead(filmId,{withCredits,policy=ACTIVE_FILM_TITLE_POLICY}={}){
  // Every id that redirects to the Film, itself at depth 0, read one level past the depth that is refused.
  const UP='SELECT * FROM (WITH RECURSIVE up(id,d) AS (SELECT ?,0 UNION ALL SELECT r.from_id,u.d+1 FROM up u CROSS JOIN film_redirect r ON r.to_film_id=u.id WHERE u.d<'+CANONICAL_REDIRECT_DEPTH+' LIMIT '+(CANONICAL_OWNER_ANCESTOR_CAP+2)+') ';
@@ -294,6 +296,8 @@ export function filmDetailRead(filmId,{withCredits,policy=ACTIVE_FILM_TITLE_POLI
  const specs=[
   ['SELECT id,original_title FROM film WHERE id=?',[filmId],'one'],
   ['SELECT year,runtime,genres_json,url,poster,synopsis FROM film_metadata WHERE film_id=?',[filmId],'one'],
+  // AIR-1122: the owner's title variants, the only alias kind the detail answer serves (ADR 0273 amendment 7).
+  ["SELECT kind,value FROM film_alias WHERE film_id=? AND kind='owner_title' ORDER BY value",[filmId],'many'],
   [UP+'SELECT id,d FROM up)',[filmId],'many'],
   ['SELECT to_film_id FROM film_redirect WHERE from_id=?',[filmId],'one'],
   [OWNER_MARKER_SQL,[],'one'],
@@ -307,7 +311,7 @@ export function filmDetailRead(filmId,{withCredits,policy=ACTIVE_FILM_TITLE_POLI
    [sources('person_localization_source','person_id',' IN '+CAST),[filmId],'many'],
   ]:[]),
  ];
- return {specs,assemble([row,meta,ancestors,redirect,marker,entries,filmDimensions,filmSources,credits,personEntries,personDimensions,personSources]){
+ return {specs,assemble([row,meta,aliases,ancestors,redirect,marker,entries,filmDimensions,filmSources,credits,personEntries,personDimensions,personSources]){
   const links=ancestors.map(item=>item.id);
   if(!row||redirect||links.length-1>CANONICAL_OWNER_ANCESTOR_CAP||new Set(links).size!==links.length||ancestors.some(item=>Number(item.d)>=CANONICAL_REDIRECT_DEPTH))throw failed('canonical_read_unavailable');
   const owner=ownerMarkerOf(marker);
@@ -320,6 +324,6 @@ export function filmDetailRead(filmId,{withCredits,policy=ACTIVE_FILM_TITLE_POLI
    cast=credits.map(item=>({personId:item.person_id,role:item.role,ordinal:item.ordinal,name:names.get(item.person_id)}));
   }
   let genres=[];try{genres=JSON.parse(meta?.genres_json||'[]');}catch{}
-  return {title,item:{id:row.id,originalTitle:row.original_title??null,metadata:meta?{year:meta.year??null,runtime:meta.runtime??null,genres,url:meta.url??null,poster:meta.poster??null,synopsis:meta.synopsis??null}:null,credits:cast}};
+  return {title,item:{id:row.id,originalTitle:row.original_title??null,aliases:aliases.map(item=>({kind:item.kind,value:item.value})),metadata:meta?{year:meta.year??null,runtime:meta.runtime??null,genres,url:meta.url??null,poster:meta.poster??null,synopsis:meta.synopsis??null}:null,credits:cast}};
  }};
 }

@@ -1,12 +1,10 @@
-// The one POST of the catalogue page. It is not part of the shared GET client, so the limbo, poster and recovery
+// The one POST of the catalogue page. It is not part of the shared GET client, so the limb, poster and recovery
 // bundles do not carry this write. The action header is the same token the route requires.
 async function adminPost(path,body,options={}){
  const fetchImpl=options.fetch||globalThis.fetch;
  let response;
- if(typeof adminForgetWalk==='function')adminForgetWalk();
  try{response=await fetchImpl(ADMIN_API+path,{method:'POST',headers:{Accept:'application/json','Content-Type':'application/json','X-IPTV-Admin-Action':'person_name_review'},credentials:'same-origin',body:JSON.stringify(body),...(options.signal?{signal:options.signal}:{})});}
  catch(error){return {ok:false,status:0,error:error&&error.name==='AbortError'?'aborted':'network',body:null};}
- finally{if(typeof adminForgetWalk==='function')adminForgetWalk();}
  let payload=null;
  try{payload=await response.json();}catch{payload=null;}
  const reason=payload&&(typeof payload.reason==='string'?payload.reason:typeof payload.error==='string'?payload.error:null);

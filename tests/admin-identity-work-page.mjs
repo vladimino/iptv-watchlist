@@ -18,9 +18,9 @@ for (const id of ['iw-section', 'iw-form', 'iw-type', 'iw-disposition', 'iw-q', 
 assert.match(html, /<h1>Единая очередь идентификации<\/h1>/, 'its own page, with its own H1');
 assert.match(html, /<a href="\/admin\/identity" aria-current="page" data-return-carry>Идентификация<\/a>/, 'its own tab is the current one');
 assert.ok(html.indexOf('<a href="/admin/limb" data-return-carry>Лимб</a><a href="/admin/identity"') > 0 && html.indexOf('data-return-carry>Идентификация</a><a href="/admin/posters"') > 0, 'the tab sits between Лимб and Постеры');
-assert.match(html, /<script src="\/admin-identity\.js"><\/script>/); assert.doesNotMatch(html, /admin-limbo\.js/, 'the Limbo script is not loaded here');
-assert.ok(!limboHtml.includes('iw-section') && !limboHtml.includes('id="iw-') && !limboHtml.includes('Единая очередь идентификации'), 'the Limbo page no longer holds the identity queue');
-assert.doesNotMatch(html, /id="limbo-/, 'and this page holds nothing of the Limbo queue');
+assert.match(html, /<script src="\/admin-identity\.js"><\/script>/); assert.doesNotMatch(html, /admin-limbo\.js/, 'the Limb script is not loaded here');
+assert.ok(!limboHtml.includes('iw-section') && !limboHtml.includes('id="iw-') && !limboHtml.includes('Единая очередь идентификации'), 'the Limb page no longer holds the identity queue');
+assert.doesNotMatch(html, /id="limbo-/, 'and this page holds nothing of the Limb queue');
 assert.doesNotMatch(html, /<details[^>]*\bopen\b/, 'panels stay closed');
 assert.match(html, /<label class="limbo-field iw-q-field" for="iw-q">/);
 assert.match(html, /Только чтение: ничего не запускается и не меняется/);
@@ -31,7 +31,7 @@ assert.deepEqual([...text.iwClient.matchAll(/adminCall\('([^']+)'/g)].map(match 
 assert.match(build, /assets\['\/admin\/identity'\]=\{body:fs\.readFileSync\('public\/admin-identity\.html'/, 'the page is registered');
 assert.match(build, /assets\['\/admin-identity\.js'\]=\{body:bundleAdmin\(\[fs\.readFileSync\('src\/admin\/client\.js','utf8'\),fs\.readFileSync\('src\/admin\/identity-work-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/identity-work-view\.js','utf8'\),fs\.readFileSync\('public\/admin-identity-work\.js','utf8'\)\]\)/, 'its own bundle: client, identity client, view, controller');
 const limboBundle = build.slice(build.indexOf("assets['/admin-limbo.js']"), build.indexOf("assets['/admin/identity']"));
-assert.ok(!/identity-work|admin-identity/.test(limboBundle.replace(/\/\/[^\n]*/g, '')), 'the Limbo bundle holds no identity file: the two pages never share a bundle');
+assert.ok(!/identity-work|admin-identity/.test(limboBundle.replace(/\/\/[^\n]*/g, '')), 'the Limb bundle holds no identity file: the two pages never share a bundle');
 assert.match(css, /\.iw-more\[hidden\]/, 'the show-more button honours hidden despite display:block of .admin-more');
 
 // ---- bundle in one scope, as the page runs it ----
@@ -52,7 +52,7 @@ const row = extra => ({key: 'lbc:' + SHA + ':Aa1', type: 'letterboxd_rated_candi
   assert.doesNotMatch(api.iwRowHtml(row()), /href="\/admin\?kind=film/, 'no Film link without proof');
   assert.match(api.iwRowHtml(row()), /Фильм не подтверждён/);
   const proven = api.iwRowHtml(row({status: 'verified', disposition: 'resolved', film: {filmId: 'film:Ab1x', tmdbId: '603', proof: 'film_rated_admission'}}));
-  assert.match(proven, /href="\/admin\?kind=film&amp;id=film%3AAb1x"/); assert.match(proven, /href="\/admin\/identity\/group\?tmdbId=603"/); assert.match(proven, /подтверждено admission в D1 по архиву и коду/);
+  assert.match(proven, /href="\/admin\/films\?id=film%3AAb1x"/); assert.match(proven, /href="\/admin\/identity\/group\?tmdbId=603"/); assert.match(proven, /подтверждено admission в D1 по архиву и коду/);
   assert.match(api.iwRowHtml(row({status: 'verified', reason: 'admission_unconfirmed', disposition: 'needs_owner_review'})), /в D1 нет admission, совпадающего и по архиву, и по короткому коду/);
   const hinted = api.iwRowHtml(row({observedHints: [{kind: 'title_year_match', trusted: false, ref: 'epg:x'}]}));
   assert.match(hinted, /Не доказано, фильм не назначен/); assert.match(hinted, /epg:x/);

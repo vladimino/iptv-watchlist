@@ -1,6 +1,6 @@
 // AIR-940 (ADR 0243 S10): inventory that the leftover search/status dual paths are gone.
 // Zero hits: private Latin NFD folds in Main and Admin, consumer constants, Admin `?search=canonical` dual path,
-// document-based HTML status. Retained on purpose: Finds `findsTitleKey`, queue snapshot `AdminQuery.searchFilms`,
+// document-based HTML status. Retained on purpose: Finds `findsTitleKey`, queue-scoped `AdminQuery.filmQueueMatches`,
 // programme browsing. The EPG owner map
 // `memberTmdbOwners` and its cache are retired (AIR-858, ADR 0248 decision 14) and must not return.
 import assert from 'node:assert/strict';
@@ -23,11 +23,11 @@ assert.doesNotMatch(read('public/app.js'), /CatalogSearch\.CONSUMER/, 'app.js do
 
 const adminClient = read('src/admin/client.js');
 assert.doesNotMatch(adminClient, /ADMIN_CANONICAL_CONSUMER_ENABLED/, 'the Admin consumer constant is retired');
-assert.match(adminClient, /function adminCanonicalOn\(state\)\{return !!state&&!state\.queue;\}/, 'the Film catalogue is canonical unless a quality queue is chosen');
+assert.match(adminClient, /adminCall\(ADMIN_CANONICAL_SEARCH,adminCanonicalParams\(state\),plain\)/, 'the Film section always reads the canonical search');
 
 const adminPage = read('public/admin.js');
 assert.doesNotMatch(adminPage, /params\.set\(['"]search['"]/, 'the page no longer writes search=canonical');
-assert.match(adminPage, /canonical: !\(url\.searchParams\.get\('queue'\) \?\? ''\)/, 'a leftover search=canonical bookmark is ignored');
+assert.doesNotMatch(adminPage, /searchParams\.get\('search'\)/, 'a leftover search=canonical bookmark is ignored');
 
 assert.match(read('public/app.js'), /^function normalizeSearch\(value\)\{return FilmSearch\.normalizeFilmSearchText\(value\);\}$/m);
 assert.doesNotMatch(read('public/app.js'), /\.normalize\('NFD'\)/);
@@ -41,7 +41,7 @@ assert.match(status, /FilmDetailRoute\.filmDetailVerdict/, 'HTML status is the i
 assert.match(status, /return 200/, 'a missing FilmDetailRoute fails closed as HTML 200');
 assert.match(worker, /^const findsTitleKey=/m, 'Finds suppression is retained');
 
-assert.match(read('src/domain/admin-query.js'), /export function searchFilms/, 'queue snapshot search is retained');
+assert.match(read('src/domain/admin-query.js'), /export function filmQueueMatches/, 'queue-scoped search is retained');
 const leftoverScopedAdminQuery = walk('tests').filter(file => {
   const text = read(file);
   return /scoped\(\s*['"]src\/domain\/admin-query\.js['"]/.test(text) || /\['src\/domain\/admin-query\.js','AdminQuery'\]/.test(text);

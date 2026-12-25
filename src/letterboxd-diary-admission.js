@@ -18,7 +18,8 @@
 // the page is complete and no challenge, EVERY present observation of the page's own code and path agrees (legacy shortlink/canonical and
 // the real-markup `boxdCode`/`ogPath` observations; a present malformed, foreign or conflicting field refuses, as does a raw malformed or
 // doubled TMDB id/type anywhere in the markup beside a valid parsed one — `pageTmdbObservation`), it carries exactly one movie
-// `data-tmdb-id`, and the TMDB movie document agrees with the page title and year (`movieDetailAgrees`). A title, a year or a slug alone
+// `data-tmdb-id`, and the TMDB movie document of that id exists (`movieDetailAgrees`: id and type only; page title and year
+// are not compared, ADR 0277 Amendment 1). A title, a year or a slug alone
 // is never proof. When the page itself names no code, the follow answer must carry the captured provenance of THIS follow
 // (`followCode`, the lid argument actually followed, echoed by the transport); a reconstructed field from the item is never provenance.
 // The proof digest is the ONE common attach root of the check (ADR 0217 decision 8b, `attachRoot`: the same page checked by Diary,
@@ -177,9 +178,9 @@ async function classifyDiaryPage({lid,slug,page},tools){
  return {state:'page_ok',tmdb:observed.tmdbId,scheme:observed.state==='page_tv'?'tmdb_tv':'tmdb',title:evidence.title,year:evidence.years[0]??null,path:evidence.path};
 }
 
-// The TMDB half: the movie document of the id the page named must agree with the page (id, not TV, title and year). The caller passes the
+// The TMDB half: the movie document of the id the page named must be that id and type (the page link names the work, ADR 0277 Amendment 1). The caller passes the
 // transport answer; a non-document answer is typed by the same stops as the page. -> {state:'detail_ok'} | a typed verdict.
-function classifyDiaryDetail({tmdb,title,year,detail,scheme='tmdb'}){
+function classifyDiaryDetail({tmdb,detail,scheme='tmdb'}){
  if(!plain(detail))return unreadable('answer_not_an_object');
  // a refusal answer is intercepted by the caller (it knows the lid and the rule): reaching here is an unknown shape, fail closed
  if(detail.kind==='refusal')return unreadable('answer_shape_unknown');
@@ -189,7 +190,7 @@ function classifyDiaryDetail({tmdb,title,year,detail,scheme='tmdb'}){
  if(stopped)return stopped.state==='unresolved'&&stopped.answerClass==='not_found'?unresolved('not_found','not_found','gone'):stopped;
  if(detail.status!==200)return unreadable('tmdb_failed');
  if(!plain(detail.detail))return unreadable('detail_missing');
- const agree=scheme==='tmdb_tv'?tvDetailAgrees(detail.detail,tmdb,title,year):movieDetailAgrees(detail.detail,tmdb,title,year);
+ const agree=scheme==='tmdb_tv'?tvDetailAgrees(detail.detail,tmdb):movieDetailAgrees(detail.detail,tmdb);
  if(!agree.ok)return agree.reason==='detail_missing'?unreadable('detail_missing'):conflict('mismatch',agree.reason);
  return {state:'detail_ok'};
 }
@@ -222,7 +223,7 @@ export async function classifyDiaryCheck({lid,slug,page,detail}={},{tools,now}={
  if(seen.state==='refused')return seen;
  if(seen.state!=='page_ok')return seen;
  if(plain(detail)&&detail.kind==='refusal')return refusalVerdict(detail,lid);
- const agreed=classifyDiaryDetail({tmdb:seen.tmdb,title:seen.title,year:seen.year,detail,scheme:seen.scheme});
+ const agreed=classifyDiaryDetail({tmdb:seen.tmdb,detail,scheme:seen.scheme});
  if(agreed.state!=='detail_ok')return agreed;
  const rooted=await proofRootOf({lid,slug,path:seen.path,tmdb:seen.tmdb,title:seen.title,year:seen.year,finalUrl:String(page.finalUrl??''),detail:detail.detail,scheme:seen.scheme});
  if(!rooted)return unreadable('proof_root_unavailable');
@@ -346,7 +347,7 @@ export function createDiaryAcquire(options={}){
    const detail=await observe(detailOp,'tmdb',{tmdb:seen.tmdb});
    if(detail?.skipped)return detail.skipped;
    if(plain(detail)&&detail.kind==='refusal')return refusal(await refusalVerdict(detail,lid));
-   const agreed=classifyDiaryDetail({tmdb:seen.tmdb,title:seen.title,year:seen.year,detail,scheme:seen.scheme});
+   const agreed=classifyDiaryDetail({tmdb:seen.tmdb,detail,scheme:seen.scheme});
    if(agreed.state!=='detail_ok')return verdict(agreed);
    const rooted=await proofRootOf({lid,slug,path:seen.path,tmdb:seen.tmdb,title:seen.title,year:seen.year,finalUrl:String(page.finalUrl??''),detail:plain(detail)?detail.detail:undefined,scheme:seen.scheme});
    if(!rooted)return verdict(unreadable('proof_root_unavailable'));

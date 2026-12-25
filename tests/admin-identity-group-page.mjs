@@ -9,7 +9,7 @@ import * as G from '../src/domain/discovery-identity-group.js';
 const html = fs.readFileSync('public/admin-identity-group.html', 'utf8');
 const build = fs.readFileSync('build.mjs', 'utf8');
 assert.match(html, /<script src="\/admin-identity-group\.js"><\/script>/);
-assert.doesNotMatch(html, /admin-limbo\.js|admin-identity\.js|admin-identity-revoke\.js/, 'it shares no bundle with the Limbo page, the queue or the revoke page');
+assert.doesNotMatch(html, /admin-limbo\.js|admin-identity\.js|admin-identity-revoke\.js/, 'it shares no bundle with the Limb page, the queue or the revoke page');
 assert.doesNotMatch(html, /\son[a-z]+=|<script>[^<]/i, 'no inline handler or script');
 assert.match(html, /<a href="\/admin\/identity" data-return-carry>Идентификация<\/a>/, 'the queue is one link away');
 for (const id of ['group-confirm-form', 'group-list-box', 'group-staged', 'group-result']) assert.match(html, new RegExp('id="' + id + '"[^>]*hidden'), id + ' stays hidden until a preview allows it');
@@ -509,7 +509,7 @@ assert.match(html, /<a class="admin-more" href="\/admin\/identity" id="group-bac
   assert.equal(failing.el('group-search-empty').textContent, 'Не удалось выполнить поиск. Ничего не записано, повторите.');
 }
 
-// The two read-only entries: the queue row and the Limbo detail.
+// The two read-only entries: the queue row and the Limb detail.
 {
   const qctx = vm.createContext({});
   vm.runInContext(fs.readFileSync('src/admin/identity-work-view.js', 'utf8'), qctx);

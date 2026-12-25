@@ -5,6 +5,7 @@
 //   A2  the admission marker goes r2 -> closed -> d1 and a verified Film is admitted through the D1 path in one fenced batch (Film, claim, receipt with its operation key, evidence row);
 //       the 0047 emitters write the eligible `admitted` signal in that batch; the producer consumes it and processes the rated unit (core, localization, credits) WITHOUT any provenance table;
 //   no R2 authority write (the environment has no bucket: any use would throw), no Discovery scope, no LID-only table, no writer control row.
+import {SIGNAL_PENDING_INDEX} from './support/enrichment-signal-index.mjs';
 import assert from 'node:assert/strict';
 import * as Authority from '../src/discovery-authority.js';
 import * as D from '../src/catalog-enrichment-discovery.js';
@@ -35,6 +36,7 @@ sql(file,"INSERT INTO canonical_receipt_watermark (id,marker_generation,entries,
 const db=d1Standin(file);
 const applied=await Op.execute('apply',{binding:db,clock:()=>MID,params:{through:47,start:38,manifestSha256:Op.manifestSha256(),operatorSha256:Op.operatorSha256()}});
 assert.equal(applied.after.schemaVersion,47);
+sql(file,SIGNAL_PENDING_INDEX); // the one later object the deployed Film-lane signal reads name (AIR-946)
 const env={DB:db};// NO bucket: an R2 authority write would throw
 const rows=text=>sql(file,text);
 const names=()=>rows("SELECT name FROM sqlite_master").map(row=>row.name);

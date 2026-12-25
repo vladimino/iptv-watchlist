@@ -47,13 +47,23 @@ Two **disjoint sets of films**, selected by `shortlist=`:
 - The assistant tool `filter_watchlist_programme` accepts `period` `all`, `archive`, `soon` and `future` (an alias of `soon`); the state stores `soon`.
 - Finds follow the same period names: `period=soon` keeps finds whose state is `soon`.
 
-## «Моя оценка» (own rating threshold)
+## Shared sidebar behaviour (AIR-1106)
 
-The sidebar field under «Шанс 4.0+» (AIR-585) filters by the stored Letterboxd rating, not by the forecast: **Любая** (default, no constraint; films without a rating stay), **3.5+**, **4.0+**, **4.5+** (`rating=3.5|4|4.5`; «Любая» is not written; any other value reads as «Любая»). A threshold keeps only a film whose rating, read through the same identity resolution as «Пересмотр» (`filmEnrichmentItem`) and validated like the «МОЯ ОЦЕНКА» badge (`ratingValue`: 0.5 to 5 in half steps), is at or above it; a missing, invalid or merely «просмотрен» film does not pass. It combines with every other filter by AND and switches or clears nothing; «Новые» with a threshold is the ordinary empty state. Thresholds are disabled until the ratings load, and a restored threshold shows «Загружаем оценки и прогнозы…» instead of «Таких фильмов не найдено». Finds hold no rated film, so a threshold leaves that section empty. Presets keep `rating` (the server normalizer accepts the same three values) and the browser tool `filter_watchlist_programme` takes `minActualRating` (`null`, 3.5, 4, 4.5).
+- **«Просмотр»** reads «Все / Не смотрел / Смотрел» on the main page, `/films` and `/guide`; each page keeps its logic and address values (`viewing=new|rewatch`, `cseen=no|yes`, the guide's `watched` filter).
+- **On or off is a switch** (`.f-switch`, `public/filters.js`): «Начатые», «Последний шанс», «Особо жду» and «Показывать фильмы без показов» on the main page; «Только Watchlist», «Особо жду» and «Начатые» on `/films`; «Особо жду» on `/guide`. «Watchlist» on `/guide` stays three-state («Все / В списке / Не в списке»). «Показы» on `/films` is one segmented control, «Все / Есть в архиве / Скоро» (`carchive`, `csoon`; an address with both reads as «Есть в архиве»).
+- **«Сбросить»** is on all three sidebars and carries the number of selected filters, «Сбросить (N)». The search text, period and order are not counted; the two ends of a year range are one filter. On `/films` and `/guide` it is disabled with nothing selected; on the main page it stays enabled while the address still carries any filter, search, period or order. On `/guide` it clears the three filters and keeps the channel. The collapsed sidebar on a phone says «выбрано: N».
+
+## «Моя оценка» (own rating range)
+
+The sidebar field under «Шанс 4.0+» (AIR-585, AIR-1106) filters by the stored Letterboxd rating, not by the forecast, with the ranges of `/films`: **Любая** (default, no constraint; films without a rating stay), **4 и выше**, **3–3,5**, **до 2,5**, **Без оценки** (`rating=4|3|low|none`; «Любая» is not written). A rating is read through the same identity resolution as «Просмотр» (`filmEnrichmentItem`) and validated like the «МОЯ ОЦЕНКА» badge (`ratingValue`: 0.5 to 5 in half steps). A known rating matches its range even when Personal coverage is partial. An unknown, missing or invalid rating, and two stored ratings that disagree, match no range. «Без оценки» keeps only a Film known to be watched and known to have no rating, so partial coverage does not pass it. Choosing «Не смотрел» clears the rating, and choosing a rating clears «Не смотрел»; an address that carries both is the ordinary empty state.
+
+**Old links and scenarios.** `rating=3.5` and `rating=4.5` keep the «or above» rule and show as one more selected segment («3.5+», «4.5+»), gone once another value is chosen. `rating=4` means the same as before.
+
+The ranges are disabled until the ratings load, and a restored choice shows «Загружаем оценки и прогнозы…» instead of «Таких фильмов не найдено». Finds hold no rated film, so any rating choice leaves that section empty. Presets keep `rating` (`3.5`, `4`, `4.5`, `3`, `low`, `none`). The browser tool `filter_watchlist_programme` takes `myRating` (`null`, `"4"`, `"3"`, `"low"`, `"none"`); it replaced `minActualRating`.
 
 ## «Особо жду»
 
-The checkbox «Особо жду» after «Последний шанс» (AIR-1051, [ADR 0285](../../adr/0285-anticipated-films-are-a-separate-owner-preference.md) decision 6), URL `anticipated=1` (any other value reads as off and is not written). It combines with every other filter and period by AND and narrows the programme cards, the shortlist, the Finds, and so the period counters, the result count and the facet counts. **It adds no Films**: a subscribed Film outside the main-page set is managed on its Film page. It does not apply to «Весь каталог».
+The switch «Особо жду» after «Последний шанс» (AIR-1051, [ADR 0285](../../adr/0285-anticipated-films-are-a-separate-owner-preference.md) decision 6), URL `anticipated=1` (any other value reads as off and is not written). It combines with every other filter and period by AND and narrows the programme cards, the shortlist, the Finds, and so the period counters, the result count and the facet counts. **It adds no Films**: a subscribed Film outside the main-page set is managed on its Film page. It does not apply to «Весь каталог».
 
 - A card matches through its typed ids (Letterboxd id and a proven `tmdb_<n>`) against the list of `GET /api/anticipated`, held by `public/anticipated.js`.
 - **The Finds page is cut before its limit.** `GET /api/catalog/available?anticipated=1` reads the active subscriptions and keeps only their movie `tmdb_<n>` shows in the page statement, so a subscribed find below the first page is not lost. When the list cannot be read the route answers `503 anticipated_unavailable`; an empty list is an empty page. `GET /api/enrichment/view` does not apply it.
@@ -61,12 +71,36 @@ The checkbox «Особо жду» after «Последний шанс» (AIR-10
 - If the filtered Finds read fails after an earlier one, the page says the Finds list may be incomplete.
 - While the list is loading or unavailable, no film matches, the period counters show «—», and the page says the list is loading or could not be read: never all films and never «Таких фильмов не найдено». With the list read and nothing matching, the empty state says the filter covers only Films already on the main page.
 - The list is read again when the tab becomes visible and after each bell write; with the filter on, the grid and the Finds follow.
-- «Программа» (`/guide`) has its own «Особо жду» control («Все / Да», third sidebar filter) ([ADR 0285](../../adr/0285-anticipated-films-are-a-separate-owner-preference.md) amendment 1), `anticipated=1` in its own address, not shared with the main page or presets. The browser narrows the window index by `filmId`; the API is unchanged. Loading and unavailable are said as such, with no counters.
-- It is kept by filter presets, «Сбросить» turns it off, and the mobile filter summary names it.
+- «Программа» (`/guide`) has its own «Особо жду» switch (third sidebar filter) ([ADR 0285](../../adr/0285-anticipated-films-are-a-separate-owner-preference.md) amendment 1), `anticipated=1` in its own address, not shared with the main page; a «Программа» scenario keeps it. The browser narrows the window index by `filmId`; the API is unchanged. Loading and unavailable are said as such, with no counters.
+- It is kept by filter presets, «Сбросить» turns it off, and the mobile filter summary counts it.
+
+## «Сценарии» on the pages (AIR-1106)
+
+`public/scenarios.js` (`Scenarios.mount(root, {page, getQuery, apply, isCurrent})`) is the one block of the main page, «Фильмы», «Программа» and «Люди»: list, save, rename, update, delete, confirmations and the «current» mark. All views share one read of the document and one `ETag`, so a write on one page is not a conflict on the next; a `412` reads the list again and replays nothing. At the limit the block says that the 30 scenarios are counted over all pages, however few the page lists.
+
+| Page | A scenario holds | Applying it |
+| --- | --- | --- |
+| Main | The main page's address state | Replaces the address state in the current history entry |
+| «Фильмы» | The catalog filters only | Sets every filter; the search text and the order stay |
+| «Люди» | Role, the two switches and «Показы» | Sets every filter; the search text and the order stay |
+| «Программа» | The three filters and the selected channel | Sets controls, address, `localStorage` and the history entry together and starts the view at now. A channel the server does not know keeps the current one, and the block says so; a known channel without a show is selected |
 
 ## Saved filter presets: API and storage contract
 
-A preset is a named, normalized main-page filter query. One document `{schemaVersion:1, presets:[{id,name,schemaVersion:1,query,createdAt,updatedAt}]}` holds at most 30 presets in creation order; `id` is a UUID, `name` is 1 to 80 characters without control characters, `query` is the normalized URL query (at most 4000 characters; unknown keys and values are dropped on write and on read). Implementation: `src/filter-presets.js` (route, validation, normalization), `src/filter-presets-d1.js` (D1 storage). Tests: `tests/filter-presets.mjs` (R2 path), `tests/filter-presets-d1.mjs` (D1 path, import, activation), `tests/filter-preset-ui.mjs`.
+A preset is a named, normalized filter query of one page. One document `{schemaVersion:1, presets:[{id,name,schemaVersion:1,query,createdAt,updatedAt}]}` holds at most 30 presets in creation order; `id` is a UUID, `name` is 1 to 80 characters without control characters, `query` is the normalized URL query (at most 4000 characters; unknown keys and values are dropped on write and on read, but an unknown `page` is invalid). Implementation: `src/filter-presets.js` (route, validation, normalization), `src/filter-presets-d1.js` (D1 storage). Tests: `tests/filter-presets.mjs` (R2 path), `tests/filter-presets-d1.mjs` (D1 path, import, activation), `tests/filter-preset-ui.mjs`. UI: `public/scenarios.js`.
+
+**Page scope (AIR-1106).** The `page` key inside `query` says which page a preset belongs to; the limit of 30 is shared by all pages. The API returns every preset, and each page lists only its own.
+
+| `page` | Kept keys and values |
+| --- | --- |
+| absent (main page) | The main page's URL keys, including `period` `archive`/`soon` (old `future`), `shortlist` `soon` (old `today`) and `rating` `3.5`/`4`/`4.5`/`3`/`low`/`none` |
+| `guide` («Программа») | `watchlist` and `watched` (`yes`/`no`; absent is «Все»), `anticipated=1`, `channel` (one channel id, at most 100 characters, no control characters) |
+| `people` («Люди») | `role` (`actor`/`director`/`both`), `watched=1`, `watchlist=1` and one of `archive=1`, `soon=1`, `programme=1`. The search text `q` and the order are not kept |
+| `films` («Фильмы») | `cwatch`, `canticipated`, `cstarted`, `carchive`, `csoon` (`1`), `cgenre` (a catalog genre), `cyfrom`, `cyto` (1900 to 2099), `cseen` (`yes`/`no`), `crate` (`4`/`3`/`low`/`none`). The search text `q` and the order `csort` are not kept |
+
+Code older than AIR-1137 refuses `page=people` on write and reads a document holding it as unreadable, so a rollback needs those scenarios deleted first.
+
+Code older than AIR-1106 ignores `page`: it drops the keys it does not know on read, and its next preset write stores them that way.
 
 | Method and path | Result |
 | --- | --- |

@@ -486,18 +486,27 @@ function copyDisplay(display){
 // title_conflict keeps the candidates and chooses none. title_missing leaves original on the film and does not copy it into title
 // (the page labels it). unavailable clears the title. A displaced document title stays in aliases so the member remains searchable. unproven leaves the stored document title. Shows, people, plot and every other field stay.
 // AIR-816: optional posterReader(filmIds) returns the Map from readCanonicalPosters. Proven Films reuse the title identity pass (no second claim proof). Unproven leaves the stored poster.
-export async function applySurfaceTitles(env,films,titleReader,posterReader){
+// AIR-1122: optional aliasReader(filmIds) returns Map(filmId -> the owner's title variants); a proven Film gets them in `aliases`, so the page's title search finds it. An unreadable answer adds none.
+export async function applySurfaceTitles(env,films,titleReader,posterReader,aliasReader){
  const list=(Array.isArray(films)?films:[]).filter(film=>film&&typeof film==='object');
  if(!list.length)return list;
  const items=list.map((film,index)=>({key:String(index),id:film.id,tmdbId:film.tmdbId}));
  const titles=await catalogSurfaceTitles(env,items,titleReader);
  const posters=typeof posterReader==='function'?await readSurfacePosters(titles,posterReader):null;
+ const variants=typeof aliasReader==='function'?await readSurfaceAliases(titles,aliasReader):null;
  list.forEach((film,index)=>{
   const slot=titles.get(String(index));
   if(slot)paintSurfaceTitle(film,slot.display||{});
+  const own=variants?.get(slot?.filmId);
+  if(own?.length)film.aliases=[...new Set([...(Array.isArray(film.aliases)?film.aliases:[]),...own])];
   if(posters)paintSurfacePoster(film,slot,posters);
  });
  return list;
+}
+async function readSurfaceAliases(titles,aliasReader){
+ const ids=[...new Set([...titles.values()].map(slot=>slot?.filmId).filter(Boolean))];
+ if(!ids.length)return null;
+ try{return await aliasReader(ids);}catch{return null;}
 }
 async function readSurfacePosters(titles,posterReader){
  const ids=[...new Set([...titles.values()].map(slot=>slot?.filmId).filter(Boolean))];
@@ -1433,10 +1442,8 @@ export const CANONICAL_READER_REGISTRY=[
  {name:'ratingsFilmLabels canonical display title',file:'src/ratings-film-labels.js',class:'freeze',moved:true},
  {name:'metadataSync titles.json, people.json and metadata.json working set (writer)',file:'src/worker.js',class:'freeze',moved:true},
  {name:'epgSync title and people localization (writer of titles.json, people.json)',file:'src/worker.js',class:'freeze',moved:true},
- {name:'admin read titles.json and people.json',file:'src/admin/read.js',class:'freeze',moved:true},
- {name:'admin limbo titles.json and people.json',file:'src/admin/limbo.js',class:'freeze',moved:true},
+ {name:'admin limb titles.json and people.json',file:'src/admin/limbo.js',class:'freeze',moved:true},
  {name:'admin health source list titles.json and people.json',file:'src/admin/health.js',class:'freeze',moved:true},
- {name:'admin Letterboxd archive metadata.json',file:'src/admin/letterboxd-archive.js',class:'freeze',moved:true},
  {name:'footer metadata.json',file:'src/enrichment.js',class:'freeze',moved:true},
  {name:'migration export of the mirrors (group global)',file:'src/enrichment.js',class:'freeze',moved:true},
  {name:'metadata cache mirror object of the D1 metadata cache',file:'src/metadata-cache.js',class:'exception',moved:false},

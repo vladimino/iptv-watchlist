@@ -900,7 +900,7 @@ assert.equal((await idExecute(a2.body.confirmation)).status,200);
 const assignedAgain=(await Authority.routeRead(httpEnv,'epg/discovery-resolution.json')).value[identityItem.key];
 assert.equal(assignedAgain.revokedOwnerAssign,undefined,'only an owner assign of the same id clears the fence');
 assert.equal(assignedAgain.ownerIdentity.requestId,'identity-http-00002');
-// The Limbo detail offers the revoke entry for a proven saved action, and only then (read-only).
+// The Limb detail offers the revoke entry for a proven saved action, and only then (read-only).
 const entryView=await idView();
 assert.deepEqual([entryView.body.revoke.requestId,entryView.body.revoke.available,entryView.body.revoke.reason],['identity-http-00002',true,'eligible']);
 const entryOld=await call('/api/admin/discovery-recovery/revoke-preview?key='+encodeURIComponent(identityItem.key)+'&requestId=identity-http-00001');

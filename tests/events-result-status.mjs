@@ -159,8 +159,10 @@ const table = [
   [{type: 'catalog_enrichment', report: 'transition', transition: 'enrichment_error'}, 'error', 'one enrichment error transition'],
   [{type: 'catalog_enrichment', report: 'transition', transition: 'other'}, null, 'unknown transition confirms nothing'],
   [{type: 'catalog_enrichment', report: 'final', counts: {units: 104, filmSteps: 30, errors: 0, failedStatements: 0}}, 'success', 'known zero counters'],
-  [{type: 'catalog_enrichment', report: 'final', counts: {units: 104, filmSteps: 30, errors: 0, failedStatements: 352}}, 'warning', 'known historical SQL sum'],
-  [{type: 'catalog_enrichment', report: 'final', counts: {units: 1, filmSteps: 1, errors: 1, failedStatements: 0}}, 'warning', 'known historical enrichment errors'],
+  [{type: 'catalog_enrichment', report: 'final', counts: {units: 104, filmSteps: 30, errors: 0, failedStatements: 352}}, 'success', 'retried SQL failures do not warn'],
+  [{type: 'catalog_enrichment', report: 'final', counts: {units: 1, filmSteps: 1, errors: 1, failedStatements: 0}}, 'success', 'retried errors do not warn'],
+  [{type: 'catalog_enrichment', report: 'progress', counts: {units: 0, filmSteps: 1, errors: 1, failedStatements: 0}}, 'error', 'failures and nothing written'],
+  [{type: 'catalog_enrichment', report: 'progress', counts: {units: 5, filmSteps: 1, errors: 0, failedStatements: 0}, stuck: 1}, 'warning', 'an item not written after several retries'],
   [{type: 'catalog_enrichment', report: 'final', stop: 'stopped', counts: {units: null, filmSteps: null, errors: null, failedStatements: null}, observation: {errors: 1}}, null, 'a partial observation is not a total and is not zero'],
   [{type: 'catalog_enrichment', report: 'final', counts: {units: 10, filmSteps: null, errors: 0, failedStatements: 0}}, null, 'null filmSteps is not success'],
   [{type: 'catalog_enrichment', report: 'final', outcome: 'finished', stop: 'handover', counts: {films: 4, errors: 0, failedStatements: 0}}, null, 'report final does not use the legacy films badge'],
@@ -274,6 +276,28 @@ assert.equal(run("eventMatchCount('enrichment')"), 1);
 assert.equal(run("eventMatchCount('all','all')"), 11, 'both axes «all» count everything and need no scan');
 run("eventResultFilterId='all';loadedEvents.clear()");
 
+// The filter buttons take icon and colour from the card and badge tables; «all» stays neutral.
+{
+  const fake = dataset => ({dataset, classes: [], vars: {}, html: '', classList: {}, style: {}});
+  const make = dataset => {const b = fake(dataset); b.classList.add = (...c) => b.classes.push(...c); b.style.setProperty = (k, v) => {b.vars[k] = v;}; b.insertAdjacentHTML = (_, h) => {b.html = h + b.html;}; return b;};
+  const types = run('EVENT_TYPE_FILTERS.map(f => f.id)').map(id => make({eventType: id}));
+  const results = run('EVENT_RESULT_FILTERS.map(f => f.id)').map(id => make({eventResult: id}));
+  ctx.document.querySelectorAll = selector => selector.startsWith('#events-types') ? types : results;
+  run('decorateEventFilters()');
+  ctx.document.querySelectorAll = () => [];
+  for (const b of types.slice(1)) {
+    const [, icon, color] = run(`EVENT_KINDS['${b.dataset.eventType}']`);
+    assert.equal(b.vars['--c'], color);
+    assert.ok(b.html.includes(run(`EVENT_ICONS['${icon}']`)), b.dataset.eventType);
+  }
+  for (const b of results.slice(1)) {
+    assert.ok(b.classes.includes('event-status-' + b.dataset.eventResult));
+    assert.ok(b.html.includes(run(`EVENT_STATUS_BADGES['${b.dataset.eventResult}'].icon`)));
+  }
+  assert.deepEqual([types[0].html, results[0].html, types[0].classes.length + results[0].classes.length], ['', '', 0]);
+  assert.match(css, /\.events-type-options button\[aria-pressed=true\]\{font-weight:700;box-shadow:inset/, 'selection is not colour alone');
+}
+
 // URL: the two parameters are independent and every other parameter stays byte for byte.
 assert.equal(run("eventResultFrom('?result=warning&type=skipped')"), 'warning');
 assert.equal(run("eventTypeFrom('?result=warning&type=skipped')"), 'all', 'AIR-584: the removed type falls back to «Все события», the result stays');
@@ -294,39 +318,57 @@ assert.equal(run("withEventResult('/events?result=error&result=warning','success
   for (const name of ['success', 'warning', 'interrupted', 'error']) {
     const badge = run(`eventStatusBadgeHTML(${JSON.stringify(name === 'success' ? {type: 'epg'} : name === 'warning' ? {type: 'discovery', kind: 'report_failed'} : name === 'interrupted' ? {type: 'discovery', status: 'superseded'} : {type: 'catalog_posters', outcome: 'failed'})})`);
     assert.match(badge, new RegExp(`event-status-${name}`));
-    assert.match(badge, /<span class="event-status-icon" aria-hidden="true">.<\/span>(Успех|Предупреждение|Прервано|Ошибка)<\/span>$/);
+    assert.match(badge, /title="(Успех|Предупреждение|Прервано|Ошибка)"><span class="event-status-icon" aria-hidden="true">.<\/span><span class="event-status-label">\1<\/span><\/span>$/);
     assert.match(css, new RegExp(`\\.event-status-${name}\\{--st:#`));
   }
   assert.equal(run("eventStatusBadgeHTML({type:'future_type'})"), '', 'no result, no badge');
   // One header holds the date and the marker, then the title follows on its own line (owner return of AIR-557).
   const head = run("eventHTML({id:'e1',at:'2026-11-20T10:00:00Z',type:'epg',films:1,archive:1,future:1,broadcasts:1})");
-  assert.match(head, /<li class="activity-event" data-event-id="e1"><div class="event-head"><time datetime="2026-11-20T10:00:00Z">[^<]*<\/time><span class="event-status event-status-success"><span class="event-status-icon" aria-hidden="true">.<\/span>Успех<\/span><\/div><p>Обновлён EPG<\/p>/);
+  assert.match(head, /<li class="activity-event" data-event-id="e1"><span class="event-icon"[^>]*><svg.*?<\/svg><\/span><div class="event-main"><div class="event-head"><span class="event-kind"[^>]*>Программа<\/span><time datetime="2026-11-20T10:00:00Z">[^<]*<\/time><span class="event-status event-status-success" title="Успех"><span class="event-status-icon" aria-hidden="true">.<\/span><span class="event-status-label">Успех<\/span><\/span><\/div><p class="event-title">/);
   const quiet = run("eventHTML({id:'e3',at:'2026-11-20T10:00:00Z',type:'future_type'})");
-  assert.match(quiet, /<div class="event-head"><time[^>]*>[^<]*<\/time><\/div>/);
+  assert.match(quiet, /<time[^>]*>[^<]*<\/time><\/div>/);
   assert.doesNotMatch(quiet, /event-status/);
   // Watchlist with no change shows the success marker on both layouts (one renderer).
   const wl = run("eventHTML({id:'e2',at:'2026-11-20T10:00:00Z',type:'watchlist',total:3,baseline:false,added:[],removed:[]})");
   assert.match(wl, /event-status-success/);
   assert.match(wl, /Состав без изменений/);
-  // Layout CSS: stacked in the compact feed (the approved layout), one row with the marker flush right on /events, wrapping on a narrow screen.
-  assert.match(css, /\.event-head\{display:block\}/);
-  assert.match(css, /html\.events-screen \.event-head\{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;/);
-  assert.match(css, /html\.events-screen \.event-head \.event-status\{margin:0 0 0 auto\}/, 'flush right, also when it wraps');
-  assert.match(css, /html\.events-screen \.event-head time\{margin:0;min-width:0\}/);
+  // Layout CSS (AIR-1108): one wrapping row with the marker flush right, in the compact feed and on /events.
+  assert.match(css, /\.event-head\{display:flex;flex-wrap:wrap;/);
+  assert.match(css, /\.event-head \.event-status\{margin:0 0 0 auto;/, 'flush right, also when it wraps');
+  assert.match(css, /html:not\(\.events-screen\) \.event-status-label\{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset\(50%\)\}/, 'the compact feed shows the icon alone and keeps the word for screen readers');
 }
 // AIR-694: the card of a Ratings event interrupted by a lost lease — new honest shape and the already stored fallback shape — has the interrupted badge, the «Прервано» filter and no fictitious zero counters.
 {
  const card=event=>{ctx.ev=event;return run('eventHTML(ev)');};
  for(const event of [{id:'a',type:'ratings',at:'2026-11-27T21:34:54Z',outcome:'error',reason:'lease_lost'},{id:'b',type:'ratings',at:'2026-11-27T21:34:54Z',outcome:'interrupted',reason:'lease_lost',state:'unknown',cause:'interrupted',interruptedPhase:'diary',diary:null,removal:null}]){
   const html=card(event);
-  assert.match(html,/Проверка рейтингов прервана/);assert.match(html,/event-status-interrupted/);assert.match(html,/Прервано/);assert.doesNotMatch(html,/<dl>|Удалений обработано|проверено/);
+  assert.match(html,/Проверка оценок прервана/);assert.match(html,/event-status-interrupted/);assert.match(html,/Прервано/);assert.doesNotMatch(html,/<dl>|Удалений обработано|проверено/);
   assert.equal(run(`eventMatchesFilters(${JSON.stringify(event)},'ratings','interrupted')`),true);
   assert.equal(run(`eventMatchesFilters(${JSON.stringify(event)},'ratings','error')`),false);
  }
  const err=card({id:'c',type:'ratings',at:'2026-11-27T21:34:54Z',outcome:'error',reason:'network_error'});
- assert.match(err,/event-status-error/);assert.doesNotMatch(err,/Проверка рейтингов прервана/);
+ assert.match(err,/event-status-error/);assert.doesNotMatch(err,/Проверка оценок прервана/);
  const ok=card({id:'d',type:'ratings',at:'2026-11-27T21:34:54Z',state:'finished',diary:{pages:1,rows:3,added:0,updated:0,written:1,unchanged:2,skipped:0,conflicts:0},removal:{pending:0,checked:0,rated:0,resolved:0}});
- assert.match(ok,/Рейтинги обновлены/);assert.match(ok,/Удалений обработано/);
+ assert.match(ok,/Оценки обновлены/);assert.match(ok,/Удалений обработано/);
+ // AIR-1108 (ADR 0297): a new unmatched Diary item is named in the title and warns, alone or beside other changes.
+ const run_=(diary,extra={})=>({id:'u',type:'ratings',at:'2026-11-27T21:34:54Z',state:'finished',diary:{pages:1,rows:3,added:0,updated:0,written:0,unchanged:3,skipped:0,conflicts:0,...diary},removal:{pending:0,checked:0,rated:0,resolved:0},...extra});
+ const title=event=>card(event).match(/<p class="event-title">(.*?)<\/p>/)[1];
+ const rated={details:{added:[{id:'a',title:'A',year:1999,rating:4}]}};
+ for(const [event,expected] of [
+  [run_({unresolved:1,unresolvedNew:1}),'Не сопоставлено: 1 новая запись'],
+  [run_({unresolved:5,unresolvedNew:2}),'Не сопоставлено: 2 новые записи'],
+  [run_({unresolved:5}),'Не сопоставлено: 5 новых записей'],
+  [run_({written:1,unresolved:1,unresolvedNew:1}),'Оценки обновлены · не сопоставлено: 1 новая запись'],
+  [run_({written:1,added:1,unresolved:1,unresolvedNew:1},rated),'Добавлена 1 оценка · не сопоставлено: 1 новая запись'],
+ ]){
+  assert.equal(title(event),expected);assert.match(card(event),/event-card-warning/);assert.match(card(event),/event-status-warning/);
+  assert.equal(run(`eventMatchesFilters(${JSON.stringify(event)},'ratings','warning')`),true);
+ }
+ const known=run_({written:1,unresolved:1,unresolvedNew:0});
+ assert.equal(title(known),'Оценки обновлены');assert.equal(status(known),'success');
+ assert.equal(run(`eventToastDetail(${JSON.stringify(run_({unresolved:1,unresolvedNew:1}))})`),'новых фактов: 0, не сопоставлено: 1');
+ const broken=run_({unresolved:1,unresolvedNew:1},{state:'error',cause:'failed'});
+ assert.equal(title(broken),'Оценки не обновились · не сопоставлено: 1 новая запись');assert.equal(status(broken),'error');
 }
 // AIR-741: the stored Watchlist Sync error is an error in the journal, the toast title and the result filter. Counts stay unknown; no-change is not invented.
 {
@@ -340,13 +382,31 @@ assert.equal(run("withEventResult('/events?result=error&result=warning','success
  const second={...failed,id:'wl-err-2',at:'2026-11-30T15:31:00Z'};
  assert.match(card(second),/event-status-error/);
  const changed=card({id:'wl-ok',type:'watchlist',at:'2026-11-30T09:32:00Z',status:'success',outcome:'committed',total:2,added:[{id:'lb1',title:'<b>A</b>',year:1999}],removed:[{id:'lb2',title:'B',year:2001,rating:4}]});
- assert.match(changed,/Обновлён watchlist · 2 фильма/);assert.match(changed,/event-status-success/);assert.match(changed,/Добавлены фильмы/);assert.match(changed,/Просмотрены/);assert.match(changed,/&lt;b&gt;A&lt;\/b&gt;/);
+ assert.match(changed,/<p class="event-title">Просмотрено 1, добавлено 1</);assert.match(changed,/event-status-success/);assert.match(changed,/Всего в списке 2/);assert.match(changed,/Добавлено · 1/);assert.match(changed,/Просмотрено · 1/);assert.match(changed,/&lt;b&gt;A&lt;\/b&gt;/);
+ // AIR-1108: the headline and the toast name the same parts as the groups, in the same order, non-zero only; a removed film without a rating is only «removed».
+ const three={id:'wl-3',type:'watchlist',at:'2026-11-30T09:32:00Z',total:4,added:[{id:'a',title:'A'}],removed:[{id:'b',title:'B'},{id:'c',title:'C',rating:5},{id:'d',title:'D',rating:3}]};
+ assert.match(card(three),/<p class="event-title">Просмотрено 2, добавлено 1, удалено 1</);
+ assert.equal(run("eventToastDetail("+JSON.stringify(three)+")"),'просмотрено 2, добавлено 1, удалено 1');
+ assert.match(card({...three,added:[],removed:[{id:'b',title:'B'}]}),/<p class="event-title">Удалено 1</);
+ // Lists are capped, the stored totals are not. A cut removed list has no watched / removed split, so only its total is named.
+ const films=(n,extra={})=>Array.from({length:n},(_,i)=>({id:'f'+i,title:'F'+i,...extra}));
+ const big={id:'wl-big',type:'watchlist',at:'2026-11-30T09:32:00Z',status:'success',outcome:'committed',total:900,added:films(100),addedCount:250,removed:[...films(40,{rating:4}),...films(60)],removedCount:150};
+ const bigHTML=card(big);
+ assert.match(bigHTML,/<p class="event-title">Добавлено 250, убрано из списка 150</);assert.equal(run('eventToastDetail('+JSON.stringify(big)+')'),'добавлено 250, убрано из списка 150');
+ assert.match(bigHTML,/Добавлено · 250<\/p>/);assert.match(bigHTML,/Просмотрено · показано 40<\/p>/);assert.match(bigHTML,/Удалено · показано 60<\/p>/);
+ assert.match(bigHTML,/из добавленных показано 100 из 250/);assert.match(bigHTML,/из убранных показано 100 из 150; сколько из остальных просмотрено, неизвестно/);
+ // A list emptied by the resume carry is still news, never «Состав без изменений».
+ for(const outcome of ['committed','no_change']){
+  const empty={...big,outcome,status:outcome==='no_change'?'noop':'success',added:[],removed:[]},html=card(empty);
+  assert.match(html,/<p class="event-title">Добавлено 250, убрано из списка 150</);assert.match(html,/показано 0 из 250/);assert.doesNotMatch(html,/Состав без изменений/);
+ }
+ assert.doesNotMatch(card({...big,added:films(1),addedCount:1,removed:films(1),removedCount:1}),/Список неполный|показано/);
  const quiet=card({id:'wl-same',type:'watchlist',at:'2026-11-30T09:32:00Z',status:'noop',outcome:'no_change',total:0,added:[],removed:[]});
- assert.match(quiet,/Обновлён watchlist · 0 фильмов/);assert.match(quiet,/Состав без изменений/);
+ assert.match(quiet,/Всего в списке 0/);assert.match(quiet,/Состав без изменений/);
  const unknownTotal=card({id:'wl-n',type:'watchlist',at:'2026-11-30T09:32:00Z',status:'success',outcome:'committed',total:null,added:[{id:'a',title:'A'}],removed:[]});
- assert.match(unknownTotal,/число фильмов неизвестно/);assert.doesNotMatch(unknownTotal,/null|Состав без изменений/);
+ assert.match(unknownTotal,/Всего в списке: неизвестно/);assert.doesNotMatch(unknownTotal,/null|Состав без изменений/);
  const legacy=card({id:'wl-old',type:'watchlist',at:'2026-11-20T10:00:00Z',total:3,baseline:false,added:[],removed:[]});
- assert.match(legacy,/Обновлён watchlist · 3 фильма/);assert.match(legacy,/Состав без изменений/);assert.match(legacy,/event-status-success/);
+ assert.match(legacy,/Всего в списке 3/);assert.match(legacy,/Состав без изменений/);assert.match(legacy,/event-status-success/);
  const raw=card({id:'wl-raw',type:'watchlist',at:'2026-11-30T09:32:00Z',status:'error',outcome:'error',reason:'<script>alert(1)</script>',total:null,added:[],removed:[]});
  assert.match(raw,/Причина не из известного списка/);assert.doesNotMatch(raw,/script|alert/);
  const stopped=card({id:'wl-stop',type:'watchlist',at:'2026-11-30T09:32:00Z',status:'error',outcome:'interrupted',reason:'step_cap',total:null,added:[],removed:[]});
@@ -364,4 +424,39 @@ assert.equal(run("withEventResult('/events?result=error&result=warning','success
  const nulled=card({id:'wl-null',type:'watchlist',at:'2026-11-30T09:32:00Z',outcome:null,status:null,added:[],removed:[]});
  assert.doesNotMatch(nulled,/event-status-success|Состав без изменений/);
 }
+// AIR-1108: one card for every event; the EPG horizon comes from the report's shows and is omitted when the stored event has none.
+{
+ const worker=fs.readFileSync('src/worker.js','utf8');
+ const horizon=vm.runInNewContext('('+worker.match(/^function epgHorizonFields\(report\)\{[\s\S]*?^\}/m)[0]+')',{Date,Number,Math,Infinity});
+ const at=s=>Date.parse(s);
+ const fields=horizon({films:[{shows:[{start:at('2026-12-23T20:00:00Z'),end:at('2026-12-23T22:00:00Z')}]},{shows:[{start:at('2026-12-21T10:00:00Z')},{start:at('2026-12-31T18:00:00Z'),end:at('2026-12-31T20:00:00Z')}]}]});
+ assert.equal(fields.programmeFrom,'2026-12-21T10:00:00.000Z');assert.equal(fields.programmeTo,'2026-12-31T20:00:00.000Z');
+ assert.equal(Object.keys(horizon({films:[{shows:[]},{}]})).length,0,'no shows, no horizon');
+ const feed=horizon({stats:{epgStart:at('2026-12-18T00:00:00Z'),epgEnd:at('2027-01-03T12:00:00Z')},films:[{shows:[{start:at('2026-12-23T20:00:00Z')}]}]});
+ assert.equal(feed.programmeFrom+' '+feed.programmeTo,'2026-12-18T00:00:00.000Z 2027-01-03T12:00:00.000Z','the whole feed wins over the matched films');
+ assert.equal(horizon({stats:{epgStart:null,epgEnd:null},films:[{shows:[{start:at('2026-12-23T20:00:00Z')}]}]}).programmeFrom,'2026-12-23T20:00:00.000Z');
+ const found=card=>{ctx.ev={id:'d',type:'discovery',kind:'hour',at:'2026-12-20T10:00:00Z',checked:5,added:2,remaining:3,...card};return run('eventHTML(ev)');};
+ for(const status of ['running','failed','waiting','interrupted','idle'])assert.match(found({status}),/<p class="event-title">Найдено 2 новых фильма<\/p>/,'finds are the headline: '+status);
+ assert.match(found({status:'failed'}),/<p class="event-title">[^<]*<\/p><p class="event-line">Discovery остановлен после повторных ошибок<\/p><p class="event-line">Разобрано 5 наблюдений, в очереди 3<\/p>/);
+ const producer=over=>{ctx.ev={id:'c',type:'canonical_producer',at:'2026-12-20T10:00:00Z',chain:{},...over};return run('eventHTML(ev)');};
+ assert.match(producer({outcome:'passed',passNo:2,applied:1}),/Счётчики включают более ранние проходы этого поколения/);
+ assert.doesNotMatch(producer({outcome:'passed',passNo:1,applied:1}),/более ранние проходы/);
+ assert.match(producer({outcome:'superseded'}),/работу продолжит цепочка новой программы/);
+ assert.match(producer({outcome:'repaired',coverageOpen:2}),/не означает, что весь каталог актуален/);
+ assert.match(producer({outcome:'stopped',recovery:'eligible'}),/будет отдельное событие; программа, вытесненная новой публикацией, не повторяется и отдельного события не получает/);
+ const card=event=>{ctx.ev=event;return run('eventHTML(ev)');};
+ const epg={id:'h',type:'epg',at:'2026-12-20T10:00:00Z',films:21,archive:2,future:3,broadcasts:40};
+ const html=card({...epg,...fields});
+ assert.match(html,/<p class="event-title">21 фильм из watchlist в программе<\/p><p class="event-line">Программа с 21 по 31 декабря<\/p><p class="event-line">2 в архиве · 3 в ближайшие сутки<\/p>/);
+ for(const bad of [{},{programmeFrom:'x',programmeTo:fields.programmeTo},{programmeFrom:fields.programmeTo,programmeTo:fields.programmeFrom}])assert.doesNotMatch(card({...epg,...bad}),/Программа с|Программа на/,'no invented horizon');
+ assert.match(card({...epg,films:null,archive:'2',future:-1}),/Число фильмов в программе неизвестно[\s\S]*неизвестно в архиве · неизвестно в ближайшие сутки/,'unknown is not zero');
+ const rated=card({id:'r',type:'ratings',at:'2026-12-20T10:00:00Z',state:'finished',details:{updated:[{id:'a',title:'<b>A</b>',year:2000,from:3,rating:4.5},{id:'n',title:'B',year:2001,from:null,rating:4}]}});
+ assert.match(rated,/3 → 4,5 ★/);assert.doesNotMatch(rated,/<b>|→ 4 ★/,'escaped, and no invented old rating');
+}
 console.log('events-result-status: ok');
+// AIR-1108: the channel-policy paragraphs inside the EPG «Подробности» are event notes.
+{
+ ctx.ev={id:'cp',type:'epg',at:'2026-12-20T10:00:00Z',films:1,archive:0,future:0,broadcasts:1,channels:{total:2},policy:{mode:'degraded'},warning:{code:'channel_policy_degraded'}};
+ const html=run('eventHTML(ev)');
+ assert.match(html,/<p class="event-note">Внимание: политика каналов не применена/);assert.match(html,/<p class="event-note">Политика каналов: не применена/);assert.doesNotMatch(html,/<p>/);
+}

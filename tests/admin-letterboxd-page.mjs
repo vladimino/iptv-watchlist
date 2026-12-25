@@ -124,7 +124,8 @@ const setJob = text => assert.equal(sqliteSync(['-bail', file], {input: text + '
 setJob("UPDATE letterboxd_import_job SET state='paused',paused_reason='forbidden',resume_after='2027-01-01T00:00:00.000Z',phase='admit',new_films_total=5,new_films_done=2");
 await p.run('importRefresh()');
 assert.match(p.node('#import-job').innerHTML, /Пауза, продолжим сами\./);
-assert.match(p.node('#import-job').innerHTML, /<dt>Новые фильмы<\/dt><dd>2 из 5<\/dd>/);
+assert.match(p.node('#import-job').innerHTML, /<dt>Проверяем фильмы<\/dt><dd>2 из 5<\/dd>/);
+assert.match(p.node('#import-job').innerHTML, /aria-valuenow="43"><span style="width:43%">/);
 assert.doesNotMatch(p.node('#import-job').innerHTML, /forbidden|admit/, 'no code reaches the screen');
 {
   const lost = open(async () => {throw new Error('offline');}); await lost.settle();
@@ -154,6 +155,14 @@ setJob("UPDATE letterboxd_import_job SET state='failed',failure_code='restarts_e
   assert.equal(failed.node('#import-pick').hidden, false);
   assert.equal(failed.node('#import-error').textContent, 'Импорт прервался и не закончился. Загрузи тот же архив ещё раз.');
 }
+
+// ---- the bar: 5% for the ratings, the rest by films checked, never backwards ----
+const {importProgressHtml} = vm.runInNewContext(view + ';({importProgressHtml})', {Intl, Date});
+const bar = (phase, filmsDone, checked, checks, filmsTotal = 1000) => Number(importProgressHtml({state: 'running', phase, filmsTotal, filmsDone, newFilms: {total: checks, done: checked}}).match(/aria-valuenow="(\d+)"/)[1]);
+const run = [bar('identify', 0, 0, 0), bar('write', 0, 0, 238), bar('write', 381, 0, 238), bar('write', 762, 0, 238), bar('admit', 762, 0, 238), bar('admit', 801, 39, 238), bar('admit', 881, 119, 238), bar('admit', 1000, 238, 238), bar('done', 1000, 238, 238)];
+assert.deepEqual(run, [0, 0, 2, 5, 5, 20, 52, 100, 100]);
+assert.deepEqual([bar('write', 0, 0, 0), bar('write', 500, 0, 0), bar('write', 1000, 0, 0)], [0, 2, 100], 'nothing to check');
+assert.equal(bar('write', 0, 0, 238, 238), 5, 'no known film');
 
 // ---- every code the route can answer has its own words or the retry sentence, and no code is shown ----
 const texts = vm.runInNewContext(view + ';({importErrorText,IMPORT_ERROR_TEXT,IMPORT_RETRY_TEXT})', {Intl, Date});

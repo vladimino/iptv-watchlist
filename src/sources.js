@@ -12,12 +12,44 @@ const attr=(tag,key)=>decode(tag.match(new RegExp('\\b'+key+'=(?:"([^"\\n]*)"|\x
 const field=(xml,tag)=>plain(xml.match(new RegExp('<'+tag+'(?:\\s[^>]*)?>([\\s\\S]*?)</'+tag+'>'))?.[1]||'');
 const extractYear=title=>Number(title.match(/\((19\d{2}|20\d{2})\)\s*$/)?.[1])||null;
 const cleanTitle=title=>title.replace(/\s*\((?:19|20)\d{2}\)\s*$/,'').trim();
+// EPG titles often carry the year and the genre glued to the name ("Горничная 2025 Триллер", "1966_Кавказская пленница_Комедия",
+// "Аманат 2022 WEB-DL 1080p (1)"). Such a tail is removed only when a year is followed (or, in the underscore form, framed) by words
+// that are ALL in this list and at least one of them is a genre or a release tag, so a title that merely ends in a number or contains
+// a genre word is left alone. The raw title is never changed where it is stored (`rawTitles`, `epgTitle`).
+const EPG_TAIL_ANCHOR=new Set(('анимация аниме аудиокниги биография боевик вестерн военный детектив документальный драма драмикомедия киноповесть комедия '+
+ 'мелодрама мистика м-ф мультфильм мюзикл приключения семейный сказка спортивный триллер трагикомедия ужасы фантастика фильм-катастрофа фэнтези '+
+ 'х/ф (т) web-dl 1080p 720p').split(' '));
+const EPG_TAIL_FILLER=new Set(('австралия военная драматическая индонезия исторический казахстан комедийная комедийный криминальная криминальный '+
+ 'лирическая музыкальная музыкальный психологическая режиссерская версия романтическая рус семейная спортивная турция фантастическая фантастический '+
+ 'фэнтезийная фэнтезийный экзистенциальная 18+ (1)').split(' '));
+function isEpgTail(tail){
+ const words=String(tail).toLowerCase().replace(/ё/g,'е').split(/[\s,]+/u).filter(Boolean);
+ return words.some(word=>EPG_TAIL_ANCHOR.has(word))&&words.every(word=>EPG_TAIL_ANCHOR.has(word)||EPG_TAIL_FILLER.has(word));
+}
+// A later number is part of a name ("Бегущий по лезвию 2049"), never an EPG year.
+const EPG_YEAR_LIMIT=2035;
+// {title,year} of a title with a glued tail, or null. `name` must keep two normalized characters, as for the plain year suffix.
+function gluedEpgTail(title){
+ const framed=/^((?:19|20)\d{2})_(.+)_([^_]+)$/u.exec(title);
+ let name=null,year=null;
+ if(framed&&isEpgTail(framed[3])){name=framed[2].replace(/_/g,' ');year=Number(framed[1]);}
+ else for(const match of title.matchAll(/(?<=[\s"»])((?:19|20)\d{2})(?=[\s(])/gu)){
+  if(isEpgTail(title.slice(match.index+4))){name=title.slice(0,match.index);year=Number(match[1]);break;}
+ }
+ if(name===null||year>EPG_YEAR_LIMIT)return null;
+ name=name.trim().replace(/^"(.*)"$/u,'$1').replace(/[\s:.,;!?–—-]+$/u,'').trim();
+ return norm(name).length>=2?{title:name,year}:null;
+}
 function epgTitleParts(raw){
  let title=plain(raw).replace(/^\s*(?:х\s*[.\/-]?\s*ф|к\s*[.\/-]?\s*ф|художественный\s+фильм|кинофильм|телефильм)\s*[:.\-–—]?\s*/iu,'').trim();
+ const glued=gluedEpgTail(title);
+ if(glued)return {title:glued.title,year:glued.year,normalizedTitle:norm(glued.title)};
  const match=title.match(/(?:\s*\(((?:19|20)\d{2})\)|\s+((?:19|20)\d{2}))[.!?]?\s*$/u);
- let year=null;if(match){const base=title.slice(0,match.index).replace(/[\s:.,;!?–—-]+$/u,'').trim();if(norm(base).length>=2){title=base;year=Number(match[1]||match[2]);}}
+ let year=null;if(match&&Number(match[1]||match[2])<=EPG_YEAR_LIMIT){const base=title.slice(0,match.index).replace(/[\s:.,;!?–—-]+$/u,'').trim();if(norm(base).length>=2){title=base;year=Number(match[1]||match[2]);}}
  return {title:title||plain(raw),year,normalizedTitle:norm(title||raw)};
 }
+// The name a matched Film is shown under: the slot title without its year, or without a glued year-and-genre tail.
+const epgShownTitle=title=>gluedEpgTail(title)?.title??cleanTitle(title);
 // Screening only removes high-confidence serialized forms. A bare "Episode 3", "Season 2" or "Show ..."
 // can be part of a feature title (Star Wars: Episode 3, Open Season 2, Show Me the Picture), so it stays a candidate.
 const NONFILM_EPISODE_CODE=/(?<![\p{L}\p{N}])s\d{1,2}\s*[.,]?\s*e(?:p\.?\s*)?\d{1,3}(?![\p{L}\p{N}])/iu;
@@ -53,10 +85,29 @@ function xmltvCategories(programmeXml){
  }
  return [...new Set(out)].slice(0,8);
 }
-// A reliably matched watchlist/catalog identity or a verified decision outranks title screening.
+// ADR 0301 (owner decision 2026-12-25): series and show titles are not films. This rule runs only at the film-search stage
+// (`screenedNonfilmReason`), never in `scanEPG`, so the observation stays in the ledger with a stored reason and the owner can
+// restore it. The only exception is a film aired in at most two parts whose title or observation carries a year.
+const SERIES_SEASON=/(?<![\p{L}\p{N}])\d{1,2}\s*(?:-\s*)?(?:(?:й|ый|ий|ой)\s+)?сезон(?![\p{L}])/iu;
+const SERIES_PART=/(?<![\p{L}\p{N}])(?:(\d{1,4})(?:\s*[-‑]?\s*(?:я|ая))?\s*(?:[-–—]|и)\s*)?(\d{1,4})(?:\s*[-‑]?\s*(?:я|ая))?[\s\-‑]*(?:сери(?:я|и|й)|сері(?:я|ї)|с\.)(?![\p{L}])/iu;
+const SERIES_HASH=/#\s*(\d+)/u;
+// Maintained list of show titles that carry no structural marker. Extend it only on an owner decision.
+const SHOW_TITLES=[/(?<![\p{L}])уральские\s+пельмени(?![\p{L}])/iu,/^[«"\s]*кстати\s*#/iu,/^[«"\s]*я\s+себя\s+знаю\s*(?:!|$)/iu];
+function seriesNonfilmReason(candidate){
+ const value=String(candidate?.title||'');
+ if(SHOW_TITLES.some(pattern=>pattern.test(value)))return 'show_list';
+ if(SERIES_SEASON.test(value))return 'season_label';
+ const part=SERIES_PART.exec(value),hash=SERIES_HASH.exec(value);
+ if(!part&&!hash)return null;
+ const top=Math.max(Number(part?.[1]||0),Number(part?.[2]||0),Number(hash?.[1]||0));
+ const year=!!candidate?.year||[value,...(candidate?.rawTitles||[])].some(title=>/(?<![\p{N}])(?:19|20)\d{2}(?![\p{N}])/u.test(String(title)));
+ if(year&&top<=2)return null;
+ return part?'series_part':'hash_number';
+}
+// A reliably matched watchlist/catalog identity, a verified decision or the owner's «Это фильм» outranks title screening.
 function screenedNonfilmReason(candidate,decision){
- if(decision?.status==='verified'||candidate?.confirmedTmdbId)return null;
- return nonFilmEPGReason(candidate?.title);
+ if(decision?.status==='verified'||candidate?.confirmedTmdbId||decision?.ownerIsFilm)return null;
+ return nonFilmEPGReason(candidate?.title)||seriesNonfilmReason(candidate);
 }
 // Serial-episode screen of the EPG scan only (not of the discovery cheap pass, so no stored decision depends on it). It adds four forms that carry
 // a structure a feature title does not, each with the guard that the audit measured; it never reads the description or a duration to PERMIT a
@@ -322,7 +373,8 @@ function canonicalizeDiscoveryLedger(source,decisions){
  for(const item of items){const keys=groups.get(item.key),states=keys.map(key=>decisions?.[key]).filter(Boolean),verified=states.filter(s=>s.status==='verified'),ids=new Set(verified.map(s=>s.tmdbId));
   if(ids.size>1)throw new Error('Conflicting verified TMDB identities for '+item.key);
   if(verified.length){next[item.key]=verified[0];carriedVerified++;continue;}
-  const reason=screenedNonfilmReason(item);if(reason){next[item.key]={status:'excluded_nonfilm',reason,checkedAt:states[0]?.checkedAt||new Date().toISOString()};continue;}
+  const restored=states.find(s=>s.ownerIsFilm);if(restored){next[item.key]=restored;retried++;continue;}
+  const reason=screenedNonfilmReason(item);if(reason){next[item.key]={...ownerMarkerCarry(states[0]),status:'excluded_nonfilm',reason,checkedAt:states[0]?.checkedAt||new Date().toISOString()};continue;}
   if(states.length)retried++;
  }
  return {items,decisions:next,duplicatesRemoved:(source.items||[]).length-items.length,carriedVerified,retried};
@@ -469,7 +521,7 @@ async function scanEPG(stream,watchlist,now,options={}){
  // A single reliable watchlist/catalog match is a known Film and is never screened out by its title.
  if(startAt<now+EPG_HOT_FUTURE_MS&&duration>=55&&duration<=300)rawDiscovery.add(key+'|'+(titleYear||''));const screenReason=valid.length!==1?nonFilmEPGReason(title,xml):null,serialReason=valid.length!==1&&!screenReason&&!candidates.length?serialEpisodeReason(title,serialGuard):null;if(screenReason||serialReason){if(duration>=55&&duration<=300){filteredNonMovies.add(key+'|'+(titleYear||''));if(serialReason){if(!serialFiltered.has(serialReason))serialFiltered.set(serialReason,new Set());serialFiltered.get(serialReason).add(key+'|'+(titleYear||''));}}continue;}
  if(valid.length!==1||valid[0]?.catalogOnly){if(candidates.length){if(decision.reason==='identity_collision')identityCollision++;uncertain.set(`${channelId}:${startAt}`,{title,channel,start:startAt,reason:decision.reason||(valid.length>1?'ambiguous':'insufficient_year_or_duration')});}if(duration>=55&&duration<=300&&key&&key.length>=3&&key.length<=160){const discoveryKey=key+'|'+(titleYear||''),previous=discovery.get(discoveryKey),description=field(xml,'desc'),categories=xmltvCategories(xml);if(claimSlot(channelId,startAt,'o:'+discoveryKey,title,channel)!=='new')continue;const dashStem=candidates.length?null:serialDashStem(title);if(dashStem)dashInfo.set(discoveryKey,{stem:dashStem,maxMinutes:Math.max(dashInfo.get(discoveryKey)?.maxMinutes??0,duration)});const shown={channelId,channel,start:startAt,end:endAt,epgTitle:title};showMeta.set(shown,{title:parts.title,description:description&&description!=='Нет описания'?description.slice(0,700):null,confirmedTmdbId:valid.length===1&&valid[0].catalogOnly?String(valid[0].tmdbId):null,categories});if(previous){previous.shows.push(shown);previous.airings++;previous.lastAiring=Math.max(previous.lastAiring,startAt);if(!previous.description&&description&&description!=='Нет описания')previous.description=description.slice(0,700);if(title!==previous.title&&!previous.rawTitles.includes(title)&&previous.rawTitles.length<8)previous.rawTitles.push(title);if(categories.length)previous.categories=[...new Set([...(previous.categories||[]),...categories])].slice(0,8);}else discovery.set(discoveryKey,{key:discoveryKey,confirmedTmdbId:valid.length===1&&valid[0].catalogOnly?String(valid[0].tmdbId):null,title:parts.title,rawTitles:[title],normalizedTitle:key,year:titleYear,duration:Math.round(duration),description:description&&description!=='Нет описания'?description.slice(0,700):null,categories,firstAiring:startAt,lastAiring:startAt,airings:1,shows:[shown]});}continue;}
- const f=valid[0];if(claimSlot(channelId,startAt,'f:'+f.id,title,channel)!=='new')continue;if(!matched.has(f.id))matched.set(f.id,{...f,title:/[а-яё]/i.test(title)?cleanTitle(title):f.original,shows:[]});if(!/[а-яё]/i.test(matched.get(f.id).title)&&/[а-яё]/i.test(title))matched.get(f.id).title=cleanTitle(title);const hint=showMatchBasis(titleYear,{key,title:parts.title,normalizedTitle:key,year:titleYear,duration:Math.round(duration),durations:[Math.round(duration)]},candidates.filter(film=>film?.tmdbId).map(film=>({tmdbId:film.tmdbId,title:film.title,original:film.original,aliases:film.aliases,year:film.year,runtime:film.runtime,trusted:film.canonicalIdentity==='tmdb:'+film.tmdbId})));matched.get(f.id).shows.push({channelId,channel,start:startAt,end:endAt,epgTitle:title,basis:hint.basis,matchReason:hint.hint?hint.reason:null});
+ const f=valid[0];if(claimSlot(channelId,startAt,'f:'+f.id,title,channel)!=='new')continue;if(!matched.has(f.id))matched.set(f.id,{...f,title:/[а-яё]/i.test(title)?epgShownTitle(title):f.original,shows:[]});if(!/[а-яё]/i.test(matched.get(f.id).title)&&/[а-яё]/i.test(title))matched.get(f.id).title=epgShownTitle(title);const hint=showMatchBasis(titleYear,{key,title:parts.title,normalizedTitle:key,year:titleYear,duration:Math.round(duration),durations:[Math.round(duration)]},candidates.filter(film=>film?.tmdbId).map(film=>({tmdbId:film.tmdbId,title:film.title,original:film.original,aliases:film.aliases,year:film.year,runtime:film.runtime,trusted:film.canonicalIdentity==='tmdb:'+film.tmdbId})));matched.get(f.id).shows.push({channelId,channel,start:startAt,end:endAt,epgTitle:title,basis:hint.basis,matchReason:hint.hint?hint.reason:null});
  }
  }
  }finally{reader.releaseLock();}

@@ -1235,6 +1235,15 @@ WHERE o.source_key='active' AND o.residence='active'
  AND json_extract(d.payload_json,'$.deferReason')='wall_budget'`;
 export const WAITING_RETRY_SQL='SELECT COUNT(*) AS n, MIN(d.retry_at) AS next_retry '+WAITING_RETRY_FROM;
 export const TOUCH_PAGE_SQL='SELECT o.observation_key, o.payload_json, d.payload_json AS decision_json '+TOUCH_FROM+' AND o.observation_key>? ORDER BY o.observation_key LIMIT ?';
+// ADR 0301: unresolved active rows whose title may match the series rule, whatever their retry or window state. SQL only narrows
+// (LIKE folds ASCII alone, so `normalized_title` carries the Cyrillic words); `screenedNonfilmReason` in JavaScript decides.
+export const SCREEN_PAGE_SQL=`SELECT o.observation_key, o.payload_json, d.payload_json AS decision_json FROM discovery_observation o
+LEFT JOIN discovery_decision d ON d.observation_key=o.observation_key
+WHERE o.source_key='active' AND o.residence='active' AND o.observation_key>?
+ AND IFNULL(d.status,'') NOT IN ('verified','excluded_nonfilm')
+ AND (o.normalized_title LIKE '%сери%' OR o.normalized_title LIKE '%сері%' OR o.normalized_title LIKE '%сезон%' OR o.title LIKE '%с.%' OR o.title LIKE '%С.%' OR o.title LIKE '%#%'
+  OR o.normalized_title LIKE '%уральские пельмени%' OR o.normalized_title LIKE '%я себя знаю%')
+ORDER BY o.observation_key LIMIT ?`;
 export const SELECT_PAGE=80;
 export const SELECT_QUERIES=6;
 
@@ -1308,7 +1317,17 @@ export async function selectActionableObservations(env,options={}){
  }
  const closed=await readAuthority(env);
  if(!closed.ready||closed.generation!==opened.generation||closed.programmeRunId!==opened.programmeRunId||closed.transfer==='loading')throw failed('discovery_fence');
- return {programmeRunId:opened.programmeRunId,items,touches,after:cursor,touchAfter:touchCursor,wrapped,touchWrapped,queries,remaining,waitingRetry,nextRetryAt,complete};
+ const screens=[];let screenAfter=typeof options.screenAfter==='string'?options.screenAfter:'';
+ const screenLimit=Math.max(0,Number.isInteger(options.screenLimit)?options.screenLimit:0);
+ if(screenLimit&&!(options.shouldStop&&options.shouldStop())){
+  if(options.beforeQuery)await options.beforeQuery({query:queries,after:screenAfter,phase:'screen'});
+  const rows=await many(db,SCREEN_PAGE_SQL,[screenAfter,screenLimit]);
+  queries++;
+  for(const row of rows)screens.push({candidate:observationFromRow(row,[]),decision:row.decision_json?decisionFromRow({payload_json:row.decision_json}):null});
+  // A short page ends the lap; the next chunk starts from the first key again.
+  screenAfter=rows.length<screenLimit?'':rows[rows.length-1].observation_key;
+ }
+ return {programmeRunId:opened.programmeRunId,items,touches,screens,screenAfter,after:cursor,touchAfter:touchCursor,wrapped,touchWrapped,queries,remaining,waitingRetry,nextRetryAt,complete};
 }
 
 // AIR-503 (owner decision, 20 Nov 2026; handoff of 21 Nov 2026). The legacy alias revalidation must not depend on the replay page and the touch page of a chunk meeting by
@@ -1652,6 +1671,13 @@ export function keepFirstFailure(secondary,first){
  return secondary;
 }
 export const DECISION_DELTA_CAP=64;
+// The stored decision of one active observation, for the owner's «Это фильм» (ADR 0301). One indexed read.
+export async function readActiveDecision(env,key){
+ assertOpen(await readAuthority(env));
+ const row=await one(database(env),"SELECT o.payload_json, d.payload_json AS decision_json, d.decision_hash FROM discovery_observation o LEFT JOIN discovery_decision d ON d.observation_key=o.observation_key WHERE o.source_key='active' AND o.residence='active' AND o.observation_key=?",[key]);
+ if(!row)return null;
+ return {observation:JSON.parse(row.payload_json),decision:row.decision_json?decisionFromRow({payload_json:row.decision_json}):null,decisionHash:row.decision_hash??null};
+}
 export async function writeDecisionDelta(env,changes,context={}){
  const lease=context.lease||leaseOf(env);
  if(!lease)throw failed('discovery_lease');
@@ -1680,7 +1706,7 @@ export async function writeDecisionDelta(env,changes,context={}){
     fence(gate,lease,live,[key,evidence,evidence,key,...(expected==null?[]:[expected])]),
     [FENCE_SQL,[]],
     ...evidenceRows.before,
-    ['INSERT INTO discovery_decision_history (observation_key, revision, generation, written_at, writer, payload_json) SELECT ?, COALESCE((SELECT MAX(revision)+1 FROM discovery_decision_history WHERE observation_key=?),1), ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM discovery_decision WHERE observation_key=? AND decision_hash=?)',[key,key,generation,at,'resolver_chunk',payload,key,hash]],
+    ['INSERT INTO discovery_decision_history (observation_key, revision, generation, written_at, writer, payload_json) SELECT ?, COALESCE((SELECT MAX(revision)+1 FROM discovery_decision_history WHERE observation_key=?),1), ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM discovery_decision WHERE observation_key=? AND decision_hash=?)',[key,key,generation,at,context.writer||'resolver_chunk',payload,key,hash]],
     ...evidenceRows.after,
     ['INSERT INTO discovery_decision (observation_key, programme_run_id, generation, status, attempts, evidence_key, terminal_reason, retry_at, tmdb_id, media_kind, film_id, decision_hash, payload_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(observation_key) DO UPDATE SET programme_run_id=excluded.programme_run_id, generation=excluded.generation, status=excluded.status, attempts=excluded.attempts, evidence_key=excluded.evidence_key, terminal_reason=excluded.terminal_reason, retry_at=excluded.retry_at, tmdb_id=excluded.tmdb_id, media_kind=excluded.media_kind, film_id=excluded.film_id, decision_hash=excluded.decision_hash, payload_json=excluded.payload_json',[key,gate.programmeRunId,generation,next.status??null,Number.isInteger(next.attempts)?next.attempts:null,evidence,next.terminalReason??null,next.retryAt??null,next.tmdbId==null?null:String(next.tmdbId),next.tmdbId==null?null:kind,next.filmId??null,hash,JSON.stringify(next)]],
     [FENCE_SQL,[]],
@@ -2912,7 +2938,7 @@ export async function readObservationIndex(env,options={}){
   :await many(database(env),`SELECT o.observation_key, o.payload_json, o.evidence_key, d.payload_json AS decision_json, d.decision_hash, d.status, d.terminal_reason FROM discovery_observation o JOIN discovery_decision d ON d.observation_key=o.observation_key WHERE o.source_key='active' AND o.residence='active' AND d.status IS NOT NULL AND d.status<>'excluded_nonfilm' AND ${verified?'d.status=\'verified\'':'d.status<>\'verified\''} ORDER BY CASE WHEN d.terminal_reason IS NOT NULL THEN 0 ELSE 1 END, o.observation_key LIMIT ?`,[limit+1]);
  const capped=!keyed&&rows.length>limit;
  const wanted=keyed?rows:rows.slice(0,limit);
- // The shows of the wanted observations are read by ONE statement that takes the keys as one JSON parameter (D1 binds at most 100 parameters): the owner Limbo reads up to INDEX_CAP
+ // The shows of the wanted observations are read by ONE statement that takes the keys as one JSON parameter (D1 binds at most 100 parameters): the owner Limb reads up to INDEX_CAP
  // records, and a statement each 80 keys was 38 of the statements of one identity work load (AIR-1030, ADR 0273 section 7).
  const showsByKey=new Map();
  if(wanted.length){

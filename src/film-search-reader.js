@@ -379,13 +379,18 @@ async function openAnticipation(ctx){
 // started when a mark names one of its trusted, non-conflicting claims. A mark under a doubted claim names no Film here.
 class StartedUnavailable extends Error{}
 const STARTED_FILMS_SQL="SELECT DISTINCT film_id FROM film_external_id WHERE trusted=1 AND conflicting=0 AND ((scheme='tmdb' AND value IN (SELECT value FROM json_each(?))) OR (scheme='letterboxd' AND value IN (SELECT value FROM json_each(?))))";
+// The canonical Films a list of mark storage ids names; the Person page reads the same statement.
+export function startedFilmsStatement(ids){
+ const tmdb=[],lids=[];
+ for(const id of ids){const m=/^tmdb_([1-9]\d{0,11})$/.exec(id);if(m)tmdb.push(m[1]);else lids.push(id);}
+ return {sql:STARTED_FILMS_SQL,params:[JSON.stringify(tmdb),JSON.stringify(lids)]};
+}
 async function openStarted(ctx){
  let marks;
  try{marks=await ctx.deps.started?.(ctx.env);}catch{throw new StartedUnavailable();}
  if(!marks?.ok)throw new StartedUnavailable();
- const tmdb=[],lids=[];
- for(const id of marks.ids){const m=/^tmdb_([1-9]\d{0,11})$/.exec(id);if(m)tmdb.push(m[1]);else lids.push(id);}
- const rows=marks.ids.length?await read(ctx,STARTED_FILMS_SQL,[JSON.stringify(tmdb),JSON.stringify(lids)],'probeStatements'):[];
+ const statement=startedFilmsStatement(marks.ids);
+ const rows=marks.ids.length?await read(ctx,statement.sql,statement.params,'probeStatements'):[];
  ctx.started=new Set(rows.map(row=>row.film_id));
 }
 
@@ -512,7 +517,7 @@ async function probe(ctx,filmIds,{names=false,sort=false}={}){
  return out;
 }
 
-function genresOf(json){
+export function genresOf(json){
  try{
   const list=JSON.parse(json||'[]');
   return (Array.isArray(list)?list:[]).map(item=>normalizeFilmSearchText(typeof item==='string'?item:item?.name??'')).filter(Boolean);
@@ -520,7 +525,7 @@ function genresOf(json){
 }
 // One genre has several stored names (TMDB ru-RU, the Letterboxd mapping and English); the groups follow PROFILE_GENRE_ALIASES of src/domain/prediction-compatibility.js.
 const GENRE_SYNONYMS=[['история','исторический','history'],['музыка','музыкальный','music'],['телевизионный фильм','телефильм','tv movie']];
-const genreKey=name=>GENRE_SYNONYMS.find(group=>group.includes(name))?.[0]??name;
+export const genreKey=name=>GENRE_SYNONYMS.find(group=>group.includes(name))?.[0]??name;
 const passesAvailability=(filters,state)=>(filters.available==null||(state==='available')===filters.available)&&(filters.soon==null||(state==='soon')===filters.soon);
 function passesFilters(ctx,filmId,probed){
  const filters=ctx.request.filters,{anticipated,started,archive}=ctx;

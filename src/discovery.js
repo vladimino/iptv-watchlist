@@ -100,6 +100,7 @@ function discoveryReady(candidate,decision,now){return resolutionActionability(c
 function ownerMarkerCarry(previous){
  if(!previous||typeof previous!=='object')return {};
  const carried={};
+ if(previous.ownerIsFilm&&typeof previous.ownerIsFilm==='object')carried.ownerIsFilm=previous.ownerIsFilm;
  if(previous.ownerIdentity&&typeof previous.ownerIdentity==='object')carried.ownerIdentity=previous.ownerIdentity;
  if(Array.isArray(previous.rejectedTmdbIds)&&previous.rejectedTmdbIds.length)carried.rejectedTmdbIds=previous.rejectedTmdbIds.slice(0,8);
  // ADR 0178: the fence of a revoked owner assign survives every later decision of this observation. Only an owner assign of the same id removes it.
@@ -108,8 +109,10 @@ function ownerMarkerCarry(previous){
 }
 // ADR 0178 (A1): the fence of a revoked owner assign survives every ordinary transition of its observation, including the
 // screening and alias transitions that rebuild a decision. Only an owner assign of the same id removes it.
+// ADR 0301: the owner's «Это фильм» survives the same transitions.
 function fenceCarry(previous){
- return previous&&previous.revokedOwnerAssign&&typeof previous.revokedOwnerAssign==='object'&&!Array.isArray(previous.revokedOwnerAssign)?{revokedOwnerAssign:previous.revokedOwnerAssign}:{};
+ return {...(previous?.ownerIsFilm&&typeof previous.ownerIsFilm==='object'?{ownerIsFilm:previous.ownerIsFilm}:{}),
+  ...(previous&&previous.revokedOwnerAssign&&typeof previous.revokedOwnerAssign==='object'&&!Array.isArray(previous.revokedOwnerAssign)?{revokedOwnerAssign:previous.revokedOwnerAssign}:{})};
 }
 function ownerRejected(decision,tmdbId){
  if(tmdbId==null||tmdbId==='')return false;
@@ -1048,6 +1051,7 @@ async function resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,sour
  }
  const selectAfter=typeof last?.selectAfter==='string'?last.selectAfter:'';
  const touchAfter=typeof last?.touchAfter==='string'?last.touchAfter:'';
+ const screenAfter=typeof last?.screenAfter==='string'?last.screenAfter:'';
  const sameRun=!!last?.programmeRunId&&last.programmeRunId===source.programmeRunId;
  const replayAfter=sameRun&&typeof last?.replayAfter==='string'?last.replayAfter:'';
  const replayLapAt=sameRun&&typeof last?.replayLapAt==='string'&&Number.isFinite(Date.parse(last.replayLapAt))?last.replayLapAt:null;
@@ -1128,7 +1132,7 @@ async function resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,sour
  const lapNow=nextReplayLapAt&&nextReplayLapAt!==replayLapAt?nextReplayLapAt:null;
  const replayStats=source.programmeRunId?{programmeRunId:source.programmeRunId,epgCompletedAt:completion?.at||null,epgCompletionRecovered:completion?!!completion.recovered:null,clock:completion?'sync_completion_receipt':null,lastHopId:hopId,firstReplayChunkAt:priorStats?.firstReplayChunkAt||(replayRun.skipped?null:startedAt),firstAssignedAt,firstAssignedSinceCompletedMs:firstAssignedAt?(priorStats?.firstAssignedSinceCompletedMs??sinceCompleted(firstAssignedAt)):null,chunks:(priorStats?.chunks||0)+(replayRun.skipped||sameHop?0:1),coverage,coverageMilestones:milestones,lapCompletedAt:lapNow||priorStats?.lapCompletedAt||null,lapCompletedSinceCompletedMs:lapNow?sinceCompleted(lapNow):priorStats?.lapCompletedSinceCompletedMs??null}:null;
  const walkStarted=Date.now();
- const selected=await inPhase('preflight',()=>DiscoveryAuthority.selectActionableObservations(env,{after:selectAfter,touchAfter,now:Date.now(),pageSize:Math.max(limit,DiscoveryAuthority.SELECT_PAGE),touchLimit:PAGED_CHEAP_FILMS,shouldStop:()=>Date.now()>=walkDeadline,beforeQuery:heartbeat}),'select',Math.max(limit,DiscoveryAuthority.SELECT_PAGE));
+ const selected=await inPhase('preflight',()=>DiscoveryAuthority.selectActionableObservations(env,{after:selectAfter,touchAfter,screenAfter,screenLimit:PAGED_CHEAP_DECISIONS,now:Date.now(),pageSize:Math.max(limit,DiscoveryAuthority.SELECT_PAGE),touchLimit:PAGED_CHEAP_FILMS,shouldStop:()=>Date.now()>=walkDeadline,beforeQuery:heartbeat}),'select',Math.max(limit,DiscoveryAuthority.SELECT_PAGE));
  timings.walkMs=Date.now()-walkStarted;timings.pages=selected.queries;timings.concurrency=1;
  const maxPage=selected.items.length;
  const walkComplete=selected.complete===true||selected.items.length>0;
@@ -1143,13 +1147,22 @@ async function resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,sour
   ...[...selected.items,...selected.touches].filter(row=>candidateIsHot(row.candidate,nowSelect)).flatMap(row=>[row.decision?.status==='verified'?row.decision.tmdbId:null,row.candidate.confirmedTmdbId]),
   ...selected.items.flatMap(row=>[...(aliasIndex.get(row.candidate.normalizedTitle)?.keys()||[])]),   // `flatMap` flattens arrays, not iterators
  ].filter(id=>id!=null&&id!=='').map(id=>'tmdb_'+id));
+ // ADR 0301: stuck observations (terminal, backoff or outside the current window) are never selected for TMDB, so a keyset page of
+ // title-matching unresolved rows gets its exclusion here. It only ever stores `excluded_nonfilm`.
+ for(const row of selected.screens||[]){
+  const candidate=row.candidate,stored=row.decision||null,reason=screenedNonfilmReason(candidate,stored);
+  if(!reason||cheap.decisions.has(candidate.key))continue;
+  decisions[candidate.key]=stored;cheap.decisionTotal++;
+  if(cheap.decisions.size<PAGED_CHEAP_DECISIONS)cheap.decisions.set(candidate.key,{previous:stored,next:{...ownerMarkerCarry(stored),status:'excluded_nonfilm',reason,checkedAt:startedAt},kind:'screened'});
+ }
  for(const row of [...selected.items,...selected.touches]){
   const candidate=row.candidate,stored=row.decision||null;
+  if(cheap.decisions.get(candidate.key)?.kind==='screened'){decisions[candidate.key]=cheap.decisions.get(candidate.key).next;continue;}
   decisions[candidate.key]=stored;
   let decision=stored;
   const reason=screenedNonfilmReason(candidate,stored);
   if(reason){
-   if(stored?.status!=='excluded_nonfilm'){decision={...fenceCarry(stored),status:'excluded_nonfilm',reason,checkedAt:startedAt};cheap.decisionTotal++;if(cheap.decisions.size<PAGED_CHEAP_DECISIONS)cheap.decisions.set(candidate.key,{previous:stored??null,next:decision,kind:'screened'});}
+   if(stored?.status!=='excluded_nonfilm'){decision={...ownerMarkerCarry(stored),status:'excluded_nonfilm',reason,checkedAt:startedAt};cheap.decisionTotal++;if(cheap.decisions.size<PAGED_CHEAP_DECISIONS)cheap.decisions.set(candidate.key,{previous:stored??null,next:decision,kind:'screened'});}
   }else{
    if(candidate.confirmedTmdbId&&(!stored||stored.status==='excluded_nonfilm')&&!ownerRejected(stored,candidate.confirmedTmdbId)&&!(ownerPolicyExcludedTmdb(candidate.confirmedTmdbId)&&!films['tmdb_'+candidate.confirmedTmdbId])){
     decision={...fenceCarry(stored),status:'verified',filmId:knownTmdb.get(candidate.confirmedTmdbId)||'tmdb_'+candidate.confirmedTmdbId,tmdbId:candidate.confirmedTmdbId,identitySource:'known_epg_alias',checkedAt:startedAt};
@@ -1203,7 +1216,7 @@ async function resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,sour
  const cheapStarted=Date.now();
  // AIR-523: the batched replay above restores every verified observation with a free slot, so this loop only serves a decision this very chunk made verified.
  const freshlyVerified=new Set();
- if(selected.items.length||selected.touches.length){
+ if(selected.items.length||selected.touches.length||cheap.decisions.size){
   // Decisions first, then the touched Films, in small atomic groups. The clock is checked between groups, so a slow D1
   // stops the cheap pass with what is already written kept and the rest counted in `cheapRemaining`.
   const planned=[...cheap.decisions];
@@ -1547,7 +1560,7 @@ async function resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,sour
  }
  if(!selected.items.length&&remaining===0)nextAfter=selected.after||'';
  const nextTouchAfter=selected.touches.length?selected.touchAfter||touchAfter:touchAfter;
- const summary={schemaVersion:2,assignment,revalidation,stage:error||cheapRemaining>0||lapPending||remaining==null||remaining>0||waitingRetry>0||(legacy.pending&&!error)||receiptResume?'partial':'complete',startedAt,finishedAt:new Date().toISOString(),checked:checked+screenedOut+knownAliases,screenedOut,reused:knownAliases,touched:touchedWritten,added,remaining,cheapRemaining,deferred,waitingRetry,error,retryAt,at:new Date().toISOString(),programmeRunId:source.programmeRunId,hopId,paged:true,maxPage,itemCount:source.itemCount,tmdbCalls,selectAfter:nextAfter,touchAfter:nextTouchAfter,receiptAfter:receiptResume,replayAfter:replayRun.after||'',replayLapAt:nextReplayLapAt,...(bindState?{bindAfter:bindState.after,bindLapAt:bindState.lapAt,...(bindRun?{binding:{pages:bindRun.pages,tuples:bindRun.tuples,attached:bindRun.attached,unattached:bindRun.unattached,oversize:bindRun.oversize,written:bindRun.written,complete:bindRun.complete===true}}:{})}:{}),legacyAfter:nextLegacyAfter,legacyLapAt:nextLegacyLapAt,legacyRevalidation:legacy,legacyPending:!!(legacy.pending&&!error),...(laps?{laps,lapPending}:{}),replayStats,timings};
+ const summary={schemaVersion:2,assignment,revalidation,stage:error||cheapRemaining>0||lapPending||remaining==null||remaining>0||waitingRetry>0||(legacy.pending&&!error)||receiptResume?'partial':'complete',startedAt,finishedAt:new Date().toISOString(),checked:checked+screenedOut+knownAliases,screenedOut,reused:knownAliases,touched:touchedWritten,added,remaining,cheapRemaining,deferred,waitingRetry,error,retryAt,at:new Date().toISOString(),programmeRunId:source.programmeRunId,hopId,paged:true,maxPage,itemCount:source.itemCount,tmdbCalls,selectAfter:nextAfter,touchAfter:nextTouchAfter,screenAfter:selected.screens?selected.screenAfter:screenAfter,receiptAfter:receiptResume,replayAfter:replayRun.after||'',replayLapAt:nextReplayLapAt,...(bindState?{bindAfter:bindState.after,bindLapAt:bindState.lapAt,...(bindRun?{binding:{pages:bindRun.pages,tuples:bindRun.tuples,attached:bindRun.attached,unattached:bindRun.unattached,oversize:bindRun.oversize,written:bindRun.written,complete:bindRun.complete===true}}:{})}:{}),legacyAfter:nextLegacyAfter,legacyLapAt:nextLegacyLapAt,legacyRevalidation:legacy,legacyPending:!!(legacy.pending&&!error),...(laps?{laps,lapPending}:{}),replayStats,timings};
  try{await fence();}catch(e){throw lost(e,'final');}
  // `preCommitMs` is what the stored status carries: the time up to its own write. The status write, the continuation
  // checkpoint and the total through that checkpoint are measured after the writes and reach only the returned
@@ -1632,7 +1645,7 @@ async function resolveDiscoveryChunk(env,report,limit,lease=null,checkpoint=null
  for(const film of [...Object.values(films),...watchlist])indexFilm(film);
  let screenedOut=0,knownAliases=0,touched=0,migrated=0;for(const film of Object.values(films))if(film.tmdbId&&film.canonicalIdentity!=='tmdb:'+film.tmdbId){film.canonicalIdentity='tmdb:'+film.tmdbId;migrated++;}
  // Cheap pass updates availability for known identities even though no new lookup is needed.
- for(const candidate of source.items){const decision=decisions[candidate.key],reason=screenedNonfilmReason(candidate,decision);if(reason){if(decision?.status!=='excluded_nonfilm'){decisions[candidate.key]={...fenceCarry(decision),status:'excluded_nonfilm',reason,checkedAt:startedAt};screenedOut++;}continue;}
+ for(const candidate of source.items){const decision=decisions[candidate.key],reason=screenedNonfilmReason(candidate,decision);if(reason){if(decision?.status!=='excluded_nonfilm'){decisions[candidate.key]={...ownerMarkerCarry(decision),status:'excluded_nonfilm',reason,checkedAt:startedAt};screenedOut++;}continue;}
   if(candidate.confirmedTmdbId&&(!decision||decision.status==='excluded_nonfilm')&&!ownerRejected(decision,candidate.confirmedTmdbId)&&!(ownerPolicyExcludedTmdb(candidate.confirmedTmdbId)&&!films['tmdb_'+candidate.confirmedTmdbId])){decisions[candidate.key]={...fenceCarry(decision),status:'verified',filmId:knownTmdb.get(candidate.confirmedTmdbId)||'tmdb_'+candidate.confirmedTmdbId,tmdbId:candidate.confirmedTmdbId,identitySource:'known_epg_alias',checkedAt:startedAt};knownAliases++;}
   const verified=decisions[candidate.key];if(verified?.status==='verified'){const key='tmdb_'+verified.tmdbId,film=films[key];if(film&&candidateIsHot(candidate)){films[key]=touchCanonicalFilm(film,candidate,source.programmeRunId,writeAvailability,independentTitleEvidence(verified));indexFilm(films[key]);touched++;}}
  }

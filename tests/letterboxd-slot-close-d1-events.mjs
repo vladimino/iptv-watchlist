@@ -261,6 +261,7 @@ let legacyPayloads;
   const w=world(),e=contract(input);
   await close(w.env,await slotOf(w.env),{d1Events:port,ratings:{outcome:'finished',at:e.at,event:e}});
   const stored=await Store.readEvent(w.env,EVENT_IDS[0]);
+  if(name==='empty'){assert.equal(stored,null,'AIR-1108: a clean run with no change is not news');assert.equal(count(w.file,'letterboxd_slot_event',"status='delivered'"),2,'the carrier is born delivered');continue;}
   assert.equal(stored.refs.length,0,name+': no references');
   assert.equal('details' in JSON.parse(stored.row.details),'details' in e,name+': the presence of `details` is the contract\'s own');
  }
@@ -296,3 +297,37 @@ let legacyPayloads;
  assert.equal(await code(Store.planEventInsert(old.env,{id:'x-1',type:'watchlist',occurredAt:'2026-12-05T10:00:00Z',details:{},refs:[],sources:[]})),'event_record_schema_absent');
 }
 console.log('letterboxd slot close D1 events: ok');
+
+// ---- AIR-1108: a phase that succeeded and changed nothing writes no Event, on both routes; its carrier is born delivered and nothing is owed ----------------------
+{
+ const quietRatings=()=>{const r=RATINGS();delete r.event.details;return r;};
+ const quietWatchlist=()=>WATCHLIST({outcome:'no_change',added:[],removed:[],addedCount:0,removedCount:0});
+ for(const d1 of [true,false]){
+  const {file,env}=world({d1});
+  const result=await close(env,await slotOf(env),{...(d1?{d1Events:port}:{}),ratings:quietRatings(),watchlist:quietWatchlist()});
+  assert.equal(result.closed,true);assert.equal(result.slot.status,'finished');assert.equal(result.slot.ratings.outcome,'finished');assert.equal(result.slot.watchlist.outcome,'no_change');
+  assert.equal(count(file,'letterboxd_slot_event',"status='delivered'"),2,'both carriers, born delivered');assert.equal(count(file,'letterboxd_slot_event',"status='pending'"),0,'nothing owed');
+  assert.equal(count(file,'event_record'),0);
+  if(!d1)switchEventsToD1(file);
+  assert.deepEqual(await Sync.deliverEvents(env,{now:NOW}),{delivered:0,failed:0,pending:0},'never retried');
+  // a replay of the closed slot changes nothing
+  assert.equal((await close(env,result.slot,{...(d1?{d1Events:port}:{}),ratings:quietRatings(),watchlist:quietWatchlist()}).catch(()=>({closed:false}))).closed,false);
+  assert.equal(count(file,'event_record'),0);
+ }
+ // Anything that is not a clean no-change stays news, per part
+ for(const [name,over,expected] of [
+  ['a failed reconciliation',{reconciliation:'error'},[EVENT_IDS[0]]],
+  ['a slot failure',{failureCode:'config_invalid'},EVENT_IDS],
+  ['a warning watchlist',{watchlist:WATCHLIST({outcome:'incomplete',added:[],removed:[],addedCount:0,removedCount:0})},[EVENT_IDS[1]]],
+  ['a first baseline',{watchlist:WATCHLIST({baseline:true,added:[],removed:[],addedCount:0,removedCount:0})},[EVENT_IDS[1]]],
+  ['a rated removal',{ratings:(()=>{const r=quietRatings();r.event.removal={...r.event.removal,rated:1};return r;})()},[EVENT_IDS[0]]],
+ ['a new unmatched item',{ratings:(()=>{const r=quietRatings();r.event.diary={...r.event.diary,unresolved:1,unresolvedNew:1};return r;})()},[EVENT_IDS[0]]],
+  ['an unmatched item already announced',{ratings:(()=>{const r=quietRatings();r.event.diary={...r.event.diary,unresolved:1,unresolvedNew:0};return r;})()},[]],
+  ['an unmatched count with no comparison',{ratings:(()=>{const r=quietRatings();r.event.diary={...r.event.diary,unresolved:1};return r;})()},[EVENT_IDS[0]]],
+  ['a feed gap',{ratings:(()=>{const r=quietRatings();r.event.feed_gap={lastStoredDate:'2026-11-01'};return r;})()},[EVENT_IDS[0]]],
+ ]){
+  const {file,env}=world();
+  await close(env,await slotOf(env),{d1Events:port,ratings:quietRatings(),watchlist:quietWatchlist(),...over});
+  assert.deepEqual(sql(file,'SELECT id FROM event_record ORDER BY id').map(row=>row.id),expected,name);
+ }
+}

@@ -132,12 +132,12 @@ const enc = encodeURIComponent;
   assert.equal(counters.snapshot, before, 'not one of these answers fell back to the programme snapshot');
 }
 
-// ---- the Film routes and the snapshot people routes keep their own dispatch ----
+// ---- the Film routes keep their own dispatch; the snapshot people routes are gone (AIR-1032) ----
 {
-  const before = counters.snapshot;
-  const people = await call('/api/admin/people?q=zed').catch(() => ({status: 500}));
-  assert.ok(counters.snapshot > before, 'the legacy people search still reads the pinned snapshot (health and programme views are not migrated here)');
-  assert.ok(people.status >= 400);
+  for (const route of ['/api/admin/people?q=zed', '/api/admin/people/person%3Aactor%2Fzed', '/api/admin/films/film%3Aa%2F0001']) {
+    const gone = await call(route);
+    assert.deepEqual([gone.status, gone.body.error], [404, 'not_found'], route);
+  }
   const filmSearch = await call('/api/admin/film-search?q=heat');
   assert.ok([200, 503].includes(filmSearch.status));
   assert.equal(filmSearch.body.contract, 'film-search/1', 'the Film search route is still the shared Film reader');

@@ -124,6 +124,12 @@ const run=(file,sql)=>sqlite(file,sql);
  assert.deepEqual(tiers('film:tmdb:4'),['none',null],'an unlinked owner entry belongs to no film');
  const people=await readPersons(e,['person:actor/a']);
  assert.deepEqual([people.items.get('person:actor/a').name.tier,people.items.get('person:actor/a').name.value],['owner','Актёр владельца']);
+ // The latest owner choice wins: a name saved on the Person card retires an older stored review, and never a newer one.
+ const card=at=>run(file,`INSERT OR REPLACE INTO person_dimension (person_id,dimension,status,source,value,authority,updated_at) VALUES ('person:actor/a','localization','reviewed','owner','Из карточки','owner','${at}')`);
+ const shown=async()=>(await readPersons(e,['person:actor/a'])).items.get('person:actor/a').name.value;
+ card('2026-11-06T10:00:00.000Z');assert.equal(await shown(),'Актёр владельца','a review newer than the card keeps winning');
+ card(AT);assert.equal(await shown(),'Из карточки','the same moment: the card');
+ card('2026-11-08T10:00:00.000Z');assert.equal(await shown(),'Из карточки','a newer card name wins');
  // Without the owner domain the precedence cannot be proven: fail closed.
  run(file,'DROP INDEX owner_review_entry_identity;DROP TABLE owner_review_entry');
  await assert.rejects(()=>readFilms(e,['film:tmdb:1']),code('canonical_read_owner_unavailable'));
@@ -317,7 +323,7 @@ const run=(file,sql)=>sqlite(file,sql);
  const importers=[];
  const walk=dir=>{for(const entry of fs.readdirSync(dir,{withFileTypes:true})){const full=path.join(dir,entry.name);if(entry.isDirectory())walk(full);else if(/\.(js|mjs)$/.test(entry.name)&&fs.readFileSync(full,'utf8').includes('canonical-read-model'))importers.push(full);}};
  walk('src');
- assert.deepEqual(importers,['src/admin-live-reader.js','src/film-detail-route.js','src/film-search-reader.js','src/person-detail-route.js','src/person-page-route.js','src/prediction-model-input.js','src/ratings-film-labels.js'],'only the dark detail route contract (AIR-879), the dark unrouted Film search reader (AIR-809), the read-only public Person page route (ADR 0271), the dormant prediction model-input adapter (AIR-833) the Ratings bridge (AIR-939) and the unbundled Admin live reader (AIR-1023) import the read model, for the shared canonical identity and display-title resolution');
+ assert.deepEqual(importers,['src/admin-live-reader.js','src/film-detail-route.js','src/film-letterboxd-check.js','src/film-search-reader.js','src/person-detail-route.js','src/person-page-route.js','src/prediction-model-input.js','src/ratings-film-labels.js'],'only the dark detail route contract (AIR-879), the dark unrouted Film search reader (AIR-809), the read-only public Person page route (ADR 0271), the dormant prediction model-input adapter (AIR-833) the Ratings bridge (AIR-939) and the unbundled Admin live reader (AIR-1023) and the one-Film Letterboxd check (AIR-1121) import the read model, for the shared canonical identity and display-title resolution');
  for(const file of ['package.json','wrangler.jsonc','wrangler.toml'])if(fs.existsSync(file))assert.ok(!fs.readFileSync(file,'utf8').includes('canonical-read-model'),file+' does not bundle it');
  assert.equal(fs.readFileSync('build.mjs','utf8').split("scopedImports('src/canonical-read-model.js','CanonicalReadModel'").length,2,'build.mjs scopes it exactly once (AIR-721: the shared display-title responsibility of the Events titles)');
  const consumers=fs.readFileSync('src/worker.js','utf8').split('\n').filter(line=>/CanonicalReadModel\./.test(line));

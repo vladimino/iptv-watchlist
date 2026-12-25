@@ -1,6 +1,6 @@
 # Discovery observation index
 
-The observation index is a bounded projection of the current unresolved discovery observations of the published generation. A second index, with the same shapes and a different scope, holds the current verified decisions. Owner reads list or explain one observation without parsing the discovery ledger or the resolution map. The resolver chunk writes both. The limbo inventory reads the unresolved index. The per-observation recovery read uses the unresolved index and, for one missing key, the verified index. `discovery_reconsider` reads the unresolved index. `discovery_identity_correct` reads whichever index holds the key. Decisions: [ADR 0061](../../adr/0061-discovery-observation-index-and-reconsider.md), [ADR 0080](../../adr/0080-discovery-identity-correction.md).
+The observation index is a bounded projection of the current unresolved discovery observations of the published generation. A second index, with the same shapes and a different scope, holds the current verified decisions. Owner reads list or explain one observation without parsing the discovery ledger or the resolution map. The resolver chunk writes both. The limb inventory reads the unresolved index. The per-observation recovery read uses the unresolved index and, for one missing key, the verified index. `discovery_reconsider` reads the unresolved index. `discovery_identity_correct` reads whichever index holds the key. Decisions: [ADR 0061](../../adr/0061-discovery-observation-index-and-reconsider.md), [ADR 0080](../../adr/0080-discovery-identity-correction.md).
 
 Source: [`src/domain/discovery-observation-index.js`](../../../src/domain/discovery-observation-index.js) (pure: shapes, sharding, bounds, manifest, validation, freshness; bundled as `DiscoveryIndex`); the writer `saveObservationIndex` in [`src/discovery.js`](../../../src/discovery.js); the reader `discoveryIndexRead` in [`src/admin/discovery-recovery.js`](../../../src/admin/discovery-recovery.js). Tests: [`tests/discovery-observation-index.mjs`](../../../tests/discovery-observation-index.mjs).
 
@@ -58,7 +58,7 @@ Bounds:
 
 `coverage` is `{scope, eligible, indexed, omitted: {cap, oversized, malformed}, complete, maxItems}`. The index is partial by construction: it never claims that an observation outside its scope is fine.
 
-The verified index uses the same cap and the same omission rules. Its candidates are the current, unscreened observations whose decision is `verified`. `coverage.complete !== true` refuses an identity correction, including for a key the partial index does contain. A verified decision is not a limbo inventory row.
+The verified index uses the same cap and the same omission rules. Its candidates are the current, unscreened observations whose decision is `verified`. `coverage.complete !== true` refuses an identity correction, including for a key the partial index does contain. A verified decision is not a limb inventory row.
 
 ## Group candidate reads
 
@@ -98,6 +98,6 @@ It never lists the bucket. When the manifest etag has not changed, it reuses an 
 | `other_generation` | The manifest names another generation | Unavailable |
 | `malformed` | A manifest or shard this module would not have written | Unavailable |
 | `torn` | A shard whose revision or item count differs from the manifest, or a missing shard the manifest counts | Unavailable |
-| `unavailable` | No published generation; in the limbo inventory also a storage failure (the recovery read answers 503 instead) | Unavailable |
+| `unavailable` | No published generation; in the limb inventory also a storage failure (the recovery read answers 503 instead) | Unavailable |
 
 An unavailable index is never read as "no unresolved observations".

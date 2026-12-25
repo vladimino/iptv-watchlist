@@ -69,7 +69,7 @@ function iwRowHtml(row){
  lines.push('<p class="iw-meta muted">'+[iwAge(row.ageMs),provenance.length?'источник: '+provenance.join(', '):null,iwDate(row.lastProgressAt)?'последний сдвиг: '+iwEscape(iwDate(row.lastProgressAt)):null].filter(Boolean).join(' · ')+'</p>');
  if(row.film&&row.film.filmId){
   const proof=row.film.proof==='film_rated_admission'?'подтверждено admission в D1 по архиву и коду':'канонический фильм';
-  lines.push('<p class="iw-film"><b>Фильм.</b> <a class="limbo-link" href="/admin?kind=film&amp;id='+encodeURIComponent(row.film.storedId||row.film.filmId)+'">'+iwEscape(row.film.filmId)+'</a> <span class="muted">('+proof+')</span></p>');
+  lines.push('<p class="iw-film"><b>Фильм.</b> <a class="limbo-link" href="/admin/films?id='+encodeURIComponent(row.film.storedId||row.film.filmId)+'">'+iwEscape(row.film.filmId)+'</a> <span class="muted">('+proof+')</span></p>');
  // AIR-1033: the group page is keyed by the TMDB movie id the server confirmed; a Film id never says it.
  const groupId=row.film&&/^[1-9]\d{0,11}$/.test(row.film.tmdbId??'')?row.film.tmdbId:null;
  if(groupId)lines.push('<p class="iw-group"><a class="limbo-link" href="/admin/identity/group?tmdbId='+groupId+'">Подобрать группу наблюдений EPG для этого фильма</a> <span class="muted">(откроется отдельная страница, ничего не записывается)</span></p>');

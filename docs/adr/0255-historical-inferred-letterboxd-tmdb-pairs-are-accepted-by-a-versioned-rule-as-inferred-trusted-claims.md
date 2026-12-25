@@ -2,6 +2,8 @@
 
 **Status:** Accepted  
 **Amended by ADR 0295:** [ADR 0295](0295-retire-the-separate-letterboxd-claim-producer.md) (Accepted 2026-12-24; [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2179#issuecomment-8041110989)): consumer (2) of the accepted-pair rule, the Personal claim planner, is removed; the rule itself is unchanged.  
+**Amendment 1:** Accepted 2026-12-24 (AIR-1039; [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2193#issuecomment-8043871426)); see [Amendment 1](#amendment-1-accepted-air-1039-the-writer-and-the-owner-correction-have-no-tool)  
+**Amended by ADR 0300:** [ADR 0300](0300-owner-checks-one-film-against-letterboxd-and-moves-its-marks.md) (Accepted 2026-12-25): the owner can check one Film and move a wrong code with its marks; point 3 of Amendment 1 is replaced.  
 **Original decision date:** 2026-12-12 (Product Owner, option A)  
 **Recorded at:** 2026-12-12, from `main` `3683536` (code and documents read at that head; no production readback, no upstream call)  
 **Approval source:** [Product Owner decision, option A, Accepted, 12 December 2026](https://github.com/vladimino/iptv-watchlist/pull/1459#issuecomment-7649975551), recorded by the Delivery Controller after the independent architecture review (technical PASS on head `c60ecb1`). It is a design decision, **not** a production GO: H3 and the AIR-902 import keep their separate operation gates  
@@ -178,3 +180,28 @@ This record is documentation only; reverting it is an ordinary reviewed document
 ## Follow-ups
 
 On acceptance, register H1, the S9/S10 extension and the AIR-902 rebuild on their existing cards through the ordinary process; the Product Owner's ADR-specific disposition (Accepted or Rejected, with date and approval link) must be recorded here and in the [registry](README.md) before merge.
+
+## Amendment 1 (Accepted, AIR-1039): the writer and the owner correction have no tool
+
+**Status:** Accepted 2026-12-24 (option: as written; no replacement correction tool). **Approval source:** [Product Owner decision, recorded by the Controller](https://github.com/vladimino/iptv-watchlist/pull/2193#issuecomment-8043871426).
+
+**Problem.** [PR #2110](https://github.com/vladimino/iptv-watchlist/pull/2110) (AIR-1039, commit `0e929ed5`) deleted the whole tooling of `historical_inferred_v1`: planner, writer, runner and the correction of decision 7 (see the [retired runbook](../runbooks/historical-inferred-claims.md)). This record still describes them as available. The claims are live: the [H3 apply of 2026-12-15](../evidence/d1-migration/air-930-h3-apply-2026-12-15.md) wrote and verified 1,785 pairs.
+
+**Decision.** Accept that the rule is closed to writing and that a wrong accepted pair has no correction path. Build no replacement now.
+
+1. **No tool, no longer in force as operations:** the planner and write of decisions 2 and 3 (no further pair can be accepted); the H1 to H3 delivery steps and the AIR-902 rebuild mechanism of decision 8 as something to run again; decision 7 points 0 to 2 (pin, claim removal, scoped withdrawal of the accepted row). Decision 9's amendment of ADR 0215 decision 5 therefore has no executor: the claim survives.
+2. **Still in force:** the read projection of decision 4 (`acceptedHistorical`, `identityAccepted`), including its reading of any stored withdrawal; every identity veto and the ADR 0184/AIR-624 reduction; the limits of decisions 1 and 5 (historical class only, never a new or live inference, never upstream proof); the refusals of ADR 0241. Claims, evidence rows, receipts, provenance and Personal facts stay. Consumer (2) was already removed by [ADR 0295](0295-retire-the-separate-letterboxd-claim-producer.md).
+3. **A wrong pair found today** (replaced by [ADR 0300](0300-owner-checks-one-film-against-letterboxd-and-moves-its-marks.md): the owner's check on the Film card). Until ADR 0300: no route, operator or script removes or moves the claim, or writes a veto for a `letterboxd_lid` to `tmdb_movie` pair. Record it as a confirmed defect, with the Film, the pair and the evidence, and take a new owner-approved change (a narrow tool or an operation plan). Do not edit the rows by hand under this record. The deleted code in git history is a starting point, not a runnable path.
+
+**What does not substitute for the correction** (read on `main` at `a9e65467`):
+
+- unified admission of the right pair `A→n'` does not move the claim: with `A` owned by the Film of `n`, it ends as a conflict (such as `split_owners`) and writes nothing. Decision 7 point 3 and the matrix row "wrong `A→n`, correction, then `A→n'`" therefore cannot happen;
+- `lid_tmdb_attach` (`/api/admin/letterboxd/lid-recheck`, [ADR 0217](0217-source-independent-film-admission.md)) adds TMDB to a lid-only Film; it removes nothing;
+- the Admin identity actions of Discovery judge Discovery observations, not this pair;
+- `mergeFilms` (`src/canonical-mutations.js`) and the Personal reassignment (`src/personal-reassignment.js`, ADR 0246) have no caller in `src/`; and merging two different films would be wrong. So the **Personal repair** of decision 7 has no operator path either.
+
+**Consequences.** Until such a change, a wrong pair keeps the code on the wrong Film: identity reads treat it as accepted, facts that arrive by that code are attributed to that Film, and the right Film cannot receive the code. Its TMDB identity is unaffected. The false-match rate remains unmeasured. The per-Film correction was the bound on the accepted risk of option A; this amendment removes that bound.
+
+**Alternatives.** Restore a narrow correction tool now: keeps the bound, costs code and tests for a case not yet observed. Re-verify or retract the cohort: not proposed; it needs the upstream proof this record found unavailable, or deletes working attribution.
+
+**Boundary.** Documentation only: no code, data, migration, flag or production operation.

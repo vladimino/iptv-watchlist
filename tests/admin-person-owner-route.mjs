@@ -1,6 +1,6 @@
 // AIR-982 S6a: the owner editor over the REAL Admin write route (src/admin/person-name-route.js, run in a vm as the Worker bundle runs it), the real owner command module, the real writers and the real migration chain.
 // Proves: preview and confirm are POST only with the Origin and action headers, scope gated, canonical mode only, input strict, typed refusals with their statuses, preview writes nothing, confirm is digest bound and
-// idempotent, the legacy snapshot name POST is retired with a typed 409 in canonical mode, and no provider or object storage is touched. Offline scratch sqlite only.
+// idempotent, the legacy snapshot name POST is retired with a typed 409 in every mode, and no provider or object storage is touched. Offline scratch sqlite only.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
@@ -99,7 +99,7 @@ assert.equal((await post(TA, {personId: TD, ownerPreview: input()})).status, 400
   assert.equal(detach.body.preview.bound.state, 'checked');
 }
 
-// 6. canonical mode only; the legacy snapshot name POST is retired in canonical mode, kept in legacy mode
+// 6. canonical mode only; the legacy snapshot name POST is retired in every authority mode
 {
   const retired = await post(TA, {personId: TA, nameReview: {}});
   assert.deepEqual([retired.status, retired.body.error], [409, 'name_review_snapshot_retired']);
@@ -107,7 +107,7 @@ assert.equal((await post(TA, {personId: TD, ownerPreview: input()})).status, 400
   const answer = await post(TA, {personId: TA, ownerPreview: {action: 'prefer', personId: TA, revision: 0, value: 'Клинт'}}, {env: writeEnv(legacy)});
   assert.deepEqual([answer.status, answer.body.error], [409, 'person_authority_legacy']);
   const old = await post(TA, {personId: TA, mode: 'preferred'}, {env: writeEnv(legacy)});
-  assert.notEqual(old.body.error, 'name_review_snapshot_retired', 'the legacy mode keeps the old path');
+  assert.deepEqual([old.status, old.body.error], [409, 'name_review_snapshot_retired'], 'the programme-record command is retired in every authority mode (AIR-1032)');
 }
 assert.equal(network, 0, 'no network');
 // 13. an authority fence inside the write window is its own typed 409 (film_person_fence), never the stale-revision answer and never a 500; nothing is written

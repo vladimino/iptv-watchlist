@@ -1,6 +1,7 @@
 // AIR-605: the Workflow shell of the Catalog Enrichment drainer (src/catalog-enrichment-workflow.js; ADR 0219 decisions 2 and 6) on the real migrated schema with a mock Workflow binding and a mock step. Covered: dormancy,
 // the kick (running, parked, retired, a send that throws), the liveness of a `running` record, the reconcile, the instance body (idle, handover with a successor, a parked wait with its due time, a park cancelled by work that
 // arrives after the intent is durable, pause) and the single-owner record.
+import {SIGNAL_PENDING_INDEX} from './support/enrichment-signal-index.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -26,6 +27,7 @@ const templateV67=path.join(root,'template-v67.sqlite');
 migratedCopy(template);
 sqlite(template,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
 migratedCopy(templateV67,67);
+sqlite(templateV67,SIGNAL_PENDING_INDEX);
 sqlite(templateV67,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
 const VERIFY="UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;";
 const EMPTY='4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';

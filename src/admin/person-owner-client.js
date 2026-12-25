@@ -1,61 +1,85 @@
-// AIR-982 S6a: the controller of the owner editor (ADR 0270 decision 6). It holds the editor state, calls the two routes (`ownerPreview`, `ownerConfirm` of POST /api/admin/people/<id>/name-review through the shared `adminPost`) and
-// re-renders the editor slot with the pure view. It owns no storage and never retries a write: a missing answer is an UNKNOWN outcome the owner is told to re-read, and a confirm is only ever sent with the digest of the preview the owner saw.
-// `host` is the slot element: {innerHTML, querySelector, addEventListener}. `deps`: {fetch, reload: () => Promise, person}.
-const ADMIN_OWNER_ACTIONS = ['prefer', 'add_alias', 'reject', 'reverse', 'detach'];
-function adminOwnerInputOf(action, person, attrs, value) {
-  const base = {action, personId: person.personId, revision: person.revision};
-  if (action === 'prefer' || action === 'add_alias') return {...base, value};
-  if (action === 'detach') return {...base, recordIds: [attrs.record]};
-  return {...base, recordId: attrs.record, scheme: attrs.scheme, value: attrs.key};
-}
-function adminOwnerFailure(result) {
-  const body = result && result.body && typeof result.body === 'object' ? result.body : null;
-  return {code: result.error || 'network', status: result.status || 0, ...(body && body.bound ? {bound: body.bound} : {})};
-}
+// AIR-982 S6a, AIR-1112 (ADR 0296 decision 6): one press saves a Russian Person name. `adminSavePersonName` runs the no-write preview (`ownerPreview`) and then the confirm (`ownerConfirm`) with that preview's digest, both on
+// POST /api/admin/people/<id>/name-review through the shared `adminPost`. It never repeats a write: a confirm without a clear answer is an UNKNOWN outcome the owner is told to check. It owns no storage.
+function adminOwnerFailureCode(result) { return (result && result.error) || 'network'; }
 async function adminOwnerCall(person, payload, deps) {
   return adminPost('/people/' + encodeURIComponent(person.personId) + '/name-review', {personId: person.personId, ...payload}, {fetch: deps.fetch});
 }
+// -> {state: 'saved', result} | {state: 'refused', code} (nothing was written) | {state: 'unknown', code}
+async function adminSavePersonName(person, value, deps) {
+  const name = String(value ?? '').replace(/\s+/g, ' ').trim();
+  if (!name) return {state: 'refused', code: 'person_owner_input_invalid'};
+  const input = {action: 'prefer', personId: person.personId, revision: person.revision, value: name};
+  const shown = await adminOwnerCall(person, {ownerPreview: input}, deps);
+  if (!(shown.ok && shown.body && shown.body.ok && shown.body.preview)) {
+    const code = adminOwnerFailureCode(shown);
+    return {state: 'refused', code: code === 'network' || code === 'aborted' ? 'preview_network' : code};
+  }
+  const done = await adminOwnerCall(person, {ownerConfirm: {input, digest: shown.body.preview.digest}}, deps);
+  if (done.ok && done.body && done.body.ok && done.body.result) {
+    return done.body.result.state === 'skipped' ? {state: 'refused', code: 'skipped'} : {state: 'saved', result: done.body.result, value: name};
+  }
+  const code = adminOwnerFailureCode(done);
+  const known = code !== 'network' && code !== 'aborted' && !(done.body && done.body.progress) && Object.prototype.hasOwnProperty.call(ADMIN_OWNER_REFUSAL_TEXT, code);
+  return {state: known ? 'refused' : 'unknown', code};
+}
+// The controller of the card's editor. `host`: {querySelector, addEventListener, removeEventListener?}. `deps`: {fetch, reload: () => Promise, keep, initial}.
 function adminPersonOwnerMount(host, person, deps) {
-  const state = {phase: 'idle', draft: {value: ''}, ...(deps.initial || {})};
-  const slot = () => host.querySelector('[data-owner-editor]');
-  // After a paint the focus moves to the panel that now needs the owner (preview with its confirm button, result, refusal), so a keyboard or screen-reader owner lands on it.
+  const state = {phase: 'idle', ...(deps.initial || {})};
+  // What the page does after a save (a re-read of the card). The next save waits for it, so it pins the new revision.
+  let settling = null;
+  // The host outlives the card: a late answer must never paint over the editor of another Person.
+  const slot = () => { const node = host.querySelector('[data-owner-editor]'); const owner = node && node.getAttribute ? node.getAttribute('data-owner-person') : null; return owner && owner !== person.personId ? null : node; };
+  // After a paint the focus moves to the answer, so a keyboard or screen-reader owner lands on it, but only while the focus still rests in the editor or nowhere.
   const paint = () => {
     const node = slot();
-    if (node) node.outerHTML = adminPersonOwnerEditor(person, state);
-    if (state.phase !== 'idle' && state.phase !== 'busy') { const panel = host.querySelector('[data-owner-state]'); if (panel && typeof panel.focus === 'function') panel.focus(); }
+    if (!node) return false;
+    const doc = node.ownerDocument, active = doc ? doc.activeElement : null;
+    const free = !active || active === doc.body || Boolean(node.contains && node.contains(active));
+    node.outerHTML = adminPersonOwnerEditor(person, state);
+    if (free && state.phase !== 'idle' && state.phase !== 'busy') { const panel = host.querySelector('[data-owner-state]'); if (panel && typeof panel.focus === 'function') panel.focus(); }
+    return true;
   };
-  const read = () => { const field = host.querySelector('[data-owner-value]'); if (field && typeof field.value === 'string') state.draft.value = field.value; return state.draft.value; };
-  async function preview(input) {
+  const read = () => { const field = host.querySelector('[data-owner-value]'); if (field && typeof field.value === 'string') state.draft = {value: field.value}; return state.draft ? state.draft.value : ''; };
+  async function save() {
+    if (state.phase === 'busy') return;
+    const value = read();
+    const since = deps.touched ? deps.touched() : 0;
     state.phase = 'busy'; paint();
-    const result = await adminOwnerCall(person, {ownerPreview: input}, deps);
-    if (result.ok && result.body && result.body.ok && result.body.preview) { state.phase = 'preview'; state.preview = result.body.preview; state.input = input; }
-    else { state.phase = 'refused'; state.error = adminOwnerFailure(result); }
-    paint();
-  }
-  async function confirm() {
-    if (state.phase !== 'preview') return;
-    const {input, preview: shown} = state;
-    state.phase = 'busy'; paint();
-    const result = await adminOwnerCall(person, {ownerConfirm: {input, digest: shown.digest}}, deps);
-    if (result.ok && result.body && result.body.ok && result.body.result) {
-      state.phase = 'result'; state.result = result.body.result;
-      paint();
-      if (state.result.state === 'applied' && deps.reload) { if (deps.keep) deps.keep(state.result); await deps.reload(); }
+    if (settling) await settling;
+    const outcome = await adminSavePersonName(person, value, deps);
+    if (outcome.state === 'saved') {
+      // Read before the paint: the answer takes the focus, which is not the owner turning to something else.
+      const untouched = !deps.touched || deps.touched() === since;
+      state.phase = 'result'; state.result = outcome.result; paint();
+      if (deps.saved) return (settling = deps.saved(outcome, untouched));
+      if (deps.reload) { if (deps.keep) deps.keep(outcome.result); await deps.reload(); }
       return;
     }
-    state.phase = 'refused'; state.error = adminOwnerFailure(result); paint();
+    state.phase = outcome.state; state.error = {code: outcome.code};
+    if (!paint() && deps.lost) deps.lost(state.phase === 'unknown' ? ADMIN_OWNER_UNKNOWN_TEXT : adminOwnerRefusalText(outcome.code));
   }
   const onClick = async event => {
     const target = event.target && event.target.closest ? event.target.closest('[data-owner-act]') : null;
-    if (!target) return;
-    const act = target.getAttribute ? target.getAttribute('data-owner-act') : target.dataset && target.dataset.ownerAct;
-    const attr = name => (target.getAttribute ? target.getAttribute(name) : null);
-    if (act === 'confirm') return confirm();
-    if (act === 'cancel') { state.phase = 'idle'; state.preview = null; paint(); return; }
-    if (act === 'reload') { if (deps.reload) await deps.reload(); return; }
-    if (!ADMIN_OWNER_ACTIONS.includes(act)) return;
-    return preview(adminOwnerInputOf(act, person, {record: attr('data-owner-record'), scheme: attr('data-owner-scheme'), key: attr('data-owner-key')}, read()));
+    const act = target && target.getAttribute('data-owner-act');
+    if (!act) {
+      // A variant only fills the field: «Сохранить» makes it the name.
+      const chip = event.target && event.target.closest ? event.target.closest('[data-owner-variant]') : null;
+      const value = chip && chip.getAttribute('data-owner-variant');
+      const field = value && host.querySelector('[data-owner-value]');
+      if (!field || state.phase === 'busy') return;
+      field.value = value;
+      state.draft = {value};
+      if (field.focus && !(deps.narrow && deps.narrow())) field.focus();
+      return;
+    }
+    if (act === 'save') return save();
+    if (act === 'reload' && deps.reload) await deps.reload();
   };
+  const onKey = async event => { if (event.key === 'Enter' && event.target && event.target.closest && event.target.closest('[data-owner-value]')) { event.preventDefault(); return save(); } };
+  // The host outlives a re-render: the previous controller's listeners are removed, so one press is handled once.
+  if (host.removeEventListener) { if (host.__ownerClick) host.removeEventListener('click', host.__ownerClick); if (host.__ownerKey) host.removeEventListener('keydown', host.__ownerKey); }
+  host.__ownerClick = onClick; host.__ownerKey = onKey;
   host.addEventListener('click', onClick);
+  host.addEventListener('keydown', onKey);
   return {state, paint, click: onClick};
 }

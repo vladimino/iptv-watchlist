@@ -56,6 +56,8 @@ const INVENTORY = [
   ['src/film-dimension-retirement.js', 'film_dimension', 'INSERT INTO', 1, exempt('restores the pre-image of exactly those retired rows (recovery); the same three dimensions, no name or title input')],
   ['src/letterboxd-lid-attach.js', 'film', 'UPDATE', 1, exempt('sets canonical_identity only (WHERE it is NULL); original_title, aliases and every title input are untouched')],
   ['src/film-discovery-order.js', 'film', 'UPDATE', 3, exempt('writes only the discovery-order columns and their provenance. original_title, aliases and every title input are untouched, so the derived search index does not change')],
+  ['src/film-search-index-unit.js', 'film_alias', 'INSERT INTO', 1, coveredBy('tests/film-title-any-film.mjs')],
+  ['src/film-search-index-unit.js', 'film_alias', 'DELETE FROM', 1, coveredBy('tests/film-title-any-film.mjs')],
   ['src/film-search-index-writer.js', 'film_alias', 'INSERT INTO', 1, exempt('the seam only RETURNS the merged-name alias statement (mergedNameStatements) for the two merge writers to put in their own fenced batch; it executes nothing itself')],
   // Offline tooling.
   ['scripts/bench-watchlist-retention.mjs', 'film', 'INSERT INTO', 1, SCRIPT],
@@ -67,9 +69,6 @@ const INVENTORY = [
   ['scripts/air-1025-admin-live-person-workerd.mjs', 'film', 'INSERT INTO', 1, SCRIPT],
   ['scripts/air-1025-admin-live-person-workerd.mjs', 'film_alias', 'INSERT INTO', 1, SCRIPT],
   ['scripts/air-1025-admin-live-person-workerd.mjs', 'film_dimension', 'INSERT INTO', 1, SCRIPT],
-  ['scripts/air-1031-admin-archive-preview-workerd.mjs', 'film', 'INSERT INTO', 1, SCRIPT],
-  ['scripts/air-1031-admin-archive-preview-workerd.mjs', 'film_alias', 'INSERT INTO', 1, SCRIPT],
-  ['scripts/air-1031-admin-archive-preview-workerd.mjs', 'film_dimension', 'INSERT INTO', 1, SCRIPT],
   ['scripts/air-1026-admin-all-catalogue-workerd.mjs', 'film', 'INSERT INTO', 1, SCRIPT],
   ['scripts/air-1026-admin-all-catalogue-workerd.mjs', 'film_alias', 'INSERT INTO', 1, SCRIPT],
   ['scripts/air-1026-admin-all-catalogue-workerd.mjs', 'film_dimension', 'INSERT INTO', 1, SCRIPT],

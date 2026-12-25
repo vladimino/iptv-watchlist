@@ -69,7 +69,7 @@ const WRITE_SQL = sql => {
 const statementSql = item => item?.sql || item?.text || '';
 
 export function parseArgs(argv = process.argv.slice(2)) {
-  const out = {mode: 'inert', target: null, confirm: null, bindingDigest: null, tokenDigest: null, manifestDigest: null, operationFile: null, checkpointFile: null, supplement: false, pageLimit: null, maxPages: null, help: false};
+  const out = {mode: 'inert', target: null, confirm: null, bindingDigest: null, tokenDigest: null, manifestDigest: null, operationFile: null, checkpointFile: null, supplement: false, absorbJournal: false, pageLimit: null, maxPages: null, help: false};
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '--help' || arg === '-h') out.help = true;
@@ -83,6 +83,7 @@ export function parseArgs(argv = process.argv.slice(2)) {
     else if (arg === '--manifest-digest') out.manifestDigest = argv[++i];
     else if (arg === '--operation-file') out.operationFile = argv[++i];
     else if (arg === '--supplement') out.supplement = true;
+    else if (arg === '--absorb-journal') out.absorbJournal = true;
     else if (arg === '--checkpoint-file') out.checkpointFile = argv[++i] || stop('argument_unknown', '--checkpoint-file needs a path');
     else if (arg === '--page-limit') out.pageLimit = Number(argv[++i]);
     else if (arg === '--max-pages') out.maxPages = Number(argv[++i]);
@@ -214,12 +215,18 @@ function mergeFilms(target, source) {
   }
 }
 
+// Keys of journaled retry records: a removed record leaves no queue or holder trace, and --absorb-journal still has to resolve it.
+export async function journaledRetryKeys(db) {
+  const rows = (await db.prepare("SELECT DISTINCT json_extract(evidence_json,'$.filmId') AS k FROM prediction_change_journal WHERE family='retry_or_hold'").bind().all()).results || [];
+  return rows.map(row => row.k).filter(Boolean);
+}
+
 // Holder mappingDigest stays the snapshot pin. Control-only retry and recovery keys are resolved for the control gate
 // and are not added to that digest.
-export async function loadCycleMapping(db) {
+export async function loadCycleMapping(db, {journaled = false} = {}) {
   const keys = await holderKeys(db);
   const holder = await loadMapping(db, keys);
-  const extra = [...new Set([...(await retryKeys(db)), ...(await recoveryKeys(db))])].filter(key => !holder.byKey[key]).sort();
+  const extra = [...new Set([...(await retryKeys(db)), ...(await recoveryKeys(db)), ...(journaled ? await journaledRetryKeys(db) : [])])].filter(key => !holder.byKey[key]).sort();
   const added = extra.length ? await loadMapping(db, extra) : {byKey: {}, films: new Map()};
   const films = new Map(holder.films);
   mergeFilms(films, added.films);
@@ -274,8 +281,8 @@ function loadDomain() {
   };
 }
 
-export async function loadCompatibility(db, mapping) {
-  const domain = loadDomain();
+// The comparison inputs that live in D1 and can move under a long pass: the active Taste Profile and the genres of the mapped Films.
+export async function readComparisonInputs(db, mapping) {
   const profileRow = await db.prepare('SELECT version, profile_hash, lineage_json FROM prediction_profile WHERE active=1').bind().first();
   if (!profileRow) stop('profile_missing');
   let lineage = [];
@@ -292,12 +299,36 @@ export async function loadCompatibility(db, mapping) {
       genresByFilm.set(row.film_id, genres);
     }
   }
+  return {profile: {version: profileRow.version, profileHash: profileRow.profile_hash, lineage}, genres: [...genresByFilm.entries()]};
+}
+
+// A checkpoint binds the comparison pin, so a restarted pass must compare with the inputs the first run read, exactly as an unbroken pass would.
+// They are kept beside the checkpoint file, for one operation digest. The completed pass must still equal the reviewed manifest.
+export async function frozenComparisonInputs(db, mapping, {file = null, operationDigest = null} = {}) {
+  if (file && fs.existsSync(file)) {
+    let held;
+    try { held = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { stop('comparison_inputs_invalid', file); }
+    if (!held?.inputs || held.digest !== sha256Hex(canonicalJson({operationDigest: held.operationDigest, inputs: held.inputs}))) stop('comparison_inputs_invalid', file);
+    if (held.operationDigest === operationDigest) return held.inputs;
+  }
+  const inputs = await readComparisonInputs(db, mapping);
+  if (file) {
+    fs.writeFileSync(file + '.tmp', JSON.stringify({operationDigest, inputs, digest: sha256Hex(canonicalJson({operationDigest, inputs}))}));
+    fs.renameSync(file + '.tmp', file);
+  }
+  return inputs;
+}
+
+export async function loadCompatibility(db, mapping, frozen = {}) {
+  const domain = loadDomain();
+  const {profile, genres} = await frozenComparisonInputs(db, mapping, frozen);
+  const genresByFilm = new Map(genres);
   const metadataRevision = sha256Hex(canonicalJson([...genresByFilm.entries()].sort((a, b) => a[0] < b[0] ? -1 : 1)));
   const compatibility = L.ruleCompatibility({
     evaluate: domain.evaluate,
     registry: [],
     target: domain.target,
-    profile: {version: profileRow.version, profileHash: profileRow.profile_hash, lineage},
+    profile,
     mode: {fingerprint: 'selective', prompt: 'selective', profile: 'selective'},
     options: {vocabulary: domain.vocabulary, digest: text => sha256Hex(String(text))},
     genresOf: key => {
@@ -363,11 +394,11 @@ export function createCorpusHttpEnv(target, extras = {}) {
   });
 }
 
-export async function composeCycle({db, readObject, allowWrite = false, journalLimits, mapping = null, progress = null} = {}) {
+export async function composeCycle({db, readObject, allowWrite = false, journalLimits, mapping = null, progress = null, frozen = {}, journaled = false} = {}) {
   const relationalDb = gatedDb(db, {allowWrite});
   const schema = await readSchemaState(relationalDb);
-  const loaded = mapping || await loadCycleMapping(relationalDb);
-  const {compatibility, assess} = await loadCompatibility(relationalDb, loaded);
+  const loaded = mapping || await loadCycleMapping(relationalDb, {journaled});
+  const {compatibility, assess} = await loadCompatibility(relationalDb, loaded, frozen);
   const resolve = key => loaded.byKey[key] || {fence: 'identity_unproven'};
   const spellingsOf = filmId => loaded.films.get(filmId) || [];
   // A truthy mapping echoes the digest and disables the live pin. The write cycle must remint, not reuse the review snapshot.
@@ -466,8 +497,9 @@ export async function runProduction({args, db, readObject, mapping = null, creat
     const inventoryIdentity = await L.readInventoryIdentity(peekDb);
     // A fresh HTTP env (new CORPUS_BUDGET.requests counter). Do not pass a review mapping: that would echo the digest and skip the live holder pin.
     const writeDb = typeof createWriteDb === 'function' ? await createWriteDb() : db;
-    const writable = await composeCycle({db: writeDb, readObject, allowWrite: true, journalLimits: limits, progress});
-    const committed = await OP.runOfflineCycle({...writable.ctx, commit: true, consume: !args.supplement, supplement: args.supplement === true, operation: bound.operation, inventoryIdentity, ...checkpointStore(args.checkpointFile)});
+    const writable = await composeCycle({db: writeDb, readObject, allowWrite: true, journalLimits: limits, progress, journaled: args.absorbJournal === true,
+      frozen: args.checkpointFile ? {file: args.checkpointFile + '.inputs.json', operationDigest: bound.operation.digest} : {}});
+    const committed = await OP.runOfflineCycle({...writable.ctx, commit: true, consume: !args.supplement, supplement: args.supplement === true, absorbJournal: args.absorbJournal === true, operation: bound.operation, inventoryIdentity, ...checkpointStore(args.checkpointFile)});
     return {kind: 'commit', wrote: committed.wrote === true, mappingDigest: writable.mapping.mappingDigest, result: committed};
   }
   const composed = await composeCycle({db, readObject, allowWrite: false, journalLimits: limits, mapping});
@@ -488,8 +520,9 @@ function usage() {
   node scripts/prediction-shadow-operator-production.mjs
   node scripts/prediction-shadow-operator-production.mjs --status --target iptv
   node scripts/prediction-shadow-operator-production.mjs --review --target iptv --confirm review
-  node scripts/prediction-shadow-operator-production.mjs --commit --target iptv --confirm shadow-write --binding-digest HEX --operation-file review.json [--checkpoint-file import.checkpoint.json] [--supplement]
+  node scripts/prediction-shadow-operator-production.mjs --commit --target iptv --confirm shadow-write --binding-digest HEX --operation-file review.json [--checkpoint-file import.checkpoint.json] [--supplement [--absorb-journal]]
   --supplement: second import into a pass that already has its acknowledgement; writes shadow and witness rows, never the acknowledgement.
+  --absorb-journal (with --supplement): accept journaled legacy changes, re-read them from the live source and move the acknowledged position to the journal head captured before the pass.
   Optional: --token-digest HEX --manifest-digest HEX
   Optional: --page-limit N --max-pages N (both, else journal consume defaults to 50/20; not L3 GO pins)
 Writes only through runOfflineCycle, and only after a later L3 GO names the binding. --commit pins that binding against the reviewed operation; it does not remint a live inner review or identity after composeCycle. --checkpoint-file keeps the import cursor: rerun the same --commit with the same file to continue after the last finished page. This script applies no schema.`;

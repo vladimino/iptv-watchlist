@@ -1,4 +1,4 @@
-// AIR-1022 (ADR 0273 S0): Health, Limbo and identity work link a Film by the programme record's stored key. The record id is
+// AIR-1022 (ADR 0273 S0): Health, Limb and identity work link a Film by the programme record's stored key. The record id is
 // derived from that key (`film:<lid>`), and it is not the canonical `film.id` of a Film admitted as `film:tmdb:<n>` that also
 // carries a Letterboxd claim: the card resolved a `film:` segment as a canonical id and answered `absent` (404). Each link is
 // built by the real code and its `id` is resolved by the real Film identity resolver over the full migration chain.
@@ -39,10 +39,10 @@ const items = limboItems({issues: records.map(record => issue(record.id))}, {fil
 assert.equal(items.length, 2);
 const loadView = (files, names) => { const context = vm.createContext({URLSearchParams, Intl, Date, encodeURIComponent}); vm.runInContext(bundleAdmin(files.map(name => fs.readFileSync(name, 'utf8'))) + `\nthis.api={${names}};`, context); return context.api; };
 const identityView = loadView(['src/admin/client.js', 'src/admin/identity-work-client.js', 'src/admin/identity-work-view.js'], 'iwRowHtml');
-const hrefOf = html => /href="(\/admin\?kind=film[^"]*)"/.exec(html)[1].replace(/&amp;/g, '&');
+const hrefOf = html => /href="(\/admin\/films\?id=[^"]*)"/.exec(html)[1].replace(/&amp;/g, '&');
 
 for (const item of items) {
-  assert.deepEqual(await resolve(opened(item.links.film)), ['found', expected.get(item.film.id)], 'Limbo ' + item.links.film);
+  assert.deepEqual(await resolve(opened(item.links.film)), ['found', expected.get(item.film.id)], 'Limb ' + item.links.film);
 }
 for (const row of filmRows(items)) {
   assert.equal(row.key, 'film:' + row.film.filmId, 'the row keeps the record id');
@@ -56,7 +56,7 @@ vm.runInContext(fs.readFileSync('src/admin/health.js', 'utf8') + '\nthis.api={ad
 const [group] = health.api.adminHealthLinkKeys([{subjectKind: 'film', sample: [...records.map(record => record.id), 'queue-only']}], records);
 assert.deepEqual(Array.from(group.sampleKeys), ['Ab1x', 'tmdb_7', 'queue-only']);
 const healthView = loadView(['src/admin/health-view.js'], 'healthGroupBody');
-const links = [...healthView.healthGroupBody({...group, sample: group.sample.slice(0, 2), sampleKeys: group.sampleKeys.slice(0, 2), issues: 2}, AT).matchAll(/href="(\/admin\?kind=film[^"]*)" data-admin-kind="film" data-admin-id="([^"]*)"/g)];
+const links = [...healthView.healthGroupBody({...group, sample: group.sample.slice(0, 2), sampleKeys: group.sampleKeys.slice(0, 2), issues: 2}, AT).matchAll(/href="(\/admin\/films\?id=[^"]*)" data-admin-kind="film" data-admin-id="([^"]*)"/g)];
 assert.equal(links.length, 2);
 for (const [index, [, href, data]] of links.entries()) {
   const id = opened(href.replace(/&amp;/g, '&'));

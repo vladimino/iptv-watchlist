@@ -9,7 +9,7 @@ import * as Identity from '../src/domain/discovery-identity-review.js';
 const html = fs.readFileSync('public/admin-identity-revoke.html', 'utf8');
 const build = fs.readFileSync('build.mjs', 'utf8');
 assert.match(html, /<script src="\/admin-identity-revoke\.js"><\/script>/);
-assert.doesNotMatch(html, /admin-limbo\.js|admin-identity\.js/, 'it shares no bundle with the Limbo page or the read-only queue');
+assert.doesNotMatch(html, /admin-limbo\.js|admin-identity\.js/, 'it shares no bundle with the Limb page or the read-only queue');
 assert.doesNotMatch(html, /\son[a-z]+=|<script>[^<]/i, 'no inline handler or script');
 assert.match(html, /<a href="\/admin\/identity" data-return-carry>Идентификация<\/a>/, 'the queue is one link away');
 assert.match(html, /id="revoke-confirm-form"[^>]*hidden/, 'confirmation stays hidden until a preview says it may be used');

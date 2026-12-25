@@ -110,7 +110,7 @@ function healthCounts(map, texts) {
 function healthFilmLink(id, index, total) {
   const label = total > 1 ? `Открыть фильм ${index + 1}` : 'Открыть фильм';
   const accessible = total > 1 ? `${label} в этой проблеме` : label;
-  return `<a href="${healthEscape('/admin?kind=film&id=' + encodeURIComponent(id))}" data-admin-kind="film" data-admin-id="${healthEscape(id)}" aria-label="${healthEscape(accessible)}">${label}</a>`;
+  return `<a href="${healthEscape('/admin/films?id=' + encodeURIComponent(id))}" data-admin-kind="film" data-admin-id="${healthEscape(id)}" aria-label="${healthEscape(accessible)}">${label}</a>`;
 }
 
 function healthSubsystemCard(name, entry, derived) {

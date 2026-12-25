@@ -27,8 +27,8 @@ const CatalogSearch=(()=>{
  const SEEN_PARAMS={yes:{watched:'true'},no:{watched:'false'}};
  const RATE_PARAMS={'4':{rating_min:'4'},'3':{rating_min:'3',rating_max:'3.5'},low:{rating_max:'2.5'},none:{watched:'true',rated:'false'}};
  const TOGGLES=['watchlist','anticipated','started','archive','soon'];
- // A Film cannot be both in the archive and «Скоро» (ADR 0114): choosing one drops the other.
- const EXCLUDES={archive:'soon',soon:'archive'};
+ // AIR-1106: the lists are switches; «Показы» is one segmented control over `archive` and `soon`.
+ const SWITCHES=['watchlist','anticipated','started'];
  // «Особо жду» keeps the address key it had as a separate control (ADR 0285): an old link still opens the same list.
  const FILTER_KEYS={watchlist:'cwatch',anticipated:'canticipated',started:'cstarted',archive:'carchive',soon:'csoon',genre:'cgenre',yearFrom:'cyfrom',yearTo:'cyto',seen:'cseen',rate:'crate'};
  const FILTER_PARAMS={watchlist:'watchlist',anticipated:'anticipated',started:'started',archive:'archive',soon:'soon',genre:'genre',yearFrom:'year_min',yearTo:'year_max'};
@@ -36,9 +36,16 @@ const CatalogSearch=(()=>{
  // A value the panel cannot show is no filter.
  function filtersOf(read){
   const genre=String(read('genre')??'');
-  return {...Object.fromEntries(TOGGLES.map(name=>[name,read(name)==='1'?'1':''])),genre:GENRES.includes(genre)?genre:'',yearFrom:year(read('yearFrom')),yearTo:year(read('yearTo')),seen:Object.hasOwn(SEEN_PARAMS,read('seen'))?read('seen'):'',rate:Object.hasOwn(RATE_PARAMS,read('rate'))?read('rate'):''};
+  const on=Object.fromEntries(TOGGLES.map(name=>[name,read(name)==='1'?'1':'']));
+  // A Film cannot be both in the archive and «Скоро» (ADR 0114): an address that names both keeps «Есть в архиве».
+  if(on.archive)on.soon='';
+  return {...on,genre:GENRES.includes(genre)?genre:'',yearFrom:year(read('yearFrom')),yearTo:year(read('yearTo')),seen:Object.hasOwn(SEEN_PARAMS,read('seen'))?read('seen'):'',rate:Object.hasOwn(RATE_PARAMS,read('rate'))?read('rate'):''};
  }
+ // The filters a stored scenario names; every other one is off.
+ const scenarioFilters=query=>{const params=new URLSearchParams(String(query||''));return filtersOf(name=>params.get(FILTER_KEYS[name]));};
  const activeCount=filters=>Object.values(filters||{}).filter(Boolean).length;
+ // The number the owner sees: the two ends of the years are one filter (AIR-1106).
+ const selectedCount=filters=>activeCount(filters)-(filters?.yearFrom&&filters?.yearTo?1:0);
 
  // ---- location (the catalog's own address is `/films`; the programme's `urlForState` keeps every parameter it does not own) --------------
  const isFilms=url=>url.pathname.replace(/\/+$/,'')==='/films';
@@ -170,7 +177,7 @@ const CatalogSearch=(()=>{
 
  // ---- card facts (AIR-1035) --------------------------------------------------------------------------------------------------------
  // `film-cards/1`, read after a search page is painted, keyed by its film ids. An unread answer is shown as «нет данных», never as a zero or an absence.
- const UNREAD_FACTS=Object.freeze({directors:null,genres:[],letterboxdLid:null,tmdbId:null,watched:{mark:'unavailable',coverage:'unavailable'},rating:{state:'unavailable',value:null},prediction:null,watchlist:null,programme:null});
+ const UNREAD_FACTS=Object.freeze({directors:null,directorIds:null,genres:[],letterboxdLid:null,tmdbId:null,watched:{mark:'unavailable',coverage:'unavailable'},rating:{state:'unavailable',value:null},prediction:null,watchlist:null,programme:null});
  const cardsPath=ids=>CARDS_PATH+'?'+new URLSearchParams(ids.map(id=>['id',id])).toString();
 
  // ---- markup ---------------------------------------------------------------------------------------------------------------------
@@ -192,13 +199,13 @@ const CatalogSearch=(()=>{
   const note=facts&&person?person.noteText(facts.watched,facts.rating):'';
   if(note)tags.push(`<span class="person-film-note">${esc(note)}</span>`);
   const meta=[original&&original!==view.text?original:'',Number.isInteger(item.year)?String(item.year):''].filter(Boolean).join(' · ');
-  const credits=facts&&person?person.creditsText(facts):'';
+  const credits=facts&&person?person.creditsHTML(facts):'';
   const badge=facts&&person?person.badgeHTML(facts.rating,facts.watched):'';
   const prediction=facts&&person?person.predictionText(facts.prediction):'';
   const letterboxd=facts&&person?person.letterboxdHTML(facts):'';
   const match=matchNote(item),how=entry.how;
   const notes=[how,match].filter(Boolean).map(line=>`<p class="catalog-note${item.matchedStale&&line===match?' catalog-note-stale':''}">${esc(line)}</p>`).join('');
-  return `<li class="catalog-item"><article class="movie-card catalog-card${watched?' is-watched':''}${badge?' has-badge':''}" data-film-id="${esc(item.filmId)}">${art}<div class="film-info"><h3>${title}${letterboxd}</h3>${watched?'<span class="person-film-seen">Просмотрен</span>':''}${meta?`<p class="original">${esc(meta)}</p>`:''}${credits?`<p class="catalog-credits">${esc(credits)}</p>`:''}${tags.length?`<div class="film-tags">${tags.join('')}</div>`:''}${prediction?`<p class="catalog-prediction">${esc(prediction)}</p>`:''}${notes}</div>${badge?`<div class="catalog-card-mine">${badge}</div>`:''}</article></li>`;
+  return `<li class="catalog-item"><article class="movie-card catalog-card${watched?' is-watched':''}${badge?' has-badge':''}" data-film-id="${esc(item.filmId)}">${art}<div class="film-info"><h3>${title}${letterboxd}</h3>${watched?'<span class="person-film-seen">Просмотрен</span>':''}${meta?`<p class="original">${esc(meta)}</p>`:''}${credits?`<p class="catalog-credits">${credits}</p>`:''}${tags.length?`<div class="film-tags">${tags.join('')}</div>`:''}${prediction?`<p class="catalog-prediction">${esc(prediction)}</p>`:''}${notes}</div>${badge?`<div class="catalog-card-mine">${badge}</div>`:''}</article></li>`;
  }
  function verdictHTML(entry){
   const view=verdictView(entry.entry);
@@ -238,6 +245,8 @@ const CatalogSearch=(()=>{
   const panel=deps.panel,field=name=>panel?.querySelector?.(`[data-catalog-filter="${name}"]`);
   const model={on:false,sort:'relevance',filters:{...NO_FILTERS},query:'',list:[],next:null,phase:'idle',failure:null,notice:'',pending:false,loading:false,seq:0,controller:null,timer:null,bound:false,filmCount:0,autoPages:0,hold:false,auto:false,incomplete:false};
   const browse=()=>!trimmed(model.query);
+  // AIR-1106: this page's scenarios hold its filters only; applying one leaves the search text and the order as they are.
+  let scenarios=null;
   // The next page loads by scrolling (the Events loader). `hold` stops it until the owner presses the button: after a restart or a search that found nothing yet.
   const scrollTail=deps.scrollTail??(typeof ScrollTail==='undefined'?null:ScrollTail);
   const tail=scrollTail?.create({Observer:deps.IntersectionObserver??globalThis.IntersectionObserver,margin:400,onVisible:()=>{if(waiting())load({reset:false,auto:true});}})??null;
@@ -275,17 +284,22 @@ const CatalogSearch=(()=>{
    tail?.arm(view.sentinel,waiting());
   }
   function paintFilters(){
-   if(deps.filterSummary){const count=activeCount(model.filters);deps.filterSummary.hidden=!model.on;deps.filterSummary.textContent=count?'выбрано: '+count:'Все фильмы';}
+   scenarios?.refresh();
+   if(deps.filterSummary){const count=selectedCount(model.filters);deps.filterSummary.hidden=!model.on;deps.filterSummary.textContent=count?'выбрано: '+count:'Все фильмы';}
    if(!panel)return;
    panel.hidden=!model.on;
    for(const name of Object.keys(NO_FILTERS)){
     const control=field(name);
     if(!control)continue;
     if(name==='seen'||name==='rate'){for(const button of control.querySelectorAll?.('button')||[])button.setAttribute('aria-pressed',String(button.dataset.value===model.filters[name]));}
-    else if(TOGGLES.includes(name))control.setAttribute('aria-pressed',String(!!model.filters[name]));
+    else if(SWITCHES.includes(name))control.setAttribute('aria-checked',String(!!model.filters[name]));
+    else if(TOGGLES.includes(name))continue;
     // A year still being typed is left alone.
     else if(name==='genre'||control!==globalThis.document?.activeElement)control.value=model.filters[name];
    }
+   const shows=model.filters.archive?'archive':model.filters.soon?'soon':'';
+   for(const button of field('shows')?.querySelectorAll?.('button')||[])button.setAttribute('aria-pressed',String(button.dataset.value===shows));
+   if(typeof FilterUI!=='undefined')FilterUI.paintReset(panel.querySelector?.('[data-catalog-filter-reset]'),selectedCount(model.filters));
    for(const button of panel.querySelector?.('[data-catalog-year-presets]')?.querySelectorAll?.('button')||[])button.setAttribute('aria-pressed',String((button.dataset.from||'')===model.filters.yearFrom&&(button.dataset.to||'')===model.filters.yearTo));
   }
   // A changed filter starts the list over, like a changed order.
@@ -430,11 +444,19 @@ const CatalogSearch=(()=>{
    retry(){if(model.pending||model.loading)return;return load({reset:!(model.list.length&&model.next)});},
    bind(){
     if(model.bound)return;model.bound=true;
+    if(typeof Scenarios!=='undefined')scenarios=Scenarios.mount(panel?.querySelector?.('[data-scenarios]'),{page:'films',
+     getQuery:()=>new URLSearchParams(Object.entries(FILTER_KEYS).filter(([name])=>model.filters[name]).map(([name,key])=>[key,model.filters[name]])).toString(),
+     apply:query=>{this.setFilters(scenarioFilters(query));},
+     isCurrent:query=>{const wanted=scenarioFilters(query);return Object.keys(NO_FILTERS).every(name=>wanted[name]===model.filters[name]);}});
     if(view.sort&&!(view.sort.options?.length))view.sort.innerHTML=SORTS.map(id=>`<option value="${id}">${SORT_LABELS[id]}</option>`).join('');
     view.sort?.addEventListener?.('change',event=>this.setSort(event.target.value));
     const genre=field('genre');
     if(genre&&!(genre.options?.length>1))genre.innerHTML='<option value="">Все жанры</option>'+GENRES.map(name=>`<option value="${name}">${name}</option>`).join('');
-    for(const name of TOGGLES)field(name)?.addEventListener?.('click',()=>this.setFilters({[name]:model.filters[name]?'':'1',...(EXCLUDES[name]&&!model.filters[name]?{[EXCLUDES[name]]:''}:{})}));
+    for(const name of SWITCHES)field(name)?.addEventListener?.('click',()=>this.setFilters({[name]:model.filters[name]?'':'1'}));
+    field('shows')?.addEventListener?.('click',event=>{
+     const value=event.target?.closest?.('button')?.dataset.value;
+     if(value!==undefined)this.setFilters({archive:value==='archive'?'1':'',soon:value==='soon'?'1':''});
+    });
     // A year preset fills the two inputs, which stay editable. Both empty («Любой») is no year filter.
     panel?.querySelector?.('[data-catalog-year-presets]')?.addEventListener?.('click',event=>{
      const button=event.target?.closest?.('button');
@@ -462,5 +484,5 @@ const CatalogSearch=(()=>{
   };
  }
 
- return {GENRES,PATH,CARDS_PATH,CARDS_MAX,cardsPath,LIMIT,DEBOUNCE_MS,AUTO_CONTINUE_MAX,readHref,locationFor,legacyFilmsHref,requestPath,effectiveSort,titleView,matchNote,filmLink,posterSrc,verdictView,entriesOf,mergeEntries,lookup,failure,statusText,filmWord,cardHTML,verdictHTML,listHTML,create};
+ return {GENRES,REFUSED_TEXT,PATH,CARDS_PATH,CARDS_MAX,cardsPath,LIMIT,DEBOUNCE_MS,AUTO_CONTINUE_MAX,readHref,locationFor,legacyFilmsHref,requestPath,effectiveSort,titleView,matchNote,filmLink,posterSrc,verdictView,entriesOf,mergeEntries,lookup,failure,statusText,filmWord,cardHTML,verdictHTML,listHTML,create};
 })();

@@ -13,34 +13,34 @@ const ADMIN_META_RANK_TEXT = {owner: 'закреплено владельцем'
 const ADMIN_META_MODE_TEXT = {off: 'выключено', hold: 'приостановлено', enforce: 'включено', shadow: 'наблюдение'};
 const ADMIN_META_ACTION_TEXT = {set: 'Задать значение', lock: 'Закрепить', release: 'Снять закрепление', revert: 'Вернуть', refresh: 'Обновить из источников'};
 const ADMIN_META_REFUSAL_TEXT = {
-  schema_absent: 'Схема provenance ещё не установлена. Значения видны, записать нельзя.',
-  provenance_off: 'Режим provenance выключен (off). Значения видны, записать нельзя.',
-  identity_unknown: 'Набор идентификаторов фильма неизвестен, поэтому вернуть старое значение нельзя. Задать новое значение можно.',
-  anchor_changed: 'Идентичность фильма изменилась после этой записи, поэтому вернуть её нельзя. Задать новое значение можно.',
+  schema_absent: 'Изменять значения пока нельзя: эта часть ещё не настроена.',
+  provenance_off: 'Изменение значений сейчас выключено: значения видны, записать нельзя.',
+  identity_unknown: 'Фильм сейчас не удаётся опознать, поэтому вернуть старое значение нельзя. Задать новое значение можно.',
+  anchor_changed: 'После этой записи фильм опознан иначе, поэтому вернуть её нельзя. Задать новое значение можно.',
   no_value: 'В этой записи не было значения, возвращать нечего.',
   stale_revision: 'Карточка изменилась с момента чтения. Команда не выполнена. Данные перечитываются, повторите действие.',
-  stale_rows: 'Состояние источников изменилось с момента чтения. Команда не выполнена. Данные перечитываются, повторите действие.',
+  stale_rows: 'Данные изменились с момента чтения. Команда не выполнена. Они перечитываются, повторите действие.',
   pending: 'Есть команда с неизвестным исходом: повторите её или откажитесь от повтора выше. Другие действия отключены.',
   pending_other: 'Команда с неизвестным исходом ждёт в другом фильме. Откройте его в каталоге, чтобы повторить её или отказаться от повтора. Здесь действия отключены, чтобы не потерять её.',
   flight: 'Идёт отправка команды. Действия отключены, пока она и перечитывание не завершатся.',
   stale_view: 'Данные устарели или читаются заново. Действия отключены, пока чтение не завершится успешно.',
-  request_mismatch: 'Этот requestId уже использован для другой команды. Нажмите действие ещё раз, получится новая команда.',
+  request_mismatch: 'Эта отправка уже использована для другой команды. Нажмите действие ещё раз, получится новая команда.',
   redirected: 'Фильм объединён с другим. Откройте целевой фильм.',
   blank_field: 'Поле пустое, закреплять нечего. Сначала задайте значение.',
   foreign_history: 'Эта запись журнала относится к другому фильму.',
   history_not_found: 'Записи журнала больше нет.',
-  not_found: 'Этого фильма нет в каноническом каталоге: происхождение метаданных для него не записывается и не читается. Это не сбой чтения, повтор не нужен.',
-  command_not_found: 'Команда не выполнена: фильма нет в каноническом каталоге.',
-  not_in_scope: 'У фильма нет состояния обогащения каталога, обновлять нечего.',
-  not_refreshable: 'Ни один источник сейчас нельзя переоткрыть.',
-  authority_not_open: 'Запись канонического фильма сейчас закрыта (authority).',
+  not_found: 'Этого фильма нет в каталоге: сведения о нём не записываются и не читаются. Это не сбой чтения.',
+  command_not_found: 'Команда не выполнена: фильма нет в каталоге.',
+  not_in_scope: 'У этого фильма обновлять нечего.',
+  not_refreshable: 'Сейчас обновить неоткуда.',
+  authority_not_open: 'Изменение фильмов сейчас закрыто.',
   precondition_failed: 'Условие записи изменилось. Перечитайте фильм и повторите.',
   bounded: 'Значение превышает допустимый размер.',
   invalid_value: 'Сервер отклонил значение. Допустимо: год 1870–2200, длительность 1–10000, описание до 20000 знаков, постер и ссылка до 2000 знаков (ссылка начинается с http:// или https://), жанров до 40, каждый до 80 знаков.',
   invalid_command: 'Команда составлена неверно.',
   not_owner: 'Действие доступно только владельцу.',
   forbidden: 'Действие доступно только владельцу.',
-  storage_unavailable: 'Хранилище не ответило, результат неизвестен. Можно отправить ту же команду ещё раз: requestId решит, записана ли она.',
+  storage_unavailable: 'Хранилище не ответило, результат неизвестен. Можно отправить ту же команду ещё раз: повторной правки не будет.',
   network: 'Нет ответа от сервера. Можно повторить: это будет та же команда, без второй правки.',
 };
 // the writer's own bounds (ownerValue in src/film-metadata-provenance.js); the server stays the judge, the page only does not forbid a value the writer accepts
@@ -70,10 +70,8 @@ async function adminReadFilmMetadata(filmId, cursor) {
 // A network failure is `error: 'network'`; a 503 `storage_unavailable` has `outcome: 'unknown'`. Both keep the requestId for a retry.
 async function adminWriteFilmMetadata(filmId, body) {
   let response;
-  if(typeof adminForgetWalk==='function')adminForgetWalk();
   try { response = await fetch(ADMIN_API + '/films/' + encodeURIComponent(filmId) + '/metadata', {method:'POST',headers:{Accept:'application/json','Content-Type':'application/json','X-IPTV-Admin-Action':'film_metadata_owner'}, credentials: 'same-origin', body: JSON.stringify(body)}); }
   catch { return {ok: false, status: 0, error: 'network', outcome: 'unknown', body: null}; }
-  finally { if(typeof adminForgetWalk==='function')adminForgetWalk(); }
   let payload = null;
   try { payload = await response.json(); } catch { payload = null; }
   return {ok: response.ok && !!payload && payload.ok === true, status: response.status, error: payload && payload.error || null, outcome: payload && payload.outcome || (response.ok ? null : 'unknown'), body: payload};
@@ -105,10 +103,10 @@ function adminMetaFieldState(entry, dimensionLocked) {
   const unbound = !!row && !entry.blank && entry.bound === false;
   const base = {pin, dimension, unbound};
   if (entry.blank) return {kind: 'blank', label: 'пусто', ...base};
-  if (!entry.rank) return {kind: 'plain', label: 'происхождение недоступно', ...base};
-  if (!row) return {kind: 'unattributed', label: 'без происхождения (unattributed)', ...base};
-  if (entry.rank.name === 'owner') return {kind: 'owner', label: pin ? 'закреплено владельцем' : 'защищено блокировкой метаданных', ...base};
-  if (entry.rank.name === 'superseded') return {kind: 'superseded', label: 'вытеснено: идентичность фильма изменилась после записи', ...base};
+  if (!entry.rank) return {kind: 'plain', label: 'есть значение', ...base};
+  if (!row) return {kind: 'unattributed', label: 'получено автоматически', ...base};
+  if (entry.rank.name === 'owner') return {kind: 'owner', label: pin ? 'закреплено владельцем' : 'защищено общим закреплением', ...base};
+  if (entry.rank.name === 'superseded') return {kind: 'superseded', label: 'устарело: фильм с тех пор опознан иначе', ...base};
   return {kind: entry.rank.name, label: ADMIN_META_RANK_TEXT[entry.rank.name] || entry.rank.name, ...base};
 }
 function adminMetaValueText(field, value) {
@@ -143,7 +141,7 @@ function adminMetaParseValue(field, text) {
   return {value: trimmed};
 }
 function adminMetaRefusalText(code) {
-  return ADMIN_META_REFUSAL_TEXT[code] || (code ? 'Отказ: ' + code + '.' : 'Не удалось выполнить действие.');
+  return ADMIN_META_REFUSAL_TEXT[code] || 'Не удалось выполнить действие.';
 }
 function adminMetaOutcomeText(response, action) {
   const outcome = response.body && response.body.outcome || response.outcome;
@@ -159,55 +157,42 @@ function adminMetaDescribe(command) {
   const parts = [ADMIN_META_ACTION_TEXT[command.action] || command.action];
   if (command.field) parts.push(ADMIN_META_FIELD_TEXT[command.field] || command.field);
   if (command.action === 'set') parts.push('= ' + adminMetaValueText(command.field, command.value));
-  if (command.action === 'revert') parts.push('(запись журнала ' + Number(command.historyRef) + ')');
-  if (command.action === 'refresh') parts.push('(источники: ' + (command.expectedRows || []).map(row => row.source).join(', ') + ')');
+  if (command.action === 'revert') parts.push('(к прежнему значению)');
   return parts.join(' ');
 }
 // `elsewhere`: the held command belongs to another Film; it can be retried or given up only there
 function adminMetaPendingHtml(pending, elsewhere) {
   if (!pending) return '';
   if (elsewhere) return `<div class="admin-meta-pending" data-meta-pending-elsewhere><p><strong>Команда с неизвестным исходом ждёт в другом фильме:</strong> ${adminMetaEsc(pending.label || pending.filmId)}. ${adminMetaEsc(adminMetaDescribe(pending.command))}.</p><p class="muted">${adminMetaEsc(ADMIN_META_REFUSAL_TEXT.pending_other)}</p></div>`;
-  return `<div class="admin-meta-pending" data-meta-pending-box><p><strong>Команда с неизвестным исходом.</strong> ${adminMetaEsc(adminMetaDescribe(pending.command))}. requestId: <code>${adminMetaEsc(pending.command.requestId)}</code>.</p>`
+  return `<div class="admin-meta-pending" data-meta-pending-box><p><strong>Команда с неизвестным исходом.</strong> ${adminMetaEsc(adminMetaDescribe(pending.command))}.</p>`
     + '<p class="muted">Неизвестно, записана ли она. «Повторить» отправит ровно эту же команду, а сохранённая запись решит, выполнена ли она уже. Другие действия отключены. Отказ от повтора не означает, что команда не записалась: после него проверьте значение и журнал.</p>'
     + '<div class="admin-meta-controls"><button type="button" data-meta-retry>Повторить ту же команду</button><button type="button" data-meta-discard>Отказаться от повтора</button></div></div>';
 }
 
 // ---- 3. the HTML ----
 function adminMetaSummary(view, writable) {
-  const mode = view.schemaAbsent ? 'схема не установлена' : (ADMIN_META_MODE_TEXT[view.mode] || adminMetaText(view.mode) || 'не указан');
-  const items = [`<span class="admin-status admin-status-plain">режим: ${adminMetaEsc(mode)}</span>`];
-  if (view.dimensionLocked) items.push('<span class="admin-status admin-status-plain">метаданные закреплены целиком</span>');
-  if (view.disagreement) items.push('<span class="admin-status admin-status-conflict">источники расходятся</span>');
-  if (view.anchorDigest === null && !view.schemaAbsent && view.mode !== 'off') items.push('<span class="admin-status admin-status-plain">идентичность неизвестна</span>');
+  const items = [];
+  if (view.dimensionLocked) items.push('<span class="admin-status admin-status-plain">все сведения закреплены</span>');
+  if (view.disagreement) items.push('<span class="admin-status admin-status-conflict">данные расходятся</span>');
   const note = writable.ok ? '' : `<p class="muted" data-meta-readonly>${adminMetaEsc(adminMetaRefusalText(writable.reason))}</p>`;
   return `<div class="admin-badges">${items.join('')}</div>${note}`;
 }
 function adminMetaFieldRow(field, entry, ctx) {
   const {writable, dimensionLocked} = ctx;
   const state = adminMetaFieldState(entry, dimensionLocked);
-  const row = entry && entry.row;
   const value = adminMetaValueText(field, entry && entry.value);
-  let lineage = '';
-  if (row && state.unbound) {
-    // the stored row describes ANOTHER value (digest mismatch): it is history, never the displayed value's source or language
-    lineage = '<p class="muted" data-meta-unbound>Запись происхождения относится к другому, прежнему значению и не описывает показанное. '
-      + `Историческая запись: источник ${adminMetaEsc(row.source || '')}${row.tier ? ' · ' + adminMetaEsc(row.tier) : ''}${row.language ? ' · язык ' + adminMetaEsc(row.language) : ''}.</p>`;
-  } else if (row) {
-    lineage = `<dl class="admin-meta-lineage"><dt>источник</dt><dd>${adminMetaEsc(row.source || '')}${row.tier ? ' · ' + adminMetaEsc(row.tier) : ''}</dd>`
-      + (row.anchorScheme ? `<dt>идентичность</dt><dd>${adminMetaEsc(row.anchorScheme)}:${adminMetaEsc(row.anchorValue || '')}</dd>` : '')
-      + (row.language ? `<dt>язык</dt><dd>${adminMetaEsc(row.language)}${row.languageBasis ? ' · ' + adminMetaEsc(row.languageBasis) : ''}</dd>` : '')
-      + (row.observedAt ? `<dt>наблюдалось</dt><dd>${adminMetaEsc(row.observedAt)}</dd>` : '') + '</dl>';
-  } else if (entry && entry.rank && !entry.blank) lineage = '<p class="muted">Происхождение не записано: значение показано как есть.</p>';
+  // A stored record that describes another value is history, never the displayed value's.
+  const lineage = entry && entry.row && state.unbound ? '<p class="muted" data-meta-unbound>Прежняя пометка относится к другому значению.</p>' : '';
   const flags = [];
   if (state.pin && state.kind !== 'owner') flags.push('<span class="admin-status admin-status-plain">закреплено владельцем</span>');
-  if (state.dimension && state.pin) flags.push('<span class="admin-status admin-status-plain">и защищено блокировкой метаданных</span>');
-  if (entry && entry.mismatch) flags.push('<span class="admin-status admin-status-conflict">значение не совпадает с записью происхождения</span>');
+  if (state.dimension && state.pin) flags.push('<span class="admin-status admin-status-plain">и защищено общим закреплением</span>');
+  if (entry && entry.mismatch) flags.push('<span class="admin-status admin-status-conflict">значение менялось после последней записи</span>');
   const disabled = writable.ok ? '' : ' disabled';
   const blank = !entry || entry.blank;
   const lockButton = state.pin
     ? `<button type="button" data-meta-action="release" data-field="${field}"${disabled}>${ADMIN_META_ACTION_TEXT.release}</button>`
     : `<button type="button" data-meta-action="lock" data-field="${field}"${disabled}${blank ? ' disabled' : ''}>${ADMIN_META_ACTION_TEXT.lock}</button>`;
-  const releaseNote = state.pin && dimensionLocked ? '<p class="muted">После снятия закрепления поле остаётся под блокировкой метаданных фильма.</p>' : '';
+  const releaseNote = state.pin && dimensionLocked ? '<p class="muted">После снятия закрепления поле остаётся под общим закреплением фильма.</p>' : '';
   const inputLabel = `${ADMIN_META_FIELD_TEXT[field]}: новое значение${field === 'genres' ? ' (через запятую)' : ''}`;
   const max = ADMIN_META_MAXLENGTH[field] ? ` maxlength="${ADMIN_META_MAXLENGTH[field]}"` : '';
   const control = field === 'synopsis'
@@ -220,18 +205,13 @@ function adminMetaFieldRow(field, entry, ctx) {
 }
 function adminMetaC1(view, writable) {
   const c1 = view.c1;
-  if (!c1) return '<p class="muted">Состояние обогащения каталога не установлено.</p>';
+  if (!c1) return '';
   const coreRows = (c1.rows || []).filter(row => row.part === 'core');
-  const conflicts = (c1.conflicts || []).map(item => `<li>${adminMetaEsc(item.part)} · ${adminMetaEsc(item.source)}: <code>${adminMetaEsc(JSON.stringify(item.value))}</code></li>`).join('');
-  const hints = (c1.hints || []).map(item => `<li>${adminMetaEsc(item.part)} · ${adminMetaEsc(item.source)}: <code>${adminMetaEsc(JSON.stringify(item.value))}</code></li>`).join('');
-  const sources = coreRows.map(row => `<li>${adminMetaEsc(row.source)} · ${adminMetaEsc(row.status)}${row.reason ? ' · ' + adminMetaEsc(row.reason) : ''}</li>`).join('');
+  const conflicts = (c1.conflicts || []).length ? '<p class="muted" data-meta-conflicts>Данные о фильме расходятся: проверьте значения выше.</p>' : '';
   const refreshable = coreRows.length && writable.ok;
-  const credits = c1.credits && c1.credits.chunks ? `<p class="muted">Блоков состава: ${Number(c1.credits.chunks)}, с конфликтами: ${Number(c1.credits.withConflicts || 0)}.</p>` : '';
-  return `<h4>Источники и конфликты</h4>${sources ? `<ul>${sources}</ul>` : '<p class="muted">Строк состояния источников нет.</p>'}`
-    + `<h5>Конфликты</h5>${conflicts ? `<ul data-meta-conflicts>${conflicts}</ul>` : '<p class="muted">Конфликтов нет.</p>'}`
-    + `<h5>Подсказки</h5>${hints ? `<ul data-meta-hints>${hints}</ul>` : '<p class="muted">Подсказок нет.</p>'}${credits}`
+  return conflicts
     + `<button type="button" data-meta-action="refresh"${refreshable ? '' : ' disabled'}>${ADMIN_META_ACTION_TEXT.refresh}</button>`
-    + (refreshable ? '<p class="muted">Только ставит источники в очередь: значения не меняются, пока обогащение не отработает.</p>' : '');
+    + (refreshable ? '<p class="muted">Только ставит обновление в очередь: значения изменятся позже.</p>' : '');
 }
 function adminMetaHistoryRow(row, writable) {
   const old = row.old || {};
@@ -240,8 +220,8 @@ function adminMetaHistoryRow(row, writable) {
   const button = row.revertible
     ? `<button type="button" data-meta-action="revert" data-field="${adminMetaEsc(row.field)}" data-history-ref="${Number(row.id)}"${writable.ok ? '' : ' disabled'}>${ADMIN_META_ACTION_TEXT.revert}</button>`
     : `<span class="muted" data-meta-revert-blocked="${adminMetaEsc(blocked)}">${adminMetaEsc(adminMetaRefusalText(blocked))}</span>`;
-  return `<li class="admin-meta-history-row" data-history-id="${Number(row.id)}"><strong>${adminMetaEsc(ADMIN_META_FIELD_TEXT[row.field] || row.field)}</strong> · ${adminMetaEsc(row.at)} · ${adminMetaEsc(row.reason || '')}`
-    + `<br>было: ${value ? adminMetaEsc(value) : '<span class="muted">пусто</span>'}${old.source ? ' · ' + adminMetaEsc(old.source) : ''}${old.language ? ' · ' + adminMetaEsc(old.language) : ''}${row.mergedFrom ? ' · из ' + adminMetaEsc(row.mergedFrom) : ''}<br>${button}</li>`;
+  return `<li class="admin-meta-history-row" data-history-id="${Number(row.id)}"><strong>${adminMetaEsc(ADMIN_META_FIELD_TEXT[row.field] || 'Значение')}</strong> · ${adminMetaEsc(String(row.at || '').slice(0, 10).split('-').reverse().join('.'))}`
+    + `<br>было: ${value ? adminMetaEsc(value) : '<span class="muted">пусто</span>'}<br>${button}</li>`;
 }
 function adminMetaHistory(view, writable) {
   const history = view.history || {rows: [], next: null};
@@ -253,7 +233,7 @@ function adminMetaHtml(view, options) {
   const writable = adminMetaWritable(view, options);
   const ctx = {writable, dimensionLocked: !!view.dimensionLocked};
   const fields = ADMIN_META_FIELDS.map(field => adminMetaFieldRow(field, view.fields && view.fields[field], ctx)).join('');
-  const redirects = view.redirects && view.redirects.count ? `<p class="muted">В этот фильм объединено записей: ${Number(view.redirects.count)}. Их журнал включён ниже.</p>` : '';
+  const redirects = view.redirects && view.redirects.count ? `<p class="muted">В этот фильм объединены и другие записи. Их изменения тоже показаны ниже.</p>` : '';
   return `${adminMetaSummary(view, writable)}<ul class="admin-meta-fields">${fields}</ul>${adminMetaC1(view, writable)}${redirects}${adminMetaHistory(view, writable)}`;
 }
 
@@ -282,7 +262,7 @@ function adminBindFilmMetadata(host) {
     if (state.notFound) body.innerHTML = '';
     else if (state.view) body.innerHTML = adminMetaHtml(state.view, {stale: state.stale || state.busy, pending: !!mine(), pendingElsewhere: !!elsewhere(), flight: flying()});
     pendingBox.innerHTML = flying() ? '<p class="muted" data-meta-flight>Идёт отправка команды…</p>' : (mine() ? adminMetaPendingHtml(mine()) : (elsewhere() ? adminMetaPendingHtml(elsewhere(), true) : ''));
-    reading.innerHTML = state.notFound ? '<span data-meta-notfound>' + adminMetaEsc(ADMIN_META_REFUSAL_TEXT.not_found) + '</span>' : state.readFailed ? '<span>Не удалось прочитать метаданные. Действия отключены.</span> <button type="button" data-meta-reload>Повторить чтение</button>' : (state.busy && !state.loaded ? '<span>Читаю метаданные…</span>' : '');
+    reading.innerHTML = state.notFound ? '<span data-meta-notfound>' + adminMetaEsc(ADMIN_META_REFUSAL_TEXT.not_found) + '</span>' : state.readFailed ? '<span>Не удалось прочитать сведения. Действия отключены.</span> <button type="button" data-meta-reload>Повторить чтение</button>' : (state.busy && !state.loaded ? '<span>Читаю сведения…</span>' : '');
   };
   // one read of the first page, or of the page after `cursor`; resolves true only when the answer was applied
   const load = async cursor => {
@@ -410,5 +390,5 @@ function adminFilmMetadataSection(record, canonicalId) {
   if (!record || !record.id) return '';
   const filmId = typeof canonicalId === 'string' && canonicalId ? canonicalId : record.id;
   const label = record.preferred || record.original || record.originalTitle || record.id;
-  return `<details class="admin-meta" data-film-metadata data-film-id="${adminMetaEsc(filmId)}" data-film-label="${adminMetaEsc(label)}"><summary>Происхождение метаданных</summary><div class="admin-meta-status" data-meta-result role="status" tabindex="-1"></div><div class="admin-meta-status" data-meta-reading role="status"></div><div data-meta-pending></div><div data-meta-body><p class="muted">Раздел читает данные при открытии. Запись выполняется только по кнопке.</p></div></details>`;
+  return `<details class="admin-meta" data-film-metadata data-film-id="${adminMetaEsc(filmId)}" data-film-label="${adminMetaEsc(label)}"><summary>Сведения о фильме: год, описание, постер</summary><div class="admin-meta-status" data-meta-result role="status" tabindex="-1"></div><div class="admin-meta-status" data-meta-reading role="status"></div><div data-meta-pending></div><div data-meta-body><p class="muted">Данные читаются при открытии. Записывается только по кнопке.</p></div></details>`;
 }

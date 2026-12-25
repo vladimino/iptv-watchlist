@@ -48,7 +48,7 @@ for (const reason of ['tmdb_contradiction', 'page_unreadable', 'tmdb_fetch_faile
 assert.equal(Identity.classify('tmdb_unavailable'), 'transport');
 // ADR 0252 (review round 6): a reason outside every positive inventory is NOT a charged answer. It is an uncharged `not_now` with the fixed last-tier delay; the persisted class enum is unchanged and the report disposition is derived.
 for (const reason of ['brand_new_reason', 'x', '']) { assert.equal(Identity.classify(reason), 'not_now', reason); assert.equal(Identity.unclassifiedReason(reason), true, reason); }
-for (const reason of ['not_found', 'redirect_loop', 'tmdb_contradiction', 'timeout', 'deferred', 'verified', 'linking', 'claim_pending']) assert.equal(Identity.unclassifiedReason(reason), false, reason);
+for (const reason of ['not_found', 'redirect_loop', 'tmdb_contradiction', 'timeout', 'deferred', 'verified', 'linking']) assert.equal(Identity.unclassifiedReason(reason), false, reason);
 assert.equal(Identity.unclassifiedDelay(), 48 * 3600000, 'the fixed last tier, the same at every repetition');
 assert.equal(Identity.dispositionOf({reason: 'brand_new_reason', class: 'not_now'}), 'unclassified');
 assert.equal(Identity.dispositionOf({reason: 'brand_new_reason', class: 'definite'}), 'definite', 'a previous typed evidence entry keeps its stored class');
@@ -121,8 +121,8 @@ const refusals = [
   ['shortlink_mismatch', (lid) => {add(lid, 'fixture-gamma-2020', '900010', 'Fixture Gamma', 2020); site.get(lid).html = site.get(lid).html.replace('boxd.it/' + lid, 'boxd.it/zzzz');}, 'fixture-gamma-2020'],
   ['canonical_mismatch', (lid) => add(lid, 'fixture-gamma-2020', '900010', 'Fixture Gamma', 2020, {canonicalSlug: 'elsewhere'}), 'fixture-gamma-2020'],
   ['tmdb_missing', (lid) => {add(lid, 'fixture-gamma-2020', '900010', 'Fixture Gamma', 2020); site.get(lid).html = site.get(lid).html.replace(/data-tmdb-id="\d+"/, '');}, 'fixture-gamma-2020'],
-  ['detail_title_mismatch', (lid) => {add(lid, 'fixture-gamma-2020', '900010', 'Fixture Gamma', 2020); tmdbDocs.set('900010', detail('900010', 'A Different Film', 2020));}, 'fixture-gamma-2020'],
-  ['detail_year_mismatch', (lid) => {add(lid, 'fixture-gamma-2020', '900010', 'Fixture Gamma', 2020); tmdbDocs.set('900010', detail('900010', 'Fixture Gamma', 1999));}, 'fixture-gamma-2020'],
+  ['detail_id_mismatch', (lid) => {add(lid, 'fixture-gamma-2020', '900010', 'Fixture Gamma', 2020); tmdbDocs.set('900010', detail('900011', 'Fixture Gamma', 2020));}, 'fixture-gamma-2020'],
+  ['tmdb_tv', (lid) => {add(lid, 'fixture-gamma-2020', '900010', 'Fixture Gamma', 2020); tmdbDocs.set('900010', JSON.stringify({...JSON.parse(detail('900010', 'Fixture Gamma', 2020)), media_type: 'tv'}));}, 'fixture-gamma-2020'],
   ['tmdb_fetch_failed', (lid) => {add(lid, 'fixture-gamma-2020', '900010', 'Fixture Gamma', 2020); tmdbDocs.delete('900010');}, 'fixture-gamma-2020'],
   ['rate_limited', (lid) => site.set(lid, {status: 429}), 'fixture-gamma-2020'],
   ['challenge', (lid) => site.set(lid, {status: 403, headers: {'cf-mitigated': 'challenge'}}), 'fixture-gamma-2020'],
@@ -330,99 +330,30 @@ out = await Identity.resolve(env, items(['Other3', 'other-3']), opts()); assert.
 
 // 9. the pending retry spacing is monotone and bounded; transport backs off less than a review.
 assert.ok(Identity.delayMs('forbidden', 1) < Identity.delayMs('slug_mismatch', 1)); assert.ok(Identity.delayMs('forbidden', 9) <= 48 * 3600000);
-// 18. ADR 0184 wiring: the canonical Letterboxd claim is requested AFTER the facts, the link and the pending document are durable, only for a proven Ratings link, never throws into the run, never delays the rating,
-// and a claim that is not proved keeps a bounded local `claim_pending` state served by later ordinary steps (also off Diary page 1). The claim module is gated off in production; here a recording stub stands in for it.
-const claimCalls = []; const claimStub = {LETTERBOXD_CLAIM_ACTIVATED: true, mode: 'complete', ensureLetterboxdClaims: async (envArg, {pairs}) => {
-  claimCalls.push({pairs: JSON.parse(JSON.stringify(pairs)), linked: JSON.parse(JSON.stringify(pairs.map(pair => recordOf(pair.lid)?.links?.tmdb ?? null))), pendingKeys: Object.keys(pending())});
-  if (claimStub.mode === 'throw') throw Object.assign(new Error('boom'), {code: 'film_person_unavailable'});
-  if (claimStub.mode === 'inactive') return {state: 'inactive', results: [], unattempted: []};
-  const state = claimStub.mode === 'incomplete' ? 'refused' : 'written';
-  return {state: claimStub.mode === 'incomplete' ? 'incomplete' : 'complete', results: pairs.map(pair => ({lid: pair.lid, state})), unattempted: []};
-}};
-ctx.CanonicalLetterboxdClaim = claimStub;
-reset(); claimCalls.length = 0; claimStub.mode = 'complete'; await seed('vMEO', 3.5); add('vMEO', 'fixture-alpha-2023', '900001', 'Fixture Alpha', 2023);
+// 18. ADR 0295: the separate lid claim producer is retired. A verified or repaired link leaves no claim state, and a `claim_pending` entry it stored earlier is cleared by the next ordinary step: no source request, no
+// attempt, no new fact, on Diary page 1 or off it, due or not, and at any attempt count.
+const claimEntry = (tmdb, extra = {}) => ({reason: 'claim_pending', class: 'intent', slug: null, tmdb, attempts: 1, streak: 0, queuedAt: new Date(NOW).toISOString(), lastAttemptAt: new Date(NOW).toISOString(), nextAttemptAt: new Date(NOW).toISOString(), ...extra});
+reset(); await seed('vMEO', 3.5); add('vMEO', 'fixture-alpha-2023', '900001', 'Fixture Alpha', 2023);
 out = await Identity.resolve(env, items(['vMEO', 'fixture-alpha-2023']), opts());
-assert.equal(out.counts.verified, 1); assert.equal(out.counts.claim, 'complete');
-assert.equal(claimCalls.length, 1);
-// AIR-618 (ADR 0215 choice 0215-8b = C): a pair THIS step verified by a page check is handed over WITH that check's digest (the admission receipt's own digest of the same page), as the causal root of the bridge evidence row.
-const handedRoot = claimCalls[0].pairs[0].root; assert.match(handedRoot, /^[0-9a-f]{64}$/);
-assert.deepEqual(claimCalls[0].pairs, [{lid: 'vMEO', tmdb: '900001', root: handedRoot}]);
-assert.equal(handedRoot, records.get('letterboxd/admissions/verified-films.json').films.tmdb_900001.archiveSha256, 'the root is the digest of the very check that produced the link, never a guess');
-assert.deepEqual(claimCalls[0].linked, ['900001'], 'the Ratings link is durable before the claim is requested'); assert.deepEqual(claimCalls[0].pendingKeys, ['vMEO'], 'the verified pair is handed off: its durable claim_pending entry exists BEFORE the claim is requested (AIR-559, review of #966)');
-assert.deepEqual(Object.keys(pending()), [], 'a proved claim leaves no pending state');
-// AIR-559: the next ordinary run does NOT re-offer an already-linked id without its own pending claim: the link index alone does not say how the pair was made (an inferred
-// title/year import may have left it unmarked), so only a pair this step verified, bridged or repaired, and still unproved, is served again (as `claim_pending`).
-out = await Identity.resolve(env, items(['vMEO', 'fixture-alpha-2023']), opts());
-assert.equal(claimCalls.length, 1, 'a proved, already-linked id is not offered again');
-// an id the link index ties to a movie that this step never verified (for example an inferred import's pair) is never offered, on page or off
-reset(); claimCalls.length = 0; await seed('Inf1', 4);
-{const key = await Facts.linkFilm(env, {letterboxd: 'Inf1', tmdb: '900050'}); await Facts.recordObservations(env, key, {letterboxd: 'Inf1', tmdb: '900050'}, []);}
-assert.equal(recordOf('Inf1').links.tmdb, '900050', 'the pair is linked in the index and on the record');
-const requestsBefore = net.calls.length;
-out = await Identity.resolve(env, items(['Inf1', 'fixture-inf-2010']), opts());
-assert.equal(claimCalls.length, 0, 'an index-only link is never offered by the Diary step');
-assert.equal(net.calls.length, requestsBefore, 'and an already-linked id needs no source request');
-// a pending claim whose movie no longer matches the current link is not served
-await bucket.put(Facts.DIARY_IDENTITY_KEY, JSON.stringify({schemaVersion: 1, films: {Inf1: {reason: 'claim_pending', slug: null, tmdb: '900051', attempts: 1, lastAttemptAt: new Date(NOW).toISOString(), nextAttemptAt: new Date(NOW).toISOString()}}}), {});
-out = await Identity.resolve(env, items(['Inf1', 'fixture-inf-2010']), opts({clock: () => NOW + 3600000}));
-assert.equal(claimCalls.length, 0, 'a pending claim for another movie than the current link is not offered');
-// an existing trusted bridge is offered too
-reset(); claimCalls.length = 0; await seed('Brg1', 3); canonical.bridge.Brg1 = {state: 'ok', filmId: 'film:tmdb:900020', tmdb: '900020', lid: 'Brg1'};
-out = await Identity.resolve(env, items(['Brg1', 'fixture-brg-2019']), opts()); assert.equal(out.counts.bridged, 1); assert.deepEqual(claimCalls.map(call => call.pairs), [[{lid: 'Brg1', tmdb: '900020'}]]);
-// a repaired link_failed bridge is offered (AIR-618: rootless; no page was checked by this step, so nothing is handed over)
-reset(); claimCalls.length = 0; await seed('Itr9', 3); await bucket.put(Facts.DIARY_IDENTITY_KEY, JSON.stringify({schemaVersion: 1, films: {Itr9: {reason: 'link_failed', slug: 'fixture-itr-2009', tmdb: '900030', attempts: 1, lastAttemptAt: new Date(NOW - 7200000).toISOString(), nextAttemptAt: new Date(NOW - 3600000).toISOString()}}}), {});
-out = await Identity.resolve(env, items(['Itr9', 'fixture-itr-2009']), opts()); assert.equal(out.counts.repaired, 1); assert.deepEqual(claimCalls.map(call => call.pairs), [[{lid: 'Itr9', tmdb: '900030'}]]);
-// no proven link, no claim request: a 403 pending never reaches the claim step
-reset(); claimCalls.length = 0; await seed('Aj8u', 4); site.set('Aj8u', {status: 403}); out = await Identity.resolve(env, items(['Aj8u', 'fixture-beta-2024']), opts());
-assert.equal(out.counts.pending, 1); assert.equal(claimCalls.length, 0); assert.equal(out.counts.claim, undefined);
-// a claim step that throws or ends incomplete never fails the run, the label or the rating, and keeps a bounded pending state
-for (const mode of ['throw', 'incomplete']) {
-  reset(); claimCalls.length = 0; claimStub.mode = mode; await seed('vMEO', 3.5); add('vMEO', 'fixture-alpha-2023', '900001', 'Fixture Alpha', 2023);
-  out = await Identity.resolve(env, items(['vMEO', 'fixture-alpha-2023']), opts());
-  assert.equal(out.counts.verified, 1, mode); assert.deepEqual({...out.labels.get('vMEO')}, {title: 'Fixture Alpha', year: 2023, tmdb: '900001'}); assert.equal(recordOf('vMEO').rating.value, 3.5);
-  assert.equal(out.counts.claim, 'incomplete', mode);
-  assert.equal(pending().vMEO.reason, 'claim_pending', mode); assert.equal(pending().vMEO.tmdb, '900001'); assert.ok(Date.parse(pending().vMEO.nextAttemptAt) >= NOW);
+assert.equal(out.counts.verified, 1); assert.equal(out.counts.claim, undefined); assert.deepEqual(Object.keys(pending()), [], 'a verified link leaves no claim state');
+for (const [name, lid, entry, onPage] of [['off page, due', 'Old1', claimEntry('900077'), false], ['off page, not yet due', 'Old2', claimEntry('900078', {nextAttemptAt: '2027-01-01T00:00:00.000Z', attempts: 9}), false], ['linked, on page', 'vMEO', claimEntry('900001'), true]]) {
+  await bucket.put(Facts.DIARY_IDENTITY_KEY, JSON.stringify({schemaVersion: 1, films: {[lid]: entry}}), {});
+  const before = net.calls.length;
+  out = await Identity.resolve(env, onPage ? items(['vMEO', 'fixture-alpha-2023']) : [], opts());
+  assert.deepEqual(Object.keys(pending()), [], name + ': the retired entry is cleared');
+  assert.equal(net.calls.length, before, name + ': no source request');
+  assert.equal(out.counts.pending, 0, name); assert.equal(out.counts.persistFailed, undefined, name);
 }
-// durable retry: an id that is OFF Diary page 1 is offered again by a later ordinary step once its backoff has elapsed, and a proved claim clears the state
-reset(); claimCalls.length = 0; claimStub.mode = 'incomplete'; await seed('vMEO', 3.5); add('vMEO', 'fixture-alpha-2023', '900001', 'Fixture Alpha', 2023);
-await Identity.resolve(env, items(['vMEO', 'fixture-alpha-2023']), opts());
-const first = pending().vMEO; assert.equal(first.reason, 'claim_pending'); assert.equal(first.attempts, 1);
-claimCalls.length = 0; await Identity.resolve(env, items(), opts({clock: () => NOW + 60000})); assert.equal(claimCalls.length, 0, 'inside the backoff nothing is requested');
-claimStub.mode = 'incomplete'; await Identity.resolve(env, items(), opts({clock: () => NOW + 13 * 3600000}));
-assert.equal(claimCalls.length, 1, 'off-page: served by the later ordinary step'); assert.deepEqual(claimCalls[0].pairs, [{lid: 'vMEO', tmdb: '900001'}]); assert.equal(pending().vMEO.attempts, 2, 'a tried and unproved id counts an attempt');
-claimStub.mode = 'complete'; await Identity.resolve(env, items(), opts({clock: () => NOW + 60 * 3600000}));
-assert.equal(claimCalls.length, 2); assert.deepEqual(Object.keys(pending()), [], 'a proved claim clears the pending state');
-// AIR-599 (review of PR #1009): an owner dismiss that lands while the claim request is in flight is not overwritten by the claim step's own write.
-reset(); claimCalls.length = 0; claimStub.mode = 'incomplete'; await seed('vMEO', 3.5); add('vMEO', 'fixture-alpha-2023', '900001', 'Fixture Alpha', 2023);
-await Identity.resolve(env, items(['vMEO', 'fixture-alpha-2023']), opts());
-{const original = claimStub.ensureLetterboxdClaims; claimStub.ensureLetterboxdClaims = async (envArg, input) => {const {version} = await Facts.readDiaryIdentityVersioned(env); await Facts.ownerAction(env, {action: 'dismiss', lids: ['vMEO'], expectedVersion: version, by: 'o', why: 'w', at: 'a'}); return original(envArg, input);};
- await Identity.resolve(env, items(), opts({clock: () => NOW + 13 * 3600000})); claimStub.ensureLetterboxdClaims = original;}
-assert.equal(pending().vMEO.reason, 'owner_dismissed', 'the claim step wrote nothing over the owner decision'); claimStub.mode = 'complete';
-// the same backoff and attempt bound hold for an id that is still ON Diary page 1 (an ordinary run never retries early or past the bound)
-reset(); claimCalls.length = 0; claimStub.mode = 'incomplete'; await seed('vMEO', 3.5); add('vMEO', 'fixture-alpha-2023', '900001', 'Fixture Alpha', 2023);
-await Identity.resolve(env, items(['vMEO', 'fixture-alpha-2023']), opts()); assert.equal(claimCalls.length, 1); assert.equal(pending().vMEO.attempts, 1);
-claimCalls.length = 0; await Identity.resolve(env, items(['vMEO', 'fixture-alpha-2023']), opts({clock: () => NOW + 60000}));
-assert.equal(claimCalls.length, 0, 'on page, inside the backoff: no early retry'); assert.equal(pending().vMEO.attempts, 1);
-await Identity.resolve(env, items(['vMEO', 'fixture-alpha-2023']), opts({clock: () => NOW + 13 * 3600000}));
-assert.equal(claimCalls.length, 1, 'on page, once due: retried'); assert.equal(pending().vMEO.attempts, 2);
-await bucket.put(Facts.DIARY_IDENTITY_KEY, JSON.stringify({schemaVersion: 1, films: {vMEO: {reason: 'claim_pending', slug: null, tmdb: '900001', attempts: 6, lastAttemptAt: new Date(NOW).toISOString(), nextAttemptAt: new Date(NOW).toISOString()}}}), {});
-claimCalls.length = 0; await Identity.resolve(env, items(['vMEO', 'fixture-alpha-2023']), opts({clock: () => NOW + 100 * 3600000}));
-assert.equal(claimCalls.length, 1, 'ADR 0252: past the former attempt bound it is retried again when due'); assert.equal(pending().vMEO.attempts, 7);
-// ADR 0252: past MAX_ATTEMPTS the entry stays visible and is still served when due (off page too)
-await bucket.put(Facts.DIARY_IDENTITY_KEY, JSON.stringify({schemaVersion: 1, films: {vMEO: {reason: 'claim_pending', slug: null, tmdb: '900001', attempts: 6, lastAttemptAt: new Date(NOW).toISOString(), nextAttemptAt: new Date(NOW).toISOString()}}}), {});
-claimCalls.length = 0; await Identity.resolve(env, items(), opts({clock: () => NOW + 100 * 3600000})); assert.equal(claimCalls.length, 1); assert.equal(pending().vMEO.attempts, 7);
-// a withdrawn Ratings link ends the claim state (nothing to claim)
-await bucket.put(Facts.DIARY_IDENTITY_KEY, JSON.stringify({schemaVersion: 1, films: {Gone1: {reason: 'claim_pending', slug: null, tmdb: '900077', attempts: 1, lastAttemptAt: new Date(NOW).toISOString(), nextAttemptAt: new Date(NOW).toISOString()}}}), {});
-await Identity.resolve(env, items(), opts({clock: () => NOW + 3600000})); assert.equal(pending().Gone1, undefined);
-// INACTIVE: nothing is stored (no production document changes while the gate is off)
-reset(); claimCalls.length = 0; claimStub.mode = 'inactive'; claimStub.LETTERBOXD_CLAIM_ACTIVATED = false; await seed('vMEO', 3.5); add('vMEO', 'fixture-alpha-2023', '900001', 'Fixture Alpha', 2023);
-out = await Identity.resolve(env, items(['vMEO', 'fixture-alpha-2023']), opts()); assert.equal(out.counts.verified, 1); assert.deepEqual(Object.keys(pending()), []); assert.equal(out.counts.claim, undefined);
-claimStub.LETTERBOXD_CLAIM_ACTIVATED = true;
-// a short lease skips the claim step (the rating and the Event never wait for it) and keeps the id due; an absent claim module is a no-op
-reset(); claimCalls.length = 0; claimStub.mode = 'complete'; await seed('Brg1', 3); canonical.bridge.Brg1 = {state: 'ok', filmId: 'film:tmdb:900020', tmdb: '900020', lid: 'Brg1'};
-out = await Identity.resolve(env, items(['Brg1', 'fixture-brg-2019']), opts({remaining: () => 1000})); assert.equal(claimCalls.length, 0); assert.equal(pending().Brg1.reason, 'claim_pending'); assert.equal(pending().Brg1.attempts, 0);
-delete ctx.CanonicalLetterboxdClaim; reset(); await seed('Brg1', 3); canonical.bridge.Brg1 = {state: 'ok', filmId: 'film:tmdb:900020', tmdb: '900020', lid: 'Brg1'};
-out = await Identity.resolve(env, items(['Brg1', 'fixture-brg-2019']), opts()); assert.equal(out.counts.bridged, 1); assert.equal(out.counts.claim, undefined); assert.deepEqual(Object.keys(pending()), []);
+// an owner dismiss that lands between the read and the clear is not overwritten
+await bucket.put(Facts.DIARY_IDENTITY_KEY, JSON.stringify({schemaVersion: 1, films: {Own1: claimEntry('900077')}}), {});
+{const original = Facts.readDiaryIdentity; Facts.readDiaryIdentity = async (envArg) => {const doc = await original(envArg); Facts.readDiaryIdentity = original; const {version} = await Facts.readDiaryIdentityVersioned(env); await Facts.ownerAction(env, {action: 'dismiss', lids: ['Own1'], expectedVersion: version, by: 'o', why: 'w', at: new Date(NOW).toISOString()}); return doc;};
+ await Identity.resolve(env, [], opts()); Facts.readDiaryIdentity = original;}
+assert.equal(pending().Own1.reason, 'owner_dismissed', 'the clear wrote nothing over the owner decision');
+// An unlinked id on Diary page 1 that still holds one is an ordinary new id: the stale entry and its attempts are dropped and the ordinary check decides.
+reset(); await seed('Gone1', 3); add('Gone1', 'fixture-gone-2001', '900079', 'Fixture Gone', 2001);
+await bucket.put(Facts.DIARY_IDENTITY_KEY, JSON.stringify({schemaVersion: 1, films: {Gone1: claimEntry('900077', {attempts: 6})}}), {});
+out = await Identity.resolve(env, items(['Gone1', 'fixture-gone-2001']), opts());
+assert.equal(out.counts.verified, 1); assert.equal(recordOf('Gone1').links.tmdb, '900079'); assert.deepEqual(Object.keys(pending()), []);
 
 // ---- AIR-599 / ADR 0207 decision 4b: one retry contract for both callers ----
 const backlogOf = () => records.get(Facts.DIARY_IDENTITY_KEY)?.backlog || {};
@@ -465,7 +396,7 @@ await Identity.resolve(env, items(['Epo1', 'fixture-epo-2000']), opts()); canoni
 assert.deepEqual([pending().Epo1.reason, pending().Epo1.class, pending().Epo1.attempts], ['epoch_fenced', 'not_now', 0]);
 // (c) the cap: 200 entries the step may not evict (link intents, pending claims, transport-retained, below-cap, at-cap) refuse a NEW id: no check, backlog, `cap_refused`.
 reset(); await seed('New1', 3); add('New1', 'fixture-new-2000', '900204', 'Fixture New', 2000);
-{const films = {}; const kinds = ['linking', 'link_failed', 'claim_pending', 'forbidden', 'not_found'];
+{const films = {}; const kinds = ['linking', 'link_failed', 'lid_only_intent', 'forbidden', 'not_found'];
   for (let i = 0; i < 200; i++) {const reason = kinds[i % 5]; films['K' + String(i).padStart(3, '0')] = {reason, slug: 'k-' + i, tmdb: reason === 'not_found' || reason === 'forbidden' ? undefined : '9' + String(i).padStart(5, '0'), attempts: i % 10 === 4 ? 6 : 1, streak: 0, queuedAt: '2026-11-01T00:00:00.000Z', lastAttemptAt: '2026-11-17T00:00:00.000Z', nextAttemptAt: '2026-11-30T00:00:00.000Z'};}
   putDoc(films);}
 const callsCap = net.calls.length;
@@ -543,20 +474,21 @@ assert.deepEqual([pending().Cls1.attempts, pending().Cls1.reason], [0, 'deferred
  reset(); await seed('Rac4', 3); add('Rac4', 'fixture-rac4-2000', '900301', 'Fixture Rac4', 2000); putDoc({Rac4: entryOf(0, {reason: 'forbidden', class: 'transport', slug: 'fixture-rac4-2000', streak: 1, nextAttemptAt: '2026-11-10T00:00:00.000Z'})});
  {let refused = null; const applyOriginal = ctx.CanonicalRatedAdmission.applyRatedAdmissionRetention;
   ctx.CanonicalRatedAdmission.applyRatedAdmissionRetention = async (envArg, input) => {refused = await ownerAct('dismiss', 'Rac4'); return applyOriginal(envArg, input);};
+  const linkOriginal = Facts.bridgeDiaryFilm; let guard = null; Facts.bridgeDiaryFilm = async (...args) => {Facts.bridgeDiaryFilm = linkOriginal; guard = args[0].effectGuard; return linkOriginal(...args);};
   await Identity.resolve(env, [], opts()); ctx.CanonicalRatedAdmission.applyRatedAdmissionRetention = applyOriginal;
-  assert.equal(refused.state, 'check_in_flight', 'refused after the intent and before the canonical batch'); assert.equal(pending().Rac4, undefined); assert.equal(recordOf('Rac4').links.tmdb, '900301', 'the in-flight admission and link completed under their reservation');}
+  assert.ok(guard, 'the final link carries the check reservation'); assert.equal(refused.state, 'check_in_flight', 'refused after the intent and before the canonical batch'); assert.equal(pending().Rac4, undefined); assert.equal(recordOf('Rac4').links.tmdb, '900301', 'the in-flight admission and link completed under their reservation');}
  reset(); await seed('Rac7', 3); add('Rac7', 'fixture-rac7-2000', '900303', 'Fixture Rac7', 2000); putDoc({Rac7: entryOf(0, {reason: 'forbidden', class: 'transport', slug: 'fixture-rac7-2000', streak: 1, nextAttemptAt: '2026-11-10T00:00:00.000Z'})});
  {const handler7 = net.handler; net.handler = async (url, init) => {const result = await handler7(url, init); if (url.includes('api.themoviedb.org')) putDoc({Rac7: entryOf(0, {reason: 'owner_dismissed', class: 'settled', nextAttemptAt: null})}); return result;};
   const appliedBefore = canonical.applied.length; await Identity.resolve(env, [], opts());
   net.handler = handler7; assert.equal(canonical.applied.length, appliedBefore, 'no admission over an entry a foreign writer changed during the check'); assert.equal(pending().Rac7.reason, 'owner_dismissed');}
  // a trusted-bridge repair is reserved too: an owner action during its local link is refused
  reset(); await seed('Rac8', 3); canonical.bridge.Rac8 = {state: 'ok', filmId: 'film:tmdb:900304', tmdb: '900304', lid: 'Rac8'}; putDoc({Rac8: entryOf(0, {reason: 'forbidden', class: 'transport', slug: 'rac8', streak: 1, nextAttemptAt: '2026-11-10T00:00:00.000Z'})});
- {let refused = null; const original = Facts.bridgeDiaryFilm; Facts.bridgeDiaryFilm = async (...args) => {Facts.bridgeDiaryFilm = original; refused = await ownerAct('requeue', 'Rac8'); return original(...args);};
-  await Identity.resolve(env, [], opts()); assert.equal(refused.state, 'check_in_flight'); assert.equal(recordOf('Rac8').links.tmdb, '900304');}
+ {let refused = null, guard = null; const original = Facts.bridgeDiaryFilm; Facts.bridgeDiaryFilm = async (...args) => {Facts.bridgeDiaryFilm = original; guard = args[0].effectGuard; refused = await ownerAct('requeue', 'Rac8'); return original(...args);};
+  await Identity.resolve(env, [], opts()); assert.ok(guard, 'the trusted-bridge link carries the check reservation'); assert.equal(refused.state, 'check_in_flight'); assert.equal(recordOf('Rac8').links.tmdb, '900304');}
  // a confirmed-admission link repair (`link_failed`) is reserved as well: an owner action during its local link is refused
  reset(); await seed('Rac9', 3); putDoc({Rac9: entryOf(0, {reason: 'link_failed', class: 'intent', tmdb: '900305', slug: 'rac9', nextAttemptAt: '2026-11-10T00:00:00.000Z'})});
- {let refused = null; const original = Facts.bridgeDiaryFilm; Facts.bridgeDiaryFilm = async (...args) => {Facts.bridgeDiaryFilm = original; refused = await ownerAct('dismiss', 'Rac9'); return original(...args);};
-  await Identity.resolve(env, [], opts()); assert.equal(refused.state, 'check_in_flight'); assert.equal(recordOf('Rac9').links.tmdb, '900305');}
+ {let refused = null, guard = null; const original = Facts.bridgeDiaryFilm; Facts.bridgeDiaryFilm = async (...args) => {Facts.bridgeDiaryFilm = original; guard = args[0].effectGuard; refused = await ownerAct('dismiss', 'Rac9'); return original(...args);};
+  await Identity.resolve(env, [], opts()); assert.ok(guard, 'the link completion carries the check reservation'); assert.equal(refused.state, 'check_in_flight'); assert.equal(recordOf('Rac9').links.tmdb, '900305');}
 }
 // P4: an id refused at the cap keeps the attempts of its Watchlist row; the other caller materializes the entry with them, not with 0.
 {
@@ -766,7 +698,6 @@ assert.deepEqual([pending().Cls1.attempts, pending().Cls1.reason], [0, 'deferred
   await expectTyped('TMDB unparseable', {doc: 'not json'}, ['tmdb_failed', 'tmdb_fetch_failed', 'definite']);
   await expectTyped('TMDB oversized', {doc: 'x'.repeat(1000001)}, ['tmdb_failed', 'tmdb_fetch_failed', 'definite']);
   await expectTyped('TMDB tv', {doc: JSON.stringify({id: 900001, media_type: 'tv', title: 'Chain One', release_date: '2020-05-01'})}, ['tmdb_tv', 'tmdb_not_movie', 'definite']);
-  await expectTyped('TMDB title mismatch', {doc: JSON.stringify({id: 900001, media_type: 'movie', title: 'Other', release_date: '2020-05-01'})}, ['tmdb_disagrees', 'detail_title_mismatch', 'definite']);
   await expectTyped('TMDB id mismatch', {doc: JSON.stringify({id: 8, media_type: 'movie', title: 'Chain One', release_date: '2020-05-01'})}, ['tmdb_disagrees', 'detail_id_mismatch', 'definite']);
   // TMDB transport answers: no attempt, queue place kept, cooldown information carried (AIR-599)
   await expectTyped('TMDB 500', {doc: () => http(500, '')}, ['tmdb_unavailable', 'upstream_5xx', 'transport']);

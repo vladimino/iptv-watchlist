@@ -9,7 +9,8 @@ import {PROGRAMME_CAST_HEAD_SQL,PROGRAMME_CAST_SQL,PROGRAMME_ORDINAL_BOUND,PROGR
 import {typedClaimVerdict} from './canonical-catalog-reader.js';
 import {displayTitles} from './canonical-read-model.js';
 import {parseTypedFilmId} from './film-aggregate-resolver.js';
-import {externalIdProjectionBatch} from './canonical-person-key.js';
+import {externalIdProjectionBatch,nativeKeyOf} from './canonical-person-key.js';
+import {PersonSearchIndex,readyVerdict,READY_SQL,NO_SUCH_SCHEMA} from './person-search-index-access.js';
 import {openPersonGate} from './canonical-person-reader.js';
 import {canonicalCreditName,dictionaryNameStatus} from './domain/canonical-person-read-model.js';
 import {declaredLanguage} from './localization-resolution.js';
@@ -181,6 +182,38 @@ export async function readAdminLivePopulation(env,{kind,population='programme',a
  return {...head,...page(rows.map(personItem),limit,item=>item.key)};
 }
 
+// ---- «Нет названия по-русски» over all catalogue (ADR 0296 amendment) ----
+
+// The candidates: every live Film that has no stored value the title resolver could take (no automatic source row; no reviewed or provisional localization value, an owner projection aside). A superset of the
+// queue, not the rule: the caller's predicate judges each served candidate by the facts of `filmRecords`. No numbered migration: each check is a primary-key lookup of one Film.
+const UNTITLED_SQL="SELECT f.id AS id,(EXISTS (SELECT 1 FROM watchlist_film w WHERE w.film_id=f.id) OR EXISTS (SELECT 1 FROM personal_fact p WHERE p.film_id=f.id AND p.kind='watched' AND p.value=1)) AS mine,"
+ +"COALESCE(f.discovered_at_ms,0) AS found,COALESCE(m.year,0) AS year FROM film f LEFT JOIN film_metadata m ON m.film_id=f.id WHERE NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=f.id) "
+ +"AND NOT EXISTS (SELECT 1 FROM film_localization_source s WHERE s.film_id=f.id) AND NOT EXISTS (SELECT 1 FROM film_dimension d WHERE d.film_id=f.id AND d.dimension='localization' AND d.value IS NOT NULL "
+ +"AND ((d.status='reviewed' AND COALESCE(CASE WHEN json_valid(d.provenance_json) THEN json_extract(d.provenance_json,'$.projection') END,'')<>'owner_review') OR (d.status='provisional' AND d.source IS NOT NULL AND d.source NOT IN ('owner','dictionary','reviewed')))) "
+ // A title the owner saved lives only in the owner review: such a Film is no candidate. `+o.kind` keeps the lookup on the identity index.
+ +"AND NOT EXISTS (SELECT 1 FROM owner_review_entry o WHERE o.identity_link=f.id AND +o.kind='film' AND o.identity_state='verified' AND CASE WHEN json_valid(o.payload_json) THEN json_extract(o.payload_json,'$.localization.status')='reviewed' AND json_extract(o.payload_json,'$.localization.provenance.authority')='owner' AND TRIM(COALESCE(json_extract(o.payload_json,'$.localization.value'),''))<>'' ELSE 0 END)";
+// Most useful first: in the published programme, then watched or in the Watchlist, then the rest; inside each the newest in the catalogue, then the newest year.
+const untitledOrder=(a,b)=>a[0]-b[0]||b[1]-a[1]||b[2]-a[2]||byText(a[3],b[3]);
+function untitledAfter(raw){
+ let value=null;
+ try{value=JSON.parse(raw);}catch{}
+ if(!Array.isArray(value)||value.length!==4||!value.slice(0,3).every(Number.isFinite)||typeof value[3]!=='string')throw failed('admin_live_invalid');
+ return value;
+}
+// One page of candidates after the position `after` (the order is computed here; the whole candidate list is small: 1,360 of 16,190 Films on 2026-12-25). -> {items (Film records), unavailable, next, examined, readAt}
+export async function readAdminLiveUntitled(env,{after=null,limit,readAt=new Date().toISOString()}){
+ bounded(limit);
+ const from=after===null?null:untitledAfter(after);
+ const gate=await filmGate(env),db=database(env),reviews=await reviewsOf(env);
+ const {keys}=await programmeKeys(env),programme=new Set();
+ for(const batch of slices(keys))for(const id of mappedFilms(await mapKeys(db,batch)))programme.add(id);
+ const ordered=(await read(db,UNTITLED_SQL,[])).map(row=>[programme.has(row.id)?0:flag(row.mine)?1:2,Number(row.found),Number(row.year),row.id]).sort(untitledOrder);
+ const rest=from===null?ordered:ordered.filter(item=>untitledOrder(item,from)>0),page=rest.slice(0,limit);
+ const answer=await filmRecords(env,gate,page.map(item=>({key:item[3],filmId:item[3],mapping:'mapped'})),reviews,null);
+ await filmStill(env,gate);
+ return {...answer,next:rest.length>page.length?JSON.stringify(page[page.length-1]):null,examined:page.length,readAt};
+}
+
 // ---- Film facts (sections 3 and 4) ----
 
 async function titlesOf(env,ids,gate){
@@ -259,7 +292,8 @@ async function filmRecords(env,gate,members,reviews,copy,health=false){
    id:filmId,storedId:key,filmId,mapping:'mapped',
    originalTitle:row.original_title??null,epgTitle:copied?.epgTitle??null,preferred:owner??named.title.value??null,year:row.year??null,
    externalIds,aliases:aliasItems([...(aliases.get(filmId)||[]).map(item=>item.value),...(copied?.aliases||[]),...(Array.isArray(entry?.aliases)?entry.aliases.map(item=>text(item)||text(item?.value)):[])]),
-   identity:{status:proven('letterboxd')&&proven('tmdb')?'resolved':'unresolved'},
+   // A verified TV identity is a TMDB identity too: `tmdb` (movie) or `tmdb_tv`, never compared with each other.
+   identity:{status:proven('letterboxd')&&(proven('tmdb')||proven('tmdb_tv'))?'resolved':'unresolved'},
    metadata:{status:flag(row.has_metadata)?'present':'missing',failed:states?state.some(item=>(item.part==='core'||item.part==='credits')&&item.status==='needs_attention'):null,enrichmentState:states?state.length>0:null},
    title:named.title,
   };
@@ -274,11 +308,11 @@ async function filmRecords(env,gate,members,reviews,copy,health=false){
 // ---- the review subject of one Film (slice S5: ADR 0273 section 6) ----
 
 const CLAIM_KEY={letterboxd:value=>value,tmdb:value=>'tmdb_'+value,tmdb_tv:value=>'tmdb_tv:'+value};
-const TITLE_ALIAS_KINDS=['title','merged_title','merged_owner_candidate'];
+const TITLE_ALIAS_KINDS=['title','merged_title','merged_owner_candidate','owner_title'];
 const MEMBERS_SQL="SELECT m.film_id AS key FROM json_each(?) j CROSS JOIN published_epg_member m ON m.programme_run_id=? AND m.kind='programme' AND m.film_id=j.value";
-// The facts of the one `programme` member of the current published run that maps to a Film, asked by `filmId` (the card) or by the stored member key (the title review command). Point reads only:
-// no programme document, no credits, no whole membership. -> {state:'member', key, filmId, facts, aliases} | {state:'not_member'} | {state:'ambiguous'} (more than one member maps to the Film:
-// no subject is chosen). A fact domain that could not be read throws: a review is never built over a partial record.
+// The review subject of one admitted Film (AIR-1122: in the published programme or not), asked by `filmId` (the card) or by the stored key (the title review command). Point reads only:
+// no programme document, no credits, no whole membership. -> {state:'member', key, filmId, facts, aliases} | {state:'not_member'} (no Film, or no stored key spells it) | {state:'ambiguous', ownerEntries} (several owner
+// entries, or several members and no owner entry: no subject is chosen). A fact domain that could not be read throws: a review is never built over a partial record.
 export async function readAdminLiveReview(env,{filmId=null,storedId=null}={}){
  if((filmId===null)===(storedId===null)||typeof (filmId??storedId)!=='string')throw failed('admin_live_invalid');
  const gate=await filmGate(env),db=database(env);
@@ -288,7 +322,6 @@ export async function readAdminLiveReview(env,{filmId=null,storedId=null}={}){
  const membersOf=async keys=>(await read(db,MEMBERS_SQL,[json(keys),live.programmeRunId])).map(row=>row.key);
  let target=filmId;
  if(storedId!==null){
-  if(!(await membersOf([storedId])).length)return done({state:'not_member'});
   target=(await mapKeys(db,[storedId]))[0].filmId;
   if(target===null)return done({state:'not_member'});
  }
@@ -297,16 +330,25 @@ export async function readAdminLiveReview(env,{filmId=null,storedId=null}={}){
  const spelled=[...new Set([target,...claims.filter(row=>CLAIM_KEY[row.scheme]).map(row=>CLAIM_KEY[row.scheme](String(row.value)))])];
  const found=await membersOf(spelled);
  const members=found.length?(await mapKeys(db,found)).filter(item=>item.filmId===target):[];
- if(!members.length||(storedId!==null&&!members.some(item=>item.key===storedId)))return done({state:'not_member'});
- if(members.length>1)return done({state:'ambiguous'});
+ // AIR-1122: any admitted Film can be reviewed. The owner entry the Film already has is reused whatever key the programme spells it by now, so one Film never gets a second, conflicting title.
+ const owned=(await read(db,"WITH RECURSIVE ids(id) AS (SELECT ? UNION SELECT r.from_id FROM film_redirect r JOIN ids ON r.to_film_id=ids.id) SELECT source_key AS key FROM owner_review_entry WHERE kind='film' AND identity_state='verified' AND identity_link IN (SELECT id FROM ids) ORDER BY source_key LIMIT 2",[target])).map(row=>row.key);
+ if(owned.length>1||!owned.length&&members.length>1)return done({state:'ambiguous',ownerEntries:owned.length>1});
+ let key=owned[0]??members[0]?.key??null;
+ // Otherwise the key of its own claims that reads back as this Film: a Letterboxd id, then TMDB.
+ if(key===null){
+  const rank=item=>!item.startsWith('tmdb')?0:item.startsWith('tmdb_tv:')?2:1;
+  const candidates=spelled.filter(item=>item!==target).sort((x,y)=>rank(x)-rank(y)||(x<y?-1:1));
+  if(candidates.length)key=(await mapKeys(db,candidates)).find(item=>item.filmId===target)?.key??null;
+ }
+ if(key===null||storedId!==null&&storedId!==key)return done({state:'not_member'});
  // No owner review here: the caller applies today's overlay, of the revision it will write against.
- const {items,unavailable}=await filmRecords(env,gate,members,{films:{},people:{}},null);
+ const {items,unavailable}=await filmRecords(env,gate,[{key,filmId:target}],{films:{},people:{}},null);
  const unread=LOCALIZATION_QUEUES.map(code=>unavailable[code]).find(Boolean);
  if(unread)throw failed(unread);
  if(items[0].state)return done({state:'not_member'});
  const aliases=(await read(db,'SELECT a.kind AS kind,a.value AS value,a.provenance_json AS provenance_json FROM film_alias a WHERE a.film_id=? ORDER BY a.kind,a.value',[target]))
   .filter(row=>TITLE_ALIAS_KINDS.includes(row.kind)).map(row=>({value:row.value,provenance:parsed(row.provenance_json)}));
- return done({state:'member',key:members[0].key,filmId:target,facts:items[0],aliases});
+ return done({state:'member',key,filmId:target,facts:items[0],aliases});
 }
 function parsed(value){try{return value?JSON.parse(value):null;}catch{return null;}}
 
@@ -385,12 +427,13 @@ async function personRecords(env,list,{aliases:wantAliases=false,names=true,keys
   // The programme copy and the owner reviews are keyed by role: any record of the Person may be the one they name.
   const own=[...new Set([personId,...recordIds])];
   const copied=own.map(id=>copy?.people.get(id)).filter(Boolean),entry=reviews.people?.[own.find(id=>reviews.people?.[id])]||null;
-  const owner=ownerText(entry),programmeName=copied.map(item=>item.name).find(Boolean)??null;
+  // A name saved on the Person card (canonical owner fact) is the latest owner choice: the snapshot review form is retired in canonical mode, so a stored entry's name is older.
+  const carded=name?.status==='owner',owner=carded?null:ownerText(entry),programmeName=copied.map(item=>item.name).find(Boolean)??null;
   const accepted=owner??name?.accepted??null;
   const preferred=accepted??programmeName;
   const status=owner?'reviewed':name?.accepted!=null?dictionaryNameStatus(name.status):programmeName?'provisional':'missing';
   const original=copied.map(item=>item.original).find(Boolean)??name?.original??null;
-  const subject=entry?reviewedSubject(personId,{name,original,programmeName},entry,readAt):null;
+  const subject=entry?reviewedSubject(personId,{name,original,programmeName},carded?{...entry,localization:null}:entry,readAt):null;
   const reviewed=conflictItems(subject?.localizationConflicts,'review');
   const record={
    ...base,preferred:preferred??null,original:name?.original??copied.map(item=>item.original).find(Boolean)??null,
@@ -445,8 +488,8 @@ export async function readAdminLiveProgramme(env,{kind,aliases=false,programmeIn
 // The counts of the queues SQL can compute without restating a shared rule (ADR 0273 section 4): Film identity, metadata and external id. Each repeats, as one predicate, what `filmRecords` puts on a record for
 // src/domain/admin-query.js; tests/admin-live-all-catalogue.mjs holds each count equal to the walk of its list. A retired Film is not counted. Title and name queues are not counted at all.
 const ALL_LIVE_FILM='NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=f.id)';
-const PROVEN=scheme=>"EXISTS (SELECT 1 FROM film_external_id c WHERE c.film_id=f.id AND c.scheme='"+scheme+"' AND c.trusted=1 AND c.conflicting=0)";
-const ALL_FILM_COUNTS_SQL='SELECT COUNT(*) AS films,TOTAL(NOT ('+PROVEN('letterboxd')+' AND '+PROVEN('tmdb')+')) AS identity_unresolved,TOTAL(NOT EXISTS (SELECT 1 FROM film_metadata m WHERE m.film_id=f.id)) AS metadata_missing,'
+const PROVEN=(...schemes)=>"EXISTS (SELECT 1 FROM film_external_id c WHERE c.film_id=f.id AND c.scheme IN ('"+schemes.join("','")+"') AND c.trusted=1 AND c.conflicting=0)";
+const ALL_FILM_COUNTS_SQL='SELECT COUNT(*) AS films,TOTAL(NOT ('+PROVEN('letterboxd')+' AND '+PROVEN('tmdb','tmdb_tv')+')) AS identity_unresolved,TOTAL(NOT EXISTS (SELECT 1 FROM film_metadata m WHERE m.film_id=f.id)) AS metadata_missing,'
  +'TOTAL(EXISTS (SELECT 1 FROM film_external_id c WHERE c.film_id=f.id AND c.conflicting=1)) AS external_id_conflict FROM film f WHERE '+ALL_LIVE_FILM;
 const ALL_ENRICHMENT_COUNTS_SQL="SELECT COUNT(DISTINCT f.film_id) AS evaluated,COUNT(DISTINCT CASE WHEN f.part IN ('core','credits') AND f.status='needs_attention' THEN f.film_id END) AS failed FROM catalog_enrichment_state f WHERE NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=f.film_id)";
 // The Person total is one index count. -> {films, people, counts, evaluated, unavailable, personUnavailable, readAt}. A count that could not be read is absent and named in `unavailable`, never zero.
@@ -522,4 +565,49 @@ export async function countAdminLiveConflictAdditions(env){
   out[label]={population:items.length,today:items.filter(item=>item.todayConflict).length,live:live.length,added:added.length,addedOnlyByHeld:added.filter(item=>item.localizationConflicts.every(conflict=>conflict.origin==='held')).length};
  }
  return out;
+}
+
+// ---- duplicate candidates (AIR-1113, ADR 0296 decision 5) ----
+
+// Two records of the two People carry different values of one native key (ADR 0242): the merge writer refuses such a pair, so it is not offered.
+function nativeKeysDiffer(left,right){
+ for(const [scheme,values] of left){
+  const other=right.get(scheme);
+  if(other&&new Set([...values,...other]).size>1)return true;
+ }
+ return false;
+}
+// Computed on every read, stored nowhere: the pairs of programme People that share a full normalized name in the term index. A shared name is a candidate only, never identity proof.
+// -> {runId, readAt, pairs: [[personId, personId]]} in the order of the shared name, or {..., pairs: [], unavailable} while the term index is not open (never "no duplicates").
+export async function readAdminLivePersonDuplicates(env,{readAt=new Date().toISOString()}={}){
+ const held=await personGate(env),gate=await filmGate(env),db=database(env);
+ let ready;
+ try{ready=readyVerdict((await many(db,READY_SQL,[]))[0]);}
+ catch(error){
+  if(!NO_SUCH_SCHEMA.test(String(error?.message||error?.cause?.message||error)))throw failed('canonical_read_unavailable',error);
+  ready={state:'unbuilt'};
+ }
+ if(ready.state!=='open')return {runId:null,readAt,pairs:[],unavailable:'person_search_index_unbuilt'};
+ const {runId,keys}=await programmeKeys(env);
+ const holders=await holdersOf(db,mappedFilms(await mapKeys(db,keys)));
+ const names=PersonSearchIndex.namesOfMany(json(holders));
+ const byName=groupBy(await read(db,names.sql,names.params),'term');
+ const found=new Map();
+ for(const term of [...byName.keys()].sort(byText)){
+  const people=[...new Set(byName.get(term).map(row=>row.person_id))].sort(byText);
+  for(let a=0;a<people.length;a++)for(let b=a+1;b<people.length;b++)found.set(people[a]+'\u0000'+people[b],[people[a],people[b]]);
+ }
+ const involved=[...new Set([...found.values()].flat())];
+ const natives=new Map(involved.map(id=>[id,new Map()]));
+ if(involved.length)for(const row of await read(db,'SELECT r.person_id AS person_id,r.record_id AS record_id FROM json_each(?) j CROSS JOIN person_record r ON r.person_id=j.value',[json(involved)])){
+  const key=nativeKeyOf(row.record_id);
+  if(!key)continue;
+  const own=natives.get(row.person_id);
+  if(!own.has(key.scheme))own.set(key.scheme,new Set());
+  own.get(key.scheme).add(key.value);
+ }
+ const pairs=[...found.values()].filter(([a,b])=>!nativeKeysDiffer(natives.get(a),natives.get(b)));
+ await filmStill(env,gate);
+ await personStill(held);
+ return {runId,readAt,pairs};
 }

@@ -10,6 +10,7 @@
 //  H  the catch-up: keyset pages, un-hold, seed, reopen of a missing part, exit proof, residual restarts, live tail, trigger witness, reactivation, guards
 //  I  rollback and recovery order
 //  J  the usable-core predicate (fixtures a to e of the D0 report, section 5)
+import {SIGNAL_PENDING_INDEX} from './support/enrichment-signal-index.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -42,7 +43,7 @@ const UNIVERSAL_DDL=migrationStatements(NUMBERED).slice(1).map(statement=>statem
 const base=path.join(root,'base.sqlite');           // the predecessor chain to v70, no universal objects (the "before D5c" schema)
 migratedCopyOf(base,ACTIVE.filter(name=>name!==UNIVERSAL_FILE));
 const full=path.join(root,'full.sqlite');           // the predecessor chain plus the numbered universal migration (the "after D5c" schema)
-fs.copyFileSync(base,full);sql(full,NUMBERED);
+fs.copyFileSync(base,full);sql(full,NUMBERED);sql(full,SIGNAL_PENDING_INDEX);sql(base,SIGNAL_PENDING_INDEX);
 // the held acknowledgement objects (0058 and 0059) applied to the CURRENT chain without their version guards and bumps (the held files refuse any chain that is not at version 58): the DDL is the frozen one, the data path is the real one
 const heldDdl=name=>fs.readFileSync('migrations/on-hold/'+name,'utf8').replace(/INSERT INTO schema_contract.*?\n\);\n/s,'').replace(/UPDATE schema_contract.*?;\n/s,'');
 const fullAck=path.join(root,'full-ack.sqlite');      // the CURRENT chain plus the staged objects plus the frozen acknowledgement objects: the real producer and the real reader on one database
@@ -51,7 +52,7 @@ const current=path.join(root,'current.sqlite');      // the whole current chain:
 migratedCopy(current);
 const holdBase=holdMigrated(59);                    // the historical chain with the ADR 0232 acknowledgement objects (on hold), for the occurrence reader
 const hold=path.join(root,'hold.sqlite');
-fs.copyFileSync(holdBase,hold);sql(hold,UNIVERSAL_DDL);
+fs.copyFileSync(holdBase,hold);sql(hold,UNIVERSAL_DDL);sql(hold,SIGNAL_PENDING_INDEX);
 
 const VERIFY="UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;";
 const EMPTY='4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
@@ -613,7 +614,10 @@ async function recentWorld({cast=3,addedAt=T,member=true}={}){
   url=String(url);
   if(url==='https://boxd.it/abc')return res(301,'',{location:'https://letterboxd.com/film/f-abc/'});
   if(url==='https://letterboxd.com/film/f-abc/')return res(200,lbPage('abc',540,cast));
-  const got=await base(url,init),id=/movie\/(\d+)/.exec(url)?.[1];if(id&&!order.includes(Number(id)))order.push(Number(id));return got;
+  const got=await base(url,init),id=/movie\/(\d+)/.exec(url)?.[1];if(id&&!order.includes(Number(id)))order.push(Number(id));
+  // ADR 0269 amendment 2026-12-24: the credits of a movie with a TMDB id come from TMDB, so the added Film's cast size is the TMDB answer's
+  if(id==='540')return res(200,JSON.stringify({...movie(540),credits:{cast:Array.from({length:cast},(_,i)=>({id:540000+i,name:'A'+i,order:i})),crew:[{id:5401,name:'D',job:'Director'}]}}));
+  return got;
  };
  return {w,up,order};
 }
@@ -633,7 +637,7 @@ const recentDrain=(w,up,over={})=>drain(w,up,{tools:lbTools,handoff:settledReade
 { // the stuck shape: core and titles settled, only the credits rows left due, no occurrence
  const {w,up}=await recentWorld();
  await recentDrain(w,up,{maxFilms:1});
- sql(w.file,"DELETE FROM film_person_credit WHERE film_id='film:tmdb:540';UPDATE catalog_enrichment_state SET status='due',reason=NULL,expected_json=NULL,retry_at=NULL WHERE film_id='film:tmdb:540' AND part='credits' AND source='letterboxd';");
+ sql(w.file,"DELETE FROM film_person_credit WHERE film_id='film:tmdb:540';UPDATE catalog_enrichment_state SET status='due',reason=NULL,expected_json=NULL,retry_at=NULL WHERE film_id='film:tmdb:540' AND part='credits' AND source='tmdb';");
  assert.deepEqual(await addressedOf(w),['film:tmdb:540']);
  const out=await recentDrain(w,up,{maxFilms:1});
  assert.equal(out.counts.addressed,1,JSON.stringify(out.counts));

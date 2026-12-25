@@ -33,13 +33,12 @@ const EXECUTION_VALUES=Object.fromEntries(EXECUTION_FILTERS.map(dimension=>[dime
 const EXECUTION_RANK={plot_engine:['weak','medium','strong'],decision_logic:['weak','mixed','strong'],protagonist_competence:['low','mixed','high'],problem_solving:['weak','medium','strong'],chemistry:['weak','medium','strong'],payoff:['weak','mixed','strong'],ending_quality:['weak','mixed','strong'],technical_plausibility:['weak','mixed','strong']};
 function emptyExecution(){return Object.fromEntries(EXECUTION_FILTERS.map(dimension=>[dimension.id,new Set()]));}
 function executionActive(){return EXECUTION_FILTERS.some(dimension=>state.execution[dimension.id]?.size);}
-function executionSummary(){const parts=[];for(const dimension of EXECUTION_FILTERS){const selected=state.execution[dimension.id];if(!selected?.size)continue;const labels=dimension.values.filter(([value])=>selected.has(value)).map(([,label])=>label);if(labels.length)parts.push(`${dimension.label}: ${labels.join(', ')}`);}return parts.length?` · Исполнение: ${parts.join('; ')}`:'';}
 function facetSummary(labels){if(!labels.length)return 'Любой';if(labels.length===1)return labels[0];return `${labels[0]} +${labels.length-1}`;}
 function moodIdsFromUrl(value){const key=normalizeMood(value).replace(/ё/g,"е").replace(/[^\p{L}\p{N}]+/gu," ").trim();if(Object.hasOwn(MOOD_LABELS,value))return [value];const direct=Object.entries(MOOD_LABELS).filter(([,label])=>normalizeMood(label).replace(/ё/g,"е").replace(/[^\p{L}\p{N}]+/gu," ").trim()===key).map(([id])=>id);return direct.length?direct:enrichment.moodVocabulary?.aliases?.[key]||[];}
 let mechanics=[],moods=[];
 function defaultSearchScopes(){return {titles:true,people:false,plot:false};}
 const SEARCH_SCOPE_IDS=['titles','people','plot'];
-const state = { shortlistMode:'available', period: 'all', sort: 'personal', sortExplicit:false, viewing: 'any', minPrediction: null, minProbability: null, minActualRating: null, startedOnly: false, lastChanceOnly: false, anticipatedOnly: false, includeUnscheduled: false, directors: '', actors: '', query: '', searchScopes:defaultSearchScopes(), genres: new Set(), mechanics:new Set(), moods:new Set(), channels:new Set(), execution:emptyExecution(), from: 1900, to: MAX_YEAR, maxRuntime: null };
+const state = { shortlistMode:'available', period: 'all', sort: 'personal', sortExplicit:false, viewing: 'any', minPrediction: null, minProbability: null, myRating: null, startedOnly: false, lastChanceOnly: false, anticipatedOnly: false, includeUnscheduled: false, directors: '', actors: '', query: '', searchScopes:defaultSearchScopes(), genres: new Set(), mechanics:new Set(), moods:new Set(), channels:new Set(), execution:emptyExecution(), from: 1900, to: MAX_YEAR, maxRuntime: null };
 const APP_QUERY_KEYS = ['shortlist','view','period','q','searchIn','sort','genre','mechanic','mood','channel','execution','from','to','runtime','viewing','started','lastChance','anticipated','director','actor','prediction','chance','rating'];
 let urlReady=false,urlRestoring=false,viewClock=null,programmeRefreshError=false;
 function nowMs(){return viewClock??Date.now();}
@@ -115,7 +114,7 @@ function syncSearchControls(){
  });
 }
 function readUrlState(url){
- const p=url.searchParams,defaults={shortlistMode:'available',period:'all',sort:'personal',sortExplicit:false,viewing:'any',minPrediction:null,minProbability:null,minActualRating:null,startedOnly:false,lastChanceOnly:false,anticipatedOnly:false,includeUnscheduled:false,directors:'',actors:'',query:'',searchScopes:parseSearchScopes(p.get('searchIn')),genres:new Set(),mechanics:new Set(),moods:new Set(),channels:new Set(),execution:emptyExecution(),from:1900,to:MAX_YEAR,maxRuntime:null};
+ const p=url.searchParams,defaults={shortlistMode:'available',period:'all',sort:'personal',sortExplicit:false,viewing:'any',minPrediction:null,minProbability:null,myRating:null,startedOnly:false,lastChanceOnly:false,anticipatedOnly:false,includeUnscheduled:false,directors:'',actors:'',query:'',searchScopes:parseSearchScopes(p.get('searchIn')),genres:new Set(),mechanics:new Set(),moods:new Set(),channels:new Set(),execution:emptyExecution(),from:1900,to:MAX_YEAR,maxRuntime:null};
  defaults.shortlistMode=normalizeShortlistMode(p.get('shortlist'));
  if(p.get('view')==='watchlist')defaults.includeUnscheduled=true;
  defaults.period=normalizePeriod(p.get('period'))||'all';
@@ -142,8 +141,7 @@ function readUrlState(url){
  const prediction=Number(p.get('prediction')),chance=Number(p.get('chance'));
  if([3.5,4,4.5].includes(prediction))defaults.minPrediction=prediction;
  if([0.5,0.7,0.85].includes(chance))defaults.minProbability=chance;
- const rating=Number(p.get('rating'));
- if(ACTUAL_RATING_THRESHOLDS.includes(rating))defaults.minActualRating=rating;
+ defaults.myRating=myRatingOf(p.get('rating'));
  return defaults;
 }
 function urlForState(current){
@@ -172,14 +170,14 @@ function urlForState(current){
  if(state.actors)add('actor',state.actors);
  if(state.minPrediction!==null)add('prediction',state.minPrediction);
  if(state.minProbability!==null)add('chance',state.minProbability);
- if(state.minActualRating!==null)add('rating',state.minActualRating);
+ if(state.myRating!==null)add('rating',state.myRating);
  return url;
 }
 function filterStateKey(snapshot=state){
  const execution={};
  for(const dimension of EXECUTION_FILTERS)execution[dimension.id]=[...(snapshot.execution?.[dimension.id]||[])].sort();
  const scopes=activeSearchScopes(snapshot.searchScopes);
- return JSON.stringify({shortlistMode:snapshot.shortlistMode,period:snapshot.period,sort:snapshot.sort,viewing:snapshot.viewing,minPrediction:snapshot.minPrediction,minProbability:snapshot.minProbability,minActualRating:snapshot.minActualRating??null,startedOnly:!!snapshot.startedOnly,lastChanceOnly:!!snapshot.lastChanceOnly,anticipatedOnly:!!snapshot.anticipatedOnly,includeUnscheduled:!!snapshot.includeUnscheduled,directors:snapshot.directors||'',actors:snapshot.actors||'',query:snapshot.query||'',searchScopes:{titles:scopes.titles,people:scopes.people,plot:scopes.plot},genres:[...(snapshot.genres||[])].sort(),mechanics:[...(snapshot.mechanics||[])].sort(),moods:[...(snapshot.moods||[])].sort(),channels:[...(snapshot.channels||[])].sort(),execution,from:snapshot.from,to:snapshot.to,maxRuntime:snapshot.maxRuntime});
+ return JSON.stringify({shortlistMode:snapshot.shortlistMode,period:snapshot.period,sort:snapshot.sort,viewing:snapshot.viewing,minPrediction:snapshot.minPrediction,minProbability:snapshot.minProbability,myRating:snapshot.myRating??null,startedOnly:!!snapshot.startedOnly,lastChanceOnly:!!snapshot.lastChanceOnly,anticipatedOnly:!!snapshot.anticipatedOnly,includeUnscheduled:!!snapshot.includeUnscheduled,directors:snapshot.directors||'',actors:snapshot.actors||'',query:snapshot.query||'',searchScopes:{titles:scopes.titles,people:scopes.people,plot:scopes.plot},genres:[...(snapshot.genres||[])].sort(),mechanics:[...(snapshot.mechanics||[])].sort(),moods:[...(snapshot.moods||[])].sort(),channels:[...(snapshot.channels||[])].sort(),execution,from:snapshot.from,to:snapshot.to,maxRuntime:snapshot.maxRuntime});
 }
 function eventsRequested(href=window.location.href){const url=new URL(href);if(url.searchParams.get('screen')==='events')return true;const path=url.pathname.replace(/\/+$/,'')||'/';return path==='/events';}
 const FILM_ID=/^[A-Za-z0-9_-]{1,80}$/;
@@ -192,7 +190,8 @@ function currentPathname(){return new URL(window.location.href).pathname.replace
 function onHomeScreen(){return currentPathname()==='/'&&!eventsRequested()&&!filmIdFromLocation();}
 function homeTarget(){const here=new URL(window.location.href);return onHomeScreen()?ReturnHome.ofHomeLocation(here):ReturnHome.fromSearch(here.search);}
 function refreshReturnLinks(){ReturnHome.decorate(document,homeTarget());}
-function syncReturnLink(){const link=$('#return-home');if(link)link.hidden=!(filmScreen||eventsScreen||personScreen);refreshReturnLinks();markNav();}
+// A Person page has its own one way back, «К списку»; the navigation keeps the home and the programme.
+function syncReturnLink(){const link=$('#return-home');if(link)link.hidden=!(filmScreen||eventsScreen||personScreen&&personScreen.kind!=='person');refreshReturnLinks();markNav();}
 // ADR 0284: the «Программа» screen (/guide) is its own module, GuidePage (guide-page.js); this file routes to it and draws one of its cards.
 let guideScreen=false;
 function guideRequested(){return currentPathname()==='/guide';}
@@ -233,6 +232,22 @@ let personScreen=null,eventsScreen=false,filmScreen=null,filmReturnId=null,filmF
 function placeActivity(){
  const activity=document.querySelector('.activity'),host=eventsScreen?$('#events-screen'):guideScreen?$('#guide-screen .guide-side'):$('#filters');
  if(activity&&host&&typeof host.appendChild==='function'&&activity.parentNode!==host)host.appendChild(activity);
+}
+// Each filter button wears the icon and colour of what it filters, from the same tables as the cards and the result badges. «Все события» / «Все» stay neutral.
+function decorateEventFilters(){
+ for(const button of document.querySelectorAll('#events-types [data-event-type]')){
+  const type=button.dataset.eventType,kind=type!=='all'&&EVENT_KINDS[type];
+  if(!kind)continue;
+  const [,icon,color]=kind;
+  button.classList.add('event-chip');button.style.setProperty('--c',color);
+  button.insertAdjacentHTML('afterbegin',`<svg aria-hidden="true" viewBox="0 0 24 24">${EVENT_ICONS[icon]}</svg>`);
+ }
+ for(const button of document.querySelectorAll('#events-results [data-event-result]')){
+  const result=button.dataset.eventResult,badge=EVENT_STATUS_BADGES[result];
+  if(!badge)continue;
+  button.classList.add('event-chip',`event-status-${result}`);button.style.setProperty('--c','var(--st)');
+  button.insertAdjacentHTML('afterbegin',`<span class="event-status-icon" aria-hidden="true">${badge.icon}</span>`);
+ }
 }
 function syncEventTypeButtons(){
  for(const button of document.querySelectorAll('#events-types [data-event-type]'))button.setAttribute('aria-pressed',String(button.dataset.eventType===eventTypeFilterId));
@@ -305,6 +320,8 @@ function applyPersonScreen(route,navigation){
  if(previous)personScreenModule(previous)?.hide?.();
  else movieScrollY=window.scrollY||0;
  personScreen=route||null;
+ // The phone drawer opened on «Люди» starts closed on a Person page.
+ if(personScreen?.kind==='person'){const toggle=$('#filter-toggle'),filters=$('#filters');toggle?.setAttribute?.('aria-expanded','false');if(filters?.dataset)filters.dataset.open='false';}
  if(typeof runDeferredLoadsOnLeaving==='function')runDeferredLoadsOnLeaving();
  for(const [kind,name] of [['people','people-screen'],['person','person-screen']]){
   document.documentElement?.classList?.toggle(name,personScreen?.kind===kind);
@@ -319,6 +336,7 @@ function applyPersonScreen(route,navigation){
  personScreenModule(personScreen)?.show?.($(personScreen.kind==='people'?'#people-screen':'#person-screen'),{
   navigation,url:new URL(window.location.href),segment:personScreen.segment,personId:personScreen.personId,
   replace(href){window.history.replaceState(window.history.state,'',ReturnHome.keep(href,new URL(window.location.href).search));refreshReturnLinks();},
+  filters:$(personScreen.kind==='people'?'[data-people-filters]':'[data-person-filters]'),summary:$(personScreen.kind==='people'?'[data-people-filter-summary]':'[data-person-filter-summary]'),
   open:openPersonRoute,openFilm
  });
 }
@@ -360,7 +378,7 @@ function redirectCatalogLink(){
  const next=typeof CatalogSearch==='undefined'?null:CatalogSearch.legacyFilmsHref(window.location.href);
  if(next)window.history.replaceState(window.history.state,'',next);
 }
-function openPersonRoute(href){
+function openPersonRoute(href,navigation='push'){
  const route=personRouteFromLocation(href);
  if(!route)return;
  const fromHome=fromStartScreen(),target=originTarget();
@@ -371,7 +389,7 @@ function openPersonRoute(href){
  if(filmScreen)applyFilmScreen(null);
  if(eventsScreen)applyEventsScreen(false);
  applyGuideScreen(false);
- applyPersonScreen(route,'push');
+ applyPersonScreen(route,navigation);
 }
 function filmHref(id){return '/film/'+encodeURIComponent(String(id));}
 // AIR-387. One permanent URL per film: `/film/tmdb_<n>` for a TMDB movie, with the Letterboxd id kept as an alias that opens the same page.
@@ -430,7 +448,7 @@ function pageFromTyped(body,refreshing=false){
  const resolved=display.state==='resolved'&&display.title?.value?display.title.value:'';
  const detailCredits=typedCredits(body,refreshing);
  const personReader=body?.personReader&&typeof body.personReader==='object'?body.personReader:{state:'unavailable'};
- return {id:body?.filmId||body?.requested?.value||'',title:resolved,original:meta?.state==='resolved'&&meta.originalTitle?meta.originalTitle:'',titleState:display.state&&display.state!=='resolved'?display.state:null,year:meta?.state==='resolved'?meta.year??null:null,runtime:meta?.state==='resolved'?meta.runtime??null:null,genres:meta?.state==='resolved'&&Array.isArray(meta.genres)?meta.genres:[],poster:meta?.state==='resolved'?meta.poster??null:null,synopsis:meta?.state==='resolved'?meta.synopsis??null:null,url:meta?.state==='resolved'?meta.url??null:null,directors:detailCredits.directors?.people||[],actors:detailCredits.actors?.people||[],detailCredits,personReader,shows:[],...claimedMovie(body),...claimedLetterboxd(body),catalogOnly:true,catalogRoute:true,typedDetail:true,verdict:body?.verdict||null,display,sections:body?.sections||null};
+ return {id:body?.filmId||body?.requested?.value||'',title:resolved,original:meta?.state==='resolved'&&meta.originalTitle?meta.originalTitle:'',titleState:display.state&&display.state!=='resolved'?display.state:null,year:meta?.state==='resolved'?meta.year??null:null,runtime:meta?.state==='resolved'?meta.runtime??null:null,genres:meta?.state==='resolved'&&Array.isArray(meta.genres)?meta.genres:[],poster:meta?.state==='resolved'?meta.poster??null:null,synopsis:meta?.state==='resolved'?meta.synopsis??null:null,url:meta?.state==='resolved'?meta.url??null:null,directors:detailCredits.directors?.people||[],actors:detailCredits.actors?.people||[],detailCredits,personReader,shows:[],...claimedMovie(body),...claimedLetterboxd(body),catalogOnly:true,catalogRoute:true,typedDetail:true,verdict:body?.verdict||null,display,sections:body?.sections||null,otherTitles:meta?.otherTitles||[]};
 }
 // The one trusted movie id of the verdict, so the page can link Letterboxd through TMDB and tell similar films apart from this one.
 function claimedLetterboxd(body){const lids=[...verifiedClaimValues(body,'letterboxd')];return lids.length===1?{letterboxdLid:lids[0]}:{};}
@@ -452,6 +470,7 @@ function sectionFields(body){
   rating:null,coverage:null,
   prediction,predictionUnknown:!prediction&&predictions.state!=='present'&&predictions.state!=='absent',
   fingerprint:predictions.fingerprint||null,
+  otherTitles:body?.sections?.metadata?.otherTitles||[],
   read:{watchlist:{state:watchlist.state,member:watchlist.member},availability:{state:availability.state,reason:availability.reason||null},personal:{state:personal.state,complete:personal.coverage?.state==='complete'&&(personal.state==='present'||personal.state==='unknown')},predictions:{state:predictions.state,reason:predictions.reason||null,candidates:Array.isArray(predictions.candidates)}}
  };
 }
@@ -765,7 +784,7 @@ function restoreUrl(){
  urlRestoring=true;
  Object.assign(state,readUrlState(new URL(window.location.href)));
  $('#sort').value=state.sort;
- $('#include-unscheduled').checked=state.includeUnscheduled;$('#started-only').checked=state.startedOnly;$('#last-chance-only').checked=state.lastChanceOnly;$('#anticipated-only').checked=state.anticipatedOnly;
+ 
  $('#year-from').value=state.from;$('#year-to').value=state.to;$('#runtime-max').value=state.maxRuntime??'';
  refreshGenreOptions();
  updateFacetOptions();
@@ -784,14 +803,17 @@ const EVENT_PREFETCH_LIMIT=3;let activityProgrammaticTop=null;
 // «Все события» with its `warning` result; it has no type button of its own, and the former `?type=skipped` falls back to «Все события» like any unknown id.
 const EVENT_TYPE_FILTERS=[
  {id:'all',label:'Все события',types:null},
- {id:'watchlist',label:'Watchlist и просмотр',types:['watchlist','started','unstarted','anticipated','unanticipated']},
+ {id:'watchlist',label:'Watchlist',types:['watchlist']},
+ {id:'started',label:'Просмотр',types:['started','unstarted']},
+ {id:'anticipated',label:'Подписка',types:['anticipated','unanticipated']},
  {id:'epg',label:'Программа',types:['epg']},
  {id:'discovery',label:'Находки',types:['discovery']},
  {id:'ratings',label:'Оценки',types:['ratings']},
  {id:'enrichment',label:'Прогнозы',types:['enrichment']},
  {id:'taste_profile',label:'Модель вкуса',types:['taste_profile']},
  {id:'catalog_posters',label:'Постеры',types:['catalog_posters']},
- {id:'canonical_producer',label:'Каталог',types:['canonical_producer','catalog_enrichment']},
+ {id:'canonical_producer',label:'Каталог',types:['canonical_producer']},
+ {id:'catalog_enrichment',label:'Метаданные',types:['catalog_enrichment']},
 ];
 const KNOWN_EVENT_TYPES=new Set(['epg','watchlist','started','unstarted','anticipated','unanticipated','taste_profile','ratings','discovery','enrichment','catalog_posters','canonical_producer','catalog_enrichment']);
 function eventTypeFrom(search){
@@ -835,6 +857,11 @@ function eventResultFrom(search){
 const PRESENTATION_ERROR_CODES=['api_error','storage_error','model_error','model_unavailable','format_error_storm'];
 const PRESENTATION_INTERRUPTED_CODES=['priority_changed','profile_changed','runner_aborted','external_termination'];
 const PRESENTATION_WARNING_CODES=['quota','time_budget','parse_error','lease_lost','lease_expired'];
+// AIR-1108 (ADR 0297): the Diary items of a Ratings run that are unmatched and new; an event without `unresolvedNew` states only the unmatched count.
+function ratingsUnmatched(event){
+ const d=event?.diary,count=d?.unresolvedNew??d?.unresolved;
+ return Number.isInteger(count)&&count>0?count:0;
+}
 function eventPresentationStatus(event){
  if(!event||typeof event!=='object')return null;
  const int=v=>Number.isInteger(v)&&v>=0;
@@ -917,7 +944,7 @@ function eventPresentationStatus(event){
     if(event.outcome==='error')return 'error';
     return null;
    }
-   if(event.state==='finished')return 'success';
+   if(event.state==='finished')return ratingsUnmatched(event)?'warning':'success';
    if(cause==='blocked'||cause==='rate_limited')return 'warning';
    if(cause==='interrupted'||cause==='abandoned'||event.state==='unknown')return 'interrupted';
    if(event.state==='error')return 'error';
@@ -942,7 +969,9 @@ function eventPresentationStatus(event){
    if(event.report==='transition')return event.transition==='sql_warning'?'warning':event.transition==='enrichment_error'?'error':null;
    if(event.report==='final'||event.report==='progress'){
     if(!counts)return null;
-    if((int(counts.errors)&&counts.errors>0)||(int(counts.failedStatements)&&counts.failedStatements>0))return 'warning';
+    // A failed operation is retried by a later run: an error only when the period wrote nothing, a warning only for items still not written after several retries.
+    if(enrichmentNothingDone(event))return 'error';
+    if(enrichmentStuck(event)>0)return 'warning';
     return ['units','filmSteps','errors','failedStatements'].every(key=>int(counts[key]))?'success':null;
    }
    if(event.report!=null)return null;
@@ -973,10 +1002,26 @@ function eventPresentationStatus(event){
 const WATCHLIST_REASON_TEXT=Object.assign(Object.create(null),{effect_failed:'Не завершена обработка предыдущего обновления',effects_pending:'Не завершена обработка предыдущего обновления',page_limit:'Список прочитан не до конца: слишком много страниц',total_missing:'Список прочитан не до конца: нет полного числа',total_changed:'Список изменился во время чтения',empty_page:'Список прочитан не до конца: пустая страница',duplicate:'Список прочитан не до конца: повтор фильма',pagination_url:'Список прочитан не до конца: ссылка на следующую страницу не принята',count_mismatch:'Список прочитан не до конца: число фильмов не сошлось',page1_changed:'Список изменился во время чтения',incomplete:'Список прочитан не до конца',upstream_cooldown:'Letterboxd ограничил частоту запросов',http_429:'Letterboxd ограничил частоту запросов',http_403:'Letterboxd отклонил запрос',http_5xx:'Letterboxd временно недоступен',network_error:'Связь с Letterboxd не удалась',watchlist_repository_absent:'Хранилище watchlist недоступно',draining:'Идёт завершение предыдущего обновления',port_absent:'Обновление watchlist не настроено',commit_failed:'Не удалось сохранить список',window_elapsed:'Закончилось окно запуска',step_cap:'Исчерпан лимит шагов',budget_exhausted:'Исчерпан лимит повторов',instance_errored:'Запуск завершился сбоем',instance_terminated:'Запуск был остановлен',create_uncertain:'Не удалось подтвердить запуск'});
 function watchlistReasonText(event){const reason=event&&typeof event.reason==='string'?event.reason:'';return reason&&Object.prototype.hasOwnProperty.call(WATCHLIST_REASON_TEXT,reason)?WATCHLIST_REASON_TEXT[reason]:(reason?'Причина не из известного списка.':'');}
 function watchlistFilms(event){return {added:Array.isArray(event.added)?event.added:null,removed:Array.isArray(event.removed)?event.removed:null};}
+// The groups of the card, its headline and the toast count the same three parts in one order. A removed film with a stored rating is «watched»; a removed
+// film without one (older events included) is only known to be removed. The stored lists are capped, so the totals come from `addedCount` / `removedCount`
+// (the list length for events written without them).
+function watchlistParts(event){
+ const diff=watchlistFilms(event),added=diff.added||[],removed=diff.removed||[],rating=f=>eventRating(Number(f.rating));
+ const total=(count,list)=>Number.isInteger(count)&&count>list.length?count:list.length;
+ const addedTotal=total(event.addedCount,added),removedTotal=total(event.removedCount,removed);
+ return {watched:removed.filter(rating),added,gone:removed.filter(f=>!rating(f)),addedTotal,removedTotal,addedCut:addedTotal>added.length,removedCut:removedTotal>removed.length};
+}
+// When the removed list is cut, how many of all removed films were watched is unknown: only their one total is named.
+const watchlistCounts=({watched,gone,addedTotal,removedTotal,removedCut})=>[['просмотрено',removedCut?0:watched.length],['добавлено',addedTotal],['удалено',removedCut?0:gone.length],['убрано из списка',removedCut?removedTotal:0]].filter(([,n])=>n).map(([word,n])=>`${word} ${n}`).join(', ');
+function watchlistPartialLines({watched,added,gone,addedTotal,removedTotal,addedCut,removedCut}){
+ return [addedCut?`Список неполный: из добавленных показано ${added.length} из ${addedTotal}.`:null,removedCut?`Список неполный: из убранных показано ${watched.length+gone.length} из ${removedTotal}; сколько из остальных просмотрено, неизвестно.`:null];
+}
 function watchlistLegacy(event){return !Object.prototype.hasOwnProperty.call(event,'outcome')&&!Object.prototype.hasOwnProperty.call(event,'status');}
 // «Состав без изменений» needs a confirmed no_change, or a success commit whose two diff arrays are both present and empty. A missing array is not an empty one.
 function watchlistQuiet(event){
  if(eventPresentationStatus(event)!=='success')return false;
+ const {addedTotal,removedTotal}=watchlistParts(event);
+ if(addedTotal||removedTotal)return false;
  if(event.outcome==='no_change')return true;
  const diff=watchlistFilms(event);
  return (event.outcome==='committed'||watchlistLegacy(event))&&diff.added!==null&&diff.removed!==null&&diff.added.length===0&&diff.removed.length===0;
@@ -995,7 +1040,7 @@ function eventMatchesResult(event,id){
 function eventMatchesFilters(event,typeId,resultId){return KNOWN_EVENT_TYPES.has(event&&event.type)&&eventMatchesType(event,typeId)&&eventMatchesResult(event,resultId);}
 function eventStatusBadgeHTML(event){
  const status=eventPresentationStatus(event),badge=status&&EVENT_STATUS_BADGES[status];
- return badge?`<span class="event-status event-status-${status}"><span class="event-status-icon" aria-hidden="true">${badge.icon}</span>${badge.label}</span>`:'';
+ return badge?`<span class="event-status event-status-${status}" title="${badge.label}"><span class="event-status-icon" aria-hidden="true">${badge.icon}</span><span class="event-status-label">${badge.label}</span></span>`:'';
 }
 const EVENT_SEARCH_TARGET=10;
 // AIR-595: the one sentence of the EPG-priority pause, for the hourly report and for the notice of an hour whose close the pause refused.
@@ -1179,16 +1224,32 @@ function filmEnrichmentItem(film){
  const item={...secondary,...primary};
  const primaryRating=Object.hasOwn(primary,'actualRating')?primary.actualRating:undefined,secondaryRating=Object.hasOwn(secondary,'actualRating')?secondary.actualRating:undefined;
  const primaryKnown=primaryRating!==undefined&&primaryRating!==null,secondaryKnown=secondaryRating!==undefined&&secondaryRating!==null;
- if(primaryKnown&&secondaryKnown&&Number(primaryRating)!==Number(secondaryRating))delete item.actualRating;
+ // Two ratings that disagree are a conflict, not «no rating».
+ if(primaryKnown&&secondaryKnown&&Number(primaryRating)!==Number(secondaryRating)){delete item.actualRating;item.ratingConflict=true;}
  else if(!primaryKnown&&secondaryKnown)item.actualRating=secondaryRating;
  if(!(primary.watched===true||primary.watched===false)&&(secondary.watched===true||secondary.watched===false))item.watched=secondary.watched;
  return withTypedShadows(item,typedOf(primary)||typedOf(secondary));
 }
-// «Моя оценка» (AIR-585): the stored Letterboxd rating of the film, read through the same identity resolution as «Пересмотр»
-// (filmEnrichmentItem) and validated like the «МОЯ ОЦЕНКА» badge (ratingValue: 0.5..5 in half steps). «Любая» (null) is no constraint;
-// a threshold keeps only a known valid rating at or above it. A prediction never stands in for the rating, and «просмотрен» is not «оценён».
-const ACTUAL_RATING_THRESHOLDS=[3.5,4,4.5];
-function meetsActualRating(film){if(state.minActualRating===null)return true;if(!ratingsLoaded)return false;const rating=ratingValue(filmEnrichmentItem(film));return rating!==null&&rating>=state.minActualRating;}
+// «Моя оценка» (AIR-585, AIR-1106): the stored Letterboxd rating of the film, read through the same identity resolution as «Просмотр»
+// (filmEnrichmentItem) and validated like the «МОЯ ОЦЕНКА» badge (ratingValue: 0.5..5 in half steps). «Любая» (null) is no constraint. The
+// values are the ranges of «Фильмы»: '4' is 4 and above, '3' is 3 to 3.5, 'low' is up to 2.5, 'none' is a known watched Film known to have
+// no rating. '3.5' and '4.5' are the thresholds of old links and scenarios and keep their «or above» rule. An unknown fact matches none of
+// them. A prediction never stands in for the rating, and «просмотрен» is not «оценён».
+const MY_RATINGS={'4':rating=>rating>=4,'3':rating=>rating>=3&&rating<=3.5,low:rating=>rating<=2.5,none:null,'3.5':rating=>rating>=3.5,'4.5':rating=>rating>=4.5};
+const MY_RATING_CHOICES=['4','3','low','none'];
+function myRatingOf(raw){const value=raw==='low'||raw==='none'?raw:String(Number(raw));return Object.hasOwn(MY_RATINGS,value)?value:null;}
+function meetsActualRating(film){
+ if(state.myRating===null)return true;
+ if(!ratingsLoaded)return false;
+ const item=filmEnrichmentItem(film);
+ if(state.myRating==='none'){
+  const typed=typedPersonalOf(item);
+  if(typed)return typed!=='malformed'&&typed.coverage.state==='complete'&&typed.watched===true&&typed.rating.state==='none';
+  return !item.ratingConflict&&item.watched===true&&(item.actualRating===null||item.actualRating===undefined);
+ }
+ const rating=ratingValue(item);
+ return rating!==null&&MY_RATINGS[state.myRating](rating);
+}
 function hasActualRating(film){const rating=filmEnrichmentItem(film).actualRating;return rating!==null&&rating!==undefined;}
 // AIR-837 (ADR 0246 I2): the typed Personal entry of the enrichment item, when the serving authority attached one (the `personal` field emitted by the enrichment view after the Stage A flip). Absent field is the legacy payload and every predicate below keeps its exact legacy behaviour; present but malformed fails closed — the film is in neither bucket and never falls back to the legacy fields, which belong to the other authority (no dual-read).
 function typedPersonalOf(item){
@@ -1722,35 +1783,35 @@ const historyObserved=(value,source)=>source==='letterboxd_diary'&&typeof value=
 const historySource=value=>value==null?'источник неизвестен':escapeHTML(HISTORY_SOURCES[value]||value);
 const historyNumber=value=>`<strong class="history-number">${historyRating(value)}</strong>`;
 // Of the lineage only the taste model version is shown. The rationale is folded: a line per event, the reasons on demand.
-function historyPredictionEvent(event,flag){
+function historyPredictionEvent(event){
  const chance=Number.isFinite(event.probability4Plus)?`шанс 4.0+ ${Math.round(event.probability4Plus*100)}%`:'',confidence=confidenceText(event.confidence);
  const signals=(Array.isArray(event.matchSignals)?event.matchSignals:[]).filter(item=>typeof item==='string'&&item.trim());
  const risk=typeof event.mainRisk==='string'?event.mainRisk.trim():'';
  const moods=(Array.isArray(event.moodLabels)?event.moodLabels:[]).map(item=>MOOD_LABELS[item]||item);
  const facts=[chance,confidence?`уверенность ${escapeHTML(confidence)}`:'',event.tasteProfileVersion!=null?`модель v${escapeHTML(String(event.tasteProfileVersion))}`:''].filter(Boolean);
  const why=signals.map(item=>filmWhyItem('plus','Совпадает со вкусом',item.trim())).join('')+(risk?filmWhyItem('minus','Основной риск',risk):'')+(moods.length?`<p class="history-meta">Настроение: ${moods.map(escapeHTML).join(', ')}</p>`:'');
- return `<p class="history-headline">Прогноз <strong class="history-number">${Number.isFinite(event.predictedRating)?Number(event.predictedRating).toFixed(1):'—'}</strong>${facts.map(fact=>` <span class="history-fact">· ${fact}</span>`).join('')}${flag}</p>`
+ return `<p class="history-headline">Прогноз <strong class="history-number">${Number.isFinite(event.predictedRating)?Number(event.predictedRating).toFixed(1):'—'}</strong>${facts.map(fact=>` <span class="history-fact">· ${fact}</span>`).join('')}</p>`
   +(why?`<details class="history-why"><summary>Почему так</summary><div class="film-why">${why}</div></details>`:'');
 }
 const historyRatingMeta=event=>`<p class="history-meta">${historySource(event.source)}${event.observedAt?` · ${event.source==='letterboxd_diary'?'дата просмотра':'замечена'} ${historyObserved(event.observedAt,event.source)}`:''}</p>`;
 const historyWas=event=>event.kind==='changed'&&event.previous?` <span class="history-fact">было ${historyRating(event.previous.value)}</span>`:event.kind==='first_observed'?' <span class="history-fact">впервые замечена</span>':'';
-function historyRatingEvent(event,flag){
- if(event.kind==='rolled_back')return `<p class="history-headline">Наблюдение оценки отменено${event.restored?` <span class="history-fact">· восстановлена ${historyRating(event.restored.value)} (${historySource(event.restored.source)})</span>`:''}${flag}</p>`;
- return `<p class="history-headline">Оценка ${historyNumber(event.value)}${historyWas(event)}${flag}</p>${historyRatingMeta(event)}`;
+function historyRatingEvent(event){
+ if(event.kind==='rolled_back')return `<p class="history-headline">Наблюдение оценки отменено${event.restored?` <span class="history-fact">· восстановлена ${historyRating(event.restored.value)} (${historySource(event.restored.source)})</span>`:''}</p>`;
+ return `<p class="history-headline">Оценка ${historyNumber(event.value)}${historyWas(event)}</p>${historyRatingMeta(event)}`;
 }
 // A legacy log entry is what one check saw before and after, not proof of a change: an arrow only for two different values,
 // and a missing value is "not found at that check", never "removed" or "not watched".
-function historyLegacyEvent(event,flag){
+function historyLegacyEvent(event){
  const before=Number.isFinite(event.before)?event.before:null,after=Number.isFinite(event.after)?event.after:null;
  const head=before===null&&after===null?'При проверке оценка не зафиксирована'
   :before===null?`Зафиксирована оценка ${historyRating(after)} (ранее данных не было)`
   :after===null?`При проверке оценка не обнаружена (ранее ${historyRating(before)})`
   :before===after?`Повторно зафиксирована оценка ${historyRating(after)}`
   :`Оценка ${historyRating(before)} → ${historyRating(after)}`;
- return `<p class="history-headline">${head}${flag}</p><p class="history-meta">старый журнал наблюдений · ${historySource(event.source)}</p>`;
+ return `<p class="history-headline">${head}</p><p class="history-meta">старый журнал наблюдений · ${historySource(event.source)}</p>`;
 }
 // `rating` is the observation this very entry produced (historyRows): then the viewing and the rating are one line.
-function historyDiaryEvent(event,flag,rating){
+function historyDiaryEvent(event,rating){
  const count=Number.isInteger(event.viewings)?event.viewings:null,lower=event.viewingsCertain!==true;
  const title=count>1?`${count}${lower?'+':''} ${viewingWord(count)} за день`:event.rewatch===true?'Пересмотр':'Просмотр';
  const several=count>1&&Array.isArray(event.ratingsAtEntry);
@@ -1759,7 +1820,7 @@ function historyDiaryEvent(event,flag,rating){
  const changes=(Array.isArray(event.changes)?event.changes:[]).filter(change=>change.field==='ratingAtEntry'||change.field==='rewatch'||change.field==='viewings');
  const changeValue=(field,value)=>field==='ratingAtEntry'?historyRating(value):field==='rewatch'?(value===true?'да':value===false?'нет':'неизвестно'):escapeHTML(String(value));
  const changeText=changes.map(change=>`${change.field==='ratingAtEntry'?'оценка':change.field==='rewatch'?'пересмотр':'просмотры'}: ${changeValue(change.field,change.from)} → ${changeValue(change.field,change.to)}${change.observedAt?` (${historyInstant(change.observedAt)})`:''}`);
- return `<p class="history-headline">${title}${lower&&count===1?' <span class="history-warn">· возможно, больше</span>':''}${ratings}${flag}</p>`
+ return `<p class="history-headline">${title}${lower&&count===1?' <span class="history-warn">· возможно, больше</span>':''}${ratings}</p>`
   +`<p class="history-meta">Diary Letterboxd${rewatch?` · ${escapeHTML(rewatch)}`:''}</p>`
   +(changeText.length?`<p class="history-meta">Изменения записи: ${changeText.join('; ')}</p>`:'');
 }
@@ -1774,11 +1835,12 @@ function historyWhen(event){
 }
 function historyEventHTML({event,rating},marks){
  const mark=marks.get(event.identity)||(rating&&marks.get(rating.identity));
+ // The mark sits under the date, so it never breaks the event's own text.
  const flag=mark?` <span class="${mark.current?'history-current':'history-flag'}">${mark.text}</span>`:'';
- const body=event.type==='prediction'?historyPredictionEvent(event,flag):event.type==='rating'?historyRatingEvent(event,flag):event.type==='legacy_rating'?historyLegacyEvent(event,flag):event.type==='diary_viewing'?historyDiaryEvent(event,flag,rating):'';
+ const body=event.type==='prediction'?historyPredictionEvent(event):event.type==='rating'?historyRatingEvent(event):event.type==='legacy_rating'?historyLegacyEvent(event):event.type==='diary_viewing'?historyDiaryEvent(event,rating):'';
  if(!body)return '';
  const [name,sign]=HISTORY_TYPES[event.type];
- return `<li class="history-event history-${escapeHTML(event.type)}${mark?.current?' is-current':''}"><div class="history-when">${historyWhen(event)}</div><div class="history-rail"><span class="history-icon" role="img" aria-label="${name}" title="${name}">${sign}</span></div><div class="history-body">${body}</div></li>`;
+ return `<li class="history-event history-${escapeHTML(event.type)}${mark?.current?' is-current':''}"><div class="history-when">${historyWhen(event)}${flag}</div><div class="history-rail"><span class="history-icon" role="img" aria-label="${name}" title="${name}">${sign}</span></div><div class="history-body">${body}</div></li>`;
 }
 // A viewing and a rating observation are one line only when the stored data proves it: the observation names this Diary entry
 // (`diary:<entry key>`) and carries its one rating on its watched day. Anything else stays two lines.
@@ -1854,12 +1916,31 @@ function historyGapNotes(data,events){
  else if(source?.link?.status==='unlinked')notes.push('Diary не привязан к фильму');
  return notes;
 }
+// A current rating older than the rating history has no event of its own. It is still shown, last and without a date:
+// `observedAt` is the last time the value was seen, not the day it was set.
+// When the newest rated viewing carries the current value, that viewing is marked as current instead of the undated row.
+function historyUndatedRatings(data,events,marks){
+ if(!data.notes?.includes('rating_history_starts_after_current_value')||events.some(event=>event.type==='rating'))return [];
+ const rating=data.current?.rating;
+ if(!rating)return [];
+ const typed=historyTyped(rating),values=[...new Set((typed?rating.values:[rating]).map(item=>item.value).filter(value=>value!==null&&value!==undefined&&!events.some(event=>event.type==='legacy_rating'&&event.after===value)))];
+ const text=!typed||rating.status==='present'&&values.length===1?'сейчас':rating.status==='conflict'?(values.length===2?'два действующих':`действующих: ${values.length}`):rating.status==='partial'?'не полностью подтверждён':'';
+ // Every rated entry of the newest rated day has to carry the value: the order within one day is unknown.
+ const rated=events.filter(event=>event.type==='diary_viewing'&&event.at&&[event.ratingAtEntry,...(event.ratingsAtEntry||[])].some(Number.isFinite));
+ const day=rated.map(event=>String(event.at).slice(0,10)).sort().at(-1),newest=rated.filter(event=>String(event.at).slice(0,10)===day);
+ const moved=text==='сейчас'&&newest.length>0&&newest.every(event=>event.ratingAtEntry===values[0]);
+ if(moved)marks.set(newest.at(-1).identity,{text,current:true});
+ const current=rating.status!=='partial',flag=text&&!moved?` <span class="${current?'history-current':'history-flag'}">${text}</span>`:'';
+ return values.map(value=>`<li class="history-event history-rating${flag&&current?' is-current':''}"><div class="history-when">${historyWhen({at:null,atPrecision:'day'})}${flag}</div><div class="history-rail"><span class="history-icon" role="img" aria-label="Оценка" title="Оценка">★</span></div><div class="history-body"><p>Оценка <b class="history-number">${escapeHTML(historyRating(value))}</b></p><p class="history-meta">поставлена до начала истории оценок</p></div></li>`);
+}
 // Newest first; the older events are folded under the list.
 function filmHistoryBody(){
  const {events,data}=filmHistory,{marks,notes}=historyCurrentMarks(events,data.current||{});
  // Newest first; events without a time are not the newest, so they stay at the end.
  const rows=historyRows(events),ordered=[...rows.filter(row=>row.event.at).reverse(),...rows.filter(row=>!row.event.at)];
- const items=ordered.map(row=>historyEventHTML(row,marks)).filter(Boolean),hidden=Math.max(0,items.length-FILM_HISTORY_VISIBLE);
+ // Built before the dated rows: it may move the current mark to one of them.
+ const undated=historyUndatedRatings(data,events,marks);
+ const items=[...ordered.map(row=>historyEventHTML(row,marks)).filter(Boolean),...undated],hidden=Math.max(0,items.length-FILM_HISTORY_VISIBLE);
  const failed=historyFailedText(data),gaps=[...notes,...historyGapNotes(data,events)];
  const list=!items.length?(data.partial?(failed||gaps.length?'':'<p class="film-missing">Сведения об истории неизвестны</p>'):'<p class="film-missing">Событий в истории нет</p>')
   :`<ol class="history-list">${items.slice(0,FILM_HISTORY_VISIBLE).join('')}</ol>${hidden?`<details class="history-earlier"><summary>Ранние события · ${hidden}</summary><ol class="history-list">${items.slice(FILM_HISTORY_VISIBLE).join('')}</ol></details>`:''}`;
@@ -1929,10 +2010,13 @@ function fillFilmPage(film){
  if(!film){
   for(const id of ['film-poster','film-screen-original','film-screen-meta','film-screen-genres','film-screen-chips','film-screen-actions','film-screen-score','film-screen-history','film-screen-synopsis','film-screen-fingerprint','film-compare-chosen','film-compare-result','film-screen-availability','film-similar-cards'])setFilmHtml(id,'');
   renderFilmPeople(null);const similar=$('#film-similar');if(similar)similar.hidden=true;similarMarkup='';if(links)links.hidden=true;closeFilmCompare();
+  const none=$('#film-screen-other');if(none)none.textContent='';
   if(original)original.textContent='';if(meta)meta.textContent='';if(genres)genres.textContent='';return;
  }
  setFilmHtml('film-poster',filmPosterHTML(film));
  if(original)original.textContent=film.original&&film.original!==filmTitleView(film).text?film.original:'';
+ const other=$('#film-screen-other'),variants=(film.otherTitles||[]).filter(value=>value!==filmTitleView(film).text&&value!==film.original);
+ if(other)other.textContent=variants.length?`Другие названия: ${variants.join(' · ')}`:'';
  const bits=[];if(film.year)bits.push(String(film.year));if(Number(film.runtime)>0)bits.push(`${Math.round(Number(film.runtime))} мин`);if(meta)meta.textContent=bits.join(' · ');
  if(genres)genres.textContent=(film.genres||[]).filter(Boolean).join(' · ');
  const catalogRoute=!!film.catalogRoute;if(links)links.hidden=false;
@@ -2416,15 +2500,15 @@ function catalogPageStrong(prediction){
 // moods, execution, prediction thresholds, last chance, channel and period) is a hard constraint, with the same AND/OR rules as the
 // watchlist grid. Mechanics, moods and execution come only from the record's current fingerprint and prediction. The people search
 // scope is not evaluated on a catalog record. A selected director or actor is a hard constraint too, but only through the identity
-// GET: no confirmed cross-source catalog ids means no find. «Только начатые» and «Пересмотр» stay watchlist-only and still leave no
+// GET: no confirmed cross-source catalog ids means no find. «Начатые» and «Смотрел» stay watchlist-only and still leave no
 // find; so does a «Моя оценка» threshold, since no find is rated. The record carries no synopsis or aliases, so the plot scope reads only genres and facets. The watchlist grid keeps matching
 // the stored role id and does not read this answer.
 function findsContext(){
  const validYear=Number.isInteger(state.from)&&Number.isInteger(state.to)&&state.from>=1900&&state.to<=MAX_YEAR&&state.from<=state.to,validRuntime=state.maxRuntime===null||(Number.isInteger(state.maxRuntime)&&state.maxRuntime>0);
  const person=!!(state.directors||state.actors);
- return {valid:validYear&&validRuntime,query:searchTokens(state.query),scopes:activeSearchScopes(state.searchScopes),genres:new Set(state.genres),genreKeys:findsGenreKeys(state.genres),mechanics:new Set(state.mechanics),moods:new Set(state.moods),execution:Object.fromEntries(EXECUTION_FILTERS.map(dimension=>[dimension.id,new Set(state.execution[dimension.id]||[])])),from:state.from,to:state.to,maxRuntime:state.maxRuntime,minPrediction:state.minPrediction,minProbability:state.minProbability,minActualRating:state.minActualRating,viewing:state.viewing,startedOnly:state.startedOnly,anticipatedOnly:state.anticipatedOnly,lastChanceOnly:state.lastChanceOnly,person,people:person?findsPersonView():null};
+ return {valid:validYear&&validRuntime,query:searchTokens(state.query),scopes:activeSearchScopes(state.searchScopes),genres:new Set(state.genres),genreKeys:findsGenreKeys(state.genres),mechanics:new Set(state.mechanics),moods:new Set(state.moods),execution:Object.fromEntries(EXECUTION_FILTERS.map(dimension=>[dimension.id,new Set(state.execution[dimension.id]||[])])),from:state.from,to:state.to,maxRuntime:state.maxRuntime,minPrediction:state.minPrediction,minProbability:state.minProbability,myRating:state.myRating,viewing:state.viewing,startedOnly:state.startedOnly,anticipatedOnly:state.anticipatedOnly,lastChanceOnly:state.lastChanceOnly,person,people:person?findsPersonView():null};
 }
-function findsContextActive(context){return !!context&&(context.query.tokens.length>0||context.genres.size>0||context.mechanics.size>0||context.moods.size>0||Object.values(context.execution).some(selected=>selected.size)||context.from!==1900||context.to!==MAX_YEAR||context.maxRuntime!==null||context.minPrediction!==null||context.minProbability!==null||context.minActualRating!==null||context.lastChanceOnly||context.anticipatedOnly||context.viewing!=='any'||context.startedOnly||context.person);}
+function findsContextActive(context){return !!context&&(context.query.tokens.length>0||context.genres.size>0||context.mechanics.size>0||context.moods.size>0||Object.values(context.execution).some(selected=>selected.size)||context.from!==1900||context.to!==MAX_YEAR||context.maxRuntime!==null||context.minPrediction!==null||context.minProbability!==null||context.myRating!=null||context.lastChanceOnly||context.anticipatedOnly||context.viewing!=='any'||context.startedOnly||context.person);}
 // Genres are matched by canonical key, not by label: the watchlist carries the Letterboxd labels mapped by GENRE_MAP («Криминал»,
 // «Фантастика», «Исторический»), the catalog carries the TMDB ru-RU names («криминал», «фантастика», «история»). FINDS_GENRE_KEYS is a
 // copy of PROFILE_GENRE_ALIASES in src/domain/prediction-compatibility.js (a test keeps them equal); a name outside it matches only the
@@ -2453,7 +2537,7 @@ function findsSearchRank(film,context){
 function findsPersonHit(film,context){return !!context?.people?.ready&&context.people.ids.has(String(film.id));}
 function findsMatchesContext(film,context,now,scope){
  if(!context)return true;
- if(!context.valid||context.viewing==='rewatch'||context.minActualRating!==null)return false;
+ if(!context.valid||context.viewing==='rewatch'||context.myRating!=null)return false;
  if(context.startedOnly&&!startedIds.has(String(film.id)))return false;
  if(context.person&&!findsPersonHit(film,context))return false;
  if(context.anticipatedOnly&&!isAnticipated(film))return false;
@@ -2964,8 +3048,13 @@ function render(){
   document.querySelectorAll('[data-viewing]').forEach(b=>{b.setAttribute('aria-pressed',String(b.dataset.viewing===state.viewing));b.disabled=b.dataset.viewing!=='any'&&!ratingsLoaded;});
   document.querySelectorAll('[data-min-prediction]').forEach(b=>{b.setAttribute('aria-pressed',String(state.minPrediction===(b.dataset.minPrediction==='any'?null:Number(b.dataset.minPrediction))));b.disabled=b.dataset.minPrediction!=='any'&&!ratingsLoaded;});
   document.querySelectorAll('[data-min-probability]').forEach(b=>{b.setAttribute('aria-pressed',String(state.minProbability===(b.dataset.minProbability==='any'?null:Number(b.dataset.minProbability))));b.disabled=b.dataset.minProbability!=='any'&&!ratingsLoaded;});
-  document.querySelectorAll('[data-min-actual-rating]').forEach(b=>{b.setAttribute('aria-pressed',String(state.minActualRating===(b.dataset.minActualRating==='any'?null:Number(b.dataset.minActualRating))));b.disabled=b.dataset.minActualRating!=='any'&&!ratingsLoaded;});
-  $('#filter-summary').textContent = state.includeUnscheduled || state.startedOnly || state.lastChanceOnly || state.anticipatedOnly || state.viewing!=='any' || state.minPrediction!==null || state.minProbability!==null || state.minActualRating!==null || state.directors || state.actors || state.genres.size || state.mechanics.size || state.moods.size || state.channels.size || executionActive() || state.from!==1900 || state.to!==MAX_YEAR || state.maxRuntime!==null ? `${state.genres.size ? [...state.genres].join(', ') : 'Все жанры'} · ${state.from}–${state.to}${state.maxRuntime!==null?' · до '+state.maxRuntime+' мин':''}${state.mechanics.size?' · Механика: '+[...state.mechanics].map(m=>MECHANIC_LABELS[m]).join(', '):''}${state.moods.size?' · Настроение: '+[...state.moods].map(moodLabel).join(', '):''}${state.channels.size?' · Канал: '+[...state.channels].join(', '):''}${executionSummary()}${state.directors?' · Режиссёр':''}${state.actors?' · Актёр':''}${state.startedOnly?' · Начатые':''}${state.lastChanceOnly?' · Последний шанс':''}${state.anticipatedOnly?' · Особо жду':''}${state.viewing==='new'?' · Новые':state.viewing==='rewatch'?' · Пересмотр':''}${state.minPrediction!==null?' · Прогноз '+state.minPrediction.toFixed(1)+'+':''}${state.minProbability!==null?' · Шанс '+Math.round(state.minProbability*100)+'%+':''}${state.minActualRating!==null?' · Моя оценка '+state.minActualRating.toFixed(1)+'+':''}${state.includeUnscheduled?' · Без показов тоже':''}` : 'Все фильмы';
+  // A rating of an old link or scenario has its own segment, shown only while it is the chosen one.
+  document.querySelectorAll('[data-my-rating]').forEach(b=>{const value=b.dataset.myRating==='any'?null:b.dataset.myRating,selected=state.myRating===value;b.setAttribute('aria-pressed',String(selected));b.hidden=value!==null&&!MY_RATING_CHOICES.includes(value)&&!selected;b.disabled=value!==null&&!ratingsLoaded;});
+  for(const [selector,on] of [['#include-unscheduled',state.includeUnscheduled],['#started-only',state.startedOnly],['#last-chance-only',state.lastChanceOnly],['#anticipated-only',state.anticipatedOnly]])$(selector).setAttribute('aria-checked',String(!!on));
+  const selectedFilters=[state.includeUnscheduled,state.startedOnly,state.lastChanceOnly,state.anticipatedOnly,state.viewing!=='any',state.minPrediction!==null,state.minProbability!==null,state.myRating!==null,state.directors,state.actors,state.genres.size,state.mechanics.size,state.moods.size,state.channels.size,executionActive(),state.from!==1900||state.to!==MAX_YEAR,state.maxRuntime!==null].filter(Boolean).length;
+  $('#filter-summary').textContent = selectedFilters ? `выбрано: ${selectedFilters}` : 'Все фильмы';
+  // «Сбросить» also clears the search, the period and the order, so it stays usable while the address still carries any of them.
+  if(typeof FilterUI!=='undefined')FilterUI.paintReset($('#reset'),selectedFilters,!selectedFilters&&!APP_QUERY_KEYS.some(key=>urlForState(window.location.href).searchParams.has(key)));
  if(typeof syncFacetPickers==='function')syncFacetPickers();
   ['#year-from','#year-to'].forEach(s=>$(s).setAttribute('aria-invalid',String(!validYear)));
   $('#runtime-max').setAttribute('aria-invalid',String(!validRuntime));
@@ -2984,7 +3073,7 @@ function render(){
   renderFinds();
   armSoonTick();
   // A rating-based filter restored before the ratings arrive is not an empty result: say they are loading (AIR-585).
-  const ratingsPending=!ratingsLoaded&&!enrichmentUnavailable&&(state.minActualRating!==null||state.viewing!=='any'||state.minPrediction!==null||state.minProbability!==null);
+  const ratingsPending=!ratingsLoaded&&!enrichmentUnavailable&&(state.myRating!==null||state.viewing!=='any'||state.minPrediction!==null||state.minProbability!==null);
   // AIR-586: before a first programme was read, a failed read is not an empty programme: the count and the empty state say it did not load.
   const programmeMissing=!programmeReady&&programmeRefreshError;
   const emptyTitle=$('#empty h2');if(emptyTitle)emptyTitle.textContent=programmeMissing?'Программа не загрузилась':anticipatedGap?(anticipatedGap==='loading'?'Загружаем список «Особо жду»…':'Не удалось прочитать список «Особо жду»'):ratingsPending?'Загружаем оценки и прогнозы…':'Таких фильмов не найдено';
@@ -2999,9 +3088,9 @@ function render(){
   if(urlReady&&!filmScreen&&!eventsScreen)catalogSearch?.sync(state.query);
   if(filmScreen)renderFilmShell();
   noteTimeView(valid?visible:[]);
-  return {period:state.period,query:state.query,genres:[...state.genres],mechanics:[...state.mechanics],moods:[...state.moods],years:[state.from,state.to],maxRuntime:state.maxRuntime,minPrediction:state.minPrediction,minProbability:state.minProbability,minActualRating:state.minActualRating,films:visible.map(f=>({id:f.id,title:f.title,year:f.year,shows:periodShows(f)}))};
+  return {period:state.period,query:state.query,genres:[...state.genres],mechanics:[...state.mechanics],moods:[...state.moods],years:[state.from,state.to],maxRuntime:state.maxRuntime,minPrediction:state.minPrediction,minProbability:state.minProbability,myRating:state.myRating,films:visible.map(f=>({id:f.id,title:f.title,year:f.year,shows:periodShows(f)}))};
 }
-function reset(){state.shortlistMode='available';state.viewing='any';state.minPrediction=null;state.minProbability=null;state.minActualRating=null;state.includeUnscheduled=false;$('#include-unscheduled').checked=false;state.startedOnly=false;$('#started-only').checked=false;state.lastChanceOnly=false;$('#last-chance-only').checked=false;for(const key of ['directors','actors']){state[key]='';$('#'+key+'-input').value='';$('#'+key+'-options').hidden=true;$('#'+key+'-input').setAttribute('aria-expanded','false');}state.period='all';state.sort='personal';state.sortExplicit=false;state.anticipatedOnly=false;$('#anticipated-only').checked=false;state.query='';state.searchScopes=defaultSearchScopes();state.genres.clear();state.mechanics.clear();state.moods.clear();state.channels.clear();for(const selected of Object.values(state.execution))selected.clear();closeFacet();state.from=1900;state.to=MAX_YEAR;state.maxRuntime=null;$('#year-from').value=1900;$('#year-to').value=MAX_YEAR;$('#runtime-max').value='';for(const selector of ['#genres input','#mechanics input','#moods input','#execution input'])document.querySelectorAll(selector).forEach(i=>i.checked=false);render();}
+function reset(){state.shortlistMode='available';state.viewing='any';state.minPrediction=null;state.minProbability=null;state.myRating=null;state.includeUnscheduled=false;state.startedOnly=false;state.lastChanceOnly=false;for(const key of ['directors','actors']){state[key]='';$('#'+key+'-input').value='';$('#'+key+'-options').hidden=true;$('#'+key+'-input').setAttribute('aria-expanded','false');}state.period='all';state.sort='personal';state.sortExplicit=false;state.anticipatedOnly=false;state.query='';state.searchScopes=defaultSearchScopes();state.genres.clear();state.mechanics.clear();state.moods.clear();state.channels.clear();for(const selected of Object.values(state.execution))selected.clear();closeFacet();state.from=1900;state.to=MAX_YEAR;state.maxRuntime=null;$('#year-from').value=1900;$('#year-to').value=MAX_YEAR;$('#runtime-max').value='';for(const selector of ['#genres input','#mechanics input','#moods input','#execution input'])document.querySelectorAll(selector).forEach(i=>i.checked=false);render();}
 function applyFilters(input){
  if(!input||typeof input!=='object'||Array.isArray(input))throw new Error('Expected a filters object');
  if(input.includeUnscheduled!==undefined&&typeof input.includeUnscheduled!=='boolean')throw new Error('Invalid watchlist scope');
@@ -3009,7 +3098,7 @@ function applyFilters(input){
  if(input.viewing!==undefined&&!['any','new','rewatch'].includes(input.viewing))throw new Error('Invalid viewing filter');
  if(input.minPrediction!==undefined&&![null,3.5,4,4.5].includes(input.minPrediction))throw new Error('Invalid prediction threshold');
  if(input.minProbability!==undefined&&![null,0.5,0.7,0.85].includes(input.minProbability))throw new Error('Invalid probability threshold');
- if(input.minActualRating!==undefined&&![null,...ACTUAL_RATING_THRESHOLDS].includes(input.minActualRating))throw new Error('Invalid actual rating threshold');
+ if(input.myRating!==undefined&&![null,...MY_RATING_CHOICES].includes(input.myRating))throw new Error('Invalid own rating filter');
  if(input.query!==undefined&&typeof input.query!=='string')throw new Error('Invalid search query');
  if(input.period!==undefined&&!normalizePeriod(input.period))throw new Error('Invalid period');
  if(input.genres!==undefined&&(!Array.isArray(input.genres)||input.genres.some(g=>!genres.includes(g))))throw new Error('Invalid genre');
@@ -3018,12 +3107,15 @@ function applyFilters(input){
  const from=input.from??state.from,to=input.to??state.to,maxRuntime=input.maxRuntime===undefined?state.maxRuntime:input.maxRuntime;
  if(!Number.isInteger(from)||!Number.isInteger(to)||from<1900||to>MAX_YEAR||from>to)throw new Error('Invalid year range');
  if(maxRuntime!==null&&(!Number.isInteger(maxRuntime)||maxRuntime<1))throw new Error('Invalid maximum runtime');
- state.includeUnscheduled=input.includeUnscheduled??state.includeUnscheduled;$('#include-unscheduled').checked=state.includeUnscheduled;
- state.lastChanceOnly=input.lastChanceOnly??state.lastChanceOnly;$('#last-chance-only').checked=state.lastChanceOnly;
+ state.includeUnscheduled=input.includeUnscheduled??state.includeUnscheduled;
+ state.lastChanceOnly=input.lastChanceOnly??state.lastChanceOnly;
  state.viewing=input.viewing??state.viewing;
  state.minPrediction=input.minPrediction===undefined?state.minPrediction:input.minPrediction;
  state.minProbability=input.minProbability===undefined?state.minProbability:input.minProbability;
- state.minActualRating=input.minActualRating===undefined?state.minActualRating:input.minActualRating;
+ state.myRating=input.myRating===undefined?state.myRating:input.myRating;
+ // «Не смотрел» and a rating exclude each other, as on «Фильмы»: the one the call names clears the other.
+ if(input.viewing==='new'&&input.myRating===undefined)state.myRating=null;
+ if(input.myRating&&input.viewing===undefined&&state.viewing==='new')state.viewing='any';
  state.query=input.query??state.query;
  state.period=input.period===undefined?state.period:normalizePeriod(input.period);state.genres=new Set(input.genres??state.genres);state.mechanics=new Set(input.mechanics??state.mechanics);state.moods=new Set(input.moods??state.moods);
  state.from=from;state.to=to;state.maxRuntime=maxRuntime;
@@ -3103,9 +3195,9 @@ function showProgrammeUnavailable(error){
  const badge=$('#connection-badge');if(badge){badge.textContent='Ошибка обновления';badge.title='Программу не удалось загрузить. Это не статус сохранённого окна.';badge.classList?.remove('is-ok','is-warning','is-critical');badge.classList?.add('is-error');}
 }
 async function registerModelTool(){
- if(document.modelContext?.registerTool){try{await document.modelContext.registerTool({name:'filter_watchlist_programme',title:'Фильтровать кинопрограмму',description:'Apply title search, genre, plot mechanics, mood, year, runtime, prediction, probability, own Letterboxd rating, last-chance and broadcast period filters. Values within each multi-select use OR; filter groups combine with AND. Returns the visible films and broadcasts.',inputSchema:{type:'object',properties:{includeUnscheduled:{type:'boolean',description:'Include watchlist films with no broadcasts in the saved EPG window'},lastChanceOnly:{type:'boolean',description:'Only films with less than eight hours before their last known showing leaves the 72-hour archive window'},viewing:{type:'string',enum:['any','new','rewatch'],description:'Filter by absence or presence of a personal Letterboxd rating'},minPrediction:{type:['number','null'],enum:[null,3.5,4,4.5],description:'Minimum saved predicted rating; null removes the filter'},minProbability:{type:['number','null'],enum:[null,0.5,0.7,0.85],description:'Minimum saved probability of a 4.0+ rating; null removes the filter'},minActualRating:{type:['number','null'],enum:[null,3.5,4,4.5],description:'Minimum own Letterboxd rating; films without a known rating are excluded; null removes the filter'},query:{type:'string',description:'Text matched only against the search scopes currently selected on the page. Titles are the default.'},period:{type:'string',enum:['all','archive','soon','future'],description:'all: archive and soon together; archive: films with a ready recording; soon: films with no ready recording that are on air or start in the next 24 hours; future is the old name of soon'},genres:{type:'array',items:{type:'string',enum:genres}},mechanics:{type:'array',items:{type:'string',enum:Object.keys(MECHANIC_LABELS)}},moods:{type:'array',items:{type:'string'},description:'Canonical mood IDs currently offered by the page'},from:{type:'integer',minimum:1900,maximum:MAX_YEAR},to:{type:'integer',minimum:1900,maximum:MAX_YEAR},maxRuntime:{type:['integer','null'],minimum:1,description:'Maximum film runtime in minutes; null removes the runtime filter'}},additionalProperties:false},annotations:{readOnlyHint:false,untrustedContentHint:false},execute:applyFilters});}catch(e){console.info('Browser tools unavailable',e.message);}}
+ if(document.modelContext?.registerTool){try{await document.modelContext.registerTool({name:'filter_watchlist_programme',title:'Фильтровать кинопрограмму',description:'Apply title search, genre, plot mechanics, mood, year, runtime, prediction, probability, own Letterboxd rating, last-chance and broadcast period filters. Values within each multi-select use OR; filter groups combine with AND. Returns the visible films and broadcasts.',inputSchema:{type:'object',properties:{includeUnscheduled:{type:'boolean',description:'Include watchlist films with no broadcasts in the saved EPG window'},lastChanceOnly:{type:'boolean',description:'Only films with less than eight hours before their last known showing leaves the 72-hour archive window'},viewing:{type:'string',enum:['any','new','rewatch'],description:'Filter by absence or presence of a personal Letterboxd rating'},minPrediction:{type:['number','null'],enum:[null,3.5,4,4.5],description:'Minimum saved predicted rating; null removes the filter'},minProbability:{type:['number','null'],enum:[null,0.5,0.7,0.85],description:'Minimum saved probability of a 4.0+ rating; null removes the filter'},myRating:{type:['string','null'],enum:[null,'4','3','low','none'],description:'Own Letterboxd rating: 4 is 4 and above, 3 is 3 to 3.5, low is up to 2.5, none is watched without a rating; unknown facts match none of them; null removes the filter'},query:{type:'string',description:'Text matched only against the search scopes currently selected on the page. Titles are the default.'},period:{type:'string',enum:['all','archive','soon','future'],description:'all: archive and soon together; archive: films with a ready recording; soon: films with no ready recording that are on air or start in the next 24 hours; future is the old name of soon'},genres:{type:'array',items:{type:'string',enum:genres}},mechanics:{type:'array',items:{type:'string',enum:Object.keys(MECHANIC_LABELS)}},moods:{type:'array',items:{type:'string'},description:'Canonical mood IDs currently offered by the page'},from:{type:'integer',minimum:1900,maximum:MAX_YEAR},to:{type:'integer',minimum:1900,maximum:MAX_YEAR},maxRuntime:{type:['integer','null'],minimum:1,description:'Maximum film runtime in minutes; null removes the runtime filter'}},additionalProperties:false},annotations:{readOnlyHint:false,untrustedContentHint:false},execute:applyFilters});}catch(e){console.info('Browser tools unavailable',e.message);}}
 }
-let presets=[],presetsEtag='"none"',presetEditor=null,presetPrompt=null,presetStatus='',presetSaving=false;
+let presetView=null;
 function presetQuery(){return urlForState('https://iptv.example/').searchParams.toString();}
 function applyPresetQuery(query){
  const url=new URL(window.location.href);
@@ -3121,61 +3213,13 @@ function applyPresetQuery(query){
 function presetKey(query){const keys=new Set(APP_QUERY_KEYS);return [...new URLSearchParams(String(query||''))].filter(([key])=>keys.has(key)).map(([key,value])=>key==='period'?[key,normalizePeriod(value)||'all']:key==='shortlist'?[key,normalizeShortlistMode(value)]:[key,value]).filter(([key,value])=>!(key==='period'&&value==='all')&&!(key==='shortlist'&&value==='available')&&!(key==='sort'&&!['title','personal','expiring'].includes(value))).map(([key,value])=>key+'='+value).sort().join('&');}
 function presetIsCurrent(preset,key){return !!preset&&key!==null&&presetKey(preset.query)===key;}
 function currentPresetKey(){try{return presetKey(presetQuery());}catch{return null;}}
-function markCurrentPreset(){
- const list=$('#preset-list');if(!list||!presets.length)return;
- const key=currentPresetKey();
- for(const row of list.querySelectorAll?.('.preset-row')||[]){
-  const apply=row.querySelector('[data-preset-apply]'),on=presetIsCurrent(presets.find(item=>item.id===apply?.dataset?.presetApply),key);
-  row.classList.toggle('is-current',on);
-  if(on)apply.setAttribute('aria-current','true');else apply.removeAttribute?.('aria-current');
- }
+function markCurrentPreset(){presetView?.refresh();}
+// AIR-1106: the block itself is the shared one (public/scenarios.js); this page says what its scenarios hold and how one is applied.
+function mountPresets(){
+ if(typeof Scenarios==='undefined')return;
+ presetView=Scenarios.mount($('#presets'),{page:'main',getQuery:presetQuery,apply:applyPresetQuery,isCurrent:query=>presetIsCurrent({query},currentPresetKey())});
 }
-function focusPreset(selector){const node=$(selector);if(node&&node.focus)node.focus();}
-function closePresetEditor(returnTo){
- presetEditor=null;presetStatus='';renderPresets();
- focusPreset(returnTo==='save'?'#preset-save':'#preset-list [data-preset-apply="'+String(returnTo).replace(/"/g,'')+'"]');
-}
-function renderPresets(){
- const list=$('#preset-list'),empty=$('#presets-empty'),status=$('#preset-status'),editor=$('#preset-editor'),add=$('#preset-save');
- if(!list||!empty||!status)return;
- empty.hidden=presets.length>0;
- status.textContent=presetStatus;
- if(editor)editor.hidden=!presetEditor;
- // One "save" call to action at a time: the head button gives way to the editor's own primary button.
- if(add)add.hidden=!!presetEditor;
- const key=currentPresetKey();
- list.innerHTML=presets.map(preset=>{
-  const prompt=presetPrompt?.id===preset.id,current=presetIsCurrent(preset,key);
-  const actions=prompt?`<p class="preset-confirm">${presetPrompt.action==='delete'?'Удалить этот сценарий?':'Заменить сохранённые условия текущими?'}</p><button type="button" data-preset-confirm="${presetPrompt.action}">Да</button><button type="button" data-preset-dismiss>Нет</button>`:`<button type="button" data-preset-rename>Переименовать</button><button type="button" data-preset-update>Обновить</button><button type="button" data-preset-delete>Удалить</button>`;
-  return `<li class="preset-row${current?' is-current':''}"><button type="button" class="preset-apply" data-preset-apply="${escapeHTML(preset.id)}" title="${escapeHTML(preset.name)}"${current?' aria-current="true"':''}>${escapeHTML(preset.name)}</button><details class="preset-actions"${prompt?' open':''}><summary aria-label="Действия: ${escapeHTML(preset.name)}">⋯</summary><div>${actions}</div></details></li>`;
- }).join('');
-}
-async function loadPresets(){
- try{const response=await fetch('/api/ui/filter-presets');if(!response.ok)throw new Error();const data=await response.json();presets=Array.isArray(data.presets)?data.presets:[];presetsEtag=response.headers.get('ETag')||'"none"';}
- catch{presetStatus='Не удалось загрузить сценарии.';}
- renderPresets();
-}
-async function sendPreset(method,path,body){
- if(presetSaving)return false;
- presetSaving=true;
- try{
-  const headers={'If-Match':presetsEtag},options={method,headers};
-  if(body){headers['Content-Type']='application/json';options.body=JSON.stringify(body);}
-  const response=await fetch(path,options);
-  if(response.status===412){await loadPresets();presetStatus='Сценарии изменились на другом устройстве. Список обновлён — повтори действие.';renderPresets();return false;}
-  if(!response.ok){presetStatus=response.status===400?'Проверь название или число сценариев: их может быть не больше 30.':'Не удалось сохранить сценарий.';renderPresets();return false;}
-  const data=await response.json();
-  presets=Array.isArray(data.presets)?data.presets:presets;
-  presetsEtag=response.headers.get('ETag')||presetsEtag;
-  presetStatus='';presetEditor=null;presetPrompt=null;renderPresets();
-  return true;
- }catch{presetStatus='Не удалось сохранить сценарий.';renderPresets();return false;}
- finally{presetSaving=false;}
-}
-function createPreset(name){return sendPreset('POST','/api/ui/filter-presets',{name,query:presetQuery()});}
-function renamePreset(id,name){return sendPreset('PATCH','/api/ui/filter-presets/'+encodeURIComponent(id),{name});}
-function updatePreset(id){return sendPreset('PATCH','/api/ui/filter-presets/'+encodeURIComponent(id),{query:presetQuery()});}
-function deletePreset(id){return sendPreset('DELETE','/api/ui/filter-presets/'+encodeURIComponent(id));}
+function loadPresets(){return typeof Scenarios==='undefined'?undefined:Scenarios.load();}
 function addChannelFilter(name){
  const channel=typeof name==='string'?name:'';
  if(!channel.trim()||state.channels.has(channel))return;
@@ -3193,7 +3237,7 @@ function addChannelFilter(name){
 }
 function onMovieClick(event){
  const personLink=event.target.closest?.('a[data-person-link]');
- if(personLink){if(!plainFilmActivation(event))return;event.preventDefault?.();openPersonRoute(personLink.getAttribute('href'));return;}
+ if(personLink){if(!plainFilmActivation(event))return;event.preventDefault?.();openPersonRoute(personLink.getAttribute('href'),personLink.hasAttribute?.('data-person-back')?'back':'push');return;}
  const filmChannel=event.target.closest?.('a[data-film-channel]');
  if(filmChannel){if(!plainFilmActivation(event))return;event.preventDefault?.();openGuide(filmChannel.dataset.filmChannel);return;}
  const channel=event.target.closest?.('[data-channel]');
@@ -3231,14 +3275,14 @@ function bindControls(){
  if(controlsReady)return;
  controlsReady=true;
  window.addEventListener('popstate',onHistoryNavigation);
- $('#include-unscheduled').addEventListener('change',e=>{state.includeUnscheduled=e.target.checked;render();});
- $('#started-only').addEventListener('change',e=>{state.startedOnly=e.target.checked;render();});
- $('#last-chance-only').addEventListener('change',e=>{state.lastChanceOnly=e.target.checked;render();});
- $('#anticipated-only').addEventListener('change',e=>{state.anticipatedOnly=e.target.checked;render();});
- document.querySelectorAll('[data-viewing]').forEach(b=>b.addEventListener('click',()=>{if(!b.disabled){state.viewing=b.dataset.viewing;render();}}));
+ $('#include-unscheduled').addEventListener('click',()=>{state.includeUnscheduled=!state.includeUnscheduled;render();});
+ $('#started-only').addEventListener('click',()=>{state.startedOnly=!state.startedOnly;render();});
+ $('#last-chance-only').addEventListener('click',()=>{state.lastChanceOnly=!state.lastChanceOnly;render();});
+ $('#anticipated-only').addEventListener('click',()=>{state.anticipatedOnly=!state.anticipatedOnly;render();});
+ document.querySelectorAll('[data-viewing]').forEach(b=>b.addEventListener('click',()=>{if(!b.disabled){state.viewing=b.dataset.viewing;if(state.viewing==='new')state.myRating=null;render();}}));
  document.querySelectorAll('[data-min-prediction]').forEach(b=>b.addEventListener('click',()=>{if(!b.disabled){state.minPrediction=b.dataset.minPrediction==='any'?null:Number(b.dataset.minPrediction);render();}}));
   document.querySelectorAll('[data-min-probability]').forEach(b=>b.addEventListener('click',()=>{if(!b.disabled){state.minProbability=b.dataset.minProbability==='any'?null:Number(b.dataset.minProbability);render();}}));
- document.querySelectorAll('[data-min-actual-rating]').forEach(b=>b.addEventListener('click',()=>{if(!b.disabled){state.minActualRating=b.dataset.minActualRating==='any'?null:Number(b.dataset.minActualRating);render();}}));
+ document.querySelectorAll('[data-my-rating]').forEach(b=>b.addEventListener('click',()=>{if(!b.disabled){state.myRating=b.dataset.myRating==='any'?null:b.dataset.myRating;if(state.myRating&&state.viewing==='new')state.viewing='any';render();}}));
  $('#progress-retry').addEventListener('click',()=>loadStarted());
  $('#refresh-retry')?.addEventListener('click',()=>retryProgramme());
  // AIR-541: the neutral film shell's retry asks for the same film again; it never turns "cannot read" into "absent".
@@ -3300,30 +3344,7 @@ function bindControls(){
  navEntry('events',link=>openEventsScreen(link));
  const returnLink=$('#return-home');if(returnLink)returnLink.addEventListener('click',event=>{if(!plainFilmActivation(event))return;event.preventDefault();returnHome();});
  $('#reset').addEventListener('click',reset);$('#empty-reset').addEventListener('click',reset);$('#activity-more').addEventListener('click',retryEvents);bindActivityDemand();
- const presetSave=$('#preset-save');if(presetSave)presetSave.addEventListener('click',()=>{presetEditor={mode:'create'};presetPrompt=null;presetStatus='';renderPresets();const input=$('#preset-name');if(input){input.value='';input.focus();}});
- const presetEditorForm=$('#preset-editor');if(presetEditorForm){
-  presetEditorForm.addEventListener('submit',async event=>{
-   event.preventDefault();
-   const input=$('#preset-name'),name=String(input?.value||'').trim(),mode=presetEditor?.mode,id=presetEditor?.id;
-   if(!name){presetStatus='Введи название сценария.';renderPresets();if(input)input.focus();return;}
-   const saved=mode==='rename'?await renamePreset(id,name):await createPreset(name);
-   if(saved)focusPreset(mode==='rename'?'#preset-list [data-preset-apply="'+String(id).replace(/"/g,'')+'"]':'#preset-save');
-   else if(input)input.focus();
-  });
-  presetEditorForm.addEventListener('keydown',event=>{if(event.key==='Escape'){event.preventDefault();closePresetEditor(presetEditor?.mode==='rename'?presetEditor.id:'save');}});
- }
- const presetCancel=$('#preset-cancel');if(presetCancel)presetCancel.addEventListener('click',()=>closePresetEditor(presetEditor?.mode==='rename'?presetEditor.id:'save'));
- const presetList=$('#preset-list');if(presetList)presetList.addEventListener('click',event=>{
-  const apply=event.target.closest?.('[data-preset-apply]');
-  if(apply){const preset=presets.find(item=>item.id===apply.dataset.presetApply);if(preset){applyPresetQuery(preset.query);markCurrentPreset();}return;}
-  const id=event.target.closest?.('.preset-row')?.querySelector('[data-preset-apply]')?.dataset.presetApply;
-  if(event.target.closest?.('[data-preset-rename]')){presetEditor={mode:'rename',id};presetPrompt=null;renderPresets();const input=$('#preset-name');if(input){input.value=presets.find(item=>item.id===id)?.name||'';input.focus();}}
-  else if(event.target.closest?.('[data-preset-update]')){presetPrompt={id,action:'update'};renderPresets();}
-  else if(event.target.closest?.('[data-preset-delete]')){presetPrompt={id,action:'delete'};renderPresets();}
-  else if(event.target.closest?.('[data-preset-dismiss]')){presetPrompt=null;renderPresets();}
-  else if(event.target.closest?.('[data-preset-confirm="update"]'))updatePreset(id);
-  else if(event.target.closest?.('[data-preset-confirm="delete"]'))deletePreset(id);
- });
+ mountPresets();
 }
 async function finishProgrammeUi(){
  if(programmeReady)return;
@@ -3545,6 +3566,7 @@ function initCatalogSearch(){
 }
 async function init(){
  redirectCatalogLink();
+ decorateEventFilters();
  bindControls();
  initCatalogSearch();
  if(typeof startAnticipated==='function'){onAnticipatedChange(onAnticipatedList);onAnticipatedFailure(onAnticipatedPressFailed);startAnticipated();}
@@ -3766,28 +3788,156 @@ function updateSourceInfo(){updateProgrammeStatus();}
 // link only when the event carries a TMDB id. A current owner conflict (response-only titleState, not a stored field)
 // reads «Названия расходятся». A film without a stored title and without that conflict reads «Название недоступно», never its technical id.
 // A response-only titleLabel original_title says the title is the original one, shown because the Film has no other yet.
-const RATINGS_DETAIL_GROUPS=[
- ['added','Новые просмотры и оценки'],
- ['updated','Обновлённые оценки'],
- ['rated','Найдена оценка удалённого из watchlist фильма'],
- ['resolved','Оценка записана в событие об удалении']
-];
+// AIR-1108: one card for every event type. A renderer returns `{title, lines, body, rows, notes, extra}`: the headline and at most a couple of lines up front,
+// then the visible film lists (`body`), and everything technical (`rows`, `notes`, `extra`) folded under «Подробности». `title`, `body`, `notes` and `extra` are HTML.
+const eventInt=v=>Number.isInteger(v)&&v>=0;
+const eventCount=(v,unknown='неизвестно')=>eventInt(v)?String(v):unknown;
+function pluralRu(n,one,few,many){return n%10===1&&n%100!==11?one:n%10>=2&&n%10<=4&&(n%100<12||n%100>14)?few:many;}
+const countRu=(n,one,few,many)=>`${n} ${pluralRu(n,one,few,many)}`;
+const eventRating=value=>typeof value==='number'&&Number.isFinite(value)&&value>=.5&&value<=5&&value*2%1===0?String(value).replace('.',','):null;
+const eventStars=(value,what='оценка')=>{const r=eventRating(value);return r?`<span class="event-stars" aria-label="${what} ${r} из 5">${r} ★</span>`:'';};
+function eventFilmList(title,items){return items.length?`${title?`<p class="event-group-title">${title}</p>`:''}<ul class="event-films">${items.map(([label,mark])=>`<li><span>${label}</span>${mark||''}</li>`).join('')}</ul>`:'';}
+function eventStamp(value,options={day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}){const t=Date.parse(value);return Number.isFinite(t)?madridStamp(t,options):null;}
+function eventRestLine(n){return eventInt(n)&&n>0?`<p class="event-line">ещё ${n} без детализации</p>`:'';}
+const ratingsFilms=(details,key)=>Array.isArray(details?.[key])?details[key].filter(f=>f&&typeof f==='object'):[];
+function ratingsFilmLabel(f){const conflict=f?.titleState==='title_conflict',named=typeof f.title==='string'&&f.title.trim()?escapeHTML(f.title):'',text=conflict?`Названия расходятся${Number.isInteger(f.year)?` (${f.year})`:''}`:named?`${named}${Number.isInteger(f.year)?` (${f.year})`:''}${f.titleLabel==='original_title'?', исходное название':''}`:'Название недоступно',tmdb=/^[1-9]\d{0,11}$/.test(String(f.tmdb??''))?String(f.tmdb):null;return tmdb?`<a href="${escapeHTML(filmHref('tmdb_'+tmdb))}">${text}</a>`:text;}
+// New and changed ratings are one visible list. «3 → 4,5 ★» only when the earlier value was stored as a number.
+function ratingsSummary(details){
+ const list=[],unrated=[];let added=0,changed=0;
+ const add=f=>{if(eventRating(f.rating)){added++;list.push([ratingsFilmLabel(f),eventStars(f.rating)]);}};
+ for(const f of ratingsFilms(details,'added'))eventRating(f.rating)?add(f):unrated.push([ratingsFilmLabel(f),'']);
+ for(const f of ratingsFilms(details,'updated')){
+  const to=eventRating(f.rating),from=eventRating(f.from);
+  if(to&&from){changed++;list.push([ratingsFilmLabel(f),`<span class="event-stars" aria-label="оценка изменена с ${from} на ${to}">${from} → ${to} ★</span>`]);}
+  else if(to)add(f);
+ }
+ for(const f of ratingsFilms(details,'rated'))eventRating(f.rating)?add(f):list.push([ratingsFilmLabel(f),'']);
+ const more=details?.more&&typeof details.more==='object'?details.more:{},rest=['added','updated','rated','resolved'].reduce((sum,key)=>sum+(eventInt(more[key])?more[key]:0),0);
+ return {list,unrated,added,changed,rest};
+}
 function ratingsDetailsHTML(details){
  if(!details||typeof details!=='object')return '';
- const star=value=>typeof value==='number'&&Number.isFinite(value)&&value>=.5&&value<=5&&value*2%1===0?value.toFixed(1):null;
- const label=f=>{const conflict=f?.titleState==='title_conflict',named=typeof f.title==='string'&&f.title.trim()?escapeHTML(f.title):'',text=conflict?`Названия расходятся${Number.isInteger(f.year)?` (${f.year})`:''}`:named?`${named}${Number.isInteger(f.year)?` (${f.year})`:''}${f.titleLabel==='original_title'?', исходное название':''}`:'Название недоступно',tmdb=/^[1-9]\d{0,11}$/.test(String(f.tmdb??''))?String(f.tmdb):null;return tmdb?`<a href="${escapeHTML(filmHref('tmdb_'+tmdb))}">${text}</a>`:text;};
- const line={
-  added:f=>{const r=star(f.rating);return `${label(f)}${r?` · ${r} ★`:' · просмотр без оценки'}`;},
-  updated:f=>{const to=star(f.rating),from=star(f.from);return `${label(f)}${to?(from?` · ${from} → ${to} ★`:` · оценка добавлена: ${to} ★`):''}`;},
-  rated:f=>{const r=star(f.rating);return `${label(f)}${r?` · ${r} ★`:''}`;},
-  resolved:f=>{const r=star(f.rating);return `${label(f)}${r?` · ${r} ★`:''}`;}
- };
- const more=details.more&&typeof details.more==='object'?details.more:{},gap=details.incomplete===true?'<p class="event-note">Часть изменений не удалось назвать: список неполный.</p>':'';
- return gap+RATINGS_DETAIL_GROUPS.map(([key,title])=>{
-  const films=Array.isArray(details[key])?details[key].filter(f=>f&&typeof f==='object'):[],rest=Number.isInteger(more[key])&&more[key]>0?more[key]:0;
-  if(!films.length&&!rest)return '';
-  return `<details class="event-group" open><summary><h3>${title} · ${films.length+rest}</h3></summary><ul>${films.map(f=>`<li>${line[key](f)}</li>`).join('')}</ul>${rest?`<p class="event-note">ещё ${rest} без детализации</p>`:''}</details>`;
- }).join('');
+ const {list,rest}=ratingsSummary(details),gap=details.incomplete===true?'<p class="event-line">Часть изменений не удалось назвать: список неполный.</p>':'';
+ return gap+eventFilmList('',list)+eventRestLine(rest);
+}
+function ratingsTitle(added,changed){
+ const marks=n=>countRu(n,'оценка','оценки','оценок'),verb=(n,one,few,many)=>pluralRu(n,one,few,many);
+ if(added&&changed)return `${verb(added,'Добавлена','Добавлено','Добавлено')} ${marks(added)}, ${verb(changed,'изменена','изменены','изменено')} ${changed}`;
+ if(added)return `${verb(added,'Добавлена','Добавлено','Добавлено')} ${marks(added)}`;
+ return `${verb(changed,'Изменена','Изменены','Изменено')} ${marks(changed)}`;
+}
+function ratingsCard(event){
+ const d=event.diary&&typeof event.diary==='object'?event.diary:null,r=event.removal&&typeof event.removal==='object'?event.removal:null,details=event.details&&typeof event.details==='object'?event.details:null;
+ const causes={blocked:'Letterboxd заблокировал запрос',rate_limited:'Letterboxd ограничил частоту запросов',failed:'Diary не удалось прочитать',interrupted:'Выполнение прервано',abandoned:'Выполнение прервано'},legacyWhy={lease_lost:'Выполнение прервано: потеряна аренда шага',unknown:'Выполнение прервано',run_mismatch:'Выполнение прервано',not_running:'Выполнение прервано',window_elapsed:'Выполнение прервано: закончилось окно запуска',step_cap:'Выполнение прервано: исчерпан лимит шагов'};
+ const unmatched=ratingsUnmatched(event),unmatchedText=unmatched?`не сопоставлено: ${countRu(unmatched,'новая запись','новые записи','новых записей')}`:'',finished=event.state==='finished'||(event.state===undefined&&event.outcome==='finished');
+ const status=eventPresentationStatus(event),cause=status==='interrupted'?(legacyWhy[event.reason]||causes[event.cause]):causes[event.cause],phase={diary:'Diary',removal:'проверка удалений'}[event.interruptedPhase];
+ const rows=[];
+ if(d){rows.push(['Diary: записей проверено',eventCount(d.rows)],['Новых фактов',eventCount(d.written)],['Без изменений',eventInt(d.unchanged)&&eventInt(d.skipped)?String(d.unchanged+d.skipped):eventCount(d.unchanged)]);if(eventInt(d.conflicts)&&d.conflicts>0)rows.push(['Конфликтов',String(d.conflicts)]);}
+ if(r){if(eventInt(r.rated)&&r.rated>0)rows.push(['Оценок удалённых фильмов найдено',String(r.rated)]);rows.push(['Удалений обработано',eventCount(r.resolved)]);}
+ const summary=ratingsSummary(details),extra=eventFilmList('Просмотры без оценки',summary.unrated)+eventFilmList('Оценка записана в событие об удалении',ratingsFilms(details,'resolved').map(f=>[ratingsFilmLabel(f),eventStars(f.rating)]));
+ const lines=[];let title;
+ if(!finished){
+  title=status==='interrupted'?'Проверка оценок прервана':'Оценки не обновились';
+  if(cause)lines.push(`${cause}${phase?` (этап: ${phase})`:''}`);
+ }else if(details?.incomplete===true)title='Оценки обновлены';
+ else if(!summary.rest&&(summary.added||summary.changed))title=ratingsTitle(summary.added,summary.changed);
+ else if(!summary.rest&&summary.unrated.length)title=`${pluralRu(summary.unrated.length,'Добавлен','Добавлено','Добавлено')} ${countRu(summary.unrated.length,'просмотр','просмотра','просмотров')} без оценки`;
+ else if(!details&&d&&d.written===0)title=unmatched?'':'Новых оценок нет';
+ else title='Оценки обновлены';
+ if(unmatched)title=title?`${title} · ${unmatchedText}`:unmatchedText[0].toUpperCase()+unmatchedText.slice(1);
+ if(finished&&!details&&d&&eventInt(d.written)&&d.written>0)lines.push(`Новых записей: ${d.written}`);
+ return {title,lines,body:ratingsDetailsHTML(details),rows,extra};
+}
+function predictionSuccess(details){return Array.isArray(details?.success)?details.success.filter(f=>f&&typeof f==='object'):[];}
+function predictionFailure(details){return Array.isArray(details?.failure)?details.failure.filter(f=>f&&typeof f==='object'):[];}
+function predictionDetailsHTML(details){return eventFilmList('',predictionSuccess(details).map(f=>[predictionEventFilmLabel(f),eventStars(f.rating,'прогноз')]));}
+// Sources and recorded failures of the run: kept, folded.
+function predictionTechnicalHTML(details){
+ const success=predictionSuccess(details),failure=predictionFailure(details);
+ const sources=eventFilmList('Источники прогнозов',success.map(f=>[`${predictionEventFilmLabel(f)} · ${predictionEventSourceLine(f.source)}`,'']));
+ const failed=eventFilmList(`Не удалось получить прогноз · ${failure.length}`,failure.map(f=>[`${predictionEventFilmLabel(f)} · ${escapeHTML(predictionEventFailureReason(f))} · неудачных попыток: ${Number.isInteger(f.attempts)&&f.attempts>=1?f.attempts:'нет данных'}`,'']));
+ return sources+failed;
+}
+// AIR-548 (ADR 0180). A start attempt that a live runner lease turned away: a neutral card, never an error and never a run. It states the attempt, not a count of processed films, and does not claim a separate
+// Scheduled Task tick (the correlation is a request id). Every stored value is read through a strict check and escaped; the trigger and the reason are fixed sentences.
+function skippedStartCard(event){
+ const safe=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,100}$/.test(v)?v:null,ageMs=Number.isFinite(event.holderAgeMs)&&event.holderAgeMs>=0?event.holderAgeMs:null;
+ const trigger=event.trigger==='scheduled'?'по расписанию':event.trigger==='manual'?'вручную':null,holder=safe(event.holderRunId),request=safe(event.requestId),attempt=`Попытка запуска${trigger?` (${trigger})`:''} отклонена`;
+ // AIR-575 (ADR 0190): a start refused because the catalog was held by an EPG publication. Fixed sentences chosen by two known codes; nothing else from the stored event is printed.
+ if(event.reason==='catalog_held'){
+  const cause=event.cause==='discovery_fence'||event.cause==='discovery_incomplete'?event.cause:null;
+  const why=cause==='discovery_fence'?'каталог временно закрыт для чтения':cause==='discovery_incomplete'?'каталог ещё загружается':'каталог временно недоступен';
+  return {title:'Запуск прогнозов пропущен',lines:['Каталог временно недоступен'],notes:[`${attempt}: ${why}. Фильмы не обрабатывались.`,...(request?[`Запрос: <code>${escapeHTML(request)}</code>. Код: <code>prediction_catalog_held</code>${cause?` · причина: <code>${cause}</code>`:''}.`]:[])]};
+ }
+ const notes=[`${attempt}: уже работает другой пакет. Фильмы не обрабатывались, очередь не менялась.`];
+ if(holder)notes.push(`Выполняется пакет <code>${escapeHTML(holder.slice(0,8))}</code>${ageMs!==null?` · работает ${Math.max(0,Math.round(ageMs/60000))} мин`:''}.`);
+ if(request)notes.push(`Запрос: <code>${escapeHTML(request)}</code>. Код: <code>already_running</code>.`);
+ return {title:'Запуск прогнозов пропущен',lines:['Предыдущий ещё выполняется'],notes};
+}
+// AIR-508. The system codes a batch v2 terminal Event may show beside its sentence. Only a stored `stopReason`/`reason` that is in this list is printed; anything else reads «код не указан».
+const BATCH_V2_STOP_CODES=['quota','time_budget','parse_error','storage_error','model_error','model_unavailable','api_error','lease_lost','lease_expired','runner_aborted','priority_changed','profile_changed','format_error_storm','external_termination'];
+const predictedTitle=n=>`${pluralRu(n,'Спрогнозирован','Спрогнозировано','Спрогнозировано')} ${countRu(n,'фильм','фильма','фильмов')}`;
+const windowWaitLine=hot=>eventInt(hot)&&hot>0?`В окне просмотра ждут ещё ${hot}`:null;
+function coverageNotes(coverage){
+ const out=[];
+ if(eventInt(coverage?.currentPredictionsTotal)&&eventInt(coverage?.confirmedFilmsTotal))out.push(`Локальная база: ${coverage.currentPredictionsTotal} из ${coverage.confirmedFilmsTotal} · ${formatCoveragePercent(coverage.localPercent)}.`);
+ if(eventInt(coverage?.windowCurrentPredictions)&&eventInt(coverage?.windowFilmsTotal))out.push(`Окно просмотра: ${coverage.windowCurrentPredictions} из ${coverage.windowFilmsTotal} · ${formatCoveragePercent(coverage.windowPercent)}.`);
+ return out;
+}
+function batchV2TerminalCard(event,delta,outcome,reason,hot,cold){
+ const failed=Number.isInteger(delta.failed)?delta.failed:(Number.isInteger(event.failed)?event.failed:0),added=delta.added??event.added??0,updated=delta.updated??event.updated??0,selected=Number.isInteger(event.selectedCount)?event.selectedCount:null;
+ const ok=event.stage==='complete'&&failed===0,withErrors=event.stage==='complete'&&failed>0,details=event.details&&typeof event.details==='object'?event.details:null;
+ const done=details?predictionSuccess(details).length:(eventInt(added)&&eventInt(updated)?added+updated:0);
+ const title=(ok||withErrors)&&done?predictedTitle(done):ok?'Пакет прогнозов обработан':withErrors?'Пакет прогнозов обработан с ошибками':'Пакет прогнозов прерван';
+ const stopCode=event.stopReason||event.reason,code=ok||withErrors||NORMAL_RUN_REASONS.includes(stopCode)?null:BATCH_V2_STOP_CODES.includes(stopCode)?`Код: <code>${stopCode}</code>.`:'Код не указан.';
+ const explain=ok?(details?null:outcome?.long):withErrors?null:reason,hotLeft=event.hotRemaining??(Number.isInteger(hot)?hot:null),coldLeft=event.coldRemaining??(Number.isInteger(cold)?cold:null);
+ const lines=[];
+ if(withErrors)lines.push(`Не удалось получить прогноз: ${countRu(failed,'фильм','фильма','фильмов')}, ${pluralRu(failed,'он остаётся','они остаются','они остаются')} для повторной попытки`);
+ else if(!ok&&explain)lines.push(explain);
+ const wait=windowWaitLine(hotLeft);if(wait)lines.push(wait);
+ const rows=[];
+ if(details)rows.push(['Обработано',eventCount(details.processed,'нет данных')]);
+ else{if(selected!==null)rows.push(['В пакете',String(selected)]);rows.push(['Новых прогнозов',eventCount(added,'нет данных')],['Пересчитано',eventCount(updated,'нет данных')],['Не удалось',String(failed)]);}
+ rows.push(['Осталось в очереди',`hot ${eventCount(hotLeft,'нет данных')} · cold ${eventCount(coldLeft,'нет данных')}`]);
+ const notes=[...(details?[]:coverageNotes(event.snapshot?.coverage)),...(ok&&explain?[explain]:[]),...(code?[code]:[])];
+ return {title,lines,body:details?predictionDetailsHTML(details):'',rows,notes,extra:details?predictionTechnicalHTML(details):''};
+}
+const PREDICTION_STOP_TEXT={quota:'Достигнут доступный лимит. Сохранённый прогресс продолжится в следующем запуске.',time_budget:'Закончилось время прохода. Прогресс сохранён.',parse_error:'Некоторые ответы не удалось разобрать; фильмы остаются для повторной попытки.',storage_error:'Часть результатов не удалось сохранить. Следующий запуск повторит попытку.',model_error:'Модель не завершила часть прогнозов. Следующий запуск продолжит очередь.',model_unavailable:'Модель временно недоступна. Сохранённый прогресс не потерян.',api_error:'Сервис временно недоступен. Сохранённый прогресс не потерян.',lease_lost:'Запуск потерял право записи и безопасно остановлен.',lease_expired:'Предыдущий запуск оборвался. Сохранённые прогнозы переиспользуются.',runner_aborted:'Запуск оборвался до завершения. Сохранённый прогресс не потерян.',priority_changed:'Очередь изменилась; следующий запуск продолжит с актуального приоритета.',profile_changed:'Модель вкуса изменилась между запусками.',format_error_storm:'Несколько фильмов подряд получили ответы неверного формата. Проход остановлен, результаты сохранены.',external_termination:'Запуск остановлен извне. Сохранённый прогресс не потерян.'};
+function predictionCard(event,olderEnrichment){
+ if(event.presentation==='batch_v2_skipped')return skippedStartCard(event);
+ const version=event.queueSchemaVersion;
+ if(version>=6){
+  const delta=event.delta||{added:event.added??0,updated:event.updated??0,failed:event.failed??0},snapshot=event.snapshot||{},coverage=snapshot.coverage||{},queue=snapshot.queue||{},stop=event.stopReason||event.reason,outcome=queueOutcomeText({...queue,hotPending:queue.hotPending??event.hotRemaining,coldPending:queue.coldPending??event.coldRemaining},Date.parse(event.at),coverage),reason=NORMAL_RUN_REASONS.includes(stop)?outcome?.long:PREDICTION_STOP_TEXT[stop],hot=queue.hotPending??event.hotRemaining,cold=queue.coldPending??event.coldRemaining;
+  if(event.presentation==='batch_v2_terminal')return batchV2TerminalCard(event,delta,outcome,reason,hot??'нет данных',cold??'нет данных');
+  const queueRow=['Осталось в очереди',`${eventCount(hot,'нет данных')} в окне · ${eventCount(cold,'нет данных')} вне окна`];
+  if(['started','resumed'].includes(event.stage)){
+   const size=snapshot.currentBatchSize||event.currentBatchSize,rows=[queueRow];
+   if(eventInt(queue.deferredByRetry)&&queue.deferredByRetry>0)rows.push(['Отложены до повтора',String(queue.deferredByRetry)]);
+   if(eventInt(size)&&size>0)rows.push(['Текущий пакет',String(size)]);
+   return {title:event.runState==='recovered'?'Прогнозы восстановлены':event.stage==='resumed'?'Прогнозы продолжены':'Прогнозы запущены',lines:[windowWaitLine(hot)],rows,notes:coverageNotes(coverage)};
+  }
+  const title=event.stage==='running'?'Прогнозы считаются · промежуточный итог':event.stage==='partial'||event.stage==='blocked'?'Прогнозы приостановлены':'Прогнозы обновлены';
+  const rows=[['Добавлено с начала запуска',eventCount(delta.added??0)],['Пересчитано',eventCount(delta.updated??0)],['Не удалось',eventCount(delta.failed??0)],queueRow];
+  if(Number.isInteger(delta.predictionGain)&&delta.predictionGain!==0)rows.push(['Актуальных прогнозов',`${delta.predictionGain>0?'+':''}${delta.predictionGain}`]);
+  if(eventInt(event.batchesProcessed)&&event.batchesProcessed>1)rows.push(['Пакетов обработано',String(event.batchesProcessed)]);
+  return {title,lines:[reason,windowWaitLine(hot)],rows,notes:[...coverageNotes(coverage),...(stop?[`Причина: ${escapeHTML(stop)}.`]:[])]};
+ }
+ if(['started','resumed'].includes(event.stage)){
+  const rows=[['Вне окна ждут прогноза',eventCount(event.coldRemaining,'нет данных')],['В окне ждут прогноза',eventCount(event.hotRemaining,'нет данных')]];
+  if(eventInt(event.currentBatchSize)&&event.currentBatchSize>0)rows.push(['Текущий пакет',String(event.currentBatchSize)]);
+  return {title:event.stage==='resumed'?'Прогнозы продолжены':'Прогнозы запущены',lines:[windowWaitLine(event.hotRemaining)],rows};
+ }
+ const added=event.added??event.created??0,updated=event.updated??event.recalculated??0,changed=added+updated;
+ if(version>=3){
+  const reason={quota:'Достигнут лимит использования. Сохранённый прогресс продолжится в следующем запуске.',time_budget:'Закончилось время прохода. Прогресс сохранён.',parse_error:'Не удалось разобрать часть ответов. Эти фильмы остаются в очереди.',storage_error:'Часть результатов не удалось сохранить. Следующий запуск повторит попытку.',model_error:'Часть прогнозов не рассчитана. Следующий запуск продолжит очередь.',lease_expired:'Предыдущий запуск оборвался. Сохранённые прогнозы переиспользуются.',profile_changed:'Модель вкуса изменилась между запусками.',format_error_storm:'Несколько фильмов подряд получили ответы неверного формата. Проход остановлен, результаты сохранены.'}[event.reason];
+  const missing=version>=5?'нет данных':0,hot=event.hotRemaining??missing,rows=[['Добавлено',eventCount(added)],['Пересчитано',eventCount(updated)],['Не удалось',eventCount(event.failed??0)],['В окне ждут прогноза',String(eventInt(hot)?hot:'нет данных')]];
+  if(version>=4){const cold=event.coldRemaining??missing;rows.push(['Вне окна ждут прогноза',String(eventInt(cold)?cold:'нет данных')]);}
+  return {title:event.stage==='running'?'Прогнозы считаются · промежуточный итог':event.stage==='blocked'?'Прогнозы ждут следующего запуска':event.stage==='partial'?(version>=5?'Прогнозы приостановлены':'Прогнозы сохранены, проход прерван'):'Прогнозы обновлены',lines:[reason,windowWaitLine(hot)],rows,notes:[...(version>=5&&event.reason?[`Причина: ${escapeHTML(event.reason)}`]:[]),...(event.stopReason==='eligible_queue_empty'&&event.failed?['Фильмы с ошибками сохранены для повторной попытки.']:[])]};
+ }
+ const remaining=Number.isInteger(event.remaining)?event.remaining:null,previous=Number.isInteger(olderEnrichment?.remaining)&&(!version||version===olderEnrichment.queueSchemaVersion)?olderEnrichment.remaining:null,arrived=previous===null||remaining===null?null:remaining-previous+changed;
+ const rows=[['Новых за проход',eventCount(added)],['Пересчитано',eventCount(updated)],['Не удалось',eventCount(event.failed??0)]];
+ if(remaining!==null)rows.push(['После прохода ждут прогноза',`${remaining}${Number.isInteger(event.hotRemaining)?` (в окне просмотра: ${event.hotRemaining})`:''}`]);
+ return {title:event.stage==='partial'||event.failed||event.pending?'Пакет прогнозов прерван':eventInt(changed)&&changed>0?predictedTitle(changed):'Очередь проверена',lines:[windowWaitLine(event.hotRemaining)],rows,notes:[...(arrived>0?[`Очередь: ${previous} + ${arrived} поступило − ${changed} готово = ${remaining}.`]:[]),...(event.reason?[`Причина: ${escapeHTML(event.reason)}`]:[])]};
 }
 function predictionEventFilmLabel(f){
  const text=typeof f.title==='string'&&f.title.trim()?`${escapeHTML(f.title)}${Number.isInteger(f.year)?` (${f.year})`:''}`:'Название недоступно';
@@ -3815,67 +3965,6 @@ function predictionEventFailureReason(f){
  if(claimed)return claimed;
  return {parse_error:'Не удалось разобрать ответ модели',validation_error:'Прогноз не прошёл проверку',validation_failure:'Прогноз не прошёл проверку',storage_error:'Не удалось сохранить прогноз'}[f.kind]||'Не удалось получить прогноз';
 }
-function predictionDetailsHTML(details){
- if(!details||typeof details!=='object')return '';
- const success=Array.isArray(details.success)?details.success.filter(f=>f&&typeof f==='object'):[];
- const failure=Array.isArray(details.failure)?details.failure.filter(f=>f&&typeof f==='object'):[];
- const groups=[];
- if(success.length){
-  const recalculated=success.some(f=>f.status==='recalculated');
-  const title=recalculated?'Добавлены/обновлены прогнозы':'Успешно добавлены прогнозы';
-  const lines=success.map(f=>{
-   const star=typeof f.rating==='number'&&Number.isFinite(f.rating)&&f.rating>=.5&&f.rating<=5&&f.rating*2%1===0?` · ${f.rating.toFixed(1)} ★`:'';
-   return `<li>${predictionEventFilmLabel(f)}${star} · ${predictionEventSourceLine(f.source)}</li>`;
-  });
-  groups.push(`<details class="event-group" open><summary><h3>${title} · ${success.length}</h3></summary><ul>${lines.join('')}</ul></details>`);
- }
- if(failure.length){
-  const lines=failure.map(f=>{
-   const attempts=Number.isInteger(f.attempts)&&f.attempts>=1?String(f.attempts):'нет данных';
-   return `<li>${predictionEventFilmLabel(f)} · ${escapeHTML(predictionEventFailureReason(f))} · неудачных попыток: ${attempts}</li>`;
-  });
-  groups.push(`<details class="event-group" open><summary><h3>Не удалось получить прогноз · ${failure.length}</h3></summary><ul>${lines.join('')}</ul></details>`);
- }
- return groups.join('');
-}
-// AIR-548 (ADR 0180). A start attempt that a live runner lease turned away: a neutral card, never an error and never a run. It states the attempt, not a count of processed films, and does not claim a separate
-// Scheduled Task tick (the correlation is a request id). Every stored value is read through a strict check and escaped; the trigger and the reason are fixed sentences.
-function skippedStartHTML(event){
- const safe=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,100}$/.test(v)?v:null,ageMs=Number.isFinite(event.holderAgeMs)&&event.holderAgeMs>=0?event.holderAgeMs:null;
- const trigger=event.trigger==='scheduled'?'по расписанию':event.trigger==='manual'?'вручную':null,holder=safe(event.holderRunId),request=safe(event.requestId);
- // AIR-575 (ADR 0190): a start refused because the catalog was held by an EPG publication. Fixed sentences chosen by two known codes; nothing else from the stored event is printed.
- if(event.reason==='catalog_held'){
-  const cause=event.cause==='discovery_fence'||event.cause==='discovery_incomplete'?event.cause:null;
-  const why=cause==='discovery_fence'?'каталог временно закрыт для чтения':cause==='discovery_incomplete'?'каталог ещё загружается':'каталог временно недоступен';
-  const held=[`<p class="event-note">Попытка запуска${trigger?` (${trigger})`:''} отклонена: ${why}. Фильмы не обрабатывались.</p>`];
-  if(request)held.push(`<p class="event-note">Запрос: <code>${escapeHTML(request)}</code>. Код: <code>prediction_catalog_held</code>${cause?` · причина: <code>${cause}</code>`:''}.</p>`);
-  return `<p>Запуск прогнозов пропущен: каталог временно недоступен</p>${held.join('')}`;
- }
- const lines=[`<p class="event-note">Попытка запуска${trigger?` (${trigger})`:''} отклонена: уже работает другой пакет. Фильмы не обрабатывались, очередь не менялась.</p>`];
- if(holder)lines.push(`<p class="event-note">Выполняется пакет <code>${escapeHTML(holder.slice(0,8))}</code>${ageMs!==null?` · работает ${Math.max(0,Math.round(ageMs/60000))} мин`:''}.</p>`);
- if(request)lines.push(`<p class="event-note">Запрос: <code>${escapeHTML(request)}</code>. Код: <code>already_running</code>.</p>`);
- return `<p>Запуск прогнозов пропущен: предыдущий ещё выполняется</p>${lines.join('')}`;
-}
-// AIR-508. The system codes a batch v2 terminal Event may show beside its sentence. Only a stored `stopReason`/`reason` that is in this list is printed; anything else reads «код не указан».
-const BATCH_V2_STOP_CODES=['quota','time_budget','parse_error','storage_error','model_error','model_unavailable','api_error','lease_lost','lease_expired','runner_aborted','priority_changed','profile_changed','format_error_storm','external_termination'];
-function batchV2TerminalHTML(event,delta,outcome,reason,hot,cold){
- const failed=Number.isInteger(delta.failed)?delta.failed:(Number.isInteger(event.failed)?event.failed:0),added=delta.added??event.added??0,updated=delta.updated??event.updated??0,selected=Number.isInteger(event.selectedCount)?event.selectedCount:null;
- const ok=event.stage==='complete'&&failed===0,withErrors=event.stage==='complete'&&failed>0;
- const title=ok?'Пакет прогнозов обработан':withErrors?'Пакет прогнозов обработан с ошибками':'Пакет прогнозов прерван';
- const details=event.details&&typeof event.details==='object'?event.details:null;
- const stopCode=event.stopReason||event.reason,code=ok||withErrors||NORMAL_RUN_REASONS.includes(stopCode)?'':`<p class="event-note">${BATCH_V2_STOP_CODES.includes(stopCode)?`Код: <code>${stopCode}</code>`:'Код не указан'}.</p>`;
- if(!details){
-  const explain=ok?outcome?.long:(withErrors?(outcome?.long||'Часть фильмов пакета не удалось обработать; они остаются для повторной попытки.'):reason);
-  const packet=selected!==null?`<p class="event-note">В пакете: ${selected} · новых ${added} · пересчитано ${updated} · не удалось ${failed}.</p>`:`<p class="event-note">Добавлено ${added}${updated?` · пересчитано ${updated}`:''} · не удалось ${failed}.</p>`;
-  const local=event.snapshot?.coverage&&Number.isInteger(event.snapshot.coverage.currentPredictionsTotal)&&Number.isInteger(event.snapshot.coverage.confirmedFilmsTotal)?`<p class="event-note">Локальная база: ${event.snapshot.coverage.currentPredictionsTotal} из ${event.snapshot.coverage.confirmedFilmsTotal} · ${formatCoveragePercent(event.snapshot.coverage.localPercent)}.</p>`:'';
-  const window=event.snapshot?.coverage&&Number.isInteger(event.snapshot.coverage.windowCurrentPredictions)&&Number.isInteger(event.snapshot.coverage.windowFilmsTotal)?`<p class="event-note">Окно просмотра: ${event.snapshot.coverage.windowCurrentPredictions} из ${event.snapshot.coverage.windowFilmsTotal} · ${formatCoveragePercent(event.snapshot.coverage.windowPercent)}.</p>`:'';
-  return `<p>${title}</p>${packet}${local}${window}<p class="event-note">Осталось: ${hot} в окне · ${cold} вне окна.</p>${explain?`<p class="event-note">${explain}</p>`:''}${code}${withErrors?'<p class="event-note">Фильмы с ошибками остаются для повторной попытки.</p>':''}`;
- }
- const count=v=>Number.isInteger(v)&&v>=0?String(v):'нет данных';
- const remaining=`<p class="event-note">Осталось в очереди: hot ${count(event.hotRemaining??(Number.isInteger(hot)?hot:null))} · cold ${count(event.coldRemaining??(Number.isInteger(cold)?cold:null))}.</p>`;
- const explain=ok||withErrors?'':(reason?`<p class="event-note">${reason}</p>`:'')+code;
- return `<p>${title}</p><p class="event-note">Обработано: ${count(details.processed)}.</p>${remaining}${explain}${predictionDetailsHTML(details)}`;
-}
 // AIR-513. A watchlist or viewing-mark film links to its local page. A stored trusted `tmdb` uses `/film/tmdb_<n>`.
 // Otherwise the stored id is used only when it is a film-route id and is not an unverified `tmdb_` prefix. No title or year is turned into an id.
 function canonicalFilmId(value){return typeof value==='string'&&/^film:[\x21-\x7e]{1,200}$/.test(value)?value:null;}
@@ -3896,21 +3985,18 @@ function eventFilmHTML(f,canonicalId){
 function epgPolicyDetails(event){
  const channels=event.channels,programmes=event.programmes;
  if(!channels||typeof channels!=='object')return '';
- const n=value=>Number.isFinite(Number(value))?Number(value):0;
+ const n=value=>Number.isInteger(value)&&value>=0?value:'неизвестно';
  const row=(label,value)=>`<div><dt>${label}</dt><dd>${n(value)}</dd></div>`;
  const policy=event.policy&&typeof event.policy==='object'?event.policy:{};
  const degraded=policy.mode==='degraded';
  // The target is event data written by the Worker; only a same-origin path is rendered as a link.
  const href=typeof policy.href==='string'&&/^\/[A-Za-z0-9_\/-]{1,80}$/.test(policy.href)?policy.href:null;
  const link=href?`: <a href="${escapeHTML(href)}">Admin Channels</a>`:'';
- const warning=event.warning&&typeof event.warning==='object'?(event.warning.code==='channel_policy_degraded'?`<p>Внимание: политика каналов не применена (режим degraded${event.warning.reason?`, причина: ${escapeHTML(event.warning.reason)}`:''}); чёрный список не действовал, все каналы обработаны как known_only.</p>`:event.warning.code==='channel_registration_failed'?`<p>Внимание: регистрация новых каналов не удалась${event.warning.reason?` (${escapeHTML(event.warning.reason)})`:''}; повтор при следующем обновлении.</p>`:''):'';
- const heading=degraded?'Политика каналов: не применена':`Политика каналов${policy.revision!=null?` (ревизия ${n(policy.revision)})`:''}`;
+ const warning=event.warning&&typeof event.warning==='object'?(event.warning.code==='channel_policy_degraded'?`<p class="event-note">Внимание: политика каналов не применена (режим degraded${event.warning.reason?`, причина: ${escapeHTML(event.warning.reason)}`:''}); чёрный список не действовал, все каналы обработаны как known_only.</p>`:event.warning.code==='channel_registration_failed'?`<p class="event-note">Внимание: регистрация новых каналов не удалась${event.warning.reason?` (${escapeHTML(event.warning.reason)})`:''}; повтор при следующем обновлении.</p>`:''):'';
+ const heading=degraded?'Политика каналов: не применена':`Политика каналов${Number.isInteger(policy.revision)?` (ревизия ${policy.revision})`:''}`;
  const classified=degraded?'':row('discover',channels.discover)+row('deny_all',channels.denyAll)+row('Новых каналов (найдено)',channels.new)+row('Новых каналов (зарегистрировано)',channels.registered)+row('Без категории',channels.unclassified);
- return `${warning}<p>${heading}${link}</p><dl>${row('Каналов в эфире',channels.total)}${classified}${row('known_only',channels.knownOnly)}${programmes?(degraded?'':row('Показов отфильтровано (deny_all)',programmes.filteredDenyAll))+row('Показов пропущено (known_only)',programmes.skippedKnownOnly)+(degraded?'':row('Показов для Discovery',programmes.discoveryEligible)+row('Показов на каналах без категории',programmes.unclassified)):''}</dl>`;
+ return `${warning}<p class="event-note">${heading}${link}</p><dl>${row('Каналов в эфире',channels.total)}${classified}${row('known_only',channels.knownOnly)}${programmes?(degraded?'':row('Показов отфильтровано (deny_all)',programmes.filteredDenyAll))+row('Показов пропущено (known_only)',programmes.skippedKnownOnly)+(degraded?'':row('Показов для Discovery',programmes.discoveryEligible)+row('Показов на каналах без категории',programmes.unclassified)):''}</dl>`;
 }
-// AIR-594: the Canonical Producer («Обогащение каталога») card. Fixed sentences chosen by `outcome`, `recovery` and the counts; every number goes through a
-// strict integer check («неизвестно» otherwise, never 0); the units are plan units, not films; codes are printed only when they are lowercase codes. The
-// technical part (stop code, recovery, chain counts) is a closed group, so the compact feed stays short.
 const PRODUCER_RECOVERY_CLASSES=['transient','receipt','authority','terminal','fail_closed','exhausted'];
 // AIR-736: one episode report (ADR 0233). `filmSteps` is the sum of per-tick film steps, not distinct Films. A null counter is «неизвестно», never 0.
 // A transition's `counts` are the first-positive tick, not the episode freeze. `observation` names that tick when a counter is still unknown. No recovery is drawn from a counter.
@@ -3919,121 +4005,157 @@ function personProgress(value){
  const keys=['attempted','committed','namesWritten','portraitsWritten','failed','deferred'];
  return keys.every(key=>Number.isInteger(value[key])&&value[key]>=0)?value:null;
 }
-function catalogEnrichmentEpisodeHTML(event){
- const int=v=>Number.isInteger(v)&&v>=0,counts=event.counts&&typeof event.counts==='object'&&!Array.isArray(event.counts)?event.counts:{},num=v=>int(v)?v.toLocaleString('ru'):'неизвестно';
+const ENRICHMENT_STOP_LINES={sql:n=>`${countRu(n,'операция записи не прошла','операции записи не прошли','операций записи не прошли')}`,errors:n=>countRu(n,'ошибка обогащения','ошибки обогащения','ошибок обогащения')};
+const unitsTitle=n=>`${pluralRu(n,'Обработана','Обработано','Обработано')} ${countRu(n,'единица','единицы','единиц')}`;
+function enrichmentProblemLines(counts){return [eventInt(counts.failedStatements)&&counts.failedStatements>0?ENRICHMENT_STOP_LINES.sql(counts.failedStatements):null,eventInt(counts.errors)&&counts.errors>0?ENRICHMENT_STOP_LINES.errors(counts.errors):null];}
+// Items the producer counted as not written after 3 consecutive failures; 0 for an Event stored without the field.
+function enrichmentStuck(event){return eventInt(event.stuck)?event.stuck:0;}
+// Errors, failed SQL operations or stuck items in a period that committed no Film unit and no Person record.
+function enrichmentNothingDone(event){
+ const counts=event.counts&&typeof event.counts==='object'?event.counts:{};
+ const failed=(eventInt(counts.errors)&&counts.errors>0)||(eventInt(counts.failedStatements)&&counts.failedStatements>0)||enrichmentStuck(event)>0;
+ return !!failed&&counts.units===0&&!(event.person?.committed>0);
+}
+function enrichmentSourceNotes(event,num){
+ const bySource=event.bySource&&typeof event.bySource==='object'&&!Array.isArray(event.bySource)?event.bySource:{};
+ const sources=Object.keys(bySource).filter(key=>/^[a-z]+$/.test(key)&&bySource[key]&&typeof bySource[key]==='object').map(key=>{const e=bySource[key];return `${key}: запросов ${num(e.requests)}, транспорт ${num(e.transport)}, отказов ${num(e.failed)}, пропусков по паузе ${num(e.cooldownSkips)}`;});
+ return sources.length?[`По источникам — ${sources.join('; ')}.`]:[];
+}
+function catalogEnrichmentEpisodeCard(event){
+ const counts=event.counts&&typeof event.counts==='object'&&!Array.isArray(event.counts)?event.counts:{},num=v=>eventInt(v)?v.toLocaleString('ru'):'неизвестно';
  const observation=event.observation&&typeof event.observation==='object'&&!Array.isArray(event.observation)?event.observation:null;
- const observed=key=>observation&&int(observation[key])&&observation[key]>0?observation[key]:null;
+ const observed=key=>observation&&eventInt(observation[key])&&observation[key]>0?observation[key]:null;
  const transition=event.transition==='sql_warning'||event.transition==='enrichment_error'?event.transition:null;
  const stop=typeof event.stop==='string'&&/^[a-z][a-z_0-9]{0,39}$/.test(event.stop)?event.stop:null;
- const known=['units','filmSteps','errors','failedStatements'].every(key=>int(counts[key]));
- const positive=(int(counts.errors)&&counts.errors>0)||(int(counts.failedStatements)&&counts.failedStatements>0);
+ const known=['units','filmSteps','errors','failedStatements'].every(key=>eventInt(counts[key]));
  const stops={quiescence:'подтверждённое окончание без ожидающей работы',stopped:'остановлено управлением',paused:'приостановлено управлением',not_active:'управление неактивно или переключилось'};
- const title=event.report==='transition'
-  ?(transition==='sql_warning'?'Обогащение метаданных: неудачные SQL-операции':transition==='enrichment_error'?'Обогащение метаданных: ошибка обогащения':'Обогащение метаданных: отчёт запуска')
-  :event.report==='progress'
-  ?(!known?'Обогащение метаданных: прогресс за час не подтверждён':positive?'Обогащение метаданных: прогресс за час с предупреждением':'Обогащение метаданных: прогресс за час')
-  :(stop==='stopped'||stop==='paused'||stop==='not_active'?'Обогащение метаданных: остановлено':!known?'Обогащение метаданных: итог не подтверждён':positive?'Обогащение метаданных: итог с предупреждением':'Обогащение метаданных: итог работы');
- const rows=[['Обработано единиц',num(counts.units)],['Обработок фильма',num(counts.filmSteps)],['Ошибки',num(counts.errors)]];
  // ADR 0268 addendum: the Person section exists only on a progress body with every counter proven; «записано», never «обновлено» (a committed write is not proven to differ from the stored row).
  const person=event.report==='progress'?personProgress(event.person):null;
+ const wrote=person&&(person.namesWritten||person.portraitsWritten)?`Записано ${[person.namesWritten?countRu(person.namesWritten,'имя','имени','имён'):'',person.portraitsWritten?countRu(person.portraitsWritten,'портрет','портрета','портретов'):''].filter(Boolean).join(' и ')}`:null;
+ const title=event.report==='transition'
+  ?(transition==='sql_warning'?'Неудачные SQL-операции':transition==='enrichment_error'?'Ошибка обогащения':'Отчёт запуска')
+  :event.report!=='progress'&&(stop==='stopped'||stop==='paused'||stop==='not_active')?'Обогащение остановлено'
+  :!known?(event.report==='progress'?'Прогресс за час не подтверждён':'Итог не подтверждён')
+  :wrote||unitsTitle(counts.units);
+ const rows=[['Обработано единиц',num(counts.units)],['Обработок фильма',num(counts.filmSteps)],['Ошибки',num(counts.errors)],['Неудачных SQL-операций',num(counts.failedStatements)]];
  // A Person-only hour (Film work proven zero) omits the Film rows; any non-zero or unknown Film counter keeps them.
  if(person&&counts.units===0&&counts.filmSteps===0&&counts.errors===0&&counts.failedStatements===0)rows.length=0;
  if(person){rows.push(['Персоны: обработано записей',num(person.committed)],['Персоны: записано имён',num(person.namesWritten)],['Персоны: записано портретов',num(person.portraitsWritten)]);if(person.failed>0)rows.push(['Персоны: ошибок',num(person.failed)]);if(person.deferred>0)rows.push(['Персоны: отложено',num(person.deferred)]);}
- const notes=[event.report==='progress'
-  ?`<p class="event-note">«Обработок фильма» — сумма шагов за завершённый час UTC, не число разных фильмов и не итог эпизода.</p>`
-  :event.report==='transition'
-  ?`<p class="event-note">«Обработок фильма» — шаги тика первого наблюдения, не число разных фильмов и не итог эпизода.</p>`
-  :`<p class="event-note">«Обработок фильма» — сумма шагов за эпизод, не число разных фильмов.</p>`];
- const scope=event.report==='progress'?'час':event.report==='transition'?'первое наблюдение':'эпизод';
- if(int(counts.failedStatements))notes.push(`<p class="event-note">Неудачных SQL-операций: ${num(counts.failedStatements)}.${counts.failedStatements>0?` Это сумма за ${scope}, не число фильмов с ошибкой${int(counts.errors)&&counts.errors===0?'; ошибок обогащения нет':int(counts.errors)?'; ошибки обогащения указаны отдельно':'; число ошибок обогащения неизвестно'}`:' Это подтверждённый ноль, не неизвестное число'}.</p>`);
- else notes.push(`<p class="event-note">Неудачных SQL-операций: неизвестно.${observed('failedStatements')!=null?` Наблюдались неудачные SQL-операции: ${num(observed('failedStatements'))}. Это наблюдение по неполному шагу, не сумма за ${scope} и не число фильмов`:''}</p>`);
- if(counts.errors==null&&observed('errors')!=null)notes.push(`<p class="event-note">Наблюдались ошибки обогащения: ${num(observed('errors'))}. Это наблюдение по неполному шагу, не сумма за эпизод.</p>`);
- if(person)notes.push('<p class="event-note">Персоны: это подтверждённые записи за час, не число изменённых Персон — запись могла совпасть с прежним значением.</p>');
- if(event.report==='progress')notes.push('<p class="event-note">Счётчики — дельта завершённого часа UTC, не накопленный итог эпизода. Итог эпизода — отдельное событие. Предупреждение и ошибка эпизода не повторяются здесь.</p>');
- if(event.report==='final'&&(positive||observed('failedStatements')!=null||observed('errors')!=null))notes.push('<p class="event-note">Предупреждение и ошибка этого эпизода — отдельные события. Этот итог хранит историческую сумму или наблюдение и не создаёт из них повтор или восстановление. Итог не сообщает, опубликовано ли отдельное событие.</p>');
- const tech=event.report==='progress'?[]:[`<p class="event-note">Причина остановки: ${stop?`<code>${stop}</code>${stops[stop]?` — ${stops[stop]}`:''}`:'не указана'}.</p>`];
- const bySource=event.bySource&&typeof event.bySource==='object'&&!Array.isArray(event.bySource)?event.bySource:{};
- const sources=Object.keys(bySource).filter(key=>/^[a-z]+$/.test(key)&&bySource[key]&&typeof bySource[key]==='object').map(key=>{const e=bySource[key];return `${key}: запросов ${num(e.requests)}, транспорт ${num(e.transport)}, отказов ${num(e.failed)}, пропусков по паузе ${num(e.cooldownSkips)}`;});
- if(sources.length)tech.push(`<p class="event-note">По источникам — ${sources.join('; ')}.</p>`);
- const details=tech.length?`<details class="event-group"><summary><h3>Технические подробности</h3></summary>${tech.join('')}</details>`:'';
- return `<p>${title}</p><dl>${rows.map(([label,value])=>`<div><dt>${label}</dt><dd>${value}</dd></div>`).join('')}</dl>${notes.join('')}${details}`;
+ if(!eventInt(counts.failedStatements)&&observed('failedStatements')!=null)rows.push(['Наблюдались неудачные SQL-операции (неполный шаг)',num(observed('failedStatements'))]);
+ if(counts.errors==null&&observed('errors')!=null)rows.push(['Наблюдались ошибки обогащения (неполный шаг)',num(observed('errors'))]);
+ const notes=event.report==='progress'?[]:[`Причина остановки: ${stop?`<code>${stop}</code>${stops[stop]?` — ${stops[stop]}`:''}`:'не указана'}.`,...enrichmentSourceNotes(event,num)];
+ if(event.report==='progress')notes.push(...enrichmentSourceNotes(event,num));
+ if(rows.some(([label])=>label==='Обработок фильма'))notes.push(event.report==='progress'?'«Обработок фильма» — сумма шагов за завершённый час UTC, не число разных фильмов и не итог эпизода.':event.report==='transition'?'«Обработок фильма» — шаги тика первого наблюдения, не число разных фильмов и не итог эпизода.':'«Обработок фильма» — сумма шагов за эпизод, не число разных фильмов.');
+ if(eventInt(counts.failedStatements)&&counts.failedStatements>0||observed('failedStatements')!=null)notes.push('Неудачные SQL-операции — это не число фильмов с ошибкой.');
+ if(event.report==='progress')notes.push('Счётчики — дельта завершённого часа UTC, а не накопленный итог эпизода.');
+ if(event.report==='transition')notes.push('Это первое наблюдение проблемы в эпизоде, а не итог эпизода.');
+ if(person)notes.push('Персоны: это подтверждённые записи за час, не число изменённых Персон — запись могла совпасть с прежним значением.');
+ const problems=event.report==='transition'||enrichmentNothingDone(event);
+ const stuck=event.report==='transition'?0:enrichmentStuck(event);
+ if(stuck)rows.push(['Не записано после 3 попыток',num(stuck)]);
+ return {title,lines:[enrichmentScopeLine(event),...(problems?enrichmentProblemLines(counts):[]),...(stuck?[`${countRu(stuck,'объект не записан','объекта не записаны','объектов не записаны')} после нескольких попыток`]:[])],rows,notes};
 }
-function catalogEnrichmentEventHTML(event){
- if(event.report==='transition'||event.report==='final'||event.report==='progress')return catalogEnrichmentEpisodeHTML(event);
- const int=v=>Number.isInteger(v)&&v>=0,counts=event.counts&&typeof event.counts==='object'?event.counts:{},num=v=>int(v)?v.toLocaleString('ru'):'неизвестно';
+// What the card covers, visible up front: a completed hour, the whole work, or the first observation of a problem.
+function enrichmentScopeLine(event){
+ if(event.report==='final')return 'Итог работы';
+ if(event.report==='transition')return 'Первое наблюдение';
+ const key=/^(\d{4})(\d{2})(\d{2})t(\d{2})$/.exec(typeof event.hour==='string'?event.hour:'');
+ const from=Number.isFinite(Date.parse(event.from))?Date.parse(event.from):key?Date.UTC(+key[1],key[2]-1,+key[3],+key[4]):NaN;
+ if(!Number.isFinite(from))return 'За час';
+ const until=Number.isFinite(Date.parse(event.until))?Date.parse(event.until):from+3600000,time=ms=>madridStamp(ms,{hour:'2-digit',minute:'2-digit'});
+ return `За час, ${time(from)}–${time(until)}`;
+}
+function catalogEnrichmentCard(event){
+ if(event.report==='transition'||event.report==='final'||event.report==='progress')return catalogEnrichmentEpisodeCard(event);
+ const counts=event.counts&&typeof event.counts==='object'?event.counts:{},num=v=>eventInt(v)?v.toLocaleString('ru'):'неизвестно';
  const stops={error:'запуск прервался исключением',not_active:'управление неактивно или переключилось',handover:'пакет обработан, работа продолжится следующим запуском',idle:'работы нет',parked:'остальное отложено до срока повтора',yield:'уступил публикации программы',paused:'приостановлено управлением',generation_moved:'вышла новая программа',lease_lost:'потеряна аренда запуска',lease_held:'запуск уже выполняется',error_backoff:'остановлен после повторных ошибок'};
  const stop=typeof event.stop==='string'&&/^[a-z][a-z_0-9]{0,39}$/.test(event.stop)?event.stop:null;
- const failed=int(counts.errors)&&counts.errors>0,sql=int(counts.failedStatements)&&counts.failedStatements>0;
- const title=event.outcome==='finished'?(stop==='idle'?'Обогащение метаданных: работы нет':stop==='parked'?'Обогащение метаданных: остальное отложено':stop==='handover'?'Обогащение метаданных: обработан пакет':'Обогащение метаданных: отчёт запуска')
-  :event.outcome==='stopped'?(stop==='error_backoff'?'Обогащение метаданных: остановлено из-за ошибок':stop==='yield'?'Обогащение метаданных: уступило публикации программы':stop==='error'?'Обогащение метаданных: запуск завершился ошибкой':stop==='paused'?'Обогащение метаданных: приостановлено':stop==='not_active'?'Обогащение метаданных: управление неактивно':'Обогащение метаданных: запуск остановлен')
-  :'Обогащение метаданных: отчёт запуска';
- const rows=[['Обработано единиц',num(counts.units)],['Обработок фильма в запуске',num(counts.films)],['Ошибки',num(counts.errors)],['Отложено',num(counts.deferred)]];
- if(int(event.durationMs)){const seconds=Math.round(event.durationMs/1000);rows.push(['Длительность',seconds>=60?`${Math.floor(seconds/60)} мин ${seconds%60} с`:`${seconds} с`]);}
- const notes=[];
- notes.push(`<p class="event-note">«Единицы» — записанные единицы работы; «обработки фильма» — шаги этого запуска, не обязательно разные фильмы, и они не складываются в итог цепочки${stop==='handover'?'; передача не означает, что вся очередь обработана':''}.</p>`);
- if(sql)notes.push(`<p class="event-note">Неудачных SQL-операций: ${num(counts.failedStatements)}. Это не число фильмов с ошибкой${failed?'':counts.errors===0?'; ошибок обогащения нет':'; число ошибок обогащения неизвестно'}.</p>`);
- const tech=[];
- tech.push(`<p class="event-note">Причина остановки: ${stop?`<code>${stop}</code>${stops[stop]?` — ${stops[stop]}`:''}`:'не указана'}.</p>`);
- tech.push(`<p class="event-note">Операций SQL: ${num(counts.statements)} · шагов: ${num(counts.steps)} · записано сразу: ${num(counts.committedLive)} · фоном: ${num(counts.committedBackground)} · уступок: ${num(counts.yields)} · расхождений: ${num(counts.disagreements)}.</p>`);
- const bySource=event.bySource&&typeof event.bySource==='object'?event.bySource:{};
- const sources=Object.keys(bySource).filter(key=>/^[a-z]+$/.test(key)&&bySource[key]&&typeof bySource[key]==='object').map(key=>{const e=bySource[key];return `${key}: запросов ${num(e.requests)}, транспорт ${num(e.transport)}, отказов ${num(e.failed)}, пропусков по паузе ${num(e.cooldownSkips)}`;});
- if(sources.length)tech.push(`<p class="event-note">По источникам — ${sources.join('; ')}.</p>`);
+ const title=event.outcome==='finished'?(stop==='idle'?'Работы нет':stop==='parked'?'Остальное отложено':eventInt(counts.units)?unitsTitle(counts.units):'Отчёт запуска')
+  :event.outcome==='stopped'?(stop==='error_backoff'?'Остановлено из-за ошибок':stop==='yield'?'Уступило публикации программы':stop==='error'?'Запуск завершился ошибкой':stop==='paused'?'Обогащение приостановлено':stop==='not_active'?'Управление неактивно':'Запуск остановлен')
+  :'Отчёт запуска';
+ const rows=[['Обработано единиц',num(counts.units)],['Обработок фильма в запуске',num(counts.films)],['Ошибки',num(counts.errors)],['Отложено',num(counts.deferred)],['Неудачных SQL-операций',num(counts.failedStatements)]];
+ if(eventInt(event.durationMs)){const seconds=Math.round(event.durationMs/1000);rows.push(['Длительность',seconds>=60?`${Math.floor(seconds/60)} мин ${seconds%60} с`:`${seconds} с`]);}
  const prov=event.provenance&&typeof event.provenance==='object'?event.provenance:null;
- if(prov)tech.push(`<p class="event-note">Происхождение полей: предложено ${num(prov.offered)}, заполнено ${num(prov.fills)}, принято ${num(prov.adoptions)}, заменено ${num(prov.replacements)}, согласовано ${num(prov.agreed)}.</p>`);
- return `<p>${title}</p><dl>${rows.map(([label,value])=>`<div><dt>${label}</dt><dd>${value}</dd></div>`).join('')}</dl>${notes.join('')}<details class="event-group"><summary><h3>Технические подробности</h3></summary>${tech.join('')}</details>`;
+ const notes=[`Причина остановки: ${stop?`<code>${stop}</code>${stops[stop]?` — ${stops[stop]}`:''}`:'не указана'}.`,`Операций SQL: ${num(counts.statements)} · шагов: ${num(counts.steps)} · записано сразу: ${num(counts.committedLive)} · фоном: ${num(counts.committedBackground)} · уступок: ${num(counts.yields)} · расхождений: ${num(counts.disagreements)}.`,...enrichmentSourceNotes(event,num)];
+ notes.push('«Единицы» — записанные единицы работы; «обработки фильма» — шаги этого запуска, не обязательно разные фильмы, и они не складываются в итог цепочки.');
+ if(eventInt(counts.failedStatements)&&counts.failedStatements>0)notes.push('Неудачные SQL-операции — это не число фильмов с ошибкой.');
+ if(stop==='handover')notes.push('Передача следующему запуску не означает, что вся очередь обработана.');
+ if(prov)notes.push(`Происхождение полей: предложено ${num(prov.offered)}, заполнено ${num(prov.fills)}, принято ${num(prov.adoptions)}, заменено ${num(prov.replacements)}, согласовано ${num(prov.agreed)}.`);
+ return {title,lines:enrichmentProblemLines(counts),rows,notes};
 }
-function canonicalProducerEventHTML(event){
- const int=v=>Number.isInteger(v)&&v>=0,num=v=>int(v)?String(v):'неизвестно',code=v=>typeof v==='string'&&/^[a-z][a-z_0-9]{0,79}$/.test(v)?v:null;
- const outcome=event.outcome,failed=int(event.failed)?event.failed:null,open=int(event.openResults)?event.openResults:null;
- const title=outcome==='passed'?(failed===0&&open===0?'Обновление каталога завершено':failed>0?'Обновление каталога завершено с ошибками':open>0?'Обновление каталога завершено, остались незакрытые результаты':'Обновление каталога завершено, итог не подтверждён')
-  :outcome==='stopped'?(event.recovery==='eligible'?'Обновление каталога остановлено, допускает автоматический повтор':event.recovery==='owner'?'Обновление каталога остановлено, нужно решение владельца':'Обновление каталога остановлено')
-  :outcome==='held'?'Автоматический повтор обновления каталога не состоялся, нужно решение владельца'
-  :outcome==='superseded'?'Обновление каталога прервано: вышла новая программа'
-  :outcome==='repaired'?(event.coverageOpen===0?'Обновление каталога: идентификация фильмов восстановлена':'Обновление каталога: часть фильмов восстановлена, покрытие ещё не закрыто')
-  :outcome==='unknown'||event.hold==='unknown_outcome'?'Отчёт обновления каталога: неизвестный исход, нужна проверка':'Отчёт обновления каталога';
+function eventDuration(ms){if(!eventInt(ms))return null;const minutes=Math.round(ms/60000),hours=Math.floor(minutes/60);return `${hours?`${hours} ч `:''}${minutes%60} мин`;}
+// AIR-594: the Canonical Producer («Каталог») card. Fixed sentences chosen by `outcome`, `recovery` and the counts; every number goes through a strict integer
+// check («неизвестно» otherwise, never 0); the units are plan units, not films; codes are printed only when they are lowercase codes.
+function canonicalProducerCard(event){
+ const num=v=>eventCount(v),code=v=>typeof v==='string'&&/^[a-z][a-z_0-9]{0,79}$/.test(v)?v:null;
+ const outcome=event.outcome,failed=eventInt(event.failed)?event.failed:null,open=eventInt(event.openResults)?event.openResults:null,duration=eventDuration(event.durationMs);
+ const lines=[];let title;
+ if(outcome==='passed'){
+  const applied=event.applied;
+  title=!eventInt(applied)?'Обновление каталога завершено, число изменений неизвестно':applied===0?'Изменений в каталоге нет':`${pluralRu(applied,'Обновлена','Обновлено','Обновлено')} ${countRu(applied,'запись','записи','записей')} каталога`;
+  lines.push(`Проверено ${num(event.processed)}${duration?` за ${duration}`:''}`);
+  if(failed>0)lines.push(countRu(failed,'ошибка','ошибки','ошибок'));
+  else if(open>0)lines.push('Остались незакрытые результаты');
+  else if(failed===null||open===null)lines.push('Итог не подтверждён');
+ }else if(outcome==='stopped'){title='Обновление каталога остановлено';lines.push(event.recovery==='eligible'?'Допускает автоматический повтор':event.recovery==='owner'?'Нужно решение владельца':null);}
+ else if(outcome==='held'){title='Автоматический повтор обновления каталога не состоялся';lines.push('Нужно решение владельца');}
+ else if(outcome==='superseded'){title='Обновление каталога прервано';lines.push('Вышла новая программа');}
+ else if(outcome==='repaired')title=event.coverageOpen===0?'Обновление каталога: идентификация восстановлена':'Обновление каталога: восстановлена часть, покрытие открыто';
+ else if(outcome==='unknown'||event.hold==='unknown_outcome'){title='Неизвестный исход обновления каталога';lines.push('Нужна проверка');}
+ else title='Отчёт обновления каталога';
  const rows=[['Единиц в плане',num(event.unitCount)],['Обработано',num(event.processed)],['Применено',num(event.applied)],['Без изменений',num(event.noop)],['Оставлено как есть',num(event.kept)],['Ошибки',num(event.failed)],['Осталось',num(event.remaining)]];
  if(outcome==='passed')rows.push(['Незакрытых результатов',num(event.openResults)]);
  if(outcome==='repaired')rows.push(['Восстановлено источников',num(event.recoveredSources)],['Разных фильмов',num(event.recoveredFilms)],['Осталось в этом поколении',num(event.remainingSources)],['Из них ждут связанную запись',num(event.remainingChildBlocked)],['Открыто покрытие',num(event.coverageOpen)]);
+ if(eventInt(event.inputGeneration))rows.push(['Поколение программы',`${event.inputGeneration}${eventInt(event.passNo)?` · проход ${event.passNo}`:''}`]);
+ if(duration)rows.push(['Длительность',duration]);
+ const reason=code(event.reason),klass=PRODUCER_RECOVERY_CLASSES.includes(event.recoveryClass)?event.recoveryClass:null,chain=event.chain&&typeof event.chain==='object'?event.chain:{};
  const notes=[];
  if(event.runRecorded===false)notes.push('Проход остановился до записи прогона: числа неизвестны.');
- if(int(event.inputGeneration))notes.push(`Поколение программы: ${event.inputGeneration}${int(event.passNo)?` · проход ${event.passNo}`:''}.`);
- if(int(event.passNo)&&event.passNo>1)notes.push('Счётчики включают более ранние проходы этого поколения.');
- if(int(event.durationMs)){const minutes=Math.round(event.durationMs/60000),hours=Math.floor(minutes/60);notes.push(`Длительность: ${hours?`${hours} ч `:''}${minutes%60} мин.`);}
- const reason=code(event.reason),klass=PRODUCER_RECOVERY_CLASSES.includes(event.recoveryClass)?event.recoveryClass:null,chain=event.chain&&typeof event.chain==='object'?event.chain:{};
- const tech=[];
  if(outcome==='stopped'){
-  tech.push(`<p class="event-note">Код остановки: ${reason?`<code>${reason}</code>`:'не указан'}${klass?` · класс: <code>${klass}</code>`:''}.</p>`);
-  tech.push(`<p class="event-note">${event.recovery==='eligible'?'На момент остановки допускала автоматический повтор с сохранённого места (в пределах лимита попыток и окна повторов). Это не обещание: если часовой запуск откажет в повторе этой программы, будет отдельное событие; программа, вытесненная новой публикацией, не повторяется и отдельного события не получает.':event.recovery==='owner'?'Автоматически не продолжится: нужно решение владельца.':'Возможность восстановления не определена.'}</p>`);
+  notes.push(`Код остановки: ${reason?`<code>${reason}</code>`:'не указан'}${klass?` · класс: <code>${klass}</code>`:''}.`);
+  notes.push(event.recovery==='eligible'?'На момент остановки допускала повтор с сохранённого места (в пределах лимита попыток и окна повторов). Это не обещание: если часовой запуск откажет в повторе этой программы, будет отдельное событие; программа, вытесненная новой публикацией, не повторяется и отдельного события не получает.':event.recovery==='owner'?'Автоматически не продолжится.':'Возможность восстановления не определена.');
  }
- if(outcome==='held'){
-  tech.push(`<p class="event-note">Остановка ${reason?`<code>${reason}</code> `:''}больше не повторяется автоматически: лимит попыток или окно повторов исчерпаны.${klass?` Класс: <code>${klass}</code>.`:''}</p>`);
- }
- if(outcome==='superseded')tech.push('<p class="event-note">Цепочка этой программы закрыта; работу продолжит цепочка новой программы.</p>');
- if(outcome==='repaired')tech.push('<p class="event-note">Один отчёт за завершённый проход восстановления. Ноль оставшихся источников этого поколения не означает, что весь каталог актуален: это видно только по «Открыто покрытие».</p>');
- if(outcome==='unknown'||event.hold==='unknown_outcome')tech.push('<p class="event-note">Исход не из известного набора. Строка не пропущена и не скрыта.</p>');
- tech.push(`<p class="event-note">Эпоха: ${num(chain.epoch)} · передачи: ${num(chain.handoffs)} · перехваты: ${num(chain.takeovers)} · перезапуски: ${num(chain.relaunches)} · переоткрытия: ${num(chain.reopens)} · попытки восстановления: ${num(chain.recoveryAttempts)}.</p>`);
- return `<p>${title}</p><dl>${rows.map(([label,value])=>`<div><dt>${label}</dt><dd>${value}</dd></div>`).join('')}</dl>${notes.map(text=>`<p class="event-note">${text}</p>`).join('')}<details class="event-group"><summary><h3>Технические подробности</h3></summary>${tech.join('')}</details>`;
+ if(outcome==='held')notes.push(`Остановка ${reason?`<code>${reason}</code> `:''}больше не повторяется автоматически: лимит попыток или окно повторов исчерпаны.${klass?` Класс: <code>${klass}</code>.`:''}`);
+ if(eventInt(event.passNo)&&event.passNo>1)notes.push('Счётчики включают более ранние проходы этого поколения.');
+ if(outcome==='superseded')notes.push('Цепочка этой программы закрыта; работу продолжит цепочка новой программы.');
+ if(outcome==='repaired')notes.push('Один отчёт за завершённый проход восстановления. Ноль оставшихся источников этого поколения не означает, что весь каталог актуален: это видно только по «Открыто покрытие».');
+ notes.push(`Эпоха: ${num(chain.epoch)} · передачи: ${num(chain.handoffs)} · перехваты: ${num(chain.takeovers)} · перезапуски: ${num(chain.relaunches)} · переоткрытия: ${num(chain.reopens)} · попытки восстановления: ${num(chain.recoveryAttempts)}.`);
+ return {title,lines,rows,notes};
 }
-function eventHTML(event,olderEnrichment=null){const date=new Intl.DateTimeFormat('ru',{timeZone:'Europe/Madrid',day:'numeric',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'}).format(new Date(event.at));const film=eventFilmHTML;const removal=f=>{const rating=Number(f.rating),known=Number.isFinite(rating)&&rating>=.5&&rating<=5&&rating*2%1===0;return `${film(f)}${known?` · ${rating.toFixed(1)} ★`:''}`;};let body='';
- if(event.type==='started'||event.type==='unstarted')body=`<p>${event.type==='started'?'Начал смотреть':'Снял отметку «Начал»'}: <strong>${film(event.film,event.film?.filmId)}</strong></p>`;
- if(event.type==='anticipated'||event.type==='unanticipated')body=`<p>${event.type==='anticipated'?'Подписался на уведомления про':'Отменил подписку на уведомления про'} <strong>${film(event.film,event.filmId)}</strong></p>`;
- if(event.type==='epg')body=`<p>Обновлён EPG</p><dl><div><dt>Фильмов с показами</dt><dd>${event.films}</dd></div><div><dt>В архиве</dt><dd>${event.archive}</dd></div><div><dt>В следующие сутки</dt><dd>${event.future}</dd></div><div><dt>Всего показов</dt><dd>${event.broadcasts}</dd></div></dl>${epgPolicyDetails(event)}`;
- if(event.type==='ratings'){const n=v=>Number.isInteger(v)&&v>=0?v:0,d=event.diary&&typeof event.diary==='object'?event.diary:null,r=event.removal&&typeof event.removal==='object'?event.removal:{},causes={blocked:'Letterboxd заблокировал запрос',rate_limited:'Letterboxd ограничил частоту запросов',failed:'Diary не удалось прочитать',interrupted:'Выполнение прервано',abandoned:'Выполнение прервано'},presentation=eventPresentationStatus(event),legacyWhy={lease_lost:'Выполнение прервано: потеряна аренда шага',unknown:'Выполнение прервано',run_mismatch:'Выполнение прервано',not_running:'Выполнение прервано',window_elapsed:'Выполнение прервано: закончилось окно запуска',step_cap:'Выполнение прервано: исчерпан лимит шагов'},title=presentation==='success'?'Рейтинги обновлены':presentation==='interrupted'?'Проверка рейтингов прервана':'Проверка рейтингов завершена с ошибкой',cause=presentation==='interrupted'?(legacyWhy[event.reason]||causes[event.cause]):causes[event.cause],phase={diary:'Diary',removal:'проверка удалений'}[event.interruptedPhase],why=presentation!=='success'&&cause?`<p class="event-note">${cause}${phase?` (этап: ${phase})`:''}</p>`:'',rows=[];if(d){rows.push(['Diary: записей проверено',n(d.rows)],['Новых фактов',n(d.written)],['Без изменений',n(d.unchanged)+n(d.skipped)]);if(n(d.conflicts))rows.push(['Конфликтов',n(d.conflicts)]);}if(n(r.rated))rows.push(['Оценок удалённых фильмов найдено',n(r.rated)]);if(event.removal&&typeof event.removal==='object')rows.push(['Удалений обработано',n(r.resolved)]);body=`<p>${title}</p>${why}${rows.length?`<dl>${rows.map(([name,value])=>`<div><dt>${name}</dt><dd>${value}</dd></div>`).join('')}</dl>`:''}${ratingsDetailsHTML(event.details)}${event.coverage==='recent_window'?'<p class="event-note">Проверена последняя страница Diary, не вся история.</p>':''}`;}
- if(event.type==='watchlist'){const half=f=>{const rating=Number(f.rating);return Number.isFinite(rating)&&rating>=.5&&rating<=5&&rating*2%1===0;},group=(title,films,line)=>films.length?`<details class="event-group" open><summary><h3>${title} · ${films.length}</h3></summary><ul>${films.map(f=>`<li>${line(f)}</li>`).join('')}</ul></details>`:'',diff=watchlistFilms(event),status=eventPresentationStatus(event),count=Number.isInteger(event.total)&&event.total>=0?`${event.total} ${filmWord(event.total)}`:'число фильмов неизвестно',why=watchlistReasonText(event);body=`<p>${watchlistEventTitle(event)}${status==='success'?` · ${count}`:''}</p>`+group('Просмотрены',(diff.removed||[]).filter(half),removal)+group('Остальные удаления',(diff.removed||[]).filter(f=>!half(f)),film)+group('Добавлены фильмы',diff.added||[],film)+(watchlistQuiet(event)?`<p class="event-note">${event.baseline?'Исходный сохранённый список':'Состав без изменений'}</p>`:(status!=='success'&&why?`<p class="event-note">${why}</p>`:''));}
- if(event.type==='enrichment'&&event.presentation==='batch_v2_skipped')body=skippedStartHTML(event);
- else if(event.type==='enrichment'&&event.queueSchemaVersion>=6){const delta=event.delta||{added:event.added??0,updated:event.updated??0,failed:event.failed??0},snapshot=event.snapshot||{},coverage=snapshot.coverage||{},queue=snapshot.queue||{},isStart=['started','resumed'].includes(event.stage),stop=event.stopReason||event.reason,outcome=queueOutcomeText({...queue,hotPending:queue.hotPending??event.hotRemaining,coldPending:queue.coldPending??event.coldRemaining},Date.parse(event.at),coverage),reason=NORMAL_RUN_REASONS.includes(stop)?outcome?.long:{quota:'Достигнут доступный лимит. Сохранённый прогресс продолжится в следующем запуске.',time_budget:'Закончилось время прохода. Прогресс сохранён.',parse_error:'Некоторые ответы не удалось разобрать; фильмы остаются для повторной попытки.',storage_error:'Часть результатов не удалось сохранить. Следующий запуск повторит попытку.',model_error:'Модель не завершила часть прогнозов. Следующий запуск продолжит очередь.',model_unavailable:'Модель временно недоступна. Сохранённый прогресс не потерян.',api_error:'Сервис временно недоступен. Сохранённый прогресс не потерян.',lease_lost:'Запуск потерял право записи и безопасно остановлен.',lease_expired:'Предыдущий запуск оборвался. Сохранённые прогнозы переиспользуются.',runner_aborted:'Запуск оборвался до завершения. Сохранённый прогресс не потерян.',priority_changed:'Очередь изменилась; следующий запуск продолжит с актуального приоритета.',profile_changed:'Модель вкуса изменилась между запусками.',format_error_storm:'Несколько фильмов подряд получили ответы неверного формата. Проход остановлен, результаты сохранены.',external_termination:'Запуск остановлен извне. Сохранённый прогресс не потерян.'}[stop],local=Number.isInteger(coverage.currentPredictionsTotal)&&Number.isInteger(coverage.confirmedFilmsTotal)?`<p class="event-note">Локальная база: ${coverage.currentPredictionsTotal} из ${coverage.confirmedFilmsTotal} · ${formatCoveragePercent(coverage.localPercent)}.</p>`:'',window=Number.isInteger(coverage.windowCurrentPredictions)&&Number.isInteger(coverage.windowFilmsTotal)?`<p class="event-note">Окно просмотра: ${coverage.windowCurrentPredictions} из ${coverage.windowFilmsTotal} · ${formatCoveragePercent(coverage.windowPercent)}.</p>`:'',hot=queue.hotPending??event.hotRemaining??'нет данных',cold=queue.coldPending??event.coldRemaining??'нет данных',gain=Number.isInteger(delta.predictionGain)&&delta.predictionGain!==0?` · ${delta.predictionGain>0?'+':''}${delta.predictionGain} актуальных прогнозов`:'';if(event.presentation==='batch_v2_terminal'){body=batchV2TerminalHTML(event,delta,outcome,reason,hot,cold);}else if(isStart){const title=event.runState==='recovered'?'Прогнозы восстановлены':event.stage==='resumed'?'Прогнозы продолжены':'Прогнозы запущены';body=`<p>${title}</p>${local}${window}<p class="event-note">Очередь: ${hot} в окне · ${cold} вне окна${queue.deferredByRetry?` · отложены до повтора: ${queue.deferredByRetry}`:''}.</p>${snapshot.currentBatchSize||event.currentBatchSize?`<p class="event-note">Текущий пакет: ${snapshot.currentBatchSize||event.currentBatchSize}.</p>`:''}`;}else{const title=event.stage==='running'?'Прогнозы считаются · промежуточный итог':event.stage==='partial'||event.stage==='blocked'?'Прогнозы приостановлены':'Прогнозы обновлены';body=`<p>${title}</p><p class="event-note">С начала запуска: добавлено ${delta.added??0}${delta.updated?` · пересчитано ${delta.updated}`:''} · не удалось ${delta.failed??0}${gain}.</p>${local}${window}<p class="event-note">Осталось: ${hot} в окне · ${cold} вне окна${event.batchesProcessed>1?` · пакетов обработано: ${event.batchesProcessed}`:''}.</p>${stop?`<p class="event-note">Причина: ${escapeHTML(stop)}.</p>`:''}${reason?`<p class="event-note">${reason}</p>`:''}`;}}
- else if(event.type==='enrichment'&&['started','resumed'].includes(event.stage)){body=`<p>${event.stage==='resumed'?'Прогнозы продолжены':'Прогнозы запущены'}</p><p class="event-note">В окне просмотра ждут прогноза: ${event.hotRemaining??'нет данных'} · вне окна: ${event.coldRemaining??'нет данных'}.</p>${event.currentBatchSize?`<p class="event-note">Текущий пакет: ${event.currentBatchSize}.</p>`:''}`;}
- else if(event.type==='enrichment'&&event.queueSchemaVersion>=3){const added=event.added??event.created??0,updated=event.updated??event.recalculated??0,reason={quota:'Достигнут лимит использования. Сохранённый прогресс продолжится в следующем запуске.',time_budget:'Закончилось время прохода. Прогресс сохранён.',parse_error:'Не удалось разобрать часть ответов. Эти фильмы остаются в очереди.',storage_error:'Часть результатов не удалось сохранить. Следующий запуск повторит попытку.',model_error:'Часть прогнозов не рассчитана. Следующий запуск продолжит очередь.',lease_expired:'Предыдущий запуск оборвался. Сохранённые прогнозы переиспользуются.',profile_changed:'Модель вкуса изменилась между запусками.',format_error_storm:'Несколько фильмов подряд получили ответы неверного формата. Проход остановлен, результаты сохранены.'}[event.reason];body=`<p>${event.stage==='running'?'Прогнозы считаются · промежуточный итог':event.stage==='blocked'?'Прогнозы ждут следующего запуска':event.stage==='partial'?(event.queueSchemaVersion>=5?'Прогнозы приостановлены':'Прогнозы сохранены, проход прерван'):'Прогнозы обновлены'}</p><p class="event-note">Добавлено: ${added}${updated?` · пересчитано: ${updated}`:''}${event.failed?` · не удалось: ${event.failed}`:''}.</p><p class="event-note">В окне просмотра ждут прогноза: ${event.hotRemaining??(event.queueSchemaVersion>=5?'нет данных':0)}${event.queueSchemaVersion>=4?` · вне окна: ${event.coldRemaining??(event.queueSchemaVersion>=5?'нет данных':0)}`:''}.</p>${event.queueSchemaVersion>=5&&event.reason?`<p class="event-note">Причина: ${escapeHTML(event.reason)}</p>`:''}${event.stopReason==='eligible_queue_empty'&&event.failed?`<p class="event-note">Фильмы с ошибками сохранены для повторной попытки.</p>`:''}${reason?`<p class="event-note">${reason}</p>`:''}`;}
- else if(event.type==='enrichment'){const added=event.added??event.created??0,updated=event.updated??event.recalculated??0,changed=added+updated,remaining=Number.isInteger(event.remaining)?event.remaining:null,previous=Number.isInteger(olderEnrichment?.remaining)&&(!event.queueSchemaVersion||event.queueSchemaVersion===olderEnrichment.queueSchemaVersion)?olderEnrichment.remaining:null,arrived=previous===null||remaining===null?null:remaining-previous+changed;body=`<p>${event.stage==='partial'||event.failed||event.pending?'Пакет прогнозов прерван':changed?'Прогнозы рассчитаны':'Очередь проверена'}</p><p class="event-note">За проход: ${added} новых${updated?` · ${updated} пересчитано`:''}${event.failed?` · ${event.failed} не удалось`:''}.</p>${remaining!==null?`<p class="event-note">После прохода ждут прогноза: ${remaining}${Number.isInteger(event.hotRemaining)?` (в окне просмотра: ${event.hotRemaining})`:""}.</p>`:''}${arrived>0?`<p class="event-note">Очередь: ${previous} + ${arrived} поступило − ${changed} готово = ${remaining}. Новые задачи появляются при проверке EPG.</p>`:''}${event.reason?`<p class="event-note">Причина: ${escapeHTML(event.reason)}</p>`:''}`;}
- // AIR-410 (ADR 0111): one compact card per hourly Discovery report (`kind:'hour'`) and the older per-chain card (any other kind). Every number is
- // read through a strict integer check and every sentence is fixed text chosen by kind and status, so nothing from the stored event reaches the
- // page as markup. A part the report could not read is `null` and is shown as «неизвестно», never as 0. No film, id or error text is shown.
- if(event.type==='discovery'&&event.kind==='hour'){
-  const int=v=>Number.isInteger(v)&&v>=0,num=v=>int(v)?String(v):'неизвестно',incomplete=event.incomplete===true||!int(event.checked)||!int(event.added);
-  const stamp=value=>{const t=Date.parse(value);return Number.isFinite(t)?new Intl.DateTimeFormat('ru',{timeZone:'Europe/Madrid',day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}).format(new Date(t)):null;};
-  const empty=event.queueEmpty===true&&!incomplete,queue=empty?'пуста':int(event.remaining)?String(event.remaining):event.queueUnreadable===true?'не удалось прочитать':'неизвестно';
+// The stored horizon of the published programme. Events written without the two fields get no line.
+function epgHorizonLine(event){
+ const from=Date.parse(event.programmeFrom),to=Date.parse(event.programmeTo);
+ if(!Number.isFinite(from)||!Number.isFinite(to)||from>to)return null;
+ const day=ms=>madridStamp(ms,{day:'numeric',month:'long'});
+ if(madridDay(from)===madridDay(to))return `Программа на ${day(to)}`;
+ return `Программа с ${madridDay(from).slice(0,7)===madridDay(to).slice(0,7)?madridStamp(from,{day:'numeric'}):day(from)} по ${day(to)}`;
+}
+function epgCard(event){
+ const films=eventInt(event.films)?`${countRu(event.films,'фильм','фильма','фильмов')} из watchlist в программе`:'Число фильмов в программе неизвестно';
+ const warning=event.warning&&typeof event.warning==='object'?event.warning.code:null;
+ const title=warning==='channel_policy_degraded'?'Программа обновлена без фильтра каналов':warning==='channel_registration_failed'?'Новые каналы не зарегистрированы':films;
+ return {title,lines:[title===films?null:films,epgHorizonLine(event),`${eventCount(event.archive)} в архиве · ${eventCount(event.future)} в ближайшие сутки`],rows:[['Всего показов',eventCount(event.broadcasts)]],extra:epgPolicyDetails(event)};
+}
+function watchlistCard(event){
+ const status=eventPresentationStatus(event),parts=watchlistParts(event),{watched,added,gone}=parts;
+ const removedHeading=(word,list)=>`${word} · ${parts.removedCut?'показано ':''}${list.length}`;
+ const total=eventInt(event.total)?`Всего в списке ${event.total}`:'Всего в списке: неизвестно';
+ const counts=watchlistCounts(parts),change=counts&&counts[0].toUpperCase()+counts.slice(1);
+ const title=status!=='success'?watchlistEventTitle(event):watchlistQuiet(event)?(event.baseline?'Исходный сохранённый список':'Состав без изменений'):change||'Обновлён watchlist';
+ const body=eventFilmList(removedHeading('Просмотрено',watched),watched.length?watched.map(f=>[eventFilmHTML(f),eventStars(Number(f.rating))]):[])+eventFilmList(`Добавлено · ${parts.addedTotal}`,added.map(f=>[eventFilmHTML(f),'']))+eventFilmList(removedHeading('Удалено',gone),gone.map(f=>[eventFilmHTML(f),'']));
+ return {title,lines:[status==='success'?total:watchlistReasonText(event),...watchlistPartialLines(parts)],body};
+}
+// AIR-410 (ADR 0111): the hourly Discovery report (`kind:'hour'`), the start of work, a failed report and the older per-chain card. Every number is read through a
+// strict integer check and every sentence is fixed text chosen by kind and status, so nothing from the stored event reaches the page as markup. A part the report
+// could not read is `null` and is shown as «неизвестно», never as 0. No film, id or error text is shown.
+const foundTitle=n=>`${pluralRu(n,'Найден','Найдено','Найдено')} ${n} ${pluralRu(n,'новый фильм','новых фильма','новых фильмов')}`;
+const checkedText=n=>`${pluralRu(n,'Разобрано','Разобрано','Разобрано')} ${countRu(n,'наблюдение','наблюдения','наблюдений')}`;
+function discoveryCard(event){
+ if(event.kind==='hour'){
+  const num=v=>eventCount(v),incomplete=event.incomplete===true||!eventInt(event.checked)||!eventInt(event.added);
+  const empty=event.queueEmpty===true&&!incomplete,queue=empty?'пуста':eventInt(event.remaining)?String(event.remaining):event.queueUnreadable===true?'не удалось прочитать':'неизвестно';
   const status=event.status,added=incomplete?null:event.added,checked=incomplete?null:event.checked;
-  const title=incomplete?'Отчёт за час неполный'
+  const state=incomplete?'Отчёт за час неполный'
    :status==='failed'?'Discovery остановлен после повторных ошибок'
    :status==='stalled'?'Discovery остановлен: восстановление просрочено, очередь не разобрана'
    :status==='waiting'?'Discovery ждёт повтора'
@@ -4042,62 +4164,82 @@ function eventHTML(event,olderEnrichment=null){const date=new Intl.DateTimeForma
    :status==='interrupted'?'Discovery прерван и сам не продолжится'
    :status==='empty'||empty?'Очередь Discovery пуста'
    :status==='idle'?'Discovery не работает: запуска не требовалось'
-   :added>0?`Найдено новых фильмов: ${added}`
    :checked>0?'Новых фильмов не найдено'
    :status==='running'?'Discovery запущен, полезного прогресса за час нет'
    :'Новых результатов за час нет';
-  const from=incomplete?null:stamp(event.from);
-  body=`<p>${title}</p><dl><div><dt>Новых фильмов</dt><dd>${num(added)}</dd></div><div><dt>Разобрано наблюдений</dt><dd>${num(checked)}</dd></div><div><dt>Осталось в очереди</dt><dd>${queue}</dd></div></dl>`
-   +(incomplete?'<p class="event-note">Данные за этот период не удалось прочитать. Найденное войдёт в следующий отчёт.</p>'
-    :`<p class="event-note">Повторно использовано: ${num(event.reused)} · отсеяно: ${num(event.screenedOut)} · запросов к TMDB: ${num(event.tmdbCalls)}.</p>${from?`<p class="event-note">Период: с ${from}.</p>`:''}${event.queueUnreadable===true&&!empty?'<p class="event-note">Остаток очереди сейчас прочитать не удалось; найденное за период посчитано.</p>':''}`);
+  const line=incomplete?'Данные за этот период не удалось прочитать. Найденное войдёт в следующий отчёт.':`${checkedText(checked)}, ${empty?'очередь пуста':eventInt(event.remaining)?`в очереди ${event.remaining}`:'остаток очереди неизвестен'}`;
+  const from=incomplete?null:eventStamp(event.from);
+  const rows=[['Новых фильмов',num(added)],['Разобрано наблюдений',num(checked)],['Осталось в очереди',queue]];
+  if(!incomplete)rows.push(['Повторно использовано',num(event.reused)],['Отсеяно',num(event.screenedOut)],['Запросов к TMDB',num(event.tmdbCalls)]);
+  if(from)rows.push(['Период с',from]);
+  // Films found are the news; a problem state of the same hour moves to the second line. «Новых фильмов не найдено» is never said beside a find.
+  const found=added>0,title=found?foundTitle(added):state,problem=found&&['failed','stalled','waiting','blocked','interrupted'].includes(status)?state:null;
+  return {title,lines:[problem,line],rows,notes:!incomplete&&event.queueUnreadable===true&&!empty?['Остаток очереди сейчас прочитать не удалось; найденное за период посчитано.']:[]};
  }
- else if(event.type==='discovery'&&event.kind==='resumed'){
-  // ADR 0239: the start of a work episode. Fixed text only; the remaining count is shown only when it is a strict non-negative integer, otherwise the row is omitted.
-  const left=Number.isInteger(event.remaining)&&event.remaining>=0?event.remaining.toLocaleString('ru'):null;
-  // A start record without `status=running` confirms no start: a neutral, truthful card.
-  body=event.status==='running'
-   ?`<p>Discovery начал поиск новых фильмов</p><p class="event-note">Появились новые задачи для обработки.</p>${left!==null?`<dl><div><dt>Осталось в очереди</dt><dd>${left}</dd></div></dl>`:''}`
-   :'<p>Событие Discovery</p><p class="event-note">Начало работы не подтверждено.</p>';
+ if(event.kind==='resumed'){
+  // ADR 0239: the start of a work episode. The remaining count is shown only when it is a strict non-negative integer. A start record without `status=running` confirms no start.
+  const left=eventInt(event.remaining)?event.remaining.toLocaleString('ru'):null;
+  return event.status==='running'
+   ?{title:'Discovery начал поиск новых фильмов',lines:['Появились новые задачи для обработки.'],rows:left!==null?[['Осталось в очереди',left]]:[]}
+   :{title:'Событие Discovery',lines:['Начало работы не подтверждено.']};
  }
- else if(event.type==='discovery'&&event.kind==='report_failed'){
-  // ADR 0118: the REPORT of an hour could not be completed. No counters and no queue facts are drawn (none were read), and Discovery is named only when the
-  // reconcile of that firing confirmed a state that needs attention; every sentence is fixed text chosen by `status`.
+ if(event.kind==='report_failed'){
+  // ADR 0118: the REPORT of an hour could not be completed. No counters and no queue facts are drawn (none were read).
   const state=event.status==='failed'?'Discovery остановлен после повторных ошибок':event.status==='stalled'?'Discovery остановлен: восстановление просрочено':event.status==='interrupted'?'Discovery прерван и сам не продолжится':event.status==='waiting'?'Discovery ждёт повтора':event.status==='blocked'?'Discovery не запустился: временный отказ':null;
-  // AIR-595: the close was refused by the EPG-priority pause (ADR 0135), the planned wait for the programme update, not a fault of the report. It names the pause and
-  // says nothing about results: deltas of the period, if any, are still in the open accumulator. It promises no resumption (a failed or stalled chain does not resume by
-  // itself); it says only when the gate lifts. An independent confirmed state and an independent queue read failure (`fault`) are still named beside it.
-  const fault=event.fault==='queue_unreadable'?'<p class="event-note">Кроме того, состояние очереди Discovery в этот час прочитать не удалось.</p>':'';
-  body=event.reason==='epg_priority'
-   ?`<p>${DISCOVERY_EPG_PAUSE_TITLE}</p><p class="event-note">Пауза снимается, когда обновление программы опубликовано и подтверждено как завершённое. Если за этот период что-то было найдено, оно войдёт в следующий отчёт.</p>${fault}${state?`<p class="event-note">${state}.</p>`:''}`
-   :`<p>Отчёт за час не удалось сформировать</p><p class="event-note">Если за этот период что-то было найдено, оно войдёт в следующий успешный отчёт.</p>${state?`<p class="event-note">${state}.</p>`:''}`;
+  // AIR-595: the close was refused by the EPG-priority pause (ADR 0135), the planned wait for the programme update, not a fault of the report.
+  const fault=event.fault==='queue_unreadable'?'Кроме того, состояние очереди Discovery в этот час прочитать не удалось.':null;
+  const paused=event.reason==='epg_priority';
+  return {title:paused?DISCOVERY_EPG_PAUSE_TITLE:'Отчёт за час не удалось сформировать',lines:[state?`${state}.`:null,paused?fault:null],notes:[paused?'Пауза снимается, когда обновление программы опубликовано и подтверждено как завершённое. Если за этот период что-то было найдено, оно войдёт в следующий отчёт.':'Если за этот период что-то было найдено, оно войдёт в следующий успешный отчёт.']};
  }
- else if(event.type==='discovery'){
-  const n=v=>Number.isInteger(v)&&v>=0?v:0,known=Number.isInteger(event.remaining)&&event.remaining>=0,empty=event.queueEmpty===true,added=n(event.added),checked=n(event.checked);
-  const title=event.kind==='empty'?'Очередь Discovery пуста'
-   :event.status==='superseded'?'Прогон Discovery прерван: вышла новая программа'
-   :event.status==='failed'?'Прогон Discovery остановлен после повторных ошибок'
-   :event.status==='stopped'?'Прогон Discovery остановлен'
-   :added?`Найдено новых фильмов: ${added}`
-   :checked?'Новых фильмов не найдено'
-   :empty?'Очередь Discovery пуста':'Новых изменений нет';
-  const queue=empty?'пуста':known?String(event.remaining):'неизвестен';
-  body=`<p>${title}</p><dl><div><dt>Новых фильмов</dt><dd>${added}</dd></div><div><dt>Разобрано наблюдений</dt><dd>${checked}</dd></div><div><dt>Осталось в очереди</dt><dd>${queue}</dd></div></dl>`
-   +(event.kind==='empty'?'<p class="event-note">Новых изменений нет.</p>':`<p class="event-note">Повторно использовано: ${n(event.reused)} · отсеяно: ${n(event.screenedOut)} · запросов к TMDB: ${n(event.tmdbCalls)}.</p>`);
- }
- // AIR-543 (ADR 0179): the weekly catalog poster report. The title is fixed text chosen by `outcome`: a deferred report is never shown as a final success.
- // Every number is a strict integer ('неизвестно' otherwise) and no film, id or error text reaches the page.
- if(event.type==='catalog_posters'){
-  const int=v=>Number.isInteger(v)&&v>=0,num=v=>int(v)?String(v):'неизвестно',failed=event.outcome==='failed',deferred=event.outcome==='deferred'||(event.outcome!=='completed'&&!failed&&event.final===false);
-  const title=failed?'Проверка постеров каталога не удалась':deferred?'Проверка постеров отложена':event.outcome==='completed'?'Постеры каталога проверены':'Отчёт о постерах каталога';
-  const retry=(()=>{const t=Date.parse(event.nextRetryAt);return Number.isFinite(t)?new Intl.DateTimeFormat('ru',{timeZone:'Europe/Madrid',day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}).format(new Date(t)):null;})();
-  body=`<p>${title}</p><dl><div><dt>Проверено</dt><dd>${num(event.checked)}</dd></div><div><dt>Постеров добавлено</dt><dd>${num(event.hydrated)}</dd></div><div><dt>Нет постера на TMDB</dt><dd>${num(event.noPoster)}</dd></div><div><dt>Повторить позже</dt><dd>${num(event.retryable)}</dd></div><div><dt>Отложено (занято)</dt><dd>${num(event.deferredBusy)}</dd></div><div><dt>Ещё в очереди</dt><dd>${num(event.pending)}</dd></div></dl>`
-   +(deferred?`<p class="event-note">Проверка не закончена, это не итог недели.${retry?` Следующая попытка не раньше ${retry}.`:''}</p>`:failed?'<p class="event-note">Автоматические попытки исчерпаны, нужно внимание владельца.</p>':'<p class="event-note">«Нет постера на TMDB» — обычный ответ, а не ошибка.</p>');
- }
- if(event.type==='canonical_producer')body=canonicalProducerEventHTML(event);
- if(event.type==='catalog_enrichment')body=catalogEnrichmentEventHTML(event);
- if(event.type==='taste_profile'){const labels={ratingScale:'Изменена шкала оценок',positiveSignals:'Изменены положительные сигналы',negativeSignals:'Изменены отрицательные сигналы',characterLogic:'Изменена логика персонажей',pace:'Изменён темп',payoffEnding:'Изменены развязка и финал',genrePreferences:'Изменены жанровые предпочтения',comedyPreferences:'Изменены предпочтения для комедий',horrorPreferences:'Изменены предпочтения для хорроров',scifiAdventurePreferences:'Изменены предпочтения для фантастики и приключений',actionPreferences:'Изменены предпочтения для боевиков',anchorFilms:'Изменены опорные фильмы',hardSkips:'Изменены жёсткие исключения',calibration:'Изменена калибровка'},known=Array.isArray(event.changedFields)?event.changedFields.filter(field=>Object.hasOwn(labels,field)):[],phrase=event.scope==='identity'&&!known.length?'Содержание модели не изменилось':known.length===1?labels[known[0]]:known.length>1?'Изменены несколько разделов модели вкуса':'',impact=event.scope==='selective'?'Влияние: выборочное':event.scope==='global'?'Влияние: глобальное':'',from=Number.isInteger(event.fromVersion)?event.fromVersion:null,to=Number.isInteger(event.toVersion)?event.toVersion:null,version=from!==null&&to!==null?`Версия ${from} → ${to}`:to!==null?`Версия ${to}`:'';body=`<p>Модель вкуса обновлена</p>${version?`<p class="event-note">${version}</p>`:''}${phrase?`<p class="event-note">${phrase}</p>`:''}${impact?`<p class="event-note">${impact}</p>`:''}`;}
- const occurred=typeof event.occurredAt==='string'&&Number.isFinite(Date.parse(event.occurredAt))&&event.occurredAt!==event.at?new Intl.DateTimeFormat('ru',{timeZone:'Europe/Madrid',day:'numeric',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'}).format(new Date(event.occurredAt)):'';
- return `<li class="activity-event" data-event-id="${escapeHTML(event.id)}"><div class="event-head"><time datetime="${escapeHTML(event.at)}">${date}</time>${eventStatusBadgeHTML(event)}</div>${body}${occurred?`<p class="event-note">Произошло: ${occurred}</p>`:''}</li>`;}
+ const known=eventInt(event.remaining),empty=event.queueEmpty===true,added=eventInt(event.added)?event.added:null,checked=eventInt(event.checked)?event.checked:null;
+ const state=event.kind==='empty'?'Очередь Discovery пуста'
+  :event.status==='superseded'?'Прогон Discovery прерван: вышла новая программа'
+  :event.status==='failed'?'Прогон Discovery остановлен после повторных ошибок'
+  :event.status==='stopped'?'Прогон Discovery остановлен'
+  :checked>0?'Новых фильмов не найдено'
+  :empty?'Очередь Discovery пуста':'Новых изменений нет';
+ const rows=[['Новых фильмов',eventCount(added)],['Разобрано наблюдений',eventCount(checked)],['Осталось в очереди',empty?'пуста':known?String(event.remaining):'неизвестен']];
+ if(event.kind!=='empty')rows.push(['Повторно использовано',eventCount(event.reused)],['Отсеяно',eventCount(event.screenedOut)],['Запросов к TMDB',eventCount(event.tmdbCalls)]);
+ const found=added>0,title=found?foundTitle(added):state,problem=found&&['superseded','failed','stopped'].includes(event.status)?state:null;
+ return {title,lines:[problem,event.kind==='empty'&&!found?'Новых изменений нет.':checked!==null?`${checkedText(checked)}, ${empty?'очередь пуста':known?`в очереди ${event.remaining}`:'остаток очереди неизвестен'}`:null],rows};
+}
+// AIR-543 (ADR 0179): the weekly catalog poster report. Fixed text chosen by `outcome`: a deferred report is never shown as a final success.
+function postersCard(event){
+ const failed=event.outcome==='failed',deferred=event.outcome==='deferred'||(event.outcome!=='completed'&&!failed&&event.final===false),hydrated=event.hydrated;
+ const retry=eventStamp(event.nextRetryAt),num=v=>eventCount(v);
+ const title=failed?'Проверка постеров каталога не удалась':deferred?'Проверка постеров отложена':event.outcome!=='completed'?'Отчёт о постерах каталога':eventInt(hydrated)&&hydrated>0?`${pluralRu(hydrated,'Добавлен','Добавлено','Добавлено')} ${countRu(hydrated,'постер','постера','постеров')}`:'Постеры каталога проверены';
+ return {title,lines:[deferred?`Проверка не закончена, это не итог недели.${retry?` Следующая попытка не раньше ${retry}.`:''}`:failed?'Автоматические попытки исчерпаны, нужно внимание владельца.':`Проверено ${num(event.checked)}`],rows:[['Проверено',num(event.checked)],['Постеров добавлено',num(hydrated)],['Нет постера на TMDB',num(event.noPoster)],['Повторить позже',num(event.retryable)],['Отложено (занято)',num(event.deferredBusy)],['Ещё в очереди',num(event.pending)]]};
+}
+function tasteCard(event){
+ const labels={ratingScale:'Изменена шкала оценок',positiveSignals:'Изменены положительные сигналы',negativeSignals:'Изменены отрицательные сигналы',characterLogic:'Изменена логика персонажей',pace:'Изменён темп',payoffEnding:'Изменены развязка и финал',genrePreferences:'Изменены жанровые предпочтения',comedyPreferences:'Изменены предпочтения для комедий',horrorPreferences:'Изменены предпочтения для хорроров',scifiAdventurePreferences:'Изменены предпочтения для фантастики и приключений',actionPreferences:'Изменены предпочтения для боевиков',anchorFilms:'Изменены опорные фильмы',hardSkips:'Изменены жёсткие исключения',calibration:'Изменена калибровка'};
+ const known=Array.isArray(event.changedFields)?event.changedFields.filter(field=>Object.hasOwn(labels,field)):[],phrase=event.scope==='identity'&&!known.length?'Содержание модели не изменилось':known.length===1?labels[known[0]]:known.length>1?'Изменены несколько разделов модели вкуса':'';
+ const from=Number.isInteger(event.fromVersion)?event.fromVersion:null,to=Number.isInteger(event.toVersion)?event.toVersion:null,version=from!==null&&to!==null?`Версия ${from} → ${to}`:to!==null?`Версия ${to}`:'';
+ return {title:phrase||'Модель вкуса обновлена',lines:[version],notes:event.scope==='selective'?['Влияние: выборочное']:event.scope==='global'?['Влияние: глобальное']:[]};
+}
+function markCard(event){
+ if(event.type==='anticipated'||event.type==='unanticipated')return {title:`${event.type==='anticipated'?'Буду ждать':'Больше не жду'} ${eventFilmHTML(event.film,event.filmId)}`};
+ return {title:`${event.type==='started'?'Начал смотреть':'Снял отметку «Начал»:'} ${eventFilmHTML(event.film,event.film?.filmId)}`};
+}
+const EVENT_ICONS={
+ play:'<path d="M7 5l12 7-12 7z"/>',bell:'<path d="M6 16V11a6 6 0 0112 0v5l2 2H4zM10 21h4"/>',bookmark:'<path d="M6 4h12v16l-6-4-6 4z"/>',tv:'<path d="M4 7h16v12H4zM8 3l4 4 4-4"/>',search:'<circle cx="11" cy="11" r="6.5"/><path d="M16 16l5 5"/>',spark:'<path d="M12 3l2 6.5 6.5 2.5-6.5 2.5L12 21l-2-6.5L3.5 12 10 9.5z"/>',sliders:'<path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/>',star:'<path d="M12 3.5l2.6 5.4 5.9.8-4.3 4.1 1 5.9L12 17l-5.2 2.7 1-5.9-4.3-4.1 5.9-.8z"/>',layers:'<path d="M12 3l9 5-9 5-9-5zM3 12.5l9 5 9-5M3 17l9 5 9-5"/>',info:'<circle cx="12" cy="12" r="8.5"/><path d="M12 11v5M12 8v.01"/>',image:'<path d="M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4"/>'};
+const EVENT_KINDS={
+ started:['Просмотр','play','#dcf68c',markCard],unstarted:['Просмотр','play','#dcf68c',markCard],
+ anticipated:['Подписка','bell','#f2c879',markCard],unanticipated:['Подписка','bell','#f2c879',markCard],
+ watchlist:['Watchlist','bookmark','#abc7e0',watchlistCard],epg:['Программа','tv','#c3b4ee',epgCard],
+ discovery:['Находки','search','#8fd8c4',discoveryCard],ratings:['Оценки','star','#f2d06b',ratingsCard],
+ enrichment:['Прогнозы','spark','#f0a9c8',predictionCard],taste_profile:['Модель вкуса','sliders','#d9b99b',tasteCard],
+ catalog_posters:['Постеры','image','#e8a98c',postersCard],canonical_producer:['Каталог','layers','#b9c7a8',canonicalProducerCard],
+ catalog_enrichment:['Метаданные','info','#a9cfd6',catalogEnrichmentCard]};
+function eventDetailsHTML({rows=[],notes=[],extra=''}){
+ const table=rows.length?`<dl>${rows.map(([label,value])=>`<div><dt>${label}</dt><dd>${value}</dd></div>`).join('')}</dl>`:'',text=notes.filter(Boolean).map(note=>`<p class="event-note">${note}</p>`).join('');
+ return table||text||extra?`<details class="event-details"><summary>Подробности</summary>${table}${text}${extra}</details>`:'';
+}
+function eventHTML(event,olderEnrichment=null){
+ const [kind,icon,color,build]=EVENT_KINDS[event.type]||['Событие','info','#a2ada2',()=>({title:'Событие'})];
+ const card=build(event,olderEnrichment),at=Date.parse(event.at),year=madridDay(at).slice(0,4)===madridDay(Date.now()).slice(0,4)?{}:{year:'numeric'};
+ const date=`${madridStamp(at,{day:'numeric',month:'short',...year}).replace(/\./g,'').replace(/ г$/,'')} · ${madridStamp(at,{hour:'2-digit',minute:'2-digit'})}`;
+ const status=eventPresentationStatus(event),lines=(card.lines||[]).filter(Boolean).map(line=>`<p class="event-line">${line}</p>`).join('');
+ return `<li class="activity-event${status&&status!=='success'?` event-card-${status}`:''}" data-event-id="${escapeHTML(event.id)}"><span class="event-icon" style="--c:${color}"><svg aria-hidden="true" viewBox="0 0 24 24">${EVENT_ICONS[icon]}</svg></span><div class="event-main"><div class="event-head"><span class="event-kind" style="color:${color}">${kind}</span><time datetime="${escapeHTML(event.at)}">${date}</time>${eventStatusBadgeHTML(event)}</div><p class="event-title">${card.title}</p>${lines}${card.body||''}${eventDetailsHTML(card)}</div></li>`;}
 function rememberActivityAnchor(scroll){
  if(!scroll||scroll.scrollTop<=0||typeof scroll.querySelectorAll!=='function')return null;
  const item=[...scroll.querySelectorAll('[data-event-id]')].find(node=>node.offsetTop+node.offsetHeight>scroll.scrollTop);
@@ -4150,8 +4292,8 @@ function eventToastDetail(event){
   case 'watchlist':{
    const status=eventPresentationStatus(event);
    if(status!=='success')return watchlistReasonText(event);
-   const diff=watchlistFilms(event),a=diff.added?diff.added.length:0,r=diff.removed?diff.removed.length:0;
-   if(a||r)return [a?`добавлено ${a}`:'',r?`удалено ${r}`:''].filter(Boolean).join(', ');
+   const counts=watchlistCounts(watchlistParts(event));
+   if(counts)return counts;
    return watchlistQuiet(event)?(event.baseline?'исходный список':'состав без изменений'):'';
   }
   case 'epg':return int(event.films)?`фильмов с показами: ${event.films}`:'';
@@ -4174,7 +4316,7 @@ function eventToastDetail(event){
    const queue=empty?'':left?`в очереди ${num(left)}`:event.queueUnreadable===true?'остаток очереди не прочитан':event.status==='interrupted'&&!int(event.remaining)?'остаток неизвестен':'';
    return [head,counters,queue].filter(Boolean).join(' · ');
   }
-  case 'ratings':{const d=event.diary&&typeof event.diary==='object'?event.diary:null;return d&&int(d.written)?`новых фактов: ${d.written}`:'';}
+  case 'ratings':{const d=event.diary&&typeof event.diary==='object'?event.diary:null,n=ratingsUnmatched(event);return [d&&int(d.written)?`новых фактов: ${d.written}`:'',n?`не сопоставлено: ${n}`:''].filter(Boolean).join(', ');}
   case 'catalog_enrichment':{
    const counts=event.counts&&typeof event.counts==='object'&&!Array.isArray(event.counts)?event.counts:{};
    if(event.report==='transition'||event.report==='final'||event.report==='progress'){
@@ -4185,16 +4327,17 @@ function eventToastDetail(event){
      const head=event.transition==='sql_warning'?'неудачные SQL-операции':event.transition==='enrichment_error'?'ошибка обогащения':'';
      return [head,sql,err].filter(Boolean).join(', ');
     }
+    const stuckText=enrichmentStuck(event)?`не записано после повторов: ${enrichmentStuck(event)}`:'';
     if(event.report==='progress'){
      const known=['units','filmSteps','errors','failedStatements'].every(key=>int(counts[key]));
      const head=!known?'прогресс за час не подтверждён':'прогресс за час';
      const person=personProgress(event.person);
      const personText=person?`Персоны: обработано ${person.committed} (имён ${person.namesWritten}, портретов ${person.portraitsWritten})${person.failed>0?`, ошибок Персон: ${person.failed}`:''}${person.deferred>0?`, отложено: ${person.deferred}`:''}`:'';
-     return [head,int(counts.units)?`единиц: ${counts.units}`:'',sql,err,personText].filter(Boolean).join(', ');
+     return [head,int(counts.units)?`единиц: ${counts.units}`:'',sql,err,personText,stuckText].filter(Boolean).join(', ');
     }
     const known=['units','filmSteps','errors','failedStatements'].every(key=>int(counts[key]));
     const head=event.stop==='stopped'||event.stop==='paused'||event.stop==='not_active'?'остановлено':!known?'итог не подтверждён':'итог работы';
-    return [head,int(counts.units)?`единиц: ${counts.units}`:'',sql,err].filter(Boolean).join(', ');
+    return [head,int(counts.units)?`единиц: ${counts.units}`:'',sql,err,stuckText].filter(Boolean).join(', ');
    }
    const stops={handover:'обработан пакет',idle:'работы нет',parked:'остальное отложено',yield:'уступило публикации программы',paused:'приостановлено',error_backoff:'остановлено из-за ошибок',error:'запуск завершился ошибкой',not_active:'управление неактивно'};
    return [stops[event.stop]||'',int(counts.units)?`единиц: ${counts.units}`:'',int(counts.errors)&&counts.errors>0?`ошибок: ${counts.errors}`:''].filter(Boolean).join(', ');

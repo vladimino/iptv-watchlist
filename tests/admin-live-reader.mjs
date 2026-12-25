@@ -1,6 +1,6 @@
 // AIR-1023 / ADR 0273: the Admin live read model. This test scopes its own copy of the module (under another name, so a mutated copy can be tested) into the BUILT Worker bundle with the preamble of
-// build.mjs, and runs it over the real migration chain. Parity is measured against TODAY's projection of the same data: the programme
-// document of the published run, the D1 dictionaries of the current Admin snapshot and `adminProjection`, counted by the same queue library. Every difference is listed below. Offline only.
+// build.mjs, and runs it over the real migration chain. Parity is measured against the recorded output of the retired Admin snapshot
+// projection of the same data, counted by the same queue library. Every difference is listed below. Offline only.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -21,7 +21,8 @@ const scope = scopedImports(process.env.ADMIN_LIVE_READER_FILE || 'src/admin-liv
   'const {typedClaimVerdict}=CanonicalCatalogReader;',
   'const {displayTitles}=CanonicalReadModel;',
   'const {parseTypedFilmId}=FilmAggregateResolver;',
-  'const {externalIdProjectionBatch}=PersonKeys;',
+  'const {externalIdProjectionBatch,nativeKeyOf}=PersonKeys;',
+  'const {PersonSearchIndex,readyVerdict,READY_SQL,NO_SUCH_SCHEMA}=PersonSearchIndexAccess;',
   'const {openPersonGate}=CanonicalPersonReader;',
   'const {canonicalCreditName,dictionaryNameStatus}=CanonicalPersonReadModel;',
   'const {declaredLanguage}=LocalizationResolution;',
@@ -29,10 +30,10 @@ const scope = scopedImports(process.env.ADMIN_LIVE_READER_FILE || 'src/admin-liv
   'const {loadSnapshotReviews,ownerText}=OwnerReview;',
 ].join('\n'));
 const script = built.replace(/^export default /m, 'globalThis.__default=').replace(/^export\s*\{[^}]*\};?/gm, '').replace(/^export\s+/gm, '')
-  + '\n' + scope + '\nglobalThis.__t={parseFilm,AdminLiveReader:AdminLiveReaderUnderTest,AdminQuery,adminProjection,adminProgrammePeople,CanonicalCatalogReader,FilmPersonAuthority};';
+  + '\n' + scope + '\nglobalThis.__t={parseFilm,AdminLiveReader:AdminLiveReaderUnderTest,AdminQuery,CanonicalCatalogReader,FilmPersonAuthority};';
 const context = vm.createContext({console, crypto: webcrypto, TextEncoder, TextDecoder, URL, URLSearchParams, Response, Request, Headers, fetch: async () => { throw new Error('no network'); }, setTimeout, clearTimeout, AbortController, AbortSignal, atob, btoa, structuredClone, performance});
 vm.runInContext(script, context, {filename: path.join(os.tmpdir(), 'admin-live-bundle.js')});
-const {parseFilm, AdminLiveReader: Live, AdminQuery, adminProjection, adminProgrammePeople, CanonicalCatalogReader, FilmPersonAuthority} = context.__t;
+const {parseFilm, AdminLiveReader: Live, AdminQuery, CanonicalCatalogReader, FilmPersonAuthority} = context.__t;
 const plain = value => JSON.parse(JSON.stringify(value));
 const rejects = (promise, code) => assert.rejects(promise, error => error.code === code || assert.fail(String(error.code || error.stack)));
 
@@ -184,12 +185,9 @@ assert.deepEqual(missing.items.map(item => [item.state, item.to]), [['not_found'
 
 assert.deepEqual(record('bare').localizationConflicts, [], 'a stored conflict of automatic sources does not enter');
 
-// ---- TODAY'S projection of the same data ----
-const gate = await CanonicalCatalogReader.catalogReaderGate(env);
-const titles = plain(await CanonicalCatalogReader.catalogTitlesFromD1(env, body.films, gate));
-const names = plain(await CanonicalCatalogReader.catalogPeopleFromD1(env, plain(adminProgrammePeople(body)), gate));
-assert.equal(names[H.slice(7)], undefined, 'AIR-980: a dictionary-era row is no name in today\'s dictionary either');
-const today = plain(adminProjection(body, titles, names, AT, {films: {...reviews.films, tmdb_5: ownerEntry('Пять'), held: ownerEntry('Решено')}, people: reviews.people}));
+// ---- the retired Admin snapshot's projection of the same data ----
+// Recorded from `adminProjection` on this world before AIR-1032 removed the snapshot loader; the differences below stay asserted against it.
+const today = JSON.parse(fs.readFileSync('tests/fixtures/admin-live-reader-snapshot-projection.json', 'utf8'));
 
 const members = (records, queue, key, unit) => records.filter(item => AdminQuery[unit === 'film' ? 'filmQueueCounts' : 'personQueueCounts']([item])[queue] === 1).map(key).sort();
 const FILM_QUEUES = ['localization-missing', 'localization-provisional', 'localization-conflict', 'identity-unresolved', 'identity-ambiguous', 'identity-rejected', 'metadata-missing', 'metadata-stale', 'metadata-failed', 'external-id-conflict'];
@@ -277,6 +275,20 @@ exec(file, `INSERT INTO person (id,role_id,contract_version,updated_at) VALUES (
 const moved = plain([...(await Live.readAdminLiveNameFacts(env, [B, 'person:actor/retired', 'person:actor/absent'])).items]);
 assert.deepEqual(moved.map(([, item]) => [item.state, item.to]), [['found', undefined], ['redirected', B], ['not_found', undefined]], 'a merge between two reads is typed');
 assert.equal(access.stats.written, 0, 'every read above wrote nothing');
+
+// ---- AsFNr3Zs: an old owner-review name never overrides the name saved on the Person card ----
+exec(file, `UPDATE owner_review_entry SET payload_json=${q(JSON.stringify({...reviews.people[A], ...ownerEntry('Старая Запись')}))} WHERE kind='person' AND source_key=${q(A)};`);
+const [carded] = plain(await Live.readAdminLivePeople(env, [A])).items;
+assert.equal(carded.preferred, 'Анна Владельца');
+assert.deepEqual([carded.name.value, carded.name.tier, carded.localization.value], ['Анна Владельца', 'owner', 'Анна Владельца']);
+assert.ok(carded.aliases.some(alias => (alias.value ?? alias) === 'Anna Review Alias'), 'the stored review variants stay searchable');
+// The programme route overlays the stored reviews first and paints the canonical cast after, so the card name is what GET /api/programme answers.
+const route = {films: [{id: 'heat', actors: [{id: A.slice(7), name: 'Программное Имя'}], directors: []}]};
+context.__data = route;context.__env = env;
+context.__store = {contractVersion: 1, people: {['person:' + A.slice(7)]: ownerEntry('Старая Запись')}};
+await vm.runInContext('(async()=>{overlaySurfacePeople(__data,__store);await applyEmbeddedCast(__env,__data);})()', context);
+assert.equal(route.films[0].actors.find(person => person.id === A.slice(7)).name, 'Анна Владельца');
+exec(file, `UPDATE owner_review_entry SET payload_json=${q(JSON.stringify(reviews.people[A]))} WHERE kind='person' AND source_key=${q(A)};`);
 
 // ---- unreadable and held facts are typed, never zero ----
 exec(file, 'ALTER TABLE catalog_enrichment_state RENAME TO catalog_enrichment_state_x;');

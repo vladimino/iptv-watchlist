@@ -128,6 +128,19 @@ const w = world();
 assert.equal((await post(w, {extra: {Origin: 'https://evil.example'}})).status, 403);
 assert.equal((await post(w, {extra: {'X-IPTV-Admin-Action': 'x'}})).status, 403);
 assert.equal((await get(w, {Origin: 'https://evil.example'})).status, 403);
+// The upload gate (AIR-1081 moved it here): type, length, size, and one upload at a time.
+assert.deepEqual(await post(w, {extra: {'Content-Type': 'application/zip'}}), {status: 415, body: {error: 'unsupported_media_type'}});
+assert.deepEqual(await post(w, {extra: {'Content-Length': ''}}), {status: 411, body: {error: 'length_required'}});
+assert.deepEqual(await post(w, {extra: {'Content-Length': String(11 * 1024 * 1024)}}), {status: 413, body: {error: 'archive_too_large'}});
+{
+  let held;
+  const body = new ReadableStream({start(controller) {held = controller;}});
+  const first = worker.fetch(new Request(URL_, {method: 'POST', headers: {...headers, 'Content-Type': 'multipart/form-data; boundary=x', 'Content-Length': '10'}, body, duplex: 'half'}), {...w.env, BUCKET: {get: async () => null, put: async () => null}}, {waitUntil() {}});
+  await new Promise(resolve => setTimeout(resolve, 50));
+  assert.deepEqual(await post(w), {status: 429, body: {error: 'preview_busy'}});
+  held.close();
+  assert.equal((await first).status, 400, 'the held upload ends as an invalid form and frees the slot');
+}
 assert.deepEqual((await get(w)).body, {enabled: true, lastImportedAt: '2026-11-08T13:55:00.000Z', job: null});
 assert.deepEqual((await post(w, {name: 'export.zip'})).body, {error: 'export_time_missing', detail: null});
 assert.equal((await post(w, {name: 'letterboxd-demo-user-2026-11-01-10-30-utc.zip'})).body.error, 'archive_older');
@@ -291,6 +304,26 @@ const films = w => w.rows('SELECT COUNT(*) AS n FROM film')[0].n;
   assert.equal(films(w), before + 3, 'a repeat mints no second Film');
   assert.ok(!calls.some(url => /Ab1|Ab2|Tv1/.test(url)), 'an admitted film is not checked again');
   assert.equal(count(w, 'personal_viewing'), 3);
+}
+
+// ---- the page's own TMDB link is trusted (ADR 0277 Amendment 1); a refusal logs its specific reason ----
+{
+  const w = world(0);
+  add('Sp1', '700201'); add('Sp2', '800201', {type: 'tv'}); add('Sp3', '700203');
+  documents.set('movie/700201', JSON.stringify({id: 700201, title: 'Film Sp1: The Subtitle', original_title: 'Another spelling', release_date: '1983-05-01'}));
+  documents.set('tv/800201', JSON.stringify({id: 800201, name: 'Another Name', original_name: 'Another Name', first_air_date: '1990-05-01'}));
+  documents.set('movie/700203', JSON.stringify({id: 9, title: 'Film Sp3', release_date: '2000-05-01'}));
+  const logged = [], log = console.log;
+  console.log = line => {logged.push(String(line));};
+  try {
+    assert.equal((await start(w, small([['Sp1', 4], ['Sp2', 3], ['Sp3', 2]]))).status, 202);
+    await runToEnd(w);
+  } finally {console.log = log;}
+  const done = await summaryOf(w);
+  assert.deepEqual(done.newFilms, {total: 3, done: 3, added: 2}, JSON.stringify(done));
+  assert.deepEqual(done.unrecognised.map(row => [row.name, row.reason]), [['Film Sp3', 'identity_unproven']]);
+  const refusal = logged.filter(line => line.includes('"outcome":"refused"')).map(line => JSON.parse(line));
+  assert.deepEqual(refusal.map(row => [row.code, row.reason, row.tmdb]), [['Sp3', 'detail_id_mismatch', '700203']]);
 }
 
 // ---- a challenge pauses the job, the tick resumes it by itself; closing the flag stops the next step ----

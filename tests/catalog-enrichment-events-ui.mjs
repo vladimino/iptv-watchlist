@@ -16,34 +16,39 @@ const html = event => run(`eventHTML(${JSON.stringify(event)})`);
 
 {
   const out = html(make());
-  assert.match(out, /Обогащение метаданных: обработан пакет/);
+  assert.match(out, /<p class="event-title">Обработано 7 единиц<\/p>/);
+  assert.match(out, />Метаданные<\/span>/);
   assert.match(out, /<dt>Обработано единиц<\/dt><dd>7<\/dd>/);
-  assert.match(out, /не означает, что вся очередь обработана/, 'a handover is not the end of the queue');
+  assert.match(out, /пакет обработан, работа продолжится следующим запуском/, 'a handover is not the end of the queue');
   assert.match(out, /tmdb: запросов 4/);
   assert.match(out, /Успех/);
-  assert.ok(out.includes('<p>'), 'a body, not a date-only card');
+  assert.ok(out.includes('<p class="event-title">'), 'a body, not a date-only card');
 }
 {
   const out = html(make({stop: 'idle', counts: {units: 0, errors: 0, failedStatements: 0}}));
-  assert.match(out, /работы нет/);
+  assert.match(out, /Работы нет/);
   assert.match(out, /<dt>Обработано единиц<\/dt><dd>0<\/dd>/);
   assert.match(out, /Успех/);
 }
 {
   const out = html(make({counts: {units: 7, errors: 0, failedStatements: 319}}));
-  assert.match(out, /Неудачных SQL-операций: 319\. Это не число фильмов с ошибкой; ошибок обогащения нет/);
+  assert.match(out, /<p class="event-line">319 операций записи не прошли<\/p>/);
   assert.match(out, /<dt>Ошибки<\/dt><dd>0<\/dd>/, 'failedStatements never become failed films');
   assert.match(out, /Предупреждение/);
 }
 {
   const out = html(make({counts: {units: 5, failedStatements: 4}}));
-  assert.doesNotMatch(out, /ошибок обогащения нет/, 'absence is asserted only for a confirmed zero');
-  assert.match(out, /число ошибок обогащения неизвестно/);
+  assert.match(out, /4 операции записи не прошли/);
+  assert.match(out, /<dt>Ошибки<\/dt><dd>неизвестно<\/dd>/);
   assert.match(out, /Предупреждение/);
   assert.match(html(make({counts: {}})), /^(?:(?!Успех)[\s\S])*$/, 'empty counts: no success');
-  assert.match(html(make({outcome: 'stopped', stop: 'error', counts: {units: 1}})), /Ошибка[\s\S]*запуск завершился ошибкой/);
-  assert.match(html(make({outcome: 'stopped', stop: 'not_active', counts: {}})), /Предупреждение[\s\S]*управление неактивно/);
-  assert.match(html(make()), /Обработок фильма в запуске[\s\S]*не обязательно разные фильмы/);
+  assert.match(html(make({outcome: 'stopped', stop: 'error', counts: {units: 1}})), /Ошибка[\s\S]*Запуск завершился ошибкой/);
+  assert.match(html(make({outcome: 'stopped', stop: 'not_active', counts: {}})), /Предупреждение[\s\S]*Управление неактивно/);
+  assert.match(html(make()), /не обязательно разные фильмы/);
+  assert.match(html(make()), /Передача следующему запуску не означает, что вся очередь обработана/);
+  assert.doesNotMatch(html(make({stop: 'idle'})), /вся очередь обработана|не число фильмов с ошибкой/);
+  assert.match(html(make({counts: {units: 7, errors: 0, failedStatements: 319}})), /не число фильмов с ошибкой/);
+  assert.match(html(make()), /<dt>Обработок фильма в запуске<\/dt><dd>1<\/dd>/);
 }
 {
   const out = html(make({counts: {units: 5}}));
@@ -52,17 +57,65 @@ const html = event => run(`eventHTML(${JSON.stringify(event)})`);
 }
 {
   const out = html(make({outcome: 'stopped', stop: 'error_backoff', counts: {units: 2, errors: 3}}));
-  assert.match(out, /остановлено из-за ошибок/);
+  assert.match(out, /Остановлено из-за ошибок/);
   assert.match(out, /Ошибка/);
-  assert.match(html(make({outcome: 'stopped', stop: 'yield'})), /уступило публикации программы/);
-  assert.match(html(make({outcome: 'stopped', stop: 'paused'})), /приостановлено/);
+  assert.match(html(make({outcome: 'stopped', stop: 'yield'})), /Уступило публикации программы/);
+  assert.match(html(make({outcome: 'stopped', stop: 'paused'})), /приостановлено/i);
 }
 {
   const out = html(make({counts: null, stop: null}));
   assert.doesNotMatch(out, /Успех/, 'a damaged known type is not a success');
-  assert.match(out, /<p>Обогащение метаданных/);
+  assert.match(out, /<p class="event-title">Отчёт запуска<\/p>/);
 }
-assert.equal(run(`eventMatchesType({type:'catalog_enrichment'},'canonical_producer')`), true);
+{
+  const counts={units:2,filmSteps:1,errors:0,failedStatements:0};
+  const hour=html({id:'h',type:'catalog_enrichment',report:'progress',at:'2026-11-29T21:00:00.000Z',from:'2026-11-29T18:00:00.000Z',until:'2026-11-29T19:00:00.000Z',counts});
+  assert.match(hour,/<p class="event-line">За час, 19:00–20:00<\/p>/);assert.match(hour,/не число разных фильмов и не итог эпизода/);
+  assert.match(hour,/дельта завершённого часа UTC, а не накопленный итог эпизода/);
+  assert.match(html({id:'q',type:'catalog_enrichment',report:'progress',at:'2026-11-29T21:00:00.000Z',counts:{...counts,failedStatements:3}}),/не число фильмов с ошибкой/);
+  assert.match(html({id:'k',type:'catalog_enrichment',report:'progress',at:'2026-11-29T21:00:00.000Z',hour:'20261129t18',counts}),/За час, 19:00–20:00/);
+  const final=html({id:'f',type:'catalog_enrichment',report:'final',at:'2026-11-29T21:00:00.000Z',counts});
+  assert.match(final,/<p class="event-line">Итог работы<\/p>/);assert.doesNotMatch(final,/За час/);
+  const first=html({id:'t',type:'catalog_enrichment',report:'transition',transition:'sql_warning',at:'2026-11-29T21:00:00.000Z',counts});
+  assert.match(first,/<p class="event-line">Первое наблюдение<\/p>/);assert.match(first,/а не итог эпизода/);
+  assert.match(html({id:'p',type:'catalog_enrichment',report:'progress',at:'2026-11-29T21:00:00.000Z',counts,person:{attempted:1,committed:1,namesWritten:1,portraitsWritten:0,failed:0,deferred:0}}),/не число изменённых Персон/);
+}
+{
+  // each caveat appears exactly once
+  const counts={units:2,filmSteps:1,errors:0,failedStatements:3};
+  const once=(out,text)=>assert.equal(out.split(text).length-1,1,text);
+  const hour=html({id:'o1',type:'catalog_enrichment',report:'progress',at:'2026-11-29T21:00:00.000Z',counts});
+  once(hour,'не число фильмов с ошибкой');once(hour,'Счётчики — дельта');
+  const card=html(make({counts}));
+  once(card,'не число фильмов с ошибкой');once(card,'вся очередь обработана');
+}
+{
+  // Owner rule 25 Dec 2026: error when a failing period wrote nothing, warning for items stuck after several retries, else success.
+  const badge=(report,counts,person,stuck)=>run(`eventPresentationStatus(${JSON.stringify({type:'catalog_enrichment',report,counts,person,stuck})})`);
+  const busy={units:5,filmSteps:3,errors:2,failedStatements:11},idle={...busy,units:0};
+  for(const report of ['progress','final']){
+    assert.equal(badge(report,busy),'success',report);
+    assert.equal(badge(report,idle),'error',report);
+    assert.equal(badge(report,idle,{committed:4}),'success',report);
+    assert.equal(badge(report,busy,undefined,0),'success',report);
+    assert.equal(badge(report,busy,undefined,2),'warning',report);
+    assert.equal(badge(report,idle,undefined,2),'error',report);
+    assert.equal(badge(report,{units:0,filmSteps:0,errors:0,failedStatements:0},undefined,1),'error',report);
+    assert.equal(badge(report,idle,{committed:4},2),'warning',report);
+    assert.equal(badge(report,{...busy,filmSteps:null}),null,report);
+  }
+  const quiet=html({id:'r1',type:'catalog_enrichment',report:'progress',at:'2026-11-29T21:00:00.000Z',counts:busy});
+  assert.doesNotMatch(quiet,/<p class="event-line">11 операций записи не прошли/);
+  assert.match(quiet,/Неудачных SQL-операций/);
+  assert.match(html({id:'r2',type:'catalog_enrichment',report:'progress',at:'2026-11-29T21:00:00.000Z',counts:idle}),/<p class="event-line">11 операций записи не прошли/);
+  const stuck={id:'r3',type:'catalog_enrichment',report:'progress',at:'2026-11-29T21:00:00.000Z',counts:busy,stuck:2};
+  assert.match(html(stuck),/<p class="event-line">2 объекта не записаны после нескольких попыток/);
+  assert.match(html(stuck),/<dt>Не записано после 3 попыток<\/dt><dd>2<\/dd>/);
+  assert.match(run(`eventToastDetail(${JSON.stringify(stuck)})`),/не записано после повторов: 2/);
+  assert.doesNotMatch(html({...stuck,stuck:0}),/после нескольких попыток|после 3 попыток/);
+}
+assert.equal(run(`eventMatchesType({type:'catalog_enrichment'},'catalog_enrichment')`), true);
+assert.equal(run(`eventMatchesType({type:'catalog_enrichment'},'canonical_producer')`), false);
 assert.equal(run(`eventMatchesType({type:'canonical_producer'},'canonical_producer')`), true);
 assert.equal(run(`eventMatchesType({type:'catalog_posters'},'canonical_producer')`), false);
 assert.equal(run(`eventMatchesResult({type:'catalog_enrichment',outcome:'stopped',stop:'yield',counts:{}},'interrupted')`), true);
@@ -86,34 +139,30 @@ const episode = over => ({type: 'catalog_enrichment', at: '2026-11-29T21:35:00.0
   assert.match(warning, /Предупреждение/);
   assert.match(warning, /<dt>Обработано единиц<\/dt><dd>25<\/dd>/);
   assert.match(warning, /<dt>Обработок фильма<\/dt><dd>2<\/dd>/);
-  assert.match(warning, /Неудачных SQL-операций: 352/);
-  assert.match(warning, /первое наблюдение/);
+  assert.match(warning, /352 операции записи не прошли/);
   assert.doesNotMatch(warning, /восстановлен/i);
   assert.doesNotMatch(warning, /<dd>неизвестно<\/dd>/, 'a first-observation tick with stored counters is not unknown');
   assert.match(error, /data-event-id="ceep-10-enrichment_error-1"/);
   assert.match(error, /Ошибка/);
   assert.match(error, /<dt>Ошибки<\/dt><dd>1<\/dd>/);
   assert.doesNotMatch(error, /Наблюдались ошибки обогащения/, 'known tick errors are the row, not a partial-note aside');
-  assert.match(storedUnknown, /Наблюдались ошибки обогащения: 1/);
+  assert.match(storedUnknown, /<dt>Наблюдались ошибки обогащения \(неполный шаг\)<\/dt><dd>1<\/dd>/);
   assert.match(storedUnknown, /<dt>Ошибки<\/dt><dd>неизвестно<\/dd>/, 'a stored payload that still has null counts stays honest unknown');
-  assert.match(partial, /Неудачных SQL-операций: неизвестно/);
-  assert.match(partial, /Наблюдались неудачные SQL-операции: 4/);
+  assert.match(partial, /<dt>Неудачных SQL-операций<\/dt><dd>неизвестно<\/dd>/);
+  assert.match(partial, /<dt>Наблюдались неудачные SQL-операции \(неполный шаг\)<\/dt><dd>4<\/dd>/);
   assert.match(partial, /<dt>Ошибки<\/dt><dd>неизвестно<\/dd>/);
   assert.doesNotMatch(partial, /<dt>Ошибки<\/dt><dd>0<\/dd>/);
   assert.doesNotMatch(partial, /event-status-/);
-  assert.match(partial, /не сообщает, опубликовано ли отдельное событие/);
   assert.doesNotMatch(partial, /уже записан/);
   assert.match(complete, /<dt>Обработок фильма<\/dt><dd>30<\/dd>/);
-  assert.match(complete, /не число разных фильмов/);
-  assert.match(complete, /Предупреждение/);
-  assert.match(complete, /Неудачных SQL-операций: 352/);
-  assert.match(complete, /ошибок обогащения нет/);
-  assert.match(complete, /не сообщает, опубликовано ли отдельное событие/);
-  assert.match(html(episode({id: 'ceep-15-final', report: 'final', counts: {units: 1, filmSteps: 1, errors: 0, failedStatements: 0}})), /Неудачных SQL-операций: 0\. Это подтверждённый ноль/);
+    assert.match(complete, /Успех/);
+  assert.match(complete, /<dt>Неудачных SQL-операций<\/dt><dd>352<\/dd>/);
+  assert.match(complete, /<dt>Ошибки<\/dt><dd>0<\/dd>/);
+  assert.match(html(episode({id: 'ceep-15-final', report: 'final', counts: {units: 1, filmSteps: 1, errors: 0, failedStatements: 0}})), /<dt>Неудачных SQL-операций<\/dt><dd>0<\/dd>/);
   assert.doesNotMatch(complete, /Обработок фильма в запуске/);
-  assert.match(unknown, /итог не подтверждён/);
+  assert.match(unknown, /Итог не подтверждён/);
   assert.doesNotMatch(unknown, /Успех|Предупреждение/);
-  assert.match(stopped, /Обогащение метаданных: остановлено/);
+  assert.match(stopped, /Обогащение остановлено/);
   assert.match(stopped, /<code>stopped<\/code>/);
   assert.match(stopped, /Успех/);
   const ids = [legacy, warning, error, partial, complete, unknown, stopped].map(card => card.match(/data-event-id="([^"]+)"/)[1]);
@@ -132,8 +181,7 @@ assert.equal(run(`eventToastDetail(${JSON.stringify(make())})`), 'обработ
 {
   const progress = episode({id: 'ceep-10-hour-20261129t21', report: 'progress', hour: '20261129t21', counts: {units: 12, filmSteps: 4, errors: 0, failedStatements: 0}});
   const htmlProgress = html(progress);
-  assert.match(htmlProgress, /Обогащение метаданных: прогресс за час/);
-  assert.match(htmlProgress, /дельта завершённого часа UTC/);
+  assert.match(htmlProgress, /<p class="event-title">Обработано 12 единиц<\/p>/);
   assert.match(htmlProgress, /<dt>Обработано единиц<\/dt><dd>12<\/dd>/);
   assert.doesNotMatch(htmlProgress, /итог работы/);
   assert.equal(run(`eventPresentationStatus(${JSON.stringify(progress)})`), 'success');
@@ -160,7 +208,7 @@ assert.equal(run(`eventToastDetail(${JSON.stringify(make())})`), 'обработ
   live.fetch = async () => ({ok: true, json: async () => pages.shift()});
   vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+app.replace(/init\(\);\s*$/, ''), live);
   const legacy = {id: 'ce-legacy', type: 'catalog_enrichment', at: '2026-11-29T21:46:00.000Z', outcome: 'finished', stop: 'handover', counts: {films: 1, units: 7, errors: 0, failedStatements: 0}};
-  const final = {id: 'ceep-10-final', type: 'catalog_enrichment', at: '2026-11-29T21:40:00.000Z', report: 'final', stop: 'quiescence', counts: {units: 104, filmSteps: 30, errors: 0, failedStatements: 352}};
+  const final = {id: 'ceep-10-final', type: 'catalog_enrichment', at: '2026-11-29T21:40:00.000Z', report: 'final', stop: 'quiescence', counts: {units: 0, filmSteps: 30, errors: 0, failedStatements: 352}};
   const warning = {id: 'ceep-10-sql_warning-1', type: 'catalog_enrichment', at: '2026-11-29T21:50:00.000Z', report: 'transition', transition: 'sql_warning', counts: {failedStatements: 352, errors: null, units: null, filmSteps: null}};
   const ids = () => [...list.innerHTML.matchAll(/data-event-id="([^"]+)"/g)].map(m => m[1]);
   pages.push({events: [legacy], cursor: null});
@@ -169,11 +217,13 @@ assert.equal(run(`eventToastDetail(${JSON.stringify(make())})`), 'обработ
   pages.push({events: [final, legacy], cursor: null});
   assert.equal(await live.loadEvents(false, {quiet: true}), true);
   assert.deepEqual(ids(), ['ce-legacy', 'ceep-10-final'], 'publication at orders a later legacy tick above an earlier final');
-  assert.match(list.innerHTML, /ceep-10-final[\s\S]*не сообщает, опубликовано ли отдельное событие/);
+  assert.match(list.innerHTML, /ceep-10-final[\s\S]*352 операции записи не прошли/);
   assert.doesNotMatch(list.innerHTML, /уже записан/);
   assert.equal(region.children.length, 1, 'the final toasts once');
   vm.runInContext('eventResultFilterId="warning";eventsScreen=true;renderActivity()', live);
-  assert.deepEqual(ids(), ['ceep-10-final'], 'the result filter keeps the warning final and drops the success tick');
+  assert.deepEqual(ids(), [], 'a final that wrote nothing is not a warning');
+  vm.runInContext('eventResultFilterId="error";renderActivity()', live);
+  assert.deepEqual(ids(), ['ceep-10-final'], 'the result filter keeps the error final and drops the success tick');
   vm.runInContext('eventResultFilterId="all"', live);
   pages.push({events: [warning, legacy, final], cursor: null});
   assert.equal(await live.loadEvents(false, {quiet: true}), true);
@@ -193,7 +243,7 @@ assert.equal(run(`eventToastDetail(${JSON.stringify(make())})`), 'обработ
   assert.match(out, /<dt>Персоны: записано имён<\/dt><dd>3<\/dd>/);
   assert.match(out, /<dt>Персоны: записано портретов<\/dt><dd>1<\/dd>/);
   assert.doesNotMatch(out, /Персоны: ошибок|Персоны: отложено|обновлен|изменен/);
-  assert.match(out, /не число изменённых Персон/);
+  assert.match(out, /<p class="event-title">Записано 3 имени и 1 портрет<\/p>/);
   assert.doesNotMatch(out, /<dt>Обработано единиц|<dt>Обработок фильма|<dt>Ошибки<\/dt>/, 'a Person-only hour omits the Film rows');
   const mixed = html({...base, counts: {units: 2, filmSteps: 1, errors: 0, failedStatements: 0}, person});
   assert.match(mixed, /<dt>Обработано единиц<\/dt><dd>2<\/dd>/);

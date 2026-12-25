@@ -32,7 +32,7 @@ const checkOf=(over={})=>({fetched:{html:REAL,landing:LANDING},detail:{detail:DE
 const sub=(from,to,html=REAL)=>{assert.ok(html.includes(from),'fixture contains '+from);return html.replace(from,to);};
 const classify=(item= itemOf(),check=checkOf(),over={})=>classifyRatedArchiveCheck(item,check,{tools,now:()=>AT,...over});
 
-// ===== 1. wired surface: bundled only behind the rated step, closed exports =====
+// ===== 1. wired surface: imported only by the import job, closed exports =====
 {
  assert.deepEqual(Object.keys(ADAPTER).sort(),['RATED_UNIFIED_ROUTE','RATED_UNIFIED_SOURCE','admitRatedArchiveUnified','classifyRatedArchiveCheck','ratedArchiveEvidence','ratedLegacyRoot'].sort());
  assert.equal(RATED_UNIFIED_ROUTE,'letterboxd_rated_archive');
@@ -40,12 +40,12 @@ const classify=(item= itemOf(),check=checkOf(),over={})=>classifyRatedArchiveChe
  assert.equal(/\bfetch\s*\(|XMLHttpRequest|WebSocket|setTimeout|setInterval|globalThis\.fetch/.test(source.replace(/\/\/.*$/gm,'')),false,'the adapter makes no request of its own and starts no timer');
  assert.equal(source.includes('film_identity_evidence'),false,'the adapter names no ledger table (the ledger-owned helpers speak for it)');
  const importers=fs.readdirSync('src',{recursive:true}).filter(file=>String(file).endsWith('.js')&&/from\s+['"][^'"]*letterboxd-rated-archive-unified/.test(fs.readFileSync(path.join('src',String(file)),'utf8')));
- assert.deepEqual(importers,['letterboxd-archive-job.js'],'only the archive import job (AIR-1079) imports the adapter; the bundled step reaches it by its scoped global');
+ assert.deepEqual(importers.sort(),['film-letterboxd-check.js','letterboxd-archive-job.js'],'only the archive import job (AIR-1079) and the one-Film check (AIR-1121, its pure page check) import the adapter; the bundle reaches it by its scoped global');
  const build=fs.readFileSync('build.mjs','utf8');
  assert.ok(build.includes("scopedImports('src/letterboxd-rated-archive-unified.js','LetterboxdRatedArchiveUnified'"),'the adapter is bundled by scopedImports');
  assert.ok(build.includes("scopedImports('src/film-admission-unified.js','FilmAdmissionUnified'"),'the unified coordinator is bundled by scopedImports');
  const users=fs.readdirSync('src',{recursive:true}).filter(file=>String(file).endsWith('.js')&&fs.readFileSync(path.join('src',String(file)),'utf8').includes('LetterboxdRatedArchiveUnified')).map(file=>'src/'+String(file).replaceAll('\\','/'));
- assert.deepEqual(users,['src/letterboxd-rated-candidates.js'],'only the rated step reaches the adapter global');
+ assert.deepEqual(users,[],'no module reaches the adapter global: the rated step is deleted');
 }
 
 // ===== 2. the accepted proof of the item's own code, on the real markup =====
@@ -74,7 +74,6 @@ const classify=(item= itemOf(),check=checkOf(),over={})=>classifyRatedArchiveChe
   ['404 on the TMDB movie',itemOf(),checkOf({detail:{review:'fetch_failed',status:404}}),['refused','tmdb_contradiction','definite']],
   ['TV page with a movie document',itemOf(),checkOf({fetched:{html:sub('themoviedb.org/movie/10750','themoviedb.org/tv/10750',sub('data-tmdb-type="movie"','data-tmdb-type="tv"')),landing:LANDING}}),['refused','tmdb_not_tv','definite']],
   ['the TMDB document names another movie',itemOf(),checkOf({detail:{detail:{...DETAIL,id:'99999'}}}),['refused','detail_id_mismatch','definite']],
-  ['the TMDB document disagrees on title',itemOf(),checkOf({detail:{detail:{...DETAIL,title:'Another Film',original_title:'Another Film'}}}),['refused','detail_title_mismatch','definite']],
   ['two movie ids on one page',itemOf(),checkOf({fetched:{html:sub('</body>','<div data-tmdb-id="10751"></div></body>'),landing:LANDING}}),['refused','page_unreadable','definite']],
   ['the page names another code (url-field)',itemOf(),checkOf({fetched:{html:sub('value="https://boxd.it/1Vuo"','value="https://boxd.it/Zz9"'),landing:LANDING}}),['refused','original_code_mismatch','definite']],
   ['the page names another code (shortlink)',itemOf(),checkOf({fetched:{html:sub('<head>','<head><link rel="shortlink" href="https://boxd.it/Zz9">'),landing:LANDING}}),['refused','original_code_mismatch','definite']],
@@ -174,7 +173,7 @@ const admit=(env,over={},options=fenced)=>admitRatedArchiveUnified(env,{item:ite
  const check=checkOf({fetched:{html:bare,landing:LANDING},detail:{detail:{...DETAIL,release_date:''}}});
  const verdict=await classify(itemOf(),check);
  assert.deepEqual([verdict.state,verdict.year,verdict.tmdb],['verified',null,'10750'],JSON.stringify(verdict));
- assert.equal((await classify(itemOf(),checkOf({fetched:{html:bare,landing:LANDING},detail:{detail:{...DETAIL,title:'Other',original_title:'Other'}}}))).reason,'detail_title_mismatch');
+ assert.equal((await classify(itemOf(),checkOf({fetched:{html:bare,landing:LANDING},detail:{detail:{...DETAIL,title:'Other',original_title:'Other'}}}))).state,'verified');
  assert.notEqual((await classify()).proofDigest,verdict.proofDigest);
  const f=fresh();
  const out=await admit(f.env,{check});

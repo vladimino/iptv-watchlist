@@ -10,6 +10,8 @@ import * as MC from '../src/prediction-migration-control.js';
 import * as OP from '../src/prediction-shadow-operator.js';
 import * as R from '../src/film-prediction-repository.js';
 import * as SB from '../src/prediction-shadow-backfill.js';
+import * as CUT from '../scripts/prediction-cutover-production.mjs';
+import {requireAuxD1} from '../src/prediction-aux-d1.js';
 import {canonicalJson} from '../src/catalog-enrichment-plan.js';
 import {fingerprintKey} from '../src/prediction-d1.js';
 import {sha256Hex} from '../src/sha256-sync.js';
@@ -979,4 +981,198 @@ console.log('prediction-shadow-operator: ok');
  assert.equal(late.reason, 'advanced_witness_row');
  assert.equal(late.wrote, false);
  assert.equal(snapshot(), advanced);
+}
+
+{
+ // AIR-1104: baseline, then a legacy writer replaces a prediction. --absorb-journal re-reads the source and moves the acknowledgement; the journal then closes with nothing left to apply.
+ const legacyA = legacyWorld(), relA = relationalWorld();
+ const fps = {};
+ for(const [id, label] of [['tmdb_1', 'f1'], ['tmdb_2', 'f2']]){
+  const fp = fps[id] = legacyA.fingerprintOf(id, label);
+  legacyA.writeFingerprintRow(id, fp);
+  legacyA.writePointer(id, legacyA.predictionOf(id, fp), fp);
+ }
+ const local = {legacyDb: legacyA.db, relationalDb: relA.db, repo: relA.repo, readObject: legacyA.readObject, resolve, spellingsOf, compatibility, assess, mappingDigest: MAPPING, readMappingDigest, journalLimits: limits, now: () => T};
+ const operation = (await OP.runOfflineCycle(local)).review.operation;
+ const first = await OP.runOfflineCycle({...local, operation, commit: true, consume: true});
+ assert.equal(first.consume && first.consume.status, 'acknowledged_to_watermark', JSON.stringify({problem: first.problem, detail: first.detail}));
+ const ack = () => sql(relA.file, 'SELECT * FROM prediction_shadow_ack')[0];
+ const pointer = () => sql(relA.file, "SELECT version_id v FROM film_prediction_pointer WHERE film_id='film:1'")[0].v;
+ const before = ack(), oldVersion = pointer();
+
+ sql(legacyA.file, "DELETE FROM prediction_pointer WHERE film_id='tmdb_1'");
+ legacyA.writePointer('tmdb_1', legacyA.predictionOf('tmdb_1', fps.tmdb_1, {set: {predictedRating: 4.5, generatedAt: '2026-12-10T10:00:00.000Z'}}), fps.tmdb_1);
+ const row = sql(legacyA.file, "SELECT fingerprint_hash h, generated_at g FROM prediction_fingerprint WHERE film_id='tmdb_1'")[0];
+ const pointerRow = sql(legacyA.file, "SELECT film_id, fingerprint_hash, content_sha256, r2_key FROM prediction_pointer WHERE film_id='tmdb_1'")[0];
+ await commit(relA.db, {commitId: 'p18:main:absorb-1', events: [fpEvent('film:1', 'tmdb_1', row.h, row.g, null), {family: 'pointer', kind: 'changed', evidence: {filmId: 'tmdb_1', binding: {tasteProfileVersion: 3, tasteProfileHash: PROFILE, fingerprintHash: pointerRow.fingerprint_hash, contentSha256: pointerRow.content_sha256}, row: pointerRow}}]});
+ const review = await OP.runOfflineCycle(local);
+ const next = review.review.operation;
+ assert.equal(review.problem, 'binding_mismatch');
+ assert.equal((await OP.runOfflineCycle({...local, operation: next, commit: true, supplement: true})).problem, 'supplement_journal_pending');
+ assert.equal((await OP.runOfflineCycle({...local, operation: next, commit: true, absorbJournal: true})).problem, 'absorb_requires_supplement');
+
+ const done = await OP.runOfflineCycle({...local, operation: next, commit: true, supplement: true, absorbJournal: true});
+ assert.equal(done.phase, 'supplemented', JSON.stringify({problem: done.problem, detail: done.detail}));
+ assert.notEqual(pointer(), oldVersion, 'the replaced prediction is current in shadow');
+ const after = ack();
+ assert.equal(after.applied_seq, sql(relA.file, 'SELECT MAX(seq) s FROM prediction_change_journal')[0].s);
+ assert.equal(after.binding_digest, before.binding_digest);
+ assert.equal(after.baseline_receipt, before.baseline_receipt);
+ assert.equal(after.applied_main, before.applied_main + 1);
+
+ const again = await OP.runOfflineCycle({...local, operation: next, commit: true, supplement: true, absorbJournal: true});
+ assert.equal(again.phase, 'supplemented');
+ assert.equal(again.wrote, false);
+ assert.deepEqual(ack(), after);
+ // the original operation resumes from the absorbed position
+ const resumed = await SB.consumeJournal({db: relA.db, ledger: OP.ackLedger(relA.db), apply: async () => [], operation, now: () => T});
+ assert.equal(resumed.status, 'acknowledged_to_watermark', resumed.status);
+ console.log('prediction-shadow-operator: absorb ok');
+
+ // AIR-891: the P11 closure operator on the same acknowledged world. An empty commit after the baseline is acknowledged without a corpus pass; the fence refuses anything that moved; verify and reopen read back.
+ const dbA = relA.db, seq = () => sql(relA.file, 'SELECT MAX(seq) s FROM prediction_change_journal')[0].s;
+ const cutover = (...argv) => CUT.runCutover({args: CUT.parseArgs([...argv, '--target', 'iptv']), db: dbA, now: () => Date.parse(T)});
+ assert.equal((await CUT.runCutover({args: CUT.parseArgs([]), db: null})).kind, 'inert');
+ await assert.rejects(() => cutover('--fence', '--epoch', '0', '--journal-head', String(seq())), /go_required/);
+ assert.deepEqual((await cutover('--status')).fenceBlockers, []);
+ for(const bad of ['', ' ', '-1', '1e1', undefined]) assert.throws(() => CUT.parseArgs(['--fence', '--epoch', ...(bad === undefined ? [] : [bad])]), /argument_invalid/);
+ const env = {D1_BACKFILL_ACCOUNT_ID: 'a'.repeat(32), D1_BACKFILL_API_TOKEN: 't'.repeat(40), D1_BACKFILL_DATABASE_ID: '00000000-0000-0000-0000-000000000000'};
+ assert.throws(() => CUT.productionTarget(env), /target_mismatch/);
+ assert.equal(CUT.productionTarget({...env, D1_BACKFILL_DATABASE_ID: CUT.PRODUCTION_DATABASE_ID}).databaseId, CUT.PRODUCTION_DATABASE_ID);
+ // a stream counter ahead of the acknowledged vector with the same journal head. The counters are one-way, so both cases run on copies of the database.
+ const copyDb = name => { const file = relA.file + '.' + name; fs.copyFileSync(relA.file, file); return {file, db: d1Standin(file)}; };
+ const BUMP = 'UPDATE prediction_aux_authority SET generation=generation+1';
+ const fenceOn = (db, nowMs = Date.parse(T)) => CUT.runCutover({args: CUT.parseArgs(['--fence', '--target', 'iptv', '--confirm', 'fence', '--epoch', '0', '--journal-head', String(seq())]), db, now: () => nowMs});
+ const ahead = copyDb('ahead');
+ sql(ahead.file, BUMP);
+ assert.deepEqual((await fenceOn(ahead.db)).blockers, ['counters_past_acknowledgement']);
+ // the same move between the preflight and the batch: the batch's own guard rolls it back
+ const late = copyDb('late');
+ let bumping = false;
+ await assert.rejects(() => fenceOn({prepare: s => { bumping ||= s.includes('fence_epoch=fence_epoch+1'); return late.db.prepare(s); }, batch: async statements => { if(bumping) sql(late.file, BUMP); return late.db.batch(statements); }}));
+ assert.ok(bumping);
+ assert.equal((await MC.readControl(late.db)).state, 'open');
+ const attempt = (nowMs = Date.parse(T), stageRows = 0) => CUT.runCutover({args: CUT.parseArgs(['--fence', '--target', 'iptv', '--confirm', 'fence', '--epoch', '0', '--journal-head', String(seq()), '--stage-rows', String(stageRows)]), db: dbA, now: () => nowMs});
+ assert.deepEqual((await attempt(Date.parse(T), 1)).blockers, ['stage_count_differs']);
+ sql(relA.file, "INSERT OR REPLACE INTO prediction_lease(name,token,expires_at,document_json) VALUES ('runner','t'," + (Date.parse(T) + 1000) + ",'{}')");
+ assert.deepEqual((await attempt()).blockers, ['live_lease']);
+ sql(relA.file, "DELETE FROM prediction_lease WHERE name='runner'");
+ assert.equal((await MC.readControl(dbA)).state, 'open');
+ await commit(dbA, {commitId: 'p18:main:lease-1', events: []});
+ assert.deepEqual((await cutover('--status')).fenceBlockers, ['unacknowledged_commit_markers']);
+ const early = await cutover('--fence', '--confirm', 'fence', '--epoch', '0', '--journal-head', String(seq()));
+ assert.equal(early.problem, 'fence_refused');
+ assert.equal(early.wrote, false);
+ const moved = await cutover('--advance-markers', '--confirm', 'ack-advance');
+ assert.equal(moved.wrote, true);
+ assert.equal(ack().applied_seq, seq());
+ assert.equal(ack().binding_digest, before.binding_digest);
+ assert.equal((await cutover('--advance-markers', '--confirm', 'ack-advance')).wrote, false);
+
+ // a commit that lands between the preflight and the batch rolls the whole fence back
+ const head = seq();
+ let raced = false;
+ let fencing = false;
+ const racing = {prepare: s => { fencing ||= s.includes('fence_epoch=fence_epoch+1'); return dbA.prepare(s); }, batch: async statements => { if(fencing && !raced){ raced = true; await commit(dbA, {commitId: 'p18:main:race-1', events: []}); } return dbA.batch(statements); }};
+ await assert.rejects(() => CUT.runCutover({args: CUT.parseArgs(['--fence', '--target', 'iptv', '--confirm', 'fence', '--epoch', '0', '--journal-head', String(head)]), db: racing, now: () => Date.parse(T)}));
+ assert.ok(raced);
+ assert.equal((await MC.readControl(dbA)).state, 'open');
+ await cutover('--advance-markers', '--confirm', 'ack-advance');
+
+ const fenced = await cutover('--fence', '--confirm', 'fence', '--epoch', '0', '--journal-head', String(seq()));
+ assert.equal(fenced.wrote, true, JSON.stringify(fenced.blockers));
+ assert.equal(fenced.fenceEpoch, 1);
+ assert.deepEqual((await cutover('--verify', '--epoch', '1')).problems, []);
+ // the recorded flip blocker, pinned on the real schema: under a fence the film.id repository's own first guard refuses
+ await assert.rejects(() => dbA.batch([MC.writerGuardStatement(true)].map(([s, p]) => dbA.prepare(s).bind(...p))));
+ await assert.rejects(() => requireAuxD1(dbA, {DB: dbA, PREDICTION_DB_REQUIRED: 'on'}), /prediction_aux/);
+
+ await assert.rejects(() => cutover('--reopen', '--confirm', 'reopen', '--epoch', '0'));
+ // reopen reads nothing before its batch; a readback that fails after it says that the write may have landed
+ let wrote = false;
+ const blind = {prepare: s => { if(!wrote && /^\s*SELECT/.test(s) && !s.includes('prediction_domain_cas')) throw new Error('read before the batch'); if(wrote) throw new Error('readback down'); return dbA.prepare(s); }, batch: async statements => { const out = await dbA.batch(statements); wrote = true; return out; }};
+ await assert.rejects(() => CUT.runCutover({args: CUT.parseArgs(['--reopen', '--target', 'iptv', '--confirm', 'reopen', '--epoch', '1']), db: blind}), /write_may_have_landed/);
+ const open = await cutover('--status');
+ assert.equal(open.control.state, 'open');
+ assert.deepEqual(open.control.modes, {main: 'd1', aux: 'd1'});
+ assert.equal(open.control.fenceEpoch, 2);
+ // a later empty commit is still acknowledged after the reopen, and a typed event is not
+ await commit(dbA, {commitId: 'p18:main:after-reopen', events: []});
+ assert.equal((await cutover('--advance-markers', '--confirm', 'ack-advance')).wrote, true);
+ await commit(dbA, {commitId: 'p18:main:event-1', events: [fpEvent('film:1', 'tmdb_1', row.h, row.g, null)]});
+ await assert.rejects(() => cutover('--advance-markers', '--confirm', 'ack-advance'), /unabsorbed_events/);
+ assert.deepEqual((await cutover('--status')).fenceBlockers, ['unabsorbed_events']);
+ console.log('prediction-shadow-operator: P11 closure operator ok');
+}
+
+{
+ // AIR-1104 review: everything an absorbing pass cannot restate refuses and leaves the acknowledgement where it was.
+ const build = async () => {
+  const legacyR = legacyWorld(), relR = relationalWorld(), fps = {};
+  for(const [id, label] of [['tmdb_1', 'f1'], ['tmdb_2', 'f2']]){
+   const fp = fps[id] = legacyR.fingerprintOf(id, label);
+   legacyR.writeFingerprintRow(id, fp);
+   legacyR.writePointer(id, legacyR.predictionOf(id, fp), fp);
+  }
+  const local = {legacyDb: legacyR.db, relationalDb: relR.db, repo: relR.repo, readObject: legacyR.readObject, resolve, spellingsOf, compatibility, assess, mappingDigest: MAPPING, readMappingDigest, journalLimits: limits, now: () => T};
+  const operation = (await OP.runOfflineCycle(local)).review.operation;
+  const first = await OP.runOfflineCycle({...local, operation, commit: true, consume: true});
+  assert.equal(first.consume && first.consume.status, 'acknowledged_to_watermark');
+  const row = sql(legacyR.file, "SELECT fingerprint_hash h, generated_at g FROM prediction_fingerprint WHERE film_id='tmdb_1'")[0];
+  const absorb = async (extra = {}) => {
+   const next = (await OP.runOfflineCycle(local)).review.operation;
+   return OP.runOfflineCycle({...local, operation: next, commit: true, supplement: true, absorbJournal: true, ...extra});
+  };
+  return {legacyR, relR, fps, row, absorb, ack: () => JSON.stringify(sql(relR.file, 'SELECT * FROM prediction_shadow_ack'))};
+ };
+ const refusesWith = async (world, problem, extra) => {
+  const held = world.ack();
+  const out = await world.absorb(extra);
+  assert.equal(out.problem, problem, JSON.stringify({problem: out.problem, detail: out.detail}));
+  assert.equal(world.ack(), held, problem + ' must not move the acknowledgement');
+  return out;
+ };
+ {
+  const w = await build();
+  await commit(w.relR.db, {commitId: 'p18:main:r-stage', events: [stageEvent()]});
+  assert.equal((await refusesWith(w, 'absorb_outside_scope')).wrote, false);
+ }
+ {
+  const w = await build();
+  await commit(w.relR.db, {commitId: 'p18:main:r-removed', events: [{family: 'pointer', kind: 'removed', evidence: {filmId: 'tmdb_1', binding: {tasteProfileVersion: 3, tasteProfileHash: PROFILE, fingerprintHash: w.row.h, contentSha256: 'c'.repeat(64)}}}]});
+  assert.equal((await refusesWith(w, 'absorb_removal_unrepresentable')).wrote, false);
+ }
+ {
+  // invalidated, then gone from the source before the pass: the invalidation is history the shadow cannot read back
+  const w = await build();
+  await commit(w.relR.db, {commitId: 'p18:main:r-history', events: [fpEvent('film:1', 'tmdb_1', w.row.h, w.row.g, '2026-12-15T12:00:00.000Z')]});
+  await refusesWith(w, 'absorb_history_unrepresented');
+ }
+ {
+  const w = await build();
+  sql(w.legacyR.file, "DELETE FROM prediction_pointer WHERE film_id='tmdb_1'");
+  w.legacyR.writePointer('tmdb_1', w.legacyR.predictionOf('tmdb_1', w.fps.tmdb_1, {set: {fingerprintPromptVersion: 0}}), w.fps.tmdb_1);
+  await commit(w.relR.db, {commitId: 'p18:main:r-unavailable', events: [fpEvent('film:1', 'tmdb_1', w.row.h, w.row.g, null)]});
+  await refusesWith(w, 'import_unavailable');
+ }
+ {
+  const w = await build();
+  await commit(w.relR.db, {commitId: 'p18:main:r-recovery', events: [fpEvent('film:1', 'tmdb_1', w.row.h, w.row.g, null)]});
+  const bump = () => sql(w.relR.file, 'UPDATE prediction_recovery_revision SET revision=revision+1 WHERE id=1');
+  // moved during the pass: the final inventory proof refuses
+  await refusesWith(w, 'recovery_revision_ahead', {repo: {...w.relR.repo, readDurableDigests: async films => { bump(); return w.relR.repo.readDurableDigests(films); }}});
+ }
+ {
+  // the fixture keeps legacy and shadow in two files, so a moved shadow revision stays moved: a fresh world
+  const w = await build();
+  await commit(w.relR.db, {commitId: 'p18:main:r-fence', events: [fpEvent('film:1', 'tmdb_1', w.row.h, w.row.g, null)]});
+  const bump = () => sql(w.relR.file, 'UPDATE prediction_recovery_revision SET revision=revision+1 WHERE id=1');
+  let reads = 0; // the first witness read is the pre-pass blocker, the second follows the final proof
+  // moved after the final proof: only the fence inside the acknowledgement batch can refuse
+  await refusesWith(w, 'absorb_ack_refused', {repo: {...w.relR.repo, readArtifactWitness: async passId => { if(++reads === 2) bump(); return w.relR.repo.readArtifactWitness(passId); }}});
+  const proof = await w.absorb({repo: {...w.relR.repo, recoveryBaselineProof: async () => ({problem: 'recovery_family_mismatch'})}});
+  assert.equal(proof.problem, 'recovery_family_mismatch');
+  assert.equal(proof.wrote, false);
+ }
+ console.log('prediction-shadow-operator: absorb refusals ok');
 }

@@ -16,7 +16,9 @@ About 200k `person_admitted` signals pending; about 2 Person units in 25 ticks; 
 
 ## Change
 
-Contract: [Catalog Enrichment](../../reference/domain/catalog-enrichment.md), "Person floor, admission share and demoted-first".
+Contract: [Catalog Enrichment](../../reference/domain/catalog-enrichment.md), "Person floor (AIR-1003)".
+
+**Later (2026-12-24):** the temporary demoted-first priority described below was removed after its backlog drained (owner decision). The floor, the admission share, the outcome-guard index hint and the thrown-runner handling remain.
 
 ## With AIR-816
 

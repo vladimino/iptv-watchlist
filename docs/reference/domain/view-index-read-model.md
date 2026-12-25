@@ -24,7 +24,7 @@ Id spellings are never normalized, so an alias keeps its own key. A prediction-o
 
 **Refusals, never a fallback.** A prediction domain that is not `d1`, a missing database binding, a ratings domain that is not `d1` and open, a table above 20,000 rows or a malformed stored row refuses with the domain's own code (`prediction_domain_not_authoritative`, `prediction_domain_unavailable`, `ratings_domain_not_authoritative`, `prediction_domain_budget`); the routes answer 503. The two prediction tables are read as separate keyset reads, not one snapshot.
 
-**The version token.** Where a raw ETag used to be a version (the Admin health display, the limbo pin and snapshot cache, the prediction recovery pin), the token is `d1:p<prediction generation>.q<queue generation>.r<ratings generation>`, which changes whenever either domain commits.
+**The version token.** Where a raw ETag used to be a version (the Admin health display, the limb pin and snapshot cache, the prediction recovery pin), the token is `d1:p<prediction generation>.q<queue generation>.r<ratings generation>`, which changes whenever either domain commits.
 
 ## Compiled ratings seed
 
@@ -32,7 +32,7 @@ Id spellings are never normalized, so an alias keeps its own key. A prediction-o
 
 - `applyRatingsSeed` sets `actualRating` for a seed id only when the entry has no **own** `actualRating` property.
 - A seed id that has no entry at all **creates a new key**: membership of a seeded read is `D1 key set ∪ seed ids`.
-- Seed appliers: `readViewIndex` (`GET /api/enrichment/view`), the Finds and programme reader (`overlayRatingsSeed` on the in-memory copy), and the footer fact count (`footerFacts` reads `seed[id]` for an id without an own `actualRating`, including seed ids the index does not hold). `ensureInitialRatings` is removed, so the seed is never persisted. The Admin, limbo, diagnostics and Letterboxd readers do not apply it.
+- Seed appliers: `readViewIndex` (`GET /api/enrichment/view`), the Finds and programme reader (`overlayRatingsSeed` on the in-memory copy), and the footer fact count (`footerFacts` reads `seed[id]` for an id without an own `actualRating`, including seed ids the index does not hold). `ensureInitialRatings` is removed, so the seed is never persisted. The Admin, limb, diagnostics and Letterboxd readers do not apply it.
 
 ## Writers
 
@@ -48,7 +48,7 @@ There are no writers of a stored view index. `updateViewIndex` (after a predicti
 | Footer streaming reader (legacy DORMANT_SEAM) | After catalog, programme and watchlist that were actually read: `overlayFindsRatings` PK `IN` of those keys (and R2 metadata lids that share their TMDB ids), then `RatingsD1.overlayFactView` of the fact-bearing `personal_fact` rows (after the Stage A flip; before it, nothing) so collection totals stay live when the published-EPG pin failed. It does not page `derivedViewIndex` / `overlayViewRows` of every alias. An uninstalled `viewItems` seam still takes `derivedViewIndex`. Projected to the footer fields; the authority is checked again after the read. HTTP stays 200 with `degraded: publication` when the pin fails; the route does not map that pin to 503 | per-id count only |
 | Footer index and `GET /api/enrichment/view` at the `film_id` route (dormant, test seam only) | `personalFactIndex` (`src/enrichment.js`): `RatingsD1.overlayFactView` over an empty index, the trusted TMDB and Letterboxd keys of every Film with a `personal_fact` row `watched = 1` or a known rating, in pages of 300 Films; then the prediction facts of the relational tables through `PredictionViewRead`. `derivedViewIndex` with `ratingsOnly` holds no fact and is used only as the gate, before and after the pages: a Ratings domain that is not open, or a recorded Stage A flip that is not open, refuses (footer `degraded: index` with unknown counts, view `503`), never zero. While no flip is recorded there is no Personal fact, as on the legacy footer | footer: per-id count only; view: yes |
 | Admin health (`/api/admin/health`) | Derived body; the displayed version is the D1 token | no |
-| Admin limbo (`/api/admin/limbo`) | Derived body; the index version in the pin and the snapshot cache is the D1 token | no |
+| Admin limb (`/api/admin/limbo`) | Derived body; the index version in the pin and the snapshot cache is the D1 token | no |
 | Prediction recovery (`/api/admin/prediction-recovery`) | Derived through `loadJSON` on the get-only environment; the pin carries the D1 token | no |
 | `LetterboxdFacts.readJSON` (scan, reconciliation and archive consumers) | `derivedViewIndex` with `ratingsOnly`: no prediction table is read and the answer holds no alias (`ratings_view` is retired) | no |
 | Owner diagnostic export (`/api/enrichment/diagnostics/export`, group `global`) | No longer returns the view index | no |

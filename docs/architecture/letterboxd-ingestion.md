@@ -77,40 +77,6 @@ A fact record also carries `ratingHistory`, the append-only list of the film's r
 
 After the Diary facts are durable, an ordinary Ratings step checks up to three unbridged ids against their own Letterboxd film page and the TMDB movie or TV document of the page's published id and, only on a unanimous result, admits the Film through the existing fenced D1 admission writer and links the verified TMDB scheme through the existing alias protocol. Unresolved or deferred ids wait in one bounded document (with their same-row slug) and are retried, even after they leave the Diary feed window, only by later ordinary Ratings runs; the rating fact and the event never wait. No new Workflow, queue, Task or authority. The diagrams above are unchanged: the added step sits inside the existing Diary phase box. Details: [Letterboxd ratings reference](../reference/integrations/letterboxd-ratings.md#rated-only-diary-ids-bounded-same-run-film-bridge-air-489-adr-0160).
 
-## Owner archive preview (no write)
-
-**Accepted ([ADR 0066](../adr/0066-ephemeral-letterboxd-archive-preview.md)).** A caller of the preview route checks an account export without writing; no admin page calls it. The archive travels in one same-origin POST under the existing Access session, lives only in that request and is never stored; the Worker reads single named R2 objects through a get-only wrapper and answers with a bounded proposal. There is no apply step on this path. A confirmed write is a later request, below, and the CLI import stays the separately approved [baseline route](../runbooks/letterboxd-baseline-import.md). Contract: [admin API](../reference/api/admin.md#letterboxd-archive-preview-post-apiadminletterboxd-archivepreview).
-
-```mermaid
-sequenceDiagram
-    autonumber
-    actor Owner
-    participant Page as Caller<br/>(no admin page)
-    participant Access as Cloudflare Access
-    participant Worker as Worker preview route
-    participant R2 as Authoritative R2
-    Owner->>Page: Choose the export ZIP, click «Проверить архив»
-    Page->>Page: Local checks: .zip name, at most 10 MiB, export time
-    Page->>Access: POST multipart, same origin, session cookie
-    Access->>Worker: Owner request
-    Worker->>Worker: Origin, type, length, one preview per isolate
-    Worker->>Worker: Read ZIP in memory within limits,<br/>parse the four CSV files, SHA-256
-    alt Refused (too large, bomb, bad CSV, export time)
-        Worker-->>Page: 4xx code, nothing read from R2
-    else Archive readable
-        Worker->>R2: get: programme, metadata, ratings, links,<br/>scan summaries, this archive's receipt
-        Worker->>R2: get: at most 300 fact-record GETs<br/>(a redirect hop counts)
-        Worker->>Worker: Match, then per-fact outcome<br/>with the import's merge rules
-        Worker->>R2: get again: the same keys' ETags
-        Worker-->>Page: Bounded proposal, writes false, no-store
-    end
-    Page-->>Owner: Freshness, totals, conflicts, adds, updates, held
-    Note over Worker,R2: No put, delete or list, no log,<br/>no outbound fetch, nothing kept after the response
-    Note over Page: Clearing the page or leaving it drops the answer.<br/>Recording a batch is a separate request
-```
-
-The preview's baseline is always `unknown`: the import stores per-chunk receipts and no summary, so the answer only says whether **this** archive's receipt exists. «Нужен свежий архив» appears only when the export is older than the data health threshold or a compared film has a newer rating in R2. When `ratings.csv` is missing, or the match or the proposal is not complete, and nothing proven requires a new archive, the page says the comparison is incomplete and rating freshness is not confirmed. A positive sentence covers only the films that were checked. A green freshness sentence is not permission to write.
-
 ## One-press archive import (AIR-1078, AIR-1079, [ADR 0292](../adr/0292-letterboxd-archive-import-is-one-server-side-job.md); closed until approved)
 
 ```mermaid
@@ -127,55 +93,7 @@ flowchart LR
   R[Diary feed read] -->|takes a viewing from a day entry| P
 ```
 
-Contract: [import job](../reference/integrations/letterboxd-export.md#import-job). The owner page `/admin/letterboxd` uses only this path ([the page](../reference/api/admin.md#the-import-page)). The preview and confirmed apply routes below still exist and have no page.
-
-## Confirmed archive apply
-
-**Accepted ([ADR 0068](../adr/0068-letterboxd-archive-confirmed-apply.md)).** This is not the preview path above. After the owner has read the proposal, two further requests can record one chunk of films the preview fully compared, at most 50. Each request uploads the ZIP again. The first stores only the issued confirmation. The second is the only one that calls the baseline commit. There is no rollback: the baseline rollback, the per-film unlink and the archive rollback capability are retired ([ADR 0192](../adr/0192-retire-view-index-selector-and-raw-object.md)), and a later correction is a separate forward operation. The archive is still stored nowhere. A rating row is a watched and rated fact whether or not the diary lists that film. A newer stored fact is kept.
-
-```mermaid
-sequenceDiagram
-    autonumber
-    actor Owner
-    participant Page as Caller<br/>(no admin page)
-    participant Access as Cloudflare Access
-    participant Worker as Worker apply routes
-    participant R2 as Authoritative R2
-    participant D1 as Authoritative D1<br/>(Personal facts)
-    Owner->>Page: After the preview, click    Owner->>Page: After the preview, click «Подтвердить партию N»
-    Page->>Access: POST apply-confirm, same ZIP, same origin, session cookie
-    Access->>Worker: Owner request
-    Worker->>Worker: Assertion present, Origin, action header,<br/>then the preview's ZIP limits
-    Worker->>Worker: Re-parse, check SHA-256, export time,<br/>plan hash and programme pin
-    alt Drift, pin, plan or fingerprint differs
-        Worker-->>Page: 409, no action record, no fact write
-    else The compared chunk still matches
-        Worker->>R2: put only the issued confirmation
-        Worker-->>Page: writes false
-    end
-    Owner->>Page: A separate click, «Записать партию N»
-    Page->>Access: POST apply, same ZIP and the issued confirmation
-    Access->>Worker: Owner request
-    Worker->>R2: get the stored confirmation
-    alt An action receipt is already stored
-        Worker-->>Page: replay, writes false
-    else This plan's intent or receipt is already open
-        Worker->>R2: resume that baseline intent
-        Worker->>R2: put the action receipt
-        Worker-->>Page: written, already applied, or skipped because newer
-        Note over Worker,R2: Own fact writes are not a new scope.<br/>A newer unrelated observation is kept
-    else The fresh comparison still matches
-        Worker->>R2: mark the action running
-        Worker->>R2: baseline commit of this chunk:<br/>intent, facts, receipt
-        Worker->>D1: write the Personal facts<br/>(views attach them at read)
-        Worker->>R2: put the action receipt beside it
-        Worker-->>Page: written, already applied, or skipped because newer
-    else The fresh comparison no longer matches
-        Worker-->>Page: refusal, no fact write
-    end
-    Note over Worker,R2: The ZIP is not stored. Confirm never starts the commit.<br/>A running commit with no receipt resumes its own plan, not a fresh scope
-    Note over Page: The preview request above is unchanged and still writes nothing
-```
+Contract: [import job](../reference/integrations/letterboxd-export.md#import-job). The owner page `/admin/letterboxd` uses only this path ([the page](../reference/api/admin.md#the-import-page)). It is the only archive route: the preview and confirmed apply of ADR 0066 and ADR 0068 are deleted (AIR-1081); their stored documents and `personal_import_*` rows stay as historical evidence.
 
 ## Accepted design (not implemented): one Letterboxd Sync ([ADR 0186](../adr/0186-letterboxd-sync-and-independent-watchlist-authority.md), Accepted; not implemented)
 
@@ -190,3 +108,11 @@ Dormant until the owner switches the membership marker to `sync`. After that eac
 - A reconciliation whose step threw, and a close that failed on storage (`d1_unavailable`, or an unclassified read failure such as the Events authority marker, `step_failed`), are tried again in the same Workflow instance after 1 and then 5 minutes, never past the slot deadline. An outcome the Ratings pipeline stated itself, including an interruption, is not retried.
 - A successful Watchlist scan (`committed` or `no_change`) is kept on the slot row (`watchlist_summary`, `resume: 1`) until the close. A successor series publishes that observation and applies the pending effects of the snapshot; it does not scan again, so films added by the first run stay in the Event. The film lists are bounded by the column limit while the counts stay true.
 - A fault of the write that records the observation itself still leaves the successor to scan again.
+
+## The `:30` tick: one log line and a short retry (AIR-1146)
+
+- Every Letterboxd cron tick writes exactly one Workers Logs line `letterboxd_sync_tick`: `started`, `reason`, `stage` (the call the outcome came from: `mode_read`, `mode`, `slot_read`, `claim`, `claim_read`, `instance_status`, `recover`, `create`; `ports` when the Worker failed before `ensure`), `slot`, `series`, `attempts`, `faults` (`stage:reason` of each failed attempt that was eligible for a retry), `missed`, `delivered`, `undelivered`, `mirror`, and, only when set, `errorClass`, `missedFailed`, `deliveryFailed`. It carries no film or person id and no error message, and nothing is stored in D1 or R2. An invocation the platform kills during a pause writes no line.
+- A tick that ended with `mode_unreadable`, `d1_unavailable` (almost any D1 error is classified so), `step_failed` (an unclassified throw), `status_unknown` or `create_uncertain` is tried again in the same invocation after 30 and then 90 seconds. Every other outcome is final. No retry starts past the slot window less the 5-minute deadline margin. A cron invocation may run for 15 minutes of wall time ([Workers limits](https://developers.cloudflare.com/workers/platform/limits/#duration)).
+- A retry repeats neither Event delivery nor the mirror reconcile. Recording of missed slots is repeated only while it has not succeeded.
+- When the tick's own claim (or successor series) committed but its read back or the instance `create` failed, the retry recognises the row by its write id and creates the same deterministic instance id. No failure is charged and no series is added.
+- If all three attempts fail, the next hourly tick behaves as before.

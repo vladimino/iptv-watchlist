@@ -9,7 +9,8 @@
 .person-header{display:flex;gap:20px;align-items:flex-start;min-height:240px}
 .person-header-portrait{flex:none;width:160px}
 .person-header-copy{min-width:0;flex:1;overflow-wrap:anywhere}
-.person-header-copy h1{font-size:34px;line-height:1.15;letter-spacing:-.8px;margin:0 0 6px}
+.person-header-copy h1{font-size:34px;line-height:1.15;letter-spacing:-.8px;margin:0 0 6px;min-width:0}
+.person-title-row{display:flex;align-items:flex-start;gap:14px}
 .person-header-copy p{margin:0 0 6px}
 .person-header-copy p:empty{display:none}
 .person-bar{height:10px;max-width:420px;border-radius:5px;overflow:hidden;background:#2c342b;margin:6px 0}
@@ -34,7 +35,6 @@
 .person-header-copy .person-attribution a{color:inherit}
 .person-filmography{margin-top:26px;border-top:1px solid var(--line);padding-top:20px}
 .person-filmography h2{font-size:22px;margin:0}
-.person-filmography .search-scope{min-height:36px}
 .person-filmography .catalog-sort{margin:12px 0}
 .person-filmography .catalog-sort select{min-height:36px}
 .person-warning{margin:0 0 14px;font-size:14px;color:#e3c48e}
@@ -58,6 +58,9 @@
 .person-film-now.is-soon{border-color:#8fd0ff;background:#8fd0ff}
 .person-film-listed{color:var(--muted)}
 .person-film-note{font-size:12px;color:var(--muted)}
+/* A director link sits above the stretched card link of the film title. */
+.person-film-credits .credit-link,.catalog-credits .credit-link{position:relative;z-index:1;color:inherit;text-decoration:underline;text-underline-offset:2px}
+.person-film-credits .credit-link:hover,.catalog-credits .credit-link:hover{color:var(--lime)}
 .person-film-mine{display:flex;flex-direction:column;align-items:stretch;justify-content:center;gap:6px;min-width:0;text-align:center}
 .person-film-badge{display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:68px;border-radius:12px;color:#14100a}
 .person-film-badge b{font-size:28px;line-height:1.1}
@@ -75,7 +78,7 @@
 .person-header-portrait{width:110px}
 .person-header-copy h1{font-size:26px;letter-spacing:-.4px}
 .person-cards{grid-template-columns:minmax(0,1fr)}
-.person-filmography .search-scope,.person-filmography .catalog-sort select{min-height:40px}
+.person-filmography .catalog-sort select{min-height:40px}
 .person-film{grid-template-columns:64px minmax(0,1fr) 58px;gap:10px;padding-inline:6px}
 .person-film-badge{min-height:56px;border-radius:10px}
 .person-film-badge b{font-size:20px}

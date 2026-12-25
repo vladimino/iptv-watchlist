@@ -43,7 +43,7 @@ Owner decision (21 Dec 2026): exclude `tests/catalog-available-retention.mjs` fr
 | footer, 9,300 rows: legacy cold 2.9, warm 5.3, live-heap (GC per statement) 11.8; film_id cold 5.5, warm 10.6, live 64.9 | 101 |
 | footer, 18,800 rows: legacy 5.7 / 11.1 / 23.7; film_id 7.1 / 13.4 / 112.6 | 174 |
 | footer, 21,000 rows (both routes) | 5 |
-| health, Limbo, identity-work and the pair at 70 MB (both routes) | about 114 |
+| health, Limb, identity-work and the pair at 70 MB (both routes) | about 114 |
 
 **What was checked for waste.** The migration chain replays in under 1 s per fixture (not worth the AIR-987 template); the bundle is built once by the file (AIR-989's shared bundle does not apply: it is a different build of the profile seam); the three fixtures differ in size and cannot be shared without shrinking a scale; the two film_id live-heap runs are about 40% of the file and are the measurement the 128 MB heap assertion needs; the legacy live runs (35 s) are recorded in the report but not asserted, they were left in place because dropping them would remove reported data and was not required once the limit holds. No repeated fixture, bundle or migration work was found, so no code change reduces the duration without dropping a measurement or a scale.
 
@@ -72,7 +72,7 @@ Owner decision (21 Dec 2026): exclude `tests/catalog-available-retention.mjs` fr
 
 **Limits.** The check proves that an anchor is found, not that its mutant is killed or still means the same rule; that stays with the nightly. No existing harness declares an expected number of occurrences, so no such option was added. For the few schema mutators that do not use the shared `once` helper, the check applies what the mutator itself asserts and that it changes the text.
 
-## Limbo pair out of memory at 70 MB: the reads hold less (addendum, 23 Dec 2026)
+## Limb pair out of memory at 70 MB: the reads hold less (addendum, 23 Dec 2026)
 
 **Failure.** Scheduled nightly [51321544695](https://github.com/vladimino/iptv-watchlist/actions/runs/51321544695) on `7eaceb60` failed only `prediction-p17e-profile.mjs`: V8 heap out of memory in the sequential pair `/api/admin/limbo?limit=25&attention=now`, `/api/admin/identity-work?limit=25`, route `film_id`, at `--max-old-space-size=70`. There was no margin before: the last green commit `213d256d` passed at 70 and failed at 69.
 
@@ -99,11 +99,11 @@ What the pair held (forced GC at each step, `film_id`, second request): about 13
 
 The live peak is now in the second load (the observation list is read while the cached one is still held), no longer in the evaluation.
 
-**Same answers.** Status and body of 69 legacy and 61 `film_id` requests are byte-identical before and after on the same fixtures with a frozen clock, and so are the statements, invocations and rows of each request: admin health, Limbo (unfiltered, attention, kind, subsystem, cause, several causes, age, an invalid cause) and identity-work (every lane, dispositions, resolved, search), with their next-cursor pages and, on legacy, a pinned page. The Limbo next-cursor requests of that set all answer `400 stale_cursor`, before and after (see the finding below), so Limbo paging was compared separately with the `~` of the pin escaped: 24 legacy and 18 `film_id` requests, all `200`, byte-identical. `prediction-p17e-profile.mjs` and the nightly scenarios of `footer-memory.mjs` pass with their 70 MB cap and assertions unchanged.
+**Same answers.** Status and body of 69 legacy and 61 `film_id` requests are byte-identical before and after on the same fixtures with a frozen clock, and so are the statements, invocations and rows of each request: admin health, Limb (unfiltered, attention, kind, subsystem, cause, several causes, age, an invalid cause) and identity-work (every lane, dispositions, resolved, search), with their next-cursor pages and, on legacy, a pinned page. The Limb next-cursor requests of that set all answer `400 stale_cursor`, before and after (see the finding below), so Limb paging was compared separately with the `~` of the pin escaped: 24 legacy and 18 `film_id` requests, all `200`, byte-identical. `prediction-p17e-profile.mjs` and the nightly scenarios of `footer-memory.mjs` pass with their 70 MB cap and assertions unchanged.
 
 **Limits.** Synthetic fixtures; Node with a capped old space, not workerd; production memory was not measured. The margin at 70 MB is 6 MB on `film_id`; bundle growth will keep consuming it. A cold-isolate request still holds the published programme, its records and the observation list in the isolate caches by design.
 
-**Finding, not fixed here (existing behaviour).** With a coordination read the Limbo pin is `L3|...|absent~absent~absent~d1`. `encodeURIComponent` leaves `~` as it is, and `limboDecodeCursor` splits the cursor at the first `~`, inside the pin, so every Limbo next page is refused with `stale_cursor` while the observation index is readable and holds records. Reproduced on the fixtures at `b0356204` on both routes; not checked in production.
+**Finding, not fixed here (existing behaviour).** With a coordination read the Limb pin is `L3|...|absent~absent~absent~d1`. `encodeURIComponent` leaves `~` as it is, and `limboDecodeCursor` splits the cursor at the first `~`, inside the pin, so every Limb next page is refused with `stale_cursor` while the observation index is readable and holds records. Reproduced on the fixtures at `b0356204` on both routes; not checked in production.
 
 ## The `film_id` footer without Personal facts, and a Finds fixture before the flip (addendum, 24 Dec 2026)
 
@@ -149,3 +149,21 @@ The manual run [51596644180](https://github.com/vladimino/iptv-watchlist/actions
 The scheduled runs of 22, 23 and 24 December were red for different causes, introduced or exposed by merges since the previous repair; 92 merges lay between `af1ba894` and `ce5c337c`. The owner decided on 24 December 2026 to run the same set every 4 hours (`17 */4 * * *`) instead of once a day. The set, limits and gates are unchanged. This narrows the search after a failure; it does not prevent one.
 
 The eight scheduled runs of 17 to 24 December started between 10:04 and 11:52 UTC for the 04:17 slot, so real start times and the number of runs per day have to be observed.
+
+## First run of the 4-hour schedule (addendum, 24 Dec 2026, evening)
+
+**Failure.** Scheduled run [51669097620](https://github.com/vladimino/iptv-watchlist/actions/runs/51669097620) on `9ea013b8`, 56 merges after the green `41d68ba7`: rehearsal green, performance 35 of 37, mutation 43 of 44. It started at 21:21 UTC; no run started for the 16:17 slot before that. Both causes are in tests; no product code changed in the repair.
+
+**Cause 1, synthetic fixture.** `footer-memory.mjs` and `prediction-p17e-profile.mjs` found the footer block `ratings` degraded. [#2167](https://github.com/vladimino/iptv-watchlist/pull/2167) (`0d24f292`, AIR-1039) removed the `ratings_document` reads, so the queue, cursor and run record need Personal Stages B and C, and `scripts/footer-memory-profile.mjs` opened only Stage A. The block is clean on the parent commit `86e27ebe` and degraded on `0d24f292`. The fixture now has Stages A, B and C open at their flip generation; both routes answer with no degraded block and the same collection (2,937 watched, 3,304 rated at 9,300 rows).
+
+**Cause 2, lost coverage.** In `letterboxd-diary-identity-mutation.mjs` the mutant "TMDB detail agreement is skipped" survived. [#2196](https://github.com/vladimino/iptv-watchlist/pull/2196) (`9ea013b8`, AIR-1107) stopped comparing title and year and removed the only two Diary cases that reached that line. The remaining rule (the document is that movie id and not a TV document) is still in the code. `tests/letterboxd-diary-identity.mjs` (core) now has a case for a different id and one for a TV document.
+
+**Harness gap found on the way.** This harness did not run its tests on the unmutated module, so a test that already fails made it report every mutant as killed. It now requires the three tests to pass first.
+
+## A mutation file outgrew the file limit (addendum, 25 Dec 2026)
+
+**Failure.** Scheduled run [51739154917](https://github.com/vladimino/iptv-watchlist/actions/runs/51739154917) on `68ddf0b6` (06:24 UTC): performance and rehearsal green, mutation 42 of 43. `person-search-index-operator-mutation.mjs` was stopped at the 300 s file limit.
+
+**Cause.** Growth, not a hang. The file took 194 to 225 s in the four runs before. [#2227](https://github.com/vladimino/iptv-watchlist/pull/2227) (`a76d8c84`, AIR-980) made the test that every mutant runs about twice as long and added 7 mutants (52 to 59). The independent review measured that test alone: about 9 s before, 15 s with the new source and the old cases, 19 to 20 s with both. The larger part is therefore the operator itself: every `readContext` now calls `readPersonSearchSchemaPin`, which reads `sqlite_master` and tokenises trigger SQL again on each closure pass, about 16 ms per call on the SQLite stand-in. For an owner-only operator this is acceptable; the cost on production D1 was not measured. A local run without the limit killed all 59 mutants and none ran longer than 24 s.
+
+**Repair.** The harness is a library with three part files, the pattern of `canonical-producer-driver-mutation`. Each part checks every anchor and the unmutated test first, then runs its third (20, 20 and 19 mutants). Two halves took 115 s and 105 s alone on a local machine, which the review judged too close to the limit beside other heavy files on CI. No mutant was removed and the 300 s limit is unchanged. The full group is run on the branch before merge; the part times are in the pull request.

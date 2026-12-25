@@ -16,10 +16,9 @@ const allMarkup = [];
 const enc = encodeURIComponent;
 const FILM_SEARCH = {contract: 'film-search/1', items: [], next: null, unavailable: [], workBound: false, indexLag: 0, work: {}};
 
-// PERSONPAGE_SOURCE_MAP points a source at a mutant (tests/admin-person-queue-mutation.mjs).
 const mutants = JSON.parse(process.env.PERSONPAGE_SOURCE_MAP || '{}');
 const source = file => mutants[file] ?? file;
-const sources = ['src/admin/client.js', 'src/admin/person-client.js', 'src/admin/person-view.js', 'src/admin/person-owner-view.js', 'src/admin/person-owner-client.js', 'src/admin/person-merge-view.js', 'src/admin/person-merge-client.js', 'src/admin/person-name-client.js'].map(f => fs.readFileSync(source(f), 'utf8')).join('\n');
+const sources = ['src/admin/client.js', 'src/admin/film-title-client.js', 'src/admin/person-client.js', 'src/admin/person-view.js', 'src/admin/person-owner-view.js', 'src/admin/person-owner-client.js', 'src/admin/person-merge-view.js', 'src/admin/person-merge-client.js', 'src/admin/person-name-client.js'].map(f => fs.readFileSync(source(f), 'utf8')).join('\n');
 const page = fs.readFileSync('public/return-home.js', 'utf8') + '\n' + fs.readFileSync(source('public/admin.js'), 'utf8').replace(/\nstartAdmin\(\);\s*$/, '\n');
 
 // ---- a string-backed DOM: only what the Person group and the Person card touch ----
@@ -78,7 +77,7 @@ const window = {location, history, addEventListener() {}, matchMedia: null};
 const context = vm.createContext({window, document, history, location, URL, URLSearchParams, Promise, JSON, Object, Array, Number, String, Map, Set, console, fetch: fetchImpl, AbortController, setTimeout, clearTimeout, requestAnimationFrame: fn => fn(), Response, Intl, Date, RegExp});
 vm.runInContext(sources + '\n' + page, context);
 const call = (name, ...args) => vm.runInContext(name, context)(...args);
-const open = async search => { location.href = 'https://admin.test/admin' + search; await call('adminRender'); };
+const open = async search => { location.href = 'https://admin.test/admin/people' + search; await call('adminRender'); };
 const record = html => { allMarkup.push(html); return html; };
 const group = () => record(results.match(GROUP)?.[0] || '');
 const card = () => record(detailBody);
@@ -89,7 +88,7 @@ const fetchJson = async path => { const response = await live.handle(path); retu
 await open('');
 {
   const html = group();
-  assert.match(html, /<h3>Люди <small>25\+<\/small><\/h3>/, 'the first browse page is a full page with a continuation');
+  assert.match(html, /data-admin-more="person"/, 'the first browse page is a full page with a continuation');
   assert.equal(ids(html).length, 25);
   assert.equal(new Set(ids(html)).size, 25, 'one result per human');
   assert.match(html, /data-admin-more="person"/);
@@ -104,7 +103,7 @@ await open('');
   assert.equal(all.includes(SURVIVOR), true);
   assert.deepEqual(all.slice(0, 25), first, 'continuation keeps the first page');
   assert.doesNotMatch(group(), /data-admin-more="person"/, 'no button after the last page');
-  assert.match(group(), new RegExp(`<h3>Люди <small>${all.length}</small></h3>`));
+  assert.doesNotMatch(group(), /data-admin-more=|<small>/, 'no counter, and no more button on an exhausted list');
   assert.ok(focused.length > 0, 'focus moves to the first new row after More');
 }
 
@@ -116,14 +115,13 @@ await open('?q=' + enc('клинт'));
   assert.match(html, /Клинт Иствуд/);
   assert.match(html, /режиссёр/);
   assert.match(html, /актёр/);
-  assert.match(html, /совпало: имя/);
-  assert.match(html, new RegExp(`href="/admin\\?q=${enc('клинт')}&amp;kind=person&amp;id=${enc(SURVIVOR).replace(/%/g, '%')}`), 'the row links to the Person card, keeping the query');
+  assert.doesNotMatch(html, /совпало|admin-status|data-merge-pick/, 'one quiet line: no match badge and no button on a row');
+  assert.match(html, new RegExp(`href="/admin/people\\?q=${enc('клинт')}&amp;id=${enc(SURVIVOR).replace(/%/g, '%')}`), 'the row links to the Person card, keeping the query');
   await open('?q=eastwood');
   assert.deepEqual(ids(group()), [SURVIVOR], 'the original name finds the same human');
-  assert.match(group(), /совпало: (оригинальное имя|альтернативное имя)/);
   await open('?q=' + enc('zzzzzz'));
   assert.match(group(), /data-admin-exhausted="true"/);
-  assert.match(group(), /Людей по этому запросу нет: обход завершён/);
+  assert.match(group(), /Никого не нашлось/);
   assert.equal(ids(group()).length, 0);
 }
 
@@ -131,8 +129,8 @@ await open('?q=' + enc('клинт'));
 {
   await open('?q=' + enc(SOURCE));
   let html = group();
-  assert.match(html, /перенаправлен/);
-  assert.match(html, new RegExp('перенаправлен с ' + SOURCE.replace(/[/]/g, '\\/')));
+  assert.match(html, /class="pl-name"/);
+  assert.equal(html.replace(/(href|data-[\w-]+)="[^"]*"/g, '').includes(SOURCE), false, 'no id in the row text');
   assert.deepEqual(ids(html), [SURVIVOR], 'a retired id resolves to the surviving human');
   await open('?q=' + enc('person:tmdb_actor/424242'));
   html = group();
@@ -148,10 +146,10 @@ await open('?q=' + enc('клинт'));
 
 // ---- the lag notice words the two kinds apart: "не показано" counts only rows that are not on the page ----
 {
-  const notice = (indexLag, indexDropped) => call('adminPersonGroup', {state: 'ready', rows: [], indexLag, indexDropped}, null, {}).match(/<p class="muted admin-person-lag"[^>]*>(.*?)<\/p>/)?.[1];
-  assert.equal(notice(1, 0), 'Индекс отстаёт от каталога до пересборки: 1 запис. показано по прежнему имени.');
-  assert.equal(notice(2, 2), 'Индекс отстаёт от каталога до пересборки: 2 запис. не показано.');
-  assert.equal(notice(3, 1), 'Индекс отстаёт от каталога до пересборки: 2 запис. показано по прежнему имени, 1 запис. не показано.');
+  const notice = (indexLag, indexDropped) => call('adminPersonGroup', {state: 'ready', rows: [], indexLag, indexDropped}, null, {}).match(/<p class="pl-note" data-admin-person-lag[^>]*>(.*?)<\/p>/)?.[1];
+  assert.equal(notice(1, 0), 'Часть имён ещё обновляется: не все результаты могут быть показаны.');
+  assert.equal(notice(2, 2), 'Часть имён ещё обновляется: не все результаты могут быть показаны.');
+  assert.equal(notice(3, 1), 'Часть имён ещё обновляется: не все результаты могут быть показаны.');
   assert.equal(notice(0, 0), undefined);
   const view = call('adminPersonSearchView', {ok: true, body: {contract: 'person-search/1', items: [], indexLag: 3, indexDropped: 1}});
   assert.equal(view.indexDropped, 1, 'the client keeps the dropped count');
@@ -167,7 +165,7 @@ await open('?q=' + enc('клинт'));
   assert.equal(ambiguous.items[0].id, null, 'an ambiguous key names no competing id');
   const row = call('adminPersonHit', ambiguous.items[0], {q: '', kind: 'film', id: '', queue: '', sort: ''});
   record(row);
-  assert.match(row, /ключ неоднозначен/);
+  assert.match(row, /подходит несколько людей/);
   assert.doesNotMatch(row, /href=/);
   assert.equal(view({state: 'unavailable', reason: 'person_search_index_unbuilt', unaffected: ['id', 'key']}).state, 'unavailable');
   assert.equal(view({contract: 'person-search/1', error: {code: 'stale_cursor', reason: 'authority_moved'}}).state, 'stale_cursor');
@@ -182,9 +180,8 @@ await open('?q=' + enc('клинт'));
   let html = group();
   assert.match(html, /data-admin-person-unavailable="person_search_index_unbuilt"/);
   assert.match(html, /role="alert"/);
-  assert.match(html, /Поиск людей по имени ещё не построен/);
-  assert.match(html, /id человека, внешний ключ, roleId, карточка, фильмография/);
-  assert.match(html, /Список людей программы взамен не показывается/);
+  assert.match(html, /Поиск людей по имени пока не работает/);
+  assert.match(html, /Список людей из программы взамен не показывается/);
   assert.equal(ids(html).length, 0);
   await open('?q=tmdb_person:191');
   assert.deepEqual(ids(group()), [Y], 'a key lookup works while the index is unbuilt');
@@ -199,11 +196,11 @@ await open('?q=' + enc('клинт'));
   await open('?q=' + enc('клинт'));
   html = group();
   assert.match(html, /data-admin-person-unavailable="person_authority_legacy"/);
-  assert.match(html, /не переведён в канонический режим/);
+  assert.match(html, /Каталог людей ещё не готов/);
   assert.equal(ids(html).length, 0, 'no programme fallback');
   await open('?kind=person&id=' + enc(SURVIVOR));
   assert.match(card(), /data-admin-person-detail="unavailable"/);
-  assert.match(card(), /не переведён в канонический режим/);
+  assert.match(card(), /Каталог людей ещё не готов/);
   assert.doesNotMatch(card(), /data-admin-person-films=/, 'no filmography is asked for a card that is not shown');
   assert.equal(legacy.counters.snapshot, 0);
 
@@ -226,39 +223,29 @@ await open('?q=' + enc('клинт'));
   fetchRoute = (url, init) => live.handle(url, init);
 }
 
-// ================= 5. the Person card: found, with portrait provenance, names, keys, records, redirects, enrichment =================
+// ================= 5. the Person card: found, with portrait provenance, names, redirects =================
 await open('?kind=person&id=' + enc(SURVIVOR));
 {
   const html = card();
   assert.match(html, /data-admin-person-detail="found"/);
   assert.match(html, /<h2 id="admin-detail-title" tabindex="-1">Клинт Иствуд<\/h2>/);
-  assert.match(html, /решение владельца/, 'the tier of the name');
+  assert.doesNotMatch(html, /имя подтверждено|имя не проверено/, 'no badge');
   assert.match(html, new RegExp(`<img src="${PORTRAIT.replace(/[.]/g, '\\.')}" alt="Портрет: Клинт Иствуд" loading="lazy" decoding="async" referrerpolicy="no-referrer"`));
-  assert.match(html, /Источник: tmdb/);
-  assert.match(html, /CC-BY/);
-  assert.match(html, /Photo by T/);
-  assert.match(html, /<a href="https:\/\/example\.test\/license" rel="noopener noreferrer" target="_blank">лицензия<\/a>/);
-  assert.match(html, /портрет · tmdb · needs_attention · license_missing/, 'the portrait enrichment state');
-  assert.match(html, /имя · wikidata · complete_with_gaps · no_ru_label/, 'the name enrichment state');
+  assert.doesNotMatch(html, /figcaption|CC-BY/, 'TMDB portraits carry no licence line');
+  assert.doesNotMatch(html.replace(/(href|src|data-[\w-]+)="[^"]*"/g, ''), /needs_attention|license_missing|no_ru_label|tmdb_actor|режим canonical/i, 'no code, id or enrichment state is shown');
   assert.match(html, /Clint Eastwood/, 'the original name is an alias');
-  assert.match(html, /Записи \(2\)/);
-  assert.match(html, new RegExp(SOURCE.replace(/[/]/g, '\\/')), 'the retired id is listed as a redirect into this human');
   assert.match(html, /режиссёр/);
-  assert.match(html, /родной/);
-  assert.match(html, /держит этот человек/);
-  assert.match(html, /режим canonical/);
-  assert.match(html, /записывают только блоки «Решение владельца» и «Слияние и отмена», и только после подтверждения/, 'AIR-982 S6a: the card names its one write block');
   assert.match(html, /data-owner-editor/, 'AIR-982 S6a: the owner editor is part of the canonical card');
   assert.equal(vm.runInContext('adminLive.personFilms.shown.length', context), 25, 'the first filmography page');
-  assert.match(html, /<h3 id="admin-person-films-title">Фильмография <small>25\+<\/small><\/h3>/);
-  assert.match(html, /в том числе вне текущей программы/);
+  assert.match(html, /<h3 id="admin-person-films-title">Фильмы<\/h3>/);
+  assert.doesNotMatch(html, /программ/i);
   assert.match(html, /Показана часть фильмографии/);
   assert.match(html, /data-admin-person-films-more/);
   assert.match(html, /Первый фильм/);
-  assert.match(html, /нет названия · показано оригинальное название/, 'a Film with no title shows its labelled fallback');
-  assert.match(html, new RegExp(`href="/admin\\?kind=film&amp;id=${enc(FILMS[0])}"[^>]*data-admin-kind="film" data-admin-id="${FILMS[0].replace(/[/]/g, '\\/')}"`), 'a link to the canonical Film');
-  assert.match(html, /в списке/, 'the watchlist flag of a Film');
-  assert.equal((html.match(/<li><a class="admin-hit admin-person-film"/g) || []).length, 25);
+  assert.doesNotMatch(html, /admin-status/, 'no status badge');
+  assert.match(html, new RegExp(`href="/admin/films\\?id=${enc(FILMS[0])}"[^>]*data-admin-kind="film" data-admin-id="${FILMS[0].replace(/[/]/g, '\\/')}"`), 'a link to the canonical Film');
+  assert.doesNotMatch(html, /в списке|показ(ы|ов) |в программе/i, 'nothing about showings or the watchlist');
+  assert.equal((html.match(/<li><a class="pc-film"/g) || []).length, 25);
   assert.equal(live.counters.snapshot, 0);
 
   // the whole back-filmography, page by page: 50 distinct Films, none repeated, the last page says so
@@ -267,12 +254,12 @@ await open('?kind=person&id=' + enc(SURVIVOR));
   while (/data-admin-person-films-more/.test(detailBody) && guard++ < 10) await call('onAdminPersonFilmsMore');
   const all = [...detailBody.matchAll(/data-admin-kind="film" data-admin-id="([^"]+)"/g)].map(m => m[1].replace(/&#39;/g, "'"));
   assert.deepEqual(all, FILMS, 'every distinct Film once, in order, Films outside any programme included');
-  assert.match(detailBody, /<h3 id="admin-person-films-title">Фильмография <small>50<\/small><\/h3>/);
+  assert.match(detailBody, /<h3 id="admin-person-films-title">Фильмы<\/h3>/);
   assert.match(detailBody, /Показана вся фильмография/);
   assert.doesNotMatch(detailBody, /data-admin-person-films-more/);
   assert.equal(focused.length, 1, 'focus moves to the first new Film of the page that was added');
   assert.equal(focused[0], FILMS[25]);
-  assert.match(detailBody, /режиссёр<\/span><span class="admin-status admin-status-plain">актёр/, 'a Film with both roles is one row with both roles');
+  assert.match(detailBody, /<span class="pc-film-role">режиссёр, актёр<\/span>/, 'a Film with both roles is one row with both roles');
   card();
 }
 
@@ -282,26 +269,21 @@ await open('?kind=person&id=' + enc(SURVIVOR));
   let html = card();
   assert.match(html, /data-admin-person-detail="redirected"/);
   assert.match(html, /data-admin-person-redirect/);
-  assert.match(html, /перенаправлен на текущего человека/);
-  assert.match(html, /прежний id сохранён как перенаправление/);
-  assert.match(html, /data-admin-person-films-redirect/, 'a redirect found during the walk is reported');
+  assert.match(html, /объединили запрошенного/);
   await open('?kind=person&id=' + enc(CSURV));
   html = card();
   assert.match(html, /data-admin-person-detail="conflict"/);
   assert.match(html, /data-admin-person-name-conflict/);
   assert.match(html, /Спорный Первый/);
   assert.match(html, /Спорный Второй/);
-  assert.match(html, /ни одно имя не объявлено основным/, 'a conflict is shown as such and nothing is elected');
-  assert.match(html, /конфликт имени владельца/);
+  assert.match(html, /Есть другой вариант имени/);
   await open('?kind=person&id=' + enc(K));
   html = card();
   assert.match(html, /data-admin-person-detail="conflict"/);
-  assert.match(html, /data-admin-person-key-conflict/);
-  assert.match(html, /Wikidata Q99/);
-  assert.match(html, /class="admin-person-conflict"/);
+  assert.doesNotMatch(html, /data-admin-person-key-conflict|Wikidata|Связи|спорные данные|data-owner-keys|data-owner-records|Другие имена/, 'ADR 0296 decision 7: keys, records and variants are not on the card');
   await open('?kind=person&id=' + enc(N));
   html = card();
-  assert.match(html, /Канонического имени нет: показано имя в оригинале|нет имени/, 'a Person with no accepted name shows its state, not a lower tier as a name');
+  assert.match(html, /data-owner-value value=""/, 'a Person with no accepted name is titled by the original name and the field is empty');
   await open('?kind=person&id=' + enc('person:tmdb_actor/424242'));
   html = card();
   assert.match(html, /data-admin-person-detail="absent"/);
@@ -310,19 +292,17 @@ await open('?kind=person&id=' + enc(SURVIVOR));
   await open('?kind=person&id=Clint');
   html = card();
   assert.match(html, /data-admin-person-detail="invalid"/);
-  assert.match(html, /Неверный формат id/);
+  assert.match(html, /Запрос не распознан/);
   assert.equal(call('adminPersonDetailView', {ok: false, status: 409, error: 'http_409', body: {contract: 'admin-person-detail/1', verdict: 'ambiguous', reason: 'key_held_by_several', requestedId: 'tmdb_person:1'}}).verdict, 'ambiguous');
   html = record(call('adminPersonDetailPanel', {detail: call('adminPersonDetailView', {ok: false, status: 409, error: 'http_409', body: {contract: 'admin-person-detail/1', verdict: 'ambiguous', requestedId: 'tmdb_person:1'}}), films: null}, {q: '', kind: 'person', id: 'x', queue: '', sort: ''}));
   assert.match(html, /data-admin-person-detail="ambiguous"/);
-  assert.match(html, /Ключ неоднозначен/);
-  assert.match(html, /конкурирующие id здесь не показываются/);
+  assert.match(html, /Подходит несколько людей/);
   assert.doesNotMatch(html, /href=/);
   html = record(call('adminPersonDetailPanel', {detail: call('adminPersonDetailView', {ok: false, status: 0, error: 'network', body: null}), films: null}, {q: '', kind: 'person', id: 'x', queue: '', sort: ''}));
   assert.match(html, /data-admin-person-detail="unavailable"/, 'a lost network is a typed unavailable card, not an empty one');
   // an unreadable portrait host is never loaded; an unusable portrait and a missing portrait are stated
   await open('?kind=person&id=' + enc(Y));
-  assert.match(card(), /data-admin-person-portrait="unusable"/);
-  assert.match(card(), /лицензия не позволяет показ/);
+  assert.doesNotMatch(card(), /data-admin-person-portrait|лицензия не позволяет/, 'only a portrait that can be shown is on the card');
   assert.equal(call('adminPersonPortraitUrl', 'https://evil.example/x.jpg'), null);
   assert.equal(call('adminPersonPortraitUrl', 'https://image.tmdb.org/t/p/w500/a"onerror=x.jpg'), null);
   assert.equal(call('adminPersonPortraitUrl', 'javascript:alert(1)'), null);
@@ -334,8 +314,7 @@ await open('?kind=person&id=' + enc(SURVIVOR));
   const html = card();
   assert.match(html, /data-admin-person-films="typed"/);
   assert.match(html, /data-admin-person-films-stop="person_filmography_noncanonical"/);
-  assert.match(html, /В кредитах есть фильм, снятый с использования/);
-  assert.match(html, /film:r\/gone → film:r\/kept/, 'the retired Film and its survivor are named');
+  assert.match(html, /есть фильм, снятый с использования/);
   assert.match(html, /data-admin-person-films-restart/);
   assert.match(html, /data-admin-person-detail="found"/, 'the card itself stays');
 
@@ -353,7 +332,7 @@ await open('?kind=person&id=' + enc(SURVIVOR));
   assert.match(html2, /data-admin-person-films-stop="person_cursor_stale"/);
   assert.match(html2, /слияние или разделение/);
   assert.match(html2, /Показана часть фильмографии: продолжение остановлено/);
-  assert.equal((html2.match(/admin-person-film"/g) || []).length, rowsBefore, 'the rows already shown are kept, never a mixed page and never a complete list');
+  assert.equal((html2.match(/class="pc-film"/g) || []).length, rowsBefore, 'the rows already shown are kept, never a mixed page and never a complete list');
   assert.doesNotMatch(html2, /data-admin-person-films-more/);
   assert.doesNotMatch(html2, /Показана вся фильмография/);
   // the restart asks the first page again and shows the new membership
@@ -371,7 +350,7 @@ await open('?kind=person&id=' + enc(SURVIVOR));
   await open('');
   const old = vm.runInContext('adminLive.next.person', context);
   assert.ok(old);
-  location.href = 'https://admin.test/admin?q=' + enc('page');
+  location.href = 'https://admin.test/admin/people?q=' + enc('page');
   await call('adminRender');
   assert.ok(vm.runInContext('adminLive.nextPersonKey', context).includes('page'), 'the cursor belongs to the query it was minted for');
   vm.runInContext('adminLive.nextPersonKey = JSON.stringify(["other","relevance"])', context);
@@ -391,25 +370,32 @@ await open('?kind=person&id=' + enc(SURVIVOR));
   const render = reference => record(call('adminPersonDetailPanel', {detail: call('adminPersonDetailView', {ok: true, status: 200, error: null, body: body(reference)}), films: null}, {q: '', kind: 'person', id: 'x', queue: '', sort: ''}));
   const html = render('https://image.tmdb.org/t/p/w500/a.jpg');
   assert.doesNotMatch(html, /<img src=x|onerror=alert\(1\)>|"onerror/i, 'a hostile name, alias, key and portrait source never become markup');
-  assert.ok((html.match(/&lt;img src=x onerror=alert\(1\)&gt;/g) || []).length >= 4, 'the hostile text is shown escaped in several fields');
+  assert.ok((html.match(/&lt;img src=x onerror=alert\(1\)&gt;/g) || []).length >= 2, 'the hostile text is shown escaped in several fields');
   assert.equal((html.match(/<img\b/g) || []).length, 1, 'only the one portrait image');
   assert.match(html, /<img src="https:\/\/image\.tmdb\.org\/t\/p\/w500\/a\.jpg" alt="Портрет: &lt;img/);
   for (const bad of ['https://image.tmdb.org.evil.com/x.jpg', 'https://image.tmdb.org@evil.com/x.jpg', 'https://image.tmdb.org:444/x.jpg', 'https://user:pw@image.tmdb.org/x.jpg', 'HTTPS://image.tmdb.org/x.jpg', '//evil.com/x.jpg', 'http://image.tmdb.org/x.jpg', 'https://image.tmdb.org', 'https://commons.wikimedia.org/wiki/File:X.jpg', 'https://evil.com/https://image.tmdb.org/x.jpg', 'https://image.tmdb.org/x"onerror=1']) {
     assert.equal(call('adminPersonPortraitUrl', bad), null, bad);
     const out = render(bad);
     assert.equal((out.match(/<img\b/g) || []).length, 0, 'text branch, no image: ' + bad);
-    assert.match(out, /Портрет записан, но адрес не показан/);
+    assert.doesNotMatch(out, /data-admin-person-portrait/, 'a portrait that may not be shown is not on the card: ' + bad);
   }
   assert.equal(call('adminPersonPortraitUrl', 'https://upload.wikimedia.org/wikipedia/commons/a/a.jpg'), 'https://upload.wikimedia.org/wikipedia/commons/a/a.jpg');
+}
+
+// A hit on a former name is never a normal match (ADR 0270).
+{
+  const row = {id: 'person:x/1', name: 'Новое Имя', roles: ['actor'], canonicalPerson: true, verdict: 'found', matched: {kind: 'name', term: 'Старое <b>'}};
+  assert.match(call('adminPersonHit', {...row, matchedStale: true}, {kind: 'person', id: ''}), /<small class="pl-former">совпало с прежним именем «Старое &lt;b&gt;»<\/small>/);
+  assert.doesNotMatch(call('adminPersonHit', row, {kind: 'person', id: ''}), /прежним/);
 }
 
 // ================= 9. the whole UI is read-only, GET-only, snapshot-free and offline =================
 {
   // AIR-982 S6a: the owner editor block (plain buttons and one text field, tests/admin-person-owner-page.mjs) is the ONE write block of the card; everything outside it stays read-only.
-  const OWNER_BLOCK = /<section class="admin-(?:owner|merge)-editor"[\s\S]*?<\/section>/g;
+  const OWNER_BLOCK = /<section class="(?:pc-name|admin-merge-editor pc-merge)"[\s\S]*?<\/section>/g;
   for (const html of allMarkup.map(item => item.replace(OWNER_BLOCK, ''))) {
     assert.doesNotMatch(html, /<form|<input|<textarea|<select|contenteditable|method=|name="person-name|admin-name-form|data-title-review|<button type="submit"/i, 'no write control in the Person group or card');
-    for (const button of html.match(/<button[^>]*>/g) || []) assert.match(button, /data-admin-more="person"|data-merge-pick=|data-admin-person-restart|data-admin-person-films-(more|restart)/, 'only read-side buttons: ' + button);
+    for (const button of html.match(/<button[^>]*>/g) || []) assert.match(button, /data-admin-more="person"|data-nameless-more|data-admin-person-restart|data-admin-person-films-(more|restart)/, 'only read-side buttons: ' + button);
   }
   assert.ok(allMarkup.length > 20);
   assert.ok(requests.every(request => request.method === 'GET'), 'GET only');
@@ -424,44 +410,18 @@ await open('?kind=person&id=' + enc(SURVIVOR));
   // no programme scan and no legacy cache in the UI path
   for (const file of ['src/admin/person-client.js', 'src/admin/person-view.js']) assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /\/api\/admin\/people|adminLoadSnapshot|programme\.json|localStorage|sessionStorage|caches\.|method:\s*'(POST|PUT|PATCH|DELETE)'/, file);
 }
-// ================= 9. a quality queue (AIR-982): a row opens the canonical Person card, never the retired snapshot name form; legacy authority says unavailable =================
+// ================= 10. an old quality-queue link opens the canonical Person card in «Люди» (AIR-1110) =================
 {
-  const person = {id: 'tmdb_actor/190', name: 'Clint Eastwood', original: 'Clint Eastwood'};
-  const programme = {films: [], people: {directors: [], actors: [person]}};
-  const queued = '?queue=localization-missing&kind=person&id=' + enc(TA);
-  const row = {live: true, canonicalPerson: true, id: TA, personId: TA, preferred: 'Clint Eastwood', original: 'Clint Eastwood', localization: {status: 'missing'}, localizationConflicts: [], externalIds: []};
-  queueWorld = {items: [row], nextCursor: null, examined: 1, total: 1};
-  const canonical = adminRoute(file, {programme});
-  fetchRoute = (url, init) => canonical.handle(url, init);
-  await open(queued);
-  assert.deepEqual(ids(group()), [TA], 'the queue lists the Person by canonical id');
-  let html = card();
-  assert.doesNotMatch(html, /admin-name-form/, 'the retired snapshot name form is not rendered');
+  const before = requests.length;
+  location.href = 'https://admin.test/admin?queue=localization-missing&kind=person&id=' + enc(TA);
+  fetchRoute = (url, init) => live.handle(url, init);
+  await call('adminRender');
+  const html = card();
   assert.match(html, /data-admin-person-detail="found"/);
   assert.match(html, /data-owner-editor/);
   assert.match(html, /data-merge-editor/);
-  assert.match(html, /Клинт Иствуд/);
-  assert.doesNotMatch(html, /queue=/, 'a link of the canonical card leaves the queue: a queue reads programme Films and People only');
-  // the link to another holder of a key leaves the queue too
-  const held = vm.runInContext('adminLive.personFilms', context);
-  const other = {...held, detail: {...held.detail, person: {...held.detail.person, externalIds: [{scheme: 'wikidata', value: 'Q1', holder: 'other', holderPersonId: Y, assertions: []}]}}};
-  const panel = call('adminPersonDetailPanel', other, {q: '', kind: 'person', id: TA, queue: 'localization-missing', sort: ''});
-  assert.match(panel, new RegExp('data-admin-id="' + Y.replace(/[/]/g, '\\/') + '"'));
-  assert.doesNotMatch(panel, /queue=/);
-  const link = {getAttribute: name => (name === 'data-admin-kind' ? 'film' : FILMS[0]), closest: selector => (selector === '[data-admin-person-detail]' ? {} : null)};
-  const target = {closest: selector => (selector === '[data-admin-id]' ? link : selector === '[data-admin-person-detail]' ? {} : null)};
-  await call('onAdminDetailClick', {target, button: 0, preventDefault() {}});
-  assert.equal(new URL(location.href).searchParams.get('queue'), null, 'the click drops the queue');
-  assert.equal(new URL(location.href).searchParams.get('id'), FILMS[0]);
-
-  const legacy = adminRoute(variant(file, 'queue-legacy', "UPDATE canonical_person_authority SET mode='legacy',generation=2 WHERE id=1;"), {programme});
-  fetchRoute = (url, init) => legacy.handle(url, init);
-  queueWorld = {items: [], nextCursor: null, unavailable: {reason: 'person_authority_legacy'}};
-  await open(queued);
-  assert.equal(ids(group()).length, 0);
-  assert.match(group(), /person_authority_legacy/, 'the queue says why it is unavailable, not that it is empty');
-  assert.doesNotMatch(card(), /data-admin-person-detail="found"/);
-  fetchRoute = (url, init) => live.handle(url, init);
-  queueWorld = false;
+  assert.doesNotMatch(html, /admin-name-form|queue=/);
+  assert.ok(requests.slice(before).every(request => !/queue=|\/api\/admin\/(people|films|overview)/.test(request.path)), 'no queue is read');
 }
+
 console.log('admin-person-page: ok');
