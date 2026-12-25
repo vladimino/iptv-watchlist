@@ -17,7 +17,7 @@ const text = Object.fromEntries(Object.entries(files).map(([name, file]) => [nam
 for (const id of ['iw-section', 'iw-form', 'iw-type', 'iw-disposition', 'iw-q', 'iw-include', 'iw-reset', 'iw-refresh', 'iw-loading', 'iw-error', 'iw-error-text', 'iw-retry', 'iw-stale', 'iw-reload', 'iw-verdict', 'iw-coverage', 'iw-coverage-body', 'iw-empty', 'iw-empty-text', 'iw-results', 'iw-more']) assert.match(html, new RegExp(`id="${id}"`), id);
 assert.match(html, /<h1>Единая очередь идентификации<\/h1>/, 'its own page, with its own H1');
 assert.match(html, /<a href="\/admin\/identity" aria-current="page" data-return-carry>Идентификация<\/a>/, 'its own tab is the current one');
-assert.ok(html.indexOf('<a href="/admin/limb" data-return-carry>Лимб</a><a href="/admin/identity"') > 0 && html.indexOf('data-return-carry>Идентификация</a><a href="/admin/posters"') > 0, 'the tab sits between Лимб and Постеры');
+assert.ok(html.indexOf('<a href="/admin/limb" data-return-carry>Лимб</a><a href="/admin/identity"') > 0 && html.indexOf('data-return-carry>Идентификация</a><a href="/admin/channels"') > 0, 'the tab sits between Лимб and Каналы');
 assert.match(html, /<script src="\/admin-identity\.js"><\/script>/); assert.doesNotMatch(html, /admin-limbo\.js/, 'the Limb script is not loaded here');
 assert.ok(!limboHtml.includes('iw-section') && !limboHtml.includes('id="iw-') && !limboHtml.includes('Единая очередь идентификации'), 'the Limb page no longer holds the identity queue');
 assert.doesNotMatch(html, /id="limbo-/, 'and this page holds nothing of the Limb queue');
