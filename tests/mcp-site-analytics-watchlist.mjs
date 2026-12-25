@@ -20,7 +20,8 @@ for(let n=1;n<=7;n++){
  L.film(file,F(n),[['tmdb',String(n)],['letterboxd','lid'+n]]);
  sqlite(file,`INSERT INTO film_metadata (film_id,schema_version,year,runtime,genres_json,payload_json,content_sha256,updated_at) VALUES (${q(F(n))},1,${1990+n*5},100,${q(n%2?'["drama"]':'["crime"]')},'{}','${'a'.repeat(64)}',${q(AT)});`);
 }
-const day=offset=>new Date(Date.now()+offset*86400000).toISOString().slice(0,10);
+// The product's days are Europe/Madrid ones, which after Madrid midnight are a day ahead of UTC.
+const day=offset=>new Date(Date.parse(new Date().toLocaleDateString('en-CA',{timeZone:'Europe/Madrid'}))+offset*86400000).toISOString().slice(0,10);
 const noon=date=>date+'T12:00:00.000Z';
 sqlite(file,"INSERT OR REPLACE INTO personal_stage (stage,state,generation,flip_generation,updated_at) VALUES ('A','open',3,3,"+q(AT)+"),('B','open',1,1,"+q(AT)+');'
  +'UPDATE event_authority SET mode=\'d1\',generation=1,switched_at='+q(AT)+' WHERE id=1;'
