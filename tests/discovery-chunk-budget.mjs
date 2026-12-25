@@ -1525,7 +1525,7 @@ for(const [name,disturb] of [
 
 // ADR 0301: a terminal series title is never selected for TMDB; the chunk's screen page still stores its exclusion.
 {
- const stuck={status:'no_confident_match',attempts:5,terminalReason:'repeated_uncertain_match'};
+ const stuck={status:'no_confident_match',attempts:5,terminalReason:'repeated_uncertain_match',rejectedTmdbIds:['77'],ownerIdentity:{effect:'reject',tmdbId:'77'}};
  const item={...hotItem({key:'h-serial',year:null,lastAiring:hotStart+40000}),title:'Мажор. 1-я серия',normalizedTitle:'мажор 1 я серия'};
  const {file,env}=await fixture({items:[item],decisions:{'h-serial':stuck}});
  const {context,searched}=chunkContext({clock:{offset:0},respond:()=>({results:[]})});
@@ -1536,6 +1536,9 @@ for(const [name,disturb] of [
  const row=sql(file,"SELECT status, payload_json FROM discovery_decision WHERE observation_key='h-serial'")[0];
  assert.equal(row.status,'excluded_nonfilm');
  assert.equal(JSON.parse(row.payload_json).reason,'series_part');
+ // The owner's rejection stays on the excluded decision, so «Это фильм» cannot bring the rejected id back.
+ assert.deepEqual(JSON.parse(row.payload_json).rejectedTmdbIds,['77']);
+ assert.deepEqual(JSON.parse(row.payload_json).ownerIdentity,stuck.ownerIdentity);
 }
 
 restoreClock();
