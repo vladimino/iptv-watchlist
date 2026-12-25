@@ -265,13 +265,13 @@ const states=file=>rows(file,"SELECT part,source,status,reason FROM person_enric
 // One AI page reads a bounded window of Persons: with nobody matching in it the page is empty and the cursor moves to the window's end; the walk then finds the Person behind it and ends
 {
  const w=await world();
- const add=(id,status)=>assert.equal(sqlite(w.file,`INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('${id}','${id.slice(7)}',1,'${T}');INSERT INTO person_enrichment_state (person_id,part,source,status,reason,cohort,due_since,updated_at) VALUES ('${id}','person','*','active','check_membership','history','${T}','${T}');`+(status?`INSERT INTO person_enrichment_state (person_id,part,source,status,cohort,due_since,updated_at) VALUES ('${id}','name','tmdb','${status}','history','${T}','${T}');`:'')).status,0);
- for(let i=0;i<5;i++)add(`person:x/a${i}`,'due');
- add('person:x/b',null);
+ const state=(id,part,source,status)=>`INSERT OR IGNORE INTO person_enrichment_state (person_id,part,source,status,reason,cohort,due_since,updated_at) VALUES ('${id}','${part}','${source}','${status}','check_membership','history','${T}','${T}');`;
+ const fillers=Array.from({length:5},(_,i)=>`person:actor/a${i}`);
+ assert.equal(sqlite(w.file,fillers.map(id=>`INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('${id}','${id.slice(7)}',1,'${T}');`+state(id,'person','*','active')+state(id,'name','tmdb','due')).join('')+state(PID,'person','*','active')).status,0);
  const page=(after,over={})=>Lane.aiPage(w.env,{now:T,after,window:3,...over}).then(r=>({ids:r.persons.map(p=>p.personId),next:r.next}));
- assert.deepEqual(await page('person:x/'),{ids:[],next:'person:x/a2'});
- assert.deepEqual(await page('person:x/a2',{window:4}),{ids:['person:x/b'],next:null},'the last window reaches the end of the list');
- assert.deepEqual(await page('person:x/',{until:'person:x/a1'}),{ids:[],next:null},'until ends the wrapped part');
+ assert.deepEqual(await page(null),{ids:[],next:'person:actor/a2'});
+ assert.deepEqual(await page('person:actor/a2',{window:4}),{ids:[PID],next:null},'the last window reaches the end of the list');
+ assert.deepEqual(await page(null,{until:'person:actor/a1'}),{ids:[],next:null},'until ends the wrapped part');
 }
 
 // Owner decision (2026-12-25): an overdue AI name retry of a history Person goes ahead of the ordinary history rows, which have no retry time and therefore sorted before it for ever.
