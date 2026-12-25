@@ -402,6 +402,35 @@ async function adminLivePersonQueue(env,url){
   return adminError('storage_unavailable',503);
  }
 }
+// AIR-1151 (ADR 0273 amendment 9): the People automatic enrichment cannot name, one keyset batch of the owner's Films per page; each candidate is judged by the `localization-missing` rule.
+const ADMIN_NAME_DEAD_END_CURSOR='admin-name-dead-end/1';
+async function adminLiveNameDeadEnd(env,url){
+ const params=url.searchParams;
+ let limit=ADMIN_LIMIT_DEFAULT,after=null;
+ if(params.has('limit')){const raw=params.get('limit');if(!/^(?:[1-9]|1\d|2[0-5])$/.test(raw))return adminError('invalid_limit',400);limit=Number(raw);}
+ const bound={v:ADMIN_NAME_DEAD_END_CURSOR,route:'people/name-dead-end',limit};
+ if(params.has('cursor')){
+  const raw=params.get('cursor');
+  try{after=raw&&raw.length<=ADMIN_CURSOR_MAX?JSON.parse(adminLiveDecodeCursor(raw,bound)):null;}catch{}
+  if(!Array.isArray(after)||after.length!==2||!after.every(part=>typeof part==='string'))return adminError('stale_cursor',400);
+ }
+ const answer=body=>json({contract:'admin-name-dead-end/1',limit,readAt:new Date().toISOString(),items:[],nextCursor:null,...body});
+ if(!adminLiveLoaded())return json({error:'storage_unavailable',reason:'reader_unloaded'},503);
+ try{
+  const found=await AdminNameDeadEnd.readNameDeadEnd(env,{after,limit});
+  let items=[];
+  if(found.ids.length){
+   const read=await AdminLiveReader.readAdminLivePeople(env,found.ids);
+   if(read.unavailable['localization-missing'])return answer({unavailable:{reason:read.unavailable['localization-missing']}});
+   items=AdminQuery.personQueueMatches(read.items,'localization-missing',null).map(adminLivePersonRow);
+  }
+  return answer({examined:found.examined,items,nextCursor:found.next===null?null:adminLiveEncodeCursor({...bound,after:JSON.stringify(found.next)})});
+ }catch(error){
+  if(error?.code==='person_authority_legacy')return answer({unavailable:{reason:error.code}});
+  const refused=adminStorageRefusal(error);if(refused)return refused;
+  return adminError('storage_unavailable',503);
+ }
+}
 // The overview reads no snapshot: both halves are live (ADR 0273 S2 and S3).
 async function adminLiveOverview(env,url){
  const population=adminLivePopulation(url.searchParams);
@@ -458,5 +487,6 @@ async function adminReadRoute(request,env,url){
  if(rest==='overview')return adminLiveOverview(env,url);
   // AIR-1113: the duplicate candidates, computed on read.
   if(rest==='people/duplicates')return adminLivePersonDuplicates(env);
+  if(rest==='people/name-dead-end')return adminLiveNameDeadEnd(env,url);
  return adminError('not_found',404);
 }

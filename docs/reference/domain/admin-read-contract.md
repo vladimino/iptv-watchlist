@@ -23,7 +23,7 @@ A Film projection can already expose:
 | --- | --- | --- |
 | `id` (`film:…`), `canonicalIdentity` (`tmdb:<id>` or null) | Derived from Letterboxd id, trusted TMDB id, or a conflict id | Storage id (`lid`, `tmdb_<id>`) is separate; the reader keeps it as `storedId` on the lifecycle body |
 | `externalIds[]` | `scheme`, `value`, `trusted`, `conflicting`, `provenance` | A trusted TMDB id is set only when identity is `resolved` and there is a single id |
-| `aliases[]` | `kind: title`, `value`, `provenance.source` (`letterboxd`, `epg`, and later merges). The admin reader also merges the published film's alias strings (`programme`), the dictionary entry's `aliases` (`dictionary`) and, when the owner overlay has title aliases without an owner-reviewed localization, those stored aliases. Owner and `previousPreferred` provenance wins when the same text is already on the record | Alias text is not a reviewed title |
+| `aliases[]` | `kind: title`, `value`, `provenance.source` (`letterboxd`, `epg`, and later merges). The admin reader also merges the aliases of the stored owner review. Owner and `previousPreferred` provenance wins when the same text is already on the record | Alias text is not a reviewed title |
 | `originalTitle`, `epgTitle` | Facts already on the record | |
 | `localization` | `status` `missing` / `provisional` / `reviewed`, `value`, dimension envelope | The envelope is not the full title dictionary |
 | `localizationConflicts[]` | Held automatic overwrites | |
@@ -148,7 +148,7 @@ queryHasText(query) -> boolean
 ```
 
 - `personQueue*` knows only `localization-missing`, `localization-provisional`, `localization-conflict` and `external-id-conflict`; the Film codes are the table above. An unknown code or a non-array matches nothing.
-- With a query, every token must match the preferred title or name, the original, the EPG title, an alias or an external id value. Folding strips Latin diacritics, maps `ё` to `е`, folds case and turns other punctuation into spaces. A query that folds to nothing matches nothing. Synopsis is not searched.
+- With a query, every token must match the preferred title or name, the original, an alias or an external id value. Folding strips Latin diacritics, maps `ё` to `е`, folds case and turns other punctuation into spaces. A query that folds to nothing matches nothing. Synopsis is not searched.
 - A matched row carries `collision: true` when another row of the same result has the same folded preferred title. It is not the identity collision of [ADR 0009](../../adr/0009-canonical-film-person-identity.md) and authorizes no linking.
 
 ## Fixture shell, the superseded boundary
