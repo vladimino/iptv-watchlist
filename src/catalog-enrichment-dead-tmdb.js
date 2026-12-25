@@ -42,13 +42,13 @@ async function successorMismatch(db,filmId,identity){
  const titles=await many(db,"SELECT original_title AS value FROM film WHERE id=? UNION ALL SELECT value FROM film_alias WHERE film_id=? AND kind<>'letterboxd_short_code' UNION ALL SELECT value FROM film_localization_source WHERE film_id=?",[filmId,filmId,filmId]);
  const people=await many(db,"SELECT person_id,NULL AS value FROM film_person_credit WHERE film_id=? UNION ALL SELECT c.person_id,a.value FROM film_person_credit c JOIN person_alias a ON a.person_id=c.person_id WHERE c.film_id=? UNION ALL SELECT c.person_id,'tmdb:'||e.value FROM film_person_credit c JOIN person_external_id e ON e.person_id=c.person_id AND e.scheme='tmdb' AND e.trusted=1 AND e.conflicting=0 WHERE c.film_id=?",[filmId,filmId,filmId]);
  const storedTitles=new Set(titles.map(row=>comparable(row.value)).filter(Boolean));
- const storedIds=new Set(),storedNames=new Set();
+ const storedIds=new Set(),names=[];
  for(const row of people){
   const id=/^person:tmdb_(?:actor|director)\/([1-9]\d*)$/.exec(row.person_id)?.[1]??/^tmdb:([1-9]\d*)$/.exec(row.value??'')?.[1];
   if(id)storedIds.add(id);
-  if(row.value&&!row.value.startsWith('tmdb:'))storedNames.add(comparable(row.value));
+  if(row.value&&!row.value.startsWith('tmdb:'))names.push(comparable(row.value));
  }
- storedNames.delete('');
+ const storedNames=new Set(names.filter(Boolean));
  if(!storedTitles.size&&!storedIds.size&&!storedNames.size)return 'successor_nothing_to_compare';
  if(identity.titles.some(value=>storedTitles.has(comparable(value))))return null;
  if(identity.people.some(person=>storedIds.has(person.id)||person.names.some(name=>storedNames.has(comparable(name)))))return null;
