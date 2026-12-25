@@ -8,7 +8,7 @@
 // (between two Persons: the earlier reason, then the smaller stored id), so the group counts add up to the total. A group count covers every shown notification, so the
 // group list reads every notification of the view once (the unread view: only the unread ones) in ONE statement; a group page walks the feed index and stops at a full page.
 //
-// AIR-1148 (ADR 0291 amendment 2): a notification is shown and counted for 14 days after it was created, read or not; an UNREAD one with an «Особо жду» reason stays until
+// AIR-1150 (ADR 0291 amendment 2): a notification is shown and counted for 14 days after it was created, read or not; an UNREAD one with an «Особо жду» reason stays until
 // it is read. The rule is derived at read time from `created_at`, `read_at` and the reasons. Rows are never deleted: the reconciling step needs them to not notify again.
 import {database,many,one} from './film-person-authority.js';
 import {readAvailabilityByFilm} from './availability-reader.js';
@@ -34,7 +34,7 @@ const rawGroup=alias=>"COALESCE((SELECT CASE r.kind WHEN 'anticipated' THEN 'ant
  +"ORDER BY CASE r.kind WHEN 'anticipated' THEN 0 WHEN 'person' THEN 1 ELSE 2 END,r.added_at,r.subject_id LIMIT 1),'find')";
 // The group key and every stored Person id merged into it (index person_redirect_by_target). For 'anticipated' and 'find' it is the key alone.
 const FAMILY='WITH RECURSIVE f(id,depth) AS (SELECT ?,0 UNION ALL SELECT r.from_id,f.depth+1 FROM f CROSS JOIN person_redirect r ON r.to_person_id=f.id WHERE f.depth<'+NOTIFICATION_REDIRECT_HOPS+') ';
-// ---- visibility (AIR-1148) ----
+// ---- visibility (AIR-1150) ----
 // Recent rows come off the range `created_at > cutoff` of the feed index. The only older rows are unread «Особо жду» ones, found through the partial unread index;
 // by the group priority they all belong to «Особо жду», so no other group has anything outside the range.
 const bell=alias=>"EXISTS (SELECT 1 FROM notification_reason a WHERE a.notification_id="+alias+".id AND a.kind='anticipated')";

@@ -2,7 +2,7 @@
 // unread badge, the short list, the /notifications history page with the type settings. A classic script shared by the programme page and the history page.
 //
 // Both lists are grouped by the reason («Особо жду», one group per favourite Person, exceptional finds); the server decides the group and counts it over the whole
-// feed (14 days, plus unread «Особо жду»; AIR-1148). The page shows the first rows of each group and loads the rest per group. The header list holds the unread groups only.
+// feed (14 days, plus unread «Особо жду»; AIR-1150). The page shows the first rows of each group and loads the rest per group. The header list holds the unread groups only.
 // Nothing is drawn until the feed has answered. If the feed route answers 404, no control, badge or text exists.
 // Only an explicit button changes the read state, and marking a group or everything asks first: it cannot be undone with one press.
 const Notifications=(()=>{
@@ -240,7 +240,7 @@ const Notifications=(()=>{
    if(group){
     const item=group.items.find(found=>found.id===id),delta=!!item.readAt===!!data.readAt?0:data.readAt?-1:1;
     item.readAt=data.readAt;group.unread+=delta;view.unread+=delta;
-    // The row leaves: the unread view holds no read one, and `visible:false` says its 14 days are over (AIR-1148).
+    // The row leaves: the unread view holds no read one, and `visible:false` says its 14 days are over (AIR-1150).
     const gone=data.visible===false;
     if(gone&&!data.readAt){group.unread--;view.unread--;}
     if(gone||view.unreadOnly&&data.readAt){

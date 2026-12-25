@@ -1,10 +1,11 @@
 // AIR-376 Small Fixes Batch: search note removed, wider desktop sidebar, compact scenarios, footer links that really open /events.
+import {readPage} from '../scripts/site-header.mjs';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import {scoped} from '../scripts/bundle-scope.mjs';
 
-const html = fs.readFileSync('public/index.html', 'utf8');
+const html = readPage('public/index.html');
 const css = fs.readFileSync('public/styles.css', 'utf8');
 const app = fs.readFileSync('public/app.js', 'utf8');
 

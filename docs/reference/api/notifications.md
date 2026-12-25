@@ -4,7 +4,7 @@ The owner's feed of viewing opportunities, separate from Events and the Monitor 
 
 **Access.** The routes sit behind the Worker's owner-only Access application. All answers are `Cache-Control: no-store`. There is no feature flag: the temporary `NOTIFICATIONS` flag is [retired](../feature-flags.md) (AIR-1142).
 
-## Lifetime (AIR-1148)
+## Lifetime (AIR-1150)
 
 A notification is shown and counted for **14 days** (14 × 24 hours) after `created_at`, read or unread; at exactly 14 days it is gone. **Exception:** an unread notification with an `anticipated` reason stays until it is read; once read, the 14-day rule applies, so an older one leaves at once. The rule covers the groups, the group pages, the header list and `unread`, `total` and every `count`. There is no archive view.
 
@@ -41,7 +41,7 @@ A malformed cursor, group or `upTo`, or another value of `unread` or `brief`, is
 
 | Field | Meaning |
 | --- | --- |
-| `unread`, `total` | Unread and all shown notifications (not Films, shows or reasons), by the [lifetime](#lifetime-air-1148) rule |
+| `unread`, `total` | Unread and all shown notifications (not Films, shows or reasons), by the [lifetime](#lifetime-air-1150) rule |
 | `latestId` | The newest stored notification id (shown or not), `null` when there is none; the `upTo` of the "mark read" requests |
 | `kind`, `person` | `anticipated`, `find` or `person`; a `person` group has the surviving id and current name (the name recorded with the reason only when the current record has none). No gender or role |
 | `count`, `unread` of a group | Notifications of the group in this view, and the unread ones |
@@ -57,7 +57,7 @@ A malformed cursor, group or `upTo`, or another value of `unread` or `brief`, is
 
 Per notification, shared by all devices. Only these two requests change it.
 
-- `POST /api/notifications/{id}/read` with `{"read":true|false}`: idempotent; a read notification keeps its first `readAt`. Works on any stored row, shown or not. Answers `{"id","readAt","visible","unread"}`; `visible` is `false` when the row is past its [lifetime](#lifetime-air-1148) after the change, and the page then drops it. An unknown id is `404`, `notification_not_found`.
+- `POST /api/notifications/{id}/read` with `{"read":true|false}`: idempotent; a read notification keeps its first `readAt`. Works on any stored row, shown or not. Answers `{"id","readAt","visible","unread"}`; `visible` is `false` when the row is past its [lifetime](#lifetime-air-1150) after the change, and the page then drops it. An unknown id is `404`, `notification_not_found`.
 - `POST /api/notifications/read-all` with `{"upTo":<notification id>}` and optionally `"group":<key>`: marks every unread notification (of that group, as it is decided at write time) with an id not greater than `upTo`, so one that arrived after the view was read stays unread. It may also mark expired unread rows, which are shown nowhere. Answers `{"unread"}` (shown ones). It cannot be undone by one request; the UI asks first.
 
 ## Settings

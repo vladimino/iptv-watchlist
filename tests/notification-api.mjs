@@ -19,7 +19,7 @@ const {default:worker}=await import(pathToFileURL(workerBundle().index).href);
 const H=3600000,now=Date.now(),iso=ms=>new Date(ms).toISOString();
 const q=value=>value==null?'NULL':typeof value==='number'?String(value):"'"+String(value).replace(/'/g,"''")+"'";
 const insert=(table,row)=>'INSERT INTO '+table+' ('+Object.keys(row).join(',')+') VALUES ('+Object.values(row).map(q).join(',')+');';
-// Fixtures are inside the 14-day lifetime (AIR-1148) whatever the day is.
+// Fixtures are inside the 14-day lifetime (AIR-1150) whatever the day is.
 const T=iso(now-5*24*H),SITE='https://iptv.test';
 
 const file=path.join(root,'w.sqlite');
@@ -237,7 +237,7 @@ const shape=feed=>feed.groups.map(group=>[group.key,group.count,group.unread]);
  assert.equal(bound.groups.results.length,33,"ten groups and the one that proves a next page, three rows each");
 }
 
-// ---- the 14-day lifetime (AIR-1148): derived at read time, nothing deleted; an unread «Особо жду» stays until read ----
+// ---- the 14-day lifetime (AIR-1150): derived at read time, nothing deleted; an unread «Особо жду» stays until read ----
 {
  const copy=path.join(root,'lifetime.sqlite');
  fs.copyFileSync(file,copy);

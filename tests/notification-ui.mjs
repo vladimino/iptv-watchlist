@@ -107,7 +107,7 @@ for(const [name,fetch] of [
  await feed.load();await settle();
  assert.equal(view.groups[0].count,7,'something new: the view is read again');
 }
-// ---- a row whose 14 days are over leaves the «Все» view once it is read (AIR-1148) ----
+// ---- a row whose 14 days are over leaves the «Все» view once it is read (AIR-1150) ----
 {
  const rows=[{id:2,group:'anticipated',readAt:null},{id:1,group:'anticipated',readAt:null,expired:true}];
  const {feed}=server(rows);

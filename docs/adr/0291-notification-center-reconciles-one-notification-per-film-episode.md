@@ -168,7 +168,7 @@ All routes are owner-only behind the existing Access boundary. GET and HEAD stay
 
 Interface appearance is design, not an architectural decision. Removed from this record: section 10 (mockups and layout, including grouping by day), the header icon and bell appearance of section 6, the wording of interface labels, and the response ordering of the feed route. The current design is described in [UI and read models](../architecture/ui-and-read-models.md#notification-center-stage-1-adr-0291-air-1073) and the response in the [API reference](../reference/api/notifications.md). The unit, producer, episodes, reasons, baseline, read-state rules, subscription semantics, persistence and the safety boundary of the routes are unchanged.
 
-## Amendment 2 (2026-12-25, AIR-1148): retention and visibility
+## Amendment 2 (2026-12-25, AIR-1150): retention and visibility
 
 **Status:** Accepted, 2026-12-25. **Approval source:** [Product Owner decision, recorded on the delivery PR](https://github.com/vladimino/iptv-watchlist/pull/2273#issuecomment-8065128967)
 
