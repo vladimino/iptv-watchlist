@@ -497,10 +497,12 @@ export function findsPageQuery(input={}){
  const consumed=FINDS_CONSUMED_PERSONAL;
  const carry=typeof input.carryRunId==='string'&&input.carryRunId&&input.carryRunId!==programmeRunId?input.carryRunId:null;
  const head=carry?effectiveRows('s'):'s.programme_run_id=?',lead=carry?effectiveParams(programmeRunId,carry):[programmeRunId];
- const params=filmId?[...lead,from,to,programmeRunId,programmeRunId]:[...lead,from,to,programmeRunId,programmeRunId,minRating,minProbability];
+ const params=filmId?[...lead,from,to,programmeRunId,programmeRunId]:[...lead,from,to,minRating,minProbability,programmeRunId,programmeRunId];
+ // AIR-946: in the floor page the exclusions correlate on `p.film_id` (equal to `s.film_id` by the join), so they run only for the shows whose prediction passes the floor, not for every show of the window.
+ const onPointer=sql=>sql.replaceAll('s.film_id','p.film_id');
  const floor=filmId
   ?"WHERE "+head+" AND s.start_ms>? AND s.start_ms<? AND s.basis='discovery'"+FINDS_GENERATION_MEMBER+FINDS_CURRENT_MEMBER+consumed
-  :"JOIN prediction_pointer p ON p.film_id=s.film_id WHERE "+head+" AND s.start_ms>? AND s.start_ms<? AND s.basis='discovery'"+FINDS_GENERATION_MEMBER+FINDS_CURRENT_MEMBER+consumed+" AND p.predicted_rating>=? AND CAST(json_extract(p.display_json,'$.probability4Plus') AS REAL)>=? AND IFNULL(json_extract(p.display_json,'$.confidence'),'') NOT IN ('','low') AND json_extract(p.display_json,'$.stale') IS NOT 1";
+  :"JOIN prediction_pointer p ON p.film_id=s.film_id WHERE "+head+" AND s.start_ms>? AND s.start_ms<? AND s.basis='discovery' AND p.predicted_rating>=? AND CAST(json_extract(p.display_json,'$.probability4Plus') AS REAL)>=? AND IFNULL(json_extract(p.display_json,'$.confidence'),'') NOT IN ('','low') AND json_extract(p.display_json,'$.stale') IS NOT 1"+onPointer(FINDS_GENERATION_MEMBER+FINDS_CURRENT_MEMBER+consumed);
  // The legacy page also selects its two sort keys, so the combined statement of `readFindsPage` can order the page Films itself.
  const keys=!filmId?", MAX(p.predicted_rating) AS k1, MAX(CAST(json_extract(p.display_json,'$.probability4Plus') AS REAL)) AS k2":'';
  let sql=`SELECT s.film_id AS film_id${keys} FROM published_epg_show s INDEXED BY published_epg_show_by_generation ${floor}`;
@@ -528,7 +530,8 @@ export function findsPageQuery(input={}){
 // between two statements cannot leave a page Film without its shows. The page rows come back tagged `p` and are ordered here by the key the page statement ordered by.
 // The same single statement serves the pinned run ALONE (no carry run): a revalidation can delete and re-insert assigned rows of a run whose pin does not move, so even then the page and its shows
 // must come from one snapshot (the closing fence cannot see it). Without a carry run the shows arm is the plain `programme_run_id=?` read.
-const FINDS_SHOWS_ARM=head=>"SELECT 's', s.film_id, NULL, NULL, s.channel_id, s.channel, s.start_ms, s.end_ms, s.match_reason FROM published_epg_show s WHERE "+head+" AND s.basis='discovery' AND s.start_ms>? AND s.start_ms<? AND s.film_id IN (SELECT film_id FROM page)";
+// AIR-946: the arm starts from the page Films and seeks each by the primary key (run, film), so it reads the shows of the page and not every show of the window a second time.
+const FINDS_SHOWS_ARM=head=>"SELECT 's', s.film_id, NULL, NULL, s.channel_id, s.channel, s.start_ms, s.end_ms, s.match_reason FROM page CROSS JOIN published_epg_show s INDEXED BY sqlite_autoindex_published_epg_show_1 ON s.film_id=page.film_id WHERE "+head+" AND s.basis='discovery' AND s.start_ms>? AND s.start_ms<?";
 function findsCombined(query,input){
  const legacy=query.predictionAuthority==='legacy',carry=query.carryRunId;
  const sql=`WITH page AS (${query.sql}) SELECT 'p' AS kind, film_id, ${legacy?'k1, k2':'NULL AS k1, NULL AS k2'}, NULL AS channel_id, NULL AS channel, NULL AS start_ms, NULL AS end_ms, NULL AS match_reason FROM page UNION ALL ${FINDS_SHOWS_ARM(carry?effectiveRows('s'):'s.programme_run_id=?')}`;
