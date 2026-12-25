@@ -130,7 +130,7 @@ export async function readPersonSearchSchemaPin(db) {
 // The same set as `fence`, unchanged: as many objects as read, and each of them there as read.
 const FENCED = "(m.type='trigger' OR lower(m.tbl_name) IN (SELECT value FROM json_each(?)))";
 export const personSearchSchemaAssertion = pin => ({
-  condition: '(SELECT COUNT(*) FROM sqlite_master m WHERE ' + FENCED + ')=? AND (SELECT COUNT(*) FROM json_each(?) v JOIN sqlite_master m ON m.type=json_extract(v.value,\'$[0]\') AND m.name=json_extract(v.value,\'$[1]\') AND m.tbl_name=json_extract(v.value,\'$[2]\') AND m.sql IS json_extract(v.value,\'$[3]\'))=?',
+  condition: '(SELECT COUNT(*) FROM sqlite_master m WHERE ' + FENCED + ')=? AND (SELECT COUNT(*) FROM sqlite_master m WHERE (m.type,m.name,m.tbl_name,ifnull(m.sql,\'\')) IN (SELECT json_extract(value,\'$[0]\'),json_extract(value,\'$[1]\'),json_extract(value,\'$[2]\'),ifnull(json_extract(value,\'$[3]\'),\'\') FROM json_each(?)))=?',
   params: [JSON.stringify(PERSON_SEARCH_PINNED_TABLES), pin.fence.length, JSON.stringify(pin.fence), pin.fence.length],
 });
 
