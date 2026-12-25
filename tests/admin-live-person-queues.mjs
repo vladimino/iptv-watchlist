@@ -83,7 +83,7 @@ for (const code of ['localization-missing', 'localization-provisional', 'localiz
 }
 assert.deepEqual([...missing.found].sort(), MISSING);
 assert.deepEqual((await walk('external-id-conflict', 25)).found, [CLAIMER, TWIN_A, TWIN_B], 'a key that is another Person\'s native id, or that two Persons share, is a conflict');
-assert.equal((await walk('localization-provisional', 25)).found.includes(PROG), false, 'a name only the programme document holds is no name (ADR 0273 amendment 8)');
+assert.equal((await walk('localization-provisional', 25)).found.includes(PROG), false, 'a name only the programme document holds is no name (ADR 0273 amendment 9)');
 assert.equal(snapshotLoads, 0, 'no queue or overview read loads the snapshot');
 
 // ---- a batch with nothing to show is an empty page with a continuation ----

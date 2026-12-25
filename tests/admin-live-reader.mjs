@@ -21,7 +21,8 @@ const scope = scopedImports(process.env.ADMIN_LIVE_READER_FILE || 'src/admin-liv
   'const {typedClaimVerdict}=CanonicalCatalogReader;',
   'const {displayTitles}=CanonicalReadModel;',
   'const {parseTypedFilmId}=FilmAggregateResolver;',
-  'const {externalIdProjectionBatch}=PersonKeys;',
+  'const {externalIdProjectionBatch,nativeKeyOf}=PersonKeys;',
+  'const {PersonSearchIndex,readyVerdict,READY_SQL,NO_SUCH_SCHEMA}=PersonSearchIndexAccess;',
   'const {openPersonGate}=CanonicalPersonReader;',
   'const {canonicalCreditName,dictionaryNameStatus}=CanonicalPersonReadModel;',
   'const {declaredLanguage}=LocalizationResolution;',
@@ -228,7 +229,7 @@ assert.deepEqual({lost: todayIds.filter(id => !people.includes(id)), gained: peo
 const same = todayIds.filter(id => people.includes(id));
 const shared = (records, key) => records.filter(item => same.includes(key(item)));
 assert.deepEqual(difference(PERSON_QUEUES, shared(today.people, item => 'person:' + item.roleId), shared(livePeople.items, item => item.personId), {before: item => 'person:' + item.roleId, after: item => item.personId}, 'person'), {
-  // A name only the programme copy holds (P) is no name (ADR 0273 amendment 8).
+  // A name only the programme copy holds (P) is no name (ADR 0273 amendment 9).
   'localization-missing': {lost: [], gained: [P]},
   'localization-provisional': {lost: [P], gained: []},
   // A conflict only the programme copy holds (D) is gone, as is the owner's displacement of a name only that copy held (EXTRA[1]); two automatic names of one tier (N) do not enter.
@@ -248,7 +249,7 @@ assert.deepEqual([record('cached').localizationConflicts, record('fresh').locali
 assert.deepEqual([liveOf(H).localization.status, liveOf(P).preferred, liveOf(P).localization.status, liveOf(D).preferred], ['missing', null, 'missing', null]);
 assert.deepEqual([liveOf(EXTRA[3]).preferred, liveOf(EXTRA[3]).localization.status], ['Экстра Черновая', 'provisional'], 'an accepted AI name stays provisional');
 
-// ---- search inputs: what only the programme copy held is no longer searched (ADR 0273 amendment 8) ----
+// ---- search inputs: what only the programme copy held is no longer searched (ADR 0273 amendment 9) ----
 const fold = value => String(value ?? '').toLocaleLowerCase('und').trim();
 const inputs = item => [item.preferred, item.originalTitle, item.epgTitle, item.original, ...(item.aliases || []).map(alias => alias.value), ...(item.externalIds || []).map(external => external.value)].filter(Boolean).map(fold);
 const gaps = (before, after, key) => Object.fromEntries(before.map(item => { const found = after.find(other => key.after(other) === key.before(item)); return found ? [key.before(item), inputs(item).filter(value => !inputs(found).includes(value))] : null; }).filter(entry => entry && entry[1].length));

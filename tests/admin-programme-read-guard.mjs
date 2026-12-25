@@ -1,4 +1,4 @@
-// AIR-1032 (ADR 0273 slice S9) and ADR 0273 amendment 8: Admin has no snapshot loader, pin or snapshot record route, and no Admin answer reads the published programme document. A read of it in an
+// AIR-1032 (ADR 0273 slice S9) and ADR 0273 amendment 9: Admin has no snapshot loader, pin or snapshot record route, and no Admin answer reads the published programme document. A read of it in an
 // Admin module fails here.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

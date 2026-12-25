@@ -26,7 +26,7 @@ const metadataClient = fs.readFileSync('src/admin/film-metadata-client.js', 'utf
 const personClient = fs.readFileSync('src/admin/person-client.js', 'utf8');
 const personView = fs.readFileSync('src/admin/person-view.js', 'utf8');
 const mergeParts = ['src/admin/person-owner-view.js', 'src/admin/person-owner-client.js', 'src/admin/person-merge-view.js', 'src/admin/person-merge-client.js'].map(f => fs.readFileSync(f, 'utf8')).join('\n');
-const bundle = bundleAdmin([client, titleClient, metadataClient, nameClient, personClient, personView, mergeParts, healthView, page]);
+const bundle = bundleAdmin([client, titleClient, metadataClient, fs.readFileSync('src/admin/film-letterboxd-check-client.js', 'utf8'), nameClient, personClient, personView, mergeParts, healthView, page]);
 
 // Static boundary: the page is owner-only through the existing Access session. The catalogue reads are GET. The one
 // write in this bundle is the confirmed film title. No token, no other API.
@@ -42,7 +42,7 @@ assert.match(build, /src\/admin\/film-title-client\.js/);
 assert.match(build, /src\/admin\/film-metadata-client\.js/);
 assert.match(build, /src\/admin\/person-name-client\.js/);
 assert.doesNotMatch(client, /method:\s*['"]POST/, 'the shared read client stays GET');
-assert.equal((bundle.match(/method:\s*'POST'/g) || []).length, 3, 'the catalogue bundle posts the film title, the film metadata and the person name');
+assert.equal((bundle.match(/method:\s*'POST'/g) || []).length, 4, 'the catalogue bundle posts the film title, the film metadata, the Film Letterboxd check and the person name');
 assert.match(bundle, /X-IPTV-Admin-Action':'film_metadata_owner'/);
 assert.match(bundle, /X-IPTV-Admin-Action':'film_title_review'/);
 assert.match(bundle, /\/name-review/);
@@ -68,10 +68,9 @@ assert.match(build, /assets\['\/admin\/people'\]=assets\['\/admin'\]/);
 assert.ok(html.indexOf('<title>Админка: Фильмы · В эфире</title>') < html.indexOf('documentElement.classList.add'), 'the route class is set from the head, before the body');
 assert.ok(html.indexOf('id="admin-catalog-page-title"') < html.indexOf('class="admin-views"') && html.indexOf('id="admin-health-page-title"') < html.indexOf('class="admin-views"') && html.indexOf('class="admin-views"') < html.indexOf('id="admin-health-title"'), 'both page headings sit above the nav; the section heading stays inside the health view');
 assert.ok(html.indexOf('id="admin-health-summary"') < html.indexOf('id="admin-health-issues"') && html.indexOf('id="admin-health-issues"') < html.indexOf('id="admin-health-subsystems"') && html.indexOf('id="admin-health-subsystems"') < html.indexOf('id="admin-health-sources"'), 'issues come before subsystem cards and sources');
-assert.match(css, /html\.admin-is-health \.admin-catalog-heading,html\.admin-is-health \.brand-sub-catalog\{display:none\}/);
+assert.match(css, /html\.admin-is-health \.admin-catalog-heading\{display:none\}/);
 assert.match(css, /html\.admin-is-health \.admin-health-heading\{display:block\}/);
 assert.match(css, /html\.admin-is-health #admin-health-title\{display:none\}/);
-assert.match(css, /@media\(max-width:760px\)\{html\.admin-is-health \.brand-sub-health\{display:none\}/);
 assert.doesNotMatch(html, /<button[^>]*(?:retry|hydrat|import|запустить|повторить)/i, 'no execution buttons on the health view');
 assert.match(css, /\.health-group-critical/);
 assert.match(bundle, /credentials:'same-origin'/);
@@ -84,7 +83,7 @@ assert.match(worker, /request\.method==='GET'\|\|request\.method==='HEAD'\)&&url
 assert.match(build, /assets\['\/admin\/health'\]=assets\['\/admin'\]/);
 assert.match(build, /assets\['\/admin\/limb'\]/);
 assert.doesNotMatch(build, /assets\['\/admin\/limbo'\]/);
-assert.match(build, /bundleAdmin\(\[fs\.readFileSync\('src\/admin\/client\.js','utf8'\),fs\.readFileSync\('src\/admin\/film-title-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/film-metadata-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-name-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-view\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-owner-view\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-owner-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-merge-view\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-merge-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-missing-names\.js','utf8'\),fs\.readFileSync\('src\/admin\/health-view\.js','utf8'\),fs\.readFileSync\('public\/admin\.js','utf8'\)\]\)/);
+assert.match(build, /bundleAdmin\(\[fs\.readFileSync\('src\/admin\/client\.js','utf8'\),fs\.readFileSync\('src\/admin\/film-title-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/film-metadata-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/film-letterboxd-check-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-name-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-view\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-owner-view\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-owner-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-merge-view\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-merge-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-missing-names\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-duplicates\.js','utf8'\),fs\.readFileSync\('src\/admin\/health-view\.js','utf8'\),fs\.readFileSync\('public\/admin\.js','utf8'\)\]\)/);
 const limboHtml = fs.readFileSync('public/admin-limbo.html', 'utf8');
 const letterboxdHtml = fs.readFileSync('public/admin-letterboxd.html', 'utf8');
 const postersHtml = fs.readFileSync('public/admin-posters.html', 'utf8');

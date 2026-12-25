@@ -87,7 +87,7 @@ for (const queue of ['fingerprint-not-current', 'prediction-not-current']) {
 // ---- the overview: both halves live, no snapshot (the Person half: tests/admin-live-person-queues.mjs) ----
 const beforeOverview = access.seen.statements.length;
 const overview = await ok('/api/admin/overview');
-assert.ok(!access.seen.statements.slice(beforeOverview).some(text => /published_epg_document/.test(text)), 'the overview reads no programme document (ADR 0273 amendment 8)');
+assert.ok(!access.seen.statements.slice(beforeOverview).some(text => /published_epg_document/.test(text)), 'the overview reads no programme document (ADR 0273 amendment 9)');
 assert.deepEqual([overview.counts.films, overview.filmRead.runId], [7, 'run1']);
 const queues = Object.fromEntries(overview.queues.filter(item => item.kind === 'film').map(item => [item.code, item]));
 for (const [queue, expected] of Object.entries(EXPECTED)) assert.equal(queues[queue].count, expected.length, queue);

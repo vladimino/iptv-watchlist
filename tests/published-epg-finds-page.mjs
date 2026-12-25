@@ -53,7 +53,9 @@ assert.doesNotMatch(query.sql,/UNION ALL/);
 assert.match(query.sql,/film_external_id/);
 assert.match(query.sql,/watchlist_film w ON w\.film_id=tmdb\.film_id/);
 assert.doesNotMatch(query.sql,/watchlist_member|watchlist_current/);
-assert.match(query.sql,/pf\.film_id=s\.film_id/);
+// AIR-946: in the floor page the exclusions correlate on the joined pointer, after the floor, so they are evaluated only for passing shows.
+assert.match(query.sql,/pf\.film_id=p\.film_id/);
+assert.ok(query.sql.indexOf('p.predicted_rating>=?')<query.sql.indexOf('p.film_id NOT IN'),'the floor comes before the exclusions');
 assert.match(query.sql,/pf\.film_id=tmdb\.film_id/);
 assert.doesNotMatch(query.sql,/ratings_view/);
 assert.doesNotMatch(query.sql,/film_id=s\.film_id OR EXISTS/,'consumed must not nested-loop the fact rows behind OR EXISTS');

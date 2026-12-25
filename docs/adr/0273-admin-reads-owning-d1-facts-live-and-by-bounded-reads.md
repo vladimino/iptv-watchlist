@@ -305,7 +305,16 @@ Product Owner decision of 2026-12-23 for slice S8 ([AIR-1031](https://trello.com
 - **Revoke and rollback.** The rows are derived from the owner entries. Removing a variant or the whole entry removes its rows in the same commit; a Film merge or retirement carries them with the other aliases. A code revert leaves existing rows in place: they stay searchable and the older code does not remove them. Removing them then is a separate owner-approved operation (delete the `owner_title` rows and rebuild the affected search index entries). No migration.
 - **Older variants.** Variants saved before this change get their row at the next owner commit that touches that Film's entry. No backfill is authorized.
 
-## Amendment 2026-12-25 (8): no Admin read of the programme document
+## Amendment 2026-12-25 (8): the duplicate candidates may exceed the row limit
+
+**Accepted** 2026-12-25 by the Product Owner for [AIR-1113](https://trello.com/c/FGdRwo3Z) (option: allow), [approval source](https://github.com/vladimino/iptv-watchlist/pull/2253#issuecomment-8063677092). Where section 7 differs, this section applies.
+
+- **Owner decision.** `GET /api/admin/people/duplicates` may exceed the limit of 20,000 rows read for a queue or list page. No new numeric ceiling was chosen. The same decision covers the Films list without a Russian title, recorded with [ADR 0296](0296-owner-film-and-people-admin-with-platform-checked-person-names.md).
+- **Dated verification.** 26,193 rows read, 0 written (production, 25 December 2026, the route's statements run read-only, authority gates not counted): run 1, members 399, claims 1,194, casts 7,270, name rows 17,049, records 280.
+- **Why not under the limit:** the pairs are a property of all programme People (ADR 0296 decision 5), so the name rows of all of them are read. Matching preferred names only would read less and miss matches on an original or stored name.
+- **Frequency (engineering choice):** only when the owner opens the block, and again after a merge or an undo made with the block open.
+
+## Amendment 2026-12-25 (9): no Admin read of the programme document
 
 **Accepted** 2026-12-25 by the Product Owner for [AIR-1151](https://trello.com/c/BuNw5ApD) (option: the People list without a Russian name covers the whole canonical catalogue, and Admin stops reading the published programme document), [approval source](APPROVAL). Where the text above or an earlier amendment differs, this section applies; it closes the decision that point 5 of the amendment of 2026-12-23 left open.
 
@@ -314,4 +323,3 @@ Product Owner decision of 2026-12-23 for slice S8 ([AIR-1031](https://trello.com
 - **People list.** «Без русского имени» of «Люди» reads `people?population=all&queue=localization-missing`: a keyset walk by canonical Person id, 500 People a page. This replaces "The People lists stay over the programme" of the [ADR 0296 amendment](0296-owner-film-and-people-admin-with-platform-checked-person-names.md#amendment-2026-12-25-the-films-list-covers-the-whole-catalogue). The list has no usefulness order: ordering it would need every candidate, far over the section 7 limit.
 - **Kept.** The prediction queue rebuild after an owner's policy exclusion still takes `programme.json` as its input. It is not an Admin answer.
 - **Engineering verification, 2026-12-25 (read-only production statements).** 233,973 canonical People; 5,654 hold a stored name value, so about 228,300 have no Russian name (owner reviews, at most 4 People, not subtracted). The main statements of one list page read 1,002 (Person ids), about 1,500 to 3,400 (records) and 5,600 to 8,300 (names) rows, under the section 7 limit of 20,000 for a list page.
-

@@ -69,6 +69,8 @@ Pairs with evidence that do not join become **candidates**, never links:
 | `name_only` | A Letterboxd human and a TMDB human share a name with no evidence: no shared verified Film, for example namesakes on a remake and its original |
 | `same_name` | Two humans of one source share a name: namesakes, or a person stored under two slugs |
 
+**Shared names on the Admin screen (AIR-1113).** A full normalized name shared by two People of the programme is only a [duplicate candidate](../api/admin.md#possible-duplicates) for the owner; a pair with different values of one native key is not offered. It adds no basis to grouping and no `different` verdict.
+
 ## Output
 
 `{version, totals, humans, humanOf, candidates, issues}`. All lists are sorted.
