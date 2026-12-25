@@ -31,7 +31,9 @@ Loader stop reasons to treat as a restart of the offline pass (not a retry loop)
 
 **Not judged by the final parity, and who owns it.** An empty `prediction_batch_stage`: the drain before the fence (steps 3 and 5; rows left are reviewed with `--stage-rows`, and `completion()` binds them, it does not require none). Baseline coverage: P10 (step 2) and its dry run under the fence (step 7). Profile records: the first `prediction_batch_start` at `film_id` saves the record of the active profile (idempotent), so no operator step is needed before the fence.
 
-Until the runtime is assembled, a production fence is at most a rehearsal: while fenced, every legacy prediction read and write is refused (predictions disappear from the pages, and prediction queue refreshes of an EPG publication fail), and the only way out is `--reopen`. Do not run it without a GO that names that effect.
+While fenced, every legacy prediction read and write is refused: predictions disappear from the pages, and the queue refresh of an EPG publication fails (the publication records `enrichmentQueueError` and completes). A fence ends with `--flip` or `--reopen`. Do not run it without a GO that names that effect.
+
+**After the flip** the legacy queue document stays behind, frozen. No writer rebuilds it: the refresh of an EPG publication and of the other callers returns without writing, the hourly ordering writer logs `skipped` / `queue_retired`, `POST /api/enrichment/queue/reconcile` answers `409 prediction_queue_retired`, and the policy exclusion of a Film has no queue to clean. Queue counts (`enrichment_queue`, status, footer, monitor, Admin) are computed from the database; a count that cannot be proven is `null`.
 
 ### Order of the final catch-up and the fence
 
@@ -46,15 +48,15 @@ The absorbing supplement (`--commit --supplement --absorb-journal`, [shadow oper
 | 4 | Only if the blocker is `unacknowledged_commit_markers` | `--advance-markers --confirm ack-advance` | seconds | repeat step 3 |
 | 5 | Fence | `--fence --confirm fence --epoch E --journal-head S [--stage-rows N]` | seconds | owner GO naming E, S and N; a moved head or stream counter, a live lease or another stage count rolls the batch back |
 | 6 | Readback | `--verify --epoch E+1` | seconds | `problems` empty |
-| 7 | Final parity and baseline coverage under the fence | interim parity script, baseline `--dry-run` | parity about 1 minute; a whole-corpus baseline dry run takes hours, use slices | any unexplained difference: reopen |
-| 8 | Flip | **not available** | n/a | stop here |
-| 9 | Reopen | `--reopen --confirm reopen --epoch E+1` | seconds | `state` open, modes `d1` |
+| 7 | Final parity and baseline coverage under the fence | `node scripts/prediction-shadow-final-parity.mjs --verify <result.json>`, baseline `--dry-run` | parity about 1 minute; a whole-corpus baseline dry run takes hours, use slices | `done: false`, any blocker or any unexplained difference: reopen |
+| 8 | Flip | `--flip --confirm flip --epoch E+1 [--stage-rows N]` (runs the final parity and `completion()` again, and reopens the writers in the same batch) | minutes (two or more passes over the whole corpus) | owner GO; any blocker or refusal leaves the fence in place: fix and repeat, or reopen |
+| 9 | Instead of 8, when the flip does not happen: reopen | `--reopen --confirm reopen --epoch E+1` | seconds | `state` open, modes `d1` |
 
 **Coverage checkpoint.** `--advance-markers` moves the acknowledged position and the applied vector but carries the stored coverage checkpoint (`coverage_json`) forward unchanged; it walks no coverage and certifies none. The checkpoint therefore lags the position until the next journal consumption walks it from where it stood. Each walk step covers one page (at most 500 commits), so after a tail longer than that the next consumption can stop with `generation_not_verified` or `coverage_incomplete` and must be run again. A final parity or completion step must read fresh coverage, never the stored checkpoint.
 
 Held stage rows are not touched by the fence or the reopen: they are preserved as evidence and listed by `--status`; `--stage-rows N` is the statement that they were reviewed.
 
-**Rollback boundary.** Steps 1 to 4 write shadow rows and the acknowledgement only; the legacy authority is unchanged. Steps 5 to 7 are reversible by step 9 while `new_commits=0`. No command here reverts data. After a reopen the fence epoch has moved, so an earlier reviewed operation is stale: another supplement needs a new `--review`; `--advance-markers` reads the live epoch and still works. `--reopen` sends its guarded statements before any read. `write_may_have_landed` means a batch was accepted and only its readback failed. A write of unknown outcome is read back with `--status` before anything is repeated.
+**Rollback boundary.** Steps 1 to 4 write shadow rows and the acknowledgement only; the legacy authority is unchanged. Steps 5 to 7 are reversible by step 9 while `new_commits=0`, and step 8 by `--unflip` under the same condition. No command here reverts data. After a reopen the fence epoch has moved, so an earlier reviewed operation is stale: another supplement needs a new `--review`; `--advance-markers` reads the live epoch and still works. `--reopen` sends its guarded statements before any read. `write_may_have_landed` means a batch was accepted and only its readback failed. A write of unknown outcome is read back with `--status` before anything is repeated.
 
 ## P11: closure, in the order of ADR 0245 decision 16
 
