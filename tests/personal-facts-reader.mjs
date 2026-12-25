@@ -192,14 +192,14 @@ const claim=(scheme,value)=>({scheme,value});
 // ---- E  dormancy ----
 {
  // nothing imports the modules: not the Worker, not another source file, not the build
- for(const file of fs.readdirSync('src').filter(name=>name.endsWith('.js')&&!/^personal-/.test(name)&&name!=='letterboxd-archive-job.js'&&name!=='film-letterboxd-check.js')){ // AIR-1078 (ADR 0292): the archive import job uses the set-based fact writer; AIR-1121 (ADR 0299): the one-Film check moves the marks of a code
+ for(const file of fs.readdirSync('src').filter(name=>name.endsWith('.js')&&!/^personal-/.test(name)&&name!=='letterboxd-archive-job.js'&&name!=='film-letterboxd-check.js')){ // AIR-1078 (ADR 0292): the archive import job uses the set-based fact writer; AIR-1121 (ADR 0300): the one-Film check moves the marks of a code
   assert.ok(!/personal-facts|personal-reassignment/.test(fs.readFileSync('src/'+file,'utf8')),file+' does not import the Personal modules');
  }
  for(const file of ['scripts/bundle-scope.mjs','src/worker.js'])assert.ok(!/personal-facts|personal-reassignment|personal_fact|personal_stage/.test(fs.readFileSync(file,'utf8')),file);
  assert.match(fs.readFileSync('build.mjs','utf8'),/personal-facts\.js/);
  const WB=workerBundle();
  const bundle=fs.readFileSync(WB.index,'utf8');
- // ADR 0299 writes the reassignment ledger from its own narrow module; the whole-Film writers of src/personal-reassignment.js stay outside the bundle.
+ // ADR 0300 writes the reassignment ledger from its own narrow module; the whole-Film writers of src/personal-reassignment.js stay outside the bundle.
  for(const name of ['mergePersonalRows','splitPersonalRows'])assert.ok(!bundle.includes(name),'the bundle does not contain '+name);
  assert.ok(bundle.includes('const PersonalStageA='),'the Stage A route is in the bundle');
  // the retained comparator is still in the bundle exactly where it was (the module reads it, it does not copy or move it)

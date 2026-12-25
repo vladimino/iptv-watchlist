@@ -1,4 +1,4 @@
-// AIR-1121, ADR 0299 (amends ADR 0255 Amendment 1): the owner's «Это не тот фильм». One press checks ONE Film against ONE Letterboxd film page (the Film's own boxd.it code). When the page names another
+// AIR-1121, ADR 0300 (amends ADR 0255 Amendment 1): the owner's «Это не тот фильм». One press checks ONE Film against ONE Letterboxd film page (the Film's own boxd.it code). When the page names another
 // TMDB title, the code's claim and the Personal rows that came from that code move to the right Film in ONE D1 batch, and «Вернуть как было» is the same move back. Nothing runs without the press:
 // no background or bulk check. A read writes nothing.
 //
@@ -253,7 +253,7 @@ export async function checkLetterboxdFilm(env,filmId,{fetchImpl,tools,now=()=>ne
  const reassignmentId=LEDGER_PREFIX+subject.lid+':'+at;
  const previous={trusted:Number(subject.claim.trusted),conflicting:Number(subject.claim.conflicting),provenance:subject.claim.provenance_json??null};
  await move(env,{from:filmId,to,lid:subject.lid,claim:subject.claim,reassignmentId,at,
-  provenance:moved=>JSON.stringify({source:RECHECK_SOURCE,adr:299,tmdb,proofDigest:verdict.proofDigest,recheck:{from:filmId,at,reassignmentId,marks:moved,previous}})});
+  provenance:moved=>JSON.stringify({source:RECHECK_SOURCE,adr:300,tmdb,proofDigest:verdict.proofDigest,recheck:{from:filmId,at,reassignmentId,marks:moved,previous}})});
  return {result:'fixed',...await readLetterboxdCheck(env,filmId)};
 }
 

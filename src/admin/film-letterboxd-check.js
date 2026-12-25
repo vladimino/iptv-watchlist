@@ -1,4 +1,4 @@
-// AIR-1121 (ADR 0299): «Это не тот фильм» on the Film card.
+// AIR-1121 (ADR 0300): «Это не тот фильм» on the Film card.
 //  GET  /api/admin/films/<id>/letterboxd-check                        a pure read: is there a Letterboxd code to check, or a move to take back.
 //  POST /api/admin/films/<id>/letterboxd-check {action:'check'|'undo'}  owner only (Access JWT, Origin, action header). `check` asks Letterboxd for the ONE page of the Film's code.
 const FILM_CHECK_ACTION='film_letterboxd_check';

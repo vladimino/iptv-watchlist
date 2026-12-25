@@ -1,4 +1,4 @@
-// AIR-1121 (ADR 0299): «Это не тот фильм» on the Film card. The card reads whether there is anything to check; only a press asks the server to open Letterboxd. The browser session is the only authorization.
+// AIR-1121 (ADR 0300): «Это не тот фильм» on the Film card. The card reads whether there is anything to check; only a press asks the server to open Letterboxd. The browser session is the only authorization.
 async function adminFilmCheckSend(filmId,action){
  try{
   const response=await fetch(ADMIN_API+'/films/'+encodeURIComponent(filmId)+'/letterboxd-check',{method:'POST',headers:{Accept:'application/json','Content-Type':'application/json','X-IPTV-Admin-Action':'film_letterboxd_check'},credentials:'same-origin',body:JSON.stringify({action})});

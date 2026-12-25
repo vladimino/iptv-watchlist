@@ -685,7 +685,7 @@ The route does not write `programme.json`, `titles.json`, `people.json`, `epg/pu
 
 ## Film Letterboxd check: `/api/admin/films/<id>/letterboxd-check`
 
-«Это не тот фильм» ([ADR 0299](../../adr/0299-owner-checks-one-film-against-letterboxd-and-moves-its-marks.md), AIR-1121). `<id>` is `film.id`. Source: [`src/film-letterboxd-check.js`](../../../src/film-letterboxd-check.js), [`src/admin/film-letterboxd-check.js`](../../../src/admin/film-letterboxd-check.js). Test: [`tests/film-letterboxd-check.mjs`](../../../tests/film-letterboxd-check.mjs).
+«Это не тот фильм» ([ADR 0300](../../adr/0300-owner-checks-one-film-against-letterboxd-and-moves-its-marks.md), AIR-1121). `<id>` is `film.id`. Source: [`src/film-letterboxd-check.js`](../../../src/film-letterboxd-check.js), [`src/admin/film-letterboxd-check.js`](../../../src/admin/film-letterboxd-check.js). Test: [`tests/film-letterboxd-check.mjs`](../../../tests/film-letterboxd-check.mjs).
 
 - **GET** is a pure read: `{state: "none"}` (no button), `{state: "available", lid}`, or `{state: "moved", lid, to: {filmId, title, year}, moved: {rating, watched, viewings}}`.
 - **POST** `{"action": "check" | "undo"}` needs the owner's Access assertion, the site `Origin` and `X-IPTV-Admin-Action: film_letterboxd_check`. `check` opens one Letterboxd page. Answers: `{result: "correct"}`; `{result: "fixed", ...moved state}`; `{result: "restored", state}`; `{result: "unavailable", reason}` with `page_unreadable`, `page_missing`, `page_unclear`, `not_in_catalog`, `target_has_code`, `no_code` or `nothing_to_undo`, and nothing changed. A concurrent change is 503 `changed_meanwhile`, any other failure 503 `check_failed`; the move is one batch, so neither leaves half of it.

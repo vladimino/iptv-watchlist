@@ -1,4 +1,4 @@
-// AIR-1121 (ADR 0299): «Это не тот фильм» run as the BUILT Worker bundle holds it, on the real migration chain (SQLite D1 stand-in). No real title, code or rating; Letterboxd and TMDB are stubbed.
+// AIR-1121 (ADR 0300): «Это не тот фильм» run as the BUILT Worker bundle holds it, on the real migration chain (SQLite D1 stand-in). No real title, code or rating; Letterboxd and TMDB are stubbed.
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';

@@ -141,7 +141,7 @@ async function commit(env,gate,statements,entities,tail=[],index=[],cap=MUTATION
  await wakeEnrichment(env,statements);
 }
 
-// AIR-1121, ADR 0299: the statements that move the one Letterboxd claim of a code from one Film to another, for the caller's own batch (the Personal rows of that code move in the same one). The batch holds only
+// AIR-1121, ADR 0300: the statements that move the one Letterboxd claim of a code from one Film to another, for the caller's own batch (the Personal rows of that code move in the same one). The batch holds only
 // while the marker, both Film revisions and the exact claim read are unchanged, and the receiving Film holds no Letterboxd id.
 export function letterboxdClaimMoveStatements(gate,{from,to,lid,claim,provenance,fromRevision,toRevision,at}){
  const entities=[{kind:'film',id:filmId(from),expected:revisionOf(fromRevision)},{kind:'film',id:filmId(to),expected:revisionOf(toRevision)}];
