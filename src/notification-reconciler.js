@@ -18,6 +18,7 @@ import {madridDayKey} from './domain/orchestration-policy.js';
 
 export const NOTIFICATION_PAUSE_MS=48*3600000;   // ADR 0291 section 5, provisional
 export const NOTIFICATION_GAP_DAYS=14;            // ADR 0291 section 3: covered Madrid days without a known show
+export const NOTIFICATION_ANTICIPATED_GAP_DAYS=3; // amendment 4 (AIR-1153): the same count for a Film with an active «Особо жду» subscription
 export const NOTIFICATION_FIND_RATING=4.5;
 export const NOTIFICATION_FIND_HIGH_RATING=4.0;
 const COVERED_BEFORE_MS=72*3600000;
@@ -145,23 +146,27 @@ async function personReasons(env,{films,persons,add}){
  }
 }
 
+// The active «Особо жду» subscriptions by surviving or retired Film id: empty while the table is absent, null when they cannot be read.
+async function activeSubscriptions(env){
+ try{
+  if(!(await anticipationPresent(env)))return new Map();
+  return new Map((await listAnticipated(env)).map(item=>[item.filmId,item.subscribedAt]));
+ }catch{return null;}
+}
+
 // The reasons true now. `persons` is the subscribed Persons of this run, or null while `person` does not apply. An authority that cannot be read skips its kind for this pass.
-async function reasonsOf(env,{films,enabledAfter,predictions,persons}){
+async function reasonsOf(env,{films,enabledAfter,predictions,persons,subscriptions}){
  const db=database(env),reasons=new Map(),skipped=[];
  const add=(filmId,kind,details,subject=SUBJECT,subjects=[SUBJECT])=>{if(!reasons.has(filmId))reasons.set(filmId,[]);reasons.get(filmId).push({kind,subject,subjects,details:{...details,firstShow:films.get(filmId).firstShow}});};
  const eligible=kind=>{const after=enabledAfter.get(kind)??null;return after===null?[]:[...films].filter(([,film])=>!film.silent&&film.episodeAt>after);};
 
  const anticipated=eligible('anticipated');
  if(anticipated.length){
-  try{
-   if(await anticipationPresent(env)){
-    const active=new Map((await listAnticipated(env)).map(item=>[item.filmId,item.subscribedAt]));
-    for(const [filmId,film] of anticipated){
-     const subscribedAt=active.get(filmId);
-     if(subscribedAt!==undefined&&Date.parse(film.episodeAt)>Date.parse(subscribedAt))add(filmId,'anticipated',{subscribedAt});
-    }
-   }
-  }catch{skipped.push('anticipated');}
+  if(!subscriptions)skipped.push('anticipated');
+  else for(const [filmId,film] of anticipated){
+   const subscribedAt=subscriptions.get(filmId);
+   if(subscribedAt!==undefined&&Date.parse(film.episodeAt)>Date.parse(subscribedAt))add(filmId,'anticipated',{subscribedAt});
+  }
  }
 
  const open=eligible('find');
@@ -298,42 +303,58 @@ async function pass(env,{nowMs,predictions,read,only=null}){
  for(const show of window.shows){
   if(candidates&&!candidates.has(show.filmId))continue;
   const held=shows.get(show.filmId);
-  if(!held)shows.set(show.filmId,{earliest:show.startMs,latest:show.startMs,firstShow:{startMs:show.startMs,channelId:show.channelId,channel:show.channel}});
-  else held.latest=Math.max(held.latest,show.startMs);
+  if(!held)shows.set(show.filmId,{earliest:show.startMs,latest:show.startMs,starts:[show.startMs],firstShow:{startMs:show.startMs,channelId:show.channelId,channel:show.channel}});
+  else{held.latest=Math.max(held.latest,show.startMs);held.starts.push(show.startMs);}
  }
  const ids=[...shows.keys()];
  const family=new Map(ids.map(id=>[id,[id]]));
  for(const row of await manyFor(db,FAMILY_SQL,ids))family.get(row.root).push(row.id);
  const stored=new Map((await manyFor(db,EPISODE_SQL,[...family.values()].flat())).map(row=>[row.film_id,{filmId:row.film_id,episodeAt:row.episode_at,silent:Number(row.silent),last:Number(row.last_show_start_ms),merged:parseAts(row.merged_episode_ats)}]));
 
+ // Read before any episode is decided: the gap depends on it, also in a rebaseline and in the after-subscribe step. A baseline measures no gap.
+ const subscriptions=mode==='baseline'?new Map():await activeSubscriptions(env);
  const films=new Map(),probes=[];
  for(const [filmId,show] of shows){
   const own=family.get(filmId),rows=own.map(id=>stored.get(id)).filter(Boolean),retired=rows.filter(row=>row.filmId!==filmId).map(row=>row.filmId);
   const held=rows.length?combineEpisodes(rows):null;
-  const film={...show,family:own,retired,stored:stored.get(filmId)??null,held,merged:held?.merged??[]};
+  // `short`: the 3-day rule applies. `unsure`: the subscriptions cannot be read, so either rule may apply.
+  const short=own.some(id=>subscriptions?.has(id)),unsure=!subscriptions;
+  const film={...show,family:own,retired,short,unsure,stored:stored.get(filmId)??null,held,merged:held?.merged??[]};
   films.set(filmId,film);
-  // The gap rule needs stored history only for a Film with no row (never in a baseline or a rebaseline) or whose earliest show starts after everything known.
-  if(held?show.earliest>held.last:mode==='normal')for(const id of own)probes.push([filmId,id,show.earliest]);
+  // The shows a gap can end at: every one later than everything known. The 3-day rule reads them all, because an older show can still be in the window (it spans
+  // about 10 days, so a 14-day gap cannot hide this way); the 14-day rule reads only the earliest current show.
+  film.returns=show.starts.filter(start=>!held||start>held.last).sort((a,b)=>a-b);
+  if(!short&&!unsure&&held&&show.earliest<=held.last)film.returns=[];
+  // The gap rule needs stored history only for a Film with no row (never in a baseline or a rebaseline) or with a show that starts after everything known.
+  if(held?film.returns.length:mode==='normal')for(const id of own)probes.push([filmId,id,film.returns[0]]);
  }
  const history=new Map();
  for(const part of chunks(probes,BULK_ROWS))for(const row of await many(db,HISTORY_SQL,[list(part)])){
   if(row.start!=null)history.set(row.root,Math.max(history.get(row.root)??0,Number(row.start)));
  }
- // The start the gap is measured from, or null when there is no gap to measure.
- const gapFrom=(filmId,film)=>{
-  const before=history.get(filmId);
-  if(!film.held)return before??null;
-  return film.earliest>film.held.last&&!(before>film.held.last)?film.held.last:null;
+ // The known starts a gap is measured along, oldest first; empty when there is nothing to measure. `short`: every new show, else the earliest current one only.
+ const chainOf=(filmId,film,short)=>{
+  const before=history.get(filmId),last=film.held?.last;
+  if(!film.returns.length||(!short&&film.held&&film.earliest<=last))return [];
+  const returns=short?film.returns:film.returns.slice(0,1);
+  if(!film.held)return before==null?[]:[before,...returns];
+  if(before>last)return short?[before,...returns]:[];
+  return [last,...returns];
  };
- const froms=[...films].map(([filmId,film])=>gapFrom(filmId,film)).filter(value=>value!=null);
+ const froms=[...films].map(([filmId,film])=>chainOf(filmId,film,film.short||film.unsure)[0]).filter(value=>value!=null);
  const days=froms.length?coveredDays(await many(db,COVERAGE_SQL,[iso(froms.reduce((a,b)=>Math.min(a,b))-GENERATION_REACH_MS)])):new Set();
+ const gapAlong=(chain,needed)=>chain.some((start,at)=>at>0&&coveredBetween(days,chain[at-1],start)>=needed);
+ // A Film whose answer depends on the unreadable subscriptions is left untouched: advancing its last known show would lose the episode. A later pass decides it.
+ for(const [filmId,film] of films){
+  if(film.unsure&&gapAlong(chainOf(filmId,film,true),NOTIFICATION_ANTICIPATED_GAP_DAYS)&&!gapAlong(chainOf(filmId,film,false),NOTIFICATION_GAP_DAYS))films.delete(filmId);
+ }
  const generation=await one(db,GENERATION_SQL,[window.marker.programmeRunId]);
  const published=Date.parse(generation?.published_at??generation?.created_at??'');
  if(!Number.isFinite(published))return {outcome:'generation_unreadable',mode};
  const generationAt=iso(published);
 
  for(const [filmId,film] of films){
-  const held=film.held,from=gapFrom(filmId,film),gap=from!=null&&coveredBetween(days,from,film.earliest)>=NOTIFICATION_GAP_DAYS;
+  const held=film.held,gap=gapAlong(chainOf(filmId,film,film.short),film.short?NOTIFICATION_ANTICIPATED_GAP_DAYS:NOTIFICATION_GAP_DAYS);
   film.last=Math.max(held?.last??0,film.latest);
   if(mode!=='normal'){
    film.silent=1;
@@ -356,7 +377,7 @@ async function pass(env,{nowMs,predictions,read,only=null}){
    if(setting&&!setting.enabled)return [kind,null];
    return [kind,setting?.enabled_at>state.baseline_at?setting.enabled_at:state.baseline_at];
   }));
-  ({reasons,skipped}=await reasonsOf(env,{films,enabledAfter,predictions,persons}));
+  ({reasons,skipped}=await reasonsOf(env,{films,enabledAfter,predictions,persons,subscriptions}));
   if(personSkipped)skipped.push('person');
   if(reasons.size)notes=(await manyFor(db,NOTES_SQL,[...reasons.keys()].flatMap(id=>films.get(id).family))).map(row=>({...row,reasons:JSON.parse(row.reasons)}));
  }
