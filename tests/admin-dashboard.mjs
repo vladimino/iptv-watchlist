@@ -10,7 +10,7 @@ import {counting, exec, q} from './support/person-search-fixture.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 
 const script = fs.readFileSync(workerBundle().index, 'utf8').replace(/^export default /m, 'globalThis.__default=').replace(/^export\s*\{[^}]*\};?/gm, '').replace(/^export\s+/gm, '')
-  + '\nglobalThis.__route=adminDashboardRoute;globalThis.__build=dashboardBuild;';
+  + '\nglobalThis.__route=adminDashboardRoute;globalThis.__build=dashboardBuild;globalThis.__text=dashboardIssueText;';
 const context = vm.createContext({console: {log() {}, info() {}, warn() {}, error() {}}, crypto: webcrypto, TextEncoder, TextDecoder, URL, URLSearchParams, Response, Request, Headers, fetch: async () => { throw new Error('no network'); }, setTimeout, clearTimeout, AbortController, AbortSignal, atob, btoa, structuredClone});
 vm.runInContext(script, context);
 
@@ -23,12 +23,11 @@ const read = async () => {
   return response.json();
 };
 const empty = await read();
-assert.equal(empty.contract, 'admin-dashboard/1');
-const all = [...empty.sections, ...empty.processes], byId = body => Object.fromEntries([...body.sections, ...body.processes].map(tile => [tile.id, tile]));
-for (const id of ['films', 'persons', 'limb']) assert.equal(byId(empty)[id].state, 'n', id + ' has no cheap number, so it is grey');
-for (const id of ['epg', 'discovery', 'enrichment', 'people', 'producer', 'predictions', 'archive']) assert.notEqual(byId(empty)[id].state, 'g', id);
+assert.equal(empty.contract, 'admin-dashboard/2');
+const byId = body => Object.fromEntries(body.processes.map(tile => [tile.id, tile]));
+for (const id of ['epg', 'discovery', 'enrichment', 'people', 'producer', 'predictions']) assert.notEqual(byId(empty)[id].state, 'g', id);
 assert.equal(byId(empty).monitoring.value, 'выключен');
-assert.ok(all.every(tile => ['g', 'y', 'r', 'n'].includes(tile.state)));
+assert.ok(empty.processes.every(tile => ['g', 'y', 'r', 'n'].includes(tile.state)));
 assert.equal((await context.__route(new context.Request('https://admin.test/api/admin/dashboard', {method: 'POST'}), env)).status, 405);
 
 exec(file, "INSERT INTO published_epg_generation (programme_run_id,phase,published_at,payload_sha256,created_at) VALUES ('run1','published'," + q(new Date().toISOString()) + ",'x','2026-12-25T00:00:00.000Z');"
@@ -45,6 +44,8 @@ assert.deepEqual(access.seen.statements.filter(text => LARGE.test(text)), []);
 const source = fs.readFileSync('src/admin/dashboard.js', 'utf8');
 const statements = [...source.matchAll(/^const (DASHBOARD_\w+_SQL)=(["'])(.*)\2;$/gm)].map(match => [match[1], match[3]]);
 assert.equal(statements.length, 5);
+// The attention rows of Catalog Enrichment have no index: the Overview never asks for them, neither here nor from the page.
+assert.doesNotMatch(source + fs.readFileSync('public/admin-overview.js', 'utf8'), /catalog_enrichment_state|loadCatalogSettings\(|\/api\/admin\/settings['?]/);
 for (const [name, text] of statements) {
   const run = sqliteSync([file], {input: 'EXPLAIN QUERY PLAN ' + text.replace(/\?/g, "''") + ';', encoding: 'utf8'});
   assert.equal(run.status, 0, run.stderr);
@@ -53,24 +54,35 @@ for (const [name, text] of statements) {
 
 // Judgement, over supplied facts.
 const now = Date.parse('2026-12-25T12:00:00.000Z'), ok = value => ({ok: true, value}), no = {ok: false, value: null};
-const names = ['monitor', 'clocks', 'epg', 'sync', 'discovery', 'control', 'filmTick', 'personTick', 'posters', 'channels', 'archive'];
+const names = ['monitor', 'clocks', 'epg', 'sync', 'discovery', 'control', 'filmTick', 'personTick', 'posters', 'channels', 'archive', 'predictionRuns'];
 const facts = extra => ({...Object.fromEntries(names.map(name => [name, no])), ...extra});
 const monitor = extra => ok({mode: 'on', stored: true, heartbeatAgeMs: 1000, alerting: true, transport: 'telegram', openIssues: [], streams: [], ...extra});
 const stalled = context.__build(facts({
   monitor: monitor({streams: [{stream: 'predictions', state: 'degraded', issues: [{key: 'predictions_no_progress'}]}, {stream: 'epg', state: 'healthy', issues: []}], openIssues: [{key: 'predictions_no_progress', critical: true, firstSeenAt: '2026-12-05T00:00:00.000Z'}]}),
   clocks: ok({predictions: {progressAt: '2026-12-02T12:00:00.000Z'}}),
   channels: ok({total: 10, unclassified: 3}),
-  control: ok({state: 'paused'}),
+  control: ok({state: 'paused', revision: 4, updatedAt: '2026-12-20T00:00:00.000Z'}),
+  predictionRuns: ok([{stage: 'started', at: '2026-12-04T10:00:00.000Z'}, {presentation: 'batch_v2_skipped'}, {stage: 'partial', stopReason: 'api_error', at: '2026-12-03T10:00:00.000Z'}]),
 }), {MONITOR: 'on'}, now);
+const item = (body, kind) => body.todo.find(entry => entry.kind === kind);
 assert.equal(byId(stalled).predictions.state, 'r');
 assert.equal(byId(stalled).predictions.value.days, 23);
-assert.equal(byId(stalled).channels.value, '3 без категории');
 assert.equal(byId(stalled).enrichment.value, 'на паузе');
-assert.equal(stalled.actions[0].title.text, 'Прогнозы не считаются');
-assert.match(stalled.actions[0].action.copy, /predictions_no_progress/);
-assert.equal(stalled.actions.filter(item => /predictions_no_progress/.test(item.sub + item.action.copy)).length, 1, 'one action for one problem');
-assert.ok(stalled.actions.some(item => item.action.href === '/admin/channels'));
-assert.ok(stalled.actions.some(item => item.action.href === '/admin/settings'));
+assert.equal(stalled.todo[0].kind, 'predictions');
+assert.deepEqual([item(stalled, 'predictions').days, item(stalled, 'predictions').runEnd, item(stalled, 'predictions').reason], [23, 'оборвался', 'ошибка API на стороне ChatGPT']);
+assert.equal(stalled.todo.filter(entry => entry.kind === 'predictions' || entry.kind === 'issue').length, 1, 'one row for one problem');
+assert.deepEqual([item(stalled, 'channels').count, item(stalled, 'channels').total], [3, 10]);
+assert.equal(item(stalled, 'paused').key, 'enrichment');
+assert.deepEqual(JSON.parse(JSON.stringify(stalled.control)), {state: 'paused', revision: 4, updatedAt: '2026-12-20T00:00:00.000Z'});
+assert.doesNotMatch(JSON.stringify(stalled.todo), /predictions_no_progress|Скопировать/, 'plain words only');
+// Every key the Monitor policy can open is said in plain words.
+const policy = fs.readFileSync('src/domain/monitor-policy.js', 'utf8');
+const keys = new Set([...policy.matchAll(/(?:issue|critical)\('([a-z_]+)'/g), ...policy.matchAll(/(?:stall = \{|^  \{)key: '([a-z_]+)'/gm)].map(match => match[1]));
+for (const match of policy.matchAll(/unreadable\('([a-z_]+)'/g)) keys.add(match[1] + '_unreadable');
+for (const source of ['ratings', 'watchlist']) for (const end of ['failed', 'rate_limited']) keys.add('letterboxd_' + source + '_' + end);
+assert.ok(keys.size > 30, String(keys.size));
+for (const key of keys) assert.doesNotMatch(context.__text(key), /пока нет описания/, key);
+assert.doesNotMatch(context.__text('brand_new_key'), /brand|_/);
 // A silent Monitor voids its own verdicts.
 const silent = context.__build(facts({monitor: monitor({heartbeatAgeMs: 24 * 3600000, streams: [{stream: 'predictions', state: 'healthy', issues: []}]})}), {MONITOR: 'on'}, now);
 assert.equal(byId(silent).predictions.state, 'n');
@@ -82,14 +94,14 @@ const recent = '2026-12-25T11:00:00.000Z';
 const sources = extra => ({mode: 'cloudflare', health: 'healthy', recent: [{key: 'slot'}], sources: {ratings: {lastSuccessAt: recent, lastOutcome: 'finished'}, watchlist: {lastSuccessAt: recent, lastOutcome: 'committed'}}, ...extra});
 const judged = extra => byId(context.__build(facts({monitor: healthy, epg: ok({at: recent}), sync: ok(sources()), discovery: ok({state: 'empty'}), control: ok({state: 'active'}), clocks: ok({}), ...extra}), {MONITOR: 'on'}, now));
 const green = judged({});
-for (const id of ['epg', 'discovery', 'ratings', 'watchlist', 'enrichment', 'predictions', 'settings', 'monitoring']) assert.equal(green[id].state, 'g', id);
-for (const [name, id] of [['epg', 'epg'], ['discovery', 'discovery'], ['control', 'enrichment'], ['control', 'settings'], ['clocks', 'predictions'], ['sync', 'ratings'], ['sync', 'watchlist'], ['sync', 'settings']]) assert.equal(judged({[name]: no})[id].state, 'n', name + ' unread: ' + id);
+for (const id of ['epg', 'discovery', 'ratings', 'watchlist', 'enrichment', 'predictions', 'monitoring']) assert.equal(green[id].state, 'g', id);
+for (const [name, id] of [['epg', 'epg'], ['discovery', 'discovery'], ['control', 'enrichment'], ['clocks', 'predictions'], ['sync', 'ratings'], ['sync', 'watchlist']]) assert.equal(judged({[name]: no})[id].state, 'n', name + ' unread: ' + id);
 // Readers that answer a failed read instead of throwing: the Discovery queue, and the sync read model with its slot history lost.
 for (const reason of ['authority_unavailable', 'records_unreadable', 'admission_unreadable']) assert.equal(judged({discovery: ok({state: 'unknown', reason})}).discovery.state, 'n', reason);
 for (const id of ['ratings', 'watchlist']) assert.equal(judged({sync: ok(sources({recent: []}))})[id].state, 'n', 'no slot history: ' + id);
 for (const health of ['unreadable', 'quarantined']) {
   const tiles = judged({sync: ok({mode: null, health})});
-  for (const id of ['ratings', 'watchlist', 'settings']) assert.equal(tiles[id].state, 'n', health + ': ' + id);
+  for (const id of ['ratings', 'watchlist']) assert.equal(tiles[id].state, 'n', health + ': ' + id);
 }
 assert.equal(judged({sync: ok(sources({health: 'quarantined'}))}).watchlist.state, 'n');
 const broken = judged({sync: ok(sources({sources: {ratings: {lastSuccessAt: recent, lastOutcome: 'error'}, watchlist: {lastSuccessAt: null, lastOutcome: null, evidence: 'unreadable'}}}))});
@@ -99,36 +111,67 @@ assert.equal(judged({epg: no, monitor: monitor({streams: [{stream: 'epg', state:
 // Alerts that fail to deliver are not a working Monitor.
 const undelivered = context.__build(facts({monitor: monitor({lastDeliveryFailure: {at: recent, reason: 'http_403'}})}), {MONITOR: 'on'}, now);
 assert.equal(byId(undelivered).monitoring.state, 'r');
-assert.ok(undelivered.actions.some(item => item.title.text === 'Мониторинг: сообщения не доставляются' && /http_403/.test(item.action.copy)));
+assert.deepEqual([item(undelivered, 'monitoring').title, item(undelivered, 'monitoring').reason], ['Сообщения о сбоях не доставляются', 'доступ запрещён: проверь, не заблокирован ли бот (код 403)']);
 
 // AIR-1157: the owner's pauses. A paused process is never green, stop-all is loud and is one action, an unread pause takes green away.
 const pauseRows = (...list) => ok({available: true, rows: Object.fromEntries(list.map(name => [name, {paused: true}]))});
 const onePaused = judged({pause: pauseRows('epg', 'letterboxd')});
 for (const id of ['epg', 'ratings', 'watchlist']) assert.deepEqual([onePaused[id].state, onePaused[id].value], ['y', 'на паузе'], id);
 assert.equal(onePaused.discovery.state, 'g');
-assert.equal(onePaused.settings.state, 'y');
+assert.equal(context.__build(facts({monitor: healthy, pause: pauseRows('epg', 'letterboxd')}), {MONITOR: 'on'}, now).todo.filter(row => row.kind === 'paused').map(row => row.key).sort().join(), 'epg,letterboxd', 'one row per switch');
 const stoppedTiles = judged({pause: pauseRows('all')});
 for (const id of ['epg', 'discovery', 'ratings', 'watchlist', 'enrichment', 'people', 'predictions']) assert.notEqual(stoppedTiles[id].state, 'g', id);
-assert.deepEqual([stoppedTiles.settings.state, stoppedTiles.settings.value], ['r', 'всё остановлено']);
 assert.equal(stoppedTiles.monitoring.state, 'g');
 const unread = judged({pause: no});
-for (const id of ['epg', 'discovery', 'settings']) assert.equal(unread[id].state, 'n', id);
+for (const id of ['epg', 'discovery']) assert.equal(unread[id].state, 'n', id);
+assert.ok(context.__build(facts({monitor: healthy, pause: no}), {MONITOR: 'on'}, now).unread.includes('паузы'));
 const stoppedBody = context.__build(facts({monitor: healthy, pause: pauseRows('all')}), {MONITOR: 'on'}, now);
-assert.equal(stoppedBody.actions.filter(item => /останов/i.test(item.title.text)).length, 1);
+assert.equal(stoppedBody.todo.filter(row => row.kind === 'stopped' || row.kind === 'paused').map(row => row.kind).join(), 'stopped');
 
-const notificationsOnly = judged({pause: pauseRows('notifications')});
-assert.deepEqual([notificationsOnly.settings.state, notificationsOnly.settings.sub], ['y', 'Центр уведомлений']);
+assert.equal(context.__build(facts({monitor: healthy, pause: pauseRows('notifications')}), {MONITOR: 'on'}, now).todo.filter(row => row.key === 'notifications').length, 1);
 const pausedWithIssue = context.__build(facts({monitor: monitor({streams: [{stream: 'predictions', state: 'degraded', issues: [{key: 'predictions_no_progress'}]}], openIssues: [{key: 'predictions_no_progress', critical: true, firstSeenAt: recent}]}), clocks: ok({}), pause: pauseRows('predictions')}), {MONITOR: 'on'}, now);
-assert.ok(pausedWithIssue.actions.some(item => item.state === 'r' && item.sub === 'predictions_no_progress'), 'a critical issue of a paused process stays listed');
+assert.ok(pausedWithIssue.todo.some(row => row.kind === 'issue' && row.state === 'r'), 'a critical issue of a paused process stays listed');
 
-// The page renders that answer: escaped, one tile per entry, a working control per action.
-const page = vm.createContext({Intl, Date});
-vm.runInContext(fs.readFileSync('public/admin-overview.js', 'utf8'), page);
-page.body = JSON.parse(JSON.stringify(stalled));
-const html = vm.runInContext('overviewHtml(body)', page);
-assert.equal(html.match(/class="ov-tile /g).length, stalled.sections.length + stalled.processes.length);
-assert.match(html, /стоят 23 дня/);
-assert.match(html, /Прогнозы не считаются с 2 декабря/);
-assert.match(html, /data-copy="0"/);
+// The page, built as served: the three tabs, escaped text, the switches of «Настройки», and the verdicts and lines of «События».
+const WB = workerBundle();
+const served = vm.createContext({module: {}});
+vm.runInContext(fs.readFileSync(WB.index, 'utf8').replace(/^export default /m, 'module.exports=').replace(/^export\s*\{[^}]*\};?/gm, '').replace(/^export\s+/gm, '') + '\nglobalThis.__assets=ASSETS;', Object.assign(served, {console, crypto: webcrypto, TextEncoder, TextDecoder, URL, URLSearchParams, Response, Request, Headers, setTimeout, clearTimeout, AbortController, AbortSignal, atob, btoa, structuredClone}));
+const bundle = served.__assets['/admin-overview.js'].body;
+const page = vm.createContext({Intl, Date, URL, URLSearchParams, crypto: webcrypto, TextEncoder});
+vm.runInContext(bundle, page);
+const run = code => vm.runInContext(code, page);
+const off = {paused: false, changedAt: null};
+page.input = {
+  data: JSON.parse(JSON.stringify(stalled)),
+  background: {available: true, stopAll: off, processes: Object.fromEntries(['epg', 'discovery', 'letterboxd', 'people', 'producer', 'posters', 'predictions', 'notifications'].map(name => [name, name === 'discovery' ? {paused: true, changedAt: recent} : off]))},
+  channels: {revision: 7, categories: [{key: 'movies', name: 'Фильмы'}], channels: [{channelId: 'a', name: '<b>ES: AMC</b>'}]},
+  events: [{id: '1', type: 'catalog_enrichment', outcome: 'stopped', stop: 'error', counts: {}, at: recent}, {id: '2', type: 'watchlist', outcome: 'committed', status: 'success', added: [{title: 'Flow'}], removed: [], at: recent}],
+};
+run('Object.assign(overviewState,input,{fresh:{events:input.events,more:true,at:input.data.checkedAt},cursor:"c"})');
+const todo = run('overviewTodoHtml(overviewState)');
+assert.match(todo, /Прогнозы не считаются 23 дня/);
+assert.match(todo, /ошибка API на стороне ChatGPT/);
+assert.match(todo, /data-switch="predictions"/);
+assert.match(todo, /data-switch="enrichment" aria-label="Возобновить: Обогащение фильмов"/);
+assert.match(todo, /data-channel-save="0"/);
+assert.match(todo, /&lt;b&gt;ES: AMC/);
+assert.match(todo, /href="\/admin\/channels\?queue=unclassified"/);
+assert.match(todo, /href="\/events\?result=error"[^>]*>.*1\+ ошибка/);
+assert.doesNotMatch(todo, /Скопировать|Запустить сейчас|Проверить и вернуть|predictions_no_progress/);
+const journal = run('overviewJournalHtml(overviewState)');
+assert.match(journal, /метаданных[\s\S]*Обновлён watchlist[\s\S]*добавлено 1/i);
+assert.match(journal, /data-more/);
+run('overviewState.filter="errors"');
+assert.doesNotMatch(run('overviewJournalHtml(overviewState)'), /Обновлён watchlist/);
+const processes = run('overviewProcessesHtml(overviewState)');
+assert.equal(processes.match(/class="ov-row ov-proc/g).length, 10);
+assert.match(processes, /ov-proc ov-hold"><span class="ov-dot ov-y"[^>]*><\/span><span class="ov-title">Находки/);
+assert.match(processes, /data-monitor-test/);
+assert.doesNotMatch(processes, /—/, 'a text value of a row is never read as a time');
+assert.match(processes, /Логи в Cloudflare/);
+assert.doesNotMatch(processes, /ov-dot ov-g[^>]*><\/span><span class="ov-title">Центр уведомлений/, 'no verdict is never green');
+run('overviewState.background=null;overviewState.data.control=null');
+assert.doesNotMatch(run('overviewProcessesHtml(overviewState)').split('<li ').filter(row => !row.includes('Мониторинг и сообщения')).join(), /ov-dot ov-g/, 'unread switches are never green');
+assert.match(run('overviewTabsHtml(overviewState)'), /Разобрать · \d+[\s\S]*Журнал · 2\+[\s\S]*Процессы/);
 assert.match(fs.readFileSync('public/admin-overview.html', 'utf8'), /<a href="\/admin" aria-current="page"[^>]*>Обзор<\/a>/);
 console.log('admin-dashboard: ok');

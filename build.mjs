@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {bundleAdmin} from './src/admin/bundle.js';
+import {sharedDeclarations} from './src/admin/shared-declarations.js';
 import {withSiteHeader} from './scripts/site-header.mjs';
 import {mcpPublicationSources} from './scripts/mcp-publication-sources.mjs';
 import {scoped,scopedImports,scopedReplacing,scopePersonIdentity,scopedEpgPriority,scopedDiscoveryAuthority,scopedIdentityEvidence,scopedFilmAggregate,scopedCanonicalPosters,scopedPredictionReaders,scopedPersonSearchOperator} from './scripts/bundle-scope.mjs';
@@ -36,7 +37,7 @@ assets['/admin.js']={body:bundleAdmin([fs.readFileSync('src/admin/client.js','ut
 assets['/admin/films']=assets['/admin'];
 assets['/admin/people']=assets['/admin'];
 assets['/admin']={body:fs.readFileSync('public/admin-overview.html','utf8'),type:'text/html'};
-assets['/admin-overview.js']={body:fs.readFileSync('public/admin-overview.js','utf8'),type:'text/javascript'};
+assets['/admin-overview.js']={body:bundleAdmin([fs.readFileSync('src/admin/client.js','utf8'),fs.readFileSync('src/admin/settings-client.js','utf8'),fs.readFileSync('src/admin/settings-view.js','utf8'),fs.readFileSync('src/admin/background-view.js','utf8'),fs.readFileSync('src/admin/channels-client.js','utf8'),sharedDeclarations(fs.readFileSync('public/app.js','utf8'),['eventPresentationStatus','eventToastDetail','EVENT_TOAST_TITLES','EVENT_TYPE_FILTERS','KNOWN_EVENT_TYPES']),fs.readFileSync('public/admin-overview.js','utf8')]),type:'text/javascript'};
 assets['/admin/limb']={body:fs.readFileSync('public/admin-limbo.html','utf8'),type:'text/html'};
 assets['/admin-limbo.js']={body:bundleAdmin([fs.readFileSync('src/admin/client.js','utf8'),fs.readFileSync('src/admin/limbo-client.js','utf8'),fs.readFileSync('src/admin/prediction-recovery-view.js','utf8'),fs.readFileSync('src/admin/discovery-recovery-view.js','utf8'),fs.readFileSync('public/admin-limbo.js','utf8')]),type:'text/javascript'};
 // The unified identity queue is its own page with its own script: the Limb page and this one never share a bundle, so each starts only its own read.
