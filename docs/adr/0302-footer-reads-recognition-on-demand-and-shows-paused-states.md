@@ -1,9 +1,9 @@
 # ADR 0302: The footer reads recognition counts only on demand and names paused and uncovered automations
 
-**Status:** Proposed
-**Original decision date:** unknown (not decided yet)
+**Status:** Accepted
+**Original decision date:** 2026-12-25
 **Recorded at:** 2026-12-25
-**Approval source:** not documented (the owner accepted the footer mockup; acceptance of this record is pending)
+**Approval source:** [owner decision, recorded on the PR](https://github.com/vladimino/iptv-watchlist/pull/2291#issuecomment-8076236641)
 **Related work:** AIR-1152, [PR 2291](https://github.com/vladimino/iptv-watchlist/pull/2291)
 **Supersedes:** None
 **Superseded by:** None
