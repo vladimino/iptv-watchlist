@@ -159,7 +159,6 @@ function healthBand(group) {
 
 function healthNextLinks(group) {
   const links = [];
-  if (group.subsystem === 'poster') links.push('<a href="/admin/posters">Постеры</a>');
   if (group.subsystem === 'letterboxd_archive') links.push('<a href="/admin/letterboxd">Архив Letterboxd</a>');
   if (HEALTH_LIMB_SUBSYSTEMS.has(group.subsystem)) links.push(`<a href="/admin/limb?subsystem=${healthEscape(group.subsystem)}">Лимб</a>`);
   return links.length ? ` ${links.join(', ')}` : '';
