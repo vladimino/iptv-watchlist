@@ -43,7 +43,6 @@ assert.match(html, /href="\/admin\/films"/);
 assert.match(shell, /<nav class="admin-views"[^>]*>.*<a href="\/admin\/limb" id="admin-view-limbo" data-return-carry>Лимб<\/a>.*<\/nav>/, 'the admin sections link to the inventory');
 assert.match(html, /<a href="\/admin\/limb" aria-current="page" data-return-carry>Лимб<\/a>/, 'the inventory is the current section on its own page');
 assert.match(html, /<title>Админка: Лимб · В эфире<\/title>/);
-assert.match(html, /brand-sub">\/ лимб</);
 assert.match(html, /<h1>Лимб данных<\/h1>/);
 const limbHeading = html.indexOf('<h1>Лимб данных</h1>');
 const limbNav = html.indexOf('<nav class="admin-views"');

@@ -53,5 +53,7 @@ export const PersonSearchIndex = Object.freeze({
   sortUnnamed: (desc, pos, n) => ({sql: "SELECT person_id,indexed_partial AS partial FROM " + T.sort + " WHERE unnamed=1 AND sort_key=''" + (pos ? ' AND person_id' + (desc ? '<' : '>') + '?' : '') + ' ORDER BY person_id' + (desc ? ' DESC' : '') + ' LIMIT ?', params: [...(pos || []), n], row: row => ({pos: [row.person_id], personId: row.person_id, sortKey: '', unnamed: 1, partial: Number(row.partial)})}),
   // per-candidate probes for a chunk of Persons: the indexed `name` rows (verification text and src_mask) and the sort row
   namesOf: ids => ({sql: 'SELECT person_id,name_id,term,src_mask FROM ' + T.term + ' INDEXED BY ' + T.byPerson + " WHERE person_id IN (" + placeholders(ids) + ") AND kind='name' ORDER BY person_id,name_id", params: ids}),
+  // AIR-1113: every indexed full name of many Persons at once (the ids are one bound JSON list), for the duplicate candidates of Admin.
+  namesOfMany: json => ({sql: 'SELECT t.person_id AS person_id,t.term AS term FROM json_each(?) j CROSS JOIN ' + T.term + ' t INDEXED BY ' + T.byPerson + " ON t.person_id=j.value AND t.kind='name'", params: [json]}),
   sortOf: ids => ({sql: 'SELECT person_id,sort_key,unnamed,indexed_partial AS partial FROM ' + T.sort + ' WHERE person_id IN (' + placeholders(ids) + ')', params: ids}),
 });

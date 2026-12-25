@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
+import {readPage} from '../scripts/site-header.mjs';
 import {scoped} from '../scripts/bundle-scope.mjs';
 
 const helperSource = fs.readFileSync('public/return-home.js', 'utf8');
@@ -92,20 +93,29 @@ const R = vm.runInContext('ReturnHome', helperContext);
   assert.equal(admin.attrs.href, '/admin?q=x&return=%2F%3Fz%3D1');
 }
 
-// 6. Markup: the same link in the same place on every page, no competing old buttons, nav and footer links carry the target.
+// 6. Markup: every page, public and admin, carries the one site header of src/site-header.html; admin pages have no return button of their own.
 {
-  const pages = {'public/admin.html': 'admin', 'public/admin-letterboxd.html': 'letterboxd', 'public/admin-limbo.html': 'limbo', 'public/admin-identity.html': 'identity', 'public/admin-posters.html': 'posters', 'public/admin-settings.html': 'settings', 'public/admin-actions.html': 'actions'};
-  const index = fs.readFileSync('public/index.html', 'utf8');
-  const linkMarkup = '<a class="return-home" data-return-home href="/">На главную</a>';
+  const pages = {'public/admin.html': 'admin', 'public/admin-letterboxd.html': 'letterboxd', 'public/admin-limbo.html': 'limbo', 'public/admin-identity.html': 'identity', 'public/admin-identity-group.html': 'group', 'public/admin-identity-revoke.html': 'revoke', 'public/admin-posters.html': 'posters', 'public/admin-settings.html': 'settings', 'public/admin-channels.html': 'channels', 'public/admin-actions.html': 'actions'};
+  const index = readPage('public/index.html');
+  const navOf = html => html.match(/<nav class="main-nav"[\s\S]*?<\/nav>/)[0];
+  assert.deepEqual(fs.readdirSync('public').filter(name => /^admin.*\.html$/.test(name)).map(name => 'public/' + name).sort(), Object.keys(pages).sort(), 'every admin page is checked');
   for (const [file, name] of Object.entries(pages)) {
-    const html = fs.readFileSync(file, 'utf8');
-    assert.equal((html.match(/data-return-home/g) || []).length, 1, name + ': exactly one return link');
-    assert.ok(html.includes(linkMarkup), name + ': the shared markup');
-    const main = html.slice(html.indexOf('<main class="admin-shell"'));
-    assert.match(main, /^<main class="admin-shell"[^>]*>\s*<a class="return-home" data-return-home href="\/">На главную<\/a>/, name + ': the first thing in the standard content container, under the header');
-    assert.ok(html.indexOf('</header>') < html.indexOf('data-return-home'), name + ': below the shared header');
-    assert.doesNotMatch(html, /К программе|К списку|К фильмам/, name + ': no competing old button');
-    assert.ok(html.indexOf('src="/return-home.js"') > 0 && html.indexOf('src="/return-home.js"') < html.search(/src="\/admin[^"]*\.js"/), name + ': the helper loads before the page script');
+    assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /class="masthead"|class="main-nav"/, name + ': no copy of the header');
+    const html = readPage(file);
+    assert.equal(navOf(html), navOf(index), name + ': the public main navigation');
+    assert.equal((html.match(/data-return-home/g) || []).length, 1, name + ': only «Главная» of the navigation');
+    assert.doesNotMatch(html, /class="return-home"|На главную|К программе|К списку|К фильмам|connection-badge/, name + ': no return button, no programme badge');
+    const helper = html.indexOf('src="/return-home.js"'), script = html.search(/src="\/admin[^"]*\.js"/);
+    assert.ok(helper > 0 && helper < script, name + ': the helper, then the page script');
+    // The training page says it makes no request to the site, so it alone has no Notification Center (which reads the feed on load).
+    if (name === 'actions') {
+      assert.match(html, /страница не делает запросов к сайту/);
+      assert.doesNotMatch(html, /notifications\.(js|css)/, name + ': no Notification Center on the page that makes no request');
+    } else {
+      assert.ok(html.includes('href="/notifications.css"'), name + ': the notification styles');
+      const center = html.indexOf('src="/notifications.js"');
+      assert.ok(center > helper && center < script, name + ': the helper, the Notification Center, the page script');
+    }
   }
   for (const file of ['public/admin.html', 'public/admin-letterboxd.html', 'public/admin-limbo.html', 'public/admin-identity.html', 'public/admin-posters.html', 'public/admin-channels.html', 'public/admin-settings.html']) {
     const nav = fs.readFileSync(file, 'utf8').match(/<nav class="admin-views"[\s\S]*?<\/nav>/)[0];
@@ -126,6 +136,8 @@ const R = vm.runInContext('ReturnHome', helperContext);
     assert.match(source, /class="footer-admin-link" href="\/admin" data-return-carry/);
   }
   assert.match(footerJs, /ReturnHome\.init\(\)/, 'the admin footer is decorated once it is mounted');
+  // A brand that cannot wrap pushes the bell out of the header just above the narrow layout, and `.admin-page` hides the overflow.
+  assert.doesNotMatch(fs.readFileSync('public/admin.css', 'utf8'), /\.brand\{[^}]*nowrap/, 'the admin brand wraps as the public one does');
   const css = fs.readFileSync('public/styles.css', 'utf8');
   assert.match(css, /\.return-home\{[^}]*display:inline-flex[^}]*\}/);
   assert.match(css, /\.return-home\[hidden\]\{display:none\}/);

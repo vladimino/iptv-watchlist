@@ -10,6 +10,8 @@ import * as MC from '../src/prediction-migration-control.js';
 import * as OP from '../src/prediction-shadow-operator.js';
 import * as R from '../src/film-prediction-repository.js';
 import * as SB from '../src/prediction-shadow-backfill.js';
+import * as CUT from '../scripts/prediction-cutover-production.mjs';
+import {requireAuxD1} from '../src/prediction-aux-d1.js';
 import {canonicalJson} from '../src/catalog-enrichment-plan.js';
 import {fingerprintKey} from '../src/prediction-d1.js';
 import {sha256Hex} from '../src/sha256-sync.js';
@@ -1026,6 +1028,81 @@ console.log('prediction-shadow-operator: ok');
  const resumed = await SB.consumeJournal({db: relA.db, ledger: OP.ackLedger(relA.db), apply: async () => [], operation, now: () => T});
  assert.equal(resumed.status, 'acknowledged_to_watermark', resumed.status);
  console.log('prediction-shadow-operator: absorb ok');
+
+ // AIR-891: the P11 closure operator on the same acknowledged world. An empty commit after the baseline is acknowledged without a corpus pass; the fence refuses anything that moved; verify and reopen read back.
+ const dbA = relA.db, seq = () => sql(relA.file, 'SELECT MAX(seq) s FROM prediction_change_journal')[0].s;
+ const cutover = (...argv) => CUT.runCutover({args: CUT.parseArgs([...argv, '--target', 'iptv']), db: dbA, now: () => Date.parse(T)});
+ assert.equal((await CUT.runCutover({args: CUT.parseArgs([]), db: null})).kind, 'inert');
+ await assert.rejects(() => cutover('--fence', '--epoch', '0', '--journal-head', String(seq())), /go_required/);
+ assert.deepEqual((await cutover('--status')).fenceBlockers, []);
+ for(const bad of ['', ' ', '-1', '1e1', undefined]) assert.throws(() => CUT.parseArgs(['--fence', '--epoch', ...(bad === undefined ? [] : [bad])]), /argument_invalid/);
+ const env = {D1_BACKFILL_ACCOUNT_ID: 'a'.repeat(32), D1_BACKFILL_API_TOKEN: 't'.repeat(40), D1_BACKFILL_DATABASE_ID: '00000000-0000-0000-0000-000000000000'};
+ assert.throws(() => CUT.productionTarget(env), /target_mismatch/);
+ assert.equal(CUT.productionTarget({...env, D1_BACKFILL_DATABASE_ID: CUT.PRODUCTION_DATABASE_ID}).databaseId, CUT.PRODUCTION_DATABASE_ID);
+ // a stream counter ahead of the acknowledged vector with the same journal head. The counters are one-way, so both cases run on copies of the database.
+ const copyDb = name => { const file = relA.file + '.' + name; fs.copyFileSync(relA.file, file); return {file, db: d1Standin(file)}; };
+ const BUMP = 'UPDATE prediction_aux_authority SET generation=generation+1';
+ const fenceOn = (db, nowMs = Date.parse(T)) => CUT.runCutover({args: CUT.parseArgs(['--fence', '--target', 'iptv', '--confirm', 'fence', '--epoch', '0', '--journal-head', String(seq())]), db, now: () => nowMs});
+ const ahead = copyDb('ahead');
+ sql(ahead.file, BUMP);
+ assert.deepEqual((await fenceOn(ahead.db)).blockers, ['counters_past_acknowledgement']);
+ // the same move between the preflight and the batch: the batch's own guard rolls it back
+ const late = copyDb('late');
+ let bumping = false;
+ await assert.rejects(() => fenceOn({prepare: s => { bumping ||= s.includes('fence_epoch=fence_epoch+1'); return late.db.prepare(s); }, batch: async statements => { if(bumping) sql(late.file, BUMP); return late.db.batch(statements); }}));
+ assert.ok(bumping);
+ assert.equal((await MC.readControl(late.db)).state, 'open');
+ const attempt = (nowMs = Date.parse(T), stageRows = 0) => CUT.runCutover({args: CUT.parseArgs(['--fence', '--target', 'iptv', '--confirm', 'fence', '--epoch', '0', '--journal-head', String(seq()), '--stage-rows', String(stageRows)]), db: dbA, now: () => nowMs});
+ assert.deepEqual((await attempt(Date.parse(T), 1)).blockers, ['stage_count_differs']);
+ sql(relA.file, "INSERT OR REPLACE INTO prediction_lease(name,token,expires_at,document_json) VALUES ('runner','t'," + (Date.parse(T) + 1000) + ",'{}')");
+ assert.deepEqual((await attempt()).blockers, ['live_lease']);
+ sql(relA.file, "DELETE FROM prediction_lease WHERE name='runner'");
+ assert.equal((await MC.readControl(dbA)).state, 'open');
+ await commit(dbA, {commitId: 'p18:main:lease-1', events: []});
+ assert.deepEqual((await cutover('--status')).fenceBlockers, ['unacknowledged_commit_markers']);
+ const early = await cutover('--fence', '--confirm', 'fence', '--epoch', '0', '--journal-head', String(seq()));
+ assert.equal(early.problem, 'fence_refused');
+ assert.equal(early.wrote, false);
+ const moved = await cutover('--advance-markers', '--confirm', 'ack-advance');
+ assert.equal(moved.wrote, true);
+ assert.equal(ack().applied_seq, seq());
+ assert.equal(ack().binding_digest, before.binding_digest);
+ assert.equal((await cutover('--advance-markers', '--confirm', 'ack-advance')).wrote, false);
+
+ // a commit that lands between the preflight and the batch rolls the whole fence back
+ const head = seq();
+ let raced = false;
+ let fencing = false;
+ const racing = {prepare: s => { fencing ||= s.includes('fence_epoch=fence_epoch+1'); return dbA.prepare(s); }, batch: async statements => { if(fencing && !raced){ raced = true; await commit(dbA, {commitId: 'p18:main:race-1', events: []}); } return dbA.batch(statements); }};
+ await assert.rejects(() => CUT.runCutover({args: CUT.parseArgs(['--fence', '--target', 'iptv', '--confirm', 'fence', '--epoch', '0', '--journal-head', String(head)]), db: racing, now: () => Date.parse(T)}));
+ assert.ok(raced);
+ assert.equal((await MC.readControl(dbA)).state, 'open');
+ await cutover('--advance-markers', '--confirm', 'ack-advance');
+
+ const fenced = await cutover('--fence', '--confirm', 'fence', '--epoch', '0', '--journal-head', String(seq()));
+ assert.equal(fenced.wrote, true, JSON.stringify(fenced.blockers));
+ assert.equal(fenced.fenceEpoch, 1);
+ assert.deepEqual((await cutover('--verify', '--epoch', '1')).problems, []);
+ // the recorded flip blocker, pinned on the real schema: under a fence the film.id repository's own first guard refuses
+ await assert.rejects(() => dbA.batch([MC.writerGuardStatement(true)].map(([s, p]) => dbA.prepare(s).bind(...p))));
+ await assert.rejects(() => requireAuxD1(dbA, {DB: dbA, PREDICTION_DB_REQUIRED: 'on'}), /prediction_aux/);
+
+ await assert.rejects(() => cutover('--reopen', '--confirm', 'reopen', '--epoch', '0'));
+ // reopen reads nothing before its batch; a readback that fails after it says that the write may have landed
+ let wrote = false;
+ const blind = {prepare: s => { if(!wrote && /^\s*SELECT/.test(s) && !s.includes('prediction_domain_cas')) throw new Error('read before the batch'); if(wrote) throw new Error('readback down'); return dbA.prepare(s); }, batch: async statements => { const out = await dbA.batch(statements); wrote = true; return out; }};
+ await assert.rejects(() => CUT.runCutover({args: CUT.parseArgs(['--reopen', '--target', 'iptv', '--confirm', 'reopen', '--epoch', '1']), db: blind}), /write_may_have_landed/);
+ const open = await cutover('--status');
+ assert.equal(open.control.state, 'open');
+ assert.deepEqual(open.control.modes, {main: 'd1', aux: 'd1'});
+ assert.equal(open.control.fenceEpoch, 2);
+ // a later empty commit is still acknowledged after the reopen, and a typed event is not
+ await commit(dbA, {commitId: 'p18:main:after-reopen', events: []});
+ assert.equal((await cutover('--advance-markers', '--confirm', 'ack-advance')).wrote, true);
+ await commit(dbA, {commitId: 'p18:main:event-1', events: [fpEvent('film:1', 'tmdb_1', row.h, row.g, null)]});
+ await assert.rejects(() => cutover('--advance-markers', '--confirm', 'ack-advance'), /unabsorbed_events/);
+ assert.deepEqual((await cutover('--status')).fenceBlockers, ['unabsorbed_events']);
+ console.log('prediction-shadow-operator: P11 closure operator ok');
 }
 
 {

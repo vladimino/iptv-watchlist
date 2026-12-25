@@ -7,6 +7,8 @@ Discovery admission remains a verified eligible TMDB **movie**. Accepted [ADR 02
 ```mermaid
 flowchart TD
     epg["Published EPG observation:<br/>title, year, duration, evidence key<br/>XMLTV category"]
+    series{"Series or show title,<br/>no owner override?"}
+    excluded["excluded_nonfilm with its reason;<br/>the observation is kept"]
     ledger[("Candidate ledger and decisions:<br/>R2 while the discovery marker is absent or r2;<br/>D1 only when that marker is d1 and cutover open")]
     eligible{"Current, eligible, non-terminal,<br/>retry allowed?"}
     defer["CAS per-key retryAt fence<br/>before TMDB; not checked"]
@@ -32,7 +34,9 @@ flowchart TD
     grouppage["Owner page /admin/identity/group:<br/>bounded prefix-range candidates of one movie;<br/>coverage always partial"]
     groupassign["discovery_identity_group_assign:<br/>1 to 10 explicitly selected keys;<br/>one confirmation, N child intents in one batch"]
     exclude["policy_exclude"]
-    epg --> ledger --> eligible
+    epg --> ledger --> series
+    series -->|yes| excluded
+    series -->|no| eligible
     eligible -->|no| unresolved
     eligible -->|yes| defer
     defer -->|fence written| search
@@ -74,6 +78,8 @@ flowchart TD
     identity -.->|refreshes the index that held the row| obsindex
     identity -.->|moves a verified row| verified
 ```
+
+**Title cleaning.** `epgTitleParts` (`src/sources.js`) derives the matching title and year from the EPG title. Besides a plain trailing year, it removes a year-and-genre tail glued to the name (`Горничная 2025 Триллер`, `1966_…_Комедия`, `… 1972 Х/ф`, release tags such as `WEB-DL 1080p`) and keeps the year as a signal. A tail is removed only when a year is followed or framed by words that are all in a closed list, so a number or a genre word inside a name stays. A number above 2035 is never read as a year. The raw title stays in `rawTitles` and each show's `epgTitle`. The observation key `normalizedTitle|year` is derived from the cleaned title, so after a rule change the next EPG publication re-keys an affected observation: it has no decision under the new key and is tried again, including one that had given up under the old key. A decision under the old key is not carried over.
 
 Before an observation reaches the ledger, and again before each resolver chunk, the [non-film screen](../reference/domain/nonfilm-screening.md) removes high-confidence series episodes and TV shows by title, or by XMLTV `episode-num` during the EPG scan. A reliable watchlist/catalog match or a verified decision outranks that screen. A stored `excluded_nonfilm` decision that the current rule no longer reproduces makes the observation eligible again in the normal cycle; it is not cleaned up or backfilled.
 

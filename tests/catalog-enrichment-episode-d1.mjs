@@ -598,7 +598,7 @@ const throughTicks=(file,env,rows)=>{rows.forEach(([gen,counts,stop,state])=>tic
   await E.closeHourlyEpisodeProgress(env,{nowMs:T0+2*HOUR});
   const body=JSON.parse(events(file)[0].details);
   assert.equal('person' in body,false);
-  assert.deepEqual(Object.keys(body),['report','episode','hour','from','until','counts','bySource']);
+  assert.deepEqual(Object.keys(body),['report','episode','hour','from','until','counts','bySource','stuck']);
  }
  // Person-only hour publishes with a Person section; mixed hour carries both in ONE body; replay mints nothing.
  {
@@ -659,5 +659,37 @@ const throughTicks=(file,env,rows)=>{rows.forEach(([gen,counts,stop,state])=>tic
  assert.equal(E.ticksHaveProgress([{counts_json:JSON.stringify({personCommitted:0,personAttempted:2})}]),false);
  assert.equal(E.ticksHaveProgress([{counts_json:JSON.stringify({personCommitted:1})}]),false,'partial keys are not proven work');
  assert.equal(E.ticksHaveProgress([{counts_json:JSON.stringify({personAttempted:1,personCommitted:1,personNamesWritten:1,personPortraitsWritten:0,personFailed:0,personDeferred:0})}]),true);
+}
+// ---- items not written after several retries: counted from the state rows, by the last attempt inside the period ----
+{
+ const file=migratedEpisodeD1();const env=run(file);
+ setRun(file,3);
+ await E.openAdmission(env,{now:NOW});
+ tick(file,4,{counts:{units:3,steps:1,errors:0,failedStatements:0},end:T0+2*60000});
+ setRun(file,4);
+ const state=(film,part,{status='due',failures=0,streak=0,at=T0+3*60000,retry=at+HOUR,reason=null}={})=>sql(file,`INSERT OR IGNORE INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('${film}',2,NULL,'O','${iso(T0)}');INSERT INTO catalog_enrichment_state (film_id,part,source,slot,status,reason,failures,transport_streak,retry_at,due_since,updated_at) VALUES ('${film}','${part}','tmdb',0,'${status}',${reason?`'${reason}'`:'NULL'},${failures},${streak},'${iso(retry)}','${iso(T0)}','${iso(at)}')`);
+ state('film:tmdb:1','core',{failures:3});
+ state('film:tmdb:1','credits',{streak:4}); // the same Film counts once
+ state('film:tmdb:2','core',{status:'deferred_repair',failures:7,retry:T0+24*HOUR});
+ state('film:tmdb:3','core',{streak:2,failures:2}); // two of each is not three in a row
+ state('film:tmdb:4','core',{failures:5,at:T0-HOUR}); // last attempted before the hour
+ state('film:tmdb:5','core',{status:'complete',failures:5}); // written
+ state('film:tmdb:6','core',{failures:5,reason:'owner_blocked'}); // waits for the owner, not a retry
+ const window={from:iso(T0),until:iso(T0+HOUR)};
+ assert.equal(await E.countStuck(d1Standin(file),window),2);
+ for(const text of [E.STUCK_FILMS_SQL,E.STUCK_PERSONS_SQL]){
+  const plan=(await env.DB.prepare('EXPLAIN QUERY PLAN '+text.replace(/\?/g,"'x'")).all()).results.map(row=>row.detail).join('\n');
+  assert.doesNotMatch(plan,/SCAN s(?! USING)/,plan);
+  assert.match(plan,/SEARCH s USING INDEX \w+_runnable \(cohort=\? AND <expr>>\? AND <expr><\?\)/,plan);
+ }
+ await E.closeHourlyEpisodeProgress(env,{nowMs:T0+HOUR});
+ assert.equal(JSON.parse(events(file)[0].details).stuck,2);
+ // the final names the same facts over its own interval, and the Person records committed in it
+ tick(file,5,{counts:{units:0,steps:1,errors:1,failedStatements:0,personCommitted:2},end:T0+HOUR+60000});
+ setRun(file,5);
+ assert.equal((await E.sealEpisode(env,{now:iso(T0+2*HOUR)})).sealed,true);
+ await E.deliverEpisodes(env,{nowMs:T0+2*HOUR});
+ const final=events(file).map(e=>JSON.parse(e.details)).find(body=>body.report==='final');
+ assert.deepEqual([final.stuck,final.person],[2,{committed:2}]);
 }
 console.log('catalog-enrichment-episode-d1: ok, AIR-804 keep, AIR-805 bounded reads');

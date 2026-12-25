@@ -303,6 +303,8 @@ function adminMergeApplied(person, preview, untouched) {
   const effects = (preview && preview.effects) || {};
   adminNote(preview && preview.action === 'undo' ? 'Объединение отменено' : 'Объединено');
   if (preview && preview.action === 'merge' && typeof adminNamelessDrop === 'function') for (const id of effects.retired || []) adminNamelessDrop(id);
+  // The pairs have changed either way: a merge removes them, an undo brings them back.
+  if (typeof adminDuplicatesRefresh === 'function') adminDuplicatesRefresh();
   const state = adminState();
   if (state.id !== person.personId || untouched === false) return null;
   if (preview && preview.action === 'merge' && effects.survivor && effects.survivor !== person.personId) return adminOpenPerson(effects.survivor, 'replace');
@@ -315,8 +317,29 @@ function adminMountMergeEditor(host, model) {
   if (!slot || !detail || !detail.person) return;
   const initial = adminMergeKept && adminMergeKept.personId === detail.person.personId ? {phase: 'result', result: adminMergeKept.result} : null;
   adminMergeKept = null;
-  adminPersonMergeMount(host, detail.person, {initial, touched: () => adminTouched, lost: text => adminNote('«' + adminPersonLabel(detail.person) + '»: ' + text, true),
+  adminMergeShown = adminPersonMergeMount(host, detail.person, {initial, touched: () => adminTouched, lost: text => adminNote('«' + adminPersonLabel(detail.person) + '»: ' + text, true),
     reload: (preview, untouched) => (preview ? adminMergeApplied(detail.person, preview, untouched) : adminRender())});
+  adminMergeShownId = detail.person.personId;
+  // AIR-1113: a pair was chosen in «Возможные дубли», so this card opens with its confirmation.
+  const wanted = adminMergeWanted;
+  if (wanted && wanted.id === detail.person.personId) {
+    adminMergeWanted = null;
+    adminMergeShown.offer(wanted.partner);
+  }
+}
+let adminMergeShown = null, adminMergeShownId = '', adminMergeWanted = null;
+// A pair of «Возможные дубли»: the card of the first Person asks to confirm the merge with the second.
+function adminOfferMerge(id, partner) {
+  if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+  if (adminState().id === id && adminMergeShownId === id && document.querySelector('[data-merge-editor]')) return adminMergeShown.offer(partner);
+  const wanted = adminMergeWanted = {id, partner};
+  adminWrite({view: 'people', q: '', kind: 'person', id, sort: ''}, 'push');
+  adminClearCard();
+  // The wish lives as long as this read: a failed one, or going elsewhere first, never leaves a confirmation waiting for a later visit.
+  return adminRender().then(view => {
+    if (adminMergeWanted === wanted) adminMergeWanted = null;
+    return view;
+  });
 }
 
 function adminDetailHost() {
@@ -342,7 +365,9 @@ function adminDetail(view) {
     return;
   }
   if (!view.entity && view.canonicalDetail) {
-    host.innerHTML = `<div class="pc">${adminCanonicalPanel(view.canonicalDetail)}</div>`;
+    const own = adminNavigation(view);
+    host.innerHTML = `<div class="pc">${adminCanonicalPanel(view.canonicalDetail)}${own && view.kind !== 'person' ? adminFilmCheckSlot(own.canonicalId) : ''}</div>`;
+    adminBindFilmCheck(host);
     adminPlaceCatalog();
     return;
   }
@@ -355,10 +380,15 @@ function adminDetail(view) {
   const navigation = adminNavigation(view);
   const form = adminTitleForm(record, navigation);
   const head = view.canonicalDetail ? adminCanonicalPanel(view.canonicalDetail, form) : `<h2 id="admin-detail-title" tabindex="-1">${adminEscape(record.preferred || record.originalTitle || 'без названия')}</h2>${form}`;
-  host.innerHTML = `<div class="pc pc-film-card">${head}${adminTitleJournal(record)}${adminFilmMetadataSection(record, navigation && navigation.canonicalId)}</div>`;
+  host.innerHTML = `<div class="pc pc-film-card">${head}${navigation ? adminFilmCheckSlot(navigation.canonicalId) : ''}${adminTitleJournal(record)}${adminFilmMetadataSection(record, navigation && navigation.canonicalId)}</div>`;
   adminBindTitleReview(host);
+  adminBindFilmCheck(host);
   adminBindFilmMetadata(host);
   adminPlaceCatalog();
+}
+
+function adminFilmCheckSlot(filmId) {
+  return `<section class="pc-check" data-film-check="${adminEscape(filmId)}" hidden></section>`;
 }
 
 // preferredTitle falls back to the original when localization is missing. That fallback is not a
@@ -990,6 +1020,7 @@ function adminRender() {
   const state = adminState();
   adminLive.state = state;
   adminShowView(state.view);
+  if (typeof adminDuplicatesSync === 'function') adminDuplicatesSync(state);
   if (typeof adminNamelessSync === 'function') adminNamelessSync(state);
   if (typeof adminMissingSync === 'function') adminMissingSync(state);
   if (state.view === 'health') {
@@ -1332,6 +1363,7 @@ function startAdmin() {
       adminRender();
     },
   });
+  if (typeof adminDuplicatesBind === 'function') adminDuplicatesBind(document.querySelector('#admin-duplicates'), adminOfferMerge);
   if (typeof adminMissingBind === 'function') adminMissingBind(document.querySelector('#admin-title-queue'), onAdminResult, row => {
     const state = adminState();
     if (state.view !== 'films' || state.q || state.id || !window.matchMedia || adminNarrow()) return;

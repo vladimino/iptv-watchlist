@@ -1,5 +1,5 @@
 .admin-page{overflow-x:hidden}.admin-page a:focus-visible{outline:2px solid var(--lime);outline-offset:4px}.admin-intro{color:var(--muted);margin:12px 0 0}
-.admin-health-heading,.brand-sub-health,.admin-title-people,html.admin-is-people .admin-title-films{display:none}html.admin-is-people .admin-title-people{display:inline}html.admin-is-health .admin-catalog-heading,html.admin-is-health .brand-sub-catalog{display:none}html.admin-is-health .admin-health-heading{display:block}html.admin-is-health .brand-sub-health{display:inline}html.admin-is-health #admin-health-title{display:none}html.admin-is-health .admin-health-head{justify-content:flex-end}@media(max-width:760px){html.admin-is-health .brand-sub-health{display:none}}
+.admin-health-heading,.admin-title-people,html.admin-is-people .admin-title-films{display:none}html.admin-is-people .admin-title-people{display:inline}html.admin-is-health .admin-catalog-heading{display:none}html.admin-is-health .admin-health-heading{display:block}html.admin-is-health #admin-health-title{display:none}html.admin-is-health .admin-health-head{justify-content:flex-end}
 .admin-shell{max-width:1580px;padding-bottom:48px}
 .admin-workspace{display:grid;grid-template-columns:215px minmax(0,1fr);gap:36px;align-items:start;margin-top:28px}
 .admin-main{min-width:0}
@@ -124,7 +124,6 @@
 @media(max-width:800px){.admin-health-head{flex-wrap:wrap}.health-cards{grid-template-columns:repeat(2,minmax(0,1fr))}.health-group-facts div{grid-template-columns:minmax(0,1fr);gap:2px}.health-group-count{margin-left:0;width:100%}}
 @media(max-width:340px){.health-cards{grid-template-columns:minmax(0,1fr)}}
 /* Limb inventory */
-.admin-page .brand{white-space:nowrap}
 .limbo-filters h2{margin-bottom:4px}
 .limbo-form{display:flex;flex-wrap:wrap;align-items:flex-end;gap:10px 16px;margin:10px 0 0}
 .limbo-field{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--muted);min-width:0}
@@ -524,6 +523,13 @@ a.pl-row:hover,button.pl-row:hover{background:var(--surface)}
 .pc-button{flex:none;min-height:44px;height:52px;padding:0 26px;border:0;border-radius:10px;background:var(--lime);color:#17200f;font:inherit;font-weight:650;font-size:15px}
 .pc-button:hover{background:#e8ffa3}
 .pc-button:disabled{opacity:.55}
+.pc-check{margin:28px 0 0;padding:16px 0 0;border-top:1px solid var(--line)}
+.pc-check-actions{display:flex;flex-wrap:wrap;gap:10px 14px;align-items:center;margin-top:10px}
+.pc-check>.pc-check-actions:first-child{margin-top:0}
+.pc-check-note{font-size:13px;color:var(--muted)}
+.pc-button.is-quiet{background:transparent;color:var(--text);border:1px solid #495440}
+.pc-button.is-quiet:hover{background:var(--surface)}
+@media(max-width:800px){.pc-check-actions .pc-button{width:100%}}
 .pc-ok{margin:10px 0 0;color:var(--lime);font-size:14px}
 .pc-error{margin:12px 0 0;padding:12px 14px;border-radius:10px;background:#2a1d19;color:#ffcfbd;font-size:14px}
 .pc-error p{margin:0}
@@ -592,3 +598,5 @@ a.pc-film:hover .pc-film-title{color:var(--lime)}
 .pc .pc-variant-x:hover,.pc .pc-variant-x:focus-visible{color:var(--text);opacity:1}
 .pc-credits a{color:inherit;text-decoration:underline;text-decoration-color:#566450;text-underline-offset:3px}
 .pc-credits a:hover{color:var(--lime);text-decoration-color:var(--lime)}
+.admin-duplicates{margin-bottom:22px}
+.admin-duplicates .pl-note{padding:0 14px}

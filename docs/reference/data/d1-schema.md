@@ -344,7 +344,7 @@ Only `mode` `d1` with `cutover` `open` is served ([ADR 0162](../../adr/0162-d1-o
 | Table | Key | Other columns | Meaning |
 | --- | --- | --- | --- |
 | `film_show_episode` | `film_id` | `episode_at`, `silent` (0/1), `last_show_start_ms`, `merged_episode_ats` (nullable JSON array, set only by a merge) | The current availability episode of a Film |
-| `notification` | `id`; unique (`film_id`, `episode_at`) | `created_at`, `read_at` (NULL = unread) | One notification per Film episode, kept indefinitely. Indexes `notification_feed` (`created_at`, `id`) for the keyset feed and `notification_unread` (partial) for the unread count |
+| `notification` | `id`; unique (`film_id`, `episode_at`) | `created_at`, `read_at` (NULL = unread) | One notification per Film episode, kept indefinitely; shown and counted for 14 days, derived at read time ([lifetime](../api/notifications.md#lifetime-air-1150), AIR-1150). Indexes `notification_feed` (`created_at`, `id`) for the keyset feed and `notification_unread` (partial) for the unread count |
 | `notification_reason` | (`notification_id`, `kind`, `subject_id`) | `added_at`, `details_json` | Why it was raised. `notification_id` references `notification`. `subject_id` is NOT NULL: the person for `person`, the empty string where a kind has no subject |
 | `notification_setting` | `kind` | `enabled` (0/1), `enabled_at` (nullable) | Owner intent; a missing row means enabled |
 | `notification_pass` | `id` = 1 | `baseline_at`, `last_success_at` | No row until the baseline pass has finished |
@@ -1250,3 +1250,24 @@ A row means "a run published at or after the start time still listed this Film i
 ## Pending enrichment signal index (migration 0107, applied 25 Dec 2026)
 
 [`migrations/0107_enrichment_signal_pending.sql`](../../../migrations/0107_enrichment_signal_pending.sql) (AIR-946) adds the partial index `enrichment_signal_pending (kind, subject, source, part) WHERE state = 'pending'` and follows a complete version 106. The signal reads of the enrichment drain search by kind through the primary key and so read every acknowledged row of that kind again. Since the apply the Film-lane reads in `src/catalog-enrichment-store.js` name this index ([plan](../../runbooks/enrichment-signal-pending-0107-apply.md)).
+
+## Person name check (migration 0108, not applied)
+
+[`migrations/0108_person_name_check.sql`](../../../migrations/0108_person_name_check.sql) (AIR-1115; [ADR 0296](../../adr/0296-owner-film-and-people-admin-with-platform-checked-person-names.md) decisions 2 to 5, Accepted) adds two empty STRICT tables and follows a complete version 107. The only runtime user is the name check pass of AIR-1117 ([`src/person-name-check.js`](../../../src/person-name-check.js), [person name review](../domain/person-name-review.md)), which reads and writes `person_name_check` only with the [`PERSON_NAME_CHECK`](../feature-flags.md) flag on; it is delivered off and treats a missing table as absent. No runtime code uses `person_duplicate_dismissal` yet. Neither has a foreign key to `person`: merges are resolved through `person_redirect`.
+
+`person_name_check` holds one row per checked Person, key `person_id`.
+
+| Column | Meaning |
+| --- | --- |
+| `checked_name` | The Russian name the row is about. The row counts only while it is the current name. |
+| `input_name` | The non-Cyrillic alias sent to the models; NULL when the Person has no usable input. |
+| `prompt_version` | The prompt the row was produced with. |
+| `verdict` | `confirmed`, `doubt`, or NULL while the check is unfinished. |
+| `proposal` | The proposed name of a `doubt`; may be NULL. |
+| `model` | The model that confirmed or proposed. |
+| `first_done`, `first_proposal` | Whether the first voice has finished, and its usable different answer (NULL: not usable). |
+| `first_omitted`, `first_broken`, `second_omitted`, `second_broken` | Readable responses that left the Person out, and broken responses to a request for the Person alone, per voice (the caps of ADR 0296 decision 2). |
+| `failures`, `retry_at` | Backoff after a thrown call, which is no attempt and no verdict. |
+| `updated_at` | Time of the last write. |
+
+`person_duplicate_dismissal` holds one row per pair the owner declared different: `person_low`, `person_high` (ordered, `person_low < person_high`, together the key) and `dismissed_at`. It is a queue preference, not identity evidence.

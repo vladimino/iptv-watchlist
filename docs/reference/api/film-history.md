@@ -15,6 +15,7 @@ The film page (`/film/<id>`) shows this chronology in its **История** sec
 - folds a prediction's rationale (`matchSignals`, `mainRisk`, `moodLabels`) under «Почему так»;
 - puts a `diary_viewing` and a rating observation on one line only when the observation is proven to be that entry's: `source` `letterboxd_diary`, `sourceRef` `diary:<sourceKey>`, one viewing, the same rating and watched day. Otherwise they stay two lines;
 - has no summary of current values above the list;
+- shows the current mark under the event's date, and the rationale of a prediction as a compact list;
 - marks as current the `position: current` prediction and the last event that applied `current.rating.observationId`. Two differing current values are both marked («два действующих») and neither wins; if a value has no event of its own, a line lists the differing values;
 - shows a `diary_viewing` date, and a `letterboxd_diary` rating observation's `observedAt`, as a calendar day without a time of day;
 - shows `ratingAtEntry` only on its Diary event, and marks a current rating only from `current.rating`;

@@ -233,6 +233,22 @@ function placeActivity(){
  const activity=document.querySelector('.activity'),host=eventsScreen?$('#events-screen'):guideScreen?$('#guide-screen .guide-side'):$('#filters');
  if(activity&&host&&typeof host.appendChild==='function'&&activity.parentNode!==host)host.appendChild(activity);
 }
+// Each filter button wears the icon and colour of what it filters, from the same tables as the cards and the result badges. «Все события» / «Все» stay neutral.
+function decorateEventFilters(){
+ for(const button of document.querySelectorAll('#events-types [data-event-type]')){
+  const type=button.dataset.eventType,kind=type!=='all'&&EVENT_KINDS[type];
+  if(!kind)continue;
+  const [,icon,color]=kind;
+  button.classList.add('event-chip');button.style.setProperty('--c',color);
+  button.insertAdjacentHTML('afterbegin',`<svg aria-hidden="true" viewBox="0 0 24 24">${EVENT_ICONS[icon]}</svg>`);
+ }
+ for(const button of document.querySelectorAll('#events-results [data-event-result]')){
+  const result=button.dataset.eventResult,badge=EVENT_STATUS_BADGES[result];
+  if(!badge)continue;
+  button.classList.add('event-chip',`event-status-${result}`);button.style.setProperty('--c','var(--st)');
+  button.insertAdjacentHTML('afterbegin',`<span class="event-status-icon" aria-hidden="true">${badge.icon}</span>`);
+ }
+}
 function syncEventTypeButtons(){
  for(const button of document.querySelectorAll('#events-types [data-event-type]'))button.setAttribute('aria-pressed',String(button.dataset.eventType===eventTypeFilterId));
 }
@@ -953,8 +969,9 @@ function eventPresentationStatus(event){
    if(event.report==='transition')return event.transition==='sql_warning'?'warning':event.transition==='enrichment_error'?'error':null;
    if(event.report==='final'||event.report==='progress'){
     if(!counts)return null;
-    // A failed operation is retried by a later run, so it warns only when the period got nothing done.
-    if(enrichmentNothingDone(event))return 'warning';
+    // A failed operation is retried by a later run: an error only when the period wrote nothing, a warning only for items still not written after several retries.
+    if(enrichmentNothingDone(event))return 'error';
+    if(enrichmentStuck(event)>0)return 'warning';
     return ['units','filmSteps','errors','failedStatements'].every(key=>int(counts[key]))?'success':null;
    }
    if(event.report!=null)return null;
@@ -986,16 +1003,25 @@ const WATCHLIST_REASON_TEXT=Object.assign(Object.create(null),{effect_failed:'Н
 function watchlistReasonText(event){const reason=event&&typeof event.reason==='string'?event.reason:'';return reason&&Object.prototype.hasOwnProperty.call(WATCHLIST_REASON_TEXT,reason)?WATCHLIST_REASON_TEXT[reason]:(reason?'Причина не из известного списка.':'');}
 function watchlistFilms(event){return {added:Array.isArray(event.added)?event.added:null,removed:Array.isArray(event.removed)?event.removed:null};}
 // The groups of the card, its headline and the toast count the same three parts in one order. A removed film with a stored rating is «watched»; a removed
-// film without one (older events included) is only known to be removed.
+// film without one (older events included) is only known to be removed. The stored lists are capped, so the totals come from `addedCount` / `removedCount`
+// (the list length for events written without them).
 function watchlistParts(event){
- const diff=watchlistFilms(event),removed=diff.removed||[],rating=f=>eventRating(Number(f.rating));
- return {watched:removed.filter(rating),added:diff.added||[],gone:removed.filter(f=>!rating(f))};
+ const diff=watchlistFilms(event),added=diff.added||[],removed=diff.removed||[],rating=f=>eventRating(Number(f.rating));
+ const total=(count,list)=>Number.isInteger(count)&&count>list.length?count:list.length;
+ const addedTotal=total(event.addedCount,added),removedTotal=total(event.removedCount,removed);
+ return {watched:removed.filter(rating),added,gone:removed.filter(f=>!rating(f)),addedTotal,removedTotal,addedCut:addedTotal>added.length,removedCut:removedTotal>removed.length};
 }
-const watchlistCounts=({watched,added,gone})=>[['просмотрено',watched],['добавлено',added],['удалено',gone]].filter(([,list])=>list.length).map(([word,list])=>`${word} ${list.length}`).join(', ');
+// When the removed list is cut, how many of all removed films were watched is unknown: only their one total is named.
+const watchlistCounts=({watched,gone,addedTotal,removedTotal,removedCut})=>[['просмотрено',removedCut?0:watched.length],['добавлено',addedTotal],['удалено',removedCut?0:gone.length],['убрано из списка',removedCut?removedTotal:0]].filter(([,n])=>n).map(([word,n])=>`${word} ${n}`).join(', ');
+function watchlistPartialLines({watched,added,gone,addedTotal,removedTotal,addedCut,removedCut}){
+ return [addedCut?`Список неполный: из добавленных показано ${added.length} из ${addedTotal}.`:null,removedCut?`Список неполный: из убранных показано ${watched.length+gone.length} из ${removedTotal}; сколько из остальных просмотрено, неизвестно.`:null];
+}
 function watchlistLegacy(event){return !Object.prototype.hasOwnProperty.call(event,'outcome')&&!Object.prototype.hasOwnProperty.call(event,'status');}
 // «Состав без изменений» needs a confirmed no_change, or a success commit whose two diff arrays are both present and empty. A missing array is not an empty one.
 function watchlistQuiet(event){
  if(eventPresentationStatus(event)!=='success')return false;
+ const {addedTotal,removedTotal}=watchlistParts(event);
+ if(addedTotal||removedTotal)return false;
  if(event.outcome==='no_change')return true;
  const diff=watchlistFilms(event);
  return (event.outcome==='committed'||watchlistLegacy(event))&&diff.added!==null&&diff.removed!==null&&diff.added.length===0&&diff.removed.length===0;
@@ -1014,7 +1040,7 @@ function eventMatchesResult(event,id){
 function eventMatchesFilters(event,typeId,resultId){return KNOWN_EVENT_TYPES.has(event&&event.type)&&eventMatchesType(event,typeId)&&eventMatchesResult(event,resultId);}
 function eventStatusBadgeHTML(event){
  const status=eventPresentationStatus(event),badge=status&&EVENT_STATUS_BADGES[status];
- return badge?`<span class="event-status event-status-${status}"><span class="event-status-icon" aria-hidden="true">${badge.icon}</span>${badge.label}</span>`:'';
+ return badge?`<span class="event-status event-status-${status}" title="${badge.label}"><span class="event-status-icon" aria-hidden="true">${badge.icon}</span><span class="event-status-label">${badge.label}</span></span>`:'';
 }
 const EVENT_SEARCH_TARGET=10;
 // AIR-595: the one sentence of the EPG-priority pause, for the hourly report and for the notice of an hour whose close the pause refused.
@@ -1757,35 +1783,35 @@ const historyObserved=(value,source)=>source==='letterboxd_diary'&&typeof value=
 const historySource=value=>value==null?'источник неизвестен':escapeHTML(HISTORY_SOURCES[value]||value);
 const historyNumber=value=>`<strong class="history-number">${historyRating(value)}</strong>`;
 // Of the lineage only the taste model version is shown. The rationale is folded: a line per event, the reasons on demand.
-function historyPredictionEvent(event,flag){
+function historyPredictionEvent(event){
  const chance=Number.isFinite(event.probability4Plus)?`шанс 4.0+ ${Math.round(event.probability4Plus*100)}%`:'',confidence=confidenceText(event.confidence);
  const signals=(Array.isArray(event.matchSignals)?event.matchSignals:[]).filter(item=>typeof item==='string'&&item.trim());
  const risk=typeof event.mainRisk==='string'?event.mainRisk.trim():'';
  const moods=(Array.isArray(event.moodLabels)?event.moodLabels:[]).map(item=>MOOD_LABELS[item]||item);
  const facts=[chance,confidence?`уверенность ${escapeHTML(confidence)}`:'',event.tasteProfileVersion!=null?`модель v${escapeHTML(String(event.tasteProfileVersion))}`:''].filter(Boolean);
  const why=signals.map(item=>filmWhyItem('plus','Совпадает со вкусом',item.trim())).join('')+(risk?filmWhyItem('minus','Основной риск',risk):'')+(moods.length?`<p class="history-meta">Настроение: ${moods.map(escapeHTML).join(', ')}</p>`:'');
- return `<p class="history-headline">Прогноз <strong class="history-number">${Number.isFinite(event.predictedRating)?Number(event.predictedRating).toFixed(1):'—'}</strong>${facts.map(fact=>` <span class="history-fact">· ${fact}</span>`).join('')}${flag}</p>`
+ return `<p class="history-headline">Прогноз <strong class="history-number">${Number.isFinite(event.predictedRating)?Number(event.predictedRating).toFixed(1):'—'}</strong>${facts.map(fact=>` <span class="history-fact">· ${fact}</span>`).join('')}</p>`
   +(why?`<details class="history-why"><summary>Почему так</summary><div class="film-why">${why}</div></details>`:'');
 }
 const historyRatingMeta=event=>`<p class="history-meta">${historySource(event.source)}${event.observedAt?` · ${event.source==='letterboxd_diary'?'дата просмотра':'замечена'} ${historyObserved(event.observedAt,event.source)}`:''}</p>`;
 const historyWas=event=>event.kind==='changed'&&event.previous?` <span class="history-fact">было ${historyRating(event.previous.value)}</span>`:event.kind==='first_observed'?' <span class="history-fact">впервые замечена</span>':'';
-function historyRatingEvent(event,flag){
- if(event.kind==='rolled_back')return `<p class="history-headline">Наблюдение оценки отменено${event.restored?` <span class="history-fact">· восстановлена ${historyRating(event.restored.value)} (${historySource(event.restored.source)})</span>`:''}${flag}</p>`;
- return `<p class="history-headline">Оценка ${historyNumber(event.value)}${historyWas(event)}${flag}</p>${historyRatingMeta(event)}`;
+function historyRatingEvent(event){
+ if(event.kind==='rolled_back')return `<p class="history-headline">Наблюдение оценки отменено${event.restored?` <span class="history-fact">· восстановлена ${historyRating(event.restored.value)} (${historySource(event.restored.source)})</span>`:''}</p>`;
+ return `<p class="history-headline">Оценка ${historyNumber(event.value)}${historyWas(event)}</p>${historyRatingMeta(event)}`;
 }
 // A legacy log entry is what one check saw before and after, not proof of a change: an arrow only for two different values,
 // and a missing value is "not found at that check", never "removed" or "not watched".
-function historyLegacyEvent(event,flag){
+function historyLegacyEvent(event){
  const before=Number.isFinite(event.before)?event.before:null,after=Number.isFinite(event.after)?event.after:null;
  const head=before===null&&after===null?'При проверке оценка не зафиксирована'
   :before===null?`Зафиксирована оценка ${historyRating(after)} (ранее данных не было)`
   :after===null?`При проверке оценка не обнаружена (ранее ${historyRating(before)})`
   :before===after?`Повторно зафиксирована оценка ${historyRating(after)}`
   :`Оценка ${historyRating(before)} → ${historyRating(after)}`;
- return `<p class="history-headline">${head}${flag}</p><p class="history-meta">старый журнал наблюдений · ${historySource(event.source)}</p>`;
+ return `<p class="history-headline">${head}</p><p class="history-meta">старый журнал наблюдений · ${historySource(event.source)}</p>`;
 }
 // `rating` is the observation this very entry produced (historyRows): then the viewing and the rating are one line.
-function historyDiaryEvent(event,flag,rating){
+function historyDiaryEvent(event,rating){
  const count=Number.isInteger(event.viewings)?event.viewings:null,lower=event.viewingsCertain!==true;
  const title=count>1?`${count}${lower?'+':''} ${viewingWord(count)} за день`:event.rewatch===true?'Пересмотр':'Просмотр';
  const several=count>1&&Array.isArray(event.ratingsAtEntry);
@@ -1794,7 +1820,7 @@ function historyDiaryEvent(event,flag,rating){
  const changes=(Array.isArray(event.changes)?event.changes:[]).filter(change=>change.field==='ratingAtEntry'||change.field==='rewatch'||change.field==='viewings');
  const changeValue=(field,value)=>field==='ratingAtEntry'?historyRating(value):field==='rewatch'?(value===true?'да':value===false?'нет':'неизвестно'):escapeHTML(String(value));
  const changeText=changes.map(change=>`${change.field==='ratingAtEntry'?'оценка':change.field==='rewatch'?'пересмотр':'просмотры'}: ${changeValue(change.field,change.from)} → ${changeValue(change.field,change.to)}${change.observedAt?` (${historyInstant(change.observedAt)})`:''}`);
- return `<p class="history-headline">${title}${lower&&count===1?' <span class="history-warn">· возможно, больше</span>':''}${ratings}${flag}</p>`
+ return `<p class="history-headline">${title}${lower&&count===1?' <span class="history-warn">· возможно, больше</span>':''}${ratings}</p>`
   +`<p class="history-meta">Diary Letterboxd${rewatch?` · ${escapeHTML(rewatch)}`:''}</p>`
   +(changeText.length?`<p class="history-meta">Изменения записи: ${changeText.join('; ')}</p>`:'');
 }
@@ -1809,11 +1835,12 @@ function historyWhen(event){
 }
 function historyEventHTML({event,rating},marks){
  const mark=marks.get(event.identity)||(rating&&marks.get(rating.identity));
+ // The mark sits under the date, so it never breaks the event's own text.
  const flag=mark?` <span class="${mark.current?'history-current':'history-flag'}">${mark.text}</span>`:'';
- const body=event.type==='prediction'?historyPredictionEvent(event,flag):event.type==='rating'?historyRatingEvent(event,flag):event.type==='legacy_rating'?historyLegacyEvent(event,flag):event.type==='diary_viewing'?historyDiaryEvent(event,flag,rating):'';
+ const body=event.type==='prediction'?historyPredictionEvent(event):event.type==='rating'?historyRatingEvent(event):event.type==='legacy_rating'?historyLegacyEvent(event):event.type==='diary_viewing'?historyDiaryEvent(event,rating):'';
  if(!body)return '';
  const [name,sign]=HISTORY_TYPES[event.type];
- return `<li class="history-event history-${escapeHTML(event.type)}${mark?.current?' is-current':''}"><div class="history-when">${historyWhen(event)}</div><div class="history-rail"><span class="history-icon" role="img" aria-label="${name}" title="${name}">${sign}</span></div><div class="history-body">${body}</div></li>`;
+ return `<li class="history-event history-${escapeHTML(event.type)}${mark?.current?' is-current':''}"><div class="history-when">${historyWhen(event)}${flag}</div><div class="history-rail"><span class="history-icon" role="img" aria-label="${name}" title="${name}">${sign}</span></div><div class="history-body">${body}</div></li>`;
 }
 // A viewing and a rating observation are one line only when the stored data proves it: the observation names this Diary entry
 // (`diary:<entry key>`) and carries its one rating on its watched day. Anything else stays two lines.
@@ -1904,7 +1931,7 @@ function historyUndatedRatings(data,events,marks){
  const moved=text==='сейчас'&&newest.length>0&&newest.every(event=>event.ratingAtEntry===values[0]);
  if(moved)marks.set(newest.at(-1).identity,{text,current:true});
  const current=rating.status!=='partial',flag=text&&!moved?` <span class="${current?'history-current':'history-flag'}">${text}</span>`:'';
- return values.map(value=>`<li class="history-event history-rating${flag&&current?' is-current':''}"><div class="history-when">${historyWhen({at:null,atPrecision:'day'})}</div><div class="history-rail"><span class="history-icon" role="img" aria-label="Оценка" title="Оценка">★</span></div><div class="history-body"><p>Оценка <b class="history-number">${escapeHTML(historyRating(value))}</b>${flag}</p><p class="history-meta">поставлена до начала истории оценок</p></div></li>`);
+ return values.map(value=>`<li class="history-event history-rating${flag&&current?' is-current':''}"><div class="history-when">${historyWhen({at:null,atPrecision:'day'})}${flag}</div><div class="history-rail"><span class="history-icon" role="img" aria-label="Оценка" title="Оценка">★</span></div><div class="history-body"><p>Оценка <b class="history-number">${escapeHTML(historyRating(value))}</b></p><p class="history-meta">поставлена до начала истории оценок</p></div></li>`);
 }
 // Newest first; the older events are folded under the list.
 function filmHistoryBody(){
@@ -3539,6 +3566,7 @@ function initCatalogSearch(){
 }
 async function init(){
  redirectCatalogLink();
+ decorateEventFilters();
  bindControls();
  initCatalogSearch();
  if(typeof startAnticipated==='function'){onAnticipatedChange(onAnticipatedList);onAnticipatedFailure(onAnticipatedPressFailed);startAnticipated();}
@@ -3980,10 +4008,12 @@ function personProgress(value){
 const ENRICHMENT_STOP_LINES={sql:n=>`${countRu(n,'операция записи не прошла','операции записи не прошли','операций записи не прошли')}`,errors:n=>countRu(n,'ошибка обогащения','ошибки обогащения','ошибок обогащения')};
 const unitsTitle=n=>`${pluralRu(n,'Обработана','Обработано','Обработано')} ${countRu(n,'единица','единицы','единиц')}`;
 function enrichmentProblemLines(counts){return [eventInt(counts.failedStatements)&&counts.failedStatements>0?ENRICHMENT_STOP_LINES.sql(counts.failedStatements):null,eventInt(counts.errors)&&counts.errors>0?ENRICHMENT_STOP_LINES.errors(counts.errors):null];}
-// Errors or failed SQL operations in a period that committed no Film unit and no Person record.
+// Items the producer counted as not written after 3 consecutive failures; 0 for an Event stored without the field.
+function enrichmentStuck(event){return eventInt(event.stuck)?event.stuck:0;}
+// Errors, failed SQL operations or stuck items in a period that committed no Film unit and no Person record.
 function enrichmentNothingDone(event){
  const counts=event.counts&&typeof event.counts==='object'?event.counts:{};
- const failed=(eventInt(counts.errors)&&counts.errors>0)||(eventInt(counts.failedStatements)&&counts.failedStatements>0);
+ const failed=(eventInt(counts.errors)&&counts.errors>0)||(eventInt(counts.failedStatements)&&counts.failedStatements>0)||enrichmentStuck(event)>0;
  return !!failed&&counts.units===0&&!(event.person?.committed>0);
 }
 function enrichmentSourceNotes(event,num){
@@ -4021,7 +4051,9 @@ function catalogEnrichmentEpisodeCard(event){
  if(event.report==='transition')notes.push('Это первое наблюдение проблемы в эпизоде, а не итог эпизода.');
  if(person)notes.push('Персоны: это подтверждённые записи за час, не число изменённых Персон — запись могла совпасть с прежним значением.');
  const problems=event.report==='transition'||enrichmentNothingDone(event);
- return {title,lines:[enrichmentScopeLine(event),...(problems?enrichmentProblemLines(counts):[])],rows,notes};
+ const stuck=event.report==='transition'?0:enrichmentStuck(event);
+ if(stuck)rows.push(['Не записано после 3 попыток',num(stuck)]);
+ return {title,lines:[enrichmentScopeLine(event),...(problems?enrichmentProblemLines(counts):[]),...(stuck?[`${countRu(stuck,'объект не записан','объекта не записаны','объектов не записаны')} после нескольких попыток`]:[])],rows,notes};
 }
 // What the card covers, visible up front: a completed hour, the whole work, or the first observation of a problem.
 function enrichmentScopeLine(event){
@@ -4106,11 +4138,12 @@ function epgCard(event){
 }
 function watchlistCard(event){
  const status=eventPresentationStatus(event),parts=watchlistParts(event),{watched,added,gone}=parts;
+ const removedHeading=(word,list)=>`${word} · ${parts.removedCut?'показано ':''}${list.length}`;
  const total=eventInt(event.total)?`Всего в списке ${event.total}`:'Всего в списке: неизвестно';
  const counts=watchlistCounts(parts),change=counts&&counts[0].toUpperCase()+counts.slice(1);
  const title=status!=='success'?watchlistEventTitle(event):watchlistQuiet(event)?(event.baseline?'Исходный сохранённый список':'Состав без изменений'):change||'Обновлён watchlist';
- const body=eventFilmList(`Просмотрено · ${watched.length}`,watched.length?watched.map(f=>[eventFilmHTML(f),eventStars(Number(f.rating))]):[])+eventFilmList(`Добавлено · ${added.length}`,added.map(f=>[eventFilmHTML(f),'']))+eventFilmList(`Удалено · ${gone.length}`,gone.map(f=>[eventFilmHTML(f),'']));
- return {title,lines:[status==='success'?total:watchlistReasonText(event)],body};
+ const body=eventFilmList(removedHeading('Просмотрено',watched),watched.length?watched.map(f=>[eventFilmHTML(f),eventStars(Number(f.rating))]):[])+eventFilmList(`Добавлено · ${parts.addedTotal}`,added.map(f=>[eventFilmHTML(f),'']))+eventFilmList(removedHeading('Удалено',gone),gone.map(f=>[eventFilmHTML(f),'']));
+ return {title,lines:[status==='success'?total:watchlistReasonText(event),...watchlistPartialLines(parts)],body};
 }
 // AIR-410 (ADR 0111): the hourly Discovery report (`kind:'hour'`), the start of work, a failed report and the older per-chain card. Every number is read through a
 // strict integer check and every sentence is fixed text chosen by kind and status, so nothing from the stored event reaches the page as markup. A part the report
@@ -4294,16 +4327,17 @@ function eventToastDetail(event){
      const head=event.transition==='sql_warning'?'неудачные SQL-операции':event.transition==='enrichment_error'?'ошибка обогащения':'';
      return [head,sql,err].filter(Boolean).join(', ');
     }
+    const stuckText=enrichmentStuck(event)?`не записано после повторов: ${enrichmentStuck(event)}`:'';
     if(event.report==='progress'){
      const known=['units','filmSteps','errors','failedStatements'].every(key=>int(counts[key]));
      const head=!known?'прогресс за час не подтверждён':'прогресс за час';
      const person=personProgress(event.person);
      const personText=person?`Персоны: обработано ${person.committed} (имён ${person.namesWritten}, портретов ${person.portraitsWritten})${person.failed>0?`, ошибок Персон: ${person.failed}`:''}${person.deferred>0?`, отложено: ${person.deferred}`:''}`:'';
-     return [head,int(counts.units)?`единиц: ${counts.units}`:'',sql,err,personText].filter(Boolean).join(', ');
+     return [head,int(counts.units)?`единиц: ${counts.units}`:'',sql,err,personText,stuckText].filter(Boolean).join(', ');
     }
     const known=['units','filmSteps','errors','failedStatements'].every(key=>int(counts[key]));
     const head=event.stop==='stopped'||event.stop==='paused'||event.stop==='not_active'?'остановлено':!known?'итог не подтверждён':'итог работы';
-    return [head,int(counts.units)?`единиц: ${counts.units}`:'',sql,err].filter(Boolean).join(', ');
+    return [head,int(counts.units)?`единиц: ${counts.units}`:'',sql,err,stuckText].filter(Boolean).join(', ');
    }
    const stops={handover:'обработан пакет',idle:'работы нет',parked:'остальное отложено',yield:'уступило публикации программы',paused:'приостановлено',error_backoff:'остановлено из-за ошибок',error:'запуск завершился ошибкой',not_active:'управление неактивно'};
    return [stops[event.stop]||'',int(counts.units)?`единиц: ${counts.units}`:'',int(counts.errors)&&counts.errors>0?`ошибок: ${counts.errors}`:''].filter(Boolean).join(', ');
