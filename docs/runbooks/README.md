@@ -46,6 +46,7 @@ These pages describe maintained operational boundaries under [authorization leve
 - [`film.personal_updated_at`, migration 0096: applied 23 Dec 23:48 UTC, backfill pending (AIR-1035)](film-personal-updated-0096-apply.md)
 - [Retirement of `ratings_view` and `ratings_document`, migration 0103: applied (AIR-1040). Do not re-apply](ratings-tables-retirement-0103-apply.md)
 - [Person name check storage, migration 0108: not applied (AIR-1115, AIR-1116)](person-name-check-0108-apply.md)
+- [Predictions serving marker, migration 0109: not applied (AIR-891)](prediction-serving-marker-0109-apply.md)
 - [Pending enrichment signal index, migration 0107: applied (AIR-946). Do not re-apply](enrichment-signal-pending-0107-apply.md)
 - [Airing history table, migration 0106: applied 25 December 2026 (AIR-1132). Do not re-apply](airing-history-0106-apply.md)
 - [Airing history one-time backfill: run 25 December 2026 (AIR-1132)](airing-history-backfill.md)
