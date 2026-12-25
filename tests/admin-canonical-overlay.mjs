@@ -44,7 +44,7 @@ assert.match(hydrated, /прогноз<\/dt><dd>4\.6 · 80%</);
 assert.match(hydrated, /Режиссёр<\/dt><dd>Джон Синглтон/);
 assert.match(hydrated, /В ролях<\/dt><dd>Марк Уолберг/);
 assert.doesNotMatch(hydrated, /Показ|показ/);
-assert.match(hydrated, /нет в текущей программе/, 'owner title/metadata actions stay unavailable outside the programme');
+assert.match(hydrated, /нет подтверждённого внешнего идентификатора/, 'a Film with no key to store a title under says so');
 assert.doesNotMatch(hydrated, RETRY);
 
 const shown = card({availability: {state: 'partial', reason: 'shows_limit', shows: [{channel: 'Кино ТВ', start: Date.parse('2026-12-20T18:00:00.000Z')}]}});
@@ -80,7 +80,7 @@ for (const state of ['unavailable', 'error', 'conflict']) {
   assert.match(failed, /Это не значит, что их нет/);
   assert.match(failed, RETRY);
   assert.doesNotMatch(failed, /3\.5|4\.6|Джон Синглтон|твоя оценка|Нет показов|нет в прогнозе/);
-  assert.match(failed, /нет в текущей программе/);
+  assert.match(failed, /нет подтверждённого внешнего идентификатора/);
 }
 
 // The retry reads the same typed Film read and repaints only its own block.

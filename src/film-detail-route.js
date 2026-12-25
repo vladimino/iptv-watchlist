@@ -124,7 +124,9 @@ async function detailSections(env,filmId,readFilms=canonicalReadFilms){
 function sectionsOf(filmId,item,canonical){
  if(!item||item.state==='cycle'||item.state==='too_deep'||item.redirect||item.id!==filmId)return {metadata:{state:'unavailable',reason:'survivor_moved'},credits:{state:'unavailable',reason:'survivor_moved'}};
  const meta=item.metadata;
- return {metadata:meta||item.originalTitle?{state:'resolved',year:meta?.year??null,runtime:meta?.runtime??null,genres:Array.isArray(meta?.genres)?meta.genres:[],url:meta?.url??null,originalTitle:item.originalTitle??null,poster:meta?.poster??null,synopsis:meta?.synopsis??null}:{state:'unavailable',reason:'metadata_absent'},credits:canonical.state==='legacy'?storedCredits(item):canonical};
+ // The owner's title variants (AIR-1122) are the only alternative names the Film page shows.
+ const otherTitles=(item.aliases||[]).filter(alias=>alias.kind==='owner_title').map(alias=>alias.value);
+ return {metadata:meta||item.originalTitle?{state:'resolved',year:meta?.year??null,runtime:meta?.runtime??null,genres:Array.isArray(meta?.genres)?meta.genres:[],url:meta?.url??null,originalTitle:item.originalTitle??null,...(otherTitles.length?{otherTitles}:{}),poster:meta?.poster??null,synopsis:meta?.synopsis??null}:{state:'unavailable',reason:'metadata_absent'},credits:canonical.state==='legacy'?storedCredits(item):canonical};
 }
 
 // The base part of a found verdict in ONE round trip: title, metadata, credits and, unless the domain batch carries it, the closing identity fence, all one snapshot.

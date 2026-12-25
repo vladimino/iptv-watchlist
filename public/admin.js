@@ -211,7 +211,7 @@ function adminCanonicalPanel(detail) {
     : (detail.aliases === null ? '<p class="muted">Другие названия сейчас недоступны.</p>' : '');
   const redirected = detail.redirectedFrom && detail.redirectedFrom.length ? '<p class="admin-provenance">Открыт фильм, с которым объединили запрошенный.</p>' : '';
   const outside = detail.review && detail.review.state === 'not_in_snapshot'
-    ? '<p class="muted admin-outside-note">Фильма нет в текущей программе, поэтому изменить название здесь нельзя.</p>'
+    ? '<p class="muted admin-outside-note">Изменить название этого фильма нельзя: у него нет подтверждённого внешнего идентификатора.</p>'
     : (detail.review && detail.review.state === 'unavailable' ? '<p class="muted admin-outside-note" data-admin-review-unavailable>Изменить название сейчас нельзя: повторите позже.</p>' : '');
   const head = `<p class="eyebrow">ФИЛЬМ${detail.verdict === 'redirected' ? ' · ' + adminEscape(verdictText) : ''}</p>${titleLine}`;
   return `<section class="admin-canonical" data-admin-canonical="found">${head}${original && !fallback ? `<p class="admin-original">Оригинал: ${adminEscape(original)}</p>` : ''}${conflict}${aliases}${redirected}${adminFilmReadMarkup(detail.filmRead)}${outside}</section>`;

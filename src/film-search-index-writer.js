@@ -82,6 +82,8 @@ export async function readFilmNameInputs(db,filmId){
 // PURE. The name set after a write: `pending` is what the writer is about to change (originalTitle replaces the stored one only when it is a non-empty string, like the COALESCE of
 // the Film upsert; aliases are added to the stored set, never removed by an upsert). The result feeds buildFilmSearchRows.
 export function nameInputsAfter(stored,pending={}){
+ // `ownerTitles` (the owner commit) REPLACES the owner's variants: a removed one leaves the index.
+ if(pending.ownerTitles)stored={...stored,aliases:[...stored.aliases.filter(item=>item.kind!=='owner_title'),...pending.ownerTitles.map(value=>({kind:'owner_title',value}))]};
  const originalTitle=typeof pending.originalTitle==='string'&&pending.originalTitle!==''?pending.originalTitle:stored.originalTitle;
  const aliases=[...stored.aliases.map(item=>item.value),...(pending.aliases||[]).map(item=>typeof item==='string'?item:item?.value)].filter(value=>typeof value==='string');
  return {originalTitle,aliases};

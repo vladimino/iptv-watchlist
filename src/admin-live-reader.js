@@ -275,11 +275,11 @@ async function filmRecords(env,gate,members,reviews,copy,health=false){
 // ---- the review subject of one Film (slice S5: ADR 0273 section 6) ----
 
 const CLAIM_KEY={letterboxd:value=>value,tmdb:value=>'tmdb_'+value,tmdb_tv:value=>'tmdb_tv:'+value};
-const TITLE_ALIAS_KINDS=['title','merged_title','merged_owner_candidate'];
+const TITLE_ALIAS_KINDS=['title','merged_title','merged_owner_candidate','owner_title'];
 const MEMBERS_SQL="SELECT m.film_id AS key FROM json_each(?) j CROSS JOIN published_epg_member m ON m.programme_run_id=? AND m.kind='programme' AND m.film_id=j.value";
-// The facts of the one `programme` member of the current published run that maps to a Film, asked by `filmId` (the card) or by the stored member key (the title review command). Point reads only:
-// no programme document, no credits, no whole membership. -> {state:'member', key, filmId, facts, aliases} | {state:'not_member'} | {state:'ambiguous'} (more than one member maps to the Film:
-// no subject is chosen). A fact domain that could not be read throws: a review is never built over a partial record.
+// The review subject of one admitted Film (AIR-1122: in the published programme or not), asked by `filmId` (the card) or by the stored key (the title review command). Point reads only:
+// no programme document, no credits, no whole membership. -> {state:'member', key, filmId, facts, aliases} | {state:'not_member'} (no Film, or no stored key spells it) | {state:'ambiguous'} (several owner
+// entries, or several members and no owner entry: no subject is chosen). A fact domain that could not be read throws: a review is never built over a partial record.
 export async function readAdminLiveReview(env,{filmId=null,storedId=null}={}){
  if((filmId===null)===(storedId===null)||typeof (filmId??storedId)!=='string')throw failed('admin_live_invalid');
  const gate=await filmGate(env),db=database(env);
@@ -289,7 +289,6 @@ export async function readAdminLiveReview(env,{filmId=null,storedId=null}={}){
  const membersOf=async keys=>(await read(db,MEMBERS_SQL,[json(keys),live.programmeRunId])).map(row=>row.key);
  let target=filmId;
  if(storedId!==null){
-  if(!(await membersOf([storedId])).length)return done({state:'not_member'});
   target=(await mapKeys(db,[storedId]))[0].filmId;
   if(target===null)return done({state:'not_member'});
  }
@@ -298,16 +297,25 @@ export async function readAdminLiveReview(env,{filmId=null,storedId=null}={}){
  const spelled=[...new Set([target,...claims.filter(row=>CLAIM_KEY[row.scheme]).map(row=>CLAIM_KEY[row.scheme](String(row.value)))])];
  const found=await membersOf(spelled);
  const members=found.length?(await mapKeys(db,found)).filter(item=>item.filmId===target):[];
- if(!members.length||(storedId!==null&&!members.some(item=>item.key===storedId)))return done({state:'not_member'});
- if(members.length>1)return done({state:'ambiguous'});
+ // AIR-1122: any admitted Film can be reviewed. The owner entry the Film already has is reused whatever key the programme spells it by now, so one Film never gets a second, conflicting title.
+ const owned=(await read(db,"WITH RECURSIVE ids(id) AS (SELECT ? UNION SELECT r.from_id FROM film_redirect r JOIN ids ON r.to_film_id=ids.id) SELECT source_key AS key FROM owner_review_entry WHERE kind='film' AND identity_state='verified' AND identity_link IN (SELECT id FROM ids) ORDER BY source_key LIMIT 2",[target])).map(row=>row.key);
+ if(owned.length>1||!owned.length&&members.length>1)return done({state:'ambiguous'});
+ let key=owned[0]??members[0]?.key??null;
+ // Otherwise the key of its own claims that reads back as this Film: a Letterboxd id, then TMDB.
+ if(key===null){
+  const rank=item=>!item.startsWith('tmdb')?0:item.startsWith('tmdb_tv:')?2:1;
+  const candidates=spelled.filter(item=>item!==target).sort((x,y)=>rank(x)-rank(y)||(x<y?-1:1));
+  if(candidates.length)key=(await mapKeys(db,candidates)).find(item=>item.filmId===target)?.key??null;
+ }
+ if(key===null||storedId!==null&&storedId!==key)return done({state:'not_member'});
  // No owner review here: the caller applies today's overlay, of the revision it will write against.
- const {items,unavailable}=await filmRecords(env,gate,members,{films:{},people:{}},null);
+ const {items,unavailable}=await filmRecords(env,gate,[{key,filmId:target}],{films:{},people:{}},null);
  const unread=LOCALIZATION_QUEUES.map(code=>unavailable[code]).find(Boolean);
  if(unread)throw failed(unread);
  if(items[0].state)return done({state:'not_member'});
  const aliases=(await read(db,'SELECT a.kind AS kind,a.value AS value,a.provenance_json AS provenance_json FROM film_alias a WHERE a.film_id=? ORDER BY a.kind,a.value',[target]))
   .filter(row=>TITLE_ALIAS_KINDS.includes(row.kind)).map(row=>({value:row.value,provenance:parsed(row.provenance_json)}));
- return done({state:'member',key:members[0].key,filmId:target,facts:items[0],aliases});
+ return done({state:'member',key,filmId:target,facts:items[0],aliases});
 }
 function parsed(value){try{return value?JSON.parse(value):null;}catch{return null;}}
 

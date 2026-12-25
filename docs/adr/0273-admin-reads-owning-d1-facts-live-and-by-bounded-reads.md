@@ -295,3 +295,12 @@ Product Owner decision of 2026-12-23 for slice S8 ([AIR-1031](https://trello.com
 - A record known only by a TMDB id, or only by a Letterboxd id, is still unresolved. A member with no Film still counts.
 - The same rule applies to the all-catalogue count, the review record (`canonicalIdentity` is `tmdb_tv:<n>` for a TV Film) and Data Health. No claim, writer or resolver changes, and nothing is written.
 
+## Amendment 2026-12-25 (7): any admitted Film has a title review, and owner variants are Film aliases
+
+**Accepted** 2026-12-25 by the Product Owner for [AIR-1122](https://trello.com/c/fWp7CVyr) (option A: any catalogue Film can get a Russian title, and an alternative translation is found everywhere), [approval source](APPROVAL_URL). It replaces choice P4 ("title review stays restricted to programme Films") and the membership sentence of section 6.
+
+- **Subject.** Any admitted Film can be reviewed, in the current published programme or not. A Film has one owner entry: when one exists it is reused whatever key the programme spells the Film by. Without one, the key is the programme member's, otherwise a trusted claim of the Film (Letterboxd, `tmdb`, `tmdb_tv`). Several owner entries, or several members and no entry, choose no key (`ambiguous_review_subject`). A Film with no such key has no review.
+- **Variants.** The owner commit, and only it, writes each owner variant (`provenance.added: 'alias'`, owner authority) as a `film_alias` row of kind `owner_title` and deletes the row when the entry no longer holds the variant. This runs in the batch that writes the entry, with the search index units, under the same Film revision and owner generation proofs. It adds no identity rule and no resolver.
+- **Series.** A `tmdb_tv:<n>` entry key is linked to its Film like a `tmdb_<n>` key, so the owner title of a series is shown and found.
+- **Revoke and rollback.** The rows are derived from the owner entries. Removing a variant or the whole entry removes its rows in the same commit; a Film merge or retirement carries them with the other aliases. A code revert leaves existing rows in place: they stay searchable and the older code does not remove them. Removing them then is a separate owner-approved operation (delete the `owner_title` rows and rebuild the affected search index entries). No migration.
+- **Older variants.** Variants saved before this change get their row at the next owner commit that touches that Film's entry. No backfill is authorized.
