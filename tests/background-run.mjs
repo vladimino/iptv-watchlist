@@ -1,4 +1,4 @@
-// ADR 0306: the owner's run-now. Offline scratch sqlite and the built Worker; nothing real is started.
+// ADR 0307: the owner's run-now. Offline scratch sqlite and the built Worker; nothing real is started.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';

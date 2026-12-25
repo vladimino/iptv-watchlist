@@ -35,7 +35,7 @@ async function adminBackgroundRoute(request,env,url){
  try{view=await backgroundPauseView(env);}catch{/* the write is known; only the readback failed */}
  return json({ok:true,outcome:'applied',process:body.process,paused:body.paused,state:view});
 }
-// ADR 0306: «Запустить сейчас».  POST /api/admin/background/run {process}: the same owner guards as the pause write. Each port is exactly the call the schedule makes.
+// ADR 0307: «Запустить сейчас».  POST /api/admin/background/run {process}: the same owner guards as the pause write. Each port is exactly the call the schedule makes.
 const BACKGROUND_RUN_ACTION='background_run';
 function backgroundRunPorts(){
  return {

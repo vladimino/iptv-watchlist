@@ -821,7 +821,7 @@ No route, field or error code on this page changes with the decision itself. Whe
 
 The dashboard also reads `background_pause` (at most nine rows, [ADR 0303](../../adr/0303-owner-pause-of-background-work.md)); a paused process tile is never green.
 
-## Run now (`POST /api/admin/background/run`, [ADR 0306](../../adr/0306-owner-run-now-of-background-processes.md))
+## Run now (`POST /api/admin/background/run`, [ADR 0307](../../adr/0307-owner-run-now-of-background-processes.md))
 
 Request: same-origin, `X-IPTV-Admin-Action: background_run`, `Content-Type: application/json`, Access, owner; body `{"process": name}` and nothing else. `name`: `epg`, `discovery`, `letterboxd`, `enrichment` (catalogue processing), `people`, `producer`, `posters`, `notifications`, `predictions`.
 

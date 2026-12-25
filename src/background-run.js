@@ -1,4 +1,4 @@
-// ADR 0306: the owner's «Запустить сейчас». One press calls the SAME function the schedule calls (`ports`), once: every gate, lease, cooldown, budget and slot rule of that
+// ADR 0307: the owner's «Запустить сейчас». One press calls the SAME function the schedule calls (`ports`), once: every gate, lease, cooldown, budget and slot rule of that
 // path stays. Before it: the owner's pause (ADR 0303), then a durable per-process claim, one `projection_run` row `owner_run:<process>` (no migration), so two presses never run the
 // same path together and a repeat inside the interval is answered without running anything. The answer is a closed outcome code with a plain sentence; nothing is retried here.
 export const RUN_NOW_PROCESSES=Object.freeze(['epg','discovery','letterboxd','enrichment','people','producer','posters','notifications']);

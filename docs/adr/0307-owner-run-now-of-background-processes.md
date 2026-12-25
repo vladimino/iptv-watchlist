@@ -1,4 +1,4 @@
-# ADR 0306: the owner's «Запустить сейчас» makes the scheduled call once
+# ADR 0307: the owner's «Запустить сейчас» makes the scheduled call once
 
 **Status:** Proposed  
 **Original decision date:** 2026-12-25  
