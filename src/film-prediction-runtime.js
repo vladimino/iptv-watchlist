@@ -1,0 +1,145 @@
+// AIR-891 (ADR 0245 node P11a, package W5): the runtime assembly of the film.id Predictions authority. It owns no rule and no storage: it composes the P5 planner with its providers, the P6 runner and its
+// providers, the model view and the canonical recovery facts from the modules that own them. The Worker reaches it only behind the serving marker route `film_id` (src/film-prediction-wiring.js).
+// The pure legacy contracts and the ADR 0035 freshness rule belong to src/enrichment.js and are injected by the caller.
+import {createSelectionPlanner} from './film-prediction-selection.js';
+import {admissionProvider,canonicalPolicyRelation} from './film-prediction-admission-provider.js';
+import {readAvailabilityPriority} from './film-prediction-availability-provider.js';
+import {membershipProvider,watchedProvider,recoveryProvider,basisProvider,needProvider} from './film-prediction-work-providers.js';
+import {createInputReader,createCompatibilityProvider,createObservationProvider,availabilitySource} from './film-prediction-runner-providers.js';
+import {createFilmPredictionRunner} from './film-prediction-runner.js';
+import {createFilmPredictionRepository} from './film-prediction-repository.js';
+import {createServingCutover} from './film-prediction-serving.js';
+import {DISCOVERY_ORDER_EXPR} from './film-discovery-order.js';
+import {assertBatchInput} from './prediction-model-input.js';
+import {synopsisLanguageOnlyMany} from './prediction-synopsis-change.js';
+import {canonicalJson} from './catalog-enrichment-plan.js';
+import {sha256Hex} from './sha256-sync.js';
+
+export class FilmRuntimeError extends Error{constructor(code,detail){super(code+(detail?': '+detail:''));this.name='FilmRuntimeError';this.code=code;}}
+
+const rowsOf=db=>async(sql,binds=[])=>{const out=await db.prepare(sql).bind(...binds).all();if(!out||out.success===false||!Array.isArray(out.results))throw new FilmRuntimeError('read_incomplete');return out.results;};
+const parse=value=>{try{const out=JSON.parse(value);return out&&typeof out==='object'?out:null;}catch{return null;}};
+
+// ---- canonical recovery facts -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+const REVISION_SQL='SELECT revision FROM prediction_recovery_revision WHERE id=1';
+const DENIALS_SQL=nowIso=>`SELECT i.canonical_film_id AS film_id, i.mode AS mode, p.version_id AS version_id FROM prediction_recovery_intent i JOIN prediction_recovery_cohort c ON c.cohort_id=i.cohort_id AND c.state='active' JOIN film_prediction_pointer p ON p.film_id=i.canonical_film_id AND p.state='present' JOIN film_prediction_version v ON v.film_id=p.film_id AND v.version_id=p.version_id WHERE i.state='active' AND i.expires_at>'${nowIso}' AND i.prediction_token IN (v.generated_at||'|'||v.bound_fingerprint_hash||'|'||ifnull(json_extract(v.payload_json,'$.tasteProfileHash'),''), v.generated_at||'|'||v.bound_fingerprint_hash||'|'||v.profile_hash)`;
+// A scalar of the stored basis (generated_with, else observed_baseline) that differs from the Film's current material value. An unknown value on either side is not a change (B1); credits and title need a holder proof and are not judged here.
+const MATERIAL_SQL=['year','runtime','synopsis','genres'].map(name=>`SELECT p.film_id AS film_id, p.version_id AS version_id, '${name}' AS field, b.${name}_digest AS stored, f.value_digest AS current FROM film_prediction_pointer p JOIN film_prediction_basis b ON b.id=(SELECT b2.id FROM film_prediction_basis b2 WHERE b2.film_id=p.film_id AND b2.version_id=p.version_id ORDER BY CASE b2.role WHEN 'generated_with' THEN 0 ELSE 1 END LIMIT 1) JOIN film_metadata_field f ON f.film_id=p.film_id AND f.field='${name}' WHERE p.state='present' AND b.basis_version=1 AND b.${name}_digest IS NOT NULL AND b.${name}_digest<>f.value_digest`).join(' UNION ALL ');
+
+export async function canonicalRecoveryProvider(db,{nowMs=Date.now()}={}){
+ const rows=rowsOf(db),revisionOf=async()=>{const [row]=await rows(REVISION_SQL);if(!Number.isInteger(row?.revision))throw new FilmRuntimeError('recovery_revision_unreadable');return 'recovery:'+row.revision;};
+ const revision=await revisionOf();
+ const denied=new Map();
+ for(const row of await rows(DENIALS_SQL(new Date(nowMs).toISOString())))denied.set(row.film_id,row);
+ const differing=await rows(MATERIAL_SQL);
+ const synopsis=differing.filter(row=>row.field==='synopsis');
+ const excused=synopsis.length?await synopsisLanguageOnlyMany(rows,synopsis.map(row=>({filmId:row.film_id,storedDigest:row.stored,currentDigest:row.current}))):[];
+ const stale=new Map(differing.filter(row=>row.field!=='synopsis').concat(synopsis.filter((row,at)=>!excused[at])).map(row=>[row.film_id,row.version_id]));
+ const observed={coverage:'canonical',ready:true,revision};
+ return Object.freeze({...observed,size:denied.size,
+  deniesPrediction:({filmId,versionId})=>denied.get(filmId)?.version_id===versionId,
+  deniesFingerprint:({filmId})=>denied.get(filmId)?.mode==='fingerprint_and_prediction',
+  materiallyStale:({filmId,versionId})=>stale.get(filmId)===versionId,
+  observe:async()=>({...observed,revision:await revisionOf()}),
+ });
+}
+
+// ---- selection context and planner --------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+export async function selectionContext(db,{profile,target,nowMs=Date.now()}){
+ if(!profile||!target)throw new FilmRuntimeError('selection_context_unavailable');
+ const [epg]=await rowsOf(db)('SELECT programme_run_id AS run FROM published_epg_authority WHERE id=1');
+ return {now:nowMs,profileHash:profile.profileHash,profileVersion:profile.version,fingerprintSchemaVersion:target.fingerprintSchemaVersion,fingerprintPromptVersion:target.fingerprintPromptVersion,predictionPromptVersion:target.predictionPromptVersion,programmeRunId:epg?.run??null};
+}
+
+// The ADR 0035 residual verdict of the planner: `rule()` is the Worker's freshness rule of the active profile (recovery excluded, it is a planner relation of its own). Missing work has nothing to judge.
+// `migration` (the M2 share): a present prediction that is stale only by a profile, schema or prompt difference, with no independent proven refresh reason.
+const VERDICT_SQL=`SELECT j.value AS film_id, v.payload_json AS payload, g.fingerprint_hash AS hash, g.schema_version AS schema, g.prompt_version AS prompt, g.invalidated_at AS invalidated, c.features_json AS features, m.genres_json AS genres
+ FROM json_each(?) j JOIN film_prediction_pointer p ON p.film_id=j.value AND p.state='present' JOIN film_prediction_version v ON v.film_id=p.film_id AND v.version_id=p.version_id
+ JOIN film_prediction_fingerprint_generation g ON g.film_id=p.film_id AND g.generation_event_id=p.current_fingerprint_generation_id JOIN film_prediction_fingerprint c ON c.film_id=g.film_id AND c.fingerprint_hash=g.fingerprint_hash LEFT JOIN film_metadata m ON m.film_id=p.film_id`;
+export function plannerVerdicts(db,rule){
+ return async facts=>{
+  const out=new Map(),present=facts.filter(fact=>fact.pointerState==='present');
+  for(const fact of facts)if(fact.pointerState!=='present')out.set(fact.filmId,{verdict:'stale',migration:false});
+  if(!present.length)return out;
+  const current=await rule(),stored=new Map((await rowsOf(db)(VERDICT_SQL,[JSON.stringify(present.map(fact=>fact.filmId))])).map(row=>[row.film_id,row]));
+  for(const fact of present){
+   const row=stored.get(fact.filmId),prediction=row&&parse(row.payload),features=row&&parse(row.features);
+   // no readable current generation: the refresh is already proven by the planner, only its class is asked
+   if(!prediction||!features){if(fact.refreshProven)out.set(fact.filmId,{verdict:'stale',migration:false});continue;}
+   const fingerprint={...features,fingerprintHash:row.hash,fingerprintSchemaVersion:row.schema,fingerprintPromptVersion:row.prompt,invalidatedAt:row.invalidated};
+   const answer=current.work(prediction,fingerprint,parse(row.genres)??[]);
+   if(!answer)continue;
+   const stale=answer.outcome!=='current'&&answer.outcome!=='compatible';
+   out.set(fact.filmId,{verdict:stale?'stale':'compatible',migration:stale&&!fact.refreshProven});
+  }
+  return out;
+ };
+}
+
+export async function buildPlanner(db,{context,rule,now}){
+ const nowMs=context.now,priority=await readAvailabilityPriority(db,{nowMs});
+ // an unavailable publication never reads as "nobody is Hot"
+ if(priority.status==='unavailable')throw new FilmRuntimeError('availability_unavailable',priority.reason);
+ return createSelectionPlanner(db,{verdictOf:plannerVerdicts(db,rule),now:now??(()=>nowMs),providers:{
+  admission:admissionProvider({orderExpr:DISCOVERY_ORDER_EXPR,policy:canonicalPolicyRelation()}),...(priority.providers||{}),
+  membership:membershipProvider(),watched:watchedProvider(),recovery:recoveryProvider({nowMs}),basis:basisProvider(),need:needProvider({nowMs,context})}});
+}
+
+// The input digest of each Film as it stands now, for the read-only dry run of a submit. A Film whose input cannot be bound has no digest.
+export async function liveInputDigests(db,filmIds){
+ const records=filmIds.length?await createInputReader(db)(filmIds):new Map(),out=new Map();
+ for(const id of filmIds){const record=records.get(id);if(!record)continue;try{out.set(id,assertBatchInput(record));}catch{/* no digest: the answer says `changed` */}}
+ return out;
+}
+
+// ---- the observation of the decision facts ------------------------------------------------------------------------------------------------------------------------------------------------------------------
+// The relations carry no revision of their own (W2). A source token therefore names the AUTHORITY the relation is read from (its marker, mode and generation), so a moved authority refuses the run. A data change
+// inside an authority is not a run-wide move: the runner re-pins each Film's input, pointer and basis at commit time.
+const TOKEN_SQL=Object.freeze({
+ admission:'SELECT mode, generation FROM film_person_authority WHERE id=1',
+ membership:'SELECT mode, generation FROM watchlist_membership_authority WHERE id=1',
+ watched:"SELECT state, generation, flip_generation FROM personal_stage WHERE stage='A'",
+ need:'SELECT version, profile_hash FROM prediction_profile WHERE active=1',
+});
+export function observationSources(db){
+ const rows=rowsOf(db);
+ const token=sql=>async()=>sha256Hex(canonicalJson(await rows(sql)));
+ return {...Object.fromEntries(Object.entries(TOKEN_SQL).map(([name,sql])=>[name,token(sql)])),availability:availabilitySource({db,read:readAvailabilityPriority})};
+}
+
+// ---- the runner ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+// `rule()`: {target,usable} of the code (the compatibility provider). `verdictRule()`: the freshness rule of `profile` (the planner). `lazy` planner: hold, submit and complete never select.
+export async function createFilmRuntime(env,{contracts,rule,verdictRule,profile,now=()=>Date.now()}){
+ const db=env?.DB;
+ if(!db||typeof db.prepare!=='function')throw new FilmRuntimeError('d1_binding_required');
+ const repository=createFilmPredictionRepository(db),recovery=await canonicalRecoveryProvider(db,{nowMs:now()});
+ const context=await selectionContext(db,{profile,target:(await rule()).target,nowMs:now()});
+ let built=null;const planner=()=>built??=buildPlanner(db,{context,rule:verdictRule,now});
+ const runner=createFilmPredictionRunner({db,repository,contracts,now,
+  planner:{select:async args=>(await planner()).select(args),inspect:async(...args)=>(await planner()).inspect(...args)},
+  readInputs:createInputReader(db),compat:createCompatibilityProvider({db,repository,rule,recovery}),cutover:createServingCutover(db),
+  observation:createObservationProvider({db,sources:observationSources(db)})});
+ return Object.freeze({runner,repository,context});
+}
+
+// The legacy `prediction_profile` stays the active-profile authority; the runner and the model view read the immutable D1 record of that version. Idempotent: an equal record is a replay.
+export async function ensureProfileRecord(repository,profile,{journalActive=false}={}){
+ const out=await repository.saveProfile({version:profile.version,profileHash:profile.profileHash,body:JSON.stringify(profile.profile),lineage:Array.isArray(profile.lineage)?profile.lineage:null,fence:{control:{journalActive}}});
+ if(!out.ok)throw new FilmRuntimeError('profile_record_'+out.refusal,out.detail);
+ return out;
+}
+
+// ---- the route seam providers -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+// What the marker seam lacks for its `film_id` branches. `profileOf(env)` is the active profile, `ruleOf(profile)` the freshness rule of it, `targetOf()` the code's contract versions.
+export function seamProviders({profileOf,ruleOf,targetOf,now=()=>Date.now()}){
+ const context=async env=>selectionContext(env.DB,{profile:await profileOf(env),target:await targetOf(),nowMs:now()});
+ const planner=(env,db)=>{
+  const call=name=>async(...args)=>{
+   const ctx=name==='inspect'?args[1]:args[0];
+   const built=await buildPlanner(db,{context:ctx,rule:async()=>ruleOf(await profileOf(env))});
+   return built[name](...args);
+  };
+  return Object.freeze(Object.fromEntries(['diagnostics','inspect','page'].map(name=>[name,call(name)])));
+ };
+ return {planner,context,recovery:env=>canonicalRecoveryProvider(env.DB,{nowMs:now()})};
+}

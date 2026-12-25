@@ -2893,6 +2893,9 @@ export const FILES={
  "film-prediction-repository.mjs": {
   "suite": "core"
  },
+ "film-prediction-runtime-e2e-lib.mjs": {
+  "suite": "core"
+ },
  "film-prediction-runner.mjs": {
   "suite": "core"
  },

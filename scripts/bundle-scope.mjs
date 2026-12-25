@@ -136,11 +136,13 @@ function historyLoader(source){
   .replace(alias,'const historyEventId=eventIdOf;\nexport {historyEventId};\n')
   .replace(/^import fs from 'node:fs';\r?\n/m,'').replace(/^import vm from 'node:vm';\r?\n/m,'');
 }
-// AIR-921 (ADR 0245 P17e): the Predictions readers of P17a-d and the P2 repository they read, scoped behind the ONE route seam of src/film-prediction-wiring.js. The dormant seam answers `legacy`
-// and reads nothing, so every `film_id` branch is in the bundle but unreachable until P11 replaces the seam. `PredictionMigrationControl`, `PredictionD1`, `PredictionAux`, `FilmAggregateResolver`,
+// AIR-921 (ADR 0245 P17e): the Predictions readers of P17a-d and the P2 repository they read, scoped behind the ONE route seam of src/film-prediction-wiring.js. The seam is the persisted serving marker:
+// every `film_id` branch is unreachable while the marker is absent or `legacy`. `PredictionMigrationControl`, `PredictionD1`, `PredictionAux`, `FilmAggregateResolver`,
 // `CanonicalReadModel`, `CanonicalCatalogReader`, `TitleSourceCarrier`, `FilmMetadataProvenance`, `CatalogEnrichmentPlan`, `FilmPersonAuthority` and `Sha256Sync` must already be in scope.
 // The three Worker globals the consumers test with `typeof` are defined LAST, from the one wiring object. `PREDICTION_WIRING_LINE` is the single statement that names the seam.
-export const PREDICTION_WIRING_LINE='const PredictionWiring=FilmPredictionWiring.createPredictionWiring(FilmPredictionWiring.DORMANT_SEAM);';
+export const PREDICTION_WIRING_LINE='const PredictionWiring=FilmPredictionWiring.createPredictionWiring({...FilmPredictionWiring.MARKER_SEAM,...predictionSeamProviders()});';
+// The providers the marker seam lacks for its `film_id` branches (P11a W5). The Worker names (profile, freshness rule) are looked up at call time.
+export const PREDICTION_SEAM_PROVIDERS="function predictionSeamProviders(){return FilmPredictionRuntime.seamProviders({profileOf:env=>loadJSON(env,profileKey),ruleOf:profile=>predictionFreshnessWith(NO_RECOVERY_OVERLAY,profile,{excluded:true}),targetOf:async()=>(await predictionFreshnessWith(NO_RECOVERY_OVERLAY,null,{excluded:true})).target});}";
 export const PREDICTION_READER_GLOBALS=Object.freeze([
  'const PredictionFilmState=Object.freeze({readerFor:env=>PredictionWiring.filmStateReader(env)});',
  'const PredictionComputedDiagnostics=Object.freeze({readerFor:env=>PredictionWiring.computedDiagnostics(env)});',
@@ -159,7 +161,14 @@ export function scopedPredictionReaders(){
   +scopedImports('src/prediction-view-reader.js','PredictionViewReader','const {MAX_FILMS_PER_CALL}=FilmPredictionReadFacade;\nconst {resolveFilmIdentityBatch,fenceFilmIdentities,createStatementBudget,IDENTITY_MAX_ROUNDS,IDENTITY_MAX_FILMS}=FilmAggregateResolver;',{extra:exportedClasses('src/prediction-view-reader.js')})+'\n'
   +scopedImports('src/film-prediction-serving.js','FilmPredictionServing','',{extra:exportedClasses('src/film-prediction-serving.js')})+'\n'
   +scopedImports('src/film-prediction-wiring.js','FilmPredictionWiring','const {readServing}=FilmPredictionServing;\nconst {createFilmPredictionRepository}=FilmPredictionRepository;\nconst {createPredictionReadFacade,ROUTES}=FilmPredictionReadFacade;\nconst {createFilmStateReader,legacySentinel}=FilmPredictionFilmState;\nconst {createComputedDiagnostics,ComputedDiagnosticsError}=FilmPredictionComputedDiagnostics;\nconst {createPredictionViewRead,resolveStorageKeys}=PredictionViewReader;',{extra:exportedClasses('src/film-prediction-wiring.js')})+'\n'
-  +[PREDICTION_WIRING_LINE,...PREDICTION_READER_GLOBALS].join('\n');
+  +scopedImports('src/film-prediction-work-providers.js','FilmPredictionWorkProviders','const {BASIS_VERSION}=PredictionModelInput;')+'\n'
+  +scopedImports('src/film-prediction-admission-provider.js','FilmPredictionAdmissionProvider','const {TMDB_GENRES}=CatalogEnrichmentPlan;')+'\n'
+  +scopedImports('src/film-prediction-availability-provider.js','FilmPredictionAvailabilityProvider','const {IDENTITY_MAX_REDIRECT_HOPS}=FilmAggregateResolver;\nconst {AVAILABILITY_COLUMNS_PROBE_SQL}=AvailabilityReader;\nconst {effectiveRows,effectiveParams,resolveCarryOver}=PublishedEpg;\nconst {madridDayKey,madridInstant}=OrchestrationPolicy;')+'\n'
+  +scopedImports('src/film-prediction-runner-providers.js','FilmPredictionRunnerProviders','const {readModelInputs,basisFromRow,compareBasisProof}=PredictionModelInput;\nconst {canonicalJson}=CatalogEnrichmentPlan;\nconst {sha256Hex}=Sha256Sync;',{extra:exportedClasses('src/film-prediction-runner-providers.js')})+'\n'
+  +scopedImports('src/film-prediction-runner.js','FilmPredictionRunner','const {sha256Hex}=Sha256Sync;\nconst {canonicalJson}=CatalogEnrichmentPlan;\nconst {assertBatchInput,compareBasisProof,persistedBasisOf}=PredictionModelInput;\nconst {expectedFromOutcome,fingerprintIdentityOf,versionIdOf}=FilmPredictionRepository;\nconst {saveMutable}=PredictionD1;\nconst {dropStageRows,mergeStage,outboxAdmission,outboxKey,readManifest,readOutboxRow,readStage,requireAuxD1,runNotSupersededGuard,writeManifest}=PredictionAux;',{extra:exportedClasses('src/film-prediction-runner.js')})+'\n'
+  +scopedImports('src/film-prediction-model-view.js','FilmPredictionModelView')+'\n'
+  +scopedImports('src/film-prediction-runtime.js','FilmPredictionRuntime','const {createSelectionPlanner}=FilmPredictionSelection;\nconst {admissionProvider,canonicalPolicyRelation}=FilmPredictionAdmissionProvider;\nconst {readAvailabilityPriority}=FilmPredictionAvailabilityProvider;\nconst {membershipProvider,watchedProvider,recoveryProvider,basisProvider,needProvider}=FilmPredictionWorkProviders;\nconst {createInputReader,createCompatibilityProvider,createObservationProvider,availabilitySource}=FilmPredictionRunnerProviders;\nconst {createFilmPredictionRunner}=FilmPredictionRunner;\nconst {createFilmPredictionRepository}=FilmPredictionRepository;\nconst {createServingCutover}=FilmPredictionServing;\nconst {DISCOVERY_ORDER_EXPR}=FilmDiscoveryOrder;\nconst {synopsisLanguageOnlyMany}=PredictionSynopsisChange;\nconst {assertBatchInput}=PredictionModelInput;\nconst {canonicalJson}=CatalogEnrichmentPlan;\nconst {sha256Hex}=Sha256Sync;',{extra:exportedClasses('src/film-prediction-runtime.js')})+'\n'
+  +[PREDICTION_SEAM_PROVIDERS,PREDICTION_WIRING_LINE,...PREDICTION_READER_GLOBALS].join('\n');
 }
 function reconcilerNamespace(source){
  const pattern=/^import \* as Rec from '\.\/film-prediction-reconciler\.js';\r?\n/m;

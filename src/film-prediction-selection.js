@@ -504,11 +504,13 @@ versionId:row.version_id,generationId:row.gen_id,pointerState:row.ptr_state,prof
     }
    }catch(error){outcome=guard(error);reasons.push(String(error.message||error).slice(0,200));}
   }else if(frontierEmpty&&!limited)outcome='unknown';
-  // typed unknown ELIGIBILITY (ADR 0245 decision 4): a Film whose eligibility the provider cannot yet decide is not a known exclusion, so a traversal that found nothing more is NOT exhausted while one exists
+  // typed unknown ELIGIBILITY (ADR 0245 decision 4): a Film whose eligibility the provider cannot yet decide is not a known exclusion, so a traversal that found nothing more is NOT exhausted while one exists.
+  // It withholds that claim only: such a Film is never ready, the ids already selected are unaffected, and `blockedBy` tells the caller so.
+  let blockedBy=null;
   if(outcome==='exhausted'&&/eligibility_unknown/.test(P.admission.sql)){
    try{
     const unknownRows=await run(`SELECT film_id FROM (${P.admission.sql}) WHERE eligibility_unknown=1 ORDER BY film_id LIMIT ?`,[...P.admission.binds,Math.max(size,1)]);
-    if(unknownRows.length){outcome='unknown';for(const item of unknownRows)unknownFilms.push(item.film_id);reasons.push('eligibility_unknown: '+unknownRows[0].film_id);}
+    if(unknownRows.length){outcome='unknown';blockedBy='eligibility';for(const item of unknownRows)unknownFilms.push(item.film_id);reasons.push('eligibility_unknown: '+unknownRows[0].film_id);}
    }catch(error){outcome=guard(error);reasons.push(String(error.message||error).slice(0,200));}
   }
   if(outcome==='exhausted'){
@@ -518,7 +520,7 @@ versionId:row.version_id,generationId:row.gen_id,pointerState:row.ptr_state,prof
   const ids=[...takenRecovery,...takenOrdinary];
   return {ids,recovery:takenRecovery,ordinary:takenOrdinary,outcome,unfilled:size-ids.length,
    skippedMigration:skipped.map(item=>item.row.film_id).filter(id=>!ids.includes(id)),skippedTruncated:skippedDropped>0||ordinaryCounters.heldDropped>0,
-   unknownFilms,
+   unknownFilms,blockedBy,
    // `filled` stops without scanning the rest: the tail is reported as unclassified, never as empty or clean
    unclassifiedTail:outcome==='filled'&&!ordinaryCounters.frontierEmpty,
    dryRun:true,writes:0,reasons,

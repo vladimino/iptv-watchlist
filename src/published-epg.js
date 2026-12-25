@@ -451,7 +451,7 @@ export async function readSealedDocumentAt(env,programmeRunId,kind,generation){
 // Personal watchlist flag). A Stage A that is not recorded and open refuses the page (AIR-1039: there is no other source). Never test the
 // claim alias with `alias_id=s.film_id OR EXISTS (...)`: that nested-loop scan of every fact row per window show is the live wrap of a D1
 // ~30s timeout as `published_epg_unavailable` after `pinWatchlistForFinds` (Worker 1552 / #1766).
-// Production is DORMANT_SEAM (`predictionAuthority` omitted / `legacy`): JOIN `prediction_pointer`.
+// The caller pins the route (the serving marker): `legacy` (`predictionAuthority` omitted) joins `prediction_pointer`.
 // At the scoped `film_id` route the page SQL keeps window/channel/watchlist/watched/genre/credits
 // and never names a Predictions table (0064 stays inert in this module; AIR-921 P17e; the Finds
 // floor is the later `viewPredictionMerge` overlay).

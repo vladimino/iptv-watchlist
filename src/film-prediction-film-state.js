@@ -247,5 +247,13 @@ export function createFilmStateReader({facade,resolveFilmId=null}={}){
   });
  }
 
- return {state,stateByStorageId,serve,operation,pinned,legacyShape:legacyShapeOf,record:recordOf};
+ // ONE pin for a whole bulk operation: the route is read once before `work` and once after it, however many Films `work` reads through `read(storageId,legacyRead)`.
+ async function session(work){
+  return pinned({
+   [ROUTE_LEGACY]:()=>work((storageId,legacyRead)=>legacyRead()),
+   [ROUTE_FILM_ID]:pin=>work(async storageId=>legacyShapeOf((await addressedIn(storageId,pin)).state)),
+  });
+ }
+
+ return {state,stateByStorageId,serve,session,operation,pinned,legacyShape:legacyShapeOf,record:recordOf};
 }

@@ -367,7 +367,9 @@ const REVISION=/^[\x21-\x7e]{1,128}$/;
   const stage=dryRun?{transferable:[],transferableStage:[],dropped:[],wrote:false}:await reviewStage({authority,lease:held,pins,gate});
   if(stage.wrote)tally.wrote=true;
   const selection=await planner.select({size,context});
-  if(!selection||selection.outcome==='unknown'||!Array.isArray(selection.ids))return refuse('selection_unknown',selection?.outcome??'no_answer',{status:'blocked',wrote:tally.wrote});
+  // Unknown eligibility alone does not block the batch: those Films are left out and reported, the ready ones run. Any other unknown ending refuses.
+  if(!selection||(selection.outcome==='unknown'&&selection.blockedBy!=='eligibility')||!Array.isArray(selection.ids))return refuse('selection_unknown',selection?.outcome??'no_answer',{status:'blocked',wrote:tally.wrote});
+  const unknownEligibility=selection.blockedBy==='eligibility'?{unknownEligibility:selection.unknownFilms??[]}:{};
   const ids=selection.ids,inputs=ids.length?await readInputs(ids):new Map(),pointers=ids.length?await repository.readCurrent(ids):{};
   const films=[],skipped=[];
   for(const filmId of ids){
@@ -402,10 +404,10 @@ const REVISION=/^[\x21-\x7e]{1,128}$/;
   {const closing=await readObservation(context,pins.profile);if(!closing||closing.recoveryRevision!==obs0.recoveryRevision||closing.providerRevision!==obs0.providerRevision)return refuse('selection_moved','observation',{status:'blocked',wrote:tally.wrote});}
   const manifestHash=digestOf({runId,...pins,cutover:cut.generation,size,trigger,invocation,recoveryRevision:obs0.recoveryRevision,providerRevision:obs0.providerRevision,epoch:held?held.epoch:null,selection:{ids:selection.ids,outcome:selection.outcome,recovery:selection.recovery??[],ordinary:selection.ordinary??[],unclassifiedTail:selection.unclassifiedTail===true,unfilled:selection.unfilled??0,skippedMigration:selection.skippedMigration??[]},stage:stage.transferableStage??[],films:films.map(f=>[f.filmId,f.inputDigest,f.expected,f.fingerprintMode,f.reuse,digestOf(f.basis)])});
   const manifest={runId,protocol:RUN_PROTOCOL,keyScheme:KEY_SCHEME,contractVersion:RUNNER_CONTRACT,manifestHash,startedAt:iso(startedAtMs),size,trigger,invocation,recoveryRevision:obs0.recoveryRevision,providerRevision:obs0.providerRevision,lease:{epoch:held?held.epoch:null},cutoverGeneration:cut.generation,ending:selection.outcome,
-   selection:{outcome:selection.outcome,recovery:selection.recovery??[],ordinary:selection.ordinary??[],unclassifiedTail:selection.unclassifiedTail===true,unfilled:selection.unfilled??0,skippedMigration:selection.skippedMigration??[]},
+   selection:{outcome:selection.outcome,...unknownEligibility,recovery:selection.recovery??[],ordinary:selection.ordinary??[],unclassifiedTail:selection.unclassifiedTail===true,unfilled:selection.unfilled??0,skippedMigration:selection.skippedMigration??[]},
    drained:selection.outcome==='exhausted'&&films.length===0&&!skipped.length,selectedIds:films.map(f=>f.filmId),skipped,transferable:stage.transferable,transferableStage:stage.transferableStage??[],droppedStage:stage.dropped,films,profile:pins.profile,contract:{...pins.context,retryBudget:RETRY_BUDGET,keyScheme:KEY_SCHEME}};
   if(dryRun)return {ok:true,status:'dry_run',manifest,wrote:false};
-  if(!films.length)return {ok:true,status:'idle',reason:selection.outcome==='exhausted'?'no_ready_work':'nothing_selectable',ending:selection.outcome,skipped,transferable:stage.transferable,wrote:tally.wrote};
+  if(!films.length)return {ok:true,status:'idle',reason:selection.outcome==='exhausted'?'no_ready_work':'nothing_selectable',ending:selection.outcome,...unknownEligibility,skipped,transferable:stage.transferable,wrote:tally.wrote};
   // the manifest first (create-only, under the lease), then the run record: a crash between the two is recovered by the next start of the same run from the stored manifest (above), never a run without a manifest
   try{await writeManifest(db,authority,runId,manifest,{guard:held,runRow:false,extra:[gate.aux]});tally.wrote=true;}
   catch(error){

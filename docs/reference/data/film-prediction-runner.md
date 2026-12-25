@@ -62,3 +62,19 @@ Lease issuing (P17e/P11), the film_id marker and its in-batch guard (P11), the o
 A run pins the `manifestHash` and run id it was created under. Every entry point that uses the stored manifest (`hold`, `submit`, `complete`, successor recovery of a predecessor) first applies one check: the manifest must carry the run's id and exactly the run's pinned `manifestHash`. A valid, internally consistent manifest that is not the run's own is refused with `manifest_conflict` / `run_pin` before any intent is reconciled, promoted or dropped and before a terminal Event is emitted; the refusal writes nothing and keeps the pending intents. No new storage or hash protocol is involved.
 
 The check sits at the entry boundary, before any write: `complete` and successor recovery apply it (on each fresh run revision) BEFORE `healRetries` or any run persist, and the same-run `start` replay applies it next to its pin comparison. A pending retry heal under a mismatched pin therefore refuses `manifest_conflict`/`run_pin` with zero writes; restoring the pin restores the heal and the recovery.
+
+## film.id runtime at the `film_id` route
+
+[`src/film-prediction-runtime.js`](../../../src/film-prediction-runtime.js) composes the planner, the runner and their providers; `src/enrichment.js` routes `prediction_batch_start`, `_manifest`, `_hold`, `_submit`, `_heartbeat` and `_complete` to it when the serving marker says `film_id`. An unreadable marker refuses with `prediction_route_unreadable`; there is no fallback to legacy.
+
+- The answers keep the legacy shape, so the Scheduled Task prompt does not change. A canonical Film id is spelled with `--` for `:` on the wire; the Worker fills `inputDigest` from the stored manifest.
+- `dryRun` of a submit is read-only (no lease, gate, run or storage write): the item validators against the stored manifest, `already_current` for a settled Film, `not_in_manifest`, and `liveInput` from the Film's current input digest.
+- A repeat of the live run's start with the same Task label or `invocationKey` and the same arguments returns that run (`start_pending` before its manifest is stored); other arguments answer `task_args_mismatch` / `key_args_mismatch`. `capacity.remainingPercent: 0` answers `quota` and takes no lease.
+- Refused: a pinned dry-run start (`pin_not_served`: the film.id planner has no pinned selection), and manifest `part=item` (`item_not_served`: a held item of this runner is committed from the stage by `prediction_batch_submit` with `useHeld`, never handed back to the model).
+- Not adapted: queue refresh, `enrichment_queue`, the queue and pipeline status routes and the run telemetry of the legacy runner. The computed queue status of P17d answers only its own consumers.
+- The bulk readers of the legacy route read the serving marker once per operation plus one closing re-check.
+- Observation tokens name the authority each selection relation is read from, not its data revision; per-Film input, pointer and basis are re-pinned at commit.
+- The canonical material-change fact compares stored year, runtime, synopsis and genres digests; credits and original title are not compared.
+- A planner verdict of a Film that has no present prediction is `stale` and never a migration.
+- A Film with unknown eligibility (no metadata, or a content policy the stored text cannot decide) is never selected and never blocks a start. When the ready Films do not fill the batch, the selection ends `unknown` (not `exhausted`) and the start still runs them, listing those Films in `unknownEligibility` (at most `size` of them).
+- Any other `unknown` selection ending (a failed read, a Film the planner cannot classify) makes the start refuse `selection_unknown`.

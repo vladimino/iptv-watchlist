@@ -510,7 +510,8 @@ const env={};
  // the traced callers of the two readers (docs/evidence/prediction/air-918-p17b-readfilmstate-2026-12-10.md): every one still goes through readFilmState / readFilmStateCurrent
  const enrichment=fs.readFileSync('src/enrichment.js','utf8').split('\n');
  const hits=enrichment.flatMap((line,i)=>/\breadFilmState(Current)?\(env,/.test(line)&&!/^async function/.test(line)?[i+1]:[]);
- assert.equal(hits.length,9,'src/enrichment.js callers of readFilmState / readFilmStateCurrent: '+hits.join(','));
+ assert.equal(hits.length,1,'src/enrichment.js single-Film callers of readFilmState / readFilmStateCurrent (a submit item): '+hits.join(','));
+ assert.equal(enrichment.filter(line=>/\bwithFilmStates\(env,/.test(line)&&!/^async function (withFilmStates)\b/.test(line)).length,8,'the bulk callers read under one route pin (P11a W5)');
  assert.match(fs.readFileSync('src/prediction-diagnostics.js','utf8'),/readFilmState\(env,id\)/);
  assert.match(fs.readFileSync('src/admin/prediction-recovery-intent.js','utf8'),/readFilmStateCurrent\(readEnv,id\)/);
  // the only consumer of `predictions.history` of a state is the legacy submit writer (P6); it fails closed on the omitted-history marker, and no other caller reads it

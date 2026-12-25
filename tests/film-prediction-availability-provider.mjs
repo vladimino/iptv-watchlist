@@ -284,7 +284,7 @@ const store=(run,specs)=>{
 // ---- 10. Dormant ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 {
  const users=fs.readdirSync('src',{recursive:true}).filter(name=>String(name).endsWith('.js')&&!String(name).endsWith('film-prediction-availability-provider.js')).filter(name=>/film-prediction-availability-provider\.js['"]|availabilityProviders|readAvailabilityPriority/.test(fs.readFileSync(path.join('src',String(name)),'utf8')));
- assert.deepEqual(users,[],'no source file uses the relations');
+ assert.deepEqual(users,['film-prediction-runtime.js'],'only the runtime assembly uses the relations');
  assert.doesNotMatch(fs.readFileSync('build.mjs','utf8'),/film-prediction-availability-provider/,'and the Worker bundle does not carry them');
  const text=fs.readFileSync('src/film-prediction-availability-provider.js','utf8');
  assert.doesNotMatch(text,/\b(INSERT|UPDATE|DELETE|REPLACE|CREATE|ALTER|DROP)\s+(INTO|TABLE|INDEX|OR|FROM|published|film)/,'the module only reads');

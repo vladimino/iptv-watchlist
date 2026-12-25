@@ -456,6 +456,14 @@ async function readFilmStateLegacy(env,id,{currentOnly=false}={}){
 // The state a batch start needs to decide freshness and to build a manifest: the fingerprint and the current prediction, without the replaced versions.
 async function readFilmStateCurrent(env,id){return readFilmStateRouted(env,id,()=>readFilmStateLegacy(env,id,{currentOnly:true}));}
 async function readFilmState(env,id){return readFilmStateRouted(env,id,()=>readFilmStateLegacy(env,id));}
+// The bulk form of the two readers above: `work(read)` reads any number of Films (`read.state(id)`, `read.current(id)`) under ONE route pin with one closing re-check.
+async function withFilmStates(env,work){
+ const legacy=(id,currentOnly)=>readFilmStateLegacy(env,id,{currentOnly});
+ if(typeof PredictionFilmState==='undefined')return work({state:id=>legacy(id,false),current:id=>legacy(id,true)});
+ const reader=PredictionFilmState.readerFor(env);
+ if(!reader)throw new Error('prediction_film_state_reader_unavailable');
+ return reader.session(read=>work({state:id=>read(id,()=>legacy(id,false)),current:id=>read(id,()=>legacy(id,true))}));
+}
 function cloneJSON(value){return JSON.parse(JSON.stringify(value));}
 async function mergeStoredJSON(env,key,empty,apply){
  if(auxKeyKind(key)==='stage'){
@@ -851,7 +859,7 @@ async function freezeDiagnosticSnapshot(env){
  const existing=await loadJSON(env,diagnosticSnapshotKey);if(existing)return {snapshot:existing,created:false};
  const [programme,index,profile]=await Promise.all([loadJSON(env,'programme.json'),readViewIndex(env),loadJSON(env,profileKey)]);
  if(!programme?.films?.length)return {error:'No programme snapshot'};
- const unique=eligibleEnrichmentFilms(programme),states=await Promise.all(unique.map(f=>readFilmState(env,f.id)));
+ const unique=eligibleEnrichmentFilms(programme),states=await withFilmStates(env,read=>Promise.all(unique.map(f=>read.state(f.id))));
  const actuals=(await actualJsonRetired(env))?unique.map(()=>null):await Promise.all(unique.map(f=>loadJSON(env,filmKey(f.id)+'actual.json')));
  const films=[];
  for(let i=0;i<unique.length;i++){
@@ -1317,7 +1325,7 @@ async function recordRunStop(env,id,reason,fallback={}){
  const snapshot=await predictionEventSnapshot(env,queue,run.batchSize),delta=predictionEventDelta(run,summary,snapshot),v2=batchV2EventFields(run);
  let sources=null;try{sources=await loadJSON(env,ENRICHMENT_KEY+'sources/'+id+'.json');}catch{}
  applyRetrySnapshot(run,queue);
- const states=isBatchV2Run(run)?await Promise.all((run.selectedIds||[]).map(fid=>readFilmState(env,fid))):[];
+ const states=isBatchV2Run(run)?await withFilmStates(env,read=>Promise.all((run.selectedIds||[]).map(fid=>read.state(fid)))):[];
  await recoverBatchEventFilms(env,run,sources||{},states);
  const event=withBatchV2EventDetails({remaining:queue?(queue.priorityCount||0)+(queue.coldRemaining||0):null,id:run.event?.id||'enrichment-'+id,type:'enrichment',runId:id,at,queueSchemaVersion:6,stage:'partial',title:v2.presentation?'Пакет прогнозов прерван':'Прогнозы приостановлены',reason:systemicReason(reason),stopReason:systemicReason(reason),trigger:run.trigger,added:summary.added,updated:summary.updated,failed:summary.failed,checked:summary.checked,processed:summary.processed,hotProcessed:summary.hotProcessed,coldProcessed:summary.coldProcessed,batchCount:summary.batchCount,batchesProcessed:predictionBatchesProcessed(run),hotRemaining:queue?.priorityCount??fallback.hotRemaining??run.hotRemaining??null,coldRemaining:queue?.coldRemaining??fallback.coldRemaining??run.coldRemaining??null,delta,snapshot,...v2},run,sources);
  // ADR 0194 decisions 2 and 6: with the outbox in D1 the terminal Event's identity is NOT parked first; it commits in the SAME batch as the run's terminal transition below (plus the compare-and-swap that
@@ -3374,7 +3382,8 @@ async function batchRequiresD1(env){
 }
 // Films for one manifest, read-only: the stored queue's ready ids in queue order, each with its admission and stored state. A film whose admission is gone or whose
 // prediction is already current is not delivered (no stored usable work is regenerated); it is reported so that the real start can settle it out of the queue.
-async function batchSelection(env,{profile,report,queue,pin=null,limit=BATCH_RUNNER.maxManifestFilms,excludeIds=null}){
+async function batchSelection(env,options){return withFilmStates(env,read=>batchSelectionIn(env,read,options));}
+async function batchSelectionIn(env,read,{profile,report,queue,pin=null,limit=BATCH_RUNNER.maxManifestFilms,excludeIds=null}){
  const cap=Math.min(Math.max(1,Number.isInteger(limit)?limit:BATCH_RUNNER.maxManifestFilms),BATCH_RUNNER.maxManifestFilms);
  const freshness=await predictionFreshness(env,profile),items=[],skipped={missingAdmission:[],alreadyCurrent:[]},notEligible=[];
  const exclude=excludeIds instanceof Set?excludeIds:new Set(Array.isArray(excludeIds)?excludeIds:[]);
@@ -3388,7 +3397,7 @@ async function batchSelection(env,{profile,report,queue,pin=null,limit=BATCH_RUN
  // `recoverySlot` films must still carry the exact version their intent denies; a film whose stored version moved on (satisfied) or that has none is not recovery work: it is returned in `deferred`
  // and left to the ordinary queue.
  const take=async(chunk,recoverySlot)=>{
-  const found=await readFilmsById(env,report,chunk),states=await Promise.all(chunk.map(id=>found.has(id)?readFilmStateCurrent(env,id):null));
+  const found=await readFilmsById(env,report,chunk),states=await Promise.all(chunk.map(id=>found.has(id)?read.current(id):null));
   // AIR-673 (M1): a stale queue may still name a lid-only Film; it is never put in a manifest and costs no slot.
   const lidDeferred=await lidOnlyDeferredIds(env,chunk);
   let added=0;const deferred=[];
@@ -3436,6 +3445,11 @@ async function batchSelection(env,{profile,report,queue,pin=null,limit=BATCH_RUN
 }
 // The manifest body, serialized once for its size and its hash. `runId` and `lease` are placeholders in a preflight (same width as the real values).
 const batchFilmInputHash=async film=>(await contentHash({filmId:film.filmId,lane:film.lane,plan:film.plan,modelMetadata:film.modelMetadata,fingerprintHash:film.fingerprint?.fingerprintHash||null})).slice(0,24);
+// The contract block of a batch answer, shared by the legacy manifest and the film.id runtime (AIR-891).
+async function batchContractBlock(schema,registryDigest){
+ const fp=schema.fingerprint||{};
+ return {fingerprintSchemaVersion:FINGERPRINT_SCHEMA_VERSION,fingerprintPromptVersion:FINGERPRINT_PROMPT_VERSION,predictionPromptVersion:PREDICTION_PROMPT_VERSION,registryDigest,schema:{schemaDigest:await contentHash(schema),contract:schema.contract,fingerprint:{fingerprintSchemaVersion:fp.fingerprintSchemaVersion,plotMechanics:fp.plotMechanics,execution:fp.execution,requiredExecution:fp.requiredExecution,moodLabels:fp.moodLabels}}};
+}
 async function buildBatchManifest(env,{profile,items,runId,lease,dryRun=false,extra={}}){
  const registryDigest=(await fingerprintRegistryDigests()).registry,schema=enrichmentSchemaDocument();
  const films=items.map(item=>({filmId:item.filmId,lane:item.lane,plan:item.plan,modelMetadata:batchCompact(modelMetadata(item.film)),...(item.plan==='prediction_only'?{fingerprint:batchCompact(item.state.fingerprint)}:{})}));
@@ -3443,8 +3457,7 @@ async function buildBatchManifest(env,{profile,items,runId,lease,dryRun=false,ex
  if(dryRun)for(const film of films)film.inputHash=await batchFilmInputHash(film);
  // The Scheduled Task keeps one tool result in its working context (AIR-510). The full schema document stays on GET /api/enrichment/schema and in the manifest hash.
  // The answer keeps the path the prompt reads (`schema.contract`) and the closed fingerprint vocabulary, and names the full document by schemaDigest.
- const fp=schema.fingerprint||{};
- const contract={fingerprintSchemaVersion:FINGERPRINT_SCHEMA_VERSION,fingerprintPromptVersion:FINGERPRINT_PROMPT_VERSION,predictionPromptVersion:PREDICTION_PROMPT_VERSION,registryDigest,schema:{schemaDigest:await contentHash(schema),contract:schema.contract,fingerprint:{fingerprintSchemaVersion:fp.fingerprintSchemaVersion,plotMechanics:fp.plotMechanics,execution:fp.execution,requiredExecution:fp.requiredExecution,moodLabels:fp.moodLabels}}};
+ const contract=await batchContractBlock(schema,registryDigest);
  const profileBlock={version:profile.version,hash:profile.profileHash,lineage:Array.isArray(profile.lineage)?profile.lineage:[],body:profile.profile};
  const manifestHash=await contentHash({manifestFormat:BATCH_MANIFEST_FORMAT,profileHash:profile.profileHash,contract:{...contract,schema:await contentHash(schema)},films:films.map(f=>({filmId:f.filmId,lane:f.lane,plan:f.plan,modelMetadata:f.modelMetadata,fingerprintHash:f.fingerprint?.fingerprintHash||null}))});
  // Films and profile before contract: a Scheduled Task that keeps only a prefix of the tool text still holds the five inputs (AIR-510 Task C, 16 Nov 2026).
@@ -4393,8 +4406,9 @@ async function batchSubmitDryRun(env,body){
  if(body.contract&&(body.contract.fingerprintSchemaVersion!==FINGERPRINT_SCHEMA_VERSION||(body.contract.fingerprintPromptVersion??1)!==FINGERPRINT_PROMPT_VERSION||body.contract.predictionPromptVersion!==PREDICTION_PROMPT_VERSION||body.contract.registryDigest!==registry))return json({error:'Contract changed; take a new dry-run manifest',code:'contract_changed',dryRun:true},409);
  const freshness=await predictionFreshness(env,current),report=await loadJSON(env,'programme.json'),ids=body.items.map(item=>String(item.filmId));
  const films=report?await readFilmsById(env,report,ids):new Map(),queue=await loadJSON(env,predictionQueueKey),results=[];
- for(const rawItem of body.items){
-  const id=String(rawItem.filmId),film=films.get(id),state=film?await readFilmState(env,id):null,genres=film?.genres;
+ const states=await withFilmStates(env,read=>Promise.all(ids.map(id=>films.has(id)?read.state(id):null)));
+ for(const [index,rawItem] of body.items.entries()){
+  const id=String(rawItem.filmId),film=films.get(id),state=states[index],genres=film?.genres;
   let status='would_write',issues=null,stage=null;
   if(!film||!state){results.push({filmId:id,status:'not_eligible',liveInput:'not_eligible',dryRun:true});continue;}
   const item=withDerivedSource(rawItem,modelMetadata(film));
@@ -4415,6 +4429,204 @@ async function batchSubmitDryRun(env,body){
 }
 // batch_start is observed like next and submit (one `prediction_step_timing` line) but runs without the per-request authority and object scope those two use: a start
 // writes a run, a lease and a queue, and the scope's reuse of identical reads assumes a step that already holds the lease.
+// ---- AIR-891 (ADR 0245 P11a W5): the batch tools at the `film_id` route. The route is the persisted serving marker (the ONE seam of src/film-prediction-wiring.js); while it is absent or `legacy` none of
+// this runs. The run, its manifest and its commits are the film.id runner's (src/film-prediction-runner.js); the runner lease, its epoch and its submit gate stay the ones of the legacy runner above.
+// A canonical Film id has colons, which the published tool schemas do not accept, so the wire spelling is `--` for `:` and nothing else changes for the caller.
+const filmWireId=id=>String(id).replaceAll(':','--'),filmCanonicalId=id=>String(id).replaceAll('--',':');
+const filmRefusalAnswer=(out,extra={})=>json({status:'blocked',reason:out.refusal,code:out.refusal,detail:out.detail??null,...extra,...scheduledRunFields()},409);
+async function filmServing(env){
+ if(typeof PredictionWiring==='undefined'||typeof FilmPredictionRuntime==='undefined')return null;
+ const route=await PredictionWiring.route(env);
+ if(route.problem)return {refused:json({status:'blocked',error:'The prediction route cannot be read',code:'prediction_route_unreadable',reason:'prediction_route_unreadable',retryable:true},503,{'Retry-After':'60'})};
+ return route.route==='film_id'?{refused:null}:null;
+}
+// The one dispatch of the run tools: `legacy` is the unchanged path.
+async function filmRoutedStep(env,legacy,film){
+ const serving=await filmServing(env);
+ if(!serving)return legacy();
+ if(serving.refused)return serving.refused;
+ try{return await film();}
+ catch(error){
+  if(!['FilmRuntimeError','RunnerError','RunnerProviderError'].includes(error?.name))throw error;
+  return json({status:'blocked',error:'The film.id prediction runtime is not available',code:error.code,reason:error.code,retryable:true},503,{'Retry-After':'60'});
+ }
+}
+async function filmRuntime(env){
+ const profile=await loadJSON(env,profileKey);
+ if(!profile)throw new FilmPredictionRuntime.FilmRuntimeError('profile_not_configured');
+ const contracts={fingerprintIssues,predictionIssues,assessmentIssues,pickPrediction,deriveFingerprintSource,callerFailureIssues,callerFailureClaim,assessPredictionConfidence};
+ const runtime=await FilmPredictionRuntime.createFilmRuntime(env,{contracts,profile,rule:FilmPredictionRunnerProviders.workerFingerprintRule(),verdictRule:()=>predictionFreshnessWith(NO_RECOVERY_OVERLAY,profile,{excluded:true})});
+ return {...runtime,profile};
+}
+async function filmContract(){return batchContractBlock(enrichmentSchemaDocument(),(await fingerprintRegistryDigests()).registry);}
+// The model-facing parts of a stored run manifest, in the shape of the legacy answer: canonical ids in their wire spelling, the input digest kept by the Worker.
+async function filmModelView(runtime){
+ const view=FilmPredictionModelView.createModelView({readProfile:runtime.repository.readProfile,readGeneration:runtime.repository.readGeneration,contract:await filmContract()});
+ return async(manifest,name,filmId)=>{
+  const out=await view.part(manifest,name,filmId);
+  if(out.ok&&out.part.film){const {inputDigest,...film}=out.part.film,id=filmWireId(film.filmId);out.part.film={...film,filmId:id,modelMetadata:{...film.modelMetadata,id}};}
+  return out;
+ };
+}
+// The lease gate of one hold, submit or complete: the runner's writes are fenced on its token.
+async function filmGated(env,{runId,epoch,requestId},work){
+ const token=crypto.randomUUID(),gate=await batchGateSet(env,runId,epoch,token,requestId,'film_id',true);
+ if(gate.status!=='owned')return json(leaseRefusalAnswer(gate),409);
+ try{return await work({runId,epoch,token});}
+ finally{await batchGateClear(env,runId,epoch,token);}
+}
+// The stored manifest of a run, only for the Task label that started it.
+async function filmManifest(env,runId,taskId){
+ if(taskId!==undefined&&!isTaskId(taskId))return {refused:json({error:'Invalid taskId',code:'invalid_task_id'},400)};
+ const manifest=await PredictionAux.readManifest(auxDb(env),runId);
+ if(!manifest||manifest.keyScheme!=='film_id')return {refused:json({error:'Unknown run',code:'unknown_run'},404)};
+ if(manifest.invocation?.task!==(taskId??'manual'))return {refused:taskOwnerRefusal('task00',undefined,runId)};
+ return {manifest};
+}
+// The stored manifest of a run in the legacy start shape. An answer that cannot be shown whole (a part that is not readable, or over the manifest budget) is the envelope: every part is read by prediction_batch_manifest.
+async function filmStartAnswer(runtime,manifest,{lease,size,envelope}){
+ const part=await filmModelView(runtime),profilePart=await part(manifest,'profile'),contractPart=await part(manifest,'contract'),films=[];
+ for(const entry of manifest.films){const film=await part(manifest,'film',entry.filmId);if(film.ok)films.push(film.part.film);}
+ const head={status:'running',runId:manifest.runId,protocol:BATCH_PROTOCOL,dryRun:false,lease:{expiresAt:lease.expiresAt,ttlMs:RUNNER_LEASE_TTL,epoch:lease.epoch},limits:batchLimits(),manifestFormat:BATCH_MANIFEST_FORMAT,manifestHash:manifest.manifestHash,manifestSize:size,filmsSelected:manifest.films.length};
+ const answer=batchStartAnswer({...head,films,...(profilePart.ok?{profile:profilePart.part.profile}:{}),...(contractPart.ok?{contract:contractPart.part.contract}:{})});
+ const whole=profilePart.ok&&contractPart.ok&&films.length===manifest.films.length&&!envelope&&batchBytes(answer)<=BATCH_RUNNER.maxManifestBytes;
+ return json(whole?answer:{...head,kind:'envelope',parts:[{kind:'profile'},{kind:'contract'},...manifest.films.map(entry=>({kind:'film',filmId:filmWireId(entry.filmId)}))]});
+}
+// ADR 0188/0195 at `film_id`: a repeat of the live run's start (the same Task label, or the same invocation key) with the same arguments gets that run again; other arguments are refused; nothing is written.
+async function filmRejoin(env,ids,{size,envelope}){
+ const live=await loadJSON(env,RUNNER_LEASE_KEY);
+ if(!live?.runId||!(Number(live.expiresAt)>Date.now()))return null;
+ const same=ids.taskId?live.taskId===ids.taskId:!!ids.keyHash&&live.keyHash===ids.keyHash;
+ if(!same)return null;
+ if(live.argsHash!==ids.argsHash){const code=ids.taskId?'task_args_mismatch':'key_args_mismatch';return json({status:'blocked',reason:code,code,runId:live.runId,epoch:live.epoch??null,...scheduledRunFields()},409);}
+ const manifest=await PredictionAux.readManifest(auxDb(env),live.runId);
+ if(!manifest||manifest.keyScheme!=='film_id')return json({status:'start_pending',runId:live.runId,epoch:live.epoch??null,retryAfterMs:2000,...scheduledRunFields()});
+ return filmStartAnswer(await filmRuntime(env),manifest,{lease:live,size,envelope});
+}
+async function filmBatchStart(env,body){
+ const bad=validateBatchStartBody(body);if(bad)return bad;
+ const notD1=await batchRequiresD1(env);if(notD1)return notD1;
+ const sized=resolveManifestSize(body);if(sized.error)return sized.error;
+ // the film.id planner has no pinned selection: refused, never silently ignored
+ if(body.pin!==undefined)return json({error:'A pinned dry run is not served at this route',code:'pin_not_served'},400);
+ const dryRun=body.dryRun===true,trigger=body.trigger==='scheduled'?'scheduled':'manual',envelope=body.answer==='envelope';
+ const ids=dryRun?null:{taskId:body.taskId,keyHash:body.taskId!==undefined?await taskKeyHashOf(body.taskId):body.invocationKey!==undefined?await contentHash({purpose:'iptv-batch-start-key',key:body.invocationKey}):undefined,argsHash:await contentHash(startArgsOf(body))};
+ if(ids?.keyHash){const joined=await filmRejoin(env,ids,{size:sized.size,envelope});if(joined)return joined;}
+ // no model capacity left: the ordinary idle outcome, no lease and no run
+ if(capacityExhausted(body.capacity))return json({status:'blocked',reason:'quota',code:'quota',runId:null,protocol:BATCH_PROTOCOL,filmsSelected:0,films:[],...scheduledRunFields()});
+ const runId=crypto.randomUUID(),runtime=await filmRuntime(env),{runner,repository,context,profile}=runtime;
+ const pin={hash:profile.profileHash,version:profile.version};
+ const invocation={task:body.taskId??'manual',argumentHash:await contentHash(startArgsOf(body)),parts:{index:1,total:1},readiness:'ready'};
+ const args={runId,size:sized.size,context,profile:pin,trigger,invocation};
+ if(dryRun){
+  const out=await runner.start({...args,dryRun:true});
+  if(!out.ok)return filmRefusalAnswer(out);
+  return json({status:'dry_run',dryRun:true,protocol:BATCH_PROTOCOL,filmsSelected:out.manifest.films.length,films:out.manifest.selectedIds.map(filmId=>({filmId:filmWireId(filmId)})),skipped:out.manifest.skipped.length,ending:out.manifest.ending});
+ }
+ const lease=await runnerLease(env,runId,'acquire',ids.keyHash?ids:null);
+ if(lease.status!=='owned')return (ids.keyHash&&await filmRejoin(env,ids,{size:sized.size,envelope}))||json(leaseRefusalAnswer(lease),409);
+ let started=false;
+ try{
+  // a correlated acquire is a short claim: it becomes the run's lease (same epoch) before anything is written
+  if(ids.keyHash){const converted=await claimConverted(env,{runId,epoch:lease.epoch});if(converted.status!=='owned')return json(leaseRefusalAnswer(converted),409);lease.expiresAt=Date.now()+RUNNER_LEASE_TTL;}
+  const aux=await auxAuthority(env);
+  await FilmPredictionRuntime.ensureProfileRecord(repository,profile,{journalActive:aux.journalActive===true});
+  const gated=await filmGated(env,{runId,epoch:lease.epoch,requestId:runId},async held=>{
+   const out=await runner.start({...args,lease:held});
+   if(!out.ok)return filmRefusalAnswer(out,{runId});
+   if(out.status!=='started')return json({status:'idle',reason:out.reason,runId,protocol:BATCH_PROTOCOL,filmsSelected:0,films:[],...scheduledRunFields()});
+   started=true;
+   return filmStartAnswer(runtime,out.manifest,{lease,size:sized.size,envelope});
+  });
+  return gated;
+ }finally{if(!started)await runnerLease(env,runId,'release');}
+}
+async function filmManifestPart(env,runId,{part='envelope',filmId,taskId}={}){
+ const found=await filmManifest(env,runId,taskId);
+ if(found.refused)return {status:found.refused.status,body:await found.refused.json()};
+ const {manifest}=found,live=await loadJSON(env,RUNNER_LEASE_KEY);
+ if(live?.runId!==runId||!(Number(live.expiresAt)>Date.now()))return {status:409,body:{error:'The run no longer holds the lease',code:'lease_lost',runId}};
+ if(part==='hold'){const stage=await PredictionAux.readStage(auxDb(env));return {status:200,body:{kind:'hold',runId,filmIds:stage.items.filter(item=>manifest.selectedIds.includes(item.filmId)).map(item=>filmWireId(item.filmId))}};}
+ if(part==='item')return {status:409,body:{error:'Held items of this run are committed with useHeld',code:'item_not_served',runId}};
+ const runtime=await filmRuntime(env),out=await (await filmModelView(runtime))(manifest,part,filmId===undefined?undefined:filmCanonicalId(filmId));
+ if(!out.ok)return {status:409,body:{error:out.refusal,code:out.refusal,runId}};
+ if(part==='envelope')out.part.parts=out.part.parts.map(entry=>entry.filmId?{...entry,filmId:filmWireId(entry.filmId)}:entry);
+ return {status:200,body:out.part};
+}
+const filmSubmitted=(item,manifest)=>{
+ if(!isObject(item))return item;
+ const filmId=filmCanonicalId(item.filmId),entry=manifest.films.find(film=>film.filmId===filmId);
+ return {...item,filmId,inputDigest:entry?.inputDigest};
+};
+const filmResults=results=>(Array.isArray(results)?results:Object.entries(results||{}).map(([filmId,value])=>({filmId,...value}))).map(({inputDigest,itemDigest,...value})=>({...value,filmId:value.filmId===null?null:filmWireId(value.filmId)}));
+// The dry run of a submit: reads only. No lease, gate, run or storage write; each item is checked by the same validators against the stored manifest of the run, and `liveInput` says whether the Film's input is still the manifest's.
+async function filmSubmitDryRun(env,body){
+ if(body.taskId!==undefined&&!isTaskId(body.taskId))return json({error:'Invalid taskId',code:'invalid_task_id'},400);
+ const manifest=await PredictionAux.readManifest(auxDb(env),body.runId);
+ if(!manifest||manifest.keyScheme!=='film_id')return json({error:'Unknown run',code:'unknown_run'},404);
+ if(body.taskId!==undefined&&manifest.invocation?.task!==body.taskId)return taskOwnerRefusal('task00',undefined,body.runId);
+ if(body.manifestHash!==undefined&&body.manifestHash!==manifest.manifestHash)return json({error:'Manifest changed',code:'manifest_conflict'},409);
+ const registry=(await fingerprintRegistryDigests()).registry;
+ if(body.contract&&(body.contract.fingerprintSchemaVersion!==FINGERPRINT_SCHEMA_VERSION||(body.contract.fingerprintPromptVersion??1)!==FINGERPRINT_PROMPT_VERSION||body.contract.predictionPromptVersion!==PREDICTION_PROMPT_VERSION||body.contract.registryDigest!==registry))return contractChangedResponse();
+ const items=(Array.isArray(body.items)?body.items:[]).map(item=>filmSubmitted(item,manifest));
+ const {runner}=await filmRuntime(env),run=await runner.readRun(body.runId),live=await FilmPredictionRuntime.liveInputDigests(auxDb(env),items.map(item=>item.filmId).filter(id=>manifest.selectedIds.includes(id)));
+ const results=items.map(item=>{
+  const entry=manifest.films.find(film=>film.filmId===item.filmId),sent=item.assessment!==undefined;
+  const done=(status,extra={})=>({filmId:filmWireId(item.filmId),status,...extra,assessment:!sent?'not_sent':status==='would_write'?'would_write':'not_applicable',dryRun:true});
+  if(!entry)return done('not_in_manifest',{liveInput:'not_eligible'});
+  if(run?.results?.[entry.filmId])return done('already_current',{liveInput:'not_eligible'});
+  const liveInput=live.get(entry.filmId)===entry.inputDigest?'same':'changed',invalid=(stage,reportedBy,issues,claimed)=>done('validation_failure',{error:'parse_error',validation:{stage,reportedBy,issues,...(claimed?{claimed}:{})},liveInput});
+  if(item.failure)return invalid('caller_reported','caller',[],callerFailureClaim(item.failure));
+  if(entry.fingerprintMode!=='reuse'){
+   if(!item.fingerprint)return invalid('fingerprint_missing','worker',[{path:'fingerprint',code:'required'}]);
+   const found=fingerprintIssues(deriveFingerprintSource(item.fingerprint,entry.modelMetadata),entry.modelMetadata);if(found.length)return invalid('fingerprint_schema','worker',found);
+  }
+  const prediction=predictionIssues(item.prediction);if(prediction.length)return invalid('prediction_schema','worker',prediction);
+  const assessment=assessmentIssues(item.assessment,entry.modelMetadata);if(assessment.length)return invalid('assessment_schema','worker',assessment);
+  return done('would_write',{liveInput});
+ });
+ return json({status:'dry_run',dryRun:true,runId:body.runId,manifestHash:manifest.manifestHash,profile:{version:manifest.profile.version,hash:manifest.profile.hash},results,...scheduledRunFields()});
+}
+async function filmBatchWrite(env,body,requestId,kind){
+ if(!isObject(body)||!isText(body.runId,100)||!Number.isInteger(body.epoch)||body.epoch<1)return json({error:'Invalid runId or epoch'},400);
+ if(kind==='submit'&&body.dryRun===true)return filmSubmitDryRun(env,body);
+ const found=await filmManifest(env,body.runId,body.taskId);if(found.refused)return found.refused;
+ const {manifest}=found,{runner}=await filmRuntime(env);
+ return filmGated(env,{runId:body.runId,epoch:body.epoch,requestId},async lease=>{
+  const items=(Array.isArray(body.items)?body.items:[]).map(item=>filmSubmitted(item,manifest));
+  const out=kind==='hold'?await runner.hold({runId:body.runId,lease,items}):await runner.submit({runId:body.runId,lease,...(body.useHeld===true?{useHeld:true}:{items})});
+  if(!out.ok&&!out.results)return filmRefusalAnswer(out,{runId:body.runId,epoch:body.epoch});
+  const run=await runner.readRun(body.runId),pending=manifest.selectedIds.filter(id=>!run?.results?.[id]&&!run?.failures?.[id]);
+  return json({status:out.ok?'running':'blocked',...(out.ok?{}:{reason:out.refusal,code:out.refusal}),runId:body.runId,epoch:body.epoch,results:filmResults(out.results),pendingFilmIds:pending.map(filmWireId),mustComplete:false},out.ok?200:409);
+ });
+}
+async function filmHeartbeat(env,body){
+ const found=await filmManifest(env,body?.runId,body?.taskId);if(found.refused)return found.refused;
+ const {runner}=await filmRuntime(env),run=await runner.readRun(body.runId);
+ if(!run||run.status!=='running')return json({error:'Unknown or completed run'},409);
+ const lease=await runnerLease(env,run.runId);
+ if(lease.status!=='owned')return json(leaseRefusalAnswer(lease),409);
+ if(lease.epoch!==run.epoch)return json({status:'lease_lost',runId:run.runId},409);
+ return json({status:'running',runId:run.runId,protocol:BATCH_PROTOCOL,epoch:lease.epoch,expiresAt:lease.expiresAt});
+}
+async function filmComplete(env,body,requestId){
+ const found=await filmManifest(env,body?.runId,body?.taskId);if(found.refused)return found.refused;
+ const {runner}=await filmRuntime(env),run=await runner.readRun(body.runId);
+ if(!run)return json({error:'Unknown run'},404);
+ const reason=typeof body.reason==='string'&&!NORMAL_COMPLETE.includes(body.reason)?systemicReason(body.reason):null;
+ const counts=state=>{const values=Object.values(state.results||{});return {created:values.filter(v=>v.kind==='created').length,recalculated:values.filter(v=>v.kind==='recalculated').length,failed:Object.keys(state.failures||{}).length,pending:(state.selectedIds||[]).filter(id=>!state.results?.[id]&&!state.failures?.[id]).length};};
+ const finish=async lease=>{
+  const out=await runner.complete({runId:run.runId,lease,reason});
+  if(!out.ok)return filmRefusalAnswer(out,{runId:run.runId});
+  const aux=await auxAuthority(env);
+  await auxFlushRow(env,aux,await PredictionAux.readOutboxRow(auxDb(env),PredictionAux.outboxKey('stop',run.runId)));
+  return json({runId:run.runId,status:out.status,...(out.stopReason?{stopReason:out.stopReason}:{}),counts:counts(await runner.readRun(run.runId))});
+ };
+ if(run.status!=='running')return finish({runId:run.runId,epoch:run.epoch,token:'terminal'});
+ const answer=await filmGated(env,{runId:run.runId,epoch:run.epoch,requestId},finish);
+ if(answer.status===200)await runnerLease(env,run.runId,'release');
+ return answer;
+}
 async function timedBatchStep(env,step,body,requestId,work){
  let timer=null,timed=env;
  try{timer=createStepTimer();timed=stepTimedEnv(env,timer);if(timer&&typeof timer.identify==='function')timer.identify({requestId});}catch{timer=null;timed=env;}
@@ -4524,10 +4736,12 @@ async function drainBatchStage(env,run,gate,profile,held=null){
   ctx.guarded[COMMIT_EXTRA_KEY]={runId:run.runId,statements:[...PredictionAux.guardsFor(a,{runId:run.runId,epoch:gate.epoch,token:gate.token},{fence:'run'}),...plan.statements],journal:[{family:'source_revision',kind:'added',evidence:{runId:run.runId,revision:plan.revision,ref:'d1:prediction_run_source_revision/'+run.runId+'/'+plan.revision,contentSha256:plan.hash}}]};
   try{await saveRun();}finally{delete ctx.guarded[COMMIT_EXTRA_KEY];}
  };
+ const liveIds=rows.filter(row=>!stageOriginStale(row,profile,registry)).map(row=>row.filmId);
+ const liveStates=new Map(await withFilmStates(env,read=>Promise.all(liveIds.map(async id=>[id,await read.state(id)]))));
  for(const row of rows){
   const id=row.filmId,stale=stageOriginStale(row,profile,registry);
   if(stale){dropped.push({filmId:id,reason:stale});remove.add(id);continue;}
-  const films=await readFilmsById(env,report,[id],undefined,watchlist),film=films.get(id),state=await readFilmState(env,id);
+  const films=await readFilmsById(env,report,[id],undefined,watchlist),film=films.get(id),state=liveStates.get(id);
   const plan=film&&freshness.fingerprintUsable(state.fingerprint,film.genres,id)?'prediction_only':'fingerprint_and_prediction';
   const liveHash=film?await stagedFilmInputHash(id,plan,modelMetadata(film),plan==='prediction_only'?state.fingerprint:null):null;
   if(!row.origin?.filmInputHash||!liveHash||row.origin.filmInputHash!==liveHash){dropped.push({filmId:id,reason:'stale_input'});remove.add(id);continue;}
@@ -4609,10 +4823,9 @@ async function batchHold(env,body){
  const source=await loadJSON(env,ENRICHMENT_KEY+'sources/'+run.runId+'.json')||{};
  const freshness=await predictionFreshness(env,await loadJSON(env,profileKey));
  const originBase={runId:run.runId,tasteProfileHash:run.tasteProfileHash,fingerprintSchemaVersion:run.fingerprintSchemaVersion,fingerprintPromptVersion:run.fingerprintPromptVersion??1,predictionPromptVersion:run.predictionPromptVersion,registryDigest:run.fingerprintRegistryDigest??registry};
- const incoming=[];
- for(const item of body.items){
-  const stored=heldItemBody(item);
-  const state=await readFilmState(env,item.filmId);
+ const incoming=[],states=await withFilmStates(env,read=>Promise.all(body.items.map(item=>read.state(item.filmId))));
+ for(const [index,item] of body.items.entries()){
+  const stored=heldItemBody(item),state=states[index];
   const metadata=source[item.filmId]||{};
   const plan=freshness.fingerprintUsable(state.fingerprint,metadata.genres,String(item.filmId))?'prediction_only':'fingerprint_and_prediction';
   const origin={...originBase,filmInputHash:await stagedFilmInputHash(item.filmId,plan,metadata,plan==='prediction_only'?state.fingerprint:null)};
@@ -4681,7 +4894,11 @@ async function auxManifestPart(env,aux,run,runId,part,filmId,preparing){
 // A part readback writes nothing, so it runs as a timed step with the per-request authority marker scope (the markers are read once for the request, not once per key) and its own `prediction_step_timing` line.
 // A refusal of the auxiliary D1 authority (closed, unavailable, a moved generation) is a typed answer, never a pending wait and never the raw error text: the durable store, not the run, is the cause.
 async function ownedBatchManifest(env,runId,opts={}){
- try{return await timedBatchStep(env,'batch_manifest',{runId},null,timed=>ownedBatchManifestRead(timed,runId,opts));}
+ try{return await timedBatchStep(env,'batch_manifest',{runId},null,async timed=>{
+  const serving=await filmServing(timed);
+  if(!serving)return ownedBatchManifestRead(timed,runId,opts);
+  return serving.refused?{status:503,body:await serving.refused.json()}:filmManifestPart(timed,runId,opts);
+ });}
  catch(error){
   const code=typeof error?.code==='string'?error.code:'';
   if(!code.startsWith('prediction_aux_'))throw error;
@@ -4752,7 +4969,7 @@ async function enrichmentComplete(env,body,requestId){
  const profile=await loadJSON(env,profileKey);if(profile?.profileHash!==run.tasteProfileHash&&fenceDrift)return json({error:'Profile changed; start a new run'},409);
  if(fenceDrift&&await runContractChanged(run))return contractChangedResponse();
  if(run.mode==='queued'&&(!body.reason||['queue_empty','eligible_queue_empty','parse_error'].includes(body.reason))&&!run.systemicStopReason){let queue;try{queue=await atStage('queue_refresh',async()=>currentPredictionQueue(env,await loadJSON(env,'programme.json'),profile,'completion_check'));}catch(error){const held=catalogHeldQueueError(error);if(held)return ownedCatalogHeld('complete',held,requestId,run.runId);throw error;}if(queueReadyIds(queue).some(id=>!run.failures[id]))return json({error:'Queue not empty; continue next',runId:run.runId,hotRemaining:queue.priorityCount,coldRemaining:queue.coldRemaining},409);}
- const states=await Promise.all(run.selectedIds.map(id=>readFilmState(env,id)));let created=0,recalculated=0,pending=0;
+ const states=await withFilmStates(env,read=>Promise.all(run.selectedIds.map(id=>read.state(id))));let created=0,recalculated=0,pending=0;
  const freshness=await predictionFreshness(env,profile),source=freshness.needsGenres||isBatchV2Run(run)?await loadJSON(env,ENRICHMENT_KEY+'sources/'+run.runId+'.json')||{}:{};
  for(let i=0;i<states.length;i++){const s=states[i],p=s.predictions?.current,id=run.selectedIds[i];if(p?.generatedAt&&p.generatedAt!==run.baseline[id]&&p.tasteProfileHash===run.tasteProfileHash&&p.predictionPromptVersion===run.predictionPromptVersion){run.baseline[id]?recalculated++:created++;if(!['created','recalculated'].includes(run.results?.[id]))run.results[id]=run.baseline[id]?'recalculated':'created';}else if(!run.failures[id]&&!freshness.state(p,s.fingerprint,source[id]?.genres,id)&&!SETTLED_STATUSES.includes(run.results?.[id]))pending++;}
  created=Object.values(run.results).filter(x=>x==='created').length;recalculated=Object.values(run.results).filter(x=>x==='recalculated').length;const failed=Object.keys(run.failures).length;run.counts={created,recalculated,failed,pending};run.reason=['queue_empty','eligible_queue_empty','parse_error','manifest_spent'].includes(body.reason)?null:safePredictionReason(body.reason||run.interruption);run.reason=run.systemicStopReason||run.reason;run.stopReason=run.reason||(failed?'eligible_queue_empty':pending?'external_termination':'queue_empty');run.status=pending||run.reason?'partial':'complete';run.completedAt=new Date().toISOString();
@@ -5002,7 +5219,7 @@ const predictionBenchmarkKey=id=>ENRICHMENT_KEY+'benchmarks/'+encodeURIComponent
 async function predictionBenchmarkStart(env){
  const [profile,index,report,catalog]=await Promise.all([loadJSON(env,profileKey),loadJSON(env,ENRICHMENT_KEY+'view-index.json'),loadJSON(env,'programme.json'),loadJSON(env,'epg/discovered-films.json')]);if(!profile)return json({error:'No profile'},409);
  const films=new Map(allEnrichmentFilms(report||{films:[]},catalog).map(f=>[String(f.id),f])),candidates=Object.entries(index||{}).filter(([,item])=>indexedPredictionCurrent(item,profile)).sort(([a],[b])=>a.localeCompare(b,'en')).slice(0,80),sample=[],references={};
- for(const [id] of candidates){const state=await readFilmState(env,id);if(!fingerprintCurrent(state.fingerprint)||!predictionCurrent(state.predictions?.current,profile,state.fingerprint))continue;sample.push({filmId:id,fingerprint:state.fingerprint,...(films.has(id)?{metadata:modelMetadata(films.get(id))}:{})});references[id]=state.predictions.current;if(sample.length===20)break;}
+ await withFilmStates(env,async read=>{for(const [id] of candidates){const state=await read.state(id);if(!fingerprintCurrent(state.fingerprint)||!predictionCurrent(state.predictions?.current,profile,state.fingerprint))continue;sample.push({filmId:id,fingerprint:state.fingerprint,...(films.has(id)?{metadata:modelMetadata(films.get(id))}:{})});references[id]=state.predictions.current;if(sample.length===20)break;}});
  if(sample.length<20)return json({error:'Need 20 existing current fingerprints/predictions for the isolated benchmark'},409);
  const benchmark={benchmarkId:crypto.randomUUID(),createdAt:new Date().toISOString(),profileVersion:profile.version,profileHash:profile.profileHash,profile:profile.profile,fingerprintSchemaVersion:FINGERPRINT_SCHEMA_VERSION,predictionPromptVersion:PREDICTION_PROMPT_VERSION,sample,references,trials:[],productionBatchingEnabled:false};await saveJSON(env,predictionBenchmarkKey(benchmark.benchmarkId),benchmark);
  return json({benchmarkId:benchmark.benchmarkId,profile:benchmark.profile,profileVersion:benchmark.profileVersion,profileHash:benchmark.profileHash,items:sample,sizes:[4,8,12,20],rules:['Shadow benchmark only: never send trial outputs to a prediction submit.','For each size, use the identical full taste profile/scoring instructions and first size saved fingerprints. Return a JSON array of {filmId,prediction}; no regeneration of fingerprints.','Record real model input/output tokens and elapsedMs if available. Missing telemetry remains null, never estimated as measured usage.','Existing predictions are held out as comparability references, not real outcome truth. Qualitative matchSignals/mainRisk review is required.']});
@@ -5380,11 +5597,11 @@ if(['POST','PUT'].includes(request.method)){try{body=await request.json();}catch
  if(path==='/api/enrichment/benchmark/start'&&request.method==='POST')return predictionWriter(env,()=>predictionBenchmarkStart(env));
  if(path==='/api/enrichment/benchmark/trial'&&request.method==='POST')return predictionWriter(env,()=>predictionBenchmarkTrial(env,body));
  if(path==='/api/enrichment/runner'&&request.method==='GET')return json(predictionRunnerContract());
- if(path==='/api/enrichment/heartbeat'&&request.method==='POST')return timedBatchStep(env,'batch_heartbeat',body,requestId,timed=>taskOwnerGate(timed,body,()=>observedPrediction(timed,body,()=>predictionWriter(timed,()=>runnerHeartbeat(timed,body)),'heartbeat',requestId)));
+ if(path==='/api/enrichment/heartbeat'&&request.method==='POST')return timedBatchStep(env,'batch_heartbeat',body,requestId,timed=>filmRoutedStep(timed,()=>taskOwnerGate(timed,body,()=>observedPrediction(timed,body,()=>predictionWriter(timed,()=>runnerHeartbeat(timed,body)),'heartbeat',requestId)),()=>filmHeartbeat(timed,body)));
  // batchSubmit takes the gate, then the step recorder and the writer lease, for a real call; a dry run takes none of them and writes nothing at all.
- if(path==='/api/enrichment/batch/submit'&&request.method==='POST')return timedBatchStep(env,'batch_submit',body,requestId,async timed=>(body?.dryRun===true?null:await auxRouteGate(timed))||batchSubmit(timed,body,requestId));
- if(path==='/api/enrichment/batch/hold'&&request.method==='POST')return timedBatchStep(env,'batch_hold',body,requestId,async timed=>(await auxRouteGate(timed))||batchHold(timed,body));
- if(path==='/api/enrichment/batch/start'&&request.method==='POST')return timedBatchStep(env,'batch_start',body,requestId,async timed=>(body?.dryRun===true?null:await auxRouteGate(timed))||batchStartRoute(timed,body,requestId));
+ if(path==='/api/enrichment/batch/submit'&&request.method==='POST')return timedBatchStep(env,'batch_submit',body,requestId,async timed=>(body?.dryRun===true?null:await auxRouteGate(timed))||filmRoutedStep(timed,()=>batchSubmit(timed,body,requestId),()=>filmBatchWrite(timed,body,requestId,'submit')));
+ if(path==='/api/enrichment/batch/hold'&&request.method==='POST')return timedBatchStep(env,'batch_hold',body,requestId,async timed=>(await auxRouteGate(timed))||filmRoutedStep(timed,()=>batchHold(timed,body),()=>filmBatchWrite(timed,body,requestId,'hold')));
+ if(path==='/api/enrichment/batch/start'&&request.method==='POST')return timedBatchStep(env,'batch_start',body,requestId,async timed=>(body?.dryRun===true?null:await auxRouteGate(timed))||filmRoutedStep(timed,()=>batchStartRoute(timed,body,requestId),()=>filmBatchStart(timed,body)));
  if(path==='/api/enrichment/runs'&&request.method==='GET'){const text=url.searchParams.get('limit')||'10';if(!/^\d+$/.test(text)||Number(text)<1||Number(text)>100)return json({error:'Invalid limit (1–100)'},400);return json(await diagnosticHistory(env,Number(text)));}
  if(path==='/api/enrichment/queue/reconcile'&&request.method==='POST'){const report=await loadJSON(env,'programme.json');let queue;try{queue=await refreshPredictionQueue(env,report,'manual_reconcile');}catch(e){if(e?.name==='PredictionQueueConflictError')return json({error:'Prediction queue changed during write; read it again',code:e.code},409);throw e;}return queue?json(await queueStatus(env)):json({error:'Programme or taste profile unavailable'},409);}
  if(path==='/api/enrichment/queue/status'&&request.method==='GET')return json(await queueStatus(env)||{status:'not_initialized',pendingCount:null,...scheduledRunFields()});
@@ -5394,7 +5611,7 @@ if(['POST','PUT'].includes(request.method)){try{body=await request.json();}catch
   try{return json(await footerStatus(env,part));}
   catch(error){const refused=canonicalCatalogReadRefusal(error);if(refused)return refused;throw error;}
  }
- if(path==='/api/enrichment/complete'&&request.method==='POST')return timedBatchStep(env,'batch_complete',body,requestId,async timed=>(await auxRouteGate(timed))||taskOwnerGate(timed,body,()=>observedPrediction(timed,body,()=>predictionWriter(timed,owned=>enrichmentComplete(owned,body,requestId)),'complete',requestId)));
+ if(path==='/api/enrichment/complete'&&request.method==='POST')return timedBatchStep(env,'batch_complete',body,requestId,async timed=>(await auxRouteGate(timed))||filmRoutedStep(timed,()=>taskOwnerGate(timed,body,()=>observedPrediction(timed,body,()=>predictionWriter(timed,owned=>enrichmentComplete(owned,body,requestId)),'complete',requestId)),()=>filmComplete(timed,body,requestId)));
  if(path==='/api/enrichment/status'&&request.method==='GET')return json(await enrichmentStatus(env));
  if(path==='/api/enrichment/moods/diagnostics'&&request.method==='GET')return json(await moodDiagnosticsRead(env));
  if(path==='/api/enrichment/schema'&&request.method==='GET')return json(enrichmentSchemaDocument());

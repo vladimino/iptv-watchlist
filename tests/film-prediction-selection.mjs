@@ -120,7 +120,7 @@ const HOUR=P0.HOUR,DAY=P0.DAY;
 {
  const walk=d=>fs.readdirSync(d,{withFileTypes:true}).flatMap(e=>e.isDirectory()?walk(path.join(d,e.name)):/\.(js|mjs)$/.test(e.name)?[path.join(d,e.name)]:[]);
  const importers=[...walk('src'),...walk('scripts')].filter(f=>f!==path.join('src','film-prediction-selection.js')&&f!==path.join('src','film-prediction-computed-diagnostics.js')&&fs.readFileSync(f,'utf8').includes('film-prediction-selection'));
- assert.deepEqual(importers.filter(f=>!/test-classification/.test(f)&&f!==path.join('scripts','bundle-scope.mjs')&&!OFFLINE_TOOLS.includes(f)),[],'no runtime caller outside the P17e bundle scope (offline tools are checked outside every Worker entry closure)');
+ assert.deepEqual(importers.filter(f=>!/test-classification/.test(f)&&f!==path.join('scripts','bundle-scope.mjs')&&f!==path.join('src','film-prediction-runtime.js')&&!OFFLINE_TOOLS.includes(f)),[],'no runtime caller outside the P17e bundle scope (offline tools are checked outside every Worker entry closure)');
  await assertBundleReachability('src/film-prediction-selection.js',{allowed:['src/film-prediction-computed-diagnostics.js']});
  const text=fs.readFileSync('src/film-prediction-selection.js','utf8');
  assert.equal(/\b(INSERT|UPDATE|DELETE|REPLACE)\s+(INTO|\w+\s+SET|FROM)\b/i.test(text.replace(/\/\/.*$/gm,'')),false,'no write statement');
