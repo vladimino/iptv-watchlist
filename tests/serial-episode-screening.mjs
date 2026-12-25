@@ -43,9 +43,9 @@ assert.equal(run("serialDashStem('Дельта 2-07')"),'дельта');
 assert.equal(run("serialDashStem('2-07')"),null);
 assert.equal(run("serialDashStem('Дельта-2-07')"),null);
 
-// The cheap pass is unchanged: neither the title rule nor a stored decision depends on the new forms.
+// The title rule of the scan is unchanged by these forms. A part number is excluded later, at film search (ADR 0301).
 assert.equal(run("nonFilmEPGReason('Альфа. 9-я серия')"),null);
-assert.equal(run("screenedNonfilmReason({title:'Альфа. 9-я серия'},null)"),null);
+assert.equal(run("screenedNonfilmReason({title:'Альфа. 9-я серия'},null)"),'series_part');
 assert.equal(run("screenedNonfilmReason({title:'Бета 2|5 Название'},null)"),null);
 assert.equal(run("screenedNonfilmReason({title:'Гамма (2026) мини–сериал'},null)"),null);
 

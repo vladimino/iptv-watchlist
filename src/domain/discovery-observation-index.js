@@ -145,6 +145,7 @@ export function observationDecisionView(decision) {
   view.rejectedTmdbIds = rejectedView(decision.rejectedTmdbIds);
   const fence = revokedAssignView(decision.revokedOwnerAssign);
   if (fence) view.revokedOwnerAssign = fence;
+  if (indexObject(decision.ownerIsFilm)) view.ownerIsFilm = {at: indexText(decision.ownerIsFilm.at, 40)};
   const marker = indexObject(decision.reconsidered) ? decision.reconsidered : null;
   view.reconsidered = marker ? {at: indexText(marker.at, 40), idempotencyKey: indexText(marker.idempotencyKey, 80), previousTerminalReason: indexText(marker.previousTerminalReason, 80)} : null;
   return view;

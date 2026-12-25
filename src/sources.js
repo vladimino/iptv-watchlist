@@ -85,10 +85,29 @@ function xmltvCategories(programmeXml){
  }
  return [...new Set(out)].slice(0,8);
 }
-// A reliably matched watchlist/catalog identity or a verified decision outranks title screening.
+// ADR 0301 (owner decision 2026-12-25): series and show titles are not films. This rule runs only at the film-search stage
+// (`screenedNonfilmReason`), never in `scanEPG`, so the observation stays in the ledger with a stored reason and the owner can
+// restore it. The only exception is a film aired in at most two parts whose title or observation carries a year.
+const SERIES_SEASON=/(?<![\p{L}\p{N}])\d{1,2}\s*(?:-\s*)?(?:(?:й|ый|ий|ой)\s+)?сезон(?![\p{L}])/iu;
+const SERIES_PART=/(?<![\p{L}\p{N}])(?:(\d{1,4})(?:\s*[-‑]?\s*(?:я|ая))?\s*(?:[-–—]|и)\s*)?(\d{1,4})(?:\s*[-‑]?\s*(?:я|ая))?[\s\-‑]*(?:сери(?:я|и|й)|сері(?:я|ї)|с\.)(?![\p{L}])/iu;
+const SERIES_HASH=/#\s*(\d+)/u;
+// Maintained list of show titles that carry no structural marker. Extend it only on an owner decision.
+const SHOW_TITLES=[/(?<![\p{L}])уральские\s+пельмени(?![\p{L}])/iu,/^[«"\s]*кстати\s*#/iu,/^[«"\s]*я\s+себя\s+знаю\s*(?:!|$)/iu];
+function seriesNonfilmReason(candidate){
+ const value=String(candidate?.title||'');
+ if(SHOW_TITLES.some(pattern=>pattern.test(value)))return 'show_list';
+ if(SERIES_SEASON.test(value))return 'season_label';
+ const part=SERIES_PART.exec(value),hash=SERIES_HASH.exec(value);
+ if(!part&&!hash)return null;
+ const top=Math.max(Number(part?.[1]||0),Number(part?.[2]||0),Number(hash?.[1]||0));
+ const year=!!candidate?.year||[value,...(candidate?.rawTitles||[])].some(title=>/(?<![\p{N}])(?:19|20)\d{2}(?![\p{N}])/u.test(String(title)));
+ if(year&&top<=2)return null;
+ return part?'series_part':'hash_number';
+}
+// A reliably matched watchlist/catalog identity, a verified decision or the owner's «Это фильм» outranks title screening.
 function screenedNonfilmReason(candidate,decision){
- if(decision?.status==='verified'||candidate?.confirmedTmdbId)return null;
- return nonFilmEPGReason(candidate?.title);
+ if(decision?.status==='verified'||candidate?.confirmedTmdbId||decision?.ownerIsFilm)return null;
+ return nonFilmEPGReason(candidate?.title)||seriesNonfilmReason(candidate);
 }
 // Serial-episode screen of the EPG scan only (not of the discovery cheap pass, so no stored decision depends on it). It adds four forms that carry
 // a structure a feature title does not, each with the guard that the audit measured; it never reads the description or a duration to PERMIT a
@@ -354,6 +373,7 @@ function canonicalizeDiscoveryLedger(source,decisions){
  for(const item of items){const keys=groups.get(item.key),states=keys.map(key=>decisions?.[key]).filter(Boolean),verified=states.filter(s=>s.status==='verified'),ids=new Set(verified.map(s=>s.tmdbId));
   if(ids.size>1)throw new Error('Conflicting verified TMDB identities for '+item.key);
   if(verified.length){next[item.key]=verified[0];carriedVerified++;continue;}
+  const restored=states.find(s=>s.ownerIsFilm);if(restored){next[item.key]=restored;retried++;continue;}
   const reason=screenedNonfilmReason(item);if(reason){next[item.key]={status:'excluded_nonfilm',reason,checkedAt:states[0]?.checkedAt||new Date().toISOString()};continue;}
   if(states.length)retried++;
  }

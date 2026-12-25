@@ -1077,8 +1077,50 @@ async function dvExecuteApply(env,body){
   return drRefused('record_changed',409);
  }finally{await releaseDiscoveryLease(env,lease);}
 }
+// ADR 0301: the owner's «Это фильм» for one observation the non-film rules screen.
+//   GET  /api/admin/discovery-recovery/is-film?key=   the observation, its stored reason and the decision hash
+//   POST /api/admin/discovery-recovery/is-film        {key, expectedDecisionHash, isFilm}
+// One compare-and-swap on the stored decision under the Discovery lease, with its history row. No TMDB, no chunk, no dispatch.
+async function ifRead(env,key){
+ const stored=await DiscoveryAuthority.readActiveDecision(env,key);
+ if(!stored)return null;
+ const {observation,decision,decisionHash}=stored;
+ return {stored,body:{key,title:observation.title??null,status:decision?.status??null,storedReason:decision?.status==='excluded_nonfilm'?decision.reason??null:null,ruleReason:screenedNonfilmReason(observation,{...decision,ownerIsFilm:null}),ownerIsFilm:decision?.ownerIsFilm??null,decisionHash}};
+}
+async function adminIsFilmRoute(request,env,url){
+ if(request.method!=='GET'&&request.method!=='POST')return adminError('method_not_allowed',405);
+ const posting=request.method==='POST';
+ if(posting){
+  const assertion=request.headers.get('Cf-Access-Jwt-Assertion'),type=(request.headers.get('Content-Type')||'').split(';')[0].trim().toLowerCase();
+  if(!(typeof assertion==='string'&&assertion.length>0&&assertion.length<=8192&&request.headers.get('Origin')===url.origin&&request.headers.get('X-IPTV-Admin-Action')==='discovery_is_film'&&type==='application/json'))return drRefused('access_denied',403);
+ }
+ const body=posting?await drBody(request):null;
+ if(posting&&!body)return drRefused('invalid_request',400);
+ const key=drKey(posting?body.key:url.searchParams.get('key'));
+ if(!key||posting&&(typeof body.isFilm!=='boolean'||!(body.expectedDecisionHash===null||typeof body.expectedDecisionHash==='string')))return drRefused('invalid_request',400);
+ if(typeof DiscoveryAuthority==='undefined'||!(await DiscoveryAuthority.readAuthority(env)).ready)return drRefused('not_authoritative',409);
+ if(!posting){const read=await ifRead(env,key);return read?json(read.body):adminError('not_found',404);}
+ const lease=await acquireDiscoveryLease(env);
+ if(!lease)return drRefused('lease_held',409);
+ try{
+  const read=await ifRead(env,key);
+  if(!read)return adminError('not_found',404);
+  const previous=read.stored.decision;
+  if(!!previous?.ownerIsFilm===body.isFilm)return json({...read.body,changed:false});
+  if(read.stored.decisionHash!==body.expectedDecisionHash)return drRefused('record_changed',409);
+  if(previous?.status==='verified')return drRefused('not_eligible',409,{reason:'already_resolved'});
+  const at=new Date().toISOString(),carried=ownerMarkerCarry(previous);
+  delete carried.ownerIsFilm;
+  // A fresh, immediately actionable decision either way: the next chunk searches it, or screens it again after an undo.
+  const next={status:'needs_verification',attempts:0,checkedAt:at,...carried,...(body.isFilm?{ownerIsFilm:{at}}:{})};
+  const wrote=await DiscoveryAuthority.writeDecisionDelta(env,{[key]:{previous,next}},{lease,writer:'owner_is_film'});
+  if(!wrote.written.includes(key))return drRefused('record_changed',409);
+  return json({...(await ifRead(env,key)).body,changed:true});
+ }finally{await releaseDiscoveryLease(env,lease);}
+}
 async function adminDiscoveryReconsiderRoute(request,env,url){
  const action=url.pathname.slice('/api/admin/discovery-recovery/'.length);
+ if(action==='is-film'){try{return await adminIsFilmRoute(request,env,url);}catch{return drRefused('storage_unavailable',503);}}
  if(action==='receipt')return request.method==='GET'?await drReceipt(env,url):adminError('method_not_allowed',405);
  if(action==='identity-receipt')return request.method==='GET'?await diReceipt(env,url):adminError('method_not_allowed',405);
  if(action==='identity-confirm'||action==='identity-correct'){
