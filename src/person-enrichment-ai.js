@@ -90,7 +90,8 @@ function checkName(entry){
  if(value.length>120)return {ok:false,reason:'too_long'};
  if(!hasCyrillic(value))return {ok:false,reason:'not_cyrillic'};
  if(/[A-Za-z\u0E00-\u0E7F\u3040-\u30FF\u3400-\u9FFF\uAC00-\uD7AF0-9<>{}\[\]"]/.test(value))return {ok:false,reason:'mixed_script'};
- if(!/^[\u0400-\u04FF][\u0400-\u04FF .'’\-]*$/.test(value))return {ok:false,reason:'bad_characters'};
+ // Guillemets hold a nickname («Радио Мэн»): allowed only as closed, non-empty pairs after the first letter.
+ if(!/^[\u0400-\u04FF](?:[\u0400-\u04FF .'’\-]|«[\u0400-\u04FF][\u0400-\u04FF .'’\-]*»)*$/.test(value))return {ok:false,reason:'bad_characters'};
  if(value.split(' ').length>6)return {ok:false,reason:'too_many_words'};
  return {ok:true,value};
 }
