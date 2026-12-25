@@ -179,7 +179,20 @@ assert.equal(detail.verdict, 'found');
 // 3c. Russian plural of the undo preview
 {
   const text = count => api.adminPersonMergeEditor(detail.person, {phase: 'preview', ledger: {state: 'ready', items: []}, preview: {action: 'undo', effects: {restored: Array.from({length: count}, (_, i) => ({personId: 'p' + i}))}}}, {});
-  for (const [count, word] of [[2, 'человека'], [4, 'человека'], [5, 'человек'], [11, 'человек'], [12, 'человек'], [21, 'человек'], [22, 'человека']]) assert.match(text(count), new RegExp('Вернутся отдельно: ' + count + ' ' + word + '\\.'), String(count));
+  for (const [count, word] of [[2, 'человека'], [4, 'человека'], [5, 'человек'], [11, 'человек'], [12, 'человек'], [21, 'человек'], [22, 'человека']]) assert.match(text(count), new RegExp('Вернутся отдельно: ' + count + ' ' + word + '( с тем же именем[^<]*)?\\.'), String(count));
+}
+
+// 3d. who comes back, the date and time of a past merge, and the warning about other «same person» decisions
+{
+  const person = {personId: 'person:actor/kept', revision: 3, name: {value: 'Эбби Ли'}, aliases: [{value: 'Abbey Lee Kershaw', kind: 'name', recordId: 'person:director/abbey-lee'}]};
+  const undo = api.adminPersonMergeEditor(person, {phase: 'preview', ledger: {state: 'ready', items: [{mergeId: 'owner:a', at: '2026-11-03T09:05:00Z', recordIds: ['person:director/abbey-lee']}, {mergeId: 'owner:b', at: '2026-11-03T18:40:00Z', recordIds: ['person:actor/other']}]},
+    preview: {action: 'undo', effects: {restored: [{personId: 'x', recordIds: ['person:director/abbey-lee']}]}}});
+  assert.match(undo, /Вернутся отдельно: «Abbey Lee Kershaw» \(режиссёр\)\./);
+  assert.match(undo, /Объединено 03\.11\.2026,? 10:05: «Abbey Lee Kershaw»/);
+  assert.match(undo, /Объединено 03\.11\.2026,? 19:40: человек с тем же именем, что «Эбби Ли» \(актёр\)|Объединено 03\.11\.2026,? 19:40: человек с тем же именем, что «Эбби Ли»/);
+  const merge = foreignSame => api.adminPersonMergeEditor(person, {phase: 'preview', ledger: {state: 'ready', items: []}, sides: [], preview: {action: 'merge', effects: {foreignSame}}});
+  assert.match(merge([['a', 'b']]), /data-merge-foreign>Есть и другие решения/);
+  assert.doesNotMatch(merge([]), /data-merge-foreign/);
 }
 
 // 4. every typed refusal is a text; the 12 undo_not_exact blockers are each their own typed state; an unknown code is shown as the code

@@ -382,6 +382,13 @@ await open('?kind=person&id=' + enc(SURVIVOR));
   assert.equal(call('adminPersonPortraitUrl', 'https://upload.wikimedia.org/wikipedia/commons/a/a.jpg'), 'https://upload.wikimedia.org/wikipedia/commons/a/a.jpg');
 }
 
+// A hit on a former name is never a normal match (ADR 0270).
+{
+  const row = {id: 'person:x/1', name: 'Новое Имя', roles: ['actor'], canonicalPerson: true, verdict: 'found', matched: {kind: 'name', term: 'Старое <b>'}};
+  assert.match(call('adminPersonHit', {...row, matchedStale: true}, {kind: 'person', id: ''}), /<small class="pl-former">совпало с прежним именем «Старое &lt;b&gt;»<\/small>/);
+  assert.doesNotMatch(call('adminPersonHit', row, {kind: 'person', id: ''}), /прежним/);
+}
+
 // ================= 9. the whole UI is read-only, GET-only, snapshot-free and offline =================
 {
   // AIR-982 S6a: the owner editor block (plain buttons and one text field, tests/admin-person-owner-page.mjs) is the ONE write block of the card; everything outside it stays read-only.

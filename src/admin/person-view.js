@@ -52,10 +52,16 @@ function adminPersonHit(row, state) {
   }
   const current = state.kind === 'person' && state.id === row.id ? ' aria-current="true"' : '';
   const next = adminUrl({...state, kind: 'person', id: row.id});
-  return adminPersonRowLink(row.id, next, current, adminPersonTitle(row), row.roles);
+  return adminPersonRowLink(row.id, next, current, adminPersonTitle(row), row.roles, adminPersonFormerName(row));
 }
-function adminPersonRowLink(id, href, current, name, roles) {
-  return `<a class="pl-row" href="${adminEscape(href)}" data-admin-kind="person" data-admin-id="${adminEscape(id)}"${current}><span class="pl-name">${adminEscape(name)}</span><span class="pl-role">${adminPersonRoles(roles)}</span></a>`;
+// A hit on a former name is never shown as a normal match (ADR 0270): one quiet line under the name.
+function adminPersonFormerName(row) {
+  if (!row.matchedStale) return '';
+  const term = row.matched && row.matched.term;
+  return `<small class="pl-former">совпало с прежним именем${term ? ' «' + adminEscape(term) + '»' : ''}</small>`;
+}
+function adminPersonRowLink(id, href, current, name, roles, former = '') {
+  return `<a class="pl-row" href="${adminEscape(href)}" data-admin-kind="person" data-admin-id="${adminEscape(id)}"${current}><span class="pl-name">${adminEscape(name)}${former}</span><span class="pl-role">${adminPersonRoles(roles)}</span></a>`;
 }
 
 function adminPersonUnavailable(group) {

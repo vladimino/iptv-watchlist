@@ -529,6 +529,7 @@
 a.pl-row:hover,button.pl-row:hover{background:var(--surface)}
 .pl-row[aria-current=true]{background:var(--raised);box-shadow:inset 3px 0 0 var(--lime)}
 .pl-name{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pl-name small{display:block;font-size:12px;color:#e3c48e;white-space:normal}
 .pl-name i{font-style:normal;color:var(--muted);margin-left:8px;font-size:13px}
 .pl-role{flex:none;font-size:12px;color:var(--muted)}
 .pl-note{margin:10px 0;color:var(--muted);font-size:14px}

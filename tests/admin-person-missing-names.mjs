@@ -10,7 +10,7 @@ const page = fs.readFileSync('public/admin.js', 'utf8');
 const pick = name => page.match(new RegExp('function ' + name + '\\([^)]*\\) \\{[\\s\\S]*?\\n\\}'))[0];
 const ctx = vm.createContext({console, URL, URLSearchParams, Promise, JSON, Object, Array, Number, String, Map, Set, encodeURIComponent, AbortController});
 vm.runInContext(pick('adminEscape') + '\nfunction adminUrl(state){return "/admin/people?id="+encodeURIComponent(state.id||"");}\n' + sources
-  + '\nlet adminOwnerKept=null,current="";const calls=[];function adminNote(text){calls.push("note:"+text)}function adminState(){return {view:"people",q:"",id:current}}function adminOpenPerson(id){calls.push("open:"+id)}function adminRender(){calls.push("render")}\n'
+  + '\nlet adminOwnerKept=null,current="";const calls=[];function adminNote(text){calls.push("note:"+text)}function adminState(){return {view:"people",q:"",id:current}}function adminOpenPerson(id){calls.push("open:"+id)}function adminRender(){calls.push("render")}function adminRefreshSaved(p){calls.push("refresh:"+p.personId)}\n'
   + pick('adminNameSaved')
   + '\nglobalThis.api={adminNameless,adminNamelessBind,adminNamelessSync,adminNameSaved,calls,open:id=>{current=id}};', ctx);
 const api = ctx.api;
@@ -64,14 +64,42 @@ api.open('person:a');
 api.adminNameSaved({personId: 'person:a'}, {value: 'Эбби Ли Кершоу'}, true);
 assert.doesNotMatch(html, /data-nameless-row="person:a"/, 'the line leaves the list');
 assert.deepEqual([...api.calls], ['note:Сохранено: Эбби Ли Кершоу', 'open:person:b']);
-// The owner has turned to something else, or to another card: nothing moves and nothing is repainted.
+// The owner has turned to something else: nothing moves, the open card is only refreshed. Another card is open: nothing at all.
 api.calls.length = 0;
 api.open('person:b');
 api.adminNameSaved({personId: 'person:b'}, {value: 'Б'}, false);
-assert.deepEqual([...api.calls], ['note:Сохранено: Б']);
+assert.deepEqual([...api.calls], ['note:Сохранено: Б', 'refresh:person:b']);
 api.calls.length = 0;
 api.open('person:b');
 api.adminNameSaved({personId: 'person:c'}, {value: 'В'}, true);
 assert.deepEqual([...api.calls], ['note:Сохранено: В']);
 assert.match(html, /У всех людей из программы есть имя по-русски/);
+// The page script itself: the card is emptied before the next one is read, a refresh after a save keeps the field, and Escape in the merge search does not reach the page.
+{
+  const nodes = {};
+  const node = () => ({attrs: {}, textContent: '', innerHTML: '<old card>', getAttribute(name) { return this.attrs[name]; }, setAttribute(name, value) { this.attrs[name] = String(value); }, focused: 0, focus() { this.focused += 1; }});
+  for (const selector of ['body', '[data-owner-editor]', '[data-merge-editor]', '#admin-detail-title', '[data-owner-value]']) nodes[selector] = node();
+  nodes['[data-owner-editor]'].attrs['data-owner-person'] = 'person:a';
+  const log = [];
+  let release;
+  const sandbox = vm.createContext({log, Object, Promise, String,
+    document: {querySelector: selector => nodes[selector] || null}, adminDetailHost: () => nodes.body, adminWrite: () => log.push('url'), adminState: () => ({q: 'x', view: 'people'}), adminDismissDetail: () => log.push('dismiss'),
+    adminRender: () => { log.push('render:' + nodes.body.innerHTML.includes('old card')); return new Promise(resolve => { release = resolve; }); },
+    adminPersonPath: id => id, adminCall: async () => ({}), adminPersonDetailView: () => ({person: {personId: 'person:a', revision: 8, name: {value: 'Новое'}}})});
+  vm.runInContext('let adminTouched=0;' + ['adminClearCard', 'adminOpenPerson', 'adminRefreshSaved', 'onAdminKey'].map(pick).join('\n') + ';globalThis.api={adminOpenPerson,adminRefreshSaved,onAdminKey}', sandbox);
+  const opened = sandbox.api.adminOpenPerson('person:b');
+  assert.deepEqual(log, ['url', 'render:false'], 'no old field is on screen while the next card is read');
+  release();
+  await opened;
+  const person = {personId: 'person:a', revision: 7};
+  await sandbox.api.adminRefreshSaved(person);
+  assert.equal(person.revision, 8);
+  assert.equal(nodes['[data-owner-editor]'].attrs['data-owner-revision'], '8');
+  assert.equal(nodes['[data-merge-editor]'].attrs['data-merge-revision'], '8');
+  assert.equal(nodes['#admin-detail-title'].textContent, 'Новое');
+  assert.equal(nodes['[data-owner-editor]'].innerHTML, '<old card>', 'the editor is not repainted');
+  log.length = 0;
+  sandbox.api.onAdminKey({key: 'Escape', target: {closest: selector => selector === '[data-merge-query]'}, preventDefault: () => log.push('prevented')});
+  assert.deepEqual(log, []);
+}
 console.log('admin-person-missing-names: ok');

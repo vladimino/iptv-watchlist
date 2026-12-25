@@ -122,6 +122,28 @@ assert.equal(detail.person.revision, rev(file, TA), 'the S4 detail carries the r
   assert.match(lost[0], /Имя не записано/);
 }
 
+// 4c. the next save waits for the re-read after the previous one, so it pins the new revision
+{
+  const person = {personId: 'person:x/1', revision: 1};
+  const sent = [];
+  let finish;
+  const answer = body => ({ok: true, status: 200, json: async () => body});
+  const fetch = async (_path, init) => { const body = JSON.parse(init.body); if (body.ownerPreview) { sent.push(body.ownerPreview.revision); return answer({ok: true, preview: {digest: 'd'}}); } return answer({ok: true, result: {state: 'applied'}}); };
+  const quiet = {querySelector: selector => (selector === '[data-owner-value]' ? {value: 'Имя'} : null), addEventListener() {}};
+  const mount = api.adminPersonOwnerMount(quiet, person, {fetch, saved: () => new Promise(resolve => { finish = () => { person.revision = 2; resolve(); }; })});
+  const press = () => mount.click({target: {closest: () => ({getAttribute: () => 'save'})}});
+  const first = press();
+  await new Promise(resolve => setTimeout(resolve, 20));
+  const second = press();
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.deepEqual(sent, [1]);
+  finish();
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.deepEqual(sent, [1, 2]);
+  finish();
+  await Promise.all([first, second]);
+}
+
 // 5. a confirm without a clear answer is an UNKNOWN outcome, sent once; the scope gate is typed
 {
   const current = await read();

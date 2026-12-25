@@ -324,7 +324,6 @@ function onAdminFilmReadRetry(button) {
 
 // AIR-982 S6a: the owner editor of the canonical Person card. It is mounted only when the card rendered it; after an applied command the card is re-read from the server (never patched locally) and the result stays shown.
 // A finished save never moves the caret or repaints a field the owner has turned to since: `adminTouched` counts what the owner does in the section.
-let adminOwnerKept = null;
 let adminTouched = 0;
 function adminTouch() { adminTouched += 1; }
 function adminNote(text, failed) {
@@ -337,9 +336,15 @@ function adminNote(text, failed) {
 function adminNarrow() {
   return !!(typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(max-width: 800px)').matches);
 }
+// The card on screen is emptied before another read of a card: nothing typed into the old one can be lost when the new one arrives.
+function adminClearCard() {
+  const host = adminDetailHost();
+  if (host) host.innerHTML = '<p class="pl-note" role="status">Читаем…</p>';
+}
 // Opens a Person of the list and puts the caret into the name field.
 function adminOpenPerson(id, mode) {
   adminWrite({view: 'people', q: '', kind: 'person', id, sort: ''}, mode || 'push');
+  adminClearCard();
   const since = adminTouched;
   return adminRender().then(view => {
     const field = document.querySelector('[data-owner-value]');
@@ -347,23 +352,44 @@ function adminOpenPerson(id, mode) {
     return view;
   });
 }
-// A name is saved: the Person leaves the list without a name and the next one is opened, but only when the owner has done nothing since the press and the saved card is still the open one.
+// After a save that leaves the card open: its revision and title are read again. The name field is not repainted, so what the owner typed stays.
+function adminRefreshSaved(person) {
+  return adminCall(adminPersonPath(person.personId), {}, {}).then(answer => {
+    const view = adminPersonDetailView(answer);
+    if (!view.person || view.person.personId !== person.personId) return null;
+    // The same object the card's controllers hold, so the next command pins the new revision.
+    Object.assign(person, view.person);
+    const editor = document.querySelector('[data-owner-editor]');
+    if (!editor || editor.getAttribute('data-owner-person') !== person.personId) return view;
+    editor.setAttribute('data-owner-revision', person.revision);
+    const merge = document.querySelector('[data-merge-editor]');
+    if (merge) merge.setAttribute('data-merge-revision', person.revision);
+    const name = person.name && person.name.value;
+    const title = document.querySelector('#admin-detail-title');
+    if (name && title) title.textContent = name;
+    const row = name && document.querySelector('#admin-results [data-admin-id="' + person.personId.replace(/["\\]/g, '\\$&') + '"] .pl-name');
+    if (row) row.textContent = name;
+    return view;
+  });
+}
+// A name is saved: the Person leaves the list without a name. The next one is opened only when the owner has done nothing since the press and the saved card is still the open one; otherwise that card is only refreshed.
 function adminNameSaved(person, outcome, untouched) {
   adminNote('Сохранено: ' + outcome.value);
   const next = typeof adminNamelessDrop === 'function' ? adminNamelessDrop(person.personId) : null;
   const state = adminState();
-  if (!untouched || state.id !== person.personId) return null;
-  if (next && !state.q) return adminOpenPerson(next.id);
-  adminOwnerKept = {personId: person.personId, result: outcome.result};
-  return adminRender();
+  if (state.id !== person.personId) return null;
+  if (untouched && next && !state.q) return adminOpenPerson(next.id);
+  return adminRefreshSaved(person);
+}
+// The name a message uses for a Person, so it stays clear after another card is opened.
+function adminPersonLabel(person) {
+  return (person.name && person.name.value) || person.originalName || 'без имени';
 }
 function adminMountOwnerEditor(host, model) {
   const slot = host.querySelector && host.querySelector('[data-owner-editor]');
   const detail = model && model.detail;
   if (!slot || !detail || !detail.person) return;
-  const initial = adminOwnerKept && adminOwnerKept.personId === detail.person.personId ? {phase: 'result', result: adminOwnerKept.result} : null;
-  adminOwnerKept = null;
-  adminPersonOwnerMount(host, detail.person, {initial, reload: () => adminRender(), touched: () => adminTouched, lost: text => adminNote('Не сохранено: ' + text, true),
+  adminPersonOwnerMount(host, detail.person, {reload: () => adminRender(), touched: () => adminTouched, lost: text => adminNote('Не сохранено («' + adminPersonLabel(detail.person) + '»): ' + text, true),
     saved: (outcome, untouched) => adminNameSaved(detail.person, outcome, untouched)});
 }
 
@@ -376,6 +402,7 @@ function adminMergeApplied(person, preview, untouched) {
   const state = adminState();
   if (state.id !== person.personId || untouched === false) return null;
   if (preview && preview.action === 'merge' && effects.survivor && effects.survivor !== person.personId) return adminOpenPerson(effects.survivor, 'replace');
+  adminClearCard();
   return adminRender();
 }
 function adminMountMergeEditor(host, model) {
@@ -384,7 +411,7 @@ function adminMountMergeEditor(host, model) {
   if (!slot || !detail || !detail.person) return;
   const initial = adminMergeKept && adminMergeKept.personId === detail.person.personId ? {phase: 'result', result: adminMergeKept.result} : null;
   adminMergeKept = null;
-  adminPersonMergeMount(host, detail.person, {initial, touched: () => adminTouched, lost: text => adminNote(text, true),
+  adminPersonMergeMount(host, detail.person, {initial, touched: () => adminTouched, lost: text => adminNote('«' + adminPersonLabel(detail.person) + '»: ' + text, true),
     reload: (preview, untouched) => (preview ? adminMergeApplied(detail.person, preview, untouched) : adminRender())});
 }
 
@@ -1838,7 +1865,7 @@ function onAdminResult(event) {
 
 function onAdminKey(event) {
   if (event.key !== 'Escape') return;
-  if (event.target && event.target.closest && (event.target.closest('#admin-name-form') || event.target.closest('[data-title-review]'))) return;
+  if (event.target && event.target.closest && (event.target.closest('#admin-name-form') || event.target.closest('[data-title-review]') || event.target.closest('[data-merge-query]'))) return;
   const state = adminState();
   if (state.view === 'health' || !state.q) return;
   event.preventDefault();

@@ -25,6 +25,8 @@ async function adminSavePersonName(person, value, deps) {
 // The controller of the card's editor. `host`: {querySelector, addEventListener, removeEventListener?}. `deps`: {fetch, reload: () => Promise, keep, initial}.
 function adminPersonOwnerMount(host, person, deps) {
   const state = {phase: 'idle', ...(deps.initial || {})};
+  // What the page does after a save (a re-read of the card). The next save waits for it, so it pins the new revision.
+  let settling = null;
   // The host outlives the card: a late answer must never paint over the editor of another Person.
   const slot = () => { const node = host.querySelector('[data-owner-editor]'); const owner = node && node.getAttribute ? node.getAttribute('data-owner-person') : null; return owner && owner !== person.personId ? null : node; };
   // After a paint the focus moves to the answer, so a keyboard or screen-reader owner lands on it, but only while the focus still rests in the editor or nowhere.
@@ -43,12 +45,13 @@ function adminPersonOwnerMount(host, person, deps) {
     const value = read();
     const since = deps.touched ? deps.touched() : 0;
     state.phase = 'busy'; paint();
+    if (settling) await settling;
     const outcome = await adminSavePersonName(person, value, deps);
     if (outcome.state === 'saved') {
       // Read before the paint: the answer takes the focus, which is not the owner turning to something else.
       const untouched = !deps.touched || deps.touched() === since;
       state.phase = 'result'; state.result = outcome.result; paint();
-      if (deps.saved) return deps.saved(outcome, untouched);
+      if (deps.saved) return (settling = deps.saved(outcome, untouched));
       if (deps.reload) { if (deps.keep) deps.keep(outcome.result); await deps.reload(); }
       return;
     }

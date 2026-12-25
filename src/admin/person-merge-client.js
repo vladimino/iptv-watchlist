@@ -26,7 +26,7 @@ function adminPersonMergeMount(host, person, deps) {
     else state.ledger = {state: 'error', code: result.error || 'network'};
     // Only the ledger node changes, so a name being typed into the search of the second Person is not repainted.
     const part = slot() && host.querySelector('[data-merge-ledger-slot]');
-    if (part) part.innerHTML = adminMergeLedger(state.ledger);
+    if (part) part.innerHTML = adminMergeLedger(state.ledger, person);
     else paint();
   }
   async function previewOf(input) {
