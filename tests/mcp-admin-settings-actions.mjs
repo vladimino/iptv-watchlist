@@ -12,6 +12,7 @@ import {migratedCopyOf} from './schema-template.mjs';
 import {STAGE_A_OPEN_SQL} from './stage-a-consumed.mjs';
 import {markerSql} from './personal-facts-support.mjs';
 import {EMPTY_MANIFEST_SQL} from './reservation-guard-fixture.mjs';
+import * as EpgChannel from '../src/epg-channel-d1.js';
 import {admitVerifiedLidOnly} from '../src/letterboxd-admission-d1.js';
 import {lidOnlyProofDigest} from '../src/domain/letterboxd-lid-only-digest.js';
 
@@ -156,7 +157,7 @@ assert.deepEqual(rows(mcp.file,'SELECT revision FROM epg_channel ORDER BY channe
 
 const category=seen.categories[0].key;
 const categorized=await done(env,'channel_category',{changes:both(category),expectedRevision:3});
-assert.deepEqual([categorized.result.data.revision,categorized.result.data.readback.channels.map(channel=>channel.ownerCategory?.key)],[4,[category,category]]);
+assert.deepEqual([categorized.result.data.revision,categorized.result.data.readback.channels.map(channel=>channel.ownerCategory)],[4,[category,category]]);
 for(const [index,[path_,body]] of [['override',{channelId,policy:'deny_all',note:'n'}],['override',{channelId:otherId,policy:'deny_all',note:'n'}],['override',{channelId:otherId,policy:'discover',note:'n'}],
  ['category',{channelId,categoryKey:category}],['category',{channelId:otherId,categoryKey:category}]].entries())
  await browser(web.env,'/api/admin/channels/'+path_,'epg_channel_admin',{...body,expectedRevision:index+1,requestId:'web-request-'+(10+index),confirm:true});
@@ -166,6 +167,27 @@ assert.deepEqual(decisions(mcp),decisions(web),'browser parity of epg_channel');
 parity(mcp.env,web.env,['epg_channel_category']);
 const cleared=await done(env,'channel_override',{changes:both(''),expectedRevision:4});
 assert.deepEqual([cleared.result.data.revision,cleared.result.data.readback.channels.map(channel=>channel.overridePolicy)],[5,[null,null]]);
+
+// The worst case of a channel list: 200 channels, 100 categories, long Cyrillic names and notes of both kinds at their maximum. A write must never look failed
+// because its answer is over the 512 KiB cap.
+{
+ const big=worldOf(),ru=(length,tail='')=>'я'.repeat(length-tail.length)+tail;
+ const groups=Array.from({length:100},(_,i)=>({name:ru(100,String(1000+i)),policy:'discover'}));
+ const ids=Array.from({length:200},(_,i)=>'ch'+(2000+i));
+ const plan=EpgChannel.planImport({groups,entries:ids.map((id,i)=>({sourceId:'tvg_'+id.slice(2),name:ru(200,id),group:groups[i%100].name}))});
+ assert.equal((await EpgChannel.commitImport(big.env.DB,{expectedRevision:0,sourceSha256:SHA,plan,now:T})).ok,true);
+ const note=ru(500),key=EpgChannel.categoryKeyOf(groups[0].name);
+ const setAll=(revision,kind,value)=>EpgChannel.setDecisions(big.env.DB,{expectedRevision:revision,kind,changes:ids.map(channelId=>({channelId,value})),note,now:T});
+ assert.equal((await setAll(1,'override','deny_all')).ok,true);assert.equal((await setAll(2,'category',key)).ok,true);
+ const fits=answer=>{assert.equal(answer.error,false,answer.text?.slice(0,300));const bytes=Buffer.byteLength(answer.text);assert.ok(bytes<400*1024,'answer of '+bytes+' bytes');return answer.data;};
+ let revision=3;
+ for(const [action,value] of [['channel_override','known_only'],['channel_category',EpgChannel.categoryKeyOf(groups[1].name)]]){
+  fits(await tool(big.env,'admin_preview',{action,channelIds:ids}));
+  const issued=fits(await confirm(big.env,action,{changes:ids.map(channelId=>({channelId,value})),note:ru(500,'2'),expectedRevision:revision}));
+  const written=fits(await run(big.env,action,issued.confirmation));
+  assert.deepEqual([written.revision,written.changedChannelIds.length,written.readback.channels.length],[++revision,200,200]);
+ }
+}
 
 // ---- Catalog Enrichment ----
 const control=(await preview(env,{action:'catalog_enrichment_control'})).control;
