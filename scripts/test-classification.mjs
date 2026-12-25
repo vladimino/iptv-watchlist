@@ -3865,6 +3865,9 @@ export const FILES={
  "letterboxd-sync.mjs": {
   "suite": "core"
  },
+ "letterboxd-sync-tick.mjs": {
+  "suite": "core"
+ },
  "letterboxd-sync-watchlist.mjs": {
   "suite": "core"
  },

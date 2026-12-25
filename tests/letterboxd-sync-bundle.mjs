@@ -480,6 +480,18 @@ run('CanonicalRatedAdmission.ratedAdmissionWriterOpen=async()=>false');
  await fire('30 * * * *',T('2026-12-03T09:35:00Z'));assert.equal(created(),held+1,'the canary slot is created');
  await fire('30 * * * *',T('2026-12-03T15:35:00Z'));assert.equal(created(),held+1,'and nothing after it until open_schedule');
  db.sql("UPDATE letterboxd_sync_mode SET drain=NULL");
+ // AIR-1146: the built handler writes exactly one `letterboxd_sync_tick` line per tick, and a slot read that D1 refuses once is retried in the same invocation (the pause is skipped here).
+ {
+  const lines=[],log=context.console.log,realTimeout=context.setTimeout,realDb=env.DB,pauses=[];
+  context.console.log=(...args)=>lines.push(args.join(' '));
+  context.setTimeout=(fn,ms)=>{pauses.push(ms);return realTimeout(fn,0);};
+  let failures=1;
+  // only the read of the CURRENT slot fails (the missed-slot probes read other keys)
+  env.DB={...realDb,prepare:sql=>{const statement=realDb.prepare(sql);if(!/FROM letterboxd_slot WHERE slot_key/.test(sql))return statement;return {...statement,bind:(...params)=>{if(failures&&params[0]==='2026-12-03T1030'){failures--;throw new Error('D1_ERROR: Network connection lost.');}return statement.bind(...params);}};}};
+  try{await fire('30 * * * *',T('2026-12-03T09:37:00Z'));}finally{context.console.log=log;context.setTimeout=realTimeout;env.DB=realDb;}
+  const ticks=lines.filter(line=>line.includes('"letterboxd_sync_tick"')).map(line=>JSON.parse(line));
+  assert.equal(ticks.length,1,lines.join('\n'));assert.deepEqual([ticks[0].reason,ticks[0].attempts,ticks[0].faults,pauses],['in_progress',2,['slot_read:d1_unavailable'],[30000]]);
+ }
  // another cron expression never reaches the Letterboxd ensure
  const marker=created();await fire('24 3 * * *',T('2026-12-01T15:35:00Z'));assert.equal(created(),marker);
  // restore the state the file ended in
