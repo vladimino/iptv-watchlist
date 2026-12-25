@@ -3679,6 +3679,9 @@ export const FILES={
   "suite": "core",
   "note": "AIR-888 (ADR 0245 P8 offline preparation): the dormant shadow backfill operator protocol (pinned snapshot token, owner envelopes, complete-group journal consumption with a persisted ack) on the real 0064/0068 schema; AIR-924 adds the staged unnumbered ack carrier (populated-predecessor preservation, bypass triggers, applied-vector cost measured as VM-step relations, three-stream resume). Counts are asserted as relations, no wall-clock or ceiling."
  },
+ "prediction-shadow-final-parity.mjs": {
+  "suite": "core"
+ },
  "prediction-shadow-interim-parity.mjs": {
   "suite": "core"
  },

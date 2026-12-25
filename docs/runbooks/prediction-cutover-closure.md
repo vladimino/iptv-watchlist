@@ -28,7 +28,7 @@ Loader stop reasons to treat as a restart of the offline pass (not a retry loop)
 | Persisted `film_id` marker | The runner's `cutover` seam and the route seam of `PredictionWiring` have no provider. ADR 0245 wants the flip reversible until the first new commit; `new_commits` of the control row cannot express that state |
 | Writers under the fence | The `film.id` repository guards every write with control `state='open'`, the run writer and the auxiliary writers need marker mode `d1`; the fence leaves `fenced` in all three, and after a new-authority commit it cannot be reopened |
 | Runtime assembly | The planner, runner, contracts, compatibility and observation providers are not wired into the Worker or the MCP prediction tools |
-| Final parity | `completion()` consumes `{done, digest, bound}`; no code produces it. The P9 interim script compares but binds nothing |
+| Final parity wiring | [`scripts/prediction-shadow-final-parity.mjs`](../../scripts/prediction-shadow-final-parity.mjs) produces the bound `{done, digest, bound}` (SELECT only, after the fence, `--verify <result.json>`), but no flip step runs it or calls `completion()`. `done` needs zero unaccounted legacy versions and fingerprints and zero differences; only an `unproven` reconciliation row accounts for something not imported. Its `films` and `identityScope` go to the same `completion()` call |
 
 Until these are delivered, a production fence is at most a rehearsal: while fenced, every legacy prediction read and write is refused (predictions disappear from the pages, and prediction queue refreshes of an EPG publication fail), and the only way out is `--reopen`. Do not run it without a GO that names that effect.
 
