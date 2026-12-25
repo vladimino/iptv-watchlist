@@ -1,6 +1,6 @@
 # Retirement of the legacy projector tables, migration 0104: apply plan (AIR-1065)
 
-**Status: not applied.** The apply needs its own owner GO under the [schema delivery gate](../process/agent-workflow.md#global-d1-schema-delivery-from-migration-0068). A merge or deploy does not run it. Present schema state is read live before any apply.
+**Status: applied; do not re-apply.** There is no dated 0104 apply record in the repository; the [0105 apply evidence](../evidence/d1-migration/air-1134-0105-apply-2026-12-25.md) shows version 104 with a verified chain before that apply. The text below is the plan. Present schema state is read live.
 
 ## Scope and pins
 

@@ -1,6 +1,6 @@
 # Airing history one-time backfill: plan (AIR-1132, ADR 0298)
 
-**Status: not approved, not run.** This is a production write under its own owner approval; the number assignment, the 0106 apply, a merge or a deploy do not authorize it.
+**Status: run once on 25 December 2026 under the owner approval** ([evidence](../evidence/d1-migration/air-1132-0106-apply-and-backfill-2026-12-25.md)). Another run is a new production write under its own owner approval; the number assignment, the 0106 apply, a merge or a deploy do not authorize it.
 
 ## What it does
 
