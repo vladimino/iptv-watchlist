@@ -2,7 +2,7 @@
 // NOT RUN. Dry run (reads only) unless --apply or --revert with its --confirm. Never run by a deploy or a schedule (docs/runbooks/airing-history-attach.md).
 // `film_id` is the published document's storage key: a member's Letterboxd lid, or `tmdb_<n>`. It is not a provider-assigned programme id. A row is attached only when nothing disagrees:
 //  - the attached rows of its key name exactly one Film after film_redirect is followed, and that Film exists;
-//  - no trusted-claim check fails: the key's `letterboxd` / `tmdb` claim in film_external_id, if there is one, is trusted, not conflicting and resolves to the same Film;
+//  - the shared identity resolver (`resolveAttachments`, with the pair veto) attaches the row's references together with its key (a lid key is a lid, `tmdb_<n>` a TMDB id) to that same Film;
 //  - its source_lid / source_tmdb, if it has them, are not different from the key or from those of the attached rows;
 //  - its epg_title is one that an attached row of the key carries (--include-other-titles lifts only this check).
 // (The unary plus keeps SQLite off airing_history_by_film: each row is sought by its primary key.)
@@ -12,21 +12,24 @@
 //   node scripts/airing-history-attach.mjs --revert --confirm revert-airing-history-attach --manifest <file>
 //   --batch <n>  rows of one statement (default 500, at most 1000)   --limit <n>  attach at most n rows in this run (a canary)
 // Credentials: D1_BACKFILL_ACCOUNT_ID, D1_BACKFILL_API_TOKEN (the existing D1 operator variables).
-import {appendFileSync,readFileSync,existsSync} from 'node:fs';
+import {appendFileSync,readFileSync,existsSync,truncateSync} from 'node:fs';
 import {pathToFileURL} from 'node:url';
 import {createD1Adapter,renderSql} from './d1-adapter.mjs';
-import {PRODUCTION_DATABASE_ID,PRODUCTION_DATABASE_NAME,productionTarget} from './published-epg-production.mjs';
+import {PRODUCTION_DATABASE_ID,PRODUCTION_DATABASE_NAME,productionTarget,createPublishedBinding} from './published-epg-production.mjs';
+import {resolveAttachments,tupleKey} from '../src/availability-binding.js';
+import {createStatementBudget} from '../src/film-aggregate-resolver.js';
 import {AIRING_HISTORY_PROBE_SQL} from '../src/published-epg.js';
 
 export const CONFIRMATION='attach-airing-history';
 export const REVERT_CONFIRMATION='revert-airing-history-attach';
-const DEFAULT_BATCH=500,MAX_BATCH=1000,MAX_STATEMENT_BYTES=90000,READ_PAGE=5000,LOOKUP_CHUNK=1000,MAX_HOPS=8;
+const DEFAULT_BATCH=500,MAX_BATCH=1000,MAX_STATEMENT_BYTES=90000,READ_PAGE=5000,MAX_HOPS=8;
+// The one-off resolves the whole set at once, so its statement budget is far above a publish pass; exhausting it stops the run.
+const RESOLVE_CHUNK=500,RESOLVE_BUDGET=100000;
+const RESOLVER_FAILURES=new Set(['unavailable','budget_exceeded','canonical_read_unavailable','film_person_unavailable','film_person_held']);
 
 export const UNATTACHED_SQL='SELECT channel_id AS c,start_ms AS s,film_id AS k,source_lid AS lid,source_tmdb AS tmdb,epg_title AS title FROM airing_history WHERE +canonical_film_id IS NULL AND (channel_id,start_ms)>(?,?) ORDER BY channel_id,start_ms LIMIT ?';
 export const ATTACHED_SQL='SELECT channel_id AS c,start_ms AS s,film_id AS k,source_lid AS lid,source_tmdb AS tmdb,epg_title AS title,canonical_film_id AS f FROM airing_history WHERE +canonical_film_id IS NOT NULL AND (channel_id,start_ms)>(?,?) ORDER BY channel_id,start_ms LIMIT ?';
 const REDIRECTS_SQL='SELECT from_id,to_film_id FROM film_redirect';
-const CLAIMS_SQL="SELECT e.scheme AS scheme,e.value AS value,e.film_id AS film,e.trusted AS trusted,e.conflicting AS conflicting FROM json_each(?) j CROSS JOIN film_external_id e ON e.scheme=json_extract(j.value,'$[0]') AND e.value=json_extract(j.value,'$[1]')";
-const FILMS_SQL='SELECT f.id AS id FROM json_each(?) j CROSS JOIN film f ON f.id=j.value';
 const TUPLES="(SELECT json_extract(value,'$[0]') AS c,json_extract(value,'$[1]') AS s,json_extract(value,'$[2]') AS k,json_extract(value,'$[3]') AS f FROM json_each(?)) AS j";
 const SAME_SLOT='airing_history.channel_id=j.c AND airing_history.start_ms=j.s AND airing_history.film_id=j.k';
 export const ATTACH_SQL='UPDATE airing_history SET canonical_film_id=j.f FROM '+TUPLES+' WHERE '+SAME_SLOT+' AND +airing_history.canonical_film_id IS NULL';
@@ -34,8 +37,22 @@ export const REVERT_SQL='UPDATE airing_history SET canonical_film_id=NULL FROM '
 export const HELD_SQL='SELECT COUNT(*) AS n FROM '+TUPLES+' CROSS JOIN airing_history ON '+SAME_SLOT+' WHERE +airing_history.canonical_film_id=j.f';
 
 const titleKey=text=>String(text??'').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
-const claimKey=key=>{const tmdb=/^tmdb_([1-9]\d*)$/.exec(key);return tmdb?['tmdb',tmdb[1]]:['letterboxd',key];};
-const chunks=(list,size)=>Array.from({length:Math.ceil(list.length/size)},(_,i)=>list.slice(i*size,(i+1)*size));
+// The resolver references of a row: its own source references, completed by what its key states.
+export function rowTuple(row){
+ const tmdb=/^tmdb_([1-9]\d*)$/.exec(row.k);
+ return {lid:row.lid!=null?String(row.lid):tmdb?null:row.k,tmdb:row.tmdb!=null?String(row.tmdb):tmdb?tmdb[1]:null};
+}
+// tupleKey -> {survivor} or {reason}. A resolver that could not read stops the run: it is not a verdict about a row.
+async function resolve(adapter,tuples){
+ const env=createPublishedBinding(adapter),budget=createStatementBudget(RESOLVE_BUDGET),out=new Map(),list=[...tuples.values()];
+ for(let at=0;at<list.length;at+=RESOLVE_CHUNK){
+  const {attached,unattached}=await resolveAttachments(env,list.slice(at,at+RESOLVE_CHUNK),{budget});
+  const failed=unattached.find(item=>RESOLVER_FAILURES.has(item.reason));
+  if(failed)throw new Error('resolver_unavailable: '+failed.reason);
+  for(const item of [...attached,...unattached])out.set(tupleKey(item.lid,item.tmdb),item);
+ }
+ return out;
+}
 
 async function scan(adapter,sql,visit){
  let after=['',Number.MIN_SAFE_INTEGER];
@@ -64,45 +81,46 @@ export async function plan(adapter,{includeOtherTitles=false}={}){
  });
  const open=[];
  await scan(adapter,UNATTACHED_SQL,row=>open.push(row));
- const wanted=[...new Set(open.map(row=>row.k))].filter(k=>keys.has(k));
- const claims=new Map();
- for(const part of chunks(wanted,LOOKUP_CHUNK))for(const row of await adapter.all(CLAIMS_SQL,[JSON.stringify(part.map(claimKey))])){
-  const id=row.scheme+':'+row.value;
-  if(!claims.has(id))claims.set(id,[]);
-  claims.get(id).push(row);
- }
- const films=new Set();
- for(const part of chunks([...new Set(wanted.flatMap(k=>[...keys.get(k).films]).filter(Boolean))],LOOKUP_CHUNK))
-  for(const row of await adapter.all(FILMS_SQL,[JSON.stringify(part)]))films.add(row.id);
-
- // One verdict per key; then the row's own references and title.
+ // One verdict per key from its attached rows; then the row's own references, the shared resolver and the title.
  const verdicts=new Map();
- for(const k of wanted){
-  const key=keys.get(k),[scheme,value]=claimKey(k),film=[...key.films][0],own=claims.get(scheme+':'+value)||[];
+ for(const k of new Set(open.map(row=>row.k))){
+  const key=keys.get(k);
+  if(!key)continue;
+  const tmdb=/^tmdb_([1-9]\d*)$/.exec(k),film=[...key.films][0];
   let skip=null;
   if(key.films.size>1)skip='ambiguousKey';
-  else if(!film||!films.has(film))skip='brokenFilm';
-  else if(key.lids.size>1||key.tmdbs.size>1||(scheme==='letterboxd'&&[...key.lids].some(x=>x!==value))||(scheme==='tmdb'&&[...key.tmdbs].some(x=>x!==value)))skip='sourceRefConflict';
-  else if(own.some(row=>Number(row.trusted)!==1||Number(row.conflicting)!==0||survivor(row.film)!==film))skip='claimConflict';
-  verdicts.set(k,{film,skip,claimed:own.length>0});
+  else if(!film)skip='brokenRedirect';
+  else if(key.lids.size>1||key.tmdbs.size>1||(tmdb?[...key.tmdbs].some(x=>x!==tmdb[1]):[...key.lids].some(x=>x!==k)))skip='sourceRefConflict';
+  verdicts.set(k,{film,skip,tmdb});
  }
- const report={unattached:open.length,attachable:0,attachableWithoutClaim:0,otherTitle:0,skipped:{noAttachedRow:0,ambiguousKey:0,brokenFilm:0,sourceRefConflict:0,claimConflict:0,otherTitle:0}};
- const rows=[];
+ const differs=(mine,seen,named)=>mine!=null&&((seen.size&&!seen.has(String(mine)))||(named!=null&&String(mine)!==named));
+ const candidates=[],tuples=new Map();
+ const report={unattached:open.length,attachable:0,otherTitle:0,skipped:{noAttachedRow:0,ambiguousKey:0,brokenRedirect:0,sourceRefConflict:0,resolverUnattached:0,resolverOtherFilm:0,otherTitle:0},resolverReasons:{}};
  for(const row of open){
   const key=keys.get(row.k),verdict=verdicts.get(row.k);
   let skip=!key?'noAttachedRow':verdict.skip;
-  const [scheme,value]=claimKey(row.k);
-  if(!skip){
-   const differs=(mine,seen,named)=>mine!=null&&((seen.size&&!seen.has(String(mine)))||(named&&String(mine)!==value));
-   if(differs(row.lid,key.lids,scheme==='letterboxd')||differs(row.tmdb,key.tmdbs,scheme==='tmdb'))skip='sourceRefConflict';
-   else if(!key.titles.has(titleKey(row.title))||!titleKey(row.title)){
-    report.otherTitle++;
-    if(!includeOtherTitles)skip='otherTitle';
-   }
-  }
+  if(!skip&&(differs(row.lid,key.lids,verdict.tmdb?null:row.k)||differs(row.tmdb,key.tmdbs,verdict.tmdb?verdict.tmdb[1]:null)))skip='sourceRefConflict';
   if(skip){report.skipped[skip]++;continue;}
-  if(!verdict.claimed)report.attachableWithoutClaim++;
-  rows.push([row.c,Number(row.s),row.k,verdict.film]);
+  const tuple=rowTuple(row),id=tupleKey(tuple.lid,tuple.tmdb);
+  tuples.set(id,tuple);
+  candidates.push({row,key,film:verdict.film,id});
+ }
+ const resolved=await resolve(adapter,tuples);
+ const rows=[];
+ for(const {row,key,film,id} of candidates){
+  const found=resolved.get(id);
+  if(!found?.survivor){
+   const reason=found?.reason||'no_answer';
+   report.skipped.resolverUnattached++;report.resolverReasons[reason]=(report.resolverReasons[reason]||0)+1;
+   continue;
+  }
+  if(found.survivor!==film){report.skipped.resolverOtherFilm++;continue;}
+  const title=titleKey(row.title);
+  if(!title||!key.titles.has(title)){
+   report.otherTitle++;
+   if(!includeOtherTitles){report.skipped.otherTitle++;continue;}
+  }
+  rows.push([row.c,Number(row.s),row.k,film]);
  }
  report.attachable=rows.length;
  return {report,rows};
@@ -154,8 +172,13 @@ export async function revert(adapter,rows,{batch=DEFAULT_BATCH}={}){
  return {manifestRows:unique.length,reverted:before-left,ok:left===0};
 }
 
-export const readManifest=file=>readFileSync(file,'utf8').split('\n').filter(Boolean).map(line=>JSON.parse(line));
-export const writeManifest=file=>rows=>appendFileSync(file,rows.map(row=>JSON.stringify(row)+'\n').join(''),{flush:true});
+// Only an unterminated last line is tolerated: its write was interrupted, so its statement was never sent. A broken complete line is an error.
+export const readManifest=file=>readFileSync(file,'utf8').split('\n').slice(0,-1).filter(Boolean).map(line=>JSON.parse(line));
+export const writeManifest=file=>rows=>{
+ // Drop such a partial line before appending, or the next line would be glued to it.
+ if(existsSync(file)){const bytes=readFileSync(file),end=bytes.lastIndexOf(10)+1;if(end<bytes.length)truncateSync(file,end);}
+ appendFileSync(file,rows.map(row=>JSON.stringify(row)+'\n').join(''),{flush:true});
+};
 
 export function parseArgs(argv){
  const out={apply:false,revert:false,batch:DEFAULT_BATCH,limit:Infinity,includeOtherTitles:false,manifest:null};

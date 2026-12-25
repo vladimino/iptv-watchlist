@@ -10,16 +10,17 @@ The backfill left rows with `canonical_film_id` NULL: generations published befo
 | --- | --- |
 | `noAttachedRow` | no row of its key is attached |
 | `ambiguousKey` | the attached rows of the key name more than one Film after `film_redirect` |
-| `brokenFilm` | that Film does not exist, or its redirect chain is a cycle or too long |
+| `brokenRedirect` | its redirect chain is a cycle or too long |
 | `sourceRefConflict` | `source_lid` or `source_tmdb` differs from the key or from the attached rows |
-| `claimConflict` | the key's claim in `film_external_id` is untrusted, conflicting or resolves to another Film |
+| `resolverUnattached` | the shared resolver leaves the row's references NULL (reasons in `resolverReasons`) |
+| `resolverOtherFilm` | the resolver names another Film than the attached rows |
 | `otherTitle` | its `epg_title` (case and punctuation ignored) is on no attached row of the key |
 
-A key with no claim at all is attached and counted in `attachableWithoutClaim`. `--include-other-titles` lifts only the title check; `otherTitle` counts those rows in both modes. The written value is the surviving Film id.
+The references given to the resolver are the row's `source_lid` and `source_tmdb`, completed by the key (a lid key is a lid, `tmdb_<n>` a TMDB id). `--include-other-titles` lifts only the title check; `otherTitle` counts those rows in both modes.
 
 ## Relation to ADR 0298
 
-[ADR 0298](../adr/0298-airing-history-is-one-compact-row-per-broadcast-slot.md) says the record adds no automatic rewrite, allows a later explicit correction, and says attaching the NULL rows "would need the shared identity resolver". This is an explicit owner-approved one-off (Product Owner, chat choice picker, 25 December 2026: attach only unambiguous matches), but it **does not call the shared resolver**: it takes the Film from the history's own attached rows and vetoes on claim, redirect, reference and title disagreement. It does not read the resolver's pair-veto or retirement ledgers. It sets no rule for other writers.
+[ADR 0298](../adr/0298-airing-history-is-one-compact-row-per-broadcast-slot.md) says attaching the NULL rows needs the shared identity resolver and is part of the backfill plan. The script calls it: `resolveAttachments` of `src/availability-binding.js` (with the pair veto) over the operator's D1 binding, and attaches only when its survivor equals the single Film of the attached rows. A resolver that cannot read, or runs out of its statement budget, stops the run before any write. The resolver's capture guard is not put into the update: an identity change between planning and writing (minutes) is not detected, so do not run it during an identity correction. Owner approval: chat picker, 25 December 2026 (attach only unambiguous matches).
 
 ## Run
 
@@ -32,10 +33,17 @@ node scripts/airing-history-attach.mjs --apply --confirm attach-airing-history -
 
 Credentials are `D1_BACKFILL_ACCOUNT_ID` and `D1_BACKFILL_API_TOKEN`. Statements carry 500 rows (`--batch`, at most 1,000) and stay under 90 KB. `verified` must equal `selected` (the exit code is 1 otherwise) and, after the full run, `after.attachable` should be 0. Record the dry run, the bookmark, the apply report and the manifest's line count as dated evidence; keep the manifest outside the repository.
 
+## Dry run: go / no-go
+
+No production figure of this script exists yet. The estimate the owner approved is 130,703 NULL rows, of which 124,324 share a key with exactly one Film; it applies neither the resolver nor the title rule, so it is an upper bound for `attachable`. Proposed rule:
+
+- **Go** when `unattached` is at most about 130,703, the skip counters plus `attachable` add up to it, and `attachable` + `skipped.otherTitle` is between about 110,000 and 124,324.
+- **No-go** otherwise (also on `resolver_unavailable`): keep the report, read `skipped` and `resolverReasons`, and take the difference to the owner. A large `otherTitle` is the owner's choice about `--include-other-titles`.
+
 ## Stop and recovery
 
 A write with an unknown outcome is not retried: run the same command again with the same manifest. Only NULL rows are written, so a repeat is safe.
 
-Undo: `--revert --confirm revert-airing-history-attach --manifest <file>` sets back to NULL exactly the manifest's rows that still hold the Film it names; the manifest is written before each statement. Without the manifest the changed rows cannot be told apart from others. Time Travel restores the **whole database**, including every later write, so it is the last resort only.
+Undo: `--revert --confirm revert-airing-history-attach --manifest <file>` sets back to NULL exactly the manifest's rows that still hold the Film it names; the manifest is written before each statement. A live capture that later attached the same Film to one of those rows is indistinguishable, so revert NULLs it too. A last manifest line cut by an interruption is ignored (its statement was never sent). Without the manifest the changed rows cannot be told apart from others. Time Travel restores the **whole database**, including every later write, so it is the last resort only.
 
 Offline proof: `tests/airing-history-attach.mjs`.
