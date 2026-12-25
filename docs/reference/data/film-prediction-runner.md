@@ -68,8 +68,11 @@ The check sits at the entry boundary, before any write: `complete` and successor
 [`src/film-prediction-runtime.js`](../../../src/film-prediction-runtime.js) composes the planner, the runner and their providers; `src/enrichment.js` routes `prediction_batch_start`, `_manifest`, `_hold`, `_submit`, `_heartbeat` and `_complete` to it when the serving marker says `film_id`. An unreadable marker refuses with `prediction_route_unreadable`; there is no fallback to legacy.
 
 - The answers keep the legacy shape, so the Scheduled Task prompt does not change. A canonical Film id is spelled with `--` for `:` on the wire; the Worker fills `inputDigest` from the stored manifest.
-- Not served at this route: `dryRun` of a submit (`dry_run_not_served`) and manifest `part=item` (held items are committed with `useHeld`).
+- `dryRun` of a submit is read-only (no lease, gate, run or storage write): the item validators against the stored manifest, `already_current` for a settled Film, `not_in_manifest`, and `liveInput` from the Film's current input digest.
+- A repeat of the live run's start with the same Task label or `invocationKey` and the same arguments returns that run (`start_pending` before its manifest is stored); other arguments answer `task_args_mismatch` / `key_args_mismatch`. `capacity.remainingPercent: 0` answers `quota` and takes no lease.
+- Refused: a pinned dry-run start (`pin_not_served`: the film.id planner has no pinned selection), and manifest `part=item` (`item_not_served`: a held item of this runner is committed from the stage by `prediction_batch_submit` with `useHeld`, never handed back to the model).
 - Not adapted: queue refresh, `enrichment_queue`, the queue and pipeline status routes and the run telemetry of the legacy runner. The computed queue status of P17d answers only its own consumers.
+- The bulk readers of the legacy route read the serving marker once per operation plus one closing re-check.
 - Observation tokens name the authority each selection relation is read from, not its data revision; per-Film input, pointer and basis are re-pinned at commit.
 - The canonical material-change fact compares stored year, runtime, synopsis and genres digests; credits and original title are not compared.
 - A planner verdict of a Film that has no present prediction is `stale` and never a migration.

@@ -10,6 +10,7 @@ import {createFilmPredictionRunner} from './film-prediction-runner.js';
 import {createFilmPredictionRepository} from './film-prediction-repository.js';
 import {createServingCutover} from './film-prediction-serving.js';
 import {DISCOVERY_ORDER_EXPR} from './film-discovery-order.js';
+import {assertBatchInput} from './prediction-model-input.js';
 import {synopsisLanguageOnlyMany} from './prediction-synopsis-change.js';
 import {canonicalJson} from './catalog-enrichment-plan.js';
 import {sha256Hex} from './sha256-sync.js';
@@ -82,6 +83,13 @@ export async function buildPlanner(db,{context,rule,now}){
  return createSelectionPlanner(db,{verdictOf:plannerVerdicts(db,rule),now:now??(()=>nowMs),providers:{
   admission:admissionProvider({orderExpr:DISCOVERY_ORDER_EXPR,policy:canonicalPolicyRelation()}),...(priority.providers||{}),
   membership:membershipProvider(),watched:watchedProvider(),recovery:recoveryProvider({nowMs}),basis:basisProvider(),need:needProvider({nowMs,context})}});
+}
+
+// The input digest of each Film as it stands now, for the read-only dry run of a submit. A Film whose input cannot be bound has no digest.
+export async function liveInputDigests(db,filmIds){
+ const records=filmIds.length?await createInputReader(db)(filmIds):new Map(),out=new Map();
+ for(const id of filmIds){const record=records.get(id);if(!record)continue;try{out.set(id,assertBatchInput(record));}catch{/* no digest: the answer says `changed` */}}
+ return out;
 }
 
 // ---- the observation of the decision facts ------------------------------------------------------------------------------------------------------------------------------------------------------------------

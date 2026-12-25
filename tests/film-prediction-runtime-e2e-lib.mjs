@@ -52,6 +52,11 @@ async function scenario({file,tool}){
  assert.equal(start.data.status,'running');
  assert.deepEqual(films.map(film=>[film.filmId,film.plan]).sort(),[['film--1','prediction_only'],['film--2','prediction_only'],['film--9','fingerprint_and_prediction']]);
  assert.ok(start.data.profile&&start.data.contract&&!films[0].inputDigest,'the legacy answer shape');
+ const again=await tool('prediction_batch_start',{taskId:'task00',trigger:'scheduled',capacity:{remainingPercent:100}});
+ assert.equal(again.data.runId,runId,again.text);assert.deepEqual(again.data.films,films,'a repeat of the same start rejoins its run');
+ assert.equal((await tool('prediction_batch_start',{taskId:'task00',trigger:'scheduled',manifestSize:1})).data.code,'task_args_mismatch');
+ assert.equal((await tool('prediction_batch_start',{taskId:'task15',trigger:'scheduled',capacity:{remainingPercent:0}})).data.reason,'quota');
+ assert.equal((await tool('prediction_batch_start',{trigger:'manual',dryRun:true,pin:{filmIds:['film--1']}})).data.code,'pin_not_served');
  assert.equal((await tool('prediction_batch_manifest',{runId,taskId:'task00',part:'film',filmId:'film--1'})).data.film.filmId,'film--1');
  assert.equal((await tool('prediction_heartbeat',{runId,taskId:'task00'})).data.status,'running');
  const prediction={predictedRating:4,probability4Plus:.6,confidence:'medium',matchSignals:['Investigation'],mainRisk:'Mixed payoff',moodLabels:['мрачный','напряжённый']};
@@ -63,6 +68,13 @@ async function scenario({file,tool}){
  assert.deepEqual(submitted.data.pendingFilmIds.sort(),['film--2','film--9']);
  assert.equal(sql(file,"SELECT v.predicted_rating r FROM film_prediction_pointer p JOIN film_prediction_version v ON v.film_id=p.film_id AND v.version_id=p.version_id WHERE p.film_id='film:1'")[0].r,4);
  assert.equal(sql(file,'SELECT new_commits n FROM prediction_serving WHERE id=1')[0].n,1);
+ const checked=await tool('prediction_batch_validate',{taskId:'task00',items:[{filmId:'film--2',prediction}]});
+ assert.equal(checked.data.valid,true,checked.text);
+ const rows=()=>sql(file,'SELECT total_changes() n, (SELECT COUNT(*) FROM film_prediction_version) v, (SELECT document_json FROM prediction_lease) l')[0];
+ const state=rows(),dried=await tool('prediction_batch_submit',{runId,epoch,dryRun:true,items:[{filmId:'film--2',prediction},{filmId:'film--9',prediction},{filmId:'film--1',prediction},{filmId:'film--404',prediction}]});
+ assert.equal(dried.isError,false,dried.text);
+ assert.deepEqual(dried.data.results.map(r=>[r.filmId,r.status,r.liveInput]),[['film--2','would_write','same'],['film--9','validation_failure','same'],['film--1','already_current','not_eligible'],['film--404','not_in_manifest','not_eligible']],dried.text);
+ assert.deepEqual(rows(),state,'a dry run writes nothing');
  const held=await tool('prediction_batch_hold',{runId,epoch,taskId:'task00',items:[{filmId:'film--2',prediction}]});
  assert.equal(held.isError,false,held.text);
  assert.deepEqual((await tool('prediction_batch_manifest',{runId,taskId:'task00',part:'hold'})).data.filmIds,['film--2']);
