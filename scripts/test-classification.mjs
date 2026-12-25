@@ -3287,6 +3287,10 @@ export const FILES={
   "suite": "core",
   "note": "AIR-1087 (ADR 0293). programme_search, watchlist_get, finds_search, events_search on /mcp/site through the built Worker: Madrid evening across DST, paging, negative cases, database unchanged."
  },
+ "mcp-site-analytics-taste.mjs": {
+  "suite": "core",
+  "note": "AIR-1129: films and viewings datasets of analytics_query through the built Worker: taste groupings, unknown apart from zero, canonical Person fence after name hydration, no write."
+ },
  "mcp-site-analytics.mjs": {
   "suite": "core",
   "note": "AIR-1127: analytics_query of /mcp/site through the built Worker: prediction outcomes before the Madrid day, exclusions, unknown apart from zero, accuracy parity, closed contract, no write."
