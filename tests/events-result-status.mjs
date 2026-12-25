@@ -325,6 +325,25 @@ assert.equal(run("withEventResult('/events?result=error&result=warning','success
  assert.match(err,/event-status-error/);assert.doesNotMatch(err,/Проверка оценок прервана/);
  const ok=card({id:'d',type:'ratings',at:'2026-11-27T21:34:54Z',state:'finished',diary:{pages:1,rows:3,added:0,updated:0,written:1,unchanged:2,skipped:0,conflicts:0},removal:{pending:0,checked:0,rated:0,resolved:0}});
  assert.match(ok,/Оценки обновлены/);assert.match(ok,/Удалений обработано/);
+ // AIR-1108 (ADR 0297): a new unmatched Diary item is named in the title and warns, alone or beside other changes.
+ const run_=(diary,extra={})=>({id:'u',type:'ratings',at:'2026-11-27T21:34:54Z',state:'finished',diary:{pages:1,rows:3,added:0,updated:0,written:0,unchanged:3,skipped:0,conflicts:0,...diary},removal:{pending:0,checked:0,rated:0,resolved:0},...extra});
+ const title=event=>card(event).match(/<p class="event-title">(.*?)<\/p>/)[1];
+ const rated={details:{added:[{id:'a',title:'A',year:1999,rating:4}]}};
+ for(const [event,expected] of [
+  [run_({unresolved:1,unresolvedNew:1}),'Не сопоставлено: 1 новая запись'],
+  [run_({unresolved:5,unresolvedNew:2}),'Не сопоставлено: 2 новые записи'],
+  [run_({unresolved:5}),'Не сопоставлено: 5 новых записей'],
+  [run_({written:1,unresolved:1,unresolvedNew:1}),'Оценки обновлены · не сопоставлено: 1 новая запись'],
+  [run_({written:1,added:1,unresolved:1,unresolvedNew:1},rated),'Добавлена 1 оценка · не сопоставлено: 1 новая запись'],
+ ]){
+  assert.equal(title(event),expected);assert.match(card(event),/event-card-warning/);assert.match(card(event),/event-status-warning/);
+  assert.equal(run(`eventMatchesFilters(${JSON.stringify(event)},'ratings','warning')`),true);
+ }
+ const known=run_({written:1,unresolved:1,unresolvedNew:0});
+ assert.equal(title(known),'Оценки обновлены');assert.equal(status(known),'success');
+ assert.equal(run(`eventToastDetail(${JSON.stringify(run_({unresolved:1,unresolvedNew:1}))})`),'новых фактов: 0, не сопоставлено: 1');
+ const broken=run_({unresolved:1,unresolvedNew:1},{state:'error',cause:'failed'});
+ assert.equal(title(broken),'Оценки не обновились · не сопоставлено: 1 новая запись');assert.equal(status(broken),'error');
 }
 // AIR-741: the stored Watchlist Sync error is an error in the journal, the toast title and the result filter. Counts stay unknown; no-change is not invented.
 {

@@ -1,7 +1,7 @@
 # ADR 0297: an Event is news — nothing happened, no Event
 
 **Status:** Accepted  
-**Original decision date:** 2026-12-24  
+**Original decision date:** 2026-12-25  
 **Recorded at:** 2026-12-24  
 **Approval source:** [the owner's acceptance and the decision on unmatched Diary items, recorded on the pull request](https://github.com/vladimino/iptv-watchlist/pull/2207#issuecomment-8051274502)  
 **Related work:** [AIR-1108](https://trello.com/c/VgDcSuGg)  
