@@ -28,7 +28,7 @@ const binding={
   if(creates.filter(item=>item.id===request.id&&!item.failed).length>1)throw new Error('Instance already exists');
   liveness.set(request.id,'running');return {id:request.id};
  },
- async get(id){if(liveness.get(id)==='throw')throw new Error('upstream unavailable');if(!liveness.has(id))throw new Error('instance not found');return {status:liveness.get(id)};}
+ async get(id){if(liveness.get(id)==='throw')throw new Error('upstream unavailable');if(!liveness.has(id))throw new Error('instance.not_found');return {status:liveness.get(id)};}
 };
 const VERSION_OLD='0f0f0f0f-1111-4222-8333-444444444444',VERSION_NEW='1a1a1a1a-5555-4666-8777-888888888888';
 const env={BUCKET:bucket,TMDB_API_READ_ACCESS_TOKEN:'test',TMDB_REQUEST_INTERVAL_MS:0,LETTERBOXD_USERNAME:'tester',DISCOVERY_WORKFLOW:binding,CF_VERSION_METADATA:{id:VERSION_NEW,tag:'',timestamp:'2026-11-17T00:00:00Z'}};
@@ -255,6 +255,21 @@ await assert.rejects(tool(pins()),/worker timeout/);
 call('startRolloverSuccessor=globalThis.__realStart');
 reconciled=await call('reconcileDiscoveryWorkflow')(env,{});
 assert.equal(reconciled.started,true,JSON.stringify(reconciled));assert.deepEqual(creates.map(item=>item.id),[NEXT]);
+
+// 12b. AIR-1147, the production path of the two-minute tick. A recorded owner whose `get` answers `instance.not_found` is recreated under the SAME id; a live owner that
+// got that answer (workerd throws it for any failed status read) is only attached to; another error creates nothing.
+for(const live of [false,true]){
+ seed();
+ if(live){creates.push({id:OLD});liveness.set(OLD,'running');}
+ const get=binding.get;binding.get=async()=>{throw new Error('instance.not_found');};
+ const tick=await call('reconcileDiscoveryRecovery')(env,{});binding.get=get;
+ assert.equal(tick.started,true,JSON.stringify(tick));assert.equal(tick.instanceId,OLD);assert.equal(records.get(STATE).series,0);
+ assert.deepEqual([...new Set(creates.map(item=>item.id))],[OLD]);assert.equal(liveness.get(OLD),'running');
+ assert.equal(tick.attached,live);
+}
+seed();liveness.set(OLD,'throw');
+reconciled=await call('reconcileDiscoveryRecovery')(env,{});
+assert.equal(reconciled.reason,'instance_status_unknown',JSON.stringify(reconciled));assert.equal(creates.length,0);
 
 // A crash after the swap, then a new generation published before the repeat: the repeat does not create a stale successor, the reconcile decides.
 seed();
