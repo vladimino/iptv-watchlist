@@ -16,7 +16,7 @@ One Cloudflare Worker settings change on Worker **`iptv`**:
 
 Writers run only while the setting is `on` **and** both tables carry the migration-0069 columns (the shared probe `SOURCE_REFS_PROBE_SQL` returns 2); either alone writes nothing. With both, the next natural EPG publication and Discovery replay:
 
-- stage `source_lid` (member Letterboxd id) and `source_tmdb` (only under the `memberTmdbOwners` trust rule) on sealed rows, and copy them at publish;
+- stage `source_lid` (member Letterboxd id) and `source_tmdb` (only under the `memberSourceRefs` trust rule) on sealed rows, and copy them at publish;
 - write `canonical_film_id` at publish, Discovery assignment and replay as the resolver's survivor or `NULL`, guarded **inside the same statement** by the captured read-set (marker generation, claims/redirects/revisions, retirements, and the effective AIR-624 pair-veto evidence — a ledger-only change invalidates the guard even with unchanged claims/counts/revisions);
 - make the shared resolver's verdict (`resolveFilmIdentityBatch` with `pairVeto: true`, the AIR-847 shared predicate) Discovery's eligibility on the active path — every usable admitted Film, not only members/`discovery_admission`;
 - run the NULL-only binder in the existing Discovery cheap pass (pinned run, keyset over the partial indexes; never reassigns, unbinds, creates a Film or schedules anything);
