@@ -68,6 +68,8 @@ Per notification, shared by all devices. Only these two requests change it.
 
 ## Person subscriptions (`person-subscriptions/1`, stage 2)
 
+An `anticipated` notification needs an availability episode that opened after the bell was set. For a subscribed Film a new episode opens after 3 covered days with no known show, for every other Film after 14 ([ADR 0291 amendment 4](../../adr/0291-notification-center-reconciles-one-notification-per-film-episode.md#amendment-4-2026-12-25-air-1153-a-shorter-gap-for-a-subscribed-film), AIR-1153).
+
 The `person` reason is added only for a Film that is unwatched and, like `find`, not in the Watchlist (AIR-1149; a merged Film family counts as one). An unreadable Personal or Watchlist authority skips the kind for that run. Reasons stored earlier stay.
 
 The storage side of the Person bell (AIR-1135); the [UI](../../architecture/ui-and-read-models.md#stage-2-the-person-bell-air-1136-adr-0291-step-9) is AIR-1136. With the table of migration 0105 absent both methods answer `503`, `person_subscriptions_unavailable`.
