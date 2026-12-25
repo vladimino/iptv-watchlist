@@ -32,10 +32,16 @@ const before=await kept();
 
 const dry=await cleanup(adapter);
 assert.deepEqual([dry.stagesWithRows,dry.publishedRows,dry.liveClaims,batches,await rows(),dry.showRowsNotLive],[3,6,0,0,8,0]);
-// A staged show the live run no longer holds is reported.
-sqlite("INSERT INTO published_epg_stage_row (programme_run_id,chunk_index,ordinal,kind,item_ordinal,film_id,channel_id,start_ms) VALUES ('run-a',0,2,'show',0,'film:a','ch',5);");
-assert.equal((await cleanup(adapter)).showRowsNotLive,1);
-sqlite("DELETE FROM published_epg_stage_row WHERE programme_run_id='run-a' AND ordinal=2;");
+// Staged shows the live run no longer holds are counted as distinct slots over all stages, and the apply needs the acknowledgement.
+const staged=(id,ordinal,start)=>"INSERT INTO published_epg_stage_row (programme_run_id,chunk_index,ordinal,kind,item_ordinal,film_id,channel_id,start_ms) VALUES ('"+id+"',0,"+ordinal+",'show',0,'film:a','ch',"+start+");";
+sqlite(staged('run-a',2,5)+staged('run-a',3,5)+staged('run-b',2,5)+staged('run-b',3,7)+staged('run-open',2,9));
+assert.equal((await cleanup(adapter)).showRowsNotLive,2);
+const lossy={apply:true,expectStages:3,expectRows:10};
+await assert.rejects(cleanup(adapter,lossy),/history_loss_not_acknowledged: 2 /);
+assert.deepEqual([batches,await rows()],[0,13]);
+const acknowledged=await cleanup({...adapter,transaction:async()=>{throw new Error('reached_delete');}},{...lossy,acknowledgeHistoryLoss:true}).catch(error=>error.message);
+assert.equal(acknowledged,'reached_delete');
+sqlite("DELETE FROM published_epg_stage_row WHERE kind='show';");
 const go={apply:true,expectStages:3,expectRows:6};
 await assert.rejects(cleanup(adapter,{...go,expectRows:5}),/pins_moved/);
 assert.equal(batches,0);
@@ -61,6 +67,8 @@ assert.equal(before.published,published);
 assert.equal((await cleanup(adapter)).publishedRows,0);
 
 assert.deepEqual(parseArgs([]),{apply:false});
+assert.equal(parseArgs(['--apply','--confirm-go','--expect-stages','1','--expect-rows','1','--acknowledge-history-loss']).acknowledgeHistoryLoss,true);
+assert.throws(()=>parseArgs(['--acknowledge-history-loss']),/usage/);
 assert.deepEqual(parseArgs(['--apply','--confirm-go','--expect-stages','3','--expect-rows','6']),{apply:true,expectStages:3,expectRows:6});
 for(const argv of [['--apply'],['--apply','--confirm-go'],['--confirm-go'],['--apply','--expect-stages','1','--expect-rows','1'],['--max-stages','1'],['--x']])assert.throws(()=>parseArgs(argv),/usage/);
 fs.rmSync(root,{recursive:true,force:true});
