@@ -89,3 +89,12 @@ The screens are reversible by reverting code. The migration adds tables only; it
 ## Follow-ups
 
 [AIR-1110](https://trello.com/c/x4cadnWG), [AIR-1111](https://trello.com/c/eAX6vL4V), [AIR-1112](https://trello.com/c/KZKCFOwU), [AIR-1113](https://trello.com/c/FGdRwo3Z), [AIR-1115](https://trello.com/c/JDcZ18mO) to [AIR-1120](https://trello.com/c/G38tr07w).
+
+## Amendment 2026-12-25: the Films list covers the whole catalogue
+
+**Accepted** 2026-12-25 by the Product Owner for [AIR-1144](https://trello.com/c/1zJsdcHj) (option: the whole catalogue), [approval source](https://github.com/vladimino/iptv-watchlist/pull/2252#issuecomment-8062625215). Where the text above differs, this section applies.
+
+- **Owner decision.** The one list of «Фильмы», "no Russian title", covers the whole catalogue, not only the programme. This replaces "problem lists over the programme only" of the context and decision 1 **for Films only**. The People lists stay over the programme.
+- **Engineering choices.** Order: Films in the published programme, then watched or watchlisted, then the rest, newest in the catalogue first. The list is read in pages of 25 candidates. No migration and no write ([route contract](../reference/api/admin.md#all-catalogue-queues)).
+- **Dated verification.** A read-only production query on 2026-12-25 found 1,360 such Films of 16,190; 2 of them are in the programme.
+
