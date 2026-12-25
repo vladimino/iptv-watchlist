@@ -212,3 +212,24 @@ console.log('person-enrichment-writer: ok');
  assert.equal(now.name,'Брюс Уиллис');
  assert.ok(now.rows.some(row=>row.startsWith('Брюс Вилис |')),now.rows.join('; '));
 }
+// The name `prefer` replaces stays listed also when its value is already stored for the Person from another source, with no language.
+{
+ const {previewOwnerCommand,confirmOwnerCommand}=await import('../src/canonical-person-owner-preview.js');
+ const {readCanonicalPerson}=await import('../src/canonical-person-reader.js');
+ const file=await world();const env=await prime(file);
+ exec(file,"UPDATE canonical_person_authority SET mode='canonical',generation=1 WHERE id=1; UPDATE owner_review_authority SET mode='d1',generation=5,writes='open' WHERE id=1;");
+ const prefer=async value=>{const input={action:'prefer',personId:PID,revision:rev(file),value};const preview=await previewOwnerCommand(env,input);assert.equal((await confirmOwnerCommand(env,{input,digest:preview.digest})).state,'applied');};
+ const {adminPersonNameRows}=new Function('adminEscape',fs.readFileSync('src/admin/person-owner-view.js','utf8')+'\nreturn {adminPersonNameRows};')(value=>String(value));
+ const marked=async value=>(adminPersonNameRows(await readCanonicalPerson(env,PID)).match(new RegExp('<span>'+value+'</span><small>([^<]*)</small>'))||[])[1];
+ const record=(value,source)=>exec(file,`INSERT INTO person_record_alias (record_id,person_id,kind,value,source,language,type,observed_at,provenance_json) VALUES ('${PID}','${PID}','name','${value}','${source}',NULL,'name','${AT}',NULL);`);
+ await prefer('Первое Имя');
+ // a legacy row of the carrier record without provenance
+ exec(file,`INSERT INTO person_alias (person_id,kind,value,provenance_json) VALUES ('${PID}','name','Первое Имя',NULL);`);
+ record('Первое Имя','tmdb');
+ await prefer('Второе Имя');
+ assert.equal(await marked('Первое Имя'),'было раньше');
+ // a shadow row of another source that sorts before the mark
+ record('Второе Имя','ai');
+ await prefer('Третье Имя');
+ assert.equal(await marked('Второе Имя'),'было раньше');
+}

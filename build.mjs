@@ -689,6 +689,10 @@ writeAtomic('dist/server/index.js',[
  scopedImports('src/person-enrichment-priority.js','PersonEnrichmentPriority','const {database,many,one}=FilmPersonAuthority;\n'+
   'const {signalsOfPersons}=PersonEnrichmentStore;\n'+
   'const {WATCHED_FILM_IDS_SQL}=PersonFilmFacts;'),
+ // AIR-1151: the «Без русского имени» list of Admin (after the priority module: it takes TOP_BILLED from it).
+ scopedImports('src/admin-name-dead-end.js','AdminNameDeadEnd','const {database,many}=FilmPersonAuthority;\n'+
+  'const {readFactAuthorities,sameFactAuthorities,watchedFilmSql,watchlistFilmSql,WATCHED_FILM_IDS_SQL}=PersonFilmFacts;\n'+
+  'const {TOP_BILLED}=PersonEnrichmentPriority;'),
  scopedImports('src/person-enrichment-counters.js','PersonEnrichmentCounters',''),
  scopedImports('src/person-enrichment-status.js','PersonEnrichmentStatus','const {database}=FilmPersonAuthority;'),
  scopedImports('src/catalog-enrichment-availability.js','CatalogEnrichmentAvailability','const {database,one}=FilmPersonAuthority;\n'+

@@ -21,11 +21,8 @@ const MUTANTS=[
  ['an automatic stored Film conflict does not enter',"conflictItems((stored||[]).filter(HUMAN_CONFLICT),'stored')","conflictItems((stored||[]),'stored')"],
  ['an automatic canonical Person conflict does not enter',"name.status==='owner'?conflictItems","true?conflictItems"],
  ['an owner review that is not applied adds no Film conflict',"const conflicts=mergeConflicts(named.localizationConflicts,overlaid([]));","const conflicts=mergeConflicts(named.localizationConflicts,conflictItems(entry?.localizationConflicts,'review'));"],
- ['applied review conflicts replace the programme ones today',"record.todayConflict=overlaid(copied?.conflicts||[]).length>0;","record.todayConflict=(copied?.conflicts||[]).length>0||overlaid([]).length>0;"],
  ['a displaced name is kept against the owner name',"return adminPersonSubject(view,entry,at);","return entry;"],
  ['a displaced name stays searchable',"...(subject?.aliases||[]).map(item=>item.value),",""],
- ['the programme stand-in is displaced too',"cacheName:stored?null:name?.accepted??programmeName","cacheName:stored?null:name?.accepted??null"],
- ['a programme name stands in for a missing accepted name',"const preferred=accepted??programmeName;","const preferred=accepted;"],
  ['unreadable owner reviews are not zero',"if(reviews.reason)for(const code of LOCALIZATION_QUEUES)unavailable[code]=reviews.reason;\n const items=","const items="],
  ['a retired Person is typed',"if(redirects.has(id))return [id,{state:'redirected',to:redirects.get(id)}];",""],
 ];

@@ -101,6 +101,13 @@ const sqliteRows = text => { const out = sqliteSync(['-json', '-bail', file], {i
   assert.equal(after.preferred, before.item.preferred, 'the owner title stays the main one');
   const option = after.titleReview.options.find(item => item.value === 'Жара из TMDB');
   assert.deepEqual([option.preferred, option.provenance.imported], [false, 'tmdb']);
+  // another write of the owner does not take the source's title into the owner's record
+  const added = await post('heatlid', {filmId: after.id, requestId: 'req-own', mode: 'manual', value: 'Мой вариант', expectedVersion: after.titleReview.version, effect: 'add_alias'});
+  assert.equal(added.status, 200, JSON.stringify(added.body));
+  const stored = JSON.stringify((await vm.runInContext('adminLoadReviews', context)(env)).body.films.heatlid);
+  assert.ok(stored.includes('Мой вариант'));
+  assert.ok(!stored.includes('Жара из TMDB') && !stored.includes('importedOnly'), stored);
+  after.titleReview.version = (await card()).item.titleReview.version;
   const chosen = await post('heatlid', {filmId: after.id, requestId: 'req-switch', mode: 'manual', value: 'Жара из TMDB', expectedVersion: after.titleReview.version, effect: 'promote'});
   assert.equal(chosen.status, 200, JSON.stringify(chosen.body));
   const switched = (await card()).item;

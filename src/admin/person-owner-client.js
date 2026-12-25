@@ -46,16 +46,17 @@ function adminPersonOwnerMount(host, person, deps) {
     if (state.phase === 'busy') return;
     const typed = read(), picked = typeof chosen === 'string';
     const value = String(picked ? chosen : typed).replace(/\s+/g, ' ').trim();
+    const since = deps.touched ? deps.touched() : 0;
+    state.phase = 'busy'; paint();
+    // The command is chosen after the re-read of the last save: the Person may have got its main name from it.
+    if (settling) await settling;
     const main = (person.name && person.name.value) || '';
     const action = picked || !main ? 'prefer' : 'add_alias';
     if (action === 'add_alias' && value === main) return answer('result', {result: {state: 'current'}});
-    const since = deps.touched ? deps.touched() : 0;
-    state.phase = 'busy'; paint();
-    if (settling) await settling;
     const outcome = await adminSavePersonName(person, value, deps, action);
     // A variant the Person already has, perhaps one the list leaves out: it is listed, so it can be made the main one.
     if (action === 'add_alias' && outcome.state === 'refused' && outcome.code === 'person_owner_already_effective') {
-      state.extra = [...(state.extra || []), value]; state.draft = {value: ''};
+      state.extra = person.extraVariants = [...(state.extra || []), value]; state.draft = {value: ''};
       return answer('result', {result: {state: 'listed'}});
     }
     if (outcome.state === 'saved') {
@@ -84,7 +85,15 @@ function adminPersonOwnerMount(host, person, deps) {
   const onKey = async event => { if (event.key === 'Enter' && !event.isComposing && event.target && event.target.closest && event.target.closest('[data-owner-value]')) { event.preventDefault(); return write(); } };
   // The host outlives a re-render: the previous controller's listeners are removed, so one press is handled once.
   if (host.removeEventListener) { if (host.__ownerClick) host.removeEventListener('click', host.__ownerClick); if (host.__ownerKey) host.removeEventListener('keydown', host.__ownerKey); }
-  host.__ownerClick = onClick; host.__ownerKey = onKey;
+  // «Добавить» is off while the field is empty.
+  const onInput = event => {
+    if (!(event.target && event.target.closest && event.target.closest('[data-owner-value]'))) return;
+    const button = host.querySelector('[data-owner-act="add"]');
+    if (button) button.disabled = !String(event.target.value || '').trim();
+  };
+  if (host.removeEventListener && host.__ownerInput) host.removeEventListener('input', host.__ownerInput);
+  host.__ownerClick = onClick; host.__ownerKey = onKey; host.__ownerInput = onInput;
+  host.addEventListener('input', onInput);
   host.addEventListener('click', onClick);
   host.addEventListener('keydown', onKey);
   return {state, paint, click: onClick};

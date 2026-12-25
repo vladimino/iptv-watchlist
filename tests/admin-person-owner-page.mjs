@@ -15,7 +15,7 @@ const read = async () => personDetailVerdict(h.env, encodeURIComponent(TA));
 const sources = ['src/admin/client.js', 'src/admin/person-name-client.js', 'src/admin/person-client.js', 'src/admin/person-view.js', 'src/admin/person-owner-view.js', 'src/admin/person-owner-client.js', 'src/admin/person-merge-view.js', 'src/admin/person-merge-client.js'].map(f => fs.readFileSync(f, 'utf8')).join('\n');
 const escapeSource = fs.readFileSync('public/admin.js', 'utf8').match(/function adminEscape\(value\) \{[\s\S]*?\n\}/)[0];
 const ctx = vm.createContext({console, URL, URLSearchParams, Promise, JSON, Object, Array, Number, String, Map, Set, encodeURIComponent, setTimeout, clearTimeout, AbortController});
-vm.runInContext(escapeSource + '\nfunction adminUrl(state){return "/admin?id="+encodeURIComponent(state.id||"");}\n' + sources + '\nglobalThis.api={adminPersonOwnerEditor,adminPersonOwnerMount,adminPersonDetailPanel,adminOwnerRefusalText,ADMIN_OWNER_REFUSAL_TEXT,ADMIN_OWNER_RESULT_TEXT};', ctx);
+vm.runInContext(escapeSource + '\nfunction adminUrl(state){return "/admin?id="+encodeURIComponent(state.id||"");}\n' + sources + '\nglobalThis.api={adminPersonOwnerEditor,adminPersonOwnerMount,adminPersonDetailPanel,adminSavePersonName,adminOwnerRefusalText,ADMIN_OWNER_REFUSAL_TEXT,ADMIN_OWNER_RESULT_TEXT};', ctx);
 const api = ctx.api;
 
 // ---- a string-backed slot ----
@@ -201,6 +201,51 @@ assert.equal(detail.person.revision, rev(file, TA), 'the S4 detail carries the r
   const switched = await read();
   assert.equal(switched.person.name.value, 'Клинтон Иствуд');
   assert.ok(api.adminPersonOwnerEditor(switched.person, {phase: 'idle'}).includes('data-owner-variant="' + name + '"'), 'the previous name stays to switch back to');
+}
+
+// 7. a second «Добавить» while the card is being read again waits for it: the first name became the main one, so the second is a variant
+{
+  const person = {...detail.person, name: null, aliases: []};
+  const sent = [];
+  const fetch = async (url, init) => {
+    const body = JSON.parse(init.body);
+    if (body.ownerPreview) sent.push(body.ownerPreview.action);
+    return {ok: true, status: 200, json: async () => ({ok: true, preview: {digest: 'd'}, result: {state: 'applied'}})};
+  };
+  let read;
+  const handlers = [], field = {value: ''};
+  const host = {querySelector: selector => (selector === '[data-owner-value]' ? field : null), addEventListener(type, fn) { if (type === 'click') handlers.push(fn); }};
+  api.adminPersonOwnerMount(host, person, {fetch, saved: () => new Promise(resolve => { read = () => { person.name = {value: 'Первое'}; resolve(); }; })});
+  const press = () => handlers[0]({target: {closest: () => ({getAttribute: () => 'add'})}});
+  field.value = 'Первое';
+  const first = press();
+  while (!read) await new Promise(resolve => setTimeout(resolve, 0));
+  field.value = 'Второе';
+  const second = press();
+  read();
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.deepEqual(sent, ['prefer', 'add_alias']);
+  read();
+  await Promise.all([first, second]);
+}
+
+// «Добавить» is off while the field is empty
+assert.match(api.adminPersonOwnerEditor(detail.person, {phase: 'idle'}), /data-owner-act="add" disabled>/);
+assert.match(api.adminPersonOwnerEditor(detail.person, {phase: 'idle', draft: {value: 'Имя'}}), /data-owner-act="add">/);
+
+// 8. with the search index open: the replaced name is already a legacy alias without provenance; the mark is written on it and the index fence holds
+{
+  const world = await ownerWorld({index: true});
+  const other = ownerRouteHarness(world);
+  const {sqliteSync} = await import('./sqlite-session.mjs');
+  const card = () => personDetailVerdict(other.env, encodeURIComponent(TA));
+  const prefer = async value => assert.equal((await api.adminSavePersonName((await card()).person, value, {fetch: other.fetch})).state, 'saved');
+  await prefer('Первое Имя');
+  const carrier = rows(world, "SELECT person_id FROM person_dimension WHERE dimension='localization' AND value='Первое Имя'")[0].person_id;
+  assert.equal(sqliteSync(['-bail', world], {input: `INSERT INTO person_alias (person_id,kind,value,provenance_json) VALUES ('${carrier}','name','Первое Имя',NULL);`, encoding: 'utf8'}).status, 0);
+  await prefer('Второе Имя');
+  assert.match(api.adminPersonOwnerEditor((await card()).person, {phase: 'idle'}), /<span>Первое Имя<\/span><small>было раньше<\/small>/);
+  assert.match(rows(world, "SELECT provenance_json FROM person_alias WHERE value='Первое Имя'")[0].provenance_json, /"source":"previous"/);
 }
 
 function ownerFailureHtml(code) { return api.adminPersonOwnerEditor(detail.person, {phase: 'refused', error: {code}}); }

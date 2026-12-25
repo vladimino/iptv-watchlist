@@ -21,13 +21,20 @@ function ownerReviewsPeople(body){return ownerReviewsReadable(body)?body.people:
 function ownerReviewsWithFilm(doc,storedId,slice){
  return {contractVersion:1,films:{...doc.films,[storedId]:slice},people:doc.people};
 }
+// Without the marks the Admin read adds for its own list.
+function ownerStoredTitle(alias){
+ if(!alias.provenance?.imported&&!alias.provenance?.importedOnly)return alias;
+ const {imported,importedOnly,...provenance}=alias.provenance;
+ return {...alias,provenance};
+}
 function ownerFilmSlice(film){
  const localization=film.localization;
  const owner=localization?.status==='reviewed'&&localization?.provenance?.authority==='owner'?localization:null;
  return {
   filmId:film.id,
   localization:owner,
-  aliases:(film.aliases||[]).filter(alias=>alias&&alias.value&&(alias.kind||'title')==='title'),
+  // A title only a source brought (marked by the Admin read) is not the owner's record, until the owner has made it the main one.
+  aliases:(film.aliases||[]).filter(alias=>alias&&alias.value&&(alias.kind||'title')==='title'&&(!alias.provenance?.importedOnly||alias.provenance.previousPreferred||alias.provenance.authority==='owner')).map(ownerStoredTitle),
   titleReviews:film.titleReviews||[],
   localizationConflicts:film.localizationConflicts||[],
  };

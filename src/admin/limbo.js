@@ -109,7 +109,7 @@ function limboComputedQueue(records,overlay,now){
 }
 // One load of the current facts. A held or moved authority and an unreadable programme throw.
 async function adminLimboLoad(env,nowMs){
- const live=await AdminLiveReader.readAdminLiveProgramme(env,{kind:'film',programmeInputs:false,health:true});
+ const live=await AdminLiveReader.readAdminLiveProgramme(env,{kind:'film',health:true});
  const nowIso=new Date(nowMs).toISOString(),records=limboProgramme(live,nowIso),cache=ADMIN_LIMBO_CACHE;
  let queue=null,overlay=null;
  const reader=typeof PredictionComputedDiagnostics==='undefined'?undefined:PredictionComputedDiagnostics.readerFor(env);

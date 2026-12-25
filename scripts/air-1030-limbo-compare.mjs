@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import {webcrypto} from 'node:crypto';
 import {createHttpD1Env} from './events-d1-http-env.mjs';
-import {readOnly} from './admin-live-conflict-count.mjs';
+import {readOnly} from './admin-live-read-only.mjs';
 
 const BUCKET={get:async()=>null,head:async()=>null,list:async()=>({objects:[],delimitedPrefixes:[],truncated:false})};
 async function run(file,pathname){

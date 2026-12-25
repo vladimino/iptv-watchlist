@@ -1,5 +1,5 @@
 // AIR-1112: the list of «Люди» without a search (src/admin/person-missing-names.js) with the real person client and views over a stubbed fetch and a string-backed host, and the page script's rule for what happens after a save.
-// Proves: the sparse queue is read batch by batch; a line is one name and role with no control; a saved Person leaves the list and the next one is opened only when the owner has done nothing since and the saved card is
+// Proves: the sparse list is read batch by batch; a line is one name and role with no control; a saved Person leaves the list and the next one is opened only when the owner has done nothing since and the saved card is
 // still open; the list shows only without a search. No network.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -21,8 +21,8 @@ const json = body => ({ok: true, status: 200, json: async () => body});
 const fetch = async (path, init = {}) => {
   const url = new URL(String(path), 'https://admin.test');
   requests.push({method: init.method || 'GET', path: url.pathname, query: url.search});
-  if (url.pathname === '/api/admin/people') {
-    // the first batch holds nobody: the queue is sparse among all People of the programme
+  if (url.pathname === '/api/admin/people/name-dead-end') {
+    // the first batch holds nobody: the queue is sparse in this batch
     if (!url.searchParams.get('cursor')) return json({items: [], nextCursor: 'c1'});
     return json({items: Object.keys(people).map(id => ({personId: id, original: people[id].original})), nextCursor: null});
   }
@@ -54,6 +54,7 @@ await settle();
 assert.equal(host.hidden, false);
 assert.match(html, /Без русского имени/);
 assert.ok(requests.some(item => item.query.includes('cursor=c1')), 'the next batch is read on its own');
+assert.ok(requests.filter(item => item.path.startsWith('/api/admin/people')).every(item => item.path === '/api/admin/people/name-dead-end'), 'the list reads only the dead-end route');
 assert.match(html, /<span class="pl-name">Abbey Lee<\/span><span class="pl-role">актёр<\/span>/, 'the Latin name and the role');
 assert.doesNotMatch(html, /Эбби Ли|<b>Doe|<button|<input|<small>|data-nameless-row="person:named"/, 'escaped; no control, no counter; a named Person is not listed');
 assert.deepEqual(ready, ['person:a']);
@@ -73,7 +74,7 @@ api.calls.length = 0;
 api.open('person:b');
 api.adminNameSaved({personId: 'person:c'}, {value: 'В'}, true);
 assert.deepEqual([...api.calls], ['note:Сохранено: В']);
-assert.match(html, /У всех людей из программы есть имя по-русски/);
+assert.match(html, /Здесь нечего разбирать/);
 // The page script itself: the card is emptied before the next one is read, a refresh after a save keeps the field, and Escape in the merge search does not reach the page.
 {
   const nodes = {};

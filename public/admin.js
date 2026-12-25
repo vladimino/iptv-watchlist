@@ -268,7 +268,7 @@ function adminRefreshSaved(person) {
     }
     const others = editor.querySelector && editor.querySelector('[data-owner-variants]');
     if (others) {
-      const html = adminPersonNameRows(person);
+      const html = adminPersonNameRows(person, '', person.extraVariants);
       others.hidden = !html;
       others.innerHTML = html;
     }
@@ -483,7 +483,10 @@ function adminRussianChoices(review) {
   const rest = marked.flatMap(option => take(option.value, option.provenance.source === 'dictionary' || option.provenance.authority === 'dictionary' ? 'словарь' : 'твой'));
   // Every variant the owner added or a source brought is shown (an owner's one is removed from here); the cap only trims the rest.
   const own = new Set(options.filter(option => option.provenance && option.provenance.authority === 'owner' && option.provenance.added === 'alias').map(option => option.value));
-  return previous.concat(added, imported, rest.slice(0, Math.max(0, ADMIN_VARIANTS_SHOWN - added.length))).map(item => own.has(item.value) ? {...item, remove: true} : item);
+  // Whatever holds the owner's authority is never cut.
+  const mine = new Set(options.filter(option => option.provenance && option.provenance.authority === 'owner').map(option => option.value));
+  let room = Math.max(0, ADMIN_VARIANTS_SHOWN - added.length);
+  return previous.concat(added, imported, rest.filter(item => mine.has(item.value) || room-- > 0)).map(item => own.has(item.value) ? {...item, remove: true} : item);
 }
 // `extra`: a title the owner tried to add that the Film already had without being listed.
 function adminTitleRows(review, extra = []) {
@@ -540,7 +543,7 @@ function adminTitleSync(form) {
   const button = form.querySelector('[data-title-add]');
   if (button) {
     const blocked = adminTitleBlocked(form);
-    button.disabled = busy || (!(frozen && frozen.value === adminTitleTyped(form)) && !!blocked);
+    button.disabled = busy || (!(frozen && frozen.value === adminTitleTyped(form) && frozen.effect === adminTitleAddEffect(form)) && !!blocked);
     if (blocked) button.setAttribute('title', blocked);
     else adminClearAttr(button, 'title');
   }
@@ -880,7 +883,7 @@ function adminBindTitleReview(detail) {
     const value = picked ? chosen : adminTitleTyped(form);
     // The command of an unknown outcome is sent again as it was, whatever the card says now.
     let body = adminTitleFrozen(storedId, form.dataset.requestId);
-    if (!body || body.value !== value) {
+    if (!body || body.value !== value || body.effect !== effect) {
       const blocked = picked ? '' : adminTitleBlocked(form);
       if (blocked) return adminTitleSay(form, blocked, true);
       body = {filmId: form.dataset.filmId, requestId: adminTitleRequestId(), mode: 'manual', value, expectedVersion: form.dataset.version, effect};

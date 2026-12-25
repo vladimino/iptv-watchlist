@@ -108,13 +108,17 @@ export function projectAliases({aliases, facts, preferred}) {
     items.push({value: fact.value, kind: 'name', source: fact.source ?? null, language: tier ? 'ru' : null, type: tier ?? 'unverified', recordId: fact.recordId, observedAt: fact.observedAt ?? null, accepted: tier !== null});
   }
   items.sort((a, b) => byText(foldName(a.value), foldName(b.value)) || (a.accepted === b.accepted ? 0 : a.accepted ? -1 : 1) || byText(a.recordId || '', b.recordId || '') || byText(a.source || '', b.source || '') || byText(a.value, b.value));
+  // The owner's mark of any contributor of a value survives the choice of the listed one.
+  const marks = new Map();
+  for (const item of items) if (item.source === 'owner' || item.source === 'previous') { const key = foldName(item.value); if (marks.get(key) !== 'owner') marks.set(key, item.source); }
   const seen = new Set();
   const out = [];
   for (const item of items) {
     const key = foldName(item.value);
     if (!key || seen.has(key)) continue;
     seen.add(key);
-    out.push({...item, preferred: Boolean(preferred?.value) && foldName(preferred.value) === key});
+    const mark = marks.get(key);
+    out.push({...item, ...(mark && mark !== item.source ? {mark} : {}), preferred: Boolean(preferred?.value) && foldName(preferred.value) === key});
   }
   return out;
 }

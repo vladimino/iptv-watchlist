@@ -119,7 +119,7 @@ async function adminHealthRoute(request,env,url){
  if(request.method!=='GET')return adminError('method_not_allowed',405);
  // There is no pin: a `pin` sent by an older page is ignored.
  let live;
- try{live=await AdminLiveReader.readAdminLiveProgramme(env,{kind:'film',programmeInputs:false,health:true});}
+ try{live=await AdminLiveReader.readAdminLiveProgramme(env,{kind:'film',health:true});}
  catch(error){const refused=adminStorageRefusal(error);if(refused)return refused;return adminError(error?.code==='programme_unavailable'?'programme_unavailable':'storage_unavailable',503);}
  const run=live.runId,bucket=env.BUCKET,reads=[],members=adminLiveDistinct(live.items);
  // AIR-921 (ADR 0245 P17e): at the `film_id` route the dimensions read the programme records' public keys through the view scope (shared identity proof, 0064 tables by canonical film.id) and the population

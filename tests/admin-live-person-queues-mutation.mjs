@@ -6,7 +6,6 @@ import fs from 'node:fs';
 const MUTANTS=[
  ['an empty batch is not the end of the queue',"rest.length>batch.length?batch[batch.length-1]:null","null",'src/admin-live-reader.js'],
  ['a Film whose head is short of ten people is read whole',"found.size<PROGRAMME_ACTOR_LIMIT).map","found.size<1).map",'src/admin-live-reader.js'],
- ['the programme name stands in for a missing accepted name',"const copy=!all&&(!byKeys||query!==null)?await programmeCopy(env,runId):null;","const copy=null;",'src/admin-live-reader.js'],
  ['a search reads every match of the batch, not one page of it',"wanted=query===null?chosen.slice(0,limit):chosen","wanted=chosen.slice(0,limit)",'src/admin-live-reader.js'],
  ['a cursor is bound to its limit',"const bound={v:ADMIN_LIVE_PERSON_CURSOR,route:'people',population,queue,query,limit};","const bound={v:ADMIN_LIVE_PERSON_CURSOR,route:'people',population,queue,query};",'src/admin/read.js'],
  ['an unreadable predicate is not an empty page',"if(page.unavailable[queue])return unavailable(page.unavailable[queue]);","",'src/admin/read.js'],

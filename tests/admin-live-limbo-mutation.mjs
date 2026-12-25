@@ -6,7 +6,6 @@ import fs from 'node:fs';
 const MUTANTS=[
  ['the next page is judged at the clock of the first','nowMs=first.now;',''],
  ['the next page starts after the cursor key','cursor,now:nowMs,compare:','cursor:null,now:nowMs,compare:'],
- ['no programme document is read','programmeInputs:false,health:true});\n const nowIso=new Date(nowMs)','programmeInputs:true,health:true});\n const nowIso=new Date(nowMs)'],
  ['the TMDB claim is the canonical identity','canonicalIdentity:tmdb(record),',''],
  ['an unreadable domain is unread',"context.unread.push({subsystem:name,evidence:'unreadable'})",'null'],
  ['a held authority keeps its typed refusal',"snapshot=await adminLimboLoad(env,nowMs);}\n catch(error){const refused=adminStorageRefusal(error);if(refused)return refused;","snapshot=await adminLimboLoad(env,nowMs);}\n catch(error){"],

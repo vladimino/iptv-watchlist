@@ -35,7 +35,7 @@ const INVENTORY = [
   ['src/canonical-person-membership.js', 'person_redirect', 'DELETE FROM', 1, exempt(NO_NAME)],
   ['src/canonical-person-state.js', 'person_dimension', 'INSERT INTO', 2, covered(W)],
   ['src/canonical-person-state.js', 'person_dimension', 'DELETE FROM', 1, exempt("deletes only dimensions other than 'localization' (identity); the name inputs are the localization row, the source rows and the name aliases")],
-  ['src/canonical-person-state.js', 'person_alias', 'INSERT INTO', 2, covered(W)],
+  ['src/canonical-person-state.js', 'person_alias', 'INSERT INTO', 3, covered(W)],
   ['src/person-enrichment-writer.js', 'person_localization_source', 'INSERT INTO', 1, covered('tests/person-search-index-enrichment.mjs')],
   ['src/person-enrichment-writer.js', 'person_record_alias', 'INSERT INTO', 1, covered('tests/person-search-index-enrichment.mjs')],
   ['scripts/canonical-person-v1-scale-measure.mjs', 'person_record', 'INSERT INTO', 1, SCRIPT],

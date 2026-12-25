@@ -367,6 +367,27 @@ for (const [answer, words] of [[saved(), /^Сохранено: Первый$/], 
   assert.notEqual(posts[2].body.requestId, posts[0].body.requestId);
 }
 
+// After an unknown «Сделать главным», «Добавить» with the same text is another command: the effect differs.
+{
+  await reset();
+  cards['film:a'] = card('film:a', {title: 'Аферистка', reviews: [{from: {value: 'Мошенница'}, to: {value: 'Аферистка'}, effect: 'preferred_changed'}]});
+  draw('film:a');
+  respond = () => null;
+  pick('Мошенница');
+  await tick();
+  type(title(), 'Мошенница');
+  press();
+  await tick();
+  assert.deepEqual(posts.map(post => post.body.effect), ['promote', 'add_alias']);
+  assert.notEqual(posts[1].body.requestId, posts[0].body.requestId);
+}
+
+// Every variant with the owner's authority is listed, however many.
+{
+  const options = Array.from({length: 9}, (_, i) => ({value: 'Мой ' + i, provenance: {authority: 'owner', source: 'owner'}}));
+  assert.equal(context.adminRussianChoices({options, preferred: {status: 'reviewed', value: 'Главное'}}).length, 9);
+}
+
 // readback_failed: the reread proves the save by its audit entry, or the command stays.
 for (const landed of [true, false]) {
   await reset();

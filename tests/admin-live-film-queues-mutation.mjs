@@ -7,10 +7,8 @@ const MUTANTS=[
  ['two members of one Film are one row',"records.filter(record=>!seen.has(record.id)&&seen.add(record.id))","records"],
  ['the next page starts after the last served row',"const next=cut?items[limit-1].storedId:members.next;","const next=members.next;"],
  ['a cursor is bound to its queue and limit',"Object.keys(bound).every(name=>value?.[name]===bound[name])&&",""],
- ['the programme copy is read only for a search',"runId:query===null?null:members.runId","runId:members.runId"],
  ['the predictions queues are unavailable',"if(ADMIN_LIVE_FILM_UNAVAILABLE[queue])return unavailable(ADMIN_LIVE_FILM_UNAVAILABLE[queue]);",""],
  ['an unreadable predicate is not an empty page',"if(facts.unavailable[queue])return unavailable(facts.unavailable[queue]);",""],
- ['the overview reads no programme copy',"kind:'film',programmeInputs:false,source}","kind:'film',source}"],
  ['metadata-failed says how many Films were evaluated',"record.metadata?.enrichmentState===true).length","record).length"],
 ];
 const original=fs.readFileSync('src/admin/read.js','utf8');

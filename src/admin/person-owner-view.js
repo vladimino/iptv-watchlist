@@ -55,8 +55,8 @@ function adminVariantRows(items, pick, drop = '', lock = '') {
 const ADMIN_NAME_SOURCE_TEXT = {owner: 'добавлен тобой', previous: 'было раньше', tmdb: 'TMDB', wikidata: 'Wikidata', ai: 'ИИ', dictionary: 'словарь'};
 function adminPersonNameRows(person, lock = '', extra = []) {
   const current = (person.name && person.name.value) || '';
-  const items = (person.aliases || []).filter(item => item && (item.kind || 'name') === 'name' && item.value && item.value !== current && !item.preferred && (item.accepted || item.source === 'owner' || item.source === 'previous' || /^ru/i.test(item.language || '')))
-    .map(item => ({value: item.value, mark: ADMIN_NAME_SOURCE_TEXT[item.source]}));
+  const items = (person.aliases || []).filter(item => item && (item.kind || 'name') === 'name' && item.value && item.value !== current && !item.preferred && (item.accepted || item.mark || item.source === 'owner' || item.source === 'previous' || /^ru/i.test(item.language || '')))
+    .map(item => ({value: item.value, mark: ADMIN_NAME_SOURCE_TEXT[item.mark || item.source]}));
   for (const value of extra) if (value !== current && !items.some(item => item.value === value)) items.push({value});
   return adminVariantRows(items, 'data-owner-variant', '', lock);
 }
@@ -74,5 +74,5 @@ function adminPersonOwnerEditor(person, state) {
   else if (st.phase === 'busy') panel = '<p class="pl-note" data-owner-state="busy" role="status">Сохраняю…</p>';
   const rows = adminPersonNameRows(person, lock, st.extra);
   return `<section class="pc-name" data-owner-editor data-owner-person="${adminEscape(person.personId)}" data-owner-revision="${adminEscape(person.revision)}">`
-    + `<label for="admin-owner-value">Имя по-русски</label>${adminCurrentValue(person.name && person.name.value, 'data-owner-current')}<div class="pc-field"><input id="admin-owner-value" class="pc-input" type="text" maxlength="200" autocomplete="off" enterkeyhint="done" aria-label="Новое имя по-русски" data-owner-value value="${adminEscape(value)}"${lock}><button type="button" class="pc-button" data-owner-act="add"${lock}>Добавить</button></div><ul class="pc-others" data-owner-variants${rows ? '' : ' hidden'}>${rows}</ul><div aria-live="polite">${panel}</div></section>`;
+    + `<label for="admin-owner-value">Имя по-русски</label>${adminCurrentValue(person.name && person.name.value, 'data-owner-current')}<div class="pc-field"><input id="admin-owner-value" class="pc-input" type="text" maxlength="200" autocomplete="off" enterkeyhint="done" aria-label="Новое имя по-русски" data-owner-value value="${adminEscape(value)}"${lock}><button type="button" class="pc-button" data-owner-act="add"${lock || (String(value).trim() ? '' : ' disabled')}>Добавить</button></div><ul class="pc-others" data-owner-variants${rows ? '' : ' hidden'}>${rows}</ul><div aria-live="polite">${panel}</div></section>`;
 }
