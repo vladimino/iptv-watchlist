@@ -83,8 +83,9 @@ a.notify-title:hover{color:var(--lime)}
  .notify-item{grid-template-columns:40px minmax(0,1fr) 40px;grid-template-areas:"poster body mark" "poster show mark" "poster added mark";align-items:start}
  .notify-added span{display:inline}
 }
+@media(min-width:761px){.masthead.has-notify .brand{white-space:nowrap}}
 /* Tablet: the one-row header with the mailbox is wider than the screen, so it is tightened; nothing is hidden but the brand subtitle, as on a phone. */
-@media(min-width:761px) and (max-width:900px){
+@media(min-width:761px) and (max-width:940px){
  .masthead.has-notify .brand-sub{display:none}
  .masthead.has-notify .main-nav{margin-left:8px}
  .masthead.has-notify .main-nav a{padding:0 8px}
@@ -99,3 +100,5 @@ a.notify-title:hover{color:var(--lime)}
  .notify-page-head h1{font-size:26px}
  .notify-group-head .notify-action{width:100%;margin:0}
 }
+/* Narrow phones: the five links stay on one row; they wrap only when even this does not fit. */
+@media(max-width:401px){.main-nav a{padding:0 1px}}
