@@ -831,9 +831,10 @@ Answer `200`: `{ok: true, process, outcome, text, until?, reason?}`. `ok` means 
 |---|---|
 | `started` | a new run was started |
 | `done` | the pass ran to its end inside the request (posters, notifications) |
-| `partial` | posters: part was done, the schedule resumes the rest |
+| `partial` | posters: some Films were checked, the schedule resumes the rest; when none were, the answer is `busy`, `waiting` or `failed` |
 | `already_running` | running now; nothing second was started |
 | `just_ran` | pressed again within the interval; `until` |
+| `schedule_soon` | posters: from 30 minutes before the daily 03:24 UTC firing until 10 minutes after it; `until` |
 | `already_done` | this period's work is complete |
 | `not_due` | today's guide is not due yet; `until` |
 | `nothing_to_do` | no new work (for the producer this includes a chain that is already running) |
@@ -849,3 +850,5 @@ Answer `200`: `{ok: true, process, outcome, text, until?, reason?}`. `ok` means 
 | `external_runner` | predictions: the server cannot start them |
 
 `GET /api/admin/background` also answers `runNow`: `{name: {available: true}}` for each startable process and `{available: false, reason, text}` for `predictions`. A button should confirm, send one request, be disabled while it is in flight (posters and notifications can take a while), show `text`, and re-read the status; on a lost answer it must not resend by itself.
+
+A button press differs from the firing only so that it fits a request. Posters take no new batch after 15 seconds; a press that could check nothing because another writer or the shared cooldown holds the source saves no checkpoint and charges no retry attempt. Letterboxd makes one attempt (the cron keeps its 30 s and 90 s retries). The posters firing takes the same claim while it runs. A closed tab does not cancel a pass at once, but the runtime keeps it only for its grace period (`waitUntil`, about 30 seconds); a claim left by a cancelled request expires after two minutes, and an interrupted notification pass is completed by the next one.

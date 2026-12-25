@@ -42,6 +42,8 @@ function backgroundRunPorts(){
   held:(env,process)=>BackgroundPause.backgroundHeld(env,process),
   // posters: what the weekly firing would do, read first, so an idle week, a cooldown or a failed week is answered without a run
   before:{posters:async(env,now)=>{
+   const quiet=BackgroundRun.postersFiringWindow(now);
+   if(quiet)return {outcome:'schedule_soon',until:quiet};
    const read=await CatalogPosterWeekly.readCheckpoint(env);
    if(read.status==='invalid'||read.status==='unreadable')return {outcome:'unavailable',reason:'checkpoint_'+read.status};
    const checkpoint=read.checkpoint;
@@ -52,18 +54,24 @@ function backgroundRunPorts(){
   }},
   run:{
    epg:(env,now)=>EpgOrchestration.ensure(env,{now}),
-   discovery:env=>reconcileDiscoveryWorkflow(env,{}),
-   // the tick's own in-process retry pauses (30 s, 90 s) are not held open inside a request
-   letterboxd:(env,now)=>LetterboxdSync.ensure(env,{now,ports:letterboxdPorts(env),sleep:async()=>{}}),
+   discovery:async env=>{
+    const out=await reconcileDiscoveryWorkflow(env,{});
+    if(out?.reason!=='stopped')return out;
+    let continuation=null;
+    try{continuation=(await readContinuation(env)).record??null;}catch{/* answered as unavailable */}
+    return {...out,continuation};
+   },
+   // one attempt: the tick's own retries (30 s, 90 s apart) belong to the cron
+   letterboxd:(env,now)=>LetterboxdSync.ensure(env,{now,ports:letterboxdPorts(env),retry:false}),
    enrichment:async env=>{const out=await CatalogEnrichmentRunner.reconcile(env,{});return out.reconciled===false||out.created===false?{kicked:false,reason:out.reason}:out;},
    people:env=>PersonEnrichmentRunner.reconcilePerson(env),
    producer:(env,now)=>CanonicalProducerWorkflow.reconcileProducerChain(env,{now}),
-   posters:(env,now)=>CatalogPosterWeekly.run(env,{now,events:typeof CatalogPosterEventsD1!=='undefined'&&typeof EventAuthority!=='undefined'?{deliver:CatalogPosterEventsD1.deliverOwedPosterEvents,guard:EventAuthority.guardLegacyEventWrite,bracket:EventAuthority.withLegacyEventWrite}:null}),
+   posters:(env,now)=>CatalogPosterWeekly.run(env,{now,manual:{budgetMs:BackgroundRun.POSTERS_MANUAL_BUDGET_MS},events:typeof CatalogPosterEventsD1!=='undefined'&&typeof EventAuthority!=='undefined'?{deliver:CatalogPosterEventsD1.deliverOwedPosterEvents,guard:EventAuthority.guardLegacyEventWrite,bracket:EventAuthority.withLegacyEventWrite}:null}),
    notifications:(env,now)=>NotificationReconciler.reconcileNotifications(env,{now,predictions:typeof PredictionWiring!=='undefined'?{readRoute:()=>PredictionWiring.route(env),repository:PredictionWiring.repositoryFor(env)}:{}}),
   },
  };
 }
-async function adminBackgroundRunRoute(request,env,url){
+async function adminBackgroundRunRoute(request,env,url,execution){
  if(request.method!=='POST')return adminError('method_not_allowed',405);
  if(request.headers.get('Origin')!==url.origin)return adminError('origin_not_allowed',403);
  if(request.headers.get('X-IPTV-Admin-Action')!==BACKGROUND_RUN_ACTION)return adminError('action_not_allowed',403);
@@ -74,7 +82,10 @@ async function adminBackgroundRunRoute(request,env,url){
  if(parsed.error)return adminError(parsed.error,400);
  const body=parsed.value;
  if(Object.keys(body).some(key=>key!=='process')||typeof body.process!=='string')return adminError('invalid_request',400);
- const result=await BackgroundRun.runNow(env,body.process,{ports:backgroundRunPorts()});
+ // a closed tab or a dropped connection does not cancel a started pass at once: the runtime keeps it for its grace period after the client is gone
+ const pass=BackgroundRun.runNow(env,body.process,{ports:backgroundRunPorts()});
+ execution?.waitUntil?.(pass.catch(()=>{}));
+ const result=await pass;
  if(!result)return adminError('invalid_request',400);
  return json({ok:true,process:body.process,...result});
 }

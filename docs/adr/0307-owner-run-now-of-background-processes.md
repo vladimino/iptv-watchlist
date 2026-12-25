@@ -17,8 +17,8 @@ The owner asked for a «Запустить сейчас» action for every backg
 - `POST /api/admin/background/run {process}` (same owner guards as the pause write) calls **the function the schedule calls**, once. No force flag, no reset of a slot, day, week, cooldown, quarantine or budget.
 - Processes: `epg`, `discovery`, `letterboxd`, `enrichment`, `people`, `producer`, `posters`, `notifications`. `predictions` answers `external_runner`: they are computed by external ChatGPT Scheduled Tasks and the server cannot start them.
 - The owner's pause (ADR 0303) is read first and holds the button; an unread pause holds it too. This button starts scheduled work, so it is not one of the hand-started jobs that ADR 0303 keeps running under a pause.
-- A durable claim in the existing table `projection_run` (row `owner_run:<process>`, no migration) stops two presses running together and answers a repeat within one minute (ten for posters and notifications) without running anything. A claim left by a dead request expires after ten minutes.
-- The answer is one closed outcome code with a plain sentence. Nothing is retried by the endpoint; the Letterboxd tick's 30 s and 90 s in-process retry pauses are not held open inside a request.
+- A durable claim in the existing table `projection_run` (row `owner_run:<process>`, no migration) stops two presses running together and answers a repeat within one minute (ten for posters and notifications) without running anything. A claim left by a dead request expires after two minutes. The posters firing takes the same claim, and the button stands aside around it.
+- The answer is one closed outcome code with a plain sentence. Nothing is retried by the endpoint: the Letterboxd tick gets one attempt. A posters press is time-boxed to fit a request and writes nothing when it could check nothing.
 
 Delivered by the change: the server action. Not delivered: a button on a page; deployment and production verification.
 
@@ -28,7 +28,7 @@ Not documented.
 
 ## Consequences
 
-A press costs the pause read, the claim, one scheduled pass and the release. Work that is complete for its period (today's guide, the current Letterboxd slot, this week's posters) answers `already_done` or `not_due` and is not repeated. The claim does not cover the schedule itself: a press at the moment a cron fires relies on that path's own lease or compare-and-swap. The weekly posters run saves its checkpoint only at the end, so a press at 03:24 UTC can repeat its TMDB requests while the second save is refused.
+A press costs the pause read, the claim, one scheduled pass and the release. Work that is complete for its period (today's guide, the current Letterboxd slot, this week's posters) answers `already_done` or `not_due` and is not repeated. The claim covers the schedule only for posters; the other paths rely on their own lease or compare-and-swap. A request cancelled by the runtime after its grace period leaves the pass unfinished.
 
 ## Recovery and migration boundary
 
