@@ -5,7 +5,7 @@
  "person": {
   "personId": "person:actor/9",
   "name": null,
-  "originalName": null,
+  "originalName": null, "latinName": null,
   "roles": [
    "actor"
   ],

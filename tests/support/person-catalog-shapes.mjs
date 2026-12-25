@@ -26,8 +26,8 @@ export function portrait(value,at='portrait'){
  exact(value,{status:oneOf('present','absent','unusable','unavailable'),reference:nullable(string),source:nullable(oneOf('tmdb','wikidata')),license:nullable(string),attribution:nullable(string),licenseUrl:nullable(string)},at);
  assert.equal(value.reference!==null,value.status==='present',at+': only a present portrait has a reference');
 }
-export function personSummary(value,at='person'){
- exact(value,{personId:string,name:nullable(string),originalName:nullable(string),roles,counters:(item,path)=>exact(item,{films:nullable(count),watched:nullable(count)},path),portrait:(item,path)=>portrait(item,path)},at);
+export function personSummary(value,at='person',extra={}){
+ exact(value,{...extra,personId:string,name:nullable(string),originalName:nullable(string),roles,counters:(item,path)=>exact(item,{films:nullable(count),watched:nullable(count)},path),portrait:(item,path)=>portrait(item,path)},at);
 }
 const programme=(value,at)=>exact(value,{state:oneOf('complete','incomplete')},at);
 const errorBody=(value,at)=>exact(value,{code:string,reason:nullable(string)},at);
@@ -37,9 +37,10 @@ export function list(body){
  exact(body,{contract:oneOf('person-catalog/1'),state:oneOf('ok'),items:each(personSummary)},'list',{next:string,total:count,programme,fallbackSort:oneOf('name')});
  assert.ok(body.items.every(item=>item.name!==null||item.originalName!==null),'the list never holds an unnamed Person');
 }
+const personHead=(value,at)=>personSummary(value,at,{latinName:nullable(string)});
 export function detail(body){
- if(body.verdict==='found')return exact(body,{contract:oneOf('person-detail/1'),verdict:string,personId:string,person:personSummary},'detail');
- if(body.verdict==='redirected')return exact(body,{contract:oneOf('person-detail/1'),verdict:string,requestedId:string,personId:string,person:personSummary},'detail');
+ if(body.verdict==='found')return exact(body,{contract:oneOf('person-detail/1'),verdict:string,personId:string,person:personHead},'detail');
+ if(body.verdict==='redirected')return exact(body,{contract:oneOf('person-detail/1'),verdict:string,requestedId:string,personId:string,person:personHead},'detail');
  exact(body,{contract:oneOf('person-detail/1'),verdict:oneOf('absent','invalid','unavailable'),reason:string},'detail');
 }
 export function filmRow(value,at='film'){

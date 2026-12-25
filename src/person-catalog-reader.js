@@ -230,13 +230,25 @@ async function catalog(env,input,deps){
  const fallback=await answer(env,byName(request),deps);
  return {...fallback,body:{...fallback.body,fallbackSort:'name'}};
 }
+// AIR-993: the time of each step of a slow or refused list, step names and milliseconds only.
+export const PERSON_CATALOG_SLOW_MS=1500;
 async function answer(env,request,deps){
- const facts=factsOf(env,request,deps);
+ const clock=deps.now||Date.now,started=clock(),spent={};
+ const timed=async(step,work)=>{const at=clock();try{return await work();}finally{spent[step]=(spent[step]||0)+clock()-at;}};
+ const open=factsOf(env,request,deps),facts=()=>timed('facts',open);
+ let done=false;
+ try{const out=await steps(env,request,deps,facts,timed);done=true;return out;}
+ finally{
+  const total=clock()-started;
+  if(!done||total>=PERSON_CATALOG_SLOW_MS)console.log(JSON.stringify({event:'person_catalog_stages',ok:done,total,...spent}));
+ }
+}
+async function steps(env,request,deps,facts,timed){
  const ctx=personSearchContext(env,request,{...deps,requireCanonical:true,accept:(inner,ids)=>matching(inner,request,facts,ids,true)});
  const own=request.mode==='browse'||request.mode==='text'&&COUNT_SORTS.includes(request.order);
- const found=own?await ordered(ctx,request,facts):await searched(env,request,deps,ctx,facts);
+ const found=await timed('select',()=>own?ordered(ctx,request,facts):searched(env,request,deps,ctx,facts));
  const {authorities,programme}=await facts();
- let items=await cards(ctx,found.people,authorities);
+ let items=await timed('cards',()=>cards(ctx,found.people,authorities));
  // The answer describes one Person authority, and its facts one state of their own authorities. A moved personal authority only costs the counter, unless the request was filtered or ordered by it.
  if((await personSearchGate(ctx)).generation!==found.generation)throw unavailable('person_generation_moved');
  const after=await (deps.authorities||readFactAuthorities)(env);
