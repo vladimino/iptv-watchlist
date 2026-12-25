@@ -2893,6 +2893,9 @@ export const FILES={
  "film-prediction-runner.mjs": {
   "suite": "core"
  },
+ "film-prediction-runner-providers.mjs": {
+  "suite": "core"
+ },
  "film-prediction-selection.mjs": {
   "suite": "split",
   "kind": "performance",
