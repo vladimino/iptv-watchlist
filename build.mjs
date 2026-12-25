@@ -704,7 +704,7 @@ writeAtomic('dist/server/index.js',[
   'const {filmFailure,logFilmFailure}=CatalogEnrichmentProducer;\n'+
   'const {addCounts:addProvenance,emptyCounts:emptyProvenanceCounts}=FilmMetadataProvenance;\n'+
   'const {scopeOn:personScopeOn,consumeSignals:consumePersonSignals,consumeSignalsOf:consumePersonSignalsOf,peekDue:peekPersonDue,settleNameReceipts:settlePersonReceipts,runUnit:runPersonUnit,unitKey:personUnitKey,aiPage:personAiPage,runAi:runPersonAi}=PersonEnrichmentLane;\n'+
-  'const {readAiCursor,writeAiCursor,AI_REST_MS,mootSignals:mootPersonSignals,rearmRechecks:rearmPersonRechecks,nextWake:nextPersonWake,hasRunnable:hasPersonRunnable,metrics:personMetrics,claimMetrics:claimPersonMetrics}=PersonEnrichmentStore;\n'+
+  'const {readAiCursor,writeAiCursor,AI_REST_MS,mootSignals:mootPersonSignals,rearmRechecks:rearmPersonRechecks,nextWake:nextPersonWake,hasRunnable:hasPersonRunnable,metrics:personMetrics,claimMetrics:claimPersonMetrics,deferThrownWork}=PersonEnrichmentStore;\n'+
   'const {nextLane,pickInLane}=PersonEnrichmentPlan;\n'+
   'const {priorityWork:priorityPersonWork}=PersonEnrichmentPriority;\n'),
 scopedImports('src/person-enrichment-executor.js','PersonEnrichmentRunner','const {createGateReuse,database,many,one}=FilmPersonAuthority;\n'+
@@ -712,7 +712,7 @@ scopedImports('src/person-enrichment-executor.js','PersonEnrichmentRunner','cons
   'const {readControl}=CatalogEnrichmentStore;\n'+
   'const {reportTick}=CatalogEnrichmentEpisodeD1;\n'+
   'const {scopeOn,consumeSignals,consumeSignalsOf,peekDue,settleNameReceipts,runUnit,unitKey,aiPage,runAi,personExecutorSelected}=PersonEnrichmentLane;\n'+
-  'const {readAiCursor,writeAiCursor,AI_REST_MS,mootSignals,rearmRechecks,metrics,claimMetrics}=PersonEnrichmentStore;\n'+
+  'const {readAiCursor,writeAiCursor,AI_REST_MS,mootSignals,rearmRechecks,metrics,claimMetrics,deferThrownWork}=PersonEnrichmentStore;\n'+
   'const {nextLane}=PersonEnrichmentPlan;\n'+
   'const {priorityWork}=PersonEnrichmentPriority;\n'+
   'const {initPersonTick,tallyPersonUnit,tallyPersonAi,tallyNameCheck}=PersonEnrichmentCounters;\nconst {runNameCheck}=PersonNameCheck;\n'),

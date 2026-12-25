@@ -387,6 +387,18 @@ await nonFunctional('epg-publication-window',async()=>{
  console.log('AIR-946 epgWindowPlanRow> MAX '+before.maxSteps+' '+before.maxPlan+' LIMIT '+before.limitSteps+' '+before.limitPlan+' indexed MAX '+after.maxSteps+' '+after.maxPlan+' LIMIT '+after.limitSteps+' '+after.limitPlan+' CREATE '+createSteps+' '+maintained.join(' '));
 });
 
+// ---- a canonical write that keeps failing AFTER successful fetches (each resets the streak first): the streak still grows, so the Film is counted as stuck ----
+{
+ const w=world(1);
+ const flaky={DB:d1Standin(w.file,{rewrite:sql=>/INSERT[^;]*INTO film_metadata\b/.test(sql)?'SELECT broken FROM nowhere':sql})};
+ for(const streak of [1,2,3]){
+  sqlite(w.file,"UPDATE catalog_enrichment_state SET retry_at=NULL");
+  const result=await D.drain(flaky,{runId:'run-write-'+(tick++),clock,tools:{},fetchImpl:upstream()});
+  assert.ok(result.counts.errors>=1,JSON.stringify(result.counts));
+  assert.equal(rows(w.file,"SELECT MAX(transport_streak) AS s FROM catalog_enrichment_state WHERE status='due' AND part<>'film'")[0].s,streak);
+ }
+}
+
 // ---- a contention failure defers the Film DURABLY with a short backoff and never touches the 72 h clock ----
 {
  const w=world(2);

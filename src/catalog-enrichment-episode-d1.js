@@ -74,6 +74,34 @@ export async function reportTick(env,{tickId,attemptGen,state,finishedAt,counts,
  try{await handle.batch(statements);return true;}catch{return false;}
 }
 
+// ---- items that could not be written after several retries (owner rule 25 Dec 2026) ----
+// Compute-first from the state rows: a Film (or a Person work row) still unsettled with STUCK_AFTER_FAILURES consecutive failures of one kind (`failures`: repairable or Person lookups; `transport_streak`: transport and thrown
+// units), last attempted inside [from, until). The two counters are not added. Every attempt leaves `retry_at` at or after its own time and at most a day or so ahead, so the partial runnable indexes are read over that range only.
+export const STUCK_AFTER_FAILURES=3;
+const RETRY_SPAN_MS=48*3600000;
+const STUCK_WHERE=`COALESCE(s.retry_at,'')>=? AND COALESCE(s.retry_at,'')<? AND (s.failures>=${STUCK_AFTER_FAILURES} OR s.transport_streak>=${STUCK_AFTER_FAILURES}) AND s.updated_at>=? AND s.updated_at<?`;
+export const STUCK_FILMS_SQL=`SELECT COUNT(*) AS n FROM (SELECT s.film_id FROM catalog_enrichment_state s INDEXED BY catalog_enrichment_state_runnable WHERE s.cohort IN ('live','history') AND s.part<>'film' AND s.status IN ('due','deferred_repair') AND s.held=0 AND COALESCE(s.reason,'')<>'owner_blocked' AND ${STUCK_WHERE} UNION SELECT s.film_id FROM catalog_enrichment_state s INDEXED BY catalog_enrichment_state_anchor WHERE s.cohort IN ('live','history') AND s.part='film' AND s.status='active' AND s.reason='check_anchors' AND s.held=0 AND ${STUCK_WHERE})`;
+export const STUCK_PERSONS_SQL=`SELECT COUNT(DISTINCT s.person_id) AS n FROM person_enrichment_state s INDEXED BY person_enrichment_state_runnable WHERE s.cohort IN ('live','new','history') AND s.part<>'person' AND s.status IN ('due','deferred_repair') AND ${STUCK_WHERE}`;
+// -> a whole number, or null when either read failed (unknown, never a zero)
+export async function countStuck(handle,{from,until}){
+ const binds=[from,new Date(Date.parse(until)+RETRY_SPAN_MS).toISOString(),from,until];
+ try{
+  const films=whole((await one(handle,STUCK_FILMS_SQL,[...binds,...binds]))?.n),persons=whole((await one(handle,STUCK_PERSONS_SQL,binds))?.n);
+  return films===null||persons===null?null:films+persons;
+ }catch{return null;}
+}
+// The facts of a final's interval that its row does not freeze: the stuck items, and the Person records committed in it (by the ticks of either executor, over the start index).
+const FINAL_PERSON_SQL="SELECT SUM(CASE WHEN json_type(counts_json,'$.personCommitted')='integer' THEN json_extract(counts_json,'$.personCommitted') END) AS n FROM catalog_enrichment_tick WHERE started_at>=? AND started_at<=? AND state IN ('finished','stopped')";
+async function finalFacts(handle,row){
+ try{
+  const from=(await one(handle,'SELECT started_at FROM catalog_enrichment_tick WHERE attempt_gen=?',[row.lower_gen]))?.started_at;
+  if(!from||!row.closed_at)return {};
+  const until=new Date(Date.parse(row.closed_at)+1).toISOString();
+  const stuck=await countStuck(handle,{from,until}),committed=whole((await one(handle,FINAL_PERSON_SQL,[from,row.closed_at]))?.n);
+  return {...(stuck===null?{}:{stuck}),...(committed>0?{person:{committed}}:{})};
+ }catch{return {};}
+}
+
 // ---- the frozen result of an interval, from its ticks ----
 const SUM_KEYS=[['units','units'],['film_steps','steps'],['errors','errors'],['failed_statements','failedStatements']];
 const SOURCE_KEYS=['requests','transport','failed','cooldownSkips'];
@@ -298,10 +326,10 @@ export function transitionEventInput(row,kind,tick){
  return {id:episodeEventId(row.lower_gen,kind),type:EPISODE_EVENT_TYPE,occurredAt:tick.finished_at,
   details:{report:'transition',transition:kind,episode:{lowerGen:row.lower_gen},counts:countsOfTick(tick),observation:{[key]:value,generation:tick.attempt_gen}},refs:[],sources:[]};
 }
-export function finalEventInput(row){
+export function finalEventInput(row,facts={}){
  return {id:episodeEventId(row.lower_gen,'final'),type:EPISODE_EVENT_TYPE,occurredAt:row.closed_at,
   details:{report:'final',episode:{lowerGen:row.lower_gen,closedThrough:row.closed_through},counts:{units:row.units,filmSteps:row.film_steps,errors:row.errors,failedStatements:row.failed_statements},
-   stop:row.close_reason==='stopped'?'stopped':'quiescence',bySource:row.by_source_json?JSON.parse(row.by_source_json):null,provenance:stopOf(row.provenance_json)},refs:[],sources:[]};
+   stop:row.close_reason==='stopped'?'stopped':'quiescence',bySource:row.by_source_json?JSON.parse(row.by_source_json):null,provenance:stopOf(row.provenance_json),...facts},refs:[],sources:[]};
 }
 // ADR 0268 addendum: the Person section of an hourly body, or null (no `person` key at all). Present ONLY when freezePersonHour proved every counter of the hour; one unknown counter drops the whole section, never a partial sum or a zero.
 export function personSection(person){
@@ -314,14 +342,14 @@ export function personSection(person){
  }
  return out;
 }
-export function progressEventInput(row,hourKey,frozen,person=null){
+export function progressEventInput(row,hourKey,frozen,person=null,stuck=null){
  const from=hourStartOf(hourKey);
  if(!from||!frozen)return null;
  const until=new Date(Date.parse(from)+HOUR_MS).toISOString();
  return {id:episodeHourEventId(row.lower_gen,hourKey),type:EPISODE_EVENT_TYPE,occurredAt:from,
   details:{report:'progress',episode:{lowerGen:row.lower_gen},hour:hourKey,from,until,
    counts:{units:frozen.units,filmSteps:frozen.film_steps,errors:frozen.errors,failedStatements:frozen.failed_statements},
-   bySource:frozen.by_source_json?JSON.parse(frozen.by_source_json):null,...(personSection(person)?{person:personSection(person)}:{})},refs:[],sources:[]};
+   bySource:frozen.by_source_json?JSON.parse(frozen.by_source_json):null,...(personSection(person)?{person:personSection(person)}:{}),...(whole(stuck)===null?{}:{stuck})},refs:[],sources:[]};
 }
 const HOUR_PRESENT_QUERY="SELECT attempt_gen,state,counts_json,finished_at FROM catalog_enrichment_tick WHERE attempt_gen>=? AND finished_at>=? AND finished_at<? AND finished_at IS NOT NULL AND state IN ('finished','stopped')";
 // GET /api/events presentation only (ADR 0107): fill unknown `counts` on already-stored transition/progress Events from the tick rows those payloads already name. SELECT-only; never writes or republishes.
@@ -390,7 +418,7 @@ export async function deliverEpisodes(env,{nowMs=Date.now(),limit=EPISODE_DELIVE
   for(const kind of owed){
    const column=COLUMN[kind];
    let input=null;
-   try{input=kind==='final'?finalEventInput(row):transitionEventInput(row,kind,await readTick(handle,kind==='sql_warning'?row.first_warning_gen:row.first_error_gen));}catch{input=null;}
+   try{input=kind==='final'?finalEventInput(row,await finalFacts(handle,row)):transitionEventInput(row,kind,await readTick(handle,kind==='sql_warning'?row.first_warning_gen:row.first_error_gen));}catch{input=null;}
    if(!input){stats.failed++;allOk=false;continue;} // an unreadable first tick is never replaced by the current time or a guess
    const marked=`SELECT ${column} IS NOT NULL FROM catalog_enrichment_episode WHERE lower_gen=?`;
    const ack=handle.prepare(`UPDATE catalog_enrichment_episode SET ${column}=? WHERE lower_gen=? AND ${column} IS NULL`).bind(now,row.lower_gen);
@@ -493,7 +521,7 @@ export async function closeHourlyEpisodeProgress(env,{nowMs=Date.now(),limit=EPI
    let personTicks=[];
    const from=hourStartOf(hour),until=new Date(Date.parse(from)+HOUR_MS).toISOString();
    try{personTicks=await many(handle,PERSON_HOUR_SQL,[new Date(Date.parse(from)-60000).toISOString(),until,from,until]);}catch{/* no Person section, never a zero */}
-   const input=progressEventInput(row,hour,frozen,freezePersonHour([...hourTicks,...personTicks]));
+   const input=progressEventInput(row,hour,frozen,freezePersonHour([...hourTicks,...personTicks]),await countStuck(handle,{from,until}));
    if(!input)continue;
    stats.taken++;
    let ok=false;

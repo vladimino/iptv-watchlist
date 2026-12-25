@@ -161,6 +161,8 @@ const table = [
   [{type: 'catalog_enrichment', report: 'final', counts: {units: 104, filmSteps: 30, errors: 0, failedStatements: 0}}, 'success', 'known zero counters'],
   [{type: 'catalog_enrichment', report: 'final', counts: {units: 104, filmSteps: 30, errors: 0, failedStatements: 352}}, 'success', 'retried SQL failures do not warn'],
   [{type: 'catalog_enrichment', report: 'final', counts: {units: 1, filmSteps: 1, errors: 1, failedStatements: 0}}, 'success', 'retried errors do not warn'],
+  [{type: 'catalog_enrichment', report: 'progress', counts: {units: 0, filmSteps: 1, errors: 1, failedStatements: 0}}, 'error', 'failures and nothing written'],
+  [{type: 'catalog_enrichment', report: 'progress', counts: {units: 5, filmSteps: 1, errors: 0, failedStatements: 0}, stuck: 1}, 'warning', 'an item not written after several retries'],
   [{type: 'catalog_enrichment', report: 'final', stop: 'stopped', counts: {units: null, filmSteps: null, errors: null, failedStatements: null}, observation: {errors: 1}}, null, 'a partial observation is not a total and is not zero'],
   [{type: 'catalog_enrichment', report: 'final', counts: {units: 10, filmSteps: null, errors: 0, failedStatements: 0}}, null, 'null filmSteps is not success'],
   [{type: 'catalog_enrichment', report: 'final', outcome: 'finished', stop: 'handover', counts: {films: 4, errors: 0, failedStatements: 0}}, null, 'report final does not use the legacy films badge'],
