@@ -4,7 +4,7 @@
 
 **State (23 December 2026):** the backfill finished and the marker was opened ([evidence](../evidence/d1-migration/air-982-backfill-marker-open-2026-12-23.md)). Steps 1 to 5 are done; the text below remains the procedure for a repair or a rebuild, each under its own GO. A change to the rules the unit depends on (for example `originalName()`) does not show in production by itself ([gap](../evidence/d1-migration/air-982-backfill-marker-open-2026-12-23.md#gap-only-a-parity-pass-detects-such-a-change)): follow [After a change of the unit rules](#after-a-change-of-the-unit-rules).
 
-Status: **operator runbook for GO-gated steps; nothing on this page is authorized or executed by merging the code.** Steps 2 to 5 run through the owner-only MCP tool `person_search_index_operator` (`src/person-search-index-operator.js`) on the S3 planner (`src/person-search-index-reconciler.js`). The tool is inert: no route, Workflow, Scheduled Task or cron reaches either module, and nothing happens without a call. Every step that reads or writes production needs an operation-specific owner GO ([ADR 0270](../adr/0270-canonical-person-search-detail-and-owner-editor-in-admin.md) decision 9). Evidence: [planner (S3)](../evidence/d1-migration/person-search-index-s3-reconciler-2026-12-22.md), [operator](../evidence/d1-migration/person-search-index-operator-2026-12-22.md).
+Status: **operator runbook for GO-gated steps; nothing on this page is authorized or executed by merging the code.** Steps 2 to 5 run through the owner-only MCP tool `person_search_index_operator` (`src/person-search-index-operator.js`) on the S3 planner (`src/person-search-index-reconciler.js`). Without an owner call nothing happens: no route, Workflow or Scheduled Task reaches either module. The only thing that runs by itself is the [self-running parity pass](#self-running-parity-pass-air-980) after an owner `start`. Every step that reads or writes production needs an operation-specific owner GO ([ADR 0270](../adr/0270-canonical-person-search-detail-and-owner-editor-in-admin.md) decision 9). Evidence: [planner (S3)](../evidence/d1-migration/person-search-index-s3-reconciler-2026-12-22.md), [operator](../evidence/d1-migration/person-search-index-operator-2026-12-22.md).
 
 ## The operator
 
@@ -17,6 +17,8 @@ Who can call it: whoever passes the owner-only `IPTV MCP` Access application and
 | `apply` | the same, plus `confirmGo: true`, `requestId` (8 to 64 of `A-Za-z0-9_-`; a log correlation id only, not an idempotency key or a receipt), `expectedAuthorityGeneration`, `expectedSchemaVersion`, optional `acceptOverReference` | derived index rows |
 | `parity` | `passId` (absent: start a pass), `limit`, `pages` | only the pass checkpoint, private R2 `person-search-backfill/air-982/<passId>.json` |
 | `open_marker` | `passId`, `confirmGo: true`, `requestId`, both `expected*` pins | the readiness marker |
+| `start` | `confirmGo: true`, `requestId`, both `expected*` pins, optional `passId` | only the run state, private R2 `person-search-backfill/air-982/autorun.json` |
+| `stop` | none | only the run state |
 
 A mode refuses an argument it does not use (`argument_not_used_by_mode`). Absent tables answer `index_schema_absent`, a partial family `index_schema_inconsistent`; `apply` and `open_marker` also require Person authority `canonical`, the Film/Person gate `open` (`film_person_held`, `film_person_not_open`; asserted again inside each batch) and unmoved pins, and refuse with `writes: 0`. A failed batch or read answers a failure class only (`fence`, `constraint`, `overloaded`, `transport`, `unknown`) and the batch index, never the database text.
 
@@ -194,6 +196,23 @@ A pass does not pin the global `schema_contract` version. It pins two things, bo
 The `expected*` pins of `apply` and `open_marker` stay the current global version: they cover one batch. Read them with `status` right before the call.
 
 **A pass stored before this pin** has the version and no digest. It is judged by the migration files alone, and a `DROP TRIGGER`, `DROP INDEX` or `DROP VIEW` in between also ends it. If such a pass was already marked `pins_moved` and nothing but a forward version move over unrelated migrations differs from its stored pins, the next `parity` call with its `passId` resumes it: the walked ranges are kept and settled against their fingerprints. The checkpoint does not record why a pass ended. Authority and Film/Person generations only grow, so an end by them stays; a marker closed and opened again in between (only by hand, with the rollback below) would not be seen, so do not resume a pass across a rollback.
+
+## Self-running parity pass (AIR-980)
+
+For a pass that would otherwise need thousands of approved calls. One owner GO covers one `start` and every read until the run stops.
+
+1. `status`, and read `expect`.
+2. `{"mode":"start","confirmGo":true,"requestId":"<id>","expectedAuthorityGeneration":<n>,"expectedSchemaVersion":<v>,"passId":"<id of the pass to continue>"}`. Without `passId` a new pass starts. Do not call `parity` for that pass while it runs: the loser of the two answers `pass_changed_concurrently` and its portion is lost.
+3. Read `status`: `autorun` holds `running`, `stopped`, `passId`, `portions`, `overloads`, `movedPortions` and `progress` (`examined`, `ranges`, `pendingRanges`, `defects`, `gate`). Counts only.
+4. `{"mode":"stop"}` ends it (no D1 read, so it works during an overload). A portion already running finishes and saves its part of the pass.
+
+**How it runs.** The existing `1-59/2 * * * *` cron takes one `parity` portion (`limit` 50, `pages` 5) as its own promise with its own catch. A 15 minute lease in the state object stops portions from overlapping. No portion starts from 15:30 to 17:30 UTC (EPG run). It calls no other mode: nothing writes the index, and `apply` and `open_marker` stay owner calls. With no run, the tick costs one R2 read.
+
+**It stops for good** (`stopped`): `complete`; `gate_refused`; `defects` (any of `missing`, `stale`, `extra`, `unavailable`, `retiredWithoutRedirect`, `strays`); `pins_moved`; `unknown_error` or another refusal of `parity` by its name; `overloaded` (3 overloaded or transport-failed portions in a row, 30 minutes apart); `portion_never_finished` (3 invocations cut off in a row); `not_converging` (40 portions that found moved ranges, which bounds the whole-catalog settles); `owner`. A new `start` with the same `passId` continues the pass.
+
+**Time.** A portion examines at most 250 Persons, so 180 000 take at least 720 portions: about 24 hours of firing, about 26 to 27 hours with the pause. Overloads and moved ranges add to it.
+
+**After `complete`,** `open_marker` still needs a pass completed at most 60 minutes ago: call `parity` with its `passId` once to refresh it.
 
 ## Step 5: open the readiness marker (owner GO: open the Person search readiness marker)
 

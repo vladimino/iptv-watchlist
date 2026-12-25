@@ -449,6 +449,19 @@ flowchart LR
 
 The streak is accounted **inside the epoch-creating CAS** (restart adds one without credit; credit needs progress of the same generation and pass; a handoff only resets on credit), so no path skips it and `owner_epoch` is a fencing identity, not a budget. Details and the contract: [Canonical Producer chain and recovery](../adr/0238-canonical-producer-fast-recovery-on-the-existing-tick-and-unbounded-epoch-identity.md) and the [Scheduled Task contract](../reference/scheduled-tasks.md), which is **unchanged** (this path is Worker cron, not a Scheduled Task).
 
+### Owner-started Person search parity pass on the existing two-minute tick (AIR-980)
+
+The same firing also takes at most one portion of a Person search parity pass, but only after an owner `start` call: a fourth independent promise with its own catch, one R2 read when no run exists, paused 15:30 to 17:30 UTC. It writes no index row. Stop conditions: [runbook](../runbooks/person-search-index-backfill.md#self-running-parity-pass-air-980).
+
+```mermaid
+flowchart LR
+    owner["Owner: start (confirmGo, pins)"] --> state[("R2 autorun.json")]
+    tick["Cron 1-59/2: one firing"] --> state
+    state -->|"running and lease free"| portion["parity: limit 50, pages 5"]
+    portion --> pass[("R2 pass checkpoint")]
+    portion --> state
+```
+
 ### Catalog Enrichment fast recovery on the existing two-minute tick ([ADR 0259](../adr/0259-catalog-enrichment-fast-recovery-on-the-existing-two-minute-tick.md), AIR-814)
 
 The existing `1-59/2 * * * *` firing additionally starts `CatalogEnrichmentRunner.reconcileFast` as a **third independent promise with its own catch**, next to `reconcileDiscoveryRecovery` and `reconcileProducerRecovery`. There is no new cron, Scheduled Task, flag, schema or checkpoint protocol, and the periodic `11-59/15` reconcile (runnable check, outbox delivery, episode sealing) is unchanged and not run more often. An **eligible named-owner record** (`running`, or `parked` whose platform status is terminal) is recovered earlier; a live parked wait, a retired record, an absent or malformed one and an unknown authority keep the existing fallback and its latency. A failed `hold_park` ends the instance without waiting; leftover `started` ticks are not rewritten. Every outcome is typed (`idle`, `held`, `refused`, `recovered`, `uncertain`) and logged as one `catalog_enrichment_fast_tick` line; an outage is `refused`, never a healthy idle.

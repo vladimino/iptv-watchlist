@@ -1,5 +1,6 @@
 // AIR-982 (ADR 0270 decisions 3 and 9): the owner-only operator that runs steps 2 to 5 of docs/runbooks/person-search-index-backfill.md on the S3 planner. One handler behind the owner-only MCP tool
-// `person_search_index_operator`. INERT without a call: no cron, Workflow, Scheduled Task or route reaches it. It adds no planning rule and no unit SQL of its own. Answers carry counts and a cursor, never
+// `person_search_index_operator`. Without an owner `start` call it is INERT: no Workflow, Scheduled Task or route reaches it. After `start` the existing two-minute cron advances the parity pass, and only the
+// parity pass (AIR-980; `advancePersonSearchAutorun` below). It adds no planning rule and no unit SQL of its own. Answers carry counts and a cursor, never
 // a name or a term; the cursor is a base64url-encoded Person id (encoded, not encrypted).
 //   status       read only. Schema state, marker, Person and Film authority and the `expect` pins.
 //   dry_run      read only. At most `pages` pages of at most `limit` Persons after `after`. `pinsStable` is about the hard pins (below) during the call, not about data writers.
@@ -11,6 +12,8 @@
 //                The schema pin is not the global version (src/person-search-schema-pin.js): an unrelated migration leaves the pass running.
 //   open_marker  confirmGo, requestId, the expect pins and the passId of a complete clean pass at most 60 minutes old. It settles again (at most 20 walks), then ONE batch asserts the hard pins (the schema by its definitions), the global
 //                count and revision sums of that last fingerprint read and the structure of the index, and opens.
+//   start        confirmGo, requestId, the expect pins and optionally the passId of a pass to adopt. Records in a private R2 object that the cron may advance the parity pass. Writes nothing else.
+//   stop         ends that. A portion already running finishes and saves its part of the pass.
 // Why the fingerprints are enough (the member records' sum is needed): every writer of a name input or membership bumps, in its own batch, the revision of the holder Person or of one of its member records (some bump only the record), and it
 // keeps the unit of the holder exact in that same batch (S2).
 // Cost: a page of dry_run, apply or parity reads rows in proportion to the page. Whole-table reads are only the settle (fingerprints and strays), the opening batch and the one Person count that starts a pass.
@@ -23,7 +26,7 @@ import {evaluatePersonSearchActivationGate, planPersonSearchBackfillPage, readPe
 import {personSearchSchemaAssertion, personSearchSchemaMoveIsUnrelated, readPersonSearchSchemaPin} from './person-search-schema-pin.js';
 import {PERSON_SEARCH_MIGRATIONS} from './person-search-migrations.js';
 
-export const PERSON_SEARCH_OPERATOR_MODES = Object.freeze(['status', 'dry_run', 'apply', 'parity', 'open_marker']);
+export const PERSON_SEARCH_OPERATOR_MODES = Object.freeze(['status', 'dry_run', 'apply', 'parity', 'open_marker', 'start', 'stop']);
 export const PERSON_SEARCH_OPERATOR_PAGES_MAX = 20;
 export const PERSON_SEARCH_PASS_PREFIX = 'person-search-backfill/air-982/';
 export const PERSON_SEARCH_PASS_MAX_AGE_MS = 60 * 60 * 1000;
@@ -33,6 +36,12 @@ export const PERSON_SEARCH_OPEN_WALKS_MAX = 20;
 // A settle reads the whole catalog. A parity call does at most this many (the second one confirms what it walked again); what still moves waits for the next call.
 const PARITY_SETTLES_MAX = 2;
 const OPEN_ATTEMPTS = 3;
+// The self-running pass (AIR-980). One portion per cron firing; the lease covers the longest possible cron invocation, so a portion never overlaps another.
+const AUTORUN_KEY = PERSON_SEARCH_PASS_PREFIX + 'autorun.json';
+export const PERSON_SEARCH_AUTORUN = Object.freeze({limit: 50, pages: 5, leaseMs: 15 * 60 * 1000, backoffMs: 30 * 60 * 1000, overloadsMax: 3, unfinishedMax: 3, movedPortionsMax: 40});
+// 15:30 to 17:30 UTC is left to the EPG run.
+const PAUSE_FROM = 15 * 60 + 30, PAUSE_TO = 17 * 60 + 30;
+const DEFECTS = ['missing', 'stale', 'extra', 'unavailable', 'retiredWithoutRedirect', 'strays'];
 // Above every text in binary order: the end of the last range.
 const END = '\u{10FFFF}';
 const ARGS = Object.freeze({
@@ -41,6 +50,8 @@ const ARGS = Object.freeze({
   apply: ['after', 'limit', 'pages', 'confirmGo', 'requestId', 'expectedAuthorityGeneration', 'expectedSchemaVersion', 'acceptOverReference'],
   parity: ['passId', 'limit', 'pages'],
   open_marker: ['passId', 'confirmGo', 'requestId', 'expectedAuthorityGeneration', 'expectedSchemaVersion'],
+  start: ['passId', 'confirmGo', 'requestId', 'expectedAuthorityGeneration', 'expectedSchemaVersion'],
+  stop: [],
 });
 const COUNTS = ['examined', 'exact', 'missing', 'stale', 'extra', 'retired', 'unavailable', 'indexedPartial', 'retiredWithoutRedirect'];
 const DRY_COUNTS = [...COUNTS, 'missingRows', 'extraRows', 'sortDiffers', 'overReferenceBatches', 'd1Queries'];
@@ -354,6 +365,94 @@ async function openMarker(env, db, context, args, {now, migrations}) {
   return marker === 'open' ? reply(200, {ok: true, mode, marker, rewalkedRanges: walks, writes: 1}) : refuse(409, mode, 'readback_unproven', {writes: null, marker});
 }
 
+async function readAutorun(env) {
+  const object = await env.BUCKET.get(AUTORUN_KEY);
+  return object ? {state: await object.json(), etag: object.etag} : null;
+}
+const writeAutorun = (env, state, etag) => env.BUCKET.put(AUTORUN_KEY, JSON.stringify(state), {httpMetadata: {contentType: 'application/json'}, onlyIf: etag === undefined ? {etagDoesNotMatch: '*'} : {etagMatches: etag}});
+// What `status` shows: the lease and the request id stay inside.
+const autorunView = ({leaseUntil, requestId, ...state}) => state;
+
+async function startAutorun(env, args, {now}) {
+  const mode = 'start';
+  if (!env.BUCKET) return refuse(503, mode, 'storage_unavailable', {writes: 0});
+  if (args.passId !== undefined) {
+    if (!validPassId(args.passId)) return refuse(400, mode, 'invalid_pass_id', {writes: 0});
+    const pass = await readPass(env, args.passId);
+    if (!pass || pass.pass.version !== 2) return refuse(404, mode, 'pass_unknown', {writes: 0});
+  }
+  const stored = await readAutorun(env);
+  if (stored?.state.running) return refuse(409, mode, 'autorun_running', {autorun: autorunView(stored.state), writes: 0});
+  const state = {running: true, stopped: null, passId: args.passId ?? null, requestId: args.requestId, startedAt: new Date(now()).toISOString(), updatedAt: null,
+    portions: 0, overloads: 0, unfinished: 0, movedPortions: 0, notBefore: 0, leaseUntil: stored?.state.leaseUntil ?? 0, progress: null};
+  if (!await writeAutorun(env, state, stored?.etag)) return refuse(409, mode, 'autorun_changed_concurrently', {writes: 0});
+  log({mode, requestId: args.requestId, outcome: 'started'});
+  return reply(200, {ok: true, mode, autorun: autorunView(state), writes: 1});
+}
+
+// Needs no D1 read, so it works while D1 is overloaded.
+async function stopAutorun(env, {now}) {
+  const mode = 'stop';
+  if (!env.BUCKET) return refuse(503, mode, 'storage_unavailable', {writes: 0});
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const stored = await readAutorun(env);
+    if (!stored?.state.running) return reply(200, {ok: true, mode, already: true, ...(stored ? {autorun: autorunView(stored.state)} : {}), writes: 0});
+    const state = {...stored.state, running: false, stopped: 'owner', updatedAt: new Date(now()).toISOString()};
+    if (await writeAutorun(env, state, stored.etag)) return reply(200, {ok: true, mode, autorun: autorunView(state), writes: 1});
+  }
+  return refuse(409, mode, 'autorun_changed_concurrently', {writes: 0});
+}
+
+// The state after one portion, from the parity answer.
+function afterPortion(state, {body}, at) {
+  const next = {...state, updatedAt: new Date(at).toISOString(), portions: state.portions + 1, unfinished: 0, passId: body.passId ?? state.passId};
+  if (body.counts) next.progress = {examined: body.counts.examined, ranges: body.ranges, pendingRanges: body.pendingRanges, defects: Object.fromEntries(DEFECTS.map(key => [key, body.counts[key]])), gate: body.gate ?? null};
+  const stop = reason => ({...next, running: false, stopped: reason});
+  if (body.reason === 'pins_moved') return stop('pins_moved');
+  if (body.counts && DEFECTS.some(key => body.counts[key])) return stop('defects');
+  if (!body.ok) {
+    // A manual parity call saved the pass first: this portion is simply lost.
+    if (body.reason === 'pass_changed_concurrently') return next;
+    const transient = body.reason === 'authority_unreadable' || body.failureClass === 'overloaded' || body.failureClass === 'transport';
+    if (!transient) return stop(body.reason === 'read_failed' || body.reason === 'unhandled' ? 'unknown_error' : body.reason);
+    next.overloads = state.overloads + 1;
+    next.notBefore = at + PERSON_SEARCH_AUTORUN.backoffMs;
+    return next.overloads >= PERSON_SEARCH_AUTORUN.overloadsMax ? stop('overloaded') : next;
+  }
+  next.overloads = 0;
+  if (body.complete) return stop(body.gate.ok ? 'complete' : 'gate_refused');
+  if (body.movedRanges) next.movedPortions = state.movedPortions + 1;
+  return next.movedPortions >= PERSON_SEARCH_AUTORUN.movedPortionsMax ? stop('not_converging') : next;
+}
+
+// One cron firing: at most one parity portion. With no run it is one R2 read and nothing else. It calls no other mode, so it never writes the index or the marker.
+export async function advancePersonSearchAutorun(env, {now = () => Date.now(), operator = personSearchIndexOperator({now})} = {}) {
+  if (!env.BUCKET || !env.DB) return null;
+  const stored = await readAutorun(env);
+  if (!stored?.state.running) return null;
+  const {state} = stored, at = now(), day = new Date(at), minute = day.getUTCHours() * 60 + day.getUTCMinutes();
+  if ((minute >= PAUSE_FROM && minute < PAUSE_TO) || at < state.notBefore || at < state.leaseUntil) return null;
+  // Portions that never came back (the invocation was cut off) would repeat for ever.
+  if (state.unfinished >= PERSON_SEARCH_AUTORUN.unfinishedMax) {
+    await writeAutorun(env, {...state, running: false, stopped: 'portion_never_finished', updatedAt: day.toISOString()}, stored.etag);
+    return null;
+  }
+  const claimed = {...state, leaseUntil: at + PERSON_SEARCH_AUTORUN.leaseMs, unfinished: state.unfinished + 1};
+  const claim = await writeAutorun(env, claimed, stored.etag);
+  if (!claim) return null;
+  let answer;
+  try {
+    answer = await operator(env, {mode: 'parity', limit: PERSON_SEARCH_AUTORUN.limit, pages: PERSON_SEARCH_AUTORUN.pages, ...(state.passId ? {passId: state.passId} : {})});
+  } catch (error) {
+    answer = {body: {ok: false, reason: 'unhandled', failureClass: personSearchFailureClass(error)}};
+  }
+  const next = {...afterPortion(state, answer, now()), leaseUntil: 0};
+  // A `stop` during the portion moved the object: the owner's write stands.
+  await writeAutorun(env, next, claim.etag);
+  log({mode: 'autorun', portions: next.portions, outcome: next.stopped ?? (answer.body.ok ? 'advanced' : 'retry_later')});
+  return next;
+}
+
 // `now`, `planPage` and `migrations` are the clock, the S3 planner and what the migrations of this commit write; the Worker passes none, a test substitutes them.
 export function personSearchIndexOperator({now = () => Date.now(), planPage = planPersonSearchBackfillPage, migrations = PERSON_SEARCH_MIGRATIONS} = {}) {
   return async function handle(env, args = {}) {
@@ -367,15 +466,17 @@ export function personSearchIndexOperator({now = () => Date.now(), planPage = pl
     if (!Number.isInteger(pages) || pages < 1 || pages > PERSON_SEARCH_OPERATOR_PAGES_MAX) return refuse(400, mode, 'invalid_pages');
     const after = decodeCursor(args.after);
     if (after === null) return refuse(400, mode, 'invalid_cursor');
+    if (mode === 'stop') return stopAutorun(env, {now});
     const db = env.DB;
     if (!db) return refuse(503, mode, 'database_unavailable');
     let context;
     try { context = await readContext(db); } catch { return refuse(503, mode, 'authority_unreadable'); }
     if (mode === 'status') {
       const {schemaPin, ...view} = context;
-      return reply(200, {ok: true, mode, sideEffects: 'none', ...view, schemaDigest: schemaPin.digest, expect: expectOf(context)});
+      const autorun = env.BUCKET ? await readAutorun(env).then(stored => stored && autorunView(stored.state), () => 'unreadable') : null;
+      return reply(200, {ok: true, mode, sideEffects: 'none', ...view, schemaDigest: schemaPin.digest, expect: expectOf(context), ...(autorun ? {autorun} : {})});
     }
-    if (mode === 'apply' || mode === 'open_marker') {
+    if (mode === 'apply' || mode === 'open_marker' || mode === 'start') {
       const refused = writeRefusal(context, args);
       if (refused) return refuse(refused === 'confirm_required' || refused.startsWith('invalid') || refused === 'expect_pins_required' ? 400 : 409, mode, refused, {writes: 0});
     } else {
@@ -385,6 +486,7 @@ export function personSearchIndexOperator({now = () => Date.now(), planPage = pl
     if (mode === 'dry_run') return dryRun(db, context, {after, limit, pages, planPage, migrations});
     if (mode === 'apply') return apply(db, context, args, {after, limit, pages, planPage});
     if (mode === 'parity') return parity(env, db, context, args, {limit, pages, now, migrations});
+    if (mode === 'start') return startAutorun(env, args, {now});
     return openMarker(env, db, context, args, {now, migrations});
   };
 }
