@@ -63,6 +63,9 @@ assert.deepEqual(by(await query('airings',{groupBy:['basis']}),'basis'),{discove
 for(const [name,expected] of [['watchlist',{yes:1,no:4}],['watched',{no:5}]])assert.deepEqual(by(await query('airings',{groupBy:[name]}),name),expected);
 const finds=await query('airings',{groupBy:['find']});
 assert.deepEqual([by(finds,'find'),finds.unknown.groupBy],[{yes:2,no:2},{find:2}],'no prediction and unattached are unknown, never no');
+// Without a confidence the Finds page does not offer the film.
+sqlite(file,"UPDATE prediction_pointer SET display_json=json_remove(display_json,'$.confidence') WHERE film_id='tmdb_1';");
+assert.deepEqual(by(await query('airings',{groupBy:['find']}),'find'),{no:4});
 const weekdays=await query('airings',{groupBy:['weekday']});
 assert.equal(Object.values(by(weekdays,'weekday')).reduce((a,b)=>a+b),6);
 assert.deepEqual(by(await query('airings',{groupBy:['hour'],filters:[{field:'date',op:'eq',value:day(-2)}]}),'hour'),{[new Date(ms(-2)).toLocaleString('en-GB',{timeZone:'Europe/Madrid',hour:'2-digit'})|0]:2});
@@ -77,6 +80,18 @@ const old=await query('airings',{filters:[{field:'date',op:'lte',value:day(-55)}
 assert.deepEqual([old.total.n,old.window.from,old.window.days],[1,day(-61),7]);
 assert.equal((await call({dataset:'airings',filters:[{field:'date',op:'gte',value:day(-31)}]})).structuredContent.error,'window_too_wide');
 assert.equal((await call({dataset:'airings',filters:[{field:'date',op:'lastDays',value:3},{field:'date',op:'lt',value:day(-10)}]})).structuredContent.error,'invalid_arguments');
+
+// A slot the current run gave to another film is not a Film's earlier airing.
+sqlite(file,history(1,'empty',-45)+show(9,'empty',-45));
+const firstSeen=await query('airings',{filters:[{field:'date',op:'eq',value:day(-20)}],groupBy:['filmSeen','repeat']});
+assert.deepEqual(firstSeen.groups.map(group=>[group.key,group.n]),[[{filmSeen:'new',repeat:'no'},1]]);
+
+// A current-run row not attached yet keeps the history's Film of the same slot; another film there does not inherit it.
+const unbound=(id,channel)=>`INSERT INTO published_epg_show (programme_run_id,film_id,channel_id,basis,start_ms) VALUES ('run-1',${q(id)},${q(channel)},'discovery',${ms(-12)});`;
+sqlite(file,history(2,'a',-12)+history(2,'b',-12)+unbound('tmdb_2','a')+unbound('tmdb_7','b'));
+const kept=await query('airings',{filters:[{field:'date',op:'eq',value:day(-12)}],groupBy:['channelId','attached']});
+assert.deepEqual(kept.groups.map(group=>group.key),[{channelId:'a',attached:'yes'},{channelId:'b',attached:'no'}]);
+sqlite(file,`DELETE FROM airing_history WHERE start_ms IN (${ms(-12)},${ms(-45)});DELETE FROM published_epg_show WHERE start_ms IN (${ms(-12)},${ms(-45)});`);
 
 // Every read of the history, the run and the redirects is a seek: history only grows.
 const plans=[];

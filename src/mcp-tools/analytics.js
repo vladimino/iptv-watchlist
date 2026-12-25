@@ -464,12 +464,14 @@ const loadWatchlistAdds=(env,run,query)=>loadTaste(env,run,query,async(_,authori
 // The TV programme that has been on air (AIR-1131): one row per broadcast slot of the airing history (ADR 0298) and, for the last publication cycle, of the current run's started slots.
 // History grows without end, so every read is bounded by a Madrid date window: the filters on `date` set it, the default is the last 7 days and no window is wider than 31.
 const WINDOW_DEFAULT_DAYS=7,WINDOW_MAX_DAYS=31,SLOTS_MAX=200000,CHANNELS_LISTED_MAX=200;
-const SLOT_COLUMNS='channel_id,start_ms,channel,basis,canonical_film_id';
+const SLOT_COLUMNS='channel_id,start_ms,channel,basis,film_id,canonical_film_id';
 const HISTORY_SLOTS_SQL='SELECT '+SLOT_COLUMNS+' FROM airing_history INDEXED BY airing_history_by_start WHERE start_ms>=? AND start_ms<? ORDER BY start_ms LIMIT ?';
 const LIVE_SLOTS_SQL='SELECT '+SLOT_COLUMNS+' FROM published_epg_show INDEXED BY published_epg_show_by_generation WHERE programme_run_id=? AND start_ms>=? AND start_ms<? AND start_ms<=? ORDER BY start_ms LIMIT ?';
 const HISTORY_SINCE_SQL='SELECT start_ms AS ms FROM airing_history INDEXED BY airing_history_by_start ORDER BY start_ms LIMIT 1';
-// One seek per Film: its earliest retained slot.
-const FIRST_AIRED_SQL='SELECT j.value AS film_id,(SELECT h.start_ms FROM airing_history h INDEXED BY airing_history_by_film WHERE h.canonical_film_id=j.value ORDER BY h.start_ms LIMIT 1) AS first FROM json_each(?) j';
+// One seek per Film: its earliest retained slot. As in HISTORY_AIRED_SQL, a slot the current run lists under another film is not the history's.
+const FIRST_AIRED_SQL='SELECT j.value AS film_id,(SELECT h.start_ms FROM airing_history h INDEXED BY airing_history_by_film WHERE h.canonical_film_id=j.value '
+ +'AND NOT EXISTS (SELECT 1 FROM published_epg_show s INDEXED BY published_epg_show_by_generation WHERE s.programme_run_id=? AND s.start_ms=h.start_ms AND s.channel_id=h.channel_id AND s.film_id IS NOT h.film_id AND s.start_ms<=?) '
+ +'ORDER BY h.start_ms LIMIT 1) AS first FROM json_each(?) j';
 // The channels of the latest import that no policy excludes (owner override, then owner category, then provider category).
 const CHANNELS_SQL='SELECT e.channel_id AS id,e.name AS name FROM epg_channel e LEFT JOIN epg_channel_category o ON o.category_key=e.owner_category_key LEFT JOIN epg_channel_category p ON p.category_key=e.category_key '
  +"WHERE e.last_seen_revision=(SELECT import_revision FROM epg_channel_revision WHERE id=1) AND COALESCE(e.override_policy,o.policy,p.policy,'known_only')<>'deny_all' ORDER BY e.channel_id";
@@ -538,7 +540,14 @@ async function loadAirings(env,run,query){
  const live=cutoff===null?[]:await run(LIVE_SLOTS_SQL,[current,fromMs,toMs,cutoff,SLOTS_MAX+1]);
  // One row per slot; for the same slot the current run wins over the history (ADR 0298).
  const bySlot=new Map();
- for(const rows of [history,live])for(const row of rows)bySlot.set(row.channel_id+'\n'+row.start_ms,row);
+ const slotKey=row=>row.channel_id+'\n'+row.start_ms;
+ for(const row of history)bySlot.set(slotKey(row),row);
+ // A live row not attached yet keeps the canonical Film the history holds for the same film, as the capture writer does.
+ for(const row of live){
+  const key=slotKey(row),kept=bySlot.get(key);
+  if(row.canonical_film_id===null&&kept?.film_id===row.film_id)row.canonical_film_id=kept.canonical_film_id;
+  bySlot.set(key,row);
+ }
  if(history.length>SLOTS_MAX||live.length>SLOTS_MAX||bySlot.size>SLOTS_MAX)return {refused:'result_too_large',message:'Over '+SLOTS_MAX+' slots in the window: use fewer days.'};
  const slots=[...bySlot.values()];
  history.length=0;live.length=0;bySlot.clear();
@@ -552,7 +561,7 @@ async function loadAirings(env,run,query){
  const first=new Map();
  if(used.has('repeat')||used.has('filmSeen')){
   const survivor=new Map((await run(REDIRECTS_TO_SQL,[JSON.stringify(ids)])).map(row=>[row.from_id,row.to_film_id]));
-  for(const row of await run(FIRST_AIRED_SQL,[JSON.stringify([...ids,...survivor.keys()])])){
+  for(const row of await run(FIRST_AIRED_SQL,[current,cutoff,JSON.stringify([...ids,...survivor.keys()])])){
    const id=survivor.get(row.film_id)??row.film_id;
    if(row.first!==null)first.set(id,Math.min(row.first,first.get(id)??row.first));
   }
@@ -578,7 +587,7 @@ async function loadAirings(env,run,query){
  }
  // A Find of the Finds page: found by Discovery, not on the Watchlist, not watched, its current prediction over the floor. Unknown until a fact settles it.
  const findOf=(basis,member,seen,prediction)=>{
-  if(basis!==null&&basis!=='discovery'||member==='yes'||seen==='yes'||prediction&&!availableStrong(prediction))return 'no';
+  if(basis!==null&&basis!=='discovery'||member==='yes'||seen==='yes'||prediction&&(!prediction.confidence||!availableStrong(prediction)))return 'no';
   return basis===null||member===null||seen===null||!prediction?null:'yes';
  };
 
