@@ -402,6 +402,22 @@ for(const [stop,off] of [['not_selected',w=>Lane.setPersonExecutor(w.env,{on:fal
  await D.drain(w.env,{runId:'drain-base',clock,tools:{},fetchImpl,budget:{...D.BUDGET,personFloor:0}});
  assert.notEqual(fetchImpl.persons()[0],'960','history takes the first pick: '+fetchImpl.persons().join(','));
 }
+// The AI page walk advances while history units are due: a name closed before the stronger model existed (owner decision 2026-12-25) is asked again, one page per slice, and history units still run
+{
+ const {w,now,count}=await (async()=>{const w=await starved({history:40});return {w,now:manual(),count:where=>one(w,`SELECT COUNT(*) n FROM person_enrichment_state WHERE ${where}`)};})();
+ const CLOSED='person:tmdb_actor/107';
+ exec(w,`UPDATE person_enrichment_state SET status='complete_with_gaps' WHERE person_id='${CLOSED}' AND part='name';
+  INSERT INTO person_enrichment_state (person_id,part,source,status,reason,cohort,gaps_json,due_since,updated_at) VALUES ('${CLOSED}','name','ai','complete_with_gaps','model_null','history','["model_null","attempts:1"]','${T}','${T}');`);
+ let pages=0;const prepare=w.env.DB.prepare.bind(w.env.DB);
+ w.env.DB.prepare=text=>{if(text.includes('ORDER BY p.person_id LIMIT ?'))pages++;return prepare(text);};
+ const runner=model();
+ const due=count("status='due' AND source='tmdb'");
+ const result=await run(w,nameless,{personAi:runner,clock:now});
+ assert.equal(result.stop,'budget');
+ assert.ok(runner.asked.flat().includes(CLOSED),'the closed name is asked again: '+JSON.stringify(result.counts));
+ assert.equal(count("status='due' AND source='tmdb'")<due,true,'the history units went on');
+ assert.equal(pages,1,'one AI page per slice while history units are due');
+}
 if(!APPLIED){
  const second=spawnSync(process.execPath,[fileURLToPath(import.meta.url)],{env:{...process.env,PERSON_SEARCH_0092:'1'},stdio:'inherit'});
  assert.equal(second.status,0,'the same guarantees with 0092 applied');
