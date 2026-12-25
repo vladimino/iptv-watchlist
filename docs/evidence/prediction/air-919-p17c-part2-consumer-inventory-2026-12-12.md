@@ -34,7 +34,7 @@ Where the statements go: about **87 % are identity** (the shared `resolveFilmIde
 - **Direction C at the model level is accepted** (ADR 0245 decisions 1.3, P17, P11): ordinary facts and population are by canonical `film.id`; historical holders are reconciliation and diagnostics only. **D is rejected** (P17 is a prerequisite of P11; P12/P13 only delete the unreachable legacy path). C is not approval to break the external API: canonical ownership is separated from projection keys at the boundary, using only proven links and the keys real consumers use (`public/app.js:919,1098,1233,1958,2076`).
 - **No** whole-holder-key-set reader and no phantom holder entries kept only to preserve a number.
 - **Footer:** the A/B fork is wrong. 6,055 statements and 31.2 MB of full bodies on a polling endpoint is not the target, and no new batch resolver is built without proven need. First remove the cause: candidates from owning domains (canonical Film, availability, Personal), already-proven `film.id` not re-resolved, historical holders untouched, the existing shared bridge only at a real legacy spelling. A narrow projection or SQL aggregate for exact counts and bounded traversal for residual freshness. Then measure the whole endpoint offline.
-- **Limbo and the queue portions of footer and health:** AIR-920 (P17d).
+- **Limb and the queue portions of footer and health:** AIR-920 (P17d).
 - No arbitrary statement budget on Paid; look at real limits, latency, heap, CPU and the 70 MB regression.
 
 ## Footer: the minimal correct path (measured, offline, 12 Dec 2026, revised after the Coordinator's review of `fb0e9e6`)
@@ -86,7 +86,7 @@ Nothing in this PR is wired into the Worker bundle, so the footer, `/view`, heal
 
 **AIR-921 (P17e) owns the integration acceptance**: the real built Worker on both branches, full before/after route fixtures (`/view`, health, moods, footer, Similar), the whole-endpoint footer profile (Ratings, metadata, serialization, cold and warm, closing fences, heap, rows, statements, time, above 2,000 candidates and at 21,000), the 70 MB regression on the new branch, the Personal join by canonical `film.id` and rendered UI QA at 1280 and 390. The old-route regression above is not presented as a new-route result. A known defect of a reader or its resource bound is **not** deferred to AIR-921.
 
-**AIR-920 (P17d)** owns the computed queue candidates and diagnostics (limbo and the queue portions of footer and health); there is no new queue reader or mirror here, and AIR-920 is not a prerequisite of AIR-919.
+**AIR-920 (P17d)** owns the computed queue candidates and diagnostics (limb and the queue portions of footer and health); there is no new queue reader or mirror here, and AIR-920 is not a prerequisite of AIR-919.
 
 Documentation impact: this record, `docs/evidence/README.md`, `docs/reference/data/film-prediction-repository.md`.
 

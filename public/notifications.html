@@ -15,12 +15,12 @@
     <section class="notify-page" id="notify-page" aria-labelledby="notify-page-title">
       <div class="notify-page-head">
         <h1 id="notify-page-title">Уведомления</h1>
-        <button type="button" class="notify-link" id="notify-read-all" data-notify-all aria-disabled="true">Все прочитать</button>
+        <button type="button" class="notify-action" id="notify-read-all" data-notify-all aria-disabled="true"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M3 10l9-7 9 7v10H3zM3 10l9 7 9-7"/></svg><span>Пометить все прочитанными</span></button>
         <a href="#settings">Настройки</a>
       </div>
       <div class="f-seg notify-view" role="group" aria-label="Какие уведомления показывать">
-        <button type="button" id="notify-view-all" data-notify-view="all" aria-pressed="true">Все</button>
-        <button type="button" id="notify-view-unread" data-notify-view="unread" aria-pressed="false">Непрочитанные</button>
+        <button type="button" id="notify-view-all" data-notify-view="all" aria-pressed="true">Все <b id="notify-count-all"></b></button>
+        <button type="button" id="notify-view-unread" data-notify-view="unread" aria-pressed="false">Непрочитанные <b id="notify-count-unread"></b></button>
       </div>
       <div id="notify-page-error"></div>
       <div id="notify-feed" tabindex="-1"><p class="notify-status">Загружаем…</p></div>

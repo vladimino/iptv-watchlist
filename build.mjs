@@ -37,10 +37,10 @@ assets['/admin/films']=assets['/admin'];
 assets['/admin/people']=assets['/admin'];
 assets['/admin/limb']={body:fs.readFileSync('public/admin-limbo.html','utf8'),type:'text/html'};
 assets['/admin-limbo.js']={body:bundleAdmin([fs.readFileSync('src/admin/client.js','utf8'),fs.readFileSync('src/admin/limbo-client.js','utf8'),fs.readFileSync('src/admin/prediction-recovery-view.js','utf8'),fs.readFileSync('src/admin/discovery-recovery-view.js','utf8'),fs.readFileSync('public/admin-limbo.js','utf8')]),type:'text/javascript'};
-// The unified identity queue is its own page with its own script: the Limbo page and this one never share a bundle, so each starts only its own read.
+// The unified identity queue is its own page with its own script: the Limb page and this one never share a bundle, so each starts only its own read.
 assets['/admin/identity']={body:fs.readFileSync('public/admin-identity.html','utf8'),type:'text/html'};
 assets['/admin-identity.js']={body:bundleAdmin([fs.readFileSync('src/admin/client.js','utf8'),fs.readFileSync('src/admin/identity-work-client.js','utf8'),fs.readFileSync('src/admin/identity-work-view.js','utf8'),fs.readFileSync('public/admin-identity-work.js','utf8')]),type:'text/javascript'};
-// ADR 0178: the owner revoke workflow of one saved identity correction. Its own page and script: the read-only queue above and the Limbo page never share this bundle.
+// ADR 0178: the owner revoke workflow of one saved identity correction. Its own page and script: the read-only queue above and the Limb page never share this bundle.
 assets['/admin/identity/revoke']={body:fs.readFileSync('public/admin-identity-revoke.html','utf8'),type:'text/html'};
 assets['/admin-identity-revoke.js']={body:bundleAdmin([fs.readFileSync('src/admin/identity-revoke-client.js','utf8'),fs.readFileSync('src/admin/identity-revoke-view.js','utf8'),fs.readFileSync('public/admin-identity-revoke.js','utf8')]),type:'text/javascript'};
 // ADR 0181: the owner group workflow for one movie. Its own page and script: the read-only queue and the revoke page never share this bundle.
@@ -517,8 +517,9 @@ writeAtomic('dist/server/index.js',[
  // AIR-1072 (ADR 0291 section 9): the storage side of the Notification Center routes.
  scopedImports('src/notification-api.js','NotificationApi','const {database,many,one}=FilmPersonAuthority;\n'+
   'const {readAvailabilityByFilm}=AvailabilityReader;\n'+
-  'const {NOTIFICATION_REDIRECT_HOPS}=NotificationReconciler;\n'+
-  'const {personSubscriptionsPresent}=PersonSubscriptions;'),
+  'const {NOTIFICATION_REDIRECT_HOPS,notificationPersonNames}=NotificationReconciler;\n'+
+  'const {personSubscriptionsPresent}=PersonSubscriptions;\n'+
+  'const {showPhase,AVAILABILITY_SOON_MS}=FilmAvailability;'),
  scopedImports('src/film-page-sections.js','FilmPageSections','const {database,readBatch}=FilmPersonAuthority;\n'+
   'const {identityFenceStatement}=FilmAggregateResolver;\n'+
   'const {aliases}=FilmAggregate;\n'+
@@ -586,6 +587,14 @@ writeAtomic('dist/server/index.js',[
   'const {RANK,EVIDENCE_KEYS,hasCyrillic,clean,tierOf,rankOf,displayable,sufficient,compareCandidates,candidateOfFact,evidenceOf}=PersonNamePolicy;'),
  scopedImports('src/person-enrichment-sources.js','PersonEnrichmentSources','const {clean,causeDigest}=PersonEnrichmentPlan;'),
  scopedImports('src/person-enrichment-ai.js','PersonEnrichmentAi','const {clean,hasCyrillic,causeDigest}=PersonEnrichmentPlan;'),
+ scoped('src/domain/person-name-check.js','DomainPersonNameCheck'),
+ scopedImports('src/person-name-check.js','PersonNameCheck','const {database,many,one}=FilmPersonAuthority;\n'+
+  'const {controlGuard,personLeaseGuard}=CatalogEnrichmentPlan;\n'+
+  'const {nameFactOf,preferredName}=CanonicalPersonReadModel;\n'+
+  'const {declaredLanguage}=LocalizationResolution;\n'+
+  'const {retryAt}=PersonEnrichmentPlan;\n'+
+  'const {runBatch,MAX_BATCH}=PersonEnrichmentAi;\n'+
+  'const {NAME_CHECK_VERSION,FIRST_VOICE,SECOND_VOICE,THIRD_VOICE,OMITTED_CAP,BROKEN_CAP,inputName,nextVoice,decideVerdict}=DomainPersonNameCheck;'),
  scopedImports('src/person-enrichment-store.js','PersonEnrichmentStore','const {database,failed,many,one}=FilmPersonAuthority;\n'+
   'const {controlGuard,leaseGuard:drainLeaseGuard,personLeaseGuard:leaseGuard}=CatalogEnrichmentPlan;'),
  scopedImports('src/person-enrichment-producer.js','PersonEnrichmentProducer','const {decideName,mayReplace,rankOf,aiEligible,candidateOfFact,clean,retryAt,recheckAt,causeDigest}=PersonEnrichmentPlan;\n'+
@@ -680,7 +689,7 @@ writeAtomic('dist/server/index.js',[
  scopedImports('src/person-enrichment-status.js','PersonEnrichmentStatus','const {database}=FilmPersonAuthority;'),
  scopedImports('src/catalog-enrichment-availability.js','CatalogEnrichmentAvailability','const {database,one}=FilmPersonAuthority;\n'+
   'const {readAvailabilityByFilm}=AvailabilityReader;'),
- scopedImports('src/catalog-enrichment-drain.js','CatalogEnrichmentDrain','const {initPersonTick,tallyPersonUnit,tallyPersonAi}=PersonEnrichmentCounters;\n'+
+ scopedImports('src/catalog-enrichment-drain.js','CatalogEnrichmentDrain','const {initPersonTick,tallyPersonUnit,tallyPersonAi,tallyNameCheck}=PersonEnrichmentCounters;\nconst {runNameCheck}=PersonNameCheck;\n'+
   'const {createGateReuse,database,many,one}=FilmPersonAuthority;\n'+
   'const {reportTick,admissionOpen}=CatalogEnrichmentEpisodeD1;\n'+
   'const {ANCHOR_WHERE,DISAGREES,FRONT_CAUSE,LOCKED_CORE,OCCUPANCY_PART_WHERE,RUNNABLE_PART_WHERE,UNIVERSAL_SQL,acquireLease,catchupMarkedPreference,catchupStep,consumeSignal,justifiedFilms,mootPending,mootPresent,readCatchup,readControl,readUniversal,releaseLease,renewLease,runnableSignals,seedAhead}=CatalogEnrichmentStore;\n'+
@@ -702,7 +711,7 @@ scopedImports('src/person-enrichment-executor.js','PersonEnrichmentRunner','cons
   'const {readAiCursor,writeAiCursor,AI_REST_MS,mootSignals,rearmRechecks,metrics,claimMetrics}=PersonEnrichmentStore;\n'+
   'const {nextLane}=PersonEnrichmentPlan;\n'+
   'const {priorityWork}=PersonEnrichmentPriority;\n'+
-  'const {initPersonTick,tallyPersonUnit,tallyPersonAi}=PersonEnrichmentCounters;\n'),
+  'const {initPersonTick,tallyPersonUnit,tallyPersonAi,tallyNameCheck}=PersonEnrichmentCounters;\nconst {runNameCheck}=PersonNameCheck;\n'),
 scopedImports('src/catalog-enrichment-workflow.js','CatalogEnrichmentRunner','const {drain,hasRunnableWork,idleProof,BUDGET,DEFER_MINUTES,countingEnv}=CatalogEnrichmentDrain;\n'+
   'const {readControl,readUniversal}=CatalogEnrichmentStore;\n'+
   'const {closeHourlyEpisodeProgress,deliverEpisodes,sealEpisode,readAttemptGenChecked}=CatalogEnrichmentEpisodeD1;\n'),

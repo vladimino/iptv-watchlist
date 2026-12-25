@@ -9,7 +9,8 @@ import {scopeOn,consumeSignals,consumeSignalsOf,peekDue,settleNameReceipts,runUn
 import {readAiCursor,writeAiCursor,AI_REST_MS,mootSignals,rearmRechecks,metrics,claimMetrics} from './person-enrichment-store.js';
 import {nextLane} from './person-enrichment-plan.js';
 import {priorityWork} from './person-enrichment-priority.js';
-import {initPersonTick,tallyPersonUnit,tallyPersonAi} from './person-enrichment-counters.js';
+import {initPersonTick,tallyPersonUnit,tallyPersonAi,tallyNameCheck} from './person-enrichment-counters.js';
+import {runNameCheck} from './person-name-check.js';
 
 export const LEASE_PROJECTION='person_enrichment',TICK_PREFIX='person:';
 export const PERSON_BUDGET=Object.freeze({statements:1500,reserve:100,sliceMs:30000,overheadShare:1/3,guardMs:10000,prioritySignals:10});
@@ -127,6 +128,8 @@ export async function drainPerson(rawEnv,{runId,clock=()=>new Date().toISOString
    // the unindexed coverage read runs at most about once an hour (`claimMetrics`); a tick without the keys was not measured, never 0
    if(canStart())try{if(await claimMetrics(env,{now:clock()})){const m=await metrics(env);counts.personBacklog=m.backlog;counts.personComplete=m.complete;counts.personTotal=m.total;counts.personRetries=m.rows.reduce((sum,row)=>sum+row.retries,0);counts.personPortraitPresent=m.portrait?.present??0;counts.personPortraitAbsent=m.portrait?.absent??0;counts.personPortraitUnusable=m.portrait?.unusable??0;counts.personPortraitFailing=m.portrait?.failing??0;counts.personPortraitSourcesPresent=m.portraitSources?.present??0;counts.personPortraitSourcesAbsent=m.portraitSources?.absent??0;counts.personPortraitSourcesUnusable=m.portraitSources?.unusable??0;}}catch{/* a failed measurement is simply not reported */}
   });
+  // ADR 0296: one bounded pass of the name check per slice; off unless its switch is on
+  if(room())try{const checked=await runNameCheck(env,{runner:personAi,generation,leaseId,now:clock()});tallyNameCheck(counts,checked);aiCost(checked.cost);}catch(error){spared++;failed('name_check',error);}
   if(aiOn())aiCursor=await readAiCursor(env);
   // ADR 0287: the order of the Persons of the top set and of Watchlist and programme Films, loaded again when its queue runs out
   let priority={queue:[],done:false};

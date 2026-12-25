@@ -194,9 +194,17 @@ async function reset(open = 'film:a') {
   queue = null;
   await context.adminMissingLoad();
   assert.match($('#admin-title-queue').innerHTML, /Список не прочитан/);
-  queue = params => params.get('cursor') ? {items: [], nextCursor: null} : {items: [], nextCursor: 'next'};
+  const asked = [];
+  queue = params => (asked.push([params.get('population'), params.get('cursor')]), params.get('cursor') ? {items: [], nextCursor: null} : {items: [], nextCursor: 'next'});
   await context.adminMissingLoad();
   assert.match($('#admin-title-queue').innerHTML, /Список пуст/);
+  assert.deepEqual(asked, [['all', null], ['all', 'next']], 'the whole catalogue, and an empty page is walked');
+  queue = params => ({items: [{filmId: params.get('cursor') ? 'film:z' : 'film:a', originalTitle: 'x'}], nextCursor: params.get('cursor') ? null : 'next'});
+  await context.adminMissingLoad();
+  assert.match($('#admin-title-queue').innerHTML, /data-missing-more="">Показать ещё/);
+  await context.adminMissingMore();
+  assert.deepEqual(listed(), ['film:a', 'film:z'], 'the next page is added below');
+  assert.doesNotMatch($('#admin-title-queue').innerHTML, /data-missing-more/);
   context.adminMissingSync({view: 'films', q: 'x', id: ''});
   assert.equal($('#admin-title-queue').hidden, true, 'a search hides the list');
 }
@@ -266,6 +274,20 @@ for (const inFlight of [false, true]) {
   assert.equal(form().dataset.version, 'v2', 'the card touched during a save is read again');
   assert.equal($('#admin-detail-title').textContent, 'Первый');
   assert.deepEqual(listed(), ['film:b', 'film:c']);
+}
+
+// Saving the last loaded line reads the next page first and opens the line that follows.
+{
+  await reset();
+  const rows = ids => ids.map(id => ({filmId: 'film:' + id, originalTitle: 'Original ' + id, year: 2001}));
+  queue = params => (params.get('cursor') ? {items: rows(['c']), nextCursor: null} : {items: rows(['a', 'b']), nextCursor: 'next'});
+  await context.adminMissingLoad();
+  draw('film:b');
+  type(title(), 'Второй');
+  press();
+  await tick();
+  assert.equal(url.id, 'film:c');
+  assert.deepEqual(listed(), ['film:a', 'film:c']);
 }
 
 // Text typed over the sent title while in flight stays, and the card does not move on.
@@ -469,6 +491,28 @@ for (const [answer, effect] of [[reply(409, {reason: 'version_conflict'}), 'prom
   assert.deepEqual(posts[1].body, posts[0].body);
   assert.deepEqual([result(), title().value, form().dataset.version], ['Вариант удалён: Опечтка', 'Черновик', 'v2']);
   assert.doesNotMatch(chips(), /Опечтка/);
+}
+
+// The card left and opened again while a removal is in flight: the card on screen is the one read after the answer.
+{
+  await reset();
+  const withVariant = version => {
+    const value = card('film:a', {title: 'Аферистка', version});
+    value.review.item.titleReview.options = version === 'v1' ? [{value: 'Опечтка', provenance: {source: 'owner', authority: 'owner', added: 'alias'}}] : [];
+    return value;
+  };
+  cards['film:a'] = withVariant('v1');
+  draw('film:a');
+  respond = held(reply(200, {ok: true, changed: true}));
+  form().fire('click', {target: {closest: selector => selector === '[data-title-remove]' ? {getAttribute: () => 'Опечтка'} : null}});
+  await tick();
+  draw('film:b');
+  draw('film:a');
+  cards['film:a'] = withVariant('v2');
+  release();
+  await tick();
+  assert.deepEqual([result(), form().dataset.version], ['Вариант удалён: Опечтка', 'v2']);
+  assert.doesNotMatch($('[data-title-variants]').innerHTML, /Опечтка/);
 }
 
 // A card without a form says why: two saved records do not go away by repeating.

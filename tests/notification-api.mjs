@@ -11,7 +11,7 @@ import {d1Standin} from './d1-standin.mjs';
 import {migratedCopy} from './schema-template.mjs';
 import {workerBundle} from './worker-bundle.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
-import {UNREAD_PAGE_SQL,UNREAD_NEXT_PAGE_SQL,UNREAD_SQL} from '../src/notification-api.js';
+import {groupsSql,groupPageSql,showingOf,readNotificationGroups,READ_GROUP_SQL,UNREAD_SQL,TOTAL_SQL,NOTIFICATION_AVAILABILITY_CHUNK} from '../src/notification-api.js';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-notification-api-'));
 process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});
@@ -67,58 +67,173 @@ for(const flag of [undefined,'off','ON','on']){
  }
 }
 
-// ---- the feed, and GET/HEAD writing nothing ----
+// ---- the group list, and GET/HEAD writing nothing ----
+const rowIds=group=>group.items.map(item=>item.id);
+const shape=feed=>feed.groups.map(group=>[group.key,group.count,group.unread]);
 {
  const before=hash();
  const first=await call('/api/notifications');
  assert.equal(first.status,200);
  assert.ok(statements.length&&statements.every(text=>/^\s*(SELECT|WITH)\b/i.test(text)),'reads only');
  const feed=first.body;
- assert.deepEqual([feed.contract,feed.unread,feed.latestId,feed.items.length],['notifications/1',21,22,20]);
- assert.deepEqual(feed.items.slice(0,3).map(item=>[item.id,item.filmId]),[[22,'film:a'],[21,'film:c'],[20,'film:b']]);
- const [a,merged]=feed.items;
- assert.deepEqual(a.reasons.map(reason=>[reason.kind,reason.addedLater]),[['find',false],['anticipated',true]]);
+ assert.deepEqual([feed.contract,feed.unread,feed.total,feed.latestId,feed.nextGroups],['notifications/2',21,22,22,null]);
+ // 22 has «find» and «anticipated»: once, in «Особо жду»; 2 is read. The group with the newest notification first; counts add up to the total.
+ assert.deepEqual(shape(feed),[['anticipated',2,1],['find',20,20]]);
+ assert.deepEqual(feed.groups.map(rowIds),[[22,2],[21,20,19]]);
+ const [anticipated,find]=feed.groups,a=anticipated.items[0],merged=find.items[0];
+ assert.deepEqual([anticipated.kind,anticipated.person,a.also,a.find,a.addedLater],['anticipated',null,[{kind:'find'}],{predictedRating:null,confidence:null},true]);
  assert.deepEqual([a.film.titleState,a.film.titleFallback,a.film.originalTitle],['title_missing',{value:'Alpha',label:'original_title'},'Alpha']);
- assert.equal(a.availability.state,'available');
- assert.equal(merged.film.originalTitle,'Gamma','a retired id answers as its survivor');
- const second=await call('/api/notifications?cursor='+encodeURIComponent(feed.next));
- assert.deepEqual([second.body.items.map(item=>item.id),second.body.next],[[2,1],null]);
- assert.equal(second.body.items[0].readAt,stamp(2));
+ assert.deepEqual(a.showing,{state:'recording',startMs:now-5*H,channel:'C'},'the full ready showing from current availability');
+ assert.deepEqual([merged.filmId,merged.film.originalTitle],['film:c','Gamma'],'a retired id answers as its survivor');
  assert.equal((await call('/api/notifications',{method:'HEAD'})).status,200);
  assert.equal((await call('/api/notification-settings')).status,200);
+ // The group is reachable to its end, page by page, from the cursor of the preview.
+ const rest=(await call('/api/notifications?group=find&cursor='+encodeURIComponent(find.next))).body;
+ assert.ok(statements.every(text=>/^\s*(SELECT|WITH)\b/i.test(text)),'reads only');
+ assert.deepEqual([rest.group,rest.items.length,rest.items[0].id,rest.items.at(-1).id,rest.next],['find',17,18,1,null]);
+ const page=(await call('/api/notifications?group=find')).body;
+ assert.equal(page.items.length,20);
+ assert.equal(page.next,null);
+ assert.deepEqual((await call('/api/notifications?group=anticipated')).body.items.map(item=>item.id),[22,2]);
+ // The header list: titles only, no availability read.
+ const brief=(await call('/api/notifications?brief=1&unread=1')).body;
+ assert.deepEqual(brief.groups.map(group=>[group.key,group.count,group.items.length]),[['anticipated',1,1],['find',20,2]]);
+ assert.deepEqual(Object.keys(brief.groups[0].items[0]).sort(),['createdAt','film','filmId','id','readAt']);
+ assert.ok(!statements.some(text=>/published_epg/.test(text)),'no availability in the header list');
  assert.equal(hash(),before,'no GET or HEAD wrote');
- for(const cursor of ['x','2026-12-01T00:00:00.000Z_0'])assert.equal((await call('/api/notifications?cursor='+cursor)).status,400);
+ for(const query of ['cursor=x','cursor=2026-12-01T00:00:00.000Z_0','group=rare','group=person%3A','brief=0','brief=1&group=find','brief=1&upTo=3','upTo=x','unread=0','unread=true','unread='])assert.equal((await call('/api/notifications?'+query)).status,400,query);
 }
 
-// ---- the unread view (AIR-1141): the whole history, keyset pages that survive a mark between them, reads only ----
+// ---- the unread view: the same groups over the unread ones only; a page cursor survives a mark ----
 {
  const before=hash();
  const first=(await call('/api/notifications?unread=1')).body;
- assert.ok(statements.every(text=>/^\s*(SELECT|WITH)\b/i.test(text)),'reads only');
- assert.deepEqual([first.unread,first.latestId,first.items.length,first.items.some(item=>item.id===2)],[21,22,20,false]);
- assert.deepEqual([(await call('/api/notifications?unread=1&cursor='+encodeURIComponent(first.next))).body.items.map(item=>item.id),hash()===before],[[1],true]);
- exec('UPDATE notification SET read_at=created_at WHERE id IN (22,21,20);');
- const rest=(await call('/api/notifications?unread=1&cursor='+encodeURIComponent(first.next))).body;
- assert.deepEqual([rest.items.map(item=>item.id),rest.next,rest.unread],[[1],null,18],'no row skipped after marks');
- assert.deepEqual((await call('/api/notifications?unread=1')).body.items.map(item=>item.id),[19,18,17,16,15,14,13,12,11,10,9,8,7,6,5,4,3,1]);
- exec('UPDATE notification SET read_at=NULL WHERE id IN (22,21,20);');
- for(const value of ['0','true',''])assert.equal((await call('/api/notifications?unread='+value)).status,400,value);
+ assert.deepEqual([shape(first),first.total,first.unread],[[['anticipated',1,1],['find',20,20]],22,21]);
+ const cursor=encodeURIComponent(first.groups[1].next);
+ exec('UPDATE notification SET read_at=created_at WHERE id IN (21,20,19);');
+ assert.notEqual(hash(),before);
+ assert.deepEqual((await call('/api/notifications?unread=1&group=find&cursor='+cursor)).body.items.map(item=>item.id),[18,17,16,15,14,13,12,11,10,9,8,7,6,5,4,3,1],'no row skipped after marks');
+ exec('UPDATE notification SET read_at=NULL WHERE id IN (21,20,19);');
 }
 
 // ---- unprovable availability is unknown, never "no show" ----
 {
  exec("UPDATE published_epg_authority SET cutover='held';");
- assert.deepEqual((await call('/api/notifications')).body.items[0].availability,{state:'unknown'});
+ assert.deepEqual((await call('/api/notifications')).body.groups[0].items[0].showing,{state:'unknown',startMs:null,channel:null});
  exec("UPDATE published_epg_authority SET cutover='open';");
 }
 
-// ---- indexed plans ----
+// ---- which showing is named ----
 {
- const plan=async text=>(await d1Standin(file).prepare('EXPLAIN QUERY PLAN '+text).all()).results.map(row=>row.detail).join(' | ');
- assert.match(await plan("SELECT id FROM notification WHERE (created_at,id)<('x',1) ORDER BY created_at DESC,id DESC LIMIT 21"),/SEARCH notification USING (COVERING )?INDEX notification_feed/);
- assert.match(await plan(UNREAD_SQL),/notification_unread/);
- assert.match(await plan(UNREAD_NEXT_PAGE_SQL),/notification_unread/);
- assert.match(await plan(UNREAD_PAGE_SQL),/notification_unread/);
+ const film=(state,shows,extra={})=>({availability:{state,...extra},shows,coverage:'known_only',runtimeMinutes:null});
+ const show=(startMs,endMs,channel)=>({startMs,endMs,channel,channelId:'id-'+channel});
+ // On air (ends later) and a later one inside 24 hours: the recording that appears first.
+ assert.deepEqual(showingOf(film('soon',[show(now-H,now+H,'live'),show(now+2*H,now+3*H,'next')]),now),{state:'soon',startMs:now-H,channel:'live'});
+ assert.deepEqual(showingOf(film('unavailable',[show(now+48*H,now+50*H,null)],{nextStart:now+48*H}),now),{state:'later',startMs:now+48*H,channel:'id-null'},'further than 24 hours is not «Скоро»');
+ assert.equal(showingOf(film('unavailable',[]),now).state,'none');
+ assert.equal(showingOf({...film('unavailable',[]),coverage:'incomplete'},now).state,'unknown','an incomplete read never claims there is no show');
+}
+
+// ---- the by-film reader is asked in bounded chunks, so its per-request cap is never the reason a Film is unknown ----
+{
+ const asked=[];
+ const env2={DB:d1Standin(file,{maxBinds:100})};
+ await readNotificationGroups(env2,{displayTitles:async()=>({titles:{}}),readAvailability:async(_env,ids)=>{asked.push(ids.length);return {status:'ok',films:[]};}});
+ assert.ok(asked.length&&asked.every(count=>count<=NOTIFICATION_AVAILABILITY_CHUNK),String(asked));
+}
+
+// ---- Persons: a group per favourite, one deterministic choice between two, merges, and the group mark ----
+{
+ const copy=path.join(root,'persons.sqlite');
+ fs.copyFileSync(file,copy);
+ const run=text=>{const r=sqliteSync(['-bail',copy],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8'});if(r.status!==0)throw new Error(r.stderr);};
+ const read=text=>{const r=sqliteSync(['-json',copy],{input:text+';',encoding:'utf8'});if(r.status!==0)throw new Error(r.stderr);return r.stdout.trim()?JSON.parse(r.stdout):[];};
+ const environment={BUCKET:bucket,DB:d1Standin(copy,{maxBinds:100,exprDepth:100,compoundSelect:5,onQuery:text=>{statements.push(text);}})};
+ const get=async route=>(await call(route,{environment})).body;
+ const post=(route,body)=>call(route,{method:'POST',body,environment});
+ const EVA='person:tmdb_actor/1',BRUCE='person:tmdb_actor/2',OLD='person:tmdb_actor/3';
+ const person=(id,name)=>run(insert('person',{id,role_id:id.slice(7),contract_version:1,updated_at:T})+insert('person_record',{record_id:id,person_id:id,source:'tmdb',created_at:T,updated_at:T})
+  +insert('person_record_alias',{record_id:id,person_id:id,kind:'name',value:name,source:'tmdb',type:'credit',observed_at:T}));
+ run("UPDATE canonical_person_authority SET mode='canonical',generation=1 WHERE id=1;");
+ person(EVA,'Ева Грин');person(BRUCE,'Брюс Уиллис');
+ // OLD was merged into Eva: its reasons count for her group.
+ run(insert('person_redirect',{from_id:OLD,to_person_id:EVA,at:T}));
+ run('DELETE FROM notification_reason;DELETE FROM notification;');
+ const add=(id,filmId,reasons,readAt=null)=>run(insert('notification',{id,film_id:filmId,episode_at:stamp(id),created_at:stamp(id),read_at:readAt})
+  +reasons.map(([kind,subject,addedAt])=>insert('notification_reason',{notification_id:id,kind,subject_id:subject,added_at:addedAt??stamp(id),details_json:JSON.stringify(kind==='find'?{predictedRating:4.5,confidence:'medium'}:{name:'тогда'})})).join(''));
+ add(1,'film:a',[['person',EVA]]);
+ add(2,'film:a',[['find',''],['person',OLD]]);                      // person outranks find
+ add(3,'film:b',[['person',EVA,stamp(9)],['person',BRUCE,stamp(3)]]); // the earlier reason decides
+ add(4,'film:b',[['person',EVA],['person',BRUCE]]);                  // same moment: the smaller stored id
+ add(5,'film:c',[['person',BRUCE],['anticipated','']]);              // «Особо жду» outranks a Person
+ add(6,'film:c',[['find','']],stamp(7));
+ const feed=await get('/api/notifications');
+ assert.deepEqual(shape(feed),[['find',1,0],['anticipated',1,1],[EVA,3,3],[BRUCE,1,1]]);
+ assert.equal(feed.groups.reduce((sum,group)=>sum+group.count,0),feed.total);
+ const [,anticipated,eva,bruce]=feed.groups;
+ assert.deepEqual([eva.kind,eva.person,rowIds(eva),bruce.person.name,rowIds(bruce)],['person',{id:EVA,name:'Ева Грин'},[4,2,1],'Брюс Уиллис',[3]]);
+ assert.deepEqual(anticipated.items[0].also,[{kind:'person',person:{id:BRUCE,name:'Брюс Уиллис'}}]);
+ assert.deepEqual(eva.items[1].also,[{kind:'find'}],'its own merged id is not listed again');
+ assert.deepEqual([bruce.items[0].also,bruce.items[0].addedLater],[[{kind:'person',person:{id:EVA,name:'Ева Грин'}}],true]);
+ for(const key of [EVA,OLD])assert.deepEqual((await get('/api/notifications?group='+encodeURIComponent(key))).items.map(item=>item.id),[4,2,1],key);
+ assert.deepEqual((await get('/api/notifications?unread=1')).groups.map(group=>group.key),['anticipated',EVA,BRUCE]);
+ // The group mark is bounded by what the client has seen, and leaves every other group alone.
+ add(7,'film:a',[['person',EVA]]);
+ assert.equal((await post('/api/notifications/read-all',{upTo:6,group:'rare'})).status,400);
+ assert.deepEqual((await post('/api/notifications/read-all',{upTo:6,group:EVA})).body,{unread:3});
+ assert.deepEqual(read('SELECT id FROM notification WHERE read_at IS NULL ORDER BY id').map(row=>row.id),[3,5,7]);
+ assert.deepEqual((await post('/api/notifications/read-all',{upTo:7,group:'anticipated'})).body,{unread:2});
+ assert.deepEqual((await post('/api/notifications/read-all',{upTo:7,group:'find'})).body,{unread:2},'a notification of a Person group is not a find');
+ // A Person with no current name is named as the reason recorded it, in the header list too.
+ const NAMELESS='person:tmdb_actor/7';
+ run(insert('person',{id:NAMELESS,role_id:NAMELESS.slice(7),contract_version:1,updated_at:T}));
+ add(8,'film:a',[['person',NAMELESS]]);
+ for(const route of ['/api/notifications?brief=1&unread=1','/api/notifications'])assert.equal((await get(route)).groups.find(group=>group.key===NAMELESS).person.name,'тогда',route);
+ // Later pages of a view are bounded by it: what arrived after is neither listed nor counted.
+ const bounded=await get('/api/notifications?upTo=6');
+ assert.deepEqual([shape(bounded).find(group=>group[0]===EVA),bounded.groups.some(group=>group.key===NAMELESS)],[[EVA,3,0],false]);
+ assert.deepEqual((await get('/api/notifications?upTo=6&group='+encodeURIComponent(EVA))).items.map(item=>item.id),[4,2,1]);
+ assert.equal((await call('/api/notifications?upTo=0',{environment})).status,400);
+ run('DELETE FROM notification_reason WHERE notification_id=8;DELETE FROM notification WHERE id=8;');
+ // The group list pages: nothing is skipped or repeated.
+ for(let n=0;n<12;n++){person('person:tmdb_actor/9'+n,'P'+n);add(20+n,'film:a',[['person','person:tmdb_actor/9'+n]]);}
+ const one=await get('/api/notifications'),two=await get('/api/notifications?cursor='+encodeURIComponent(one.nextGroups));
+ assert.deepEqual([one.groups.length,two.nextGroups],[10,null]);
+ assert.equal(new Set([...one.groups,...two.groups].map(group=>group.key)).size,16);
+ assert.equal(one.groups.length+two.groups.length,16);
+}
+
+// ---- indexed plans of the real statements, and their cost over 10,000 notifications ----
+{
+ const copy=path.join(root,'large.sqlite');
+ fs.copyFileSync(file,copy);
+ const run=text=>{const r=sqliteSync(['-bail',copy],{input:text,encoding:'utf8',maxBuffer:1<<28});if(r.status!==0)throw new Error(r.stderr);return r.stdout;};
+ run('DELETE FROM notification_reason;DELETE FROM notification;'
+  +"WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<10000) INSERT INTO notification (id,film_id,episode_at,created_at) SELECT i,'film:'||i,'2026-12-01T00:00:00.000Z',strftime('%Y-%m-%dT%H:%M:%S.000Z',1790000000+i,'unixepoch') FROM n;"
+  +"INSERT INTO notification_reason (notification_id,kind,subject_id,added_at,details_json) SELECT id,CASE id%3 WHEN 0 THEN 'find' ELSE 'person' END,CASE id%3 WHEN 0 THEN '' ELSE 'person:p'||(id%40) END,created_at,'{}' FROM notification;");
+ const db=d1Standin(copy);
+ const plan=async(text,binds)=>(await db.prepare('EXPLAIN QUERY PLAN '+text).bind(...binds).all()).results.map(row=>row.detail).join(' | ');
+ const reasons=/SEARCH r USING (COVERING )?(INDEX sqlite_autoindex_notification_reason_1|PRIMARY KEY)/;
+ const all=await plan(groupsSql(false,false),[11,3]);
+ assert.match(all,reasons);assert.match(all,/SEARCH o USING INTEGER PRIMARY KEY/);
+ const unread=await plan(groupsSql(true,false),[11,3]);
+ assert.match(unread,/notification_unread/);assert.match(unread,reasons);
+ const page=await plan(groupPageSql(false,true),['find','x',1,21]);
+ assert.match(page,/SEARCH n USING INDEX notification_feed \(created_at<\?\)/);assert.match(page,reasons);assert.match(page,/person_redirect_by_target/);
+ // The only sort is of one notification's reasons: the page itself comes off the index in order.
+ assert.equal(page.match(/TEMP B-TREE/g).length,1);
+ assert.match(await plan(groupPageSql(true,false),['find',21]),/notification_unread/);
+ assert.match(await plan(READ_GROUP_SQL,['find','x',1]),/SEARCH notification USING/);
+ assert.match(await plan(UNREAD_SQL,[]),/notification_unread/);
+ assert.match(await plan(TOTAL_SQL,[]),/COVERING INDEX/);
+ // Statements are a fixed number whatever the history holds, and the answer stays a page.
+ statements=[];
+ let asked=0;
+ const answer=await readNotificationGroups({DB:d1Standin(copy,{maxBinds:100,onQuery:text=>{statements.push(text);}})},{displayTitles:async()=>({titles:{}}),readAvailability:async()=>{asked++;return {status:'ok',films:[]};}});
+ assert.deepEqual([answer.total,answer.unread,answer.groups.length,answer.groups.every(group=>group.items.length<=3),answer.groups.reduce((sum,group)=>sum+group.count,0)<=10000],[10000,10000,10,true,true]);
+ assert.ok(statements.length<=12&&asked<=3,statements.length+' statements, '+asked+' availability reads');
+ const bound={groups:await db.prepare(groupsSql(false,false)).bind(11,3).all()};
+ assert.equal(bound.groups.results.length,33,"ten groups and the one that proves a next page, three rows each");
 }
 
 // ---- mutation guards ----

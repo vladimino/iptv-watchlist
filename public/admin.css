@@ -140,7 +140,7 @@
 @media(max-width:760px){.admin-workspace{display:flex;flex-direction:column;align-items:stretch;gap:16px}.admin-views{align-self:stretch;width:100%;padding:0;border:0}}
 @media(max-width:800px){.admin-health-head{flex-wrap:wrap}.health-cards{grid-template-columns:repeat(2,minmax(0,1fr))}.health-group-facts div{grid-template-columns:minmax(0,1fr);gap:2px}.health-group-count{margin-left:0;width:100%}}
 @media(max-width:340px){.health-cards{grid-template-columns:minmax(0,1fr)}}
-/* Limbo inventory */
+/* Limb inventory */
 .admin-page .brand{white-space:nowrap}
 .limbo-filters h2{margin-bottom:4px}
 .limbo-form{display:flex;flex-wrap:wrap;align-items:flex-end;gap:10px 16px;margin:10px 0 0}

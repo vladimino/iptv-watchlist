@@ -98,6 +98,7 @@ These pages describe maintained operational boundaries under [authorization leve
 - [Letterboxd claim producer and backfill (retired by ADR 0295; history only)](letterboxd-claim-backfill.md)
 - [Letterboxd baseline import (owner approval required)](letterboxd-baseline-import.md)
 - [Deletion of frozen Personal rows and R2 copies (executed 23 Dec 2026; kept for recovery and history)](personal-frozen-rows-deletion.md)
+- [Predictions P10 observed material-input baseline: SELECT-only dry run and the owner-gated, idempotent apply (ADR 0245, AIR-890)](prediction-baseline.md)
 - [Personal baseline dry run over a frozen export (ADR 0246 node I3; offline planner, no live mode; producing the export and G2/G3 stay owner-gated)](personal-baseline-dry-run.md)
 - [Personal G2 Stage A: frozen inventory, create-only baseline import package, chunk readback and delta plan (ADR 0246, AIR-902; offline preparation, the L3 import needs its own owner GO)](personal-baseline-import.md)
 - [Personal G2 Stage B: frozen Diary inventory, create-only import package, named production operator, chunk readback and delta plan (ADR 0246, AIR-906; offline preparation, the L3 import needs its own owner GO)](personal-diary-import.md)

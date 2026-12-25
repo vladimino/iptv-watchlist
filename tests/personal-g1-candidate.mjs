@@ -249,7 +249,8 @@ let measured=null;
   const hits=names.filter(name=>new RegExp('\\b'+name+'\\b').test(text));
   if(hits.length)readers[file]=hits.sort();
  }
- assert.deepEqual(Object.keys(readers).sort(),['src/catalog-enrichment-drain.js','src/film-admission.js','src/film-anticipation.js','src/film-letterboxd-check.js','src/film-search-reader.js','src/letterboxd-archive-job.js','src/letterboxd-facts.js','src/notification-reconciler.js','src/person-film-facts.js','src/published-epg.js','src/ratings-d1.js','src/started-finished-d1.js','src/watchlist-d1.js'],'the Worker modules that probe a G1 object: '+JSON.stringify(readers));
+ // ADR 0296 amendment: the Admin untitled-Films list reads `personal_fact` (watched) to order its candidates.
+ assert.deepEqual(Object.keys(readers).sort(),['src/admin-live-reader.js','src/catalog-enrichment-drain.js','src/film-admission.js','src/film-anticipation.js','src/film-letterboxd-check.js','src/film-search-reader.js','src/letterboxd-archive-job.js','src/letterboxd-facts.js','src/notification-reconciler.js','src/person-film-facts.js','src/published-epg.js','src/ratings-d1.js','src/started-finished-d1.js','src/watchlist-d1.js'],'the Worker modules that probe a G1 object: '+JSON.stringify(readers));
  assert.deepEqual(readers['src/catalog-enrichment-drain.js'],['personal_viewing'],'ADR 0281: the drain addresses Diary Films by their viewing rows, read-only; an unreadable table selects nothing');
  assert.deepEqual(readers['src/film-admission.js'],['personal_stage'],'ADR 0274: the lid-only admission batch asserts the Stage A flip');
  assert.deepEqual(readers['src/film-anticipation.js'],['personal_stage','personal_viewing','personal_viewing_film_date'],'ADR 0285: the active-subscription predicate reads viewing rows, the list reads the Stage B marker; read-only');

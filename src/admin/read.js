@@ -531,6 +531,12 @@ async function adminLiveFilmQueue(env,url){
  if(!adminLiveLoaded())return json({error:'storage_unavailable',reason:'reader_unloaded'},503);
  const searched=population==='all'&&query!==null;
  try{
+  // ADR 0296 amendment: «Нет названия по-русски» over all catalogue is served most useful first.
+  if(population==='all'&&queue==='localization-missing'&&query===null){
+   const untitled=await AdminLiveReader.readAdminLiveUntitled(env,{after,limit});
+   if(untitled.unavailable[queue])return unavailable(untitled.unavailable[queue]);
+   return json({...base,runId:null,readAt:untitled.readAt,examined:untitled.examined,items:AdminQuery.filmQueueMatches(untitled.items,queue,null).map(adminLiveFilmRow),nextCursor:untitled.next===null?null:adminLiveEncodeCursor({...bound,after:untitled.next})});
+  }
   let members,typed=[];
   if(searched){
    const page=await adminLiveSearchPage(env,'film',query,after,limit);

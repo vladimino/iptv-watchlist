@@ -60,8 +60,8 @@ assert.equal(cause('metadata/incomplete/film:film:old'), 'stale_projection');
 assert.equal(cause('identity/incomplete/film:film:nodate'), 'unknown');
 assert.equal(cause('identity/incomplete/film:film:rejected'), 'manual_review', 'a terminal decision needs a person');
 assert.equal(cause('prediction/incomplete/film:film:queued'), 'backoff');
-assert.equal(items.some(item => item.subjectId === 'film:ok'), false, 'a healthy film is not in limbo');
-assert.equal(items.some(item => item.subsystem === 'poster'), false, 'a missing poster is an asset, not limbo');
+assert.equal(items.some(item => item.subjectId === 'film:ok'), false, 'a healthy film is not in limb');
+assert.equal(items.some(item => item.subsystem === 'poster'), false, 'a missing poster is an asset, not limb');
 assert.equal(limboCause({category: 'external_refresh', action: {}, progress: {}, evidence: {}}), 'external_archive');
 assert.equal(limboCause({category: 'incomplete', action: {eligible: null}, progress: {status: 'progressing'}, evidence: {completeness: 'partial'}}), 'unknown', 'eligibility the evidence cannot decide is unknown');
 assert.equal(limboCause({}), 'unknown');
@@ -186,4 +186,4 @@ assert.equal(limboFilmDelta(withRun(limboFilmStates([aged])), withRun(limboFilmS
 assert.equal(limboFilmDelta(withRun(limboFilmStates([aged])), {...withRun(limboFilmStates([aged])), programmeRunId: 'g2'}).comparable, false);
 assert.equal(limboFilmDelta(withRun(limboFilmStates([aged])), {comparable: false, programmeRunId: 'g1', films: []}).comparable, false);
 
-console.log('Limbo inventory: causes, items, context, counts, filters, pages and determinism passed');
+console.log('Limb inventory: causes, items, context, counts, filters, pages and determinism passed');

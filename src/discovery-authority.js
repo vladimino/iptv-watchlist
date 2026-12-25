@@ -2912,7 +2912,7 @@ export async function readObservationIndex(env,options={}){
   :await many(database(env),`SELECT o.observation_key, o.payload_json, o.evidence_key, d.payload_json AS decision_json, d.decision_hash, d.status, d.terminal_reason FROM discovery_observation o JOIN discovery_decision d ON d.observation_key=o.observation_key WHERE o.source_key='active' AND o.residence='active' AND d.status IS NOT NULL AND d.status<>'excluded_nonfilm' AND ${verified?'d.status=\'verified\'':'d.status<>\'verified\''} ORDER BY CASE WHEN d.terminal_reason IS NOT NULL THEN 0 ELSE 1 END, o.observation_key LIMIT ?`,[limit+1]);
  const capped=!keyed&&rows.length>limit;
  const wanted=keyed?rows:rows.slice(0,limit);
- // The shows of the wanted observations are read by ONE statement that takes the keys as one JSON parameter (D1 binds at most 100 parameters): the owner Limbo reads up to INDEX_CAP
+ // The shows of the wanted observations are read by ONE statement that takes the keys as one JSON parameter (D1 binds at most 100 parameters): the owner Limb reads up to INDEX_CAP
  // records, and a statement each 80 keys was 38 of the statements of one identity work load (AIR-1030, ADR 0273 section 7).
  const showsByKey=new Map();
  if(wanted.length){

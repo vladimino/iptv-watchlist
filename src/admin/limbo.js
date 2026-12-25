@@ -1,4 +1,4 @@
-// Owner-only limbo inventory behind the existing Cloudflare Access application: GET /api/admin/limbo (ADR 0273 slice S7). Every request evaluates the current facts:
+// Owner-only limb inventory behind the existing Cloudflare Access application: GET /api/admin/limbo (ADR 0273 slice S7). Every request evaluates the current facts:
 // the programme Films of the current published run live from the owning D1 facts (`AdminLiveReader`, the same records Health judges), the prediction facts by the route
 // ADR 0245 controls (computed diagnostics, or the prediction queue and the view index), and the generation's observation index (its manifest and the shards that hold
 // records, compared with the resolution map and the ledger by etag only). The pure data health model runs over that and its issues are paged by keyset: there is no list
@@ -223,7 +223,7 @@ function limboWithActions(items,snapshot,nowMs){
  for(const item of items)item.ownerAction=item.kind!=='observation'?elsewhere:byKey.get(item.subjectId)||absent;
  return items;
 }
-// One evaluation turned into Limbo items without holding the whole evaluation beside them: the summary keeps what the routes answer from it, and each issue is released once its item exists.
+// One evaluation turned into Limb items without holding the whole evaluation beside them: the summary keeps what the routes answer from it, and each issue is released once its item exists.
 function limboEvaluateItems(snapshot,nowMs){
  let health=limboEvaluate(snapshot,nowMs);
  if(health.error)return {error:health.error};

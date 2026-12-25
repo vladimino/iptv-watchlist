@@ -1,4 +1,4 @@
-// AIR-1030 / ADR 0273 slice S7: Limbo and identity work as live reads paged by key. The routes of the BUILT Worker bundle over the real migration chain: the live Film records, no snapshot and no pin,
+// AIR-1030 / ADR 0273 slice S7: Limb and identity work as live reads paged by key. The routes of the BUILT Worker bundle over the real migration chain: the live Film records, no snapshot and no pin,
 // pages that survive a publication and changed facts, and the typed refusals. Offline only.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -26,7 +26,7 @@ const file = world();
 const film = (id, original) => `INSERT INTO film (id,contract_version,original_title,updated_at) VALUES (${q(id)},1,${q(original)},${q(AT)});`;
 const claim = (id, scheme, value) => `INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES (${q(id)},${q(scheme)},${q(value)},1,0);`;
 const metadata = id => `INSERT INTO film_metadata (film_id,schema_version,year,synopsis,genres_json,people_version,payload_json,updated_at) VALUES (${q(id)},1,2000,'S','["Drama"]',1,'{}','2020-01-01T00:00:00.000Z');`;
-// Film a..f without metadata (one limbo item each), g complete.
+// Film a..f without metadata (one limb item each), g complete.
 const member = key => film('film:' + key, key + ' original') + claim('film:' + key, 'letterboxd', key) + claim('film:' + key, 'tmdb', String(key.charCodeAt(0)));
 const MEMBERS = ['a', 'b', 'c', 'd', 'e', 'f', 'g'];
 exec(file, MEMBERS.map(member).join('\n') + metadata('film:g'));
@@ -50,7 +50,7 @@ const next = r => '&cursor=' + encodeURIComponent(r.body.nextCursor);
 
 const first = await limbo('?limit=2&subsystem=metadata');
 assert.equal(first.status, 200, JSON.stringify(first.body));
-assert.equal(snapshotLoads, 0, 'Limbo reads no snapshot');
+assert.equal(snapshotLoads, 0, 'Limb reads no snapshot');
 assert.ok(!access.seen.statements.some(text => /published_epg_document/.test(text)), 'no programme document');
 assert.deepEqual([first.body.pin, first.body.snapshot, first.body.filmRead.runId, first.body.total], [undefined, undefined, 'run1', 6]);
 assert.deepEqual(first.body.items.map(item => item.subjectId), ['film:a', 'film:b']);
