@@ -3310,6 +3310,10 @@ export const FILES={
   "suite": "core",
   "note": "AIR-1129: films and viewings datasets of analytics_query through the built Worker: taste groupings, unknown apart from zero, canonical Person fence after name hydration, no write."
  },
+"mcp-site-analytics-watchlist.mjs": {
+  "suite": "core",
+  "note": "AIR-1130: watchlist and watchlist_adds datasets of analytics_query through the built Worker: add dates and time to watch from Events, predictions, anticipated, airing history and its absence (unknown, never zero), no write."
+ },
  "mcp-site-analytics.mjs": {
   "suite": "core",
   "note": "AIR-1127: analytics_query of /mcp/site through the built Worker: prediction outcomes before the Madrid day, exclusions, unknown apart from zero, accuracy parity, closed contract, no write."
