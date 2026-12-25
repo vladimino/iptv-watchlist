@@ -229,7 +229,7 @@ const PersonPage=(()=>{
   part('towatch').innerHTML=found?toWatchHTML(toWatch):'';
  }
  function paintHeader(){
-  const {state,person}=model,found=state==='found',name=found?PersonCard.name(person):STATE[state][0],original=found?PersonCard.originalLine({...person,originalName:person.latinName||person.originalName}):'';
+  const {state,person}=model,found=state==='found',name=found?PersonCard.name(person):STATE[state][0],original=found?PersonCard.originalLine(person,person.latinName||person.originalName):'';
   part('portrait').innerHTML=PersonCard.portrait(found?person.portrait:null);
   part('portrait').hidden=!found&&state!=='loading';
   part('name').textContent=name;

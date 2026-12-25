@@ -124,9 +124,11 @@ The Admin `pin` and its content digest were removed with the snapshot. The consu
 | `storageIds` showing statement of the Film aggregate | Retired (E5a) | Storage-id spellings stay for predictions, history and aliases, which are not availability |
 | `PublishedEpg.memberTmdbOwners` and its cache | Retired (AIR-858); `tests/film-search-s10-retirement.mjs` fails if it returns | Its trust rule stays in `memberSourceRefs`, which the publisher uses for typed source references |
 | Admin snapshot decoding of shows | Retired (E5e) | |
-| `completedShowsByTmdb` / `withCompletedShows` | Live | Finds, the Prediction queue, the footer and coverage reads still use them |
-| Show decoding in the Prediction queue (`src/enrichment.js`) | Live | The `film.id` relations (E5b) are dormant; the cutover is AIR-891 |
-| Show reads of Discovery's Hot rows (`nextHotRows`) and `sealedMemberTmdb` as a binding input | Live | Not retired by this step |
+| `PublishedEpg.isMember` | Retired (AIR-858 part A); `tests/film-search-s10-retirement.mjs` fails if it returns | It had no caller |
+| `completedShowsByTmdb` / `withCompletedShows` | Live | Finds, the Prediction queue, the footer and coverage reads still use them; Finds and coverage are AIR-1155 |
+| Show decoding in the Prediction queue (`src/enrichment.js`) | Live | The `film.id` relations (E5b) are dormant; the decoding goes in AIR-1154, after the cutover (AIR-891) |
+| Show reads of Discovery's Hot rows (`nextHotRows`) | Retired (AIR-858 part A); `tests/film-search-s10-retirement.mjs` fails if they return | `hot` in `nextHotPredictions` is now the Prediction queue's hot lane, so it is `true` on every row. Before, it was recomputed from the admission payload's shows and could be `false`, or `null` for a Film that could not be composed |
+| `sealedMemberTmdb` as a binding input | Live | Not retired by this step |
 | `scripts/availability-parity.mjs` and its test | Kept | It compares the live legacy answers with the `film.id` read; it goes with the last of them |
 | `discovery_admission` show fields; v1 tables `film_show`, `film_generation`, `film_epg_last_airing` | Not traced by this step | The tables are still named by `src/epg-repository.js`, `src/generation-stage.js` and `src/canonical-mutations.js` |
 

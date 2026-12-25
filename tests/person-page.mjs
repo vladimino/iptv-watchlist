@@ -164,6 +164,12 @@ async function opened(films,options,href=HREF){
  await page.answer(/stats$/,new Error('offline'),{check:false});
  assert.equal(page.text('counters'),'Фильмов в каталоге: нет данных · Просмотрено: нет данных');assert.equal(page.text('original'),'');
 }
+{
+ // No preferred name: the heading is the Russian original, and the Latin name is still the second line.
+ const page=open();page.show(HREF);
+ await page.answer(API,{...found,person:{...found.person,name:null,originalName:'Лили-Роуз Депп',latinName:'Lily-Rose Depp'}});
+ assert.deepEqual(['name','original'].map(page.text),['Лили-Роуз Депп','Lily-Rose Depp']);
+}
 
 // ---- page states: only a typed verdict denies the Person ---------------------------------------------------------------------------------
 for(const [body,options,name,reload] of [

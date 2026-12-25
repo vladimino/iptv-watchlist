@@ -170,6 +170,25 @@ assert.deepEqual(ownerMap, [], 'the retired EPG owner map is back: ' + ownerMap.
 // The trust rule it shared with the publisher stays on the typed source reference.
 assert.match(read('src/published-epg.js'), /export function memberSourceRefs\(film\)\{[\s\S]*?link\?\.status==='resolved'&&link\.link\?\.type==='movie'/, 'publisher source refs keep the trust rule');
 
+// AIR-858 part A: the published-member point read has no caller and must not return.
+const memberRead = walk('src').concat(walk('public')).filter(file => /PublishedEpg\.isMember\b|function isMember\b|import\s*\{[^}]*\bisMember\b[^}]*\}/.test(read(file)));
+assert.deepEqual(memberRead, [], 'the retired published-member read is back: ' + memberRead.join('; '));
+// AIR-858 part A: the next Hot rows take `hot` from the queue lane, never from show fields of the admission payload.
+const discovery = read('src/discovery.js');
+const hotRows = discovery.match(/^async function nextHotRows\([\s\S]*?\n\}/m)[0];
+assert.doesNotMatch(hotRows, /filmIsHot|candidateIsHot|\bshows\b|epgLastAiring|lastAiring/, 'nextHotRows reads no show field');
+const trap = {id: 'tmdb_6', title: 'Six', tmdbId: '6', get shows() { throw new Error('show read'); }, get epgLastAiring() { throw new Error('show read'); }};
+const nextHotRows = new Function('catalogFilmById', hotRows + '\nreturn nextHotRows;')((catalog, id) => catalog[id]);
+assert.deepEqual(await nextHotRows({}, {computed: false}, ['tmdb_6', 'tmdb_missing'], {tmdb_6: trap}), [
+  {filmId: 'tmdb_6', title: 'Six', tmdbId: '6', hot: true, discoveredAt: null},
+  {filmId: 'tmdb_missing', title: null, tmdbId: null, hot: true, discoveredAt: null},
+]);
+// `hot: true` rests on this: both routes of the queue read hand over hot-lane ids only.
+const enrichment = read('src/enrichment.js');
+const queueRead = enrichment.match(/^async function pipelineQueueRead\([\s\S]*?\n\}/m)[0];
+assert.equal(queueRead.match(/nextIds:\(persisted\?\.pending\|\|\[\]\)\.slice\(0,persisted\?\.priorityCount\|\|0\)/g)?.length, 2, 'the queue document route passes the hot prefix');
+assert.match(queueRead, /nextIds:\(page\?\.items\|\|\[\]\)\.filter\(item=>item\.lane==='hot'\)/, 'the computed route passes the hot lane');
+
 const adminRead = read('src/admin/read.js');
 assert.match(adminRead, /if\(queue===null\)return adminError\('invalid_query',400\)/, 'GET /api/admin/films?q= without a queue is refused before any read');
 assert.doesNotMatch(adminRead, /consumer-switch GO/, 'the leftover consumer-switch GO comment is retired');
