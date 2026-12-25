@@ -363,6 +363,19 @@ assert.equal(run("withEventResult('/events?result=error&result=warning','success
  assert.match(card(three),/<p class="event-title">Просмотрено 2, добавлено 1, удалено 1</);
  assert.equal(run("eventToastDetail("+JSON.stringify(three)+")"),'просмотрено 2, добавлено 1, удалено 1');
  assert.match(card({...three,added:[],removed:[{id:'b',title:'B'}]}),/<p class="event-title">Удалено 1</);
+ // Lists are capped, the stored totals are not. A cut removed list has no watched / removed split, so only its total is named.
+ const films=(n,extra={})=>Array.from({length:n},(_,i)=>({id:'f'+i,title:'F'+i,...extra}));
+ const big={id:'wl-big',type:'watchlist',at:'2026-11-30T09:32:00Z',status:'success',outcome:'committed',total:900,added:films(100),addedCount:250,removed:[...films(40,{rating:4}),...films(60)],removedCount:150};
+ const bigHTML=card(big);
+ assert.match(bigHTML,/<p class="event-title">Добавлено 250, убрано из списка 150</);assert.equal(run('eventToastDetail('+JSON.stringify(big)+')'),'добавлено 250, убрано из списка 150');
+ assert.match(bigHTML,/Добавлено · 250<\/p>/);assert.match(bigHTML,/Просмотрено · показано 40<\/p>/);assert.match(bigHTML,/Удалено · показано 60<\/p>/);
+ assert.match(bigHTML,/из добавленных показано 100 из 250/);assert.match(bigHTML,/из убранных показано 100 из 150; сколько из остальных просмотрено, неизвестно/);
+ // A list emptied by the resume carry is still news, never «Состав без изменений».
+ for(const outcome of ['committed','no_change']){
+  const empty={...big,outcome,status:outcome==='no_change'?'noop':'success',added:[],removed:[]},html=card(empty);
+  assert.match(html,/<p class="event-title">Добавлено 250, убрано из списка 150</);assert.match(html,/показано 0 из 250/);assert.doesNotMatch(html,/Состав без изменений/);
+ }
+ assert.doesNotMatch(card({...big,added:films(1),addedCount:1,removed:films(1),removedCount:1}),/Список неполный|показано/);
  const quiet=card({id:'wl-same',type:'watchlist',at:'2026-11-30T09:32:00Z',status:'noop',outcome:'no_change',total:0,added:[],removed:[]});
  assert.match(quiet,/Всего в списке 0/);assert.match(quiet,/Состав без изменений/);
  const unknownTotal=card({id:'wl-n',type:'watchlist',at:'2026-11-30T09:32:00Z',status:'success',outcome:'committed',total:null,added:[{id:'a',title:'A'}],removed:[]});
