@@ -5,8 +5,8 @@
 **Recorded at:** 2026-12-24  
 **Approval source:** [Product Owner decision](https://github.com/vladimino/iptv-watchlist/pull/2106#issuecomment-8028313110) (2026-12-24, Europe/Madrid; selected option: the record as written at `6d7f6360`, with one interface condition since moved out by Amendment 1)  
 **Amendment 1:** Accepted 2026-12-25, [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2260#issuecomment-8063416254): interface appearance removed from this record  
-**Amendment 2:** Accepted 2026-12-25, [Approval source](APPROVAL_URL): how long a notification is shown and counted  
-**Amendment 3:** Accepted 2026-12-25, [Approval source](APPROVAL_URL): no `person` reason for a Watchlist Film  
+**Amendment 2:** Accepted 2026-12-25, [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2273#issuecomment-8065128967): how long a notification is shown and counted  
+**Amendment 3:** Accepted 2026-12-25, [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2273#issuecomment-8065128967): no `person` reason for a Watchlist Film  
 **Related work:** [AIR-1012](https://trello.com/c/FnrrjF0f); [ADR 0285](0285-anticipated-films-are-a-separate-owner-preference.md) («Особо жду»), [ADR 0114](0114-film-availability-lifecycle.md), [ADR 0248](0248-availability-is-the-published-generation-related-to-film-id-at-write-and-read-by-film-id.md), [ADR 0267](0267-finds-keep-the-last-replayed-discovery-slots-until-the-pinned-run-replays.md), [ADR 0236](0236-canonical-person-lifecycle-and-person-enrichment.md), [ADR 0186](0186-letterboxd-sync-and-independent-watchlist-authority.md), [ADR 0246](0246-personal-facts-are-d1-native-relational-facts-by-film-id.md), [ADR 0107](0107-get-head-read-side-effect-boundary.md)  
 **Supersedes:** None  
 **Superseded by:** None
@@ -170,7 +170,7 @@ Interface appearance is design, not an architectural decision. Removed from this
 
 ## Amendment 2 (2026-12-25, AIR-1148): retention and visibility
 
-**Status:** Accepted, 2026-12-25. **Approval source:** [Product Owner decision, recorded on the delivery PR](APPROVAL_URL)
+**Status:** Accepted, 2026-12-25. **Approval source:** [Product Owner decision, recorded on the delivery PR](https://github.com/vladimino/iptv-watchlist/pull/2273#issuecomment-8065128967)
 
 1. A notification is visible, and counted by every counter and read route, for 14 days after `created_at`, read or unread.
 2. An unread notification with an `anticipated` reason stays visible until it is read; after that rule 1 applies.
@@ -182,7 +182,7 @@ This narrows what the routes of section 9 return and what the unread count of se
 
 ## Amendment 3 (2026-12-25, AIR-1149): no Person reason for a Watchlist Film
 
-**Status:** Accepted, 2026-12-25. **Approval source:** [Product Owner decision, recorded on the delivery PR](APPROVAL_URL)
+**Status:** Accepted, 2026-12-25. **Approval source:** [Product Owner decision, recorded on the delivery PR](https://github.com/vladimino/iptv-watchlist/pull/2273#issuecomment-8065128967)
 
 1. A `person` reason also requires that the Film is not in the Watchlist, as `find` does, in the hourly pass and in the after-subscribe step. A merged Film family counts as one. This narrows owner decisions 2 and 3 below and every "unwatched Films" statement of this record about Persons.
 2. An unreadable Watchlist authority skips `person` for that run.
