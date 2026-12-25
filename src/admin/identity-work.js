@@ -1,5 +1,5 @@
 // Owner-only identity work inventory behind the existing Cloudflare Access application: GET /api/admin/identity-work (AIR-527, ADR 0170).
-// Four typed lanes over the current owners (the Watchlist admission ledger is the fourth, ADR 0186): the Limbo Film and Discovery observation evaluation (read through adminLimboLoad, live, ADR 0273 slice S7),
+// Four typed lanes over the current owners (the Watchlist admission ledger is the fourth, ADR 0186): the Limb Film and Discovery observation evaluation (read through adminLimboLoad, live, ADR 0273 slice S7),
 // and the Letterboxd rated candidates of ONE archive per request. The only storage calls are R2 `get` and `head` of named objects, one
 // delimiter `list` of letterboxd/imports/, and one bounded D1 SELECT of film_rated_admission for the page archive and one of film_external_id for the page's Film rows. It never calls identity-step,
 // TMDB, Letterboxd, a continuation, a ZIP, a writer or a Task, and it never writes or repairs the derived registry.

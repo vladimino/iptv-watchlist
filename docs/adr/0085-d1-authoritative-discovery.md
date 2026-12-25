@@ -47,7 +47,7 @@ A code rollback while the marker is `r2` leaves readers on R2, whether or not `0
 - **Owner ADR acceptance and Mermaid visual approval:** [explicit decision, 2026-11-04](https://trello.com/c/4cA5GlJn#comment-6aeaf246ff978bf24e21c639), after [independent review PASS](https://github.com/vladimino/iptv-watchlist/pull/358#pullrequestreview-5765653040). This authorizes no production operation.
 - **Implementation:** the pull request that introduces this record.
 - **Dated verification:** [local sqlite note, 3–4 November 2026](../evidence/d1-migration/air-320-discovery-authority-2026-11-03.md). No production D1 or R2 read or write. The 4 November cases add the generation fence, the paged continuation, the keyed index, crash recovery, expired-lease replay of a partial seal, and the local HTTP confirm/execute/receipt/replay/tamper/expiry path, including `GET /api/catalog/available` against the D1 catalog. TMDB answers in that note are a local stub.
-- **Uncertainty:** production D1 batch behavior for a real ledger was not measured. `0010` and `0011` are not applied. The local note is a sqlite stand-in, not a production read. The limbo page was not opened.
+- **Uncertainty:** production D1 batch behavior for a real ledger was not measured. `0010` and `0011` are not applied. The local note is a sqlite stand-in, not a production read. The limb page was not opened.
 
 ## Follow-ups
 

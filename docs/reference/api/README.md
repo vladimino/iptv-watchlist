@@ -21,7 +21,7 @@ Current interface contracts, not a grant of production writer access:
 - [Read-only D1 catalog views: persons, filmographies, duplicate review, and one derived Person identity read](d1-catalog.md)
 - [Failed reads of the programme and the Watchlist: typed refusals and the retry, no answer from R2 mirrors (ADR 0177 retired)](degraded-reads.md)
 - [GET and HEAD read side effects: route inventory, MCP read tools, scenarios and the baseline of the reads that still write](read-side-effects.md)
-- [Owner admin API: pinned programme snapshot, Film/Person search, quality queues, data health, limbo, recovery reads and the guarded reconsideration of one discovery observation](admin.md)
+- [Owner admin API: pinned programme snapshot, Film/Person search, quality queues, data health, limb, recovery reads and the guarded reconsideration of one discovery observation](admin.md)
 - [Guarded owner actions: preview, explicit confirmation, idempotent CAS execution, receipt; contract, fixture exemplar and the one production capability `discovery_reconsider`](admin-actions.md)
 
 See [runbooks](../../runbooks/README.md) for approved operator procedures, [domain](../domain/README.md) for identity/scoring and [integrations](../integrations/README.md) for Letterboxd. Runtime truth requires separately authorized verification.

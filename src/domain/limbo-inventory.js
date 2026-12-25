@@ -1,4 +1,4 @@
-// Limbo inventory: the per-subject view of a data health evaluation. It takes the issues the health model produced
+// Limb inventory: the per-subject view of a data health evaluation. It takes the issues the health model produced
 // for films and unresolved observations, names the cause each subject is waiting on, keeps the model's order, and
 // filters and pages the list deterministically by keyset. No I/O, no clock: the evaluation already carries `now`, and a
 // later page is evaluated under the clock of the first one. Nothing here retries, resets or writes; `action` is a statement

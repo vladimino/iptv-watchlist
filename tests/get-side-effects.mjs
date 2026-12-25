@@ -12,9 +12,9 @@ const WRITING_GET_ROUTES=[];
 const sources=['src/worker.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/letterboxd-ratings.js'].map(file=>fs.readFileSync(file,'utf8')).join('\n');
 const routes=new Set([...sources.matchAll(/(?:url\.pathname|path)==='(\/api\/[^']+)'&&request\.method==='GET'/g)].map(m=>m[1]));
 for(const m of sources.matchAll(/\[((?:'\/api\/[^']+',?)+)\]\.includes\((?:url\.pathname|path)\)&&request\.method==='GET'/g))for(const path of m[1].split(','))routes.add(path.slice(1,-1));
-// Prefix-routed admin reads: overview, leftover catalogue Film search (refused), a people queue, a queue-scoped Film search, both detail routes, and the limbo inventory.
+// Prefix-routed admin reads: overview, leftover catalogue Film search (refused), a people queue, a queue-scoped Film search, both detail routes, and the limb inventory.
 const ADMIN_GET_ROUTES=['/api/admin/overview','/api/admin/films?q=hot','/api/admin/people?q=hot','/api/admin/films/film:w1','/api/admin/people/person:director/one'];
-// The limbo inventory adds two bounded enrichment objects (the prediction queue and the view index) and the generation's
+// The limb inventory adds two bounded enrichment objects (the prediction queue and the view index) and the generation's
 // observation index manifest; with no manifest it reads no shard and compares no source.
 const ADMIN_LIMBO_ROUTES=['/api/admin/limbo','/api/admin/limbo?cause=backoff&subsystem=prediction&kind=film&age=14&limit=5'],ADMIN_LIMBO_KEYS=['enrichment/prediction-queue.json','enrichment/view-index.json','epg/generations/run-1/discovery-observations/manifest.json'];
 // The health read adds the view index, the profile, the prediction queue, the continuation record: single objects (the posters are D1, AIR-816), no lease, no ledger.
@@ -91,7 +91,7 @@ for(const recovery of [false,true])for(const path of [...routes].sort()){
 assert.deepEqual([...writers].sort(),WRITING_GET_ROUTES,'GET routes that write to R2');
 assert.equal(background,0,'no GET schedules background work');assert.equal(dispatches,0,'no GET starts a continuation');
 // The admin reads answer from the published generation and never touch a lease, the ledger, per-film enrichment objects or the
-// root programme. The limbo inventory reads no programme document (ADR 0273 S7): the prediction queue, the view index and the observation index.
+// root programme. The limb inventory reads no programme document (ADR 0273 S7): the prediction queue, the view index and the observation index.
 const reads=[];const trackedGet=bucket.get;bucket.get=async key=>{reads.push(key);return trackedGet(key);};
 seed(true);
 for(const path of ADMIN_GET_ROUTES){reads.length=0;puts=[];const response=await context.worker.fetch(new Request('https://iptv.vladimino.workers.dev'+path),env,execution);if(path==='/api/admin/overview'){assert.equal(response.status,200,path);assert.deepEqual(puts,[]);assert.deepEqual(reads,[],path+' is a live read (queues: tests/admin-live-person-queues.mjs): no snapshot object');continue;}if(path==='/api/admin/films?q=hot'){assert.equal(response.status,400,path+' leftover catalogue search is refused');assert.deepEqual(puts,[]);assert.deepEqual(reads,[],'leftover catalogue search does not read the snapshot');continue;}assert.ok(response.status===200||response.status===404,path+' returned '+response.status);assert.deepEqual(puts,[]);assert.deepEqual([...new Set(reads)].sort(),['admin/owner-reviews.json','epg/generations/run-1/programme.json','epg/published-generation.json'],path+' read '+reads.join(', '));}

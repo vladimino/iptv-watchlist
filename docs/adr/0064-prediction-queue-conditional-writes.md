@@ -83,7 +83,7 @@ The code is delivered in the AIR-298 PR. Deploying it changes how future schedul
 
    Rejected: more coupling and new failure modes for no correctness gain over 1.
 3. **Independent retry state** (a separate CAS-written retry object, or one per film). A rebuild would no longer carry retries.
-   - Every reader of `retries` would change: the runner selection, the footer and Event slices, data health, the Limbo inventory, the recovery assessment, the diagnostics and the offline importer classification.
+   - Every reader of `retries` would change: the runner selection, the footer and Event slices, data health, the Limb inventory, the recovery assessment, the diagnostics and the offline importer classification.
    - The stored retries would need a migration with a dual-read window.
    - `lastBatch`, the counter and the stale-generation overwrite would remain unsolved.
 

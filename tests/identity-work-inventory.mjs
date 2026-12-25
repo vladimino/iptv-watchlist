@@ -88,7 +88,7 @@ assert.deepEqual(['unknown_type', 'unknown_disposition', 'unknown_include', 'inv
   assert.equal(byKey['lbc:' + SHA_A + ':Aa1'].observedHints.some(hint => hint.ref === 'lbc:' + SHA_A + ':Rm1'), false, 'candidates are not cross-hinted by title');
 }
 
-// ---- Film and observation lanes from the Limbo items, unchanged ----
+// ---- Film and observation lanes from the Limb items, unchanged ----
 {
   const issue = (id, cause, subsystem, ageMs) => ({kind: 'film', subjectId: id, subsystem, cause, reason: 'r_' + subsystem, film: {id, title: 'T ' + id, year: 2000}, age: {ms: ageMs, lastProgressAt: iso(2)}, evidence: {observedAt: iso(0)}});
   const films = W.filmRows([issue('tmdb_1', 'stalled', 'metadata', 5 * DAY), issue('tmdb_1', 'pending', 'prediction', 9 * DAY), issue('tmdb_2', 'retry_eligible', 'prediction', null), {kind: 'observation', subjectId: 'x'}]);

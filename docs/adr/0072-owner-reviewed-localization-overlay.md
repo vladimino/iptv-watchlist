@@ -23,7 +23,7 @@ AIR-53 and AIR-54 need one shared object so the two writers do not invent two fo
 4. **Readback.** After the put, the route reads the object. The stored audit entry must contain that `requestId` and the new domain token. Anything else is 503 `storage_unavailable` with reason `readback_failed`. That answer is not success and it does not prove the put failed. The page reloads the card. If the card shows the submitted title, the page says it is stored. If it does not, the page keeps the same `requestId` and payload so the next send reconciles: a stored audit replays, and a missing audit applies once. The admin snapshot cache is dropped after the put.
 5. **Precedence is applied in memory.** Owner explicit, then the hardcoded dictionary, then the automatic cache. Programme, watchlist, admin detail and admin search stamp a reviewed owner localization before the dictionary. The next EPG or metadata update does not write this object and does not delete it. The next read stamps it again. An owner value that differs from the dictionary is kept, and the dictionary value is a conflict (`owner_kept`). The same text is not a conflict. A reviewed dictionary title that the owner selects unchanged does not become an owner title and writes nothing: the domain no-op stands.
 6. **What this object is not.** It is not `programme.json`, `titles.json`, `people.json`, `epg/published-generation.json`, a generation object, or a D1 row. Identity fields are refused. There is no merge, split, bulk edit, refresh or sync on this route. GET does not write it. Deploying the Worker does not create it. The first confirmed POST creates it.
-7. **Admin pin.** The catalogue pin is version `2` and includes the overlay etag (empty when the object is absent). A pin from version `1` does not parse. A changed overlay etag is a stale pin. The limbo pin wraps that catalogue pin.
+7. **Admin pin.** The catalogue pin is version `2` and includes the overlay etag (empty when the object is absent). A pin from version `1` does not parse. A changed overlay etag is a stale pin. The limb pin wraps that catalogue pin.
 
 Not decided here: the Person route and its UI (AIR-54), any production confirmation of a real title, and any change to Cloudflare Access. Acceptance of this ADR authorizes the architecture, not a production data write.
 
@@ -36,7 +36,7 @@ Not decided here: the Person route and its UI (AIR-54), any production confirmat
 
 ## Consequences
 
-Programme and watchlist reads, the admin snapshot, health and limbo each gain one R2 get of this key. The key is inside the existing Worker-to-R2 boundary. A warm admin isolate must include the overlay etag in its cache key, or it will serve the title from before the write. The Person writer has to copy `films` verbatim. A film write that rebuilt `people` would erase a name review.
+Programme and watchlist reads, the admin snapshot, health and limb each gain one R2 get of this key. The key is inside the existing Worker-to-R2 boundary. A warm admin isolate must include the overlay etag in its cache key, or it will serve the title from before the write. The Person writer has to copy `films` verbatim. A film write that rebuilt `people` would erase a name review.
 
 Code rollback does not delete the object. A later deploy of the previous Worker would ignore the object and show dictionary or automatic titles again, while the object remains for a forward deploy to read.
 

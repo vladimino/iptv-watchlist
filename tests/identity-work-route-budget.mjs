@@ -1,6 +1,6 @@
 // AIR-623: the D1 queries the candidate lane of GET /api/admin/identity-work already makes at marker `d1`, counted over the REAL
 // functions of src/admin/identity-work.js (taken from the source as text), the real Ratings store and admission authority, and a sqlite D1
-// stand-in. This is the measured part of the route reserve for the archive evidence read. The Limbo lanes are separate reads with their own bound.
+// stand-in. This is the measured part of the route reserve for the archive evidence read. The Limb lanes are separate reads with their own bound.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -54,7 +54,7 @@ assert.equal(document.result.state, 'read_whole');
 assert.equal(Array.isArray(admissions.result), true);
 const lane = registry.queries + archives.queries + document.queries + admissions.queries;
 console.log('identity-work route at marker d1, candidate lane: registry ' + registry.queries + ', archive list ' + archives.queries + ', document ' + document.queries + ', admissions ' + admissions.queries + ', total ' + lane);
-// The measured candidate lane is far below the reserve. The Limbo lanes are read separately and are bounded by their own contract.
+// The measured candidate lane is far below the reserve. The Limb lanes are read separately and are bounded by their own contract.
 assert.equal(lane < ROUTE_QUERY_RESERVE / 4, true);
 assert.equal(REQUEST_BUDGET.queries + ROUTE_QUERY_RESERVE, 1000);
 console.log('identity-work-route-budget: ok');

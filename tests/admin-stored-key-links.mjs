@@ -1,4 +1,4 @@
-// AIR-1022 (ADR 0273 S0): Health, Limbo and identity work link a Film by the programme record's stored key. The record id is
+// AIR-1022 (ADR 0273 S0): Health, Limb and identity work link a Film by the programme record's stored key. The record id is
 // derived from that key (`film:<lid>`), and it is not the canonical `film.id` of a Film admitted as `film:tmdb:<n>` that also
 // carries a Letterboxd claim: the card resolved a `film:` segment as a canonical id and answered `absent` (404). Each link is
 // built by the real code and its `id` is resolved by the real Film identity resolver over the full migration chain.
@@ -42,7 +42,7 @@ const identityView = loadView(['src/admin/client.js', 'src/admin/identity-work-c
 const hrefOf = html => /href="(\/admin\/films\?id=[^"]*)"/.exec(html)[1].replace(/&amp;/g, '&');
 
 for (const item of items) {
-  assert.deepEqual(await resolve(opened(item.links.film)), ['found', expected.get(item.film.id)], 'Limbo ' + item.links.film);
+  assert.deepEqual(await resolve(opened(item.links.film)), ['found', expected.get(item.film.id)], 'Limb ' + item.links.film);
 }
 for (const row of filmRows(items)) {
   assert.equal(row.key, 'film:' + row.film.filmId, 'the row keeps the record id');

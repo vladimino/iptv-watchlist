@@ -1,7 +1,7 @@
-# ADR 0170: One read-only identity work inventory for the owner Limbo, as a separate versioned projection over the current owners
+# ADR 0170: One read-only identity work inventory for the owner Limb, as a separate versioned projection over the current owners
 
 **Status:** Accepted
-**Amended by:** [ADR 0234](0234-identity-work-inventory-archive-evidence.md) (Accepted 2026-11-30, P1-A and P2-A regress; [owner decision](https://github.com/vladimino/iptv-watchlist/pull/1185#issuecomment-7272097878)). The proof sentence of section 1 gains a second sufficient proof, a live `letterboxd_rated_archive` `page_check` whose scope is the candidate's archive, and a disagreeing or conflicting live proof regresses a confirmed admission. The admission join itself, including its stored `film_id`, is unchanged. Reconstructed rows are not that proof. The text below stays the historical rule. ADR 0234 authorizes no reader change. Also [ADR 0273](0273-admin-reads-owning-d1-facts-live-and-by-bounded-reads.md) (Accepted 2026-12-23; [owner decision](https://github.com/vladimino/iptv-watchlist/pull/1932#issuecomment-7973116129)): identity work pages its lanes by keyset and no longer validates the Limbo snapshot tuple or the archive registry, once the corresponding slice switches.  
+**Amended by:** [ADR 0234](0234-identity-work-inventory-archive-evidence.md) (Accepted 2026-11-30, P1-A and P2-A regress; [owner decision](https://github.com/vladimino/iptv-watchlist/pull/1185#issuecomment-7272097878)). The proof sentence of section 1 gains a second sufficient proof, a live `letterboxd_rated_archive` `page_check` whose scope is the candidate's archive, and a disagreeing or conflicting live proof regresses a confirmed admission. The admission join itself, including its stored `film_id`, is unchanged. Reconstructed rows are not that proof. The text below stays the historical rule. ADR 0234 authorizes no reader change. Also [ADR 0273](0273-admin-reads-owning-d1-facts-live-and-by-bounded-reads.md) (Accepted 2026-12-23; [owner decision](https://github.com/vladimino/iptv-watchlist/pull/1932#issuecomment-7973116129)): identity work pages its lanes by keyset and no longer validates the Limb snapshot tuple or the archive registry, once the corresponding slice switches.  
 **Original decision date:** 2026-11-18
 **Recorded at:** 2026-11-18
 **Approval source:** Product Owner explicitly accepted the design on 2026-11-18, recorded in [PR #753](https://github.com/vladimino/iptv-watchlist/pull/753#issuecomment-6979292553), after [independent technical review PASS](https://github.com/vladimino/iptv-watchlist/pull/753#pullrequestreview-5956830621). Approval is for the architecture only; no production operation is authorized.
@@ -14,7 +14,7 @@
 The owner page `/admin/limb` lists work that is waiting on identity or enrichment. Confirmed facts on `main` `3d9d81c`:
 
 1. `GET /api/admin/limbo` (`src/admin/limbo.js`, `src/domain/limbo-inventory.js`) has the closed vocabulary `LIMBO_KINDS = ['film', 'observation']`. It reads the published snapshot, the prediction queue, the view index and the discovery observation index, and pins the whole tuple in one cursor.
-2. Letterboxd candidates **before** verification live in one R2 object per archive: `letterboxd/imports/<archiveSha256>/rated-candidates.json` (states `pending`, `admitting`, `needs_review`, `verified`, `removed`; checkpoint, stop, retry). It is written with compare-and-swap and is the mutable owner of the unverified queue. Nothing in Limbo reads it.
+2. Letterboxd candidates **before** verification live in one R2 object per archive: `letterboxd/imports/<archiveSha256>/rated-candidates.json` (states `pending`, `admitting`, `needs_review`, `verified`, `removed`; checkpoint, stop, retry). It is written with compare-and-swap and is the mutable owner of the unverified queue. Nothing in Limb reads it.
 3. `POST /api/admin/letterboxd-archive/identity-status` reads **one** document for **one** explicitly supplied hash. The ZIP is parsed in the browser and in Worker memory and is stored nowhere. An archive is "registered" only by the existence of `letterboxd/imports/<sha>/chunks/<n>.{intent,receipt,candidates}.json`. There is no archive-level summary object and no list of archives. The health read says so explicitly (finding the latest receipt "would list the bucket").
 4. The verified side is already done and is not part of this decision: `admitRatedFilm` writes the canonical Film and `film_rated_admission` in D1 (migration `0015`), the producers are integrated, and the Film/Person marker is `d1` / `open`. `film_rated_admission` holds **only verified** Films. The historical receipt `letterboxd/admissions/verified-films.json` is evidence, not a second Film owner.
 5. The EPG and Discovery side is D1-authoritative (marker `d1` / `open`, [ADR 0085](0085-d1-authoritative-discovery.md)). The owner read of unresolved observations is the D1 join (active observations with decisions), behind the same reader `discoveryIndexRead`. Its coverage is declared `partial` by the existing contract: it lists observations that already have a decision.
@@ -24,7 +24,7 @@ The gap is therefore narrow and specific: **an owner cannot see, in one bounded 
 
 ## Decision
 
-One new **read-only projection**, served by a **new endpoint** `GET /api/admin/identity-work`, aggregates three typed lanes over the **current owners** without moving or copying any of them. `GET /api/admin/limbo` and its contract stay as they are; the Limbo UI is changed in a separate delivery.
+One new **read-only projection**, served by a **new endpoint** `GET /api/admin/identity-work`, aggregates three typed lanes over the **current owners** without moving or copying any of them. `GET /api/admin/limbo` and its contract stay as they are; the Limb UI is changed in a separate delivery.
 
 ### 1. Typed rows and keys
 
@@ -32,7 +32,7 @@ One new **read-only projection**, served by a **new endpoint** `GET /api/admin/i
 | --- | --- | --- | --- |
 | `epg_observation` | `epg:<observationKey>` (the source observation key, unchanged) | D1 Discovery observation and decision, through the existing reader | An EPG title not yet resolved to a trusted movie |
 | `letterboxd_rated_candidate` | `lbc:<archiveSha256>:<shortCode>` | `letterboxd/imports/<sha>/rated-candidates.json` | A rated-only short code from one archive, not yet a Film |
-| `film` | `film:<canonicalFilmId>` | The existing Limbo Film evaluation, embedded unchanged | A canonical Film with stalled metadata, fingerprint or prediction |
+| `film` | `film:<canonicalFilmId>` | The existing Limb Film evaluation, embedded unchanged | A canonical Film with stalled metadata, fingerprint or prediction |
 
 A title, a year, a short code, an alias match or a `tmdb_tv` id is **never** proof of `tmdb:movie`. A row carries a trusted Film link (`film.filmId`) only with proof: for a candidate, a D1 `film_rated_admission` row whose `archive_sha256` **and** `source_code` both equal the candidate's key and whose `tmdb` is a typed movie identity (a row matching the short code alone, from another ZIP, never confirms it; the historical R2 receipt is never an alternative proof); for an observation, the canonical catalog with movie provenance. Otherwise the row carries at most untrusted `observedHints[]`, which are best-effort and computed only from rows present in the same response (an absent hint means "not observed", not "none exists"). The projection creates no Film, no merge and no alias. A global candidate correlation index would need its own bounded design and is not part of this decision.
 
@@ -70,9 +70,9 @@ The response never calls the candidate lane globally `full` and never says "no w
 
 Rows are ordered lane by lane (`film`, `epg_observation`, `letterboxd_rated_candidate`), inside a lane by the lane's own deterministic key (`ageMs` descending, then work key); candidates by archive `(registeredAt, sha)` then `shortCode`. There is **no global cross-lane sort by age**: that would require loading all sources.
 
-- **Pin:** the Limbo tuple and the **registry etag**, read at the first page. No candidate document etag is in the pin.
+- **Pin:** the Limb tuple and the **registry etag**, read at the first page. No candidate document etag is in the pin.
 - **Cursor:** lane, position, filter key, limit and, inside the candidate lane, the page archive's `sha` and the `documentEtag` read when the cursor was minted.
-- **Validated per request:** the Limbo tuple and registry etag (409 `stale_pin`); filter key and limit; and, inside an archive, that its document etag equals the cursor's (400 `stale_cursor`).
+- **Validated per request:** the Limb tuple and registry etag (409 `stale_pin`); filter key and limit; and, inside an archive, that its document etag equals the cursor's (400 `stale_cursor`).
 - **A to B:** when A is exhausted the next cursor names B without an etag; B is read fresh and its etag goes into the following cursor. A different etag for B is a different document, not a change.
 - **Not detectable:** a change to A after the reader moved to B is detected only through the registry etag, because the existing writers update the registry after their primary write. If that update has not landed, the change is invisible to the cursor. The response therefore says `snapshot: "per_archive"`, names each page's `documentEtag` and never claims one global snapshot; a fresh view needs a new first request.
 
@@ -84,7 +84,7 @@ The route is `GET` only and calls no `identity-step`, no TMDB or Letterboxd, no 
 
 | Data | Current owner | Reader | Writer | Target after this decision |
 | --- | --- | --- | --- | --- |
-| Canonical Film, `film_rated_admission` | D1 | catalog reader, Limbo | fenced D1 adapters (`admitRatedFilm`) | Unchanged |
+| Canonical Film, `film_rated_admission` | D1 | catalog reader, Limb | fenced D1 adapters (`admitRatedFilm`) | Unchanged |
 | EPG Discovery observations, decisions, admissions | D1 | `discoveryIndexRead`, recovery routes | Discovery Workflow, owner actions | Unchanged |
 | Unverified `rated-candidates.json` | R2, mutable, compare-and-swap | `identity-status` (one archive), **new** inventory (one archive per page) | owner-driven identity step / retry / rollback | Unchanged: stays R2 |
 | Archive receipts and chunk objects | R2 evidence | archive status, **new** completeness probe by prefix | owner archive apply | Unchanged |
@@ -95,11 +95,11 @@ Moving the **mutable candidate queue** to D1 is **not** required by this decisio
 
 ### 9. Not decided
 
-The Limbo UI, the exact Russian labels, any owner action on a candidate from Limbo, the backfill's authorization, and whether the candidate queue ever moves to D1. This record authorizes no production operation, flag, Task, migration or write.
+The Limb UI, the exact Russian labels, any owner action on a candidate from Limb, the backfill's authorization, and whether the candidate queue ever moves to D1. This record authorizes no production operation, flag, Task, migration or write.
 
 ## Alternatives considered
 
-- **A. Extend `GET /api/admin/limbo` with a new adapter and kind.** Rejected: the closed vocabulary and the single R2-snapshot pin of that route would couple a Letterboxd source with a different pin domain to every Limbo cursor, and it would have to either list archives per request or read every candidate document.
+- **A. Extend `GET /api/admin/limbo` with a new adapter and kind.** Rejected: the closed vocabulary and the single R2-snapshot pin of that route would couple a Letterboxd source with a different pin domain to every Limb cursor, and it would have to either list archives per request or read every candidate document.
 - **B. List and read every archive per request.** Rejected: unbounded `list`, N+1 reads and multi-megabyte JSON on a `GET`; breaks [ADR 0107](0107-get-head-read-side-effect-boundary.md) intent.
 - **C. A separate projection with a derived registry and a bounded completeness probe (chosen).** Smallest authority change: no owner moves, bounded reads, honest partial coverage. Cost: one more derived object and a small change in four existing writers, delivered separately.
 - **D. Move the whole candidate queue to D1 now.** Rejected for now: a migration with fences, backfill and cutover that the evidence does not yet justify, and it would re-open an authority split that was just closed for Films.

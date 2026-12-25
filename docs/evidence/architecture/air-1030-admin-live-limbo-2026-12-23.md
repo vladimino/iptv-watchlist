@@ -1,8 +1,8 @@
-# AIR-1030: live Limbo and identity work, measurement gate
+# AIR-1030: live Limb and identity work, measurement gate
 
 **Date:** 2026-12-23. **Gate:** [ADR 0273](../../adr/0273-admin-reads-owning-d1-facts-live-and-by-bounded-reads.md) section 7. **Result: passed** — the identity work list with every lane takes 167 D1 statements over production facts (limit 200, `main` 183), and every route is within its row limit.
 
-The first measurement of S7 on the same day did not pass: 203 statements (`main` 183 to 187). 38 of them read the shows of the 3,000 observations 80 keys at a time; `readObservationIndex` now reads them by one statement that takes the keys as one JSON parameter. The only callers of that read without one key are Limbo and identity work; the observation recovery read passes one key and runs one show statement as before.
+The first measurement of S7 on the same day did not pass: 203 statements (`main` 183 to 187). 38 of them read the shows of the 3,000 observations 80 keys at a time; `readObservationIndex` now reads them by one statement that takes the keys as one JSON parameter. The only callers of that read without one key are Limb and identity work; the observation recovery read passes one key and runs one show statement as before.
 
 ## Method
 

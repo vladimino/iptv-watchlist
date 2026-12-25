@@ -1,4 +1,4 @@
-// AIR-1030: mutation check of live Limbo. Each mutant is the built bundle with ONE rule of src/admin/limbo.js removed or inverted; tests/admin-live-limbo.mjs must FAIL with an assertion.
+// AIR-1030: mutation check of live Limb. Each mutant is the built bundle with ONE rule of src/admin/limbo.js removed or inverted; tests/admin-live-limbo.mjs must FAIL with an assertion.
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import fs from 'node:fs';

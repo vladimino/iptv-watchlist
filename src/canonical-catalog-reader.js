@@ -1443,7 +1443,7 @@ export const CANONICAL_READER_REGISTRY=[
  {name:'metadataSync titles.json, people.json and metadata.json working set (writer)',file:'src/worker.js',class:'freeze',moved:true},
  {name:'epgSync title and people localization (writer of titles.json, people.json)',file:'src/worker.js',class:'freeze',moved:true},
  {name:'admin read titles.json and people.json',file:'src/admin/read.js',class:'freeze',moved:true},
- {name:'admin limbo titles.json and people.json',file:'src/admin/limbo.js',class:'freeze',moved:true},
+ {name:'admin limb titles.json and people.json',file:'src/admin/limbo.js',class:'freeze',moved:true},
  {name:'admin health source list titles.json and people.json',file:'src/admin/health.js',class:'freeze',moved:true},
  {name:'footer metadata.json',file:'src/enrichment.js',class:'freeze',moved:true},
  {name:'migration export of the mirrors (group global)',file:'src/enrichment.js',class:'freeze',moved:true},

@@ -1,4 +1,4 @@
-// AIR-499: marker-gated admin titles.json/people.json snapshot, and limbo.
+// AIR-499: marker-gated admin titles.json/people.json snapshot, and limb.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -149,7 +149,7 @@ const ask=async(route,env,init)=>{const r=await worker.fetch(new Request(ORIGIN+
  assert.equal(r.body.reason,'film_person_generation_moved');
 }
 
-// Limbo reads no dictionary object and no programme snapshot since AIR-1030 (tests/admin-live-limbo.mjs covers its reads and its held refusal).
+// Limb reads no dictionary object and no programme snapshot since AIR-1030 (tests/admin-live-limbo.mjs covers its reads and its held refusal).
 
 // AIR-819: failed reads, the local stand-in and parity with the former mirror documents.
 const MIRRORS=['titles.json','people.json','metadata.json'],noMirror=label=>assert.deepEqual(reads.filter(key=>MIRRORS.includes(key)),[],label+' reads no R2 mirror');

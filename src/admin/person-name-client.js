@@ -1,4 +1,4 @@
-// The one POST of the catalogue page. It is not part of the shared GET client, so the limbo, poster and recovery
+// The one POST of the catalogue page. It is not part of the shared GET client, so the limb, poster and recovery
 // bundles do not carry this write. The action header is the same token the route requires.
 async function adminPost(path,body,options={}){
  const fetchImpl=options.fetch||globalThis.fetch;
