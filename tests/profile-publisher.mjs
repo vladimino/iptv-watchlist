@@ -136,7 +136,7 @@ assert.equal(events().length,2,'a replay of the committed publication does not a
 const identity=(from,hash)=>({impactSchemaVersion:1,from,scope:'identity',changedFields:[],selectors:[]});
 r=await publish({version:3,profile:changed,changeImpact:{...identity({version:2,profileHash:h2})}});
 assert.equal(r.status,200);assert.equal(r.data.lineage.length,3);
-assert.equal(taste(3).scope,'identity');assert.deepEqual(taste(3).changedFields,[]);assert.equal(taste(3).fromVersion,2);
+assert.equal(taste(3),undefined,'AIR-1108: a version that changed no content is not news');assert.ok(!('publicationEvent' in r.data));
 assert.equal((await publish({version:4,profile:{...changed,pace:'x'},changeImpact:identity({version:3,profileHash:h2})})).data.code,'identity_requires_same_hash');
 assert.equal(taste(4),undefined,'a refused publication records no event');
 

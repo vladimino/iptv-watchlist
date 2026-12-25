@@ -242,6 +242,10 @@ async function publishOutcomeD1(env,row,event,now){
   }
  }catch{return false;}
 }
+// AIR-1108: a recorded pass that applied nothing, failed nothing and left nothing open is not news. Unknown counts or an unknown open flag (null) are news.
+export function outcomeHasNews(row){
+ return !(row.outcome==='passed'&&Number(row.run_recorded)===1&&row.n_applied===0&&row.n_failed===0&&row.open_at_completion===0);
+}
 export async function drainOutcomes(env,{nowMs=Date.now(),limit=OUTCOME_DRAIN_MAX}={}){
  const stats={taken:0,delivered:0,failed:0,conflicts:0};
  const hasBucket=typeof env?.BUCKET?.put==='function';
@@ -252,9 +256,10 @@ export async function drainOutcomes(env,{nowMs=Date.now(),limit=OUTCOME_DRAIN_MA
  const due=(await env.DB.prepare("SELECT * FROM canonical_producer_outcome WHERE state='pending' AND next_attempt_at<=? ORDER BY next_attempt_at,at,id LIMIT ?").bind(now,cap).all())?.results||[];
  for(const row of due){
   stats.taken++;
-  const event=outcomeEvent(row);
-  let ok=false;
-  if(route==='d1'){
+  const news=outcomeHasNews(row);
+  const event=news?outcomeEvent(row):null;
+  let ok=!news; // no news: the row is acknowledged by the flip below and nothing is published
+  if(news&&route==='d1'){
    ok=event?await publishOutcomeD1(env,row,event,now):false;
    if(ok){stats.delivered++;continue;}
   }else if(event){
@@ -272,7 +277,7 @@ export async function drainOutcomes(env,{nowMs=Date.now(),limit=OUTCOME_DRAIN_MA
   // The compare-and-swap on `attempts`: the row it moved comes back (RETURNING); none back means another tick moved it first (or the marker is not open).
   let changed=0;
   try{changed=(await env.DB.prepare(update[0]).bind(...update[1]).first())?1:0;}catch{changed=0;}
-  if(ok)stats.delivered++;else stats.failed++;
+  if(!news)stats.suppressed=(stats.suppressed||0)+1;else if(ok)stats.delivered++;else stats.failed++;
   if(changed!==1)stats.conflicts++;
  }
  return stats;

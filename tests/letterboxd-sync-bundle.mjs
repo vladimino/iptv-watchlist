@@ -330,12 +330,12 @@ run('CanonicalRatedAdmission.ratedAdmissionWriterOpen=async()=>false');
  assert.ok(rows.filter(r=>r.state==='pending').every(r=>r.attempts===0),'a deferral is not an attempt');
  assert.deepEqual(fetched.filter(u=>/boxd\.it|themoviedb|\/film\/[a-z0-9-]+\/$/.test(u)&&!/\/demo-user\/film\//.test(u)),[],'no identity check reached the source for an unverifiable id (the member-page lookup of a removed film is the removal reconciliation, not admission)');
 }
-// 6. Exactly two Events per closed slot, whatever the outcome; never a third.
+// 6. At most one Event per part of a closed slot (AIR-1108: a clean part that changed nothing writes none); never a third.
 {
  const events=[...bucket.records.entries()].filter(([k])=>k.startsWith('events/items/')).map(([,v])=>v).filter(e=>/^lbsync-/.test(e.id));
  const per=new Map();for(const e of events)per.set(e.slot,(per.get(e.slot)||0)+1);
- for(const [slotKey,count] of per)assert.equal(count,2,slotKey);
- assert.ok(per.size>=3);
+ for(const [slotKey,count] of per)assert.ok(count<=2,slotKey);
+ assert.equal(new Set(events.map(e=>e.slot+':'+e.type)).size,events.length);assert.ok(per.size>=3);
 }
 // 7. The real Ratings and reconciliation phases ran for every slot, the pipeline wrote NO Event of its own (only the slot outbox did), and the Diary writes are fenced by the Letterboxd epoch.
 {
@@ -361,7 +361,7 @@ run('CanonicalRatedAdmission.ratedAdmissionWriterOpen=async()=>false');
  const events=[...bucket.records.entries()].filter(([k])=>k.startsWith('events/items/')).map(([,v])=>v);
  assert.ok(Array.isArray(events),'the events list');
  const mine=events.filter(e=>/^lbsync-/.test(String(e.id)));
- assert.ok(mine.length>=6,'the slot Events are listed: '+mine.length);
+ assert.ok(mine.length>=3,'the slot Events with news are listed: '+mine.length);
  assert.ok(!mine.some(e=>e.id==='undefined'||(e.added||[]).concat(e.removed||[]).some(f=>f.id==='undefined'||f.id==null)),'no film lost its identity');
  const replacement=mine.find(e=>e.type==='watchlist'&&e.slot==='2026-11-21T2230');
  assert.deepEqual((replacement.added||[]).map(f=>[f.id,f.title,f.year]),[['f9','Film f9',2001]]);
@@ -374,7 +374,7 @@ run('CanonicalRatedAdmission.ratedAdmissionWriterOpen=async()=>false');
  assert.ok(first.at&&first.runId&&first.trigger,'the contract identity fields');
  const keys=[...bucket.records.keys()].filter(k=>k.startsWith('events/items/')&&/lbsync-/.test(k));
  const perSlot=new Map();for(const k of keys){const slotKey=bucket.records.get(k).slot;perSlot.set(slotKey,(perSlot.get(slotKey)||0)+1);}
- for(const [k,count] of perSlot)assert.equal(count,2,'exactly two keys for '+k);
+ for(const [k,count] of perSlot)assert.ok(count<=2,'at most two keys for '+k);
 }
 // 8b. Review P2 (ADR 0186 decision 5, ADR 0170): a TERMINAL admission row reaches the owner's identity work inventory as a `watchlist_admission` row needing an owner decision, with the title the first-seen
 // snapshot listed; pending rows are listed as waiting or retryable; resolved and superseded rows only with include=resolved. Read only (the route writes nothing).

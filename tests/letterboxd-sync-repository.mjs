@@ -71,8 +71,8 @@ const slotRows=(f,key)=>f.db.sql("SELECT watchlist_outcome,status FROM letterbox
  assert.equal(slotRows(f,'2026-11-21T2230').watchlist_outcome,'committed');assert.equal(f.db.sql('SELECT version FROM watchlist_current')[0].version,2);
  const wl=[...b.map.values()].map(JSON.parse).filter(e=>e.type==='watchlist'&&e.slot==='2026-11-21T2230')[0];
  assert.equal(wl.addedCount,1);assert.equal(wl.removedCount,1);assert.equal(wl.snapshotVersion,2);assert.equal(wl.status,'success');
- // 4. Exactly two Events per slot, three slots, never a third.
- assert.equal(b.map.size,6);
+ // 4. At most one Event per part of a slot, never a third. AIR-1108: a part that changed nothing writes none.
+ assert.equal(b.map.size,5);
 }
 // 5. A missing effect writer holds the drain AND the next scan (nothing is marked done without a receipt); the slot still emits both Events honestly, and a later slot with the writer drains and publishes.
 {

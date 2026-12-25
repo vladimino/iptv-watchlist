@@ -836,6 +836,11 @@ function eventResultFrom(search){
 const PRESENTATION_ERROR_CODES=['api_error','storage_error','model_error','model_unavailable','format_error_storm'];
 const PRESENTATION_INTERRUPTED_CODES=['priority_changed','profile_changed','runner_aborted','external_termination'];
 const PRESENTATION_WARNING_CODES=['quota','time_budget','parse_error','lease_lost','lease_expired'];
+// AIR-1108 (ADR 0297): the Diary items of a Ratings run that are unmatched and new; an event without `unresolvedNew` states only the unmatched count.
+function ratingsUnmatched(event){
+ const d=event?.diary,count=d?.unresolvedNew??d?.unresolved;
+ return Number.isInteger(count)&&count>0?count:0;
+}
 function eventPresentationStatus(event){
  if(!event||typeof event!=='object')return null;
  const int=v=>Number.isInteger(v)&&v>=0;
@@ -918,7 +923,7 @@ function eventPresentationStatus(event){
     if(event.outcome==='error')return 'error';
     return null;
    }
-   if(event.state==='finished')return 'success';
+   if(event.state==='finished')return ratingsUnmatched(event)?'warning':'success';
    if(cause==='blocked'||cause==='rate_limited')return 'warning';
    if(cause==='interrupted'||cause==='abandoned'||event.state==='unknown')return 'interrupted';
    if(event.state==='error')return 'error';
@@ -3761,21 +3766,23 @@ function ratingsTitle(added,changed){
 function ratingsCard(event){
  const d=event.diary&&typeof event.diary==='object'?event.diary:null,r=event.removal&&typeof event.removal==='object'?event.removal:null,details=event.details&&typeof event.details==='object'?event.details:null;
  const causes={blocked:'Letterboxd заблокировал запрос',rate_limited:'Letterboxd ограничил частоту запросов',failed:'Diary не удалось прочитать',interrupted:'Выполнение прервано',abandoned:'Выполнение прервано'},legacyWhy={lease_lost:'Выполнение прервано: потеряна аренда шага',unknown:'Выполнение прервано',run_mismatch:'Выполнение прервано',not_running:'Выполнение прервано',window_elapsed:'Выполнение прервано: закончилось окно запуска',step_cap:'Выполнение прервано: исчерпан лимит шагов'};
+ const unmatched=ratingsUnmatched(event),unmatchedText=unmatched?`не сопоставлено: ${countRu(unmatched,'новая запись','новые записи','новых записей')}`:'',finished=event.state==='finished'||(event.state===undefined&&event.outcome==='finished');
  const status=eventPresentationStatus(event),cause=status==='interrupted'?(legacyWhy[event.reason]||causes[event.cause]):causes[event.cause],phase={diary:'Diary',removal:'проверка удалений'}[event.interruptedPhase];
  const rows=[];
  if(d){rows.push(['Diary: записей проверено',eventCount(d.rows)],['Новых фактов',eventCount(d.written)],['Без изменений',eventInt(d.unchanged)&&eventInt(d.skipped)?String(d.unchanged+d.skipped):eventCount(d.unchanged)]);if(eventInt(d.conflicts)&&d.conflicts>0)rows.push(['Конфликтов',String(d.conflicts)]);}
  if(r){if(eventInt(r.rated)&&r.rated>0)rows.push(['Оценок удалённых фильмов найдено',String(r.rated)]);rows.push(['Удалений обработано',eventCount(r.resolved)]);}
  const summary=ratingsSummary(details),extra=eventFilmList('Просмотры без оценки',summary.unrated)+eventFilmList('Оценка записана в событие об удалении',ratingsFilms(details,'resolved').map(f=>[ratingsFilmLabel(f),eventStars(f.rating)]));
  const lines=[];let title;
- if(status!=='success'){
+ if(!finished){
   title=status==='interrupted'?'Проверка оценок прервана':'Оценки не обновились';
   if(cause)lines.push(`${cause}${phase?` (этап: ${phase})`:''}`);
  }else if(details?.incomplete===true)title='Оценки обновлены';
  else if(!summary.rest&&(summary.added||summary.changed))title=ratingsTitle(summary.added,summary.changed);
  else if(!summary.rest&&summary.unrated.length)title=`${pluralRu(summary.unrated.length,'Добавлен','Добавлено','Добавлено')} ${countRu(summary.unrated.length,'просмотр','просмотра','просмотров')} без оценки`;
- else if(!details&&d&&d.written===0)title='Новых оценок нет';
+ else if(!details&&d&&d.written===0)title=unmatched?'':'Новых оценок нет';
  else title='Оценки обновлены';
- if(status==='success'&&!details&&d&&eventInt(d.written)&&d.written>0)lines.push(`Новых записей: ${d.written}`);
+ if(unmatched)title=title?`${title} · ${unmatchedText}`:unmatchedText[0].toUpperCase()+unmatchedText.slice(1);
+ if(finished&&!details&&d&&eventInt(d.written)&&d.written>0)lines.push(`Новых записей: ${d.written}`);
  return {title,lines,body:ratingsDetailsHTML(details),rows,extra};
 }
 function predictionSuccess(details){return Array.isArray(details?.success)?details.success.filter(f=>f&&typeof f==='object'):[];}
@@ -4236,7 +4243,7 @@ function eventToastDetail(event){
    const queue=empty?'':left?`в очереди ${num(left)}`:event.queueUnreadable===true?'остаток очереди не прочитан':event.status==='interrupted'&&!int(event.remaining)?'остаток неизвестен':'';
    return [head,counters,queue].filter(Boolean).join(' · ');
   }
-  case 'ratings':{const d=event.diary&&typeof event.diary==='object'?event.diary:null;return d&&int(d.written)?`новых фактов: ${d.written}`:'';}
+  case 'ratings':{const d=event.diary&&typeof event.diary==='object'?event.diary:null,n=ratingsUnmatched(event);return [d&&int(d.written)?`новых фактов: ${d.written}`:'',n?`не сопоставлено: ${n}`:''].filter(Boolean).join(', ');}
   case 'catalog_enrichment':{
    const counts=event.counts&&typeof event.counts==='object'&&!Array.isArray(event.counts)?event.counts:{};
    if(event.report==='transition'||event.report==='final'||event.report==='progress'){

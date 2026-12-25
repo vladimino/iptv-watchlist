@@ -110,6 +110,12 @@ const LetterboxdRatings=(()=>{
  // to a day). Only when more than EVENT_PENDING_MAX outcomes are owed at once (two months of daily runs with the Events Log
  // unreachable) is the oldest discarded, and `eventsDropped` on the run record counts it, so the loss is visible.
  const EVENT_PENDING_MAX=60,EVENT_RETRY_BASE_MS=15*MIN_MS,EVENT_RETRY_MAX_MS=24*60*MIN_MS;
+ // AIR-1108: an event is news. A run that finished cleanly and changed nothing has nothing to report; an error, an interruption, a diary that was off or gapped, and any counted change stay.
+ function ratingsNews(event){
+  if(!event||event.state!=='finished'||event.cause||event.feed_gap||event.details||!event.diary)return true;
+  const {diary,removal}=event;
+  return !!(diary.added||diary.updated||diary.written||diary.conflicts||(diary.unresolvedNew??diary.unresolved)>0||removal?.rated||removal?.resolved);
+ }
  function ratingsEventOf(run,{slotOwned=false}={}){
   if(!run?.runId||!EVENT_STATES.includes(run.state))return null;
   // AIR-570 / ADR 0186: a run started by a Letterboxd Sync slot reports through the slot's own `ratings` Event (the slot outbox), never through this pipeline: one Event source, no duplicate.
@@ -122,14 +128,16 @@ const LetterboxdRatings=(()=>{
   const unknownRun=run.state==='unknown',diaryKnown=!unknownRun||(!!run.diary?.counts&&!!run.diary?.facts),removalKnown=!unknownRun||!!(run.removal?.settled||run.removal?.lookup);
   // Removal counters do not overlap: `rated` counts removed films whose rating was found in this run (by Diary or by a member-page
   // lookup), `resolved` counts removal references of the Events Log that were settled with a rating (including films rated earlier).
-   return {id:run.runId+'-ratings',type:'ratings',at:new Date(ended).toISOString(),runId:run.runId,trigger:run.trigger==='manual'?'manual':'scheduled',state:run.state,cause,
+   const event={id:run.runId+'-ratings',type:'ratings',at:new Date(ended).toISOString(),runId:run.runId,trigger:run.trigger==='manual'?'manual':'scheduled',state:run.state,cause,
    ...(Number(run.publicationMode)===2?{pub:2}:{}),
    coverage:diary?.historicalCoverage==='incomplete'?'recent_window':null,
    ...(unknownRun&&['diary','removal'].includes(run.interruptedPhase)?{interruptedPhase:run.interruptedPhase}:{}),
-   diary:diary&&diaryKnown?{pages:n(counts.pages),rows:n(counts.rows),added:n(counts.added),updated:n(counts.updated),written:n(facts.written),unchanged:n(facts.unchanged),skipped:n(facts.skipped),conflicts:n(facts.conflicts),...(n(counts.tv)?{tv:counts.tv}:{}),...(n(counts.unresolved)?{unresolved:counts.unresolved}:{})}:null,
+   diary:diary&&diaryKnown?{pages:n(counts.pages),rows:n(counts.rows),added:n(counts.added),updated:n(counts.updated),written:n(facts.written),unchanged:n(facts.unchanged),skipped:n(facts.skipped),conflicts:n(facts.conflicts),...(n(counts.tv)?{tv:counts.tv}:{}),...(n(counts.unresolved)?{unresolved:counts.unresolved}:{}),...(Number.isInteger(diary.unmatchedNew)&&(diary.unmatchedNew||n(counts.unresolved))?{unresolvedNew:diary.unmatchedNew}:{})}:null,
    ...(diary?.feedGap?{feed_gap:diary.feedGap}:{}),
    removal:removalKnown?{pending:n(run.pinned?.removalPending),checked:n(lookup.checked),rated:n(diary?.removalResolved)+n(lookup.rated),resolved:n(run.removal?.settled?.resolved)}:null,
    ...detailsOf(run)};
+  // A slot's run is always handed to the slot, which decides for itself (`slotEventNews` in letterboxd-sync.js). A standalone run with no news owes nothing.
+  return slotOwned||ratingsNews(event)?event:null;
  }
  // AIR-393: optional `details`, only for the films this run changed. Absent for a run that changed none (or one recorded before this
  // field): the event is then the short summary it always was.
@@ -214,7 +222,7 @@ const LetterboxdRatings=(()=>{
    const carried=reason==='started'?carryOwed(base):null;
    const next=reason==='started'?{schemaVersion:RUN_SCHEMA_VERSION,runId:crypto.randomUUID(),trigger,state:'running',phase:'diary',lease:{step:null,expiresAt:null},...(typeof publicationAdmits==='function'&&publicationAdmits(env)?{publicationMode:2}:{}),
     ...(slotKey?{slotKey}:{}),startedAt:at,updatedAt:at,lastStepAt:null,finishedAt:null,closedAt:null,checkpoint:{diaryPagesRead:0,diaryNextPage:1,diaryMode:'incremental',removalChecked:0,legacyPagesLinked:0},pinned,
-    outcome:null,cause:null,interruptedPhase:null,diary:null,removal:null,isolation:base?.isolation||null,...(base?.isolationClearedAt?{isolationClearedAt:base.isolationClearedAt}:{}),lastStartAt:at,recent:base?.recent||[],...(carried.pendingEvents.length?{pendingEvents:carried.pendingEvents}:{}),...(carried.eventsDropped?{eventsDropped:carried.eventsDropped}:{})}:base!==stored?base:null;
+    outcome:null,cause:null,interruptedPhase:null,diary:null,removal:null,isolation:base?.isolation||null,...(base?.unmatched?.length?{unmatched:base.unmatched}:{}),...(base?.isolationClearedAt?{isolationClearedAt:base.isolationClearedAt}:{}),lastStartAt:at,recent:base?.recent||[],...(carried.pendingEvents.length?{pendingEvents:carried.pendingEvents}:{}),...(carried.eventsDropped?{eventsDropped:carried.eventsDropped}:{})}:base!==stored?base:null;
    if(next&&await put(env,KEYS.run,object,next)===null)continue;
    // Only the committed record is reconciled: an event is never delivered for a close that this start has not committed.
    if(next)await reconcileEvent(env,now).catch(()=>null);
@@ -373,7 +381,7 @@ const LetterboxdRatings=(()=>{
   const prior=run.diary||null;
   if((cp.diaryPagesRead||0)>=1)return {pages:0,more:false,next:null,summary:prior};
   const facts={films:0,written:0,unchanged:0,older:0,skipped:0,conflicts:0,rated:0,unrated:0,ambiguous:0,partial:0};
-  let pagesRead=cp.diaryPagesRead||0,stepPages=0,leaseLost=null,resolved=0,unratedLids=[],identityCounts={};
+  let pagesRead=cp.diaryPagesRead||0,stepPages=0,leaseLost=null,resolved=0,unratedLids=[],identityCounts={},unmatchedNew=null;
   // AIR-393: the films this page changes are *planned* from the view before any fact is written and saved on the run record under the page's
   // key (`diary.pageChanges[page]`, state `planned`), so a kill after the facts are written cannot lose them. A plan is an intent, not a
   // receipt: only a contribution in state `applied` reaches the event, and it is made `applied` with the page checkpoint after the facts were
@@ -445,10 +453,18 @@ const LetterboxdRatings=(()=>{
     }catch{pageNow[key]={added:[],updated:[],rated:[],resolved:[],more:{},state:'applied',incomplete:true};}
    }else if(incomplete)pageNow[key]={added:[],updated:[],rated:[],resolved:[],more:{},state:'applied',incomplete:true};
   };
-  const onPage=async({next})=>{
+  // AIR-1108 / ADR 0297: an unmatched item is news only when the last page read did not hold it. The run record carries those identities to the next run; the page's set and its
+  // count of new items are written with the page checkpoint, so a step killed before it repeats the comparison, and a record without the set counts every item as new.
+  const onPage=async({next,unmatched})=>{
   mark('pageSaving');
    pagesRead++;stepPages++;
-   try{await own(current=>({...current,updatedAt:iso(clock()),...(Object.keys(pageNow).length?{diary:{...(current.diary||{}),pageChanges:{...(current.diary?.pageChanges||{}),...pageNow}}}:{}),checkpoint:{...current.checkpoint,diaryPagesRead:pagesRead,diaryNextPage:next?.page??null,diaryMode:next?.mode??current.checkpoint.diaryMode}}));return true;}
+   try{await own(current=>{
+    const known=new Set(current.unmatched||[]);unmatchedNew=unmatched.filter(key=>!known.has(key)).length;
+    const {unmatched:_previous,...rest}=current;
+    return {...rest,updatedAt:iso(clock()),...(unmatched.length?{unmatched:[...unmatched]}:{}),
+     ...(Object.keys(pageNow).length||unmatchedNew?{diary:{...(current.diary||{}),...(unmatchedNew?{unmatchedNew}:{}),...(Object.keys(pageNow).length?{pageChanges:{...(current.diary?.pageChanges||{}),...pageNow}}:{})}}:{}),
+     checkpoint:{...current.checkpoint,diaryPagesRead:pagesRead,diaryNextPage:next?.page??null,diaryMode:next?.mode??current.checkpoint.diaryMode}};
+   });return true;}
    catch(e){if(e instanceof LeaseLost){leaseLost=e.how;return false;}throw e;}
   };
   // ADR 0275 decision 6: the gap is on the run record before the merge, so a killed step cannot lose it.
@@ -456,7 +472,7 @@ const LetterboxdRatings=(()=>{
   const diary=await LetterboxdDiary.syncHistory(env,{now:clock(),afterPage,onGap,remaining:()=>remaining()-LEASE_MARGIN_MS,beforePage:async()=>remaining()>LEASE_MARGIN_MS,onPage,writer:{runId:run.runId,step:stepId},progressWrites:true});
   if(leaseLost)throw new LeaseLost(typeof leaseLost==='string'?leaseLost:'expired');
   const failed=DIARY_ERRORS.includes(diary.lastOutcome),more=!failed&&!!diary.next;
-  const summary={outcome:diary.lastOutcome,stopReason:diary.stopReason,pagesRead,historicalCoverage:'incomplete',...(prior?.feedGap||diary.feedGap?{feedGap:prior?.feedGap||diary.feedGap}:{}),counts:addCounts(prior?.counts,{pages:diary.counts.pages,rows:diary.counts.rows,added:diary.counts.added,updated:diary.counts.updated,tv:diary.counts.tv,unresolved:diary.counts.unresolved,conflicts:diary.counts.conflicts,overflowSuspected:diary.counts.overflowSuspected?1:0}),
+  const summary={outcome:diary.lastOutcome,stopReason:diary.stopReason,pagesRead,...(unmatchedNew===null?{}:{unmatchedNew}),historicalCoverage:'incomplete',...(prior?.feedGap||diary.feedGap?{feedGap:prior?.feedGap||diary.feedGap}:{}),counts:addCounts(prior?.counts,{pages:diary.counts.pages,rows:diary.counts.rows,added:diary.counts.added,updated:diary.counts.updated,tv:diary.counts.tv,unresolved:diary.counts.unresolved,conflicts:diary.counts.conflicts,overflowSuspected:diary.counts.overflowSuspected?1:0}),
    facts:addCounts(prior?.facts,{...facts,enabled:true}),...(Object.keys(identityCounts).length||prior?.identity?{identity:addCounts(prior?.identity,identityCounts)}:{}),removalResolved:(prior?.removalResolved||0)+resolved,...(Object.keys({...stored,...planned,...pageNow}).length?{pageChanges:{...stored,...planned,...pageNow}}:{}),unratedLids,resumePage:diary.cursor.resumePage??null,coverage:diary.cursor.coverage||null,at:diary.lastAttemptAt};
   return {pages:stepPages,more,next:diary.next,summary};
  }

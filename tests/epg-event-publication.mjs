@@ -102,6 +102,18 @@ await post('/api/sync/epg',{runId});await settle();
 assert.equal((await worker.fetch(new Request('https://iptv.example/api/events'),env,execution)).status,503,'no D1 Events binding: GET is fail-closed');
 assert.equal(epgEvents().length,1);assert.equal(watchlistEvents().length,1);
 
+// 3b. AIR-1108: a run over an unchanged watchlist writes its EPG event and no watchlist event; the run completes, nothing is owed, and a repeat stays so.
+{
+ const known=structuredClone(records.get('watchlist.json'));assert.ok(known);
+ const quiet=await readyToCommit();set('watchlist.json',known);showCount=3;
+ const done=await post('/api/sync/epg',{runId:quiet});assert.equal(done.status,200,JSON.stringify(done.data));
+ await post('/api/sync/epg',{runId:quiet});await settle();
+ assert.equal(epgEvents().filter(event=>event.id===quiet+'-epg').length,1,'the EPG event of every update');
+ assert.equal(watchlistEvents().length,0,'no watchlist event without a change');
+ const run=records.get('sync.json');assert.equal(run.stage,'complete');assert.equal(run.watchlistEventPending,undefined);assert.equal(run.epgEventPending,undefined);
+ assert.equal(run.events?.some(event=>event.type==='watchlist')??false,false);
+}
+
 // 4. Retry after the publication but before the events are written: the run resumes and writes the event once, matching the published report.
 runId=await readyToCommit();
 showCount=2;failPublish=null;

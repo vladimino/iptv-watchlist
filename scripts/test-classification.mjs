@@ -422,6 +422,9 @@ export const FILES={
  "person-catalog-screen.mjs": {
   "suite": "core"
  },
+ "person-bell-ui.mjs": {
+  "suite": "core"
+ },
  "person-catalog-shapes.mjs": {
   "suite": "core"
  },
@@ -3765,9 +3768,6 @@ export const FILES={
   "note": "AIR-903. Finds GET page SQL: published_epg_show window index, prediction floor, LIMIT 16, EXPLAIN SEARCH ratings_view PK. Identity SEARCH of those ids only. Plan shape, not wall-clock."
  },
  "published-epg-production.mjs": {
-  "suite": "core"
- },
- "published-epg-stage-cleanup.mjs": {
   "suite": "core"
  },
  "published-epg-stage-live-claim.mjs": {

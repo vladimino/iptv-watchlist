@@ -9,7 +9,8 @@
 .person-header{display:flex;gap:20px;align-items:flex-start;min-height:240px}
 .person-header-portrait{flex:none;width:160px}
 .person-header-copy{min-width:0;flex:1;overflow-wrap:anywhere}
-.person-header-copy h1{font-size:34px;line-height:1.15;letter-spacing:-.8px;margin:0 0 6px}
+.person-header-copy h1{font-size:34px;line-height:1.15;letter-spacing:-.8px;margin:0 0 6px;min-width:0}
+.person-title-row{display:flex;align-items:flex-start;gap:14px}
 .person-header-copy p{margin:0 0 6px}
 .person-header-copy p:empty{display:none}
 .person-bar{height:10px;max-width:420px;border-radius:5px;overflow:hidden;background:#2c342b;margin:6px 0}

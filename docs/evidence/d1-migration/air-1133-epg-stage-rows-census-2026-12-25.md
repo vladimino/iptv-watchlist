@@ -12,6 +12,6 @@ Read-only census of production D1 `iptv`. Nothing was written. The figures are t
 | Growth 8 to 24 December | about 108 MB/day, mostly the Person and credits backfill |
 | Steady EPG growth | about 15 MB/day |
 
-Cause, confirmed in the code: `commitPublish` and `commitReplace` (`src/published-epg.js`) copied the staged rows into the live tables and set the stage to `published` without deleting them; only the fence-refusal path deleted. The code change deletes them in the commit batch. The rows already stored are removed by the [one-off cleanup](../../runbooks/published-epg-stage-cleanup.md), which has not been run.
+Cause, confirmed in the code: `commitPublish` and `commitReplace` (`src/published-epg.js`) copied the staged rows into the live tables and set the stage to `published` without deleting them; only the fence-refusal path deleted. The code change deletes them in the commit batch. The rows already stored are removed by a one-off cleanup, which had not been run at the time of this census ([cleanup record](air-1133-epg-stage-rows-cleanup-2026-12-25.md)).
 
 Not measured: how much the reported D1 size falls after a delete. Record the size before and after the cleanup.

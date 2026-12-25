@@ -92,9 +92,19 @@ The Product Owner chose A on 24 December 2026: the case is accepted and the beha
 
 ```bash
 npm ci && npm run build
-node scripts/notification-pass-workerd.mjs --scenario baseline      # also: repeat, publication
+node scripts/notification-pass-workerd.mjs --scenario baseline      # also: repeat, publication, person
 node scripts/notification-pass-workerd.mjs --fixture-out /tmp/fx.sqlite
 ```
+
+## The subscribe step, 25 December 2026 (AIR-1136)
+
+Local workerd, the same synthetic data, after a completed baseline: one Person with 30 credited window Films (`--scenario person`). This is the step `POST /api/person-subscriptions` runs in `ctx.waitUntil`.
+
+| Wall | CPU (profile) | D1 statements | Rows read | Rows written | Sampled heap |
+| --- | --- | --- | --- | --- | --- |
+| 0.63 s | 0.42 s | 83 | 167,722 | 144 | 62.6 MiB (fresh isolate 48.9 MiB) |
+
+It reads the whole guide window for one Person. Several subscriptions pressed in quick succession run such steps concurrently in the same or separate isolates; that was not measured. A step that fails is repeated by the hourly pass. These are local figures, not production.
 
 ## Not established
 

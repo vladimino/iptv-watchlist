@@ -10,6 +10,8 @@ import * as Store from '../src/canonical-person-store.js';
 import {planPersonSearchBackfillPage} from '../src/person-search-index-reconciler.js';
 import {personSearchResponse} from '../src/person-search-reader.js';
 import {personSearchIndexOperator, PERSON_SEARCH_PASS_PREFIX, PERSON_SEARCH_PASS_RANGES_MAX} from '../src/person-search-index-operator.js';
+import {PERSON_SEARCH_MIGRATIONS, personSearchMigrationTargets, readPersonSearchMigrations} from '../src/person-search-migrations.js';
+import {PERSON_SEARCH_PINNED_TABLES, personSearchSqlTargets, personSearchSqlTokens, personSearchTableKey, readPersonSearchSchemaPin} from '../src/person-search-schema-pin.js';
 
 globalThis.fetch = () => { throw new Error('network is forbidden'); };
 console.log = () => {};
@@ -514,8 +516,8 @@ const ready = copy(base);
     const found = [];
     for (const text of statements) {
       for (const {detail} of (await env.DB.prepare('EXPLAIN QUERY PLAN ' + text).all()).results) {
-        // json_each over a bound list and a VALUES list are not stored tables
-        if (/\bSCAN (?!(\d+ )?CONSTANT|\d+-ROW VALUES)/.test(detail) && !/VIRTUAL TABLE/.test(detail)) found.push(detail.replace(/^\W+/, '').split(' ').slice(0, 2).join(' '));
+        // json_each over a bound list and a VALUES list are not stored tables; sqlite_master is the schema catalog, read for the schema pin, whose size does not grow with the data
+        if (/\bSCAN (?!(\d+ )?CONSTANT|\d+-ROW VALUES)/.test(detail) && !/VIRTUAL TABLE|sqlite_master/.test(detail)) found.push(detail.replace(/^\W+/, '').split(' ').slice(0, 2).join(' '));
       }
     }
     assert.deepEqual([...new Set(found)], expected, args.mode + ' scans');
@@ -539,4 +541,169 @@ const ready = copy(base);
   const out = await run(env, {mode: 'parity', limit: 2, pages: 20});
   assert.deepEqual([out.status, out.body.complete, settles], [200, false, 2], JSON.stringify(out.body));
 }
+// ---- 16. the schema pin: the real numbered migrations over the pass. An unrelated one keeps it, a change that can reach a verdict ends it ----
+const LATEST = Math.max(...Object.keys(PERSON_SEARCH_MIGRATIONS).map(Number));
+const numbered = version => fs.readFileSync('migrations/' + fs.readdirSync('migrations').find(name => name.startsWith(String(version).padStart(4, '0') + '_')), 'utf8');
+const versionOf = file => Number(rows(file, 'SELECT version FROM schema_contract WHERE id=1')[0].version);
+// The index of the numbered 0092 is the staged file, already in the fixture: its version step alone, then every later file as it is, up to 0104.
+const atHundredFour = async () => {
+  const file = copy(base);
+  await applyAll(envOf(file));
+  exec(file, 'UPDATE schema_contract SET version=92 WHERE id=1');
+  for (let version = 93; version <= 104; version++) exec(file, numbered(version));
+  assert.equal(versionOf(file), 104);
+  return file;
+};
+const v104 = await atHundredFour();
+const startPass = async (file, store = bucket(), deps) => {
+  const env = envOf(file, {}, store);
+  const first = await run(env, {mode: 'parity', limit: 2}, deps);
+  assert.deepEqual([first.status, first.body.complete], [200, false], JSON.stringify(first.body));
+  return {env, passId: first.body.passId, key: PERSON_SEARCH_PASS_PREFIX + first.body.passId + '.json'};
+};
+const resume = (env, passId, deps) => run(env, {mode: 'parity', passId, limit: 2, pages: 20}, deps);
+const checkpoint = (env, key) => JSON.parse(env.BUCKET.objects.get(key).body);
+const rewrite = (env, key, change) => { const object = env.BUCKET.objects.get(key); const pass = JSON.parse(object.body); change(pass); object.body = JSON.stringify(pass); };
+
+// The real 0105 lands in the middle of a pass: it goes on, completes and opens the marker.
+{
+  const file = copy(v104), {env, passId, key} = await startPass(file);
+  const before = checkpoint(env, key);
+  exec(file, numbered(105));
+  assert.equal(versionOf(file), 105);
+  const out = await resume(env, passId);
+  assert.deepEqual([out.status, out.body.complete, out.body.pinsStable, out.body.gate?.ok], [200, true, true, true], JSON.stringify(out.body));
+  assert.deepEqual([checkpoint(env, key).hard.schemaVersion, checkpoint(env, key).hard.schemaDigest], [105, before.hard.schemaDigest]);
+  assert.equal((await open(env, passId)).body.marker, 'open');
+  // the same between the pass and the opening
+  const other = copy(v104), complete = envOf(other);
+  const clean = await fullPass(complete);
+  exec(other, numbered(105));
+  assert.equal((await open(complete, clean.body.passId)).body.marker, 'open');
+}
+
+// Anything that can reach a verdict ends the pass: a redefinition of a pinned table, its index or trigger (with no version move), a trigger elsewhere that writes one, a migration that writes one, a
+// version this code does not know.
+{
+  for (const sql of [
+    'ALTER TABLE person_record_alias ADD COLUMN extra TEXT',
+    'DROP INDEX person_record_by_person',
+    'CREATE INDEX person_dimension_probe ON person_dimension (updated_at)',
+    'CREATE TRIGGER probe_on_dimension AFTER UPDATE ON person_dimension BEGIN SELECT 1; END',
+    'DROP TRIGGER person_record_immutable',
+    'CREATE TABLE probe (id TEXT); CREATE TRIGGER probe_writes AFTER INSERT ON probe BEGIN DELETE FROM person_localization_source WHERE person_id=new.id; END',
+    'UPDATE schema_contract SET version=' + (LATEST + 1) + ' WHERE id=1',
+  ]) {
+    const file = copy(v104), {env, passId} = await startPass(file);
+    exec(file, sql);
+    const out = await resume(env, passId);
+    assert.deepEqual([out.status, out.body.reason, out.body.pages], [409, 'pins_moved', 0], sql);
+  }
+  for (const writes of ['UPDATE person_dimension SET value=value WHERE 0', 'DELETE FROM person_search_term WHERE 0', 'ALTER TABLE person ADD COLUMN x TEXT']) {
+    const migrations = {...PERSON_SEARCH_MIGRATIONS, 105: personSearchMigrationTargets(writes)};
+    const file = copy(v104), {env, passId} = await startPass(file);
+    exec(file, 'UPDATE schema_contract SET version=105 WHERE id=1');
+    assert.equal((await resume(env, passId, {migrations})).body.reason, 'pins_moved', writes);
+  }
+  // unrelated DDL with no version move changes nothing
+  const file = copy(v104), {env, passId} = await startPass(file);
+  exec(file, "CREATE TABLE probe (id TEXT, kind TEXT CHECK (kind='person')); CREATE INDEX probe_index ON probe (id)");
+  assert.equal((await resume(env, passId)).body.complete, true);
+}
+
+// A checkpoint of the code before this pin (the global version, no digest), ended by nothing but 0105, resumes with what it had walked.
+{
+  const legacy = async (change = () => {}, sql = numbered(105), deps) => {
+    const file = copy(v104), {env, passId, key} = await startPass(file);
+    exec(file, sql);
+    // what the old operator stored on its refusal
+    rewrite(env, key, pass => { delete pass.hard.schemaDigest; pass.pinsStable = false; change(pass); });
+    return {env, passId, key, walked: checkpoint(env, key).ranges.filter(range => range.p).length, out: await resume(env, passId, deps)};
+  };
+  const saved = await legacy();
+  assert.deepEqual([saved.out.status, saved.out.body.complete, saved.out.body.gate?.ok], [200, true, true], JSON.stringify(saved.out.body));
+  assert.ok(saved.walked > 0 && saved.out.body.counts.examined === 5 && saved.out.body.movedRanges === 0, JSON.stringify(saved.out.body));
+  assert.equal(saved.out.body.pages, saved.out.body.ranges - saved.walked, 'the walked ranges are not walked again');
+  assert.ok(checkpoint(saved.env, saved.key).hard.schemaDigest);
+  const refused = async (label, ...args) => assert.equal((await legacy(...args)).out.body.reason, 'pins_moved', label);
+  await refused('another marker', pass => { pass.hard.marker = 'open'; });
+  await refused('another generation', pass => { pass.hard.authorityGeneration -= 2; });
+  await refused('no version move explains the end', pass => { pass.hard.schemaVersion = 105; });
+  for (const sql of ['DROP TRIGGER film_person_authority_no_delete', 'DROP INDEX unrelated_index', 'UPDATE person_record SET person_id=person_id WHERE 0']) {
+    await refused(sql, undefined, numbered(105), {migrations: {...PERSON_SEARCH_MIGRATIONS, 105: personSearchMigrationTargets(sql)}});
+  }
+  // a pass of the current code that ended stays ended
+  const file = copy(v104), {env, passId, key} = await startPass(file);
+  exec(file, numbered(105));
+  rewrite(env, key, pass => { pass.pinsStable = false; });
+  assert.equal((await resume(env, passId)).body.reason, 'pins_moved');
+}
+
+// Every table the operator and the planner read is pinned.
+{
+  const file = copy(base), seen = [];
+  const env = envOf(file, {onQuery: text => { seen.push(text); }, onBatch: statements => { seen.push(...statements.map(item => item.text)); }});
+  await applyAll(env);
+  const clean = await fullPass(env);
+  assert.equal((await open(env, clean.body.passId)).body.marker, 'open');
+  // Any identifier that names a stored table or view counts, however it is joined or quoted.
+  const tables = new Set(rows(file, "SELECT name FROM sqlite_master WHERE type IN ('table','view')").map(item => item.name.toLowerCase()));
+  const named = text => personSearchSqlTokens(text).map(token => token.word ?? token.name).filter(name => tables.has(name));
+  assert.deepEqual(named('SELECT 1 FROM person p, "film_person_credit" c, main . [person_alias] a'), ['person', 'film_person_credit', 'person_alias']);
+  const read = new Set(seen.flatMap(named));
+  // film_person_cas is the write-only table of the batch assertions; schema_contract is the version this pin replaces.
+  for (const other of ['schema_contract', 'film_person_cas']) read.delete(other);
+  assert.deepEqual([...read].filter(table => !PERSON_SEARCH_PINNED_TABLES.includes(table)), []);
+}
+
+// ---- 17. reading SQL: every spelling of a written table; what cannot be read ends a pass; cascades; duplicate numbers ----
+{
+  for (const [sql, table] of [
+    ['DELETE FROM"person";', 'person'], ['INSERT INTO[person_record] (record_id) VALUES (1)', 'person_record'], ['UPDATE`person` SET id=id', 'person'], ['UPDATE OR IGNORE"person" SET id=id', 'person'],
+    ['UPDATE main . person SET id=id', 'person'], ['UPDATE "main"."person" SET id=id', 'person'], ['ALTER TABLE"person" ADD COLUMN x', 'person'], ['DELETE/* c */FROM/**/person', 'person'],
+    ['DELETE -- c\n FROM\n-- d\nperson', 'person'], ['INSERT OR REPLACE INTO person VALUES (1)', 'person'], ["DELETE FROM 'Person'", 'person'], ['REPLACE INTO"person_dimension" VALUES (1)', 'person_dimension'],
+    ['CREATE TABLE IF NOT EXISTS[person] (id)', 'person'], ['ALTER TABLE x RENAME TO"person"', 'person'], ['CREATE INDEX i ON"person"(id)', 'person'],
+    ['CREATE TRIGGER t AFTER INSERT ON x BEGIN DELETE FROM"person"; END', 'person'],
+  ]) {
+    assert.ok(personSearchSqlTargets(sql).targets.includes(table), sql);
+    assert.ok(personSearchMigrationTargets(sql).targets.includes(personSearchTableKey(table)), sql);
+  }
+  assert.deepEqual(personSearchSqlTargets("SELECT 'DELETE FROM person', replace(a,'x','y') -- UPDATE person\n/* DELETE FROM person */").writes, []);
+  assert.deepEqual(personSearchSqlTargets('CREATE TRIGGER t BEFORE UPDATE OF id ON x BEGIN INSERT INTO y VALUES (1) ON CONFLICT(a) DO UPDATE SET a=1; END').writes, ['y']);
+  for (const sql of ["DELETE FROM 'person", 'UPDATE /* open', 'DELETE FROM (person)', 'INSERT INTO ;']) assert.deepEqual(personSearchMigrationTargets(sql), {targets: null, drops: true}, sql);
+  assert.deepEqual(Object.entries(PERSON_SEARCH_MIGRATIONS).filter(([, item]) => !item.targets), [], 'every numbered migration is read');
+
+  const directory = fs.mkdtempSync((process.env.TMPDIR || '/tmp') + '/person-search-migrations-');
+  const write2 = (name, sql) => fs.writeFileSync(directory + '/' + name, sql);
+  write2('0001_a.sql', 'DELETE FROM person'); write2('0001_b.sql', 'DROP INDEX i; DELETE FROM other'); write2('0002_a.sql', "DELETE FROM 'x"); write2('0002_b.sql', 'SELECT 1');
+  const merged = readPersonSearchMigrations(new URL('file://' + directory + '/'));
+  assert.deepEqual([merged[1].targets, merged[1].drops, merged[2].targets], [['person', 'other'].map(personSearchTableKey).sort(), true, null]);
+  fs.rmSync(directory, {recursive: true, force: true});
+
+  const namesOf = async sql => { const file = copy(v104); exec(file, sql); return (await readPersonSearchSchemaPin(d1Standin(file))).names; };
+  const chain = await namesOf('CREATE TABLE grand (id TEXT PRIMARY KEY); CREATE TABLE parent (id TEXT PRIMARY KEY, g TEXT REFERENCES grand(id) ON UPDATE NO ACTION ON DELETE CASCADE);' +
+    'CREATE TABLE late (id TEXT PRIMARY KEY); CREATE TABLE plain (id TEXT PRIMARY KEY);' +
+    'ALTER TABLE person_dimension ADD COLUMN p TEXT REFERENCES parent(id) ON DELETE SET NULL; ALTER TABLE person_record_alias ADD COLUMN l TEXT REFERENCES"late"(id) MATCH FULL ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED;' +
+    'ALTER TABLE person_record ADD COLUMN n TEXT REFERENCES plain(id) ON DELETE NO ACTION');
+  assert.deepEqual(['grand', 'parent', 'late', 'plain'].map(name => chain.has(name)), [true, true, true, false]);
+  // tbl_name keeps the spelling of its statement
+  const cased = copy(v104), pinOf = async () => (await readPersonSearchSchemaPin(d1Standin(cased))).digest;
+  const before = await pinOf();
+  exec(cased, 'CREATE INDEX cased_probe ON PERSON_DIMENSION (updated_at)');
+  assert.notEqual(await pinOf(), before);
+  assert.ok((await namesOf('CREATE TABLE probe (id TEXT); CREATE TRIGGER probe_writes AFTER INSERT ON PROBE BEGIN DELETE FROM"Person_Dimension" WHERE 0; END')).has('probe'));
+}
+
+// ---- 18. a definition that changes between the pins of open_marker and its batch rolls the batch back ----
+for (const sql of ['CREATE TRIGGER probe_late AFTER UPDATE ON person_dimension BEGIN SELECT 1; END', 'DROP INDEX person_record_by_person', 'CREATE TABLE probe (id TEXT); CREATE TRIGGER probe_late AFTER INSERT ON probe BEGIN DELETE FROM person_localization_source; END']) {
+  const file = copy(v104);
+  let armed = false;
+  const env = envOf(file, {onBatch: statements => { if (armed && !/^\s*SELECT/i.test(statements[0].text)) { armed = false; exec(file, sql); } }});
+  const clean = await fullPass(env);
+  const args = await write(env, {mode: 'open_marker', passId: clean.body.passId});
+  armed = true;
+  const out = await run(env, args);
+  assert.deepEqual([out.body.reason, marker(file)], ['pins_moved_since_pass', 'closed'], sql);
+}
+
 process.stdout.write('person-search-index-operator: ok\n');

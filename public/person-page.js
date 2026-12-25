@@ -160,7 +160,7 @@ const PersonPage=(()=>{
  // ---- the page ------------------------------------------------------------------------------------------------------------------------
  const chip=(name,value,label)=>`<button type="button" class="search-scope" data-person-filter="${name}" data-value="${value}" aria-pressed="false">${label}</button>`;
  const SHELL=`<p class="person-back"><a href="/people" data-person-link>Все люди</a></p>
-<div class="person-header"><div class="person-header-portrait" data-person-part="portrait"></div><div class="person-header-copy"><h1 id="person-title" tabindex="-1" data-person-part="name"></h1><p class="person-original" data-person-part="original"></p><p data-person-part="roles"></p><div data-person-part="counters"></div><div data-person-part="attribution"></div>
+<div class="person-header"><div class="person-header-portrait" data-person-part="portrait"></div><div class="person-header-copy"><div class="person-title-row"><h1 id="person-title" tabindex="-1" data-person-part="name"></h1><span data-person-part="bell"></span></div><p class="person-original" data-person-part="original"></p><p data-person-part="roles"></p><div data-person-part="counters"></div><div data-person-part="attribution"></div>
 <p role="status" data-person-part="state"></p><div class="catalog-actions"><button type="button" class="catalog-button" data-person-action="reload" hidden>Повторить</button></div></div></div>
 <div data-person-part="stats"></div>
 <div data-person-part="towatch"></div>
@@ -201,6 +201,8 @@ const PersonPage=(()=>{
   part('name').textContent=name;
   PageTitle.set(state==='loading'?PageTitle.section('person'):PageTitle.of(name));
   part('original').textContent=original===name?'':original;
+  part('bell').innerHTML=found&&typeof PersonBell!=='undefined'?PersonBell.slot(model.personId,name):'';
+  if(typeof PersonBell!=='undefined')PersonBell.refresh(part('bell'));
   part('roles').textContent=found?person.roles.map(role=>ROLE_TEXT[role]).filter(Boolean).join(' · '):'';
   paintStats();
   part('attribution').innerHTML=found?PersonCard.attribution(person.portrait):'';
@@ -350,6 +352,7 @@ const PersonPage=(()=>{
   model={root,context,personId,filters,state:'loading',person:null,list:noFilms(),loading:'',failure:'',notice:'',moved:false,page:0,run:0,scroll:0};
   root.innerHTML=SHELL;
   window.addEventListener('scroll',onScroll,{passive:true});
+  if(typeof PersonBell!=='undefined')PersonBell.start();
   paintFilters();
   if(memory){
    Object.assign(model,{state:'found',person:memory.person,list:memory.list,stats:memory.stats,toWatch:memory.toWatch,header:Promise.resolve(true)});
