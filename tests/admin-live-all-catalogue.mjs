@@ -95,6 +95,16 @@ for (const code of ['fingerprint-not-current', 'prediction-not-current']) assert
 for (const code of ['identity-unresolved', 'metadata-missing', 'metadata-failed', 'external-id-conflict']) assert.equal((await walk('films', code, '&limit=1')).found.length, films[code].count, code);
 assert.deepEqual((await walk('films', 'identity-unresolved', '&limit=1')).found, ['film:c-conflict', 'film:d-bare']);
 assert.deepEqual((await walk('films', 'localization-missing')).found, ['film:d-bare'], 'a Film outside the programme');
+// ADR 0296 amendment: untitled Films, most useful first (programme, then watched or watchlisted, then newest), one bounded page at a time.
+exec(file, [film('g-new', null), film('h-old', null), film('i-seen', null), film('j-prog', null),
+  "UPDATE film SET discovered_at_ms=2000 WHERE id='film:g-new';", "UPDATE film SET discovered_at_ms=1000 WHERE id='film:h-old';",
+  `INSERT INTO watchlist_film (film_id,updated_at) VALUES ('film:i-seen',${q(AT)});`,
+  `INSERT INTO published_epg_member (programme_run_id,kind,ordinal,film_id) VALUES ('run1','programme',1,'j-prog');`].join('\n'));
+assert.deepEqual((await walk('films', 'localization-missing', '&limit=2')).found, ['film:j-prog', 'film:i-seen', 'film:g-new', 'film:h-old', 'film:d-bare']);
+// A Film the owner titled is stored in the owner review only: it is no candidate any more, so no page is wasted on it.
+exec(file, `INSERT INTO owner_review_entry (kind,source_key,payload_json,identity_link,identity_state,generation) VALUES ('film','i-seen',${q(JSON.stringify({localization: {status: 'reviewed', value: 'Увиденный', provenance: {authority: 'owner'}}}))},'film:i-seen','verified',1);`);
+const titled = await walk('films', 'localization-missing', '&limit=2');
+assert.deepEqual([titled.found, titled.pages.reduce((sum, page) => sum + page.examined, 0)], [['film:j-prog', 'film:g-new', 'film:h-old', 'film:d-bare'], 4]);
 const missing = await walk('people', 'localization-missing');
 assert.deepEqual(missing.found, [PROG, HOLDER, CLAIMER, OUTSIDE].sort());
 const sparse = await walk('people', 'external-id-conflict');

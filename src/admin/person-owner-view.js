@@ -40,11 +40,9 @@ const ADMIN_OWNER_REREAD = ['person_owner_decision_stale', 'person_preview_diges
 
 // Other Russian names to choose from: accepted name facts and names stored as Russian. Script is not a mark.
 const ADMIN_NAME_SOURCE_TEXT = {owner: 'твой', tmdb: 'TMDB', wikidata: 'Wikidata', dictionary: 'словарь'};
-const ADMIN_NAME_VARIANTS_SHOWN = 6;
 function adminPersonNameChips(person, lock = '') {
   const current = (person.name && person.name.value) || '';
   return (person.aliases || []).filter(item => item && (item.kind || 'name') === 'name' && item.value && item.value !== current && !item.preferred && (item.accepted || /^ru/i.test(item.language || '')))
-    .slice(0, ADMIN_NAME_VARIANTS_SHOWN)
     .map(item => `<button type="button" class="pc-chip" data-owner-variant="${adminEscape(item.value)}"${lock}><span>${adminEscape(item.value)}</span>${ADMIN_NAME_SOURCE_TEXT[item.source] ? `<small>${ADMIN_NAME_SOURCE_TEXT[item.source]}</small>` : ''}</button>`).join('');
 }
 
