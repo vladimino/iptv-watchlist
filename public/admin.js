@@ -323,42 +323,69 @@ function onAdminFilmReadRetry(button) {
 
 
 // AIR-982 S6a: the owner editor of the canonical Person card. It is mounted only when the card rendered it; after an applied command the card is re-read from the server (never patched locally) and the result stays shown.
+// A finished save never moves the caret or repaints a field the owner has turned to since: `adminTouched` counts what the owner does in the section.
 let adminOwnerKept = null;
+let adminTouched = 0;
+function adminTouch() { adminTouched += 1; }
+function adminNote(text, failed) {
+  const note = document.querySelector('#admin-note');
+  if (!note) return;
+  note.textContent = text;
+  note.hidden = !text;
+  if (note.classList) note.classList.toggle('is-failed', !!failed);
+}
+function adminNarrow() {
+  return !!(typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(max-width: 800px)').matches);
+}
+// Opens a Person of the list and puts the caret into the name field.
+function adminOpenPerson(id, mode) {
+  adminWrite({view: 'people', q: '', kind: 'person', id, sort: ''}, mode || 'push');
+  const since = adminTouched;
+  return adminRender().then(view => {
+    const field = document.querySelector('[data-owner-value]');
+    if (since === adminTouched && field && field.focus) field.focus();
+    return view;
+  });
+}
+// A name is saved: the Person leaves the list without a name and the next one is opened, but only when the owner has done nothing since the press and the saved card is still the open one.
+function adminNameSaved(person, outcome, untouched) {
+  adminNote('Сохранено: ' + outcome.value);
+  const next = typeof adminNamelessDrop === 'function' ? adminNamelessDrop(person.personId) : null;
+  const state = adminState();
+  if (!untouched || state.id !== person.personId) return null;
+  if (next && !state.q) return adminOpenPerson(next.id);
+  adminOwnerKept = {personId: person.personId, result: outcome.result};
+  return adminRender();
+}
 function adminMountOwnerEditor(host, model) {
   const slot = host.querySelector && host.querySelector('[data-owner-editor]');
   const detail = model && model.detail;
   if (!slot || !detail || !detail.person) return;
   const initial = adminOwnerKept && adminOwnerKept.personId === detail.person.personId ? {phase: 'result', result: adminOwnerKept.result} : null;
   adminOwnerKept = null;
-  adminPersonOwnerMount(host, detail.person, {initial, keep: result => { adminOwnerKept = {personId: detail.person.personId, result}; }, reload: () => adminRender()});
+  adminPersonOwnerMount(host, detail.person, {initial, reload: () => adminRender(), touched: () => adminTouched, lost: text => adminNote('Не сохранено: ' + text, true),
+    saved: (outcome, untouched) => adminNameSaved(detail.person, outcome, untouched)});
 }
 
-// AIR-982 S6b-2: the Person selected for merge in the search results, kept in memory only (never stored, never sent until the owner previews a merge on another Person's card).
-let adminMergePick = null;
+// AIR-982 S6b-2: the merge and undo of the Person card. After an applied command the retired People leave the list and the card of the one that stays is read from the server.
 let adminMergeKept = null;
-let adminMergeMounted = null;
+function adminMergeApplied(person, preview, untouched) {
+  const effects = (preview && preview.effects) || {};
+  adminNote(preview && preview.action === 'undo' ? 'Объединение отменено' : 'Объединено');
+  if (preview && preview.action === 'merge' && typeof adminNamelessDrop === 'function') for (const id of effects.retired || []) adminNamelessDrop(id);
+  const state = adminState();
+  if (state.id !== person.personId || untouched === false) return null;
+  if (preview && preview.action === 'merge' && effects.survivor && effects.survivor !== person.personId) return adminOpenPerson(effects.survivor, 'replace');
+  return adminRender();
+}
 function adminMountMergeEditor(host, model) {
   const slot = host.querySelector && host.querySelector('[data-merge-editor]');
   const detail = model && model.detail;
-  adminMergeMounted = null;
   if (!slot || !detail || !detail.person) return;
   const initial = adminMergeKept && adminMergeKept.personId === detail.person.personId ? {phase: 'result', result: adminMergeKept.result} : null;
   adminMergeKept = null;
-  adminMergeMounted = adminPersonMergeMount(host, detail.person, {initial, pick: () => adminMergePick, keep: result => { adminMergeKept = {personId: detail.person.personId, result}; }, reload: () => adminRender()});
-}
-function onAdminMergePick(event) {
-  const button = event.target.closest ? event.target.closest('[data-merge-pick]') : null;
-  if (!button) return false;
-  event.preventDefault();
-  const id = button.getAttribute('data-merge-pick');
-  adminMergePick = adminMergePick && adminMergePick.personId === id ? null : {personId: id, name: button.getAttribute('data-merge-name') || 'без имени'};
-  document.querySelectorAll('[data-merge-pick]').forEach(node => {
-    const on = adminMergePick && adminMergePick.personId === node.getAttribute('data-merge-pick');
-    node.setAttribute('aria-pressed', on ? 'true' : 'false');
-    node.textContent = on ? 'Выбран для слияния' : 'Выбрать для слияния';
-  });
-  if (adminMergeMounted) adminMergeMounted.paint();
-  return true;
+  adminPersonMergeMount(host, detail.person, {initial, touched: () => adminTouched, lost: text => adminNote(text, true),
+    reload: (preview, untouched) => (preview ? adminMergeApplied(detail.person, preview, untouched) : adminRender())});
 }
 
 function adminDetailHost() {
@@ -1388,6 +1415,9 @@ function adminShow(view, state) {
     return;
   }
   const html = state.view === 'people' ? adminPersonGroup(view.personCanonical, adminLive.next.person, state) : adminGroup('film', view.filmResults, adminLive.next.film, state);
+  // «Люди» without a search shows the list of People without a Russian name in place of the whole catalogue.
+  const list = document.querySelector('#admin-results-list');
+  if (list) list.hidden = state.view === 'people' && !state.q;
   const partial = view.partial && view.partial.detail ? `<p class="muted" role="status" data-admin-partial>Карточка не прочитана: ${adminEscape(adminErrorText(view.partial.detail))}</p>` : '';
   empty.hidden = Boolean(html);
   results.innerHTML = partial + html;
@@ -1405,7 +1435,7 @@ const ADMIN_CHROME = {
     section: 'Люди',
     description: 'Страница владельца: поиск людей по всему каталогу и карточка человека. Русское имя записывается по нажатию «Сохранить».',
     search: 'Имя человека',
-    empty: 'Такого человека нет.',
+    empty: 'Никого не нашлось.',
   },
   health: {
     section: 'Здоровье данных',
@@ -1736,6 +1766,7 @@ function onAdminSearch() {
     adminSchedule();
     return;
   }
+  adminNote('');
   state.q = next;
   state.id = '';
   adminLive.state = state;
@@ -1751,6 +1782,7 @@ function onAdminView(event) {
   if (!link) return;
   if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button) return;
   event.preventDefault();
+  adminNote('');
   const view = link.getAttribute('data-admin-view');
   // Each section has its own search: a section opens empty.
   const state = {view, q: '', kind: view === 'people' ? 'person' : 'film', id: '', sort: ''};
@@ -1770,7 +1802,6 @@ function onAdminHealthLink(event) {
 }
 
 function onAdminResult(event) {
-  if (onAdminMergePick(event)) return;
   const restart = event.target.closest ? event.target.closest('[data-admin-person-restart]') : null;
   if (restart) {
     event.preventDefault();
@@ -1786,6 +1817,9 @@ function onAdminResult(event) {
   if (!link) return;
   if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button) return;
   event.preventDefault();
+  adminNote('');
+  // A line of the list without a Russian name opens with the caret in the name field (not on a phone, where that raises the keyboard).
+  if (link.closest && link.closest('#admin-nameless') && !adminNarrow()) return adminOpenPerson(link.getAttribute('data-admin-id'));
   const state = adminState();
   state.kind = link.getAttribute('data-admin-kind');
   state.id = link.getAttribute('data-admin-id');
@@ -1833,7 +1867,17 @@ function startAdmin() {
   document.querySelector('#admin-search').addEventListener('input', onAdminSearch);
   document.querySelector('#admin-results').addEventListener('click', onAdminResult);
   document.querySelector('#admin-results').addEventListener('change', onAdminSort);
-  if (typeof adminNamelessBind === 'function') adminNamelessBind(document.querySelector('#admin-nameless'), onAdminResult);
+  if (typeof adminNamelessBind === 'function') adminNamelessBind(document.querySelector('#admin-nameless'), onAdminResult, {
+    // On a wide screen the first line is opened at once, without moving the caret.
+    ready: row => {
+      const state = adminState();
+      if (state.view !== 'people' || state.q || state.id || !window.matchMedia || adminNarrow()) return;
+      adminWrite({view: 'people', q: '', kind: 'person', id: row.id, sort: ''}, 'replace');
+      adminRender();
+    },
+  });
+  const catalog = document.querySelector('#admin-catalog');
+  if (catalog) for (const type of ['click', 'input', 'focusin', 'keydown']) catalog.addEventListener(type, adminTouch, true);
   document.querySelector('#admin-detail').addEventListener('click', onAdminDetailClick);
   document.querySelector('#admin-detail').addEventListener('submit', onAdminNameSubmit);
   document.querySelector('#admin-detail').addEventListener('input', onAdminNameEdit);

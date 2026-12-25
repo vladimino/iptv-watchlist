@@ -25,25 +25,35 @@ async function adminSavePersonName(person, value, deps) {
 // The controller of the card's editor. `host`: {querySelector, addEventListener, removeEventListener?}. `deps`: {fetch, reload: () => Promise, keep, initial}.
 function adminPersonOwnerMount(host, person, deps) {
   const state = {phase: 'idle', ...(deps.initial || {})};
-  const slot = () => host.querySelector('[data-owner-editor]');
-  // After a paint the focus moves to the answer, so a keyboard or screen-reader owner lands on it.
+  // The host outlives the card: a late answer must never paint over the editor of another Person.
+  const slot = () => { const node = host.querySelector('[data-owner-editor]'); const owner = node && node.getAttribute ? node.getAttribute('data-owner-person') : null; return owner && owner !== person.personId ? null : node; };
+  // After a paint the focus moves to the answer, so a keyboard or screen-reader owner lands on it, but only while the focus still rests in the editor or nowhere.
   const paint = () => {
     const node = slot();
-    if (node) node.outerHTML = adminPersonOwnerEditor(person, state);
-    if (state.phase !== 'idle' && state.phase !== 'busy') { const panel = host.querySelector('[data-owner-state]'); if (panel && typeof panel.focus === 'function') panel.focus(); }
+    if (!node) return false;
+    const doc = node.ownerDocument, active = doc ? doc.activeElement : null;
+    const free = !active || active === doc.body || Boolean(node.contains && node.contains(active));
+    node.outerHTML = adminPersonOwnerEditor(person, state);
+    if (free && state.phase !== 'idle' && state.phase !== 'busy') { const panel = host.querySelector('[data-owner-state]'); if (panel && typeof panel.focus === 'function') panel.focus(); }
+    return true;
   };
   const read = () => { const field = host.querySelector('[data-owner-value]'); if (field && typeof field.value === 'string') state.draft = {value: field.value}; return state.draft ? state.draft.value : ''; };
   async function save() {
     if (state.phase === 'busy') return;
     const value = read();
+    const since = deps.touched ? deps.touched() : 0;
     state.phase = 'busy'; paint();
     const outcome = await adminSavePersonName(person, value, deps);
     if (outcome.state === 'saved') {
+      // Read before the paint: the answer takes the focus, which is not the owner turning to something else.
+      const untouched = !deps.touched || deps.touched() === since;
       state.phase = 'result'; state.result = outcome.result; paint();
+      if (deps.saved) return deps.saved(outcome, untouched);
       if (deps.reload) { if (deps.keep) deps.keep(outcome.result); await deps.reload(); }
       return;
     }
-    state.phase = outcome.state; state.error = {code: outcome.code}; paint();
+    state.phase = outcome.state; state.error = {code: outcome.code};
+    if (!paint() && deps.lost) deps.lost(state.phase === 'unknown' ? ADMIN_OWNER_UNKNOWN_TEXT : adminOwnerRefusalText(outcome.code));
   }
   const onClick = async event => {
     const target = event.target && event.target.closest ? event.target.closest('[data-owner-act]') : null;

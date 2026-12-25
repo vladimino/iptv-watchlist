@@ -86,15 +86,18 @@
     </form>
     <p id="admin-loading" class="admin-state" role="status" aria-busy="true" hidden>Читаем…</p>
     <p id="admin-error" class="admin-state admin-state-error" role="alert" hidden></p>
-    <section id="admin-nameless" class="admin-nameless" aria-labelledby="admin-nameless-title" hidden></section>
+    <p id="admin-note" class="admin-note" role="status" hidden></p>
     <div class="admin-layout" id="admin-catalog-layout">
-      <section id="admin-results-section" aria-labelledby="admin-results-title">
-        <h2 id="admin-results-title">Результаты</h2>
-        <p id="admin-empty" class="empty" role="status" hidden><span aria-hidden="true">∅</span><b>Ничего не найдено</b><span id="admin-empty-text">Такого фильма нет.</span></p>
-        <div id="admin-results"></div>
+      <section id="admin-results-section" aria-label="Список">
+        <div id="admin-nameless" class="admin-nameless" aria-labelledby="admin-nameless-title" hidden></div>
+        <div id="admin-results-list">
+          <h2 id="admin-results-title">Результаты</h2>
+          <p id="admin-empty" class="empty" role="status" hidden><span aria-hidden="true">∅</span><b>Ничего не найдено</b><span id="admin-empty-text">Такого фильма нет.</span></p>
+          <div id="admin-results"></div>
+        </div>
       </section>
       <article id="admin-detail" class="admin-card" aria-live="polite" hidden>
-        <button type="button" id="admin-detail-back" class="admin-detail-back" hidden>К результатам</button>
+        <button type="button" id="admin-detail-back" class="admin-detail-back" hidden>← Назад</button>
         <div id="admin-detail-body"></div>
       </article>
     </div>

@@ -43,12 +43,12 @@ function adminPersonOwnerEditor(person, state) {
   const st = state || {phase: 'idle'};
   const lock = st.phase === 'busy' ? ' disabled' : '';
   const value = st.draft && typeof st.draft.value === 'string' ? st.draft.value : (person.name && person.name.value) || '';
-  const reread = ' <button type="button" data-owner-act="reload">Проверить</button>';
+  const reread = ' <button type="button" class="pc-link" data-owner-act="reload">Проверить</button>';
   let panel = '';
-  if (st.phase === 'result') panel = `<div class="admin-owner-result" data-owner-state="result" tabindex="-1" data-owner-result="${adminEscape(st.result.state)}" role="status"><p><b>${adminEscape(ADMIN_OWNER_RESULT_TEXT[st.result.state] || 'Готово.')}</b></p></div>`;
-  else if (st.phase === 'refused') panel = `<div class="admin-owner-refused" data-owner-state="refused" tabindex="-1" data-owner-code="${adminEscape(st.error.code)}" role="alert"><p><b>${adminEscape(adminOwnerRefusalText(st.error.code))}</b>${ADMIN_OWNER_REREAD.includes(st.error.code) ? reread : ''}</p></div>`;
-  else if (st.phase === 'unknown') panel = `<div class="admin-owner-refused" data-owner-state="unknown" tabindex="-1" role="alert"><p><b>${adminEscape(ADMIN_OWNER_UNKNOWN_TEXT)}</b>${reread}</p></div>`;
-  else if (st.phase === 'busy') panel = '<p class="muted" data-owner-state="busy" role="status">Сохраняю…</p>';
-  return `<section class="admin-owner-editor" data-owner-editor data-owner-revision="${adminEscape(person.revision)}">`
-    + `<div class="admin-owner-name"><label for="admin-owner-value">Имя по-русски</label> <input id="admin-owner-value" type="text" maxlength="200" autocomplete="off" data-owner-value value="${adminEscape(value)}"${lock}> <button type="button" class="admin-owner-confirm" data-owner-act="save"${lock}>Сохранить</button></div><div class="admin-owner-panel" data-owner-panel aria-live="polite">${panel}</div></section>`;
+  if (st.phase === 'result') panel = `<p class="pc-ok" data-owner-state="result" tabindex="-1" data-owner-result="${adminEscape(st.result.state)}" role="status">${adminEscape(ADMIN_OWNER_RESULT_TEXT[st.result.state] || 'Готово.')}</p>`;
+  else if (st.phase === 'refused') panel = `<p class="pc-error" data-owner-state="refused" tabindex="-1" data-owner-code="${adminEscape(st.error.code)}" role="alert">${adminEscape(adminOwnerRefusalText(st.error.code))}${ADMIN_OWNER_REREAD.includes(st.error.code) ? reread : ''}</p>`;
+  else if (st.phase === 'unknown') panel = `<p class="pc-error" data-owner-state="unknown" tabindex="-1" role="alert">${adminEscape(ADMIN_OWNER_UNKNOWN_TEXT)}${reread}</p>`;
+  else if (st.phase === 'busy') panel = '<p class="pl-note" data-owner-state="busy" role="status">Сохраняю…</p>';
+  return `<section class="pc-name" data-owner-editor data-owner-person="${adminEscape(person.personId)}" data-owner-revision="${adminEscape(person.revision)}">`
+    + `<label for="admin-owner-value">Имя по-русски</label><div class="pc-field"><input id="admin-owner-value" class="pc-input" type="text" maxlength="200" autocomplete="off" enterkeyhint="done" data-owner-value value="${adminEscape(value)}"${lock}><button type="button" class="pc-button" data-owner-act="save"${lock}>Сохранить</button></div><div aria-live="polite">${panel}</div></section>`;
 }
