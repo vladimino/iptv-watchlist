@@ -58,12 +58,11 @@ function adminEscape(value) {
   return String(value ?? '').replace(/[&<>"']/g, char => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[char]));
 }
 
-// The section of the page: «Фильмы», «Люди» or data health. An old `/admin?kind=…&id=…` link opens the section of its record;
+// The section of the page: «Фильмы» or «Люди». An old `/admin?kind=…&id=…` link opens the section of its record;
 // the queue and population parameters of the former catalogue are ignored.
 function adminState() {
   const url = new URL(window.location.href);
-  const view = url.pathname === '/admin/health' || url.searchParams.get('view') === 'health' ? 'health'
-    : url.pathname === '/admin/people' || (url.pathname !== '/admin/films' && url.searchParams.get('kind') === 'person') ? 'people' : 'films';
+  const view = url.pathname === '/admin/people' || (url.pathname !== '/admin/films' && url.searchParams.get('kind') === 'person') ? 'people' : 'films';
   return {
     view,
     q: url.searchParams.get('q') ?? '',
@@ -76,11 +75,11 @@ function adminState() {
 // A link to a record goes to its own section; a search query belongs to the section it was typed in.
 function adminUrl(state) {
   const params = new URLSearchParams();
-  const section = state.view === 'health' ? 'health' : state.kind === 'person' ? 'people' : 'films';
-  const same = section === 'health' || !state.view || state.view === 'health' || state.view === section;
+  const section = state.kind === 'person' ? 'people' : 'films';
+  const same = !state.view || state.view === section;
   if (same && state.q) params.set('q', state.q);
   if (same && state.sort === 'alphabetical') params.set('sort', 'alphabetical');
-  if (state.id && section !== 'health') params.set('id', state.id);
+  if (state.id) params.set('id', state.id);
   const path = '/admin/' + section;
   const query = params.toString();
   // The programme page this admin was opened from stays reachable: its target is part of every admin URL (AIR-380).
@@ -963,25 +962,17 @@ const ADMIN_CHROME = {
     search: 'Имя человека',
     empty: 'Никого не нашлось.',
   },
-  health: {
-    section: 'Здоровье данных',
-    description: 'Страница владельца: ограниченное чтение текущей программы: что требует внимания и какие источники эта страница не читает. Чтение ничего не меняет.',
-  },
 };
 
 function adminApplyChrome(view) {
   const root = document.documentElement;
   if (root && root.classList) {
-    root.classList.toggle('admin-is-health', view === 'health');
-    root.classList.toggle('admin-is-catalog', view !== 'health');
     root.classList.toggle('admin-is-people', view === 'people');
   }
   const chrome = ADMIN_CHROME[view];
   PageTitle.set(PageTitle.admin(chrome.section));
   const meta = document.querySelector('meta[name="description"]');
   if (meta) meta.setAttribute('content', chrome.description);
-  const section = document.querySelector('#admin-health');
-  if (section) section.setAttribute('aria-labelledby', view === 'health' ? 'admin-health-page-title' : 'admin-health-title');
   const search = document.querySelector('#admin-search');
   if (search && search.setAttribute && chrome.search) {
     search.setAttribute('placeholder', chrome.search);
@@ -993,46 +984,10 @@ function adminApplyChrome(view) {
 
 function adminShowView(view) {
   adminApplyChrome(view);
-  const health = document.querySelector('#admin-health');
-  const catalog = document.querySelector('#admin-catalog');
-  health.hidden = view !== 'health';
-  catalog.hidden = view === 'health';
-  const snapshot = document.querySelector('#admin-snapshot');
-  if (snapshot && view !== 'health') snapshot.hidden = true;
-  for (const name of ['films', 'people', 'health']) {
+  for (const name of ['films', 'people']) {
     const link = document.querySelector('#admin-view-' + name);
     if (link) link.setAttribute('aria-current', view === name ? 'page' : 'false');
   }
-}
-
-const adminHealth = {seq: 0, pending: null, body: null};
-
-// One GET /api/admin/health, a live read of the run published now (no pin, ADR 0273). The last answer stays on screen while the next one loads.
-function adminRenderHealth() {
-  const seq = ++adminHealth.seq;
-  healthState('loading');
-  const pending = adminCall('/health', {}, {}).then(result => {
-    if (seq !== adminHealth.seq) return result;
-    if (!result.ok) {
-      healthState('error', adminErrorText(result.error));
-      return result;
-    }
-    adminHealth.body = result.body;
-    const line = document.querySelector('#admin-snapshot-text');
-    if (line && result.body.filmRead) line.textContent = 'Поколение ' + String(result.body.filmRead.runId || '').slice(0, 8) + ' · прочитано ' + adminDate(result.body.filmRead.readAt) + '.';
-    const banner = document.querySelector('#admin-snapshot');
-    if (banner && result.body.filmRead) banner.hidden = false;
-    banner?.setAttribute('data-admin-skew', 'false');
-    healthState('ready');
-    renderAdminHealth(result.body);
-    return result;
-  });
-  adminHealth.pending = pending;
-  return pending;
-}
-
-function onAdminHealthRefresh() {
-  return adminRenderHealth();
 }
 
 // Every render reads the section's list from its first page, and the opened record.
@@ -1043,11 +998,6 @@ function adminRender() {
   if (typeof adminDuplicatesSync === 'function') adminDuplicatesSync(state);
   if (typeof adminNamelessSync === 'function') adminNamelessSync(state);
   if (typeof adminMissingSync === 'function') adminMissingSync(state);
-  if (state.view === 'health') {
-    const pending = adminRenderHealth();
-    adminLive.pending = pending;
-    return pending;
-  }
   if (!state.id) adminDismissDetail();
   const seq = ++adminLive.seq;
   if (adminLive.controller) adminLive.controller.abort();
@@ -1299,17 +1249,6 @@ function onAdminView(event) {
   return adminRender();
 }
 
-function onAdminHealthLink(event) {
-  const link = event.target.closest ? event.target.closest('[data-admin-id]') : null;
-  if (!link) return;
-  if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button) return;
-  event.preventDefault();
-  const kind = link.getAttribute('data-admin-kind');
-  const state = {view: kind === 'person' ? 'people' : 'films', q: '', kind, id: link.getAttribute('data-admin-id'), sort: ''};
-  adminWrite(state, 'push');
-  return adminRender();
-}
-
 function onAdminResult(event) {
   const restart = event.target.closest ? event.target.closest('[data-admin-person-restart]') : null;
   if (restart) {
@@ -1348,7 +1287,7 @@ function onAdminKey(event) {
   if (event.key !== 'Escape') return;
   if (event.target && event.target.closest && (event.target.closest('[data-title-review]') || event.target.closest('[data-merge-query]'))) return;
   const state = adminState();
-  if (state.view === 'health' || !state.q) return;
+  if (!state.q) return;
   event.preventDefault();
   state.q = '';
   state.id = '';
@@ -1396,18 +1335,9 @@ function startAdmin() {
   const catalogBack = document.querySelector('#admin-detail-back');
   if (catalogBack) catalogBack.addEventListener('click', onAdminDetailBack);
   document.querySelector('.admin-views').addEventListener('click', onAdminView);
-  document.querySelector('#admin-health-refresh').addEventListener('click', onAdminHealthRefresh);
-  document.querySelector('#admin-health-issues').addEventListener('click', onAdminHealthLink);
-  document.querySelector('#admin-health-detail').addEventListener('click', onAdminHealthLink);
-  document.querySelector('#admin-health').addEventListener('click', onAdminHealthSelect);
-  document.querySelector('#admin-health').addEventListener('keydown', onAdminHealthOptionKey);
   if (window.matchMedia) {
-    const healthMedia = window.matchMedia('(max-width: 800px)');
-    const placeHealth = () => healthPlaceDetail(healthMedia.matches);
-    if (healthMedia.addEventListener) healthMedia.addEventListener('change', placeHealth);
-    placeHealth();
-    const placeCatalog = () => adminPlaceCatalog();
-    if (healthMedia.addEventListener) healthMedia.addEventListener('change', placeCatalog);
+    const narrowMedia = window.matchMedia('(max-width: 800px)');
+    if (narrowMedia.addEventListener) narrowMedia.addEventListener('change', () => adminPlaceCatalog());
   }
   window.addEventListener('keydown', onAdminKey);
   window.addEventListener('popstate', onAdminHistory);

@@ -31,11 +31,12 @@ assets['/guide-page.css']={body:fs.readFileSync('public/guide-page.css','utf8'),
 assets['/admin/actions']={body:fs.readFileSync('public/admin-actions.html','utf8'),type:'text/html'};
 // The guarded action demonstration: the pure contract, the in-memory fixture executor, the presentation layer, the panel and the page script. The Worker never runs them.
 assets['/admin-actions.js']={body:bundleAdmin([fs.readFileSync('src/domain/admin-actions.js','utf8'),fs.readFileSync('src/admin/actions-fixture.js','utf8'),fs.readFileSync('src/admin/actions-presentation.js','utf8'),fs.readFileSync('src/admin/actions-view.js','utf8'),fs.readFileSync('public/admin-actions.js','utf8')]),type:'text/javascript'};
-assets['/admin.js']={body:bundleAdmin([fs.readFileSync('src/admin/client.js','utf8'),fs.readFileSync('src/admin/film-title-client.js','utf8'),fs.readFileSync('src/admin/film-metadata-client.js','utf8'),fs.readFileSync('src/admin/film-letterboxd-check-client.js','utf8'),fs.readFileSync('src/admin/person-name-client.js','utf8'),fs.readFileSync('src/admin/person-client.js','utf8'),fs.readFileSync('src/admin/person-view.js','utf8'),fs.readFileSync('src/admin/person-owner-view.js','utf8'),fs.readFileSync('src/admin/person-owner-client.js','utf8'),fs.readFileSync('src/admin/person-merge-view.js','utf8'),fs.readFileSync('src/admin/person-merge-client.js','utf8'),fs.readFileSync('src/admin/person-missing-names.js','utf8'),fs.readFileSync('src/admin/person-duplicates.js','utf8'),fs.readFileSync('src/admin/health-view.js','utf8'),fs.readFileSync('public/admin.js','utf8')]),type:'text/javascript'};
-assets['/admin/health']=assets['/admin'];
-// AIR-1110: «Фильмы» and «Люди» are sections of the same page; `/admin` itself opens one of them.
+assets['/admin.js']={body:bundleAdmin([fs.readFileSync('src/admin/client.js','utf8'),fs.readFileSync('src/admin/film-title-client.js','utf8'),fs.readFileSync('src/admin/film-metadata-client.js','utf8'),fs.readFileSync('src/admin/film-letterboxd-check-client.js','utf8'),fs.readFileSync('src/admin/person-name-client.js','utf8'),fs.readFileSync('src/admin/person-client.js','utf8'),fs.readFileSync('src/admin/person-view.js','utf8'),fs.readFileSync('src/admin/person-owner-view.js','utf8'),fs.readFileSync('src/admin/person-owner-client.js','utf8'),fs.readFileSync('src/admin/person-merge-view.js','utf8'),fs.readFileSync('src/admin/person-merge-client.js','utf8'),fs.readFileSync('src/admin/person-missing-names.js','utf8'),fs.readFileSync('src/admin/person-duplicates.js','utf8'),fs.readFileSync('public/admin.js','utf8')]),type:'text/javascript'};
+// AIR-1110: «Фильмы» and «Люди» are sections of one page. `/admin` itself is «Обзор», the admin home.
 assets['/admin/films']=assets['/admin'];
 assets['/admin/people']=assets['/admin'];
+assets['/admin']={body:fs.readFileSync('public/admin-overview.html','utf8'),type:'text/html'};
+assets['/admin-overview.js']={body:fs.readFileSync('public/admin-overview.js','utf8'),type:'text/javascript'};
 assets['/admin/limb']={body:fs.readFileSync('public/admin-limbo.html','utf8'),type:'text/html'};
 assets['/admin-limbo.js']={body:bundleAdmin([fs.readFileSync('src/admin/client.js','utf8'),fs.readFileSync('src/admin/limbo-client.js','utf8'),fs.readFileSync('src/admin/prediction-recovery-view.js','utf8'),fs.readFileSync('src/admin/discovery-recovery-view.js','utf8'),fs.readFileSync('public/admin-limbo.js','utf8')]),type:'text/javascript'};
 // The unified identity queue is its own page with its own script: the Limb page and this one never share a bundle, so each starts only its own read.
@@ -805,6 +806,7 @@ scopedImports('src/domain/letterboxd-archive-import.js','LetterboxdArchiveImport
  fs.readFileSync('src/admin/identity-owner-action.js','utf8'),
  fs.readFileSync('src/admin/lid-recheck.js','utf8'),
  fs.readFileSync('src/admin/settings.js','utf8'),
+ fs.readFileSync('src/admin/dashboard.js','utf8'),
  fs.readFileSync('src/admin/posters.js','utf8'),
  scoped('src/domain/prediction-recovery.js','PredictionRecovery'),
  fs.readFileSync('src/admin/prediction-recovery.js','utf8'),
