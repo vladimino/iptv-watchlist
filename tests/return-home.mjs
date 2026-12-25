@@ -105,9 +105,17 @@ const R = vm.runInContext('ReturnHome', helperContext);
     assert.equal(navOf(html), navOf(index), name + ': the public main navigation');
     assert.equal((html.match(/data-return-home/g) || []).length, 1, name + ': only «Главная» of the navigation');
     assert.doesNotMatch(html, /class="return-home"|На главную|К программе|К списку|К фильмам|connection-badge/, name + ': no return button, no programme badge');
-    assert.ok(html.includes('href="/notifications.css"'), name + ': the notification styles');
-    const helper = html.indexOf('src="/return-home.js"'), center = html.indexOf('src="/notifications.js"');
-    assert.ok(helper > 0 && center > helper && center < html.search(/src="\/admin[^"]*\.js"/), name + ': the helper, the Notification Center, the page script');
+    const helper = html.indexOf('src="/return-home.js"'), script = html.search(/src="\/admin[^"]*\.js"/);
+    assert.ok(helper > 0 && helper < script, name + ': the helper, then the page script');
+    // The training page says it makes no request to the site, so it alone has no Notification Center (which reads the feed on load).
+    if (name === 'actions') {
+      assert.match(html, /страница не делает запросов к сайту/);
+      assert.doesNotMatch(html, /notifications\.(js|css)/, name + ': no Notification Center on the page that makes no request');
+    } else {
+      assert.ok(html.includes('href="/notifications.css"'), name + ': the notification styles');
+      const center = html.indexOf('src="/notifications.js"');
+      assert.ok(center > helper && center < script, name + ': the helper, the Notification Center, the page script');
+    }
   }
   for (const file of ['public/admin.html', 'public/admin-letterboxd.html', 'public/admin-limbo.html', 'public/admin-identity.html', 'public/admin-posters.html', 'public/admin-channels.html', 'public/admin-settings.html']) {
     const nav = fs.readFileSync(file, 'utf8').match(/<nav class="admin-views"[\s\S]*?<\/nav>/)[0];
@@ -128,6 +136,8 @@ const R = vm.runInContext('ReturnHome', helperContext);
     assert.match(source, /class="footer-admin-link" href="\/admin" data-return-carry/);
   }
   assert.match(footerJs, /ReturnHome\.init\(\)/, 'the admin footer is decorated once it is mounted');
+  // A brand that cannot wrap pushes the bell out of the header just above the narrow layout, and `.admin-page` hides the overflow.
+  assert.doesNotMatch(fs.readFileSync('public/admin.css', 'utf8'), /\.brand\{[^}]*nowrap/, 'the admin brand wraps as the public one does');
   const css = fs.readFileSync('public/styles.css', 'utf8');
   assert.match(css, /\.return-home\{[^}]*display:inline-flex[^}]*\}/);
   assert.match(css, /\.return-home\[hidden\]\{display:none\}/);
