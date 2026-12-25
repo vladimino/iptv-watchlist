@@ -944,6 +944,18 @@ export const FILES={
   "suite": "core",
   "note": "AIR-1057. Numbered 0097 Discovery archive head columns: design DDL equality, pin, refusals (version 95, partial schema, repeat, missing trigger, table, marker row or 0096 object), populated marker preserved, constraints, defaults r2, no downgrade. Assignment is not an apply GO."
  },
+  "d1-migration-window-v105.mjs": {
+   "suite": "core",
+   "note": "AIR-1132. The shared operator window v105 to v106 for numbered 0106 (airing history; 0105 must already be applied): pins and reference, status, one atomic apply, refusals before any write, lost-response classification."
+  },
+  "migration-0106-airing-history.mjs": {
+   "suite": "core",
+   "note": "AIR-1132. Numbered 0106 airing_history: refusals (version 104, missing contract, trigger or predecessor, taken names, repeat), one empty STRICT table and two indexes, no downgrade. Assignment is not an apply GO."
+  },
+  "airing-history.mjs": {
+   "suite": "core",
+   "note": "AIR-1132 / ADR 0298. Airing history capture in the pointer batch (inert without the table, outgoing started slots, latest capture wins, never blocks a publication) and the gated one-off backfill."
+  },
   "d1-migration-window-v104.mjs": {
    "suite": "core",
    "note": "AIR-1134. The shared operator window v104 to v105 for numbered 0105 (person subscriptions; 0104 must already be applied): pins and reference, status, one atomic apply, refusals before any write, lost-response classification."
