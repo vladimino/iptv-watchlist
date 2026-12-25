@@ -108,6 +108,64 @@ export async function fetchTmdb(env,{id,coordinator=null,fetchImpl=fetch,timeout
  return {status:'ok',httpStatus:response.status,...parsed,hints:[]};
 }
 
+// ---- the successor of a dead TMDB movie id (ADR 0302): the IMDb id of the dead record from Wikidata and from its Letterboxd page, and TMDB /find ----
+const IMDB=/^tt\d{7,10}$/;
+export async function fetchImdbFromWikidata(env,{tmdbId,coordinator=null,fetchImpl=fetch,timeoutMs=TIMEOUT_MS.wikidata}){
+ if(!/^[1-9]\d{0,11}$/.test(String(tmdbId)))return failedAnswer('invalid_anchor');
+ const query='SELECT DISTINCT ?imdb WHERE { ?film wdt:P4947 "'+tmdbId+'"; wdt:P345 ?imdb. } LIMIT 10';
+ const url='https://query.wikidata.org/sparql?format=json&query='+encodeURIComponent(query);
+ const sent=await send({coordinator,fetchImpl,url,init:{headers:{accept:'application/sparql-results+json','user-agent':WIKIDATA_USER_AGENT}},timeoutMs});
+ if(sent.answer)return sent.answer;
+ const {response}=sent;
+ if(!response.ok)return failureOf(response.status);
+ let json;
+ try{json=JSON.parse(await textOf(response));}catch{return failedAnswer('unparsable_response',{httpStatus:response.status});}
+ const bindings=json?.results?.bindings;
+ if(!Array.isArray(bindings))return failedAnswer('unexpected_document',{httpStatus:response.status});
+ return {status:'ok',ids:[...new Set(bindings.map(item=>item?.imdb?.value).filter(value=>IMDB.test(String(value))))]};
+}
+// The Letterboxd page of the dead id (`letterboxd.com/tmdb/<id>/`). Its IMDb link counts only when the page itself names that movie id. Any refusal is no evidence: it is never read as absence and is not worked around.
+export async function fetchImdbFromLetterboxd(env,{tmdbId,coordinator=null,fetchImpl=fetch,tools,timeoutMs=TIMEOUT_MS.letterboxd}){
+ if(!/^[1-9]\d{0,11}$/.test(String(tmdbId))||!tools||typeof tools.parseFilm!=='function')return failedAnswer('invalid_anchor');
+ let url=new URL('https://letterboxd.com/tmdb/'+tmdbId+'/'),response;
+ for(let hops=0;;hops++){
+  const sent=await send({coordinator,fetchImpl,url:url.href,init:{redirect:'manual',headers:{accept:'text/html'}},timeoutMs});
+  if(sent.answer)return sent.answer;
+  response=sent.response;
+  if(!(response.status>=300&&response.status<400))break;
+  const location=response.headers?.get?.('location'),hop=location&&hops<2?allowedHop(location,url):null;
+  if(!hop)return failedAnswer('unexpected_redirect',{httpStatus:response.status});
+  url=hop;
+ }
+ if(!response.ok)return failureOf(response.status);
+ let html;
+ try{html=await textOf(response);}catch{return failedAnswer('unparsable_response',{httpStatus:response.status});}
+ if(isChallenge(response.status,response.headers,html)){
+  if(coordinator)await coordinator.after('letterboxd',{status:response.status,headers:response.headers,html}).catch(()=>{});
+  return transport('challenge',{kind:'challenge',httpStatus:response.status});
+ }
+ if(!isFilmPage(url))return failedAnswer('not_a_film_page',{httpStatus:response.status});
+ const evidence=pageEvidence(html,url,tools);
+ if(evidence.kind!=='page')return failedAnswer(evidence.kind,{httpStatus:response.status});
+ if(evidence.tmdbIds.length!==1||evidence.tmdbIds[0]!==String(tmdbId)||evidence.tmdbTypes.join()!=='movie')return failedAnswer('page_names_another_record',{httpStatus:response.status});
+ return {status:'ok',ids:[...new Set([...html.matchAll(/href="https?:\/\/(?:www\.)?imdb\.com\/title\/(tt\d{7,10})(?=[\/"?])/g)].map(match=>match[1]))]};
+}
+// TMDB's own answer for one IMDb id: how many movies and how many TV records (shows, seasons, episodes) carry it.
+export async function findTmdbByImdb(env,{imdbId,coordinator=null,fetchImpl=fetch,timeoutMs=TIMEOUT_MS.tmdb}){
+ if(!IMDB.test(String(imdbId)))return failedAnswer('invalid_anchor');
+ const token=typeof env?.TMDB_API_READ_ACCESS_TOKEN==='string'?env.TMDB_API_READ_ACCESS_TOKEN:'';
+ const url='https://api.themoviedb.org/3/find/'+imdbId+'?external_source=imdb_id';
+ const sent=await send({coordinator,fetchImpl,url,init:{headers:{accept:'application/json',...(token?{authorization:'Bearer '+token}:{})}},timeoutMs});
+ if(sent.answer)return sent.answer;
+ const {response}=sent;
+ if(!response.ok)return failureOf(response.status);
+ let json;
+ try{json=JSON.parse(await textOf(response));}catch{return failedAnswer('unparsable_response',{httpStatus:response.status});}
+ const lists=['movie_results','tv_results','tv_season_results','tv_episode_results'].map(name=>json?.[name]);
+ if(!Array.isArray(lists[0])||!Array.isArray(lists[1]))return failedAnswer('unexpected_document',{httpStatus:response.status});
+ return {status:'ok',movies:lists[0].map(item=>String(item?.id)),tv:lists.slice(1).reduce((sum,list)=>sum+(Array.isArray(list)?list.length:0),0)};
+}
+
 // ---- TMDB TV: evidence of the name link only (ADR 0283) ----
 // `aggregate_credits` holds the cast of every regular season, guest and single-episode players included (specials of season 0 are not all there); crew entries carry `jobs`, and a director of ANY episode is a director.
 // Nothing here is stored or written as a credit, so a list without a director is simply a list without one.

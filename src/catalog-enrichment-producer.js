@@ -9,6 +9,7 @@ import {runUnit as runUnitRaw,unitKeys} from './catalog-enrichment-units.js';
 import {mutateFilm} from './canonical-mutations.js';
 import {aliasGaps,sourceNameAliases} from './canonical-person-mutation-producer.js';
 import {fetchLetterboxd,fetchTmdb,fetchTmdbTv,fetchWikidata} from './catalog-enrichment-sources.js';
+import {DEAD_SCHEME,deadTmdbDue,followDeadTmdbId} from './catalog-enrichment-dead-tmdb.js';
 import {linkFilmCreditNames,readTvLinkAnchor} from './canonical-person-name-link.js';
 import {readPersonSchema} from './canonical-person-key.js';
 import {readProvenance,confidenceOf,storedValue,valueDigest,addCounts as addProvenance,emptyCounts as emptyProvenanceCounts} from './film-metadata-provenance.js';
@@ -148,7 +149,7 @@ export const NAME_LINK_LIMIT=50;
 // predicate. `parts` (an ADDRESSED pick) restricts the units this step may run to those parts; every other due row stays due for the ordinary service. Anchor planning always runs.
 // `firstCore` (Watchlist first-core outstanding, no usable core): a transport outcome uses afterOutcome `immediate` even when this pick is ordinary live, so a follow-up Wikidata pick cannot apply 15 min · 2^(streak−1). A successful TMDB observation may fill while Letterboxd is pending transport, without waiting 72 h.
 // `progress` (optional): an object whose `stage` always names the stage the step is in (FILM_STAGES), so the caller of a step that threw can say where.
-export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetchImpl=fetch,coordinator=null,budget=null,sources=REAL_SOURCES,universal=false,parts:onlyParts=null,firstCore=false,coreTurn=false,progress={}}){
+export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetchImpl=fetch,coordinator=null,budget=null,sources=REAL_SOURCES,universal=false,parts:onlyParts=null,firstCore=false,coreTurn=false,progress={},deadIds={left:1}}){
  progress.stage='read';
  const canStart=()=>!budget||budget.canStart();
  const partial=(report,reason='budget')=>({state:'partial',report:{...report,partial:reason}});
@@ -194,10 +195,12 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
   delete next.supersededKept; // the finding belongs to the OLD anchor set: invalidated here, re-derived by the next settled evaluation under the new one
   if(corrected){
    next.agreedAnchorDigest=null;next.disagreement=null;
+   // ADR 0302: a dead movie id replaced by its proven successor is the same work, so credits written under it are not held for the owner
+   const sameWork=!!previous.tmdb&&!!await one(db(env),'SELECT 1 AS x FROM film_external_id WHERE film_id=? AND scheme=? AND value=?',[filmId,DEAD_SCHEME,previous.tmdb])&&previous.letterboxd===nowAnchors.letterboxd;
    const superseded=context.rows.filter(row=>row.part==='credits'&&row.status!=='not_applicable'&&row.film?.wroteCredits);
    next.writtenUnderSupersededAnchor=[...(known.writtenUnderSupersededAnchor||[]),...(known.writtenFields||[]).map(field=>({field,anchor:previous}))];
    for(const row of context.rows.filter(item=>item.part!=='film')){
-    const held=row.part==='credits'&&row.film?.wroteCredits;
+    const held=!sameWork&&row.part==='credits'&&row.film?.wroteCredits;
     await putRow(env,ctx,{...row,status:held?'needs_attention':'due',reason:held?'superseded_credits':null,failures:0,transportStreak:0,pendingSince:null,retryAt:null,expected:null,refreshEpoch:row.refreshEpoch+1},{expectEpoch:row.refreshEpoch});
    }
    void superseded;
@@ -405,6 +408,16 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
   const arms=recovered.map(()=>`SELECT id FROM (${ordered})`).join(' UNION ALL ');
   await db(env).prepare(`UPDATE catalog_enrichment_state SET retry_at=NULL,updated_at=? WHERE rowid IN (SELECT id FROM (${arms})) AND ${guard.sql}`)
    .bind(now,...recovered.flatMap(([part,source])=>[part,source,now,filmId,cutoff,REPAIR_WAKE_LIMIT]),...guard.params).run().catch(()=>{});
+ }
+ // ADR 0302: the trusted TMDB movie id answers 404 and the core part is already in deferred repair. A paced, bounded look for the successor record of the same work.
+ if(deadTmdbDue({answer:answers.tmdb,row:rowOf('core','tmdb'),anchor:tmdbAnchor,state:filmRow.film?.deadTmdb,now})&&deadIds.left>0){
+  const stop=await mayWrite();if(stop)return partial(report,stop);
+  deadIds.left--;
+  const found=await followDeadTmdbId(env,{filmId,tmdbId:tmdbAnchor.value,contractVersion:context.film.contractVersion,now,coordinator,fetchImpl,tools,
+   guards:[Plan.anchorSetGuard(filmId,context.anchors),Plan.leaseGuard(leaseId,now),Plan.controlGuard(generation)],
+   record:async deadTmdb=>{filmRow={...filmRow,film:{...filmRow.film,deadTmdb}};writeWait.filmRow=filmRow;writeWait.known=filmRow.film;await putRow(env,ctx,filmRow,{expectEpoch:filmRow.planEpoch});}});
+  report.deadTmdb=found;
+  if(found.moved)return {state:'replan',reason:'tmdb_successor',report};
  }
  // a page disagreement stops every source for this Film (decision 2): nothing is written
  const disagreement=Object.values(answers).find(answer=>answer.status==='disagreement');

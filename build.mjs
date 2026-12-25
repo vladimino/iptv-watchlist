@@ -569,6 +569,9 @@ writeAtomic('dist/server/index.js',[
   'const {filmFactsDigest,filmFactsOperation,prePlanFilmFacts}=CanonicalProducerAdapters;\n'+
   'const {FILM_CREDITS_OPERATION,planUnit,unitDigest,unitOperation}=CanonicalPersonAdapters;\n'+
   'const {PERSON_MUTATION_OPERATION,personMutationDigest,personMutationOperation,planPersonMutation}=CanonicalPersonMutation;\n'),
+ scopedImports('src/catalog-enrichment-dead-tmdb.js','CatalogEnrichmentDeadTmdb','const {database,failed,many,one}=FilmPersonAuthority;\n'+
+  'const {mutateFilm}=CanonicalMutations;\n'+
+  'const {fetchImdbFromWikidata,fetchImdbFromLetterboxd,findTmdbByImdb}=CatalogEnrichmentSources;\n'),
  scopedImports('src/catalog-enrichment-producer.js','CatalogEnrichmentProducer','const {database,failed,many,one}=FilmPersonAuthority;\n'+
   'const {Plan}=CatalogEnrichmentPlan;\n'+
   'const {readControl,emitUpgradeStatement}=CatalogEnrichmentStore;\n'+
@@ -579,6 +582,7 @@ writeAtomic('dist/server/index.js',[
  'const linkFilmCreditNames=(...args)=>CanonicalPersonNameLink.linkFilmCreditNames(...args);\n'+
  'const readTvLinkAnchor=(...args)=>CanonicalPersonNameLink.readTvLinkAnchor(...args);\n'+
   'const {fetchLetterboxd,fetchTmdb,fetchTmdbTv,fetchWikidata}=CatalogEnrichmentSources;\n'+
+  'const {DEAD_SCHEME,deadTmdbDue,followDeadTmdbId}=CatalogEnrichmentDeadTmdb;\n'+
   'const {readProvenance,confidenceOf,storedValue,valueDigest,addCounts:addProvenance,emptyCounts:emptyProvenanceCounts}=FilmMetadataProvenance;\n'+
   'const {readTitleSource,classifyStoredOriginalTitleG2}=TitleSourceCarrier;\n'),
  scopedImports('src/catalog-enrichment-episode-d1.js','CatalogEnrichmentEpisodeD1','const {database,many,one,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL}=FilmPersonAuthority;\n'+
@@ -700,6 +704,7 @@ writeAtomic('dist/server/index.js',[
   scopedImports('src/catalog-enrichment-availability.js','CatalogEnrichmentAvailability','const {database,one}=FilmPersonAuthority;\n'+
   'const {readAvailabilityByFilm}=AvailabilityReader;'),
  scopedImports('src/catalog-enrichment-drain.js','CatalogEnrichmentDrain','const {initPersonTick,tallyPersonUnit,tallyPersonAi,tallyNameCheck}=PersonEnrichmentCounters;\nconst {runNameCheck}=PersonNameCheck;\n'+
+  'const {DEAD_IDS_PER_RUN}=CatalogEnrichmentDeadTmdb;\n'+
   'const {createGateReuse,database,many,one}=FilmPersonAuthority;\n'+
   'const {reportTick,admissionOpen}=CatalogEnrichmentEpisodeD1;\n'+
   'const {ANCHOR_WHERE,DISAGREES,FRONT_CAUSE,LOCKED_CORE,OCCUPANCY_PART_WHERE,RUNNABLE_PART_WHERE,UNIVERSAL_SQL,acquireLease,catchupMarkedPreference,catchupStep,consumeSignal,justifiedFilms,mootPending,mootPresent,readCatchup,readControl,readUniversal,releaseLease,renewLease,runnableSignals,seedAhead}=CatalogEnrichmentStore;\n'+
