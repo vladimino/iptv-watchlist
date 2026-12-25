@@ -9,7 +9,7 @@ import {database,many,one,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL} from './fil
 import {personSubscriptionsPresent,readSubscribedPersons} from './person-subscriptions.js';
 import {readPersonGate} from './canonical-person-reader.js';
 import {canonicalCreditName} from './domain/canonical-person-read-model.js';
-import {declaredLanguage} from './localization-sources.js';
+import {declaredLanguage} from './localization-resolution.js';
 import {readGuideWindow} from './availability-reader.js';
 import {anticipationPresent,listAnticipated} from './film-anticipation.js';
 import {readFactAuthorities,watchedFilmSql} from './person-film-facts.js';

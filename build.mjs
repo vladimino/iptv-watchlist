@@ -502,7 +502,7 @@ writeAtomic('dist/server/index.js',[
   'const {personSubscriptionsPresent,readSubscribedPersons}=PersonSubscriptions;\n'+
   'const {readPersonGate}=CanonicalPersonReader;\n'+
   'const {canonicalCreditName}=CanonicalPersonReadModel;\n'+
-  'const {declaredLanguage}=LocalizationSources;\n'+
+  'const {declaredLanguage}=LocalizationResolution;\n'+
   'const {readGuideWindow}=AvailabilityReader;\n'+
   'const {anticipationPresent,listAnticipated}=FilmAnticipation;\n'+
   'const {readFactAuthorities,watchedFilmSql}=PersonFilmFacts;\n'+
