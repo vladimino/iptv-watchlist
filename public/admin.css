@@ -601,3 +601,9 @@ a.pc-film:hover .pc-film-title{color:var(--lime)}
 .pc .admin-meta button:disabled{opacity:.45;cursor:not-allowed}
 @media(max-width:800px){.admin-card .pc-credits div{grid-template-columns:5.5em minmax(0,1fr)}}
 @media(max-width:560px){.pc-second .pc-input{flex:none;height:44px}}
+.pc-chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.pc-chips[hidden]{display:none}
+.pc .pc-chip{display:inline-flex;align-items:baseline;gap:8px;max-width:100%;min-height:36px;padding:6px 14px;border:1px solid #3d4735;border-radius:999px;background:none;color:var(--text);font:inherit;font-size:14px;text-align:left;overflow-wrap:anywhere;cursor:pointer}
+.pc .pc-chip:hover:enabled{border-color:var(--lime);color:var(--lime)}
+.pc .pc-chip small{color:var(--muted);font-size:11px;white-space:nowrap}
+.pc .pc-chip:disabled{opacity:.45}

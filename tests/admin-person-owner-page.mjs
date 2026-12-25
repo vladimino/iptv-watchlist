@@ -67,6 +67,18 @@ assert.equal(detail.person.revision, rev(file, TA), 'the S4 detail carries the r
   assert.doesNotMatch(api.adminPersonDetailPanel({detail: {...russian, person: {...russian.person, aliases: []}}, films: [], shown: 0, next: null}, {kind: 'person', id: TA}), /pc-original/);
 }
 
+// Other Russian names (accepted or stored as Russian, never guessed by script) are offered under the field; one press fills it and asks the server for nothing.
+{
+  const person = {...detail.person, name: {value: 'Эбби Ли'}, aliases: [{value: 'Эбби Ли', kind: 'name', accepted: true}, {value: 'Эбби Ли Кершоу', kind: 'name', accepted: true, source: 'tmdb'}, {value: 'Еббі Лі', kind: 'name'}, {value: 'Abbey Lee', kind: 'name'}]};
+  const ui = slotFor({...detail, person});
+  assert.match(ui.html, /data-owner-variant="Эбби Ли Кершоу"><span>Эбби Ли Кершоу<\/span><small>TMDB<\/small>/);
+  assert.doesNotMatch(ui.html, /data-owner-variant="(Эбби Ли|Еббі Лі|Abbey Lee)"/);
+  const before = h.log.requests.length;
+  await ui.press({'data-owner-variant': 'Эбби Ли Кершоу'});
+  assert.equal(ui.field.value, 'Эбби Ли Кершоу');
+  assert.equal(h.log.requests.length, before);
+}
+
 // 2. an empty name asks the server for nothing; a lost preview writes nothing and says so
 {
   const ui = slotFor(detail);

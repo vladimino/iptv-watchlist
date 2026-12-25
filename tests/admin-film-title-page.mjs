@@ -324,13 +324,13 @@ for (const [answer, words] of [[saved(), /^Сохранено: Первый$/], 
   type(title(), 'Набираю название');
   type(alias(), 'Вариант');
   cards['film:a'] = card('film:a', {version: 'v2'});
-  cards['film:a'].verdict.sections.metadata.otherTitles = ['Вариант'];
+  cards['film:a'].review.item.titleReview.options = [{value: 'Вариант', provenance: {source: 'owner', added: 'alias'}}];
   context.adminTouch();
   alias().fire('keydown', {key: 'Enter'});
   await tick();
   assert.deepEqual([posts[0].body.effect, posts[0].body.value], ['add_alias', 'Вариант']);
   assert.deepEqual([url.id, title().value, alias().value, result(), form().dataset.version], ['film:a', 'Набираю название', '', 'Вариант добавлен.', 'v2']);
-  assert.match($('#admin-detail').innerHTML, /<span>Вариант<\/span>/);
+  assert.match($('[data-title-variants]').innerHTML, /data-title-variant="Вариант"><span>Вариант<\/span><small>добавлен тобой<\/small>/);
   assert.deepEqual(listed(), ['film:a', 'film:b', 'film:c']);
   respond = () => reply(200, {ok: true, changed: false, reason: 'duplicate_alias'});
   type(alias(), 'Вариант');
@@ -385,6 +385,65 @@ for (const [status, reason, words] of [[409, 'version_conflict', /уже изм�
   assert.doesNotMatch(result(), /_/);
   assert.equal(run('adminTitlePending'), null, reason);
   assert.equal(url.id, 'film:a');
+}
+
+// A version conflict reads the card again and keeps the drafts, so the next press saves. A title changed elsewhere is shown, not replaced by the draft on its own.
+{
+  await reset();
+  type(title(), 'Мой');
+  type(alias(), 'Черновик');
+  const nodes = [title(), alias()];
+  respond = () => { cards['film:a'] = card('film:a', {title: 'Чужой', version: 'v7'}); return reply(409, {reason: 'version_conflict'}); };
+  press();
+  await tick();
+  assert.match(result(), /уже изменилось/);
+  assert.deepEqual([title(), alias()], nodes);
+  assert.deepEqual([title().value, alias().value, form().dataset.version, form().dataset.current, $('#admin-detail-title').textContent], ['Мой', 'Черновик', 'v7', 'Чужой', 'Чужой']);
+  respond = saved();
+  press();
+  await tick();
+  assert.equal(posts[1].body.expectedVersion, 'v7');
+}
+
+// A card that could not be read again (after a conflict or a save) is read before the next write.
+for (const [answer, effect] of [[reply(409, {reason: 'version_conflict'}), 'promote'], [saved(), 'add_alias']]) {
+  await reset();
+  const stored = cards['film:a'];
+  respond = () => { delete cards['film:a']; return typeof answer === 'function' ? answer() : answer; };
+  type(effect === 'promote' ? title() : alias(), 'Первый');
+  const send = () => effect === 'promote' ? press() : add();
+  send();
+  await tick();
+  assert.equal(posts.length, 1);
+  assert.equal(form().dataset.stale, '1');
+  type(effect === 'promote' ? title() : alias(), 'Второй');
+  send();
+  await tick();
+  assert.equal(posts.length, 1, 'nothing is written over a version that was not read');
+  assert.match(result(), /не прочитана/);
+  cards['film:a'] = card('film:a', {version: 'v9'});
+  send();
+  await tick();
+  assert.deepEqual([posts[1].body.expectedVersion, posts[1].body.value], ['v9', 'Второй']);
+  cards['film:a'] = stored;
+}
+
+// The other Russian titles are offered under the field. One press fills it and writes nothing; «Сохранить» then promotes that title.
+{
+  await reset();
+  cards['film:a'] = card('film:a', {title: 'Аферистка', reviews: [{from: {value: 'Мошенница'}, to: {value: 'Аферистка'}, effect: 'preferred_changed'}]});
+  draw('film:a');
+  const chips = () => $('[data-title-variants]').innerHTML;
+  assert.match(chips(), /data-title-variant="Мошенница"><span>Мошенница<\/span><small>было раньше<\/small>/);
+  assert.doesNotMatch(chips(), /data-title-variant="Аферистка"/);
+  type(alias(), 'Черновик');
+  const chip = $('[data-title-variant]');
+  form().fire('click', {target: {closest: () => chip}});
+  assert.deepEqual([title().value, alias().value, posts.length], ['Мошенница', 'Черновик', 0]);
+  respond = saved();
+  press();
+  await tick();
+  assert.deepEqual([posts[0].body.effect, posts[0].body.value], ['promote', 'Мошенница']);
 }
 
 // The journal is one closed block and shows Madrid time.

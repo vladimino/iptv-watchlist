@@ -217,7 +217,9 @@ function adminCanonicalPanel(detail, form = '') {
     : (detail.review && detail.review.state === 'unavailable' ? '<p class="pl-note" data-admin-review-unavailable>Изменить название сейчас нельзя: повторите позже.</p>' : '');
   const head = `<header class="pc-head">${adminFilmPoster(metadata, heading)}<div class="pc-who"><h2 id="admin-detail-title" tabindex="-1">${adminEscape(heading)}</h2><p class="pc-original" data-film-original${original && original !== heading ? '' : ' hidden'}>${adminEscape(original || '')}</p><p class="pc-meta">${meta}</p>${redirected}${conflict}</div></header>`;
   const variants = adminFilmVariants(metadata);
-  return `<section data-admin-canonical="found">${head}${form || closed}<p class="pc-variants" data-film-variants${variants ? '' : ' hidden'}>Другие названия: <span>${variants}</span></p>${adminFilmCredits(detail.sections && detail.sections.credits)}</section>`;
+  // On an editable card the variants are chips under the title field.
+  const others = !form && variants ? `<p class="pc-variants" data-film-variants>Другие названия: <span>${variants}</span></p>` : '';
+  return `<section data-admin-canonical="found">${head}${form || closed}${others}${adminFilmCredits(detail.sections && detail.sections.credits)}</section>`;
 }
 
 // AIR-982 S6a: the owner editor of the canonical Person card. It is mounted only when the card rendered it; after an applied command the card is re-read from the server (never patched locally) and the result stays shown.
@@ -271,6 +273,12 @@ function adminRefreshSaved(person) {
     const editor = document.querySelector('[data-owner-editor]');
     if (!editor || editor.getAttribute('data-owner-person') !== person.personId) return view;
     editor.setAttribute('data-owner-revision', person.revision);
+    const chips = editor.querySelector && editor.querySelector('[data-owner-variants]');
+    if (chips) {
+      const html = adminPersonNameChips(person);
+      chips.hidden = !html;
+      chips.innerHTML = html;
+    }
     const merge = document.querySelector('[data-merge-editor]');
     if (merge) merge.setAttribute('data-merge-revision', person.revision);
     const name = person.name && person.name.value;
@@ -298,7 +306,7 @@ function adminMountOwnerEditor(host, model) {
   const slot = host.querySelector && host.querySelector('[data-owner-editor]');
   const detail = model && model.detail;
   if (!slot || !detail || !detail.person) return;
-  adminPersonOwnerMount(host, detail.person, {reload: () => adminRender(), touched: () => adminTouched, lost: text => adminNote('Не сохранено («' + adminPersonLabel(detail.person) + '»): ' + text, true),
+  adminPersonOwnerMount(host, detail.person, {reload: () => adminRender(), narrow: adminNarrow, touched: () => adminTouched, lost: text => adminNote('Не сохранено («' + adminPersonLabel(detail.person) + '»): ' + text, true),
     saved: (outcome, untouched) => adminNameSaved(detail.person, outcome, untouched)});
 }
 
@@ -490,12 +498,38 @@ function adminNavigation(view) {
   return {canonicalId: detail.filmId, ids: Array.from(new Set(ids))};
 }
 
+// Other Russian titles to choose from: previous preferred ones, the owner's added variants and other options marked Russian. Script is not a mark.
+function adminRussianMarked(provenance) {
+  return !!provenance && ['source', 'authority'].some(key => provenance[key] === 'owner' || provenance[key] === 'dictionary');
+}
+// A promote older than previousPreferred still names the replaced title in the audit; an alias add replaces nothing.
+function adminLegacyPrevious(review) {
+  return ((review && review.reviews) || []).filter(entry => entry && entry.from && entry.to && entry.from.value !== entry.to.value
+    && (entry.effect == null ? entry.to.status === 'reviewed' : entry.effect === 'preferred_changed')).map(entry => entry.from.value);
+}
+const ADMIN_VARIANTS_SHOWN = 5;
+function adminRussianChoices(review) {
+  const seen = new Set([adminFilmCurrentTitle(review)]);
+  const take = (value, mark) => (!value || seen.has(value) ? [] : (seen.add(value), [{value, mark}]));
+  const options = ((review && review.options) || []).filter(option => option && option.value);
+  const previous = options.filter(option => option.provenance && option.provenance.previousPreferred === true).map(option => option.value)
+    .concat(adminLegacyPrevious(review)).flatMap(value => take(value, 'было раньше'));
+  const marked = options.filter(option => adminRussianMarked(option.provenance));
+  const added = marked.filter(option => option.provenance.added === 'alias').flatMap(option => take(option.value, 'добавлен тобой'));
+  const rest = marked.flatMap(option => take(option.value, option.provenance.source === 'dictionary' || option.provenance.authority === 'dictionary' ? 'словарь' : 'твой'));
+  return previous.concat(added.concat(rest).slice(0, ADMIN_VARIANTS_SHOWN));
+}
+function adminTitleChips(review) {
+  return adminRussianChoices(review).map(item => `<button type="button" class="pc-chip" data-title-variant="${adminEscape(item.value)}"><span>${adminEscape(item.value)}</span><small>${item.mark}</small></button>`).join('');
+}
+
 function adminTitleForm(record, navigation) {
   const review = record.titleReview;
   if (!review || !review.version || !record.storedId) return '';
   const current = adminFilmCurrentTitle(review);
   const label = current || record.originalTitle || 'без названия';
-  return `<section class="title-review"><form data-title-review data-film-id="${adminEscape(review.filmId || '')}"${navigation ? ` data-canonical-id="${adminEscape(navigation.canonicalId)}" data-nav-ids="${adminEscape(navigation.ids.join(' '))}"` : ''} data-stored-id="${adminEscape(record.storedId)}" data-version="${adminEscape(review.version)}" data-current="${adminEscape(current)}" data-label="${adminEscape(label)}"><div class="pc-name"><label for="admin-film-title">Название по-русски</label><div class="pc-field"><input class="pc-input" id="admin-film-title" type="text" name="manual" maxlength="200" autocomplete="off" value="${adminEscape(current)}" data-title-manual><button class="pc-button" type="submit" data-title-save>Сохранить</button></div></div><div class="pc-name pc-second"><label for="admin-film-alias">Другой вариант названия</label><div class="pc-field"><input class="pc-input" id="admin-film-alias" type="text" name="alias" maxlength="200" autocomplete="off" data-title-alias><button class="pc-button" type="button" data-title-add>Добавить вариант</button></div></div><p class="title-review-result" data-title-result role="status"></p></form></section>`;
+  const chips = adminTitleChips(review);
+  return `<section class="title-review"><form data-title-review data-film-id="${adminEscape(review.filmId || '')}"${navigation ? ` data-canonical-id="${adminEscape(navigation.canonicalId)}" data-nav-ids="${adminEscape(navigation.ids.join(' '))}"` : ''} data-stored-id="${adminEscape(record.storedId)}" data-version="${adminEscape(review.version)}" data-current="${adminEscape(current)}" data-label="${adminEscape(label)}"><div class="pc-name"><label for="admin-film-title">Название по-русски</label><div class="pc-field"><input class="pc-input" id="admin-film-title" type="text" name="manual" maxlength="200" autocomplete="off" value="${adminEscape(current)}" data-title-manual><button class="pc-button" type="submit" data-title-save>Сохранить</button></div><div class="pc-chips" data-title-variants${chips ? '' : ' hidden'}>${chips}</div></div><div class="pc-name pc-second"><label for="admin-film-alias">Другой вариант названия</label><div class="pc-field"><input class="pc-input" id="admin-film-alias" type="text" name="alias" maxlength="200" autocomplete="off" data-title-alias><button class="pc-button" type="button" data-title-add>Добавить вариант</button></div></div><p class="title-review-result" data-title-result role="status"></p></form></section>`;
 }
 
 // The command that was posted and whose outcome is still unknown. A refresh replaces the card and
@@ -693,11 +727,12 @@ async function adminTitleReadCard(form) {
   const built = adminCanonicalDetailView(answer);
   return {mode: 'ready', kind: 'film', entity: built.entity, canonicalDetail: built.detail};
 }
-// After a save that leaves the card on screen, its facts are read again and written into their own nodes. A field is changed only when it still holds what it held: a draft, its caret and the focus stay.
+// After a save or a version conflict (`kept` null) the card stays on screen: its facts are read again and written into their own nodes. A field is changed only when it still holds what it held: a draft, its
+// caret and the focus stay. False when the facts were not read: the version on screen is then old, and the next press reads again first.
 async function adminTitleRefreshSaved(form, kept) {
   const view = await adminTitleReadCard(form);
-  if (adminTitleOnScreen(form.dataset.storedId) !== form) return;
-  const promoted = kept.effect !== 'add_alias';
+  if (adminTitleOnScreen(form.dataset.storedId) !== form) return true;
+  const promoted = !!kept && kept.effect !== 'add_alias';
   const review = view.entity && view.entity.titleReview;
   const before = form.dataset.current || '';
   const current = review ? adminFilmCurrentTitle(review) : (promoted ? kept.value : before);
@@ -710,10 +745,9 @@ async function adminTitleRefreshSaved(form, kept) {
   const typed = adminTitleTyped(form, 'promote');
   if (manual && manual.value !== current && (typed === before || (promoted && typed === kept.value))) manual.value = current;
   const alias = form.querySelector('[data-title-alias]');
-  if (alias && !promoted && adminTitleTyped(form, 'add_alias') === kept.value) alias.value = '';
+  if (alias && kept && !promoted && adminTitleTyped(form, 'add_alias') === kept.value) alias.value = '';
   const detail = document.querySelector('#admin-detail');
   const heading = detail.querySelector('#admin-detail-title');
-  const metadata = view.canonicalDetail.sections && view.canonicalDetail.sections.metadata;
   if (heading && current) {
     heading.textContent = current;
     const original = detail.querySelector('[data-film-original]');
@@ -721,14 +755,17 @@ async function adminTitleRefreshSaved(form, kept) {
     const row = document.querySelector('#admin-results [data-admin-id="' + String(form.dataset.canonicalId || form.dataset.filmId).replace(/["\\]/g, '\\$&') + '"] .pl-name');
     if (row) row.textContent = current;
   }
-  const variants = detail.querySelector('[data-film-variants]');
-  if (variants && metadata) {
-    const text = adminFilmVariants(metadata);
-    variants.hidden = !text;
-    variants.querySelector('span').innerHTML = text;
+  const chips = detail.querySelector('[data-title-variants]');
+  if (chips && review) {
+    const html = adminTitleChips(review);
+    chips.hidden = !html;
+    chips.innerHTML = html;
   }
   const journal = detail.querySelector('.title-review-journal');
   if (journal && view.entity) journal.outerHTML = adminTitleJournal(view.entity);
+  if (review) delete form.dataset.stale;
+  else form.dataset.stale = '1';
+  return !!review;
 }
 // The answer of one press. `since` is the owner's action count at the press.
 async function adminTitleSettle(sentForm, storedId, kept, response, since) {
@@ -772,6 +809,12 @@ async function adminTitleSettle(sentForm, storedId, kept, response, since) {
   }
   const edited = adminTitleTyped(form, kept.effect) !== kept.value;
   if (edited || !unknown) adminTitleRelease(form, kept.requestId);
+  if (response.error === 'version_conflict') {
+    form.dataset.busy = '1';
+    adminTitleSync(form);
+    await adminTitleRefreshSaved(form, null);
+    form.dataset.busy = '0';
+  }
   adminTitleSync(form);
   adminTitleSay(form, edited && unknown ? 'Поле изменено. Отправьте ещё раз.' : text, true);
   if (response.error === 'readback_failed' && !edited) adminFinishUnknownTitle(kept, await adminTitleReadCard(form));
@@ -780,13 +823,23 @@ async function adminTitleSettle(sentForm, storedId, kept, response, since) {
 function adminBindTitleReview(detail) {
   const form = detail && detail.querySelector ? detail.querySelector('[data-title-review]') : null;
   if (!form) return;
-  form.addEventListener('input', () => {
+  const edited = () => {
     // While a request is in flight its command stays held, so its outcome is still reported.
     if (form.dataset.busy === '1') return adminTitleSync(form);
     delete form.dataset.requestId;
     adminTitleDrop();
     adminTitleSay(form, '');
     adminTitleSync(form);
+  };
+  form.addEventListener('input', edited);
+  // A variant only fills the field: «Сохранить» makes it the title.
+  form.addEventListener('click', event => {
+    const chip = event.target && event.target.closest ? event.target.closest('[data-title-variant]') : null;
+    const input = chip && adminTitleInput(form, 'promote');
+    if (!input) return;
+    input.value = chip.getAttribute('data-title-variant');
+    edited();
+    if (!adminNarrow()) input.focus();
   });
   const kept = adminTitlePending && adminTitleFrozen(form.dataset.storedId, adminTitlePending.command.requestId);
   if (adminTitleFlights.has(form.dataset.storedId)) {
@@ -798,6 +851,7 @@ function adminBindTitleReview(detail) {
   const send = effect => {
     const storedId = form.dataset.storedId;
     if (form.dataset.busy === '1' || adminTitleFlights.has(storedId)) return;
+    if (form.dataset.stale) return reread(effect);
     let body = adminTitleFrozen(storedId, form.dataset.requestId);
     if (!body || body.effect !== effect) {
       const blocked = adminTitleBlocked(form, effect);
@@ -814,6 +868,20 @@ function adminBindTitleReview(detail) {
     const kept = JSON.parse(JSON.stringify(body));
     const since = adminTouched;
     adminSaveFilmTitle(storedId, body).then(response => adminTitleSettle(form, storedId, kept, response, since));
+  };
+  // The version on screen is old: read the card, then send. A title changed elsewhere is shown first and not overwritten.
+  const reread = async effect => {
+    const shown = form.dataset.current || '';
+    form.dataset.busy = '1';
+    adminTitleSync(form);
+    adminTitleSay(form, 'Читаем карточку…');
+    const read = await adminTitleRefreshSaved(form, null);
+    form.dataset.busy = '0';
+    if (adminTitleOnScreen(form.dataset.storedId) !== form) return;
+    adminTitleSync(form);
+    if (!read) return adminTitleSay(form, 'Карточка не прочитана. Нажмите кнопку ещё раз.', true);
+    if ((form.dataset.current || '') !== shown) return adminTitleSay(form, adminTitleRefusalText('version_conflict'), true);
+    send(effect);
   };
   // Enter sends the field it was pressed in.
   form.addEventListener('submit', event => {
