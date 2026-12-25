@@ -391,22 +391,44 @@
 /* AIR-131: the start of the group page (worklist, title search) and the entry link of the identity queue. */
 .group-picks{list-style:none;margin:8px 0;padding:0;display:grid;gap:8px}.group-picks .admin-hit{overflow-wrap:anywhere}.group-start{margin:0 0 20px}.group-start h3{margin:0 0 6px;font-size:16px}.group-advanced{margin:12px 0}.iw-group-entry{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;margin:10px 0 0}
 
-/* AIR-562: Channel admin */
-.channels-filters{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;align-items:end;margin:12px 0}
-.channels-filters select,.channels-filters input[type=search],.channels-item select,.channels-item input[type=text],#channels-file{width:100%;box-sizing:border-box;background:var(--surface);color:var(--text);border:1px solid #465044;border-radius:8px;padding:8px;font:inherit}
-.channels-check{display:flex;gap:8px;align-items:center;font-size:14px;color:var(--muted)}
-.channels-items{list-style:none;margin:0;padding:0;display:grid;gap:10px}
-.channels-item{border:1px solid var(--line);border-radius:10px;padding:12px;display:grid;gap:8px;min-width:0}
-.channels-item header{display:flex;flex-wrap:wrap;gap:6px 12px;align-items:baseline}
-.channels-item h3{margin:0;font-size:16px;overflow-wrap:anywhere}
-.channels-chip{display:inline-block;border:1px solid #465044;border-radius:999px;padding:1px 9px;font-size:12px;color:var(--muted)}
-.channels-chip-discover{border-color:var(--lime);color:var(--lime)}
-.channels-chip-deny_all{border-color:#88665b;color:#ffcfbd}
-.channels-edit{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px;align-items:end}
-.channels-diff ul{margin:4px 0 12px;padding-left:18px;max-height:220px;overflow:auto}
-.channels-groups{display:grid;gap:6px;margin:8px 0}
-.channels-groups label{display:grid;grid-template-columns:minmax(0,1fr) 9rem;gap:8px;align-items:center;font-size:14px;overflow-wrap:anywhere}
-@media(max-width:800px){.channels-groups label{grid-template-columns:minmax(0,1fr)}}
+/* Channels: a selectable list, one editor under its row, the bulk bar at the bottom. Controls are those of filters.css and the admin list and card. */
+.ch .search-panel{margin:0 0 14px}
+.ch-filters{display:flex;flex-wrap:wrap;gap:10px 14px;align-items:center;margin-bottom:14px}
+.ch-filters .f-seg,.ch-editor .f-seg,.ch-bulk .f-seg{width:auto}
+.ch .f-seg small{font-size:11px;opacity:.7;margin-left:3px}
+.ch-filters>.pc-link{margin-left:auto}
+.ch-select{min-height:38px;max-width:100%;min-width:0;font:inherit;font-size:14px;color:var(--text);background:var(--surface);border:1px solid #465044;border-radius:6px;padding:6px 8px;cursor:pointer}
+.ch-all,.ch-pick{display:flex;align-items:center;cursor:pointer}
+.ch-all{gap:12px;min-height:44px;padding:0 12px;border-bottom:1px solid var(--line);color:var(--muted);font-size:14px}
+.ch input[type=checkbox]{flex:none;width:18px;height:18px;margin:0;accent-color:var(--lime)}
+.ch-pick{flex:none;justify-content:center;width:42px;min-height:44px}
+.ch-item{border-bottom:1px solid #242b24}
+.ch-row{display:flex;align-items:center}
+.ch-row .pl-row{flex:1;min-width:0;cursor:pointer;padding-left:6px}
+.ch-row .pl-name i{font-size:13px}
+.ch-item:has([data-select]:checked){background:#1c251a}
+.ch-policy{flex:none;font-size:12px;border:1px solid #465044;border-radius:999px;padding:2px 10px;color:var(--muted);white-space:nowrap}
+.ch-policy-discover{border-color:#748e47;color:var(--lime)}
+.ch-policy-deny_all{border-color:#88665b;color:#ffcfbd}
+.ch-editor{display:flex;flex-wrap:wrap;gap:10px 14px;align-items:center;padding:6px 12px 14px 42px}
+.ch-meta{width:100%;color:var(--muted);font-size:12px;overflow-wrap:anywhere}
+.ch-bulk{position:sticky;bottom:12px;z-index:5;display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center;justify-content:space-between;margin-top:14px;padding:12px 16px;border:1px solid #748e47;border-radius:12px;background:var(--raised);box-shadow:0 8px 24px #0009}
+.ch-bulk[hidden]{display:none}
+.ch-bulk p{margin:0;flex:1 1 240px}
+.ch-bulk .pc-link{min-height:44px}
+.ch-actions{display:flex;flex-wrap:wrap;gap:10px}
+.ch-bulk .pc-button{height:44px}
+.ch-import{margin:0 0 18px}
+.ch-import[hidden]{display:none}
+.ch-file{display:inline-flex;align-items:center;cursor:pointer;position:relative}
+.ch-file input{position:absolute;inset:0;width:100%;opacity:0;cursor:pointer}
+.ch-file:focus-within{outline:2px solid var(--lime);outline-offset:3px}
+.ch-groups{display:grid;gap:8px;margin:12px 0 16px;max-width:560px}
+.ch-groups label{display:grid;grid-template-columns:minmax(0,1fr) 12rem;gap:10px;align-items:center;overflow-wrap:anywhere}
+.ch-import details{margin:6px 0}.ch-import summary{cursor:pointer;color:var(--muted)}.ch-import details ul{max-height:220px;overflow:auto;margin:6px 0;padding-left:20px}
+.ch-import .pc-button{margin-top:10px}
+.ch-summary{margin:14px 0 8px}
+@media(max-width:800px){.ch-filters .f-seg,.ch-editor .f-seg,.ch-bulk .f-seg{width:100%;display:grid;grid-template-columns:1fr 1fr}.ch-filters .ch-select{flex:1 1 100%}.ch .f-seg button,.ch .f-chip,.ch-select{min-height:44px}.ch-select{font-size:16px}.ch-editor{padding-left:12px}.ch-editor .ch-select{width:100%}.ch-row .pl-row{flex-wrap:wrap;gap:4px 10px}.ch-row .pl-name{white-space:normal}.ch-row .pl-name i{display:block;margin:0}.ch-groups label{grid-template-columns:minmax(0,1fr)}.ch-bulk{bottom:8px;padding:10px}}
 
 /* AIR-635: provenance of the film metadata */
 .admin-meta{margin-top:18px;max-width:100%}

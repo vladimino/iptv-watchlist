@@ -6,23 +6,28 @@ Owner procedure for classifying EPG channels with the [Channel admin](../referen
 
 ## Before you start
 
-- The page must show a revision, not "схема ещё не применена". If it shows the latter, stop: applying the schema is not part of this runbook.
-- Read the banner: it says whether the scan policy is applied or unknown (from the API state, never assumed; since AIR-565 a successful read always reports it applied), and the revision is the one every save is pinned to. A save on a stale page is refused (409) and the list reloads; repeat the change on the new revision.
+- The page must show the list. «Каналы ещё не подключены.» means the schema is absent: stop, applying it is not part of this runbook.
+- Every save is pinned to the revision the page read. A save on a stale page is refused (409), the list reloads and nothing is written; repeat the change.
+- Page wording: «Искать новые» = `discover`, «Только известные» = `known_only`, «Не сканировать» = `deny_all`, «Как в категории» = no manual override.
 
 ## Classify one channel
 
-0. A row shows only *published Film shows* of the channel: "no published Film shows" does not mean the channel is off air.
-1. Open the unclassified queue (tick "Только неклассифицированные"). An XMLTV-only channel appears there until it is classified; it is `known_only` meanwhile.
-2. Pick an owner category (a durable assignment an import never changes) or a manual policy override (wins over every category), add the note of that decision (the category and the policy have separate notes), press the matching save button. Clearing means choosing the empty option and saving.
-3. The row shows the effective policy and its basis: manual override, owner category, provider category or unclassified. The saved decision survives every later import.
+1. Find it: search, the policy filter or the category filter («Без категории» lists the channels without one; an XMLTV-only channel is there and is `known_only`).
+2. Press the channel name. A policy button saves a manual override at once (it wins over every category); «Как в категории» removes it. The category list saves an owner category at once (a durable assignment an import never changes). A stored note is shown and kept.
+
+## Set the policy of several channels
+
+1. Filter, then tick channels, or tick «Выбрать все» to take every channel the filters match (also those not loaded yet). Changing a filter drops the selection.
+2. Choose the policy in the bar at the bottom. The page asks the server how many channels would change and shows it; nothing is written until «Применить».
+3. The whole selection is written as one revision, or not at all. If the answer is lost, the page asks the server again how many are left to change and says whether the change is visible; the selection is kept when it is not.
 
 ## Import a new playlist
 
-1. Choose the `.m3u`/`.m3u8` file. It is parsed in the browser; nothing is uploaded yet. The import is **all or nothing**: a file with any `#EXTINF` without a `tvg-id`, any `#EXTINF` without a stream line, a name or group that looks like a URL or a secret, or an over-long file is blocked and no preview is offered. Do not import a partial or damaged download as complete; fix or re-download the file. There is no partial-import mode.
-2. Set the policy of each group (new groups default to `known_only`; known groups show the stored policy).
-3. "Проверить разницу" sends only normalized `{id, name, group}` entries and shows: new, renamed, changed category, absent from the file, conflicts with owner decisions, category changes. It writes nothing.
-4. Tick the confirmation and press "Записать импорт". The receipt shows the new revision. A channel absent from the file is **kept** without its provider category; owner categories and overrides are untouched.
-5. If the answer is lost or says the outcome is unknown, reload the list and read the revision before repeating. Repeating the same import is safe: an identical stored plan is a no-op.
+1. «Обновить плейлист», then choose the `.m3u`/`.m3u8` file. It is parsed in the browser; nothing is uploaded yet. The import is **all or nothing**: a file with any `#EXTINF` without a `tvg-id`, any `#EXTINF` without a stream line, a name or group that looks like a URL or a secret, or an over-long file is blocked and no preview is offered. Do not import a partial or damaged download as complete; fix or re-download the file. There is no partial-import mode.
+2. Set the policy of each group (new groups default to «Только известные»; known groups show the stored policy).
+3. «Что изменится» sends only normalized `{id, name, group}` entries and shows how many channels change policy and the new, renamed, moved and missing channels and categories. It writes nothing.
+4. «Загрузить плейлист» writes it. A channel absent from the file is **kept** without its provider category; owner categories and overrides are untouched.
+5. If the answer is lost or says the outcome is unknown, reload and check before repeating. Repeating the same import is safe: an identical stored plan is a no-op.
 
 ## Do not
 
@@ -42,7 +47,7 @@ The offline harness `scripts/epg-channel-policy-dry-run.mjs` is run on the real 
 
 The policy is always applied; `EPG_CHANNEL_POLICY` is retired and inert ([flag contract](../reference/feature-flags.md)). Nobody starts an EPG, Discovery or TMDB run to hurry a verification: the effect is the next natural EPG sync.
 
-1. Before relying on a revision, read the Channel revision on the page and confirm the snapshot is the imported one (not empty). An empty or unreadable snapshot does not stop the EPG: the sync runs in `degraded` mode (every channel `known_only`, a warning in the event, no revision claimed) and does **not** apply the blacklist.
+1. Before relying on a revision, read the Channel revision (`revision` of `GET /api/admin/channels`) and confirm the snapshot is the imported one (not empty). An empty or unreadable snapshot does not stop the EPG: the sync runs in `degraded` mode (every channel `known_only`, a warning in the event, no revision claimed) and does **not** apply the blacklist.
 2. After the next natural EPG sync, read the new `epg` event (events screen): `policy.mode` must be `filtered` (a `degraded` event with its warning proves nothing about the blacklist: fix the snapshot and wait for the next natural run), `policy.revision` must equal the revision you read, `channels` and `programmes` must show the expected `deny_all` and `known_only` counters, and `channels.new` (detected) against `channels.registered` shows the declared XMLTV ids the sync added; they appear in the unclassified queue of this page, and a `channel_registration_failed` warning means the next natural sync retries.
 3. With read-only checks confirm that the current published generation holds no show of a `deny_all` channel and that Discovery gained no candidate from a `known_only` channel.
 4. If the sync failed for another reason, the previous generation is still published: read the error and wait for the next natural run. The first filtered or degraded generation after `legacy` (and a change between them) skips only the minimum-broadcasts check, never the raw, coverage or horizon checks. There is no routine way back to an unfiltered EPG and none is recommended: setting `EPG_CHANNEL_POLICY` to `off`, `on` or removing the binding changes nothing, because the flag is retired. A degraded generation is the safe fallback for a bad snapshot; fix the snapshot and wait for the next natural run.

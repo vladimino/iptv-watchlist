@@ -32,3 +32,5 @@ const previewChannelImport=(submission,options)=>postChannels('/preview',{groups
 const commitChannelImport=(submission,fields,options)=>postChannels('/import',{groups:submission.groups,entries:submission.entries,sourceSha256:fields.sourceSha256,expectedRevision:fields.expectedRevision,requestId:fields.requestId,confirm:true},options);
 const saveChannelOverride=(fields,options)=>postChannels('/override',{channelId:fields.channelId,policy:fields.policy,note:fields.note||null,expectedRevision:fields.expectedRevision,requestId:fields.requestId,confirm:true},options);
 const saveChannelCategory=(fields,options)=>postChannels('/category',{channelId:fields.channelId,categoryKey:fields.categoryKey,note:fields.note||null,expectedRevision:fields.expectedRevision,requestId:fields.requestId,confirm:true},options);
+const previewChannelBulk=(fields,options)=>postChannels('/bulk-preview',{channelIds:fields.channelIds,policy:fields.policy},options);
+const saveChannelBulk=(fields,options)=>postChannels('/bulk',{channelIds:fields.channelIds,policy:fields.policy,expectedRevision:fields.expectedRevision,requestId:fields.requestId,confirm:true},options);
