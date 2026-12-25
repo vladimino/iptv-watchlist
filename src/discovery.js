@@ -1153,7 +1153,7 @@ async function resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,sour
   const candidate=row.candidate,stored=row.decision||null,reason=screenedNonfilmReason(candidate,stored);
   if(!reason||cheap.decisions.has(candidate.key))continue;
   decisions[candidate.key]=stored;cheap.decisionTotal++;
-  if(cheap.decisions.size<PAGED_CHEAP_DECISIONS)cheap.decisions.set(candidate.key,{previous:stored,next:{...fenceCarry(stored),status:'excluded_nonfilm',reason,checkedAt:startedAt},kind:'screened'});
+  if(cheap.decisions.size<PAGED_CHEAP_DECISIONS)cheap.decisions.set(candidate.key,{previous:stored,next:{...ownerMarkerCarry(stored),status:'excluded_nonfilm',reason,checkedAt:startedAt},kind:'screened'});
  }
  for(const row of [...selected.items,...selected.touches]){
   const candidate=row.candidate,stored=row.decision||null;
@@ -1162,7 +1162,7 @@ async function resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,sour
   let decision=stored;
   const reason=screenedNonfilmReason(candidate,stored);
   if(reason){
-   if(stored?.status!=='excluded_nonfilm'){decision={...fenceCarry(stored),status:'excluded_nonfilm',reason,checkedAt:startedAt};cheap.decisionTotal++;if(cheap.decisions.size<PAGED_CHEAP_DECISIONS)cheap.decisions.set(candidate.key,{previous:stored??null,next:decision,kind:'screened'});}
+   if(stored?.status!=='excluded_nonfilm'){decision={...ownerMarkerCarry(stored),status:'excluded_nonfilm',reason,checkedAt:startedAt};cheap.decisionTotal++;if(cheap.decisions.size<PAGED_CHEAP_DECISIONS)cheap.decisions.set(candidate.key,{previous:stored??null,next:decision,kind:'screened'});}
   }else{
    if(candidate.confirmedTmdbId&&(!stored||stored.status==='excluded_nonfilm')&&!ownerRejected(stored,candidate.confirmedTmdbId)&&!(ownerPolicyExcludedTmdb(candidate.confirmedTmdbId)&&!films['tmdb_'+candidate.confirmedTmdbId])){
     decision={...fenceCarry(stored),status:'verified',filmId:knownTmdb.get(candidate.confirmedTmdbId)||'tmdb_'+candidate.confirmedTmdbId,tmdbId:candidate.confirmedTmdbId,identitySource:'known_epg_alias',checkedAt:startedAt};
@@ -1645,7 +1645,7 @@ async function resolveDiscoveryChunk(env,report,limit,lease=null,checkpoint=null
  for(const film of [...Object.values(films),...watchlist])indexFilm(film);
  let screenedOut=0,knownAliases=0,touched=0,migrated=0;for(const film of Object.values(films))if(film.tmdbId&&film.canonicalIdentity!=='tmdb:'+film.tmdbId){film.canonicalIdentity='tmdb:'+film.tmdbId;migrated++;}
  // Cheap pass updates availability for known identities even though no new lookup is needed.
- for(const candidate of source.items){const decision=decisions[candidate.key],reason=screenedNonfilmReason(candidate,decision);if(reason){if(decision?.status!=='excluded_nonfilm'){decisions[candidate.key]={...fenceCarry(decision),status:'excluded_nonfilm',reason,checkedAt:startedAt};screenedOut++;}continue;}
+ for(const candidate of source.items){const decision=decisions[candidate.key],reason=screenedNonfilmReason(candidate,decision);if(reason){if(decision?.status!=='excluded_nonfilm'){decisions[candidate.key]={...ownerMarkerCarry(decision),status:'excluded_nonfilm',reason,checkedAt:startedAt};screenedOut++;}continue;}
   if(candidate.confirmedTmdbId&&(!decision||decision.status==='excluded_nonfilm')&&!ownerRejected(decision,candidate.confirmedTmdbId)&&!(ownerPolicyExcludedTmdb(candidate.confirmedTmdbId)&&!films['tmdb_'+candidate.confirmedTmdbId])){decisions[candidate.key]={...fenceCarry(decision),status:'verified',filmId:knownTmdb.get(candidate.confirmedTmdbId)||'tmdb_'+candidate.confirmedTmdbId,tmdbId:candidate.confirmedTmdbId,identitySource:'known_epg_alias',checkedAt:startedAt};knownAliases++;}
   const verified=decisions[candidate.key];if(verified?.status==='verified'){const key='tmdb_'+verified.tmdbId,film=films[key];if(film&&candidateIsHot(candidate)){films[key]=touchCanonicalFilm(film,candidate,source.programmeRunId,writeAvailability,independentTitleEvidence(verified));indexFilm(films[key]);touched++;}}
  }

@@ -72,5 +72,22 @@ page=await select();
 assert.deepEqual(page.items.map(row=>row.candidate.key),['мажор 1 я серия']);
 assert.equal(context.screenedNonfilmReason(page.items[0].candidate,page.items[0].decision),null);
 assert.equal(sql("SELECT writer FROM discovery_decision_history ORDER BY revision DESC LIMIT 1")[0].writer,'owner_is_film');
+// The route marks only a row the rules screen.
+const admin=fs.readFileSync('src/admin/discovery-recovery.js','utf8');
+vm.runInContext(fs.readFileSync('src/discovery.js','utf8'),context);
+Object.assign(context,{DiscoveryAuthority:Authority,env,Response,Request,
+ json:body=>({status:200,body}),adminError:(error,status)=>({status,body:{error}}),drRefused:(refusal,status,extra)=>({status,body:{refusal,...extra}}),
+ drKey:key=>key,drBody:request=>request.json(),acquireDiscoveryLease:async()=>lease,releaseDiscoveryLease:async()=>{}});
+vm.runInContext(admin.slice(admin.indexOf('async function ifRead'),admin.indexOf('async function adminDiscoveryReconsiderRoute')),context);
+const post=async body=>{
+ const url=new URL('https://site.test/api/admin/discovery-recovery/is-film');
+ context.request=new Request(url,{method:'POST',headers:{'Cf-Access-Jwt-Assertion':'a',Origin:url.origin,'X-IPTV-Admin-Action':'discovery_is_film','Content-Type':'application/json'},body:JSON.stringify(body)});
+ context.url=url;
+ return vm.runInContext('adminIsFilmRoute(request,env,url)',context);
+};
+const refused=await post({key:'формула любви',expectedDecisionHash:null,isFilm:true});
+assert.equal(refused.status,409);
+assert.equal(refused.body.reason,'not_screened');
+assert.equal((await Authority.readActiveDecision(env,'формула любви')).decision,null);
 fs.rmSync(root,{recursive:true,force:true});
 console.log('series non-film screening: ok');

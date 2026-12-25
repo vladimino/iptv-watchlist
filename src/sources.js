@@ -374,7 +374,7 @@ function canonicalizeDiscoveryLedger(source,decisions){
   if(ids.size>1)throw new Error('Conflicting verified TMDB identities for '+item.key);
   if(verified.length){next[item.key]=verified[0];carriedVerified++;continue;}
   const restored=states.find(s=>s.ownerIsFilm);if(restored){next[item.key]=restored;retried++;continue;}
-  const reason=screenedNonfilmReason(item);if(reason){next[item.key]={status:'excluded_nonfilm',reason,checkedAt:states[0]?.checkedAt||new Date().toISOString()};continue;}
+  const reason=screenedNonfilmReason(item);if(reason){next[item.key]={...ownerMarkerCarry(states[0]),status:'excluded_nonfilm',reason,checkedAt:states[0]?.checkedAt||new Date().toISOString()};continue;}
   if(states.length)retried++;
  }
  return {items,decisions:next,duplicatesRemoved:(source.items||[]).length-items.length,carriedVerified,retried};
