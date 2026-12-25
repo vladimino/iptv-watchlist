@@ -643,9 +643,14 @@ export const FILES={
   "kind": "mutation",
   "note": "Every assertion is that a one-rule mutant is killed by the matching functional test, or that a neutral edit is not. That measures how effective the tests are. It is not a check of production behaviour."
  },
+ "canonical-producer-driver-mutation-c.mjs": {
+  "suite": "non-functional",
+  "kind": "mutation",
+  "note": "Every assertion is that a one-rule mutant is killed by the matching functional test, or that a neutral edit is not. That measures how effective the tests are. It is not a check of production behaviour."
+ },
  "canonical-producer-driver-mutation-lib.mjs": {
   "suite": "support",
-  "note": "Library of runMutationPart. Executing this file runs no check. The two driver part files import it and run the mutant-kill checks in the non-functional suite."
+  "note": "Library of runMutationPart. Executing this file runs no check. The three driver part files import it and run the mutant-kill checks in the non-functional suite."
  },
  "canonical-producer-driver-mutation.mjs": {
   "suite": "non-functional",

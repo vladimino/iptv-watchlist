@@ -183,3 +183,9 @@ The eight scheduled runs of 17 to 24 December started between 10:04 and 11:52 UT
 | 3 | 76 s | 52 s |
 
 No mutant was removed and the 300 s limit is unchanged.
+
+## The next file near the limit (addendum, 25 Dec 2026, evening)
+
+In the green branch run [51819765438](https://github.com/vladimino/iptv-watchlist/actions/runs/51819765438) `canonical-producer-driver-mutation.mjs` took 279.2 s and its `-b` part 259.3 s, against 172.9 s and 155.2 s in the morning run. The code did not slow down: `canonical-producer-driver.mjs` and three mutation files took the same time on one local machine on the morning commit `7dbf4a4b` and on the evening branch (differences under 3 %). All three mutation jobs of the afternoon were slow (944 to 1,074 s of wall time against 652 s), so runner speed can differ by about 1.6 times and a file needs that much margin.
+
+The driver check now runs in three parts instead of two (39, 38 and 38 of 115 mutants). Every part still runs the baseline twice and the neutral control. No mutant was removed and the 300 s limit is unchanged.

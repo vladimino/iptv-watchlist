@@ -72,6 +72,7 @@ const HARNESSES=[
 const DELEGATES={
  'tests/canonical-producer-driver-mutation.mjs':'tests/canonical-producer-driver-mutation-lib.mjs',
  'tests/canonical-producer-driver-mutation-b.mjs':'tests/canonical-producer-driver-mutation-lib.mjs',
+ 'tests/canonical-producer-driver-mutation-c.mjs':'tests/canonical-producer-driver-mutation-lib.mjs',
  'tests/person-search-index-operator-mutation.mjs':'tests/person-search-index-operator-mutation-lib.mjs',
  'tests/person-search-index-operator-mutation-b.mjs':'tests/person-search-index-operator-mutation-lib.mjs',
  'tests/person-search-index-operator-mutation-c.mjs':'tests/person-search-index-operator-mutation-lib.mjs',
