@@ -31,7 +31,7 @@ const PersonCard=(()=>{
  }
  const count=value=>Number.isInteger(value)&&value>=0?String(value):'нет данных';
  // The second line is an original name in another script. A Cyrillic value there is another transcription and is not shown (owner, 25 Dec 2026).
- function originalLine(person){const value=text(person?.originalName);return value&&!/\p{Script=Cyrillic}/u.test(value)&&value!==name(person)?value:'';}
+ function originalLine(person,original=person?.originalName){const value=text(original);return value&&!/\p{Script=Cyrillic}/u.test(value)&&value!==name(person)?value:'';}
  // A whole card is one link. Without a canonical personId it is not a link (a name is never used to guess an identity).
  // With a `control` (HTML of a button, which a link may not contain) the portrait and the name are linked separately and the
  // control is their sibling, last in order and placed over a portrait corner by CSS; the portrait link stays out of the tab order.
