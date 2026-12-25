@@ -3562,8 +3562,8 @@ function initCatalogSearch(){
  catalogSearch.start();
 }
 async function init(){
- decorateEventFilters();
  redirectCatalogLink();
+ decorateEventFilters();
  bindControls();
  initCatalogSearch();
  if(typeof startAnticipated==='function'){onAnticipatedChange(onAnticipatedList);onAnticipatedFailure(onAnticipatedPressFailed);startAnticipated();}
