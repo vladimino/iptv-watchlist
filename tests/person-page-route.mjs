@@ -81,6 +81,7 @@ const {env,seen,stats}=counting(file);
  const {status,body}=await detail(env,SURVIVOR);
  assert.deepEqual([status,body.verdict,body.personId],[200,'found',SURVIVOR]);
  assert.deepEqual([body.person.name,body.person.originalName,[...body.person.roles].sort()],['Клинт Иствуд','Clint Eastwood',['actor','director']]);
+ assert.equal(body.person.latinName,'Clint Eastwood');
  assert.deepEqual(body.person.counters,{films:N,watched:4},'distinct Films in any role; a rating counts, also beside an explicit false; an explicit false alone does not');
  assert.deepEqual([body.person.portrait.status,body.person.portrait.reference],['present','https://image.tmdb.org/t/p/w500/clint.jpg']);
  const moved=await detail(env,SOURCE);

@@ -90,6 +90,14 @@ function portraitOf(portrait){
  if(!portrait)return {...UNREAD_PORTRAIT};
  return {status:portrait.status,reference:portrait.reference??null,source:portrait.source??null,license:text(portrait.license),attribution:text(portrait.attribution),licenseUrl:text(portrait.licenseUrl)};
 }
+// The Latin spelling of the header, the Admin card rule: some Persons keep a Russian spelling as the original, then a stored Latin name is taken (not an aka if there is another).
+const CYRILLIC=/\p{Script=Cyrillic}/u,LATIN=/\p{Script=Latin}/u;
+const latinText=value=>typeof value==='string'&&LATIN.test(value)&&!CYRILLIC.test(value);
+function latinNameOf(original,aliases){
+ if(latinText(original))return original;
+ const latin=(aliases||[]).filter(item=>item&&item.accepted!==false&&(item.kind||'name')==='name'&&latinText(item.value));
+ return (latin.find(item=>item.type!=='aka')||latin[0])?.value??null;
+}
 export async function personPageDetail(rawEnv,segment){
  const contract=PERSON_PAGE_DETAIL_CONTRACT;
  try{
@@ -97,7 +105,7 @@ export async function personPageDetail(rawEnv,segment){
   const [person,counts]=await Promise.all([readCanonicalPerson(env,who.personId,{portraitOptional:true}),counters(env,who.personId)]);
   if(!person.found||person.id!==who.personId)throw refuse('unavailable','person_moved');
   await still(gate);
-  return reply(contract,who.redirected?'redirected':'found',head(who,{person:{personId:person.id,name:text(person.name.value),originalName:text(person.name.original),roles:person.roles,counters:counts,portrait:portraitOf(person.portrait)}}));
+  return reply(contract,who.redirected?'redirected':'found',head(who,{person:{personId:person.id,name:text(person.name.value),originalName:text(person.name.original),latinName:latinNameOf(person.name.original,person.aliases),roles:person.roles,counters:counts,portrait:portraitOf(person.portrait)}}));
  }catch(error){return refusalOf(contract,error);}
 }
 
