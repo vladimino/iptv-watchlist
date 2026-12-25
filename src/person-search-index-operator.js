@@ -232,8 +232,11 @@ async function walkOne(db, pass, limit) {
   const page = await planPersonSearchBackfillPage(db, {range: {from: range.f, to: range.t}, limit});
   // A Person that arrived in between can push another one out of the page: then the range stays pending.
   if (page.examined === print[0]) { range.p = print; range.c = COUNTS.map(key => page[key]); }
+  // A difference counts only when nothing moved while it was read: the authority and the index are read separately, so a writer in between looks like one. A moved range stays pending.
+  const unsure = !!range.p && DEFECTS.some(key => page[key]) && !same((await fingerprints(db, [range]))[0], print);
+  if (unsure) { range.p = null; range.c = null; }
   pass.ranges.splice(index, 1, range, ...(range.t === t ? [] : [{f: range.t, t, p: null, c: null}]));
-  return true;
+  return unsure ? 'moved' : 'walked';
 }
 // One read of every fingerprint; ranges that moved become pending. Returns the read and how many moved.
 async function settle(db, pass) {
@@ -251,6 +254,7 @@ export function personSearchPassVerdict(pass) {
   return evaluatePersonSearchActivationGate({schemaState: 'present', personsComplete: complete, straysComplete: complete, pinsStable: pass.pinsStable,
     pins: {authorityMode: pass.hard.authorityMode}, ...totalsOf(pass), strays: pass.strays, failures: 0});
 }
+const newPass = context => ({version: 2, hard: hardPins(context), pinsStable: true, ranges: [{f: '', t: END, p: null, c: null}], strays: 0, completedAt: null});
 const passView = (passId, pass) => ({passId, complete: !!pass.completedAt, pinsStable: pass.pinsStable, ranges: pass.ranges.length, pendingRanges: pendingCount(pass), counts: {...totalsOf(pass), strays: pass.strays}, completedAt: pass.completedAt});
 
 async function parity(env, db, context, args, {limit, pages, now, migrations}) {
@@ -258,7 +262,7 @@ async function parity(env, db, context, args, {limit, pages, now, migrations}) {
   let passId = args.passId, pass, etag = null;
   if (passId === undefined) {
     passId = crypto.randomUUID();
-    pass = {version: 2, hard: hardPins(context), pinsStable: true, ranges: [{f: '', t: END, p: null, c: null}], strays: 0, completedAt: null};
+    pass = newPass(context);
   } else {
     if (!validPassId(passId)) return refuse(400, 'parity', 'invalid_pass_id');
     const stored = await readPass(env, passId);
@@ -280,7 +284,7 @@ async function parity(env, db, context, args, {limit, pages, now, migrations}) {
   try {
     // A completed pass is settled again on every call: its answer is never a stale claim.
     while (pass.pinsStable) {
-      while (done < pages && await walkOne(db, pass, limit)) done += 1;
+      for (let walked; done < pages && (walked = await walkOne(db, pass, limit)); done += 1) if (walked === 'moved') rewalked += 1;
       if (pendingCount(pass)) { pass.completedAt = null; break; }
       const {moved} = await settle(db, pass);
       settles += 1;
@@ -370,20 +374,46 @@ async function readAutorun(env) {
   return object ? {state: await object.json(), etag: object.etag} : null;
 }
 const writeAutorun = (env, state, etag) => env.BUCKET.put(AUTORUN_KEY, JSON.stringify(state), {httpMetadata: {contentType: 'application/json'}, onlyIf: etag === undefined ? {etagDoesNotMatch: '*'} : {etagMatches: etag}});
+// The tick's own reads and writes of the state never fail silently.
+async function saveAutorun(env, state, etag) {
+  try {
+    const saved = await writeAutorun(env, state, etag);
+    if (!saved) log({mode: 'autorun', outcome: 'state_conflict'});
+    return saved;
+  } catch (error) {
+    log({mode: 'autorun', outcome: 'state_write_failed', failureClass: personSearchFailureClass(error)});
+    return null;
+  }
+}
+// The object changed under a portion (a `stop`, or a `stop` and a new `start`): the owner's fields stand; the lease of this portion is released and its progress kept.
+async function releaseAutorun(env, claimed, next) {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const stored = await readAutorun(env);
+    if (!stored || stored.state.leaseUntil !== claimed.leaseUntil) return;
+    const own = stored.state.passId === next.passId ? {progress: next.progress, portions: next.portions, updatedAt: next.updatedAt} : {};
+    if (await saveAutorun(env, {...stored.state, ...own, leaseUntil: 0, unfinished: 0}, stored.etag)) return;
+  }
+}
 // What `status` shows: the lease and the request id stay inside.
 const autorunView = ({leaseUntil, requestId, ...state}) => state;
 
-async function startAutorun(env, args, {now}) {
+async function startAutorun(env, context, args, {now}) {
   const mode = 'start';
   if (!env.BUCKET) return refuse(503, mode, 'storage_unavailable', {writes: 0});
   if (args.passId !== undefined) {
     if (!validPassId(args.passId)) return refuse(400, mode, 'invalid_pass_id', {writes: 0});
-    const pass = await readPass(env, args.passId);
-    if (!pass || pass.pass.version !== 2) return refuse(404, mode, 'pass_unknown', {writes: 0});
+    const found = await readPass(env, args.passId);
+    if (!found || found.pass.version !== 2) return refuse(404, mode, 'pass_unknown', {writes: 0});
+    // A run over such a pass would only stop again. A pass from before the schema digest may still be revived by parity.
+    if (!found.pass.pinsStable && found.pass.hard.schemaDigest !== undefined) return refuse(409, mode, 'pass_pins_moved', {writes: 0});
+    if (found.pass.strays || DEFECTS.some(key => totalsOf(found.pass)[key])) return refuse(409, mode, 'pass_has_defects', {writes: 0});
   }
   const stored = await readAutorun(env);
   if (stored?.state.running) return refuse(409, mode, 'autorun_running', {autorun: autorunView(stored.state), writes: 0});
-  const state = {running: true, stopped: null, passId: args.passId ?? null, requestId: args.requestId, startedAt: new Date(now()).toISOString(), updatedAt: null,
+  // The id exists before the first portion, so a portion that is cut off or stopped cannot lose it.
+  const passId = args.passId ?? crypto.randomUUID();
+  if (args.passId === undefined && !await env.BUCKET.put(passKey(passId), JSON.stringify(newPass(context)), {httpMetadata: {contentType: 'application/json'}, onlyIf: {etagDoesNotMatch: '*'}})) return refuse(409, mode, 'pass_changed_concurrently', {writes: 0});
+  const state = {running: true, stopped: null, passId, requestId: args.requestId, startedAt: new Date(now()).toISOString(), updatedAt: null,
     portions: 0, overloads: 0, unfinished: 0, movedPortions: 0, notBefore: 0, leaseUntil: stored?.state.leaseUntil ?? 0, progress: null};
   if (!await writeAutorun(env, state, stored?.etag)) return refuse(409, mode, 'autorun_changed_concurrently', {writes: 0});
   log({mode, requestId: args.requestId, outcome: 'started'});
@@ -405,7 +435,7 @@ async function stopAutorun(env, {now}) {
 
 // The state after one portion, from the parity answer.
 function afterPortion(state, {body}, at) {
-  const next = {...state, updatedAt: new Date(at).toISOString(), portions: state.portions + 1, unfinished: 0, passId: body.passId ?? state.passId};
+  const next = {...state, updatedAt: new Date(at).toISOString(), portions: state.portions + 1, unfinished: 0};
   if (body.counts) next.progress = {examined: body.counts.examined, ranges: body.ranges, pendingRanges: body.pendingRanges, defects: Object.fromEntries(DEFECTS.map(key => [key, body.counts[key]])), gate: body.gate ?? null};
   const stop = reason => ({...next, running: false, stopped: reason});
   if (body.reason === 'pins_moved') return stop('pins_moved');
@@ -428,27 +458,30 @@ function afterPortion(state, {body}, at) {
 // One cron firing: at most one parity portion. With no run it is one R2 read and nothing else. It calls no other mode, so it never writes the index or the marker.
 export async function advancePersonSearchAutorun(env, {now = () => Date.now(), operator = personSearchIndexOperator({now})} = {}) {
   if (!env.BUCKET || !env.DB) return null;
-  const stored = await readAutorun(env);
+  let stored;
+  try { stored = await readAutorun(env); } catch (error) {
+    log({mode: 'autorun', outcome: 'state_unreadable', failureClass: personSearchFailureClass(error)});
+    return null;
+  }
   if (!stored?.state.running) return null;
   const {state} = stored, at = now(), day = new Date(at), minute = day.getUTCHours() * 60 + day.getUTCMinutes();
   if ((minute >= PAUSE_FROM && minute < PAUSE_TO) || at < state.notBefore || at < state.leaseUntil) return null;
   // Portions that never came back (the invocation was cut off) would repeat for ever.
   if (state.unfinished >= PERSON_SEARCH_AUTORUN.unfinishedMax) {
-    await writeAutorun(env, {...state, running: false, stopped: 'portion_never_finished', updatedAt: day.toISOString()}, stored.etag);
+    await saveAutorun(env, {...state, running: false, stopped: 'portion_never_finished', updatedAt: day.toISOString()}, stored.etag);
     return null;
   }
   const claimed = {...state, leaseUntil: at + PERSON_SEARCH_AUTORUN.leaseMs, unfinished: state.unfinished + 1};
-  const claim = await writeAutorun(env, claimed, stored.etag);
+  const claim = await saveAutorun(env, claimed, stored.etag);
   if (!claim) return null;
   let answer;
   try {
-    answer = await operator(env, {mode: 'parity', limit: PERSON_SEARCH_AUTORUN.limit, pages: PERSON_SEARCH_AUTORUN.pages, ...(state.passId ? {passId: state.passId} : {})});
+    answer = await operator(env, {mode: 'parity', limit: PERSON_SEARCH_AUTORUN.limit, pages: PERSON_SEARCH_AUTORUN.pages, passId: state.passId});
   } catch (error) {
     answer = {body: {ok: false, reason: 'unhandled', failureClass: personSearchFailureClass(error)}};
   }
   const next = {...afterPortion(state, answer, now()), leaseUntil: 0};
-  // A `stop` during the portion moved the object: the owner's write stands.
-  await writeAutorun(env, next, claim.etag);
+  if (!await saveAutorun(env, next, claim.etag)) await releaseAutorun(env, claimed, next).catch(error => log({mode: 'autorun', outcome: 'state_unreadable', failureClass: personSearchFailureClass(error)}));
   log({mode: 'autorun', portions: next.portions, outcome: next.stopped ?? (answer.body.ok ? 'advanced' : 'retry_later')});
   return next;
 }
@@ -473,7 +506,10 @@ export function personSearchIndexOperator({now = () => Date.now(), planPage = pl
     try { context = await readContext(db); } catch { return refuse(503, mode, 'authority_unreadable'); }
     if (mode === 'status') {
       const {schemaPin, ...view} = context;
-      const autorun = env.BUCKET ? await readAutorun(env).then(stored => stored && autorunView(stored.state), () => 'unreadable') : null;
+      const autorun = env.BUCKET ? await readAutorun(env).then(stored => stored && autorunView(stored.state), error => {
+        log({mode: 'status', outcome: 'state_unreadable', failureClass: personSearchFailureClass(error)});
+        return 'unreadable';
+      }) : null;
       return reply(200, {ok: true, mode, sideEffects: 'none', ...view, schemaDigest: schemaPin.digest, expect: expectOf(context), ...(autorun ? {autorun} : {})});
     }
     if (mode === 'apply' || mode === 'open_marker' || mode === 'start') {
@@ -486,7 +522,7 @@ export function personSearchIndexOperator({now = () => Date.now(), planPage = pl
     if (mode === 'dry_run') return dryRun(db, context, {after, limit, pages, planPage, migrations});
     if (mode === 'apply') return apply(db, context, args, {after, limit, pages, planPage});
     if (mode === 'parity') return parity(env, db, context, args, {limit, pages, now, migrations});
-    if (mode === 'start') return startAutorun(env, args, {now});
+    if (mode === 'start') return startAutorun(env, context, args, {now});
     return openMarker(env, db, context, args, {now, migrations});
   };
 }

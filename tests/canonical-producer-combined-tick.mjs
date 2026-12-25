@@ -15,6 +15,7 @@ import {migratedCopyOf,migrationNames} from './schema-template.mjs';
 import {makeBucket} from './ratings-harness.mjs';
 import * as Fence from '../src/canonical-producer-fence.js';
 import * as Chain from '../src/canonical-producer-chain.js';
+import {personSearchIndexOperator} from '../src/person-search-index-operator.js';
 import {workerBundle} from './worker-bundle.mjs';
 
 const AT='2026-12-06T10:00:00.000Z';
@@ -63,10 +64,10 @@ function worldOf(){
   LETTERBOXD_USERNAME:'tester',TMDB_API_READ_ACCESS_TOKEN:'fixture-token',EPG_XML_URL:'https://epg.test/x.xml'};
  return {file,env,meter,created,bucket};
 }
-const makeContext=()=>{const logs=[];const context=vm.createContext({__discoveryAuthority:globalThis.__discoveryAuthorityStandIn,Response,Request,Headers,URL,URLSearchParams,AbortSignal,Date,Intl,Map,Set,JSON,Math,TextEncoder,TextDecoder,Uint8Array,atob,btoa,encodeURIComponent,decodeURIComponent,structuredClone,crypto:webcrypto,setTimeout,clearTimeout,console:{log(l){logs.push(String(l));},error(){},warn(){}},ASSETS:{},fetch:async()=>new Response('not found',{status:404})});
+const makeContext=(clock=Date)=>{const logs=[];const context=vm.createContext({__discoveryAuthority:globalThis.__discoveryAuthorityStandIn,Response,Request,Headers,URL,URLSearchParams,AbortSignal,Date:clock,Intl,Map,Set,JSON,Math,TextEncoder,TextDecoder,Uint8Array,atob,btoa,encodeURIComponent,decodeURIComponent,structuredClone,crypto:webcrypto,setTimeout,clearTimeout,console:{log(l){logs.push(String(l));},error(){},warn(){}},ASSETS:{},fetch:async()=>new Response('not found',{status:404})});
  vm.runInContext(source.replace(/export \{[^}]+\};/g,'').replace('export default','globalThis.worker=').replace('export const DiscoveryContinuation','const DiscoveryContinuation'),context);return {context,logs};};
-async function fire(w,{when=Date.now()}={}){
- const {context,logs}=makeContext();
+async function fire(w,{when=Date.now(),clock}={}){
+ const {context,logs}=makeContext(clock);
  const promises=[];
  const before=process.memoryUsage().heapUsed,t0=performance.now();
  await context.worker.scheduled({cron:CRON,scheduledTime:when},w.env,{waitUntil:p=>promises.push(p)});
@@ -187,6 +188,45 @@ const seedDiscovery=async w=>{
  const entry=note('all three eligible: discovery recovery + producer recover+create + enrichment claim+create',w,run);
  entry.enrichmentShare={d1Statements:w.meter.statements-base.meter.statements,d1Batches:w.meter.batches-base.meter.batches,r2Operations:w.meter.r2-base.meter.r2,platformCalls:'one status read and one create'};
  assert.ok(entry.enrichmentShare.d1Statements<=6,'the Enrichment dispatch adds a handful of statements to the combined firing: '+JSON.stringify(entry.enrichmentShare));
+}
+// (g) AIR-980, ADR 0299: ALL participants eligible AND an active Person search portion in the same firing. 250 Persons are one whole portion (5 pages of 50): first the walk with its settle, then the dearest shape, a
+// settle that finds moved ranges, walks them and settles again. Physical D1 statements and R2 operations are counted; CPU time is NOT measured here (a local SQLite stand-in says nothing about it).
+{
+ // Outside the 15:30-17:30 UTC pause whatever the hour of the test run.
+ const hour=new Date().getUTCHours(),shift=hour>=14&&hour<18?5*3600000:0;
+ class Clock extends Date{constructor(...args){super(...(args.length?args:[Date.now()+shift]));}static now(){return Date.now()+shift;}}
+ const w=worldOf();
+ const ids=Array.from({length:250},(_,i)=>'person:tmdb_actor/'+(1000+i));
+ sqlite(w.file,ids.map((id,i)=>`INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('${id}','${id.slice(7)}',1,'${AT}');INSERT INTO person_record (record_id,person_id,source,created_at,updated_at) VALUES ('${id}','${id}','tmdb','${AT}','${AT}');INSERT INTO person_record_alias (record_id,person_id,kind,value,source,type,observed_at) VALUES ('${id}','${id}','name','Name ${i}','tmdb','credit','${AT}');`).join('')
+  +"UPDATE canonical_person_authority SET mode='canonical',generation=1 WHERE id=1;");
+ const operator=personSearchIndexOperator();
+ const call=async args=>{const out=await operator(w.env,args);assert.equal(out.status,200,JSON.stringify(out.body));return out.body;};
+ const pins=async()=>({confirmGo:true,requestId:'request-000001',...(await call({})).expect});
+ let after='';
+ do{const out=await call({mode:'apply',...await pins(),after,limit:50,pages:5});after=out.next;}while(after);
+ const measure=async(label,passId)=>{
+  const started=await call({mode:'start',...await pins(),...(passId?{passId}:{})});
+  await seedDiscovery(w);
+  w.meter.statements=0;w.meter.batches=0;w.meter.r2=0;
+  const run=await fire(w,{clock:Clock});
+  assert.deepEqual(run.settled.map(s=>s.status),['fulfilled','fulfilled','fulfilled','fulfilled']);
+  const entry=note(label,w,run);
+  const autorun=(await call({})).autorun;
+  assert.deepEqual([autorun.stopped,autorun.portions,autorun.progress.examined,autorun.progress.gate.ok],['complete',1,250,true],JSON.stringify(autorun));
+  assert.ok(entry.d1Statements+entry.r2Operations<1000,label+': under the 1000 D1 queries of one invocation');
+  return started.autorun.passId;
+ };
+ await stopDue(w);
+ const old=new Date(Date.now()-10*60000).toISOString();
+ sqlite(w.file,`INSERT INTO catalog_enrichment_control (id,state,generation,revision,updated_at,updated_by) VALUES (1,'inactive',0,1,'${old}','owner');UPDATE catalog_enrichment_control SET state='active',generation=1,revision=2;INSERT INTO projection_run (projection,summary_json) VALUES ('catalog_enrichment_run','{"phase":"running","instance":"ce-00000001","seq":1,"wakeAt":null,"successor":null,"at":"${old}"}')`);
+ let enriched=0;
+ w.env.CATALOG_ENRICHMENT_WORKFLOW={create:async()=>{enriched++;},get:async()=>({status:async()=>({status:'errored'})})};
+ const passId=await measure('discovery + producer recover+create + enrichment + person portion (5 pages, settle)');
+ assert.equal(enriched,1,'the Enrichment recovery ran beside the portion');
+ assert.equal(w.created.producer.length,1,'the Producer recovered beside the portion');
+ // four ranges moved: the next portion settles, walks them and settles again
+ sqlite(w.file,[0,60,120,180].map(i=>`INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES ('person','${ids[i]}',100,'${AT}') ON CONFLICT (kind,id) DO UPDATE SET revision=revision+1;`).join(''));
+ await measure('idle producer + discovery + person portion (settle, 4 moved ranges, settle)',passId);
 }
 // failure isolation in BOTH directions through the real firing
 {

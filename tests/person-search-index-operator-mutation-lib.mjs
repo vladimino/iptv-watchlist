@@ -37,6 +37,7 @@ const MUTANTS = [
   ['the cursor leaves the Worker as a plain id', "return id ? btoa(", "return id ? (x => id)("],
   ['a fingerprint ignores the person count', " (SELECT COUNT(*) FROM person WHERE id>=r.lo AND id<r.hi) AS persons,", " 0 AS persons,"],
   ['a fingerprint ignores member record revisions', " (SELECT COALESCE(SUM(v.revision),0) FROM person_record", " 0*(SELECT COALESCE(SUM(v.revision),0) FROM person_record"],
+  ['a difference read beside a writer is counted', "if (unsure) { range.p = null; range.c = null; }", ""],
   ['a range that lost a Person in the page is verified', "if (page.examined === print[0]) { range.p = print;", "if (true) { range.p = print;"],
   ['a grown range is not cut', "t: ids.length > limit ? ids[limit].id : t,", "t,"],
   ['moved ranges are not walked again', "range.p = null; range.c = null; moved += 1;", "moved += 0;"],

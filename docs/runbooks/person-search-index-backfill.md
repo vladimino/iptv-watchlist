@@ -202,15 +202,19 @@ The `expected*` pins of `apply` and `open_marker` stay the current global versio
 For a pass that would otherwise need thousands of approved calls. One owner GO covers one `start` and every read until the run stops.
 
 1. `status`, and read `expect`.
-2. `{"mode":"start","confirmGo":true,"requestId":"<id>","expectedAuthorityGeneration":<n>,"expectedSchemaVersion":<v>,"passId":"<id of the pass to continue>"}`. Without `passId` a new pass starts. Do not call `parity` for that pass while it runs: the loser of the two answers `pass_changed_concurrently` and its portion is lost.
+2. `{"mode":"start","confirmGo":true,"requestId":"<id>","expectedAuthorityGeneration":<n>,"expectedSchemaVersion":<v>,"passId":"<id of the pass to continue>"}`. Without `passId` `start` creates a new pass and its `passId` is in the answer and in `status`. `start` refuses a pass that ended on moved pins (`pass_pins_moved`) or holds differences (`pass_has_defects`). Do not call `parity` for that pass while it runs: the loser of the two answers `pass_changed_concurrently` and its portion is lost.
 3. Read `status`: `autorun` holds `running`, `stopped`, `passId`, `portions`, `overloads`, `movedPortions` and `progress` (`examined`, `ranges`, `pendingRanges`, `defects`, `gate`). Counts only.
 4. `{"mode":"stop"}` ends it (no D1 read, so it works during an overload). A portion already running finishes and saves its part of the pass.
 
 **How it runs.** The existing `1-59/2 * * * *` cron takes one `parity` portion (`limit` 50, `pages` 5) as its own promise with its own catch. A 15 minute lease in the state object stops portions from overlapping. No portion starts from 15:30 to 17:30 UTC (EPG run). It calls no other mode: nothing writes the index, and `apply` and `open_marker` stay owner calls. With no run, the tick costs one R2 read.
 
-**It stops for good** (`stopped`): `complete`; `gate_refused`; `defects` (any of `missing`, `stale`, `extra`, `unavailable`, `retiredWithoutRedirect`, `strays`); `pins_moved`; `unknown_error` or another refusal of `parity` by its name; `overloaded` (3 overloaded or transport-failed portions in a row, 30 minutes apart); `portion_never_finished` (3 invocations cut off in a row); `not_converging` (40 portions that found moved ranges, which bounds the whole-catalog settles); `owner`. A new `start` with the same `passId` continues the pass.
+**It stops for good** (`stopped`): `complete`; `gate_refused`; `defects` (any of `missing`, `stale`, `extra`, `unavailable`, `retiredWithoutRedirect`, `strays`); `pins_moved`; `unknown_error` or another refusal of `parity` by its name; `overloaded` (3 overloaded or transport-failed portions in a row, 30 minutes apart); `portion_never_finished` (3 invocations cut off in a row); `not_converging` (40 portions that found moved ranges, which bounds the whole-catalog settles); `owner`. 
 
-**Time.** A portion examines at most 250 Persons, so 180 000 take at least 720 portions: about 24 hours of firing, about 26 to 27 hours with the pause. Overloads and moved ranges add to it.
+**Resuming.** After `owner`, `overloaded`, `portion_never_finished`, `not_converging`, `unknown_error` or another refusal that leaves the pass clean, a new `start` with the same `passId` continues it (after the cause is gone). After `pins_moved`, `defects` or `gate_refused` it is refused: repair as in step 3 where there are differences, then start a new pass. A real difference repaired without a revision move (an `apply`) stays in the counts of the old pass, so it always needs a new pass.
+
+A difference is counted only when the range's fingerprint is the same after the read as before it; a range that moved meanwhile stays pending and is walked again.
+
+**Time.** A portion examines at most 250 Persons, so the remaining 180 000 or so (of about 243 000; the rest were walked by manual calls) take at least 720 portions: about 24 hours of firing, about 26 to 27 hours with the pause. Overloads and moved ranges add to it.
 
 **After `complete`,** `open_marker` still needs a pass completed at most 60 minutes ago: call `parity` with its `passId` once to refresh it.
 
