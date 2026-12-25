@@ -953,7 +953,8 @@ function eventPresentationStatus(event){
    if(event.report==='transition')return event.transition==='sql_warning'?'warning':event.transition==='enrichment_error'?'error':null;
    if(event.report==='final'||event.report==='progress'){
     if(!counts)return null;
-    if((int(counts.errors)&&counts.errors>0)||(int(counts.failedStatements)&&counts.failedStatements>0))return 'warning';
+    // A failed operation is retried by a later run, so it warns only when the period got nothing done.
+    if(enrichmentNothingDone(event))return 'warning';
     return ['units','filmSteps','errors','failedStatements'].every(key=>int(counts[key]))?'success':null;
    }
    if(event.report!=null)return null;
@@ -3979,6 +3980,12 @@ function personProgress(value){
 const ENRICHMENT_STOP_LINES={sql:n=>`${countRu(n,'операция записи не прошла','операции записи не прошли','операций записи не прошли')}`,errors:n=>countRu(n,'ошибка обогащения','ошибки обогащения','ошибок обогащения')};
 const unitsTitle=n=>`${pluralRu(n,'Обработана','Обработано','Обработано')} ${countRu(n,'единица','единицы','единиц')}`;
 function enrichmentProblemLines(counts){return [eventInt(counts.failedStatements)&&counts.failedStatements>0?ENRICHMENT_STOP_LINES.sql(counts.failedStatements):null,eventInt(counts.errors)&&counts.errors>0?ENRICHMENT_STOP_LINES.errors(counts.errors):null];}
+// Errors or failed SQL operations in a period that committed no Film unit and no Person record.
+function enrichmentNothingDone(event){
+ const counts=event.counts&&typeof event.counts==='object'?event.counts:{};
+ const failed=(eventInt(counts.errors)&&counts.errors>0)||(eventInt(counts.failedStatements)&&counts.failedStatements>0);
+ return !!failed&&counts.units===0&&!(event.person?.committed>0);
+}
 function enrichmentSourceNotes(event,num){
  const bySource=event.bySource&&typeof event.bySource==='object'&&!Array.isArray(event.bySource)?event.bySource:{};
  const sources=Object.keys(bySource).filter(key=>/^[a-z]+$/.test(key)&&bySource[key]&&typeof bySource[key]==='object').map(key=>{const e=bySource[key];return `${key}: запросов ${num(e.requests)}, транспорт ${num(e.transport)}, отказов ${num(e.failed)}, пропусков по паузе ${num(e.cooldownSkips)}`;});
@@ -4013,7 +4020,8 @@ function catalogEnrichmentEpisodeCard(event){
  if(event.report==='progress')notes.push('Счётчики — дельта завершённого часа UTC, а не накопленный итог эпизода.');
  if(event.report==='transition')notes.push('Это первое наблюдение проблемы в эпизоде, а не итог эпизода.');
  if(person)notes.push('Персоны: это подтверждённые записи за час, не число изменённых Персон — запись могла совпасть с прежним значением.');
- return {title,lines:[enrichmentScopeLine(event),...enrichmentProblemLines(counts)],rows,notes};
+ const problems=event.report==='transition'||enrichmentNothingDone(event);
+ return {title,lines:[enrichmentScopeLine(event),...(problems?enrichmentProblemLines(counts):[])],rows,notes};
 }
 // What the card covers, visible up front: a completed hour, the whole work, or the first observation of a problem.
 function enrichmentScopeLine(event){

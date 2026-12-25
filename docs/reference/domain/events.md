@@ -371,10 +371,12 @@ The same `catalog_enrichment` type also draws a payload that carries `report`. *
 | `report` `transition`, `transition` `sql_warning` | Warning. Title «Обогащение метаданных: неудачные SQL-операции». |
 | `report` `transition`, `transition` `enrichment_error` | Error. Title «Обогащение метаданных: ошибка обогащения». |
 | `report` `transition` with any other `transition` | No badge. |
-| `report` `progress`, `counts.errors` or `counts.failedStatements` a known positive integer | Warning. Title «Обогащение метаданных: прогресс за час с предупреждением». The card says the counters are the UTC-hour delta, not the episode total, and that the episode warning and error are separate events. |
+| `report` `progress`, `counts.errors` or `counts.failedStatements` a known positive integer, `counts.units` 0 and no committed Person record | Warning: the period got nothing done. The problem counts are shown on the card face. |
+| `report` `progress`, the same positive counter while work was committed | Success when all four counters are whole numbers, otherwise no badge. The counts stay in the details; a later run retries a failed operation. |
 | `report` `progress`, `units`, `filmSteps`, `errors` and `failedStatements` all whole numbers ≥ 0, and both error counters 0 | Success. Title «Обогащение метаданных: прогресс за час». |
 | `report` `progress` while any of those four is null, missing or not a whole number, and neither error counter is a known positive | No badge. Title «Обогащение метаданных: прогресс за час не подтверждён». Null is «неизвестно», never 0. |
-| `report` `final`, `counts.errors` or `counts.failedStatements` a known positive integer | Warning. The card says a warning and an error are separate events and that this final is a historical summary. It does not say that the separate event has already been published. |
+| `report` `final`, `counts.errors` or `counts.failedStatements` a known positive integer, `counts.units` 0 and no committed Person record | Warning: the period got nothing done. The problem counts are shown on the card face. |
+| `report` `final`, the same positive counter while work was committed | Success when all four counters are whole numbers, otherwise no badge. The counts stay in the details; a later run retries a failed operation. |
 | `report` `final`, `units`, `filmSteps`, `errors` and `failedStatements` all whole numbers ≥ 0, and both error counters 0 | Success. |
 | `report` `final` while any of those four is null, missing or not a whole number, and neither error counter is a known positive | No badge. Null is «неизвестно», never 0. |
 | `report` any other value | No badge. The legacy run rules are not applied. |
