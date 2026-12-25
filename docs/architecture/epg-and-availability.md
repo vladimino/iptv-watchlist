@@ -300,7 +300,7 @@ The programme document stays the sealed record of one publication and the source
 - The carry-over between the pin and the replay would apply through the same shared predicate as the Finds readers.
 - The answer names `(pinned run, generation, carry run, replay mark)`, a hint that makes the client read the list again; rows that move inside one of those appear at the next read. Nothing is persisted.
 
-## Notification Center reader of the window ([ADR 0291](../adr/0291-notification-center-reconciles-one-notification-per-film-episode.md), stage 1; behind `NOTIFICATIONS`, default off)
+## Notification Center reader of the window ([ADR 0291](../adr/0291-notification-center-reconciles-one-notification-per-film-episode.md), stage 1)
 
 A consumer of the published window by `film.id`, not a second producer or availability authority (`src/notification-reconciler.js`, AIR-1070). Its input is `readGuideWindow`: every accepted show from `now − 72 h` to the stored 7-day future, including the carried Discovery rows; an `unavailable` answer writes nothing. `ok` and `partial` are both accepted; the baseline and rebaseline also require the pinned run to be marked replayed.
 

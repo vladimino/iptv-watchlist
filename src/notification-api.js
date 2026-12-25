@@ -19,10 +19,10 @@ const PAGE_SQL='SELECT id,film_id,episode_at,created_at,read_at FROM notificatio
 const NEXT_PAGE_SQL='SELECT id,film_id,episode_at,created_at,read_at FROM notification WHERE (created_at,id)<(?,?) ORDER BY created_at DESC,id DESC LIMIT ?';
 // The unread view (AIR-1141) reads only the unread rows: the partial index notification_unread finds them and they are sorted in the statement, so the cost
 // follows the unread count, not the history. The keyset is the same as above, so a row read meanwhile moves no page boundary.
-const UNREAD_PAGE_SQL='SELECT id,film_id,episode_at,created_at,read_at FROM notification INDEXED BY notification_unread WHERE read_at IS NULL ORDER BY created_at DESC,id DESC LIMIT ?';
-const UNREAD_NEXT_PAGE_SQL='SELECT id,film_id,episode_at,created_at,read_at FROM notification INDEXED BY notification_unread WHERE read_at IS NULL AND (created_at,id)<(?,?) ORDER BY created_at DESC,id DESC LIMIT ?';
+export const UNREAD_PAGE_SQL='SELECT id,film_id,episode_at,created_at,read_at FROM notification INDEXED BY notification_unread WHERE read_at IS NULL ORDER BY created_at DESC,id DESC LIMIT ?';
+export const UNREAD_NEXT_PAGE_SQL='SELECT id,film_id,episode_at,created_at,read_at FROM notification INDEXED BY notification_unread WHERE read_at IS NULL AND (created_at,id)<(?,?) ORDER BY created_at DESC,id DESC LIMIT ?';
 // The partial index notification_unread serves the count and "mark all".
-const UNREAD_SQL='SELECT COUNT(*) AS n FROM notification WHERE read_at IS NULL';
+export const UNREAD_SQL='SELECT COUNT(*) AS n FROM notification WHERE read_at IS NULL';
 const LATEST_SQL='SELECT MAX(id) AS id FROM notification';
 const REASONS_SQL='SELECT notification_id,kind,added_at,details_json FROM notification_reason WHERE notification_id IN (SELECT value FROM json_each(?)) ORDER BY notification_id,added_at,kind,subject_id';
 const SURVIVOR_SQL='WITH RECURSIVE f(root,id,depth) AS (SELECT value,value,0 FROM json_each(?) UNION ALL SELECT f.root,r.to_film_id,f.depth+1 FROM f CROSS JOIN film_redirect r ON r.from_id=f.id WHERE f.depth<'+NOTIFICATION_REDIRECT_HOPS+') SELECT root,id FROM f ORDER BY depth';

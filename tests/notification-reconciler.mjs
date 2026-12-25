@@ -54,11 +54,11 @@ function world(){
   predict(tmdb,rating,confidence){exec(file,insert('prediction_pointer',{film_id:'tmdb_'+tmdb,predicted_rating:rating,r2_key:'k',content_sha256:'s',updated_at:T,display_json:JSON.stringify({predictedRating:rating,confidence})},'INSERT OR REPLACE'));},
   bell(film,when){exec(file,insert('film_anticipation',{film_id:film,subscribed_at:iso(at(when)),subscribed_on:when.slice(0,10)},'INSERT OR REPLACE'));},
   setting(kind,enabled,when=null){exec(file,insert('notification_setting',{kind,enabled,enabled_at:when&&iso(at(when))},'INSERT OR REPLACE'));},
-  async pass(now,{flag='on'}={}){
+  async pass(now){
    const lines=[];
-   const result=await reconcileNotifications({DB:d1Standin(file,{maxBinds:100,exprDepth:100,compoundSelect:5}),NOTIFICATIONS:flag},{now:at(now),log:line=>lines.push(JSON.parse(line))});
+   const result=await reconcileNotifications({DB:d1Standin(file,{maxBinds:100,exprDepth:100,compoundSelect:5})},{now:at(now),log:line=>lines.push(JSON.parse(line))});
    assert.notEqual(result.outcome,'failed',result.reason);
-   assert.equal(lines.length,flag==='on'?1:0);
+   assert.equal(lines.length,1);
    return result;
   },
   episodes:()=>w.sql('SELECT * FROM film_show_episode ORDER BY film_id'),
@@ -97,12 +97,9 @@ async function started(now,shows=[],setup=()=>{}){
  assert.deepEqual(combineEpisodes([{episodeAt:'b',silent:0,last:5,merged:['x']},{episodeAt:'a',silent:1,last:5,merged:[]},{episodeAt:'c',silent:0,last:1,merged:['y']}]),{episodeAt:'a',silent:1,last:5,merged:['b','c','x','y']});
 }
 
-// ---- inert with the flag off; unavailable reader writes nothing ----
+// ---- unavailable reader writes nothing ----
 {
  const w=world();
- let touched=0;const trap=new Proxy({},{get(){touched++;throw new Error('read');}});
- for(const flag of [undefined,'off','ON','true'])assert.deepEqual(await reconcileNotifications({DB:trap,NOTIFICATIONS:flag}),{outcome:'disabled'});
- assert.equal(touched,0);
  assert.equal((await w.pass('2027-01-01T10:00:00Z')).outcome,'window_unavailable','no pinned run');
  assert.equal(w.state(),undefined);
 }
@@ -355,7 +352,7 @@ async function started(now,shows=[],setup=()=>{}){
    return db.batch(statements);
   }}};
  };
- const run=(binding,now)=>reconcileNotifications({DB:binding.db,NOTIFICATIONS:'on'},{now:at(now),log:()=>{}});
+ const run=(binding,now)=>reconcileNotifications({DB:binding.db},{now:at(now),log:()=>{}});
  const numbered=(from,count)=>Array.from({length:count},(_,n)=>['film:'+(from+n),String(from+n)]);
  const add=(w,films)=>w.run(films.map(([id,tmdb])=>insert('film',{id,contract_version:1,updated_at:T})+insert('film_external_id',{film_id:id,scheme:'tmdb',value:tmdb,trusted:1,conflicting:0})).join(''));
  const listed=(films,start)=>films.map(([id,tmdb])=>[id,start,tmdb]);
@@ -392,17 +389,17 @@ async function started(now,shows=[],setup=()=>{}){
  assert.equal(w.state().last_success_at,'2027-01-02T10:00:00.000Z');
 }
 
-// ---- the built Worker: the hourly tick runs the step; with the flag off nothing is written ----
+// ---- the built Worker: the hourly tick runs the step; a leftover NOTIFICATIONS binding changes nothing ----
 {
  const {default:worker}=await import(pathToFileURL(workerBundle().index).href);
- for(const flag of ['off','on']){
+ for(const flag of [undefined,'off','on']){
   const w=world(),now=Date.now();
   w.film('film:a','10');
   w.publish(iso(now-H),[['film:a',iso(now+D)]]);
   const waiting=[];
   await worker.scheduled({cron:'0 * * * *',scheduledTime:now},{DB:d1Standin(w.file),NOTIFICATIONS:flag},{waitUntil:promise=>waiting.push(promise)});
   await Promise.allSettled(waiting);
-  assert.deepEqual([w.episodes().length,w.state()?1:0],flag==='on'?[1,1]:[0,0],flag);
+  assert.deepEqual([w.episodes().length,w.state()?1:0],[1,1],String(flag));
  }
 }
 

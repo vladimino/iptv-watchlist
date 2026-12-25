@@ -9,7 +9,7 @@
 //  - PROGRAMME: the whole window is read once, as one D1 batch. An `incomplete` set still filters (its Films are true members) and the answer says so; an unavailable one is 503, never a list (docs/reference/api/catalog.md).
 //  - POPULATION. Persons the index marks `unnamed` never appear. An id query, which reads no index, applies the same rule to the current names (`isNamed`, the rule of the index builder).
 //  - SUBSCRIBED (AIR-1136). `subscribed=1` keeps the Persons with a Person bell (ADR 0291), resolved to their survivors. It drives the statement from that small set, so the other filters probe only those Persons. With
-//    NOTIFICATIONS off or no subscription table the request is 503 `person_subscriptions_unavailable`.
+//    no subscription table the request is 503 `person_subscriptions_unavailable`.
 //  - WORK. A Watchlist or programme filter drives the statement from the credits of its Films. Every other list reads each candidate Person's own credits, at most one pass over the credit index.
 import {normalizeFilmSearchText} from './domain/film-search.js';
 import {NAMED_PERSONS_SQL,PersonSearchError,encodePersonSearchCursor,hydratePersonCards,openPersonSearchCursor,parsePersonSearchRequest,personQueryDigest,personSearchCompleteSet,personSearchContext,personSearchGate,personSearchIndexVerdict,personSearchReads,searchPersons} from './person-search-reader.js';
@@ -146,7 +146,7 @@ function factsOf(env,request,deps){
   if(filters.watchlist&&!authorities.watchlist.ok)throw unavailable(authorities.watchlist.reason);
   let subscribed=null;
   if(filters.subscribed){
-   if(env.NOTIFICATIONS!=='on'||!await personSubscriptionsPresent(env))throw unavailable('person_subscriptions_unavailable');
+   if(!await personSubscriptionsPresent(env))throw unavailable('person_subscriptions_unavailable');
    subscribed=[...(await readSubscribedPersons(database(env))).keys()];
   }
   if(!asksProgramme(filters))return {authorities,programme:null,programmeSets:null,subscribed};

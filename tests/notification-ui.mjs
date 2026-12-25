@@ -102,6 +102,30 @@ for(const [name,fetch] of [
  await feed.setUnreadOnly(false);
  assert.deepEqual([feed.state.queue.on,feed.state.items.length],[false,20]);
 }
+// ---- a mark made here hides the row only from answers requested before it: another device may return it to unread ----
+{
+ const rows=[item(2),item(1)];
+ let held=null,release=null;
+ const unread=()=>page(rows.filter(row=>!row.readAt).map(row=>({...row})),{latestId:2});
+ const {feed}=api((url,options)=>{
+  if(options.method==='POST'){const row=rows.find(found=>url.includes('/'+found.id+'/'));row.readAt='x';return {body:{id:row.id,readAt:row.readAt,unread:1}};}
+  // The answer is taken when it is asked for, and delivered when released.
+  const answer={body:url.includes('unread=1')?unread():page(rows.map(row=>({...row})))};
+  return held&&url.includes('unread=1')?new Promise(resolve=>{release=()=>resolve(answer);}):answer;
+ });
+ const ids=()=>plain(feed.state.queue.items.map(row=>row.id));
+ await feed.setUnreadOnly(true);
+ held=true;
+ const late=feed.load();
+ await feed.setRead(2,true);
+ held=false;release();await late;
+ assert.deepEqual(ids(),[1],'an answer requested before the mark does not bring the row back');
+ await feed.load();
+ assert.deepEqual(ids(),[1]);
+ rows[0].readAt=null;   // another device
+ await feed.load();
+ assert.deepEqual(ids(),[2,1],'a later answer is believed');
+}
 // ---- the two type settings, and no other ----
 {
  const {calls,feed}=api((url,options)=>({body:{contract:'notification-settings/1',settings:[{kind:'anticipated',enabled:true},{kind:'find',enabled:options.method!=='POST'}]}}));
@@ -176,7 +200,7 @@ async function mounted(href,answer,{history=false}={}){
 const settingsBody={contract:'notification-settings/1',settings:[{kind:'anticipated',enabled:true},{kind:'find',enabled:true}]};
 {
  const off=await mounted('https://iptv.test/',()=>({status:404,body:null}));
- assert.deepEqual([off.masthead.appended.length,off.masthead.classList.contains('has-notify')],[0,false],'flag off: no entry at all');
+ assert.deepEqual([off.masthead.appended.length,off.masthead.classList.contains('has-notify')],[0,false],'no feed route: no entry at all');
 
  let unread=2;
  const ui=await mounted('https://iptv.test/guide?channel=one',(url,options)=>{
@@ -223,19 +247,20 @@ const settingsBody={contract:'notification-settings/1',settings:[{kind:'anticipa
  assert.ok(!history.byId.get('notify-settings').innerHTML.includes('Любимые персоны'),'not listed by the server, not drawn');
  assert.equal(history.byId.get('notify-read-all').getAttribute('aria-disabled'),'false');
  const gone=await mounted('https://iptv.test/notifications',()=>({status:404,body:null}),{history:true});
- assert.ok(!gone.byId.get('notify-feed').innerHTML.includes('Загружаем'),'a flag turned off under an open page does not load for ever');
+ assert.ok(!gone.byId.get('notify-feed').innerHTML.includes('Загружаем'),'a feed route gone under an open page does not load for ever');
 }
-// ---- the page: the bell is not this entry, and the history document exists only with the flag on ----
+// ---- the page: the bell is not this entry, and the history document is served whatever the retired binding holds ----
 {
  const source=fs.readFileSync('public/notifications.js','utf8'),index=fs.readFileSync('public/index.html','utf8');
  assert.ok(!source.includes('person-subscriptions'),'the feed shows Person reasons; the bell is person-bell.js');
  assert.ok(!index.includes('class="notify'),'no static control: it is drawn only after the feed answers');
  const {default:worker}=await import(pathToFileURL(workerBundle().index).href);
  const open=async(route,flag)=>worker.fetch(new Request('https://iptv.test'+route),flag===undefined?{}:{NOTIFICATIONS:flag},{waitUntil(){}});
- for(const flag of [undefined,'off','ON'])assert.equal((await open('/notifications',flag)).status,404,String(flag));
- const on=await open('/notifications','on');
- assert.deepEqual([on.status,on.headers.get('Content-Type')],[200,'text/html; charset=utf-8']);
- assert.match(await on.text(),/notifications\.js"><\/script>/);
- for(const asset of ['/notifications.js','/notifications.css'])assert.equal((await open(asset,'on')).status,200,asset);
+ for(const flag of [undefined,'off','ON','on']){
+  const served=await open('/notifications',flag);
+  assert.deepEqual([served.status,served.headers.get('Content-Type')],[200,'text/html; charset=utf-8'],String(flag));
+  assert.match(await served.text(),/notifications\.js"><\/script>/);
+ }
+ for(const asset of ['/notifications.js','/notifications.css'])assert.equal((await open(asset)).status,200,asset);
 }
 console.log('notification ui: ok');

@@ -37,7 +37,7 @@ function world({table=true}={}){
   file,statements,
   sql:text=>{const r=sqliteSync(['-json',file],{input:text+';',encoding:'utf8',maxBuffer:1<<28});if(r.status!==0)throw new Error(r.stderr);return r.stdout.trim()?JSON.parse(r.stdout):[];},
   run:text=>exec(file,text),
-  env:(extra={})=>({DB:d1Standin(file,{maxBinds:100,exprDepth:100,compoundSelect:5,onQuery:text=>{statements.push(text);}}),NOTIFICATIONS:'on',...extra}),
+  env:(extra={})=>({DB:d1Standin(file,{maxBinds:100,exprDepth:100,compoundSelect:5,onQuery:text=>{statements.push(text);}}),...extra}),
   film(id,tmdb){
    exec(file,insert('film',{id,contract_version:1,updated_at:T,original_title:id})+insert('canonical_revision',{kind:'film',id,revision:1,updated_at:T})+insert('film_external_id',{film_id:id,scheme:'tmdb',value:tmdb,trusted:1,conflicting:0}));
   },
@@ -258,9 +258,9 @@ async function started(options){
  w.film('film:a','10');w.person(ANNA,'Anna');w.credit(ANNA,'film:a');
  w.publish(iso(now-2*H),[['film:a',iso(now+D)]]);
  await w.pass(iso(now-H));
- const env=(flag='on')=>({BUCKET:new Proxy({},{get(){throw new Error('R2 touched');}}),DB:w.env().DB,NOTIFICATIONS:flag});
+ const env=flag=>({BUCKET:new Proxy({},{get(){throw new Error('R2 touched');}}),DB:w.env().DB,NOTIFICATIONS:flag});
  const tasks=[];
- const call=async(route,{method='GET',body,origin=SITE,type='application/json',flag='on',environment}={})=>{
+ const call=async(route,{method='GET',body,origin=SITE,type='application/json',flag,environment}={})=>{
   const headers=method==='POST'?{...(origin?{Origin:origin}:{}),...(type?{'Content-Type':type}:{})}:{};
   const response=await worker.fetch(new Request(SITE+route,{method,headers,...(method==='POST'?{body:typeof body==='string'?body:JSON.stringify(body)}:{})}),environment??env(flag),{waitUntil(task){tasks.push(task);}});
   const text=await response.text();
@@ -268,10 +268,8 @@ async function started(options){
  };
  const R='/api/person-subscriptions',hash=()=>crypto.createHash('sha256').update(fs.readFileSync(w.file)).digest('hex');
  let before=hash();
- for(const flag of ['off','ON']){
-  assert.equal((await call(R,{flag})).status,404);
-  assert.equal((await call(R,{flag,method:'POST',body:{personId:ANNA,subscribed:true}})).status,404);
- }
+ // The retired NOTIFICATIONS binding (AIR-1142) changes nothing.
+ for(const flag of ['off','ON','on'])assert.deepEqual((await call(R,{flag})).body,{contract:'person-subscriptions/1',subscriptions:[]},flag);
  assert.deepEqual((await call(R)).body,{contract:'person-subscriptions/1',subscriptions:[]});
  assert.equal((await call(R,{method:'DELETE'})).status,405);
  assert.equal((await call(R,{method:'POST',body:{personId:ANNA,subscribed:true},origin:'https://evil.test'})).status,403);
@@ -295,7 +293,7 @@ async function started(options){
  assert.deepEqual((await call('/api/notification-settings')).body.settings.map(row=>row.kind),['anticipated','find','person']);
  assert.deepEqual((await call('/api/notification-settings',{method:'POST',body:{kind:'person',enabled:false}})).body.settings[2],{kind:'person',enabled:false});
  assert.equal((await call(R,{method:'POST',body:{personId:ANNA,subscribed:false}})).body.subscribed,false);
- assert.equal(tasks.length,0,'off runs no step');
+ assert.equal(tasks.length,0,'unsubscribing runs no step');
 
  // The POST run fails (the window cannot be read): the answer stands and the tick completes the work.
  w.run('DELETE FROM notification_reason;DELETE FROM notification;DELETE FROM notification_setting;');

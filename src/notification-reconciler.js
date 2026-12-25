@@ -2,7 +2,7 @@
 // `anticipated`, `find` and (stage 2, AIR-1135) `person` to one notification per (Film, episode). No rare guest, no API, no UI.
 // `person` exists only while the table `person_subscription` (migration 0105) does; `reconcilePersonNotifications` is the same step for one Person, run after a subscribe.
 //
-// Inert unless the Worker variable NOTIFICATIONS is exactly `on`: with any other value nothing is read and nothing is written. Input is `readGuideWindow`; an `unavailable` answer writes nothing.
+// Input is `readGuideWindow`; an `unavailable` answer writes nothing.
 // Everything it reads is an owning domain (published EPG, film_redirect, film_external_id, anticipation, Person subscriptions and credits, Personal, Watchlist, Predictions); it writes only its own tables of migration 0099.
 // No foreign key to `film`: merges are resolved through `film_redirect` here (episode rows of one survivor are combined, notifications are looked up across the retired ids).
 import {database,many,one,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL} from './film-person-authority.js';
@@ -369,11 +369,9 @@ async function typed(event,log,run){
  return result;
 }
 export async function reconcileNotifications(env,{now=Date.now(),predictions={},read=readGuideWindow,log=line=>console.log(line)}={}){
- if(env?.NOTIFICATIONS!=='on')return {outcome:'disabled'};
  return typed('notification_pass',log,()=>pass(env,{nowMs:now,predictions,read}));
 }
 // ADR 0291 section 4: the same step for one surviving Person, run best effort after a subscribe; the hourly pass is its retry. It never writes `notification_pass`.
 export async function reconcilePersonNotifications(env,personId,{now=Date.now(),read=readGuideWindow,log=line=>console.log(line)}={}){
- if(env?.NOTIFICATIONS!=='on')return {outcome:'disabled'};
  return typed('notification_person_step',log,()=>pass(env,{nowMs:now,predictions:{},read,only:personId}));
 }
