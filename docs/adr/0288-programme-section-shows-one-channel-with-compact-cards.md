@@ -8,6 +8,7 @@
 **Amendment 2:** Accepted 2026-12-24 (AIR-1044); [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2119#issuecomment-8029991198); see [Amendment 2](#amendment-2-2026-12-24-the-selected-channel-stays-visible)  
 **Amendment 3:** Accepted 2026-12-24 (AIR-1044); [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2126#issuecomment-8032089513); see [Amendment 3](#amendment-3-2026-12-24-what-can-be-watched-is-bright-no-bell-on-a-card)  
 **Amendment 4:** Accepted 2026-12-24 (AIR-1106); [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2200#issuecomment-8046865379); see [Amendment 4](#amendment-4-2026-12-24-the-shared-filter-controls)  
+**Amendment 5:** Accepted 2026-12-25 (AIR-1145); [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2257#issuecomment-8063261088); see [Amendment 5](#amendment-5-2026-12-25-the-initial-window-is-not-part-of-this-record)  
 **Related work:** [AIR-1044](https://trello.com/c/UWepTRcF)
 **Supersedes:** None. It amends decisions 1, 4, 5 and 7 of [ADR 0284](0284-programme-section-choose-films-by-tv-channel.md).
 **Superseded by:** None
@@ -26,7 +27,7 @@ The owner saw the delivered «Программа» section of ADR 0284 and accep
 6. **Filters work over the whole feed of the channel**, including paging, anchoring and restore on Back and reload. Sidebar channel and category counters count only the shows that match. An empty result says «На этом канале нет показов под выбранные фильтры.»
 7. **Phone** (at most 760 px): a button «<channel> · фильтры» opens the sidebar.
 
-8. **Live state.** While the guide is on screen and its tab visible, the index is read again at least every 10 minutes, by the same path as the return to a hidden tab: channel, filters, scroll position and opened cards stay, a running read is not doubled. The progress bar, the show on air and the «Архив с …» line move by the clock without a request. When the index is replaced, a view smaller than a page is filled with later shows only, never with earlier ones above the reader (amends the «at least one page» of ADR 0284 decision 4). This replaces «no polling» of ADR 0284 for this screen only.
+8. **Live state.** While the guide is on screen and its tab visible, the index is read again at least every 10 minutes, by the same path as the return to a hidden tab: channel, filters, scroll position and opened cards stay, a running read is not doubled. The progress bar, the show on air and the «Архив с …» line move by the clock without a request. This replaces «no polling» of ADR 0284 for this screen only.
 
 ### Data of the filters
 
@@ -34,7 +35,7 @@ Each `films` entry of `GET /api/guide/index` is `[filmId, runtimeMinutes|null, w
 
 ### Consequences for the screen of ADR 0284
 
-As in the accepted mockup, the feed has no «Сейчас» line and the page opens on top, with the header visible: the first view is the latest started show (the one on air) with one show before it, and up to 8 after it, instead of 16 before now and a scroll to «Сейчас» (decisions 4 and 7 of ADR 0284). Earlier shows come by «Более ранние», 24 at a time as before. Back and a reload still return to the saved position. The horizon note of ADR 0284 decision 4 stays at the end of the feed and in an empty feed, and is no longer repeated at the start of the future part.
+The initial window and scroll position are interface behaviour, described in [UI and read models](../architecture/ui-and-read-models.md) ([Amendment 5](#amendment-5-2026-12-25-the-initial-window-is-not-part-of-this-record)). Back and a reload still return to the saved position. The horizon note of ADR 0284 decision 4 stays at the end of the feed and in an empty feed, and is no longer repeated at the start of the future part.
 
 ## Kept from ADR 0285 Amendment 1
 
@@ -73,3 +74,9 @@ The owner accepted one mockup for the filter sidebars of the main page, «Фил
 - The filter «В Watchlist: Все / Да / Нет» is named «Watchlist» with the values «Все / В списке / Не в списке». The `watchlist` fact, what each value matches and the stored choice are unchanged.
 - «Особо жду» is an on/off switch instead of «Все / Да». Its meaning and `anticipated=1` are unchanged.
 - The sidebar has «Сбросить», with the number of selected filters. It clears the three filters and keeps the selected channel. The phone button says that number too.
+
+## Amendment 5 (2026-12-25): the initial window is not part of this record
+
+**Status:** Accepted 2026-12-25. [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2257#issuecomment-8063261088). Card: [AIR-1145](https://trello.com/c/cOSYMpvQ).
+
+The statements about the number of shows in the first view, its scroll position and how a short view is refilled are removed. They are interface behaviour, described in [UI and read models](../architecture/ui-and-read-models.md).

@@ -707,19 +707,20 @@ async function admit(env, {slotKey, series, epoch}) {
   if (!slot || slot.series !== series) return {ok: false, reason: 'not_owner'};
   return {ok: true, mode, slot};
 }
-async function claimSlot(env, slot, mode, now) {
-  const key = slot.key, writeId = uuid();
+async function claimSlot(env, slot, mode, now, {writeId = uuid(), trace = null} = {}) {
+  const key = slot.key;
   const pubMode = typeof admittedPubMode === 'function' ? await admittedPubMode(env) : null;
   const claimSql = pubMode === 2
     ? "INSERT INTO letterboxd_slot (slot_key, due_at, series, instance_id, epoch, status, phase, budget_consecutive, budget_total, updated_at, revision, write_id, pub_mode) VALUES (?, ?, 0, ?, ?, 'claimed', 'starting', 0, 0, ?, 1, ?, 2) ON CONFLICT (slot_key) DO NOTHING"
     : "INSERT INTO letterboxd_slot (slot_key, due_at, series, instance_id, epoch, status, phase, budget_consecutive, budget_total, updated_at, revision, write_id) VALUES (?, ?, 0, ?, ?, 'claimed', 'starting', 0, 0, ?, 1, ?) ON CONFLICT (slot_key) DO NOTHING";
   await batch(env, [fenceGuard(env, mode.epoch), dbOf(env).prepare(claimSql)
     .bind(key, iso(slot.dueAt), slotInstanceId(key, 0), mode.epoch, iso(now), writeId)]);
+  if (trace) trace.stage = 'claim_read';
   const after = await readSlot(env, key);
   return {claimed: after?.writeId === writeId, slot: after};
 }
-async function updateSlot(env, slot, epoch, fields) {
-  const writeId = uuid(), db = dbOf(env), names = Object.keys(fields);
+async function updateSlot(env, slot, epoch, fields, writeId = uuid()) {
+  const db = dbOf(env), names = Object.keys(fields);
   const set = names.map(name => name + ' = ?').join(', ');
   await batch(env, [fenceGuard(env, epoch), db.prepare('UPDATE letterboxd_slot SET ' + set + ', revision = revision + 1, write_id = ? WHERE slot_key = ? AND revision = ? AND closed_at IS NULL').bind(...names.map(n => fields[n]), writeId, slot.key, slot.revision)]);
   const after = await readSlot(env, slot.key);
@@ -727,41 +728,94 @@ async function updateSlot(env, slot, epoch, fields) {
 }
 const createError = error => /already exists|already_exists|duplicate/i.test(String(error?.name || '') + ' ' + String(error?.message || '')) ? 'exists' : 'uncertain';
 
-// The hourly-at-:30 entry. At most a few reads and one create. Inert unless the mode is `cloudflare`. Duplicate firings are safe: the slot row
-// is claimed by primary key before the create, and a second create attaches to the same deterministic instance id.
-export async function ensure(env, {now = Date.now(), random = Math.random, ports = null} = {}) {
+// AIR-1146: a tick that met a short storage or platform fault is tried again inside the SAME invocation after these pauses, never past the slot's window. A cron invocation may run for
+// 15 minutes of wall time (Cloudflare Workers limits), so both pauses fit. Every deliberate outcome is final.
+export const TICK_RETRY_PAUSES_MS = [30000, 90000];
+// `d1_unavailable` is what almost any D1 error is classified as; `step_failed` is an unclassified throw.
+const TICK_TRANSIENT = ['mode_unreadable', 'd1_unavailable', 'step_failed', 'status_unknown', 'create_uncertain'];
+const sleepFor = ms => new Promise(resolve => setTimeout(resolve, ms));
+const boundedName = value => /^[A-Za-z0-9_]{1,40}$/.test(String(value || '')) ? String(value) : null;
+// One Workers Logs line per cron tick: codes, counts and the slot key only; no id of a film or person, no error message, nothing stored.
+export function tickLog(fields) {
+  try { console.log(JSON.stringify({event: 'letterboxd_sync_tick', ...fields})); } catch { /* logging never changes the outcome */ }
+}
+// The hourly-at-:30 entry. At most a few reads and one create per attempt. Inert unless the mode is `cloudflare`. Duplicate firings are safe: the slot row
+// is claimed by primary key before the create, and a second create attaches to the same deterministic instance id. It never throws.
+export async function ensure(env, {now = Date.now(), random = Math.random, ports = null, sleep = sleepFor, clock = () => Date.now(), log = tickLog} = {}) {
+  // `writeId` marks the slot writes of this invocation, so a retry recognises a claim that committed although its read back failed.
+  const tick = {writeId: uuid(), stage: 'mode_read', delivery: null, missed: 0, missedRead: false, missedFailed: false};
+  const window = latestDueSlot(now), began = clock(), faults = [];
+  let paused = 0, attempts = 0, result;
+  const elapsed = () => Math.max(paused, clock() - began);
+  const fits = ms => now + elapsed() + ms < window.windowEndsAt - LIMITS.deadlineMarginMs;
+  for (;;) {
+    attempts++;
+    try { result = await ensureOnce(env, {now: attempts === 1 ? now : now + elapsed(), random, ports, tick}); }
+    catch (error) { result = {started: false, reason: classifyThrown(error), errorClass: boundedName(error?.name) || 'Error'}; }
+    if (result.started || !TICK_TRANSIENT.includes(result.reason)) break;
+    faults.push(tick.stage + ':' + result.reason);
+    const ms = TICK_RETRY_PAUSES_MS[attempts - 1];
+    if (ms === undefined || !fits(ms)) break;
+    const before = elapsed();
+    await sleep(ms);
+    paused = before + ms;
+    if (!fits(0)) break;
+  }
+  const {errorClass, ...outcome} = result;
+  log({started: outcome.started, reason: outcome.reason || (outcome.attached ? 'attached' : 'started'), stage: tick.stage, slot: outcome.slot || window.key, series: outcome.series ?? null,
+    attempts, faults, ...(errorClass ? {errorClass} : {}), missed: tick.missed, ...(tick.missedFailed ? {missedFailed: true} : {}),
+    delivered: tick.delivery?.delivered ?? null, undelivered: tick.delivery?.failed ?? null, ...(tick.delivery?.error ? {deliveryFailed: true} : {}), mirror: boundedName(tick.delivery?.mirror?.outcome)});
+  return outcome;
+}
+async function ensureOnce(env, {now, random, ports, tick}) {
+  tick.stage = 'mode_read';
   let mode;
   try { mode = await readMode(env); } catch { return {started: false, reason: 'mode_unreadable'}; }
+  tick.stage = 'mode';
   if (mode.malformed) return {started: false, reason: 'evidence_unreadable'};
   if (mode.mode === 'switching') return {started: false, reason: 'switch_in_progress'};
   if (mode.mode !== 'cloudflare') return {started: false, reason: 'external'};
   if (mode.quarantine) return {started: false, reason: 'quarantined', scope: 'domain'};
   if (typeof env?.LETTERBOXD_WORKFLOW?.create !== 'function') return {started: false, reason: 'workflow_unavailable'};
-  // Delivery and repair first, so a backlog never depends on a new slot being claimable.
-  let delivery = await deliverEvents(env, {now}).catch(() => ({delivered: 0, failed: 0, pending: 0}));
-  // AIR-571 M1: the independent reconcile of the root watchlist mirror, BEFORE any early return on a finished or running slot. Bounded (one target, one pass), never throws, never gates a scan, the causal effects,
-  // the Events or a new slot: its outcome is only reported.
-  if (typeof ports?.mirror?.reconcile === 'function') delivery = {...delivery, mirror: await ports.mirror.reconcile(env, {epoch: mode.epoch, now}).catch(() => ({outcome: 'unreadable', reason: 'exception'}))};
+  // Delivery and repair first, so a backlog never depends on a new slot being claimable. Once per invocation: a retry repeats neither.
+  if (!tick.delivery) {
+    tick.delivery = await deliverEvents(env, {now}).catch(() => ({delivered: 0, failed: 0, pending: 0, error: true}));
+    // AIR-571 M1: the independent reconcile of the root watchlist mirror, BEFORE any early return on a finished or running slot. Bounded (one target, one pass), never throws, never gates a scan, the causal effects,
+    // the Events or a new slot: its outcome is only reported.
+    if (typeof ports?.mirror?.reconcile === 'function') tick.delivery = {...tick.delivery, mirror: await ports.mirror.reconcile(env, {epoch: mode.epoch, now}).catch(() => ({outcome: 'unreadable', reason: 'exception'}))};
+  }
+  const {error: deliveryError, ...delivery} = tick.delivery;
   const current = latestDueSlot(now);
   // AIR-571 E: the canary hold. Only the named slot may be claimed; every other slot is neither started nor recorded as missed, until the owner's `open_schedule`.
   const hold = canaryOf(mode.drain);
   if (hold && current.key !== hold) return {started: false, reason: 'canary_hold', canary: hold, slot: current.key, delivery, missed: 0};
   // Under the hold the slots before the canary were never meant to run: they are not recorded as missed (no skipped Events); after `open_schedule` the missed floor is that command's time.
-  const missed = hold ? 0 : await recordMissed(env, mode, current, now).catch(() => 0);
-  let existing = await readSlot(env, current.key);
+  if (!hold && !tick.missedRead) {
+    try { tick.missed += await recordMissed(env, mode, current, now); tick.missedRead = true; tick.missedFailed = false; }
+    catch { tick.missedFailed = true; }
+  }
+  const missed = tick.missed;
+  tick.stage = 'slot_read';
+  const existing = await readSlot(env, current.key);
   if (existing) {
     if (existing.closedAt) return {started: false, reason: 'complete', slot: current.key, delivery, missed};
     if (existing.epoch !== mode.epoch) return {started: false, reason: 'epoch_mismatch', slot: current.key, delivery, missed};
+    // AIR-1146: this invocation's own claim (or successor series) whose create did not happen or is unproven. The same deterministic id is created again: no failure is charged.
+    if (existing.writeId === tick.writeId && existing.status === 'claimed') { tick.stage = 'create'; return createInstance(env, mode, existing, existing.series, delivery, missed); }
+    tick.stage = 'instance_status';
     const status = await instanceStatus(env.LETTERBOXD_WORKFLOW, existing.instanceId);
     if (ALIVE.includes(status)) return {started: false, reason: 'in_progress', instanceId: existing.instanceId, delivery, missed};
     if (status === 'unknown') return {started: false, reason: 'status_unknown', instanceId: existing.instanceId, delivery, missed};
     // The instance ended with the slot unclosed. A fresh create of the same instance id is a retry only while the slot window and the budget allow it.
     if (status === 'complete' && existing.phase === 'done') return {started: false, reason: 'complete', slot: current.key, delivery, missed};
-    return recoverUnclosed(env, mode, existing, current, status, now, random, delivery, missed);
+    tick.stage = 'recover';
+    return recoverUnclosed(env, mode, existing, current, status, now, random, delivery, missed, tick);
   }
-  const claim = await claimSlot(env, current, mode, now).catch(error => ({error}));
+  tick.stage = 'claim';
+  const claim = await claimSlot(env, current, mode, now, {writeId: tick.writeId, trace: tick}).catch(error => ({error}));
   if (claim.error) return {started: false, reason: classifyThrown(claim.error), delivery, missed};
   if (!claim.claimed) return {started: false, reason: 'write_conflict', delivery, missed};
+  tick.stage = 'create';
   return createInstance(env, mode, claim.slot, 0, delivery, missed);
 }
 async function createInstance(env, mode, slot, series, delivery, missed) {
@@ -776,7 +830,7 @@ async function createInstance(env, mode, slot, series, delivery, missed) {
     return {started: false, reason: 'create_uncertain', instanceId: id, delivery, missed};
   }
 }
-async function recoverUnclosed(env, mode, slot, current, status, now, random, delivery, missed) {
+async function recoverUnclosed(env, mode, slot, current, status, now, random, delivery, missed, tick) {
   const code = status === 'errored' ? 'instance_errored' : status === 'absent' ? 'create_uncertain' : 'instance_terminated';
   const applied = applyFailure(slot.budget, {code}, {now, random});
   const windowLeft = current.windowEndsAt - now - LIMITS.deadlineMarginMs;
@@ -789,8 +843,10 @@ async function recoverUnclosed(env, mode, slot, current, status, now, random, de
   const cooling = Date.parse(slot.cooldownUntil || '');
   if (Number.isFinite(cooling) && cooling > now) return {started: false, reason: 'cooldown', until: slot.cooldownUntil, delivery, missed};
   const series = slot.series + 1;
-  const next = await updateSlot(env, slot, mode.epoch, {series, instance_id: slotInstanceId(slot.key, series), status: 'claimed', budget_consecutive: applied.budget.consecutive, budget_total: applied.budget.total, cooldown_until: applied.cooldownUntil, failure_code: code, updated_at: iso(now)}).catch(() => null);
+  const next = await updateSlot(env, slot, mode.epoch, {series, instance_id: slotInstanceId(slot.key, series), status: 'claimed', budget_consecutive: applied.budget.consecutive, budget_total: applied.budget.total, cooldown_until: applied.cooldownUntil, failure_code: code, updated_at: iso(now)}, tick.writeId).catch(error => ({error}));
+  if (next?.error) return {started: false, reason: classifyThrown(next.error), delivery, missed};
   if (!next) return {started: false, reason: 'write_conflict', delivery, missed};
+  tick.stage = 'create';
   return createInstance(env, mode, next, series, delivery, missed);
 }
 // A slot that no tick ever claimed: `ensure` records it once as skipped_missed (and its two Events) with NO Workflow instance. Only slots whose window has

@@ -10,13 +10,12 @@ html.guide-screen .status-footer{margin-top:28px}
 .guide-filter{display:flex;flex-direction:column;margin-bottom:6px}
 .guide-filter-note{text-align:right;font-size:11px;color:var(--muted)}
 .guide-channels{display:flex;flex-direction:column}
-/* AIR-1137: the channel tree without plates: categories divided by lines, channels indented, «Избранное» a block that does not collapse.
+/* AIR-1137: the channel tree without plates: categories divided by lines, channels indented, «Избранное» a list on top that does not collapse.
    Only the selected channel has a bright background; the category that holds it has a lime name. */
 .guide-all,.guide-sec{color:var(--muted);font:700 11px/1.45 Inter,-apple-system,sans-serif;letter-spacing:.9px;text-transform:uppercase;padding:0 14px}
 .guide-all{display:flex;justify-content:space-between;gap:8px}
 .guide-sec{margin:20px 0 8px}
-.guide-fav{display:flex;flex-direction:column;gap:2px;background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:6px}
-.guide-group{border-bottom:1px solid var(--line);padding:4px 0}
+.guide-group,.guide-fav{border-bottom:1px solid var(--line);padding:4px 0}
 .guide-cat,.guide-ch{display:flex;align-items:center;gap:10px;width:100%;text-align:left;border:0;border-radius:8px;background:transparent;color:var(--text);font:inherit;font-size:14px;cursor:pointer}
 .guide-cat{min-height:42px;padding:8px 14px;font-weight:600}
 .guide-ch{min-height:38px;padding:7px 14px}
@@ -26,7 +25,7 @@ html.guide-screen .status-footer{margin-top:28px}
 .guide-cat[aria-expanded=true] .guide-chevron{transform:rotate(90deg)}
 .guide-cat span:nth-child(2),.guide-ch span:first-child{flex:1;min-width:0;overflow-wrap:anywhere}
 .guide-cat.is-selected span:nth-child(2){color:var(--lime)}
-.guide-group-channels{display:flex;flex-direction:column;gap:2px;padding:2px 0 8px 20px}
+.guide-group-channels,.guide-fav{display:flex;flex-direction:column;gap:2px;padding:2px 0 8px 20px}
 .guide-ch[aria-pressed=true]{background:var(--f-on);color:var(--lime);font-weight:600}
 .guide-count{margin-left:auto;font-size:12px;font-weight:400;color:var(--muted);font-variant-numeric:tabular-nums}
 .guide-main{flex:1;min-width:0;max-width:860px;display:flex;flex-direction:column;gap:8px;padding-top:12px}

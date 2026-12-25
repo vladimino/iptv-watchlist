@@ -621,6 +621,8 @@ The producer is woken by the change that causes its work, not by a timer: trigge
 
 **Person lane (AIR-756, inert while the `person` scope row is off).** Person Enrichment units run inside this same drain, lease, control generation and Workflow: no second scheduler. See [Catalog Enrichment, Scheduling](../reference/domain/catalog-enrichment.md) for the pick, the Film/Person fairness, the recheck re-arm and the AI gate. This adds no diagram: no runtime topology changes, and nothing runs with the scope off.
 
+**Person name check (AIR-1117, off by default).** With [`PERSON_NAME_CHECK`](../reference/feature-flags.md) `on`, the owner of Person work adds one bounded pass, at most one Workers AI request, per drain run or per executor slice. It has no scheduler of its own and does not by itself wake a parked drain: its backlog moves while Person or Film work runs. [Contract](../reference/domain/person-name-review.md#platform-name-check).
+
 ## Monitor tick (AIR-349)
 
 The hourly cron also calls `Monitor.run`, which does nothing unless `MONITOR` is `on` (`off` is a permanent emergency gate that also stops the dead-man heartbeat). It reads status records the domains keep, never calls `ensure`, `reconcile` or a resolver, and writes only its own D1 control tables. Recovery stays with the domain executors ([ADR 0089](../adr/0089-shared-orchestration-reliability-contract.md)). See [ADR 0095](../adr/0095-cloudflare-native-production-monitor.md).
