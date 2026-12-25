@@ -64,12 +64,13 @@ const GuideModel = (() => {
     return end > now ? next - 1 : next;
   }
   // A page of archive before the show on air, then exactly one following show.
+  const edge = (list, now) => Math.min(list.length, firstFuture(list, now) + 1);
   function initialView(list, now) {
-    return viewOf(list, Math.max(0, focusAt(list, now) - PAGE), Math.min(list.length, firstFuture(list, now) + 1));
+    return viewOf(list, Math.max(0, focusAt(list, now) - PAGE), edge(list, now));
   }
   // The view follows the clock: it always ends at or after the next show.
   function reach(list, view, now) {
-    const {from, to} = range(list, view), end = Math.min(list.length, firstFuture(list, now) + 1);
+    const {from, to} = range(list, view), end = edge(list, now);
     return from < to && end > to && end - from <= VIEW_MAX ? viewOf(list, from, end) : view;
   }
   function extendLater(list, view) {
@@ -80,17 +81,18 @@ const GuideModel = (() => {
     const {from, to} = range(list, view), start = Math.max(0, from - PAGE);
     return viewOf(list, start, Math.min(to, start + VIEW_MAX));
   }
-  // The index or a filter replaced the list: keep as many shows before the anchor as the old view had and end where it ended, so a repeated read
-  // neither grows the feed above the anchor nor adds later shows. A missing anchor gives its place to the next show in order.
+  // The index or a filter replaced the list: keep as many shows before the anchor as the old view had. The new view ends at the new next show,
+  // unless the reader had gone past the next one with «Более поздние»: then it ends where it ended. A missing anchor gives its place to the next show in order.
   function reanchor(oldList, view, anchor, newList, now) {
     const old = range(oldList, view);
     if (!newList.length) return {view: null, anchor: null};
     if (!anchor || old.to <= old.from) return {view: initialView(newList, now), anchor: null};
+    const later = old.to > edge(oldList, now), end = edge(newList, now);
     const at = Math.min(Math.max(lowerBound(oldList, anchor), old.from), old.to - 1);
-    const next = Math.min(lowerBound(newList, anchor), newList.length - 1);
+    const next = Math.min(lowerBound(newList, anchor), later ? newList.length - 1 : end - 1);
     const from = Math.max(0, next - (at - old.from));
-    const {to} = range(newList, {first: keyOf(newList[from]), last: keyOf(oldList[old.to - 1])});
-    return {view: viewOf(newList, from, Math.min(from + VIEW_MAX, Math.max(to, next + 1))), anchor: keyOf(newList[next])};
+    const kept = later ? range(newList, {first: keyOf(newList[from]), last: keyOf(oldList[old.to - 1])}).to : 0;
+    return {view: viewOf(newList, from, Math.min(from + VIEW_MAX, Math.max(kept, end))), anchor: keyOf(newList[next])};
   }
   // The next show in order for a key that may be gone: the first one not before it, else the last one; -1 in an empty list.
   const nextAt = (list, key) => Math.min(lowerBound(list, key), list.length - 1);
@@ -706,14 +708,14 @@ const GuidePage = (() => {
   function setFilter(change) {
     applying++;
     release();
-    const oldList = list(), position = anchorCard();
+    // Read before the filters change: the cards on screen belong to the old list.
+    const oldList = list(), position = anchorCard(), top = !(window.scrollY > 0) || atNowInView();
     filters = {...filters, ...change};
     store(FILTER_KEY, JSON.stringify(filters));
     const nextList = list();
     noPast = false;
     let keep = null;
     // On top of the page, or with the show on air still in view, the feed opens at now again; elsewhere it keeps the place.
-    const top = !(window.scrollY > 0) || atNowInView();
     if (!top && view && position) {
       const moved = M.reanchor(oldList, view, position.key, nextList, now());
       view = moved.view;

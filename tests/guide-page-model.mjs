@@ -64,7 +64,8 @@ assert.equal(M.alive([show(NOW - 72 * HOUR), show(NOW - 72 * HOUR + 1)], NOW).le
   const inserted = Array.from({length: 12}, (_, i) => show(list[45].start + i + 1, 'z', 'new' + i));
   const next = [...list, ...inserted].sort(M.compare);
   const moved = M.reanchor(list, view, anchor, next), {from, to} = M.range(next, moved.view), at = next.findIndex(s => s.filmId === 'f50');
-  assert.deepEqual([at - from, to - at, M.compare(moved.anchor, anchor)], [10, 20, 0]);
+  // The whole list has started, so the new view ends at its end.
+  assert.deepEqual([at - from, to, M.compare(moved.anchor, anchor)], [10, next.length, 0]);
   // A repeated read of a small view adds neither an earlier nor a later show.
   const end = M.initialView(list, list[5].start), again = M.reanchor(list, end, M.keyOf(list[3]), list, list[5].start);
   assert.deepEqual(M.range(list, again.view), M.range(list, end));
@@ -72,6 +73,23 @@ assert.equal(M.alive([show(NOW - 72 * HOUR), show(NOW - 72 * HOUR + 1)], NOW).le
   assert.equal(M.reanchor(list, view, anchor, list.filter((_, i) => i !== 50)).anchor.filmId, 'f51');
   assert.deepEqual(M.reanchor(list, view, null, list, list[50].start).view, M.initialView(list, list[50].start));
   assert.deepEqual(M.reanchor(list, view, anchor, []), {view: null, anchor: null});
+}
+// AIR-1140: narrowing and widening never leaves extra future shows; a view paged past the next show keeps its end.
+{
+  const all = series(20, NOW - 10 * HOUR + 1000), now = NOW, next = all.findIndex(s => s.start > now);
+  // The filtered list's next show is several shows later than the full list's.
+  const some = all.filter((_, i) => i < next || i === next + 7), narrow = M.initialView(some, now);
+  for (const anchor of [some[2], some.at(-1)]) {
+    const wide = M.reanchor(some, narrow, M.keyOf(anchor), all, now);
+    assert.equal(M.range(all, wide.view).to, next + 1);
+    assert.ok(M.range(all, wide.view).from < M.range(all, {first: wide.anchor, last: wide.anchor}).to);
+  }
+  // A refreshed index with a show before the old next one ends at the inserted show.
+  const inserted = show(all[next].start - 1, 'a', 'new'), fresh = [...all, inserted].sort(M.compare);
+  const moved = M.reanchor(all, M.initialView(all, now), M.keyOf(all[3]), fresh, now);
+  assert.equal(moved.view.last.filmId, 'new');
+  const paged = M.extendLater(all, M.initialView(all, now));
+  assert.equal(M.range(fresh, M.reanchor(all, paged, M.keyOf(all[3]), fresh, now).view).to, fresh.length);
 }
 // A restored view whose shows have all left is not blank: a page from the next show in order (AIR-1044 review).
 {
