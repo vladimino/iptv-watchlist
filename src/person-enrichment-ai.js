@@ -1,6 +1,7 @@
 // AIR-756 (ADR 0236 section 7). The Workers AI fallback for a Russian display name of a HISTORICAL Person with no sufficient owner/external name. DORMANT: the Person lane calls it only with the `person` scope on and a runner present, and
 // the scope row is absent in production. The model call is the native `env.AI.run` binding (`nativeRunner`) inside the drain's durable Workflow step; this module builds the compact prompt, validates the answer item by item and accounts tokens and cost.
 import {clean,hasCyrillic,causeDigest} from './person-enrichment-plan.js';
+import {FIRST_VOICE} from './domain/person-name-check.js';
 
 export const PROMPT_VERSION='pn-ai-1';
 // Model lifecycle (dated evidence: docs/evidence/film-person/2026-12-05-workers-ai-model-lifecycle.md). Qwen3 30B stopped answering on 2026-11-20 (HTTP 410, code 5028) and must never be configured.
@@ -15,6 +16,10 @@ export const PRICING=Object.freeze({
 export const nativeRunner=env=>env&&env.AI&&typeof env.AI.run==='function'?(model,input)=>env.AI.run(model,input):null;
 export const DEFAULT_MODEL='@cf/google/gemma-4-26b-a4b-it';
 export const MAX_BATCH=20;
+// Owner decision 2026-12-25 (ADR 0236 amendment): the first ask of one input goes to DEFAULT_MODEL; after an answer that did not settle the Person the next ask goes to this stronger model (the first voice of the name check).
+export const STRONG_MODEL=FIRST_VOICE;
+// How each priced model is told not to reason: gemma and qwen take `chat_template_kwargs.enable_thinking`, DeepSeek takes `reasoning_effort`.
+export const requestFor=model=>model===STRONG_MODEL?{reasoning_effort:'none'}:{chat_template_kwargs:{enable_thinking:false}};
 // AIR-1003 (owner decision): after this many readable answers that did not settle the Person, the model is not asked about the same input again. A broken response or a thrown runner is not an attempt.
 export const ATTEMPT_CAP=5;
 // The second cap (owner decision): after this many BROKEN answers to a request for one Person alone (wrong id, prose, malformed or cut JSON, refused, filtered, wrong shape) the model is not asked about that input again.
@@ -121,7 +126,7 @@ export const maxTokensFor=count=>Math.min(4096,256+count*150);
 // One batch through an injected runner: runner(model,{messages}) -> chat completion or {response|result}, with usage. Nothing is retried here (the durable step owns retry); the outcome says which ids to retry.
 // `batchFailure` says the response as a whole could not be read. `unusable` marks a broken response (warned and counted): unreadable, an entry of the wrong shape, or an array with nothing recognisable. A well-formed
 // answer whose items are null, low confidence or invalid is an ordinary per-item result, and so is an empty array for a single Person. `attempted` are the ids the response counts an attempt against.
-export async function runBatch({runner,model=DEFAULT_MODEL,items,promptVersion=PROMPT_VERSION,request={chat_template_kwargs:{enable_thinking:false}}}){
+export async function runBatch({runner,model=DEFAULT_MODEL,items,promptVersion=PROMPT_VERSION,request=requestFor(model)}){
  assertModel(model);
  const prompt=buildPrompt(items,{promptVersion});
  const digest=await inputDigest({model,promptVersion,items});

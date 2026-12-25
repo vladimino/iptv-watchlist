@@ -172,6 +172,14 @@ const states=file=>rows(file,"SELECT part,source,status,reason FROM person_enric
  let asked=0;const nullRunner=async(model,body)=>{asked++;const ids=[...body.messages[1].content.matchAll(/"id":"([^"]+)"/g)].map(m=>m[1]);return {response:JSON.stringify(ids.map(id=>({id,ru:null,confidence:'high'}))),usage:{prompt_tokens:100,completion_tokens:20}};};
  await run(w,noName,{personAi:nullRunner});
  assert.ok(asked>=1,'the first pass asked the model once');
+ // a null of the cheap model is a retry, not a verdict: after the backoff the stronger model is asked and its null is final
+ await run(w,noName,{personAi:nullRunner,clock:()=>new Date(Date.parse(T)+3600e3+(tick++)*1000).toISOString()});
+ assert.equal(asked,2,'the second ask happens after the backoff');
+ const page=async()=>(await Lane.aiPage(w.env,{now:T})).persons.map(person=>person.personId);
+ assert.deepEqual(await page(),[],'a final null of the stronger model is not selected again');
+ assert.equal(sqlite(w.file,"UPDATE person_enrichment_state SET gaps_json='[\"model_null\",\"attempts:1\"]' WHERE source='ai';").status,0);
+ assert.deepEqual(await page(),[PID],'a null refused before the stronger model existed is selected once more');
+ assert.equal(sqlite(w.file,"UPDATE person_enrichment_state SET gaps_json='[\"model_null\",\"attempts:2\",\"strong\"]' WHERE source='ai';").status,0);
  const stateOf=()=>states(w.file).map(r=>r.part+':'+r.source+':'+r.status).join(',');
  const terminal=stateOf();
  assert.ok(/name:ai:complete/.test(terminal)&&/name:tmdb:complete/.test(terminal),'external lookups and the AI row are terminal: '+terminal);
