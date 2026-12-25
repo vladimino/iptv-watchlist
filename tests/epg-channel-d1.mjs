@@ -347,6 +347,9 @@ assert.equal((await Channel.setOverride(sneaky,{expectedRevision:1,channelId:'ch
  const lossyBulk={prepare:sql=>bulk.db.prepare(sql),batch:async statements=>{await bulk.db.batch(statements);throw new Error('reply lost');}};
  assert.deepEqual(await Channel.setDecisions(lossyBulk,{expectedRevision:2,kind:'category',changes:listed(200,'movies'),note:'n',now:T}),{ok:true,revision:3},'an applied list whose reply was lost is success');
  assert.deepEqual(await Channel.setDecisions(bulk.db,{expectedRevision:3,kind:'override',changes:listed(200,null),now:T}),{ok:true,revision:4});
+ // keepNote: a lost reply is still recognised against the notes read before the write.
+ assert.deepEqual(await Channel.setDecisions(bulk.db,{expectedRevision:4,kind:'category',changes:listed(200,'movies'),note:'m',now:T}),{ok:true,revision:5});
+ assert.deepEqual(await Channel.setDecisions(lossyBulk,{expectedRevision:5,kind:'category',changes:listed(200,'movies'),keepNote:true,now:T}),{ok:true,revision:6},'kept notes');
  assert.equal(stored(),0);
 }
 

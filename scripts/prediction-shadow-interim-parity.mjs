@@ -79,6 +79,8 @@ export async function readSnapshot(query) {
     shadowContents: await paged(query, {columns: 'film_id,fingerprint_hash,features_json,content_sha256', from: 'film_prediction_fingerprint', keys: ['film_id', 'fingerprint_hash'], size: 1000}),
     shadowLineage: await query('SELECT film_id,version_id,reason FROM film_prediction_lineage LIMIT 5000'),
     reconciliation: await paged(query, {columns: 'film_id,historical_key,version_ref,kind,content_hash,classification,reason,version_id,generation_event_id', from: 'film_prediction_reconciliation', keys: ['film_id', 'historical_key', 'version_ref'], size: 2000}),
+    // Only the effective (highest decision_seq) appended decision of each source; capped like the other unpaged reads, the final gate refuses a full page.
+    shadowDecisions: await query('SELECT d.film_id,d.historical_key,d.version_ref,d.classification FROM film_prediction_reconciliation_decision d WHERE d.decision_seq=(SELECT MAX(x.decision_seq) FROM film_prediction_reconciliation_decision x WHERE x.film_id=d.film_id AND x.historical_key=d.historical_key AND x.version_ref=d.version_ref) LIMIT 5000'),
     shadowRetry: await paged(query, {columns: '*', from: 'film_prediction_retry', keys: ['film_id']}),
     recoveryIntents: await paged(query, {columns: 'cohort_id,canonical_film_id,film_id,state,expires_at,prediction_token', from: 'prediction_recovery_intent', keys: ['cohort_id', 'canonical_film_id']}),
     shadowCounts: (await query('SELECT (SELECT count(*) FROM film_prediction_assessment) AS assessments,(SELECT count(*) FROM film_prediction_basis) AS basis,(SELECT count(*) FROM prediction_profile_record) AS profileRecords,(SELECT count(*) FROM film_prediction_reconciliation_decision) AS decisions'))[0],

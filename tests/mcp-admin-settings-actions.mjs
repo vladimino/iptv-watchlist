@@ -168,6 +168,35 @@ parity(mcp.env,web.env,['epg_channel_category']);
 const cleared=await done(env,'channel_override',{changes:both(''),expectedRevision:4});
 assert.deepEqual([cleared.result.data.revision,cleared.result.data.readback.channels.map(channel=>channel.overridePolicy)],[5,[null,null]]);
 
+// Notes: each channel has its own. An omitted note keeps each, a string replaces, "" clears; a cleared value drops its note.
+{
+ const notes=column=>rows(mcp.file,`SELECT ${column} AS note FROM epg_channel ORDER BY channel_id`).map(row=>row.note);
+ const listed=values=>[channelId,otherId].map((id,i)=>({channelId:id,value:values[i]}));
+ for(const [action,column,first,second] of [['channel_override','override_note','deny_all','known_only'],['channel_category','owner_category_note',category,seen.categories[1].key]]){
+  let revision=revisionOf();
+  const apply=async(changes,extra={})=>{const out=await done(env,action,{changes,...extra,expectedRevision:revision});revision=out.result.data.revision;return out;};
+  await apply([{channelId,value:first}],{note:'one'});
+  await apply([{channelId:otherId,value:first}],{note:'two'});
+  const kept=await apply(listed([second,second]));
+  assert.deepEqual([notes(column),'note' in kept.result.data.receipt],[['one','two'],false]);
+  const again=await unchanged(env,()=>run(env,action,kept.confirmation));
+  assert.deepEqual([again.data.idempotent,again.data.revision],[true,revision]);
+  const same=(await confirm(env,action,{changes:listed([second,second]),expectedRevision:revision})).data;
+  assert.deepEqual(same.preview.changedChannelIds,[],'differing notes do not make an entry pending when note is omitted');
+  await refused(env,()=>confirm(env,action,{changes:[...listed([first,first]),{channelId:'ch999',value:first}],expectedRevision:revision}),'unknown_channel');
+  assert.deepEqual(notes(column),['one','two']);
+  await apply(listed([second,second]),{note:'all'});
+  assert.deepEqual(notes(column),['all','all']);
+  await apply(listed([second,second]),{note:''});
+  assert.deepEqual(notes(column),[null,null]);
+  await apply(listed([second,second]),{note:'n'});
+  await apply(listed(['',first]));
+  assert.deepEqual(notes(column),[null,'n']);
+  await apply(listed(['','']),{note:'ignored'});
+  assert.deepEqual(notes(column),[null,null]);
+ }
+}
+
 // The worst case of a channel list: 200 channels, 100 categories, long Cyrillic names and notes of both kinds at their maximum. A write must never look failed
 // because its answer is over the 512 KiB cap.
 {
