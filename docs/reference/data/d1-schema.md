@@ -1247,3 +1247,6 @@ Indexes: `airing_history_by_film` `(canonical_film_id, start_ms)` and `airing_hi
 
 A row means "a run published at or after the start time still listed this Film in this slot", not proof of broadcast; the other limits are in the ADR.
 
+## Pending enrichment signal index (migration 0107, not applied)
+
+[`migrations/0107_enrichment_signal_pending.sql`](../../../migrations/0107_enrichment_signal_pending.sql) (AIR-946) adds the partial index `enrichment_signal_pending (kind, subject, source, part) WHERE state = 'pending'` and follows a complete version 106. The signal reads of the enrichment drain search by kind through the primary key and so read every acknowledged row of that kind again. They name their index, so they keep that plan until a later code change, after the apply, names the new one. The apply needs its own owner GO ([plan](../../runbooks/enrichment-signal-pending-0107-apply.md)); read the live version for the present state.
