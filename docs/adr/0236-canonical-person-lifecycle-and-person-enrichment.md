@@ -274,9 +274,9 @@ Direction choices are recorded on the card (see above). The final disposition is
 
 **Unchanged.** Everything else in decisions 5 and 7, and the lookups and portraits, which have no cap. No migration.
 
-## Amendment (Proposed 2026-12-25): a stronger model after one refusal
+## Amendment (Accepted 2026-12-25): a stronger model after one refusal
 
-**Status:** Proposed. The Product Owner chose this option in chat with the Coordinator on 2026-12-25 (the recommended choice "stronger model after 1 refusal"). The record becomes Accepted only with an approval source recorded by the Delivery Controller, under the ADR merge gate.
+**Status:** Accepted 2026-12-25. Option: stronger model after one refusal. Approval source: https://github.com/vladimino/iptv-watchlist/pull/2314#issuecomment-8075821723
 
 **Problem.** Every retry of the AI fallback asked the same small model the same question, so a retry rarely changed the answer, and a `ru: null` of that model was final.
 
