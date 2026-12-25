@@ -4,6 +4,8 @@
 //   POST /api/admin/channels/import          one confirmed import (replaces provider classification and category policies). Never deletes a channel.
 //   POST /api/admin/channels/override        sets or clears the owner policy override of one known channel.
 //   POST /api/admin/channels/category        assigns or clears the owner category of one known channel.
+//   POST /api/admin/channels/bulk-preview    how many of the named channels one override (or its removal) would change. Writes nothing.
+//   POST /api/admin/channels/bulk            sets or clears the owner override of the named channels as one revision.
 // The browser parses the playlist; this route only ever receives normalized {sourceId,name,group} entries, never a stream URL, a token or the raw file, and it
 // re-validates them (EpgChannelAdmin.validateSubmission, then the repository's planImport). Writes need the same-origin header, the admin action header, a JSON body,
 // an explicit confirm:true and the revision the caller read (compare-and-swap in the repository). Every D1 access fails closed: a missing or incomplete schema 32
@@ -30,7 +32,7 @@ function channelUnavailable(snapshot,env){
  return channelError('channel_authority_unavailable',503,{reason:snapshot.reason,activation:channelActivation(env)});
 }
 function channelOffset(value){const n=Number(value);return Number.isInteger(n)&&n>=0&&n<=1000000?n:0;}
-function channelLimit(value){const n=Number(value);return Number.isInteger(n)&&n>=1?Math.min(n,CHANNEL_PAGE_MAX):CHANNEL_PAGE_DEFAULT;}
+function channelLimit(value,max=CHANNEL_PAGE_MAX){const n=Number(value);return Number.isInteger(n)&&n>=1?Math.min(n,max):CHANNEL_PAGE_DEFAULT;}
 
 async function channelList(request,env,url){
  const db=env.DB;
@@ -42,7 +44,9 @@ async function channelList(request,env,url){
  }
  const params=url.searchParams;
  const filters={q:(params.get('q')||'').slice(0,100),category:(params.get('category')||'').slice(0,160),policy:params.get('policy')||'',source:params.get('source')||'',queue:params.get('queue')||''};
- const presence=await channelPresence(db);
+ // `ids=1` is the Admin page: it reloads every row it shows in one read (one snapshot), and it uses no show presence.
+ const whole=params.get('ids')==='1';
+ const presence=whole?null:await channelPresence(db);
  const rows=[...snapshot.channels.values()].map(channel=>EpgChannelAdmin.channelView(channel,snapshot.categories,presence));
  const counts=new Map();let unclassified=0,unlisted=0,overrides=0;
  const byPolicy={deny_all:0,discover:0,known_only:0};
@@ -55,7 +59,7 @@ async function channelList(request,env,url){
   if(key!==null)counts.set(key,(counts.get(key)||0)+1);
  }
  const matched=EpgChannelAdmin.filterChannels(rows,filters);
- const offset=channelOffset(params.get('offset')),limit=channelLimit(params.get('limit'));
+ const offset=channelOffset(params.get('offset')),limit=channelLimit(params.get('limit'),whole?EpgChannelD1.MAX_CHANNELS:CHANNEL_PAGE_MAX);
  const page=matched.slice(offset,offset+limit);
  return json({
   available:true,revision:snapshot.revision,importRevision:snapshot.importRevision,empty:snapshot.empty,sourceSha256:snapshot.sourceSha256,
@@ -63,6 +67,8 @@ async function channelList(request,env,url){
   totals:{channels:rows.length,unclassified,unlisted,overrides,byPolicy},
   categories:[...snapshot.categories.values()].sort((a,b)=>a.position-b.position).map(category=>({key:category.categoryKey,name:category.name,policy:category.policy,position:category.position,channels:counts.get(category.categoryKey)||0})),
   channels:page,page:{offset,limit,total:matched.length,next:offset+limit<matched.length?offset+limit:null},filters,
+  // `ids=1`: every matched id, so «select all filtered» names exactly the channels of this revision (bounded by MAX_CHANNELS).
+  ...(whole?{ids:matched.map(row=>row.channelId)}:{}),
  });
 }
 
@@ -208,18 +214,42 @@ async function channelDecision(env,body,kind){
  return json({ok:true,mode:kind,idempotent:!changed,changed,channelId:body.channelId,revision:written.revision,previousRevision:changed?body.expectedRevision:undefined,receipt:{requestId:body.requestId,channelId:body.channelId,value,note:value===null?null:note,revision:written.revision},activation:channelActivation(env)});
 }
 
+// Several channels at once (the policy only). The request names the channels, never a filter, so what is written is what the owner saw at that revision.
+async function channelBulk(env,body,write){
+ const db=env.DB;if(!db)return channelError('channel_authority_unavailable',503,{reason:'unavailable'});
+ if(write){const invalid=channelWriteFields(body,{needChannel:false});if(invalid)return invalid;}
+ const ids=body.channelIds,policy=body.policy;
+ if(!Array.isArray(ids)||!ids.length||ids.length>EpgChannelD1.MAX_CHANNELS||!ids.every(EpgChannelD1.isChannelId)||new Set(ids).size!==ids.length)return channelError('invalid_channel',400);
+ if(policy===undefined||(policy!==null&&!EpgChannelD1.POLICIES.includes(policy)))return channelError('invalid_policy',400);
+ const snapshot=await EpgChannelD1.readSnapshot(db);
+ if(!snapshot.ok)return channelUnavailable(snapshot,env);
+ const preview=EpgChannelAdmin.bulkOverridePreview(snapshot,ids,policy);
+ if(preview.unknown)return channelError('unknown_channel',404);
+ if(!write)return json({mode:'bulk-preview',writes:false,revision:snapshot.revision,preview,activation:channelActivation(env)});
+ const answer=(revision,changed)=>({ok:true,mode:'bulk',idempotent:!changed,changed:!!changed,written:changed,revision,receipt:{requestId:body.requestId,value:policy,selected:ids.length,revision},activation:channelActivation(env)});
+ // Every named channel already holds this decision (a retry, or a repeat): nothing is written, whatever revision the caller read.
+ if(!preview.writes)return json(answer(snapshot.revision,0));
+ if(snapshot.revision!==body.expectedRevision)return channelStale(snapshot);
+ const result=await EpgChannelD1.setOverrides(db,{expectedRevision:body.expectedRevision,channelIds:ids,policy,now:channelNow()});
+ if(!result.ok)return channelFailure(result,await channelFresh(db,snapshot));
+ const fresh=await channelReadback(db,next=>next.revision===result.revision&&ids.every(id=>(next.channels.get(id)?.overridePolicy??null)===policy));
+ if(!fresh)return channelError('readback_failed',503,{outcome:'unknown',recovery:'Reload the snapshot to see whether the change was stored.'});
+ return json(answer(fresh.revision,result.changed));
+}
+
 async function adminChannelsRoute(request,env,url){
  const rest=url.pathname.slice('/api/admin/channels'.length);
  if(rest===''||rest==='/'){
   if(request.method!=='GET')return channelError('method_not_allowed',405);
   return await channelList(request,env,url);
  }
- if(!['/preview','/import','/override','/category'].includes(rest))return channelError('not_found',404);
+ if(!['/preview','/import','/override','/category','/bulk-preview','/bulk'].includes(rest))return channelError('not_found',404);
  const gate=await channelGate(request,url);
  if(gate.error)return gate.error;
  try{
   if(rest==='/preview')return await channelPreview(env,gate.body);
   if(rest==='/import')return await channelImport(env,gate.body);
+  if(rest==='/bulk-preview'||rest==='/bulk')return await channelBulk(env,gate.body,rest==='/bulk');
   return await channelDecision(env,gate.body,rest==='/override'?'override':'category');
  }catch{return channelError('storage_unavailable',503,{outcome:'unknown'});}
 }

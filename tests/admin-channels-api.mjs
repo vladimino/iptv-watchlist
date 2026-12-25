@@ -167,6 +167,9 @@ const batchesOf = db => db.calls.batches;
   const list = await call(env, '');
   assert.deepEqual([list.body.available, list.body.revision, list.body.importRevision, list.body.totals.channels, list.body.totals.byPolicy], [true, 1, 1, 3, {deny_all: 2, discover: 1, known_only: 0}]);
   assert.equal(list.body.presence.available, true);
+  // the page's read (`ids=1`) may take every row at once and reads no show presence
+  const whole = await call(env, '?ids=1&limit=4000');
+  assert.deepEqual([whole.body.page.limit, whole.body.ids.length, whole.body.presence.available], [4000, 3, false]);
   // published FILM-show presence: a channel with one published Film show reports it; a channel without one reports null (not "absent from the EPG")
   sqlite(file, "PRAGMA foreign_keys=OFF; UPDATE published_epg_authority SET programme_run_id='run-1' WHERE id=1; INSERT INTO published_epg_show (programme_run_id,film_id,channel_id,start_ms) VALUES ('run-1','f1','ch001',1700000000000);");
   const withShow = Object.fromEntries((await call(env, '')).body.channels.map(c => [c.channelId, c]));
@@ -279,6 +282,70 @@ const batchesOf = db => db.calls.batches;
   r = await call(env, ''); assert.equal(r.status, 503); assert.equal(r.body.reason, 'incomplete');
   r = await post(env, '/override', {requestId: id(8), expectedRevision: 2, confirm: true, channelId: 'ch001', policy: null});
   assert.equal(r.status, 503);
+}
+
+// ===== 6b. several channels at once: preview counts, one revision, one bounded batch, stale / unknown refusals, lost replies =====
+{
+  let mode = 'ok';
+  const {env, db, file} = fresh(v32, {onBatch: async () => {if (mode === 'fail') throw new Error('D1 unavailable');}});
+  // 250 channels in a known_only group: more than one page and far more than one D1 statement could bind one by one.
+  const entries = Array.from({length: 250}, (_, n) => ({sourceId: 'tvg_' + (n + 1), name: 'C' + (n + 1), group: 'G'}));
+  assert.equal((await post(env, '/import', {groups: [{name: 'G', policy: 'known_only'}], entries, sourceSha256: SHA, expectedRevision: 0, requestId: id(1), confirm: true})).status, 200);
+  assert.equal((await post(env, '/override', {channelId: 'ch001', policy: 'deny_all', note: 'kept', expectedRevision: 1, requestId: id(2), confirm: true})).status, 200);
+  const all = (await call(env, '?ids=1&limit=2')).body;
+  assert.equal(all.ids.length, 250, 'every matched id, not only the page'); assert.equal(all.channels.length, 2);
+  assert.equal((await call(env, '?limit=2')).body.ids, undefined);
+  assert.deepEqual((await call(env, '?ids=1&policy=deny_all')).body.ids, ['ch001'], 'the ids follow the filters');
+
+  const batches = batchesOf(db);
+  let r = await post(env, '/bulk-preview', {channelIds: all.ids, policy: 'deny_all'});
+  assert.deepEqual([r.status, r.body.writes, r.body.revision], [200, false, 2]);
+  assert.deepEqual(r.body.preview, {selected: 250, unknown: 0, writes: 249, changes: 249, pinned: 0});
+  assert.deepEqual((await post(env, '/bulk-preview', {channelIds: ['ch001', 'ch002'], policy: 'known_only'})).body.preview, {selected: 2, unknown: 0, writes: 2, changes: 1, pinned: 1});
+  assert.equal(batchesOf(db), batches, 'a preview writes nothing');
+
+  const bulk = (extra) => ({channelIds: all.ids, policy: 'deny_all', expectedRevision: 2, requestId: id(3), confirm: true, ...extra});
+  for (const [label, body, status, error] of [
+    ['unconfirmed', bulk({confirm: false}), 400, 'confirmation_required'],
+    ['unknown channel', bulk({channelIds: ['ch001', 'ch999']}), 404, 'unknown_channel'],
+    ['duplicate ids', bulk({channelIds: ['ch001', 'ch001']}), 400, 'invalid_channel'],
+    ['empty', bulk({channelIds: []}), 400, 'invalid_channel'],
+    ['too many', bulk({channelIds: Array.from({length: 4001}, (_, n) => 'ch' + String(n + 1).padStart(3, '0'))}), 400, 'invalid_channel'],
+    ['bad policy', bulk({policy: 'allow'}), 400, 'invalid_policy'],
+    ['no policy', bulk({policy: undefined}), 400, 'invalid_policy'],
+    ['stale', bulk({expectedRevision: 1}), 409, 'stale_revision'],
+  ]) {
+    r = await post(env, '/bulk', body);
+    assert.deepEqual([r.status, r.body.error], [status, error], label);
+  }
+  assert.equal(batchesOf(db), batches, 'every refusal wrote nothing');
+
+  mode = 'fail';
+  r = await post(env, '/bulk', bulk());
+  assert.deepEqual([r.status, r.body.outcome], [503, 'unknown']);
+  assert.equal(rows(file, "SELECT COUNT(*) AS n FROM epg_channel WHERE override_policy IS NOT NULL")[0].n, 1, 'a failed batch changed no channel');
+  mode = 'ok';
+  r = await post(env, '/bulk', bulk());
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.deepEqual([r.body.changed, r.body.written, r.body.revision], [true, 249, 3]);
+  assert.deepEqual(rows(file, "SELECT COUNT(*) AS n, SUM(revision=3) AS written FROM epg_channel WHERE override_policy='deny_all'")[0], {n: 250, written: 249});
+  assert.equal(rows(file, "SELECT override_note FROM epg_channel WHERE channel_id='ch001'")[0].override_note, 'kept');
+  // the retry on the old revision writes nothing
+  const after = batchesOf(db);
+  r = await post(env, '/bulk', bulk());
+  assert.deepEqual([r.status, r.body.idempotent, r.body.written, r.body.revision], [200, true, 0, 3]);
+  assert.equal(batchesOf(db), after);
+  // clearing drops the override with its note
+  r = await post(env, '/bulk', bulk({policy: null, expectedRevision: 3}));
+  assert.deepEqual([r.status, r.body.written, r.body.revision], [200, 250, 4]);
+  assert.equal(rows(file, "SELECT COUNT(*) AS n FROM epg_channel WHERE override_policy IS NOT NULL OR override_note IS NOT NULL OR override_at IS NOT NULL")[0].n, 0);
+  assert.equal((await call(env, '')).status, 200, 'the snapshot is still complete');
+  // the reply is lost AFTER the batch committed: the writer reads back its own rows and reports the success
+  const batch = db.batch.bind(db);
+  db.batch = async statements => {await batch(statements); throw new Error('reply lost');};
+  r = await post(env, '/bulk', bulk({policy: 'discover', expectedRevision: 4}));
+  db.batch = batch;
+  assert.deepEqual([r.status, r.body.written, r.body.revision], [200, 250, 5]);
 }
 
 // ===== 7. nothing leaked, nothing else touched =====

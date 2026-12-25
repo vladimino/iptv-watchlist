@@ -291,6 +291,7 @@ A refusal of the publisher keeps its `code` as `refusal` (`invalid_profile` for 
 
 - a taste profile whose preview or confirm does not fit the 64 KiB MCP request (`PUT /api/enrichment/profile`);
 - a channel import whose arguments do not fit the 64 KiB MCP request (`/admin/channels`);
+- setting the policy of many channels as one revision (`/admin/channels`, `POST /api/admin/channels/bulk`); over MCP `channel_override` changes at most 200 channels in one confirmed run;
 - the one Letterboxd step that uploads the ZIP, the one-press import `POST /api/admin/letterboxd-archive/import` ([ADR 0292](../../adr/0292-letterboxd-archive-import-is-one-server-side-job.md)), to which no confirmation step is added. That import has no other write step; its `GET` job state is not published over MCP yet;
 
 ### Favourite channels (AIR-1125)
