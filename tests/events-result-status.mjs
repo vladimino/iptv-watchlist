@@ -357,7 +357,7 @@ assert.equal(run("withEventResult('/events?result=error&result=warning','success
  const second={...failed,id:'wl-err-2',at:'2026-11-30T15:31:00Z'};
  assert.match(card(second),/event-status-error/);
  const changed=card({id:'wl-ok',type:'watchlist',at:'2026-11-30T09:32:00Z',status:'success',outcome:'committed',total:2,added:[{id:'lb1',title:'<b>A</b>',year:1999}],removed:[{id:'lb2',title:'B',year:2001,rating:4}]});
- assert.match(changed,/Добавлен 1, убрано 1/);assert.match(changed,/event-status-success/);assert.match(changed,/Всего в списке 2/);assert.match(changed,/Добавлены · 1/);assert.match(changed,/Просмотрен · 1/);assert.match(changed,/&lt;b&gt;A&lt;\/b&gt;/);
+ assert.match(changed,/Добавлено 1, убрано 1/);assert.match(changed,/event-status-success/);assert.match(changed,/Всего в списке 2/);assert.match(changed,/Добавлено · 1/);assert.match(changed,/Просмотрено · 1/);assert.match(changed,/&lt;b&gt;A&lt;\/b&gt;/);
  const quiet=card({id:'wl-same',type:'watchlist',at:'2026-11-30T09:32:00Z',status:'noop',outcome:'no_change',total:0,added:[],removed:[]});
  assert.match(quiet,/Всего в списке 0/);assert.match(quiet,/Состав без изменений/);
  const unknownTotal=card({id:'wl-n',type:'watchlist',at:'2026-11-30T09:32:00Z',status:'success',outcome:'committed',total:null,added:[{id:'a',title:'A'}],removed:[]});

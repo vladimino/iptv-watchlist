@@ -103,12 +103,13 @@ await refresh(page([ev('m2', 31000), ev('m1', 30000), ev('e', 10000)]));
 assert.equal(region.children.length, 2, 'missed events appear on recovery');
 advance(10000);
 
-// Product names (owner decision AIR-707): both processes keep their own title; the shared filter is «Каталог».
+// Product names (owner decision AIR-707): both processes keep their own title; AIR-1108: each has its own filter.
 {
   const code = src.split('\n').filter(line => !line.trim().startsWith('//')).join('\n');
   assert.doesNotMatch(code, /Обогащение: производитель/);
   assert.match(code, /canonical_producer:'Обновление каталога',catalog_enrichment:'Обогащение метаданных'/);
-  assert.match(code, /\{id:'canonical_producer',label:'Каталог',types:\['canonical_producer','catalog_enrichment'\]\}/, 'one shared filter, same URL id, both types');
+  assert.match(code, /\{id:'canonical_producer',label:'Каталог',types:\['canonical_producer'\]\}/, 'same URL id, narrower meaning');
+  assert.match(code, /\{id:'catalog_enrichment',label:'Метаданные',types:\['catalog_enrichment'\]\}/);
   assert.match(fs.readFileSync('public/index.html', 'utf8'), /data-event-type="canonical_producer" aria-pressed="false">Каталог</);
 }
 await refresh(page([ev('ce1', 50000, 'catalog_enrichment', {outcome: 'finished', stop: 'handover'}), ev('cp1', 50001, 'canonical_producer', {outcome: 'passed', failed: 0, openResults: 0}), ev('e', 10000)]));

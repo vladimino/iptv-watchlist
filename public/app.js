@@ -786,14 +786,17 @@ const EVENT_PREFETCH_LIMIT=3;let activityProgrammaticTop=null;
 // «Все события» with its `warning` result; it has no type button of its own, and the former `?type=skipped` falls back to «Все события» like any unknown id.
 const EVENT_TYPE_FILTERS=[
  {id:'all',label:'Все события',types:null},
- {id:'watchlist',label:'Watchlist и просмотр',types:['watchlist','started','unstarted','anticipated','unanticipated']},
+ {id:'watchlist',label:'Watchlist',types:['watchlist']},
+ {id:'started',label:'Просмотр',types:['started','unstarted']},
+ {id:'anticipated',label:'Подписка',types:['anticipated','unanticipated']},
  {id:'epg',label:'Программа',types:['epg']},
  {id:'discovery',label:'Находки',types:['discovery']},
  {id:'ratings',label:'Оценки',types:['ratings']},
  {id:'enrichment',label:'Прогнозы',types:['enrichment']},
  {id:'taste_profile',label:'Модель вкуса',types:['taste_profile']},
  {id:'catalog_posters',label:'Постеры',types:['catalog_posters']},
- {id:'canonical_producer',label:'Каталог',types:['canonical_producer','catalog_enrichment']},
+ {id:'canonical_producer',label:'Каталог',types:['canonical_producer']},
+ {id:'catalog_enrichment',label:'Метаданные',types:['catalog_enrichment']},
 ];
 const KNOWN_EVENT_TYPES=new Set(['epg','watchlist','started','unstarted','anticipated','unanticipated','taste_profile','ratings','discovery','enrichment','catalog_posters','canonical_producer','catalog_enrichment']);
 function eventTypeFrom(search){
@@ -4079,9 +4082,9 @@ function watchlistCard(event){
  const rating=f=>eventRating(Number(f.rating));
  const watched=removed.filter(rating),gone=removed.filter(f=>!rating(f));
  const total=eventInt(event.total)?`Всего в списке ${event.total}`:'Всего в списке: неизвестно';
- const change=[added.length?`${pluralRu(added.length,'Добавлен','Добавлено','Добавлено')} ${added.length}`:'',removed.length?`${added.length?'убрано':pluralRu(removed.length,'Убран','Убрано','Убрано')} ${removed.length}`:''].filter(Boolean).join(', ');
+ const change=[added.length?`Добавлено ${added.length}`:'',removed.length?`${added.length?'убрано':pluralRu(removed.length,'Убран','Убрано','Убрано')} ${removed.length}`:''].filter(Boolean).join(', ');
  const title=status!=='success'?watchlistEventTitle(event):watchlistQuiet(event)?(event.baseline?'Исходный сохранённый список':'Состав без изменений'):change||'Обновлён watchlist';
- const body=eventFilmList(`Просмотрен · ${watched.length}`,watched.length?watched.map(f=>[eventFilmHTML(f),eventStars(Number(f.rating))]):[])+eventFilmList(`Удалён из списка · ${gone.length}`,gone.map(f=>[eventFilmHTML(f),'']))+eventFilmList(`Добавлены · ${added.length}`,added.map(f=>[eventFilmHTML(f),'']));
+ const body=eventFilmList(`Просмотрено · ${watched.length}`,watched.length?watched.map(f=>[eventFilmHTML(f),eventStars(Number(f.rating))]):[])+eventFilmList(`Добавлено · ${added.length}`,added.map(f=>[eventFilmHTML(f),'']))+eventFilmList(`Удалено · ${gone.length}`,gone.map(f=>[eventFilmHTML(f),'']));
  return {title,lines:[status==='success'?total:watchlistReasonText(event)],body};
 }
 // AIR-410 (ADR 0111): the hourly Discovery report (`kind:'hour'`), the start of work, a failed report and the older per-chain card. Every number is read through a
