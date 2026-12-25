@@ -7,7 +7,7 @@
 **Related work:** [AIR-1109](https://trello.com/c/Y5F3oQO2)  
 **Supersedes:** None  
 **Amends:** [ADR 0270](0270-canonical-person-search-detail-and-owner-editor-in-admin.md) decision 6 for the Admin page only (decisions 6 and 7 below), and [ADR 0273](0273-admin-reads-owning-d1-facts-live-and-by-bounded-reads.md) choice P1 and its queues for the Films and People screens (decision 1 below)  
-**Superseded by:** None
+**Superseded by:** None; decisions 6 and 7 are amended in part by amendment 2 of 2026-12-25 below
 
 ## Context
 
@@ -98,3 +98,11 @@ The screens are reversible by reverting code. The migration adds tables only; it
 - **Engineering choices.** Order: Films in the published programme, then watched or watchlisted, then the rest, newest in the catalogue first. The list is read in pages of 25 candidates. No migration and no write ([route contract](../reference/api/admin.md#all-catalogue-queues)).
 - **Dated verification.** A read-only production query on 2026-12-25 found 1,360 such Films of 16,190; 2 of them are in the programme.
 - **Exception to the ADR 0273 section 7 row limit (owner decision).** **Accepted** 2026-12-25 by the Product Owner, [approval source](https://github.com/vladimino/iptv-watchlist/pull/2252#issuecomment-8063598796). The untitled Films list of «Фильмы» (`films?population=all&queue=localization-missing`) may exceed the limit of 20,000 rows read for a queue or list page of [ADR 0273](0273-admin-reads-owning-d1-facts-live-and-by-bounded-reads.md) section 7. A read-only production read on 2026-12-25 gives 33,322 rows for the candidate statement. The order needs every candidate, and finding them probes every Film, so no way under 20,000 was found without a new index or a stored list. The same decision covers the possible-duplicate People list, which this amendment does not change.
+
+## Amendment 2026-12-25 (2): a name or title is added, never overwritten in place
+
+**Accepted** 2026-12-25 by the Product Owner (option: a read-only current value and an empty add field, the same on both cards), [approval source](APPROVAL_URL). Where the text above differs, this section applies.
+
+- **Owner decision.** The prefilled field with «Сохранить» read as renaming, and the owner did not dare to use it. The Person card («Имя по-русски») and the Film card («Название по-русски») show the current value read-only; under it one empty field with «Добавить». Adding does not change what the site shows: it records a variant that search finds. The other variants are listed read-only with «Сделать главным», which switches the main one and keeps the previous one in the list. An imported value that arrives after the owner's main one does not replace it.
+- **Changes to decisions 6 and 7.** One press still runs preview and confirm, now for «Добавить» and «Сделать главным». The Person card offers adding a name variant again; it still offers no key rejection or record detach. The second Film field «Другой вариант названия» is merged into the single «Добавить».
+- **Engineering choices.** A Person or Film with no Russian value takes the added one as main, since there is nothing to keep. A name replaced by `prefer` is kept as an owner alias of source `previous`. The Film card lists the stored titles of the automatic sources. No migration and no new command.

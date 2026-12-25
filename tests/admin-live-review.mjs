@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import {d1Standin} from './d1-standin.mjs';
+import {sqliteSync} from './sqlite-session.mjs';
 import {context, env, file, get, counters, sqlite, T} from './support/admin-canonical-fixture.mjs';
 
 for (const source of ['src/domain/film-title-review.js', 'src/admin/owner-reviews.js', 'src/admin/film-title-route.js']) vm.runInContext(fs.readFileSync(source, 'utf8'), context);
@@ -83,6 +84,32 @@ assert.equal(stale.body.reason, 'version_conflict');
 const second = await post('heatlid', {...command, requestId: 'req-3', value: 'Жара', expectedVersion: written.body.version});
 assert.equal(second.status, 200, JSON.stringify(second.body));
 assert.equal(second.body.titleReview.preferred.value, 'Жара', 'a variant stored by the first review stays selectable');
+
+const sqliteRows = text => { const out = sqliteSync(['-json', '-bail', file], {input: text + ';', encoding: 'utf8'}); assert.equal(out.status, 0, out.stderr); return JSON.parse(out.stdout.trim() || '[]'); };
+// ---- an imported title that arrives AFTER the owner's (ADR 0296 amendment): the owner's stays, the imported one is listed to choose from -------------------------------------------
+{
+  for (const source of ['src/admin/person-owner-view.js']) vm.runInContext(fs.readFileSync(source, 'utf8'), context);
+  const P = await import('../src/film-localization-projection.js');
+  const before = await card();
+  const sources = [{source: 'tmdb', value: 'Жара из TMDB', sourceVersion: 'v1', provenance: null, observedAt: '2027-01-01T00:00:00.000Z'}];
+  const revision = Number(JSON.parse(JSON.stringify(sqliteRows("SELECT COALESCE((SELECT revision FROM canonical_revision WHERE kind='film' AND id='film:m1'),0) AS r")))[0].r);
+  const written = await P.writeFilmLocalizationProjection(env, {id: 'film:m1', expectedRevision: revision, at: '2027-01-01T00:00:00.000Z', requestId: 'arrives-later', sources, inputs: await P.readProjectionInputs(env, 'film:m1', sources)});
+  assert.equal(written.written, true, JSON.stringify(written));
+  const answer = await card();
+  assert.ok(answer.item, JSON.stringify(answer));
+  const after = answer.item;
+  assert.equal(after.preferred, before.item.preferred, 'the owner title stays the main one');
+  const option = after.titleReview.options.find(item => item.value === 'Жара из TMDB');
+  assert.deepEqual([option.preferred, option.provenance.imported], [false, 'tmdb']);
+  const chosen = await post('heatlid', {filmId: after.id, requestId: 'req-switch', mode: 'manual', value: 'Жара из TMDB', expectedVersion: after.titleReview.version, effect: 'promote'});
+  assert.equal(chosen.status, 200, JSON.stringify(chosen.body));
+  const switched = (await card()).item;
+  assert.equal(switched.preferred, 'Жара из TMDB');
+  assert.ok(switched.titleReview.options.some(item => item.value === before.item.preferred && item.provenance?.previousPreferred), 'the previous title stays to switch back to');
+  const back = await post('heatlid', {filmId: after.id, requestId: 'req-switch-back', mode: 'manual', value: before.item.preferred, expectedVersion: switched.titleReview.version, effect: 'promote'});
+  assert.equal(back.status, 200, JSON.stringify(back.body));
+  assert.equal((await card()).item.preferred, before.item.preferred);
+}
 
 // ---- membership -------------------------------------------------------------------------------------------------------------------------------------------------------------------
 // AIR-1122: a Film outside the programme is reviewed too, under the key of its own claim

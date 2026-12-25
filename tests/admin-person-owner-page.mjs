@@ -51,8 +51,8 @@ assert.equal(detail.person.revision, rev(file, TA), 'the S4 detail carries the r
 {
   const card = api.adminPersonDetailPanel({detail, films: [], shown: 0, next: null}, {kind: 'person', id: TA});
   assert.match(card, /data-owner-editor/);
-  assert.match(card, /data-owner-act="save"/);
-  assert.doesNotMatch(card, /data-owner-act="(prefer|add_alias|reject|reverse|detach)"|Отделить|Отклонить|Добавить вариант|Предпросмотр|Связи|IMDb/i, 'no key, record, variant or technical control');
+  assert.match(card, /data-owner-act="add"/);
+  assert.doesNotMatch(card, /data-owner-act="(prefer|add_alias|reject|reverse|detach)"|Отделить|Отклонить|Предпросмотр|Связи|IMDb/i, 'no key, record, variant or technical control');
   assert.doesNotMatch(card, /<form|method=/i);
   assert.doesNotMatch(card, /Здесь ничего изменить нельзя/);
   for (const [name, mutated] of [['redirected', {...detail, verdict: 'redirected', redirectedFrom: 'person:old/1'}], ['legacy', {...detail, authority: {mode: 'legacy', generation: 1}}], ['no revision', {...detail, person: {...detail.person, revision: undefined}}]]) {
@@ -67,28 +67,27 @@ assert.equal(detail.person.revision, rev(file, TA), 'the S4 detail carries the r
   assert.doesNotMatch(api.adminPersonDetailPanel({detail: {...russian, person: {...russian.person, aliases: []}}, films: [], shown: 0, next: null}, {kind: 'person', id: TA}), /pc-original/);
 }
 
-// Other Russian names (accepted or stored as Russian, never guessed by script) are offered under the field; one press fills it and asks the server for nothing.
+// Other Russian names (accepted, stored as Russian or added by the owner; never guessed by script) are listed read-only under the field, each with «Сделать главным».
 {
-  const person = {...detail.person, name: {value: 'Эбби Ли'}, aliases: [{value: 'Эбби Ли', kind: 'name', accepted: true}, {value: 'Эбби Ли Кершоу', kind: 'name', accepted: true, source: 'tmdb'}, {value: 'Еббі Лі', kind: 'name'}, {value: 'Abbey Lee', kind: 'name'}]};
-  const ui = slotFor({...detail, person});
-  assert.match(ui.html, /data-owner-variant="Эбби Ли Кершоу"><span>Эбби Ли Кершоу<\/span><small>TMDB<\/small>/);
-  assert.doesNotMatch(ui.html, /data-owner-variant="(Эбби Ли|Еббі Лі|Abbey Lee)"/);
-  const before = h.log.requests.length;
-  await ui.press({'data-owner-variant': 'Эбби Ли Кершоу'});
-  assert.equal(ui.field.value, 'Эбби Ли Кершоу');
-  assert.equal(h.log.requests.length, before);
+  const person = {...detail.person, name: {value: 'Эбби Ли'}, aliases: [{value: 'Эбби Ли', kind: 'name', accepted: true}, {value: 'Эбби Ли Кершоу', kind: 'name', accepted: true, source: 'tmdb'}, {value: 'Эбби Кершо', kind: 'name', source: 'owner', language: null, accepted: false}, {value: 'Еббі Лі', kind: 'name'}, {value: 'Abbey Lee', kind: 'name'}]};
+  const html = api.adminPersonOwnerEditor(person, {phase: 'idle'});
+  assert.match(html, /<p class="pc-current" data-owner-current>Эбби Ли<\/p>/);
+  assert.match(html, /data-owner-value value=""/, 'the field is empty');
+  assert.match(html, /<span>Эбби Ли Кершоу<\/span><small>TMDB<\/small><button [^>]*data-owner-variant="Эбби Ли Кершоу"[^>]*>Сделать главным/);
+  assert.match(html, /<span>Эбби Кершо<\/span><small>добавлен тобой<\/small>/);
+  assert.doesNotMatch(html, /data-owner-variant="(Эбби Ли|Еббі Лі|Abbey Lee)"/);
 }
 
 // 2. an empty name asks the server for nothing; a lost preview writes nothing and says so
 {
   const ui = slotFor(detail);
   ui.field.value = '   ';
-  await ui.press(attrs('save'));
+  await ui.press(attrs('add'));
   assert.equal(ui.mount.state.phase, 'refused');
   assert.equal(posts('ownerPreview').length, 0);
   const offline = slotFor(detail, {fetch: async () => { throw new Error('offline'); }});
   offline.field.value = 'Имя';
-  await offline.press(attrs('save'));
+  await offline.press(attrs('add'));
   assert.match(offline.html, /data-owner-code="preview_network"/);
   assert.match(offline.html, /Имя не записано/);
 }
@@ -99,7 +98,7 @@ assert.equal(detail.person.revision, rev(file, TA), 'the S4 detail carries the r
   ui.field.value = 'Клинт Иствуд';
   const before = dbState();
   reloads = 0;
-  await ui.press(attrs('save'));
+  await ui.press(attrs('add'));
   assert.equal(posts('ownerPreview').length, 1);
   const sent = posts('ownerConfirm');
   assert.equal(sent.length, 1);
@@ -117,7 +116,7 @@ assert.equal(detail.person.revision, rev(file, TA), 'the S4 detail carries the r
   const count = posts('ownerConfirm').length;
   const ui = slotFor(detail);
   ui.field.value = 'Другое имя';
-  await ui.press(attrs('save'));
+  await ui.press(attrs('add'));
   assert.match(ui.html, /data-owner-code="person_owner_decision_stale"/);
   assert.match(ui.html, /data-owner-act="reload"/);
   assert.equal(posts('ownerConfirm').length, count);
@@ -129,7 +128,7 @@ assert.equal(detail.person.revision, rev(file, TA), 'the S4 detail carries the r
   const lost = [];
   const other = {querySelector: selector => (selector === '[data-owner-editor]' ? {getAttribute: () => 'person:other', get outerHTML() { return html; }, set outerHTML(value) { html = value; }} : selector === '[data-owner-value]' ? {value: 'Имя'} : null), addEventListener() {}};
   const mount = api.adminPersonOwnerMount(other, detail.person, {fetch: async () => { throw new Error('offline'); }, lost: text => lost.push(text)});
-  await mount.click({target: {closest: () => ({getAttribute: () => 'save'})}});
+  await mount.click({target: {closest: () => ({getAttribute: () => 'add'})}});
   assert.equal(html, '<other card>');
   assert.match(lost[0], /Имя не записано/);
 }
@@ -143,7 +142,7 @@ assert.equal(detail.person.revision, rev(file, TA), 'the S4 detail carries the r
   const fetch = async (_path, init) => { const body = JSON.parse(init.body); if (body.ownerPreview) { sent.push(body.ownerPreview.revision); return answer({ok: true, preview: {digest: 'd'}}); } return answer({ok: true, result: {state: 'applied'}}); };
   const quiet = {querySelector: selector => (selector === '[data-owner-value]' ? {value: 'Имя'} : null), addEventListener() {}};
   const mount = api.adminPersonOwnerMount(quiet, person, {fetch, saved: () => new Promise(resolve => { finish = () => { person.revision = 2; resolve(); }; })});
-  const press = () => mount.click({target: {closest: () => ({getAttribute: () => 'save'})}});
+  const press = () => mount.click({target: {closest: () => ({getAttribute: () => 'add'})}});
   const first = press();
   await new Promise(resolve => setTimeout(resolve, 20));
   const second = press();
@@ -162,7 +161,7 @@ assert.equal(detail.person.revision, rev(file, TA), 'the S4 detail carries the r
   let confirms = 0;
   const lost = slotFor(current, {fetch: async (path, init) => { if (String(init?.body).includes('ownerConfirm')) { confirms += 1; throw new Error('lost'); } return h.fetch(path, init); }});
   lost.field.value = 'Третье имя';
-  await lost.press(attrs('save'));
+  await lost.press(attrs('add'));
   assert.equal(lost.mount.state.phase, 'unknown');
   assert.match(lost.html, /неизвестно, записалось ли имя/);
   assert.match(lost.html, /data-owner-act="reload"/);
@@ -170,10 +169,40 @@ assert.equal(detail.person.revision, rev(file, TA), 'the S4 detail carries the r
   h.control.scope = false;
   const off = slotFor(current);
   off.field.value = 'Четвёртое';
-  await off.press(attrs('save'));
+  await off.press(attrs('add'));
   assert.match(off.html, /data-owner-code="scope_off"/);
   h.control.scope = true;
 }
+// 6. with a name on the card «Добавить» records a variant: the name stays, the field empties; «Сделать главным» switches it and keeps the previous one
+{
+  const current = await read();
+  const name = current.person.name.value;
+  const ui = slotFor(current);
+  ui.field.value = 'Клинтон Иствуд';
+  await ui.press(attrs('add'));
+  assert.match(ui.html, /data-owner-result="added"/);
+  assert.equal(posts('ownerConfirm').at(-1)[2].ownerConfirm.input.action, 'add_alias');
+  const added = await read();
+  assert.equal(added.person.name.value, name);
+  assert.match(api.adminPersonOwnerEditor(added.person, {phase: 'idle'}), /<span>Клинтон Иствуд<\/span><small>добавлен тобой<\/small>/);
+  const again = slotFor(added);
+  again.field.value = 'Клинтон Иствуд';
+  await again.press(attrs('add'));
+  assert.match(again.html, /data-owner-result="listed"/);
+  const same = slotFor(added);
+  same.field.value = name;
+  const count = posts('ownerPreview').length;
+  await same.press(attrs('add'));
+  assert.match(same.html, /data-owner-result="current"/);
+  assert.equal(posts('ownerPreview').length, count);
+  const switching = slotFor(added);
+  await switching.press({'data-owner-variant': 'Клинтон Иствуд'});
+  assert.equal(posts('ownerConfirm').at(-1)[2].ownerConfirm.input.action, 'prefer');
+  const switched = await read();
+  assert.equal(switched.person.name.value, 'Клинтон Иствуд');
+  assert.ok(api.adminPersonOwnerEditor(switched.person, {phase: 'idle'}).includes('data-owner-variant="' + name + '"'), 'the previous name stays to switch back to');
+}
+
 function ownerFailureHtml(code) { return api.adminPersonOwnerEditor(detail.person, {phase: 'refused', error: {code}}); }
 
 // 7. every typed refusal has its own text; an unknown code is shown as itself and is never a success
@@ -194,7 +223,7 @@ assert.match(api.adminPersonOwnerEditor(detail.person, {phase: 'busy'}), /disabl
   const page = fs.readFileSync('public/admin.js', 'utf8');
   assert.match(page, /adminPersonOwnerMount\(host, detail\.person/);
   assert.match(page, /reload: \(\) => adminRender\(\)/);
-  assert.match(page, /saved: \(outcome, untouched\) => adminNameSaved\(/);
+  assert.match(page, /saved: \(outcome, untouched, action\) => adminNameSaved\(/);
   for (const f of ['src/admin/person-owner-view.js', 'src/admin/person-owner-client.js', 'src/admin/person-merge-view.js', 'src/admin/person-merge-client.js']) assert.doesNotMatch(fs.readFileSync(f, 'utf8'), /localStorage|sessionStorage|caches\.|programme\.json|adminLoadSnapshot|XMLHttpRequest/, f);
   assert.doesNotMatch(fs.readFileSync('src/admin/person-owner-client.js', 'utf8'), /setTimeout|setInterval|retry/i, 'the controller never retries a write');
 }

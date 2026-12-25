@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
 
-const page = fs.readFileSync('public/return-home.js', 'utf8') + '\n' + fs.readFileSync('src/admin/client.js', 'utf8') + '\n' + fs.readFileSync('src/admin/film-title-client.js', 'utf8') + '\n' + fs.readFileSync('src/admin/film-letterboxd-check-client.js', 'utf8') + '\n' + fs.readFileSync('public/admin.js', 'utf8').replace(/\nstartAdmin\(\);\s*$/, '\n');
+const page = fs.readFileSync('public/return-home.js', 'utf8') + '\n' + fs.readFileSync('src/admin/client.js', 'utf8') + '\n' + fs.readFileSync('src/admin/film-title-client.js', 'utf8') + '\n' + fs.readFileSync('src/admin/film-letterboxd-check-client.js', 'utf8') + '\n' + fs.readFileSync('src/admin/person-owner-view.js', 'utf8') + '\n' + fs.readFileSync('public/admin.js', 'utf8').replace(/\nstartAdmin\(\);\s*$/, '\n');
 
 function element(name) {
   const node = {
@@ -163,13 +163,14 @@ const saved = () => reply(200, {ok: true, changed: true});
 const tick = async () => {for (let i = 0; i < 12; i++) await new Promise(resolve => setTimeout(resolve, 0));};
 const form = () => $('#admin-detail [data-title-review]');
 const title = () => $('#admin-detail [data-title-manual]');
-const alias = () => $('#admin-detail [data-title-alias]');
+const current = () => $('#admin-detail [data-title-current]').textContent;
+const rows = () => $('#admin-detail [data-title-variants]').innerHTML;
+const pick = value => {context.adminTouch(); form().fire('click', {target: {closest: selector => selector === '[data-title-variant]' ? {getAttribute: () => value} : null}});};
 const result = () => $('#admin-detail [data-title-result]').textContent;
 const note = () => ($('#admin-note').hidden ? '' : $('#admin-note').textContent);
 const listed = () => root.querySelectorAll('#admin-title-queue [data-missing-row]').map(row => row.getAttribute('data-missing-row'));
 const type = (input, value) => {context.adminTouch(); input.value = value; form().fire('input', {target: input});};
 const press = () => {context.adminTouch(); form().fire('submit');};
-const add = () => {context.adminTouch(); $('#admin-detail [data-title-add]').fire('click');};
 let release;
 const held = answer => () => new Promise(resolve => {release = () => resolve(answer);});
 
@@ -209,18 +210,19 @@ async function reset(open = 'film:a') {
   assert.equal($('#admin-title-queue').hidden, true, 'a search hides the list');
 }
 
-// The card: poster or none, the title field and «Сохранить» first, a quiet second field, nothing else to press; the original is never put into the field.
+// The card: the current title is read-only, one empty field with «Добавить», nothing else to press; the original is never put into the field.
 {
   await reset();
   const html = $('#admin-detail').innerHTML;
-  assert.match(html, /Название по-русски<\/label>.*Сохранить<\/button>.*Другой вариант названия<\/label>.*Режиссёр/);
+  assert.match(html, /Название по-русски<\/label>.*data-title-current="">нет<\/p>.*Добавить<\/button>.*Режиссёр/);
+  assert.doesNotMatch(html, /Сохранить|Другой вариант названия/);
   assert.equal(title().value, '');
-  assert.equal(root.querySelectorAll('#admin-detail button').length, 2);
+  assert.equal(root.querySelectorAll('#admin-detail button').length, 1);
   assert.match(html, /themoviedb\.org\/movie\/949/);
   assert.doesNotMatch(html, /Показ|оценк|прогноз/i);
   press();
   assert.equal(posts.length, 0);
-  assert.equal(result(), 'Введите название по-русски.');
+  assert.equal(result(), 'Впиши название по-русски.');
 }
 
 // Nothing else done: the next untitled Film opens at once with the caret in its field, and the saved line leaves the list.
@@ -254,28 +256,6 @@ async function reset(open = 'film:a') {
   assert.equal(document.activeElement, search);
 }
 
-// A draft in the other field, typed before the press or in flight, keeps the card: the facts are read again in place, nothing typed or focused is replaced.
-for (const inFlight of [false, true]) {
-  await reset();
-  type(title(), 'Первый');
-  if (!inFlight) type(alias(), 'Черновик');
-  respond = held(saved());
-  press();
-  const nodes = [title(), alias()];
-  if (inFlight) type(alias(), 'Черновик');
-  alias().focus();
-  cards['film:a'] = card('film:a', {title: 'Первый', version: 'v2'});
-  release();
-  await tick();
-  assert.equal(url.id, 'film:a');
-  assert.deepEqual([title(), alias()], nodes);
-  assert.deepEqual([title().value, alias().value, result()], ['Первый', 'Черновик', 'Название сохранено.']);
-  assert.equal(document.activeElement, alias());
-  assert.equal(form().dataset.version, 'v2', 'the card touched during a save is read again');
-  assert.equal($('#admin-detail-title').textContent, 'Первый');
-  assert.deepEqual(listed(), ['film:b', 'film:c']);
-}
-
 // Saving the last loaded line reads the next page first and opens the line that follows.
 {
   await reset();
@@ -302,7 +282,9 @@ for (const inFlight of [false, true]) {
   cards['film:a'] = card('film:a', {title: 'Первый', version: 'v2'});
   release();
   await tick();
-  assert.deepEqual([url.id, title().value, form().dataset.current], ['film:a', 'Передумал', 'Первый']);
+  assert.deepEqual([url.id, title().value, form().dataset.current, current()], ['film:a', 'Передумал', 'Первый', 'Первый']);
+  assert.equal($('#admin-detail-title').textContent, 'Первый');
+  assert.deepEqual(listed(), ['film:b', 'film:c']);
 }
 
 // Another card opened meanwhile is not touched; the outcome is named at the top.
@@ -340,25 +322,29 @@ for (const [answer, words] of [[saved(), /^Сохранено: Первый$/], 
   assert.deepEqual([url.id, title().value, form().dataset.version], ['film:a', 'Ещё', 'v2']);
 }
 
-// «Добавить вариант» (and Enter in its field) keeps the card: the sent text leaves its field, the title draft stays.
+// A titled Film: «Добавить» records a variant, the title stays, the field empties and the variant is listed with «Сделать главным».
 {
   await reset();
-  type(title(), 'Набираю название');
-  type(alias(), 'Вариант');
-  cards['film:a'] = card('film:a', {version: 'v2'});
-  cards['film:a'].review.item.titleReview.options = [{value: 'Вариант', provenance: {source: 'owner', added: 'alias'}}];
-  context.adminTouch();
-  alias().fire('keydown', {key: 'Enter'});
+  cards['film:a'] = card('film:a', {title: 'Главное'});
+  draw('film:a');
+  cards['film:a'] = card('film:a', {title: 'Главное', version: 'v2'});
+  cards['film:a'].review.item.titleReview.options = [{value: 'Вариант', provenance: {source: 'owner', authority: 'owner', added: 'alias'}}, {value: 'Привезённое', provenance: {source: 'tmdb', imported: 'tmdb'}}];
+  type(title(), 'Вариант');
+  press();
   await tick();
   assert.deepEqual([posts[0].body.effect, posts[0].body.value], ['add_alias', 'Вариант']);
-  assert.deepEqual([url.id, title().value, alias().value, result(), form().dataset.version], ['film:a', 'Набираю название', '', 'Вариант добавлен.', 'v2']);
-  assert.match($('[data-title-variants]').innerHTML, /data-title-variant="Вариант"><span>Вариант<\/span><small>добавлен тобой<\/small>/);
+  assert.deepEqual([url.id, current(), title().value, result(), form().dataset.version], ['film:a', 'Главное', '', 'Вариант добавлен.', 'v2']);
+  assert.match(rows(), /<span>Вариант<\/span><small>добавлен тобой<\/small><button [^>]*data-title-variant="Вариант"[^>]*>Сделать главным/);
+  assert.match(rows(), /<span>Привезённое<\/span><small>TMDB<\/small>/, 'a title a source brought later is offered');
   assert.deepEqual(listed(), ['film:a', 'film:b', 'film:c']);
+  // A title the Film already has but the list leaves out is listed after the press.
   respond = () => reply(200, {ok: true, changed: false, reason: 'duplicate_alias'});
-  type(alias(), 'Вариант');
-  add();
+  type(title(), 'Уже было');
+  press();
   await tick();
   assert.equal(result(), 'Такой вариант уже есть.');
+  assert.match(rows(), /data-title-variant="Уже было"/);
+  assert.equal(title().value, '');
 }
 
 // An unknown outcome keeps the same command, also after another card; an edited field is a new one.
@@ -391,7 +377,8 @@ for (const landed of [true, false]) {
   type(title(), 'Первый');
   press();
   await tick();
-  assert.equal(title().value, 'Первый');
+  assert.equal(title().value, landed ? '' : 'Первый');
+  assert.equal(current(), landed ? 'Первый' : 'нет');
   assert.match(result(), landed ? /^Название сохранено\.$/ : /Неизвестно, записалось ли название/);
   assert.equal(run('adminTitlePending') === null, landed);
 }
@@ -409,63 +396,61 @@ for (const [status, reason, words] of [[409, 'version_conflict', /уже изм�
   assert.equal(url.id, 'film:a');
 }
 
-// A version conflict reads the card again and keeps the drafts, so the next press saves. A title changed elsewhere is shown, not replaced by the draft on its own.
+// A version conflict reads the card again and keeps the draft. A title changed elsewhere is shown, and the next press adds beside it.
 {
   await reset();
   type(title(), 'Мой');
-  type(alias(), 'Черновик');
-  const nodes = [title(), alias()];
+  const node = title();
   respond = () => { cards['film:a'] = card('film:a', {title: 'Чужой', version: 'v7'}); return reply(409, {reason: 'version_conflict'}); };
   press();
   await tick();
   assert.match(result(), /уже изменилось/);
-  assert.deepEqual([title(), alias()], nodes);
-  assert.deepEqual([title().value, alias().value, form().dataset.version, form().dataset.current, $('#admin-detail-title').textContent], ['Мой', 'Черновик', 'v7', 'Чужой', 'Чужой']);
-  respond = saved();
+  assert.equal(title(), node);
+  assert.deepEqual([title().value, form().dataset.version, form().dataset.current, current(), $('#admin-detail-title').textContent], ['Мой', 'v7', 'Чужой', 'Чужой', 'Чужой']);
+  respond = saved;
   press();
   await tick();
-  assert.equal(posts[1].body.expectedVersion, 'v7');
+  assert.deepEqual([posts[1].body.expectedVersion, posts[1].body.effect], ['v7', 'add_alias']);
 }
 
 // A card that could not be read again (after a conflict or a save) is read before the next write.
-for (const [answer, effect] of [[reply(409, {reason: 'version_conflict'}), 'promote'], [saved(), 'add_alias']]) {
+for (const answer of [() => reply(409, {reason: 'version_conflict'}), saved]) {
   await reset();
+  cards['film:a'] = card('film:a', {title: 'Было'});
+  draw('film:a');
   const stored = cards['film:a'];
-  respond = () => { delete cards['film:a']; return typeof answer === 'function' ? answer() : answer; };
-  type(effect === 'promote' ? title() : alias(), 'Первый');
-  const send = () => effect === 'promote' ? press() : add();
-  send();
+  respond = () => { delete cards['film:a']; return answer(); };
+  type(title(), 'Первый');
+  press();
   await tick();
   assert.equal(posts.length, 1);
   assert.equal(form().dataset.stale, '1');
-  type(effect === 'promote' ? title() : alias(), 'Второй');
-  send();
+  type(title(), 'Второй');
+  press();
   await tick();
   assert.equal(posts.length, 1, 'nothing is written over a version that was not read');
   assert.match(result(), /не прочитана/);
-  cards['film:a'] = card('film:a', {version: 'v9'});
-  send();
+  cards['film:a'] = card('film:a', {title: 'Было', version: 'v9'});
+  press();
   await tick();
   assert.deepEqual([posts[1].body.expectedVersion, posts[1].body.value], ['v9', 'Второй']);
   cards['film:a'] = stored;
 }
 
-// The other Russian titles are offered under the field. One press fills it and writes nothing; «Сохранить» then promotes that title.
+// The other Russian titles are listed read-only. «Сделать главным» promotes one at once and keeps the draft; the previous one stays in the list.
 {
   await reset();
   cards['film:a'] = card('film:a', {title: 'Аферистка', reviews: [{from: {value: 'Мошенница'}, to: {value: 'Аферистка'}, effect: 'preferred_changed'}]});
   draw('film:a');
-  const chips = () => $('[data-title-variants]').innerHTML;
-  assert.match(chips(), /data-title-variant="Мошенница"><span>Мошенница<\/span><small>было раньше<\/small>/);
-  assert.doesNotMatch(chips(), /data-title-variant="Аферистка"/);
-  type(alias(), 'Черновик');
-  const chip = $('[data-title-variant]');
-  form().fire('click', {target: {closest: selector => selector === '[data-title-variant]' ? chip : null}});
-  assert.deepEqual([title().value, alias().value, posts.length], ['Мошенница', 'Черновик', 0]);
-  respond = saved();
-  press();
+  assert.match(rows(), /<span>Мошенница<\/span><small>было раньше<\/small>/);
+  assert.doesNotMatch(rows(), /data-title-variant="Аферистка"/);
+  type(title(), 'Черновик');
+  respond = () => { cards['film:a'] = card('film:a', {title: 'Мошенница', version: 'v2', reviews: [{from: {value: 'Аферистка'}, to: {value: 'Мошенница'}, effect: 'preferred_changed'}]}); return saved(); };
+  pick('Мошенница');
   await tick();
-  assert.deepEqual([posts[0].body.effect, posts[0].body.value], ['promote', 'Мошенница']);
+  assert.deepEqual([posts[0].body.effect, posts[0].body.value, posts.length], ['promote', 'Мошенница', 1]);
+  assert.deepEqual([current(), title().value], ['Мошенница', 'Черновик']);
+  assert.match(rows(), /data-title-variant="Аферистка"/);
 }
 
 // «×» stands only on a variant the owner added. It sends one removal, keeps the drafts, and an unknown outcome repeats the same command.

@@ -567,11 +567,16 @@ a.pc-film:hover .pc-film-title{color:var(--lime)}
 @media(max-width:760px){.admin-is-catalog .admin-shell .admin-workspace{gap:14px;margin-top:16px}.admin-is-catalog .admin-views{flex-direction:row;flex-wrap:wrap;gap:6px}.admin-is-catalog .admin-views a{min-height:36px;padding:4px 12px;border:1px solid var(--line);border-radius:999px;font-size:13px}.admin-is-catalog .admin-views a[aria-current=page]{border-color:#748e47}}
 /* The Film card on the same template: a quiet second field, compact credits, and the two closed blocks without the former controls. */
 .pc-original[hidden],.pc-variants[hidden]{display:none}
-.pc-second{margin-top:16px}
-.pc-second .pc-input{height:44px;font-size:15px;background:none;border-color:var(--line)}
-.pc-second .pc-button{height:44px;padding:0 18px;border:1px solid #495440;background:none;color:var(--text);font-weight:500;font-size:14px}
-.pc-second .pc-button:hover:enabled{border-color:var(--lime);color:var(--lime);background:none}
-.pc-second .pc-button:disabled{opacity:.45}
+.pc-current{margin:0 0 14px;font-size:22px;line-height:1.3;overflow-wrap:anywhere}
+.pc-current.is-empty{color:var(--muted)}
+.admin-card .pc-others,.pc-others{list-style:none;margin:14px 0 0;padding:0}
+.pc-others[hidden]{display:none}
+.pc-other{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:center;padding:6px 0;border-top:1px solid var(--line);font-size:15px}
+.pc-other>span{flex:1 1 10em;min-width:0;overflow-wrap:anywhere}
+.pc-other small{color:var(--muted);font-size:12px;white-space:nowrap}
+.pc-other .pc-link{white-space:nowrap}
+.pc .pc-other-x{min-width:36px;min-height:36px;border:0;background:none;color:var(--muted);font:inherit;font-size:18px;cursor:pointer}
+.pc .pc-other-x:hover:enabled{color:var(--lime)}
 .title-review-result{margin:10px 0 0;color:var(--lime);font-size:14px}
 .title-review-result:empty{display:none}
 .title-review-result.is-failed{color:#ffcfbd}
@@ -585,17 +590,6 @@ a.pc-film:hover .pc-film-title{color:var(--lime)}
 .pc .admin-meta button:hover:enabled{border-color:var(--lime);color:var(--lime)}
 .pc .admin-meta button:disabled{opacity:.45;cursor:not-allowed}
 @media(max-width:800px){.admin-card .pc-credits div{grid-template-columns:5.5em minmax(0,1fr)}}
-@media(max-width:560px){.pc-second .pc-input{flex:none;height:44px}}
-.pc-chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
-.pc-chips[hidden]{display:none}
-.pc .pc-chip{display:inline-flex;align-items:baseline;gap:8px;max-width:100%;min-height:36px;padding:6px 14px;border:1px solid #3d4735;border-radius:999px;background:none;color:var(--text);font:inherit;font-size:14px;text-align:left;overflow-wrap:anywhere;cursor:pointer}
-.pc .pc-chip:hover:enabled{border-color:var(--lime);color:var(--lime)}
-.pc .pc-chip small{color:var(--muted);font-size:11px;white-space:nowrap}
-.pc .pc-chip:disabled{opacity:.45}
-.pc-variant{display:inline-flex;align-items:stretch;max-width:100%;border:1px solid #3d4735;border-radius:999px}
-.pc-variant .pc-chip{min-width:0;padding-right:6px;border:0;border-radius:999px 0 0 999px}
-.pc .pc-variant-x{flex:none;min-width:34px;padding:0 10px 0 4px;border:0;border-radius:0 999px 999px 0;background:none;color:var(--muted);font:inherit;font-size:17px;line-height:1;opacity:.6;cursor:pointer}
-.pc .pc-variant-x:hover,.pc .pc-variant-x:focus-visible{color:var(--text);opacity:1}
 .pc-credits a{color:inherit;text-decoration:underline;text-decoration-color:#566450;text-underline-offset:3px}
 .pc-credits a:hover{color:var(--lime);text-decoration-color:var(--lime)}
 .admin-duplicates{margin-bottom:22px}

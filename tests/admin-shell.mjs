@@ -488,8 +488,8 @@ const run = code => vm.runInContext(code, ctx);
 const settle = async () => {await run('adminLive.pending'); await new Promise(resolve => setTimeout(resolve, 0));};
 const url = () => new URL(window.location.href);
 const HEALTH_DESCRIPTION = 'Страница владельца: ограниченное чтение текущей программы: что требует внимания и какие источники эта страница не читает. Чтение ничего не меняет.';
-const CATALOG_DESCRIPTION = 'Страница владельца: поиск фильмов по всему каталогу и карточка фильма. Название по-русски записывается кнопкой «Сохранить».';
-const PEOPLE_DESCRIPTION = 'Страница владельца: поиск людей по всему каталогу и карточка человека. Русское имя записывается по нажатию «Сохранить».';
+const CATALOG_DESCRIPTION = 'Страница владельца: поиск фильмов по всему каталогу и карточка фильма. Название по-русски добавляется кнопкой «Добавить».';
+const PEOPLE_DESCRIPTION = 'Страница владельца: поиск людей по всему каталогу и карточка человека. Русское имя добавляется кнопкой «Добавить».';
 const open = id => `onAdminResult({target:{closest(selector){return selector==='[data-admin-id]'?{getAttribute(name){return {'data-admin-id':'${id}','data-admin-kind':'${id.startsWith('person:') ? 'person' : 'film'}'}[name]||null;},closest(){return null;}}:null;}},preventDefault(){this.defaultPrevented=true;},metaKey:false,ctrlKey:false,shiftKey:false,altKey:false,button:0})`;
 function chrome() {
   return {
@@ -1168,9 +1168,8 @@ assert.match(detail.innerHTML, /data-title-review/);
 // AIR-635 RCA: the metadata section carries the CANONICAL record id (`film:north`), never the programme's stored id (`north`), which the metadata API answers with 404
 assert.match(detail.innerHTML, /data-film-metadata data-film-id="film:north"/);
 assert.doesNotMatch(detail.innerHTML, /data-film-id="north"|data-film-metadata data-stored-id/);
-assert.match(detail.innerHTML, /Название по-русски<\/label><div class="pc-field"><input [^>]*value="Северный мост"/);
-assert.match(detail.innerHTML, /data-title-save>Сохранить</);
-assert.match(detail.innerHTML, /data-title-add>Добавить вариант</);
+assert.match(detail.innerHTML, /Название по-русски<\/label><p class="pc-current" data-title-current>Северный мост<\/p><div class="pc-field"><input [^>]*data-title-manual>/);
+assert.match(detail.innerHTML, /data-title-add>Добавить</);
 assert.doesNotMatch(detail.innerHTML, /Сделать предпочтительным|type="radio"|Показы/);
 assert.doesNotMatch(detail.innerHTML, /Технические сведения|Другие названия|dictionary|letterboxd/);
 assert.doesNotMatch(detail.innerHTML, /admin-folded/);
