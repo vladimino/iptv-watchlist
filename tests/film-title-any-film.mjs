@@ -9,6 +9,8 @@ import {MemoryBucket} from './memory-bucket.mjs';
 import {mutateFilm} from '../src/canonical-mutations.js';
 import {commit,ownerReviewRevision} from '../src/owner-review-d1.js';
 import {filmSearchIndexReadback,measureStatements} from '../src/film-search-index-writer.js';
+import {filmDetailVerdict} from '../src/film-detail-route.js';
+import {filmSearchResponse} from '../src/film-search-reader.js';
 
 const root=fs.mkdtempSync(path.join(process.env.TMPDIR||os.tmpdir(),'iptv-index-owner-'));
 process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});
@@ -66,6 +68,17 @@ const revision=(file,id)=>Number(rows(file,`SELECT revision r FROM canonical_rev
  assert.equal(out.ok,true,JSON.stringify(out));
  await save(f,{});
  assert.deepEqual(ownerAliases(f.file,ID()),[],'removing the whole entry removes its variants');
+}
+
+// The default reads a visitor makes: the Film page and catalogue search both answer the saved variant.
+{
+ const f=fresh();
+ await seed(f.env,603,'The Matrix');
+ assert.equal((await save(f,{tmdb_603:entry('Матрица',['Матричка'])})).ok,true);
+ const page=await filmDetailVerdict(f.env,'tmdb_603');
+ assert.deepEqual(page.sections.metadata.otherTitles,['Матричка'],JSON.stringify(page));
+ const found=await filmSearchResponse(f.env,{q:'Матричка'});
+ assert.deepEqual([found.http,found.body.items?.map(item=>item.filmId)],[200,[ID()]],JSON.stringify(found.body));
 }
 
 // Without the 0060 index tables the variant is still written.
