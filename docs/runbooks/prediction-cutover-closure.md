@@ -30,6 +30,8 @@ Loader stop reasons to treat as a restart of the offline pass (not a retry loop)
 | Runtime assembly | The planner, runner, contracts, compatibility and observation providers are not wired into the Worker or the MCP prediction tools |
 | Final parity wiring | [`scripts/prediction-shadow-final-parity.mjs`](../../scripts/prediction-shadow-final-parity.mjs) produces the bound `{done, digest, bound}` (SELECT only, after the fence, `--verify <result.json>`), but no flip step runs it or calls `completion()`. `done` needs zero unaccounted legacy versions and fingerprints and zero differences; only an `unproven` reconciliation row accounts for something not imported. Its `films` and `identityScope` go to the same `completion()` call |
 
+**Not judged by the final parity, and who owns it.** An empty `prediction_batch_stage`: the drain before the fence (steps 3 and 5; rows left are reviewed with `--stage-rows`, and `completion()` binds them, it does not require none). Baseline coverage: P10 (step 2) and its dry run under the fence (step 7). Profile records: **no step owns them yet**; the repository can save one, no operator does, and it needs control `open`, so it must be delivered to run before the fence.
+
 Until these are delivered, a production fence is at most a rehearsal: while fenced, every legacy prediction read and write is refused (predictions disappear from the pages, and prediction queue refreshes of an EPG publication fail), and the only way out is `--reopen`. Do not run it without a GO that names that effect.
 
 ### Order of the final catch-up and the fence

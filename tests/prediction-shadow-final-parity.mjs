@@ -131,7 +131,24 @@ const names = change => { const copy = structuredClone(data); change(copy); retu
 assert.ok(names(d => { d.shadowVersions[0].predicted_rating = 1; }).includes('wrong_version_column_predicted_rating'));
 assert.ok(names(d => { d.shadowPointers.shift(); d.shadowVersions.shift(); }).includes('unaccounted_version'));
 assert.ok(names(d => { d.shadowGenerations = []; }).includes('unaccounted_fingerprint'));
+assert.ok(names(d => { d.shadowGenerations[0].invalidated_at = T; }).includes('unaccounted_fingerprint'));
+assert.ok(names(d => { d.shadowGenerations[0].schema_version = 2; }).includes('unaccounted_fingerprint'));
+assert.ok(names(d => { d.shadowGenerations[0].prompt_version = 2; }).includes('unaccounted_fingerprint'));
+// unproven evidence accounts only for the fingerprint it names
+const evidence = hash => d => { const row = d.fingerprints[0]; d.shadowGenerations = []; d.reconciliation.push({film_id: 'film:1', historical_key: row.film_id, version_ref: 'e', kind: 'fingerprint', content_hash: hash || row.fingerprint_hash, classification: 'unproven'}); };
+const left = change => { const copy = structuredClone(data); change(copy); return judge(copy).differences.unaccounted_fingerprint.count; };
+assert.equal(left(evidence()), 1);
+assert.equal(left(evidence('f'.repeat(64))), 2, 'stale evidence of another fingerprint accounts for nothing');
 assert.ok(names(d => { d.shadowPointers[0].state = 'conflict'; }).includes('version_neither_current_nor_lineage'));
 assert.ok(names(d => { d.redirects = Array.from({length: 5000}, (_, i) => ({from_id: 'x' + i, to_film_id: 'y'})); }).includes('truncated_read'));
+// an identity change between the snapshot and the binding is not certified, although the binding itself is taken after it
+let waters = 0, armed = false;
+const racing = {
+ prepare: text => { if(text.includes('AS schemaVersion') && ++waters === 2) armed = true; return db.prepare(text); },
+ batch: statements => { if(armed){ armed = false; sql(world.file, "INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:2','film:3','" + T + "')"); } return db.batch(statements); },
+};
+const raced = await finalParity(racing);
+assert.equal(raced.done, false);
+assert.deepEqual(raced.blockers, ['identity_moved_during_read']);
 assert.throws(() => readOnlyDb(db).prepare('DELETE FROM film'), /not_select_only/);
 console.log('prediction shadow final parity: ok');

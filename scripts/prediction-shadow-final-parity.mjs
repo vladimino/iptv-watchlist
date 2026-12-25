@@ -8,7 +8,7 @@ import {fileURLToPath} from 'node:url';
 import * as MC from '../src/prediction-migration-control.js';
 import {canonicalJson} from '../src/catalog-enrichment-plan.js';
 import {sha256Hex} from '../src/sha256-sync.js';
-import {assertSelectOnly, readSnapshot, compareParity, identityMapper, PRODUCTION_DATABASE_ID} from './prediction-shadow-interim-parity.mjs';
+import {assertSelectOnly, readSnapshot, compareParity, identityMapper, readIdentityRows, PRODUCTION_DATABASE_ID} from './prediction-shadow-interim-parity.mjs';
 import {createHttpD1Env} from './events-d1-http-env.mjs';
 import {readTarget} from './d1-adapter.mjs';
 
@@ -19,6 +19,7 @@ export function readOnlyDb(db) {
   return {prepare: sql => db.prepare(assertSelectOnly(sql)), batch: statements => db.batch(statements)};
 }
 
+const identityOf = rows => canonicalJson(['externalIds', 'redirects', 'lidFilms'].map(name => rows[name].map(canonicalJson).sort()));
 const digestOfSet = list => sha256Hex([...list].sort().join('\n'));
 
 // Pure judgement over the snapshot data: every difference class of the P9 comparator, plus the accounting rules.
@@ -34,11 +35,12 @@ export function judge(data) {
   const lineage = new Set(data.shadowLineage.map(r => r.film_id + '|' + r.version_id));
   const pointers = new Map(data.shadowPointers.map(r => [r.film_id, r]));
   const contents = new Map(data.shadowContents.map(r => [r.film_id + '|' + r.fingerprint_hash, r]));
-  const occurrences = new Set(data.shadowGenerations.map(r => r.film_id + '|' + r.fingerprint_hash + '|' + r.generated_at));
+  // Every legacy fingerprint, chosen or not: the occurrence must agree in all the columns the legacy row holds.
+  const occurrence = (filmId, r) => canonicalJson([filmId, r.fingerprint_hash, r.generated_at ?? null, r.schema_version ?? null, r.prompt_version ?? null, r.invalidated_at ?? null]);
+  const occurrences = new Set(data.shadowGenerations.map(r => occurrence(r.film_id, r)));
   // Only an `unproven` row accounts for something that was not imported: a `chosen_current` or `lineage` claim without its relational row is a loss.
   const excluded = data.reconciliation.filter(r => r.classification === 'unproven');
   const records = new Set(excluded.map(r => r.film_id + '|' + r.historical_key + '|' + r.kind + '|' + r.content_hash));
-  const unproven = new Set(excluded.map(r => r.film_id + '|' + r.historical_key + '|' + r.kind));
 
   const films = new Set(data.shadowPointers.map(r => r.film_id));
   const unprovenVersions = [], notCarried = new Set();
@@ -57,8 +59,8 @@ export function judge(data) {
     const {filmId} = map(row.film_id);
     if (!filmId) { note('identity_unmapped_fingerprint', row.film_id); continue; }
     films.add(filmId);
-    const imported = occurrences.has(filmId + '|' + row.fingerprint_hash + '|' + row.generated_at) && contents.get(filmId + '|' + row.fingerprint_hash)?.content_sha256 === row.content_sha256;
-    if (!imported && !unproven.has(filmId + '|' + row.film_id + '|fingerprint')) note('unaccounted_fingerprint', filmId + '|' + row.film_id);
+    const imported = occurrences.has(occurrence(filmId, row)) && contents.get(filmId + '|' + row.fingerprint_hash)?.content_sha256 === row.content_sha256;
+    if (!imported && !records.has(filmId + '|' + row.film_id + '|fingerprint|' + row.fingerprint_hash)) note('unaccounted_fingerprint', filmId + '|' + row.film_id);
   }
   for (const id of versions) {
     const filmId = id.slice(0, id.lastIndexOf('|'));
@@ -96,12 +98,15 @@ export async function finalParity(rawDb) {
   const {before, after, data} = await readSnapshot(query);
   const result = judge(data);
   const {control, bound} = await bindingOf(db, result.films);
+  // `bound` certifies the identity facts as they are now; the Films above were mapped from the snapshot's.
+  const identityMoved = identityOf(await readIdentityRows(query)) !== identityOf(data);
   const blockers = [];
   if (control.state !== 'fenced') blockers.push('old_writers_not_fenced');
   if (!control.journalActive) blockers.push('journal_inactive');
   if (control.newCommits !== 0) blockers.push('new_authority_already_committed');
   const moving = c => canonicalJson([c.state, c.counters, c.journalHigh, c.fenceEpoch, c.stage, c.intents, c.cohorts]);
   if (canonicalJson(before) !== canonicalJson(after) || moving(openedOn) !== moving(control)) blockers.push('moved_during_read');
+  if (identityMoved) blockers.push('identity_moved_during_read');
   blockers.push(...Object.keys(result.differences));
   const done = blockers.length === 0;
   return {

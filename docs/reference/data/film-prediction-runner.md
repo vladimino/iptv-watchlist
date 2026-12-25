@@ -49,6 +49,8 @@ The film_id cutover marker is P11's and does not exist yet. Every entry re-reads
 
 ## Seams and what is not delivered
 
+`src/film-prediction-runner-providers.js` (dormant) supplies the input reader, the compatibility verdict and the observation seam; nothing imports it.
+
 Lease issuing (P17e/P11), the film_id marker and its in-batch guard (P11), the owner facts behind the planner (P8 re-key), reader integration (P17e), retirement of the legacy runner and queue (P12) and any live activation. Nothing here authorizes a production operation.
 
 ## Observation seam and invocation (review round 4)
