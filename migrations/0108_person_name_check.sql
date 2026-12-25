@@ -1,5 +1,5 @@
 -- Schema v108: the Person name check storage of ADR 0296 (Accepted), decisions 2 to 5 (AIR-1115).
--- Number 0108 is proposed; the owner assigns it. Assignment is not an apply GO. Not applied. NEVER applied by a deploy.
+-- The owner assigns the number; the migration index records it. Assignment is not an apply GO. NEVER applied by a deploy.
 -- Applying it is a separate owner operation approval (AIR-1116).
 -- It follows a complete version 107 and refuses anything else before it changes an object: the first statement inserts a
 -- schema_contract row with id 0, which the id check rejects, unless the contract is exactly version 107, the no-downgrade
