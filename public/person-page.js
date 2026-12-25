@@ -229,12 +229,12 @@ const PersonPage=(()=>{
   part('towatch').innerHTML=found?toWatchHTML(toWatch):'';
  }
  function paintHeader(){
-  const {state,person}=model,found=state==='found',name=found?PersonCard.name(person):STATE[state][0],original=found?text(person.originalName):'';
+  const {state,person}=model,found=state==='found',name=found?PersonCard.name(person):STATE[state][0],original=found?PersonCard.originalLine(person):'';
   part('portrait').innerHTML=PersonCard.portrait(found?person.portrait:null);
   part('portrait').hidden=!found&&state!=='loading';
   part('name').textContent=name;
   PageTitle.set(state==='loading'?PageTitle.section('person'):PageTitle.of(name));
-  part('original').textContent=original===name?'':original;
+  part('original').textContent=original;
   part('bell').innerHTML=found&&typeof PersonBell!=='undefined'?PersonBell.slot(model.personId,name):'';
   if(typeof PersonBell!=='undefined')PersonBell.refresh(part('bell'));
   part('roles').textContent=found?person.roles.map(role=>ROLE_TEXT[role]).filter(Boolean).join(' · '):'';

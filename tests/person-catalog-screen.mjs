@@ -404,3 +404,11 @@ function fakeObserver(){
  assert.ok(!other.armed()&&empty.calls.length===1+Screen.AUTO_CONTINUE_MAX);
 }
 console.log('Person catalog screen: URL state, paging, late answers, typed states, Back and Forward');
+
+// The second line of a card is an original name in another script, never another Cyrillic transcription.
+{
+  const Card = new Function(card + ';return PersonCard;')();
+  const html = originalName => Card.card({personId: 'person:actor/1', name: 'Хью Джекман', originalName, roles: ['actor']});
+  assert.ok(!html('Х’ю Джекмен').includes('person-card-original'), 'a Cyrillic variant is not shown');
+  assert.ok(html('Hugh Jackman').includes('Hugh Jackman'), 'a Latin original is shown');
+}

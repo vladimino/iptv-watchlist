@@ -582,7 +582,7 @@ Nothing but a click retries a failure. Back and Forward restore the loaded pages
 
 ### Person page
 
-The page shows the Russian-first name, original name, roles, portrait (with attribution when the license requires it) and counters, and no biography, dates, favourites or external filmography; an unnamed Person has the heading «Имя неизвестно». The filmography is complete, one row per canonical Film with all roles, years new to old or reversed, Films without a year last in both directions under «Год неизвестен»; shows are listed only on the Film page.
+The page shows the Russian-first name, original name, roles, portrait (with attribution when the license requires it) and counters, and no biography, dates, favourites or external filmography; an unnamed Person has the heading «Имя неизвестно». The original name is shown, there and on the shared Person card, only when it differs from the heading and holds no Cyrillic letter; a Cyrillic value is another transcription. Search still matches it. The filmography is complete, one row per canonical Film with all roles, years new to old or reversed, Films without a year last in both directions under «Год неизвестен»; shows are listed only on the Film page.
 
 `public/person-page.js` ([AIR-999](https://trello.com/c/mrVBCvQD)) reads `GET /api/catalog/person/<id>` and `GET /api/catalog/person/<id>/filmography` in parallel; `<id>` is `encodeURIComponent` of the decoded id. Both are served by the [Person page reads](#person-page-reads-air-997).
 
