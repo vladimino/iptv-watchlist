@@ -959,6 +959,10 @@ export const FILES={
    "suite": "core",
    "note": "AIR-1132 / ADR 0298. Airing history capture in the pointer batch (inert without the table, outgoing started slots, latest capture wins, never blocks a publication) and the gated one-off backfill."
   },
+  "airing-history-attach.mjs": {
+   "suite": "core",
+   "note": "AIR-1132. The gated one-off attach of unattached airing_history rows on the real migration chain: only unambiguous keys, dry run writes nothing, bounded statements seeking the primary key, resumable, verified, revertible from its manifest."
+  },
   "d1-migration-window-v104.mjs": {
    "suite": "core",
    "note": "AIR-1134. The shared operator window v104 to v105 for numbered 0105 (person subscriptions; 0104 must already be applied): pins and reference, status, one atomic apply, refusals before any write, lost-response classification."
@@ -2657,6 +2661,20 @@ export const FILES={
  "person-search-index-operator.mjs": {
   "suite": "core",
   "note": "AIR-982: the owner-only Person search index operator end to end on scratch SQLite: refusals, fenced batches, concurrent writer, partial failure and resume, parity pass, marker opening, reader answers."
+ },
+ "person-search-index-operator-mutation-b.mjs": {
+  "suite": "non-functional",
+  "kind": "mutation",
+  "note": "Every assertion is that a one-rule mutant is killed by the matching functional test, or that a neutral edit is not. That measures how effective the tests are. It is not a check of production behaviour."
+ },
+ "person-search-index-operator-mutation-c.mjs": {
+  "suite": "non-functional",
+  "kind": "mutation",
+  "note": "Every assertion is that a one-rule mutant is killed by the matching functional test, or that a neutral edit is not. That measures how effective the tests are. It is not a check of production behaviour."
+ },
+ "person-search-index-operator-mutation-lib.mjs": {
+  "suite": "support",
+  "note": "Library of runMutationPart. Executing this file runs no check. The three part files import it and run the mutant-kill checks in the non-functional suite."
  },
  "person-search-index-operator-mutation.mjs": {
   "suite": "non-functional",
