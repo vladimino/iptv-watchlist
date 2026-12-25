@@ -390,7 +390,7 @@ The rule is deterministic, uses no model call and no new stored state (`src/pred
 ## Amendment 3 (2026-12-25): catch-up before the fence, and cutover with known metadata coverage gaps
 
 **Decision date:** 2026-12-25 (Product Owner; selected options: (a) keep the delivered order, the final catch-up runs before the fence and the fence batch refuses when anything changed since; (b) cut over with the known metadata coverage gaps. The alternatives, rewriting the catch-up to run under closed writers and holding the cutover until coverage is complete, are rejected).
-**Approval source:** APPROVAL_SOURCE_URL
+**Approval source:** https://github.com/vladimino/iptv-watchlist/pull/2280#issuecomment-8067028144
 **Amends:** the cutover protocol of decision 16 (the order of the catch-up and the closure) and the reading of node X2 as a prerequisite of P11.
 
 - **(a) Order.** The final catch-up of everything changed since the snapshot token runs before the fence, with the legacy writers quiescent. The fence batch proves in the same transaction that the journal head, the applied stream counters, the leases and the held stage are still what the catch-up acknowledged, and rolls back entirely otherwise; the run is then repeated. Final parity stays exact and under old-writer closure, and the flip stays behind it. This replaces "catch up from the snapshot token" under the closed writers.
