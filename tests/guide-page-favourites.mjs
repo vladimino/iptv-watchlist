@@ -1,4 +1,4 @@
-// ADR 0294 (AIR-1098): favourite channels on the shipped public/guide-page.js: the star, the «Избранное» category, the default channel and failures.
+// ADR 0294 (AIR-1098): favourite channels on the shipped public/guide-page.js: the star, the «Избранное» block, the default channel and failures.
 import fs from 'node:fs';
 import assert from 'node:assert/strict';
 
@@ -71,7 +71,7 @@ function page({href = 'https://x.test/guide', saved = {}} = {}) {
     search: value => root.querySelector('.guide-search').listeners.input({target: {value}}),
     filter: (name, value) => press('[data-guide-filter] button', {value, closest: () => ({dataset: {guideFilter: name}})})};
 }
-const favouriteGroup = tree => /<div class="guide-group"><button[^>]*data-guide-category="@favourites".*?<\/div><\/div>/.exec(tree)?.[0] || '';
+const favouriteGroup = tree => /<div class="guide-fav"[^>]*>.*?<\/div>/.exec(tree)?.[0] || '';
 
 // The default waits for the favourites; then the first listed favourite opens, and both rows and headers are marked.
 {
@@ -88,8 +88,9 @@ const favouriteGroup = tree => /<div class="guide-group"><button[^>]*data-guide-
   assert.equal(p.heading(), 'Zulu');
   assert.equal(p.store.get('guide.channel'), 'z');
   const tree = p.tree(), group = favouriteGroup(tree);
-  assert.ok(tree.indexOf('@favourites') < tree.indexOf('data-guide-category="x"'), 'first in the tree');
-  assert.ok(group.includes('aria-expanded="true"') && group.includes('class="guide-cat is-selected"') && group.includes('data-guide-in="favourites" aria-pressed="true"'));
+  assert.ok(tree.indexOf('class="guide-fav"') < tree.indexOf('data-guide-category="x"'), 'first in the tree');
+  assert.ok(tree.indexOf('Избранное</div>') < tree.indexOf('class="guide-fav"') && tree.indexOf('class="guide-fav"') < tree.indexOf('Категории</div>'));
+  assert.ok(!group.includes('aria-expanded') && group.includes('data-guide-in="favourites" aria-pressed="true"'), 'a block that does not collapse');
   assert.ok(/class="guide-cat is-selected" data-guide-category="x"/.test(tree));
   assert.equal(tree.match(/data-guide-channel="z"[^>]*aria-pressed="true"/g).length, 2);
   assert.ok(/guide-all"><span>Все каналы<\/span><span class="guide-count">3</.test(tree), 'each show once');
@@ -162,7 +163,7 @@ for (const broken of [{fail: true}, {list: {contract: 'other', items: []}}]) {
   p.open();
   await flush();
   assert.equal(p.heading(), 'Alpha', 'a failed read does not hold the default');
-  assert.ok(!p.tree().includes('@favourites'));
+  assert.ok(!p.tree().includes('guide-fav') && !p.tree().includes('Избранное</div>'));
   assert.deepEqual([p.star().attributes.get('aria-disabled'), p.star().attributes.has('aria-pressed'), p.star().title], ['true', false, 'Избранное сейчас недоступно']);
   assert.equal(p.note().textContent, 'Избранное сейчас недоступно');
   p.star_press();
