@@ -2884,6 +2884,9 @@ export const FILES={
  "film-prediction-reconciler.mjs": {
   "suite": "core"
  },
+ "film-prediction-model-view.mjs": {
+  "suite": "core"
+ },
  "film-prediction-repository.mjs": {
   "suite": "core"
  },
