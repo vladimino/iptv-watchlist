@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {world, canonize, seedPerson, ownerName, credit, exec, films, q, AT} from './support/person-search-fixture.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import * as Statements from '../src/admin-name-dead-end.js';
+import {stageSql} from './support/flipped-personal.mjs';
 import {adminHarness} from './support/person-duplicates-fixture.mjs';
 
 const actor = slug => 'person:actor/' + slug, keyed = n => 'person:tmdb_actor/' + n;
@@ -17,6 +18,11 @@ const CASES = [
   [keyed(3), 'film:rated', 1, 'history', [['tmdb', 'complete_with_gaps', 'no_russian_name'], ['ai', 'complete_with_gaps', 'model_null']], true],
   [keyed(4), 'film:rated', 2, 'new', [['tmdb', 'due', 'new_person']], false], // lookup pending
   [keyed(5), 'film:wl', 2, 'new', [['tmdb', 'complete', 'written']], false],
+  [keyed(6), 'film:rated', 3, 'history', [['tmdb', 'complete_with_gaps', 'no_russian_name'], ['ai', 'complete', 'written']], true], // the translation is over and left no Russian name
+  [keyed(7), 'film:rated', 4, 'history', [['tmdb', 'complete_with_gaps', 'no_russian_name'], ['ai', 'not_applicable', 'no_original']], true],
+  [keyed(8), 'film:rated', 5, 'history', [['tmdb', 'complete_with_gaps', 'no_russian_name'], ['ai', 'due', 'model_failed']], false],
+  [actor('unheld-tmdb'), 'film:seen', 2, 'history', [['tmdb', 'not_applicable', 'no_proven_key'], ['wikidata', 'not_applicable', 'no_proven_key']], true], // a key is asserted and not held
+  [actor('unheld-wikidata'), 'film:seen', 3, 'history', [['tmdb', 'not_applicable', 'no_proven_key'], ['wikidata', 'not_applicable', 'no_proven_key']], true],
   [actor('russian'), 'film:wl', 3, 'new', [['tmdb', 'not_applicable', 'no_proven_key']], false],
   [actor('eleventh'), 'film:wl', 10, 'new', [['tmdb', 'not_applicable', 'no_proven_key']], false],
   [actor('other-film'), 'film:out', 0, 'new', [['tmdb', 'not_applicable', 'no_proven_key']], false],
@@ -37,6 +43,8 @@ exec(file, [
     `INSERT INTO personal_fact (film_id,kind,value,observed_at,source,source_key,observation_id,rev,updated_at) VALUES (${q(film)},${q(kind)},${value},${q(AT)},'owner',${q('k' + i)},${q(String(i).repeat(64))},1,${q(AT)});`),
 ].join('\n'));
 exec(file, "UPDATE owner_review_authority SET mode='d1',generation=5,writes='open' WHERE id=1;");
+const unheld = (slug, scheme, value) => `INSERT INTO person_record_external_id (record_id,person_id,scheme,value,trusted,conflicting,source,obtained,observed_at) VALUES (${q(actor(slug))},${q(actor(slug))},${q(scheme)},${q(value)},0,1,'tmdb','credit',${q(AT)});`;
+exec(file, unheld('unheld-tmdb', 'tmdb_person', '900') + unheld('unheld-wikidata', 'wikidata', 'Q900') + stageSql('A'));
 canonize(file);
 
 const {fetch, access} = adminHarness(file);
@@ -71,4 +79,9 @@ for (const [name, text] of Object.entries(Statements).filter(([name]) => name.en
   const walks = plan.filter(detail => /^SCAN /.test(detail) && !/^SCAN (j VIRTUAL TABLE|\(subquery)/.test(detail));
   assert.deepEqual(walks, [], name + ': ' + plan.join(' | '));
 }
+// Watched or Watchlist that cannot be read refuses the list: a narrower scope is never served as the whole one.
+exec(file, "UPDATE personal_stage SET state='closed' WHERE stage='A';");
+const refused = await (await fetch('/api/admin/people/name-dead-end')).json();
+assert.deepEqual([refused.items, refused.nextCursor, /^personal_/.test(refused.unavailable?.reason)], [[], null, true], JSON.stringify(refused));
+exec(file, "UPDATE personal_stage SET state='open' WHERE stage='A';");
 console.log('admin-name-dead-end: ok, rows read per page at most ' + (await walk(20)).rowsMax);

@@ -418,6 +418,7 @@ async function adminLiveNameDeadEnd(env,url){
  if(!adminLiveLoaded())return json({error:'storage_unavailable',reason:'reader_unloaded'},503);
  try{
   const found=await AdminNameDeadEnd.readNameDeadEnd(env,{after,limit});
+  if(found.unavailable)return answer({unavailable:{reason:found.unavailable}});
   let items=[];
   if(found.ids.length){
    const read=await AdminLiveReader.readAdminLivePeople(env,found.ids);

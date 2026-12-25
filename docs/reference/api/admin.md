@@ -806,8 +806,8 @@ UI: the Person card ends with the quiet link «Это дубль? Объедин
 
 - **Scope.** Directors and the first ten billed actors of the Films the owner watched, rated or has in the Watchlist.
 - **Listed.** No lookup or AI step pending and nothing left to run, as the amendment states it, and the `localization-missing` rule of the queues holds. A pending lookup or AI translation keeps a Person out.
-- **Paging.** One page reads one batch of 30 scope Films in Film id order and serves at most `limit` People of it; a Person is served under the first scope Film that credits them. `nextCursor` continues the batch or moves to the next one, and a page may be empty with a `nextCursor`. A cursor of another `limit` is 400 `stale_cursor`.
-- **Refusals.** `unavailable.reason` is set when the Person authority or the names cannot be read; a storage failure is 503.
+- **Paging.** One page reads one batch of 30 scope Films in Film id order and takes at most `limit` candidates of it (a page may hold fewer); a Person is served under the first scope Film that credits them. `nextCursor` continues the batch or moves to the next one, and a page may be empty with a `nextCursor`. A cursor of another `limit` is 400 `stale_cursor`.
+- **Refusals.** `unavailable.reason` is set when watched or Watchlist cannot be read or moves during the read (a narrower scope is never served), or the Person authority or the names cannot be read; a storage failure is 503.
 
 The page asks for twenty lines a page; one press follows `nextCursor` for at most six batches. For each line the page reads the Person detail (Latin name, roles), four lines at a time. On a wide screen the first line is opened at once without moving the focus; a pressed line puts the caret into «Имя по-русски».
 
