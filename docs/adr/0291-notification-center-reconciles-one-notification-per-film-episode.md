@@ -7,6 +7,7 @@
 **Amendment 1:** Accepted 2026-12-25, [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2260#issuecomment-8063416254): interface appearance removed from this record  
 **Amendment 2:** Accepted 2026-12-25, [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2273#issuecomment-8065128967): how long a notification is shown and counted  
 **Amendment 3:** Accepted 2026-12-25, [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2273#issuecomment-8065128967): no `person` reason for a Watchlist Film  
+**Amendment 4:** Accepted 2026-12-25, [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2289#issuecomment-8070045184): a shorter episode gap for a Film with an active «Особо жду» subscription  
 **Related work:** [AIR-1012](https://trello.com/c/FnrrjF0f); [ADR 0285](0285-anticipated-films-are-a-separate-owner-preference.md) («Особо жду»), [ADR 0114](0114-film-availability-lifecycle.md), [ADR 0248](0248-availability-is-the-published-generation-related-to-film-id-at-write-and-read-by-film-id.md), [ADR 0267](0267-finds-keep-the-last-replayed-discovery-slots-until-the-pinned-run-replays.md), [ADR 0236](0236-canonical-person-lifecycle-and-person-enrichment.md), [ADR 0186](0186-letterboxd-sync-and-independent-watchlist-authority.md), [ADR 0246](0246-personal-facts-are-d1-native-relational-facts-by-film-id.md), [ADR 0107](0107-get-head-read-side-effect-boundary.md)  
 **Supersedes:** None  
 **Superseded by:** None
@@ -188,6 +189,21 @@ This narrows what the routes of section 9 return and what the unread count of se
 2. An unreadable Watchlist authority skips `person` for that run.
 3. `anticipated` is unchanged.
 4. It applies to new reasons only: stored notifications and reasons are neither deleted nor hidden.
+
+## Amendment 4 (2026-12-25, AIR-1153): a shorter gap for a subscribed Film
+
+**Status:** Accepted, 2026-12-25. **Approval source:** [Product Owner decision, recorded on the delivery PR](https://github.com/vladimino/iptv-watchlist/pull/2289#issuecomment-8070045184) (selected option: a 3-day pause)
+
+The owner may wait for a better copy of a Film that stays subscribed, so its next showing after a short break must notify.
+
+1. For a Film with an active «Особо жду» subscription (the shared active predicate; a merged family counts as one) a new episode needs at least **3** covered Madrid days with no known show. Every other Film keeps 14. Covered days (section 3) are unchanged. This narrows owner decision 1.
+2. The gap lies between two consecutive known shows. For a subscribed Film every show later than `last_show_start_ms` is checked, not only up to the earliest current show: the window can still hold the old show while the next one is already listed. A Film with no episode row and no stored history opens its first episode as before.
+3. The length is decided by the subscription at the pass that first sees the later show; the stored episode does not record it. Subscribing after that pass changes nothing for that show. An episode already open or silent when the bell is set is followed by a new one after the next such gap. After unsubscribing, or once the subscription is consumed, 14 applies.
+4. The rule is about episodes, so it applies to every kind: `find` stays once per Film ever; `person` may repeat once per new episode. The rebaseline (still silent) and the after-subscribe `person` step use the same length, whether or not the `anticipated` type is enabled.
+5. If the subscriptions cannot be read, a Film whose answer depends on them (a gap of 3 or more and under 14 covered days) is neither written nor given reasons in that pass; a later pass decides it.
+6. No migration and no backfill. A later show already recorded in `last_show_start_ms` is not examined again. A subscribed Film outside the window at deploy that returns after 3 or more covered days notifies.
+
+The limit of section 3 stands: a gap whose days no replayed publication covers does not count, and a short gap has less margin for a missed publication than a long one.
 
 ## Alternatives considered
 

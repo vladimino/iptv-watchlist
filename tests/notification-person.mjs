@@ -201,6 +201,19 @@ async function started(options){
  assert.equal(w.sql("SELECT COUNT(*) n FROM notification WHERE film_id='film:a'")[0].n,2);
 }
 
+// ---- AIR-1153: a short gap of a subscribed Film is a new episode, so `person` repeats once; the POST step opens it and the next pass adds `anticipated` ----
+{
+ const w=await started();
+ w.run(insert('film_anticipation',{film_id:'film:a',subscribed_at:'2027-01-01T10:30:00.000Z',subscribed_on:'2027-01-01'}));
+ await w.subscribe(ANNA,'2027-01-01T11:00:00Z');await w.pass('2027-01-01T11:00:00Z');
+ for(const day of ['2027-01-04','2027-01-05','2027-01-06']){w.publish(day+'T09:00:00Z',[['film:z',iso(at(day+'T09:00:00Z')+3*D)]]);await w.pass(day+'T10:00:00Z');}
+ w.publish('2027-01-07T09:00:00Z',[['film:a','2027-01-07T20:00:00Z']]);
+ await w.step(ANNA,'2027-01-07T09:30:00Z');
+ assert.equal(w.reasons().filter(key=>key.startsWith('film:a')).length,2,'the step repeats `person` for the new episode');
+ await w.pass('2027-01-07T10:00:00Z');await w.pass('2027-01-07T11:00:00Z');
+ assert.deepEqual(w.reasons().filter(key=>key.startsWith('film:a')),['film:a:anticipated:','film:a:person:'+ANNA,'film:a:person:'+ANNA]);
+}
+
 // ---- merged Films: no repeat for either id's current episode ----
 {
  const w=await started();

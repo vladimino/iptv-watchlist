@@ -201,17 +201,18 @@ async function started(now,shows=[],setup=()=>{}){
 
 // ---- episodes: 13 and 14 covered days; the ADR example; generations that count for nothing ----
 {
- const scenario=async(returnStart,options={})=>{
+ const scenario=async(returnStart,{bell=false}={})=>{
   const w=await started('2027-01-01T10:00:00Z',[['film:a','2027-01-01T20:00:00Z']]);
-  daily(w,'2027-01-02T06:00:00Z','2027-01-08T06:00:00Z',options);
-  w.bell('film:a','2027-01-01T11:00:00Z');w.predict('10',5,'high');
+  daily(w,'2027-01-02T06:00:00Z','2027-01-08T06:00:00Z');
+  if(bell)w.bell('film:a','2027-01-01T11:00:00Z');
+  w.predict('10',5,'high');
   w.run("UPDATE notification_pass SET last_success_at='2027-01-09T06:30:00.000Z';"); // the hourly passes in between
   const run=w.publish('2027-01-09T06:00:00Z',[['film:a',returnStart]]);
   await w.pass('2027-01-09T07:00:00Z');
   return {w,run};
  };
  // The publication of 9 January covers 6..16; the baseline run of 1 January covers 29 December..2 January; the daily runs cover up to 11 January.
- const opened=(await scenario('2027-01-16T05:00:00Z')).w;
+ const opened=(await scenario('2027-01-16T05:00:00Z',{bell:true})).w;
  assert.deepEqual([opened.episode('film:a').episode_at,opened.episode('film:a').silent],['2027-01-09T06:00:00.000Z',0],'2..15 January are 14 covered days');
  assert.deepEqual(opened.kinds(),['film:a:anticipated','film:a:find']);
  const thirteen=(await scenario('2027-01-15T10:00:00Z')).w;
@@ -253,6 +254,93 @@ async function started(now,shows=[],setup=()=>{}){
   await w.pass('2027-02-01T07:00:00Z');
   assert.equal(w.episode('film:b').silent,silent,history);
  }
+}
+
+// ---- AIR-1153 (amendment 4): a subscribed Film opens a new episode after 3 covered days; every other Film keeps 14 ----
+{
+ // film:a and film:b were last listed on 1 January; daily publications cover the days after it. Then both are listed again at `back`.
+ const returned=async(back,{setup=()=>{},now='2027-01-06T07:00:00Z'}={})=>{
+  const w=await started('2027-01-01T10:00:00Z',[['film:a','2027-01-01T20:00:00Z'],['film:b','2027-01-01T21:00:00Z']]);
+  daily(w,'2027-01-02T06:00:00Z','2027-01-05T06:00:00Z');
+  w.run("UPDATE notification_pass SET last_success_at='2027-01-06T06:30:00.000Z';");
+  setup(w);
+  w.publish('2027-01-06T06:00:00Z',[['film:a',back],['film:b',back]]);
+  return {w,result:await w.pass(now)};
+ };
+ const bell=w=>w.bell('film:a','2027-01-03T12:00:00Z'); // set during the first (silent) episode, between the shows: the owner's case
+ const opened=(await returned('2027-01-05T10:00:00Z',{setup:bell})).w;
+ assert.deepEqual([opened.episode('film:a').silent,opened.episode('film:a').episode_at,opened.kinds()],[0,'2027-01-06T06:00:00.000Z',['film:a:anticipated']],'2..4 January are 3 covered days');
+ assert.equal(opened.episode('film:b').silent,1,'a Film without a subscription keeps 14');
+ const two=(await returned('2027-01-04T10:00:00Z',{setup:bell})).w;
+ assert.deepEqual([two.episode('film:a').silent,two.notes()],[1,[]],'2 covered days');
+ const off=(await returned('2027-01-05T10:00:00Z',{setup:w=>{bell(w);w.run('DELETE FROM film_anticipation;');}})).w;
+ assert.deepEqual([off.episode('film:a').silent,off.notes()],[1,[]],'unsubscribed before the return');
+ const watched=(await returned('2027-01-05T10:00:00Z',{setup:w=>{bell(w);w.run(insert('personal_viewing',{film_id:'film:a',viewing_key:'viewing:x',key_basis:'viewing_id',viewing_id:'1',watched_date:'2027-01-04',viewings:1,viewings_certain:1,ratings_at_entry_json:'[null]',rewatch:'unknown',aliases_json:'[]',changes_json:'[]',first_observed_at:'2027-01-04T22:00:00.000Z',observed_at:'2027-01-04T22:00:00.000Z',page:1,rev:1,updated_at:T}));}})).w;
+ assert.equal(watched.episode('film:a').silent,1,'a consumed subscription is not active');
+ // A bell set after the pass that saw the return: nothing, the show is already listed. The next short gap notifies.
+ const late=(await returned('2027-01-05T10:00:00Z')).w;
+ late.bell('film:a','2027-01-06T08:00:00Z');
+ await late.pass('2027-01-06T09:00:00Z');
+ assert.deepEqual([late.episode('film:a').silent,late.notes()],[1,[]]);
+ daily(late,'2027-01-07T06:00:00Z','2027-01-08T06:00:00Z');
+ late.run("UPDATE notification_pass SET last_success_at='2027-01-09T06:30:00.000Z';");
+ late.publish('2027-01-09T06:00:00Z',[['film:a','2027-01-09T10:00:00Z']]);
+ await late.pass('2027-01-09T07:00:00Z');
+ assert.deepEqual(late.kinds(),['film:a:anticipated']);
+
+ // The old show is still in the window when the next one is listed, in the same pass or in a later one: the gap is between the known shows.
+ for(const together of [false,true]){
+  const w=await started('2027-01-01T10:00:00Z');
+  w.bell('film:a','2027-01-01T11:00:00Z');
+  const shows=[['film:a','2027-01-02T20:00:00Z'],['film:a','2027-01-06T10:00:00Z']];
+  if(!together){w.publish('2027-01-02T08:00:00Z',[shows[0]]);await w.pass('2027-01-02T09:00:00Z');}
+  w.publish('2027-01-03T08:00:00Z',shows);
+  await w.pass('2027-01-03T09:00:00Z');
+  await w.pass('2027-01-03T10:00:00Z');
+  if(together){
+   // With no row and no earlier history the Film is simply new.
+   assert.deepEqual(w.notes().map(row=>row.episode_at),['2027-01-03T08:00:00.000Z']);
+  }else assert.deepEqual(w.notes().map(row=>row.episode_at),['2027-01-02T08:00:00.000Z','2027-01-03T08:00:00.000Z']);
+ }
+ // Two new shows at once with the gap between them.
+ const pair=await started('2027-01-01T10:00:00Z',[['film:a','2027-01-01T20:00:00Z']]);
+ pair.bell('film:a','2027-01-01T11:00:00Z');
+ pair.publish('2027-01-02T08:00:00Z',[['film:a','2027-01-01T20:00:00Z'],['film:a','2027-01-03T10:00:00Z'],['film:a','2027-01-07T10:00:00Z']]);
+ await pair.pass('2027-01-02T09:00:00Z');
+ assert.deepEqual([pair.kinds(),pair.episode('film:a').last_show_start_ms],[['film:a:anticipated'],at('2027-01-07T10:00:00Z')]);
+
+ // A gap that the previous rule already passed over (the return is recorded) stays silent after the deploy.
+ const past=(await returned('2027-01-05T10:00:00Z')).w;
+ past.bell('film:a','2027-01-01T11:00:00Z');
+ await past.pass('2027-01-06T08:00:00Z');
+ assert.deepEqual([past.episode('film:a').silent,past.notes()],[1,[]]);
+
+ // A rebaseline applies the same length and stays silent.
+ const paused=(await returned('2027-01-09T10:00:00Z',{setup:w=>{bell(w);w.run("UPDATE notification_pass SET last_success_at='2027-01-02T06:30:00.000Z';");}}));
+ assert.deepEqual([paused.result.mode,paused.w.episode('film:a').episode_at,paused.w.episode('film:a').silent,paused.w.episode('film:b').episode_at,paused.w.notes()],
+  ['rebaseline','2027-01-06T07:00:00.000Z',1,'2027-01-01T10:00:00.000Z',[]]);
+
+ // A rebaseline with unreadable subscriptions still silences the return, so no later pass announces it.
+ const blind=(await returned('2027-01-09T10:00:00Z',{setup:w=>{bell(w);w.run("UPDATE notification_pass SET last_success_at='2027-01-02T06:30:00.000Z';");w.run('ALTER TABLE personal_viewing RENAME TO held_viewing;');}}));
+ assert.deepEqual([blind.result.mode,blind.w.episode('film:a').silent,blind.w.episode('film:a').last_show_start_ms,blind.w.notes()],['rebaseline',1,at('2027-01-09T10:00:00Z'),[]]);
+
+ // Unreadable subscriptions: a Film whose answer depends on them is left untouched and decided later; a shorter gap is written as usual.
+ const broken=(await returned('2027-01-05T10:00:00Z',{setup:w=>{bell(w);w.run('ALTER TABLE personal_viewing RENAME TO held_viewing;');}}));
+ assert.deepEqual([broken.w.episode('film:a').last_show_start_ms,broken.w.episode('film:b').last_show_start_ms,broken.w.notes()],[at('2027-01-01T20:00:00Z'),at('2027-01-01T21:00:00Z'),[]]);
+}
+
+// ---- AIR-1153: `find` stays once per Film ever across short gaps, and a merged Film keeps the subscription's rule ----
+{
+ const w=await started('2027-01-01T10:00:00Z');
+ w.predict('10',5,'high');w.bell('film:a','2027-01-01T11:00:00Z');
+ w.publish('2027-01-02T08:00:00Z',[['film:a','2027-01-02T20:00:00Z']]);
+ await w.pass('2027-01-02T09:00:00Z');
+ w.merge('film:a','film:b');w.bell('film:b','2027-01-01T11:00:00Z');w.run("DELETE FROM film_anticipation WHERE film_id='film:a';");
+ daily(w,'2027-01-03T06:00:00Z','2027-01-05T06:00:00Z');
+ w.run("UPDATE notification_pass SET last_success_at='2027-01-06T06:30:00.000Z';");
+ w.publish('2027-01-06T06:00:00Z',[['film:b','2027-01-06T10:00:00Z','10']]);
+ await w.pass('2027-01-06T07:00:00Z');
+ assert.deepEqual(w.notes().map(row=>[row.film_id,row.episode_at.slice(0,10),row.kind]),[['film:a','2027-01-02','anticipated'],['film:a','2027-01-02','find'],['film:b','2027-01-06','anticipated']]);
 }
 
 // ---- find once per Film ever; anticipated again in the next episode ----
