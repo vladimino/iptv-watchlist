@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import * as L from './prediction-p17e-bundle-lib.mjs';
-import {canonize,credit,ownerName,reindex,seedPerson} from './support/person-search-fixture.mjs';
+import {canonize,credit,merge,ownerName,reindex,rows,seedPerson} from './support/person-search-fixture.mjs';
 
 const {q,AT,sqlite}=L;
 const TEAM='https://site-films-team.cloudflareaccess.com',AUD='b2'.repeat(32),OWNER='owner@example.test',HOST='https://iptv.example';
@@ -21,12 +21,21 @@ for(const [i,[year,runtime,genres]] of FILMS.entries()){
  if(genres!==null)sqlite(file,`INSERT INTO film_metadata (film_id,schema_version,year,runtime,genres_json,payload_json,content_sha256,updated_at) VALUES (${q(F(n))},1,${year??'NULL'},${runtime??'NULL'},${q(JSON.stringify(genres))},'{}','${'a'.repeat(64)}',${q(AT)});`);
 }
 await seedPerson(file,NOLAN,['Christopher Nolan']);await seedPerson(file,LYNCH,['David Lynch']);await seedPerson(file,ACTOR,['Clint Eastwood']);
+await seedPerson(file,'person:tmdb_director/190',['Clint Eastwood']);
 ownerName(file,NOLAN,'Кристофер Нолан');
 // Two records of one credit (two characters) are one credit. F6 has no director.
 sqlite(file,[1,2,3,4].map(n=>credit(NOLAN,NOLAN,F(n),'director')).join('')+credit(NOLAN,NOLAN,F(1),'director',1)+credit(LYNCH,LYNCH,F(5),'director')+credit(LYNCH,LYNCH,F(7),'director')
  +[1,3,6,7].map(n=>credit(ACTOR,ACTOR,F(n),'actor')).join(''));
 canonize(file);
 await reindex(file,[NOLAN,LYNCH,ACTOR]);
+// One Person of two records with an AI name scoped to both (valid); an AI name whose scope reaches a record of another Person (a split: not this Person's).
+const SECOND='person:tmdb_director/190';
+const joined=await merge(file,[ACTOR,SECOND]);
+const [{person_id:EASTWOOD}]=rows(file,`SELECT person_id FROM person_record WHERE record_id=${q(ACTOR)}`);
+assert.equal(rows(file,`SELECT COUNT(*) AS n FROM person_record WHERE person_id=${q(EASTWOOD)}`)[0].n,2,JSON.stringify(joined));
+const aiName=(record,value,scope)=>sqlite(file,`INSERT INTO person_localization_source (person_id,source,value,source_version,provenance_json,request_id,observed_at,updated_at) VALUES (${q(record)},'ai',${q(value)},'v1',${q(JSON.stringify({scope,validated:true,kind:'ru_translation',model:'m',promptVersion:'1',inputDigest:'d',acceptedValue:value}))},'req-${record}',${q(AT)},${q(AT)});`);
+aiName(ACTOR,'Клинт Иствуд',[ACTOR,SECOND]);
+aiName(LYNCH,'Чужое имя',[LYNCH,ACTOR]);
 const fact=(n,kind,value)=>`INSERT INTO personal_fact (film_id,kind,value,observed_at,source,source_key,observation_id,rev,updated_at) VALUES (${q(F(n))},${q(kind)},${value},${q(AT)},'owner','${kind}${n}','${String(n).repeat(64)}',1,${q(AT)});`;
 const viewing=(n,date,rating,count=1,rewatch='false')=>`INSERT INTO personal_viewing (film_id,viewing_key,key_basis,viewing_id,watched_date,viewings,viewings_certain,rating_at_entry,ratings_at_entry_json,rewatch,aliases_json,changes_json,first_observed_at,observed_at,page,rev,updated_at) VALUES (${q(F(n))},'v${n}-${date}','viewing_id','${n}${String(date??'00').slice(-2)}',${date===null?'NULL':q(date)},${count},1,${rating},'[]',${q(rewatch)},'[]','[]',${q(AT)},${q(AT)},1,1,${q(AT)});`;
 sqlite(file,"INSERT OR REPLACE INTO personal_stage (stage,state,generation,flip_generation,updated_at) VALUES ('A','open',3,3,"+q(AT)+"),('B','open',1,1,"+q(AT)+');'
@@ -42,7 +51,7 @@ const env={...wrapped.env,MCP_ACCESS_TEAM_DOMAIN:TEAM,MCP_SITE_ACCESS_AUD:AUD,AD
 const call=async args=>(await (await bundle.worker.fetch(new Request(HOST+'/mcp/site',{method:'POST',headers:{'Content-Type':'application/json',Accept:'application/json','MCP-Protocol-Version':'2025-11-25','Cf-Access-Jwt-Assertion':token},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'analytics_query',arguments:args}})}),env,{waitUntil(){}})).json()).result;
 const query=async(dataset,args={})=>{const result=await call({dataset,...args});assert.ok(!result.isError,result.content[0].text.slice(0,400));return result.structuredContent;};
 const rating=[{op:'count'},{op:'countKnown',field:'rating'},{op:'avg',field:'rating'},{op:'stddev',field:'rating'}];
-const rows=body=>body.groups.map(group=>({...group.key,n:group.n,...group.metrics,...(group.names?{names:group.names}:{})}));
+const flat=body=>body.groups.map(group=>({...group.key,n:group.n,...group.metrics,...(group.names?{names:group.names}:{})}));
 
 // Watched only; an unrated Film is counted and is no zero in the mean.
 const all=await query('films',{metrics:rating});
@@ -52,29 +61,37 @@ assert.deepEqual(all.notStored,['country']);
 
 // Directors with at least N watched Films: the unwatched F7 and the repeated credit do not count; a Film without a director is unknown.
 const directors=await query('films',{groupBy:['director'],metrics:rating,having:[{metric:'n',op:'gte',value:2}],sort:[{by:'avg_rating'}]});
-assert.deepEqual(rows(directors),[{director:NOLAN,n:4,count:4,countKnown_rating:3,avg_rating:4.5,stddev_rating:0.5,names:{director:'Кристофер Нолан'}}]);
+assert.deepEqual(flat(directors),[{director:NOLAN,n:4,count:4,countKnown_rating:3,avg_rating:4.5,stddev_rating:0.5,names:{director:'Кристофер Нолан'}}]);
 assert.deepEqual(directors.unknown.groupBy,{director:1});
 assert.equal(directors.coverage.without_director,1);
 const one=await query('films',{groupBy:['director'],metrics:[{op:'stddev',field:'rating'}],filters:[{field:'director',op:'eq',value:LYNCH}]});
 assert.deepEqual(one.groups.map(group=>group.metrics.stddev_rating),[null],'one value has no spread');
 
 // Actors among high ratings, decades, genre combinations (order independent), runtime (0 is unknown).
-assert.deepEqual(rows(await query('films',{groupBy:['actor'],filters:[{field:'rating',op:'gte',value:4.5}]})),[{actor:ACTOR,n:2,count:2,names:{actor:'Clint Eastwood'}}]);
-assert.deepEqual(rows(await query('films',{groupBy:['decade'],sort:[{by:'decade',dir:'asc'}]})).map(row=>[row.decade,row.n]),[[1990,2],[2000,2],[2010,1]]);
+assert.deepEqual(flat(await query('films',{groupBy:['actor'],filters:[{field:'rating',op:'gte',value:4.5}]})),[{actor:EASTWOOD,n:2,count:2,names:{actor:'Клинт Иствуд'}}]);
+assert.deepEqual(flat(await query('films',{groupBy:['decade'],sort:[{by:'decade',dir:'asc'}]})).map(row=>[row.decade,row.n]),[[1990,2],[2000,2],[2010,1]]);
 const combos=await query('films',{groupBy:['genreCombination']});
-assert.deepEqual(rows(combos).map(row=>[row.genreCombination,row.n]),[['crime + drama',2],['drama',2]]);
+assert.deepEqual(flat(combos).map(row=>[row.genreCombination,row.n]),[['crime + drama',2],['drama',2]]);
 assert.deepEqual(combos.unknown.groupBy,{genreCombination:2});
 const runtime=await query('films',{groupBy:['runtimeBucket'],metrics:[{op:'avg',field:'runtime'}]});
-assert.deepEqual(rows(runtime).map(row=>row.runtimeBucket).sort(),['150+','130-149','<90','90-109'].sort());
+assert.deepEqual(flat(runtime).map(row=>row.runtimeBucket).sort(),['150+','130-149','<90','90-109'].sort());
 assert.deepEqual(runtime.unknown.groupBy,{runtimeBucket:2});
 
 // Viewings: one row per viewing, the rating of the entry, unknown date and rating apart.
 const viewings=await query('viewings',{metrics:[{op:'count'},{op:'countKnown',field:'ratingAtEntry'},{op:'countKnown',field:'watchedDate'},{op:'countKnown',field:'rewatch'},{op:'countDistinct',field:'filmId'}]});
 assert.deepEqual(viewings.total,{n:4,metrics:{count:4,countKnown_ratingAtEntry:3,countKnown_watchedDate:3,countKnown_rewatch:3,countDistinct_filmId:3}});
-assert.deepEqual(rows(await query('viewings',{groupBy:['director']})),[{director:NOLAN,n:4,count:4,names:{director:'Кристофер Нолан'}}]);
+assert.deepEqual(flat(await query('viewings',{groupBy:['director']})),[{director:NOLAN,n:4,count:4,names:{director:'Кристофер Нолан'}}]);
 
 // No country, and no person read unless the query names a Person.
 for(const args of [{groupBy:['country']},{groupBy:['watchedMonth']},{metrics:[{op:'stddev',field:'genre'}]}])assert.equal((await call({dataset:'films',...args})).structuredContent.error,'invalid_arguments');
+
+assert.deepEqual((await query('films',{groupBy:['director'],filters:[{field:'director',op:'eq',value:LYNCH}]})).groups[0].names,{director:'David Lynch'},'a name scoped over another Person is not used');
+
+// Too many group keys refuse; restored afterwards.
+const genresOfF1=list=>sqlite(file,`UPDATE film_metadata SET genres_json=${q(JSON.stringify(list))} WHERE film_id=${q(F(1))};`);
+genresOfF1(Array.from({length:100001},(_,i)=>'g'+i));
+assert.equal((await call({dataset:'films',groupBy:['genre'],filters:[{field:'releaseYear',op:'eq',value:1999}]})).structuredContent.error,'result_too_large');
+genresOfF1(['drama','crime']);
 
 // The Person authority moves while the names are read: the answer is refused after hydration, not served.
 let moved=false;

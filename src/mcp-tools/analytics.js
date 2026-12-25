@@ -3,7 +3,7 @@
 // Two parts: the engine (filters, grouping, metrics over plain rows) knows no domain; a dataset declares its fields and loads its rows. A new dataset is one more entry of DATASETS.
 
 // ---- engine --------------------------------------------------------------------------------------------------------------------------------------------------------------------
-const LIMIT_DEFAULT=50,LIMIT_MAX=200,FILTERS_MAX=10,GROUPS_BY_MAX=2,METRICS_MAX=10,HAVING_MAX=5,SORT_MAX=3,IN_MAX=50,CALIBRATION_MIN=30,RESULT_MAX_BYTES=256*1024;
+const LIMIT_DEFAULT=50,LIMIT_MAX=200,FILTERS_MAX=10,GROUPS_BY_MAX=2,METRICS_MAX=10,HAVING_MAX=5,SORT_MAX=3,IN_MAX=50,CALIBRATION_MIN=30,RESULT_MAX_BYTES=256*1024,GROUP_KEYS_MAX=100000;
 const COMPARE=['gt','gte','lt','lte'];
 // Filter operators by field type.
 const FILTER_OPS={number:['eq','ne','in',...COMPARE],string:['eq','ne','in'],date:['eq','ne',...COMPARE,'lastDays']};
@@ -117,11 +117,13 @@ function grouped(rows,{groupBy,metrics,having,sort,limit}){
   if(missing.length){for(const field of missing)unknown[field]=(unknown[field]||0)+1;continue;}
   let keys=[[]];
   for(const field of groupBy)keys=keys.flatMap(key=>[].concat(row[field]).map(value=>[...key,value]));
-  for(const key of keys){const id=JSON.stringify(key);if(!groups.has(id))groups.set(id,{key,rows:[]});groups.get(id).rows.push(row);}
+  for(const key of keys){const id=JSON.stringify(key);if(!groups.has(id)){if(groups.size>=GROUP_KEYS_MAX)return {tooLarge:true};groups.set(id,{key,rows:[]});}groups.get(id).rows.push(row);}
  }
  const read=(group,by)=>by==='n'?group.n:Object.hasOwn(group.metrics,by)?group.metrics[by]:group.key[by];
  const order=sort.length?sort:[{by:'n',dir:'desc'}];
- const all=[...groups.values()].map(group=>({key:Object.fromEntries(groupBy.map((field,i)=>[field,group.key[i]])),...measured(group.rows,metrics)}))
+ // A condition on n needs no metric: it drops groups before any metric is computed.
+ const sized=[...groups.values()].filter(group=>having.every(item=>item.metric!=='n'||compare(group.rows.length,item.op,item.value)));
+ const all=sized.map(group=>({key:Object.fromEntries(groupBy.map((field,i)=>[field,group.key[i]])),...measured(group.rows,metrics)}))
   .filter(group=>having.every(item=>{const value=read(group,item.metric);return value!==null&&compare(value,item.op,item.value);}))
   .sort((a,b)=>{
    for(const {by,dir} of order){
@@ -258,7 +260,8 @@ async function personFence(env){
 async function nameGroups(run,groups,fields){
  const ids=[...new Set(groups.flatMap(group=>fields.map(field=>group.key[field])))];
  if(!ids.length)return;
- const sql='SELECT j.value AS person_id,'+FilmPersonAuthority.PERSON_NAME_FACTS_SQL('j.value')+' AS name_facts,'+FilmPersonAuthority.PERSON_ORIGINAL_SQL('j.value')+' AS original FROM json_each(?) j';
+ // The alias is k: the name facts SQL has its own `j`.
+ const sql='SELECT k.value AS person_id,'+FilmPersonAuthority.PERSON_NAME_FACTS_SQL('k.value')+' AS name_facts,'+FilmPersonAuthority.PERSON_ORIGINAL_SQL('k.value')+' AS original FROM json_each(?) k';
  const names=new Map((await run(sql,[JSON.stringify(ids)])).map(row=>[row.person_id,CanonicalPersonReadModel.canonicalCreditName(row,LocalizationSources.declaredLanguage).name??null]));
  for(const group of groups)group.names=Object.fromEntries(fields.map(field=>[field,names.get(group.key[field])??null]));
 }
@@ -331,6 +334,7 @@ async function analyticsQuery(args,{env}){
  if(loaded.refused)return refuse(loaded.refused);
  const {kept,unknown}=applyFilters(loaded.rows,query.filters,days=>OrchestrationPolicy.madridDayKey(Date.now()-(days-1)*86400000));
  const result=query.groupBy.length?grouped(kept,query):null;
+ if(result?.tooLarge)return refuse('result_too_large',{message:'Over '+GROUP_KEYS_MAX+' groups: use fewer groupBy fields or filters.'});
  const moved=loaded.finish?await loaded.finish(result):null;
  if(moved)return refuse(moved);
  const body={dataset:args.dataset,total:measured(kept,query.metrics),...(result?{groups:result.groups,totalGroups:result.totalGroups}:{}),unknown:{filters:unknown,...(result?{groupBy:result.unknown}:{})},...loaded.meta,work:{rowsRead}};
