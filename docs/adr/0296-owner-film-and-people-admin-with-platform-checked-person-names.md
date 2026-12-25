@@ -101,7 +101,7 @@ The screens are reversible by reverting code. The migration adds tables only; it
 
 ## Amendment 2026-12-25 (2): a name or title is added, never overwritten in place
 
-**Accepted** 2026-12-25 by the Product Owner (option: a read-only current value and an empty add field, the same on both cards), [approval source](APPROVAL_URL). Where the text above differs, this section applies.
+**Accepted** 2026-12-25 by the Product Owner (option: a read-only current value and an empty add field, the same on both cards), [approval source](https://github.com/vladimino/iptv-watchlist/pull/2284#issuecomment-8067907061). Where the text above differs, this section applies.
 
 - **Owner decision.** The prefilled field with «Сохранить» read as renaming, and the owner did not dare to use it. The Person card («Имя по-русски») and the Film card («Название по-русски») show the current value read-only; under it one empty field with «Добавить». Adding does not change what the site shows: it records a variant that search finds. The other variants are listed read-only with «Сделать главным», which switches the main one and keeps the previous one in the list. An imported value that arrives after the owner's main one does not replace it.
 - **Changes to decisions 6 and 7.** One press still runs preview and confirm, now for «Добавить» and «Сделать главным». The Person card offers adding a name variant again; it still offers no key rejection or record detach. The second Film field «Другой вариант названия» is merged into the single «Добавить».
