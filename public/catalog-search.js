@@ -484,5 +484,5 @@ const CatalogSearch=(()=>{
   };
  }
 
- return {GENRES,PATH,CARDS_PATH,CARDS_MAX,cardsPath,LIMIT,DEBOUNCE_MS,AUTO_CONTINUE_MAX,readHref,locationFor,legacyFilmsHref,requestPath,effectiveSort,titleView,matchNote,filmLink,posterSrc,verdictView,entriesOf,mergeEntries,lookup,failure,statusText,filmWord,cardHTML,verdictHTML,listHTML,create};
+ return {GENRES,REFUSED_TEXT,PATH,CARDS_PATH,CARDS_MAX,cardsPath,LIMIT,DEBOUNCE_MS,AUTO_CONTINUE_MAX,readHref,locationFor,legacyFilmsHref,requestPath,effectiveSort,titleView,matchNote,filmLink,posterSrc,verdictView,entriesOf,mergeEntries,lookup,failure,statusText,filmWord,cardHTML,verdictHTML,listHTML,create};
 })();

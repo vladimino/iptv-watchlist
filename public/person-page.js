@@ -2,14 +2,15 @@
 // The contract with app.js is the one described in person-catalog.js; `context.personId` is the decoded id, or null for a malformed segment.
 // Reads only, shapes in docs/reference/api/catalog.md («Frozen response shapes»):
 //   GET /api/catalog/person/<id>              header; the page-level states come from its typed verdict only
-//   GET /api/catalog/person/<id>/filmography  role, status, watchlist=1, programme=1, order=old, cursor
+//   GET /api/catalog/person/<id>/filmography  role, status, watchlist=1, programme=1, anticipated=1, started=1, genre, min_prediction, order=old|rating|title, cursor
 //   GET /api/catalog/person/<id>/stats        progress and my ratings over the whole filmography
 //   GET /api/catalog/person/<id>/to-watch     unmarked films of the current programme (slow, so on its own)
 // Rules: only a typed `absent` or `invalid` verdict says that the Person does not exist, everything else unreadable is «временно недоступно»;
 // an unknown fact is «нет данных», never 0 and never «не просмотрено»; the order and the filters are the server's, `next` is the only
 // continuation. Two run counters (page, films) drop every answer that a newer action has outdated.
 const PersonPage=(()=>{
- const PATH='/api/catalog/person/',ROLES=['actor','director'],STATUSES=['watched','unmarked'],REMEMBERED_MAX=20;
+ const PATH='/api/catalog/person/',ROLES=['actor','director'],STATUSES=['watched','unmarked'],ORDERS=['old','rating','title'],PREDICTIONS=['3.5','4','4.5'],REMEMBERED_MAX=20;
+ const FLAGS=['watchlist','programme','anticipated','started'];
  const ROLE_TEXT={actor:'Актёр',director:'Режиссёр'},NO_DATA='нет данных';
  const esc=PersonCard.escape;
  const text=value=>typeof value==='string'?value.trim():'';
@@ -18,20 +19,24 @@ const PersonPage=(()=>{
  // ---- URL state and requests --------------------------------------------------------------------------------------------------------
  function readFilters(search){
   const params=new URLSearchParams(search);
-  return {role:oneOf(params.get('role'),ROLES),status:oneOf(params.get('status'),STATUSES),watchlist:params.get('watchlist')==='1',programme:params.get('programme')==='1',order:params.get('order')==='old'?'old':'new'};
+  return {role:oneOf(params.get('role'),ROLES),status:oneOf(params.get('status'),STATUSES),...Object.fromEntries(FLAGS.map(name=>[name,params.get(name)==='1'])),
+   prediction:oneOf(params.get('min_prediction'),PREDICTIONS),genre:oneOf(params.get('genre'),CatalogSearch.GENRES),order:oneOf(params.get('order'),ORDERS)||'new'};
  }
  // The page and the API use the same names; a default is not written.
  function query(filters,cursor){
   const params=new URLSearchParams();
   if(filters.role)params.set('role',filters.role);
   if(filters.status)params.set('status',filters.status);
-  for(const name of ['watchlist','programme'])if(filters[name])params.set(name,'1');
-  if(filters.order==='old')params.set('order','old');
+  for(const name of FLAGS)if(filters[name])params.set(name,'1');
+  if(filters.prediction)params.set('min_prediction',filters.prediction);
+  if(filters.genre)params.set('genre',filters.genre);
+  if(filters.order&&filters.order!=='new')params.set('order',filters.order);
   if(cursor)params.set('cursor',cursor);
   const value=params.toString();
   return value?'?'+value:'';
  }
- const isFiltered=filters=>!!(filters.role||filters.status||filters.watchlist||filters.programme);
+ const FILTER_NAMES=['role','status',...FLAGS,'prediction','genre'];
+ const isFiltered=filters=>FILTER_NAMES.some(name=>!!filters[name]);
  const pageHref=(personId,filters)=>PersonCard.href(personId)+query(filters);
  const detailPath=personId=>PATH+encodeURIComponent(personId);
  const filmographyPath=(personId,filters,cursor)=>detailPath(personId)+'/filmography'+query(filters,cursor);
@@ -108,8 +113,9 @@ const PersonPage=(()=>{
    +`<p class="person-film-roles">${esc(roles)}</p><p class="person-film-credits">${creditsHTML(film)}</p><p class="person-film-tags">${tags}</p></div>`
    +`<div class="person-film-mine">${badgeHTML(film.rating,film.watched)}${prediction?`<p class="person-film-prediction">${esc(prediction)}</p>`:''}</div></li>`;
  }
- // The server orders the films (without a year last, in both directions); the pages are only grouped by year here.
- function filmsHTML(films){
+ // The server orders the films; the year orders are only grouped by year here, the others are one list.
+ function filmsHTML(films,order='new'){
+  if(order==='rating'||order==='title')return `<ul class="person-films">${films.map(filmHTML).join('')}</ul>`;
   const groups=new Map();
   for(const film of films){const year=Number.isInteger(film.year)?film.year:null;if(!groups.has(year))groups.set(year,[]);groups.get(year).push(film);}
   return [...groups].map(([year,list])=>`<section class="person-year"><h3>${year??'Год неизвестен'}</h3><ul class="person-films">${list.map(filmHTML).join('')}</ul></section>`).join('');
@@ -170,8 +176,9 @@ const PersonPage=(()=>{
 <div data-person-part="stats"></div>
 <div data-person-part="towatch"></div>
 <section class="person-filmography" data-person-part="filmography" aria-labelledby="person-filmography-title"><h2 id="person-filmography-title" tabindex="-1" data-person-part="heading">Фильмография</h2>
-<p class="catalog-sort"><label for="person-order">Порядок</label> <select id="person-order" data-person-part="order"><option value="new">Сначала новые</option><option value="old">Сначала старые</option></select></p>
+<p class="catalog-sort"><label for="person-order">Порядок</label> <select id="person-order" data-person-part="order"><option value="new">Сначала новые</option><option value="old">Сначала старые</option><option value="rating">По моей оценке</option><option value="title">По названию</option></select></p>
 <p class="catalog-status" role="status" data-person-part="status"></p><p class="person-warning" data-person-part="programme" hidden>Программа: данные неполные. Отсутствие отметки «Архив» или «Скоро» не значит, что фильма нет в программе.</p>
+<p class="person-warning" data-person-part="predictions" hidden>Прогноз: данные неполные. Фильмы с непрочитанным прогнозом не показаны.</p>
 <div data-person-part="films"></div><p class="person-tail" role="status" data-person-part="tail"></p>
 <div class="catalog-actions"><button type="button" class="catalog-button" data-person-action="more" hidden>Показать ещё</button><button type="button" class="catalog-button" data-person-action="retry" hidden>Повторить</button><button type="button" class="catalog-button" data-person-action="reset" hidden>Сбросить фильтры</button></div></section>`;
  const SKELETON='<div class="person-skeleton" aria-hidden="true"><span></span><span></span><span></span></div>';
@@ -188,7 +195,7 @@ const PersonPage=(()=>{
  const action=name=>model.root.querySelector(`[data-person-action="${name}"]`);
  const noFilms=()=>({films:[],next:null,incomplete:false,loaded:false});
 
- const selectedCount=filters=>[filters.role,filters.status,filters.watchlist,filters.programme].filter(Boolean).length;
+ const selectedCount=filters=>FILTER_NAMES.filter(name=>filters[name]).length;
  // The role control exists only for a Person with both roles in the whole filmography (the header's server fact, never the loaded page).
  const oneRole=person=>person.roles.filter(role=>ROLES.includes(role)).length<2;
  const sidebars=new WeakMap();
@@ -196,7 +203,12 @@ const PersonPage=(()=>{
   if(!panel)return null;
   let side=sidebars.get(panel);
   if(!side){
-   side={panel,buttons:[...panel.querySelectorAll('[data-person-filter]')],roles:panel.querySelector('[data-person-roles]'),reset:panel.querySelector('[data-person-reset]')};
+   side={panel,buttons:[...panel.querySelectorAll('[data-person-filter]')],roles:panel.querySelector('[data-person-roles]'),reset:panel.querySelector('[data-person-reset]'),genre:panel.querySelector('[data-person-genre]')};
+   // The genre list and wording of /films.
+   if(side.genre){
+    side.genre.innerHTML='<option value="">Все жанры</option>'+CatalogSearch.GENRES.map(name=>`<option value="${esc(name)}">${esc(name)}</option>`).join('');
+    side.genre.addEventListener('change',()=>{if(model&&side.genre.value!==model.filters.genre)setFilters({genre:side.genre.value});});
+   }
    for(const button of side.buttons)button.addEventListener('click',()=>{
     if(!model)return;
     const name=button.dataset.personFilter,value=typeof model.filters[name]==='boolean'?!model.filters[name]:button.dataset.value;
@@ -244,12 +256,15 @@ const PersonPage=(()=>{
    const value=filters[button.dataset.personFilter];
    if(typeof value==='boolean')FilterUI.paintSwitch(button,value);else button.setAttribute('aria-pressed',String(value===button.dataset.value));
   }
+  if(side.genre)side.genre.value=filters.genre;
   FilterUI.paintReset(side.reset,count);
  }
+ // The wording of /films for the same unread fact.
+ const reasonText=reason=>({anticipation_unavailable:CatalogSearch.REFUSED_TEXT.anticipated,started_unavailable:CatalogSearch.REFUSED_TEXT.started,prediction_unavailable:'Не удалось прочитать прогнозы. Это не значит, что фильмов нет.'})[reason];
  function statusText(){
   const {list,loading,failure,filters}=model,shown=list.films.length;
   if(loading==='first')return shown?'Обновляем список…':'Загружаем фильмографию…';
-  if(failure==='first')return 'Фильмография не загрузилась. Это не значит, что фильмов нет.';
+  if(failure==='first')return reasonText(model.reason)||'Фильмография не загрузилась. Это не значит, что фильмов нет.';
   if(shown)return `Показано: ${shown} ${CatalogSearch.filmWord(shown)}.${list.next?' Есть ещё.':''}`;
   if(list.next)return 'На этой странице фильмов нет, список не закончен.';
   return isFiltered(filters)?'Нет фильмов с такими условиями.':'В каталоге пока нет фильмов этой персоны.';
@@ -262,12 +277,13 @@ const PersonPage=(()=>{
   part('tail').textContent=loading==='more'?'Загружаем продолжение…':failure==='more'?'Продолжение не загрузилось. Показанные фильмы остаются.':'';
   part('films').setAttribute('aria-busy',String(!!loading));
   part('programme').hidden=!(list.loaded&&list.incomplete);
+  part('predictions').hidden=!(list.loaded&&list.predictionsIncomplete);
   action('more').hidden=!!loading||!!failure||!list.next;
   action('retry').hidden=!!loading||!failure;
   action('reset').hidden=!!loading||!isFiltered(filters)||!(failure==='first'||!failure&&!list.films.length&&!list.next);
  }
  function paintFilms(){
-  part('films').innerHTML=model.list.films.length?filmsHTML(model.list.films):model.loading?SKELETON:'';
+  part('films').innerHTML=model.list.films.length?filmsHTML(model.list.films,model.list.order):model.loading?SKELETON:'';
   paintStatus();
  }
 
@@ -327,12 +343,12 @@ const PersonPage=(()=>{
   // The Person was merged between the two reads: read the page again, once.
   if(usable&&body.personId!==current.personId&&!current.moved){current.moved=true;if(more)part('heading').focus();return loadPage();}
   if(!usable||body.personId!==current.personId){
-   current.failure=more?'more':'first';current.moved=false;
+   current.failure=more?'more':'first';current.moved=false;current.reason=body?.reason;
    if(more){paintStatus();action('retry').focus({preventScroll:true});}else{current.list=noFilms();paintFilms();}
    return;
   }
   const films=more?[...current.list.films]:[],seen=new Set(films.map(film=>film.filmId)),added=body.films.filter(film=>!seen.has(film.filmId)&&seen.add(film.filmId));
-  current.list={films:[...films,...added],next:text(body.next)||null,incomplete:more&&current.list.incomplete||body.programme?.state!=='complete',loaded:true};
+  current.list={films:[...films,...added],next:text(body.next)||null,incomplete:more&&current.list.incomplete||body.programme?.state!=='complete',loaded:true,order:current.filters.order,predictionsIncomplete:more&&current.list.predictionsIncomplete||body.predictions==='incomplete'};
   paintFilms();
   // The pressed button was hidden while loading. A page that adds no film leaves the keyboard on the button, or on the last film without one.
   if(more&&!focusFilm(added[0]?.filmId)){
@@ -352,7 +368,7 @@ const PersonPage=(()=>{
   loadFilms();
  }
 
- const NO_FILTERS=Object.freeze({role:'',status:'',watchlist:false,programme:false});
+ const NO_FILTERS=Object.freeze({role:'',status:'',watchlist:false,programme:false,anticipated:false,started:false,prediction:'',genre:''});
 
  // ---- events: one delegated set per root ------------------------------------------------------------------------------------------------
  function onClick(event){
@@ -363,12 +379,12 @@ const PersonPage=(()=>{
    if(name==='reset'){setFilters(NO_FILTERS);part('heading').focus();}
    else if(name==='reload'){loadPage();part('name').focus();}
    // All roles and no Watchlist filter, so that the list is the counted set.
-   else if(name==='towatch'){setFilters({role:'',status:'unmarked',watchlist:false,programme:true});part('heading').focus();}
+   else if(name==='towatch'){setFilters({...NO_FILTERS,status:'unmarked',programme:true});part('heading').focus();}
    else if(name==='more'||model.failure==='more')loadFilms({more:true});
    else{loadFilms();part('heading').focus();}
   }
  }
- function onChange(event){if(model&&event.target===part('order'))setFilters({order:event.target.value==='old'?'old':'new'});}
+ function onChange(event){if(model&&event.target===part('order'))setFilters({order:oneOf(event.target.value,ORDERS)||'new'});}
  // Followed while the page is shown: on Back a browser may already have moved the page when hide() runs.
  function onScroll(){model.scroll=window.scrollY||0;}
  // `error` does not bubble. The placeholder of the same box stays.

@@ -231,6 +231,30 @@ for(const films of [[null],[{...film('a'),roles:null}]]){
  assert.equal(page.pending.length,0);assert.match(page.text('status'),/не загрузилась/);assert.equal(page.action('retry').hidden,false);
 }
 
+// «Особо жду», «Начатые», «Прогноз», genre and the two more orders: the same address, request, reset and count.
+{
+ const page=await opened([film('a')],{},HREF+'?anticipated=1&started=1&min_prediction=4&genre=%D0%94%D1%80%D0%B0%D0%BC%D0%B0&order=rating');
+ assert.equal(page.summary.textContent,'выбрано: 4');assert.equal(page.part('order').value,'rating');
+ assert.equal(page.filter('anticipated').getAttribute('aria-checked'),'true');assert.equal(page.filter('prediction','4').getAttribute('aria-pressed'),'true');
+ assert.equal(page.panel.querySelector('[data-person-genre]').value,'Драма');
+ assert.ok(!page.part('films').querySelector('section'),'no year headings under another order');
+}
+{
+ const page=await opened([film('a')]);
+ page.filter('started').fire('click');page.filter('prediction','3.5').fire('click');
+ const genre=page.panel.querySelector('[data-person-genre]');genre.value='Комедия';genre.fire('change');
+ page.part('order').value='title';page.part('order').fire('change');
+ const last=HREF+'?started=1&min_prediction=3.5&genre=%D0%9A%D0%BE%D0%BC%D0%B5%D0%B4%D0%B8%D1%8F&order=title';
+ assert.equal(page.replaced.at(-1),last);
+ await page.answer(LIST+last.slice(HREF.length),{...list([film('a')]),order:'title',predictions:'incomplete'});
+ assert.equal(page.part('predictions').hidden,false);
+ page.filter('anticipated').fire('click');
+ await page.answer(/anticipated=1/,failed('anticipation_unavailable'),{status:503});
+ assert.match(page.text('status'),/Не удалось прочитать список «Особо жду»/);
+ page.panel.querySelector('[data-person-reset]').fire('click');
+ assert.equal(page.replaced.at(-1),HREF+'?order=title','the order survives the reset');
+}
+
 // ---- filters: URL, request, order, late answers --------------------------------------------------------------------------------------------
 {
  const page=await opened([film('a')],{},HREF+'?role=nobody&status=unmarked&programme=1&order=old&return=%2F%3Fq%3Da');

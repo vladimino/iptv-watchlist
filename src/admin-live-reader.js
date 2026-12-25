@@ -278,7 +278,7 @@ const CLAIM_KEY={letterboxd:value=>value,tmdb:value=>'tmdb_'+value,tmdb_tv:value
 const TITLE_ALIAS_KINDS=['title','merged_title','merged_owner_candidate','owner_title'];
 const MEMBERS_SQL="SELECT m.film_id AS key FROM json_each(?) j CROSS JOIN published_epg_member m ON m.programme_run_id=? AND m.kind='programme' AND m.film_id=j.value";
 // The review subject of one admitted Film (AIR-1122: in the published programme or not), asked by `filmId` (the card) or by the stored key (the title review command). Point reads only:
-// no programme document, no credits, no whole membership. -> {state:'member', key, filmId, facts, aliases} | {state:'not_member'} (no Film, or no stored key spells it) | {state:'ambiguous'} (several owner
+// no programme document, no credits, no whole membership. -> {state:'member', key, filmId, facts, aliases} | {state:'not_member'} (no Film, or no stored key spells it) | {state:'ambiguous', ownerEntries} (several owner
 // entries, or several members and no owner entry: no subject is chosen). A fact domain that could not be read throws: a review is never built over a partial record.
 export async function readAdminLiveReview(env,{filmId=null,storedId=null}={}){
  if((filmId===null)===(storedId===null)||typeof (filmId??storedId)!=='string')throw failed('admin_live_invalid');
@@ -299,7 +299,7 @@ export async function readAdminLiveReview(env,{filmId=null,storedId=null}={}){
  const members=found.length?(await mapKeys(db,found)).filter(item=>item.filmId===target):[];
  // AIR-1122: any admitted Film can be reviewed. The owner entry the Film already has is reused whatever key the programme spells it by now, so one Film never gets a second, conflicting title.
  const owned=(await read(db,"WITH RECURSIVE ids(id) AS (SELECT ? UNION SELECT r.from_id FROM film_redirect r JOIN ids ON r.to_film_id=ids.id) SELECT source_key AS key FROM owner_review_entry WHERE kind='film' AND identity_state='verified' AND identity_link IN (SELECT id FROM ids) ORDER BY source_key LIMIT 2",[target])).map(row=>row.key);
- if(owned.length>1||!owned.length&&members.length>1)return done({state:'ambiguous'});
+ if(owned.length>1||!owned.length&&members.length>1)return done({state:'ambiguous',ownerEntries:owned.length>1});
  let key=owned[0]??members[0]?.key??null;
  // Otherwise the key of its own claims that reads back as this Film: a Letterboxd id, then TMDB.
  if(key===null){
@@ -394,12 +394,13 @@ async function personRecords(env,list,{aliases:wantAliases=false,names=true,keys
   // The programme copy and the owner reviews are keyed by role: any record of the Person may be the one they name.
   const own=[...new Set([personId,...recordIds])];
   const copied=own.map(id=>copy?.people.get(id)).filter(Boolean),entry=reviews.people?.[own.find(id=>reviews.people?.[id])]||null;
-  const owner=ownerText(entry),programmeName=copied.map(item=>item.name).find(Boolean)??null;
+  // A name saved on the Person card (canonical owner fact) is the latest owner choice: the snapshot review form is retired in canonical mode, so a stored entry's name is older.
+  const carded=name?.status==='owner',owner=carded?null:ownerText(entry),programmeName=copied.map(item=>item.name).find(Boolean)??null;
   const accepted=owner??name?.accepted??null;
   const preferred=accepted??programmeName;
   const status=owner?'reviewed':name?.accepted!=null?dictionaryNameStatus(name.status):programmeName?'provisional':'missing';
   const original=copied.map(item=>item.original).find(Boolean)??name?.original??null;
-  const subject=entry?reviewedSubject(personId,{name,original,programmeName},entry,readAt):null;
+  const subject=entry?reviewedSubject(personId,{name,original,programmeName},carded?{...entry,localization:null}:entry,readAt):null;
   const reviewed=conflictItems(subject?.localizationConflicts,'review');
   const record={
    ...base,preferred:preferred??null,original:name?.original??copied.map(item=>item.original).find(Boolean)??null,

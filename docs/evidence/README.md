@@ -6,6 +6,7 @@ This is the canonical GitHub folder index; `index.md` is a compatibility link. *
 
 | Area | Reports and decisions |
 | --- | --- |
+| [Owner Film title entries in production](owner-title-entries-2026-12-25.md) | 25 Dec 2026, read-only: 4 Film entries, none of a series, no Film with two. |
 | [AIR-1092: `/mcp/site` and `/mcp/ops` enabled](air-1092-mcp-publications-enabled-2026-12-24.md) | 24 Dec 2026 16:37 UTC, probes and sample reads only: all three paths answer `probe_read`, unauthenticated `POST` gives path-specific `401`; no write called. |
 | [AIR-1046: production measurement of the «Программа» read routes](guide/air-1046-guide-production-measurement-2026-12-24.md) | 24 Dec 2026, read-only: index wall time 1.3 s median and 2.1 s p95 (69 requests), cards 0.34 s and 1.6 s (117); about 328,000 rows read per index; reconstructed index 2.15 MB, 436 KB gzip; one publication observed, but no real request after it. Not an owner acceptance. |
 | [AIR-1102: «Программа» index after the cheaper reads](guide/air-1102-guide-index-after-measurement-2026-12-24.md) | 24 Dec 2026, read-only: replayed rows_read 325,638 → 182,951; reconstructed payload 2.11 MB → 815 KB (434 → 228 KB gzip); two real index requests, no latency change shown. Not an owner acceptance. |

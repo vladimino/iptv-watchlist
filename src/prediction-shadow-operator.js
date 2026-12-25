@@ -606,13 +606,63 @@ async function witnessSupplement(repo, passId, rows){
 // A supplement reads the LIVE legacy source, so it may only restate a baseline that the source has not left. A journal event past the acknowledgement in a family the consumer applies means a legacy writer changed
 // something after the baseline: folding it in would make the later catch-up apply an older change onto a newer baseline. Commits with no such event (a queue document save) change nothing.
 const BASELINE_FAMILIES = JSON.stringify([...APPLIED_FAMILIES, 'deletion']);
-async function journalPending(db, appliedSeq){
- const rows = (await db.prepare('SELECT seq, family FROM prediction_change_journal WHERE seq>? AND family IN (SELECT value FROM json_each(?)) ORDER BY seq LIMIT 1').bind(appliedSeq, BASELINE_FAMILIES).all()).results || [];
+async function journalPending(db, appliedSeq, families = BASELINE_FAMILIES){
+ const rows = (await db.prepare('SELECT seq, family FROM prediction_change_journal WHERE seq>? AND family IN (SELECT value FROM json_each(?)) ORDER BY seq LIMIT 1').bind(appliedSeq, families).all()).results || [];
  return rows.length ? {problem: 'supplement_journal_pending', seq: rows[0].seq, family: rows[0].family} : null;
+}
+// The journal position an absorbing supplement may claim, taken BEFORE the pass reads anything. Only what the live source can restate is accepted: an event of a family the consumer does not apply is never
+// marked applied, and a removal leaves nothing to re-read. `facts` are the journaled occurrences and versions the shadow must hold after the pass.
+async function absorbTarget(ctx, stored){
+ const head = (await ctx.relationalDb.prepare('SELECT seq, commit_id, kind FROM prediction_change_journal ORDER BY seq DESC LIMIT 1').bind().all()).results?.[0];
+ if(!head || head.seq <= stored.appliedSeq) return {head: null, films: [], facts: []};
+ if(head.kind !== 'commit') return {problem: 'absorb_journal_head_incomplete', seq: head.seq};
+ const rows = (await ctx.relationalDb.prepare("SELECT seq, family, kind, evidence_json FROM prediction_change_journal WHERE seq>? AND seq<=? AND family<>'commit' ORDER BY seq").bind(stored.appliedSeq, head.seq).all()).results || [];
+ const films = new Set(), facts = [], last = new Map();
+ for(const {seq, family, kind, evidence_json} of rows){
+  if(!APPLIED_FAMILIES.has(family)) return {problem: family === 'deletion' ? 'supplement_journal_pending' : 'absorb_outside_scope', family, seq};
+  const evidence = JSON.parse(evidence_json), row = evidence.row;
+  const k = row?.canonical_film_id ?? evidence.filmId ?? null;
+  if(k === null) continue; // a recovery cohort row names no Film
+  const film = ctx.resolve(k)?.filmId || (String(k).startsWith('film:') ? k : null);
+  if(!film) return {problem: 'absorb_identity_unproven', family, key: k, seq};
+  films.add(film);
+  if(family === 'pointer' || family === 'fingerprint') last.set(canonicalJson([family, k, family === 'fingerprint' ? evidence.generatedAt ?? null : null]), {kind, family, film, seq});
+  // a lineage removal is the legacy retention of an append-only history: the version itself was journaled when it entered
+  if((family === 'pointer' || family === 'fingerprint' || family === 'lineage') && kind !== 'removed') facts.push({seq, family, film, row});
+ }
+ const removed = [...last.values()].find(e => e.kind === 'removed');
+ if(removed) return {problem: 'absorb_removal_unrepresentable', family: removed.family, filmId: removed.film, seq: removed.seq};
+ return {head, films: [...films].sort(), facts};
+}
+// The import reads only the final source state. Every occurrence, invalidation and version the absorbed events named must be in the shadow afterwards, or the acknowledgement does not move (ADR 0245: history is preserved).
+async function unrepresented(db, facts){
+ for(const {seq, family, film, row} of facts){
+  let found = null;
+  if(family === 'fingerprint' && typeof row?.fingerprint_hash === 'string'){
+   found = await db.prepare('SELECT 1 AS n FROM film_prediction_fingerprint_generation WHERE film_id=? AND fingerprint_hash=? AND generated_at IS ? AND (? IS NULL OR invalidated_at=?)').bind(film, row.fingerprint_hash, row.generated_at ?? null, row.invalidated_at ?? null, row.invalidated_at ?? null).first();
+  }else if(family !== 'fingerprint' && typeof row?.content_sha256 === 'string'){
+   found = await db.prepare('SELECT 1 AS n FROM film_prediction_version WHERE film_id=? AND version_id=?').bind(film, row.content_sha256).first();
+  }
+  if(!found) return {problem: 'absorb_history_unrepresented', family, filmId: film, seq};
+ }
+ return null;
+}
+// Moves the acknowledged position to the head captured before the pass. Binding and receipt stay the first baseline's; the batch refuses if an applied-family event exists past that head.
+async function absorbAck(ctx, operation, stored, head, guard){
+ const applied = await SB.appliedVectorAudit(ctx.relationalDb, operation.token, head.seq);
+ const next = {passId: stored.passId, appliedSeq: head.seq, lastCommitId: head.commit_id, applied};
+ const statements = [
+  ...guard,
+  ['UPDATE prediction_domain_cas SET ok=(SELECT COUNT(*)=0 FROM prediction_change_journal WHERE seq>? AND family IN (SELECT value FROM json_each(?))) WHERE id=1', [head.seq, BASELINE_FAMILIES]],
+  ...SB.ackStatements({previous: stored, next, operation: {token: operation.token, digest: stored.bindingDigest}, baselineReceipt: stored.baselineReceipt, coverage: stored.coverage, at: (ctx.now || (() => new Date().toISOString()))()}),
+ ];
+ await ackLedger(ctx.relationalDb).commit(statements);
+ return next;
 }
 // Both facts that refuse a supplement before its first write: a pending journal event, and a witness row a journal advance already rewrote.
 async function supplementBlocker(ctx, stored){
- const pending = await journalPending(ctx.relationalDb, stored.appliedSeq);
+ // absorbing: the pass re-reads the live source and moves the acknowledgement past what it read, so no later catch-up can apply an older change onto it. A removal stays unproven.
+ const pending = await journalPending(ctx.relationalDb, stored.appliedSeq, ctx.absorbJournal ? '["deletion"]' : BASELINE_FAMILIES);
  if(pending) return pending;
  const witness = await ctx.repo.readArtifactWitness(stored.passId);
  if(witness === null) return {problem: 'artifact_witness_unavailable'};
@@ -663,7 +713,7 @@ function controlOnlyFilms(control, inventory){
  return [...out].filter(film => typeof film === 'string' && !inventory.has(film)).sort();
 }
 // One bounded loader pass. A write resume accepts only an import checkpoint of this operation, never a read-only review checkpoint.
-async function traverse(ctx, pin, {resume = null, write = false, operation = null, sourcePin = null, maxPages = ctx.maxPages, control = null} = {}){
+async function traverse(ctx, pin, {resume = null, write = false, operation = null, sourcePin = null, maxPages = ctx.maxPages, control = null, required = null} = {}){
  let prefix = [], prefixIndex = [], loaderResume = null, p4Resume = null;
  if(write && resume){
   if(resume.kind !== 'import' || resume.operationDigest !== operation?.digest || resume.digest !== sha256Hex(canonicalJson({v: 1, kind: 'import', operationDigest: resume.operationDigest, films: resume.films, artifact: resume.artifact, boundary: resume.boundary}))) return {refused: 'checkpoint_kind'};
@@ -708,7 +758,7 @@ async function traverse(ctx, pin, {resume = null, write = false, operation = nul
  const flush = async () => {
   if(!pending.length) return;
   const group = pending.splice(0);
-  await importFilms(ctx, group, {operation, sourcePin, control, costs, onStop: v => { stopped = stopped || v; }, onRow: row => { pageFilms.push(row.filmId); pageIndex.push(row); }});
+  await importFilms(ctx, group, {operation, sourcePin, control, costs, required, onStop: v => { stopped = stopped || v; }, onRow: row => { pageFilms.push(row.filmId); pageIndex.push(row); }});
   if(typeof ctx.progress === 'function') ctx.progress({films: prefix.length + pageFilms.length, costs: {...costs}});
  };
  flushRef.current = flush;
@@ -738,7 +788,7 @@ const RECOVERY_PROVEN = ['covered_in_place', 'moved_forward', 'none_proven'];
 // One import path for every inventoried Film and for control-only Films: plan the group (keyed reads), then commit exactly each plan in its own guarded batch (the CAS guards refuse a stale plan). The reads of the
 // current pointer before and after, and of the durable digest, are keyed reads of the whole group. A refused plan commits nothing at or after that Film in order. A refused commit lets the commits already in
 // flight finish and starts no new one. The first failure in Film order is the one reported and thrown.
-async function importFilms(ctx, group, {operation, sourcePin, control, costs, onStop, onRow}){
+async function importFilms(ctx, group, {operation, sourcePin, control, costs, onStop, onRow, required = null}){
   const before = await ctx.repo.readCurrent(group.map(g => g.film));
   const recoveryMap = control?.recovery ? recoveryByFilm(control.recovery, sourcePin) : null;
   const failures = [];
@@ -764,7 +814,7 @@ async function importFilms(ctx, group, {operation, sourcePin, control, costs, on
     const planned = await planOneFilm({repo: ctx.repo, item, operation, sourcePin, resolve: ctx.resolve, assess: ctx.assess, spellingsOf: ctx.spellingsOf, controlRecords: records, current: before});
     costs.planned++;
     // P4 unavailable is a classified no-write (artifact absent). The writer already refused the Film; aborting the corpus would treat a counted P4 outcome as an unexpected refusal.
-    if(!planned.ok && planned.code === 'import_unavailable'){ costs.refused++; results[at] = {absent: true}; return; }
+    if(!planned.ok && planned.code === 'import_unavailable' && !required?.has(film)){ costs.refused++; results[at] = {absent: true}; return; }
     if(!planned.ok) return refusedAs(at, film, planned, failed(planned.code || 'plan_refused', planned.detail || film));
     // `ok: true` does not mean the recovery proof holds: a missing, conflicting or unproven authoritative recovery row (or an unexpected active intent under an absence proof) is a typed stop BEFORE any write, receipt or acknowledgement
     const status = planned.plan.recovery?.status;
@@ -818,9 +868,15 @@ export async function runOfflineCycle(ctx){
  const supplement = ctx.supplement === true;
  if(supplement && (!ctx.commit || !bound)) return {phase: 'review', problem: 'operation_required', receipt: null, wrote: false};
  if(supplement && !storedEarly) return {phase: 'review', problem: 'supplement_without_baseline', receipt: null, wrote: false};
+ if(ctx.absorbJournal && !supplement) return {phase: 'review', problem: 'absorb_requires_supplement', receipt: null, wrote: false};
+ let absorb = null;
  if(supplement){
   const blocker = await supplementBlocker(ctx, storedEarly);
   if(blocker) return {phase: 'review', ...blocker, receipt: null, wrote: false};
+  if(ctx.absorbJournal){
+   absorb = await absorbTarget(ctx, storedEarly);
+   if(absorb.problem) return {phase: 'review', ...absorb, receipt: null, wrote: false};
+  }
  }
  if(storedEarly && !supplement && storedEarly.bindingDigest !== bound.digest){
   return {phase: 'review', problem: 'binding_mismatch', storedBinding: storedEarly.bindingDigest, receipt: null, wrote: false};
@@ -851,11 +907,12 @@ export async function runOfflineCycle(ctx){
   const openedGate = controlGate(control, null);
   if(openedGate.problem && openedGate.problem !== 'control_film_uninventoried') return {phase: 'review', problem: openedGate.problem, receipt: null, wrote: false, control: openedGate};
   // the destination family must hold exactly the pinned recovery inventory BEFORE anything is imported or any receipt exists (cohort-only cohorts included); nothing is written into the family
-  if(control.recovery && control.recovery.complete === true && !storedEarly){
+  if(control.recovery && control.recovery.complete === true && (!storedEarly || absorb)){
    const proof = await ctx.repo.recoveryBaselineProof({revision: control.recovery.revision, cohorts: control.recovery.cohorts || [], intentCount: (control.recovery.facts || []).length});
    if(proof.problem) return {phase: 'review', problem: proof.problem, receipt: null, wrote: false, control: proof};
   }
-  const writePass = await traverse(ctx, pin, {resume: ctx.resume || null, write: true, operation: bound, sourcePin: importSourcePin, control});
+  const required = absorb ? new Set(absorb.films) : null;
+  const writePass = await traverse(ctx, pin, {required, resume: ctx.resume || null, write: true, operation: bound, sourcePin: importSourcePin, control});
   if(writePass.refused) return {phase: 'review', problem: writePass.refused, filmId: writePass.filmId || null, receipt: null, wrote: false};
   const measured = L.baselineCountsOf({reconcile: writePass.reconcile, loader: writePass.loader});
   const stopped = writePass.stopped;
@@ -866,9 +923,11 @@ export async function runOfflineCycle(ctx){
   if(measured.problem || measured.extra?.manifestDigest !== bound.manifestDigest || measured.counts.films !== bound.counts.films) return {...partial, problem: 'import_diverged'};
   // control-only Films join the baseline AFTER the holder inventory is complete and measured: the bound Film count is the holder inventory's, these are extra members with an empty holder set
   let controlOnlyCount = 0;
-  for(const film of gate.controlOnly || []){
+  // an absorbed event must be covered by a Film this pass imports: a Film the inventory no longer holds (a removed retry record) is imported with an empty holder set
+  const visited = new Set(writePass.films);
+  for(const film of [...new Set([...(gate.controlOnly || []), ...(absorb?.films || []).filter(f => !visited.has(f))])]){
    try{
-    await importFilms(ctx, [{film, item: emptyItem(film)}], {operation: bound, sourcePin: importSourcePin, control, costs: writePass.costs, onStop: v => { writePass.stopped = v; }, onRow: row => { writePass.films.push(film); writePass.artifact.push(row); controlOnlyCount++; }});
+    await importFilms(ctx, [{film, item: emptyItem(film)}], {operation: bound, sourcePin: importSourcePin, control, costs: writePass.costs, required, onStop: v => { writePass.stopped = v; }, onRow: row => { writePass.films.push(film); writePass.artifact.push(row); controlOnlyCount++; }});
    }catch(error){
     return {...partial, wrote: writePass.costs.committed > 0, problem: error.code || 'control_only_import_failed', filmId: film, detail: String(error.message || error)};
    }
@@ -882,18 +941,25 @@ export async function runOfflineCycle(ctx){
   if(moved.length || writePass.films.length - controlOnlyCount !== bound.counts.films) return {...partial, problem: 'import_not_durable', films: moved.map(row => row.filmId)};
   // the final coherent baseline recovery inventory (resumed prefix and cohort-only rows included) at exactly the pinned revision; the same revision is fenced inside the initial acknowledgement transaction
   let initialGuard = [];
-  if(control.recovery && control.recovery.complete === true && !storedEarly){
+  if(control.recovery && control.recovery.complete === true && (!storedEarly || absorb)){
    const finalProof = await ctx.repo.recoveryBaselineProof({revision: control.recovery.revision, cohorts: control.recovery.cohorts || [], intentCount: (control.recovery.facts || []).length});
    if(finalProof.problem) return {...partial, problem: finalProof.problem, control: finalProof};
    initialGuard = ctx.repo.recoveryRevisionFence(control.recovery.revision);
   }
   if(supplement){
    // a writer may have committed while the pass ran: the witness is restated only over a source the journal still calls unchanged
-   const pending = await journalPending(ctx.relationalDb, storedEarly.appliedSeq);
+   const pending = await journalPending(ctx.relationalDb, absorb?.head ? absorb.head.seq : storedEarly.appliedSeq);
    if(pending) return {...partial, phase: 'supplement', ...pending};
+   const lost = absorb ? await unrepresented(ctx.relationalDb, absorb.facts) : null;
+   if(lost) return {...partial, phase: 'supplement', ...lost};
    const witness = await witnessSupplement(ctx.repo, bound.token.passId, writePass.artifact);
    if(witness.problem) return {...partial, phase: 'supplement', problem: witness.problem, filmId: witness.filmId || null, reason: witness.reason || null};
-   return {phase: 'supplemented', problem: null, receipt: null, wrote: writePass.costs.committed > 0 || witness.rewritten > 0 || witness.seeded > 0, counts: measured.counts, films: writePass.films.length, costs: writePass.costs, witness: {rewritten: witness.rewritten, seeded: witness.seeded}};
+   let absorbed = null;
+   if(absorb?.head){
+    try{ absorbed = await absorbAck(ctx, bound, storedEarly, absorb.head, initialGuard); }
+    catch(error){ return {...partial, phase: 'supplement', problem: 'absorb_ack_refused', detail: String(error.message || error)}; }
+   }
+   return {phase: 'supplemented', problem: null, receipt: null, ...(absorbed ? {absorbed: {appliedSeq: absorbed.appliedSeq, applied: absorbed.applied, films: absorb.films.length}} : {}), wrote: !!absorbed || writePass.costs.committed > 0 || witness.rewritten > 0 || witness.seeded > 0, counts: measured.counts, films: writePass.films.length, costs: writePass.costs, witness: {rewritten: witness.rewritten, seeded: witness.seeded}};
   }
   if(storedEarly && !ctx.consume) return {...partial, phase: 'replay', problem: null, receipt: storedEarly.baselineReceipt};
   const done = storedEarly ? null : completedReceipt(bound, measured.counts);

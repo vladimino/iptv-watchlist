@@ -51,7 +51,7 @@ export function filmRow(value,at='film'){
   watchlist:nullable(boolean),programme:nullable(oneOf('archive','soon'))},at);
 }
 export function filmography(body){
- if(body.verdict==='found'||body.verdict==='redirected')return exact(body,{contract:oneOf('person-filmography/1'),verdict:string,personId:string,order:oneOf('new','old'),films:each(filmRow),programme},'filmography',body.verdict==='redirected'?{requestedId:string,next:string}:{next:string});
+ if(body.verdict==='found'||body.verdict==='redirected')return exact(body,{contract:oneOf('person-filmography/1'),verdict:string,personId:string,order:oneOf('new','old','rating','title'),films:each(filmRow),programme},'filmography',{...(body.verdict==='redirected'?{requestedId:string}:{}),next:string,predictions:oneOf('incomplete')});
  exact(body,{contract:oneOf('person-filmography/1'),verdict:oneOf('absent','invalid','unavailable'),reason:string},'filmography');
 }
 // The delivered Film detail credits (AIR-997, src/film-detail-route.js). Canonical entries carry name.value, originalName and portrait. Legacy entries carry the
