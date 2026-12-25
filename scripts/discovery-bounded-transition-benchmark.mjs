@@ -20,6 +20,7 @@ import vm from 'node:vm';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {REPO,directoryBase,loadWorker,overlayStore} from './discovery-ledger-offline.mjs';
+import {installArchiveHeadStandin} from './discovery-archive-head-standin.mjs';
 import {withLedgerMode} from '../tests/ledger-mode-fixture.mjs';
 
 const BASE=Date.UTC(2026,10,1,12),DAY=86400000;
@@ -30,7 +31,7 @@ const raw=(i,day)=>{const start=BASE+day*DAY+(i%20)*3600000,title=RU[i%8]+' к'+
 const scan=(count,day,from=0)=>Array.from({length:count},(_,i)=>raw(from+i,day));
 
 async function commit(store,day,mode,latest,cap=null){
- const context=loadWorker(),id=run(day);
+ const context=loadWorker(),id=run(day);installArchiveHeadStandin(context,{persist:true});
  if(cap!==null)context.ledgerDrainCap=()=>cap;
  await store.put('sync.json',JSON.stringify({runId:id,stage:'epg'}));
  await vm.runInContext('publishGenerationWithLedger',context)(withLedgerMode({BUCKET:store},mode||'full'),id,latest,{programmeRunId:id},{'programme.json':{runId:id,films:[]},'discovered-films.json':{}});

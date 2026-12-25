@@ -8,7 +8,7 @@ This page describes how to operate the bounded discovery archive of [ADR 0034](.
 
 **Status of the R2 ledger tools after [ADR 0162](../adr/0162-d1-only-authority-retire-rollback-toolchain.md) and AIR-537.** The ledger and its decisions are D1-owned; the R2 ledger object is a frozen legacy copy. `scripts/discovery-ledger-split.mjs` is an offline snapshot plan and rehearsal: it writes only to a private directory and is kept as historical analysis. `scripts/discovery-ledger-install.mjs` is **read-only since AIR-537**: its former `--apply --approved-production-writes` path (R2 `PutObject` of the plan and a resolver-lease write) is removed, and `--apply` is refused with exit 2 before any request. It remains only as a `GET`/`HEAD` dry-run re-check of a plan against a bucket. The shared S3 client (`createS3Store`, `readInstallCredentials`) now lives in `scripts/r2-s3-store.mjs`, which has no import side effects and is used by `scripts/prediction-domain-production.mjs`. The R2 ledger tools cannot return an authority or recover D1.
 
-**Archive pointer authority.** `discovery_authority.archive_head_state` names the owner of the current pointer: `r2` (also when the columns are absent) is the R2 object `current.json`, `d1` is the head row, `held` refuses every archive commit ([Discovery archive head](../reference/data/discovery-archive-head.md)). Only the [archive head cutover](#archive-head-cutover) changes it. Do not delete or hand-edit `current.json`. A successful commit proves only the segments it read or rewrote.
+**Archive pointer authority.** The current pointer is the head row in `discovery_authority`, served only in state `d1` ([Discovery archive head](../reference/data/discovery-archive-head.md)). Any other state stops the publication with `discovery_archive_integrity` `head_not_d1`; `current.json` is a tombstone that no code reads and that must never be deleted.
 
 **Archive integrity stop.** A `discovery_archive_integrity` log line (`reason`, `segment`) means the commit stopped before any archive write or publication because the pointer, the manifest or a segment is missing or differs from its recorded digest ([reasons](../reference/data/discovery-archive-head.md#current-readers-and-writers-main-at-280fb224)). Retrying does not repair it and the daily EPG publication stays stopped. Do not delete or edit archive objects; restoring the named object's exact bytes, or any other repair, is an owner-authorized operation.
 
@@ -20,7 +20,7 @@ The Discovery decision write can append one `film_identity_evidence` row to its 
 
 Production always takes the **bounded** row. The other rows are historical rollback language of ADR 0034 and offline fixtures; no Worker binding selects them.
 
-| Mode (diagnostic / historical) | Archive absent | Archive present (`epg/discovery-archive/v1/current.json` exists) |
+| Mode (diagnostic / historical) | Archive absent | Archive present (the head names a manifest) |
 | --- | --- | --- |
 | `full` | Single growing ledger | Acts as `frozen`; never rebuilds the full ledger in the Worker |
 | `frozen` | Same as `full` (no marker written) | No new archive write. Departures stay in the active ledger; re-entries and counts still use the archive |
@@ -58,7 +58,7 @@ Verified side-effect-free observations and SELECT-only preflight are standing-au
   3. Read exactly that manifest's segment versions, checking `sha256`.
   4. For a key in both the active ledger and the archive, the active record wins.
 
-  Do not follow `current.json` for history.
+  Do not follow the current head for history.
 
 ## One stuck observation
 
@@ -320,19 +320,11 @@ The hourly cron in the window between the committed ledger seal and the publish 
 
 After the catalog, the publication ran as three `epg_sync_step` calls (historical: the MCP tool was removed by AIR-971; the same phases now run inside the Cloudflare EPG Workflow) with `seal.phase` `publish`, `finalize` and `queue` ([ADR 0096](../adr/0096-bounded-seal-publication-steps.md), Accepted). Each answers `stage: seal` and `nextAction: continue`; the last answers `complete`. The per-phase wall times are in the Worker log as `epg_phase` events (`seal_publish`, `seal_finalize`, `finish_sync`, `seal_queue`, `queue_refresh`) and the request total as the `durationMs` of the `epg_continuation` event. A call that times out on the client is an unknown outcome: read back `epg_status` and `seal.phase` before the next call, do not repeat it blindly. A step is safe to repeat once it is known not to be running; a cancelled step can hold the discovery lease for up to 90 s, and a call during that time answers `busy`. That answer carries the holder's real expiry: `discovery.nextCatchUpAt` is the lease's `expires_at` plus 3 s (never more than one lease TTL plus 3 s from now), `discovery.retryAfterSec` is the same wait in whole seconds, and `discovery.busyKind` is `lease_held`. Wait until then and call the same `runId` once; do not call earlier (the answer is `busy` again) and do not reset the lease. `busyKind: lost_race` (the holder finished between the failed take and the read; no expiry is known) waits 5 s. A hard conflict is not a wait: `discovery_fence`, a different run or generation, or an error answer stops the attempt. Measurements: [AIR-362 evidence](../evidence/d1-migration/air-362-seal-busy-wait-2026-11-07.md).
 
-## Archive head cutover
+## Archive head operations
 
-Owner-only, one-way in this tooling, and each `apply` or `release` needs its own owner GO. Merge and deploy authorize nothing. The operator is the MCP tool `discovery_archive_head_operator`, published on `/mcp/ops` only; the design is [Discovery archive head](../reference/data/discovery-archive-head.md).
+The owner cutover from `current.json` to the D1 head is done ([evidence](../evidence/discovery/air-1061-archive-head-cutover-and-acceptance-2026-12-25.md)); its operator was removed by AIR-1061, so there is no archive head write operation. Design and contract: [Discovery archive head](../reference/data/discovery-archive-head.md).
 
-**Preconditions.** Migration 0097 applied; the deployed Worker version contains the head-aware writer; `status` answers `state: r2`; no EPG publication is running. Choose a window with no EPG run due before the last step: between `hold` and `activate` every archive commit is refused and the daily publication does not happen.
-
-1. `mode: status`, then `mode: dry_run`. `blockers` must be empty; `baseline` names the digest and segment count that were verified. Nothing is written.
-2. `mode: apply`, `confirmGo: true`, a new `requestId` and the `expect` pins of the dry run. This records the verified baseline in D1 (`held`).
-3. `dry_run` again (`nextStep: tombstone`), then `apply`. `current.json` becomes `{"manifestId":"retired-d1-head"}` by compare-and-swap. If it moved since step 2, `nextStep` is `release`: apply it and start again from step 1.
-4. `dry_run` again (`nextStep: activate`), then `apply`. The state is `d1`.
-5. Accept: `status` answers `state: d1`, `pointer: tombstone`; the next natural commit with departures advances `revision` by one and no `discovery_archive_integrity` line appears. Take later snapshots with `scripts/r2-snapshot-export-archive-head.mjs` ([export runbook](r2-snapshot-export.md)).
-
-**Refusals** write nothing: `blocked` (see `blockers`), `expect_pins_moved`, `pointer_changed`, `archive_head_fence`. After `archive_head_unknown` or a lost answer, read `status` before anything else.
-
-**Abort** before the tombstone: `mode: release` with the pins returns to `r2`. **After the tombstone** there is no operator for going back: finishing the cutover is the forward path, and returning to R2 (hold, restore `{"manifestId": <head>}` by compare-and-swap, set `r2`) is a separate owner-approved operation that must precede any rollback of the code below this version. **Never delete `current.json`.**
-
+- **Read the state** with a read-only `SELECT archive_head_state, archive_manifest_id, archive_revision FROM discovery_authority WHERE id=1`. Healthy is `d1`; the revision advances by one on each commit with departures.
+- **`discovery_archive_integrity` in the Worker log** means the publication stopped before any archive write. `head_not_d1` means the row is not `d1` (for example after a D1 restore or on a new database): repair is an owner-approved data operation, described in [restore and rollback](../reference/data/discovery-archive-head.md#restore-and-rollback). Do not edit the row on your own.
+- **Snapshots** are taken with `scripts/r2-snapshot-export-archive-head.mjs` ([export runbook](r2-snapshot-export.md)).
+- **Never delete `current.json`.**

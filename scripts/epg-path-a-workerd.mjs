@@ -65,7 +65,7 @@ const workerdPids=()=>{const r=spawnSync('pgrep',['-P',String(process.pid)],{enc
 
 function sqliteRows(file,sql){const r=spawnSync('sqlite3',['-json',file,sql],{encoding:'utf8',maxBuffer:1<<26});assert.equal(r.status,0,r.stderr);return r.stdout.trim()?JSON.parse(r.stdout):[];}
 // The persisted local R2 is read back by this unconstrained process after the runtime has stopped (a 50 MB object through the proxy worker would itself hit its limit).
-function verifyFromDisk(persist,answer){
+function verifyFromDisk(persist,d1File,answer){
  const dir=path.join(persist,'r2','miniflare-R2BucketObject'),meta=path.join(dir,fs.readdirSync(dir).find(n=>/^[0-9a-f]{64}\.sqlite$/.test(n)));
  const blobRoot=path.join(dir,'..','path-a-bucket','blobs');
  const read=key=>{
@@ -75,8 +75,9 @@ function verifyFromDisk(persist,answer){
   const file=candidates.find(fs.existsSync);assert.ok(file,'blob of '+key);
   return JSON.parse(fs.readFileSync(file,'utf8'));
  };
- const doc=read('epg/generations/'+RUN(3)+'/discovery-latest.json'),pointer=read('epg/discovery-archive/v1/current.json');
- const manifest=read('epg/discovery-archive/v1/manifests/'+pointer.manifestId+'.json');
+ const doc=read('epg/generations/'+RUN(3)+'/discovery-latest.json');
+ const [head]=sqliteRows(d1File,'SELECT archive_manifest_id AS manifestId FROM discovery_authority WHERE id=1');
+ const manifest=read('epg/discovery-archive/v1/manifests/'+head.manifestId+'.json');
  const expected=answer.activeBefore-answer.departed+answer.returned;
  return {expectedItems:expected,scanItems:answer.loaded,ledgerItemsAfter:doc.items.length,upsertedKeys:(manifest.upsertedKeys||[]).length,departures:answer.departed,archiveItemsAfter:manifest.totals.items,
   exact:answer.loaded===expected&&doc.items.length===expected&&(manifest.upsertedKeys||[]).length===answer.departed};
@@ -129,7 +130,7 @@ export async function measure({baseline,departures,returns}){
  await mf.dispose();
  // 4. the semantic check, after the runtime has stopped.
  let verified=null;
- if(answer){try{verified=verifyFromDisk(persist,answer);}catch(cause){verified={error:String(cause?.message||cause).slice(0,300)};}}
+ if(answer){try{verified=verifyFromDisk(persist,files[0],answer);}catch(cause){verified={error:String(cause?.message||cause).slice(0,300)};}}
  return {command:'measure',runtime:'miniflare/workerd',departures,returns,seededObjects:seeded,workerdProcesses:pids.length,wallMs:Date.now()-started,error,answer,verified,
   rssMiB:{idle:mib(idle.rss),peakDuringSeal:mib(peak),increaseOverIdle:mib(peak-idle.rss),afterSeal:mib(after.rss),highWaterProcess:mib(after.hwm)}};
 }

@@ -27,7 +27,7 @@ const SELF=fileURLToPath(import.meta.url),REPO=path.resolve(path.dirname(SELF),'
 const MIB=1024*1024;
 const CHAIN=fs.readdirSync(path.join(REPO,'migrations')).filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
 const RUN=n=>'00000000-0000-4000-8000-'+String(n).padStart(12,'0');
-const POINTER='epg/discovery-archive/v1/current.json',GENERATION_POINTER='epg/published-generation.json';
+const GENERATION_POINTER='epg/published-generation.json';
 
 // ---- a deterministic, sanitized synthetic record in the shape of a Discovery candidate (no production payload, no real title) -------------------------------------------------
 const WORDS=['alpha','bravo','carbon','delta','ember','fjord','garnet','harbor','iris','juniper','kelvin','lumen','meadow','nectar','opal','prism'];
@@ -104,14 +104,19 @@ export function fileBucket(dir,{chunk=65536}={}){
 function database(file){
  const r=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+CHAIN.map(x=>fs.readFileSync(path.join(REPO,'migrations',x),'utf8')).join('\n'),encoding:'utf8'});
  assert.equal(r.status,0,r.stderr);
- sqliteSync(['-bail',file],{input:"UPDATE discovery_authority SET mode='d1', cutover='open' WHERE id=1;",encoding:'utf8'});
+ sqliteSync(['-bail',file],{input:"UPDATE discovery_authority SET mode='d1', cutover='open', archive_head_state='d1' WHERE id=1;",encoding:'utf8'});
+}
+// The D1 row the head advance is bound to.
+function publishedRow(state){
+ const r=sqliteSync(['-bail',state.file],{input:"UPDATE published_epg_authority SET mode='d1', cutover='open', generation="+state.published.generation+", programme_run_id='"+state.published.programmeRunId+"' WHERE id=1;",encoding:'utf8'});
+ assert.equal(r.status,0,r.stderr);
 }
 // The Worker with the modules the seal needs; published-generation authority is a plain stand-in as in the bounded-ledger tests.
 function worker(state){
  const context=loadWorker();context.DiscoveryAuthority=Authority;
  context.PublishedEpg={
   async readAuthority(){return {cutover:'open',mode:'d1'};},
-  async currentGeneration(){return state.published?{programmeRunId:state.published.programmeRunId,phase:'published',fence:state.published.fence}:null;},
+  async currentGeneration(){return state.published?{programmeRunId:state.published.programmeRunId,generation:state.published.generation,phase:'published',fence:state.published.fence}:null;},
  };
  return context;
 }
@@ -136,7 +141,7 @@ async function build({dir,active,archived,itemBytes}){
  const taken=await Authority.acquireLease(env,{programmeRunId:null,role:'epg'});env.discoveryLease=taken.lease;
  await Authority.ingestLedger(env,{programmeRunId:id0,handoff:true,lease:taken.lease,items:(async function*(){for(const item of first)yield item;})()});
  await Authority.releaseLease(env,taken.lease);
- state.published={programmeRunId:id0,fence:'g1'};
+ state.published={programmeRunId:id0,fence:'g1',generation:1};
  return {state,context,run,universe};
 }
 
@@ -146,6 +151,7 @@ async function commit(state,context,run,day,latest){
  await state.bucket.put('sync.json',JSON.stringify({runId:id,stage:'epg',startedAt:at,updatedAt:at}));
  const runDoc={runId:id,stage:'epg',startedAt:at,watchlist:[],events:[]};
  sqliteSync(['-bail',state.file],{input:'UPDATE discovery_lease SET expires_at=1 WHERE id=1;',encoding:'utf8'});
+ publishedRow(state);
  const env=envOf(state);
  await run('stageSealedGeneration')(env,runDoc,{holder:{discovery:latest},meta:{programmeRunId:id,updatedAt:at},pending:{'programme.json':{runId:id,updatedAt:at},'discovered-films.json':{}},nextWatchlist:{updatedAt:at,films:[]},uncertain:[],publication:{programmeRunId:state.published.programmeRunId,phase:'published',fence:state.published.fence}});
  let done=false,steps=0;
@@ -155,13 +161,18 @@ async function commit(state,context,run,day,latest){
   const stepEnv=envOf(state),lease=await run('acquireDiscoveryLease')(stepEnv,'epg');
   done=(await run('sealLedgerStep')(stepEnv,runDoc,lease,Date.now()+60000)).done;
  }
- state.published={programmeRunId:id,fence:'g'+(day+1)};
+ state.published={programmeRunId:id,fence:'g'+(day+1),generation:state.published.generation+1};
  void context;
  return {steps,runId:id};
 }
+function headManifestId(dir){
+ const r=sqliteSync(['-json','-bail',path.join(dir,'d1.sqlite')],{input:'SELECT archive_manifest_id AS id FROM discovery_authority WHERE id=1;',encoding:'utf8'});
+ assert.equal(r.status,0,r.stderr);return JSON.parse(r.stdout)[0].id;
+}
 function archiveSummary(state){
- const pointer=state.bucket.puts.includes(POINTER)?JSON.parse(fs.readFileSync(path.join(state.dir,'r2',encodeURIComponent(POINTER)),'utf8')):null;
- if(!pointer)return null;
+ const manifestId=headManifestId(state.dir);
+ if(!manifestId)return null;
+ const pointer={manifestId};
  const manifest=JSON.parse(fs.readFileSync(path.join(state.dir,'r2',encodeURIComponent('epg/discovery-archive/v1/manifests/'+pointer.manifestId+'.json')),'utf8'));
  return {manifestId:pointer.manifestId,segments:manifest.segmentCount,items:manifest.totals.items,bytes:manifest.totals.bytes};
 }
@@ -212,14 +223,14 @@ function measureRepeated({dir,departures,returns,heapMb,repeat}){
 }
 function verifySeal(work,report){
  const r2=path.join(work,'r2'),read=key=>JSON.parse(fs.readFileSync(path.join(r2,encodeURIComponent(key)),'utf8'));
- const doc=read('epg/generations/'+RUN(3)+'/discovery-latest.json'),manifest=read('epg/discovery-archive/v1/manifests/'+read(POINTER).manifestId+'.json');
+ const doc=read('epg/generations/'+RUN(3)+'/discovery-latest.json'),manifest=read('epg/discovery-archive/v1/manifests/'+headManifestId(work)+'.json');
  const expected=report.activeBefore-report.departures+report.returns;
  // AIR-917 (B, compact scan): the verdict above counts items; this is the CONTENT. The staged generation ledger, the manifest the pointer names, every segment it names and the seal publication, with
  // the values that are random or wall-clock per run masked (UUIDs other than the fixed run ids, a segment digest that covers its write id, ISO times), hashed in a fixed order. Two builds that
  // produce the same bytes give the same digest, so a before/after pair is compared on the objects themselves and not only on their counts.
  const mask=text=>text.replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g,uuid=>uuid.startsWith('00000000-0000-4000-8000-')?uuid:'<uuid>').replace(/"sha256":"[0-9a-f]{64}"/g,'"sha256":"<digest>"').replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z/g,'<time>');
  const text=key=>mask(fs.readFileSync(path.join(r2,encodeURIComponent(key)),'utf8')),sha=value=>createHash('sha256').update(value).digest('hex');
- const parts={ledger:sha(text('epg/generations/'+RUN(3)+'/discovery-latest.json')),manifest:sha(text('epg/discovery-archive/v1/manifests/'+read(POINTER).manifestId+'.json')),publication:sha(text('epg/seal/'+RUN(3)+'/publication.json'))};
+ const parts={ledger:sha(text('epg/generations/'+RUN(3)+'/discovery-latest.json')),manifest:sha(text('epg/discovery-archive/v1/manifests/'+headManifestId(work)+'.json')),publication:sha(text('epg/seal/'+RUN(3)+'/publication.json'))};
  const segments=manifest.segments.filter(entry=>entry.object).map(entry=>sha(text(entry.object)));
  const parity={sha256:sha([parts.ledger,parts.manifest,parts.publication,...segments].join('\n')),...parts,segments:segments.length};
  return {parity,expectedItems:expected,scanItems:report.scanItems,ledgerItemsAfter:doc.items.length,upsertedKeys:(manifest.upsertedKeys||[]).length,departures:report.departures,archiveItemsAfter:manifest.totals.items,
@@ -228,7 +239,8 @@ function verifySeal(work,report){
 async function child({dir,departures,returns}){
  const vm=await import('node:vm');
  const base=JSON.parse(fs.readFileSync(path.join(dir,'baseline.json'),'utf8'));
- const state={file:path.join(dir,'d1.sqlite'),dir,bucket:fileBucket(path.join(dir,'r2')),published:{programmeRunId:base.programmeRunId,fence:base.fence}};
+ const state={file:path.join(dir,'d1.sqlite'),dir,bucket:fileBucket(path.join(dir,'r2')),published:{programmeRunId:base.programmeRunId,fence:base.fence,generation:base.generation}};
+ publishedRow(state);
  const context=worker(state),run=code=>vm.runInContext(code,context);
  const stage=run('stageSealedGeneration'),keyOf=run('discoveryCandidateKey');
  global.gc?.();
@@ -281,13 +293,13 @@ function writeReplayInputs(dir,state,pool){
  const r2=path.join(dir,'r2'),read=key=>JSON.parse(fs.readFileSync(path.join(r2,encodeURIComponent(key)),'utf8'));
  const doc=read('epg/generations/'+state.published.programmeRunId+'/discovery-latest.json');
  fs.writeFileSync(path.join(dir,'scan.ndjson'),doc.items.map(item=>JSON.stringify(item)).join('\n')+'\n');
- const manifest=read('epg/discovery-archive/v1/manifests/'+read(POINTER).manifestId+'.json'),active=new Set(doc.items.map(item=>item.key)),returns=[];
+ const manifest=read('epg/discovery-archive/v1/manifests/'+headManifestId(dir)+'.json'),active=new Set(doc.items.map(item=>item.key)),returns=[];
  for(const entry of manifest.segments){
   if(!entry.object||returns.length>=pool)continue;
   for(const [key,record] of Object.entries(read(entry.object).items)){if(!active.has(key)&&returns.length<pool)returns.push(record.payload);}
  }
  fs.writeFileSync(path.join(dir,'returns.ndjson'),returns.map(item=>JSON.stringify(item)).join('\n')+'\n');
- fs.writeFileSync(path.join(dir,'baseline.json'),JSON.stringify({programmeRunId:state.published.programmeRunId,fence:state.published.fence,activeItems:doc.items.length,returnsPool:returns.length}));
+ fs.writeFileSync(path.join(dir,'baseline.json'),JSON.stringify({programmeRunId:state.published.programmeRunId,fence:state.published.fence,generation:state.published.generation,activeItems:doc.items.length,returnsPool:returns.length}));
 }
 // `build` writes only into a scratch directory this tool may own: inside the OS temp directory, never inside or above the checkout, no symlink on the way, and either absent or
 // EMPTY. It never removes anything; a non-empty directory is refused and left as it is.

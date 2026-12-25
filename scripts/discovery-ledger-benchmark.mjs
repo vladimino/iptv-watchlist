@@ -11,6 +11,7 @@ import vm from 'node:vm';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {REPO,directoryBase,loadWorker,overlayStore} from './discovery-ledger-offline.mjs';
+import {installArchiveHeadStandin} from './discovery-archive-head-standin.mjs';
 import {withLedgerMode} from '../tests/ledger-mode-fixture.mjs';
 
 const SEEN=22000,BASE=Date.UTC(2026,9,27,12);
@@ -25,7 +26,7 @@ const sized=(make,bytes)=>Math.max(1,Math.round(bytes/Buffer.byteLength(JSON.str
 const scanOf=(total,day)=>{const out=[];for(let i=0;i<SEEN;i++){if(day&&i%20===0)continue;out.push(raw(i,day));}if(day)for(let i=SEEN;i<Math.min(total,SEEN+SEEN/20);i++)out.push(raw(i,day));return out;};
 
 async function buildFixtures(dir,ledgerBytes){
- const context=loadWorker(),merge=vm.runInContext('mergeDiscoveryCandidates',context);
+ const context=loadWorker(),merge=vm.runInContext('mergeDiscoveryCandidates',context);installArchiveHeadStandin(context,{persist:true});
  const perItem=Buffer.byteLength(JSON.stringify(merge([],[raw(1,0)],{replaceShows:true,programmeRunId:P_RUN})[0]));
  const total=Math.max(SEEN+1000,Math.round(ledgerBytes/perItem));
  // The full ledger: every candidate ever seen; the first SEEN are in P's scan.
@@ -59,7 +60,7 @@ async function buildFixtures(dir,ledgerBytes){
 async function child(scenario,dir){
  const [mode,step]=scenario.split('-'),overlay=fs.mkdtempSync(path.join(dir,'run-'));
  try{
-  const context=loadWorker(),store=overlayStore(directoryBase(path.join(dir,mode)),overlay),env=withLedgerMode({BUCKET:store,TMDB_API_READ_ACCESS_TOKEN:'t',TMDB_REQUEST_INTERVAL_MS:0},mode);
+  const context=loadWorker(),store=overlayStore(directoryBase(path.join(dir,mode)),overlay),env=withLedgerMode({BUCKET:store,TMDB_API_READ_ACCESS_TOKEN:'t',TMDB_REQUEST_INTERVAL_MS:0},mode);installArchiveHeadStandin(context,{persist:true});
   const total=JSON.parse(fs.readFileSync(path.join(dir,'shape.json'),'utf8')).total;
   if(step==='commit'){
    await store.put('sync.json',JSON.stringify({runId:R_RUN,stage:'epg'}));

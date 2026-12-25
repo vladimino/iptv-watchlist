@@ -1346,12 +1346,9 @@ export const FILES={
   "suite": "core",
   "note": "AIR-968: Discovery, Watchlist and fence schema probes scan sqlite_master once and reuse only a positive answer inside an existing operation-scoped gateReuse."
  },
- "discovery-archive-head-contract.mjs": {
-  "suite": "core"
- },
  "discovery-archive-head-writer.mjs": {
   "suite": "core",
-  "note": "AIR-1059. The writer, the 409 guards and the owner operator by archive_head_state: r2 and absent columns unchanged, cutover steps, CAS, lost response, replay, race, held, old-writer exclusion."
+  "note": "AIR-1059, AIR-1061. The writer and the 409 guards on the D1 archive head: CAS, lost response, replay, race, and fail closed on every state other than d1."
  },
  "r2-snapshot-export-archive-head.mjs": {
   "suite": "core",

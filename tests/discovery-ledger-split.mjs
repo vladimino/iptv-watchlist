@@ -9,12 +9,14 @@ import path from 'node:path';
 import vm from 'node:vm';
 import {manifestFor} from '../scripts/migration-export.mjs';
 import {loadWorker,overlayStore,snapshotBase} from '../scripts/discovery-ledger-offline.mjs';
+import {installArchiveHeadStandin} from '../scripts/discovery-archive-head-standin.mjs';
 import {SplitError,applySplit,loadPlan,plan,rehearse} from '../scripts/discovery-ledger-split.mjs';
 import {withLedgerMode} from './ledger-mode-fixture.mjs';
 
 const sha256=value=>createHash('sha256').update(value).digest('hex');
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-ledger-split-'));
 const context=loadWorker(),merge=vm.runInContext('mergeDiscoveryCandidates',context);
+installArchiveHeadStandin(context);
 const DAY=86400000,BASE=Date.UTC(2026,9,20,12),run=day=>'00000000-0000-4000-8000-'+String(day).padStart(12,'0');
 const titles=['Брат','Сталкер','Солярис','Зеркало','Кин-дза-дза','Ирония судьбы'];
 // Candidate i airs on day d by its pattern: a stable core, regulars, rare titles and one-offs that leave for good.

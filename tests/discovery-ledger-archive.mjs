@@ -7,6 +7,7 @@ import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import {webcrypto} from 'node:crypto';
 import {withLedgerMode} from './ledger-mode-fixture.mjs';
+import {installArchiveHeadStandin} from '../scripts/discovery-archive-head-standin.mjs';
 
 function makeStore(){
  const records=new Map(),etags=new Map(),gets=[],puts=[];let revision=0;
@@ -25,6 +26,7 @@ function makeStore(){
 const context=vm.createContext({Response,Request,Headers,URL,URLSearchParams,AbortSignal,Date,Intl,Map,Set,JSON,TextEncoder,TextDecoder,Uint8Array,crypto:webcrypto,setTimeout,ASSETS:{},
  console:{...console,log:()=>{}},fetch:async()=>new Response('unexpected',{status:599})});
 vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),context);for(const file of ['src/domain/scored-resolution.js','src/domain/resolution-acceptance.js','src/sources.js','src/discovery.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/continuation.js','src/worker.js'])vm.runInContext(fs.readFileSync(file,'utf8').replace('export default','globalThis.worker=').replace('export const DiscoveryContinuation','const DiscoveryContinuation'),context);
+const heads=installArchiveHeadStandin(context);
 const call=code=>vm.runInContext(code,context),worker=context.worker;
 const publish=call('publishGenerationWithLedger'),ledgerCounts=call('ledgerCounts'),fnv=call('fnv1a32');
 const plain=value=>JSON.parse(JSON.stringify(value));
@@ -92,8 +94,9 @@ assert.equal(active(bounded).ledgerMode,'bounded');
 const firstArchive=active(bounded).archive;assert.ok(firstArchive.manifestId&&firstArchive.items>0);
 // Re-entry: a title that left and came back has its merged history, equal to full mode (covered by parity) and is active.
 const returning=active(bounded).items.find(item=>/^Сталкер 61|^Кин-дза-дза 64/.test(item.title)||item.rawTitles.length>1);assert.ok(returning,'a returning title is active');
-// Write-once: every segment and manifest version was created once and never overwritten; only current.json changes.
-for(const key of bounded.puts.filter(key=>key.startsWith('epg/discovery-archive/v1/')&&!key.endsWith('current.json')))assert.equal(bounded.puts.filter(other=>other===key).length,1,'write-once '+key);
+// Write-once: every segment and manifest version was created once and never overwritten; only the head moves, and `current.json` is never written.
+assert.equal(bounded.puts.some(key=>key.endsWith('current.json')),false,'no R2 pointer write');
+for(const key of bounded.puts.filter(key=>key.startsWith('epg/discovery-archive/v1/')))assert.equal(bounded.puts.filter(other=>other===key).length,1,'write-once '+key);
 
 // 2. Decisions are untouched by archiving and re-entry.
 const decisions={[active(bounded).items[0].key]:{status:'verified',tmdbId:'42'},'gone|1999':{status:'ambiguous',retryAt:'2026-11-01T00:00:00.000Z'}};
@@ -123,24 +126,26 @@ for(const route of ['/api/enrichment/discovery/scan','/api/enrichment/discovery/
 }
 
 // Kill windows run on copies of the bounded store taken after day 14, against the same full-mode reference.
-function cloneStore(source){const copy=makeStore();for(const [key,value] of source.records)copy.set(key,value);return copy;}
-const pointerEtag=store=>store.etags.get('epg/discovery-archive/v1/current.json');
+function cloneStore(source){const copy=makeStore();for(const [key,value] of source.records)copy.set(key,value);heads.copy(source,copy);return copy;}
+const headOf=store=>heads.head(store);
+const headManifest=async store=>store.records.get('epg/discovery-archive/v1/manifests/'+(await headOf(store)).manifestId+'.json');
 let fullNext=cloneStore(full);await commit(fullNext,15,'full');
 
 // 6. Killed after the first new segment version: nothing referenced changes, a retry of the same run completes with parity.
-for(const [label,match] of [['first segment',key=>key.includes('/segments/')],['manifest',key=>key.includes('/manifests/')],['archive pointer',key=>key.endsWith('current.json')]]){
- const store=cloneStore(bounded),before=pointerEtag(store);let fired=false;
- store.onPut=async key=>{if(!fired&&match(key)){fired=true;throw new Error('killed at '+label);}};
+for(const [label,match] of [['first segment',key=>key.includes('/segments/')],['manifest',key=>key.includes('/manifests/')],['archive head advance',null]]){
+ const store=cloneStore(bounded),before=await headOf(store);let fired=false;
+ if(match)store.onPut=async key=>{if(!fired&&match(key)){fired=true;throw new Error('killed at '+label);}};
+ else heads.onAdvance=async()=>{throw new Error('killed at '+label);};
  await commit(store,15,'bounded',{expectThrow:true});
- assert.equal(published(store),runId(14),label+': nothing published');assert.equal(pointerEtag(store),before,label+': archive pointer unchanged');
+ assert.equal(published(store),runId(14),label+': nothing published');assert.deepEqual(await headOf(store),before,label+': archive head unchanged');
  assertParity(full,store,label+' after kill');
- store.onPut=null;await commit(store,15,'bounded');
+ store.onPut=null;heads.onAdvance=null;await commit(store,15,'bounded');
  assertParity(fullNext,store,label+' retry');assertBoundary(store,15,label+' retry');assertCounts(store,fullNext,label+' retry');
 }
 
 // 6b. AIR-533/AIR-917: segment reads and puts of one archive run one at a time (ARCHIVE_SEGMENT_CONCURRENCY=1, a lower isolate peak at the archive handoff); a kill of the second segment still leaves nothing referenced.
 {
- const store=cloneStore(bounded),before=pointerEtag(store);let inFlight=0,max=0,segmentPuts=0;
+ const store=cloneStore(bounded),before=await headOf(store);let inFlight=0,max=0,segmentPuts=0;
  store.onPut=async key=>{if(!key.includes('/segments/'))return;segmentPuts++;inFlight++;max=Math.max(max,inFlight);await new Promise(resolve=>setTimeout(resolve,5));inFlight--;};
  await commit(store,15,'bounded');
  assert.ok(segmentPuts>3,'a day-15 commit rewrites more than one window of segments');assert.equal(max,1,'segment puts never overlap: '+max);
@@ -148,18 +153,18 @@ for(const [label,match] of [['first segment',key=>key.includes('/segments/')],['
  const killed=cloneStore(bounded);let seen=0;
  killed.onPut=async key=>{if(key.includes('/segments/')&&++seen===2)throw new Error('killed second segment');};
  await commit(killed,15,'bounded',{expectThrow:true});
- assert.equal(published(killed),runId(14),'mid-window kill: nothing published');assert.equal(pointerEtag(killed),before,'mid-window kill: archive pointer unchanged');
+ assert.equal(published(killed),runId(14),'mid-window kill: nothing published');assert.deepEqual(await headOf(killed),before,'mid-window kill: archive head unchanged');
  killed.onPut=null;await commit(killed,15,'bounded');assertParity(fullNext,killed,'mid-window kill retry');
 }
 
-// 7. P → R (archive CAS succeeds, publication killed) → S keeps R's departures: counts stay exact, alsoArchived knows them.
+// 7. P → R (head advance succeeds, publication killed) → S keeps R's departures: counts stay exact, alsoArchived knows them.
 {
  // R's scan drops two titles that have aired every day, so their archive copies are R's own, never archived before.
  const store=cloneStore(bounded);let fired=false,neverArchived=['Сталкер 1','Кин-дза-дза 4'];
  assert.ok(neverArchived.every(title=>!active(bounded).archive.alsoArchived.some(key=>key.startsWith(title.toLowerCase()))));
  store.onPut=async key=>{if(!fired&&key==='epg/published-generation.json'){fired=true;throw new Error('killed before publication');}};
  await commit(store,15,'bounded',{expectThrow:true,latest:scan(14).filter(raw=>!neverArchived.some(title=>raw.title.startsWith(title+' ')))});
- assert.equal(published(store),runId(14));assert.notEqual(pointerEtag(store),pointerEtag(bounded),'R swapped the archive pointer');
+ assert.equal(published(store),runId(14));assert.notEqual((await headOf(store)).manifestId,(await headOf(bounded)).manifestId,'R advanced the archive head');
  store.onPut=null;
  // S is a scan in which R's departures are still on air: day 14's scan again under a new run id.
  const env={BUCKET:store},id=runId(99);store.set('sync.json',{runId:id,stage:'epg'});
@@ -167,7 +172,7 @@ for(const [label,match] of [['first segment',key=>key.includes('/segments/')],['
  const ref=cloneStore(full);ref.set('sync.json',{runId:id,stage:'epg'});await publish(withLedgerMode({BUCKET:ref},'full'),id,scan(14),{programmeRunId:id},{'discovered-films.json':{},'programme.json':{runId:id,films:[]}});
  assertParity(ref,store,'P→R→S');assertCounts(store,ref,'P→R→S');
  // R's manifest is the archive state S started from; every key R archived that S kept active must be in alsoArchived.
- const rManifest=store.records.get('epg/discovery-archive/v1/manifests/'+store.records.get('epg/discovery-archive/v1/current.json').manifestId+'.json');
+ const rManifest=await headManifest(store);
  const activeKeys=new Set(active(store).items.map(item=>item.key)),keptByS=rManifest.upsertedKeys.filter(key=>activeKeys.has(key));
  assert.ok(keptByS.length===2,'S keeps exactly the two titles R archived');
  for(const key of keptByS)assert.ok(active(store).archive.alsoArchived.includes(key),'alsoArchived lists '+key);
@@ -182,7 +187,7 @@ for(const [label,match] of [['first segment',key=>key.includes('/segments/')],['
   await commit(store,15+(attempt%2),'bounded',{expectThrow:true});
  }
  store.onPut=null;store.gets.length=0;
- const startManifest=store.records.get('epg/discovery-archive/v1/manifests/'+store.records.get('epg/discovery-archive/v1/current.json').manifestId+'.json');
+ const startManifest=await headManifest(store);
  const env={BUCKET:store},id=runId(98);store.set('sync.json',{runId:id,stage:'epg'});
  await publish(env,id,scan(14),{programmeRunId:id},{'discovered-films.json':{},'programme.json':{runId:id,films:[]}});
  const ref=cloneStore(full);ref.set('sync.json',{runId:id,stage:'epg'});await publish(withLedgerMode({BUCKET:ref},'full'),id,scan(14),{programmeRunId:id},{'discovered-films.json':{},'programme.json':{runId:id,films:[]}});
@@ -191,23 +196,23 @@ for(const [label,match] of [['first segment',key=>key.includes('/segments/')],['
  for(const object of named)assert.ok(segmentReads.has(object),'the recount read every segment version of the starting manifest');
 }
 
-// 9. Fences: a stale commit (another publication meanwhile), a lost lease, a changed sync run and a lost archive pointer race
-//    all stop before anything is published and leave the archive pointer where it was.
+// 9. Fences: a stale commit (another publication meanwhile), a lost lease, a changed sync run and a lost archive head race
+//    all stop before anything is published and leave the archive head where it was.
 for(const [label,interfere] of [
  ['stale commit',store=>store.set('epg/published-generation.json',{programmeRunId:'ffffffff-0000-4000-8000-000000000000',phase:'published'})],
  ['lost lease',store=>store.set('epg/resolver-lease.json',{id:'other',expiresAt:Date.now()+60000})],
  ['sync run changed',store=>store.set('sync.json',{runId:'someone-else',stage:'epg'})],
- ['archive pointer race',store=>store.set('epg/discovery-archive/v1/current.json',{manifestId:'raced'})],
+ ['archive head race',async store=>heads.set(store,{...await headOf(store),revision:99})],
 ]){
- const store=cloneStore(bounded),before=pointerEtag(store),beforePublished=store.records.get('epg/published-generation.json');let fired=false;
- store.onPut=async key=>{if(!fired&&(label==='archive pointer race'?key.includes('/manifests/'):key.includes('/segments/'))){fired=true;interfere(store);}};
+ const store=cloneStore(bounded),before=await headOf(store),beforePublished=store.records.get('epg/published-generation.json');let fired=false;
+ store.onPut=async key=>{if(!fired&&(label==='archive head race'?key.includes('/manifests/'):key.includes('/segments/'))){fired=true;await interfere(store);}};
  const error=await commit(store,15,'bounded',{expectThrow:true});
  assert.match(String(error.message),/fence lost|changed/,label);
- if(label!=='archive pointer race')assert.equal(pointerEtag(store),before,label+': archive pointer unchanged');
+ if(label!=='archive head race')assert.deepEqual(await headOf(store),before,label+': archive head unchanged');
  if(label!=='stale commit')assert.deepEqual(store.records.get('epg/published-generation.json'),beforePublished,label+': nothing published');
 }
 
-// 9b. Another publication between the archive CAS and this commit's pointer switch: the commit must not overwrite it.
+// 9b. Another publication between the head advance and this commit's pointer switch: the commit must not overwrite it.
 {
  const store=cloneStore(bounded),other={programmeRunId:'eeeeeeee-0000-4000-8000-000000000000',phase:'published'};let fired=false;
  store.onPut=async key=>{if(!fired&&key==='epg/generations/'+runId(15)+'/discovery-latest.json'){fired=true;store.set('epg/published-generation.json',other);}};
@@ -219,9 +224,9 @@ for(const [label,interfere] of [
 // 10. Frozen: no new archive version, departures stay active (as in full mode), the archive stays history; `full` with an
 //     archive acts as frozen and never rebuilds.
 for(const mode of ['frozen','full']){
- const store=cloneStore(bounded),archiveBefore=store.records.get('epg/discovery-archive/v1/current.json');
+ const store=cloneStore(bounded),archiveBefore=await headOf(store);
  await commit(store,15,mode);
- assert.deepEqual(store.records.get('epg/discovery-archive/v1/current.json'),archiveBefore,mode+': no archive write');
+ assert.deepEqual(await headOf(store),archiveBefore,mode+': no archive write');
  assert.equal(active(store).ledgerMode,'frozen',mode+': acts as frozen');
  assertParity(fullNext,store,mode);assertCounts(store,fullNext,mode);
 }
@@ -229,7 +234,7 @@ for(const mode of ['frozen','full']){
 // 11. Without an archive, `frozen` and the default `full` write the unchanged single ledger (no ledgerMode marker).
 {
  const store=makeStore(),ref=makeStore();await commit(store,0,'frozen');await commit(store,1,'full');await commit(ref,0,'full');await commit(ref,1,'full');
- assert.equal(active(store).ledgerMode,undefined);assert.equal(store.records.has('epg/discovery-archive/v1/current.json'),false);
+ assert.equal(active(store).ledgerMode,undefined);assert.equal((await headOf(store)).manifestId,null);
  assert.deepEqual(plain(active(store)),plain(active(ref)),'frozen without an archive writes exactly the full-mode ledger');
 }
 
@@ -248,7 +253,7 @@ for(const mode of ['frozen','full']){
  leftover.set('sync.json',{runId:runId(1),stage:'epg'});
  await publish({BUCKET:leftover,DISCOVERY_LEDGER_MODE:'frozen'},runId(1),scan(1),{programmeRunId:runId(1)},{'discovered-films.json':{},'programme.json':{runId:runId(1),films:[]}});
  assert.equal(active(leftover).ledgerMode,'bounded');
- assert.ok(leftover.records.has('epg/discovery-archive/v1/current.json'),'a stale full/frozen binding still archives');
+ assert.ok((await headOf(leftover)).manifestId,'a stale full/frozen binding still archives');
 }
 
 console.log('Discovery ledger archive (ADR 0034/0154): multi-day parity, exact boundary, unique counts, write-once versions, decisions untouched, status and chunk read boundary, gated routes, kill windows with retry, P→R→S, long-chain recount, fences, frozen and full-with-archive, leftover production binding ignored passed');

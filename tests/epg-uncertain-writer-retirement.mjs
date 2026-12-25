@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {makeBucket,makeClock,makeNetwork,loadContext,baseEnv,H} from './ratings-harness.mjs';
 import {loadWorker} from '../scripts/discovery-ledger-offline.mjs';
+import {installArchiveHeadStandin} from '../scripts/discovery-archive-head-standin.mjs';
 
 const T0=Date.parse('2026-10-31T08:00:00.000Z');
 const OLD={updatedAt:'2026-10-30T08:00:00.000Z',items:[{title:'historical'}]};
@@ -21,6 +22,7 @@ async function commit(failKey=null){
  net.watchlist=WATCHLIST;net.films.set('https://letterboxd.com/film/heat-1995/',FILM);net.epg=EPG;
  bucket.set('uncertain.json',OLD);
  const ctx=loadContext({net,clock,FakeDate,crypto});
+ installArchiveHeadStandin(ctx);
  const env=baseEnv(bucket,{});
  // No channel policy: every channel is `discover`, so the scan records uncertain matches.
  ctx.loadEpgChannelPolicy=async()=>({mode:'off',map:null});

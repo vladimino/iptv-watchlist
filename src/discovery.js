@@ -342,17 +342,24 @@ function scorePreviewSummary(preview,currentProgrammeRunId){
  return {mode:'on',programmeRunId:previewRun,currentProgrammeRunId:current,stale,rows:items.length,outcomes,reasons,needsConfirmation:outcomes.needs_verification,cutover:'on'};
 }
 async function saveScorePreview(env,source,preview,fence=null){if(fence)await fence();await saveJSON(env,DISCOVERY_SCORE_PREVIEW_KEY,{schemaVersion:1,mode:'on',programmeRunId:source.programmeRunId||null,items:preview});}
-// AIR-1059: who owns the Discovery archive pointer. `r2` also covers proven absence of the columns (migration 0097 not applied).
+// AIR-1059 / AIR-1061: the Discovery archive head on the D1 marker row, the only pointer of the archive. These three functions are the whole
+// authority seam of the writer (offline harnesses without D1 replace them, scripts/discovery-archive-head-standin.mjs).
 async function discoveryArchiveHead(env){
- if(typeof DiscoveryAuthority==='undefined')return {present:false,state:'r2'};
+ if(typeof DiscoveryAuthority==='undefined')return {state:'absent'};
  return DiscoveryAuthority.readArchiveHead(env);
 }
-// The existence guard of the routes that are not archive-aware: `held` answers as present, `d1` with no manifest is a proven empty archive.
+// The published generation and run the head advance is bound to.
+async function discoveryArchivePublication(env){
+ return typeof PublishedEpg==='undefined'?null:PublishedEpg.currentGeneration(env);
+}
+async function advanceDiscoveryArchiveHead(env,advance){
+ return DiscoveryAuthority.advanceArchiveHead(env,advance);
+}
+// The existence guard of the routes that are not archive-aware: only a `d1` head with no manifest is a proven empty archive (`absent` is the local
+// stand-in without a Discovery domain, which has none). Every other state answers as present.
 async function discoveryArchivePresent(env){
  const head=await discoveryArchiveHead(env);
- if(head.state==='held')return true;
- if(head.state==='d1')return head.manifestId!==null;
- return !!await env.BUCKET.get(LEDGER_ARCHIVE_POINTER);
+ return !(head.state==='absent'||(head.state==='d1'&&head.manifestId===null));
 }
 // `takeDiscoveryLease` answers the lease and, when none was taken, why (a typed busy). `acquireDiscoveryLease`
 // keeps its old shape (the lease or null) for every caller that treats a missing lease as busy.

@@ -3309,22 +3309,22 @@ async function commitOwnerWrite(env,spec,previous){
  if(previous)return;
 }
 
-// AIR-1059 / ADR 0034 amendment: the current-manifest pointer of the Discovery archive on the marker row (migration 0097,
-// docs/reference/data/discovery-archive-head.md). `present:false` only on PROVEN absence of the columns (or, for the local stand-in, of the whole
-// table): every other failure is a failure and never selects R2.
+// AIR-1059 / AIR-1061 / ADR 0034 amendment: the current-manifest pointer of the Discovery archive is the head on the marker row (migration 0097,
+// docs/reference/data/discovery-archive-head.md). There is no other pointer: every failed read is a failure. `absent` is answered only by the explicit
+// local stand-in without a Discovery domain (no database or no table); the writer refuses it like any other state than `d1`.
 const ARCHIVE_HEAD_SQL='SELECT archive_head_state AS state, archive_manifest_id AS manifestId, archive_manifest_sha256 AS sha256, archive_revision AS revision, mode, cutover FROM discovery_authority WHERE id=1';
 export async function readArchiveHead(env){
  const db=database(env),standin=env?.DISCOVERY_DB_OPTIONAL==='standin';
- if(!db){if(standin)return {present:false,state:'r2'};throw failed('discovery_unavailable');}
+ if(!db){if(standin)return {state:'absent'};throw failed('discovery_unavailable');}
  let row;
  try{row=await one(db,ARCHIVE_HEAD_SQL);}
  catch(error){
   const message=String(error?.message||error);
-  if(/no such column: archive_/i.test(message)||(standin&&NO_SUCH_TABLE.test(message)))return {present:false,state:'r2'};
+  if(standin&&NO_SUCH_TABLE.test(message))return {state:'absent'};
   throw failed('discovery_unavailable',error);
  }
  if(!row||!['r2','held','d1'].includes(row.state))throw failed('discovery_unavailable');
- return {present:true,state:row.state,manifestId:row.manifestId??null,sha256:row.sha256??null,revision:Number(row.revision),mode:row.mode,cutover:row.cutover};
+ return {state:row.state,manifestId:row.manifestId??null,sha256:row.sha256??null,revision:Number(row.revision),mode:row.mode,cutover:row.cutover};
 }
 const ARCHIVE_OPEN="id=1 AND mode='d1' AND cutover='open'";
 // One conditional statement and `discovery_cas` in one batch. A refused and a lost answer look alike to the caller, so only the row says which happened;
@@ -3333,7 +3333,7 @@ async function moveArchiveHead(env,sql,params,applied){
  try{await commit(database(env),[[sql,params],[FENCE_SQL,[]]]);}
  catch(error){
   let head=null;try{head=await readArchiveHead(env);}catch{}
-  if(head?.present&&applied(head))return {recovered:true};
+  if(head&&applied(head))return {recovered:true};
   throw failed(error?.code==='discovery_fence'?'archive_head_fence':'archive_head_unknown',error);
  }
  return {recovered:false};
@@ -3345,17 +3345,4 @@ export async function advanceArchiveHead(env,{expectedRevision,manifestId,manife
    +" AND EXISTS (SELECT 1 FROM published_epg_authority WHERE id=1 AND mode='d1' AND cutover='open' AND generation=? AND programme_run_id IS ?)",
   [manifestId,manifestSha,expectedRevision,leaseId,nowMs(),publishedGeneration,programmeRunId],
   head=>head.state==='d1'&&head.manifestId===manifestId&&head.sha256===manifestSha&&head.revision===expectedRevision+1);
-}
-// The cutover transitions of the owner operator: r2 -> held (records the verified baseline), held -> r2 (abort, only before the tombstone), held -> d1.
-export async function holdArchiveHead(env,{manifestId,sha256,revision}){
- return moveArchiveHead(env,"UPDATE discovery_authority SET archive_head_state='held', archive_manifest_id=?, archive_manifest_sha256=? WHERE "+ARCHIVE_OPEN+" AND archive_head_state='r2' AND archive_revision=?",
-  [manifestId,sha256,revision],head=>head.state==='held'&&head.manifestId===manifestId&&head.revision===revision);
-}
-export async function releaseArchiveHead(env,{revision}){
- return moveArchiveHead(env,"UPDATE discovery_authority SET archive_head_state='r2', archive_manifest_id=NULL, archive_manifest_sha256=NULL WHERE "+ARCHIVE_OPEN+" AND archive_head_state='held' AND archive_revision=?",
-  [revision],head=>head.state==='r2'&&head.revision===revision);
-}
-export async function activateArchiveHead(env,{manifestId,revision}){
- return moveArchiveHead(env,"UPDATE discovery_authority SET archive_head_state='d1', archive_revision=archive_revision+1 WHERE "+ARCHIVE_OPEN+" AND archive_head_state='held' AND archive_revision=? AND archive_manifest_id IS ?",
-  [revision,manifestId],head=>head.state==='d1'&&head.manifestId===manifestId&&head.revision===revision+1);
 }

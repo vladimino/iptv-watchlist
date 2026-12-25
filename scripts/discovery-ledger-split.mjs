@@ -24,6 +24,7 @@ import vm from 'node:vm';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {REPO,layeredBase,loadWorker,overlayStore,snapshotBase} from './discovery-ledger-offline.mjs';
+import {installArchiveHeadStandin} from './discovery-archive-head-standin.mjs';
 import {verifyProductionSnapshot} from './r2-snapshot-export.mjs';
 import {withLedgerMode} from '../tests/ledger-mode-fixture.mjs';
 
@@ -133,7 +134,7 @@ function describe(split,decisions,now,context,sourceBytes){
 
 export async function plan({snapshot,output}){
  const out=outside(output,'--output'),started=Date.now();
- const snap=await openSnapshot(snapshot),context=loadWorker();sampleMemory();
+ const snap=await openSnapshot(snapshot),context=loadWorker();installArchiveHeadStandin(context);sampleMemory();
  const pointerBytes=snap.bytesOf(POINTER),pointer=pointerBytes?JSON.parse(pointerBytes.toString('utf8')):null,P=pointer?.programmeRunId;
  const ledgerBytes=snap.bytesOf(ROOT_LEDGER),resolutionBytes=snap.bytesOf(RESOLUTION),decisions=resolutionBytes?JSON.parse(resolutionBytes.toString('utf8')):{};
  const archivePresent=[...snap.byKey.keys()].some(key=>key.startsWith('epg/discovery-archive/'));
@@ -362,6 +363,7 @@ function heapReport(snapshot,work,runId){
 }
 async function child(scenario,snapshot,work,runId){
  const [mode,step]=scenario.split('-'),manifest=JSON.parse(fs.readFileSync(path.join(snapshot,'manifest.json'),'utf8')),context=loadWorker();
+ installArchiveHeadStandin(context);
  const dir=fs.mkdtempSync(path.join(work,'child-')),base=snapshotBase(snapshot,manifest);
  try{
   if(step==='commit'){

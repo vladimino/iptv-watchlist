@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import * as RatingsD1 from '../src/ratings-d1.js';
 import {ratingsAuthorityModule,makeBucket,makeClock,makeNetwork,loadContext,baseEnv,diaryPage,diaryRow,migrated,QUEUE,CURSOR,RUN,SEPARATE,H,eventKeyOf,plain,g} from './ratings-harness.mjs';
+import {installArchiveHeadStandin} from '../scripts/discovery-archive-head-standin.mjs';
 
 // ADR 0074, ADR 0161: the EPG commit never reads Diary. Unsupported storage fails closed for every binding value. On supported
 // storage the commit only enqueues removal references, durably, at completion (AIR-513), whatever the retired
@@ -21,6 +22,8 @@ async function lifecycle({root='.',extra={},prepare=null}={}){
  net.members.set('other-film',3.5);
  bucket.set('watchlist.json',BEFORE);
  const ctx=loadContext({net,clock,FakeDate,crypto,root});
+ // Commits here run over a bucket with no Discovery D1 domain.
+ installArchiveHeadStandin(ctx);
  const env=baseEnv(bucket,{LETTERBOXD_DIARY_HISTORY:'on',REMOVAL_RATING_LOOKUP:'on',...extra});
  if(prepare)await prepare({bucket,env,ctx,net,clock});
  const execution={waitUntil(){},exports:{DiscoveryContinuation:{async fetch(){return Response.json({ok:true});}}}};

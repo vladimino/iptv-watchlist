@@ -38,7 +38,7 @@ export async function preflight(store,planned){
  const pointer=await store.get(POINTER),pointerBody=pointer?await pointer.json():null;
  const run=await store.get('sync.json'),runBody=run?await run.json():null;
  const lease=await store.get(LEASE_KEY),leaseBody=lease?await lease.json():null;
- const fence={pointerEtagMatches:(pointer?.etag??null)===planned.fence.pointer.etag,publishedRunMatches:pointerBody?.programmeRunId===planned.fence.pointer.programmeRunId&&pointerBody?.phase==='published',syncStage:runBody?.stage??null,syncNotEpg:runBody?.stage!=='epg',leaseActive:(leaseBody?.expiresAt||0)>Date.now(),archivePointerAbsent:!await store.head('epg/discovery-archive/v1/current.json')};
+ const fence={pointerEtagMatches:(pointer?.etag??null)===planned.fence.pointer.etag,publishedRunMatches:pointerBody?.programmeRunId===planned.fence.pointer.programmeRunId&&pointerBody?.phase==='published',syncStage:runBody?.stage??null,syncNotEpg:runBody?.stage!=='epg',leaseActive:(leaseBody?.expiresAt||0)>Date.now()};
  const ready=conflicts.length===0&&fence.pointerEtagMatches&&fence.publishedRunMatches&&fence.syncNotEpg&&!fence.leaseActive;
  return {states,conflicts,fence,wouldWrite:states.absent+states.source,ready};
 }
