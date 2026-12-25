@@ -154,6 +154,7 @@ const racing = {
 const raced = await finalParity(racing);
 assert.equal(raced.done, false);
 assert.deepEqual(raced.blockers, ['identity_moved_during_read']);
+sql(world.file, "DELETE FROM film_redirect WHERE from_id='film:2'");
 assert.throws(() => readOnlyDb(db).prepare('DELETE FROM film'), /not_select_only/);
 // ---- P11a: the flip of the serving marker (migration 0109) on the same fenced, acknowledged world. ------------------------------------------------------------------------------------------
 const run = (d, argv, extra = {}) => CUT.runCutover({args: CUT.parseArgs([...argv, '--target', 'iptv']), db: d, now: () => Date.parse(T), runtimeBlockers: [], ...extra});
@@ -178,17 +179,17 @@ assert.throws(() => sql(opened.file, "UPDATE prediction_serving SET key_scheme='
 sql(opened.file, 'UPDATE prediction_pointer SET updated_at=updated_at');
 assert.equal((await run(opened.db, FLIP)).problem, 'flip_refused');
 // a fact that moves between the proof and the batch rolls back the marker AND the reopen
-const raced = copy('raced');
+const racedFlip = copy('raced-flip');
 let moved = false;
 let flipping = false;
-const racing = {prepare: s => { flipping ||= s.startsWith("UPDATE prediction_serving SET key_scheme='film_id'"); return raced.db.prepare(s); }, batch: async statements => {
- if(!moved && flipping){ moved = true; sql(raced.file, "INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:2','film:3','" + T + "')"); }
- return raced.db.batch(statements);
+const racingFlip = {prepare: s => { flipping ||= s.startsWith("UPDATE prediction_serving SET key_scheme='film_id'"); return racedFlip.db.prepare(s); }, batch: async statements => {
+ if(!moved && flipping){ moved = true; sql(racedFlip.file, "INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:2','film:3','" + T + "')"); }
+ return racedFlip.db.batch(statements);
 }};
-await assert.rejects(() => run(racing, FLIP));
+await assert.rejects(() => run(racingFlip, FLIP));
 assert.ok(moved);
-assert.equal((await serving(raced.db)).keyScheme, 'legacy');
-assert.equal((await MC.readControl(raced.db)).state, 'fenced');
+assert.equal((await serving(racedFlip.db)).keyScheme, 'legacy');
+assert.equal((await MC.readControl(racedFlip.db)).state, 'fenced');
 
 const flipped = await run(db, FLIP);
 assert.equal(flipped.wrote, true, JSON.stringify(flipped));
