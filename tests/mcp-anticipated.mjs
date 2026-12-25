@@ -28,7 +28,8 @@ const tool=async(name,args,on=env)=>{
  return {error:result.isError===true,data:result.structuredContent??null,text:result.content?.[0]?.text};
 };
 let keys=0;
-const confirm=(args,on)=>tool('admin_execute',{action:'anticipated_bell',step:'confirm',idempotencyKey:'mcp-bell-'+String(++keys).padStart(10,'0'),...args},on);
+const confirmList=(bellChanges,on)=>tool('admin_execute',{action:'anticipated_bell',step:'confirm',idempotencyKey:'mcp-bell-'+String(++keys).padStart(10,'0'),bellChanges},on);
+const confirm=({bellFilmId,bell},on)=>confirmList([{bellFilmId,value:bell}],on);
 const run=(confirmation,on)=>tool('admin_execute',{action:'anticipated_bell',step:'run',confirmation},on);
 const ok=result=>{assert.equal(result.error,false,JSON.stringify(result.data??result.text));return result.data;};
 const events=()=>sql(file,'SELECT type FROM event_record ORDER BY seq').map(row=>row.type);
@@ -43,11 +44,9 @@ const on={bellFilmId:'tmdb_10',bell:'on'},off={bellFilmId:'film:a',bell:'off'};
  const {description,inputSchema}=published.admin_preview;
  assert.match(description,/read of the current subject, not a preview of that change/);
  assert.match(published.admin_execute.description,/keys admin_preview lists under confirm/);
- assert.ok(!('bell' in inputSchema.properties)&&!('favouriteOperation' in inputSchema.properties));
- assert.ok(description.includes('[preview: bellFilmId; confirm: bellFilmId, bell]'));
- assert.ok(description.includes('[preview: channelId; confirm: channelId, favouriteOperation]'));
- assert.ok(description.includes('the target bell "on" or "off" is given at confirm'));
- assert.ok(description.includes('the target favouriteOperation "add" or "remove" is given at confirm'));
+ assert.ok(!('bellChanges' in inputSchema.properties)&&!('changes' in inputSchema.properties));
+ assert.ok(description.includes('[preview: bellFilmIds; confirm: bellChanges]'));
+ assert.ok(description.includes('[preview: channelIds; confirm: changes]'));
  const names=keys=>keys==='none'?[]:keys.split(', ').map(key=>key.replace('?',''));
  // A key of the publication that the action does not list is refused with exactly the listed keys.
  const foreign=(schema,allowed)=>Object.keys(schema.properties).find(name=>!['action','step','idempotencyKey','confirmation',...allowed].includes(name));
@@ -62,16 +61,15 @@ const on={bellFilmId:'tmdb_10',bell:'on'},off={bellFilmId:'film:a',bell:'off'};
  }
 }
 // The target state is in no preview schema, so preview refuses it; confirm needs it. Neither call writes.
-for(const bell of ['on','off']){
- const refusedPreview=await tool('admin_preview',{action:'anticipated_bell',bellFilmId:'tmdb_10',bell});
- assert.equal(refusedPreview.error,true);
+{
+ const refusedPreview=await tool('admin_preview',{action:'anticipated_bell',bellFilmIds:['tmdb_10'],bellChanges:[]});
  assert.match(refusedPreview.text,/^admin_preview accepts only action, /);
 }
-assert.equal((await confirm({bellFilmId:'tmdb_10'})).text,'action "anticipated_bell" step "confirm" requires "bell".');
+assert.equal((await tool('admin_execute',{action:'anticipated_bell',step:'confirm',idempotencyKey:'mcp-bell-nochanges'})).text,'action "anticipated_bell" step "confirm" requires "bellChanges".');
 assert.deepEqual([rows(),events()],[[],[]]);
 
 assert.deepEqual(ok(await tool('anticipated_get',{})),{contract:'anticipated/1',total:0,films:[],nextOffset:null});
-assert.deepEqual(ok(await tool('admin_preview',{action:'anticipated_bell',bellFilmId:'tmdb_10'})),{httpStatus:200,filmId:'film:a',anticipated:false,subscribedAt:null});
+assert.deepEqual(ok(await tool('admin_preview',{action:'anticipated_bell',bellFilmIds:['tmdb_10']})),{httpStatus:200,films:[{bellFilmId:'tmdb_10',filmId:'film:a',anticipated:false,subscribedAt:null}]});
 await refused(()=>confirm({bellFilmId:'tmdb_999',bell:'on'}),'film_not_in_catalog');
 await refused(()=>confirm({bellFilmId:'nope:1',bell:'on'}),'invalid_request');
 assert.equal((await confirm({bellFilmId:'tmdb_10',bell:'maybe'})).error,true);
@@ -81,15 +79,15 @@ const issued=ok(await confirm(on)).confirmation;
 assert.deepEqual([rows(),events()],[[],[]],'confirm writes no subscription');
 await refused(()=>run({...issued,expiresAt:'2099-01-01T00:00:00.000Z'}),'confirmation_mismatch');
 const done=ok(await run(issued));
-assert.equal(done.anticipated,true);assert.equal(done.readback.anticipated,true);assert.deepEqual(events(),['anticipated']);
+assert.deepEqual([done.outcome,done.changedFilmIds,done.readback.films[0].anticipated],['applied',['film:a'],true]);assert.deepEqual(events(),['anticipated']);
 const listed=ok(await tool('anticipated_get',{}));
-assert.deepEqual([listed.total,listed.films[0].filmId,listed.films[0].ids,listed.films[0].originalTitle,listed.films[0].subscribedAt],[1,'film:a',['tmdb_10'],'Film a',done.subscribedAt]);
+assert.deepEqual([listed.total,listed.films[0].filmId,listed.films[0].ids,listed.films[0].originalTitle,listed.films[0].subscribedAt],[1,'film:a',['tmdb_10'],'Film a',done.readback.films[0].subscribedAt]);
 
 // An "off" confirmed while on; after it ran, a replay of the earlier "on" writes nothing and publishes nothing.
 ok(await run(ok(await confirm(off)).confirmation));
 assert.deepEqual(events(),['anticipated','unanticipated']);
 const replay=ok(await run(issued));
-assert.deepEqual([replay.replayed,replay.anticipated,rows(),events().length],[true,false,[],2]);
+assert.deepEqual([replay.replayed,replay.readback.films[0].anticipated,rows(),events().length],[true,false,[],2]);
 
 // A confirmation of "on" as a no-op does not subscribe after the owner switched the bell off.
 ok(await run(ok(await confirm(on)).confirmation));
@@ -108,6 +106,50 @@ const late=ok(await confirm(off)).confirmation,RealDate=Date,later=RealDate.now(
 globalThis.Date=class extends RealDate{constructor(...args){super(...(args.length?args:[later]));}static now(){return later;}};
 try{await refused(()=>run(late),'confirmation_expired');}finally{globalThis.Date=RealDate;}
 
+// ---- a list of Films: one confirm and run, one batch, all or nothing ----
+{
+ const N=25,many=migrated(),ids=Array.from({length:N},(_,index)=>'tmdb_'+(1000+index));
+ exec(many,Array.from({length:N},(_,index)=>`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:m${index}',1,NULL,'${'Ж'.repeat(300)} ${index}','${T}');`
+  +`INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:m${index}','tmdb','${1000+index}',1,0);`).join('')+OPEN+marker('A')+marker('B'));
+ const meter={queries:0};
+ const big={...env,DB:d1Standin(many,{onQuery:()=>{meter.queries++;}}),BUCKET:new MemoryBucket()};
+ const state=()=>[sql(many,'SELECT film_id FROM film_anticipation').length,sql(many,'SELECT type FROM event_record').length];
+ const list=value=>ids.map(bellFilmId=>({bellFilmId,value}));
+ const fits=result=>{const data=ok(result),bytes=Buffer.byteLength(result.text);assert.ok(bytes<512*1024,'answer of '+bytes+' bytes');return data;};
+ const go=confirmation=>run(confirmation,big);
+ assert.equal((await confirmList([...list('on'),{bellFilmId:'film:m0',value:'on'}],big)).error,true,'26 entries');
+ for(const [changes,refusal] of [[[{bellFilmId:'tmdb_1000',value:'on'},{bellFilmId:'film:m0',value:'off'}],'duplicate_film'],[[{bellFilmId:'tmdb_1000',value:'on'},{bellFilmId:'tmdb_9',value:'on'}],'film_not_in_catalog'],
+  [[{bellFilmId:'tmdb_1000',value:'maybe'}],'invalid_change'],[[{bellFilmId:'tmdb_1000',value:'on',extra:1}],'invalid_change']])assert.equal((await confirmList(changes,big)).data.refusal,refusal);
+ fits(await tool('admin_preview',{action:'anticipated_bell',bellFilmIds:ids},big));
+ // One Film changed by the site after the confirmation refuses the whole list.
+ ok(await go(ok(await confirm({bellFilmId:'tmdb_1001',bell:'on'},big)).confirmation));
+ ok(await go(ok(await confirm({bellFilmId:'tmdb_1001',bell:'off'},big)).confirmation));
+ ok(await go(ok(await confirm({bellFilmId:'tmdb_1001',bell:'on'},big)).confirmation));
+ exec(many,"UPDATE film_anticipation SET subscribed_at='2026-12-02T00:00:00.000Z'");
+ const mixedOff=fits(await confirmList([{bellFilmId:'tmdb_1001',value:'off'},{bellFilmId:'tmdb_1002',value:'on'}],big)).confirmation;
+ exec(many,"UPDATE film_anticipation SET subscribed_at='2026-12-03T00:00:00.000Z'");
+ const held=state();
+ assert.equal((await go(mixedOff)).data.refusal,'state_changed');
+ assert.deepEqual(state(),held);
+ // A failure on the last Film rolls back every subscription and Event of the list.
+ const issued=fits(await confirmList(list('on'),big));
+ assert.deepEqual([issued.preview.changedFilmIds.length,issued.preview.unchangedFilmIds],[N-1,['film:m1']]);
+ exec(many,"CREATE TRIGGER bell_fault BEFORE INSERT ON film_anticipation WHEN NEW.film_id='film:m24' BEGIN SELECT RAISE(ABORT,'fault'); END");
+ assert.equal((await go(issued.confirmation)).data.refusal,'anticipated_unavailable');
+ assert.deepEqual(state(),held);
+ exec(many,'DROP TRIGGER bell_fault');
+ meter.queries=0;
+ const done=fits(await go(issued.confirmation));
+ assert.ok(meter.queries<800,meter.queries+' D1 statements in one run, over the margin under the limit of 1000');
+ console.log('statements of a 25 Film run:',meter.queries);
+ assert.deepEqual([done.outcome,done.changedFilmIds.length,state()],['applied',N-1,[N,held[1]+N-1]]);
+ // The whole list again: nothing changes, nothing is published.
+ const again=state();
+ assert.equal(ok(await go(ok(await confirmList(list('on'),big)).confirmation)).outcome,'noop');
+ assert.deepEqual(state(),again);
+ assert.equal(fits(await go(ok(await confirmList(list('off'),big)).confirmation)).changedFilmIds.length,N);
+ assert.deepEqual(state(),[0,again[1]+N]);
+}
 // Unavailable is never an empty list: a flipped Diary stage that is not open, and an absent table.
 exec(file,"UPDATE personal_stage SET state='closed' WHERE stage='B'");
 for(const name of ['anticipated_get']){const answer=await tool(name,{});assert.equal(answer.error,true);assert.deepEqual(answer.data,{error:'anticipated_unavailable'});}
@@ -115,5 +157,5 @@ await refused(()=>confirm(off),'anticipated_unavailable');
 exec(file,"UPDATE personal_stage SET state='open' WHERE stage='B'");
 exec(file,'DROP TABLE film_anticipation');
 assert.deepEqual((await tool('anticipated_get',{})).data,{error:'anticipated_unavailable'});
-assert.equal((await tool('admin_preview',{action:'anticipated_bell',bellFilmId:'film:a'})).data.refusal,'anticipated_unavailable');
+assert.equal((await tool('admin_preview',{action:'anticipated_bell',bellFilmIds:['film:a']})).data.refusal,'anticipated_unavailable');
 console.log('MCP «Особо жду»: read, bell with Event through admin_preview / admin_execute, refusals and unavailability');

@@ -1,5 +1,5 @@
 // AIR-1124 (ADR 0285, ADR 0293): «Особо жду» on /mcp/site. The read is the list of GET /api/anticipated (`listAnticipated`, the one active predicate); the write is the `anticipated_bell`
-// action of admin_preview / admin_execute over the writer and Event of POST /api/anticipated (`setAnticipationVisible`). No second reader or writer. Unavailable is never an empty list.
+// action (a list of Films, all or nothing) of admin_preview / admin_execute over the writer and Events of POST /api/anticipated (`setAnticipationsVisible`). No second reader or writer. Unavailable is never an empty list.
 const PAGE_DEFAULT=20,PAGE_MAX=50;
 const anticipatedAnswer=(body,isError=false)=>({result:{content:[{type:'text',text:JSON.stringify(body)}],structuredContent:body,...(isError?{isError:true}:{})}});
 
@@ -27,41 +27,68 @@ mcpPublish('/mcp/site',{instructions:'anticipated_get lists the active «Осо�
 // ---- the bell ----
 const bellRefuse=(refusal,status=409,extra={})=>Response.json({error:refusal,refusal,...extra},{status});
 const bellUnavailable=(stage,error)=>{logAnticipatedFault(stage,error);return bellRefuse('anticipated_unavailable',503);};
-// -> {found, state} or a refusal Response. The identity read and the refusals are those of POST /api/anticipated.
-async function bellSubject(env,id){
+// Every changed Film costs about 27 D1 statements in one run (identity, title, Event batch, read back) and D1 allows 1000 queries an invocation, so the list is far shorter than the channel lists.
+const BELL_LIST_MAX=25;
+const bellFilmIds={type:'array',minItems:1,maxItems:BELL_LIST_MAX,items:{type:'string',minLength:1,maxLength:300}};
+const bellChangeList={type:'array',minItems:1,maxItems:BELL_LIST_MAX,items:{type:'object',properties:{bellFilmId:{type:'string'},value:{type:'string',enum:['on','off']}},required:['bellFilmId','value'],additionalProperties:false}};
+// -> {films:[{bellFilmId,found,filmId,anticipated,subscribedAt}]} in the asked order, or {error}. The identity reads and refusals are those of POST /api/anticipated; one unresolved Film refuses the list.
+async function bellSubjects(env,ids){
  try{
-  const found=await FilmAggregateResolver.resolveFilmIdentity(env,id);
-  if(found.verdict==='invalid')return bellRefuse('invalid_request',400);
-  if(found.verdict==='unavailable')return bellUnavailable('resolve',{code:found.reason});
-  if(found.verdict!=='found'&&found.verdict!=='redirected')return bellRefuse('film_not_in_catalog');
+  const resolved=[];
+  for(const bellFilmId of ids){
+   const found=await FilmAggregateResolver.resolveFilmIdentity(env,bellFilmId);
+   if(found.verdict==='invalid')return {error:bellRefuse('invalid_request',400,{bellFilmId})};
+   if(found.verdict==='unavailable')return {error:bellUnavailable('resolve',{code:found.reason})};
+   if(found.verdict!=='found'&&found.verdict!=='redirected')return {error:bellRefuse('film_not_in_catalog',409,{bellFilmId})};
+   resolved.push({bellFilmId,found,filmId:found.filmId});
+  }
+  if(new Set(resolved.map(item=>item.filmId)).size!==resolved.length)return {error:bellRefuse('duplicate_film',400)};
   // The list read refuses an unreadable table or Diary domain: a state that cannot be listed is not previewed.
-  await FilmAnticipation.listAnticipated(env);
-  return {found,state:await FilmAnticipation.readAnticipation(env,found.filmId)};
- }catch(error){return bellUnavailable('mcp_subject',error);}
+  const active=new Map((await FilmAnticipation.listAnticipated(env)).map(item=>[item.filmId,item.subscribedAt]));
+  return {films:resolved.map(item=>({...item,anticipated:active.has(item.filmId),subscribedAt:active.get(item.filmId)??null}))};
+ }catch(error){return {error:bellUnavailable('mcp_subject',error)};}
 }
-const bellRead=async(args,env)=>{const subject=await bellSubject(env,args.bellFilmId);return subject instanceof Response?subject:Response.json(subject.state);};
+const bellRow=({bellFilmId,filmId,anticipated,subscribedAt})=>({bellFilmId,filmId,anticipated,subscribedAt});
+const bellRead=async(ids,env)=>{const {error,films}=await bellSubjects(env,ids);return error||Response.json({films:films.map(bellRow)});};
 const bellStateVersion=state=>state.anticipated?'on:'+state.subscribedAt:'off';
+// -> {changes:[{bellFilmId,value}]} or {error}. The entry keys are closed here: the argument check of the framework does not look inside an entry.
+const bellEntries=entries=>entries.every(entry=>Object.keys(entry).sort().join(',')==='bellFilmId,value'&&typeof entry.bellFilmId==='string'&&entry.bellFilmId&&entry.bellFilmId.length<=300&&(entry.value==='on'||entry.value==='off'))
+ ?{changes:entries}:{error:bellRefuse('invalid_change',400)};
+const bellSplit=(changes,films)=>{
+ const moves=films.map((film,index)=>film.anticipated!==(changes[index].value==='on'));
+ return {changedFilmIds:films.filter((film,index)=>moves[index]).map(film=>film.filmId),unchangedFilmIds:films.filter((film,index)=>!moves[index]).map(film=>film.filmId)};
+};
 mcpAdminAction({
- name:'anticipated_bell',summary:'set or clear the «Особо жду» bell of one Film (bellFilmId is tmdb_<n>, film:<id> or a Letterboxd id); preview reads the current bell, the target bell "on" or "off" is given at confirm',
- properties:{bellFilmId:{type:'string',minLength:1,maxLength:300},bell:{type:'string',enum:['on','off']}},
- preview:{required:['bellFilmId'],read:bellRead},
- confirm:{required:['bellFilmId','bell']},
- capability:{id:'anticipated_bell',version:1,subjectKinds:['film'],healthActionCode:'anticipated_bell',budget:{maxRecords:1,maxWritesPerRecord:5},compensation:{kind:'manual'}},
- async observe(args,env){
-  const subject=await bellSubject(env,args.bellFilmId);
-  if(subject instanceof Response)return subject;
-  const {found,state}=subject;
-  return {pin:'bell.'+(await adminDigest(JSON.stringify([found.filmId,bellStateVersion(state),args.bell]))).slice(0,32),subject:{kind:'film',id:found.filmId},records:[{id:found.filmId,version:bellStateVersion(state)}],details:{...state,requested:args.bell},state};
+ name:'anticipated_bell',summary:'set or clear the «Особо жду» bell of up to '+BELL_LIST_MAX+' Films at once, all or nothing (bellFilmId is tmdb_<n>, film:<id> or a Letterboxd id); preview reads the current bells, confirm takes bellChanges [{bellFilmId, value "on" or "off"}]',
+ properties:{bellFilmIds,bellChanges:bellChangeList},
+ preview:{required:['bellFilmIds'],read:({bellFilmIds:ids},env)=>bellRead(ids,env)},
+ confirm:{required:['bellChanges']},
+ capability:{id:'anticipated_bell',version:2,subjectKinds:['film'],healthActionCode:'anticipated_bell',budget:{maxRecords:1,maxWritesPerRecord:5},compensation:{kind:'manual'}},
+ async observe({bellChanges},env){
+  const input=bellEntries(bellChanges);
+  if(input.error)return input.error;
+  const {error,films}=await bellSubjects(env,input.changes.map(change=>change.bellFilmId));
+  if(error)return error;
+  const held=films.map(film=>({filmId:film.filmId,version:bellStateVersion(film)}));
+  const digest=await adminDigest(JSON.stringify([held,input.changes.map(change=>change.value)]));
+  return {pin:'bell.'+digest.slice(0,32),subject:{kind:'film',id:'films'},records:[{id:'films',version:digest}],details:{films:films.map(bellRow),...bellSplit(input.changes,films)},state:held};
  },
  applied:stored=>Boolean(stored.executedAt),
  async run(confirmation,env,stored){
-  const subject=await bellSubject(env,stored.args.bellFilmId);
-  if(subject instanceof Response)return subject;
-  const {found,state}=subject,target=stored.args.bell==='on';
+  // A confirmation of the earlier single-Film contract has no list; it expires within ten minutes of the deploy.
+  const changes=stored.args.bellChanges;
+  if(!changes)return bellRefuse('confirmation_mismatch');
   // An executed confirmation is only replayed: writing again would undo a later change of the owner.
-  if(stored.executedAt)return Response.json({...state,replayed:true});
-  if(found.filmId!==confirmation.subject.id||state.anticipated!==target&&bellStateVersion(state)!==bellStateVersion(stored.state))return bellRefuse('state_changed');
-  try{return Response.json(await AnticipationEvents.setAnticipationVisible(env,found.filmId,target,()=>anticipationEventFilm(env,found)));}catch(error){return bellUnavailable('write',error);}
+  if(stored.executedAt)return Response.json({ok:true,outcome:'applied',replayed:true});
+  const {error,films}=await bellSubjects(env,changes.map(change=>change.bellFilmId));
+  if(error)return error;
+  // A merge that moved a Film, or a bell that moved since the confirmation and is not already as asked, refuses the whole list.
+  const stale=films.filter((film,index)=>film.filmId!==stored.state[index].filmId||film.anticipated!==(changes[index].value==='on')&&bellStateVersion(film)!==stored.state[index].version);
+  if(stale.length)return bellRefuse('state_changed',409,{bellFilmIds:stale.map(film=>film.bellFilmId)});
+  const answer=bellSplit(changes,films);
+  try{await AnticipationEvents.setAnticipationsVisible(env,films.map((film,index)=>({filmId:film.filmId,anticipated:changes[index].value==='on',describe:()=>anticipationEventFilm(env,film.found)})));}
+  catch(error){return bellUnavailable('write',error);}
+  return Response.json({ok:true,outcome:answer.changedFilmIds.length?'applied':'noop',...answer});
  },
- readback:(confirmation,env,stored)=>bellRead(stored.args,env),
+ readback:(confirmation,env,stored)=>bellRead((stored.args.bellChanges||[]).map(change=>change.bellFilmId),env),
 });

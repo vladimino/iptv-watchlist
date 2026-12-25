@@ -295,25 +295,29 @@ A refusal of the publisher keeps its `code` as `refusal` (`invalid_profile` for 
 
 ### Favourite channels (AIR-1125)
 
-[`src/mcp-tools/favourites.js`](../../../src/mcp-tools/favourites.js), acceptance `tests/mcp-site-programme.mjs`. The writer is `setChannelFavourite`, the service of [`POST /api/channel-favourites`](channel-favourites.md). It is not an `/api/admin/` route; the owner put it in scope on 25 December 2026. The framework issues the confirmation (ten minutes); a replay after the run is proved by the `executedAt` mark.
+[`src/mcp-tools/favourites.js`](../../../src/mcp-tools/favourites.js), acceptance `tests/mcp-site-programme.mjs`. The writer is `setChannelFavourites`, the one writer of [`/api/channel-favourites`](channel-favourites.md) too. It is not an `/api/admin/` route; the owner put it in scope on 25 December 2026. The framework issues the confirmation (ten minutes); a replay after the run is proved by the `executedAt` mark.
 
-| Action | Preview arguments (read of the current membership) | Confirm arguments (besides `step`, `idempotencyKey`) | Compare-and-swap at run |
-| --- | --- | --- | --- |
-| `channel_favourite` | `channelId` | `channelId`, `favouriteOperation` (`add`, `remove`) | a fresh read: a membership already as asked is `noop` without a write; removed and added again since the confirmation is `stale_state`. For `add` the confirmed state is "absent", so a channel added and removed again since the confirmation is not detected and is added |
-
-The id is the one `programme_search` returns. As on the route, it is not checked against the guide; the preview shows `name` and `inProgramme` so a mistyped id is visible before `confirm`. Refusals: `invalid_channel`, `no_change`, `stale_state`, `channel_favourites_unavailable`. The fresh read and the write are two statements: the write is an idempotent set-state, so a simultaneous change from the site can only be overwritten by the confirmed state.
-
-### «Особо жду» bell (AIR-1124)
-
-`anticipated_bell` (`src/mcp-tools/owner-anticipated.js`) is an owner action outside `/api/admin/` (owner decision of 25 December 2026). It writes through `setAnticipationVisible`, the writer of [`POST /api/anticipated`](anticipated.md#write), so a change publishes the same Event in the same batch.
+The action takes a **list** of 1 to 200 channels (one entry is the ordinary case): one confirm, one run, one D1 batch, **all or nothing**.
 
 | Stage | Arguments besides `action` | Answer |
 | --- | --- | --- |
-| preview (read of the current bell; no `bell`) | `bellFilmId` (`tmdb_<n>`, `tmdb_tv:<n>`, Letterboxd id or `film:<id>`) | `filmId`, `anticipated`, `subscribedAt` |
-| step `confirm` | `bellFilmId`, `bell` (`on`, `off`), `idempotencyKey` | a confirmation of that Film and its current state, valid 10 minutes |
-| step `run` | `confirmation` | the state after the write and a readback |
+| preview (read of the current memberships) | `channelIds` | `channels`: `channelId`, `favourite`, `addedAt`, `name` (cut to 80 characters), `inProgramme` |
+| step `confirm` | `changes` `[{channelId, value}]` (`value`: `add`, `remove`), `idempotencyKey` | the confirmation, the same rows, `changedChannelIds` and `unchangedChannelIds` |
+| step `run` | `confirmation` | `outcome` (`applied`, `noop`), `changedChannelIds`, `unchangedChannelIds`, a readback of the memberships |
 
-Refusals: `invalid_request`, `film_not_in_catalog`, `anticipated_unavailable` (also while the list is unreadable), `confirmation_expired`, and `state_changed` when the bell is no longer in the confirmed state and not already in the requested one, or a merge moved the Film. Repeating an executed `run` answers the current state with `replayed: true` and writes nothing, so it never undoes a later click. Compensation is the opposite `bell`.
+An entry already as asked is reported as unchanged, not refused; a list with nothing to change is `noop` without a write, so a repeat is idempotent. A replay of an executed `run` answers `replayed: true` with the current memberships. At run, a channel that is not as asked and whose membership moved since the confirmation refuses the whole list with `stale_state` and its `channelIds`. For `add` the confirmed state is "absent", so a channel added and removed again since the confirmation is not detected and is added. The ids are those `programme_search` returns. As on the route, they are not checked against the guide; the preview shows `name` and `inProgramme` so a mistyped id is visible before `confirm`. Refusals (each refuses the whole list, nothing written): `invalid_channel`, `invalid_change`, `duplicate_channel`, `stale_state`, `channel_favourites_unavailable`. The fresh read and the write batch are separate: the write is an idempotent set-state, so a simultaneous change from the site can only be overwritten by the confirmed state. A list over the 64 KiB request limit (very long multi-byte ids) is refused before anything is read; split it.
+
+### «Особо жду» bell (AIR-1124)
+
+`anticipated_bell` (`src/mcp-tools/owner-anticipated.js`) is an owner action outside `/api/admin/` (owner decision of 25 December 2026). It takes a **list** of 1 to 25 Films: one confirm, one run, **all or nothing**. It writes through `setAnticipationsVisible`, the list form in the module of the [`POST /api/anticipated`](anticipated.md#write) writer: every changed subscription and its Event land in one D1 batch with the same Events authority fence and witness. The cap is 25, not 200, because one Film costs about 27 D1 statements in a run and D1 allows 1000 queries an invocation.
+
+| Stage | Arguments besides `action` | Answer |
+| --- | --- | --- |
+| preview (read of the current bells) | `bellFilmIds` (each `tmdb_<n>`, `tmdb_tv:<n>`, Letterboxd id or `film:<id>`) | `films`: `bellFilmId`, `filmId`, `anticipated`, `subscribedAt` |
+| step `confirm` | `bellChanges` `[{bellFilmId, value}]` (`value`: `on`, `off`), `idempotencyKey` | the confirmation (valid 10 minutes), the same rows, `changedFilmIds` and `unchangedFilmIds` |
+| step `run` | `confirmation` | `outcome` (`applied`, `noop`), `changedFilmIds`, `unchangedFilmIds`, a readback of the bells |
+
+Refusals (each refuses the whole list, nothing written): `invalid_request`, `invalid_change`, `duplicate_film` (two ids of one Film), `film_not_in_catalog`, `anticipated_unavailable` (also while the list is unreadable), `confirmation_expired`, and `state_changed` when a bell is no longer in the confirmed state and not already in the requested one, or a merge moved the Film. An unchanged Film publishes no Event. Repeating an executed `run` answers the current state with `replayed: true` and writes nothing, so it never undoes a later click. Compensation is the opposite value.
 
 ### Stored confirmations: owner and retention
 
