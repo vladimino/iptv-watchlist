@@ -9,7 +9,7 @@ import {parityReport} from './support/person-search-parity.mjs';
 import * as Store from '../src/canonical-person-store.js';
 import {planPersonSearchBackfillPage} from '../src/person-search-index-reconciler.js';
 import {personSearchResponse} from '../src/person-search-reader.js';
-import {personSearchIndexOperator, PERSON_SEARCH_PASS_PREFIX, PERSON_SEARCH_PASS_RANGES_MAX} from '../src/person-search-index-operator.js';
+import {personSearchIndexOperator, advancePersonSearchAutorun, PERSON_SEARCH_AUTORUN, PERSON_SEARCH_PASS_PREFIX, PERSON_SEARCH_PASS_RANGES_MAX} from '../src/person-search-index-operator.js';
 import {PERSON_SEARCH_MIGRATIONS, personSearchMigrationTargets, readPersonSearchMigrations} from '../src/person-search-migrations.js';
 import {PERSON_SEARCH_PINNED_TABLES, personSearchSqlTargets, personSearchSqlTokens, personSearchTableKey, readPersonSearchSchemaPin} from '../src/person-search-schema-pin.js';
 
@@ -704,6 +704,208 @@ for (const sql of ['CREATE TRIGGER probe_late AFTER UPDATE ON person_dimension B
   armed = true;
   const out = await run(env, args);
   assert.deepEqual([out.body.reason, marker(file)], ['pins_moved_since_pass', 'closed'], sql);
+}
+
+// ---- 19. the self-running parity pass (AIR-980) ----
+{
+  const KEY = PERSON_SEARCH_PASS_PREFIX + 'autorun.json';
+  const file = await staged(); let queries = 0;
+  const env = envOf(file, {onQuery: () => { queries += 1; }, onBatch: () => { queries += 1; }});
+  await applyAll(env);
+  const NOON = Date.parse('2026-12-26T12:00:00Z');
+  let at = NOON;
+  const tick = deps => advancePersonSearchAutorun(env, {now: () => at, ...deps});
+  const state = () => JSON.parse(env.BUCKET.objects.get(KEY).body);
+  const start = async extra => run(env, await write(env, {mode: 'start', ...extra}), {now: () => at});
+  const answer = body => ({operator: async () => ({status: body.ok ? 200 : 409, body})});
+
+  // idle: no run, no D1 query, no object
+  queries = 0;
+  assert.equal(await tick(), null);
+  assert.deepEqual([queries, env.BUCKET.objects.has(KEY)], [0, false]);
+  assert.equal((await run(env, {})).body.autorun, undefined);
+  assert.equal((await run(env, {mode: 'start'})).body.reason, 'confirm_required');
+  assert.equal((await start({expectedSchemaVersion: 1})).body.reason, 'schema_version_moved');
+  assert.equal((await start({passId: '00000000-0000-0000-0000-000000000000'})).body.reason, 'pass_unknown');
+
+  // adopts a pass in progress and finishes it, writing nothing to the index
+  const manual = await run(env, {mode: 'parity', limit: 2});
+  assert.equal(manual.body.complete, false);
+  const before = units(file);
+  assert.equal((await start({passId: manual.body.passId})).body.autorun.running, true);
+  assert.equal((await start({})).body.reason, 'autorun_running');
+  queries = 0;
+  await tick();
+  assert.deepEqual([state().running, state().stopped, state().passId, state().progress.gate.ok], [false, 'complete', manual.body.passId, true], JSON.stringify(state()));
+  assert.deepEqual([units(file), marker(file)], [before, 'closed']);
+  const shown = (await run(env, {})).body.autorun;
+  assert.equal(shown.progress.examined, 5);
+  assert.doesNotMatch(JSON.stringify(shown), NAMES);
+  queries = 0;
+  assert.equal(await tick(), null);
+  assert.equal(queries, 0);
+
+  // lease, EPG window, stop during a portion
+  await start({});
+  let release, entered = 0;
+  const slow = {operator: () => { entered += 1; return new Promise(resolve => { release = resolve; }); }};
+  const first = tick(slow);
+  while (!release) await new Promise(resolve => setImmediate(resolve));
+  assert.equal(await tick(slow), null, 'leased');
+  assert.equal(entered, 1);
+  assert.equal((await run(env, {mode: 'stop'})).body.autorun.stopped, 'owner');
+  release({body: {ok: true, complete: false}});
+  await first;
+  assert.deepEqual([state().running, state().stopped], [false, 'owner'], 'the stop stands');
+  assert.equal((await run(env, {mode: 'stop'})).body.already, true);
+  at += PERSON_SEARCH_AUTORUN.leaseMs;
+  await start({});
+  for (const time of ['15:30', '16:00', '17:29']) { at = Date.parse('2026-12-26T' + time + ':00Z'); assert.equal(await tick(slow), null, time); }
+  assert.equal(entered, 1);
+
+  // overload backs off and stops after three in a row; a success resets the count
+  at = NOON + 86400000;
+  const overloaded = answer({ok: false, reason: 'read_failed', failureClass: 'overloaded'});
+  await tick(overloaded);
+  assert.equal(await tick(overloaded), null, 'backing off');
+  at += PERSON_SEARCH_AUTORUN.backoffMs; await tick(answer({ok: true, complete: false}));
+  assert.equal(state().overloads, 0);
+  for (let i = 0; i < 3; i += 1) { at += PERSON_SEARCH_AUTORUN.backoffMs; await tick(overloaded); }
+  assert.deepEqual([state().stopped, state().overloads], ['overloaded', 3]);
+
+  // every other stop is final at once
+  const counts = {examined: 1, missing: 0, stale: 0, extra: 0, unavailable: 0, retiredWithoutRedirect: 0, strays: 0};
+  for (const [deps, reason] of [
+    [answer({ok: true, complete: false, counts: {...counts, stale: 1}}), 'defects'],
+    [answer({ok: false, reason: 'pins_moved'}), 'pins_moved'],
+    [answer({ok: false, reason: 'read_failed', failureClass: 'unknown'}), 'unknown_error'],
+    [{operator: async () => { throw new Error('boom'); }}, 'unknown_error'],
+    [answer({ok: false, reason: 'index_schema_absent'}), 'index_schema_absent'],
+  ]) {
+    at = NOON + 2 * 86400000;
+    assert.equal((await start({})).body.ok, true);
+    await tick(deps);
+    assert.deepEqual([state().running, state().stopped], [false, reason]);
+    assert.equal(await tick(slow), null);
+  }
+  // portions cut off by the platform, and a settle that never converges
+  await start({});
+  env.BUCKET.objects.get(KEY).body = JSON.stringify({...state(), unfinished: PERSON_SEARCH_AUTORUN.unfinishedMax});
+  await tick(slow);
+  assert.equal(state().stopped, 'portion_never_finished');
+  await start({});
+  for (let i = 0; i < PERSON_SEARCH_AUTORUN.movedPortionsMax; i += 1) await tick(answer({ok: true, complete: false, movedSettles: 1}));
+  assert.equal(state().stopped, 'not_converging');
+}
+
+// ---- 20. a writer between the two reads of a page is not a defect; a stored defect is one (AIR-980, real parity) ----
+{
+  const KEY = PERSON_SEARCH_PASS_PREFIX + 'autorun.json';
+  const file = await staged();
+  await applyAll(envOf(file));
+  let armed = false, fired = 0, onTerms = async () => {};
+  const env = envOf(file, {onQuery: async text => { if (armed && text.includes('FROM person_search_term INDEXED BY person_search_term_by_person WHERE person_id IN')) { armed = false; fired += 1; await new Promise(resolve => setTimeout(resolve, 200)); await onTerms(); } }});
+  let at = Date.parse('2026-12-26T09:00:00Z');
+  const tick = () => advancePersonSearchAutorun(env, {now: () => at});
+  const state = () => JSON.parse(env.BUCKET.objects.get(KEY).body);
+  const start = async extra => run(env, await write(env, {mode: 'start', ...extra}), {now: () => at});
+
+  onTerms = () => addAlias(file, H, 'Hong Concurrent');
+  const started = await start({});
+  const passId = started.body.autorun.passId;
+  assert.ok(env.BUCKET.objects.has(PERSON_SEARCH_PASS_PREFIX + passId + '.json'), 'the pass exists before the first portion');
+  armed = true;
+  // one range of two Persons per portion, so the portion with the race does not reach a settle that would heal it
+  const small = () => advancePersonSearchAutorun(env, {now: () => at, operator: (e, a) => personSearchIndexOperator({now: () => at})(e, {...a, limit: 2, pages: 1})});
+  await small();
+  assert.equal(fired, 1);
+  assert.deepEqual([state().running, state().progress.defects.stale, state().progress.pendingRanges > 0], [true, 0, true], JSON.stringify(state()));
+  for (let i = 0; i < 20 && state().running; i += 1) await small();
+  assert.deepEqual([state().stopped, state().passId, state().progress.gate.ok], ['complete', passId, true], JSON.stringify(state()));
+
+  // stop during the first portion: the pass, its progress and the released lease stay
+  onTerms = async () => { await run(env, {mode: 'stop'}, {now: () => at}); };
+  const second = (await start({})).body.autorun.passId;
+  armed = true;
+  await tick();
+  assert.deepEqual([state().running, state().stopped, state().passId, state().leaseUntil, state().unfinished, state().progress.examined], [false, 'owner', second, 0, 0, 5], JSON.stringify(state()));
+  assert.equal((await start({passId: second})).body.ok, true);
+  await tick();
+  assert.equal(state().stopped, 'complete');
+
+  // a first portion that throws keeps the pass id
+  const third = (await start({})).body.autorun.passId;
+  await advancePersonSearchAutorun(env, {now: () => at, operator: async () => { throw new Error('boom'); }});
+  assert.deepEqual([state().stopped, state().passId], ['unknown_error', third]);
+
+  // resume after each stop that leaves the pass clean
+  const stops = {
+    owner: async () => { await run(env, {mode: 'stop'}); },
+    overloaded: async () => { for (let i = 0; i < 3; i += 1) { at += PERSON_SEARCH_AUTORUN.backoffMs; await advancePersonSearchAutorun(env, {now: () => at, operator: async () => ({body: {ok: false, reason: 'authority_unreadable'}})}); } },
+    portion_never_finished: async () => { env.BUCKET.objects.get(KEY).body = JSON.stringify({...state(), unfinished: PERSON_SEARCH_AUTORUN.unfinishedMax}); await tick(); },
+    not_converging: async () => { for (let i = 0; i < PERSON_SEARCH_AUTORUN.movedPortionsMax; i += 1) await advancePersonSearchAutorun(env, {now: () => at, operator: async () => ({body: {ok: true, complete: false, movedSettles: 1}})}); },
+  };
+  for (const [reason, stop] of Object.entries(stops)) {
+    at = Date.parse('2026-12-27T09:00:00Z');
+    assert.equal((await start({passId: third})).body.ok, true, reason);
+    await stop();
+    assert.equal(state().stopped, reason);
+    at = Date.parse('2026-12-27T09:00:00Z');
+    assert.equal((await start({passId: third})).body.ok, true, 'resume after ' + reason);
+    await tick();
+    assert.equal(state().stopped, 'complete', 'resume after ' + reason);
+  }
+
+  // the edges of the EPG window
+  await start({passId: third});
+  for (const [time, runs] of [['15:30:00', false], ['17:29:59', false], ['17:30:00', true]]) {
+    at = Date.parse('2026-12-28T' + time + 'Z');
+    assert.equal(!!await tick(), runs, time);
+  }
+  await start({passId: third});
+  at = Date.parse('2026-12-28T15:29:59Z');
+  assert.ok(await tick(), '15:29:59');
+
+  // a real defect stops, and neither it nor moved pins can be resumed
+  exec(file, `UPDATE person_search_sort SET sort_key='zzz' WHERE person_id=${q(P6)}`);
+  const broken = (await start({})).body.autorun.passId;
+  await tick();
+  assert.deepEqual([state().stopped, state().progress.defects.stale], ['defects', 1]);
+  assert.equal((await start({passId: broken})).body.reason, 'pass_has_defects');
+  await applyAll(env);
+  const moved = (await start({})).body.autorun.passId;
+  exec(file, MOVE_GENERATION);
+  await tick();
+  assert.equal(state().stopped, 'pins_moved');
+  assert.equal((await start({passId: moved})).body.reason, 'pass_pins_moved');
+
+  // a long healthy run with transient re-checks is not stopped; one range that moves under every read is
+  at = Date.parse('2026-12-29T09:00:00Z');
+  const recheck = (examined, pendingRanges) => advancePersonSearchAutorun(env, {now: () => at, operator: async () => ({body: {ok: true, complete: false, movedRanges: 1, movedSettles: 0, pendingRanges, counts: {examined, missing: 0, stale: 0, extra: 0, unavailable: 0, retiredWithoutRedirect: 0, strays: 0}}})});
+  await start({});
+  for (let i = 1; i <= 2 * PERSON_SEARCH_AUTORUN.stalledPortionsMax; i += 1) await recheck(i, 1);
+  assert.deepEqual([state().running, state().stalledPortions, state().movedPortions], [true, 0, 0]);
+  for (let i = 0; i < PERSON_SEARCH_AUTORUN.stalledPortionsMax; i += 1) await recheck(2 * PERSON_SEARCH_AUTORUN.stalledPortionsMax, 1);
+  assert.equal(state().stopped, 'not_converging');
+
+  // a final write that throws loses neither the stop reason nor the counters and back-off
+  const failing = () => {
+    let puts = 0;
+    return {...env, BUCKET: {get: key => env.BUCKET.get(key), put: (key, ...rest) => { if (key === KEY && ++puts === 2) throw new Error('network'); return env.BUCKET.put(key, ...rest); }}};
+  };
+  await start({});
+  await advancePersonSearchAutorun(failing(), {now: () => at, operator: async () => ({body: {ok: false, reason: 'authority_unreadable'}})});
+  assert.deepEqual([state().running, state().overloads, state().notBefore, state().portions, state().leaseUntil, state().unfinished], [true, 1, at + PERSON_SEARCH_AUTORUN.backoffMs, 1, 0, 0]);
+  at += PERSON_SEARCH_AUTORUN.backoffMs;
+  await advancePersonSearchAutorun(failing(), {now: () => at, operator: async () => ({body: {ok: false, reason: 'pins_moved'}})});
+  assert.deepEqual([state().running, state().stopped], [false, 'pins_moved']);
+
+  // a state object that cannot be read or written is logged, never silent
+  const logged = [], log = console.log;
+  console.log = line => logged.push(line);
+  await advancePersonSearchAutorun({...env, BUCKET: {get: async () => { throw new Error('network'); }}});
+  console.log = log;
+  assert.match(logged.join(), /state_unreadable/);
 }
 
 process.stdout.write('person-search-index-operator: ok\n');
