@@ -13,6 +13,7 @@ const migration=fs.readFileSync('migrations/0056_identity_evidence_commit_witnes
 // ===== 1. discovery_decision_history: every insert site, and the writers it can write =====
 {
  const sites=sitesOf(/INSERT INTO discovery_decision_history/g);
+ // ADR 0300: the third canonical-mutations site moves an existing `letterboxd` claim between Films (provenance owner_film_check); it never builds the bridge shape.
  assert.deepEqual(sites,{'src/discovery-authority.js':4},'the only history insert sites');
  const body=text.get('src/discovery-authority.js');
  const writers=new Set();
@@ -39,7 +40,7 @@ const migration=fs.readFileSync('migrations/0056_identity_evidence_commit_witnes
 // ===== 2. film_external_id: every insert site, and which can carry the bridge-claim shape =====
 {
  const sites=sitesOf(/INTO film_external_id/g);
- assert.deepEqual(sites,{'src/canonical-mutations.js':2,'src/film-admission-unified.js':1,'src/film-admission.js':3,'src/letterboxd-lid-attach.js':1},'the only Film external id insert sites');
+ assert.deepEqual(sites,{'src/canonical-mutations.js':3,'src/film-admission-unified.js':1,'src/film-admission.js':3,'src/letterboxd-lid-attach.js':1},'the only Film external id insert sites');
  // ADR 0295: nothing constructs the bridge-claim shape (provenance source ratings_alias_bridge with adr 0184) any more.
  const constructors=Object.entries(Object.fromEntries(text)).filter(([,body])=>/LETTERBOXD_CLAIM_SOURCE|source:\s*'ratings_alias_bridge'/.test(body)&&/adr:\s*'0184'/.test(body)).map(([file])=>file);
  assert.deepEqual(constructors,[],'no constructor of the fenced provenance');
