@@ -3465,6 +3465,9 @@ export const FILES={
  "person-name-editor.mjs": {
   "suite": "core"
  },
+ "person-name-check.mjs": {
+  "suite": "core"
+ },
  "person-name-review.mjs": {
   "suite": "core"
  },

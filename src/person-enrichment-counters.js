@@ -46,3 +46,11 @@ export function tallyPersonAi(counts,{ran,at}){
  // `applied` says the outcome row moved, also for a `due` retry: the item's `state` says whether it settled
  if(ran.results.some(item=>item.status==='applied'&&SETTLED.has(item.state)))stamp(counts,at);
 }
+// AIR-1117: one pass of the name check (ADR 0296). Keys appear only once a model request was sent, so a tick with the check off carries none.
+export function tallyNameCheck(counts,ran){
+ if(ran?.reason==='call_failed')counts.personNameCheckFailed=(counts.personNameCheckFailed||0)+1;
+ if(!ran?.ran)return;
+ counts.personNameCheckAsked=(counts.personNameCheckAsked||0)+ran.asked;
+ counts.personNameConfirmed=(counts.personNameConfirmed||0)+ran.confirmed;
+ counts.personNameDoubts=(counts.personNameDoubts||0)+ran.doubts;
+}
