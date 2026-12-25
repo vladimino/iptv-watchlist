@@ -17,6 +17,42 @@ Loader stop reasons to treat as a restart of the offline pass (not a retry loop)
 2. Backfill the shadow rows and the ledger by `film.id`; run `boundedParityPage` for initial parity (separate, resumable).
 3. (Carrier, AIR-924: the persistent acknowledgement row is the migration `migrations/0075_prediction_shadow_ack.sql` (carrier source `migrations/staged/prediction-shadow-ack.sql`), applied 14 Dec 2026 ([evidence](../evidence/d1-migration/air-924-0075-apply-2026-12-14.md)); the table is empty and the Controller's independent acceptance must precede any shadow write.) Consume the journal with `readJournalPage` (complete commit groups from a group boundary). P8 applies the page and durably persists `LedgerAck {passId, appliedSeq, lastCommitId}` with its ledger rows; only then `advance` with that acknowledgement. Verify coverage with `verifyCoverage`, keeping the module-stamped checkpoint. The persisted row also carries the applied generation of each stream; an invalid transition is refused by the module and by the carrier, a stored vector that is ahead of the live counters or does not match the named last commit stops the pass (`applied_vector_invalid`), and a vector that differs from the closing counters is never certified (`applied_vector_mismatch`). Recovery is forward reconciliation only, owner-approved; there is no production repair operation here. These passes are informational while the old authority is open.
 
+## P11 closure operator (AIR-891): what can run and what cannot
+
+[`scripts/prediction-cutover-production.mjs`](../../scripts/prediction-cutover-production.mjs) runs the closure steps that exist: preflight, acknowledging empty commits, fence, readback, reopen. The default invocation is inert; `--status` and `--verify` are SELECT only; every write mode needs its `--confirm` and an owner L3 GO. **This page and the script authorize no production operation.** Credentials: `D1_BACKFILL_ACCOUNT_ID`, `D1_BACKFILL_API_TOKEN`, `D1_BACKFILL_DATABASE_ID`.
+
+**There is no flip mode, so P11 cannot be executed to completion.** Every report carries `cutoverReady: false` and `flipBlockers`:
+
+| Missing | Detail |
+| --- | --- |
+| Persisted `film_id` marker | The runner's `cutover` seam and the route seam of `PredictionWiring` have no provider. ADR 0245 wants the flip reversible until the first new commit; `new_commits` of the control row cannot express that state |
+| Writers under the fence | The `film.id` repository guards every write with control `state='open'`, the run writer and the auxiliary writers need marker mode `d1`; the fence leaves `fenced` in all three, and after a new-authority commit it cannot be reopened |
+| Runtime assembly | The planner, runner, contracts, compatibility and observation providers are not wired into the Worker or the MCP prediction tools |
+| Final parity | `completion()` consumes `{done, digest, bound}`; no code produces it. The P9 interim script compares but binds nothing |
+
+Until these are delivered, a production fence is at most a rehearsal: while fenced, every legacy prediction read and write is refused (predictions disappear from the pages, and prediction queue refreshes of an EPG publication fail), and the only way out is `--reopen`. Do not run it without a GO that names that effect.
+
+### Order of the final catch-up and the fence
+
+The absorbing supplement (`--commit --supplement --absorb-journal`, [shadow operator runbook](prediction-shadow-operator.md)) reads the live legacy source and writes under `state='open'`, so it runs **before** the fence, with the legacy writers quiescent. ADR 0245 decision 16 words the catch-up as a step under the closed writers. This order satisfies its intent only because the fence batch proves that nothing was committed after the acknowledged position; it is a deviation from the wording and needs an owner-approved clarification before P11 execution.
+
+| # | Step | Command (all with `--target iptv`) | Expected duration | Holdpoint |
+| --- | --- | --- | --- | --- |
+| 0 | Prediction Tasks stay paused; no Taste Profile publication (MCP included), no recovery confirm, no queue reconcile | none | whole window | owner |
+| 1 | Final catch-up: `--review`, GO, `--commit --supplement --absorb-journal` | shadow operator | hours (the supplement of 24 December 2026 was estimated at 3.5 h; run it detached) | result `supplemented`; any refusal stops P11 |
+| 2 | P10 baseline for what moved | [baseline runbook](prediction-baseline.md) | hours for the whole corpus, short for a delta | plan digest reviewed, GO |
+| 3 | Preflight | `--status` (add `--stage-rows N` after reviewing the listed rows) | seconds | `fenceBlockers` empty; note `journalHead`, `control.fenceEpoch`, the stage rows |
+| 4 | Only if the blocker is `unacknowledged_commit_markers` | `--advance-markers --confirm ack-advance` | seconds | repeat step 3 |
+| 5 | Fence | `--fence --confirm fence --epoch E --journal-head S [--stage-rows N]` | seconds | owner GO naming E, S and N; a moved head, a live lease or another stage count rolls the batch back |
+| 6 | Readback | `--verify --epoch E+1` | seconds | `problems` empty |
+| 7 | Final parity and baseline coverage under the fence | interim parity script, baseline `--dry-run` | parity about 1 minute; a whole-corpus baseline dry run takes hours, use slices | any unexplained difference: reopen |
+| 8 | Flip | **not available** | n/a | stop here |
+| 9 | Reopen | `--reopen --confirm reopen --epoch E+1` | seconds | `state` open, modes `d1` |
+
+Held stage rows are not touched by the fence or the reopen: they are preserved as evidence and listed by `--status`; `--stage-rows N` is the statement that they were reviewed.
+
+**Rollback boundary.** Steps 1 to 4 write shadow rows and the acknowledgement only; the legacy authority is unchanged. Steps 5 to 7 are reversible by step 9 while `new_commits=0`. No command here reverts data. After a reopen the fence epoch has moved, so an earlier reviewed operation is stale: another supplement needs a new `--review`; `--advance-markers` reads the live epoch and still works. A write of unknown outcome is read back with `--status` before anything is repeated.
+
 ## P11: closure, in the order of ADR 0245 decision 16
 
 1. **Stop issuance and drain or preserve**: take the runner lease so no new work starts, let in-flight submits and the held stage settle or preserve them by evidence (never discarded).
