@@ -363,7 +363,8 @@ async function adminCanonicalReview(env,verdict,witness){
  try{
   const subject=await adminReviewSubject(env,{filmId:verdict.filmId});
   if(subject.state==='not_member')return {state:'not_in_snapshot'};
-  if(subject.state==='ambiguous')return refuse('ambiguous_review_subject');
+  // The card says which of the two it is: a repeat helps with neither.
+  if(subject.state==='ambiguous')return refuse(subject.ownerEntries?'two_owner_entries':'ambiguous_review_subject');
   const record=subject.record;
   if(typeof FilmAggregateResolver==='undefined')return refuse('review_identity_unproven');
   const proof=await FilmAggregateResolver.resolveFilmIdentity(env,record.storedId,{budget:FilmAggregateResolver.createStatementBudget()});

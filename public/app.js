@@ -1890,21 +1890,29 @@ function historyGapNotes(data,events){
 }
 // A current rating older than the rating history has no event of its own. It is still shown, last and without a date:
 // `observedAt` is the last time the value was seen, not the day it was set.
-function historyUndatedRatings(data,events){
+// When the newest rated viewing carries the current value, that viewing is marked as current instead of the undated row.
+function historyUndatedRatings(data,events,marks){
  if(!data.notes?.includes('rating_history_starts_after_current_value')||events.some(event=>event.type==='rating'))return [];
  const rating=data.current?.rating;
  if(!rating)return [];
  const typed=historyTyped(rating),values=[...new Set((typed?rating.values:[rating]).map(item=>item.value).filter(value=>value!==null&&value!==undefined&&!events.some(event=>event.type==='legacy_rating'&&event.after===value)))];
  const text=!typed||rating.status==='present'&&values.length===1?'сейчас':rating.status==='conflict'?(values.length===2?'два действующих':`действующих: ${values.length}`):rating.status==='partial'?'не полностью подтверждён':'';
- const current=rating.status!=='partial',flag=text?` <span class="${current?'history-current':'history-flag'}">${text}</span>`:'';
- return values.map(value=>`<li class="history-event history-rating${text&&current?' is-current':''}"><div class="history-when">${historyWhen({at:null,atPrecision:'day'})}</div><div class="history-rail"><span class="history-icon" role="img" aria-label="Оценка" title="Оценка">★</span></div><div class="history-body"><p>Оценка <b class="history-number">${escapeHTML(historyRating(value))}</b>${flag}</p><p class="history-meta">поставлена до начала истории оценок</p></div></li>`);
+ // Every rated entry of the newest rated day has to carry the value: the order within one day is unknown.
+ const rated=events.filter(event=>event.type==='diary_viewing'&&event.at&&[event.ratingAtEntry,...(event.ratingsAtEntry||[])].some(Number.isFinite));
+ const day=rated.map(event=>String(event.at).slice(0,10)).sort().at(-1),newest=rated.filter(event=>String(event.at).slice(0,10)===day);
+ const moved=text==='сейчас'&&newest.length>0&&newest.every(event=>event.ratingAtEntry===values[0]);
+ if(moved)marks.set(newest.at(-1).identity,{text,current:true});
+ const current=rating.status!=='partial',flag=text&&!moved?` <span class="${current?'history-current':'history-flag'}">${text}</span>`:'';
+ return values.map(value=>`<li class="history-event history-rating${flag&&current?' is-current':''}"><div class="history-when">${historyWhen({at:null,atPrecision:'day'})}</div><div class="history-rail"><span class="history-icon" role="img" aria-label="Оценка" title="Оценка">★</span></div><div class="history-body"><p>Оценка <b class="history-number">${escapeHTML(historyRating(value))}</b>${flag}</p><p class="history-meta">поставлена до начала истории оценок</p></div></li>`);
 }
 // Newest first; the older events are folded under the list.
 function filmHistoryBody(){
  const {events,data}=filmHistory,{marks,notes}=historyCurrentMarks(events,data.current||{});
  // Newest first; events without a time are not the newest, so they stay at the end.
  const rows=historyRows(events),ordered=[...rows.filter(row=>row.event.at).reverse(),...rows.filter(row=>!row.event.at)];
- const items=[...ordered.map(row=>historyEventHTML(row,marks)).filter(Boolean),...historyUndatedRatings(data,events)],hidden=Math.max(0,items.length-FILM_HISTORY_VISIBLE);
+ // Built before the dated rows: it may move the current mark to one of them.
+ const undated=historyUndatedRatings(data,events,marks);
+ const items=[...ordered.map(row=>historyEventHTML(row,marks)).filter(Boolean),...undated],hidden=Math.max(0,items.length-FILM_HISTORY_VISIBLE);
  const failed=historyFailedText(data),gaps=[...notes,...historyGapNotes(data,events)];
  const list=!items.length?(data.partial?(failed||gaps.length?'':'<p class="film-missing">Сведения об истории неизвестны</p>'):'<p class="film-missing">Событий в истории нет</p>')
   :`<ol class="history-list">${items.slice(0,FILM_HISTORY_VISIBLE).join('')}</ol>${hidden?`<details class="history-earlier"><summary>Ранние события · ${hidden}</summary><ol class="history-list">${items.slice(FILM_HISTORY_VISIBLE).join('')}</ol></details>`:''}`;

@@ -199,3 +199,7 @@ Stop on any reason in the envelope (`pass_identity_changed`, `stale_coverage`, a
 ## Documentation impact
 
 This page, the P8 section of the [cutover closure runbook](../../runbooks/prediction-cutover-closure.md), the [reference index](../README.md), the [D1 schema contract](d1-schema.md), the [migration registry](../../../migrations/README.md), and the dated evidence ([AIR-888](../../evidence/prediction/air-888-p8-offline-preparation-2026-12-09.md), [AIR-924](../../evidence/prediction/air-924-g2-shadow-ack-carrier-2026-12-10.md)). Architecture diagrams are unchanged: no runtime topology, data flow, trust boundary or deployment changes in this delivery.
+
+## Catch-up of an acknowledged pass (AIR-1104)
+
+Baseline holders are not retained, so after the legacy source moves the journal is not replayed onto them. `--supplement --absorb-journal` re-imports from the live source and then advances the acknowledgement (position, last commit, applied counters; never binding or receipt) to the journal head captured before the pass, in one batch guarded on the exact previous row, the control row and the absence of a later applied-family event. Procedure: [runbook](../../runbooks/prediction-shadow-operator.md#catch-up-after-legacy-changes---supplement---absorb-journal).

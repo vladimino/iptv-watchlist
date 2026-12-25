@@ -43,7 +43,7 @@ assert.equal(group(resolvedNow).match(/<li>/g).length,3,'the count of the group 
 assert.ok(card(by(localized,'rt')).includes('Рецензированное'),'and through eventHTML');
 const unknown=card(by(localized,'un'));
 assert.ok(unknown.includes('Unknown'),'an unproven identity keeps its stored text in the card');
-const timeless=html=>html.replace(/datetime="[^"]+"/g,'datetime').replace(/\d{1,2} \S+\. \d{4} г., \d{2}:\d{2}/g,'DATE');
+const timeless=html=>html.replace(/datetime="[^"]+"/g,'datetime').replace(/(<time datetime[^>]*>)[^<]*(<\/time>)/g,'$1DATE$2');
 assert.equal(timeless(card(by(localized,'ep'))),timeless(card(by(plain,'ep'))),'an event without a film reference renders exactly as before');
 
 // ---- the toast: a title-only refresh never creates a toast, and the line shows the current title

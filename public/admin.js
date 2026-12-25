@@ -203,6 +203,17 @@ function adminFilmCredits(credits) {
   return rows ? `<dl class="pc-credits">${rows}</dl>` : '';
 }
 
+// Why the card has no title form. Two reasons do not go away by repeating, so they say so and what to do.
+function adminTitleClosed(detail) {
+  const review = detail.review;
+  if (review && review.state === 'not_in_snapshot') return '<p class="pl-note">Здесь название изменить нельзя.</p>';
+  if (!review || review.state !== 'unavailable') return '';
+  const say = text => `<p class="pl-note" data-admin-review-unavailable>${text}</p>`;
+  if (review.reason === 'two_owner_entries') return say(`У этого фильма две твои сохранённые записи названий (так бывает после объединения фильмов), и админка не выбирает за тебя, какую менять. Повтор не поможет. Выход: попроси Claude свести их в одну и назови фильм <code>${adminEscape(detail.filmId || '')}</code>.`);
+  if (review.reason === 'ambiguous_review_subject') return say(`В программе этот фильм записан под двумя ключами, и админка не выбирает, какой менять. Повтор не поможет. Выход: попроси Claude разобраться и назови фильм <code>${adminEscape(detail.filmId || '')}</code>.`);
+  return say('Изменить название сейчас нельзя: повторите позже.');
+}
+
 function adminCanonicalPanel(detail, form = '') {
   if (!detail) return '';
   const verdictText = ADMIN_VERDICT_TEXT[detail.verdict] || ADMIN_VERDICT_TEXT.unavailable;
@@ -219,8 +230,7 @@ function adminCanonicalPanel(detail, form = '') {
   const meta = [metadata.year ? adminEscape(metadata.year) : '', adminFilmTmdbLink(detail.claims)].filter(Boolean).join('<span aria-hidden="true">·</span>');
   const conflict = display.state === 'title_conflict' && display.conflict ? `<p class="pc-warn">Варианты названия: ${(display.conflict.candidates || []).map(item => adminEscape(item.value)).join(' · ')}</p>` : '';
   const redirected = detail.redirectedFrom && detail.redirectedFrom.length ? '<p class="pc-warn">Открыт фильм, с которым объединили запрошенный.</p>' : '';
-  const closed = detail.review && detail.review.state === 'not_in_snapshot' ? '<p class="pl-note">Здесь название изменить нельзя.</p>'
-    : (detail.review && detail.review.state === 'unavailable' ? '<p class="pl-note" data-admin-review-unavailable>Изменить название сейчас нельзя: повторите позже.</p>' : '');
+  const closed = adminTitleClosed(detail);
   const head = `<header class="pc-head">${adminFilmPoster(metadata, heading)}<div class="pc-who"><h2 id="admin-detail-title" tabindex="-1">${adminEscape(heading)}</h2><p class="pc-original" data-film-original${original && original !== heading ? '' : ' hidden'}>${adminEscape(original || '')}</p><p class="pc-meta">${meta}</p>${redirected}${conflict}</div></header>`;
   const variants = adminFilmVariants(metadata);
   // On an editable card the variants are chips under the title field.
@@ -496,6 +506,7 @@ function adminTitleHistory(review) {
     const whenText = adminMadridWhen(entry.at);
     const when = whenText ? ' · ' + adminEscape(whenText) : '';
     const basis = entry.basis ? ' · ' + adminEscape(entry.basis) : '';
+    if (entry.effect === 'alias_removed') return `<li>удалён вариант «${adminEscape(entry.to && entry.to.value || '')}»${when}${basis}</li>`;
     if (entry.effect === 'alias_added') return `<li>добавлен вариант «${adminEscape(entry.to && entry.to.value || '')}»${when}${basis}</li>`;
     const from = entry.from && entry.from.value;
     const to = entry.to && entry.to.value || '';
@@ -542,10 +553,16 @@ function adminRussianChoices(review) {
   const marked = options.filter(option => adminRussianMarked(option.provenance));
   const added = marked.filter(option => option.provenance.added === 'alias').flatMap(option => take(option.value, 'добавлен тобой'));
   const rest = marked.flatMap(option => take(option.value, option.provenance.source === 'dictionary' || option.provenance.authority === 'dictionary' ? 'словарь' : 'твой'));
-  return previous.concat(added.concat(rest).slice(0, ADMIN_VARIANTS_SHOWN));
+  // Every variant the owner added is shown (it is removed from here); the cap only trims the rest.
+  const own = new Set(options.filter(option => option.provenance && option.provenance.authority === 'owner' && option.provenance.added === 'alias').map(option => option.value));
+  return previous.concat(added, rest.slice(0, Math.max(0, ADMIN_VARIANTS_SHOWN - added.length))).map(item => own.has(item.value) ? {...item, own: true} : item);
 }
 function adminTitleChips(review) {
-  return adminRussianChoices(review).map(item => `<button type="button" class="pc-chip" data-title-variant="${adminEscape(item.value)}"><span>${adminEscape(item.value)}</span><small>${item.mark}</small></button>`).join('');
+  return adminRussianChoices(review).map(item => {
+    const chip = `<button type="button" class="pc-chip" data-title-variant="${adminEscape(item.value)}"><span>${adminEscape(item.value)}</span><small>${item.mark}</small></button>`;
+    if (!item.own) return chip;
+    return `<span class="pc-variant">${chip}<button type="button" class="pc-variant-x" data-title-remove="${adminEscape(item.value)}" aria-label="Удалить вариант «${adminEscape(item.value)}»" title="Удалить вариант"><span aria-hidden="true">×</span></button></span>`;
+  }).join('');
 }
 
 function adminTitleForm(record, navigation) {
@@ -735,6 +752,43 @@ function adminTitleSay(form, text, failed) {
   result.textContent = text;
   if (result.classList) result.classList.toggle('is-failed', !!failed);
 }
+// The removal whose outcome is unknown, by stored key: the next press on the same × sends the same command.
+const adminTitleRemovals = new Map();
+// «×» on an owner's variant. It touches no field: the drafts stay, and the chips are redrawn from the card read after the answer.
+async function adminTitleRemove(form, value) {
+  const storedId = form.dataset.storedId;
+  if (form.dataset.busy === '1' || adminTitleFlights.has(storedId)) return;
+  form.dataset.busy = '1';
+  adminTitleFlights.add(storedId);
+  adminTitleSync(form);
+  adminTitleSay(form, 'Удаляем…');
+  let body = adminTitleRemovals.get(storedId);
+  let response = null;
+  if (!body || body.value !== value) {
+    // A version that was not read is not written over.
+    if (!form.dataset.stale || await adminTitleRefreshSaved(form, null)) body = {filmId: form.dataset.filmId, requestId: adminTitleRequestId(), mode: 'alias', value, expectedVersion: form.dataset.version, effect: 'remove_alias'};
+    else body = null;
+  }
+  if (body) {
+    adminTitleRemovals.set(storedId, body);
+    response = await adminSaveFilmTitle(storedId, body);
+    if (response.ok || !adminTitleUnknown(response)) adminTitleRemovals.delete(storedId);
+    if (response.ok || response.error === 'version_conflict') await adminTitleRefreshSaved(form, null);
+  }
+  adminTitleFlights.delete(storedId);
+  const shown = adminTitleOnScreen(storedId);
+  if (!shown) {
+    if (!response || !response.ok) adminNote('Вариант «' + value + '» не удалён.', true);
+    else adminNote('Вариант удалён: ' + value);
+    return;
+  }
+  shown.dataset.busy = '0';
+  adminTitleSync(shown);
+  if (!response) return adminTitleSay(shown, 'Карточка не прочитана. Нажмите × ещё раз.', true);
+  if (response.ok) return adminTitleSay(shown, 'Вариант удалён: ' + value);
+  if (response.error === 'version_conflict') return adminTitleSay(shown, 'Карточка уже изменилась. Проверьте и нажмите × ещё раз.', true);
+  adminTitleSay(shown, adminTitleUnknown(response) ? 'Неизвестно, удалился ли вариант. Нажмите × ещё раз: это будет та же запись, без второй правки.' : 'Удалить не удалось. Вариант остался.', true);
+}
 // Only an outcome of this very command releases the held one.
 function adminTitleRelease(form, requestId) {
   if (form) delete form.dataset.requestId;
@@ -859,6 +913,8 @@ function adminBindTitleReview(detail) {
   form.addEventListener('input', edited);
   // A variant only fills the field: «Сохранить» makes it the title.
   form.addEventListener('click', event => {
+    const cross = event.target && event.target.closest ? event.target.closest('[data-title-remove]') : null;
+    if (cross) return void adminTitleRemove(form, cross.getAttribute('data-title-remove'));
     const chip = event.target && event.target.closest ? event.target.closest('[data-title-variant]') : null;
     const input = chip && adminTitleInput(form, 'promote');
     if (!input) return;
