@@ -1,3 +1,4 @@
+import {readPersonSearchMigrations} from '../src/person-search-migrations.js';
 import fs from 'node:fs';
 
 // The names a scope hands over: every `export function|async function|const|class`. AIR-816: a class was left out, so `UpstreamCooldownSkip` was undefined in the Worker and `error instanceof undefined` threw a TypeError.
@@ -76,8 +77,10 @@ export function scopedIdentityEvidence(){
 
 // AIR-982: the owner-only Person search index operator and the S3 planner it runs. `FilmPersonAuthority`, `PersonSearchIndex`, `PersonSearchIndexWriter` and `CanonicalMutations` must already be in scope.
 export function scopedPersonSearchOperator(){
- return scopedImports('src/person-search-index-reconciler.js','PersonSearchIndexReconciler','const {failed,many,one}=FilmPersonAuthority;\nconst {buildPersonSearchRows}=PersonSearchIndex;\nconst {personSearchIndexSchemaState,personSearchInputsOf,planPersonSearchUnit,readPersonSearchWorld}=PersonSearchIndexWriter;\nconst {fenced}=CanonicalMutations;')+'\n'
-  +scopedImports('src/person-search-index-operator.js','PersonSearchIndexOperator','const {many,one}=FilmPersonAuthority;\nconst {fenced}=CanonicalMutations;\nconst {personSearchIndexSchemaState}=PersonSearchIndexWriter;\nconst {PERSON_SEARCH_BUILDER_VERSION}=PersonSearchIndex;\nconst {evaluatePersonSearchActivationGate,planPersonSearchBackfillPage,readPersonSearchMarker}=PersonSearchIndexReconciler;');
+ // AIR-982: what the migrations of this commit write is read from the files here; the Worker has no file system.
+ return scopedImports('src/person-search-schema-pin.js','PersonSearchSchemaPin','const {many}=FilmPersonAuthority;')+'\n'
+  +scopedImports('src/person-search-index-reconciler.js','PersonSearchIndexReconciler','const {failed,many,one}=FilmPersonAuthority;\nconst {buildPersonSearchRows}=PersonSearchIndex;\nconst {personSearchIndexSchemaState,personSearchInputsOf,planPersonSearchUnit,readPersonSearchWorld}=PersonSearchIndexWriter;\nconst {fenced}=CanonicalMutations;')+'\n'
+  +scopedImports('src/person-search-index-operator.js','PersonSearchIndexOperator','const {many,one}=FilmPersonAuthority;\nconst {fenced}=CanonicalMutations;\nconst {personSearchIndexSchemaState}=PersonSearchIndexWriter;\nconst {PERSON_SEARCH_BUILDER_VERSION}=PersonSearchIndex;\nconst {evaluatePersonSearchActivationGate,planPersonSearchBackfillPage,readPersonSearchMarker}=PersonSearchIndexReconciler;\nconst {personSearchSchemaMoveIsUnrelated,readPersonSearchSchemaPin}=PersonSearchSchemaPin;\nconst PERSON_SEARCH_MIGRATIONS='+JSON.stringify(readPersonSearchMigrations())+';');
 }
 // AIR-617: the Discovery authority now calls the identity evidence writer, so a test world that loads the authority needs the layers scoped in front of it. `run` is `script=>vm.runInContext(script,world)`.
 // A world that already holds `FilmPersonAuthority` (it loads it for its own reasons) keeps that copy.
