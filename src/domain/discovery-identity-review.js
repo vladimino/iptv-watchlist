@@ -105,8 +105,10 @@ export function catalogueFilmTrust(film, tmdbId, observation) {
   const filmYear = yearOf(film.year);
   if (observedYear === null && !confirmed) return {ok: false, reason: 'year_unknown'};
   if (filmYear === null && !confirmed) return {ok: false, reason: 'film_year_unknown'};
-  if (observedYear !== null && filmYear !== null && Math.abs(observedYear - filmYear) > 1) return {ok: false, reason: 'year_conflict'};
-  return {ok: true, reason: 'canonical_film', catalog: true};
+  const yearMismatch = observedYear !== null && filmYear !== null && Math.abs(observedYear - filmYear) > 1;
+  // ADR 0306: only the owner's own manual choice on one observation may set `allowYearMismatch`. No automated path does.
+  if (yearMismatch && observation?.allowYearMismatch !== true) return {ok: false, reason: 'year_conflict'};
+  return {ok: true, reason: 'canonical_film', catalog: true, ...(yearMismatch ? {yearOverride: true} : {})};
 }
 
 function showWhen(series) {
@@ -180,10 +182,10 @@ export function identityCommand(record, command, film) {
   }
   const confirmed = identityMovieId(record?.confirmedTmdbId);
   if (decision.status === 'ambiguous' && tmdbId !== confirmed) return {ok: false, reason: 'ambiguous_needs_stronger'};
-  const trust = catalogueFilmTrust(film, tmdbId, {year: record?.year, confirmedTmdbId: confirmed});
+  const trust = catalogueFilmTrust(film, tmdbId, {year: record?.year, confirmedTmdbId: confirmed, allowYearMismatch: command?.yearOverride === true});
   if (!trust.ok) return {ok: false, reason: trust.reason};
   if (decision.status === 'verified' && identityMovieId(decision.tmdbId) === tmdbId && decision.ownerIdentity?.effect === 'assign') return {ok: false, reason: 'already_current'};
-  return {ok: true, reason: 'eligible', effect, tmdbId, basis, catalog: trust.catalog === true};
+  return {ok: true, reason: 'eligible', effect, tmdbId, basis, catalog: trust.catalog === true, ...(trust.yearOverride ? {yearOverride: true} : {})};
 }
 
 export function identityIssue(key, offer, command) {
@@ -211,6 +213,7 @@ export function appliedIdentityDecision(previous, command, {at, requestId, progr
   };
   // ADR 0178: provenance of the identity inputs at the time of the action. Absent on corrections made before this change.
   if (typeof identityBasis === 'string' && /^[0-9a-f]{64}$/.test(identityBasis)) ownerIdentity.identityBasis = identityBasis;
+  if (command.effect === 'assign' && command.yearOverride === true) ownerIdentity.yearOverride = true;
   if (command.effect === 'assign') {
     return {
       ...clearRevokedFence(prior, command.tmdbId),

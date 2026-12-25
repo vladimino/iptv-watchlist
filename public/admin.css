@@ -554,3 +554,16 @@ a.pc-film:hover .pc-film-title{color:var(--lime)}
 .background-dialog h3{margin:0 0 10px}
 .background-dialog-actions{display:flex;justify-content:flex-end;gap:10px;margin-top:16px}
 .background-dialog-actions .admin-more{width:auto;margin:0}
+/* ADR 0306: Limb «Застряло» */
+.lb{max-width:760px}.lb h2{margin:0 0 8px;font-size:24px}
+.lb-group{border-bottom:1px solid var(--line)}.lb-group summary{display:flex;justify-content:space-between;align-items:center;gap:12px;min-height:48px;cursor:pointer;font-weight:650}.lb-group summary b{color:var(--lime)}
+.lb-group summary span::before{content:'▸';display:inline-block;width:18px;color:var(--muted)}.lb-group[open] summary span::before{content:'▾'}
+.lb-group summary::-webkit-details-marker{display:none}.lb-group summary{list-style:none}.lb-group ul{list-style:none;margin:0;padding:0}.lb-group li{border-top:1px solid var(--line)}
+.lb-row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 14px;padding:8px 14px}.lb-name{flex:1 1 200px;min-width:0;overflow-wrap:anywhere}.lb-name i{display:block;font-style:normal;font-size:13px;color:var(--muted)}
+.lb .lb-row .pc-button,.lb .lb-foot .pc-button{width:auto;height:44px;margin:0;padding:0 18px}.lb>.pc-button{margin-top:16px}
+.lb-detail{padding:4px 0 14px 14px}.lb-epg{margin-bottom:12px;padding:10px 14px;border-left:3px solid var(--lime);border-radius:8px;background:#1c251a}.lb-epg span{display:block;font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--lime)}
+.lb-epg b,.lb-epg small{display:block}.lb-epg small,.lb-body small{color:var(--muted)}.lb-epg p,.lb-body p{margin:6px 0 0;font-size:14px;overflow-wrap:anywhere}
+.lb-film{display:flex;gap:14px;margin-top:8px;padding:12px;border:1px solid var(--line);border-radius:12px;background:var(--surface)}.lb-film img,.lb-poster{flex:none;width:62px;height:93px;border-radius:8px;object-fit:cover;background:var(--raised)}
+.lb-body{flex:1;min-width:0;overflow-wrap:anywhere}.lb-body b,.lb-body small{display:block}.lb-body dl{margin:6px 0 0;font-size:13px}.lb-body dl div{display:flex;gap:10px}.lb-body dt{flex:none;width:72px;color:var(--muted)}.lb-body dd{margin:0;min-width:0}
+.lb-foot{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;margin-top:10px;font-size:14px}.lb-foot a{color:var(--blue,#abc7e0)}.lb-foot .pc-button,.lb-no{margin-left:auto}.lb-no{color:var(--muted)}
+@media(max-width:760px){.lb-detail{padding-left:0}.lb .lb-foot .pc-button{width:100%}}

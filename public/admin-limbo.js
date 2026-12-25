@@ -175,7 +175,7 @@ function limboUrl(state) {
   if (state.attention === 'all' && !filtered) params.set('attention', 'all');
   if (state.attention !== 'all' && filtered) params.set('attention', 'now');
   const query = params.toString();
-  return ReturnHome.keep(query ? '/admin/limb?' + query : '/admin/limb', window.location.search);
+  return ReturnHome.keep(query ? '/admin/limb/all?' + query : '/admin/limb/all', window.location.search);
 }
 
 function limboFiltered(state) {

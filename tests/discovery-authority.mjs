@@ -739,6 +739,7 @@ vm.runInContext(fs.readFileSync('src/admin/read.js','utf8'),httpContext);
 vm.runInContext(scoped('src/domain/data-health.js','DataHealth'),httpContext);
 vm.runInContext(scoped('src/domain/limbo-inventory.js','LimboInventory'),httpContext);
 vm.runInContext(fs.readFileSync('src/admin/limbo.js','utf8'),httpContext);
+vm.runInContext(fs.readFileSync('src/admin/limb-stuck.js','utf8'),httpContext);
 vm.runInContext(scoped('src/domain/admin-actions.js','AdminActions'),httpContext);
 vm.runInContext(scoped('src/domain/discovery-identity-review.js','DiscoveryIdentity'),httpContext);
 vm.runInContext(scoped('src/domain/discovery-recovery.js','DiscoveryRecovery'),httpContext);
@@ -1187,4 +1188,67 @@ assert.equal(count(published.db,"SELECT COUNT(*) AS n FROM discovery_observation
  assert.equal(onExecuted.body.receipt?.state,'applied','the durable identity receipt stands');
  assert.deepEqual([onExecuted.body.availabilityCorrection?.moved,onExecuted.body.availabilityCorrection?.survivor],[2,'film:new41'],'the named correction moves the pinned run rows whose references are the corrected Film\'s');
  assert.deepEqual(corrCanon(),['film:new41','film:old99','film:new41'],'only the fully-authorized rows moved; coordinates and the old-reference row are preserved');
+}
+
+// ADR 0306: the Limb «Застряло» reads and the owner's manual assign across a year mismatch.
+{
+ const limbDb=migrated();open(limbDb.db);
+ const limbEnv=envFor(limbDb.db,httpBucket);
+ const lease=await Authority.acquireLease(limbEnv,{programmeRunId:null});
+ limbEnv.discoveryLease=lease.lease;
+ const now=Date.now(),shows=[{channelId:'c1',channel:'Первый',start:now+3*3600000,end:now+5*3600000}];
+ const item=(key,title,year,extra={})=>({key,title,normalizedTitle:title.toLowerCase(),year,durations:[89],shows,seenInLatestSnapshot:true,lastSeenAt:now-3600000,lastAiring:now+3*3600000,...extra});
+ const other=item('дом|2013','Дом',2013,{rawTitles:['Дом (2013)'],description:'Описание из программы',categories:['Ужасы']});
+ const same=item('война|2016','Война',2016),done=item('готово|2000','Готово',2000),waiting=item('банк|2011','Банк',2011),fresh=item('новое|2020','Новое',2020);
+ const run='22222222-2222-4222-8222-222222222222';
+ await Authority.replaceLedger(limbEnv,{programmeRunId:run,items:[other,same,done,waiting,fresh]});
+ const base=(row,extra)=>({status:'no_confident_match',attempts:5,evidenceKey:Authority.evidenceKey(row),terminalReason:'repeated_uncertain_match',retryAt:null,...extra});
+ await Authority.routeWrite(limbEnv,'epg/discovery-resolution.json',{
+  [other.key]:base(other,{reason:'contradicted_year'}),[same.key]:base(same,{status:'ambiguous',reason:'ambiguous_collision'}),
+  [done.key]:base(done,{status:'verified',tmdbId:'41',filmId:'tmdb_41',terminalReason:null}),
+  [waiting.key]:base(waiting,{status:'needs_verification',reason:'new_film_runtime_mismatch',terminalReason:'awaiting_confirmation'})});
+ await Authority.replaceCatalog(limbEnv,{tmdb_41:{id:'tmdb_41',tmdbId:'41',canonicalIdentity:'tmdb:41',title:'Дом',year:2003}});
+ await Authority.writeContinuation(limbEnv,{stage:'paused',reason:null,remainingChunks:6,programmeRunId:run,at:new Date().toISOString()},null);
+ await Authority.routeWrite(limbEnv,'epg/discovery-status.json',{schemaVersion:2,stage:'complete',programmeRunId:run,retryAt:null,at:new Date().toISOString()});
+ await Authority.releaseLease(limbEnv,lease.lease);limbEnv.discoveryLease=null;
+ await httpBucket.put('epg/published-generation.json',JSON.stringify({phase:'published',programmeRunId:run}));
+ // The stuck statement reads one primary-key window, never a table scan (ADR 0273 bound).
+ const plan=limbDb.db.sql('EXPLAIN QUERY PLAN '+Authority.STUCK_WINDOW_SQL.replace('?',"''").replace('?','1500')).map(row=>row.detail).join('\n');
+ assert.doesNotMatch(plan,/SCAN|TEMP B-TREE/,plan);
+ const env={...routeEnv,DB:limbDb.db};
+ const api=async(path,init)=>{const response=await httpContext.worker.fetch(new Request(origin+path,init),env,{waitUntil(){}});return {status:response.status,body:await response.json()};};
+ const stuck=await api('/api/admin/limb/stuck');
+ assert.equal(stuck.status,200,JSON.stringify(stuck.body));
+ assert.deepEqual(Object.fromEntries(stuck.body.rows.map(row=>[row.title,row.group])),{'Банк':'held','Война':'same','Дом':'year'},'verified and undecided rows are not stuck');
+ assert.equal(stuck.body.next,null);
+ const page=await Authority.readStuckWindow(env,{after:'',limit:2});
+ assert.equal(page.scanned,2);assert.ok(page.next,'a full window says there may be more');
+ const tmdb=[];
+ httpContext.upstreamCoordinator=()=>null;httpContext.coordinatedJson=(coordination,source,response)=>response.json();
+ const saved=httpContext.fetch;
+ httpContext.fetch=async url=>{tmdb.push(String(url));return new Response(JSON.stringify(String(url).includes('/search/movie')
+  ?{results:[{id:41,title:'Дом',release_date:'2003-01-01'},{id:55,title:'Дом 2',release_date:'2005-01-01'}]}
+  :{id:Number(/movie\/(\d+)/.exec(String(url))[1]),title:'Дом',release_date:'2003-01-01',runtime:89,credits:{crew:[{job:'Director',name:'Р'}],cast:[{name:'А'}]}}));};
+ const envFetch={...env,TMDB_API_READ_ACCESS_TOKEN:'t',TMDB_REQUEST_INTERVAL_MS:0};
+ Object.assign(env,envFetch);
+ const found=await api('/api/admin/limb/candidates?key='+encodeURIComponent(other.key));
+ assert.equal(found.status,200,JSON.stringify(found.body));
+ assert.deepEqual([found.body.programme.title,found.body.programme.description,found.body.programme.categories],['Дом (2013)','Описание из программы',['Ужасы']]);
+ assert.deepEqual(found.body.candidates.map(row=>[row.tmdbId,row.refusal]),[['41',null],['55','film_absent']],'a film outside the catalogue is shown with no way to assign it');
+ assert.equal(tmdb.length,3,'one search and one detail per candidate');
+ httpContext.fetch=saved;
+ const post=(path,body)=>api('/api/admin/discovery-recovery/'+path,{method:'POST',headers:ownerHeaders('discovery_identity_correct'),body:JSON.stringify(body)});
+ const pin=async()=>(await api('/api/admin/discovery-recovery?key='+encodeURIComponent(other.key))).body.pin;
+ const command={key:other.key,accepted:true,effect:'assign',tmdbId:'41',basis:'Выбрано владельцем в Лимбе'};
+ const strict=await post('identity-confirm',{...command,pin:await pin(),idempotencyKey:'limb-strict-000001'});
+ assert.equal(strict.body.reason,'year_conflict','without the explicit manual override the year still refuses');
+ const machine=await (await httpContext.diConfirmApply(env,{...command,yearOverride:true,pin:await pin(),idempotencyKey:'limb-machine-00001'})).json();
+ assert.equal(machine.reason,'year_conflict','only the browser route may override; MCP calls diConfirmApply without it');
+ const confirmed=await post('identity-confirm',{...command,yearOverride:true,pin:await pin(),idempotencyKey:'limb-manual-000001'});
+ assert.equal(confirmed.status,200,JSON.stringify(confirmed.body));
+ const done2=await post('identity-correct',{confirmation:confirmed.body.confirmation});
+ assert.equal(done2.body.receipt?.state,'applied',JSON.stringify(done2.body));
+ const stored=(await Authority.routeRead(env,'epg/discovery-resolution.json')).value[other.key];
+ assert.deepEqual([stored.status,stored.tmdbId,stored.ownerIdentity.yearOverride],['verified','41',true]);
+ assert.ok(!(await api('/api/admin/limb/stuck')).body.rows.some(row=>row.key===other.key));
 }

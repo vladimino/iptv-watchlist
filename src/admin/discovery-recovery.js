@@ -490,10 +490,10 @@ function diPrincipal(request,url){
 function diActionKey(idempotencyKey){return DI_ACTION_PREFIX+idempotencyKey+'.json';}
 async function diCatalogFilm(env,tmdbId){
  if(typeof DiscoveryAuthority!=='undefined'){
-  const routed=await DiscoveryAuthority.routeRead(env,DI_CATALOG_KEY);
+  // Two admission rows by primary key, never the whole catalogue (ADR 0306).
+  const routed=await DiscoveryAuthority.readAdmissionsById(env,['tmdb_'+tmdbId,'tmdb_tv_'+tmdbId]);
   if(routed.handled){
-   const catalog=routed.value&&typeof routed.value==='object'?routed.value:{};
-   const film=catalog['tmdb_'+tmdbId]??catalog['tmdb_tv_'+tmdbId]??null;
+   const film=routed.films.get('tmdb_'+tmdbId)??routed.films.get('tmdb_tv_'+tmdbId)??null;
    return {status:'recorded',film:film&&typeof film==='object'&&!Array.isArray(film)?film:null};
   }
  }
@@ -598,9 +598,10 @@ async function diRefreshIndex(env,run,key,sourceRecord,sourceScope,decision,deci
 }
 async function diConfirm(request,env,url){
  if(!diPrincipal(request,url).owner)return drRefused('access_denied',403);
- return diConfirmApply(env,await drBody(request));
+ return diConfirmApply(env,await drBody(request),{manual:true});
 }
-async function diConfirmApply(env,body){
+// `manual` is set only by the owner's browser route above: the year override of ADR 0306 is dropped for every other caller (MCP).
+async function diConfirmApply(env,body,{manual=false}={}){
  if(!body)return drRefused('invalid_request',400);
  const key=drKey(body.key);
  if(!key||typeof body.pin!=='string'||!DR_PIN.test(body.pin)||typeof body.idempotencyKey!=='string'||!DR_IDEMPOTENCY.test(body.idempotencyKey))return drRefused('invalid_request',400);
@@ -612,7 +613,7 @@ async function diConfirmApply(env,body){
  if(!offer?.available)return drRefused('not_eligible',409,{pin:observed.pin,reason:offer?.reason||'not_eligible'});
  const film=body.effect==='assign'?await diCatalogFilm(env,typeof body.tmdbId==='string'?body.tmdbId:String(body.tmdbId??'')):{status:'recorded',film:null};
  if(film.status==='unavailable')return drRefused('not_eligible',409,{pin:observed.pin,reason:'catalogue_unread'});
- const command=DiscoveryIdentity.identityCommand(observed.record,body,film.film);
+ const command=DiscoveryIdentity.identityCommand(observed.record,{...body,yearOverride:manual&&body.yearOverride===true},film.film);
  if(!command.ok)return drRefused('not_eligible',409,{pin:observed.pin,reason:command.reason});
  const version=DiscoveryIdentity.identityVersion(observed.record.decisionHash,command.effect,command.tmdbId);
  const issue=DiscoveryIdentity.identityIssue(key,offer,command);
@@ -632,20 +633,21 @@ async function diConfirmApply(env,body){
  }
  const application=DiscoveryIdentity.identityApplication(command.effect,offer,command);
  const plan=diPlan(observed.record,command);
- const record={schemaVersion:1,kind:'discovery_identity_action',idempotencyKey:body.idempotencyKey,state:'approved',issued,command:{effect:command.effect,tmdbId:command.tmdbId,basis:command.basis},application,plan,createdAt:observed.now,startedAt:null,finishedAt:null,
+ const stored={effect:command.effect,tmdbId:command.tmdbId,basis:command.basis,...(command.yearOverride?{yearOverride:true}:{})};
+ const record={schemaVersion:1,kind:'discovery_identity_action',idempotencyKey:body.idempotencyKey,state:'approved',issued,command:stored,application,plan,createdAt:observed.now,startedAt:null,finishedAt:null,
   provenance:{actor:'owner',authority:'cloudflare_access',programmeRunId:observed.index.programmeRunId,manifestEtag:observed.index.manifestEtag,observationKey:key},
   beforeImage:null,afterImage:null,receipt:null,index:null};
  if(typeof DiscoveryAuthority!=='undefined'){
   const gate=await DiscoveryAuthority.readAuthority(env);
   if(gate.ready){
-   const intent=await DiscoveryAuthority.putIntent(env,{idempotencyKey:body.idempotencyKey,kind:command.effect==='assign'?'identity_assign':'identity_reject',observationKey:key,issued,command:{effect:command.effect,tmdbId:command.tmdbId,basis:command.basis,...(supersedes?{supersedes}:{})},expectedHash:observed.record?.decisionHash??null,expiresAt:Date.parse(issued.expiresAt)});
+   const intent=await DiscoveryAuthority.putIntent(env,{idempotencyKey:body.idempotencyKey,kind:command.effect==='assign'?'identity_assign':'identity_reject',observationKey:key,issued,command:{...stored,...(supersedes?{supersedes}:{})},expectedHash:observed.record?.decisionHash??null,expiresAt:Date.parse(issued.expiresAt)});
    if(!intent.saved)return drRefused('idempotency_conflict',409);
-   return json({confirmation:issued,command:{effect:command.effect,tmdbId:command.tmdbId,basis:command.basis,...(supersedes?{supersedes}:{})},plan,application,scope:{key,programmeRunId:observed.index.programmeRunId,decisionHash:observed.record.decisionHash}});
+   return json({confirmation:issued,command:{...stored,...(supersedes?{supersedes}:{})},plan,application,scope:{key,programmeRunId:observed.index.programmeRunId,decisionHash:observed.record.decisionHash}});
   }
  }
  const saved=await env.BUCKET.put(diActionKey(body.idempotencyKey),JSON.stringify(record),{httpMetadata:{contentType:'application/json'},onlyIf:{etagDoesNotMatch:'*'}});
  if(saved===null)return drRefused('idempotency_conflict',409);
- return json({confirmation:issued,command:{effect:command.effect,tmdbId:command.tmdbId,basis:command.basis},plan,application,scope:{key,programmeRunId:observed.index.programmeRunId,decisionHash:observed.record.decisionHash}});
+ return json({confirmation:issued,command:stored,plan,application,scope:{key,programmeRunId:observed.index.programmeRunId,decisionHash:observed.record.decisionHash}});
 }
 function diReceiptBody(record,extra){
  return {replayed:extra.replayed===true,reconciled:extra.reconciled===true,receipt:record.receipt,durable:true,state:record.state,application:record.application??null,index:record.index??null};
