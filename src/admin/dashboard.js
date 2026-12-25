@@ -4,6 +4,8 @@
 // own source cannot be read or has failed is never green. Films, People and Limb have no cheap honest number, so they are grey. Nothing is written and no provider is called.
 const DASHBOARD_HOUR=3600000,DASHBOARD_MONITOR_STALE_MS=3*DASHBOARD_HOUR;
 const DASHBOARD_RANK={g:1,n:0,y:2,r:3};
+// The Channels page filtered to exactly the channels counted as unclassified (the API's own `queue` filter).
+const DASHBOARD_UNCLASSIFIED_HREF='/admin/channels?queue=unclassified';
 // The worst of the known verdicts; with none known the answer is unknown.
 function dashboardWorst(...states){
  const known=states.filter(state=>state&&state!=='n');
@@ -132,7 +134,7 @@ function dashboardBuild(facts,env,now){
   {...dashboardTile('films','Фильмы','n','—','не считается'),href:'/admin/films'},
   {...dashboardTile('persons','Люди','n','—','не считается'),href:'/admin/people'},
   {...dashboardTile('limb','Лимб','n','—','не считается'),href:'/admin/limb'},
-  {...(channels?dashboardTile('channels','Каналы',channels.unclassified?'y':'g',channels.unclassified?channels.unclassified+' без категории':'все с категорией','из '+channels.total):dashboardTile('channels','Каналы','n','—','не прочитаны')),href:'/admin/channels'},
+  {...(channels?dashboardTile('channels','Каналы',channels.unclassified?'y':'g',channels.unclassified?channels.unclassified+' без категории':'все с категорией','из '+channels.total):dashboardTile('channels','Каналы','n','—','не прочитаны')),href:channels?.unclassified?DASHBOARD_UNCLASSIFIED_HREF:'/admin/channels'},
   {...archiveTile,href:'/admin/letterboxd'},
   {...(stoppedAll?dashboardTile('settings','Настройки','r','всё остановлено'):dashboardTile('settings','Настройки',pauses.length?'y':settingsKnown&&!pauseUnread?'g':'n',pauses.length?'есть паузы':settingsKnown&&!pauseUnread?'всё включено':'—',[...new Set(pauses)].join(', '))),href:'/admin/settings'},
  ];
@@ -152,13 +154,13 @@ function dashboardBuild(facts,env,now){
   const failing=tile.id==='monitoring'&&tile.value==='не доставляет';
   const title=failing?{text:'Мониторинг: сообщения не доставляются'}:tile.id==='predictions'?{text:'Прогнозы не считаются',since:predictionAt}:{text:tile.name+(settings&&paused?': на паузе':tile.state==='r'?': не работает':': нужно внимание')};
   actions.push({state:tile.state,title,sub:tile.id==='predictions'?'Проверь задачи прогнозов в ChatGPT.':'',
-   action:settings?{label:'Открыть настройки',href:'/admin/settings'}:{label:'Скопировать подробности',copy:[tile.name,...(failing?['сбой доставки '+undelivered.at+': '+undelivered.reason]:[]),...issues.map(issue=>issue.key+' с '+issue.firstSeenAt),...(predictionAt&&tile.id==='predictions'?['последний успех '+predictionAt]:[]),...(!issues.length&&epgAt&&tile.id==='epg'?['программа опубликована '+epgAt]:[])].join('\n')}});
+   action:settings?{label:'Открыть настройки',href:'/admin/settings'}:null});
  }
  if(stoppedAll)actions.push({state:'r',title:{text:'Всё фоновое остановлено'},sub:'',action:{label:'Открыть настройки',href:'/admin/settings'}});
  // An open Monitor issue that no tile shows is still the owner's to see.
- for(const issue of monitor?.openIssues??[])if(!covered.has(issue.key))actions.push({state:issue.critical?'r':'y',title:{text:'Мониторинг: открытая проблема',since:issue.firstSeenAt},sub:issue.key,action:{label:'Скопировать подробности',copy:issue.key+' с '+issue.firstSeenAt}});
+ for(const issue of monitor?.openIssues??[])if(!covered.has(issue.key))actions.push({state:issue.critical?'r':'y',title:{text:'Мониторинг: открытая проблема',since:issue.firstSeenAt},sub:issue.key,action:null});
  if(job?.state==='failed')actions.push({state:'r',title:{text:'Импорт архива Letterboxd не завершён'},sub:'',action:{label:'Открыть архив',href:'/admin/letterboxd'}});
- if(channels?.unclassified)actions.push({state:'y',title:{text:'Каналы без категории: '+channels.unclassified},sub:'',action:{label:'Разобрать',href:'/admin/channels'}});
+ if(channels?.unclassified)actions.push({state:'y',title:{text:'Каналы без категории: '+channels.unclassified},sub:'',action:{label:'Разобрать',href:DASHBOARD_UNCLASSIFIED_HREF}});
  actions.sort((a,b)=>DASHBOARD_RANK[b.state]-DASHBOARD_RANK[a.state]);
  return {contract:'admin-dashboard/1',checkedAt:new Date(now).toISOString(),actions,sections,processes};
 }

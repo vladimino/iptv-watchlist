@@ -18,7 +18,7 @@ const CHANNELS_ERROR_TEXT = {
   invalid_import: 'Сервер не принял плейлист. Ничего не записано.',
   body_too_large: 'Плейлист слишком большой. Ничего не записано.',
 };
-const channelsState = {data: null, items: [], ids: [], policy: '', unlisted: false, selected: new Set(), open: null, bulk: null, busy: false, load: 0,
+const channelsState = {data: null, items: [], ids: [], policy: '', unclassified: false, unlisted: false, selected: new Set(), open: null, bulk: null, busy: false, load: 0,
   view: 0, pending: true, parsed: null, submission: null, sourceSha: null, importRequestId: null, preview: null};
 const channelsEl = selector => document.querySelector(selector);
 function channelsEscape(value) {
@@ -45,7 +45,7 @@ function channelsSavedClause() {
 }
 function channelsCategoryKey(name) {return String(name).normalize('NFC').trim().replace(/\s+/g, ' ').toLowerCase();}
 function channelsFilters() {
-  return {q: channelsEl('#channels-q').value.trim(), category: channelsEl('#channels-category').value, policy: channelsState.policy, source: channelsState.unlisted ? 'unlisted' : ''};
+  return {q: channelsEl('#channels-q').value.trim(), category: channelsEl('#channels-category').value, policy: channelsState.policy, source: channelsState.unlisted ? 'unlisted' : '', queue: channelsState.unclassified ? 'unclassified' : ''};
 }
 
 // ---- list ---------------------------------------------------------------------------------------------------------------------------------------
@@ -57,6 +57,11 @@ function channelsRenderFilters() {
   const current = select.value;
   select.innerHTML = '<option value="">Все категории</option><option value="none">Без категории</option>' + data.categories.map(c => `<option value="${channelsEscape(c.key)}">${channelsEscape(c.name)}</option>`).join('');
   select.value = [...select.options].some(o => o.value === current) ? current : '';
+  // The queue «Обзор» links to (`?queue=unclassified`): no category and no policy of its own. Pressed, it says how to clear it.
+  const queue = channelsEl('#channels-unclassified');
+  queue.innerHTML = `Без категории и своей политики <small>${data.totals.unclassified}</small>${channelsState.unclassified ? ' ✕' : ''}`;
+  queue.setAttribute('aria-pressed', String(channelsState.unclassified));
+  queue.hidden = !data.totals.unclassified && !channelsState.unclassified;
   channelsEl('#channels-unlisted').setAttribute('aria-pressed', String(channelsState.unlisted));
   channelsEl('#channels-unlisted').hidden = !data.totals.unlisted && !channelsState.unlisted;
 }
@@ -358,8 +363,19 @@ function channelsImportToggle(open) {
   channelsEl('#channels-import-toggle').setAttribute('aria-expanded', String(open));
 }
 
+// The queue filter lives in the URL too, so a reload keeps what the page shows; every other parameter stays.
+function channelsSetQueue(on) {
+  channelsState.unclassified = on;
+  const url = new URL(window.location.href);
+  if (on) url.searchParams.set('queue', 'unclassified'); else url.searchParams.delete('queue');
+  window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash);
+  channelsRefilter();
+}
+
 function channelsInit() {
   let typing = null;
+  channelsState.unclassified = typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('queue') === 'unclassified';
+  channelsEl('#channels-unclassified').addEventListener('click', () => channelsSetQueue(!channelsState.unclassified));
   channelsEl('#channels-filters').addEventListener('submit', event => {event.preventDefault(); clearTimeout(typing); channelsRefilter();});
   channelsEl('#channels-q').addEventListener('input', () => {clearTimeout(typing); channelsInvalidate(); typing = setTimeout(channelsRefilter, 250);});
   channelsEl('#channels-category').addEventListener('change', channelsRefilter);

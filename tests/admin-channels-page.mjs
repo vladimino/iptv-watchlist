@@ -15,7 +15,7 @@ const build = fs.readFileSync('build.mjs', 'utf8');
 const css = fs.readFileSync('public/admin.css', 'utf8');
 const bundle = bundleAdmin([scoped('src/domain/epg-channel-admin.js', 'EpgChannelAdmin'), client, page]);
 
-for (const id of ['channels-loading', 'channels-message', 'channels-import', 'channels-file', 'channels-parsed', 'channels-preview', 'channels-list-section', 'channels-filters', 'channels-q', 'channels-category', 'channels-policy', 'channels-unlisted', 'channels-all', 'channels-items', 'channels-more', 'channels-bulk']) assert.match(html, new RegExp(`id="${id}"`), id);
+for (const id of ['channels-loading', 'channels-message', 'channels-import', 'channels-file', 'channels-parsed', 'channels-preview', 'channels-list-section', 'channels-filters', 'channels-q', 'channels-category', 'channels-policy', 'channels-unclassified', 'channels-unlisted', 'channels-all', 'channels-items', 'channels-more', 'channels-bulk']) assert.match(html, new RegExp(`id="${id}"`), id);
 assert.match(html, /<a href="\/admin\/channels" aria-current="page" data-return-carry>Каналы<\/a>/);
 assert.match(html, /<script src="\/admin-channels\.js"><\/script>/);
 assert.match(html, /href="\/filters\.css"/, 'the shared filter controls');
@@ -153,6 +153,41 @@ assert.match(css, /\.ch-groups label\{grid-template-columns:minmax\(0,1fr\)\}/, 
  run('channelsRefilter()'); release(); await late; await settle();
  assert.equal(run('channelsState.bulk'), null);
  assert.equal(run('channelsState.busy'), false);
+}
+
+// The link from «Обзор»: the page opens on the unclassified queue, the chip is pressed, «select all» names only that list, and clearing it drops the parameter.
+{
+ const asked = [], urls = [], posted = [];
+ const nodes = new Map();
+ const node = selector => {
+  if (!nodes.has(selector)) nodes.set(selector, {value: '', innerHTML: '', textContent: '', options: [], on: {}, attrs: {}, addEventListener(type, fn) {this.on[type] = fn;}, setAttribute(name, value) {this.attrs[name] = value;}, focus() {}});
+  return nodes.get(selector);
+ };
+ const fetch = async (url, init) => {
+  if (init.method === 'POST') { posted.push(JSON.parse(init.body)); return new Response(JSON.stringify({revision: 1, preview: {selected: 1, writes: 1, changes: 1, pinned: 0}})); }
+  const params = new URLSearchParams(url.split('?')[1]);
+  asked.push(params.get('queue'));
+  const ids = params.get('queue') === 'unclassified' ? ['b'] : ['a', 'b'];
+  return new Response(JSON.stringify({available: true, revision: 1, channels: [], ids, categories: [], totals: {channels: 2, unclassified: 1, unlisted: 0, byPolicy: {}}, page: {next: null}}));
+ };
+ const window = {location: {href: 'https://admin.test/admin/channels?queue=unclassified&return=%2F', search: '?queue=unclassified&return=%2F'}, history: {state: null, replaceState: (state, title, url) => urls.push(url)}};
+ const context = vm.createContext({document: {querySelector: node}, window, fetch, crypto, TextEncoder, URL, URLSearchParams, setTimeout, clearTimeout});
+ vm.runInContext(bundle, context);
+ const run = code => vm.runInContext(code, context);
+ const settle = () => new Promise(resolve => setTimeout(resolve, 10));
+ const chip = node('#channels-unclassified');
+ await settle();
+ assert.deepEqual(asked, ['unclassified']);
+ assert.equal(chip.attrs['aria-pressed'], 'true'); assert.equal(chip.hidden, false); assert.match(chip.innerHTML, /✕/);
+ node('#channels-all').on.change({target: {checked: true}});
+ await run("channelsBulkPreview('discover')");
+ assert.deepEqual(posted[0].channelIds, ['b'], 'bulk acts on the filtered list only');
+ chip.on.click();
+ assert.equal(run('channelsState.selected.size'), 0, 'clearing the filter drops the selection');
+ await settle();
+ assert.equal(asked.at(-1), null);
+ assert.deepEqual(urls, ['/admin/channels?return=%2F']);
+ assert.equal(chip.attrs['aria-pressed'], 'false'); assert.doesNotMatch(chip.innerHTML, /✕/);
 }
 
 // The served page is the one built from these files.
