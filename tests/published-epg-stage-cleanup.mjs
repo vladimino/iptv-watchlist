@@ -31,7 +31,11 @@ const kept=async()=>({headers:await count('SELECT COUNT(*) AS n FROM published_e
 const before=await kept();
 
 const dry=await cleanup(adapter);
-assert.deepEqual([dry.stagesWithRows,dry.publishedRows,dry.liveClaims,batches,await rows()],[3,6,0,0,8]);
+assert.deepEqual([dry.stagesWithRows,dry.publishedRows,dry.liveClaims,batches,await rows(),dry.showRowsNotLive],[3,6,0,0,8,0]);
+// A staged show the live run no longer holds is reported.
+sqlite("INSERT INTO published_epg_stage_row (programme_run_id,chunk_index,ordinal,kind,item_ordinal,film_id,channel_id,start_ms) VALUES ('run-a',0,2,'show',0,'film:a','ch',5);");
+assert.equal((await cleanup(adapter)).showRowsNotLive,1);
+sqlite("DELETE FROM published_epg_stage_row WHERE programme_run_id='run-a' AND ordinal=2;");
 const go={apply:true,expectStages:3,expectRows:6};
 await assert.rejects(cleanup(adapter,{...go,expectRows:5}),/pins_moved/);
 assert.equal(batches,0);

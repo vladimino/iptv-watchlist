@@ -14,6 +14,8 @@ const LIVE_SQL="SELECT COUNT(*) AS n FROM published_epg_stage WHERE state IN ('l
 // Index-only over the primary key of the rows.
 const COHORT_SQL="SELECT s.programme_run_id AS id, r.n AS n FROM (SELECT programme_run_id, COUNT(*) AS n FROM published_epg_stage_row GROUP BY programme_run_id) r JOIN published_epg_stage s ON s.programme_run_id=r.programme_run_id WHERE s.state='published' ORDER BY s.programme_run_id";
 const TOTALS_SQL="SELECT (SELECT COUNT(*) FROM published_epg_stage) AS headers, (SELECT COUNT(*) FROM published_epg_stage WHERE state='published') AS publishedHeaders, (SELECT COUNT(*) FROM published_epg_stage_chunk) AS chunks, (SELECT COUNT(*) FROM published_epg_stage_row) AS rowsTotal";
+// Dry run only: staged shows of published stages that the live table of their run no longer holds (a later same-run replacement removed them). They are the only copy of those slots.
+const NOT_LIVE_SQL="SELECT COUNT(*) AS n FROM published_epg_stage_row r JOIN published_epg_stage s ON s.programme_run_id=r.programme_run_id WHERE s.state='published' AND r.kind='show' AND NOT EXISTS (SELECT 1 FROM published_epg_show t WHERE t.programme_run_id=s.target_programme_run_id AND t.film_id=r.film_id AND t.channel_id=r.channel_id AND t.start_ms=r.start_ms)";
 const ROWS_OF_SQL="SELECT COUNT(*) AS n FROM published_epg_stage_row WHERE programme_run_id=?";
 
 export function stageStatements(id){
@@ -34,7 +36,7 @@ async function survey(adapter){
 export async function cleanup(adapter,{apply=false,expectStages=null,expectRows=null,maxStages=Infinity,log=()=>{}}={}){
  const before=await survey(adapter);
  const report={apply,stagesWithRows:before.stages,publishedRows:before.rows,liveClaims:before.live,totals:before.totals};
- if(!apply)return report;
+ if(!apply)return {...report,showRowsNotLive:Number((await adapter.all(NOT_LIVE_SQL))[0].n)};
  if(before.stages!==expectStages||before.rows!==expectRows)throw new Error('pins_moved: '+before.stages+' stages, '+before.rows+' rows; run the dry run again');
  let done=0,removed=0,stopped=null;
  for(const {id,n} of before.cohort){
