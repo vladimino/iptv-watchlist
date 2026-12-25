@@ -10,6 +10,8 @@ const FILTER_OPS={number:['eq','ne','in',...COMPARE],string:['eq','ne','in'],dat
 const METRIC_OPS=['count','countDistinct','avg','min','max','mae','bias','exactMatchRate','distribution','calibration'];
 const ERROR_METRICS=['mae','bias','exactMatchRate'];
 const DATE_VALUE=/^\d{4}-\d{2}-\d{2}$/;
+// A calendar day: 2026-02-30 is not one.
+const calendarDay=value=>typeof value==='string'&&DATE_VALUE.test(value)&&!Number.isNaN(Date.parse(value))&&new Date(value).toISOString().slice(0,10)===value;
 class QueryInvalid extends Error{}
 const must=(ok,message)=>{if(!ok)throw new QueryInvalid(message);};
 const plain=value=>value!==null&&typeof value==='object'&&!Array.isArray(value);
@@ -27,7 +29,7 @@ function parseQuery(args,fields){
  const filters=listOf(args.filters,'filters',FILTERS_MAX,['field','op','value']).map(item=>{
   const {type}=field(item.field,'filters');
   must(FILTER_OPS[type].includes(item.op),'filters: "'+item.field+'" takes '+FILTER_OPS[type].join(', ')+'.');
-  const scalar=value=>item.op==='lastDays'?Number.isInteger(value)&&value>=1&&value<=36500:type==='number'?Number.isFinite(value):type==='date'?typeof value==='string'&&DATE_VALUE.test(value):typeof value==='string'&&value.length>0&&value.length<=100;
+  const scalar=value=>item.op==='lastDays'?Number.isInteger(value)&&value>=1&&value<=36500:type==='number'?Number.isFinite(value):type==='date'?calendarDay(value):typeof value==='string'&&value.length>0&&value.length<=100;
   must(item.op==='in'?Array.isArray(item.value)&&item.value.length>0&&item.value.length<=IN_MAX&&item.value.every(scalar):scalar(item.value),'filters: bad value for "'+item.field+'" '+item.op+'.');
   return item;
  });
@@ -91,7 +93,7 @@ function metric(rows,{op,field}){
  if(op==='countDistinct')return new Set(valuesOf(rows,field)).size;
  if(op==='avg')return round(mean(valuesOf(rows,field)));
  if(op==='min'||op==='max'){const values=valuesOf(rows,field);return values.length?values.reduce((a,b)=>Math[op](a,b)):null;}
- if(op==='distribution'){const counts={};for(const value of valuesOf(rows,field))counts[value]=(counts[value]||0)+1;return {values:Object.fromEntries(Object.entries(counts).sort((a,b)=>b[1]-a[1]).slice(0,IN_MAX)),distinct:Object.keys(counts).length,unknown:rows.filter(row=>!known(row,field)).length};}
+ if(op==='distribution'){const counts=Object.create(null);for(const value of valuesOf(rows,field))counts[value]=(counts[value]||0)+1;return {values:Object.fromEntries(Object.entries(counts).sort((a,b)=>b[1]-a[1]).slice(0,IN_MAX)),distinct:Object.keys(counts).length,unknown:rows.filter(row=>!known(row,field)).length};}
  if(ERROR_METRICS.includes(op)){
   const errors=rows.map(row=>row.actualRating-row.predictedRating);
   return round(mean(op==='mae'?errors.map(Math.abs):op==='bias'?errors:errors.map(error=>Number(error===0))));
@@ -133,7 +135,7 @@ function grouped(rows,{groupBy,metrics,having,sort,limit}){
 // One row per first dated viewing of a Film that has a rating and a prediction generated strictly before that day began in Madrid.
 const STAGE_B_SQL="SELECT state,generation,flip_generation AS flip FROM personal_stage WHERE stage='B'";
 const VIEWINGS_SQL='SELECT film_id,watched_date,viewings,rating_at_entry,rewatch,rewatch_rows FROM personal_viewing ORDER BY film_id,watched_date,viewing_key';
-const RATINGS_SQL="SELECT film_id,value FROM personal_fact WHERE kind='rating' AND value IS NOT NULL";
+const RATINGS_SQL="SELECT film_id FROM personal_fact WHERE kind='rating' AND value IS NOT NULL";
 const CLAIMS_SQL="SELECT film_id,scheme,value FROM film_external_id WHERE film_id IN (SELECT value FROM json_each(?)) AND trusted=1 AND conflicting=0 AND scheme IN ('tmdb','letterboxd') ORDER BY film_id,scheme DESC,value";
 const GENRES_SQL='SELECT film_id,genres_json FROM film_metadata WHERE film_id IN (SELECT value FROM json_each(?))';
 const DIARY_SQL='SELECT newest_watched_date AS newest,oldest_watched_date AS oldest,reached_end AS reachedEnd FROM personal_diary_cursor WHERE id=1';
@@ -142,7 +144,7 @@ const genreNames=json=>[...new Set(FilmSearchReader.genresOf(json).map(FilmSearc
 const EXECUTION_TRAITS=['plot_engine','pace','stakes','decision_logic','protagonist_competence','opposition_competence','problem_solving','plan_counterplan_strength','multi_party_goals','chemistry','payoff','ending_quality','technical_plausibility','action_readability','hero_vulnerability'];
 const numberField={type:'number'},stringField={type:'string'};
 const OUTCOME_FIELDS={
- filmId:stringField,watchedDate:{type:'date'},watchedMonth:stringField,watchedYear:numberField,actualRating:numberField,ratingSource:stringField,predictedRating:numberField,probability4Plus:numberField,error:numberField,absError:numberField,
+ filmId:stringField,watchedDate:{type:'date'},watchedMonth:stringField,watchedYear:numberField,actualRating:numberField,predictedRating:numberField,probability4Plus:numberField,error:numberField,absError:numberField,
  genre:stringField,profileVersion:numberField,confidence:stringField,mood:stringField,plotMechanic:stringField,...Object.fromEntries(EXECUTION_TRAITS.map(name=>['execution.'+name,stringField])),
 };
 function traitsOf(features){
@@ -167,7 +169,7 @@ async function loadPredictionOutcomes(env,run){
  if(!PredictionD1.filmPredictionHead((await run(headSql,headParams))[0]).authoritative)return {refused:'prediction_history_unavailable'};
 
  const viewings=grouping(await run(VIEWINGS_SQL),'film_id');
- const ratings=new Map((await run(RATINGS_SQL)).map(row=>[row.film_id,Number(row.value)]));
+ const rated=(await run(RATINGS_SQL)).map(row=>row.film_id);
  const ids=JSON.stringify([...viewings.keys()]);
  const keys=new Map();
  for(const claim of await run(CLAIMS_SQL,[ids])){const key=storageKey(claim);if(key)keys.set(claim.film_id,[...(keys.get(claim.film_id)||[]),key]);}
@@ -180,25 +182,29 @@ async function loadPredictionOutcomes(env,run){
  const diary=(await run(DIARY_SQL))[0]??null;
  if(!PersonFilmFacts.sameFactAuthorities(authorities,await PersonFilmFacts.readFactAuthorities(env)))return {refused:'facts_moved'};
 
- const excluded={rewatchViewings:0,undatedViewings:0,undatedRatings:0,noRating:0,noPrediction:0,noPredictionBeforeWatch:0};
- const rows=[],coverage={firstViewings:0,ratingFromDiary:0,ratingFromCurrent:0,rewatchUnknown:0,withTraits:0};
+ const excluded={rewatchViewings:0,undatedViewings:0,undatedRatings:0,noRatingAtEntry:0,noPrediction:0,noPredictionBeforeWatch:0};
+ const rows=[],coverage={firstViewings:0,rewatchUnknown:0,withTraits:0};
  const datedFilms=new Set();
  for(const [filmId,list] of viewings){
   const dated=list.filter(item=>item.watched_date);
   excluded.undatedViewings+=list.reduce((sum,item)=>sum+(item.watched_date?0:item.viewings),0);
   if(!dated.length)continue;
   datedFilms.add(filmId);
-  const [first,...later]=dated;
-  excluded.rewatchViewings+=later.reduce((sum,item)=>sum+item.viewings,0);
-  // A first known viewing that the Diary itself calls a rewatch is not a first viewing.
-  if(first.rewatch==='true'&&!(first.rewatch_rows!=null&&first.rewatch_rows<first.viewings)){excluded.rewatchViewings+=first.viewings;continue;}
-  excluded.rewatchViewings+=first.viewings-1;
+  // The first known day is all of its rows: the order of two entries of one day is not known.
+  const date=dated[0].watched_date,day=dated.filter(item=>item.watched_date===date);
+  const count=list=>list.reduce((sum,item)=>sum+item.viewings,0);
+  excluded.rewatchViewings+=count(dated)-count(day);
+  // A day that the Diary marks as rewatches only is not a first viewing.
+  if(day.every(item=>item.rewatch==='true'&&!(item.rewatch_rows!=null&&item.rewatch_rows<item.viewings))){excluded.rewatchViewings+=count(day);continue;}
+  excluded.rewatchViewings+=count(day)-1;
   coverage.firstViewings++;
-  const actual=first.rating_at_entry??ratings.get(filmId)??null;
-  if(actual===null){excluded.noRating++;continue;}
+  // Only the rating of the Diary entry (owner decision): the current rating may be that of a rewatch. Entries of one day that do not agree give none.
+  const entered=new Set(day.map(item=>item.rating_at_entry));
+  const actual=entered.size===1?day[0].rating_at_entry:null;
+  if(actual===null){excluded.noRatingAtEntry++;continue;}
   const all=(keys.get(filmId)||[]).flatMap(key=>versions.get(key)||[]).filter(item=>typeof item.predictedRating==='number'&&Number.isFinite(Date.parse(item.generatedAt)));
   if(!all.length){excluded.noPrediction++;continue;}
-  const dayStart=OrchestrationPolicy.madridInstant(first.watched_date,0,0);
+  const dayStart=OrchestrationPolicy.madridInstant(date,0,0);
   let version=null;
   for(const item of all){const at=Date.parse(item.generatedAt);if(at<dayStart&&(!version||at>Date.parse(version.generatedAt)))version=item;}
   if(!version){excluded.noPredictionBeforeWatch++;continue;}
@@ -207,14 +213,13 @@ async function loadPredictionOutcomes(env,run){
   let features=null;
   try{features=fingerprint?JSON.parse(fingerprint.features):null;}catch{features=null;}
   if(features)coverage.withTraits++;
-  if(first.rewatch==='unknown')coverage.rewatchUnknown++;
-  coverage[first.rating_at_entry===null?'ratingFromCurrent':'ratingFromDiary']++;
+  if(day.some(item=>item.rewatch==='unknown'))coverage.rewatchUnknown++;
   const error=Number(actual)-version.predictedRating;
-  rows.push({filmId,watchedDate:first.watched_date,watchedMonth:first.watched_date.slice(0,7),watchedYear:Number(first.watched_date.slice(0,4)),actualRating:Number(actual),ratingSource:first.rating_at_entry===null?'current':'diary',
+  rows.push({filmId,watchedDate:date,watchedMonth:date.slice(0,7),watchedYear:Number(date.slice(0,4)),actualRating:Number(actual),
    predictedRating:version.predictedRating,probability4Plus:typeof version.probability4Plus==='number'?version.probability4Plus:null,error,absError:Math.abs(error),
    genre:genres.get(filmId)||[],profileVersion:version.profileVersion??null,confidence:version.confidence??null,...(features?traitsOf(features):NO_TRAITS())});
  }
- for(const filmId of ratings.keys())if(!datedFilms.has(filmId))excluded.undatedRatings++;
+ for(const filmId of rated)if(!datedFilms.has(filmId))excluded.undatedRatings++;
  return {rows,meta:{coverage:{outcomes:rows.length,...coverage,diary:diary&&{newestWatchedDate:diary.newest,oldestWatchedDate:diary.oldest,reachedEnd:Number(diary.reachedEnd)===1}},dataSince:{predictions:since,outcomes:rows.reduce((min,row)=>min===null||row.watchedDate<min?row.watchedDate:min,null)},exclusions:excluded}};
 }
 
@@ -246,7 +251,7 @@ const fieldNames=[...new Set(Object.values(DATASETS).flatMap(dataset=>Object.key
 const fieldName={type:'string',enum:fieldNames};
 mcpPublish('/mcp/site',{tools:[{
  definition:{name:'analytics_query',title:'Analytics query',
-  description:'Read-only statistics over a named dataset: filter, group by up to two fields, compute metrics. Dataset prediction_outcomes: the first dated viewing of each film against the latest prediction generated before that day (Europe/Madrid); rewatches and ratings without a date are excluded and counted in `exclusions`. error = actual minus predicted, so positive `bias` means the prediction was too low. A rating is the Diary rating, else the current one. Fingerprint fields (mood, plotMechanic, execution.*) are unknown unless the current fingerprint is the one the prediction used. Every group has its n; small n proves little. Unknown values are in no group and counted under `unknown`; a filter drops them. Filter ops: eq, ne, in; numbers and dates also gt, gte, lt, lte; dates also lastDays. calibration needs 30 outcomes. Metric names in having and sort: the op, or op_field (avg_actualRating), and n.',
+  description:'Read-only statistics over a named dataset: filter, group by up to two fields, compute metrics. Dataset prediction_outcomes: the first dated viewing of each film against the latest prediction generated before that day (Europe/Madrid); rewatches and ratings without a date are excluded and counted in `exclusions`. error = actual minus predicted, so positive `bias` means the prediction was too low. The actual rating is the rating of the Diary entry; a viewing without one is excluded (noRatingAtEntry). Fingerprint fields (mood, plotMechanic, execution.*) are unknown unless the current fingerprint is the one the prediction used. Every group has its n; small n proves little. Unknown values are in no group and counted under `unknown`; a filter drops them. Filter ops: eq, ne, in; numbers and dates also gt, gte, lt, lte; dates also lastDays. calibration needs 30 outcomes. Metric names in having and sort: the op, or op_field (avg_actualRating), and n.',
   inputSchema:{type:'object',properties:{
    dataset:{type:'string',enum:Object.keys(DATASETS)},
    filters:items({field:fieldName,op:{type:'string',enum:['eq','ne','in',...COMPARE,'lastDays']},value:{}},['field','op','value'],FILTERS_MAX),

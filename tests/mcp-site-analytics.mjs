@@ -69,15 +69,16 @@ sqlite(file,"INSERT OR REPLACE INTO personal_stage (stage,state,generation,flip_
 L.film(file,'film:tmdb:8',[]);
 
 const query=args=>ok('analytics_query',{dataset:'prediction_outcomes',...args});
-const metrics=[{op:'count'},{op:'mae'},{op:'bias'},{op:'exactMatchRate'},{op:'avg',field:'actualRating'},{op:'min',field:'predictedRating'},{op:'max',field:'predictedRating'},{op:'countDistinct',field:'genre'},{op:'distribution',field:'ratingSource'},{op:'calibration'}];
+const metrics=[{op:'count'},{op:'mae'},{op:'bias'},{op:'exactMatchRate'},{op:'avg',field:'actualRating'},{op:'min',field:'predictedRating'},{op:'max',field:'predictedRating'},{op:'countDistinct',field:'genre'},{op:'distribution',field:'confidence'},{op:'calibration'}];
 const all=await query({metrics});
-// F1: actual 4.5 (Diary, not the current 3) against 3.5. F6: actual 3 (current) against 4.
-assert.deepEqual(all.total,{n:2,metrics:{count:2,mae:1,bias:0,exactMatchRate:0,avg_actualRating:3.75,min_predictedRating:3.5,max_predictedRating:4,countDistinct_genre:1,distribution_ratingSource:{values:{diary:1,current:1},distinct:2,unknown:0},calibration:{n:2,minimumN:30,brier:null,bins:null}}});
-assert.deepEqual(all.exclusions,{rewatchViewings:1,undatedViewings:0,undatedRatings:1,noRating:0,noPrediction:1,noPredictionBeforeWatch:1});
-assert.deepEqual([all.coverage.outcomes,all.coverage.ratingFromDiary,all.coverage.ratingFromCurrent,all.coverage.rewatchUnknown,all.coverage.withTraits],[2,1,1,1,1]);
+// F1: actual 4.5 (Diary, not the current 3) against 3.5. F6's first entry has no rating: its current 3 is not used.
+assert.deepEqual(all.total,{n:1,metrics:{count:1,mae:1,bias:1,exactMatchRate:0,avg_actualRating:4.5,min_predictedRating:3.5,max_predictedRating:3.5,countDistinct_genre:1,distribution_confidence:{values:{high:1},distinct:1,unknown:0},calibration:{n:1,minimumN:30,brier:null,bins:null}}});
+assert.deepEqual(all.exclusions,{rewatchViewings:1,undatedViewings:0,undatedRatings:1,noRatingAtEntry:1,noPrediction:1,noPredictionBeforeWatch:1});
+assert.deepEqual([all.coverage.outcomes,all.coverage.rewatchUnknown,all.coverage.withTraits],[1,0,0]);
 assert.deepEqual(all.dataSince,{predictions:'2026-03-01T00:00:00.000Z',outcomes:day});
 
 // Traits only from the matching fingerprint: F1's old version has another hash, so it is unknown, not the current 'slow'.
+sqlite(file,"UPDATE personal_viewing SET rating_at_entry=3 WHERE film_id='film:tmdb:6' AND watched_date='2026-03-12';");
 const traits=await query({groupBy:['execution.pace','plotMechanic']});
 assert.deepEqual(traits.groups.map(group=>[group.key,group.n]),[[{'execution.pace':'fast',plotMechanic:'heist'},1]]);
 assert.deepEqual(traits.unknown.groupBy,{'execution.pace':1,plotMechanic:1});
@@ -92,6 +93,29 @@ for(const [filters,n] of [[[{field:'watchedDate',op:'gte',value:'2026-03-11'}],1
  assert.equal((await query({filters})).total.n,n,JSON.stringify(filters));
 assert.deepEqual((await query({filters:[{field:'execution.pace',op:'eq',value:'fast'}]})).unknown.filters,{'execution.pace':1});
 
+// One day, one outcome, whatever the number of its entries; an entry that disagrees leaves no rating; a first known entry marked as a rewatch is none.
+const reset=sql=>sqlite(file,'DELETE FROM personal_viewing;DELETE FROM prediction_lineage;'+sql);
+reset(current('tmdb_1',4,'2026-01-01T00:00:00.000Z')+viewing(1,day,4)+viewing(1,day,4).replace("'v1-"+day+"'","'v1b'").replace("'110'","'111'"));
+let edge=await query({});
+assert.deepEqual([edge.total.n,edge.exclusions.rewatchViewings],[1,1]);
+sqlite(file,"UPDATE personal_viewing SET rating_at_entry=2 WHERE viewing_key='v1b';");
+edge=await query({});
+assert.deepEqual([edge.total.n,edge.exclusions.noRatingAtEntry],[0,1]);
+reset(viewing(1,day,4,'true')+viewing(1,'2026-04-01',5));
+edge=await query({});
+assert.deepEqual([edge.total.n,edge.exclusions.rewatchViewings,edge.coverage.firstViewings],[0,2,0]);
+// Summer time: the Madrid day 2026-07-10 starts at 22:00 UTC of the 9th.
+for(const [at,n] of [['2026-07-09T21:59:00.000Z',1],['2026-07-09T22:00:00.000Z',0]]){
+ reset(current('tmdb_1',4,at)+viewing(1,'2026-07-10',4));
+ assert.equal((await query({})).total.n,n,at);
+}
+// Two storage keys of one Film (tmdb and Letterboxd): the latest version before the day across both.
+reset(current('tmdb_1',2,'2026-01-01T00:00:00.000Z')
+ +`INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES (${q(F(1))},'letterboxd','two-keys',1,0);`
+ +`INSERT INTO prediction_pointer (film_id,predicted_rating,r2_key,content_sha256,updated_at,display_json) VALUES ('two-keys',5,'tk','${'5'.repeat(64)}',${q(AT)},${q(version(5,0.9,'2026-02-01T00:00:00.000Z'))});`
+ +viewing(1,day,5));
+assert.deepEqual((await query({metrics:[{op:'max',field:'predictedRating'}]})).total,{n:1,metrics:{max_predictedRating:5}});
+
 // Parity with the accuracy math at 30+ outcomes.
 const rows=Array.from({length:40},(_,i)=>({actualRating:(i%10+1)/2,predictedRating:((i*3)%10+1)/2,probability4Plus:(i%11)/10}));
 const engine=vm.runInContext(`(()=>{const rows=${JSON.stringify(rows)};return JSON.stringify(accuracyMetrics(rows.map(r=>({probability4Plus:r.probability4Plus,actual4Plus:r.actualRating>=4,predicted4Plus:false,exactHit:r.actualRating===r.predictedRating,absoluteError:Math.abs(r.actualRating-r.predictedRating),signedError:r.actualRating-r.predictedRating}))));})()`,bundle.world);
@@ -105,7 +129,7 @@ close(many.mae,site.MAE);close(many.bias,site.bias);close(many.exactMatchRate,si
 assert.deepEqual(many.calibration.bins.map(bin=>bin.count),site.calibration.bins.map(bin=>bin.count));
 
 // Closed contract.
-for(const args of [{},{dataset:'films'},{filters:[{field:'sourceBasis',op:'eq',value:'mixed'}]},{filters:[{field:'genre',op:'gt',value:'a'}]},{filters:[{field:'actualRating',op:'gte',value:4},{field:'actualRating',op:'lte',value:3}]},{filters:[{field:'watchedDate',op:'gt',value:'2026-03-10'},{field:'watchedDate',op:'lt',value:'2026-03-10'}]},{filters:[{field:'genre',op:'eq',value:'a',sql:'1'}]},{groupBy:['genre','confidence','mood']},{metrics:[{op:'avg',field:'genre'}]},{metrics:[{op:'mae',field:'genre'}]},{sort:[{by:'mae'}]},{having:[{metric:'x',op:'gt',value:1}]},{limit:201},{sql:'SELECT 1'}])
+for(const args of [{},{dataset:'films'},{filters:[{field:'sourceBasis',op:'eq',value:'mixed'}]},{filters:[{field:'genre',op:'gt',value:'a'}]},{filters:[{field:'watchedDate',op:'eq',value:'2026-02-30'}]},{filters:[{field:'actualRating',op:'gte',value:4},{field:'actualRating',op:'lte',value:3}]},{filters:[{field:'watchedDate',op:'gt',value:'2026-03-10'},{field:'watchedDate',op:'lt',value:'2026-03-10'}]},{filters:[{field:'genre',op:'eq',value:'a',sql:'1'}]},{groupBy:['genre','confidence','mood']},{metrics:[{op:'avg',field:'genre'}]},{metrics:[{op:'mae',field:'genre'}]},{sort:[{by:'mae'}]},{having:[{metric:'x',op:'gt',value:1}]},{limit:201},{sql:'SELECT 1'}])
  assert.equal((await call('analytics_query',{...(Object.keys(args).length?{dataset:'prediction_outcomes'}:{}),...args})).isError,true,JSON.stringify(args));
 // The `film_id` prediction route keeps history in the relational tables: the dataset refuses there.
 const routed=L.loadBundle('seam',{seam:{route:async()=>({route:'film_id',token:'t1'}),planner:null,context:null,recovery:null}});
