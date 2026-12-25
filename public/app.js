@@ -1757,35 +1757,35 @@ const historyObserved=(value,source)=>source==='letterboxd_diary'&&typeof value=
 const historySource=value=>value==null?'источник неизвестен':escapeHTML(HISTORY_SOURCES[value]||value);
 const historyNumber=value=>`<strong class="history-number">${historyRating(value)}</strong>`;
 // Of the lineage only the taste model version is shown. The rationale is folded: a line per event, the reasons on demand.
-function historyPredictionEvent(event,flag){
+function historyPredictionEvent(event){
  const chance=Number.isFinite(event.probability4Plus)?`шанс 4.0+ ${Math.round(event.probability4Plus*100)}%`:'',confidence=confidenceText(event.confidence);
  const signals=(Array.isArray(event.matchSignals)?event.matchSignals:[]).filter(item=>typeof item==='string'&&item.trim());
  const risk=typeof event.mainRisk==='string'?event.mainRisk.trim():'';
  const moods=(Array.isArray(event.moodLabels)?event.moodLabels:[]).map(item=>MOOD_LABELS[item]||item);
  const facts=[chance,confidence?`уверенность ${escapeHTML(confidence)}`:'',event.tasteProfileVersion!=null?`модель v${escapeHTML(String(event.tasteProfileVersion))}`:''].filter(Boolean);
  const why=signals.map(item=>filmWhyItem('plus','Совпадает со вкусом',item.trim())).join('')+(risk?filmWhyItem('minus','Основной риск',risk):'')+(moods.length?`<p class="history-meta">Настроение: ${moods.map(escapeHTML).join(', ')}</p>`:'');
- return `<p class="history-headline">Прогноз <strong class="history-number">${Number.isFinite(event.predictedRating)?Number(event.predictedRating).toFixed(1):'—'}</strong>${facts.map(fact=>` <span class="history-fact">· ${fact}</span>`).join('')}${flag}</p>`
+ return `<p class="history-headline">Прогноз <strong class="history-number">${Number.isFinite(event.predictedRating)?Number(event.predictedRating).toFixed(1):'—'}</strong>${facts.map(fact=>` <span class="history-fact">· ${fact}</span>`).join('')}</p>`
   +(why?`<details class="history-why"><summary>Почему так</summary><div class="film-why">${why}</div></details>`:'');
 }
 const historyRatingMeta=event=>`<p class="history-meta">${historySource(event.source)}${event.observedAt?` · ${event.source==='letterboxd_diary'?'дата просмотра':'замечена'} ${historyObserved(event.observedAt,event.source)}`:''}</p>`;
 const historyWas=event=>event.kind==='changed'&&event.previous?` <span class="history-fact">было ${historyRating(event.previous.value)}</span>`:event.kind==='first_observed'?' <span class="history-fact">впервые замечена</span>':'';
-function historyRatingEvent(event,flag){
- if(event.kind==='rolled_back')return `<p class="history-headline">Наблюдение оценки отменено${event.restored?` <span class="history-fact">· восстановлена ${historyRating(event.restored.value)} (${historySource(event.restored.source)})</span>`:''}${flag}</p>`;
- return `<p class="history-headline">Оценка ${historyNumber(event.value)}${historyWas(event)}${flag}</p>${historyRatingMeta(event)}`;
+function historyRatingEvent(event){
+ if(event.kind==='rolled_back')return `<p class="history-headline">Наблюдение оценки отменено${event.restored?` <span class="history-fact">· восстановлена ${historyRating(event.restored.value)} (${historySource(event.restored.source)})</span>`:''}</p>`;
+ return `<p class="history-headline">Оценка ${historyNumber(event.value)}${historyWas(event)}</p>${historyRatingMeta(event)}`;
 }
 // A legacy log entry is what one check saw before and after, not proof of a change: an arrow only for two different values,
 // and a missing value is "not found at that check", never "removed" or "not watched".
-function historyLegacyEvent(event,flag){
+function historyLegacyEvent(event){
  const before=Number.isFinite(event.before)?event.before:null,after=Number.isFinite(event.after)?event.after:null;
  const head=before===null&&after===null?'При проверке оценка не зафиксирована'
   :before===null?`Зафиксирована оценка ${historyRating(after)} (ранее данных не было)`
   :after===null?`При проверке оценка не обнаружена (ранее ${historyRating(before)})`
   :before===after?`Повторно зафиксирована оценка ${historyRating(after)}`
   :`Оценка ${historyRating(before)} → ${historyRating(after)}`;
- return `<p class="history-headline">${head}${flag}</p><p class="history-meta">старый журнал наблюдений · ${historySource(event.source)}</p>`;
+ return `<p class="history-headline">${head}</p><p class="history-meta">старый журнал наблюдений · ${historySource(event.source)}</p>`;
 }
 // `rating` is the observation this very entry produced (historyRows): then the viewing and the rating are one line.
-function historyDiaryEvent(event,flag,rating){
+function historyDiaryEvent(event,rating){
  const count=Number.isInteger(event.viewings)?event.viewings:null,lower=event.viewingsCertain!==true;
  const title=count>1?`${count}${lower?'+':''} ${viewingWord(count)} за день`:event.rewatch===true?'Пересмотр':'Просмотр';
  const several=count>1&&Array.isArray(event.ratingsAtEntry);
@@ -1794,7 +1794,7 @@ function historyDiaryEvent(event,flag,rating){
  const changes=(Array.isArray(event.changes)?event.changes:[]).filter(change=>change.field==='ratingAtEntry'||change.field==='rewatch'||change.field==='viewings');
  const changeValue=(field,value)=>field==='ratingAtEntry'?historyRating(value):field==='rewatch'?(value===true?'да':value===false?'нет':'неизвестно'):escapeHTML(String(value));
  const changeText=changes.map(change=>`${change.field==='ratingAtEntry'?'оценка':change.field==='rewatch'?'пересмотр':'просмотры'}: ${changeValue(change.field,change.from)} → ${changeValue(change.field,change.to)}${change.observedAt?` (${historyInstant(change.observedAt)})`:''}`);
- return `<p class="history-headline">${title}${lower&&count===1?' <span class="history-warn">· возможно, больше</span>':''}${ratings}${flag}</p>`
+ return `<p class="history-headline">${title}${lower&&count===1?' <span class="history-warn">· возможно, больше</span>':''}${ratings}</p>`
   +`<p class="history-meta">Diary Letterboxd${rewatch?` · ${escapeHTML(rewatch)}`:''}</p>`
   +(changeText.length?`<p class="history-meta">Изменения записи: ${changeText.join('; ')}</p>`:'');
 }
@@ -1809,11 +1809,12 @@ function historyWhen(event){
 }
 function historyEventHTML({event,rating},marks){
  const mark=marks.get(event.identity)||(rating&&marks.get(rating.identity));
+ // The mark sits under the date, so it never breaks the event's own text.
  const flag=mark?` <span class="${mark.current?'history-current':'history-flag'}">${mark.text}</span>`:'';
- const body=event.type==='prediction'?historyPredictionEvent(event,flag):event.type==='rating'?historyRatingEvent(event,flag):event.type==='legacy_rating'?historyLegacyEvent(event,flag):event.type==='diary_viewing'?historyDiaryEvent(event,flag,rating):'';
+ const body=event.type==='prediction'?historyPredictionEvent(event):event.type==='rating'?historyRatingEvent(event):event.type==='legacy_rating'?historyLegacyEvent(event):event.type==='diary_viewing'?historyDiaryEvent(event,rating):'';
  if(!body)return '';
  const [name,sign]=HISTORY_TYPES[event.type];
- return `<li class="history-event history-${escapeHTML(event.type)}${mark?.current?' is-current':''}"><div class="history-when">${historyWhen(event)}</div><div class="history-rail"><span class="history-icon" role="img" aria-label="${name}" title="${name}">${sign}</span></div><div class="history-body">${body}</div></li>`;
+ return `<li class="history-event history-${escapeHTML(event.type)}${mark?.current?' is-current':''}"><div class="history-when">${historyWhen(event)}${flag}</div><div class="history-rail"><span class="history-icon" role="img" aria-label="${name}" title="${name}">${sign}</span></div><div class="history-body">${body}</div></li>`;
 }
 // A viewing and a rating observation are one line only when the stored data proves it: the observation names this Diary entry
 // (`diary:<entry key>`) and carries its one rating on its watched day. Anything else stays two lines.
@@ -1904,7 +1905,7 @@ function historyUndatedRatings(data,events,marks){
  const moved=text==='сейчас'&&newest.length>0&&newest.every(event=>event.ratingAtEntry===values[0]);
  if(moved)marks.set(newest.at(-1).identity,{text,current:true});
  const current=rating.status!=='partial',flag=text&&!moved?` <span class="${current?'history-current':'history-flag'}">${text}</span>`:'';
- return values.map(value=>`<li class="history-event history-rating${flag&&current?' is-current':''}"><div class="history-when">${historyWhen({at:null,atPrecision:'day'})}</div><div class="history-rail"><span class="history-icon" role="img" aria-label="Оценка" title="Оценка">★</span></div><div class="history-body"><p>Оценка <b class="history-number">${escapeHTML(historyRating(value))}</b>${flag}</p><p class="history-meta">поставлена до начала истории оценок</p></div></li>`);
+ return values.map(value=>`<li class="history-event history-rating${flag&&current?' is-current':''}"><div class="history-when">${historyWhen({at:null,atPrecision:'day'})}${flag}</div><div class="history-rail"><span class="history-icon" role="img" aria-label="Оценка" title="Оценка">★</span></div><div class="history-body"><p>Оценка <b class="history-number">${escapeHTML(historyRating(value))}</b></p><p class="history-meta">поставлена до начала истории оценок</p></div></li>`);
 }
 // Newest first; the older events are folded under the list.
 function filmHistoryBody(){
