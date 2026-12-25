@@ -53,6 +53,8 @@ assets['/admin-posters.js']={body:bundleAdmin([fs.readFileSync('src/admin/client
 assets['/admin/settings']={body:fs.readFileSync('public/admin-settings.html','utf8'),type:'text/html'};
 // Card CU (AIR-611): the settings page. The GET client, the explicit POST client of the owner control route, the pure view logic and the page script.
 assets['/admin-settings.js']={body:bundleAdmin([fs.readFileSync('src/admin/client.js','utf8'),fs.readFileSync('src/admin/settings-client.js','utf8'),fs.readFileSync('src/admin/settings-view.js','utf8'),fs.readFileSync('public/admin-settings.js','utf8')]),type:'text/javascript'};
+// AIR-1157 (ADR 0303): the background processes of the same page, its own script so the card below keeps its single read.
+assets['/admin-background.js']={body:bundleAdmin([fs.readFileSync('src/admin/client.js','utf8'),fs.readFileSync('src/admin/settings-client.js','utf8'),fs.readFileSync('src/admin/settings-view.js','utf8'),fs.readFileSync('src/admin/background-view.js','utf8'),fs.readFileSync('public/admin-background.js','utf8')]),type:'text/javascript'};
 assets['/admin/channels']={body:fs.readFileSync('public/admin-channels.html','utf8'),type:'text/html'};
 // AIR-562: the Channel page. The pure parse/validate/view module is the same source the Worker scopes; the playlist is parsed in the page and only normalized entries are sent.
 assets['/admin-channels.js']={body:bundleAdmin([scoped('src/domain/epg-channel-admin.js','EpgChannelAdmin'),fs.readFileSync('src/admin/channels-client.js','utf8'),fs.readFileSync('public/admin-channels.js','utf8')]),type:'text/javascript'};
@@ -124,6 +126,8 @@ writeAtomic('dist/server/index.js',[
  scoped('src/domain/discovery-observation-index.js','DiscoveryIndex'),
  scoped('src/published-epg.js','PublishedEpg'),
  scoped('src/film-person-authority.js','FilmPersonAuthority'),
+// AIR-1157 (ADR 0303): the owner's pause of background work, one two-row read before any background start.
+ scoped('src/background-pause.js','BackgroundPause'),
  // AIR-1035: film.personal_updated_at; the writers below use it.
  scopedImports('src/personal-updated.js','PersonalUpdated','const {database}=FilmPersonAuthority;'),
  // ADR 0285: the «Особо жду» preference; canonical-mutations (merge) and letterboxd-facts (manual mark) below use it.
@@ -289,7 +293,7 @@ writeAtomic('dist/server/index.js',[
   'const {FILM_CREDITS_OPERATION,PERSON_STATE_OPERATION,unitDigest}=CanonicalPersonAdapters;\n'+
   'const {CLASS,afterRetry,keyOfRow,buildPlanEntries,canonicalFreshness,classOfCode,classifyProducerError,dictionaryUnitDigest,failureWrite,ownerReviewGuard,planFingerprint,prereqStamp,resumeIndex,retryDecision,strikeStep}=CanonicalProducerRun;\n'+
   'const {DUE_LIMIT_MAX,SLICE_STATEMENT_CAP,commitPassComplete,commitResume,commitSlice,commitStop,commitStrike,dueResults,earlierLiveResults,epgRunForGeneration,liveCoverageObligations,liveMembershipCount,liveResult,liveRunResults,mintDictionaryRun,openEpgRun,settleResult,updateResult}=CanonicalProducerStore;'),
- scopedImports('src/canonical-producer-workflow.js','CanonicalProducerWorkflow','const {childKindBlocksIdentitySettle,emitEpgFilmCredits,planPersonUnitsForIdentity}=CanonicalProducerRequiredChildren;\n'+
+ scopedImports('src/canonical-producer-workflow.js','CanonicalProducerWorkflow','const {parkWhileHeld}=BackgroundPause;\n'+'const {childKindBlocksIdentitySettle,emitEpgFilmCredits,planPersonUnitsForIdentity}=CanonicalProducerRequiredChildren;\n'+
   'const {sourceNameAliases}=CanonicalPersonMutation;\n'+
   'const {database,failed,many,one,readAuthority}=FilmPersonAuthority;\n'+
   'const {readDocument,readMembers,readAuthority:readPublished}=PublishedEpg;\n'+
@@ -433,7 +437,7 @@ writeAtomic('dist/server/index.js',[
  scoped('src/letterboxd-sync-effects.js','LetterboxdSyncEffects'),
  scoped('src/letterboxd-sync-ratings.js','LetterboxdSyncRatings'),
  scoped('src/letterboxd-sync-admission.js','LetterboxdSyncAdmission'),
- scopedImports('src/letterboxd-sync.js','LetterboxdSync','const {applyFailure,cooldownMs}=OrchestrationPolicy;\n'+
+ scopedImports('src/letterboxd-sync.js','LetterboxdSync','const {parkWhileHeld}=BackgroundPause;\n'+'const {applyFailure,cooldownMs}=OrchestrationPolicy;\n'+
   'const {latestDueSlot,nextSlot,previousSlot,slotInstanceId,slotEventKey,parseSlotKey}=LetterboxdSlots;\n'+
   'const {readEventAuthority,eventRoute,withLegacyEventWrite,legacyBatchCondition,fenceStatement,FENCE_VIOLATION}=EventAuthority;\n'+
   'const {planEventInsert,publishEvent}=EventRecordStore;'),
@@ -700,7 +704,7 @@ writeAtomic('dist/server/index.js',[
  scopedImports('src/person-enrichment-status.js','PersonEnrichmentStatus','const {database}=FilmPersonAuthority;'),
  scopedImports('src/catalog-enrichment-availability.js','CatalogEnrichmentAvailability','const {database,one}=FilmPersonAuthority;\n'+
   'const {readAvailabilityByFilm}=AvailabilityReader;'),
- scopedImports('src/catalog-enrichment-drain.js','CatalogEnrichmentDrain','const {initPersonTick,tallyPersonUnit,tallyPersonAi,tallyNameCheck}=PersonEnrichmentCounters;\nconst {runNameCheck}=PersonNameCheck;\n'+
+ scopedImports('src/catalog-enrichment-drain.js','CatalogEnrichmentDrain','const {backgroundHeld}=BackgroundPause;\n'+'const {initPersonTick,tallyPersonUnit,tallyPersonAi,tallyNameCheck}=PersonEnrichmentCounters;\nconst {runNameCheck}=PersonNameCheck;\n'+
   'const {createGateReuse,database,many,one}=FilmPersonAuthority;\n'+
   'const {reportTick,admissionOpen}=CatalogEnrichmentEpisodeD1;\n'+
   'const {ANCHOR_WHERE,DISAGREES,FRONT_CAUSE,LOCKED_CORE,OCCUPANCY_PART_WHERE,RUNNABLE_PART_WHERE,UNIVERSAL_SQL,acquireLease,catchupMarkedPreference,catchupStep,consumeSignal,justifiedFilms,mootPending,mootPresent,readCatchup,readControl,readUniversal,releaseLease,renewLease,runnableSignals,seedAhead}=CatalogEnrichmentStore;\n'+
@@ -714,7 +718,7 @@ writeAtomic('dist/server/index.js',[
   'const {readAiCursor,writeAiCursor,AI_REST_MS,mootSignals:mootPersonSignals,rearmRechecks:rearmPersonRechecks,nextWake:nextPersonWake,hasRunnable:hasPersonRunnable,metrics:personMetrics,claimMetrics:claimPersonMetrics,deferThrownWork}=PersonEnrichmentStore;\n'+
   'const {nextLane,pickInLane}=PersonEnrichmentPlan;\n'+
   'const {priorityWork:priorityPersonWork}=PersonEnrichmentPriority;\n'),
-scopedImports('src/person-enrichment-executor.js','PersonEnrichmentRunner','const {createGateReuse,database,many,one}=FilmPersonAuthority;\n'+
+scopedImports('src/person-enrichment-executor.js','PersonEnrichmentRunner','const {backgroundHeld}=BackgroundPause;\n'+'const {createGateReuse,database,many,one}=FilmPersonAuthority;\n'+
   'const {countingEnv,rateOf,epgPublicationWindow,EPG_RECHECK_MS}=CatalogEnrichmentDrain;\n'+
   'const {readControl}=CatalogEnrichmentStore;\n'+
   'const {reportTick}=CatalogEnrichmentEpisodeD1;\n'+
@@ -723,7 +727,7 @@ scopedImports('src/person-enrichment-executor.js','PersonEnrichmentRunner','cons
   'const {nextLane}=PersonEnrichmentPlan;\n'+
   'const {priorityWork}=PersonEnrichmentPriority;\n'+
   'const {initPersonTick,tallyPersonUnit,tallyPersonAi,tallyNameCheck}=PersonEnrichmentCounters;\nconst {runNameCheck}=PersonNameCheck;\n'),
-scopedImports('src/catalog-enrichment-workflow.js','CatalogEnrichmentRunner','const {drain,hasRunnableWork,idleProof,BUDGET,DEFER_MINUTES,countingEnv}=CatalogEnrichmentDrain;\n'+
+scopedImports('src/catalog-enrichment-workflow.js','CatalogEnrichmentRunner','const {backgroundHeld}=BackgroundPause;\n'+'const {drain,hasRunnableWork,idleProof,BUDGET,DEFER_MINUTES,countingEnv}=CatalogEnrichmentDrain;\n'+
   'const {readControl,readUniversal}=CatalogEnrichmentStore;\n'+
   'const {closeHourlyEpisodeProgress,deliverEpisodes,sealEpisode,readAttemptGenChecked}=CatalogEnrichmentEpisodeD1;\n'),
  scoped('src/domain/letterboxd-rated-admission.js','LetterboxdRatedAdmission'),
@@ -807,6 +811,7 @@ scopedImports('src/domain/letterboxd-archive-import.js','LetterboxdArchiveImport
  fs.readFileSync('src/admin/identity-owner-action.js','utf8'),
  fs.readFileSync('src/admin/lid-recheck.js','utf8'),
  fs.readFileSync('src/admin/settings.js','utf8'),
+ fs.readFileSync('src/admin/background.js','utf8'),
  fs.readFileSync('src/admin/posters.js','utf8'),
  scoped('src/domain/prediction-recovery.js','PredictionRecovery'),
  fs.readFileSync('src/admin/prediction-recovery.js','utf8'),

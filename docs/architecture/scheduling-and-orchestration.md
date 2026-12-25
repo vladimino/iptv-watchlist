@@ -641,6 +641,21 @@ flowchart LR
     state -->|"read only"| readers["Status route and footer"]
 ```
 
+## Owner pause of background work ([ADR 0303](../adr/0303-owner-pause-of-background-work.md), Accepted; code, migration 0110 not applied)
+
+Every cron branch, Workflow step boundary and prediction batch start asks `backgroundHeld` first: one read of at most two rows of `background_pause` (the process and `all`).
+
+```mermaid
+flowchart LR
+    owner["Settings page"] -->|"owner POST"| table[("D1 background_pause")]
+    table --> cron["Cron branches"]
+    table --> steps["Workflow step boundaries: sleep while held"]
+    table --> starts["Prediction batch start: 409"]
+    monitor["Monitor tick and alerts"] --- never["never held"]
+```
+
+No table: nothing is held. A failed read holds new starts; a running instance that is not parked goes on under its own retry rules. Owner-started jobs (archive import, Person search index, admin actions) are not held.
+
 ## EPG diagnostic canary (retired)
 
 The canary flow (route, Workflow, diagnostic D1 and R2) is gone: [ADR 0159](../adr/0159-detach-epg-diagnostic-runtime.md) detached it and [ADR 0161](../adr/0160-delete-epg-diagnostic-canary-code.md) deleted the code. Its diagram was removed with it; the original design stays in ADR 0121/0124 as history.

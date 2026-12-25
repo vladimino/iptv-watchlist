@@ -17,12 +17,25 @@
       <div>
         <p class="eyebrow">ВЛАДЕЛЕЦ · УПРАВЛЕНИЕ</p>
         <h1>Настройки</h1>
-        <p class="admin-intro">Обогащение каталога: работает оно или на паузе, завершается ли прогон после паузы, какие источники сейчас отдыхают и какие строки ждут вас. Открытие страницы только читает. Галочка меняет одно: пауза или возобновление. Активировать производитель или расширить его область отсюда нельзя.</p>
+        <p class="admin-intro">Что работает само и что можно поставить на паузу. Действия в админке работают и во время паузы.</p>
       </div>
     </section>
     <div class="admin-workspace">
       <nav class="admin-views" aria-label="Разделы"><a href="/admin/films" data-return-carry>Фильмы</a><a href="/admin/people" data-return-carry>Люди</a><a href="/admin/health" data-return-carry>Здоровье данных</a><a href="/admin/letterboxd" data-return-carry>Архив Letterboxd</a><a href="/admin/limb" data-return-carry>Лимб</a><a href="/admin/identity" data-return-carry>Идентификация</a><a href="/admin/posters" data-return-carry>Постеры</a><a href="/admin/channels" data-return-carry>Каналы</a><a href="/admin/settings" aria-current="page" data-return-carry>Настройки</a></nav>
       <div class="admin-main">
+    <section class="background-section" aria-labelledby="background-title">
+      <h2 id="background-title">Фоновые процессы</h2>
+      <p id="background-notice" class="admin-state admin-state-stale" role="status" hidden></p>
+      <p id="background-outcome" class="admin-state admin-state-error" role="alert" hidden></p>
+      <ul id="background-list" class="background-list admin-card"></ul>
+      <button type="button" id="background-stop" class="background-stop" disabled>Остановить всё фоновое</button>
+      <dialog id="background-confirm" class="background-dialog" aria-labelledby="background-confirm-title">
+        <h3 id="background-confirm-title">Остановить всё фоновое?</h3>
+        <p>Перестанут обновляться программа, находки, Letterboxd, фильмы, люди, постеры, прогнозы и уведомления. Сайт продолжит открываться.</p>
+        <p>Мониторинг и сообщения в Telegram продолжат работать и могут сообщать о задержках.</p>
+        <div class="background-dialog-actions"><button type="button" id="background-cancel" class="admin-more">Отмена</button><button type="button" id="background-confirm-stop" class="background-stop">Остановить</button></div>
+      </dialog>
+    </section>
     <p id="settings-snapshot" class="admin-snapshot" aria-live="polite"><span class="info-icon" aria-hidden="true">i</span><span id="settings-snapshot-text">Состояние ещё не прочитано.</span></p>
     <p id="settings-loading" class="admin-state" role="status" aria-busy="true" hidden>Читаем состояние…</p>
     <p id="settings-error" class="admin-state admin-state-error" role="alert" hidden></p>
@@ -66,6 +79,7 @@
   <script src="/return-home.js"></script>
   <script src="/notifications.js"></script>
   <script src="/admin-settings.js"></script>
+  <script src="/admin-background.js"></script>
   <script src="/status-footer.js"></script>
 </body>
 </html>

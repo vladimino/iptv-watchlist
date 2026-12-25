@@ -471,6 +471,8 @@ function frozenDay(run){
   if(dayOf(now)!==runKey&&!(await sealClaimPending(env,control)).pending)return {kind:'stop',reason:'day_rolled'};
   const cooling=Date.parse(control.cooldownUntil||'');
   if(Number.isFinite(cooling)&&cooling>now)return {kind:'sleep',until:cooling,reason:'cooldown'};
+  // AIR-1157 (ADR 0303): a paused programme sleeps here, before the step lease: nothing is taken and no budget is charged.
+  if(typeof BackgroundPause!=='undefined'&&await BackgroundPause.backgroundHeld(env,'epg'))return {kind:'sleep',until:now+BackgroundPause.BACKGROUND_PARK_MS,reason:'background_paused'};
   const clock=ctx.clock||(()=>Date.now()),began=clock();
   // The action takes the step lease first: a step of another holder that is still live (a previous instance, an external step admitted
   // before the switch) is waited for, never raced.
@@ -770,7 +772,7 @@ function frozenDay(run){
   try{certificate=await certifyComplete(env,{now});}catch(error){certificate={ran:false,reason:error?.code||'error'};}
   let producer={ran:false,reason:'unavailable'};
   try{
-   if(typeof CanonicalProducerWorkflow!=='undefined'&&typeof CanonicalProducerWorkflow.reconcileProducerChain==='function'){
+   if(typeof CanonicalProducerWorkflow!=='undefined'&&typeof CanonicalProducerWorkflow.reconcileProducerChain==='function'&&!(typeof BackgroundPause!=='undefined'&&await BackgroundPause.backgroundHeld(env,'producer'))){
     producer=await CanonicalProducerWorkflow.reconcileProducerChain(env,{now});
    }
   }catch(error){producer={ran:false,reason:error?.code||'error'};}
