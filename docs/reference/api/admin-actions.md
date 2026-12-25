@@ -261,13 +261,15 @@ Not published, stay UI-only: the legacy snapshot name review and the `ownerDecis
 | Action | Preview arguments | Confirm arguments | Compare-and-swap at run |
 | --- | --- | --- | --- |
 | `channel_import` | `groups`, `entries` | the same, `sourceSha256`, `expectedRevision` | snapshot revision; the stored plan writes nothing |
-| `channel_override` | `channelId` | `channelId`, `policy` (`""` clears), `expectedRevision`, `note?` | snapshot revision |
-| `channel_category` | `channelId` | `channelId`, `categoryKey` (`""` clears), `expectedRevision`, `note?` | snapshot revision |
+| `channel_override` | `channelIds` (1 to 200) | `changes` (`[{channelId, value}]`, 1 to 200; `value`: `deny_all`, `discover`, `known_only`, `""` clears), `expectedRevision`, `note?` | snapshot revision; one batch and one new revision for the whole list |
+| `channel_category` | `channelIds` (1 to 200) | `changes` (`[{channelId, value}]`, 1 to 200; `value`: a category key of the preview, `""` clears), `expectedRevision`, `note?` | snapshot revision; one batch and one new revision for the whole list |
 | `catalog_enrichment_control` | none | `enrichmentControl` (`pause`, `resume`), `expectedRevision` | control `revision` |
 | `catalog_enrichment_retry` | `enrichmentFilmId` | `enrichmentFilmId`, `enrichmentRows` (the preview rows without `reason`), `enrichmentPart?`, `enrichmentSource?` | status and `updatedAt` of every selected row |
 | `person_enrichment_executor` | none | `personExecutor` (`on`, `off`) | the selection read at confirm (the browser route switches without it) |
 | `identity_work_owner_action` | `lane`, `lids` | `lane`, `lids`, `ownerDecision`, `why`, `checkVersion?` (omit when `null`), `ledgerRows?`, `slugs?` | check document version and ledger row tokens, one batch |
 | `letterboxd_lid_recheck` | `lid` | `lid` | the intent and attach fences of ADR 0217; the confirmation's `idempotencyKey` is the `requestId` |
+
+**Channel lists.** `channel_override` and `channel_category` take a list; one entry is the ordinary case (the earlier `channelId` with `policy` / `categoryKey` form is gone, the browser routes keep their one-channel body). Preview answers the revision, the categories and the current state of every listed channel. The list is all or nothing: an unknown channel (`unknown_channel`), a repeated id (`duplicate_channel`), a malformed entry (`invalid_change`), a bad value (`invalid_policy`, `invalid_category`, `unknown_category`) or a moved revision (`stale_revision`) refuses it whole and nothing is written. `note` applies to every entry. An entry whose stored value and note already equal the request is not rewritten; the confirm preview and the run name it in `unchangedChannelIds`. A run whose every entry is already so answers `changed: false` with the current revision, so a repeat after a lost reply is safe. The cap of 200 keeps the call small (about 12 KiB of the 64 KiB request, about 100 KiB of the 512 KiB answer with every channel's state); D1 does not bound it, because the batch is four statements whatever the list length (the changes travel as one JSON parameter).
 
 A repeat of a lid re-check run that has not settled makes progress and may ask Letterboxd and TMDB again, as a repeat of the route with the same `requestId` does. `channel_import` replaces the classification, so it takes the complete parsed playlist only; a cut list unlists the missing channels.
 
