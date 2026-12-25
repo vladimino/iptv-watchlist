@@ -27,7 +27,7 @@ mcpPublish('/mcp/site',{instructions:'anticipated_get lists the active «Осо�
 // ---- the bell ----
 const bellRefuse=(refusal,status=409,extra={})=>Response.json({error:refusal,refusal,...extra},{status});
 const bellUnavailable=(stage,error)=>{logAnticipatedFault(stage,error);return bellRefuse('anticipated_unavailable',503);};
-// Every changed Film costs about 27 D1 statements in one run (identity, title, Event batch, read back) and D1 allows 1000 queries an invocation, so the list is far shorter than the channel lists.
+// Every changed Film costs about 35 D1 statements in one run, batched ones included, (identity, title, Event batch, read back) and D1 allows 1000 queries an invocation, so the list is far shorter than the channel lists.
 const BELL_LIST_MAX=25;
 const bellFilmIds={type:'array',minItems:1,maxItems:BELL_LIST_MAX,items:{type:'string',minLength:1,maxLength:300}};
 const bellChangeList={type:'array',minItems:1,maxItems:BELL_LIST_MAX,items:{type:'object',properties:{bellFilmId:{type:'string'},value:{type:'string',enum:['on','off']}},required:['bellFilmId','value'],additionalProperties:false}};

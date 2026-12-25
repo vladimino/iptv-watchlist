@@ -4,7 +4,7 @@
 // A request that changes nothing publishes nothing. The manual watched mark, the Diary consumption and the merge rule do not come here and publish nothing.
 import {database} from './film-person-authority.js';
 import {eventWitnessStatements,planEventInsert,publishEvent} from './event-record-store.js';
-import {anticipationChangeStatement,clearAnticipation,listAnticipated,readAnticipation} from './film-anticipation.js';
+import {anticipationChangeStatement,clearAnticipation,clearInertAnticipation,listAnticipated,readAnticipation} from './film-anticipation.js';
 import {personalTouchStatements,touchFilm} from './personal-updated.js';
 
 // The stored facts the Event names besides the ids: the original title (the label rule) and the year.
@@ -66,6 +66,6 @@ export async function setAnticipationsVisible(env,changes,{now=Date.now}={}){
   catch(error){if(!holds(await active()))throw error;}
  }
  // As the single write: a consumed row of a Film switched "off" is inert and is removed.
- for(const {filmId,anticipated} of changes)if(!anticipated&&!before.has(filmId))await clearAnticipation(env,filmId);
+ for(const {filmId,anticipated} of changes)if(!anticipated&&!before.has(filmId))await clearInertAnticipation(env,filmId);
  return states(await active());
 }

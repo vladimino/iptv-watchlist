@@ -309,7 +309,7 @@ An entry already as asked is reported as unchanged, not refused; a list with not
 
 ### «Особо жду» bell (AIR-1124)
 
-`anticipated_bell` (`src/mcp-tools/owner-anticipated.js`) is an owner action outside `/api/admin/` (owner decision of 25 December 2026). It takes a **list** of 1 to 25 Films: one confirm, one run, **all or nothing**. It writes through `setAnticipationsVisible`, the list form in the module of the [`POST /api/anticipated`](anticipated.md#write) writer: every changed subscription and its Event land in one D1 batch with the same Events authority fence and witness. The cap is 25, not 200, because one Film costs about 27 D1 statements in a run and D1 allows 1000 queries an invocation.
+`anticipated_bell` (`src/mcp-tools/owner-anticipated.js`) is an owner action outside `/api/admin/` (owner decision of 25 December 2026). It takes a **list** of 1 to 25 Films: one confirm, one run, **all or nothing**. It writes through `setAnticipationsVisible`, the list form in the module of the [`POST /api/anticipated`](anticipated.md#write) writer: every changed subscription and its Event land in one D1 batch with the same Events authority fence and witness. The cap is 25, not 200, because one Film costs about 35 D1 statements in a run (batched ones included) and D1 allows 1000 queries an invocation.
 
 | Stage | Arguments besides `action` | Answer |
 | --- | --- | --- |

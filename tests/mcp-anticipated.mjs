@@ -111,8 +111,7 @@ try{await refused(()=>run(late),'confirmation_expired');}finally{globalThis.Date
  const N=25,many=migrated(),ids=Array.from({length:N},(_,index)=>'tmdb_'+(1000+index));
  exec(many,Array.from({length:N},(_,index)=>`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:m${index}',1,NULL,'${'Ж'.repeat(300)} ${index}','${T}');`
   +`INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:m${index}','tmdb','${1000+index}',1,0);`).join('')+OPEN+marker('A')+marker('B'));
- const meter={queries:0};
- const big={...env,DB:d1Standin(many,{onQuery:()=>{meter.queries++;}}),BUCKET:new MemoryBucket()};
+ const big={...env,DB:d1Standin(many),BUCKET:new MemoryBucket()};
  const state=()=>[sql(many,'SELECT film_id FROM film_anticipation').length,sql(many,'SELECT type FROM event_record').length];
  const list=value=>ids.map(bellFilmId=>({bellFilmId,value}));
  const fits=result=>{const data=ok(result),bytes=Buffer.byteLength(result.text);assert.ok(bytes<512*1024,'answer of '+bytes+' bytes');return data;};
@@ -138,10 +137,11 @@ try{await refused(()=>run(late),'confirmation_expired');}finally{globalThis.Date
  assert.equal((await go(issued.confirmation)).data.refusal,'anticipated_unavailable');
  assert.deepEqual(state(),held);
  exec(many,'DROP TRIGGER bell_fault');
- meter.queries=0;
+ big.DB.calls.queries=0;big.DB.calls.statements=0;
  const done=fits(await go(issued.confirmation));
- assert.ok(meter.queries<800,meter.queries+' D1 statements in one run, over the margin under the limit of 1000');
- console.log('statements of a 25 Film run:',meter.queries);
+ const statements=big.DB.calls.queries+big.DB.calls.statements;
+ assert.ok(statements<900,statements+' D1 statements in one run, over the margin under the limit of 1000');
+ console.log('statements of a 25 Film run: standalone',big.DB.calls.queries,'in batches',big.DB.calls.statements);
  assert.deepEqual([done.outcome,done.changedFilmIds.length,state()],['applied',N-1,[N,held[1]+N-1]]);
  // The whole list again: nothing changes, nothing is published.
  const again=state();
