@@ -165,6 +165,9 @@ const settingsBody={contract:'notification-settings/1',settings:[{kind:'anticipa
  fail=false;
  await history.press({'data-notify-retry':''});
  assert.match(list.innerHTML,/film%3A1/);
+ // AIR-1135: the server lists `person` once the stage 2 table exists; this UI draws its two types only.
+ const stage2=await mounted('https://iptv.test/notifications',url=>url.startsWith('/api/notification-settings')?{body:{...settingsBody,settings:[...settingsBody.settings,{kind:'person',enabled:true}]}}:{body:page([item(1)])},{history:true});
+ assert.deepEqual([...stage2.byId.get('notify-settings').innerHTML.matchAll(/data-notify-kind="(\w+)"/g)].map(found=>found[1]),['anticipated','find']);
  assert.equal(history.byId.get('notify-read-all').getAttribute('aria-disabled'),'false');
  const gone=await mounted('https://iptv.test/notifications',()=>({status:404,body:null}),{history:true});
  assert.ok(!gone.byId.get('notify-feed').innerHTML.includes('Загружаем'),'a flag turned off under an open page does not load for ever');

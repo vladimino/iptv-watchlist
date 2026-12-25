@@ -1,10 +1,15 @@
 // AIR-1070 / ADR 0291 (Accepted), stage 1: the one level-triggered reconciling step of the Notification Center. It keeps one `film_show_episode` row per canonical Film and appends the reasons
-// `anticipated` and `find` to one notification per (Film, episode). No persons, no rare guest, no API, no UI.
+// `anticipated`, `find` and (stage 2, AIR-1135) `person` to one notification per (Film, episode). No rare guest, no API, no UI.
+// `person` exists only while the table `person_subscription` (migration 0105) does; `reconcilePersonNotifications` is the same step for one Person, run after a subscribe.
 //
 // Inert unless the Worker variable NOTIFICATIONS is exactly `on`: with any other value nothing is read and nothing is written. Input is `readGuideWindow`; an `unavailable` answer writes nothing.
-// Everything it reads is an owning domain (published EPG, film_redirect, film_external_id, anticipation, Personal, Watchlist, Predictions); it writes only its own tables of migration 0099.
+// Everything it reads is an owning domain (published EPG, film_redirect, film_external_id, anticipation, Person subscriptions and credits, Personal, Watchlist, Predictions); it writes only its own tables of migration 0099.
 // No foreign key to `film`: merges are resolved through `film_redirect` here (episode rows of one survivor are combined, notifications are looked up across the retired ids).
-import {database,many,one} from './film-person-authority.js';
+import {database,many,one,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL} from './film-person-authority.js';
+import {personSubscriptionsPresent,readSubscribedPersons} from './person-subscriptions.js';
+import {readPersonGate} from './canonical-person-reader.js';
+import {canonicalCreditName} from './domain/canonical-person-read-model.js';
+import {declaredLanguage} from './localization-resolution.js';
 import {readGuideWindow} from './availability-reader.js';
 import {anticipationPresent,listAnticipated} from './film-anticipation.js';
 import {readFactAuthorities,watchedFilmSql} from './person-film-facts.js';
@@ -21,7 +26,8 @@ const GENERATION_REACH_MS=9*24*3600000;
 export const NOTIFICATION_REDIRECT_HOPS=8;   // the identity contract's redirect depth bound (a test pins the two)
 const BULK_ROWS=2000;       // Films per bound JSON parameter: an engineering batch size, never a limit
 const BATCH_STATEMENTS=90;    // statements per D1 batch of the Films that get a reason
-const SUBJECT='';             // `anticipated` and `find` have no subject
+const NOTE_GUARDS=10;     // reasons per notification insert: at most 6 binds each
+const SUBJECT='';             // `anticipated` and `find` have no subject; `person` has the Person id
 
 const STATE_SQL='SELECT baseline_at,last_success_at FROM notification_pass WHERE id=1';
 const SETTINGS_SQL='SELECT kind,enabled,enabled_at FROM notification_setting';
@@ -37,9 +43,13 @@ const HISTORY_SQL="WITH p(root,id,before) AS (SELECT json_extract(value,'$[0]'),
 const COVERAGE_SQL="SELECT COALESCE(g.published_at,g.created_at) AS at,(SELECT MAX(start_ms) FROM published_epg_show INDEXED BY published_epg_show_by_generation WHERE programme_run_id=g.programme_run_id) AS maxStart "
  +"FROM published_epg_generation g WHERE g.phase='published' AND g.discovery_replayed_at IS NOT NULL AND COALESCE(g.published_at,g.created_at)>=?";
 const FIND_DONE_SQL="SELECT DISTINCT n.film_id AS film_id FROM notification n JOIN notification_reason r ON r.notification_id=n.id AND r.kind='find' WHERE n.film_id IN (SELECT value FROM json_each(?))";
-const NOTES_SQL='SELECT n.id,n.film_id,n.episode_at,(SELECT json_group_array(r.kind) FROM notification_reason r WHERE r.notification_id=n.id) AS kinds FROM notification n WHERE n.film_id IN (SELECT value FROM json_each(?))';
+const NOTES_SQL='SELECT n.id,n.film_id,n.episode_at,(SELECT json_group_array(json_array(r.kind,r.subject_id)) FROM notification_reason r WHERE r.notification_id=n.id) AS reasons FROM notification n WHERE n.film_id IN (SELECT value FROM json_each(?))';
 const VIEWED_SQL='SELECT j.value AS film_id FROM json_each(?) j WHERE '+watchedFilmSql('j.value')+' OR EXISTS (SELECT 1 FROM personal_viewing v WHERE v.film_id=j.value)';
 const LISTED_SQL='SELECT film_id FROM watchlist_film WHERE film_id IN (SELECT value FROM json_each(?))';
+// The subscribed Persons' credits, by the index film_person_credit_record_by_person: it reads their credit rows only, never the programme's Films.
+const CREDITS_SQL="SELECT DISTINCT c.person_id AS person_id,c.film_id AS film_id,c.role AS role FROM json_each(?) j CROSS JOIN film_person_credit_record c ON c.person_id=j.value AND c.role IN ('actor','director')";
+const NAMES_SQL='SELECT j.value AS person_id,NULL AS name,'+PERSON_NAME_FACTS_SQL('j.value')+' AS name_facts,'+PERSON_ORIGINAL_SQL('j.value')+' AS original FROM json_each(?) j';
+const SURVIVOR_SQL='WITH RECURSIVE f(root,id,depth) AS (SELECT value,value,0 FROM json_each(?) UNION ALL SELECT f.root,r.to_film_id,f.depth+1 FROM f CROSS JOIN film_redirect r ON r.from_id=f.id WHERE f.depth<'+NOTIFICATION_REDIRECT_HOPS+') SELECT root,id FROM f ORDER BY depth';
 const PREDICTION_AUTHORITY_SQL='SELECT mode FROM prediction_domain_authority WHERE id=1';
 // The legacy Predictions authority: pointers are keyed by storage ids, the Film's own trusted claims. With two pointers the latest wins.
 const LEGACY_PREDICTION_SQL="SELECT e.film_id AS film_id,p.predicted_rating AS rating,json_extract(p.display_json,'$.confidence') AS confidence,p.updated_at AS updatedAt "
@@ -99,11 +109,40 @@ async function predictionsOf(env,filmIds,{readRoute=DORMANT_ROUTE,repository=nul
 }
 const isFind=answer=>answer?.state==='present'&&(answer.predictedRating>=NOTIFICATION_FIND_RATING||(answer.predictedRating>=NOTIFICATION_FIND_HIGH_RATING&&answer.confidence==='high'));
 
-// The reasons true now for the Films whose episode may carry them. An authority that cannot be read skips its kind for this pass.
-async function reasonsOf(env,{films,enabledAfter,predictions}){
+// The credits of the given Persons (surviving id -> {family}). Throws when the Person authority cannot be read: the credit table is authoritative only in `canonical` mode.
+async function creditsOf(env,persons){
+ if((await readPersonGate(env)).authority.mode!=='canonical')throw new Error('person_authority_unavailable');
+ const personOf=new Map([...persons].flatMap(([personId,person])=>person.family.map(id=>[id,personId])));
+ return (await manyFor(database(env),CREDITS_SQL,[...personOf.keys()])).map(row=>({personId:personOf.get(row.person_id),filmId:row.film_id,role:row.role}));
+}
+
+// ADR 0291 sections 3 and 4: `person` needs neither a non-silent episode nor a time after enabling: it is true while the Film has a known show, is unwatched and credits a subscribed Person.
+async function personReasons(env,{films,persons,add}){
+ const db=database(env);
+ const rootOf=new Map([...films].flatMap(([filmId,film])=>film.family.map(id=>[id,filmId])));
+ const found=new Map();
+ for(const {personId,filmId,role} of await creditsOf(env,persons)){
+  const root=rootOf.get(filmId);
+  if(root===undefined)continue;
+  const of=found.get(root)??found.set(root,new Map()).get(root);
+  (of.get(personId)??of.set(personId,new Set()).get(personId)).add(role);
+ }
+ if(!found.size)return;
+ const authorities=await readFactAuthorities(env);
+ if(!authorities.personal.ok)throw new Error('facts_unavailable');
+ const viewed=new Set((await manyFor(db,VIEWED_SQL,[...found.keys()].flatMap(id=>films.get(id).family))).map(row=>row.film_id));
+ const open=[...found].filter(([filmId])=>!films.get(filmId).family.some(id=>viewed.has(id)));
+ const names=new Map((await manyFor(db,NAMES_SQL,[...new Set(open.flatMap(([,of])=>[...of.keys()]))])).map(row=>[row.person_id,canonicalCreditName(row,declaredLanguage).name??null]));
+ for(const [filmId,of] of open)for(const [personId,roles] of of){
+  add(filmId,'person',{personId,name:names.get(personId)??null,roles:[...roles].sort()},personId,persons.get(personId).family);
+ }
+}
+
+// The reasons true now. `persons` is the subscribed Persons of this run, or null while `person` does not apply. An authority that cannot be read skips its kind for this pass.
+async function reasonsOf(env,{films,enabledAfter,predictions,persons}){
  const db=database(env),reasons=new Map(),skipped=[];
- const add=(filmId,kind,details)=>{if(!reasons.has(filmId))reasons.set(filmId,[]);reasons.get(filmId).push({kind,details:{...details,firstShow:films.get(filmId).firstShow}});};
- const eligible=kind=>{const after=enabledAfter.get(kind);return after===null?[]:[...films].filter(([,film])=>!film.silent&&film.episodeAt>after);};
+ const add=(filmId,kind,details,subject=SUBJECT,subjects=[SUBJECT])=>{if(!reasons.has(filmId))reasons.set(filmId,[]);reasons.get(filmId).push({kind,subject,subjects,details:{...details,firstShow:films.get(filmId).firstShow}});};
+ const eligible=kind=>{const after=enabledAfter.get(kind)??null;return after===null?[]:[...films].filter(([,film])=>!film.silent&&film.episodeAt>after);};
 
  const anticipated=eligible('anticipated');
  if(anticipated.length){
@@ -139,35 +178,42 @@ async function reasonsOf(env,{films,enabledAfter,predictions}){
    }
   }catch{skipped.push('find');}
  }
+ if(persons?.size){
+  try{await personReasons(env,{films,persons,add});}
+  catch{skipped.push('person');}
+ }
  return {reasons,skipped};
 }
 
 // ---- writes ----
 // Every notification statement is conditioned on the episode still being the one the pass decided on (compare-and-set) and on the reason not existing anywhere in the Film family,
-// so a repeat or an overlapping pass adds nothing. `find` is once per Film ever; `anticipated` once per episode (with the values a merge kept).
-const CAS_SQL='EXISTS (SELECT 1 FROM film_show_episode WHERE film_id=? AND episode_at=? AND silent=0)';
-const absent=(film,kind)=>({
- sql:'NOT EXISTS (SELECT 1 FROM notification x JOIN notification_reason r ON r.notification_id=x.id WHERE x.film_id IN (SELECT value FROM json_each(?)) AND r.kind=? AND r.subject_id=?'
-  +(kind==='find'?'':' AND x.episode_at IN (SELECT value FROM json_each(?))')+')',
- params:[list(film.family),kind,SUBJECT,...(kind==='find'?[]:[list([film.episodeAt,...film.merged])])],
+// so a repeat or an overlapping pass adds nothing. `find` is once per Film ever; `anticipated` once per episode (with the values a merge kept); `person` once per episode and Person (any of its merged ids).
+// `person` applies to a silent episode too, so its compare-and-set does not require a non-silent one.
+const casOf=(filmId,film,kind)=>({sql:'EXISTS (SELECT 1 FROM film_show_episode WHERE film_id=? AND episode_at=?'+(kind==='person'?'':' AND silent=0')+')',params:[filmId,film.episodeAt]});
+const absent=(film,reason)=>({
+ sql:'NOT EXISTS (SELECT 1 FROM notification x JOIN notification_reason r ON r.notification_id=x.id WHERE x.film_id IN (SELECT value FROM json_each(?)) AND r.kind=? AND r.subject_id IN (SELECT value FROM json_each(?))'
+  +(reason.kind==='find'?'':' AND x.episode_at IN (SELECT value FROM json_each(?))')+')',
+ params:[list(film.family),reason.kind,list(reason.subjects),...(reason.kind==='find'?[]:[list([film.episodeAt,...film.merged])])],
 });
 function reasonStatements(filmId,film,reasons,notes,now){
- const cas=[filmId,film.episodeAt],ats=[film.episodeAt,...film.merged];
- const own=notes.filter(note=>film.family.includes(note.film_id)&&ats.includes(note.episode_at));
- const fresh=reasons.filter(reason=>!(reason.kind==='find'?notes.filter(note=>film.family.includes(note.film_id)):own).some(note=>note.kinds.includes(reason.kind)));
+ const ats=[film.episodeAt,...film.merged];
+ const family=notes.filter(note=>film.family.includes(note.film_id));
+ const own=family.filter(note=>ats.includes(note.episode_at));
+ const fresh=reasons.filter(reason=>!(reason.kind==='find'?family:own).some(note=>note.reasons.some(([kind,subject])=>kind===reason.kind&&reason.subjects.includes(subject))));
  if(!fresh.length)return [];
  const target=own.sort((a,b)=>(b.film_id===filmId&&b.episode_at===film.episodeAt)-(a.film_id===filmId&&a.episode_at===film.episodeAt)||a.id-b.id)[0];
  const statements=[];
  if(!target){
-  const guards=fresh.map(reason=>absent(film,reason.kind));
-  statements.push(['INSERT OR IGNORE INTO notification (film_id,episode_at,created_at) SELECT ?,?,? WHERE '+CAS_SQL+' AND ('+guards.map(guard=>guard.sql).join(' OR ')+')',
-   [filmId,film.episodeAt,now,...cas,...guards.flatMap(guard=>guard.params)]]);
+  const guards=fresh.map(reason=>{const cas=casOf(filmId,film,reason.kind),none=absent(film,reason);return {sql:'('+cas.sql+' AND '+none.sql+')',params:[...cas.params,...none.params]};});
+  // One statement per few reasons, so many subscribed Persons of one Film stay under the D1 bound-parameter limit; the unique key makes the second one a no-op.
+  for(const part of chunks(guards,NOTE_GUARDS))statements.push(['INSERT OR IGNORE INTO notification (film_id,episode_at,created_at) SELECT ?,?,? WHERE '+part.map(guard=>guard.sql).join(' OR '),
+   [filmId,film.episodeAt,now,...part.flatMap(guard=>guard.params)]]);
  }
  for(const reason of fresh){
-  const guard=absent(film,reason.kind);
+  const cas=casOf(filmId,film,reason.kind),none=absent(film,reason);
   statements.push(['INSERT OR IGNORE INTO notification_reason (notification_id,kind,subject_id,added_at,details_json) SELECT n.id,?,?,?,? FROM notification n WHERE '
-   +(target?'n.id=?':'n.film_id=? AND n.episode_at=?')+' AND '+CAS_SQL+' AND '+guard.sql,
-   [reason.kind,SUBJECT,now,JSON.stringify(reason.details),...(target?[target.id]:[filmId,film.episodeAt]),...cas,...guard.params]]);
+   +(target?'n.id=?':'n.film_id=? AND n.episode_at=?')+' AND '+cas.sql+' AND '+none.sql,
+   [reason.kind,reason.subject,now,JSON.stringify(reason.details),...(target?[target.id]:[filmId,film.episodeAt]),...cas.params,...none.params]]);
  }
  return statements;
 }
@@ -207,9 +253,35 @@ async function write(db,films,reasons,notes,now){
  return {episodes:inserts.length+updates.length+groups.length,batches};
 }
 
-async function pass(env,{nowMs,predictions,read}){
+// The subscribed Persons the `person` reason is evaluated for, or null: the table is absent, the type is disabled or nobody is subscribed. An unreadable table skips only this kind.
+async function subscribedPersons(db,env,settings,only){
+ if(!(await personSubscriptionsPresent(env)))return null;
+ const setting=settings.get('person');
+ if(setting&&!setting.enabled)return null;
+ const persons=await readSubscribedPersons(db);
+ if(only===null)return persons.size?persons:null;
+ const own=[...persons].filter(([personId,person])=>personId===only||person.family.includes(only));
+ return own.length?new Map(own):null;
+}
+
+// `only` is null for the hourly pass. A Person id restricts the step to that Person's Films and reason, and then it never writes `notification_pass`.
+async function pass(env,{nowMs,predictions,read,only=null}){
  const db=database(env),now=iso(nowMs);
  const state=await one(db,STATE_SQL);
+ let candidates=null,persons=null,settings=null,personSkipped=false;
+ const loadPersons=async()=>{
+  settings=new Map((await many(db,SETTINGS_SQL)).map(row=>[row.kind,row]));
+  try{persons=await subscribedPersons(db,env,settings,only);}catch{personSkipped=true;}
+ };
+ if(only!==null){
+  // Before the baseline and after a pause the next full passes do the work.
+  if(!state||nowMs-Date.parse(state.last_success_at)>NOTIFICATION_PAUSE_MS)return {outcome:'deferred'};
+  await loadPersons();
+  if(!persons)return {outcome:personSkipped?'person_unreadable':'nothing'};
+  const credited=[...new Set((await creditsOf(env,persons)).map(row=>row.filmId))];
+  if(!credited.length)return {outcome:'nothing'};
+  candidates=new Set((await manyFor(db,SURVIVOR_SQL,credited)).map(row=>row.id));
+ }
  const window=await read(env,{nowMs});
  if(window.status!=='ok'&&window.status!=='partial')return {outcome:'window_unavailable',reason:window.reason??null};
  const mode=!state?'baseline':nowMs-Date.parse(state.last_success_at)>NOTIFICATION_PAUSE_MS?'rebaseline':'normal';
@@ -217,6 +289,7 @@ async function pass(env,{nowMs,predictions,read}){
 
  const shows=new Map();
  for(const show of window.shows){
+  if(candidates&&!candidates.has(show.filmId))continue;
   const held=shows.get(show.filmId);
   if(!held)shows.set(show.filmId,{earliest:show.startMs,latest:show.startMs,firstShow:{startMs:show.startMs,channelId:show.channelId,channel:show.channel}});
   else held.latest=Math.max(held.latest,show.startMs);
@@ -270,28 +343,37 @@ async function pass(env,{nowMs,predictions,read}){
 
  let reasons=new Map(),skipped=[],notes=[];
  if(mode==='normal'){
-  const settings=new Map((await many(db,SETTINGS_SQL)).map(row=>[row.kind,row]));
-  const enabledAfter=new Map(['anticipated','find'].map(kind=>{
+  if(only===null)await loadPersons();
+  const enabledAfter=new Map((only===null?['anticipated','find']:[]).map(kind=>{
    const setting=settings.get(kind);
    if(setting&&!setting.enabled)return [kind,null];
    return [kind,setting?.enabled_at>state.baseline_at?setting.enabled_at:state.baseline_at];
   }));
-  ({reasons,skipped}=await reasonsOf(env,{films,enabledAfter,predictions}));
-  if(reasons.size)notes=(await manyFor(db,NOTES_SQL,[...reasons.keys()].flatMap(id=>films.get(id).family))).map(row=>({...row,kinds:JSON.parse(row.kinds)}));
+  ({reasons,skipped}=await reasonsOf(env,{films,enabledAfter,predictions,persons}));
+  if(personSkipped)skipped.push('person');
+  if(reasons.size)notes=(await manyFor(db,NOTES_SQL,[...reasons.keys()].flatMap(id=>films.get(id).family))).map(row=>({...row,reasons:JSON.parse(row.reasons)}));
  }
  const written=await write(db,films,reasons,notes,now);
  // Written last: a partial pass is completed by the next one, and only a complete baseline is recorded as one.
- await db.prepare('INSERT INTO notification_pass (id,baseline_at,last_success_at) VALUES (1,?,?) ON CONFLICT(id) DO UPDATE SET last_success_at=MAX(last_success_at,excluded.last_success_at)').bind(now,now).run();
+ if(only===null)await db.prepare('INSERT INTO notification_pass (id,baseline_at,last_success_at) VALUES (1,?,?) ON CONFLICT(id) DO UPDATE SET last_success_at=MAX(last_success_at,excluded.last_success_at)').bind(now,now).run();
  return {outcome:'ok',mode,window:window.status,films:films.size,...written,filmsWithReasons:reasons.size,skipped};
 }
 
 // The hourly entry. `predictions` is {readRoute,repository} of the Predictions seam; `read` is the window reader. One typed log line per pass while the flag is on; no film id or title in it.
-export async function reconcileNotifications(env,{now=Date.now(),predictions={},read=readGuideWindow,log=line=>console.log(line)}={}){
- if(env?.NOTIFICATIONS!=='on')return {outcome:'disabled'};
+async function typed(event,log,run){
  const started=Date.now();
  let result;
- try{result=await pass(env,{nowMs:now,predictions,read});}
+ try{result=await run();}
  catch(error){result={outcome:'failed',reason:String(error?.message||error).slice(0,160)};}
- log(JSON.stringify({event:'notification_pass',...result,ms:Date.now()-started}));
+ log(JSON.stringify({event,...result,ms:Date.now()-started}));
  return result;
+}
+export async function reconcileNotifications(env,{now=Date.now(),predictions={},read=readGuideWindow,log=line=>console.log(line)}={}){
+ if(env?.NOTIFICATIONS!=='on')return {outcome:'disabled'};
+ return typed('notification_pass',log,()=>pass(env,{nowMs:now,predictions,read}));
+}
+// ADR 0291 section 4: the same step for one surviving Person, run best effort after a subscribe; the hourly pass is its retry. It never writes `notification_pass`.
+export async function reconcilePersonNotifications(env,personId,{now=Date.now(),read=readGuideWindow,log=line=>console.log(line)}={}){
+ if(env?.NOTIFICATIONS!=='on')return {outcome:'disabled'};
+ return typed('notification_person_step',log,()=>pass(env,{nowMs:now,predictions:{},read,only:personId}));
 }

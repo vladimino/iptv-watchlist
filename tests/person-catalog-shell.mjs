@@ -117,6 +117,16 @@ const modules=calls=>{
  context.applyPersonScreen(null);assert.equal(current,null);
  context.applyPersonScreen({kind:'people',segment:null,personId:null},'pop');assert.equal(current,'page');
 }
+// The phone drawer opened on «Люди» is closed on a Person page, which has no «Фильтры» button.
+{
+ const {context,nodes}=hook(modules);
+ let expanded='true';
+ nodes['#filter-toggle']={setAttribute:(_,value)=>{expanded=value;}};
+ nodes['#filters']={dataset:{open:'true'}};
+ context.openPersonRoute('/people');assert.equal(nodes['#filters'].dataset.open,'true');
+ context.openPersonRoute('/person/x');
+ assert.deepEqual([expanded,nodes['#filters'].dataset.open],['false','false']);
+}
 // A plain click opens the screen in the page; a modified one stays native; on /people itself nothing is pushed.
 // /films is the catalog by path, and the only place of it (AIR-1035).
 {

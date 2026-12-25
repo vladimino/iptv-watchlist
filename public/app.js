@@ -303,6 +303,8 @@ function applyPersonScreen(route,navigation){
  if(previous)personScreenModule(previous)?.hide?.();
  else movieScrollY=window.scrollY||0;
  personScreen=route||null;
+ // The phone drawer opened on «Люди» must not stay over a Person page, which has no button to close it.
+ if(personScreen?.kind==='person'){const toggle=$('#filter-toggle'),filters=$('#filters');toggle?.setAttribute?.('aria-expanded','false');if(filters?.dataset)filters.dataset.open='false';}
  if(typeof runDeferredLoadsOnLeaving==='function')runDeferredLoadsOnLeaving();
  for(const [kind,name] of [['people','people-screen'],['person','person-screen']]){
   document.documentElement?.classList?.toggle(name,personScreen?.kind===kind);
@@ -317,6 +319,7 @@ function applyPersonScreen(route,navigation){
  personScreenModule(personScreen)?.show?.($(personScreen.kind==='people'?'#people-screen':'#person-screen'),{
   navigation,url:new URL(window.location.href),segment:personScreen.segment,personId:personScreen.personId,
   replace(href){window.history.replaceState(window.history.state,'',ReturnHome.keep(href,new URL(window.location.href).search));refreshReturnLinks();},
+  filters:$('[data-people-filters]'),summary:$('[data-people-filter-summary]'),
   open:openPersonRoute,openFilm
  });
 }

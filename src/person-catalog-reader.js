@@ -18,7 +18,10 @@ export const PERSON_CATALOG_CONTRACT='person-catalog/1';
 export const PERSON_CATALOG_ROLES=Object.freeze(['actor','director','both']);
 const SHARED_SORTS=Object.freeze({name:'alphabetical',relevance:'relevance'});
 const COUNT_SORTS=Object.freeze(['films','watched']);
-const FLAGS=Object.freeze(['watched','watchlist','programme']);
+const FLAGS=Object.freeze(['watched','watchlist','programme','archive','soon']);
+// The programme window filters: each is its own presence filter. `programme` (the old address) is the union of the two states of `filmAvailability`; `archive` and `soon` are one each, as in the «Фильмы» catalog.
+const WINDOW_FLAGS=Object.freeze(['programme','archive','soon']);
+const asksProgramme=filters=>WINDOW_FLAGS.some(key=>filters[key]);
 
 const refuse=(http,code,reason=null)=>new PersonSearchError(http,code,reason);
 const invalid=reason=>refuse(400,'invalid_request',reason);
@@ -47,7 +50,8 @@ export function parsePersonCatalogRequest(input={}){
  if(relevance&&dir==='desc')throw invalid('direction_not_supported');
  // `defaulted`: the request names no order at all, so the watched count is our choice and may be replaced by the name order when it cannot be read.
  return {...shared,defaulted:!typed&&given('sort')===null&&dir===null,...(relevance&&!nothing?{sort:'relevance'}:{}),direction:dir??(counted?'desc':'asc'),order:counted?wanted:relevance&&!nothing?'relevance':'name',nothing,filters:{role,...flags},
-  scope:JSON.stringify(['catalog',role,flags.watched,flags.watchlist,flags.programme,...(nothing?['nothing']:[])])};
+  // The split filters are appended only when asked, so a cursor made before them keeps its scope.
+  scope:JSON.stringify(['catalog',role,flags.watched,flags.watchlist,flags.programme,...['archive','soon'].filter(key=>flags[key]),...(nothing?['nothing']:[])])};
 }
 
 // ---- the candidate set -------------------------------------------------------------------------------------------------------------
@@ -56,16 +60,17 @@ const drivenBy=(films,params)=>({from:'(SELECT DISTINCT c.person_id FROM ('+film
 // The Persons one request may answer with, as FROM and WHERE over the named Persons `s` of the shared reader (or over bare ids, for an id query that reads no index). `ids` (at most the reader's set bound) are Persons already chosen by the
 // text; their facts are probed per credit. Without them the personal facts are read once as a set, because the statement visits many Persons.
 // `counted`: the statement computes the watched count itself and keeps the Persons above zero, so the filter is not probed twice.
-function candidates({filters,ids=null,indexed=true,counted=false},programmeIds){
- const where=[],params=[],json=programmeIds===null?null:JSON.stringify(programmeIds);
+// `programmeSets`: the Film ids of each asked window filter. A Person needs one Film in every set (different Films may serve different sets).
+function candidates({filters,ids=null,indexed=true,counted=false},programmeSets){
+ const where=[],params=[],sets=(programmeSets||[]).map(set=>JSON.stringify(set));
  let source=null;
  if(ids)source={from:indexed?'json_each(?) j CROSS JOIN '+NAMED_PERSONS_SQL+' s ON s.person_id=j.value':'(SELECT value AS person_id FROM json_each(?)) s',params:[JSON.stringify(ids)]};
- else if(filters.programme)source=drivenBy(JSON_FILM_IDS_SQL,[json]);
+ else if(sets.length)source=drivenBy(JSON_FILM_IDS_SQL,[sets[0]]);
  else if(filters.watchlist)source=drivenBy(WATCHLIST_FILM_IDS_SQL,[]);
  else source={from:NAMED_PERSONS_SQL+' s',params:[]};
  for(const role of filters.role==='both'?['actor','director']:filters.role?[filters.role]:[])where.push("EXISTS (SELECT 1 FROM "+CREDITS+" AND c.role='"+role+"')");
- if(filters.programme&&ids){where.push('EXISTS (SELECT 1 FROM '+CREDITS+' AND '+filmInJsonSql('c.film_id')+')');params.push(json);}
- if(filters.watchlist&&(ids||filters.programme))where.push('EXISTS (SELECT 1 FROM '+CREDITS+' AND '+watchlistFilmSql('c.film_id')+')');
+ for(const json of ids?sets:sets.slice(1)){where.push('EXISTS (SELECT 1 FROM '+CREDITS+' AND '+filmInJsonSql('c.film_id')+')');params.push(json);}
+ if(filters.watchlist&&(ids||sets.length))where.push('EXISTS (SELECT 1 FROM '+CREDITS+' AND '+watchlistFilmSql('c.film_id')+')');
  if(filters.watched&&!counted)where.push('EXISTS (SELECT 1 FROM '+CREDITS+' AND '+watchedCredit(ids)+')');
  return {from:source.from,where:where.length?where.join(' AND '):'1',params:[...source.params,...params]};
 }
@@ -133,16 +138,17 @@ function factsOf(env,request,deps){
   const authorities=await (deps.authorities||readFactAuthorities)(env);
   if((filters.watched||request.order==='watched')&&!authorities.personal.ok)throw unavailable(authorities.personal.reason);
   if(filters.watchlist&&!authorities.watchlist.ok)throw unavailable(authorities.watchlist.reason);
-  if(!filters.programme)return {authorities,programme:null,programmeIds:null};
+  if(!asksProgramme(filters))return {authorities,programme:null,programmeSets:null};
   const programme=await (deps.programme||readProgrammeSet)(env,{nowMs:(deps.now||Date.now)()});
   if(programme.state==='unavailable')throw unavailable(programme.reason);
-  return {authorities,programme:programmeState(programme),programmeIds:programme.filmIds};
+  const programmeSets=WINDOW_FLAGS.filter(key=>filters[key]).map(key=>key==='programme'?programme.filmIds:programme.filmIds.filter(id=>programme.marks.get(id)===key));
+  return {authorities,programme:programmeState(programme),programmeSets};
  };
  return ()=>pending??=open();
 }
 async function matching(ctx,request,facts,ids,indexed){
- const {programmeIds}=await facts();
- const set=candidates({filters:request.filters,ids,indexed},programmeIds);
+ const {programmeSets}=await facts();
+ const set=candidates({filters:request.filters,ids,indexed},programmeSets);
  const [rows]=await personSearchReads(ctx,[{sql:'SELECT s.person_id FROM '+set.from+' WHERE '+set.where,params:set.params}],'probeStatements');
  return new Set(rows.map(row=>row.person_id));
 }
@@ -172,7 +178,7 @@ async function ordered(ctx,request,facts){
  const ready=await personSearchIndexVerdict(ctx);
  if(ready.state!=='open')throw refuse(503,'person_search_index_unbuilt');
  ctx.indexOpen=true;
- const {programmeIds}=await facts();
+ const {programmeSets}=await facts();
  let ids=request.nothing?[]:null,filters=request.filters;
  if(request.mode==='text'){
   const found=await personSearchCompleteSet(ctx);
@@ -180,7 +186,8 @@ async function ordered(ctx,request,facts){
   ids=found.map(item=>item.personId);filters={};
  }
  const positive=!!filters.watched&&request.order==='watched';
- const set=candidates({filters,ids,counted:positive},programmeIds);
+ // A text order's ids are already filtered by the shared reader.
+ const set=candidates({filters,ids,counted:positive},request.mode==='text'?null:programmeSets);
  const statements=[catalogPageStatement({order:request.order,direction:request.direction,after:cursor?.k??null,limit:request.limit+1,positive},set,ids)];
  const named=request.order==='name';
  if(!cursor&&named)statements.push(catalogTotalStatement(set));

@@ -1028,6 +1028,10 @@ export const FILES={
   "suite": "core",
   "note": "AIR-1070, ADR 0291. The Notification Center reconciling step on the real migration chain: inert with the flag off, episodes and covered days, silent baseline and rebaseline, anticipated and find, personal facts, merged Films, overlapping passes, the built Worker hourly tick."
  },
+ "notification-person.mjs": {
+  "suite": "core",
+  "note": "AIR-1135, ADR 0291 stage 2. The Person bell: inert without the table of 0105, the person reason (silent episodes, unwatched only, merged Persons and Films, repeats, pauses), the POST step that never writes the pass row, the routes and the settings entry."
+ },
  "notification-api.mjs": {
   "suite": "core",
   "note": "AIR-1072, ADR 0291. The Notification Center routes of the built Worker: inert with the flag off, feed pages, unread count, merged Films, current availability, GET writes nothing, POST guards, read state and settings."
@@ -3298,6 +3302,10 @@ export const FILES={
  "mcp-site-programme.mjs": {
   "suite": "core",
   "note": "AIR-1087 (ADR 0293). programme_search, watchlist_get, finds_search, events_search on /mcp/site through the built Worker: Madrid evening across DST, paging, negative cases, database unchanged."
+ },
+ "mcp-site-analytics-taste.mjs": {
+  "suite": "core",
+  "note": "AIR-1129: films and viewings datasets of analytics_query through the built Worker: taste groupings, unknown apart from zero, canonical Person fence after name hydration, no write."
  },
  "mcp-site-analytics.mjs": {
   "suite": "core",
