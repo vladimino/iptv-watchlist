@@ -25,7 +25,7 @@
 // Honest cost model (reported, never capped): the predicate and the order are computed by D1 over the admitted set through keyed lookups of every fact (EXPLAIN evidence in the test), so a page costs a scan of the
 // admitted set and a temporary B-tree sort (this is NOT a resumable index-order walk: the order key is computed across domains), but at most `pageSize` rows are ever returned or decoded, a full manifest stops without a
 // tail scan, the code retains at most the requested manifest size of held or skipped migration Films (never a whole equal group), and the traversal ends in exactly one typed state. No stop ceiling is invented here.
-import {synopsisDifferenceIsLanguageOnly} from './prediction-synopsis-change.js';
+import {synopsisLanguageOnlyMany} from './prediction-synopsis-change.js';
 export const RETRY_BUDGET=10;           // ADR 0152, unchanged: ten saved retryable attempts exclude a Film from automatic selection
 export const PAGE_SIZE=100;             // an engineering page size of the keyset traversal, never a limit
 export const PAGE_CEILING=2000;         // the largest page the traversal grows to (decoded rows in memory); never a stop
@@ -65,6 +65,7 @@ const relation=(name,spec,required=false)=>{
  return {...walk,keyed:spec.keyed==null?walk:relation(name,{sql:spec.keyed.sql,binds:spec.keyed.binds})};
 };
 const PM="('present','missing')";
+const SYNOPSIS_DIFFERS="(ptr_state='present' AND cb_synopsis IS NOT NULL AND ((b_synopsis IS NOT NULL AND b_synopsis<>cb_synopsis) OR (gb_synopsis IS NOT NULL AND gb_synopsis<>cb_synopsis)))";
 export const basisSql=({credits='raw'}={})=>{
  const parts=[...BASIS_SCALARS.map(n=>[n+'_state',n+'_digest']),['original_title_state','original_title']];
  // `s` is the stored basis (b: of the current version, gb: of the current fingerprint generation) and cb the Film's current basis. A basis_version other than 1 on either side is compared as unknown: neither same nor changed.
@@ -161,7 +162,7 @@ export function createSelectionPlanner(db,{providers={},verdictOf=null,now=()=>D
   h.rank AS h_rank,h.expires_in_ms AS h_expires,h.available AS h_available,h.earliest_start_ms AS h_start,
   CASE WHEN m.film_id IS NOT NULL THEN 1 ELSE 0 END AS member,w.state AS w_state,${startFromDriver?'dr':'st'}.earliest_start_ms AS s_start,${startFromDriver?'dr.earliest_start_ms':'NULL'} AS drv_start,nd.need_arose_ms AS need_ms,
   rc.cohort_ms AS cohort_ms,${basis?`CASE WHEN (${basis.version.same}) AND (${basis.generation.same}) THEN 0 ELSE 1 END`:'1'} AS basis_possibly,${basis?`CASE WHEN (${basis.version.changed}) OR (${basis.generation.changed}) THEN 1 ELSE 0 END`:'0'} AS basis_changed,${basis?`CASE WHEN (${basis.version.otherSame}) AND (${basis.generation.otherSame}) THEN 0 ELSE 1 END`:'1'} AS basis_other_possibly,${basis?`CASE WHEN (${basis.version.beyondSynopsis}) AND (${basis.generation.beyondSynopsis}) THEN 0 ELSE 1 END`:'1'} AS basis_beyond_synopsis,
-  b.id AS b_id,b.credits_state AS b_credits_state,b.credits_signature AS b_credits_sig,gb.id AS gb_id,gb.credits_state AS gb_credits_state,gb.credits_signature AS gb_credits_sig,${basis?'cb.credits_state':'NULL'} AS cb_credits_state,${basis?'cb.credits_signature':'NULL'} AS cb_credits_sig,b.synopsis_digest AS b_synopsis,gb.synopsis_digest AS gb_synopsis,${basis?'cb.synopsis_digest':'NULL'} AS cb_synopsis,
+  b.id AS b_id,b.credits_state AS b_credits_state,b.credits_signature AS b_credits_sig,gb.id AS gb_id,gb.credits_state AS gb_credits_state,gb.credits_signature AS gb_credits_sig,${basis?'cb.credits_state':'NULL'} AS cb_credits_state,${basis?'cb.credits_signature':'NULL'} AS cb_credits_sig,CASE WHEN b.basis_version=1 THEN b.synopsis_digest END AS b_synopsis,CASE WHEN gb.basis_version=1 THEN gb.synopsis_digest END AS gb_synopsis,${basis?'CASE WHEN cb.basis_version=1 THEN cb.synopsis_digest END':'NULL'} AS cb_synopsis,
   CASE WHEN rc.film_id IS NOT NULL AND p.state='present' AND rc.denied_version_id=p.version_id THEN 1 ELSE 0 END AS recovery_denied
  ${from}
  LEFT JOIN film_prediction_pointer p ON p.film_id=a.film_id
@@ -209,15 +210,12 @@ r AS (SELECT k.*,
  const synopsisPairs=row=>['b','gb'].filter(prefix=>row[prefix+'_synopsis']!=null&&row.cb_synopsis!=null&&row[prefix+'_synopsis']!==row.cb_synopsis);
  async function applyResidualProofs(rows){
   if(!rows.length||!P.basis)return rows;
-  for(const row of rows){
-   if(row.ptr_state!=='present')continue;
-   const differing=synopsisPairs(row);
-   if(!differing.length)continue;
-   let material=false;
-   for(const prefix of differing)if(!await synopsisDifferenceIsLanguageOnly(db,row.film_id,row[prefix+'_synopsis'],row.cb_synopsis))material=true;
-   if(material)row.basis_changed=1;
-   else row.synopsis_cleared=true;
-  }
+  const items=[];
+  for(const row of rows)if(row.ptr_state==='present')for(const prefix of synopsisPairs(row))items.push({row,filmId:row.film_id,storedDigest:row[prefix+'_synopsis'],currentDigest:row.cb_synopsis});
+  // counted and budgeted like every planner read
+  const excused=items.length?await synopsisLanguageOnlyMany(run,items):[];
+  const material=new Set(items.filter((item,at)=>!excused[at]).map(item=>item.row));
+  for(const {row} of items)if(material.has(row))row.basis_changed=1;else row.synopsis_cleared=true;
   return applyCreditsProof(rows);
  }
  // Folds the two residuals into the row facts.
@@ -557,13 +555,27 @@ versionId:row.version_id,generationId:row.gen_id,pointerState:row.ptr_state,prof
    SUM(CASE WHEN (ptr_state IS NULL OR ptr_state='conflict') AND (${missingClock} IS NULL OR input_available_ms IS NULL) THEN 1 WHEN refresh_proven=1 AND (need_ms IS NULL OR input_available_ms IS NULL) THEN 1 ELSE 0 END) AS unknown_age,
    MIN(CASE WHEN (ptr_state IS NULL OR ptr_state='conflict') AND ${missingClock} IS NOT NULL AND input_available_ms IS NOT NULL THEN MAX(${missingClock},input_available_ms,COALESCE(backoff_end_ms,0)) WHEN refresh_proven=1 AND need_ms IS NOT NULL AND input_available_ms IS NOT NULL THEN MAX(need_ms,input_available_ms,COALESCE(backoff_end_ms,0)) END) AS oldest_ready_since_ms,
    MAX(rows_per_film) AS max_rows
-   FROM r WHERE ready=1 AND possibly=1 AND recovery_denied=0 GROUP BY tier ORDER BY tier`,binds);
+   FROM r WHERE ready=1 AND possibly=1 AND recovery_denied=0 AND ${P.basis?'COALESCE('+SYNOPSIS_DIFFERS+',0)=0':'1'} GROUP BY tier ORDER BY tier`,binds);
   for(const row of rows)if(row.max_rows!==1)throw new SelectionError('provider_not_unique','a Film has several provider rows in tier '+row.tier);
   const out=Object.fromEntries(CATEGORIES.map(name=>[name,{possibly:0,missing:0,provenRefresh:0,unclassified:0,unknownAge:0,oldestReadySinceMs:null,oldestAgeMs:null,oldestAgeIsLowerBound:false}]));
   for(const row of rows){
    const cell=out[CATEGORY_OF_TIER[row.tier]];
    cell.possibly+=row.possibly;cell.missing+=row.missing||0;cell.provenRefresh+=row.proven_refresh||0;cell.unknownAge+=row.unknown_age||0;
    if(row.oldest_ready_since_ms!==null)cell.oldestReadySinceMs=cell.oldestReadySinceMs===null?row.oldest_ready_since_ms:Math.min(cell.oldestReadySinceMs,row.oldest_ready_since_ms);
+  }
+  // A differing synopsis is decided by the residual, not by SQL: those Films are read as rows and folded in, so a language-only change is not counted as unclassified work (ADR 0245 Amendment 2).
+  if(P.basis){
+   const differing=await applyResidualProofs(uniqueOf(await run(`${text}\nSELECT ${COLS} FROM r WHERE ready=1 AND possibly=1 AND recovery_denied=0 AND ${SYNOPSIS_DIFFERS} ORDER BY film_id`,binds)));
+   for(const row of differing){
+    if(row.possibly!==1)continue;
+    const cell=out[CATEGORY_OF_TIER[row.tier]];
+    cell.possibly++;
+    if(row.refresh_proven!==1)continue;
+    cell.provenRefresh++;
+    if(row.need_ms==null||row.input_available_ms==null){cell.unknownAge++;continue;}
+    const since=Math.max(row.need_ms,row.input_available_ms,row.backoff_end_ms??0);
+    cell.oldestReadySinceMs=cell.oldestReadySinceMs===null?since:Math.min(cell.oldestReadySinceMs,since);
+   }
   }
   for(const cell of Object.values(out)){cell.unclassified=cell.possibly-cell.missing-cell.provenRefresh;cell.oldestAgeIsLowerBound=cell.unknownAge>0;if(cell.oldestReadySinceMs!==null)cell.oldestAgeMs=active.now-cell.oldestReadySinceMs;}
   const recovery=await run(`${text}\nSELECT COUNT(*) AS n,MAX(rows_per_film) AS max_rows FROM r WHERE ready=1 AND recovery_denied=1`,binds);

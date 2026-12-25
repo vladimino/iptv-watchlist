@@ -73,6 +73,8 @@ assert.throws(()=>P.readOnlyEnv(env).DB.prepare('DELETE FROM film'),/write_refus
 assert.equal(plan.counts.films,10);
 assert.equal(plan.counts.owners,20);
 assert.equal(plan.counts.alreadyGenerated,1);
+assert.equal(plan.counts.ownersWithoutGeneratedAt,0);
+assert.equal(typeof plan.unknownFactsByField,'object');
 assert.equal(plan.counts.planned,19,JSON.stringify([plan.counts,plan.unprovenReasons]));
 assert.equal(plan.counts.provenStaleFilms,3);
 assert.equal(plan.counts.synopsisLanguageOnlyFilms,1);

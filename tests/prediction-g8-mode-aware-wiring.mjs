@@ -453,8 +453,15 @@ for(const holder of [false,true]){
  const translated=await change('Ограбление пошло не так.','A heist goes wrong.','2026-12-20T00:00:00.000Z');
  assert.equal(translated.work,null,JSON.stringify(translated));
  assert.equal(translated.possibly,false,'holder '+holder);
+ const cells=async()=>{const p=plannerOf(w,{holder}),d=await p.diagnostics(CTX),all=Object.values(d.categories);return {possibly:all.reduce((n,c)=>n+c.possibly,0),unclassified:all.reduce((n,c)=>n+c.unclassified,0),proven:all.reduce((n,c)=>n+c.provenRefresh,0),statements:d.measured.statements};};
+ const quiet=await cells();
+ assert.deepEqual([quiet.possibly,quiet.unclassified,quiet.proven],[0,0,0],'diagnostics, holder '+holder);
+ assert.ok(quiet.statements>=5,'the residual reads are counted: '+quiet.statements);
+ {const p=plannerOf(w,{holder});await p.inspect([id],CTX);assert.equal(p.stats.statements,3);}
  const rewritten=await change('Старый моряк возвращается домой.','Ограбление пошло не так.','2026-12-21T00:00:00.000Z');
  assert.equal(rewritten.work,'refresh','holder '+holder);
+ const loud=await cells();
+ assert.deepEqual([loud.possibly,loud.unclassified,loud.proven],[1,0,1],'diagnostics, holder '+holder);
 }
 
 // ---- 7. P10 writes observed_baseline and never generated_with -----------------------------------------------------------------------------------

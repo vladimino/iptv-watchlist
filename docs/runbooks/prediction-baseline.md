@@ -23,10 +23,20 @@ A writing statement is refused locally. stdout is the summary; progress goes to 
 | `counts.owners`, `counts.planned` | Current versions and fingerprint generations of `present` pointers; rows the apply will attempt |
 | `counts.provenStaleFilms`, `provenStaleByField` | Films that selection will refresh because the history proves a change after generation |
 | `counts.synopsisLanguageOnlyFilms` | Films whose synopsis changed language only; recorded with the current value, not refreshed for it |
+| `counts.ownersWithoutGeneratedAt` | Owners with no generation time: no history can be dated against them, so nothing is proven stale |
+| `unknownFactsByField` | Facts written with state `unknown` (never compared as same or changed) |
 | `counts.unproven`, `unprovenReasons` | Owners left without a basis (not committable input); they stay `basis_unknown` |
 | `digest` | The binding of the plan file; the owner GO names it |
 
 A dry run costs about 15 D1 requests per Film and is paced under the REST API limit, so the whole corpus takes hours, and it shares that limit with any other operator using the same token. Run it in slices: `--film-limit N --after <lastFilmId of the previous slice>`. Each slice is its own plan with its own digest; the plan file is written only when the slice finishes.
+
+## Limits of the proof
+
+- A fact filled from blank to a value writes no history row. A fact that first appeared after generation is baselined as present at generation and is never detected.
+- Original title and credits have no change history.
+- History rows of reason `merge_discarded` belong to the discarded Film and are ignored: a value that changed only through a Film merge is not proven.
+- A baseline row of another `basis_version` compares as `unknown`; the language-only excuse applies to version 1 only and the rule itself does not change the stored form.
+- Computed diagnostics read the Films whose synopsis digest differs as rows and run the residual, so their cost grows with that population.
 
 ## Apply (owner GO naming the digest)
 

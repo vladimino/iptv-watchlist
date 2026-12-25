@@ -19,16 +19,26 @@ export function synopsisLanguageOnly(rows,storedDigest,current){
  if(digest===storedDigest||chain.some(item=>!item||!item.script))return false;
  return !chain.some((a,i)=>chain.slice(i+1).some(b=>a.digest!==b.digest&&sameLanguage(a,b)));
 }
-export const SYNOPSIS_HISTORY_SQL="SELECT old_value_text,old_language,new_language,new_value_digest FROM film_metadata_history WHERE film_id=? AND field='synopsis' AND reason<>'merge_discarded' ORDER BY at,id";
-// The read-only residual of one stored digest against the current one. false keeps the difference material.
-export async function synopsisDifferenceIsLanguageOnly(db,filmId,storedDigest,currentDigest){
- const many=async(sql)=>{const result=await db.prepare(sql).bind(filmId).all();if(!result||result.success===false||!Array.isArray(result.results))throw new Error('read_incomplete');return result.results;};
- let rows,current;
+export const SYNOPSIS_CURRENT_SQL='SELECT film_id,synopsis FROM film_metadata WHERE film_id IN (SELECT value FROM json_each(?))';
+export const SYNOPSIS_HISTORY_SQL="SELECT film_id,old_value_text,old_language,new_language,new_value_digest FROM film_metadata_history WHERE film_id IN (SELECT value FROM json_each(?)) AND field='synopsis' AND reason<>'merge_discarded' ORDER BY film_id,at,id";
+const CHUNK=100;
+// The read-only residual of stored digests against current ones: items [{filmId,storedDigest,currentDigest}], one verdict each, false keeps the difference material.
+// `query(sql,binds)` returns the rows; two statements per chunk of Films, so the caller counts and budgets them.
+export async function synopsisLanguageOnlyMany(query,items){
+ const films=[...new Set(items.map(item=>item.filmId))],current=new Map(),history=new Map();
  try{
-  current=(await many('SELECT synopsis FROM film_metadata WHERE film_id=?'))[0]?.synopsis;
-  const value=normalizeValue('synopsis',current);
-  if(value===null||valueDigest(value)!==currentDigest)return false;
-  rows=await many(SYNOPSIS_HISTORY_SQL);
- }catch(error){if(/no such (table|column)/i.test(String(error?.cause?.message||error?.message||error)))return false;throw error;}
- return synopsisLanguageOnly(rows,storedDigest,current);
+  for(let at=0;at<films.length;at+=CHUNK){
+   const bind=[JSON.stringify(films.slice(at,at+CHUNK))];
+   for(const row of await query(SYNOPSIS_CURRENT_SQL,bind))current.set(row.film_id,row.synopsis);
+   for(const row of await query(SYNOPSIS_HISTORY_SQL,bind)){if(!history.has(row.film_id))history.set(row.film_id,[]);history.get(row.film_id).push(row);}
+  }
+ }catch(error){if(/no such (table|column)/i.test(String(error?.cause?.message||error?.message||error)))return items.map(()=>false);throw error;}
+ return items.map(({filmId,storedDigest,currentDigest})=>{
+  const value=normalizeValue('synopsis',current.get(filmId));
+  return value!==null&&valueDigest(value)===currentDigest&&synopsisLanguageOnly(history.get(filmId)||[],storedDigest,current.get(filmId));
+ });
+}
+export async function synopsisDifferenceIsLanguageOnly(db,filmId,storedDigest,currentDigest){
+ const query=async(sql,binds)=>{const result=await db.prepare(sql).bind(...binds).all();if(!result||result.success===false||!Array.isArray(result.results))throw new Error('read_incomplete');return result.results;};
+ return (await synopsisLanguageOnlyMany(query,[{filmId,storedDigest,currentDigest}]))[0];
 }

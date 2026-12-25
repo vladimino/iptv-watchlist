@@ -5,7 +5,8 @@
 //
 // Already-proven staleness (ADR 0245 decision 7, case 1): film_metadata_history rows later than the owner's generated_at give the value the Film had at generation. Where that differs from the current
 // value, the baseline records the EARLIER value for that fact, so the existing comparison sees `changed` and selection picks the Film up; the baseline is not moved forward over a known change.
-// History exists for year, runtime, synopsis and genres only: an original-title or credits change in the interval cannot be proven and is not claimed.
+// History exists for year, runtime, synopsis and genres only, and only when a stored value was replaced or cleared: an original-title or credits change, and a fact FILLED from blank after generation,
+// leave no dated proof, so they are recorded as if present at generation and are not claimed. An owner without generatedAt has nothing proven (counted in the dry run).
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -70,8 +71,8 @@ export async function dryRun(env,{now=()=>new Date().toISOString(),filmLimit=Inf
  const [schema]=await rowsOf(db,'SELECT version FROM schema_contract WHERE id=1');
  if(!schema||Number(schema.version)<102)throw fail('schema_behind');
  const personAuthority=await personMode(db);
- const counts={films:0,owners:0,planned:0,plannedVersions:0,plannedGenerations:0,provenStaleOwners:0,provenStaleFilms:0,synopsisLanguageOnlyFilms:0,alreadyGenerated:0,alreadyBaseline:0,unproven:0};
- const provenStaleByField={},unprovenReasons={},owners=[];
+ const counts={films:0,owners:0,planned:0,plannedVersions:0,plannedGenerations:0,provenStaleOwners:0,provenStaleFilms:0,synopsisLanguageOnlyFilms:0,alreadyGenerated:0,alreadyBaseline:0,unproven:0,ownersWithoutGeneratedAt:0};
+ const provenStaleByField={},unprovenReasons={},unknownFactsByField={},owners=[];
  let cursor=after;
  for(;;){
   const size=Math.min(PAGE_FILMS,filmLimit-counts.films);
@@ -107,6 +108,9 @@ export async function dryRun(env,{now=()=>new Date().toISOString(),filmLimit=Inf
     const {basis,changed,languageOnly}=basisAtGeneration(current,history.get(item.filmId)||[],item.generatedAt,record.fields?.synopsis?.value??null);
     if(languageOnly)languageFilms.add(item.filmId);
     if(changed.length){counts.provenStaleOwners++;stale.add(item.filmId);for(const field of changed)bump(provenStaleByField,field);}
+    // no generatedAt: history cannot be dated, so nothing is proven for this owner
+    if(!item.generatedAt)counts.ownersWithoutGeneratedAt++;
+    for(const [name,value] of Object.entries(basis))if(name.endsWith('_state')&&value==='unknown')bump(unknownFactsByField,name.slice(0,-6));
     owners.push({filmId:item.filmId,kind:item.kind,ownerId:item.ownerId,revision:record.revision,observedAt,basis,provenStale:changed});
     counts.planned++;counts[item.kind==='version'?'plannedVersions':'plannedGenerations']++;
    }
@@ -116,7 +120,7 @@ export async function dryRun(env,{now=()=>new Date().toISOString(),filmLimit=Inf
   if(page.length<size)break;
  }
  const plan={version:PLAN_VERSION,personAuthority,owners};
- return {...plan,digest:planDigest(plan),counts,provenStaleByField,unprovenReasons,lastFilmId:cursor};
+ return {...plan,digest:planDigest(plan),counts,provenStaleByField,unprovenReasons,unknownFactsByField,lastFilmId:cursor};
 }
 
 export async function applyPlan(env,plan,{digest,now=()=>new Date().toISOString(),maxWrites=Infinity,onProgress=()=>{}}={}){
