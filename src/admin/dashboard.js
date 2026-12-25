@@ -17,7 +17,7 @@ const dashboardReadable=(read,verdict)=>!read&&verdict==='g'?'n':verdict;
 // and a last outcome that is not a success is not green.
 const DASHBOARD_UNPROVEN=['held','absent','contradictory','malformed','unknown','unreadable'];
 function dashboardSource(sync,name,now){
- const source=sync?.mode&&sync.health!=='unreadable'&&sync.health!=='quarantined'?sync.sources?.[name]:null,at=sync?.sources?.[name]?.lastSuccessAt??null;
+ const source=sync?.mode&&sync.health!=='unreadable'&&sync.health!=='quarantined'&&sync.recent?.length?sync.sources?.[name]:null,at=sync?.sources?.[name]?.lastSuccessAt??null;
  if(!source||DASHBOARD_UNPROVEN.includes(source.evidence))return {at,state:'n'};
  const age=dashboardAge(at,now,13*DASHBOARD_HOUR,48*DASHBOARD_HOUR),outcome=source.lastOutcome;
  if(outcome==='unknown')return {at,state:dashboardOwn('n',age)};
@@ -74,7 +74,8 @@ function dashboardBuild(facts,env,now){
  const word=(state,ok='работает')=>state==='g'?ok:state==='y'?'задерживается':state==='r'?'не работает':'—';
 
  const epgAt=value('epg')?.at??null,epgState=dashboardOwn(dashboardAge(epgAt,now,30*DASHBOARD_HOUR,48*DASHBOARD_HOUR),stream('epg'));
- const queue=value('discovery'),discoveryState=dashboardReadable(queue,stream('discovery'));
+ // The queue reader never throws: what it could not read it answers as `unknown`.
+ const queue=value('discovery'),discoveryState=dashboardReadable(!!queue&&queue.state!=='unknown',stream('discovery'));
  const sync=value('sync'),syncStream=dashboardWorst(stream('letterboxd'),stream('ratings'));
  const source=name=>{const own=dashboardSource(sync,name,now);return {at:own.at,state:dashboardOwn(own.state,syncStream)};};
  const ratings=source('ratings'),watchlist=source('watchlist'),drain=sync?.mode==='switching';

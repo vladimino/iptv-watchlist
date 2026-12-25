@@ -79,11 +79,14 @@ assert.equal(byId(silent).monitoring.state, 'r');
 // What this request could not read, or what failed, is never green under a healthy verdict; a worse verdict still shows.
 const healthy = monitor({streams: ['epg', 'discovery', 'letterboxd', 'ratings', 'catalog_enrichment', 'predictions'].map(stream => ({stream, state: 'healthy', issues: []}))});
 const recent = '2026-12-25T11:00:00.000Z';
-const sources = extra => ({mode: 'cloudflare', health: 'healthy', sources: {ratings: {lastSuccessAt: recent, lastOutcome: 'finished'}, watchlist: {lastSuccessAt: recent, lastOutcome: 'committed'}}, ...extra});
+const sources = extra => ({mode: 'cloudflare', health: 'healthy', recent: [{key: 'slot'}], sources: {ratings: {lastSuccessAt: recent, lastOutcome: 'finished'}, watchlist: {lastSuccessAt: recent, lastOutcome: 'committed'}}, ...extra});
 const judged = extra => byId(context.__build(facts({monitor: healthy, epg: ok({at: recent}), sync: ok(sources()), discovery: ok({state: 'empty'}), control: ok({state: 'active'}), clocks: ok({}), ...extra}), {MONITOR: 'on'}, now));
 const green = judged({});
 for (const id of ['epg', 'discovery', 'ratings', 'watchlist', 'enrichment', 'predictions', 'settings', 'monitoring']) assert.equal(green[id].state, 'g', id);
 for (const [name, id] of [['epg', 'epg'], ['discovery', 'discovery'], ['control', 'enrichment'], ['control', 'settings'], ['clocks', 'predictions'], ['sync', 'ratings'], ['sync', 'watchlist'], ['sync', 'settings']]) assert.equal(judged({[name]: no})[id].state, 'n', name + ' unread: ' + id);
+// Readers that answer a failed read instead of throwing: the Discovery queue, and the sync read model with its slot history lost.
+for (const reason of ['authority_unavailable', 'records_unreadable', 'admission_unreadable']) assert.equal(judged({discovery: ok({state: 'unknown', reason})}).discovery.state, 'n', reason);
+for (const id of ['ratings', 'watchlist']) assert.equal(judged({sync: ok(sources({recent: []}))})[id].state, 'n', 'no slot history: ' + id);
 for (const health of ['unreadable', 'quarantined']) {
   const tiles = judged({sync: ok({mode: null, health})});
   for (const id of ['ratings', 'watchlist', 'settings']) assert.equal(tiles[id].state, 'n', health + ': ' + id);
