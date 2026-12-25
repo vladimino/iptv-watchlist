@@ -31,13 +31,12 @@ const ENTRYPOINTS={
  'admin-identity-revoke.html':PageTitle.admin('Отзыв коррекции'),
  'admin-letterboxd.html':PageTitle.admin('Архив Letterboxd'),
  'admin-limbo.html':PageTitle.admin('Лимб'),
- 'admin-posters.html':PageTitle.admin('Постеры'),
  'admin-settings.html':PageTitle.admin('Настройки'),
 };
 assert.deepEqual(fs.readdirSync('public').filter(name=>name.endsWith('.html')).sort(),Object.keys(ENTRYPOINTS).sort(),'a new page needs a title here');
 for(const [name,title] of Object.entries(ENTRYPOINTS))assert.equal(read('public/'+name).match(/<title>(.*)<\/title>/)[1],title,name);
 // The section names are the ones of the admin navigation, and the health view of admin.html uses the same convention.
-for(const section of ['Фильмы','Люди','Здоровье данных','Архив Letterboxd','Лимб','Идентификация','Постеры','Каналы','Настройки'])assert.ok(read('public/admin.html').includes('>'+section+'</a>'),section);
+for(const section of ['Фильмы','Люди','Здоровье данных','Архив Letterboxd','Лимб','Идентификация','Каналы','Настройки'])assert.ok(read('public/admin.html').includes('>'+section+'</a>'),section);
 assert.ok(read('public/admin.html').includes("document.title = '"+PageTitle.admin('Здоровье данных')+"'"));
 
 // 3. The programme page: direct load, navigation, loading, failure and late answers.

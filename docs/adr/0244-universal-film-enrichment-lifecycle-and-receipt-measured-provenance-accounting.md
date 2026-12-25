@@ -335,3 +335,8 @@ Decision 5 kept the `(retry_at, due_since, film_id)` order. In that order every 
 - No legacy poster is shown as a temporary replacement for a Film that waits for its core.
 
 This amendment authorizes no manual run, production write, flag, migration or R2 deletion.
+
+## Amendment 2026-12-25: the «Постеры» admin section is removed
+
+**Accepted** 2026-12-25 (owner decision: remove the admin page only; poster coverage, sweep and monitoring stay; [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2307#issuecomment-8075100346)). The page `/admin/posters` and the HTTP route `GET /api/admin/posters` are deleted, together with the unbundled page runner `src/admin/posters-run.js`. Node D8a's coverage derivation is unchanged: Admin health, the Monitor stream `catalog_posters` and the `posters` view of the MCP tool `admin_inventory` still read it. `POST /api/enrichment/catalog/posters` (ADR 0048) is not affected. Mentions of the page or its GET route in this and earlier ADRs are history.
+
