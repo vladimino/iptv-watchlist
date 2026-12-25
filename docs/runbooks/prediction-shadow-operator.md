@@ -59,6 +59,10 @@ Known limits: the genuine null-historical-key journal event is exercised with a 
 
 Run `--commit` with `--checkpoint-file <path>`. At every finished page the import cursor is written there atomically. After a stop or a killed process, rerun the same `--commit` (same reviewed operation and file) to continue after that page. The next run still rebuilds the holder mapping, re-checks every pin, and refuses a checkpoint of another operation (`checkpoint_kind`, `checkpoint_invalid`) or an already imported Film that moved (`prefix_moved`). A moved snapshot still needs a new `--review`, and every run needs its own owner GO. A stop during journal consume can change rows of already imported Films; the rerun then answers `prefix_moved` and has to run without the old checkpoint file. A resumed run reads the whole corpus once more before consume.
 
+The checkpoint binds the comparison inputs. Those that live in D1 (the active Taste Profile and Film genres, which title enrichment rewrites) are saved as `<checkpoint-file>.inputs.json` on the first run and reused by a rerun of the same operation, so enrichment between runs no longer ends it as `checkpoint_pin_mismatch`. A rerun therefore equals the unbroken pass, and the completed pass must still match the reviewed manifest (`import_diverged`). Keep both files together: a checkpoint without its inputs file reads live values and can still mismatch; start it without `--checkpoint-file` contents (a new path), imported Films replay. A change of the comparison code or target prompt versions (another checkout) is not covered.
+
+Start a long run detached from any tool with a time limit (`nohup … > run.json 2> run.log &`): a harness limit of two hours killed the 24 Dec 2026 supplement.
+
 A whole-corpus pass is about 6000 Films and runs for hours when it pays one D1 request per step. The production caller therefore:
 
 - paces D1 HTTP requests (`CORPUS_MIN_INTERVAL_MS`), under the Cloudflare REST API limit of 1200 requests per five minutes, which is shared with other API calls made with the same user or token. An HTTP 429 means the request was not executed: it is waited out (`CORPUS_RATE_LIMIT_WAITS_MS`) and sent again, writes included. Every other uncertain write stops the pass;
@@ -76,11 +80,21 @@ A pass holds one acknowledgement row, and its binding and receipt never change. 
 
 1. `--review` as usual. Its stdout says `result.problem: "binding_mismatch"` (the pass is acknowledged) and still carries `result.review.operation`, the operation to approve. Keep the file. Check `result.review.counts` (`unavailable`, `films`) before the GO.
 2. `--commit --supplement` under an owner GO for that operation's binding digest, with a **new** `--checkpoint-file` (a checkpoint of another operation is refused).
-3. Before the first write the run refuses (`wrote: false`) a journal event past the acknowledged position in a family the consumer applies, or `deletion` (`supplement_journal_pending`), and a witness row a journal advance already rewrote (`snapshot_artifact_mismatch`, reason `advanced_witness_row`). The supplement reads the live legacy source, so it cannot restate a baseline the source has left. A commit that changed none of those families does not block.
+3. Without `--absorb-journal` (below), before the first write the run refuses (`wrote: false`) a journal event past the acknowledged position in a family the consumer applies, or `deletion` (`supplement_journal_pending`), and a witness row a journal advance already rewrote (`snapshot_artifact_mismatch`, reason `advanced_witness_row`). The supplement reads the live legacy source, so it cannot restate a baseline the source has left. A commit that changed none of those families does not block.
 4. Films already imported replay without a write (a changed retry record is updated); the others are imported. The fences that apply are `mapping_moved`, `snapshot_moved`, the per-Film recovery coverage proof and the durable readback. The whole-family recovery baseline proof and the recovery fence of the initial acknowledgement run only for the first pass, not here.
 5. After the import the journal is read again. An event that arrived during the run stops it (`supplement_journal_pending`) before any witness write; shadow rows already written stay. Otherwise the baseline rows of `film_prediction_shadow_artifact` whose holders were read differently are re-stated.
 6. Success is `result.phase: "supplemented"`. The acknowledgement, its receipt and the journal position do not move, and the journal is not consumed. Without a stored acknowledgement the run is refused (`supplement_without_baseline`).
 
-`supplement_journal_pending` is not retried: the supplement has no way to absorb such an event. Stop and take it to a new decision. Run the review and the supplement in a window with no legacy prediction writes.
+`supplement_journal_pending` without `--absorb-journal` means legacy writers moved: use the catch-up below, do not retry as is. Run the review and the supplement in a window with no legacy prediction writes.
+
+### Catch-up after legacy changes (`--supplement --absorb-journal`)
+
+This is the only catch-up path after the baseline: baseline holders are not retained, so journal events cannot be applied onto them once the source has moved, and the consumer also stops on `outside_scope` families. Instead of replaying the journal, the supplement reads the live source again.
+
+- `--review`, then `--commit --supplement --absorb-journal` under a GO for that operation, with a new `--checkpoint-file`.
+- The journal head is captured before the pass. Pending events of the applied families are accepted; a Film they name that the inventory no longer holds is imported with an empty holder set. `deletion` still refuses, a key with no proven Film refuses (`absorb_identity_unproven`), and a witness row a journal consume already advanced still refuses.
+- A new applied-family event during the run stops it (`supplement_journal_pending`); run a new review in a quiet window.
+- On success `result.absorbed` names the new position. The acknowledgement keeps its binding and receipt; only its position and applied counters move. A removed pointer that the source no longer proves stops the pass as a typed hold.
+- It is not a fence or a parity proof. P11 still has to stop writers and prove that nothing is past the absorbed position.
 
 A stopped run is rerun with the same operation and checkpoint file. Keep the original baseline operation file as well: a later journal catch-up is bound to it.

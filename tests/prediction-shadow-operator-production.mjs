@@ -469,7 +469,7 @@ function productionWorld() {
   const source = fs.readFileSync('scripts/prediction-shadow-operator-production.mjs', 'utf8');
   assert.match(source, /createWriteDb/);
   assert.match(source, /createCorpusHttpEnv/);
-  assert.match(source, /composeCycle\(\{db: writeDb, readObject, allowWrite: true, journalLimits: limits, progress\}\)/);
+  assert.match(source, /composeCycle\(\{db: writeDb, readObject, allowWrite: true, journalLimits: limits, progress, journaled: /);
   assert.match(source, /readInventoryIdentity\(peekDb\)/);
   assert.match(source, /inventoryIdentity/);
   assert.doesNotMatch(source, /composeCycle\(\{db: writeDb[\s\S]{0,80}mapping\}/);
@@ -665,4 +665,18 @@ console.log('prediction-shadow-operator-production: ok');
  checkpointStore(file).onCheckpoint({kind: 'import', films: ['film:1']});
  assert.deepEqual(checkpointStore(file).resume, {kind: 'import', films: ['film:1']});
  assert.equal(parseArgs(['--commit', '--checkpoint-file', file]).checkpointFile, file);
+}
+
+{
+ // AIR-1104: a restarted --commit compares with the inputs the first run read, so genre enrichment between runs does not move the comparison pin of its checkpoint.
+ const fs = await import('node:fs'), os = await import('node:os'), path = await import('node:path');
+ const world = productionWorld();
+ const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'cp-')), 'cp.json.inputs.json');
+ const pin = async (frozen) => (await P.composeCycle({db: world.db, readObject: world.readObject, frozen})).ctx.compatibility.pin;
+ const first = await pin({file, operationDigest: 'a'});
+ sql(world.file, "INSERT INTO film_metadata (film_id, schema_version, genres_json, payload_json, updated_at) VALUES ('film:1', 1, '[\"Drama\"]', '{}', '" + T + "') ON CONFLICT(film_id) DO UPDATE SET genres_json=excluded.genres_json");
+ assert.equal(await pin({file, operationDigest: 'a'}), first);
+ assert.notEqual(await pin({}), first, 'live genres moved the pin');
+ assert.notEqual(await pin({file, operationDigest: 'b'}), first, 'another operation never reuses the inputs');
+ assert.equal(P.parseArgs(['--commit', '--supplement', '--absorb-journal']).absorbJournal, true);
 }

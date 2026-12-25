@@ -980,3 +980,50 @@ console.log('prediction-shadow-operator: ok');
  assert.equal(late.wrote, false);
  assert.equal(snapshot(), advanced);
 }
+
+{
+ // AIR-1104: baseline, then a legacy writer replaces a prediction. --absorb-journal re-reads the source and moves the acknowledgement; the journal then closes with nothing left to apply.
+ const legacyA = legacyWorld(), relA = relationalWorld();
+ const fps = {};
+ for(const [id, label] of [['tmdb_1', 'f1'], ['tmdb_2', 'f2']]){
+  const fp = fps[id] = legacyA.fingerprintOf(id, label);
+  legacyA.writeFingerprintRow(id, fp);
+  legacyA.writePointer(id, legacyA.predictionOf(id, fp), fp);
+ }
+ const local = {legacyDb: legacyA.db, relationalDb: relA.db, repo: relA.repo, readObject: legacyA.readObject, resolve, spellingsOf, compatibility, assess, mappingDigest: MAPPING, readMappingDigest, journalLimits: limits, now: () => T};
+ const operation = (await OP.runOfflineCycle(local)).review.operation;
+ const first = await OP.runOfflineCycle({...local, operation, commit: true, consume: true});
+ assert.equal(first.consume && first.consume.status, 'acknowledged_to_watermark', JSON.stringify({problem: first.problem, detail: first.detail}));
+ const ack = () => sql(relA.file, 'SELECT * FROM prediction_shadow_ack')[0];
+ const pointer = () => sql(relA.file, "SELECT version_id v FROM film_prediction_pointer WHERE film_id='film:1'")[0].v;
+ const before = ack(), oldVersion = pointer();
+
+ sql(legacyA.file, "DELETE FROM prediction_pointer WHERE film_id='tmdb_1'");
+ legacyA.writePointer('tmdb_1', legacyA.predictionOf('tmdb_1', fps.tmdb_1, {set: {predictedRating: 4.5, generatedAt: '2026-12-10T10:00:00.000Z'}}), fps.tmdb_1);
+ const row = sql(legacyA.file, "SELECT fingerprint_hash h, generated_at g FROM prediction_fingerprint WHERE film_id='tmdb_1'")[0];
+ // run_record is outside the consumer's scope: it would stop a journal replay, and the absorbing pass moves past it
+ await commit(relA.db, {commitId: 'p18:main:absorb-1', events: [fpEvent('film:1', 'tmdb_1', row.h, row.g, null)]});
+ const review = await OP.runOfflineCycle(local);
+ const next = review.review.operation;
+ assert.equal(review.problem, 'binding_mismatch');
+ assert.equal((await OP.runOfflineCycle({...local, operation: next, commit: true, supplement: true})).problem, 'supplement_journal_pending');
+ assert.equal((await OP.runOfflineCycle({...local, operation: next, commit: true, absorbJournal: true})).problem, 'absorb_requires_supplement');
+
+ const done = await OP.runOfflineCycle({...local, operation: next, commit: true, supplement: true, absorbJournal: true});
+ assert.equal(done.phase, 'supplemented', JSON.stringify({problem: done.problem, detail: done.detail}));
+ assert.notEqual(pointer(), oldVersion, 'the replaced prediction is current in shadow');
+ const after = ack();
+ assert.equal(after.applied_seq, sql(relA.file, 'SELECT MAX(seq) s FROM prediction_change_journal')[0].s);
+ assert.equal(after.binding_digest, before.binding_digest);
+ assert.equal(after.baseline_receipt, before.baseline_receipt);
+ assert.equal(after.applied_main, before.applied_main + 1);
+
+ const again = await OP.runOfflineCycle({...local, operation: next, commit: true, supplement: true, absorbJournal: true});
+ assert.equal(again.phase, 'supplemented');
+ assert.equal(again.wrote, false);
+ assert.deepEqual(ack(), after);
+ // the original operation resumes from the absorbed position
+ const resumed = await SB.consumeJournal({db: relA.db, ledger: OP.ackLedger(relA.db), apply: async () => [], operation, now: () => T});
+ assert.equal(resumed.status, 'acknowledged_to_watermark', resumed.status);
+ console.log('prediction-shadow-operator: absorb ok');
+}

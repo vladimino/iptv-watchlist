@@ -606,13 +606,40 @@ async function witnessSupplement(repo, passId, rows){
 // A supplement reads the LIVE legacy source, so it may only restate a baseline that the source has not left. A journal event past the acknowledgement in a family the consumer applies means a legacy writer changed
 // something after the baseline: folding it in would make the later catch-up apply an older change onto a newer baseline. Commits with no such event (a queue document save) change nothing.
 const BASELINE_FAMILIES = JSON.stringify([...APPLIED_FAMILIES, 'deletion']);
-async function journalPending(db, appliedSeq){
- const rows = (await db.prepare('SELECT seq, family FROM prediction_change_journal WHERE seq>? AND family IN (SELECT value FROM json_each(?)) ORDER BY seq LIMIT 1').bind(appliedSeq, BASELINE_FAMILIES).all()).results || [];
+async function journalPending(db, appliedSeq, families = BASELINE_FAMILIES){
+ const rows = (await db.prepare('SELECT seq, family FROM prediction_change_journal WHERE seq>? AND family IN (SELECT value FROM json_each(?)) ORDER BY seq LIMIT 1').bind(appliedSeq, families).all()).results || [];
  return rows.length ? {problem: 'supplement_journal_pending', seq: rows[0].seq, family: rows[0].family} : null;
+}
+// The journal position an absorbing supplement may claim, taken BEFORE the pass reads anything: the newest commit, and every Film the applied families named since the acknowledgement.
+async function absorbTarget(ctx, stored){
+ const head = (await ctx.relationalDb.prepare('SELECT seq, commit_id, kind FROM prediction_change_journal ORDER BY seq DESC LIMIT 1').bind().all()).results?.[0];
+ if(!head || head.seq <= stored.appliedSeq) return {head: null, films: []};
+ if(head.kind !== 'commit') return {problem: 'absorb_journal_head_incomplete', seq: head.seq};
+ const rows = (await ctx.relationalDb.prepare("SELECT DISTINCT family, COALESCE(json_extract(evidence_json,'$.row.canonical_film_id'), json_extract(evidence_json,'$.filmId')) AS k FROM prediction_change_journal WHERE seq>? AND seq<=? AND family IN (SELECT value FROM json_each(?))").bind(stored.appliedSeq, head.seq, BASELINE_FAMILIES).all()).results || [];
+ const films = new Set();
+ for(const {family, k} of rows){
+  if(k === null) continue; // a recovery cohort row names no Film
+  const film = ctx.resolve(k)?.filmId || (String(k).startsWith('film:') ? k : null);
+  if(!film) return {problem: 'absorb_identity_unproven', family, key: k};
+  films.add(film);
+ }
+ return {head, films: [...films].sort()};
+}
+// Moves the acknowledged position to the head captured before the pass. Binding and receipt stay the first baseline's; the batch refuses if an applied-family event exists past that head.
+async function absorbAck(ctx, operation, stored, head){
+ const applied = await SB.appliedVectorAudit(ctx.relationalDb, operation.token, head.seq);
+ const next = {passId: stored.passId, appliedSeq: head.seq, lastCommitId: head.commit_id, applied};
+ const statements = [
+  ['UPDATE prediction_domain_cas SET ok=(SELECT COUNT(*)=0 FROM prediction_change_journal WHERE seq>? AND family IN (SELECT value FROM json_each(?))) WHERE id=1', [head.seq, BASELINE_FAMILIES]],
+  ...SB.ackStatements({previous: stored, next, operation: {token: operation.token, digest: stored.bindingDigest}, baselineReceipt: stored.baselineReceipt, coverage: stored.coverage, at: (ctx.now || (() => new Date().toISOString()))()}),
+ ];
+ await ackLedger(ctx.relationalDb).commit(statements);
+ return next;
 }
 // Both facts that refuse a supplement before its first write: a pending journal event, and a witness row a journal advance already rewrote.
 async function supplementBlocker(ctx, stored){
- const pending = await journalPending(ctx.relationalDb, stored.appliedSeq);
+ // absorbing: the pass re-reads the live source and moves the acknowledgement past what it read, so no later catch-up can apply an older change onto it. A removal stays unproven.
+ const pending = await journalPending(ctx.relationalDb, stored.appliedSeq, ctx.absorbJournal ? '["deletion"]' : BASELINE_FAMILIES);
  if(pending) return pending;
  const witness = await ctx.repo.readArtifactWitness(stored.passId);
  if(witness === null) return {problem: 'artifact_witness_unavailable'};
@@ -818,9 +845,15 @@ export async function runOfflineCycle(ctx){
  const supplement = ctx.supplement === true;
  if(supplement && (!ctx.commit || !bound)) return {phase: 'review', problem: 'operation_required', receipt: null, wrote: false};
  if(supplement && !storedEarly) return {phase: 'review', problem: 'supplement_without_baseline', receipt: null, wrote: false};
+ if(ctx.absorbJournal && !supplement) return {phase: 'review', problem: 'absorb_requires_supplement', receipt: null, wrote: false};
+ let absorb = null;
  if(supplement){
   const blocker = await supplementBlocker(ctx, storedEarly);
   if(blocker) return {phase: 'review', ...blocker, receipt: null, wrote: false};
+  if(ctx.absorbJournal){
+   absorb = await absorbTarget(ctx, storedEarly);
+   if(absorb.problem) return {phase: 'review', ...absorb, receipt: null, wrote: false};
+  }
  }
  if(storedEarly && !supplement && storedEarly.bindingDigest !== bound.digest){
   return {phase: 'review', problem: 'binding_mismatch', storedBinding: storedEarly.bindingDigest, receipt: null, wrote: false};
@@ -866,7 +899,9 @@ export async function runOfflineCycle(ctx){
   if(measured.problem || measured.extra?.manifestDigest !== bound.manifestDigest || measured.counts.films !== bound.counts.films) return {...partial, problem: 'import_diverged'};
   // control-only Films join the baseline AFTER the holder inventory is complete and measured: the bound Film count is the holder inventory's, these are extra members with an empty holder set
   let controlOnlyCount = 0;
-  for(const film of gate.controlOnly || []){
+  // an absorbed event must be covered by a Film this pass imports: a Film the inventory no longer holds (a removed retry record) is imported with an empty holder set
+  const visited = new Set(writePass.films);
+  for(const film of [...new Set([...(gate.controlOnly || []), ...(absorb?.films || []).filter(f => !visited.has(f))])]){
    try{
     await importFilms(ctx, [{film, item: emptyItem(film)}], {operation: bound, sourcePin: importSourcePin, control, costs: writePass.costs, onStop: v => { writePass.stopped = v; }, onRow: row => { writePass.films.push(film); writePass.artifact.push(row); controlOnlyCount++; }});
    }catch(error){
@@ -889,11 +924,16 @@ export async function runOfflineCycle(ctx){
   }
   if(supplement){
    // a writer may have committed while the pass ran: the witness is restated only over a source the journal still calls unchanged
-   const pending = await journalPending(ctx.relationalDb, storedEarly.appliedSeq);
+   const pending = await journalPending(ctx.relationalDb, absorb?.head ? absorb.head.seq : storedEarly.appliedSeq);
    if(pending) return {...partial, phase: 'supplement', ...pending};
    const witness = await witnessSupplement(ctx.repo, bound.token.passId, writePass.artifact);
    if(witness.problem) return {...partial, phase: 'supplement', problem: witness.problem, filmId: witness.filmId || null, reason: witness.reason || null};
-   return {phase: 'supplemented', problem: null, receipt: null, wrote: writePass.costs.committed > 0 || witness.rewritten > 0 || witness.seeded > 0, counts: measured.counts, films: writePass.films.length, costs: writePass.costs, witness: {rewritten: witness.rewritten, seeded: witness.seeded}};
+   let absorbed = null;
+   if(absorb?.head){
+    try{ absorbed = await absorbAck(ctx, bound, storedEarly, absorb.head); }
+    catch(error){ return {...partial, phase: 'supplement', problem: 'absorb_ack_refused', detail: String(error.message || error)}; }
+   }
+   return {phase: 'supplemented', problem: null, receipt: null, ...(absorbed ? {absorbed: {appliedSeq: absorbed.appliedSeq, applied: absorbed.applied, films: absorb.films.length}} : {}), wrote: !!absorbed || writePass.costs.committed > 0 || witness.rewritten > 0 || witness.seeded > 0, counts: measured.counts, films: writePass.films.length, costs: writePass.costs, witness: {rewritten: witness.rewritten, seeded: witness.seeded}};
   }
   if(storedEarly && !ctx.consume) return {...partial, phase: 'replay', problem: null, receipt: storedEarly.baselineReceipt};
   const done = storedEarly ? null : completedReceipt(bound, measured.counts);
