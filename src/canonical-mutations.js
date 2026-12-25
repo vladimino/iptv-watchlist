@@ -141,6 +141,18 @@ async function commit(env,gate,statements,entities,tail=[],index=[],cap=MUTATION
  await wakeEnrichment(env,statements);
 }
 
+// AIR-1121, ADR 0300: the statements that move the one Letterboxd claim of a code from one Film to another, for the caller's own batch (the Personal rows of that code move in the same one). The batch holds only
+// while the marker, both Film revisions and the exact claim read are unchanged, and the receiving Film holds no Letterboxd id.
+export function letterboxdClaimMoveStatements(gate,{from,to,lid,claim,provenance,fromRevision,toRevision,at}){
+ const entities=[{kind:'film',id:filmId(from),expected:revisionOf(fromRevision)},{kind:'film',id:filmId(to),expected:revisionOf(toRevision)}];
+ return [...head(gate,entities),
+  [assertSql("EXISTS (SELECT 1 FROM film_external_id WHERE film_id=? AND scheme='letterboxd' AND value=? AND trusted=? AND conflicting=? AND provenance_json IS ?)"),[from,text(lid),Number(claim.trusted),Number(claim.conflicting),claim.provenance_json??null]],
+  [assertSql("NOT EXISTS (SELECT 1 FROM film_external_id WHERE scheme='letterboxd' AND film_id=?) AND (SELECT COUNT(*) FROM film_external_id WHERE scheme='letterboxd' AND value=?)=1"),[to,lid]],
+  ["DELETE FROM film_external_id WHERE film_id=? AND scheme='letterboxd' AND value=?",[from,lid]],
+  ["INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES (?,'letterboxd',?,?,?,?)",[to,lid,Number(claim.trusted),Number(claim.conflicting),provenance]],
+  [BUMP,['film',from,at]],[BUMP,['film',to,at]]];
+}
+
 // The pieces the other fenced writers of the canonical domain reuse (the localization source writer); not a second API.
 export const fenced={assertSql,FENCE,REVISION,BUMP,WITNESS_BUMP,witnessBump,appliedTail,receiptTail,bindProducerFence,bindLetterboxdFence,bindApprovedPins,approvedPinsOf,letterboxdEpochMoved,head:(gate,entities)=>head(gate,entities),MUTATION_STATEMENT_CAP,commit:(env,gate,statements,entities,tail,index,cap)=>commit(env,gate,statements,entities,tail,index,cap),filmId,personId,revisionOf,text,json};
 

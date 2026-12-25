@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
 
-const page = fs.readFileSync('public/return-home.js', 'utf8') + '\n' + fs.readFileSync('src/admin/client.js', 'utf8') + '\n' + fs.readFileSync('src/admin/film-title-client.js', 'utf8') + '\n' + fs.readFileSync('public/admin.js', 'utf8').replace(/\nstartAdmin\(\);\s*$/, '\n');
+const page = fs.readFileSync('public/return-home.js', 'utf8') + '\n' + fs.readFileSync('src/admin/client.js', 'utf8') + '\n' + fs.readFileSync('src/admin/film-title-client.js', 'utf8') + '\n' + fs.readFileSync('src/admin/film-letterboxd-check-client.js', 'utf8') + '\n' + fs.readFileSync('public/admin.js', 'utf8').replace(/\nstartAdmin\(\);\s*$/, '\n');
 
 function element(name) {
   const node = {

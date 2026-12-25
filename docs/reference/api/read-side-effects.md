@@ -135,6 +135,8 @@ The manifest part readback and the outbox status read the auxiliary D1 tables on
 
 ## Catalog Enrichment effective state
 
+`GET /api/admin/films/<id>/letterboxd-check` (AIR-1121, ADR 0300) reads the Film's claims and, after a move, the target Film's title. It writes nothing and calls no upstream; `POST` on the same path is owner-only.
+
 `GET /api/admin/films/<id>/metadata` (AIR-634, ADR 0214 decision 9) reads the Film's `film_metadata`, its per-field provenance, the Catalog Enrichment state rows, the redirect sources and one bounded page of `film_metadata_history`. It issues only `SELECT` statements, repairs nothing and writes nothing; the GET write audit holds it to no effect in every scenario (a sample path is registered in `tests/get-write-baseline.mjs`). `POST` on the same path is the owner-only command route. See the [admin API](admin.md#film-metadata-owner-api-apiadminfilmsidmetadata).
 
 `GET /api/notifications` and `GET /api/notification-settings` ([Notification Center](notifications.md), AIR-1072) issue only `SELECT` statements, write nothing and make no outbound request; `tests/notification-api.mjs` holds them to that on the built Worker (only reads issued, database file unchanged). `/api/notifications/{id}/read` and `/api/notifications/read-all` are POST only. `GET /api/person-subscriptions` (AIR-1135) follows the same rule: only `SELECT` statements (`tests/notification-person.mjs`).
