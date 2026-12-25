@@ -1791,11 +1791,23 @@ function canonicalPosterReader(env){
  if(!db)return;
  return ids=>CanonicalPosterRead.readCanonicalPosters(db,ids);
 }
+// AIR-1122: the owner's title variants of the painted Films, one indexed statement for the whole list.
+function canonicalOwnerAliasReader(env){
+ if(typeof FilmPersonAuthority==='undefined'||typeof FilmPersonAuthority.database!=='function')return;
+ const db=FilmPersonAuthority.database(env);
+ if(!db)return;
+ return async ids=>{
+  const {results}=await db.prepare("SELECT a.film_id,a.value FROM json_each(?) j CROSS JOIN film_alias a ON a.film_id=j.value AND a.kind='owner_title' ORDER BY a.film_id,a.value").bind(JSON.stringify(ids)).all();
+  const out=new Map();
+  for(const row of results){if(!out.has(row.film_id))out.set(row.film_id,[]);out.get(row.film_id).push(row.value);}
+  return out;
+ };
+}
 async function presentSurfaceTitles(env,films){
  if(!Array.isArray(films)||!films.length||typeof CanonicalCatalogReader==='undefined'||typeof CanonicalCatalogReader.applySurfaceTitles!=='function')return;
  const model=typeof CanonicalReadModel==='undefined'?null:CanonicalReadModel;
  if(!model||typeof model.displayTitles!=='function')return;
- await CanonicalCatalogReader.applySurfaceTitles(env,films,ids=>canonicalDisplayTitles(env,ids),canonicalPosterReader(env));
+ await CanonicalCatalogReader.applySurfaceTitles(env,films,ids=>canonicalDisplayTitles(env,ids),canonicalPosterReader(env),canonicalOwnerAliasReader(env));
 }
 function recountCanonicalPosterCoverage(answer){
  if(!answer||!Array.isArray(answer.films)||!answer.posterCoverage)return;

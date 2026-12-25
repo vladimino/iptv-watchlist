@@ -777,7 +777,7 @@ async function adminTitleRemove(form, value) {
     adminTitleRemovals.set(storedId, body);
     response = await adminSaveFilmTitle(storedId, body);
     if (response.ok || !adminTitleUnknown(response)) adminTitleRemovals.delete(storedId);
-    if (response.ok || response.error === 'version_conflict') await adminTitleRefreshSaved(form, null);
+    if (response.ok || response.error === 'version_conflict') await adminTitleRefreshSaved(adminTitleOnScreen(storedId) || form, null);
   }
   adminTitleFlights.delete(storedId);
   const shown = adminTitleOnScreen(storedId);
