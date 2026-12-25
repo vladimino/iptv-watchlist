@@ -1,6 +1,6 @@
 # «Особо жду» (`anticipated/1`)
 
-The owner's subscription to a canonical Film ([ADR 0285](../../adr/0285-anticipated-films-are-a-separate-owner-preference.md)). Stored in `film_anticipation` (migration 0095, [schema](../data/d1-schema.md)). The routes sit behind the Worker's owner-only Access application, are not MCP tools and are called by no Scheduled Task. The bell of `public/anticipated.js` reads and writes them on the programme cards, Finds cards and Film page ([UI projections](../../architecture/ui-and-read-models.md)).
+The owner's subscription to a canonical Film ([ADR 0285](../../adr/0285-anticipated-films-are-a-separate-owner-preference.md)). Stored in `film_anticipation` (migration 0095, [schema](../data/d1-schema.md)). The routes sit behind the Worker's owner-only Access application and are called by no Scheduled Task; [`/mcp/site`](#mcp) reaches the same reader and writer (owner decision of 25 December 2026, [AIR-1124](https://trello.com/c/SRajoXRs)). The bell of `public/anticipated.js` reads and writes them on the programme cards, Finds cards and Film page ([UI projections](../../architecture/ui-and-read-models.md)).
 
 ## Read
 
@@ -26,6 +26,10 @@ The owner's subscription to a canonical Film ([ADR 0285](../../adr/0285-anticipa
 | Identity and store are readable | `503`, `anticipated_unavailable` |
 
 `true` inserts a row, or replaces it only when it is not active: an active row keeps its epoch. `false` deletes the row; no row is success. The answer is `{"filmId","anticipated","subscribedAt"}` read back after the write (`subscribedAt` is null when off). Writes are idempotent set-state and resolve in D1 commit order.
+
+## MCP
+
+On [`/mcp/site`](mcp.md#mcpsite-особо-жду-air-1124) the tool `anticipated_get` answers the same active list, and the admin action [`anticipated_bell`](admin-actions.md#особо-жду-bell-air-1124) sets or clears the bell through the writer of the `POST` below, with the same identity rules and Events. The browser checks of the route (method, `Origin`, `Content-Type`) do not apply there.
 
 ## Events
 

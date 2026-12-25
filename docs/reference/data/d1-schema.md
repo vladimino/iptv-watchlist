@@ -339,7 +339,7 @@ Only `mode` `d1` with `cutover` `open` is served ([ADR 0162](../../adr/0162-d1-o
 
 ## Notification Center tables (migration 0099, applied 24 Dec 2026)
 
-[`migrations/0099_notification_center.sql`](../../../migrations/0099_notification_center.sql) (AIR-1068; [ADR 0291](../../adr/0291-notification-center-reconciles-one-notification-per-film-episode.md) section 7, Accepted) adds the five stage 1 tables, all STRICT and empty, and follows a complete version 98. The runtime code over them is behind `NOTIFICATIONS` (default off): the hourly reconciling step (AIR-1070) and the [API routes](../api/notifications.md) (AIR-1072), which write only `notification.read_at` and `notification_setting`. It was applied on 24 Dec 2026 under its own owner GO ([plan](../../runbooks/notification-center-0099-apply.md)). Timestamps are 24-character UTC ISO strings. No table has a foreign key to `film` or `person`: merges are resolved through the redirects. `kind` has no value list. `person_subscription` is stage 2 and does not exist.
+[`migrations/0099_notification_center.sql`](../../../migrations/0099_notification_center.sql) (AIR-1068; [ADR 0291](../../adr/0291-notification-center-reconciles-one-notification-per-film-episode.md) section 7, Accepted) adds the five stage 1 tables, all STRICT and empty, and follows a complete version 98. The runtime code over them is behind `NOTIFICATIONS` (default off): the hourly reconciling step (AIR-1070) and the [API routes](../api/notifications.md) (AIR-1072), which write only `notification.read_at` and `notification_setting`. It was applied on 24 Dec 2026 under its own owner GO ([plan](../../runbooks/notification-center-0099-apply.md)). Timestamps are 24-character UTC ISO strings. No table has a foreign key to `film` or `person`: merges are resolved through the redirects. `kind` has no value list. `person_subscription` is stage 2: [migration 0105](#person-subscriptions-migration-0105-not-applied).
 
 | Table | Key | Other columns | Meaning |
 | --- | --- | --- | --- |
@@ -1222,3 +1222,13 @@ There is no foreign key to `epg_channel`: a guide channel need not have a catalo
 ## Retirement of the legacy projector tables (migration 0104, not applied)
 
 [`migrations/0104_retire_legacy_projector_tables.sql`](../../../migrations/0104_retire_legacy_projector_tables.sql) (AIR-1065; [ADR 0155](../../adr/0155-retire-enrichment-projector-cron.md), [ADR 0289](../../adr/0289-retire-the-exclusive-projector-window-fences.md)) follows a complete version 103. It drops `projector_window`, `projection_state` (with its implicit primary key index) and `projection_fence`, and deletes the `enrichment` row of `projection_run`. The table `projection_run` and every other row stay. It refuses the whole batch when the window is requested or held and unexpired, `projection_fence` holds a row, the `enrichment` lease is live, or another object names a dropped table. The deployed code names none of the three tables and reads an absent row as free, so it behaves the same before and after. The descriptions of these tables above are historical once it is applied. The apply needs its own owner GO ([plan](../../runbooks/legacy-projector-retirement-0104-apply.md)).
+
+## Person subscriptions (migration 0105)
+
+[`migrations/0105_person_subscription.sql`](../../../migrations/0105_person_subscription.sql) (AIR-1134; [ADR 0291](../../adr/0291-notification-center-reconciles-one-notification-per-film-episode.md) section 7 and implementation step 7, Accepted) adds one empty STRICT table and follows a complete version 104. No runtime code reads or writes it yet: the Person routes, the `person` reason and the bell are later work, so a deploy activates nothing before or after the apply. The apply needs its own owner GO ([plan](../../runbooks/person-subscription-0105-apply.md)); read the live version for the present state.
+
+| Table | Key | Contents | Lifetime |
+| --- | --- | --- | --- |
+| `person_subscription` | `person_id` (non-empty) | `subscribed_at`, a 24-character UTC ISO string. Presence of a row is a subscription; no Person fact is copied | Until the owner unsubscribes |
+
+There is no foreign key to `person`: a later reader resolves merges through `person_redirect`.
