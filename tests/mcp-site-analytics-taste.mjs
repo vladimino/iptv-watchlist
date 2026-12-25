@@ -87,11 +87,9 @@ for(const args of [{groupBy:['country']},{groupBy:['watchedMonth']},{metrics:[{o
 
 assert.deepEqual((await query('films',{groupBy:['director'],filters:[{field:'director',op:'eq',value:LYNCH}]})).groups[0].names,{director:'David Lynch'},'a name scoped over another Person is not used');
 
-// Too many group keys refuse; restored afterwards.
-const genresOfF1=list=>sqlite(file,`UPDATE film_metadata SET genres_json=${q(JSON.stringify(list))} WHERE film_id=${q(F(1))};`);
-genresOfF1(Array.from({length:100001},(_,i)=>'g'+i));
-assert.equal((await call({dataset:'films',groupBy:['genre'],filters:[{field:'releaseYear',op:'eq',value:1999}]})).structuredContent.error,'result_too_large');
-genresOfF1(['drama','crime']);
+// Too many group keys refuse. 100,005 distinct genres over five Films (one huge value would cost the sqlite stand-in minutes); nothing later reads the genres.
+sqlite(file,[1,2,3,4,6].map(n=>`UPDATE film_metadata SET genres_json=${q(JSON.stringify(Array.from({length:20001},(_,i)=>n+'g'+i)))} WHERE film_id=${q(F(n))};`).join(''));
+assert.equal((await call({dataset:'films',groupBy:['genre']})).structuredContent.error,'result_too_large');
 
 // The Person authority moves while the names are read: the answer is refused after hydration, not served.
 let moved=false;
