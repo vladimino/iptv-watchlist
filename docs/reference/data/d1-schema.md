@@ -1225,10 +1225,25 @@ There is no foreign key to `epg_channel`: a guide channel need not have a catalo
 
 ## Person subscriptions (migration 0105)
 
-[`migrations/0105_person_subscription.sql`](../../../migrations/0105_person_subscription.sql) (AIR-1134; [ADR 0291](../../adr/0291-notification-center-reconciles-one-notification-per-film-episode.md) section 7 and implementation step 7, Accepted) adds one empty STRICT table and follows a complete version 104. No runtime code reads or writes it yet: the Person routes, the `person` reason and the bell are later work, so a deploy activates nothing before or after the apply. The apply needs its own owner GO ([plan](../../runbooks/person-subscription-0105-apply.md)); read the live version for the present state.
+[`migrations/0105_person_subscription.sql`](../../../migrations/0105_person_subscription.sql) (AIR-1134; [ADR 0291](../../adr/0291-notification-center-reconciles-one-notification-per-film-episode.md) section 7 and implementation step 7, Accepted) adds one empty STRICT table and follows a complete version 104. The Person routes and the `person` reason (AIR-1135) use it behind `NOTIFICATIONS`; while the table is absent they are inert. The bell is later work, so no subscription exists unless the route is called. The apply needs its own owner GO ([plan](../../runbooks/person-subscription-0105-apply.md)); read the live version for the present state.
 
 | Table | Key | Contents | Lifetime |
 | --- | --- | --- | --- |
 | `person_subscription` | `person_id` (non-empty) | `subscribed_at`, a 24-character UTC ISO string. Presence of a row is a subscription; no Person fact is copied | Until the owner unsubscribes |
 
 There is no foreign key to `person`: a later reader resolves merges through `person_redirect`.
+
+## Airing history (migration 0106, not applied)
+
+[`migrations/0106_airing_history.sql`](../../../migrations/0106_airing_history.sql) (AIR-1132; [ADR 0298](../../adr/0298-airing-history-is-one-compact-row-per-broadcast-slot.md), Accepted) adds one empty `STRICT, WITHOUT ROWID` table with two indexes and follows a complete version 105. The apply needs its own owner GO ([plan](../../runbooks/airing-history-0106-apply.md)); read the live version for the present state.
+
+| Table | Key | Contents | Lifetime |
+| --- | --- | --- | --- |
+| `airing_history` | `(channel_id, start_ms)` | `end_ms`, `channel`, `epg_title`, `basis`, the source references `film_id`, `source_lid`, `source_tmdb`, and the nullable `canonical_film_id` (NULL is "not attached") | Indefinite: nothing deletes from it |
+
+Indexes: `airing_history_by_film` `(canonical_film_id, start_ms)` and `airing_history_by_start` `(start_ms)`. There is no foreign key: a reader resolves `canonical_film_id` through `film_redirect`. There is no `CHECK` constraint, so a refused history row is never classified as a refused publication fence.
+
+**Writer.** The pointer-moving publish batch of `PublishedEpg.publishGeneration` upserts the outgoing run's `published_epg_show` rows whose `start_ms` is not later than that run's `published_at` (`created_at` if null). It probes `sqlite_master` first and omits the statement while the table is absent. A later capture of a slot wins and an unchanged row is not rewritten; a capture of the same `film_id` without `source_lid`, `source_tmdb` or `canonical_film_id` keeps the known value (a reference-less or not yet attached generation erases nothing). If the batch fails with the statement, it is retried without it: the publication succeeds, the result carries `historyMissed: true` and the Worker logs `airing_history_capture_missed`. A committed capture logs `airing_history_capture` with `commitMs`, the duration of the whole commit batch. No reader exists yet. The backfill from retained runs is a separate, not approved operation ([plan](../../runbooks/airing-history-backfill.md)).
+
+A row means "a run published at or after the start time still listed this Film in this slot", not proof of broadcast; the other limits are in the ADR.
+

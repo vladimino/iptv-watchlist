@@ -6,6 +6,8 @@ Removes the rows of `published_epg_stage_row` that belong to stages already `pub
 
 [`scripts/published-epg-stage-cleanup.mjs`](../../scripts/published-epg-stage-cleanup.mjs) deletes staging rows only. Stage headers, `published_epg_stage_chunk`, the generation, show, member and document tables and the authority marker are unchanged. No reader uses the rows of a published stage. There is no migration.
 
+What is lost: the rows of a stage superseded by a later same-run replacement are also the only copies of that run's earlier programme documents and members, and possibly of earlier shows. `showRowsNotLive` measures the shows only; documents and members are not counted. Export them first if they must be kept: the delete is not reversible by the script.
+
 ## Preconditions
 
 1. The publisher that deletes its own rows is deployed.
@@ -15,7 +17,7 @@ Removes the rows of `published_epg_stage_row` that belong to stages already `pub
 ## Procedure
 
 1. Dry run (reads only): `node scripts/published-epg-stage-cleanup.mjs`. Record `stagesWithRows`, `publishedRows`, `liveClaims`, `totals` and `showRowsNotLive`.
-   - `showRowsNotLive` above zero means the staging rows are the only copy of some scheduled slots (a same-run replacement removed them from the live table). [ADR 0298](../adr/0298-airing-history-is-one-compact-row-per-broadcast-slot.md) keeps airing history, so put the number to the owner before the apply.
+   - `showRowsNotLive` counts the distinct slots (channel, start) whose staged Film the live rows of its run no longer hold, computed with one bounded read per stage. Above zero, the staging rows are the only copy of those scheduled slots. [ADR 0298](../adr/0298-airing-history-is-one-compact-row-per-broadcast-slot.md) keeps airing history, so put the number to the owner before the apply. The apply refuses (`history_loss_not_acknowledged`) unless it carries `--acknowledge-history-loss`, which is added only after the owner accepted that loss.
 2. After the owner approval: `node scripts/published-epg-stage-cleanup.mjs --apply --confirm-go --expect-stages N --expect-rows M`, with N and M from step 1. `--max-stages K` bounds one run.
 3. Each stage is one batch that first asserts no live claim on any stage and that the stage is `published`, then deletes its rows; the script reads back zero rows for it before the next one.
 4. Dry run again: `publishedRows` is 0, `headers`, `publishedHeaders` and `chunks` did not fall. Record the D1 size.

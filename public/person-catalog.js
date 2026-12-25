@@ -14,8 +14,11 @@ const PersonCatalog=(()=>{
  const DEBOUNCE_MS=300,AUTO_CONTINUE_MAX=3,QUERY_MAX_CHARS=200,SKELETONS=6;
  // Lists remembered for Back and Forward in one visit; the oldest is dropped, and that entry then reads its first page.
  const MEMORY_MAX=10;
- const ROLES=[['','Все'],['actor','Актёры'],['director','Режиссёры'],['both','Обе роли']];
- const PRESENCE=[['watched','Есть просмотренные'],['watchlist','Есть в Watchlist'],['programme','Есть в программе (Архив и Скоро)']];
+ const ROLES=['actor','director','both'];
+ const PRESENCE=['watched','watchlist'];
+ // «Показы»: one of `archive` and `soon`; `programme` is an old address that means both and has no segment of its own.
+ const SHOWS=['archive','soon','programme'];
+ const FLAGS=[...PRESENCE,...SHOWS];
  // `sort:dir`. `rare` orders are not offered, but a URL that carries one is shown as what it is.
  const ORDERS=[
   {id:'relevance:asc',label:'По релевантности',text:true},
@@ -27,24 +30,25 @@ const PersonCatalog=(()=>{
  const escape=value=>PersonCard.escape(value);
 
  // ---- state and its URL (pure) ---------------------------------------------------------------------------------------------------
- // {q, role, watched, watchlist, programme, sort, dir}: sort and dir are always effective; the defaults are left out of the URL.
+ // {q, role, watched, watchlist, archive, soon, programme, sort, dir}: sort and dir are always effective; the defaults are left out of the URL.
  const defaultSort=q=>q?'relevance':'watched';
  function normalize(input={}){
   const q=String(input.q??'').trim();
   let sort=Object.hasOwn(NATURAL,input.sort)?input.sort:defaultSort(q);
   if(sort==='relevance'&&!q)sort=defaultSort(q);
   const dir=sort!=='relevance'&&(input.dir==='asc'||input.dir==='desc')?input.dir:NATURAL[sort];
-  return {q,role:ROLES.some(([id])=>id&&id===input.role)?input.role:'',watched:!!input.watched,watchlist:!!input.watchlist,programme:!!input.programme,sort,dir};
+  const shows=SHOWS.find(id=>input[id]);
+  return {q,role:ROLES.includes(input.role)?input.role:'',watched:!!input.watched,watchlist:!!input.watchlist,...Object.fromEntries(SHOWS.map(id=>[id,id===shows])),sort,dir};
  }
  function parse(search){
   const params=new URLSearchParams(String(search||''));
-  return normalize({q:params.get('q'),role:params.get('role'),sort:params.get('sort')??undefined,dir:params.get('dir'),...Object.fromEntries(PRESENCE.map(([id])=>[id,params.get(id)==='1']))});
+  return normalize({q:params.get('q'),role:params.get('role'),sort:params.get('sort')??undefined,dir:params.get('dir'),...Object.fromEntries(FLAGS.map(id=>[id,params.get(id)==='1']))});
  }
  function params(state){
   const out=new URLSearchParams();
   if(state.q)out.set('q',state.q);
   if(state.role)out.set('role',state.role);
-  for(const [id] of PRESENCE)if(state[id])out.set(id,'1');
+  for(const id of FLAGS)if(state[id])out.set(id,'1');
   const reversed=state.dir!==NATURAL[state.sort];
   if(reversed||state.sort!==defaultSort(state.q))out.set('sort',state.sort);
   if(reversed)out.set('dir',state.dir);
@@ -58,7 +62,12 @@ const PersonCatalog=(()=>{
   const wasDefault=state.sort===defaultSort(state.q)&&state.dir===NATURAL[state.sort];
   return normalize({...state,...('q' in patch&&wasDefault?{sort:undefined,dir:undefined}:{}),...patch});
  }
- const filtered=state=>!!state.role||PRESENCE.some(([id])=>state[id]);
+ const filtered=state=>!!state.role||FLAGS.some(id=>state[id]);
+ const selectedCount=state=>[state.role,state.watched,state.watchlist,SHOWS.some(id=>state[id])].filter(Boolean).length;
+ const NO_FILTERS=Object.freeze({role:'',...Object.fromEntries(FLAGS.map(id=>[id,false]))});
+ // A saved scenario holds the filters only: no search text and no order (src/filter-presets.js keeps the same keys).
+ const scenarioFilters=query=>{const state=parse(query);return Object.fromEntries(Object.keys(NO_FILTERS).map(id=>[id,state[id]]));};
+ const scenarioQuery=state=>params({...state,q:'',sort:defaultSort(''),dir:NATURAL[defaultSort('')]}).toString();
 
  // ---- answers and texts (pure) ---------------------------------------------------------------------------------------------------
  const validPage=(http,body)=>http===200&&body?.contract===CONTRACT&&body.state==='ok'&&Array.isArray(body.items);
@@ -114,7 +123,6 @@ const PersonCatalog=(()=>{
  // ---- markup ---------------------------------------------------------------------------------------------------------------------
  const itemsHTML=items=>items.map(item=>`<li>${PersonCard.card(item)}</li>`).join('');
  const SKELETON='<li aria-hidden="true"><span class="person-card people-skeleton"><span class="person-portrait"></span><span class="person-card-body"><i></i><i></i><i></i></span></span></li>'.repeat(SKELETONS);
- const chip=(attribute,id,label,pressed)=>`<button type="button" class="search-scope" ${attribute}="${id}" aria-pressed="${pressed}">${escape(label)}</button>`;
  function ordersHTML(state){
   const current=state.sort+':'+state.dir;
   return ORDERS.filter(order=>order.id===current||!order.rare&&(!order.text||state.q)).map(order=>`<option value="${order.id}"${order.id===current?' selected':''}>${order.label}</option>`).join('');
@@ -122,8 +130,6 @@ const PersonCatalog=(()=>{
  function frameHTML(state){
   return `<div class="people"><h1 id="people-title" tabindex="-1" data-people-title>Люди</h1>
 <label class="search-box people-search"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg><input type="search" data-people-query value="${escape(state.q)}" maxlength="${QUERY_MAX_CHARS}" placeholder="Русское или оригинальное имя" aria-label="Поиск по имени" autocomplete="off" spellcheck="false" enterkeyhint="search"></label>
-<div class="people-bar" role="group" aria-label="Роль">${ROLES.map(([id,label])=>chip('data-people-role',id,label,state.role===id)).join('')}</div>
-<div class="people-bar" role="group" aria-label="Фильмы человека">${PRESENCE.map(([id,label])=>chip('data-people-presence',id,label,state[id])).join('')}</div>
 <label class="catalog-sort people-sort"><span>Сортировка</span><select data-people-sort>${ordersHTML(state)}</select></label>
 <div class="people-message" data-people-message><p role="status" tabindex="-1" data-people-status></p><p class="people-notes" data-people-notes hidden></p><div class="people-actions" data-people-actions hidden></div></div>
 <ul class="people-list" data-people-list aria-label="Люди"></ul>
@@ -144,6 +150,9 @@ const PersonCatalog=(()=>{
   const onScroll=()=>{scrollY=deps.window.scrollY||0;};
 
   const painted=new WeakMap();
+  // The sidebar (context.filters, static markup of index.html) is bound once per element; its controls act on the list shown now.
+  const sidebars=new WeakMap();
+  let side=null;
   // The next page loads by scrolling (the Events loader). Never after a failure; `hold` waits for the button after a restart or a page that added nobody.
   const waiting=()=>!!tail&&!!model&&model.next!==null&&!model.loading&&!model.failure&&!model.hold&&model.autoPages<scrollTail.AUTO_PAGES;
   function setHTML(element,html){if(painted.get(element)===html)return;painted.set(element,html);element.innerHTML=html;}
@@ -151,9 +160,43 @@ const PersonCatalog=(()=>{
   const paintOrder=()=>{const shown=model.fallback?{...model.state,sort:'name',dir:'asc'}:model.state;setHTML(view.sort,ordersHTML(shown));view.sort.value=shown.sort+':'+shown.dir;};
   function paintControls(){
    const {state}=model;
-   for(const button of nodes('role'))button.setAttribute('aria-pressed',String(button.dataset.peopleRole===state.role));
-   for(const button of nodes('presence'))button.setAttribute('aria-pressed',String(state[button.dataset.peoplePresence]));
+   paintSidebar();
    paintOrder();
+  }
+  function paintSidebar(){
+   const {state}=model,count=selectedCount(state);
+   if(context.summary){context.summary.hidden=false;context.summary.textContent=count?'выбрано: '+count:'Все люди';}
+   if(!side)return;
+   for(const button of side.role)button.setAttribute('aria-pressed',String(button.dataset.peopleRole===state.role));
+   for(const button of side.presence)button.setAttribute('aria-checked',String(state[button.dataset.peoplePresence]));
+   const shows=SHOWS.find(id=>state[id])||'';
+   for(const button of side.shows)button.setAttribute('aria-pressed',String(button.dataset.peopleShows===shows));
+   if(side.note)side.note.hidden=!state.programme;
+   FilterUI.paintReset(side.reset,count);
+   side.scenarios?.refresh();
+  }
+  function bindSidebar(panel){
+   if(!panel)return null;
+   let bound=sidebars.get(panel);
+   if(!bound){
+    const all=name=>[...panel.querySelectorAll(`[data-people-${name}]`)];
+    bound={role:all('role'),presence:all('presence'),shows:all('shows'),note:panel.querySelector('[data-people-shows-note]'),reset:panel.querySelector('[data-people-reset]')};
+    const pick=patch=>{if(model)choose(patch);};
+    for(const button of bound.role)button.addEventListener('click',()=>pick({role:button.dataset.peopleRole}));
+    for(const button of bound.presence)button.addEventListener('click',()=>{if(model)pick({[button.dataset.peoplePresence]:!model.state[button.dataset.peoplePresence]});});
+    for(const button of bound.shows)button.addEventListener('click',()=>pick({...Object.fromEntries(SHOWS.map(id=>[id,id===button.dataset.peopleShows]))}));
+    bound.reset.addEventListener('click',()=>pick(NO_FILTERS));
+    const scenarios=deps.scenarios??(typeof Scenarios==='undefined'?null:Scenarios);
+    bound.scenarios=scenarios?.mount(panel.querySelector('[data-scenarios]'),{page:'people',
+     getQuery:()=>model?scenarioQuery(model.state):null,
+     apply:query=>{pick(scenarioFilters(query));},
+     isCurrent:query=>!!model&&scenarioQuery({...model.state,...scenarioFilters(query)})===scenarioQuery(model.state)})??null;
+    sidebars.set(panel,bound);
+   }
+   panel.hidden=false;bound.panel=panel;
+   // A direct open or reload comes before the deferred reads of app.js: without this the block says «Нет сценариев» and a save is refused as a conflict.
+   (deps.scenarios??(typeof Scenarios==='undefined'?null:Scenarios))?.ensure?.();
+   return bound;
   }
   function paintMessage(){
    const {kind,text,actions}=message(model),extra=notes(model);
@@ -240,7 +283,7 @@ const PersonCatalog=(()=>{
    if(action==='retry')load({reset:model.next===null});
    else if(action==='by-name')choose({sort:'name',dir:'asc'});
    else if(action==='clear'){view.query.value='';choose({});}
-   else if(action==='reset')choose({role:'',watched:false,watchlist:false,programme:false});
+   else if(action==='reset')choose(NO_FILTERS);
    else return;
    // The pressed button is gone: keep the keyboard position beside the result.
    view.status.focus({preventScroll:true});
@@ -248,8 +291,6 @@ const PersonCatalog=(()=>{
   function bind(){
    view.query.addEventListener('input',()=>{cancelTimer();timer=setTimer(()=>{timer=null;choose({});},DEBOUNCE_MS);});
    view.query.addEventListener('keydown',event=>{if(event.key==='Enter'&&!event.isComposing)choose({});});
-   for(const button of nodes('role'))button.addEventListener('click',()=>choose({role:button.dataset.peopleRole}));
-   for(const button of nodes('presence'))button.addEventListener('click',()=>choose({[button.dataset.peoplePresence]:!model.state[button.dataset.peoplePresence]}));
    view.sort.addEventListener('change',()=>{const [sort,dir]=view.sort.value.split(':');choose({sort,dir});});
    view.actions.addEventListener('click',event=>{const button=event.target.closest?.('[data-people-action]');if(button)act(button.dataset.peopleAction);});
    view.more.addEventListener('click',()=>{if(!model.loading)load({reset:model.next===null});});
@@ -269,7 +310,9 @@ const PersonCatalog=(()=>{
    sequence++;controller?.abort();controller=null;
    tail?.disconnect();tail=null;
    deps.window.removeEventListener('scroll',onScroll);
-   root=context=view=model=null;
+   if(side)side.panel.hidden=true;
+   if(context.summary)context.summary.hidden=true;
+   root=context=view=model=side=null;
   }
   function show(target,next){
    if(!target)return;
@@ -281,9 +324,10 @@ const PersonCatalog=(()=>{
    view={title:node('title'),query:node('query'),sort:node('sort'),message:node('message'),status:node('status'),notes:node('notes'),actions:node('actions'),list:node('list'),moreStatus:node('more-status'),more:node('more'),sentinel:node('sentinel'),loading:node('loading')};
    tail=scrollTail?.create({Observer:deps.IntersectionObserver??deps.window.IntersectionObserver,margin:400,onVisible:()=>{if(waiting())load({reset:false,auto:true});}})??null;
    bind();
+   side=bindSidebar(next.filters);paintSidebar();
    deps.window.addEventListener('scroll',onScroll,{passive:true});
    if(!kept){if(next.navigation!=='load')view.title.focus({preventScroll:true});load({reset:true});return;}
-   paintList();paintMessage();
+   paintList();paintMessage();paintSidebar();
    const link=kept.focused&&[...view.list.querySelectorAll('a[data-person-link]')].find(item=>item.getAttribute('href')===kept.focused);
    (link||view.title).focus({preventScroll:true});
    scrollY=kept.scrollY;deps.window.scrollTo(0,kept.scrollY);
@@ -292,5 +336,5 @@ const PersonCatalog=(()=>{
  }
 
  const screen=typeof window==='undefined'?{show(){},hide(){}}:create({fetch:(...args)=>fetch(...args),window,document});
- return {show:screen.show,hide:screen.hide,create,parse,normalize,change,pageHref,requestPath,failure,message,notes,DEBOUNCE_MS,AUTO_CONTINUE_MAX,MEMORY_MAX};
+ return {show:screen.show,hide:screen.hide,create,parse,selectedCount,scenarioFilters,scenarioQuery,normalize,change,pageHref,requestPath,failure,message,notes,DEBOUNCE_MS,AUTO_CONTINUE_MAX,MEMORY_MAX};
 })();
