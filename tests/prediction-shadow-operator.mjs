@@ -1176,3 +1176,75 @@ console.log('prediction-shadow-operator: ok');
  }
  console.log('prediction-shadow-operator: absorb refusals ok');
 }
+
+{
+ // Supplement exceptions: one Film's refusal is listed and the pass goes on; a lost write outcome, a run of refusals and an absorbed Film still stop.
+ const n = 12, keys = Array.from({length: n}, (_, i) => 'tmdb_' + (i + 1));
+ const resolveN = key => keys.includes(key) ? {filmId: 'film:' + key.slice(5)} : {fence: 'identity_unproven'};
+ const legacyE = legacyWorld();
+ const relE = relationalWorld(file => { for(let i = 3; i <= n; i++) sql(file, "INSERT INTO film (id, contract_version, original_title, updated_at) VALUES ('film:" + i + "',1,'Film " + i + "','" + T + "')"); });
+ for(const id of keys){
+  const fp = legacyE.fingerprintOf(id, 'f' + id);
+  legacyE.writeFingerprintRow(id, fp);
+  legacyE.writePointer(id, legacyE.predictionOf(id, fp), fp);
+ }
+ const local = {legacyDb: legacyE.db, relationalDb: relE.db, repo: relE.repo, readObject: legacyE.readObject, resolve: resolveN, spellingsOf: filmId => ['tmdb_' + filmId.slice(5)], compatibility, assess, mappingDigest: MAPPING, readMappingDigest, journalLimits: limits, now: () => T};
+ const operation = (await OP.runOfflineCycle(local)).review.operation;
+ const first = await OP.runOfflineCycle({...local, operation, commit: true, consume: true});
+ assert.equal(first.consume && first.consume.status, 'acknowledged_to_watermark', JSON.stringify({problem: first.problem, detail: first.detail}));
+ assert.deepEqual(first.exceptions, []);
+ const snapshot = () => JSON.stringify([sql(relE.file, 'SELECT * FROM prediction_shadow_ack'), sql(relE.file, "SELECT * FROM film_prediction_shadow_artifact WHERE film_id='film:2'")]);
+ const held = snapshot();
+ const run = (over, extra = {}) => OP.runOfflineCycle({...local, operation, commit: true, supplement: true, repo: {...relE.repo, ...over}, ...extra});
+ const refusePlan = (films, refusal) => ({planHistoricalImport: async input => films(input.filmId) ? {ok: false, refusal, detail: 'injected'} : relE.repo.planHistoricalImport(input)});
+
+ const one = await run(refusePlan(f => f === 'film:2', 'import_decision_mismatch'));
+ assert.equal(one.phase, 'supplemented', JSON.stringify({problem: one.problem, detail: one.detail}));
+ assert.deepEqual(one.exceptions, [{filmId: 'film:2', code: 'import_decision_mismatch', detail: 'injected'}]);
+ assert.equal(one.films, n - 1, 'the excepted Film has no artifact row');
+ assert.equal(snapshot(), held, 'neither the acknowledgement nor the excepted witness row moves');
+
+ let commits = 0;
+ const perFilm = await run({commitHistoricalImport: async plan => ++commits === 2 ? {ok: false, refusal: 'pointer_moved', detail: 'injected'} : relE.repo.commitHistoricalImport(plan)}, {importParallel: 1});
+ assert.equal(perFilm.phase, 'supplemented', JSON.stringify({problem: perFilm.problem}));
+ assert.deepEqual(perFilm.exceptions.map(e => e.code), ['pointer_moved']);
+
+ let drift = 0; // the last durable read is the final readback
+ const readback = await run({readDurableDigests: async films => { const out = await relE.repo.readDurableDigests(films); if(++drift === 2) out.set('film:3', 'moved'); return out; }});
+ assert.equal(readback.phase, 'supplemented', JSON.stringify({problem: readback.problem}));
+ assert.deepEqual(readback.exceptions.map(e => [e.filmId, e.code]), [['film:3', 'import_not_durable']]);
+
+ const unknown = await run({commitHistoricalImport: async () => ({ok: false, refusal: 'unavailable', detail: 'injected'})});
+ assert.equal(unknown.problem, 'unavailable', 'an unknown write outcome stops the pass');
+
+ const systemic = await run(refusePlan(() => true, 'payload_too_large'));
+ assert.equal(systemic.problem, 'too_many_film_failures', JSON.stringify({problem: systemic.problem}));
+ assert.ok(systemic.exceptions.length >= OP.FILM_FAILURES_CONSECUTIVE);
+ assert.equal(snapshot(), held);
+
+ // the initial pass of a fresh world stays strict
+ const relF = relationalWorld(file => { for(let i = 3; i <= n; i++) sql(file, "INSERT INTO film (id, contract_version, original_title, updated_at) VALUES ('film:" + i + "',1,'Film " + i + "','" + T + "')"); });
+ const strictLocal = {...local, relationalDb: relF.db, repo: relF.repo};
+ const strictOperation = (await OP.runOfflineCycle(strictLocal)).review.operation;
+ const strict = await OP.runOfflineCycle({...strictLocal, operation: strictOperation, commit: true, consume: true, repo: {...relF.repo, planHistoricalImport: async input => input.filmId === 'film:2' ? {ok: false, refusal: 'import_decision_mismatch'} : relF.repo.planHistoricalImport(input)}});
+ assert.equal(strict.problem, 'import_decision_mismatch');
+ assert.equal(sql(relF.file, 'SELECT COUNT(*) n FROM prediction_shadow_ack')[0].n, 0);
+
+ // a Film named by an absorbed event is not excepted
+ const row = sql(legacyE.file, "SELECT fingerprint_hash h, generated_at g FROM prediction_fingerprint WHERE film_id='tmdb_1'")[0];
+ await commit(relE.db, {commitId: 'p18:main:except-named', events: [fpEvent('film:1', 'tmdb_1', row.h, row.g, null)]});
+ const ackBefore = snapshot();
+ const named = await run(refusePlan(f => f === 'film:1', 'import_decision_mismatch'), {absorbJournal: true});
+ assert.equal(named.problem, 'import_decision_mismatch');
+ assert.equal(snapshot(), ackBefore);
+
+ // the total limit, and import_unavailable listed without counting
+ const tally = OP.failureTally([]);
+ for(let i = 0; i < 80; i++) tally.add({code: 'import_unavailable'});
+ assert.equal(tally.over, null);
+ for(let i = 0; i < OP.FILM_FAILURES_TOTAL; i++){ tally.add({code: 'x'}); tally.ok(); }
+ assert.equal(tally.over, null);
+ tally.add({code: 'x'});
+ assert.match(tally.over, /in total/);
+ console.log('prediction-shadow-operator: supplement exceptions ok');
+}
