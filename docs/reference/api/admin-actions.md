@@ -301,6 +301,18 @@ A refusal of the publisher keeps its `code` as `refusal` (`invalid_profile` for 
 
 The id is the one `programme_search` returns. As on the route, it is not checked against the guide; the preview shows `name` and `inProgramme` so a mistyped id is visible before `confirm`. Refusals: `invalid_channel`, `no_change`, `stale_state`, `channel_favourites_unavailable`. The fresh read and the write are two statements: the write is an idempotent set-state, so a simultaneous change from the site can only be overwritten by the confirmed state.
 
+### «Особо жду» bell (AIR-1124)
+
+`anticipated_bell` (`src/mcp-tools/owner-anticipated.js`) is an owner action outside `/api/admin/` (owner decision of 25 December 2026). It writes through `setAnticipationVisible`, the writer of [`POST /api/anticipated`](anticipated.md#write), so a change publishes the same Event in the same batch.
+
+| Stage | Arguments | Answer |
+| --- | --- | --- |
+| preview | `bellFilmId` (`tmdb_<n>`, `tmdb_tv:<n>`, Letterboxd id or `film:<id>`) | `filmId`, `anticipated`, `subscribedAt` |
+| step `confirm` | `bellFilmId`, `bell` (`on`, `off`), `idempotencyKey` | a confirmation of that Film and its current state, valid 10 minutes |
+| step `run` | `confirmation` | the state after the write and a readback |
+
+Refusals: `invalid_request`, `film_not_in_catalog`, `anticipated_unavailable` (also while the list is unreadable), `confirmation_expired`, and `state_changed` when the bell is no longer in the confirmed state and not already in the requested one, or a merge moved the Film. Repeating an executed `run` answers the current state with `replayed: true` and writes nothing, so it never undoes a later click. Compensation is the opposite `bell`.
+
 ### Stored confirmations: owner and retention
 
 `admin/actions/mcp/v1/<idempotencyKey>.json` is owned by the framework (`src/mcp-admin-actions.js`), which alone writes and reads it: one object per successful confirm, with the action, arguments, issued confirmation and, for framework-issued ones, `executedAt`. It is owner action data, not a projector input or a domain authority. There is no expiry or automatic deletion: objects are kept as the replay and audit record. Deleting them is a separate owner-approved operation; after deletion a `run` answers `confirmation_missing`, and no applied write is reverted.
