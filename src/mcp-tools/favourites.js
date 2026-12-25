@@ -39,7 +39,7 @@ mcpPublish('/mcp/site',{instructions:'favourite_channels_get lists the favourite
 ]});
 
 mcpAdminAction({
- name:'channel_favourite',summary:'add one channel to the favourites or remove it (channelId is the channel id of programme_search, favouriteOperation)',
+ name:'channel_favourite',summary:'add one channel to the favourites or remove it (channelId is the channel id of programme_search); preview reads the current membership, the target favouriteOperation "add" or "remove" is given at confirm',
  properties:{channelId:{type:'string',minLength:1,maxLength:200},favouriteOperation:{type:'string',enum:['add','remove']}},
  preview:{required:['channelId'],async read({channelId},env){
   if(!ChannelFavourites.validFavouriteChannelId(channelId))return refuse('invalid_channel',400);
