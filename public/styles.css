@@ -83,7 +83,7 @@ html.film-screen .status-footer,html.events-screen .status-footer{margin-top:28p
 .footer-card-name{color:var(--c);font-size:12px;font-weight:700;letter-spacing:.08em;text-transform:uppercase}
 .footer-times{display:flex;flex-wrap:wrap;column-gap:14px}.footer-times b{color:var(--text);font-weight:600}
 .footer-problem{color:#e6c566}
-.footer-queues dl{margin:0}.footer-queues dl>div{display:flex;justify-content:space-between;gap:12px;padding:5px 0;border-top:1px solid #262d27;font-size:13px}
+.footer-badge.is-off{background:#8b938b}.footer-badge.is-open{background:#8fb8e0}.footer-queues dl{margin:0}.footer-queues dl>div{display:flex;justify-content:space-between;gap:12px;padding:5px 0;border-top:1px solid #262d27;font-size:13px}
 .footer-queues dd{color:var(--text);margin:0;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}.footer-queues .is-warn dt{color:#e6c566}.footer-queues .is-muted dt{color:var(--muted)}
 .status-events-link{align-self:flex-start;display:inline-flex;align-items:center;min-height:44px;color:var(--lime);text-underline-offset:3px}
 @media(max-width:620px){#footer-line-extra{flex-basis:100%;padding-left:30px}.footer-top,.footer-cards,.footer-queues{grid-template-columns:minmax(0,1fr)}}

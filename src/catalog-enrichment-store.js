@@ -720,11 +720,11 @@ export async function readFooterFacts(env){
  try{control=await one(handle,'SELECT state FROM catalog_enrichment_control WHERE id=1');}
  catch(error){if(absentTable(error))return undefined;throw new Error('catalog_enrichment_footer_unread',{cause:error});}
  if(!control)return undefined;
- const tick=await one(handle,"SELECT state,finished_at FROM (SELECT tick_id,state,finished_at,started_at FROM catalog_enrichment_tick ORDER BY started_at DESC LIMIT 200) WHERE tick_id NOT LIKE 'person:%' ORDER BY started_at DESC LIMIT 1");
+ const tick=await one(handle,"SELECT state,finished_at,json_extract(counts_json,'$.stop') AS stop FROM (SELECT tick_id,state,finished_at,started_at,counts_json FROM catalog_enrichment_tick ORDER BY started_at DESC LIMIT 200) WHERE tick_id NOT LIKE 'person:%' ORDER BY started_at DESC LIMIT 1");
  let incidents=0;
  try{incidents=Number((await one(handle,"SELECT COUNT(*) AS n FROM monitor_incident WHERE stream='catalog_enrichment' AND phase='open'"))?.n??0);}
  catch(error){if(!absentTable(error))throw new Error('catalog_enrichment_footer_unread',{cause:error});}
- return {state:control.state,tickState:tick?.state??null,finishedAt:tick?.finished_at??null,incidents};
+ return {state:control.state,tickState:tick?.state??null,tickStop:tick?.stop??null,finishedAt:tick?.finished_at??null,incidents};
 }
 
 // ---- the run outbox (ADR 0211 decision 5 as amended by ADR 0219, ADR 0233 and ADR 0247; AIR-927) ----

@@ -57,11 +57,33 @@ assert.doesNotMatch(JSON.stringify(v.line)+v.cards.map(card=>card.problem).join(
 // «Метаданные» reads the worst of its sources, Catalog Enrichment included.
 v=view({state:{integrations:{sources:[source('person_enrichment'),source('catalog_enrichment',{state:'degraded',code:'enrichment_attention'})]}}});
 assert.equal(v.cards[0].problem,'дозаполнение фильмов требует внимания');
-// Queue blocks: only read numbers, a known zero included; the People numbers carry the time they were counted.
-v=view({recognition:{epgTmdb:{finds:{known:100,recognized:80,ready:0,retry:null,ambiguous:3}},people:{at:'2026-11-08T09:00:00Z',total:247000,russian:null,portraits:6878,nameQueued:5,absent:0}}});
+// Queue blocks: only read numbers, a known zero included; the People numbers carry the time they were counted, and old counts are not shown.
+const people={queue:{at:'2026-11-08T12:00:00Z',nameQueued:5,portraitQueued:0},full:{at:'2026-11-07T20:00:00Z',total:247000,russian:null,portraits:6878,absent:0,needsDecision:2}};
+v=view({recognition:{generatedAt:'2026-11-08T13:00:00Z',epgTmdb:{finds:{known:100,recognized:80,ready:0,retry:null,ambiguous:3}},people}});
 assert.deepEqual(v.finds.map(row=>[row.label,row.value]),[['Названий известно','100'],['распознано','80'],['в очереди сейчас','0'],['неоднозначные','3']]);
-assert.deepEqual(v.people.map(row=>row.label),['Всего людей','с портретом','имя в очереди','нет в источниках']);assert.equal(v.peopleAt,'10:00');
-assert.doesNotMatch(JSON.stringify(v),/требуют твоего решения|дозаполняются/,'numbers without a source have no row');
+assert.deepEqual(v.people.map(row=>row.label),['Всего людей','с портретом','имя в очереди','портрет в очереди','нет в источниках','требуют твоего решения']);
+assert.equal(v.peopleAt,'очередь на 13:00 · остальное на 7 нояб 21:00');assert.equal(v.findsAt,'на 14:00');
+v=view({recognition:{people:{queue:{...people.queue,at:'2026-11-08T08:00:00Z'},full:{...people.full,at:'2026-11-06T08:00:00Z'}}}});
+assert.deepEqual([v.people,v.peopleAt],[[],''],'a count older than its limit is not presented as current');
+// The «Метаданные» card takes the same numbers from the same source; a live backlog never overrides a counted zero.
+const metadata=extra=>view({state:{integrations:{sources:[source('person_enrichment',{names:{backlog:5000},portraits:{backlog:5000}})]}},...extra}).cards[0].left;
+assert.equal(metadata({recognition:{people}}),'персоны на 13:00: 5 ждут имя');
+assert.equal(metadata({}),'');
+// Paused, off and open coverage are never «Работает», and no queue is called empty for them.
+for(const [id,extra,level,problem] of [
+ ['catalog_enrichment',{state:'off',code:'enrichment_off'},'off','фильмы: приостановлено'],
+ ['person_enrichment',{state:'waiting',code:'person_paused'},'off','персоны: приостановлено'],
+ ['catalog_enrichment',{state:'waiting',code:'enrichment_stopped'},'open','последний запуск остановлен'],
+ ['canonical_producer',{state:'waiting',code:'producer_partial',coverage:3,unitCount:400,processed:400},'open','есть незакрытые пункты покрытия'],
+ ['canonical_producer',{state:'running',code:'producer_lagging',unitCount:400,processed:400},'open','отстаёт от программы'],
+ ['canonical_producer',{state:'healthy',code:'producer_current',coverage:2,unitCount:400,processed:400},'open','есть незакрытые пункты покрытия']]){
+ v=view({state:{integrations:{sources:[source(id,extra),source('epg')]}}});
+ const card=v.cards.find(item=>item.key!=='epg');
+ assert.deepEqual([card.level,card.problem],[level,problem],extra.code);
+ assert.doesNotMatch(card.left,/очередь пуста/);assert.notEqual(v.line.text,'Всё работает');assert.equal(v.line.extra,'остальное работает · 1 из 2');
+}
+v=view({state:{integrations:{sources:[source('posters',{lastWeek:{checked:5,hydrated:2,pending:0},freshnessAt:'2026-11-08T03:24:00Z'})]}}});
+assert.equal(v.cards[0].left,'проверено 5 · новых постеров 2 · очередь пуста · отметка 04:24');
 
 // AIR-993: a part paints only its own values.
 {

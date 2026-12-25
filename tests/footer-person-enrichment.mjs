@@ -125,8 +125,8 @@ assert.deepEqual([...seen].sort(),['active','bootstrapping','disabled','failing'
 {const t=setup(world({scope:'none'}));const {body,source}=await t.footer();
  assert.equal(source.state,'off');
  const without={...body,integrations:{...body.integrations,sources:body.integrations.sources.filter(item=>item.id!=='person_enrichment')}};
- assert.deepEqual(view(body).line?.level??'ok',view(without).line?.level??'ok','adding the off person row changes nothing in the compact aggregate');
- assert.deepEqual([own(body).level,own(body).problem],['ok',''],'off is not a problem');
+ assert.deepEqual([own(body).level,own(body).problem],['off','персоны: не включены'],'off is visible and never counted as working');
+ assert.notEqual(view(body).line.text,'Всё работает');
  assert.equal(body.integrations.failedCount,without.integrations.failedCount);}
 
 // ---- 3. names and portraits are separate; a missing count is «нет данных», never 0
@@ -136,10 +136,10 @@ assert.deepEqual([...seen].sort(),['active','bootstrapping','disabled','failing'
  assert.equal(source.names.complete,null,'coverage needs a deep read: unknown, not 0');assert.equal(source.portraits.present,null);
  assert.equal(source.lastSuccessAt,T(-5*MIN),'the last success is the newest Person progress of the ticks');
  const line=row(body);
- assert.equal(line,'фильмы и персоны · ждут 3 имён · ждут 1 портретов');}
+ assert.equal(line,'','the card takes its queue numbers only from the dated hourly count');}
 {const t=setup(world({rows:[],ticks:[{ageMs:5*MIN,person:T(-5*MIN)}]}));const {body,source}=await t.footer();
  assert.deepEqual([source.names.backlog,source.portraits.backlog],[0,0]);
- assert.equal(row(body),'фильмы и персоны','an empty backlog adds no queue number');}
+ assert.equal(row(body),'','an empty backlog adds no queue number');}
 // a failed read of the Person tables: typed unknown, the counts are null and read «нет данных»/are not shown, never 0
 {const t=setup(world({rows:due(4)}),{});const f=t.env.DB;
  const dead=setup(world({rows:due(4)}),{onQuery:async text=>{if(/person_enrichment_state/.test(text))throw new Error('D1_ERROR: boom');}});
@@ -147,7 +147,7 @@ assert.deepEqual([...seen].sort(),['active','bootstrapping','disabled','failing'
  assert.deepEqual([source.state,source.code,source.status],['unknown','person_unreadable','unknown']);
  assert.deepEqual([source.names.backlog,source.names.failing,source.portraits.backlog,source.portraits.failing],[null,null,null,null]);
  const line=row(body);
- assert.equal(line,'статус людей не прочитан · фильмы и персоны');
+ assert.equal(line,'статус людей не прочитан');
  assert.doesNotMatch(line,/\b0\b|работает|ждут/,'unknown is never healthy and never 0');
  assert.ok(['attention'].includes(body.integrations.aggregate)||body.integrations.attentionCount>=1,'an unreadable person row asks for attention');}
 // the whole person read failing (every statement) leaves the footer alive: the row is unknown and the source is named in `degraded`
@@ -165,7 +165,7 @@ assert.deepEqual([...seen].sort(),['active','bootstrapping','disabled','failing'
  const t=setup(world(spec));const {source}=await t.footer();assert.equal(source.state,'degraded','without a lease the same facts are stale');
  const w=setup(world({...spec,lease:live}));const waited=(await w.footer()).source;
  assert.deepEqual([waited.state,waited.code],['waiting','person_waiting_film'],'a live Film lease turns the same facts into an honest wait');
- assert.equal(row((await w.footer()).body),'фильмы и персоны · ждут 2 имён · ждут 2 портретов');}
+ assert.equal(row((await w.footer()).body),'');}
 
 // ---- 5. the footer feeds the model the NEWEST personProgressAt of the recent ticks (a tick without the key and a malformed value are not progress)
 {const t=setup(world({rows:due(4,{due:T(-8*H),updated:T(-8*H)}),ticks:[{ageMs:7*H,person:T(-7*H)},{ageMs:2*MIN},{ageMs:30*MIN,person:T(-20*MIN)},{ageMs:50*MIN,person:'not-a-date'}]}));
@@ -193,7 +193,7 @@ assert.deepEqual([...seen].sort(),['active','bootstrapping','disabled','failing'
  assert.deepEqual(t.statements.filter(text=>SQL_WRITE.test(text)),[],'no writing statement');
  for(const key of ['deepStatus','deepProgress','deepPortrait'])assert.ok(!t.statements.some(text=>text===Model.QUERIES[key]),'the footer never runs the unbounded '+key+' scan');
  const tickReads=t.statements.filter(text=>/FROM catalog_enrichment_tick/.test(text)&&/personProgressAt|counts_json/.test(text));
- assert.ok(tickReads.length>=1&&tickReads.every(text=>/ORDER BY started_at DESC LIMIT (\?|500)/.test(text)),'the Person progress read is an index-ordered, bounded window');
+ assert.ok(tickReads.length>=1&&tickReads.every(text=>/ORDER BY started_at DESC LIMIT (\?|500|200)/.test(text)),'the Person progress read is an index-ordered, bounded window');
  const state=t.statements.filter(text=>/person_enrichment_state/.test(text));
  assert.ok(state.length>0&&state.every(text=>/^\s*SELECT/i.test(text)),'only SELECTs of the Person tables');
  assert.ok(state.some(text=>/SELECT part,COUNT\(\*\) n.*LIMIT/.test(text))&&state.some(text=>/ORDER BY COALESCE\(retry_at,''\),due_since LIMIT 1/.test(text)),'the shallow model queries are the exported ones');}
@@ -204,15 +204,16 @@ assert.deepEqual([...seen].sort(),['active','bootstrapping','disabled','failing'
 // ---- 7. wording samples, compact vs detailed
 {const body={generatedAt:iso(T0),integrations:{aggregate:'attention',attentionCount:1,failedCount:0,sources:[
  {id:'person_enrichment',role:'capability',state:'degraded',code:'person_stale',lastSuccessAt:T(-3*H),lastFailureAt:null,status:'stale',names:{backlog:12000,failing:null,complete:null},portraits:{backlog:null,failing:0,present:null},lowerBound:true,inboxPending:3,nextRetryAt:null,oldestDueAt:T(-3*H),bootstrap:'done',progressAt:T(-3*H)}]}};
- assert.equal(row(body),'нет прогресса по людям больше 2 ч · фильмы и персоны · ждут не менее 12 000 имён','a missing portrait count has no number');
+ assert.equal(row(body),'нет прогресса по людям больше 2 ч','live work-row backlogs are not mixed with the Person counts');
  assert.equal(view(body).line.text,'Метаданные: нет прогресса по людям больше 2 ч');
  assert.equal((await adminRender(body)).cards,painted(body));}
 {const make=extra=>({integrations:{aggregate:'healthy',attentionCount:0,failedCount:0,sources:[{id:'person_enrichment',role:'capability',lastSuccessAt:null,lastFailureAt:null,...extra}]}});
  const text=extra=>row(make(extra));
- assert.equal(text({state:'off',code:'person_disabled'}),'фильмы и персоны');
- assert.equal(text({state:'unknown',code:'person_unreadable'}),'статус людей не прочитан · фильмы и персоны');
+ assert.equal(text({state:'off',code:'person_disabled'}),'персоны: выключено');
+ assert.equal(text({state:'waiting',code:'person_paused'}),'персоны: приостановлено');
+ assert.equal(text({state:'unknown',code:'person_unreadable'}),'статус людей не прочитан');
  // a count is stated only when it was read and is above zero
- assert.equal(text({state:'healthy',code:'person_idle',names:{backlog:0},portraits:{backlog:null}}),'фильмы и персоны');}
+ assert.equal(text({state:'healthy',code:'person_idle',names:{backlog:0},portraits:{backlog:null}}),'');}
 
 // the row is a SEPARATE row, beside the resolver and the Producer, in the programme page markup
 // Person enrichment reads inside the «Метаданные» card of the programme page.
@@ -240,20 +241,26 @@ assert.match(buildSource,/scopedImports\('src\/person-enrichment-status\.js','Pe
 
 console.log('Footer person enrichment: every state on the real schema, calm production default, typed unknown, separate names and portraits, honest Film wait, tick progress input, zero-write and bounded reads, programme and admin rendering passed');
 
-// ---- AIR-1152: the «Люди» numbers are a stored count: one writer (the hourly cron), at most one count per 6 h, the GET only reads the row.
+// ---- AIR-1152: the «Люди» numbers are stored counts: one writer (the hourly cron), the queue hourly and the rest every 6 h, the GET only reads the row.
 {const file=world({rows:[{person:1,part:'name',source:'tmdb',status:'due',failures:1},{person:1,part:'portrait',source:'tmdb',status:'due'},
-  {person:2,part:'name',source:'tmdb',status:'complete_with_gaps'},{person:3,part:'name',source:'tmdb',status:'complete'}]});
+  {person:2,part:'name',source:'tmdb',status:'complete_with_gaps'},{person:3,part:'name',source:'tmdb',status:'needs_attention'}]});
  exec(file,"INSERT INTO person_search_sort (person_id,sort_key,unnamed,indexed_partial) VALUES ('person:tmdb_actor/1','anna',0,0),('person:tmdb_actor/2','анна',0,0),('person:tmdb_actor/3','',1,0)");
  exec(file,"UPDATE person_search_state SET state='open' WHERE id=1");
- const t=setup(file);
+ let broken=null;
+ const t=setup(file,{onQuery:async text=>{if(broken&&broken.test(text))throw new Error('D1_ERROR: boom');}});
+ const Store=()=>vm.runInContext('FooterPeopleStore',t.ctx),refresh=now=>Store().refreshFooterPeople(t.env,{now});
  assert.equal((await t.footer()).body.people,null,'nothing counted yet: no rows, not zeros');
- assert.equal((await vm.runInContext('FooterPeopleStore',t.ctx).refreshFooterPeople(t.env,{now:T0})).refreshed,true);
+ assert.deepEqual(plain((await refresh(T0)).refreshed),['queue','full']);
  t.statements.length=0;
  const {body}=await t.footer();
- assert.deepEqual(body.people,{at:iso(T0),total:3,russian:1,portraits:0,nameQueued:1,portraitQueued:1,deferred:1,absent:1});
+ assert.deepEqual(body.people,{queue:{at:iso(T0),nameQueued:1,portraitQueued:1,deferred:1},full:{at:iso(T0),total:3,russian:1,portraits:0,absent:1,needsDecision:1,filmNeedsDecision:0}});
  assert.deepEqual(t.statements.filter(text=>SQL_WRITE.test(text)),[],'the GET writes nothing');
- assert.ok(!t.statements.some(text=>/FROM person_search_sort|GROUP BY person_id/.test(text)),'the GET counts nothing');
- assert.equal((await vm.runInContext('FooterPeopleStore',t.ctx).refreshFooterPeople(t.env,{now:T0+5*H})).reason,'fresh');
- assert.equal((await vm.runInContext('FooterPeopleStore',t.ctx).refreshFooterPeople(t.env,{now:T0+6*H})).refreshed,true);
+ assert.ok(!t.statements.some(text=>/FROM person_search_sort|GROUP BY person_id|INDEXED BY person_enrichment_state_runnable/.test(text)),'the GET counts nothing');
+ assert.equal((await refresh(T0+10*MIN)).reason,'fresh');
+ assert.deepEqual(plain((await refresh(T0+H)).refreshed),['queue'],'the queue is hourly, the full counts wait');
+ broken=/GROUP BY person_id/;
+ assert.deepEqual(plain((await refresh(T0+6*H))),{refreshed:['queue'],failed:['full']});
+ assert.equal((await t.footer()).body.people.full.at,iso(T0),'a failed count keeps the previous numbers with their own time, never a partial group');
+ assert.equal((await refresh(T0+6*H+10*MIN)).reason,'fresh','a failed count is not retried before its next turn');
 }
-console.log('Footer people snapshot: stored count, age gate, read-only GET passed');
+console.log('Footer people snapshot: two dated groups, cadence, failure keeps the last numbers, read-only GET passed');

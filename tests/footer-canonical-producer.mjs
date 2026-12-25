@@ -105,7 +105,7 @@ async function agree(t,now,expected){
  for(let step=0;step<=4;step++){w.run=run(w,{n_applied:50*(step+1),updated_at:at(T0+step*H)});await agree(t,T0+step*H+5*MIN,step<2?'waiting':'lagging');}
  const r=await agree(t,T0+4*H+10*MIN,'lagging');
  assert.deepEqual([r.source.state,r.source.code],['running','producer_lagging']);
- assert.equal(r.line,'осталось 150 из 400');
+ assert.equal(r.line,'отстаёт от программы · осталось 150 из 400');
 }
 
 // 5. Stalled: no durable progress for more than 2 h. Attention in the row and in the compact aggregate, with the last proven progress.

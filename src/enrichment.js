@@ -2155,7 +2155,6 @@ function queueStatusView(q){return q?{schemaVersion:q.schemaVersion,hotCount:q.h
 // The identities are linked through the stored records, and the metadata cache holds links no other record has (a watched film known only by its Letterboxd id).
 // Collection facts (watched/rated) come from the view index and stay live when the published programme
 // or catalog cannot be read (AIR-903 owner decision 20 Dec 2026: one failed subsystem stubs only itself).
-// newUnseen still needs the watchlist, catalog, index and metadata so a watchlisted film is never counted as new.
 function footerPlainObject(value){return !!value&&typeof value==='object'&&!Array.isArray(value);}
 function footerIdentitySources({index,watchlist,metadata}){return typeof catalogLidTmdb==='function'&&footerPlainObject(index)&&Array.isArray(watchlist?.films)&&footerPlainObject(metadata);}
 function footerIdentity(id,byLid){
@@ -2198,63 +2197,6 @@ function footerCollection({report,catalog,watchlist,index,metadata}){
 // "New and interesting": a verified catalog movie outside the watchlist that the owner has neither watched nor rated, with a prediction that is current for the
 // current profile and fingerprint and passes the same floor as «Находки» (rating 4.0+, chance of 4+ at least 70%, effective confidence not low). The two ranges
 // do not overlap: 4.0 to 4.4 and 4.5 and above. The show window is not applied: this counts the collection, not the airing now.
-function footerNewUnseen({report,catalog,watchlist,index,metadata,profile,freshness}){
- const unknown={state:'unknown',rating40to44:null,rating45plus:null};
- // Without a freshness rule nothing can be called current: that is unknown, not "no eligible film".
- // The programme films (not flagged catalog-only) are part of the exclusion, so an absent programme is an unknown membership, not an empty one.
- if(!profile||typeof freshness?.indexed!=='function'||!footerPlainObject(catalog)||!footerPlainObject(report)||!footerIdentitySources({index,watchlist,metadata}))return unknown;
- const byLid=catalogLidTmdb({metadata,watchlist,programme:report,catalog}),listed=new Set();
- for(const film of [...watchlist.films,...(report?.films||[]).filter(film=>film?.catalogOnly!==true)]){if(film?.id!=null)listed.add(footerIdentity(film.id,byLid));}
- // A recorded watchlist fact, either value, is membership: it is not a first-watch offer.
- for(const [id,item] of Object.entries(index))if(item?.watchlist===true||item?.watchlist===false)listed.add(footerIdentity(id,byLid));
- const facts=footerFacts(index,byLid),groups=new Map();
- for(const film of Object.values(catalog)){
-  if(!film?.tmdbId||film.canonicalIdentity!=='tmdb:'+String(film.tmdbId))continue;
-  const identity='tmdb:'+String(film.tmdbId),group=groups.get(identity)||[];group.push(film);groups.set(identity,group);
- }
- let rating40to44=0,rating45plus=0;
- for(const [identity,films] of groups){
-  if(listed.has(identity)||facts.watched.has(identity)||facts.rated.has(identity))continue;
-  let best=null;
-  for(const film of films){
-   const item=index[String(film.id)];
-   if(!item?.prediction||!freshness.indexed(item,film))continue;
-   const prediction=item.prediction,confidence=effectivePredictionConfidence(prediction);
-   if(prediction.stale||!Number.isFinite(prediction.predictedRating)||prediction.predictedRating<4||!Number.isFinite(prediction.probability4Plus)||prediction.probability4Plus<.7||!confidence||confidence==='low')continue;
-   if(best===null||prediction.predictedRating>best)best=prediction.predictedRating;
-  }
-  if(best===null)continue;
-  if(best>=4.5)rating45plus++;else rating40to44++;
- }
- return {state:'ok',rating40to44,rating45plus};
-}
-// After Stage A is open, prediction buckets stay the caller's; Personal terms move to listing evidence and the typed read.
-function footerNewUnseenBuckets({report,catalog,watchlist,index,metadata,profile,freshness}){
- const unknown={state:'unknown',rating40to44:null,rating45plus:null,items:null};
- if(!profile||typeof freshness?.indexed!=='function'||!footerPlainObject(catalog)||!footerPlainObject(report)||!footerIdentitySources({index,watchlist,metadata}))return unknown;
- const byLid=catalogLidTmdb({metadata,watchlist,programme:report,catalog}),listed=new Set();
- for(const film of [...watchlist.films,...(report?.films||[]).filter(film=>film?.catalogOnly!==true)]){if(film?.id!=null)listed.add(footerIdentity(film.id,byLid));}
- const groups=new Map();
- for(const film of Object.values(catalog)){
-  if(!film?.tmdbId||film.canonicalIdentity!=='tmdb:'+String(film.tmdbId))continue;
-  const identity='tmdb:'+String(film.tmdbId),group=groups.get(identity)||[];group.push(film);groups.set(identity,group);
- }
- const items=[];
- for(const [identity,films] of groups){
-  if(listed.has(identity))continue;
-  let best=null,chosen=null;
-  for(const film of films){
-   const item=index[String(film.id)];
-   if(!item?.prediction||!freshness.indexed(item,film))continue;
-   const prediction=item.prediction,confidence=effectivePredictionConfidence(prediction);
-   if(prediction.stale||!Number.isFinite(prediction.predictedRating)||prediction.predictedRating<4||!Number.isFinite(prediction.probability4Plus)||prediction.probability4Plus<.7||!confidence||confidence==='low')continue;
-   if(best===null||prediction.predictedRating>best){best=prediction.predictedRating;chosen=film;}
-  }
-  if(best===null||!chosen)continue;
-  items.push({address:{key:String(chosen.id),tmdbId:String(chosen.tmdbId)},predictionBucket:best>=4.5?'45plus':'40to44'});
- }
- return {state:'ok',items};
-}
 // AIR-519: under the completed-only rule a film's showings are those of the completed programme for its TMDB id (withCompletedShows), so whether it airs
 // in the window is decided from that list directly. The film is not copied with its showings (that copied the whole catalogue on every footer read); the
 // answer is the one the overlaid copy gave: the copy kept every field but `shows`, and filmIsHot reads only `shows` of a film that has the array.
@@ -3010,13 +2952,15 @@ function catalogEnrichmentIntegration(facts,monitorOn){
  if(facts.state!=='active')return entry('off','enrichment_off',facts.finishedAt);
  if(!monitorOn)return entry('unknown','no_data',facts.finishedAt);
  if(facts.incidents>0)return entry('degraded','enrichment_attention',facts.finishedAt);
+ // A run that ended for anything but a normal yield or the publication hold is named, never read as working.
+ if(facts.tickState==='stopped'&&!['yield','held'].includes(facts.tickStop))return entry('waiting','enrichment_stopped',facts.finishedAt);
  if(facts.tickState==='started')return entry('running','running',facts.finishedAt);
  return entry(facts.tickState?'healthy':'unknown',facts.tickState?'ok':'no_data',facts.finishedAt);
 }
 // AIR-993 (owner decision): the footer is read in three parts, so the fast lines are not held by the slow ones. A part reads only the sources its own
 // lines need and answers only its own fields: `state` (health, queue, runs, profile, EPG horizon), `recognition` (the Discovery ledger) and `index`
-// (collection, coverage, new unseen: the catalog and the view index). No part is the whole answer.
-const FOOTER_PARTS={state:['profile','integrations','schedule','predictions','watchlist','lastRun','epgTmdb'],recognition:['epgTmdb','people'],index:['collection','recommendations','coverage','epgTmdb']};
+// (collection and coverage: the catalog and the view index). No part is the whole answer.
+const FOOTER_PARTS={state:['profile','integrations','schedule','predictions','watchlist','lastRun','epgTmdb'],recognition:['epgTmdb','people'],index:['collection','coverage','epgTmdb']};
 const FOOTER_PART_EPG={state:['epgStart','epgEnd','channels','checkedTransmissions'],recognition:['recognizedFilms','pendingRecognition','historicalUnresolved','ledgerTotal'],index:['confirmedMovies','cacheOffWindow']};
 function footerPartAnswer(part,full){
  if(!part)return full;
@@ -3131,17 +3075,6 @@ async function footerStatus(env,part=null){
  if(filmIdQueue&&queueLoad?.refused&&!degraded.includes('queue'))degraded.push('queue');
  const storedQueue=filmIdQueue?null:queueLoad?.raw??null,queue=filmIdQueue?(queueLoad?.status??null):footerCompute(degraded,'queue_view',()=>queueStatusView(storedQueue),null),slices=filmIdQueue?(queueLoad?.slices??{hotPending:null,coldPending:null,outstanding:null,eligibleNow:null,deferredByRetry:null,retryExhausted:null,nextRetryAt:null}):footerCompute(degraded,'queue_view',()=>predictionQueueSlices(storedQueue),predictionQueueSlices(null));
  const collection=!indexRead?null:footerCompute(degraded,'collection',()=>footerCollection({report,catalog,watchlist,index,metadata}),{state:'unknown',total:null,watched:null,rated:null,watchlist:null});
- let newUnseen=!indexRead?null:footerCompute(degraded,'recommendations',()=>footerNewUnseen({report,catalog,watchlist,index,metadata,profile,freshness}),{state:'unknown',rating40to44:null,rating45plus:null});
- if(indexRead&&typeof PersonalConsumerRoute!=='undefined'&&typeof PersonalConsumerRoute.consumerAuthority==='function'){
-  try{
-   const authority=await PersonalConsumerRoute.consumerAuthority(env);
-   if(authority.authority==='unavailable')newUnseen={state:'unknown',rating40to44:null,rating45plus:null};
-   else if(authority.authority==='d1'){
-    const prepared=footerNewUnseenBuckets({report,catalog,watchlist,index,metadata,profile,freshness});
-    newUnseen=prepared.state==='ok'?await PersonalConsumerRoute.footerPersonalRoute(env,prepared.items):{state:'unknown',rating40to44:null,rating45plus:null};
-   }
-  }catch{newUnseen={state:'unknown',rating40to44:null,rating45plus:null};if(!degraded.includes('recommendations'))degraded.push('recommendations');}
- }
  const recognized=ledger?.recognized??null,counts=ledger?.counts??null;
  const pendingRecognition=counts?counts.currentUnresolved:null,historicalUnresolved=counts?counts.historicalUnresolved+counts.expiredInactive:null;
  const difference=(total,current)=>Number.isInteger(total)&&Number.isInteger(current)?total-current:null;
@@ -3153,13 +3086,13 @@ async function footerStatus(env,part=null){
   watchlistMembership=await guard('watchlist_membership',()=>WatchlistD1.membershipFreshness(env));
   if(!watchlistMembership)watchlistMembership={authority:'unreadable'};
  }
- const answer=footerPartAnswer(part,{schemaVersion:1,generatedAt:new Date().toISOString(),profile:profile?{version:profile.version,updatedAt:profile.updatedAt}:null,collection,recommendations:{newUnseen},coverage:coverageKnown?{...coverage,localPercent:coveragePercent(coverage.currentPredictionsTotal,coverage.confirmedFilmsTotal),windowPercent:coveragePercent(coverage.windowCurrentPredictions,coverage.windowFilmsTotal),windowPendingTotal:coverage.windowFilmsTotal-coverage.windowCurrentPredictions}:{...coverage,localPercent:null,windowPercent:null,windowPendingTotal:null},predictions:{pendingHot:filmIdQueue?(queue?.hotRemaining??null):(queue?.hotRemaining??difference(coverage.windowFilmsTotal,coverage.windowCurrentPredictions)),pendingCold:filmIdQueue?(queue?.coldRemaining??null):(queue?.coldRemaining??coverage.pendingOffWindowTotal),outstanding:slices.outstanding,eligibleNow:slices.eligibleNow,deferredByRetry:slices.deferredByRetry,retryExhausted:slices.retryExhausted,nextRetryAt:slices.nextRetryAt,pendingOffWindow:coverage.pendingOffWindowTotal,currentBatch:live?{size:run.batchSize??run.selectedIds?.length??null}:null,nextBatchSize:filmIdQueue?null:(queue?.adaptiveBatch?.batchSize??0),nextScheduledRun:null},epgTmdb:{recognizedFilms:recognized?recognized.size:null,pendingRecognition,historicalUnresolved,ledgerTotal:counts?counts.ledgerTotal:null,confirmedMovies:coverage.confirmedFilmsTotal,cacheOffWindow:coverage.cacheOffWindowTotal,epgStart:report?.stats?.epgStart??null,epgEnd:report?.stats?.epgEnd??null,channels:report?.stats?.channels??null,checkedTransmissions:report?.stats?.scanned??null},watchlist:{films:report?(report.watchlistCount??report.films?.length??0):null,updatedAt:report?.watchlistUpdatedAt||report?.updatedAt||null,titleMissing:report?.stats?.titleMissing??0,titleProvisional:report?.stats?.titleProvisional??0,metadataMissing:report?.stats?.metadataMissing??0},lastRun:run?{status:runStatus,reason,startedAt:run.createdAt||null,finishedAt:run.completedAt||null,added:summary?summary.added:null,failed:summary?summary.failed:null}:null,integrations:!stateRead?null:footerCompute(degraded,'integrations',()=>integrationHealth({posters,producer,person,enrichment:catalogEnrichmentIntegration(enrichmentFacts,env?.MONITOR==='on'),sync,ratings,enabled:false,report,continuation,discoveryStatus,discoveryQueue,run,live,now:Date.now(),watchlistIngest,watchlistMembership,ratingsRun,ratingsBlocked,ratingsUnread,recentRuns:predictionRuns,queue:filmIdQueue?{lastBatch:null}:storedQueue,slices:filmIdQueue?slices:null,predictionClock}),{aggregate:'unknown',attentionCount:null,failedCount:null,sources:[]}),...(degraded.length?{degraded:[...degraded]}:{})});
+ const answer=footerPartAnswer(part,{schemaVersion:1,generatedAt:new Date().toISOString(),profile:profile?{version:profile.version,updatedAt:profile.updatedAt}:null,collection,coverage:coverageKnown?{...coverage,localPercent:coveragePercent(coverage.currentPredictionsTotal,coverage.confirmedFilmsTotal),windowPercent:coveragePercent(coverage.windowCurrentPredictions,coverage.windowFilmsTotal),windowPendingTotal:coverage.windowFilmsTotal-coverage.windowCurrentPredictions}:{...coverage,localPercent:null,windowPercent:null,windowPendingTotal:null},predictions:{pendingHot:filmIdQueue?(queue?.hotRemaining??null):(queue?.hotRemaining??difference(coverage.windowFilmsTotal,coverage.windowCurrentPredictions)),pendingCold:filmIdQueue?(queue?.coldRemaining??null):(queue?.coldRemaining??coverage.pendingOffWindowTotal),outstanding:slices.outstanding,eligibleNow:slices.eligibleNow,deferredByRetry:slices.deferredByRetry,retryExhausted:slices.retryExhausted,nextRetryAt:slices.nextRetryAt,pendingOffWindow:coverage.pendingOffWindowTotal,currentBatch:live?{size:run.batchSize??run.selectedIds?.length??null}:null,nextBatchSize:filmIdQueue?null:(queue?.adaptiveBatch?.batchSize??0),nextScheduledRun:null},epgTmdb:{recognizedFilms:recognized?recognized.size:null,pendingRecognition,historicalUnresolved,ledgerTotal:counts?counts.ledgerTotal:null,confirmedMovies:coverage.confirmedFilmsTotal,cacheOffWindow:coverage.cacheOffWindowTotal,epgStart:report?.stats?.epgStart??null,epgEnd:report?.stats?.epgEnd??null,channels:report?.stats?.channels??null,checkedTransmissions:report?.stats?.scanned??null},watchlist:{films:report?(report.watchlistCount??report.films?.length??0):null,updatedAt:report?.watchlistUpdatedAt||report?.updatedAt||null,titleMissing:report?.stats?.titleMissing??0,titleProvisional:report?.stats?.titleProvisional??0,metadataMissing:report?.stats?.metadataMissing??0},lastRun:run?{status:runStatus,reason,startedAt:run.createdAt||null,finishedAt:run.completedAt||null,added:summary?summary.added:null,failed:summary?summary.failed:null}:null,integrations:!stateRead?null:footerCompute(degraded,'integrations',()=>integrationHealth({posters,producer,person,enrichment:catalogEnrichmentIntegration(enrichmentFacts,env?.MONITOR==='on'),sync,ratings,enabled:false,report,continuation,discoveryStatus,discoveryQueue,run,live,now:Date.now(),watchlistIngest,watchlistMembership,ratingsRun,ratingsBlocked,ratingsUnread,recentRuns:predictionRuns,queue:filmIdQueue?{lastBatch:null}:storedQueue,slices:filmIdQueue?slices:null,predictionClock}),{aggregate:'unknown',attentionCount:null,failedCount:null,sources:[]}),...(degraded.length?{degraded:[...degraded]}:{})});
  // AIR-1152: the planned starts and the people numbers ride in their own fields of the `state` and `recognition` parts.
  if(stateRead){const started=Date.now();answer.schedule=await footerSchedule(env,{now:started,sources:answer.integrations?.sources,continuation});stages.schedule=Date.now()-started;}
  if(recognitionRead){const people=await guard('people_snapshot',async()=>typeof FooterPeopleStore!=='undefined'?FooterPeopleStore.readFooterPeople(env):null);answer.people=people??null;}
  if(recognitionRead&&answer.epgTmdb)answer.epgTmdb.finds=footerFinds(counts,ledger?.statuses);
  // AIR-993: the line also names what the answer shows as unknown (source and block names only), so «нет данных» on a page has a cause in the logs.
- const unknownBlocks=[collection&&collection.state!=='ok'&&'collection',newUnseen&&newUnseen.state!=='ok'&&'recommendations',indexRead&&!coverageKnown&&'coverage'].filter(Boolean);
+ const unknownBlocks=[collection&&collection.state!=='ok'&&'collection',indexRead&&!coverageKnown&&'coverage'].filter(Boolean);
  stages.total=Date.now()-startedAt;
  try{console.log(JSON.stringify({event:'footer_stages',...(part?{part}:{}),...stages,...(degraded.length?{degraded}:{}),...(unknownBlocks.length?{unknown:unknownBlocks}:{})}));}catch{/* a log line is never part of the answer */}
  return answer;

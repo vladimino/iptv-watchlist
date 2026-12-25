@@ -84,7 +84,7 @@ const cardOf=(sources,file)=>{
 };
 const stateless={id:'posters',role:'source',lastSuccessAt:null,lastFailureAt:null,freshnessAt:null,nextAttemptAt:null,lastWeek:null};
 const expectations=[
- [{state:'healthy',code:'poster_idle',lastSuccessAt:'2026-11-15T03:24:00.000Z',lastWeek:{checked:5,hydrated:0,noPoster:3,pending:0}},'ok',/^$/,'очередь пуста','15 нояб'],
+ [{state:'healthy',code:'poster_idle',lastSuccessAt:'2026-11-15T03:24:00.000Z',lastWeek:{checked:5,hydrated:0,noPoster:3,pending:0}},'ok',/^$/,'проверено 5 · новых постеров 0 · очередь пуста','15 нояб'],
  [{state:'waiting',code:'poster_retry_scheduled',lastWeek:{pending:4}},'ok',/^$/,'ждут 4',null],
  [{state:'degraded',code:'poster_overdue'},'warn',/еженедельная проверка не выполнена вовремя/,'',null],
  [{state:'degraded',code:'poster_stalled'},'warn',/зависла или отчёт не доставлен/,'',null],
