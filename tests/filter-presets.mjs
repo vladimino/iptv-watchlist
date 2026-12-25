@@ -116,6 +116,8 @@ const films='page=films&cwatch=1&canticipated=1&cstarted=1&carchive=1&csoon=1&cg
 assert.equal(normalized('page=people&role=both&watched=1&watchlist=1&soon=1'),'page=people&role=both&watched=1&watchlist=1&soon=1');
 assert.equal(normalized('page=people&q=x&sort=name&role=writer&watched=0&archive=1&soon=1&programme=1'),'page=people&archive=1');
 assert.equal(normalized('page=people&programme=1'),'page=people&programme=1');
+// AIR-1136: «Особо жду» is kept too.
+assert.equal(normalized('page=people&subscribed=1&watched=1'),'page=people&subscribed=1&watched=1');
 assert.equal(normalized(films),films);
 for(const rate of ['4','3','low','none'])assert.equal(normalized('page=films&crate='+rate),'page=films&crate='+rate);
 assert.equal(normalized('page=films&q=x&csort=alphabetical&genre=x&cwatch=0&cgenre=nope&cyfrom=1800&cseen=any&crate=5'),'page=films');

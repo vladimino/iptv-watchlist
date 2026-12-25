@@ -422,6 +422,9 @@ export const FILES={
  "person-catalog-screen.mjs": {
   "suite": "core"
  },
+ "person-bell-ui.mjs": {
+  "suite": "core"
+ },
  "person-catalog-shapes.mjs": {
   "suite": "core"
  },

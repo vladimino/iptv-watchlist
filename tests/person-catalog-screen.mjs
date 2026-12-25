@@ -51,6 +51,12 @@ assert.match(fail(400,'invalid_request','query_too_long','?q=a').text,/длин�
 assert.equal(Screen.failure(0,null,state).text,'Не удалось загрузить список.');
 assert.equal(Screen.failure(502,{error:{code:'stale_cursor'}},state).kind,'error','only the contract names a typed error');
 
+// ---- «Особо жду» (AIR-1136) --------------------------------------------------------------------------------------------------
+assert.equal(url('?subscribed=1'),'/people?subscribed=1');
+assert.equal(Screen.scenarioQuery(Screen.parse('?subscribed=1&q=a')),'subscribed=1','a scenario keeps the switch');
+assert.ok(sidebar.indexOf('data-people-presence="subscribed"')<sidebar.indexOf('data-people-role'),'listed first among the People filters');
+assert.match(sidebar,/data-people-subscribed hidden/,'nothing before the subscriptions are read');
+
 // ---- a small DOM ---------------------------------------------------------------------------------------------------------------
 const doc={activeElement:null};
 const unescape=text=>text.replace(/&(lt|gt|quot|#39|amp);/g,(_,name)=>({lt:'<',gt:'>',quot:'"','#39':"'",amp:'&'}[name]));

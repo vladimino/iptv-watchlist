@@ -15,7 +15,7 @@ const PersonCatalog=(()=>{
  // Lists remembered for Back and Forward in one visit; the oldest is dropped, and that entry then reads its first page.
  const MEMORY_MAX=10;
  const ROLES=['actor','director','both'];
- const PRESENCE=['watched','watchlist'];
+ const PRESENCE=['subscribed','watched','watchlist'];
  // «Показы»: one of `archive` and `soon`; `programme` is an old address that means both and has no segment of its own.
  const SHOWS=['archive','soon','programme'];
  const FLAGS=[...PRESENCE,...SHOWS];
@@ -30,7 +30,7 @@ const PersonCatalog=(()=>{
  const escape=value=>PersonCard.escape(value);
 
  // ---- state and its URL (pure) ---------------------------------------------------------------------------------------------------
- // {q, role, watched, watchlist, archive, soon, programme, sort, dir}: sort and dir are always effective; the defaults are left out of the URL.
+ // {q, role, subscribed, watched, watchlist, archive, soon, programme, sort, dir}: sort and dir are always effective; the defaults are left out of the URL.
  const defaultSort=q=>q?'relevance':'watched';
  function normalize(input={}){
   const q=String(input.q??'').trim();
@@ -38,7 +38,7 @@ const PersonCatalog=(()=>{
   if(sort==='relevance'&&!q)sort=defaultSort(q);
   const dir=sort!=='relevance'&&(input.dir==='asc'||input.dir==='desc')?input.dir:NATURAL[sort];
   const shows=SHOWS.find(id=>input[id]);
-  return {q,role:ROLES.includes(input.role)?input.role:'',watched:!!input.watched,watchlist:!!input.watchlist,...Object.fromEntries(SHOWS.map(id=>[id,id===shows])),sort,dir};
+  return {q,role:ROLES.includes(input.role)?input.role:'',subscribed:!!input.subscribed,watched:!!input.watched,watchlist:!!input.watchlist,...Object.fromEntries(SHOWS.map(id=>[id,id===shows])),sort,dir};
  }
  function parse(search){
   const params=new URLSearchParams(String(search||''));
@@ -63,7 +63,7 @@ const PersonCatalog=(()=>{
   return normalize({...state,...('q' in patch&&wasDefault?{sort:undefined,dir:undefined}:{}),...patch});
  }
  const filtered=state=>!!state.role||FLAGS.some(id=>state[id]);
- const selectedCount=state=>[state.role,state.watched,state.watchlist,SHOWS.some(id=>state[id])].filter(Boolean).length;
+ const selectedCount=state=>[state.role,state.subscribed,state.watched,state.watchlist,SHOWS.some(id=>state[id])].filter(Boolean).length;
  const NO_FILTERS=Object.freeze({role:'',...Object.fromEntries(FLAGS.map(id=>[id,false]))});
  // A saved scenario holds the filters only: no search text and no order (src/filter-presets.js keeps the same keys).
  const scenarioFilters=query=>{const state=parse(query);return Object.fromEntries(Object.keys(NO_FILTERS).map(id=>[id,state[id]]));};
@@ -105,6 +105,7 @@ const PersonCatalog=(()=>{
   if(model.loading&&!shown)return {kind:'loading',text:state.q?'Ищу…':'Загружаю список…',actions:[]};
   if(!shown&&model.next)return {kind:'open',text:'Пока никого не нашли, поиск ещё не закончен.',actions:[]};
   if(!shown){
+   if(state.subscribed&&!state.q&&selectedCount(state)===1)return {kind:'empty',text:'Пока никого в «Особо жду». Нажми колокольчик у человека, чтобы добавить.',actions:[RESET]};
    if(filtered(state))return {kind:'empty',text:'Никто не подходит под выбранные фильтры.',actions:state.q?[RESET,CLEAR]:[RESET]};
    return state.q?{kind:'empty',text:'Никого не нашли. Попробуй другое написание имени.',actions:[CLEAR]}:{kind:'empty',text:'В каталоге пока нет людей.',actions:[]};
   }
@@ -121,7 +122,9 @@ const PersonCatalog=(()=>{
  }
 
  // ---- markup ---------------------------------------------------------------------------------------------------------------------
- const itemsHTML=items=>items.map(item=>`<li>${PersonCard.card(item)}</li>`).join('');
+ // The bell is a sibling of the card link (a link may not hold a button); person-bell.js fills the slot once the subscriptions are read.
+ const bellSlot=item=>typeof PersonBell==='undefined'?'':PersonBell.slot(item.personId,PersonCard.name(item));
+ const itemsHTML=items=>items.map(item=>`<li>${PersonCard.card(item)}${bellSlot(item)}</li>`).join('');
  const SKELETON='<li aria-hidden="true"><span class="person-card people-skeleton"><span class="person-portrait"></span><span class="person-card-body"><i></i><i></i><i></i></span></span></li>'.repeat(SKELETONS);
  function ordersHTML(state){
   const current=state.sort+':'+state.dir;
@@ -142,8 +145,9 @@ const PersonCatalog=(()=>{
  function create(deps){
   const setTimer=deps.setTimeout||((...args)=>setTimeout(...args)),clearTimer=deps.clearTimeout||(id=>clearTimeout(id));
   const memory=new Map();
+  const bell=deps.bell??(typeof PersonBell==='undefined'?null:PersonBell);
   const scrollTail=deps.scrollTail??(typeof ScrollTail==='undefined'?null:ScrollTail);
-  let tail=null,root=null,context=null,view=null,model=null,timer=null,sequence=0,controller=null,scrollY=0;
+  let unwatchBell=null,tail=null,root=null,context=null,view=null,model=null,timer=null,sequence=0,controller=null,scrollY=0;
   const node=name=>root.querySelector(`[data-people-${name}]`),nodes=name=>[...root.querySelectorAll(`[data-people-${name}]`)];
   const fresh=state=>({state,items:[],next:null,total:null,incomplete:false,fallback:false,autoPages:0,hold:false,auto:false,restarted:false,loading:false,failure:null});
   // The scroll of this screen is followed while it is shown: on Back the browser may already have moved the page when hide() runs.
@@ -168,7 +172,9 @@ const PersonCatalog=(()=>{
    if(context.summary){context.summary.hidden=false;context.summary.textContent=count?'выбрано: '+count:'Все люди';}
    if(!side)return;
    for(const button of side.role)button.setAttribute('aria-pressed',String(button.dataset.peopleRole===state.role));
-   for(const button of side.presence)button.setAttribute('aria-checked',String(state[button.dataset.peoplePresence]));
+   for(const button of side.presence)FilterUI.paintSwitch(button,state[button.dataset.peoplePresence]);
+   // «Особо жду» exists only while the subscriptions can be read; a filter already on stays visible so that it can be switched off.
+   if(side.subscribed)side.subscribed.hidden=!state.subscribed&&bell?.status()!=='ready';
    const shows=SHOWS.find(id=>state[id])||'';
    for(const button of side.shows)button.setAttribute('aria-pressed',String(button.dataset.peopleShows===shows));
    if(side.note)side.note.hidden=!state.programme;
@@ -180,7 +186,7 @@ const PersonCatalog=(()=>{
    let bound=sidebars.get(panel);
    if(!bound){
     const all=name=>[...panel.querySelectorAll(`[data-people-${name}]`)];
-    bound={role:all('role'),presence:all('presence'),shows:all('shows'),note:panel.querySelector('[data-people-shows-note]'),reset:panel.querySelector('[data-people-reset]')};
+    bound={role:all('role'),presence:all('presence'),shows:all('shows'),note:panel.querySelector('[data-people-shows-note]'),subscribed:panel.querySelector('[data-people-subscribed]'),reset:panel.querySelector('[data-people-reset]')};
     const pick=patch=>{if(model)choose(patch);};
     for(const button of bound.role)button.addEventListener('click',()=>pick({role:button.dataset.peopleRole}));
     for(const button of bound.presence)button.addEventListener('click',()=>{if(model)pick({[button.dataset.peoplePresence]:!model.state[button.dataset.peoplePresence]});});
@@ -215,7 +221,7 @@ const PersonCatalog=(()=>{
    root.setAttribute('aria-busy',String(model.loading));
    tail?.arm(view.sentinel,waiting());
   }
-  const paintList=()=>{view.list.innerHTML=itemsHTML(model.items);};
+  const paintList=()=>{view.list.innerHTML=itemsHTML(model.items);bell?.refresh(view.list);};
 
   // One owner action is one sequential chain of requests. Its identity is the state it started with, and only the newest chain may touch the page.
   async function load({reset,restarts=0,auto=false}){
@@ -259,7 +265,7 @@ const PersonCatalog=(()=>{
     if(body.fallbackSort==='name'){model.fallback=true;paintOrder();}
     if(!added.length&&model.next!==null&&continued<AUTO_CONTINUE_MAX){continued++;continue;}
     if(!added.length&&model.next!==null)model.hold=true;
-    if(!first&&added.length)view.list.insertAdjacentHTML('beforeend',itemsHTML(added));
+    if(!first&&added.length){view.list.insertAdjacentHTML('beforeend',itemsHTML(added));bell?.refresh(view.list);}
     const pressed=deps.document.activeElement===view.more;
     settle();
     if(pressed&&(added.length||view.more.hidden))((view.list.children[from]||view.list.lastElementChild)?.querySelector('a')||view.status).focus({preventScroll:true});
@@ -301,7 +307,7 @@ const PersonCatalog=(()=>{
    memory.delete(key);
    if(!model.items.length)return;
    const focused=deps.document.activeElement?.closest?.('a[data-person-link]')?.getAttribute('href')||null;
-   memory.set(key,{model:{...model,loading:false,failure:null},scrollY,focused});
+   memory.set(key,{bell:bell?.version()??0,model:{...model,loading:false,failure:null},scrollY,focused});
    while(memory.size>MEMORY_MAX)memory.delete(memory.keys().next().value);
   }
   function hide(){
@@ -309,6 +315,7 @@ const PersonCatalog=(()=>{
    cancelTimer();remember();
    sequence++;controller?.abort();controller=null;
    tail?.disconnect();tail=null;
+   unwatchBell?.();unwatchBell=null;
    deps.window.removeEventListener('scroll',onScroll);
    if(side)side.panel.hidden=true;
    if(context.summary)context.summary.hidden=true;
@@ -318,13 +325,17 @@ const PersonCatalog=(()=>{
    if(!target)return;
    hide();
    root=target;context=next;scrollY=0;
-   const state=parse(next.url.search),kept=next.navigation==='pop'?memory.get(pageHref(state)):null;
+   const state=parse(next.url.search),held=next.navigation==='pop'?memory.get(pageHref(state)):null;
+   // A bell pressed since the «Особо жду» list was left makes that list out of date: it is read again.
+   const kept=held&&!(state.subscribed&&held.bell!==(bell?.version()??0))?held:null;
    model=kept?{...kept.model}:fresh(state);
    root.innerHTML=frameHTML(state);
    view={title:node('title'),query:node('query'),sort:node('sort'),message:node('message'),status:node('status'),notes:node('notes'),actions:node('actions'),list:node('list'),moreStatus:node('more-status'),more:node('more'),sentinel:node('sentinel'),loading:node('loading')};
    tail=scrollTail?.create({Observer:deps.IntersectionObserver??deps.window.IntersectionObserver,margin:400,onVisible:()=>{if(waiting())load({reset:false,auto:true});}})??null;
    bind();
    side=bindSidebar(next.filters);paintSidebar();
+   unwatchBell=bell?.watch(()=>paintSidebar())??null;
+   bell?.start();
    deps.window.addEventListener('scroll',onScroll,{passive:true});
    if(!kept){if(next.navigation!=='load')view.title.focus({preventScroll:true});load({reset:true});return;}
    paintList();paintMessage();paintSidebar();

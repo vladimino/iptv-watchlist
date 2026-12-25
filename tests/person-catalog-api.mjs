@@ -69,14 +69,14 @@ const idsOf = body => body.items.map(item => item.personId);
   // The exact requests the /people screen builds (public/person-catalog.js `requestPath`): every state it can hold is read back as the same search, filters, order and direction.
   const Screen = vm.runInNewContext(fs.readFileSync('public/person-catalog.js', 'utf8') + ';PersonCatalog', {URLSearchParams, PersonCard: {escape: String}});
   let states = 0;
-  for (const text of ['', 'клинт иствуд', 'O\'Brien & Co + 1']) for (const role of ['', 'actor', 'director', 'both']) for (let bits = 0; bits < 32; bits += 1) for (const [sort, dir] of [[], ['relevance'], ['name', 'asc'], ['name', 'desc'], ['films', 'asc'], ['films', 'desc'], ['watched', 'asc'], ['watched', 'desc']]) {
-    const state = Screen.normalize({q: text, role, watched: bits & 1, watchlist: bits & 2, programme: bits & 4, archive: bits & 8, soon: bits & 16, sort, dir});
+  for (const text of ['', 'клинт иствуд', 'O\'Brien & Co + 1']) for (const role of ['', 'actor', 'director', 'both']) for (let bits = 0; bits < 64; bits += 1) for (const [sort, dir] of [[], ['relevance'], ['name', 'asc'], ['name', 'desc'], ['films', 'asc'], ['films', 'desc'], ['watched', 'asc'], ['watched', 'desc']]) {
+    const state = Screen.normalize({q: text, role, watched: bits & 1, watchlist: bits & 2, programme: bits & 4, archive: bits & 8, soon: bits & 16, subscribed: bits & 32, sort, dir});
     const url = new URL(Screen.requestPath(state, 'next'), 'https://x'), request = parse(Object.fromEntries(url.searchParams.entries()));
     assert.equal(url.pathname, '/api/catalog/persons');
-    assert.deepEqual([request.order, request.direction, request.filters, request.q, request.cursor, request.limit], [state.sort, state.dir, {role: role || null, watched: !!(bits & 1), watchlist: !!(bits & 2), programme: !!(bits & 4) && !(bits & 24), archive: !!(bits & 8), soon: !!(bits & 16) && !(bits & 8)}, text, 'next', 25], url.search);
+    assert.deepEqual([request.order, request.direction, request.filters, request.q, request.cursor, request.limit], [state.sort, state.dir, {role: role || null, watched: !!(bits & 1), watchlist: !!(bits & 2), programme: !!(bits & 4) && !(bits & 24), archive: !!(bits & 8), soon: !!(bits & 16) && !(bits & 8), subscribed: !!(bits & 32)}, text, 'next', 25], url.search);
     states += 1;
   }
-  assert.equal(states, 3072);
+  assert.equal(states, 6144);
   assert.deepEqual(refusal(await ask({q: Array.from({length: 60}, (_, i) => 'w' + i).join(' ')})).slice(0, 2), [400, 'invalid_request'], 'a query with too many words');
   for (const [input, reason] of [[{role: 'writer'}, 'invalid_role'], [{watched: '0'}, 'invalid_watched'], [{watchlist: 'true'}, 'invalid_watchlist'], [{programme: '2'}, 'invalid_programme'], [{archive: '2'}, 'invalid_archive'], [{soon: 'yes'}, 'invalid_soon'], [{sort: 'alphabetical'}, 'invalid_sort'], [{dir: 'up'}, 'invalid_direction'], [{sort: 'films', dir: 'up'}, 'invalid_direction'],
     [{sort: 'relevance'}, 'sort_requires_query'], [{q: 'a', dir: 'desc'}, 'direction_not_supported'], [{limit: '51'}, 'invalid_limit'], [{q: 'a'.repeat(201)}, 'query_too_long']]) {
@@ -314,6 +314,34 @@ for (const [preferred, original] of [[null, null], ['', ' '], ['!!!', null], [' 
   assert.ok(blind.body.items.every(item => item.portrait.status === 'unavailable' && item.counters.films !== null), 'an unreadable portrait hides nobody');
   exec(file, 'ALTER TABLE person_portrait_source RENAME COLUMN reference_hidden TO reference');
   assert.deepEqual(refusal(await Catalog.personCatalogResponse({}, {})).slice(0, 2), [503, 'unavailable'], 'no database');
+}
+
+// ---- 10a. «Особо жду» (AIR-1136): only subscribed Persons, over the whole list and every plan ----
+{
+  const chosen = [P(2), P(5), P(14), ALIASED];
+  const env = () => ({...counting(file).env, NOTIFICATIONS: 'on'});
+  const walk = async input => { const seen = []; let cursor; do { const {http, body} = await ask({subscribed: '1', limit: '1', ...input, ...(cursor ? {cursor} : {})}, {}, env()); assert.equal(http, 200, JSON.stringify(body)); seen.push(...idsOf(body)); cursor = body.next; } while (cursor); return seen; };
+  assert.deepEqual(refusal(await ask({subscribed: '1'}, {}, env())), [503, 'unavailable', 'person_subscriptions_unavailable'], 'no table yet');
+  // Only the table of 0105: this fixture's chain ends before the versions that migration checks for.
+  exec(file, /CREATE TABLE person_subscription[\s\S]*?STRICT;/.exec(fs.readFileSync(new URL('../migrations/0105_person_subscription.sql', import.meta.url), 'utf8'))[0]);
+  assert.deepEqual(await walk({}), [], 'no subscription, nobody');
+  // One row under a retired id: it names the survivor.
+  exec(file, chosen.map((id, i) => `INSERT INTO person_subscription (person_id,subscribed_at) VALUES (${q(id === P(14) ? 'person:actor/retired' : id)},'2026-12-0${i + 1}T00:00:00.000Z');`).join('') + `INSERT INTO person_redirect (from_id,to_person_id,at) VALUES ('person:actor/retired',${q(P(14))},'${AT}');`);
+  for (const sort of ['watched', 'films', 'name']) assert.deepEqual((await walk({sort})).sort(), [...chosen].sort(), sort);
+  assert.equal((await ask({subscribed: '1', sort: 'name'}, {}, env())).body.total, 4);
+  assert.deepEqual(await walk({q: 'Clint'}), [ALIASED]);
+  assert.deepEqual(await walk({q: 'common', sort: 'name'}), (await walk({sort: 'name'})).filter(id => id !== ALIASED));
+  assert.deepEqual((await walk({q: 'common', sort: 'watched'})).sort(), [P(14), P(2), P(5)].sort());
+  assert.deepEqual(await walk({q: ALIASED}), [ALIASED]);
+  assert.deepEqual(await walk({q: P(3)}), []);
+  // Combined with the other filters: the intersection, computed from the same route without the bell.
+  for (const input of [{role: 'director'}, {watched: '1'}, {watchlist: '1'}, {programme: '1'}, {watchlist: '1', programme: '1'}]) {
+    const all = idsOf((await ask({...input, sort: 'name', limit: '50'})).body);
+    assert.deepEqual((await walk({...input, sort: 'name'})).sort(), all.filter(id => chosen.includes(id)).sort(), JSON.stringify(input));
+  }
+  for (const off of [counting(file).env, {...counting(file).env, NOTIFICATIONS: 'off'}]) assert.deepEqual(refusal(await ask({subscribed: '1'}, {}, off)), [503, 'unavailable', 'person_subscriptions_unavailable']);
+  assert.deepEqual(refusal(await ask({subscribed: '2'})), [400, 'invalid_request', 'invalid_subscribed']);
+  exec(file, "DELETE FROM person_subscription; DELETE FROM person_redirect WHERE from_id='person:actor/retired';");
 }
 
 // ---- 11. the published programme through its real reader: `available` and `soon` count, an expired show does not ----

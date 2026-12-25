@@ -41,7 +41,7 @@ Per notification, shared by all devices. Only these two requests change it.
 
 ## Person subscriptions (`person-subscriptions/1`, stage 2)
 
-The storage side of the Person bell (AIR-1135). No UI uses it yet. With the table of migration 0105 absent both methods answer `503`, `person_subscriptions_unavailable`.
+The storage side of the Person bell (AIR-1135); the [UI](../../architecture/ui-and-read-models.md#stage-2-the-person-bell-air-1136-adr-0291-step-9) is AIR-1136. With the table of migration 0105 absent both methods answer `503`, `person_subscriptions_unavailable`.
 
 - `GET /api/person-subscriptions` (and `HEAD`): `{"contract":"person-subscriptions/1","subscriptions":[{"personId":"person:…","subscribedAt":"…"}]}`, oldest first. `personId` is the surviving Person: a stored id that was merged since is resolved through `person_redirect`.
 - `POST /api/person-subscriptions` with `{"personId":"person:…","subscribed":true|false}`: idempotent set-state; answers `{"personId","subscribed","subscribedAt"}` with the surviving id. A repeated "on" keeps `subscribedAt`; "off" by any id of the Person removes the subscription. "On" for an id that holds no `person_record` is `404`, `person_not_found`.
