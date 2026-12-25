@@ -31,7 +31,6 @@ const ADMIN_PERSON_TIER_TEXT = {owner: 'имя подтверждено тобо
 const ADMIN_PERSON_MATCH_TEXT = {preferred: 'имя', name_fact: 'имя', original: 'оригинальное имя', alias: 'другое имя'};
 // Image bytes only: commons.wikimedia.org serves file pages, not images, so it stays a text reference.
 const ADMIN_PERSON_PORTRAIT_HOSTS = ['image.tmdb.org', 'upload.wikimedia.org'];
-const ADMIN_PERSON_SCHEME_TEXT = {tmdb_person: 'TMDB', letterboxd_person: 'Letterboxd', wikidata: 'Wikidata'};
 
 function adminPersonReason(reason) {
   return ADMIN_PERSON_REASON_TEXT[reason] || (reason ? 'Не получилось прочитать. Повторите позже.' : '');
@@ -68,7 +67,7 @@ function adminPersonHit(row, state) {
       ? `<span class="admin-status admin-status-conflict">совпало с прежним именем «${adminEscape(row.matched.term || '')}» (сейчас человека зовут иначе)</span>`
       : `<span class="admin-status admin-status-plain">совпало: ${adminEscape(kind)}</span>`);
   }
-  const meta = row.originalName && row.originalName !== title.text ? 'оригинал: ' + row.originalName : '';
+  const meta = row.originalName && row.originalName !== title.text && !adminPersonCyrillic(row.originalName) ? 'оригинал: ' + row.originalName : '';
   const current = state.kind === 'person' && state.id === row.id ? ' aria-current="true"' : '';
   const next = adminUrl({...state, kind: 'person', id: row.id});
   return adminPersonHitLink(row, next, current, title, badges, meta) + adminMergePickButton(row, typeof adminMergePick === 'object' ? adminMergePick : null);
@@ -109,7 +108,7 @@ function adminPersonPortraitUrl(reference) {
   if (url.protocol !== 'https:' || url.username || url.password || url.port || url.pathname === '/' || !ADMIN_PERSON_PORTRAIT_HOSTS.includes(url.hostname)) return null;
   return reference;
 }
-// The licence and attribution of a portrait stay: they are the terms under which the image is shown.
+// Only a portrait that can be shown is on the card; its licence and attribution stay: they are the terms under which the image is shown.
 function adminPersonPortrait(portrait, name) {
   if (!portrait) return `<section class="admin-person-portrait" data-admin-person-portrait="unknown"><h3>Портрет</h3><p class="muted">Портрет не прочитан.</p></section>`;
   const license = [portrait.license, portrait.attribution].filter(Boolean).map(adminEscape).join(' · ');
@@ -125,44 +124,13 @@ function adminPersonPortrait(portrait, name) {
   const text = portrait.status === 'unusable' ? 'Портрет не используется: лицензия не позволяет показ.' : 'Портрета нет.';
   return `<section class="admin-person-portrait" data-admin-person-portrait="${adminEscape(portrait.status)}"><h3>Портрет</h3><p class="muted">${text}</p>${terms}</section>`;
 }
-// The public page of a link on its own site, when the key is a plain number there. The number stays inside the address.
-function adminPersonKeyUrl(scheme, value) {
-  if (scheme === 'tmdb_person' && /^\d+$/.test(String(value))) return 'https://www.themoviedb.org/person/' + value;
-  if (scheme === 'wikidata' && /^Q\d+$/.test(String(value))) return 'https://www.wikidata.org/wiki/' + value;
-  return null;
-}
-function adminPersonSite(scheme) { return ADMIN_PERSON_SCHEME_TEXT[scheme] || 'другой сайт'; }
-function adminPersonKeyLink(scheme, value) {
-  const url = adminPersonKeyUrl(scheme, value);
-  return url ? ` <a href="${adminEscape(url)}" rel="noopener noreferrer" target="_blank">открыть</a>` : '';
-}
-// A Person is made of records; the page names them «запись 1», «запись 2» in the order the card lists them.
-function adminPersonRecordName(person, recordId) {
-  const index = (person.records || []).findIndex(item => item.recordId === recordId);
-  return index < 0 ? 'другая запись' : 'запись ' + (index + 1);
-}
-function adminPersonKeys(person, state) {
-  const items = person.externalIds || [];
-  if (!items.length) return '<p class="muted">Связей с другими сайтами нет.</p>';
-  const rows = items.map(item => {
-    const states = [];
-    if (!item.effective && item.holder === 'other') states.push('занята другим человеком');
-    else if (!item.effective && item.holder === 'ambiguous') states.push('спорная');
-    if ((item.assertions || []).some(entry => entry.conflicting)) states.push('спорная');
-    else if ((item.assertions || []).some(entry => entry.trusted)) states.push('подтверждена');
-    const other = item.holder === 'other' && item.holderPersonId ? ` · <a href="${adminEscape(adminUrl({...state, kind: 'person', id: item.holderPersonId}))}" data-admin-kind="person" data-admin-id="${adminEscape(item.holderPersonId)}">открыть этого человека</a>` : '';
-    const bad = item.holder === 'ambiguous' || item.holder === 'other' || (item.assertions || []).some(entry => entry.conflicting);
-    return `<li${bad ? ' class="admin-person-conflict"' : ''}><b>${adminEscape(adminPersonSite(item.scheme))}</b>${states.length ? ' · ' + [...new Set(states)].map(adminEscape).join(' · ') : ''}${adminPersonKeyLink(item.scheme, item.value)}${other}</li>`;
-  }).join('');
-  const more = person.partial && person.partial.externalIds ? '<p class="muted">Показаны не все связи.</p>' : '';
-  return `<ul class="admin-person-list">${rows}</ul>${more}`;
-}
-function adminPersonAliases(person) {
-  const list = person.aliases || [];
-  if (!list.length) return '<p class="muted">Других имён нет.</p>';
-  const seen = new Set();
-  const rows = list.filter(item => !seen.has(item.value) && seen.add(item.value)).map(item => `<li>${adminEscape(item.value)}${item.preferred ? ' · основное' : ''}</li>`).join('');
-  return `<ul class="admin-person-list">${rows}</ul>${person.partial && person.partial.aliases ? '<p class="muted" data-admin-person-partial="aliases">Показаны не все имена.</p>' : ''}`;
+// The original name is shown in Latin letters. Some records keep a Russian spelling as the original: then a Latin name of the Person is taken instead, and with none there is no original to show.
+const adminPersonCyrillic = value => /\p{Script=Cyrillic}/u.test(String(value || ''));
+function adminPersonLatinName(original, aliases) {
+  if (original && !adminPersonCyrillic(original)) return original;
+  const latin = (aliases || []).filter(item => item && (item.kind || 'name') === 'name' && typeof item.value === 'string' && /\p{Script=Latin}/u.test(item.value) && !adminPersonCyrillic(item.value));
+  const found = latin.find(item => item.type !== 'aka') || latin[0];
+  return found ? found.value : null;
 }
 
 // One film row of the back-filmography: a link to the canonical Film (the Film card of the same page), its roles, and the typed title state.
@@ -214,21 +182,20 @@ function adminPersonDetailPanel(model, state) {
   const detail = model.detail;
   if (!detail || !detail.person) return adminPersonDetailTyped(detail || {verdict: 'unavailable', reason: 'person_read_unavailable'});
   const person = detail.person;
-  // The owner editor (S6a) is offered only on the canonical, non-redirected card: a redirected id is a former Person, and a legacy catalogue has no canonical Person to decide on.
+  // The name editor and the merge are offered only on the canonical, non-redirected card: a redirected id is a former Person, and a legacy catalogue has no canonical Person to decide on.
   const editable = detail.authority && detail.authority.mode === 'canonical' && (detail.verdict === 'found' || detail.verdict === 'conflict') && Number.isSafeInteger(person.revision);
-  const title = adminPersonTitle({name: person.name && person.name.value, nameState: person.nameState, nameFallback: person.nameFallback && person.nameFallback.value, id: person.personId});
+  const latin = adminPersonLatinName(person.originalName, person.aliases);
+  const title = adminPersonTitle({name: person.name && person.name.value, nameState: person.nameState, nameFallback: latin || (person.nameFallback && person.nameFallback.value), id: person.personId});
   const tier = person.name && ADMIN_PERSON_TIER_TEXT[person.name.tier] ? `<span class="admin-status admin-status-plain">${adminEscape(ADMIN_PERSON_TIER_TEXT[person.name.tier])}</span>` : '';
-  const verdictBadge = detail.verdict === 'found' ? '' : `<span class="admin-status admin-status-${detail.verdict === 'redirected' ? 'plain' : 'conflict'}">${adminEscape(ADMIN_PERSON_VERDICT_TEXT[detail.verdict])}</span>`;
+  const verdictBadge = detail.verdict === 'redirected' ? `<span class="admin-status admin-status-plain">${adminEscape(ADMIN_PERSON_VERDICT_TEXT.redirected)}</span>` : '';
   const badges = [verdictBadge, tier, ...adminPersonNameBadges({nameState: person.nameState, nameFallback: person.nameFallback && person.nameFallback.value, nameConflict: detail.conflicts && detail.conflicts.name ? detail.conflicts.name.candidates : null}), adminPersonRoles(person.roles)].join('');
   const redirected = detail.verdict === 'redirected' && detail.redirectedFrom
     ? '<p class="admin-provenance" data-admin-person-redirect>Открыт человек, с которым объединили запрошенного.</p>' : '';
   const nameConflict = detail.conflicts && detail.conflicts.name
     ? `<p class="admin-provenance" data-admin-person-name-conflict>Есть несколько вариантов имени: ${detail.conflicts.name.candidates.map(item => adminEscape(item.value)).join(' · ')}. Основное не выбрано.</p>` : '';
-  const keyConflicts = detail.conflicts && detail.conflicts.keys && detail.conflicts.keys.length
-    ? `<p class="admin-provenance" data-admin-person-key-conflict>Спорные связи: ${[...new Set(detail.conflicts.keys.map(item => adminPersonSite(item.scheme)))].map(adminEscape).join(' · ')}.</p>` : '';
-  const original = person.originalName && person.originalName !== title.text ? `<p class="admin-original">Оригинал: ${adminEscape(person.originalName)}</p>` : '';
+  const original = latin && latin !== title.text ? `<p class="admin-original">Оригинал: ${adminEscape(latin)}</p>` : '';
   const head = `<p class="eyebrow">ЧЕЛОВЕК</p><h2 id="admin-detail-title" tabindex="-1">${adminEscape(title.text)}</h2>${title.note ? `<p class="admin-provenance">${adminEscape(title.note)}</p>` : ''}${original}<div class="admin-badges">${badges}</div>`;
-  return `<section class="admin-canonical admin-person-card" data-admin-person-detail="${adminEscape(detail.verdict)}">${head}${redirected}${nameConflict}${keyConflicts}${adminPersonPortrait(detail.portrait, title.text)}`
-    + `<h3>Другие имена</h3>${adminPersonAliases(person)}<h3>Связи с другими сайтами</h3>${adminPersonKeys(person, state)}`
-    + `${adminPersonFilmography(model, state)}${editable ? adminPersonOwnerEditor(person, {phase: 'idle'}) : ''}${editable ? adminPersonMergeEditor(person, undefined, {pick: typeof adminMergePick === 'object' ? adminMergePick : null}) : ''}${editable ? '' : '<p class="muted admin-outside-note">Здесь ничего изменить нельзя.</p>'}</section>`;
+  const portrait = detail.portrait && detail.portrait.status === 'present' ? adminPersonPortrait(detail.portrait, title.text) : '';
+  return `<section class="admin-canonical admin-person-card" data-admin-person-detail="${adminEscape(detail.verdict)}">${head}${redirected}${nameConflict}${editable ? adminPersonOwnerEditor(person, {phase: 'idle'}) : '<p class="muted admin-outside-note">Здесь ничего изменить нельзя.</p>'}${portrait}`
+    + `${adminPersonFilmography(model, state)}${editable ? adminPersonMergeEditor(person, undefined, {pick: typeof adminMergePick === 'object' ? adminMergePick : null}) : ''}</section>`;
 }
