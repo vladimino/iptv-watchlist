@@ -7,6 +7,8 @@ Discovery admission remains a verified eligible TMDB **movie**. Accepted [ADR 02
 ```mermaid
 flowchart TD
     epg["Published EPG observation:<br/>title, year, duration, evidence key<br/>XMLTV category"]
+    series{"Series or show title,<br/>no owner override?"}
+    excluded["excluded_nonfilm with its reason;<br/>the observation is kept"]
     ledger[("Candidate ledger and decisions:<br/>R2 while the discovery marker is absent or r2;<br/>D1 only when that marker is d1 and cutover open")]
     eligible{"Current, eligible, non-terminal,<br/>retry allowed?"}
     defer["CAS per-key retryAt fence<br/>before TMDB; not checked"]
@@ -32,7 +34,9 @@ flowchart TD
     grouppage["Owner page /admin/identity/group:<br/>bounded prefix-range candidates of one movie;<br/>coverage always partial"]
     groupassign["discovery_identity_group_assign:<br/>1 to 10 explicitly selected keys;<br/>one confirmation, N child intents in one batch"]
     exclude["policy_exclude"]
-    epg --> ledger --> eligible
+    epg --> ledger --> series
+    series -->|yes| excluded
+    series -->|no| eligible
     eligible -->|no| unresolved
     eligible -->|yes| defer
     defer -->|fence written| search

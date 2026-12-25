@@ -3,8 +3,8 @@
 **Status:** Accepted  
 **Original decision date:** 2026-12-25  
 **Recorded at:** 2026-12-25  
-**Approval source:** APPROVAL_URL  
-**Related work:** PR_URL  
+**Approval source:** https://github.com/vladimino/iptv-watchlist/pull/2267#issuecomment-8064411810  
+**Related work:** https://github.com/vladimino/iptv-watchlist/pull/2267  
 **Supersedes:** None (narrows, for the film-search stage only, the "not screened" list of [the screening contract](../reference/domain/nonfilm-screening.md))  
 **Superseded by:** None
 
