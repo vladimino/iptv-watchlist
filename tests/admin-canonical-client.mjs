@@ -166,11 +166,11 @@ const ids = list => JSON.stringify(Array.from(list, item => item.id));
 {
   const outsider = await load({...base, id: 'film:n1'});
   assert.equal(outsider.mode, 'ready');
-  assert.equal(outsider.entity, null);
+  assert.equal(outsider.entity.id, 'film:tmdb:5150', 'a Film outside the programme carries its review record (AIR-1122)');
   assert.equal(outsider.canonicalDetail.verdict, 'found');
   assert.equal(outsider.canonicalDetail.display.title.value, 'Нигде');
   assert.equal(JSON.stringify(outsider.canonicalDetail.aliases), JSON.stringify([{kind: 'alias', value: 'Nowhere Alias'}]));
-  assert.equal(outsider.canonicalDetail.review.state, 'not_in_snapshot');
+  assert.equal(outsider.canonicalDetail.review.state, 'member');
   const member = await load({...base, id: 'film:m1'});
   assert.equal(member.entity.storedId, 'heatlid');
   const missing = await load({...base, id: 'tmdb_424242'});
@@ -188,36 +188,9 @@ const ids = list => JSON.stringify(Array.from(list, item => item.id));
   assert.equal(calls.some(call => call.startsWith('/api/catalog/film')), false, 'a Person detail does not read a Film');
 }
 
-// ---- the typed Film read under the canonical card (AIR-649): every found Film is read by its film.id ------------------------------------------
-{
-  const asked = () => calls.filter(call => call.startsWith('/api/catalog/'));
-  calls.length = 0;
-  const outsider = await load({...base, id: 'film:n1'});
-  assert.deepEqual(asked(), ['/api/catalog/film-id/film%3An1?sections=watchlist,availability,personal,predictions']);
-  assert.equal(outsider.canonicalDetail.filmRead.state, 'found');
-  assert.equal(outsider.canonicalDetail.filmRead.sections.personal.rating.value, 4);
-  calls.length = 0;
-  const unnamed = await load({...base, id: 'film:u1'});
-  assert.equal(unnamed.canonicalDetail.filmRead.state, 'found', 'a Film without a TMDB claim has its facts too');
-  assert.equal(asked().length, 1);
-  calls.length = 0;
-  await load({...base, id: 'tmdb_424242'});
-  assert.deepEqual(asked(), [], 'no found Film, no Film read');
-  for (const [status, body, state] of [
-    [503, {contract: 'film-detail/1', verdict: 'unavailable', reason: 'film_page_read_unavailable'}, 'unavailable'],
-    [404, {contract: 'film-detail/1', verdict: 'absent'}, 'absent'],
-    [410, {contract: 'film-detail/1', verdict: 'retired'}, 'retired'],
-    [409, {contract: 'film-detail/1', verdict: 'conflict'}, 'conflict'],
-    [500, {}, 'error'],
-    [200, filmRead('film:other'), 'error'],
-  ]) {
-    filmPlan = () => json(body, status);
-    const view = await load({...base, id: 'film:n1'});
-    assert.equal(view.canonicalDetail.verdict, 'found', 'a failed Film read leaves the identity verdict');
-    assert.equal(view.canonicalDetail.review.state, 'not_in_snapshot');
-    assert.deepEqual({...view.canonicalDetail.filmRead}, {state, filmId: 'film:n1'}, 'no fact of a failed or foreign answer is kept');
-  }
-  filmPlan = () => { throw new Error('offline'); };
-  assert.equal((await load({...base, id: 'film:n1'})).canonicalDetail.filmRead.state, 'error');
-}
+// ---- the canonical card needs no second Film read: the Admin answer holds its facts --------------------------------------------
+calls.length = 0;
+await load({...base, id: 'film:n1'});
+assert.deepEqual(calls.filter(call => call.startsWith('/api/catalog/')), []);
+
 console.log('admin-canonical-client: ok');

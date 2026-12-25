@@ -163,13 +163,13 @@ async function classify(db,kind,sourceKey){
    return {identityLink:rows[0].id,identityState:'verified'};
   }
   const found=new Set();
-  if(!sourceKey.startsWith('tmdb_tv')){
+  {
    for(const row of await many(db,'SELECT id FROM film WHERE id=?',['film:'+sourceKey]))if(typeof row.id==='string')found.add(row.id);
    const redirect=await many(db,'SELECT to_film_id AS id FROM film_redirect WHERE from_id=?',['film:'+sourceKey]);
    for(const row of redirect)if(typeof row.id==='string')found.add(row.id);
-   const movie=/^tmdb_(\d+)$/.exec(sourceKey);
-   if(movie){
-    const links=await many(db,"SELECT film_id AS id FROM film_external_id WHERE scheme='tmdb' AND value=? AND trusted=1 AND conflicting=0",[movie[1]]);
+   const movie=/^tmdb_(\d+)$/.exec(sourceKey),series=/^tmdb_tv:(\d+)$/.exec(sourceKey);
+   if(movie||series){
+    const links=await many(db,"SELECT film_id AS id FROM film_external_id WHERE scheme=? AND value=? AND trusted=1 AND conflicting=0",[movie?'tmdb':'tmdb_tv',(movie||series)[1]]);
     for(const row of links)if(typeof row.id==='string')found.add(row.id);
    }else if(!sourceKey.startsWith('tmdb_')){
     const links=await many(db,"SELECT film_id AS id FROM film_external_id WHERE scheme='letterboxd' AND value=? AND trusted=1 AND conflicting=0",[sourceKey]);

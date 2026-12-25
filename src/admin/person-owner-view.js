@@ -38,6 +38,16 @@ const ADMIN_OWNER_UNKNOWN_TEXT = 'Нет ясного ответа: неизве
 // Refusals after which the card on screen may be out of date.
 const ADMIN_OWNER_REREAD = ['person_owner_decision_stale', 'person_preview_digest_mismatch', 'film_person_precondition', 'film_person_fence'];
 
+// Other Russian names to choose from: accepted name facts and names stored as Russian. Script is not a mark.
+const ADMIN_NAME_SOURCE_TEXT = {owner: 'твой', tmdb: 'TMDB', wikidata: 'Wikidata', dictionary: 'словарь'};
+const ADMIN_NAME_VARIANTS_SHOWN = 6;
+function adminPersonNameChips(person, lock = '') {
+  const current = (person.name && person.name.value) || '';
+  return (person.aliases || []).filter(item => item && (item.kind || 'name') === 'name' && item.value && item.value !== current && !item.preferred && (item.accepted || /^ru/i.test(item.language || '')))
+    .slice(0, ADMIN_NAME_VARIANTS_SHOWN)
+    .map(item => `<button type="button" class="pc-chip" data-owner-variant="${adminEscape(item.value)}"${lock}><span>${adminEscape(item.value)}</span>${ADMIN_NAME_SOURCE_TEXT[item.source] ? `<small>${ADMIN_NAME_SOURCE_TEXT[item.source]}</small>` : ''}</button>`).join('');
+}
+
 // state: {phase: idle|busy|result|refused|unknown, result?, error?: {code}, draft?: {value}}.
 function adminPersonOwnerEditor(person, state) {
   const st = state || {phase: 'idle'};
@@ -49,6 +59,7 @@ function adminPersonOwnerEditor(person, state) {
   else if (st.phase === 'refused') panel = `<p class="pc-error" data-owner-state="refused" tabindex="-1" data-owner-code="${adminEscape(st.error.code)}" role="alert">${adminEscape(adminOwnerRefusalText(st.error.code))}${ADMIN_OWNER_REREAD.includes(st.error.code) ? reread : ''}</p>`;
   else if (st.phase === 'unknown') panel = `<p class="pc-error" data-owner-state="unknown" tabindex="-1" role="alert">${adminEscape(ADMIN_OWNER_UNKNOWN_TEXT)}${reread}</p>`;
   else if (st.phase === 'busy') panel = '<p class="pl-note" data-owner-state="busy" role="status">Сохраняю…</p>';
+  const chips = adminPersonNameChips(person, lock);
   return `<section class="pc-name" data-owner-editor data-owner-person="${adminEscape(person.personId)}" data-owner-revision="${adminEscape(person.revision)}">`
-    + `<label for="admin-owner-value">Имя по-русски</label><div class="pc-field"><input id="admin-owner-value" class="pc-input" type="text" maxlength="200" autocomplete="off" enterkeyhint="done" data-owner-value value="${adminEscape(value)}"${lock}><button type="button" class="pc-button" data-owner-act="save"${lock}>Сохранить</button></div><div aria-live="polite">${panel}</div></section>`;
+    + `<label for="admin-owner-value">Имя по-русски</label><div class="pc-field"><input id="admin-owner-value" class="pc-input" type="text" maxlength="200" autocomplete="off" enterkeyhint="done" data-owner-value value="${adminEscape(value)}"${lock}><button type="button" class="pc-button" data-owner-act="save"${lock}>Сохранить</button></div><div class="pc-chips" data-owner-variants${chips ? '' : ' hidden'}>${chips}</div><div aria-live="polite">${panel}</div></section>`;
 }

@@ -127,7 +127,7 @@ The bounded design is:
 | Work | State |
 | --- | --- |
 | Pure query library | Storage-neutral functions and deterministic tests; bundled into the Worker as the `AdminQuery` namespace (`scoped`) and no longer into the page |
-| `/admin/films` and `/admin/people` pages | Live client over the canonical Film and Person search and detail routes with the owner's Access session; search and record in the URL, cursors in memory, no quality queue ([page](../api/admin.md#the-page)) |
+| `/admin/films` and `/admin/people` pages | Live client over the canonical Film and Person search and detail routes with the owner's Access session; search and record in the URL, cursors in memory; «Фильмы» also reads the one programme queue `localization-missing`, «Люди» no queue ([page](../api/admin.md#the-page)) |
 | Programme-snapshot search and queues | Live, read-only, over the pinned published generation, the two dictionaries and `admin/owner-reviews.json` |
 | Fingerprint and prediction queues | Not served by the route (`queue_unavailable`): that state is under `enrichment/`, which the snapshot read does not load. A later card decides whether a bounded read of the view index or a publish-time index serves them |
 | Letterboxd archive preview (deleted by AIR-1081; historical row) | Programme members are `published_epg_member` of the current run and a member's TMDB link is its Film's claim; the run's programme document supplies only the title inputs ([AIR-1031](https://trello.com/c/vSrTTnNw), [route contract](../api/admin.md#letterboxd-archive-preview-post-apiadminletterboxd-archivepreview)). Matcher rules and the no-write preview are unchanged |

@@ -77,29 +77,6 @@ function adminCanonicalDetailView(result){
  const entity=body.review&&body.review.state==='member'?body.review.item||null:null;
  return {detail,entity,missing:detail.verdict==='absent'||detail.verdict==='invalid',hasVerdict:!!verdict};
 }
-// AIR-649: the facts under the canonical Film card (score, forecast, people, showings) are the typed Film read of the public film page,
-// `GET /api/catalog/film-id/<film.id>` with its four domain sections. Nothing is saved; a failed or foreign answer is a typed state with
-// no facts in it, never a "no".
-const ADMIN_FILM_SECTIONS='watchlist,availability,personal,predictions';
-function adminFilmReadId(detail){
- return detail&&(detail.verdict==='found'||detail.verdict==='redirected')&&typeof detail.filmId==='string'&&detail.filmId?detail.filmId:null;
-}
-function adminFilmReadView(filmId,response,body){
- const verdict=body&&typeof body==='object'?body.verdict:null;
- if(response.ok&&body?.contract==='film-detail/1'&&(verdict==='found'||verdict==='redirected')&&body.filmId===filmId&&body.sections&&typeof body.sections==='object')return {state:'found',filmId,sections:body.sections};
- if(verdict==='absent'||verdict==='retired'||verdict==='conflict')return {state:verdict,filmId};
- if(verdict==='unavailable'||response.status===503)return {state:'unavailable',filmId};
- return {state:'error',filmId};
-}
-async function adminFilmRead(filmId,options={}){
- const fetchImpl=options.fetch||globalThis.fetch;
- let response;
- try{response=await fetchImpl('/api/catalog/film-id/'+encodeURIComponent(filmId)+'?sections='+ADMIN_FILM_SECTIONS,{headers:{Accept:'application/json'},credentials:'same-origin',...(options.signal?{signal:options.signal}:{})});}
- catch(error){return error&&error.name==='AbortError'?{state:'aborted',filmId}:{state:'error',filmId};}
- let body=null;
- try{body=await response.json();}catch{body=null;}
- return adminFilmReadView(filmId,response,body);
-}
 function adminPersonDetailInto(view,loaded){
  const films=loaded.films&&loaded.films.state==='ready'?loaded.films:null;
  view.personDetail={detail:loaded.detail,films:loaded.films,shown:films?films.films.slice():[],next:films?films.next:null};
@@ -139,18 +116,8 @@ async function loadAdminLive(state,options={}){
   view.canonicalDetail=built.detail;
   if(!built.hasVerdict)view.partial.detail=by.film.error;
   else{view.entity=built.entity;view.entityMissing=built.missing;}
-  if(!await adminAttachFilmRead(view,options)){view.mode='aborted';return view;}
  }
  return view;
-}
-// The typed public facts under the canonical Film card (AIR-649). False only when the read was cancelled.
-async function adminAttachFilmRead(view,options){
- const readId=adminFilmReadId(view.canonicalDetail);
- if(!readId)return true;
- const filmRead=await adminFilmRead(readId,{fetch:options.fetch,signal:options.signal});
- if(filmRead.state==='aborted')return false;
- view.canonicalDetail={...view.canonicalDetail,filmRead};
- return true;
 }
 // The next page of one group. A stale cursor or a failed read is reported, never silently refilled.
 async function loadAdminMore(state,kind,cursor,options={}){

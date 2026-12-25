@@ -109,7 +109,7 @@ import {Reader, root, sqlite, T, file, corpus, counters, rowStats, env, get, adm
   assert.equal(outsider.body.verdict.filmId, 'film:n1');
   assert.equal(outsider.body.verdict.display.title.value, 'Нигде');
   assert.deepEqual(outsider.body.aliases, [{kind: 'alias', value: 'Nowhere Alias'}], 'aliases come from the canonical read');
-  assert.equal(outsider.body.review.state, 'not_in_snapshot', 'a Film outside the published programme is accessible without a snapshot record');
+  assert.equal(outsider.body.review.state, 'member', 'a Film outside the published programme is reviewed too (AIR-1122)');
   const member = await get('/api/admin/film-id/' + encodeURIComponent('film:m1'));
   assert.equal(member.body.review.state, 'member', 'a published Film carries its review overlay through its trusted claims');
   assert.equal(member.body.review.item.storedId, 'heatlid');

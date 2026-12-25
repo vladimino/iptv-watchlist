@@ -45,7 +45,7 @@ const shown=ok(await unchanged(film,()=>preview(film,{action:'film_title_review'
 const titleArgs={canonicalFilmId:FILM,titleValue:'Схватка',titleMode:'alias',titleVersion:shown.version};
 await refused(film,()=>confirm(film,'film_title_review',{...titleArgs,titleVersion:'stale'}),'version_conflict');
 await refused(film,()=>confirm(film,'film_title_review',{...titleArgs,titleValue:'Нет такого'}),'unknown_alias');
-await refused(film,()=>confirm(film,'film_title_review',{...titleArgs,canonicalFilmId:'film:n1'}),'missing_film');
+await refused(film,()=>confirm(film,'film_title_review',{...titleArgs,canonicalFilmId:'film:missing'}),'missing_film');
 const idle=ok(await confirm(film,'film_title_review',titleArgs)).confirmation;
 await refused(film,()=>run(film,'film_title_review',{...idle,expiresAt:'2099-01-01T00:00:00.000Z'}),'confirmation_mismatch');
 await later(()=>refused(film,()=>run(film,'film_title_review',idle),'confirmation_expired'));

@@ -432,7 +432,7 @@ function pageFromTyped(body,refreshing=false){
  const resolved=display.state==='resolved'&&display.title?.value?display.title.value:'';
  const detailCredits=typedCredits(body,refreshing);
  const personReader=body?.personReader&&typeof body.personReader==='object'?body.personReader:{state:'unavailable'};
- return {id:body?.filmId||body?.requested?.value||'',title:resolved,original:meta?.state==='resolved'&&meta.originalTitle?meta.originalTitle:'',titleState:display.state&&display.state!=='resolved'?display.state:null,year:meta?.state==='resolved'?meta.year??null:null,runtime:meta?.state==='resolved'?meta.runtime??null:null,genres:meta?.state==='resolved'&&Array.isArray(meta.genres)?meta.genres:[],poster:meta?.state==='resolved'?meta.poster??null:null,synopsis:meta?.state==='resolved'?meta.synopsis??null:null,url:meta?.state==='resolved'?meta.url??null:null,directors:detailCredits.directors?.people||[],actors:detailCredits.actors?.people||[],detailCredits,personReader,shows:[],...claimedMovie(body),...claimedLetterboxd(body),catalogOnly:true,catalogRoute:true,typedDetail:true,verdict:body?.verdict||null,display,sections:body?.sections||null};
+ return {id:body?.filmId||body?.requested?.value||'',title:resolved,original:meta?.state==='resolved'&&meta.originalTitle?meta.originalTitle:'',titleState:display.state&&display.state!=='resolved'?display.state:null,year:meta?.state==='resolved'?meta.year??null:null,runtime:meta?.state==='resolved'?meta.runtime??null:null,genres:meta?.state==='resolved'&&Array.isArray(meta.genres)?meta.genres:[],poster:meta?.state==='resolved'?meta.poster??null:null,synopsis:meta?.state==='resolved'?meta.synopsis??null:null,url:meta?.state==='resolved'?meta.url??null:null,directors:detailCredits.directors?.people||[],actors:detailCredits.actors?.people||[],detailCredits,personReader,shows:[],...claimedMovie(body),...claimedLetterboxd(body),catalogOnly:true,catalogRoute:true,typedDetail:true,verdict:body?.verdict||null,display,sections:body?.sections||null,otherTitles:meta?.otherTitles||[]};
 }
 // The one trusted movie id of the verdict, so the page can link Letterboxd through TMDB and tell similar films apart from this one.
 function claimedLetterboxd(body){const lids=[...verifiedClaimValues(body,'letterboxd')];return lids.length===1?{letterboxdLid:lids[0]}:{};}
@@ -454,6 +454,7 @@ function sectionFields(body){
   rating:null,coverage:null,
   prediction,predictionUnknown:!prediction&&predictions.state!=='present'&&predictions.state!=='absent',
   fingerprint:predictions.fingerprint||null,
+  otherTitles:body?.sections?.metadata?.otherTitles||[],
   read:{watchlist:{state:watchlist.state,member:watchlist.member},availability:{state:availability.state,reason:availability.reason||null},personal:{state:personal.state,complete:personal.coverage?.state==='complete'&&(personal.state==='present'||personal.state==='unknown')},predictions:{state:predictions.state,reason:predictions.reason||null,candidates:Array.isArray(predictions.candidates)}}
  };
 }
@@ -1963,10 +1964,13 @@ function fillFilmPage(film){
  if(!film){
   for(const id of ['film-poster','film-screen-original','film-screen-meta','film-screen-genres','film-screen-chips','film-screen-actions','film-screen-score','film-screen-history','film-screen-synopsis','film-screen-fingerprint','film-compare-chosen','film-compare-result','film-screen-availability','film-similar-cards'])setFilmHtml(id,'');
   renderFilmPeople(null);const similar=$('#film-similar');if(similar)similar.hidden=true;similarMarkup='';if(links)links.hidden=true;closeFilmCompare();
+  const none=$('#film-screen-other');if(none)none.textContent='';
   if(original)original.textContent='';if(meta)meta.textContent='';if(genres)genres.textContent='';return;
  }
  setFilmHtml('film-poster',filmPosterHTML(film));
  if(original)original.textContent=film.original&&film.original!==filmTitleView(film).text?film.original:'';
+ const other=$('#film-screen-other'),variants=(film.otherTitles||[]).filter(value=>value!==filmTitleView(film).text&&value!==film.original);
+ if(other)other.textContent=variants.length?`Другие названия: ${variants.join(' · ')}`:'';
  const bits=[];if(film.year)bits.push(String(film.year));if(Number(film.runtime)>0)bits.push(`${Math.round(Number(film.runtime))} мин`);if(meta)meta.textContent=bits.join(' · ');
  if(genres)genres.textContent=(film.genres||[]).filter(Boolean).join(' · ');
  const catalogRoute=!!film.catalogRoute;if(links)links.hidden=false;

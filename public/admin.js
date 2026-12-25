@@ -138,195 +138,95 @@ const ADMIN_VERDICT_TEXT = {
   conflict: 'две записи спорят за один фильм', unverified: 'фильм не подтверждён', cycle: 'фильм не открывается', invalid: 'запрос не распознан', unavailable: 'чтение недоступно',
 };
 const ADMIN_TITLE_STATE_TEXT = {title_conflict: 'спорное название', title_missing: 'нет названия по-русски', unavailable: 'название недоступно'};
-const ADMIN_MATCH_TEXT = {title: 'название', original: 'оригинальное название', alias: 'альтернативное название', alternate: 'альтернативное название'};
 
-// A row of the canonical Film search (AIR-936). Every row is one canonical film.id; a typed verdict without a Film is a row with no link.
+// One line of the canonical Film search (AIR-936): title and year. A typed verdict without a Film is a line with no link.
 function adminCanonicalHit(item, state) {
-  const verdict = item.verdict && item.verdict !== 'found' ? `<span class="admin-status admin-status-${item.verdict === 'redirected' ? 'plain' : 'conflict'}">${adminEscape(ADMIN_VERDICT_TEXT[item.verdict] || ADMIN_VERDICT_TEXT.unavailable)}</span>` : '';
   if (!item.id) {
-    return `<div class="admin-hit admin-hit-typed" data-admin-verdict="${adminEscape(item.verdict)}"><span class="admin-hit-title">${adminEscape(item.requested || 'Запрос')}</span><span class="admin-hit-meta">${adminEscape(ADMIN_VERDICT_TEXT[item.verdict] || ADMIN_VERDICT_TEXT.unavailable)}</span></div>`;
+    return `<p class="pl-note" data-admin-verdict="${adminEscape(item.verdict)}">${adminEscape(item.requested || 'Запрос')}: ${adminEscape(ADMIN_VERDICT_TEXT[item.verdict] || ADMIN_VERDICT_TEXT.unavailable)}</p>`;
   }
-  // One canonical title: the original is a labelled fallback only when no title exists (title_missing). A conflict or an unavailable title shows its state, never a lower tier.
-  const missing = item.titleState === 'title_missing';
-  const title = item.preferred || (missing && item.originalTitle ? item.originalTitle : (ADMIN_TITLE_STATE_TEXT[item.titleState] || 'без названия'));
-  const badges = [verdict];
-  if (item.titleState && ADMIN_TITLE_STATE_TEXT[item.titleState]) badges.push(`<span class="admin-status admin-status-conflict">${adminEscape(ADMIN_TITLE_STATE_TEXT[item.titleState])}${missing && item.originalTitle ? ' · показано оригинальное название' : ''}</span>`);
-  if (item.matched) {
-    const kind = ADMIN_MATCH_TEXT[item.matched.kind] || 'название';
-    badges.push(item.matchedStale
-      ? `<span class="admin-status admin-status-conflict">совпало с прежним названием «${adminEscape(item.matched.term || '')}» (сейчас фильм называется иначе)</span>`
-      : `<span class="admin-status admin-status-plain">совпало: ${adminEscape(kind)}</span>`);
-  }
-  if (item.inWatchlist) badges.push('<span class="admin-status admin-status-plain">в списке</span>');
-  const meta = [item.year ? String(item.year) : null, item.originalTitle && item.originalTitle !== title ? 'оригинал: ' + item.originalTitle : null].filter(Boolean).join(' · ');
+  // The original title stands in only when no title exists (title_missing). A conflict or an unavailable title shows its state, never a lower tier.
+  const title = item.preferred || (item.titleState === 'title_missing' && item.originalTitle ? item.originalTitle : (ADMIN_TITLE_STATE_TEXT[item.titleState] || 'без названия'));
+  // A hit on a former title is never shown as a normal match.
+  const former = item.matchedStale ? `<small>совпало с прежним названием «${adminEscape(item.matched && item.matched.term || '')}»</small>` : '';
   const current = state.kind === 'film' && state.id === item.id ? ' aria-current="true"' : '';
-  const next = adminUrl({...state, kind: 'film', id: item.id});
-  return `<a class="admin-hit" href="${adminEscape(next)}" data-admin-kind="film" data-admin-id="${adminEscape(item.id)}"${current}><span class="admin-hit-title">${adminEscape(title)}</span><span class="admin-hit-meta">${adminEscape(meta)}</span><span class="admin-badges">${badges.join('')}</span></a>`;
+  return adminFilmLine(item.id, adminUrl({...state, kind: 'film', id: item.id}), current, title, item.year, former);
+}
+function adminFilmLine(id, href, current, title, year, extra = '') {
+  return `<a class="pl-row" href="${adminEscape(href)}" data-admin-kind="film" data-admin-id="${adminEscape(id)}"${current}><span class="pl-name">${adminEscape(title)}${extra}</span><span class="pl-role">${adminEscape(year || '')}</span></a>`;
 }
 
 function adminHit(item, kind, state) {
   return kind === 'person' ? adminPersonHit(item, state) : adminCanonicalHit(item, state);
 }
 
-
-
-
-
-
-
-function adminSortControl(state) {
-  const sort = adminCanonicalSort(state);
-  const relevance = state.q ? `<option value="relevance"${sort === 'relevance' ? ' selected' : ''}>по релевантности</option>` : '';
-  return `<label class="admin-sort">Порядок <select data-admin-sort>${relevance}<option value="alphabetical"${sort === 'alphabetical' ? ' selected' : ''}>по алфавиту</option></select></label>`;
-}
-
 function adminGroup(kind, items, next, state) {
-  // A canonical page may be empty while the traversal continues (a spent work bound). That is not "no result": the group stays, says so and offers the next page.
-  const more = next ? `<button type="button" class="admin-more" data-admin-more="${kind}">Показать ещё</button>` : '';
-  // An empty page with a continuation is still searching; an empty exhausted traversal is a real "no match". The sort control stays in both.
+  // A canonical page may be empty while the traversal continues (a spent work bound). That is not "no result": the group says so and offers the next page.
+  const more = next ? `<button type="button" class="pc-link pl-more" data-admin-more="${kind}">Показать ещё</button>` : '';
   const pending = !items.length
-    ? (next ? '<p class="muted admin-continues" role="status">На этой странице совпадений нет, поиск продолжается: нажмите «Показать ещё».</p>' : '<p class="muted admin-continues" role="status" data-admin-exhausted="true">Совпадений нет: обход завершён.</p>')
+    ? (next ? '<p class="pl-note admin-continues" role="status">Пока ничего, поиск продолжается.</p>' : '<p class="pl-note admin-continues" role="status" data-admin-exhausted="true">Ничего не найдено.</p>')
     : '';
-  return `<section class="admin-group" data-admin-group="${kind}"><h3>Фильмы <small>${items.length}${next ? '+' : ''}</small></h3>${adminSortControl(state)}${pending}<div class="admin-group-items">${items.map(item => adminHit(item, kind, state)).join('')}</div>${more}</section>`;
+  return `<section class="admin-group" data-admin-group="${kind}">${pending}<div class="admin-group-items pl-list">${items.map(item => adminHit(item, kind, state)).join('')}</div>${more}</section>`;
 }
 
-// The canonical identity, title and alias facts of one Film (AIR-936), shown above the review record when the Film is in the published programme and alone when it is not.
-function adminCanonicalPanel(detail) {
-  if (!detail) return '';
-  const verdictText = ADMIN_VERDICT_TEXT[detail.verdict] || ADMIN_VERDICT_TEXT.unavailable;
-  if (detail.verdict !== 'found' && detail.verdict !== 'redirected') {
-    return `<section class="admin-canonical" data-admin-canonical="${adminEscape(detail.verdict)}"><p class="eyebrow">ФИЛЬМ</p><h2 id="admin-detail-title" tabindex="-1">${adminEscape(verdictText)}</h2><p class="muted">Какой это фильм, сейчас определить нельзя.</p></section>`;
-  }
-  const display = detail.display || {};
-  const title = display.title && display.title.value;
-  // The original title is shown as a heading only when no canonical title exists (title_missing) and is labelled so; a conflict or an unavailable title keeps its own state.
-  const original = detail.sections && detail.sections.metadata && detail.sections.metadata.originalTitle;
-  const fallback = !title && display.state === 'title_missing' && original;
-  const titleLine = title
-    ? `<h2 id="admin-detail-title" tabindex="-1">${adminEscape(title)}</h2>`
-    : `<h2 id="admin-detail-title" tabindex="-1">${adminEscape(fallback ? original : (ADMIN_TITLE_STATE_TEXT[display.state] || 'нет названия'))}</h2>${fallback ? '<p class="admin-provenance">Названия по-русски нет: показано оригинальное.</p>' : ''}`;
-  const conflict = display.state === 'title_conflict' && display.conflict ? `<p class="admin-provenance">Варианты названия: ${(display.conflict.candidates || []).map(item => adminEscape(item.value)).join(' · ')}. Основное ещё не выбрано.</p>` : '';
-  const aliases = Array.isArray(detail.aliases) && detail.aliases.length
-    ? `<p class="admin-provenance">Другие названия: ${detail.aliases.map(item => adminEscape(item.value)).join(' · ')}</p>`
-    : (detail.aliases === null ? '<p class="muted">Другие названия сейчас недоступны.</p>' : '');
-  const redirected = detail.redirectedFrom && detail.redirectedFrom.length ? '<p class="admin-provenance">Открыт фильм, с которым объединили запрошенный.</p>' : '';
-  const outside = detail.review && detail.review.state === 'not_in_snapshot'
-    ? '<p class="muted admin-outside-note">Фильма нет в текущей программе, поэтому изменить название здесь нельзя.</p>'
-    : (detail.review && detail.review.state === 'unavailable' ? '<p class="muted admin-outside-note" data-admin-review-unavailable>Изменить название сейчас нельзя: повторите позже.</p>' : '');
-  const head = `<p class="eyebrow">ФИЛЬМ${detail.verdict === 'redirected' ? ' · ' + adminEscape(verdictText) : ''}</p>${titleLine}`;
-  return `<section class="admin-canonical" data-admin-canonical="found">${head}${original && !fallback ? `<p class="admin-original">Оригинал: ${adminEscape(original)}</p>` : ''}${conflict}${aliases}${redirected}${adminFilmReadMarkup(detail.filmRead)}${outside}</section>`;
+// The Film card (AIR-936 facts): poster, titles, year, TMDB link, the title form of the review record, director and cast.
+function adminFilmPoster(metadata, title) {
+  const url = metadata && typeof metadata.poster === 'string' && metadata.poster.startsWith('https://') ? metadata.poster : '';
+  return url ? `<figure class="pc-photo"><img src="${adminEscape(url)}" alt="Постер: ${adminEscape(title)}" width="112" height="168" decoding="async" referrerpolicy="no-referrer"></figure>` : '';
 }
-
-// The facts of the typed Film read (AIR-649). A fact that was not proved is «неизвестно» or «не удалось прочитать», never «нет»;
-// server reason codes are not shown. A read or a section that failed offers one retry of the same read.
-const ADMIN_FILM_SECTION_NAMES = ['credits', 'personal', 'predictions', 'availability'];
-
-function adminFilmReadFailed(read) {
-  if (!read || read.state !== 'found') return true;
-  return ADMIN_FILM_SECTION_NAMES.some(name => (read.sections[name]?.state || 'unavailable') === 'unavailable');
+function adminFilmTmdbLink(claims) {
+  const ids = [...new Set((claims || []).filter(item => item && item.scheme === 'tmdb' && /^[1-9]\d{0,11}$/.test(String(item.value))).map(item => String(item.value)))];
+  return ids.length === 1 ? `<a href="https://www.themoviedb.org/movie/${ids[0]}" target="_blank" rel="noopener noreferrer">TMDB ↗</a>` : '';
 }
-
-function adminFilmReadMarkup(read) {
-  if (!read) return '';
-  return `<div class="admin-film-read" data-admin-film-read="${adminEscape(read.filmId)}" tabindex="-1">${adminFilmReadBody(read)}</div>`;
+// The owner's own variants (AIR-1122): what «Добавить вариант» has stored.
+function adminFilmVariants(metadata) {
+  const values = metadata && Array.isArray(metadata.otherTitles) ? metadata.otherTitles : [];
+  return values.map(adminEscape).join(' · ');
 }
-
-function adminFilmReadBody(read) {
-  const retry = adminFilmReadFailed(read) ? '<button type="button" data-admin-film-read-retry>Попробуй ещё раз</button>' : '';
-  if (read.state !== 'found') {
-    return `<section data-admin-film-read-state="${adminEscape(read.state)}" aria-label="Сведения о фильме"><p class="muted" role="status">Не удалось прочитать оценку, прогноз, людей и показы. Это не значит, что их нет.</p>${retry}</section>`;
-  }
-  const lost = retry ? '<p class="muted" role="status">Часть сведений прочитать не удалось.</p>' : '';
-  return lost + retry + adminFilmScoreMarkup(read.sections) + adminFilmPeopleMarkup(read.sections.credits) + adminFilmShowsMarkup(read.sections.availability);
-}
-
-function adminFilmScoreMarkup(sections) {
-  const personal = sections.personal || {state: 'unavailable'};
-  const predictions = sections.predictions || {state: 'unavailable'};
-  const rating = personal.rating?.state === 'present' ? Number(personal.rating.value) : NaN;
-  const complete = personal.coverage?.state === 'complete' && (personal.state === 'present' || personal.state === 'unknown');
-  const watched = personal.watched?.state === 'present' && personal.watched.value === true ? ' · просмотрен' : '';
-  const partial = personal.state === 'partial' || personal.state === 'conflict' ? ' · сведения неполные' : '';
-  let score;
-  if (Number.isFinite(rating)) score = rating.toFixed(1);
-  else if (personal.state === 'unavailable') score = 'не удалось прочитать';
-  else score = personal.rating?.state === 'absent' || complete ? 'нет' : 'неизвестно';
-  const stored = predictions.prediction;
-  let forecast;
-  if (stored && Number.isFinite(Number(stored.predictedRating))) {
-    const chance = Number.isFinite(stored.probability4Plus) ? ` · ${Math.round(stored.probability4Plus * 100)}%` : '';
-    const fresh = predictions.freshness?.state;
-    const note = fresh === 'stale' ? ' · ожидает пересчёта' : (fresh === 'current' || fresh === 'compatible' ? '' : ' · актуальность неизвестна');
-    forecast = `${Number(stored.predictedRating).toFixed(1)}${chance}${note}${predictions.state === 'partial' && !Array.isArray(predictions.candidates) ? ' · сведения неполные' : ''}`;
-  } else if (predictions.state === 'unavailable') forecast = 'не удалось прочитать';
-  else forecast = predictions.state === 'absent' || predictions.state === 'present' ? 'нет' : 'неизвестно';
-  return `<section class="admin-catalog-score" aria-label="Оценка и прогноз"><h3>Оценка и прогноз</h3><dl><div><dt>твоя оценка</dt><dd>${score}${watched}${partial}</dd></div><div><dt>прогноз</dt><dd>${forecast}</dd></div></dl></section>`;
-}
-
-function adminFilmPeopleMarkup(credits) {
-  const wrap = (state, body) => `<section class="admin-catalog-people" data-admin-catalog-people="${state}" aria-label="Люди"><h3>Люди</h3>${body}</section>`;
-  if (credits?.state !== 'resolved' || !Array.isArray(credits.people)) return wrap('unavailable', '<p class="muted">Сведения о людях недоступны</p>');
+const ADMIN_CAST_SHOWN = 6;
+function adminFilmCredits(credits) {
+  if (!credits) return '';
+  if (credits.state !== 'resolved' || !Array.isArray(credits.people)) return '<p class="pl-note">Режиссёр и актёры не прочитаны.</p>';
   const personName = person => [person?.name?.value ?? person?.name, person?.originalName, person?.original].find(value => typeof value === 'string' && value.trim());
-  const roles = ['director', 'actor'].map(role => {
-    const own = credits.people.filter(person => person?.role === role);
-    const names = own.map(person => {
+  const rows = ['director', 'actor'].map(role => {
+    const names = credits.people.filter(person => person?.role === role).map(person => {
       const name = personName(person);
-      if (!name) return null;
+      if (!name) return '';
       const text = adminEscape(name.trim());
       // Only a canonical Person id makes a link; a name is never matched to an identity.
       return typeof person.personId === 'string' && person.personId ? `<a href="/person/${adminEscape(encodeURIComponent(person.personId))}">${text}</a>` : text;
     }).filter(Boolean);
-    const summary = credits.roles?.[role];
-    const incomplete = names.length < own.length || summary?.unnamed > 0 || summary?.truncated === true;
-    return {role, names, incomplete, empty: !names.length && !incomplete && !!summary};
-  });
-  if (roles.every(item => item.empty)) return wrap('found', '<p class="muted">Режиссёр и актёры не указаны</p>');
-  const rows = roles.map(item => {
-    const label = item.role === 'actor' ? 'В ролях' : (item.names.length > 1 ? 'Режиссёры' : 'Режиссёр');
-    let value = item.names.join(', ');
-    if (!value) value = item.empty ? 'не указаны' : 'неизвестно';
-    else if (item.incomplete) value += ' · список неполный';
-    return `<div><dt>${label}</dt><dd>${value}</dd></div>`;
+    if (!names.length) return '';
+    const label = role === 'actor' ? 'В ролях' : (names.length > 1 ? 'Режиссёры' : 'Режиссёр');
+    const rest = role === 'actor' && names.length > ADMIN_CAST_SHOWN ? ` и ещё ${names.length - ADMIN_CAST_SHOWN}` : '';
+    return `<div><dt>${label}</dt><dd>${(rest ? names.slice(0, ADMIN_CAST_SHOWN) : names).join(', ')}${rest}</dd></div>`;
   }).join('');
-  return wrap('found', `<dl>${rows}</dl>`);
+  return rows ? `<dl class="pc-credits">${rows}</dl>` : '';
 }
 
-function adminFilmShowsMarkup(availability) {
-  const state = availability?.state || 'unavailable';
-  const wrap = body => `<section class="admin-catalog-shows" data-admin-catalog-shows="${adminEscape(state)}" aria-label="Показы"><h3>Показы</h3>${body}</section>`;
-  const shows = (state === 'present' || state === 'partial') && Array.isArray(availability.shows) ? availability.shows : null;
-  if (state === 'unavailable') return wrap('<p class="muted">Показы сейчас прочитать не удалось</p>');
-  if (!shows || (!shows.length && state === 'partial')) return wrap('<p class="muted">Показы неизвестны: неполное расписание не значит, что показов нет</p>');
-  if (!shows.length) return wrap('<p class="muted">Нет показов в текущем окне программы</p>');
-  const rows = shows.slice(0, 8).map(show => {
-    const channel = adminEscape(show && show.channel ? show.channel : 'канал');
-    const when = adminMadridWhen(show && show.start) || 'время неизвестно';
-    return `<div><dt>${channel}</dt><dd>${when}</dd></div>`;
-  }).join('');
-  const more = shows.length > 8 ? `<p class="muted">ещё ${shows.length - 8}</p>` : '';
-  const cut = state === 'partial' ? `<p class="muted">${availability.reason === 'shows_limit' ? 'Показана только часть показов' : 'Список показов может быть неполным'}</p>` : '';
-  return wrap(`${cut}<dl>${rows}</dl>${more}`);
+function adminCanonicalPanel(detail, form = '') {
+  if (!detail) return '';
+  const verdictText = ADMIN_VERDICT_TEXT[detail.verdict] || ADMIN_VERDICT_TEXT.unavailable;
+  if (detail.verdict !== 'found' && detail.verdict !== 'redirected') {
+    return `<section data-admin-canonical="${adminEscape(detail.verdict)}"><h2 id="admin-detail-title" tabindex="-1">${adminEscape(verdictText)}</h2><p class="pl-note">Какой это фильм, сейчас определить нельзя.</p></section>`;
+  }
+  const display = detail.display || {};
+  const title = display.title && display.title.value;
+  const metadata = detail.sections && detail.sections.metadata || {};
+  const original = metadata.originalTitle;
+  // The original title is the heading only when no canonical title exists; a conflict or an unavailable title keeps its own state.
+  const fallback = !title && display.state === 'title_missing' && original;
+  const heading = title || (fallback ? original : (ADMIN_TITLE_STATE_TEXT[display.state] || 'нет названия'));
+  const meta = [metadata.year ? adminEscape(metadata.year) : '', adminFilmTmdbLink(detail.claims)].filter(Boolean).join('<span aria-hidden="true">·</span>');
+  const conflict = display.state === 'title_conflict' && display.conflict ? `<p class="pc-warn">Варианты названия: ${(display.conflict.candidates || []).map(item => adminEscape(item.value)).join(' · ')}</p>` : '';
+  const redirected = detail.redirectedFrom && detail.redirectedFrom.length ? '<p class="pc-warn">Открыт фильм, с которым объединили запрошенный.</p>' : '';
+  const closed = detail.review && detail.review.state === 'not_in_snapshot' ? '<p class="pl-note">Здесь название изменить нельзя.</p>'
+    : (detail.review && detail.review.state === 'unavailable' ? '<p class="pl-note" data-admin-review-unavailable>Изменить название сейчас нельзя: повторите позже.</p>' : '');
+  const head = `<header class="pc-head">${adminFilmPoster(metadata, heading)}<div class="pc-who"><h2 id="admin-detail-title" tabindex="-1">${adminEscape(heading)}</h2><p class="pc-original" data-film-original${original && original !== heading ? '' : ' hidden'}>${adminEscape(original || '')}</p><p class="pc-meta">${meta}</p>${redirected}${conflict}</div></header>`;
+  const variants = adminFilmVariants(metadata);
+  // On an editable card the variants are chips under the title field.
+  const others = !form && variants ? `<p class="pc-variants" data-film-variants>Другие названия: <span>${variants}</span></p>` : '';
+  return `<section data-admin-canonical="found">${head}${form || closed}${others}${adminFilmCredits(detail.sections && detail.sections.credits)}</section>`;
 }
-
-// Reads the same typed Film read again and repaints only that block, so a title draft on the card stays.
-function onAdminFilmReadRetry(button) {
-  const block = button.closest('[data-admin-film-read]');
-  const filmId = block && block.getAttribute('data-admin-film-read');
-  if (!filmId) return null;
-  button.disabled = true;
-  const seq = adminLive.seq;
-  return adminFilmRead(filmId).then(read => {
-    if (seq !== adminLive.seq) return read;
-    block.innerHTML = adminFilmReadBody(read);
-    block.focus?.({preventScroll: true});
-    return read;
-  });
-}
-
-
-
-
-
 
 // AIR-982 S6a: the owner editor of the canonical Person card. It is mounted only when the card rendered it; after an applied command the card is re-read from the server (never patched locally) and the result stays shown.
 // A finished save never moves the caret or repaints a field the owner has turned to since: `adminTouched` counts what the owner does in the section.
@@ -346,6 +246,17 @@ function adminNarrow() {
 function adminClearCard() {
   const host = adminDetailHost();
   if (host) host.innerHTML = '<p class="pl-note" role="status">Читаем…</p>';
+}
+// Opens a Film of the list without a Russian title and puts the caret into the title field, unless the owner did something while it loaded.
+function adminOpenFilm(id, mode) {
+  adminWrite({view: 'films', q: '', kind: 'film', id, sort: ''}, mode || 'push');
+  adminClearCard();
+  const since = adminTouched;
+  return adminRender().then(view => {
+    const field = document.querySelector('[data-title-manual]');
+    if (since === adminTouched && field && field.focus) field.focus();
+    return view;
+  });
 }
 // Opens a Person of the list and puts the caret into the name field.
 function adminOpenPerson(id, mode) {
@@ -368,6 +279,12 @@ function adminRefreshSaved(person) {
     const editor = document.querySelector('[data-owner-editor]');
     if (!editor || editor.getAttribute('data-owner-person') !== person.personId) return view;
     editor.setAttribute('data-owner-revision', person.revision);
+    const chips = editor.querySelector && editor.querySelector('[data-owner-variants]');
+    if (chips) {
+      const html = adminPersonNameChips(person);
+      chips.hidden = !html;
+      chips.innerHTML = html;
+    }
     const merge = document.querySelector('[data-merge-editor]');
     if (merge) merge.setAttribute('data-merge-revision', person.revision);
     const name = person.name && person.name.value;
@@ -395,7 +312,7 @@ function adminMountOwnerEditor(host, model) {
   const slot = host.querySelector && host.querySelector('[data-owner-editor]');
   const detail = model && model.detail;
   if (!slot || !detail || !detail.person) return;
-  adminPersonOwnerMount(host, detail.person, {reload: () => adminRender(), touched: () => adminTouched, lost: text => adminNote('Не сохранено («' + adminPersonLabel(detail.person) + '»): ' + text, true),
+  adminPersonOwnerMount(host, detail.person, {reload: () => adminRender(), narrow: adminNarrow, touched: () => adminTouched, lost: text => adminNote('Не сохранено («' + adminPersonLabel(detail.person) + '»): ' + text, true),
     saved: (outcome, untouched) => adminNameSaved(detail.person, outcome, untouched)});
 }
 
@@ -444,7 +361,7 @@ function adminDetail(view) {
     return;
   }
   if (!view.entity && view.canonicalDetail) {
-    host.innerHTML = adminCanonicalPanel(view.canonicalDetail);
+    host.innerHTML = `<div class="pc">${adminCanonicalPanel(view.canonicalDetail)}</div>`;
     adminPlaceCatalog();
     return;
   }
@@ -462,10 +379,10 @@ function adminDetail(view) {
     adminPlaceCatalog();
     return;
   }
-  const canonicalPanel = view.canonicalDetail ? adminCanonicalPanel(view.canonicalDetail) : '';
   const navigation = adminNavigation(view);
-  const head = canonicalPanel || `<p class="eyebrow">ФИЛЬМ</p><h2 id="admin-detail-title" tabindex="-1">${adminEscape(record.preferred || record.originalTitle || 'без названия')}</h2>`;
-  host.innerHTML = head + adminTitleForm(record, navigation) + adminTitleJournal(record) + adminFilmMetadataSection(record, navigation && navigation.canonicalId);
+  const form = adminTitleForm(record, navigation);
+  const head = view.canonicalDetail ? adminCanonicalPanel(view.canonicalDetail, form) : `<h2 id="admin-detail-title" tabindex="-1">${adminEscape(record.preferred || record.originalTitle || 'без названия')}</h2>${form}`;
+  host.innerHTML = `<div class="pc pc-film-card">${head}${adminTitleJournal(record)}${adminFilmMetadataSection(record, navigation && navigation.canonicalId)}</div>`;
   adminBindTitleReview(host);
   adminBindFilmMetadata(host);
   adminPlaceCatalog();
@@ -530,75 +447,13 @@ function adminLegacyPersonCard(record) {
   return `<p class="eyebrow">ЧЕЛОВЕК</p><h2 id="admin-detail-title" tabindex="-1">${adminEscape(title)}</h2>${record.original ? `<p class="admin-original">Оригинал: ${adminEscape(record.original)}</p>` : ''}<div class="admin-badges">${adminStatus('локализация', record.localization?.status)}${adminStatus('идентичность', record.identity?.status)}</div>${provenance}${adminNameForm(record)}<h3>Сводка</h3><dl>${adminFacts(record, 'person')}</dl>${diagnostics}`;
 }
 
-// A script that happens to be Cyrillic is not a Russian title. A dictionary or owner mark on
-// provenance.source or provenance.authority is enough to offer an ordinary choice. Programme,
-// Letterboxd and EPG aliases stay in the collapsed list and in the API, and they are not radio
-// choices unless they are the current localized preferred title or a confirmed previous one.
-function adminRussianMarked(provenance) {
-  if (!provenance) return false;
-  return provenance.source === 'dictionary' || provenance.source === 'owner' || provenance.authority === 'dictionary' || provenance.authority === 'owner';
-}
-
 // preferredTitle falls back to the original when localization is missing. That fallback is not a
-// Russian choice: only a substantive localization (provisional or reviewed) is pinned first.
+// Russian title: only a substantive localization (provisional or reviewed) fills the field.
 function adminFilmCurrentTitle(review) {
   const preferred = review && review.preferred;
   if (!preferred || preferred.status === 'missing') return '';
   const value = typeof preferred.value === 'string' ? preferred.value.trim() : '';
   return value;
-}
-
-// A promote that landed before previousPreferred existed still names the replaced title in the
-// audit. An alias add is not that replacement. A row that did not review the preferred title is not
-// either. Nothing here rewrites the stored record.
-function adminLegacyPrevious(review) {
-  const out = [];
-  const seen = new Set();
-  for (const entry of (review && review.reviews) || []) {
-    if (!entry || !entry.from || !entry.to) continue;
-    if (entry.effect === 'alias_added') continue;
-    const from = entry.from.value;
-    const to = entry.to.value;
-    if (!from || from === to) continue;
-    if (entry.effect == null) {
-      if (entry.to.status !== 'reviewed') continue;
-    } else if (entry.effect !== 'preferred_changed') continue;
-    if (seen.has(from)) continue;
-    seen.add(from);
-    out.push(from);
-  }
-  return out;
-}
-
-function adminRussianChoices(review) {
-  const current = adminFilmCurrentTitle(review);
-  const pinned = [];
-  const seen = new Set();
-  const push = (value, mark) => {
-    if (!value || seen.has(value)) return;
-    seen.add(value);
-    pinned.push({value, mark});
-  };
-  if (current) push(current, 'текущее предпочтительное');
-  for (const option of (review && review.options) || []) {
-    if (option && option.provenance && option.provenance.previousPreferred === true) push(option.value, 'было предпочтительным');
-  }
-  for (const value of adminLegacyPrevious(review)) push(value, 'было предпочтительным');
-  const added = [];
-  const rest = [];
-  for (const option of (review && review.options) || []) {
-    if (!option || !option.value || seen.has(option.value) || !adminRussianMarked(option.provenance)) continue;
-    if (option.provenance.added === 'alias') added.push(option.value);
-    else rest.push(option.value);
-  }
-  const ordinary = [];
-  for (const value of [...added, ...rest]) {
-    if (seen.has(value)) continue;
-    seen.add(value);
-    ordinary.push({value, mark: ''});
-    if (ordinary.length >= 5) break;
-  }
-  return [...pinned, ...ordinary];
 }
 
 // The stored audit keeps the original UTC instant. The card shows Madrid civil time only.
@@ -649,19 +504,38 @@ function adminNavigation(view) {
   return {canonicalId: detail.filmId, ids: Array.from(new Set(ids))};
 }
 
+// Other Russian titles to choose from: previous preferred ones, the owner's added variants and other options marked Russian. Script is not a mark.
+function adminRussianMarked(provenance) {
+  return !!provenance && ['source', 'authority'].some(key => provenance[key] === 'owner' || provenance[key] === 'dictionary');
+}
+// A promote older than previousPreferred still names the replaced title in the audit; an alias add replaces nothing.
+function adminLegacyPrevious(review) {
+  return ((review && review.reviews) || []).filter(entry => entry && entry.from && entry.to && entry.from.value !== entry.to.value
+    && (entry.effect == null ? entry.to.status === 'reviewed' : entry.effect === 'preferred_changed')).map(entry => entry.from.value);
+}
+const ADMIN_VARIANTS_SHOWN = 5;
+function adminRussianChoices(review) {
+  const seen = new Set([adminFilmCurrentTitle(review)]);
+  const take = (value, mark) => (!value || seen.has(value) ? [] : (seen.add(value), [{value, mark}]));
+  const options = ((review && review.options) || []).filter(option => option && option.value);
+  const previous = options.filter(option => option.provenance && option.provenance.previousPreferred === true).map(option => option.value)
+    .concat(adminLegacyPrevious(review)).flatMap(value => take(value, 'было раньше'));
+  const marked = options.filter(option => adminRussianMarked(option.provenance));
+  const added = marked.filter(option => option.provenance.added === 'alias').flatMap(option => take(option.value, 'добавлен тобой'));
+  const rest = marked.flatMap(option => take(option.value, option.provenance.source === 'dictionary' || option.provenance.authority === 'dictionary' ? 'словарь' : 'твой'));
+  return previous.concat(added.concat(rest).slice(0, ADMIN_VARIANTS_SHOWN));
+}
+function adminTitleChips(review) {
+  return adminRussianChoices(review).map(item => `<button type="button" class="pc-chip" data-title-variant="${adminEscape(item.value)}"><span>${adminEscape(item.value)}</span><small>${item.mark}</small></button>`).join('');
+}
+
 function adminTitleForm(record, navigation) {
   const review = record.titleReview;
   if (!review || !review.version || !record.storedId) return '';
   const current = adminFilmCurrentTitle(review);
-  const choices = adminRussianChoices(review);
-  const options = choices.map(option => {
-    const mark = option.mark ? `<small class="muted">${adminEscape(option.mark)}</small>` : '';
-    return `<label class="title-review-option"><input type="radio" name="title-review-choice" value="${adminEscape(option.value)}"> <span>${adminEscape(option.value)}</span>${mark ? ' ' + mark : ''}</label>`;
-  }).join('');
-  const picker = options
-    ? `<fieldset><legend>Варианты</legend><div class="title-review-options">${options}</div></fieldset>`
-    : '<p class="muted">Нет варианта с подтверждённым русским происхождением. Введите название.</p>';
-  return `<section class="title-review" aria-labelledby="title-review-title"><h3 id="title-review-title">Название</h3><form data-title-review data-film-id="${adminEscape(review.filmId || '')}"${navigation ? ` data-canonical-id="${adminEscape(navigation.canonicalId)}" data-nav-ids="${adminEscape(navigation.ids.join(' '))}"` : ''} data-stored-id="${adminEscape(record.storedId)}" data-version="${adminEscape(review.version)}" data-current="${adminEscape(current)}"><p class="title-review-current">Сейчас: <b>${adminEscape(current || 'нет')}</b></p><p class="muted">«Добавить вариант» не меняет предпочтительное название. «Сделать предпочтительным» меняет его в карточках и поиске.</p>${picker}<label>Название <input type="text" name="manual" maxlength="200" autocomplete="off" data-title-manual></label><p class="title-review-preview" data-title-preview aria-live="polite" hidden></p><label>Основание, необязательно <textarea name="basis" maxlength="500" rows="2"></textarea></label><div class="title-review-actions"><button type="submit" data-title-add data-title-effect="add_alias">Добавить вариант</button><button type="submit" data-title-promote data-title-effect="promote">Сделать предпочтительным</button></div><p class="title-review-result" data-title-result role="status" tabindex="-1"></p></form></section>`;
+  const label = current || record.originalTitle || 'без названия';
+  const chips = adminTitleChips(review);
+  return `<section class="title-review"><form data-title-review data-film-id="${adminEscape(review.filmId || '')}"${navigation ? ` data-canonical-id="${adminEscape(navigation.canonicalId)}" data-nav-ids="${adminEscape(navigation.ids.join(' '))}"` : ''} data-stored-id="${adminEscape(record.storedId)}" data-version="${adminEscape(review.version)}" data-current="${adminEscape(current)}" data-label="${adminEscape(label)}"><div class="pc-name"><label for="admin-film-title">Название по-русски</label><div class="pc-field"><input class="pc-input" id="admin-film-title" type="text" name="manual" maxlength="200" autocomplete="off" value="${adminEscape(current)}" data-title-manual><button class="pc-button" type="submit" data-title-save>Сохранить</button></div><div class="pc-chips" data-title-variants${chips ? '' : ' hidden'}>${chips}</div></div><div class="pc-name pc-second"><label for="admin-film-alias">Другой вариант названия</label><div class="pc-field"><input class="pc-input" id="admin-film-alias" type="text" name="alias" maxlength="200" autocomplete="off" data-title-alias><button class="pc-button" type="button" data-title-add>Добавить вариант</button></div></div><p class="title-review-result" data-title-result role="status"></p></form></section>`;
 }
 
 // The command that was posted and whose outcome is still unknown. A refresh replaces the card and
@@ -682,74 +556,34 @@ function adminTitleFrozen(storedId, requestId) {
   return pending.command;
 }
 
-function adminTitleChosen(form) {
-  const manual = form.querySelector('[data-title-manual]');
-  const selected = form.querySelector('input[name="title-review-choice"]:checked');
-  const typed = manual ? manual.value.replace(/\s+/g, ' ').trim() : '';
-  return typed || (selected && selected.value) || '';
+// «Сохранить» names the Film; «Добавить вариант» keeps the name and records one more title to find it by.
+function adminTitleInput(form, effect) {
+  return form.querySelector(effect === 'add_alias' ? '[data-title-alias]' : '[data-title-manual]');
 }
 
-function adminTitleManual(form) {
-  const manual = form.querySelector('[data-title-manual]');
-  return manual ? manual.value.replace(/\s+/g, ' ').trim() : '';
+function adminTitleTyped(form, effect) {
+  const input = adminTitleInput(form, effect);
+  return input ? input.value.replace(/\s+/g, ' ').trim() : '';
 }
 
-function adminTitleSelected(form) {
-  return form.querySelector('input[name="title-review-choice"]:checked');
-}
-
-// An existing radio is already on the film. Adding it again is not a command. The current
-// preferred title is not a command either. A typed title is a command: the server decides duplicates.
 function adminTitleBlocked(form, effect) {
-  const typed = adminTitleManual(form);
-  const selected = adminTitleSelected(form);
-  const next = typed || (selected && selected.value) || '';
-  if (!next) return 'Выберите вариант или введите название.';
-  const current = form.dataset.current || '';
-  if (effect === 'promote') return next === current ? 'Это уже предпочтительное название.' : '';
-  if (!typed && selected) return 'Этот вариант уже есть. «Добавить вариант» ничего не запишет.';
-  if (typed === current) return 'Это уже предпочтительное название. Новой записи нет.';
-  return '';
-}
-
-function adminTitlePreviewText(form, effect) {
-  const next = adminTitleChosen(form);
-  const current = form.dataset.current || '';
-  if (!next || adminTitleBlocked(form, effect)) return '';
-  if (effect === 'promote') return 'Сейчас: ' + (current || 'нет') + ' → Станет: ' + next + '. Предпочтительное название изменится во всех карточках и поиске.';
-  return 'Сейчас: ' + (current || 'нет') + ' → Станет: ' + (current || 'нет') + '. Добавится вариант «' + next + '». Предпочтительное название не изменится.';
+  const typed = adminTitleTyped(form, effect);
+  if (!typed) return effect === 'add_alias' ? 'Введите другой вариант названия.' : 'Введите название по-русски.';
+  if (typed !== (form.dataset.current || '')) return '';
+  return effect === 'add_alias' ? 'Это уже основное название.' : 'Это название уже сохранено.';
 }
 
 function adminTitleSync(form) {
   if (!form) return;
-  const add = form.querySelector('[data-title-add]');
-  const promote = form.querySelector('[data-title-promote]');
-  const preview = form.querySelector('[data-title-preview]');
-  const result = form.querySelector('[data-title-result]');
-  const frozen = !!(form.dataset.requestId && adminTitleFrozen(form.dataset.storedId, form.dataset.requestId));
-  const busy = form.dataset.busy === '1';
-  const addBlocked = adminTitleBlocked(form, 'add_alias');
-  const promoteBlocked = adminTitleBlocked(form, 'promote');
-  if (add) {
-    add.disabled = busy || (!frozen && !!addBlocked);
-    if (addBlocked) add.setAttribute('title', addBlocked);
-    else adminClearAttr(add, 'title');
-    add.setAttribute('aria-pressed', form.dataset.intent === 'add_alias' ? 'true' : 'false');
+  const frozen = form.dataset.requestId ? adminTitleFrozen(form.dataset.storedId, form.dataset.requestId) : null;
+  for (const [selector, effect] of [['[data-title-save]', 'promote'], ['[data-title-add]', 'add_alias']]) {
+    const button = form.querySelector(selector);
+    if (!button) continue;
+    const blocked = adminTitleBlocked(form, effect);
+    button.disabled = form.dataset.busy === '1' || (frozen?.effect !== effect && !!blocked);
+    if (blocked) button.setAttribute('title', blocked);
+    else adminClearAttr(button, 'title');
   }
-  if (promote) {
-    promote.disabled = busy || (!frozen && !!promoteBlocked);
-    if (promoteBlocked) promote.setAttribute('title', promoteBlocked);
-    else adminClearAttr(promote, 'title');
-    promote.setAttribute('aria-pressed', form.dataset.intent === 'promote' ? 'true' : 'false');
-  }
-  if (preview) {
-    const armed = form.dataset.intent === 'add_alias' || form.dataset.intent === 'promote' ? adminTitlePreviewText(form, form.dataset.intent) : '';
-    const both = !armed && !addBlocked && !promoteBlocked ? adminTitlePreviewText(form, 'add_alias') + ' ' + adminTitlePreviewText(form, 'promote') : '';
-    const text = armed || both || adminTitlePreviewText(form, 'promote') || adminTitlePreviewText(form, 'add_alias');
-    preview.hidden = !text;
-    preview.textContent = text;
-  }
-  if (result && addBlocked && promoteBlocked && !busy && !frozen) result.textContent = promoteBlocked;
 }
 
 function adminClearAttr(node, name) {
@@ -758,91 +592,34 @@ function adminClearAttr(node, name) {
   else if (node.attrs) delete node.attrs[name];
 }
 
-function adminControlName(target) {
-  if (!target) return '';
-  if (typeof target.getAttribute === 'function') {
-    const named = target.getAttribute('name');
-    if (typeof named === 'string' && named) return named;
-  }
-  return typeof target.name === 'string' ? target.name : '';
-}
+const ADMIN_TITLE_UNKNOWN_TEXT = 'Неизвестно, записалось ли название. Нажмите «Сохранить» ещё раз: это будет та же запись, без второй правки.';
+const ADMIN_ALIAS_UNKNOWN_TEXT = 'Неизвестно, записался ли вариант. Нажмите «Добавить вариант» ещё раз: это будет та же запись, без второй правки.';
+function adminTitleUnknownText(command) { return command.effect === 'add_alias' ? ADMIN_ALIAS_UNKNOWN_TEXT : ADMIN_TITLE_UNKNOWN_TEXT; }
 
-// Choosing another stored title arms «Сделать предпочтительным». Typing a new title arms
-// «Добавить вариант», unless the owner already armed promote and is still editing that text.
-function adminTitleApplyChoice(form, target) {
-  if (!form || !target) return;
-  const manual = form.querySelector('[data-title-manual]');
-  if (adminControlName(target) === 'title-review-choice') {
-    if (manual) manual.value = '';
-    const current = form.dataset.current || '';
-    const other = target.value !== current;
-    form.dataset.intent = other ? 'promote' : '';
-    if (other) form.dataset.intentAuto = '1';
-    else delete form.dataset.intentAuto;
-    return;
-  }
-  if (typeof target.getAttribute === 'function' && target.getAttribute('data-title-effect')) {
-    form.dataset.intent = target.getAttribute('data-title-effect');
-    delete form.dataset.intentAuto;
-    return;
-  }
-  if (manual && target === manual) {
-    const typed = manual.value.replace(/\s+/g, ' ').trim();
-    if (!typed) return;
-    for (const choice of form.querySelectorAll('input[name="title-review-choice"]')) choice.checked = false;
-    if (form.dataset.intentAuto === '1' || form.dataset.intent !== 'promote') {
-      form.dataset.intent = 'add_alias';
-      delete form.dataset.intentAuto;
-    }
-  }
-}
-
-function adminTitleRetryText(kept) {
-  const value = kept && typeof kept.value === 'string' ? kept.value : '';
-  const head = 'Неизвестно, записалось ли название. Повторите отправку: это будет та же запись, без второй правки.';
-  if (kept && kept.effect === 'add_alias') return head + ' Она только добавит вариант «' + value + '». Предпочтительное название не изменится.';
-  return head + ' Она сделает предпочтительным «' + value + '».';
+function adminTitleRequestId(){return globalThis.crypto&&crypto.randomUUID?crypto.randomUUID():'film-title-'+Date.now()+'-'+Math.random().toString(36).slice(2);}
+// No proof either way: the same command must be kept and sent again.
+function adminTitleUnknown(response){return response.error==='network'||response.status>=500&&response.error!=='writes_held';}
+function adminTitleRefusalText(reason){
+ if(reason==='version_conflict')return 'Название этого фильма уже изменилось. Проверьте и нажмите «Сохранить» ещё раз.';
+ if(reason==='invalid_title')return 'Такое название не подходит: нужна одна строка до 200 знаков. Название не изменено.';
+ if(reason==='missing_film'||reason==='film_mismatch'||reason==='ambiguous_review_subject')return 'Сейчас изменить название этого фильма нельзя. Название не изменено.';
+ if(reason==='writes_held')return 'Запись сейчас приостановлена. Название не изменено, повторите позже.';
+ return 'Записать не удалось. Название не изменено.';
 }
 
 function adminRestoreTitleAttempt(form, kept) {
   if (!form || !kept || !kept.requestId) return;
-  const manual = form.querySelector('[data-title-manual]');
-  const basis = form.querySelector('[name="basis"]');
-  if (basis) basis.value = kept.basis || '';
-  let shown = false;
-  if (kept.mode === 'alias') {
-    for (const choice of form.querySelectorAll('input[name="title-review-choice"]')) {
-      choice.checked = choice.value === kept.value;
-      if (choice.checked) shown = true;
-    }
-  } else {
-    for (const choice of form.querySelectorAll('input[name="title-review-choice"]')) choice.checked = false;
-  }
-  // A radio the refresh removed is not a cancelled command. The field shows that value, and the
-  // retry still posts the original command until the owner edits the form.
-  if (manual) manual.value = shown ? '' : (kept.value || '');
-  // A command that omits effect is the historical promote. The armed button is that same effect.
-  form.dataset.intent = kept.effect === 'add_alias' ? 'add_alias' : 'promote';
+  const input = adminTitleInput(form, kept.effect);
+  if (input) input.value = kept.value || '';
   delete form.dataset.busy;
   form.dataset.requestId = kept.requestId;
   const result = form.querySelector('[data-title-result]');
-  if (result && form.dataset.busy !== '1') result.textContent = adminTitleRetryText(kept);
+  if (result) result.textContent = adminTitleUnknownText(kept);
   adminTitleSync(form);
 }
 
-// A 503 readback_failed can follow a put that already landed. The reread proves a promote only when
-// the audit carries this requestId, an after-token and the preferred title. An added alias is proved
-// by that audit plus the saved owner alias on the record. titleReview.options lists original, EPG
-// and dictionary texts that were never stored as this alias, so membership there is not the proof.
-// An unchanged preferred title is the ordinary result of add_alias, so it is not that proof either.
-function adminOwnerAddedAlias(alias, value) {
-  if (!alias) return false;
-  const text = typeof alias === 'string' ? alias : alias.value;
-  if (text !== value) return false;
-  const provenance = alias.provenance;
-  return !!(provenance && (provenance.authority === 'owner' || provenance.source === 'owner' || provenance.added === 'alias'));
-}
-
+// A 503 readback_failed can follow a put that already landed. The reread proves the save only when
+// the audit carries this requestId, an after-token and the preferred title.
 function adminTitleReviewLanded(kept, view) {
   const entity = view && view.entity;
   const review = entity && entity.titleReview;
@@ -850,8 +627,7 @@ function adminTitleReviewLanded(kept, view) {
   const entry = (review.reviews || []).find(item => item && item.requestId === kept.requestId);
   if (!entry || !entry.version || typeof entry.version.after !== 'string' || !entry.version.after) return false;
   if (kept.effect === 'add_alias') {
-    if (entry.effect !== 'alias_added' || !entry.to || entry.to.value !== kept.value) return false;
-    return (entity.aliases || []).some(alias => adminOwnerAddedAlias(alias, kept.value));
+    return entry.effect === 'alias_added' && !!entry.to && entry.to.value === kept.value && (entity.aliases || []).some(alias => alias && alias.value === kept.value);
   }
   if (entry.effect === 'alias_added') return false;
   const preferred = entity.preferred || (review.preferred && review.preferred.value);
@@ -907,134 +683,224 @@ function adminFinishUnknownTitle(kept, view) {
   if (adminTitleReviewLanded(kept, view)) {
     adminTitleDrop();
     delete form.dataset.requestId;
+    const input = adminTitleInput(form, kept.effect);
+    if (kept.effect === 'add_alias' && input && adminTitleTyped(form, kept.effect) === kept.value) input.value = '';
+    adminTitleSync(form);
     if (result) {
-      result.textContent = kept.effect === 'add_alias' ? 'Вариант записан. Предпочтительное название не изменилось.' : 'Название записано. Карточка сверена.';
-      if (typeof result.focus === 'function') result.focus();
+      result.textContent = kept.effect === 'add_alias' ? 'Вариант добавлен.' : 'Название сохранено.';
     }
     return;
   }
-  if (form) adminRestoreTitleAttempt(form, kept);
+  // Text typed over the sent one is the owner's newer choice: the old command is not repeated over it.
+  const typed = adminTitleTyped(form, kept.effect);
+  if (typed && typed !== kept.value) {
+    adminTitleDrop();
+    delete form.dataset.requestId;
+    adminTitleSync(form);
+  } else adminRestoreTitleAttempt(form, kept);
   if (result) {
-    result.textContent = adminTitleRetryText(kept);
-    if (typeof result.focus === 'function') result.focus();
+    result.textContent = adminTitleUnknownText(kept);
   }
 }
 
-function adminTitleEffectOf(event) {
-  const submitter = event && event.submitter;
-  if (!submitter || typeof submitter.getAttribute !== 'function') return '';
-  return submitter.getAttribute('data-title-effect') || '';
+// A title command in flight, by stored key: a card drawn again meanwhile stays busy.
+const adminTitleFlights = new Set();
+function adminTitleOnScreen(storedId) {
+  const detail = document.querySelector('#admin-detail');
+  const form = detail && detail.querySelector('[data-title-review]');
+  return form && form.dataset.storedId === storedId ? form : null;
+}
+function adminTitleSay(form, text, failed) {
+  const result = form && form.querySelector('[data-title-result]');
+  if (!result) return;
+  result.textContent = text;
+  if (result.classList) result.classList.toggle('is-failed', !!failed);
+}
+// Only an outcome of this very command releases the held one.
+function adminTitleRelease(form, requestId) {
+  if (form) delete form.dataset.requestId;
+  if (adminTitlePending && adminTitlePending.command.requestId === requestId) adminTitleDrop();
+}
+// Would leaving the card lose something the owner typed on it, or an opened block of it?
+function adminTitleDraftElsewhere(form) {
+  if (adminTitleTyped(form, 'add_alias')) return true;
+  const detail = document.querySelector('#admin-detail');
+  const metadata = detail && detail.querySelector('[data-film-metadata]');
+  return !!(metadata && metadata.open);
+}
+async function adminTitleReadCard(form) {
+  const answer = await adminCall('/film-id/' + encodeURIComponent(form.dataset.canonicalId || form.dataset.filmId), {}, {});
+  const built = adminCanonicalDetailView(answer);
+  return {mode: 'ready', kind: 'film', entity: built.entity, canonicalDetail: built.detail};
+}
+// After a save or a version conflict (`kept` null) the card stays on screen: its facts are read again and written into their own nodes. A field is changed only when it still holds what it held: a draft, its
+// caret and the focus stay. False when the facts were not read: the version on screen is then old, and the next press reads again first.
+async function adminTitleRefreshSaved(form, kept) {
+  const view = await adminTitleReadCard(form);
+  if (adminTitleOnScreen(form.dataset.storedId) !== form) return true;
+  const promoted = !!kept && kept.effect !== 'add_alias';
+  const review = view.entity && view.entity.titleReview;
+  const before = form.dataset.current || '';
+  const current = review ? adminFilmCurrentTitle(review) : (promoted ? kept.value : before);
+  if (review) {
+    form.dataset.version = review.version;
+    adminLive.entity = view.entity;
+  }
+  form.dataset.current = current;
+  const manual = form.querySelector('[data-title-manual]');
+  const typed = adminTitleTyped(form, 'promote');
+  if (manual && manual.value !== current && (typed === before || (promoted && typed === kept.value))) manual.value = current;
+  const alias = form.querySelector('[data-title-alias]');
+  if (alias && kept && !promoted && adminTitleTyped(form, 'add_alias') === kept.value) alias.value = '';
+  const detail = document.querySelector('#admin-detail');
+  const heading = detail.querySelector('#admin-detail-title');
+  if (heading && current) {
+    heading.textContent = current;
+    const original = detail.querySelector('[data-film-original]');
+    if (original && original.textContent && original.textContent !== current) original.hidden = false;
+    const row = document.querySelector('#admin-results [data-admin-id="' + String(form.dataset.canonicalId || form.dataset.filmId).replace(/["\\]/g, '\\$&') + '"] .pl-name');
+    if (row) row.textContent = current;
+  }
+  const chips = detail.querySelector('[data-title-variants]');
+  if (chips && review) {
+    const html = adminTitleChips(review);
+    chips.hidden = !html;
+    chips.innerHTML = html;
+  }
+  const journal = detail.querySelector('.title-review-journal');
+  if (journal && view.entity) journal.outerHTML = adminTitleJournal(view.entity);
+  if (review) delete form.dataset.stale;
+  else form.dataset.stale = '1';
+  return !!review;
+}
+// The answer of one press. `since` is the owner's action count at the press.
+async function adminTitleSettle(sentForm, storedId, kept, response, since) {
+  adminTitleFlights.delete(storedId);
+  let form = adminTitleOnScreen(storedId);
+  if (form) form.dataset.busy = '0';
+  const label = sentForm.dataset.label || kept.value;
+  const lost = text => adminNote('Не сохранено («' + label + '»): ' + text, true);
+  const promoted = kept.effect !== 'add_alias';
+  if (response.ok) {
+    const duplicate = response.body && response.body.reason === 'duplicate_alias';
+    adminTitleRelease(form, kept.requestId);
+    if (duplicate || (response.body && response.body.changed === false && !response.body.idempotent)) {
+      adminTitleSync(form);
+      adminTitleSay(form, duplicate ? 'Такой вариант уже есть.' : 'Это название уже сохранено.');
+      return;
+    }
+    const saved = promoted ? 'Сохранено: ' + kept.value : 'Вариант добавлен: ' + kept.value;
+    const ids = [kept.filmId, sentForm.dataset.canonicalId].concat(adminFormNavIds(sentForm)).filter(Boolean);
+    const next = promoted ? adminMissingDrop(ids) : null;
+    if (!form) return adminNote(saved);
+    if (next && form === sentForm && since === adminTouched && !adminState().q && !adminTitleDraftElsewhere(form)) {
+      adminNote(saved);
+      return adminOpenFilm(next.id);
+    }
+    // Until the new version is read, the old one must not be sent.
+    form.dataset.busy = '1';
+    adminTitleSync(form);
+    await adminTitleRefreshSaved(form, kept);
+    form.dataset.busy = '0';
+    adminTitleSay(form, promoted ? 'Название сохранено.' : 'Вариант добавлен.');
+    adminTitleSync(form);
+    return;
+  }
+  const unknown = adminTitleUnknown(response);
+  const text = !unknown ? adminTitleRefusalText(response.error) : response.error === 'network' ? 'Нет ответа от сервера. Нажмите ту же кнопку ещё раз: это будет та же запись, без второй правки.' : adminTitleUnknownText(kept);
+  if (!form) {
+    if (!unknown) adminTitleRelease(null, kept.requestId);
+    lost(text);
+    return;
+  }
+  const edited = adminTitleTyped(form, kept.effect) !== kept.value;
+  if (edited || !unknown) adminTitleRelease(form, kept.requestId);
+  if (response.error === 'version_conflict') {
+    form.dataset.busy = '1';
+    adminTitleSync(form);
+    await adminTitleRefreshSaved(form, null);
+    form.dataset.busy = '0';
+  }
+  adminTitleSync(form);
+  adminTitleSay(form, edited && unknown ? 'Поле изменено. Отправьте ещё раз.' : text, true);
+  if (response.error === 'readback_failed' && !edited) adminFinishUnknownTitle(kept, await adminTitleReadCard(form));
 }
 
 function adminBindTitleReview(detail) {
   const form = detail && detail.querySelector ? detail.querySelector('[data-title-review]') : null;
   if (!form) return;
-  const manual = form.querySelector('[data-title-manual]');
-  const result = form.querySelector('[data-title-result]');
-  const discardAttempt = () => { delete form.dataset.requestId; adminTitleDrop(); };
-  const noteCleared = () => { if (result && form.dataset.busy !== '1') result.textContent = ''; };
-  const follow = event => {
-    discardAttempt();
-    adminTitleApplyChoice(form, event.target);
-    noteCleared();
+  const edited = () => {
+    // While a request is in flight its command stays held, so its outcome is still reported.
+    if (form.dataset.busy === '1') return adminTitleSync(form);
+    delete form.dataset.requestId;
+    adminTitleDrop();
+    adminTitleSay(form, '');
     adminTitleSync(form);
   };
-  form.addEventListener('change', follow);
-  form.addEventListener('input', follow);
-  form.addEventListener('focusin', event => {
-    const effect = event.target && typeof event.target.getAttribute === 'function' ? event.target.getAttribute('data-title-effect') : '';
-    if (!effect) return;
-    const pending = adminTitleFrozen(form.dataset.storedId, form.dataset.requestId);
-    if (pending) {
-      form.dataset.intent = pending.effect === 'add_alias' ? 'add_alias' : 'promote';
-      adminTitleSync(form);
-      return;
-    }
-    form.dataset.intent = effect;
-    delete form.dataset.intentAuto;
-    adminTitleSync(form);
+  form.addEventListener('input', edited);
+  // A variant only fills the field: «Сохранить» makes it the title.
+  form.addEventListener('click', event => {
+    const chip = event.target && event.target.closest ? event.target.closest('[data-title-variant]') : null;
+    const input = chip && adminTitleInput(form, 'promote');
+    if (!input) return;
+    input.value = chip.getAttribute('data-title-variant');
+    edited();
+    if (!adminNarrow()) input.focus();
   });
   const kept = adminTitlePending && adminTitleFrozen(form.dataset.storedId, adminTitlePending.command.requestId);
-  if (kept) adminRestoreTitleAttempt(form, kept);
+  if (adminTitleFlights.has(form.dataset.storedId)) {
+    form.dataset.busy = '1';
+    adminTitleSay(form, 'Записываем…');
+    adminTitleSync(form);
+  } else if (kept) adminRestoreTitleAttempt(form, kept);
   else adminTitleSync(form);
-  form.addEventListener('submit', event => {
-    event.preventDefault();
+  const send = effect => {
     const storedId = form.dataset.storedId;
-    const effect = adminTitleEffectOf(event);
+    if (form.dataset.busy === '1' || adminTitleFlights.has(storedId)) return;
+    if (form.dataset.stale) return reread(effect);
     let body = adminTitleFrozen(storedId, form.dataset.requestId);
-    if (!body) {
-      const typed = manual.value.replace(/\s+/g, ' ').trim();
-      const selected = form.querySelector('input[name="title-review-choice"]:checked');
-      const value = typed || (selected ? selected.value : '');
-      const chosen = effect || form.dataset.intent || (typed ? 'add_alias' : '');
-      if (!value) { result.textContent = form.querySelector('input[name="title-review-choice"]') ? 'Выберите вариант или введите название.' : 'Введите название.'; if (typeof result.focus === 'function') result.focus(); return; }
-      if (!chosen) { result.textContent = 'Выберите «Добавить вариант» или «Сделать предпочтительным».'; if (typeof result.focus === 'function') result.focus(); return; }
-      const blocked = adminTitleBlocked(form, chosen);
-      if (blocked) { result.textContent = blocked; if (typeof result.focus === 'function') result.focus(); return; }
-      const button = form.querySelector(chosen === 'promote' ? '[data-title-promote]' : '[data-title-add]');
-      if (button && button.disabled) return;
-      if (!form.dataset.requestId) form.dataset.requestId = (globalThis.crypto && crypto.randomUUID) ? crypto.randomUUID() : String(Date.now());
-      body = {filmId: form.dataset.filmId, requestId: form.dataset.requestId, mode: typed ? 'manual' : 'alias', value, expectedVersion: form.dataset.version, effect: chosen};
-      const basis = form.querySelector('[name="basis"]').value;
-      if (basis.trim()) body.basis = basis;
+    if (!body || body.effect !== effect) {
+      const blocked = adminTitleBlocked(form, effect);
+      if (blocked) return adminTitleSay(form, blocked, true);
+      body = {filmId: form.dataset.filmId, requestId: adminTitleRequestId(), mode: 'manual', value: adminTitleTyped(form, effect), expectedVersion: form.dataset.version, effect};
       adminTitleHold(storedId, body);
       body = adminTitleFrozen(storedId, body.requestId);
     }
     form.dataset.requestId = body.requestId;
     form.dataset.busy = '1';
+    adminTitleFlights.add(storedId);
     adminTitleSync(form);
-    result.textContent = 'Записываем…';
-    const keptBody = JSON.parse(JSON.stringify(body));
-    adminSaveFilmTitle(storedId, body).then(response => {
-      form.dataset.busy = '0';
-      if (response.ok) {
-        const payload = response.body;
-        const duplicate = payload && payload.reason === 'duplicate_alias';
-        const unchanged = payload && payload.changed === false && !payload.idempotent;
-        if (duplicate || unchanged) {
-          adminTitleDrop();
-          delete form.dataset.requestId;
-          adminTitleSync(form);
-          result.textContent = duplicate ? 'Такой вариант уже есть. Новой записи нет.' : 'Название уже такое. Новой записи нет.';
-          if (typeof result.focus === 'function') result.focus();
-          return;
-        }
-        result.textContent = 'Сверяю карточку.';
-        if (typeof result.focus === 'function') result.focus();
-        Promise.resolve(onAdminRefresh()).then(view => {
-          if (!adminTitleFrozen(storedId, keptBody.requestId)) return;
-          adminFinishUnknownTitle(keptBody, view);
-        });
-        return;
-      }
-      if (!adminTitleFrozen(storedId, body.requestId)) {
-        adminTitleSync(form);
-        result.textContent = 'Поле изменено. Эта карточка больше не повторяет прошлую отправку. Отправьте название ещё раз.';
-        result.focus();
-        return;
-      }
-      if (response.error === 'network') {
-        adminTitleSync(form);
-        result.textContent = 'Нет ответа от сервера. Можно повторить: это будет та же запись, без второй правки.';
-        result.focus();
-        return;
-      }
-      if (response.status === 503 && response.error === 'readback_failed') {
-        adminTitleSync(form);
-        result.textContent = 'Неизвестно, записалось ли название. Сверяю карточку.';
-        result.focus();
-        Promise.resolve(onAdminRefresh()).then(view => {
-          if (!adminTitleFrozen(storedId, keptBody.requestId)) return;
-          adminFinishUnknownTitle(keptBody, view);
-        });
-        return;
-      }
-      adminTitleSync(form);
-      discardAttempt();
-      const reason = response.error;
-      result.textContent = reason === 'version_conflict' ? 'Карточка уже изменилась. Обновите страницу и повторите.' : reason === 'request_id_reused' ? 'Эта отправка уже записан с другим текстом. Отправьте название ещё раз.' : 'Записать не удалось. Название не изменено.';
-      result.focus();
-    });
+    adminTitleSay(form, 'Записываем…');
+    const kept = JSON.parse(JSON.stringify(body));
+    const since = adminTouched;
+    adminSaveFilmTitle(storedId, body).then(response => adminTitleSettle(form, storedId, kept, response, since));
+  };
+  // The version on screen is old: read the card, then send. A title changed elsewhere is shown first and not overwritten.
+  const reread = async effect => {
+    const shown = form.dataset.current || '';
+    form.dataset.busy = '1';
+    adminTitleSync(form);
+    adminTitleSay(form, 'Читаем карточку…');
+    const read = await adminTitleRefreshSaved(form, null);
+    form.dataset.busy = '0';
+    if (adminTitleOnScreen(form.dataset.storedId) !== form) return;
+    adminTitleSync(form);
+    if (!read) return adminTitleSay(form, 'Карточка не прочитана. Нажмите кнопку ещё раз.', true);
+    if ((form.dataset.current || '') !== shown) return adminTitleSay(form, adminTitleRefusalText('version_conflict'), true);
+    send(effect);
+  };
+  // Enter sends the field it was pressed in.
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    send('promote');
+  });
+  const add = form.querySelector('[data-title-add]');
+  if (add) add.addEventListener('click', () => send('add_alias'));
+  const alias = form.querySelector('[data-title-alias]');
+  if (alias) alias.addEventListener('keydown', event => {
+    if (event.key !== 'Enter' || event.isComposing) return;
+    event.preventDefault();
+    send('add_alias');
   });
 }
 
@@ -1448,9 +1314,9 @@ function adminShow(view, state) {
     return;
   }
   const html = state.view === 'people' ? adminPersonGroup(view.personCanonical, adminLive.next.person, state) : adminGroup('film', view.filmResults, adminLive.next.film, state);
-  // «Люди» without a search shows the list of People without a Russian name in place of the whole catalogue.
+  // Without a search each section shows its list of records without a Russian title or name in place of the whole catalogue.
   const list = document.querySelector('#admin-results-list');
-  if (list) list.hidden = state.view === 'people' && !state.q;
+  if (list) list.hidden = !state.q;
   const partial = view.partial && view.partial.detail ? `<p class="muted" role="status" data-admin-partial>Карточка не прочитана: ${adminEscape(adminErrorText(view.partial.detail))}</p>` : '';
   empty.hidden = Boolean(html);
   results.innerHTML = partial + html;
@@ -1460,7 +1326,7 @@ function adminShow(view, state) {
 const ADMIN_CHROME = {
   films: {
     section: 'Фильмы',
-    description: 'Страница владельца: поиск фильмов по всему каталогу и карточка фильма. Название записывается только после подтверждения.',
+    description: 'Страница владельца: поиск фильмов по всему каталогу и карточка фильма. Название по-русски записывается кнопкой «Сохранить».',
     search: 'Название фильма',
     empty: 'Такого фильма нет.',
   },
@@ -1548,6 +1414,7 @@ function adminRender() {
   adminLive.state = state;
   adminShowView(state.view);
   if (typeof adminNamelessSync === 'function') adminNamelessSync(state);
+  if (typeof adminMissingSync === 'function') adminMissingSync(state);
   if (state.view === 'health') {
     const pending = adminRenderHealth();
     adminLive.pending = pending;
@@ -1675,11 +1542,9 @@ function onAdminMore(kind) {
       const note = document.querySelector('[data-admin-group="film"] .admin-continues');
       if (note && adminLive.shownFilms.length) note.remove();
       else if (note && !page.nextCursor) {
-        note.textContent = 'Совпадений нет: обход завершён.';
+        note.textContent = 'Ничего не найдено.';
         note.setAttribute('data-admin-exhausted', 'true');
       }
-      const count = document.querySelector('[data-admin-group="film"] h3 small');
-      if (count) count.textContent = adminLive.shownFilms.length + (page.nextCursor ? '+' : '');
     }
     if (group) group.insertAdjacentHTML('beforeend', items.map(item => adminHit(item, kind, state)).join(''));
     if (button && !page.nextCursor) button.remove();
@@ -1760,11 +1625,6 @@ function onAdminDetailClick(event) {
     event.preventDefault();
     return adminRender();
   }
-  const retry = target.closest('[data-admin-film-read-retry]');
-  if (retry) {
-    event.preventDefault();
-    return onAdminFilmReadRetry(retry);
-  }
   const link = target.closest('[data-admin-id]');
   if (link && target.closest('[data-admin-person-detail]')) return onAdminResult(event);
   return null;
@@ -1776,18 +1636,6 @@ function adminDropContinuation() {
   adminLive.nextKey = null;
   adminLive.nextPersonKey = null;
   for (const button of (document.querySelectorAll ? Array.from(document.querySelectorAll('[data-admin-more]') || []) : [])) button.remove();
-}
-
-function onAdminSort(event) {
-  const select = event.target && event.target.closest ? event.target.closest('[data-admin-sort]') : null;
-  if (!select) return;
-  const state = adminState();
-  state.sort = select.value === 'alphabetical' ? 'alphabetical' : '';
-  adminLive.state = state;
-  adminWrite(state, 'replace');
-  adminCancelCatalogueRead();
-  adminDropContinuation();
-  adminRender();
 }
 
 function onAdminSearch() {
@@ -1853,6 +1701,7 @@ function onAdminResult(event) {
   adminNote('');
   // A line of the list without a Russian name opens with the caret in the name field (not on a phone, where that raises the keyboard).
   if (link.closest && link.closest('#admin-nameless') && !adminNarrow()) return adminOpenPerson(link.getAttribute('data-admin-id'));
+  if (link.closest && link.closest('#admin-title-queue') && !adminNarrow()) return adminOpenFilm(link.getAttribute('data-admin-id'));
   const state = adminState();
   state.kind = link.getAttribute('data-admin-kind');
   state.id = link.getAttribute('data-admin-id');
@@ -1899,7 +1748,6 @@ function startAdmin() {
   });
   document.querySelector('#admin-search').addEventListener('input', onAdminSearch);
   document.querySelector('#admin-results').addEventListener('click', onAdminResult);
-  document.querySelector('#admin-results').addEventListener('change', onAdminSort);
   if (typeof adminNamelessBind === 'function') adminNamelessBind(document.querySelector('#admin-nameless'), onAdminResult, {
     // On a wide screen the first line is opened at once, without moving the caret.
     ready: row => {
@@ -1908,6 +1756,12 @@ function startAdmin() {
       adminWrite({view: 'people', q: '', kind: 'person', id: row.id, sort: ''}, 'replace');
       adminRender();
     },
+  });
+  if (typeof adminMissingBind === 'function') adminMissingBind(document.querySelector('#admin-title-queue'), onAdminResult, row => {
+    const state = adminState();
+    if (state.view !== 'films' || state.q || state.id || !window.matchMedia || adminNarrow()) return;
+    adminWrite({view: 'films', q: '', kind: 'film', id: row.id, sort: ''}, 'replace');
+    adminRender();
   });
   const catalog = document.querySelector('#admin-catalog');
   if (catalog) for (const type of ['click', 'input', 'focusin', 'keydown']) catalog.addEventListener(type, adminTouch, true);

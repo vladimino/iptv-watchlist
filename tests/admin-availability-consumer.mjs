@@ -257,8 +257,8 @@ try {
     const [before, after] = [await ask('previous', main, route), await ask('switched', main, route)];
     assert.equal(before.status, 200, route + ' ' + before.error); assert.deepEqual([after.status, after.body, after.texts.length], [before.status, before.body, before.texts.length], route);
   }
-  // The shows on the Admin Film card come from the browser's own typed Film read, not from an Admin route.
-  assert.match(fs.readFileSync('src/admin/client.js', 'utf8'), /\/api\/catalog\/film-id\//);
+  // The Admin Film card has no showings: the page makes no Film read of the public catalogue.
+  assert.doesNotMatch(fs.readFileSync('src/admin/client.js', 'utf8'), /\/api\/catalog\/film-id\//);
   // The Predictions diagnostic still loads the completed programme (its bridge ends with the queue document), but its Admin answer says nothing about shows.
   {
     const some = await ask('previous', main, '/api/admin/prediction-recovery?film=L1'), none = await ask('previous', await world({rows: []}), '/api/admin/prediction-recovery?film=L1');

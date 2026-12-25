@@ -1,7 +1,5 @@
-// Admin canonical Film card: the facts of the typed Film read of Main `/film/film:<id>` (scores, people, shows; AIR-649).
-// Owner visual of Four Brothers: identity-only stub (title, original, aliases, film:20o6, letterboxd+tmdb claims,
-// not_in_snapshot so title/metadata actions stay hidden). The read paints its sections; it does not invent a programme record,
-// an unproved fact is never «нет», and a failed read offers «Попробуй ещё раз».
+// Admin canonical Film card: poster, titles, year, TMDB link, director and cast from the Admin Film read.
+// No score, forecast or showing; a fact that was not read is not invented.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
@@ -17,86 +15,33 @@ const context = vm.createContext({
 vm.runInContext(client + '\n' + page, context);
 const call = (name, ...args) => vm.runInContext(name, context)(...args);
 
-const sections = {
-  credits: {state: 'resolved', authority: 'canonical', people: [{role: 'director', name: {value: 'Джон Синглтон'}}, {role: 'actor', originalName: 'Марк Уолберг'}], roles: {director: {unnamed: 0, truncated: false}, actor: {unnamed: 0, truncated: false}}},
-  availability: {state: 'present', shows: [], reason: 'no_known_shows'},
-  personal: {state: 'present', watched: {state: 'present', value: true}, rating: {state: 'present', value: 3.5}, coverage: {state: 'complete'}},
-  predictions: {state: 'present', prediction: {predictedRating: 4.6, probability4Plus: 0.8}, freshness: {state: 'current'}},
-};
+const credits = {state: 'resolved', authority: 'canonical', people: [{role: 'director', name: {value: 'Джон Синглтон'}}, ...Array.from({length: 8}, (_, i) => ({role: 'actor', originalName: 'Actor ' + (i + 1)}))]};
 const identity = {
   verdict: 'found',
   filmId: 'film:20o6',
   display: {state: 'resolved', title: {value: 'Кровь за кровь'}},
-  sections: {metadata: {state: 'resolved', originalTitle: 'Four Brothers'}},
-  aliases: [{kind: 'alias', value: 'Four Brothers'}],
+  sections: {metadata: {state: 'resolved', originalTitle: 'Four Brothers', year: 2005, poster: 'https://image.tmdb.org/t/p/w500/x.jpg', otherTitles: ['Четыре брата']}, credits},
+  aliases: [{kind: 'title', value: 'Programme spelling'}],
   claims: [{scheme: 'letterboxd', value: '20o6'}, {scheme: 'tmdb', value: '8292'}],
   review: {state: 'not_in_snapshot'},
 };
-const card = (changed = {}) => call('adminCanonicalPanel', {...identity, filmRead: {state: 'found', filmId: 'film:20o6', sections: {...sections, ...changed}}});
-const RETRY = /data-admin-film-read-retry>Попробуй ещё раз</;
+const card = (changed = {}, form = '') => call('adminCanonicalPanel', {...identity, ...changed}, form);
 
-const hydrated = card();
-assert.match(hydrated, /Кровь за кровь/, 'the canonical title stays the heading');
-assert.match(hydrated, /Four Brothers/);
-assert.doesNotMatch(hydrated.replace(/data-[\w-]+="[^"]*"/g, ''), /20o6|8292|letterboxd|tmdb|Letterboxd/i, 'the card shows no id and no technical source name');
-assert.match(hydrated, /твоя оценка<\/dt><dd>3\.5 · просмотрен</);
-assert.match(hydrated, /прогноз<\/dt><dd>4\.6 · 80%</);
-assert.match(hydrated, /Режиссёр<\/dt><dd>Джон Синглтон/);
-assert.match(hydrated, /В ролях<\/dt><dd>Марк Уолберг/);
-assert.match(hydrated, /Нет показов в текущем окне программы/);
-assert.match(hydrated, /нет в текущей программе/, 'owner title/metadata actions stay unavailable outside the programme');
-assert.doesNotMatch(hydrated, RETRY);
-
-const shown = card({availability: {state: 'partial', reason: 'shows_limit', shows: [{channel: 'Кино ТВ', start: Date.parse('2026-12-20T18:00:00.000Z')}]}});
-assert.match(shown, /Кино ТВ/);
-assert.match(shown, /Мадрид/);
-assert.match(shown, /Показана только часть показов/);
-
-// Proven absence is «нет»; an unknown is not.
-const absent = card({personal: {state: 'present', watched: {state: 'unknown'}, rating: {state: 'absent'}, coverage: {state: 'complete'}}, predictions: {state: 'absent', prediction: null}});
-assert.match(absent, /твоя оценка<\/dt><dd>нет</);
-assert.match(absent, /прогноз<\/dt><dd>нет</);
-const unknown = card({
-  personal: {state: 'partial', watched: {state: 'unknown'}, rating: {state: 'unknown'}, coverage: {state: 'partial'}},
-  predictions: {state: 'unknown', prediction: null, reason: 'no_stored_prediction'},
-  availability: {state: 'unknown', reason: 'no_verified_alias', shows: []},
-  credits: {state: 'resolved', people: [], roles: {}},
-});
-assert.match(unknown, /твоя оценка<\/dt><dd>неизвестно/);
-assert.match(unknown, /прогноз<\/dt><dd>неизвестно</);
-assert.match(unknown, /Показы неизвестны/);
-assert.match(unknown, /Режиссёр<\/dt><dd>неизвестно/);
-assert.doesNotMatch(unknown, />нет<|Нет показов|не указаны|no_verified_alias|no_stored_prediction/);
-assert.match(card({predictions: {...sections.predictions, freshness: {state: 'stale', reason: 'recovery_requested'}}}), /4\.6 · 80% · ожидает пересчёта</);
-
-// A section that could not be read says so and offers a retry; the others stay.
-const broken = card({predictions: {state: 'unavailable', prediction: null, reason: 'prediction_secret'}, credits: {state: 'unavailable', reason: 'credits_secret'}});
-assert.match(broken, /прогноз<\/dt><dd>не удалось прочитать</);
-assert.match(broken, /Сведения о людях недоступны/);
-assert.match(broken, /3\.5 · просмотрен/);
-assert.match(broken, RETRY);
-assert.doesNotMatch(broken, /_secret/);
-
-for (const state of ['unavailable', 'error', 'conflict']) {
-  const failed = call('adminCanonicalPanel', {...identity, filmRead: {state, filmId: 'film:20o6'}});
-  assert.match(failed, /Кровь за кровь/);
-  assert.match(failed, /Это не значит, что их нет/);
-  assert.match(failed, RETRY);
-  assert.doesNotMatch(failed, /3\.5|4\.6|Джон Синглтон|твоя оценка|Нет показов|нет в прогнозе/);
-  assert.match(failed, /нет в текущей программе/);
-}
-
-// The retry reads the same typed Film read and repaints only its own block.
-const asked = [];
-let answer = new Response('{}', {status: 503});
-context.fetch = async url => { asked.push(url); return answer; };
-const block = {innerHTML: '', getAttribute: () => 'film:20o6', focus() {}};
-const button = {disabled: false, closest: selector => (selector === '[data-admin-film-read]' ? block : null)};
-const press = () => call('onAdminDetailClick', {preventDefault() {}, target: {closest: selector => (selector === '[data-admin-film-read-retry]' ? button : null)}});
-await press();
-assert.match(block.innerHTML, RETRY);
-answer = new Response(JSON.stringify({contract: 'film-detail/1', verdict: 'found', filmId: 'film:20o6', sections}), {status: 200});
-await press();
-assert.match(block.innerHTML, /3\.5 · просмотрен/);
-assert.deepEqual(asked, Array(2).fill('/api/catalog/film-id/film%3A20o6?sections=watchlist,availability,personal,predictions'));
+const shown = card();
+assert.match(shown, /<h2 id="admin-detail-title" tabindex="-1">Кровь за кровь<\/h2><p class="pc-original" data-film-original>Four Brothers<\/p>/);
+assert.match(shown, /2005<span aria-hidden="true">·<\/span><a href="https:\/\/www\.themoviedb\.org\/movie\/8292"/);
+assert.match(shown, /<img src="https:\/\/image\.tmdb\.org\/t\/p\/w500\/x\.jpg"/);
+assert.match(shown, /Другие названия: <span>Четыре брата<\/span>/);
+assert.match(shown, /Режиссёр<\/dt><dd>Джон Синглтон</);
+assert.match(card({sections: {metadata: identity.sections.metadata, credits: {state: 'resolved', people: [{role: 'director', name: 'Джон', personId: 'person:director/j s'}]}}}), /<dd><a href="\/person\/person%3Adirector%2Fj%20s">Джон<\/a><\/dd>/, 'a canonical Person id makes a link');
+assert.match(shown, /В ролях<\/dt><dd>Actor 1, [^<]*Actor 6 и ещё 2</);
+assert.match(shown, /Здесь название изменить нельзя/);
+assert.doesNotMatch(shown, /Показ|оценк|прогноз|letterboxd|Programme spelling|<button|<input/i);
+assert.ok(card({}, '<form data-x></form>').indexOf('data-x') < card({}, '<form data-x></form>').indexOf('В ролях'), 'the title form is above the credits');
+assert.match(card({review: {state: 'unavailable'}}), /data-admin-review-unavailable/);
+assert.doesNotMatch(card({claims: [{scheme: 'tmdb', value: '1'}, {scheme: 'tmdb', value: '2'}]}), /themoviedb/, 'two keys are no link');
+assert.match(card({sections: {metadata: identity.sections.metadata, credits: {state: 'unavailable', reason: 'credits_secret'}}}), /Режиссёр и актёры не прочитаны/);
+const bare = card({display: {state: 'title_missing'}, sections: {metadata: {originalTitle: 'Four Brothers'}}});
+assert.match(bare, />Four Brothers<\/h2><p class="pc-original" data-film-original hidden>/);
+assert.doesNotMatch(bare, /<img|pc-credits/);
 console.log('admin-canonical-overlay: ok');
