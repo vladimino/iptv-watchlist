@@ -121,7 +121,7 @@ async function creditsOf(env,persons){
  return (await manyFor(database(env),CREDITS_SQL,[...personOf.keys()])).map(row=>({personId:personOf.get(row.person_id),filmId:row.film_id,role:row.role}));
 }
 
-// ADR 0291 sections 3 and 4: `person` needs neither a non-silent episode nor a time after enabling: it is true while the Film has a known show, is unwatched and credits a subscribed Person.
+// ADR 0291 sections 3 and 4: `person` needs neither a non-silent episode nor a time after enabling: it is true while the Film has a known show, is unwatched, is not in the Watchlist (AIR-1149) and credits a subscribed Person.
 async function personReasons(env,{films,persons,add}){
  const db=database(env);
  const rootOf=new Map([...films].flatMap(([filmId,film])=>film.family.map(id=>[id,filmId])));
@@ -134,9 +134,11 @@ async function personReasons(env,{films,persons,add}){
  }
  if(!found.size)return;
  const authorities=await readFactAuthorities(env);
- if(!authorities.personal.ok)throw new Error('facts_unavailable');
- const viewed=new Set((await manyFor(db,VIEWED_SQL,[...found.keys()].flatMap(id=>films.get(id).family))).map(row=>row.film_id));
- const open=[...found].filter(([filmId])=>!films.get(filmId).family.some(id=>viewed.has(id)));
+ if(!authorities.personal.ok||!authorities.watchlist.ok)throw new Error('facts_unavailable');
+ const ids=[...found.keys()].flatMap(id=>films.get(id).family);
+ const viewed=new Set((await manyFor(db,VIEWED_SQL,ids)).map(row=>row.film_id));
+ const listed=new Set((await manyFor(db,LISTED_SQL,ids)).map(row=>row.film_id));
+ const open=[...found].filter(([filmId])=>!films.get(filmId).family.some(id=>viewed.has(id)||listed.has(id)));
  const names=await notificationPersonNames(db,[...new Set(open.flatMap(([,of])=>[...of.keys()]))]);
  for(const [filmId,of] of open)for(const [personId,roles] of of){
   add(filmId,'person',{personId,name:names.get(personId)??null,roles:[...roles].sort()},personId,persons.get(personId).family);

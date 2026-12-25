@@ -167,6 +167,8 @@ async function starved({history=0,backlog=0,films=[]}={}){
  const warn=console.warn;console.warn=()=>{};
  let result;try{result=await run({...w,env},provider());}finally{console.warn=warn;}
  assert.equal(result.counts.personErrors,3,JSON.stringify(result.counts));assert.ok(result.counts.personUnits>=UNITS,JSON.stringify(result.counts));
+ // a thrown unit rolled its outcome back: the attempt is still recorded on its row, deferred, with no failure consumed
+ assert.equal(one(w,"SELECT COUNT(*) n FROM person_enrichment_state WHERE status='due' AND transport_streak=1 AND failures=0 AND retry_at IS NOT NULL"),2);
 }
 
 // 14a. ADR 0290: D1 answering `overloaded` stops the slice at once; the workflow then sleeps with a doubling pause, else as long as it worked

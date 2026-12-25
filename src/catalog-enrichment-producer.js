@@ -179,6 +179,8 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
  const applicable=Plan.applicableSources(context.anchors);
  const digest=await Plan.anchorDigest(context.anchors);
  const byKey=new Map(context.rows.map(row=>[key(row),row]));
+ // a successful fetch resets `transportStreak` BEFORE the canonical write; a later throw counts from the streak this step found, so repeated write failures accumulate
+ progress.streak=Math.max(0,...context.rows.filter(row=>['due','deferred_repair'].includes(row.status)||(row.part==='film'&&row.reason==='check_anchors')).map(row=>Number(row.transportStreak)||0));
  let filmRow=byKey.get('film|*|0');
  if(!filmRow)return {state:'not_admitted'};
  const known=filmRow.film||{};

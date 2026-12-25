@@ -243,6 +243,39 @@ async function started(options){
  assert.deepEqual(w.notes(),[]);
 }
 
+// ---- a Watchlist Film gets no `person` reason (AIR-1149): POST step and pass, a merged family, existing notifications stay ----
+{
+ const listed=(w,film)=>w.run(insert('watchlist_film',{film_id:film,updated_at:T}));
+ const w=await started();
+ listed(w,'film:b');
+ await w.subscribe(ANNA,'2027-01-01T11:00:00Z');await w.step(ANNA,'2027-01-01T11:00:00Z');
+ assert.deepEqual(w.reasons(),['film:a:person:'+ANNA],'the POST step leaves the listed film:b out');
+ await w.pass('2027-01-01T12:00:00Z');
+ assert.deepEqual(w.reasons(),['film:a:person:'+ANNA],'so does the pass');
+ // Added to the Watchlist after it notified: the notification stays.
+ listed(w,'film:a');
+ await w.pass('2027-01-01T13:00:00Z');
+ assert.equal(w.notes().length,1);
+ // The membership may sit on the retired or on the surviving id of a merged family.
+ for(const [from,to,member] of [['film:c','film:z','film:c'],['film:z','film:c','film:c']]){
+  const m=await started();
+  m.credit(ANNA,'film:c');listed(m,member);
+  m.mergeFilm(from,to);
+  m.publish('2027-01-01T11:00:00Z',[[to,'2027-01-03T14:00:00Z']]);
+  await m.subscribe(ANNA,'2027-01-01T11:00:00Z');await m.step(ANNA,'2027-01-01T11:00:00Z');await m.pass('2027-01-01T12:00:00Z');
+  assert.deepEqual(m.notes(),[],from+' into '+to);
+ }
+ // An unreadable Watchlist authority skips the kind; a later pass adds it.
+ const u=await started();
+ await u.subscribe(ANNA,'2027-01-01T11:00:00Z');
+ u.run('ALTER TABLE watchlist_membership_authority RENAME TO held_authority;');
+ assert.deepEqual((await u.pass('2027-01-01T11:00:00Z')).skipped,['person']);
+ assert.deepEqual(u.notes(),[]);
+ u.run('ALTER TABLE held_authority RENAME TO watchlist_membership_authority;');
+ await u.pass('2027-01-01T12:00:00Z');
+ assert.equal(u.notes().length,2);
+}
+
 // ---- indexed: the credits are read by Person ----
 {
  const w=world();

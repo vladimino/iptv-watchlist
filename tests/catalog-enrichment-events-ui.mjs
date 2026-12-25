@@ -90,19 +90,29 @@ const html = event => run(`eventHTML(${JSON.stringify(event)})`);
   once(card,'не число фильмов с ошибкой');once(card,'вся очередь обработана');
 }
 {
-  // A retried failure warns only when the period committed nothing.
-  const badge=(report,counts,person)=>run(`eventPresentationStatus(${JSON.stringify({type:'catalog_enrichment',report,counts,person})})`);
+  // Owner rule 25 Dec 2026: error when a failing period wrote nothing, warning for items stuck after several retries, else success.
+  const badge=(report,counts,person,stuck)=>run(`eventPresentationStatus(${JSON.stringify({type:'catalog_enrichment',report,counts,person,stuck})})`);
   const busy={units:5,filmSteps:3,errors:2,failedStatements:11},idle={...busy,units:0};
   for(const report of ['progress','final']){
     assert.equal(badge(report,busy),'success',report);
-    assert.equal(badge(report,idle),'warning',report);
+    assert.equal(badge(report,idle),'error',report);
     assert.equal(badge(report,idle,{committed:4}),'success',report);
+    assert.equal(badge(report,busy,undefined,0),'success',report);
+    assert.equal(badge(report,busy,undefined,2),'warning',report);
+    assert.equal(badge(report,idle,undefined,2),'error',report);
+    assert.equal(badge(report,{units:0,filmSteps:0,errors:0,failedStatements:0},undefined,1),'error',report);
+    assert.equal(badge(report,idle,{committed:4},2),'warning',report);
     assert.equal(badge(report,{...busy,filmSteps:null}),null,report);
   }
   const quiet=html({id:'r1',type:'catalog_enrichment',report:'progress',at:'2026-11-29T21:00:00.000Z',counts:busy});
   assert.doesNotMatch(quiet,/<p class="event-line">11 операций записи не прошли/);
   assert.match(quiet,/Неудачных SQL-операций/);
   assert.match(html({id:'r2',type:'catalog_enrichment',report:'progress',at:'2026-11-29T21:00:00.000Z',counts:idle}),/<p class="event-line">11 операций записи не прошли/);
+  const stuck={id:'r3',type:'catalog_enrichment',report:'progress',at:'2026-11-29T21:00:00.000Z',counts:busy,stuck:2};
+  assert.match(html(stuck),/<p class="event-line">2 объекта не записаны после нескольких попыток/);
+  assert.match(html(stuck),/<dt>Не записано после 3 попыток<\/dt><dd>2<\/dd>/);
+  assert.match(run(`eventToastDetail(${JSON.stringify(stuck)})`),/не записано после повторов: 2/);
+  assert.doesNotMatch(html({...stuck,stuck:0}),/после нескольких попыток|после 3 попыток/);
 }
 assert.equal(run(`eventMatchesType({type:'catalog_enrichment'},'catalog_enrichment')`), true);
 assert.equal(run(`eventMatchesType({type:'catalog_enrichment'},'canonical_producer')`), false);
@@ -211,7 +221,9 @@ assert.equal(run(`eventToastDetail(${JSON.stringify(make())})`), 'обработ
   assert.doesNotMatch(list.innerHTML, /уже записан/);
   assert.equal(region.children.length, 1, 'the final toasts once');
   vm.runInContext('eventResultFilterId="warning";eventsScreen=true;renderActivity()', live);
-  assert.deepEqual(ids(), ['ceep-10-final'], 'the result filter keeps the warning final and drops the success tick');
+  assert.deepEqual(ids(), [], 'a final that wrote nothing is not a warning');
+  vm.runInContext('eventResultFilterId="error";renderActivity()', live);
+  assert.deepEqual(ids(), ['ceep-10-final'], 'the result filter keeps the error final and drops the success tick');
   vm.runInContext('eventResultFilterId="all"', live);
   pages.push({events: [warning, legacy, final], cursor: null});
   assert.equal(await live.loadEvents(false, {quiet: true}), true);

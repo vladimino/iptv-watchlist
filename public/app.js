@@ -969,8 +969,9 @@ function eventPresentationStatus(event){
    if(event.report==='transition')return event.transition==='sql_warning'?'warning':event.transition==='enrichment_error'?'error':null;
    if(event.report==='final'||event.report==='progress'){
     if(!counts)return null;
-    // A failed operation is retried by a later run, so it warns only when the period got nothing done.
-    if(enrichmentNothingDone(event))return 'warning';
+    // A failed operation is retried by a later run: an error only when the period wrote nothing, a warning only for items still not written after several retries.
+    if(enrichmentNothingDone(event))return 'error';
+    if(enrichmentStuck(event)>0)return 'warning';
     return ['units','filmSteps','errors','failedStatements'].every(key=>int(counts[key]))?'success':null;
    }
    if(event.report!=null)return null;
@@ -4007,10 +4008,12 @@ function personProgress(value){
 const ENRICHMENT_STOP_LINES={sql:n=>`${countRu(n,'операция записи не прошла','операции записи не прошли','операций записи не прошли')}`,errors:n=>countRu(n,'ошибка обогащения','ошибки обогащения','ошибок обогащения')};
 const unitsTitle=n=>`${pluralRu(n,'Обработана','Обработано','Обработано')} ${countRu(n,'единица','единицы','единиц')}`;
 function enrichmentProblemLines(counts){return [eventInt(counts.failedStatements)&&counts.failedStatements>0?ENRICHMENT_STOP_LINES.sql(counts.failedStatements):null,eventInt(counts.errors)&&counts.errors>0?ENRICHMENT_STOP_LINES.errors(counts.errors):null];}
-// Errors or failed SQL operations in a period that committed no Film unit and no Person record.
+// Items the producer counted as not written after 3 consecutive failures; 0 for an Event stored without the field.
+function enrichmentStuck(event){return eventInt(event.stuck)?event.stuck:0;}
+// Errors, failed SQL operations or stuck items in a period that committed no Film unit and no Person record.
 function enrichmentNothingDone(event){
  const counts=event.counts&&typeof event.counts==='object'?event.counts:{};
- const failed=(eventInt(counts.errors)&&counts.errors>0)||(eventInt(counts.failedStatements)&&counts.failedStatements>0);
+ const failed=(eventInt(counts.errors)&&counts.errors>0)||(eventInt(counts.failedStatements)&&counts.failedStatements>0)||enrichmentStuck(event)>0;
  return !!failed&&counts.units===0&&!(event.person?.committed>0);
 }
 function enrichmentSourceNotes(event,num){
@@ -4048,7 +4051,9 @@ function catalogEnrichmentEpisodeCard(event){
  if(event.report==='transition')notes.push('Это первое наблюдение проблемы в эпизоде, а не итог эпизода.');
  if(person)notes.push('Персоны: это подтверждённые записи за час, не число изменённых Персон — запись могла совпасть с прежним значением.');
  const problems=event.report==='transition'||enrichmentNothingDone(event);
- return {title,lines:[enrichmentScopeLine(event),...(problems?enrichmentProblemLines(counts):[])],rows,notes};
+ const stuck=event.report==='transition'?0:enrichmentStuck(event);
+ if(stuck)rows.push(['Не записано после 3 попыток',num(stuck)]);
+ return {title,lines:[enrichmentScopeLine(event),...(problems?enrichmentProblemLines(counts):[]),...(stuck?[`${countRu(stuck,'объект не записан','объекта не записаны','объектов не записаны')} после нескольких попыток`]:[])],rows,notes};
 }
 // What the card covers, visible up front: a completed hour, the whole work, or the first observation of a problem.
 function enrichmentScopeLine(event){
@@ -4322,16 +4327,17 @@ function eventToastDetail(event){
      const head=event.transition==='sql_warning'?'неудачные SQL-операции':event.transition==='enrichment_error'?'ошибка обогащения':'';
      return [head,sql,err].filter(Boolean).join(', ');
     }
+    const stuckText=enrichmentStuck(event)?`не записано после повторов: ${enrichmentStuck(event)}`:'';
     if(event.report==='progress'){
      const known=['units','filmSteps','errors','failedStatements'].every(key=>int(counts[key]));
      const head=!known?'прогресс за час не подтверждён':'прогресс за час';
      const person=personProgress(event.person);
      const personText=person?`Персоны: обработано ${person.committed} (имён ${person.namesWritten}, портретов ${person.portraitsWritten})${person.failed>0?`, ошибок Персон: ${person.failed}`:''}${person.deferred>0?`, отложено: ${person.deferred}`:''}`:'';
-     return [head,int(counts.units)?`единиц: ${counts.units}`:'',sql,err,personText].filter(Boolean).join(', ');
+     return [head,int(counts.units)?`единиц: ${counts.units}`:'',sql,err,personText,stuckText].filter(Boolean).join(', ');
     }
     const known=['units','filmSteps','errors','failedStatements'].every(key=>int(counts[key]));
     const head=event.stop==='stopped'||event.stop==='paused'||event.stop==='not_active'?'остановлено':!known?'итог не подтверждён':'итог работы';
-    return [head,int(counts.units)?`единиц: ${counts.units}`:'',sql,err].filter(Boolean).join(', ');
+    return [head,int(counts.units)?`единиц: ${counts.units}`:'',sql,err,stuckText].filter(Boolean).join(', ');
    }
    const stops={handover:'обработан пакет',idle:'работы нет',parked:'остальное отложено',yield:'уступило публикации программы',paused:'приостановлено',error_backoff:'остановлено из-за ошибок',error:'запуск завершился ошибкой',not_active:'управление неактивно'};
    return [stops[event.stop]||'',int(counts.units)?`единиц: ${counts.units}`:'',int(counts.errors)&&counts.errors>0?`ошибок: ${counts.errors}`:''].filter(Boolean).join(', ');

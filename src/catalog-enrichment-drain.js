@@ -13,7 +13,7 @@ import {AVAILABILITY_PRIORITY_PAGE,availabilityPriorityFacts,openAvailabilityPri
 import {reportTick,admissionOpen} from './catalog-enrichment-episode-d1.js';
 import {processFilm,CODE_VERSION} from './catalog-enrichment-producer.js';
 import {scopeOn as personScopeOn,consumeSignals as consumePersonSignals,consumeSignalsOf as consumePersonSignalsOf,peekDue as peekPersonDue,settleNameReceipts as settlePersonReceipts,runUnit as runPersonUnit,unitKey as personUnitKey,aiPage as personAiPage,runAi as runPersonAi} from './person-enrichment-lane.js';
-import {readAiCursor,writeAiCursor,AI_REST_MS,mootSignals as mootPersonSignals,rearmRechecks as rearmPersonRechecks,nextWake as nextPersonWake,hasRunnable as hasPersonRunnable,metrics as personMetrics,claimMetrics as claimPersonMetrics} from './person-enrichment-store.js';
+import {readAiCursor,writeAiCursor,AI_REST_MS,mootSignals as mootPersonSignals,rearmRechecks as rearmPersonRechecks,nextWake as nextPersonWake,hasRunnable as hasPersonRunnable,metrics as personMetrics,claimMetrics as claimPersonMetrics,deferThrownWork} from './person-enrichment-store.js';
 import {nextLane,pickInLane} from './person-enrichment-plan.js';
 import {priorityWork as priorityPersonWork} from './person-enrichment-priority.js';
 import {initPersonTick,tallyPersonUnit,tallyPersonAi,tallyNameCheck} from './person-enrichment-counters.js';
@@ -526,9 +526,9 @@ export async function epgPublicationWindow(env,nowMs){
 // pending_since, consumes no failure and sets no cooldown: the 72 h fallback never counts a local failure. The Film resumes by itself when the retry is due.
 // `nextTick` (Watchlist first-core): retry_at is now, so the next C1 tick can fetch again inside the ten-minute Sync ceiling. Ordinary Films keep the ladder.
 export const DEFER_MINUTES=Object.freeze([1,5,15,60]);
-export async function deferFilm(env,{filmId,leaseId,generation,now,nextTick=false}){
+export async function deferFilm(env,{filmId,leaseId,generation,now,nextTick=false,priorStreak=0}){
  const row=await one(database(env),"SELECT MAX(transport_streak) AS streak FROM catalog_enrichment_state WHERE film_id=? AND ((status IN ('due','deferred_repair') AND part<>'film') OR (part='film' AND reason='check_anchors'))",[filmId]);
- const streak=Number(row?.streak??0)+1;
+ const streak=Math.max(Number(row?.streak??0),priorStreak)+1;
  const delayMin=nextTick?0:DEFER_MINUTES[Math.min(streak-1,DEFER_MINUTES.length-1)];
  const retryAt=new Date(Date.parse(now)+delayMin*60000).toISOString();
  const guard=await repairGuard(null,leaseId,generation,now);
@@ -762,7 +762,10 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
     aiThrows++;sparedErrors++; // counted and logged, not one of the three that stop the lane
     if(!aiOn())priority.queue=priority.queue.filter(work=>work.source!=='ai'&&!work.aiPage);
     if(!personPick.aiPage)personSkip.add(personUnitKey(personPick)); // a thrown page is passed by its cursor
-   }else personSkip.add(personUnitKey(personPick));
+   }else{
+    personSkip.add(personUnitKey(personPick));
+    try{await deferThrownWork(env,{work:personPick,generation,now:clock()});}catch{/* the in-run skip still holds */}
+   }
    counts.lastError=String(error?.code||'person_unit').slice(0,80);
    logPersonFailure('unit',error);
    if(counts.personErrors-sparedErrors>=3)personDown=true;
@@ -949,7 +952,7 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
     const failure=filmFailure(error,progress.stage);
     logFilmFailure(pick.filmId,failure,{tick:tickId});
     counts.errors++;skip.add(pick.filmId);counts.lastError=((failure.code||failure.name||'error')+'@'+failure.stage).slice(0,80);
-    try{await deferFilm(env,{filmId:pick.filmId,leaseId,generation,now:clock(),nextTick:firstCore});counts.deferred++;}catch{/* the in-run skip still holds */}
+    try{await deferFilm(env,{filmId:pick.filmId,leaseId,generation,now:clock(),nextTick:firstCore,priorStreak:progress.streak??0});counts.deferred++;}catch{/* the in-run skip still holds */}
     if(counts.errors>=3)return finish('error_backoff');
     continue;
    }
