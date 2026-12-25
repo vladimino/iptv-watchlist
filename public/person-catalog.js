@@ -194,6 +194,8 @@ const PersonCatalog=(()=>{
     sidebars.set(panel,bound);
    }
    panel.hidden=false;bound.panel=panel;
+   // A direct open or reload comes before the deferred reads of app.js: without this the block says «Нет сценариев» and a save is refused as a conflict.
+   (deps.scenarios??(typeof Scenarios==='undefined'?null:Scenarios))?.ensure?.();
    return bound;
   }
   function paintMessage(){

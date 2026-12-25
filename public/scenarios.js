@@ -1,5 +1,5 @@
 'use strict';
-// AIR-1106: the saved «Сценарии» block of the main page, «Фильмы» and «Программа». The presets of all pages are one document with one ETag and
+// AIR-1106: the saved «Сценарии» block of the main page, «Фильмы», «Программа» and «Люди». The presets of all pages are one document with one ETag and
 // one limit, so they are read and written here once; each mounted view lists only its own page. What a scenario holds and what applying it does
 // stays in each page's script.
 const Scenarios = (() => {

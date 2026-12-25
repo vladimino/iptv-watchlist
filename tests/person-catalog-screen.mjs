@@ -96,7 +96,7 @@ function open(search='',{navigation='push',observer}={}){
  const root=new Element('section');root.root=true;
  const side=new Element('aside');side.root=true;side.innerHTML=sidebar;
  const panel=side.querySelector('[data-people-filters]'),summary=new Element('span');
- const views=[],scenarios={mount:(node,options)=>{const view={node,options,refreshed:0,refresh(){this.refreshed++;}};views.push(view);return view;}};
+ const views=[],ensured=[],scenarios={ensure:()=>{ensured.push(1);return Promise.resolve();},mount:(node,options)=>{const view={node,options,refreshed:0,refresh(){this.refreshed++;}};views.push(view);return view;}};
  const screen=Screen.create({window,scenarios,document:doc,...(observer?{scrollTail:Tail,IntersectionObserver:observer}:{}),setTimeout:(run,ms)=>{assert.equal(ms,Screen.DEBOUNCE_MS);timers.set(++timerId,run);return timerId;},clearTimeout:id=>timers.delete(id),
   fetch:(path,options)=>new Promise((resolve,reject)=>{
    calls.push({path,signal:options.signal,
@@ -104,7 +104,7 @@ function open(search='',{navigation='push',observer}={}){
     raw:async(http,json)=>{resolve({status:http,json});await tick();},
     drop:async()=>{reject(new Error('offline'));await tick();}});
   })});
- const app={screen,root,window,side,panel,summary,views,calls,timers,replaced:[],current:'/people'+search,
+ const app={screen,root,window,side,panel,summary,views,ensured,calls,timers,replaced:[],current:'/people'+search,
   show(href,kind){app.current=href;screen.show(root,{navigation:kind,url:new URL(href,'https://iptv.test'),replace(value){app.replaced.push(value);app.current=value;},filters:panel,summary});},
   at:name=>root.querySelector(`[data-people-${name}]`),
   chip:(name,value)=>side.querySelectorAll(`[data-people-${name}]`).find(item=>item.getAttribute('data-people-'+name)===value),
@@ -246,6 +246,7 @@ function fakeObserver(){
  assert.equal(app.panel.hidden,true);assert.equal(app.summary.hidden,true);
  app.show('/people','push');
  assert.equal(app.views.length,1,'the sidebar is bound once');
+ assert.equal(app.ensured.length,2,'every show asks for the saved scenarios, without waiting for the deferred reads');
  app.chip('role','actor').fire('click');
  assert.equal(app.calls.at(-1).path,'/api/catalog/persons?role=actor','one request per click');
  assert.equal(app.calls.filter(call=>call.path==='/api/catalog/persons?role=actor').length,1);

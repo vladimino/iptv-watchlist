@@ -303,6 +303,8 @@ function applyPersonScreen(route,navigation){
  if(previous)personScreenModule(previous)?.hide?.();
  else movieScrollY=window.scrollY||0;
  personScreen=route||null;
+ // The phone drawer opened on «Люди» must not stay over a Person page, which has no button to close it.
+ if(personScreen?.kind==='person'){const toggle=$('#filter-toggle'),filters=$('#filters');toggle?.setAttribute?.('aria-expanded','false');if(filters?.dataset)filters.dataset.open='false';}
  if(typeof runDeferredLoadsOnLeaving==='function')runDeferredLoadsOnLeaving();
  for(const [kind,name] of [['people','people-screen'],['person','person-screen']]){
   document.documentElement?.classList?.toggle(name,personScreen?.kind===kind);
