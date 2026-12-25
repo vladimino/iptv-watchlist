@@ -1253,7 +1253,7 @@ A row means "a run published at or after the start time still listed this Film i
 
 ## Person name check (migration 0108, not applied)
 
-[`migrations/0108_person_name_check.sql`](../../../migrations/0108_person_name_check.sql) (AIR-1115; [ADR 0296](../../adr/0296-owner-film-and-people-admin-with-platform-checked-person-names.md) decisions 2 to 5, Accepted) adds two empty STRICT tables and follows a complete version 107. No runtime code reads or writes them yet. Neither has a foreign key to `person`: merges are resolved through `person_redirect`.
+[`migrations/0108_person_name_check.sql`](../../../migrations/0108_person_name_check.sql) (AIR-1115; [ADR 0296](../../adr/0296-owner-film-and-people-admin-with-platform-checked-person-names.md) decisions 2 to 5, Accepted) adds two empty STRICT tables and follows a complete version 107. The only runtime user is the name check pass of AIR-1117 ([`src/person-name-check.js`](../../../src/person-name-check.js), [person name review](../domain/person-name-review.md)), which reads and writes `person_name_check` only with the [`PERSON_NAME_CHECK`](../feature-flags.md) flag on; it is delivered off and treats a missing table as absent. No runtime code uses `person_duplicate_dismissal` yet. Neither has a foreign key to `person`: merges are resolved through `person_redirect`.
 
 `person_name_check` holds one row per checked Person, key `person_id`.
 
