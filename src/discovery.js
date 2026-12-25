@@ -304,7 +304,7 @@ function detailCompetitors(aliasIndex,candidate,tmdbId,forms=[]){
 }
 function structuralCompetitorForms(score){const form=score?.titleBasis?.structural?.form;return form?[form]:[];}
 // Policy holds that keep their own reason on the durable decision (ADR 0150, ADR 0168).
-const POLICY_HOLD_REASONS=new Set(['concert_recording_ambiguous','genre_evidence_missing']);
+const POLICY_HOLD_REASONS=new Set(['concert_recording_ambiguous','genre_evidence_missing','new_film_title_not_exact','new_film_year_unknown','new_film_runtime_mismatch']);
 function tmdbDetailFromMovie(movie){
  const aliases=[...(movie?.alternative_titles?.titles||[]).map(item=>item?.title),...(movie?.translations?.translations||[]).map(item=>item?.data?.title)].filter(Boolean);
  return {authority:'tmdb_detail',tmdbId:movie?.id==null?null:String(movie.id),evidence:{movie:{id:movie?.id??null,title:movie?.title||'',original:movie?.original_title||'',aliases,year:Number(String(movie?.release_date||'').slice(0,4))||null,runtime:movie?.runtime??null,overview:typeof movie?.overview==='string'?movie.overview.slice(0,2000):'',genres:(movie?.genres||[]).map(genre=>genre&&typeof genre==='object'?{id:genre.id??null,name:genre.name||''}:genre).filter(Boolean),genreIds:(movie?.genres||[]).map(genre=>Number(genre?.id)).filter(id=>Number.isFinite(id)&&id>0),video:movie?.video===true}}};
@@ -314,7 +314,7 @@ function gateScoredCandidate(env,source,candidate,score,decisions,films,now,extr
  // AIR-746: the gate reads genres, synopsis and the identity of the accepted Film. A projected Film has none of them, and a verdict taken on it would be taken on a partial record.
  if(isCatalogIndexProjection(film))throw new Error('discovery_catalog_film_not_hydrated');
  const durations=[...(candidate.durations||[]),candidate.duration].filter(value=>Number.isFinite(value));
- return acceptScoredIdentity({score,observationKey:candidate.key,pinnedProgrammeRunId:env.epgPin?.programmeRunId||source.programmeRunId||null,observationProgrammeRunId:source.programmeRunId||null,discovery:discoveryGateFacts(candidate,decision,now),film,observation:{normalizedTitle:candidate.normalizedTitle||'',year:candidate.year??null,durations,categories:candidate.categories||[]},competitors:extra.competitors||[],tmdbDetail:extra.tmdbDetail||null,confirmation:tmdbId?verifiedConfirmation(decision,tmdbId):null,appliedObservationKeys:decision?.status==='verified'&&String(decision.tmdbId)===tmdbId?[candidate.key]:[]});
+ return acceptScoredIdentity({score,observationKey:candidate.key,pinnedProgrammeRunId:env.epgPin?.programmeRunId||source.programmeRunId||null,observationProgrammeRunId:source.programmeRunId||null,discovery:discoveryGateFacts(candidate,decision,now),film,newFilm:extra.newFilm===true,observation:{normalizedTitle:candidate.normalizedTitle||'',year:candidate.year??null,durations,categories:candidate.categories||[]},competitors:extra.competitors||[],tmdbDetail:extra.tmdbDetail||null,confirmation:tmdbId?verifiedConfirmation(decision,tmdbId):null,appliedObservationKeys:decision?.status==='verified'&&String(decision.tmdbId)===tmdbId?[candidate.key]:[]});
 }
 function recordNeedsVerification(decisions,candidate,score,now=Date.now(),reason=null){
  const evidenceKey=candidateEvidence(candidate),previous=decisions[candidate.key],same=previous?.status==='needs_verification'&&previous.evidenceKey===evidenceKey,attempts=same?(previous.attempts||0)+1:1,terminal=attempts>=DISCOVERY_ATTEMPT_LIMIT;
@@ -322,6 +322,9 @@ function recordNeedsVerification(decisions,candidate,score,now=Date.now(),reason
 }
 function scorePreview(candidate,score,gate,proposed){const row={observationKey:candidate.key,outcome:gate.outcome,reason:gate.reason,scoring:{scorerVersion:score.scorerVersion,status:score.status,reason:score.reason,confidence:score.confidence,score:score.score,acceptedTmdbId:score.acceptedTmdbId}};if(proposed?.length)row.proposedCandidates=proposed;if(gate.competingEditions?.length)row.competingEditions=gate.competingEditions;return row;}
 function searchHitCandidate(movie){return {tmdbId:String(movie.id),title:movie.title,original:movie.original_title,year:Number(movie.release_date?.slice(0,4))||null,runtime:movie.runtime??null,trusted:false};}
+// ADR 0304: the catalog answers a title only with an exact-title candidate the observed year does not contradict. A same-title Film of
+// another year does not stop the TMDB search; acceptance rules are unchanged.
+function catalogAnswersTitle(score){return score.considered.some(row=>row.title.quality===1&&row.year.relation!=='year_conflict');}
 async function scoredSearchCandidates(query,candidate){
  const found=[];
  for(const language of /[іїєґ]/i.test(candidate.title)?['uk-UA','ru-RU']:['ru-RU','uk-UA']){
@@ -1444,7 +1447,7 @@ async function resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,sour
    const observation={key:candidate.key,title:candidate.title,normalizedTitle:candidate.normalizedTitle,year:candidate.year??null,duration:candidate.duration??null,durations:candidate.durations};
    let score=scoreFilmResolution({observation,candidates});
    const rejectedTop=ownerRejected(previous,score.acceptedTmdbId);
-   const searched=rejectedTop||!score.considered.some(row=>row.title.quality===1);
+   const searched=rejectedTop||!catalogAnswersTitle(score);
    if(searched)candidates=[...candidates,...await scoredSearchCandidates(query,candidate)],score=scoreFilmResolution({observation,candidates});
    const proposed=[];
    let filmEntry=null,newFilm=false,seedMovie=null;
@@ -1458,7 +1461,7 @@ async function resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,sour
     let movie=null;
     if(gate.outcome==='needs_verification'&&score.status==='accepted'&&score.acceptedTmdbId&&!ownerRejected(previous,score.acceptedTmdbId)){
      movie=await query('movie/'+score.acceptedTmdbId+'?language=ru-RU&append_to_response=credits,translations,alternative_titles');
-     gate=gateScoredCandidate(pinned,source,candidate,score,decisions,films,now,{tmdbDetail:tmdbDetailFromMovie(movie),competitors:detailCompetitors(aliasIndex,candidate,score.acceptedTmdbId,structuralCompetitorForms(score))});
+     gate=gateScoredCandidate(pinned,source,candidate,score,decisions,films,now,{tmdbDetail:tmdbDetailFromMovie(movie),competitors:detailCompetitors(aliasIndex,candidate,score.acceptedTmdbId,structuralCompetitorForms(score)),newFilm:!knownTmdb.has(String(movie.id))&&!films['tmdb_'+movie.id]});
     }
     preview[candidate.key]=scorePreview(candidate,score,gate,proposed);
     if(gate.outcome==='candidate_decision')recordUncertain(decisions,candidate,gate.candidateDecision.status,now,gate.candidateDecision.reason||gate.reason||null);
@@ -1672,7 +1675,7 @@ async function resolveDiscoveryChunk(env,report,limit,lease=null,checkpoint=null
    const observation={key:candidate.key,title:candidate.title,normalizedTitle:candidate.normalizedTitle,year:candidate.year??null,duration:candidate.duration??null,durations:candidate.durations};
    let score=scoreFilmResolution({observation,candidates});
    const rejectedTop=ownerRejected(decisions[candidate.key],score.acceptedTmdbId);
-   let searched=rejectedTop||!score.considered.some(row=>row.title.quality===1);
+   let searched=rejectedTop||!catalogAnswersTitle(score);
    if(searched)candidates=[...candidates,...await scoredSearchCandidates(query,candidate)],score=scoreFilmResolution({observation,candidates});
    const proposed=[];
    if(ownerRejected(decisions[candidate.key],score.acceptedTmdbId)){recordUncertain(decisions,candidate,'no_confident_match',now);preview[candidate.key]=scorePreview(candidate,score,{outcome:'candidate_decision',reason:'owner_rejected',candidateDecision:{status:'no_confident_match'}},proposed);await fence();await saveJSON(env,'epg/discovery-resolution.json',decisions);checked++;continue;}
@@ -1680,7 +1683,7 @@ async function resolveDiscoveryChunk(env,report,limit,lease=null,checkpoint=null
    let movie=null;
    if(gate.outcome==='needs_verification'&&score.status==='accepted'&&score.acceptedTmdbId&&!ownerRejected(decisions[candidate.key],score.acceptedTmdbId)){
     movie=await query('movie/'+score.acceptedTmdbId+'?language=ru-RU&append_to_response=credits,translations,alternative_titles');
-    gate=gateScoredCandidate(pinned,source,candidate,score,decisions,films,now,{tmdbDetail:tmdbDetailFromMovie(movie),competitors:detailCompetitors(aliasIndex,candidate,score.acceptedTmdbId,structuralCompetitorForms(score))});
+    gate=gateScoredCandidate(pinned,source,candidate,score,decisions,films,now,{tmdbDetail:tmdbDetailFromMovie(movie),competitors:detailCompetitors(aliasIndex,candidate,score.acceptedTmdbId,structuralCompetitorForms(score)),newFilm:!knownTmdb.has(String(movie.id))&&!films['tmdb_'+movie.id]});
    }
    preview[candidate.key]=scorePreview(candidate,score,gate,proposed);
    if(gate.outcome==='candidate_decision')recordUncertain(decisions,candidate,gate.candidateDecision.status,now,gate.candidateDecision.reason||gate.reason||null);
