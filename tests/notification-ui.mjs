@@ -23,7 +23,7 @@ function server(rows,{groupPage=10}={}){
    const body=JSON.parse(options.body);
    if(url.endsWith('/read-all')){for(const row of rows)if(row.id<=body.upTo&&(!body.group||row.group===body.group))row.readAt??='x';return {body:{unread:unreadRows().length}};}
    const row=rows.find(found=>url.includes('/'+found.id+'/'));row.readAt=body.read?'x':null;
-   return {body:{id:row.id,readAt:row.readAt,unread:unreadRows().length}};
+   return {body:{id:row.id,readAt:row.readAt,unread:unreadRows().length,...(row.expired?{visible:false}:{})}};
   }
   const query=new URL(url,'https://iptv.test').searchParams,upTo=Number(query.get('upTo')||1e9),view=(query.has('unread')?unreadRows():rows).filter(row=>row.id<=upTo).sort((a,b)=>b.id-a.id),brief=query.has('brief');
   const itemsOf=key=>view.filter(row=>row.group===key);
@@ -106,6 +106,15 @@ for(const [name,fetch] of [
  rows.push({id:200,group:'find',readAt:null});
  await feed.load();await settle();
  assert.equal(view.groups[0].count,7,'something new: the view is read again');
+}
+// ---- a row whose 14 days are over leaves the «Все» view once it is read (AIR-1148) ----
+{
+ const rows=[{id:2,group:'anticipated',readAt:null},{id:1,group:'anticipated',readAt:null,expired:true}];
+ const {feed}=server(rows);
+ await feed.load();await feed.openView(false);await settle();
+ await feed.setRead(1,true);
+ const [group]=feed.state.view.groups;
+ assert.deepEqual([ids(group),group.count,group.unread,feed.state.view.unread],[[2],1,1,1]);
 }
 // ---- a background refresh keeps what was opened and replaces its content: only the showings changed ----
 {

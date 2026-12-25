@@ -5,8 +5,11 @@
 // Everything goes through `db.prepare(...).bind(...)`: the production binding is a raw D1 binding. A film or Person id stored before a merge is resolved through its redirects at read time.
 //
 // Grouping is computed at read time, nothing is stored: a notification belongs to exactly one group, chosen by the priority `anticipated` -> `person` -> `find`
-// (between two Persons: the earlier reason, then the smaller stored id), so the group counts add up to the total. A group count is over the whole history, so the
+// (between two Persons: the earlier reason, then the smaller stored id), so the group counts add up to the total. A group count covers every shown notification, so the
 // group list reads every notification of the view once (the unread view: only the unread ones) in ONE statement; a group page walks the feed index and stops at a full page.
+//
+// AIR-1148 (ADR 0291 amendment 2): a notification is shown and counted for 14 days after it was created, read or not; an UNREAD one with an «Особо жду» reason stays until
+// it is read. The rule is derived at read time from `created_at`, `read_at` and the reasons. Rows are never deleted: the reconciling step needs them to not notify again.
 import {database,many,one} from './film-person-authority.js';
 import {readAvailabilityByFilm} from './availability-reader.js';
 import {NOTIFICATION_REDIRECT_HOPS,notificationPersonNames} from './notification-reconciler.js';
@@ -21,6 +24,7 @@ export const NOTIFICATION_PREVIEW=3;          // first rows of a group in the gr
 export const NOTIFICATION_MENU_GROUPS=5;      // the header list: fewer groups and rows, titles only
 export const NOTIFICATION_MENU_PREVIEW=2;
 export const NOTIFICATION_AVAILABILITY_CHUNK=10; // Films per by-film read: 10 x its per-Film cap stays within its request cap
+export const NOTIFICATION_LIFETIME_MS=14*24*3600000; // 14 x 24 hours from created_at
 export const NOTIFICATION_KINDS=Object.freeze(['anticipated','find']);
 // Stage 2: the type exists only once its storage does.
 export const notificationKinds=async env=>await personSubscriptionsPresent(env)?[...NOTIFICATION_KINDS,'person']:NOTIFICATION_KINDS;
@@ -30,13 +34,28 @@ const rawGroup=alias=>"COALESCE((SELECT CASE r.kind WHEN 'anticipated' THEN 'ant
  +"ORDER BY CASE r.kind WHEN 'anticipated' THEN 0 WHEN 'person' THEN 1 ELSE 2 END,r.added_at,r.subject_id LIMIT 1),'find')";
 // The group key and every stored Person id merged into it (index person_redirect_by_target). For 'anticipated' and 'find' it is the key alone.
 const FAMILY='WITH RECURSIVE f(id,depth) AS (SELECT ?,0 UNION ALL SELECT r.from_id,f.depth+1 FROM f CROSS JOIN person_redirect r ON r.to_person_id=f.id WHERE f.depth<'+NOTIFICATION_REDIRECT_HOPS+') ';
-const SOURCE={all:'notification n',unread:'notification n INDEXED BY notification_unread'};
+// ---- visibility (AIR-1148) ----
+// Recent rows come off the range `created_at > cutoff` of the feed index. The only older rows are unread «Особо жду» ones, found through the partial unread index;
+// by the group priority they all belong to «Особо жду», so no other group has anything outside the range.
+const bell=alias=>"EXISTS (SELECT 1 FROM notification_reason a WHERE a.notification_id="+alias+".id AND a.kind='anticipated')";
+const visible=alias=>'('+alias+'.created_at>? OR '+alias+'.read_at IS NULL AND '+bell(alias)+')';
+const cutoffOf=nowMs=>new Date(nowMs-NOTIFICATION_LIFETIME_MS).toISOString();
+const where=terms=>' WHERE '+terms.filter(Boolean).join(' AND ');
 
 // Every group of the view with its counts, newest first, and the first rows of the groups of this page. `bounded` leaves out what arrived after the view the client
-// holds was read (`upTo`), so a later page counts what "mark read" of that view marks. Binds: [upTo], [latest_at, latest_id] after a cursor, groups+1, rows per group.
-const viewWhere=(unreadOnly,bounded)=>[unreadOnly?'n.read_at IS NULL':'',bounded?'n.id<=?':''].filter(Boolean);
-const where=terms=>terms.length?' WHERE '+terms.join(' AND '):'';
-export const groupsSql=(unreadOnly,after,bounded=false)=>'WITH RECURSIVE k AS MATERIALIZED (SELECT n.id AS id,n.created_at AS created_at,n.read_at AS read_at,'+rawGroup('n')+' AS raw FROM '+SOURCE[unreadOnly?'unread':'all']+where(viewWhere(unreadOnly,bounded))+'),'
+// holds was read (`upTo`), so a later page counts what "mark read" of that view marks. Binds: `groupsViewBinds`, [latest_at, latest_id] after a cursor, groups+1, rows per group.
+const VIEW_ROW='SELECT n.id AS id,n.created_at AS created_at,n.read_at AS read_at,';
+function viewSql(unreadOnly,bounded){
+ const upTo=bounded?'n.id<=?':'';
+ if(unreadOnly)return VIEW_ROW+rawGroup('n')+' AS raw FROM notification n INDEXED BY notification_unread'+where(['n.read_at IS NULL',upTo,visible('n')]);
+ return VIEW_ROW+rawGroup('n')+' AS raw FROM notification n INDEXED BY notification_feed'+where([upTo,'n.created_at>?'])
+  +' UNION ALL '+VIEW_ROW+"'anticipated' AS raw FROM notification n INDEXED BY notification_unread"+where(['n.read_at IS NULL',upTo,'n.created_at<=?',bell('n')]);
+}
+export function groupsViewBinds(unreadOnly,upTo,cutoff){
+ const arm=upTo===null?[cutoff]:[upTo,cutoff];
+ return unreadOnly?arm:[...arm,...arm];
+}
+export const groupsSql=(unreadOnly,after,bounded=false)=>'WITH RECURSIVE k AS MATERIALIZED ('+viewSql(unreadOnly,bounded)+'),'
  +"s(raw,id,depth) AS (SELECT DISTINCT raw,raw,0 FROM k WHERE raw GLOB 'person:*' UNION ALL SELECT s.raw,r.to_person_id,s.depth+1 FROM s CROSS JOIN person_redirect r ON r.from_id=s.id WHERE s.depth<"+NOTIFICATION_REDIRECT_HOPS+'),'
  // The bare column follows MAX: the deepest target of a stored id is its survivor.
  +'m AS MATERIALIZED (SELECT raw,id AS survivor,MAX(depth) AS depth FROM s GROUP BY raw),'
@@ -46,18 +65,31 @@ export const groupsSql=(unreadOnly,after,bounded=false)=>'WITH RECURSIVE k AS MA
  +'top AS (SELECT grp,id,ROW_NUMBER() OVER (PARTITION BY grp ORDER BY created_at DESC,id DESC) AS rn FROM x WHERE grp IN (SELECT grp FROM page)) '
  +'SELECT page.grp AS grp,page.n AS n,page.unread AS unread,page.latest_at AS latest_at,page.latest_id AS latest_id,o.id AS id,o.film_id AS film_id,o.episode_at AS episode_at,o.created_at AS created_at,o.read_at AS read_at '
  +'FROM page JOIN top ON top.grp=page.grp AND top.rn<=? JOIN notification o ON o.id=top.id ORDER BY page.latest_at DESC,page.latest_id DESC,top.rn';
-// One page of a group. Binds: the group key, [upTo], [created_at, id] after a cursor, the page+1.
-export const groupPageSql=(unreadOnly,after,bounded=false)=>FAMILY+'SELECT n.id,n.film_id,n.episode_at,n.created_at,n.read_at FROM '+(unreadOnly?SOURCE.unread:'notification n INDEXED BY notification_feed')
- +where([...viewWhere(unreadOnly,bounded),...(after?['(n.created_at,n.id)<(?,?)']:[]),rawGroup('n')+' IN (SELECT id FROM f)'])+' ORDER BY n.created_at DESC,n.id DESC LIMIT ?';
-// The partial index notification_unread serves the counts and both "mark all" statements.
-export const UNREAD_SQL='SELECT COUNT(*) AS n FROM notification WHERE read_at IS NULL';
-export const TOTAL_SQL='SELECT COUNT(*) AS n FROM notification';
+// One page of a group. Binds: `groupPageBinds`.
+const PAGE_COLUMNS='SELECT n.id,n.film_id,n.episode_at,n.created_at,n.read_at FROM notification n INDEXED BY ';
+const PAGE_ORDER=' ORDER BY n.created_at DESC,n.id DESC LIMIT ?';
+export function groupPageSql(group,unreadOnly,after,bounded=false){
+ const upTo=bounded?'n.id<=?':'',cursor=after?'(n.created_at,n.id)<(?,?)':'',unread=unreadOnly?'n.read_at IS NULL':'';
+ const recent=PAGE_COLUMNS+'notification_feed'+where([unread,upTo,'n.created_at>?',cursor,rawGroup('n')+' IN (SELECT id FROM f)'])+PAGE_ORDER;
+ if(group!=='anticipated')return FAMILY+recent;
+ // Each arm is cut to a page of its own, then the two are merged.
+ const kept=PAGE_COLUMNS+'notification_unread'+where(['n.read_at IS NULL',upTo,'n.created_at<=?',cursor,bell('n')])+PAGE_ORDER;
+ return FAMILY+'SELECT * FROM ('+recent+') UNION ALL SELECT * FROM ('+kept+') ORDER BY created_at DESC,id DESC LIMIT ?';
+}
+export function groupPageBinds(group,{after,upTo,cutoff,limit}){
+ const arm=[...(upTo===null?[]:[upTo]),cutoff,...(after||[]),limit];
+ return group==='anticipated'?[group,...arm,...arm,limit]:[group,...arm];
+}
+// Both counts follow the same rule. Binds: the cutoff once for unread, twice for the total.
+export const UNREAD_SQL='SELECT COUNT(*) AS n FROM notification n INDEXED BY notification_unread WHERE n.read_at IS NULL AND '+visible('n');
+export const TOTAL_SQL='SELECT (SELECT COUNT(*) FROM notification INDEXED BY notification_feed WHERE created_at>?)'
+ +'+(SELECT COUNT(*) FROM notification n INDEXED BY notification_unread WHERE n.read_at IS NULL AND n.created_at<=? AND '+bell('n')+') AS n';
 const LATEST_SQL='SELECT MAX(id) AS id FROM notification';
 const REASONS_SQL='SELECT notification_id,kind,subject_id,added_at,details_json FROM notification_reason WHERE notification_id IN (SELECT value FROM json_each(?)) ORDER BY notification_id,added_at,subject_id,kind';
 const SURVIVOR_SQL='WITH RECURSIVE f(root,id,depth) AS (SELECT value,value,0 FROM json_each(?) UNION ALL SELECT f.root,r.to_film_id,f.depth+1 FROM f CROSS JOIN film_redirect r ON r.from_id=f.id WHERE f.depth<'+NOTIFICATION_REDIRECT_HOPS+') SELECT root,id FROM f ORDER BY depth';
 const PERSON_SURVIVOR_SQL='WITH RECURSIVE f(root,id,depth) AS (SELECT value,value,0 FROM json_each(?) UNION ALL SELECT f.root,r.to_person_id,f.depth+1 FROM f CROSS JOIN person_redirect r ON r.from_id=f.id WHERE f.depth<'+NOTIFICATION_REDIRECT_HOPS+') SELECT root,id FROM f ORDER BY depth';
 const FILM_SQL='SELECT f.id AS film_id,f.original_title AS original_title,m.year AS year,m.poster AS poster FROM json_each(?) j CROSS JOIN film f ON f.id=j.value LEFT JOIN film_metadata m ON m.film_id=f.id';
-const ONE_SQL='SELECT id,read_at FROM notification WHERE id=?';
+const ONE_SQL='SELECT n.id,n.read_at,'+visible('n')+' AS visible FROM notification n WHERE n.id=?';
 const READ_SQL='UPDATE notification SET read_at=? WHERE id=? AND read_at IS NULL';
 const UNSET_SQL='UPDATE notification SET read_at=NULL WHERE id=?';
 const READ_ALL_SQL='UPDATE notification SET read_at=? WHERE read_at IS NULL AND id<=?';
@@ -170,15 +202,16 @@ async function itemsOf(env,rows,groupKeys,{brief,nowMs,displayTitles,readAvailab
  return {item,person};
 }
 
-async function countsOf(db,first){
- const [page,unread,total,latest]=await db.batch([first,db.prepare(UNREAD_SQL).bind(),db.prepare(TOTAL_SQL).bind(),db.prepare(LATEST_SQL).bind()]);
+async function countsOf(db,first,cutoff){
+ const [page,unread,total,latest]=await db.batch([first,db.prepare(UNREAD_SQL).bind(cutoff),db.prepare(TOTAL_SQL).bind(cutoff,cutoff),db.prepare(LATEST_SQL).bind()]);
  return {rows:page.results,head:{contract:NOTIFICATION_FEED_CONTRACT,unread:Number(unread.results[0].n),total:Number(total.results[0].n),latestId:latest.results[0].id??null}};
 }
 
 // The group list. `after` is a parsed cursor or null. `displayTitles(ids)` is the canonical title reader, injected by the Worker.
 export async function readNotificationGroups(env,{after=null,upTo=null,unreadOnly=false,brief=false,nowMs=Date.now(),displayTitles,readAvailability=readAvailabilityByFilm}={}){
  const db=database(env),groupPage=brief?NOTIFICATION_MENU_GROUPS:NOTIFICATION_GROUP_PAGE;
- const {rows,head}=await countsOf(db,db.prepare(groupsSql(unreadOnly,after,upTo!==null)).bind(...(upTo!==null?[upTo]:[]),...(after||[]),groupPage+1,brief?NOTIFICATION_MENU_PREVIEW:NOTIFICATION_PREVIEW));
+ const cutoff=cutoffOf(nowMs);
+ const {rows,head}=await countsOf(db,db.prepare(groupsSql(unreadOnly,after,upTo!==null)).bind(...groupsViewBinds(unreadOnly,upTo,cutoff),...(after||[]),groupPage+1,brief?NOTIFICATION_MENU_PREVIEW:NOTIFICATION_PREVIEW),cutoff);
  const grouped=new Map();
  for(const row of rows)(grouped.get(row.grp)??grouped.set(row.grp,[]).get(row.grp)).push(row);
  const keys=[...grouped.keys()].slice(0,groupPage),shown=keys.flatMap(key=>grouped.get(key));
@@ -197,28 +230,30 @@ export async function readNotificationGroup(env,group,{after=null,upTo=null,unre
  const db=database(env);
  // A merged Person id answers as its survivor.
  const key=kindOf(group)==='person'?(await survivorsOf(db,PERSON_SURVIVOR_SQL,[group])).get(group)??group:group;
- const {rows,head}=await countsOf(db,db.prepare(groupPageSql(unreadOnly,after,upTo!==null)).bind(key,...(upTo!==null?[upTo]:[]),...(after||[]),NOTIFICATION_PAGE+1));
+ const cutoff=cutoffOf(nowMs);
+ const {rows,head}=await countsOf(db,db.prepare(groupPageSql(key,unreadOnly,after,upTo!==null)).bind(...groupPageBinds(key,{after,upTo,cutoff,limit:NOTIFICATION_PAGE+1})),cutoff);
  const shown=rows.slice(0,NOTIFICATION_PAGE),last=shown[shown.length-1];
  const {item}=await itemsOf(env,shown,[],{brief:false,nowMs,displayTitles,readAvailability});
  return {...head,group:key,items:shown.map(row=>item(row,key)),next:rows.length>NOTIFICATION_PAGE?last.created_at+'_'+last.id:null};
 }
 
-// Idempotent set-state: a read notification keeps its first read_at. null: no such notification.
+// Idempotent set-state: a read notification keeps its first read_at. null: no such notification. `visible` says whether the row is still shown after the change.
 export async function setNotificationRead(env,id,read,{nowMs=Date.now()}={}){
  const db=database(env);
  if(read)await db.prepare(READ_SQL).bind(new Date(nowMs).toISOString(),id).run();
  else await db.prepare(UNSET_SQL).bind(id).run();
- const row=await one(db,ONE_SQL,[id]);
+ const cutoff=cutoffOf(nowMs),row=await one(db,ONE_SQL,[cutoff,id]);
  if(!row)return null;
- return {id:row.id,readAt:row.read_at??null,unread:Number((await one(db,UNREAD_SQL)).n)};
+ return {id:row.id,readAt:row.read_at??null,visible:Number(row.visible)===1,unread:Number((await one(db,UNREAD_SQL,[cutoff])).n)};
 }
 
-// Every unread notification not newer than the newest one the client has seen (ids grow with creation), of the whole store or of one group.
+// Every unread notification not newer than the newest one the client has seen (ids grow with creation), of the whole store or of one group. A hidden (expired) unread
+// row may be marked too: it shows nowhere, and marking it keeps the unread index small.
 export async function readAllNotifications(env,upTo,{group=null,nowMs=Date.now()}={}){
  const db=database(env),now=new Date(nowMs).toISOString();
  const key=group&&kindOf(group)==='person'?(await survivorsOf(db,PERSON_SURVIVOR_SQL,[group])).get(group)??group:group;
  await (key?db.prepare(READ_GROUP_SQL).bind(key,now,upTo):db.prepare(READ_ALL_SQL).bind(now,upTo)).run();
- return {unread:Number((await one(db,UNREAD_SQL)).n)};
+ return {unread:Number((await one(db,UNREAD_SQL,[cutoffOf(nowMs)])).n)};
 }
 
 export async function readNotificationSettings(env){
