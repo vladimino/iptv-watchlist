@@ -2691,6 +2691,10 @@ export const FILES={
   "suite": "core",
   "note": "AIR-982 S3: read-only Person search index reconciler/backfill planner on scratch SQLite with the staged schema: fresh backfill, resume, idempotent re-run, drift repair, retired sources, strays, gate, marker never opened, batch bounds."
  },
+ "person-search-index-operator-pass.mjs": {
+  "suite": "core",
+  "note": "AIR-982, AIR-980: the same operator, sections 13 to 20: hard pins and lost passes, read faults, cost, the schema pin over the real migrations, the self-running pass, concurrent writers."
+ },
  "person-search-index-operator.mjs": {
   "suite": "core",
   "note": "AIR-982: the owner-only Person search index operator end to end on scratch SQLite: refusals, fenced batches, concurrent writer, partial failure and resume, parity pass, marker opening, reader answers."
