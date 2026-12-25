@@ -281,6 +281,8 @@ const LetterboxdDiary=(()=>{
   const tally={seen:new Set(),added:new Set(),updated:new Set(),conflicts:new Set()};
   const resumePage=Number.isInteger(previous.resumePage)?previous.resumePage:null;
   mark('diary_state_load','exit',{found:previous.lastAttemptAt!=null});
+  // AIR-1108 / ADR 0297: the identities of the items left unmatched on this page. They go to the caller only, never into the cursor or the history (ADR 0275).
+  const unmatched=[];
   let outcome=null,stopReason=null,firstRows=[],halted=false,parsed=null,blocked=null,gap=null;
   const fail=(kind,reason)=>{outcome=kind;stopReason=reason;};
   if(beforePage&&!await beforePage({page,mode:'recent'})){stopReason='step_budget';halted=true;}
@@ -351,7 +353,13 @@ const LetterboxdDiary=(()=>{
      parsed.rows.forEach((row,i)=>{
       const film=films[i];
       if(row.mediaType==='tv')counts.tv++;
-      else if(!film?.filmId||!row.viewingId)counts.unresolved++;
+      else if(!film?.filmId||!row.viewingId){
+       counts.unresolved++;
+       // The viewing id names an item; without one, the Film's slug and the day, numbered so that a second identical item is another.
+       const base=row.viewingId?'viewing:'+row.viewingId:'day:'+(row.slug||row.title||'')+'|'+row.watchedDate;let key=base;
+       for(let n=2;unmatched.includes(key);n++)key=base+'#'+n;
+       unmatched.push(key);
+      }
       else resolved.push({...row,filmId:film.filmId,lid:film.lid||null,tmdb:film.tmdb===undefined?row.tmdb:film.tmdb});
      });
      let rows=keyRows(resolved);firstRows=rows;
@@ -382,7 +390,7 @@ const LetterboxdDiary=(()=>{
       if(!coverage.oldestWatchedDate||row.watchedDate<coverage.oldestWatchedDate)coverage.oldestWatchedDate=row.watchedDate;
      }
      if(progressWrites){mark('diary_state_checkpoint','enter',{page});await commitCursor(env,await readCursor(env),{coverage:{...coverage},resumePage},stamp,{progressOnly:true});mark('diary_state_checkpoint','exit',{page});}
-     if(onPage&&!await onPage({page,next:null,pagesRead:counts.pages})){stopReason='lease_lost';halted=true;}
+     if(onPage&&!await onPage({page,next:null,pagesRead:counts.pages,unmatched})){stopReason='lease_lost';halted=true;}
     }
    }
   }

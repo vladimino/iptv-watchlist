@@ -1,9 +1,9 @@
 # ADR 0297: an Event is news — nothing happened, no Event
 
-**Status:** Proposed  
+**Status:** Accepted  
 **Original decision date:** 2026-12-24  
 **Recorded at:** 2026-12-24  
-**Approval source:** owner decision of 24 December 2026 on [AIR-1108](https://trello.com/c/VgDcSuGg), relayed to the implementation task; a direct URL of the recorded decision is `not documented`  
+**Approval source:** [the owner's acceptance and the decision on unmatched Diary items, recorded on the pull request](https://github.com/vladimino/iptv-watchlist/pull/2207#issuecomment-8051274502)  
 **Related work:** [AIR-1108](https://trello.com/c/VgDcSuGg)  
 **Supersedes:** None (amends the decisions listed below)  
 **Superseded by:** None
@@ -19,7 +19,7 @@ A writer creates an Event only when there is something to tell. The gate is at c
 | Type | Not created | Still created |
 | --- | --- | --- |
 | Slot `watchlist` | success or no-op with no added or removed film and no baseline | anything else |
-| `ratings` (slot and standalone) | finished cleanly with no added, updated or written entry, no conflict, no unmatched film (`diary.unresolved`), no rating found or settled, no film list, no feed gap | error, interruption, Diary off, incomplete |
+| `ratings` (slot and standalone) | finished cleanly with no added, updated or written entry, no conflict, no unmatched item that is new (`diary.unresolvedNew`), no rating found or settled, no film list, no feed gap | error, interruption, Diary off, incomplete |
 | Run-record `watchlist` | no added or removed film, not a baseline | a delta or the first baseline |
 | `discovery` hour | no new film and no failure, waiting state or unreadable queue; a repeat of the previous hour's same one | `added > 0`; the first hour of a problem and each change of its status, reason or error; a recovery forgets the problem |
 | `discovery` `report_failed` | the planned EPG-priority pause with no new film and nothing else wrong | every other failed close |
@@ -32,6 +32,8 @@ A writer creates an Event only when there is something to tell. The gate is at c
 | `taste_profile` | a version that changed no content (`identity` with no changed field) | every content change |
 
 The EPG is updated once a day and the owner wants the result of every update: **the `epg` Event stays after every completed update.** `started`, `anticipated` and the Catalog enrichment transitions are already created only on a change.
+
+An unmatched Diary item is news **only the first time it appears**. While the same item stays in the feed it creates no Event; a new unmatched item, one that took the place of another included, is news again, and so is one that left the feed and came back. An item is identified by its viewing id (without one, by the Film's slug and the watched day), never by the count. The Ratings run record carries the identities of the last page read to the next run, for the slot and the standalone path alike, and `diary.unresolvedNew` counts the new ones. They are written with the page checkpoint, and a failed read keeps them. Where nothing is known (no stored identities, or a run that compared none), the item counts as new. The cursor and the history still store no unmatched item (ADR 0275).
 
 A suppressed Event is never owed. Either no obligation is created (run record, outbox, pending carrier), or it is acknowledged without publication: the slot carrier row is written `delivered` (the status reads its payload), the Producer outcome row moves to `delivered`, and the episode delivery query does not select a steps-only final. Census and Monitor use the same predicates. Run records, slot rows, checkpoints and statuses keep their meaning. No schema change. Stored Events are neither deleted nor rewritten.
 

@@ -56,11 +56,44 @@ async function runOnce(R,env,clock,trigger='scheduled'){
  clock.now+=DAY;await R.start(env,{trigger:'scheduled'});
  assert.equal(ratings(bucket).length,1);assert.equal(bucket.value(RUN).pendingEvents,undefined,'the replay through the next start creates no obligation');
  // An unmatched film is a problem the owner should see: a run whose only finding is diary.unresolved is news.
- clock.now+=DAY;net.diary.set(1,diaryPage([{lid:null,slug:'mystery',date:'2026-11-08',stars:4,viewing:'900001'}]));
+ clock.now+=DAY;
+ // The stored viewings stay in the feed beside it, so the page shows no gap.
+ const known=Array.from({length:50},(_,n)=>diaryRow(`lid${n}`,8,new Date(Date.parse('2026-10-30T00:00:00Z')-Math.floor(n/2)*DAY).toISOString().slice(0,10),String(100000+n)));
+ const feed=items=>diaryPage([...items,...known]);
+ net.diary.set(1,feed([{lid:null,slug:'mystery',date:'2026-11-08',stars:4,viewing:'900001'}]));
  const third=await runOnce(R,env,clock);assert.equal(third.reply.state,'finished');
  {const run=bucket.value(RUN),event=ratings(bucket).find(item=>item.runId===third.runId);
   assert.equal(run.diary.facts.written,0);assert.ok(run.diary.counts.unresolved>0,JSON.stringify(run.diary));
-  assert.ok(event,'the unmatched film writes an Event');assert.equal(event.diary.unresolved,run.diary.counts.unresolved);}
+  assert.ok(event,'the unmatched film writes an Event');eq([event.diary.unresolved,event.diary.unresolvedNew],[1,1]);}
+ // ADR 0297: only the first time. The same item still in the feed is no news; another one in its place is, although the count is the same.
+ const item=viewing=>({lid:null,slug:'mystery-'+viewing,date:'2026-11-08',stars:4,viewing});
+ const next=async(...viewings)=>{
+  clock.now+=DAY;net.diary.set(1,feed(viewings.map(item)));
+  const done=await runOnce(R,env,clock);assert.equal(done.reply.state,'finished');
+  return {run:bucket.value(RUN),event:ratings(bucket).find(found=>found.runId===done.runId)};
+ };
+ await next('900002');// 900002 replaces the first item
+ let seen=await next('900002');
+ eq([seen.run.diary.counts.unresolved,seen.run.diary.unmatchedNew,seen.event,seen.run.pendingEvents],[1,0,undefined,undefined]);
+ eq([R.ratingsEventOf(seen.run),R.ratingsEventOf(seen.run,{slotOwned:true}).diary.unresolvedNew],[null,0]);
+ seen=await next('900003');
+ eq([seen.event?.diary.unresolved,seen.event?.diary.unresolvedNew],[1,1]);
+ // An item that left the feed and came back is a new one; one added beside a known one is counted alone.
+ seen=await next('900002','900003');
+ eq([seen.event?.diary.unresolved,seen.event?.diary.unresolvedNew],[2,1]);
+ // A step that dies before its page is saved has announced nothing: the retried step still counts the item as new.
+ clock.now+=DAY;net.diary.set(1,feed([item('900004')]));
+ {const put=env.BUCKET.put.bind(env.BUCKET);let failed=false;
+  env.BUCKET.put=async(key,body,options)=>{if(key===RUN&&!failed&&JSON.parse(body).checkpoint?.diaryPagesRead===1){failed=true;throw new Error('killed');}return put(key,body,options);};
+  const started=plain(await R.start(env,{trigger:'scheduled'}));
+  await assert.rejects(R.step(env,{runId:started.runId}),/killed/);env.BUCKET.put=put;
+  let reply;for(let i=0;i<20;i++){reply=plain(await R.step(env,{runId:started.runId}));clock.now+=1000;if(reply.nextAction!=='continue')break;}
+  assert.equal(reply.state,'finished');
+  assert.equal(ratings(bucket).find(found=>found.runId===started.runId)?.diary.unresolvedNew,1);}
+ // A record that no longer holds the identities says nothing about them: the item counts as new.
+ {const {unmatched,...rest}=bucket.value(RUN);eq(unmatched,['viewing:900004']);await env.BUCKET.put(RUN,JSON.stringify(rest));}
+ seen=await next('900004');
+ assert.equal(seen.event?.diary.unresolvedNew,1);
  // The status is a read: it writes no event.
  const before=bucket.writes().length;await R.status(env);assert.equal(bucket.writes().length,before,'status writes nothing');
 }

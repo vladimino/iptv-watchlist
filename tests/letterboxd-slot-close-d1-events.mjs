@@ -321,7 +321,9 @@ console.log('letterboxd slot close D1 events: ok');
   ['a warning watchlist',{watchlist:WATCHLIST({outcome:'incomplete',added:[],removed:[],addedCount:0,removedCount:0})},[EVENT_IDS[1]]],
   ['a first baseline',{watchlist:WATCHLIST({baseline:true,added:[],removed:[],addedCount:0,removedCount:0})},[EVENT_IDS[1]]],
   ['a rated removal',{ratings:(()=>{const r=quietRatings();r.event.removal={...r.event.removal,rated:1};return r;})()},[EVENT_IDS[0]]],
- ['an unmatched film',{ratings:(()=>{const r=quietRatings();r.event.diary={...r.event.diary,unresolved:1};return r;})()},[EVENT_IDS[0]]],
+ ['a new unmatched item',{ratings:(()=>{const r=quietRatings();r.event.diary={...r.event.diary,unresolved:1,unresolvedNew:1};return r;})()},[EVENT_IDS[0]]],
+  ['an unmatched item already announced',{ratings:(()=>{const r=quietRatings();r.event.diary={...r.event.diary,unresolved:1,unresolvedNew:0};return r;})()},[]],
+  ['an unmatched count with no comparison',{ratings:(()=>{const r=quietRatings();r.event.diary={...r.event.diary,unresolved:1};return r;})()},[EVENT_IDS[0]]],
   ['a feed gap',{ratings:(()=>{const r=quietRatings();r.event.feed_gap={lastStoredDate:'2026-11-01'};return r;})()},[EVENT_IDS[0]]],
  ]){
   const {file,env}=world();
