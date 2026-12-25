@@ -10,7 +10,7 @@ One run on canonical `film.id`: `start`, `hold`, `submit` and `complete`. It is 
 
 ## Authority seam (P11)
 
-The film_id cutover marker is P11's and does not exist yet. Every entry re-reads `cutover.read()` and requires `{state:'open', keyScheme:'film_id'}` plus the auxiliary D1 marker; the generation is pinned on the run, so a moved or closed authority is `authority_moved` / `authority_closed` with zero writes. An in-batch SQL guard on that marker is a P11 obligation (the table is not here).
+The film_id cutover marker is the one row of migration 0109 (`createServingCutover` of `src/film-prediction-serving.js` implements the provider; nothing wires it yet). Every entry re-reads `cutover.read()` and requires `{state:'open', keyScheme:'film_id'}` plus the auxiliary D1 marker; the generation is pinned on the run, so a moved or closed authority is `authority_moved` / `authority_closed` with zero writes. An in-batch SQL guard on that marker is a P11 obligation (the table is not here).
 
 ## Run lifecycle
 

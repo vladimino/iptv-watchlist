@@ -958,7 +958,10 @@ export const FILES={
    "suite": "core",
    "note": "AIR-946. The shared operator window v106 to v107 for numbered 0107 (pending enrichment signal index; 0106 must already be applied): pins and reference, status, one atomic apply, refusals before any write, lost-response classification."
   },
-  "migration-0108-person-name-check.mjs": {
+  "migration-0109-prediction-serving-marker.mjs": {
+  "suite": "core"
+ },
+ "migration-0108-person-name-check.mjs": {
    "suite": "core",
    "note": "AIR-1115. Numbered 0108 Person name check storage (ADR 0296): refusals (version 106, missing contract, trigger or predecessor, taken names, repeat), two empty STRICT tables and their constraints, no downgrade. Assignment is not an apply GO."
   },

@@ -9,6 +9,10 @@ import * as MC from '../src/prediction-migration-control.js';
 import * as OP from '../src/prediction-shadow-operator.js';
 import * as R from '../src/film-prediction-repository.js';
 import {finalParity, judge, readOnlyDb} from '../scripts/prediction-shadow-final-parity.mjs';
+import * as CUT from '../scripts/prediction-cutover-production.mjs';
+import {createServingCutover, readServing} from '../src/film-prediction-serving.js';
+import {MARKER_SEAM, createPredictionWiring} from '../src/film-prediction-wiring.js';
+import {requireAuxD1} from '../src/prediction-aux-d1.js';
 import {readSnapshot} from '../scripts/prediction-shadow-interim-parity.mjs';
 import {canonicalJson} from '../src/catalog-enrichment-plan.js';
 import {fingerprintKey} from '../src/prediction-d1.js';
@@ -150,5 +154,75 @@ const racing = {
 const raced = await finalParity(racing);
 assert.equal(raced.done, false);
 assert.deepEqual(raced.blockers, ['identity_moved_during_read']);
+sql(world.file, "DELETE FROM film_redirect WHERE from_id='film:2'");
 assert.throws(() => readOnlyDb(db).prepare('DELETE FROM film'), /not_select_only/);
+// ---- P11a: the flip of the serving marker (migration 0109) on the same fenced, acknowledged world. ------------------------------------------------------------------------------------------
+const run = (d, argv, extra = {}) => CUT.runCutover({args: CUT.parseArgs([...argv, '--target', 'iptv']), db: d, now: () => Date.parse(T), runtimeBlockers: [], ...extra});
+const copy = name => { const file = world.file + '.' + name; fs.copyFileSync(world.file, file); return {file, db: d1Standin(file)}; };
+const FLIP = ['--flip', '--confirm', 'flip', '--epoch', '1'];
+const serving = d => readServing(d);
+assert.deepEqual(await serving(db), {installed: true, keyScheme: 'legacy', generation: 0, newCommits: 0});
+await assert.rejects(() => run(db, ['--flip', '--epoch', '1']), /go_required/);
+// the repository's own gap refuses the flip until the runtime is assembled
+const unassembled = await CUT.runCutover({args: CUT.parseArgs([...FLIP, '--target', 'iptv']), db, now: () => Date.parse(T)});
+assert.equal(unassembled.problem, 'flip_refused');
+assert.match(unassembled.blockers[0], /^runtime_not_assembled/);
+assert.deepEqual((await run(db, ['--flip', '--confirm', 'flip', '--epoch', '2'])).blockers, ['epoch_differs']);
+const small = await run(db, FLIP, {limits: {...CUT.FLIP_LIMITS, statements: 5}});
+assert.equal(small.problem, 'batch_exceeds_limits');
+assert.equal(small.wrote, false);
+assert.equal((await serving(db)).keyScheme, 'legacy');
+// the marker cannot move outside the fence, and the legacy writers are untouched while it says legacy
+const opened = copy('opened');
+await opened.db.batch(MC.reopenStatements(1).map(([s, p]) => opened.db.prepare(s).bind(...p)));
+assert.throws(() => sql(opened.file, "UPDATE prediction_serving SET key_scheme='film_id', generation=1"), /flip_requires_fence/);
+sql(opened.file, 'UPDATE prediction_pointer SET updated_at=updated_at');
+assert.equal((await run(opened.db, FLIP)).problem, 'flip_refused');
+// a fact that moves between the proof and the batch rolls back the marker AND the reopen
+const racedFlip = copy('raced-flip');
+let moved = false;
+let flipping = false;
+const racingFlip = {prepare: s => { flipping ||= s.startsWith("UPDATE prediction_serving SET key_scheme='film_id'"); return racedFlip.db.prepare(s); }, batch: async statements => {
+ if(!moved && flipping){ moved = true; sql(racedFlip.file, "INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:2','film:3','" + T + "')"); }
+ return racedFlip.db.batch(statements);
+}};
+await assert.rejects(() => run(racingFlip, FLIP));
+assert.ok(moved);
+assert.equal((await serving(racedFlip.db)).keyScheme, 'legacy');
+assert.equal((await MC.readControl(racedFlip.db)).state, 'fenced');
+
+const flipped = await run(db, FLIP);
+assert.equal(flipped.wrote, true, JSON.stringify(flipped));
+assert.equal(flipped.control.state, 'open');
+assert.deepEqual(flipped.control.modes, {main: 'd1', aux: 'd1'});
+assert.deepEqual(flipped.serving, {installed: true, keyScheme: 'film_id', generation: 1, newCommits: 0});
+assert.ok(flipped.batch.statements < CUT.FLIP_LIMITS.statements && flipped.batch.parametersPerStatement <= 100, JSON.stringify(flipped.batch));
+// new writers are admitted, every legacy queue / pointer / lineage / fingerprint write is refused
+await db.batch([db.prepare(MC.writerGuardStatement(true)[0]).bind()]);
+await requireAuxD1(db, {DB: db, PREDICTION_DB_REQUIRED: 'on'});
+for(const text of ['UPDATE prediction_pointer SET updated_at=updated_at', 'DELETE FROM prediction_pointer', 'DELETE FROM prediction_fingerprint',
+ "INSERT INTO prediction_queue (seq,chunk_text,generation) VALUES (999,'x',1)", "INSERT INTO prediction_lineage (film_id) VALUES ('x')"])
+ assert.throws(() => sql(world.file, text), /legacy_prediction_writes_closed/, text);
+assert.equal((await serving(db)).newCommits, 0, 'a refused legacy write is not a new commit');
+const cutoverSeam = createServingCutover(db);
+assert.deepEqual(await cutoverSeam.read(), {state: 'open', keyScheme: 'film_id', generation: 1});
+const guard = async generation => { const g = cutoverSeam.guard(generation); return Object.values(await db.prepare(g.condition).bind(...g.binds).first())[0]; };
+assert.deepEqual([await guard(1), await guard(0)], [1, 0]);
+const routed = createPredictionWiring(MARKER_SEAM);
+assert.deepEqual(await routed.route({DB: db}), {route: 'film_id', token: 'serving:1'});
+assert.equal((await run(db, ['--status'])).serving.keyScheme, 'film_id');
+assert.ok((await run(db, ['--status'])).fenceBlockers.includes('serving_film_id'));
+
+// reversal while nothing was committed under film_id
+const reversible = copy('reversible');
+const back = await run(reversible.db, ['--unflip', '--confirm', 'unflip', '--generation', '1']);
+assert.deepEqual(back.serving, {installed: true, keyScheme: 'legacy', generation: 2, newCommits: 0});
+sql(reversible.file, 'UPDATE prediction_pointer SET updated_at=updated_at');
+assert.deepEqual(await createServingCutover(reversible.db).read(), {state: 'closed', keyScheme: 'legacy', generation: 2});
+// after the first new commit there is no way back
+sql(world.file, 'UPDATE film_prediction_pointer SET updated_at=updated_at');
+assert.equal((await serving(db)).newCommits, 1);
+await assert.rejects(() => run(db, ['--unflip', '--confirm', 'unflip', '--generation', '1']));
+assert.throws(() => sql(world.file, "UPDATE prediction_serving SET key_scheme='legacy', generation=2"), /closed_after_new_commit/);
+assert.equal((await serving(db)).keyScheme, 'film_id');
 console.log('prediction shadow final parity: ok');

@@ -387,6 +387,17 @@ The rule is deterministic, uses no model call and no new stored state (`src/pred
 
 **Baseline for proven staleness.** Where history proves a material change after generation, the observed baseline records the earlier value of the changed fact, so the baseline is not moved forward over a known change (decision 7, case 1) and the ordinary comparison selects the Film. An excused synopsis records the current value.
 
+## Amendment 3 (2026-12-25): catch-up before the fence, and cutover with known metadata coverage gaps
+
+**Decision date:** 2026-12-25 (Product Owner; selected options: (a) keep the delivered order, the final catch-up runs before the fence and the fence batch refuses when anything changed since; (b) cut over with the known metadata coverage gaps. The alternatives, rewriting the catch-up to run under closed writers and holding the cutover until coverage is complete, are rejected).
+**Approval source:** https://github.com/vladimino/iptv-watchlist/pull/2280#issuecomment-8067028144
+**Amends:** the cutover protocol of decision 16 (the order of the catch-up and the closure) and the reading of node X2 as a prerequisite of P11.
+
+- **(a) Order.** The final catch-up of everything changed since the snapshot token runs before the fence, with the legacy writers quiescent. The fence batch proves in the same transaction that the journal head, the applied stream counters, the leases and the held stage are still what the catch-up acknowledged, and rolls back entirely otherwise; the run is then repeated. Final parity stays exact and under old-writer closure, and the flip stays behind it. This replaces "catch up from the snapshot token" under the closed writers.
+- **(b) Coverage.** P11 proceeds although original title provenance and cast completeness are not proven for every Film. A missing fact stays unknown and is never fabricated; ordinary metadata and credits enrichment closes the gaps afterwards, and a material change then selects the Film for ordinary refresh (decision 7). X2 is not a cutover blocker for these two gaps. Every other prerequisite of decision 16 is unchanged.
+
+**Serving marker (implementation of the flip).** The marker of decision 16 is the single row of migration 0109. The flip is one batch: the completion proof, the marker change to `film_id` and the reopen of the writers. The return to the legacy key scheme is possible only until the first relational prediction write under `film_id`, which the database itself records; after it the rollback boundary applies unchanged.
+
 ## Alternatives considered
 
 - **Keep the queue document as the selection store** with a smaller footprint or an incremental update. Rejected: it is the cause, not the symptom; it keeps derived state persisted, a global generation serializer and whole-document decodes, and it violates INV-8 and INV-14 (ADR 0237).

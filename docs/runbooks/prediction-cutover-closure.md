@@ -19,24 +19,23 @@ Loader stop reasons to treat as a restart of the offline pass (not a retry loop)
 
 ## P11 closure operator (AIR-891): what can run and what cannot
 
-[`scripts/prediction-cutover-production.mjs`](../../scripts/prediction-cutover-production.mjs) runs the closure steps that exist: preflight, acknowledging empty commits, fence, readback, reopen. The default invocation is inert; `--status` and `--verify` are SELECT only; every write mode needs its `--confirm` and an owner L3 GO. **This page and the script authorize no production operation.** Credentials: `D1_BACKFILL_ACCOUNT_ID`, `D1_BACKFILL_API_TOKEN`, `D1_BACKFILL_DATABASE_ID`.
+[`scripts/prediction-cutover-production.mjs`](../../scripts/prediction-cutover-production.mjs) runs the closure and the flip: preflight, acknowledging empty commits, fence, readback, reopen, flip, unflip. The default invocation is inert; `--status` and `--verify` are SELECT only; every write mode needs its `--confirm` and an owner L3 GO. **This page and the script authorize no production operation.** Credentials: `D1_BACKFILL_ACCOUNT_ID`, `D1_BACKFILL_API_TOKEN`, `D1_BACKFILL_DATABASE_ID`.
 
-**There is no flip mode, so P11 cannot be executed to completion.** Every report carries `cutoverReady: false` and `flipBlockers`:
+**The serving marker** is the one row of migration [0109](../../migrations/0109_prediction_serving_marker.sql) (`prediction_serving`): `key_scheme`, `generation`, `new_commits`. Applying 0109 is its own owner GO; without the table the legacy authority serves. While it says `film_id`, the database refuses every write of the legacy queue document, pointers, lineage and fingerprints.
 
-| Missing | Detail |
-| --- | --- |
-| Persisted `film_id` marker | The runner's `cutover` seam and the route seam of `PredictionWiring` have no provider. ADR 0245 wants the flip reversible until the first new commit; `new_commits` of the control row cannot express that state |
-| Writers under the fence | The `film.id` repository guards every write with control `state='open'`, the run writer and the auxiliary writers need marker mode `d1`; the fence leaves `fenced` in all three, and after a new-authority commit it cannot be reopened |
-| Runtime assembly | The planner, runner, contracts, compatibility and observation providers are not wired into the Worker or the MCP prediction tools |
-| Final parity wiring | [`scripts/prediction-shadow-final-parity.mjs`](../../scripts/prediction-shadow-final-parity.mjs) produces the bound `{done, digest, bound}` (SELECT only, after the fence, `--verify <result.json>`), but no flip step runs it or calls `completion()`. `done` needs zero unaccounted legacy versions and fingerprints and zero differences; only an `unproven` reconciliation row accounts for something not imported. Its `films` and `identityScope` go to the same `completion()` call |
+**The flip cannot run yet.** Every report carries `flipBlockers`: the Worker bundle still names the dormant route seam (the marker seam `MARKER_SEAM` exists in `src/film-prediction-wiring.js`), and the P5/P6 planner, runner and providers are not wired into the Worker or the MCP prediction tools. `--flip` refuses with `runtime_not_assembled` until that assembly lands.
+
+`--flip --confirm flip --epoch E [--stage-rows N]` (E is the epoch the fence produced) runs the final parity and `completion()` itself, then sends one batch: the completion token re-proved fact by fact, no live lease, the reviewed stage count, the marker to `film_id`, and the reopen of the writers. Any moved fact rolls all of it back. The batch is measured against the D1 bounds first (`batch_exceeds_limits`).
+
+`--unflip --confirm unflip --generation G [--stage-rows N]` returns to the legacy scheme in one batch, only while `new_commits` is 0. The first relational prediction write under `film_id` sets it, and from then there is no way back through this script.
 
 **Not judged by the final parity, and who owns it.** An empty `prediction_batch_stage`: the drain before the fence (steps 3 and 5; rows left are reviewed with `--stage-rows`, and `completion()` binds them, it does not require none). Baseline coverage: P10 (step 2) and its dry run under the fence (step 7). Profile records: **no step owns them yet**; the repository can save one, no operator does, and it needs control `open`, so it must be delivered to run before the fence.
 
-Until these are delivered, a production fence is at most a rehearsal: while fenced, every legacy prediction read and write is refused (predictions disappear from the pages, and prediction queue refreshes of an EPG publication fail), and the only way out is `--reopen`. Do not run it without a GO that names that effect.
+Until the runtime is assembled, a production fence is at most a rehearsal: while fenced, every legacy prediction read and write is refused (predictions disappear from the pages, and prediction queue refreshes of an EPG publication fail), and the only way out is `--reopen`. Do not run it without a GO that names that effect.
 
 ### Order of the final catch-up and the fence
 
-The absorbing supplement (`--commit --supplement --absorb-journal`, [shadow operator runbook](prediction-shadow-operator.md)) reads the live legacy source and writes under `state='open'`, so it runs **before** the fence, with the legacy writers quiescent. ADR 0245 decision 16 words the catch-up as a step under the closed writers. This order satisfies its intent only because the fence batch proves that nothing was committed after the acknowledged position; it is a deviation from the wording and needs an owner-approved clarification before P11 execution.
+The absorbing supplement (`--commit --supplement --absorb-journal`, [shadow operator runbook](prediction-shadow-operator.md)) reads the live legacy source and writes under `state='open'`, so it runs **before** the fence, with the legacy writers quiescent. This is the order of ADR 0245 Amendment 3: the fence batch proves that nothing was committed after the acknowledged position and otherwise rolls back.
 
 | # | Step | Command (all with `--target iptv`) | Expected duration | Holdpoint |
 | --- | --- | --- | --- | --- |
