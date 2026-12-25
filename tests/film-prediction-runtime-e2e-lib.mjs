@@ -1,4 +1,6 @@
 // AIR-891 (ADR 0245 P11a W5): the built Worker on the fenced-and-flipped real schema. MCP batch start -> submit writes a film.id prediction. Offline: an in-memory R2, a local Access key.
+import {pathToFileURL} from 'node:url';
+import {workerBundle} from './worker-bundle.mjs';
 import assert from 'node:assert/strict';
 import {webcrypto} from 'node:crypto';
 import * as PredictionD1 from '../src/prediction-d1.js';
@@ -17,7 +19,7 @@ export async function runtimeEndToEnd({file,db,profileHash}){
  const realFetch=globalThis.fetch;
  globalThis.fetch=async input=>{if(String(input?.url??input)===TEAM+'/cdn-cgi/access/certs')return Response.json({keys:[jwk]});throw new Error('Unexpected network access: '+String(input?.url??input));};
  try{
-  const worker=(await import('../dist/server/index.js')).default;
+  const worker=(await import(pathToFileURL(workerBundle().index).href)).default;
   const now=Math.floor(Date.now()/1000),input=encode({alg:'RS256',kid:'kid-1',typ:'JWT'})+'.'+encode({aud:[AUD],email:'owner@example.test',exp:now+600,iat:now,nbf:now,iss:TEAM,sub:'owner',type:'app'});
   const jwt=input+'.'+Buffer.from(await webcrypto.subtle.sign('RSASSA-PKCS1-v1_5',pair.privateKey,new TextEncoder().encode(input))).toString('base64url');
   const env={DB:db,BUCKET:memoryBucket(),PREDICTION_DB_REQUIRED:'on',MCP_ACCESS_TEAM_DOMAIN:TEAM,MCP_ACCESS_AUD:AUD};
