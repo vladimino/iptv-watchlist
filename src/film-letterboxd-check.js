@@ -144,8 +144,9 @@ async function personalMove(db,{from,to,lid,reassignmentId,undo,at}){
      if(held&&held.value!=null&&Number(held.value)!==moved.rating)moved[toRow.observation_id===held.observation_id?'kept':'replaced']=Number(held.value);
     }
    }
-   // Both Films held this mark: the one that did not stay is kept for «Вернуть как было», under the Film it belonged to.
-   if(held)if(toRow.observation_id===held.observation_id)setAside(table,kind,from,going);else setAside(table,kind,to,held);
+   // Both Films held this mark: the one that did not stay is kept for «Вернуть как было», under the Film it belonged to. The right Film's own one is kept also when it stays:
+   // a later read under the code may write over it before the undo.
+   if(held)if(toRow.observation_id===held.observation_id){setAside(table,kind,from,going);setAside(table,kind+':held',to,held);}else setAside(table,kind,to,held);
   }
  }
  // The schema refuses a floor without the fact of its key: a Film left with a floor only takes that floor as its fact.
@@ -177,7 +178,7 @@ async function personalMove(db,{from,to,lid,reassignmentId,undo,at}){
   const own=source.viewings.find(row=>row.viewing_key===key)??null,held=target.viewings.find(row=>row.viewing_key===key)??null;
   const going=own&&ofCode(own)?own:null;
   const toRow=mostViewed([held,going,viewingBack(to,key)]),fromRow=mostViewed([going?null:own,viewingBack(from,key)]);
-  if(going){if(toRow!==held)item('viewing',key);moved.viewings++;if(held)if(toRow===held)setAside('viewing',key,from,going);else setAside('viewing',key,to,held);}
+  if(going){if(toRow!==held)item('viewing',key);moved.viewings++;if(held)if(toRow===held){setAside('viewing',key,from,going);setAside('viewing',key+':held',to,held);}else setAside('viewing',key,to,held);}
   for(const [film,before,after] of [[from,own,fromRow],[to,held,toRow]]){
    if(before===after)continue;
    if(before)statements.push(['DELETE FROM personal_viewing WHERE film_id=? AND viewing_key=?',[film,key]]);

@@ -21,6 +21,9 @@ function adminFilmCheckMoved(moved){
 }
 // Both Films had a rating: which one stayed. The other is kept and «Вернуть как было» returns it.
 function adminFilmCheckConflict(moved){
+ // A moved removal has no stars to name.
+ if(moved&&moved.kept!=null&&moved.rating==null)return ` У него уже есть более новая оценка ${adminStars(moved.kept)} — она осталась.`;
+ if(moved&&moved.replaced!=null&&moved.rating==null)return ` Его более старую оценку ${adminStars(moved.replaced)} отложили, потому что позже оценку сняли: «Вернуть как было» вернёт её.`;
  if(moved&&moved.kept!=null)return ` У него уже есть более новая оценка ${adminStars(moved.kept)} — она осталась. Оценку ${adminStars(moved.rating)} сохранили: «Вернуть как было» вернёт её.`;
  if(moved&&moved.replaced!=null)return ` Его прежнюю, более старую оценку ${adminStars(moved.replaced)} отложили: «Вернуть как было» вернёт её.`;
  return '';

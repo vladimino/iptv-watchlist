@@ -143,6 +143,26 @@ const later = () => ({...options, now: () => '2026-12-25T11:00:00.000Z'});
   assert.deepEqual(w.state().facts, before.facts);
   assert.deepEqual(w.state().history, [{event_id: 'h1', film_id: 'film:a'}, {event_id: 'hB', film_id: 'film:b'}, {event_id: 'hLater', film_id: 'film:a'}]);
 }
+// The right film's own newer rating stays, a later read under the code writes over it, then the move is taken back: the right film gets its own rating again.
+{
+  const w = world(filmSql('film:b', 200) + factSql('fact', 'film:b', 'rating', 2, 'letterboxd_export:' + hex('other'), 'letterboxd_export', '2026-12-20T00:00:00.000Z')); page('abcd', 200);
+  const own = w.state().facts.find(f => f.film_id === 'film:b');
+  assert.equal((await check.checkLetterboxdFilm(w.env, 'film:a', options)).result, 'fixed');
+  w.sql(`UPDATE personal_fact SET value=3,source='letterboxd_films_list',source_key='letterboxd:abcd',observation_id='${hex('read after')}',observed_at='2026-12-25T10:30:00.000Z',updated_at='2026-12-25T10:30:00.000Z',rev=rev+1 WHERE film_id='film:b' AND kind='rating';`);
+  assert.equal((await check.undoLetterboxdCheck(w.env, 'film:a', later())).result, 'restored');
+  assert.deepEqual(w.state().facts.filter(f => f.kind === 'rating').map(f => [f.film_id, f.value]), [['film:a', 3], ['film:b', 2]]);
+  assert.equal(w.state().facts.find(f => f.film_id === 'film:b').observation_id, own.observation_id);
+}
+// The card text of a moved removal names no empty rating.
+{
+  const source = fs.readFileSync('src/admin/film-letterboxd-check-client.js', 'utf8');
+  const conflict = new Function(source + ';return adminFilmCheckConflict;')();
+  for (const moved of [{rating: null, kept: 2}, {rating: null, replaced: 2}]) {
+    const text = conflict(moved);
+    assert.match(text, /★★/);
+    assert.doesNotMatch(text, /оценку {2}|undefined|null/);
+  }
+}
 // The right film's older rating is set aside, and the answer says so.
 {
   const w = world(filmSql('film:b', 200) + factSql('fact', 'film:b', 'rating', 2, 'tmdb:200', 'owner', '2026-11-01T00:00:00.000Z')); page('abcd', 200);
