@@ -7,8 +7,9 @@
 //                version first; the page is planned again as the readback. ADR 0270 decision 3 asks for an intent, receipt and pre-image; the owner accepted their absence here (amendment 2026-12-22).
 //   parity       one pass over all Persons, continued over calls, held in a private R2 checkpoint written only here. Persons are cut into id ranges; BEFORE a range is read, its fingerprint is stored (Person
 //                count, record count, sum of the Person revisions, sum of the member records' revisions). Writers may run: at the end every fingerprint is recomputed in one query, only moved ranges are walked
-//                again and their counts REPLACED, until none moved. Only a change of a hard pin (authority, Film/Person gate, schema, builder version, marker) ends the pass.
-//   open_marker  confirmGo, requestId, the expect pins and the passId of a complete clean pass at most 60 minutes old. It settles again (at most 20 walks), then ONE batch asserts the hard pins, the global
+//                again and their counts REPLACED, until none moved. Only a change of a hard pin (authority, Film/Person gate, the schema the verdicts depend on, builder version, marker) ends the pass.
+//                The schema pin is not the global version (src/person-search-schema-pin.js): an unrelated migration leaves the pass running.
+//   open_marker  confirmGo, requestId, the expect pins and the passId of a complete clean pass at most 60 minutes old. It settles again (at most 20 walks), then ONE batch asserts the hard pins (the schema by its definitions), the global
 //                count and revision sums of that last fingerprint read and the structure of the index, and opens.
 // Why the fingerprints are enough (the member records' sum is needed): every writer of a name input or membership bumps, in its own batch, the revision of the holder Person or of one of its member records (some bump only the record), and it
 // keeps the unit of the holder exact in that same batch (S2).
@@ -19,6 +20,8 @@ import {fenced} from './canonical-mutations.js';
 import {personSearchIndexSchemaState} from './person-search-index-writer.js';
 import {PERSON_SEARCH_BUILDER_VERSION} from './domain/person-search-index.js';
 import {evaluatePersonSearchActivationGate, planPersonSearchBackfillPage, readPersonSearchMarker} from './person-search-index-reconciler.js';
+import {personSearchSchemaAssertion, personSearchSchemaMoveIsUnrelated, readPersonSearchSchemaPin} from './person-search-schema-pin.js';
+import {PERSON_SEARCH_MIGRATIONS} from './person-search-migrations.js';
 
 export const PERSON_SEARCH_OPERATOR_MODES = Object.freeze(['status', 'dry_run', 'apply', 'parity', 'open_marker']);
 export const PERSON_SEARCH_OPERATOR_PAGES_MAX = 20;
@@ -65,12 +68,21 @@ async function readContext(db) {
   const authority = await one(db, 'SELECT mode,generation FROM canonical_person_authority WHERE id=1');
   const film = await one(db, 'SELECT mode,cutover,generation FROM film_person_authority WHERE id=1');
   const schema = await one(db, 'SELECT version FROM schema_contract WHERE id=1');
-  return {schemaState, marker: await readPersonSearchMarker(db), authorityMode: authority?.mode ?? null, authorityGeneration: authority ? Number(authority.generation) : null,
+  return {schemaState, schemaPin: await readPersonSearchSchemaPin(db), marker: await readPersonSearchMarker(db), authorityMode: authority?.mode ?? null, authorityGeneration: authority ? Number(authority.generation) : null,
     filmPersonMode: film ? film.mode + '/' + film.cutover : null, filmPersonGeneration: film ? Number(film.generation) : null, schemaVersion: schema ? Number(schema.version) : null};
 }
 const expectOf = context => (context.authorityGeneration === null || context.schemaVersion === null ? null : {expectedAuthorityGeneration: context.authorityGeneration, expectedSchemaVersion: context.schemaVersion});
 // The pins that end a pass. Writers moving data do not: the range fingerprints cover them.
-const hardPins = context => ({authorityMode: context.authorityMode, authorityGeneration: context.authorityGeneration, filmPersonMode: context.filmPersonMode, filmPersonGeneration: context.filmPersonGeneration, schemaVersion: context.schemaVersion, builderVersion: PERSON_SEARCH_BUILDER_VERSION, marker: context.marker});
+const hardPins = context => ({authorityMode: context.authorityMode, authorityGeneration: context.authorityGeneration, filmPersonMode: context.filmPersonMode, filmPersonGeneration: context.filmPersonGeneration, schemaVersion: context.schemaVersion, schemaDigest: context.schemaPin.digest, builderVersion: PERSON_SEARCH_BUILDER_VERSION, marker: context.marker});
+// Whether verdicts reached under `from` still stand under `context`. The schema version may move forward over unrelated migrations. A checkpoint written before the digest existed has only the
+// version, and is judged by the migration files alone.
+function pinsHold(from, context, migrations) {
+  const legacy = from.schemaDigest === undefined;
+  const rest = ({schemaVersion, schemaDigest, ...pins}) => pins;
+  if (!same(rest(hardPins(context)), rest(from))) return false;
+  if (!legacy && from.schemaDigest !== context.schemaPin.digest) return false;
+  return personSearchSchemaMoveIsUnrelated({from: from.schemaVersion, to: context.schemaVersion, names: context.schemaPin.names, migrations, strict: legacy});
+}
 const filmRefusal = context => (context.filmPersonMode === 'd1/held' ? 'film_person_held' : context.filmPersonMode === 'd1/open' ? null : 'film_person_not_open');
 
 // The shared refusal of every index-touching mode: an absent or partial schema is typed and nothing is examined.
@@ -117,7 +129,7 @@ function addPage(totals, page) {
 }
 const emptyTotals = () => ({counts: zero(DRY_COUNTS), unavailableByCode: {}, batches: {count: 0, statements: 0, bytes: 0}});
 
-async function dryRun(db, context, {after, limit, pages, planPage}) {
+async function dryRun(db, context, {after, limit, pages, planPage, migrations}) {
   const totals = emptyTotals();
   let cursor = after, reachedEnd = false, done = 0;
   while (done < pages && !reachedEnd) {
@@ -128,7 +140,7 @@ async function dryRun(db, context, {after, limit, pages, planPage}) {
     done += 1;
   }
   // The hard pins only: data writers are not detected (that would take whole-table counts); parity is what proves the data.
-  const stable = same(hardPins(await readContext(db)), hardPins(context));
+  const stable = pinsHold(hardPins(context), await readContext(db), migrations);
   return reply(200, {ok: true, mode: 'dry_run', sideEffects: 'none', pages: done, fromStart: after === '', next: reachedEnd ? null : encodePersonSearchBackfillCursor(cursor), reachedEnd, pinsStable: stable, ...totals, marker: context.marker, expect: expectOf(context)});
 }
 
@@ -230,7 +242,7 @@ export function personSearchPassVerdict(pass) {
 }
 const passView = (passId, pass) => ({passId, complete: !!pass.completedAt, pinsStable: pass.pinsStable, ranges: pass.ranges.length, pendingRanges: pendingCount(pass), counts: {...totalsOf(pass), strays: pass.strays}, completedAt: pass.completedAt});
 
-async function parity(env, db, context, args, {limit, pages, now}) {
+async function parity(env, db, context, args, {limit, pages, now, migrations}) {
   if (!env.BUCKET) return refuse(503, 'parity', 'storage_unavailable');
   let passId = args.passId, pass, etag = null;
   if (passId === undefined) {
@@ -246,7 +258,14 @@ async function parity(env, db, context, args, {limit, pages, now}) {
   pass.minimumLimit ??= Math.ceil(Number((await one(db, 'SELECT COUNT(*) AS n FROM person')).n) / PERSON_SEARCH_PASS_RANGES_MAX);
   if (limit < pass.minimumLimit) return refuse(400, 'parity', 'invalid_limit', {minimumLimit: pass.minimumLimit});
   let done = 0, rewalked = 0, settles = 0, failure = null;
-  pass.pinsStable &&= same(hardPins(context), pass.hard);
+  // The one revival: a pass stored before the digest existed, ended by nothing but a version move that is now shown to be unrelated. Its walked ranges are still settled against their fingerprints.
+  if (!pass.pinsStable && pass.hard.schemaDigest === undefined && context.schemaVersion > pass.hard.schemaVersion && pinsHold(pass.hard, context, migrations)) pass.pinsStable = true;
+  const judge = current => {
+    pass.pinsStable &&= pinsHold(pass.hard, current, migrations);
+    // The pass now stands on the newer pins.
+    if (pass.pinsStable) pass.hard = hardPins(current);
+  };
+  judge(context);
   try {
     // A completed pass is settled again on every call: its answer is never a stale claim.
     while (pass.pinsStable) {
@@ -263,7 +282,7 @@ async function parity(env, db, context, args, {limit, pages, now}) {
       pass.completedAt = null;
       if (done >= pages || settles >= PARITY_SETTLES_MAX) break;
     }
-    if (pass.pinsStable) pass.pinsStable = same(hardPins(await readContext(db)), pass.hard);
+    if (pass.pinsStable) judge(await readContext(db));
   } catch (error) {
     failure = personSearchFailureClass(error);
     pass.completedAt = null;
@@ -277,7 +296,7 @@ async function parity(env, db, context, args, {limit, pages, now}) {
   return reply(200, {ok: true, mode: 'parity', ...view, gate: view.complete ? personSearchPassVerdict(pass) : null, expect: expectOf(context)});
 }
 
-async function openMarker(env, db, context, args, {now}) {
+async function openMarker(env, db, context, args, {now, migrations}) {
   const mode = 'open_marker';
   if (!validPassId(args.passId)) return refuse(400, mode, 'invalid_pass_id', {writes: 0});
   if (context.marker === 'open') return reply(200, {ok: true, mode, marker: 'open', already: true, writes: 0});
@@ -289,7 +308,7 @@ async function openMarker(env, db, context, args, {now}) {
   const verdict = personSearchPassVerdict(pass);
   if (!verdict.ok) return refuse(409, mode, 'gate_refused', {gate: verdict.reasons, writes: 0});
   if (!(now() - Date.parse(pass.completedAt) <= PERSON_SEARCH_PASS_MAX_AGE_MS)) return refuse(409, mode, 'pass_expired', {writes: 0});
-  if (!same(hardPins(context), pass.hard)) return refuse(409, mode, 'pins_moved_since_pass', {writes: 0});
+  if (!pinsHold(pass.hard, context, migrations)) return refuse(409, mode, 'pins_moved_since_pass', {writes: 0});
   let walks = 0, failure = {}, broken = [];
   for (let attempt = 1; attempt <= OPEN_ATTEMPTS; attempt += 1) {
     let read = await settle(db, pass);
@@ -305,9 +324,11 @@ async function openMarker(env, db, context, args, {now}) {
     const settledVerdict = personSearchPassVerdict(pass);
     if (!settledVerdict.ok) return refuse(409, mode, 'gate_refused', {gate: settledVerdict.reasons, writes: 0});
     const [persons, records, revisions] = [0, 1, 2].map(i => read.prints.reduce((n, print) => n + print[i], 0));
+    const schema = personSearchSchemaAssertion(context.schemaPin);
     try {
       await db.batch([
         ...pinStatements(db, args, context),
+        db.prepare(fenced.assertSql(schema.condition)).bind(...schema.params),
         db.prepare(fenced.assertSql("(SELECT COUNT(*) FROM person)=? AND (SELECT COUNT(*) FROM person_record)=? AND (SELECT COALESCE(SUM(revision),0) FROM canonical_revision WHERE kind='person')=?")).bind(persons, records, revisions),
         ...Object.values(BROKEN).map(condition => db.prepare(fenced.assertSql('NOT ' + condition)).bind()),
         db.prepare("UPDATE person_search_state SET state='open' WHERE id=1 AND state='closed'").bind(),
@@ -318,7 +339,7 @@ async function openMarker(env, db, context, args, {now}) {
       failure = {failureClass: personSearchFailureClass(error), attempt};
       const current = await readContext(db).catch(() => null);
       if (current && filmRefusal(current)) return refuse(409, mode, filmRefusal(current), {...failure, writes: null, marker: current.marker});
-      if (current && !same(hardPins(current), pass.hard)) return refuse(409, mode, 'pins_moved_since_pass', {...failure, writes: null, marker: current.marker});
+      if (current && !pinsHold(pass.hard, current, migrations)) return refuse(409, mode, 'pins_moved_since_pass', {...failure, writes: null, marker: current.marker});
       const flags = await one(db, 'SELECT ' + Object.entries(BROKEN).map(([name, condition]) => condition + ' AS ' + name).join(',')).catch(() => null);
       broken = flags ? Object.keys(BROKEN).filter(name => Number(flags[name]) === 1) : [];
       if (broken.length) break;
@@ -333,8 +354,8 @@ async function openMarker(env, db, context, args, {now}) {
   return marker === 'open' ? reply(200, {ok: true, mode, marker, rewalkedRanges: walks, writes: 1}) : refuse(409, mode, 'readback_unproven', {writes: null, marker});
 }
 
-// `now` and `planPage` are the clock and the S3 planner; the Worker passes neither, a test substitutes them.
-export function personSearchIndexOperator({now = () => Date.now(), planPage = planPersonSearchBackfillPage} = {}) {
+// `now`, `planPage` and `migrations` are the clock, the S3 planner and what the migrations of this commit write; the Worker passes none, a test substitutes them.
+export function personSearchIndexOperator({now = () => Date.now(), planPage = planPersonSearchBackfillPage, migrations = PERSON_SEARCH_MIGRATIONS} = {}) {
   return async function handle(env, args = {}) {
     const mode = args.mode === undefined ? 'status' : args.mode;
     if (!PERSON_SEARCH_OPERATOR_MODES.includes(mode)) return refuse(400, mode, 'invalid_mode');
@@ -350,7 +371,10 @@ export function personSearchIndexOperator({now = () => Date.now(), planPage = pl
     if (!db) return refuse(503, mode, 'database_unavailable');
     let context;
     try { context = await readContext(db); } catch { return refuse(503, mode, 'authority_unreadable'); }
-    if (mode === 'status') return reply(200, {ok: true, mode, sideEffects: 'none', ...context, expect: expectOf(context)});
+    if (mode === 'status') {
+      const {schemaPin, ...view} = context;
+      return reply(200, {ok: true, mode, sideEffects: 'none', ...view, schemaDigest: schemaPin.digest, expect: expectOf(context)});
+    }
     if (mode === 'apply' || mode === 'open_marker') {
       const refused = writeRefusal(context, args);
       if (refused) return refuse(refused === 'confirm_required' || refused.startsWith('invalid') || refused === 'expect_pins_required' ? 400 : 409, mode, refused, {writes: 0});
@@ -358,9 +382,9 @@ export function personSearchIndexOperator({now = () => Date.now(), planPage = pl
       const refused = schemaRefusal(context);
       if (refused) return refuse(409, mode, refused);
     }
-    if (mode === 'dry_run') return dryRun(db, context, {after, limit, pages, planPage});
+    if (mode === 'dry_run') return dryRun(db, context, {after, limit, pages, planPage, migrations});
     if (mode === 'apply') return apply(db, context, args, {after, limit, pages, planPage});
-    if (mode === 'parity') return parity(env, db, context, args, {limit, pages, now});
-    return openMarker(env, db, context, args, {now});
+    if (mode === 'parity') return parity(env, db, context, args, {limit, pages, now, migrations});
+    return openMarker(env, db, context, args, {now, migrations});
   };
 }
