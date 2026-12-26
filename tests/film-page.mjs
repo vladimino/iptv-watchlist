@@ -578,4 +578,13 @@ assert.match(pair,/<div class="film-mine">.*<strong>4\.5<\/strong>.*<\/div><div 
 const styles=fs.readFileSync('public/styles.css','utf8');
 assert.match(styles,/\.film-compare-matrix\{table-layout:fixed;/);
 assert.match(styles,/\.film-people-tiles \.credit-filter\{position:relative;z-index:1;align-self:end;justify-self:end;/,'the filter sits in the bottom right corner of the portrait');
+// An older Letterboxd or `tmdb_tv:` address reaches the page as `film:<segment>`; when that Film does not exist, the older id's own verdict is shown.
+for(const [older,verdict,state] of [['conflictLid','conflict','conflict'],['retiredLid','retired','retired'],['tmdb_tv:77','unverified','conflict'],['goneLid','absent','absent']]){
+ const asked=[];
+ live.fetch=async url=>{const segment=decodeURIComponent(String(url).split('/film-id/')[1].split('?')[0]);asked.push(segment);return {ok:false,status:segment===older&&verdict!=='absent'?409:404,json:async()=>({contract:'film-detail/1',verdict:segment===older?verdict:'absent'}),headers:{get(){return null;}}};};
+ await run(`ensureTypedFilm(${JSON.stringify('film:'+older)})`);
+ assert.deepEqual(asked,['film:'+older,older]);
+ assert.equal(run(`typedFilmReads.get(${JSON.stringify('film:'+older)}).state`),state);
+}
+
 console.log('Film page: metadata, scores, full showings, partial data and no render fetch passed');

@@ -6,6 +6,7 @@
 **Approval source:** [Product Owner final disposition, option A, Accepted, 5 December 2026](https://github.com/vladimino/iptv-watchlist/pull/1250#issuecomment-7439443538), recorded by the Delivery Controller after the [consolidated design review PASS](https://github.com/vladimino/iptv-watchlist/pull/1250#pullrequestreview-6203552985); the product selections C1.1 to C1.5 and C2 are recorded in the [PR comment](https://github.com/vladimino/iptv-watchlist/pull/1250#issuecomment-7439145365)  
 **Amendment:** Accepted 2026-12-14. Approval source: [Controller record of the owner decision](https://trello.com/c/dBmAI1Jw#comment-6b201addc2e7e182d70b38a6)  
 **Amendment:** Accepted 2026-12-23 (AIR-1035, the «Недавно изменялись» order). Approval source: [owner decision](https://github.com/vladimino/iptv-watchlist/pull/2080#issuecomment-8011756796)  
+**Amendment:** Accepted 2026-12-26 (the Film page address without the `film:` prefix). Approval source: [owner decision](https://trello.com/c/O8EQvdY7#comment-6b30084bd798bd7ef93a22e2)  
 **Related work:** [AIR-654](https://trello.com/c/ikRazN31); realizes decision 7 and INV-1, INV-3, INV-4, INV-5, INV-10, INV-12, INV-14 of [ADR 0237](0237-d1-native-target-architecture.md) (Accepted); inputs: the [accepted AIR-749 audit](https://github.com/vladimino/iptv-watchlist/blob/02515ef014efc843f450354811a92cff2e63b372/docs/evidence/architecture/air-749-d1-native-architecture-audit-2026-12-04.md) (sections 4.4, 5, F3 to F9) and the [traversal and query plan fixture](../evidence/architecture/air-654-canonical-search-query-plan-2026-12-05.md); parallel design, interface only and not an activation condition: [AIR-775](https://trello.com/c/JrqUlFXd) (Proposed ADR 0241, one Film admission); held consumer migrations that this record neither revives nor waits for: [AIR-649](https://trello.com/c/AmxRHJOS), [AIR-651](https://trello.com/c/qOmC8529); independent: [AIR-623](https://trello.com/c/ogwMreGD), AIR-774 and AIR-721 (Event consumers)  
 **Supersedes:** None. It amends no Accepted record (decision 11).  
 **Superseded by:** None  
@@ -466,3 +467,11 @@ This record is documentation only; reverting it changes no data. The derived tab
 ## Follow-ups
 
 Atomic cards S1 to S10, S3b and the Russian-first title card are registered at roadmap reconciliation after the owner's decision; this record registers none. Interface to [AIR-775](https://trello.com/c/JrqUlFXd): the builder. Event consumers: AIR-774 and AIR-721. Read-cost items for F3 lookups, F4 and F8 are separate. Documentation to update with the owner's decision: [UI and read models](../architecture/ui-and-read-models.md), [Film/Person lifecycle](../architecture/film-person-lifecycle.md), the [catalog API reference](../reference/api/catalog.md) and the [D1 schema contract](../reference/data/d1-schema.md) at implementation.
+
+## Amendment of 26 December 2026: the Film page address
+
+Accepted. Decision date 2026-12-26. Approval source: [owner decision](https://trello.com/c/O8EQvdY7#comment-6b30084bd798bd7ef93a22e2). Card [O8EQvdY7](https://trello.com/c/O8EQvdY7).
+
+**Selected:** the canonical address of a Film page is `/film/<film.id without the "film:" prefix>`, with colons not percent-encoded (`/film/tmdb:643413`, `/film/10oS`, `/film/tmdb_tv:109958`). Every older spelling (`film:<id>` literal or percent-encoded, `tmdb_<n>`, `tmdb_tv:<n>`, a Letterboxd id, a merged id) stays accepted and redirects (302, query preserved) to the canonical address once the Film is proven.
+
+**Scope:** this replaces only the `/film/<film.id>` spelling in decision 5 and where later sections repeat it. A bare segment is read as `film:<segment>` first and only then as an older external id. The API twin keeps its typed grammar. The permanent `film.id` remains the identity, and verdicts and statuses are unchanged.

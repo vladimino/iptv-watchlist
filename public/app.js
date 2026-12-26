@@ -494,6 +494,12 @@ async function ensureTypedFilm(segment,{refresh=false}={}){
    response=await fetch(url,{headers:{Accept:'application/json'}});
   }
   let body=null;try{body=await response.json();}catch{}
+  // A bare address is read as `film:<segment>` first; when no such Film exists it may be an older Letterboxd or `tmdb_tv:` address, whose own verdict is the answer.
+  const older=body?.verdict==='absent'&&/^film:(tmdb_tv:[1-9]\d{0,11}|[A-Za-z0-9_-]{1,80})$/.exec(segment);
+  if(older){
+   response=await fetch('/api/catalog/film-id/'+encodeURIComponent(older[1])+'?sections=watchlist,availability,personal,predictions',{headers:{Accept:'application/json'}});
+   body=null;try{body=await response.json();}catch{}
+  }
   if(body?.contract==='film-detail/1'&&(body.verdict==='found'||body.verdict==='redirected'))next={state:'found',body};
   else if(body?.verdict==='absent')next={state:'absent',body};
   else if(body?.verdict==='retired')next={state:'retired',body};
