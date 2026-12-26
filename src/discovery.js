@@ -80,20 +80,40 @@ function candidateActivity(candidate,now=Date.now()){
  const last=Number(candidate.lastSeenAt??candidate.lastAiring);
  return Number.isFinite(last)&&last<from?'expired':'historical';
 }
-// ADR 0316: a hold stored before the gate read the EPG description (no policy reason, accepted score, no `gateRevision`) is looked at once more when the
-// observation has a long description and a year, whatever its backoff or attempt cap. `recordNeedsVerification` stamps the revision, so it happens once.
-// The SQL selection of the paged resolver repeats this rule (discovery-authority.js).
+// ADR 0316: a terminal hold stored before the gate read the EPG description (same evidence, no policy reason, accepted score, no `gateRevision`) is looked
+// at once more when the observation has a long description and a year. A fenced `retryAt` still holds it. The look can only verify it: any other answer keeps
+// the stored hold and stamps the revision. The SQL selection of the paged resolver repeats this rule (discovery-authority.js).
 const DESCRIPTION_GATE_REVISION=2,DESCRIPTION_RECHECK_MIN_CHARS=150;
 function longDescription(candidate){return candidate.longDescription===true||typeof candidate.description==='string'&&candidate.description.length>=DESCRIPTION_RECHECK_MIN_CHARS;}
 function descriptionRecheck(candidate,decision){
- return decision?.status==='needs_verification'&&!decision.reason&&decision.scoring?.status==='accepted'&&decision.gateRevision==null&&!!candidate.year&&longDescription(candidate);
+ return decision?.status==='needs_verification'&&!!decision.terminalReason&&!decision.reason&&decision.scoring?.status==='accepted'&&decision.gateRevision==null&&!!candidate.year&&longDescription(candidate)
+  &&(!decision.evidenceKey||decision.evidenceKey===candidateEvidence(candidate))&&!ownerRejected(decision,decision.scoring.acceptedTmdbId);
+}
+// The held decision as it was, marked as looked at. `fenced` is what is stored now: the pre-TMDB fence of this chunk is undone.
+function descriptionRecheckKept(held){return {...held,gateRevision:DESCRIPTION_GATE_REVISION};}
+// A TMDB answer that will not change by asking again. 401, 403, 429, 5xx, timeouts and storage errors stay retryable.
+function finalTmdbError(error){return /^TMDB HTTP (400|404|410|422)$/.test(error?.message||'');}
+// ADR 0316: every film TMDB shows under this title, whatever its year. Null when one page does not hold them all: then nothing is proven.
+async function descriptionNamesakes(query,candidate){
+ const language=/[іїєґ]/i.test(candidate.title)?'uk-UA':'ru-RU';
+ const search=await query('search/movie?'+new URLSearchParams({query:candidate.title,language,include_adult:'false'}));
+ if(!Array.isArray(search?.results)||Number(search.total_pages)>1)return null;
+ return search.results.filter(movie=>[movie.title,movie.original_title].some(title=>norm(title)===candidate.normalizedTitle)).map(searchHitCandidate);
+}
+// The gate, with the namesake search run only when it is the one thing missing.
+async function describedGate(query,candidate,gateWith){
+ const gate=gateWith({});
+ if(!gate.namesakeSearch)return {gate,namesakes:null};
+ const namesakes=await descriptionNamesakes(query,candidate);
+ return {gate:namesakes?gateWith({namesakes}):gate,namesakes};
 }
 function resolutionActionability(candidate,decision,now=Date.now()){
  if(candidateActivity(candidate,now)!=='current'||screenedNonfilmReason(candidate,decision))return false;
  // A stored exclusion that the current screening rules no longer reproduce is re-checked in the normal cycle.
  if(decision?.status==='excluded_nonfilm')return true;
  if(!decision||decision.status!=='verified'){
-  if(!decision||descriptionRecheck(candidate,decision))return true;
+  if(!decision)return true;
+  if(descriptionRecheck(candidate,decision))return !(decision.retryAt&&Date.parse(decision.retryAt)>now&&decision.deferReason!=='wall_budget');
   const same=!decision.evidenceKey||decision.evidenceKey===candidateEvidence(candidate);
   if(decision.terminalReason&&same)return false;
   if(decision.retryAt&&Date.parse(decision.retryAt)>now&&same&&decision.deferReason!=='wall_budget')return false;
@@ -326,7 +346,7 @@ function gateScoredCandidate(env,source,candidate,score,decisions,films,now,extr
  // AIR-746: the gate reads genres, synopsis and the identity of the accepted Film. A projected Film has none of them, and a verdict taken on it would be taken on a partial record.
  if(isCatalogIndexProjection(film))throw new Error('discovery_catalog_film_not_hydrated');
  const durations=[...(candidate.durations||[]),candidate.duration].filter(value=>Number.isFinite(value));
- return acceptScoredIdentity({score,observationKey:candidate.key,pinnedProgrammeRunId:env.epgPin?.programmeRunId||source.programmeRunId||null,observationProgrammeRunId:source.programmeRunId||null,discovery:discoveryGateFacts(candidate,decision,now),film,newFilm:extra.newFilm===true,observation:{normalizedTitle:candidate.normalizedTitle||'',year:candidate.year??null,durations,categories:candidate.categories||[],description:candidate.description??null},competitors:extra.competitors||[],tmdbDetail:extra.tmdbDetail||null,confirmation:tmdbId?verifiedConfirmation(decision,tmdbId):null,appliedObservationKeys:decision?.status==='verified'&&String(decision.tmdbId)===tmdbId?[candidate.key]:[]});
+ return acceptScoredIdentity({score,observationKey:candidate.key,pinnedProgrammeRunId:env.epgPin?.programmeRunId||source.programmeRunId||null,observationProgrammeRunId:source.programmeRunId||null,discovery:discoveryGateFacts(candidate,decision,now),film,newFilm:extra.newFilm===true,observation:{normalizedTitle:candidate.normalizedTitle||'',year:candidate.year??null,durations,categories:candidate.categories||[],description:candidate.description??null},competitors:extra.competitors||[],namesakes:extra.namesakes??null,tmdbDetail:extra.tmdbDetail||null,confirmation:tmdbId?verifiedConfirmation(decision,tmdbId):null,appliedObservationKeys:decision?.status==='verified'&&String(decision.tmdbId)===tmdbId?[candidate.key]:[]});
 }
 function recordNeedsVerification(decisions,candidate,score,now=Date.now(),reason=null){
  const evidenceKey=candidateEvidence(candidate),previous=decisions[candidate.key],same=previous?.status==='needs_verification'&&previous.evidenceKey===evidenceKey,attempts=same?(previous.attempts||0)+1:1,terminal=attempts>=DISCOVERY_ATTEMPT_LIMIT;
@@ -916,7 +936,7 @@ async function catalogPosterRun(env,body={},opts={}){
 // DiscoveryAuthority.assignObservationSlots, one guarded insert per eligible slot, and never moves the published generation.
 // The durations a verification may anchor: each is scored and gated ALONE, with the TMDB detail already in hand. The accumulated durations of an
 // observation are observed, not verified, so only a duration that the scorer and the detail gate both accept as the sole duration evidence enters the anchor.
-function verifiedAnchor(env,source,candidate,candidates,observation,movie,decisions,films,now,aliasIndex){
+function verifiedAnchor(env,source,candidate,candidates,observation,movie,decisions,films,now,aliasIndex,namesakes=null){
  const wholeMinutes=value=>{const number=Number(value);return Number.isFinite(number)&&number>0?Math.round(number):null;};
  const durations=[...new Set([...(candidate.durations||[]),candidate.duration].map(wholeMinutes).filter(value=>value!=null))].sort((a,b)=>a-b);
  const anchor=[];
@@ -924,7 +944,7 @@ function verifiedAnchor(env,source,candidate,candidates,observation,movie,decisi
   const alone={...candidate,duration,durations:[duration]};
   const rescored=scoreFilmResolution({observation:{...observation,duration,durations:[duration]},candidates});
   if(rescored.status!=='accepted'||String(rescored.acceptedTmdbId)!==String(movie.id))continue;
-  const gate=gateScoredCandidate(env,source,alone,rescored,decisions,films,now,{tmdbDetail:tmdbDetailFromMovie(movie),competitors:detailCompetitors(aliasIndex,alone,rescored.acceptedTmdbId,structuralCompetitorForms(rescored))});
+  const gate=gateScoredCandidate(env,source,alone,rescored,decisions,films,now,{tmdbDetail:tmdbDetailFromMovie(movie),competitors:detailCompetitors(aliasIndex,alone,rescored.acceptedTmdbId,structuralCompetitorForms(rescored)),namesakes});
   if(gate.outcome==='detail_verified')anchor.push(duration);
  }
  return anchor;
@@ -1359,7 +1379,7 @@ async function resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,sour
      const sameId=rescored.status==='accepted'&&String(rescored.acceptedTmdbId)===String(previous.tmdbId)&&!ownerRejected(previous,previous.tmdbId);
      let confirmed=false;
      if(sameId){
-      const gate=gateScoredCandidate(pinned,source,alone,rescored,{},films,now,{tmdbDetail:tmdbDetailFromMovie(movie),competitors:detailCompetitors(aliasIndex,alone,previous.tmdbId,structuralCompetitorForms(rescored))});
+      const {gate}=await describedGate(query,alone,extra=>gateScoredCandidate(pinned,source,alone,rescored,{},films,now,{...extra,tmdbDetail:tmdbDetailFromMovie(movie),competitors:detailCompetitors(aliasIndex,alone,previous.tmdbId,structuralCompetitorForms(rescored))}));
       confirmed=gate.outcome==='detail_verified';
      }else if(rescored.status==='accepted'&&rescored.acceptedTmdbId!=null)proposed=String(rescored.acceptedTmdbId);
      (confirmed?reconfirmed:failed).push(duration);
@@ -1449,6 +1469,7 @@ async function resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,sour
   // Start a candidate only if a request and its two writes still fit before the durable-write deadline.
   if(tmdbCalls>=PAGED_TMDB_CALLS||Date.now()+PAGED_MIN_REQUEST_MS+writeEstimate(2)>persistLimit())break;
   let previous=decisions[candidate.key];
+  const held=descriptionRecheck(candidate,previous)?previous:null;
   const callsAtStart=tmdbCalls;
   const fenced=await persistBudgetDefer(candidate,previous);
   if(fenced==='changed')return programmeChanged();
@@ -1462,7 +1483,7 @@ async function resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,sour
    const searched=rejectedTop||!catalogAnswersTitle(score);
    if(searched)candidates=[...candidates,...await scoredSearchCandidates(query,candidate)],score=scoreFilmResolution({observation,candidates});
    const proposed=[];
-   let filmEntry=null,newFilm=false,seedMovie=null;
+   let filmEntry=null,newFilm=false,seedMovie=null,namesakes=null;
    if(ownerRejected(previous,score.acceptedTmdbId)){
     recordUncertain(decisions,candidate,'no_confident_match',now);
     preview[candidate.key]=scorePreview(candidate,score,{outcome:'candidate_decision',reason:'owner_rejected',candidateDecision:{status:'no_confident_match'}},proposed);
@@ -1473,7 +1494,7 @@ async function resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,sour
     let movie=null;
     if(gate.outcome==='needs_verification'&&score.status==='accepted'&&score.acceptedTmdbId&&!ownerRejected(previous,score.acceptedTmdbId)){
      movie=await query('movie/'+score.acceptedTmdbId+'?language=ru-RU&append_to_response=credits,translations,alternative_titles');
-     gate=gateScoredCandidate(pinned,source,candidate,score,decisions,films,now,{tmdbDetail:tmdbDetailFromMovie(movie),competitors:detailCompetitors(aliasIndex,candidate,score.acceptedTmdbId,structuralCompetitorForms(score)),newFilm:!knownTmdb.has(String(movie.id))&&!films['tmdb_'+movie.id]});
+     ({gate,namesakes}=await describedGate(query,candidate,extra=>gateScoredCandidate(pinned,source,candidate,score,decisions,films,now,{...extra,tmdbDetail:tmdbDetailFromMovie(movie),competitors:detailCompetitors(aliasIndex,candidate,score.acceptedTmdbId,structuralCompetitorForms(score)),newFilm:!knownTmdb.has(String(movie.id))&&!films['tmdb_'+movie.id]})));
     }
     preview[candidate.key]=scorePreview(candidate,score,gate,proposed);
     if(gate.outcome==='candidate_decision')recordUncertain(decisions,candidate,gate.candidateDecision.status,now,gate.candidateDecision.reason||gate.reason||null);
@@ -1490,14 +1511,20 @@ async function resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,sour
       newFilm=!old;
       if(newFilm)added++;
      }
-     decisions[candidate.key]={...fenceCarry(decisions[candidate.key]),status:'verified',filmId:id,tmdbId:String(movie.id),canonicalIdentity:'tmdb:'+movie.id,identitySource:'tmdb_detail',checkedAt:new Date().toISOString(),evidenceKey:candidateEvidence(candidate),anchor:verifiedAnchor(pinned,source,candidate,candidates,observation,movie,decisions,films,now,aliasIndex),provenance:{authority:'tmdb_detail',searchHit:searched,priorAlias:false,ownerReviewed:false,movieId:String(movie.id),runtime:movie.runtime??null,releaseYear:Number(String(movie.release_date||'').slice(0,4))||null,matchedTitle:candidate.normalizedTitle,programmeRunId:source.programmeRunId||null,...descriptionProvenance(gate)},scoring:{scorerVersion:score.scorerVersion,status:score.status,reason:score.reason,acceptedTmdbId:score.acceptedTmdbId??null},...ownerMarkerCarry(previous)};
+     decisions[candidate.key]={...fenceCarry(decisions[candidate.key]),status:'verified',filmId:id,tmdbId:String(movie.id),canonicalIdentity:'tmdb:'+movie.id,identitySource:'tmdb_detail',checkedAt:new Date().toISOString(),evidenceKey:candidateEvidence(candidate),anchor:verifiedAnchor(pinned,source,candidate,candidates,observation,movie,decisions,films,now,aliasIndex,namesakes),provenance:{authority:'tmdb_detail',searchHit:searched,priorAlias:false,ownerReviewed:false,movieId:String(movie.id),runtime:movie.runtime??null,releaseYear:Number(String(movie.release_date||'').slice(0,4))||null,matchedTitle:candidate.normalizedTitle,programmeRunId:source.programmeRunId||null,...descriptionProvenance(gate)},scoring:{scorerVersion:score.scorerVersion,status:score.status,reason:score.reason,acceptedTmdbId:score.acceptedTmdbId??null},...ownerMarkerCarry(previous)};
     }
    }
+   if(held&&decisions[candidate.key]?.status!=='verified')decisions[candidate.key]=descriptionRecheckKept(held);
    const saved=await saveCandidate(candidate,previous,filmEntry);
    if(saved==='changed')return programmeChanged();
    if(saved==='late'){if(newFilm){added--;delete films[filmEntry[0]];}if(tmdbCalls>callsAtStart&&!deferredKeys.has(candidate.key))starved.push({candidate,previous});break;}
    if(saved==='skipped'){deferredKeys.delete(candidate.key);continue;}
-   if(saved==='refused'){error='admission_identity_conflict';retryAt=new Date(Date.now()+3600000).toISOString();decisions[candidate.key]=previous;if(newFilm){added--;delete films[filmEntry[0]];}break;}
+   if(saved==='refused'){
+    error='admission_identity_conflict';retryAt=new Date(Date.now()+3600000).toISOString();if(newFilm){added--;delete films[filmEntry[0]];}
+    // A refused identity does not change by asking again, so a re-checked hold is closed here too.
+    if(held){decisions[candidate.key]=descriptionRecheckKept(held);if(await saveCandidate(candidate,previous,null)==='changed')return programmeChanged();}else decisions[candidate.key]=previous;
+    break;
+   }
    deferredKeys.delete(candidate.key);
    // ADR 0179 decision 1: only a committed, verified admission may leave a remembered no-poster answer (after the candidate and its film are saved).
    if(seedMovie&&newFilm)await catalogPosterSeedNegative(env,seedMovie);
@@ -1510,6 +1537,13 @@ async function resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,sour
    if(e?.name==='TimeoutError'||e?.name==='AbortError')break;
    if(e?.name==='LeaseLostError'){e.timings??={...timings,sinceStartMs:Date.now()-t0,failedAt:'tmdb'};throw e;}
    if(e?.code&&TYPED_DISCOVERY_CODES.has(e.code))throw e;
+   if(held&&finalTmdbError(e)){
+    decisions[candidate.key]=descriptionRecheckKept(held);
+    const saved=await saveCandidate(candidate,previous,null);
+    if(saved==='changed')return programmeChanged();
+    if(saved!=='saved')break;
+    deferredKeys.delete(candidate.key);checked++;continue;
+   }
    error=String(e.message).slice(0,120);retryAt=e.retryAt||new Date(Date.now()+60000).toISOString();break;
   }
  }
@@ -1680,8 +1714,10 @@ async function resolveDiscoveryChunk(env,report,limit,lease=null,checkpoint=null
  releaseLedgerDetail(source.items,new Set(selected));
  let checked=0,added=0,tmdbCalls=0,error=null,retryAt=null;
  const query=async path=>{tmdbCalls++;return tmdbRequest(env,path);};
+ const persistDecisions=async()=>{await fence();await saveJSON(env,'epg/discovery-resolution.json',decisions);checked++;};
  for(const candidate of selected){
   if(Date.now()>deadline||tmdbCalls>=16)break;
+  const held=descriptionRecheck(candidate,decisions[candidate.key])?decisions[candidate.key]:null;
   try{
    let candidates=knownScorerCandidates(aliasIndex,candidate);
    const observation={key:candidate.key,title:candidate.title,normalizedTitle:candidate.normalizedTitle,year:candidate.year??null,duration:candidate.duration??null,durations:candidate.durations};
@@ -1692,11 +1728,11 @@ async function resolveDiscoveryChunk(env,report,limit,lease=null,checkpoint=null
    const proposed=[];
    if(ownerRejected(decisions[candidate.key],score.acceptedTmdbId)){recordUncertain(decisions,candidate,'no_confident_match',now);preview[candidate.key]=scorePreview(candidate,score,{outcome:'candidate_decision',reason:'owner_rejected',candidateDecision:{status:'no_confident_match'}},proposed);await fence();await saveJSON(env,'epg/discovery-resolution.json',decisions);checked++;continue;}
    let gate=gateScoredCandidate(pinned,source,candidate,score,decisions,films,now);
-   let movie=null;
+   let movie=null,namesakes=null;
    if(gate.outcome==='needs_verification'&&score.status==='accepted'&&score.acceptedTmdbId&&!ownerRejected(decisions[candidate.key],score.acceptedTmdbId)){
     movie=await query('movie/'+score.acceptedTmdbId+'?language=ru-RU&append_to_response=credits,translations,alternative_titles');
     if(streamed&&candidate.longDescription&&candidate.description===undefined)candidate.description=await ledgerDescription(pinned,candidate.key)??undefined;
-    gate=gateScoredCandidate(pinned,source,candidate,score,decisions,films,now,{tmdbDetail:tmdbDetailFromMovie(movie),competitors:detailCompetitors(aliasIndex,candidate,score.acceptedTmdbId,structuralCompetitorForms(score)),newFilm:!knownTmdb.has(String(movie.id))&&!films['tmdb_'+movie.id]});
+    ({gate,namesakes}=await describedGate(query,candidate,extra=>gateScoredCandidate(pinned,source,candidate,score,decisions,films,now,{...extra,tmdbDetail:tmdbDetailFromMovie(movie),competitors:detailCompetitors(aliasIndex,candidate,score.acceptedTmdbId,structuralCompetitorForms(score)),newFilm:!knownTmdb.has(String(movie.id))&&!films['tmdb_'+movie.id]})));
    }
    preview[candidate.key]=scorePreview(candidate,score,gate,proposed);
    if(gate.outcome==='candidate_decision')recordUncertain(decisions,candidate,gate.candidateDecision.status,now,gate.candidateDecision.reason||gate.reason||null);
@@ -1712,11 +1748,12 @@ async function resolveDiscoveryChunk(env,report,limit,lease=null,checkpoint=null
     if(!saved||!await publishedGenerationMatches(env,source.programmeRunId))return {schemaVersion:2,stage:'programme_changed',startedAt,finishedAt:new Date().toISOString(),checked:checked+screenedOut+knownAliases,screenedOut,reused:knownAliases,touched,tmdbCalls,added,remaining:null,hotRemaining:null,error:null,retryAt:null,at:new Date().toISOString(),programmeRunId:source.programmeRunId};
     // ADR 0179 decision 1: seed only after the film is saved and the generation still matches.
     if(seedNew)await catalogPosterSeedNegative(env,movie);
-    decisions[candidate.key]={...fenceCarry(decisions[candidate.key]),status:'verified',filmId:id,tmdbId:String(movie.id),canonicalIdentity:'tmdb:'+movie.id,identitySource:'tmdb_detail',checkedAt:new Date().toISOString(),evidenceKey:candidateEvidence(candidate),anchor:verifiedAnchor(pinned,source,candidate,candidates,observation,movie,decisions,films,now,aliasIndex),provenance:{authority:'tmdb_detail',searchHit:searched,priorAlias:false,ownerReviewed:false,movieId:String(movie.id),runtime:movie.runtime??null,releaseYear:Number(String(movie.release_date||'').slice(0,4))||null,matchedTitle:candidate.normalizedTitle,programmeRunId:source.programmeRunId||null,...descriptionProvenance(gate)},scoring:{scorerVersion:score.scorerVersion,status:score.status,reason:score.reason,acceptedTmdbId:score.acceptedTmdbId??null},...ownerMarkerCarry(decisions[candidate.key])};
+    decisions[candidate.key]={...fenceCarry(decisions[candidate.key]),status:'verified',filmId:id,tmdbId:String(movie.id),canonicalIdentity:'tmdb:'+movie.id,identitySource:'tmdb_detail',checkedAt:new Date().toISOString(),evidenceKey:candidateEvidence(candidate),anchor:verifiedAnchor(pinned,source,candidate,candidates,observation,movie,decisions,films,now,aliasIndex,namesakes),provenance:{authority:'tmdb_detail',searchHit:searched,priorAlias:false,ownerReviewed:false,movieId:String(movie.id),runtime:movie.runtime??null,releaseYear:Number(String(movie.release_date||'').slice(0,4))||null,matchedTitle:candidate.normalizedTitle,programmeRunId:source.programmeRunId||null,...descriptionProvenance(gate)},scoring:{scorerVersion:score.scorerVersion,status:score.status,reason:score.reason,acceptedTmdbId:score.acceptedTmdbId??null},...ownerMarkerCarry(decisions[candidate.key])};
    }
+   if(held&&decisions[candidate.key]?.status!=='verified')decisions[candidate.key]=descriptionRecheckKept(held);
    // A film is committed before its decision. A crash between writes is repaired by alias reuse.
-   await fence();await saveJSON(env,'epg/discovery-resolution.json',decisions);checked++;
-  }catch(e){if(e?.name==='LeaseLostError')throw e;error=String(e.message).slice(0,120);retryAt=e.retryAt||new Date(Date.now()+60000).toISOString();break;}
+   await persistDecisions();
+  }catch(e){if(e?.name==='LeaseLostError')throw e;if(held&&finalTmdbError(e)){decisions[candidate.key]=descriptionRecheckKept(held);await persistDecisions();continue;}error=String(e.message).slice(0,120);retryAt=e.retryAt||new Date(Date.now()+60000).toISOString();break;}
  }
  // The catalog and its alias index serve only the lookups above. Released here, before the programme, the prediction
  // queue (which reads its own copy of the catalog) and the observation index allocate their own copies.

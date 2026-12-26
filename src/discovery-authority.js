@@ -1211,10 +1211,9 @@ WHERE o.source_key='active' AND o.residence='active'
  AND (
   d.observation_key IS NULL
   OR NOT ${ACTIONABLE_SAME}
-  OR ${DESCRIPTION_RECHECK}
   OR (
    IFNULL(d.status,'')<>'excluded_nonfilm'
-   AND (d.terminal_reason IS NULL OR d.terminal_reason='')
+   AND (d.terminal_reason IS NULL OR d.terminal_reason='' OR ${DESCRIPTION_RECHECK})
    AND (d.retry_at IS NULL OR d.retry_at<=?)
   )
  )`;
@@ -1289,9 +1288,12 @@ export async function selectActionableObservations(env,options={}){
   }
   const shows=await loadPageShows(env,cursor,rows[rows.length-1].observation_key,pageKeySet(rows));
   for(const row of rows){
+   // After the wrap the read has come back to where it started: a key is not selected twice in one chunk.
+   if(wrapped&&startAfter&&row.observation_key>startAfter){complete=true;break;}
    cursor=row.observation_key;
    items.push({candidate:observationFromRow(row,shows.get(row.observation_key)||[]),decision:row.decision_json?decisionFromRow({payload_json:row.decision_json}):null});
   }
+  if(complete)break;
   if(rows.length<take){
    if(wrapped||!startAfter){complete=true;break;}
    cursor='';wrapped=true;

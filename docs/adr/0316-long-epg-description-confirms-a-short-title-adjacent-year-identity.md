@@ -16,13 +16,13 @@ A title of one word, or of at most eight characters, whose TMDB release year is 
 
 1. For this hold only, the machine may confirm the identity when all of the following are true:
    - the observed title equals a title of the TMDB card (no structural form), the EPG year is known and within one, and a broadcast duration is within max(10 minutes, 12%) of the TMDB runtime (the new-Film tolerance of [ADR 0304](0304-search-tmdb-when-no-catalogue-year-is-compatible.md));
-   - the EPG description and the TMDB overview each have at least 150 normalized characters and 25 words, and their word-bigram Dice similarity is at least 0.9. When the stored overview reached its 2000-character cut, the description is cut to the same length;
-   - no other film of the same title is known, in the catalog or among the scored search hits, whatever its year.
+   - the EPG description and the TMDB overview each have at least 150 normalized characters and 25 words, and their word-bigram Dice similarity is at least 0.9. The EPG ingest keeps 700 characters of a description, so a description of that length is compared with the same length of the overview;
+   - no other film of the same title is known, whatever its year: in the catalog, among the scored search hits, and in one TMDB title search without a year, run only when everything else passes. TMDB shows a namesake when its title or original title equals the observed title. A search answer of more than one page proves nothing and the hold stays.
 2. Every other gate rule runs before or beside it unchanged: identity collision, competing version, policy exclusions, the genre and TV-show holds, and the new-Film hold. The description never overrides a contradiction and never raises a score.
 3. A verified decision made this way records `provenance.descriptionMatch` (the similarity).
-4. A hold stored before this rule (no policy reason, accepted score) with a description of at least 150 characters and a year is selected once more despite its backoff or attempt cap. Held decisions carry `gateRevision: 2`, so this happens once.
+4. A terminal hold (attempt cap reached) stored before this rule, with no policy reason, an accepted score, unchanged evidence, a year and a description of at least 150 characters, is looked at once more. A future `retryAt` still holds it. That look can only verify it: any other answer, a refused identity, or a TMDB answer of 400, 404, 410 or 422 keeps the hold as it was (status, attempts, reason) and stamps `gateRevision: 2`. Timeouts, 401, 403, 429, 5xx and storage errors leave it to be looked at again after the usual backoff. A hold that is not terminal is not touched by this step: it is read with the new rule at its ordinary next attempt.
 
-The thresholds are conservative tuning values. A truncated or rewritten provider description stays held.
+The thresholds and the namesake condition are the implementer's conservative choice. A truncated or rewritten provider description stays held.
 
 ## Alternatives considered
 
@@ -33,8 +33,11 @@ The thresholds are conservative tuning values. A truncated or rewritten provider
 
 - Fewer owner confirmations for short titles with a one-year drift.
 - A provider that copies the TMDB overview onto the wrong broadcast of the same length could be believed. The title, year, runtime and single-title conditions bound this.
-- The rule compares only films known to the chunk. When the catalog already answers the title, TMDB is not searched for namesakes.
-- The one-time re-check costs at most one movie-detail request per affected observation in the current window. The selection reads the rows it already joined.
+- A namesake that TMDB lists under this title only as a translation or alternative title is not seen.
+- Affected set of the one-time look: current-window observations with a terminal hold of the shape in decision 4. The shape does not keep the hold reason, so it also includes holds for an incomplete or mismatched detail answer. The number of such records in production is not measured.
+- Cost per affected observation, once: a fence write and a decision write in D1; up to two TMDB title searches when the catalog does not answer the title; one movie-detail request; one more title search when the description matches. A verified one also writes the Film and its slots, as any verification does. Chunk limits on TMDB calls and time apply. The selection adds no rows read: its condition uses the rows it already joins.
+- A non-terminal hold pays the extra title search at its ordinary next attempt when the description matches. Revalidating a drifted duration of a Film verified this way pays it again.
+- A wrapped selection page no longer returns the same observation twice in one chunk.
 
 ## Recovery and migration boundary
 
