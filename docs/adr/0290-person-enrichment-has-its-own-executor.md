@@ -67,7 +67,7 @@ This amendment changes the decision above as follows; the rest stands.
 ## Amendment 2026-12-26: rollback path closed, the executor is the only owner
 
 **Status of this amendment:** Accepted 2026-12-26 (owner: the separate executor is stable; close the rollback path)  
-**Approval source:** APPROVAL_URL
+**Approval source:** https://github.com/vladimino/iptv-watchlist/pull/2365#issuecomment-8097924212
 
 This is the second stage of point 5 of the amendment of 2026-12-24. It replaces points 2, 5, 6 and 8 of that amendment and restores decision 2 above; the rest stands.
 
