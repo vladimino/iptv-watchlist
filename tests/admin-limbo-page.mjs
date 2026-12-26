@@ -68,7 +68,7 @@ assert.match(css, /@media\(max-width:800px\)\{\.limbo-head\{align-items:stretch\
 assert.match(css, /\.limbo-modes button\[aria-pressed=true\]\{[^}]*border-color:var\(--lime\)/);
 assert.match(css, /\.limbo-cause\[aria-pressed=false\]\{[^}]*color:var\(--muted\)/);
 assert.match(css, /\.limbo-queue\{/);
-assert.match(html, /action="\/admin\/limb"/);
+assert.match(html, /action="\/admin\/limb\/all"/);
 assert.doesNotMatch(html, /Лимбо|лимбо/);
 assert.doesNotMatch(html, /fetch\(|\/api\/|programme\.json/);
 assert.doesNotMatch(page, /\bfetch\(/, 'the page reaches the API only through the client');
@@ -191,7 +191,7 @@ const results = nodes.get('#limbo-results'), empty = nodes.get('#limbo-empty'), 
 
 // 1. Deep link with a cause: one GET with the filter, the stalled film with why and since when, the context panel.
 await settle();
-assert.equal(url().pathname, '/admin/limb', 'the old page path is replaced once on boot');
+assert.equal(url().pathname, '/admin/limb/all', 'the old page path is replaced once on boot');
 assert.equal(url().searchParams.get('cause'), 'stalled');
 const canonicalLimb = window.location.href;
 run('limboWrite(limboState(), "replace")');
@@ -493,11 +493,11 @@ assert.doesNotMatch(results.innerHTML, /<article class="admin-hit limbo-item"[^>
 assert.ok(requests.every(request => request.method === 'GET' && request.path.startsWith('/api/admin/limbo')), JSON.stringify(requests));
 window.location.href = 'http://127.0.0.1/admin/limbo?kind=film&subsystem=metadata&cause=backoff&age=3';
 run('limboWrite(limboState(), "replace")');
-assert.equal(url().pathname, '/admin/limb');
+assert.equal(url().pathname, '/admin/limb/all');
 assert.equal(url().search, '?kind=film&subsystem=metadata&cause=backoff&age=3');
 window.location.href = 'http://127.0.0.1/admin/limb?cause=stalled';
 run('limboWrite(limboState(), "replace")');
-assert.equal(url().pathname, '/admin/limb');
+assert.equal(url().pathname, '/admin/limb/all');
 assert.equal(url().searchParams.get('cause'), 'stalled');
 
 // 10. Empty copy follows the observation index. A gap is not an empty limb; a film-only filter can still be an empty filter.

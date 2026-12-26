@@ -30,7 +30,7 @@ const ENTRYPOINTS={
  'admin-identity-group.html':PageTitle.admin('Группа совпадений'),
  'admin-identity-revoke.html':PageTitle.admin('Отзыв коррекции'),
  'admin-letterboxd.html':PageTitle.admin('Архив Letterboxd'),
- 'admin-limbo.html':PageTitle.admin('Лимб'),
+ 'admin-limb.html':PageTitle.admin('Лимб'),'admin-limbo.html':PageTitle.admin('Лимб'),
  'admin-settings.html':PageTitle.admin('Настройки'),
 };
 assert.deepEqual(fs.readdirSync('public').filter(name=>name.endsWith('.html')).sort(),Object.keys(ENTRYPOINTS).sort(),'a new page needs a title here');
