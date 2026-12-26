@@ -88,3 +88,21 @@ This ADR authorizes nothing in production. Under B, applying `0038` is a separat
 - Implementation of the chosen option in PR #976 (B: migration file, inert until applied; writers; drain; Monitor fact; tests), then a separate owner GO to apply `0038` under B.
 - Acceptance of the implementation under B: the asserted insert last in every terminal batch on the real batch order (pass, both complete paths, stops with and without a run row, supersede only from an in-flight state); a proven-absent schema writes nothing and an unreadable or inconsistent one fails closed; the fenced `held` row once per `(P, epoch)`; a fair, bounded drain with no eviction and no duplicate journal item on replay; no delete statement anywhere and a schema trigger that refuses deletion and payload changes; the budget proofs within the ADR 0141 ceilings.
 - Natural-run acceptance of AIR-594 after activation.
+
+## Amendment of 2026-12-26: an outcome is published when it happens
+
+**Status:** Accepted  
+**Decision date:** 2026-12-26  
+**Approval source:** APPROVAL_URL  
+
+**Owner decision:** «A stop must be published at the moment it happens. If recovery is possible, say so. The second message, with the terminal status, comes when it actually happens.»
+
+**Evidence.** The stop `…-e6-stopped` was committed at 18:26:33Z and became an Event at 20:08:58Z, together with the later pass. Delivery belonged only to the hourly reconcile. On the 19:08Z tick the D1 read of the owner's pause for `producer` failed (`background_pause_unreadable`, class `d1_overloaded`), so the reconcile, and with it the drain, was skipped; the next tick was 20:08Z.
+
+1. **Delivery at the transition.** A Workflow instance that ends `stopped` or `complete` publishes the due rows that were never tried, right after the transition, outside the instance meter. A failure leaves the row untouched (no attempt, no backoff) and changes nothing in the Producer. This replaces "Delivery belongs to the hourly reconcile only" of decision 5.
+2. **Retry.** The hourly reconcile still drains. The hourly tick also drains by itself after its other work and asks no pause: publishing a recorded fact is not background processing.
+3. **Time of an Event.** For a live `canonical_producer` Event the read model serves `at` = `occurred_at`, the time of the outcome. `published_at`, the sort key, the cursor and `seq` are unchanged, so no stored row is rewritten, and the client, which orders by `at`, may place a late Event below ones already listed. This qualifies the read presentation of [ADR 0240](0240-events-are-d1-owned-relational-facts.md) for this one type.
+4. **Wording.** The card of an `eligible` stop says that the run may resume by itself and its result will be reported, and that a newer programme ends it without a message.
+5. **The promised result.** The first pass of a programme run after a stop is published even when it changed nothing (qualifies [ADR 0297](0297-an-event-is-news.md)).
+
+**Limits.** A stopped chain superseded by a newer publication still writes no outcome: the table accepts `superseded` only with an in-flight `prior_state`, so reporting it needs a migration and a separate decision.

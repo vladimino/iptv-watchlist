@@ -550,12 +550,26 @@ async function runIdentityRepair(env,{snap,fence,at,P,epoch,chain,noteEnd,stopWi
  return {state:'complete',pass:{state:'complete',repair:true},repair:true};
 }
 
+// ADR 0208, amendment of 2026-12-26: delivery of recorded outcomes. It never throws and never changes what the Producer did. `fresh` publishes at the transition; without it this is the retry drain.
+async function publishOutcomes(env,{nowMs,fresh=false}={}){
+ let drained;
+ try{drained=await drainOutcomes(env,{nowMs,fresh});}catch(error){drained={failed:true,code:String(error?.code||'error').slice(0,60)};}
+ if(drained&&(drained.taken||drained.failed===true))producerEventLog({event:'canonical_producer_outcomes',...(fresh?{at:'transition'}:{}),...drained});
+}
+// The hourly retry that does not depend on the Producer reconcile: it delivers facts already recorded, so no pause (the owner's, or an unreadable one) holds it.
+export async function deliverProducerOutcomes(env,{now=Date.now(),hold=PRODUCER_DELIVERY_HOLD}={}){
+ if(hold!==false)return;
+ let schema;
+ try{schema=await readOutcomeSchema(env);}catch(error){producerEventLog({event:'canonical_producer_outcomes',schema:String(error?.code||'error').slice(0,60)});return;}
+ if(schema==='active')await publishOutcomes(env,{nowMs:now});
+}
+
 // `clock` is the real execution clock: the decision and the CAS of a new-schema recover/takeover read it at that moment (never the time taken before the publication/chain/outcome reads); `now` pins it for a test.
 export async function reconcileProducerChain(env,{now:nowPin,clock=Date.now,hold=PRODUCER_DELIVERY_HOLD,wake=false}={}){
  if(hold!==false)return {ran:false,reason:HELD_BY_DELIVERY};
  const tick=()=>Number.isFinite(nowPin)?nowPin:clock();
  let now=tick();
- let outcomes=null,drained=null;
+ let outcomes=null;
  try{
   if(typeof env?.PRODUCER_WORKFLOW?.create!=='function')return {ran:false,reason:'workflow_unavailable'};
   let marker;
@@ -659,10 +673,8 @@ export async function reconcileProducerChain(env,{now:nowPin,clock=Date.now,hold
   return {ran:false,reason:error?.code||'error'};
  }finally{
   // After every decision of the tick: deliver at most OUTCOME_DRAIN_MAX pending outcome rows to the Events Log. A failure here changes nothing above.
-  if(outcomes==='active'){
-   try{drained=await drainOutcomes(env,{nowMs:now});}catch(error){drained={failed:true,code:String(error?.code||'error').slice(0,60)};}
-   if(drained&&(drained.taken||drained.failed===true))producerEventLog({event:'canonical_producer_outcomes',...drained});
-  }else if(outcomes&&outcomes!=='absent')producerEventLog({event:'canonical_producer_outcomes',schema:String(outcomes).slice(0,60)});
+  if(outcomes==='active')await publishOutcomes(env,{nowMs:now});
+  else if(outcomes&&outcomes!=='absent')producerEventLog({event:'canonical_producer_outcomes',schema:String(outcomes).slice(0,60)});
  }
 }
 
@@ -1395,6 +1407,8 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
  const obs=workObs?{...workObs,end:tele.end??workObs.end??null}:tele;
  leaseSummary(result,obs);
  if(typeof observe==='function')observe('end',null,{calls:instance.calls,statements:instance.statements});
+ // A stop or a completion just committed its outcome row: publish it now. Outside the instance meter; the hourly drains retry.
+ if(fence.outcomes===true&&(result?.state==='stopped'||result?.state==='complete'))await publishOutcomes(env,{nowMs:clock(),fresh:true});
  return result;
 }
 
