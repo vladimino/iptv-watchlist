@@ -155,7 +155,7 @@ assert.match(handler,/SCHEDULED_RECONCILE_HEAD_MS/);
 assert.doesNotMatch(handler,/lease|acquire/i,'no shared lease between the members');
 
 // AIR-1193: the fast cron branch repeats a failed hourly Monitor run; it never calls the run itself.
-assert.match(handler.slice(handler.indexOf('DISCOVERY_FAST_CRON'),handler.indexOf('clearFinishedStartedMarks')),/Monitor\.retry\(env,\{now:at\}\)/);
+assert.match(handler.slice(handler.indexOf('DISCOVERY_FAST_CRON'),handler.indexOf('clearFinishedStartedMarks')),/Monitor\.retry\(env,\{now:at,rereadMs:5000\}\)/);
 
 // 5. Nothing in the source or the scripts assumes the :37 minute.
 for(const dir of ['src','scripts']){

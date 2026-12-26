@@ -97,6 +97,7 @@ These pages describe maintained operational boundaries under [authorization leve
 - [Batch runner v2 dry-run A/B procedure](prediction-batch-v2-dry-run-ab.md) (proposed, owner-gated)
 - [Scheduled Task drift monitor: triage and owner gates](scheduled-task-drift.md)
 - [Taste-profile publication procedure (owner approval required)](taste-profile-publication.md)
+- [Switch the taste profile to its D1 records (owner approval required, AIR-1192)](taste-profile-store-switch.md)
 - [Production R2 snapshot export, read-only (owner approval required)](r2-snapshot-export.md)
 - [Letterboxd claim producer and backfill (retired by ADR 0295; history only)](letterboxd-claim-backfill.md)
 - [Letterboxd baseline import (owner approval required)](letterboxd-baseline-import.md)

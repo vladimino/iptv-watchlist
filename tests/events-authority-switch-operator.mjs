@@ -163,16 +163,16 @@ const qComplete=mock.calls.length;
 const completeStatus=await runEventsAuthoritySwitchProduction({argv:['--status'],env:REST_ENV,fetchImpl:completeDepth.fetch(mock.fetchImpl),bucket:tasteBucket,out:()=>{}});
 assert.equal(completeStatus.owed.complete,true,JSON.stringify(completeStatus.owed.carriers));assert.equal(completeStatus.owed.zero,false);
 assert.equal(completeStatus.owed.carriers.taste_owed.state,'counted');assert.equal(completeStatus.owed.carriers.taste_owed.count,1);
-assert.equal(mock.calls.length-qComplete,23,'a complete --status that reads Taste is 23 D1 REST requests (identity, marker, seq, admission, Started, owed-census D1, prediction profile and the second Events authority read)');
-assert.equal(completeDepth.d1Depth,16,'the Taste Event lookup reads Events authority after the profile, so a complete --status has D1 sequential depth 16');
-assert.equal(completeDepth.depth,20,'combined D1+R2 sequential depth of a complete --status is 20: ledger v2, ledger v3, the taste version body and the taste Event key are R2-only waves');
+assert.equal(mock.calls.length-qComplete,24,'a complete --status that reads Taste is 24 D1 REST requests (identity, marker, seq, admission, Started, owed-census D1, the profile store (AIR-1192), prediction profile and the second Events authority read)');
+assert.equal(completeDepth.d1Depth,17,'the Taste Event lookup reads Events authority after the profile, so a complete --status has D1 sequential depth 17');
+assert.equal(completeDepth.depth,21,'combined D1+R2 sequential depth of a complete --status is 21: ledger v2, ledger v3, the taste version body and the taste Event key are R2-only waves');
 assert.equal(tasteKeys.length,6,'the complete census GETs the three Discovery ledgers, the Poster checkpoint, the taste version body and the taste Event key');
 assert.ok(tasteKeys.includes('events/pub/taste-profile-3.json'),'publicationMode 2 looks up the taste Event at events/pub/taste-profile-<version>.json');
 const h0=mock.calls.length;const holdDepth=combined();
 const held=await runEventsAuthoritySwitchProduction({argv:['--started-hold','--expect-generation','1','--target','iptv','--confirm','started-hold','--operator-sha256',SHA,'--go',GO],env:REST_ENV,fetchImpl:holdDepth.fetch(mock.fetchImpl),bucket:{get:holdDepth.get(tasteGet)},out:()=>{}});
-assert.equal(mock.calls.length-h0,18,'--started-hold that reads Taste is 18 D1 REST requests');
-assert.equal(holdDepth.d1Depth,11,'--started-hold that reads Taste has D1 sequential depth 11');
-assert.equal(holdDepth.depth,15,'--started-hold that reads Taste has combined D1+R2 sequential depth 15');
+assert.equal(mock.calls.length-h0,19,'--started-hold that reads Taste is 19 D1 REST requests');
+assert.equal(holdDepth.d1Depth,12,'--started-hold that reads Taste has D1 sequential depth 12');
+assert.equal(holdDepth.depth,16,'--started-hold that reads Taste has combined D1+R2 sequential depth 16');
 assert.equal(held.owed.carriers.taste_owed.state,'counted');assert.equal(held.owed.carriers.taste_owed.count,1);
 assert.equal(held.applied,true);assert.equal(w.sql('SELECT writes FROM started_authority WHERE id=1')[0].writes,'held');
 const r0=mock.calls.length;
@@ -186,9 +186,9 @@ assert.equal(writeBatchesOf(mock.calls).length-batchesBefore,1,'exactly one writ
 const qAfter=mock.calls.length;tasteKeys.length=0;const afterDepth=combined();
 const afterSwitch=await runEventsAuthoritySwitchProduction({argv:['--status'],env:REST_ENV,fetchImpl:afterDepth.fetch(mock.fetchImpl),bucket:{get:afterDepth.get(tasteGet)},out:()=>{}});
 assert.equal(afterSwitch.route,'d1');assert.equal(afterSwitch.owed.carriers.taste_owed.state,'counted');
-assert.equal(mock.calls.length-qAfter,24,'after the switch the Taste Event lookup is a D1 event_record read, so --status is 24 D1 REST requests');
-assert.equal(afterDepth.d1Depth,17,'after the switch the Taste Event lookup adds one D1 read, so --status has D1 sequential depth 17');
-assert.equal(afterDepth.depth,20,'after the switch combined D1+R2 sequential depth stays 20: the Taste Event wave is D1 instead of R2');
+assert.equal(mock.calls.length-qAfter,25,'after the switch the Taste Event lookup is a D1 event_record read, so --status is 25 D1 REST requests');
+assert.equal(afterDepth.d1Depth,18,'after the switch the Taste Event lookup adds one D1 read, so --status has D1 sequential depth 18');
+assert.equal(afterDepth.depth,21,'after the switch combined D1+R2 sequential depth stays 21: the Taste Event wave is D1 instead of R2');
 assert.equal(tasteKeys.length,5,'after the switch the taste Event is read from D1, so the census GETs five R2 objects');
 {
  const v=world();installCarrier(v.file);
@@ -203,8 +203,8 @@ assert.equal(tasteKeys.length,5,'after the switch the taste Event is read from D
  const pub1Get=async key=>{pub1Keys.push(key);if(key!=='enrichment/profile/versions/3.json')return null;return {etag:'e',json:async()=>structuredClone(pub1),text:async()=>JSON.stringify(pub1)};};
  const pub1Status=await runEventsAuthoritySwitchProduction({argv:['--status'],env:REST_ENV,fetchImpl:pub1Depth.fetch(m.fetchImpl),bucket:{get:pub1Depth.get(pub1Get)},out:()=>{}});
  assert.equal(pub1Status.owed.carriers.taste_owed.state,'counted');
- assert.equal(m.calls.length,23,'publicationMode other than 2 keeps the same 23 D1 REST requests');
- assert.equal(pub1Depth.depth,21,'publicationMode other than 2 adds one sequential Event GET, so combined depth is 21');
+ assert.equal(m.calls.length,24,'publicationMode other than 2 keeps the same 24 D1 REST requests');
+ assert.equal(pub1Depth.depth,22,'publicationMode other than 2 adds one sequential Event GET, so combined depth is 22');
  assert.equal(pub1Keys.length,7,'publicationMode other than 2 GETs both the items key and the pub key');
 }
 await assert.rejects(sw2,error=>error.reason==='event_switch_marker_not_r2','a re-run is refused');

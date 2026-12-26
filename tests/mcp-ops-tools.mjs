@@ -41,6 +41,7 @@ const OPERATORS=[
  ['discovery_workflow_rollover','handleDiscoveryRolloverTool',{mode:'dry_run'},{mode:'apply',confirmGo:true,requestId:'request-1',expectedProgrammeRunId:'run',expectedInstanceId:'discovery_run_0',expectedSeries:0}],
  ['epg_workflow_rollover','handleEpgRolloverTool',{mode:'dry_run'},{mode:'apply',confirmGo:true,requestId:'request-1',expectedRunKey:'2026-11-19',expectedEpoch:1,expectedSeries:2,expectedInstanceId:'epg_20261119_2',expectedRunId:'run',expectedControlRevision:1}],
  ['person_search_index_operator','handlePersonSearchIndexOperatorTool',{mode:'status'},{mode:'apply',confirmGo:true,requestId:'request-1',expectedAuthorityGeneration:1,expectedSchemaVersion:1}],
+ ['taste_profile_store_operator','handleTasteProfileStoreOperatorTool',{mode:'status'},{mode:'apply',confirmGo:true,expectedProfileGeneration:1,expectedVersion:1,expectedProfileHash:'a'.repeat(64)}],
 ];
 const NAMES=[...DIAGNOSTICS,...OPERATORS.map(([name])=>name)];
 

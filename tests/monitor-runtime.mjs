@@ -317,7 +317,7 @@ const posts=calls=>calls.filter(item=>item.method==='POST');
 // 9. Wiring: the cron handler runs the monitor next to the other inert ticks, the routes are read-only or test-only, MONITOR is a registered flag.
 {
  const worker=fs.readFileSync('src/worker.js','utf8');
- assert.match(worker,/typeof Monitor==='undefined'\?Promise\.resolve\(\):Monitor\.run\(env,\{now:controller\.scheduledTime\|\|Date\.now\(\)\}\)/);
+ assert.match(worker,/typeof Monitor==='undefined'\?Promise\.resolve\(\):Monitor\.run\(env,\{now:controller\.scheduledTime\|\|Date\.now\(\),rereadMs:5000\}\)/);
  assert.match(worker,/\/api\/monitor\/status'&&request\.method==='GET'\)return json\(await Monitor\.status\(env\)\)/);
  assert.match(worker,/\/api\/monitor\/test'&&request\.method==='POST'\)return json\(await Monitor\.test\(env\)\)/);
  assert.match(fs.readFileSync('src/feature-flags.js','utf8'),/name:'MONITOR',modes:\['off','on'\],default:'off'/);
