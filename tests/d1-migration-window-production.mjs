@@ -152,7 +152,7 @@ let at47;
   assert.equal((await Op.execute('status',{binding:db,clock:at(MID)})).plan[47].decision,reason);
  }
  {const {file,db}=world(38);const before=master(file);
-  await stop(run(db,params(47,38),{clock:at(T('13:02:00.000'))}),'hourly_tick_window');await stop(run(db,params(47,38),{clock:at(T('13:57:00.000'))}),'hourly_tick_window');
+  await stop(run(db,params(47,38),{clock:at(T('13:06:00.000'))}),'hourly_tick_window');await stop(run(db,params(47,38),{clock:at(T('13:12:00.000'))}),'hourly_tick_window');
   assert.deepEqual(master(file),before);
   // the preflight observation expires: reads that took too long
   let n=0;const slow=()=>MID+(n++>1?Op.PREFLIGHT_MAX_MS+1:0);
