@@ -6,7 +6,8 @@
 **Approval source:** [Product Owner decision of 2026-12-22, recorded by the Controller](https://github.com/vladimino/iptv-watchlist/pull/1925#issuecomment-7965601857) (ADR 0272 accepted, including the footer change of decision 7; design only)  
 **Related work:** [AIR-869](https://trello.com/c/eyYLuDDN); [ADR 0095](0095-cloudflare-native-production-monitor.md); [ADR 0237](0237-d1-native-target-architecture.md); [AIR-951](https://trello.com/c/8afyVxpR) (overlapping Letterboxd monitoring work)  
 **Supersedes:** None yet. It amends the records in [Dispositions](#dispositions); ADR 0095 decision 6 is superseded when the cutover is delivered.  
-**Superseded by:** None
+**Superseded by:** None  
+**Amended by ADR 0310:** [ADR 0310](0310-monitor-repeats-a-failed-hourly-tick-within-the-hour.md) (Accepted 2026-12-26; [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2362#issuecomment-8098597288)): decisions 3 and 4; a tick that did not complete is repeated within the same hour, so the dead-man ping may come from a repeat and one failed tick no longer raises DOWN.
 
 Design only. Nothing here is implemented, applied or activated.
 

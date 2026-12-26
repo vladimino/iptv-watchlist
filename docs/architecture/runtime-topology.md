@@ -9,7 +9,7 @@ flowchart TB
     webAccess["Access: All Workers"]
     mcpAccess["Access: IPTV MCP"]
     cron["Cloudflare cron trigger: 8 * * * *"]
-    fastCron["Cloudflare cron trigger: 1-59/2 * * * * (Discovery only)"]
+    fastCron["Cloudflare cron trigger: 1-59/2 * * * * (recovery paths)"]
     posterCron["Cloudflare cron trigger: 24 3 * * * (poster retry only)"]
     subgraph worker["Single Worker: iptv"]
         route["src/worker.js HTTP router"]
@@ -19,6 +19,7 @@ flowchart TB
         discovery["Discovery chunk engine, called only by the Workflow"]
         catalogD1["src/catalog-d1.js: read-only relational views"]
         persons["Person Enrichment Workflow, EU, one paced instance, sole owner of Person work (ADR 0290)"]
+        monitor["Monitor tick (src/monitor.js)"]
         route --> sync
         route -->|GET /api/d1/*| catalogD1
         route --> prediction
@@ -43,6 +44,9 @@ flowchart TB
     persons -->|"guarded Person writes, own lease"| d1
     cron -.->|reconcileDiscoveryWorkflow when admission passes| workflow
     fastCron -.->|reconcileDiscoveryRecovery: recover a stopped or dead Workflow, or a missed EPG handoff| workflow
+    cron -.->|hourly tick| monitor
+    fastCron -.->|"minutes 11, 23, 35: repeat a failed hourly run"| monitor
+    monitor <-->|control state| d1
     posterCron -.->|"CatalogPosterWeekly.run: guarded poster updates"| d1
     sync -.->|"D1 metadata cache (v6+) and published EPG/watchlist (v8), both d1"| d1
     sync -.->|canonical Film/Person at open: fenced adapters| d1
@@ -56,7 +60,7 @@ The **one-chunk continuation** is executed only by the Cloudflare Discovery Work
 
 `wrangler.jsonc` binds `BUCKET` to R2 `iptv` and `DB` to the D1 database `iptv`. Canonical Film/Person is D1-authoritative (`film_person_authority` `d1`/`open`, generation 2, 16 Nov 2026 UTC). Migration `0011` is applied. The ratings marker is `d1` / `open` at generation 12 ([manual run](../evidence/d1-migration/air-318-ratings-manual-run-2026-11-04.md)). The discovery marker is `d1` / `open` at generation 1 ([activation record](../evidence/d1-migration/air-320-discovery-activate-2026-11-04.md), [ADR 0085](../adr/0085-d1-authoritative-discovery.md), Accepted). D1 now owns the metadata cache, mutable predictions, published EPG/watchlist generation, owner reviews (`owner_review_authority.mode=d1`, generation 1, [activation record](../evidence/d1-migration/air-314-owner-review-activate-2026-11-03.md)), the mutable ratings documents, and the discovery ledger. The first successful post-cutover EPG commit was recorded on 3 November from a daily-task-created run completed by one owner-authorized manual step (`00ff34fa…`); the fenced generation-2 D1 member/show and R2 mirror comparison passed ([AIR-319 evidence](../evidence/d1-migration/air-319-production-cutover-2026-11-03.md)). Pages read D1 through the published programme/watchlist routes and [D1 catalog views](../reference/api/d1-catalog.md) under `/api/d1/`, behind the same Access policy as the rest of `/api/`. At Film/Person `open`, catalog freeze readers use bounded D1; canonical `titles.json` / `people.json` are frozen and are not a fallback. Metadata cache, mutable predictions, published EPG, owner reviews, ratings and discovery remain separately activated D1 domains ([D1 backfill runbook](../runbooks/d1-backfill.md)).
 
-The hourly Worker cron trigger runs the EPG `ensure`, `reconcileDiscoveryWorkflow` ([ADR 0093](../adr/0093-discovery-workflow-cron-reconcile.md)) and the monitor. A second cron trigger ([ADR 0174](../adr/0174-discovery-only-fast-recovery-cron.md), AIR-534) every two minutes calls only the Discovery recovery reconcile and runs none of those. The hourly trigger does not call the enrichment projector ([ADR 0155](../adr/0155-retire-enrichment-projector-cron.md)), which no longer exists in the repository (its runner and write arms were removed in AIR-537 slice 3 and its last read-only status function, which no route called since AIR-690, in AIR-1063; `/api/d1/status` reports the Film/Person status only); `D1_ENRICHMENT_WRITE` is ignored. It never runs a sync, EPG download, discovery chunk or prediction step. Without the Workflow binding or D1 admission the Discovery reconcile returns without `create()`; the retired `DISCOVERY_EXECUTOR` variable is ignored.
+The hourly Worker cron trigger runs the EPG `ensure`, `reconcileDiscoveryWorkflow` ([ADR 0093](../adr/0093-discovery-workflow-cron-reconcile.md)) and the monitor. A second cron trigger ([ADR 0174](../adr/0174-discovery-only-fast-recovery-cron.md)) fires every two minutes for recovery paths: the Discovery recovery reconcile and the other domains that ride it (see [scheduling](scheduling-and-orchestration.md)). It runs no EPG `ensure` and no hourly report. At minutes 11, 23 and 35 it also repeats an hourly Monitor tick that did not complete ([ADR 0310](../adr/0310-monitor-repeats-a-failed-hourly-tick-within-the-hour.md), Accepted). The hourly trigger does not call the enrichment projector ([ADR 0155](../adr/0155-retire-enrichment-projector-cron.md)), which no longer exists in the repository (its runner and write arms were removed in AIR-537 slice 3 and its last read-only status function, which no route called since AIR-690, in AIR-1063; `/api/d1/status` reports the Film/Person status only); `D1_ENRICHMENT_WRITE` is ignored. It never runs a sync, EPG download, discovery chunk or prediction step. Without the Workflow binding or D1 admission the Discovery reconcile returns without `create()`; the retired `DISCOVERY_EXECUTOR` variable is ignored.
 
 Canonical Film/Person writes are the fenced adapters. Sync clocks from schema version 5 onward ([ADR 0070](../adr/0070-metadatasync-freshness-clocks.md)) are written by those adapters at `open`. The 30 November 2026 readback is schema **56** ([re-audit](../evidence/d1-migration/air-546-mutable-r2-reaudit-2026-11-30.md)); schema 23 is the 16 November flip, not the current contract. The metadata-cache marker read `d1` that day, so the sync arrow writes the cache ([ADR 0073](../adr/0073-metadata-cache-d1-authority.md)). A deploy does not apply any database migration or switch authority markers. Migration `0007` is applied and `prediction_domain_authority.mode=d1` was activated on 3 November 2026. On 30 November 2026 that marker was still `d1` with writes `held`. Prediction handlers write mutable rows to D1 and keep immutable bodies in R2. With `PREDICTION_DB_REQUIRED=on`, a missing binding, a missing schema, missing tables or marker `r2` throws `prediction_domain_unavailable`. A recognized mutable key has no production R2 fallback ([ADR 0078](../adr/0078-d1-authoritative-prediction-domain.md)). Natural EPG runs after Film/Person `open` are in the [AIR-551 H5](../evidence/d1-migration/air-551-h5-natural-run-2026-11-22.md) and [AIR-579](../evidence/d1-migration/air-579-post-0036-natural-run-2026-11-24.md) records. The 16 November flip evidence did not observe one.
 
