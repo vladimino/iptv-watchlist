@@ -977,6 +977,10 @@ export const FILES={
    "suite": "core",
    "note": "AIR-1115. Numbered 0108 Person name check storage (ADR 0296): refusals (version 106, missing contract, trigger or predecessor, taken names, repeat), two empty STRICT tables and their constraints, no downgrade. Assignment is not an apply GO."
   },
+  "migration-0111-catalog-enrichment-attention-index.mjs": {
+   "suite": "core",
+   "note": "AIR-1181. Numbered 0111 attention index: refusals (version 109, missing contract, trigger or predecessor, taken name, repeat), one partial index, no downgrade."
+  },
   "migration-0107-enrichment-signal-pending.mjs": {
    "suite": "core",
    "note": "AIR-946. Numbered 0107 enrichment_signal_pending: refusals (version 105, missing contract, trigger or predecessor, taken name, repeat), one partial index and its plan, no downgrade. Assignment is not an apply GO."

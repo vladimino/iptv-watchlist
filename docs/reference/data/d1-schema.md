@@ -1272,6 +1272,10 @@ A row means "a run published at or after the start time still listed this Film i
 
 `person_duplicate_dismissal` holds one row per pair the owner declared different: `person_low`, `person_high` (ordered, `person_low < person_high`, together the key) and `dismissed_at`. It is a queue preference, not identity evidence.
 
+## Attention index (migration 0111, not applied)
+
+[`migrations/0111_catalog_enrichment_attention_index.sql`](../../../migrations/0111_catalog_enrichment_attention_index.sql) (AIR-1181) adds the partial index `catalog_enrichment_state_attention` on `catalog_enrichment_state (updated_at DESC, film_id)` for the statuses `identity_disagreement`, `needs_attention` and `deferred_repair`. No table or row changes. The status list is the query's list in `src/admin/settings.js`: change both together. Schema version 111; [apply runbook](../../runbooks/catalog-enrichment-attention-index-apply.md).
+
 ## Background pause (migration 0110, applied 25 Dec 2026)
 
 [`migrations/0110_background_pause.sql`](../../../migrations/0110_background_pause.sql) ([ADR 0303](../../adr/0303-owner-pause-of-background-work.md)) adds the STRICT table `background_pause`: `process` (primary key: `all`, `epg`, `discovery`, `letterboxd`, `people`, `producer`, `posters`, `predictions`, `notifications`), `paused` (0/1), `revision`, `changed_at`, `changed_by`. No row means not paused. The only writer is `POST /api/admin/background` (`src/background-pause.js`); every background start reads at most two rows. An absent table holds nothing; a failed read holds the process. Schema version 110; [apply runbook](../../runbooks/background-pause-0110-apply.md).

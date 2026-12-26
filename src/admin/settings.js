@@ -14,7 +14,7 @@ const CATALOG_ENRICHMENT_ATTENTION_LIMIT=50;
 const CATALOG_ENRICHMENT_REQUEST_ID=/^[A-Za-z0-9:._-]{8,100}$/;
 const CATALOG_ENRICHMENT_PARTS=['core','credits','localization'];
 const CATALOG_ENRICHMENT_SOURCES=['letterboxd','tmdb','wikidata'];
-// The attention rows (AIR-1178). The bounded form names the partial index of migrations/staged/catalog-enrichment-attention-index.sql; until that index is applied SQLite refuses the statement ("no such index") and nothing is read.
+// The attention rows (AIR-1178). The bounded form names the partial index of migrations/0111_catalog_enrichment_attention_index.sql; until that index is applied SQLite refuses the statement ("no such index") and nothing is read.
 const CATALOG_ENRICHMENT_ATTENTION_INDEX='catalog_enrichment_state_attention';
 // The status list is the index predicate: change both together, or the planner cannot use the index.
 const catalogAttentionSql=hint=>`SELECT film_id,part,source,slot,status,reason,failure_class,failure_signature,failures,transport_streak,pending_since,retry_at,updated_at,film_json FROM catalog_enrichment_state ${hint}WHERE status IN ('identity_disagreement','needs_attention','deferred_repair') ORDER BY updated_at DESC,film_id LIMIT ?`;
