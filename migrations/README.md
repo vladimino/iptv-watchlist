@@ -1,5 +1,7 @@
 # D1 migrations
 
+**Staged, not numbered, not applied (AIR-1184):** [`staged/person-footer-counts.sql`](staged/person-footer-counts.sql), the trigger-maintained Person counts of the footer ([ADR 0309](../docs/adr/0309-footer-person-counts-are-trigger-maintained.md), Proposed). A number and an apply GO need the owner ([runbook](../docs/runbooks/person-footer-counts-apply.md)).
+
 **Numbered, not applied (schema v111; AIR-1181):** the owner assigned number 0111 and gave the apply GO on 26 Dec 2026. [`0111_catalog_enrichment_attention_index.sql`](0111_catalog_enrichment_attention_index.sql) adds the partial index `catalog_enrichment_state_attention`. After the apply the Settings `due` count no longer includes held rows. Procedure: [apply runbook](../docs/runbooks/catalog-enrichment-attention-index-apply.md).
 
 **Applied 25 Dec 2026, schema v110 ([ADR 0303](../docs/adr/0303-owner-pause-of-background-work.md), AIR-1157); schema accepted 26 Dec 2026 ([evidence](../docs/evidence/d1-migration/schema-0108-0110-acceptance-2026-12-26.md)); do not re-apply:** the owner assigned number 0110 on 25 Dec 2026. [`0110_background_pause.sql`](0110_background_pause.sql) adds the table `background_pause`. It was applied under its own owner GO ([runbook](../docs/runbooks/background-pause-0110-apply.md)).

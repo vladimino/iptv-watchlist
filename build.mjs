@@ -132,6 +132,8 @@ writeAtomic('dist/server/index.js',[
 // AIR-1157 (ADR 0303): the owner's pause of background work, one two-row read before any background start.
  scoped('src/background-pause.js','BackgroundPause'),
  scoped('src/background-run.js','BackgroundRun'),
+ // AIR-1184 (ADR 0309): the trigger-maintained Person counts of the footer.
+ scopedImports('src/person-footer-counts.js','PersonFooterCounts','const {database}=FilmPersonAuthority;'),
  // AIR-1035: film.personal_updated_at; the writers below use it.
  scopedImports('src/personal-updated.js','PersonalUpdated','const {database}=FilmPersonAuthority;'),
  // ADR 0285: the «Особо жду» preference; canonical-mutations (merge) and letterboxd-facts (manual mark) below use it.
