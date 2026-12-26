@@ -995,8 +995,9 @@ export async function searchFilms(env,input,deps={}){
  }
  ctx.excluded=new Set(cursor?cursor.x?[cursor.x]:[]:[]);
  // ADR 0311: a removed Film is left out of every plan (each honours `excluded`) and of the identity answers.
- try{ctx.removed=await removedFilmIds(env);}catch{throw unavailable('film_search_removal_unavailable');}
- ctx.stats.roundTrips+=1;ctx.stats.statements+=1;ctx.stats.probeStatements+=1;
+ // `deps.removed` is the injected read of a measurement harness whose database holds only the search tables.
+ try{ctx.removed=await (ctx.deps.removed?ctx.deps.removed():removedFilmIds(env));}catch{throw unavailable('film_search_removal_unavailable');}
+ if(!ctx.deps.removed){ctx.stats.roundTrips+=1;ctx.stats.statements+=1;ctx.stats.probeStatements+=1;ctx.stats.rowsRead+=ctx.removed.size;}
  for(const id of ctx.removed)ctx.excluded.add(id);
  let identity={items:[],hits:new Set()};
  if((!cursor||request.mode==='identity')&&request.mode!=='browse'&&(request.translation.ids.length||request.translation.slug!==null)){

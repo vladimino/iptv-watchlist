@@ -2107,6 +2107,7 @@ async function runShadowLifecycleBody({
  const traversalDb=traversalDbFromW2Adapter(session.adapter,runBudget);
  const traversalEnv={...env,DB:traversalDb};
  const deps={
+  removed:async()=>new Set(), // ADR 0311: this database holds only the search tables
   authority:async()=>(await import('../src/film-person-authority.js')).readAuthority(traversalEnv),
   identity:async()=>({verdict:'absent',reason:'no_such_id',http:404}),
   displayTitles:(ids)=>model.displayTitles(traversalEnv,ids),

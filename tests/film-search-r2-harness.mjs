@@ -229,6 +229,7 @@ await assert.rejects(()=>db.prepare('SELECT 1').bind().run(),e=>e.code==='read_o
 const env={DB:db};
 const titleMap=new Map([...films].map(([id,film])=>[id,{value:film.displayTitle,tier:'automatic',source:null,held:[],rejected:[]}]));
 const deps={
+ removed:async()=>new Set(), // ADR 0311: this database holds only the search tables
  authority:async()=>({state:'open',generation:1}),
  identity:async()=>({verdict:'absent',reason:'no_such_id',http:404}),
  displayTitles:async ids=>({titles:new Map(ids.map(id=>[id,titleMap.get(id)||{value:null,tier:'none',source:null,held:[],rejected:[]}])),resolverVersion:'r2-harness-fixture'}),
