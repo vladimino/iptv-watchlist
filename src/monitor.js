@@ -8,6 +8,8 @@
 const Monitor=(()=>{
  const CONTRACT_VERSION=1,SEND_TIMEOUT_MS=10000,TEST_COOLDOWN_MS=10*60000,SEND_BUDGET=5,SEND_FAIL_STOP=2;
  const LEASE_MS=10*60000,TEXT_MAX=2000;
+ // AIR-1193: the minutes of the hour at which the 2-minute cron may repeat a failed hourly run: all inside the dead-man grace, the later ones past the lease of the failed run.
+ const RETRY_MINUTES=[5,13,21];
  const policy=()=>MonitorPolicy;
  const iso=ms=>new Date(ms).toISOString();
  const mode=env=>env?.MONITOR==='on'?'on':'off';
@@ -270,7 +272,8 @@ const personEnrichmentFacts=(env,now,catalogEnrichment)=>guarded(async()=>{
  // ADR 0290: a selected Person executor has its own lane; the progress clocks still come from the catalog read
  const own=catalog?.configured&&typeof CatalogEnrichmentStore?.readPersonLane==='function'?await CatalogEnrichmentStore.readPersonLane(env,catalog.control?.state):null;
  const lane=own??catalog;
- return PersonEnrichmentStatus.readPersonEnrichmentStatus(env,{now,sharedLane:lane,tickProgressAt:typeof catalog?.personProgressAt==='string'?catalog.personProgressAt:null,tickClosedAt:catalog?.personClosedAt??null});
+ // AIR-1193: `now` is the tick's nominal time; the drain may record progress after it. The future check uses the real clock read after the progress was read.
+ return PersonEnrichmentStatus.readPersonEnrichmentStatus(env,{now,readAt:Date.now(),sharedLane:lane,tickProgressAt:typeof catalog?.personProgressAt==='string'?catalog.personProgressAt:null,tickClosedAt:catalog?.personClosedAt??null});
 });
  async function collect(env,now,state){
   const epg=await epgFacts(env);
@@ -336,7 +339,8 @@ const personEnrichmentFacts=(env,now,catalogEnrichment)=>guarded(async()=>{
  async function run(env,{now=Date.now()}={}){
   const current=mode(env);
   if(current==='off')return {ran:false,reason:'off'};
-  let lease=null;
+  // AIR-1193: once the commit is attempted a failed run keeps its lease until it expires, so "committed and released" means the run completed (see `retry`).
+  let lease=null,keepLease=false;
   try{
    // Validated before the first write: an invalid state is left exactly as it is. A row without `imported_at` fails closed too: the one-time import is gone
    // (ADR 0272 node N5), so such a row is a re-seeded or damaged one and its empty state must not be taken for the stored one.
@@ -397,6 +401,7 @@ const personEnrichmentFacts=(env,now,catalogEnrichment)=>guarded(async()=>{
    const producerClock=facts.canonicalProducer&&!facts.canonicalProducer.error?(facts.canonicalProducer.clock||null):doc.canonicalProducer;
    const streams=evaluation.streams.map(stream=>({stream:stream.stream,state:stream.state,issues:stream.issues.map(item=>({key:item.key,severity:item.severity,critical:item.critical===true}))}));
    const progress=stamp(predictions?.progressAt);
+   keepLease=true;
    const committed=await commit(env,lease,[
     ...[...before.keys()].filter(key=>!rows.has(key)).map(key=>bind(env,'DELETE FROM monitor_incident WHERE issue_key=? AND '+FENCE,key,...fence(lease))),
     ...[...rows.values()].filter(row=>before.get(row.issue_key)!==JSON.stringify(COLUMNS.map(column=>row[column]??null))).map(row=>upsert(env,lease,row)),
@@ -436,16 +441,40 @@ const personEnrichmentFacts=(env,now,catalogEnrichment)=>guarded(async()=>{
      saved=settled.held;
     }catch{saved=false;}
    }
-   const released=await releaseLease(env,lease);lease=null;
+   const released=saved&&await releaseLease(env,lease);lease=null;
    // The ping only when every state read and write succeeded (ADR 0272 decisions 3 and 4).
-   if(saved&&released)await heartbeat(env);
+   if(released)await heartbeat(env);
    log({mode:'on',overall:evaluation.overall,issues:evaluation.issues.map(item=>item.key),sent:delivered.size,failed:failedIds.size,pending:queued.length-delivered.size,attempts,saved});
    return {ran:true,mode:'on',overall:evaluation.overall,sent:delivered.size,failed:failedIds.size,pending:queued.length-delivered.size,saved};
   }catch(error){
    const reason={[UNAVAILABLE]:'unavailable',[INVALID]:'invalid_state',[NOT_IMPORTED]:'not_imported'}[error?.monitorCode]||'error';
    log({mode:current,error:error?.monitorCode||String(error?.message||'error').slice(0,120)});return {ran:false,reason};
   }finally{
-   if(lease)await releaseLease(env,lease).catch(()=>null);
+   if(lease&&!keepLease)await releaseLease(env,lease).catch(()=>null);
+  }
+ }
+
+ // AIR-1193. The hourly run that failed on its state is repeated within the same hour, on the existing 2-minute cron. Outside the retry minutes nothing is read;
+ // at them one control row by primary key says whether this hour's run completed (committed, and its lease released). Not committed: nothing of this hour was
+ // sent, so the whole run is repeated. Committed but not completed (settlement or release failed): messages may already have been delivered, so nothing is
+ // evaluated or sent; the state is only proven readable and writable again before the ping. Never throws.
+ async function retry(env,{now=Date.now()}={}){
+  if(mode(env)!=='on'||!RETRY_MINUTES.includes(new Date(now).getUTCMinutes()))return {ran:false,reason:'not_due'};
+  let lease=null;
+  try{
+   const control=await readControl(env);
+   if(!(Date.parse(control.heartbeat_at||'')>=now-now%3600000)){log({mode:'on',retry:'run'});return await run(env,{now});}
+   if(!control.lease_token)return {ran:false,reason:'done'};
+   await readState(env);
+   lease=await takeLease(env);
+   if(!lease){log({mode:'on',retry:'confirm',error:'monitor_lease_held'});return {ran:false,reason:'lease_held'};}
+   const committed=await commit(env,lease,[setControl(env,lease,'heartbeat_at=?',[iso(now)])]);
+   const released=committed.held&&await releaseLease(env,lease);
+   if(released)await heartbeat(env);
+   log({mode:'on',retry:'confirm',saved:released});
+   return {ran:false,reason:'confirmed',saved:released};
+  }catch(error){
+   log({mode:'on',retry:'failed',error:error?.monitorCode||'error'});return {ran:false,reason:'unavailable'};
   }
  }
 
@@ -490,5 +519,5 @@ const personEnrichmentFacts=(env,now,catalogEnrichment)=>guarded(async()=>{
   }
   return {sent:true,at:iso(now)};
  }
- return {mode,run,status,test,collect,footerClocks,canonicalProducerFacts,internals:{telegramText}};
+ return {mode,run,retry,status,test,collect,footerClocks,canonicalProducerFacts,internals:{telegramText}};
 })();

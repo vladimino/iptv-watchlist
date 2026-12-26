@@ -639,7 +639,10 @@ flowchart LR
     tick -->|"after a committed claim"| channel["Alert transport"]
     tick -->|"ping only when all state reads and writes succeeded"| deadman["External dead-man service"]
     state -->|"read only"| readers["Status route and footer"]
+    fast["2-minute cron, minutes 5, 13, 21"] -->|"repeat a run that did not complete"| tick
 ```
+
+**Repeat of a failed run (AIR-1193).** The `1-59/2` cron calls `Monitor.retry`, which reads nothing except at minutes 5, 13 and 21 of the hour. There it reads the control row by primary key: a `heartbeat_at` in this hour with no lease means the run completed. No commit in this hour: the whole run is repeated (nothing of this hour was sent). Committed but settlement or release failed: nothing is evaluated or sent; the run takes the lease, writes `heartbeat_at`, releases and pings. A run that fails after it attempted its commit keeps its lease until it expires (10 minutes).
 
 ## Owner pause of background work ([ADR 0303](../adr/0303-owner-pause-of-background-work.md), Accepted; code; migration 0110 applied 25 Dec 2026)
 

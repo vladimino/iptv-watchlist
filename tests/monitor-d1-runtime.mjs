@@ -133,6 +133,42 @@ for(const limited of [false,true]){
  assert.deepEqual(w.store.incidents().map(row=>[row.send_count,row.sends_today,row.msg_id]),[[1,1,null]]);
 }
 
+// ---- AIR-1193: a run that failed on its state is repeated at minutes 5, 13 and 21 of the same hour; nothing is repeated or sent twice, and a broken state never pings.
+const retry=async(w,ms)=>{w.clock.now=ms;return plain(await w.M.retry(w.env,{now:ms}));};
+const statements=w=>{const seen=[];w.fail=sql=>{seen.push(sql);return false;};return seen;};
+for(const [name,match,sends,again] of [
+ ['lease',/SET lease_token=[?']/,0,1],['read',/^SELECT \* FROM monitor_control/,0,1],['incident read',/^SELECT \* FROM monitor_incident/,0,1],
+ ['commit',/SET status_overall=/,0,1],['settle',/delivery_failure_at=/,1,0],['release',/SET lease_token=NULL/,1,0],
+]){
+ const w=await withPending();const pings=w.pings;
+ w.fail=sql=>match.test(sql);await w.tick(T0+H);
+ await retry(w,T0+H+5*MIN);assert.equal(w.pings,pings,name+': no ping while the state is still failing');
+ w.fail=null;const before=w.sent.length;
+ await retry(w,T0+H+13*MIN);
+ assert.equal(w.pings,pings+1,name+': the retry pings');assert.equal(w.sent.length-before,again,name+': only a message never sent is sent');assert.equal(w.sent.length,sends+again,name);
+ assert.equal(w.store.control().lease_token,null,name);
+ const seen=statements(w);assert.equal((await retry(w,T0+H+21*MIN)).reason,'done',name);assert.equal(seen.length,1,name+': one read after success');assert.equal(w.pings,pings+1,name);
+}
+{
+ // The failed run keeps its lease: an early retry waits for it (the production case: D1 refused the commit and the release).
+ const w=await withPending();const pings=w.pings;w.fail=sql=>/SET status_overall=|SET lease_token=NULL/.test(sql);await w.tick(T0+H);w.fail=null;
+ assert.equal((await retry(w,T0+H+5*MIN)).reason,'lease_held');assert.deepEqual([w.pings,w.sent.length],[pings,0]);
+ await retry(w,T0+H+13*MIN);assert.deepEqual([w.pings,w.sent.length],[pings+1,1]);
+}
+{
+ // A healthy hour: nothing is read outside the three minutes, one row at each of them; MONITOR off reads nothing.
+ const w=world();healthy(w.bucket);await w.tick(T0);const seen=statements(w);
+ for(let minute=1;minute<60;minute+=2)await retry(w,T0+minute*MIN);
+ assert.equal(seen.length,3);assert.ok(seen.every(sql=>sql==='SELECT * FROM monitor_control WHERE id=1'));assert.equal(w.pings,1);
+ w.env.MONITOR='off';await retry(w,T0+H+5*MIN);assert.equal(seen.length,3);
+}
+{
+ // A state that stays unavailable for the whole hour never pings.
+ const w=await withPending();const pings=w.pings;w.fail=()=>true;await w.tick(T0+H);
+ for(const minute of [5,13,21])await retry(w,T0+H+minute*MIN);
+ assert.deepEqual([w.pings,w.sent.length],[pings,0]);
+}
+
 // ---- A7: the same facts and clock on the old and the new runtime: the same messages, ids, times, cooldowns and caps.
 {
  const old=world({runtime:OLD,telegram:true}),next=world({telegram:true});

@@ -141,6 +141,11 @@ assert.equal(Status.classify({...base(),shared:null}).reasonCode,'shared_lane_un
 assert.deepEqual(Status.classify({...base(),lastProgressAt:T(5*MIN),progress:{read:'ok',at:T(5*MIN)}}),{state:'unknown',reasonCode:'progress_future'});
 assert.equal(Status.classify({...base(),progress:{read:'failed',at:null},lastProgressAt:null}).reasonCode,'progress_unread');
 assert.equal(Status.classify({...base(),progress:{read:'ok',at:null},lastProgressAt:null}).reasonCode,'work_pending');
+// AIR-1193: a caller whose `now` precedes its reads gives the real read time: progress written in between is not in the future, progress past the read time still is
+{const read=at=>({...base(),readAt:Date.parse(T(MIN)),lastProgressAt:at,progress:{read:'ok',at}});
+ assert.equal(Status.classify(read(T(30000))).state,'active');assert.equal(Status.classify(read(T(2*MIN))).reasonCode,'progress_future');
+ assert.equal(Status.classify({...base(),readAt:Date.parse(T(MIN)),tickProgressAt:T(30000)}).state,'active');
+ assert.equal(Status.classify({...base(),readAt:Date.parse(T(MIN)),tickProgressAt:T(2*MIN)}).reasonCode,'progress_future');}
 // states decided from Person facts alone bypass a bad lane or progress
 {const f=base();f.head.dueNow=false;f.head.nextRetryAt=T(10*MIN);f.backlog.name.failing=1;f.shared=null;f.progress={read:'failed'};assert.deepEqual(Status.classify(f),{state:'failing',reasonCode:'retry_backoff'});}
 {const f=base();f.shared=null;f.scope.enabled=0;assert.equal(Status.classify(f).state,'disabled');f.scope.activated=0;assert.equal(Status.classify(f).state,'not_activated');}
