@@ -6,7 +6,8 @@
 **Approval source:** [owner decision, recorded on the PR](https://github.com/vladimino/iptv-watchlist/pull/2291#issuecomment-8076236641)
 **Related work:** AIR-1152, [PR 2291](https://github.com/vladimino/iptv-watchlist/pull/2291)
 **Supersedes:** None
-**Superseded by:** None
+**Superseded by:** None  
+**Amended by:** [ADR 0315](0315-display-counts-come-from-one-stored-summary.md) (2026-12-26): the footer reads stored counts
 
 ## Context
 
