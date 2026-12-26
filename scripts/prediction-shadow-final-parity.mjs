@@ -13,7 +13,7 @@ import {createHttpD1Env} from './events-d1-http-env.mjs';
 import {readTarget} from './d1-adapter.mjs';
 
 // The unpaged reads of the P9 snapshot carry a LIMIT; a full one may be cut short and must not certify anything.
-export const SNAPSHOT_CAPS = Object.freeze({queueChunks: 1000, redirects: 5000, shadowLineage: 5000});
+export const SNAPSHOT_CAPS = Object.freeze({queueChunks: 1000, redirects: 5000, shadowLineage: 5000, shadowDecisions: 5000});
 
 export function readOnlyDb(db) {
   return {prepare: sql => db.prepare(assertSelectOnly(sql)), batch: statements => db.batch(statements)};
@@ -27,8 +27,9 @@ export function judge(data) {
   const base = compareParity(data);
   const found = new Map();
   const note = (name, item) => found.set(name, [...(found.get(name) || []), item]);
-  // multi_key_film is information; a conflict pointer is an accepted outcome (ADR 0245 decision 9) and is checked below.
-  for (const [name, value] of Object.entries(base.differences)) if (name !== 'multi_key_film' && name !== 'conflict_pointer') found.set(name, {count: value.count, digest: value.digest, sample: value.sample});
+  // multi_key_film is information; a conflict pointer is an accepted outcome (ADR 0245 decision 9) and is checked below. The comparator's missing_version does not know
+  // the accepted `unproven` outcome, so the gate judges that class itself below.
+  for (const [name, value] of Object.entries(base.differences)) if (!['multi_key_film', 'conflict_pointer', 'missing_version'].includes(name)) found.set(name, {count: value.count, digest: value.digest, sample: value.sample});
 
   const map = identityMapper(data);
   const versions = new Set(data.shadowVersions.map(r => r.film_id + '|' + r.version_id));
@@ -39,11 +40,16 @@ export function judge(data) {
   const occurrence = (filmId, r) => canonicalJson([filmId, r.fingerprint_hash, r.generated_at ?? null, r.schema_version ?? null, r.prompt_version ?? null, r.invalidated_at ?? null]);
   const occurrences = new Set(data.shadowGenerations.map(r => occurrence(r.film_id, r)));
   // Only an `unproven` row accounts for something that was not imported: a `chosen_current` or `lineage` claim without its relational row is a loss.
-  const excluded = data.reconciliation.filter(r => r.classification === 'unproven');
-  const records = new Set(excluded.map(r => r.film_id + '|' + r.historical_key + '|' + r.kind + '|' + r.content_hash));
+  // The effective classification of a source is its latest appended decision, else its first observation (0085); a non-unproven first observation stays a claim.
+  const sourceOf = r => canonicalJson([r.film_id, r.historical_key, r.version_ref]);
+  const decided = new Map(data.shadowDecisions.map(r => [sourceOf(r), r.classification]));
+  const effective = r => decided.get(sourceOf(r)) ?? r.classification;
+  const evidenceOf = r => r.film_id + '|' + r.historical_key + '|' + r.kind + '|' + r.content_hash;
+  const records = new Set(data.reconciliation.filter(r => effective(r) === 'unproven').map(evidenceOf));
+  const claimed = new Set(data.reconciliation.filter(r => r.classification !== 'unproven' || effective(r) !== 'unproven').map(evidenceOf));
 
   const films = new Set(data.shadowPointers.map(r => r.film_id));
-  const unprovenVersions = [], notCarried = new Set();
+  const unprovenVersions = [], notCarried = new Set(), missing = new Set();
   for (const [current, row] of [...data.pointers.map(r => [true, r]), ...data.lineage.map(r => [false, r])]) {
     const {filmId} = map(row.film_id);
     if (!filmId) continue; // reported by the comparator as identity_*
@@ -51,10 +57,14 @@ export function judge(data) {
     const id = filmId + '|' + row.content_sha256;
     if (versions.has(id)) continue;
     // excluded from the relational store only with its own evidence row (ADR 0245: chosen + lineage + unproven, zero unaccounted)
-    if (!records.has(filmId + '|' + row.film_id + '|prediction|' + row.content_sha256)) note('unaccounted_version', id);
+    const record = filmId + '|' + row.film_id + '|prediction|' + row.content_sha256;
+    if (!records.has(record)) note('unaccounted_version', id);
     else unprovenVersions.push(id);
+    // In a Film with a shadow pointer an absent version is excused only when every holder of it says `unproven` and none claims it was carried.
+    if (pointers.has(filmId) && (!records.has(record) || claimed.has(record))) missing.add(id);
     if (current && !pointers.has(filmId)) notCarried.add(filmId);
   }
+  for (const id of missing) note('missing_version', id);
   for (const row of data.fingerprints) {
     const {filmId} = map(row.film_id);
     if (!filmId) { note('identity_unmapped_fingerprint', row.film_id); continue; }

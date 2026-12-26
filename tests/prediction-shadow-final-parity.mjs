@@ -13,7 +13,7 @@ import * as CUT from '../scripts/prediction-cutover-production.mjs';
 import {createServingCutover, readServing} from '../src/film-prediction-serving.js';
 import {MARKER_SEAM, createPredictionWiring} from '../src/film-prediction-wiring.js';
 import {requireAuxD1} from '../src/prediction-aux-d1.js';
-import {readSnapshot} from '../scripts/prediction-shadow-interim-parity.mjs';
+import {compareParity, readSnapshot} from '../scripts/prediction-shadow-interim-parity.mjs';
 import {canonicalJson} from '../src/catalog-enrichment-plan.js';
 import {fingerprintKey} from '../src/prediction-d1.js';
 import {sha256Hex} from '../src/sha256-sync.js';
@@ -145,6 +145,35 @@ assert.equal(left(evidence()), 1);
 assert.equal(left(evidence('f'.repeat(64))), 2, 'stale evidence of another fingerprint accounts for nothing');
 assert.ok(names(d => { d.shadowPointers[0].state = 'conflict'; }).includes('version_neither_current_nor_lineage'));
 assert.ok(names(d => { d.redirects = Array.from({length: 5000}, (_, i) => ({from_id: 'x' + i, to_film_id: 'y'})); }).includes('truncated_read'));
+// A version that was not imported is excused only by its own `unproven` evidence, in a Film that does have a shadow pointer (the comparator still reports it as missing_version).
+const dropped = data.lineage.length ? null : data.pointers[0];
+const OLDER = H({older: true});
+const older = {...dropped, content_sha256: OLDER, display_json: canonicalJson({older: true, replacedAt: T}), replaced_at: T};
+const holding = (...classifications) => d => {
+ d.lineage.push(older);
+ for(const [i, classification] of classifications.entries()) d.reconciliation.push({film_id: 'film:1', historical_key: older.film_id, version_ref: 'v' + i, kind: 'prediction', content_hash: older.content_sha256, classification});
+};
+assert.equal(older.film_id, 'tmdb_1');
+assert.deepEqual(names(holding('unproven')), []);
+const excused = structuredClone(data); holding('unproven')(excused);
+assert.equal(compareParity(excused).differences.missing_version.count, 1, 'the interim comparator keeps reporting it');
+assert.equal(judge(excused).accounting.unprovenVersions, 1);
+assert.deepEqual(names(holding()), ['missing_reconciliation_record', 'missing_version', 'unaccounted_version']);
+for(const claim of ['lineage', 'chosen_current']){
+ assert.deepEqual(names(holding(claim)), ['missing_version', 'unaccounted_version'], claim + ' without its relational row is a loss');
+ assert.deepEqual(names(holding('unproven', claim)), ['missing_version'], claim + ' beside unproven is still a loss');
+}
+// the evidence of another version, or of another holder of the same Film, excuses nothing
+const elsewhere = patch => d => { holding('unproven')(d); Object.assign(d.reconciliation.at(-1), patch); };
+assert.ok(names(elsewhere({content_hash: 'd'.repeat(64)})).includes('missing_version'));
+assert.ok(names(elsewhere({historical_key: 'other-key'})).includes('missing_version'));
+assert.ok(names(elsewhere({kind: 'fingerprint'})).includes('missing_version'));
+// The effective classification is the latest appended decision: it takes the excuse away, and a later `unproven` does not erase a claimed first observation.
+const redecided = (first, later) => d => { holding(first)(d); d.shadowDecisions.push({film_id: 'film:1', historical_key: older.film_id, version_ref: 'v0', classification: later}); };
+assert.deepEqual(names(redecided('unproven', 'lineage')), ['missing_version', 'unaccounted_version']);
+assert.deepEqual(names(redecided('unproven', 'unproven')), []);
+assert.deepEqual(names(redecided('lineage', 'unproven')), ['missing_version']);
+assert.ok(names(d => { d.shadowDecisions = Array.from({length: 5000}, () => ({})); }).includes('truncated_read'));
 // an identity change between the snapshot and the binding is not certified, although the binding itself is taken after it
 let waters = 0, armed = false;
 const racing = {
@@ -189,6 +218,28 @@ assert.ok(moved);
 assert.equal((await serving(racedFlip.db)).keyScheme, 'legacy');
 assert.equal((await MC.readControl(racedFlip.db)).state, 'fenced');
 
+// The flip uses the same judgement: an older legacy version the shadow never took blocks it without evidence, and passes with its own `unproven` row.
+const holder = sql(world.file, "SELECT * FROM prediction_pointer WHERE film_id='tmdb_1'")[0];
+const unprovenWorld = copy('unproven');
+const addOlder = file => sql(file, 'INSERT INTO prediction_lineage (film_id,replaced_at,predicted_rating,taste_profile_version,fingerprint_hash,r2_key,content_sha256,display_json) VALUES (' + ['tmdb_1', T, 3, 3, holder.fingerprint_hash, 'k', OLDER, older.display_json].map(lit).join(',') + ')');
+addOlder(unprovenWorld.file);
+const refused = await run(unprovenWorld.db, FLIP);
+assert.equal(refused.wrote, false);
+assert.ok(refused.blockers.includes('missing_version') && refused.blockers.includes('unaccounted_version'), refused.blockers.join());
+await unprovenWorld.db.batch([unprovenWorld.db.prepare("INSERT INTO film_prediction_reconciliation (film_id,historical_key,version_ref,kind,content_hash,source_object_key,classification,reason,version_id,generation_event_id,comparator_version,explanation_json,recorded_at) VALUES ('film:1','tmdb_1',?,'prediction',?,NULL,'unproven','unproven',NULL,NULL,1,'{}',?)").bind(OLDER, OLDER, T)]);
+const excusedParity = await finalParity(unprovenWorld.db);
+assert.ok(!excusedParity.blockers.includes('missing_version') && !excusedParity.blockers.includes('unaccounted_version'), excusedParity.blockers.join());
+assert.equal(excusedParity.accounting.unprovenVersions, 1);
+// the same evidence, later reclassified to a `lineage` with no version row: the appended decision blocks the gate
+const demoted = copy('demoted');
+addOlder(demoted.file);
+for(const [table, columns, extra] of [['film_prediction_reconciliation', 'kind,content_hash,source_object_key,', "'prediction'," + q(OLDER) + ',NULL,'], ['film_prediction_reconciliation_decision', 'decision_seq,', '1,']])
+ sql(demoted.file, 'INSERT INTO ' + table + ' (film_id,historical_key,version_ref,' + columns + 'classification,reason,version_id,generation_event_id,comparator_version,explanation_json,recorded_at) VALUES (' + ["'film:1'", "'tmdb_1'", q(OLDER)].join(',') + ',' + extra + (table.endsWith('decision') ? "'lineage','superseded'" : "'unproven','unproven'") + ",NULL,NULL,1,'{}'," + q(T) + ')');
+const demotedParity = await finalParity(demoted.db);
+assert.ok(demotedParity.blockers.includes('missing_version') && demotedParity.blockers.includes('unaccounted_version'), demotedParity.blockers.join());
+assert.equal((await run(demoted.db, FLIP)).wrote, false);
+const flippedUnproven = await run(unprovenWorld.db, FLIP);
+assert.equal(flippedUnproven.wrote, true, JSON.stringify(flippedUnproven));
 const flipped = await run(db, FLIP);
 assert.equal(flipped.wrote, true, JSON.stringify(flipped));
 assert.equal(flipped.control.state, 'open');
