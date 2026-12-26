@@ -42,7 +42,7 @@ Not decided: deleting or reclassifying Films, queue rows and predictions that we
 
 ## Amendment 2026-12-26: a likely TV show is held for the owner
 
-**Status:** **Accepted** 2026-12-26. **Selected option:** hold for review («Задерживать на проверку»), not refuse. **Approval source:** APPROVAL_URL
+**Status:** **Accepted** 2026-12-26. **Selected option:** hold for review («Задерживать на проверку»), not refuse. **Approval source:** https://github.com/vladimino/iptv-watchlist/pull/2394#issuecomment-8102996114
 
 After the exclusions and holds above, a TMDB card is `needs_verification` / `tv_show_cast` when one of its ten top-billed cast roles names both the person themself (`Self`, `Himself`, `Herself`, `Themselves`, `себя`) and `Host`, `Judge` or `Contestant` (`ведущий`/`ведущая`, `судья`, `жюри`, `участник`/`участница`, `конкурсант`/`конкурсантка`). A bare `Self`, or `Judge` or `Host` without it, does not hold the card. Owner confirmation of the observation then verifies it. The role names come from the credits of the existing movie-detail request; there is no extra TMDB request.
 
