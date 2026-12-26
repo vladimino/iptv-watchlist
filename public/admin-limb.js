@@ -1,189 +1,351 @@
-// The Limb «Застряло» page (ADR 0306). One bounded read on open and one per «Проверить ещё»; one read per opened row or search.
-// «Это он» is the existing identity confirm and execute pair, «Отменить» the existing revoke. Nothing is repeated on an unknown outcome.
-const LIMB_GROUPS = [['title', 'Такого названия нигде нет'], ['year', 'Есть такой фильм, но другого года'], ['runtime', 'Есть такой фильм, но длина не та'],
-  ['same', 'Несколько одинаковых, не различить'], ['held', 'Фильм найден, ждёт подтверждения'], ['other', 'Другое']];
-const LIMB_PAGE = 20;
-const LIMB_BASIS = 'Выбрано владельцем в Лимбе';
-const LIMB_REFUSALS = {
-  film_absent: 'Нет в каталоге: привязать пока нельзя',
-  already_current: 'Уже привязан',
-};
-const LIMB_ERRORS = {
-  writer_active: 'Сейчас идёт проверка программы. Попробуй чуть позже.',
-  lease_held: 'Сейчас идёт проверка программы. Попробуй чуть позже.',
-  series_unknown: 'Сейчас нельзя проверить состояние. Попробуй позже.',
-  record_changed: 'Запись успела измениться. Открой её заново.',
+// The Limb page as weeding (ADR 0306): one observation at a time, a bed of ten answers. Reads: one window of
+// /limb/stuck when the queue of this tab is empty, one /limb/candidates per card. «Это он» is the existing identity confirm
+// and execute pair, «Отменить» the existing revoke; nothing is repeated on an unknown outcome. «Позже» is kept in this browser only.
+const GARDEN_BED = 10;
+const GARDEN_WINDOWS = 5;
+const GARDEN_LATER = 'limb-later';
+const GARDEN_BASIS = 'Выбрано владельцем в Лимбе';
+// Groups most likely to have a ready answer come first.
+const GARDEN_ORDER = ['year', 'runtime', 'same', 'held', 'title', 'other'];
+const GARDEN_ERRORS = {
+  writer_active: 'Занято: идёт проверка программы. Ничего не изменено, попробуй чуть позже.',
+  lease_held: 'Занято: идёт проверка программы. Ничего не изменено, попробуй чуть позже.',
+  series_unknown: 'Сейчас нельзя проверить состояние. Ничего не изменено.',
+  record_changed: 'Запись успела измениться. Попробуй ещё раз.',
   stale_pin: 'Запись успела измениться. Попробуй ещё раз.',
   not_found: 'Этой записи уже нет в программе.',
-  network: 'Ответа не было. Неизвестно, сохранилось ли: обнови страницу, прежде чем повторять.',
-  in_progress: 'Неизвестно, сохранилось ли: обнови страницу, прежде чем повторять.',
 };
-const limbState = {rows: [], next: null, open: null, shown: {}, opened: new Set(['title']), detail: null, solved: new Map(), failed: new Map(), busy: false, turn: 0, loaded: false};
-const limbEl = selector => document.querySelector(selector);
-function limbEscape(value) {
+const GARDEN_UNKNOWN = 'Ответа не было. Неизвестно, сохранилось ли: повторять не стоит, обнови страницу позже.';
+const GARDEN_SPROUT = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 23V11M12 16C7 16 4 13 4 8c5 0 8 3 8 8M12 13c0-5 3-8 8-8 0 5-3 8-8 8M7 23l2-5M17 23l-2-5"/></svg>';
+const gd = {queue: [], next: null, read: false, bed: [], card: null, busy: false, turn: 0, later: new Set(), stop: null};
+
+const gardenEl = () => document.querySelector('#garden');
+function gardenEscape(value) {
   return String(value ?? '').replace(/[&<>"']/g, char => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[char]));
 }
-const limbErrorText = code => LIMB_ERRORS[code] || 'Не получилось. Ничего не изменено.';
-const limbMeta = (year, minutes) => [year, minutes && minutes.length ? minutes.join(', ') + ' мин' : null].filter(Boolean).join(' · ');
-function limbCountry(code) {
+function gardenLoadLater() {
+  try { gd.later = new Set(JSON.parse(localStorage.getItem(GARDEN_LATER) || '[]')); } catch { gd.later = new Set(); }
+}
+function gardenSaveLater() {
+  try { localStorage.setItem(GARDEN_LATER, JSON.stringify([...gd.later])); } catch { /* private mode: «Позже» lasts until the page is closed */ }
+}
+const gardenName = row => [row.title, row.year].filter(Boolean).join(', ');
+const gardenFold = text => String(text || '').toLowerCase().replace(/ё/g, 'е').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+function gardenCountry(code) {
   try { return new Intl.DisplayNames(['ru'], {type: 'region'}).of(code) || code; } catch { return code; }
 }
 
-// Only a clear contradiction is named: the two years differ by more than one.
-function limbYearWarning(item) {
-  const aired = Number(limbState.detail?.programme?.year), year = Number(item.year);
-  return aired && year && Math.abs(aired - year) > 1 ? `<em class="lb-warn">Год не совпадает: в программе ${aired}</em>` : '';
+// What the programme and one film agree on. null: one side does not say, so nothing is claimed.
+function gardenMatch(film, programme, row) {
+  const title = gardenFold(row.title);
+  const year = programme.year && film.year ? Math.abs(programme.year - film.year) <= 1 : null;
+  const near = Math.max(8, (film.runtime || 0) * .08);
+  const runtime = programme.minutes.length && film.runtime ? programme.minutes.some(minutes => Math.abs(minutes - film.runtime) <= near) : null;
+  return {title: gardenFold(film.title) === title || gardenFold(film.original) === title, year, runtime};
 }
-function limbCandidateHtml(item) {
-  const id = limbEscape(item.tmdbId);
-  const facts = [item.original, item.year, item.runtime ? item.runtime + ' мин' : null, item.countries.map(limbCountry).join(', ')].filter(Boolean);
-  const people = [['Режиссёр', item.directors], ['В ролях', item.cast]].filter(([, list]) => list.length)
-    .map(([label, list]) => `<div><dt>${label}</dt><dd>${limbEscape(list.join(', '))}</dd></div>`).join('');
-  const action = item.refusal ? `<span class="lb-no">${limbEscape(LIMB_REFUSALS[item.refusal] || 'Привязать нельзя')}</span>`
-    : `<button type="button" class="pc-button" data-pick="${id}"${limbState.busy ? ' disabled' : ''}>Это он</button>`;
-  return `<article class="lb-film">
-    ${item.poster ? `<img src="${limbEscape(item.poster)}" alt="" width="62" height="93" loading="lazy">` : '<span class="lb-poster"></span>'}
-    <div class="lb-body"><b>${limbEscape(item.title)}</b><small>${limbEscape(facts.join(' · '))}</small>${item.refusal ? '' : limbYearWarning(item)}
-      ${people ? `<dl>${people}</dl>` : ''}${item.overview ? `<p>${limbEscape(item.overview)}</p>` : ''}
-      <div class="lb-foot"><a href="https://www.themoviedb.org/movie/${id}" target="_blank" rel="noopener">TMDB ↗</a><a href="https://letterboxd.com/tmdb/${id}" target="_blank" rel="noopener">Letterboxd ↗</a>${action}</div>
-    </div></article>`;
+// Best first; films that agree equally keep the order of the server (its own confirmed and held ids come first).
+function gardenRank(candidates, programme, row) {
+  const value = film => {
+    const match = gardenMatch(film, programme, row);
+    return (match.title ? 8 : 0) + (match.year === true ? 2 : match.year === false ? -2 : 0) + (match.runtime === true ? 1 : match.runtime === false ? -1 : 0);
+  };
+  return candidates.map((film, index) => ({film, index, value: value(film)})).sort((a, b) => b.value - a.value || a.index - b.index).map(item => item.film);
 }
-function limbDetailHtml() {
-  const detail = limbState.detail;
-  if (!detail || detail.loading && !detail.programme) return '<p class="pl-note" role="status">Ищу…</p>';
-  if (detail.error && !detail.programme) return `<p class="admin-note is-failed" role="alert">${limbEscape(detail.error)}</p>`;
-  const p = detail.programme;
-  const facts = [limbMeta(p.year, p.minutes), p.categories.join(', ')].filter(Boolean).join(' · ');
-  const list = detail.loading ? '<p class="pl-note" role="status">Ищу…</p>'
-    : detail.searchFailed ? '<p class="pl-note">Поиск сейчас не отвечает.</p>'
-      : detail.candidates.length ? detail.candidates.map(limbCandidateHtml).join('') : '<p class="pl-note">Ничего не нашлось.</p>';
-  return `<div class="lb-epg"><span>В программе</span><b>${limbEscape(p.title)}</b><small>${limbEscape(facts)}</small>${p.description ? `<p>${limbEscape(p.description)}</p>` : ''}</div>
-    <form class="search-panel" role="search" data-search><label class="search-box"><input type="search" name="q" value="${limbEscape(detail.query)}" aria-label="Название фильма" autocomplete="off" enterkeyhint="search" maxlength="200"></label></form>
-    ${detail.error ? `<p class="admin-note is-failed" role="alert">${limbEscape(detail.error)}</p>` : ''}${list}`;
+
+async function gardenReadWindow() {
+  const result = await adminCall('/limb/stuck', {after: gd.next});
+  if (!result.ok) return result.error;
+  const rank = row => GARDEN_ORDER.indexOf(row.group);
+  const known = new Set([...gd.queue, ...gd.bed].map(item => item.key));
+  gd.queue = gd.queue.concat(result.body.rows.filter(row => !known.has(row.key))).sort((a, b) => rank(a) - rank(b));
+  gd.next = result.body.next;
+  gd.read = true;
+  return null;
 }
-function limbRowHtml(row) {
-  const solved = limbState.solved.get(row.key);
-  const key = limbEscape(row.key);
-  if (solved) {
-    return `<li data-key="${key}"><div class="lb-row is-solved"><span class="lb-name">✓ ${limbEscape(row.title)}<i>${limbEscape(solved.text)}</i></span>${solved.requestId ? `<button type="button" class="pc-link" data-undo${limbState.busy ? ' disabled' : ''}>Отменить</button>` : ''}</div></li>`;
+const gardenWaiting = () => gd.queue.find(row => !gd.later.has(row.key));
+
+// The next card: from the queue of this tab, and only when it is empty from the next window of the list.
+async function gardenAdvance() {
+  const turn = ++gd.turn;
+  gd.card = null;
+  gd.stop = null;
+  if (gd.bed.length >= GARDEN_BED) return gardenRender();
+  if (!gardenWaiting()) gardenRender();
+  for (let reads = 0; !gardenWaiting() && (!gd.read || gd.next) && reads < GARDEN_WINDOWS; reads++) {
+    const error = await gardenReadWindow();
+    if (turn !== gd.turn) return;
+    if (error) { gd.stop = error === 'not_authoritative' ? 'closed' : 'failed'; return gardenRender(); }
   }
-  const open = limbState.open === row.key;
-  const failed = limbState.failed.get(row.key);
-  return `<li data-key="${key}"><div class="lb-row"><span class="lb-name">${limbEscape(row.title)}<i>${limbEscape(limbMeta(row.year, row.minutes))}</i></span>
-    <button type="button" class="pc-button is-quiet" data-open aria-expanded="${open}">${open ? 'Закрыть' : 'Указать фильм'}</button></div>${failed ? `<p class="admin-note is-failed" role="alert">${limbEscape(failed)}</p>` : ''}${open ? `<div class="lb-detail">${limbDetailHtml()}</div>` : ''}</li>`;
+  const row = gardenWaiting();
+  if (!row) { gd.stop = gd.next ? 'more' : 'end'; return gardenRender(); }
+  gd.card = {row, loading: true, view: 'main', query: ''};
+  return gardenSearch('');
 }
-function limbRender() {
-  limbEl('#limb-groups').innerHTML = LIMB_GROUPS.map(([group, name]) => {
-    const rows = limbState.rows.filter(row => row.group === group);
-    if (!rows.length) return '';
-    const limit = limbState.shown[group] || LIMB_PAGE;
-    const more = rows.length - limit;
-    return `<details class="lb-group" data-group="${group}"${limbState.opened.has(group) ? ' open' : ''}><summary><span>${name}</span><b>${rows.length}</b></summary>
-      <ul>${rows.slice(0, limit).map(limbRowHtml).join('')}</ul>${more > 0 ? `<button type="button" class="pc-link" data-more="${group}">Ещё ${more}</button>` : ''}</details>`;
+// One candidates read. An empty query is the programme's own title; a typed one only fills the list under the search field.
+async function gardenSearch(query) {
+  const card = gd.card;
+  const turn = ++gd.turn;
+  // A series or Letterboxd link names no film to assign: say so without a request.
+  card.link = /themoviedb\.org\/tv\//.test(query) ? 'series' : /letterboxd\.com|boxd\.it/.test(query) ? 'letterboxd' : null;
+  card.query = query;
+  card.loading = !card.link;
+  card.error = null;
+  gardenRender();
+  if (card.link) return;
+  const movie = /themoviedb\.org\/movie\/(\d+)/.exec(query);
+  const result = await adminCall('/limb/candidates', {key: card.row.key, q: movie ? 'https://www.themoviedb.org/movie/' + movie[1] : query});
+  if (turn !== gd.turn || gd.card !== card) return;
+  card.loading = false;
+  if (!result.ok) card.error = result.error;
+  else {
+    const body = result.body;
+    card.programme = body.programme;
+    card.searchFailed = body.searchFailed;
+    card.found = gardenRank(body.candidates, body.programme, card.row);
+    if (!query) card.candidates = card.found;
+  }
+  gardenRender();
+}
+
+function gardenBed() {
+  const done = gd.bed.length;
+  const cells = Array.from({length: GARDEN_BED}, (_, index) => {
+    const item = gd.bed[index];
+    if (item) return item.later ? `<span class="is-later">${GARDEN_SPROUT}</span>` : '<span class="is-done"></span>';
+    return `<span class="${index === done && gd.card ? 'is-now' : ''}">${GARDEN_SPROUT}</span>`;
   }).join('');
-  // Never a total: while the walk has a next window, the numbers are only what is shown.
-  const count = limbState.rows.length;
-  limbEl('#limb-status').textContent = limbState.next ? `Показано ${count}, проверено не всё` : count ? `Показано ${count}, это все` : 'Ничего не застряло';
-  limbEl('#limb-next').hidden = !limbState.next;
+  return `<div class="gd-bed"><div class="gd-soil" role="img" aria-label="Пройдено ${done} из ${GARDEN_BED}">${cells}</div><span class="gd-count"><b>${done}</b> из ${GARDEN_BED}</span></div>`;
 }
-async function limbLoad() {
-  const button = limbEl('#limb-next');
-  button.disabled = true;
-  const result = await adminCall('/limb/stuck', {after: limbState.next});
-  button.disabled = false;
-  if (!result.ok) {
-    limbEl('#limb-status').textContent = result.error === 'not_authoritative' ? 'Список сейчас недоступен.' : 'Не удалось прочитать список. Обнови страницу.';
-    return;
+function gardenPoster(film) {
+  return film.poster ? `<img class="gd-poster" src="${gardenEscape(film.poster)}" alt="" width="185" height="278">` : `<span class="gd-poster" aria-hidden="true">${gardenEscape(film.title)}</span>`;
+}
+const gardenTmdb = film => `<a href="https://www.themoviedb.org/movie/${gardenEscape(film.tmdbId)}" target="_blank" rel="noopener">Открыть в TMDB ↗</a>`;
+const gardenFacts = film => [film.original && film.original !== film.title ? film.original : null, film.year, film.runtime ? film.runtime + ' мин' : null, film.countries.map(gardenCountry).join(', ')].filter(Boolean).join(' · ');
+const gardenRefusal = film => film.refusal === 'film_absent' ? 'Нет в каталоге' : film.refusal === 'already_current' ? 'Уже привязан' : 'Привязать нельзя';
+function gardenEpg() {
+  const p = gd.card.programme;
+  const facts = [p.year, p.minutes.length ? p.minutes.join(', ') + ' мин' : null, p.categories.join(', ')].filter(Boolean).join(' · ');
+  return `<div class="gd-epg"><span>В программе</span><b>${gardenEscape(p.title)}</b><small>${gardenEscape(facts)}</small><p>${p.description ? gardenEscape(p.description) : 'Описания нет.'}</p></div>`;
+}
+function gardenLinks() {
+  const {title, year} = gd.card.row;
+  const link = (href, name) => `<a href="${gardenEscape(href)}" target="_blank" rel="noopener">${name} ↗</a>`;
+  return `<div class="gd-check"><span>Проверить самому:</span>${link('https://www.google.com/search?q=' + encodeURIComponent([title, year, 'фильм'].filter(Boolean).join(' ')), 'Google')}${link('https://www.themoviedb.org/search/movie?query=' + encodeURIComponent(title), 'TMDB')}${link('https://letterboxd.com/search/films/' + encodeURIComponent(title) + '/', 'Letterboxd')}</div>`;
+}
+function gardenFind(label) {
+  return `<form class="gd-find" role="search"><label for="gd-q">${label}</label><input id="gd-q" type="search" name="q" value="${gardenEscape(gd.card.query)}" placeholder="Название или themoviedb.org/movie/…" autocomplete="off" enterkeyhint="search" maxlength="300"></form>`;
+}
+const gardenBox = (title, text) => `<div class="gd-box"><b>${title}</b><p>${text}</p></div>`;
+const gardenButton = (action, text, main) => `<button type="button" class="pc-button ${main ? 'is-main' : 'is-quiet'}" data-act="${action}"${gd.busy ? ' disabled' : ''}>${text}</button>`;
+const gardenPickButton = (film, main) => `<button type="button" class="pc-button${main ? ' is-main' : ''}" data-pick="${gardenEscape(film.tmdbId)}"${gd.busy ? ' disabled' : ''}>Это он</button>`;
+function gardenGrid(films) {
+  return `<div class="gd-grid">${films.map(film => `<div class="gd-pick">${gardenPoster(film)}<b>${gardenEscape(film.title)}</b><small>${gardenEscape([film.year, film.runtime ? film.runtime + ' мин' : null].filter(Boolean).join(' · '))}</small><small>${gardenEscape(film.directors.join(', '))}</small>${film.overview ? `<p>${gardenEscape(film.overview)}</p>` : ''}${gardenTmdb(film)}${film.refusal ? `<em>${gardenRefusal(film)}</em>` : gardenPickButton(film)}</div>`).join('')}</div>`;
+}
+// What the search field answered, or nothing before anything was typed.
+function gardenFound(films) {
+  const card = gd.card;
+  if (card.link === 'series') return gardenBox('Это ссылка на сериал', 'Сериал как фильм привязать нельзя.');
+  if (card.link === 'letterboxd') return gardenBox('Ссылка на Letterboxd не подходит', 'Вставь ссылку на этот фильм в TMDB или его название.');
+  if (card.loading) return '<p class="pl-note" role="status">Ищу…</p>';
+  if (card.error || card.searchFailed) return '<p class="pl-note">Поиск сейчас не отвечает.</p>';
+  if (films.length) return gardenGrid(films);
+  return `<p class="pl-note">${card.query ? 'Ничего не нашлось.' : 'Других вариантов нет.'}</p>`;
+}
+
+// One answer covers every programme under this title and year: say so when that may be more than one film.
+function gardenShared() {
+  const {year, minutes} = gd.card.programme;
+  if (minutes.length > 1 && minutes[minutes.length - 1] - minutes[0] > 20) return `<p class="gd-why">Под этим названием идут передачи разной длины: ${minutes.join(' и ')} мин. Если это разные передачи, жми «Позже»: разделить их пока нельзя.</p>`;
+  return year ? '' : '<p class="gd-why">Года в программе нет: позже под тем же названием могут показать другой фильм. Если не уверен, жми «Позже».</p>';
+}
+const gardenHead = (question, why) => `<h2 class="gd-q">${question}</h2>${why ? `<p class="gd-why">${why}</p>` : ''}`;
+const gardenFoot = () => `<p class="gd-key">Ответ запомнится для всех показов «${gardenEscape(gardenName(gd.card.row))}».</p>${gardenShared()}`;
+const gardenActs = list => `<div class="gd-acts">${list.join('')}</div>`;
+
+function gardenOtherHtml() {
+  const card = gd.card;
+  const p = card.programme;
+  const films = card.query ? card.found || [] : (card.candidates || []).slice(1);
+  return gardenHead('Тогда какой?', gardenEscape(`В программе: «${p.title}»${p.year ? ', ' + p.year : ''}${p.minutes.length ? ', ' + p.minutes.join(', ') + ' мин' : ''}.`))
+    + gardenFound(films) + gardenFind('Название или ссылка на фильм в TMDB') + gardenLinks()
+    + gardenActs([gardenButton('back', 'Назад', true), gardenButton('later', 'Позже')]) + gardenFoot();
+}
+function gardenCardHtml() {
+  const card = gd.card;
+  const name = gardenEscape(gardenName(card.row));
+  const error = card.failure ? `<p class="admin-note is-failed" role="alert">${gardenEscape(card.failure)}</p>` : '';
+  if (card.unknown) return gardenHead(name) + error + gardenActs([gardenButton('drop', 'Дальше', true)]);
+  if (!card.programme) {
+    if (card.loading) return gardenHead(name) + '<p class="pl-note" role="status">Ищу фильм…</p>';
+    const gone = card.error === 'not_found';
+    return gardenHead(name, gone ? 'Этой записи уже нет в программе.' : 'Не получилось прочитать запись.')
+      + gardenActs(gone ? [gardenButton('drop', 'Дальше', true)] : [gardenButton('retry', 'Ещё раз', true), gardenButton('later', 'Позже')]);
   }
-  limbState.rows = limbState.rows.concat(result.body.rows);
-  limbState.next = result.body.next;
-  // The first non-empty group is open when the usual one is empty.
-  if (!limbState.loaded) {
-    const first = LIMB_GROUPS.find(([group]) => limbState.rows.some(row => row.group === group));
-    if (first) limbState.opened = new Set([first[0]]);
-    limbState.loaded = limbState.rows.length > 0;
+  if (card.view === 'other') return error + gardenOtherHtml();
+  const p = card.programme;
+  const films = card.candidates || [];
+  if (!films.length) {
+    const failed = !card.query && card.searchFailed;
+    return gardenHead(failed ? 'Поиск не отвечает' : 'Какой это фильм?', failed ? 'Подобрать фильм сейчас нечем.' : 'Поиск фильма с таким названием не нашёл.')
+      + error + gardenEpg() + gardenLinks() + gardenFind('Нашёл? Вставь название (можно по-английски) или ссылку на фильм в TMDB') + (card.query ? gardenFound(card.found || []) : '')
+      + gardenBox('Это не фильм или его нет в TMDB?', 'Отметить «не фильм» и добавить фильм отсюда пока нельзя: жми «Позже».')
+      + gardenActs(failed ? [gardenButton('retry', 'Ещё раз', true), gardenButton('later', 'Позже')] : [gardenButton('later', 'Позже', true)]) + gardenFoot();
   }
-  limbRender();
+  const best = films[0];
+  const match = gardenMatch(best, p, card.row);
+  const same = films.filter(film => gardenMatch(film, p, card.row).title);
+  // Several films of this title and nothing in the programme picks one: show them side by side.
+  if (same.length > 1 && (card.row.group === 'same' || !p.year)) {
+    return gardenHead('Какой из них показывают?', 'Фильмов с таким названием несколько. Сравни сюжет.') + error + gardenEpg() + gardenGrid(same)
+      + gardenLinks() + gardenActs([gardenButton('other', 'Другой'), gardenButton('later', 'Позже')]) + gardenFoot();
+  }
+  const why = match.year === false ? `Не сходится год: в программе ${p.year}, у фильма ${best.year}.`
+    : match.runtime === false ? `Не сходится длина: в программе ${p.minutes.join(', ')} мин, у фильма ${best.runtime}. Это может быть другая версия или другой фильм.`
+      : !match.title ? 'Название не совпадает в точности.'
+        : card.row.group === 'held' ? 'Платформа нашла этот фильм, но сама подтвердить не решилась.' : 'Платформа сама не решилась: проверь, тот ли это фильм.';
+  const chips = [['title', 'название'], ['year', 'год'], ['runtime', 'длина']].filter(([field]) => match[field] !== null)
+    .map(([field, label]) => `<i class="${match[field] ? '' : 'is-no'}">${match[field] ? '✓' : '≠'} ${label}</i>`).join('');
+  const people = best.directors.join(', ');
+  const blocked = !best.refusal ? '' : best.refusal === 'film_absent'
+    ? gardenBox('Этого фильма ещё нет в каталоге', 'Добавить его отсюда пока нельзя. Если это он, жми «Позже».')
+    : gardenBox(gardenRefusal(best), 'Выбери другой или отложи.');
+  return gardenHead(match.year === false || match.runtime === false ? 'Это тот же фильм?' : 'Это он?', gardenEscape(why)) + error
+    + `<div class="gd-pair">${gardenEpg()}<div class="gd-guess">${gardenPoster(best)}<div class="gd-info"><h3>${gardenEscape(best.title)}</h3><p class="gd-sub">${gardenEscape(gardenFacts(best))}</p>${people ? `<p class="gd-sub">${gardenEscape(people)}</p>` : ''}<div class="gd-chips">${chips}</div>${best.overview ? `<p class="gd-long">${gardenEscape(best.overview)}</p>` : ''}${gardenTmdb(best)}</div></div></div>`
+    + blocked + gardenLinks()
+    + gardenActs([...(best.refusal ? [] : [gardenPickButton(best, true)]), gardenButton('other', 'Другой', !!best.refusal), gardenButton('later', 'Позже')])
+    + gardenFoot();
 }
-async function limbSearchFor(key, query) {
-  const turn = ++limbState.turn;
-  limbState.detail = {...(limbState.detail || {}), loading: true, error: null};
-  limbRender();
-  const result = await adminCall('/limb/candidates', {key, q: query});
-  if (turn !== limbState.turn || limbState.open !== key) return;
-  limbState.detail = result.ok ? {...result.body, loading: false, error: null} : {...limbState.detail, loading: false, candidates: limbState.detail.candidates || [], error: limbErrorText(result.error)};
-  limbRender();
+
+function gardenFlowers() {
+  const colors = ['#dcf68c', '#f2b155', '#abc7e0', '#e69ab0', '#dcf68c', '#c6b4f0', '#f2b155', '#abc7e0', '#e69ab0', '#dcf68c'];
+  return `<svg class="gd-flowers" viewBox="0 0 560 90" aria-hidden="true">${colors.map((color, index) => {
+    const x = 28 + index * 56, y = 34 + (index % 3) * 9;
+    return `<path d="M${x} 82V${y}M${x} 68q-12 0-14-11q12 0 14 11" stroke="#6f8a52" stroke-width="2.5" fill="none"/>${[0, 72, 144, 216, 288].map(angle => `<ellipse cx="${x}" cy="${y - 8}" rx="5" ry="8" fill="${color}" transform="rotate(${angle} ${x} ${y})"/>`).join('')}<circle cx="${x}" cy="${y}" r="4.5" fill="#101411"/>`;
+  }).join('')}<path d="M0 84H560" stroke="#4a3f2e" stroke-width="4"/></svg>`;
 }
-function limbFail(key, code) {
-  limbState.failed.set(key, limbErrorText(code));
+function gardenEndHtml() {
+  const later = gd.later.size ? `<button type="button" class="pc-link" data-act="restore">Вернуть отложенные (${gd.later.size})</button>` : '';
+  if (gd.stop === 'closed' || gd.stop === 'failed') {
+    return `<div class="gd-clean"><h2>Не получилось</h2><p>${gd.stop === 'closed' ? 'Список сейчас недоступен.' : 'Не удалось прочитать список.'}</p>${gardenButton('more', 'Ещё раз', true)}</div>`;
+  }
+  const films = gd.bed.filter(item => !item.later).length, postponed = gd.bed.length - films;
+  const rows = gd.bed.map(item => `<li><span>${gardenEscape(item.title)}<small>${gardenEscape(item.note || item.text)}</small></span><button type="button" class="pc-link" data-undo="${gardenEscape(item.key)}"${gd.busy ? ' disabled' : ''}>Отменить</button></li>`).join('');
+  const done = rows ? `<ul class="gd-done">${rows}</ul>` : '';
+  if (gd.stop === 'more') return `<div class="gd-clean"><h2>Пока больше ничего</h2><p>В проверенной части застрявших нет, но проверено не всё.</p>${gardenButton('more', 'Искать дальше', true)}${later}${done}</div>`;
+  if (!gd.bed.length) return `<div class="gd-clean">${gardenFlowers()}<h2>Клумба чистая</h2><p>${gd.later.size ? 'Осталось только отложенное.' : 'Ничего не застряло.'}</p>${later}</div>`;
+  const more = gardenWaiting() || gd.next;
+  return `<div class="gd-clean">${gardenFlowers()}<h2>Клумба чистая</h2><p>${films} с фильмом · ${postponed} отложено</p>${more ? gardenButton('bed', 'Ещё грядка', true) : ''}${later}${done}</div>`;
 }
-async function limbPick(key, tmdbId) {
-  if (limbState.busy) return;
-  const film = limbState.detail.candidates.find(item => item.tmdbId === tmdbId);
-  limbState.busy = true;
-  limbState.failed.delete(key);
-  limbRender();
+function gardenRender() {
+  let html;
+  if (gd.card) {
+    const last = gd.bed[gd.bed.length - 1];
+    html = gardenBed() + gardenCardHtml() + (last ? `<div class="gd-toast" role="status"><span>${gardenEscape(last.note || `✓ ${last.title} → ${last.text}`)}</span><button type="button" class="pc-link" data-undo="${gardenEscape(last.key)}"${gd.busy ? ' disabled' : ''}>Отменить</button></div>` : '');
+  } else if (gd.bed.length >= GARDEN_BED || gd.stop) html = gardenEndHtml();
+  else html = '<p class="pl-note" role="status">Читаю…</p>';
+  gardenEl().innerHTML = html;
+}
+
+// The current row is answered: it leaves the queue, takes a place in the bed (unless dropped) and the next one comes.
+function gardenDone(entry) {
+  const row = gd.card.row;
+  gd.queue = gd.queue.filter(item => item.key !== row.key);
+  if (entry) gd.bed.push({key: row.key, title: row.title, row, ...entry});
+  return gardenAdvance();
+}
+async function gardenPick(tmdbId) {
+  if (gd.busy || !gd.card || gd.card.unknown) return;
+  const card = gd.card, key = card.row.key;
+  const film = [...(card.candidates || []), ...(card.found || [])].find(item => item.tmdbId === tmdbId);
+  if (!film || film.refusal) return;
+  gd.busy = true;
+  card.failure = null;
+  gardenRender();
+  const fail = code => { card.failure = GARDEN_ERRORS[code] || 'Не получилось. Ничего не изменено.'; };
+  let saved = null;
   try {
     const read = await loadDiscoveryRecovery(key);
-    if (read.mode !== 'ready') return limbFail(key, read.error);
-    const confirmed = await confirmDiscoveryIdentity({key, pin: read.answer.pin, effect: 'assign', tmdbId, basis: LIMB_BASIS, manualChoice: true});
-    if (!confirmed.ok) return limbFail(key, confirmed.body?.reason || confirmed.error);
+    if (read.mode !== 'ready') return fail(read.error);
+    const confirmed = await confirmDiscoveryIdentity({key, pin: read.answer.pin, effect: 'assign', tmdbId, basis: GARDEN_BASIS, manualChoice: true});
+    if (!confirmed.ok) return fail(confirmed.body?.reason || confirmed.error);
     const done = await executeDiscoveryIdentity(confirmed.body.confirmation);
-    if (!done.ok || done.body.state !== 'applied' && done.body.state !== 'succeeded') return limbFail(key, done.body?.reason || done.error || 'in_progress');
-    limbState.solved.set(key, {text: [film.title, film.year].filter(Boolean).join(' · '), requestId: confirmed.body.confirmation.idempotencyKey});
-    if (limbState.open === key) {
-      limbState.open = null;
-      limbState.detail = null;
+    if (done.ok && (done.body.state === 'applied' || done.body.state === 'succeeded')) saved = confirmed.body.confirmation.idempotencyKey;
+    else if (done.error === 'network' || done.error === 'in_progress' || done.ok || done.body?.state === 'unknown') { card.unknown = true; card.failure = GARDEN_UNKNOWN; }
+    else fail(done.body?.reason || done.error);
+  } finally {
+    gd.busy = false;
+    if (!saved) gardenRender();
+  }
+  if (saved) await gardenDone({text: [film.title, film.year].filter(Boolean).join(' · '), requestId: saved});
+}
+function gardenLater() {
+  gd.later.add(gd.card.row.key);
+  gardenSaveLater();
+  return gardenDone({later: true, text: 'отложено'});
+}
+// Undo: «Позже» is forgotten here; an assignment is revoked. The row comes back as the current card.
+async function gardenUndo(key) {
+  if (gd.busy) return;
+  const item = gd.bed.find(entry => entry.key === key);
+  if (!item) return;
+  if (item.later) {
+    gd.later.delete(key);
+    gardenSaveLater();
+  } else {
+    gd.busy = true;
+    item.note = 'Отменяю…';
+    gardenRender();
+    let undone = false;
+    try {
+      const preview = await revokePreviewGet(key, item.requestId);
+      const confirmed = preview.ok ? await revokeConfirmPost({key, requestId: item.requestId, pin: preview.body.pin, basis: GARDEN_BASIS}) : preview;
+      const done = confirmed.ok ? await revokeExecutePost(confirmed.body.confirmation) : confirmed;
+      undone = done.ok;
+      // Only a lost execute can have saved something.
+      if (!done.ok) item.note = `${item.title}: ` + (confirmed.ok && (done.error === 'network' || done.error === 'in_progress') ? GARDEN_UNKNOWN : GARDEN_ERRORS[done.error] || 'не получилось отменить.');
+    } finally {
+      gd.busy = false;
+      if (!undone) gardenRender();
     }
-  } finally {
-    limbState.busy = false;
-    limbRender();
+    if (!undone) return;
   }
+  gd.bed = gd.bed.filter(entry => entry !== item);
+  gd.queue = [item.row, ...gd.queue.filter(row => row.key !== key)];
+  return gardenAdvance();
 }
-async function limbUndo(key) {
-  if (limbState.busy) return;
-  const solved = limbState.solved.get(key);
-  limbState.busy = true;
-  limbRender();
-  try {
-    const preview = await revokePreviewGet(key, solved.requestId);
-    const confirmed = preview.ok ? await revokeConfirmPost({key, requestId: solved.requestId, pin: preview.body.pin, basis: LIMB_BASIS}) : preview;
-    const done = confirmed.ok ? await revokeExecutePost(confirmed.body.confirmation) : confirmed;
-    if (done.ok) limbState.solved.delete(key);
-    else limbState.solved.set(key, {...solved, text: limbErrorText(done.error)});
-  } finally {
-    limbState.busy = false;
-    limbRender();
+function gardenAct(action) {
+  if (gd.busy) return;
+  if (action === 'later') return gardenLater();
+  if (action === 'drop') return gardenDone(null);
+  if (action === 'retry') return gardenSearch('');
+  if (action === 'other' || action === 'back') {
+    gd.turn++;
+    Object.assign(gd.card, {view: action === 'other' ? 'other' : 'main', query: '', link: null, failure: null, loading: false, error: null, searchFailed: false});
+    return gardenRender();
   }
+  if (action === 'bed') { gd.bed = []; return gardenAdvance(); }
+  // The postponed rows are behind the cursor of this tab: read the list again from its start.
+  if (action === 'restore') {
+    gd.later = new Set();
+    gardenSaveLater();
+    gd.bed = gd.bed.filter(item => !item.later);
+    gd.queue = [];
+    gd.next = null;
+    gd.read = false;
+    return gardenAdvance();
+  }
+  if (action === 'more') return gardenAdvance();
 }
-function limbClick(event) {
-  const target = selector => event.target.closest(selector);
-  const key = target('li[data-key]')?.getAttribute('data-key');
-  if (target('[data-open]')) {
-    limbState.turn++;
-    limbState.detail = null;
-    limbState.open = limbState.open === key ? null : key;
-    if (limbState.open) return limbSearchFor(key, '');
-    return limbRender();
-  }
-  if (target('[data-pick]')) return limbPick(key, target('[data-pick]').getAttribute('data-pick'));
-  if (target('[data-undo]')) return limbUndo(key);
-  if (target('[data-more]')) {
-    const group = target('[data-more]').getAttribute('data-more');
-    limbState.shown[group] = (limbState.shown[group] || LIMB_PAGE) + LIMB_PAGE;
-    return limbRender();
-  }
-}
-limbEl('#limb-groups').addEventListener('click', limbClick);
-limbEl('#limb-groups').addEventListener('submit', event => {
-  event.preventDefault();
-  if (limbState.open && !limbState.busy) limbSearchFor(limbState.open, new FormData(event.target).get('q').trim());
+gardenEl().addEventListener('click', event => {
+  const target = name => event.target.closest(`[${name}]`)?.getAttribute(name);
+  if (target('data-pick')) return gardenPick(target('data-pick'));
+  if (target('data-undo')) return gardenUndo(target('data-undo'));
+  if (target('data-act')) return gardenAct(target('data-act'));
 });
-// `toggle` does not bubble: listen in the capture phase so a re-render keeps the groups the owner opened.
-limbEl('#limb-groups').addEventListener('toggle', event => {
-  const group = event.target.getAttribute('data-group');
-  if (event.target.open) limbState.opened.add(group);
-  else limbState.opened.delete(group);
-}, true);
-limbEl('#limb-next').addEventListener('click', limbLoad);
-limbLoad();
+gardenEl().addEventListener('submit', event => {
+  event.preventDefault();
+  const query = String(new FormData(event.target).get('q') || '').trim();
+  if (query && gd.card && !gd.busy) gardenSearch(query);
+});
+gardenLoadLater();
+gardenAdvance();

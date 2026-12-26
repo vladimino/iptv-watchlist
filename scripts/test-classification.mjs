@@ -80,6 +80,9 @@ export const FILES={
  "letterboxd-archive-old-flow-gone.mjs": {
   "suite": "core"
  },
+ "admin-limb-garden.mjs": {
+  "suite": "core"
+ },
  "admin-limb-startup.mjs": {
   "suite": "core"
  },

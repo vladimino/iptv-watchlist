@@ -46,6 +46,8 @@ function limbCandidate(id,movie,hit){
   directors:names((movie?.credits?.crew||[]).filter(person=>person.job==='Director')).slice(0,3),cast:names(movie?.credits?.cast).slice(0,4),
   overview:String(source.overview||'').slice(0,400)||null,poster:source.poster_path?'https://image.tmdb.org/t/p/w185'+source.poster_path:null};
 }
+// A pasted TMDB movie link names one film: it is read by id, not searched as text (a bare number stays a title, «1917»).
+const LIMB_TMDB_LINK=/themoviedb\.org\/movie\/([1-9]\d*)/;
 async function adminLimbCandidates(env,url){
  const key=drKey(url.searchParams.get('key'));
  const q=(url.searchParams.get('q')||'').trim();
@@ -55,12 +57,13 @@ async function adminLimbCandidates(env,url){
  const {observation,decision}=stored;
  const programme={title:observation.rawTitles?.[0]||observation.title||'',year:observation.year??null,minutes:limbMinutes(observation),
   description:observation.description||null,categories:Array.isArray(observation.categories)?observation.categories:[]};
+ const linked=DiscoveryIdentity.identityMovieId(LIMB_TMDB_LINK.exec(q)?.[1]);
  let results;
- try{results=await limbSearch(env,q||observation.title||'');}
+ try{results=linked?[]:await limbSearch(env,q||observation.title||'');}
  catch{return json({programme,query:q||observation.title||'',candidates:[],searchFailed:true});}
  const hits=new Map(results.filter(hit=>hit&&DiscoveryIdentity.identityMovieId(hit.id)).map(hit=>[String(hit.id),hit]));
  // With no typed query, the observation's own confirmed id and the scorer's held id come first.
- const own=q?[]:[observation.confirmedTmdbId,decision.scoring?.acceptedTmdbId].map(DiscoveryIdentity.identityMovieId).filter(Boolean);
+ const own=linked?[linked]:q?[]:[observation.confirmedTmdbId,decision.scoring?.acceptedTmdbId].map(DiscoveryIdentity.identityMovieId).filter(Boolean);
  const ids=[...new Set([...own,...hits.keys()])].slice(0,LIMB_CANDIDATES_MAX);
  const details=await Promise.all(ids.map(async id=>{try{return await tmdbRequest(env,'movie/'+id+'?language=ru-RU&append_to_response=credits');}catch{return null;}}));
  const admitted=ids.length?await DiscoveryAuthority.readAdmissionsById(env,ids.flatMap(id=>['tmdb_'+id,'tmdb_tv_'+id])):{films:new Map()};
