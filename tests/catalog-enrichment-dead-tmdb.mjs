@@ -45,9 +45,8 @@ async function world({lid='abc',tmdb='603',control=true,scope='rated'}={}){
  return {file,env,generation,leaseId:lease.leaseId};
 }
 const step=(w,fetchImpl,now=at(10),over={})=>PR.processFilm(w.env,{filmId:FILM,leaseId:w.leaseId,generation:w.generation,now,tools,fetchImpl,env:w.env,...over});
-const DEAD='603',NEW='999',PAGE='https://letterboxd.com/film/dead-one/';
-const page=(tmdb,imdb)=>`<html><head><meta property="og:title" content="X (1999)"><script type="application/ld+json">{"name":"X","releasedEvent":[{"startDate":"1999"}]}</script></head><body data-tmdb-id="${tmdb}" data-tmdb-type="movie"><a href="http://www.imdb.com/title/${imdb}/maindetails" class="micro-button track-event" data-track-action="IMDb" target="_blank">IMDb</a><div class="review"><a href="https://www.imdb.com/title/tt9999999/">see also</a></div></body></html>`;
-function upstream({wd=['tt1111111'],lb='forbidden',successor={},during=null,find={movie_results:[{id:Number(NEW)}],tv_results:[]},merged={}}={}){
+const DEAD='603',NEW='999';
+function upstream({wd=['tt1111111'],successor={},during=null,find={movie_results:[{id:Number(NEW)}],tv_results:[]},merged={}}={}){
  const calls=[];
  const impl=async url=>{
   url=String(url);calls.push(url);
@@ -59,8 +58,6 @@ function upstream({wd=['tt1111111'],lb='forbidden',successor={},during=null,find
   }
   if(url.startsWith('https://api.themoviedb.org/'))return res(404,'{}');
   if(url.startsWith('https://query.wikidata.org/'))return res(200,JSON.stringify({results:{bindings:decodeURIComponent(url).includes('P345')?wd.map(value=>({imdb:{value}})):[]}}));
-  if(url==='https://letterboxd.com/tmdb/'+DEAD+'/')return lb==='forbidden'?res(403,'Forbidden'):res(302,'',{location:PAGE});
-  if(url===PAGE)return res(200,page(DEAD,lb));
   throw new Error('unexpected '+url);
  };
  impl.calls=calls;
@@ -80,12 +77,13 @@ const attempt=(w,up,seconds=20,over)=>step(w,up,at(seconds),over);
 const later=days=>days*86400;
 const reset=w=>sqlite(w.file,"UPDATE catalog_enrichment_state SET retry_at=NULL WHERE part<>'film'");
 
-// Wikidata proof, Letterboxd refuses: the same film.id takes the successor, the dead id is kept untrusted and still opens the Film.
+// Wikidata proof: the same film.id takes the successor, the dead id is kept untrusted and still opens the Film.
 {
  const w=await dead(),up=upstream();
  const result=await attempt(w,up);
  assert.deepEqual([result.state,result.reason],['replan','tmdb_successor']);
  assert.deepEqual(claims(w.file),[FILM+' tmdb '+NEW+' 1',FILM+' tmdb_dead '+DEAD+' 0']);
+ assert.equal(up.calls.some(url=>url.includes('letterboxd.com')),false);
  const proof=JSON.parse(rows(w.file,"SELECT provenance_json AS p FROM film_external_id WHERE scheme='tmdb'")[0].p);
  assert.deepEqual([proof.imdb,proof.evidence,proof.replaced],['tt1111111',['wikidata'],DEAD]);
  // the ordinary enrichment then re-checks the anchors and refreshes the Film from the successor
@@ -94,11 +92,6 @@ const reset=w=>sqlite(w.file,"UPDATE catalog_enrichment_state SET retry_at=NULL 
  assert.equal(rows(w.file,"SELECT status FROM catalog_enrichment_state WHERE part='core' AND source='tmdb'")[0].status,'complete');
  const found=await catalogCanonicalFilmFromD1(w.env,DEAD);
  assert.deepEqual([found.state,found.film.tmdbId],['found',NEW]);
-}
-// The Letterboxd page alone is evidence when it names the dead id.
-{
- const w=await dead();
- assert.equal((await attempt(w,upstream({wd:[],lb:'tt2222222'}))).reason,'tmdb_successor');
 }
 // A merged IMDb title: the old id resolves to nothing, IMDb's redirect names the surviving one.
 {
@@ -119,7 +112,7 @@ for(const merged of [{},{status:200},{status:301,location:'https://example.com/t
 // Every doubt moves nothing.
 for(const [name,options,reason] of [
  ['no IMDb id anywhere',{wd:[]},'no_imdb_evidence'],
- ['two different IMDb ids',{lb:'tt2222222'},'imdb_ids_disagree'],
+ ['two different IMDb ids',{wd:['tt1111111','tt2222222']},'imdb_ids_disagree'],
  ['the IMDb id resolves to nothing',{find:{movie_results:[],tv_results:[]}},'imdb_unresolved'],
  ['the IMDb id is a TV show',{find:{movie_results:[],tv_results:[{id:80346}]}},'imdb_is_tv'],
  ['several movies',{find:{movie_results:[{id:1},{id:2}],tv_results:[]}},'imdb_several_movies'],
@@ -128,11 +121,11 @@ for(const [name,options,reason] of [
  const result=await attempt(w,up);
  assert.equal(result.report.deadTmdb.reason,reason,name);
  assert.deepEqual(claims(w.file),untouched,name);
- // paced: the next pass asks neither Wikidata, Letterboxd nor /find
+ // paced: the next pass asks neither Wikidata nor /find
  reset(w);
  const again=upstream(options);
  await attempt(w,again,later(2));
- assert.equal(again.calls.filter(url=>!url.startsWith('https://api.themoviedb.org/3/movie/')&&!url.includes('rdfs')).some(url=>url.includes('/find/')||url.includes('letterboxd.com')||decodeURIComponent(url).includes('P345')),false,name+': paced');
+ assert.equal(again.calls.filter(url=>!url.startsWith('https://api.themoviedb.org/3/movie/')&&!url.includes('rdfs')).some(url=>url.includes('/find/')||decodeURIComponent(url).includes('P345')),false,name+': paced');
 }
 // A survivor that already exists needs a merge: not done.
 {

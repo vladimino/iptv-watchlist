@@ -577,7 +577,7 @@ writeAtomic('dist/server/index.js',[
   'const {PERSON_MUTATION_OPERATION,personMutationDigest,personMutationOperation,planPersonMutation}=CanonicalPersonMutation;\n'),
  scopedImports('src/catalog-enrichment-dead-tmdb.js','CatalogEnrichmentDeadTmdb','const {database,failed,many,one}=FilmPersonAuthority;\n'+
   'const {mutateFilm}=CanonicalMutations;\n'+
-  'const {fetchImdbFromWikidata,fetchImdbFromLetterboxd,findTmdbByImdb,fetchImdbRedirect,fetchTmdbIdentity}=CatalogEnrichmentSources;\n'),
+  'const {fetchImdbFromWikidata,findTmdbByImdb,fetchImdbRedirect,fetchTmdbIdentity}=CatalogEnrichmentSources;\n'),
  scopedImports('src/catalog-enrichment-producer.js','CatalogEnrichmentProducer','const {database,failed,many,one}=FilmPersonAuthority;\n'+
   'const {Plan}=CatalogEnrichmentPlan;\n'+
   'const {readControl,emitUpgradeStatement}=CatalogEnrichmentStore;\n'+

@@ -28,6 +28,12 @@ TMDB removes duplicate movie records. A Film whose only identity is such an id a
 
 **Accepted with the decision:** IMDb's conditions of use restrict automated access. Item 3 is one request for one title, at the pacing of item 10, reads only the redirect target and works around no refusal; accepting this record accepts that request.
 
+## Amendment of 2026-12-26: Wikidata is the only source of the IMDb id
+
+**Approval source:** APPROVAL_URL (Product Owner, option "remove Letterboxd, the rest by hand")
+
+In production Letterboxd answered `forbidden` to the Worker for `letterboxd.com/tmdb/<id>/`, and each refusal started the shared Letterboxd cooldown, which paused other Letterboxd requests. The Letterboxd request of decision 2 is removed, and with it the exception to ADR 0256. Everything else stands. A Film whose dead id has no IMDb id in Wikidata is not moved automatically. The text below about the Letterboxd page is historical.
+
 ## Amendments
 
 - **ADR 0256:** an automatic reverse lookup is allowed for this one case: reading the Letterboxd page of a dead TMDB id **as evidence of its IMDb id**. It never adds a Letterboxd claim. The ban stands everywhere else.
