@@ -337,7 +337,8 @@ const PersonCatalog=(()=>{
    // 'back' is «К списку» of a Person page: a new history entry that restores the loaded pages and the scroll like Back.
    // AIR-1204: an address without filters shows the remembered ones and names them.
    let search=next.url.search;
-   const saved=next.navigation==='pop'||typeof FilterMemory==='undefined'?'':FilterMemory.recall('people',search);
+   // «К списку» ('back') returns the list that was left, so it takes its address as it is, as Back does.
+   const saved=next.navigation==='pop'||next.navigation==='back'||typeof FilterMemory==='undefined'?'':FilterMemory.recall('people',search);
    if(saved){const href=pageHref(parse(saved));search=href.slice(PAGE.length);if(search)next.replace(href);}
    const state=parse(search),held=next.navigation==='pop'||next.navigation==='back'?memory.get(pageHref(state)):null;
    rememberList(state,deps.window);

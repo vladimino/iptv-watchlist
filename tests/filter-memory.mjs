@@ -36,6 +36,19 @@ assert.equal(CatalogSearch.recalledHref('/films'),'/films?csort=alphabetical&cge
 assert.equal(CatalogSearch.recalledHref('/films?cwatch=1'),'/films?cwatch=1');
 assert.equal(CatalogSearch.recalledHref('/'),'/');
 
+// A load of «Программа» never reads its own address as programme filters: they come from the home it returns to.
+const app=fs.readFileSync('public/app.js','utf8'),from=app.indexOf('async function finishProgrammeUi(){'),finish=app.slice(from,app.indexOf('\n}',from)+2);
+const restoredFrom=async href=>{
+ const seen=[];
+ await new Function('window','ReturnHome','restoreUrl','recalledHome','guideRequested','personRouteFromLocation','filmIdFromLocation',
+  'let programmeReady=false,urlReady=false;const updateSourceInfo=()=>{},initPeopleFilters=()=>{},initFilmCompare=()=>{},refreshGenreOptions=()=>{},registerModelTool=async()=>{},applyFilmScreen=()=>{};\n'+finish+'\nreturn finishProgrammeUi();')
+  ({location:{href}},ReturnHome,(...args)=>seen.push(args),value=>value,()=>new URL(href).pathname==='/guide',()=>null,()=>null);
+ return seen;
+};
+assert.deepEqual(await restoredFrom('https://iptv.local/guide?channel=123&anticipated=1'),[['/']]);
+assert.deepEqual(await restoredFrom('https://iptv.local/guide?channel=123&return=%2F%3Fgenre%3Da'),[['/?genre=a']]);
+assert.deepEqual(await restoredFrom('https://iptv.local/?genre=a'),[[]]);
+
 // A blocked store costs only the memory.
 globalThis.localStorage={getItem(){throw new Error('blocked');},setItem(){throw new Error('blocked');},removeItem(){throw new Error('blocked');}};
 FilterMemory.save('main','genre=a');

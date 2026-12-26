@@ -794,9 +794,9 @@ function recallOnLoad(){
  const next=onHomeScreen()?recalledHome(current):currentPathname()==='/films'?recalledFilms(current):current;
  if(next!==current)window.history.replaceState(window.history.state,'',next);
 }
-function restoreUrl(){
+function restoreUrl(href=window.location.href){
  urlRestoring=true;
- Object.assign(state,readUrlState(new URL(window.location.href)));
+ Object.assign(state,readUrlState(new URL(href,window.location.href)));
  $('#sort').value=state.sort;
  
  $('#year-from').value=state.from;$('#year-to').value=state.to;$('#runtime-max').value=state.maxRuntime??'';
@@ -3374,6 +3374,9 @@ async function finishProgrammeUi(){
  refreshGenreOptions();
  const openingFilm=filmIdFromLocation();
  if(openingFilm)applyFilmScreen(openingFilm);
+ // AIR-1204: the address of «Программа» is the guide's own (its `channel` and `anticipated` are also programme keys), so the programme filters come from
+ // the home it returns to.
+ else if(guideRequested())restoreUrl(recalledHome(ReturnHome.homeOf(ReturnHome.fromSearch(new URL(window.location.href).search))));
  else if(!personRouteFromLocation())restoreUrl();
  urlReady=true;
  programmeReady=true;

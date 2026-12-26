@@ -361,11 +361,16 @@ const PersonPage=(()=>{
   link?.focus({preventScroll:true});
   return !!link;
  }
- const remember=()=>{if(typeof FilterMemory!=='undefined')FilterMemory.save('person',query(model.filters));};
+ // The state is shared by all Persons: a role that this one-role Person had to drop stays remembered until the owner changes the role or resets.
+ function remember(change){
+  if(typeof FilterMemory==='undefined')return;
+  const role=!('role' in change)&&model.person&&oneRole(model.person)?readFilters(FilterMemory.recall('person','')).role:'';
+  FilterMemory.save('person',query(role?{...model.filters,role}:model.filters));
+ }
  function setFilters(change){
   model.filters={...model.filters,...change};
   model.context.replace(pageHref(model.personId,model.filters));
-  remember();
+  remember(change);
   paintFilters();
   loadFilms();
  }
