@@ -72,10 +72,14 @@ function overviewTodoItem(item,state,rows){
   case 'stopped':return overviewCard(item.state,item.title,since,state.background?.stopAll?.paused?`<button type="button" class="background-button is-resume" data-switch="all"${state.busy?' disabled':''}>${BACKGROUND_ICON.resume}<span>Возобновить всё</span></button>`:'');
   case 'paused':return overviewCard('y',item.title,since,overviewSwitch(rows,item.key,state.busy));
   case 'predictions':{
-   const title=item.days!==null?`${item.title} ${item.days} ${overviewPlural(item.days,'день','дня','дней')}`:item.state==='y'?'Прогнозы задерживаются':item.title;
-   const happened=item.runAt?`${overviewDate(item.runAt,now)} запуск ${item.runEnd}`:'';
+   // Every line is true in every state: a fresh success is never «not computing», and a passed run is never the explanation of a stall by itself.
+   const count=item.days??item.hours,words=item.days?['день','дня','дней']:['час','часа','часов'];
+   const title=item.recovered?'Прогнозы: расчёт прошёл, тревога ещё не снята':item.state==='y'?'Прогнозы задерживаются':count?`${item.title} ${count} ${overviewPlural(count,...words)}`:item.title;
+   const at=item.runAt?overviewDate(item.runAt,now):'',gap=item.lastSuccessAt?Date.parse(item.runAt)-Date.parse(item.lastSuccessAt):Infinity,later=gap>300000,older=gap<-300000;
+   const happened=item.recovered?'Недавно был успешный расчёт, но монитор ещё не закрыл прежнюю проблему':!at?problems:item.runEnd!=='прошёл'?`${at} запуск ${item.runEnd}`:older?`Последний запуск в журнале ${at}, успешный расчёт был позже`:later?`Запуск ${at} прошёл, но расчёт не подтверждён`:`После запуска ${at} новых расчётов нет`;
+   const todo=item.recovered?'подожди следующей проверки монитора (раз в час)':'проверь, включены ли задачи в ChatGPT; если ты выключил их намеренно, остановка ожидаема';
    return overviewCard(item.state,title,item.lastSuccessAt?'последний успех '+overviewDate(item.lastSuccessAt,now):'',overviewRunControl('predictions',state),
-    body(overviewFacts([['Что случилось',happened||problems],['Причина',item.reason],['Что сделать','проверь, включены ли задачи в ChatGPT']])+acts(overviewExternal(OVERVIEW_CHATGPT,'Открыть задачи ChatGPT','main'),overviewLink('/events?type=enrichment','Запуски прогнозов'),overviewSwitch(rows,'predictions',state.busy))));
+    body(overviewFacts([['Что случилось',happened],['Причина',item.recovered?null:item.reason],['Что сделать',todo]])+acts(overviewExternal(OVERVIEW_CHATGPT,'Открыть задачи ChatGPT','main'),overviewLink('/events?type=enrichment','Запуски прогнозов'),overviewSwitch(rows,'predictions',state.busy))));
   }
   case 'monitoring':return overviewCard(item.state,item.title,item.at?'сбой '+overviewDate(item.at,now,true):'','',
    body(overviewFacts([['Причина',item.reason],['Что случилось',problems]])+acts('<button type="button" class="ov-btn main" data-monitor-test>Проверить связь</button>',overviewExternal(OVERVIEW_LOGS,'Логи в Cloudflare'))));

@@ -21,7 +21,7 @@ function adminNamelessFoot(model) {
     const walking = model.read ? `Читаю дальше, прочитано порций: ${model.read}. <button type="button" class="pc-link" data-nameless-stop>Остановить</button>` : 'Читаю…';
     return `<p class="pl-note" role="status">${walking}</p>`;
   }
-  if (model.status === 'unavailable') return '<p class="pl-note" role="alert">Список сейчас недоступен. Это не значит, что все имена есть.</p>';
+  if (model.status === 'unavailable') return '<p class="pl-note" role="alert">Список сейчас недоступен. Это не значит, что все имена есть. <button type="button" class="pc-link" data-nameless-restart>Повторить</button></p>';
   if (model.status === 'error') return '<p class="pl-note" role="alert">Список не прочитан до конца. <button type="button" class="pc-link" data-nameless-restart>Повторить</button></p>';
   if (model.next && !model.rows.length) return '<p class="pl-note" role="status">Прочитана только часть списка, в ней никого.</p><button type="button" class="pc-link pl-more" data-nameless-more>Продолжить</button>';
   if (model.next) return '<button type="button" class="pc-link pl-more" data-nameless-more>Показать ещё</button>';

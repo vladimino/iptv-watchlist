@@ -38,7 +38,7 @@ const PARITY_SETTLES_MAX = 2;
 const OPEN_ATTEMPTS = 3;
 // The self-running pass (AIR-980). One portion per cron firing; the lease covers the longest possible cron invocation, so a portion never overlaps another.
 const AUTORUN_KEY = PERSON_SEARCH_PASS_PREFIX + 'autorun.json';
-export const PERSON_SEARCH_AUTORUN = Object.freeze({limit: 50, pages: 5, leaseMs: 15 * 60 * 1000, backoffMs: 30 * 60 * 1000, overloadsMax: 3, unfinishedMax: 3, movedPortionsMax: 40, stalledPortionsMax: 40});
+export const PERSON_SEARCH_AUTORUN = Object.freeze({limit: 50, pages: 5, leaseMs: 15 * 60 * 1000, backoffMs: 5 * 60 * 1000, overloadsMax: 6, unfinishedMax: 3, movedPortionsMax: 40, stalledPortionsMax: 40});
 // 15:30 to 17:30 UTC is left to the EPG run.
 const PAUSE_FROM = 15 * 60 + 30, PAUSE_TO = 17 * 60 + 30;
 const DEFECTS = ['missing', 'stale', 'extra', 'unavailable', 'retiredWithoutRedirect', 'strays'];
@@ -489,7 +489,9 @@ export async function advancePersonSearchAutorun(env, {now = () => Date.now(), o
   }
   if (!stored?.state.running) return null;
   const {state} = stored, at = now(), day = new Date(at), minute = day.getUTCHours() * 60 + day.getUTCMinutes();
-  if ((minute >= PAUSE_FROM && minute < PAUSE_TO) || at < state.notBefore || at < state.leaseUntil) return null;
+  // A wait stored under a longer back-off is cut to the current one, counted from the portion that set it.
+  const notBefore = Math.min(state.notBefore, Date.parse(state.updatedAt) + PERSON_SEARCH_AUTORUN.backoffMs);
+  if ((minute >= PAUSE_FROM && minute < PAUSE_TO) || at < notBefore || at < state.leaseUntil) return null;
   // Portions that never came back (the invocation was cut off) would repeat for ever.
   if (state.unfinished >= PERSON_SEARCH_AUTORUN.unfinishedMax) {
     await saveAutorun(env, {...state, running: false, stopped: 'portion_never_finished', updatedAt: day.toISOString()}, stored.etag);

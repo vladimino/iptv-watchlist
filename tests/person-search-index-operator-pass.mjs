@@ -499,15 +499,30 @@ for (const index of PERSON_SEARCH_REQUIRED_INDEXES) {
   for (const time of ['15:30', '16:00', '17:29']) { at = Date.parse('2026-12-26T' + time + ':00Z'); assert.equal(await tick(slow), null, time); }
   assert.equal(entered, 1);
 
-  // overload backs off and stops after three in a row; a success resets the count
+  // overload backs off 5 minutes and stops after six in a row; a success resets the count
   at = NOON + 86400000;
   const overloaded = answer({ok: false, reason: 'read_failed', failureClass: 'overloaded'});
   await tick(overloaded);
+  assert.equal(state().notBefore, at + 5 * 60 * 1000);
+  at += 5 * 60 * 1000 - 1;
   assert.equal(await tick(overloaded), null, 'backing off');
   at += PERSON_SEARCH_AUTORUN.backoffMs; await tick(answer({ok: true, complete: false}));
   assert.equal(state().overloads, 0);
-  for (let i = 0; i < 3; i += 1) { at += PERSON_SEARCH_AUTORUN.backoffMs; await tick(overloaded); }
-  assert.deepEqual([state().stopped, state().overloads], ['overloaded', 3]);
+  for (let i = 0; i < 5; i += 1) { at += PERSON_SEARCH_AUTORUN.backoffMs; await tick(overloaded); }
+  assert.deepEqual([state().running, state().overloads], [true, 5]);
+  at += PERSON_SEARCH_AUTORUN.backoffMs; await tick(overloaded);
+  assert.deepEqual([state().stopped, state().overloads], ['overloaded', 6]);
+
+  // a run stored under the former 30 minute back-off and 3 portion threshold waits 5 minutes and goes on
+  at = NOON + 86400000;
+  await start({});
+  env.BUCKET.objects.get(KEY).body = JSON.stringify({...state(), overloads: 2, updatedAt: new Date(at).toISOString(), notBefore: at + 30 * 60 * 1000});
+  at += 5 * 60 * 1000 - 1;
+  assert.equal(await tick(overloaded), null, 'clamped wait not over');
+  at += 1;
+  await tick(overloaded);
+  assert.deepEqual([state().running, state().overloads, state().notBefore], [true, 3, at + 5 * 60 * 1000]);
+  await run(env, {mode: 'stop'});
 
   // every other stop is final at once
   const counts = {examined: 1, missing: 0, stale: 0, extra: 0, unavailable: 0, retiredWithoutRedirect: 0, strays: 0};
@@ -577,7 +592,7 @@ for (const index of PERSON_SEARCH_REQUIRED_INDEXES) {
   // resume after each stop that leaves the pass clean
   const stops = {
     owner: async () => { await run(env, {mode: 'stop'}); },
-    overloaded: async () => { for (let i = 0; i < 3; i += 1) { at += PERSON_SEARCH_AUTORUN.backoffMs; await advancePersonSearchAutorun(env, {now: () => at, operator: async () => ({body: {ok: false, reason: 'authority_unreadable'}})}); } },
+    overloaded: async () => { for (let i = 0; i < PERSON_SEARCH_AUTORUN.overloadsMax; i += 1) { at += PERSON_SEARCH_AUTORUN.backoffMs; await advancePersonSearchAutorun(env, {now: () => at, operator: async () => ({body: {ok: false, reason: 'authority_unreadable'}})}); } },
     portion_never_finished: async () => { env.BUCKET.objects.get(KEY).body = JSON.stringify({...state(), unfinished: PERSON_SEARCH_AUTORUN.unfinishedMax}); await tick(); },
     not_converging: async () => { for (let i = 0; i < PERSON_SEARCH_AUTORUN.movedPortionsMax; i += 1) await advancePersonSearchAutorun(env, {now: () => at, operator: async () => ({body: {ok: true, complete: false, movedSettles: 1}})}); },
   };

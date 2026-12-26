@@ -334,68 +334,55 @@ export function createComputedDiagnostics({db,facade,planner,context,resolveFilm
   const rows=await run(`SELECT film_id FROM film_prediction_retry WHERE ${where} ORDER BY film_id LIMIT ?`,[...binds,limit]);
   return rows.map(row=>row.film_id);
  }
+ // The two Admin page overlays (health, limbo) never run the whole-catalogue census (`picture`/`planner.diagnostics`) and never walk the catalogue: a page load
+ // reads the named programme Films by key and the retry table. Catalogue counts are therefore null (`census:'not_read'`), never zero.
+ async function overlayBase(){
+  const ctx=await active();
+  const retry=await retryAggregate(ctx.now);
+  return {ctx,retry,counts:{census:'not_read',provenEligible:null,eligible:null,unclassified:null,deferred:retry.deferred,exhausted:retry.exhausted,recoveryWaiting:null,staged:null,nextRetryAt:retry.nextRetryAt}};
+ }
  async function healthOverlay(records,run){
-  const pic=await picture();
+  const {ctx,counts}=await overlayBase();
   const list=Array.isArray(records)?records:[];
   const resolved=await resolveRecords(list);
   const ids=resolved.map(record=>record.filmId).filter(Boolean);
-  const inspected=await inspectMap(ids,pic.ctx);
+  const inspected=await inspectMap(ids,ctx);
   const retries=await retryByIds(ids);
-  const membership={},retryMap={};
+  const membership={},retryMap={},sample=[],sampleFrontier=[];
   for(const record of resolved){
    if(!record.filmId||!inspected.has(record.filmId)){membership[record.recordId]=null;continue;}
    const row=inspected.get(record.filmId);
    const facts=factsOf(row,retries.get(record.filmId)||null);
    membership[record.recordId]=facts.outstanding;
+   if(facts.eligibleNow===true&&sample.length<10)sample.push(record.filmId);
+   if(facts.cause==='frontier_unknown'&&sampleFrontier.length<10)sampleFrontier.push(record.filmId);
    const retry=retries.get(record.filmId);
    if(retry)retryMap[record.recordId]={attempts:retry.attempts,retryAt:stamp(retry.retry_at),failedAt:stamp(retry.failed_at),kind:retry.kind,lastRunId:runId(retry.last_run_id)};
   }
-  let sample=[],sampleFrontier=[];
-  let after=null;
-  const wantFrontier=pic.unclassified>0;
-  while(sample.length<10||(wantFrontier&&sampleFrontier.length<10)){
-   const rows=await planner.page(pic.ctx,'ordinary',after,PAGE);
-   if(!rows.length)break;
-   const pageInspect=await inspectMap(rows.map(row=>row.film_id),pic.ctx);
-   for(const row of rows){
-    const facts=factsOf(pageInspect.get(row.film_id),null);
-    if(facts.eligibleNow===true&&sample.length<10)sample.push(row.film_id);
-    if(facts.cause==='frontier_unknown'&&sampleFrontier.length<10)sampleFrontier.push(row.film_id);
-   }
-   if(rows.length<PAGE)break;
-   const next=keyOf(rows[rows.length-1]);
-   if(sameKey(next,after))break;
-   after=next;
-   if(sample.length>=10&&sampleFrontier.length>=10)break;
-  }
   const clock=suppliedRun(run);
-  return {computed:true,membership,retries:retryMap,counts:{provenEligible:pic.proven,eligible:pic.eligible,unclassified:pic.unclassified,deferred:pic.retry.deferred,exhausted:pic.retry.exhausted,recoveryWaiting:pic.recoveryWaiting,staged:pic.held,nextRetryAt:pic.retry.nextRetryAt},sample,sampleFrontier,sampleDeferred:await sampleIds(pic.ctx,'deferred',10),sampleExhausted:await sampleIds(pic.ctx,'exhausted',10),hotPending:[],coldPending:[],pending:[],programmeRunId:null,observedAt:iso(pic.ctx.now),lastCheckAt:clock.lastCheckAt,lastBatch:clock.lastBatch,refreshedAt:null,frontier:frontierOf(pic)};
+  return {computed:true,census:'not_read',membership,retries:retryMap,counts,sample,sampleFrontier,sampleDeferred:await sampleIds(ctx,'deferred',10),sampleExhausted:await sampleIds(ctx,'exhausted',10),hotPending:[],coldPending:[],pending:[],programmeRunId:null,observedAt:iso(ctx.now),lastCheckAt:clock.lastCheckAt,lastBatch:clock.lastBatch,refreshedAt:null,frontier:null};
  }
  function retryDetail(row){
   if(!row)return {attempts:null,kind:null,retryAt:null,failedAt:null,lastRunId:null};
   return {attempts:Number.isInteger(row.attempts)?row.attempts:null,kind:typeof row.kind==='string'?row.kind:null,retryAt:stamp(row.retry_at),failedAt:stamp(row.failed_at),lastRunId:runId(row.last_run_id)};
  }
- function laneWitness(lane){
-  return {exact:lane.exact,unclassified:lane.unclassified,unknownAge:lane.unknownAge,possibly:lane.possibly,oldestReadySinceMs:lane.oldestReadySinceMs??null,oldestAgeIsLowerBound:!!lane.oldestAgeIsLowerBound};
- }
- function projectionVersion(pic,byStoredId,extras){
+ function projectionVersion(ctx,counts,byStoredId,extras){
   const film=fact=>({outstanding:fact.outstanding??null,lane:fact.lane??null,status:fact.status??null,attempts:fact.attempts??null,kind:fact.kind??null,retryAt:fact.retryAt??null,failedAt:fact.failedAt??null,lastRunId:fact.lastRunId??null});
   const known=Object.keys(byStoredId).sort().map(id=>({id,...film(byStoredId[id])}));
   const extra=extras.map(item=>({id:item.filmId,...film(item)})).sort((left,right)=>left.id<right.id?-1:left.id>right.id?1:0);
   const witness={
    known,extras:extra,
-   context:{profileHash:pic.ctx.profileHash??null,profileVersion:pic.ctx.profileVersion??null,programmeRunId:pic.ctx.programmeRunId??null,fingerprintSchemaVersion:pic.ctx.fingerprintSchemaVersion??null,fingerprintPromptVersion:pic.ctx.fingerprintPromptVersion??null,predictionPromptVersion:pic.ctx.predictionPromptVersion??null},
-   counts:{proven:pic.proven,eligible:pic.eligible,unclassified:pic.unclassified,deferred:pic.retry.deferred,exhausted:pic.retry.exhausted,recoveryWaiting:pic.recoveryWaiting,staged:pic.held,nextRetryAt:pic.retry.nextRetryAt??null},
-   frontier:{hot:laneWitness(pic.hot),cold:laneWitness(pic.cold),recoveryWaiting:pic.recoveryWaiting},
+   context:{profileHash:ctx.profileHash??null,profileVersion:ctx.profileVersion??null,programmeRunId:ctx.programmeRunId??null,fingerprintSchemaVersion:ctx.fingerprintSchemaVersion??null,fingerprintPromptVersion:ctx.fingerprintPromptVersion??null,predictionPromptVersion:ctx.predictionPromptVersion??null},
+   counts,
   };
   return 'c1.'+sha256Hex(canon(witness));
  }
  async function limboOverlay(records){
-  const pic=await picture();
+  const {ctx,counts}=await overlayBase();
   const list=Array.isArray(records)?records:[];
   const resolved=await resolveRecords(list);
   const known=new Set(resolved.map(record=>record.filmId).filter(Boolean));
-  const inspected=await inspectMap([...known],pic.ctx);
+  const inspected=await inspectMap([...known],ctx);
   const retries=await retryByIds([...known]);
   const byStoredId={};
   for(const record of resolved){
@@ -407,35 +394,15 @@ export function createComputedDiagnostics({db,facade,planner,context,resolveFilm
   }
   const extras=[];
   const seen=new Set(known);
-  let after=null;
-  for(;;){
-   const rows=await planner.page(pic.ctx,'ordinary',after,PAGE);
-   if(!rows.length)break;
-   const pageInspect=await inspectMap(rows.map(row=>row.film_id),pic.ctx);
-   const pageRetry=await retryByIds(rows.map(row=>row.film_id));
-   for(const row of rows){
-    if(seen.has(row.film_id))continue;
-    const info=pageInspect.get(row.film_id);
-    const facts=factsOf(info,pageRetry.get(row.film_id)||null);
-    if(facts.outstanding!==true&&facts.cause!=='frontier_unknown')continue;
-    seen.add(row.film_id);
-    if(facts.cause==='frontier_unknown')continue;
-    extras.push({filmId:row.film_id,status:facts.work==='refresh'?'stale':'missing',lane:facts.lane,...retryDetail(pageRetry.get(row.film_id)||null)});
-   }
-   if(rows.length<PAGE)break;
-   const next=keyOf(rows[rows.length-1]);
-   if(sameKey(next,after))throw new ComputedDiagnosticsError('read_incomplete','limbo page did not advance');
-   after=next;
-  }
   const addRetry=async kind=>{
    let filmAfter=null;
    for(;;){
-    const nowIso=iso(pic.ctx.now);
+    const nowIso=iso(ctx.now);
     const where=kind==='exhausted'?'attempts>=?':'attempts<? AND retry_at IS NOT NULL AND retry_at>?';
     const binds=kind==='exhausted'?[RETRY_BUDGET]:[RETRY_BUDGET,nowIso];
     const rows=await run(`SELECT film_id,attempts,retry_at,failed_at,kind,last_run_id FROM film_prediction_retry WHERE ${where} AND (? IS NULL OR film_id>?) ORDER BY film_id LIMIT ?`,[...binds,filmAfter,filmAfter,PAGE]);
     if(!rows.length)break;
-    const pageInspect=await inspectMap(rows.map(row=>row.film_id),pic.ctx);
+    const pageInspect=await inspectMap(rows.map(row=>row.film_id),ctx);
     for(const row of rows){
      if(seen.has(row.film_id))continue;
      seen.add(row.film_id);
@@ -450,8 +417,8 @@ export function createComputedDiagnostics({db,facade,planner,context,resolveFilm
   };
   await addRetry('deferred');
   await addRetry('exhausted');
-  const version=projectionVersion(pic,byStoredId,extras);
-  return {computed:true,byStoredId,extras,version,counts:{provenEligible:pic.proven,eligible:pic.eligible,unclassified:pic.unclassified,deferred:pic.retry.deferred,exhausted:pic.retry.exhausted,recoveryWaiting:pic.recoveryWaiting,staged:pic.held,nextRetryAt:pic.retry.nextRetryAt},sample:[],sampleFrontier:[],frontier:frontierOf(pic)};
+  const version=projectionVersion(ctx,counts,byStoredId,extras);
+  return {computed:true,census:'not_read',byStoredId,extras,version,counts,sample:[],sampleFrontier:[],frontier:null};
  }
 
  return {operation,status,footerFacts,counts,monitorInputs,filmFacts,pending,healthOverlay,limboOverlay,categoryOfTier:CATEGORY_OF_TIER};
