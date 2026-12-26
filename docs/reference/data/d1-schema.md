@@ -1277,9 +1277,9 @@ A row means "a run published at or after the start time still listed this Film i
 
 `person_duplicate_dismissal` holds one row per pair the owner declared different: `person_low`, `person_high` (ordered, `person_low < person_high`, together the key) and `dismissed_at`. It is a queue preference, not identity evidence. Written and deleted only by `POST /api/admin/people/duplicates` and read by the [possible-duplicates read](../api/admin.md#possible-duplicates) (AIR-1119), which resolves a retired id through `person_redirect`.
 
-## Catalogue removal decisions (migration 0113, not applied)
+## Catalogue removal decisions (migration 0113, applied 26 Dec 2026)
 
-[`migrations/0113_film_catalog_removal.sql`](../../../migrations/0113_film_catalog_removal.sql) (AIR-1195, ADR 0311, [PR 2372](https://github.com/vladimino/iptv-watchlist/pull/2372)) adds the STRICT table `film_catalog_removal_decision`: one append-only row per owner decision, `remove` or `restore`; a restore supersedes the remove it undoes. Triggers refuse update, delete, replace, a second open remove and a restore of anything but the open remove. The view `film_removed` lists the Films with an open remove (`film_id`, `seq`, `removed_at`). No existing row changes. Schema version 113.
+[`migrations/0113_film_catalog_removal.sql`](../../../migrations/0113_film_catalog_removal.sql) (AIR-1195, ADR 0311, [PR 2372](https://github.com/vladimino/iptv-watchlist/pull/2372)) adds the STRICT table `film_catalog_removal_decision`: one append-only row per owner decision, `remove` or `restore`; a restore supersedes the remove it undoes. Triggers refuse update, delete, replace, a second open remove and a restore of anything but the open remove. The view `film_removed` lists the Films with an open remove (`film_id`, `seq`, `removed_at`). No existing row changes. Schema version 113; [apply runbook](../../runbooks/film-catalog-removal-apply.md). Applied 26 December 2026; independent readback pending ([evidence](../../evidence/d1-migration/air-1195-0113-apply-2026-12-26.md)).
 
 ## Footer Person counts (migration 0112, applied 26 Dec 2026)
 
