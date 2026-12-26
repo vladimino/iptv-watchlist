@@ -596,11 +596,15 @@ async function diRefreshIndex(env,run,key,sourceRecord,sourceScope,decision,deci
  }catch{companion={refreshed:false,reason:'error'};}
  return {refreshed:true,reason:null,removed:leaving,companion:companion.refreshed===true};
 }
+// ADR 0306: a manual choice is how several same-title candidates are resolved, so that one offer refusal does not stop it.
+function diOfferFor(offer,command){
+ return command?.manualChoice===true&&offer?.reason==='identity_ambiguous'?{...offer,available:true,reason:'eligible'}:offer;
+}
 async function diConfirm(request,env,url){
  if(!diPrincipal(request,url).owner)return drRefused('access_denied',403);
  return diConfirmApply(env,await drBody(request),{manual:true});
 }
-// `manual` is set only by the owner's browser route above: the year override of ADR 0306 is dropped for every other caller (MCP).
+// `manual` is set only by the owner's browser route above: the manual choice of ADR 0306 is dropped for every other caller (MCP).
 async function diConfirmApply(env,body,{manual=false}={}){
  if(!body)return drRefused('invalid_request',400);
  const key=drKey(body.key);
@@ -609,11 +613,12 @@ async function diConfirmApply(env,body,{manual=false}={}){
  const {bucket,versions}=drReadOnly(env.BUCKET);
  const observed=await drObserve(bucket,versions,key,Date.now(),null,env);
  if(observed.pin!==body.pin)return drRefused('stale_pin',409,{pin:observed.pin,reason:'stale_pin'});
- const offer=observed.identity;
+ const manualChoice=manual&&body.manualChoice===true;
+ const offer=diOfferFor(observed.identity,{manualChoice});
  if(!offer?.available)return drRefused('not_eligible',409,{pin:observed.pin,reason:offer?.reason||'not_eligible'});
  const film=body.effect==='assign'?await diCatalogFilm(env,typeof body.tmdbId==='string'?body.tmdbId:String(body.tmdbId??'')):{status:'recorded',film:null};
  if(film.status==='unavailable')return drRefused('not_eligible',409,{pin:observed.pin,reason:'catalogue_unread'});
- const command=DiscoveryIdentity.identityCommand(observed.record,{...body,yearOverride:manual&&body.yearOverride===true},film.film);
+ const command=DiscoveryIdentity.identityCommand(observed.record,{...body,manualChoice},film.film);
  if(!command.ok)return drRefused('not_eligible',409,{pin:observed.pin,reason:command.reason});
  const version=DiscoveryIdentity.identityVersion(observed.record.decisionHash,command.effect,command.tmdbId);
  const issue=DiscoveryIdentity.identityIssue(key,offer,command);
@@ -633,7 +638,7 @@ async function diConfirmApply(env,body,{manual=false}={}){
  }
  const application=DiscoveryIdentity.identityApplication(command.effect,offer,command);
  const plan=diPlan(observed.record,command);
- const stored={effect:command.effect,tmdbId:command.tmdbId,basis:command.basis,...(command.yearOverride?{yearOverride:true}:{})};
+ const stored={effect:command.effect,tmdbId:command.tmdbId,basis:command.basis,...(command.manualChoice?{manualChoice:true}:{})};
  const record={schemaVersion:1,kind:'discovery_identity_action',idempotencyKey:body.idempotencyKey,state:'approved',issued,command:stored,application,plan,createdAt:observed.now,startedAt:null,finishedAt:null,
   provenance:{actor:'owner',authority:'cloudflare_access',programmeRunId:observed.index.programmeRunId,manifestEtag:observed.index.manifestEtag,observationKey:key},
   beforeImage:null,afterImage:null,receipt:null,index:null};
@@ -766,7 +771,7 @@ async function diExecuteD1(env,body){
      availabilityCorrection=availabilityOldFilmId?await AvailabilityBinding.correctAvailabilityBinding(env,{oldFilmId:availabilityOldFilmId,tuples:[{lid:null,tmdb:parsed.tmdbId}],pin:availabilityPin,lease}):{moved:0,survivor:null,reason:availabilityPin?availabilityOldReason||'no_previous_film':'no_published_pin'};
     }catch{availabilityCorrection={moved:0,survivor:null,reason:'correction_unavailable'};}
    }
-   return json({replayed:result.outcome==='replay',receipt:result.receipt,state:'applied',durable:true,application:DiscoveryIdentity.identityApplication(parsed.effect,observed.identity,command),availabilityCorrection});
+   return json({replayed:result.outcome==='replay',receipt:result.receipt,state:'applied',durable:true,application:DiscoveryIdentity.identityApplication(parsed.effect,diOfferFor(observed.identity,command),command),availabilityCorrection});
   }
   if(result.outcome==='unknown')return drRefused('in_progress',409,{state:'unknown'});
   if(result.outcome==='expired')return drRefused('confirmation_expired',409);
@@ -824,7 +829,7 @@ async function diExecuteApply(env,body){
   const observed=await drObserve(bucket,versions,key,Date.now(),lease.id,env);
   const film=command.effect==='assign'?await diCatalogFilm(env,command.tmdbId):{status:'recorded',film:null};
   const decided=film.status==='unavailable'?{ok:false,reason:'catalogue_unread'}:DiscoveryIdentity.identityCommand(observed.record,command,film.film);
-  const offer=observed.identity;
+  const offer=diOfferFor(observed.identity,command);
   const version=observed.record?DiscoveryIdentity.identityVersion(observed.record.decisionHash,command.effect,command.tmdbId):null;
   const issue=DiscoveryIdentity.identityIssue(key,offer,decided.ok&&version===submitted.records[0].version?decided:{ok:false,reason:decided.reason||'record_changed'});
   const fresh={pin:observed.pin,now:observed.now,records:version?[{id:key,version}]:[],issues:[issue]};

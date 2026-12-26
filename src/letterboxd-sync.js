@@ -747,7 +747,7 @@ export function tickLog(fields) {
 }
 // The hourly-at-:30 entry. At most a few reads and one create per attempt. Inert unless the mode is `cloudflare`. Duplicate firings are safe: the slot row
 // is claimed by primary key before the create, and a second create attaches to the same deterministic instance id. It never throws.
-export async function ensure(env, {now = Date.now(), random = Math.random, ports = null, sleep = sleepFor, clock = () => Date.now(), log = tickLog} = {}) {
+export async function ensure(env, {now = Date.now(), random = Math.random, ports = null, sleep = sleepFor, clock = () => Date.now(), log = tickLog, retry = true} = {}) {
   // `writeId` marks the slot writes of this invocation, so a retry recognises a claim that committed although its read back failed.
   const tick = {writeId: uuid(), stage: 'mode_read', delivery: null, missed: 0, missedRead: false, missedFailed: false};
   const window = latestDueSlot(now), began = clock(), faults = [];
@@ -758,7 +758,8 @@ export async function ensure(env, {now = Date.now(), random = Math.random, ports
     attempts++;
     try { result = await ensureOnce(env, {now: attempts === 1 ? now : now + elapsed(), random, ports, tick}); }
     catch (error) { result = {started: false, reason: classifyThrown(error), errorClass: boundedName(error?.name) || 'Error'}; }
-    if (result.started || !TICK_TRANSIENT.includes(result.reason)) break;
+    // `retry: false` (the owner's press, ADR 0307): one attempt, so no in-process pause is held open in a request and none is skipped.
+    if (!retry || result.started || !TICK_TRANSIENT.includes(result.reason)) break;
     faults.push(tick.stage + ':' + result.reason);
     const ms = TICK_RETRY_PAUSES_MS[attempts - 1];
     if (ms === undefined || !fits(ms)) break;

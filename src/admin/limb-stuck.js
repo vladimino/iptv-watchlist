@@ -68,7 +68,7 @@ async function adminLimbCandidates(env,url){
  const candidates=ids.map((id,index)=>{
   if(!details[index]&&!hits.has(id))return null;
   const film=admitted.films?.get('tmdb_'+id)??admitted.films?.get('tmdb_tv_'+id)??null;
-  const gate=DiscoveryIdentity.identityCommand(record,{effect:'assign',tmdbId:id,basis:'preview',yearOverride:true},film);
+  const gate=DiscoveryIdentity.identityCommand(record,{effect:'assign',tmdbId:id,basis:'preview',manualChoice:true},film);
   return {...limbCandidate(id,details[index],hits.get(id)),refusal:gate.ok?null:gate.reason};
  }).filter(Boolean);
  return json({programme,query:q||observation.title||'',candidates,searchFailed:false});

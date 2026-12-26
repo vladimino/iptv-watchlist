@@ -155,7 +155,7 @@ async function channelImport(env,body){
 }
 
 // The owner decisions of a list of channels, shared by the route (one channel) and the MCP actions (a list). -> {error:Response} | {snapshot,decisions,pending}:
-// `pending` are the entries whose stored value or note differs from the request; all entries must name a known channel and category, else the whole list is refused.
+// `pending` are the entries whose stored value or note differs from the request (`note` undefined keeps the stored notes, so only values are compared); all entries must name a known channel and category, else the whole list is refused.
 async function channelDecisionPlan(env,{changes,note},kind){
  const db=env.DB;if(!db)return {error:channelError('channel_authority_unavailable',503,{reason:'unavailable'})};
  const snapshot=await EpgChannelD1.readSnapshot(db);
@@ -173,7 +173,7 @@ async function channelDecisionPlan(env,{changes,note},kind){
   const stored=snapshot.channels.get(channelId);
   const current=isOverride?stored.overridePolicy:stored.ownerCategoryKey;
   const currentNote=isOverride?stored.overrideNote:stored.ownerCategoryNote;
-  return !((current??null)===value&&(value===null||(currentNote??null)===note));
+  return !((current??null)===value&&(value===null||(note===undefined||(currentNote??null)===note)));
  });
  return {snapshot,pending};
 }
@@ -191,7 +191,7 @@ async function channelDecisionWrite(env,{changes,note,expectedRevision},kind){
  // Nothing to write, whatever revision the caller read.
  if(!pending.length)return {revision:snapshot.revision,pending};
  if(snapshot.revision!==expectedRevision)return {error:channelStale(snapshot)};
- const result=await EpgChannelD1.setDecisions(db,{expectedRevision,kind,changes:pending,note,now:channelNow()});
+ const result=await EpgChannelD1.setDecisions(db,{expectedRevision,kind,changes:pending,note:note??null,keepNote:note===undefined,now:channelNow()});
  if(!result.ok)return {error:channelFailure(result,await channelFresh(db,snapshot))};
  const fresh=await channelReadback(db,next=>next.revision===result.revision&&pending.every(({channelId,value})=>{
   const row=next.channels.get(channelId);

@@ -12,7 +12,7 @@ Owner procedure for classifying EPG channels with the [Channel admin](../referen
 
 ## Classify one channel
 
-1. Find it: search, the policy filter or the category filter («Без категории» lists the channels without one; an XMLTV-only channel is there and is `known_only`).
+1. Find it: search, the policy filter or the category filter («Без категории» lists the channels without one; an XMLTV-only channel is there and is `known_only`). To sort what «Обзор» counts, press «Разобрать» there: the page opens with «Без категории и своей политики» selected (no category and no policy of its own); press it again to clear.
 2. Press the channel name. A policy button saves a manual override at once (it wins over every category); «Как в категории» removes it. The category list saves an owner category at once (a durable assignment an import never changes). A stored note is shown and kept.
 
 ## Set the policy of several channels

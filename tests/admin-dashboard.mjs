@@ -67,10 +67,13 @@ assert.equal(byId(stalled).predictions.value.days, 23);
 assert.equal(byId(stalled).channels.value, '3 без категории');
 assert.equal(byId(stalled).enrichment.value, 'на паузе');
 assert.equal(stalled.actions[0].title.text, 'Прогнозы не считаются');
-assert.match(stalled.actions[0].action.copy, /predictions_no_progress/);
-assert.equal(stalled.actions.filter(item => /predictions_no_progress/.test(item.sub + item.action.copy)).length, 1, 'one action for one problem');
-assert.ok(stalled.actions.some(item => item.action.href === '/admin/channels'));
-assert.ok(stalled.actions.some(item => item.action.href === '/admin/settings'));
+assert.equal(stalled.actions[0].action, null, 'a row with nowhere to go has no control');
+assert.equal(stalled.actions.filter(item => item.sub === 'predictions_no_progress' || item.title.text === 'Прогнозы не считаются').length, 1, 'one action for one problem');
+// «Разобрать» and the Channels tile open the queue that was counted; a tile with nothing to sort opens the whole list.
+assert.ok(stalled.actions.some(item => item.action?.href === '/admin/channels?queue=unclassified'));
+assert.equal(byId(stalled).channels.href, '/admin/channels?queue=unclassified');
+assert.equal(byId(context.__build(facts({channels: ok({total: 10, unclassified: 0})}), {MONITOR: 'on'}, now)).channels.href, '/admin/channels');
+assert.ok(stalled.actions.some(item => item.action?.href === '/admin/settings'));
 // A silent Monitor voids its own verdicts.
 const silent = context.__build(facts({monitor: monitor({heartbeatAgeMs: 24 * 3600000, streams: [{stream: 'predictions', state: 'healthy', issues: []}]})}), {MONITOR: 'on'}, now);
 assert.equal(byId(silent).predictions.state, 'n');
@@ -99,7 +102,7 @@ assert.equal(judged({epg: no, monitor: monitor({streams: [{stream: 'epg', state:
 // Alerts that fail to deliver are not a working Monitor.
 const undelivered = context.__build(facts({monitor: monitor({lastDeliveryFailure: {at: recent, reason: 'http_403'}})}), {MONITOR: 'on'}, now);
 assert.equal(byId(undelivered).monitoring.state, 'r');
-assert.ok(undelivered.actions.some(item => item.title.text === 'Мониторинг: сообщения не доставляются' && /http_403/.test(item.action.copy)));
+assert.ok(undelivered.actions.some(item => item.title.text === 'Мониторинг: сообщения не доставляются' && item.action === null));
 
 // AIR-1157: the owner's pauses. A paused process is never green, stop-all is loud and is one action, an unread pause takes green away.
 const pauseRows = (...list) => ok({available: true, rows: Object.fromEntries(list.map(name => [name, {paused: true}]))});
@@ -129,6 +132,7 @@ const html = vm.runInContext('overviewHtml(body)', page);
 assert.equal(html.match(/class="ov-tile /g).length, stalled.sections.length + stalled.processes.length);
 assert.match(html, /стоят 23 дня/);
 assert.match(html, /Прогнозы не считаются с 2 декабря/);
-assert.match(html, /data-copy="0"/);
+assert.doesNotMatch(html, /data-copy|Скопировать/);
+assert.match(html, /href="\/admin\/channels\?queue=unclassified"/);
 assert.match(fs.readFileSync('public/admin-overview.html', 'utf8'), /<a href="\/admin" aria-current="page"[^>]*>Обзор<\/a>/);
 console.log('admin-dashboard: ok');

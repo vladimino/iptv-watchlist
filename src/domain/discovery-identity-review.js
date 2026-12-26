@@ -103,12 +103,13 @@ export function catalogueFilmTrust(film, tmdbId, observation) {
   if (film.identity?.conflicting === true) return {ok: false, reason: 'conflicting_identity'};
   const observedYear = yearOf(observation?.year);
   const filmYear = yearOf(film.year);
-  if (observedYear === null && !confirmed) return {ok: false, reason: 'year_unknown'};
-  if (filmYear === null && !confirmed) return {ok: false, reason: 'film_year_unknown'};
+  // ADR 0306: only the owner's own manual choice on one observation sets `manualChoice`; no automated path does. It lifts the three year refusals.
+  const manual = observation?.manualChoice === true;
+  const yearMissing = (observedYear === null || filmYear === null) && !confirmed;
+  if (yearMissing && !manual) return {ok: false, reason: observedYear === null ? 'year_unknown' : 'film_year_unknown'};
   const yearMismatch = observedYear !== null && filmYear !== null && Math.abs(observedYear - filmYear) > 1;
-  // ADR 0306: only the owner's own manual choice on one observation may set `allowYearMismatch`. No automated path does.
-  if (yearMismatch && observation?.allowYearMismatch !== true) return {ok: false, reason: 'year_conflict'};
-  return {ok: true, reason: 'canonical_film', catalog: true, ...(yearMismatch ? {yearOverride: true} : {})};
+  if (yearMismatch && !manual) return {ok: false, reason: 'year_conflict'};
+  return {ok: true, reason: 'canonical_film', catalog: true, ...(yearMismatch || yearMissing ? {manualChoice: true} : {})};
 }
 
 function showWhen(series) {
@@ -181,11 +182,13 @@ export function identityCommand(record, command, film) {
     return {ok: true, reason: 'eligible', effect, tmdbId, basis, catalog: false};
   }
   const confirmed = identityMovieId(record?.confirmedTmdbId);
-  if (decision.status === 'ambiguous' && tmdbId !== confirmed) return {ok: false, reason: 'ambiguous_needs_stronger'};
-  const trust = catalogueFilmTrust(film, tmdbId, {year: record?.year, confirmedTmdbId: confirmed, allowYearMismatch: command?.yearOverride === true});
+  const manual = command?.manualChoice === true;
+  const severalSame = decision.status === 'ambiguous' && tmdbId !== confirmed;
+  if (severalSame && !manual) return {ok: false, reason: 'ambiguous_needs_stronger'};
+  const trust = catalogueFilmTrust(film, tmdbId, {year: record?.year, confirmedTmdbId: confirmed, manualChoice: manual});
   if (!trust.ok) return {ok: false, reason: trust.reason};
   if (decision.status === 'verified' && identityMovieId(decision.tmdbId) === tmdbId && decision.ownerIdentity?.effect === 'assign') return {ok: false, reason: 'already_current'};
-  return {ok: true, reason: 'eligible', effect, tmdbId, basis, catalog: trust.catalog === true, ...(trust.yearOverride ? {yearOverride: true} : {})};
+  return {ok: true, reason: 'eligible', effect, tmdbId, basis, catalog: trust.catalog === true, ...(severalSame || trust.manualChoice ? {manualChoice: true} : {})};
 }
 
 export function identityIssue(key, offer, command) {
@@ -213,7 +216,7 @@ export function appliedIdentityDecision(previous, command, {at, requestId, progr
   };
   // ADR 0178: provenance of the identity inputs at the time of the action. Absent on corrections made before this change.
   if (typeof identityBasis === 'string' && /^[0-9a-f]{64}$/.test(identityBasis)) ownerIdentity.identityBasis = identityBasis;
-  if (command.effect === 'assign' && command.yearOverride === true) ownerIdentity.yearOverride = true;
+  if (command.effect === 'assign' && command.manualChoice === true) ownerIdentity.manualChoice = true;
   if (command.effect === 'assign') {
     return {
       ...clearRevokedFence(prior, command.tmdbId),

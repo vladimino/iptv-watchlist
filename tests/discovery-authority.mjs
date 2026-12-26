@@ -1199,12 +1199,12 @@ assert.equal(count(published.db,"SELECT COUNT(*) AS n FROM discovery_observation
  const now=Date.now(),shows=[{channelId:'c1',channel:'Первый',start:now+3*3600000,end:now+5*3600000}];
  const item=(key,title,year,extra={})=>({key,title,normalizedTitle:title.toLowerCase(),year,durations:[89],shows,seenInLatestSnapshot:true,lastSeenAt:now-3600000,lastAiring:now+3*3600000,...extra});
  const other=item('дом|2013','Дом',2013,{rawTitles:['Дом (2013)'],description:'Описание из программы',categories:['Ужасы']});
- const same=item('война|2016','Война',2016),done=item('готово|2000','Готово',2000),waiting=item('банк|2011','Банк',2011),fresh=item('новое|2020','Новое',2020);
+ const same=item('война|2016','Война',2016),done=item('готово|2000','Готово',2000),waiting=item('банк|2011','Банк',2011),fresh=item('новое|2020','Новое',2020),bare=item('безгода|','Безгода',null);
  const run='22222222-2222-4222-8222-222222222222';
- await Authority.replaceLedger(limbEnv,{programmeRunId:run,items:[other,same,done,waiting,fresh]});
+ await Authority.replaceLedger(limbEnv,{programmeRunId:run,items:[other,same,done,waiting,fresh,bare]});
  const base=(row,extra)=>({status:'no_confident_match',attempts:5,evidenceKey:Authority.evidenceKey(row),terminalReason:'repeated_uncertain_match',retryAt:null,...extra});
  await Authority.routeWrite(limbEnv,'epg/discovery-resolution.json',{
-  [other.key]:base(other,{reason:'contradicted_year'}),[same.key]:base(same,{status:'ambiguous',reason:'ambiguous_collision'}),
+  [other.key]:base(other,{reason:'contradicted_year'}),[bare.key]:base(bare,{reason:'no_year'}),[same.key]:base(same,{status:'ambiguous',reason:'ambiguous_collision'}),
   [done.key]:base(done,{status:'verified',tmdbId:'41',filmId:'tmdb_41',terminalReason:null}),
   [waiting.key]:base(waiting,{status:'needs_verification',reason:'new_film_runtime_mismatch',terminalReason:'awaiting_confirmation'})});
  await Authority.replaceCatalog(limbEnv,{tmdb_41:{id:'tmdb_41',tmdbId:'41',canonicalIdentity:'tmdb:41',title:'Дом',year:2003}});
@@ -1219,7 +1219,7 @@ assert.equal(count(published.db,"SELECT COUNT(*) AS n FROM discovery_observation
  const api=async(path,init)=>{const response=await httpContext.worker.fetch(new Request(origin+path,init),env,{waitUntil(){}});return {status:response.status,body:await response.json()};};
  const stuck=await api('/api/admin/limb/stuck');
  assert.equal(stuck.status,200,JSON.stringify(stuck.body));
- assert.deepEqual(Object.fromEntries(stuck.body.rows.map(row=>[row.title,row.group])),{'Банк':'held','Война':'same','Дом':'year'},'verified and undecided rows are not stuck');
+ assert.deepEqual(Object.fromEntries(stuck.body.rows.map(row=>[row.title,row.group])),{'Банк':'held','Безгода':'other','Война':'same','Дом':'year'},'verified and undecided rows are not stuck');
  assert.equal(stuck.body.next,null);
  const page=await Authority.readStuckWindow(env,{after:'',limit:2});
  assert.equal(page.scanned,2);assert.ok(page.next,'a full window says there may be more');
@@ -1241,14 +1241,41 @@ assert.equal(count(published.db,"SELECT COUNT(*) AS n FROM discovery_observation
  const pin=async()=>(await api('/api/admin/discovery-recovery?key='+encodeURIComponent(other.key))).body.pin;
  const command={key:other.key,accepted:true,effect:'assign',tmdbId:'41',basis:'Выбрано владельцем в Лимбе'};
  const strict=await post('identity-confirm',{...command,pin:await pin(),idempotencyKey:'limb-strict-000001'});
- assert.equal(strict.body.reason,'year_conflict','without the explicit manual override the year still refuses');
- const machine=await (await httpContext.diConfirmApply(env,{...command,yearOverride:true,pin:await pin(),idempotencyKey:'limb-machine-00001'})).json();
+ assert.equal(strict.body.reason,'year_conflict','without the explicit manual choice the year still refuses');
+ const machine=await (await httpContext.diConfirmApply(env,{...command,manualChoice:true,pin:await pin(),idempotencyKey:'limb-machine-00001'})).json();
  assert.equal(machine.reason,'year_conflict','only the browser route may override; MCP calls diConfirmApply without it');
- const confirmed=await post('identity-confirm',{...command,yearOverride:true,pin:await pin(),idempotencyKey:'limb-manual-000001'});
+ const confirmed=await post('identity-confirm',{...command,manualChoice:true,pin:await pin(),idempotencyKey:'limb-manual-000001'});
  assert.equal(confirmed.status,200,JSON.stringify(confirmed.body));
  const done2=await post('identity-correct',{confirmation:confirmed.body.confirmation});
  assert.equal(done2.body.receipt?.state,'applied',JSON.stringify(done2.body));
  const stored=(await Authority.routeRead(env,'epg/discovery-resolution.json')).value[other.key];
- assert.deepEqual([stored.status,stored.tmdbId,stored.ownerIdentity.yearOverride],['verified','41',true]);
+ assert.deepEqual([stored.status,stored.tmdbId,stored.ownerIdentity.manualChoice],['verified','41',true]);
  assert.ok(!(await api('/api/admin/limb/stuck')).body.rows.some(row=>row.key===other.key));
+ // Several identical and no year: the owner resolves both by hand and can undo (ADR 0306). The strict command still refuses.
+ // Migration 0027 lets the revoke kind be stored; this database is at schema 11, so its rebuild DDL is applied as written.
+ const rebuild=fs.readFileSync('migrations/0027_discovery_intent_identity_revoke.sql','utf8').split('\n');
+ const ddl=rebuild.slice(rebuild.findIndex(line=>line.startsWith('CREATE TABLE discovery_intent_v27')),rebuild.findIndex(line=>line.startsWith('ALTER TABLE discovery_intent_v27'))+1);
+ assert.equal(sqliteSync(['-bail',limbDb.file],{input:ddl.join('\n'),encoding:'utf8'}).status,0);
+ for(const [row,refused,suffix] of [[same,'not_eligible','same0'],[bare,'year_unknown','bare0']]){
+  const pinOf=async()=>(await api('/api/admin/discovery-recovery?key='+encodeURIComponent(row.key))).body.pin;
+  const choice={key:row.key,accepted:true,effect:'assign',tmdbId:'41',basis:'Выбрано владельцем в Лимбе'};
+  const refusal=await post('identity-confirm',{...choice,pin:await pinOf(),idempotencyKey:'limb-strict-'+suffix+'-01'});
+  assert.equal(refusal.status,409,JSON.stringify(refusal.body));
+  const ok=await post('identity-confirm',{...choice,manualChoice:true,pin:await pinOf(),idempotencyKey:'limb-manual-'+suffix+'-01'});
+  assert.equal(ok.status,200,row.title+' '+JSON.stringify(ok.body));
+  const applied=await post('identity-correct',{confirmation:ok.body.confirmation});
+  assert.equal(applied.body.receipt?.state,'applied',JSON.stringify(applied.body));
+  const read=async()=>(await Authority.routeRead(env,'epg/discovery-resolution.json')).value[row.key];
+  assert.deepEqual([(await read()).status,(await read()).ownerIdentity.manualChoice],['verified',true]);
+  const requestId='limb-manual-'+suffix+'-01',undoId='limb-undo-'+suffix+'-000001';
+  const revoke=(path,body)=>post(path,body);
+  const preview=await api('/api/admin/discovery-recovery/revoke-preview?key='+encodeURIComponent(row.key)+'&requestId='+requestId);
+  assert.equal(preview.status,200,JSON.stringify(preview.body));
+  const agreed=await revoke('revoke-confirm',{key:row.key,requestId,pin:preview.body.pin,idempotencyKey:undoId,accepted:true,basis:'Выбрано владельцем в Лимбе'});
+  assert.equal(agreed.status,200,JSON.stringify(agreed.body));
+  const undone=await revoke('revoke-execute',{confirmation:agreed.body.confirmation});
+  assert.equal(undone.status,200,JSON.stringify(undone.body));
+  assert.notEqual((await read()).status,'verified',row.title+' is unresolved again after undo');
+ }
+
 }

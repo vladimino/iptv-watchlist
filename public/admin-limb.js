@@ -6,9 +6,6 @@ const LIMB_PAGE = 20;
 const LIMB_BASIS = 'Выбрано владельцем в Лимбе';
 const LIMB_REFUSALS = {
   film_absent: 'Нет в каталоге: привязать пока нельзя',
-  year_unknown: 'В программе нет года: привязать пока нельзя',
-  film_year_unknown: 'У фильма нет года: привязать пока нельзя',
-  ambiguous_needs_stronger: 'Одинаковых несколько: привязать пока нельзя',
   already_current: 'Уже привязан',
 };
 const LIMB_ERRORS = {
@@ -123,7 +120,7 @@ async function limbPick(key, tmdbId) {
   try {
     const read = await loadDiscoveryRecovery(key);
     if (read.mode !== 'ready') return limbFail(read.error);
-    const confirmed = await confirmDiscoveryIdentity({key, pin: read.answer.pin, effect: 'assign', tmdbId, basis: LIMB_BASIS, yearOverride: true});
+    const confirmed = await confirmDiscoveryIdentity({key, pin: read.answer.pin, effect: 'assign', tmdbId, basis: LIMB_BASIS, manualChoice: true});
     if (!confirmed.ok) return limbFail(confirmed.body?.reason || confirmed.error);
     const done = await executeDiscoveryIdentity(confirmed.body.confirmation);
     if (!done.ok || done.body.state !== 'applied' && done.body.state !== 'succeeded') return limbFail(done.body?.reason || done.error || 'in_progress');
