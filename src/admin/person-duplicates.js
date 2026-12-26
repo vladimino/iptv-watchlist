@@ -1,9 +1,14 @@
 // AIR-1113 (ADR 0296 decisions 1 and 5): «Возможные дубли» of «Люди»: pairs of programme People with the same name, one line per pair. A line opens the card of one of them with the merge confirmation of the other
-// (the owner merge of src/admin/person-merge-client.js). It reads through GET routes only, stores nothing and never merges by itself.
+// (the owner merge of src/admin/person-merge-client.js). It never merges by itself. «Это разные люди» of that confirmation
+// (AIR-1119) stores the pair as a queue preference through `adminPost` here, so the answer is applied even when the card is gone; «Вернуть» takes it back. POST /api/admin/people/duplicates is the only write.
 // The pairs are computed over all programme People, so they are read only after the owner opens the block: until then it is one line and costs nothing.
 // `adminEscape` comes from the page script and `adminCall` and the person reads from the modules bundled with it.
 const ADMIN_DUPLICATES_PAGE = 5;
-const adminDuplicates = {seq: 0, host: null, visible: false, pairs: [], people: new Map(), shown: ADMIN_DUPLICATES_PAGE, status: 'idle', deps: {}};
+const adminDuplicates = {seq: 0, host: null, visible: false, pairs: [], people: new Map(), shown: ADMIN_DUPLICATES_PAGE, status: 'idle', dismissed: [],
+  // The pair just removed {pair, name}, whether all removed pairs are on screen, and a refused «Вернуть».
+  said: null, listed: false, failed: null, restoring: false, deps: {}};
+// The two ids of a pair in either order.
+const adminDuplicatesKey = pair => [...pair].sort().join(' ');
 
 async function adminDuplicatesPerson(id) {
   const person = adminPersonDetailView(await adminCall(adminPersonPath(id), {}, {fetch: adminDuplicates.deps.fetch})).person;
@@ -11,23 +16,43 @@ async function adminDuplicatesPerson(id) {
   const name = (person.name && person.name.value) || adminPersonLatinName(person.originalName, person.aliases) || person.originalName || 'без имени';
   return {name, roles: person.roles || []};
 }
-// The two names (one when they are the same) and the roles of both.
-function adminDuplicatesRow(pair) {
+// The two names (one when they are the same) and the roles of both; null while a Person is not read.
+function adminDuplicatesLabel(pair) {
   const sides = pair.map(id => adminDuplicates.people.get(id));
-  if (sides.some(side => !side)) return '';
-  const names = [...new Set(sides.map(side => side.name))];
-  const roles = [...new Set(sides.flatMap(side => side.roles))];
-  return `<li><button type="button" class="pl-row" data-duplicate="${adminEscape(pair[0])}" data-duplicate-partner="${adminEscape(pair[1])}"><span class="pl-name">${adminEscape(names.join(' · '))}</span><span class="pl-role">${adminPersonRoles(roles)}</span></button></li>`;
+  if (sides.some(side => !side)) return null;
+  return {name: [...new Set(sides.map(side => side.name))].join(' · '), roles: [...new Set(sides.flatMap(side => side.roles))]};
+}
+function adminDuplicatesRow(pair) {
+  const label = adminDuplicatesLabel(pair);
+  if (!label) return '';
+  return `<li><button type="button" class="pl-row" data-duplicate="${adminEscape(pair[0])}" data-duplicate-partner="${adminEscape(pair[1])}"><span class="pl-name">${adminEscape(label.name)}</span><span class="pl-role">${adminPersonRoles(label.roles)}</span></button></li>`;
+}
+// «Вернуть»: for the pair just removed and in the list of all removed pairs.
+function adminDuplicatesBack(pair, text) {
+  return `<span class="pl-name">${adminEscape(text)}</span><button type="button" class="pc-link" data-different-restore="${adminEscape(adminDuplicatesKey(pair))}">Вернуть</button>`;
+}
+function adminDuplicatesSaid(model) {
+  const said = model.said ? `<div class="pl-pair pl-said" role="status">${adminDuplicatesBack(model.said.pair, 'Разные люди: ' + model.said.name)}</div>` : '';
+  return said + (model.failed ? `<p class="pl-note" role="alert">${adminEscape(model.failed)}</p>` : '');
+}
+// A pair whose names cannot be read is still listed, so it can be taken back.
+function adminDuplicatesRemoved(model) {
+  if (!model.dismissed.length) return '';
+  const toggle = `<button type="button" class="pc-link pl-more" data-different-list aria-expanded="${model.listed}">${model.listed ? 'Скрыть «разные люди»' : 'Отмеченные как разные люди: ' + model.dismissed.length}</button>`;
+  if (!model.listed) return toggle;
+  return toggle + `<ul class="pl-list">${model.dismissed.map(pair => { const label = adminDuplicatesLabel(pair); return `<li class="pl-pair">${adminDuplicatesBack(pair, label ? label.name : 'Имена не прочитаны')}</li>`; }).join('')}</ul>`;
 }
 function adminDuplicatesMarkup(model) {
   const title = '<h2 id="admin-duplicates-title" class="pl-title">Возможные дубли</h2>';
   if (model.status === 'idle') return '<button type="button" id="admin-duplicates-title" class="pc-link pl-more" data-duplicates-open>Показать возможные дубли</button>';
-  if (model.status === 'loading') return title + '<p class="pl-note" role="status">Читаю…</p>';
-  if (model.status === 'unavailable') return title + '<p class="pl-note" role="status">Список сейчас недоступен.</p>';
-  if (model.status === 'error') return title + '<p class="pl-note" role="alert">Список не прочитан. <button type="button" class="pc-link" data-duplicates-restart>Повторить</button></p>';
+  const head = title + adminDuplicatesSaid(model);
+  if (model.status === 'loading') return head + '<p class="pl-note" role="status">Читаю…</p>';
+  if (model.status === 'unavailable') return head + '<p class="pl-note" role="status">Список сейчас недоступен.</p>';
+  if (model.status === 'error') return head + '<p class="pl-note" role="alert">Список не прочитан. <button type="button" class="pc-link" data-duplicates-restart>Повторить</button></p>';
   const rows = model.pairs.slice(0, model.shown).map(adminDuplicatesRow).join('');
-  if (!rows) return title + '<p class="pl-note" role="status">Возможных дублей нет.</p>';
-  return title + `<ul class="pl-list">${rows}</ul>` + (model.pairs.length > model.shown ? '<button type="button" class="pc-link pl-more" data-duplicates-more>Показать ещё</button>' : '');
+  const list = !rows ? '<p class="pl-note" role="status">Возможных дублей нет.</p>'
+    : `<ul class="pl-list">${rows}</ul>` + (model.pairs.length > model.shown ? '<button type="button" class="pc-link pl-more" data-duplicates-more>Показать ещё</button>' : '');
+  return head + list + adminDuplicatesRemoved(model);
 }
 function adminDuplicatesPaint() {
   const host = adminDuplicates.host;
@@ -37,7 +62,8 @@ function adminDuplicatesPaint() {
 }
 // The names of the pairs on screen; a Person already read is not read again.
 async function adminDuplicatesNames(seq) {
-  const wanted = [...new Set(adminDuplicates.pairs.slice(0, adminDuplicates.shown).flat())].filter(id => !adminDuplicates.people.has(id));
+  const removed = adminDuplicates.listed ? adminDuplicates.dismissed : [];
+  const wanted = [...new Set([...adminDuplicates.pairs.slice(0, adminDuplicates.shown), ...removed].flat())].filter(id => !adminDuplicates.people.has(id));
   const read = await Promise.all(wanted.map(adminDuplicatesPerson));
   if (seq !== adminDuplicates.seq) return false;
   wanted.forEach((id, at) => { if (read[at]) adminDuplicates.people.set(id, read[at]); });
@@ -54,9 +80,48 @@ async function adminDuplicatesLoad() {
   adminDuplicates.people = new Map();
   const status = !result.ok || !body || !Array.isArray(body.pairs) ? 'error' : body.unavailable ? 'unavailable' : 'ready';
   adminDuplicates.pairs = status === 'ready' ? body.pairs : [];
+  adminDuplicates.dismissed = status === 'ready' && Array.isArray(body.dismissed) ? body.dismissed : [];
   if (!await adminDuplicatesNames(seq)) return;
   adminDuplicates.status = status;
   adminDuplicatesPaint();
+}
+// One POST. Repeating it is harmless, so a lost answer only asks to press again.
+async function adminDuplicatesSend(action, pair) {
+  const result = await adminPost('/people/duplicates', {action, personIds: pair}, {fetch: adminDuplicates.deps.fetch});
+  if (result.ok && result.body && result.body.ok) return null;
+  return result.error === 'person_changed' ? 'Список устарел. Обновите страницу.' : 'Не получилось. Нажмите ещё раз.';
+}
+function adminDuplicatesMove(key, from, to) {
+  const at = adminDuplicates[from].findIndex(pair => adminDuplicatesKey(pair) === key);
+  if (at >= 0) adminDuplicates[to].unshift(...adminDuplicates[from].splice(at, 1));
+}
+// «Это разные люди» of the merge confirmation. -> null when stored, else the text for the owner. A stored answer is applied whatever is on screen by now.
+async function adminDuplicatesDismiss(pair, name) {
+  const error = await adminDuplicatesSend('dismiss', pair);
+  if (error) return error;
+  adminDuplicates.said = {pair, name};
+  adminDuplicates.failed = null;
+  adminDuplicatesMove(adminDuplicatesKey(pair), 'pairs', 'dismissed');
+  // A list not read yet, or being read (its answer may be older than this write), is read now.
+  if (adminDuplicates.status !== 'ready') adminDuplicatesLoad();
+  else if (await adminDuplicatesNames(adminDuplicates.seq)) adminDuplicatesPaint();
+  return null;
+}
+async function adminDuplicatesRestore(key) {
+  const said = adminDuplicates.said && adminDuplicatesKey(adminDuplicates.said.pair) === key ? adminDuplicates.said.pair : null;
+  const pair = said || adminDuplicates.dismissed.find(each => adminDuplicatesKey(each) === key);
+  if (!pair || adminDuplicates.restoring) return;
+  adminDuplicates.restoring = true;
+  adminDuplicates.failed = null;
+  const error = await adminDuplicatesSend('restore', pair);
+  adminDuplicates.restoring = false;
+  if (error) adminDuplicates.failed = error;
+  else {
+    adminDuplicatesMove(key, 'dismissed', 'pairs');
+    if (adminDuplicates.said && adminDuplicatesKey(adminDuplicates.said.pair) === key) adminDuplicates.said = null;
+    if (adminDuplicates.status === 'loading') return void adminDuplicatesLoad();
+  }
+  if (await adminDuplicatesNames(adminDuplicates.seq)) adminDuplicatesPaint();
 }
 async function adminDuplicatesClick(event) {
   const target = event.target;
@@ -64,6 +129,13 @@ async function adminDuplicatesClick(event) {
   if (target.closest('[data-duplicates-open]') || target.closest('[data-duplicates-restart]')) return adminDuplicatesLoad();
   if (target.closest('[data-duplicates-more]')) {
     adminDuplicates.shown += ADMIN_DUPLICATES_PAGE;
+    if (await adminDuplicatesNames(adminDuplicates.seq)) adminDuplicatesPaint();
+    return null;
+  }
+  const back = target.closest('[data-different-restore]');
+  if (back) return adminDuplicatesRestore(back.getAttribute('data-different-restore'));
+  if (target.closest('[data-different-list]')) {
+    adminDuplicates.listed = !adminDuplicates.listed;
     if (await adminDuplicatesNames(adminDuplicates.seq)) adminDuplicatesPaint();
     return null;
   }
@@ -79,6 +151,7 @@ function adminDuplicatesBind(host, open, deps) {
 }
 // After a merge or an undo the pairs have changed: an opened block is read again, a closed one stays unread.
 function adminDuplicatesRefresh() {
+  adminDuplicates.said = adminDuplicates.failed = null;
   return adminDuplicates.status === 'idle' ? null : adminDuplicatesLoad();
 }
 // On screen in «Люди» without a search. Coming back reads nothing.

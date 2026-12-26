@@ -1275,7 +1275,7 @@ A row means "a run published at or after the start time still listed this Film i
 | `failures`, `retry_at` | Backoff after a thrown call, which is no attempt and no verdict. |
 | `updated_at` | Time of the last write. |
 
-`person_duplicate_dismissal` holds one row per pair the owner declared different: `person_low`, `person_high` (ordered, `person_low < person_high`, together the key) and `dismissed_at`. It is a queue preference, not identity evidence.
+`person_duplicate_dismissal` holds one row per pair the owner declared different: `person_low`, `person_high` (ordered, `person_low < person_high`, together the key) and `dismissed_at`. It is a queue preference, not identity evidence. Written and deleted only by `POST /api/admin/people/duplicates` and read by the [possible-duplicates read](../api/admin.md#possible-duplicates) (AIR-1119), which resolves a retired id through `person_redirect`.
 
 ## Catalogue removal decisions (migration 0113, not applied)
 

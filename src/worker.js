@@ -4002,6 +4002,7 @@ async function routeRequest(request,env,execution){
   if(url.pathname.startsWith('/api/admin/films/')&&url.pathname.endsWith('/tmdb-replace'))return await adminFilmTmdbReplaceRoute(request,env,url); // AIR-1190 (ADR 0305): another TMDB id for a stopped Film, GET is a pure read, POST is owner-only
   if(url.pathname.startsWith('/api/admin/films/')&&url.pathname.endsWith('/metadata'))return await adminFilmMetadataRoute(request,env,url); // AIR-634 (PV3): the owner metadata API of one Film, GET is a pure read, POST is owner-only
   if(request.method==='POST'&&url.pathname.startsWith('/api/admin/films/')&&url.pathname.endsWith('/title-review'))return await filmTitleReviewRoute(request,env,url);
+  if(url.pathname==='/api/admin/people/duplicates'&&request.method==='POST')return await adminPersonDuplicateRoute(request,env,url); // AIR-1119: the GET stays with the Admin reads
   if(url.pathname.startsWith('/api/admin/people/')&&url.pathname.endsWith('/name-review'))return await adminPersonNameRoute(request,env,url);
   if(url.pathname.startsWith('/api/admin/'))return await adminReadRoute(request,env,url);
   if(url.pathname==='/api/letterboxd/diary'&&request.method==='GET'){const filmId=url.searchParams.get('filmId');if(filmId!=null&&!/^(film:[A-Za-z0-9:_-]{1,190}|[A-Za-z0-9_-]{1,80})$/.test(filmId))return json({error:'Invalid filmId'},400);return json(await LetterboxdDiary.readHistory(env,{filmId}));}
