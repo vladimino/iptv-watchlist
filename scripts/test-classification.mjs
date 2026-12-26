@@ -3082,6 +3082,9 @@ export const FILES={
  "footer-collection.mjs": {
   "suite": "core"
  },
+ "footer-keep-known.mjs": {
+  "suite": "core"
+ },
  "footer-memory.mjs": {
   "suite": "split",
   "kind": "performance",

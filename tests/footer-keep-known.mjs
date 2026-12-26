@@ -1,0 +1,34 @@
+// AIR-993: an unread footer block keeps the last read numbers, in both copies of the footer.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+const HOUR=3600000,now=Date.now();
+for(const file of ['public/app.js','public/status-footer.js']){
+ const source=fs.readFileSync(file,'utf8'),from=source.indexOf('function footerKeepKnown'),to=source.indexOf('function noteFooterKept');
+ let kept=null;
+ const keep=new Function('keptFooterPart','FOOTER_KEEP_MS','footerInt',source.slice(from,to)+'return footerKeepKnown;')(()=>kept,24*HOUR,value=>Number.isInteger(value)?value:null);
+ const good={part:'index',collection:{state:'ok',total:5,watched:1,rated:1,watchlist:2},coverage:{confirmedFilmsTotal:4,currentPredictionsTotal:3}},bad={part:'index',collection:null,coverage:{confirmedFilmsTotal:null,currentPredictionsTotal:null}};
+ assert.equal(keep(bad,now),bad,file+': nothing kept');
+ kept={at:now-HOUR,data:good};
+ assert.equal(keep(good,now),good,file+': a read answer is not touched');
+ const merged=keep(bad,now);
+ assert.deepEqual([merged.collection,merged.coverage],[good.collection,good.coverage],file);
+ assert.deepEqual(merged.keptAt,{collection:now-HOUR,coverage:now-HOUR},file);
+ assert.deepEqual(keep({...good,collection:{...good.collection,watchlist:null}},now).collection,good.collection,file+': an unread watchlist count is not read');
+ kept={at:now,data:merged};
+ assert.deepEqual(keep(bad,now+HOUR).keptAt,merged.keptAt,file+': the age is that of the read, not of the last copy');
+ assert.equal(keep(bad,now+24*HOUR),bad,file+': a day old number is dropped');
+}
+for(const file of ['public/app.js','public/status-footer.js']){
+ const source=fs.readFileSync(file,'utf8'),from=source.indexOf('function dropExpiredFooter'),to=source.indexOf('function storeFooterPart');
+ const [drop,at]=new Function('FOOTER_KEEP_MS',source.slice(from,to)+'return [dropExpiredFooter,footerDataAt];')(24*HOUR);
+ const data={coverage:{},keptAt:{coverage:now-25*HOUR}};
+ assert.deepEqual(drop(data,now),{coverage:null,keptAt:{}},file+': a copy does not extend the age of a kept block');
+ assert.equal(at({keptAt:{coverage:now-HOUR}},now),now-HOUR,file+': the data is as old as its oldest block');
+}
+for(const file of ['public/app.js','public/status-footer.js']){
+ const source=fs.readFileSync(file,'utf8'),from=source.indexOf('function oldestFooterAt'),oldest=new Function(source.slice(from,source.indexOf('\n',from))+';return oldestFooterAt;')();
+ assert.equal(oldest(now,{keptAt:{coverage:now-HOUR}}),now-HOUR,file+': the stale note is dated by the kept block');
+ assert.equal(oldest(0,{keptAt:{coverage:now-HOUR}}),now-HOUR,file);
+ assert.equal(oldest(0,undefined),0,file);
+}
+console.log('footer keep known: ok');
