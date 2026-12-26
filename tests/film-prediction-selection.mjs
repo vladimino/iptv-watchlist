@@ -1,4 +1,4 @@
-// AIR-885 (ADR 0245 node P5): offline proof of the DORMANT computed selection planner (src/film-prediction-selection.js) on the REAL migration chain (schema 0064 relational Predictions, 0068 control, the staged-row
+// AIR-885 (ADR 0245 node P5): offline proof of the computed selection planner (src/film-prediction-selection.js) on the REAL migration chain (schema 0064 relational Predictions, 0068 control, the staged-row
 // table of the auxiliary state) through the sqlite D1 stand-in. No production, no R2, no network, no model, no schema change. The facts of OTHER domains (X1 to X4) are fixture relations; the Predictions-owned
 // facts are the real tables. The P0 reference oracle (AIR-810) states the accepted manifest on every scenario and the planner must give it, with the actual SQL doing the predicate and the order.
 // The P0 oracle cases run in tests/film-prediction-selection-oracle.mjs and tests/film-prediction-selection-predicate.mjs over the same world (tests/film-prediction-selection-lib.mjs).
@@ -125,7 +125,7 @@ const HOUR=P0.HOUR,DAY=P0.DAY;
  assert.deepEqual(unmap((await w.planner.select({size:5,context:w.context})).ids),['h3','cold']);
 }
 
-// 10. The module is dormant: it is reachable only through the dormant P17e bundle wiring, and it contains no write statement and no R2 or network call.
+// 10. The module is reachable only through the P17e bundle wiring and the runtime assembly, and it contains no write statement and no R2 or network call.
 {
  const walk=d=>fs.readdirSync(d,{withFileTypes:true}).flatMap(e=>e.isDirectory()?walk(path.join(d,e.name)):/\.(js|mjs)$/.test(e.name)?[path.join(d,e.name)]:[]);
  const importers=[...walk('src'),...walk('scripts')].filter(f=>f!==path.join('src','film-prediction-selection.js')&&f!==path.join('src','film-prediction-computed-diagnostics.js')&&fs.readFileSync(f,'utf8').includes('film-prediction-selection'));

@@ -1,8 +1,8 @@
-# Runner and submit contract on film.id (dormant, node P6 of ADR 0245)
+# Runner and submit contract on film.id (node P6 of ADR 0245)
 
 Module: `src/film-prediction-runner.js` ([AIR-886](https://trello.com/c/vkjZoEgb), [ADR 0245](../../adr/0245-d1-native-predictions-film-id-ownership-computed-selection-and-retirement-of-the-queue-document.md) decisions 7, 8, 10, 14, 15 and 16, Accepted). Built on the relational repository of [P2](film-prediction-repository.md), the computed selection planner of [P5](film-prediction-selection.md), the canonical material-input adapter of P3 (`src/prediction-model-input.js`) and the existing lease, migration-control, marker, stage, manifest and outbox builders. Offline proof: `tests/film-prediction-runner.mjs`; evidence: [AIR-886](../../evidence/prediction/air-886-p6-runner-submit-2026-12-10.md).
 
-**Status: dormant.** No Worker file, route, script, reader or MCP tool imports it (asserted), it names no table of the 0064 schema (it reaches them only through the repository) and it has no R2 or network call. The legacy runner (`src/enrichment.js`, the queue document) is untouched and remains the live path until P11 activates this one and P12 retires it.
+**Status: wired behind the serving marker.** `src/film-prediction-runtime.js` composes the runner and the Worker reaches it only while the persisted serving marker says `film_id`; read the marker live. It names no table of the 0064 schema (it reaches them only through the repository) and has no R2 or network call. While the marker is absent or `legacy`, the legacy runner (`src/enrichment.js`, the queue document) is the live path; P12 retires it.
 
 ## What it is and is not
 
@@ -43,13 +43,13 @@ The film_id cutover marker is the one row of migration 0109 (`createServingCutov
 
 `invalid_input`, `payload_too_large`, `lease_lost`, `gate_lost`, `run_not_found`, `run_finished`, `run_recovered`, `authority_closed`, `authority_moved`, `selection_unknown`, `selection_moved`, `retry_heal_pending`, `predecessor_foreign`, `manifest_conflict`, `stage_full`, `idempotency_collision`, `not_in_manifest`, `input_digest_mismatch`, `unavailable`.
 
-## Model view (AIR-891, dormant)
+## Model view (AIR-891)
 
-`src/film-prediction-model-view.js` turns a stored manifest into what the model reads, part by part (`envelope`, `profile`, `contract`, one part per `film`), so no single tool result grows with the run. The stored manifest is the runner's pin: it carries no profile body, schema contract or stored fingerprint, and its `expected` and `basis` pins are not for the model. The view reads the profile version and the pinned fingerprint occurrence (both immutable) on each call, stores nothing, and refuses (`input_unavailable`, `stale_input`) instead of substituting. A film part is the legacy manifest's film without `lane`, plus `inputDigest`. Offline proof and sizes: `tests/film-prediction-model-view.mjs`. Nothing imports it.
+`src/film-prediction-model-view.js` turns a stored manifest into what the model reads, part by part (`envelope`, `profile`, `contract`, one part per `film`), so no single tool result grows with the run. The stored manifest is the runner's pin: it carries no profile body, schema contract or stored fingerprint, and its `expected` and `basis` pins are not for the model. The view reads the profile version and the pinned fingerprint occurrence (both immutable) on each call, stores nothing, and refuses (`input_unavailable`, `stale_input`) instead of substituting. A film part is the legacy manifest's film without `lane`, plus `inputDigest`. Offline proof and sizes: `tests/film-prediction-model-view.mjs`. In the Worker bundle, `src/enrichment.js` builds it for the `film_id` manifest read.
 
 ## Seams and what is not delivered
 
-`src/film-prediction-runner-providers.js` (dormant) supplies the input reader, the compatibility verdict and the observation seam; nothing imports it.
+`src/film-prediction-runner-providers.js` supplies the input reader, the compatibility verdict and the observation seam; `src/film-prediction-runtime.js` composes it.
 
 Lease issuing (P17e/P11), the film_id marker and its in-batch guard (P11), the owner facts behind the planner (P8 re-key), reader integration (P17e), retirement of the legacy runner and queue (P12) and any live activation. Nothing here authorizes a production operation.
 

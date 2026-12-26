@@ -1,4 +1,4 @@
-// AIR-854 (X3, E5b): the DORMANT Hot and start relations of the P5 selection planner, read from the published EPG rows by canonical Film id (ADR 0245 decision 6 rule 1, ADR 0248 decisions 6 to 11). No Worker file imports it.
+// AIR-854 (X3, E5b): the Hot and start relations of the P5 selection planner, read from the published EPG rows by canonical Film id (ADR 0245 decision 6 rule 1, ADR 0248 decisions 6 to 11). src/film-prediction-runtime.js composes them.
 // It only builds SELECT text and reads: no write, no stored projection, no per-Film copy, no queue, no R2. EPG here is PRIORITY only: nothing in this module says whether a Film is eligible, ready or stale.
 //
 // THE FACTS (the accepted `predictionPriority`, unchanged). Over the valid shows of one Film in the window [now-72h, now+24h): Hot = any; `expires_in_ms` = latest start + 72h - now; `available` = a start that is past, or on the
