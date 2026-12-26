@@ -31,6 +31,11 @@ const OWNERS_SQL=`SELECT p.film_id AS film_id,p.version_id AS version_id,v.gener
 const RECORDED_SQL='SELECT film_id,version_id,generation_event_id,role FROM film_prediction_basis WHERE film_id IN (SELECT value FROM json_each(?))';
 const HISTORY_SQL="SELECT film_id,field,old_value_text,old_language,new_language,new_value_digest,at FROM film_metadata_history WHERE film_id IN (SELECT value FROM json_each(?)) AND field IN ('year','runtime','synopsis','genres') AND reason<>'merge_discarded' ORDER BY film_id,field,at,id";
 
+// Why a compare-and-set insert wrote nothing, read back after the batch: the state AT THE READBACK, not at the insert.
+const POINTER_SQL='SELECT film_id,state,version_id,current_fingerprint_generation_id FROM film_prediction_pointer WHERE film_id IN (SELECT value FROM json_each(?))';
+const REVISION_SQL="SELECT id,revision FROM canonical_revision WHERE kind='film' AND id IN (SELECT value FROM json_each(?))";
+const AUTHORITY_SQL='SELECT mode,generation FROM canonical_person_authority WHERE id=1';
+
 const fail=(code,extra={})=>Object.assign(new Error(code),{code,...extra});
 const rowsOf=async(db,sql,...binds)=>{const result=await db.prepare(sql).bind(...binds).all();if(!result||result.success===false||!Array.isArray(result.results))throw fail('read_incomplete');return result.results;};
 
@@ -66,7 +71,7 @@ export function basisAtGeneration(current,rows,generatedAt,synopsis=null){
 export const planDigest=plan=>sha256Hex(canonicalJson({version:plan.version,personAuthority:plan.personAuthority,owners:plan.owners}));
 const bump=(into,key,by=1)=>{into[key]=(into[key]||0)+by;};
 
-export async function dryRun(env,{now=()=>new Date().toISOString(),filmLimit=Infinity,after='',onProgress=()=>{},read=readModelInputs}={}){
+export async function dryRun(env,{now=()=>new Date().toISOString(),filmLimit=Infinity,after='',onProgress=()=>{},read=readModelInputs,pageFilms=PAGE_FILMS}={}){
  const readEnv=readOnlyEnv(env),db=readEnv.DB;
  const [schema]=await rowsOf(db,'SELECT version FROM schema_contract WHERE id=1');
  if(!schema||Number(schema.version)<102)throw fail('schema_behind');
@@ -74,8 +79,32 @@ export async function dryRun(env,{now=()=>new Date().toISOString(),filmLimit=Inf
  const counts={films:0,owners:0,planned:0,plannedVersions:0,plannedGenerations:0,provenStaleOwners:0,provenStaleFilms:0,synopsisLanguageOnlyFilms:0,alreadyGenerated:0,alreadyBaseline:0,unproven:0,ownersWithoutGeneratedAt:0};
  const provenStaleByField={},unprovenReasons={},unknownFactsByField={},owners=[];
  let cursor=after;
+ // Owners still without a basis, one group per Film. Films whose every present owner has one are never queued, so none of their model inputs is read.
+ // Films are read in full batches rather than per owner page: the reader has a fixed per-call cost, and on a coverage re-run the pending Films are sparse.
+ const queue=[];
+ const readPending=async films=>{
+  const wanted=films.map(group=>group[0].filmId);
+  // history is read BEFORE the current facts: a replacement landing in between moves the Film revision the insert is bound to
+  const history=new Map();
+  for(const row of await rowsOf(db,HISTORY_SQL,JSON.stringify(wanted))){if(!history.has(row.film_id))history.set(row.film_id,[]);history.get(row.film_id).push(row);}
+  const observedAt=now(),records=await read(readEnv,wanted);
+  const stale=new Set(),languageFilms=new Set();
+  for(const item of films.flat()){
+   const record=records.get(item.filmId),current=persistedBasisOf(record);
+   if(!current||!Number.isInteger(record.revision)){counts.unproven++;bump(unprovenReasons,record?.reason||'not_committable');continue;}
+   const {basis,changed,languageOnly}=basisAtGeneration(current,history.get(item.filmId)||[],item.generatedAt,record.fields?.synopsis?.value??null);
+   if(languageOnly)languageFilms.add(item.filmId);
+   if(changed.length){counts.provenStaleOwners++;stale.add(item.filmId);for(const field of changed)bump(provenStaleByField,field);}
+   // no generatedAt: history cannot be dated, so nothing is proven for this owner
+   if(!item.generatedAt)counts.ownersWithoutGeneratedAt++;
+   for(const [name,value] of Object.entries(basis))if(name.endsWith('_state')&&value==='unknown')bump(unknownFactsByField,name.slice(0,-6));
+   owners.push({filmId:item.filmId,kind:item.kind,ownerId:item.ownerId,revision:record.revision,observedAt,basis,provenStale:changed});
+   counts.planned++;counts[item.kind==='version'?'plannedVersions':'plannedGenerations']++;
+  }
+  counts.provenStaleFilms+=stale.size;counts.synopsisLanguageOnlyFilms+=languageFilms.size;
+ };
  for(;;){
-  const size=Math.min(PAGE_FILMS,filmLimit-counts.films);
+  const size=Math.min(pageFilms,filmLimit-counts.films);
   if(size<1)break;
   const page=await rowsOf(db,OWNERS_SQL,cursor,size);
   if(!page.length)break;
@@ -87,47 +116,51 @@ export async function dryRun(env,{now=()=>new Date().toISOString(),filmLimit=Inf
    const key=row.film_id+'\0'+(row.version_id??'')+'\0'+(row.generation_event_id??'');
    if(recorded.get(key)!=='generated_with')recorded.set(key,row.role);
   }
-  const pending=[];
-  for(const row of page)for(const [kind,ownerId,generatedAt] of [['version',row.version_id,row.version_at],['generation',row.generation_id,row.generation_at]]){
-   if(!ownerId)continue;
-   counts.owners++;
-   const role=recorded.get(row.film_id+'\0'+(kind==='version'?ownerId:'')+'\0'+(kind==='generation'?ownerId:''));
-   if(role){counts[role==='generated_with'?'alreadyGenerated':'alreadyBaseline']++;continue;}
-   pending.push({filmId:row.film_id,kind,ownerId,generatedAt});
-  }
-  if(pending.length){
-   const wanted=[...new Set(pending.map(item=>item.filmId))];
-   // history is read BEFORE the current facts: a replacement landing in between moves the Film revision the insert is bound to
-   const history=new Map();
-   for(const row of await rowsOf(db,HISTORY_SQL,JSON.stringify(wanted))){if(!history.has(row.film_id))history.set(row.film_id,[]);history.get(row.film_id).push(row);}
-   const observedAt=now(),records=await read(readEnv,wanted);
-   const stale=new Set(),languageFilms=new Set();
-   for(const item of pending){
-    const record=records.get(item.filmId),current=persistedBasisOf(record);
-    if(!current||!Number.isInteger(record.revision)){counts.unproven++;bump(unprovenReasons,record?.reason||'not_committable');continue;}
-    const {basis,changed,languageOnly}=basisAtGeneration(current,history.get(item.filmId)||[],item.generatedAt,record.fields?.synopsis?.value??null);
-    if(languageOnly)languageFilms.add(item.filmId);
-    if(changed.length){counts.provenStaleOwners++;stale.add(item.filmId);for(const field of changed)bump(provenStaleByField,field);}
-    // no generatedAt: history cannot be dated, so nothing is proven for this owner
-    if(!item.generatedAt)counts.ownersWithoutGeneratedAt++;
-    for(const [name,value] of Object.entries(basis))if(name.endsWith('_state')&&value==='unknown')bump(unknownFactsByField,name.slice(0,-6));
-    owners.push({filmId:item.filmId,kind:item.kind,ownerId:item.ownerId,revision:record.revision,observedAt,basis,provenStale:changed});
-    counts.planned++;counts[item.kind==='version'?'plannedVersions':'plannedGenerations']++;
+  for(const row of page){
+   const group=[];
+   for(const [kind,ownerId,generatedAt] of [['version',row.version_id,row.version_at],['generation',row.generation_id,row.generation_at]]){
+    if(!ownerId)continue;
+    counts.owners++;
+    const role=recorded.get(row.film_id+'\0'+(kind==='version'?ownerId:'')+'\0'+(kind==='generation'?ownerId:''));
+    if(role){counts[role==='generated_with'?'alreadyGenerated':'alreadyBaseline']++;continue;}
+    group.push({filmId:row.film_id,kind,ownerId,generatedAt});
    }
-   counts.provenStaleFilms+=stale.size;counts.synopsisLanguageOnlyFilms+=languageFilms.size;
+   if(group.length)queue.push(group);
   }
-  onProgress({films:counts.films,planned:counts.planned,unproven:counts.unproven});
+  while(queue.length>=PAGE_FILMS)await readPending(queue.splice(0,PAGE_FILMS));
+  onProgress({films:counts.films,planned:counts.planned,unproven:counts.unproven,queuedFilms:queue.length});
   if(page.length<size)break;
+ }
+ if(queue.length){
+  await readPending(queue.splice(0));
+  onProgress({films:counts.films,planned:counts.planned,unproven:counts.unproven,queuedFilms:0});
  }
  const plan={version:PLAN_VERSION,personAuthority,owners};
  return {...plan,digest:planDigest(plan),counts,provenStaleByField,unprovenReasons,unknownFactsByField,lastFilmId:cursor};
+}
+
+// The reasons mirror the four guards of baselineInsertStatement, in this order when several hold.
+async function refusalReasons(db,items,personAuthority){
+ const ids=JSON.stringify([...new Set(items.map(item=>item.filmId))]);
+ const recorded=await rowsOf(db,RECORDED_SQL,ids),pointers=new Map((await rowsOf(db,POINTER_SQL,ids)).map(row=>[row.film_id,row]));
+ const revisions=new Map((await rowsOf(db,REVISION_SQL,ids)).map(row=>[row.id,Number(row.revision)]));
+ const [authority]=await rowsOf(db,AUTHORITY_SQL);
+ const authorityMoved=!authority||authority.mode!==personAuthority.mode||Number(authority.generation)!==Number(personAuthority.generation);
+ return items.map(item=>{
+  const version=item.kind==='version',pointer=pointers.get(item.filmId);
+  if(recorded.some(row=>row.film_id===item.filmId&&(version?row.version_id:row.generation_event_id)===item.ownerId))return 'already_has_basis';
+  if(pointer?.state!=='present'||(version?pointer.version_id:pointer.current_fingerprint_generation_id)!==item.ownerId)return 'pointer_moved';
+  if((revisions.get(item.filmId)??0)!==item.revision)return 'film_revision_moved';
+  if(authorityMoved)return 'person_authority_moved';
+  return 'unexplained';
+ });
 }
 
 export async function applyPlan(env,plan,{digest,now=()=>new Date().toISOString(),maxWrites=Infinity,onProgress=()=>{}}={}){
  if(plan?.version!==PLAN_VERSION||!Array.isArray(plan.owners)||!plan.personAuthority)throw fail('plan_invalid');
  if(typeof digest!=='string'||digest!==planDigest(plan))throw fail('plan_digest_mismatch');
  if(!(maxWrites===Infinity||(Number.isInteger(maxWrites)&&maxWrites>0)))throw fail('max_writes_invalid');
- const db=env.DB,result={attempted:0,written:0,notWritten:0,remaining:plan.owners.length};
+ const db=env.DB,result={attempted:0,written:0,notWritten:0,notWrittenByReason:{},remaining:plan.owners.length};
  const recordedAt=now();
  while(result.attempted<plan.owners.length&&result.written<maxWrites){
   const slice=plan.owners.slice(result.attempted,result.attempted+Math.min(WRITE_BATCH,maxWrites-result.written));
@@ -137,14 +170,20 @@ export async function applyPlan(env,plan,{digest,now=()=>new Date().toISOString(
   });
   const answers=await db.batch(statements);
   if(!Array.isArray(answers)||answers.length!==slice.length)throw fail('write_unproven');
-  for(const answer of answers){
+  const refused=[];
+  for(const [at,answer] of answers.entries()){
    const changes=answer?.meta?.changes;
    if(!Number.isInteger(changes))throw fail('write_unproven');
    // meta.changes counts the inserted row; a guard that refused is zero
-   if(changes>0)result.written++;else result.notWritten++;
+   if(changes>0)result.written++;else{result.notWritten++;refused.push(slice[at]);}
+  }
+  if(refused.length){
+   // diagnostic only: the batch has already committed, so a failed readback is counted and never stops the apply
+   const reasons=await refusalReasons(db,refused,plan.personAuthority).catch(()=>refused.map(()=>'reason_unread'));
+   for(const reason of reasons)bump(result.notWrittenByReason,reason);
   }
   result.attempted+=slice.length;result.remaining=plan.owners.length-result.attempted;
-  onProgress({...result});
+  onProgress({...result,notWrittenByReason:{...result.notWrittenByReason}});
  }
  return result;
 }
