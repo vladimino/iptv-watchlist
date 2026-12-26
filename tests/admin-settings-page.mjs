@@ -11,7 +11,7 @@ const build = fs.readFileSync('build.mjs', 'utf8');
 assert.match(build, /assets\['\/admin\/settings'\]=\{body:fs\.readFileSync\('public\/admin-settings\.html'/);
 assert.match(build, /assets\['\/admin-settings\.js'\]=\{body:fs\.readFileSync\('public\/admin-settings\.js'/);
 assert.match(html, /<a href="\/admin\/settings" aria-current="page" data-return-carry>Настройки<\/a><\/nav>/);
-assert.match(html, /Уведомления[\s\S]*Только просмотр/);
+assert.match(html, /Уведомления[\s\S]*id="settings-values"[\s\S]*id="settings-confirm"/);
 assert.doesNotMatch(html, /fetch\(|\/api\/|Фоновые процессы|background-/);
 for (const file of fs.readdirSync('public').filter(name => /^admin.*\.html$/.test(name) && name !== 'admin-actions.html')) {
   assert.match(fs.readFileSync('public/' + file, 'utf8'), /<a href="\/admin\/settings"[^>]*data-return-carry>Настройки<\/a><\/nav>/, file + ' links the settings page');
@@ -163,11 +163,12 @@ const rows = view => view.panel().split('<li ').slice(1);
   const script = fs.readFileSync('public/admin-settings.js', 'utf8');
   const values = {contract: 'admin-settings-values/1', owner: '<owner>', set: {access: true, epgXmlUrl: true, tmdbToken: false, telegram: true, heartbeat: false}, letterboxdUsername: null,
     schedule: {epg: {hour: 17, minute: 0}, letterboxd: [{hour: 4, minute: 30}]}, rules: {findRating: 4.5, findHighRating: 4, gapDays: 14, anticipatedGapDays: 3},
+    editable: {available: false, reason: 'schema_missing'},
     features: {monitor: 'on', monitorTransport: 'telegram', archiveImport: 'off', personNameCheck: 'off', localization: 'off'}, technical: {footerTimeoutMs: 10000}};
   const settings = find => ({contract: 'notification-settings/1', settings: [{kind: 'anticipated', enabled: true}, {kind: 'find', enabled: find}]});
   const open = async ({lost = false, unread = false} = {}) => {
     const nodes = {}, listeners = {}, calls = [];
-    const node = selector => nodes[selector] ||= {innerHTML: '', textContent: '', hidden: false, addEventListener(type, handler) {listeners[type] = handler;}};
+    const node = selector => nodes[selector] ||= {innerHTML: '', textContent: '', hidden: false, addEventListener(type, handler) {if (selector === '#settings-notifications') listeners[type] = handler; else listeners[selector + ' ' + type] = handler;}, showModal() {this.open = true;}, close() {this.open = false;}, focus() {}};
     const fetch = async (path, init = {}) => {
       calls.push([init.method || 'GET', path, init.body ? JSON.parse(init.body) : null]);
       if (unread) return new Response('{}', {status: 503});
@@ -182,11 +183,13 @@ const rows = view => view.panel().split('<li ').slice(1);
   const page = await open();
   assert.deepEqual(page.calls.map(call => call[0]), ['GET', 'GET']);
   const shown = page.node('#settings-values').innerHTML;
-  assert.match(shown, /&lt;owner&gt;[\s\S]*Пользователь Letterboxd[\s\S]*не задан[\s\S]*от 4,5 или от 4,0 уверенно[\s\S]*включены, Telegram/);
+  assert.match(shown, /&lt;owner&gt;[\s\S]*Находка: оценка от[\s\S]*4,5[\s\S]*Пользователь Letterboxd[\s\S]*не задан[\s\S]*включены, Telegram/);
+  // Before the migration nothing can be changed, and the page says so.
+  assert.doesNotMatch(shown, /data-edit|data-reset/);
+  assert.match(page.node('#settings-status').textContent, /база ещё не обновлена/);
   assert.doesNotMatch(page.node('#settings-notifications').innerHTML, /Люди/, 'person only when the server lists it');
   await page.toggle('find', false);
   assert.deepEqual(page.calls.at(-1), ['POST', '/api/notification-settings', {kind: 'find', enabled: false}]);
-  assert.equal(page.node('#settings-status').hidden, true);
   const lost = await open({lost: true});
   await lost.toggle('find', false);
   assert.deepEqual(lost.calls.slice(2).map(call => call[0]), ['POST', 'GET']);
@@ -196,6 +199,66 @@ const rows = view => view.panel().split('<li ').slice(1);
   assert.match(dead.node('#settings-notifications').innerHTML, /не прочитаны/);
   assert.match(dead.node('#settings-values').innerHTML, /неизвестно/);
   assert.doesNotMatch(dead.node('#settings-values').innerHTML, /задан/);
+}
+// The owner's values: nothing is written before the confirmation that names the consequence; one write; a refusal and a lost answer are said, re-read and not resent.
+{
+  const script = fs.readFileSync('public/admin-settings.js', 'utf8');
+  const item = (value, fallback, custom = false) => ({value, default: fallback, custom, revision: custom ? 2 : 0});
+  const values = {contract: 'admin-settings-values/1', owner: 'o', set: {access: true, epgXmlUrl: true, tmdbToken: true, telegram: true, heartbeat: true}, letterboxdUsername: 'login',
+    schedule: {epg: {hour: 17, minute: 0}, letterboxd: []}, rules: {findRating: 4.5, findHighRating: 4, gapDays: 10, anticipatedGapDays: 3},
+    editable: {available: true, items: {'find.rating': item(4.5, 4.5), 'find.high_rating': item(4, 4), 'reminder.gap_days': item(10, 14, true), 'reminder.anticipated_gap_days': item(3, 3), 'epg.xml_url': {custom: false, revision: 0}}},
+    features: {monitor: 'off', archiveImport: 'off', personNameCheck: 'off', localization: 'off'}, technical: {footerTimeoutMs: 10000}};
+  const open = async (answer = {status: 200, body: {ok: true, outcome: 'applied', values}}) => {
+    const nodes = {}, listeners = {}, posts = [];
+    let reads = 0;
+    const node = selector => nodes[selector] ||= {innerHTML: '', textContent: '', hidden: false, addEventListener(type, handler) {listeners[selector + ' ' + type] = handler;}, showModal() {this.open = true;}, close() {this.open = false;}, focus() {}};
+    const fetch = async (path, init = {}) => {
+      if (init.method === 'POST') {posts.push({path, headers: init.headers, body: JSON.parse(init.body)}); return new Response(answer.raw ?? JSON.stringify(answer.body), {status: answer.status});}
+      if (path.endsWith('values')) reads++;
+      return new Response(JSON.stringify(path.endsWith('values') ? values : {contract: 'notification-settings/1', settings: []}));
+    };
+    vm.runInContext(script, vm.createContext({document: {querySelector: node}, fetch, Response, URL}));
+    await settle();
+    const click = (name, value = '') => listeners['#settings-values click']({target: {closest: selector => selector === `[${name}]` ? {getAttribute: () => value} : null}});
+    const submit = async (key, text) => {click('data-edit', key); listeners['#settings-values input']({target: {id: 'set-input', value: text}}); listeners['#settings-values submit']({preventDefault() {}}); await settle();};
+    const press = async id => {await listeners[id + ' click'](); await settle();};
+    return {node, posts, click, submit, press, reads: () => reads, html: () => node('#settings-values').innerHTML, asked: () => node('#settings-confirm-text').textContent};
+  };
+  const page = await open();
+  assert.equal(page.html().match(/data-edit=/g).length, 5);
+  assert.doesNotMatch(page.html(), /data-edit="letterboxd|<input/);
+  assert.match(page.html(), /data-reset="reminder.gap_days"[^>]*>Вернуть 14</);
+  await page.submit('find.rating', '4,3');
+  assert.equal(page.posts.length, 0, 'asks first');
+  assert.match(page.asked(), /Было 4,5, станет 4,3\. Находок станет больше, и несколько могут прийти сразу/);
+  await page.press('#settings-confirm-no');
+  await page.press('#settings-confirm-yes');
+  assert.equal(page.posts.length, 0, 'cancelled');
+  await page.submit('find.rating', '4,3');
+  await page.press('#settings-confirm-yes');
+  assert.deepEqual(page.posts.map(p => p.body), [{key: 'find.rating', value: 4.3, expectedRevision: 0}]);
+  assert.equal(page.posts[0].headers['X-IPTV-Admin-Action'], 'owner_setting');
+  assert.match(page.html(), /Сохранено/);
+  await page.submit('epg.xml_url', 'http://guide.example.test/a.xml');
+  assert.match(page.html(), /начинается с https:\/\//);
+  assert.equal(page.node('#settings-confirm').open, false);
+  await page.submit('epg.xml_url', 'https://guide.example.test/a.xml?token=1');
+  assert.match(page.asked(), /будет читаться с guide\.example\.test\. Если новый файл заметно беднее/);
+  await page.press('#settings-confirm-no');
+  page.click('data-reset', 'reminder.gap_days');
+  assert.match(page.asked(), /Было 10, станет 14\..*реже/);
+  await page.press('#settings-confirm-yes');
+  assert.deepEqual(page.posts.at(-1).body, {key: 'reminder.gap_days', value: null, expectedRevision: 2});
+
+  const clash = await open({status: 400, body: {error: 'conflicting_values', code: 'conflicting_values', other: 'find.high_rating', otherValue: 4}});
+  await clash.submit('find.rating', '3.9');
+  await clash.press('#settings-confirm-yes');
+  assert.match(clash.html(), /Не меньше порога для уверенного прогноза: 4,0/);
+  const lost = await open({status: 502, raw: 'bad gateway'});
+  await lost.submit('reminder.gap_days', '7');
+  await lost.press('#settings-confirm-yes');
+  assert.match(lost.html(), /не подтверждено/);
+  assert.deepEqual([lost.posts.length, lost.reads()], [1, 2]);
 }
 // GET /api/admin/settings/values on the built Worker: owner only, verified in the Worker (a real RS256 Access token), and no secret or address in the answer.
 {
@@ -218,7 +281,7 @@ const rows = view => view.panel().split('<li ').slice(1);
   assert.equal((await read(null)).status, 403);
   assert.equal((await read(await jwt('someone@example.test'))).status, 403);
   assert.equal((await read(owner, {ADMIN_OWNER_EMAIL: ''})).status, 503);
-  assert.equal((await read(owner, {}, 'POST')).status, 405);
+  assert.equal((await read(owner, {}, 'PUT')).status, 405);
   const answer = await read(owner);
   assert.equal(answer.status, 200, JSON.stringify(answer.body));
   assert.equal(answer.body.contract, 'admin-settings-values/1');

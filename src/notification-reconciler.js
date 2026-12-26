@@ -10,6 +10,7 @@ import {personSubscriptionsPresent,readSubscribedPersons} from './person-subscri
 import {readPersonGate} from './canonical-person-reader.js';
 import {canonicalCreditName} from './domain/canonical-person-read-model.js';
 import {declaredLanguage} from './localization-resolution.js';
+import {readOwnerSettings} from './owner-settings.js';
 import {readGuideWindow} from './availability-reader.js';
 import {anticipationPresent,listAnticipated} from './film-anticipation.js';
 import {readFactAuthorities,watchedFilmSql} from './person-film-facts.js';
@@ -21,6 +22,13 @@ export const NOTIFICATION_GAP_DAYS=14;            // ADR 0291 section 3: covered
 export const NOTIFICATION_ANTICIPATED_GAP_DAYS=3; // amendment 4 (AIR-1153): the same count for a Film with an active «Особо жду» subscription
 export const NOTIFICATION_FIND_RATING=4.5;
 export const NOTIFICATION_FIND_HIGH_RATING=4.0;
+// Amendment 5: the four numbers above are the defaults; the owner's stored value wins. An unreadable store fails the pass, so no reason is written on a guess.
+const RULE_KEYS={findRating:'find.rating',findHighRating:'find.high_rating',gapDays:'reminder.gap_days',anticipatedGapDays:'reminder.anticipated_gap_days'};
+export const NOTIFICATION_RULE_DEFAULTS=Object.freeze({findRating:NOTIFICATION_FIND_RATING,findHighRating:NOTIFICATION_FIND_HIGH_RATING,gapDays:NOTIFICATION_GAP_DAYS,anticipatedGapDays:NOTIFICATION_ANTICIPATED_GAP_DAYS});
+export async function notificationRules(env){
+ const {rows}=await readOwnerSettings(env);
+ return Object.fromEntries(Object.entries(NOTIFICATION_RULE_DEFAULTS).map(([name,fallback])=>[name,rows[RULE_KEYS[name]]?.value??fallback]));
+}
 const COVERED_BEFORE_MS=72*3600000;
 // A generation can cover days up to 7 days after it was published: older ones cannot reach a gap that starts after the last known show.
 const GENERATION_REACH_MS=9*24*3600000;
@@ -108,7 +116,7 @@ async function predictionsOf(env,filmIds,{readRoute=DORMANT_ROUTE,repository=nul
  for(const part of chunks(filmIds,Math.min(BULK_ROWS,MAX_FILMS_PER_CALL)))Object.assign(out,(await facade.current(part)).films);
  return out;
 }
-const isFind=answer=>answer?.state==='present'&&(answer.predictedRating>=NOTIFICATION_FIND_RATING||(answer.predictedRating>=NOTIFICATION_FIND_HIGH_RATING&&answer.confidence==='high'));
+const isFind=(answer,rules)=>answer?.state==='present'&&(answer.predictedRating>=rules.findRating||(answer.predictedRating>=rules.findHighRating&&answer.confidence==='high'));
 
 // The current Russian-first display name of each surviving Person id, null when the record has none. The feed routes use the same reader.
 export async function notificationPersonNames(db,personIds){
@@ -155,7 +163,7 @@ async function activeSubscriptions(env){
 }
 
 // The reasons true now. `persons` is the subscribed Persons of this run, or null while `person` does not apply. An authority that cannot be read skips its kind for this pass.
-async function reasonsOf(env,{films,enabledAfter,predictions,persons,subscriptions}){
+async function reasonsOf(env,{rules,films,enabledAfter,predictions,persons,subscriptions}){
  const db=database(env),reasons=new Map(),skipped=[];
  const add=(filmId,kind,details,subject=SUBJECT,subjects=[SUBJECT])=>{if(!reasons.has(filmId))reasons.set(filmId,[]);reasons.get(filmId).push({kind,subject,subjects,details:{...details,firstShow:films.get(filmId).firstShow}});};
  const eligible=kind=>{const after=enabledAfter.get(kind)??null;return after===null?[]:[...films].filter(([,film])=>!film.silent&&film.episodeAt>after);};
@@ -178,7 +186,7 @@ async function reasonsOf(env,{films,enabledAfter,predictions,persons,subscriptio
    if(!authorities.personal.ok||!authorities.watchlist.ok)throw new Error('facts_unavailable');
    const answers=await predictionsOf(env,candidates,predictions);
    if(candidates.length&&candidates.every(id=>answers[id]?.state==='unknown'))throw new Error('predictions_unavailable');
-   candidates=candidates.filter(id=>isFind(answers[id]));
+   candidates=candidates.filter(id=>isFind(answers[id],rules));
    if(candidates.length){
     const ids=candidates.flatMap(id=>films.get(id).family);
     const viewed=new Set((await manyFor(db,VIEWED_SQL,ids)).map(row=>row.film_id));
@@ -294,6 +302,7 @@ async function pass(env,{nowMs,predictions,read,only=null}){
   if(!credited.length)return {outcome:'nothing'};
   candidates=new Set((await manyFor(db,SURVIVOR_SQL,credited)).map(row=>row.id));
  }
+ const rules=await notificationRules(env);
  const window=await read(env,{nowMs});
  if(window.status!=='ok'&&window.status!=='partial')return {outcome:'window_unavailable',reason:window.reason??null};
  const mode=!state?'baseline':nowMs-Date.parse(state.last_success_at)>NOTIFICATION_PAUSE_MS?'rebaseline':'normal';
@@ -320,12 +329,14 @@ async function pass(env,{nowMs,predictions,read,only=null}){
   // `short`: the 3-day rule applies. `unsure`: the subscriptions cannot be read, so either rule may apply.
   // A rebaseline cannot skip a Film (the pause would be announced later); it writes silently, so it measures with the short gap.
   const short=own.some(id=>subscriptions?.has(id))||!subscriptions&&mode==='rebaseline',unsure=!subscriptions&&mode!=='rebaseline';
-  const film={...show,family:own,retired,short,unsure,stored:stored.get(filmId)??null,held,merged:held?.merged??[]};
+  // Below the default 14 a gap can hide between two shows of one window, so every later show is read, not only the earliest.
+  const every=short||rules.gapDays<NOTIFICATION_GAP_DAYS;
+  const film={...show,family:own,retired,short,every,unsure,stored:stored.get(filmId)??null,held,merged:held?.merged??[]};
   films.set(filmId,film);
   // The shows a gap can end at: every one later than everything known. The 3-day rule reads them all, because an older show can still be in the window (it spans
   // about 10 days, so a 14-day gap cannot hide this way); the 14-day rule reads only the earliest current show.
   film.returns=show.starts.filter(start=>!held||start>held.last).sort((a,b)=>a-b);
-  if(!short&&!unsure&&held&&show.earliest<=held.last)film.returns=[];
+  if(!every&&!unsure&&held&&show.earliest<=held.last)film.returns=[];
   // The gap rule needs stored history only for a Film with no row (never in a baseline or a rebaseline) or with a show that starts after everything known.
   if(held?film.returns.length:mode==='normal')for(const id of own)probes.push([filmId,id,film.returns[0]]);
  }
@@ -334,20 +345,20 @@ async function pass(env,{nowMs,predictions,read,only=null}){
   if(row.start!=null)history.set(row.root,Math.max(history.get(row.root)??0,Number(row.start)));
  }
  // The known starts a gap is measured along, oldest first; empty when there is nothing to measure. `short`: every new show, else the earliest current one only.
- const chainOf=(filmId,film,short)=>{
+ const chainOf=(filmId,film,every)=>{
   const before=history.get(filmId),last=film.held?.last;
-  if(!film.returns.length||(!short&&film.held&&film.earliest<=last))return [];
-  const returns=short?film.returns:film.returns.slice(0,1);
+  if(!film.returns.length||(!every&&film.held&&film.earliest<=last))return [];
+  const returns=every?film.returns:film.returns.slice(0,1);
   if(!film.held)return before==null?[]:[before,...returns];
-  if(before>last)return short?[before,...returns]:[];
+  if(before>last)return every?[before,...returns]:[];
   return [last,...returns];
  };
- const froms=[...films].map(([filmId,film])=>chainOf(filmId,film,film.short||film.unsure)[0]).filter(value=>value!=null);
+ const froms=[...films].map(([filmId,film])=>chainOf(filmId,film,film.every||film.unsure)[0]).filter(value=>value!=null);
  const days=froms.length?coveredDays(await many(db,COVERAGE_SQL,[iso(froms.reduce((a,b)=>Math.min(a,b))-GENERATION_REACH_MS)])):new Set();
  const gapAlong=(chain,needed)=>chain.some((start,at)=>at>0&&coveredBetween(days,chain[at-1],start)>=needed);
  // A Film whose answer depends on the unreadable subscriptions is left untouched: advancing its last known show would lose the episode. A later pass decides it.
  for(const [filmId,film] of films){
-  if(film.unsure&&gapAlong(chainOf(filmId,film,true),NOTIFICATION_ANTICIPATED_GAP_DAYS)&&!gapAlong(chainOf(filmId,film,false),NOTIFICATION_GAP_DAYS))films.delete(filmId);
+  if(film.unsure&&gapAlong(chainOf(filmId,film,true),rules.anticipatedGapDays)&&!gapAlong(chainOf(filmId,film,film.every),rules.gapDays))films.delete(filmId);
  }
  const generation=await one(db,GENERATION_SQL,[window.marker.programmeRunId]);
  const published=Date.parse(generation?.published_at??generation?.created_at??'');
@@ -355,7 +366,7 @@ async function pass(env,{nowMs,predictions,read,only=null}){
  const generationAt=iso(published);
 
  for(const [filmId,film] of films){
-  const held=film.held,gap=gapAlong(chainOf(filmId,film,film.short),film.short?NOTIFICATION_ANTICIPATED_GAP_DAYS:NOTIFICATION_GAP_DAYS);
+  const held=film.held,gap=gapAlong(chainOf(filmId,film,film.every),film.short?rules.anticipatedGapDays:rules.gapDays);
   film.last=Math.max(held?.last??0,film.latest);
   if(mode!=='normal'){
    film.silent=1;
@@ -378,7 +389,7 @@ async function pass(env,{nowMs,predictions,read,only=null}){
    if(setting&&!setting.enabled)return [kind,null];
    return [kind,setting?.enabled_at>state.baseline_at?setting.enabled_at:state.baseline_at];
   }));
-  ({reasons,skipped}=await reasonsOf(env,{films,enabledAfter,predictions,persons,subscriptions}));
+  ({reasons,skipped}=await reasonsOf(env,{rules,films,enabledAfter,predictions,persons,subscriptions}));
   if(personSkipped)skipped.push('person');
   if(reasons.size)notes=(await manyFor(db,NOTES_SQL,[...reasons.keys()].flatMap(id=>films.get(id).family))).map(row=>({...row,reasons:JSON.parse(row.reasons)}));
  }

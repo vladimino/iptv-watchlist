@@ -300,3 +300,17 @@ Rare-guest calibration; «Сначала редкие» sorting is outside this 
 - The type switches (`anticipated`, `find`, `person`) are on `/admin/settings`. The history page and the header list keep a link there and no longer read or write the settings. This replaces the settings surface of section 9 and of delivery steps 5 and 9.
 - `GET` and `POST /api/notification-settings` and the stored settings are unchanged, including their authorization: the Worker-wide Cloudflare Access application and the same-origin `Origin` of a `POST`, with no owner check of its own.
 - `/admin/settings` shows other values read-only through `GET /api/admin/settings/values`, which the Worker verifies as the owner's (Access token, audience and owner e-mail). A secret or an address answers only whether it is set.
+
+## Amendment 5 (2026-12-26): the thresholds, the reminder days and the programme address are the owner's settings
+
+**Status:** Accepted
+**Decision date:** 2026-12-26. Selected option: a new settings table (migration number 0114 assigned) that holds these values and later ones without a further migration. The owner's answer: «новая таблица и параметров будет больше, сразу предусмотри». The Letterboxd username stays read-only.
+**Approval source:** PENDING_APPROVAL_URL
+
+- Table `owner_setting` (migration 0114, [schema](../reference/data/d1-schema.md#owner-settings-migration-0114)) holds one row per setting: a registered key, a JSON value, a revision. Triggers keep every revision in `owner_setting_history`; no row is deleted. A later setting is a new entry of the code registry, not a migration.
+- The four numbers of sections 3 and 4 and of amendment 4 (find at 4.5, or 4.0 with high confidence; 14 covered days, 3 with an active subscription) become **defaults**. The owner's stored value wins. The high-confidence threshold never exceeds the ordinary one, and the subscribed gap never exceeds the ordinary gap.
+- Below a gap of 14 days a gap can lie between two shows of one window, so the pass then reads every later show of a Film, as amendment 4 does for a subscribed Film.
+- The EPG feed address saved by the owner wins over the Worker variable `EPG_XML_URL`. It is never answered back to a reader.
+- No table, no row or a `NULL` value: the default. A read that **fails** is not a default: the notification pass and the programme load fail and retry at their next natural run.
+- A change applies from the next pass or load. Stored episodes, reasons and notifications are not recomputed or withdrawn; `find` stays once per Film ever. Lowering a find threshold can therefore notify several Films already in the programme.
+- The one writer is the owner-verified `POST /api/admin/settings/values` (compare-and-swap on the revision). The migration's assignment authorizes no production apply.

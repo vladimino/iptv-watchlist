@@ -3741,7 +3741,7 @@ async function epgSync(env,run){
  recordUpstreamEvidence(run,wikidata);
  applyEpgLocalization(run.watchlist,people);people=null;
  // AIR-263: the source fetch and the scan are one traced phase; an error logs `error` and rethrows unchanged.
- const sources=sourceConfig(env);
+ const sources={...sourceConfig(env),epg:await epgAddress(env)};
  const channelPolicy=await loadEpgChannelPolicy(env),registration={value:null};
  // AIR-917: the scan reads a catalog film only for its title index and slot decision (`id`, `tmdbId`, `title`, `original`, `aliases`, `movieTitles`, `year`, `runtime`, `canonicalIdentity`: the Discovery chunk's projection) and never emits it. A sealed publication does not
  // use the catalog after the scan either, so there the scan loads that projection and the whole catalog is never held; any other path keeps the whole catalog.

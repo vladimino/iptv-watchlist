@@ -326,6 +326,19 @@ flowchart LR
 
 **Consumer routing (AIR-837, node I2) and Stage A G5 (AIR-905):** `src/personal-consumers.js` and `src/personal-consumer-route.js` are in the Worker bundle. One marker decision (`legacy` until Stage A flips, `d1` at the flip generation, typed `unavailable` when a recorded flip no longer matches, never a dual-read) selects the shared terms over the typed reader and the sealed listing evidence (pinned at the flip generation), then the per-surface adapters for Finds, the Film Page fields, the enrichment-view attach, the footer counts and the diagnostics disposition. Client predicates in `public/app.js` branch on the typed entry (absent field = legacy behaviour, malformed = fail closed). Until Stage A is open at its flip generation the routes keep today's Personal terms. After that flip they call the adapters; a moved marker never falls back to legacy. AIR-905 retires the leftover A readers and writers that still succeeded after the flip: `ratings_view` overlays (`overlayView`, `viewItems`, `overlayFactView` pages `personal_fact` instead), Finds consumed SQL, the `links.json` index (`diaryLinks`, `resolveAlias`, `knownMovieIds`, `confirmedFilmRating`), `conflicts.json` notes, `projectView`, `applyFilmsListScan`, and Watchlist `scan_facts` (no longer enqueued; leftover pending rows complete without a Personal write). AIR-915 retires the live compat generation bump and adopts the I6b handover/ZIP/view-index exits. Physical DROP of `ratings_view` / `ratings_document` is migration `0103` (applied 24 Dec 2026). See [consumer predicates](../reference/integrations/letterboxd-user-facts.md#consumer-predicates-and-the-typed-api-air-837-dormant) and [the Stage A cutover runbook](../runbooks/personal-stage-a-cutover.md).
 
+## Owner settings ([ADR 0291](../adr/0291-notification-center-reconciles-one-notification-per-film-episode.md) amendment 5)
+
+`owner_setting` (migration 0114, [schema](../reference/data/d1-schema.md#owner-settings-migration-0114), not applied) is the authority of the values the owner changed. A value without a row comes from the Worker variable or code constant.
+
+```mermaid
+flowchart LR
+  page["/admin/settings"] -->|"owner POST, compare-and-swap"| setting[("owner_setting")]
+  setting -->|triggers| history[("owner_setting_history")]
+  setting -->|"address, else EPG_XML_URL"| epg["EPG load"]
+  setting -->|"thresholds and days, else constants"| notify["Notification pass"]
+  setting -->|read| page
+```
+
 ## «Особо жду» preference ([ADR 0285](../adr/0285-anticipated-films-are-a-separate-owner-preference.md))
 
 A bell click that changes the subscription also writes its [Event](../reference/domain/events.md#anticipation-events-anticipated-unanticipated) in the same D1 batch (AIR-1066); no other writer of the table publishes one.

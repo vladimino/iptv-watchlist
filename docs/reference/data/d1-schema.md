@@ -1304,3 +1304,14 @@ A row means "a run published at or after the start time still listed this Film i
 | `new_commits` | 1 after the first relational prediction write under `film_id`; from then `film_id` cannot be left. |
 
 Triggers: the row is permanent; the change to `film_id` needs a fenced control row with no new-authority commit; while `film_id` serves, inserts, updates and deletes of `prediction_queue`, `prediction_pointer`, `prediction_lineage` and `prediction_fingerprint` are refused. Readers: [`src/film-prediction-serving.js`](../../../src/film-prediction-serving.js). Only writer: the [cutover operator](../../runbooks/prediction-cutover-closure.md).
+
+## Owner settings (migration 0114)
+
+[`migrations/0114_owner_setting.sql`](../../../migrations/0114_owner_setting.sql) ([ADR 0291](../../adr/0291-notification-center-reconciles-one-notification-per-film-episode.md) amendment 5) adds two STRICT tables and follows a complete version 113. Not applied ([apply runbook](../../runbooks/owner-setting-0114-apply.md)).
+
+| Table | Columns | Rules |
+| --- | --- | --- |
+| `owner_setting` | `key` (primary key, `a-z0-9_.`), `value` (JSON text or `NULL`), `revision`, `changed_at`, `changed_by` | The first revision is 1 and each update adds 1; no delete. |
+| `owner_setting_history` | `key`, `revision`, `value`, `changed_at`, `changed_by` | Written by triggers; append only. |
+
+Keys and their checks are the registry of [`src/owner-settings.js`](../../../src/owner-settings.js): `epg.xml_url`, `find.rating`, `find.high_rating`, `reminder.gap_days`, `reminder.anticipated_gap_days`. A new key needs no migration; an unregistered or invalid stored value is ignored. No secret belongs in this table. No row, `NULL` or no table means the default.

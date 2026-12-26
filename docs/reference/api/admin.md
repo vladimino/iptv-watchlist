@@ -779,7 +779,23 @@ A pure read of the **effective** state, registered in the GET write baseline ([r
 
 ### `GET /api/admin/settings/values`
 
-The values of the `/admin/settings` page ([AIR-1188](https://trello.com/c/SZtYeaWK)). The Worker verifies the owner itself (Access JWT, audience `ADMIN_ACCESS_AUD`, `ADMIN_OWNER_EMAIL`); unconfigured answers 503, another identity 403, another method 405. A pure read of an explicit list of bindings and code constants, contract `admin-settings-values/1`: `owner`; `set` (booleans for Access, the programme XML address, the TMDB token, the Telegram bot and chat, the heartbeat address); `letterboxdUsername` or `null`; `schedule` (the EPG due time and the Letterboxd slots); `rules` (find thresholds and re-notification gap days); `features` (effective modes by the feature flag registry); `technical`. No secret or address value is ever answered. The page shows these read-only; its only control is the [notification switches](notifications.md). An unread answer is shown as unknown.
+The values of the `/admin/settings` page. The Worker verifies the owner itself (Access JWT, audience `ADMIN_ACCESS_AUD`, `ADMIN_OWNER_EMAIL`); unconfigured answers 503, another identity 403, another method 405. A pure read of an explicit list of bindings, code constants and [`owner_setting`](../data/d1-schema.md#owner-settings-migration-0114), contract `admin-settings-values/1`: `owner`; `set` (booleans for Access, the programme XML address, the TMDB token, the Telegram bot and chat, the heartbeat address); `letterboxdUsername` or `null`; `schedule` (the EPG due time and the Letterboxd slots); `rules` (the find thresholds and gap days in force); `editable`; `features` (effective modes by the feature flag registry); `technical`. No secret or address value is ever answered. An unread value is `null` and shown as unknown.
+
+`editable` is `{available: true, items}` with `revision` and `custom` per key, and `value` and `default` for the four numbers; or `{available: false, reason}` (`schema_missing`, `unreadable`, `no_database`).
+
+### `POST /api/admin/settings/values`
+
+One change of one [owner setting](../data/d1-schema.md#owner-settings-migration-0114): `{key, value, expectedRevision}`; `value: null` returns to the default, `expectedRevision: 0` means no row yet. The same owner check, plus the Worker's own `Origin`, `X-IPTV-Admin-Action: owner_setting` and a JSON content type.
+
+| Answer | Meaning |
+| --- | --- |
+| 200 `outcome: applied`, `values` | Written; `values` is the readback. |
+| 409 `outcome: rejected`, `values` | The revision moved; nothing written. |
+| 409 `error: schema_missing` | Migration 0114 is not applied. |
+| 400 `invalid_request`, `invalid_value`, `conflicting_values` | Refused. `conflicting_values` names `other` and `otherValue`. |
+| 503 `outcome: unknown` | Unconfirmed; read before trying again. |
+
+Checks: the address is `https://` with a dotted host, no user or password, at most 2,000 characters; ratings 1.0 to 5.0 with one decimal; days 1 to 90; `find.high_rating` not above `find.rating`; `reminder.anticipated_gap_days` not above `reminder.gap_days`. Effects start with the next programme load or notification pass ([ADR 0291](../../adr/0291-notification-center-reconciles-one-notification-per-film-episode.md) amendment 5). A feed that fails the [EPG continuity checks](../../architecture/epg-and-availability.md) does not replace the published programme.
 
 ### `GET /api/admin/settings?view=attention`
 
