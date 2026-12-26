@@ -64,7 +64,7 @@
 .ov-tabs button{min-height:44px;margin:0;padding:10px 14px;border:0;border-bottom:3px solid transparent;background:none;color:var(--muted);font:inherit;white-space:nowrap;cursor:pointer}
 .ov-tabs button[aria-selected=true]{color:var(--text);border-bottom-color:var(--lime);font-weight:700}
 .ov-cards,.ov-rows{list-style:none;margin:0;padding:0}
-.ov-card{border:1px solid var(--line);border-left:4px solid var(--ov);border-radius:12px;background:var(--surface);margin-bottom:10px}
+.ov-card{border:1px solid var(--line);border-left:4px solid var(--ov);border-radius:12px;background:var(--surface);margin-bottom:10px;font-size:14px}
 .ov-head{display:flex;gap:12px;align-items:center;padding:14px 16px}
 .ov-title{flex:1;min-width:0;overflow-wrap:anywhere}.ov-title>b{display:block}.ov-title small{display:block;color:var(--muted);font-size:13px}
 .ov-body{padding:0 16px 14px 38px}
@@ -83,7 +83,7 @@
 .ov-since{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:12px}
 .ov-chip{display:inline-flex;align-items:center;gap:7px;min-height:40px;margin:0;padding:4px 14px;border:1px solid var(--line);border-radius:999px;background:var(--surface);color:inherit;font:inherit;font-size:14px;text-decoration:none;cursor:pointer}
 .ov-seen{margin-left:auto;color:var(--muted);font-size:13px}
-.ov-seen button,.ov-foot button{padding:0;border:0;background:none;color:inherit;font:inherit;text-decoration:underline;cursor:pointer}
+.ov-seen button{padding:0;border:0;background:none;color:inherit;font:inherit;text-decoration:underline;cursor:pointer}
 .ov-proc{min-height:64px}.ov-proc.ov-hold{background:#3a2c10;box-shadow:inset 4px 0 #f0b43c}.ov-proc small b{color:var(--text)}.ov-hold small b{color:#ffc95c}
 .ov-page #overview-status{position:sticky;top:8px;z-index:5}
 .ov-rows>li+li{border-top:1px solid var(--line)}.ov-rec summary{display:flex;align-items:center;gap:12px;min-height:56px;padding:8px 16px;cursor:pointer}

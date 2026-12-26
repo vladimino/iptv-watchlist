@@ -169,7 +169,7 @@ function overviewTodoHtml(state){
  // Before the channels, after everything more urgent.
  if(films){const channels=data.todo.findIndex(item=>item.kind==='channels');cards.splice(channels<0?cards.length:channels,0,films);}
  const list=cards.length?`<ul class="ov-cards">${cards.join('')}</ul>`:data.unread.length||unknown.length||!state.attention?'':'<p class="muted">Разбирать нечего.</p>';
- return unread+unlisted+silent+list+overviewSinceHtml(state)+`<p class="ov-foot"><button type="button" data-reread>проверить снова</button></p>`;
+ return unread+unlisted+silent+list+overviewSinceHtml(state)+`<p class="ov-foot"><button type="button" class="ov-btn" data-reread>Проверить снова</button></p>`;
 }
 
 // ---- «Журнал» -------------------------------------------------------------------------------------------------------------------------------------
