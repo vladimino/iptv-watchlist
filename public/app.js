@@ -3102,7 +3102,7 @@ function applyFilters(input){
  state.minPrediction=input.minPrediction===undefined?state.minPrediction:input.minPrediction;
  state.minProbability=input.minProbability===undefined?state.minProbability:input.minProbability;
  state.myRating=input.myRating===undefined?state.myRating:input.myRating;
- // «Не смотрел» and a rating exclude each other, as on «Фильмы»: the one the call names clears the other.
+ // «Просмотрено: нет» and a rating exclude each other, as on «Фильмы»: the one the call names clears the other.
  if(input.viewing==='new'&&input.myRating===undefined)state.myRating=null;
  if(input.myRating&&input.viewing===undefined&&state.viewing==='new')state.viewing='any';
  state.query=input.query??state.query;

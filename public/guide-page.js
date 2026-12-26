@@ -117,8 +117,8 @@ const GuidePage = (() => {
   const CATEGORY_KEY = 'guide.categories', CHANNEL_KEY = 'guide.channel', FILTER_KEY = 'guide.filters', NONE = '';
   // ADR 0294: the owner's favourite channels.
   const FAVOURITES_URL = '/api/channel-favourites', FAVOURITES_CONTRACT = 'channel-favourites/1', FAVOURITES_TIMEOUT_MS = 10000;
-  const LISTED = [['all', 'Все'], ['yes', 'В списке'], ['no', 'Не в списке']], SEEN = [['all', 'Все'], ['no', 'Не смотрел'], ['yes', 'Смотрел']];
-  const FILTERS = [['watchlist', 'Watchlist', LISTED], ['watched', 'Просмотр', SEEN]];
+  const LISTED = [['all', 'Все'], ['yes', 'В списке'], ['no', 'Не в списке']], SEEN = [['all', 'Все'], ['yes', 'Да'], ['no', 'Нет']];
+  const FILTERS = [['watchlist', 'Watchlist', LISTED], ['watched', 'Просмотрено?', SEEN, 'f-line']];
   const escape = value => String(value).replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
   const madrid = (ms, options) => new Intl.DateTimeFormat('ru', {timeZone: 'Europe/Madrid', ...options}).format(new Date(ms));
   const dayKey = ms => new Intl.DateTimeFormat('en-CA', {timeZone: 'Europe/Madrid', year: 'numeric', month: '2-digit', day: '2-digit'}).format(new Date(ms));
@@ -819,9 +819,9 @@ const GuidePage = (() => {
     readCards();
   }
 
-  const filterRow = (name, label, control) => `<div class="guide-filter" data-guide-filter="${name}">${label}${control}<small class="guide-filter-note" hidden>сейчас недоступно</small></div>`;
-  const segmented = (name, label, choices) => filterRow(name, `<span class="f-label">${label}</span>`, `<div class="f-seg" role="group" aria-label="${label}">`
-    + choices.map(([value, text]) => `<button type="button" value="${value}" aria-pressed="${value === 'all'}">${text}</button>`).join('') + '</div>');
+  const filterRow = (name, label, control, extra = '') => `<div class="guide-filter${extra ? ' ' + extra : ''}" data-guide-filter="${name}">${label}${control}<small class="guide-filter-note" hidden>сейчас недоступно</small></div>`;
+  const segmented = (name, label, choices, extra) => filterRow(name, `<span class="f-label">${label}</span>`, `<div class="f-seg" role="group" aria-label="${label}">`
+    + choices.map(([value, text]) => `<button type="button" value="${value}" aria-pressed="${value === 'all'}">${text}</button>`).join('') + '</div>', extra);
   function mount() {
     if (root.querySelector('.guide-feed')) return;
     root.innerHTML = '<div class="guide-workspace"><button type="button" class="guide-toggle" aria-expanded="false" aria-controls="guide-side"><span></span> · фильтры</button>'
