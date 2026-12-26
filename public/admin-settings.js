@@ -74,7 +74,7 @@ if(typeof document!=='undefined')startSettings();
 function startSettings(){
  const el=selector=>document.querySelector(selector);
  // `draft` holds only what differs from the stored values (url: a new address, or null for the built-in one); `typed` what is in a number field being typed.
- const state={switches:null,values:null,busy:true,notice:'Читаем…',draft:{},typed:{},phase:'idle',failure:'',undo:null,stale:false,origin:null};
+ const state={switches:null,values:null,busy:true,notice:'Читаем…',draft:{},typed:{},phase:'idle',failure:'',undo:null,stale:false,origin:null,pending:null};
  async function call(path,options){
   try{const response=await fetch(path,{cache:'no-store',...options});return response.ok?await response.json():null;}catch{return null;}
  }
@@ -97,14 +97,15 @@ function startSettings(){
    input.value=state.typed[id]??shown;input.disabled=state.busy;
    input.setAttribute('aria-valuenow',value);input.setAttribute('aria-invalid',!!bad[id]);
    el('#w-'+id).innerHTML=field.why(shown,value);
-   el('#c-'+id).innerHTML=bad[id]?bad[id]:value!==fallback?`обычно ${settingsShown(id,fallback)} · <button type="button" class="sv-reset" data-reset="${id}" aria-label="Сбросить к ${settingsShown(id,fallback)}"${state.busy?' disabled':''}>сбросить</button>`:value<=field.min(cur)?field.low:value>=field.max(cur)?field.top:'';
+   // A value that waits beside a failed save is named as such, with what is stored.
+   el('#c-'+id).innerHTML=bad[id]?bad[id]:state.phase==='error'&&id in state.draft?(state.stale?'не подтверждено':`не сохранено · записано ${settingsShown(id,saved[id])}`):value!==fallback?`обычно ${settingsShown(id,fallback)} · <button type="button" class="sv-reset" data-reset="${id}" aria-label="Сбросить к ${settingsShown(id,fallback)}"${state.busy?' disabled':''}>сбросить</button>`:value<=field.min(cur)?field.low:value>=field.max(cur)?field.top:'';
    el('#dec-'+id).disabled=state.busy||value<=field.min(cur);el('#inc-'+id).disabled=state.busy||value>=field.max(cur);
   }
   const url=state.draft.url,input=el('#i-url'),custom=items['epg.xml_url'].custom;
   el('#row-url').className='sv-row addr'+(bad.url?' bad':url!==undefined?' dirty':'');
   input.value=url||'';input.disabled=state.busy;
-  input.placeholder=url===null?'Будет исходный адрес':state.values.set.epgXmlUrl?'Задан и скрыт: можно вставить новый':'Не задан';
-  el('#c-url').innerHTML=bad.url?bad.url:url===null?'Свой адрес будет убран':url?'Заменит нынешний после сохранения':custom?`Сейчас свой адрес · <button type="button" class="sv-reset" data-reset="url"${state.busy?' disabled':''}>вернуть исходный</button>`:'';
+  input.placeholder=url===null?'Будет исходный адрес':state.values.set.epgXmlUrl?'Задан и скрыт':'Не задан';
+  el('#c-url').innerHTML=bad.url?bad.url:state.phase==='error'&&url!==undefined?(state.stale?'Не подтверждено':'Не сохранено'):url===null?'Свой адрес будет убран':url?'Заменит нынешний после сохранения':custom?`Сейчас свой адрес · <button type="button" class="sv-reset" data-reset="url"${state.busy?' disabled':''}>вернуть исходный</button>`:'';
  }
  function paintBar(bad){
   const bar=el('#settings-bar'),count=Object.keys(state.draft).length,invalid=Object.keys(bad).length,off=state.busy?' disabled':'';
@@ -131,11 +132,13 @@ function startSettings(){
  // The rows are built once per read of the values; afterwards they are only repainted, so focus and caret stay.
  function render(){renderSwitches();renderStatus();paint();}
  function show(values){state.values=values;el('#settings-values').innerHTML=settingsValuesHtml(values);}
+ // An edit leaves a failed save behind, unless what is stored is still unknown.
+ function edited(){if(!state.stale)state.phase='idle';}
  // A change that already matches what is stored is no change.
  function set(id,value){
-  if(value===undefined||id!=='url'&&value===savedOf(state.values)[id])delete state.draft[id];
+  if(value===undefined||!state.stale&&id!=='url'&&value===savedOf(state.values)[id])delete state.draft[id];
   else state.draft[id]=value;
-  state.phase='idle';
+  edited();
  }
  async function post(id,value,values){
   const key=id==='url'?'epg.xml_url':SETTINGS_NUMBERS[id].key,item=values.editable.items[key];
@@ -145,17 +148,28 @@ function startSettings(){
     body:JSON.stringify({key,value:id!=='url'&&value===item.default?null:value,expectedRevision:item.revision})});
    status=response.status;body=await response.json();
   }catch{/* unconfirmed, said below */}
-  if(status===200&&body?.outcome==='applied')return {values:valuesOf(body.values)};
-  const failure=status===409&&body?.outcome==='rejected'?'Значение уже изменилось в другом месте. Показано то, что записано сейчас.'
-   :body?.code==='conflicting_values'?'Значение спорит с другим порогом. Показано то, что записано сейчас.'
+  if(status===200&&body?.outcome==='applied')return {values:valuesOf(body.values),applied:true};
+  const refused=status===409&&body?.outcome==='rejected'||body?.code==='conflicting_values'||body?.error==='schema_missing'||body?.error==='invalid_value';
+  const failure=status===409&&body?.outcome==='rejected'?'Значение уже изменилось в другом месте.'
+   :body?.code==='conflicting_values'?'Значение спорит с другим порогом.'
    :!status?'Нет связи с сайтом. Значение осталось в поле.'
    :body?.error==='schema_missing'||body?.error==='invalid_value'?'Сайт не принял значение.':'Сайт не подтвердил запись. Значение осталось в поле.';
-  return {failure};
+  return {failure,unknown:!refused};
+ }
+ // Only a write known to be stored counts towards «Сохранено» and «Вернуть как было».
+ function record(id,value,before){
+  if(!(id in state.origin.sent))state.origin.before[id]=before;
+  state.origin.sent[id]=value;
+ }
+ // An unanswered write is settled by the next read, where the read can tell: a number, or the built-in address. A new address is never answered.
+ function settle(values){
+  const write=state.pending;state.pending=null;
+  if(write&&(write.id==='url'?write.value===null&&!values.editable.items['epg.xml_url'].custom:savedOf(values)[write.id]===write.value))record(write.id,write.value,write.before);
  }
  // One write at a time, in an order the server accepts. The first failure stops; what was stored is read before anything can be sent again.
  async function save(changes,undoing=false){
-  if(state.busy||!Object.keys(changes).length)return;
-  if(undoing)state.origin=null;
+  if(state.busy||!state.stale&&!Object.keys(changes).length)return;
+  if(undoing){state.origin=null;state.pending=null;}
   state.busy=true;state.phase='saving';state.draft={...changes};state.typed={};render();
   let values=state.values;
   if(state.stale){
@@ -163,15 +177,19 @@ function startSettings(){
    if(!values?.editable?.available||!values.rules)return fail('Значения не прочитаны, поэтому ничего не отправлено.');
    state.stale=false;show(values);
   }
-  const before=savedOf(values),done={};
-  // What stood before this save, kept over «Повторить», so that «Вернуть как было» takes all of it back.
-  const origin=state.origin||={before:{},sent:{},custom:values.editable.items['epg.xml_url'].custom};
-  for(const id in state.draft){if(!(id in origin.sent))origin.before[id]=before[id];origin.sent[id]=state.draft[id];}
+  const before=savedOf(values);
+  // Kept over «Повторить», so that «Вернуть как было» takes back all that this save has stored.
+  state.origin||={before:{},sent:{},custom:null};
+  settle(values);
+  if('url' in state.draft)state.origin.custom??=values.editable.items['epg.xml_url'].custom;
   // What the re-read already shows as stored is not sent again.
   for(const id in state.draft)if(id!=='url'&&state.draft[id]===before[id])delete state.draft[id];
   const order=settingsOrder(state.draft,before),total=order.length;
+  let done=0;
   for(const id of order){
-   const answer=await post(id,state.draft[id],values);
+   const value=state.draft[id],stored=savedOf(values)[id],answer=await post(id,value,values);
+   if(answer.applied)record(id,value,stored);
+   else if(answer.unknown)state.pending={id,value,before:stored};
    let next=answer.values;
    if(!next?.editable?.available||!next.rules){
     next=valuesOf(await call('/api/admin/settings/values'));
@@ -179,19 +197,21 @@ function startSettings(){
    }
    values=next;show(values);
    if(answer.failure){
+    settle(values);
     for(const other in state.draft)if(other!=='url'&&state.draft[other]===savedOf(values)[other])delete state.draft[other];
-    if(Object.keys(state.draft).length){const stored=Object.keys(done).length;return fail(answer.failure+(stored?` Сохранено: ${stored} из ${total}.`:''));}
+    if(Object.keys(state.draft).length)return fail(answer.failure+(done?` Сохранено: ${done} из ${total}.`:''));
     break;
    }
-   done[id]=state.draft[id];delete state.draft[id];
+   done++;delete state.draft[id];
   }
+  const origin=state.origin;
   // The old address is never answered, so only the built-in one can be taken back.
   const back={},now=savedOf(values),address='url' in origin.sent;
   for(const id in origin.sent)if(id!=='url'&&origin.before[id]!==now[id])back[id]=origin.before[id];
   if(address&&!origin.custom&&origin.sent.url!==null)back.url=null;
   state.draft={};state.busy=false;state.origin=null;
   state.undo={changes:back,done:origin.sent,lostAddress:address&&origin.custom};
-  state.phase=undoing?'idle':'saved';
+  state.phase=undoing||!Object.keys(origin.sent).length?'idle':'saved';
   render();
  }
  function fail(text){state.busy=false;state.phase='error';state.failure=text;render();}
@@ -200,8 +220,20 @@ function startSettings(){
   const field=SETTINGS_NUMBERS[id],cur=curOf(),unit=field.rating?.1:1;
   const next=Math.min(field.max(cur),Math.max(field.min(cur),Math.round((cur[id]+direction*unit)*10)/10));
   delete state.typed[id];set(id,next);paint();
+  // A button that reached its limit is disabled and would drop the focus.
+  const [used,other]=direction>0?['#inc-','#dec-']:['#dec-','#inc-'];
+  if(el(used+id).disabled)el(el(other+id).disabled?'#i-'+id:other+id).focus?.({preventScroll:true});
  }
- function cancel(){state.draft={};state.typed={};state.origin=null;state.phase='idle';paint();}
+ // After an unanswered write the old values are not shown as stored: they are read first, and without that read the doubt stays.
+ async function cancel(){
+  if(state.stale){
+   state.busy=true;render();
+   const values=valuesOf(await call('/api/admin/settings/values'));
+   if(!values?.editable?.available||!values.rules)return fail('Значения не прочитаны: что записано сейчас, неизвестно.');
+   state.stale=false;show(values);state.busy=false;
+  }
+  state.draft={};state.typed={};state.origin=null;state.pending=null;state.phase='idle';render();
+ }
  el('#settings-values').addEventListener('click',event=>{
   if(state.busy||!editable())return;
   const stepped=hit(event,'data-step'),reset=hit(event,'data-reset');
@@ -217,7 +249,7 @@ function startSettings(){
   else{
    state.typed[id]=raw;
    const value=Number(raw.trim().replace(',','.'));
-   if(raw.trim()&&Number.isFinite(value))set(id,value);else state.phase='idle';
+   if(raw.trim()&&Number.isFinite(value))set(id,value);else edited();
   }
   paint();
  });
@@ -230,14 +262,18 @@ function startSettings(){
  el('#settings-values').addEventListener('keydown',event=>{
   const id=hit(event,'data-field');
   if(!id||state.busy)return;
-  if(event.key==='Enter'){event.preventDefault();if(!Object.keys(problems(curOf())).length)return save(state.draft);}
-  else if(event.key==='Escape'){event.target.blur?.();cancel();}
+  if(event.key==='Enter'){
+   event.preventDefault();
+   if(!Object.keys(problems(curOf())).length)return save(state.draft).then(()=>el('#i-'+id).focus?.({preventScroll:true}));
+  }
+  // Escape takes back this field only.
+  else if(event.key==='Escape'){if(state.stale)return;delete state.typed[id];set(id,undefined);paint();}
   else if(id!=='url'&&(event.key==='ArrowUp'||event.key==='ArrowDown')){event.preventDefault();step(id,event.key==='ArrowUp'?1:-1);}
  });
  el('#settings-bar').addEventListener('click',event=>{
   if(state.busy)return;
   if(hit(event,'data-save')!==undefined&&hit(event,'data-save')!==null){if(!Object.keys(problems(curOf())).length)return save(state.draft);}
-  else if(hit(event,'data-cancel')!==undefined&&hit(event,'data-cancel')!==null)cancel();
+  else if(hit(event,'data-cancel')!==undefined&&hit(event,'data-cancel')!==null)return cancel();
   else if(hit(event,'data-undo')!==undefined&&hit(event,'data-undo')!==null&&state.phase==='saved')return save(state.undo.changes,true);
  });
  el('#settings-notifications').addEventListener('change',async event=>{

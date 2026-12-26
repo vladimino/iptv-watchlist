@@ -216,8 +216,8 @@ const rows = view => view.panel().split('<li ').slice(1);
         'epg.xml_url': {custom: rows['epg.xml_url']?.value != null, revision: rows['epg.xml_url']?.revision ?? 0}}},
       features: {monitor: 'off', archiveImport: 'off', personNameCheck: 'off', localization: 'off'}, technical: {footerTimeoutMs: 10000}});
     const nodes = {}, listeners = {}, posts = [];
-    let reads = 0;
-    const node = selector => nodes[selector] ||= {innerHTML: '', textContent: '', hidden: false, value: '', attributes: {}, setAttribute(name, value) {this.attributes[name] = value;}, addEventListener(type, handler) {listeners[selector + ' ' + type] = handler;}};
+    let reads = 0, focused = '';
+    const node = selector => nodes[selector] ||= {innerHTML: '', textContent: '', hidden: false, value: '', attributes: {}, setAttribute(name, value) {this.attributes[name] = value;}, addEventListener(type, handler) {listeners[selector + ' ' + type] = handler;}, focus() {focused = selector;}};
     const fetch = async (path, init = {}) => {
       if (init.method === 'POST') {
         const body = JSON.parse(init.body);
@@ -244,7 +244,8 @@ const rows = view => view.panel().split('<li ').slice(1);
     const type = (id, value) => listeners['#settings-values input']({target: target('data-field', id, {value})});
     const press = async name => {await listeners['#settings-bar click']({target: target(name, '')}); await settle();};
     const bar = () => node('#settings-bar').hidden ? '' : node('#settings-bar').innerHTML;
-    return {node, posts, step, reset, type, press, bar, rows, reads: () => reads, html: () => node('#settings-values').innerHTML};
+    const key = async (id, name) => {await listeners['#settings-values keydown']({key: name, preventDefault() {}, target: target('data-field', id, {value: ''})}); await settle();};
+    return {focused: () => focused, key, node, posts, step, reset, type, press, bar, rows, reads: () => reads, html: () => node('#settings-values').innerHTML};
   };
 
   const page = await open({stored: {'reminder.gap_days': 21}});
@@ -326,6 +327,50 @@ const rows = view => view.panel().split('<li ').slice(1);
   await blind.press('data-save');
   assert.equal(blind.posts.length, 2);
   assert.match(blind.bar(), /Сохранено/);
+
+  // A write that was never stored is not claimed later: the refused address is dropped, the bar speaks of the number only.
+  const dropped = await open({fail: n => n === 1 ? 'conflict' : null});
+  dropped.type('url', 'https://guide.example.test/never.xml');
+  await dropped.press('data-save');
+  assert.match(dropped.node('#c-url').innerHTML, /Не сохранено/);
+  dropped.type('url', ''); dropped.step('g', 1);
+  await dropped.press('data-save');
+  assert.match(dropped.bar(), /Сохранено.*следующей проверки/);
+  assert.doesNotMatch(dropped.bar(), /адрес/);
+  await dropped.press('data-undo');
+  assert.deepEqual(dropped.posts.slice(2).map(p => p.key), ['reminder.gap_days']);
+
+  // A refused number waits in its field, marked, beside the stored one.
+  const refused = await open({fail: n => n === 1 ? 'conflict' : null});
+  refused.step('g', 1);
+  await refused.press('data-save');
+  assert.equal(refused.node('#c-g').innerHTML, 'не сохранено · записано 14');
+  assert.doesNotMatch(refused.bar(), /Показано то/);
+
+  // «Отменить» after an unknown outcome reads first; without a read the doubt stays, with one the stored value is shown.
+  const doubt = await open({fail: n => n === 1 ? 'lost' : null, readable: n => n === 1 || n > 3});
+  doubt.step('g', 1);
+  await doubt.press('data-save');
+  doubt.step('g', -1);
+  assert.match(doubt.bar(), /неизвестно/, 'an edit does not turn the doubt into «not saved»');
+  await doubt.key('g', 'Escape');
+  assert.equal(doubt.node('#c-g').innerHTML, 'не подтверждено');
+  await doubt.press('data-cancel');
+  assert.match(doubt.bar(), /неизвестно/);
+  assert.equal(doubt.node('#c-g').innerHTML, 'не подтверждено');
+  await doubt.press('data-cancel');
+  await doubt.press('data-cancel');
+  assert.deepEqual([doubt.bar(), doubt.node('#i-g').value, doubt.posts.length], ['', '15', 1]);
+
+  // Escape takes back one field; Enter keeps the focus; a button at its limit hands the focus on.
+  const keys = await open();
+  keys.step('g', 1); keys.step('a', 1);
+  await keys.key('g', 'Escape');
+  assert.deepEqual([keys.node('#i-g').value, keys.node('#i-a').value], ['14', '4']);
+  await keys.key('a', 'Enter');
+  assert.equal(keys.focused(), '#i-a');
+  keys.step('a', -1, 3);
+  assert.equal(keys.focused(), '#inc-a');
 
   const custom = await open({stored: {'reminder.gap_days': 30}});
   custom.reset('g');
