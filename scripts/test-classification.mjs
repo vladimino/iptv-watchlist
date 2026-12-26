@@ -522,6 +522,9 @@ export const FILES={
  "canonical-person-name-link-producer.mjs": {
   "suite": "core"
  },
+ "person-credit-names-rearm.mjs": {
+  "suite": "core"
+ },
  "original-title-g2-rearm.mjs": {
   "suite": "core"
  },
