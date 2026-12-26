@@ -1,6 +1,7 @@
 // ADR 0285 (AIR-1047, AIR-1049): the owner's «Особо жду» preference. One table, `film_anticipation` (migration 0095), holds intent only and is no authority for any viewing fact.
 // Consumption is derived at read time and nothing deletes a consumed row but the next "on", "off" and the manual watched mark. While the table is absent every caller behaves as before.
 import {database,many,one} from './film-person-authority.js';
+import {notRemoved,removalAware} from './film-removal.js';
 import {madridDayKey} from './domain/orchestration-policy.js';
 
 export const ANTICIPATION_CONTRACT='anticipated/1';
@@ -16,8 +17,10 @@ const TABLE_SQL="SELECT 1 AS present FROM sqlite_master WHERE type='table' AND n
 export const ANTICIPATION_ROW_LIMIT=5000;
 const STAGE_B_SQL="SELECT state,generation,flip_generation AS flip FROM personal_stage WHERE stage='B'";
 const ALIAS_PREFIX={letterboxd:'',tmdb:'tmdb_',tmdb_tv:'tmdb_tv:'};
+// ADR 0311: a removed Film is not listed (a subscription cannot exist at removal; a later merge or import must not surface it).
 const LIST_SQL='SELECT s.film_id, s.subscribed_at, s.subscribed_on, e.scheme, e.value FROM ('+ACTIVE_ANTICIPATION_SQL+') s '
  +"LEFT JOIN film_external_id e ON e.film_id = s.film_id AND e.trusted = 1 AND e.conflicting = 0 AND e.scheme IN ('letterboxd','tmdb','tmdb_tv') "
+ +'WHERE '+notRemoved('s.film_id')+' '
  +'ORDER BY s.subscribed_at, s.film_id, e.scheme, e.value LIMIT ?';
 // Decision 3: one statement. It inserts a row, or replaces it only when it is not active; an active row keeps its epoch.
 const SUBSCRIBE_SQL='INSERT INTO film_anticipation (film_id, subscribed_at, subscribed_on) VALUES (?,?,?) '
@@ -72,7 +75,7 @@ function unavailable(){const error=new Error('anticipated_unavailable');error.co
 // Active subscriptions only, with the Film's trusted ids in the typed card grammar. Reads only. A Diary domain that is flipped but not open cannot answer the predicate, so it refuses.
 export async function listAnticipated(env){
  const db=database(env);
- const [stage,rows]=await db.batch([db.prepare(STAGE_B_SQL).bind(),db.prepare(LIST_SQL).bind(ANTICIPATION_ROW_LIMIT+1)]);
+ const [stage,rows]=await removalAware(sql=>db.batch([db.prepare(STAGE_B_SQL).bind(),db.prepare(sql(LIST_SQL)).bind(ANTICIPATION_ROW_LIMIT+1)]));
  const marker=stage.results?.[0];
  if(marker&&marker.flip!=null&&!(marker.state==='open'&&Number(marker.generation)===Number(marker.flip)))throw unavailable();
  const list=rows.results;

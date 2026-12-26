@@ -142,7 +142,7 @@ writeAtomic('dist/server/index.js',[
  scopedImports('src/personal-updated.js','PersonalUpdated','const {database}=FilmPersonAuthority;'),
  // ADR 0285: the «Особо жду» preference; canonical-mutations (merge) and letterboxd-facts (manual mark) below use it.
  scopedImports('src/channel-favourites.js','ChannelFavourites','const {database}=FilmPersonAuthority;'),
- scopedImports('src/film-anticipation.js','FilmAnticipation','const {database,many,one}=FilmPersonAuthority;\nconst madridDayKey=(...args)=>OrchestrationPolicy.madridDayKey(...args);'),
+ scopedImports('src/film-anticipation.js','FilmAnticipation','const {notRemoved,removalAware}=FilmRemoval;\n'+'const {database,many,one}=FilmPersonAuthority;\nconst madridDayKey=(...args)=>OrchestrationPolicy.madridDayKey(...args);'),
  scopedImports('src/prediction-lid-only-exclusion.js','PredictionLidOnly','const {database,failed,many}=FilmPersonAuthority;'),
  scoped('src/catalog-enrichment-plan.js','CatalogEnrichmentPlan'),
  scopedImports('src/event-authority.js','EventAuthority','const {database,failed,one,many}=FilmPersonAuthority;'),
@@ -489,7 +489,7 @@ writeAtomic('dist/server/index.js',[
  scopedImports('src/person-film-facts.js','PersonFilmFacts','const {database,many,one}=FilmPersonAuthority;\n'+
   'const {readPersonalConsumerAuthority,readPersonalConsumerTerms}=PersonalConsumers;\n'+
   'const {readAvailabilityByFilm,readAvailabilityWindow}=AvailabilityReader;'),
- scopedImports('src/person-filmography-reader.js','PersonFilmographyReader','const {database,failed,readBatch}=FilmPersonAuthority;\n'+
+ scopedImports('src/person-filmography-reader.js','PersonFilmographyReader','const {notRemoved,removalAware}=FilmRemoval;\n'+'const {database,failed,readBatch}=FilmPersonAuthority;\n'+
   'const {locatePerson}=CanonicalPersonReader;\n'+
   'const {decodeCursor,encodeCursor,membershipDigest,pageLimit,ROLES}=CanonicalPersonReadModel;'),
  scopedImports('src/person-page-route.js','PersonPageRoute','const {database,many,one,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL}=FilmPersonAuthority;\n'+
@@ -524,7 +524,7 @@ writeAtomic('dist/server/index.js',[
  scopedImports('src/prediction-aux-d1.js','PredictionAux','const {writerGuardStatement,commitHeadStatement,eventStatements}=PredictionMigrationControl;'),
  scopedPredictionReaders(),
  // AIR-1070 (ADR 0291): the reconciling step of the Notification Center.
- scopedImports('src/notification-reconciler.js','NotificationReconciler','const {database,many,one,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL}=FilmPersonAuthority;\n'+
+ scopedImports('src/notification-reconciler.js','NotificationReconciler','const {notRemoved,removalAware}=FilmRemoval;\n'+'const {database,many,one,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL}=FilmPersonAuthority;\n'+
   'const {readOwnerSettings}=OwnerSettings;\n'+
   'const {personSubscriptionsPresent,readSubscribedPersons}=PersonSubscriptions;\n'+
   'const {readPersonGate}=CanonicalPersonReader;\n'+
@@ -536,7 +536,7 @@ writeAtomic('dist/server/index.js',[
   'const {createPredictionReadFacade,DORMANT_ROUTE,MAX_FILMS_PER_CALL}=FilmPredictionReadFacade;\n'+
   'const madridDayKey=(...args)=>OrchestrationPolicy.madridDayKey(...args);'),
  // AIR-1072 (ADR 0291 section 9): the storage side of the Notification Center routes.
- scopedImports('src/notification-api.js','NotificationApi','const {database,many,one}=FilmPersonAuthority;\n'+
+ scopedImports('src/notification-api.js','NotificationApi','const {notRemoved,removalAware}=FilmRemoval;\n'+'const {database,many,one}=FilmPersonAuthority;\n'+
   'const {readAvailabilityByFilm}=AvailabilityReader;\n'+
   'const {NOTIFICATION_REDIRECT_HOPS,notificationPersonNames}=NotificationReconciler;\n'+
   'const {personSubscriptionsPresent}=PersonSubscriptions;\n'+
@@ -559,7 +559,7 @@ writeAtomic('dist/server/index.js',[
  fs.readFileSync('src/catalog-d1.js','utf8'),
  scopedImports('src/domain/admin-query.js','AdminQuery','const {normalizeFilmSearchText:fold}=FilmSearch;'),
  // ADR 0273: the live Admin reader over the owning D1 facts; the Film queues (AIR-1024) and the review record (AIR-1027) of src/admin/read.js use it.
- scopedImports('src/admin-live-reader.js','AdminLiveReader','const {PROGRAMME_CAST_HEAD_SQL,PROGRAMME_CAST_SQL,PROGRAMME_ORDINAL_BOUND,PROGRAMME_ACTOR_LIMIT,programmeHolders,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL,database,failed,many,readAuthority,readServedMarker,readSource}=FilmPersonAuthority;\n'+
+ scopedImports('src/admin-live-reader.js','AdminLiveReader','const {notRemoved,removalAware}=FilmRemoval;\n'+'const {PROGRAMME_CAST_HEAD_SQL,PROGRAMME_CAST_SQL,PROGRAMME_ORDINAL_BOUND,PROGRAMME_ACTOR_LIMIT,programmeHolders,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL,database,failed,many,readAuthority,readServedMarker,readSource}=FilmPersonAuthority;\n'+
   'const {typedClaimVerdict}=CanonicalCatalogReader;\n'+
   'const {PersonSearchIndex,readyVerdict,READY_SQL,NO_SUCH_SCHEMA}=PersonSearchIndexAccess;\n'+
   'const {displayTitles}=CanonicalReadModel;\n'+
