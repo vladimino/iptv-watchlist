@@ -221,11 +221,12 @@ r AS (SELECT k.*,
  const keyOf=row=>[row.tier,row.k2,row.k3,row.k4,row.k5,row.k6,row.k7,row.film_id];
 
  // A read counts only when D1 reports a complete, successful result: a missing, malformed or unsuccessful result is NOT an empty page (it would end the traversal as "exhausted"), it is the typed ending `unknown`.
- async function run(text,binds){
+ async function run(text,binds,onMeta=null){
   if(stats.statements>=budget.statements)throw new SelectionLimit('statement allowance of '+budget.statements+' reached');
   stats.statements++;
   const result=await db.prepare(text).bind(...binds).all();
   if(!result||result.success===false||!Array.isArray(result.results))throw new SelectionError('read_incomplete','the D1 result is missing, malformed or unsuccessful');
+  if(onMeta)onMeta(result.meta);
   stats.rows+=result.results.length;return result.results;
  }
  // The unique-per-film contract of every provider relation: a Film with several rows would be emitted twice (or ranked by an arbitrary one of them), so it ends the traversal instead of being dropped silently.
@@ -581,14 +582,16 @@ versionId:row.version_id,generationId:row.gen_id,pointerState:row.ptr_state,prof
  // time is a REQUIRED readiness timestamp (a Film is ready only with its model input), so a Film whose provider does not know it, missing work without its admission clock, and a refresh without its `need` fact, has an
  // UNKNOWN age (counted in `unknownAge`), never a substitute of 0, of the discovery order or of the other clock; only the backoff is optional (no backoff has no end). `oldestReadySinceMs` covers only the exact work whose
  // age is proven, and `oldestAgeIsLowerBound` says that unknown-age work may be older.
- async function diagnostics(context){
+ async function diagnostics(context,{caller='unnamed'}={}){
   const active=activeOf(context);
   const {text,binds}=factsCte(active,'all',{need:true});
   const rows=await run(`${text}\nSELECT tier,COUNT(*) AS possibly,SUM(CASE WHEN ptr_state IS NULL OR ptr_state='conflict' THEN 1 ELSE 0 END) AS missing,SUM(refresh_proven) AS proven_refresh,
    SUM(CASE WHEN (ptr_state IS NULL OR ptr_state='conflict') AND (${missingClock} IS NULL OR input_available_ms IS NULL) THEN 1 WHEN refresh_proven=1 AND (need_ms IS NULL OR input_available_ms IS NULL) THEN 1 ELSE 0 END) AS unknown_age,
    MIN(CASE WHEN (ptr_state IS NULL OR ptr_state='conflict') AND ${missingClock} IS NOT NULL AND input_available_ms IS NOT NULL THEN MAX(${missingClock},input_available_ms,COALESCE(backoff_end_ms,0)) WHEN refresh_proven=1 AND need_ms IS NOT NULL AND input_available_ms IS NOT NULL THEN MAX(need_ms,input_available_ms,COALESCE(backoff_end_ms,0)) END) AS oldest_ready_since_ms,
    MAX(rows_per_film) AS max_rows
-   FROM r WHERE ready=1 AND possibly=1 AND recovery_denied=0 AND ${P.basis?'COALESCE('+SYNOPSIS_DIFFERS+',0)=0':'1'} GROUP BY tier ORDER BY tier`,binds);
+   FROM r WHERE ready=1 AND possibly=1 AND recovery_denied=0 AND ${P.basis?'COALESCE('+SYNOPSIS_DIFFERS+',0)=0':'1'} GROUP BY tier ORDER BY tier`,binds,
+   // AIR-946: the census is the dearest read of the queue; D1 analytics only samples it, so its own cost is logged per call.
+   meta=>console.log(JSON.stringify({event:'prediction_census',caller,rowsRead:Number.isFinite(meta?.rows_read)?meta.rows_read:null,ms:Number.isFinite(meta?.duration)?Math.round(meta.duration):null})));
   for(const row of rows)if(row.max_rows!==1)throw new SelectionError('provider_not_unique','a Film has several provider rows in tier '+row.tier);
   const out=Object.fromEntries(CATEGORIES.map(name=>[name,{possibly:0,missing:0,provenRefresh:0,unclassified:0,unknownAge:0,oldestReadySinceMs:null,oldestAgeMs:null,oldestAgeIsLowerBound:false}]));
   for(const row of rows){
