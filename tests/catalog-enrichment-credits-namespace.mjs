@@ -304,6 +304,32 @@ for(const [label,creditsAnswer] of [['empty',{cast:[],crew:[]}],['unreadable',{c
   assert.ok(lb.every(row=>row.status==='not_applicable'),JSON.stringify(lb));
  }
 }
+// ---- M2. ADR 0219 amendment 2026-12-26: a TMDB crew without a director is a readable list: the cast is written, the director is a typed gap, a stored director stays and a row left `unreadable_credits` settles itself ----
+{
+ const w=world(0);flagOn(w.file);
+ addFilm(w.file,'film:tmdb:710',{tmdb:'710'});
+ assert.equal(sqlite(w.file,`INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('person:tmdb_director/9','tmdb_director/9',2,'${T}');INSERT INTO film_person_credit (film_id,person_id,role,ordinal) VALUES ('film:tmdb:710','person:tmdb_director/9','director',0);INSERT INTO catalog_enrichment_state (film_id,part,source,slot,status,reason,cohort,anchor,failures,failure_class,failure_signature,retry_at,code_version,due_since,updated_at,plan_epoch) VALUES ('film:tmdb:710','credits','tmdb',0,'deferred_repair','unreadable_credits','live','710',8,'repairable','unreadable_credits','${T}','${CODE_VERSION}','${T}','${T}',0)`).status,0);
+ const base=upstream();
+ const bare={cast:[{id:1,name:'A',order:0}],crew:[{id:5,name:'W',job:'Writer'}]};
+ const up=async url=>/api\.themoviedb\.org\/3\/movie\/710/.test(String(url))?res(200,JSON.stringify({...movie({id:710}),credits:bare})):base(url);
+ up.calls=base.calls;
+ const runs=await settle(w,up);
+ const row=rows(w.file,"SELECT status,failures,failure_class,retry_at,gaps_json FROM catalog_enrichment_state WHERE film_id='film:tmdb:710' AND part='credits' AND source='tmdb'");
+ assert.deepEqual(row.map(item=>[item.status,item.failures,item.failure_class,item.retry_at,item.gaps_json]),[['complete',0,null,null,'[{"gap":"directors_not_recognized"}]']],JSON.stringify({row,runs}));
+ assert.deepEqual(rows(w.file,"SELECT person_id,role FROM film_person_credit WHERE film_id='film:tmdb:710' ORDER BY role,ordinal"),[{person_id:'person:tmdb_actor/1',role:'actor'},{person_id:'person:tmdb_director/9',role:'director'}],'the cast is added and the stored director stays');
+ assert.equal(runs.at(-1).requests,0,'nothing is retried');
+}
+// a list with neither a cast nor a director is a verified empty TMDB list: Letterboxd supplies the credits
+{
+ const w=world(0);flagOn(w.file);
+ addFilm(w.file,'film:lid:abc',{lid:'abc',tmdb:'603'});
+ const base=upstream();
+ const up=async url=>/api\.themoviedb\.org\/3\/movie\/603/.test(String(url))?res(200,JSON.stringify({...movie({id:603}),credits:{cast:[],crew:[{id:5,job:'Writer'}]}})):base(url);
+ up.calls=base.calls;
+ await settle(w,up);
+ assert.deepEqual(credit(w.file,'film:lid:abc','tmdb').map(row=>[row.status,row.reason]),[['complete_with_gaps','tmdb_no_credits']]);
+ assert.ok(rows(w.file,"SELECT COUNT(*) AS n FROM film_person_credit WHERE film_id='film:lid:abc' AND person_id LIKE 'person:director/%'")[0].n>=1,'the Letterboxd director is written');
+}
 // ---- N. Letterboxd 503 for a long time: the TMDB core waits with it instead of being asked on every pick ----
 {
  const w=world(0);flagOn(w.file);

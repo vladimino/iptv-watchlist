@@ -56,8 +56,9 @@ export const TMDB_DETAIL_QUERY='language=ru-RU&append_to_response=credits,transl
 const isoYear=value=>{const match=/^(\d{4})/.exec(String(value||''));return match?Number(match[1]):null;};
 const plainObject=value=>!!value&&typeof value==='object'&&!Array.isArray(value);
 const hasId=item=>plainObject(item)&&(typeof item.id==='number'||(typeof item.id==='string'&&item.id!==''));
-// The director job as TMDB names it. A localized request (`ru-RU`) may return the role in Russian; the recognized strings are an explicit, tested set. A response that lists crew but names no recognized director is NOT a verified
-// "no director": `directorsRecognized` is false and the producer records a visible gap instead of a silently partial set. (Recorded `ru-RU` responses and an `en-US` reference show the job strings are not localized; tests/fixtures/tmdb-recorded.)
+// The director job as TMDB names it. A localized request (`ru-RU`) may return the role in Russian; the recognized strings are an explicit, tested set. A response that lists crew but names no recognized director is a readable
+// list without a director (ADR 0219, amendment of 2026-12-26): its cast is written, `directorsRecognized` is false and the producer records the gap `directors_not_recognized`. (Recorded `ru-RU` responses and an `en-US`
+// reference show the job strings are not localized; tests/fixtures/tmdb-recorded.)
 const DIRECTOR_JOBS=new Set(['director','режиссер','режиссёр']);
 const isDirector=item=>typeof item?.job==='string'&&DIRECTOR_JOBS.has(item.job.trim().toLowerCase());
 // A credits section is READABLE only when every supported-role entry (each cast entry, each director) is a well-formed object with an id: a malformed supported entry makes the whole section unreadable (a repairable failure),
@@ -70,9 +71,8 @@ function readCredits(credits){
  const credit=(role,item)=>({role,key:String(item.id),name:item.name??null,originalName:item.original_name??null});
  const cast=[...credits.cast].sort((a,b)=>(a.order??1e9)-(b.order??1e9)).map(item=>credit('actor',item));
  const directors=credits.crew.filter(isDirector).map(item=>credit('director',item));
- // A crew list that names NO recognized director cannot be told from a localized job string this parser does not know: it is not a verified set, whatever the cast says (recorded `ru-RU` responses show the strings are not localized). It is unreadable, so it is repaired and backed off like any malformed section, never completed as a silently partial credit set.
- if(credits.crew.length>0&&directors.length===0)return {status:'unreadable',items:[],reason:'directors_not_recognized'};
- return {status:'ok',items:[...directors,...cast]};
+ // Credits are add-only, so a list without a director never removes a stored one.
+ return {status:'ok',items:[...directors,...cast],...(credits.crew.length>0&&directors.length===0?{directorsRecognized:false}:{})};
 }
 // The ONE parser of the Russian-first observation (ADR 0224). `observation` is the typed contract (`{value, language, languageBasis, coverage}` per field, see the planner); `fields` are the same values, flat, for the producer's
 // writers. A request language changes none of the selection rules: the Russian translation or poster is taken from the tagged lists. A field that cannot be read is `unreadable`, never a verified absence.
