@@ -136,7 +136,7 @@ Code that must work before and after a migration asks the schema catalogue (`sql
 
 ## Display count summary
 
-Display counts have one stored summary, `display_count_summary` ([ADR 0315](../adr/0315-display-counts-come-from-one-stored-summary.md), [schema](../reference/data/d1-schema.md#display-count-summary-number-0115-assigned-staged-not-applied)). It is derived display state, not a domain authority: nothing chooses, orders, admits or writes work from it. The hourly scheduled step is its only writer ([scheduling](scheduling-and-orchestration.md#display-count-summary-step)); reads are pure `SELECT`s. Today the stored group is `catalogue` and its reader is the footer's `part=index`; the other consumers still compute on read. While the table or the row is absent, that reader computes on read too.
+Display counts have one stored summary, `display_count_summary` ([ADR 0315](../adr/0315-display-counts-come-from-one-stored-summary.md), [schema](../reference/data/d1-schema.md#display-count-summary-migration-0115-not-applied)). It is derived display state, not a domain authority: nothing chooses, orders, admits or writes work from it. The hourly scheduled step is its only writer ([scheduling](scheduling-and-orchestration.md#display-count-summary-step)); reads are pure `SELECT`s. Today the stored group is `catalogue` and its reader is the footer's `part=index`; the other consumers still compute on read. While the table or the row is absent, that reader computes on read too.
 
 ## Repair outcome schema (on hold, formerly schema v60, not applied)
 

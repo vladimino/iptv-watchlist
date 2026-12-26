@@ -1,4 +1,4 @@
-// ADR 0315, first slice: the stored catalogue counts, over the real Worker bundle, the real migration chain and the staged carrier (no Cloudflare, no network).
+// ADR 0315, first slice: the stored catalogue counts, over the real Worker bundle, the real migration chain (no Cloudflare, no network).
 // Inert without the table; one writer; `part=index` reads the row; unknown is never zero; a failed computation keeps the previous row.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -15,9 +15,8 @@ for(const [current,total] of [[0,0],[null,3],[1,null],[undefined,undefined]])ass
 
 const T0=Date.parse('2026-12-26T12:00:00.000Z');
 const exec=(file,text)=>{const r=sqliteSync(['-bail',file],{input:text,encoding:'utf8',maxBuffer:1<<28});if(r.status!==0)throw new Error(r.stderr);};
-const carrier=fs.readFileSync('migrations/staged/display-count-summary.sql','utf8');
 function world(table){
- const file=migrated();if(table)exec(file,carrier);
+ const file=migrated(table?115:114);
  const {clock,FakeDate,crypto}=makeClock(T0),net=makeNetwork(),bucket=makeBucket();
  const ctx=loadContext({net,clock,FakeDate,crypto});
  vm.runInContext(scoped('src/display-counts.js','DisplayCounts'),ctx);

@@ -1,22 +1,12 @@
-# Apply the display count summary (number 0115)
+# Apply the display count summary (migration 0115)
 
-**Status: not applied, not yet in the numbered chain.** Design: [ADR 0315](../adr/0315-display-counts-come-from-one-stored-summary.md). Carrier: [`migrations/staged/display-count-summary.sql`](../../migrations/staged/display-count-summary.sql). The owner assigned number 0115. Assignment, merge and deploy are not an apply GO and change nothing in D1.
+**Status: not applied.** Design: [ADR 0315](../adr/0315-display-counts-come-from-one-stored-summary.md). File: [`migrations/0115_display_count_summary.sql`](../../migrations/0115_display_count_summary.sql), pins in the [registry](../../migrations/README.md). The owner assigned number 0115. Assignment, merge and deploy are not an apply GO and change nothing in D1.
 
 Class: compatible additive (one empty STRICT table; no existing object or row changes).
 
-## Number the file
-
-Once 0114 is in the chain, add `migrations/0115_display_count_summary.sql`, the same way as the other numbered files:
-
-1. A guard that refuses anything but a complete version 114: one `schema_contract` row at 114, the `schema_contract_no_downgrade` trigger, the `owner_setting` table and no `display_count_summary` object.
-2. The carrier's statements, unchanged.
-3. The bump of `schema_contract` from 114 to 115.
-
-Add it to the [migration registry](../../migrations/README.md) with its SHA-256 and git blob, with an offline test of the refusals.
-
 ## Before the apply
 
-1. The numbered file is merged and that commit is deployed (required post-merge jobs succeeded).
+1. The file is merged and that commit is deployed (required post-merge jobs succeeded). Its SHA-256 and git blob match the registry.
 2. 0114 is applied and accepted. `SELECT id,version FROM schema_contract` is the one row 1 and 114; stop otherwise.
 3. `SELECT name FROM sqlite_master WHERE name='display_count_summary'` returns no row.
 4. The owner's GO for this apply.
