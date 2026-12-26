@@ -1,7 +1,7 @@
 # ADR 0219: Films are enriched by one event-driven, priority-ordered Catalog Enrichment Producer; Discovery-only Films join it through a scope that starts at activation
 
 **Status:** Accepted  
-**Amended 2026-12-26:** Decision 7 for a `not found` answer only: no source-recovery wake, and no further retry after the 20th failure ([amendment](#amendment-of-2026-12-26-not-found-is-not-woken-and-stops-after-20-failures); [Approval source](APPROVAL_URL))  
+**Amended 2026-12-26:** Decision 7 for a `not found` answer only: no source-recovery wake, and no further retry after the 20th failure ([amendment](#amendment-of-2026-12-26-not-found-is-not-woken-and-stops-after-20-failures); [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2345#issuecomment-8090523017))  
 **Amended by ADR 0252:** Amended in part by [ADR 0252](0252-operation-key-history-has-no-lifetime-cap.md) (Accepted 2026-12-09; decisions 7 and 11: the generation rollover becomes unreachable for new exhaustion and is retired separately; [Approval source](https://github.com/vladimino/iptv-watchlist/pull/1417#issuecomment-7561616081); accepted design only, the runtime described here is unchanged until the AIR-826 change set is delivered)  
 **Original decision date:** 2026-11-26  
 **Recorded at:** 2026-11-25, from `main` `40c8a3a`. Rewritten as one coherent contract for the Product Owner's directions: the [selections 1B / 2A / 3A / 4A / T1-a](https://github.com/vladimino/iptv-watchlist/pull/1005#issuecomment-7174458421), the [resource-bounded draining correction](https://github.com/vladimino/iptv-watchlist/pull/1005#issuecomment-7175276886) and the [strategic decisions P1 to P6 with the event-driven contract](https://github.com/vladimino/iptv-watchlist/pull/1005#issuecomment-7176847638). The earlier observation-and-intake design (1C) and the polling-first revision (reviewed at `46fadce`) are kept only as unselected alternatives  
@@ -317,7 +317,7 @@ The standalone capacity card is folded into AIR-605 and AIR-607, and the admissi
 ## Amendment of 2026-12-26: not found is not woken and stops after 20 failures
 
 **Status:** Accepted 2026-12-26  
-**Approval source:** APPROVAL_URL (Product Owner, choice picker)
+**Approval source:** https://github.com/vladimino/iptv-watchlist/pull/2345#issuecomment-8090523017 (Product Owner, choice picker)
 
 Four Films whose TMDB movie ids answer `404` reached 75 to 155 failures, growing by three to four an hour although their next attempt was a day ahead: every successful TMDB answer for another Film woke them (decision 7, source recovery). Another Film's success says nothing about an entity the source does not have. Decision 7 changes for the failure signature `not_found` only:
 

@@ -37,7 +37,7 @@ In production Letterboxd answered `forbidden` to the Worker for `letterboxd.com/
 ## Amendment of 2026-12-26: the lookup ends when the part stops
 
 **Status:** Accepted 2026-12-26  
-**Approval source:** APPROVAL_URL
+**Approval source:** https://github.com/vladimino/iptv-watchlist/pull/2345#issuecomment-8090523017
 
 [ADR 0219](0219-discovery-film-enrichment-and-refresh.md) (amendment of 2026-12-26) stops a part that still answers `not found` at its 20th failure. The lookup of this record runs until then, the stopping answer included, and not afterwards unless the Film is reopened.
 
