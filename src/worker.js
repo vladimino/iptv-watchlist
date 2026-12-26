@@ -3146,6 +3146,7 @@ async function publishD1Generation(env,runId,files,ledger,watchlist,publication)
   let mirrored=false;
   try{mirrored=await PublishedEpg.writeMirrors(env,{programmeRunId:runId,programme,watchlist:list,phase:'published'});}catch{mirrored=false;}
   try{await copyEpgGeneration(env,runId);}catch{}
+  await PublishedEpg.pruneOldGenerations?.(env);
   return {...result,authoritative:true,mirrored};
  }finally{await releaseDiscoveryLease(env,lease);}
 }
@@ -3450,6 +3451,8 @@ async function sealPublishStep(env,run,lease,deadline=Infinity){
    if(run.seal.units.mirrors!=='ok'&&await epgMayWriteWatchlistRoot(env,run))await saveJSON(env,'watchlist.json',{updatedAt:report?.updatedAt,films:payload.watchlist?.films||run.watchlist});
    return 'ok';
   }},
+  // ADR 0314: listed only while switched on; the step never throws and never holds the publication.
+  ...(PublishedEpg.pruneMode?.(env)==='on'?[{name:'prune',phase:'publish_prune',work:async()=>{await PublishedEpg.pruneOldGenerations(env);return 'ok';}}]:[]),
  ]);
  if(!out.done)return await sealCheckpoint(env,run,out);
  sealAdvance(run,'finalize');await saveJSON(env,'sync.json',run);
