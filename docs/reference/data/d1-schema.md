@@ -1309,7 +1309,7 @@ Triggers: the row is permanent; the change to `film_id` needs a fenced control r
 
 ## Owner settings (migration 0114)
 
-[`migrations/0114_owner_setting.sql`](../../../migrations/0114_owner_setting.sql) ([ADR 0291](../../adr/0291-notification-center-reconciles-one-notification-per-film-episode.md) amendment 5) adds two STRICT tables and follows a complete version 113. Not applied ([apply runbook](../../runbooks/owner-setting-0114-apply.md)).
+[`migrations/0114_owner_setting.sql`](../../../migrations/0114_owner_setting.sql) ([ADR 0291](../../adr/0291-notification-center-reconciles-one-notification-per-film-episode.md) amendment 5) adds two STRICT tables and follows a complete version 113. Schema version 114; [apply runbook](../../runbooks/owner-setting-0114-apply.md). Applied 26 December 2026; confirmed by a second-session readback ([evidence](../../evidence/d1-migration/air-1199-0114-apply-2026-12-26.md)).
 
 | Table | Columns | Rules |
 | --- | --- | --- |

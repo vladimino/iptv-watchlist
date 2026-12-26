@@ -339,7 +339,7 @@ flowchart LR
 
 ## Owner settings ([ADR 0291](../adr/0291-notification-center-reconciles-one-notification-per-film-episode.md) amendment 5)
 
-`owner_setting` (migration 0114, [schema](../reference/data/d1-schema.md#owner-settings-migration-0114), not applied) is the authority of the values the owner changed. A value without a row comes from the Worker variable or code constant.
+`owner_setting` (migration 0114, [schema](../reference/data/d1-schema.md#owner-settings-migration-0114), applied 26 Dec 2026) is the authority of the values the owner changed. A value without a row comes from the Worker variable or code constant.
 
 ```mermaid
 flowchart LR
