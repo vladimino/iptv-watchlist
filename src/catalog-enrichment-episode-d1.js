@@ -6,6 +6,7 @@
 //   - closeHourlyEpisodeProgress: create-only hourly progress Events from completed UTC hours that had useful work, computed from ticks (no new column, scheduler or flag). Silence on an empty hour. Residual of the close hour stays on the final. EPISODE_DELIVERY_MAX bounds unpublished owed hours of this invocation; an existing create-only id is a replay and does not consume the cap. Candidate hours are a cheap distinct-hour aggregate over the episode generation range (oldest first, no LIMIT / finished_at window). Existence is bind-limited PK IN of ids derived from those hours, not an anti-join. Full tick bodies are read only for the unpublished hours this invocation will mint.
 //   - deliverEpisodes: owed warning / error / final Events through `publishEvent` with a witness that marks the delivered column in the same batch; oldest due first, bounded, per-row backoff.
 // AIR-804 keep: the episode transport ack (`warning_delivered_at` / `error_delivered_at` / `final_delivered_at`, `attempts`, `next_attempt_at`) stays. Owed work is those NULL marks (and the owed index / backoff), not absence of `event_record` (ADR 0240 decision 2, class (c)). Tick `delivered_at` / `delivery_attempts` are leftover unused after AIR-927; no DROP here.
+import {readSchemaFact} from './schema-fact.js';
 import {database,many,one,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL} from './film-person-authority.js';
 import {displayTitles} from './canonical-read-model.js';
 import {canonicalCreditName} from './domain/canonical-person-read-model.js';
@@ -25,12 +26,13 @@ export const EPISODE_PROBE="SELECT (SELECT COUNT(*) FROM pragma_table_info('proj
 
 // -> 'active' (the staged episode schema is complete), 'absent' (none of it), 'invalid' (a part is missing: fail closed, write nothing). The probe pins the objects, not a version number.
 export async function episodeSchema(handle){
- try{
-  const row=await one(handle,EPISODE_PROBE,[]);
-  const parts=[Number(row?.run_gen)>0,Number(row?.tick_gen)>0,Number(row?.covered)>0,Number(row?.episode)>0];
-  if(parts.every(Boolean))return 'active';
-  return parts.some(Boolean)?'invalid':'absent';
- }catch{return 'invalid';}
+ try{return await readSchemaFact(handle,'catalog_enrichment_episode.schema',()=>probeEpisodeSchema(handle),verdict=>verdict==='active');}catch{return 'invalid';}
+}
+async function probeEpisodeSchema(handle){
+ const row=await one(handle,EPISODE_PROBE,[]);
+ const parts=[Number(row?.run_gen)>0,Number(row?.tick_gen)>0,Number(row?.covered)>0,Number(row?.episode)>0];
+ if(parts.every(Boolean))return 'active';
+ return parts.some(Boolean)?'invalid':'absent';
 }
 // True when a generationless tick must be omitted: the episode schema is partial or unreadable, or an open row exists (admission mode). Absence of the whole schema is the legacy period.
 export async function admissionOpen(env){

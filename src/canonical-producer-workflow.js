@@ -35,6 +35,7 @@ export const HELD_BY_DELIVERY='held_by_delivery';
 function meterD1(db,meter){
  if(!db||typeof db.prepare!=='function')return db;
  return new Proxy(db,{get(target,prop){
+  if(prop===Symbol.for('iptv.d1.binding'))return target[prop]??target;
   if(prop==='prepare')return sql=>{meter.statements++;meter.calls++;return target.prepare(sql);};
   if(prop==='batch')return statements=>{meter.batches++;meter.calls++;return target.batch(statements);};
   const value=Reflect.get(target,prop,target);

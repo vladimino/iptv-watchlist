@@ -1594,6 +1594,7 @@ function timedDatabase(db,timer){
   real.set(proxy,statement);return proxy;
  };
  return new Proxy(db,{get(target,prop){
+  if(prop===Symbol.for('iptv.d1.binding'))return target[prop]??target;
   const value=Reflect.get(target,prop,target);
   if(typeof value!=='function')return value;
   if(prop==='prepare')return sql=>statementOf(value.call(target,sql),sql);
