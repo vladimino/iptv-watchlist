@@ -166,7 +166,7 @@ const predictionsCard = minutes => {
 // A delayed stream with no open issue is not an «alert not yet cleared».
 {
   const at = new Date(now - 20 * 60000).toISOString();
-  const quiet = context.__build(facts({monitor: monitor({streams: [{stream: 'predictions', state: 'degraded', issues: []}]}), clocks: ok({predictions: {progressAt: at}})}), {MONITOR: 'on'}, now);
+  const quiet = context.__build(facts({monitor: monitor({streams: [{stream: 'predictions', state: 'delayed', issues: []}]}), clocks: ok({predictions: {progressAt: at}})}), {MONITOR: 'on'}, now);
   assert.equal(quiet.todo.find(row => row.kind === 'predictions')?.recovered, false);
 }
 const fresh = predictionsCard(20);
