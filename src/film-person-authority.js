@@ -23,12 +23,10 @@ export function failed(code,cause){const error=new Error(code);error.code=code;i
 function binding(db){return typeof db?.prepare==='function';}
 export function database(env){return env&&typeof env.prepare==='function'?env:env?.DB;}
 export async function one(db,sql,params=[]){
- if(binding(db))return (await db.prepare(sql).bind(...params).first())??null;
- return (await db.get(sql,params))??null;
+ return removalAware(async text=>binding(db)?(await db.prepare(text(sql)).bind(...params).first())??null:(await db.get(text(sql),params))??null);
 }
 export async function many(db,sql,params=[]){
- if(binding(db))return (await db.prepare(sql).bind(...params).all()).results||[];
- return (await db.all(sql,params))||[];
+ return removalAware(async text=>binding(db)?(await db.prepare(text(sql)).bind(...params).all()).results||[]:(await db.all(text(sql),params))||[]);
 }
 // AIR-877 S4 (Controller disposition D): ONE binding round trip for several INDEPENDENT read-only statements of the same unit. `specs` is a list of [sql, params, 'one'|'many']; the
 // answer is the list of rows (one row or null for 'one', an array for 'many') in order. A binding with db.batch answers them in one call (a D1 batch of SELECTs returns every statement's
