@@ -8,7 +8,7 @@
 2. The file is [`migrations/0112_person_footer_counts.sql`](../../migrations/0112_person_footer_counts.sql). Record its SHA-256 and git blob from the merged checkout.
 3. Predecessor: a complete version 111 (0065, 0079, 0092 included), the Person search index built (`person_search_state`). Read `SELECT id,version FROM schema_contract` first; stop unless it is 1 and 111.
 4. Owner GO for the apply and owner GO for the backfill (they may be one message that names both).
-5. No Person search parity pass is running or waiting to be used: the new triggers change its schema pin, which ends it.
+5. A running Person search parity pass does not have to end: the new triggers write only the footer tables, which its schema pin does not cover ([the schema pin](person-search-index-backfill.md#the-schema-pin-of-a-pass)). This holds only with a deployed Worker that has that form of the pin.
 
 ## Apply
 
