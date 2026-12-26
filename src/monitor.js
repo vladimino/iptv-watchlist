@@ -8,8 +8,9 @@
 const Monitor=(()=>{
  const CONTRACT_VERSION=1,SEND_TIMEOUT_MS=10000,TEST_COOLDOWN_MS=10*60000,SEND_BUDGET=5,SEND_FAIL_STOP=2;
  const LEASE_MS=10*60000,TEXT_MAX=2000;
- // AIR-1193: the minutes of the hour at which the 2-minute cron may repeat a failed hourly run: all inside the dead-man grace, the later ones past the lease of the failed run.
- const RETRY_MINUTES=[5,13,21];
+ // AIR-1193: the minutes of the hour at which the 2-minute cron may repeat a failed hourly run: all inside the dead-man grace and more than the lease apart, so a repeat
+ // that keeps its lease never blocks the next one.
+ const RETRY_MINUTES=[3,15,27];
  const policy=()=>MonitorPolicy;
  const iso=ms=>new Date(ms).toISOString();
  const mode=env=>env?.MONITOR==='on'?'on':'off';

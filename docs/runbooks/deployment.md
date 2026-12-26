@@ -78,7 +78,7 @@ Migration `0021_d1_glob_pattern_limit.sql` ([AIR-374](https://trello.com/c/ha7ai
 **Worker cron.** `wrangler.jsonc` declares these five expressions. This page does not include a fresh schedules readout; the file is the configured list, and a live claim still needs that readout.
 
 - `0 * * * *` — hourly EPG `ensure`, Discovery reconcile and the monitor ([AIR-348](../evidence/orchestration/epg-first-natural-run-air-348-2026-11-08.md)).
-- `1-59/2 * * * *` — Discovery recovery only ([ADR 0174](../adr/0174-discovery-only-fast-recovery-cron.md)).
+- `1-59/2 * * * *` — fast recovery paths: Discovery ([ADR 0174](../adr/0174-discovery-only-fast-recovery-cron.md)) and the other domains that ride it, and at minutes 3, 15 and 27 the repeat of a Monitor tick that did not complete ([ADR 0310](../adr/0310-monitor-repeats-a-failed-hourly-tick-within-the-hour.md), Proposed).
 - `24 3 * * *` — catalog-poster retry ([ADR 0179](../adr/0179-weekly-automatic-catalog-poster-retry.md)).
 - `30 * * * *` — Letterboxd `ensure` only. Activation E through F2 is done ([evidence](../evidence/d1-migration/air-571-letterboxd-sync-activation-2026-11-22-23.md)): mode `cloudflare`, epoch 1, no canary hold.
 - `11-59/15 * * * *` — Catalog Enrichment reconcile ([ADR 0219](../adr/0219-discovery-film-enrichment-and-refresh.md); rated-scope evidence [AIR-607](../evidence/catalog-enrichment/air-607-rated-scope-activation-2026-11-28.md)).
