@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
-import * as D from '../src/catalog-enrichment-drain.js';
+import * as E from '../src/person-enrichment-executor.js';
 import * as Members from '../src/canonical-person-store.js';
 import * as Membership from '../src/canonical-person-membership.js';
 import * as PStore from '../src/person-enrichment-store.js';
@@ -52,7 +52,7 @@ const movie=id=>({id,release_date:'1999-03-30',runtime:100,overview:'s'+id,poste
 const res=body=>({status:200,ok:true,headers:{get:()=>null},json:async()=>body,text:async()=>JSON.stringify(body),body:null});
 const TMDB={id:62,name:'Bruce Willis',translations:{translations:[{iso_639_1:'ru',data:{name:'Брюс Вилис'}}]},also_known_as:[],external_ids:{}};
 const upstream=()=>{const calls=[];const impl=async url=>{calls.push(String(url));if(String(url).startsWith('https://api.themoviedb.org/3/person/62'))return res(TMDB);throw new Error('unexpected '+url);};impl.calls=calls;return impl;};
-const run=(w,fetchImpl,over={})=>D.drain(w.env,{runId:'run-'+(tick++)+'-'+Math.random().toString(16).slice(2,8),clock,tools:{},fetchImpl,...over});
+const run=(w,fetchImpl,over={})=>E.drainPerson(w.env,{runId:'run-'+(tick++)+'-'+Math.random().toString(16).slice(2,8),clock,fetchImpl,budget:{statements:2500,sliceMs:1e9},...over});
 const names=file=>rows(file,"SELECT person_id,source,value FROM person_localization_source ORDER BY source");
 const states=file=>rows(file,"SELECT part,source,status,reason FROM person_enrichment_state ORDER BY part,source");
 
@@ -61,14 +61,12 @@ const states=file=>rows(file,"SELECT part,source,status,reason FROM person_enric
  const w=await world({scope:false});const fetchImpl=upstream();
  const result=await run(w,fetchImpl);
  assert.equal(result.counts.personUnits,0);assert.equal(result.counts.personSignals,0);
- {const row=rows(w.file,"SELECT * FROM catalog_enrichment_tick ORDER BY started_at DESC LIMIT 1")[0];assert.equal(Object.keys(JSON.parse(row.counts_json)).some(key=>/^person(Units|Signals)$/.test(key)&&JSON.parse(row.counts_json)[key]>0),false,'scope off: the tick diagnostics carry no Person work');}assert.equal(fetchImpl.calls.length,0);
+ assert.equal(result.stop,'scope_off');assert.equal(rows(w.file,'SELECT COUNT(*) n FROM catalog_enrichment_tick')[0].n,0,'scope off: no tick, no Person work');assert.equal(fetchImpl.calls.length,0);
  assert.deepEqual(states(w.file),[]);assert.deepEqual(names(w.file),[]);assert.equal(rows(w.file,"SELECT COUNT(*) n FROM enrichment_signal WHERE kind LIKE 'person_%'")[0].n,0);
- assert.equal(await PStore.hasRunnable(w.env,{now:clock()}),false);assert.equal(await PStore.nextWake(w.env,{now:clock()}),null);
 }
 // scope on: ONE run consumes the admission, plans both sources, writes the TMDB name through the production port and settles
 {
  const w=await world();const fetchImpl=upstream();
- assert.equal(await PStore.hasRunnable(w.env,{now:clock()}),true,'the runnable proof sees the pending admission');
  const before=Number(rows(w.file,`SELECT COALESCE((SELECT revision FROM canonical_revision WHERE kind='person' AND id='${PID}'),0) r`)[0].r);
  const result=await run(w,fetchImpl);
  assert.equal(result.counts.personSignals,1);
@@ -85,28 +83,25 @@ const states=file=>rows(file,"SELECT part,source,status,reason FROM person_enric
  const calls=fetchImpl.calls.length;
  const again=await run(w,fetchImpl);
  assert.ok(['idle','parked'].includes(again.stop));assert.equal(fetchImpl.calls.length,calls);
- // the durable recheck: the finished unit is reopened by the guarded re-arm once its time has passed, and the wake sees it before
- const wake=await PStore.nextWake(w.env,{now:clock()});assert.ok(wake,'a finished unit has a durable recheck time');
- assert.equal(await PStore.hasRunnable(w.env,{now:clock()}),false);
- assert.equal(await PStore.hasRunnable(w.env,{now:new Date(Date.parse(wake)+1000).toISOString()}),true);
+ // the durable recheck: the finished unit is reopened by the guarded re-arm once its time has passed
  const lease='lease-x';
- sqlite(w.file,`INSERT INTO projection_run (projection,lease_id,lease_until,started_at) VALUES ('catalog_enrichment','${lease}','2099-01-01T00:00:00.000Z','${T}') ON CONFLICT(projection) DO UPDATE SET lease_id='${lease}',lease_until='2099-01-01T00:00:00.000Z';`);
+ sqlite(w.file,`INSERT INTO projection_run (projection,lease_id,lease_until,started_at) VALUES ('person_enrichment','${lease}','2099-01-01T00:00:00.000Z','${T}') ON CONFLICT(projection) DO UPDATE SET lease_id='${lease}',lease_until='2099-01-01T00:00:00.000Z';`);
  const gen=Number(rows(w.file,'SELECT generation g FROM catalog_enrichment_control')[0].g);
- // the earliest wake is the portrait unit's retry, not the name recheck: rearm at the name unit's own durable recheck time
+ // rearm at the name unit's own durable recheck time
  const nameRecheck=rows(w.file,"SELECT recheck_at FROM person_enrichment_state WHERE part='name' AND source='tmdb'")[0].recheck_at;
  assert.ok(nameRecheck,'the finished name unit carries its recheck time');
  assert.equal(await PStore.rearmRechecks(w.env,{generation:gen,leaseId:lease,now:new Date(Date.parse(nameRecheck)+1000).toISOString()}),1);
  assert.equal(states(w.file).find(r=>r.part==='name'&&r.source==='tmdb').status,'due');
  // a stale generation never re-arms
- assert.equal(await PStore.rearmRechecks(w.env,{generation:gen+7,leaseId:lease,now:new Date(Date.parse(wake)+1000).toISOString()}),0);
+ assert.equal(await PStore.rearmRechecks(w.env,{generation:gen+7,leaseId:lease,now:new Date(Date.parse(nameRecheck)+1000).toISOString()}),0);
 }
-// the pick is fair: a Person unit never starves a Film (Film due, Person due: committed shares decide) and a lane failure never blocks the run
+// a failure of the typed state ends the slice cleanly with a backoff, never a throw
 {
  const w=await world();
  // an unreadable lane (the Person table is gone) is a lane error, the run still ends cleanly
  sqlite(w.file,'DROP TABLE person_enrichment_state;');
  const result=await run(w,upstream());
- assert.ok(['idle','parked','handover'].includes(result.stop));
+ assert.equal(result.stop,'error_backoff');
 }
 // split re-arm: a legitimate detach emits the causal signals of the existing DB emitters for BOTH Persons (and admits the new one); one drain run consumes them and reopens every work row, the AI row included
 {
@@ -215,7 +210,7 @@ const states=file=>rows(file,"SELECT part,source,status,reason FROM person_enric
  filler('a',200);
  const asked=[];
  const runner=async(model,body)=>{const ids=[...body.messages[1].content.matchAll(/"id":"([^"]+)"/g)].map(m=>m[1]);asked.push(...ids);return {response:JSON.stringify(ids.map(id=>({id,ru:'Сон Кан Хо',confidence:'high'}))),usage:{prompt_tokens:10,completion_tokens:5}};};
- const small={...D.BUDGET,statements:1400,handoverAt:250,reserve:100};
+ const small={statements:300,reserve:100,sliceMs:1e9};
  const step=()=>run(w,fetchImpl,{personAi:runner,budget:small});
  const first=await step();
  assert.equal(first.counts.personErrors,0,String(first.counts.lastError));assert.deepEqual(asked,[],'one step does not get past the Persons ahead');
@@ -362,9 +357,8 @@ const states=file=>rows(file,"SELECT part,source,status,reason FROM person_enric
  // the off run still does the other lane's work that is due by then (the portrait retries of the two Persons); what it must never do is call the model or look up source ai
  assert.ok(seen.slice(urls).every(url=>!/person\/ai|source=ai/.test(url)),'no AI lookup without a runner (the portrait retries are ordinary lane work)');
  const later=new Date(Date.parse(T)+3*3600e3).toISOString();
- assert.equal(await PStore.hasRunnable(w.env,{now:later,aiOn:false}),false,'with no AI runner the due AI rows are not runnable');
- assert.equal(await PStore.hasRunnable(w.env,{now:later,aiOn:true}),true,'with a runner they are');
- assert.ok(await PStore.nextWake(w.env,{now:T,aiOn:true}),'the AI retry time is a wake');
+ const picked=async aiOn=>Object.values(await Lane.peekDue(w.env,{now:later,skip:new Set(),aiOn})).filter(Boolean).map(unit=>unit.source);
+ assert.ok(!(await picked(false)).includes('ai'),'with no AI runner the due AI rows are not runnable');
  // the retry after the backoff, runner answers now: the AI step (not a lookup) writes the name; the Person's Wikidata unit is never re-run with source ai
  answer='ok';
  const retried=await run(w,impl,{personAi:runner,clock:(()=>{let t=Date.parse(T)+6*3600e3;return()=>new Date(t+=1000).toISOString();})()});
@@ -376,7 +370,7 @@ const states=file=>rows(file,"SELECT part,source,status,reason FROM person_enric
  {const stored=JSON.parse(rows(w.file,"SELECT * FROM catalog_enrichment_tick ORDER BY started_at DESC LIMIT 1")[0].counts_json);assert.ok(stored.personAiTokens>=1,'the tick diagnostics carry the measured AI tokens');assert.ok(stored.personTotal>=1&&stored.personBacklog>=0&&stored.personRetries>=1,'and the coverage, backlog and retries of the Person state');}
 }
 
-// P1.3: cohorts and fairness in the real drain with Film work. A history Person credited on a Watchlist Film is selected from the Film's credits (ADR 0287, never by a stored label); a re-armed Person becomes `new`; a Person unit failure
+// P1.3: cohorts in the real executor beside pending Film work, which it never touches (ADR 0290). A history Person credited on a Watchlist Film is selected from the Film's credits (ADR 0287, never by a stored label); a re-armed Person becomes `new`; a Person unit failure
 // does not end the run or stop the Film work.
 {
  const w=await world();
@@ -390,7 +384,7 @@ const states=file=>rows(file,"SELECT part,source,status,reason FROM person_enric
  {
   const gen=Number(rows(w.file,'SELECT generation g FROM catalog_enrichment_control')[0].g);
   const lease='lease-mixed';
-  sqlite(w.file,`INSERT INTO projection_run (projection,lease_id,lease_until,started_at) VALUES ('catalog_enrichment','${lease}','2099-01-01T00:00:00.000Z','${T}') ON CONFLICT(projection) DO UPDATE SET lease_id='${lease}',lease_until='2099-01-01T00:00:00.000Z';`);
+  sqlite(w.file,`INSERT INTO projection_run (projection,lease_id,lease_until,started_at) VALUES ('person_enrichment','${lease}','2099-01-01T00:00:00.000Z','${T}') ON CONFLICT(projection) DO UPDATE SET lease_id='${lease}',lease_until='2099-01-01T00:00:00.000Z';`);
   await Lane.consumeSignals(w.env,{scope:await Lane.scopeOn(w.env),generation:gen,leaseId:lease,now:T,canStart:()=>true});
   const picks=await Lane.peekDue(w.env,{now:T,skip:new Set()});
   const selected=await priorityWork(w.env,{now:T,skip:new Set(),key:Lane.unitKey,consume:async()=>0});
@@ -398,9 +392,9 @@ const states=file=>rows(file,"SELECT part,source,status,reason FROM person_enric
   assert.equal(picks.live,null,'peekDue no longer promotes by backlog position');
   assert.ok(picks.background,'history keeps the background class');
   assert.equal(rows(w.file,"SELECT cohort FROM person_enrichment_state WHERE person_id='person:tmdb_actor/80' AND part='name' LIMIT 1")[0].cohort,'history','the priority is derived at pick time, not stored');
-  sqlite(w.file,"DELETE FROM projection_run WHERE projection='catalog_enrichment'"); // the test's own lease is released before the drain takes its own
+  sqlite(w.file,"DELETE FROM projection_run WHERE projection='person_enrichment'"); // the test's own lease is released before the drain takes its own
  }
- // the drain: Films and both Persons all finish; a failing Person provider (HTTP 500 for one Person) leaves the Film work and the other Person untouched
+ // the run: a failing Person provider (HTTP 500 for one Person) leaves the other Person untouched; the Film admissions stay pending for the Film drain
  const impl=async url=>{
   url=String(url);
   if(url.startsWith('https://api.themoviedb.org/3/movie/')){const id=Number(/movie\/(\d+)/.exec(url)[1]);return res(movie(id));}
@@ -411,7 +405,7 @@ const states=file=>rows(file,"SELECT part,source,status,reason FROM person_enric
  };
  const result=await run(w,impl);
  assert.notEqual(result.stop,'error_backoff');
- assert.equal(rows(w.file,"SELECT COUNT(*) n FROM film_metadata")[0].n>=1,true,'Film work progressed');
+ assert.equal(rows(w.file,"SELECT COUNT(*) n FROM enrichment_signal WHERE kind='admitted' AND state='pending'")[0].n,4,'the executor leaves the Film work alone');
  assert.ok(names(w.file).some(r=>r.value==='Восемьдесят'),'the live Person finished');
  const failing=rows(w.file,"SELECT status,failures FROM person_enrichment_state WHERE person_id='"+PID+"' AND source='tmdb'")[0];
  assert.ok(failing.status==='due'&&Number(failing.failures)>=1,'the failing Person is backed off, not fatal');
@@ -423,17 +417,6 @@ const states=file=>rows(file,"SELECT part,source,status,reason FROM person_enric
   assert.ok(rows(w.file,"SELECT cohort FROM person_enrichment_state WHERE person_id='person:tmdb_actor/80' AND part='name'").every(r=>r.cohort==='new'),'a causal re-arm turns the Person into the `new` cohort');
  }
 }
-// the Person lane stops after three of ITS errors for the run, the Film work and the run carry on
-{
- const w=await world();
- addFilms(w,[110,111]);
- const impl=async url=>{url=String(url);if(url.startsWith('https://api.themoviedb.org/3/movie/')){const id=Number(/movie\/(\d+)/.exec(url)[1]);return res(movie(id));}if(url.startsWith('https://query.wikidata.org/'))return res({results:{bindings:[]}});throw new Error('boom');};
- sqlite(w.file,"CREATE TRIGGER person_unit_boom BEFORE UPDATE ON person_enrichment_state WHEN NEW.part='name' BEGIN SELECT RAISE(ABORT,'boom'); END;");
- const result=await run(w,impl);
- assert.notEqual(result.stop,'error_backoff','Person errors never end the drain through the Film error count');
- assert.equal(rows(w.file,"SELECT COUNT(*) n FROM film_metadata")[0].n>=1,true,'the Film work finished');
-}
-
 // The resumable bootstrap contract, offline (AIR-765 executes it; nothing here starts a production bootstrap): pages by Person id under the drain's control generation and lease, resumes from its stored cursor after a restart
 // (a new lease), is refused by a stale generation, ends `done`, and each page hands its Persons to the lane as history signals that one drain run turns into settled units.
 {
@@ -446,7 +429,7 @@ const states=file=>rows(file,"SELECT part,source,status,reason FROM person_enric
  assert.equal((await PStore.bootstrapPage(w.env,{generation:gen+9,leaseId:'boot-1',now:T,limit:2})).advanced,false,'a stale generation never advances it');
  const one=await PStore.bootstrapPage(w.env,{generation:gen,leaseId:'boot-1',now:T,limit:2});
  assert.deepEqual([one.advanced,one.count,one.done],[true,2,false]);
- assert.equal(await PStore.hasRunnable(w.env,{now:T}),true,'a page hands runnable signals to the lane');
+ assert.equal(rows(w.file,"SELECT COUNT(*) n FROM enrichment_signal WHERE kind='person_admitted' AND cause_ref='bootstrap' AND state='pending'")[0].n,2,'a page hands pending signals to the lane');
  lease('boot-2'); // a restart: a new lease resumes from the stored cursor
  const two=await PStore.bootstrapPage(w.env,{generation:gen,leaseId:'boot-2',now:T,limit:2});
  assert.deepEqual([two.advanced,two.count,two.done],[true,2,false]);
@@ -454,7 +437,7 @@ const states=file=>rows(file,"SELECT part,source,status,reason FROM person_enric
  assert.deepEqual([three.advanced,three.count,three.done],[true,1,true]);
  assert.equal((await PStore.bootstrapPage(w.env,{generation:gen,leaseId:'boot-2',now:T,limit:2})).reason,'done');
  assert.equal(rows(w.file,"SELECT COUNT(*) n FROM enrichment_signal WHERE kind='person_admitted' AND cause_ref='bootstrap'")[0].n,5,'every existing Person got exactly one bootstrap signal');
- sqlite(w.file,"DELETE FROM projection_run WHERE projection='catalog_enrichment'");
+ sqlite(w.file,"DELETE FROM projection_run WHERE projection='person_enrichment'");
  const result=await run(w,upstream());
  assert.equal(result.counts.personSignals,5);assert.ok(rows(w.file,"SELECT cohort FROM person_enrichment_state WHERE part='name'").every(r=>r.cohort==='history'),'bootstrap Persons are history');
  const again=await run(w,upstream());

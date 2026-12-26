@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
-import * as D from '../src/catalog-enrichment-drain.js';
+import * as E from '../src/person-enrichment-executor.js';
 import * as Members from '../src/canonical-person-store.js';
 import * as Membership from '../src/canonical-person-membership.js';
 import * as PStore from '../src/person-enrichment-store.js';
@@ -49,7 +49,7 @@ async function addPerson(w,{id,roleId,tmdb,wikidata=null,credits=[]}){
 const res=body=>({status:200,ok:true,headers:{get:()=>null},json:async()=>body,text:async()=>JSON.stringify(body),body:null});
 const TMDB={id:62,name:'Bruce Willis',translations:{translations:[{iso_639_1:'ru',data:{name:'Брюс Вилис'}}]},also_known_as:[],external_ids:{}};
 const upstream=()=>{const calls=[];const impl=async url=>{calls.push(String(url));if(String(url).startsWith('https://api.themoviedb.org/3/person/62'))return res(TMDB);throw new Error('unexpected '+url);};impl.calls=calls;return impl;};
-const run=(w,fetchImpl,over={})=>D.drain(w.env,{runId:'run-'+(tick++)+'-'+Math.random().toString(16).slice(2,8),clock,tools:{},fetchImpl,...over});
+const run=(w,fetchImpl,over={})=>E.drainPerson(w.env,{runId:'run-'+(tick++)+'-'+Math.random().toString(16).slice(2,8),clock,fetchImpl,budget:{statements:2500,sliceMs:1e9},...over});
 const names=file=>rows(file,"SELECT person_id,source,value FROM person_localization_source ORDER BY source");
 const states=file=>rows(file,"SELECT part,source,status,reason FROM person_enrichment_state ORDER BY part,source");
 
@@ -60,7 +60,7 @@ const hasAny=c=>[...Counters.PERSON_TICK_KEYS,'personProgressAt'].some(key=>key 
 {
  const w=await world({scope:false});
  await run(w,upstream());
- assert.equal(hasAny(lastCounts(w.file)),false,'scope off: Person counters are absent, not 0');
+ assert.equal(rows(w.file,'SELECT COUNT(*) n FROM catalog_enrichment_tick')[0].n,0,'scope off: no tick, so no Person counters at all');
 }
 // success: one name written through the production port, committed once
 {
@@ -133,7 +133,7 @@ const hasAny=c=>[...Counters.PERSON_TICK_KEYS,'personProgressAt'].some(key=>key 
 {
  const w=await world();
  const lease='lease-r';
- sqlite(w.file,`INSERT INTO projection_run (projection,lease_id,lease_until,started_at) VALUES ('catalog_enrichment','${lease}','2099-01-01T00:00:00.000Z','${T}') ON CONFLICT(projection) DO UPDATE SET lease_id='${lease}',lease_until='2099-01-01T00:00:00.000Z';`);
+ sqlite(w.file,`INSERT INTO projection_run (projection,lease_id,lease_until,started_at) VALUES ('person_enrichment','${lease}','2099-01-01T00:00:00.000Z','${T}') ON CONFLICT(projection) DO UPDATE SET lease_id='${lease}',lease_until='2099-01-01T00:00:00.000Z';`);
  const generation=Number(rows(w.file,'SELECT generation g FROM catalog_enrichment_control')[0].g);
  await Lane.consumeSignals(w.env,{scope:await Lane.scopeOn(w.env),generation,leaseId:lease,now:T,canStart:()=>true});
  const picks=await Lane.peekDue(w.env,{now:clock(),skip:new Set()});

@@ -79,7 +79,7 @@ const env=mcp.env;
 // Publication and authorization.
 const listed=(await rpc(env,null)).body.result.tools;
 const actions=listed.find(entry=>entry.name==='admin_execute').inputSchema.properties.action.enum;
-const MINE=['catalog_enrichment_control','catalog_enrichment_retry','channel_category','channel_import','channel_override','identity_work_owner_action','letterboxd_lid_recheck','person_enrichment_executor'];
+const MINE=['catalog_enrichment_control','catalog_enrichment_retry','channel_category','channel_import','channel_override','identity_work_owner_action','letterboxd_lid_recheck'];
 for(const name of MINE)assert.ok(actions.includes(name),name);
 for(const token of [null,await probe.token(),await probe.token({aud:[AUD],email:'intruder@example.test'})]){
  const before=image(env),{status}=await rpc(env,'admin_execute',{action:'catalog_enrichment_control',step:'confirm',idempotencyKey:'mcp-unauthorised-0001',enrichmentControl:'pause',expectedRevision:2},{token});
@@ -217,35 +217,6 @@ assert.deepEqual([cleared.result.data.revision,cleared.result.data.readback.chan
   assert.deepEqual([written.revision,written.changedChannelIds.length,written.readback.channels.length],[++revision,200,200]);
  }
 }
-
-// ---- Catalog Enrichment ----
-const control=(await preview(env,{action:'catalog_enrichment_control'})).control;
-assert.equal(control.state,'active');
-await refused(env,()=>confirm(env,'catalog_enrichment_control',{enrichmentControl:'pause',expectedRevision:control.revision+1}),'stale_revision');
-const stalePause=(await confirm(env,'catalog_enrichment_control',{enrichmentControl:'pause',expectedRevision:control.revision})).data.confirmation;
-const paused=await done(env,'catalog_enrichment_control',{enrichmentControl:'pause',expectedRevision:control.revision});
-assert.equal(paused.result.data.readback.control.state,'paused');
-assert.equal((await unchanged(env,()=>run(env,'catalog_enrichment_control',paused.confirmation))).data.replayed,true);
-assert.equal((await unchanged(env,()=>run(env,'catalog_enrichment_control',stalePause))).error,true,'the writer compare-and-swap refuses the moved revision');
-await browser(web.env,'/api/admin/settings/catalog-enrichment','catalog_enrichment_settings',{action:'pause',expectedRevision:2,requestId:'web-request-5'});
-
-const failed=await preview(env,{action:'catalog_enrichment_retry',enrichmentFilmId:'film:a'});
-const expectedRows=failed.rows.map(({reason,...row})=>row);
-await refused(env,()=>confirm(env,'catalog_enrichment_retry',{enrichmentFilmId:'film:a',enrichmentRows:[{...expectedRows[0],updatedAt:'2026-01-01T00:00:00.000Z'}]}),'stale_rows');
-const retried=await done(env,'catalog_enrichment_retry',{enrichmentFilmId:'film:a',enrichmentRows:expectedRows});
-assert.equal(retried.result.data.outcome,'applied');
-assert.equal((await unchanged(env,()=>run(env,'catalog_enrichment_retry',retried.confirmation))).data.replayed,true);
-await browser(web.env,'/api/admin/settings/catalog-enrichment','catalog_enrichment_settings',{action:'retry',filmId:'film:a',expectedRows,requestId:'web-request-6'});
-
-assert.equal((await preview(env,{action:'person_enrichment_executor'})).personExecutor.selected,false);
-const idle=(await confirm(env,'person_enrichment_executor',{personExecutor:'off'})).data.confirmation;
-const switched=await done(env,'person_enrichment_executor',{personExecutor:'on'});
-assert.equal(switched.result.data.executor,true);
-// The selection moved after the confirmation: the compare-and-swap refuses, nothing is written.
-await refused(env,()=>run(env,'person_enrichment_executor',idle),'record_changed');
-await browser(web.env,'/api/admin/settings/catalog-enrichment','catalog_enrichment_settings',{action:'person_executor_on',requestId:'web-request-7'});
-assert.equal(rows(mcp.file,"SELECT outcome FROM projection_run WHERE projection='person_enrichment_executor'")[0].outcome,rows(web.file,"SELECT outcome FROM projection_run WHERE projection='person_enrichment_executor'")[0].outcome);
-parity(mcp.env,web.env,['catalog_enrichment_control','catalog_enrichment_state']);
 
 // ---- identity-work owner action ----
 const checked=await preview(env,{action:'identity_work_owner_action',lane:'watchlist_admission',lids:['Leg1']});

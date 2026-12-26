@@ -65,7 +65,7 @@ const MAX_ROUNDS=64;
 // own checkpoint. The instance still hands over at its own budget (BUDGET); a step that ends at its slice only continues in the next step of the same instance.
 // AIR-1013: the slice holds the name link of one long cast (about 100 statements a linked pair), so a Film does not refetch both lists and reload for each ~7 pairs. It stays below the instance budget: a failed attempt is charged
 // as a whole slice and the instance can still go on. The Person floor (AIR-1003, per step) doubles with the slice, so Persons keep their share. A statement is at most one D1 query (a batch is one), far under the platform's 10,000 subrequests per instance.
-export const STEP_BUDGET=Object.freeze({statements:4000,handoverAt:3000,personFloor:10});
+export const STEP_BUDGET=Object.freeze({statements:4000,handoverAt:3000});
 const MAX_WAIT_MS=24*3600000;
 const ID=/^ce-[a-z0-9-]{1,60}$/;
 
@@ -339,7 +339,7 @@ export async function run(rawEnv,payload,step,deps={}){
   // the remaining instance budget bounds this step; with less left than one step needs, the instance hands over without starting it
   const spent=spentNow();
   const remaining={...base,statements:base.statements-spent,handoverAt:base.handoverAt-spent};
-  const slice={...remaining,statements:Math.min(remaining.statements,stepBase.statements),handoverAt:Math.min(remaining.handoverAt,stepBase.handoverAt),...(stepBase.personFloor?{personFloor:stepBase.personFloor}:{})};
+  const slice={...remaining,statements:Math.min(remaining.statements,stepBase.statements),handoverAt:Math.min(remaining.handoverAt,stepBase.handoverAt)};
   // the round cap is a handover too: an instance that used all its rounds with work left hands it to a successor instead of retiring
   const exhausted=remaining.handoverAt<=0||remaining.statements-remaining.reserve<(base.stepEstimate||150)||round===MAX_ROUNDS-1;
   const result=exhausted?{stop:'handover',wakeAt:null,counts:{statements:0},instance:true}:await doStep('drain-'+round,async()=>{
@@ -348,7 +348,7 @@ export async function run(rawEnv,payload,step,deps={}){
    // version is re-read for every step actually executed (a resumed instance can run on another Worker version). A witness that could not be confirmed while a previous one stands would be a stale affirmative: the step does not write.
    try{if(await recordVersionWitness(rawEnv,env,id,round,clock)==='unconfirmed')return {stop:'error_backoff',wakeAt:null,counts:{statements:slice.statements},failedAttempt:true};}catch{return {stop:'error_backoff',wakeAt:null,counts:{statements:slice.statements},failedAttempt:true};}
    try{
-    const out=await drain(rawEnv,{runId:id+'-'+round,clock,tools:deps.tools,fetchImpl:deps.fetchImpl,coordinator:deps.coordinator?deps.coordinator():null,budget:slice,...(typeof deps.personAi==='function'?{personAi:deps.personAi}:{}),...(deps.shouldYield?{shouldYield:deps.shouldYield}:{}),...(deps.handoff?{handoff:deps.handoff}:{}),occurrenceAfter:occAfter,ownerInstance:id});
+    const out=await drain(rawEnv,{runId:id+'-'+round,clock,tools:deps.tools,fetchImpl:deps.fetchImpl,coordinator:deps.coordinator?deps.coordinator():null,budget:slice,...(deps.shouldYield?{shouldYield:deps.shouldYield}:{}),...(deps.handoff?{handoff:deps.handoff}:{}),occurrenceAfter:occAfter,ownerInstance:id});
     return {stop:out.stop,wakeAt:out.wakeAt||null,counts:out.counts,occurrenceAfter:out.occurrenceAfter??null};
    }catch{return {stop:'error_backoff',wakeAt:null,counts:{statements:slice.statements},failedAttempt:true};}
   });

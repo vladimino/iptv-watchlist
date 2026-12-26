@@ -4,7 +4,7 @@
 //   status 'noop'         the same request was already applied (replay / lost acknowledgment): nothing is counted again.
 //   status 'guarded_out'  nothing committed: nothing is counted except the attempt.
 //   recorded === true     a state-only outcome (no canonical effect) moved the guarded row; `RETURNING` makes a replay at the old revision read false.
-// The keys exist ONLY when the Person lane ran in the tick (`initPersonTick`); a tick whose scope is off, whose scope read failed, or that never reached the lane carries none of them (never 0).
+// The keys exist ONLY when the Person executor's work ran in the tick (`initPersonTick`); a tick whose scope is off, whose scope read failed, or that never reached the lane carries none of them (never 0).
 // The writer cannot prove that a committed row differs from the stored one (the source upserts are conditional on `observed_at`), so there is deliberately no changed/unchanged counter.
 export const PERSON_TICK_KEYS=Object.freeze(['personAttempted','personCommitted','personNamesWritten','personPortraitsWritten','personFailed','personDeferred']);
 export const PERSON_PROGRESS_KEY='personProgressAt';
