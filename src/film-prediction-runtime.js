@@ -42,6 +42,8 @@ export async function canonicalRecoveryProvider(db,{nowMs=Date.now()}={}){
   deniesPrediction:({filmId,versionId})=>denied.get(filmId)?.version_id===versionId,
   deniesFingerprint:({filmId})=>denied.get(filmId)?.mode==='fingerprint_and_prediction',
   materiallyStale:({filmId,versionId})=>stale.get(filmId)===versionId,
+  // The same verdicts as one list, for a page that must exclude them before its LIMIT.
+  staleVersions:()=>[...stale].map(([filmId,versionId])=>filmId+'|'+versionId),
   observe:async()=>({...observed,revision:await revisionOf()}),
  });
 }
