@@ -17,6 +17,19 @@ function limbReasonGroup(decision){
 function limbMinutes(observation){
  return [...new Set([...(Array.isArray(observation.durations)?observation.durations:[]),observation.duration].filter(value=>Number.isFinite(value)&&value>0))].sort((a,b)=>a-b).slice(0,3);
 }
+// The rows marked «не фильм» (ADR 0312) in the same bounded window, each with the hash its undo compares.
+async function adminLimbNotFilm(env,url){
+ const after=url.searchParams.get('after')||'';
+ if(after.length>600)return adminError('invalid_cursor',400);
+ const window=await DiscoveryAuthority.readStuckWindow(env,{after,limit:LIMB_STUCK_WINDOW});
+ if(!window.handled)return adminError('not_authoritative',409);
+ const rows=[];
+ for(const {key,observation,decision} of window.items){
+  if(!decision.ownerNotFilm||decision.status==='verified')continue;
+  rows.push({key,title:observation.title??key,year:observation.year??null,decisionHash:await DiscoveryAuthority.decisionHash(decision)});
+ }
+ return json({rows,next:window.next});
+}
 async function adminLimbStuck(env,url){
  const after=url.searchParams.get('after')||'';
  if(after.length>600)return adminError('invalid_cursor',400);
@@ -92,6 +105,7 @@ async function adminLimbRoute(request,env,url){
  if(request.method!=='GET')return adminError('method_not_allowed',405);
  if(typeof DiscoveryAuthority==='undefined')return adminError('not_authoritative',409);
  try{
+  if(url.pathname==='/api/admin/limb/not-film')return await adminLimbNotFilm(env,url);
   if(url.pathname==='/api/admin/limb/stuck')return await adminLimbStuck(env,url);
   if(url.pathname==='/api/admin/limb/candidates')return await adminLimbCandidates(env,url);
   return adminError('not_found',404);
