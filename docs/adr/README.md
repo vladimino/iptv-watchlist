@@ -1,6 +1,6 @@
 # Architecture Decision Records
 
-ADRs document durable accepted choices, not live feature flags, operational permissions or observations. See [template](template.md), [documentation governance](../README.md) and [evidence registry](../evidence/README.md).
+ADRs document durable accepted choices, not live feature flags, operational permissions or observations. They record architecture only, never presentation: see [what an ADR records](../process/documentation-governance.md#what-an-adr-records). See [template](template.md), [documentation governance](../README.md) and [evidence registry](../evidence/README.md).
 
 ## Proposed records
 

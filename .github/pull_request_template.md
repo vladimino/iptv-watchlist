@@ -18,6 +18,7 @@ Trello: [AIR-NNN — card title](https://trello.com/c/XXXXXXXX). Prerequisites: 
 <!-- Required by docs/process/documentation-governance.md and checked by scripts/check-documentation-governance.mjs in the "Test and build" job. Keep the three lines below as standalone lines with exactly these labels; the check fails while they are empty, and editing this description re-runs it (the workflow listens to the `edited` event).
 - Documentation impact: the affected docs paths (reference, runbook, ADR, diagram, evidence, README), or `none - <concrete reason>`.
 - Architecture impact: `changed` (then the diff must add a new docs/adr/NNNN-*.md, touch a docs/architecture/*.md diagram and a docs/reference/*.md contract) or `none - <reason>`.
+- Presentation changes never need an ADR: see "What an ADR records" in docs/process/documentation-governance.md.
 - Research evidence: `yes` (then the diff must change a docs/evidence/ file) or `no`.
 A change that mentions a registered feature flag in src/ or wrangler.jsonc must also update docs/reference/feature-flags.md. -->
 
