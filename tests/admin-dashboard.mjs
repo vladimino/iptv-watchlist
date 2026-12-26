@@ -163,6 +163,12 @@ const predictionsCard = minutes => {
   page.one = JSON.parse(JSON.stringify(body));
   return {state: byId(body).predictions.state, html: run('overviewTodoHtml({...overviewState,attention:null,data:{...one,todo:one.todo.filter(row=>row.kind==="predictions")}})')};
 };
+// A delayed stream with no open issue is not an «alert not yet cleared».
+{
+  const at = new Date(now - 20 * 60000).toISOString();
+  const quiet = context.__build(facts({monitor: monitor({streams: [{stream: 'predictions', state: 'degraded', issues: []}]}), clocks: ok({predictions: {progressAt: at}})}), {MONITOR: 'on'}, now);
+  assert.equal(quiet.todo.find(row => row.kind === 'predictions')?.recovered, false);
+}
 const fresh = predictionsCard(20);
 assert.equal(fresh.state, 'y');
 assert.match(fresh.html, /расчёт прошёл, тревога ещё не снята/);

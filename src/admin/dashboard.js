@@ -187,7 +187,7 @@ function dashboardBuild(facts,env,now){
   for(const issue of issues)covered.add(issue.key);
   const problems=[...new Set(issues.map(issue=>dashboardIssueText(issue.key)))];
   if(item.id==='predictions'){
-   todo.push({kind:'predictions',state:item.state,title:'Прогнозы не считаются',days:item.state==='r'&&idleDays>=1?idleDays:null,hours:item.state==='r'&&idleDays===0?Math.floor(idleMs/DASHBOARD_HOUR):null,recovered:predictionRecent&&predictionVerdict!=='g',lastSuccessAt:predictionAt,...dashboardPredictionRun(value('predictionRuns')),problems});
+   todo.push({kind:'predictions',state:item.state,title:'Прогнозы не считаются',days:item.state==='r'&&idleDays>=1?idleDays:null,hours:item.state==='r'&&idleDays===0?Math.floor(idleMs/DASHBOARD_HOUR):null,recovered:predictionRecent&&(predictionVerdict==='r'||issues.some(issue=>String(issue.key).startsWith('predictions_no_progress'))),lastSuccessAt:predictionAt,...dashboardPredictionRun(value('predictionRuns')),problems});
    continue;
   }
   if(item.id==='monitoring'){

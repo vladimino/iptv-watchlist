@@ -646,6 +646,17 @@ function computedQueueIssues(context, queue) {
   const held = Number(counts.staged) || 0;
   const evidence = filmEvidence(queue.raw, observed, 'predictionQueue');
   const last = clock.latest(queue.raw.lastCheckAt, queue.raw.lastBatch?.finishedAt, queue.raw.lastBatch?.startedAt);
+  if (!censusRead) {
+    issues.push(issue({
+      subsystem: 'prediction_queue', category: 'incomplete', severity: 'info', reason: 'progress_unknown',
+      subject: {kind: 'queue', id: 'prediction_census'},
+      evidence: evidenceOf('partial', 'predictionQueue', {missing: ['predictionQueue.census'], anomalies: evidence.anomalies}),
+      observedAt: iso(observed.ms), lastProgressAt: null,
+      provenance: {source: 'predictionQueue', programmeRunId: null, rule: 'queue.census_not_read'},
+      affected: {count: null, sample: []},
+      action: action('investigate', 'supply_evidence', null, 'evidence_incomplete'),
+    }));
+  }
   if (unclassified > 0) {
     issues.push(issue({
       subsystem: 'prediction_queue', category: 'incomplete', severity: 'info', reason: 'progress_unknown',

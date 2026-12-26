@@ -224,7 +224,7 @@ function world(routeMode='film_id',contextValue=CONTEXT){
  const health=evaluateDataHealth({
   now:iso(NOW),published:{programmeRunId:'run-1',phase:'published',publishedAt:iso(NOW),observedAt:iso(NOW)},coverage:{films:'complete'},films:[],predictionQueue:overlay,
  });
- assert.deepEqual(health.issues.map(item=>item.subject.id).filter(id=>id.startsWith('prediction')),['prediction_retry_exhausted'],'no claim about the queue as a whole without a census');
+ assert.deepEqual(health.issues.map(item=>item.subject.id).filter(id=>id.startsWith('prediction')),['prediction_census','prediction_retry_exhausted'],'the catalogue count is named unknown; no claim about the queue as a whole without a census');
  assert.equal(overlay.lastCheckAt,null);
  assert.equal(overlay.lastBatch,null);
  const recent=await reader.healthOverlay([{recordId:'rec-hot',storedId:'stored-hot'},{recordId:'rec-unknown',storedId:'stored-unknown'},{recordId:'rec-current',storedId:'film:current'}],{lastCheckAt:iso(NOW-3600000),lastBatch:{finishedAt:iso(NOW-3600000),stage:'complete',reason:'time_budget'}});
