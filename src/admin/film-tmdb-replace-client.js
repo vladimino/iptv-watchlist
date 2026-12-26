@@ -8,7 +8,7 @@ async function adminTmdbSend(filmId,body){
   return response.ok?answer:{result:'error'};
  }catch{return {result:'error'};}
 }
-const ADMIN_TMDB_WHY={claims_not_single:'у фильма записано несколько ID TMDB.',canonical_identity_differs:'фильм опирается на другую запись.',owner_retirement:'по этому фильму есть твоё решение о выводе записи из каталога.',rated_admission:'фильм принят по оценке из Letterboxd, и ID записан в этом приёме.'};
+const ADMIN_TMDB_WHY={claims_not_single:'у фильма записано несколько ID TMDB.',canonical_identity_differs:'фильм опирается на другую запись.',owner_retirement:'по этому фильму есть твоё решение о выводе записи из каталога.',rated_admission_differs:'в записи о приёме фильма из Letterboxd стоит другой ID.',import_in_progress:'есть незаконченный импорт архива Letterboxd с этим фильмом. Сначала заверши импорт.'};
 function adminTmdbRefusal(answer){
  const unchanged=' Ничего не изменили.';
  switch(answer.reason){

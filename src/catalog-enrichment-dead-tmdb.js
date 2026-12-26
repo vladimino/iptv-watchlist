@@ -60,7 +60,7 @@ async function successorMismatch(db,filmId,identity){
 
 // The one write of a replaced movie id, shared by this path and the owner's manual choice (ADR 0305): one fenced batch removes the old `tmdb` claim, adds the new one and keeps the old id as the untrusted `tmdb_dead` row.
 // `expectedRevision` (the manual choice) refuses a Film that changed since the owner looked; without it the revision is read here.
-export async function writeSuccessor(env,{filmId,from,to,contractVersion,now,source,proof,guards,expectedRevision=null}){
+export async function writeSuccessor(env,{filmId,from,to,contractVersion,now,source,proof,guards,evidence=[],expectedRevision=null}){
  const db=database(env);
  const stored=await one(db,'SELECT canonical_identity FROM film WHERE id=?',[filmId]);
  const revision=expectedRevision??Number((await one(db,"SELECT revision FROM canonical_revision WHERE kind='film' AND id=?",[filmId]))?.revision??0);
@@ -70,7 +70,7 @@ export async function writeSuccessor(env,{filmId,from,to,contractVersion,now,sou
    externalIds:[{scheme:'tmdb',value:to,trusted:true,conflicting:false,provenance:{source,verified:true,replaced:from,...proof}},
     {scheme:DEAD_SCHEME,value:from,trusted:false,conflicting:false,provenance:{source,reason:'movie_not_found',replacedBy:to,...proof}}]},
   guards,
-  evidence:[["UPDATE film_dimension SET provenance_json=json_set(provenance_json,'$.tmdbId',?) WHERE film_id=? AND dimension='identity' AND json_valid(provenance_json) AND json_extract(provenance_json,'$.tmdbId')=?",[to,filmId,from]]]});
+  evidence:[["UPDATE film_dimension SET provenance_json=json_set(provenance_json,'$.tmdbId',?) WHERE film_id=? AND dimension='identity' AND json_valid(provenance_json) AND json_extract(provenance_json,'$.tmdbId')=?",[to,filmId,from]],...evidence]});
 }
 
 // -> {moved, reason, successor?}. `record(state)` persists the pacing state BEFORE any identity write, so a failing write is not retried in a loop.
