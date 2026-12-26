@@ -106,9 +106,7 @@ const R = vm.runInContext('ReturnHome', helperContext);
     assert.equal((html.match(/data-return-home/g) || []).length, 1, name + ': only «Главная» of the navigation');
     assert.doesNotMatch(html, /class="return-home"|На главную|К программе|К списку|К фильмам|connection-badge/, name + ': no return button, no programme badge');
     const helper = html.indexOf('src="/return-home.js"'), script = html.search(/src="\/admin[^"]*\.js"/);
-    // «Настройки» has no script of its own since AIR-1186.
-    if (name === 'settings') assert.ok(helper > 0 && script < 0, name + ': the helper, no page script');
-    else assert.ok(helper > 0 && helper < script, name + ': the helper, then the page script');
+    assert.ok(helper > 0 && helper < script, name + ': the helper, then the page script');
     // The training page says it makes no request to the site, so it alone has no Notification Center (which reads the feed on load).
     if (name === 'actions') {
       assert.match(html, /страница не делает запросов к сайту/);
@@ -116,7 +114,7 @@ const R = vm.runInContext('ReturnHome', helperContext);
     } else {
       assert.ok(html.includes('href="/notifications.css"'), name + ': the notification styles');
       const center = html.indexOf('src="/notifications.js"');
-      assert.ok(center > helper && (name === 'settings' || center < script), name + ': the helper, the Notification Center, the page script');
+      assert.ok(center > helper && center < script, name + ': the helper, the Notification Center, the page script');
     }
   }
   for (const file of ['public/admin.html', 'public/admin-overview.html', 'public/admin-letterboxd.html', 'public/admin-limb.html', 'public/admin-limbo.html', 'public/admin-identity.html', 'public/admin-channels.html', 'public/admin-settings.html']) {
