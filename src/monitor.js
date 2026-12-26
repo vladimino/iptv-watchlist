@@ -272,8 +272,7 @@ const personEnrichmentFacts=(env,now,catalogEnrichment)=>guarded(async()=>{
  // ADR 0290: a selected Person executor has its own lane; the progress clocks still come from the catalog read
  const own=catalog?.configured&&typeof CatalogEnrichmentStore?.readPersonLane==='function'?await CatalogEnrichmentStore.readPersonLane(env,catalog.control?.state):null;
  const lane=own??catalog;
- // AIR-1193: `now` is the tick's nominal time; the drain may record progress after it. The future check uses the real clock read after the progress was read.
- return PersonEnrichmentStatus.readPersonEnrichmentStatus(env,{now,readAt:Date.now(),sharedLane:lane,tickProgressAt:typeof catalog?.personProgressAt==='string'?catalog.personProgressAt:null,tickClosedAt:catalog?.personClosedAt??null});
+ return PersonEnrichmentStatus.readPersonEnrichmentStatus(env,{now,sharedLane:lane,tickProgressAt:typeof catalog?.personProgressAt==='string'?catalog.personProgressAt:null,tickClosedAt:catalog?.personClosedAt??null});
 });
  async function collect(env,now,state){
   const epg=await epgFacts(env);

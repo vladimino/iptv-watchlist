@@ -63,11 +63,6 @@ assert.deepEqual([r.person.state,r.person.reasonCode,r.verdict.state,keys(r.verd
 // the newest of several ticks wins; a malformed value is skipped, never progress
 r=await run({persons:due(2),ticks:[tick(T(-3*H),T(-3*H)),tick(T(-20*MIN),T(-15*MIN)),{at:T(-10*MIN),counts:'{"personProgressAt":"yesterday"}'},{at:T(-5*MIN),counts:'{"personProgressAt":123}'}]});
 assert.equal(r.catalog.personProgressAt,T(-15*MIN));assert.equal(r.verdict.state,'healthy');
-// AIR-1193: the drain records progress after the Monitor captured its nominal `now`; with the read time it is progress, without it (or past it) still the future
-{const file=world({persons:due(2),ticks:[tick(T(40000),T(40000))]});const env={DB:d1Standin(file)};const catalog=await readMonitorFacts(env,{now:NOW_MS});
- const read=readAt=>Status.readPersonEnrichmentStatus(env,{now:NOW_MS,readAt,sharedLane:catalog,tickProgressAt:catalog.personProgressAt});
- assert.equal((await read(NOW_MS+MIN)).state,'active');assert.equal((await read(null)).reasonCode,'progress_future');assert.equal((await read(NOW_MS+1000)).reasonCode,'progress_future');
- assert.match(fs.readFileSync('src/monitor.js','utf8'),/readPersonEnrichmentStatus\(env,\{now,readAt:Date\.now\(\),/);}
 // an open bootstrap is `bootstrapping`, healthy
 r=await run({bootstrap:'running',persons:due(2),ticks:[tick(T(-10*MIN),T(-10*MIN))]});assert.deepEqual([r.person.state,r.verdict.state,keys(r.verdict)],['bootstrapping','healthy',[]]);
 // -- stale: a visible warning (delayed), not an alert
