@@ -40,7 +40,10 @@ assets['/admin/films']=assets['/admin'];
 assets['/admin/people']=assets['/admin'];
 assets['/admin']={body:fs.readFileSync('public/admin-overview.html','utf8'),type:'text/html'};
 assets['/admin-overview.js']={body:fs.readFileSync('public/admin-overview.js','utf8'),type:'text/javascript'};
-assets['/admin/limb']={body:fs.readFileSync('public/admin-limbo.html','utf8'),type:'text/html'};
+// ADR 0306: «Лимб» is the «Застряло» list; the earlier queues and per-record recovery stay at /admin/limb/all.
+assets['/admin/limb']={body:fs.readFileSync('public/admin-limb.html','utf8'),type:'text/html'};
+assets['/admin-limb.js']={body:bundleAdmin([fs.readFileSync('src/admin/client.js','utf8'),fs.readFileSync('src/admin/limbo-client.js','utf8'),fs.readFileSync('src/admin/identity-revoke-client.js','utf8'),fs.readFileSync('public/admin-limb.js','utf8')]),type:'text/javascript'};
+assets['/admin/limb/all']={body:fs.readFileSync('public/admin-limbo.html','utf8'),type:'text/html'};
 assets['/admin-limbo.js']={body:bundleAdmin([fs.readFileSync('src/admin/client.js','utf8'),fs.readFileSync('src/admin/limbo-client.js','utf8'),fs.readFileSync('src/admin/prediction-recovery-view.js','utf8'),fs.readFileSync('src/admin/discovery-recovery-view.js','utf8'),fs.readFileSync('public/admin-limbo.js','utf8')]),type:'text/javascript'};
 // The unified identity queue is its own page with its own script: the Limb page and this one never share a bundle, so each starts only its own read.
 assets['/admin/identity']={body:fs.readFileSync('public/admin-identity.html','utf8'),type:'text/html'};
@@ -812,6 +815,7 @@ scopedImports('src/domain/letterboxd-archive-import.js','LetterboxdArchiveImport
  fs.readFileSync('src/admin/channels.js','utf8'),
  scoped('src/domain/limbo-inventory.js','LimboInventory'),
  fs.readFileSync('src/admin/limbo.js','utf8'),
+ fs.readFileSync('src/admin/limb-stuck.js','utf8'),
  scoped('src/domain/identity-work-inventory.js','IdentityWorkInventory'),
  fs.readFileSync('src/admin/identity-work.js','utf8'),
  fs.readFileSync('src/admin/identity-owner-action.js','utf8'),

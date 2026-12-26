@@ -222,7 +222,7 @@ workerContext.AdminLiveReader = {
   async readAdminLiveFilms(_env, members) { return {items: members, unavailable: {}}; },
 };
 workerContext.ASSETS['/admin'] = {body: html, type: 'text/html'};
-workerContext.ASSETS['/admin/limb'] = {body: limboHtml, type: 'text/html'};
+workerContext.ASSETS['/admin/limb/all'] = {body: limboHtml, type: 'text/html'};
 const aliasBucket = {async get() {throw new Error('the page alias reads nothing');}, async put() {throw new Error('the page alias writes nothing');}, async list() {throw new Error('the page alias lists nothing');}};
 const aliasExecution = {waitUntil() {throw new Error('the page alias does no background work');}};
 const pageResponse = (path, method = 'GET') => workerContext.worker.fetch(new Request('https://iptv.example' + path, {method}), {BUCKET: aliasBucket}, aliasExecution);
@@ -234,13 +234,17 @@ for (const [from, to] of [['/admin?q=мост', '/admin/films?q=%D0%BC%D0%BE%D1%
 const home = await pageResponse('/admin');
 assert.equal(home.status, 200);
 assert.equal(await home.text(), html, 'the admin home is served as its own asset');
-const limbPage = await pageResponse('/admin/limb?cause=stalled');
+// ADR 0306: a filtered Limb link moves to the queues page with its filter.
+const filtered = await pageResponse('/admin/limb?cause=stalled');
+assert.equal(filtered.status, 302);
+assert.equal(filtered.headers.get('location'), '/admin/limb/all?cause=stalled');
+const limbPage = await pageResponse('/admin/limb/all?cause=stalled');
 assert.equal(limbPage.status, 200);
 assert.equal(limbPage.headers.get('location'), null);
 assert.equal(await limbPage.text(), limboHtml);
 const alias = await pageResponse('/admin/limbo?kind=observation&cause=stalled&age=14');
 assert.equal(alias.status, 302);
-assert.equal(alias.headers.get('location'), '/admin/limb?kind=observation&cause=stalled&age=14');
+assert.equal(alias.headers.get('location'), '/admin/limb/all?kind=observation&cause=stalled&age=14');
 assert.equal(alias.headers.get('cache-control'), 'no-store');
 const followed = await pageResponse(alias.headers.get('location'));
 assert.equal(followed.status, 200);
@@ -248,7 +252,7 @@ assert.equal(followed.headers.get('location'), null, 'the canonical path does no
 assert.equal(await followed.text(), limboHtml);
 const headAlias = await pageResponse('/admin/limbo?kind=film', 'HEAD');
 assert.equal(headAlias.status, 302);
-assert.equal(headAlias.headers.get('location'), '/admin/limb?kind=film');
+assert.equal(headAlias.headers.get('location'), '/admin/limb/all?kind=film');
 const headFollowed = await pageResponse(headAlias.headers.get('location'), 'HEAD');
 assert.equal(headFollowed.status, 200, 'HEAD of the canonical page is not a 404');
 assert.equal(headFollowed.headers.get('location'), null);
