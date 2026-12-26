@@ -67,6 +67,7 @@ async function cast(w){
  return {names:Object.fromEntries(read.people.map(person=>[person.personId,person.name.value])),unnamed:read.roles.actor.unnamed+read.roles.director.unnamed};
 }
 const tmdbMovie=(cast_,crew=[{id:12,name:'Лана Вачовски',original_name:'Lana Wachowski',job:'Director'}])=>movie({credits:{cast:cast_,crew}});
+const tmdbUnreadable=movie({credits:{cast:[{name:'no id'}],crew:[]}});
 const KEANU={id:11,name:'Киану Ривз',original_name:'Keanu Reeves',order:0};
 
 
@@ -245,11 +246,20 @@ const budgetOf=max=>{const gate={n:0,canStart:()=>++gate.n<=max};return gate;};
  assert.equal(holder(target.file,'person:tmdb_actor/100'),'person:actor/neo');
 }
 
+// ---- a TMDB list without a director links its cast and finishes the step (ADR 0219, amendment of 2026-12-26) ----
+{
+ const w=await prepared();
+ const bare=tmdbMovie([KEANU],[{id:12,name:'Лана',original_name:'Lana',job:'Writer'}]);
+ const [done]=await quiet(()=>step(w,upstream({lb:lbPage({actors:castOf(['Neo'])}),tm:bare}),at(11)));
+ assert.equal(done.report.nameLink.failed,0,JSON.stringify(done.report));
+ assert.deepEqual(liveRow(w.file).map(row=>[row.status,row.failures,row.retry_at]),[['complete',0,null]]);
+}
+
 // ---- a signal that reopens the Film's credits drops the link's counters ----
 {
  const w=await prepared();
- const lb=lbPage({actors:castOf(['Neo'])}),noDirector=tmdbMovie([KEANU],[{id:12,name:'Лана',original_name:'Lana',job:'Writer'}]);
- await quiet(()=>step(w,upstream({lb,tm:noDirector}),at(11)));
+ const lb=lbPage({actors:castOf(['Neo'])});
+ await quiet(()=>step(w,upstream({lb,tm:tmdbUnreadable}),at(11)));
  const link=()=>rows(w.file,"SELECT json_extract(film_json,'$.nameLink') AS link FROM catalog_enrichment_state WHERE part='film'")[0].link;
  assert.ok(link());
  await rearm(w,'letterboxd','b',at(20));
@@ -259,7 +269,7 @@ const budgetOf=max=>{const gate={n:0,canStart:()=>++gate.n<=max};return gate;};
 // ---- repeated failures back off and escalate (ADR 0219): the source's successful answers do not reset the link's counters ----
 const later=async(w,fetchImpl,seconds,over={})=>{const lease=await S.acquireLease(w.env,{leaseId:'lease-t'+seconds+'-aaaaaaaa',now:at(seconds-1)});if(lease.acquired)w.leaseId=lease.leaseId;return (await quiet(()=>step(w,fetchImpl,at(seconds),over)))[0];};
 const DAY=86400;
-for(const [label,tm,reason] of [['no recognized director',tmdbMovie([KEANU],[{id:12,name:'Лана',original_name:'Lana',job:'Writer'}]),'name_link_no_tmdb_credits'],['persistent transport','transport','name_link_pending']]){
+for(const [label,tm,reason] of [['unreadable credits',tmdbUnreadable,'name_link_no_tmdb_credits'],['persistent transport','transport','name_link_pending']]){
  const w=await prepared();
  const lb=lbPage({actors:castOf(['Neo'])});
  const seen=[];
@@ -278,13 +288,13 @@ for(const [label,tm,reason] of [['no recognized director',tmdbMovie([KEANU],[{id
 // ---- the class: every source outcome against every link state ends in a finished link or in a backoff that grows; no pass leaves the row immediately runnable twice ----
 {
  const names=Array.from({length:8},(_,i)=>'Actor Number '+i);
- const lb=lbPage({actors:castOf(names)}),tm=tmdbOf(names),noDirector=tmdbMovie([KEANU],[{id:12,name:'Лана',original_name:'Lana',job:'Writer'}]);
+ const lb=lbPage({actors:castOf(names)}),tm=tmdbOf(names);
  const unreadable={tools:{...tools,parseFilm:html=>({...tools.parseFilm(html),creditsComplete:false})}};
- const OUTCOMES={ok:[{lb,tm}],unreadable:[{lb,tm},unreadable],'404':[{lb:'404',tm}],transport:[{lb:'transport',tm}],'tmdb failure':[{lb,tm:noDirector}]};
+ const OUTCOMES={ok:[{lb,tm}],unreadable:[{lb,tm},unreadable],'404':[{lb:'404',tm}],transport:[{lb:'transport',tm}],'tmdb failure':[{lb,tm:tmdbUnreadable}]};
  // the state each Film starts from: the link done, waiting for its first attempt, or failed once
  const STATES={done:async w=>{let i=0,done;do{done=(await later(w,upstream({lb,tm}),11+i++*60)).report.nameLink;}while(done.deferred);},
   pending:async w=>{await quiet(()=>step(w,upstream({lb,tm}),at(11),{budget:budgetOf(pendingAt)}));},
-  failed:async w=>{await quiet(()=>step(w,upstream({lb,tm:noDirector}),at(11)));}};
+  failed:async w=>{await quiet(()=>step(w,upstream({lb,tm:tmdbUnreadable}),at(11)));}};
  const whole=budgetOf(Infinity);await quiet(async()=>step(await prepared(),upstream({lb,tm}),at(11),{budget:whole}));
  var pendingAt=whole.n-1-Math.min(PR.NAME_LINK_LIMIT,names.length+1);
  const read=w=>rows(w.file,"SELECT status,reason,failures,failure_class,transport_streak,retry_at FROM catalog_enrichment_state WHERE part='credits' AND source='letterboxd'")[0];

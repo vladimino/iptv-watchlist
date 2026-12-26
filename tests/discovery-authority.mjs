@@ -1230,6 +1230,8 @@ assert.equal(count(published.db,"SELECT COUNT(*) AS n FROM discovery_observation
  assert.deepEqual([found.body.programme.title,found.body.programme.description,found.body.programme.categories],['Дом (2013)','Описание из программы',['Ужасы']]);
  assert.deepEqual(found.body.candidates.map(row=>[row.tmdbId,row.refusal]),[['41',null],['55','film_absent']],'a film outside the catalogue is shown with no way to assign it');
  assert.equal(tmdb.length,3,'one search and one detail per candidate');
+ const linked=await api('/api/admin/limb/candidates?key='+encodeURIComponent(other.key)+'&q='+encodeURIComponent('https://www.themoviedb.org/movie/55-dom-2'));
+ assert.deepEqual([linked.body.candidates.map(row=>row.tmdbId),tmdb.length],[['55'],4],'a pasted TMDB link is one detail read by id, no text search');
  httpContext.fetch=saved;
  const post=(path,body)=>api('/api/admin/discovery-recovery/'+path,{method:'POST',headers:ownerHeaders('discovery_identity_correct'),body:JSON.stringify(body)});
  const pin=async()=>(await api('/api/admin/discovery-recovery?key='+encodeURIComponent(other.key))).body.pin;

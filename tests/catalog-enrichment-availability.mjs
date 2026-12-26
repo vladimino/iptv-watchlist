@@ -25,6 +25,8 @@ const rows=(file,text)=>{const out=run(file,text,true);return out?JSON.parse(out
 const envOf=(file,options={})=>({DB:d1Standin(file,{...LIMITS,...options})});
 const base=migratedCopy(path.join(root,'base.sqlite'));
 exec(base,"UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1","UPDATE film_person_baseline SET state='verified' WHERE id=1","UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1","UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1","UPDATE published_epg_authority SET mode='d1',cutover='open' WHERE id=1");
+// The two hooks below move the world on the columns probe of a later page, so their binding sends every probe (AIR-946: `false` opts a binding out of the shared schema facts).
+const everyProbe=env=>{env.DB[Symbol.for('iptv.d1.binding')]=false;return env;};
 let copies=0;
 const world=()=>{const file=path.join(root,'w'+(copies++)+'.sqlite');fs.copyFileSync(base,file);return file;};
 
@@ -193,7 +195,7 @@ function copyOf(file){const to=path.join(root,'c'+(copies++)+'.sqlite');fs.copyF
  // the pin moves BETWEEN two pages: each page is coherent in itself, the pick is not
  {
   const moving=copyOf(file);let snaps=0,done=false;
-  const got=await availabilityPriorityFacts(envOf(moving,{onQuery:text=>{if(text.includes('guardFailed'))snaps++;else if(snaps===1&&!done&&text===AVAILABILITY_COLUMNS_PROBE_SQL){done=true;exec(moving,next);}}}),ids);
+  const got=await availabilityPriorityFacts(everyProbe(envOf(moving,{onQuery:text=>{if(text.includes('guardFailed'))snaps++;else if(snaps===1&&!done&&text===AVAILABILITY_COLUMNS_PROBE_SQL){done=true;exec(moving,next);}}})),ids);
   assert.equal(done,true,'the move happened between the pages');
   assert.deepEqual([...new Set(got.values())],[null]);
  }
@@ -297,7 +299,7 @@ const total=due=>Object.values(lists(due)).reduce((sum,list)=>sum+list.length,0)
   if(label==='only the last due Film has no show'){
    // the pin moves between two slices: the whole pick is unknown, as one read of the whole pick would be
    const moving=copyOf(file);let snaps=0,done=false;
-   const got=await dueFilms(envOf(moving,{onQuery:text=>{if(text.includes('guardFailed'))snaps++;else if(snaps===1&&!done&&text===AVAILABILITY_COLUMNS_PROBE_SQL){done=true;exec(moving,`INSERT INTO published_epg_generation (programme_run_id,phase,published_at,payload_sha256,created_at,discovery_replayed_at) VALUES ('next','published',${q(AT)},'${'b'.repeat(64)}',${q(AT)},${q(AT)});UPDATE published_epg_authority SET programme_run_id='next',generation=generation+1 WHERE id=1`);}}}),{now:'2026-12-20T16:00:00.000Z',universal:true,occurrences:{state:'absent'},availability:'heads'});
+   const got=await dueFilms(everyProbe(envOf(moving,{onQuery:text=>{if(text.includes('guardFailed'))snaps++;else if(snaps===1&&!done&&text===AVAILABILITY_COLUMNS_PROBE_SQL){done=true;exec(moving,`INSERT INTO published_epg_generation (programme_run_id,phase,published_at,payload_sha256,created_at,discovery_replayed_at) VALUES ('next','published',${q(AT)},'${'b'.repeat(64)}',${q(AT)},${q(AT)});UPDATE published_epg_authority SET programme_run_id='next',generation=generation+1 WHERE id=1`);}}})),{now:'2026-12-20T16:00:00.000Z',universal:true,occurrences:{state:'absent'},availability:'heads'});
    const left=got.live.concat(got.core.live);
    assert.deepEqual([done,got.background,got.core.background,left.length>HEAD_FIRST_SLICE,left.every(item=>item.available===null)],[true,[],[],true,true]);
   }

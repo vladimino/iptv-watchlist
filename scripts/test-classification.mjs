@@ -10,6 +10,9 @@ import path from 'node:path';
 // A name containing budget, memory or mutation is not itself the classification.
 export const CORE_REASON='Result, contract, integrity, CAS/fence/replay, boundedness, call or SQL counts, timeout semantics, or a resource hard cap a safe deploy needs. No runner wall-clock, percentile latency, throughput, heap profile, or mutant-kill check.';
 export const FILES={
+ "air-946-schema-facts.mjs": {
+  "suite": "core"
+ },
  "person-footer-counts.mjs": {
   "suite": "core"
  },
@@ -78,6 +81,9 @@ export const FILES={
   "suite": "core"
  },
  "letterboxd-archive-old-flow-gone.mjs": {
+  "suite": "core"
+ },
+ "admin-limb-garden.mjs": {
   "suite": "core"
  },
  "admin-limb-startup.mjs": {
@@ -980,6 +986,10 @@ export const FILES={
  "migration-0108-person-name-check.mjs": {
    "suite": "core",
    "note": "AIR-1115. Numbered 0108 Person name check storage (ADR 0296): refusals (version 106, missing contract, trigger or predecessor, taken names, repeat), two empty STRICT tables and their constraints, no downgrade. Assignment is not an apply GO."
+  },
+  "migration-0113-film-catalog-removal.mjs": {
+   "suite": "core",
+   "note": "AIR-1195. Numbered 0113 catalogue removal decisions (ADR 0311): refusals, the objects, append only, one open remove per Film, no downgrade."
   },
   "migration-0112-person-footer-counts.mjs": {
    "suite": "core",

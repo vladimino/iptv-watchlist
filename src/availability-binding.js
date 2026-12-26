@@ -11,6 +11,7 @@
 //
 // Identity movement is not an error. The write carries the guard; when identity moved between the read and the write the guard is false, the row is written (or left) with NULL, nothing aborts, and the binder
 // attaches it later from a fresh read. A claim that moves A to B between the resolve and the write therefore never records a stale A.
+import {readSchemaFact} from './schema-fact.js';
 import {resolveFilmIdentityBatch,createStatementBudget,captureGuardPayload,captureGuardSql} from './film-aggregate-resolver.js';
 import {database,many,one} from './film-person-authority.js';
 
@@ -205,9 +206,9 @@ export async function correctAvailabilityBinding(env,{oldFilmId,tuples,pin,lease
  const db=database(env);
  if(!db)return {moved:0,survivor:null,reason:'canonical_read_unavailable'};
  let probe;
- try{probe=await one(db,AVAILABILITY_COLUMNS_PROBE_SQL);}
+ try{probe=await readSchemaFact(db,'published_epg.source_refs',async()=>Number((await one(db,AVAILABILITY_COLUMNS_PROBE_SQL))?.n),n=>n===2);}
  catch{return {moved:0,survivor:null,reason:'canonical_read_unavailable'};}
- if(Number(probe?.n)!==2)return {moved:0,survivor:null,reason:'inert_schema_absent'};
+ if(probe!==2)return {moved:0,survivor:null,reason:'inert_schema_absent'};
  const {attached,unattached}=await resolveAttachments(env,tuples,budget?{budget}: {});
  if(!attached.length)return {moved:0,survivor:null,reason:unattached[0]?.reason||'unattached'};
  const survivors=new Set(attached.map(item=>item.survivor));

@@ -2,6 +2,7 @@
 // (`mutateFilm`) on the real migrated schema (sqlite3 CLI D1 stand-in). Offline: no Worker, R2, TMDB or production access. What must hold: (1) without a scope nothing changes; (2) with a scope the four gate reads are
 // skipped inside the TTL and read again after it; (3) every batch still asserts the marker in its own transaction, so a generation or cutover move AFTER the snapshot fails the batch whole (`film_person_fence`), writes
 // nothing, drops the snapshot and the next call reads fresh; (4) only `open` is kept; (5) a snapshot is a copy; (6) a schema fact is kept only when positive; (7) the documented schema limit of the window.
+import {SCHEMA_FACT_TTL_MS} from '../src/schema-fact.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -235,6 +236,8 @@ const gateReads=sql=>/film_person_authority|schema_contract|sqlite_master/.test(
 
 // 13. AIR-916: the Person probe. Only the COMPLETE object inventory (10 tables, 9 indexes and 45 triggers: 64 objects, exact (type, name) pairs) is an independently proven monotonic fact and may be kept; the ready/invalid/absent/unreadable VERDICT, the
 // authority mode and generation, the schema version and the fence are read fresh on every call, and a failed or negative answer keeps nothing.
+// Since AIR-946 the inventory is a shared schema fact of the D1 binding (src/schema-fact.js): the operation scope and its drop play no part.
+// The number of statements of one `readPersonSchema`: 1 with the inventory kept, 2 when it is read.
 {
  const mk=(hooks,ttlMs=60000)=>{
   let clock=1000;
@@ -250,7 +253,7 @@ const gateReads=sql=>/film_person_authority|schema_contract|sqlite_master/.test(
   const {w,scope}=mk({});
   const first=await readPersonSchema(w.env);
   assert.equal(first.verdict,'ready','the fully migrated fixture must be ready (the optimisation is exercised)');
-  assert.equal(scope.facts.get('person_objects').value,true);
+  assert.equal(scope.facts.size,0,'the inventory is not an operation-scope fact');
   const before=w.counter.statements;
   const again=await readPersonSchema(w.env);
   assert.equal(again.verdict,'ready');
@@ -260,17 +263,22 @@ const gateReads=sql=>/film_person_authority|schema_contract|sqlite_master/.test(
  for(const [name,rowsOf,expected] of [['absent',()=>[],'absent'],['partial',found=>found.filter(row=>row.name!==found.find(item=>item.type==='trigger').name),'invalid']]){
   const {w,scope,wrapped}=mk({all:async(sql,params,real)=>{if(!inventory(sql))return undefined;const found=(await real.all()).results;return {results:rowsOf(found)};}});
   assert.equal((await readPersonSchema(wrapped)).verdict,expected,name);
-  assert.equal(scope.facts.has('person_objects'),false,name+': nothing is kept');
+  const mark=w.counter.statements;
+  assert.equal((await readPersonSchema(wrapped)).verdict,expected,name);
+  assert.equal(w.counter.statements-mark,1,name+': the inventory is read again, nothing was kept');
  }
  {
-  const {w,scope,wrapped}=mk({all:async sql=>{if(inventory(sql))throw new Error('network connection lost');return undefined;}});
+  let fail=true,asked=0;
+  const {wrapped}=mk({all:async sql=>{if(!inventory(sql))return undefined;asked++;if(fail)throw new Error('network connection lost');return undefined;}});
   assert.equal((await readPersonSchema(wrapped)).verdict,'unreadable');
-  assert.equal(scope.facts.has('person_objects'),false,'a failed read keeps nothing');
+  fail=false;
+  assert.equal((await readPersonSchema(wrapped)).verdict,'ready');
+  assert.equal(asked,2,'a failed read keeps nothing');
  }
  // 13c. warmed: a moved authority mode/generation, a low version and a missing fence are seen at once; the verdict itself is never kept
  {
   let row=null;
-  const {w,scope,wrapped}=mk({first:async sql=>authorityRow(sql)&&row?row:undefined});
+  const {w,wrapped}=mk({first:async sql=>authorityRow(sql)&&row?row:undefined});
   const warm=await readPersonSchema(wrapped);
   assert.equal(warm.verdict,'ready');
   const live=await inner0(w);
@@ -283,22 +291,19 @@ const gateReads=sql=>/film_person_authority|schema_contract|sqlite_master/.test(
   assert.equal((await readPersonSchema(wrapped)).verdict,'invalid','a missing fence is invalid even when the inventory is warm');
   row=null;
   assert.equal((await readPersonSchema(wrapped)).verdict,'ready','the invalid verdicts were not kept');
-  assert.equal(scope.facts.size,1,'only the inventory fact exists');
  }
- // 13d. the inventory is bounded by the TTL and forgotten by a drop
+ // 13d. the inventory is bounded by the shared TTL; an operation-scope drop does not forget it
  {
-  const {w,scope,tick}=mk({},50);
+  const {w}=mk({});
   await readPersonSchema(w.env);
   let mark=w.counter.statements;
+  dropGateReuse(w.env);
   await readPersonSchema(w.env);
   assert.equal(w.counter.statements-mark,1);
-  tick(50);mark=w.counter.statements;
-  await readPersonSchema(w.env);
+  const clock=Date.now;
+  mark=w.counter.statements;
+  try{Date.now=()=>clock()+SCHEMA_FACT_TTL_MS+1;await readPersonSchema(w.env);}finally{Date.now=clock;}
   assert.equal(w.counter.statements-mark,2,'after the TTL the inventory is read again');
-  dropGateReuse(w.env);mark=w.counter.statements;
-  await readPersonSchema(w.env);
-  assert.equal(w.counter.statements-mark,2,'after a drop the inventory is read again');
-  assert.equal(scope.stats.drops>=1,true);
  }
 }
 async function inner0(w){return w.env.DB.prepare('SELECT (SELECT mode FROM canonical_person_authority WHERE id=1) AS mode,(SELECT generation FROM canonical_person_authority WHERE id=1) AS generation,(SELECT version FROM schema_contract WHERE id=1) AS version,(SELECT ok FROM canonical_person_cas WHERE id=1) AS fence').first();}

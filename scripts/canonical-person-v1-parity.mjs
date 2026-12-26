@@ -90,7 +90,8 @@ export function counted(binding){
    async first(){admit();counts.statements++;tick();const row=await inner.first();counts.rows+=row?1:0;return row;},
   };
  }});
- return {binding:{...binding,prepare:wrap},counts};
+ // AIR-946: the accounting here is compared statement by statement with an envelope, so every schema probe is sent: `false` opts this binding, and every spread of it, out of src/schema-fact.js.
+ return {binding:{...binding,prepare:wrap,[Symbol.for('iptv.d1.binding')]:false},counts};
 }
 const rowsOf=async(binding,sql,params=[])=>{
  const out=await binding.prepare(sql).bind(...params).all();

@@ -1,0 +1,174 @@
+// The Limb page as weeding (ADR 0306), on the script the Worker actually serves: one card, one read per card, the existing confirm, execute
+// and revoke for «Это он» and «Отменить», «Позже» in the browser only, the bed of ten, and no button that cannot work. Offline.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
+import {workerBundle} from './worker-bundle.mjs';
+
+const built = fs.readFileSync(workerBundle().index, 'utf8');
+const ASSETS = JSON.parse(built.slice('const ASSETS='.length, built.indexOf(';\nconst FILM_TITLE_DICTIONARY')));
+const script = ASSETS['/admin-limb.js'].body;
+assert.match(ASSETS['/admin/limb'].body, /id="garden"/);
+
+const film = (tmdbId, title, year, runtime, refusal = null) => ({tmdbId, title, original: title, year, runtime, countries: [], directors: [], cast: [], overview: null, poster: null, refusal});
+const row = (key, title, year, group = 'year') => ({key, title, year, minutes: [89], group});
+const answer = (title, year, candidates, extra = {}) => ({programme: {title, year, minutes: [89], description: '<b>x</b>', categories: []}, query: title, candidates, decisionHash: 'hash-1', searchFailed: false, ...extra});
+
+async function boot({rows, cards, next = null, later, execute = {state: 'applied'}, stuck, hash = 'hash-1'} = {}) {
+  const sent = [], listeners = {};
+  const garden = {innerHTML: '', addEventListener: (type, fn) => { listeners[type] = fn; }};
+  const store = new Map(later ? [['limb-later', JSON.stringify(later)]] : []);
+  const reply = (body, status = 200) => ({ok: status < 400, status, json: async () => body});
+  const fetch = async (input, init = {}) => {
+    const url = new URL(input, 'https://admin.test');
+    const call = {path: url.pathname.replace('/api/admin', ''), method: init.method || 'GET', params: url.searchParams, body: init.body && JSON.parse(init.body)};
+    sent.push(call);
+    if (call.path === '/limb/stuck') return stuck ? stuck(call) : reply({rows, next});
+    if (call.path === '/limb/candidates') return cards[call.params.get('key')] ? reply(cards[call.params.get('key')]) : reply({error: 'storage_unavailable'}, 503);
+    if (call.path === '/discovery-recovery') return reply({pin: 'pin-1'});
+    if (call.path === '/discovery-recovery/identity-confirm') return reply({confirmation: {idempotencyKey: call.body.idempotencyKey}, scope: {decisionHash: hash}});
+    if (call.path === '/discovery-recovery/identity-correct') { if (execute === 'lost') throw new Error('lost'); return reply(execute, execute.status || (execute.state === 'applied' ? 200 : 409)); }
+    if (call.path === '/discovery-recovery/revoke-preview') return reply({pin: 'pin-2'});
+    if (call.path === '/discovery-recovery/revoke-confirm') return reply({confirmation: {}});
+    if (call.path === '/discovery-recovery/revoke-execute') return reply({state: 'applied'});
+    throw new Error('unexpected ' + call.path);
+  };
+  const context = vm.createContext({URL, URLSearchParams, fetch, Intl, console, crypto: globalThis.crypto, document: {querySelector: () => garden}, FormData: class { constructor(target) { this.target = target; } get() { return this.target.q; } },
+    localStorage: {getItem: key => store.get(key) ?? null, setItem: (key, value) => store.set(key, value)}});
+  vm.runInContext(script, context);
+  const settle = async () => { for (let i = 0; i < 20; i++) await new Promise(resolve => setImmediate(resolve)); };
+  const click = async (name, value) => {
+    assert.ok(garden.innerHTML.includes(value === undefined ? name : `${name}="${value}"`), `no ${name}=${value} on screen`);
+    listeners.click({target: {closest: selector => selector === `[${name}]` ? {getAttribute: () => value} : null}});
+    await settle();
+  };
+  const type = async q => { listeners.submit({preventDefault() {}, target: {q}}); await settle(); };
+  await settle();
+  const count = path => sent.filter(call => call.path === path).length;
+  const writes = () => sent.filter(call => call.method === 'POST');
+  return {sent, store, click, type, count, writes, html: () => garden.innerHTML};
+}
+
+const rows = [row('a|2013', 'Дом', 2013), row('b|', 'Война', null, 'same'), row('c|2020', 'Шоу', 2020, 'title')];
+const cards = {
+  'a|2013': answer('Дом', 2013, [film('1', 'Дом 2', 2013, 89), film('2', 'Дом', 2003, 89)]),
+  'b|': answer('Война', null, [film('3', 'Война', 2002, 89), film('4', 'Война', 2015, 89, 'film_absent')]),
+  'c|2020': answer('Шоу', 2020, []),
+};
+
+// One window, one candidates read, a plain question, the reason, the links; nothing is written by looking.
+{
+  const page = await boot({rows, cards});
+  assert.deepEqual([page.count('/limb/stuck'), page.count('/limb/candidates'), page.sent.length], [1, 1, 2]);
+  const html = page.html();
+  assert.match(html, /Это тот же фильм\?/);
+  assert.match(html, /Не сходится год: в программе 2013, у фильма 2003/);
+  assert.ok(html.includes('https://www.google.com/search?q=' + encodeURIComponent('Дом 2013 фильм')));
+  assert.ok(html.includes('themoviedb.org/search/movie?query=') && html.includes('letterboxd.com/search/films/'));
+  assert.match(html, /data-pick="2"/, 'the exact title is offered before the other one');
+  assert.doesNotMatch(html, /data-pick="1"|Не фильм<|<b>x<\/b>|no_confident_match|contradicted|film_absent|a\|2013/, 'one guess, no dead button, escaped text, no codes');
+
+  // «Это он»: the existing pair, once; then the next card with one more read.
+  await page.click('data-pick', '2');
+  assert.deepEqual(page.writes().map(call => call.path), ['/discovery-recovery/identity-confirm', '/discovery-recovery/identity-correct']);
+  assert.deepEqual([page.writes()[0].body.tmdbId, page.writes()[0].body.manualChoice, page.writes()[0].body.pin], ['2', true, 'pin-1']);
+  assert.equal(page.count('/limb/candidates'), 2);
+  assert.match(page.html(), /<b>1<\/b> из 10/);
+  // Several of one title and no year: side by side, the absent one has no button, the shared title is warned about.
+  assert.match(page.html(), /Какой из них показывают\?/);
+  assert.match(page.html(), /data-pick="3"[\s\S]*Нет в каталоге/);
+  assert.doesNotMatch(page.html(), /data-pick="4"/);
+  assert.match(page.html(), /Года в программе нет/);
+
+  // Undo revokes the saved assignment and brings the card back.
+  await page.click('data-undo', 'a|2013');
+  assert.deepEqual(page.writes().slice(2).map(call => call.path), ['/discovery-recovery/revoke-confirm', '/discovery-recovery/revoke-execute']);
+  assert.match(page.html(), /Это тот же фильм\?/);
+  assert.match(page.html(), /<b>0<\/b> из 10/);
+
+  // «Позже» stays in the browser; an empty search offers only what works; the clean screen ends the bed.
+  const before = page.writes().length;
+  await page.click('data-act', 'later');
+  await page.click('data-act', 'later');
+  assert.match(page.html(), /Какой это фильм\?/);
+  assert.match(page.html(), /жми «Позже»/);
+  assert.doesNotMatch(page.html(), /data-pick|Не фильм</);
+  await page.click('data-act', 'later');
+  assert.match(page.html(), /Клумба чистая/);
+  assert.match(page.html(), /0 с фильмом · 3 отложено/);
+  assert.equal(page.writes().length, before);
+  assert.deepEqual(JSON.parse(page.store.get('limb-later')), ['a|2013', 'b|', 'c|2020']);
+  assert.equal(page.count('/limb/stuck'), 1, 'the window is read once for the whole bed');
+}
+
+// Postponed rows of an earlier visit are skipped; «Другой» and a pasted link stay reads; a series link sends nothing.
+{
+  const page = await boot({rows, cards, later: ['b|']});
+  await page.click('data-act', 'other');
+  assert.match(page.html(), /Тогда какой\?/);
+  assert.match(page.html(), /data-pick="1"/);
+  const reads = page.count('/limb/candidates');
+  await page.type('https://www.themoviedb.org/tv/1399');
+  assert.match(page.html(), /Это ссылка на сериал/);
+  assert.equal(page.count('/limb/candidates'), reads);
+  await page.type('https://www.themoviedb.org/movie/2-dom?language=ru');
+  assert.equal(page.sent.at(-1).params.get('q'), 'https://www.themoviedb.org/movie/2');
+  await page.click('data-act', 'back');
+  await page.click('data-act', 'later');
+  assert.match(page.html(), /Какой это фильм\?/, 'the postponed row is not shown again');
+}
+
+// A film that is not in the catalogue: no «Это он».
+{
+  const page = await boot({rows: [rows[0]], cards: {'a|2013': answer('Дом', 2013, [film('9', 'Дом', 2013, 89, 'film_absent')])}});
+  assert.match(page.html(), /ещё нет в каталоге/);
+  assert.doesNotMatch(page.html(), /data-pick/);
+}
+
+// A busy programme check keeps the card; a lost answer is not repeated and not counted.
+for (const [execute, message] of [[{refusal: 'lease_held'}, /Занято/], ['lost', /Неизвестно, сохранилось ли/], [{refusal: 'storage_unavailable', status: 503}, /Неизвестно, сохранилось ли/]]) {
+  const page = await boot({rows: [rows[0]], cards, execute});
+  await page.click('data-pick', '2');
+  assert.match(page.html(), message);
+  assert.doesNotMatch(page.html(), /class="is-done"|data-undo/);
+  if (execute === 'lost' || execute.status === 503) {
+    assert.doesNotMatch(page.html(), /data-pick/);
+    await page.click('data-act', 'drop');
+    assert.match(page.html(), /Ничего не застряло/);
+  } else assert.match(page.html(), /data-pick="2"/);
+}
+
+// A candidates read that fails keeps the card: try again or postpone, nothing is written.
+{
+  const page = await boot({rows: [rows[0]], cards: {}});
+  assert.match(page.html(), /Не получилось прочитать запись/);
+  assert.match(page.html(), /data-act="retry"[\s\S]*data-act="later"/);
+  await page.click('data-act', 'retry');
+  assert.deepEqual([page.count('/limb/candidates'), page.writes().length], [2, 0]);
+}
+
+// A record that changed since the card was read is not assigned: the card is read again.
+{
+  const page = await boot({rows: [rows[0]], cards, hash: 'hash-2'});
+  await page.click('data-pick', '2');
+  assert.equal(page.count('/discovery-recovery/identity-correct'), 0);
+  assert.equal(page.count('/limb/candidates'), 2);
+  assert.match(page.html(), /успела измениться/);
+}
+
+// Ready rows come first, whatever their group.
+{
+  const page = await boot({rows: [rows[0], {...rows[2], ready: true}], cards});
+  assert.equal(page.sent[1].params.get('key'), 'c|2020');
+}
+
+// Empty windows are walked at most two at a time, then only on request.
+{
+  let n = 0;
+  const page = await boot({cards, stuck: () => ({ok: true, status: 200, json: async () => ({rows: [], next: 'k' + ++n})})});
+  assert.equal(page.count('/limb/stuck'), 2);
+  await page.click('data-act', 'more');
+  assert.equal(page.count('/limb/stuck'), 4);
+}
+
+console.log('admin-limb-garden: ok');

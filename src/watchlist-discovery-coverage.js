@@ -10,6 +10,7 @@
 // Every title the Film has (original title, aliases, stored localizations) is looked up. Nothing is dropped silently: more titles than TITLES_MAX is `complete:false` (typed), never a shortened list.
 // The lookup SELECTS candidates; for a released Film it proves absence only once its titles are fetched (ADR 0279) and no candidate stays open. ADR 0278: a Film whose stored year is later than the current Europe/Madrid year, or whose metadata row has no year, is `unreleased`;
 // a complete lookup of an unreleased Film reports `absentProven`. `heldUnverified` is a canonical row of this Film that the binder does not prove: it is unknown, never absence.
+import {readSchemaFact} from './schema-fact.js';
 
 export const TITLES_MAX=400;
 // D1 allows at most 5 SELECT terms in one compound statement. A larger UNION ALL is refused (HTTP 400 / 7500) and the lookup would report unavailable, so each batch stays at that limit and the next batch continues the same title list.
@@ -77,7 +78,7 @@ export async function currentShowingProof(source,{filmId,programmeGeneration,sho
  try{
   const stop=typeof shouldStop==='function'?shouldStop:()=>false;
   if(stop())return {complete:false,reason:'stopped'};
-  if(Number((await one(db,SOURCE_REFS_PROBE_SQL))?.n)!==2)return {complete:false,reason:'source_refs_absent'};
+  if((await readSchemaFact(db,'published_epg.source_refs',async()=>Number((await one(db,SOURCE_REFS_PROBE_SQL))?.n),n=>n===2))!==2)return {complete:false,reason:'source_refs_absent'};
   return await typedShowingProof(db,source,{filmId,programmeGeneration,stop,binding});
  }catch{return {complete:false,reason:'unavailable'};}
 }
@@ -109,7 +110,7 @@ export async function lookupCoverage(source,{filmId,programmeGeneration,normaliz
   const titles=[...new Set((await filmTitles(db,filmId)).map(value=>normalize(value)).filter(nonBlank))];
   if(titles.length>TITLES_MAX)return {complete:false,reason:'titles_cap',titles:titles.length};
   // Fail closed: without the typed columns a held showing cannot be proven, so the lookup is incomplete.
-  if(Number((await one(db,SOURCE_REFS_PROBE_SQL))?.n)!==2)return {complete:false,reason:'source_refs_absent'};
+  if((await readSchemaFact(db,'published_epg.source_refs',async()=>Number((await one(db,SOURCE_REFS_PROBE_SQL))?.n),n=>n===2))!==2)return {complete:false,reason:'source_refs_absent'};
   const proof=await typedShowingProof(db,source,{filmId,programmeGeneration,stop,binding});
   if(!proof||proof.complete!==true)return {complete:false,reason:proof?.reason||'unavailable'};
   const held=proof.held===true,heldUnverified=proof.heldUnverified===true,plan=proof.plan??null,validitySql=proof.validitySql??null;

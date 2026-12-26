@@ -22,12 +22,24 @@ async function adminLimbStuck(env,url){
  if(after.length>600)return adminError('invalid_cursor',400);
  const window=await DiscoveryAuthority.readStuckWindow(env,{after,limit:LIMB_STUCK_WINDOW});
  if(!window.handled)return adminError('not_authoritative',409);
- const rows=[];
+ const rows=[],known=new Map();
  for(const {key,observation,decision} of window.items){
   if(decision.status==='verified'||decision.status==='excluded_nonfilm'||screenedNonfilmReason(observation,decision))continue;
-  rows.push({key,title:observation.title??key,year:observation.year??null,minutes:limbMinutes(observation),group:limbReasonGroup(decision)});
+  const row={key,title:observation.title??key,year:observation.year??null,minutes:limbMinutes(observation),group:limbReasonGroup(decision)};
+  const ids=[observation.confirmedTmdbId,decision.scoring?.acceptedTmdbId].map(DiscoveryIdentity.identityMovieId).filter(Boolean);
+  if(ids.length)known.set(row,ids);
+  rows.push(row);
  }
+ await limbMarkReady(env,known);
  return json({rows,next:window.next});
+}
+// An order hint only: a row whose confirmed or held id is a catalogue film can be answered at once. A failed read marks nothing.
+async function limbMarkReady(env,known){
+ if(!known.size)return;
+ try{
+  const {films}=await DiscoveryAuthority.readAdmissionsById(env,[...known.values()].flat().flatMap(id=>['tmdb_'+id]));
+  for(const [row,ids] of known)if(ids.some(id=>films?.has('tmdb_'+id)))row.ready=true;
+ }catch{}
 }
 // A year typed after the title narrows the search; a title that only looks like it ends in a year is searched whole when that finds nothing.
 async function limbSearch(env,query){
@@ -46,21 +58,24 @@ function limbCandidate(id,movie,hit){
   directors:names((movie?.credits?.crew||[]).filter(person=>person.job==='Director')).slice(0,3),cast:names(movie?.credits?.cast).slice(0,4),
   overview:String(source.overview||'').slice(0,400)||null,poster:source.poster_path?'https://image.tmdb.org/t/p/w185'+source.poster_path:null};
 }
+// A pasted TMDB movie link names one film: it is read by id, not searched as text (a bare number stays a title, «1917»).
+const LIMB_TMDB_LINK=/themoviedb\.org\/movie\/([1-9]\d*)/;
 async function adminLimbCandidates(env,url){
  const key=drKey(url.searchParams.get('key'));
  const q=(url.searchParams.get('q')||'').trim();
  if(!key||q.length>200)return adminError('invalid_request',400);
  const stored=await DiscoveryAuthority.readActiveDecision(env,key);
  if(!stored||!stored.decision)return adminError('not_found',404);
- const {observation,decision}=stored;
+ const {observation,decision,decisionHash}=stored;
  const programme={title:observation.rawTitles?.[0]||observation.title||'',year:observation.year??null,minutes:limbMinutes(observation),
   description:observation.description||null,categories:Array.isArray(observation.categories)?observation.categories:[]};
+ const linked=DiscoveryIdentity.identityMovieId(LIMB_TMDB_LINK.exec(q)?.[1]);
  let results;
- try{results=await limbSearch(env,q||observation.title||'');}
- catch{return json({programme,query:q||observation.title||'',candidates:[],searchFailed:true});}
+ try{results=linked?[]:await limbSearch(env,q||observation.title||'');}
+ catch{return json({programme,decisionHash,query:q||observation.title||'',candidates:[],searchFailed:true});}
  const hits=new Map(results.filter(hit=>hit&&DiscoveryIdentity.identityMovieId(hit.id)).map(hit=>[String(hit.id),hit]));
  // With no typed query, the observation's own confirmed id and the scorer's held id come first.
- const own=q?[]:[observation.confirmedTmdbId,decision.scoring?.acceptedTmdbId].map(DiscoveryIdentity.identityMovieId).filter(Boolean);
+ const own=linked?[linked]:q?[]:[observation.confirmedTmdbId,decision.scoring?.acceptedTmdbId].map(DiscoveryIdentity.identityMovieId).filter(Boolean);
  const ids=[...new Set([...own,...hits.keys()])].slice(0,LIMB_CANDIDATES_MAX);
  const details=await Promise.all(ids.map(async id=>{try{return await tmdbRequest(env,'movie/'+id+'?language=ru-RU&append_to_response=credits');}catch{return null;}}));
  const admitted=ids.length?await DiscoveryAuthority.readAdmissionsById(env,ids.flatMap(id=>['tmdb_'+id,'tmdb_tv_'+id])):{films:new Map()};
@@ -71,7 +86,7 @@ async function adminLimbCandidates(env,url){
   const gate=DiscoveryIdentity.identityCommand(record,{effect:'assign',tmdbId:id,basis:'preview',manualChoice:true},film);
   return {...limbCandidate(id,details[index],hits.get(id)),refusal:gate.ok?null:gate.reason};
  }).filter(Boolean);
- return json({programme,query:q||observation.title||'',candidates,searchFailed:false});
+ return json({programme,decisionHash,query:q||observation.title||'',candidates,searchFailed:false});
 }
 async function adminLimbRoute(request,env,url){
  if(request.method!=='GET')return adminError('method_not_allowed',405);
