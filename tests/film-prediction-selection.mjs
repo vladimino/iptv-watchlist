@@ -93,6 +93,15 @@ const HOUR=P0.HOUR,DAY=P0.DAY;
 {
  const rows=[R('h',{cat:'hot'}),R('w',{cat:'watchlist',need:'refresh'}),R('n',{cat:'not_watched',discoveredAt:T-5*DAY,needAroseAt:T-5*DAY}),R('z',{cat:'watched',discoveredAt:T-9*DAY,needAroseAt:T-9*DAY}),R('fresh',{cat:'watchlist',need:null})];
  const w=world(rows);
+ // AIR-946: one log line per census, summing the rows of every planner statement; a statement without the figure makes the total unknown.
+ {const lines=[],log=console.log;console.log=line=>lines.push(String(line));
+  try{
+   let calls=0;const db={prepare:text=>({bind:(...binds)=>({all:async()=>{calls++;const out=await w.db.prepare(text).bind(...binds).all();return {...out,meta:{rows_read:7,duration:1}};}})})};
+   await S.createSelectionPlanner(db,{providers:PROVIDERS,verdictOf:async()=>new Map()}).diagnostics(w.context,{caller:'test'});
+   const line=JSON.parse(lines.find(text=>text.includes('prediction_census')));
+   assert.deepEqual([line.caller,line.statements,line.rowsRead],['test',calls,7*calls]);assert.ok(calls>1);
+  }finally{console.log=log;}
+ }
  const d=await w.planner.diagnostics(w.context);
  assert.equal(d.categories.hot.possibly,1);assert.equal(d.categories.watchlist.possibly,1,'only the stale watchlist Film is waiting');assert.equal(d.categories.watchlist.provenRefresh,1);
  assert.equal(d.categories.not_watched.missing,1);assert.equal(d.categories.watched.oldestAgeMs,2*DAY,'age = now - ready_since, the latest of admission (9 days) and model input availability (2 days): derived, nothing stored');
