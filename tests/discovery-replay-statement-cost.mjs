@@ -1,6 +1,7 @@
 // AIR-881 diagnostic (b), LEGACY BASELINE: prepared statements (executed reads + statements inside batches, the quantity the Workflow `meterD1` calls `statements`) of ONE replay page on a new generation, offline.
 // Migrations 0001-0011 only, no source-ref setting or binding, replay alone: this is NOT the deployed AIR-848 active replay+binder and is not a production cost attribution (see tests/discovery-active-replay-cost.mjs).
 // A prepare count is not a D1 request count: Cloudflare counts a `batch()` as one query. Counts only, never milliseconds. Nothing here calls Cloudflare, TMDB or production D1.
+import {addRefColumns,useStandInBinding} from './typed-refs-fixture.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -9,6 +10,7 @@ import * as Authority from '../src/discovery-authority.js';
 import {MemoryBucket} from './memory-bucket.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
+useStandInBinding();
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-replay-timeline-'));
 const chain=fs.readdirSync('migrations').filter(name=>/^00(0[1-9]|1[01])_.*\.sql$/.test(name)).sort();
@@ -30,6 +32,7 @@ async function fixture(){
  const made=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+chain.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'),encoding:'utf8'});
  if(made.status!==0)throw new Error(made.stderr);
  sql(file,"UPDATE discovery_authority SET mode='d1', cutover='open' WHERE id=1");
+ addRefColumns(file);
  const standin=d1Standin(file,{});
  const env={DB:standin,BUCKET:new MemoryBucket(),discoveryLease:null};
  const taken=await Authority.acquireLease(env,{programmeRunId:null});env.discoveryLease=taken.lease;

@@ -648,10 +648,9 @@ async function validate(db,stage,claim,now,ttl){
   [FENCE_SQL,[]],
  ]);
 }
-// AIR-846: the one rollout predicate of the typed source references. The Worker setting `AVAILABILITY_SOURCE_REFS` must be `on` AND the additive columns of the staged availability-source-refs schema must be
-// present on both tables; either alone writes nothing. Absent or any other value is off. Mirrored by `src/discovery-authority.js` (each module is bundled on its own).
+// AIR-846 / AIR-861: every publication writes the typed source references, which need the additive columns of migration 0069 on both tables. A database without them refuses the publication
+// (`published_epg_unavailable`) before anything is staged; references are never silently dropped. Mirrored by `src/discovery-authority.js` (each module is bundled on its own).
 export const SOURCE_REFS_PROBE_SQL="SELECT (SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='published_epg_show' AND sql LIKE '%source_lid%' AND sql LIKE '%source_tmdb%' AND sql LIKE '%canonical_film_id%')+(SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='published_epg_stage_row' AND sql LIKE '%source_lid%' AND sql LIKE '%source_tmdb%') AS n";
-export function sourceRefsRequested(env){return env?.AVAILABILITY_SOURCE_REFS==='on';}
 async function sourceRefsPresent(db){
  const row=await one(db,SOURCE_REFS_PROBE_SQL);
  return Number(row?.n)===2;
@@ -838,10 +837,11 @@ async function stageCommit(db,spec,options){
  if(authority.mode!=='d1'||!authority.tables)throw failed('published_epg_not_authoritative');
  if(spec.expectedGeneration!=null&&authority.generation!==spec.expectedGeneration)throw failed('published_epg_fence');
  // AIR-846 (review P1): the mode of a stage is decided once, by the call that CREATES the stage row (the claim insert is the existing stage protocol; nothing is inferred from stored rows).
- // `candidate` is the setting on AND the columns present. The stage then carries references only if this call created it and the extended statements fit the existing caps (below).
- // Any call that finds the stage already there (a resume after an interruption, with any number of stored chunks, across a schema apply, an activation or a rollback) cannot prove the mode
+ // `candidate` is a publication (not a same-run replacement). The stage then carries references only if this call created it and the extended statements fit the existing caps (below).
+ // Any call that finds the stage already there (a resume after an interruption, with any number of stored chunks, across a schema apply or a code rollback) cannot prove the mode
  // it began in and publishes reference-less: the copy ignores the stage reference columns, so the generation is never mixed, and the next normal publication restores coverage.
- const candidate=spec.refsRequested===true&&await sourceRefsPresent(db);
+ const candidate=!spec.replace;
+ if(candidate&&!await sourceRefsPresent(db))throw failed('published_epg_unavailable');
  const rows=[
   ...spec.logical.members.map(member=>({kind:'member',memberKind:member.kind,ordinal:member.ordinal,filmId:member.filmId})),
   ...spec.logical.shows.map(show=>{const {sourceLid,sourceTmdb,...legacy}=show;return candidate?{kind:'show',...legacy,sourceLid:sourceLid??null,sourceTmdb:sourceTmdb??null}:{kind:'show',...legacy};}),
@@ -851,10 +851,10 @@ async function stageCommit(db,spec,options){
  const stage={id:spec.stageId,target:spec.target,phase:spec.phase,sha:spec.sha,publishedAt:spec.publishedAt??null,chunks:chunks.length,members:spec.logical.members.length,shows:spec.logical.shows.length,documents:spec.logical.documents.length,owner,expectedGeneration:spec.expectedGeneration??null,madridRunKey:spec.madridRunKey??null,pausePresent:spec.phase==='published'?await pausePresent(db):false,certPresent:false,refs:false};
  stage.certPresent=stage.pausePresent===true?await certPresent(db):false;
  const claim=await ensureClaim(db,stage,now,ttl,owner);
- // AIR-851: the bounded reason a requested stage carries no references (null when it does, or when the setting is off): setting_or_columns, resumed, layout_statement, layout_bytes.
+ // AIR-851: the bounded reason a requested stage carries no references (null when it does, and for a replacement): resumed, layout_statement, layout_bytes.
  const misfit=candidate&&claim.created===true?layoutMisfit(spec.stageId,chunks,options.chunkBytes||CHUNK_BYTES):null;
  stage.refs=candidate&&claim.created===true&&misfit===null;
- const refsReason=spec.refsRequested!==true?null:stage.refs?null:!candidate?'setting_or_columns':claim.created!==true?'resumed':misfit;
+ const refsReason=!candidate||stage.refs?null:claim.created!==true?'resumed':misfit;
  if(!claim.done){
   for(let index=0;index<chunks.length;index++)await writeChunk(db,{...stage,owner},chunks[index],index,claim,now,ttl);
   await validate(db,{...stage,owner},claim,now,ttl);
@@ -982,9 +982,8 @@ export async function publishGeneration(env,input,options={}){
   if(phase==='published'&&authority.programmeRunId===programmeRunId&&await pausePresent(db)&&!await certPresent(db))await db.batch([db.prepare(PAUSE_CLEAR_SQL).bind(programmeRunId)]);
   return {programmeRunId,phase,replay:true,pointed:authority.programmeRunId===programmeRunId,authoritative:true};
  }
- const refsRequested=sourceRefsRequested(env);
- const logical=logicalRows(programme,watchlist,programmeText,watchlistText,refsRequested);
- const authority=await stageCommit(db,{refsRequested,stageId:programmeRunId,target:programmeRunId,phase,sha,publishedAt:input.publishedAt??programme?.updatedAt??null,expected:input.expectedProgrammeRunId??null,madridRunKey:/^\d{4}-\d{2}-\d{2}$/.test(input.madridRunKey||'')?input.madridRunKey:null,logical},options);
+ const logical=logicalRows(programme,watchlist,programmeText,watchlistText,true);
+ const authority=await stageCommit(db,{stageId:programmeRunId,target:programmeRunId,phase,sha,publishedAt:input.publishedAt??programme?.updatedAt??null,expected:input.expectedProgrammeRunId??null,madridRunKey:/^\d{4}-\d{2}-\d{2}$/.test(input.madridRunKey||'')?input.madridRunKey:null,logical},options);
  if(phase==='published'&&authority.programmeRunId!==programmeRunId)throw failed('published_epg_fence');
  return {programmeRunId,phase,replay:false,pointed:phase==='published',authoritative:true,generation:authority.generation,...(authority.historyMissed?{historyMissed:true}:{}),...(authority.attachment?{attachment:authority.attachment}:{}),...(authority.refsReason?{refsReason:authority.refsReason}:{})};
 }
@@ -1009,12 +1008,11 @@ async function replacePart(env,target,kind,programme,watchlist,options){
  const sha=await digest(generation.phase+'\n'+programmeText+'\n'+watchlistText);
  // AIR-846 (review P2): the same-run replacement is inert for the typed references. It deletes and re-inserts the run's show rows from the document, so it never derives a reference for a run that
  // was published without one (no backfill, ADR 0248 decision 12); a replaced generation reads as reference-less until the next normal publication.
- const refsRequested=false;
- const logical=logicalRows(storedProgramme,storedWatchlist,programmeText,watchlistText,refsRequested);
+ const logical=logicalRows(storedProgramme,storedWatchlist,programmeText,watchlistText);
  if(kind==='watchlist'){logical.members=logical.members.filter(member=>member.kind==='watchlist');logical.shows=[];logical.documents=logical.documents.filter(row=>row.docKind==='watchlist');}
  else{logical.members=logical.members.filter(member=>member.kind==='programme');logical.documents=logical.documents.filter(row=>row.docKind==='programme');}
  try{
-  await stageCommit(db,{refsRequested,stageId,target,phase:generation.phase,sha,publishedAt:null,replace:kind,expectedGeneration,logical},{...options,owner:options.owner||crypto.randomUUID()});
+  await stageCommit(db,{stageId,target,phase:generation.phase,sha,publishedAt:null,replace:kind,expectedGeneration,logical},{...options,owner:options.owner||crypto.randomUUID()});
  }catch(error){
   if(error?.code==='published_epg_fence'||error?.code==='published_epg_lease')return false;
   throw error;

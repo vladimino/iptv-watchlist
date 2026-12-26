@@ -1,6 +1,7 @@
 import {scratchDir} from './scratch-dir.mjs';
 // AIR-534: a discovery_fence that is only a CAS collision on discovery_authority.generation must not end the series as programme_changed.
 // The pure plan first, then the real chunk against a sqlite stand-in with a recording TMDB stub. Nothing here calls Cloudflare, TMDB or production D1.
+import {addRefColumns,useStandInBinding} from './typed-refs-fixture.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -12,6 +13,7 @@ import {MemoryBucket} from './memory-bucket.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {migratedCopyOf} from './schema-template.mjs';
+useStandInBinding();
 
 const verified=extra=>({status:'verified',filmId:'member-1',tmdbId:'101',identitySource:'tmdb_detail',anchor:[90],evidenceKey:'film r|2001|90|c:1',...extra});
 
@@ -20,7 +22,7 @@ const chain=['0001_schema_v1','0002_generation_stage','0003_candidate_show_ident
 let databases=0;
 const migrated=()=>{
  const file=path.join(root,'r-'+(databases++)+'.sqlite');
- migratedCopyOf(file,chain);
+ migratedCopyOf(file,chain);addRefColumns(file);
  return file;
 };
 const sql=(file,text)=>{const result=sqliteSync(['-json','-bail',file],{input:text+';',encoding:'utf8',maxBuffer:1<<28});if(result.status!==0)throw new Error(result.stderr);const out=result.stdout.trim();return out?JSON.parse(out):[];};

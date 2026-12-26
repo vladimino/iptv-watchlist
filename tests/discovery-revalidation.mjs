@@ -1,6 +1,7 @@
 import {scratchDir} from './scratch-dir.mjs';
 // AIR-480 stage 3 (ADR 0142 decision 6, owner decisions R1 and R4): bounded revalidation of drifted durations inside the paged Discovery chunk.
 // The pure plan first, then the real chunk against a sqlite stand-in with a recording TMDB stub. Nothing here calls Cloudflare, TMDB or production D1.
+import {addRefColumns,useStandInBinding} from './typed-refs-fixture.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -14,6 +15,7 @@ import {MemoryBucket} from './memory-bucket.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {migratedCopyOf} from './schema-template.mjs';
+useStandInBinding();
 
 const verified=extra=>({status:'verified',filmId:'member-1',tmdbId:'101',identitySource:'tmdb_detail',anchor:[90],evidenceKey:'film r|2001|90|c:1',...extra});
 assert.equal(REVALIDATION_LIMIT,12);
@@ -59,6 +61,7 @@ async function world({durations,decision,movieRuntime=96,failFetch=false,fillers
   // These tests are not about the EPG-priority pause (ADR 0135): the table of a schema that predates it is the one the lease code already supports.
   sql(file,'DROP TABLE discovery_epg_priority');
  }
+ addRefColumns(file);
  sql(file,"UPDATE discovery_authority SET mode='d1', cutover='open' WHERE id=1");
  const setup={DB:d1Standin(file),BUCKET:new MemoryBucket(),discoveryLease:null};
  const taken=await Authority.acquireLease(setup,{programmeRunId:null});

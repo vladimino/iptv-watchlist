@@ -14,6 +14,7 @@ import {readAuthority as readCache} from '../src/metadata-cache.js';
 import {readPredictionAuthority, routeRead} from '../src/prediction-d1.js';
 import {MemoryBucket} from './memory-bucket.mjs';
 import {d1Standin} from './d1-standin.mjs';
+import {addRefColumns} from './typed-refs-fixture.mjs';
 
 assert.equal(CHUNK_STATEMENTS,DEFAULT_CHUNK_STATEMENTS);
 assert.equal(CHUNK_BYTES,DEFAULT_CHUNK_BYTES);
@@ -68,6 +69,7 @@ function open(stopAt=names.length,{onBatch=null}={}){
   db.sql(fs.readFileSync('migrations/'+name+'.sql','utf8'));
  }
  if(stopAt>=names.length)db.sql('CREATE TABLE IF NOT EXISTS discovery_authority (id INTEGER PRIMARY KEY, generation INTEGER NOT NULL); INSERT OR IGNORE INTO discovery_authority VALUES (1,0)');
+ addRefColumns(file);
  return db;
 }
 const one=(db,sql)=>Object.values(db.sql(sql)[0]||{})[0];

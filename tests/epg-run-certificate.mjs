@@ -19,6 +19,7 @@ import {madridInstant} from '../src/domain/orchestration-policy.js';
 import {MemoryBucket} from './memory-bucket.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
+import {addRefColumns} from './typed-refs-fixture.mjs';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-epg-run-certificate-'));
 const files=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
@@ -33,6 +34,7 @@ const migrated=(upTo=26)=>{
  const sql='PRAGMA foreign_keys=ON;\n'+files.filter(name=>Number(name.slice(0,4))<=upTo).map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n');
  const result=sqliteSync(['-bail',file],{input:sql,encoding:'utf8'});
  if(result.status!==0)throw new Error(result.stderr||'migration failed');
+ addRefColumns(file);
  return {file,db:d1Standin(file,options)};
 };
 const first=(db,sql)=>Object.values(db.sql(sql)[0]||{})[0];

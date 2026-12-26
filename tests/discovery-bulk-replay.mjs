@@ -1,5 +1,6 @@
 // AIR-523: the batched replay of the assigned rows of a NEW programme generation (ADR 0142 decision 5).
 // Local sqlite stand-ins only. Nothing here calls Cloudflare, TMDB or production D1.
+import {addRefColumns,useStandInBinding,standInBinding} from './typed-refs-fixture.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -9,13 +10,14 @@ import {MemoryBucket} from './memory-bucket.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {migratedCopyOf} from './schema-template.mjs';
+useStandInBinding();
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-bulk-replay-'));
 const chain=fs.readdirSync('migrations').filter(name=>/^00(0[1-9]|1[01])_.*\.sql$/.test(name)).sort();
 let databases=0;
 const migrated=()=>{
  const file=path.join(root,'a-'+(databases++)+'.sqlite');
- migratedCopyOf(file,chain);
+ migratedCopyOf(file,chain);addRefColumns(file);
  return file;
 };
 const sql=(file,text)=>{const result=sqliteSync(['-json','-bail',file],{input:text+';',encoding:'utf8',maxBuffer:1<<28});if(result.status!==0)throw new Error(result.stderr);const out=result.stdout.trim();return out?JSON.parse(out):[];};
@@ -159,7 +161,7 @@ const SLOT_INDEX=/SEARCH p USING (COVERING )?INDEX published_epg_show_by_generat
  // The plan, not a clock: the probe is a (programme_run_id, start_ms) index search in all three statements.
  assert.match(plan(file,Authority.REPLAY_SELECT_SQL,[NEW,'',NEW,40]),SLOT_INDEX,'the selection probe');
  assert.match(plan(file,Authority.replaySlotsSql(2),['a','b',NEW]),SLOT_INDEX,'the free-slot probe');
- const insertPlan=plan(file,Authority.SLOT_INSERT_SQL,[NEW,'f','a',NEW,'a','c',1,2,NEW,'a','1','h','f',NEW,'f','f','1','f','1',NEW,'c',1]);
+ const insertPlan=plan(file,Authority.boundSlotInsertSql(standInBinding),['p',NEW,'f','a','f','1','film:tmdb_1',NEW,'a','c',1,2,NEW,'a','1','h','f',NEW,'c',1]);
  assert.match(insertPlan,/INDEX published_epg_show_by_generation \(programme_run_id=\? AND start_ms=\?\)/,'the guarded insert probe');
  assert.doesNotMatch(insertPlan,/SEARCH published_epg_show USING (COVERING )?INDEX sqlite_autoindex_published_epg_show_1 \(programme_run_id=\?\)\s*$/m,'the guard is not a scan of the whole run');
  const before=published(file);

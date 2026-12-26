@@ -15,6 +15,9 @@ import * as Watchlist from '../src/watchlist-d1.js';
 import {MemoryBucket} from './memory-bucket.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
+import {addRefColumns,seedBindableFilm} from './typed-refs-fixture.mjs';
+import * as RealBinding from '../src/availability-binding.js';
+globalThis.availabilityBindingApi=()=>RealBinding;
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-air697-chunk-'));
 const names=holdNames();
@@ -23,6 +26,7 @@ const migrated=upTo=>{
  const file=path.join(root,'a-'+(databases++)+'.sqlite');
  const result=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+names.filter(name=>name<=upTo).map(name=>holdRead(name)).join('\n'),encoding:'utf8'});
  if(result.status!==0)throw new Error(result.stderr||'migration failed');
+ addRefColumns(file);
  return file;
 };
 const sql=(file,text)=>{const result=sqliteSync(['-json','-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text+';',encoding:'utf8',maxBuffer:1<<28});if(result.status!==0)throw new Error(result.stderr);const out=result.stdout.trim();return out?JSON.parse(out):[];};
@@ -43,7 +47,7 @@ async function chunkAgainst(file,{authority=Authority,movieId=101,title='Film a'
  const movie={id:movieId,title,original_title:title,release_date:'2001-05-01',runtime:90,genres:[],credits:{crew:[],cast:[]},translations:{translations:[]},alternative_titles:{titles:[]}};
  const context=vm.createContext({console,Date,Promise,URL,URLSearchParams,AbortSignal,TextEncoder,TextDecoder,crypto:webcrypto,setTimeout,clearTimeout,
   fetch(url){const parsed=new URL(url);return Promise.resolve(new Response(JSON.stringify(parsed.pathname.includes('/movie/')?movie:{results:[]}),{status:200,headers:{'Content-Type':'application/json'}}));},
-  DiscoveryAuthority:wrapped,...(scopes?{WatchlistDiscoveryAck:AckNs,WatchlistDiscoverySettle:SettleNs,...(coverage?{WatchlistDiscoveryCoverage:CoverageNs}:{})}:{}),pinEpg:async value=>value,refreshPredictionQueue:async()=>{},
+  DiscoveryAuthority:wrapped,AvailabilityBinding:RealBinding,...(scopes?{WatchlistDiscoveryAck:AckNs,WatchlistDiscoverySettle:SettleNs,...(coverage?{WatchlistDiscoveryCoverage:CoverageNs}:{})}:{}),pinEpg:async value=>value,refreshPredictionQueue:async()=>{},
   loadJSON:async(target,key)=>{if(key==='programme.json')return {runId:RUN,films:[{id:'member-1',tmdbId:'101',title,original:title,year:2001,runtime:90,shows:[]}]};if(key==='epg/published-generation.json')return {phase:'published',programmeRunId:RUN};const routed=await wrapped.routeRead(target,key);return routed.handled?routed.value:null;},
   saveJSON:async(target,key,value)=>{const routed=await wrapped.routeWrite(target,key,value);if(!routed.handled)throw new Error('not stored');}});
  for(const name of ['src/domain/film-person.js','src/domain/scored-resolution.js','src/domain/resolution-acceptance.js','src/sources.js','src/discovery.js'])vm.runInContext(fs.readFileSync(name,'utf8'),context);
@@ -76,6 +80,7 @@ async function setup(upTo,{capture}){
   sql(file,`INSERT INTO letterboxd_sync_mode (id, mode, target, from_mode, epoch, drain, quarantine_reason, quarantined_at, changed_at, revision, write_id) VALUES (1,'cloudflare',NULL,NULL,3,NULL,NULL,NULL,'${T}',1,'write')`);
   sql(file,`INSERT INTO letterboxd_slot (slot_key, due_at, series, instance_id, epoch, status, phase, run_id, budget_consecutive, budget_total, cooldown_until, failure_code, quarantine_reason, ratings_outcome, ratings_at, watchlist_outcome, watchlist_at, watchlist_summary, reconciliation_outcome, started_at, closed_at, updated_at, revision, write_id) VALUES ('2026-12-02T1400','${T}',1,'i',3,'finished','done','r',0,0,NULL,NULL,NULL,'finished','${T}','committed','${T}',NULL,'done','${T}','${T}','${T}',1,'w')`);
   sql(file,`INSERT INTO film (id, contract_version, canonical_identity, original_title, updated_at) VALUES ('film:tmdb_101',1,'tmdb_101','Film 1','${T}'); INSERT INTO film_external_id (film_id, scheme, value, trusted, conflicting) VALUES ('film:tmdb_101','letterboxd','lb1',1,0); INSERT INTO film_metadata (film_id, schema_version, year, runtime, synopsis, poster, url, genres_json, payload_json, updated_at) VALUES ('film:tmdb_101',1,2000,100,'s','p','u','["Drama"]','{}','${T}'); INSERT INTO catalog_enrichment_state (film_id, part, source, slot, status, cohort, held, refresh_epoch, plan_epoch, failures, transport_streak, due_since, updated_at) VALUES ('film:tmdb_101','core','tmdb',0,'complete','live',0,0,0,0,0,'${T}','${T}')`);
+  seedBindableFilm(file,'film:tmdb_101','101');
   if(capture)assert.equal((await AckNs.installWatermark(env,{now:Date.now(),epoch:3})).outcome,'installed');
   const out=await Watchlist.publishSnapshot(d1Standin(file),[{id:'lb1',title:'Film 1',year:2000,url:'https://letterboxd.com/film/film-1/'}],{scanId:'c',observedAt:T,runId:'run-c',slotKey:'2026-12-02T1400'},{now:Date.now(),epoch:3});
   assert.equal(out.ok,true,JSON.stringify(out));
@@ -144,7 +149,7 @@ const shows=file=>sql(file,"SELECT COUNT(*) AS n FROM published_epg_show")[0].n;
   const movie={id:101,title:'Film a',original_title:'Film a',release_date:'2001-05-01',runtime:90,genres:[],credits:{crew:[],cast:[]},translations:{translations:[]},alternative_titles:{titles:[]}};
   const context=vm.createContext({console,Date,Promise,URL,URLSearchParams,AbortSignal,TextEncoder,TextDecoder,crypto:webcrypto,setTimeout,clearTimeout,
    fetch(url){const parsed=new URL(url);return Promise.resolve(new Response(JSON.stringify(parsed.pathname.includes('/movie/')?movie:{results:[]}),{status:200,headers:{'Content-Type':'application/json'}}));},
-   DiscoveryAuthority:wrapped,WatchlistDiscoveryAck:AckNs,WatchlistDiscoverySettle:SettleNs,WatchlistDiscoveryCoverage:CoverageNs,pinEpg:async value=>value,refreshPredictionQueue:async()=>{},
+   DiscoveryAuthority:wrapped,AvailabilityBinding:RealBinding,WatchlistDiscoveryAck:AckNs,WatchlistDiscoverySettle:SettleNs,WatchlistDiscoveryCoverage:CoverageNs,pinEpg:async value=>value,refreshPredictionQueue:async()=>{},
    loadJSON:async(target,key)=>{if(key==='programme.json')return {runId:RUN,films:[{id:'member-1',tmdbId:'101',title:'Film a',original:'Film a',year:2001,runtime:90,shows:[]}]};if(key==='epg/published-generation.json')return {phase:'published',programmeRunId:RUN};const routed=await wrapped.routeRead(target,key);return routed.handled?routed.value:null;},
    saveJSON:async(target,key,value)=>{const routed=await wrapped.routeWrite(target,key,value);if(!routed.handled)throw new Error('not stored');}});
   for(const name of ['src/domain/film-person.js','src/domain/scored-resolution.js','src/domain/resolution-acceptance.js','src/sources.js','src/discovery.js'])vm.runInContext(fs.readFileSync(name,'utf8'),context);
@@ -202,7 +207,7 @@ const shows=file=>sql(file,"SELECT COUNT(*) AS n FROM published_epg_show")[0].n;
  let refuseStatus=false,checkpoints=[];
  const context=vm.createContext({console,Date,Promise,URL,URLSearchParams,AbortSignal,TextEncoder,TextDecoder,crypto:webcrypto,setTimeout,clearTimeout,
   fetch(url){const parsed=new URL(url);return Promise.resolve(new Response(JSON.stringify(parsed.pathname.includes('/movie/')?movie:{results:[]}),{status:200,headers:{'Content-Type':'application/json'}}));},
-  DiscoveryAuthority:Authority,WatchlistDiscoveryAck:AckNs,WatchlistDiscoverySettle:SettleNs,WatchlistDiscoveryCoverage:CoverageNs,pinEpg:async value=>value,refreshPredictionQueue:async()=>{},
+  DiscoveryAuthority:Authority,AvailabilityBinding:RealBinding,WatchlistDiscoveryAck:AckNs,WatchlistDiscoverySettle:SettleNs,WatchlistDiscoveryCoverage:CoverageNs,pinEpg:async value=>value,refreshPredictionQueue:async()=>{},
   loadJSON:async(target,key)=>{if(key==='programme.json')return {runId:RUN,films:[{id:'member-1',tmdbId:'101',title:'Film a',original:'Film a',year:2001,runtime:90,shows:[]}]};if(key==='epg/published-generation.json')return {phase:'published',programmeRunId:RUN};const routed=await Authority.routeRead(target,key);return routed.handled?routed.value:null;},
   saveJSON:async(target,key,value)=>{if(refuseStatus&&key==='epg/discovery-status.json'){const error=new Error('discovery_fence');error.code='discovery_fence';throw error;}const routed=await Authority.routeWrite(target,key,value);if(!routed.handled)throw new Error('not stored');}});
  for(const name of ['src/domain/film-person.js','src/domain/scored-resolution.js','src/domain/resolution-acceptance.js','src/sources.js','src/discovery.js'])vm.runInContext(fs.readFileSync(name,'utf8'),context);
@@ -268,7 +273,7 @@ const shows=file=>sql(file,"SELECT COUNT(*) AS n FROM published_epg_show")[0].n;
   const movie={id:101,title:'Film a',original_title:'Film a',release_date:'2001-05-01',runtime:90,genres:[],credits:{crew:[],cast:[]},translations:{translations:[]},alternative_titles:{titles:[]}};
   const context=vm.createContext({console,Date:Clock,Promise,URL,URLSearchParams,AbortSignal,TextEncoder,TextDecoder,crypto:webcrypto,setTimeout,clearTimeout,
    fetch(url){const parsed=new URL(url);return Promise.resolve(new Response(JSON.stringify(parsed.pathname.includes('/movie/')?movie:{results:[]}),{status:200,headers:{'Content-Type':'application/json'}}));},
-   DiscoveryAuthority:wrapped,WatchlistDiscoveryAck:AckNs,WatchlistDiscoverySettle:SettleNs,WatchlistDiscoveryCoverage:coverage,pinEpg:async value=>value,refreshPredictionQueue:async()=>{},
+   DiscoveryAuthority:wrapped,AvailabilityBinding:RealBinding,WatchlistDiscoveryAck:AckNs,WatchlistDiscoverySettle:SettleNs,WatchlistDiscoveryCoverage:coverage,pinEpg:async value=>value,refreshPredictionQueue:async()=>{},
    loadJSON:async(target,key)=>{if(key==='programme.json')return {runId:RUN,films:[{id:'member-1',tmdbId:'101',title:'Film a',original:'Film a',year:2001,runtime:90,shows:[]}]};if(key==='epg/published-generation.json')return {phase:'published',programmeRunId:RUN};const routed=await wrapped.routeRead(target,key);return routed.handled?routed.value:null;},
    saveJSON:async(target,key,value)=>{const routed=await wrapped.routeWrite(target,key,value);if(!routed.handled)throw new Error('not stored');}});
   for(const name of ['src/domain/film-person.js','src/domain/scored-resolution.js','src/domain/resolution-acceptance.js','src/sources.js','src/discovery.js'])vm.runInContext(fs.readFileSync(name,'utf8'),context);

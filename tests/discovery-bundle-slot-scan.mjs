@@ -14,6 +14,7 @@ import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {migratedCopyOf} from './schema-template.mjs';
 import {workerBundle} from './worker-bundle.mjs';
+import {addRefColumns,standInBinding} from './typed-refs-fixture.mjs';
 
 const WB=workerBundle();
 const bundle=fs.readFileSync(WB.index,'utf8');
@@ -38,6 +39,7 @@ const world=vm.createContext({
  Object,
  Promise,
 });
+world.AvailabilityBinding=standInBinding;
 vm.runInContext(slice+'\nglobalThis.DiscoveryAuthority=DiscoveryAuthority;\n',world);
 const Authority=world.DiscoveryAuthority;
 
@@ -46,7 +48,7 @@ const chain=['0001_schema_v1','0002_generation_stage','0003_candidate_show_ident
 let databases=0;
 const migrated=()=>{
  const file=path.join(root,'a-'+(databases++)+'.sqlite');
- migratedCopyOf(file,chain);
+ migratedCopyOf(file,chain);addRefColumns(file);
  return file;
 };
 const sql=(file,text)=>{const result=sqliteSync(['-json','-bail',file],{input:text+';',encoding:'utf8',maxBuffer:1<<28});if(result.status!==0)throw new Error(result.stderr);const out=result.stdout.trim();return out?JSON.parse(out):[];};

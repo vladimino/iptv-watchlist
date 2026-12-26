@@ -12,6 +12,9 @@ import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import * as Watchlist from '../src/watchlist-d1.js';
 import {workerBundle} from './worker-bundle.mjs';
+import {addRefColumns,seedBindableFilm} from './typed-refs-fixture.mjs';
+import * as RealBinding from '../src/availability-binding.js';
+globalThis.availabilityBindingApi=()=>RealBinding;
 
 const WB=workerBundle();
 const bundle=fs.readFileSync(WB.index,'utf8');
@@ -22,6 +25,7 @@ assert.match(bundle.slice(ackStart,ackEnd),/const WatchlistDiscoverySettle=/,'th
 const readyStart=bundle.indexOf('const FilmReadiness='),readyEnd=bundle.indexOf('\n})();',readyStart)+'\n})();'.length;
 assert.ok(readyStart>0&&readyEnd>readyStart,'the built Worker scopes the usable-core derivation');
 const world=vm.createContext({console,crypto:webcrypto,TextEncoder,TextDecoder,Date,Map,Set,JSON,Math,Number,String,Array,Object,Promise});
+world.AvailabilityBinding=RealBinding;
 vm.runInContext(bundle.slice(start,mid)+'\n'+bundle.slice(readyStart,readyEnd)+'\n'+bundle.slice(ackStart,ackEnd)+'\nglobalThis.DiscoveryAuthority=DiscoveryAuthority;globalThis.Ack=WatchlistDiscoveryAck;globalThis.Settle=WatchlistDiscoverySettle;globalThis.Coverage=WatchlistDiscoveryCoverage;\n',world);
 const {DiscoveryAuthority:Authority,Ack,Settle,Coverage}=world;
 const normalize=text=>String(text).toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
@@ -31,6 +35,7 @@ const names=holdNames();
 const file=path.join(root,'a.sqlite');
 const sql=(text)=>{const r=sqliteSync(['-json','-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text+';',encoding:'utf8',maxBuffer:1<<28});if(r.status!==0)throw new Error(r.stderr);const out=r.stdout.trim();return out?JSON.parse(out):[];};
 {const r=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+names.filter(name=>name<='0059_watchlist_discovery_ack.sql').map(name=>holdRead(name)).join('\n'),encoding:'utf8'});if(r.status!==0)throw new Error(r.stderr);}
+addRefColumns(file);
 const RUN='prog-bundle',T=new Date().toISOString(),START=Date.now()+3*3600000,MIN=60000;
 sql("UPDATE discovery_authority SET mode='d1', cutover='open' WHERE id=1");
 const env={DB:d1Standin(file),BUCKET:new MemoryBucket(),discoveryLease:null};
@@ -52,6 +57,7 @@ sql(`UPDATE discovery_observation SET payload_json='${payload.replaceAll("'","''
 
 // Canonical Film with its trusted Letterboxd claim and ready core metadata; a second Watchlist film has no identity yet.
 sql(`INSERT INTO film (id, contract_version, canonical_identity, original_title, updated_at) VALUES ('film:tmdb_101',1,'tmdb_101','Film 1','${T}'); INSERT INTO film_external_id (film_id, scheme, value, trusted, conflicting) VALUES ('film:tmdb_101','letterboxd','lb1',1,0); INSERT INTO film_metadata (film_id, schema_version, year, runtime, synopsis, poster, url, genres_json, payload_json, updated_at) VALUES ('film:tmdb_101',1,2000,100,'s','p','u','["Drama"]','{}','${T}'); INSERT INTO catalog_enrichment_state (film_id, part, source, slot, status, cohort, held, refresh_epoch, plan_epoch, failures, transport_streak, due_since, updated_at) VALUES ('film:tmdb_101','core','tmdb',0,'complete','live',0,0,0,0,0,'${T}','${T}')`);
+seedBindableFilm(file,'film:tmdb_101','101');
 sql("UPDATE watchlist_authority SET mode='d1', writes='open', generation=1 WHERE id=1");
 sql(`INSERT INTO letterboxd_sync_mode (id, mode, target, from_mode, epoch, drain, quarantine_reason, quarantined_at, changed_at, revision, write_id) VALUES (1,'cloudflare',NULL,NULL,3,NULL,NULL,NULL,'${T}',1,'write')`);
 sql(`INSERT INTO letterboxd_slot (slot_key, due_at, series, instance_id, epoch, status, phase, run_id, budget_consecutive, budget_total, cooldown_until, failure_code, quarantine_reason, ratings_outcome, ratings_at, watchlist_outcome, watchlist_at, watchlist_summary, reconciliation_outcome, started_at, closed_at, updated_at, revision, write_id) VALUES ('2026-12-02T1300','${T}',1,'i',3,'finished','done','r',0,0,NULL,NULL,NULL,'finished','${T}','committed','${T}',NULL,'done','${T}','${T}','${T}',1,'w')`);
@@ -68,7 +74,7 @@ const recorded=await Ack.recordPendingReceipts(env,{leaseId,programmeGeneration:
 assert.equal(recorded.recorded,3,JSON.stringify(recorded));
 const calls=[];
 const assign=(key,filmId)=>{calls.push([key,filmId]);return Authority.assignObservationSlots(env,{observationKey:key,programmeRunId:RUN,expectedFilmId:filmId},{lease:{...env.discoveryLease,id:leaseId}});};
-const settled=await Settle.settleReadyReceipts(env,{leaseId,programmeGeneration:RUN,assign,candidatesFor:async filmId=>filmId==='film:tmdb_103'?{complete:true,keys:['film 1|2000'],unresolved:0}:Coverage.lookupCoverage(env,{filmId,programmeGeneration:RUN,normalize})});
+const settled=await Settle.settleReadyReceipts(env,{leaseId,programmeGeneration:RUN,binding:RealBinding,assign,candidatesFor:async filmId=>filmId==='film:tmdb_103'?{complete:true,keys:['film 1|2000'],unresolved:0}:Coverage.lookupCoverage(env,{filmId,programmeGeneration:RUN,normalize,binding:RealBinding})});
 assert.equal(settled.ok,true,JSON.stringify(settled));
 const row=lid=>sql("SELECT state, reason, identity, metadata_state, serving_state FROM watchlist_discovery_ack WHERE lid='"+lid+"'")[0];
 // The ready Film settles through the REAL guard, which wrote its showing.

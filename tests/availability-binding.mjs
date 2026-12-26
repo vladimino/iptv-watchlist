@@ -228,24 +228,25 @@ const attachedOf=list=>Object.fromEntries(list.map(r=>[r.film_id,r.canonical_fil
  assert.equal(out.attachment?.oversize??1,1,'the oversize tuple is reported');
 }
 
-// ---- 7. Setting off, absent columns, no module: no binding call, the E1a / legacy behaviour byte for byte ----
+// ---- 7. The retired setting, absent columns, no module ----
 {
  let calls=0;
  const spy={...Binding,resolveAttachments:async(...a)=>{calls++;return Binding.resolveAttachments(...a);}};
  for(const setting of [null,'off','ON']){
   const file=world();film(file,'film:a',{tmdb:'101',lid:'AAA1'});
   const {out,run}=await publish(file,[member('AAA1','101')],{setting,binding:spy});
-  assert.equal(out.authoritative,true);assert.equal(out.attachment,undefined);
-  assert.deepEqual(attachedOf(shows(file,run)),{AAA1:null},'setting '+setting+': no attachment');
+  assert.equal(out.authoritative,true);
+  assert.deepEqual(attachedOf(shows(file,run)),{AAA1:'film:a'},'setting '+setting+' is ignored: attached (AIR-861)');
  }
- assert.equal(calls,0,'the resolver is never called while the setting is not on');
- // columns absent (the staged migration not applied): the setting alone writes nothing and the resolver is not called
+ assert.equal(calls,3);
+ // columns absent (the migration not applied): the publication is refused before anything is staged and the resolver is not called
  const legacy=path.join(root,'legacy.sqlite');
  sqlite(legacy,chain.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'));sqlite(legacy,OPEN_FILM_PERSON);sqlite(legacy,"UPDATE published_epg_authority SET mode='d1', cutover='open'");
  film(legacy,'film:a',{tmdb:'101',lid:'AAA1'});
- const {out}=await publish(legacy,[member('AAA1','101')],{binding:spy});
- assert.equal(out.authoritative,true);assert.equal(calls,0,'columns absent: the resolver is not called');
- // setting on, columns present, but no binding module in scope: reference-only rows, as in E1a
+ await assert.rejects(publish(legacy,[member('AAA1','101')],{binding:spy}),error=>error.code==='published_epg_unavailable');
+ assert.equal(calls,3,'columns absent: the resolver is not called');
+ assert.equal(Number(rows(legacy,'SELECT COUNT(*) AS n FROM published_epg_show')[0].n),0);
+ // columns present but no binding module in scope: reference-only rows
  const none=world();film(none,'film:a',{tmdb:'101',lid:'AAA1'});
  const n=await publish(none,[member('AAA1','101')],{binding:null});
  assert.deepEqual(attachedOf(shows(none,n.run)),{AAA1:null});assert.equal(n.out.attachment,undefined);

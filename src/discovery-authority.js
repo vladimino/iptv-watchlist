@@ -1750,45 +1750,35 @@ export async function writeDecisionDelta(env,changes,context={}){
 // has that TMDB id and the exact hash the writer read; the observation is an active, current observation of `P`; the Film has a record in `P` (a `programme` member, or the
 // catalog id `tmdb_<id>` with a current admission); and no row of any Film holds the slot. The coordinates are copied from the observation's slot row. The batch runs under the
 // Discovery lease and fence: it moves `discovery_authority.generation` and never the published generation, the document or the members.
-export const SLOT_INSERT_SQL="INSERT INTO published_epg_show (programme_run_id, film_id, channel_id, start_ms, end_ms, channel, epg_title, basis, match_reason) SELECT ?, ?, s.channel_id, s.start_ms, s.end_ms, s.channel, NULL, 'discovery', ? FROM discovery_observation o JOIN discovery_observation_show s ON s.source_key=o.source_key AND s.observation_key=o.observation_key WHERE o.source_key='active' AND o.residence='active' AND o.seen_in_latest=1 AND o.programme_run_id=? AND o.observation_key=? AND s.channel_id=? AND s.start_ms=? AND s.end_ms IS ? AND EXISTS (SELECT 1 FROM published_epg_authority WHERE id=1 AND mode='d1' AND cutover='open' AND programme_run_id=?) AND EXISTS (SELECT 1 FROM discovery_decision WHERE observation_key=? AND status='verified' AND media_kind='movie' AND tmdb_id=? AND decision_hash=? AND film_id=?) AND (EXISTS (SELECT 1 FROM published_epg_member WHERE programme_run_id=? AND kind='programme' AND film_id=?) OR (?=('tmdb_'||?) AND EXISTS (SELECT 1 FROM discovery_admission WHERE film_id=? AND media_kind='movie' AND tmdb_id=? AND state='current'))) AND NOT EXISTS (SELECT 1 FROM published_epg_show INDEXED BY published_epg_show_by_generation WHERE programme_run_id=? AND channel_id=? AND start_ms=?)";
-// AIR-846 / ADR 0248 decisions 2, 4 and 12. The same guarded statement, writing the typed source references `source_lid` and `source_tmdb` after `match_reason`. It is used ONLY when
-// the Worker setting `AVAILABILITY_SOURCE_REFS` is `on` AND the additive columns of the staged availability-source-refs migration are present; otherwise `SLOT_INSERT_SQL` is sent byte for byte. Every guard, the slot
-// address, the uniqueness and the decision hash are the same text. `source_tmdb` is the verified decision's TMDB id; `source_lid` is set only when the row is assigned to a programme
-// member (whose `film_id` is its Letterboxd id). `canonical_film_id` is never written here (binding is E1b), and a Film test is not widened here.
-const SLOT_INSERT_HEAD="(programme_run_id, film_id, channel_id, start_ms, end_ms, channel, epg_title, basis, match_reason) SELECT ?, ?, s.channel_id, s.start_ms, s.end_ms, s.channel, NULL, 'discovery', ? FROM";
-export const SLOT_INSERT_REFS_SQL=SLOT_INSERT_SQL.replace(SLOT_INSERT_HEAD,"(programme_run_id, film_id, channel_id, start_ms, end_ms, channel, epg_title, basis, match_reason, source_lid, source_tmdb) SELECT ?, ?, s.channel_id, s.start_ms, s.end_ms, s.channel, NULL, 'discovery', ?, ?, ? FROM");
 export const SOURCE_REFS_PROBE_SQL="SELECT (SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='published_epg_show' AND sql LIKE '%source_lid%' AND sql LIKE '%source_tmdb%' AND sql LIKE '%canonical_film_id%')+(SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='published_epg_stage_row' AND sql LIKE '%source_lid%' AND sql LIKE '%source_tmdb%') AS n";
 // AIR-846 (review P1): `source_lid` is a typed Letterboxd id, never a membership fact. It is set only when the assigned Film's id is a member id of the Letterboxd grammar (the same rule as
 // `memberSourceRefs` of `src/published-epg.js`: alphanumeric, so `tmdb_<n>` and any other id with a separator is never a LID); otherwise it stays NULL and only `source_tmdb` is recorded.
 export const SOURCE_LID_GRAMMAR=/^[A-Za-z0-9]+$/;
 const evidencedLid=(isMember,film)=>isMember&&SOURCE_LID_GRAMMAR.test(String(film))?String(film):null;
-async function sourceRefsActive(env,db){
- if(env?.AVAILABILITY_SOURCE_REFS!=='on')return false;
- return Number((await one(db,SOURCE_REFS_PROBE_SQL))?.n)===2;
-}
-// AIR-848 / ADR 0248 decisions 3, 4, 5 and 12. Two separate things, never one predicate:
-//  1. ELIGIBILITY (decisions 3 and 4), decided when the verified decision's references are RESOLVED: while the setting is `on`, the columns are present and the binding module is in scope, a verified decision
-//     is assignable exactly when the shared resolver settles its references (the verified TMDB id, and the member Letterboxd id when the Film is a programme member) to ONE canonical Film. The legacy Film-record test
-//     (a programme member, or a `tmdb_<n>` catalog id with a current admission) is NOT an alternative authority there; it stays only on the off / absent-schema / absent-module path, byte for byte.
+// AIR-848 / ADR 0248 decisions 3, 4, 5 and 12; AIR-861 retired the rollout setting and the legacy Film-record test. Two separate things, never one predicate:
+//  1. ELIGIBILITY (decisions 3 and 4), decided when the verified decision's references are RESOLVED: a verified decision is assignable exactly when the shared resolver settles its references (the verified
+//     TMDB id, and the member Letterboxd id when the Film is a programme member) to ONE canonical Film.
 //  2. ATTACHMENT (decision 5), decided inside the statement: `canonical_film_id = CASE WHEN every capture of the plan still passes its full guard THEN survivor ELSE NULL`. The guard is NOT in the WHERE: an identity that
 //     moved between the resolution and the write writes the row with NULL (the binder attaches it later), it never loses the slot and never aborts the batch.
+// Both need the typed columns (migration 0069) and the binding module. Without either NOTHING is assigned (fail closed): a row without its source references is never written.
 // The stored row keeps the LEGACY STORAGE KEY contract (`storageKey`: the member Letterboxd id, else `tmdb_<n>`); the decision's own `film_id` is only what the decision guard compares. The binding module is bundled AFTER
 // this one, so it is reached late (`availabilityBindingApi()` in the Worker, `context.availabilityBinding` offline) and never at module evaluation.
-const FILM_TEST_CLAUSE="AND (EXISTS (SELECT 1 FROM published_epg_member WHERE programme_run_id=? AND kind='programme' AND film_id=?) OR (?=('tmdb_'||?) AND EXISTS (SELECT 1 FROM discovery_admission WHERE film_id=? AND media_kind='movie' AND tmdb_id=? AND state='current'))) AND NOT EXISTS (SELECT 1 FROM published_epg_show INDEXED BY";
+// ADR 0142 decision 4 (unchanged): the slot coordinates are copied from the observation's slot row, the address and uniqueness guard it, and the batch never moves the published generation.
+export const SLOT_INSERT_SQL="INSERT INTO published_epg_show (programme_run_id, film_id, channel_id, start_ms, end_ms, channel, epg_title, basis, match_reason, source_lid, source_tmdb, canonical_film_id) SELECT ?, ?, s.channel_id, s.start_ms, s.end_ms, s.channel, NULL, 'discovery', ?, ?, ?, CASE WHEN (SELECT ok FROM g)=1 THEN ? ELSE NULL END FROM discovery_observation o JOIN discovery_observation_show s ON s.source_key=o.source_key AND s.observation_key=o.observation_key WHERE o.source_key='active' AND o.residence='active' AND o.seen_in_latest=1 AND o.programme_run_id=? AND o.observation_key=? AND s.channel_id=? AND s.start_ms=? AND s.end_ms IS ? AND EXISTS (SELECT 1 FROM published_epg_authority WHERE id=1 AND mode='d1' AND cutover='open' AND programme_run_id=?) AND EXISTS (SELECT 1 FROM discovery_decision WHERE observation_key=? AND status='verified' AND media_kind='movie' AND tmdb_id=? AND decision_hash=? AND film_id=?) AND NOT EXISTS (SELECT 1 FROM published_epg_show INDEXED BY published_epg_show_by_generation WHERE programme_run_id=? AND channel_id=? AND start_ms=?)";
 const boundSqlMemo=new WeakMap();
 export function boundSlotInsertSql(binding){
  let sql=boundSqlMemo.get(binding);
  if(sql)return sql;
- const refsHead="source_lid, source_tmdb) SELECT ?, ?, s.channel_id, s.start_ms, s.end_ms, s.channel, NULL, 'discovery', ?, ?, ? FROM";
- if(SLOT_INSERT_REFS_SQL.split(refsHead).length!==2||SLOT_INSERT_REFS_SQL.split(FILM_TEST_CLAUSE).length!==2)throw new Error('slot insert statement shape changed');
- sql='WITH g(ok) AS MATERIALIZED (SELECT CASE WHEN '+binding.singlePlanValiditySql('?')+' THEN 1 ELSE 0 END) '
-  +SLOT_INSERT_REFS_SQL
-   .replace(refsHead,"source_lid, source_tmdb, canonical_film_id) SELECT ?, ?, s.channel_id, s.start_ms, s.end_ms, s.channel, NULL, 'discovery', ?, ?, ?, CASE WHEN (SELECT ok FROM g)=1 THEN ? ELSE NULL END FROM")
-   .replace(FILM_TEST_CLAUSE,"AND NOT EXISTS (SELECT 1 FROM published_epg_show INDEXED BY");
+ sql='WITH g(ok) AS MATERIALIZED (SELECT CASE WHEN '+binding.singlePlanValiditySql('?')+' THEN 1 ELSE 0 END) '+SLOT_INSERT_SQL;
  boundSqlMemo.set(binding,sql);
  return sql;
 }
 const bindingOf=context=>context?.availabilityBinding||(typeof availabilityBindingApi==='function'?availabilityBindingApi():null);
+// The binding module, only when the typed columns are present; otherwise null and the caller writes nothing.
+async function typedBinding(db,context){
+ if(Number((await one(db,SOURCE_REFS_PROBE_SQL))?.n)!==2)return null;
+ return bindingOf(context)||null;
+}
 // The reference tuple of an assigned row: the Letterboxd id only for a programme member, the verified TMDB id always.
 export const slotTuple=(isMember,film,tmdb)=>({lid:evidencedLid(isMember,film),tmdb:String(tmdb)});
 // The legacy storage key of the row: the member's Letterboxd id, else `tmdb_<n>` (never the decision's film id when that is neither).
@@ -1809,27 +1799,11 @@ async function resolveSlotTuples(env,binding,tuples){
 }
 const tupleId=tuple=>JSON.stringify([tuple.lid??null,tuple.tmdb??null]);
 // A bound slot statement is submitted only when its actual encoded size is within the cap; otherwise the slot is deferred (not written, nothing aborts, every fence unchanged) and counted `statement_deferred`.
-const slotStatementFits=(statement,refs)=>!refs?.bound||refs.binding.statementBytes(statement)<=refs.binding.ATTACH_STATEMENT_BYTES;
+const slotStatementFits=(statement,binding)=>binding.statementBytes(statement)<=binding.ATTACH_STATEMENT_BYTES;
 const SLOT_BATCH=STATEMENT_CAP-2;
-// `refs.bound` (resolver-eligible rows of the active path): `film` is the STORAGE key; `refs.decisionFilm` is the decision's film id for the decision guard.
-function slotInsert(run,film,key,tmdb,hash,slot,refs=null){
- if(refs?.bound)return [boundSlotInsertSql(refs.binding),[refs.bound.plan,run,film,key,refs.lid,tmdb,refs.bound.survivor,run,key,slot.channelId,slot.startMs,slot.endMs,run,key,tmdb,hash,refs.decisionFilm,run,slot.channelId,slot.startMs]];
- if(refs)return [SLOT_INSERT_REFS_SQL,[run,film,key,refs.lid,tmdb,run,key,slot.channelId,slot.startMs,slot.endMs,run,key,tmdb,hash,film,run,film,film,tmdb,film,tmdb,run,slot.channelId,slot.startMs]];
- return [SLOT_INSERT_SQL,[run,film,key,run,key,slot.channelId,slot.startMs,slot.endMs,run,key,tmdb,hash,film,run,film,film,tmdb,film,tmdb,run,slot.channelId,slot.startMs]];
-}
-// ADR 0142 decision 4: `published_epg_member` has no TMDB column, so the link between a member and its TMDB id comes from the sealed programme document of the run.
-// The document of one run never changes while the pointer guard holds, so the small id map is kept for the last run read.
-let sealedMembers={db:null,run:null,map:new Map()};
-async function sealedMemberTmdb(db,run){
- if(sealedMembers.db===db&&sealedMembers.run===run)return sealedMembers.map;
- const rows=await many(db,"SELECT ordinal, payload_json FROM published_epg_document WHERE programme_run_id=? AND kind='programme' ORDER BY ordinal",[run]);
- const map=new Map();
- try{
-  const document=rows.length?JSON.parse(rows.map(row=>row.payload_json).join('')):null;
-  for(const film of Array.isArray(document?.films)?document.films:[])if(film?.id!=null&&film.tmdbId!=null)map.set(String(film.id),String(film.tmdbId));
- }catch{return new Map();}
- sealedMembers={db,run,map};
- return map;
+// `key` is the observation key, `film` the STORAGE key of the row; `refs.decisionFilm` is the decision's film id for the decision guard.
+function slotInsert(run,film,key,tmdb,hash,slot,refs){
+ return [boundSlotInsertSql(refs.binding),[refs.bound.plan,run,film,key,refs.lid,tmdb,refs.bound.survivor,run,key,slot.channelId,slot.startMs,slot.endMs,run,key,tmdb,hash,refs.decisionFilm,run,slot.channelId,slot.startMs]];
 }
 // AIR-579. The rows an observation key holds in the published run, read at ITS OWN slot coordinates. The caller only ever looks up its own slots
 // (`channel:start`), so selecting by `start_ms` over the existing `(programme_run_id, start_ms)` index returns every row it can use, while the former
@@ -1866,19 +1840,15 @@ export async function assignObservationSlots(env,spec,context={}){
  if(observation.programme_run_id!==run){outcomes.stale_run++;return stop('stale_run');}
  const film=String(row.film_id),tmdb=String(row.tmdb_id);
  const member=await one(db,"SELECT 1 AS present FROM published_epg_member WHERE programme_run_id=? AND kind='programme' AND film_id=?",[run,film]);
- let filmPresent;
- if(member)filmPresent=(await sealedMemberTmdb(db,run)).get(film)===tmdb;
- else filmPresent=!!await one(db,"SELECT 1 AS present FROM discovery_admission WHERE film_id=? AND media_kind='movie' AND tmdb_id=? AND state='current' AND ?=('tmdb_'||?)",[film,tmdb,film,tmdb]);
+ const binding=await typedBinding(db,context);
+ if(!binding)return stop('source_refs_unavailable');
  let payload=null;try{payload=observation.payload_json?JSON.parse(observation.payload_json):null;}catch{payload=null;}
  const confirmation=payload&&Array.isArray(payload.confirmedSlots)?payload:{confirmedTmdbId:observation.confirmed_tmdb_id};
  const slots=(await many(db,"SELECT channel_id, start_ms, end_ms FROM discovery_observation_show WHERE source_key='active' AND observation_key=? ORDER BY ordinal",[key])).map(item=>({channelId:item.channel_id,startMs:item.start_ms,endMs:item.end_ms}));
  const held=await heldSlotRows(db,run,key,slots);
- // Active path (setting on, columns present, binding in scope): the typed Letterboxd id and the storage key come from the ACTUAL programme membership of the decision's film (never from the legacy sealed-TMDB match, which
- // would drop a member's id before the shared resolver can compare both references), and duplicate detection uses that same storage key. Otherwise everything is the legacy path, byte for byte.
- const refsOn=await sourceRefsActive(env,db);
- const binding=refsOn?bindingOf(context):null;
+ // The typed Letterboxd id and the storage key come from the ACTUAL programme membership of the decision's film, and duplicate detection uses that same storage key.
  const isMember=!!member;
- const storage=binding?storageKeyOf(isMember,film,tmdb):film;
+ const storage=storageKeyOf(isMember,film,tmdb);
  const pending=[];
  for(const slot of slots){
   if(held.get(slot.channelId+':'+slot.startMs)===storage){outcomes.present++;continue;}
@@ -1886,18 +1856,17 @@ export async function assignObservationSlots(env,spec,context={}){
   pending.push(slot);
  }
  if(!pending.length)return result;
- // ELIGIBILITY is the shared resolver's verdict alone on the active path; otherwise the legacy Film test decides, as before.
+ // ELIGIBILITY is the shared resolver's verdict alone.
  const tuple=slotTuple(isMember,film,tmdb);
- const resolved=binding?(await resolveSlotTuples(env,binding,[tuple])).get(tupleId(tuple))||null:null;
- const eligible=binding?resolved!==null:filmPresent;
- if(!eligible){outcomes.film_absent+=pending.length;for(const slot of pending)result.skipped.push({channelId:slot.channelId,startMs:slot.startMs,reason:'film_absent'});return stop('film_absent');}
+ const resolved=(await resolveSlotTuples(env,binding,[tuple])).get(tupleId(tuple))||null;
+ if(resolved===null){outcomes.film_absent+=pending.length;for(const slot of pending)result.skipped.push({channelId:slot.channelId,startMs:slot.startMs,reason:'film_absent'});return stop('film_absent');}
  const hash=row.decision_hash;
- const refs=refsOn?{lid:tuple.lid,...(binding?{bound:resolved,binding,decisionFilm:film}:{})}:null;
+ const refs={lid:tuple.lid,bound:resolved,binding,decisionFilm:film};
  // The ACTUAL statements (SQL plus real parameters) are built here and a slot whose statement does not fit the cap is deferred, not written.
  const built=[],writable=[];
  for(const slot of pending){
   const statement=slotInsert(run,storage,key,tmdb,hash,slot,refs);
-  if(!slotStatementFits(statement,refs)){outcomes.statement_deferred++;result.skipped.push({channelId:slot.channelId,startMs:slot.startMs,reason:'statement_deferred'});continue;}
+  if(!slotStatementFits(statement,binding)){outcomes.statement_deferred++;result.skipped.push({channelId:slot.channelId,startMs:slot.startMs,reason:'statement_deferred'});continue;}
   built.push(statement);writable.push(slot);
  }
  const budgetStop=typeof spec.shouldStop==='function'?spec.shouldStop:()=>false;
@@ -1984,7 +1953,9 @@ export async function replayUnassignedSlots(env,spec={},context={}){
  const published=await one(db,"SELECT programme_run_id FROM published_epg_authority WHERE id=1 AND mode='d1' AND cutover='open'");
  const run=published?.programme_run_id??null;
  if(!run||(spec.programmeRunId&&spec.programmeRunId!==run)){result.stale=true;result.complete=true;return result;}
- const refsOn=await sourceRefsActive(env,db),binding=refsOn?bindingOf(context):null;
+ const binding=await typedBinding(db,context);
+ // Fail closed: nothing is written, the cursor stays and the lap is neither complete nor marked.
+ if(!binding){result.refused=true;return result;}
  let cursor=startAfter;
  while(pace.next()){
   if(typeof spec.beforePage==='function')await spec.beforePage({page:result.pages,after:cursor});
@@ -1997,21 +1968,18 @@ export async function replayUnassignedSlots(env,spec={},context={}){
   const films=[...new Set(rows.map(row=>String(row.film_id)))];
   const heldRead=[replayHeldSql(keys.length),[run,...keys]];
   // Independent reads of the page's keys, one round trip. The Discovery lease holder is the only writer of `discovery` rows, so the count taken here is the count before this page's own writes.
-  const [slotRows,memberRows,admittedRows,heldRows]=await manyTogether(db,[
+  const [slotRows,memberRows,heldRows]=await manyTogether(db,[
    [replaySlotsSql(keys.length),[...keys,run]],
    ["SELECT film_id FROM published_epg_member WHERE programme_run_id=? AND kind='programme' AND film_id IN ("+marks(films.length)+")",[run,...films]],
-   ["SELECT film_id, tmdb_id FROM discovery_admission WHERE media_kind='movie' AND state='current' AND film_id IN ("+marks(films.length)+")",films],
    heldRead,
   ]);
   const freeSlots=new Map();
   for(const item of slotRows){const list=freeSlots.get(item.observation_key)||[];list.push({channelId:item.channel_id,startMs:item.start_ms,endMs:item.end_ms});freeSlots.set(item.observation_key,list);}
   const members=new Set(memberRows.map(item=>String(item.film_id)));
-  const admitted=new Map(admittedRows.map(item=>[String(item.film_id),String(item.tmdb_id)]));
-  const sealed=members.size?await sealedMemberTmdb(db,run):null;
-  // One resolution of the page's distinct reference tuples (shared statement budget); a tuple the resolver does not settle keeps the E1a row with no attachment.
+  // One resolution of the page's distinct reference tuples (shared statement budget); a tuple the resolver does not settle assigns nothing.
   const tuples=new Map();
-  // Active path: ACTUAL programme membership gives the typed Letterboxd id and the storage key (the sealed-TMDB match is the legacy test only).
-  if(binding)for(const row of rows){const tuple=slotTuple(members.has(String(row.film_id)),String(row.film_id),row.tmdb_id);tuples.set(tupleId(tuple),tuple);}
+  // ACTUAL programme membership gives the typed Letterboxd id and the storage key.
+  for(const row of rows){const tuple=slotTuple(members.has(String(row.film_id)),String(row.film_id),row.tmdb_id);tuples.set(tupleId(tuple),tuple);}
   const resolvedTuples=await resolveSlotTuples(env,binding,[...tuples.values()]);
   const statements=[];
   for(const row of rows){
@@ -2019,18 +1987,16 @@ export async function replayUnassignedSlots(env,spec={},context={}){
    const film=String(row.film_id),tmdb=String(row.tmdb_id),key=row.observation_key;
    let decision=null;try{decision=JSON.parse(row.decision_json);}catch{decision=null;}
    if(!decision)continue;
-   const filmPresent=members.has(film)?sealed.get(film)===tmdb:(admitted.get(film)===tmdb&&film==='tmdb_'+tmdb);
    let payload=null;try{payload=row.observation_json?JSON.parse(row.observation_json):null;}catch{payload=null;}
    const confirmation=payload&&Array.isArray(payload.confirmedSlots)?payload:{confirmedTmdbId:row.confirmed_tmdb_id};
    const free=freeSlots.get(key)||[];
    for(const slot of free){
     if(!slotEligibility(decision,{start:slot.startMs,end:slot.endMs},slotScanConfirmation(confirmation,{channelId:slot.channelId,start:slot.startMs})).eligible){outcomes.evidence_drift++;if(result.drifts.length<500&&Number.isFinite(slotMinutes(slot.startMs,slot.endMs)))result.drifts.push({key,minutes:slotMinutes(slot.startMs,slot.endMs)});continue;}
-    // Active path: eligibility is the resolver's verdict alone and the row keeps the legacy storage key; otherwise the legacy Film test decides, as before.
-    const isMember=members.has(film),tuple=slotTuple(isMember,film,tmdb),resolved=binding?resolvedTuples.get(tupleId(tuple))||null:null;
-    if(binding?resolved===null:!filmPresent){outcomes.film_absent++;continue;}
-    const refs=refsOn?{lid:tuple.lid,...(binding?{bound:resolved,binding,decisionFilm:film}:{})}:null;
-    const statement=slotInsert(run,binding?storageKeyOf(isMember,film,tmdb):film,key,tmdb,row.decision_hash,slot,refs);
-    if(!slotStatementFits(statement,refs)){outcomes.statement_deferred++;continue;}      // the ACTUAL statement does not fit the cap: deferred, not written
+    // Eligibility is the resolver's verdict alone; the row keeps the legacy storage key.
+    const isMember=members.has(film),tuple=slotTuple(isMember,film,tmdb),resolved=resolvedTuples.get(tupleId(tuple))||null;
+    if(resolved===null){outcomes.film_absent++;continue;}
+    const statement=slotInsert(run,storageKeyOf(isMember,film,tmdb),key,tmdb,row.decision_hash,slot,{lid:tuple.lid,bound:resolved,binding,decisionFilm:film});
+    if(!slotStatementFits(statement,binding)){outcomes.statement_deferred++;continue;}      // the ACTUAL statement does not fit the cap: deferred, not written
     statements.push(statement);
    }
   }
@@ -2094,8 +2060,7 @@ export async function markRunReplayed(env,spec={},context={}){
 // AIR-848 / ADR 0248 decisions 4, 5 and 12. The late attachment: rows the published run holds with typed references and NO canonical Film (`canonical_film_id IS NULL`) are attached when the shared resolver now settles
 // their reference tuple. It runs in the existing cheap pass on the run the published authority points at, pages by keyset over the partial unbound indexes (a TMDB phase, then a Letterboxd-only phase) and writes
 // ONLY `canonical_film_id = survivor WHERE canonical_film_id IS NULL`: never a reassignment, never an unbind (no NULL is ever written), never a slot, decision, title or Film. Each statement carries the plan of its tuple
-// and writes only while every capture of it still passes the full guard and the authority still points at the run. Inert (`inert: true`, no statement of any kind) unless the Worker setting is `on`, the staged columns are present
-// and the binding module is in scope. `after` is `tmdb:<value>` | `lid:<value>` | '' (start); `complete` means the lap ended.
+// and writes only while every capture of it still passes the full guard and the authority still points at the run. Inert (`inert: true`, nothing written) unless the typed columns are present and the binding module is in scope. `after` is `tmdb:<value>` | `lid:<value>` | '' (start); `complete` means the lap ended.
 export const BIND_PAGE=16;
 export const BIND_TMDB_KEYS_SQL="SELECT source_tmdb AS ref FROM published_epg_show WHERE programme_run_id=? AND canonical_film_id IS NULL AND source_tmdb IS NOT NULL AND source_tmdb>? GROUP BY source_tmdb ORDER BY source_tmdb LIMIT ?";
 export const BIND_LID_KEYS_SQL="SELECT source_lid AS ref FROM published_epg_show WHERE programme_run_id=? AND canonical_film_id IS NULL AND source_lid IS NOT NULL AND source_tmdb IS NULL AND source_lid>? GROUP BY source_lid ORDER BY source_lid LIMIT ?";
@@ -2104,8 +2069,7 @@ const bindRemainingSql=(column,count)=>"SELECT COUNT(*) AS n FROM published_epg_
 export async function bindUnattachedRows(env,spec={},context={}){
  const result={inert:true,pages:0,discarded:0,stopReason:null,tuples:0,attached:0,unattached:0,oversize:0,written:0,after:'',complete:false,stale:false};
  const db=database(env);
- if(!await sourceRefsActive(env,db))return result;
- const binding=bindingOf(context);
+ const binding=await typedBinding(db,context);
  if(!binding)return result;
  const lease=context.lease||leaseOf(env);
  if(!lease)throw failed('discovery_lease');

@@ -14,6 +14,7 @@ import {readAuthority as readCacheAuthority} from '../src/metadata-cache.js';
 import {MemoryBucket} from './memory-bucket.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {workerBundle} from './worker-bundle.mjs';
+import {addRefColumns} from './typed-refs-fixture.mjs';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-owner-review-'));
 let databases=0;
@@ -23,6 +24,7 @@ const migrated=(list=names)=>{
  const file=path.join(root,'review-'+(databases++)+'.sqlite');
  const db=d1Standin(file);
  for(const name of list)db.sql(fs.readFileSync('migrations/'+name+'.sql','utf8').replace(/;\s*$/,''));
+ addRefColumns(file);
  return db;
 };
 const one=(db,sql)=>Object.values(db.sql(sql)[0]||{})[0];

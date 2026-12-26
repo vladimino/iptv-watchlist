@@ -22,7 +22,7 @@ function settingsValuesHtml(values){
   +settingsGroup('Расписание и правила',[['Программа передач','с '+settingsClock(schedule.epg)],['Letterboxd',schedule.letterboxd.map(settingsClock).join(' · ')],
    ['Находка',`от ${settingsNumber(rules.findRating.toFixed(1))} или от ${settingsNumber(rules.findHighRating.toFixed(1))} уверенно`],['Повторное напоминание, дней без показов',`${rules.gapDays} · «Особо жду» ${rules.anticipatedGapDays}`]])
   +settingsGroup('Функции',[['Сообщения о сбоях',on(features.monitor,'включены, '+transport,'выключены')],['Импорт архива Letterboxd',on(features.archiveImport,'включён','выключен')],['Проверка русских имён',on(features.personNameCheck,'включена','выключена')],['Новые правила русских названий',localization]])
-  +`<details><summary>Технические</summary><ul class="set-box">${[['Ссылки на источники показов',on(technical.availabilitySourceRefs,'включены','выключены')],['Ожидание нижней сводки',settingsNumber(technical.footerTimeoutMs/1000)+' с']].map(settingsRow).join('')}</ul></details>`;
+  +`<details><summary>Технические</summary><ul class="set-box">${[['Ожидание нижней сводки',settingsNumber(technical.footerTimeoutMs/1000)+' с']].map(settingsRow).join('')}</ul></details>`;
 }
 if(typeof document!=='undefined')startSettings();
 function startSettings(){
