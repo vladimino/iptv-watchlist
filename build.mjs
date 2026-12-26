@@ -56,6 +56,7 @@ assets['/admin-identity-revoke.js']={body:bundleAdmin([fs.readFileSync('src/admi
 assets['/admin/identity/group']={body:fs.readFileSync('public/admin-identity-group.html','utf8'),type:'text/html'};
 assets['/admin-identity-group.js']={body:bundleAdmin([fs.readFileSync('src/admin/identity-group-client.js','utf8'),fs.readFileSync('src/admin/identity-group-view.js','utf8'),fs.readFileSync('public/admin-identity-group.js','utf8')]),type:'text/javascript'};
 assets['/admin/settings']={body:fs.readFileSync('public/admin-settings.html','utf8'),type:'text/html'};
+assets['/admin-settings.js']={body:fs.readFileSync('public/admin-settings.js','utf8'),type:'text/javascript'};
 // Card CU (AIR-611): the settings page. The GET client, the explicit POST client of the owner control route, the pure view logic and the page script.
 assets['/admin/channels']={body:fs.readFileSync('public/admin-channels.html','utf8'),type:'text/html'};
 // AIR-562: the Channel page. The pure parse/validate/view module is the same source the Worker scopes; the playlist is parsed in the page and only normalized entries are sent.

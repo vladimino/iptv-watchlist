@@ -21,13 +21,19 @@
     <div class="admin-workspace">
       <nav class="admin-views" aria-label="Разделы"><a href="/admin" data-return-carry>Панель управления</a><a href="/admin/films" data-return-carry>Фильмы</a><a href="/admin/people" data-return-carry>Люди</a><a href="/admin/letterboxd" data-return-carry>Архив Letterboxd</a><a href="/admin/limb" data-return-carry>Лимб</a><a href="/admin/identity" data-return-carry>Идентификация</a><a href="/admin/channels" data-return-carry>Каналы</a><a href="/admin/settings" aria-current="page" data-return-carry>Настройки</a></nav>
       <div class="admin-main">
-    <p class="muted">Здесь пока нет настроек со значениями.</p>
-    <p class="muted">Паузы и запуск процессов — на вкладке <a href="/admin?tab=processes" data-return-carry>«Процессы»</a>, фильмы, которые перестали обновляться, — на вкладке <a href="/admin" data-return-carry>«Разобрать»</a>.</p>
+        <div class="set">
+          <p id="settings-status" class="admin-state admin-state-stale" role="status">Читаем…</p>
+          <h2 class="set-group">Уведомления</h2>
+          <div id="settings-notifications"></div>
+          <h2 class="set-title">Только просмотр</h2>
+          <div id="settings-values"></div>
+        </div>
       </div>
     </div>
   </main>
   <script src="/return-home.js"></script>
   <script src="/notifications.js"></script>
+  <script src="/admin-settings.js"></script>
   <script src="/status-footer.js"></script>
 </body>
 </html>

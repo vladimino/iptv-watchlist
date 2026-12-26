@@ -290,3 +290,11 @@ Product Owner, 24 December 2026:
 ## Follow-ups
 
 Rare-guest calibration; «Сначала редкие» sorting is outside this scope.
+
+## Amendment 2026-12-26: the type settings move to «Настройки»
+
+**Status:** Proposed. The coordinating session reports the owner's choice to move the switches («Да, перенести»); it is recorded as Accepted, with its approval source, before merge.
+
+- The type switches (`anticipated`, `find`, `person`) are on `/admin/settings`. The history page and the header list keep a link there and no longer read or write the settings. This replaces the settings surface of section 9 and of delivery steps 5 and 9.
+- `GET` and `POST /api/notification-settings` and the stored settings are unchanged, including their authorization: the Worker-wide Cloudflare Access application and the same-origin `Origin` of a `POST`, with no owner check of its own.
+- `/admin/settings` shows other values read-only through `GET /api/admin/settings/values`, which the Worker verifies as the owner's (Access token, audience and owner e-mail). A secret or an address answers only whether it is set.

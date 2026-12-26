@@ -1,15 +1,14 @@
 // AIR-1073 (ADR 0291 sections 6, 9 and 10, stage 1) and AIR-1143: the Notification Center UI over `notifications/2`: the mailbox entry in the header with its
-// unread badge, the short list, the /notifications history page with the type settings. A classic script shared by the programme page and the history page.
+// unread badge, the short list, the /notifications history page (the type settings are on /admin/settings, AIR-1188). A classic script shared by the programme page and the history page.
 //
 // Both lists are grouped by the reason («Особо жду», one group per favourite Person, exceptional finds); the server decides the group and counts it over the whole
 // feed (14 days, plus unread «Особо жду»; AIR-1150). The page shows the first rows of each group and loads the rest per group. The header list holds the unread groups only.
 // Nothing is drawn until the feed has answered. If the feed route answers 404, no control, badge or text exists.
 // Only an explicit button changes the read state, and marking a group or everything asks first: it cannot be undone with one press.
 const Notifications=(()=>{
- const FEED='/api/notifications',SETTINGS='/api/notification-settings',PAGE='/notifications';
+ const FEED='/api/notifications',PAGE='/notifications';
  const MENU=FEED+'?brief=1&unread=1';
  const ZONE='Europe/Madrid';
- const KINDS=[['anticipated','Особо жду'],['find','Исключительная находка'],['person','Любимые персоны']];
  const svg=(path,size=16,width=2)=>`<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="${width}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="${path}"/></svg>`;
  const MAILBOX=svg('M3 13l3-8h12l3 8v6H3zM3 13h5a4 4 0 0 0 8 0h5',22,1.7);
  const ENVELOPE=svg('M3 10l9-7 9 7v10H3zM3 10l9 7 9-7');   // an open envelope: «mark read»
@@ -109,7 +108,7 @@ const Notifications=(()=>{
  function store({fetch:request,now=Date.now}){
   // status: 'loading' (not answered yet), 'hidden' (404: there is no feed), 'ready', 'unavailable' (every other failure; never shown as an empty feed).
   // `menuUnread` and `latestId` are one header read: the count and the bound of its "mark all".
- const state={status:'loading',unread:0,total:0,latestId:null,menuUnread:0,menu:[],pending:new Set(),error:'',settings:null,settingsStatus:'loading'};
+ const state={status:'loading',unread:0,total:0,latestId:null,menuUnread:0,menu:[],pending:new Set(),error:''};
   // The history page's view. `latestId` is the newest notification of the moment the view was read: the bound of its "mark" buttons and of its later pages,
   // so `unread` and the group counts are what those buttons mark.
   const view=state.view={active:false,unreadOnly:false,status:'loading',groups:[],nextGroups:null,latestId:null,unread:0};
@@ -263,23 +262,14 @@ const Notifications=(()=>{
     await Promise.all([readMenu(),view.active?restartView():null]);
    });
   };
-  const takeSettings=data=>{
-   if(data?.contract!=='notification-settings/1'||!Array.isArray(data.settings))throw new Error('unreadable');
-   state.settings=Object.fromEntries(data.settings.map(row=>[row.kind,!!row.enabled]));state.settingsStatus='ready';
-  };
-  async function loadSettings(){
-   try{takeSettings((await call(SETTINGS)).data);}catch{state.settingsStatus='unavailable';}
-   changed();
-  }
-  const setSetting=(kind,enabled)=>write('setting:'+kind,SETTINGS,{kind,enabled},takeSettings);
-  return {state,now,load,openView,moreGroups,moreGroup,setRead,readAll,loadSettings,setSetting,subscribe:listener=>{listeners.add(listener);}};
+  return {state,now,load,openView,moreGroups,moreGroup,setRead,readAll,subscribe:listener=>{listeners.add(listener);}};
  }
 
  // ---- the page ----
  const emptyText='Пока нет уведомлений.',emptyUnreadText='Непрочитанных уведомлений нет.';
  const faultHtml='<p class="notify-status" role="alert">Уведомления сейчас недоступны. <button type="button" class="notify-link" data-notify-retry>Повторить</button></p>';
  const badgeText=count=>count>99?'99+':String(count);
- const HELD=['data-notify-read','data-notify-all','data-notify-group-read','data-notify-group-more','data-notify-more','data-notify-kind','data-notify-close','data-notify-retry'];
+ const HELD=['data-notify-read','data-notify-all','data-notify-group-read','data-notify-group-more','data-notify-more','data-notify-close','data-notify-retry'];
 
  function mount(doc,win,feed){
   const masthead=doc.querySelector('.masthead'),page=doc.getElementById('notify-page');
@@ -355,7 +345,7 @@ const Notifications=(()=>{
    return `<div class="notify-head"><h2>Уведомления${state.unread?' · '+Number(state.unread):''}</h2><button type="button" class="notify-close" data-notify-close aria-label="Закрыть">×</button></div>`
     +errorHtml(state)+body
     +`<div class="notify-foot"><button type="button" class="notify-action" data-notify-all${state.unread?'':' aria-disabled="true"'}>${ENVELOPE}<span>Пометить все прочитанными</span></button>`
-    +`<p><a href="${escape(historyHref())}">Все уведомления →</a><a href="${escape(historyHref('','#settings'))}">Настройки →</a></p></div>`;
+    +`<p><a href="${escape(historyHref())}">Все уведомления →</a><a href="/admin/settings">Настройки →</a></p></div>`;
   }
   function pageHtml(state){
    const view=state.view;
@@ -367,11 +357,6 @@ const Notifications=(()=>{
    return (view.status==='unavailable'?faultHtml:'')
     +(view.groups.length?view.groups.map(group=>groupHtml(group,{home:home(),pending:state.pending,unreadView:view.unreadOnly,now:feed.now()})).join(''):none)
     +(view.nextGroups?'<button type="button" class="notify-more" data-notify-more>Показать ещё группы</button>':'');
-  }
-  function settingsHtml(state){
-   if(state.settingsStatus==='unavailable')return '<p class="notify-status">Настройки сейчас недоступны.</p>';
-   // The server lists `person` only once its storage exists (ADR 0291 stage 2).
-   return KINDS.filter(([kind])=>kind!=='person'||state.settings&&'person' in state.settings).map(([kind,label])=>`<label class="notify-setting"><input type="checkbox" data-notify-kind="${kind}"${state.settings?.[kind]?' checked':''}${state.settings&&!state.pending.has('setting:'+kind)?'':' disabled'}><span>${label}</span></label>`).join('');
   }
   function render(){
    const state=feed.state;
@@ -395,7 +380,6 @@ const Notifications=(()=>{
     doc.getElementById('notify-count-all').textContent=counted?String(state.total):'';
     doc.getElementById('notify-count-unread').textContent=counted?String(state.unread):'';
     for(const [id,on] of [['notify-view-all',false],['notify-view-unread',true]])doc.getElementById(id).setAttribute('aria-pressed',String(state.view.unreadOnly===on));
-    paint(doc.getElementById('notify-settings'),settingsHtml(state));
    }
   }
   // The choice stays in the address, as the filters of the other pages do, so a reload and Back keep it.
@@ -419,7 +403,7 @@ const Notifications=(()=>{
    const more=target.closest('[data-notify-group-more]');
    if(more){feed.moreGroup(more.getAttribute('data-notify-group-more'));return;}
    if(target.closest('[data-notify-more]')){feed.moreGroups();return;}
-   if(target.closest('[data-notify-retry]')){feed.load();if(page)feed.loadSettings();return;}
+   if(target.closest('[data-notify-retry]')){feed.load();return;}
    if(target.closest('[data-notify-close]'))close(true);
   });
   // A press outside closes the list; the confirmation dialog belongs to it. `composedPath` still holds the panel when a redraw has removed the pressed button.
@@ -427,10 +411,6 @@ const Notifications=(()=>{
   // The list closes before the programme page follows a link inside it (that page routes clicks itself).
   doc.addEventListener('click',event=>{if(open&&event.target?.closest?.('.notify-panel a'))close();},true);
   doc.addEventListener('keydown',event=>{if(open&&!dialog&&event.key==='Escape'){event.preventDefault();close(true);}});
-  doc.addEventListener('change',event=>{
-   const box=event.target?.closest?.('[data-notify-kind]');
-   if(box)feed.setSetting(box.getAttribute('data-notify-kind'),box.checked);
-  });
   win.addEventListener('popstate',()=>close());
   win.addEventListener('focus',()=>feed.load());
   doc.addEventListener('visibilitychange',()=>{if(!doc.hidden)feed.load();});
@@ -438,7 +418,6 @@ const Notifications=(()=>{
   render();
   if(page){
    feed.openView(new URL(win.location.href).searchParams.get('show')==='unread');
-   feed.loadSettings().then(()=>{if(win.location.hash==='#settings')doc.getElementById('settings')?.scrollIntoView?.();});
   }
   feed.load();
  }
