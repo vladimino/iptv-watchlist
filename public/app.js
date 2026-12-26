@@ -3769,13 +3769,16 @@ const footerShown=new Set();
 // The pages of one browser share the last good answer of each part: one under 30 seconds old is shown without a read, an older one stands in (dated) when the read fails.
 const FOOTER_STORE='iptv.footer.2',FOOTER_SHARE_MS=30000,FOOTER_KEEP_MS=86400000;
 function storedFooter(){try{const kept=JSON.parse(window.localStorage?.getItem(FOOTER_STORE)||'null');return kept&&typeof kept==='object'?kept:{};}catch{return {};}}
-function keptFooterPart(part,maxAge){const kept=storedFooter()[part],age=Date.now()-kept?.at;return kept?.data&&age>=0&&age<maxAge?kept:null;}
+function keptFooterPart(part,maxAge){const kept=storedFooter()[part],age=Date.now()-kept?.at;return kept?.data&&age>=0&&age<maxAge?{...kept,data:dropExpiredFooter(kept.data)}:null;}
+// A block kept from an earlier read ages from that read, not from the copy that carries it.
+function dropExpiredFooter(data,now=Date.now()){const expired=Object.entries(data.keptAt||{}).filter(([,at])=>!(now-at<FOOTER_KEEP_MS));if(!expired.length)return data;const fresh={...data,keptAt:{...data.keptAt}};for(const [key] of expired){fresh[key]=null;delete fresh.keptAt[key];}return fresh;}
+function footerDataAt(data,at){return Math.min(at,...Object.values(data?.keptAt||{}));}
 function storeFooterPart(part,data){try{window.localStorage?.setItem(FOOTER_STORE,JSON.stringify({...storedFooter(),[part]:{at:Date.now(),data}}));}catch{/* a full or blocked store only costs the next page a read */}}
 // AIR-993: a block the server could not read this time keeps the last read one (under a day old) with the time it was read; it never overwrites a number with «нет данных».
 function footerKeepKnown(data,now=Date.now()){
  if(data?.part!=='index')return data;
  const kept=keptFooterPart('index',FOOTER_KEEP_MS),previous=kept?.data,merged={...data},times=[];
- const known={collection:block=>block?.state==='ok',coverage:block=>footerInt(block?.confirmedFilmsTotal)!==null&&footerInt(block?.currentPredictionsTotal)!==null};
+ const known={collection:block=>block?.state==='ok'&&['total','watched','rated','watchlist'].every(field=>footerInt(block[field])!==null),coverage:block=>footerInt(block?.confirmedFilmsTotal)!==null&&footerInt(block?.currentPredictionsTotal)!==null};
  for(const [key,read] of Object.entries(known)){
   const at=previous?.keptAt?.[key]??kept?.at;
   if(read(data[key])||!read(previous?.[key])||!(now-at<FOOTER_KEEP_MS))continue;
@@ -3784,7 +3787,7 @@ function footerKeepKnown(data,now=Date.now()){
  return times.length?merged:data;
 }
 function noteFooterKept(data){const times=Object.values(data?.keptAt||{}),stale=$('#status-stale-note');if(times.length&&stale){stale.hidden=false;stale.textContent=`Часть цифр не прочитана. Показаны данные от ${madridStamp(Math.min(...times))}.`;}}
-function showFooterPart(part,data){renderFooterStatus(data);footerShown.add(part);noteFooterKept(data);}
+function showFooterPart(part,data){renderFooterStatus(data);footerShown.add(part);}
 function paintFooterLine(level,text,extra=''){
  const line=$('#footer-line'),badge=$('#footer-badge'),more=$('#footer-line-extra');
  if(line)line.textContent=text;if(more)more.textContent=extra;
@@ -3804,6 +3807,8 @@ function renderFooterStatus(data){
  }
  paintFooterQueues(view);
  if(parts.includes('state')){const stale=$('#status-stale-note');if(stale){stale.hidden=true;stale.textContent='';}}
+ // The note stands for as long as kept numbers are on screen, whichever part was painted last.
+ noteFooterKept(footerFacts.index);
 }
 // A failed refresh keeps the last confirmed counts on screen as a stale snapshot, says how old it is, and shows health as unavailable:
 // an old «Всё работает» is never presented as the current state.
@@ -3819,8 +3824,8 @@ function footerFailure(kind){const note=$('#status-stale-note');if(!note||!note.
 async function readFooterPart(part,signal){
  let failure='network';
  const shared=keptFooterPart(part,FOOTER_SHARE_MS);
- if(shared){try{if(part==='state')footerHealthLost=false;showFooterPart(part,shared.data);return {at:shared.at};}catch{/* an unreadable stored answer is read again */}}
- try{const response=await fetch('/api/enrichment/footer/status?part='+part+(part==='recognition'&&footerFacts.state?.integrations?.sources?.some(source=>source.id==='person_enrichment'&&source.lowerBound)?'&backlog=capped':''),signal?{signal}:undefined);if(!response.ok){failure='http_'+(Number.isInteger(response.status)?response.status:'error');throw new Error(failure);}failure='bad_json';const data=footerKeepKnown(await response.json());failure='render';if(part==='state')footerHealthLost=false;renderFooterStatus(data);footerShown.add(part);storeFooterPart(part,data);noteFooterKept(data);return {at:Date.now()};}
+ if(shared){try{if(part==='state')footerHealthLost=false;showFooterPart(part,shared.data);return {at:footerDataAt(shared.data,shared.at)};}catch{/* an unreadable stored answer is read again */}}
+ try{const response=await fetch('/api/enrichment/footer/status?part='+part+(part==='recognition'&&footerFacts.state?.integrations?.sources?.some(source=>source.id==='person_enrichment'&&source.lowerBound)?'&backlog=capped':''),signal?{signal}:undefined);if(!response.ok){failure='http_'+(Number.isInteger(response.status)?response.status:'error');throw new Error(failure);}failure='bad_json';const data=footerKeepKnown(await response.json());failure='render';if(part==='state')footerHealthLost=false;renderFooterStatus(data);footerShown.add(part);storeFooterPart(part,data);return {at:footerDataAt(data,Date.now())};}
  catch{return {failure:signal?.aborted?'timeout':failure};}
 }
 // The queue numbers behind «Показать детали», read when the details are opened and never by the 60-second refresh.
@@ -3849,7 +3854,7 @@ async function loadPredictionQueue(options={}){
    failed.push(part);kind=result.failure;
    // A stored answer replaces an empty line, under the date it was read.
    const kept=keptFooterPart(part,FOOTER_KEEP_MS);
-   if(kept&&!footerShown.has(part)){try{showFooterPart(part,kept.data);footerReadAt=footerReadAt?Math.min(footerReadAt,kept.at):kept.at;}catch{}}
+   if(kept&&!footerShown.has(part)){try{showFooterPart(part,kept.data);const at=footerDataAt(kept.data,kept.at);footerReadAt=footerReadAt?Math.min(footerReadAt,at):at;}catch{}}
    // Health already on screen stops being current at once, not after the slower parts.
    if(part==='state'&&footerShown.has(part))markFooterUnreadable();
   }
