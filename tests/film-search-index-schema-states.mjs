@@ -334,7 +334,8 @@ for(const owner of ['d1','r2'])for(const name of Object.keys(allCalls)){
  }
  for(const kind of ['v67absent']){
   const discovery=batches=>batches.flat().filter(([text])=>/UPDATE film SET discovered_at_ms=/.test(text));
-  const rest=batches=>batches.map(batch=>batch.filter(([text])=>!/UPDATE film SET discovered_at_ms=/.test(text)));
+  // ADR 0311 (migration 0113): where the removal view exists the merge batch also asserts that neither Film is removed.
+  const rest=batches=>batches.map(batch=>batch.filter(([text])=>!/UPDATE film SET discovered_at_ms=|FROM film_removed /.test(text)));
   assert.equal(discovery(runs.v59.batches).length,0);
   assert.equal(discovery(runs[kind].batches).length,1,kind+': the current chain adds the discovery-order merge and nothing else');
   assert.deepEqual(rest(runs[kind].batches),rest(runs.v59.batches),kind+': the merge batches equal the legacy ones aside from discovery order');
