@@ -272,7 +272,7 @@ export function dormantProblems(state){
 }
 
 // ---- decisions ----
-// Inclusive on both sides: from :55:00.000 to :05:00.000 UTC the window is closed.
+// Inclusive on both sides: from :03:00.000 to :13:00.000 UTC the window is closed.
 export const nearHourlyTick=nowMs=>{const date=new Date(nowMs);const intoHour=(date.getUTCMinutes()*60+date.getUTCSeconds())*1000+date.getUTCMilliseconds();const fromTick=(intoHour-HOURLY_TICK_MINUTE*60000+3600000)%3600000;return fromTick<=TICK_GUARD_MINUTES*60000||fromTick>=(60-TICK_GUARD_MINUTES)*60000;};
 export function busyReason(state,item,{nowMs}){
  const q=state.quiet;

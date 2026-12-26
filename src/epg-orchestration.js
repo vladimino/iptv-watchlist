@@ -786,7 +786,8 @@ function frozenDay(run){
   const {dayKey,due}=policy().dailyDue(now,schedule());
   if(!due)return {started:false,reason:'not_due'};
   const stored=await readControl(env);
-  if(stored.malformed||stored.record?.runKey===dayKey)return {started:false,reason:'claimed'};
+  // An earlier day's unfinished run is recovered by the hourly tick only, so its failure budget is not spent four times as fast.
+  if(stored.malformed||stored.record?.runKey===dayKey||!['idle','done'].includes(stored.record?.phase))return {started:false,reason:'claimed'};
   const result=await ensureWorkflow(env,{now,random});
   console.log(JSON.stringify({event:'epg_missed_start',started:result.started===true,reason:result.reason||null}));
   return result;
