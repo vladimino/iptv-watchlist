@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Админка: Обзор · В эфире</title>
-  <meta name="description" content="Страница владельца: что в порядке, что нет и что сделать.">
+  <meta name="description" content="Страница владельца: что разобрать, журнал запусков и фоновые процессы.">
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%23d9f279'/%3E%3Cpath d='M11 8v16l13-8z' fill='%23171b17'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="/styles.css">
   <link rel="stylesheet" href="/admin.css">
@@ -21,8 +21,14 @@
     <div class="admin-workspace">
       <nav class="admin-views" aria-label="Разделы"><a href="/admin" aria-current="page" data-return-carry>Обзор</a><a href="/admin/films" data-return-carry>Фильмы</a><a href="/admin/people" data-return-carry>Люди</a><a href="/admin/letterboxd" data-return-carry>Архив Letterboxd</a><a href="/admin/limb" data-return-carry>Лимб</a><a href="/admin/identity" data-return-carry>Идентификация</a><a href="/admin/channels" data-return-carry>Каналы</a><a href="/admin/settings" data-return-carry>Настройки</a></nav>
       <div class="admin-main">
-        <p id="overview-status" class="admin-state" role="status">Читаем…</p>
-        <div id="overview" class="ov"></div>
+        <nav id="overview-tabs" class="ov-tabs" role="tablist" aria-label="Обзор"></nav>
+        <p id="overview-status" class="admin-state admin-state-stale" role="status">Читаем…</p>
+        <div id="overview" class="ov" role="tabpanel"></div>
+        <dialog id="background-confirm" class="background-dialog" aria-labelledby="background-confirm-title">
+          <h3 id="background-confirm-title"></h3>
+          <p id="background-confirm-text"></p>
+          <div class="background-dialog-actions"><button type="button" id="background-cancel" class="admin-more">Отмена</button><button type="button" id="background-confirm-yes" class="background-button is-pause"></button></div>
+        </dialog>
       </div>
     </div>
   </main>
