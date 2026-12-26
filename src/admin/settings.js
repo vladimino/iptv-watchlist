@@ -126,12 +126,11 @@ async function catalogEnrichmentEffective(env){
  const out={configured:true,control:control?{state:control.state,generation:Number(control.generation),revision:Number(control.revision),updatedAt:control.updated_at,updatedBy:control.updated_by}:{state:'inactive',generation:0,revision:0,updatedAt:null,updatedBy:null}};
  out.scopes=(await all('SELECT scope,activated,enabled,cutoff_at,bootstrap_state,revision FROM catalog_enrichment_scope ORDER BY scope')).map(row=>({scope:row.scope,activated:!!row.activated,enabled:!!row.enabled,cutoffAt:row.cutoff_at,bootstrapState:row.bootstrap_state,revision:Number(row.revision)}));
  const tick=await first("SELECT tick_id,started_at,finished_at,state,counts_json FROM catalog_enrichment_tick WHERE tick_id NOT LIKE 'person:%' ORDER BY started_at DESC LIMIT 1");
- // ADR 0290: the Person executor: whether it is the selected Person owner, its lease and newest run
+ // ADR 0290: the Person executor: its lease and newest run
  out.personExecutor=await (async()=>{
-  const row=await first("SELECT outcome FROM projection_run WHERE projection='person_enrichment_executor'");
   const held=await first("SELECT lease_until FROM projection_run WHERE projection='person_enrichment' AND lease_id IS NOT NULL");
   const last=await first("SELECT tick_id,started_at,finished_at,state,json_extract(counts_json,'$.msPerStatement') AS ms FROM catalog_enrichment_tick INDEXED BY catalog_enrichment_tick_recent WHERE started_at>=? AND tick_id>='person:' AND tick_id<'person;' ORDER BY started_at DESC LIMIT 1",[new Date(Date.now()-86400000).toISOString()]);
-  return {selected:row?.outcome==='executor',leaseUntil:held?.lease_until??null,lastRun:last?{tickId:last.tick_id,startedAt:last.started_at,finishedAt:last.finished_at,state:last.state,msPerStatement:last.ms??null}:null};
+  return {leaseUntil:held?.lease_until??null,lastRun:last?{tickId:last.tick_id,startedAt:last.started_at,finishedAt:last.finished_at,state:last.state,msPerStatement:last.ms??null}:null};
  })().catch(()=>null);
  out.lastRun=tick?{tickId:tick.tick_id,startedAt:tick.started_at,finishedAt:tick.finished_at,state:tick.state,counts:(()=>{try{return JSON.parse(tick.counts_json);}catch{return null;}})()}:null;
  // after a pause a run may still be draining: its entry has not been written as stopped, and its lease is live
@@ -154,13 +153,8 @@ async function catalogEnrichmentEffective(env){
 // ---- the writes ----
 function catalogEnrichmentRequest(body){
  const action=body.action;
- if(!['pause','resume','retry','person_executor_on','person_executor_off'].includes(action))return {error:'invalid_action'};
+ if(!['pause','resume','retry'].includes(action))return {error:'invalid_action'};
  if(typeof body.requestId!=='string'||!CATALOG_ENRICHMENT_REQUEST_ID.test(body.requestId))return {error:'invalid_request_id'};
- // ADR 0290: the Person owner switch is idempotent: no revision
- if(action==='person_executor_on'||action==='person_executor_off'){
-  const extra=Object.keys(body).filter(key=>!['action','requestId'].includes(key));
-  return extra.length?{error:'unknown_field'}:{action,requestId:body.requestId};
- }
  if(action!=='retry'){
   if(!Number.isInteger(body.expectedRevision)||body.expectedRevision<0)return {error:'invalid_expected_revision'};
   const extra=Object.keys(body).filter(key=>!['action','expectedRevision','requestId'].includes(key));
@@ -308,22 +302,11 @@ async function adminSettingsRoute(request,env,url){
  if(input.error)return adminError(input.error,400);
  return catalogEnrichmentApply(env,input,access.by);
 }
-// The write of an already validated request by an already verified owner: shared by the route above and by /mcp/site (AIR-1091). `input.expectedSelected` (MCP only) makes the executor switch a compare-and-swap.
+// The write of an already validated request by an already verified owner: shared by the route above and by /mcp/site (AIR-1091).
 async function catalogEnrichmentApply(env,input,by){
  if(!env.DB)return adminError('unavailable',503);
  const at=new Date().toISOString();
  if(input.action==='retry'){const outcome=await catalogEnrichmentRetry(env,input,by,at);if(outcome.status===200||outcome.body?.outcome==='unknown')await catalogEnrichmentWake(env);return json(outcome.body,outcome.status);}
- if(input.action==='person_executor_on'||input.action==='person_executor_off'){
-  if(typeof PersonEnrichmentRunner==='undefined'||typeof PersonEnrichmentLane==='undefined')return adminError('control_unavailable',503);
-  const on=input.action==='person_executor_on';
-  let state;
-  try{state=await PersonEnrichmentLane.setPersonExecutor(env,{on,by,at,expected:input.expectedSelected});}catch{return adminError('unavailable',503);}
-  if(state.changed===false)return json({error:'record_changed',refusal:'record_changed',executor:state.executor},409);
-  // the new owner is woken at once; a lost wake is recovered by the reconcile cron
-  if(on)await PersonEnrichmentRunner.reconcilePerson(env).catch(()=>null);
-  else await catalogEnrichmentWake(env);
-  return json({ok:true,outcome:'applied',action:input.action,requestId:input.requestId,executor:state.executor});
- }
  if(typeof CatalogEnrichmentStore==='undefined')return adminError('control_unavailable',503);
  let result;
  try{result=await CatalogEnrichmentStore.changeControl(env,{action:input.action,expectedRevision:input.expectedRevision,by,at});}

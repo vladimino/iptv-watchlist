@@ -148,7 +148,7 @@ flowchart LR
 
 ### Person Enrichment stream (AIR-981 U3)
 
-The hourly Monitor judges the Person lane of the shared Catalog Enrichment drain from the one shared read-only status model (the same facts as the Events Person line and the footer), never from a second classification: honest waiting (a live lease, a Film hold, a pause, an absent or disabled scope) is not an alert; `stuck`, `failing` and an unreadable status are ordinary issues confirmed on a second snapshot. A Film lane wedged while holding the lease is the Film `catalog_enrichment` stream's to catch. Contract and verdict table: [Person Enrichment stream](../reference/api/monitor.md#person-enrichment-stream).
+The hourly Monitor judges the Person executor from the one shared read-only status model (the same facts as the Events Person line and the footer), never from a second classification: honest waiting (a pause, an absent or disabled scope) is not an alert; `stuck`, `failing` and an unreadable status are ordinary issues confirmed on a second snapshot. A stuck Film drain is the Film `catalog_enrichment` stream's to catch and does not affect this one. Contract and verdict table: [Person Enrichment stream](../reference/api/monitor.md#person-enrichment-stream).
 
 ## Canonical Producer outcomes in the user Events Log (AIR-594)
 

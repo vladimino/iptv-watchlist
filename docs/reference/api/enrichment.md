@@ -159,7 +159,6 @@ The object also carries `owed` (`true`, `false`, or `null` for unknown), `eligib
   | `bootstrapping` | `running` / `person_bootstrapping` | |
   | `active` (reason `progressing`) | `running` / `person_active` | |
   | `active` (otherwise) | `waiting` / `person_between_runs` | |
-  | `waiting_film` | `waiting` / `person_waiting_film` | Film lease or hold: an honest wait |
   | `idle` | `healthy` / `person_idle` | backlog is shown, never required to be 0 |
   | `idle` (`backoff_wait`) | `waiting` / `person_backoff_wait` | |
   | `stale` | `degraded` / `person_stale` | 2 h without Person progress |

@@ -1,12 +1,12 @@
 // AIR-697 (ADR 0290). The Person Enrichment executor: its own Workflow instance, lease, statement budget and tick rows, independent of the Film queue of the Catalog Enrichment drain. The typed Person state, producer, writer,
-// signals, selection order (ADR 0287) and cooldowns are the drain's. It works only while the owner selector row says `executor` (amendment: staged activation); the Catalog Enrichment control (pause) and the `person` scope row stop it too.
+// signals, selection order (ADR 0287) and cooldowns are shared with the rest of Catalog Enrichment. It is the only owner of Person work; the Catalog Enrichment control (pause), the owner's pause of people (ADR 0303) and the `person` scope row stop it.
 // Load: one instance, a fixed duty cycle (`DUTY`: it sleeps as long as it worked), a doubling pause while D1 answers `overloaded`, and no write under an EPG publication hold.
 import {backgroundHeld,backgroundPaused,ownerRunEnv} from './background-pause.js';
 import {createGateReuse,database,many,one} from './film-person-authority.js';
 import {countingEnv,rateOf,epgPublicationWindow,EPG_RECHECK_MS} from './catalog-enrichment-drain.js';
 import {readControl} from './catalog-enrichment-store.js';
 import {reportTick} from './catalog-enrichment-episode-d1.js';
-import {scopeOn,consumeSignals,consumeSignalsOf,peekDue,settleNameReceipts,runUnit,unitKey,aiPage,runAi,personExecutorSelected} from './person-enrichment-lane.js';
+import {scopeOn,consumeSignals,consumeSignalsOf,peekDue,settleNameReceipts,runUnit,unitKey,aiPage,runAi} from './person-enrichment-lane.js';
 import {readAiCursor,writeAiCursor,AI_REST_MS,mootSignals,rearmRechecks,metrics,claimMetrics,deferThrownWork} from './person-enrichment-store.js';
 import {nextLane} from './person-enrichment-plan.js';
 import {priorityWork} from './person-enrichment-priority.js';
@@ -65,7 +65,6 @@ export async function drainPerson(rawEnv,{runId,clock=()=>new Date().toISOString
  const control=await readControl(env);
  if(control.state!=='active')return stopped(control.state==='paused'?'paused':'not_active');
  if(await backgroundPaused(env,'people',{instanceId:leaseId}))return stopped('paused'); // AIR-1157 (ADR 0303): the owner's pause of people, or «stop all»
- if(!await personExecutorSelected(env))return stopped('not_selected');
  const generation=control.generation;
  const scope=await scopeOn(env);
  if(!scope)return stopped('scope_off');
@@ -87,7 +86,7 @@ export async function drainPerson(rawEnv,{runId,clock=()=>new Date().toISOString
  }finally{
   if(tick)await reportTick(env,{tickId,attemptGen:null,state:['idle','budget'].includes(result?.stop)?'finished':'stopped',finishedAt:clock(),counts:result?.counts||counts,stop:result?.stop||'error',budget:{statements:limits.statements}}).catch(()=>false);
   // a slice that stops the instance frees the lease at once; between the slices of one instance it stays
-  if(release||['idle','paused','not_active','scope_off','not_selected','lease_lost'].includes(result?.stop))try{await releasePersonLease(env,{leaseId,now:clock()});}catch{/* the lease expires */}
+  if(release||['idle','paused','not_active','scope_off','lease_lost'].includes(result?.stop))try{await releasePersonLease(env,{leaseId,now:clock()});}catch{/* the lease expires */}
  }
  return result;
 
@@ -127,7 +126,7 @@ export async function drainPerson(rawEnv,{runId,clock=()=>new Date().toISOString
   },options);
   await inbox();
   await overhead(async canStart=>{
-   // AIR-946: signals of merged-away Persons are closed by the selected owner; the drain skips its whole Person lane while this executor is selected
+   // AIR-946: signals of merged-away Persons are closed here
    if(canStart())try{await mootSignals(env,{generation,leaseId,now:clock()});}catch{counts.personErrors++;spared++;}
    if(canStart())try{counts.personSettled+=await settleNameReceipts(env,{now:clock()});}catch{counts.personErrors++;spared++;/* a settlement failure never blocks the units: they are re-driven by their own state */}
    if(canStart())counts.personRearmed+=await rearmRechecks(env,{generation,leaseId,now:clock()});
@@ -154,7 +153,7 @@ export async function drainPerson(rawEnv,{runId,clock=()=>new Date().toISOString
   const aiPageItem=()=>({source:'ai-page',personId:'',part:'name',dueSince:'',aiPage:true});
   const resting=()=>{const w=aiCursor.ordinary;return w.after===null&&w.restUntil!==null&&w.restUntil>clock();};
 
-  // The stop controls, the lease and the publication hold are re-read every `guardMs`, not before every unit: every write batch asserts control, lease, owner and scope itself
+  // The stop controls, the lease and the publication hold are re-read every `guardMs`, not before every unit: every write batch asserts control, lease and scope itself
   let checkedAt=null;
   for(;;){
    if(overloaded)return finish('overloaded');
@@ -165,7 +164,6 @@ export async function drainPerson(rawEnv,{runId,clock=()=>new Date().toISOString
     if(fresh.state!=='active')return finish(fresh.state==='paused'?'paused':'not_active');
     if(await backgroundPaused(env,'people',{instanceId:leaseId}))return finish('paused');
     if(fresh.generation!==generation)return finish('generation_moved');
-    if(!await personExecutorSelected(env))return finish('not_selected');
     if(!await acquirePersonLease(env,{leaseId,now:clock()}))return finish('lease_lost');
     const hold=await held();
     if(hold)return finish('held',{until:Number.isFinite(hold.until)?hold.until:Date.parse(clock())+EPG_RECHECK_MS});
@@ -258,12 +256,11 @@ const releasedOrExpired=async(env,now)=>{
  const row=await one(database(env),'SELECT lease_id,lease_until FROM projection_run WHERE projection=?',[LEASE_PROJECTION]);
  return !row?.lease_id||row.lease_until<=now;
 };
-// The reconcile (the periodic cron and the owner resume): creates an instance when the executor is selected and no live lease exists. Two instances are harmless: the lease admits one.
+// The reconcile (the periodic cron, the owner resume and the activation wake): creates an instance when no live lease exists. Two instances are harmless: the lease admits one.
 export async function reconcilePerson(env,{clock=Date.now,create=null,ownerAt=null,parent=null}={}){
  const workflow=env?.PERSON_ENRICHMENT_WORKFLOW;
  if(!create&&typeof workflow?.create!=='function')return {result:'no_binding'};
  try{
-  if(!await personExecutorSelected(env))return {result:'held',reason:'not_selected'};
   const control=await readControl(env);
   if(control.state!=='active')return {result:'held',reason:'control'};
   if(await backgroundHeld(env,'people',{ownerAt,instanceId:parent}))return {result:'held',reason:'background_paused'};
@@ -296,7 +293,7 @@ export async function runPersonWorkflow(env,payload,step,deps={}){
     return {stop:failureClass(error)==='d1_overloaded'?'overloaded':'error_backoff',workMs:0,until:null};
    }
   });
-  if(['idle','paused','not_active','scope_off','not_selected','lease_held','lease_lost'].includes(out.stop))return {stop:out.stop,slices:slice+1};
+  if(['idle','paused','not_active','scope_off','lease_held','lease_lost'].includes(out.stop))return {stop:out.stop,slices:slice+1};
   overloads=out.stop==='overloaded'||out.stop==='error_backoff'?overloads+1:0;
   const pause=overloads?OVERLOAD_DELAYS_MS[Math.min(overloads,OVERLOAD_DELAYS_MS.length)-1]
    :out.stop==='held'?EPG_RECHECK_MS

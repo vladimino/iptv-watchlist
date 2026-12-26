@@ -18,7 +18,7 @@ flowchart TB
         prediction["Prediction runner handlers"]
         discovery["Discovery chunk engine, called only by the Workflow"]
         catalogD1["src/catalog-d1.js: read-only relational views"]
-        persons["Person Enrichment Workflow, EU, one paced instance, off until selected (ADR 0290)"]
+        persons["Person Enrichment Workflow, EU, one paced instance, sole owner of Person work (ADR 0290)"]
         route --> sync
         route -->|GET /api/d1/*| catalogD1
         route --> prediction
@@ -38,7 +38,7 @@ flowchart TB
     prediction -.->|current: mutable predictions in D1, schema v7 marker d1| d1
     discovery <--> store
     catalogD1 -->|SELECT only| d1
-    cron15["Cloudflare cron trigger: 11-59/15 * * * *"] -.->|reconcile when selected and no live lease| persons
+    cron15["Cloudflare cron trigger: 11-59/15 * * * *"] -.->|reconcile when no live lease| persons
     persons -->|"guarded Person writes, own lease"| d1
     cron -.->|reconcileDiscoveryWorkflow when admission passes| workflow
     fastCron -.->|reconcileDiscoveryRecovery: recover a stopped or dead Workflow, or a missed EPG handoff| workflow

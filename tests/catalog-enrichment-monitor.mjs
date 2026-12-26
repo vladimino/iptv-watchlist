@@ -9,6 +9,7 @@ import * as P from '../src/domain/monitor-policy.js';
 import {dailyDue} from '../src/domain/orchestration-policy.js';
 import {readMonitorFacts,totalStopSql,justifiedFilms} from '../src/catalog-enrichment-store.js';
 import {drain,BUDGET} from '../src/catalog-enrichment-drain.js';
+import {drainPerson} from '../src/person-enrichment-executor.js';
 import {writeRecordEvidence} from '../src/canonical-person-store.js';
 import {emitStatement} from '../src/person-enrichment-store.js';
 import {readPersonEnrichmentStatus} from '../src/person-enrichment-status.js';
@@ -165,7 +166,10 @@ const base=(over={})=>({configured:true,control:{state:'active',generation:3},en
   return res(200,JSON.stringify(tmdb?{id,release_date:'1999-03-30',runtime:100,overview:'s',poster_path:'/p.jpg',genres:[{id:18,name:'G'}],credits:{cast:[],crew:[{id:id*10,name:'D',job:'Director'}]},translations:{translations:[{iso_639_1:'ru',iso_3166_1:'RU',data:{title:'T',overview:''}}]},images:{posters:[]}}:{results:{bindings:[]}}));
  };
  let runs=0;
- const hour=async(w,h,failing,budget)=>{let k=0;const at=T0+h*HOUR;await drain(w.env,{runId:'mon-'+(runs++),clock:()=>new Date(at+(k++)).toISOString(),tools:{},...(budget?{budget}:{}),fetchImpl:async url=>answer(url,failing)});};
+ // one Film drain run and one Person executor slice (ADR 0290); `handoverAt` of a test budget bounds both
+ const hour=async(w,h,failing,budget)=>{let k=0;const at=T0+h*HOUR,clock=()=>new Date(at+(k++)).toISOString(),fetchImpl=async url=>answer(url,failing);
+  await drain(w.env,{runId:'mon-'+(runs++),clock,tools:{},...(budget?{budget}:{}),fetchImpl});
+  await drainPerson(w.env,{runId:'mon-'+(runs++),clock,fetchImpl,budget:{statements:budget?budget.handoverAt:1500,sliceMs:1e9}});};
  const judge=async(w,h)=>P.evaluateCatalogEnrichment(await readMonitorFacts(w.env,{now:T0+h*HOUR+10*MIN}),T0+h*HOUR+10*MIN);
  const films=n=>Array.from({length:n},(_,i)=>100+i);
  for(const status of [503,401]){
@@ -188,7 +192,7 @@ const base=(over={})=>({configured:true,control:{state:'active',generation:3},en
   assert.deepEqual(keys(await judge(w,125)),['catalog_enrichment_no_progress'],'a day after the resume with still nothing committed');
   assert.equal((await readMonitorFacts(w.env,{now:T0+125*HOUR+10*MIN})).totalStop.films,12);
  }
- // ---- the Person lane beside failing Films, through the real drainer and production writer: only settled Person work is committed work ----
+ // ---- Person work beside failing Films, through the real drainer and executor and production writer: only settled Person work is committed work ----
  async function personCases(){
   for(const persons of [1,30]){
    const w=world(films(12));
@@ -239,7 +243,7 @@ const base=(over={})=>({configured:true,control:{state:'active',generation:3},en
   const left=rows(w.file,"SELECT COUNT(*) n FROM person_enrichment_state WHERE part<>'person' AND status='due'")[0].n;
   assert.equal(settled,0,'no lookup settled in the last 8 hours');if(failingPersons)assert.ok(rows(w.file,"SELECT SUM(json_extract(counts_json,'$.personFailed')) n FROM catalog_enrichment_tick")[0].n>=5,'the lookups did fail');assert.ok(left>0,'work is still due, so the clock is what keeps it silent');
  }
- // the AI fallback, through the real drainer with a model runner
+ // the AI fallback, through the real executor with a model runner
  async function aiCases(){
   const seed=async ids=>{const w=world(films(1));
    sql(w.file,`INSERT INTO catalog_enrichment_scope (scope,activated,enabled,bootstrap_state,revision,updated_at) VALUES ('person',1,1,'done',1,'${T}')`);
@@ -248,7 +252,7 @@ const base=(over={})=>({configured:true,control:{state:'active',generation:3},en
    sql(w.file,"UPDATE enrichment_signal SET cause_ref='bootstrap' WHERE kind='person_admitted'"); // historical Persons, as the bootstrap admits them
    return w;};
   const nameless=id=>res(200,JSON.stringify({id,name:'Song',translations:{translations:[]},also_known_as:[],external_ids:{},profile_path:null}));
-  const run=(w,h,personAi,down)=>{let k=0;const at=T0+h*HOUR;return drain(w.env,{runId:'ai-'+(runs++),clock:()=>new Date(at+(k++)).toISOString(),tools:{},personAi,
+  const run=(w,h,personAi,down)=>{let k=0;const at=T0+h*HOUR;return drainPerson(w.env,{runId:'ai-'+(runs++),clock:()=>new Date(at+(k++)).toISOString(),personAi,budget:{statements:2500,sliceMs:1e9},
    fetchImpl:async url=>{const person=/person\/(\d+)/.exec(String(url));return person?(down?res(503):nameless(Number(person[1]))):answer(url,()=>null);}});};
   const person=async(w,h)=>{const at=T0+h*HOUR+10*MIN,lane=await readMonitorFacts(w.env,{now:at}),status=await readPersonEnrichmentStatus(w.env,{now:at,sharedLane:lane,tickProgressAt:lane.personProgressAt??null,tickClosedAt:lane.personClosedAt??null});
    return {lane,status,alerts:keys(P.evaluatePersonEnrichment(status,at,lane))};};

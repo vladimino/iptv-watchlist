@@ -822,7 +822,6 @@ const recentDrain=(w,up,over={})=>drain(w,up,{tools:lbTools,handoff:settledReade
   const tight={...D.BUDGET,window:3,statements:2500,handoverAt:400,reserve:1000,stepEstimate:150};
   const firstP=await drain(p,upP,{budget:tight,maxFilms:1,handoff:handoffP});
   assert.ok(firstP.counts.addressed>=1,'an addressed Film is picked in the same slice');
-  assert.equal(firstP.counts.personErrors,0,'the Person lane was skipped, not failed, while the obligation was due');
   assert.equal(orderP[0],128,'the Watchlist Film is fetched before the Person inbox and before the earlier-due backlog');
   assert.ok(upP.calls.some(url=>/movie\/128/.test(url)),'core is fetched in this Workflow step slice, not starved by Person signals');
   assert.ok(rows(p.file,"SELECT film_id FROM film_metadata WHERE film_id='film:tmdb:128'").length>=1,'usable core is written before Person drain resumes');
@@ -954,23 +953,9 @@ const recentDrain=(w,up,over={})=>drain(w,up,{tools:lbTools,handoff:settledReade
   const handoffB=async()=>({ok:true,present:true,films:[{filmId:'film:tmdb:129',dueAt:'2026-12-05T09:00:00.000Z'}],complete:true,unresolved:0});
   const tightB={...D.BUDGET,window:3,statements:2500,handoverAt:400,reserve:1000,stepEstimate:150};
   const firstB=await drain(b,upB,{budget:tightB,maxFilms:1,handoff:handoffB});
-  assert.equal(firstB.counts.personSignals,0,'Person inbox stays pending while Watchlist core is backed off');
-  assert.equal(firstB.counts.personErrors,0,'the Person lane was skipped, not failed, during backoff');
   assert.equal(firstB.counts.addressed,0,'the pick does not fetch a backed-off Film');
   assert.equal(upB.calls.filter(url=>/movie\/129/.test(url)).length,0,'core is not fetched while retry_at is in the future');
   assert.ok(['idle','parked','handover'].includes(firstB.stop),'backoff parks or hands over, it does not donate the slice to Person: '+firstB.stop);
- }
- // the same Person inbox still runs when no Watchlist obligation is due
- {
-  const q=world();
-  sql(q.file,tmdbFilm(141));
-  const ql=await lease(q);
-  for(const signal of await S.runnableSignals(q.env,{now:clock(),limit:100}))await S.consumeSignal(q.env,{signal,generation:generationOf(q.file),leaseId:ql,now:clock()});
-  await S.releaseLease(q.env,{leaseId:ql,now:clock()});
-  sql(q.file,`INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('person',1,1,1,'${T}');`);
-  sql(q.file,[...Array(12)].map((_,i)=>`INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('person:tmdb_actor/${2100+i}','tmdb_actor/${2100+i}',1,'${T}');`).join(''));
-  const firstQ=await drain(q,upstream(),{maxFilms:1});
-  assert.ok(firstQ.counts.personSignals>=1,'Person signals still consume without an addressed Film');
  }
 
  // a paused control consumes nothing in the loop

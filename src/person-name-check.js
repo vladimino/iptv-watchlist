@@ -1,4 +1,4 @@
-// AIR-1117, ADR 0296 decisions 1 to 4: the platform's check of the Russian names of important programme People. One bounded pass of the Person lane, run by whichever owner does Person work (drain or executor).
+// AIR-1117, ADR 0296 decisions 1 to 4: the platform's check of the Russian names of important programme People. One bounded pass of the Person lane, run by the Person executor.
 // INERT unless the owner sets `PERSON_NAME_CHECK=on`: nothing is read and no model is called. Without the storage table of the check it is inert too.
 // A pass makes at most ONE model request. It writes verdicts only (`person_name_check`), never a name and never an owner decision.
 // Queue, computed on read: an important Person whose current name is not the owner's and has no finished row for exactly that name.
