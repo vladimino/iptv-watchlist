@@ -133,6 +133,20 @@ const rows = view => view.panel().split('<li ').slice(1);
   await settle();
   assert.deepEqual(view.posts().map(r => r.body), [{process: 'all', paused: false}]);
 }
+// «Проверить снова» while a write's own re-read is running reads nothing, so the switches cannot fall back to the state before the write.
+{
+  const view = run({answer: applied});
+  await settle();
+  view.click('data-switch', 'stop');
+  view.press('#background-confirm-yes');
+  const reads = () => view.requests.filter(r => r.path === '/api/admin/dashboard').length;
+  view.click('data-reread');
+  await settle();
+  assert.equal(reads(), 2, 'the first read and the one that follows the write');
+  view.click('data-reread');
+  await settle();
+  assert.equal(reads(), 3, 'works again afterwards');
+}
 // Unread pauses enable nothing and are never green; a database without the table says that nothing is stopped.
 {
   const view = run({state: null, background: null});
