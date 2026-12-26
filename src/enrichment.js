@@ -2132,7 +2132,7 @@ async function pipelineQueueRead(env,pinned){
  });
 }
 // AIR-993: the computed queue facts are a census of every admitted Film (several statements of over a second each), and every open tab asks for them once a minute. The footer
-// reuses one computed answer per isolate for five minutes; its `observedAt` says when it was computed. Refusals and unfinished reads are not kept.
+// reuses one computed answer per isolate for five minutes, so the queue counts in the `state` part may be that old. A census that threw is not kept.
 const FOOTER_QUEUE_TTL_MS=5*60000;
 const footerQueueByDb=new WeakMap();
 async function footerQueueFacts(env,reader,now=Date.now()){
