@@ -25,4 +25,10 @@ for(const file of ['public/app.js','public/status-footer.js']){
  assert.deepEqual(drop(data,now),{coverage:null,keptAt:{}},file+': a copy does not extend the age of a kept block');
  assert.equal(at({keptAt:{coverage:now-HOUR}},now),now-HOUR,file+': the data is as old as its oldest block');
 }
+for(const file of ['public/app.js','public/status-footer.js']){
+ const source=fs.readFileSync(file,'utf8'),from=source.indexOf('function oldestFooterAt'),oldest=new Function(source.slice(from,source.indexOf('\n',from))+';return oldestFooterAt;')();
+ assert.equal(oldest(now,{keptAt:{coverage:now-HOUR}}),now-HOUR,file+': the stale note is dated by the kept block');
+ assert.equal(oldest(0,{keptAt:{coverage:now-HOUR}}),now-HOUR,file);
+ assert.equal(oldest(0,undefined),0,file);
+}
 console.log('footer keep known: ok');

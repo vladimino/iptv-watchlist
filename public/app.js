@@ -3813,7 +3813,9 @@ function renderFooterStatus(data){
 // A failed refresh keeps the last confirmed counts on screen as a stale snapshot, says how old it is, and shows health as unavailable:
 // an old «Всё работает» is never presented as the current state.
 let footerHealthLost=false;
-function markFooterStale(){const stale=$('#status-stale-note');if(stale){stale.hidden=false;stale.textContent=footerReadAt?`Не удалось обновить. Показаны данные от ${madridStamp(footerReadAt)}.`:'Не удалось обновить.';}}
+function markFooterStale(){const stale=$('#status-stale-note'),at=oldestFooterAt(footerReadAt,footerFacts.index);if(stale){stale.hidden=false;stale.textContent=at?`Не удалось обновить. Показаны данные от ${madridStamp(at)}.`:'Не удалось обновить.';}}
+// The oldest of what is on screen: the last full read and any block kept from before it; 0 when neither is known.
+function oldestFooterAt(readAt,index){const times=Object.values(index?.keptAt||{});if(readAt)times.push(readAt);return times.length?Math.min(...times):0;}
 function markFooterUnreadable(){footerHealthLost=true;markFooterStale();paintFooterLine('warn','статус недоступен');const cards=$('#footer-cards');if(cards)cards.innerHTML='';}
 function markFooterUnavailable(parts=FOOTER_READ_PARTS){for(const key of new Set(parts.flatMap(part=>FOOTER_PART_VALUES[part]))){const node=$('#footer-'+key);if(node)node.textContent=key.endsWith('Note')?'':'статус недоступен';}if(parts.includes('state'))paintFooterLine('warn','статус недоступен');}
 // AIR-519. The kind of the last failed read stays on the stale note as `data-failure` (http_<status>, timeout, network, bad_json, render) and is removed
