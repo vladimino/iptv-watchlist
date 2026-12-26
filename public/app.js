@@ -1218,7 +1218,7 @@ function filmEnrichmentItem(film){
  if(!(primary.watched===true||primary.watched===false)&&(secondary.watched===true||secondary.watched===false))item.watched=secondary.watched;
  return withTypedShadows(item,typedOf(primary)||typedOf(secondary));
 }
-// «Моя оценка» (AIR-585, AIR-1106): the stored Letterboxd rating of the film, read through the same identity resolution as «Просмотр»
+// «Моя оценка» (AIR-585, AIR-1106): the stored Letterboxd rating of the film, read through the same identity resolution as «Просмотрено?»
 // (filmEnrichmentItem) and validated like the «МОЯ ОЦЕНКА» badge (ratingValue: 0.5..5 in half steps). «Любая» (null) is no constraint. The
 // values are the ranges of «Фильмы»: '4' is 4 and above, '3' is 3 to 3.5, 'low' is up to 2.5, 'none' is a known watched Film known to have
 // no rating. '3.5' and '4.5' are the thresholds of old links and scenarios and keep their «or above» rule. An unknown fact matches none of
@@ -3102,7 +3102,7 @@ function applyFilters(input){
  state.minPrediction=input.minPrediction===undefined?state.minPrediction:input.minPrediction;
  state.minProbability=input.minProbability===undefined?state.minProbability:input.minProbability;
  state.myRating=input.myRating===undefined?state.myRating:input.myRating;
- // «Не смотрел» and a rating exclude each other, as on «Фильмы»: the one the call names clears the other.
+ // «Просмотрено: нет» and a rating exclude each other, as on «Фильмы»: the one the call names clears the other.
  if(input.viewing==='new'&&input.myRating===undefined)state.myRating=null;
  if(input.myRating&&input.viewing===undefined&&state.viewing==='new')state.viewing='any';
  state.query=input.query??state.query;

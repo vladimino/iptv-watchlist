@@ -463,7 +463,7 @@ const CatalogSearch=(()=>{
      if(button)this.setFilters({yearFrom:button.dataset.from||'',yearTo:button.dataset.to||''});
     });
     genre?.addEventListener?.('change',event=>this.setFilters({genre:event.target.value}));
-    // «Не смотрел» and a rating exclude each other: choosing one drops the other.
+    // «Просмотрено: нет» and a rating exclude each other: choosing one drops the other.
     for(const name of ['seen','rate'])field(name)?.addEventListener?.('click',event=>{
      const value=event.target?.closest?.('button')?.dataset.value;
      if(value===undefined)return;

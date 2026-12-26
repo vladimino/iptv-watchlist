@@ -247,7 +247,7 @@ The seed inventory is derived from the same frozen bundle as the Personal baseli
 
 | Surface | After the flip | Preserved |
 | --- | --- | --- |
-| Main viewing filter «Не смотрел/Смотрел» (client) | «Не смотрел» = complete and not consumed; «Смотрел» = complete and consumed; any other coverage is under «Все» only | search, facets, execution and prediction thresholds |
+| Main viewing filter «Просмотрено? Да/Нет» (client) | «Нет» = complete and not consumed; «Да» = complete and consumed; any other coverage is under «Все» only | search, facets, execution and prediction thresholds |
 | NEW badge (client) | Only complete and not consumed; still requires `catalogOnly` (outside the Watchlist, not a new release) | `catalogOnly` |
 | Finds client | A consumed or unproved film is not offered; a complete unconsumed candidate keeps the remaining rules | strong prediction, availability and period, Watchlist identities |
 | Finds server | Consumed by `film.id` from the indexed rows (no TMDB bridge, no view walk); Watchlist exclusion from sealed listing evidence by verified keys (never the Personal watchlist fact, never `film_retention`); Personal or evidence unavailable refuses the whole route with its existing typed fail-closed answer | programme set, freshness, shows window, title exclusion |
