@@ -1,9 +1,9 @@
 # ADR 0316: A long EPG description that matches TMDB confirms a short-title, adjacent-year identity
 
-**Status:** Proposed  
+**Status:** Accepted  
 **Original decision date:** 2026-12-26  
 **Recorded at:** 2026-12-26  
-**Approval source:** pending — the Controller's PR comment recording the Product Owner decision of 2026-12-26 is not linked yet  
+**Approval source:** [Controller record of the Product Owner decision of 2026-12-26](https://github.com/vladimino/iptv-watchlist/pull/2400#issuecomment-8104443937) (option «Да, добавить»; the numeric thresholds and the namesake condition are the implementer's conservative choice, not picked individually by the owner)  
 **Related work:** [AIR-1206](https://trello.com/c/z5kuYQ1h)  
 **Supersedes:** None. It qualifies the short-title hold of the movie-detail gate ([ADR 0010](0010-scored-detail-verification.md)).  
 **Superseded by:** None
@@ -42,7 +42,7 @@ No migration, flag or manual run. Reverting the code restores the hold for new o
 
 ## Evidence
 
-- **Original decision:** pending Controller PR comment
+- **Original decision:** https://github.com/vladimino/iptv-watchlist/pull/2400#issuecomment-8104443937
 - **Implementation:** the pull request that adds this record
 - **Dated verification:** not recorded
 - **Uncertainty:** how many held production records match is not measured (no production read)
