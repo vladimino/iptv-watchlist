@@ -6,6 +6,7 @@
 // local stand-in (DISCOVERY_DB_OPTIONAL) covers only a domain that is not
 // installed at all.
 // Nothing here inserts a film or a person, calls TMDB, or starts a chunk.
+import {readSchemaFact} from './schema-fact.js';
 import {discoveryAdmission,pauseRowWrite,admissionBounds,DISCOVERY_EPG_PRIORITY_POLL_MS} from './domain/epg-priority-pause.js';
 import {revokeWriteMatches,originalStillEffective} from './domain/discovery-identity-review.js';
 import {planDomainEvidence,domainEvidenceStatements,readWriter,WRITER_ACTIVE_SQL} from './identity-evidence-writer.js';
@@ -1408,7 +1409,7 @@ const SEAL_ITEMS_PER_BATCH=400;
 const SEAL_BATCH_BYTES=400000;
 const SEAL_ENCODER=new TextEncoder();
 export async function sealSupported(env){
- try{return !!await one(database(env),"SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='discovery_seal'");}
+ try{return await readSchemaFact(database(env),'discovery_seal.table',async()=>!!await one(database(env),"SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='discovery_seal'"));}
  catch{return false;}
 }
 async function readSeal(env){
@@ -1600,12 +1601,8 @@ async function wakeEnrichment(env){
  if(typeof CatalogEnrichmentRunner==='undefined')return;
  try{if(await CatalogEnrichmentRunner.hasRunnable(env,{now:new Date().toISOString()}))await CatalogEnrichmentRunner.kick(env);}catch{/* the reconcile recovers a lost wake */}
 }
-const originColumns=new WeakSet();
 async function transferHasOrigin(db){
- if(originColumns.has(db))return true;
- const row=await one(db,"SELECT 1 AS ok FROM pragma_table_info('discovery_transfer') WHERE name='origin_batches'");
- if(row)originColumns.add(db);
- return !!row;
+ return readSchemaFact(db,'discovery_transfer.origin_batches',async()=>!!await one(db,"SELECT 1 AS ok FROM pragma_table_info('discovery_transfer') WHERE name='origin_batches'"));
 }
 // A resolver publication stamps `origin`, the identity and `origin_batches` (the batches value this statement writes: every right-hand side reads the row before the update); anything else is the former statement.
 const loadingTransfer=origin=>origin
@@ -1776,7 +1773,7 @@ export function boundSlotInsertSql(binding){
 const bindingOf=context=>context?.availabilityBinding||(typeof availabilityBindingApi==='function'?availabilityBindingApi():null);
 // The binding module, only when the typed columns are present; otherwise null and the caller writes nothing.
 async function typedBinding(db,context){
- if(Number((await one(db,SOURCE_REFS_PROBE_SQL))?.n)!==2)return null;
+ if((await readSchemaFact(db,'published_epg.source_refs',async()=>Number((await one(db,SOURCE_REFS_PROBE_SQL))?.n),n=>n===2))!==2)return null;
  return bindingOf(context)||null;
 }
 // The reference tuple of an assigned row: the Letterboxd id only for a programme member, the verified TMDB id always.

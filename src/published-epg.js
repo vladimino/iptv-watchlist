@@ -12,6 +12,7 @@
 // This module does not import. The Worker bundle wraps it.
 // The publisher uses the Worker binding's batch. It does not send the offline
 // REST body, and it does not write Film, candidate or prediction rows.
+import {readSchemaFact} from './schema-fact.js';
 
 export const CHUNK_STATEMENTS=950;
 export const CHUNK_BYTES=1000000;
@@ -662,8 +663,7 @@ async function validate(db,stage,claim,now,ttl){
 // (`published_epg_unavailable`) before anything is staged; references are never silently dropped. Mirrored by `src/discovery-authority.js` (each module is bundled on its own).
 export const SOURCE_REFS_PROBE_SQL="SELECT (SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='published_epg_show' AND sql LIKE '%source_lid%' AND sql LIKE '%source_tmdb%' AND sql LIKE '%canonical_film_id%')+(SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='published_epg_stage_row' AND sql LIKE '%source_lid%' AND sql LIKE '%source_tmdb%') AS n";
 async function sourceRefsPresent(db){
- const row=await one(db,SOURCE_REFS_PROBE_SQL);
- return Number(row?.n)===2;
+ return (await readSchemaFact(db,'published_epg.source_refs',async()=>Number((await one(db,SOURCE_REFS_PROBE_SQL))?.n),n=>n===2))===2;
 }
 const COPY_SHOW_SQL='INSERT INTO published_epg_show (programme_run_id,film_id,channel_id,start_ms,end_ms,channel,epg_title,basis,match_reason) SELECT ?,film_id,channel_id,start_ms,end_ms,channel,epg_title,basis,match_reason FROM published_epg_stage_row WHERE programme_run_id=? AND kind=\'show\'';
 const COPY_SHOW_REFS_SQL='INSERT INTO published_epg_show (programme_run_id,film_id,channel_id,start_ms,end_ms,channel,epg_title,basis,match_reason,source_lid,source_tmdb) SELECT ?,film_id,channel_id,start_ms,end_ms,channel,epg_title,basis,match_reason,source_lid,source_tmdb FROM published_epg_stage_row WHERE programme_run_id=? AND kind=\'show\'';
@@ -713,12 +713,10 @@ const PAUSE_CLEAR_CERT_SQL=PAUSE_CLEAR_SQL.replace("AND e.madrid_run_key IS NOT 
 // AIR-1133. A published stage is never read again (`ensureClaim` answers `done`), so its rows leave in the batch that copied them. The header and `_stage_chunk` stay: they still recognise a repeat of the run.
 const DROP_STAGE_ROWS_SQL='DELETE FROM published_epg_stage_row WHERE programme_run_id=?';
 async function certPresent(db){
- const row=await one(db,"SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table' AND name='published_epg_authority' AND sql LIKE '%finalized_run_id%'");
- return Number(row?.n)===1;
+ return readSchemaFact(db,'published_epg.finalized_run_id',async()=>Number((await one(db,"SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table' AND name='published_epg_authority' AND sql LIKE '%finalized_run_id%'"))?.n)===1);
 }
 async function pausePresent(db){
- const row=await one(db,"SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='discovery_epg_priority'");
- return !!row;
+ return readSchemaFact(db,'discovery_epg_priority.table',async()=>!!await one(db,"SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='discovery_epg_priority'"));
 }
 // ADR 0298 / AIR-1132. One row per broadcast slot, kept indefinitely (nothing deletes from it). The pointer batch copies the OUTGOING run's slots that had started by that run's own `published_at`
 // (else `created_at`). A later capture of a slot wins and an unchanged row is not rewritten; a same-film capture without a reference or canonical Film keeps the known one. Inert while the table (0106) is absent.
@@ -733,7 +731,7 @@ export const AIRING_HISTORY_CAPTURE_SQL='INSERT INTO airing_history ('+AIRING_HI
 export const AIRING_HISTORY_PROBE_SQL="SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='airing_history'";
 // An unreadable probe omits the statement: the history never blocks a publication.
 async function airingHistoryPresent(db){
- try{return !!await one(db,AIRING_HISTORY_PROBE_SQL);}catch{return false;}
+ try{return await readSchemaFact(db,'airing_history.table',async()=>!!await one(db,AIRING_HISTORY_PROBE_SQL));}catch{return false;}
 }
 function logHistory(event,fields){try{console.log(JSON.stringify({event,...fields}));}catch{}}
 // The pointer batch with its two optional parts. A refused fence or conflict is the ordinary answer and is never retried. Any other failure is retried without the history statement first, then without the

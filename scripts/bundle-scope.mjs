@@ -8,16 +8,22 @@ const exportedNames=source=>[...source.matchAll(/^export\s+(?:(?:async\s+)?funct
 // AIR-275 phase 2 (ADR 0056): a file shared with the offline tools runs in its own scope, so its helpers cannot collide with
 // Worker names. An ES module gives its exports; a plain script names what it hands over. Neither may import anything.
 // A module that imports one already-scoped binding. The replacement runs in the Worker scope, where that binding exists.
+// AIR-946: `./schema-fact.js` has no imports and keeps its state on globalThis, so a scope that imports it takes the helper's own text: no preamble and no load order, in the Worker and in every test world.
+const SCHEMA_FACT_IMPORT=/^import\s+\{[^}]+\}\s+from\s+'\.\/schema-fact\.js';\r?\n/m;
+export function readScopeSource(file){
+ const source=fs.readFileSync(file,'utf8');
+ return SCHEMA_FACT_IMPORT.test(source)?source.replace(SCHEMA_FACT_IMPORT,()=>fs.readFileSync(new URL('../src/schema-fact.js',import.meta.url),'utf8').replace(/^export\s+(?=const )/gm,'').replace(/^export\s+(?=async function)/gm,'')):source;
+}
 export function scopedReplacing(file,name,replacement){
  let first=true;
- let source=fs.readFileSync(file,'utf8').replace(/^\s*import\s+\{[^}]+\}\s+from\s+['"][^'"]+['"];?\r?\n/gm,()=>{const out=first?replacement:'';first=false;return out;});
+ let source=readScopeSource(file).replace(/^\s*import\s+\{[^}]+\}\s+from\s+['"][^'"]+['"];?\r?\n/gm,()=>{const out=first?replacement:'';first=false;return out;});
  if(/^\s*import\s/m.test(source)||/^export\s*\{/m.test(source))throw new Error(file+' cannot be bundled: it imports or re-exports');
  const exported=exportedNames(source);
  if(!exported.length)throw new Error(file+' hands over nothing');
  return 'const '+name+'=(()=>{\n'+source.replace(/^export\s+/gm,'')+'\nreturn {'+exported.join(',')+'};\n})();';
 }
 export function scoped(file,name,names){
- const source=fs.readFileSync(file,'utf8');
+ const source=readScopeSource(file);
  if(/^\s*import\s/m.test(source)||/^export\s*\{/m.test(source))throw new Error(file+' cannot be bundled: it imports or re-exports');
  const exported=names||exportedNames(source);
  if(!exported.length)throw new Error(file+' hands over nothing');
@@ -41,7 +47,7 @@ export function scopePersonIdentity(files=['src/domain/canonical-person.js','src
 // AIR-648: `options.transform(source)` rewrites the source BEFORE the import checks (a module with a Node-only loader supplies the Worker binding instead; any import left after it still fails the build), and
 // `options.extra` names exports the declaration kinds above cannot see. Both default to nothing, so every other caller is unchanged.
 export function scopedImports(file,name,preamble,options={}){
- const original=options.transform?options.transform(fs.readFileSync(file,'utf8')):fs.readFileSync(file,'utf8');
+ const original=options.transform?options.transform(readScopeSource(file)):readScopeSource(file);
  // AIR-532: every name the module IMPORTS and then USES must be supplied by `preamble`, otherwise the Worker scope has no such binding and the call is a ReferenceError at runtime
  // (an ES-module test cannot see this: the real import resolves there). Checked here so a missing name fails the build, not the first production run that reaches it.
  const body=original.replace(/^\s*import\s+\{[^}]+\}\s+from\s+['"][^'"]+['"];?\r?\n/gm,'');

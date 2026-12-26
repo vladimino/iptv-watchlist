@@ -10,6 +10,9 @@ import path from 'node:path';
 // A name containing budget, memory or mutation is not itself the classification.
 export const CORE_REASON='Result, contract, integrity, CAS/fence/replay, boundedness, call or SQL counts, timeout semantics, or a resource hard cap a safe deploy needs. No runner wall-clock, percentile latency, throughput, heap profile, or mutant-kill check.';
 export const FILES={
+ "air-946-schema-facts.mjs": {
+  "suite": "core"
+ },
  "person-footer-counts.mjs": {
   "suite": "core"
  },
@@ -2641,7 +2644,7 @@ export const FILES={
  },
  "admin-person-duplicates.mjs": {
   "suite": "core",
-  "note": "AIR-1113: the duplicate candidates of the built Worker (which pairs, zero writes), a merge and its undo through the real Admin client and write route, and the block of «Люди»."
+  "note": "AIR-1113, AIR-1119: the duplicate candidates of the built Worker (which pairs, zero writes), a merge and its undo through the real Admin client and write route, the block of «Люди», and «Это разные люди» with its take back (owner checks, one row, no identity fact)."
  },
  "admin-person-bundle.mjs": {
   "suite": "core",

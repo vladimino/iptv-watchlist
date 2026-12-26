@@ -19,6 +19,8 @@ const FILMS = [['film:one', 'First Film'], ['film:two', 'Second Film'], ['film:t
 export async function duplicatesWorld() {
   const file = world();
   exec(file, INDEX_DDL);
+  // AIR-1119: the owner's «different people» pairs, the table of migration 0108 as written.
+  exec(file, fs.readFileSync('migrations/0108_person_name_check.sql', 'utf8').match(/CREATE TABLE person_duplicate_dismissal[\s\S]*?;\n/)[0]);
   exec(file, BASELINE);
   for (const [id, name] of PEOPLE) await seedPerson(file, id, [name]);
   ownerName(file, LB2, 'Джейн Роу');
