@@ -305,7 +305,7 @@ Rare-guest calibration; «Сначала редкие» sorting is outside this 
 
 **Status:** Accepted
 **Decision date:** 2026-12-26. Selected option: a new settings table (migration number 0114 assigned) that holds these values and later ones without a further migration. The owner's answer: «новая таблица и параметров будет больше, сразу предусмотри». The Letterboxd username stays read-only.
-**Approval source:** PENDING_APPROVAL_URL
+**Approval source:** [Executor record of the Product Owner decision, as relayed by the coordinator](https://github.com/vladimino/iptv-watchlist/pull/2384#issuecomment-8101378604)
 
 - Table `owner_setting` (migration 0114, [schema](../reference/data/d1-schema.md#owner-settings-migration-0114)) holds one row per setting: a registered key, a JSON value, a revision. Triggers keep every revision in `owner_setting_history`; no row is deleted. A later setting is a new entry of the code registry, not a migration.
 - The four numbers of sections 3 and 4 and of amendment 4 (find at 4.5, or 4.0 with high confidence; 14 covered days, 3 with an active subscription) become **defaults**. The owner's stored value wins. The high-confidence threshold never exceeds the ordinary one, and the subscribed gap never exceeds the ordinary gap.
