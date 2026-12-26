@@ -12,7 +12,7 @@ const OVERVIEW_WORD={g:'хорошо',y:'нужно внимание',r:'не р
 const OVERVIEW_ROWS={epg:{tiles:['epg'],runs:'epg'},discovery:{tiles:['discovery'],runs:'discovery'},letterboxd:{tiles:['ratings','watchlist'],runs:'ratings'},
  enrichment:{tiles:['enrichment'],runs:'catalog_enrichment'},people:{tiles:['people']},producer:{tiles:['producer'],runs:'canonical_producer'},posters:{tiles:['posters'],runs:'catalog_posters'},
  predictions:{tiles:['predictions'],runs:'enrichment'},notifications:{tiles:[]},monitor:{tiles:['monitoring']}};
-const overviewState={tab:'todo',data:null,background:null,attention:null,channels:null,head:null,fresh:null,journal:{type:'all',failed:false,events:null,cursor:null,error:false,loading:false},busy:false,pending:null,notice:''};
+const overviewState={tab:'todo',data:null,background:null,attention:null,channels:null,head:null,fresh:null,journal:{type:'all',failed:false,events:null,cursor:null,error:false,loading:false},busy:false,running:null,pending:null,notice:''};
 const overviewEscape=value=>String(value??'').replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
 function overviewDate(at,now,time){
  const date=new Date(at);
@@ -242,34 +242,112 @@ function overviewJournalHtml(state){
 }
 
 // ---- «Процессы» -----------------------------------------------------------------------------------------------------------------------------------
-function overviewProcessRow(row,state){
+// One row per process, its buttons always in the same columns: a cell with no button stays empty (AIR-1205).
+const OVERVIEW_ICONS={...BACKGROUND_ICON,run:'<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13.6 2.4v4.4H9.2l1.7-1.7A3.5 3.5 0 1 0 11.4 9h1.9a5.4 5.4 0 1 1-1.1-5.2z"/></svg>'};
+// Words of a dashboard row that say nothing beyond its green dot, and facts that belong next to the schedule.
+const OVERVIEW_PLAIN=['—','работает','на паузе','остановлено'];
+const OVERVIEW_FACTS=['очередь пуста','Telegram','вебхук'];
+// A row whose dashboard time is a run that started, not a success: a failure is never dated by it.
+const OVERVIEW_TICKS=['enrichment','people'];
+function overviewWhen(at,now){
+ const date=new Date(at);
+ if(!Number.isFinite(date.getTime()))return '—';
+ const format=options=>new Intl.DateTimeFormat('ru-RU',{timeZone:'Europe/Madrid',...options}).format(date);
+ const day=value=>new Intl.DateTimeFormat('ru-RU',{timeZone:'Europe/Madrid'}).format(value);
+ return format(day(date)===day(new Date(now))?{hour:'2-digit',minute:'2-digit'}:{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});
+}
+const overviewLogs=()=>`<a href="${OVERVIEW_LOGS}" target="_blank" rel="noopener">Логи в Cloudflare ↗</a>`;
+// What one row says: the switch as «backgroundRows» reads it, judged by its dashboard rows.
+function overviewProcess(row,state){
  const info=OVERVIEW_ROWS[row.key]||{tiles:[]},now=state.data?.checkedAt??new Date().toISOString();
  const tiles=(state.data?.processes||[]).filter(tile=>info.tiles.includes(tile.id));
- const rank={r:3,y:2,n:1,g:0},worst=tiles.length?tiles.map(tile=>tile.state).reduce((a,b)=>rank[b]>rank[a]?b:a):'n';
- // A pause is amber whatever the last success says; a switch that was not read is never green.
- const read=row.key==='monitor'?!!state.data:row.key==='enrichment'?!!state.data?.control:!!state.background;
- const dot=row.paused?'y':!read&&worst==='g'?'n':worst;
- const times=tiles.map(tile=>{const at=typeof tile.value==='object'&&tile.value?tile.value.at:typeof tile.sub==='object'&&tile.sub?tile.sub.at:null;return at?overviewDate(at,now,true):typeof tile.value==='string'&&tile.value!=='—'&&!row.paused?tile.value:'';}).filter(Boolean);
- const word=row.paused||(row.state&&row.state!=='включено')?row.state:dot==='r'?'не работает':dot==='y'?'нужно внимание':dot==='n'?'нет данных':'';
- const sub=[word?`<b>${overviewEscape(word)}</b>`:'',overviewEscape([...new Set(times)].join(' и ')),overviewEscape(row.schedule)].filter(Boolean).join(' · ');
- const action=row.key==='monitor'?'<button type="button" class="ov-btn" data-monitor-test>Проверить связь</button>':overviewSwitch([row],row.key,state.busy);
- return `<li class="ov-row ov-proc${row.paused?' ov-hold':''}">${overviewDot(dot)}<span class="ov-title">${overviewEscape(row.name)}<small>${sub}</small></span><span class="ov-controls">${info.runs?overviewLink('/events?type='+info.runs,'Запуски'):''}${overviewRunControl(row.key,state)}${action}</span></li>`;
+ const rank={r:3,y:2,n:1,g:0},worst=tiles.length?tiles.reduce((a,b)=>rank[b.state]>rank[a.state]?b:a):null;
+ const monitor=row.key==='monitor',stopped=!monitor&&state.background?.stopAll?.paused===true;
+ // An own pause is amber whatever the last success says; a switch that was not read is never green.
+ const own=!monitor&&row.state.startsWith('на паузе'),waits=row.key==='people'&&row.state.startsWith('стоит');
+ const read=monitor?!!state.data:row.key==='enrichment'?!!state.data?.control:!!state.background;
+ let health=worst?.state??'n';
+ if(!read&&health==='g')health='n';
+ const at=tile=>tile.lastAt??(typeof tile.value==='object'?tile.value?.at:null)??(typeof tile.sub==='object'?tile.sub?.at:null)??null;
+ const times=[...new Set(tiles.map(at).filter(Boolean).map(value=>overviewWhen(value,now)))];
+ const values=tiles.map(tile=>typeof tile.value==='string'?tile.value:'');
+ const since=worst&&at(worst)&&!OVERVIEW_TICKS.includes(row.key)?' с '+overviewWhen(at(worst),now):'';
+ const facts=values.filter(value=>OVERVIEW_FACTS.includes(value));
+ const word=values.find((value,i)=>value&&tiles[i]===worst&&!OVERVIEW_PLAIN.includes(value)&&!OVERVIEW_FACTS.includes(value));
+ const held=own||waits||stopped;
+ return {info,monitor,stopped,own,waits,health,held,times,facts,word,since,switching:values.includes('переключается'),
+  bad:!held&&health==='r',warn:!held&&health==='y'};
+}
+function overviewProcessNote(row,item,state,runnable){
+ const notes=[],capital=text=>text[0].toUpperCase()+text.slice(1);
+ if(item.bad){
+  if(row.key==='predictions')notes.push(`<b>Не считает${item.since}.</b> Проверь, включены ли задачи: <a href="${OVERVIEW_CHATGPT}" target="_blank" rel="noopener">открыть ChatGPT ↗</a>`);
+  else if(item.monitor)notes.push(`<b>${overviewEscape(capital(item.word||'не работает'))}.</b> ${overviewLogs()}`);
+  else notes.push(`<b>${item.since?'Не обновляется'+item.since:'Не работает'}.</b> ${runnable?'Нажми «Запустить сейчас». Не поможет — ':'Проверь: '}${overviewLogs()}`);
+ }else if(item.warn)notes.push(`<b>${overviewEscape(capital(item.word||'нужно внимание'))}.</b>`);
+ else if(item.switching)notes.push('Watchlist переключается.');
+ if(row.state==='не активировано')notes.push('Обогащение не активировано.');
+ if(row.state==='состояние не прочитано'&&state.background)notes.push('Состояние паузы не прочитано.');
+ if(row.state.includes('новые сканы Watchlist выключены отдельно'))notes.push('Новые сканы Watchlist выключены отдельно.');
+ return notes.join(' ');
+}
+function overviewProcessButton(cls,attrs,icon,long,short,busy){
+ return `<button type="button" class="pr-b ${cls}" ${attrs}${busy?' disabled':''}>${OVERVIEW_ICONS[icon]}<span class="pr-long">${long}</span><span class="pr-short">${short||long}</span></button>`;
+}
+function overviewProcessRow(row,state){
+ const item=overviewProcess(row,state),{info,monitor,own,waits,stopped}=item,name=overviewEscape(row.name),now=state.data?.checkedAt??new Date().toISOString();
+ const running=state.running===row.key;
+ const runnable=!!state.background?.runNow?.[row.key]?.available&&!(['enrichment','people'].includes(row.key)&&state.data?.control?.state==='paused');
+ let run='',toggle='';
+ if(monitor)run=overviewProcessButton('','data-monitor-test aria-label="Проверить связь"','run','Проверить связь','Проверить',state.busy);
+ else if(running)run=overviewProcessButton('working','','run','Запускаем…','Идёт…',true);
+ else if(runnable)run=overviewProcessButton(item.bad?'next':'',`data-run="${row.key}" aria-label="${overviewEscape('Запустить сейчас: '+row.name)}"`,'run','Запустить сейчас','Запустить',state.busy);
+ if(row.action)toggle=overviewProcessButton(row.resume?'resume':'',`data-switch="${row.key}" aria-label="${overviewEscape(row.button+': '+row.name)}"`,row.resume?'resume':'pause',row.button,'',state.busy);
+ // A switch that cannot be used keeps its place, disabled; under «Остановить всё» a process without its own pause has none.
+ else if(!monitor&&!stopped)toggle=overviewProcessButton('',`aria-label="${overviewEscape('Пауза: '+row.name)}"`,'pause','Пауза','',true);
+ const hold=own?`<b>На паузе</b> <span>${overviewEscape(row.state.slice('на паузе'.length).trim())}</span>`:waits&&!stopped?'<b>Стоит</b> <span>из-за паузы обогащения</span>':'';
+ const [dot,label]=running?['busy','идёт']:own?['hold','на паузе']:stopped?['hold','остановлено']:waits?['hold','стоит']:item.bad?['bad','не работает']:item.warn?['warn','нужно внимание']:item.health==='g'?['','хорошо']:['none','нет данных'];
+ const cls=(hold?'is-hold':stopped?'is-stop':item.bad?'is-bad':item.warn?'is-warn':'')+(stopped&&own?' is-stop':'');
+ const note=overviewProcessNote(row,item,state,runnable);
+ const when=item.times.length?item.times.join('<br>'):'—';
+ const plan=[overviewEscape(row.schedule),...item.facts].join(' · ');
+ const meta=hold?`<span class="pr-holdline">${hold}</span>`:`<span class="was">${item.times.length?'был '+item.times.join(' и '):'нет отметок'}</span><span class="plan"><i> · </i>${plan}</span>`;
+ const inner=`<span class="t">${name}</span><span class="pr-meta">${meta}</span>`;
+ const href=info.runs?'/events?type='+info.runs:'';
+ const title=href?`<span class="pr-static">${inner}</span><a class="pr-open" href="${href}" data-return-carry>${inner}</a>`:inner;
+ const history=href?`<a class="pr-b hist pr-hist" href="${href}" aria-label="${overviewEscape('Запуски: '+row.name)}" data-return-carry>Запуски</a>`:'<span class="pr-hist"></span>';
+ return `<li class="pr-row ${cls}" data-process="${row.key}"><span class="pr-dot ${dot}" role="img" aria-label="${label}"></span><div class="pr-name">${title}</div><span class="pr-when">${when}</span><span class="pr-plan">${hold||plan}</span>${history}<span class="pr-run">${run}</span><span class="pr-sw">${toggle}</span>${note?`<p class="pr-note">${note}</p>`:''}</li>`;
+}
+// The one line above the table. It never says that everything works while something was not read.
+function overviewProcessSummary(rows,state){
+ const notice=backgroundNotice(state.background);
+ if(notice)return ['hold',notice];
+ if(!state.data)return ['hold','Состояние процессов не прочитано.'];
+ const items=rows.map(row=>({row,item:overviewProcess(row,state)}));
+ const names=test=>items.filter(test).map(({row})=>row.name).join(', ');
+ const bad=names(({item})=>item.bad);
+ if(bad)return ['bad','Не работает: '+bad];
+ const paused=names(({item})=>item.own);
+ if(paused)return ['hold','На паузе: '+paused];
+ const warn=names(({item})=>item.warn);
+ if(warn)return ['hold','Нужно внимание: '+warn];
+ // A process with no row on the dashboard (the notification centre) has no verdict to miss.
+ const unknown=names(({item,row})=>item.info.tiles.length&&item.health==='n'||row.state==='состояние не прочитано'||row.state==='не активировано');
+ return unknown?['hold','Нет данных: '+unknown]:['','Всё работает'];
 }
 // «Остановить всё» is one switch over every process but the Monitor; while it is on, the tab says so loudly.
-function overviewStopAll(state){
+function overviewStopAll(rows,state){
  const background=state.background,busy=state.busy?' disabled':'';
- if(background?.stopAll?.paused===true)return `<div class="background-banner" role="alert"><strong>${overviewEscape(backgroundBanner(background))}</strong><span>Ничего не обновляется: ни программа, ни находки, ни прогнозы. Работают только мониторинг и сообщения в Telegram.</span><button type="button" class="background-button is-resume" data-switch="all"${busy}>${BACKGROUND_ICON.resume}<span>Возобновить всё</span></button></div>`;
- return '';
-}
-function overviewStopButton(state){
- const background=state.background;
- if(background?.stopAll?.paused===true)return '';
- return `<button type="button" class="background-button background-stop" data-switch="stop"${state.busy||!background?.available?' disabled':''}>${BACKGROUND_ICON.stop}<span>Остановить всё фоновое</span></button>`;
+ if(background?.stopAll?.paused===true){
+  const since=backgroundSince(background.stopAll.changedAt).trim();
+  return `<div class="background-banner" role="alert"><div><strong>ВСЁ ФОНОВОЕ ОСТАНОВЛЕНО</strong><span class="sub">${since?since+' · ':''}работают только мониторинг и сообщения в Telegram</span></div><button type="button" class="background-button is-resume" data-switch="all"${busy}>${BACKGROUND_ICON.resume}<span>Возобновить всё</span></button></div>`;
+ }
+ const [cls,text]=overviewProcessSummary(rows,state);
+ return `<div class="pr-bar"><p class="pr-sum ${cls}">${overviewEscape(text)}</p><button type="button" class="background-button background-stop" data-switch="stop"${state.busy||!background?.available?' disabled':''}>${BACKGROUND_ICON.stop}<span>Остановить всё</span></button></div>`;
 }
 function overviewProcessesHtml(state){
- const notice=backgroundNotice(state.background);
- return overviewStopAll(state)+(notice?`<p class="admin-state admin-state-stale">${overviewEscape(notice)}</p>`:'')+`<div class="ov-box"><ul class="ov-rows">${overviewSwitches(state.data,state.background).map(row=>overviewProcessRow(row,state)).join('')}</ul></div>`
-  +overviewStopButton(state)+`<p class="ov-foot">${overviewExternal(OVERVIEW_LOGS,'Логи в Cloudflare','plain')}</p>`;
+ const rows=overviewSwitches(state.data,state.background);
+ return `<div class="pr">${overviewStopAll(rows,state)}<div class="pr-box"><div class="pr-head" aria-hidden="true"><span>Процесс</span><span>Был</span><span>Расписание</span></div><ul class="pr-list">${rows.map(row=>overviewProcessRow(row,state)).join('')}</ul><div class="pr-foot">${overviewLogs()}</div></div></div>`;
 }
 const OVERVIEW_TABS=[['todo','Разобрать',overviewTodoHtml],['journal','Журнал',overviewJournalHtml],['processes','Процессы',overviewProcessesHtml]];
 function overviewTabsHtml(state){
@@ -285,11 +363,19 @@ if(typeof document!=='undefined'){
  const post=async(path,headers,body)=>{try{const response=await fetch(path,{method:'POST',credentials:'same-origin',headers:{Accept:'application/json','Content-Type':'application/json',...headers},body:JSON.stringify(body)});return await response.json();}catch{return null;}};
  const seenRead=()=>{try{const value=JSON.parse(localStorage.getItem(OVERVIEW_SEEN_KEY));return Number.isInteger(value?.seq)?value:null;}catch{return null;}};
  const seenWrite=seq=>{try{localStorage.setItem(OVERVIEW_SEEN_KEY,JSON.stringify({seq,at:new Date().toISOString()}));}catch{/* this visit only */}};
+ let toasted='',toastTimer;
  function render(){
   el('#overview-tabs').innerHTML=overviewTabsHtml(state);
   root.setAttribute('aria-labelledby','overview-tab-'+state.tab);
   root.innerHTML=overviewPanelHtml(state);
   status.textContent=state.notice;status.hidden=!state.notice;
+  // On «Процессы» the answer of a click is a toast at the bottom, so no row moves under the pointer; it leaves by itself.
+  const toast=state.tab==='processes';
+  status.className=toast?'pr-toast':'admin-state admin-state-stale';
+  if(state.notice!==toasted){
+   toasted=state.notice;clearTimeout(toastTimer);
+   if(toast&&state.notice&&!state.busy)toastTimer=setTimeout(()=>{state.notice='';toasted='';status.textContent='';status.hidden=true;},8000);
+  }
   if(typeof ReturnHome!=='undefined')ReturnHome.init();
  }
  // What is newer than the last seen Event number. The first visit only remembers where the feed is.
@@ -348,7 +434,7 @@ if(typeof document!=='undefined'){
   if(state.busy)return;
   state.busy=true;state.notice=waiting;render();
   try{state.notice=await work()||'';await load();}
-  finally{state.busy=false;render();}
+  finally{state.busy=false;state.running=null;toasted='';render();}
  }
  // One confirmation dialog for a switch and for a run.
  function confirmDialog(title,text,label,cls,icon){
@@ -377,14 +463,15 @@ if(typeof document!=='undefined'){
   const row=key==='all'?all(true):key==='stop'?all(false):overviewSwitches(state.data,state.background).find(item=>item.key===key);
   if(!row?.action||state.busy)return;
   state.pending=row.action;
-  confirmDialog(row.confirm.title,row.confirm.text,row.confirm.button,'background-button '+(row.confirm.resume?'is-resume':'is-pause'),BACKGROUND_ICON[row.confirm.resume?'resume':'pause']);
+  const kind=row.confirm.resume?'resume':key==='stop'?'stop':'pause';
+  confirmDialog(row.confirm.title,row.confirm.text,row.confirm.button,'background-button '+({resume:'is-resume',stop:'background-stop',pause:'is-pause'})[kind],BACKGROUND_ICON[kind]);
  }
  function confirmed(){
   const action=state.pending;
   state.pending=null;el('#background-confirm').close();
   if(!action)return;
   if(action.kind==='retry')return write(()=>overviewRetry(action.films,catalogSettingsAction),'Отправляем…');
-  if(action.kind==='run')return write(async()=>overviewRunText(await post('/api/admin/background/run',{'X-IPTV-Admin-Action':'background_run'},{process:action.process}),new Date().toISOString()),'Запускаем…');
+  if(action.kind==='run'){state.running=action.process;return write(async()=>overviewRunText(await post('/api/admin/background/run',{'X-IPTV-Admin-Action':'background_run'},{process:action.process}),new Date().toISOString()),'Запускаем…');}
   write(async()=>{
    if(action.kind==='catalog'){
     const result=await catalogSettingsAction({action:action.action,expectedRevision:action.revision,requestId:catalogSettingsRequestId()});

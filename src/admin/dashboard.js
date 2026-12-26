@@ -156,6 +156,11 @@ function dashboardBuild(facts,env,now){
   monitoring,
  ];
 
+ // The time each row was last seen, kept apart from `value` (a pause replaces it). Only facts already read above; the notification centre has none.
+ const lastAt={epg:epgAt,discovery:queue?.lastChunkAt,ratings:ratings.at,watchlist:watchlist.at,enrichment:value('filmTick')?.at,people:value('personTick')?.at,
+  producer:value('clocks')?.canonicalProducer?.progressAt,posters:posters?.freshnessAt,predictions:predictionAt,monitoring:monitor?.heartbeatAt};
+ for(const tile of processes)tile.lastAt=lastAt[tile.id]??null;
+
  // AIR-1157 (ADR 0303): a paused process is never green, whatever its last success says; an unread pause takes green away.
  const pauseRead=facts.pause,pauseUnread=!!pauseRead&&!pauseRead.ok,pauseRows=pauseRead?.value?.rows??{},stoppedAll=pauseRows.all?.paused===true;
  const held=new Set();

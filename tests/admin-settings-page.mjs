@@ -59,7 +59,7 @@ const rows = view => view.panel().split('<li ').slice(1);
   assert.equal(rows(view).length, 10);
   assert.equal(view.panel().match(/data-switch="(?!stop|all)/g).length, 9);
   assert.match(view.panel(), /data-switch="stop">/);
-  assert.match(view.panel(), /не останавливается/);
+  assert.match(view.panel(), /без паузы/);
 }
 // The enrichment row sends one compare-and-swap pause with the revision the owner saw, then reads again.
 {
@@ -107,8 +107,8 @@ const rows = view => view.panel().split('<li ').slice(1);
 {
   const view = run({background: {...pauses, processes: {...pauses.processes, posters: {paused: true, changedAt: at}}}, answer: applied});
   await settle();
-  assert.equal(view.panel().match(/ov-hold/g).length, 1);
-  assert.match(view.panel(), /на паузе с 27\.11\.2026, 11:00/);
+  assert.equal(view.panel().match(/pr-row is-(hold|stop)/g).length, 1);
+  assert.match(view.panel(), /<b>На паузе<\/b> <span>с 27\.11\.2026, 11:00<\/span>/);
   view.click('data-switch', 'posters');
   assert.equal(view.asked(), 'Возобновить: Постеры?');
   view.press('#background-cancel');
@@ -122,11 +122,11 @@ const rows = view => view.panel().split('<li ').slice(1);
 {
   const view = run({background: {...pauses, stopAll: {paused: true, changedAt: at}, processes: {...pauses.processes, posters: {paused: true, changedAt: at}}}, answer: applied});
   await settle();
-  assert.match(view.panel(), /class="background-banner" role="alert"><strong>ВСЁ ФОНОВОЕ ОСТАНОВЛЕНО с 27\.11\.2026, 11:00<\/strong>/);
+  assert.match(view.panel(), /class="background-banner" role="alert"><div><strong>ВСЁ ФОНОВОЕ ОСТАНОВЛЕНО<\/strong><span class="sub">с 27\.11\.2026, 11:00 · /);
   assert.doesNotMatch(view.panel(), /data-switch="stop"|is-pause|data-run/);
   assert.equal(view.panel().match(/data-switch="(?!all)[^>]*>/g).length, 1);
   assert.match(view.panel(), /data-switch="posters"/);
-  assert.equal(view.panel().match(/ov-hold/g).length, 9);
+  assert.equal(view.panel().match(/pr-row is-(hold|stop)/g).length, 9);
   view.click('data-switch', 'all');
   assert.equal(view.asked(), 'Возобновить всё фоновое?');
   view.press('#background-confirm-yes');
