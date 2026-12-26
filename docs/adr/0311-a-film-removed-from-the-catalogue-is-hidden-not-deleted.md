@@ -1,9 +1,9 @@
 # ADR 0311: A Film removed from the catalogue is hidden, not deleted
 
-**Status:** Proposed
+**Status:** Accepted
 **Original decision date:** 2026-12-26
 **Recorded at:** 2026-12-26
-**Approval source:** not documented yet. The owner's answers of 26 December 2026 await the Controller's PR comment ([ADR merge gate](../process/agent-workflow.md#adr-merge-gate)).
+**Approval source:** [owner decision, recorded on the PR](https://github.com/vladimino/iptv-watchlist/pull/2372#issuecomment-8099967293)
 **Related work:** [AIR-1195](https://trello.com/c/4QvKeuxD)
 **Supersedes:** None
 **Superseded by:** None
@@ -23,7 +23,9 @@ Line numbers and file names below were read on `origin/main` `ea291b8c`, schema 
 3. A Person left with no Films is **not** hidden from «Люди».
 4. A direct link to a removed Film answers **not found**.
 
-### Proposed with this record
+### Accepted with this record
+
+The owner accepted the technical part, and assigned migration number 0113, on the same day.
 
 5. **Storage.** An append-only decision table, `film_catalog_removal_decision`, and the view `film_removed` (the Films with a `remove` that no `restore` supersedes). Every reader and writer asks the view. No column of any existing table changes.
 6. **Identity is untouched.** The `film` row, its claims, aliases, credits, metadata and history stay. Identity resolution and admissions keep answering the removed Film for its numbers, and may attach a further proven claim to it. So a later arrival finds this Film: no second Film, and no restore. Suppression is by the stored claims, never by title: an arrival under a number the Film does not hold is a different Film.
@@ -36,16 +38,14 @@ Line numbers and file names below were read on `origin/main` `ea291b8c`, schema 
 
 ### Personal facts that arrive after a removal
 
-The fact writers are keyed by claims, so an archive import, the diary feed or the Watchlist sync **stores** the fact on the removed Film. The import counters («Оценки добавлены» and the others) include it. Because of decision 2 the Film stays hidden, so the stored fact is visible nowhere unless it is reported.
+The fact writers are keyed by claims, so an archive import, the diary feed or the Watchlist sync **stores** the fact on the removed Film. The import counters («Оценки добавлены» and the others) include it. Because of decision 2 the Film stays hidden.
 
-Proposed, and **not yet answered by the owner**:
+13. **Kept, not counted** (owner). The fact is stored. Until the Film is restored it is left out of lists, counts, statistics, the taste profile, prediction inputs, new Events and notifications.
+14. So that a stored fact is not silent, the list «Убранные» shows, per Film, what it now holds (Watchlist, rating, watched), read at the time of the request, and the archive import result names the removed Films of that archive in its own line, not under «Не удалось распознать».
 
-- the fact is kept (dropping it would lose the owner's own data);
-- the list «Убранные» shows, per Film, what it now holds (Watchlist, rating, watched), read at the time of the request, so every source is covered without a new writer;
-- the archive import result names the removed Films of that archive in its own line, not under «Не удалось распознать»;
-- such a Film is left out of lists, counts, statistics, the taste profile, prediction inputs, Events and notifications until it is restored.
+### Old Events
 
-Alternative for the last point: count the facts in statistics and the taste profile while the card stays hidden.
+15. **Kept without a link** (owner). A stored Event about a removed Film keeps its text; its link to the Film is not offered.
 
 ```mermaid
 flowchart TB
@@ -77,7 +77,7 @@ Built from every statement under `src/` that names a film-keyed table, and from 
 | `published-epg.js`, `film-discovery-order.js`, `availability-reader.js`, `availability-binding.js` | R/W | Omit from Finds and «Последний шанс»; a programme show stays as a broadcast, without Film card, link or prediction. Show-to-Film binding stays (**Keep**), so the show is not rebound to another Film. Discovery order columns may be written (**Keep**) |
 | `person-page-route.js`, `person-detail-route.js`, `person-filmography-reader.js`, `person-catalog-reader.js`, `person-search-reader.js`, `person-film-facts.js`, `canonical-person-reader.js`, `film-credits-reader.js`, `film-person-authority.js`, `catalog-d1.js` | R | Omit from filmographies, roles, card counts, ordering by count and filters. A Person with nothing left stays listed (decision 3) |
 | `canonical-poster-read.js` | R | Omit (no poster hydration or fallback) |
-| `event-record-reader.js`, `film-history-sources.js`, `film-history-aggregate` readers in `film-history-aggregate.js` | R | The Film history of a removed Film is not found. Stored Events keep their text and lose the link. **Open choice:** hide past Events too |
+| `event-record-reader.js`, `film-history-sources.js`, `film-history-aggregate` readers in `film-history-aggregate.js` | R | The Film history of a removed Film is not found. Stored Events keep their text and lose the link (decision 15) |
 | `notification-reconciler.js`, `notification-api.js`, `anticipation-events.js`, `film-anticipation.js` | R/W | No new notification; existing ones are omitted from the list and the unread count. The bell cannot be set. A subscription cannot exist at removal (refusal) |
 | `mcp.js`, `mcp-publications.js`, `mcp-admin-actions.js`, `mcp-tools/films.js`, `mcp-tools/analytics.js`, `mcp-tools/owner-anticipated.js`, `mcp-tools/programme.js` | R | Same answers as the site: not found or omitted. Owner actions on the Film (watched mark, bell, title, metadata) answer not found. New admin action: remove and restore |
 | `worker.js` | R/W | Owner title overlay needs no change. `POST /api/started` answers not found. Route statuses follow the resolver |
@@ -138,11 +138,11 @@ Operator scripts under `scripts/` run in owner-gated windows and are not part of
 
 ## Recovery and migration boundary
 
-Nothing here is applied or implemented. This record proposes the schema as text only: **no numbered migration is created or reserved**. The next free number read on 26 December 2026 is 0113 (contract 112 to 113). The number and the production apply each need the owner. A code revert shows removed Films again; the decision rows stay. Removing the objects is a forward migration.
+This record applies and implements nothing. The owner assigned migration number 0113 (contract 112 to 113) on 26 December 2026; the file is delivered separately. The production apply needs its own owner GO. A code revert shows removed Films again; the decision rows stay. Removing the objects is a forward migration.
 
 Delivery order: schema; then all readers and writers (the table is empty, behaviour unchanged); only then the action. The action is not released before every row of the matrix holds.
 
-### Proposed schema
+### Schema
 
 ```sql
 INSERT INTO schema_contract (id, version, note)
@@ -217,9 +217,9 @@ No foreign key to `film`: a merge deletes `film` rows, and append-only rows cann
 
 ## Evidence
 
-- **Original decision:** [AIR-1195](https://trello.com/c/4QvKeuxD).
-- **Implementation:** none.
-- **Dated verification:** the proposed DDL was run on a local SQLite database holding only `schema_contract`, with the insert, replace, update, delete, remove and restore cases. Not run on D1 or on the full migration chain.
+- **Original decision:** [owner decision record](https://github.com/vladimino/iptv-watchlist/pull/2372#issuecomment-8099967293).
+- **Implementation:** not in the pull request that adds this record.
+- **Dated verification:** the DDL was run on a local SQLite database holding only `schema_contract`, with the insert, replace, update, delete, remove and restore cases. Not run on D1 or on the full migration chain.
 - **Uncertainty:** production D1 cost; the matrix is static.
 
 ## Follow-ups
