@@ -243,4 +243,4 @@ The status footer row «Обогащение каталога» (AIR-593) shows 
 
 ## Cost of the prediction queue census (AIR-946)
 
-Every census writes one Workers Logs line `prediction_census` with `caller` (`status`, `footerFacts`, `counts`, `monitorInputs`), `rowsRead` and `ms` (null when D1 reports none). Sum `rowsRead` by `caller` for the real daily cost: D1 query analytics only samples this query.
+Every census writes one Workers Logs line `prediction_census` with `caller` (`status`, `footerFacts`, `counts`, `monitorInputs`), `statements`, `rowsRead` and `ms` (`rowsRead` is null when D1 omits it for any statement). It covers the planner statements of the census, not the context, retry and held reads around it; a failed census logs nothing. Sum `rowsRead` by `caller` for the daily cost: D1 query analytics only samples this query.
