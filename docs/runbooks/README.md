@@ -50,6 +50,7 @@ These pages describe maintained operational boundaries under [authorization leve
 - [Pending enrichment signal index, migration 0107: applied (AIR-946). Do not re-apply](enrichment-signal-pending-0107-apply.md)
 - [Airing history table, migration 0106: applied 25 December 2026 (AIR-1132). Do not re-apply](airing-history-0106-apply.md)
 - [Airing history one-time backfill: run 25 December 2026 (AIR-1132)](airing-history-backfill.md)
+- [Pruning old published EPG generations: activation (ADR 0314)](published-epg-prune-activation.md)
 - [Airing history: attach unattached rows, one-off (AIR-1132): run 25 December 2026](airing-history-attach.md)
 - [Person subscription table, migration 0105: applied 25 December 2026 (AIR-1134)](person-subscription-0105-apply.md)
 - [Retirement of the legacy projector tables, migration 0104: applied 24 Dec 2026 (AIR-1065). Do not re-apply](legacy-projector-retirement-0104-apply.md)
