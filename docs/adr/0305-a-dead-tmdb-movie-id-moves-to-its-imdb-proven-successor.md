@@ -60,6 +60,18 @@ This replaces, for the owner's choice only, the consequence below that a Film wi
 
 A Letterboxd admission of the same code that reads a page still naming the old id is refused `tmdb_retired` and writes nothing: the claims of the Film stand.
 
+## Amendment of 2026-12-26: the rated admission record moves with the owner's choice
+
+**Status:** Accepted 2026-12-26  
+**Approval source:** https://github.com/vladimino/iptv-watchlist/pull/2355#issuecomment-8094326104 (Product Owner, choice picker)
+
+Every movie admission that carries a Letterboxd code writes a `film_rated_admission` row (Diary, Watchlist and ratings import), so the refusal for that row left the owner's choice closed for most Films from Letterboxd. This replaces the rated-admission refusal of item 3 above **for the owner's choice only**; the automatic path keeps it.
+
+1. **Move.** The batch of item 4 also sets `tmdb` and `receipt_film_key` of the Film's row to the new id (the schema holds `receipt_film_key = 'tmdb_<tmdb>'`), and asserts after the write that the Film has no row under another id. `source_code`, the archive digest, title, year, `verified_at`, `receipt_key` and `request_id` are kept. No migration.
+2. **What still refuses**, with nothing written: the row names an id other than the one being replaced; another Film's row holds the new id; a Letterboxd import chunk without a receipt holds the old id (its sealing batch asserts the row under that id, so the move would leave it unsealable).
+3. **A later read of a page still naming the old id** (Diary, Watchlist) writes nothing: the unified admission refuses `tmdb_retired`, the older Diary coordinator holds it as `retired_tmdb_id`. No second Film is made and the old id does not return. A page naming the new id reads as the admitted pair.
+4. **Consequences.** The identity evidence ledger and canonical receipts keep the old pair as history. A moved row from the historical import no longer matches its frozen `verified-films.json` entry, so a rerun of the family (a) audit or import checks ([ADR 0213](0213-film-identity-evidence-ledger.md)) would report it as a mismatch. A chunk abandoned without a receipt keeps the refusal of item 2 until it is finished.
+
 ## Amendments
 
 - **ADR 0256:** an automatic reverse lookup is allowed for this one case: reading the Letterboxd page of a dead TMDB id **as evidence of its IMDb id**. It never adds a Letterboxd claim. The ban stands everywhere else.

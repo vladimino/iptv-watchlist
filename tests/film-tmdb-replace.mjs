@@ -22,8 +22,8 @@ const rows=(file,text)=>{const r=sqliteSync(['-json','-bail',file],{input:text+'
 // The replacement and the card check run as the BUILT Worker bundle holds them.
 const bundle=workerBundle();
 fs.copyFileSync(bundle.workflow,path.join(root,'workflow-entry.js'));
-fs.writeFileSync(path.join(root,'index.js'),fs.readFileSync(bundle.index,'utf8')+'\nexport {FilmTmdbReplace, FilmLetterboxdCheck, catalogAttentionFilms};\n');
-const {default:worker,FilmTmdbReplace:R,FilmLetterboxdCheck:LB,catalogAttentionFilms}=await import(pathToFileURL(path.join(root,'index.js')).href);
+fs.writeFileSync(path.join(root,'index.js'),fs.readFileSync(bundle.index,'utf8')+'\nexport {FilmTmdbReplace, FilmLetterboxdCheck, catalogAttentionFilms, FilmAdmissionUnified, LetterboxdAdmissionD1, IdentityEvidence};\n');
+const {default:worker,FilmTmdbReplace:R,FilmLetterboxdCheck:LB,catalogAttentionFilms,FilmAdmissionUnified:FA,LetterboxdAdmissionD1:LD,IdentityEvidence:IE}=await import(pathToFileURL(path.join(root,'index.js')).href);
 const template=path.join(root,'template.sqlite');
 migratedCopy(template);
 run(template,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
@@ -194,6 +194,63 @@ for(const [change,reason] of [
  const before=snapshot(w);
  assert.deepEqual(await LB.checkLetterboxdFilm(w.env,w.FILM,{fetchImpl:upstream({old:w.old,lid:'abc'}),tools}),{result:'correct'});
  assert.equal(snapshot(w),before);
+}
+// A Film from a Letterboxd import (Diary, Watchlist, ratings): its admission record moves with the id, in the same batch.
+const admitted=(film,tmdb,lid)=>`INSERT INTO film_rated_admission (film_id,tmdb,source_code,archive_sha256,title,year,receipt_key,receipt_film_key,verified_at,request_id,updated_at) VALUES ('${film}','${tmdb}','${lid}','${'e'.repeat(64)}','Kept',1999,'d1','tmdb_${tmdb}','${T}','r-${lid}','${T}')`;
+const admissionRows=w=>rows(w.file,'SELECT film_id,tmdb,source_code,receipt_film_key FROM film_rated_admission ORDER BY film_id').map(r=>[r.film_id,r.tmdb,r.source_code,r.receipt_film_key].join(' '));
+const everything=w=>JSON.stringify([claims(w),admissionRows(w),rows(w.file,'SELECT * FROM film ORDER BY id'),rows(w.file,'SELECT * FROM film_alias ORDER BY film_id,kind,value'),rows(w.file,'SELECT * FROM canonical_revision ORDER BY kind,id')]);
+{
+ const w=await stopped({lid:'abc',seed:admitted('$F','494058','abc')});
+ assert.equal((await R.readTmdbReplace(w.env,w.FILM)).state,'stopped');
+ assert.deepEqual(await replace(w,'800'),{result:'replaced',from:w.old,to:'800'});
+ assert.deepEqual(admissionRows(w),[w.FILM+' 800 abc tmdb_800'],'the record names the new id');
+ assert.deepEqual(claims(w),[w.FILM+' letterboxd abc 1',w.FILM+' tmdb 800 1',w.FILM+' tmdb_dead '+w.old+' 0']);
+ // Later Diary and Watchlist admissions of a page that still names the old id: refused, nothing is written, no second Film, no way back.
+ run(w.file,"UPDATE letterboxd_admission_authority SET mode='closed',generation=1;UPDATE letterboxd_admission_authority SET mode='d1',generation=2,activated_at='"+T+"'");
+ const before=everything(w);
+ const now=()=>new Date().toISOString();
+ const evidence=await IE.planIdentityEvidence({subject:{kind:'letterboxd_lid',value:'abc'},relation:'same_work',object:{kind:'tmdb_movie',value:w.old},polarity:'asserts',route:'ratings_diary',method:'page_check',sourceRoot:'e'.repeat(64),sourceRef:'check:abc',observedAt:T});
+ const unified=await FA.admitUnified(w.env,{pair:{lid:'abc',tmdb:w.old,kind:'page_check',proofDigest:'e'.repeat(64),title:'Kept',year:1999},evidence,now});
+ assert.deepEqual([unified.outcome,unified.reason],['conflict','tmdb_retired'],JSON.stringify(unified));
+ const older=await LD.admitVerifiedFilm(w.env,{kind:'lid',lid:'abc',receipt:{tmdb:w.old,archiveSha256:'e'.repeat(64),title:'Kept',year:1999},evidence:null,now});
+ assert.deepEqual([older.outcome,older.reason],['held','retired_tmdb_id'],JSON.stringify(older));
+ assert.equal(everything(w),before);
+ // a page that already names the new id is the admitted pair
+ const present=await LD.planAdmissionD1(w.env,{tmdb:'800',sourceCode:'abc'});
+ assert.deepEqual([present.outcome,present.id],['present',w.FILM]);
+ const plan=await FA.planUnifiedAdmission(w.env,{tmdb:'800',lid:'abc'});
+ assert.deepEqual([plan.id,plan.add],[w.FILM,[]],JSON.stringify(plan));
+}
+// The admission record refuses in three ways, and an unfinished import chunk in a fourth; nothing is written.
+const chunk=(film,tmdb)=>`INSERT INTO personal_import_intent VALUES ('${'a'.repeat(64)}',0,'${'b'.repeat(64)}','${T}','archive_name',1,'${T}');INSERT INTO personal_import_chunk_item (archive_sha256,chunk_no,lid,tmdb,admit,film_id,verdict,planned_json,item_digest,state,rev,updated_at) VALUES ('${'a'.repeat(64)}',0,'abc','${tmdb}',0,'${film}',NULL,'{}','${'c'.repeat(64)}','applied',1,'${T}')`;
+for(const [seed,why] of [[admitted('$F','604','abc'),'rated_admission_differs'],[chunk('$F','494058'),'import_in_progress']]){
+ const w=await stopped({seed}),before=everything(w);
+ assert.deepEqual(await R.readTmdbReplace(w.env,w.FILM),{state:'blocked',tmdbId:w.old,failures:20,reason:why});
+ assert.deepEqual(await replace(w,'800'),{result:'refused',reason:'unavailable_for_film',why});
+ assert.equal(everything(w),before);
+}
+{
+ const w=await stopped({seed:admitted('$F','494058','abc')+";INSERT INTO film (id,contract_version,original_title,updated_at) VALUES ('film:other',2,'Other','"+T+"');"+admitted('film:other','800','zzz')}),before=everything(w);
+ const answer=await replace(w,'800');
+ assert.deepEqual([answer.reason,answer.other.filmId],['taken','film:other']);
+ assert.equal(everything(w),before);
+}
+// A sealed chunk does not block.
+{
+ const w=await stopped({seed:chunk('$F','494058')+";INSERT INTO personal_import_receipt VALUES ('"+'a'.repeat(64)+"',0,'"+'b'.repeat(64)+"','"+T+"',1,0)"});
+ assert.equal((await replace(w,'800')).result,'replaced');
+}
+// What appears while TMDB answers refuses the whole batch, the claim included.
+for(const change of [
+ "INSERT INTO film (id,contract_version,updated_at) VALUES ('film:other',2,'"+T+"');"+admitted('film:other','800','zzz'),
+ "UPDATE film_rated_admission SET tmdb='604',receipt_film_key='tmdb_604' WHERE film_id='$F'",
+ chunk('$F','494058'),
+]){
+ const w=await stopped({seed:admitted('$F','494058','abc')});
+ let done=false;
+ const up=upstream({old:w.old,during:()=>{if(!done){done=true;run(w.file,change.replaceAll('$F',w.FILM));}}});
+ assert.equal((await replace(w,'800',{up})).reason,'changed',change);
+ assert.equal(claims(w).some(row=>row.includes(' tmdb 800 ')||row.includes('tmdb_dead')),false,change);
 }
 // A page naming a third id is still a disagreement.
 {

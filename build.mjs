@@ -810,7 +810,7 @@ scopedImports('src/domain/letterboxd-archive-import.js','LetterboxdArchiveImport
  // AIR-1121 (ADR 0300): «Это не тот фильм», one Film checked on the owner's press.
  scopedImports('src/film-letterboxd-check.js','FilmLetterboxdCheck','const {database,failed,many,one,readAuthority}=FilmPersonAuthority;\nconst {STAGE_OPEN_SQL,markerState,compareObservations,rowObservation,KINDS}=PersonalFacts;\nconst {letterboxdClaimMoveStatements}=CanonicalMutations;const {displayTitles}=CanonicalReadModel;\nconst {classifyRatedArchiveCheck}=LetterboxdRatedArchiveUnified;const {pageEvidence}=LetterboxdIdentity;const {pageTmdbObservation}=LetterboxdRatedAdmission;\nconst {TMDB_DIARY_PROOF_KIND,admitUnified,tmdbDiaryProofDigest}=FilmAdmissionUnified;'),
  // AIR-1190 (ADR 0305): the owner's replacement of the TMDB id of one stopped Film.
- scopedImports('src/film-tmdb-replace.js','FilmTmdbReplace','const {database,failed,many,one}=FilmPersonAuthority;\nconst {displayTitles}=CanonicalReadModel;\nconst {fetchTmdbIdentity}=CatalogEnrichmentSources;\nconst {FREE_SQL,freeParams,writeSuccessor,storedIdentity,comparable}=CatalogEnrichmentDeadTmdb;'),
+ scopedImports('src/film-tmdb-replace.js','FilmTmdbReplace','const {database,failed,many,one}=FilmPersonAuthority;\nconst {fenced}=CanonicalMutations;\nconst {displayTitles}=CanonicalReadModel;\nconst {fetchTmdbIdentity}=CatalogEnrichmentSources;\nconst {FREE_SQL,freeParams,writeSuccessor,storedIdentity,comparable}=CatalogEnrichmentDeadTmdb;'),
  scoped('src/epg-channel-d1.js','EpgChannelD1'),
  scoped('src/domain/epg-channel-admin.js','EpgChannelAdmin'),
  scopedImports('src/guide-route.js','GuideRoute','const {readGuideEpoch,readGuideWindow}=AvailabilityReader;\n'+

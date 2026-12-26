@@ -1,6 +1,7 @@
 // AIR-1190, ADR 0305 (amendment of 2026-12-26): the owner replaces the TMDB movie id of a Film whose TMDB core part stopped as not found. `film.id` does not change; the old id stays as the untrusted `tmdb_dead` row.
 // The owner's choice is the proof: the similarity check of the automatic path only warns here. Every refusal writes nothing. Nothing is looked up on Letterboxd and TV records are never written.
 import {database,failed,many,one} from './film-person-authority.js';
+import {fenced} from './canonical-mutations.js';
 import {displayTitles} from './canonical-read-model.js';
 import {fetchTmdbIdentity} from './catalog-enrichment-sources.js';
 import {FREE_SQL,freeParams,writeSuccessor,storedIdentity,comparable} from './catalog-enrichment-dead-tmdb.js';
@@ -20,19 +21,26 @@ export function parseTmdbInput(input){
  return match[1].toLowerCase()==='tv'?{reason:'series'}:{id:match[2]};
 }
 
-// The claims that are not "one trusted movie id" or that another record depends on. A Letterboxd claim and an owner-confirmed identity do not block (owner's choices of 2026-12-26).
+// A Letterboxd import chunk that holds this id and has no receipt yet: its sealing batch asserts the admission row under that id, so moving the row would leave the chunk unsealable for good. Binds the movie id.
+const OPEN_IMPORT_SQL="EXISTS (SELECT 1 FROM personal_import_chunk_item i WHERE i.tmdb=? AND i.state<>'conflict' AND NOT EXISTS (SELECT 1 FROM personal_import_receipt r WHERE r.archive_sha256=i.archive_sha256 AND r.chunk_no=i.chunk_no))";
+// The claims that are not "one trusted movie id" or that another record depends on. A Letterboxd claim, an owner-confirmed identity and a rated admission record of this id do not block (owner's choices of 2026-12-26).
 async function outsideScope(db,filmId,tmdbId){
  const claims=await many(db,"SELECT scheme,value,trusted,conflicting FROM film_external_id WHERE film_id=? AND scheme IN ('tmdb','tmdb_tv')",[filmId]);
  if(claims.length!==1||claims[0].scheme!=='tmdb'||claims[0].value!==tmdbId||Number(claims[0].trusted)!==1||Number(claims[0].conflicting)!==0)return 'claims_not_single';
  const film=await one(db,'SELECT canonical_identity FROM film WHERE id=?',[filmId]);
  if(film?.canonical_identity!=null&&film.canonical_identity!=='tmdb:'+tmdbId)return 'canonical_identity_differs';
  if(await one(db,'SELECT 1 AS x FROM tmdb_retirement_decision WHERE film_id=? LIMIT 1',[filmId]))return 'owner_retirement';
- if(await one(db,'SELECT 1 AS x FROM film_rated_admission WHERE film_id=?',[filmId]))return 'rated_admission';
+ if(await one(db,'SELECT 1 AS x FROM film_rated_admission WHERE film_id=? AND tmdb<>?',[filmId,tmdbId]))return 'rated_admission_differs';
+ if(await one(db,'SELECT 1 AS x WHERE '+OPEN_IMPORT_SQL,[tmdbId]))return 'import_in_progress';
  return null;
 }
 // The same facts asserted inside the write batch, with the stop itself.
-const heldGuard=(filmId,tmdbId)=>({sql:"EXISTS ("+STOPPED_SQL+") AND EXISTS (SELECT 1 FROM film_external_id WHERE film_id=? AND scheme='tmdb' AND value=? AND trusted=1 AND conflicting=0) AND NOT EXISTS (SELECT 1 FROM film_external_id WHERE film_id=? AND scheme IN ('tmdb','tmdb_tv') AND NOT (scheme='tmdb' AND value=?)) AND NOT EXISTS (SELECT 1 FROM film WHERE id=? AND canonical_identity IS NOT NULL AND canonical_identity<>?) AND NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision WHERE film_id=?) AND NOT EXISTS (SELECT 1 FROM film_rated_admission WHERE film_id=?)",
- params:[filmId,filmId,tmdbId,filmId,tmdbId,filmId,'tmdb:'+tmdbId,filmId,filmId]});
+const heldGuard=(filmId,tmdbId)=>({sql:"EXISTS ("+STOPPED_SQL+") AND EXISTS (SELECT 1 FROM film_external_id WHERE film_id=? AND scheme='tmdb' AND value=? AND trusted=1 AND conflicting=0) AND NOT EXISTS (SELECT 1 FROM film_external_id WHERE film_id=? AND scheme IN ('tmdb','tmdb_tv') AND NOT (scheme='tmdb' AND value=?)) AND NOT EXISTS (SELECT 1 FROM film WHERE id=? AND canonical_identity IS NOT NULL AND canonical_identity<>?) AND NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision WHERE film_id=?) AND NOT EXISTS (SELECT 1 FROM film_rated_admission WHERE film_id=? AND tmdb<>?) AND NOT "+OPEN_IMPORT_SQL,
+ params:[filmId,filmId,tmdbId,filmId,tmdbId,filmId,'tmdb:'+tmdbId,filmId,filmId,tmdbId,tmdbId]});
+// The rated admission record names the movie id a second time (unique), and its schema holds `receipt_film_key` = 'tmdb_<id>': both move with the claim in the same batch, which asserts that none of this Film is left under another id.
+const admissionMove=(filmId,from,to,at)=>[
+ ['UPDATE film_rated_admission SET tmdb=?,receipt_film_key=?,updated_at=? WHERE film_id=? AND tmdb=?',[to,'tmdb_'+to,at,filmId,from]],
+ [fenced.assertSql('NOT EXISTS (SELECT 1 FROM film_rated_admission WHERE film_id=? AND tmdb<>?)'),[filmId,to]]];
 
 // The read of the card. No write, no upstream call. -> {state:'none'} | {state:'stopped'|'blocked', tmdbId, failures, reason?}
 export async function readTmdbReplace(env,filmId){
@@ -67,6 +75,9 @@ async function candidate(env,{filmId,to,coordinator,fetchImpl}){
    ??(await one(db,'SELECT to_film_id FROM film_redirect WHERE from_id=?',['film:tmdb:'+to]))?.to_film_id??'film:tmdb:'+to;
   return {refusal:refused('taken',{other:await label(env,db,holder)})};
  }
+ // another Film's admission record holds the id (unique), even without a claim of it
+ const admitted=await one(db,'SELECT film_id FROM film_rated_admission WHERE tmdb=? AND film_id<>?',[to,filmId]);
+ if(admitted)return {refusal:refused('taken',{other:await label(env,db,admitted.film_id)})};
  const identity=await fetchTmdbIdentity(env,{id:to,coordinator,fetchImpl});
  // only TMDB's own «not found» is called that; an outage, a limit or an unreadable answer is «try later»
  if(identity.status!=='ok')return {refusal:refused(identity.reason==='not_found'?'not_found':'tmdb_unavailable',{to})};
@@ -107,7 +118,8 @@ export async function replaceTmdbId(env,filmId,{from,to,revision,coordinator=nul
  const contractVersion=(await one(db,'SELECT contract_version FROM film WHERE id=?',[filmId]))?.contract_version;
  try{
   await writeSuccessor(env,{filmId,from:found.from,to:found.to,contractVersion,now:at,expectedRevision:revision,source:'owner_tmdb_choice',proof:{adr:'0305',observedAt:at},
-   guards:[{sql:FREE_SQL,params:freeParams(found.to)},{sql:'NOT '+RETIRED_MOVIE_SQL,params:[found.to]},heldGuard(filmId,found.from)]});
+   guards:[{sql:FREE_SQL,params:freeParams(found.to)},{sql:'NOT '+RETIRED_MOVIE_SQL,params:[found.to]},{sql:'NOT EXISTS (SELECT 1 FROM film_rated_admission WHERE tmdb=?)',params:[found.to]},heldGuard(filmId,found.from)],
+   evidence:admissionMove(filmId,found.from,found.to,at)});
  }catch(error){
   if(!['film_person_precondition','film_person_revision_conflict','film_person_redirect'].includes(error?.code))throw error;
   return refused('changed');
