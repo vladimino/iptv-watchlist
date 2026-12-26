@@ -1,54 +1,327 @@
-// «Обзор», the admin home: one GET /api/admin/dashboard, rendered as actions and traffic-light tiles. Nothing is written from this page.
+// «Обзор», the admin home, in three tabs. «Журнал»: the stored run records, technical, read when the tab is opened.
+// «Разобрать»: what waits for the owner, with its action in place, and what is new in «События». «Процессы»: the background
+// processes, their switches and «Запустить сейчас». Reads: the dashboard, the pauses, the Events after the last seen number and, for unsorted channels, three of them.
+// Every write is one click through an existing owner route; a pause, a resume and a run ask first. Only the last seen Event number is stored in the browser.
+// Bundled after the clients of /admin/settings and /admin/channels and the event helpers of public/app.js (build.mjs).
+const OVERVIEW_SEEN_KEY='overview.seen';
+const OVERVIEW_AFTER_PAGES=5;
+const OVERVIEW_LOGS='https://dash.cloudflare.com/?to=/:account/workers/services/view/iptv/production/observability/logs';
+const OVERVIEW_CHATGPT='https://chatgpt.com/tasks';
 const OVERVIEW_WORD={g:'хорошо',y:'нужно внимание',r:'не работает',n:'нет данных'};
+// Process of the switch -> the dashboard rows that judge it, and the Events type of its runs (none: no link).
+const OVERVIEW_ROWS={epg:{tiles:['epg'],runs:'epg'},discovery:{tiles:['discovery'],runs:'discovery'},letterboxd:{tiles:['ratings','watchlist'],runs:'ratings'},
+ enrichment:{tiles:['enrichment'],runs:'catalog_enrichment'},people:{tiles:['people']},producer:{tiles:['producer'],runs:'canonical_producer'},posters:{tiles:['posters'],runs:'catalog_posters'},
+ predictions:{tiles:['predictions'],runs:'enrichment'},notifications:{tiles:[]},monitor:{tiles:['monitoring']}};
+const overviewState={tab:'todo',data:null,background:null,channels:null,head:null,fresh:null,journal:{type:'all',failed:false,events:null,cursor:null,error:false,loading:false},busy:false,pending:null,notice:''};
 const overviewEscape=value=>String(value??'').replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
-function overviewDate(at,now){
+function overviewDate(at,now,time){
  const date=new Date(at);
  if(!Number.isFinite(date.getTime()))return '—';
  const format=options=>new Intl.DateTimeFormat('ru-RU',{timeZone:'Europe/Madrid',...options}).format(date);
  const day=value=>new Intl.DateTimeFormat('ru-RU',{timeZone:'Europe/Madrid'}).format(value);
- return day(date)===day(new Date(now))?format({hour:'2-digit',minute:'2-digit'}):format({day:'numeric',month:'long'});
+ if(day(date)===day(new Date(now)))return format({hour:'2-digit',minute:'2-digit'});
+ return format({day:'numeric',month:'long',...(time?{hour:'2-digit',minute:'2-digit'}:{})});
 }
-function overviewDays(count){
+function overviewPlural(count,one,few,many){
  const tens=count%100,ones=count%10;
- return count+' '+(tens>=11&&tens<=14?'дней':ones===1?'день':ones>=2&&ones<=4?'дня':'дней');
+ return tens>=11&&tens<=14?many:ones===1?one:ones>=2&&ones<=4?few:many;
 }
-function overviewText(value,now){
- if(typeof value==='string')return value;
- if(!value)return '';
- if(value.days!==undefined)return value.prefix+overviewDays(value.days);
- return (value.prefix||'')+overviewDate(value.at,now);
+const overviewDot=state=>`<span class="ov-dot ov-${state}" role="img" aria-label="${OVERVIEW_WORD[state]}"></span>`;
+const overviewLink=(href,label,cls='')=>`<a class="ov-btn ${cls}" href="${overviewEscape(href)}" data-return-carry>${overviewEscape(label)}</a>`;
+const overviewExternal=(href,label,cls='')=>`<a class="ov-btn ${cls}" href="${overviewEscape(href)}" target="_blank" rel="noopener">${overviewEscape(label)} ↗</a>`;
+// The switches of one read, as «Настройки» builds them: the same words, the same confirmation.
+function overviewSwitches(data,background){
+ return backgroundRows(background,data?.control?{configured:true,control:data.control}:null);
 }
-function overviewTile(tile,now){
- const tag=tile.href?'a':'div';
- return `<${tag} class="ov-tile ov-${tile.state}"${tile.href?` href="${overviewEscape(tile.href)}" data-return-carry`:''}><b><span class="ov-dot" role="img" aria-label="${OVERVIEW_WORD[tile.state]}"></span>${overviewEscape(tile.name)}</b><strong>${overviewEscape(overviewText(tile.value,now))}</strong><span>${overviewEscape(overviewText(tile.sub,now))}</span></${tag}>`;
+function overviewSwitch(rows,key,busy){
+ const row=rows.find(item=>item.key===key);
+ if(!row?.action)return '';
+ return `<button type="button" class="background-button ${row.resume?'is-resume':'is-pause'}" data-switch="${key}" aria-label="${overviewEscape(row.button+': '+row.name)}"${busy?' disabled':''}>${BACKGROUND_ICON[row.resume?'resume':'pause']}<span>${row.button}</span></button>`;
 }
-function overviewAction(item,now){
- const title=item.title.text+(item.title.since?' с '+overviewDate(item.title.since,now):'');
- const action=item.action;
- const control=action?`<a class="ov-button" href="${overviewEscape(action.href)}" data-return-carry>${overviewEscape(action.label)}</a>`:'';
- return `<li class="ov-${item.state}"><span class="ov-dot" role="img" aria-label="${OVERVIEW_WORD[item.state]}"></span><span class="ov-text">${overviewEscape(title)}<small>${overviewEscape(item.sub)}</small></span>${control}</li>`;
+// «Запустить сейчас» (ADR 0307): only where the server says it can start the process (never predictions), and not while it is paused.
+const overviewRunName=(key,state)=>overviewSwitches(state.data,state.background).find(row=>row.key===key)?.name||key;
+function overviewRunControl(key,state){
+ const background=state.background;
+ if(!background?.runNow?.[key]?.available||background.stopAll?.paused||overviewSwitches(state.data,background).find(row=>row.key===key)?.paused)return '';
+ return `<button type="button" class="ov-btn" data-run="${key}" aria-label="${overviewEscape('Запустить сейчас: '+overviewRunName(key,state))}"${state.busy?' disabled':''}>Запустить сейчас</button>`;
 }
-function overviewHtml(body){
- const now=body.checkedAt,all=[...body.sections,...body.processes];
- const count=state=>all.filter(tile=>tile.state===state).length;
- const summary=[['r','не работает: '],['y','требуют внимания: '],['n','без данных: ']].filter(([state])=>count(state)).map(([state,label])=>`<span class="ov-${state}"><span class="ov-dot"></span>${label}${count(state)}</span>`).join('');
- const tiles=list=>`<div class="ov-tiles">${list.map(tile=>overviewTile(tile,now)).join('')}</div>`;
- const todo=body.actions.length?`<a href="#overview-actions">Что сделать: ${body.actions.length} ↓</a>`:'';
- return `<div class="ov-summary">${summary}${todo}</div>`+
-  `<h2 id="overview-actions">Что сделать</h2>${body.actions.length?`<ul class="ov-actions">${body.actions.map(item=>overviewAction(item,now)).join('')}</ul>`:'<p class="muted">Ничего.</p>'}`+
-  `<h2>Разделы</h2>${tiles(body.sections)}<h2>Фоновые процессы</h2>${tiles(body.processes)}`+
-  `<p class="muted ov-checked">Проверено в ${overviewEscape(overviewDate(now,now))} · <button type="button" id="overview-reread">проверить снова</button></p>`;
+// The server's own sentence; a lost answer proves nothing and is never resent.
+function overviewRunText(answer,now){
+ if(!answer?.text)return 'Ответ не получен. Проверь статус перед повтором.';
+ return answer.text+(answer.until?' Не раньше '+overviewDate(answer.until,now,true)+'.':'');
 }
+
+// ---- «Разобрать» ----------------------------------------------------------------------------------------------------------------------------------
+function overviewCard(state,title,sub,control,body=''){
+ return `<li class="ov-card ov-${state}"><div class="ov-head">${overviewDot(state)}<div class="ov-title"><b>${overviewEscape(title)}</b>${sub?`<small>${overviewEscape(sub)}</small>`:''}</div>${control}</div>${body}</li>`;
+}
+const overviewFacts=pairs=>{const known=pairs.filter(([,text])=>text);return known.length?`<dl>${known.map(([name,text])=>`<dt>${name}</dt><dd>${overviewEscape(text)}</dd>`).join('')}</dl>`:'';};
+function overviewChannels(item,state){
+ const list=state.channels;
+ if(!list)return '<p class="ov-inline muted">Список каналов не прочитан.</p>';
+ const options='<option value="">Категория…</option>'+list.categories.map(category=>`<option value="${overviewEscape(category.key)}">${overviewEscape(category.name)}</option>`).join('');
+ return `<ul class="ov-rows">${list.channels.map((channel,index)=>`<li class="ov-row ov-wrap"><span class="ov-title">${overviewEscape(channel.name||channel.channelId)}</span><select data-channel-category="${index}" aria-label="${overviewEscape('Категория: '+(channel.name||channel.channelId))}">${options}</select><button type="button" class="ov-btn" data-channel-save="${index}"${state.busy?' disabled':''}>Сохранить</button></li>`).join('')}</ul>`;
+}
+function overviewTodoItem(item,state,rows){
+ const now=state.data.checkedAt,since=item.since?'с '+overviewDate(item.since,now,true):'';
+ const acts=(...list)=>{const shown=list.filter(Boolean);return shown.length?`<div class="ov-acts">${shown.join('')}</div>`:'';};
+ const body=content=>content?`<div class="ov-body">${content}</div>`:'';
+ const problems=(item.problems||[]).join('. ');
+ switch(item.kind){
+  case 'stopped':return overviewCard(item.state,item.title,since,state.background?.stopAll?.paused?`<button type="button" class="background-button is-resume" data-switch="all"${state.busy?' disabled':''}>${BACKGROUND_ICON.resume}<span>Возобновить всё</span></button>`:'');
+  case 'paused':return overviewCard('y',item.title,since,overviewSwitch(rows,item.key,state.busy));
+  case 'predictions':{
+   const title=item.days!==null?`${item.title} ${item.days} ${overviewPlural(item.days,'день','дня','дней')}`:item.state==='y'?'Прогнозы задерживаются':item.title;
+   const happened=item.runAt?`${overviewDate(item.runAt,now)} запуск ${item.runEnd}`:'';
+   return overviewCard(item.state,title,item.lastSuccessAt?'последний успех '+overviewDate(item.lastSuccessAt,now):'',overviewRunControl('predictions',state),
+    body(overviewFacts([['Что случилось',happened||problems],['Причина',item.reason],['Что сделать','проверь, включены ли задачи в ChatGPT']])+acts(overviewExternal(OVERVIEW_CHATGPT,'Открыть задачи ChatGPT','main'),overviewLink('/events?type=enrichment','Запуски прогнозов'),overviewSwitch(rows,'predictions',state.busy))));
+  }
+  case 'monitoring':return overviewCard(item.state,item.title,item.at?'сбой '+overviewDate(item.at,now,true):'','',
+   body(overviewFacts([['Причина',item.reason],['Что случилось',problems]])+acts('<button type="button" class="ov-btn main" data-monitor-test>Проверить связь</button>',overviewExternal(OVERVIEW_LOGS,'Логи в Cloudflare'))));
+  case 'process':{
+   const info=OVERVIEW_ROWS[item.key]||{};
+   return overviewCard(item.state,item.title,item.lastAt?'последний успех '+overviewDate(item.lastAt,now,true):'',overviewRunControl(item.key,state),
+    body(overviewFacts([['Что случилось',problems]])+acts(info.runs?overviewLink('/events?type='+info.runs,'Запуски'):'',overviewExternal(OVERVIEW_LOGS,'Логи в Cloudflare'),overviewSwitch(rows,item.key,state.busy))));
+  }
+  case 'issue':return overviewCard(item.state,item.title,since,overviewExternal(OVERVIEW_LOGS,'Логи в Cloudflare'));
+  case 'link':return overviewCard(item.state,item.title,'',overviewLink(item.href,item.label));
+  case 'channels':return overviewCard(item.state,`${item.count} ${overviewPlural(item.count,'канал','канала','каналов')} без категории`,'из '+item.total,overviewLink('/admin/channels?queue=unclassified',`Разобрать все ${item.count} →`,'main'),overviewChannels(item,state));
+  default:return '';
+ }
+}
+// What is new since the last visit, counted by the verdict of «События». `more`: the pages read did not reach the head, so each number is a lower bound.
+// `failed`: the read did not answer, so no number is shown at all.
+function overviewSinceHtml(state){
+ const fresh=state.fresh;
+ if(!fresh)return '';
+ const title='<h2 class="ov-h">Пока тебя не было</h2>';
+ if(fresh.failed)return title+'<p class="muted">События не прочитаны.</p>';
+ if(!fresh.events.length&&!fresh.more)return '';
+ const count=wanted=>fresh.events.filter(event=>wanted.includes(eventPresentationStatus(event))).length;
+ const chip=(result,dot,n,words)=>n?`<a class="ov-chip" href="/events?result=${result}" data-return-carry>${overviewDot(dot)}${n}${fresh.more?'+':''} ${overviewPlural(n,...words)}</a>`:'';
+ const chips=chip('error','r',count(['error']),['ошибка','ошибки','ошибок'])+chip('warning','y',count(['warning']),['предупреждение','предупреждения','предупреждений'])
+  +chip('interrupted','y',count(['interrupted']),['прерывание','прерывания','прерываний'])+chip('success','g',count(['success']),['изменение','изменения','изменений']);
+ const total=fresh.events.length;
+ const all=total?`${total}${fresh.more?'+':''} ${overviewPlural(total,'событие','события','событий')}`:'есть новые события';
+ return `${title}<div class="ov-since">${chips||`<a class="ov-chip" href="/events" data-return-carry>${all}</a>`}<span class="ov-seen">${fresh.at?'с '+overviewDate(fresh.at,state.data?.checkedAt??fresh.at,true)+' · ':''}<button type="button" data-mark-read>отметить прочитанным</button></span></div>`;
+}
+function overviewTodoHtml(state){
+ const data=state.data;
+ if(!data)return '<p class="admin-state admin-state-error">Не прочитано.</p><button type="button" class="ov-btn" data-reread>Проверить снова</button>';
+ const rows=overviewSwitches(data,state.background);
+ const unread=data.unread.length?`<p class="admin-state admin-state-stale">Не прочитано: ${overviewEscape(data.unread.join(', '))}.</p>`:'';
+ // A process with no verdict is named: it is neither a row to sort nor proof that there is nothing to sort.
+ const unknown=data.processes.filter(tile=>tile.state==='n').map(tile=>tile.name);
+ const silent=unknown.length?`<p class="admin-state admin-state-stale">Нет данных: ${overviewEscape(unknown.join(', '))}. <a href="/admin?tab=processes" data-show="processes">Процессы</a></p>`:'';
+ const list=data.todo.length?`<ul class="ov-cards">${data.todo.map(item=>overviewTodoItem(item,state,rows)).join('')}</ul>`:data.unread.length||unknown.length?'':'<p class="muted">Разбирать нечего.</p>';
+ return unread+silent+list+overviewSinceHtml(state)+`<p class="ov-foot"><a href="/admin/settings" data-return-carry>Фильмы, которые не удалось обновить →</a><button type="button" data-reread>проверить снова</button></p>`;
+}
+
+// ---- «Журнал» -------------------------------------------------------------------------------------------------------------------------------------
+const OVERVIEW_TYPES=[['all','Все процессы'],['epg','Программа передач'],['discovery','Находки'],['ratings','Оценки Letterboxd'],['watchlist','Watchlist'],['enrichment','Прогнозы'],
+ ['catalog_enrichment','Метаданные'],['canonical_producer','Обработка каталога'],['catalog_posters','Постеры']];
+const OVERVIEW_RESULT={success:['g','успех'],warning:['y','с предупреждением'],interrupted:['y','прервано'],error:['r','ошибка']};
+// Stop and reason codes in plain words; a code that is not here is shown as it is.
+const OVERVIEW_CODES={api_error:'ошибка API на стороне ChatGPT',storage_error:'ошибка хранилища',model_error:'ошибка модели',model_unavailable:'модель недоступна',quota:'кончилась квота',time_budget:'не хватило времени на запуск',
+ parse_error:'ответ не разобран',lease_lost:'запуск потерял блокировку',lease_expired:'запуск не уложился в срок блокировки',external_termination:'задачу прервали снаружи',runner_aborted:'запуск отменён',
+ already_running:'уже выполнялся',catalog_held:'каталог занят',rate_limited:'сервис просит подождать',error:'ошибка',idle:'нечего делать',budget:'исчерпан бюджет запуска',cooldown:'пауза после сбоя',timeout:'не дождались ответа'};
+const OVERVIEW_SKIP=['seq','rev','schemaVersion','queueSchemaVersion','generation','protocol'];
+function overviewCounters(event){
+ const out=[];
+ for(const [prefix,group] of [['',event],['',event.counts],['delta.',event.delta],['diary.',event.diary],['observation.',event.observation],['details.',event.details]]){
+  if(!group||typeof group!=='object'||Array.isArray(group))continue;
+  for(const [key,value] of Object.entries(group))if(Number.isFinite(value)&&!OVERVIEW_SKIP.includes(key)&&!/Ms$/.test(key))out.push(prefix+key+'='+value);
+ }
+ return out.join(' · ');
+}
+function overviewDuration(event,end){
+ const ms=Number.isFinite(event.durationMs)?event.durationMs:Date.parse(end)-Date.parse(event.startedAt);
+ if(!Number.isFinite(ms)||ms<0)return '';
+ return ms<1000?ms+' мс':ms<60000?Math.round(ms/1000)+' с':Math.floor(ms/60000)+' мин '+Math.round(ms%60000/1000)+' с';
+}
+const overviewText=value=>value===undefined||value===null||value===''?'':typeof value==='string'?value:JSON.stringify(value);
+function overviewRecord(event,now){
+ const status=eventPresentationStatus(event),[dot,word]=OVERVIEW_RESULT[status]||['n','без итога'];
+ const end=event.finishedAt||event.completedAt||event.at||event.occurredAt,long=overviewDuration(event,end);
+ const code=[event.stopReason,event.reason,event.stop,event.counts?.stop].find(value=>typeof value==='string'&&value)||'';
+ const name=OVERVIEW_TYPES.find(item=>item[0]===event.type)?.[1]||event.type;
+ const raw=JSON.stringify(event,null,1),detail=eventToastDetail(event);
+ const facts=[['Начало',event.startedAt?overviewDate(event.startedAt,now,true):'не записано'],['Конец',end?overviewDate(end,now,true):'не записано'],['Длительность',long||'не записана'],
+  ['Состояние',overviewText(event.stage||event.status||event.outcome)],['Причина',code?code+(OVERVIEW_CODES[code]?': '+OVERVIEW_CODES[code]:''):''],['Запуск',overviewText(event.trigger)],['ID запуска',overviewText(event.runId)],
+  ['Счётчики',overviewCounters(event)],['Ошибка',overviewText(event.error||event.errorMessage||event.message||event.warning||event.fault)]];
+ return `<li><details class="ov-rec"><summary>${overviewDot(dot)}<time>${overviewEscape(overviewDate(end,now,true))}</time><span class="ov-title"><b>${overviewEscape(name)}</b><small>${overviewEscape([word,long,code,detail].filter(Boolean).join(' · '))}</small></span></summary><div class="ov-body">${overviewFacts(facts)}<pre>${overviewEscape(raw.length>4000?raw.slice(0,4000)+'\n… обрезано':raw)}</pre></div></details></li>`;
+}
+function overviewJournalHtml(state){
+ const journal=state.journal,now=state.data?.checkedAt??new Date().toISOString();
+ const options=OVERVIEW_TYPES.map(([id,label])=>`<option value="${id}"${journal.type===id?' selected':''}>${label}</option>`).join('');
+ const bar=`<div class="ov-since"><select data-journal-type aria-label="Процесс">${options}</select><button type="button" class="ov-chip" data-journal-failed aria-pressed="${journal.failed}">Только сбои</button>${overviewExternal(OVERVIEW_LOGS,'Логи в Cloudflare')}</div>`;
+ const note='<p class="ov-foot">Это записи о запусках. Строки логов здесь не хранятся. Мониторинг и Центр уведомлений запуски не записывают.</p>';
+ if(journal.error&&!journal.events)return bar+'<p class="admin-state admin-state-error">Журнал не прочитан.</p><button type="button" class="ov-btn" data-journal-reread>Проверить снова</button>'+note;
+ if(!journal.events)return bar+'<p class="muted">Читаем…</p>'+note;
+ const shown=journal.events.filter(event=>!journal.failed||['error','interrupted','warning'].includes(eventPresentationStatus(event)));
+ const empty=journal.cursor?'Среди загруженных таких записей нет.':'Записей нет.';
+ return bar+(journal.failed&&journal.cursor?`<p class="muted">Сбои среди загруженных записей: ${shown.length}.</p>`:'')
+  +`<div class="ov-box">${shown.length?`<ul class="ov-rows">${shown.map(event=>overviewRecord(event,now)).join('')}</ul>`:`<p class="ov-inline muted">${empty}</p>`}</div>`
+  +(journal.cursor?`<p><button type="button" class="ov-btn" data-journal-more${journal.loading?' disabled':''}>Ещё</button></p>`:'')+note;
+}
+
+// ---- «Процессы» -----------------------------------------------------------------------------------------------------------------------------------
+function overviewProcessRow(row,state){
+ const info=OVERVIEW_ROWS[row.key]||{tiles:[]},now=state.data?.checkedAt??new Date().toISOString();
+ const tiles=(state.data?.processes||[]).filter(tile=>info.tiles.includes(tile.id));
+ const rank={r:3,y:2,n:1,g:0},worst=tiles.length?tiles.map(tile=>tile.state).reduce((a,b)=>rank[b]>rank[a]?b:a):'n';
+ // A pause is amber whatever the last success says; a switch that was not read is never green.
+ const read=row.key==='monitor'?!!state.data:row.key==='enrichment'?!!state.data?.control:!!state.background;
+ const dot=row.paused?'y':!read&&worst==='g'?'n':worst;
+ const times=tiles.map(tile=>{const at=typeof tile.value==='object'&&tile.value?tile.value.at:typeof tile.sub==='object'&&tile.sub?tile.sub.at:null;return at?overviewDate(at,now,true):typeof tile.value==='string'&&tile.value!=='—'&&!row.paused?tile.value:'';}).filter(Boolean);
+ const word=row.paused||row.state!=='включено'?row.state:dot==='r'?'не работает':dot==='y'?'нужно внимание':dot==='n'?'нет данных':'';
+ const sub=[word?`<b>${overviewEscape(word)}</b>`:'',overviewEscape([...new Set(times)].join(' и ')),row.key==='monitor'?'':overviewEscape(row.schedule)].filter(Boolean).join(' · ');
+ const action=row.key==='monitor'?'<button type="button" class="ov-btn" data-monitor-test>Проверить связь</button>':overviewSwitch([row],row.key,state.busy);
+ return `<li class="ov-row ov-proc${row.paused?' ov-hold':''}">${overviewDot(dot)}<span class="ov-title">${overviewEscape(row.name)}<small>${sub}</small></span><span class="ov-controls">${info.runs?overviewLink('/events?type='+info.runs,'Запуски'):''}${overviewRunControl(row.key,state)}${action}</span></li>`;
+}
+function overviewProcessesHtml(state){
+ const notice=backgroundNotice(state.background);
+ return (notice?`<p class="admin-state admin-state-stale">${overviewEscape(notice)}</p>`:'')+`<div class="ov-box"><ul class="ov-rows">${overviewSwitches(state.data,state.background).map(row=>overviewProcessRow(row,state)).join('')}</ul></div>`
+  +`<p class="ov-foot">${overviewExternal(OVERVIEW_LOGS,'Логи в Cloudflare','plain')}<a href="/admin/settings" data-return-carry>Все паузы и «Остановить всё»</a></p>`;
+}
+const OVERVIEW_TABS=[['todo','Разобрать',overviewTodoHtml],['journal','Журнал',overviewJournalHtml],['processes','Процессы',overviewProcessesHtml]];
+function overviewTabsHtml(state){
+ const counts={todo:state.data?.todo.length||0};
+ return OVERVIEW_TABS.map(([id,label])=>`<button type="button" role="tab" id="overview-tab-${id}" aria-selected="${state.tab===id}" aria-controls="overview" data-tab="${id}">${label}${counts[id]?' · '+counts[id]:''}</button>`).join('');
+}
+const overviewPanelHtml=state=>OVERVIEW_TABS.find(item=>item[0]===state.tab)[2](state);
+
+// ---- page -----------------------------------------------------------------------------------------------------------------------------------------
 if(typeof document!=='undefined'){
- const root=document.querySelector('#overview'),status=document.querySelector('#overview-status');
- async function overviewLoad(){
-  status.hidden=false;status.textContent='Читаем…';status.className='admin-state';
-  let body=null;
-  try{const response=await fetch('/api/admin/dashboard',{credentials:'same-origin',headers:{Accept:'application/json'}});if(response.ok)body=await response.json();}catch{/* shown below */}
-  if(!body){status.textContent='Не прочитано.';status.className='admin-state admin-state-error';if(!root.innerHTML)root.innerHTML='<button type="button" id="overview-reread" class="ov-button">Проверить снова</button>';return;}
-  status.hidden=true;root.innerHTML=overviewHtml(body);
+ const el=selector=>document.querySelector(selector),root=el('#overview'),status=el('#overview-status'),state=overviewState;
+ const get=async path=>{try{const response=await fetch(path,{credentials:'same-origin',cache:'no-store',headers:{Accept:'application/json'}});return response.ok?await response.json():null;}catch{return null;}};
+ const post=async(path,headers,body)=>{try{const response=await fetch(path,{method:'POST',credentials:'same-origin',headers:{Accept:'application/json','Content-Type':'application/json',...headers},body:JSON.stringify(body)});return await response.json();}catch{return null;}};
+ const seenRead=()=>{try{const value=JSON.parse(localStorage.getItem(OVERVIEW_SEEN_KEY));return Number.isInteger(value?.seq)?value:null;}catch{return null;}};
+ const seenWrite=seq=>{try{localStorage.setItem(OVERVIEW_SEEN_KEY,JSON.stringify({seq,at:new Date().toISOString()}));}catch{/* this visit only */}};
+ function render(){
+  el('#overview-tabs').innerHTML=overviewTabsHtml(state);
+  root.setAttribute('aria-labelledby','overview-tab-'+state.tab);
+  root.innerHTML=overviewPanelHtml(state);
+  status.textContent=state.notice;status.hidden=!state.notice;
   if(typeof ReturnHome!=='undefined')ReturnHome.init();
  }
- root.addEventListener('click',event=>{if(event.target.closest('#overview-reread'))overviewLoad();});
- overviewLoad();
+ // What is newer than the last seen Event number. The first visit only remembers where the feed is.
+ async function loadEvents(){
+  const page=await get('/api/events');
+  if(!page?.head){state.fresh={failed:true};return;}
+  state.head=page.head.seq;
+  const seen=seenRead();
+  if(!seen||seen.seq>state.head){seenWrite(state.head);state.fresh=null;return;}
+  const events=[];let after=seen.seq,more=after<state.head;
+  for(let i=0;more&&i<OVERVIEW_AFTER_PAGES;i++){
+   const next=await get('/api/events?after='+after);
+   // The first page unread: nothing is known, not «0+».
+   if(!next){if(!i){state.fresh={failed:true};return;}break;}
+   events.push(...next.events);
+   after=next.events.length?next.events[next.events.length-1].seq:after;
+   more=!!next.more&&next.events.length>0;
+  }
+  state.fresh={events:events.filter(event=>KNOWN_EVENT_TYPES.has(event.type)),more,at:seen.at};
+ }
+ // One page of run records; an answer for a filter that is no longer selected is dropped.
+ let journalAsked=0;
+ async function loadJournal(more){
+  const journal=state.journal,asked=++journalAsked;
+  if(!more){journal.events=null;journal.cursor=null;}
+  journal.error=false;journal.loading=true;render();
+  const page=await get('/api/admin/dashboard?journal='+journal.type+(more&&journal.cursor?'&cursor='+encodeURIComponent(journal.cursor):''));
+  if(asked!==journalAsked)return;
+  journal.loading=false;
+  if(page?.contract!=='admin-journal/1'){journal.error=true;if(more)state.notice='Следующая страница не прочитана.';}
+  else{journal.events=[...(journal.events||[]),...page.events];journal.cursor=page.cursor;}
+  render();
+ }
+ async function load(){
+  const [data,background]=await Promise.all([get('/api/admin/dashboard'),get('/api/admin/background'),loadEvents()]);
+  state.data=data?.contract==='admin-dashboard/2'?data:null;
+  state.background=background?.processes?background:null;
+  state.channels=null;
+  if(state.data?.todo.some(item=>item.kind==='channels')){
+   const list=await getChannels({ids:1,queue:'unclassified',limit:3});
+   if(list.ok&&list.body.available)state.channels=list.body;
+  }
+  render();
+  if(state.tab==='journal')loadJournal(false);
+ }
+ // One write at a time; what follows every answer is a read.
+ async function write(work,waiting=''){
+  if(state.busy)return;
+  state.busy=true;state.notice=waiting;render();
+  try{state.notice=await work()||'';await load();}
+  finally{state.busy=false;render();}
+ }
+ // One confirmation dialog for a switch and for a run.
+ function confirmDialog(title,text,label,cls,icon){
+  el('#background-confirm-title').textContent=title;
+  el('#background-confirm-text').textContent=text;
+  const yes=el('#background-confirm-yes');
+  yes.innerHTML=icon+'<span>'+label+'</span>';
+  yes.className=cls;
+  el('#background-confirm').showModal();
+ }
+ function askRun(key){
+  if(!state.background?.runNow?.[key]?.available||state.busy)return;
+  state.pending={kind:'run',process:key};
+  confirmDialog('Запустить «'+overviewRunName(key,state)+'» сейчас?','Тот же запуск, что по расписанию, один раз.','Запустить','ov-btn main','');
+ }
+ function ask(key){
+  const row=key==='all'?{action:{kind:'background',process:'all',paused:false},confirm:backgroundConfirm('all','',true)}:overviewSwitches(state.data,state.background).find(item=>item.key===key);
+  if(!row?.action||state.busy)return;
+  state.pending=row.action;
+  confirmDialog(row.confirm.title,row.confirm.text,row.confirm.button,'background-button '+(row.confirm.resume?'is-resume':'is-pause'),BACKGROUND_ICON[row.confirm.resume?'resume':'pause']);
+ }
+ function confirmed(){
+  const action=state.pending;
+  state.pending=null;el('#background-confirm').close();
+  if(!action)return;
+  if(action.kind==='run')return write(async()=>overviewRunText(await post('/api/admin/background/run',{'X-IPTV-Admin-Action':'background_run'},{process:action.process}),new Date().toISOString()),'Запускаем…');
+  write(async()=>{
+   const ok=action.kind==='catalog'?(await catalogSettingsAction({action:action.action,expectedRevision:action.revision,requestId:catalogSettingsRequestId()})).evidence==='applied'
+    :(await post('/api/admin/background',{'X-IPTV-Admin-Action':'background_pause'},{process:action.process,paused:action.paused}))?.outcome==='applied';
+   return ok?'':'Сервер не подтвердил команду. Ниже то, что записано сейчас.';
+  });
+ }
+ function saveChannel(index){
+  const channel=state.channels?.channels[index],categoryKey=el(`[data-channel-category="${index}"]`)?.value;
+  if(!channel||!categoryKey)return;
+  const revision=state.channels.revision;
+  write(async()=>{
+   const answer=await saveChannelCategory({channelId:channel.channelId,categoryKey,note:channel.ownerCategoryNote??null,expectedRevision:revision,requestId:channelsRequestId()});
+   return answer.ok?'':answer.error==='stale_revision'?'Каналы изменились после чтения. Ничего не записано.':'Категория не подтверждена сервером. Проверь «Каналы».';
+  });
+ }
+ const testText=answer=>!answer?'Проверка не выполнена.':answer.sent?'Тестовое сообщение отправлено.':({off:'Мониторинг выключен.',no_channel:'Отправлять некуда.',recent:'Проверка уже была только что.',rate_limited:'Сервис просит подождать.',delivery_failed:'Сообщение не доставлено.'}[answer.reason]||'Проверка не выполнена.');
+ function show(tab){
+  state.tab=OVERVIEW_TABS.some(item=>item[0]===tab)?tab:'todo';
+  const url=new URL(window.location.href);
+  if(state.tab==='todo')url.searchParams.delete('tab');else url.searchParams.set('tab',state.tab);
+  window.history.replaceState(window.history.state,'',url.pathname+url.search+url.hash);
+  render();
+  if(state.tab==='journal'&&!state.journal.events&&!state.journal.loading)loadJournal(false);
+ }
+ el('#overview-tabs').addEventListener('click',event=>{const tab=event.target.closest('[data-tab]');if(tab)show(tab.getAttribute('data-tab'));});
+ root.addEventListener('click',async event=>{
+  const hit=name=>event.target.closest(`[${name}]`);
+  if(hit('data-reread'))return load();
+  if(hit('data-show')){event.preventDefault();return show(hit('data-show').getAttribute('data-show'));}
+  if(hit('data-run'))return askRun(hit('data-run').getAttribute('data-run'));
+  if(hit('data-switch'))return ask(hit('data-switch').getAttribute('data-switch'));
+  if(hit('data-channel-save'))return saveChannel(Number(hit('data-channel-save').getAttribute('data-channel-save')));
+  if(hit('data-monitor-test'))return write(async()=>testText(await post('/api/monitor/test',{},{})));
+  if(hit('data-journal-failed')){state.journal.failed=!state.journal.failed;return render();}
+  if(hit('data-journal-reread'))return loadJournal(false);
+  if(hit('data-journal-more'))return loadJournal(true);
+  if(hit('data-mark-read')){seenWrite(state.head);state.fresh=null;return render();}
+ });
+ root.addEventListener('change',event=>{if(event.target.matches('[data-journal-type]')){state.journal.type=event.target.value;loadJournal(false);}});
+ el('#background-cancel').addEventListener('click',()=>{state.pending=null;el('#background-confirm').close();});
+ el('#background-confirm-yes').addEventListener('click',confirmed);
+ state.tab=new URLSearchParams(window.location.search).get('tab')||'todo';
+ if(!OVERVIEW_TABS.some(item=>item[0]===state.tab))state.tab='todo';
+ load();
 }
