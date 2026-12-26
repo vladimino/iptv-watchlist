@@ -1,6 +1,6 @@
 # Apply the footer Person counts (AIR-1184)
 
-**Status: numbered 0112, not applied; no apply or backfill GO.** Design: [ADR 0309](../adr/0309-footer-person-counts-are-trigger-maintained.md) (Accepted). Merge and deploy change nothing in D1: the footer shows no «Люди» block until both steps below are done.
+**Status: applied and backfilled 26 December 2026 ([evidence](../evidence/d1-migration/air-1184-0112-apply-backfill-2026-12-26.md)); do not re-apply.** The apply used the Cloudflare D1 query API instead of the command below, and the backfill pages were 500 then 2000; the text below is the plan as written before the apply. The drift check and repair, rollback and the last section stay in use. Design: [ADR 0309](../adr/0309-footer-person-counts-are-trigger-maintained.md) (Accepted). Merge and deploy change nothing in D1.
 
 ## Before
 

@@ -1272,9 +1272,9 @@ A row means "a run published at or after the start time still listed this Film i
 
 `person_duplicate_dismissal` holds one row per pair the owner declared different: `person_low`, `person_high` (ordered, `person_low < person_high`, together the key) and `dismissed_at`. It is a queue preference, not identity evidence.
 
-## Footer Person counts (migration 0112, not applied)
+## Footer Person counts (migration 0112, applied 26 Dec 2026)
 
-[`migrations/0112_person_footer_counts.sql`](../../../migrations/0112_person_footer_counts.sql) ([ADR 0309](../../adr/0309-footer-person-counts-are-trigger-maintained.md)) adds the view `person_footer_flags_now`, the STRICT tables `person_footer_flags` (one row per Person) and `person_footer_totals` (one row) and 13 triggers on `person_enrichment_state`, `person_search_sort`, `person_search_term`, `person_portrait_source` and `person_footer_flags`. No existing row changes; the backfill is a separate operation. A later rebuild of a watched table or of `person` drops and recreates the view and triggers. Schema version 112; [apply runbook](../../runbooks/person-footer-counts-apply.md).
+[`migrations/0112_person_footer_counts.sql`](../../../migrations/0112_person_footer_counts.sql) ([ADR 0309](../../adr/0309-footer-person-counts-are-trigger-maintained.md)) adds the view `person_footer_flags_now`, the STRICT tables `person_footer_flags` (one row per Person) and `person_footer_totals` (one row) and 13 triggers on `person_enrichment_state`, `person_search_sort`, `person_search_term`, `person_portrait_source` and `person_footer_flags`. No existing row changes; the backfill is a separate operation. A later rebuild of a watched table or of `person` drops and recreates the view and triggers. Schema version 112; [apply runbook](../../runbooks/person-footer-counts-apply.md). Applied and backfilled 26 December 2026 ([evidence](../../evidence/d1-migration/air-1184-0112-apply-backfill-2026-12-26.md)).
 
 ## Attention index (migration 0111, applied 26 Dec 2026)
 
