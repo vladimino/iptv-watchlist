@@ -46,6 +46,7 @@ function world(){
   publish(publishedAt,shows,{replayed=true,phase='published',pin=true,millis=true}={}){
    const run='run-'+(++runs),stamp=millis?iso(at(publishedAt)):publishedAt;
    exec(file,insert('published_epg_generation',{programme_run_id:run,phase,published_at:stamp,payload_sha256:sha(run),created_at:stamp,discovery_replayed_at:replayed?stamp:null})
+    +insert('published_epg_document',{programme_run_id:run,kind:'programme',ordinal:0,payload_json:'{}'})
     +shows.map(([film,start,tmdb],n)=>insert('published_epg_show',{programme_run_id:run,film_id:'tmdb_'+(tmdb??w.tmdbOf(film)),channel_id:'c'+n,channel:'Name '+n,start_ms:at(start),end_ms:at(start)+2*H,basis:'discovery',match_reason:'slot',source_tmdb:tmdb??w.tmdbOf(film),canonical_film_id:film})).join('')
     +(pin?"UPDATE published_epg_authority SET programme_run_id='"+run+"';":''));
    return run;
@@ -254,6 +255,28 @@ async function started(now,shows=[],setup=()=>{}){
   await w.pass('2027-02-01T07:00:00Z');
   assert.equal(w.episode('film:b').silent,silent,history);
  }
+}
+
+// ---- AIR-1202 (ADR 0314): pruned generations. Stored history also reads airing_history; a pruned generation covers its days by its header; a kept one without shows covers nothing ----
+{
+ const prune=(w,keep='')=>w.run("DELETE FROM published_epg_document WHERE programme_run_id NOT IN (SELECT programme_run_id FROM published_epg_authority)"+keep+";DELETE FROM published_epg_show WHERE programme_run_id NOT IN (SELECT programme_run_id FROM published_epg_authority)"+keep+";");
+ for(const [label,history,silent] of [['no history left',false,0],['history in airing_history',true,1]]){
+  const w=await started('2027-01-01T10:00:00Z',[['film:a','2027-01-01T20:00:00Z']]);
+  daily(w,'2027-01-02T06:00:00Z','2027-01-30T06:00:00Z');
+  if(history)w.run(insert('airing_history',{channel_id:'h',start_ms:at('2027-01-25T10:00:00Z'),film_id:'tmdb_10',source_tmdb:'10',canonical_film_id:'film:a'}));
+  w.run("UPDATE notification_pass SET last_success_at='2027-01-30T06:30:00.000Z';");
+  w.publish('2027-01-31T06:00:00Z',[['film:a','2027-02-02T10:00:00Z']]);
+  prune(w); // every earlier generation: the days are counted from the headers alone
+  await w.pass('2027-01-31T07:00:00Z');
+  assert.equal(w.episode('film:a').silent,silent,label);
+ }
+ // A generation without shows that was never pruned (it has its documents) covers no day: the gap is not reached.
+ const w=await started('2027-01-01T10:00:00Z',[['film:a','2027-01-01T20:00:00Z']]);
+ for(let day=at('2027-01-02T06:00:00Z');day<=at('2027-01-30T06:00:00Z');day+=D)w.publish(iso(day),[],{pin:false});
+ w.run("UPDATE notification_pass SET last_success_at='2027-01-30T06:30:00.000Z';");
+ w.publish('2027-01-31T06:00:00Z',[['film:a','2027-02-02T10:00:00Z']]);
+ await w.pass('2027-01-31T07:00:00Z');
+ assert.equal(w.episode('film:a').silent,1,'show-less kept generations cover nothing');
 }
 
 // ---- AIR-1153 (amendment 4): a subscribed Film opens a new episode after 3 covered days; every other Film keeps 14 ----
@@ -475,6 +498,25 @@ async function started(now,shows=[],setup=()=>{}){
  assert.deepEqual(retry.writes,[60]);
  assert.deepEqual(whole(),{episodes:50,notes:50,reasons:50},'completed, nothing twice');
  assert.equal(w.state().last_success_at,'2027-01-02T10:00:00.000Z');
+}
+
+// ---- ADR 0291 amendment 5: the owner's find threshold and gap replace the constants; an ordinary gap below 14 is not taken ----
+{
+ const own=(w,key,value)=>w.run(insert('owner_setting',{key,value:JSON.stringify(value),revision:1,changed_at:T,changed_by:'owner'}));
+ const w=await started('2027-01-01T10:00:00Z',[],w=>own(w,'find.rating',4.2));
+ w.predict('10',4.2,'medium');w.predict('20',4.1,'medium');
+ w.publish('2027-01-02T08:00:00Z',[['film:a','2027-01-02T20:00:00Z'],['film:b','2027-01-02T21:00:00Z']]);
+ await w.pass('2027-01-02T09:00:00Z');
+ assert.deepEqual(w.kinds(),['film:a:find']);
+ // 14 covered days return a Film by default; an owner's 20 does not, and a stored 3 counts as none.
+ for(const [value,silent] of [[null,0],[20,1],[3,0]]){
+  const later=await started('2027-01-01T10:00:00Z',[['film:b','2027-01-01T20:00:00Z']],later=>{if(value!==null)own(later,'reminder.gap_days',value);});
+  daily(later,'2027-01-02T06:00:00Z','2027-01-15T06:00:00Z');
+  later.run("UPDATE notification_pass SET last_success_at='2027-01-16T06:30:00.000Z';");
+  later.publish('2027-01-16T06:00:00Z',[['film:b','2027-01-16T10:00:00Z']]);
+  await later.pass('2027-01-16T07:00:00Z');
+  assert.equal(later.episode('film:b').silent,silent,String(value));
+ }
 }
 
 // ---- the built Worker: the hourly tick runs the step; a leftover NOTIFICATIONS binding changes nothing ----

@@ -130,6 +130,8 @@ writeAtomic('dist/server/index.js',[
  scoped('src/published-epg.js','PublishedEpg'),
  // ADR 0315: the stored summary of display counts.
  scoped('src/display-counts.js','DisplayCounts'),
+ // ADR 0291 amendment 5: the owner-edited settings, read by the EPG fetch, the notification pass and the settings page.
+ scoped('src/owner-settings.js','OwnerSettings'),
  scoped('src/film-person-authority.js','FilmPersonAuthority'),
 // AIR-1157 (ADR 0303): the owner's pause of background work, one two-row read before any background start.
  scoped('src/background-pause.js','BackgroundPause'),
@@ -523,6 +525,7 @@ writeAtomic('dist/server/index.js',[
  scopedPredictionReaders(),
  // AIR-1070 (ADR 0291): the reconciling step of the Notification Center.
  scopedImports('src/notification-reconciler.js','NotificationReconciler','const {database,many,one,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL}=FilmPersonAuthority;\n'+
+  'const {readOwnerSettings}=OwnerSettings;\n'+
   'const {personSubscriptionsPresent,readSubscribedPersons}=PersonSubscriptions;\n'+
   'const {readPersonGate}=CanonicalPersonReader;\n'+
   'const {canonicalCreditName}=CanonicalPersonReadModel;\n'+
