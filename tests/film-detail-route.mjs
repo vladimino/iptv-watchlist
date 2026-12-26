@@ -17,7 +17,7 @@ import * as PublishedEpgModule from '../src/published-epg.js';
 import * as Authority from '../src/discovery-authority.js';
 import {
  FILM_DETAIL_ROUTE_CONTRACT,FILM_DETAIL_API_STATUS,FILM_DETAIL_HTML_STATUS,
- parseFilmDetailSegment,filmDetailPathSegment,canonicalFilmPermalink,filmDetailVerdict,
+ parseFilmDetailSegment,filmDetailPathSegment,canonicalFilmPermalink,filmPageInputs,filmPageVerdict,filmDetailVerdict,
 } from '../src/film-detail-route.js';
 import * as CanonicalReadModel from '../src/canonical-read-model.js';
 
@@ -73,8 +73,14 @@ const resolvedDisplay=async ids=>({titles:new Map(ids.map(id=>[id,{value:'Жар
  assert.equal(filmDetailPathSegment('/film/film%3Atmdb%3A603'),'film%3Atmdb%3A603');
  for(const bad of ['/film/','/film','/film/a/b','/other/tmdb_603','film/tmdb_603',null,12])assert.equal(filmDetailPathSegment(bad),null,String(bad));
  // The canonical permalink: one encoded segment that parses back to the same typed id; non-film ids have none here.
- assert.equal(canonicalFilmPermalink('film:tmdb:603'),'/film/film%3Atmdb%3A603');
- assert.deepEqual(parseFilmDetailSegment(filmDetailPathSegment(canonicalFilmPermalink('film:tmdb:603'))),parseFilmDetailSegment('film:tmdb:603'));
+ assert.equal(canonicalFilmPermalink('film:tmdb:603'),'/film/tmdb:603');
+ assert.deepEqual(filmPageInputs(filmDetailPathSegment(canonicalFilmPermalink('film:tmdb:603'))),['film:tmdb:603','tmdb:603'].filter(value=>value.startsWith('film:')));
+ // A page address: the bare segment is the film.id first, then its older meaning; `tmdb_<n>` stays the external alias.
+ assert.deepEqual(filmPageInputs('10oS'),['film:10oS','10oS']);
+ assert.deepEqual(filmPageInputs('tmdb_tv:88'),['film:tmdb_tv:88','tmdb_tv:88']);
+ assert.deepEqual(filmPageInputs('tmdb_603'),['tmdb_603']);
+ assert.deepEqual(filmPageInputs('film%3Atmdb%3A603'),['film:tmdb:603']);
+ for(const bad of ['','tmdb_0','a/b','%',null])assert.deepEqual(filmPageInputs(bad),[],String(bad));
  for(const bad of ['tmdb_603','heat1995','tmdb_tv:88','film:','film:a b','',null,12])assert.equal(canonicalFilmPermalink(bad),null,String(bad));
 }
 
@@ -93,7 +99,7 @@ const resolvedDisplay=async ids=>({titles:new Map(ids.map(id=>[id,{value:'Жар
  film(file,'film:old:603');
  redirect(file,'film:old:603','film:tmdb:603');
  film(file,'film:tv:88',[['tmdb_tv','88'],['letterboxd','tv88']]);
- const permalink='/film/film%3Atmdb%3A603';
+ const permalink='/film/tmdb:603';
  for(const segment of ['tmdb_603','heat1995','film:tmdb:603','film%3Atmdb%3A603','tmdb%5F603']){
   const r=await verdict(file,segment,{displayTitles:resolvedDisplay});
   assert.equal(r.contract,'film-detail/1',segment);
@@ -108,7 +114,7 @@ const resolvedDisplay=async ids=>({titles:new Map(ids.map(id=>[id,{value:'Жар
  }
  for(const segment of ['tmdb_tv:88','tmdb_tv%3A88','tv88']){
   const r=await verdict(file,segment,{displayTitles:resolvedDisplay});
-  assert.deepEqual([r.verdict,r.filmId,r.permalink],['found','film:tv:88','/film/film%3Atv%3A88'],segment);
+  assert.deepEqual([r.verdict,r.filmId,r.permalink],['found','film:tv:88','/film/tv:88'],segment);
  }
  // The real default title read answers for the same Film (no localization source seeded: a typed title_missing, no title invented).
  const real=await verdict(file,'tmdb_603');
@@ -163,7 +169,7 @@ const resolvedDisplay=async ids=>({titles:new Map(ids.map(id=>[id,{value:'Жар
  for(let i=0;i<=8;i++)film(deep,'film:c'+i);
  for(let i=0;i<8;i++)redirect(deep,'film:c'+i,'film:c'+(i+1));
  const eight=await verdict(deep,'film:c0',{displayTitles:resolvedDisplay});
- assert.deepEqual([eight.verdict,eight.filmId,eight.redirectedFrom.length,eight.permalink],['redirected','film:c8',8,'/film/film%3Ac8']);
+ assert.deepEqual([eight.verdict,eight.filmId,eight.redirectedFrom.length,eight.permalink],['redirected','film:c8',8,'/film/c8']);
  const nine=database();
  for(let i=0;i<=9;i++)film(nine,'film:d'+i);
  for(let i=0;i<9;i++)redirect(nine,'film:d'+i,'film:d'+(i+1));
@@ -210,6 +216,25 @@ const resolvedDisplay=async ids=>({titles:new Map(ids.map(id=>[id,{value:'Жар
   assert.equal(url.searchParams.get('return'),home,segment+': the return target survives untouched');
   assert.equal(url.pathname,'/film/'+segment,segment+': legacy spellings are answered as addressed, not redirected');
  }
+}
+
+// ---- page addresses: a canonical id wins over a Letterboxd id of the same spelling; a replaced TMDB number keeps the Film's id ------
+{
+ const file=database();
+ film(file,'film:same',[['tmdb','1001']]);
+ film(file,'film:other',[['letterboxd','same']]);
+ film(file,'film:x2',[['letterboxd','onlylid']]);
+ film(file,'film:tmdb:500',[['tmdb','777']]);
+ film(file,'film:gone',[]);redirect(file,'film:gone','film:same');
+ const page=segment=>filmPageVerdict({DB:d1Standin(file)},segment);
+ const of=async segment=>{const r=await page(segment);return [r.verdict,r.filmId??null,r.permalink??null];};
+ assert.deepEqual(await of('same'),['found','film:same','/film/same'],'canonical id first');
+ assert.deepEqual(await of('onlylid'),['found','film:x2','/film/x2'],'then the Letterboxd id');
+ assert.deepEqual(await of('gone'),['redirected','film:same','/film/same'],'a merged id follows film_redirect');
+ assert.deepEqual(await of('tmdb:500'),['found','film:tmdb:500','/film/tmdb:500'],'the id of a Film whose TMDB number was replaced');
+ assert.deepEqual(await of('tmdb_777'),['found','film:tmdb:500','/film/tmdb:500'],'the external alias of the new number');
+ assert.equal((await page('tmdb_500')).verdict,'absent','the replaced number is not the Film');
+ assert.equal((await page('nothing')).verdict,'absent');
 }
 
 // ---- read only: the database file is byte-identical after every verdict kind ---------------------------------------
@@ -310,8 +335,22 @@ const resolvedDisplay=async ids=>({titles:new Map(ids.map(id=>[id,{value:'Жар
  for(const id of ['heat-1995','tmdb_888','tmdb_8','tmdb_999','directlid','tmdb_0','blablabla']){
   assert.equal(await oldDoc(id),200,'fail-closed HTML 200 without FilmDetailRoute: '+id);
  }
- world.FilmDetailRoute={parseFilmDetailSegment,filmDetailVerdict};
- const liveDoc=async(id,envW={DB:worldDb,BUCKET:memBucket})=>{const r=await world.worker.fetch(new Request('https://iptv.vladimino.workers.dev/film/'+id),envW,{waitUntil(){}});return r.status;};
+ world.FilmDetailRoute={parseFilmDetailSegment,filmDetailVerdict,filmPageVerdict};
+ // ADR 0243 decision 5: a found Film's other spellings answer 302 to its canonical permalink (query preserved, GET and HEAD); the status is the one of the permalink.
+ const liveDoc=async(id,envW={DB:worldDb,BUCKET:memBucket})=>{
+  const get=(url,method='GET')=>world.worker.fetch(new Request(url,{method}),envW,{waitUntil(){}});
+  const url='https://iptv.vladimino.workers.dev/film/'+id+'?return=%2Ffilms%3Fq%3Da';
+  const r=await get(url);
+  if(r.status!==302)return r.status;
+  const location=r.headers.get('Location');
+  assert.match(location,/^\/film\/(?!film|tmdb_\d)[^?]+\?return=%2Ffilms%3Fq%3Da$/,id+': redirect keeps the query');
+  const head=await get(url,'HEAD');
+  assert.deepEqual([head.status,head.headers.get('Location')],[302,location],id+': HEAD redirects the same way');
+  redirected.add(id);
+  const final=await get('https://iptv.vladimino.workers.dev'+location);
+  return final.status;
+ };
+ const redirected=new Set();
  const rows=[];
  const check=async(name,oldId,segment,oldEnv,newFile)=>{
   const live=await liveDoc(oldId,oldEnv);
@@ -362,7 +401,11 @@ const resolvedDisplay=async ids=>({titles:new Map(ids.map(id=>[id,{value:'Жар
   {name:'generation-down',live:200,verdict:'unavailable',html:200},
  ],'live HTML status equals the identity verdict htmlStatus on one database');
  assert.equal(rows.filter(r=>r.live!==r.html).length,0,'no live/verdict HTML divergence remains');
- const wired=async id=>{const r=await world.worker.fetch(new Request('https://iptv.vladimino.workers.dev/film/'+id),{DB:worldDb,BUCKET:memBucket},{waitUntil(){}});return r.status;};
+ assert.deepEqual([...redirected].sort(),['directlid','film%3Atmdb%3A603','heat-1995','tmdb_556','tmdb_7','tmdb_777','tmdb_888','tmdb_tv:88'].filter(id=>redirected.has(id)).sort(),'only legacy spellings redirect');
+ for(const id of ['heat-1995','tmdb_7','tmdb_tv:88'])assert.ok(redirected.has(id),'redirected: '+id);
+ assert.ok(redirected.has('film%3Atmdb%3A603'),'the older encoded film: form redirects too');
+assert.equal(redirected.has('tmdb:603'),false,'the canonical address is served, not redirected');
+ const wired=async id=>{const get=url=>world.worker.fetch(new Request(url),{DB:worldDb,BUCKET:memBucket},{waitUntil(){}});const r=await get('https://iptv.vladimino.workers.dev/film/'+id);return (r.status===302?await get('https://iptv.vladimino.workers.dev'+r.headers.get('Location')):r).status;};
  assert.equal(await wired('tmdb_888'),200,'two programme owners of one TMDB id are not an HTTP 409');
  assert.equal(await wired('directlid'),200,'a non-member lid of an admitted Film is 200');
  assert.equal(await wired('film%3Atmdb%3A603'),200,'the percent-encoded film: spelling reaches the shell');

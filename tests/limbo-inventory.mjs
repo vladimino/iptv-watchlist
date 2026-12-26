@@ -12,7 +12,7 @@ assert.match(fs.readFileSync('build.mjs', 'utf8'), /scoped\('src\/domain\/limbo-
 
 const NOW = '2026-10-30T12:00:00.000Z', H = 3600000, D = 86400000;
 const at = ms => new Date(Date.parse(NOW) + ms).toISOString();
-const film = (id, fields) => ({id, programmeRunId: 'g1', observedAt: NOW, storedId: id.slice(5), preferred: 'Title ' + id, year: 2020, identity: {status: 'resolved'}, metadata: {status: 'fresh'}, localizationConflicts: [], externalIds: [{scheme: 'tmdb', value: '1', trusted: true}], ...fields});
+const film = (id, fields) => ({id, programmeRunId: 'g1', observedAt: NOW, storedId: id.slice(5), filmId: id, preferred: 'Title ' + id, year: 2020, identity: {status: 'resolved'}, metadata: {status: 'fresh'}, localizationConflicts: [], externalIds: [{scheme: 'tmdb', value: '1', trusted: true}], ...fields});
 const health = films => evaluateDataHealth({now: NOW, published: {programmeRunId: 'g1', phase: 'published', publishedAt: at(-H), observedAt: NOW}, coverage: {films: 'partial'}, films, predictionQueue: {observedAt: NOW, programmeRunId: 'g1', hotPending: ['film:queued'], coldPending: [], retries: {'film:queued': {attempts: 1, retryAt: Date.parse(NOW) + 2 * H}}, lastCheckAt: at(-H)}});
 
 // 1. Causes, one per issue, from the health model's facts.
@@ -74,15 +74,15 @@ for (const item of items) {
 assert.deepEqual(items.map(item => item.id), evaluation.issues.filter(issue => issue.subject.kind === 'film' && LIMBO_SUBSYSTEMS.includes(issue.subsystem)).map(issue => issue.id));
 const stalled = items.find(item => item.id === 'identity/stuck/film:film:stalled');
 assert.deepEqual(stalled.age, {ms: 20 * D, days: 20, lastProgressAt: at(-20 * D), basis: 'progress'});
-assert.deepEqual(stalled.film, {id: 'film:stalled', storedId: 'stalled', title: 'Title film:stalled', year: 2020, inProgramme: true, identity: {status: 'unresolved', canonicalIdentity: null, trustedExternalIds: ['tmdb:1'], conflicting: false}});
-assert.equal(stalled.links.film, '/admin?kind=film&id=stalled');
+assert.deepEqual(stalled.film, {id: 'film:stalled', filmId: 'film:stalled', storedId: 'stalled', title: 'Title film:stalled', year: 2020, inProgramme: true, identity: {status: 'unresolved', canonicalIdentity: null, trustedExternalIds: ['tmdb:1'], conflicting: false}});
+assert.equal(stalled.links.film, '/admin?kind=film&id=film%3Astalled');
 assert.equal(stalled.diagnostics.nextAction, 'wait_new_evidence');
 assert.equal(stalled.evidence.observedAt, NOW);
 assert.equal(items.find(item => item.id === 'identity/incomplete/film:film:nodate').age.ms, null);
 // A film issue without a record still yields an item, with no title claimed.
 const bare = limboItems(evaluation, {films: []}).find(item => item.id === 'identity/stuck/film:film:stalled');
 assert.deepEqual([bare.film.title, bare.film.storedId, bare.film.inProgramme, bare.film.identity, bare.links.film, bare.links.filmUnavailable], [null, null, false, null, null, 'record_not_observed']);
-const outside = limboItems(evaluation, {films: films.map(record => record.id === 'film:stalled' ? {...record, inProgramme: false} : record)}).find(item => item.id === 'identity/stuck/film:film:stalled');
+const outside = limboItems(evaluation, {films: films.map(record => record.id === 'film:stalled' ? {...record, filmId: null, inProgramme: false} : record)}).find(item => item.id === 'identity/stuck/film:film:stalled');
 assert.deepEqual([outside.links.film, outside.links.filmUnavailable], [null, 'not_in_programme'], 'a record outside the programme gets no catalogue link');
 // Observations are items of their own kind, never Films.
 const observed = evaluateDataHealth({now: NOW, observations: [{key: 'title|2001', status: 'needs_verification', attempts: 2, retryAt: at(D), lastAttemptAt: at(-D)}]});

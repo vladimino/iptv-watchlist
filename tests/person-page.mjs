@@ -108,7 +108,7 @@ async function opened(films,options,href=HREF){
  await page.answer(LIST,fixture('filmography-ok'));
  assert.deepEqual(page.years(),['1977','Год неизвестен']);
  assert.deepEqual(page.films(),['film:tmdb:11','film:l5']);
- assert.equal(page.root.querySelector('a.film-open').getAttribute('href'),'/film/film%3Atmdb%3A11');
+ assert.equal(page.root.querySelector('a.film-open').getAttribute('href'),'/film/tmdb:11');
  const rows=page.root.querySelectorAll('li').map(row=>row.textContent);
  for(const part of ['Звёздный пример','Star Example · 1977','Режиссёр, актёр','Реж. Анна Пример · фантастика, приключения','В архиве','Watchlist','4,5','★★★★½','Прогноз 4,1 · ожидает пересчёта'])assert.ok(rows[0].includes(part),part);
  for(const part of ['Untitled Original','оригинальное название','Просмотр: данные неполные','Watchlist: нет данных','Нет постера'])assert.ok(rows[1].includes(part),part);
@@ -411,7 +411,7 @@ async function withStats(stats,toWatch){
  assert.equal(page.part('counters').querySelector('div.person-bar').getAttribute('aria-valuenow'),'16');
  assert.match(page.text('stats'),/Моя средняя оценка4,1 ★по 16 оценкамЛучший: Лучший пример · 5,0Худший: Худший пример и ещё 2 · 3,0/);
  assert.equal(page.part('stats').querySelectorAll('li').length,10);
- assert.deepEqual(page.part('stats').querySelectorAll('a.film-open').map(link=>link.getAttribute('href')),['/film/film%3Atmdb%3A11','/film/film%3Al5']);
+ assert.deepEqual(page.part('stats').querySelectorAll('a.film-open').map(link=>link.getAttribute('href')),['/film/tmdb:11','/film/l5']);
  assert.match(page.text('towatch'),/Можно досмотреть: 6 фильмов в программеПервый, Второй, Третий и ещё 3Показать/);
  page.filter('role','actor').fire('click');page.filter('watchlist').fire('click');
  page.action('towatch').fire('click');
@@ -455,7 +455,7 @@ async function withStats(stats,toWatch){
   const context=vm.createContext({window,URL,document:{documentElement:{classList:{toggle(){}}}},$:()=>null});
   vm.runInContext(read('public/return-home.js')+`
 var personScreen=null,eventsScreen=false,filmScreen=null,filmReturnId=null,eventsTrigger=null,movieScrollY=0,state={},catalogSearch=null;const filmScrollById=new Map();
-const path=()=>new URL(window.location.href).pathname,onHomeScreen=()=>path()==='/',homeTarget=()=>'/',eventsRequested=()=>path()==='/events',filmIdFromLocation=href=>{const match=new URL(href??window.location.href).pathname.match(/^\\/film\\/(.+)$/);return match&&decodeURIComponent(match[1]);};
+const path=()=>new URL(window.location.href).pathname,onHomeScreen=()=>path()==='/',homeTarget=()=>'/',eventsRequested=()=>path()==='/events',filmRouteId=id=>id,filmIdFromLocation=href=>{const match=new URL(href??window.location.href).pathname.match(/^\\/film\\/(.+)$/);return match&&decodeURIComponent(match[1]);};
 function fromStartScreen(){return onHomeScreen();}function originTarget(){return homeTarget();}function saveGuide(){}function applyGuideScreen(){}function guideRequested(){return false;}
 function syncReturnLink(){}function refreshReturnLinks(){}function applyFilmScreen(id){filmScreen=id;window.scrollTo(0,0);}function applyEventsScreen(on){eventsScreen=on;window.scrollTo(0,0);}
 function filmFiltersChanged(){return false;}function readUrlState(){return {};}function filterStateKey(){return '';}function focusFilmReturn(){}function filmHref(id){return '/film/'+encodeURIComponent(id);}

@@ -37,8 +37,8 @@ assert.doesNotMatch(read('src/domain/admin-query.js'), /\.normalize\('NFD'\)/);
 const worker = read('src/worker.js');
 const status = worker.match(/async function filmDocumentStatus\(env,id\)\{[\s\S]*?\n\}/)[0];
 assert.doesNotMatch(status, /memberTmdbOwners|isMember|catalogFilmIdentity/, 'HTML status does not read a published document');
-assert.match(status, /FilmDetailRoute\.filmDetailVerdict/, 'HTML status is the identity verdict');
-assert.match(status, /return 200/, 'a missing FilmDetailRoute fails closed as HTML 200');
+assert.match(status, /FilmDetailRoute\.filmPageVerdict/, 'HTML status is the identity verdict');
+assert.match(status, /return \{status:200\}/, 'a missing FilmDetailRoute fails closed as HTML 200');
 assert.match(worker, /^const findsTitleKey=/m, 'Finds suppression is retained');
 
 assert.match(read('src/domain/admin-query.js'), /export function filmQueueMatches/, 'queue-scoped search is retained');

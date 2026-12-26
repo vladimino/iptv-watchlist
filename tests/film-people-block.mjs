@@ -25,7 +25,7 @@ function world(){
   back(){stack[at].scroll=window.scrollY;at--;window.location.href=stack[at].href;run('onHistoryNavigation()');w.applied=window.scrollY;window.scrollY=stack[at].scroll;}}};
  const screen=kind=>({show(root,context){log.push(kind+':show:'+context.navigation+':'+context.personId);},hide(){log.push(kind+':hide');}});
  const context=vm.createContext({Date,Intl,Set,Map,WeakMap,URL,URLSearchParams,AbortController,JSON,setTimeout,clearTimeout,window,document,PersonCatalog:screen('people'),PersonPage:screen('person'),
-  fetch:async url=>{fetches.push(String(url));const answer=answers.get(String(url));if(!answer)return {ok:false,status:500,json:async()=>({}),headers:{get:()=>null}};const body=await answer();return {ok:true,status:200,json:async()=>body,headers:{get:()=>null}};}});
+  fetch:async url=>{fetches.push(String(url));const answer=answers.get(String(url).replace('film%3Atmdb%3A7','tmdb_7'));if(!answer)return {ok:false,status:500,json:async()=>({}),headers:{get:()=>null}};const body=await answer();return {ok:true,status:200,json:async()=>body,headers:{get:()=>null}};}});
  vm.runInContext(source,context);
  const run=code=>vm.runInContext(code,context);
  const w={run,context,window,document,log,answers,fetches,query,path:()=>new URL(window.location.href).pathname,people:()=>query('#film-screen-credits').innerHTML,
@@ -192,7 +192,7 @@ for(const [name,setup] of Object.entries(overlays)){
 {
  const w=await page(fixture('film-credits-canonical'),w=>w.run(watchlistRow+'render=()=>syncUrl()'));
  w.click('[data-credit-id]',{dataset:{creditKind:'actors',creditId:/data-credit-id="(actor[^"]*)"/.exec(w.people())[1]}});
- assert.equal(w.run('state.actors'),'actor/1');assert.equal(w.path(),'/film/tmdb_7','the filter stays on the film page');
+ assert.equal(w.run('state.actors'),'actor/1');assert.equal(w.path(),'/film/tmdb:7','the filter stays on the film page');
  assert.equal(new URL('https://x'+w.run('ReturnHome.fromSearch(new URL(window.location.href).search)')).searchParams.get('actor'),'actor/1','and is in the return target');
 }
 
@@ -200,7 +200,7 @@ for(const [name,setup] of Object.entries(overlays)){
 const link={getAttribute:()=>'/person/person%3Aactor%2F1'};
 const starts={
  programme:['/',()=>{}],
- film:['/film/tmdb_7',w=>w.run("openFilm('tmdb_7')")],
+ film:['/film/tmdb:7',w=>w.run("openFilm('tmdb_7')")],
  events:['/events',w=>w.run('openEventsScreen()')],
  people:['/people',w=>w.run("openPersonRoute('/people')")],
  person:['/person/person%3Aactor%2F9',w=>w.run("openPersonRoute('/person/person%3Aactor%2F9')")],
@@ -218,7 +218,7 @@ for(const [name,[path,enter]] of Object.entries(starts)){
  w.window.history.back();await settle();
  assert.equal(w.path(),path);assert.equal(w.window.scrollY,640,name+': Back returns to the place that was left');
  if(name==='film')assert.equal(w.applied,640,'the film page itself asks for the saved place, not for the top');
- assert.equal(w.run('filmScreen'),name==='film'?'tmdb_7':null);assert.equal(w.run('eventsScreen'),name==='events');
+ assert.equal(w.run('filmScreen'),name==='film'?'film:tmdb:7':null);assert.equal(w.run('eventsScreen'),name==='events');
  assert.equal(w.run('personScreen&&personScreen.kind'),name==='people'||name==='person'?name:null);
 }
 { // Film to the events and back
@@ -227,7 +227,7 @@ for(const [name,[path,enter]] of Object.entries(starts)){
  w.run('openEventsScreen()');
  assert.equal(w.path(),'/events');assert.deepEqual([w.run('filmScreen'),w.run('eventsScreen')],[null,true]);assert.equal(w.query('#film-screen').hidden,true);
  w.window.history.back();await settle();
- assert.equal(w.run('filmScreen'),'tmdb_7');assert.equal(w.run('eventsScreen'),false);
+ assert.equal(w.run('filmScreen'),'film:tmdb:7');assert.equal(w.run('eventsScreen'),false);
  assert.equal(w.window.scrollY,640,'the entry was left before the Film screen closed');assert.equal(w.applied,640,'and the film page asks for the saved place');
 }
 { // the events opened over a Person close it

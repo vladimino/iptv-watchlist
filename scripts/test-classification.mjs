@@ -2821,6 +2821,9 @@ export const FILES={
  "film-permalink.mjs": {
   "suite": "core"
  },
+ "film-link-producers.mjs": {
+  "suite": "core"
+ },
  "film-person-0019-preflight-mutation.mjs": {
   "suite": "non-functional",
   "kind": "mutation",
