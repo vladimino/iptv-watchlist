@@ -2640,7 +2640,7 @@ export const FILES={
  },
  "admin-person-duplicates.mjs": {
   "suite": "core",
-  "note": "AIR-1113: the duplicate candidates of the built Worker (which pairs, zero writes), a merge and its undo through the real Admin client and write route, and the block of «Люди»."
+  "note": "AIR-1113, AIR-1119: the duplicate candidates of the built Worker (which pairs, zero writes), a merge and its undo through the real Admin client and write route, the block of «Люди», and «Это разные люди» with its take back (owner checks, one row, no identity fact)."
  },
  "admin-person-bundle.mjs": {
   "suite": "core",
@@ -2822,6 +2822,9 @@ export const FILES={
   "suite": "core"
  },
  "film-permalink.mjs": {
+  "suite": "core"
+ },
+ "film-link-producers.mjs": {
   "suite": "core"
  },
  "film-person-0019-preflight-mutation.mjs": {

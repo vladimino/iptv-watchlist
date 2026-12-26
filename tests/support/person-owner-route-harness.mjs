@@ -18,12 +18,13 @@ export function ownerRouteHarness(file, {rowStats = null} = {}) {
     CanonicalPersonOwnerPreview: Preview, CanonicalPersonOwnerEditor: Editor});
   for (const f of ['src/admin/read.js', 'src/admin/owner-reviews.js', process.env.MERGE_SOURCE_ROUTE ?? 'src/admin/person-name-route.js']) vm.runInContext(fs.readFileSync(f, 'utf8'), context);
   const route = vm.runInContext('adminPersonNameRoute', context);
+  const pairs = vm.runInContext('typeof adminPersonDuplicateRoute === "function" ? adminPersonDuplicateRoute : null', context); // AIR-1119
   const env = {DB: d1Standin(file, rowStats ? {rowStats} : {}), BUCKET: bucket};
   const fetch = async (path, init = {}) => {
     const url = new URL(String(path), 'https://admin.test');
     log.requests.push([init.method || 'GET', url.pathname, JSON.parse(init.body || 'null')]);
     const headers = {Origin: 'https://admin.test', ...(init.headers || {})};
-    const response = await route(new Request(url, {method: init.method || 'GET', headers, ...(init.body ? {body: init.body} : {})}), env, url);
+    const response = await (url.pathname === '/api/admin/people/duplicates' ? pairs : route)(new Request(url, {method: init.method || 'GET', headers, ...(init.body ? {body: init.body} : {})}), env, url);
     return {ok: response.ok, status: response.status, json: () => response.json()};
   };
   return {fetch, log, control, env};

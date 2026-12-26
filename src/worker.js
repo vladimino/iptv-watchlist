@@ -84,7 +84,7 @@ const predictionReadOf=env=>typeof PredictionWiring!=='undefined'?PredictionWiri
 // route is `legacy` (the default, and the only answer until P11), `select` yields null and every consumer below takes its unchanged whole-index path, byte for byte. At the `film_id` route a consumer
 // reads the ratings-only index (no Prediction domain opened) and asks `select().read(keys)` for exactly the keys its own gates leave, so the cost follows the answer, not the catalog.
 // A typed refusal is a 503 `storage_unavailable`; there is no fallback to the legacy index and no mixed answer.
-const VIEW_PREDICTION_REFUSALS=['prediction_view_route_unreadable','prediction_view_route_moved','prediction_view_unavailable','prediction_view_recovery_unproven','prediction_view_identity_unproved','prediction_view_identity_moved','prediction_view_recovery_moved'];
+const VIEW_PREDICTION_REFUSALS=['prediction_view_route_unreadable','prediction_view_route_moved','prediction_view_unavailable','prediction_view_recovery_unproven','prediction_view_identity_unproved','prediction_view_identity_moved','prediction_view_identity_unread','prediction_view_recovery_moved'];
 // A legacy selection returns the closing route observation too: the consumer keeps its unchanged path and still refuses when the route moved during the request. `holder.legacy` carries it to the end of the response.
 const viewPredictionSelect=async(env,holder=null)=>{
  if(typeof PredictionViewRead==='undefined')return null;
@@ -643,11 +643,12 @@ function catalogFingerprintView(fingerprint,facet){return {plotMechanics:fingerp
 const catalogItemFingerprint=item=>item?.fingerprint&&typeof item.fingerprint==='object'&&item.fingerprint.fingerprintHash===item.fingerprintHash?item.fingerprint:null;
 // AIR-940 (ADR 0243 S10): HTTP status of the HTML document `/film/<id>` is the identity verdict's HTML status (decision 5). Membership of a
 // published generation is not the HTTP decision. A bundle that has not scoped FilmDetailRoute fails closed as HTML 200 (absence is not proven).
+// ADR 0243 decision 5: a found or redirected Film also names its canonical permalink, so the document can redirect every other spelling to it.
 async function filmDocumentStatus(env,id){
- if(typeof FilmDetailRoute==='undefined'||typeof FilmDetailRoute.parseFilmDetailSegment!=='function'||typeof FilmDetailRoute.filmDetailVerdict!=='function')return 200;
- if(!FilmDetailRoute.parseFilmDetailSegment(id))return 404;
- const verdict=await FilmDetailRoute.filmDetailVerdict(env,id,{statusOnly:true});
- return verdict.htmlStatus;
+ if(typeof FilmDetailRoute==='undefined'||typeof FilmDetailRoute.filmPageVerdict!=='function')return {status:200};
+ const verdict=await FilmDetailRoute.filmPageVerdict(env,id);
+ if(!verdict)return {status:404};
+ return {status:verdict.htmlStatus,permalink:verdict.permalink??null};
 }
 // AIR-649: `GET|HEAD /api/catalog/film-id/<segment>?sections=…`. The verdict is the ordinary typed Film read; the requested domain sections are one more D1 batch (src/film-page-sections.js).
 const filmPagePresent=()=>({
@@ -1846,8 +1847,8 @@ async function presentEventFilmTitles(env,events){
    const year=titles.years instanceof Map?titles.years.get(ref.key):undefined;
    if(ref.eventType==='ratings'&&!Number.isInteger(ref.film.year)&&Number.isInteger(year))ref.film.year=year;
    const title=titles.get(ref.key);
-   // The mark's Event links the canonical Film page: the proven Film id travels with the response only (the stored Event is unchanged).
-   const filmId=(ref.eventType==='started'||ref.eventType==='unstarted')&&titles.films instanceof Map?titles.films.get(ref.key):null;
+   // Every Event links the canonical Film page: the proven Film id travels with the response only (the stored Event is unchanged).
+   const filmId=titles.films instanceof Map?titles.films.get(ref.key):null;
    if(filmId)ref.film.filmId=filmId;
    if(typeof title==='string'&&title)ref.film.title=title;
    const blank=!(typeof ref.film.title==='string'&&ref.film.title.trim());
@@ -4001,6 +4002,7 @@ async function routeRequest(request,env,execution){
   if(url.pathname.startsWith('/api/admin/films/')&&url.pathname.endsWith('/tmdb-replace'))return await adminFilmTmdbReplaceRoute(request,env,url); // AIR-1190 (ADR 0305): another TMDB id for a stopped Film, GET is a pure read, POST is owner-only
   if(url.pathname.startsWith('/api/admin/films/')&&url.pathname.endsWith('/metadata'))return await adminFilmMetadataRoute(request,env,url); // AIR-634 (PV3): the owner metadata API of one Film, GET is a pure read, POST is owner-only
   if(request.method==='POST'&&url.pathname.startsWith('/api/admin/films/')&&url.pathname.endsWith('/title-review'))return await filmTitleReviewRoute(request,env,url);
+  if(url.pathname==='/api/admin/people/duplicates'&&request.method==='POST')return await adminPersonDuplicateRoute(request,env,url); // AIR-1119: the GET stays with the Admin reads
   if(url.pathname.startsWith('/api/admin/people/')&&url.pathname.endsWith('/name-review'))return await adminPersonNameRoute(request,env,url);
   if(url.pathname.startsWith('/api/admin/'))return await adminReadRoute(request,env,url);
   if(url.pathname==='/api/letterboxd/diary'&&request.method==='GET'){const filmId=url.searchParams.get('filmId');if(filmId!=null&&!/^(film:[A-Za-z0-9:_-]{1,190}|[A-Za-z0-9_-]{1,80})$/.test(filmId))return json({error:'Invalid filmId'},400);return json(await LetterboxdDiary.readHistory(env,{filmId}));}
@@ -4179,7 +4181,9 @@ async function routeRequest(request,env,execution){
   // ADR 0271: the Person document's status (and a redirect's location) is decided by its own module.
   const person=personDocument&&typeof PersonDocumentRoute!=='undefined'?await PersonDocumentRoute.personDocumentStatus(env,personDocument[1],url):null;
   if(person?.location)return new Response(null,{status:person.status,headers:{Location:person.location,'Cache-Control':'no-store'}});
-  const status=filmDocument?await filmDocumentStatus(env,filmDocument[1]):person?.status??200;
+  const film=filmDocument?await filmDocumentStatus(env,filmDocument[1]):null;
+  if(film?.permalink&&url.pathname!==film.permalink)return new Response(null,{status:302,headers:{Location:film.permalink+url.search,'Cache-Control':'no-store'}});
+  const status=film?.status??person?.status??200;
   return new Response(request.method==='HEAD'?null:asset.body,{status,headers:{'Content-Type':asset.type+'; charset=utf-8','Cache-Control':status===200?'no-cache':'no-store'}});
  }
  return json({error:'Not found'},404);

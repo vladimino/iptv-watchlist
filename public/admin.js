@@ -334,7 +334,8 @@ function adminMountMergeEditor(host, model) {
   if (!slot || !detail || !detail.person) return;
   const initial = adminMergeKept && adminMergeKept.personId === detail.person.personId ? {phase: 'result', result: adminMergeKept.result} : null;
   adminMergeKept = null;
-  adminMergeShown = adminPersonMergeMount(host, detail.person, {initial, touched: () => adminTouched, lost: text => adminNote('«' + adminPersonLabel(detail.person) + '»: ' + text, true),
+  adminMergeShown = adminPersonMergeMount(host, detail.person, {initial, touched: () => adminTouched,
+    different: typeof adminDuplicatesDismiss === 'function' ? adminDuplicatesDismiss : null, removed: adminPairRemoved, lost: text => adminNote('«' + adminPersonLabel(detail.person) + '»: ' + text, true),
     reload: (preview, untouched) => (preview ? adminMergeApplied(detail.person, preview, untouched) : adminRender())});
   adminMergeShownId = detail.person.personId;
   // AIR-1113: a pair was chosen in «Возможные дубли», so this card opens with its confirmation.
@@ -343,6 +344,16 @@ function adminMountMergeEditor(host, model) {
     adminMergeWanted = null;
     adminMergeShown.offer(wanted.partner);
   }
+}
+// AIR-1119: the pair was told apart on its comparison. The page goes back to the list, where the pair is gone and «Вернуть» stands.
+function adminPairRemoved() {
+  adminWrite({view: 'people', q: '', kind: 'person', id: '', sort: ''}, 'push');
+  adminClearCard();
+  return adminRender().then(view => {
+    const block = document.querySelector('#admin-duplicates');
+    if (block && block.scrollIntoView) block.scrollIntoView({block: 'nearest'});
+    return view;
+  });
 }
 let adminMergeShown = null, adminMergeShownId = '', adminMergeWanted = null;
 // A pair of «Возможные дубли»: the card of the first Person asks to confirm the merge with the second.
@@ -1028,6 +1039,12 @@ function adminRender() {
       adminLive.nextPersonKey = view.personCanonical ? adminPersonKey(state) : null;
       adminLive.person = view.personCanonical || null;
       adminLive.personFilms = view.personDetail ? {segment: state.id, detail: view.personDetail.detail, films: view.personDetail.films, shown: view.personDetail.shown, next: view.personDetail.next, busy: false} : null;
+    }
+    // ADR 0243 decision 5: a card opened by another spelling of the Film (an old link) takes the Film's own `film.id` address, in place.
+    const canonicalId = state.kind === 'film' && state.id && view.mode === 'ready' ? (adminNavigation(view) || {}).canonicalId : null;
+    if (canonicalId && canonicalId !== state.id && canonicalId.indexOf('film:') === 0) {
+      state.id = canonicalId;
+      adminWrite(state, 'replace');
     }
     adminShow(view, state);
     return view;

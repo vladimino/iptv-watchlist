@@ -66,8 +66,8 @@ vm.runInContext(`viewClock=${now};urlReady=true`,ui);
 const run=(expression,input)=>{ui.input=input;return vm.runInContext(expression,ui);};
 const show=(offset,channel='Один')=>({channel,start:now+offset*hour,end:now+(offset+2)*hour});
 const strong=(rating=4.4,probability=.8,confidence='high')=>({predictedRating:rating,probability4Plus:probability,confidence,stale:false,moodIds:[]});
-const watch=(id,extra={})=>({id,title:extra.title||id,original:extra.original||extra.title||id,year:extra.year??2001,runtime:extra.runtime,poster:extra.poster,tmdbId:extra.tmdbId,canonicalIdentity:extra.canonicalIdentity,directors:extra.directors||[],actors:extra.actors||[],shows:extra.shows===undefined?[show(-5)]:extra.shows,url:extra.url,genres:extra.genres||['Драма'],catalogOnly:extra.catalogOnly===true});
-const catalog=(id,tmdb,extra={})=>({id,tmdbId:String(tmdb),canonicalIdentity:extra.canonicalIdentity||'tmdb:'+tmdb,title:extra.title||id,original:extra.original||extra.title||id,year:extra.year??2011,runtime:extra.runtime,poster:extra.poster,directors:extra.directors||[],actors:extra.actors||[],shows:extra.shows===undefined?[show(-4)]:extra.shows,url:Object.hasOwn(extra,'url')?extra.url:`https://www.themoviedb.org/movie/${tmdb}`,genres:extra.genres||['триллер'],fingerprint:Object.hasOwn(extra,'fingerprint')?extra.fingerprint:{plotMechanics:extra.mechanics||[],moodIds:extra.moods||[],execution:extra.execution||{}},prediction:extra.prediction===undefined?null:extra.prediction});
+const watch=(id,extra={})=>({id,filmId:'filmId' in extra?extra.filmId:'film:'+id,title:extra.title||id,original:extra.original||extra.title||id,year:extra.year??2001,runtime:extra.runtime,poster:extra.poster,tmdbId:extra.tmdbId,canonicalIdentity:extra.canonicalIdentity,directors:extra.directors||[],actors:extra.actors||[],shows:extra.shows===undefined?[show(-5)]:extra.shows,url:extra.url,genres:extra.genres||['Драма'],catalogOnly:extra.catalogOnly===true});
+const catalog=(id,tmdb,extra={})=>({id,filmId:'filmId' in extra?extra.filmId:'film:tmdb:'+tmdb,tmdbId:String(tmdb),canonicalIdentity:extra.canonicalIdentity||'tmdb:'+tmdb,title:extra.title||id,original:extra.original||extra.title||id,year:extra.year??2011,runtime:extra.runtime,poster:extra.poster,directors:extra.directors||[],actors:extra.actors||[],shows:extra.shows===undefined?[show(-4)]:extra.shows,url:Object.hasOwn(extra,'url')?extra.url:`https://www.themoviedb.org/movie/${tmdb}`,genres:extra.genres||['триллер'],fingerprint:Object.hasOwn(extra,'fingerprint')?extra.fingerprint:{plotMechanics:extra.mechanics||[],moodIds:extra.moods||[],execution:extra.execution||{}},prediction:extra.prediction===undefined?null:extra.prediction});
 const stored=(extra={})=>{const row={fingerprint:Object.hasOwn(extra,'fingerprint')?extra.fingerprint:{plotMechanics:extra.mechanics||[],moodIds:extra.moods||[],execution:extra.execution||{}},prediction:extra.prediction===undefined?null:extra.prediction,actualRating:extra.actualRating};if(Object.hasOwn(extra,'watched'))row.watched=extra.watched;return row;};
 function load({films,enrichment,catalogFilms=null,runId='G1',filmId='open'}){
  ui.filmsList=films;
@@ -81,8 +81,7 @@ function load({films,enrichment,catalogFilms=null,runId='G1',filmId='open'}){
   ui.typedSeedId=id;
   vm.runInContext('typedFilmReads.set(typedSeedId,typedSeed)',ui);
  };
- for(const film of films)if(film&&film.id)seed(String(film.id));
- for(const film of catalogFilms||[])if(film&&film.id)seed(String(film.id));
+ for(const film of [...films,...catalogFilms||[]])if(film&&film.id){seed(String(film.id));if(film.filmId){const own=vm.runInContext('typedFilmReads',ui);own.set(film.filmId,own.get(String(film.id)));}}
  seed(filmId);
 }
 // What the typed read holds about one seeded film: its programme row with its view-index item, or its Finds entry.
@@ -285,7 +284,7 @@ assert.match(markup,/Пересмотр/);
 const ratedCard=markup.slice(markup.indexOf('data-similar-id="rated"'),markup.indexOf('</article>',markup.indexOf('data-similar-id="rated"')));
 assert.match(ratedCard,/Пересмотр/);
 assert.doesNotMatch(ratedCard,/NEW/);
-assert.match(markup,/data-similar-open="listed"/);
+assert.match(markup,/data-similar-open="film:listed"/);
 assert.match(markup,/class="film-similar-badge is-new" title="Фильм вне watchlist, не новинка проката">NEW/);
 assert.doesNotMatch(markup,/themoviedb\.org|film-similar-external|film-similar-out/,'AIR-382: a catalog-only title is plain text, not a hidden TMDB jump');
 assert.match(markup,/<h3[^>]*>[^<]*Скрипт|&lt;Скрипт&gt;/);
@@ -318,7 +317,7 @@ same(ids(rows()),['kept'],'a 409 leaves the cached generation unchanged, so the 
 // A catalog film that is already loaded opens in place. Anything else uses a TMDB URL or plain text.
 load({films:[open,watch('local-peer',{title:'Сосед'})],enrichment:{open:openStored,'local-peer':stored({mechanics:['heist']})},catalogFilms:[catalog('tmdb_30',30,{title:'Снаружи',mechanics:['investigation'],prediction:strong(4.4,.8)})]});
 const linked=run('renderSimilar(now).map(row=>similarCard(row,now)).join("\\n")');
-assert.match(linked,/data-similar-open="local-peer"/);
+assert.match(linked,/data-similar-open="film:local-peer"/);
 assert.match(linked,/Снаружи/);
 assert.doesNotMatch(linked,/themoviedb\.org/,'a catalog-only title is plain text');
 assert.doesNotMatch(linked,/href="\/film\//,'a catalog film that is not loaded does not get an internal route');
@@ -331,24 +330,24 @@ assert.doesNotMatch(linked,/href="\/film\//,'a catalog film that is not loaded d
  load({films:[open,watch('local-peer',{title:'Сосед',url:lb})],enrichment:{open:openStored,'local-peer':stored({mechanics:['heist']})},catalogFilms:null});
  const withIcon=run('renderSimilar(now).filter(row=>row.film.id==="local-peer").map(row=>similarCard(row,now)).join("")');
  assert.equal(count(withIcon,/class="letterboxd-link"/g),1,'one icon');
- assert.match(withIcon,/<h3><button type="button" class="film-similar-open" data-similar-open="local-peer">Сосед<\/button><a class="letterboxd-link" href="https:\/\/letterboxd\.com\/film\/assassins-creed\/" target="_blank" rel="noopener noreferrer"/,'the title keeps its internal button; the icon follows it');
+ assert.match(withIcon,/<h3><button type="button" class="film-similar-open" data-similar-open="film:local-peer">Сосед<\/button><a class="letterboxd-link" href="https:\/\/letterboxd\.com\/film\/assassins-creed\/" target="_blank" rel="noopener noreferrer"/,'the title keeps its internal button; the icon follows it');
  assert.equal(count(withIcon,/<svg/g),1,'the shared mark, not a copy');
  // A watchlist film without a proven URL, or with a TMDB / unsafe one: no icon.
  for(const bad of [undefined,'https://www.themoviedb.org/movie/5','http://letterboxd.com/film/x/','https://letterboxd.com/film/x','https://letterboxd.com/film/X_y/','https://letterboxd.com.evil.example/film/x/','javascript:alert(1)','https://letterboxd.com/film/x/"onmouseover="a']){
   load({films:[open,watch('local-peer',{title:'Сосед',url:bad})],enrichment:{open:openStored,'local-peer':stored({mechanics:['heist']})},catalogFilms:null});
   const html=run('renderSimilar(now).filter(row=>row.film.id==="local-peer").map(row=>similarCard(row,now)).join("")');
-  assert.match(html,/data-similar-open="local-peer"/);
+  assert.match(html,/data-similar-open="film:local-peer"/);
   assert.equal(count(html,/letterboxd-link/g),0,'no icon for '+String(bad));
  }
  // A catalog-only film: a stored canonical URL wins; otherwise the verified TMDB id gives Letterboxd's own redirect. The title stays plain text.
  const catalogHtml=extra=>{load({films:[open,watch('local-peer',{title:'Сосед'})],enrichment:{open:openStored,'local-peer':stored({mechanics:['heist']})},catalogFilms:[{...catalog('tmdb_31',31,{title:'Снаружи',mechanics:['investigation'],prediction:strong(4.4,.8)}),...extra}]});return run('renderSimilar(now).filter(row=>row.source==="catalog").map(row=>similarCard(row,now)).join("")');};
  const proven=catalogHtml({letterboxdUrl:lb});
  assert.equal(count(proven,/class="letterboxd-link"/g),1);
- assert.match(proven,/<h3><button type="button" class="film-similar-open" data-similar-open="tmdb_31">Снаружи<\/button><a class="letterboxd-link" href="https:\/\/letterboxd\.com\/film\/assassins-creed\/" target="_blank" rel="noopener noreferrer" title="Открыть в Letterboxd" aria-label="Открыть в Letterboxd"/,'plain-text title, then the canonical icon');
+ assert.match(proven,/<h3><button type="button" class="film-similar-open" data-similar-open="film:tmdb:31">Снаружи<\/button><a class="letterboxd-link" href="https:\/\/letterboxd\.com\/film\/assassins-creed\/" target="_blank" rel="noopener noreferrer" title="Открыть в Letterboxd" aria-label="Открыть в Letterboxd"/,'plain-text title, then the canonical icon');
  assert.doesNotMatch(proven,/themoviedb\.org|letterboxd\.com\/tmdb/,'a known URL is never replaced by the redirect, and the title never jumps to TMDB');
  for(const extra of [{},{letterboxdUrl:null},{letterboxdUrl:'https://www.themoviedb.org/movie/31'},{letterboxdUrl:'javascript:alert(1)'},{letterboxdUrl:'https://letterboxd.com/film/x'},{letterboxdUrl:42}]){
   const html=catalogHtml(extra);
-  assert.match(html,/<h3><button type="button" class="film-similar-open" data-similar-open="tmdb_31">Снаружи<\/button><a class="letterboxd-link" href="https:\/\/letterboxd\.com\/tmdb\/31" target="_blank" rel="noopener noreferrer" title="Открыть в Letterboxd по TMDB id" aria-label="Открыть в Letterboxd по TMDB id"/,'redirect icon for '+JSON.stringify(extra));
+  assert.match(html,/<h3><button type="button" class="film-similar-open" data-similar-open="film:tmdb:31">Снаружи<\/button><a class="letterboxd-link" href="https:\/\/letterboxd\.com\/tmdb\/31" target="_blank" rel="noopener noreferrer" title="Открыть в Letterboxd по TMDB id" aria-label="Открыть в Letterboxd по TMDB id"/,'redirect icon for '+JSON.stringify(extra));
   assert.equal(count(html,/letterboxd-link/g),1);
   assert.doesNotMatch(html,/themoviedb\.org|javascript/,'no TMDB jump, no untrusted value');
  }
@@ -359,26 +358,26 @@ assert.doesNotMatch(linked,/href="\/film\//,'a catalog film that is not loaded d
  // A local/watchlist row never gets the redirect, whatever ids it carries.
  load({films:[open,watch('local-peer',{title:'Сосед',tmdbId:'77',canonicalIdentity:'tmdb:77'})],enrichment:{open:openStored,'local-peer':stored({mechanics:['heist']})},catalogFilms:null});
  const localHtml=run('renderSimilar(now).filter(row=>row.film.id==="local-peer").map(row=>similarCard(row,now)).join("")');
- assert.match(localHtml,/data-similar-open="local-peer"/);
+ assert.match(localHtml,/data-similar-open="film:local-peer"/);
  assert.equal(count(localHtml,/letterboxd-link/g),0,'a watchlist row has no TMDB fallback');
  assert.equal(fetches.length,0,'no request for the icon');
 }
 
 // Opening a loaded recommendation pushes a film URL and Back returns. No request either way.
 load({films:[watch('source',{title:'Источник'}),watch('peer',{title:'Сосед'})],enrichment:{source:openStored,peer:stored({mechanics:['heist']})},filmId:'source'});
-vm.runInContext("filmScreen=null;openFilm('source')",ui);
-assert.equal(run('filmScreen'),'source');
-assert.match(nodes['#film-similar-cards'].innerHTML,/data-similar-open="peer"/);
-ui.click={target:{dataset:{similarOpen:'peer'},closest(selector){return selector==='[data-similar-open]'?ui.click.target:null;}},preventDefault(){this.prevented=true;}};
+vm.runInContext("filmScreen=null;openFilm('film:source')",ui);
+assert.equal(run('filmScreen'),'film:source');
+assert.match(nodes['#film-similar-cards'].innerHTML,/data-similar-open="film:peer"/);
+ui.click={target:{dataset:{similarOpen:'film:peer'},closest(selector){return selector==='[data-similar-open]'?ui.click.target:null;}},preventDefault(){this.prevented=true;}};
 vm.runInContext('onMovieClick(click)',ui);
 assert.equal(ui.click.prevented,true);
-assert.equal(run('filmScreen'),'peer');
+assert.equal(run('filmScreen'),'film:peer');
 assert.equal(new URL(window.location.href).pathname,'/film/peer');
 window.history.back();
-assert.equal(run('filmScreen'),'source');
+assert.equal(run('filmScreen'),'film:source');
 assert.equal(new URL(window.location.href).pathname,'/film/source');
 window.history.forward();
-assert.equal(run('filmScreen'),'peer');
+assert.equal(run('filmScreen'),'film:peer');
 assert.equal(fetches.length,0,'opening a similar film and going back does not fetch');
 const before=run('JSON.stringify(enrichment)');
 run('renderSimilar(now)');
@@ -494,7 +493,7 @@ load({films:[open,watch('peer',{title:'Сосед',shows:[show(-1)]})],enrichmen
 vm.runInContext('similarMarkup=""',ui);
 run('renderSimilar(now)');
 const focused=rich.querySelectorAll('[data-similar-open]')[0];
-assert.equal(focused.dataset.similarOpen,'peer');
+assert.equal(focused.dataset.similarOpen,'film:peer');
 ui.document.activeElement=focused;
 run('renderFinds(now)');
 assert.equal(ui.document.activeElement,focused,'a same-generation catalog refresh does not rebuild the focused title');
@@ -503,19 +502,19 @@ vm.runInContext("films.find(item=>item.id==='peer').title='Сосед 2'",ui);
 run('renderSimilar(now)');
 const moved=ui.document.activeElement;
 assert.notEqual(moved,focused,'a changed title replaces the card');
-assert.equal(moved.dataset.similarOpen,'peer','focus returns to the same loaded film');
+assert.equal(moved.dataset.similarOpen,'film:peer','focus returns to the same loaded film');
 // AIR-387: a verified catalog-only title opens the internal page, so it is a focusable button like a loaded film's.
-const catalogOpen=()=>rich.querySelectorAll('[data-similar-open]').find(node=>node.dataset.similarOpen==='tmdb_40');
+const catalogOpen=()=>rich.querySelectorAll('[data-similar-open]').find(node=>node.dataset.similarOpen==='film:tmdb:40');
 assert.ok(catalogOpen(),'a catalog-only title is a button to the internal page');
 ui.document.activeElement=catalogOpen();
 vm.runInContext("findsSource.films.find(item=>item.id==='tmdb_40').title='Другое снаружи'",ui);
 run('renderSimilar(now)');
 assert.notEqual(ui.document.activeElement,undefined);
-assert.equal(ui.document.activeElement.dataset.similarOpen,'tmdb_40','focus returns to the same catalog title');
+assert.equal(ui.document.activeElement.dataset.similarOpen,'film:tmdb:40','focus returns to the same catalog title');
 ui.document.activeElement=rich.querySelectorAll('[data-similar-open]')[0];
 vm.runInContext("films=films.filter(item=>item.id!=='peer')",ui);
 run('renderSimilar(now)');
-assert.deepEqual(rich.querySelectorAll('[data-similar-open]').map(node=>node.dataset.similarOpen),['tmdb_40'],'the loaded film is gone, the catalog title stays');
+assert.deepEqual(rich.querySelectorAll('[data-similar-open]').map(node=>node.dataset.similarOpen),['film:tmdb:40'],'the loaded film is gone, the catalog title stays');
 assert.equal(rich.querySelectorAll('[data-similar-open]').includes(ui.document.activeElement),false,'focus is not moved onto a different card');
 
 // Source order: up to four watchlist films, then finds. A fifth watchlist film does not come back after a short catalog tail.

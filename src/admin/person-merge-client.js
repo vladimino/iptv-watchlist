@@ -9,7 +9,7 @@ function adminMergeCall(person, payload, deps) {
   return adminPost('/people/' + encodeURIComponent(person.personId) + '/name-review', {personId: person.personId, ...payload}, {fetch: deps.fetch});
 }
 function adminPersonMergeMount(host, person, deps) {
-  const state = {phase: 'idle', ledger: {state: 'loading'}, open: false, query: '', found: null, ...(deps.initial || {})};
+  const state = {phase: 'idle', ledger: {state: 'loading'}, open: false, query: '', found: null, differ: Boolean(deps.different), ...(deps.initial || {})};
   // The host outlives the card: a late answer must never paint over the merge block of another Person.
   const slot = () => { const node = host.querySelector('[data-merge-editor]'); const owner = node && node.getAttribute ? node.getAttribute('data-merge-person') : null; return owner && owner !== person.personId ? null : node; };
   const paint = () => {
@@ -35,6 +35,7 @@ function adminPersonMergeMount(host, person, deps) {
   const stale = mine => disposed || mine !== latest;
   const refuse = error => { state.phase = 'refused'; state.error = error; state.preview = null; state.input = null; paint(); };
   async function previewOf(input, sides, mine) {
+    state.notice = null;
     const result = await adminMergeCall(person, {ownerPreview: input}, deps);
     if (stale(mine)) return;
     if (!(result.ok && result.body && result.body.ok && result.body.preview)) return refuse(adminMergeFailure(result));
@@ -83,6 +84,25 @@ function adminPersonMergeMount(host, person, deps) {
     state.phase = 'refused'; state.error = adminMergeFailure(result); paint();
     if ((disposed || !slot()) && deps.lost) deps.lost(adminMergeRefusalText(state.error.code));
   }
+  // AIR-1119: «Это разные люди». The write and its effect on the list belong to `deps.different` (-> null or a text), so they survive this card. `deps.removed` leaves the card, only while the owner is still on it.
+  async function different() {
+    if (writing || disposed || !deps.different || state.phase !== 'preview' || !state.input || state.input.action !== 'merge' || !adminMergeSidesMatch(state)) return;
+    writing = true;
+    state.dismissing = true; state.notice = null; paint();
+    // Read after the repaint: moving the focus to the panel counts as a touch of the section.
+    const since = deps.touched ? deps.touched() : 0;
+    const error = await deps.different(state.input.personIds, [...new Set(state.sides.map(side => side.name))].join(' · '));
+    writing = false; state.dismissing = false;
+    if (error) {
+      state.notice = error; paint();
+      if ((disposed || !slot()) && deps.lost) deps.lost(error);
+      return;
+    }
+    // Whether the owner turned elsewhere is asked before the last repaint, which moves the focus itself.
+    const stayed = !disposed && Boolean(slot()) && (!deps.touched || deps.touched() === since);
+    state.phase = 'idle'; state.preview = null; state.input = null; state.open = false; paint();
+    if (stayed && deps.removed) await deps.removed();
+  }
   // The search of the second Person. Only the answers node is repainted, so the field keeps its caret.
   let searchSeq = 0, timer = null;
   const paintFound = () => { const node = slot() && host.querySelector('[data-merge-found]'); if (node) node.innerHTML = adminMergeFound(state.found); };
@@ -110,7 +130,8 @@ function adminPersonMergeMount(host, person, deps) {
     if (act === 'close') { latest += 1; state.open = false; state.query = ''; state.found = null; state.phase = 'idle'; state.preview = null; state.input = null; searchSeq += 1; paint(); return; }
     if (act === 'choose') return mergeWith(target.getAttribute('data-merge-partner'));
     if (act === 'confirm') return confirm();
-    if (act === 'cancel') { latest += 1; state.phase = 'idle'; state.preview = null; state.input = null; paint(); return; }
+    if (act === 'different') return different();
+    if (act === 'cancel') { if (writing) return; latest += 1; state.phase = 'idle'; state.preview = null; state.input = null; paint(); return; }
     if (act === 'reload') { if (deps.reload) await deps.reload(); return; }
     if (act === 'undo') { if (writing) return; state.open = false; const mine = start(); return previewOf({action: 'undo', personId: person.personId, revision: person.revision, mergeId: target.getAttribute('data-merge-id')}, [], mine); }
   };

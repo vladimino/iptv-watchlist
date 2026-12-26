@@ -18,8 +18,9 @@ const hrefs=html=>[...html.matchAll(/<a href="([^"]+)">/g)].map(m=>m[1]);
 for(const id of ['st','wl']){
  const after=card(by(localized,id)),before=card(by(plain,id));
  assert.notEqual(after,before,id+': the visible title changed');
- // A mark Event whose Film the read proved links the canonical Film page; every other link is unchanged.
- assert.deepEqual(hrefs(after),id==='st'?['/film/film%3Atmdb%3A6950']:hrefs(before),id+': the links');
+ // Events whose Films the read proved link the canonical Film pages; the unproven plain page has no link.
+ assert.deepEqual(hrefs(after),id==='st'?['/film/tmdb:6950']:['/film/tmdb:6950','/film/tmdb:100','/film/tmdb:101','/film/tmdb:104'],id+': the links');
+ assert.deepEqual(hrefs(before),[],id+': no link without a proven film.id');
 }
 const started=card(by(localized,'st'));
 assert.match(started,/<a href="[^"]*21io[^"]*">Эпидемия \(1995\)<\/a>|<a href="[^"]*6950[^"]*">Эпидемия \(1995\)<\/a>/,'the Outbreak event reads «Эпидемия (1995)» and links to the same Film');
@@ -35,10 +36,11 @@ const ratingsCardOf=details=>{page.rc={id:'rt-card',type:'ratings',at:'2026-11-2
 const resolvedNow=ratingsCardOf(page.r),resolvedBefore=ratingsCardOf(page.q);
 assert.ok(resolvedNow.includes('Оценка записана в событие об удалении'),'the group is drawn');
 assert.ok(resolvedNow.includes('Рецензированное')&&resolvedNow.includes('Resolved Conflict')&&resolvedNow.includes('Resolved Unknown')&&!resolvedNow.includes('Resolved EN'),'proven film named, conflict and unknown keep their text');
-assert.deepEqual(hrefs(resolvedNow),hrefs(resolvedBefore),'the same links');
+assert.ok(hrefs(resolvedNow).every(href=>/^\/film\/tmdb:\d+$/.test(href)),'only canonical links');assert.deepEqual(hrefs(resolvedBefore),[],'no link without a proven film.id');
 assert.ok(resolvedNow.includes('4,5 ★')&&resolvedNow.includes('2 ★')&&resolvedNow.includes('3 ★'),'the same ratings');
 const group=html=>{const from=html.indexOf('<p class="event-group-title">Оценка записана');return html.slice(from,html.indexOf('</ul>',from));};
-assert.equal(group(resolvedNow).replace('Рецензированное','Resolved EN'),group(resolvedBefore),'only the title string differs (count and layout identical)');
+const unlinked=html=>html.replace(/<a href="[^"]*">([^<]*)<\/a>/g,'$1');
+assert.equal(unlinked(group(resolvedNow)).replace('Рецензированное','Resolved EN'),group(resolvedBefore),'only the title string differs (count and layout identical)');
 assert.equal(group(resolvedNow).match(/<li>/g).length,3,'the count of the group is unchanged');
 assert.ok(card(by(localized,'rt')).includes('Рецензированное'),'and through eventHTML');
 const unknown=card(by(localized,'un'));
@@ -77,23 +79,23 @@ assert.deepEqual([...ctx.loadedEvents.keys()].sort(),localized.events.map(e=>e.i
 assert.equal(eventToastDetail(by(localized,'st')),'Эпидемия (1995)','the toast line shows the current title');
 assert.equal(eventToastDetail(by(plain,'st')),'Outcast (1995)');
 page.o={added:[{id:'tmdb_104',title:'Kandahar',titleLabel:'original_title',tmdb:'104',rating:3}]};
-assert.match(vm.runInContext('ratingsDetailsHTML(o)',page),/>Kandahar, исходное название<\/a><\/span><span class="event-stars"[^>]*>3 ★/,'a Ratings line labels the original title');
+assert.match(vm.runInContext('ratingsDetailsHTML(o)',page),/>Kandahar, исходное название<\/span><span class="event-stars"[^>]*>3 ★/,'a Ratings line labels the original title');
 const blank={id:'blank-started',type:'started',at:'2026-11-29T14:00:00.000Z',film:{id:'one',title:null,year:1999,tmdb:'11'}};
 const blankCard=card(blank);
 assert.match(blankCard,/Название недоступно \(1999\)/,'a started event with no stored title says so and keeps the year');
-assert.match(blankCard,/href="[^"]*tmdb_11/,'and still links the existing film page');
+assert.doesNotMatch(blankCard,/<a /,'a reference with no proven film.id is not linked');
 assert.equal(eventToastDetail(blank),'Название недоступно (1999)');
 const clash={id:'clash-started',type:'started',at:'2026-11-29T14:00:00.000Z',film:{id:'one',title:null,year:2012,tmdb:'32',titleState:'title_conflict'}};
 const clashCard=card(clash);
 assert.match(clashCard,/Названия расходятся \(2012\)/);
 assert.doesNotMatch(clashCard,/Название недоступно|Фильм/);
-assert.match(clashCard,/href="[^"]*tmdb_32/);
+assert.doesNotMatch(clashCard,/<a /);
 assert.equal(eventToastDetail(clash),'Названия расходятся (2012)');
 const labelled={id:'labelled-started',type:'started',at:'2026-11-29T14:00:00.000Z',film:{id:'one',title:'Оригинал',year:2001,tmdb:'12',titleLabel:'original_title'}};
 const labelledCard=card(labelled);
 assert.match(labelledCard,/Оригинал, исходное название \(2001\)/);
 assert.doesNotMatch(labelledCard,/Название недоступно|Названия расходятся/);
-assert.match(labelledCard,/href="[^"]*tmdb_12/);
+assert.doesNotMatch(labelledCard,/<a /);
 assert.equal(eventToastDetail(labelled),'Оригинал, исходное название (2001)');
 // a genuinely new event with a current title is still announced once
 const fresh={...localized,events:[{id:'new1',type:'started',at:'2026-11-29T14:00:00.000Z',film:{id:'21io',title:'Эпидемия',year:1995,tmdb:'6950'}},...localized.events]};
