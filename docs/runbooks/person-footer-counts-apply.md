@@ -1,12 +1,12 @@
 # Apply the footer Person counts (AIR-1184)
 
-**Status: staged, not numbered, not applied, not approved.** Design: [ADR 0309](../adr/0309-footer-person-counts-are-trigger-maintained.md) (Accepted). Merge and deploy change nothing in D1: the footer shows no «Люди» block until both steps below are done.
+**Status: numbered 0112, not applied; no apply or backfill GO.** Design: [ADR 0309](../adr/0309-footer-person-counts-are-trigger-maintained.md) (Accepted). Merge and deploy change nothing in D1: the footer shows no «Люди» block until both steps below are done.
 
 ## Before
 
-1. ADR 0309 is Accepted and the owner assigned a migration number (0112 was free on 26 Dec 2026).
-2. A follow-up PR adds `migrations/NNNN_person_footer_counts.sql`: the version guard, the statements of [`staged/person-footer-counts.sql`](../../migrations/staged/person-footer-counts.sql) unchanged, the version raise.
-3. Predecessors: 0065, 0079 and 0092 applied, the Person search index built (`person_search_state`).
+1. ADR 0309 is Accepted and the owner assigned number 0112.
+2. The file is [`migrations/0112_person_footer_counts.sql`](../../migrations/0112_person_footer_counts.sql). Record its SHA-256 and git blob from the merged checkout.
+3. Predecessor: a complete version 111 (0065, 0079, 0092 included), the Person search index built (`person_search_state`). Read `SELECT id,version FROM schema_contract` first; stop unless it is 1 and 111.
 4. Owner GO for the apply and owner GO for the backfill (they may be one message that names both).
 5. No Person search parity pass is running or waiting to be used: the new triggers change its schema pin, which ends it.
 
@@ -15,12 +15,12 @@
 Record the Time Travel bookmark, then run the numbered file once:
 
 ```sh
-npx wrangler d1 execute iptv --remote --file=migrations/NNNN_person_footer_counts.sql
+npx wrangler d1 execute iptv --remote --file=migrations/0112_person_footer_counts.sql
 ```
 
 A remote `--file` runs through the D1 import path, and **the database does not answer other requests while it runs**. The file only creates objects and writes one row, so this should be seconds; choose a quiet moment. One attempt; on a failed or unclear answer read back before anything else.
 
-Read back: the new version, and 16 objects (the view, two tables and 13 triggers):
+Read back: version 112, and 16 objects (the view, two tables and 13 triggers):
 
 ```sql
 SELECT type,name FROM sqlite_master WHERE name LIKE 'person\_footer%' ESCAPE '\' AND sql IS NOT NULL ORDER BY type,name;
