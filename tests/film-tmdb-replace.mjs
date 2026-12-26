@@ -1,3 +1,4 @@
+import {sql} from './prediction-d1-flow-lib.mjs';
 // AIR-1190, ADR 0305 (amendment of 2026-12-26): the owner replaces the TMDB id of a Film stopped as not found. Real migrated schema, injected responses, no network. The id pairs are the acceptance cases of the card.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -92,6 +93,14 @@ const missingOnPanel=async w=>(await catalogAttentionFilms(w.env)).films.find(fi
 for(const [old,next] of [['1370704','1168720'],['494058','1889702'],['1382341','1300891']]){
  const w=await stopped({old,seed:"INSERT INTO personal_stage (stage,state,generation,flip_generation,updated_at) VALUES ('A','open',1,1,'"+T+"');INSERT INTO personal_fact (film_id,kind,value,observed_at,source,source_key,observation_id,rev,updated_at) VALUES ('$F','rating',4,'"+T+"','owner','owner:x','"+'a'.repeat(64)+"',1,'"+T+"')"});
  assert.deepEqual(await R.readTmdbReplace(w.env,w.FILM),{state:'stopped',tmdbId:old,failures:20});
+// ADR 0311: a removed Film offers no other id; restored, the card is back. (A second world, so this one keeps its history.)
+{
+ const exec=text=>sql(w.file,text);
+ exec("INSERT INTO film_catalog_removal_decision (request_id,film_id,kind,supersedes_seq,origin,recorded_at) VALUES ('rm','"+w.FILM+"','remove',NULL,'site','2026-12-26T12:00:00.000Z')");
+ assert.deepEqual(await R.readTmdbReplace(w.env,w.FILM),{state:'none'});
+ exec("INSERT INTO film_catalog_removal_decision (request_id,film_id,kind,supersedes_seq,origin,recorded_at) SELECT 'rs',film_id,'restore',seq,'site','2026-12-26T12:00:00.000Z' FROM film_removed");
+ assert.equal((await R.readTmdbReplace(w.env,w.FILM)).state,'stopped');
+}
  assert.equal(await missingOnPanel(w),old);
  const before=snapshot(w);
  // the title does not match: a warning, never a refusal, and the preview writes nothing

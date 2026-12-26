@@ -154,6 +154,11 @@ const post = (env, body, options) => call(env, '/api/anticipated', {method: 'POS
   assert.deepEqual([...list.body.items[0].ids].sort(), ['lidA', 'tmdb_10', 'tmdb_tv:7']);
   assert.equal(list.body.items[0].subscribedOn, stored(file)[0].subscribed_on);
   assert.equal((await call(env, '/api/anticipated', {method: 'HEAD'})).status, 200);
+  // ADR 0311: the bell cannot be set on a removed Film; it answers as for a Film that is not in the catalogue.
+  sql(file, "INSERT INTO film_catalog_removal_decision (request_id,film_id,kind,supersedes_seq,origin,recorded_at) VALUES ('rm-b','film:b','remove',NULL,'site','2026-12-26T12:00:00.000Z')");
+  const removed = await post(env, {id: 'film:b', anticipated: true});
+  assert.deepEqual([removed.status, removed.body.code], [409, 'film_not_in_catalog']);
+  assert.ok(!stored(file).some(row => row.film_id === 'film:b'));
   for (const id of ['tmdb_999', 'film:none']) {
     const r = await post(env, {id, anticipated: true});
     assert.equal(r.status, 409, id);

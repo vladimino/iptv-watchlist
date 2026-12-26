@@ -726,6 +726,11 @@ async function anticipatedRoute(request,env,url){
  if(found.verdict==='invalid')return invalid();
  if(found.verdict==='unavailable'){logAnticipatedFault('resolve',{code:found.reason});return fault();}
  if(found.verdict!=='found'&&found.verdict!=='redirected')return json({error:'Film is not a canonical Film',code:'film_not_in_catalog'},409);
+ // ADR 0311: the bell cannot be set on a removed Film. Read only when setting it.
+ if(body.anticipated){
+  let removed;try{removed=await FilmRemoval.removedFilmIds(env,[found.filmId]);}catch(error){logAnticipatedFault('resolve',error);return fault();}
+  if(removed.has(found.filmId))return json({error:'Film is not a canonical Film',code:'film_not_in_catalog'},409);
+ }
  // AIR-1066: a real change publishes its Event in the same batch; a request that changes nothing reads no title and publishes nothing.
  try{return json(await AnticipationEvents.setAnticipationVisible(env,found.filmId,body.anticipated,()=>anticipationEventFilm(env,found)));}catch(error){logAnticipatedFault('write',error);return fault();}
 }
@@ -1987,6 +1992,8 @@ async function setStarted(env,body,{onlyStartedAt}={}){
   if(typeof CanonicalCatalogReader==='undefined'){const error=new Error('canonical_read_not_authoritative');error.code='canonical_read_not_authoritative';throw error;}
   // Identity and the Film/Person marker only. The title reader is not called here: a same-state replay must deliver the stored event without a title lookup, and a title-only fault must not block that delivery.
   lookup=await CanonicalCatalogReader.catalogStartedFilm(env,body.id);
+  // ADR 0311: a removed Film takes no new mark; an existing one is still cleared through its own stored event. Read only for a new mark.
+  if(body.started&&lookup.state==='found'&&(await FilmRemoval.removedFilmIds(env,[lookup.film.filmId])).has(lookup.film.filmId))lookup={...lookup,state:'not_found'};
  }catch(error){const refused=titleReadRefusal(error);if(refused)return refused;throw error;}
  for(let attempt=0;;attempt++){
   const wasStarted=!!previous&&previous.started!==false;
