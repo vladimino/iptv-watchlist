@@ -61,7 +61,7 @@ export const ANCHOR_WHERE="s.part='film' AND s.status='active' AND s.reason='che
 // An owner-locked core part and a Film whose anchors disagree are typed blockers: the ordinary pass defers them durably, they are never due work and never a wake time.
 export const LOCKED_CORE="(s.part='core' AND EXISTS (SELECT 1 FROM film_dimension d WHERE d.film_id=s.film_id AND d.dimension='metadata' AND (d.status='reviewed' OR COALESCE(d.authority,'')='owner')))";
 export const DISAGREES="EXISTS (SELECT 1 FROM catalog_enrichment_state f WHERE f.film_id=s.film_id AND f.part='film' AND f.status='identity_disagreement')";
-// AIR-1013 (ADR 0291): the `cause_ref` of the re-arm operator. A Film whose `letterboxd` credits signal carries it goes to the front of the Film queue until those rows settle.
+// AIR-1013 (ADR 0291): the `cause_ref` of the re-arm operator. A Film whose `letterboxd` credits signal carries it goes to the front of the Film queue until the credits rows the name link needs settle (ADR 0308).
 export const FRONT_CAUSE='air_1013_name_link';
 // The Films whose due work is justified: the control predicate while the universal flag is on, an enabled membership while it is off.
 export const justifiedFilms=universal=>universal?UNIVERSAL_SQL:'s.film_id IN (SELECT m.film_id FROM catalog_enrichment_member m JOIN catalog_enrichment_scope c ON c.scope=m.scope AND c.enabled=1)';

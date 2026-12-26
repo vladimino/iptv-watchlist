@@ -41,8 +41,8 @@ const stop=(reason,details={})=>new OperatorStop(reason,3,details);
 const OURS="s.kind='source_changed' AND s.source='letterboxd' AND s.part='credits'";
 
 const rowsOf=async(db,sql,params=[])=>{const out=await db.prepare(sql).bind(...params).all();if(!Array.isArray(out?.results))throw stop('unknown_state');return out.results;};
-// Armed and not finished: the signal waits, or the Film's credits row it reopened is still due (a transport retry included).
-export const outstanding=async db=>Number((await rowsOf(db,`SELECT COUNT(*) AS n FROM enrichment_signal s WHERE ${OURS} AND s.cause_ref=? AND (s.state='pending' OR EXISTS (SELECT 1 FROM catalog_enrichment_state r WHERE r.film_id=s.subject AND r.part='credits' AND r.source='letterboxd' AND r.status='due'))`,[CAUSE]))[0]?.n);
+// Armed and not finished: the signal waits, or a credits row of the Film, of either source (ADR 0308), is still due (a transport retry included).
+export const outstanding=async db=>Number((await rowsOf(db,`SELECT COUNT(*) AS n FROM enrichment_signal s WHERE ${OURS} AND s.cause_ref=? AND (s.state='pending' OR EXISTS (SELECT 1 FROM catalog_enrichment_state r WHERE r.film_id=s.subject AND r.part='credits' AND r.status='due'))`,[CAUSE]))[0]?.n);
 
 // -> {reason} (not armed) or {tmdb | tmdbTv, mark, rows} (`mark`: rows already due, only marked; else the credits rows the consumed signal reopens)
 export async function examine(db,filmId,{universal}){

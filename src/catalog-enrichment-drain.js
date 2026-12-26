@@ -239,13 +239,14 @@ async function diaryCoreWork(handle,{now,until,skip}){
   return rows.map(row=>({filmId:row.film_id,dueAt:row.seen}));
  }catch{return [];}
 }
-// AIR-1013 (ADR 0291, temporary): the Films at the FRONT of the Film queue, derived from the operator's signals and the state rows; nothing is stored. It reads every `source_changed` signal row by key (the cost grows with all of them,
-// marked or not) and each marked one's `letterboxd` credits rows by primary key, never the state table as a whole. A row that is backed off, held, `owner_blocked`, in needs_attention or in identity disagreement gives no place, so
-// the list empties by itself when the rows settle. An unreadable source selects nothing. -> [filmId], by Film id (a Film cut by a handover is resumed first).
+// AIR-1013 (ADR 0291 amended by ADR 0308, temporary): the Films at the FRONT of the Film queue, derived from the operator's signals and the state rows; nothing is stored. It reads every `source_changed` signal row by key (the cost grows
+// with all of them, marked or not) and each marked one's rows by primary key, never the state table as a whole. A marked Film is there while ANY credits row the name link needs is runnable: a `letterboxd` row, or a `tmdb` row of a Film
+// that stores Letterboxd credits or has a link pending (`nameLink`), the producer's own condition for linking on a TMDB pass. A row that is backed off, held, `owner_blocked`, in needs_attention or in identity disagreement gives no
+// place, so the list empties by itself when the rows settle. An unreadable source selects nothing. -> [filmId], by Film id (a Film cut by a handover is resumed first).
 export const FRONT_LIMIT=2000;
 export async function frontFilms(env,{now,limit=FRONT_LIMIT}){
  try{
-  return (await many(database(env),`SELECT g.subject AS film_id FROM enrichment_signal g INDEXED BY sqlite_autoindex_enrichment_signal_1 WHERE g.kind='source_changed' AND g.source='letterboxd' AND g.part='credits' AND g.cause_ref=? AND EXISTS (SELECT 1 FROM catalog_enrichment_state s WHERE s.film_id=g.subject AND s.part='credits' AND s.source='letterboxd' AND s.status IN ('due','deferred_repair') AND s.held=0 AND COALESCE(s.retry_at,'')<=? AND COALESCE(s.reason,'')<>'owner_blocked' AND NOT ${DISAGREES}) AND NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=g.subject) ORDER BY g.subject LIMIT ?`,[FRONT_CAUSE,now,limit])).map(row=>row.film_id);
+  return (await many(database(env),`SELECT g.subject AS film_id FROM enrichment_signal g INDEXED BY sqlite_autoindex_enrichment_signal_1 WHERE g.kind='source_changed' AND g.source='letterboxd' AND g.part='credits' AND g.cause_ref=? AND EXISTS (SELECT 1 FROM catalog_enrichment_state s WHERE s.film_id=g.subject AND s.part='credits' AND (s.source='letterboxd' OR (s.source='tmdb' AND (EXISTS (SELECT 1 FROM film_person_credit c WHERE c.film_id=s.film_id AND (c.person_id GLOB 'person:actor/*' OR c.person_id GLOB 'person:director/*')) OR EXISTS (SELECT 1 FROM catalog_enrichment_state n WHERE n.film_id=s.film_id AND n.part='film' AND n.source='*' AND n.slot=0 AND json_extract(n.film_json,'$.nameLink') IS NOT NULL)))) AND s.status IN ('due','deferred_repair') AND s.held=0 AND COALESCE(s.retry_at,'')<=? AND COALESCE(s.reason,'')<>'owner_blocked' AND NOT ${DISAGREES}) AND NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=g.subject) ORDER BY g.subject LIMIT ?`,[FRONT_CAUSE,now,limit])).map(row=>row.film_id);
  }catch{return [];}
 }
 // ADR 0286: a recent Watchlist add stays addressed for its titles and credits after its showings receipt settled. Derived from the change facts and nothing stored: a `letterboxd` id `added` by a snapshot committed inside

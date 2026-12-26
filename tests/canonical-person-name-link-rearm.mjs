@@ -185,4 +185,55 @@ for(const bad of [['--apply'],['--dry-run','--apply'],['--dry-run','--films','fi
  assert.deepEqual([back.exit,back.result.withdrawn],[0,[]],JSON.stringify(back.result));
  assert.deepEqual(signals(w),[{state:'consumed',cause_ref:Op.WITHDRAWN}]);
 }
+// ---- ADR 0308: a marked Film whose letterboxd rows settled stays at the front while the tmdb credits rows the link needs are runnable ----
+{
+ const tmdbPending=async()=>{
+  const w=await enriched();
+  sqlite(w.file,"UPDATE catalog_enrichment_state SET status='due',expected_json=NULL WHERE part='credits' AND source='letterboxd'");
+  assert.equal((await run(w,applyArgs)).result.totals.marked,1);
+  // the production shape: the letterboxd rows are typed as the other source, nothing says Letterboxd is kept, the tmdb list is still to fetch
+  sqlite(w.file,"UPDATE catalog_enrichment_state SET status='not_applicable',reason='other_credit_source',film_json=NULL WHERE part='credits' AND source='letterboxd'");
+  sqlite(w.file,`DELETE FROM catalog_enrichment_state WHERE part='credits' AND source='tmdb';INSERT INTO catalog_enrichment_state (film_id,part,source,slot,status,due_since,updated_at) VALUES ('${FILM}','credits','tmdb',0,'due','${T}','${T}')`);
+  return w;
+ };
+ const tmdbRows=w=>rows(w.file,"SELECT status,reason,retry_at FROM catalog_enrichment_state WHERE part='credits' AND source='tmdb' AND status<>'not_applicable'");
+ const w=await tmdbPending();
+ assert.deepEqual(await D.frontFilms(w.env,{now:at(150)}),[FILM],'slot 0 not fetched');
+ sqlite(w.file,"UPDATE catalog_enrichment_state SET reason='name_link_pending' WHERE part='credits' AND source='tmdb'");
+ assert.deepEqual(await D.frontFilms(w.env,{now:at(150)}),[FILM],'name link pending');
+ assert.equal((await run(w,applyArgs)).result.outstandingBefore,1);
+ for(const [set,why] of [["retry_at='2027-01-01T00:00:00.000Z'",'backed off'],["held=1",'held'],["reason='owner_blocked'",'owner blocked'],["status='needs_attention'",'needs attention'],["status='complete'",'settled']]){
+  const saved=w.file+'.saved';fs.copyFileSync(w.file,saved);
+  sqlite(w.file,`UPDATE catalog_enrichment_state SET ${set} WHERE part='credits' AND source='tmdb'`);
+  assert.deepEqual(await D.frontFilms(w.env,{now:at(150)}),[],why);
+  fs.copyFileSync(saved,w.file);
+ }
+ // without stored Letterboxd credits and without a pending link nothing is linked on a tmdb pass, so no priority
+ {
+  const saved=w.file+'.saved';fs.copyFileSync(w.file,saved);
+  sqlite(w.file,`DELETE FROM film_person_credit WHERE film_id='${FILM}'`);
+  assert.deepEqual(await D.frontFilms(w.env,{now:at(150)}),[],'nothing to link');
+  sqlite(w.file,"UPDATE catalog_enrichment_state SET film_json=json_set(COALESCE(film_json,'{}'),'$.nameLink',json('{\"key\":\"x\"}')) WHERE part='film'");
+  assert.deepEqual(await D.frontFilms(w.env,{now:at(150)}),[FILM],'a pending link');
+  fs.copyFileSync(saved,w.file);
+ }
+ const probe=upstream({lb,tm});
+ const [out]=await quiet(()=>drain(w,probe,at(200)));
+ assert.equal(out.counts.front,1,JSON.stringify(out.counts));
+ assert.equal(letterboxdPages(probe),1,JSON.stringify(probe.calls));
+ assert.ok(tmdbRows(w).every(row=>row.status==='complete'),JSON.stringify(tmdbRows(w)));
+ assert.equal(holder(w.file,'person:tmdb_actor/100'),'person:actor/keanu-reeves','the pair is one Person');
+ assert.deepEqual(await D.frontFilms(w.env,{now:at(300)}),[],'self-retired');
+ // a Letterboxd transport outcome on the tmdb pass ends the priority: the row backs off and leaves the front
+ const down=await tmdbPending();
+ const base=upstream({lb,tm}),failing=async(url,init)=>String(url).startsWith('https://letterboxd.com/')?new Response('no',{status:503}):base(url,init);
+ const [stopped]=await quiet(()=>drain(down,failing,at(200)));
+ assert.equal(stopped.counts.front,1,JSON.stringify(stopped.counts));
+ assert.ok(stopped.counts.bySource.letterboxd.transport>0,JSON.stringify(stopped.counts));
+ assert.ok(tmdbRows(down).some(row=>row.status==='due'&&row.retry_at>at(200)),JSON.stringify(tmdbRows(down)));
+ assert.deepEqual(await D.frontFilms(down.env,{now:at(201)}),[]);
+ const back=await run(down,['--withdraw','--confirm','withdraw','--operator-sha256',Op.operatorSha256()]);
+ assert.equal(back.exit,0,JSON.stringify(back.result));
+ assert.deepEqual(signals(down),[{state:'consumed',cause_ref:Op.WITHDRAWN}]);
+}
 console.log('canonical person name link re-arm (AIR-1013): ok');
