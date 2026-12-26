@@ -199,6 +199,43 @@ assert.match(html, /Вручную называть некого/);
       if (away) { api.adminNamelessSync({view: 'people', q: '', id: ''}); await settle(); assert.ok(pages > expected, 'it goes on when the list is back'); }
     }
   }
+  // A line removed while its card is read does not stop the reading of the others.
+  {
+    const cards = [];
+    api.adminNameless.deps.fetch = async path => {
+      const url = new URL(String(path), 'https://admin.test');
+      if (url.pathname === '/api/admin/people/name-dead-end') return answer({items: Array.from({length: 8}, (_, i) => ({personId: 'person:q' + i, original: 'N'})), nextCursor: null});
+      cards.push(url.pathname);
+      await new Promise(done => setTimeout(done, 2));
+      return {ok: false, status: 503, json: async () => ({})};
+    };
+    const walking = api.adminNamelessLoad(true);
+    while (!cards.length) await new Promise(done => setTimeout(done, 0));
+    api.adminNameSaved({personId: 'person:q0'}, {value: 'Б'}, false);
+    api.adminNameSaved({personId: 'person:q1'}, {value: 'Б'}, false);
+    await walking;
+    assert.equal(cards.length, 8);
+  }
+  // A stale cursor on the last request of the cap is an unfinished read, not «nobody left».
+  {
+    let pages = 0;
+    api.adminNameless.deps.fetch = async () => {
+      pages += 1;
+      if (pages === 30) return {ok: false, status: 400, json: async () => ({error: 'stale_cursor'})};
+      return answer({items: [], nextCursor: pages > 30 ? null : 's' + pages});
+    };
+    // Started as the page does by itself, so the stale answer comes to a walk that is not reading from the start.
+    api.adminNameless.spent = 0;
+    api.adminNameless.next = 's0';
+    api.adminNameless.rows.length = 0;
+    await api.adminNamelessLoad(false, true);
+    assert.equal(pages, 30);
+    assert.doesNotMatch(html, /некого/);
+    assert.match(html, /Список не прочитан до конца[\s\S]*Повторить/);
+    await press('[data-nameless-restart]');
+    assert.equal(pages, 31, '«Повторить» has a new cap');
+    assert.match(html, /некого/);
+  }
   // Never more than two card reads at once, however many lines there are.
   let flying = 0, most = 0;
   api.adminNameless.deps.fetch = async (path, init) => {

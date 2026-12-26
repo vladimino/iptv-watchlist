@@ -91,7 +91,9 @@ async function adminNamelessHydrate(seq) {
       const row = queue.shift();
       const outcome = await adminListRead(() => (seq === adminNameless.seq ? adminNamelessRead(row) : null));
       // A card that was read is shown even if the walk was interrupted meanwhile; a list read anew has other rows.
-      if (!outcome || !adminNameless.rows.includes(row)) return;
+      // Nothing was read: a newer walk has taken over. A line removed meanwhile is passed over.
+      if (!outcome) return;
+      if (!adminNameless.rows.includes(row)) continue;
       if (outcome === 'named') adminNamelessDrop(row.id);
       else adminNamelessPaintRow(row);
     }
@@ -116,7 +118,8 @@ async function adminNamelessLoad(restart, auto) {
   // Also the lines an interrupted walk left unread.
   const hydrations = [adminNamelessHydrate(seq)];
   let added = 0;
-  let status = 'ready';
+  // A read from the start with nothing left of the cap makes no request, so it has not read to the end: «Повторить» asks again.
+  let status = !cursor && adminNameless.spent >= ADMIN_NAMELESS_REQUESTS ? 'error' : 'ready';
   for (let request = 1; adminNameless.spent < ADMIN_NAMELESS_REQUESTS; request += 1) {
     if (request > 1) {
       await pause(ADMIN_NAMELESS_PAUSE_MS);
