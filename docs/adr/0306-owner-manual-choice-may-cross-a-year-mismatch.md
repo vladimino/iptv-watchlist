@@ -3,7 +3,7 @@
 **Status:** Accepted  
 **Original decision date:** 2026-12-26  
 **Recorded at:** 2026-12-26  
-**Approval source:** https://github.com/vladimino/iptv-watchlist/pull/2324#issuecomment-8079970749 (year mismatch and several identical candidates); the missing-year case is the owner's later instruction in the coordinating session, 2026-12-26, not yet recorded in a comment  
+**Approval source:** https://github.com/vladimino/iptv-watchlist/pull/2324#issuecomment-8079970749 (year mismatch and several identical candidates); https://github.com/vladimino/iptv-watchlist/pull/2324#issuecomment-8080311094 (no year on the observation or the Film)  
 **Related work:** the pull request that adds this file  
 **Supersedes:** None (amends the year rule of the owner identity correction, [ADR 0080](0080-discovery-identity-correction.md))  
 **Superseded by:** None
@@ -34,7 +34,7 @@ No migration and no data change on deploy. Reverting the code keeps stored assig
 
 ## Evidence
 
-- **Original decision:** https://github.com/vladimino/iptv-watchlist/pull/2324#issuecomment-8079970749
+- **Original decision:** https://github.com/vladimino/iptv-watchlist/pull/2324#issuecomment-8079970749 and https://github.com/vladimino/iptv-watchlist/pull/2324#issuecomment-8080311094
 - **Implementation:** the pull request that adds this file
 - **Dated verification:** not recorded
 - **Uncertainty:** how many observations the manual choice resolves
