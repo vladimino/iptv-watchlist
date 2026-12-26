@@ -651,6 +651,16 @@ The route does not write `programme.json`, `titles.json`, `people.json`, `epg/pu
 - **GET** is a pure read: `{state: "none"}` (no button), `{state: "available", lid}`, or `{state: "moved", lid, to: {filmId, title, year}, moved: {rating, watched, viewings}}`.
 - **POST** `{"action": "check" | "undo"}` needs the owner's Access assertion, the site `Origin` and `X-IPTV-Admin-Action: film_letterboxd_check`. `check` opens one Letterboxd page. Answers: `{result: "correct"}`; `{result: "fixed", ...moved state}`; `{result: "restored", state}`; `{result: "unavailable", reason}` with `page_unreadable`, `page_missing`, `page_unclear`, `not_in_catalog`, `target_has_code`, `no_code` or `nothing_to_undo`, and nothing changed. A concurrent change is 503 `changed_meanwhile`, any other failure 503 `check_failed`; the move is one batch, so neither leaves half of it.
 
+## Another TMDB id for a stopped Film: `/api/admin/films/<id>/tmdb-replace`
+
+[ADR 0305](../../adr/0305-a-dead-tmdb-movie-id-moves-to-its-imdb-proven-successor.md), amendment of 2026-12-26 (AIR-1190). Source: [`src/film-tmdb-replace.js`](../../../src/film-tmdb-replace.js), [`src/admin/film-tmdb-replace.js`](../../../src/admin/film-tmdb-replace.js). Test: [`tests/film-tmdb-replace.mjs`](../../../tests/film-tmdb-replace.mjs). The Film card shows it, and «Панель управления» links to it (`/admin/films?id=<id>#tmdb`).
+
+- **GET** is a pure read: `{state: "none"}`, `{state: "stopped", tmdbId, failures}` or `{state: "blocked", tmdbId, failures, reason}`.
+- **POST** needs the owner's Access assertion, the site `Origin` and `X-IPTV-Admin-Action: film_tmdb_replace`.
+  - `{"action": "preview", "input"}` (an id or a themoviedb.org address) reads one TMDB movie and writes nothing to the catalog: `{result: "found", from, to, revision, current, found, match, ownerHeld}`.
+  - `{"action": "replace", "from", "to", "revision"}` checks everything again and writes one fenced batch: `{result: "replaced", from, to, paused}`.
+  - Both may answer `{result: "refused", reason}` with nothing written: `bad_input`, `series`, `same_id`, `taken` (with `other`), `removed_id`, `not_found`, `tmdb_unavailable`, `changed`, `unavailable_for_film` (with `why`).
+
 ## Film metadata owner API: `/api/admin/films/<id>/metadata`
 
 The owner's read and correction of the per-field provenance of one Film's `film_metadata` ([ADR 0214](../../adr/0214-film-metadata-per-field-provenance.md) decision 9, Accepted; language-bound per [ADR 0224](../../adr/0224-russian-first-catalog-metadata.md); card PV3, [AIR-634](https://trello.com/c/tznjf1v6)). Source: `src/admin/film-metadata-route.js`. `<id>` is the record id (`film:...`, percent-encoded). **Dormant:** every write is refused while migration 0049 is not applied (`schema_absent`) or the control mode is `off` (`provenance_off`); deploying the route writes nothing, changes no mode, no flag and no Access setting, and starts no run, no check and no Task. The catalogue page shows and drives it ([The metadata provenance panel](#the-metadata-provenance-panel), card PVU, [AIR-635](https://trello.com/c/XdcXaf79)).

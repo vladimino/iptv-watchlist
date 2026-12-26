@@ -35,7 +35,7 @@ assets['/admin-actions.js']={body:bundleAdmin([fs.readFileSync('src/domain/admin
 // The owner card links Letterboxd by the public film card's own rule: the same text of public/app.js, not a second copy of it.
 const appScript=fs.readFileSync('public/app.js','utf8'),letterboxdFrom=appScript.indexOf('const LETTERBOXD_FILM_URL='),letterboxdTo=appScript.indexOf('function letterboxdHref(');
 if(letterboxdFrom<0||letterboxdTo<letterboxdFrom)throw new Error('Letterboxd link rule not found in public/app.js');
-assets['/admin.js']={body:bundleAdmin([appScript.slice(letterboxdFrom,letterboxdTo),fs.readFileSync('src/admin/client.js','utf8'),fs.readFileSync('src/admin/film-title-client.js','utf8'),fs.readFileSync('src/admin/film-metadata-client.js','utf8'),fs.readFileSync('src/admin/film-letterboxd-check-client.js','utf8'),fs.readFileSync('src/admin/person-name-client.js','utf8'),fs.readFileSync('src/admin/person-client.js','utf8'),fs.readFileSync('src/admin/person-view.js','utf8'),fs.readFileSync('src/admin/person-owner-view.js','utf8'),fs.readFileSync('src/admin/person-owner-client.js','utf8'),fs.readFileSync('src/admin/person-merge-view.js','utf8'),fs.readFileSync('src/admin/person-merge-client.js','utf8'),fs.readFileSync('src/admin/person-missing-names.js','utf8'),fs.readFileSync('src/admin/person-duplicates.js','utf8'),fs.readFileSync('public/admin.js','utf8')]),type:'text/javascript'};
+assets['/admin.js']={body:bundleAdmin([appScript.slice(letterboxdFrom,letterboxdTo),fs.readFileSync('src/admin/client.js','utf8'),fs.readFileSync('src/admin/film-title-client.js','utf8'),fs.readFileSync('src/admin/film-metadata-client.js','utf8'),fs.readFileSync('src/admin/film-letterboxd-check-client.js','utf8'),fs.readFileSync('src/admin/film-tmdb-replace-client.js','utf8'),fs.readFileSync('src/admin/person-name-client.js','utf8'),fs.readFileSync('src/admin/person-client.js','utf8'),fs.readFileSync('src/admin/person-view.js','utf8'),fs.readFileSync('src/admin/person-owner-view.js','utf8'),fs.readFileSync('src/admin/person-owner-client.js','utf8'),fs.readFileSync('src/admin/person-merge-view.js','utf8'),fs.readFileSync('src/admin/person-merge-client.js','utf8'),fs.readFileSync('src/admin/person-missing-names.js','utf8'),fs.readFileSync('src/admin/person-duplicates.js','utf8'),fs.readFileSync('public/admin.js','utf8')]),type:'text/javascript'};
 // AIR-1110: «Фильмы» and «Люди» are sections of one page. `/admin` itself is «Панель управления», the admin home.
 assets['/admin/films']=assets['/admin'];
 assets['/admin/people']=assets['/admin'];
@@ -809,6 +809,8 @@ scopedImports('src/domain/letterboxd-archive-import.js','LetterboxdArchiveImport
  scopedImports('src/letterboxd-archive-job.js','LetterboxdArchiveJob','const {database}=FilmPersonAuthority;\nconst {readImportArchive,planImport}=LetterboxdArchiveImport;\nconst {readFactStates,bulkFactStatements,rowObservation}=PersonalFacts;\nconst {viewingMarker,bulkViewingStatements,viewingRowToEntry,VIEWING_COLUMNS}=PersonalDiary;\nconst {pageEvidence}=LetterboxdIdentity;const {pageTmdbObservation,visibleTmdbLinks}=LetterboxdRatedAdmission;const {admitRatedArchiveUnified}=LetterboxdRatedArchiveUnified;const {SYSTEMIC}=FilmAdmissionUnified;'),
  // AIR-1121 (ADR 0300): «Это не тот фильм», one Film checked on the owner's press.
  scopedImports('src/film-letterboxd-check.js','FilmLetterboxdCheck','const {database,failed,many,one,readAuthority}=FilmPersonAuthority;\nconst {STAGE_OPEN_SQL,markerState,compareObservations,rowObservation,KINDS}=PersonalFacts;\nconst {letterboxdClaimMoveStatements}=CanonicalMutations;const {displayTitles}=CanonicalReadModel;\nconst {classifyRatedArchiveCheck}=LetterboxdRatedArchiveUnified;const {pageEvidence}=LetterboxdIdentity;const {pageTmdbObservation}=LetterboxdRatedAdmission;\nconst {TMDB_DIARY_PROOF_KIND,admitUnified,tmdbDiaryProofDigest}=FilmAdmissionUnified;'),
+ // AIR-1190 (ADR 0305): the owner's replacement of the TMDB id of one stopped Film.
+ scopedImports('src/film-tmdb-replace.js','FilmTmdbReplace','const {database,failed,many,one}=FilmPersonAuthority;\nconst {displayTitles}=CanonicalReadModel;\nconst {fetchTmdbIdentity}=CatalogEnrichmentSources;\nconst {FREE_SQL,freeParams,writeSuccessor,storedIdentity,comparable}=CatalogEnrichmentDeadTmdb;'),
  scoped('src/epg-channel-d1.js','EpgChannelD1'),
  scoped('src/domain/epg-channel-admin.js','EpgChannelAdmin'),
  scopedImports('src/guide-route.js','GuideRoute','const {readGuideEpoch,readGuideWindow}=AvailabilityReader;\n'+
@@ -839,6 +841,7 @@ scopedImports('src/domain/letterboxd-archive-import.js','LetterboxdArchiveImport
  fs.readFileSync('src/admin/film-title-route.js','utf8'),
  fs.readFileSync('src/admin/film-metadata-route.js','utf8'),
  fs.readFileSync('src/admin/film-letterboxd-check.js','utf8'),
+ fs.readFileSync('src/admin/film-tmdb-replace.js','utf8'),
  fs.readFileSync('src/admin/person-name-route.js','utf8'),
  scoped('src/watchlist-discovery-ack.js','WatchlistDiscoveryAck'),
  scoped('src/watchlist-discovery-coverage.js','WatchlistDiscoveryCoverage'),

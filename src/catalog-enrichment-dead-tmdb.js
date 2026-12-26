@@ -28,31 +28,49 @@ async function outsideScope(db,filmId,tmdbId){
  return null;
 }
 // The successor id must be free: no claim of any trust state, no Film or redirect spelled by it. An existing survivor needs a merge, which this path does not do.
-const FREE_SQL="NOT EXISTS (SELECT 1 FROM film_external_id WHERE scheme IN ('tmdb','tmdb_dead') AND value=?) AND NOT EXISTS (SELECT 1 FROM film WHERE id=?) AND NOT EXISTS (SELECT 1 FROM film_redirect WHERE from_id=?)";
-const freeParams=next=>[next,'film:tmdb:'+next,'film:tmdb:'+next];
+export const FREE_SQL="NOT EXISTS (SELECT 1 FROM film_external_id WHERE scheme IN ('tmdb','tmdb_dead') AND value=?) AND NOT EXISTS (SELECT 1 FROM film WHERE id=?) AND NOT EXISTS (SELECT 1 FROM film_redirect WHERE from_id=?)";
+export const freeParams=next=>[next,'film:tmdb:'+next,'film:tmdb:'+next];
 
 // The same facts as `outsideScope`, asserted inside the write batch: they can change while the sources are read. Binds the Film id (4 times) and the dead movie id.
 const HELD_SQL="NOT EXISTS (SELECT 1 FROM film_dimension WHERE film_id=? AND dimension='identity' AND (status='reviewed' OR COALESCE(authority,'')='owner')) AND NOT EXISTS (SELECT 1 FROM film_rated_admission WHERE film_id=?) AND NOT EXISTS (SELECT 1 FROM film_external_id WHERE film_id=? AND scheme IN ('tmdb','tmdb_tv','letterboxd') AND NOT (scheme='tmdb' AND value=? AND trusted=1 AND conflicting=0)) AND NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision WHERE film_id=?)";
 const heldParams=(filmId,tmdbId)=>[filmId,filmId,filmId,tmdbId,filmId];
-const comparable=value=>String(value??'').normalize('NFKC').toLowerCase().replace(/ё/g,'е').replace(/[^\p{L}\p{N}]+/gu,'');
-// The successor must also look like the Film: a stored title, or a stored director or cast member (by TMDB person id or name), and no year further than one apart.
-async function successorMismatch(db,filmId,identity){
+export const comparable=value=>String(value??'').normalize('NFKC').toLowerCase().replace(/ё/g,'е').replace(/[^\p{L}\p{N}]+/gu,'');
+// What the Film itself stores to compare a successor with: its year, titles, and the TMDB ids and names of its directors and cast.
+export async function storedIdentity(db,filmId){
  const year=Number((await one(db,'SELECT year FROM film_metadata WHERE film_id=?',[filmId]))?.year??0);
- if(year&&identity.year&&Math.abs(year-identity.year)>1)return 'successor_year_differs';
  const titles=await many(db,"SELECT original_title AS value FROM film WHERE id=? UNION ALL SELECT value FROM film_alias WHERE film_id=? AND kind<>'letterboxd_short_code' UNION ALL SELECT value FROM film_localization_source WHERE film_id=?",[filmId,filmId,filmId]);
  const people=await many(db,"SELECT person_id,NULL AS value FROM film_person_credit WHERE film_id=? UNION ALL SELECT c.person_id,a.value FROM film_person_credit c JOIN person_alias a ON a.person_id=c.person_id WHERE c.film_id=? UNION ALL SELECT c.person_id,'tmdb:'||e.value FROM film_person_credit c JOIN person_external_id e ON e.person_id=c.person_id AND e.scheme='tmdb' AND e.trusted=1 AND e.conflicting=0 WHERE c.film_id=?",[filmId,filmId,filmId]);
- const storedTitles=new Set(titles.map(row=>comparable(row.value)).filter(Boolean));
- const storedIds=new Set(),names=[];
+ const ids=new Set(),names=[];
  for(const row of people){
   const id=/^person:tmdb_(?:actor|director)\/([1-9]\d*)$/.exec(row.person_id)?.[1]??/^tmdb:([1-9]\d*)$/.exec(row.value??'')?.[1];
-  if(id)storedIds.add(id);
+  if(id)ids.add(id);
   if(row.value&&!row.value.startsWith('tmdb:'))names.push(comparable(row.value));
  }
- const storedNames=new Set(names.filter(Boolean));
- if(!storedTitles.size&&!storedIds.size&&!storedNames.size)return 'successor_nothing_to_compare';
- if(identity.titles.some(value=>storedTitles.has(comparable(value))))return null;
- if(identity.people.some(person=>storedIds.has(person.id)||person.names.some(name=>storedNames.has(comparable(name)))))return null;
+ return {year,titles:new Set(titles.map(row=>comparable(row.value)).filter(Boolean)),ids,names:new Set(names.filter(Boolean))};
+}
+// The successor must also look like the Film: a stored title, or a stored director or cast member (by TMDB person id or name), and no year further than one apart.
+async function successorMismatch(db,filmId,identity){
+ const stored=await storedIdentity(db,filmId);
+ if(stored.year&&identity.year&&Math.abs(stored.year-identity.year)>1)return 'successor_year_differs';
+ if(!stored.titles.size&&!stored.ids.size&&!stored.names.size)return 'successor_nothing_to_compare';
+ if(identity.titles.some(value=>stored.titles.has(comparable(value))))return null;
+ if(identity.people.some(person=>stored.ids.has(person.id)||person.names.some(name=>stored.names.has(comparable(name)))))return null;
  return 'successor_does_not_match';
+}
+
+// The one write of a replaced movie id, shared by this path and the owner's manual choice (ADR 0305): one fenced batch removes the old `tmdb` claim, adds the new one and keeps the old id as the untrusted `tmdb_dead` row.
+// `expectedRevision` (the manual choice) refuses a Film that changed since the owner looked; without it the revision is read here.
+export async function writeSuccessor(env,{filmId,from,to,contractVersion,now,source,proof,guards,expectedRevision=null}){
+ const db=database(env);
+ const stored=await one(db,'SELECT canonical_identity FROM film WHERE id=?',[filmId]);
+ const revision=expectedRevision??Number((await one(db,"SELECT revision FROM canonical_revision WHERE kind='film' AND id=?",[filmId]))?.revision??0);
+ await mutateFilm(env,{id:filmId,expectedRevision:revision,at:now,requireExisting:true,
+  film:{contractVersion,...(stored?.canonical_identity?{canonicalIdentity:'tmdb:'+to}:{}),
+   removeExternalIds:[{scheme:'tmdb',value:from}],
+   externalIds:[{scheme:'tmdb',value:to,trusted:true,conflicting:false,provenance:{source,verified:true,replaced:from,...proof}},
+    {scheme:DEAD_SCHEME,value:from,trusted:false,conflicting:false,provenance:{source,reason:'movie_not_found',replacedBy:to,...proof}}]},
+  guards,
+  evidence:[["UPDATE film_dimension SET provenance_json=json_set(provenance_json,'$.tmdbId',?) WHERE film_id=? AND dimension='identity' AND json_valid(provenance_json) AND json_extract(provenance_json,'$.tmdbId')=?",[to,filmId,from]]]});
 }
 
 // -> {moved, reason, successor?}. `record(state)` persists the pacing state BEFORE any identity write, so a failing write is not retried in a loop.
@@ -96,17 +114,10 @@ export async function followDeadTmdbId(env,{filmId,tmdbId,contractVersion,now,co
  if(mismatch)return end(mismatch,{imdb,successor});
  // paced before the write as well: a write that fails or is refused waits like any other attempt
  await record({tmdbId,checkedAt:now,nextAt:new Date(Date.parse(now)+UNAVAILABLE_RECHECK_MS).toISOString(),reason:'moving'});
- const stored=await one(db,'SELECT canonical_identity FROM film WHERE id=?',[filmId]);
- const revision=Number((await one(db,"SELECT revision FROM canonical_revision WHERE kind='film' AND id=?",[filmId]))?.revision??0);
  const proof={adr:'0305',imdb,...(redirectedFrom?{imdbRedirectedFrom:redirectedFrom}:{}),evidence:['wikidata'],observedAt:now};
  try{
- await mutateFilm(env,{id:filmId,expectedRevision:revision,at:now,requireExisting:true,
-  film:{contractVersion,...(stored?.canonical_identity?{canonicalIdentity:'tmdb:'+successor}:{}),
-   removeExternalIds:[{scheme:'tmdb',value:tmdbId}],
-   externalIds:[{scheme:'tmdb',value:successor,trusted:true,conflicting:false,provenance:{source:'tmdb_successor',verified:true,replaced:tmdbId,...proof}},
-    {scheme:DEAD_SCHEME,value:tmdbId,trusted:false,conflicting:false,provenance:{source:'tmdb_successor',reason:'movie_not_found',replacedBy:successor,...proof}}]},
-  guards:[...guards,{sql:FREE_SQL,params:freeParams(successor)},{sql:HELD_SQL,params:heldParams(filmId,tmdbId)}],
-  evidence:[["UPDATE film_dimension SET provenance_json=json_set(provenance_json,'$.tmdbId',?) WHERE film_id=? AND dimension='identity' AND json_valid(provenance_json) AND json_extract(provenance_json,'$.tmdbId')=?",[successor,filmId,tmdbId]]]});
+ await writeSuccessor(env,{filmId,from:tmdbId,to:successor,contractVersion,now,source:'tmdb_successor',proof,
+  guards:[...guards,{sql:FREE_SQL,params:freeParams(successor)},{sql:HELD_SQL,params:heldParams(filmId,tmdbId)}]});
  }catch(error){
   // a guard or the revision refused the batch: nothing was written; the next attempt reads the Film again
   if(error?.code!=='film_person_precondition'&&error?.code!=='film_person_revision_conflict')throw error;

@@ -16,6 +16,9 @@ export const FILES={
  "admin-dashboard.mjs": {
   "suite": "core"
  },
+ "film-tmdb-replace.mjs": {
+  "suite": "core"
+ },
  "film-letterboxd-check.mjs": {
   "suite": "core"
  },
