@@ -16,13 +16,13 @@ A title of one word, or of at most eight characters, whose TMDB release year is 
 
 1. For this hold only, the machine may confirm the identity when all of the following are true:
    - the observed title equals a title of the TMDB card (no structural form), the EPG year is known and within one, and a broadcast duration is within max(10 minutes, 12%) of the TMDB runtime (the new-Film tolerance of [ADR 0304](0304-search-tmdb-when-no-catalogue-year-is-compatible.md));
-   - the EPG description and the TMDB overview each have at least 150 normalized characters and 25 words, and their word-bigram Dice similarity is at least 0.9. The EPG ingest keeps 700 characters of a description, so a description of that length is compared with the same length of the overview;
+   - the EPG description and the TMDB overview each have at least 150 normalized characters and 25 words, and their word-bigram Dice similarity is at least 0.9. The EPG ingest keeps 700 characters of a description, so when a description reaches that cut, both sides (description and overview) are compared at the ingest cut;
    - no other film of the same title is known, whatever its year: in the catalog, among the scored search hits, and in one TMDB title search without a year, run only when everything else passes. TMDB shows a namesake when its title or original title equals the observed title. A search answer of more than one page proves nothing and the hold stays.
 2. Every other gate rule runs before or beside it unchanged: identity collision, competing version, policy exclusions, the genre and TV-show holds, and the new-Film hold. The description never overrides a contradiction and never raises a score.
 3. A verified decision made this way records `provenance.descriptionMatch` (the similarity).
 4. A terminal hold (attempt cap reached) stored before this rule, with no policy reason, an accepted score, unchanged evidence, a year and a description of at least 150 characters, is looked at once more. A future `retryAt` still holds it. That look can only verify it: any other answer, a refused identity, or a TMDB answer of 400, 404, 410 or 422 keeps the hold as it was (status, attempts, reason) and stamps `gateRevision: 2`. Timeouts, 401, 403, 429, 5xx and storage errors leave it to be looked at again after the usual backoff. A hold that is not terminal is not touched by this step: it is read with the new rule at its ordinary next attempt.
 
-The thresholds and the namesake condition are the implementer's conservative choice. A truncated or rewritten provider description stays held.
+The thresholds and the namesake condition are the implementer's conservative choice. A description shortened by the provider before the ingest cut, or rewritten, stays held.
 
 ## Alternatives considered
 
