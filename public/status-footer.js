@@ -137,7 +137,20 @@ const FOOTER_STORE='iptv.footer.2',FOOTER_SHARE_MS=30000,FOOTER_KEEP_MS=86400000
 function storedFooter(){try{const kept=JSON.parse(window.localStorage?.getItem(FOOTER_STORE)||'null');return kept&&typeof kept==='object'?kept:{};}catch{return {};}}
 function keptFooterPart(part,maxAge){const kept=storedFooter()[part],age=Date.now()-kept?.at;return kept?.data&&age>=0&&age<maxAge?kept:null;}
 function storeFooterPart(part,data){try{window.localStorage?.setItem(FOOTER_STORE,JSON.stringify({...storedFooter(),[part]:{at:Date.now(),data}}));}catch{/* a full or blocked store only costs the next page a read */}}
-function showFooterPart(part,data){renderFooterStatus(data);footerShown.add(part);}
+// AIR-993: a block the server could not read this time keeps the last read one (under a day old) with the time it was read; it never overwrites a number with «нет данных».
+function footerKeepKnown(data,now=Date.now()){
+ if(data?.part!=='index')return data;
+ const kept=keptFooterPart('index',FOOTER_KEEP_MS),previous=kept?.data,merged={...data},times=[];
+ const known={collection:block=>block?.state==='ok',coverage:block=>footerInt(block?.confirmedFilmsTotal)!==null&&footerInt(block?.currentPredictionsTotal)!==null};
+ for(const [key,read] of Object.entries(known)){
+  const at=previous?.keptAt?.[key]??kept?.at;
+  if(read(data[key])||!read(previous?.[key])||!(now-at<FOOTER_KEEP_MS))continue;
+  merged[key]=previous[key];merged.keptAt={...merged.keptAt,[key]:at};times.push(at);
+ }
+ return times.length?merged:data;
+}
+function noteFooterKept(data){const times=Object.values(data?.keptAt||{}),stale=$('#status-stale-note');if(times.length&&stale){stale.hidden=false;stale.textContent=`Часть цифр не прочитана. Показаны данные от ${madridStamp(Math.min(...times))}.`;}}
+function showFooterPart(part,data){renderFooterStatus(data);footerShown.add(part);noteFooterKept(data);}
 function paintFooterLine(level,text,extra=''){
  const line=$('#footer-line'),badge=$('#footer-badge'),more=$('#footer-line-extra');
  if(line)line.textContent=text;if(more)more.textContent=extra;
@@ -173,7 +186,7 @@ async function readFooterPart(part,signal){
  let failure='network';
  const shared=keptFooterPart(part,FOOTER_SHARE_MS);
  if(shared){try{if(part==='state')footerHealthLost=false;showFooterPart(part,shared.data);return {at:shared.at};}catch{/* an unreadable stored answer is read again */}}
- try{const response=await fetch('/api/enrichment/footer/status?part='+part+(part==='recognition'&&footerFacts.state?.integrations?.sources?.some(source=>source.id==='person_enrichment'&&source.lowerBound)?'&backlog=capped':''),signal?{signal}:undefined);if(!response.ok){failure='http_'+(Number.isInteger(response.status)?response.status:'error');throw new Error(failure);}failure='bad_json';const data=await response.json();failure='render';if(part==='state')footerHealthLost=false;renderFooterStatus(data);footerShown.add(part);storeFooterPart(part,data);return {at:Date.now()};}
+ try{const response=await fetch('/api/enrichment/footer/status?part='+part+(part==='recognition'&&footerFacts.state?.integrations?.sources?.some(source=>source.id==='person_enrichment'&&source.lowerBound)?'&backlog=capped':''),signal?{signal}:undefined);if(!response.ok){failure='http_'+(Number.isInteger(response.status)?response.status:'error');throw new Error(failure);}failure='bad_json';const data=footerKeepKnown(await response.json());failure='render';if(part==='state')footerHealthLost=false;renderFooterStatus(data);footerShown.add(part);storeFooterPart(part,data);noteFooterKept(data);return {at:Date.now()};}
  catch{return {failure:signal?.aborted?'timeout':failure};}
 }
 // The queue numbers behind «Показать детали», read when the details are opened and never by the 60-second refresh.
