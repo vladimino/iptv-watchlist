@@ -1,0 +1,84 @@
+// The two owner reads of the Limb «Застряло» list (ADR 0306), behind the existing Cloudflare Access application. Both write nothing.
+//   GET /api/admin/limb/stuck?after=          one bounded window of active observations, the unresolved ones with a plain reason group
+//   GET /api/admin/limb/candidates?key=&q=    what the programme says about one observation and TMDB movies to compare with it
+// Choosing a candidate is the existing identity confirm and execute pair; these reads only say whether that gate would accept it.
+const LIMB_STUCK_WINDOW=1500;
+const LIMB_CANDIDATES_MAX=6;
+function limbReasonGroup(decision){
+ const reason=String(decision.reason||decision.scoring?.reason||'');
+ if(decision.status==='ambiguous'||reason.startsWith('ambiguous')||reason==='detail_competing_version')return 'same';
+ if(reason==='contradicted_year'||reason==='detail_year_mismatch')return 'year';
+ if(reason==='contradicted_runtime'||reason==='detail_runtime_mismatch'||decision.status==='duration_mismatch')return 'runtime';
+ // A film the machine found and held back (ADR 0304 and the other policy holds): it waits for a confirmation, it is not lost.
+ if(decision.status==='needs_verification'&&(decision.scoring?.acceptedTmdbId!=null||reason.startsWith('new_film_')))return 'held';
+ if(reason==='no_exact_title')return 'title';
+ return 'other';
+}
+function limbMinutes(observation){
+ return [...new Set([...(Array.isArray(observation.durations)?observation.durations:[]),observation.duration].filter(value=>Number.isFinite(value)&&value>0))].sort((a,b)=>a-b).slice(0,3);
+}
+async function adminLimbStuck(env,url){
+ const after=url.searchParams.get('after')||'';
+ if(after.length>600)return adminError('invalid_cursor',400);
+ const window=await DiscoveryAuthority.readStuckWindow(env,{after,limit:LIMB_STUCK_WINDOW});
+ if(!window.handled)return adminError('not_authoritative',409);
+ const rows=[];
+ for(const {key,observation,decision} of window.items){
+  if(decision.status==='verified'||decision.status==='excluded_nonfilm'||screenedNonfilmReason(observation,decision))continue;
+  rows.push({key,title:observation.title??key,year:observation.year??null,minutes:limbMinutes(observation),group:limbReasonGroup(decision)});
+ }
+ return json({rows,next:window.next});
+}
+// A year typed after the title narrows the search; a title that only looks like it ends in a year is searched whole when that finds nothing.
+async function limbSearch(env,query){
+ const path=(text,year)=>'search/movie?query='+encodeURIComponent(text)+'&language=ru-RU&include_adult=false&page=1'+(year?'&primary_release_year='+year:'');
+ const split=/^(.*\S)\s+\(?((?:19|20)\d\d)\)?$/.exec(query);
+ if(split){
+  const found=(await tmdbRequest(env,path(split[1],split[2])))?.results;
+  if(found?.length)return found;
+ }
+ return (await tmdbRequest(env,path(query,null)))?.results||[];
+}
+function limbCandidate(id,movie,hit){
+ const source=movie||hit||{},names=list=>(list||[]).map(person=>person.name).filter(Boolean);
+ return {tmdbId:id,title:source.title||source.original_title||'',original:source.original_title||null,year:Number(String(source.release_date||'').slice(0,4))||null,
+  runtime:movie?.runtime||null,countries:(movie?.production_countries||[]).map(country=>country.iso_3166_1).filter(Boolean).slice(0,4),
+  directors:names((movie?.credits?.crew||[]).filter(person=>person.job==='Director')).slice(0,3),cast:names(movie?.credits?.cast).slice(0,4),
+  overview:String(source.overview||'').slice(0,400)||null,poster:source.poster_path?'https://image.tmdb.org/t/p/w185'+source.poster_path:null};
+}
+async function adminLimbCandidates(env,url){
+ const key=drKey(url.searchParams.get('key'));
+ const q=(url.searchParams.get('q')||'').trim();
+ if(!key||q.length>200)return adminError('invalid_request',400);
+ const stored=await DiscoveryAuthority.readActiveDecision(env,key);
+ if(!stored||!stored.decision)return adminError('not_found',404);
+ const {observation,decision}=stored;
+ const programme={title:observation.rawTitles?.[0]||observation.title||'',year:observation.year??null,minutes:limbMinutes(observation),
+  description:observation.description||null,categories:Array.isArray(observation.categories)?observation.categories:[]};
+ let results;
+ try{results=await limbSearch(env,q||observation.title||'');}
+ catch{return json({programme,query:q||observation.title||'',candidates:[],searchFailed:true});}
+ const hits=new Map(results.filter(hit=>hit&&DiscoveryIdentity.identityMovieId(hit.id)).map(hit=>[String(hit.id),hit]));
+ // With no typed query, the observation's own confirmed id and the scorer's held id come first.
+ const own=q?[]:[observation.confirmedTmdbId,decision.scoring?.acceptedTmdbId].map(DiscoveryIdentity.identityMovieId).filter(Boolean);
+ const ids=[...new Set([...own,...hits.keys()])].slice(0,LIMB_CANDIDATES_MAX);
+ const details=await Promise.all(ids.map(async id=>{try{return await tmdbRequest(env,'movie/'+id+'?language=ru-RU&append_to_response=credits');}catch{return null;}}));
+ const admitted=ids.length?await DiscoveryAuthority.readAdmissionsById(env,ids.flatMap(id=>['tmdb_'+id,'tmdb_tv_'+id])):{films:new Map()};
+ const record={year:observation.year??null,confirmedTmdbId:observation.confirmedTmdbId??null,decision};
+ const candidates=ids.map((id,index)=>{
+  if(!details[index]&&!hits.has(id))return null;
+  const film=admitted.films?.get('tmdb_'+id)??admitted.films?.get('tmdb_tv_'+id)??null;
+  const gate=DiscoveryIdentity.identityCommand(record,{effect:'assign',tmdbId:id,basis:'preview',manualChoice:true},film);
+  return {...limbCandidate(id,details[index],hits.get(id)),refusal:gate.ok?null:gate.reason};
+ }).filter(Boolean);
+ return json({programme,query:q||observation.title||'',candidates,searchFailed:false});
+}
+async function adminLimbRoute(request,env,url){
+ if(request.method!=='GET')return adminError('method_not_allowed',405);
+ if(typeof DiscoveryAuthority==='undefined')return adminError('not_authoritative',409);
+ try{
+  if(url.pathname==='/api/admin/limb/stuck')return await adminLimbStuck(env,url);
+  if(url.pathname==='/api/admin/limb/candidates')return await adminLimbCandidates(env,url);
+  return adminError('not_found',404);
+ }catch{return adminError('storage_unavailable',503);}
+}
