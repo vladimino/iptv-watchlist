@@ -1,4 +1,4 @@
-// AIR-896 (X1): concrete, DORMANT composition of the P5 `admission` provider and of the nullable admission clock (ADR 0245 decisions 3 and 4). No Worker file imports it; it is a pure SQL builder.
+// AIR-896 (X1): concrete composition of the P5 `admission` provider and of the nullable admission clock (ADR 0245 decisions 3 and 4). It is a pure SQL builder; `src/film-prediction-runtime.js` composes it into the selection planner.
 // It reads only: indexed point reads of the owning domains, by canonical Film id. It decides no rule and adds no table, column, queue or migration.
 //
 // ELIGIBILITY. The structural part is exact in SQL over existing owner facts: an admitted Film (a `film` row) with a trusted, non-conflicting TMDB claim (the lid-only exclusion is "no trusted TMDB claim", ADR 0217 / 0241),
