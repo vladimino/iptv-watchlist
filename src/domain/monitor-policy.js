@@ -604,7 +604,6 @@ export function evaluateCatalogEnrichment(facts, now) {
 // ---- Person Enrichment (AIR-981 U3). Judged ONLY from the shared status read model (`PersonEnrichmentStatus.readPersonEnrichmentStatus`, the same facts as Events and the footer); nothing is re-derived here. Mapping:
 //   disabled, not_activated (production default: no person scope)  -> waiting, no issue
 //   active, idle, bootstrapping                                    -> healthy, no issue
-//   waiting_film (normal lease, Film slot/hold)                    -> waiting, no issue (an honest wait is never an alert; a Film lane wedged while holding the lease is the Film stream's to catch)
 //   paused (owner control)                                         -> delayed, no issue
 //   stale                                                          -> delayed (visible warning), no issue
 //   stuck                                                          -> degraded, `person_enrichment_stuck` (ordinary: confirmed on the second snapshot)
@@ -627,12 +626,11 @@ export function evaluatePersonEnrichment(facts, now, clocks = null) {
   switch (facts.state) {
     case 'disabled': case 'not_activated': return out('waiting', facts.state, [], typed);
     case 'active': case 'idle': case 'bootstrapping': return out('healthy', facts.state, [], typed);
-    case 'waiting_film': return out('waiting', 'waiting_film', [], typed);
     case 'paused': return out('delayed', 'paused', [], typed);
     case 'stale': return out('delayed', 'stale', [], typed);
     case 'stuck':
       if (fewFailingLeft) return out('delayed', 'stuck', [], typed);
-      return out('degraded', 'stuck', [issue('person_enrichment_stuck', 'degraded', 'person_enrichment', 'Person Enrichment has due work, a free lease and no Person progress (' + code + ')', metrics({reason: code, nameBacklog: typed.nameBacklog, portraitBacklog: typed.portraitBacklog, lastProgressAt: typed.lastProgressAt, oldestDueAt: typed.oldestDueAt}))], typed);
+      return out('degraded', 'stuck', [issue('person_enrichment_stuck', 'degraded', 'person_enrichment', 'Person Enrichment has due work and no Person progress (' + code + ')', metrics({reason: code, nameBacklog: typed.nameBacklog, portraitBacklog: typed.portraitBacklog, lastProgressAt: typed.lastProgressAt, oldestDueAt: typed.oldestDueAt}))], typed);
     case 'failing': {
       if (now - ran <= THRESHOLDS.personFailingMs || failingRows < THRESHOLDS.personFailingRows) return out('delayed', 'failing', [], typed);
       return out('degraded', 'failing', [issue('person_enrichment_failing', 'degraded', 'person_enrichment', 'All remaining Person Enrichment work is backed off after failures', metrics({reason: code, nameFailing: facts.names?.failing ?? null, portraitFailing: facts.portraits?.failing ?? null, nextRetryAt: typed.nextRetryAt}))], typed);

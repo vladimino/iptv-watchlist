@@ -844,8 +844,7 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
    }
   }
  }
- // AIR-1036: a Letterboxd page that fails for itself (404, unreadable) holds the whole core while its own row backs off. The TMDB core row waits until the same time, so TMDB is not asked again every tick and the
- // Person lane is not held. ADR 0269 amendment 2026-12-24: a TRANSPORT failure parks it the same way, except for a Watchlist first core (next-tick retry): without the park the core turn re-asks TMDB forever.
+ // AIR-1036: a Letterboxd page that fails for itself (404, unreadable) holds the whole core while its own row backs off. The TMDB core row waits until the same time, so TMDB is not asked again every tick. ADR 0269 amendment 2026-12-24: a TRANSPORT failure parks it the same way, except for a Watchlist first core (next-tick retry): without the park the core turn re-asks TMDB forever.
  // The park changes `retry_at` only, so it starts from the STORED rows: the settle writes above do not update `byKey`, and writing back a stale copy would erase what they stored.
  if(hasLb&&!agreed&&!core.complete){
   const stored=await readRows(env,filmId);

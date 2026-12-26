@@ -1,4 +1,4 @@
-// AIR-756 (ADR 0236 section 5-7). ONE unit of Person Enrichment against INJECTED ports. Runs only inside the drain's Person lane, and nothing here reads or writes while the `person` scope is off (the default).
+// AIR-756 (ADR 0236 section 5-7). ONE unit of Person Enrichment against INJECTED ports. Runs only inside the Person executor's lane, and nothing here reads or writes while the `person` scope is off (the default).
 //
 // The WRITER PORT contract (`deps.commit`) mirrors the approved conditional receipt+state batch: the port receives the effect AND the exact guarded outcome statement and MUST execute both in ONE fenced batch (the outcome
 // applies only when its guards hold: lease, control generation, plan and refresh epochs, parent Person epoch, no pending causal signal, not retired), under an idempotent request id. It answers one of

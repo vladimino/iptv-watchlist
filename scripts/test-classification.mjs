@@ -733,9 +733,6 @@ export const FILES={
  "person-enrichment-ai.mjs": {
   "suite": "core"
  },
- "person-enrichment-starvation.mjs": {
-  "suite": "core"
- },
  "person-enrichment-sources.mjs": {
   "suite": "core"
  },
@@ -1409,9 +1406,6 @@ export const FILES={
   "suite": "core"
  },
  "catalog-enrichment-film-throw.mjs": {
-  "suite": "core"
- },
- "catalog-enrichment-person-admission-bound.mjs": {
   "suite": "core"
  },
  "worker-bundle-scope-names.mjs": {

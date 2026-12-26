@@ -1,4 +1,4 @@
-// AIR-756 (ADR 0236 sections 5-7, ADR 0242) / AIR-757 (section 8): the PRODUCTION WRITER PORT of Person Enrichment, `deps.commit` of src/person-enrichment-producer.js. Reached only through the drain's Person lane (src/person-enrichment-lane.js), which does nothing
+// AIR-756 (ADR 0236 sections 5-7, ADR 0242) / AIR-757 (section 8): the PRODUCTION WRITER PORT of Person Enrichment, `deps.commit` of src/person-enrichment-producer.js. Reached only through the Person executor's lane (src/person-enrichment-lane.js), which does nothing
 // while the `person` scope row is off (the default), so `stepWork`/`stepAi` never reach it today.
 //
 // It adds no authority and no second write path to the Person domain. The name effect and (AIR-757) the portrait effect are written into the

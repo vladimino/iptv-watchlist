@@ -1,6 +1,6 @@
 // AIR-756 (ADR 0236 section 5) / AIR-757 (section 8). Person-scoped lookup by PROVEN keys only: TMDB person translations / also_known_as (key tmdb_person) and Wikidata ru label and aliases (key wikidata). A name search never identifies a Person.
 // The portrait part (AIR-757) reuses the same identity proof: TMDB `profile_path` from the proven tmdb_person entity, then Wikidata P18 resolved through Wikimedia Commons with machine-readable license/attribution captured from the Commons API.
-// Inert while the `person` scope row is off: the drain's Person lane is its only caller. Fetchers take an injected `fetchImpl`; nothing runs on GET; a transport failure is never reported as an absence.
+// Inert while the `person` scope row is off: the Person lane (src/person-enrichment-lane.js, run by the Person executor) is its only caller. Fetchers take an injected `fetchImpl`; nothing runs on GET; a transport failure is never reported as an absence.
 import {clean,causeDigest} from './person-enrichment-plan.js';
 
 export const TMDB_BASE='https://api.themoviedb.org/3/person/';
