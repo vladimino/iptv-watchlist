@@ -2,6 +2,7 @@
 //
 // SCOPE (D0 finding F3): a receipt is measured only when its ORIGIN and OPERATION are both in the lists below. The scope is selected by origin and operation, never by "a receipt tail is present":
 // `film_sync_state`, the owner route (no receipt), merge, credits, Person, localization and admission writers are outside it and never carry a measurement.
+import {readSchemaFact} from './schema-fact.js';
 import {fenced} from './canonical-mutations.js';
 import {failed,many,one} from './film-person-authority.js';
 
@@ -85,9 +86,11 @@ export function bumpFor({origin,operation,requestId,kind,id,at}){
 // capability appears. `database` is a D1 handle (`prepare().all()`), read once per caller.
 export async function attemptGenCapability(database){
  try{
-  const result=await database.prepare("SELECT name FROM pragma_table_info('projection_run') WHERE name IN ('attempt_gen','lease_id')").all();
-  const names=new Set((result?.results??[]).map(row=>row.name));
-  return names.has('attempt_gen')&&names.has('lease_id');
+  return await readSchemaFact(database,'projection_run.attempt_gen_lease',async()=>{
+   const result=await database.prepare("SELECT name FROM pragma_table_info('projection_run') WHERE name IN ('attempt_gen','lease_id')").all();
+   const names=new Set((result?.results??[]).map(row=>row.name));
+   return names.has('attempt_gen')&&names.has('lease_id');
+  });
  }catch{return false;}
 }
 // The attributed value of `measure_gen` for the catalog_enrichment lease this batch already holds. A subquery over `attempt_gen` is only valid on a schema that has it: callers take this branch only after `attemptGenCapability`.

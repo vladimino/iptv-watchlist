@@ -401,14 +401,18 @@ function gardenMarkedHtml() {
   const marked = gd.marked;
   const rows = marked.rows.map(row => `<li><span>${gardenEscape(gardenName(row))}<small>${gardenEscape(row.note || 'не фильм')}</small></span>${row.unknown ? '' : `<button type="button" class="pc-link" data-restore="${gardenEscape(row.key)}"${gd.busy ? ' disabled' : ''}>Вернуть</button>`}</li>`).join('');
   const state = marked.loading ? '<p class="pl-note" role="status">Читаю…</p>' : marked.failed ? '<p class="pl-note">Не удалось прочитать список.</p>' + gardenButton('marked-more', 'Ещё раз')
-    : marked.next ? gardenButton('marked-more', 'Показать ещё') : rows ? '' : '<p class="pl-note">Отмеченных нет.</p>';
+    : marked.next ? (rows ? '' : '<p class="pl-note">Пока ничего не нашлось.</p>') + gardenButton('marked-more', 'Показать ещё') : rows ? '' : '<p class="pl-note">Отмеченных нет.</p>';
   return `<div class="gd-clean"><h2>Отмечены «не фильм»</h2>${rows ? `<ul class="gd-done">${rows}</ul>` : ''}${state}${gardenButton('marked-close', 'Назад', true)}</div>`;
 }
 function gardenAct(action) {
   if (gd.busy) return;
   if (action === 'marked') { gd.marked = {rows: [], next: null}; return gardenMarked(); }
   if (action === 'marked-more') return gardenMarked();
-  if (action === 'marked-close') { gd.marked = null; return gardenAdvance(); }
+  if (action === 'marked-close') {
+    gd.marked = null;
+    // A card whose outcome is unknown leaves the queue, as with «Дальше»: rebuilt, it would offer the write again.
+    return gd.card?.unknown ? gardenDone(null) : gardenAdvance();
+  }
   if (action === 'later') return gardenLater();
   if (action === 'notfilm') return gardenNotFilm();
   if (action === 'drop') return gardenDone(null);

@@ -14,7 +14,7 @@ const film = (tmdbId, title, year, runtime, refusal = null) => ({tmdbId, title, 
 const row = (key, title, year, group = 'year') => ({key, title, year, minutes: [89], group});
 const answer = (title, year, candidates, extra = {}) => ({programme: {title, year, minutes: [89], description: '<b>x</b>', categories: []}, query: title, candidates, decisionHash: 'hash-1', searchFailed: false, ...extra});
 
-async function boot({rows, cards, next = null, later, execute = {state: 'applied'}, stuck, hash = 'hash-1'} = {}) {
+async function boot({rows, cards, next = null, later, execute = {state: 'applied'}, stuck, hash = 'hash-1', marked} = {}) {
   const sent = [], listeners = {};
   const garden = {innerHTML: '', addEventListener: (type, fn) => { listeners[type] = fn; }};
   const store = new Map(later ? [['limb-later', JSON.stringify(later)]] : []);
@@ -26,7 +26,7 @@ async function boot({rows, cards, next = null, later, execute = {state: 'applied
     if (call.path === '/limb/stuck') return stuck ? stuck(call) : reply({rows, next});
     if (call.path === '/limb/candidates') return cards[call.params.get('key')] ? reply(cards[call.params.get('key')]) : reply({error: 'storage_unavailable'}, 503);
     if (call.path === '/discovery-recovery/not-film') { if (execute === 'lost') throw new Error('lost'); return reply({key: call.body.key, notFilm: call.body.notFilm, changed: true, decisionHash: 'hash-marked'}); }
-    if (call.path === '/limb/not-film') return reply({rows: [{key: 'd|', title: 'Шоу', year: null, decisionHash: 'hash-d'}], next: null});
+    if (call.path === '/limb/not-film') return reply(marked || {rows: [{key: 'd|', title: 'Шоу', year: null, decisionHash: 'hash-d'}], next: null});
     if (call.path === '/discovery-recovery') return reply({pin: 'pin-1'});
     if (call.path === '/discovery-recovery/identity-confirm') return reply({confirmation: {idempotencyKey: call.body.idempotencyKey}, scope: {decisionHash: hash}});
     if (call.path === '/discovery-recovery/identity-correct') { if (execute === 'lost') throw new Error('lost'); return reply(execute, execute.status || (execute.state === 'applied' ? 200 : 409)); }
@@ -138,6 +138,20 @@ const cards = {
   assert.match(page.html(), /Отмеченных нет/);
   await page.click('data-act', 'marked-close');
   assert.match(page.html(), /Это тот же фильм\?/);
+}
+
+// An unknown outcome survives a visit to the marked list: that card does not come back with its buttons.
+for (const action of ['pick', 'notfilm']) {
+  const page = await boot({rows: [rows[0]], cards, execute: 'lost', marked: {rows: [], next: 'k'}});
+  if (action === 'pick') await page.click('data-pick', '2');
+  else await page.click('data-act', 'notfilm');
+  const writes = page.writes().length;
+  await page.click('data-act', 'marked');
+  assert.match(page.html(), /Пока ничего не нашлось[\s\S]*Показать ещё/);
+  await page.click('data-act', 'marked-close');
+  assert.doesNotMatch(page.html(), /data-pick|data-act="notfilm"/);
+  assert.match(page.html(), /Ничего не застряло/);
+  assert.equal(page.writes().length, writes);
 }
 
 // «Не фильм» is one write; «Отменить» reverses it with the hash that write answered. A lost answer is not repeated.

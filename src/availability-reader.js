@@ -21,6 +21,7 @@
 // Caps: a per-Film cap and a request cap, rows ordered by (start_ms, channel_id). An exhausted cap
 // returns the shown prefix with typed `partial` (`cap_exhausted`) and the affected Films `incomplete`; nothing is truncated silently. The values below are
 // provisional tuning defaults, not product constraints: a caller may pass smaller ones (tests do), and a larger need is a measured change, not a gate.
+import {readSchemaFact} from './schema-fact.js';
 import {database,many,one,readAuthority,readBatch} from './film-person-authority.js';
 import {resolveFilmIdentityBatch,createStatementBudget,parseTypedFilmId,IDENTITY_MAX_FILMS,IDENTITY_MAX_REDIRECT_HOPS,IDENTITY_MAX_ROUNDS,captureGuardPayload,captureGuardSql,heldIdentityRead,identityOfSet,identitySetSpecs,identitySetCapture,IDENTITY_GATE_STATEMENTS,IDENTITY_SET_STATEMENTS} from './film-aggregate-resolver.js';
 import {sha256Hex} from './sha256-sync.js';
@@ -108,9 +109,9 @@ async function prelude(env,options){
  if(!db)return unavailable('canonical_read_unavailable',{statements:budget.used});
  if(!budget.take(1))return unavailable('budget_exceeded',{statements:budget.used});
  let probe;
- try{probe=await one(db,AVAILABILITY_COLUMNS_PROBE_SQL);}
+ try{probe=await readSchemaFact(db,'published_epg.source_refs',async()=>Number((await one(db,AVAILABILITY_COLUMNS_PROBE_SQL))?.n),n=>n===2);}
  catch{return unavailable('canonical_read_unavailable',{statements:budget.used});}
- if(Number(probe?.n)!==2)return unavailable('availability_schema_absent',{statements:budget.used});
+ if(probe!==2)return unavailable('availability_schema_absent',{statements:budget.used});
  const {marker,budgetExceeded}=await readMarker(db,budget);
  if(budgetExceeded)return unavailable('budget_exceeded',{statements:budget.used});
  if(!markerUsable(marker))return unavailable('published_marker_invalid',{marker,statements:budget.used});
