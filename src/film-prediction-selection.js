@@ -226,6 +226,8 @@ r AS (SELECT k.*,
   stats.statements++;
   const result=await db.prepare(text).bind(...binds).all();
   if(!result||result.success===false||!Array.isArray(result.results))throw new SelectionError('read_incomplete','the D1 result is missing, malformed or unsuccessful');
+  if(Number.isFinite(result.meta?.rows_read))stats.read=(stats.read||0)+result.meta.rows_read;else stats.unmetered=(stats.unmetered||0)+1;
+  stats.ms=(stats.ms||0)+(Number(result.meta?.duration)||0);
   stats.rows+=result.results.length;return result.results;
  }
  // The unique-per-film contract of every provider relation: a Film with several rows would be emitted twice (or ranked by an arbitrary one of them), so it ends the traversal instead of being dropped silently.
@@ -581,7 +583,14 @@ versionId:row.version_id,generationId:row.gen_id,pointerState:row.ptr_state,prof
  // time is a REQUIRED readiness timestamp (a Film is ready only with its model input), so a Film whose provider does not know it, missing work without its admission clock, and a refresh without its `need` fact, has an
  // UNKNOWN age (counted in `unknownAge`), never a substitute of 0, of the discovery order or of the other clock; only the backoff is optional (no backoff has no end). `oldestReadySinceMs` covers only the exact work whose
  // age is proven, and `oldestAgeIsLowerBound` says that unknown-age work may be older.
- async function diagnostics(context){
+ // AIR-946: the census is the dearest read of the queue and D1 analytics only samples it, so every call logs the rows of all its planner statements (null when D1 omits the figure for any of them).
+ async function diagnostics(context,{caller='unnamed'}={}){
+  const before={read:stats.read||0,unmetered:stats.unmetered||0,ms:stats.ms||0,statements:stats.statements};
+  const out=await census(context);
+  console.log(JSON.stringify({event:'prediction_census',caller,statements:stats.statements-before.statements,rowsRead:(stats.unmetered||0)>before.unmetered?null:(stats.read||0)-before.read,ms:Math.round((stats.ms||0)-before.ms)}));
+  return out;
+ }
+ async function census(context){
   const active=activeOf(context);
   const {text,binds}=factsCte(active,'all',{need:true});
   const rows=await run(`${text}\nSELECT tier,COUNT(*) AS possibly,SUM(CASE WHEN ptr_state IS NULL OR ptr_state='conflict' THEN 1 ELSE 0 END) AS missing,SUM(refresh_proven) AS proven_refresh,
