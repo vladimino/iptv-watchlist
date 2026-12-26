@@ -1245,7 +1245,7 @@ function filmEnrichmentItem(film){
  if(!(primary.watched===true||primary.watched===false)&&(secondary.watched===true||secondary.watched===false))item.watched=secondary.watched;
  return withTypedShadows(item,typedOf(primary)||typedOf(secondary));
 }
-// «Моя оценка» (AIR-585, AIR-1106): the stored Letterboxd rating of the film, read through the same identity resolution as «Просмотр»
+// «Моя оценка» (AIR-585, AIR-1106): the stored Letterboxd rating of the film, read through the same identity resolution as «Просмотрено?»
 // (filmEnrichmentItem) and validated like the «МОЯ ОЦЕНКА» badge (ratingValue: 0.5..5 in half steps). «Любая» (null) is no constraint. The
 // values are the ranges of «Фильмы»: '4' is 4 and above, '3' is 3 to 3.5, 'low' is up to 2.5, 'none' is a known watched Film known to have
 // no rating. '3.5' and '4.5' are the thresholds of old links and scenarios and keep their «or above» rule. An unknown fact matches none of
@@ -3130,7 +3130,7 @@ function applyFilters(input){
  state.minPrediction=input.minPrediction===undefined?state.minPrediction:input.minPrediction;
  state.minProbability=input.minProbability===undefined?state.minProbability:input.minProbability;
  state.myRating=input.myRating===undefined?state.myRating:input.myRating;
- // «Не смотрел» and a rating exclude each other, as on «Фильмы»: the one the call names clears the other.
+ // «Просмотрено: нет» and a rating exclude each other, as on «Фильмы»: the one the call names clears the other.
  if(input.viewing==='new'&&input.myRating===undefined)state.myRating=null;
  if(input.myRating&&input.viewing===undefined&&state.viewing==='new')state.viewing='any';
  state.query=input.query??state.query;
@@ -3773,6 +3773,9 @@ function footerView(facts,now=Date.now()){
  add(view.finds,'Названий в работе',finds.active);add(view.finds,'распознано кандидатов',finds.recognized);add(view.finds,'ждут попытки',footerInt(finds.ready)!==null&&footerInt(finds.retry)!==null?finds.ready+finds.retry:null);
  add(view.finds,'неоднозначные',finds.ambiguous,'warn');add(view.finds,'не найдены после 5 попыток',finds.notFound,'warn');
  const read=footerWhen(facts.recognition?.generatedAt,now);view.findsAt=read?footerNowrap(`на ${read}`):'';
+ // ADR 0315: stored counts carry their time; without `summary` the numbers were computed on read and nothing is said.
+ const summary=index?.summary,summed=footerWhen(summary?.computedAt,now);view.asOfStale=!!summed&&summary.stale===true;
+ view.asOf=summed?[footerNowrap(`Цифры на ${summed}`),view.asOfStale?'устарели':'',summary.previousProfile===true?'прогнозы по прошлой версии модели вкуса':''].filter(Boolean).join(' · '):'';
  return view;
 }
 function footerEscape(value){return String(value).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
@@ -3815,6 +3818,8 @@ function footerKeepKnown(data,now=Date.now()){
   if(read(data[key])||!read(previous?.[key])||!(now-at<FOOTER_KEEP_MS))continue;
   merged[key]=previous[key];merged.keptAt={...merged.keptAt,[key]:at};times.push(at);
  }
+ // An unread stored row has no time of its own: kept numbers keep theirs.
+ if(times.length&&merged.summary&&!merged.summary.computedAt&&previous.summary)merged.summary=previous.summary;
  return times.length?merged:data;
 }
 function noteFooterKept(data){const times=Object.values(data?.keptAt||{}),stale=$('#status-stale-note');if(times.length&&stale){stale.hidden=false;stale.textContent=`Часть цифр не прочитана. Показаны данные от ${madridStamp(Math.min(...times))}.`;}}
@@ -3830,6 +3835,7 @@ function renderFooterStatus(data){
  const view=footerView(footerFacts);
  for(const key of FOOTER_VALUES){if(!parts.some(part=>FOOTER_PART_VALUES[part].includes(key)))continue;const node=$('#footer-'+key);if(!node)continue;
   if(key==='taste')node.innerHTML=footerEscape(view.taste).replace(/ (v\d+)/,' <strong>$1</strong>');else node.textContent=view[key];}
+ if(parts.includes('index')){const asOf=$('#footer-asof');if(asOf){asOf.textContent=view.asOf;asOf.hidden=!view.asOf;asOf.className=view.asOfStale?'footer-asof is-stale':'footer-asof';}}
  if(parts.includes('index'))for(const key of ['localMeter','windowMeter']){const meter=$('#footer-'+key);if(meter){meter.hidden=view[key]===null;meter.style?.setProperty?.('--fill',`${view[key]??0}%`);}}
  // The health line and the cards belong to `state`: another part may add a queue number but never restores health after a failed read.
  if(footerFacts.state&&!footerHealthLost){
@@ -4273,7 +4279,7 @@ function canonicalProducerCard(event){
   if(failed>0)lines.push(countRu(failed,'ошибка','ошибки','ошибок'));
   else if(open>0)lines.push('Остались незакрытые результаты');
   else if(failed===null||open===null)lines.push('Итог не подтверждён');
- }else if(outcome==='stopped'){title='Обновление каталога остановлено';lines.push(event.recovery==='eligible'?'Допускает автоматический повтор':event.recovery==='owner'?'Нужно решение владельца':null);}
+ }else if(outcome==='stopped'){title='Обновление каталога остановлено';lines.push(event.recovery==='eligible'?'Запуск может продолжиться сам — об итоге придёт отдельное сообщение. Если раньше выйдет новая программа, он не продолжится и сообщения не будет.':event.recovery==='owner'?'Нужно решение владельца':null);}
  else if(outcome==='held'){title='Автоматический повтор обновления каталога не состоялся';lines.push('Нужно решение владельца');}
  else if(outcome==='superseded'){title='Обновление каталога прервано';lines.push('Вышла новая программа');}
  else if(outcome==='repaired')title=event.coverageOpen===0?'Обновление каталога: идентификация восстановлена':'Обновление каталога: восстановлена часть, покрытие открыто';
@@ -4289,7 +4295,7 @@ function canonicalProducerCard(event){
  if(event.runRecorded===false)notes.push('Проход остановился до записи прогона: числа неизвестны.');
  if(outcome==='stopped'){
   notes.push(`Код остановки: ${reason?`<code>${reason}</code>`:'не указан'}${klass?` · класс: <code>${klass}</code>`:''}.`);
-  notes.push(event.recovery==='eligible'?'На момент остановки допускала повтор с сохранённого места (в пределах лимита попыток и окна повторов). Это не обещание: если часовой запуск откажет в повторе этой программы, будет отдельное событие; программа, вытесненная новой публикацией, не повторяется и отдельного события не получает.':event.recovery==='owner'?'Автоматически не продолжится.':'Возможность восстановления не определена.');
+  if(event.recovery!=='eligible')notes.push(event.recovery==='owner'?'Автоматически не продолжится.':'Возможность восстановления не определена.');
  }
  if(outcome==='held')notes.push(`Остановка ${reason?`<code>${reason}</code> `:''}больше не повторяется автоматически: лимит попыток или окно повторов исчерпаны.${klass?` Класс: <code>${klass}</code>.`:''}`);
  if(eventInt(event.passNo)&&event.passNo>1)notes.push('Счётчики включают более ранние проходы этого поколения.');

@@ -8,6 +8,8 @@
 **Supersedes:** None (amends the year rule of the owner identity correction, [ADR 0080](0080-discovery-identity-correction.md))  
 **Superseded by:** None
 
+**Amended by ADR 0313:** Amended in part by [ADR 0313](0313-owner-adds-a-missing-film-from-a-limb-card.md) (Accepted 2026-12-26; accepted design only, the runtime described here is unchanged until its cards deliver it): for one owner assign from the browser, a movie outside the catalogue is added instead of being refused. The original decision remains historical and binding for every other path.
+
 ## Context
 
 An owner assign refused a Film when the release year differed by more than one (`year_conflict`), when the observation or the Film had no year (`year_unknown`, `film_year_unknown`) and when the decision was ambiguous between several candidates (`ambiguous_needs_stronger`, `identity_ambiguous`). The programme feed often states no year or a wrong one, and several same-title works are exactly what a person can tell apart, so those observations could not be resolved by anyone.
@@ -41,4 +43,4 @@ No migration and no data change on deploy. Reverting the code keeps stored assig
 
 ## Follow-ups
 
-Adding a Film the catalogue does not hold ships only together with its full removal.
+Adding a Film the catalogue does not hold ships only together with its full removal ([ADR 0313](0313-owner-adds-a-missing-film-from-a-limb-card.md)).

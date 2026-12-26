@@ -957,6 +957,64 @@ export async function certifyRun(env,input={}){
  return {certified:readback.column==='present'&&readback.finalizedRunId===id,column:readback.column,finalizedAt:readback.finalizedAt??null};
 }
 
+// ADR 0314 / AIR-1202. A generation that left the kept set loses its `published_epg_show`, `_member` and `_document` rows; its header, stage rows and `airing_history` stay. INERT unless the Worker
+// variable `PUBLISHED_EPG_PRUNE` is exactly `on` (turning it on is a separate owner approval). Kept: the pinned generation and anything newer, the two `published` generations before it, and the newest
+// earlier replayed generation. A generation with no show rows is not touched: with its documents it stays readable as "no shows", because a generation without documents reads as PRUNED (the
+// notification reconciler then counts it from its header). That is why one batch removes the documents together with the first show rows, so a partly pruned generation already reads as pruned.
+export const PRUNE_BATCH_SHOW_ROWS=5000;
+export const PRUNE_STEP_SHOW_ROWS=60000;
+export const PRUNE_STEP_MS=8000;
+export function pruneMode(env){return env?.PUBLISHED_EPG_PRUNE==='on'?'on':'off';}
+const PIN_KEY="(SELECT created_at,programme_run_id FROM published_epg_generation WHERE programme_run_id=(SELECT programme_run_id FROM published_epg_authority WHERE id=1))";
+const EARLIER=(where,limit)=>"(SELECT programme_run_id FROM published_epg_generation WHERE "+where+" AND (created_at,programme_run_id)<"+PIN_KEY+" ORDER BY created_at DESC,programme_run_id DESC LIMIT "+limit+")";
+// Over the alias `g`. With no pinned generation the comparison is NULL and nothing is outside the kept set.
+const NOT_KEPT="(g.created_at,g.programme_run_id)<"+PIN_KEY+" AND g.programme_run_id NOT IN "+EARLIER("phase='published'",2)+" AND g.programme_run_id NOT IN "+EARLIER('discovery_replayed_at IS NOT NULL',1);
+const PRUNE_CANDIDATES_SQL="SELECT g.programme_run_id AS run FROM published_epg_generation g WHERE "+NOT_KEPT+" AND EXISTS (SELECT 1 FROM published_epg_show s WHERE s.programme_run_id=g.programme_run_id) ORDER BY g.created_at,g.programme_run_id";
+// The proof of ADR 0314 decision 3: every slot that had started by the generation's publication has a history row. An unreadable publication time proves nothing.
+const PRUNE_PROOF_SQL="SELECT CASE WHEN "+AIRING_HISTORY_CUTOFF+" IS NULL OR EXISTS (SELECT 1 FROM published_epg_show s INDEXED BY published_epg_show_by_generation WHERE s.programme_run_id=? AND s.start_ms<="+AIRING_HISTORY_CUTOFF
+ +" AND NOT EXISTS (SELECT 1 FROM airing_history h WHERE h.channel_id=s.channel_id AND h.start_ms=s.start_ms)) THEN 0 ELSE 1 END AS proven";
+// The re-check inside the deletion batch: each statement deletes only while the authority is still d1 / open and the generation is still outside the kept set.
+const AUTHORITY_OPEN="EXISTS (SELECT 1 FROM published_epg_authority WHERE id=1 AND mode='d1' AND cutover='open')";
+const STILL_NOT_KEPT=" AND "+AUTHORITY_OPEN+" AND EXISTS (SELECT 1 FROM published_epg_generation g WHERE g.programme_run_id=? AND "+NOT_KEPT+")";
+// One bounded step, after a publication. It never throws: a publication must not fail or wait on it. Without a d1 / open authority it deletes nothing (a refused marker reads as 'failed').
+// -> {outcome:'off'|'unsupported'|'ok'|'failed', ...counts}
+export async function pruneOldGenerations(env,{batchRows=PRUNE_BATCH_SHOW_ROWS,stepRows=PRUNE_STEP_SHOW_ROWS,stepMs=PRUNE_STEP_MS,clock=Date.now,log=line=>console.log(line)}={}){
+ if(pruneMode(env)!=='on')return {outcome:'off'};
+ const out={outcome:'ok',generations:0,showRows:0,memberRows:0,documentRows:0,unproven:[],remaining:0};
+ const started=clock();
+ try{
+  const db=database(env);
+  const authority=await readAuthority(env);
+  if(authority.mode!=='d1'||authority.cutover!=='open')return {outcome:'unsupported'};
+  if(!await one(db,AIRING_HISTORY_PROBE_SQL)||Number((await one(db,CARRY_PROBE_SQL))?.n)!==1)return {outcome:'unsupported'};
+  const candidates=(await many(db,PRUNE_CANDIDATES_SQL)).map(row=>row.run);
+  let done=0;
+  const full=()=>out.showRows>=stepRows||(out.showRows>0&&clock()-started>=stepMs);
+  for(const run of candidates){
+   if(full())break;
+   if(Number((await one(db,PRUNE_PROOF_SQL,[run,run,run]))?.proven)!==1){out.unproven.push(run);continue;}
+   while(!full()){
+    const limit=Math.max(1,Math.min(batchRows,stepRows-out.showRows));
+    const [documents,members,shows]=(await db.batch([
+     db.prepare('DELETE FROM published_epg_document WHERE programme_run_id=?'+STILL_NOT_KEPT).bind(run,run),
+     db.prepare('DELETE FROM published_epg_member WHERE programme_run_id=?'+STILL_NOT_KEPT).bind(run,run),
+     db.prepare('DELETE FROM published_epg_show WHERE rowid IN (SELECT rowid FROM published_epg_show WHERE programme_run_id=? LIMIT ?)'+STILL_NOT_KEPT).bind(run,limit,run),
+    ])).map(result=>Number(result?.meta?.changes||0));
+    out.documentRows+=documents;out.memberRows+=members;out.showRows+=shows;
+    if(shows<limit){
+     // A short batch is either the last one or a refused re-check (the marker or the kept set moved): only an emptied generation counts.
+     if(!await one(db,'SELECT 1 AS n FROM published_epg_show WHERE programme_run_id=? LIMIT 1',[run])){out.generations++;done++;}
+     break;
+    }
+   }
+  }
+  out.remaining=candidates.length-done-out.unproven.length;
+ }catch(error){out.outcome='failed';out.reason=String(error?.message||error).slice(0,160);}
+ const report={...out,unproven:out.unproven.length,unprovenRuns:out.unproven.slice(0,8),ms:clock()-started};
+ try{log(JSON.stringify({event:'published_epg_prune',...report}));}catch{}
+ return out;
+}
+
 export async function publishGeneration(env,input,options={}){
  if(options.epgFence===undefined&&env?.epgFence!==undefined)options={...options,epgFence:env.epgFence};
  const db=database(env);

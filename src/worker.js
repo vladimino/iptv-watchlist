@@ -3146,6 +3146,7 @@ async function publishD1Generation(env,runId,files,ledger,watchlist,publication)
   let mirrored=false;
   try{mirrored=await PublishedEpg.writeMirrors(env,{programmeRunId:runId,programme,watchlist:list,phase:'published'});}catch{mirrored=false;}
   try{await copyEpgGeneration(env,runId);}catch{}
+  await PublishedEpg.pruneOldGenerations?.(env);
   return {...result,authoritative:true,mirrored};
  }finally{await releaseDiscoveryLease(env,lease);}
 }
@@ -3450,6 +3451,8 @@ async function sealPublishStep(env,run,lease,deadline=Infinity){
    if(run.seal.units.mirrors!=='ok'&&await epgMayWriteWatchlistRoot(env,run))await saveJSON(env,'watchlist.json',{updatedAt:report?.updatedAt,films:payload.watchlist?.films||run.watchlist});
    return 'ok';
   }},
+  // ADR 0314: listed only while switched on; the step never throws and never holds the publication.
+  ...(PublishedEpg.pruneMode?.(env)==='on'?[{name:'prune',phase:'publish_prune',work:async()=>{await PublishedEpg.pruneOldGenerations(env);return 'ok';}}]:[]),
  ]);
  if(!out.done)return await sealCheckpoint(env,run,out);
  sealAdvance(run,'finalize');await saveJSON(env,'sync.json',run);
@@ -3742,7 +3745,7 @@ async function epgSync(env,run){
  recordUpstreamEvidence(run,wikidata);
  applyEpgLocalization(run.watchlist,people);people=null;
  // AIR-263: the source fetch and the scan are one traced phase; an error logs `error` and rethrows unchanged.
- const sources=sourceConfig(env);
+ const sources={...sourceConfig(env),epg:await epgAddress(env)};
  const channelPolicy=await loadEpgChannelPolicy(env),registration={value:null};
  // AIR-917: the scan reads a catalog film only for its title index and slot decision (`id`, `tmdbId`, `title`, `original`, `aliases`, `movieTitles`, `year`, `runtime`, `canonicalIdentity`: the Discovery chunk's projection) and never emits it. A sealed publication does not
  // use the catalog after the scan either, so there the scan loads that projection and the whole catalog is never held; any other path keeps the whole catalog.
@@ -3761,7 +3764,7 @@ async function epgSync(env,run){
  const films=run.watchlist.map(f=>withAvailability({...f,...byId.get(String(f.id)),shows:byId.get(String(f.id))?.shows||[]}));
  const countShows=[...byId.values()].reduce((n,f)=>n+f.shows.length,0),channels=result.coverage.length,futureFullChannels=result.coverage.filter(c=>c.max>=now+24*3600000).length;const weekChannels=result.coverage.filter(c=>c.max>=now+EPG_RETAIN_FUTURE_MS-24*3600000).length;
  const discoveryHolder={discovery:result.discovery};result.films=null;result.coverage=null;result.discovery=null;
- const report={runId:run.runId,updatedAt:new Date(now).toISOString(),watchlistUpdatedAt:run.startedAt,cutoff:now,window:{from:now-72*3600000,to:now+EPG_RETAIN_FUTURE_MS,hotTo:now+EPG_HOT_FUTURE_MS},coverage:{retainHours:EPG_RETAIN_FUTURE_MS/3600000,hotHours:EPG_HOT_FUTURE_MS/3600000,feedEndsAt:Number.isFinite(result.stats.epgEnd)?new Date(result.stats.epgEnd).toISOString():null,futureKnownUntil:Number.isFinite(result.stats.epgEnd)?new Date(Math.min(result.stats.epgEnd,now+EPG_RETAIN_FUTURE_MS)).toISOString():null,weekChannels},watchlistCount:run.watchlist.length,watchlistPages:run.pages,films,people:peopleCatalog(run.watchlist),stats:{...result.stats,broadcasts:countShows,uniqueFilms:byId.size,metadataMissing:run.watchlist.filter(f=>!f.metadataAt).length,titleMissing:run.watchlist.filter(f=>!f.titleRu).length,titleProvisional:run.watchlist.filter(f=>f.titleStatus==='provisional').length,titleLocalizationErrors:run.titleLocalizationErrors||0,synopsisAvailable:run.watchlist.filter(f=>!!f.synopsis).length,synopsisMissing:run.watchlist.filter(f=>!f.synopsis).length,peopleMissing:run.watchlist.filter(f=>f.peopleVersion!==1).length,peopleFilms:run.watchlist.filter(f=>f.peopleVersion===1).length,channels,futureFullChannels},sources:{epg:sources.epg,watchlist:sources.watchlist},archiveVerified:false};
+ const report={runId:run.runId,updatedAt:new Date(now).toISOString(),watchlistUpdatedAt:run.startedAt,cutoff:now,window:{from:now-72*3600000,to:now+EPG_RETAIN_FUTURE_MS,hotTo:now+EPG_HOT_FUTURE_MS},coverage:{retainHours:EPG_RETAIN_FUTURE_MS/3600000,hotHours:EPG_HOT_FUTURE_MS/3600000,feedEndsAt:Number.isFinite(result.stats.epgEnd)?new Date(result.stats.epgEnd).toISOString():null,futureKnownUntil:Number.isFinite(result.stats.epgEnd)?new Date(Math.min(result.stats.epgEnd,now+EPG_RETAIN_FUTURE_MS)).toISOString():null,weekChannels},watchlistCount:run.watchlist.length,watchlistPages:run.pages,films,people:peopleCatalog(run.watchlist),stats:{...result.stats,broadcasts:countShows,uniqueFilms:byId.size,metadataMissing:run.watchlist.filter(f=>!f.metadataAt).length,titleMissing:run.watchlist.filter(f=>!f.titleRu).length,titleProvisional:run.watchlist.filter(f=>f.titleStatus==='provisional').length,titleLocalizationErrors:run.titleLocalizationErrors||0,synopsisAvailable:run.watchlist.filter(f=>!!f.synopsis).length,synopsisMissing:run.watchlist.filter(f=>!f.synopsis).length,peopleMissing:run.watchlist.filter(f=>f.peopleVersion!==1).length,peopleFilms:run.watchlist.filter(f=>f.peopleVersion===1).length,channels,futureFullChannels},sources:{watchlist:sources.watchlist},archiveVerified:false};
  byId.clear();epgBoundary(run.runId,'epg_report_build','exit',{elapsedMs:Date.now()-preSealStarted,items:films.length,count:countShows});
  const nextWatchlist={updatedAt:report.updatedAt,films:run.watchlist};
  const gate=await ratingsGate(env);
@@ -3933,7 +3936,11 @@ execution.waitUntil(unlessHeld('housekeeping',()=>clearFinishedStartedMarks(env,
 const reconcile=unlessHeld('discovery',()=>typeof reconcileDiscoveryWorkflow==='function'?reconcileDiscoveryWorkflow(env,{scheduled:true,now:at}):undefined);const settled=reconcile.then(()=>{},()=>{});const head=new Promise(resolve=>{const timer=setTimeout(resolve,SCHEDULED_RECONCILE_HEAD_MS);settled.then(()=>{clearTimeout(timer);resolve();});});const hourly=(async()=>{await head;await Promise.allSettled([reconcile,typeof EpgOrchestration==='undefined'?Promise.resolve():unlessHeld('epg',()=>EpgOrchestration.ensure(env,{now:Date.now()})),typeof Monitor==='undefined'?Promise.resolve():Monitor.run(env,{now:controller.scheduledTime||Date.now(),rereadMs:5000}),typeof reconcilePredictionOrdering==='function'?unlessHeld('predictions',()=>reconcilePredictionOrdering(env,{now:Date.now()})):Promise.resolve()]);})();execution.waitUntil(hourly);
 // AIR-1070 (ADR 0291): the Notification Center step is an independent promise of the hourly tick with its own catch.
 // AIR-993: it starts when the rest of the hourly work has settled. Run together, the pass and that work overloaded D1 at :00 and the Monitor and this pass both failed.
-execution.waitUntil(hourly.catch(()=>{}).then(()=>unlessHeld('notifications',()=>typeof NotificationReconciler!=='undefined'?NotificationReconciler.reconcileNotifications(env,{predictions:typeof PredictionWiring!=='undefined'?{readRoute:()=>PredictionWiring.route(env),repository:PredictionWiring.repositoryFor(env)}:{}}):undefined)).catch(()=>{}));},
+// ADR 0315: the summary step starts when the rest of the hourly work has settled, so it does not run beside it. It is not held by the owner's pause (decision 10).
+const counted=hourly.catch(()=>{}).then(()=>typeof refreshDisplayCounts==='function'?refreshDisplayCounts(env,{now:Date.now()}):undefined).catch(()=>{});execution.waitUntil(counted);
+// AIR-594 / ADR 0208 (amendment of 2026-12-26): the retry of undelivered Producer outcome Events. It asks no pause: the Producer reconcile may be skipped, a recorded fact is still published.
+execution.waitUntil(hourly.catch(()=>{}).then(()=>typeof CanonicalProducerWorkflow!=='undefined'&&typeof CanonicalProducerWorkflow.deliverProducerOutcomes==='function'?CanonicalProducerWorkflow.deliverProducerOutcomes(env):undefined).catch(()=>{}));
+execution.waitUntil(counted.then(()=>unlessHeld('notifications',()=>typeof NotificationReconciler!=='undefined'?NotificationReconciler.reconcileNotifications(env,{predictions:typeof PredictionWiring!=='undefined'?{readRoute:()=>PredictionWiring.route(env),repository:PredictionWiring.repositoryFor(env)}:{}}):undefined)).catch(()=>{}));},
 async fetch(request,env,execution){return observeUserRead(request,await routeRequest(request,env,execution));}
 };
 // AIR-586. A 503 the Worker answers itself on one of the four user reads of the page or (AIR-649) on one of the two single-Film reads (Workers Logs show it with outcome `ok`, unlike an isolate that ran
@@ -4042,6 +4049,8 @@ async function routeRequest(request,env,execution){
     stageDone('programme');
     const wbox={},watchlist=await composeWatchlistRead(env,await loadJSON(pinned,'watchlist.json'),data,wbox);
     const merged=programmeWithWatchlist(data,watchlist);
+    // The feed address can carry a key: it is never answered, also from a programme stored before it was left out.
+    if(merged.sources){const {epg:_address,...rest}=merged.sources;merged.sources=rest;}
     stageDone('watchlist');
     // AIR-993: the page reads none of the catalog list (about 7 thousand Films, most of a 15 MB answer), so it asks without it and no catalog is read for it.
     if(url.searchParams.get('catalog')==='none')delete merged.catalogFilms;

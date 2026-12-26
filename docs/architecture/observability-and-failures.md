@@ -152,7 +152,7 @@ The hourly Monitor judges the Person executor from the one shared read-only stat
 
 ## Canonical Producer outcomes in the user Events Log (AIR-594)
 
-Beside the Monitor stream, the user-facing «События» journal carries one `canonical_producer` event per Producer outcome: a completed pass `P:g`, a recorded stop `(P, epoch)`, an in-flight pass superseded by a newer publication, or a held automatic retry ([ADR 0208](../adr/0208-producer-outcome-events-delivery-store.md), Accepted, option B). A completed pass that is recorded, applied and failed nothing and left nothing open writes no Event: its row is marked delivered ([ADR 0297](../adr/0297-an-event-is-news.md)). The outcome is a D1 row of `canonical_producer_outcome`, inserted last and asserted in the same batch as the transition, so a transition is never committed without its outcome. The hourly reconcile delivers pending rows create-only to the R2 journal after all its decisions; a refused put leaves the row pending and never blocks the Producer. When that outcome row's `pub_mode` is `2`, the same drain puts `events/pub/<id>.json` and commits the publication index ([ADR 0230](../adr/0230-events-publication-index-in-d1.md)); with the flag off and the column unset, the key stays `events/items/`. Rows are kept indefinitely. Until migration `0038` is applied (a separate owner GO) the schema probe proves the table absent and nothing is reported. See the [events reference](../reference/domain/events.md#canonical-producer-outcome-report-canonical_producer).
+Beside the Monitor stream, the user-facing «События» journal carries one `canonical_producer` event per Producer outcome: a completed pass `P:g`, a recorded stop `(P, epoch)`, an in-flight pass superseded by a newer publication, or a held automatic retry ([ADR 0208](../adr/0208-producer-outcome-events-delivery-store.md), Accepted, option B). A completed pass that is recorded, applied and failed nothing and left nothing open writes no Event: its row is marked delivered ([ADR 0297](../adr/0297-an-event-is-news.md)). The outcome is a D1 row of `canonical_producer_outcome`, inserted last and asserted in the same batch as the transition, so a transition is never committed without its outcome. A Workflow instance that ends stopped or complete publishes the row at once; the hourly reconcile and an independent hourly step, which asks no pause, retry what is still pending; a failed delivery leaves the row pending and never blocks the Producer. The Event's `at` is the time of the outcome (ADR 0208, amendment of 2026-12-26). When that outcome row's `pub_mode` is `2`, the same drain puts `events/pub/<id>.json` and commits the publication index ([ADR 0230](../adr/0230-events-publication-index-in-d1.md)); with the flag off and the column unset, the key stays `events/items/`. Rows are kept indefinitely. Until migration `0038` is applied (a separate owner GO) the schema probe proves the table absent and nothing is reported. See the [events reference](../reference/domain/events.md#canonical-producer-outcome-report-canonical_producer).
 
 Since [ADR 0272](../adr/0272-monitor-control-state-in-d1-and-silence-when-d1-is-unavailable.md) (AIR-1017) the Monitor keeps its control state in D1, stores no cross-cutting visibility facts, and on unavailable or invalid state sends and writes nothing and skips the dead-man ping.
 
@@ -160,10 +160,13 @@ Since [ADR 0272](../adr/0272-monitor-control-state-in-d1-and-silence-when-d1-is-
 flowchart LR
     wf["Producer Workflow instance"] -->|"pass completion or stop:<br/>one D1 batch, outcome row last"| d1[("D1 canonical_producer_outcome<br/>pending, kept indefinitely")]
     rec["Hourly reconcile"] -->|"in-flight supersede or held:<br/>one guarded D1 batch"| d1
-    d1 -->|"at most 8 due rows a tick"| drain["Drain in the hourly reconcile"]
-    drain -->|"create-only put"| journal["R2 events/items/<br/>type canonical_producer"]
+    wf -->|"right after the transition:<br/>rows never tried"| drain
+    d1 -->|"at most 8 due rows a tick"| drain["Drain of pending rows"]
+    hour["Hourly tick step,<br/>asks no pause"] -->|"retry"| drain
+    rec -->|"retry"| drain
+    drain -->|"create-only publish"| journal["D1 event_record<br/>type canonical_producer"]
     drain -->|"CAS: delivered, or retry in 1 h"| d1
-    journal --> api["GET /api/events<br/>read-only"]
+    journal --> api["GET /api/events<br/>read-only, at = outcome time"]
 ```
 
 ## Catalog Enrichment user events (AIR-733, AIR-737, AIR-739)

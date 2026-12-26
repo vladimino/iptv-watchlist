@@ -7,7 +7,8 @@
 //    PAGE_SIZE parents plus one probe row (exact "more"), then ONE batch of per-parent child reads, each a primary-key range by
 //    (event_id, gen) in (role, ord) order limited to CHILD_PAGE.
 //  - SHAPE: an ARCHIVE row is served in the legacy shape (no `seq`: the client's id-boundary and page-gap contract applies to imported
-//    history exactly as to a legacy R2 object). A LIVE row carries `seq`. `at` is `published_at`; a live row also carries `occurredAt`.
+//    history exactly as to a legacy R2 object). A LIVE row carries `seq`. `at` is `published_at`, except for a live `canonical_producer` row, whose `at` is
+//    the time of the outcome (`occurred_at`, ADR 0208 amendment of 2026-12-26); a live row also carries `occurredAt`.
 //    `head.seq` and `after` are defined over origin = 'live' only (partial index), so the toast watermark never sees archive rows.
 //  - CHILDREN: no fact is dropped by the page bound. An Event with more than CHILD_PAGE references returns the first CHILD_PAGE and
 //    `refsMore: {role, ord}`; readEventRefs() continues strictly after that primary-key position. CHILD_PAGE is a transport bound, not a product
@@ -28,6 +29,7 @@ import {eventRecordSchemaVerdict,PROBE_SQL,INLINE_MAX_REFS} from './event-record
 import {requireD1Route} from './event-authority.js';
 
 export const PAGE_SIZE=20;
+const OUTCOME_TIMED_TYPES=Object.freeze(['canonical_producer']);
 export const CHILD_PAGE=250;
 export const TITLE_BATCH_MAX=PAGE_SIZE*CHILD_PAGE;
 const SORT_KEY=/^\d{13}[01][A-Za-z0-9_.:-]{1,160}$/;
@@ -115,7 +117,7 @@ function eventOf(row,refs,more){
  const stored=jsonOf(row.details),event={};
  if(stored&&typeof stored==='object'&&!Array.isArray(stored)){for(const key of Object.keys(stored))if(!RESERVED_FIELDS.includes(key))put(event,key,stored[key]);}
  else if(stored!==null)put(event,'details',stored);
- Object.assign(event,{id:String(row.id),type:String(row.type),at:String(row.published_at),rev:Number(row.rev)});
+ Object.assign(event,{id:String(row.id),type:String(row.type),at:String(row.origin==='live'&&OUTCOME_TIMED_TYPES.includes(row.type)?row.occurred_at:row.published_at),rev:Number(row.rev)});
  if(row.origin==='live'){event.seq=Number(row.seq);event.occurredAt=String(row.occurred_at);}
  if(row.phase!=null)event.phase=String(row.phase);
  event.refs=refs;

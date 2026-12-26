@@ -44,6 +44,13 @@ const source=(body,id)=>body.integrations.sources.find(item=>item.id===id);
 const ux=(sync,report)=>context.epgUxPublishedAt(sync,report);
 
 seed();
+// The feed address can carry a key: a programme stored with it is answered without it.
+records.get('programme.json').sources={epg:'https://epg.test/guide.xml?key=private',watchlist:'https://list.test/w'};
+const addressed=await programme();
+assert.deepEqual(addressed.sources,{watchlist:'https://list.test/w'});
+assert.ok(!JSON.stringify(addressed).includes('guide.xml'));
+
+seed();
 const completeReport=await programme();
 const completeFooter=await footer();
 assert.equal(completeReport.updatedAt,SCAN,'scan clock still defines archive/future windows');
