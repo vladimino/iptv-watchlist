@@ -17,7 +17,7 @@
 
 1. **Code and deploy.** The merged commit, its post-merge CI/CD jobs (all four) and the deployed version. Evidence of the last preflight: [activation preflight, 22 Nov 2026](../evidence/d1-migration/air-571-activation-preflight-2026-11-22.md).
 2. **Authority markers.** `node scripts/watchlist-cutover-production.mjs --target iptv` (status) and the bootstrap status: Watchlist marker, pointer, the certified published generation, the EPG liveness, the EPG checkpoint authority (O4: `d1`/`open`) and the Letterboxd mode (absent or `external` before D2). The D1 schema must be at least 33.
-3. **Cron and Workflow inventory, PHASE-SPECIFIC.** Read `GET /accounts/{account}/workers/scripts/iptv/schedules` and `GET /accounts/{account}/workflows`, and compare with the expectation of the CURRENT phase. In every phase the three original triggers (`0 * * * *`, `1-59/2 * * * *`, `24 3 * * *`) must be present and unchanged (same expressions, same `created_on`), and only the addition or removal authorized for that phase may differ; the intended fourth cron is never drift.
+3. **Cron and Workflow inventory, PHASE-SPECIFIC.** Read `GET /accounts/{account}/workers/scripts/iptv/schedules` and `GET /accounts/{account}/workflows`, and compare with the expectation of the CURRENT phase. In every phase the three original triggers (`8 * * * *` since AIR-993, `0 * * * *` before; `1-59/2 * * * *`, `24 3 * * *`) must be present and unchanged (same expressions, same `created_on`), and only the addition or removal authorized for that phase may differ; the intended fourth cron is never drift.
 
    | Phase | Crons | Letterboxd Workflow | Letterboxd mode and hold |
    | --- | --- | --- | --- |

@@ -27,7 +27,7 @@ assert.equal(configured[0][3],'30 * * * *','the Letterboxd Sync trigger (ADR 018
 assert.equal(configured[0][2],'24 3 * * *','the daily poster trigger (ADR 0179) is exactly 03:24 UTC, never minute 0 or an odd minute');
 assert.equal(configured[0][1],'1-59/2 * * * *','the fast trigger never fires at minute 0 (ADR 0174); the EPG and Ratings arithmetic below is about the hourly one only');
 const current=configured[0][0];
-assert.equal(current,'0 * * * *','the first trigger is the hourly minute-0 expression; another minute fails here');
+assert.equal(current,'8 * * * *','the first trigger is the hourly minute-8 expression (owner-approved AIR-993 change, off the crowded :00); another minute fails here');
 const minuteOf=expression=>Number(expression.split(' ')[0]);
 
 // The ticks of an hourly cron `M * * * *` (UTC) between two instants.
@@ -48,7 +48,7 @@ const DAYS=[['winter','2026-11-09'],['summer','2026-07-01'],['fall-back day','20
 for(const [label,day] of DAYS){
  for(const [name,schedule] of Object.entries(SCHEDULES)){
   const dueAt=Policy.madridInstant(day,schedule.hour,schedule.minute);
-  for(const minute of [0,37]){
+  for(const minute of [0,8,37]){
    const list=ticks(minute,dueAt-6*H,dueAt+6*H);
    const first=list.find(t=>Policy.dailyDue(t,schedule).due&&Policy.dailyDue(t,schedule).dayKey===day);
    assert.equal(first-dueAt,minute*MIN,label+' '+name+' cron minute '+minute+': the first tick after due is '+minute+' minutes after it');
@@ -101,7 +101,7 @@ async function simulate({day,minute,skipFirstDue=false,duplicates=true}){
  return {wf,dueAt};
 }
 for(const [label,day] of DAYS){
- for(const minute of [0,37]){
+ for(const minute of [0,8,37]){
   const normal=await simulate({day,minute});
   assert.equal(normal.wf.creates.length,1,label+' cron '+minute+': exactly one instance per Madrid date with duplicate firings at every tick');
   assert.equal(normal.wf.creates[0].params.runKey,day);
@@ -139,7 +139,9 @@ for(const member of ['EpgOrchestration.ensure(','reconcileDiscoveryWorkflow(','M
 assert.doesNotMatch(handler,/RatingsOrchestration|RATINGS_WORKFLOW/,'the legacy Ratings executor is not a member of the tick');
 assert.doesNotMatch(handler,/runD1EnrichmentProjection/,'AIR-308: the tick does not start the enrichment projector');
 // AIR-482: the Discovery reconcile and its hourly report start alone and the other members start when it settles or after a bounded head start, as a best-effort mitigation (a close still pending at the deadline overlaps the others and is not isolated); a rejected reconcile never blocks the others.
-assert.ok(handler.indexOf('reconcileDiscoveryWorkflow(')<handler.indexOf('EpgOrchestration.ensure('),'reconcile starts before the other members');
+// AIR-993: the earlier `ensure` of the 11-59/15 branch is a retry of its own; this order is about the hourly tick.
+const hourly=handler.slice(handler.indexOf('const reconcile='));
+assert.ok(hourly.indexOf('reconcileDiscoveryWorkflow(')<hourly.indexOf('EpgOrchestration.ensure('),'reconcile starts before the other members');
 assert.match(handler,/SCHEDULED_RECONCILE_HEAD_MS/);
 assert.doesNotMatch(handler,/lease|acquire/i,'no shared lease between the members');
 

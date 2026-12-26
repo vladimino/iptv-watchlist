@@ -2962,6 +2962,7 @@ function footerFinds(counts,statuses){
 // AIR-1152: the next planned start of each automation, only where one is known from a fixed schedule or a stored time. An automation without one has no key.
 // Predictions start from external Scheduled Tasks the Worker does not observe, so they have none. Reads: one Letterboxd mode row, the EPG mode and control records.
 const FOOTER_ENRICHMENT_MINUTES=[11,26,41,56];
+const FOOTER_HOURLY_TICK_MS=8*60000;
 async function footerSchedule(env,{now,sources,continuation}){
  const next={},byId=Object.fromEntries((sources||[]).map(source=>[source.id,source]));
  const set=(key,value)=>{const ms=typeof value==='number'?value:Date.parse(value);if(Number.isFinite(ms)&&ms>now)next[key]=new Date(ms).toISOString();};
@@ -2975,7 +2976,8 @@ async function footerSchedule(env,{now,sources,continuation}){
    if(mode.schema&&!mode.malformed&&mode.record?.mode==='cloudflare'&&!control.malformed&&!control.record?.quarantine){
     const schedule=OrchestrationPolicy.EPG_SCHEDULE,{dueAt}=OrchestrationPolicy.dailyDue(now,schedule);
     // A due publication that is not done yet has no planned time: it is running or late.
-    if(now<dueAt)set('epg',dueAt);else if(Date.parse(byId.epg?.lastSuccessAt)>=dueAt)set('epg',OrchestrationPolicy.nextDailyDue(now,schedule));
+    // AIR-993: the start is taken by the hourly tick, eight minutes past the due hour.
+    if(now<dueAt+FOOTER_HOURLY_TICK_MS)set('epg',dueAt+FOOTER_HOURLY_TICK_MS);else if(Date.parse(byId.epg?.lastSuccessAt)>=dueAt)set('epg',OrchestrationPolicy.nextDailyDue(now,schedule)+FOOTER_HOURLY_TICK_MS);
    }
   }catch{/* unknown: no row */}
  }

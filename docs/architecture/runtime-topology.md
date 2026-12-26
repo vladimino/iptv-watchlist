@@ -8,7 +8,7 @@ flowchart TB
     mcpClient["ChatGPT MCP client"]
     webAccess["Access: All Workers"]
     mcpAccess["Access: IPTV MCP"]
-    cron["Cloudflare cron trigger: 0 * * * *"]
+    cron["Cloudflare cron trigger: 8 * * * *"]
     fastCron["Cloudflare cron trigger: 1-59/2 * * * * (Discovery only)"]
     posterCron["Cloudflare cron trigger: 24 3 * * * (poster retry only)"]
     subgraph worker["Single Worker: iptv"]
