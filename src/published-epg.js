@@ -451,10 +451,10 @@ export async function readSealedDocumentAt(env,programmeRunId,kind,generation){
 // Personal watchlist flag). A Stage A that is not recorded and open refuses the page (AIR-1039: there is no other source). Never test the
 // claim alias with `alias_id=s.film_id OR EXISTS (...)`: that nested-loop scan of every fact row per window show is the live wrap of a D1
 // ~30s timeout as `published_epg_unavailable` after `pinWatchlistForFinds` (Worker 1552 / #1766).
-// The caller pins the route (the serving marker): `legacy` (`predictionAuthority` omitted) joins `prediction_pointer`.
-// At the scoped `film_id` route the page SQL keeps window/channel/watchlist/watched/genre/credits
-// and never names a Predictions table (0064 stays inert in this module; AIR-921 P17e; the Finds
-// floor is the later `viewPredictionMerge` overlay).
+// The caller pins the route (the serving marker): `legacy` (`predictionAuthority` omitted) joins `prediction_pointer`;
+// `film_id` joins the show's Film by its trusted TMDB claim to `film_prediction_pointer` and the current version.
+// Both apply the same floor before the LIMIT and order by the same keys: the page is the best Films, not the first ids.
+// What needs the version payload itself (integrity, currency) is still judged by the caller's scoped read.
 export const FINDS_PAGE_LIMIT=16;
 export const FINDS_PAGE_CAP=80;
 const FINDS_PAGE_TMDB=/^tmdb_([1-9]\d{0,11})$/;
@@ -462,6 +462,8 @@ const FINDS_ARCHIVE_MS=72*3600000;
 const FINDS_LAST_CHANCE_MS=8*3600000;
 const FINDS_TMDB_CLAIM="tmdb.scheme='tmdb' AND tmdb.trusted=1 AND tmdb.conflicting=0 AND tmdb.value=substr(s.film_id,6) AND s.film_id='tmdb_'||tmdb.value";
 const FINDS_LID_ON_TMDB="lid.film_id=tmdb.film_id AND lid.scheme='letterboxd' AND lid.trusted=1 AND lid.conflicting=0";
+// The `film_id` page: show key -> Film (the trusted TMDB claim) -> current pointer -> its version. Indexed seeks per window show; CROSS JOIN pins that order. The floor columns are those of the legacy `display_json`.
+const FINDS_FILM_PREDICTION=" CROSS JOIN film_external_id pe ON pe.scheme='tmdb' AND pe.value=substr(s.film_id,6) AND s.film_id='tmdb_'||pe.value AND pe.trusted=1 AND pe.conflicting=0 CROSS JOIN film_prediction_pointer p ON p.film_id=pe.film_id AND p.state='present' CROSS JOIN film_prediction_version v ON v.film_id=p.film_id AND v.version_id=p.version_id";
 // AIR-993: CROSS JOIN pins the join order tmdb -> lid -> member. Without table statistics (D1 does not always have them) the planner put `m` before `lid` and read every member of the
 // generation for each show (about 650 rows read per show, 11.3M for one Finds page, which blocked D1 for seconds and surfaced as d1_overloaded). The set of rows is unchanged.
 const FINDS_GENERATION_MEMBER=" AND s.film_id NOT IN (SELECT film_id FROM published_epg_member WHERE programme_run_id=?) AND NOT EXISTS (SELECT 1 FROM film_external_id tmdb CROSS JOIN film_external_id lid ON "+FINDS_LID_ON_TMDB+" CROSS JOIN published_epg_member m ON m.programme_run_id=? AND m.kind IN ('programme','watchlist') AND m.film_id=lid.value WHERE "+FINDS_TMDB_CLAIM+")";
@@ -497,15 +499,15 @@ export function findsPageQuery(input={}){
  const consumed=FINDS_CONSUMED_PERSONAL;
  const carry=typeof input.carryRunId==='string'&&input.carryRunId&&input.carryRunId!==programmeRunId?input.carryRunId:null;
  const head=carry?effectiveRows('s'):'s.programme_run_id=?',lead=carry?effectiveParams(programmeRunId,carry):[programmeRunId];
- const params=filmId?[...lead,from,to,programmeRunId,programmeRunId]:[...lead,from,to,minRating,minProbability,programmeRunId,programmeRunId];
+ const params=[...lead,from,to,minRating,minProbability,programmeRunId,programmeRunId];
  // AIR-946: in the floor page the exclusions correlate on `p.film_id` (equal to `s.film_id` by the join), so they run only for the shows whose prediction passes the floor, not for every show of the window.
  const onPointer=sql=>sql.replaceAll('s.film_id','p.film_id');
  const floor=filmId
-  ?"WHERE "+head+" AND s.start_ms>? AND s.start_ms<? AND s.basis='discovery'"+FINDS_GENERATION_MEMBER+FINDS_CURRENT_MEMBER+consumed
+  ?FINDS_FILM_PREDICTION+" WHERE "+head+" AND s.start_ms>? AND s.start_ms<? AND s.basis='discovery' AND v.predicted_rating>=? AND v.probability_4plus>=? AND v.confidence<>'low' AND json_extract(v.payload_json,'$.stale') IS NOT 1"+FINDS_GENERATION_MEMBER+FINDS_CURRENT_MEMBER+consumed
   :"JOIN prediction_pointer p ON p.film_id=s.film_id WHERE "+head+" AND s.start_ms>? AND s.start_ms<? AND s.basis='discovery' AND p.predicted_rating>=? AND CAST(json_extract(p.display_json,'$.probability4Plus') AS REAL)>=? AND IFNULL(json_extract(p.display_json,'$.confidence'),'') NOT IN ('','low') AND json_extract(p.display_json,'$.stale') IS NOT 1"+onPointer(FINDS_GENERATION_MEMBER+FINDS_CURRENT_MEMBER+consumed);
- // The legacy page also selects its two sort keys, so the combined statement of `readFindsPage` can order the page Films itself.
- const keys=!filmId?", MAX(p.predicted_rating) AS k1, MAX(CAST(json_extract(p.display_json,'$.probability4Plus') AS REAL)) AS k2":'';
- let sql=`SELECT s.film_id AS film_id${keys} FROM published_epg_show s INDEXED BY published_epg_show_by_generation ${floor}`;
+ // The page selects its two sort keys, so the combined statement of `readFindsPage` can order the page Films itself.
+ const rating=filmId?'MAX(v.predicted_rating)':'MAX(p.predicted_rating)',chance=filmId?'MAX(v.probability_4plus)':"MAX(CAST(json_extract(p.display_json,'$.probability4Plus') AS REAL))";
+ let sql=`SELECT s.film_id AS film_id, ${rating} AS k1, ${chance} AS k2 FROM published_epg_show s INDEXED BY published_epg_show_by_generation ${floor}`;
  // AIR-1051: an explicit set of show Films («Особо жду»); an empty set is an empty page.
  if(Array.isArray(input.showFilmIds)){sql+=' AND s.film_id IN (SELECT value FROM json_each(?))';params.push(JSON.stringify(input.showFilmIds));}
  if(channels){sql+=' AND EXISTS (SELECT 1 FROM json_each(?) ch WHERE s.channel=ch.value OR trim(s.channel)=ch.value)';params.push(JSON.stringify(channels));}
@@ -520,9 +522,7 @@ export function findsPageQuery(input={}){
  if(period==='soon')having.push(`SUM(CASE WHEN ${readyExpr} THEN 1 ELSE 0 END)=0 AND SUM(CASE WHEN ${soonExpr} THEN 1 ELSE 0 END)>0`);
  if(lastChanceOnly)having.push(`SUM(CASE WHEN ${readyExpr} THEN 1 ELSE 0 END)>0 AND MAX(CASE WHEN ${readyExpr} THEN s.start_ms+${FINDS_ARCHIVE_MS} END)-${clock}<${FINDS_LAST_CHANCE_MS}`);
  const grouped=' GROUP BY s.film_id'+(having.length?' HAVING '+having.join(' AND '):'');
- sql+=filmId
-  ?grouped+' ORDER BY s.film_id LIMIT ?'
-  :grouped+' ORDER BY MAX(p.predicted_rating) DESC, MAX(CAST(json_extract(p.display_json,\'$.probability4Plus\') AS REAL)) DESC, s.film_id LIMIT ?';
+ sql+=grouped+` ORDER BY ${rating} DESC, ${chance} DESC, s.film_id LIMIT ?`;
  params.push(limit);
  return {sql,params,limit,predictionAuthority:filmId?'film_id':'legacy',carryRunId:carry};
 }
@@ -533,13 +533,13 @@ export function findsPageQuery(input={}){
 // AIR-946: the arm starts from the page Films and seeks each by the primary key (run, film), so it reads the shows of the page and not every show of the window a second time.
 const FINDS_SHOWS_ARM=head=>"SELECT 's', s.film_id, NULL, NULL, s.channel_id, s.channel, s.start_ms, s.end_ms, s.match_reason FROM page CROSS JOIN published_epg_show s INDEXED BY sqlite_autoindex_published_epg_show_1 ON s.film_id=page.film_id WHERE "+head+" AND s.basis='discovery' AND s.start_ms>? AND s.start_ms<?";
 function findsCombined(query,input){
- const legacy=query.predictionAuthority==='legacy',carry=query.carryRunId;
- const sql=`WITH page AS (${query.sql}) SELECT 'p' AS kind, film_id, ${legacy?'k1, k2':'NULL AS k1, NULL AS k2'}, NULL AS channel_id, NULL AS channel, NULL AS start_ms, NULL AS end_ms, NULL AS match_reason FROM page UNION ALL ${FINDS_SHOWS_ARM(carry?effectiveRows('s'):'s.programme_run_id=?')}`;
+ const carry=query.carryRunId;
+ const sql=`WITH page AS (${query.sql}) SELECT 'p' AS kind, film_id, k1, k2, NULL AS channel_id, NULL AS channel, NULL AS start_ms, NULL AS end_ms, NULL AS match_reason FROM page UNION ALL ${FINDS_SHOWS_ARM(carry?effectiveRows('s'):'s.programme_run_id=?')}`;
  return {sql,params:[...query.params,...(carry?effectiveParams(input.programmeRunId,carry):[input.programmeRunId]),Number(input.from),Number(input.to)]};
 }
-function splitFindsCombined(out,legacy){
+function splitFindsCombined(out){
  const text=(a,b)=>a<b?-1:a>b?1:0;
- const page=out.filter(row=>row.kind==='p').sort(legacy?(a,b)=>(Number(b.k1)-Number(a.k1))||(Number(b.k2)-Number(a.k2))||text(String(a.film_id),String(b.film_id)):(a,b)=>text(String(a.film_id),String(b.film_id)));
+ const page=out.filter(row=>row.kind==='p').sort((a,b)=>(Number(b.k1)-Number(a.k1))||(Number(b.k2)-Number(a.k2))||text(String(a.film_id),String(b.film_id)));
  const shows=out.filter(row=>row.kind==='s').map(row=>({film_id:row.film_id,channel_id:row.channel_id,channel:row.channel,start_ms:row.start_ms,end_ms:row.end_ms,match_reason:row.match_reason}))
   .sort((a,b)=>(Number(a.start_ms)-Number(b.start_ms))||text(String(a.channel_id),String(b.channel_id))||text(String(a.film_id),String(b.film_id)));
  return {rows:page.map(row=>({film_id:row.film_id})),shows};
@@ -554,7 +554,7 @@ export async function readFindsPage(env,input){
  let rows,shows=[];
  try{
   const combined=findsCombined(query,{...input,programmeRunId});
-  ({rows,shows}=splitFindsCombined(await many(database(env),combined.sql,combined.params),query.predictionAuthority==='legacy'));
+  ({rows,shows}=splitFindsCombined(await many(database(env),combined.sql,combined.params)));
  }
  catch(error){throw failed('published_epg_unavailable',error);}
  const closed=await currentGeneration(env);

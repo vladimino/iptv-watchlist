@@ -5,6 +5,7 @@ import * as PublishedEpg from '../src/published-epg.js';
 import {d1Standin} from './d1-standin.mjs';
 import {migrated,sql} from './prediction-d1-flow-lib.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
+import {filmPredictionSql} from './finds-film-id-seed.mjs';
 import {STAGE_A_OPEN_SQL,watchedFactSql,watchedMovieSql} from './stage-a-consumed.mjs';
 
 const hour=3600000,now=Date.now(),from=now-72*hour,to=now+24*hour;
@@ -138,8 +139,9 @@ assert.match(query.sql,/(?<!film_)prediction_pointer/);
 const filmIdQuery=PublishedEpg.findsPageQuery({programmeRunId:G1,from,to,now,minRating:4,minProbability:.7,limit:16,predictionAuthority:'film_id'});
 assert.equal(filmIdQuery.predictionAuthority,'film_id');
 assert.match(filmIdQuery.sql,/INDEXED BY published_epg_show_by_generation/);
-assert.doesNotMatch(filmIdQuery.sql,/prediction_pointer/);
-assert.doesNotMatch(filmIdQuery.sql,/film_prediction_/);
+assert.doesNotMatch(filmIdQuery.sql,/(?<!film_)prediction_pointer/);
+assert.match(filmIdQuery.sql,/film_prediction_pointer/);
+assert.match(filmIdQuery.sql,/film_prediction_version/);
 assert.match(filmIdQuery.sql,/personal_fact/);
 assert.match(filmIdQuery.sql,/film_external_id/);
 assert.match(filmIdQuery.sql,/watchlist_film/);
@@ -253,6 +255,48 @@ assert.doesNotMatch(scalePlan.stdout,/SCAN (pf|personal_fact)\b/i,scalePlan.stdo
 assert.match(scalePlan.stdout,/SEARCH pf USING/i,scalePlan.stdout);
 const scalePage=await PublishedEpg.readFindsPage({DB:d1Standin(scaleFile)},{programmeRunId:G1,generation:1,from,to,now,minRating:4,minProbability:.7,limit:16});
 assert.equal(scalePage.tmdbIds.length,16);
+
+// The `film_id` page is the legacy page over the relational authority: the same floor before the LIMIT and the same order, not the first 16 Films by id. The verdicts below are held by both authorities.
+{
+ const parityFile=migrated();
+ sql(parityFile,STAGE_A_OPEN_SQL);seedPublished(parityFile);
+ const verdicts=[];
+ // 16 Films that sort first by id and fail the floor in each of its ways; no prediction at all; a conflict.
+ for(let n=1;n<=16;n++)verdicts.push([9000+n,[{rating:3.5},{rating:5,chance:.6},{rating:5,confidence:'low'},{rating:5,stale:true}][n%4]]);
+ verdicts.push([9017,null],[9018,{rating:5,conflict:true}]);
+ // 24 passing Films, better ones later by id; equal ratings are ordered by probability, then by id.
+ for(let n=1;n<=24;n++)verdicts.push([9100+n,{rating:n>16?5:n>8?4.5:4,chance:.7+(n%3)*.05}]);
+ const rows=[],ptrs=[];
+ let relational='';
+ for(const [tmdb,verdict] of verdicts){
+  const id='tmdb_'+tmdb,filmId='film:tmdb:'+tmdb;
+  seedClaims(parityFile,tmdb,'par'+tmdb);
+  rows.push(show(id,now-hour));
+  if(!verdict)continue;
+  const {rating,chance=.8,confidence='high',stale=false,conflict=false}=verdict;
+  if(!conflict)ptrs.push(pointer(id,rating,display(rating,{chance,confidence,stale})));
+  relational+=filmPredictionSql(filmId,tmdb,verdict);
+ }
+ sql(parityFile,'INSERT INTO published_epg_show (programme_run_id, film_id, channel_id, start_ms, end_ms, channel, basis, match_reason) VALUES '+rows.join(','));
+ sql(parityFile,'INSERT INTO prediction_pointer (film_id, r2_key, content_sha256, updated_at, display_json, predicted_rating) VALUES '+ptrs.join(','));
+ sql(parityFile,relational);
+ const env={DB:d1Standin(parityFile)};
+ const input={programmeRunId:G1,generation:1,from,to,now,minRating:4,minProbability:.7,limit:16};
+ const legacy=await PublishedEpg.readFindsPage(env,input);
+ const byId=await PublishedEpg.readFindsPage(env,{...input,predictionAuthority:'film_id'});
+ assert.equal(legacy.tmdbIds.length,16);
+ assert.deepEqual(byId.tmdbIds,legacy.tmdbIds,'film_id selects and orders the best 16 Films, as legacy does');
+ assert.deepEqual(byId.shows,legacy.shows);
+ // Bounded D1 cost: one set-based statement whose prediction reads are indexed seeks per window show.
+ const built=PublishedEpg.findsPageQuery({...input,predictionAuthority:'film_id'});
+ const planned=sqliteSync([parityFile],{input:'EXPLAIN QUERY PLAN '+bind(built.sql,built.params)+';\n',encoding:'utf8'});
+ assert.equal(planned.status,0,planned.stderr);
+ for(const alias of ['pe','p','v'])assert.match(planned.stdout,new RegExp('SEARCH '+alias+' USING'),planned.stdout);
+ assert.doesNotMatch(planned.stdout,/SCAN (pe|p|v)\b/,planned.stdout);
+ const statements=[];
+ await PublishedEpg.readFindsPage({DB:d1Standin(parityFile,{onQuery:async text=>{statements.push(text);}})},{...input,predictionAuthority:'film_id'});
+ assert.equal(statements.filter(text=>/published_epg_show/.test(text)).length,1,'the page and its shows stay one statement');
+}
 
 // Without an open Stage A there is no source of consumed facts: the page is refused, never served as if nothing was watched.
 for(const statement of ["DELETE FROM personal_stage","UPDATE personal_stage SET state='held'","UPDATE personal_stage SET generation=2"]){
