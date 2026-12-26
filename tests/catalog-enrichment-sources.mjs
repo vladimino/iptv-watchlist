@@ -109,7 +109,7 @@ const movie=(over={})=>({id:603,original_title:'The Matrix',release_date:'1999-0
  assert.equal(parse({credits:{cast:[{id:1}],crew:[{job:'Director',name:'no id'}]}}).credits.status,'unreadable');
  assert.equal(parse({credits:{cast:[{id:1}],crew:[null]}}).credits.status,'unreadable');
  assert.equal(parse({credits:{cast:[{id:1}],crew:[]}}).credits.status,'ok','no crew at all is an empty crew, not an unrecognized one');
- assert.deepEqual([parse({credits:{cast:[{id:1}],crew:[{id:5,job:'Writer'}]}}).credits.status,parse({credits:{cast:[{id:1}],crew:[{id:5,job:'Writer'}]}}).credits.reason],['unreadable','directors_not_recognized'],'crew with no recognized director is NOT a verified credit set');
+ {const bare=parse({credits:{cast:[{id:1}],crew:[{id:5,job:'Writer'}]}}).credits;assert.deepEqual([bare.status,bare.directorsRecognized,bare.items.map(item=>item.role+':'+item.key)],['ok',false,['actor:1']],'crew with no director is a readable list whose director is a flagged gap');}
  assert.equal(parse({credits:{cast:[{id:1}],crew:[{id:5,job:'Режиссёр'}]}}).credits.items[0].key,'5','the localized job strings of the explicit set are recognized (a recorded ru-RU fixture is still an open acceptance condition)');
  assert.equal(parse({credits:{cast:[{id:1}],crew:[{id:5,job:'Director'},{id:6,job:'Editor'}]}}).credits.status,'ok','another job beside a recognized director is not judged');
  // AIR-933 G2: original_title observation (outside CORE_FIELDS; never movie.title / translations)

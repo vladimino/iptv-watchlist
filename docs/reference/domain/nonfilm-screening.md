@@ -68,6 +68,8 @@ Exception: a part number (series or `#N`) of at most 2 with a year in the observ
 
 **«Это фильм».** `GET` and `POST /api/admin/discovery-recovery/is-film` ([Admin API](../api/admin.md#is-film)). The mark `ownerIsFilm` stays on the decision and outranks all rules of this stage. It does not reach the scan screens: an observation that `scanEPG` drops leaves the ledger.
 
+**«Не фильм».** `POST /api/admin/discovery-recovery/not-film` ([Admin API](../api/admin.md#not-a-film), [ADR 0312](../../adr/0312-owner-not-a-film-mark-on-an-observation.md)). The mark `ownerNotFilm` stays on the decision, screens the observation with reason `owner_not_film` even when the programme carries a confirmed TMDB id, and lasts until the owner takes it back. A verified decision is not screened.
+
 ## Reversibility
 
 A stored `excluded_nonfilm` decision is not permanent (for one the current rule still screens, use «Это фильм» above). When the current rule no longer screens the candidate's title, `resolutionActionability` treats the candidate as actionable again, and the next normal discovery chunk resolves it like any other current observation; a confirmed `confirmedTmdbId` is promoted to `verified` in the cheap pass without TMDB. Until that happens the stored decision stays as it is: there is no backfill, no R2 cleanup and no rewrite of historical or expired candidates. A candidate that is not current is not re-checked. A rule that still screens the title keeps the stored decision unchanged, including its original reason code. Film/Person readers continue to treat a stored `excluded_nonfilm` decision as "no Film" until the resolver replaces it.
