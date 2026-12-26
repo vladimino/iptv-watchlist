@@ -22,11 +22,13 @@ A pure internal refactor with unchanged architectural decisions, data flows, tru
 
 **Presentation is never an ADR or an amendment:** layout, labels, wording, colours, which rows or blocks are shown, and loading, empty or unread states. It belongs in [reference](../reference/README.md) or UI documentation and in the card. A product choice about it is still the owner's, and is recorded on the card.
 
-**Test question:** *if only what the user sees changed, and no stored data, component contract, authority, security boundary or cost limit did, would the decision still need to be taken?* Judge the change itself, not the text of an existing ADR. No means no ADR. When a change has both parts, the ADR holds the architectural part only.
+**Test question:** *set aside everything the user sees. Is there still a choice to make about stored data, component contracts, process or authority, security, cost or limits, or anything else hard to reverse?* No means no ADR. When a change has both parts, the ADR holds the architectural part only.
 
-A data-honesty rule that constrains the backend stays architectural: for example, no counting pass to fill a screen, or a contract that keeps unknown distinct from zero. How that state looks on screen is presentation.
+Who may see data is security, not presentation. A data-honesty rule that constrains the backend stays architectural: for example, no counting pass to fill a screen, or a contract that keeps unknown distinct from zero. How that state looks on screen is presentation.
 
-Presentation clauses in accepted ADRs are not binding. A change may depart from them without an amendment and may delete them. A PR whose only ADR edits delete such clauses (including their wording in the registry row) is outside the [ADR merge gate](agent-workflow.md#adr-merge-gate) and writes `ADR owner decision: none - presentation clauses removed`; the Reviewer verifies that nothing architectural changed.
+Clauses in accepted ADRs that are purely presentation are not binding, and may be departed from or deleted without an amendment. A PR departing from such a clause quotes it, and the Reviewer confirms that it is purely presentation. A clause that is doubtful or mixed (it also concerns data, a contract, security or cost) stays binding.
+
+**Merge gate exception:** a PR whose only ADR edits delete purely presentation clauses, including their wording in the registry row, is outside the [ADR merge gate](agent-workflow.md#adr-merge-gate) and writes `ADR owner decision: none - presentation clauses removed`. The exception covers deletion only: no rewording, status change or new ADR text. The Controller and the Reviewer check this on the latest head.
 
 ## Required delivery checkpoints
 
