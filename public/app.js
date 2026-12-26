@@ -3743,6 +3743,9 @@ function footerView(facts,now=Date.now()){
  add(view.finds,'Названий в работе',finds.active);add(view.finds,'распознано кандидатов',finds.recognized);add(view.finds,'ждут попытки',footerInt(finds.ready)!==null&&footerInt(finds.retry)!==null?finds.ready+finds.retry:null);
  add(view.finds,'неоднозначные',finds.ambiguous,'warn');add(view.finds,'не найдены после 5 попыток',finds.notFound,'warn');
  const read=footerWhen(facts.recognition?.generatedAt,now);view.findsAt=read?footerNowrap(`на ${read}`):'';
+ // ADR 0315: stored counts carry their time; without `summary` the numbers were computed on read and nothing is said.
+ const summary=index?.summary,summed=footerWhen(summary?.computedAt,now);view.asOfStale=!!summed&&summary.stale===true;
+ view.asOf=summed?[footerNowrap(`Цифры на ${summed}`),view.asOfStale?'устарели':'',summary.previousProfile===true?'прогнозы по прошлой версии модели вкуса':''].filter(Boolean).join(' · '):'';
  return view;
 }
 function footerEscape(value){return String(value).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
@@ -3785,6 +3788,8 @@ function footerKeepKnown(data,now=Date.now()){
   if(read(data[key])||!read(previous?.[key])||!(now-at<FOOTER_KEEP_MS))continue;
   merged[key]=previous[key];merged.keptAt={...merged.keptAt,[key]:at};times.push(at);
  }
+ // An unread stored row has no time of its own: kept numbers keep theirs.
+ if(times.length&&merged.summary&&!merged.summary.computedAt&&previous.summary)merged.summary=previous.summary;
  return times.length?merged:data;
 }
 function noteFooterKept(data){const times=Object.values(data?.keptAt||{}),stale=$('#status-stale-note');if(times.length&&stale){stale.hidden=false;stale.textContent=`Часть цифр не прочитана. Показаны данные от ${madridStamp(Math.min(...times))}.`;}}
@@ -3800,6 +3805,7 @@ function renderFooterStatus(data){
  const view=footerView(footerFacts);
  for(const key of FOOTER_VALUES){if(!parts.some(part=>FOOTER_PART_VALUES[part].includes(key)))continue;const node=$('#footer-'+key);if(!node)continue;
   if(key==='taste')node.innerHTML=footerEscape(view.taste).replace(/ (v\d+)/,' <strong>$1</strong>');else node.textContent=view[key];}
+ if(parts.includes('index')){const asOf=$('#footer-asof');if(asOf){asOf.textContent=view.asOf;asOf.hidden=!view.asOf;asOf.className=view.asOfStale?'footer-asof is-stale':'footer-asof';}}
  if(parts.includes('index'))for(const key of ['localMeter','windowMeter']){const meter=$('#footer-'+key);if(meter){meter.hidden=view[key]===null;meter.style?.setProperty?.('--fill',`${view[key]??0}%`);}}
  // The health line and the cards belong to `state`: another part may add a queue number but never restores health after a failed read.
  if(footerFacts.state&&!footerHealthLost){

@@ -9,8 +9,9 @@ Class: compatible additive (one empty STRICT table; no existing object or row ch
 1. The file is merged and that commit is deployed (required post-merge jobs succeeded). Its SHA-256 and git blob match the registry.
 2. 0114 is applied and accepted. `SELECT id,version FROM schema_contract` is the one row 1 and 114; stop otherwise.
 3. `SELECT name FROM sqlite_master WHERE name='display_count_summary'` returns no row.
-4. The owner's GO for this apply.
-5. Record the Time Travel bookmark (`npx wrangler d1 time-travel info iptv`).
+4. The footer UI that shows the stored numbers' as-of time and marks (`#footer-asof` in `public/status-footer.js` and `public/app.js`) is deployed. Stored numbers must not appear without their time.
+5. The owner's GO for this apply.
+6. Record the Time Travel bookmark (`npx wrangler d1 time-travel info iptv`).
 
 No quiet window: nothing reads or writes the table before it exists.
 
