@@ -3938,6 +3938,8 @@ const reconcile=unlessHeld('discovery',()=>typeof reconcileDiscoveryWorkflow==='
 // AIR-993: it starts when the rest of the hourly work has settled. Run together, the pass and that work overloaded D1 at :00 and the Monitor and this pass both failed.
 // ADR 0315: the summary step starts when the rest of the hourly work has settled, so it does not run beside it. It is not held by the owner's pause (decision 10).
 const counted=hourly.catch(()=>{}).then(()=>typeof refreshDisplayCounts==='function'?refreshDisplayCounts(env,{now:Date.now()}):undefined).catch(()=>{});execution.waitUntil(counted);
+// AIR-594 / ADR 0208 (amendment of 2026-12-26): the retry of undelivered Producer outcome Events. It asks no pause: the Producer reconcile may be skipped, a recorded fact is still published.
+execution.waitUntil(hourly.catch(()=>{}).then(()=>typeof CanonicalProducerWorkflow!=='undefined'&&typeof CanonicalProducerWorkflow.deliverProducerOutcomes==='function'?CanonicalProducerWorkflow.deliverProducerOutcomes(env):undefined).catch(()=>{}));
 execution.waitUntil(counted.then(()=>unlessHeld('notifications',()=>typeof NotificationReconciler!=='undefined'?NotificationReconciler.reconcileNotifications(env,{predictions:typeof PredictionWiring!=='undefined'?{readRoute:()=>PredictionWiring.route(env),repository:PredictionWiring.repositoryFor(env)}:{}}):undefined)).catch(()=>{}));},
 async fetch(request,env,execution){return observeUserRead(request,await routeRequest(request,env,execution));}
 };
