@@ -211,37 +211,20 @@ function world(routeMode='film_id',contextValue=CONTEXT){
  assert.equal(overlay.membership['rec-hot'],true);
  assert.equal(overlay.membership['rec-unknown'],null);
  assert.equal(overlay.membership['rec-current'],false);
- assert.equal(overlay.counts.provenEligible,2);
- assert.equal(overlay.counts.eligible,null);
- assert.equal(overlay.counts.unclassified,1);
+ // A page load runs no whole-catalogue census: catalogue counts are unknown, the retry table still answers.
+ assert.equal(overlay.census,'not_read');
+ const counted=world();
+ await counted.reader.healthOverlay([{recordId:'rec-hot',storedId:'stored-hot'}]);
+ await counted.reader.limboOverlay([{recordId:'rec-hot',storedId:'stored-hot'}]);
+ assert.equal(counted.texts.some(text=>/AS possibly,SUM/.test(text)),false,'no census statement on an Admin page load');
+ assert.deepEqual([overlay.counts.provenEligible,overlay.counts.eligible,overlay.counts.unclassified,overlay.frontier],[null,null,null,null]);
  assert.equal(overlay.counts.deferred,1);
  assert.equal(overlay.counts.exhausted,1);
- assert.ok(overlay.sample.length<=10);
+ assert.deepEqual(overlay.sample,['film:hot']);
  const health=evaluateDataHealth({
-  now:iso(NOW),
-  published:{programmeRunId:'run-1',phase:'published',publishedAt:iso(NOW),observedAt:iso(NOW)},
-  coverage:{films:'complete'},
-  films:[
-   {id:'rec-hot',observedAt:iso(NOW),prediction:{status:'missing',updatedAt:null,attempts:0}},
-   {id:'rec-unknown',observedAt:iso(NOW),prediction:{status:'stale',updatedAt:null,attempts:0}},
-   {id:'rec-current',observedAt:iso(NOW),prediction:{status:'current',updatedAt:iso(NOW)}},
-  ],
-  predictionQueue:overlay,
+  now:iso(NOW),published:{programmeRunId:'run-1',phase:'published',publishedAt:iso(NOW),observedAt:iso(NOW)},coverage:{films:'complete'},films:[],predictionQueue:overlay,
  });
- const reasons=health.issues.map(item=>item.reason);
- assert.ok(reasons.includes('progress_unknown'),reasons.join(','));
- assert.equal(reasons.includes('eligible_work_without_runs'),false,'waiting age is not a run clock');
- assert.ok(reasons.includes('prediction_retry_exhausted'));
- assert.equal(reasons.includes('work_pending'),false,'unknown membership is not treated as absent work');
- const frontier=health.issues.find(item=>item.subject.id==='prediction_frontier');
- assert.equal(frontier.evidence.completeness,'partial');
- assert.equal(frontier.affected.count,1);
- assert.deepEqual(frontier.affected.sample,['film:frontier']);
- const eligibleIssue=health.issues.find(item=>item.subject.id==='prediction');
- assert.equal(eligibleIssue.reason,'progress_unknown');
- assert.equal(eligibleIssue.affected.sample.includes('film:frontier'),false);
- assert.ok(eligibleIssue.affected.sample.includes('film:hot'));
- assert.equal(health.issues.find(item=>item.subject.id==='prediction_recovery').reason,'progress_unknown','recovery stays visible beside eligible work');
+ assert.deepEqual(health.issues.map(item=>item.subject.id).filter(id=>id.startsWith('prediction')),['prediction_retry_exhausted'],'no claim about the queue as a whole without a census');
  assert.equal(overlay.lastCheckAt,null);
  assert.equal(overlay.lastBatch,null);
  const recent=await reader.healthOverlay([{recordId:'rec-hot',storedId:'stored-hot'},{recordId:'rec-unknown',storedId:'stored-unknown'},{recordId:'rec-current',storedId:'film:current'}],{lastCheckAt:iso(NOW-3600000),lastBatch:{finishedAt:iso(NOW-3600000),stage:'complete',reason:'time_budget'}});
@@ -251,7 +234,7 @@ function world(routeMode='film_id',contextValue=CONTEXT){
   now:iso(NOW),published:{programmeRunId:'run-1',phase:'published',publishedAt:iso(NOW),observedAt:iso(NOW)},coverage:{films:'complete'},films:[],
   predictionQueue:recent,
  });
- assert.equal(queued.issues.find(item=>item.subject.id==='prediction').reason,'work_pending');
+ assert.equal(queued.issues.some(item=>item.subject.id==='prediction'),false,'no catalogue claim without a census');
  const together=evaluateDataHealth({
   now:iso(NOW),published:{programmeRunId:'run-1',phase:'published',publishedAt:iso(NOW),observedAt:iso(NOW)},coverage:{films:'complete'},films:[],
   predictionQueue:{computed:true,observedAt:iso(NOW),membership:{},counts:{provenEligible:2,eligible:2,unclassified:0,deferred:0,exhausted:1,recoveryWaiting:1,staged:2},frontier:{hot:{exact:2,unclassified:0,unknownAge:0,oldestAgeMs:2*DAY,oldestReadySinceMs:NOW-2*DAY,oldestAgeIsLowerBound:false},cold:{exact:0,unclassified:0,unknownAge:0,oldestAgeMs:null,oldestReadySinceMs:null,oldestAgeIsLowerBound:false}},sample:['film:hot']},
@@ -299,7 +282,9 @@ function world(routeMode='film_id',contextValue=CONTEXT){
  assert.equal(gets.length,0,'film_id limb does not GET the queue object or the view index');
  assert.equal(texts.some(text=>/prediction-queue/.test(text)),false);
  assert.equal(snapshot.films.find(film=>film.id==='rec-hot').prediction.status,'missing');
- assert.ok(snapshot.films.some(film=>film.id==='film:cold'&&film.inProgramme===false));
+ // Without a census a page lists, beyond the programme, only the Films the retry table names.
+ assert.ok(snapshot.films.some(film=>film.id==='film:backoff'&&film.inProgramme===false));
+ assert.equal(snapshot.films.some(film=>film.id==='film:cold'),false);
  assert.equal(snapshot.queueBody.computed,true);
  context.PredictionComputedDiagnostics={readerFor:()=>null};
  await assert.rejects(()=>context.adminLimboLoad({BUCKET:bucket},NOW),/prediction_computed_diagnostics_unavailable/);
@@ -331,11 +316,7 @@ function world(routeMode='film_id',contextValue=CONTEXT){
  const second=await context.adminLimboLoad(env,NOW);
  assert.equal(gets.length,0);
  assert.deepEqual(first.films,second.films,'unchanged facts give the same films');
- const early=context.limboQueueForHealth(first.queueBody,iso(NOW));
- const later=context.limboQueueForHealth(first.queueBody,iso(NOW+5000));
- assert.equal(Number.isInteger(early.frontier.hot.oldestReadySinceMs),true);
- assert.equal(later.frontier.hot.oldestReadySinceMs,early.frontier.hot.oldestReadySinceMs);
- assert.equal(later.frontier.hot.oldestAgeMs,early.frontier.hot.oldestAgeMs+5000,'age follows the evaluation clock');
+ assert.equal(first.queueBody.frontier,null,'no catalogue frontier without a census');
  const backoff=first.films.find(film=>film.id==='film:backoff');
  assert.equal(backoff.prediction.attempts,2);
  assert.equal(backoff.prediction.failureReason,'validation_error');
@@ -355,33 +336,10 @@ function world(routeMode='film_id',contextValue=CONTEXT){
   predictionQueue:{computed:true,observedAt:iso(NOW),membership:{'film:soon':true},retries:{'film:soon':{attempts:2,retryAt:iso(NOW+3600000),failedAt:iso(NOW-3600000),kind:'validation_error',lastRunId:'run-b'}},counts:{provenEligible:0,eligible:0,unclassified:0,deferred:1,exhausted:0,recoveryWaiting:0,staged:0,nextRetryAt:iso(NOW+3600000)}},
  });
  assert.equal(waiting.issues.find(item=>item.subject.id==='film:soon'&&item.subsystem==='prediction').reason,'retry_waiting');
- const countsOf=body=>[body.counts.provenEligible,body.counts.eligible,body.counts.unclassified,body.counts.deferred,body.counts.exhausted,body.counts.recoveryWaiting,body.counts.staged].join(',');
- const beforeCounts=countsOf(first.queueBody);
- sql(base.file,`UPDATE fx_admission SET eligible=0 WHERE film_id='film:cold';\n${filmSql('film:swap').join(';\n')}`);
- const swapped=await context.adminLimboLoad(env,NOW);
- assert.equal(countsOf(swapped.queueBody),beforeCounts,'the replacement keeps the aggregate counts');
- assert.equal(swapped.films.some(film=>film.id==='film:cold'),false);
- assert.equal(swapped.films.some(film=>film.id==='film:swap'),true);
  sql(base.file,`UPDATE film_prediction_retry SET kind='parse_error', attempts=3 WHERE film_id='film:backoff'`);
  const retried=await context.adminLimboLoad(env,NOW);
- assert.equal(countsOf(retried.queueBody),beforeCounts);
  assert.equal(retried.films.find(film=>film.id==='film:backoff').prediction.failureReason,'parse_error');
  assert.equal(retried.films.find(film=>film.id==='film:backoff').prediction.attempts,3);
- const idsOf=snapshot=>snapshot.films.map(film=>film.id).sort().join(',');
- const frontierIds=idsOf(retried);
- sql(base.file,`UPDATE fx_admission SET eligible=0 WHERE film_id='film:frontier'`);
- const frontierGone=await context.adminLimboLoad(env,NOW);
- assert.equal(frontierGone.queueBody.counts.unclassified,0);
- assert.equal(idsOf(frontierGone),frontierIds,'the unclassified film was not an extra, so the film list is unchanged');
- const sinceBefore=frontierGone.queueBody.frontier.hot.oldestReadySinceMs;
- sql(base.file,`UPDATE fx_admission SET input_available_ms=${NOW-DAY} WHERE film_id='film:hot'`);
- const older=await context.adminLimboLoad(env,NOW);
- assert.notEqual(older.queueBody.frontier.hot.oldestReadySinceMs,sinceBefore);
- assert.equal(idsOf(older),frontierIds,'a ready-since change does not rewrite the film rows');
- sql(base.file,`INSERT INTO prediction_batch_stage (film_id,position,item_digest,held_by_run_id,held_at,body_bytes,item_json) VALUES ('film:current',0,'digest01',NULL,NULL,2,'{}')`);
- const held=await context.adminLimboLoad(env,NOW);
- assert.equal(held.queueBody.counts.staged,1);
- assert.equal(idsOf(held),frontierIds,'a held count is not a new film row');
  assert.equal(gets.length,0,'a changed projection still does not GET the queue object');
 }
 
@@ -406,7 +364,7 @@ function world(routeMode='film_id',contextValue=CONTEXT){
  vm.runInContext(fs.readFileSync('src/admin/limbo.js','utf8'),context,{filename:'src/admin/limbo.js'});
  const snapshot=await context.adminLimboLoad({BUCKET:{get:async()=>{gets.push('get');return {text:async()=>'x'.repeat(2_000_000)};}}},NOW);
  assert.equal(gets.length,0);
- assert.deepEqual(snapshot.films.map(film=>film.id).filter(id=>id.startsWith('film:sample-')).sort(),['film:sample-0','film:sample-1']);
+ assert.deepEqual(snapshot.films.filter(film=>film.id.startsWith('film:sample-')),[],'no catalogue walk on a page load');
 }
 await nonFunctional('film-prediction-computed-diagnostics-heap',async()=>{
  const bulk=world();
@@ -431,7 +389,7 @@ await nonFunctional('film-prediction-computed-diagnostics-heap',async()=>{
  const snapshot=await context.adminLimboLoad({BUCKET:{get:async()=>{gets.push('get');return {text:async()=>'x'.repeat(2_000_000)};}}},NOW);
  const grown=process.memoryUsage().heapUsed-before;
  assert.equal(gets.length,0);
- assert.ok(snapshot.films.length>400,String(snapshot.films.length));
+ assert.ok(snapshot.films.length<10,String(snapshot.films.length));
  assert.ok(grown<48*1024*1024,'new-path limb heap delta '+grown);
 });
 

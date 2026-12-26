@@ -636,9 +636,11 @@ function computedQueueIssues(context, queue) {
   const issues = [];
   const observed = clock.at(queue.raw.observedAt);
   const counts = isObject(queue.raw.counts) ? queue.raw.counts : {};
+  // A page load reads no catalogue census: nothing about the queue as a whole is claimed, only the exhausted retries the retry table proves.
+  const censusRead = counts.census !== 'not_read';
   const unclassified = Number(counts.unclassified) || 0;
   const proven = Number.isInteger(counts.provenEligible) ? counts.provenEligible : 0;
-  const deferred = Number(counts.deferred) || 0;
+  const deferred = censusRead ? Number(counts.deferred) || 0 : 0;
   const exhausted = Number(counts.exhausted) || 0;
   const recovery = Number(counts.recoveryWaiting) || 0;
   const held = Number(counts.staged) || 0;

@@ -155,6 +155,23 @@ page.input = {
 run('input.background.runNow=input.runNow;Object.assign(overviewState,input,{fresh:{events:input.events,more:true,at:input.data.checkedAt}})');
 const todo = run('overviewTodoHtml(overviewState)');
 assert.match(todo, /Прогнозы не считаются 23 дня/);
+// The predictions card is true in every state: a success minutes old is never «stopped for 0 days», a stall of hours counts hours, and a passed run is not the cause.
+const predictionsCard = minutes => {
+  const at = new Date(now - minutes * 60000).toISOString();
+  const body = context.__build(facts({monitor: monitor({streams: [{stream: 'predictions', state: 'degraded', issues: [{key: 'predictions_no_progress'}]}], openIssues: [{key: 'predictions_no_progress', critical: true, firstSeenAt: at}]}), clocks: ok({predictions: {progressAt: at}}),
+    predictionRuns: ok([{stage: 'complete', at}])}), {MONITOR: 'on'}, now);
+  page.one = JSON.parse(JSON.stringify(body));
+  return {state: byId(body).predictions.state, html: run('overviewTodoHtml({...overviewState,attention:null,data:{...one,todo:one.todo.filter(row=>row.kind==="predictions")}})')};
+};
+const fresh = predictionsCard(20);
+assert.equal(fresh.state, 'y');
+assert.match(fresh.html, /расчёт прошёл, тревога ещё не снята/);
+assert.doesNotMatch(fresh.html, /не считаются|включены ли задачи/);
+const hourly = predictionsCard(150);
+assert.equal(hourly.state, 'r');
+assert.match(hourly.html, /Прогнозы не считаются 2 часа/);
+assert.match(hourly.html, /После запуска [^<]* новых расчётов нет/);
+assert.doesNotMatch(hourly.html, /0 дней/);
 assert.match(todo, /ошибка API на стороне ChatGPT/);
 assert.match(todo, /data-switch="predictions"/);
 assert.match(todo, /data-switch="enrichment" aria-label="Возобновить: Обогащение фильмов"/);
