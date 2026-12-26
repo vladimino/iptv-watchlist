@@ -96,6 +96,7 @@ assert.equal(count(),dirty+2);
 const applied=await P.applyPlan(env,plan,{digest:plan.digest,now:()=>AT});
 assert.equal(applied.written,19-4-2,JSON.stringify(applied));
 assert.equal(applied.notWritten,6);
+assert.deepEqual(applied.notWrittenByReason,{already_has_basis:2,film_revision_moved:2,pointer_moved:2});
 assert.equal(count(),dirty+15);
 assert.equal((await P.applyPlan(env,plan,{digest:plan.digest})).written,0,'a replay writes nothing');
 for(const film of [moved,repointed])assert.equal(run(`SELECT COUNT(*) AS n FROM film_prediction_basis WHERE film_id=${q(film.id)}`)[0].n,0);
@@ -113,7 +114,16 @@ assert.deepEqual(M.compareBasis(stored(plain),await current(plain)).changed,['ye
 for(const film of [translated])assert.equal(M.compareBasis(stored(film),await current(film)).status,'same');
 for(const film of [rewritten,both])assert.deepEqual(M.compareBasis(stored(film),await current(film)).changed,['synopsis']);
 // ---- a second dry run covers only what is still missing ----
-const again=await P.dryRun(env,{now:()=>AT});
+const reads=[];
+const spy=(readEnv,ids)=>{reads.push(ids);return M.readModelInputs(readEnv,ids);};
+const again=await P.dryRun(env,{now:()=>AT,read:spy});
+assert.deepEqual(reads,[[moved.id]],'model inputs are read only for Films with an owner without a basis');
+// sparse pending Films across many owner pages are read in one batch, and the plan is the same
+reads.length=0;
+const paged=await P.dryRun(env,{now:()=>AT,read:spy,pageFilms:2});
+assert.deepEqual(reads,[[moved.id]]);
+assert.deepEqual([paged.digest,paged.counts],[again.digest,again.counts]);
+reads.length=0;
 assert.equal(again.counts.planned,2,'the moved Film');
 assert.equal(again.counts.alreadyBaseline,15);
 
