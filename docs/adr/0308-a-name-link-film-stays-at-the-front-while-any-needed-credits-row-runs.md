@@ -1,9 +1,9 @@
 # ADR 0308: A name-link Film stays at the front while any credits row the link needs is runnable
 
-**Status:** Proposed
-**Original decision date:** unknown (awaits the Product Owner decision)
+**Status:** Accepted
+**Original decision date:** 2026-12-26 (Europe/Madrid). Selected option: **A, accept and merge** (a marked Film stays at the front while its `letterboxd` rows, or the `tmdb` rows needed for linking, are runnable)
 **Recorded at:** 2026-12-26
-**Approval source:** not documented (the Product Owner has not decided yet)
+**Approval source:** [Product Owner decision, recorded by the Controller](https://github.com/vladimino/iptv-watchlist/pull/2337#issuecomment-8088680452)
 **Related work:** [AIR-1013](https://trello.com/c/v0KwICCg)
 **Supersedes:** None. It amends point 1 of [ADR 0291](0291-name-link-films-go-to-the-front-of-the-film-queue.md), which otherwise stands.
 **Superseded by:** None
