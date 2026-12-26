@@ -138,7 +138,7 @@ function adminGroup(kind, items, next, state) {
   return `<section class="admin-group" data-admin-group="${kind}">${pending}<div class="admin-group-items pl-list">${items.map(item => adminHit(item, kind, state)).join('')}</div>${more}</section>`;
 }
 
-// The Film card (AIR-936 facts): poster, titles, year, TMDB link, the title form of the review record, director and cast.
+// The Film card (AIR-936 facts): poster, titles, year, TMDB and Letterboxd links, the title form of the review record, director and cast.
 function adminFilmPoster(metadata, title) {
   const url = metadata && typeof metadata.poster === 'string' && metadata.poster.startsWith('https://') ? metadata.poster : '';
   return url ? `<figure class="pc-photo"><img src="${adminEscape(url)}" alt="Постер: ${adminEscape(title)}" width="112" height="168" decoding="async" referrerpolicy="no-referrer"></figure>` : '';
@@ -146,6 +146,13 @@ function adminFilmPoster(metadata, title) {
 function adminFilmTmdbLink(claims) {
   const ids = [...new Set((claims || []).filter(item => item && item.scheme === 'tmdb' && /^[1-9]\d{0,11}$/.test(String(item.value))).map(item => String(item.value)))];
   return ids.length === 1 ? `<a href="https://www.themoviedb.org/movie/${ids[0]}" target="_blank" rel="noopener noreferrer">TMDB ↗</a>` : '';
+}
+// `letterboxdTarget` is the film card rule of public/app.js (build.mjs puts it into this bundle): the stored film page, else the Letterboxd code, else the TMDB redirect.
+function adminFilmLetterboxdLink(claims, url) {
+  const one = scheme => { const values = [...new Set((claims || []).filter(item => item && item.scheme === scheme && item.value != null).map(item => String(item.value)))]; return values.length === 1 ? values[0] : ''; };
+  const tmdbId = one('tmdb');
+  const target = typeof letterboxdTarget === 'function' ? letterboxdTarget({letterboxdUrl: url, letterboxdLid: one('letterboxd'), tmdbId, canonicalIdentity: 'tmdb:' + tmdbId}, {catalog: true}) : null;
+  return target ? `<a href="${adminEscape(target.href)}" target="_blank" rel="noopener noreferrer">Letterboxd ↗</a>` : '';
 }
 // The owner's own variants (AIR-1122): what «Добавить вариант» has stored.
 function adminFilmVariants(metadata) {
@@ -197,7 +204,7 @@ function adminCanonicalPanel(detail, form = '') {
   // The original title is the heading only when no canonical title exists; a conflict or an unavailable title keeps its own state.
   const fallback = !title && display.state === 'title_missing' && original;
   const heading = title || (fallback ? original : (ADMIN_TITLE_STATE_TEXT[display.state] || 'нет названия'));
-  const meta = [metadata.year ? adminEscape(metadata.year) : '', adminFilmTmdbLink(detail.claims)].filter(Boolean).join('<span aria-hidden="true">·</span>');
+  const meta = [metadata.year ? adminEscape(metadata.year) : '', adminFilmTmdbLink(detail.claims), adminFilmLetterboxdLink(detail.claims, metadata.url)].filter(Boolean).join('<span aria-hidden="true">·</span>');
   const conflict = display.state === 'title_conflict' && display.conflict ? `<p class="pc-warn">Варианты названия: ${(display.conflict.candidates || []).map(item => adminEscape(item.value)).join(' · ')}</p>` : '';
   const redirected = detail.redirectedFrom && detail.redirectedFrom.length ? '<p class="pc-warn">Открыт фильм, с которым объединили запрошенный.</p>' : '';
   const closed = adminTitleClosed(detail);

@@ -2,6 +2,7 @@
 // between active and paused. NOT the page: `/admin/settings` (the checkbox UI) is card CU. Activation is an owner production operation (card C2) and is NOT reachable from here.
 //  GET  /api/admin/settings                         the EFFECTIVE state, a pure read (registered in the GET write baseline): control, the last run, whether a run is still draining after a pause, counts, active upstream cooldowns,
 //                                                   the Films in `identity_disagreement` or with a part in `needs_attention` / `deferred_repair`, with the lists the producer keeps for owner review.
+//  GET  /api/admin/settings?view=attention          those rows grouped per Film for «Обзор», only once the attention index exists (AIR-1178)
 //  POST /api/admin/settings/catalog-enrichment      {action:'pause'|'resume', expectedRevision, requestId}  or  {action:'retry', filmId, part?, source?, expectedRows, requestId}
 // The Worker ITSELF verifies the Access JWT (signature, issuer, audience `ADMIN_ACCESS_AUD`, expiry, through the verifier `/mcp` uses) and the owner (`ADMIN_OWNER_EMAIL`), plus its own Origin, the action header and a JSON
 // content type; unconfigured is closed (503). Pause and resume are ONE compare-and-swap on the control row's `revision` through the store's own function, and the answer is a READBACK: `applied`, `rejected` (409, the current
@@ -13,6 +14,12 @@ const CATALOG_ENRICHMENT_ATTENTION_LIMIT=50;
 const CATALOG_ENRICHMENT_REQUEST_ID=/^[A-Za-z0-9:._-]{8,100}$/;
 const CATALOG_ENRICHMENT_PARTS=['core','credits','localization'];
 const CATALOG_ENRICHMENT_SOURCES=['letterboxd','tmdb','wikidata'];
+// The attention rows (AIR-1178). The bounded form names the partial index of migrations/staged/catalog-enrichment-attention-index.sql; until that index is applied SQLite refuses the statement ("no such index") and nothing is read.
+const CATALOG_ENRICHMENT_ATTENTION_INDEX='catalog_enrichment_state_attention';
+// The status list is the index predicate: change both together, or the planner cannot use the index.
+const catalogAttentionSql=hint=>`SELECT film_id,part,source,slot,status,reason,failure_class,failure_signature,failures,transport_streak,pending_since,retry_at,updated_at,film_json FROM catalog_enrichment_state ${hint}WHERE status IN ('identity_disagreement','needs_attention','deferred_repair') ORDER BY updated_at DESC,film_id LIMIT ?`;
+const CATALOG_ENRICHMENT_DUE_CAP=5000;
+const catalogAbsentIndex=error=>/no such index/i.test(String(error?.cause?.message||error?.message||error));
 const catalogAbsentTable=error=>/no such table/i.test(String(error?.cause?.message||error?.message||error));
 
 // ---- the effective state: a pure read ----
@@ -90,6 +97,23 @@ async function catalogProvenanceTotals(first,all,db){
  }catch{/* reported as unavailable */}
  return {configured:true,mode:control.mode,revision:Number(control.revision),history,languageUpgradesWaiting:waiting,outcomes,receipts};
 }
+// -> {indexed, rows}. `rows` is the bounded read, or null when the index is not there (`indexed:false`) or the read failed.
+async function catalogAttentionBounded(all){
+ try{return {indexed:true,rows:await all(catalogAttentionSql('INDEXED BY '+CATALOG_ENRICHMENT_ATTENTION_INDEX+' '),[CATALOG_ENRICHMENT_ATTENTION_LIMIT+1])};}
+ catch(error){return {indexed:!catalogAbsentIndex(error),rows:null};}
+}
+function catalogAttentionRow(row){
+ let film=null;try{film=row.film_json?JSON.parse(row.film_json):null;}catch{film=null;}
+ return {filmId:row.film_id,part:row.part,source:row.source,slot:Number(row.slot),status:row.status,reason:row.reason,failureClass:row.failure_class,failureSignature:row.failure_signature,failures:Number(row.failures),transportStreak:Number(row.transport_streak),pendingSince:row.pending_since,retryAt:row.retry_at,updatedAt:row.updated_at,
+  lists:film?{fallbackFill:film.fallbackFill||[],unconfirmedAgreement:film.unconfirmedAgreement||[],writtenUnderSupersededAnchor:film.writtenUnderSupersededAnchor||[],supersededKept:film.supersededKept||[],disagreement:film.disagreement||null}:null,retry:{action:'retry',filmId:row.film_id,part:row.part==='film'?undefined:row.part,source:row.source==='*'?undefined:row.source}};
+}
+// Films with due part work. With the index applied the read stops after CATALOG_ENRICHMENT_DUE_CAP rows of the runnable index (held rows are not runnable and are not counted); `capped` then marks `films` as a lower bound.
+async function catalogDue(first,indexed){
+ if(!indexed)return first("SELECT COUNT(DISTINCT film_id) AS films,MIN(due_since) AS oldest FROM catalog_enrichment_state WHERE part<>'film' AND status IN ('due','deferred_repair')").then(row=>({films:Number(row?.films??0),oldestDueSince:row?.oldest??null}));
+ const row=await first("SELECT COUNT(*) AS n,COUNT(DISTINCT film_id) AS films,MIN(due_since) AS oldest FROM (SELECT film_id,due_since FROM catalog_enrichment_state INDEXED BY catalog_enrichment_state_runnable WHERE part<>'film' AND status IN ('due','deferred_repair') AND held=0 LIMIT ?)",[CATALOG_ENRICHMENT_DUE_CAP+1]);
+ const capped=Number(row?.n??0)>CATALOG_ENRICHMENT_DUE_CAP;
+ return {films:Number(row?.films??0),oldestDueSince:capped?null:row?.oldest??null,...(capped?{capped:true}:{})};
+}
 async function catalogEnrichmentEffective(env){
  const db=env.DB;
  if(!db)return {configured:false,reason:'no_database'};
@@ -113,16 +137,14 @@ async function catalogEnrichmentEffective(env){
  const lease=await first("SELECT lease_id,lease_until FROM projection_run WHERE projection='catalog_enrichment' AND lease_id IS NOT NULL").catch(()=>null);
  out.draining=out.control.state==='paused'&&!!out.lastRun&&out.lastRun.state==='started'?{leaseUntil:lease?.lease_until??null}:null;
  out.signals=await first("SELECT COUNT(*) AS pending,MIN(armed_at) AS oldest FROM enrichment_signal WHERE state='pending'").then(row=>({pending:Number(row?.pending??0),oldestArmedAt:row?.oldest??null})).catch(()=>null);
- out.due=await first("SELECT COUNT(DISTINCT film_id) AS films,MIN(due_since) AS oldest FROM catalog_enrichment_state WHERE part<>'film' AND status IN ('due','deferred_repair')").then(row=>({films:Number(row?.films??0),oldestDueSince:row?.oldest??null})).catch(()=>null);
+ const bounded=await catalogAttentionBounded(all);
+ out.due=await catalogDue(first,bounded.indexed).catch(()=>null);
  // ADR 0260: the owner switch of the Letterboxd resource-class cooldown, read apart from the mode (an absent column or row is null: isolation is off); class rows are listed with their `scope` key like any other.
  out.resourceIsolation=await all('SELECT resource_isolation FROM upstream_coordination WHERE id = 1').then(rows=>rows[0]?.resource_isolation??null).catch(()=>null);
  out.cooldowns=await all('SELECT scope,until_at,reason FROM upstream_cooldown ORDER BY scope').then(rows=>rows.map(row=>({scope:row.scope,untilAt:Number(row.until_at),reason:row.reason}))).catch(()=>[]);
- const attention=await all(`SELECT film_id,part,source,slot,status,reason,failure_class,failure_signature,failures,transport_streak,pending_since,retry_at,updated_at,film_json FROM catalog_enrichment_state WHERE status IN ('identity_disagreement','needs_attention','deferred_repair') ORDER BY updated_at DESC,film_id LIMIT ?`,[CATALOG_ENRICHMENT_ATTENTION_LIMIT+1]).catch(()=>null);
- out.attention=attention&&attention.slice(0,CATALOG_ENRICHMENT_ATTENTION_LIMIT).map(row=>{
-  let film=null;try{film=row.film_json?JSON.parse(row.film_json):null;}catch{film=null;}
-  return {filmId:row.film_id,part:row.part,source:row.source,slot:Number(row.slot),status:row.status,reason:row.reason,failureClass:row.failure_class,failureSignature:row.failure_signature,failures:Number(row.failures),transportStreak:Number(row.transport_streak),pendingSince:row.pending_since,retryAt:row.retry_at,updatedAt:row.updated_at,
-   lists:film?{fallbackFill:film.fallbackFill||[],unconfirmedAgreement:film.unconfirmedAgreement||[],writtenUnderSupersededAnchor:film.writtenUnderSupersededAnchor||[],supersededKept:film.supersededKept||[],disagreement:film.disagreement||null}:null,retry:{action:'retry',filmId:row.film_id,part:row.part==='film'?undefined:row.part,source:row.source==='*'?undefined:row.source}};
- });
+ // before the index is applied the page keeps the earlier unbounded read, so it shows the same list as before
+ const attention=bounded.indexed?bounded.rows:await all(catalogAttentionSql(''),[CATALOG_ENRICHMENT_ATTENTION_LIMIT+1]).catch(()=>null);
+ out.attention=attention&&attention.slice(0,CATALOG_ENRICHMENT_ATTENTION_LIMIT).map(catalogAttentionRow);
  out.attentionTruncated=!!attention&&attention.length>CATALOG_ENRICHMENT_ATTENTION_LIMIT;
  out.provenance=await catalogProvenanceTotals(first,all,db);
  return out;
@@ -226,10 +248,25 @@ async function catalogAttentionTitles(env,state){
  state.attention=state.attention.map(row=>({...row,title:titles.get(row.filmId)?.value||originals.get(row.filmId)||null}));
  return state;
 }
+// GET /api/admin/settings?view=attention: the read for the per-Film «Повторить» of «Обзор». Only the bounded read: without the index it answers `index_missing` and scans nothing. `films[].rows` are the `expectedRows`
+// of one retry of that Film (POST /api/admin/settings/catalog-enrichment); a Film cut by the row limit carries only the rows listed.
+async function catalogAttentionFilms(env){
+ if(!env.DB)return {available:false,reason:'no_database',films:null};
+ const bounded=await catalogAttentionBounded(async(sql,params)=>(await env.DB.prepare(sql).bind(...params).all()).results||[]);
+ if(!bounded.indexed)return {available:false,reason:'index_missing',films:null};
+ if(!bounded.rows)return {available:false,reason:'read_failed',films:null};
+ const {attention}=await catalogAttentionTitles(env,{attention:bounded.rows.slice(0,CATALOG_ENRICHMENT_ATTENTION_LIMIT).map(catalogAttentionRow)});
+ const films=new Map();
+ for(const row of attention){
+  if(!films.has(row.filmId))films.set(row.filmId,{filmId:row.filmId,title:row.title??null,rows:[]});
+  films.get(row.filmId).rows.push({part:row.part,source:row.source,slot:row.slot,status:row.status,reason:row.reason,updatedAt:row.updatedAt});
+ }
+ return {available:true,films:[...films.values()],truncated:bounded.rows.length>CATALOG_ENRICHMENT_ATTENTION_LIMIT};
+}
 async function adminSettingsRoute(request,env,url){
  if(url.pathname==='/api/admin/settings'){
   if(request.method!=='GET'&&request.method!=='HEAD')return adminError('method_not_allowed',405);
-  try{return json(await catalogAttentionTitles(env,await catalogEnrichmentEffective(env)));}catch{return adminError('unavailable',503);}
+  try{return json(url.searchParams.get('view')==='attention'?await catalogAttentionFilms(env):await catalogAttentionTitles(env,await catalogEnrichmentEffective(env)));}catch{return adminError('unavailable',503);}
  }
  if(url.pathname!=='/api/admin/settings/catalog-enrichment')return adminError('not_found',404);
  if(request.method!=='POST')return adminError('method_not_allowed',405);

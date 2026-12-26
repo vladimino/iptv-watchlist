@@ -3002,7 +3002,7 @@ function footerPartAnswer(part,full){
  for(const key of FOOTER_PARTS[part])answer[key]=key==='epgTmdb'?footerPick(full.epgTmdb,FOOTER_PART_EPG[part]):full[key];
  return full.degraded?{...answer,degraded:full.degraded}:answer;
 }
-async function footerStatus(env,part=null){
+async function footerStatus(env,part=null,backlogCapped=false){
  const stateRead=!part||part==='state',recognitionRead=!part||part==='recognition',indexRead=!part||part==='index';
  // AIR-993: how long each source of this read took (source names and milliseconds only), so the next saving is chosen by measurement. Sources read together overlap.
  const degraded=[],stages={},startedAt=Date.now(),guard=footerGuard(env,degraded,stages);
@@ -3126,6 +3126,8 @@ async function footerStatus(env,part=null){
  if(stateRead&&answer.integrations)answer.integrations=footerPausedIntegrations(answer.integrations,pause);
  // AIR-1152: the planned starts ride in their own field of the `state` part.
  if(stateRead){const started=Date.now();answer.schedule=await footerSchedule(env,{now:started,sources:answer.integrations?.sources,continuation});answer.schedule=footerPausedSchedule(answer.schedule,pause,answer.integrations?.sources);stages.schedule=Date.now()-started;}
+ // ADR 0302 amendment 1 (Proposed): the drain's last Person measurement is read only with the details, and only when the page saw its own Person count capped.
+ if(part==='recognition'&&backlogCapped&&typeof CatalogEnrichmentStore!=='undefined'&&!!env?.DB){answer.personBacklog=await guard('person_backlog',()=>CatalogEnrichmentStore.readFooterPersonBacklog(env))??null;if(degraded.includes('person_backlog'))answer.degraded=[...degraded];}
  if(recognitionRead&&answer.epgTmdb)answer.epgTmdb.finds=footerFinds(counts,ledger?.statuses);
  // AIR-993: the line also names what the answer shows as unknown (source and block names only), so «нет данных» on a page has a cause in the logs.
  const unknownBlocks=[collection&&collection.state!=='ok'&&'collection',indexRead&&!coverageKnown&&'coverage'].filter(Boolean);
@@ -5638,7 +5640,7 @@ if(['POST','PUT'].includes(request.method)){try{body=await request.json();}catch
  if(path==='/api/enrichment/footer/status'&&request.method==='GET'){
   const part=url.searchParams.get('part');
   if(part!==null&&!Object.hasOwn(FOOTER_PARTS,part))return json({error:'Invalid part'},400);
-  try{return json(await footerStatus(env,part));}
+  try{return json(await footerStatus(env,part,url.searchParams.get('backlog')==='capped'));}
   catch(error){const refused=canonicalCatalogReadRefusal(error);if(refused)return refused;throw error;}
  }
  if(path==='/api/enrichment/complete'&&request.method==='POST')return timedBatchStep(env,'batch_complete',body,requestId,async timed=>(await auxRouteGate(timed))||filmRoutedStep(timed,()=>taskOwnerGate(timed,body,()=>observedPrediction(timed,body,()=>predictionWriter(timed,owned=>enrichmentComplete(owned,body,requestId)),'complete',requestId)),()=>filmComplete(timed,body,requestId)));

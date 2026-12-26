@@ -385,4 +385,28 @@ const req=over=>({action:'pause',expectedRevision:2,requestId:'req-00000001',...
  assert.deepEqual([paused.body.outcome,resumed.status,resumed.body.outcome],['applied',200,'applied'],'a wake that throws is swallowed: the owner action still answers applied');
  quiet.kick=original;
 }
+// ---- AIR-1181: the staged attention index. Without it the earlier read stays and `?view=attention` scans nothing; with it the same list comes from the index ----
+{
+ const {file,env}=world();activate(file);
+ const get=query=>call(env,'/api/admin/settings'+query,{method:'GET',payload:undefined,type:null,action:null,token:null,origin:null});
+ const later='2026-11-26T11:00:00.000Z';
+ sql(file,`INSERT INTO catalog_enrichment_state (film_id,part,source,slot,status,due_since,updated_at) VALUES ('film:a','film','*',0,'identity_disagreement','${T}','${T}'),('film:a','credits','tmdb',0,'deferred_repair','${T}','${later}'),('film:a','core','tmdb',0,'due','${T}','${T}');`);
+ const before=(await get('')).body;
+ assert.deepEqual((await get('?view=attention')).body,{available:false,reason:'index_missing',films:null},'no index: unknown, never an empty list');
+ assert.deepEqual(before.due,{films:1,oldestDueSince:T});
+ sql(file,fs.readFileSync('migrations/staged/catalog-enrichment-attention-index.sql','utf8'));
+ const after=(await get('')).body;
+ assert.deepEqual([after.attention,after.attentionTruncated,after.due],[before.attention,before.attentionTruncated,before.due],'the index changes the cost, not the answer');
+ const view=(await get('?view=attention')).body;
+ assert.deepEqual([view.available,view.truncated,view.films.length,view.films[0].filmId],[true,false,1,'film:a']);
+ assert.deepEqual(view.films[0].rows.map(row=>[row.part,row.status,row.updatedAt]),[['credits','deferred_repair',later],['film','identity_disagreement',T]]);
+ const retried=await call(env,WRITE,{payload:{action:'retry',requestId:'req-00000009',filmId:'film:a',expectedRows:view.films[0].rows.map(({part,source,slot,status,updatedAt})=>({part,source,slot,status,updatedAt}))}});
+ assert.deepEqual([retried.status,retried.body.outcome],[200,'applied'],'the rows of one Film are the expectedRows of one retry');
+ assert.deepEqual((await get('?view=attention')).body.films,[],'a retried Film leaves the list');
+ // the due count stops at its cap and says so
+ sql(file,`WITH RECURSIVE g(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM g WHERE n<5002) INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) SELECT 'film:n'||n,2,NULL,'N','${T}' FROM g;
+  INSERT INTO catalog_enrichment_state (film_id,part,source,slot,status,due_since,updated_at) SELECT id,'core','tmdb',0,'due','${T}','${T}' FROM film WHERE id LIKE 'film:n%';`);
+ const capped=(await get('')).body.due;
+ assert.deepEqual([capped.capped,capped.oldestDueSince,capped.films<=5001],[true,null,true],'a lower bound is marked, and no oldest date is claimed from a partial read');
+}
 console.log('catalog enrichment settings: ok');

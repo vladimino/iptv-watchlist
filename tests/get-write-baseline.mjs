@@ -10,6 +10,9 @@ export const PREFIX_ROUTES={
  '/api/admin/people/':[],
  '/api/admin/dashboard':['/api/admin/dashboard'],
  '/api/admin/health':['/api/admin/health'],
+ '/api/admin/limb/':[], // ADR 0306: its two reads are registered below
+ '/api/admin/limb/stuck':['/api/admin/limb/stuck'],
+ '/api/admin/limb/candidates':['/api/admin/limb/candidates?key=hot%20film%7C2020'],
  '/api/admin/limbo':['/api/admin/limbo','/api/admin/limbo?cause=backoff&subsystem=prediction&kind=film&age=14&limit=5'],
  '/api/admin/identity-work/owner-action':['/api/admin/identity-work/owner-action'],
  '/api/admin/letterboxd/lid-recheck':['/api/admin/letterboxd/lid-recheck'], // AIR-675: POST-only owner re-check; a GET answers 405 and does nothing
@@ -44,7 +47,7 @@ export const SAMPLES=['/api/enrichment/pipeline/status?view=operational','/api/e
 // A query a route needs to reach its real code (without it the route answers 400).
 export const QUERY={'/api/catalog/film-cards':'?id=film%3Aone','/api/enrichment/history':'?filmId=w1','/api/letterboxd/diary':'?filmId=w1'};
 // Static pages: assets, never storage.
-export const PAGES=['/','/admin','/admin/health','/admin/films','/admin/people','/admin-overview.js','/admin/limb','/admin/limbo','/admin/identity','/admin/channels','/admin/settings','/admin/letterboxd','/admin/actions','/events','/films','/film/w1','/styles.css','/filters.css','/filters.js','/scenarios.js','/app.js','/admin.js','/return-home.js','/anticipated.js','/status-footer.js','/people','/person/person%3Aactor%2Fone','/person-card.js','/person-card.css','/person-catalog.js','/person-catalog.css','/person-page.js','/person-page.css','/person-bell.js'];
+export const PAGES=['/','/admin','/admin/health','/admin/films','/admin/people','/admin-overview.js','/admin/limb','/admin/limb/all','/admin-limb.js','/admin/limbo','/admin/identity','/admin/channels','/admin/settings','/admin/letterboxd','/admin/actions','/events','/films','/film/w1','/styles.css','/filters.css','/filters.js','/scenarios.js','/app.js','/admin.js','/return-home.js','/anticipated.js','/status-footer.js','/people','/person/person%3Aactor%2Fone','/person-card.js','/person-card.css','/person-catalog.js','/person-catalog.css','/person-page.js','/person-page.css','/person-bell.js'];
 // MCP: every tool in tools/list is one of these. A read tool is called with these arguments in every scenario; a write tool is never called (it writes by contract).
 export const MCP_READ_TOOLS={
  probe_read:{},enrichment_schema:{},enrichment_profile:{},enrichment_runner:{},enrichment_queue:{},enrichment_status:{},
