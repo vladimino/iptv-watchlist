@@ -10,16 +10,16 @@
 
 ## Context
 
-ADR 0291 defines a front Film by its `letterboxd` credits rows. Under TMDB credits ([ADR 0269](0269-finish-c1-universal-enrichment-and-converge-worker-fallback-writers.md)) those rows settle, for example as `not_applicable`/`other_credit_source`, while the link still waits on the `tmdb` rows: further slots of a long cast, `name_link_pending`, or slot 0 not yet fetched. A read-only production check, reported with this work, found 28 marked Films in that state that the ordinary queue was not reaching.
+ADR 0291 defines a front Film by its `letterboxd` credits rows. Under TMDB credits ([ADR 0269](0269-finish-c1-universal-enrichment-and-converge-worker-fallback-writers.md)) those rows settle, for example as `not_applicable`/`other_credit_source`, while the link still waits on the `tmdb` rows. A read-only production check, reported with this work, found 28 marked Films in that state that the ordinary queue was not reaching.
 
 ## Decision
 
 Point 1 reads: a front Film is one whose `source_changed`/`letterboxd`/`credits` signal carries `cause_ref=air_1013_name_link` and that has **at least one runnable credits row the name link needs**. Runnable is unchanged (`due` or `deferred_repair`, not held, not backed off, not `owner_blocked`, no identity disagreement, not redirected). Needed rows are:
 
 - every `letterboxd` credits row;
-- a `tmdb` credits row, when the Film stores a Letterboxd credit or its link is pending (`nameLink` of the Film row). This is the producer's own condition for linking on a TMDB pass.
+- a `tmdb` credits row, when the Film stores a Letterboxd credit or its link is pending. This is the same condition under which a TMDB pass links.
 
-The list stays derived at run time: signal rows by key, state and credits by primary key, no migration or stored state. Points 2 to 5 are unchanged.
+The list stays derived at run time: no migration or stored state. Points 2 to 5 are unchanged.
 
 ## Alternatives considered
 
@@ -28,7 +28,7 @@ The list stays derived at run time: signal rows by key, state and credits by pri
 
 ## Consequences
 
-The affected Films go ahead of other non-core work until their `tmdb` rows settle. A Film gets one step per run, and a Letterboxd transport outcome still ends the priority for the run. A row that the producer keeps `due` without a backoff (a Person or credit unit that is refused on every attempt) keeps its Film at the front, at one step per run, as a `letterboxd` row already does under ADR 0291; `--withdraw` lifts it. The operator's `outstandingBefore` now counts due credits rows of both sources.
+The affected Films go ahead of other non-core work until their `tmdb` rows settle. A Film gets one step per run, and a Letterboxd transport outcome still ends the priority for the run. A row that the producer keeps `due` without a backoff (a Person or credit unit that is refused on every attempt) keeps its Film at the front, at one step per run, as a `letterboxd` row already does under ADR 0291; `--withdraw` lifts it.
 
 ## Recovery and migration boundary
 
@@ -36,5 +36,4 @@ Reverting the code restores the ADR 0291 list; no data is converted. This record
 
 ## Evidence
 
-- **Implementation:** [`src/catalog-enrichment-drain.js`](../../src/catalog-enrichment-drain.js) (`frontFilms`), [`tests/canonical-person-name-link-rearm.mjs`](../../tests/canonical-person-name-link-rearm.mjs).
 - **Uncertainty:** how many of the 28 Films store a Letterboxd credit or have a pending link was not checked; the others have nothing to link and get no priority.
