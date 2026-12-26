@@ -12,9 +12,9 @@ assert.match(ASSETS['/admin/limb'].body, /id="garden"/);
 
 const film = (tmdbId, title, year, runtime, refusal = null) => ({tmdbId, title, original: title, year, runtime, countries: [], directors: [], cast: [], overview: null, poster: null, refusal});
 const row = (key, title, year, group = 'year') => ({key, title, year, minutes: [89], group});
-const answer = (title, year, candidates, extra = {}) => ({programme: {title, year, minutes: [89], description: '<b>x</b>', categories: []}, query: title, candidates, searchFailed: false, ...extra});
+const answer = (title, year, candidates, extra = {}) => ({programme: {title, year, minutes: [89], description: '<b>x</b>', categories: []}, query: title, candidates, decisionHash: 'hash-1', searchFailed: false, ...extra});
 
-async function boot({rows, cards, next = null, later, execute = {state: 'applied'}, stuck} = {}) {
+async function boot({rows, cards, next = null, later, execute = {state: 'applied'}, stuck, hash = 'hash-1'} = {}) {
   const sent = [], listeners = {};
   const garden = {innerHTML: '', addEventListener: (type, fn) => { listeners[type] = fn; }};
   const store = new Map(later ? [['limb-later', JSON.stringify(later)]] : []);
@@ -26,8 +26,8 @@ async function boot({rows, cards, next = null, later, execute = {state: 'applied
     if (call.path === '/limb/stuck') return stuck ? stuck(call) : reply({rows, next});
     if (call.path === '/limb/candidates') return cards[call.params.get('key')] ? reply(cards[call.params.get('key')]) : reply({error: 'storage_unavailable'}, 503);
     if (call.path === '/discovery-recovery') return reply({pin: 'pin-1'});
-    if (call.path === '/discovery-recovery/identity-confirm') return reply({confirmation: {idempotencyKey: call.body.idempotencyKey}});
-    if (call.path === '/discovery-recovery/identity-correct') { if (execute === 'lost') throw new Error('lost'); return reply(execute, execute.state === 'applied' ? 200 : 409); }
+    if (call.path === '/discovery-recovery/identity-confirm') return reply({confirmation: {idempotencyKey: call.body.idempotencyKey}, scope: {decisionHash: hash}});
+    if (call.path === '/discovery-recovery/identity-correct') { if (execute === 'lost') throw new Error('lost'); return reply(execute, execute.status || (execute.state === 'applied' ? 200 : 409)); }
     if (call.path === '/discovery-recovery/revoke-preview') return reply({pin: 'pin-2'});
     if (call.path === '/discovery-recovery/revoke-confirm') return reply({confirmation: {}});
     if (call.path === '/discovery-recovery/revoke-execute') return reply({state: 'applied'});
@@ -126,12 +126,12 @@ const cards = {
 }
 
 // A busy programme check keeps the card; a lost answer is not repeated and not counted.
-for (const [execute, message] of [[{refusal: 'lease_held'}, /Занято/], ['lost', /Неизвестно, сохранилось ли/]]) {
+for (const [execute, message] of [[{refusal: 'lease_held'}, /Занято/], ['lost', /Неизвестно, сохранилось ли/], [{refusal: 'storage_unavailable', status: 503}, /Неизвестно, сохранилось ли/]]) {
   const page = await boot({rows: [rows[0]], cards, execute});
   await page.click('data-pick', '2');
   assert.match(page.html(), message);
   assert.doesNotMatch(page.html(), /class="is-done"|data-undo/);
-  if (execute === 'lost') {
+  if (execute === 'lost' || execute.status === 503) {
     assert.doesNotMatch(page.html(), /data-pick/);
     await page.click('data-act', 'drop');
     assert.match(page.html(), /Ничего не застряло/);
@@ -147,13 +147,28 @@ for (const [execute, message] of [[{refusal: 'lease_held'}, /Занято/], ['l
   assert.deepEqual([page.count('/limb/candidates'), page.writes().length], [2, 0]);
 }
 
-// Empty windows are walked at most five at a time, then only on request.
+// A record that changed since the card was read is not assigned: the card is read again.
+{
+  const page = await boot({rows: [rows[0]], cards, hash: 'hash-2'});
+  await page.click('data-pick', '2');
+  assert.equal(page.count('/discovery-recovery/identity-correct'), 0);
+  assert.equal(page.count('/limb/candidates'), 2);
+  assert.match(page.html(), /успела измениться/);
+}
+
+// Ready rows come first, whatever their group.
+{
+  const page = await boot({rows: [rows[0], {...rows[2], ready: true}], cards});
+  assert.equal(page.sent[1].params.get('key'), 'c|2020');
+}
+
+// Empty windows are walked at most two at a time, then only on request.
 {
   let n = 0;
   const page = await boot({cards, stuck: () => ({ok: true, status: 200, json: async () => ({rows: [], next: 'k' + ++n})})});
-  assert.equal(page.count('/limb/stuck'), 5);
+  assert.equal(page.count('/limb/stuck'), 2);
   await page.click('data-act', 'more');
-  assert.equal(page.count('/limb/stuck'), 10);
+  assert.equal(page.count('/limb/stuck'), 4);
 }
 
 console.log('admin-limb-garden: ok');
