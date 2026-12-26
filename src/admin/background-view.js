@@ -1,4 +1,4 @@
-// AIR-1157 (ADR 0303): the pure view of «Фоновые процессы» on /admin/settings. No DOM, no network.
+// AIR-1157 (ADR 0303): the pure view of the background processes (the «Процессы» tab of the control panel). No DOM, no network.
 const BACKGROUND_ROWS=[
  ['epg','Программа передач','раз в день, с 17:00'],
  ['discovery','Находки','каждый час'],
@@ -76,7 +76,3 @@ function backgroundNotice(background){
  return '';
 }
 const BACKGROUND_ICON={pause:'<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 3h3v10H4zM9 3h3v10H9z"/></svg>',resume:'<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5 13.5 8 4 13.5z"/></svg>',stop:'<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 3h10v10H3z"/></svg>'};
-function backgroundRowsHtml(rows){
- const escape=value=>String(value).replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
- return rows.map((row,index)=>`<li class="background-row${row.paused?' is-paused':''}"><span class="background-dot" data-dot="${row.dot}" aria-hidden="true"></span><span class="background-text"><strong>${escape(row.name)}</strong><span class="muted">${row.state&&row.state!=='включено'?`<b class="background-state">${escape(row.state)}</b> · `:''}${escape(row.schedule)}</span></span>${row.button?`<button type="button" class="background-button ${row.resume?'is-resume':'is-pause'}" data-row="${index}" aria-label="${escape(row.button+': '+row.name)}"${row.action?'':' disabled'}>${BACKGROUND_ICON[row.resume?'resume':'pause']}<span>${escape(row.button)}</span></button>`:''}</li>`).join('');
-}

@@ -3961,7 +3961,7 @@ async function routeRequest(request,env,execution){
   if(['POST','PUT'].includes(request.method)&&request.headers.get('Origin')&&request.headers.get('Origin')!==url.origin)return json({error:'Origin not allowed'},403);
   if(url.pathname.startsWith('/api/enrichment/'))return await enrichmentRoute(request,env,url,execution);
   if(url.pathname.startsWith('/api/d1/'))return await catalogD1Route(request,env,url);
-  if(url.pathname==='/api/admin/dashboard')return await adminDashboardRoute(request,env); // «Обзор»: the bounded traffic-light read
+  if(url.pathname==='/api/admin/dashboard')return await adminDashboardRoute(request,env); // «Панель управления»: the bounded traffic-light read
   if(url.pathname==='/api/admin/health')return await adminHealthRoute(request,env,url);
   if(url.pathname==='/api/admin/channels'||url.pathname.startsWith('/api/admin/channels/'))return await adminChannelsRoute(request,env,url);
   if(url.pathname==='/api/admin/limbo')return await adminLimboRoute(request,env,url);
@@ -4149,7 +4149,7 @@ async function routeRequest(request,env,execution){
  if((request.method==='GET'||request.method==='HEAD')&&url.pathname==='/admin/limbo'){const target=new URL(request.url);target.pathname=['kind','subsystem','cause','causes','age','attention'].some(name=>target.searchParams.has(name))?'/admin/limb/all':'/admin/limb';return new Response(null,{status:302,headers:{Location:target.pathname+target.search,'Cache-Control':'no-store'}});}
  // ADR 0306: a filtered Limb link written before «Застряло» still opens the queues it names.
  if((request.method==='GET'||request.method==='HEAD')&&url.pathname==='/admin/limb'&&['kind','subsystem','cause','causes','age','attention'].some(name=>url.searchParams.has(name)))return adminPageRedirect(url,'/admin/limb/all');
- // «Обзор» is the admin home. An older `/admin?kind=…&id=…` or `?q=` link still opens its section, and the former data health page leads here.
+ // «Панель управления» is the admin home. An older `/admin?kind=…&id=…` or `?q=` link still opens its section, and the former data health page leads here.
  if((request.method==='GET'||request.method==='HEAD')&&url.pathname==='/admin/health')return adminPageRedirect(url,'/admin');
  if((request.method==='GET'||request.method==='HEAD')&&url.pathname==='/admin'&&['kind','q','id'].some(name=>url.searchParams.has(name)))return adminPageRedirect(url,url.searchParams.get('kind')==='person'?'/admin/people':'/admin/films');
  const filmDocument=/^\/film\/([^/]{1,1024})$/.exec(url.pathname);

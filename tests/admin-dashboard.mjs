@@ -1,4 +1,4 @@
-// «Обзор» (GET /api/admin/dashboard): the BUILT Worker over the real migration chain. It answers on an empty database without calling anything green that was not read,
+// «Панель управления» (GET /api/admin/dashboard): the BUILT Worker over the real migration chain. It answers on an empty database without calling anything green that was not read,
 // judges the stored facts, writes nothing, and no statement of it walks a table of the catalogue (ADR 0273 amendment 10). Offline only.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -161,7 +161,7 @@ assert.match(todo, /data-switch="enrichment" aria-label="Возобновить:
 assert.match(todo, /data-channel-save="0"/);
 assert.match(todo, /&lt;b&gt;ES: AMC/);
 assert.match(todo, /href="\/admin\/channels\?queue=unclassified"/);
-assert.match(todo, /href="\/events\?result=error"[^>]*>.*1\+ ошибка/);
+assert.match(todo, /href="\/events\?type=catalog_enrichment"[^>]*>.*Обновление метаданных:<\/b> 1\+ ошибка/);
 assert.doesNotMatch(todo, /data-run="predictions"|data-run="enrichment"|Скопировать|Проверить и вернуть|predictions_no_progress/);
 // «Повторить» per Film (AIR-1185). Unread is said and is never «nothing to sort».
 assert.match(todo, /Фильмы, которые перестали обновляться, не прочитаны/);
@@ -295,10 +295,18 @@ for (const [name, extra] of [['process reads failed', {monitor: healthy}], ['mon
 }
 page.body.processes.forEach(tile => { tile.state = 'g'; });
 assert.match(run('overviewState.data=body;overviewState.attention={available:true,films:[]};overviewTodoHtml(overviewState)'), /Разбирать нечего/);
+// «Пока тебя не было»: one line per kind of process, worst first, linking to that filter of «События»; one button marks all read.
+page.many = [...Array.from({length: 15}, () => ({type: 'catalog_enrichment', report: 'transition', transition: 'sql_warning', counts: {}})), {type: 'catalog_enrichment', report: 'transition', transition: 'enrichment_error', counts: {}},
+  {type: 'started'}, {type: 'unstarted'}, {type: 'taste_profile'}];
+const since = run('overviewState.fresh={events:many,more:false,at:null};overviewSinceHtml(overviewState)');
+assert.match(since, /type=catalog_enrichment"[\s\S]*Обновление метаданных:<\/b> 1 ошибка, 15 предупреждений[\s\S]*type=started"[\s\S]*Просмотр:<\/b> 2 изменения[\s\S]*type=taste_profile"/);
+assert.equal(since.match(/class="ov-row ov-group"/g).length, 3);
+assert.equal(since.match(/<button/g).length, 1);
+assert.match(since, /data-mark-read><svg[\s\S]*<span>Отметить прочитанным<\/span>/);
 // An unread Events page says so and counts nothing.
 const lost = run('overviewState.fresh={failed:true};overviewSinceHtml(overviewState)');
 assert.match(lost, /События не прочитаны/);
 assert.doesNotMatch(lost, /0\+/);
 assert.doesNotMatch(run('overviewState.fresh={events:[],more:true,at:null};overviewSinceHtml(overviewState)'), /0\+/);
-assert.match(fs.readFileSync('public/admin-overview.html', 'utf8'), /<a href="\/admin" aria-current="page"[^>]*>Обзор<\/a>/);
+assert.match(fs.readFileSync('public/admin-overview.html', 'utf8'), /<a href="\/admin" aria-current="page"[^>]*>Панель управления<\/a>/);
 console.log('admin-dashboard: ok');

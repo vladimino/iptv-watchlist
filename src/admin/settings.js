@@ -2,7 +2,7 @@
 // between active and paused. NOT the page: `/admin/settings` (the checkbox UI) is card CU. Activation is an owner production operation (card C2) and is NOT reachable from here.
 //  GET  /api/admin/settings                         the EFFECTIVE state, a pure read (registered in the GET write baseline): control, the last run, whether a run is still draining after a pause, counts, active upstream cooldowns,
 //                                                   the Films in `identity_disagreement` or with a part in `needs_attention` / `deferred_repair`, with the lists the producer keeps for owner review.
-//  GET  /api/admin/settings?view=attention          those rows grouped per Film for «Обзор», only once the attention index exists (AIR-1178)
+//  GET  /api/admin/settings?view=attention          those rows grouped per Film for «Панель управления», only once the attention index exists (AIR-1178)
 //  POST /api/admin/settings/catalog-enrichment      {action:'pause'|'resume', expectedRevision, requestId}  or  {action:'retry', filmId, part?, source?, expectedRows, requestId}
 // The Worker ITSELF verifies the Access JWT (signature, issuer, audience `ADMIN_ACCESS_AUD`, expiry, through the verifier `/mcp` uses) and the owner (`ADMIN_OWNER_EMAIL`), plus its own Origin, the action header and a JSON
 // content type; unconfigured is closed (503). Pause and resume are ONE compare-and-swap on the control row's `revision` through the store's own function, and the answer is a READBACK: `applied`, `rejected` (409, the current
@@ -248,7 +248,7 @@ async function catalogAttentionTitles(env,state){
  state.attention=state.attention.map(row=>({...row,title:titles.get(row.filmId)?.value||originals.get(row.filmId)||null}));
  return state;
 }
-// GET /api/admin/settings?view=attention: the read for the per-Film «Повторить» of «Обзор». Only the bounded read: without the index it answers `index_missing` and scans nothing. `films[].rows` are the `expectedRows`
+// GET /api/admin/settings?view=attention: the read for the per-Film «Повторить» of «Панель управления». Only the bounded read: without the index it answers `index_missing` and scans nothing. `films[].rows` are the `expectedRows`
 // of one retry of that Film (POST /api/admin/settings/catalog-enrichment); a Film cut by the row limit carries only the rows listed.
 async function catalogAttentionFilms(env){
  if(!env.DB)return {available:false,reason:'no_database',films:null};

@@ -649,7 +649,7 @@ The owner's run-now ([ADR 0307](../adr/0307-owner-run-now-of-background-processe
 
 ```mermaid
 flowchart LR
-    owner["Settings page"] -->|"owner POST"| table[("D1 background_pause")]
+    owner["Control panel, processes tab"] -->|"owner POST"| table[("D1 background_pause")]
     table --> cron["Cron branches"]
     table --> steps["Workflow step boundaries: sleep while held"]
     table --> starts["Prediction batch start: 409"]

@@ -1,4 +1,4 @@
-// Owner-only admin home «Обзор»: GET /api/admin/dashboard. One read for the to-do list and the background processes of the three tabs.
+// Owner-only admin home «Панель управления»: GET /api/admin/dashboard. One read for the to-do list and the background processes of the three tabs.
 // Every statement is a point read, an index walk over a short time window, or a table that stays small (channels, import jobs, monitor incidents): no statement
 // scans or counts the catalogue (ADR 0273 ceiling, amendment 10). Process verdicts are the Monitor's stored ones, worsened by the row's own read; a process whose
 // own source cannot be read or has failed is never green. Nothing is written and no provider is called.
