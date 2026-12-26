@@ -265,7 +265,6 @@ Not published, stay UI-only: the legacy snapshot name review and the `ownerDecis
 | `channel_category` | `channelIds` (1 to 200) | `changes` (`[{channelId, value}]`, 1 to 200; `value`: a category key of the preview, `""` clears), `expectedRevision`, `note?` | snapshot revision; one batch and one new revision for the whole list |
 | `catalog_enrichment_control` | none | `enrichmentControl` (`pause`, `resume`), `expectedRevision` | control `revision` |
 | `catalog_enrichment_retry` | `enrichmentFilmId` | `enrichmentFilmId`, `enrichmentRows` (the preview rows without `reason`), `enrichmentPart?`, `enrichmentSource?` | status and `updatedAt` of every selected row |
-| `person_enrichment_executor` | none | `personExecutor` (`on`, `off`) | the selection read at confirm (the browser route switches without it) |
 | `identity_work_owner_action` | `lane`, `lids` | `lane`, `lids`, `ownerDecision`, `why`, `checkVersion?` (omit when `null`), `ledgerRows?`, `slugs?` | check document version and ledger row tokens, one batch |
 | `letterboxd_lid_recheck` | `lid` | `lid` | the intent and attach fences of ADR 0217; the confirmation's `idempotencyKey` is the `requestId` |
 

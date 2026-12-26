@@ -81,8 +81,8 @@ export function epochGuard(filmId,{part,source,slot=0,refreshEpoch,planEpoch}){
 }
 // The lease and control guards every batch of the producer asserts.
 export function leaseGuard(leaseId,now){return {sql:`EXISTS (SELECT 1 FROM projection_run WHERE projection='catalog_enrichment' AND lease_id=? AND lease_until>?)`,params:[leaseId,now]};}
-// ADR 0290: a Person write holds only under the lease of the selected owner: the executor's when the selector row says `executor`, else the drain's. A switch refuses every later write of the previous owner.
-export function personLeaseGuard(leaseId,now){return {sql:`EXISTS (SELECT 1 FROM projection_run l WHERE l.lease_id=? AND l.lease_until>? AND l.projection=CASE WHEN EXISTS (SELECT 1 FROM projection_run o WHERE o.projection='person_enrichment_executor' AND o.outcome='executor') THEN 'person_enrichment' ELSE 'catalog_enrichment' END)`,params:[leaseId,now]};}
+// ADR 0290: a Person write holds only under the lease of the Person executor (`projection_run` `person_enrichment`), the one owner of Person work.
+export function personLeaseGuard(leaseId,now){return {sql:`EXISTS (SELECT 1 FROM projection_run WHERE projection='person_enrichment' AND lease_id=? AND lease_until>?)`,params:[leaseId,now]};}
 export function controlGuard(generation){return {sql:`EXISTS (SELECT 1 FROM catalog_enrichment_control WHERE id=1 AND state='active' AND generation=?)`,params:[generation]};}
 // One per-field blank guard of the core batch: the stored value is still blank (fill-only, re-asserted in the batch).
 const FIELD_COLUMN={year:'year',runtime:'runtime',synopsis:'synopsis',poster:'poster',url:'url',genres:'genres_json'};

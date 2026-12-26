@@ -266,13 +266,12 @@ const Monitor=(()=>{
   return CatalogEnrichmentStore.readMonitorFacts(env,{now});
  });
  // AIR-981 U3: the Person Enrichment status from the SAME shared read model as Events and the footer (`PersonEnrichmentStatus.readPersonEnrichmentStatus`), SHALLOW only (index-bounded; `deep` is an unindexed scan and never runs here).
-// The lane is that of the selected Person owner: the catalog read above, or the Person executor's; `tickProgressAt`/`tickClosedAt` are its bounded `personProgressAt`/`personClosedAt`. Zero writes. Null when the module is not bundled, {error:true} when the read throws.
+// The lane is the Person executor's (ADR 0290; without a configured catalog read, that answer passes on); `tickProgressAt`/`tickClosedAt` are its bounded `personProgressAt`/`personClosedAt`. Zero writes. Null when the module is not bundled, {error:true} when the read throws.
 const personEnrichmentFacts=(env,now,catalogEnrichment)=>guarded(async()=>{
  if(typeof PersonEnrichmentStatus==='undefined'||!env?.DB)return null;
  const catalog=catalogEnrichment&&!catalogEnrichment.error?catalogEnrichment:null;
- // ADR 0290: a selected Person executor has its own lane; the progress clocks still come from the catalog read
- const own=catalog?.configured&&typeof CatalogEnrichmentStore?.readPersonLane==='function'?await CatalogEnrichmentStore.readPersonLane(env,catalog.control?.state):null;
- const lane=own??catalog;
+ // the progress clocks come from the catalog read
+ const lane=catalog?.configured&&typeof CatalogEnrichmentStore?.readPersonLane==='function'?await CatalogEnrichmentStore.readPersonLane(env,catalog.control?.state):catalog;
  return PersonEnrichmentStatus.readPersonEnrichmentStatus(env,{now,sharedLane:lane,tickProgressAt:typeof catalog?.personProgressAt==='string'?catalog.personProgressAt:null,tickClosedAt:catalog?.personClosedAt??null});
 });
  async function collect(env,now,state){

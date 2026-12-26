@@ -2562,9 +2562,8 @@ function producerIntegration(view){
 //   disabled             off      / person_disabled           an owner switch
 //   paused               waiting  / person_paused             the shared Catalog Enrichment control is paused/inactive (a decision, not a fault)
 //   bootstrapping        running  / person_bootstrapping      the first walk over the existing Persons
-//   active/progressing   running  / person_active             recent Person progress under the drain
-//   active (otherwise)   waiting  / person_between_runs       due work, the next drain run takes it
-//   waiting_film         waiting  / person_waiting_film       a Film lease or hold owns the lane: an honest wait, never a failure
+//   active/progressing   running  / person_active             recent Person progress of the executor
+//   active (otherwise)   waiting  / person_between_runs       due work, the next executor slice takes it
 //   idle                 healthy  / person_idle               no due work (never required to be exhausted: backlog and coverage are shown, not judged)
 //   idle/backoff_wait    waiting  / person_backoff_wait       every remaining unit is backed off
 //   stale                degraded / person_stale              due work and no Person progress for 2 h (needs attention, not a hard stop)
@@ -2572,7 +2571,7 @@ function producerIntegration(view){
 //   failing              degraded / person_failing            only backed-off units after failures
 //   unknown              unknown  / person_progress_unread | person_unreadable   never green; the reason is typed
 // `failed` (red) is reserved for hard stops, as for the other rows. A count is a whole number or null (shown as «нет данных», never 0). The cursor, run ids and the raw reason code never leave this function.
-const PERSON_STATE_MAP={not_activated:['off','person_not_activated'],disabled:['off','person_disabled'],paused:['waiting','person_paused'],bootstrapping:['running','person_bootstrapping'],active:['waiting','person_between_runs'],waiting_film:['waiting','person_waiting_film'],idle:['healthy','person_idle'],stale:['degraded','person_stale'],stuck:['degraded','person_stuck'],failing:['degraded','person_failing']};
+const PERSON_STATE_MAP={not_activated:['off','person_not_activated'],disabled:['off','person_disabled'],paused:['waiting','person_paused'],bootstrapping:['running','person_bootstrapping'],active:['waiting','person_between_runs'],idle:['healthy','person_idle'],stale:['degraded','person_stale'],stuck:['degraded','person_stuck'],failing:['degraded','person_failing']};
 function personIntegration(view,now=Date.now()){
  const status=view?.status&&typeof view.status==='object'?view.status:null;
  const count=value=>Number.isInteger(value)&&value>=0?value:null;

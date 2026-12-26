@@ -7,7 +7,6 @@ import {d1Standin} from './d1-standin.mjs';
 import * as R from '../src/domain/person-name-check.js';
 import {runNameCheck,IMPORTANT_SQL} from '../src/person-name-check.js';
 import {drainPerson} from '../src/person-enrichment-executor.js';
-import {drain} from '../src/catalog-enrichment-drain.js';
 import {PRICING,assertModel} from '../src/person-enrichment-ai.js';
 
 // ---- equality (AIR-1114): case, ё/е, hyphens and spaces, punctuation, «мл.»; spelling variants differ ----
@@ -52,7 +51,7 @@ function world({storage=true}={}){
  exec(file,`PRAGMA foreign_keys=OFF;
   INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('person',1,1,1,'${AT}');
   INSERT INTO catalog_enrichment_control (id,state,generation,revision,updated_at,updated_by) VALUES (1,'active',7,3,'${AT}','owner');
-  INSERT INTO projection_run (projection,lease_id,lease_until,started_at) VALUES ('catalog_enrichment','${LEASE}','2030-01-01T00:00:00.000Z','${AT}');
+  INSERT INTO projection_run (projection,lease_id,lease_until,started_at) VALUES ('person_enrichment','${LEASE}','2030-01-01T00:00:00.000Z','${AT}');
   DELETE FROM published_epg_authority;INSERT INTO published_epg_authority (id,mode,cutover,programme_run_id,generation,watchlist_generation) VALUES (1,'d1','open','run',1,1);`);
  // the fixture seeds rows directly; the write fences of the Person tables are not under test here
  exec(file,sql(file,"SELECT name FROM sqlite_master WHERE type='trigger'").map(row=>'DROP TRIGGER "'+row.name+'";').join(''));
@@ -184,16 +183,16 @@ const pass=(env,runner,now=later())=>runNameCheck(env,{runner,generation:7,lease
  assert.deepEqual([rows(file)[1].first_omitted,rows(file)[1].first_done,rows(file)[1].first_proposal,rows(file)[1].verdict],[5,1,null,null]);
  assert.equal((await pass(env,m.runner,later((minute+=2000)*60e3))).confirmed,1);
 }
-// the lane owners run the pass: the executor slice and the drain run, each under its own lease; with the switch off neither calls a model
-for(const owner of ['executor','drain'])for(const value of ['on',undefined]){
+// the executor slice runs the pass under its lease; with the switch off no model is called
+for(const value of ['on',undefined]){
  const file=world();
- exec(file,`DELETE FROM projection_run;`+(owner==='executor'?`INSERT INTO projection_run (projection,outcome,summary_json) VALUES ('person_enrichment_executor','executor','{}');`:''));
+ exec(file,`DELETE FROM projection_run;`);
  person(file,1,{name:'Имя'});
  const m=models({[D]:{'Latin 1':'Имя'}});
  const env={DB:d1Standin(file),...(value?{PERSON_NAME_CHECK:value}:{})};
- const out=await (owner==='executor'?drainPerson:drain)(env,{runId:'r-'+owner,clock:()=>AT,personAi:m.runner,fetchImpl:async()=>{throw new Error('offline');}});
+ const out=await drainPerson(env,{runId:'r-executor',clock:()=>AT,personAi:m.runner,fetchImpl:async()=>{throw new Error('offline');}});
  // the historical name fallback (gemma, pn-ai-1) is not concerned: only the first voice of the check is counted
- assert.equal(m.calls.filter(call=>call.model===D).length,value?1:0,owner+' '+out.stop+' '+out.counts.lastError);
+ assert.equal(m.calls.filter(call=>call.model===D).length,value?1:0,out.stop+' '+out.counts.lastError);
  assert.equal(out.counts.personNameConfirmed,value?1:undefined);
 }
 console.log('person-name-check: ok');

@@ -1,6 +1,6 @@
 // AIR-981 (U1). ONE shared, pure, READ-ONLY status read model of Person Enrichment, so Events, the footer (`integrations.sources`) and the Monitor report the same confirmed Person facts.
 // `readPersonEnrichmentStatus(env,{now,sharedLane,deep})` gathers typed facts with bounded D1 reads; `classify(facts)` is a pure function of those facts. Nothing here writes, repairs or reads the whole catalogue.
-// The shared lane facts (lease, control, tick, Film hold) are INPUT (`sharedLane`, the shape of `CatalogEnrichmentStore.readMonitorFacts` plus an optional `filmHold`): they are never re-read here.
+// The lane facts (control and the executor's newest tick) are INPUT (`sharedLane`, the shape of `CatalogEnrichmentStore.readPersonLane`): they are never re-read here.
 // VALIDATION GATE: `classify` checks every input it uses (whitelists, finite non-negative integers, real booleans, strict ISO instants, `now` and progress not in the future) BEFORE deriving a state; any invalid verdict input is `unknown` with a typed reasonCode, never a healthy-looking state. Only `disabled`, `not_activated` and a backed-off `failing` (decided from validated Person facts alone) bypass an invalid lane or progress input.
 // Unknown is never zero: an absent scope row is `not_activated`, a missing table, a failed read or a count that was not read is `null`. `metrics()` in person-enrichment-store.js answers 0 in those cases and is NOT reused.
 // Bounded reads (shallow, the default - footer/Events/Monitor):
@@ -15,9 +15,9 @@
 import {database} from './film-person-authority.js';
 
 export const CAP=10000;
-// Documented, tunable judgement thresholds (milliseconds). `stuck` needs due work + a free lease + no Person progress for STUCK_MS AND the oldest waiting work (due row, signal, open bootstrap) older than STUCK_MS too; `stale` is the same with staleMs.
+// Documented, tunable judgement thresholds (milliseconds). `stuck` needs due work + no Person progress for STUCK_MS AND the oldest waiting work (due row, signal, open bootstrap) older than STUCK_MS too; `stale` is the same with staleMs.
 export const THRESHOLDS=Object.freeze({activeMs:30*60*1000,staleMs:2*60*60*1000,stuckMs:6*60*60*1000});
-export const STATES=Object.freeze(['disabled','not_activated','bootstrapping','paused','waiting_film','active','idle','stale','stuck','failing','unknown']);
+export const STATES=Object.freeze(['disabled','not_activated','bootstrapping','paused','active','idle','stale','stuck','failing','unknown']);
 const absent=error=>/no such table/i.test(String(error?.cause?.message||error?.message||error));
 const ISO=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
 const ms=value=>{if(typeof value!=='string'||!ISO.test(value))return null;const t=Date.parse(value);return Number.isFinite(t)?t:null;};
@@ -138,7 +138,7 @@ async function readDeep(handle,facts){
 // the lane is carried RAW: its validation is the gate's, not the reader's
 function normalizeShared(lane){
  if(!lane||typeof lane!=='object'||Array.isArray(lane))return null;
- return {configured:lane.configured,controlState:lane.control&&typeof lane.control==='object'?lane.control.state:undefined,leaseUntil:lane.leaseUntil,filmHold:lane.filmHold,lastTickAt:lane.lastTick?.startedAt??lane.lastTickAt??null};
+ return {configured:lane.configured,controlState:lane.control&&typeof lane.control==='object'?lane.control.state:undefined,lastTickAt:lane.lastTick?.startedAt??lane.lastTickAt??null};
 }
 
 // ---- the validation gate and the pure judgement ----
@@ -157,19 +157,11 @@ function scopeVerdict(scope){
  return null;
 }
 // the lane: a verdict-relevant input, valid only when every part of it is
-function laneVerdict(shared,now){
+function laneVerdict(shared){
  if(!shared||shared.configured===false)return {bad:true};
  if(shared.configured!==undefined&&shared.configured!==true)return {bad:true};
  if(!CONTROL.has(shared.controlState))return {bad:true};
- if(!optIso(shared.leaseUntil))return {bad:true};
- const hold=shared.filmHold;
- let holdActive=false;
- if(hold!==undefined&&hold!==null&&hold!==false){
-  if(hold===true)holdActive=true;
-  else if(typeof hold==='object'&&!Array.isArray(hold)&&ms(hold.until)!==null)holdActive=ms(hold.until)>now;
-  else return {bad:true};
- }
- return {bad:false,paused:shared.controlState!=='active',control:shared.controlState,leaseLive:shared.leaseUntil!=null&&ms(shared.leaseUntil)>now,holdActive};
+ return {bad:false,paused:shared.controlState!=='active',control:shared.controlState};
 }
 export function classify(facts,thresholds=THRESHOLDS){
  const now=ms(facts?.now);
@@ -190,7 +182,7 @@ export function classify(facts,thresholds=THRESHOLDS){
  const failingRows=b.name.failing+b.portrait.failing;
  const work=h.dueNow||signals>0||bootstrapOpen;
  if(!work&&signals===null)return unknown('signals_unreadable');
- const lane=laneVerdict(facts.shared,now);
+ const lane=laneVerdict(facts.shared);
  // a VALID paused/inactive control wins over every other lane-dependent verdict, including a backed-off failing
  if(!lane.bad&&lane.paused)return result('paused','control_'+lane.control);
  // decided from validated Person facts alone: allowed without a valid lane
@@ -219,12 +211,7 @@ export function classify(facts,thresholds=THRESHOLDS){
    age=Math.max(0,now-t);
   }
  }
- if(lane.leaseLive||lane.holdActive){
-  // an honest Film wait (a held slot, a Film hold or a normal lease) is never a failure; recent Person progress under the lease is simply active
-  if(age!==null&&age<=thresholds.activeMs)return result(bootstrapOpen?'bootstrapping':'active','progressing');
-  return result('waiting_film',lane.holdActive?'film_hold':'lease_held');
- }
- // work is due and the lease is free
+ // work is due
  // The oldest evidence of waiting work: the oldest due row, the oldest pending signal and, for an open bootstrap (`bootstrapState` not `done`, so `none` counts too), the scope row's `updated_at` (the last bootstrap page in production). A quiet Person lane that
  // just received work is NOT stuck: stuck/stale need BOTH the last success AND the oldest waiting work older than the threshold. No waiting evidence at all never claims stuck or stale.
  const waits=[h.oldestDueAt,sg.oldestAt,bootstrapOpen?facts.scope.updatedAt:null].map(ms).filter(t=>t!==null);
@@ -269,7 +256,7 @@ export function present(facts,verdict=classify(facts)){
   nextRetryAt:known?iso(facts.head?.nextRetryAt):null,
   inbox:{pending:cnt(facts.signals?.pending),oldestAt:iso(facts.signals?.oldestAt),capped:facts.signals?.capped===true},
   bootstrap:{state:facts.scope?.read==='ok'&&BOOTSTRAP.has(facts.scope.bootstrapState)?facts.scope.bootstrapState:null,cursor:facts.scope?.cursor??null},
-  sharedLane:{leaseUntil:facts.shared?.leaseUntil??null,filmHold:facts.shared?.filmHold??null,lastTickAt:facts.shared?.lastTickAt??null},
+  sharedLane:{lastTickAt:facts.shared?.lastTickAt??null},
   deltas:{known:false},
  };
 }

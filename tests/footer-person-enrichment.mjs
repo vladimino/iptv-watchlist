@@ -1,7 +1,7 @@
 // AIR-981 (U2). «Обогащение персон» in the status footer: the `person_enrichment` source of GET /api/enrichment/footer/status over the real Worker, the real
 // shared Person status model (src/person-enrichment-status.js), the real CatalogEnrichmentStore input reader and the REAL migrated D1 schema (no Cloudflare, no network).
 // It proves: every model state maps to the documented footer state/code (production default `not_activated` is a calm `off`, never attention); a failed read is typed
-// unknown, never healthy and never 0; names and portraits are separate and a null is «нет данных»; a shared Film lease or hold is an honest wait; the footer feeds the model
+// unknown, never healthy and never 0; names and portraits are separate and a null is «нет данных»; the footer feeds the model
 // the newest `personProgressAt` of the recent ticks (so stale/stuck are judgeable without a deep read); the GET is zero-write and runs SELECTs only, never the deep scans;
 // and the compact aggregate and the detailed row (programme page and admin pages) read the same payload the same way.
 import fs from 'node:fs';
@@ -90,7 +90,6 @@ const CASES=[
  ['active: due work and Person progress 5 min ago (also under a live lease)',{rows:due(4),ticks:[{ageMs:5*MIN,person:T(-5*MIN)}]},'running','person_active','active'],
  ['active between runs: due work, last progress 45 min ago',{rows:due(4),ticks:[{ageMs:45*MIN,person:T(-45*MIN)}]},'waiting','person_between_runs','active'],
  ['bootstrapping with recent progress',{bootstrap:'running',rows:due(4),ticks:[{ageMs:5*MIN,person:T(-5*MIN)}]},'running','person_bootstrapping','bootstrapping'],
- ['waiting for the Film lease (no recent Person progress under it)',{rows:due(4),lease:live,ticks:[{ageMs:45*MIN,person:T(-45*MIN)}]},'waiting','person_waiting_film','waiting_film'],
  ['paused shared control',{control:'paused',rows:due(4),ticks:[{ageMs:5*MIN,person:T(-5*MIN)}]},'waiting','person_paused','paused'],
  ['stale: due work for 3 h, no Person progress for 3 h',{rows:due(4,{due:T(-3*H),updated:T(-3*H)}),ticks:[{ageMs:3*H,person:T(-3*H)}]},'degraded','person_stale','stale'],
  ['stuck: due work for 8 h, no Person progress for 8 h',{rows:due(4,{due:T(-8*H),updated:T(-8*H)}),ticks:[{ageMs:8*H,person:T(-8*H)}]},'degraded','person_stuck','stuck'],
@@ -119,7 +118,7 @@ for(const [name,spec,state,code,model] of CASES){
  assert.equal(admin.line,view(body).line.text,name+': the status line is the same on both');
  assert.doesNotMatch(JSON.stringify(source),/person:tmdb|cursor|lease-1|tick-/,name+': no identifier leaves the footer');
 }
-assert.deepEqual([...seen].sort(),['active','bootstrapping','disabled','failing','idle','not_activated','paused','stale','stuck','unknown','waiting_film'],'every model state is covered');
+assert.deepEqual([...seen].sort(),['active','bootstrapping','disabled','failing','idle','not_activated','paused','stale','stuck','unknown'],'every model state is covered');
 
 // ---- 2. production default is calm: off, and never raises the compact aggregate
 {const t=setup(world({scope:'none'}));const {body,source}=await t.footer();
@@ -154,18 +153,15 @@ assert.deepEqual([...seen].sort(),['active','bootstrapping','disabled','failing'
 {const t=setup(world({rows:due(4)}),{onQuery:async text=>{if(/person_enrichment_state|enrichment_signal|catalog_enrichment_scope|catalog_enrichment_control|catalog_enrichment_tick/.test(text))throw new Error('D1_ERROR: boom');}});
  const {source}=await t.footer();
  assert.equal(source.state,'unknown');assert.notEqual(source.state,'healthy');}
-// the lane input failing (control/tick unreadable) while the Person tables answer: the model says unknown for the lease-dependent states, never active/healthy
+// the lane input failing (control/tick unreadable) while the Person tables answer: the model says unknown, never active/healthy
 {const t=setup(world({rows:due(4),ticks:[{ageMs:5*MIN,person:T(-5*MIN)}]}),{onQuery:async text=>{if(/FROM catalog_enrichment_control/.test(text))throw new Error('D1_ERROR: boom');}});
  const {source}=await t.footer();assert.equal(source.state,'unknown','an unreadable shared lane is unknown, not healthy');assert.equal(source.code,'person_unreadable');}
 // absent module or no D1 binding: the row is absent (the UI hides it), not a fake source
 {const t=setup(undefined);const {source}=await t.footer();assert.equal(source,null,'no D1 binding: no person row');}
 
-// ---- 4. shared Film waiting with a Film hold (not a failure)
+// ---- 4. the Film drain's lease is no evidence about Person work (ADR 0290): old progress under it stays stale
 {const spec={rows:due(4,{due:T(-3*H),updated:T(-3*H)}),ticks:[{ageMs:3*H,person:T(-3*H)}]};
- const t=setup(world(spec));const {source}=await t.footer();assert.equal(source.state,'degraded','without a lease the same facts are stale');
- const w=setup(world({...spec,lease:live}));const waited=(await w.footer()).source;
- assert.deepEqual([waited.state,waited.code],['waiting','person_waiting_film'],'a live Film lease turns the same facts into an honest wait');
- assert.equal(row((await w.footer()).body),'');}
+ const {source}=await setup(world({...spec,lease:live})).footer();assert.equal(source.code,'person_stale');}
 
 // ---- 5. the footer feeds the model the NEWEST personProgressAt of the recent ticks (a tick without the key and a malformed value are not progress)
 {const t=setup(world({rows:due(4,{due:T(-8*H),updated:T(-8*H)}),ticks:[{ageMs:7*H,person:T(-7*H)},{ageMs:2*MIN},{ageMs:30*MIN,person:T(-20*MIN)},{ageMs:50*MIN,person:'not-a-date'}]}));
@@ -239,7 +235,7 @@ assert.match(buildSource,/scopedImports\('src\/person-enrichment-status\.js','Pe
    assert.ok(!['running','healthy'].includes(source.state),source.state+'/'+source.code);}}
 }
 
-console.log('Footer person enrichment: every state on the real schema, calm production default, typed unknown, separate names and portraits, honest Film wait, tick progress input, zero-write and bounded reads, programme and admin rendering passed');
+console.log('Footer person enrichment: every state on the real schema, calm production default, typed unknown, separate names and portraits, no wait on the Film lease, tick progress input, zero-write and bounded reads, programme and admin rendering passed');
 
 // ---- AIR-1152: the drain's measurement is read only with the details of a capped backlog; a failed read is named, no measurement is null.
 {const file=world({rows:[]});let broken=false;const t=setup(file,{onQuery:async text=>{if(broken&&/\$\.personBacklog/.test(text))throw new Error('D1_ERROR: boom');}});

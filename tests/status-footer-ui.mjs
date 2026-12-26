@@ -91,7 +91,7 @@ const empty={names:{backlog:0},portraits:{backlog:0},lowerBound:false};
 assert.deepEqual(metadata(empty),['по людям пуста','']);
 assert.deepEqual(metadata({...empty,state:'waiting',code:'person_paused'}),['',''],'no «пуста» for a paused lane');
 assert.deepEqual(metadata({names:{backlog:null},portraits:{backlog:null}},{count:5,at:'2026-11-08T12:00:00Z'}),['',''],'an unread backlog has no number');
-assert.deepEqual(v.people,[],'without stored counts there is no «Люди» block');
+assert.deepEqual(v.people,[],'without stored counts the «Люди» block has no rows');
 // With nothing working there is no «остальное работает · 0 из N».
 v=view({state:{integrations:{sources:[source('epg',{state:'failed',code:'epg_http'}),source('resolver',{state:'failed',code:'x'})]}}});
 assert.equal(v.line.extra,'');
@@ -123,13 +123,15 @@ assert.match(v.cards[0].extra,/^проверено 5 · отметка вчер�
  assert.match(shown.get('#footer-queues').innerHTML,/Названий в работе/);
  assert.equal(shown.has('#footer-total'),false,'the recognition part leaves the collection alone');
  assert.equal(shown.has('#footer-line'),false,'and the status line');
- assert.doesNotMatch(shown.get('#footer-queues').innerHTML,/Люди/);
+ assert.match(shown.get('#footer-queues').innerHTML,/<h3>Люди<\/h3><p>не прочитано<\/p>/,'an answer without people counts keeps the block');
  const queues=()=>shown.get('#footer-queues').innerHTML;
  vm.runInContext("delete footerFacts.recognition;renderFooterStatus({part:'state'})",partContext);
  assert.match(queues(),/Фильмы из «Находок»[\s\S]*читаю…/,'before the first recognition answer the block says it is reading');
+ assert.match(queues(),/<h3>Люди<\/h3><p>читаю…<\/p>/);
  assert.equal(shown.get('#footer-queues-title').hidden,false);
  vm.runInContext("renderFooterStatus({part:'recognition',degraded:['ledger'],epgTmdb:{finds:null}})",partContext);
  assert.match(queues(),/не прочитано/,'an answer without counts is said, not hidden');assert.doesNotMatch(queues(),/<dd>/);
+ assert.match(queues(),/<h3>Люди<\/h3><p>не прочитано<\/p>/);
 }
 const adminFooterJs=fs.readFileSync('public/status-footer.js','utf8');
 const sliceStart='const FOOTER_STATE_TEXT=';
@@ -263,7 +265,7 @@ assert.equal(textOf('status-details-label'), 'Показать детали');
 assert.equal(listeners.filter(item=>item.type==='visibilitychange').length, 1);
 console.log('Status footer UI: always-visible blocks, lazy details, named problems, unknown is never zero, stale snapshot, admin parity');
 
-// AIR-1184 (ADR 0309): the «Люди» block and the queue in people come from the stored counts; without them there is no block and no zero.
+// AIR-1184 (ADR 0309): the «Люди» block and the queue in people come from the stored counts; without them the block says so and no zero is shown.
 {
  const facts=people=>({state:{integrations:{sources:[{id:'person_enrichment',state:'healthy',code:'ok',names:{backlog:2},portraits:{backlog:1}}]}},recognition:{epgTmdb:{finds:{}},...(people?{people}:{})}});
  const context=vm.createContext({Intl,Date});
@@ -276,4 +278,7 @@ console.log('Status footer UI: always-visible blocks, lazy details, named proble
  assert.deepEqual([full.cards[0].queueLabel,full.cards[0].queue],['людей в очереди','7']);
  assert.equal(viewOf({total:1,attention:2}).people.at(-1).label,'требуют твоего решения');
  assert.equal(viewOf(null).cards[0].queueLabel,'задач по людям в очереди');
+ const kept=context.footerView({...facts(),recognition:{people:{total:10,queued:7},keptAt:{people:Date.parse('2026-11-08T11:00:00Z')}}},Date.parse('2026-11-08T12:00:00Z'));
+ assert.equal(kept.peopleAt.replace(/\u00a0/g,' '),'на 12:00','kept people counts are dated');
+ assert.equal(kept.cards[0].note.replace(/\u00a0/g,' '),'замер 12:00');
 }

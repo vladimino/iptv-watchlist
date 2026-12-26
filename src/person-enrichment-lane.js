@@ -21,22 +21,7 @@ export async function scopeOn(env){
  const scope=await readScope(env);
  return scope.activated===1&&scope.enabled===1?scope:null;
 }
-// ADR 0290 amendment: who does Person work. One `projection_run` row; absent or any other value: the Catalog Enrichment drain; `executor`: the separate Person executor. Every guarded Person write asserts the lease of the selected owner (`personLeaseGuard`).
-export const OWNER_PROJECTION='person_enrichment_executor';
-export async function personExecutorSelected(env){
- const row=await one(database(env),'SELECT outcome FROM projection_run WHERE projection=?',[OWNER_PROJECTION]);
- return row?.outcome==='executor';
-}
-// With `expected` (a boolean) the switch is a compare-and-swap on the selection the caller saw: `changed:false` when it moved, and nothing is written.
-export async function setPersonExecutor(env,{on,by,at,expected}){
- const fenced=typeof expected==='boolean';
- const statement=database(env).prepare('INSERT INTO projection_run (projection,finished_at,outcome,summary_json) VALUES (?,?,?,?) ON CONFLICT(projection) DO UPDATE SET finished_at=excluded.finished_at,outcome=excluded.outcome,summary_json=excluded.summary_json'+(fenced?" WHERE (projection_run.outcome='executor') IS ? RETURNING projection":''))
-  .bind(OWNER_PROJECTION,at,on?'executor':'drain',JSON.stringify({by}),...(fenced?[expected?1:0]:[]));
- const written=fenced?await statement.first():await statement.run();
- const executor=await personExecutorSelected(env);
- return fenced?{executor,changed:Boolean(written)}:{executor};
-}
-// -> number of signals consumed. `canStart` is the drain's own statement-budget predicate, asked before EVERY consume (a consume is one guarded batch).
+// -> number of signals consumed. `canStart` is the executor's own budget predicate, asked before EVERY consume (a consume is one guarded batch).
 export async function consumeSignals(env,{scope,generation,leaseId,now,canStart,limit=50}){
  return consumeList(env,{signals:await runnableSignals(env,{now,limit}),generation,leaseId,now,canStart});
 }
