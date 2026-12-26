@@ -1,6 +1,6 @@
 // AIR-497 / ADR 0141. Bounded Producer Workflow chain. Dormant unless the Film/Person marker is d1/open
 // AND env.PRODUCER_WORKFLOW exists. Launched ONLY from hourly reconcileProducerChain. No new cron, flag or Task.
-import {parkWhileHeld} from './background-pause.js';
+import {ownerRunEnv,parkWhileHeld} from './background-pause.js';
 import {database,many,one,readAuthority} from './film-person-authority.js';
 import {readDocument,readMembers,readAuthority as readPublished} from './published-epg.js';
 import {buildEpgPlan,runEpgProducerPass,retryEpgProducerResults,readCanonicalFreshness,classifyProducerError,createCauseRecorder,diagnoseFailure,interpretApply,applyEpgUnits,planEpgUnitsWithRefusals,epgEvent} from './canonical-producer-driver.js';
@@ -551,7 +551,7 @@ async function runIdentityRepair(env,{snap,fence,at,P,epoch,chain,noteEnd,stopWi
 }
 
 // `clock` is the real execution clock: the decision and the CAS of a new-schema recover/takeover read it at that moment (never the time taken before the publication/chain/outcome reads); `now` pins it for a test.
-export async function reconcileProducerChain(env,{now:nowPin,clock=Date.now,hold=PRODUCER_DELIVERY_HOLD}={}){
+export async function reconcileProducerChain(env,{now:nowPin,clock=Date.now,hold=PRODUCER_DELIVERY_HOLD,wake=false}={}){
  if(hold!==false)return {ran:false,reason:HELD_BY_DELIVERY};
  const tick=()=>Number.isFinite(nowPin)?nowPin:clock();
  let now=tick();
@@ -615,6 +615,8 @@ export async function reconcileProducerChain(env,{now:nowPin,clock=Date.now,hold
   }
   // The decision time is read NOW (after the reads above), on the real clock.
   now=tick();at=iso(now);
+  // ADR 0307: the owner's run under a pause looks up the pending instance, which permits and so wakes one that sleeps at its start.
+  if(wake&&chain.owner_state==='pending'&&chain.owner_instance)await env.PRODUCER_WORKFLOW.get?.(chain.owner_instance)?.catch?.(()=>{});
   const expired=leaseExpired(chain,now);
   if((chain.owner_state==='pending'||chain.owner_state==='active')&&expired){
    const t=await takeoverChain(env,{chain,generation:g,at,nowMs:now,run:dueRun});if(t.state==='pending'){counts.takeover++;tele('takeover',t);await start(t);}else if(t.state==='wait')counts.wait=(counts.wait||0)+1;
@@ -878,7 +880,8 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
  // invoked directly on the stub (`step.do(...)`), never detached or bound. Without a step (an offline run) the callback runs inline.
  const doStep=(name,fn)=>step&&step.do?step.do(name,fn):fn();
  // AIR-1157 (ADR 0303): a paused catalog processing sleeps before it claims anything.
- if(!await parkWhileHeld(env,'producer',step,{count:0}))return {state:'background_paused'};
+ if(!await parkWhileHeld(env,'producer',step,{count:0},{instanceId:producerInstanceId(P,epoch)}))return {state:'background_paused'};
+ env=ownerRunEnv(env,'PRODUCER_WORKFLOW','producer',{parent:producerInstanceId(P,epoch)});
  // ADR 0141 D5 (AIR-572): ONE meter for the whole instance, from its first read through the claim, every invocation and the end path. Every Producer operation is admitted
  // first at its a-priori ceiling with the end reserve kept (`admitOperation`), so the instance never leaves its headroom and always has room to stop or hand over.
  const instance={calls:0,statements:0,batches:0};

@@ -297,7 +297,7 @@ writeAtomic('dist/server/index.js',[
   'const {FILM_CREDITS_OPERATION,PERSON_STATE_OPERATION,unitDigest}=CanonicalPersonAdapters;\n'+
   'const {CLASS,afterRetry,keyOfRow,buildPlanEntries,canonicalFreshness,classOfCode,classifyProducerError,dictionaryUnitDigest,failureWrite,ownerReviewGuard,planFingerprint,prereqStamp,resumeIndex,retryDecision,strikeStep}=CanonicalProducerRun;\n'+
   'const {DUE_LIMIT_MAX,SLICE_STATEMENT_CAP,commitPassComplete,commitResume,commitSlice,commitStop,commitStrike,dueResults,earlierLiveResults,epgRunForGeneration,liveCoverageObligations,liveMembershipCount,liveResult,liveRunResults,mintDictionaryRun,openEpgRun,settleResult,updateResult}=CanonicalProducerStore;'),
- scopedImports('src/canonical-producer-workflow.js','CanonicalProducerWorkflow','const {parkWhileHeld}=BackgroundPause;\n'+'const {childKindBlocksIdentitySettle,emitEpgFilmCredits,planPersonUnitsForIdentity}=CanonicalProducerRequiredChildren;\n'+
+ scopedImports('src/canonical-producer-workflow.js','CanonicalProducerWorkflow','const {ownerRunEnv,parkWhileHeld}=BackgroundPause;\n'+'const {childKindBlocksIdentitySettle,emitEpgFilmCredits,planPersonUnitsForIdentity}=CanonicalProducerRequiredChildren;\n'+
   'const {sourceNameAliases}=CanonicalPersonMutation;\n'+
   'const {database,failed,many,one,readAuthority}=FilmPersonAuthority;\n'+
   'const {readDocument,readMembers,readAuthority:readPublished}=PublishedEpg;\n'+
@@ -728,7 +728,7 @@ writeAtomic('dist/server/index.js',[
   'const {readAiCursor,writeAiCursor,AI_REST_MS,mootSignals:mootPersonSignals,rearmRechecks:rearmPersonRechecks,nextWake:nextPersonWake,hasRunnable:hasPersonRunnable,metrics:personMetrics,claimMetrics:claimPersonMetrics,deferThrownWork}=PersonEnrichmentStore;\n'+
   'const {nextLane,pickInLane}=PersonEnrichmentPlan;\n'+
   'const {priorityWork:priorityPersonWork}=PersonEnrichmentPriority;\n'),
-scopedImports('src/person-enrichment-executor.js','PersonEnrichmentRunner','const {backgroundHeld,backgroundPaused}=BackgroundPause;\n'+'const {createGateReuse,database,many,one}=FilmPersonAuthority;\n'+
+scopedImports('src/person-enrichment-executor.js','PersonEnrichmentRunner','const {backgroundHeld,backgroundPaused,ownerRunEnv}=BackgroundPause;\n'+'const {createGateReuse,database,many,one}=FilmPersonAuthority;\n'+
   'const {countingEnv,rateOf,epgPublicationWindow,EPG_RECHECK_MS}=CatalogEnrichmentDrain;\n'+
   'const {readControl}=CatalogEnrichmentStore;\n'+
   'const {reportTick}=CatalogEnrichmentEpisodeD1;\n'+
@@ -737,7 +737,7 @@ scopedImports('src/person-enrichment-executor.js','PersonEnrichmentRunner','cons
   'const {nextLane}=PersonEnrichmentPlan;\n'+
   'const {priorityWork}=PersonEnrichmentPriority;\n'+
   'const {initPersonTick,tallyPersonUnit,tallyPersonAi,tallyNameCheck}=PersonEnrichmentCounters;\nconst {runNameCheck}=PersonNameCheck;\n'),
-scopedImports('src/catalog-enrichment-workflow.js','CatalogEnrichmentRunner','const {backgroundHeld,backgroundPaused}=BackgroundPause;\n'+'const {drain,hasRunnableWork,idleProof,BUDGET,DEFER_MINUTES,countingEnv}=CatalogEnrichmentDrain;\n'+
+scopedImports('src/catalog-enrichment-workflow.js','CatalogEnrichmentRunner','const {backgroundHeld,backgroundPaused,ownerRunEnv}=BackgroundPause;\n'+'const {drain,hasRunnableWork,idleProof,BUDGET,DEFER_MINUTES,countingEnv}=CatalogEnrichmentDrain;\n'+
   'const {readControl,readUniversal}=CatalogEnrichmentStore;\n'+
   'const {closeHourlyEpisodeProgress,deliverEpisodes,sealEpisode,readAttemptGenChecked}=CatalogEnrichmentEpisodeD1;\n'),
  scoped('src/domain/letterboxd-rated-admission.js','LetterboxdRatedAdmission'),

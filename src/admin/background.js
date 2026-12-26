@@ -35,9 +35,11 @@ async function adminBackgroundRoute(request,env,url){
  try{view=await backgroundPauseView(env);}catch{/* the write is known; only the readback failed */}
  return json({ok:true,outcome:'applied',process:body.process,paused:body.paused,state:view});
 }
-// ADR 0307: «Запустить сейчас».  POST /api/admin/background/run {process}: the same owner guards as the pause write. Each port is exactly the call the schedule makes.
+// ADR 0307: «Запустить сейчас».  POST /api/admin/background/run {process}: the same owner guards as the pause write. Each port is the call the schedule makes. Under a pause `at`
+// is the press: the Workflow instance this run creates or finds gets a permit, and nothing chained to it does.
 const BACKGROUND_RUN_ACTION='background_run';
 function backgroundRunPorts(){
+ const owned=(env,binding,process,at)=>BackgroundPause.ownerRunEnv(env,binding,process,{at});
  return {
   held:(env,process)=>BackgroundPause.backgroundHeld(env,process),
   // posters: what the weekly firing would do, read first, so an idle week, a cooldown or a failed week is answered without a run
@@ -53,19 +55,19 @@ function backgroundRunPorts(){
    return {outcome:checkpoint.status==='failed'?'blocked':'already_done',until:CatalogPosterWeekly.nextFiring(now)};
   }},
   run:{
-   epg:(env,now)=>EpgOrchestration.ensure(env,{now}),
-   discovery:async env=>{
-    const out=await reconcileDiscoveryWorkflow(env,{});
+   epg:(env,now,at)=>EpgOrchestration.ensure(owned(env,'EPG_WORKFLOW','epg',at),{now,chain:!at}),
+   discovery:async(env,now,at)=>{
+    const out=await reconcileDiscoveryWorkflow(owned(env,'DISCOVERY_WORKFLOW','discovery',at),{});
     if(out?.reason!=='stopped')return out;
     let continuation=null;
     try{continuation=(await readContinuation(env)).record??null;}catch{/* answered as unavailable */}
     return {...out,continuation};
    },
    // one attempt: the tick's own retries (30 s, 90 s apart) belong to the cron
-   letterboxd:(env,now)=>LetterboxdSync.ensure(env,{now,ports:letterboxdPorts(env),retry:false}),
-   enrichment:async env=>{const out=await CatalogEnrichmentRunner.reconcile(env,{});return out.reconciled===false||out.created===false?{kicked:false,reason:out.reason}:out;},
-   people:env=>PersonEnrichmentRunner.reconcilePerson(env),
-   producer:(env,now)=>CanonicalProducerWorkflow.reconcileProducerChain(env,{now}),
+   letterboxd:(env,now,at)=>LetterboxdSync.ensure(owned(env,'LETTERBOXD_WORKFLOW','letterboxd',at),{now,ports:letterboxdPorts(env),retry:false}),
+   enrichment:async(env,now,at)=>{const out=await CatalogEnrichmentRunner.reconcile(owned(env,'CATALOG_ENRICHMENT_WORKFLOW','enrichment',at),{ownerAt:at});return out.reconciled===false||out.created===false?{kicked:false,reason:out.reason}:out;},
+   people:(env,now,at)=>PersonEnrichmentRunner.reconcilePerson(owned(env,'PERSON_ENRICHMENT_WORKFLOW','people',at),{ownerAt:at}),
+   producer:(env,now,at)=>CanonicalProducerWorkflow.reconcileProducerChain(owned(env,'PRODUCER_WORKFLOW','producer',at),{now,wake:Boolean(at)}),
    posters:(env,now)=>CatalogPosterWeekly.run(env,{now,manual:{budgetMs:BackgroundRun.POSTERS_MANUAL_BUDGET_MS},events:typeof CatalogPosterEventsD1!=='undefined'&&typeof EventAuthority!=='undefined'?{deliver:CatalogPosterEventsD1.deliverOwedPosterEvents,guard:EventAuthority.guardLegacyEventWrite,bracket:EventAuthority.withLegacyEventWrite}:null}),
    notifications:(env,now)=>NotificationReconciler.reconcileNotifications(env,{now,predictions:typeof PredictionWiring!=='undefined'?{readRoute:()=>PredictionWiring.route(env),repository:PredictionWiring.repositoryFor(env)}:{}}),
   },

@@ -31,9 +31,13 @@ while (!release) await new Promise(resolve => setImmediate(resolve));
 release();
 assert.equal((await later).outcome, 'started', 'the interval ends');
 
-// The pause holds the button too, before anything is claimed.
+// A pause holds the schedule, not the owner: the press runs the path once, hands it the time of the press, and leaves the pause set.
 await setBackgroundPause(env, {process: 'epg', paused: true, by: 'owner', at: new Date().toISOString()});
-assert.deepEqual([(await runNow(env, 'epg', {ports, now})).outcome, sql(file, "SELECT COUNT(*) AS n FROM projection_run WHERE projection='owner_run:epg'")[0].n], ['paused', 0]);
+const under = [];
+const pressed = await runNow(env, 'epg', {ports: {held: backgroundHeld, run: {epg: async (_env, _now, ownerAt) => { under.push(ownerAt); return {started: false, reason: 'in_progress'}; }}}, now});
+assert.deepEqual([pressed.outcome, pressed.paused, under[0]], ['already_running', true, new Date(now).toISOString()]);
+assert.match(pressed.text, /Начатый до паузы запуск продолжит работу в течение 15 минут\. Пауза остаётся\.$/);
+assert.equal(await backgroundHeld(env, 'epg'), 'process');
 assert.equal((await runNow(env, 'predictions', {ports})).outcome, 'external_runner');
 assert.equal(await runNow(env, 'monitor', {ports}), null);
 assert.equal((await runNow(env, 'posters', {ports: {held: async () => 'unreadable'}})).outcome, 'unavailable');
@@ -111,6 +115,16 @@ for (const process of RUN_NOW_PROCESSES) {
   seen[process] = body.outcome + (body.reason ? ':' + body.reason : '');
 }
 globalThis.console.log(JSON.stringify(seen));
+// The same eight under «Остановить всё»: none is refused for the pause, and the pause stays.
+const stoppedAll = {...scratch, DB: d1Standin(migrated(110))};
+await setBackgroundPause(stoppedAll, {process: 'all', paused: true, by: 'owner', at: new Date(Date.now() - 1000).toISOString()});
+for (const process of RUN_NOW_PROCESSES) {
+  const body = JSON.parse(await (await context.worker.fetch(new Request('https://x.test/api/admin/background/run', {method: 'POST', body: JSON.stringify({process}), headers: {Origin: 'https://x.test', 'X-IPTV-Admin-Action': 'background_run', 'Content-Type': 'application/json'}}), stoppedAll, {waitUntil() {}})).text());
+  assert.equal(body.paused, true, process);
+  assert.notEqual(body.outcome, 'paused', process);
+  assert.notEqual(body.reason, 'exception', process);
+}
+assert.equal(await backgroundHeld(stoppedAll, 'epg'), 'all');
 assert.ok(kept.length >= RUN_NOW_PROCESSES.length, 'every started pass is handed to waitUntil');
 const view = JSON.parse(await (await context.worker.fetch(new Request('https://x.test/api/admin/background'), scratch, {waitUntil() {}})).text());
 assert.equal(view.runNow.predictions.available, false);

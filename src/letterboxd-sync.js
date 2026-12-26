@@ -882,7 +882,7 @@ async function runPhase(env, port, ctx, name, allowed, step, nameOf, parks) {
   if (!isPort(port)) return {outcome: name === 'reconcile' ? 'skipped' : name === 'watchlist' ? 'disabled' : 'error', at: iso(ctx.now()), reason: 'port_absent'};
   for (let i = 0; i < LIMITS.stepCap; i++) {
     // AIR-1157 (ADR 0303): a step boundary. A pause longer than the slot window ends the phase as interrupted.
-    if (!await parkWhileHeld(env, 'letterboxd', step, parks)) return {outcome: 'interrupted', at: iso(ctx.now()), reason: 'background_paused'};
+    if (!await parkWhileHeld(env, 'letterboxd', step, parks, {instanceId: slotInstanceId(ctx.slotKey, ctx.series)})) return {outcome: 'interrupted', at: iso(ctx.now()), reason: 'background_paused'};
     if (ctx.now() >= ctx.deadline) return {outcome: 'interrupted', at: iso(ctx.now()), reason: 'window_elapsed'};
     const result = await step.do(nameOf(name), () => port.run(ctx).catch(error => ({done: true, outcome: 'error', reason: classifyThrown(error)})));
     if (result?.done !== false) {
@@ -982,7 +982,7 @@ export async function run(env, payload, step, hooks = {}) {
       admissionCursor = Array.isArray(gate.cursor) ? gate.cursor : null;
       admissionStop = 'step_cap';
       for (let i = 0; i < LIMITS.stepCap; i++) {
-        if (!await parkWhileHeld(env, 'letterboxd', step, parks)) { admissionStop = 'background_paused'; break; }
+        if (!await parkWhileHeld(env, 'letterboxd', step, parks, {instanceId: slotInstanceId(ctx.slotKey, ctx.series)})) { admissionStop = 'background_paused'; break; }
         if (ctx.now() >= ctx.deadline) { admissionStop = 'deadline'; break; }
         const result = await step.do(nameOf('admission'), () => ports.watchlist.continueAdmission(ctx, {cursor: admissionCursor}).catch(() => ({more: false, reason: 'admission_failed', resolved: 0, terminal: 0, pending: null, counts: null}))).catch(() => null);
         if (!result || typeof result !== 'object') { admissionSteps.push({more: false, reason: 'step_failed', resolved: 0, terminal: 0, pending: null, counts: null}); admissionStop = 'step_failed'; break; }
