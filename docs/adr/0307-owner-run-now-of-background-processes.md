@@ -4,6 +4,7 @@
 **Original decision date:** 2026-12-25  
 **Recorded at:** 2026-12-25  
 **Approval source:** https://github.com/vladimino/iptv-watchlist/pull/2325#issuecomment-8079456049  
+**Amendment 1:** Accepted 2026-12-26, [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2346#issuecomment-8090787438): a pause holds the schedule, not the owner's run  
 **Related work:** the pull request of this change; [ADR 0303](0303-owner-pause-of-background-work.md)  
 **Supersedes:** None  
 **Superseded by:** None
@@ -44,3 +45,15 @@ No schema change. A Worker rollback removes the route; the claim rows are ignore
 ## Follow-ups
 
 Buttons on the admin pages.
+
+## Amendment 1 (2026-12-26, AIR-1189): a pause holds the schedule, not the owner's run
+
+**Status:** Accepted ([Approval source](https://github.com/vladimino/iptv-watchlist/pull/2346#issuecomment-8090787438))
+
+Owner: paused background work must not run automatically, and the owner must still be able to start it by hand right now.
+
+- An owner pause of one process, and «stop all», hold scheduled and automatic execution only. This replaces the Decision bullet that the pause holds the button. An unread pause still refuses the press.
+- The press runs that one process once and leaves the pause set. No schedule, kick or other process resumes because of it.
+- A Workflow run started or woken by the press passes pause rows set before the press: a permit in `projection_run` names the instance, and a successor of that instance inherits it. A pause set after the press holds the run again.
+- Claims, leases, cooldowns, budgets, quarantines and idempotency are unchanged.
+- Not covered: Catalog Enrichment's own pause (ADR 0303 keeps it as that process's switch; it also stops people) and predictions.
