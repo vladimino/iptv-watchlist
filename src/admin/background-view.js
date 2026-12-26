@@ -3,13 +3,13 @@ const BACKGROUND_ROWS=[
  ['epg','Программа передач','раз в день, с 17:00'],
  ['discovery','Находки','каждый час'],
  ['letterboxd','Letterboxd: оценки и Watchlist','4 раза в день'],
- ['enrichment','Обогащение фильмов','каждые 15 минут · пауза останавливает и имена и портреты людей'],
+ ['enrichment','Обогащение фильмов','каждые 15 минут'],
  ['people','Имена и портреты людей','каждые 15 минут'],
- ['producer','Обработка каталога','после обновления программы'],
+ ['producer','Обработка каталога','после программы'],
  ['posters','Постеры','раз в неделю'],
- ['predictions','Прогнозы','задачи ChatGPT, 4 раза в час'],
+ ['predictions','Прогнозы','ChatGPT, 4 раза в час'],
  ['notifications','Центр уведомлений','каждый час'],
- ['monitor','Мониторинг и сообщения о сбоях','каждый час · не останавливается'],
+ ['monitor','Мониторинг и сообщения о сбоях','каждый час, без паузы'],
 ];
 // What one confirmed click stops or starts, in plain words.
 const BACKGROUND_EFFECT={
@@ -66,9 +66,6 @@ function backgroundRows(background,catalog){
   if(key==='letterboxd'&&background.watchlistDrained===true&&!row.paused)row.state='включено · новые сканы Watchlist выключены отдельно';
   return row;
  });
-}
-function backgroundBanner(background){
- return background?.stopAll?.paused?'ВСЁ ФОНОВОЕ ОСТАНОВЛЕНО'+backgroundSince(background.stopAll.changedAt):'';
 }
 function backgroundNotice(background){
  if(!background)return 'Состояние пауз не прочитано: управление заблокировано.';

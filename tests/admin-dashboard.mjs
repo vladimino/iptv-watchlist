@@ -199,6 +199,13 @@ const listed = run('overviewTodoHtml(overviewState)');
 for (const expected of [/2 фильма перестали обновляться/, /Повторить оба/, /href="\/admin\/films\?id=film%3Aa"[^>]*>&lt;i&gt;The Trip/, /оценки · TMDB · 3 неудачи, последняя отметка/, /какой это фильм: источники расходятся, последняя отметка/, /Название не прочитано/, /data-retry-film="1"/, /Открыть фильм/]) assert.match(listed, expected);
 assert.doesNotMatch(listed, /http_404|x_code|deferred_repair|identity_disagreement|не прочитаны/);
 assert.ok(listed.indexOf('перестали обновляться') < listed.indexOf('без категории') || !listed.includes('без категории'));
+// The time of a row survives its pause, a failure says since when and what to do, and nothing claims «Всё работает» over it.
+const paused = context.__build(facts({monitor: healthy, epg: ok({at: recent}), pause: pauseRows('epg')}), {MONITOR: 'on'}, now).processes.find(tile => tile.id === 'epg');
+assert.ok(paused.lastAt, 'the last time is kept under a pause');
+const failing = run(`overviewProcessesHtml({...overviewState,background:{available:true,stopAll:{paused:false},processes:{},runNow:{epg:{available:true}}},data:{checkedAt:'2026-11-27T12:00:00Z',processes:[{id:'epg',state:'r',value:{at:'2026-11-27T08:00:00Z'},lastAt:'2026-11-27T08:00:00Z'}]}})`);
+assert.match(failing, /Не работает: Программа передач/);
+assert.match(failing, /<b>Не обновляется с 09:00\.<\/b> Нажми «Запустить сейчас»/);
+assert.doesNotMatch(failing, /Всё работает/);
 assert.match(run('overviewTabsHtml(overviewState)'), new RegExp('Разобрать · ' + (page.input.data.todo.length + 1)));
 assert.match(run('overviewTodoHtml({...overviewState,attention:{...films,truncated:true}})'), /Не меньше 2 фильма[\s\S]*Повторить показанные/);
 assert.doesNotMatch(run('overviewTodoHtml({...overviewState,attention:{...films,films:[films.films[0]]}})'), /data-retry-all/);
@@ -264,7 +271,7 @@ for (const [control, stopped] of [[null, false], [{state: 'active'}, null]]) ass
   assert.doesNotMatch(node('#overview').innerHTML, /Film OLD/);
 }
 const processes = run('overviewProcessesHtml(overviewState)');
-assert.equal(processes.match(/class="ov-row ov-proc/g).length, 10);
+assert.equal(processes.match(/<li class="pr-row/g).length, 10);
 // «Запустить сейчас»: every startable process, a paused one included; never predictions or the Monitor, nor enrichment and people under enrichment's own pause.
 const runnable = () => [...run('overviewProcessesHtml(overviewState)').matchAll(/data-run="(\w+)"/g)].map(match => match[1]).sort();
 const before = runnable();
@@ -277,13 +284,17 @@ assert.deepEqual(runnable(), before, '«Остановить всё» keeps the 
 run('overviewState.background.stopAll={paused:false};input.was=overviewState.data.control.state;overviewState.data.control.state="paused"');
 assert.ok(!runnable().includes('enrichment') && !runnable().includes('people'));
 run('overviewState.data.control.state=input.was');
-assert.match(processes, /ov-proc ov-hold"><span class="ov-dot ov-y"[^>]*><\/span><span class="ov-title">Находки/);
+assert.match(processes, /pr-row is-hold" data-process="discovery"><span class="pr-dot hold"/);
 assert.match(processes, /data-monitor-test/);
-assert.doesNotMatch(processes, /—/, 'a text value of a row is never read as a time');
+// Every row keeps its five cells, so a button never changes column.
+for (const cell of ['pr-when', 'pr-plan', 'pr-run', 'pr-sw']) assert.equal(processes.match(new RegExp(`<span class="${cell}">`, 'g')).length, 10, cell);
+assert.match(processes, /data-process="notifications">[\s\S]*?<span class="pr-when">—<\/span>/, 'the notification centre has no last run');
 assert.match(processes, /Логи в Cloudflare/);
-assert.doesNotMatch(processes, /ov-dot ov-g[^>]*><\/span><span class="ov-title">Центр уведомлений/, 'no verdict is never green');
+assert.match(processes, /data-process="notifications"><span class="pr-dot none"/, 'no verdict is never green');
 run('overviewState.background=null;overviewState.data.control=null');
-assert.doesNotMatch(run('overviewProcessesHtml(overviewState)').split('<li ').filter(row => !row.includes('Мониторинг и сообщения')).join(), /ov-dot ov-g/, 'unread switches are never green');
+assert.doesNotMatch(run('overviewProcessesHtml(overviewState)').split('<li ').filter(row => !row.includes('data-process="monitor"')).join(), /class="pr-dot "/, 'unread switches are never green');
+// The Monitor's failed delivery keeps its own time beside the last heartbeat.
+assert.match(run(`overviewProcessesHtml({...overviewState,data:{checkedAt:'2026-11-27T12:00:00Z',processes:[{id:'monitoring',state:'r',value:'не доставляет',sub:{prefix:'сбой ',at:'2026-11-27T07:00:00Z'},lastAt:'2026-11-27T11:00:00Z'}]}})`), /<b>Не доставляет\.<\/b>[\s\S]*?Сбой 08:00\./);
 assert.match(run('overviewTabsHtml(overviewState)'), /Разобрать · \d+[\s\S]*Журнал[\s\S]*Процессы/);
 // «Журнал»: the stored run record in technical words, escaped, with what is not stored said.
 page.record = {id: 'r1', type: 'enrichment', stage: 'partial', stopReason: 'api_error', runId: 'run-<7>', trigger: 'scheduled', startedAt: '2026-12-25T10:00:00.000Z', at: '2026-12-25T10:02:05.000Z', added: 3, failed: 1, error: '<script>'};

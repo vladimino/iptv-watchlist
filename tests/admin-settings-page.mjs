@@ -27,7 +27,7 @@ const off = {paused: false, changedAt: null};
 const names = ['epg', 'discovery', 'letterboxd', 'people', 'producer', 'posters', 'predictions', 'notifications'];
 const pauses = {available: true, stopAll: off, processes: Object.fromEntries(names.map(name => [name, off]))};
 const control = state => ({state, revision: 3, updatedAt: at});
-function run({state = 'active', background = pauses, answer = null} = {}) {
+function run({state = 'active', background = pauses, answer = null, timer = setTimeout} = {}) {
   const nodes = {}, listeners = {}, requests = [];
   const node = selector => nodes[selector] ||= {innerHTML: '', textContent: '', hidden: false, setAttribute() {}, showModal() {this.open = true;}, close() {this.open = false;}, addEventListener(type, handler) {listeners[selector + ' ' + type] = handler;}};
   const json = (body, status = 200) => new Response(typeof body === 'string' ? body : JSON.stringify(body), {status});
@@ -40,7 +40,7 @@ function run({state = 'active', background = pauses, answer = null} = {}) {
     if (url.pathname === '/api/admin/settings') return json({available: true, truncated: false, films: []});
     return json({head: {seq: 1}, events: []});
   };
-  const context = vm.createContext({Intl, Date, URL, URLSearchParams, Response, Headers, AbortController, AbortSignal, setTimeout, clearTimeout, crypto: webcrypto, TextEncoder, fetch,
+  const context = vm.createContext({Intl, Date, URL, URLSearchParams, Response, Headers, AbortController, AbortSignal, setTimeout: timer, clearTimeout, crypto: webcrypto, TextEncoder, fetch,
     document: {querySelector: node}, window: {location: {search: '?tab=processes', href: 'https://admin.test/admin?tab=processes'}, history: {replaceState() {}}}, localStorage: {getItem: () => null, setItem() {}}});
   vm.runInContext(bundle, context);
   const click = (name, value = '') => listeners['#overview click']({preventDefault() {}, target: {closest: selector => selector === `[${name}]` ? {getAttribute: () => value} : null}});
@@ -59,7 +59,7 @@ const rows = view => view.panel().split('<li ').slice(1);
   assert.equal(rows(view).length, 10);
   assert.equal(view.panel().match(/data-switch="(?!stop|all)/g).length, 9);
   assert.match(view.panel(), /data-switch="stop">/);
-  assert.match(view.panel(), /не останавливается/);
+  assert.match(view.panel(), /без паузы/);
 }
 // The enrichment row sends one compare-and-swap pause with the revision the owner saw, then reads again.
 {
@@ -107,8 +107,8 @@ const rows = view => view.panel().split('<li ').slice(1);
 {
   const view = run({background: {...pauses, processes: {...pauses.processes, posters: {paused: true, changedAt: at}}}, answer: applied});
   await settle();
-  assert.equal(view.panel().match(/ov-hold/g).length, 1);
-  assert.match(view.panel(), /на паузе с 27\.11\.2026, 11:00/);
+  assert.equal(view.panel().match(/pr-row is-(hold|stop)/g).length, 1);
+  assert.match(view.panel(), /<b>На паузе<\/b> <span>с 27\.11\.2026, 11:00<\/span>/);
   view.click('data-switch', 'posters');
   assert.equal(view.asked(), 'Возобновить: Постеры?');
   view.press('#background-cancel');
@@ -122,11 +122,11 @@ const rows = view => view.panel().split('<li ').slice(1);
 {
   const view = run({background: {...pauses, stopAll: {paused: true, changedAt: at}, processes: {...pauses.processes, posters: {paused: true, changedAt: at}}}, answer: applied});
   await settle();
-  assert.match(view.panel(), /class="background-banner" role="alert"><strong>ВСЁ ФОНОВОЕ ОСТАНОВЛЕНО с 27\.11\.2026, 11:00<\/strong>/);
+  assert.match(view.panel(), /class="background-banner" role="alert"><div><strong>ВСЁ ФОНОВОЕ ОСТАНОВЛЕНО<\/strong><span class="sub">с 27\.11\.2026, 11:00 · /);
   assert.doesNotMatch(view.panel(), /data-switch="stop"|is-pause|data-run/);
   assert.equal(view.panel().match(/data-switch="(?!all)[^>]*>/g).length, 1);
   assert.match(view.panel(), /data-switch="posters"/);
-  assert.equal(view.panel().match(/ov-hold/g).length, 9);
+  assert.equal(view.panel().match(/pr-row is-(hold|stop)/g).length, 9);
   view.click('data-switch', 'all');
   assert.equal(view.asked(), 'Возобновить всё фоновое?');
   view.press('#background-confirm-yes');
@@ -442,3 +442,16 @@ const rows = view => view.panel().split('<li ').slice(1);
   assert.doesNotMatch(JSON.stringify(answer.body), /secret/);
 }
 console.log('admin settings page ok');
+// An answer that is not a good one stays; only a good one gets the 8 s timer; the close button removes either.
+for (const [body, fades] of [[{ok: true, outcome: 'started', text: 'Запущено.'}, true], [{ok: true, outcome: 'failed', text: 'Проход не удался.'}, false]]) {
+  const timers = [];
+  const view = run({background: {...pauses, runNow: {epg: {available: true}}}, answer: () => ({body}), timer: (work, ms) => timers.push(ms)});
+  await settle();
+  view.click('data-run', 'epg');
+  view.press('#background-confirm-yes');
+  await settle();
+  assert.equal(view.node('#overview-status').textContent, body.text);
+  assert.equal(timers.includes(8000), fades, body.outcome);
+  view.press('#overview-notice-close');
+  assert.equal(view.node('#overview-notice').hidden, true);
+}
