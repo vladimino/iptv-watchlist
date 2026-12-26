@@ -4,7 +4,7 @@
 -- It follows a complete version 113 and refuses anything else before it creates an object: the first statement inserts a
 -- schema_contract row with id 0, which the id check rejects, unless the contract is exactly version 113, the no-downgrade
 -- trigger exists, the table of 0113 exists and no object with a new name exists. The version becomes 114 and never goes back.
--- Compatible additive: two new empty STRICT tables and seven triggers. No existing object or row is touched.
+-- Compatible additive: two new empty STRICT tables and eight triggers. No existing object or row is touched.
 -- Generic on purpose: a later setting is a new key in the code registry (src/owner-settings.js), not a migration.
 -- No row, or a NULL value, means the built-in default (a Worker variable or a code constant).
 
@@ -65,6 +65,13 @@ CREATE TRIGGER owner_setting_record_update
 AFTER UPDATE ON owner_setting
 BEGIN
  INSERT INTO owner_setting_history (key, revision, value, changed_at, changed_by) VALUES (NEW.key, NEW.revision, NEW.value, NEW.changed_at, NEW.changed_by);
+END;
+
+CREATE TRIGGER owner_setting_history_no_replace
+BEFORE INSERT ON owner_setting_history
+WHEN EXISTS (SELECT 1 FROM owner_setting_history h WHERE h.key = NEW.key AND h.revision = NEW.revision)
+BEGIN
+ SELECT RAISE(ABORT, 'owner_setting_history_append_only');
 END;
 
 CREATE TRIGGER owner_setting_history_append_only

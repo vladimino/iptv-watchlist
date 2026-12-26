@@ -33,21 +33,22 @@ assert.equal(run(file, M114).status, 0);
 assert.equal(version(file), 114);
 const added = objects(file).filter(o => !before.some(b => b.name === o.name));
 assert.deepEqual(objects(file).filter(o => before.some(b => b.name === o.name)), before);
-assert.deepEqual(added.map(o => o.type).sort(), ['table', 'table', ...Array(7).fill('trigger')]);
+assert.deepEqual(added.map(o => o.type).sort(), ['table', 'table', ...Array(8).fill('trigger')]);
 refuse(file, M114, 'second apply');
 
 // ---- the store: compare-and-swap, history, a later key needs no migration ----
 assert.deepEqual(await readOwnerSettings(env), {available: true, rows: {}});
 const write = (key, value, expectedRevision) => writeOwnerSetting(env, {key, value, expectedRevision, by: 'owner@example.test', at: '2026-12-26T00:00:00.000Z'});
-assert.equal(await write('reminder.gap_days', 10, 0), 'applied');
-assert.equal(await write('reminder.gap_days', 11, 0), 'conflict');
-assert.equal(await write('reminder.gap_days', 11, 5), 'conflict');
+assert.equal(await write('reminder.gap_days', 20, 0), 'applied');
+assert.equal(await write('reminder.gap_days', 21, 0), 'conflict');
+assert.equal(await write('reminder.gap_days', 21, 5), 'conflict');
 assert.equal(await write('reminder.gap_days', null, 1), 'applied');
 assert.equal((await notificationRules(env)).gapDays, 14, 'NULL is the default again');
-assert.equal(await write('reminder.gap_days', 9, 2), 'applied');
-assert.equal((await notificationRules(env)).gapDays, 9);
-assert.deepEqual(sql(file, "SELECT revision, value FROM owner_setting_history WHERE key='reminder.gap_days' ORDER BY revision"), [{revision: 1, value: '10'}, {revision: 2, value: null}, {revision: 3, value: '9'}]);
+assert.equal(await write('reminder.gap_days', 30, 2), 'applied');
+assert.equal((await notificationRules(env)).gapDays, 30);
+assert.deepEqual(sql(file, "SELECT revision, value FROM owner_setting_history WHERE key='reminder.gap_days' ORDER BY revision"), [{revision: 1, value: '20'}, {revision: 2, value: null}, {revision: 3, value: '30'}]);
 for (const statement of ["DELETE FROM owner_setting;", "UPDATE owner_setting SET revision=revision+2;", "UPDATE owner_setting_history SET value='1';", 'DELETE FROM owner_setting_history;',
+  "INSERT OR REPLACE INTO owner_setting_history VALUES ('reminder.gap_days',1,'99','2026-12-26T00:00:00.000Z','x');",
   "INSERT OR REPLACE INTO owner_setting VALUES ('reminder.gap_days','1',1,'2026-12-26T00:00:00.000Z','x');", "INSERT INTO owner_setting VALUES ('Bad Key','1',1,'2026-12-26T00:00:00.000Z','x');"]) refuse(file, statement, statement);
 assert.equal(run(file, "INSERT INTO owner_setting VALUES ('some.later_setting','\"x\"',1,'2026-12-26T00:00:00.000Z','owner');").status, 0);
 assert.deepEqual(Object.keys((await readOwnerSettings(env)).rows), ['reminder.gap_days'], 'an unregistered key is ignored');
@@ -57,6 +58,7 @@ for (const [key, good, bad] of [
   ['epg.xml_url', 'https://guide.example.test/a.xml?key=1', ['http://guide.example.test/a.xml', 'https://localhost/a', 'https://user:pw@guide.example.test/a', 'https://guide.example.test/a b', 7]],
   ['find.rating', 4.3, [0.9, 5.1, 4.25, '4.5']],
   ['reminder.anticipated_gap_days', 1, [0, 91, 1.5]],
+  ['reminder.gap_days', 14, [13, 3, 91]],
 ]) { assert.equal(validOwnerSetting(key, good), true, key); for (const value of bad) assert.equal(validOwnerSetting(key, value), false, key + ' ' + value); }
 assert.equal(validOwnerSetting('toString', 1), false);
 assert.equal(Object.keys(OWNER_SETTINGS).length, 5);

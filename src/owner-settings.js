@@ -8,11 +8,13 @@ const url=value=>{
 };
 const rating=value=>typeof value==='number'&&value>=1&&value<=5&&Math.abs(value*10-Math.round(value*10))<1e-9;
 const days=value=>Number.isInteger(value)&&value>=1&&value<=90;
+// At least 14 for now: below it the notification pass would have to read every later show of every Film, too heavy a read for D1 today.
+const ordinaryDays=value=>days(value)&&value>=14;
 export const OWNER_SETTINGS=Object.freeze({
  'epg.xml_url':url,
  'find.rating':rating,
  'find.high_rating':rating,
- 'reminder.gap_days':days,
+ 'reminder.gap_days':ordinaryDays,
  'reminder.anticipated_gap_days':days
 });
 // [the one that must not exceed, the other]

@@ -309,7 +309,7 @@ Rare-guest calibration; «Сначала редкие» sorting is outside this 
 
 - Table `owner_setting` (migration 0114, [schema](../reference/data/d1-schema.md#owner-settings-migration-0114)) holds one row per setting: a registered key, a JSON value, a revision. Triggers keep every revision in `owner_setting_history`; no row is deleted. A later setting is a new entry of the code registry, not a migration.
 - The four numbers of sections 3 and 4 and of amendment 4 (find at 4.5, or 4.0 with high confidence; 14 covered days, 3 with an active subscription) become **defaults**. The owner's stored value wins. The high-confidence threshold never exceeds the ordinary one, and the subscribed gap never exceeds the ordinary gap.
-- Below a gap of 14 days a gap can lie between two shows of one window, so the pass then reads every later show of a Film, as amendment 4 does for a subscribed Film.
+- The ordinary gap (`reminder.gap_days`) is at least 14 days for now: below it a gap can lie between two shows of one window, and the pass would have to read every later show of every Film, too heavy a read for D1 today. The subscribed gap has no such floor (amendment 4 already reads every later show of a subscribed Film).
 - The EPG feed address saved by the owner wins over the Worker variable `EPG_XML_URL`. It is never answered back to a reader.
 - No table, no row or a `NULL` value: the default. A read that **fails** is not a default: the notification pass and the programme load fail and retry at their next natural run.
 - A change applies from the next pass or load. Stored episodes, reasons and notifications are not recomputed or withdrawn; `find` stays once per Film ever. Lowering a find threshold can therefore notify several Films already in the programme.

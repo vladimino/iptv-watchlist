@@ -205,8 +205,8 @@ const rows = view => view.panel().split('<li ').slice(1);
   const script = fs.readFileSync('public/admin-settings.js', 'utf8');
   const item = (value, fallback, custom = false) => ({value, default: fallback, custom, revision: custom ? 2 : 0});
   const values = {contract: 'admin-settings-values/1', owner: 'o', set: {access: true, epgXmlUrl: true, tmdbToken: true, telegram: true, heartbeat: true}, letterboxdUsername: 'login',
-    schedule: {epg: {hour: 17, minute: 0}, letterboxd: []}, rules: {findRating: 4.5, findHighRating: 4, gapDays: 10, anticipatedGapDays: 3},
-    editable: {available: true, items: {'find.rating': item(4.5, 4.5), 'find.high_rating': item(4, 4), 'reminder.gap_days': item(10, 14, true), 'reminder.anticipated_gap_days': item(3, 3), 'epg.xml_url': {custom: false, revision: 0}}},
+    schedule: {epg: {hour: 17, minute: 0}, letterboxd: []}, rules: {findRating: 4.5, findHighRating: 4, gapDays: 20, anticipatedGapDays: 3},
+    editable: {available: true, items: {'find.rating': item(4.5, 4.5), 'find.high_rating': item(4, 4), 'reminder.gap_days': item(20, 14, true), 'reminder.anticipated_gap_days': item(3, 3), 'epg.xml_url': {custom: false, revision: 0}}},
     features: {monitor: 'off', archiveImport: 'off', personNameCheck: 'off', localization: 'off'}, technical: {footerTimeoutMs: 10000}};
   const open = async (answer = {status: 200, body: {ok: true, outcome: 'applied', values}}) => {
     const nodes = {}, listeners = {}, posts = [];
@@ -246,7 +246,7 @@ const rows = view => view.panel().split('<li ').slice(1);
   assert.match(page.asked(), /будет читаться с guide\.example\.test\. Если новый файл заметно беднее/);
   await page.press('#settings-confirm-no');
   page.click('data-reset', 'reminder.gap_days');
-  assert.match(page.asked(), /Было 10, станет 14\..*реже/);
+  assert.match(page.asked(), /Было 20, станет 14\..*чаще/);
   await page.press('#settings-confirm-yes');
   assert.deepEqual(page.posts.at(-1).body, {key: 'reminder.gap_days', value: null, expectedRevision: 2});
 
@@ -255,7 +255,10 @@ const rows = view => view.panel().split('<li ').slice(1);
   await clash.press('#settings-confirm-yes');
   assert.match(clash.html(), /Не меньше порога для уверенного прогноза: 4,0/);
   const lost = await open({status: 502, raw: 'bad gateway'});
-  await lost.submit('reminder.gap_days', '7');
+  await lost.submit('reminder.gap_days', '13');
+  assert.match(lost.html(), /Нужно целое число от 14 до 90/);
+  assert.match(lost.html(), /не меньше 14/);
+  await lost.submit('reminder.gap_days', '15');
   await lost.press('#settings-confirm-yes');
   assert.match(lost.html(), /не подтверждено/);
   assert.deepEqual([lost.posts.length, lost.reads()], [1, 2]);

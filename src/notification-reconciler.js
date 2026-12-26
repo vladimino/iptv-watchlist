@@ -329,14 +329,12 @@ async function pass(env,{nowMs,predictions,read,only=null}){
   // `short`: the 3-day rule applies. `unsure`: the subscriptions cannot be read, so either rule may apply.
   // A rebaseline cannot skip a Film (the pause would be announced later); it writes silently, so it measures with the short gap.
   const short=own.some(id=>subscriptions?.has(id))||!subscriptions&&mode==='rebaseline',unsure=!subscriptions&&mode!=='rebaseline';
-  // Below the default 14 a gap can hide between two shows of one window, so every later show is read, not only the earliest.
-  const every=short||rules.gapDays<NOTIFICATION_GAP_DAYS;
-  const film={...show,family:own,retired,short,every,unsure,stored:stored.get(filmId)??null,held,merged:held?.merged??[]};
+  const film={...show,family:own,retired,short,unsure,stored:stored.get(filmId)??null,held,merged:held?.merged??[]};
   films.set(filmId,film);
   // The shows a gap can end at: every one later than everything known. The 3-day rule reads them all, because an older show can still be in the window (it spans
   // about 10 days, so a 14-day gap cannot hide this way); the 14-day rule reads only the earliest current show.
   film.returns=show.starts.filter(start=>!held||start>held.last).sort((a,b)=>a-b);
-  if(!every&&!unsure&&held&&show.earliest<=held.last)film.returns=[];
+  if(!short&&!unsure&&held&&show.earliest<=held.last)film.returns=[];
   // The gap rule needs stored history only for a Film with no row (never in a baseline or a rebaseline) or with a show that starts after everything known.
   if(held?film.returns.length:mode==='normal')for(const id of own)probes.push([filmId,id,film.returns[0]]);
  }
@@ -345,20 +343,20 @@ async function pass(env,{nowMs,predictions,read,only=null}){
   if(row.start!=null)history.set(row.root,Math.max(history.get(row.root)??0,Number(row.start)));
  }
  // The known starts a gap is measured along, oldest first; empty when there is nothing to measure. `short`: every new show, else the earliest current one only.
- const chainOf=(filmId,film,every)=>{
+ const chainOf=(filmId,film,short)=>{
   const before=history.get(filmId),last=film.held?.last;
-  if(!film.returns.length||(!every&&film.held&&film.earliest<=last))return [];
-  const returns=every?film.returns:film.returns.slice(0,1);
+  if(!film.returns.length||(!short&&film.held&&film.earliest<=last))return [];
+  const returns=short?film.returns:film.returns.slice(0,1);
   if(!film.held)return before==null?[]:[before,...returns];
-  if(before>last)return every?[before,...returns]:[];
+  if(before>last)return short?[before,...returns]:[];
   return [last,...returns];
  };
- const froms=[...films].map(([filmId,film])=>chainOf(filmId,film,film.every||film.unsure)[0]).filter(value=>value!=null);
+ const froms=[...films].map(([filmId,film])=>chainOf(filmId,film,film.short||film.unsure)[0]).filter(value=>value!=null);
  const days=froms.length?coveredDays(await many(db,COVERAGE_SQL,[iso(froms.reduce((a,b)=>Math.min(a,b))-GENERATION_REACH_MS)])):new Set();
  const gapAlong=(chain,needed)=>chain.some((start,at)=>at>0&&coveredBetween(days,chain[at-1],start)>=needed);
  // A Film whose answer depends on the unreadable subscriptions is left untouched: advancing its last known show would lose the episode. A later pass decides it.
  for(const [filmId,film] of films){
-  if(film.unsure&&gapAlong(chainOf(filmId,film,true),rules.anticipatedGapDays)&&!gapAlong(chainOf(filmId,film,film.every),rules.gapDays))films.delete(filmId);
+  if(film.unsure&&gapAlong(chainOf(filmId,film,true),rules.anticipatedGapDays)&&!gapAlong(chainOf(filmId,film,false),rules.gapDays))films.delete(filmId);
  }
  const generation=await one(db,GENERATION_SQL,[window.marker.programmeRunId]);
  const published=Date.parse(generation?.published_at??generation?.created_at??'');
@@ -366,7 +364,7 @@ async function pass(env,{nowMs,predictions,read,only=null}){
  const generationAt=iso(published);
 
  for(const [filmId,film] of films){
-  const held=film.held,gap=gapAlong(chainOf(filmId,film,film.every),film.short?rules.anticipatedGapDays:rules.gapDays);
+  const held=film.held,gap=gapAlong(chainOf(filmId,film,film.short),film.short?rules.anticipatedGapDays:rules.gapDays);
   film.last=Math.max(held?.last??0,film.latest);
   if(mode!=='normal'){
    film.silent=1;

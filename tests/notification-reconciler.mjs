@@ -477,19 +477,23 @@ async function started(now,shows=[],setup=()=>{}){
  assert.equal(w.state().last_success_at,'2027-01-02T10:00:00.000Z');
 }
 
-// ---- ADR 0291 amendment 5: the owner's thresholds and days replace the constants; a gap shorter than the window is read between its own shows ----
+// ---- ADR 0291 amendment 5: the owner's find threshold and gap replace the constants; an ordinary gap below 14 is not taken ----
 {
  const own=(w,key,value)=>w.run(insert('owner_setting',{key,value:JSON.stringify(value),revision:1,changed_at:T,changed_by:'owner'}));
- const w=await started('2027-01-01T10:00:00Z',[],w=>{own(w,'find.rating',4.2);own(w,'reminder.gap_days',3);own(w,'reminder.anticipated_gap_days',2);});
+ const w=await started('2027-01-01T10:00:00Z',[],w=>own(w,'find.rating',4.2));
  w.predict('10',4.2,'medium');w.predict('20',4.1,'medium');
  w.publish('2027-01-02T08:00:00Z',[['film:a','2027-01-02T20:00:00Z'],['film:b','2027-01-02T21:00:00Z']]);
  await w.pass('2027-01-02T09:00:00Z');
  assert.deepEqual(w.kinds(),['film:a:find']);
- // 3..6 January lie between the two shows of one window: a new episode with 3, none with the constant 14.
- daily(w,'2027-01-02T09:00:00Z','2027-01-02T09:00:00Z');
- w.publish('2027-01-03T08:00:00Z',[['film:b','2027-01-02T21:00:00Z'],['film:b','2027-01-07T10:00:00Z']]);
- await w.pass('2027-01-03T09:00:00Z');
- assert.equal(w.episode('film:b').episode_at,'2027-01-03T08:00:00.000Z');
+ // 14 covered days return a Film by default; an owner's 20 does not, and a stored 3 counts as none.
+ for(const [value,silent] of [[null,0],[20,1],[3,0]]){
+  const later=await started('2027-01-01T10:00:00Z',[['film:b','2027-01-01T20:00:00Z']],later=>{if(value!==null)own(later,'reminder.gap_days',value);});
+  daily(later,'2027-01-02T06:00:00Z','2027-01-15T06:00:00Z');
+  later.run("UPDATE notification_pass SET last_success_at='2027-01-16T06:30:00.000Z';");
+  later.publish('2027-01-16T06:00:00Z',[['film:b','2027-01-16T10:00:00Z']]);
+  await later.pass('2027-01-16T07:00:00Z');
+  assert.equal(later.episode('film:b').silent,silent,String(value));
+ }
 }
 
 // ---- the built Worker: the hourly tick runs the step; a leftover NOTIFICATIONS binding changes nothing ----

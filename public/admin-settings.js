@@ -15,7 +15,7 @@ const SETTINGS_EDITS={
  'epg.xml_url':{title:'Адрес программы (XML)',url:true},
  'find.rating':{title:'Находка: оценка от',rating:true},
  'find.high_rating':{title:'Находка при уверенном прогнозе: оценка от',rating:true},
- 'reminder.gap_days':{title:'Повторное напоминание: дней без показов',days:true},
+ 'reminder.gap_days':{title:'Повторное напоминание: дней без показов',days:true,min:14,hint:'не меньше 14'},
  'reminder.anticipated_gap_days':{title:'То же для «Особо жду», дней',days:true}
 };
 const SETTINGS_ORDER_ERRORS={
@@ -33,7 +33,8 @@ function settingsParse(key,text){
  }
  const value=Number(raw.replace(',','.'));
  if(edit.rating)return /^\d([.,]\d)?$/.test(raw)&&value>=1&&value<=5?{value}:{error:'Нужна оценка от 1,0 до 5,0, не больше одного знака после запятой'};
- return /^\d{1,2}$/.test(raw)&&value>=1&&value<=90?{value}:{error:'Нужно целое число от 1 до 90'};
+ const min=edit.min??1;
+ return /^\d{1,2}$/.test(raw)&&value>=min&&value<=90?{value}:{error:`Нужно целое число от ${min} до 90`};
 }
 // What the owner is asked before the write. `next` is the value that will be in force, null for the built-in address.
 function settingsConsequence(key,next,current){
@@ -54,10 +55,10 @@ function settingsEditRow(key,values,view){
  const shown=edit.url?(values.set.epgXmlUrl===null?'неизвестно':settingsSet(values.set.epgXmlUrl)):number===undefined?'неизвестно':settingsShown(key,number);
  if(!item)return settingsRow([edit.title,shown]);
  const off=view.busy?' disabled':'';
- if(view.editing===key)return `<li class="set-editing"><form data-form="${key}" novalidate><label for="set-input">${edit.title}</label><input id="set-input" name="value" ${edit.url?'type="url" inputmode="url" placeholder="https://"':'type="text" inputmode="'+(edit.rating?'decimal':'numeric')+'"'} autocomplete="off" spellcheck="false" value="${settingsEscape(view.draft)}"${view.error?' aria-invalid="true" aria-describedby="set-error"':''}${off}><button type="submit" class="set-button set-primary"${off}>Сохранить</button><button type="button" class="set-button" data-cancel${off}>Отмена</button>${view.error?`<p id="set-error" class="set-error" role="alert">${settingsEscape(view.error)}</p>`:''}</form></li>`;
+ if(view.editing===key)return `<li class="set-editing"><form data-form="${key}" novalidate><label for="set-input">${edit.title}${edit.hint?` (${edit.hint})`:''}</label><input id="set-input" name="value" ${edit.url?'type="url" inputmode="url" placeholder="https://"':'type="text" inputmode="'+(edit.rating?'decimal':'numeric')+'"'} autocomplete="off" spellcheck="false" value="${settingsEscape(view.draft)}"${view.error?' aria-invalid="true" aria-describedby="set-error"':''}${off}><button type="submit" class="set-button set-primary"${off}>Сохранить</button><button type="button" class="set-button" data-cancel${off}>Отмена</button>${view.error?`<p id="set-error" class="set-error" role="alert">${settingsEscape(view.error)}</p>`:''}</form></li>`;
  const reset=item.custom?`<button type="button" class="set-link" data-reset="${key}"${off}>${edit.url?'Вернуть исходный':'Вернуть '+settingsShown(key,item.default)}</button>`:'';
  const note=view.note?.key===key?`<p class="set-error" role="status">${settingsEscape(view.note.text)}</p>`:'';
- return settingsRow([edit.title,shown,'',`<span class="set-actions"><button type="button" class="set-button" data-edit="${key}" aria-label="Изменить: ${edit.title}"${off}>Изменить</button>${reset}</span>${note}`]);
+ return settingsRow([edit.title,shown,edit.hint,`<span class="set-actions"><button type="button" class="set-button" data-edit="${key}" aria-label="Изменить: ${edit.title}"${off}>Изменить</button>${reset}</span>${note}`]);
 }
 function settingsValuesHtml(values,view={}){
  if(!values)return '<p class="muted">Значения не прочитаны: что сейчас настроено, неизвестно.</p>';

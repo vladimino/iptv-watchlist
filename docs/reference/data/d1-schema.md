@@ -1312,6 +1312,6 @@ Triggers: the row is permanent; the change to `film_id` needs a fenced control r
 | Table | Columns | Rules |
 | --- | --- | --- |
 | `owner_setting` | `key` (primary key, `a-z0-9_.`), `value` (JSON text or `NULL`), `revision`, `changed_at`, `changed_by` | The first revision is 1 and each update adds 1; no delete. |
-| `owner_setting_history` | `key`, `revision`, `value`, `changed_at`, `changed_by` | Written by triggers; append only. |
+| `owner_setting_history` | `key`, `revision`, `value`, `changed_at`, `changed_by` | Written by triggers; append only, also against `INSERT OR REPLACE`. |
 
 Keys and their checks are the registry of [`src/owner-settings.js`](../../../src/owner-settings.js): `epg.xml_url`, `find.rating`, `find.high_rating`, `reminder.gap_days`, `reminder.anticipated_gap_days`. A new key needs no migration; an unregistered or invalid stored value is ignored. No secret belongs in this table. No row, `NULL` or no table means the default.
