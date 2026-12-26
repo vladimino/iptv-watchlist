@@ -94,21 +94,25 @@ Until then the present paths stay as they are. This temporary state ends with th
 - One new table. Its number is assigned by the owner; the apply is a separate owner operation approval.
 - On acceptance this amends ADR 0245 (display counts are persisted as a summary; selection still stores nothing) and ADR 0302 decisions 1 and 2 (the footer reads stored counts; no counting pass per footer read).
 
-## Open choices for the owner
+## Owner choices so far
 
-Each is separate. The text above assumes the recommended option.
+Answers of 2026-12-26, relayed to the author before acceptance of this record was asked. They fix the direction of the text above and are not the ADR decision; the status stays Proposed.
 
-| # | Choice | Recommended | Alternative |
-| --- | --- | --- | --- |
-| 1 | One stored summary, amending ADR 0245 and ADR 0302 | yes | keep computing on read |
-| 2 | When to recompute | every hour | only when something changed |
-| 3 | What the Monitor judges from | its own fresh census, which also fills the summary | the stored summary |
-| 4 | Where the maximum age is set | a Worker variable, changed by deploy | an owner setting in Admin, once owner settings exist |
-| 5 | Numbers that stopped updating | keep showing them with their time, marked stale after three times the maximum age | unknown after that limit |
-| 6 | Numbers of the previous profile version | show them, marked | unknown until the next computation |
-| 7 | Watched, rated and Watchlist counts in the footer | from the summary, up to an hour late | stay live, keeping a large read per footer refresh |
-| 8 | Coverage gain in run Events | retire | keep exact, keeping two or more catalogue reads per run |
-| 9 | Owner's "stop all" | the summary keeps updating | it stops too |
+| Choice | Answer |
+| --- | --- |
+| Recomputation | hourly, with a configurable maximum age |
+| What the Monitor judges from | its own fresh census |
+| Numbers that stopped updating, or of the previous profile version | show the last numbers with their time; marked stale after three times the maximum age; a previous profile version is marked |
+| Watched, rated and Watchlist counts | from the summary |
+| Coverage gain in run Events | remove |
+| Owner's "stop all" | does not stop the summary |
+
+Still open:
+
+| Choice | Recommended | Alternative |
+| --- | --- | --- |
+| Accept one stored summary, amending ADR 0245 and ADR 0302 | yes | keep computing on read |
+| Where the maximum age is set | a Worker variable, changed by deploy | an owner setting in Admin, once owner settings exist |
 
 ## Recovery and migration boundary
 
