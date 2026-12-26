@@ -857,6 +857,8 @@ function ratingsStoredFailure(event){
  if(typeof outcome==='string'&&outcome!=='finished'&&outcome!=='noop')return outcome;
  return event?.status==='warning'||event?.status==='error'?event.status:null;
 }
+// A stored failure that is an interruption: the card, its details and the toast word it the same way.
+function ratingsInterrupted(event){return event?.outcome==='interrupted'||['lease_lost','unknown','run_mismatch','not_running'].includes(event?.reason);}
 function eventPresentationStatus(event){
  if(!event||typeof event!=='object')return null;
  const int=v=>Number.isInteger(v)&&v>=0;
@@ -942,7 +944,7 @@ function eventPresentationStatus(event){
    if(event.state==='finished'){
     const failure=ratingsStoredFailure(event);
     // A confirmed Diary read makes a failed step a warning; without one the failure keeps its own class.
-    if(failure&&!(event.diary?.pages>0))return failure==='interrupted'||['lease_lost','unknown','run_mismatch','not_running'].includes(event.reason)?'interrupted':failure==='error'?'error':'warning';
+    if(failure&&!(event.diary?.pages>0))return ratingsInterrupted(event)?'interrupted':failure==='error'?'error':'warning';
     return failure||ratingsUnmatched(event)?'warning':'success';
    }
    if(cause==='blocked'||cause==='rate_limited')return 'warning';
@@ -3978,17 +3980,22 @@ function ratingsTitle(added,changed){
  return `${verb(changed,'Изменена','Изменены','Изменено')} ${marks(changed)}`;
 }
 // Why a slot step of a Ratings run failed, from stored codes only. An event without `failure` did not record the step: nothing is inferred.
-const RATINGS_STEP_TEXT=Object.assign(Object.create(null),{run_read:'чтение состояния запуска',run_start:'создание запуска',run_step:'шаг обработки запуска'}),RATINGS_PHASE_TEXT=Object.assign(Object.create(null),{diary:'чтение Diary',removal:'проверка удалений'});
+const RATINGS_STEP_TEXT=Object.assign(Object.create(null),{run_read:'чтение состояния запуска',run_start:'создание запуска',run_step:'обработка запуска'}),RATINGS_PHASE_TEXT=Object.assign(Object.create(null),{diary:'чтение Diary',removal:'проверка удалений'});
 const RATINGS_CLASS_TEXT=Object.assign(Object.create(null),{d1_overloaded:'база данных перегружена',d1_unavailable:'база данных недоступна',d1_error:'ошибка базы данных',epoch_mismatch:'режим синхронизации сменился во время запуска',schema_absent:'нужная таблица базы данных отсутствует',slot_closed:'запуск по расписанию уже закрыт',write_contention:'одновременная запись в базу данных',authority_held:'данные оценок закрыты для записи',program_error:'ошибка в программе',other:'неклассифицированная ошибка'});
-const RATINGS_REASON_TEXT=Object.assign(Object.create(null),{d1_unavailable:'база данных недоступна',epoch_mismatch:'режим синхронизации сменился во время запуска',schema_absent:'нужная таблица базы данных отсутствует',slot_closed:'запуск по расписанию уже закрыт',diary_failed:'Diary не удалось прочитать',diary_unconfirmed:'чтение Diary не подтверждено',network_error:'связь с Letterboxd не удалась',config_invalid:'неверная настройка хранилища',storage_unsupported:'хранилище оценок не поддерживается',evidence_contradictory:'обработка оценок остановлена после повторных прерываний',owner_unknown:'не удалось подтвердить создание запуска',port_absent:'обновление оценок не настроено',lease_lost:'потеряна аренда шага',window_elapsed:'закончилось окно запуска',step_cap:'исчерпан лимит шагов',background_paused:'фоновая работа приостановлена'});
+const RATINGS_REASON_TEXT=Object.assign(Object.create(null),{d1_unavailable:'база данных недоступна',epoch_mismatch:'режим синхронизации сменился во время запуска',schema_absent:'нужная таблица базы данных отсутствует',slot_closed:'запуск по расписанию уже закрыт',diary_failed:'Diary не удалось прочитать',diary_unconfirmed:'чтение Diary не подтверждено',network_error:'связь с Letterboxd не удалась',config_invalid:'неверная настройка хранилища',storage_unsupported:'хранилище оценок не поддерживается',evidence_contradictory:'обработка оценок остановлена после повторных прерываний',owner_unknown:'не удалось подтвердить создание запуска',port_absent:'обновление оценок не настроено',lease_lost:'потеряна аренда шага',window_elapsed:'закончилось окно запуска',step_cap:'исчерпан лимит шагов',background_paused:'фоновая работа приостановлена',challenge:'Letterboxd потребовал проверку браузера',http_403:'Letterboxd отклонил запрос',upstream_blocked:'Letterboxd заблокировал запрос',http_429:'Letterboxd ограничил частоту запросов',upstream_cooldown:'действует пауза после ограничения Letterboxd',unknown:'выполнение прервано',interrupted:'выполнение прервано',abandoned:'выполнение прервано',run_mismatch:'запуск не совпал с ожидаемым',not_running:'запуск уже не выполнялся',budget_exhausted:'исчерпан лимит повторов',authority_held:'данные оценок закрыты для записи'});
+// An outcome that says why by itself, for an event without a reason.
+const RATINGS_OUTCOME_TEXT=Object.assign(Object.create(null),{blocked:'Letterboxd заблокировал запрос',rate_limited:'Letterboxd ограничил частоту запросов',interrupted:'выполнение прервано',skipped_missed:'запуск по расписанию пропущен'});
 function ratingsFailureNotes(event){
- const failure=event.failure&&typeof event.failure==='object'?event.failure:null,cls=RATINGS_CLASS_TEXT[failure?.class];
+ const failure=event.failure&&typeof event.failure==='object'?event.failure:null,cls=RATINGS_CLASS_TEXT[failure?.class],interrupted=ratingsInterrupted(event),done=interrupted?'прерван':'не выполнен';
  if(cls){
   const step=RATINGS_STEP_TEXT[failure.step],phase=RATINGS_PHASE_TEXT[failure.runPhase];
-  return [step?`Не выполнен шаг: ${step}${phase?` (этап: ${phase})`:''}.`:'Какой именно шаг не выполнен, не записано.',`Ошибка: ${cls}.`];
+  return [step?`${interrupted?'Прерван':'Не выполнен'} шаг: ${step}${phase?` (этап: ${phase})`:''}.`:`Какой именно шаг ${done}, не записано.`,`Причина: ${cls}.`];
  }
- const reason=RATINGS_REASON_TEXT[event.reason];
- return [...(reason?[`Причина: ${reason}.`]:[]),reason?'Какой именно шаг не выполнен, не записано.':'Какой именно шаг не выполнен и почему, не записано.'];
+ const reason=RATINGS_REASON_TEXT[event.reason]||RATINGS_OUTCOME_TEXT[event.outcome],named=typeof event.reason==='string'&&event.reason!==''&&event.reason!=='step_failed';
+ // A missed run had no step to name.
+ if(event.outcome==='skipped_missed')return [`Причина: ${reason}.`];
+ if(reason)return [`Причина: ${reason}.`,`Какой именно шаг ${done}, не записано.`];
+ return named?['Причина не из известного списка.',`Какой именно шаг ${done}, не записано.`]:[`Какой именно шаг ${done} и почему, не записано.`];
 }
 function ratingsCard(event){
  const d=event.diary&&typeof event.diary==='object'?event.diary:null,r=event.removal&&typeof event.removal==='object'?event.removal:null,details=event.details&&typeof event.details==='object'?event.details:null;
@@ -4011,9 +4018,9 @@ function ratingsCard(event){
  if(unmatched)title=title?`${title} · ${unmatchedText}`:unmatchedText[0].toUpperCase()+unmatchedText.slice(1);
  if(finished&&!details&&d&&eventInt(d.written)&&d.written>0)lines.push(`Новых записей: ${d.written}`);
  const failure=event.state==='finished'?ratingsStoredFailure(event):null;
- if(failure&&d?.pages>0)lines.unshift(`Diary прочитан, но один из шагов запуска ${failure==='interrupted'?'был прерван':'не выполнен'}.`);
- else if(failure){title=status==='interrupted'?'Проверка оценок прервана':'Оценки не обновились';lines.unshift('Один из шагов запуска не выполнен.');}
- return {title,lines,body:ratingsDetailsHTML(details),rows,notes:failure?ratingsFailureNotes(event):[],extra};
+ if(failure&&d?.pages>0)lines.unshift(`Diary прочитан, но один из шагов запуска ${ratingsInterrupted(event)?'был прерван':'не выполнен'}.`);
+ else if(failure){title=status==='interrupted'?'Проверка оценок прервана':'Оценки не обновились';lines.unshift(`Один из шагов запуска ${ratingsInterrupted(event)?'был прерван':'не выполнен'}.`);}
+ return {title,lines,body:ratingsDetailsHTML(details),rows,notes:event.failure||ratingsStoredFailure(event)?ratingsFailureNotes(event):[],extra};
 }
 function predictionSuccess(details){return Array.isArray(details?.success)?details.success.filter(f=>f&&typeof f==='object'):[];}
 function predictionFailure(details){return Array.isArray(details?.failure)?details.failure.filter(f=>f&&typeof f==='object'):[];}
@@ -4496,7 +4503,7 @@ function eventToastDetail(event){
    const queue=empty?'':left?`в очереди ${num(left)}`:event.queueUnreadable===true?'остаток очереди не прочитан':event.status==='interrupted'&&!int(event.remaining)?'остаток неизвестен':'';
    return [head,counters,queue].filter(Boolean).join(' · ');
   }
-  case 'ratings':{const d=event.diary&&typeof event.diary==='object'?event.diary:null,n=ratingsUnmatched(event);return [event.state==='finished'&&ratingsStoredFailure(event)?'шаг запуска не выполнен':'',d&&int(d.written)?`новых фактов: ${d.written}`:'',n?`не сопоставлено: ${n}`:''].filter(Boolean).join(', ');}
+  case 'ratings':{const d=event.diary&&typeof event.diary==='object'?event.diary:null,n=ratingsUnmatched(event);return [event.state==='finished'&&ratingsStoredFailure(event)?`шаг запуска ${ratingsInterrupted(event)?'прерван':'не выполнен'}`:'',d&&int(d.written)?`новых фактов: ${d.written}`:'',n?`не сопоставлено: ${n}`:''].filter(Boolean).join(', ');}
   case 'catalog_enrichment':{
    const counts=event.counts&&typeof event.counts==='object'&&!Array.isArray(event.counts)?event.counts:{};
    if(event.report==='transition'||event.report==='final'||event.report==='progress'){

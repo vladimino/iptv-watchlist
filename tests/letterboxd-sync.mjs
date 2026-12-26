@@ -1011,7 +1011,7 @@ for(const [what,fails] of [['the marker read only',(method,sql)=>/event_authorit
  const show=event=>{html.ev=event;return {card:vm.runInContext('eventHTML(ev)',html),status:vm.runInContext('eventPresentationStatus(ev)',html),toast:vm.runInContext('eventToastDetail(ev)',html)};};
  const now=show(ev);
  assert.equal(now.status,'warning');assert.match(now.card,/Новых оценок нет/);assert.match(now.card,/Diary прочитан, но один из шагов запуска не выполнен/);
- assert.match(now.card,/Не выполнен шаг: шаг обработки запуска \(этап: чтение Diary\)\./);assert.match(now.card,/Ошибка: база данных перегружена\./);assert.match(now.toast,/шаг запуска не выполнен/);
+ assert.match(now.card,/Не выполнен шаг: обработка запуска \(этап: чтение Diary\)\./);assert.match(now.card,/Причина: база данных перегружена\./);assert.match(now.toast,/шаг запуска не выполнен/);
  // An event stored before the fact existed: nothing is guessed.
  const {failure,...old}=ev,before=show(old);
  assert.equal(before.status,'warning');assert.match(before.card,/Какой именно шаг не выполнен и почему, не записано\./);assert.doesNotMatch(before.card,/перегружена/);
@@ -1019,6 +1019,23 @@ for(const [what,fails] of [['the marker read only',(method,sql)=>/event_authorit
  assert.equal(show({...old,diary:null}).status,'error');
  assert.equal(show({...old,outcome:'interrupted'}).status,'warning');
  assert.doesNotMatch(show({...old,reason:'<b>x',failure:{class:'<b>y'}}).card,/<b>[xy]/);
+ // An interrupted step is worded the same way by the card and the toast.
+ const cut=show({...ev,outcome:'interrupted',reason:'lease_lost'});
+ assert.match(cut.card,/шагов запуска был прерван/);assert.match(cut.card,/Прерван шаг: /);assert.doesNotMatch(cut.card,/не выполнен/);assert.match(cut.toast,/шаг запуска прерван/);
+ // A recorded reason is never called unrecorded.
+ for(const reason of ['http_429','http_403','challenge','upstream_blocked','upstream_cooldown','run_mismatch','not_running','lease_lost','network_error','budget_exhausted','new_code'])
+  assert.doesNotMatch(show({type:'ratings',id:'x',at:ev.at,status:'error',outcome:'error',reason}).card,/и почему, не записано/,reason);
+ // The first phase threw before the slot had a run: no contract, and the details still name the step.
+ for(const [method,step] of [['readRun','run_read'],['start','run_start']]){
+  const fail=async()=>{throw new Error('D1_ERROR: D1 DB is overloaded.');};
+  const bare={async readRun(){return null;},async start(){return {created:false,reason:'busy'};},async step(){},[method]:fail};
+  const diary=ratingsSlotPhase({ratings:bare,fenceGuard:guard,phase:'diary'}),removal={run:async()=>({done:true,outcome:'skipped'})};
+  const w=await wholeRun({ratings:diary,watchlist:okPort('no_change'),reconcile:removal});
+  const k=[...w.b.map.keys()].find(x=>x.includes('ratings')),stored=w.b.map.get(k),e=JSON.parse(typeof stored==='string'?stored:stored.body??stored);
+  assert.deepEqual([e.status,e.outcome,e.state,e.failure],['error','error',undefined,{step,class:'d1_overloaded'}],method);
+  const seen=show(e);
+  assert.equal(seen.status,'error');assert.match(seen.card,/Подробности/);assert.match(seen.card,/Не выполнен шаг: (чтение состояния|создание) запуска\./);assert.match(seen.card,/Причина: база данных перегружена\./);
+ }
  assert.equal(Sync.slotEventPayloads({key:'2026-11-21T1030'},{ratings:{outcome:'error',failure:{class:'raw text',step:'run_step'}},watchlist:{outcome:'no_change'},closedAt:'2026-11-21T09:50:00.000Z'}).ratings.payload.failure,undefined);
 }
 console.log('letterboxd-sync ok');
