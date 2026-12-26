@@ -1,6 +1,6 @@
 # Apply the footer Person counts (AIR-1184)
 
-**Status: staged, not numbered, not applied, not approved.** Design: [ADR 0309](../adr/0309-footer-person-counts-are-trigger-maintained.md) (Proposed). Merge and deploy change nothing in D1: the footer shows no «Люди» block until both steps below are done.
+**Status: staged, not numbered, not applied, not approved.** Design: [ADR 0309](../adr/0309-footer-person-counts-are-trigger-maintained.md) (Accepted). Merge and deploy change nothing in D1: the footer shows no «Люди» block until both steps below are done.
 
 ## Before
 

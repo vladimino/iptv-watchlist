@@ -84,7 +84,7 @@ The link «Здоровье данных» opens `/admin/health`. **No number me
 
 **Recognition read on demand ([ADR 0302](../adr/0302-footer-reads-recognition-on-demand-and-shows-paused-states.md), Accepted).** The footer adds no counting pass. It shows no counts of people: the Person backlog counts work rows and appears only on the «Метаданные» card as tasks ([amendment 1](../adr/0302-footer-reads-recognition-on-demand-and-shows-paused-states.md#amendment-1-2026-12-25-air-1152-the-person-work-row-queue)): exact from the capped status read below 10,000, above it the drain's hourly measurement with its time (read with the details, at most 3 hours old), otherwise «больше 10 000». A queue block without rows is hidden.
 
-**Stored Person counts ([ADR 0309](../adr/0309-footer-person-counts-are-trigger-maintained.md), Proposed).** With the staged schema applied and backfilled, the details add the «Люди» block from one trigger-maintained row and «Метаданные» names its queue in people («людей в очереди»). Until then the block is hidden and the paragraph above holds.
+**Stored Person counts ([ADR 0309](../adr/0309-footer-person-counts-are-trigger-maintained.md), Accepted).** With the staged schema applied and backfilled, the details add the «Люди» block from one trigger-maintained row and «Метаданные» names its queue in people («людей в очереди»). Until then the block is hidden and the paragraph above holds.
 
 **States.** A paused or switched-off automation, a stopped Catalog Enrichment run, and a Producer that is lagging or has open coverage are shown as such, never as working, and no queue is called empty for them.
 

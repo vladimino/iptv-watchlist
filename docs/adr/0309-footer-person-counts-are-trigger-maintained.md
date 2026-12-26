@@ -1,9 +1,9 @@
 # ADR 0309: The footer's Person counts are kept by triggers
 
-**Status:** Proposed
+**Status:** Accepted
 **Original decision date:** 2026-12-26
 **Recorded at:** 2026-12-26
-**Approval source:** not documented
+**Approval source:** [owner decision, recorded on the PR](https://github.com/vladimino/iptv-watchlist/pull/2342#issuecomment-8090393634)
 **Related work:** AIR-1184 (follow-up of AIR-1152)
 **Supersedes:** None
 **Superseded by:** None
@@ -61,4 +61,4 @@ The schema is staged and applied by no deploy. Numbering it, applying it and run
 
 ## Follow-ups
 
-On acceptance this amends ADR 0302 (decision 2, «Люди» and «требуют твоего решения» rows) and its amendment 1.
+This amends ADR 0302 (decision 2, «Люди» and «требуют твоего решения» rows) and its amendment 1.

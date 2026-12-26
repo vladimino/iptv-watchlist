@@ -1,6 +1,6 @@
 # D1 migrations
 
-**Staged, not numbered, not applied (AIR-1184):** [`staged/person-footer-counts.sql`](staged/person-footer-counts.sql), the trigger-maintained Person counts of the footer ([ADR 0309](../docs/adr/0309-footer-person-counts-are-trigger-maintained.md), Proposed). A number and an apply GO need the owner ([runbook](../docs/runbooks/person-footer-counts-apply.md)).
+**Staged, not numbered, not applied (AIR-1184):** [`staged/person-footer-counts.sql`](staged/person-footer-counts.sql), the trigger-maintained Person counts of the footer ([ADR 0309](../docs/adr/0309-footer-person-counts-are-trigger-maintained.md), Accepted). A number and an apply GO need the owner ([runbook](../docs/runbooks/person-footer-counts-apply.md)).
 
 **Applied 26 Dec 2026 08:26 UTC, schema v111 (AIR-1181, AIR-1182); schema accepted 26 Dec 2026 ([evidence](../docs/evidence/d1-migration/air-1182-0111-apply-acceptance-2026-12-26.md)); do not re-apply:** the owner assigned number 0111 and gave the apply GO on 26 Dec 2026. [`0111_catalog_enrichment_attention_index.sql`](0111_catalog_enrichment_attention_index.sql) adds the partial index `catalog_enrichment_state_attention`. Since the apply the Settings `due` count no longer includes held rows. It was applied as one D1 query API request, not with the runbook's `wrangler --file` command. Procedure: [apply runbook](../docs/runbooks/catalog-enrichment-attention-index-apply.md).
 

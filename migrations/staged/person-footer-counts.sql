@@ -1,4 +1,4 @@
--- AIR-1184 (ADR 0309, Proposed): trigger-maintained Person counts of the status footer. STAGED: not part of the numbered chain, applied by no deploy. The numbered
+-- AIR-1184 (ADR 0309, Accepted): trigger-maintained Person counts of the status footer. STAGED: not part of the numbered chain, applied by no deploy. The numbered
 -- file that admits it adds the version guard and the version raise; this file writes no schema_contract row and backfills nothing.
 --  person_footer_flags_now  the ONE definition of what is counted for a Person, read by the triggers, the backfill and the drift check;
 --  person_footer_flags      the stored answer per Person, written only when it changes;
