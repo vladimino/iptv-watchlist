@@ -324,6 +324,7 @@ a.ov-tile:hover{border-color:var(--lime);border-left-color:var(--ov)}.ov-tile.ov
 .ch-filters .f-seg,.ch-editor .f-seg,.ch-bulk .f-seg{width:auto}
 .ch .f-seg small{font-size:11px;opacity:.7;margin-left:3px}
 .ch-filters>.pc-link{margin-left:auto}
+#channels-more[hidden]{display:none}
 .ch-select{min-height:38px;max-width:100%;min-width:0;font:inherit;font-size:14px;color:var(--text);background:var(--surface);border:1px solid #465044;border-radius:6px;padding:6px 8px;cursor:pointer}
 .ch-all,.ch-pick{display:flex;align-items:center;cursor:pointer}
 .ch-all{gap:12px;min-height:44px;padding:0 12px;border-bottom:1px solid var(--line);color:var(--muted);font-size:14px}
