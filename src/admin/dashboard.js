@@ -209,13 +209,13 @@ function dashboardBuild(facts,env,now){
   control:stored?{state:stored.state,revision:Number(stored.revision),updatedAt:stored.updatedAt??null}:null};
 }
 
-// «Журнал»: the stored run records of the background processes, one page of at most 30, by the type index (or the feed order for all). Owner actions are not runs.
+// «Журнал»: the stored run records of the background processes, one page of at most 20, by the type index (or the feed order for all). Owner actions are not runs.
 const DASHBOARD_JOURNAL_TYPES=['epg','discovery','ratings','watchlist','enrichment','catalog_enrichment','canonical_producer','catalog_posters'];
 async function dashboardJournal(env,params){
  const type=params.get('journal'),cursor=params.get('cursor');
  if(type!=='all'&&!DASHBOARD_JOURNAL_TYPES.includes(type))return adminError('invalid_request',400);
  try{
-  const page=await EventRecordReader.readEventFeed(env,{type:type==='all'?null:type,cursor,limit:30});
+  const page=await EventRecordReader.readEventFeed(env,{type:type==='all'?null:type,cursor,limit:20});
   return json({contract:'admin-journal/1',events:page.events.filter(event=>DASHBOARD_JOURNAL_TYPES.includes(event.type)).map(event=>EventLegacyShape.legacyShape(event,event.refs||[])),cursor:page.cursor??null});
  }catch(error){return error?.code==='invalid_cursor'?adminError('invalid_request',400):adminError('unavailable',503);}
 }

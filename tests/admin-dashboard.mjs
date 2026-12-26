@@ -8,6 +8,9 @@ import {workerBundle} from './worker-bundle.mjs';
 import {migrated} from './prediction-d1-flow-lib.mjs';
 import {counting, exec, q} from './support/person-search-fixture.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
+import {migratedD1} from './event-authority-lib.mjs';
+import {d1Standin} from './d1-standin.mjs';
+import * as Store from '../src/event-record-store.js';
 
 const script = fs.readFileSync(workerBundle().index, 'utf8').replace(/^export default /m, 'globalThis.__default=').replace(/^export\s*\{[^}]*\};?/gm, '').replace(/^export\s+/gm, '')
   + '\nglobalThis.__route=adminDashboardRoute;globalThis.__build=dashboardBuild;globalThis.__text=dashboardIssueText;';
@@ -185,7 +188,24 @@ assert.equal(run('overviewState.journal.failed=true;overviewJournalHtml(overview
 // The route: a bounded page by the type index; anything else is refused.
 const journalRead = query => context.__route(new context.Request('https://admin.test/api/admin/dashboard?' + query), env);
 assert.equal((await journalRead('journal=started')).status, 400);
-assert.ok([200, 503].includes((await journalRead('journal=epg')).status));
+// Against an active Event authority: 200 with records, a second page by cursor, owner actions left out of «all».
+const feed = migratedD1(), feedEnv = {...env, DB: d1Standin(feed)};
+const publish = (id, type, minute) => Store.publishEvent(feedEnv, {id, type, occurredAt: `2026-12-05T10:${minute}:00.000Z`, details: {runId: id}, refs: []});
+for (let i = 10; i < 35; i++) await publish('run-' + i, 'epg', String(i));
+await publish('mark-1', 'started', '40');
+const journalPage = async query => {
+  const response = await context.__route(new context.Request('https://admin.test/api/admin/dashboard?' + query), feedEnv);
+  const body = await response.json();
+  assert.equal(response.status, 200, JSON.stringify(body));
+  assert.equal(body.contract, 'admin-journal/1');
+  return body;
+};
+const first = await journalPage('journal=epg');
+assert.equal(first.events.length, 20);
+assert.equal((await journalPage('journal=epg&cursor=' + encodeURIComponent(first.cursor))).events.length, 5);
+const all = await journalPage('journal=all');
+assert.ok(all.events.length > 0 && all.events.every(event => event.type === 'epg'));
+assert.deepEqual([(await journalPage('journal=discovery')).events.length, (await journalRead('journal=epg&cursor=%21')).status].join(), '0,400');
 // Processes with no verdict are named, and «nothing to sort» is said only when there is none.
 const quiet = extra => JSON.parse(JSON.stringify(context.__build(facts({channels: ok({total: 3, unclassified: 0}), archive: ok({job: null}), ...extra}), {MONITOR: 'on'}, now)));
 for (const [name, extra] of [['process reads failed', {monitor: healthy}], ['monitor never stored', {monitor: monitor({stored: false})}]]) {

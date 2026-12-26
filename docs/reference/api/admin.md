@@ -107,7 +107,7 @@ Answers the «Обзор» page `/admin` ([ADR 0273 amendment 11](../../adr/0273
 | `processes` | `{id, name, state, value, sub}` with `state` one of `g`, `y`, `r`, `n` (unknown) |
 | `control` | `{state, revision, updatedAt}` of the Catalog Enrichment pause, or `null` when unread |
 
-**Run journal.** `GET /api/admin/dashboard?journal=<type>&cursor=` answers `{contract: "admin-journal/1", events, cursor}`: at most 30 stored run records, newest first. `<type>` is `all`, `epg`, `discovery`, `ratings`, `watchlist`, `enrichment`, `catalog_enrichment`, `canonical_producer` or `catalog_posters`; `all` drops owner actions from the page, so it may hold fewer. Errors: 400 `invalid_request`, 503 `unavailable`. Film titles are as stored.
+**Run journal.** `GET /api/admin/dashboard?journal=<type>&cursor=` answers `{contract: "admin-journal/1", events, cursor}`: at most 20 stored run records, newest first. `<type>` is `all`, `epg`, `discovery`, `ratings`, `watchlist`, `enrichment`, `catalog_enrichment`, `canonical_producer` or `catalog_posters`; `all` drops owner actions from the page, so it may hold fewer. Errors: 400 `invalid_request`, 503 `unavailable`. Film titles are as stored.
 
 Monitor issues and delivery failures are sent as the owner's words, never as keys or reason codes; an unknown key gets a generic sentence. The prediction reason comes from the newest ended run among the five newest `enrichment` Events (index `event_record_type_feed`).
 
