@@ -372,7 +372,7 @@ const rows = view => view.panel().split('<li ').slice(1);
   const reset = await open({stored: {'epg.xml_url': 'https://old.example.test/a.xml'}, fail: n => n === 1 ? 'lost' : null});
   reset.reset('url');
   await reset.press('data-save');
-  assert.match(reset.bar(), /Сохранено.*Прежний адрес вернуть нельзя/);
+  assert.match(reset.bar(), /Сохранено.*Исходный адрес вернётся.*Прежний адрес вернуть нельзя/);
   assert.equal(reset.posts.length, 1);
 
   // Emptying the draft by Escape or by stepping back forgets the failed save: a later undo takes back only the later save.

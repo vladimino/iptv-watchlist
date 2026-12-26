@@ -121,7 +121,7 @@ function startSettings(){
   else if(count||invalid)put('',invalid?'Проверь значение':settingsCount(count),invalid?'Поле с ошибкой выделено красным.':settingsEffect(state.draft,savedOf(state.values)),`<button type="button" data-cancel>Отменить</button><button type="button" class="go" data-save${invalid?' disabled':''}>Сохранить</button>`);
   else if(state.phase==='saved'){
    const {changes,lostAddress}=state.undo;
-   put(' ok','Сохранено',('url' in state.undo.done?'Новый адрес заработает со следующей загрузки.':'Подействует со следующей проверки.')+(lostAddress?' Прежний адрес вернуть нельзя: он скрыт.':''),Object.keys(changes).length?'<button type="button" data-undo>Вернуть как было</button>':'');
+   put(' ok','Сохранено',('url' in state.undo.done?(state.undo.done.url===null?'Исходный адрес вернётся со следующей загрузки.':'Новый адрес заработает со следующей загрузки.'):'Подействует со следующей проверки.')+(lostAddress?' Прежний адрес вернуть нельзя: он скрыт.':''),Object.keys(changes).length?'<button type="button" data-undo>Вернуть как было</button>':'');
   }else{bar.hidden=true;bar.innerHTML='';}
  }
  function paint(){
