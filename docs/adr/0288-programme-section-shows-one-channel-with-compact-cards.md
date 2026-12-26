@@ -9,6 +9,7 @@
 **Amendment 3:** Accepted 2026-12-24 (AIR-1044); [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2126#issuecomment-8032089513); see [Amendment 3](#amendment-3-2026-12-24-what-can-be-watched-is-bright-no-bell-on-a-card)  
 **Amendment 4:** Accepted 2026-12-24 (AIR-1106); [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2200#issuecomment-8046865379); see [Amendment 4](#amendment-4-2026-12-24-the-shared-filter-controls)  
 **Amendment 5:** Accepted 2026-12-25 (AIR-1145); [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2257#issuecomment-8063261088); see [Amendment 5](#amendment-5-2026-12-25-the-initial-window-is-not-part-of-this-record)  
+**Amendment 6:** Accepted 2026-12-26 (AIR-1203); [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2402#issuecomment-8105002471); see [Amendment 6](#amendment-6-2026-12-26-filter-labels-are-not-part-of-this-record)  
 **Related work:** [AIR-1044](https://trello.com/c/UWepTRcF)
 **Supersedes:** None. It amends decisions 1, 4, 5 and 7 of [ADR 0284](0284-programme-section-choose-films-by-tv-channel.md).
 **Superseded by:** None
@@ -70,9 +71,7 @@ Owner feedback: with the categories closed the selected channel could not be tol
 
 The owner accepted one mockup for the filter sidebars of the main page, «Фильмы» and «Программа». For this section it amends decision 2 and the filter part of «Kept from ADR 0285 Amendment 1»:
 
-- The filter «Просмотрено: Все / Да / Нет» is named «Просмотр» with the values «Все / Не смотрел / Смотрел». The `watched` fact, what each value matches and the stored choice are unchanged.
-- The filter «В Watchlist: Все / Да / Нет» is named «Watchlist» with the values «Все / В списке / Не в списке». The `watchlist` fact, what each value matches and the stored choice are unchanged.
-- «Особо жду» is an on/off switch instead of «Все / Да». Its meaning and `anticipated=1` are unchanged.
+- Filter labels, values' wording and control types are not part of this record ([Amendment 6](#amendment-6-2026-12-26-filter-labels-are-not-part-of-this-record)). The `watched` and `watchlist` facts, what each value matches and the stored choice are unchanged, as is `anticipated=1`.
 - The sidebar has «Сбросить», with the number of selected filters. It clears the three filters and keeps the selected channel. The phone button says that number too.
 
 ## Amendment 5 (2026-12-25): the initial window is not part of this record
@@ -80,3 +79,9 @@ The owner accepted one mockup for the filter sidebars of the main page, «Фил
 **Status:** Accepted 2026-12-25. [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2257#issuecomment-8063261088). Card: [AIR-1145](https://trello.com/c/cOSYMpvQ).
 
 The statements about the number of shows in the first view, its scroll position and how a short view is refilled are removed. They are interface behaviour, described in [UI and read models](../architecture/ui-and-read-models.md).
+
+## Amendment 6 (2026-12-26): filter labels are not part of this record
+
+**Status:** Accepted 2026-12-26. [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2402#issuecomment-8105002471). Card: [AIR-1203](https://trello.com/c/QBx6lieo).
+
+The labels, value wording and control types of the sidebar filters are removed from this record. They are interface design, described in [UI and read models](../architecture/ui-and-read-models.md).
