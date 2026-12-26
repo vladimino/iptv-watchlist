@@ -68,22 +68,27 @@ async function mapKeys(db,keys){
  const wanted=typed.filter(item=>CLAIM_SCHEME[item.scheme]).map(item=>[CLAIM_SCHEME[item.scheme],item.value]);
  const direct=typed.filter(item=>item.scheme==='film').map(item=>item.value);
  const claims=[],own=new Set();
- for(let at=0;at<wanted.length;at+=ADMIN_LIVE_BATCH)claims.push(...await read(db,"SELECT c.scheme AS scheme,c.value AS value,c.film_id AS film_id,c.trusted AS trusted,c.conflicting AS conflicting,EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=c.film_id) AS retired FROM json_each(?) j CROSS JOIN film_external_id c ON c.scheme=json_extract(j.value,'$[0]') AND c.value=json_extract(j.value,'$[1]')",[json(wanted.slice(at,at+ADMIN_LIVE_BATCH))]));
- if(direct.length)for(const row of await read(db,'SELECT f.id AS id FROM json_each(?) j CROSS JOIN film f ON f.id=j.value WHERE NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=f.id)',[json(direct)]))own.add(row.id);
+ for(let at=0;at<wanted.length;at+=ADMIN_LIVE_BATCH)claims.push(...await removalAware(sql=>read(db,sql("SELECT c.scheme AS scheme,c.value AS value,c.film_id AS film_id,c.trusted AS trusted,c.conflicting AS conflicting,EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=c.film_id) AS retired,"+notRemoved('c.film_id')+" AS live FROM json_each(?) j CROSS JOIN film_external_id c ON c.scheme=json_extract(j.value,'$[0]') AND c.value=json_extract(j.value,'$[1]')",),[json(wanted.slice(at,at+ADMIN_LIVE_BATCH))])));
+ const hidden=new Set();
+ if(direct.length)for(const row of await removalAware(sql=>read(db,sql('SELECT f.id AS id,'+notRemoved('f.id')+' AS live FROM json_each(?) j CROSS JOIN film f ON f.id=j.value WHERE NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=f.id)'),[json(direct)])))(Number(row.live)===0?hidden:own).add(row.id);
  const byKey=new Map();
  for(const row of claims){const key=row.scheme+'\u0000'+row.value;if(!byKey.has(key))byKey.set(key,[]);byKey.get(key).push(row);}
  return typed.map(item=>{
   const unmapped=reason=>({key:item.key,filmId:null,mapping:reason});
   if(item.scheme===null)return unmapped('invalid_key');
+  if(item.scheme==='film'&&hidden.has(item.value))return unmapped('removed');
   if(item.scheme==='film')return own.has(item.value)?{key:item.key,filmId:item.value,mapping:'mapped'}:unmapped('no_film');
   const rows=byKey.get(CLAIM_SCHEME[item.scheme]+'\u0000'+item.value)||[];
   const verdict=typedClaimVerdict(rows);
   if(verdict.state==='conflict')return unmapped('claim_conflict');
   if(verdict.state==='absent')return unmapped('no_film');
   if(rows.some(row=>flag(row.retired)))return unmapped('retired');
+  if(rows.some(row=>row.film_id===verdict.owner&&Number(row.live)===0))return unmapped('removed');
   return {key:item.key,filmId:verdict.owner,mapping:'mapped'};
  });
 }
+// ADR 0311: a programme member of a removed Film is in no Admin list, count or stopped row.
+const shown=items=>items.filter(item=>item.mapping!=='removed');
 const page=(rows,limit,keyOf)=>({items:rows.slice(0,limit),next:rows.length>limit?keyOf(rows[limit-1]):null});
 
 // ---- the one input of the queues that is not a canonical fact (read once, under the caller's gate) ----
@@ -116,7 +121,7 @@ async function filmPage(env,db,population,from,limit){
  }
  const {runId,keys}=await programmeKeys(env);
  const found=page(keys.filter(key=>byText(key,from)>0).slice(0,limit+1),limit,key=>key);
- return {runId,items:await mapKeys(db,found.items),next:found.next};
+ return {runId,items:shown(await mapKeys(db,found.items)),next:found.next};
 }
 const mappedFilms=members=>[...new Set(members.map(item=>item.filmId).filter(Boolean))];
 // The programme People of these Films by two bounded statements (AIR-1025): the head of each cast, then the whole cast of the Films the head did not fill.
@@ -437,7 +442,7 @@ export function adminLiveProgrammeSource(env){
  const load=async()=>{
   const db=database(env),{runId,keys}=await programmeKeys(env),reviews=await reviewsOf(env);
   let members=[];
-  for(const batch of slices(keys))members=members.concat(await mapKeys(db,batch));
+  for(const batch of slices(keys))members=members.concat(shown(await mapKeys(db,batch)));
   return {runId,members,reviews};
  };
  return ()=>pending??=load();

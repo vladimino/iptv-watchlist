@@ -86,7 +86,7 @@ export async function catalogCanonicalFilmFromD1(env,tmdbId,options={}){
   if(retired)result={state:'retired'};
   else{
    // ADR 0311: the claim read also answers whether the Film is removed (`live`), so no read is added.
-   const rows=await removalAware(sql=>many(db,sql('SELECT film_id,trusted,conflicting,'+notRemoved('film_id')+' AS live FROM film_external_id WHERE scheme=? AND value=?'),[scheme,tmdbId]));
+   const rows=await removalAware(sql=>many(db,sql('SELECT film_id,trusted,conflicting,'+notRemoved('film_external_id.film_id')+' AS live FROM film_external_id WHERE scheme=? AND value=?'),[scheme,tmdbId]));
    // ALL claims of the typed id are read and judged by the shared rule.
    const {state,owner}=typedClaimVerdict(rows);
    // ADR 0305: an absent movie id that a Film replaced with its successor still opens that Film.
@@ -236,7 +236,7 @@ export async function catalogFilmIdentityBridge(env,id,{presentation=false}={}){
  try{
   const isOwn=row=>Number(row.trusted)===1&&Number(row.conflicting)===0;
   const claims=presentation
-   ?await removalAware(sql=>many(db,sql('SELECT film_id,trusted,conflicting,'+notRemoved('film_id')+' AS live FROM film_external_id WHERE scheme=? AND value=?'),[scheme,value]))
+   ?await removalAware(sql=>many(db,sql('SELECT film_id,trusted,conflicting,'+notRemoved('film_external_id.film_id')+' AS live FROM film_external_id WHERE scheme=? AND value=?'),[scheme,value]))
    :await many(db,'SELECT film_id,trusted,conflicting FROM film_external_id WHERE scheme=? AND value=?',[scheme,value]);
   const owner=claims.find(isOwn)?.film_id??null;
   if(claims.some(row=>!(isOwn(row)&&row.film_id===owner)))found={state:'conflict'};

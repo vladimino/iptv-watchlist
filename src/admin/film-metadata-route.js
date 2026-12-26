@@ -105,6 +105,8 @@ function filmMetaHistoryRow(row,digest){
 }
 async function filmMetaRead(env,filmId,{history=null}={}){
  const db=env.DB;
+ // ADR 0311: the card of a removed Film answers not found.
+ if((await FilmRemoval.removedFilmIds(env,[filmId])).has(filmId))return {found:false};
  const snapshot=await CanonicalFilmWriters.readFilmSnapshot(env,filmId);
  if(!snapshot.film)return {found:false};
  const prov=snapshot.provenance;
@@ -263,6 +265,9 @@ async function filmMetaExecute(env,filmId,body){
   return json(made.body,made.status);
  };
  if(recorded.row)return answer(recorded.row);
+ // ADR 0311: a removed Film takes no metadata edit.
+ let removed;try{removed=(await FilmRemoval.removedFilmIds(env,[filmId])).has(filmId);}catch{return json({error:'storage_unavailable',outcome:'unknown'},503);}
+ if(removed)return json({error:'not_found',outcome:'rejected'},404);
  // 2. the mode: schema absent and `off` refuse every write
  let control;
  try{control=await FilmMetadataProvenance.readControl(env.DB);}catch{return json({error:'storage_unavailable',outcome:'unknown'},503);}

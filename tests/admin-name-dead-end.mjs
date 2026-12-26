@@ -5,6 +5,7 @@ import {world, canonize, seedPerson, ownerName, credit, exec, films, q, AT} from
 import {sqliteSync} from './sqlite-session.mjs';
 import * as Statements from '../src/admin-name-dead-end.js';
 import {stageSql} from './support/flipped-personal.mjs';
+import fs from 'node:fs';
 import {adminHarness} from './support/person-duplicates-fixture.mjs';
 
 const actor = slug => 'person:actor/' + slug, keyed = n => 'person:tmdb_actor/' + n;
@@ -30,6 +31,9 @@ const CASES = [
 // More than one batch of scope Films, sorting before the others: the first listed Person is credited there and again in film:wl.
 const FILLER = Array.from({length: 35}, (_, i) => 'film:aa' + String(i).padStart(2, '0'));
 const file = world();
+// ADR 0311: the real view, so the plan check below covers the removal condition.
+const removal = fs.readFileSync('migrations/0113_film_catalog_removal.sql', 'utf8');
+exec(file, removal.slice(removal.indexOf('CREATE TABLE'), removal.indexOf('CREATE TRIGGER')));
 films(file, ['film:wl', 'film:seen', 'film:rated', 'film:out', ...FILLER]);
 for (const [id] of CASES) await seedPerson(file, id, ['Name ' + id.split('/')[1]]);
 ownerName(file, actor('russian'), 'Русское Имя');

@@ -2,7 +2,11 @@
 // Pure, no imports: a Worker bundle scope takes this text itself (scripts/bundle-scope.mjs), so no scope needs a preamble or a load order for it.
 
 // `column` is the statement's Film id. It can also be selected as a column: 1 for a Film that is not removed.
-export const notRemoved=column=>`NOT EXISTS (SELECT 1 FROM film_removed rm WHERE rm.film_id=${column})`;
+// It must name its table: the view has a `film_id` of its own, which a bare name would bind to, and every Film would read as removed.
+export function notRemoved(column){
+ if(!/^[A-Za-z_]+\.[A-Za-z_]+$/.test(column))throw new Error('film_removal_column_unqualified');
+ return `NOT EXISTS (SELECT 1 FROM film_removed rm WHERE rm.film_id=${column})`;
+}
 // Runs `run(sql)`, where `sql(text)` answers the statement to prepare. While the view is absent (decision 12, before migration 0113) the same work runs once more
 // with every condition made true; any other failure is the reader's own failure.
 export async function removalAware(run){

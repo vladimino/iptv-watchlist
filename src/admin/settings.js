@@ -19,7 +19,7 @@ const CATALOG_ENRICHMENT_SOURCES=['letterboxd','tmdb','wikidata'];
 // The attention rows (AIR-1178). The bounded form names the partial index of migrations/0111_catalog_enrichment_attention_index.sql; until that index is applied SQLite refuses the statement ("no such index") and nothing is read.
 const CATALOG_ENRICHMENT_ATTENTION_INDEX='catalog_enrichment_state_attention';
 // The status list is the index predicate: change both together, or the planner cannot use the index.
-const catalogAttentionSql=hint=>`SELECT film_id,part,source,slot,status,reason,failure_class,failure_signature,failures,transport_streak,pending_since,retry_at,updated_at,film_json FROM catalog_enrichment_state ${hint}WHERE status IN ('identity_disagreement','needs_attention','deferred_repair') ORDER BY updated_at DESC,film_id LIMIT ?`;
+const catalogAttentionSql=hint=>`SELECT film_id,part,source,slot,status,reason,failure_class,failure_signature,failures,transport_streak,pending_since,retry_at,updated_at,film_json FROM catalog_enrichment_state ${hint}WHERE status IN ('identity_disagreement','needs_attention','deferred_repair') AND ${FilmRemoval.notRemoved('catalog_enrichment_state.film_id')} ORDER BY updated_at DESC,film_id LIMIT ?`;
 const CATALOG_ENRICHMENT_DUE_CAP=5000;
 const catalogAbsentIndex=error=>/no such index/i.test(String(error?.cause?.message||error?.message||error));
 const catalogAbsentTable=error=>/no such table/i.test(String(error?.cause?.message||error?.message||error));
@@ -101,7 +101,7 @@ async function catalogProvenanceTotals(first,all,db){
 }
 // -> {indexed, rows}. `rows` is the bounded read, or null when the index is not there (`indexed:false`) or the read failed.
 async function catalogAttentionBounded(all){
- try{return {indexed:true,rows:await all(catalogAttentionSql('INDEXED BY '+CATALOG_ENRICHMENT_ATTENTION_INDEX+' '),[CATALOG_ENRICHMENT_ATTENTION_LIMIT+1])};}
+ try{return {indexed:true,rows:await FilmRemoval.removalAware(sql=>all(sql(catalogAttentionSql('INDEXED BY '+CATALOG_ENRICHMENT_ATTENTION_INDEX+' ')),[CATALOG_ENRICHMENT_ATTENTION_LIMIT+1]))};}
  catch(error){return {indexed:!catalogAbsentIndex(error),rows:null};}
 }
 function catalogAttentionRow(row){
@@ -144,7 +144,7 @@ async function catalogEnrichmentEffective(env){
  out.resourceIsolation=await all('SELECT resource_isolation FROM upstream_coordination WHERE id = 1').then(rows=>rows[0]?.resource_isolation??null).catch(()=>null);
  out.cooldowns=await all('SELECT scope,until_at,reason FROM upstream_cooldown ORDER BY scope').then(rows=>rows.map(row=>({scope:row.scope,untilAt:Number(row.until_at),reason:row.reason}))).catch(()=>[]);
  // before the index is applied the page keeps the earlier unbounded read, so it shows the same list as before
- const attention=bounded.indexed?bounded.rows:await all(catalogAttentionSql(''),[CATALOG_ENRICHMENT_ATTENTION_LIMIT+1]).catch(()=>null);
+ const attention=bounded.indexed?bounded.rows:await FilmRemoval.removalAware(sql=>all(sql(catalogAttentionSql('')),[CATALOG_ENRICHMENT_ATTENTION_LIMIT+1])).catch(()=>null);
  out.attention=attention&&attention.slice(0,CATALOG_ENRICHMENT_ATTENTION_LIMIT).map(catalogAttentionRow);
  out.attentionTruncated=!!attention&&attention.length>CATALOG_ENRICHMENT_ATTENTION_LIMIT;
  out.provenance=await catalogProvenanceTotals(first,all,db);
@@ -175,6 +175,8 @@ async function catalogEnrichmentRetry(env,input,by,at){
  const db=env.DB;
  // a unique SERVER-SIDE token for THIS attempt (a client request id may be reused for different operations, so it is never evidence)
  const attempt=crypto.randomUUID();
+ // ADR 0311: no retry of a removed Film.
+ if((await FilmRemoval.removedFilmIds(env,[input.filmId])).has(input.filmId))return {status:404,body:{error:'not_found',outcome:'rejected'}};
  const stored=(await db.prepare('SELECT part,source,slot,status,updated_at,refresh_epoch,plan_epoch FROM catalog_enrichment_state WHERE film_id=?').bind(input.filmId).all()).results||[];
  const keyOf=row=>[row.part,row.source,Number(row.slot||0)].join('|');
  const byKey=new Map(stored.map(row=>[keyOf(row),row]));
