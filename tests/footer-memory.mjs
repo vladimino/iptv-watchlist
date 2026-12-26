@@ -53,6 +53,8 @@ seed+='COMMIT;\n'+OPEN;
 sqlite(file,seed);seed=null;
 
 const ctx=vm.createContext({Response,Request,Headers,URL,URLSearchParams,AbortSignal,Date,Intl,Map,Set,JSON,TextEncoder,TextDecoder,Uint8Array,ReadableStream,crypto:webcrypto,console:{log(){},warn(){},error(){}},setTimeout,clearTimeout,ASSETS:{},INITIAL_PERSONAL_RATINGS:{},fetch:async()=>{throw new Error('the footer makes no request');}});
+// ADR 0311: the removal condition of the readers, as the build inlines it.
+vm.runInContext(fs.readFileSync('src/film-removal-sql.js','utf8').replace(/^export\s+/gm,''),ctx);
 vm.runInContext(scoped('src/domain/film-availability.js','FilmAvailability'),ctx);
 vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),ctx);vm.runInContext(scoped('src/film-person-authority.js','FilmPersonAuthority'),ctx);
 vm.runInContext(catalogReaderScope(ctx),ctx);

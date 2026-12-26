@@ -1078,7 +1078,7 @@ async function catalogAvailableRoute(env,request,options={}){
    // «Недосмотрено» cuts the show Films before the page LIMIT the same way, so a marked find outside the first page is not lost.
    if(query.startedOnly){
     let ids;
-    try{const marked=await startedFilms(env);ids=[...marked,...await startedAliases(env,marked)].filter(id=>/^tmdb_[1-9]\d*$/.test(id));}
+    try{const listing=await startedListing(env,await startedFilms(env));ids=[...listing.ids,...listing.aliases].filter(id=>/^tmdb_[1-9]\d*$/.test(id));}
     catch{logFindsStage(findsStage,'error');return json({error:STARTED_UNAVAILABLE,code:'started_unavailable'},503);}
     query.anticipatedShowIds=query.anticipatedShowIds?query.anticipatedShowIds.filter(id=>ids.includes(id)):ids;
    }

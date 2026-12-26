@@ -13,6 +13,11 @@ export async function removalAware(run){
  try{return await run(text=>text);}
  catch(error){
   if(!/no such table: (main\.)?film_removed\b/.test(String(error?.message)+' '+String(error?.cause?.message)))throw error;
-  return run(text=>text.replace(/NOT EXISTS \(SELECT 1 FROM film_removed rm WHERE rm\.film_id=[A-Za-z_.]+\)/g,'1'));
+  // A statement with no condition of this module would fail the same way again: its own failure is answered at once.
+  return run(text=>{
+   const without=text.replace(/NOT EXISTS \(SELECT 1 FROM film_removed rm WHERE rm\.film_id=[A-Za-z_.]+\)/g,'1');
+   if(without===text)throw error;
+   return without;
+  });
  }
 }

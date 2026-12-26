@@ -23,7 +23,8 @@ assert.ok(!/from 'node:|require\(|createHash\(/.test(text),'the bundle names no 
 
 // The scope hands over EXACTLY the offline module's exports: nothing dropped (the class FilmAggregateInvalid once was), nothing extra.
 for(const [scope,offline,label] of [[IdentityEvidenceVocabulary,offlineVocabulary,'identity evidence vocabulary'],[ClaimLedgerVeto,offlineLedgerVeto,'claim ledger veto'],[FilmAggregateResolver,offlineResolver,'resolver'],[FilmAggregate,offlineAggregate,'aggregate'],[FilmHistoryAggregate,offlineHistory,'history'],[FilmHistorySources,offlineHistorySources,'history sources'],[FilmReadiness,offlineReadiness,'readiness'],[FilmDimensionParity,offlineParity,'dimension parity'],[FilmReadinessReader,offlineReader,'readiness reader'],[FilmReadinessComposition,offlineComposition,'readiness composition'],[FilmReadinessBinding,offlineBinding,'readiness binding'],[FilmAggregateRoute,offlineRoute,'aggregate route']]){
- assert.deepEqual(Object.keys(scope).sort(),Object.keys(offline).sort(),label+' scope exports differ from the offline module');
+ // The inlined removal condition (ADR 0311, src/film-removal-sql.js) is the build's import, not an export of the module.
+ assert.deepEqual(Object.keys(scope).filter(name=>name!=='notRemoved'&&name!=='removalAware').sort(),Object.keys(offline).sort(),label+' scope exports differ from the offline module');
  for(const name of Object.keys(offline))if(typeof offline[name]!=='function'&&typeof offline[name]!=='object')assert.equal(scope[name],offline[name],label+' '+name);
 }
 // AIR-847: the resolver reads the vocabulary scope that the identity evidence scope is built on, so it must be defined first in the one bundle; the scoped writer re-exports the same lists.

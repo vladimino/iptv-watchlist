@@ -31,6 +31,7 @@ assert.match(statements[2], /SET version = 100[\s\S]*WHERE id = 1 AND version = 
 // The predecessor holds state rows of the occupancy stream and rows just outside it.
 const NOW = '2026-12-24T12:00:00.000Z';
 const populated = migrated(99);
+sql(populated, 'CREATE TABLE film_removed (film_id TEXT)'); // ADR 0311: production has the view over this prefix
 const row = (film, {part = 'credits', status = 'complete_with_gaps', reason = 'credits_other_namespace', held = 0, cohort = 'live', due = NOW, retry = null} = {}) =>
   `INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('${film}',2,NULL,'${film}','${NOW}');
 INSERT INTO catalog_enrichment_state (film_id,part,source,slot,status,reason,cohort,held,due_since,retry_at,updated_at,plan_epoch) VALUES ('${film}','${part}','tmdb',0,'${status}',${reason === null ? 'NULL' : `'${reason}'`},'${cohort}',${held},'${due}',${retry === null ? 'NULL' : `'${retry}'`},'${NOW}',0);\n`;
