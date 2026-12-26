@@ -16,8 +16,9 @@ The Limb «Застряло» list (ADR 0306) holds observations that are not fi
 
 1. The owner can mark one unresolved observation «Не фильм». The stored decision becomes `excluded_nonfilm` with reason `owner_not_film` and the mark `ownerNotFilm`.
 2. The mark outranks a programme's confirmed TMDB identity and survives later decision transitions. A verified decision is never marked.
-3. The mark keeps the decision it replaced. Taking it back restores that decision; if the programme's evidence has moved on, without its evidence key and retry holds.
-4. One owner-only write under the Discovery lease with compare-and-swap and a history row. No TMDB request, no migration.
+3. The mark keeps the decision it replaced. Taking it back restores that decision, keeping owner marks made since; if the programme's evidence has moved on, without its evidence key and retry holds.
+4. The marked observations are listed, each with a way back. «Это фильм» and an owner assign of a film lift the mark.
+5. One owner-only write under the Discovery lease with compare-and-swap and a history row. No TMDB request, no migration.
 
 ## Alternatives considered
 

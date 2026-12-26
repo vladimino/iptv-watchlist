@@ -1093,7 +1093,7 @@ async function ifRead(env,key){
  const stored=await DiscoveryAuthority.readActiveDecision(env,key);
  if(!stored)return null;
  const {observation,decision,decisionHash}=stored;
- return {stored,body:{key,title:observation.title??null,status:decision?.status??null,storedReason:decision?.status==='excluded_nonfilm'?decision.reason??null:null,ruleReason:screenedNonfilmReason(observation,{...decision,ownerIsFilm:null}),ownerIsFilm:decision?.ownerIsFilm??null,decisionHash}};
+ return {stored,body:{key,title:observation.title??null,status:decision?.status??null,storedReason:decision?.status==='excluded_nonfilm'?decision.reason??null:null,ruleReason:screenedNonfilmReason(observation,{...decision,ownerIsFilm:null,ownerNotFilm:null}),ownerIsFilm:decision?.ownerIsFilm??null,decisionHash}};
 }
 async function adminIsFilmRoute(request,env,url){
  if(request.method!=='GET'&&request.method!=='POST')return adminError('method_not_allowed',405);
@@ -1114,13 +1114,15 @@ async function adminIsFilmRoute(request,env,url){
   const read=await ifRead(env,key);
   if(!read)return adminError('not_found',404);
   const previous=read.stored.decision;
-  if(!!previous?.ownerIsFilm===body.isFilm)return json({...read.body,changed:false});
+  // ADR 0312: «Это фильм» also lifts the «Не фильм» mark, whether or not the «Это фильм» mark is already there.
+  if(!!previous?.ownerIsFilm===body.isFilm&&!(body.isFilm&&previous?.ownerNotFilm))return json({...read.body,changed:false});
   if(read.stored.decisionHash!==body.expectedDecisionHash)return drRefused('record_changed',409);
   if(previous?.status==='verified')return drRefused('not_eligible',409,{reason:'already_resolved'});
   // Only a row the rules screen can be marked: the write resets attempts and a terminal state, which an undo does not bring back.
   if(body.isFilm&&!read.body.ruleReason&&!read.body.storedReason)return drRefused('not_eligible',409,{reason:'not_screened'});
   const at=new Date().toISOString(),carried=ownerMarkerCarry(previous);
   delete carried.ownerIsFilm;
+  if(body.isFilm)delete carried.ownerNotFilm;
   // A fresh, immediately actionable decision either way: a chunk searches it once it is in the current window, or screens it again after an undo.
   const next={status:'needs_verification',attempts:0,checkedAt:at,...carried,...(body.isFilm?{ownerIsFilm:{at}}:{})};
   const wrote=await DiscoveryAuthority.writeDecisionDelta(env,{[key]:{previous,next}},{lease,writer:'owner_is_film'});
@@ -1154,7 +1156,11 @@ async function adminNotFilmRoute(request,env,url){
    const carried=ownerMarkerCarry(previous);
    delete carried.ownerIsFilm;
    next={status:'excluded_nonfilm',reason:'owner_not_film',checkedAt:at,...carried,ownerNotFilm:{at,previous}};
-  }else next=previous.ownerNotFilm.previous||{status:'needs_verification',attempts:0,checkedAt:at};
+  }else{
+   // Marks the owner made on this observation after «Не фильм» stay: only the mark itself is taken back.
+   const {ownerNotFilm,...current}=ownerMarkerCarry(previous);
+   next={...(ownerNotFilm.previous||{status:'needs_verification',attempts:0,checkedAt:at}),...current};
+  }
   const write=async value=>(await DiscoveryAuthority.writeDecisionDelta(env,{[key]:{previous,next:value}},{lease,writer:'owner_not_film'})).written.includes(key);
   let done=await write(next);
   // The programme moved on since the mark: the old evidence key no longer fits, so the decision returns without it and without its holds.

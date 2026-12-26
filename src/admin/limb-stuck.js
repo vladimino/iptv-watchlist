@@ -17,17 +17,42 @@ function limbReasonGroup(decision){
 function limbMinutes(observation){
  return [...new Set([...(Array.isArray(observation.durations)?observation.durations:[]),observation.duration].filter(value=>Number.isFinite(value)&&value>0))].sort((a,b)=>a-b).slice(0,3);
 }
-async function adminLimbStuck(env,url){
+// The rows marked «не фильм» (ADR 0312) in the same bounded window, each with the hash its undo compares.
+async function adminLimbNotFilm(env,url){
  const after=url.searchParams.get('after')||'';
  if(after.length>600)return adminError('invalid_cursor',400);
  const window=await DiscoveryAuthority.readStuckWindow(env,{after,limit:LIMB_STUCK_WINDOW});
  if(!window.handled)return adminError('not_authoritative',409);
  const rows=[];
  for(const {key,observation,decision} of window.items){
-  if(decision.status==='verified'||decision.status==='excluded_nonfilm'||screenedNonfilmReason(observation,decision))continue;
-  rows.push({key,title:observation.title??key,year:observation.year??null,minutes:limbMinutes(observation),group:limbReasonGroup(decision)});
+  if(!decision.ownerNotFilm||decision.status==='verified')continue;
+  rows.push({key,title:observation.title??key,year:observation.year??null,decisionHash:await DiscoveryAuthority.decisionHash(decision)});
  }
  return json({rows,next:window.next});
+}
+async function adminLimbStuck(env,url){
+ const after=url.searchParams.get('after')||'';
+ if(after.length>600)return adminError('invalid_cursor',400);
+ const window=await DiscoveryAuthority.readStuckWindow(env,{after,limit:LIMB_STUCK_WINDOW});
+ if(!window.handled)return adminError('not_authoritative',409);
+ const rows=[],known=new Map();
+ for(const {key,observation,decision} of window.items){
+  if(decision.status==='verified'||decision.status==='excluded_nonfilm'||screenedNonfilmReason(observation,decision))continue;
+  const row={key,title:observation.title??key,year:observation.year??null,minutes:limbMinutes(observation),group:limbReasonGroup(decision)};
+  const ids=[observation.confirmedTmdbId,decision.scoring?.acceptedTmdbId].map(DiscoveryIdentity.identityMovieId).filter(Boolean);
+  if(ids.length)known.set(row,ids);
+  rows.push(row);
+ }
+ await limbMarkReady(env,known);
+ return json({rows,next:window.next});
+}
+// An order hint only: a row whose confirmed or held id is a catalogue film can be answered at once. A failed read marks nothing.
+async function limbMarkReady(env,known){
+ if(!known.size)return;
+ try{
+  const {films}=await DiscoveryAuthority.readAdmissionsById(env,[...known.values()].flat().flatMap(id=>['tmdb_'+id]));
+  for(const [row,ids] of known)if(ids.some(id=>films?.has('tmdb_'+id)))row.ready=true;
+ }catch{}
 }
 // A year typed after the title narrows the search; a title that only looks like it ends in a year is searched whole when that finds nothing.
 async function limbSearch(env,query){
@@ -80,6 +105,7 @@ async function adminLimbRoute(request,env,url){
  if(request.method!=='GET')return adminError('method_not_allowed',405);
  if(typeof DiscoveryAuthority==='undefined')return adminError('not_authoritative',409);
  try{
+  if(url.pathname==='/api/admin/limb/not-film')return await adminLimbNotFilm(env,url);
   if(url.pathname==='/api/admin/limb/stuck')return await adminLimbStuck(env,url);
   if(url.pathname==='/api/admin/limb/candidates')return await adminLimbCandidates(env,url);
   return adminError('not_found',404);
