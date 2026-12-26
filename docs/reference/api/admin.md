@@ -731,6 +731,8 @@ Owner-only management of the EPG Channel snapshot ([ADR 0187](../../adr/0187-epg
 | `POST /api/admin/channels/override` | `{channelId, policy (deny_all, discover, known_only or null to clear), note?, expectedRevision, requestId, confirm: true}` through `setDecisions` (one channel) |
 | `POST /api/admin/channels/category` | `{channelId, categoryKey (an existing category, or null to clear), note?, expectedRevision, requestId, confirm: true}` through `setDecisions` (one channel) |
 
+**Page filter from the URL.** `/admin/channels?queue=unclassified` opens the page on the channels with no category and no policy of their own (the count «Обзор» shows; `category=none` also keeps channels with an override). The chip «Без категории и своей политики» is pressed, «Выбрать все» and the bulk policy act on that list only, and pressing the chip again clears the filter and removes `queue` from the URL. The chip is hidden while there is nothing to sort and the filter is off.
+
 **Submitted set.** The browser parses the M3U (`#EXTINF`, `#EXTGRP`, `tvg-id`, `group-title`). A file with any `#EXTINF` lacking a `tvg-id`, any orphan `#EXTINF` (no stream line), any unsafe name or group, or an over-long file is a **blocked, incomplete source**: the page offers no preview or import for it, because importing a partial file as complete would unlist the channels it lost (a source error refuses the whole import, ADR 0187). The Worker cannot see dropped entries, so this guard is in the page. It keeps only `{sourceId, name, group}`; a stream URL is read to close an entry and is never kept or sent, and neither is the raw file or a token. `groups` is `[{name, policy}]` (at most 100), `entries` at most 4000, a body at most 1 MiB. The Worker re-validates: exact keys, string types and lengths, no control characters, no value that looks like a URL or a credential (`unsafe_value`), no unknown top-level field, then the repository's `planImport` (duplicate or malformed id, duplicate category, unknown group, invalid policy are errors that refuse the whole import, 422 `invalid_import` with `errors[]`, at most 50). Stored XMLTV-only registrations are carried into the plan so an import neither unlists nor re-registers them. An unknown channel is never created by hand (`unknown_channel`, 404).
 
 **Write gate.** `POST` only, `Origin` equal to the request origin, `X-IPTV-Admin-Action: epg_channel_admin`, `Content-Type: application/json`, `Content-Length` within the cap, `confirm: true` (400 `confirmation_required`), a `requestId` of 8-80 letters, digits, `_` or `-`, and the `expectedRevision` the caller read. Refusals: 403 `origin_not_allowed`, `action_not_allowed`; 400 `invalid_json`, `invalid_request_id`, `invalid_revision`, `invalid_channel`, `invalid_policy`, `invalid_category`, `invalid_note`, `invalid_source_digest`; 413 `body_too_large`.
@@ -831,3 +833,35 @@ The card shows the current Russian name read-only, one empty field with «Доб
 No route, field or error code on this page changes with the decision itself. When a surface switches, its `pin` parameter and `stale_pin` answer go away, its cursor binds the route, population, queue, query and limit only, and the answer reports `readAt` and the published run id for information. The Limb and identity work lists use keyset cursors without a list pin. Pins of observation actions, recovery, group assignment and a Letterboxd candidate document are unchanged.
 
 The dashboard also reads `background_pause` (at most nine rows, [ADR 0303](../../adr/0303-owner-pause-of-background-work.md)); a paused process tile is never green.
+
+## Run now (`POST /api/admin/background/run`, [ADR 0307](../../adr/0307-owner-run-now-of-background-processes.md))
+
+Request: same-origin, `X-IPTV-Admin-Action: background_run`, `Content-Type: application/json`, Access, owner; body `{"process": name}` and nothing else. `name`: `epg`, `discovery`, `letterboxd`, `enrichment` (catalogue processing), `people`, `producer`, `posters`, `notifications`, `predictions`.
+
+Answer `200`: `{ok: true, process, outcome, text, until?, reason?}`. `ok` means the request was answered, not that work started: read `outcome`. `text` is the Russian sentence to show; `until` is an ISO time when a later press can matter; `reason` is the internal code of the scheduled path. Errors are the usual `{error}` with `400`, `403`, `405`, `415`, `503`.
+
+| `outcome` | Meaning |
+|---|---|
+| `started` | a new run was started |
+| `done` | the pass ran to its end inside the request (posters, notifications) |
+| `partial` | posters: some Films were checked, the schedule resumes the rest; when none were, the answer is `busy`, `waiting` or `failed` |
+| `already_running` | running now; nothing second was started |
+| `just_ran` | pressed again within the interval; `until` |
+| `schedule_soon` | posters: from 30 minutes before the daily 03:24 UTC firing until 10 minutes after it; `until` |
+| `already_done` | this period's work is complete |
+| `not_due` | today's guide is not due yet; `until` |
+| `nothing_to_do` | no new work (for the producer this includes a chain that is already running) |
+| `waiting` | source cooldown or recovery wait; `until` when known |
+| `paused` | the process or all background work is paused |
+| `off` | the process is switched off |
+| `blocked` | quarantine or another safety gate |
+| `not_ready` | the input it needs is not there |
+| `busy` | another writer; try later |
+| `failed` | the pass failed |
+| `unknown` | unproven whether it started |
+| `unavailable` | storage or executor unavailable |
+| `external_runner` | predictions: the server cannot start them |
+
+`GET /api/admin/background` also answers `runNow`: `{name: {available: true}}` for each startable process and `{available: false, reason, text}` for `predictions`. A button should confirm, send one request, be disabled while it is in flight (posters and notifications can take a while), show `text`, and re-read the status; on a lost answer it must not resend by itself.
+
+A button press differs from the firing only so that it fits a request. Posters take no new batch after 15 seconds; a press that could check nothing because another writer or the shared cooldown holds the source saves no checkpoint and charges no retry attempt. Letterboxd makes one attempt (the cron keeps its 30 s and 90 s retries). The posters firing takes the same claim while it runs. A closed tab does not cancel a pass at once, but the runtime keeps it only for its grace period (`waitUntil`, about 30 seconds); a claim left by a cancelled request expires after two minutes, and an interrupted notification pass is completed by the next one.

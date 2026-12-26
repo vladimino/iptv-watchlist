@@ -151,6 +151,9 @@ export const FILES={
  "background-pause.mjs": {
   "suite": "core"
  },
+ "background-run.mjs": {
+  "suite": "core"
+ },
  "admin-settings-page.mjs": {
   "suite": "core"
  },

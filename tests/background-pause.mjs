@@ -62,7 +62,7 @@ console.log('background-pause: ok');
 // The admin route: the write guards, the unapplied database, and the page rows.
 const vm = await import('node:vm');
 const module_ = await import('../src/background-pause.js');
-const api = vm.createContext({BackgroundPause: module_, json: (data, status = 200) => ({status, data}), adminError: (code, status) => ({status, data: {error: code}}),
+const api = vm.createContext({BackgroundPause: module_, BackgroundRun: await import('../src/background-run.js'), json: (data, status = 200) => ({status, data}), adminError: (code, status) => ({status, data: {error: code}}),
   mcpMediaType: value => value, identityOwnerAccess: async () => ({ok: true, by: 'owner'}), identityOwnerBody: async request => ({value: request.body}), console, Date});
 vm.runInContext(fs.readFileSync('src/admin/background.js', 'utf8') + '\nthis.route=adminBackgroundRoute;', api);
 const url = {origin: 'https://x.test'};
