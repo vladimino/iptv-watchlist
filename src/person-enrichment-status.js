@@ -57,7 +57,15 @@ export const QUERIES=Object.freeze({
 const emptyFacts=now=>({now,scope:{read:'unreadable'},state:{read:'unread'},backlog:{total:null,capped:false,name:{backlog:null,failing:null},portrait:{backlog:null,failing:null}},head:{dueNow:null,oldestDueAt:null,nextRetryAt:null},signals:{pending:null,oldestAt:null,capped:false,read:'unread'},lastProgressAt:null,progress:unreadableProgress(),deep:null,deepRead:null,shared:null});
 
 // -> facts. A read problem is carried in the facts (never thrown); an unusable `now` is `facts.now===null` and reads nothing.
-export async function readFacts(env,{now,sharedLane=null,deep=false,tickProgressAt=null,tickClosedAt=null}={}){
+// `now` is the caller's judgement instant (e.g. the cron tick), and the facts are read after it: `readAt` is the clock when the reading ended (never before `now`). Only the future-progress gate uses it, so a tick the
+// executor writes while the caller is still reading is not "future".
+export async function readFacts(env,options={}){
+ const facts=await gatherFacts(env,options);
+ const at=ms(facts.now),end=(options.clock??Date.now)();
+ if(at!==null)facts.readAt=new Date(Number.isFinite(end)?Math.max(at,end):at).toISOString();
+ return facts;
+}
+async function gatherFacts(env,{now,sharedLane=null,deep=false,tickProgressAt=null,tickClosedAt=null}={}){
  let at=null;
  try{at=new Date(now).toISOString();}catch{at=null;}
  const facts=emptyFacts(at);
@@ -191,13 +199,14 @@ export function classify(facts,thresholds=THRESHOLDS){
  if(!work)return result('idle',b.total>0?'backoff_wait':'no_work');
  // progress. Preferred source: the success clock `tickProgressAt` (the Person progress of the drain ticks, strict ISO). Otherwise the row activity `MAX(updated_at)` of a deep read, which also moves on retries and admissions.
  // A small clock skew is tolerated; a failed or malformed read is refused, and "unread" is unknown evidence, never health.
- const SKEW=5000,tick=facts.tickProgressAt;
+ // "Future" is judged against the end of the reading (`readAt`, absent in hand-built facts: `now`): progress written between `now` and the read is legitimate.
+ const SKEW=5000,tick=facts.tickProgressAt,latest=Math.max(now,ms(facts.readAt)??now)+SKEW;
  const pr=facts.progress,at=facts.lastProgressAt;
  let age=null,progressRead=false;
  if(tick!==null&&tick!==undefined){
   const t=ms(tick);
   if(t===null)return unknown('progress_unread');
-  if(t>now+SKEW)return unknown('progress_future');
+  if(t>latest)return unknown('progress_future');
   age=Math.max(0,now-t);progressRead=true;
  }else{
   if(!pr||!['unread','ok','failed'].includes(pr.read))return unknown('progress_unread');
@@ -206,7 +215,7 @@ export function classify(facts,thresholds=THRESHOLDS){
   if(at!==null&&at!==undefined){
    const t=ms(at);
    if(t===null)return unknown('progress_unread');
-   if(t>now+SKEW)return unknown('progress_future');
+   if(t>latest)return unknown('progress_future');
    age=Math.max(0,now-t);
   }
  }
@@ -264,7 +273,7 @@ export function present(facts,verdict=classify(facts)){
   deltas:{known:false},
  };
 }
-export async function readPersonEnrichmentStatus(env,{now,sharedLane=null,deep=false,tickProgressAt=null,tickClosedAt=null}={}){
- const facts=await readFacts(env,{now,sharedLane,deep,tickProgressAt,tickClosedAt});
+export async function readPersonEnrichmentStatus(env,{now,sharedLane=null,deep=false,tickProgressAt=null,tickClosedAt=null,clock=Date.now}={}){
+ const facts=await readFacts(env,{now,sharedLane,deep,tickProgressAt,tickClosedAt,clock});
  return present(facts);
 }

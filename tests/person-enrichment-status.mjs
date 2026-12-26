@@ -206,6 +206,12 @@ for(const deep of [{},{names:null},'x',[],{names:{},portraits:{}}]){const f=base
  const r=await Status.readPersonEnrichmentStatus(env,{now:NOW,sharedLane:lane()});assert.deepEqual([r.state,r.names.backlog,calls],['active',2,2]);}
 // inbox.oldestAt is only ever strict ISO or null
 for(const bad of ['garbage',5,{},'2026-12-21'])assert.equal(Status.present({...base(),signals:{pending:1,oldestAt:bad,capped:false}}).inbox.oldestAt,null);
+// the caller's `now` is the cron tick, the facts are read ~28 s later while the executor keeps writing: a tick written in between is not "future" (production monitor incident, 2026-12-26)
+{const file=world({rows:due(4)});const late=(tickProgressAt,clock=()=>Date.parse(T(28000)))=>read(file,{sharedLane:lane(),tickProgressAt,clock});
+ assert.deepEqual((({state,reasonCode})=>[state,reasonCode])(await late(T(20000))),['active','progressing']);
+ assert.equal((await late(T(32000))).state,'active','the skew applies to the read time');
+ assert.equal((await late(T(34000))).reasonCode,'progress_future','a genuinely future instant stays refused');
+ assert.equal((await late(T(20000),()=>Date.parse(T(-H)))).reasonCode,'progress_future','a clock behind `now` never widens or narrows the gate');}
 // bad `now` into the reader: never throws, reads nothing, unknown
 for(const bad of [undefined,'garbage',NaN,{},null+'x'])assert.deepEqual((({state,reasonCode,readable})=>({state,reasonCode,readable}))(await Status.readPersonEnrichmentStatus({DB:d1Standin(world())},{now:bad,sharedLane:lane()})),{state:'unknown',reasonCode:'now_unreadable',readable:false});
 // each sub-read failing in turn
