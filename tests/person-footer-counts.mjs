@@ -1,4 +1,4 @@
-// AIR-1184 (ADR 0309). The trigger-maintained Person counts over the real migrated D1 schema plus the staged carrier: after random writes of every watched table the
+// AIR-1184 (ADR 0309). The trigger-maintained Person counts over the real migrated D1 schema (to 111) plus the staged carrier: after random writes of every watched table the
 // stored flags and totals equal a full recount; the backfill is resumable and idempotent; drift is detected and repaired; no number is answered before the schema and
 // the backfill; the rows the triggers write are bounded; no later migration may drop a watched table without recreating its triggers.
 import fs from 'node:fs';
@@ -9,7 +9,7 @@ import * as Counts from '../src/person-footer-counts.js';
 import {run} from '../scripts/person-footer-counts.mjs';
 
 const carrier=fs.readFileSync('migrations/staged/person-footer-counts.sql','utf8');
-const file=migrated(),copy=file.replace(/\.sqlite$/,'-footer-counts.sqlite');fs.copyFileSync(file,copy);
+const file=migrated(111),copy=file.replace(/\.sqlite$/,'-footer-counts.sqlite');fs.copyFileSync(file,copy);
 // The sqlite3 CLI, not node:sqlite, which CI's Node 20 does not have. Foreign keys are off, as in a fresh connection.
 const sqlite=(sql,json)=>{const out=sqliteSync([...(json?['-json']:[]),'-bail',copy],{input:sql,encoding:'utf8',maxBuffer:1<<26});if(out.status!==0)throw new Error(out.stderr);return out.stdout;};
 const literal=value=>value===null?'NULL':typeof value==='number'?String(value):"'"+String(value).replaceAll("'","''")+"'";
