@@ -268,7 +268,14 @@ export async function reconcilePerson(env,{clock=Date.now,create=null,ownerAt=nu
   if(control.state!=='active')return {result:'held',reason:'control'};
   if(await backgroundHeld(env,'people',{ownerAt,instanceId:parent}))return {result:'held',reason:'background_paused'};
   if(!await scopeOn(env))return {result:'held',reason:'scope_off'};
-  if(!await releasedOrExpired(env,new Date(clock()).toISOString()))return {result:'running'};
+  if(!await releasedOrExpired(env,new Date(clock()).toISOString())){
+   // ADR 0307: a run that is still live from before the pause would stop at its next boundary; the owner's press looks it up, which permits it.
+   if(ownerAt){
+    const holder=(await one(database(env),'SELECT lease_id FROM projection_run WHERE projection=?',[LEASE_PROJECTION]))?.lease_id;
+    if(holder)await env.PERSON_ENRICHMENT_WORKFLOW?.get?.(holder)?.catch?.(()=>{});
+   }
+   return {result:'running'};
+  }
   const id=instanceId(clock());
   await (create?create(id):workflow.create({id}));
   return {result:'created',id};

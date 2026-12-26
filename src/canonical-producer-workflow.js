@@ -616,7 +616,10 @@ export async function reconcileProducerChain(env,{now:nowPin,clock=Date.now,hold
   // The decision time is read NOW (after the reads above), on the real clock.
   now=tick();at=iso(now);
   // ADR 0307: the owner's run under a pause looks up the pending instance, which permits and so wakes one that sleeps at its start.
-  if(wake&&chain.owner_state==='pending'&&chain.owner_instance)await env.PRODUCER_WORKFLOW.get?.(chain.owner_instance)?.catch?.(()=>{});
+  if(wake&&chain.owner_state==='pending'&&chain.owner_instance){
+   const found=await env.PRODUCER_WORKFLOW.get?.(chain.owner_instance)?.then?.(()=>true,()=>false);
+   if(found)counts.woken=1;
+  }
   const expired=leaseExpired(chain,now);
   if((chain.owner_state==='pending'||chain.owner_state==='active')&&expired){
    const t=await takeoverChain(env,{chain,generation:g,at,nowMs:now,run:dueRun});if(t.state==='pending'){counts.takeover++;tele('takeover',t);await start(t);}else if(t.state==='wait')counts.wait=(counts.wait||0)+1;

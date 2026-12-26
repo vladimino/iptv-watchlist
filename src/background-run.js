@@ -92,6 +92,8 @@ function producer(result){
  if(['launched','takeover','relaunch','reopen','recover'].some(key=>Number(result[key])>0))return answer('started');
  if(Number(result.identityCapped)>0||Number(result.held)>0)return answer('blocked',{reason:'held'});
  if(Number(result.wait)>0||Number(result.identityWait)>0)return answer('waiting');
+ // an instance asleep on the pause was found and permitted
+ if(Number(result.woken)>0)return answer('already_running');
  return answer('nothing_to_do',{reason:result.reason});
 }
 function posters(result){

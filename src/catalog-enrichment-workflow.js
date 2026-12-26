@@ -168,7 +168,11 @@ export async function kick(env,{clock,ownerAt=null}={}){
   const run=await readRunRecord(env);
   const {record}=run;
   // A `running` record is believed only while its owner is alive: a live drainer lease, or a record moved within the grace window. A crashed instance never strands the work.
-  if(record.phase==='running'&&!record.successor&&await ownerLive(env,record,now))return {kicked:true,mode:'running'}; // that instance re-checks after it makes its intent durable
+  if(record.phase==='running'&&!record.successor&&await ownerLive(env,record,now)){
+   // ADR 0307: the owner's press looks up the live instance, which permits it; without that it would stop at its next round.
+   if(ownerAt&&record.instance)await env.CATALOG_ENRICHMENT_WORKFLOW?.get?.(record.instance)?.catch?.(()=>{});
+   return {kicked:true,mode:'running'}; // that instance re-checks after it makes its intent durable
+  }
   const target=record.successor||record.instance;
   if(record.phase==='parked'||record.successor){
    if(target&&await sendKick(env,target,now))return {kicked:true,mode:'event',instance:target};

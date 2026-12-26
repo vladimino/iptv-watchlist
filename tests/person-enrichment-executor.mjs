@@ -201,6 +201,13 @@ async function starved({history=0,backlog=0,films=[]}={}){
  assert.equal((await run(w,provider())).stop,'lease_held');
  const created=[],reconcile=at=>E.reconcilePerson(w.env,{clock:()=>Date.parse(at),create:async id=>{created.push(id);}});
  assert.equal((await reconcile(clock())).result,'running');
+ // ADR 0307: the owner's press looks up the live holder, which permits it under a pause; the schedule does not.
+ {
+  const seen=[],env={...w.env,PERSON_ENRICHMENT_WORKFLOW:{create:async()=>assert.fail('no second instance'),get:async id=>{seen.push(id);return {id};}}};
+  const press=at=>E.reconcilePerson(env,{clock:()=>Date.parse(clock()),ownerAt:at});
+  assert.equal((await press(null)).result,'running');assert.deepEqual(seen,[]);
+  assert.equal((await press(clock())).result,'running');assert.deepEqual(seen,['person-a']);
+ }
  assert.equal((await reconcile('2027-01-06T10:00:00.000Z')).result,'created');
  await Lane.setPersonExecutor(w.env,{on:false,by:'owner',at:T});
  assert.equal((await reconcile('2027-01-06T10:00:00.000Z')).result,'held');

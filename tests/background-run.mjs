@@ -44,6 +44,29 @@ assert.equal((await runNow(env, 'posters', {ports: {held: async () => 'unreadabl
 // a port that throws is a failure, never a success
 assert.equal((await runNow(env, 'letterboxd', {ports: {held: async () => null, run: {letterboxd: async () => { throw new Error('x'); }}}, now})).outcome, 'failed');
 
+// A processing instance asleep on the pause: the answer says it continues, not that there is nothing to run.
+const woken = await runNow(env, 'producer', {ports: {held: async () => 'process', run: {producer: async () => ({ran: true, reason: 'reconciled', woken: 1})}}, now: Date.now() + 7200000});
+assert.equal(woken.outcome, 'already_running');
+assert.match(woken.text, /в течение 15 минут/);
+
+// A People or enrichment run still live from before the pause: the press permits the live holder, so it goes on.
+{
+  const {backgroundPaused, ownerRunEnv} = await import('../src/background-pause.js');
+  const {reconcilePerson} = await import('../src/person-enrichment-executor.js');
+  const {kick} = await import('../src/catalog-enrichment-workflow.js');
+  const liveFile = migrated(110), live = {DB: d1Standin(liveFile)};
+  const press = new Date().toISOString(), soon = new Date(Date.now() + 600000).toISOString();
+  await setBackgroundPause(live, {process: 'all', paused: true, by: 'owner', at: new Date(Date.now() - 1000).toISOString()});
+  const workflow = {create: async () => assert.fail('nothing second is started'), get: async id => ({id})};
+  sql(liveFile, `INSERT INTO catalog_enrichment_control (id,state,generation,revision,updated_at,updated_by) VALUES (1,'inactive',0,1,'${press}','owner'); UPDATE catalog_enrichment_control SET state='active',generation=1,revision=2`);
+  sql(liveFile, `INSERT INTO projection_run (projection,lease_id,lease_until,started_at) VALUES ('catalog_enrichment','ce-7','${soon}','${press}') ON CONFLICT(projection) DO UPDATE SET lease_id='ce-7',lease_until='${soon}'`);
+  sql(liveFile, `INSERT INTO projection_run (projection,summary_json) VALUES ('catalog_enrichment_run','{"phase":"running","instance":"ce-7","seq":7,"at":"${press}"}') ON CONFLICT(projection) DO UPDATE SET summary_json=excluded.summary_json`);
+  const enrichmentEnv = ownerRunEnv({...live, CATALOG_ENRICHMENT_WORKFLOW: workflow}, 'CATALOG_ENRICHMENT_WORKFLOW', 'enrichment', {at: press});
+  const kicked = await kick(enrichmentEnv, {ownerAt: press});
+  assert.equal(kicked.mode, 'running', JSON.stringify(kicked));
+  assert.equal(await backgroundPaused(live, 'enrichment', {instanceId: 'ce-7'}), null);
+  console.log('background-run live enrichment: ok');
+}
 // Discovery: a finished day is not a fault; only a real hold is `blocked`.
 const answered = async (process, result) => (await runNow({DB: d1Standin(migrated(110))}, process, {ports: {held: async () => null, run: {[process]: async () => result}}, now})).outcome;
 const stopped = continuation => answered('discovery', {started: false, reason: 'stopped', continuation});
