@@ -16,6 +16,7 @@ import {nextClass,universalPriorityClass} from '../src/catalog-enrichment-plan.j
 import {usableCoreReadiness} from '../src/film-readiness.js';
 import {POST_G1_CAPTURE_SQL} from './personal-g1-numbered.mjs';
 import {migratedCopy} from './schema-template.mjs';
+import {settleStubBinding} from './typed-refs-fixture.mjs';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-air815-d7-'));
 process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});
@@ -56,7 +57,7 @@ const recordAll=async db=>{
  let cursor=null,last,total=0;
  for(let pass=0;pass<40;pass++){
   // Frozen CLOSED clock: wall Date.now() after the fixture slot stamps due_at later than settle's injected clock.
-  last=await Ack.recordPendingReceipts(db,{leaseId:LEASE,programmeGeneration:PROG,afterVersion:cursor?.version??null,afterKind:cursor?.kind??'',afterLid:cursor?.lid??'',clock:()=>CLOSED_MS});
+  last=await Ack.recordPendingReceipts(db,{leaseId:LEASE,programmeGeneration:PROG,binding:settleStubBinding,afterVersion:cursor?.version??null,afterKind:cursor?.kind??'',afterLid:cursor?.lid??'',clock:()=>CLOSED_MS});
   total+=last.recorded||0;
   cursor=last.resumeAfter||null;
   if(!last.ok||last.recorded||!last.resumeAfter)break;
@@ -64,7 +65,7 @@ const recordAll=async db=>{
  return {...last,recorded:total};
 };
 const stateOf=(file,lid)=>rows(file,"SELECT state, reason, identity, metadata_state, serving_state, breach, revision, due_at FROM watchlist_discovery_ack WHERE lid='"+lid+"' ORDER BY watchlist_version DESC")[0];
-const positive=file=>async(key,filmId)=>{sqlite(file,"INSERT OR IGNORE INTO published_epg_show (programme_run_id, film_id, channel_id, start_ms, basis, match_reason) VALUES ('"+PROG+"','"+filmId+"','c',1,'discovery','"+key+"')");return {outcomes:{assigned:1},skipped:[],reason:null};};
+const positive=file=>async(key,filmId)=>{sqlite(file,"INSERT OR IGNORE INTO published_epg_show (programme_run_id, film_id, channel_id, start_ms, basis, match_reason, source_tmdb, canonical_film_id) VALUES ('"+PROG+"','"+filmId+"','c',1,'discovery','"+key+"','"+filmId.replace(/^.*tmdb_/,'')+"','"+filmId+"')");return {outcomes:{assigned:1},skipped:[],reason:null};};
 const withCoverage=(keys,extra={})=>async()=>({complete:true,keys,...extra});
 let n=0;
 async function world({capture=true}={}){
@@ -86,7 +87,7 @@ async function world({capture=true}={}){
  assert.equal(rows(template,'SELECT COUNT(*) AS n FROM watchlist_discovery_watermark')[0].n,0,'applying 0076 does not install the watermark');
  const {file,db}=await world({capture:false});
  sqlite(file,'UPDATE schema_contract SET version=version'); // a live version pin is not the capability
- const unwired=await Settle.settleReadyReceipts(db,{leaseId:LEASE,programmeGeneration:PROG,assign:async()=>({outcomes:{},skipped:[],reason:null}),clock:()=>CLOSED_MS+1000});
+ const unwired=await Settle.settleReadyReceipts(db,{leaseId:LEASE,programmeGeneration:PROG,binding:settleStubBinding,assign:async()=>({outcomes:{},skipped:[],reason:null}),clock:()=>CLOSED_MS+1000});
  assert.equal(unwired.ok,true,JSON.stringify(unwired));
  assert.equal(unwired.outcome,'off','wake off: settler is inert even on the current schema version');
  const on=await Ack.installWatermark(db,{now:CLOSED_MS,epoch:3});
@@ -104,7 +105,7 @@ async function world({capture=true}={}){
  assert.equal(published.ok,true,JSON.stringify(published));
  assert.equal(published.outcome,'committed');
  assert.equal((await recordAll(db)).recorded,3);
- const first=await Settle.settleReadyReceipts(db,{leaseId:LEASE,programmeGeneration:PROG,assign:positive(file),candidatesFor:withCoverage(['obs-1']),clock:()=>CLOSED_MS+30_000});
+ const first=await Settle.settleReadyReceipts(db,{leaseId:LEASE,programmeGeneration:PROG,binding:settleStubBinding,assign:positive(file),candidatesFor:withCoverage(['obs-1']),clock:()=>CLOSED_MS+30_000});
  assert.equal(first.ok,true,JSON.stringify(first));
  assert.equal(stateOf(file,'lb1').state,'settled','existing enriched settles from stored core without a further C1 fetch');
  assert.equal(stateOf(file,'lb1').serving_state,'ready');
@@ -119,7 +120,7 @@ async function world({capture=true}={}){
  sqlite(file,"UPDATE catalog_enrichment_state SET status='complete' WHERE film_id='film:tmdb_2' AND part='core'");
  sqlite(file,`INSERT INTO film_metadata (film_id, schema_version, year, runtime, synopsis, poster, url, genres_json, payload_json, updated_at) VALUES ('film:tmdb_2',1,2000,100,'s','p','u','["Drama"]','{}','${CLOSED}');`);
  addFilm(file,3);
- const second=await Settle.settleReadyReceipts(db,{leaseId:LEASE,programmeGeneration:PROG,assign:positive(file),candidatesFor:withCoverage(['obs-1']),clock:()=>CLOSED_MS+120_000,limit:25});
+ const second=await Settle.settleReadyReceipts(db,{leaseId:LEASE,programmeGeneration:PROG,binding:settleStubBinding,assign:positive(file),candidatesFor:withCoverage(['obs-1']),clock:()=>CLOSED_MS+120_000,limit:25});
  assert.equal(second.ok,true,JSON.stringify(second));
  assert.equal(stateOf(file,'lb2').state,'settled');
  assert.equal(stateOf(file,'lb2').serving_state,'ready');
@@ -145,7 +146,7 @@ async function world({capture=true}={}){
  const published=await Watchlist.publishSnapshot(db,members,{scanId:'backlog',observedAt:CLOSED,runId:'run-backlog',slotKey:SLOT},{now:CLOSED_MS,epoch:3});
  assert.equal(published.ok,true,JSON.stringify(published));
  assert.equal((await recordAll(db)).recorded,12);
- const slice=await Settle.settleReadyReceipts(db,{leaseId:LEASE,programmeGeneration:PROG,assign:positive(file),candidatesFor:withCoverage(['obs-1']),clock:()=>CLOSED_MS+5_000});
+ const slice=await Settle.settleReadyReceipts(db,{leaseId:LEASE,programmeGeneration:PROG,binding:settleStubBinding,assign:positive(file),candidatesFor:withCoverage(['obs-1']),clock:()=>CLOSED_MS+5_000});
  assert.equal(slice.ok,true,JSON.stringify(slice));
  assert.equal(slice.settled,Settle.SETTLE_SLICE);
  assert.equal(rows(file,"SELECT COUNT(*) AS n FROM watchlist_discovery_ack WHERE state='pending'")[0].n,12-Settle.SETTLE_SLICE);
@@ -160,7 +161,7 @@ async function world({capture=true}={}){
  const published=await Watchlist.publishSnapshot(db,[film(1),film(2)],{scanId:'avail',observedAt:CLOSED,runId:'run-avail',slotKey:SLOT},{now:CLOSED_MS,epoch:3});
  assert.equal(published.ok,true);
  await recordAll(db);
- await Settle.settleReadyReceipts(db,{leaseId:LEASE,programmeGeneration:PROG,assign:async()=>({outcomes:{},skipped:[],reason:null}),clock:()=>CLOSED_MS+1_000});
+ await Settle.settleReadyReceipts(db,{leaseId:LEASE,programmeGeneration:PROG,binding:settleStubBinding,assign:async()=>({outcomes:{},skipped:[],reason:null}),clock:()=>CLOSED_MS+1_000});
  assert.equal(stateOf(file,'lb1').reason,'coverage_pending','availability-only waits; it is not a core obligation');
  const addressed=await Drain.addressedFilms(db,{now:CLOSED,occurrences:{state:'present',ordered:[{filmId:'film:tmdb_1',dueAt:CLOSED},{filmId:'film:tmdb_2',dueAt:CLOSED}]}});
  assert.deepEqual(addressed.map(item=>item.filmId),['film:tmdb_2']);
@@ -191,7 +192,7 @@ async function world({capture=true}={}){
  const v3=await Watchlist.publishSnapshot(db,[film(1),film(7)],{scanId:'re7',observedAt:CLOSED,runId:'run-re7',slotKey:SLOT},{now:CLOSED_MS+2000,epoch:3});
  assert.equal(v3.ok,true);
  await recordAll(db);
- await Settle.settleReadyReceipts(db,{leaseId:LEASE,programmeGeneration:PROG,assign:positive(file),candidatesFor:withCoverage(['obs-1']),clock:()=>CLOSED_MS+30_000,limit:25});
+ await Settle.settleReadyReceipts(db,{leaseId:LEASE,programmeGeneration:PROG,binding:settleStubBinding,assign:positive(file),candidatesFor:withCoverage(['obs-1']),clock:()=>CLOSED_MS+30_000,limit:25});
  const acks=rows(file,"SELECT watchlist_version, state, reason FROM watchlist_discovery_ack WHERE lid='lb7' AND kind='added' ORDER BY watchlist_version");
  assert.equal(acks[0].state,'cancelled');
  assert.equal(acks[0].reason,'superseded');
@@ -206,7 +207,7 @@ async function world({capture=true}={}){
  const published=await Watchlist.publishSnapshot(db,[film(1),film(2)],{scanId:'retry',observedAt:CLOSED,runId:'run-retry',slotKey:SLOT},{now:CLOSED_MS,epoch:3});
  assert.equal(published.ok,true);
  await recordAll(db);
- const out=await Settle.settleReadyReceipts(db,{leaseId:LEASE,programmeGeneration:PROG,assign:positive(file),candidatesFor:withCoverage(['obs-1']),clock:()=>CLOSED_MS+1_000});
+ const out=await Settle.settleReadyReceipts(db,{leaseId:LEASE,programmeGeneration:PROG,binding:settleStubBinding,assign:positive(file),candidatesFor:withCoverage(['obs-1']),clock:()=>CLOSED_MS+1_000});
  assert.equal(out.ok,true);
  assert.equal(stateOf(file,'lb1').state,'settled');
  assert.equal(stateOf(file,'lb2').state,'pending');
@@ -221,7 +222,7 @@ async function world({capture=true}={}){
  assert.equal(published.ok,true);
  await recordAll(db);
  const late=CLOSED_MS+Settle.SETTLE_CEILING_MS+1_000;
- const out=await Settle.settleReadyReceipts(db,{leaseId:LEASE,programmeGeneration:PROG,assign:positive(file),candidatesFor:withCoverage(['obs-1']),clock:()=>late});
+ const out=await Settle.settleReadyReceipts(db,{leaseId:LEASE,programmeGeneration:PROG,binding:settleStubBinding,assign:positive(file),candidatesFor:withCoverage(['obs-1']),clock:()=>late});
  assert.equal(out.ok,true);
  assert.equal(stateOf(file,'lb4').state,'pending');
  assert.equal(stateOf(file,'lb4').breach,'ceiling');
@@ -351,7 +352,7 @@ const canonicalOpen=file=>{
  sqlite(file,"UPDATE catalog_enrichment_state SET transport_streak="+Drain.DIARY_FAST_ATTEMPTS+" WHERE film_id='film:tmdb_443'");
  assert.deepEqual(await Drain.addressedFilms(db,{now:CLOSED,occurrences:absent}),[],'ordinary work after the fast attempts');
 }
-{ // a persistent TMDB 500 (with Letterboxd down) and a persistent throw: a few immediate attempts, then the ordinary ladder, no Person hold
+{ // a persistent TMDB 500 (with Letterboxd down) and a persistent throw: a few immediate attempts, then the ordinary ladder, released as outstanding
  for(const [label,failing] of [['500',async()=>res(500)],['throw',async()=>{throw new Error('boom');}]]){
   const {file,db}=await world();
   canonicalOpen(file);
@@ -361,9 +362,9 @@ const canonicalOpen=file=>{
   for(let i=0;i<8;i++){await Drain.drain(db,{runId:'diary-'+label+'-'+i,clock:()=>new Date(nowMs).toISOString(),tools:noPage,fetchImpl});nowMs+=2*60000;}
   const row=rows(file,"SELECT retry_at,transport_streak FROM catalog_enrichment_state WHERE film_id='film:tmdb_450' AND part='core'")[0];
   assert.ok(asked<=Drain.DIARY_FAST_ATTEMPTS+2,label+': no hot loop over eight ticks, asked '+asked);
-  assert.ok(Date.parse(row.retry_at)-nowMs>Drain.DIARY_PERSON_HOLD_MS,label+': the ordinary backoff ladder '+JSON.stringify(row));
-  // LB fails once (its credits row no longer asks it again), so its retry is 15 min out: released while that is further than the 10 min Diary hold
- assert.deepEqual(idsOf(await Drain.outstandingWatchlistCore(db,{now:new Date(CLOSED_MS+2*60000).toISOString(),occurrences:absent})),[],label+': the Person lane is released');
+  assert.ok(Date.parse(row.retry_at)-nowMs>Drain.DIARY_OUTSTANDING_MS,label+': the ordinary backoff ladder '+JSON.stringify(row));
+  // LB fails once (its credits row no longer asks it again), so its retry is 15 min out: released while that is further than the 10 min Diary window
+ assert.deepEqual(idsOf(await Drain.outstandingWatchlistCore(db,{now:new Date(CLOSED_MS+2*60000).toISOString(),occurrences:absent})),[],label+': no longer outstanding');
  }
 }
 { // ADR 0280 share: other live work is served while many Diary obligations wait
@@ -391,8 +392,8 @@ for(const [label,page] of [['404',()=>res(404)],['unreadable page',()=>res(200,'
  const tick=async i=>{await Drain.drain(db,{runId:'page-'+i+'-'+label.slice(0,3),clock:()=>new Date(nowMs).toISOString(),tools:{parseFilm:()=>{throw new Error('unreadable');}},fetchImpl});nowMs+=2*60000;};
  for(let i=0;i<7;i++)await tick(i);
  assert.ok(tmdb<=2,label+': TMDB waits with the backed-off page, asked '+tmdb);
- // LB fails once (its credits row no longer asks it again), so its retry is 15 min out: released while that is further than the 10 min Diary hold
- assert.deepEqual(idsOf(await Drain.outstandingWatchlistCore(db,{now:new Date(CLOSED_MS+2*60000).toISOString(),occurrences:absent})),[],label+': the Person lane is released');
+ // LB fails once (its credits row no longer asks it again), so its retry is 15 min out: released while that is further than the 10 min Diary window
+ assert.deepEqual(idsOf(await Drain.outstandingWatchlistCore(db,{now:new Date(CLOSED_MS+2*60000).toISOString(),occurrences:absent})),[],label+': no longer outstanding');
  const before={tmdb,letterboxd};
  nowMs+=40*60000;
  await tick('later');

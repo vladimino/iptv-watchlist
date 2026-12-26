@@ -101,8 +101,7 @@ async function readCore(db,filmId){
  const usable=CORE_NAMES.some(name=>fields[name]?.status==='present'&&usableCoreField(name,fields[name].value));
  const state=usableCoreReadiness({stableAlias:!!alias,core:{rows:(usable||typedAll)&&terminal.length?terminal:counted},fields}).state;
  const pin={year:meta?.year??null,runtime:meta?.runtime??null,synopsis:meta?.synopsis??null,poster:meta?.poster??null,url:meta?.url??null,genresJson:meta?.genres_json??null,coreCount:counted.length,coreJson:JSON.stringify(counted.map(row=>({source:row.source,slot:row.slot,status:row.status,updatedAt:row.updatedAt})))};
- const storageIds=[...new Set(anchorRows.filter(row=>Number(row.trusted)===1&&Number(row.conflicting)===0&&!row.retired).map(row=>row.scheme==='tmdb'?'tmdb_'+row.value:String(row.value)))];
- return {state,pin,storageIds};
+ return {state,pin};
 }
 
 // Positive evidence only. `assigned` and `present` are showings of this Film (the guard is bound to the Film the candidate was selected for). `slot_taken` and `evidence_drift` are the guard's own
@@ -146,8 +145,8 @@ export async function settleReadyReceipts(source,{leaseId,programmeGeneration,as
   const wake=await one(db,"SELECT mode FROM watchlist_discovery_wake WHERE id=1");
   if(wake?.mode!=='capture')return {...out,ok:true,outcome:'off'};
   const due=await many(db,DUE,[iso(clock()),Math.max(1,Math.min(25,Number(limit)||SETTLE_SLICE))]);
-  const typed=source?.AVAILABILITY_SOURCE_REFS==='on'&&Number((await one(db,PROBE_SQL))?.n)===2;
-  const showMode=typed?'canonical':'legacy';
+  // Fail closed: without the typed columns no receipt is judged or settled.
+  if(Number((await one(db,PROBE_SQL))?.n)!==2)return {...out,ok:false,reason:'source_refs_absent'};
   for(const row of due){
    if(typeof shouldStop==='function'&&shouldStop())break;
    if(typeof beforeUnit==='function')await beforeUnit();
@@ -204,8 +203,8 @@ export async function settleReadyReceipts(source,{leaseId,programmeGeneration,as
       if(cov.held===true){tally.positive++;tally.resolved++;}
       if(Number.isFinite(cov.nextDueMs))nextDueMs=cov.nextDueMs;
       // A verified assignment in this chunk is not yet a held row of the lookup. Prove it with the binder after the write, without another title scan, and only settle when that tuple is still current.
-      const proved=showMode==='canonical'&&typeof cov.plan==='string'&&cov.plan&&typeof cov.validitySql==='string'&&cov.validitySql;
-      if(showMode==='canonical'&&tally.positive>0&&!proved){
+      const proved=typeof cov.plan==='string'&&cov.plan&&typeof cov.validitySql==='string'&&cov.validitySql;
+      if(tally.positive>0&&!proved){
        if(halted())break;
        let proof=null;
        try{proof=await currentShowingProof(source,{filmId:found.filmId,programmeGeneration,shouldStop,binding});}catch{proof=null;}
@@ -217,11 +216,11 @@ export async function settleReadyReceipts(source,{leaseId,programmeGeneration,as
     let decision=decideSettlement({occurrence,identity:found,metadata,coverage,tally});
     // A trusted claim that moved after an identity was bound is never written over the receipt: it stays pending, typed, with the stored identity, until an owner-reviewed path decides.
     if(moved)decision={state:'pending',reason:'identity_changed',identity};
-    const canonicalProof=showMode==='canonical'&&typeof cov?.plan==='string'&&cov.plan&&typeof cov?.validitySql==='string'&&cov.validitySql;
-    if(decision.state==='settled'&&decision.servingState==='ready'&&showMode==='canonical'&&!canonicalProof)decision={state:'pending',reason:'showings_unknown',identity:decision.identity,metadataState:'ready',servingState:'unknown'};
+    const canonicalProof=typeof cov?.plan==='string'&&cov.plan&&typeof cov?.validitySql==='string'&&cov.validitySql;
+    if(decision.state==='settled'&&decision.servingState==='ready'&&!canonicalProof)decision={state:'pending',reason:'showings_unknown',identity:decision.identity,metadataState:'ready',servingState:'unknown'};
     if(halted())break;
     if(decision.state==='cancelled'){expected='cancelled';result=await write({state:'cancelled',reason:decision.reason});}
-    else if(decision.state==='settled'&&closedAt&&finished){expected='settled';result=await write({state:'settled',identity:decision.identity,metadataState:decision.metadataState,servingState:decision.servingState,breach,reason:null,occurrenceLive:true,identityLive:true,servingGuard:decision.servingState==='ready'?(showMode==='canonical'?{mode:'canonical',filmId:decision.identity,pin:core?.pin??null,plan:cov.plan,validitySql:cov.validitySql}:{mode:'legacy',filmId:decision.identity,pin:core?.pin??null,storageIds:core?.storageIds||[]}):null});}
+    else if(decision.state==='settled'&&closedAt&&finished){expected='settled';result=await write({state:'settled',identity:decision.identity,metadataState:decision.metadataState,servingState:decision.servingState,breach,reason:null,occurrenceLive:true,identityLive:true,servingGuard:decision.servingState==='ready'?{filmId:decision.identity,pin:core?.pin??null,plan:cov.plan,validitySql:cov.validitySql}:null});}
     else{expected='pending';result=await write({state:'pending',dueAt:iso(Math.max(now+SETTLE_RETRY_MS,nextDueMs||0)),reason:decision.state==='settled'?'slot_unfinished':decision.reason,breach,identity:decision.identity??identity,metadataState:decision.metadataState??null,servingState:decision.servingState??null});}
    }
    if(result.reason==='stopped')break;

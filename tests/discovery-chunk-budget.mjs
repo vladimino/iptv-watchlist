@@ -1,5 +1,6 @@
 // D1 paged discovery chunk: lease heartbeat, bounded wall budget, concurrent ledger read and timings.
 // Local sqlite stand-ins only. Nothing here calls Cloudflare, TMDB or production D1.
+import {addRefColumns,useStandInBinding,standInBinding} from './typed-refs-fixture.mjs';
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import fs from 'node:fs';
@@ -13,6 +14,7 @@ import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {nonFunctional} from './suite-gate.mjs';
 import {migratedCopyOf} from './schema-template.mjs';
+useStandInBinding();
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-chunk-budget-'));
 const chain=['0001_schema_v1','0002_generation_stage','0003_candidate_show_identity','0004_projection_state','0005_film_sync_state','0006_metadata_cache','0007_prediction_authority','0008_published_epg_authority','0009_owner_review_authority','0010_ratings_authority','0011_discovery_authority'];
@@ -22,7 +24,7 @@ let template=null;
 const migrated=()=>{
  const file=path.join(root,'chunk-'+(databases++)+'.sqlite');
  if(template){fs.copyFileSync(template,file);return file;}
- migratedCopyOf(file,chain);
+ migratedCopyOf(file,chain);addRefColumns(file);
  template=path.join(root,'template.sqlite');fs.copyFileSync(file,template);
  return file;
 };
@@ -1223,7 +1225,6 @@ try{
 // another run starts clean, the setting off writes no field, and the replay is not starved.
 try{
  // The typed-reference columns come from the numbered migration 0069's DDL statements (this fixture's chain ends at 0011, so that file's predecessor guard cannot apply here).
- const NUMBERED_REFS=fs.readFileSync('migrations/0069_availability_source_refs.sql','utf8').split('\n').filter(line=>/^ALTER TABLE|^CREATE INDEX/.test(line)).join('\n');
  const Binding=await import('../src/availability-binding.js');
  const decided=[],decisions={},catalog={};
  for(let index=0;index<9;index++){
@@ -1232,21 +1233,22 @@ try{
   catalog['tmdb_'+tmdb]={id:'tmdb_'+tmdb,tmdbId:tmdb,canonicalIdentity:'tmdb:'+tmdb,title:'Film '+key,original:'Film '+key,year:2005};
  }
  const {file,env}=await fixture({decided,decisions,catalog,extraHot:30});
- sql(file,NUMBERED_REFS);
  sql(file,`INSERT INTO published_epg_generation (programme_run_id, phase, published_at, payload_sha256, created_at) VALUES ('${RUN}','published','2026-12-07T00:00:00Z','x','2026-12-07T00:00:00Z')`);
  sql(file,`UPDATE published_epg_authority SET mode='d1', cutover='open', programme_run_id='${RUN}', generation=7`);
  const clock={offset:0};
  let bindCalls=0,refuse=false;
  // One page per chunk, two TMDB ids per page; `refuse` makes the guarded call fail its fence (it is retried and finally refused).
- const authority=new Proxy(Authority,{get:(target,prop)=>prop==='bindUnattachedRows'?(e,spec,ctx)=>{
+ // The replay writes its rows unattached (the guard of this stand-in never holds), so the binder has rows to move.
+ const unattached={...standInBinding,singlePlanValiditySql:parameter=>'('+parameter+' IS NULL)'};
+ const authority=new Proxy(Authority,{get:(target,prop)=>prop==='replayUnassignedSlots'?(e,spec,ctx)=>target.replayUnassignedSlots(e,spec,{...ctx,availabilityBinding:unattached}):prop==='bindUnattachedRows'?(e,spec,ctx)=>{
   bindCalls++;
   if(refuse){const error=new Error('discovery_fence');error.code='discovery_fence';throw error;}
   let pages=0;
   return target.bindUnattachedRows(e,{...spec,limit:2,shouldStop:()=>spec.shouldStop()||pages++>=1},{...ctx,availabilityBinding:Binding});
  }:target[prop]});
- const runHop=async({setting='on'}={})=>{
+ const runHop=async()=>{
   const {context}=chunkContext({clock,authority,respond:()=>({results:[]})});
-  const hopEnv={...env,...(setting===null?{}:{AVAILABILITY_SOURCE_REFS:setting}),DB:d1Standin(file,{onBatch(){clock.offset+=2800;}})};
+  const hopEnv={...env,DB:d1Standin(file,{onBatch(){clock.offset+=2800;}})};
   const lease=await Authority.acquireLease(hopEnv,{programmeRunId:RUN});hopEnv.discoveryLease=lease.lease;
   const result=await context.resolveDiscoveryChunk(hopEnv,{films:[]},24,lease.lease);
   await Authority.releaseLease(hopEnv,lease.lease);
@@ -1284,12 +1286,10 @@ try{
  refuse=false;
  const again=await runHop();
  assert.ok(again.status.binding,'after the rest the binder runs again');
- // Another run starts clean; the setting off carries no binder field at all.
+ // Another run starts clean.
  sql(file,"UPDATE discovery_status SET payload_json=json_set(payload_json,'$.programmeRunId','run-previous')");
  const fresh=await runHop();
  assert.ok(fresh.status.bindAfter!==undefined&&fresh.status.bindLapAt!==lapAt,'a new run does not inherit the lap clock');
- const off=await runHop({setting:'off'});
- assert.equal('bindAfter' in off.status||'bindLapAt' in off.status||'binding' in off.status,false,'the setting off: no binder state in the summary');
 }finally{restoreClock();}
 // 26. AIR-535 review: the page of the replay against the TMDB work of the SAME full 40-second hop. Both page sizes run the same mixed fixture (verified observations that need replay plus 30
 // unresolved candidates) on the same modelled D1 (a read costs `readMs`, a write batch `batchMs`, on the fake clock). Compared: TMDB requests started, candidates checked, the

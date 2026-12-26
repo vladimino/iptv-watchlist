@@ -476,7 +476,9 @@ writeAtomic('dist/server/index.js',[
  scoped('src/domain/watchlist-composition.js','WatchlistComposition'),
  scoped('src/watchlist-d1.js','WatchlistD1'),
  personalConsumerBundle(),
- scopedImports('src/prediction-d1.js','PredictionD1','const {writerGuardStatement,commitHeadStatement,eventStatements}=PredictionMigrationControl;'),
+ scopedImports('src/prediction-d1.js','PredictionD1','const {sha256Hex}=Sha256Sync;\nconst {ACTIVE_PROFILE_SQL,chunkText,lineageWithPublication,readStoreHeader,readStoreProfile}=PredictionProfileStore;\nconst {writerGuardStatement,commitHeadStatement,eventStatements}=PredictionMigrationControl;'),
+ // AIR-1192: the owner-only taste-profile store switch (MCP ops tool).
+ scopedImports('src/taste-profile-store-operator.js','TasteProfileStoreOperator','const {sha256Hex}=Sha256Sync;\nconst {chunkText,readStoreHeader,readStoreProfile,storeAbsent}=PredictionProfileStore;\nconst {canonicalContentHash,commitProfileStore,readPredictionAuthority}=PredictionD1;'),
  scopedImports('src/started-finished-d1.js','StartedFinished','const {database,many}=FilmPersonAuthority;\n'+
   'const {readPersonalConsumerAuthority}=PersonalConsumers;\n'+
   'const {listMarks}=StartedD1;'),
@@ -513,7 +515,8 @@ writeAtomic('dist/server/index.js',[
   'const {readRatingsAuthority}=RatingsD1;\n'+
   'const {readPredictionAuthority}=PredictionD1;\n'+
   'const {HISTORY_SOURCE_LIMITS}=FilmHistoryAggregate;\n'+
-  'const {stageBMarker,readOwned:readStageBOwned}=PersonalStageB;\n'),
+  'const {stageBMarker,readOwned:readStageBOwned}=PersonalStageB;\n'+
+  'const {readStoreProfile}=PredictionProfileStore;\n'),
  scopedImports('src/prediction-aux-d1.js','PredictionAux','const {writerGuardStatement,commitHeadStatement,eventStatements}=PredictionMigrationControl;'),
  scopedPredictionReaders(),
  // AIR-1070 (ADR 0291): the reconciling step of the Notification Center.
@@ -715,8 +718,7 @@ writeAtomic('dist/server/index.js',[
  scopedImports('src/person-enrichment-status.js','PersonEnrichmentStatus','const {database}=FilmPersonAuthority;'),
   scopedImports('src/catalog-enrichment-availability.js','CatalogEnrichmentAvailability','const {database,one}=FilmPersonAuthority;\n'+
   'const {readAvailabilityByFilm}=AvailabilityReader;'),
- scopedImports('src/catalog-enrichment-drain.js','CatalogEnrichmentDrain','const {backgroundPaused}=BackgroundPause;\n'+'const {initPersonTick,tallyPersonUnit,tallyPersonAi,tallyNameCheck}=PersonEnrichmentCounters;\nconst {runNameCheck}=PersonNameCheck;\n'+
-  'const {DEAD_IDS_PER_RUN}=CatalogEnrichmentDeadTmdb;\n'+
+ scopedImports('src/catalog-enrichment-drain.js','CatalogEnrichmentDrain','const {DEAD_IDS_PER_RUN}=CatalogEnrichmentDeadTmdb;\n'+
   'const {createGateReuse,database,many,one}=FilmPersonAuthority;\n'+
   'const {reportTick,admissionOpen}=CatalogEnrichmentEpisodeD1;\n'+
   'const {ANCHOR_WHERE,DISAGREES,LOCKED_CORE,OCCUPANCY_PART_WHERE,RUNNABLE_PART_WHERE,UNIVERSAL_SQL,acquireLease,catchupMarkedPreference,catchupStep,consumeSignal,justifiedFilms,mootPending,mootPresent,readCatchup,readControl,readUniversal,releaseLease,renewLease,runnableSignals,seedAhead}=CatalogEnrichmentStore;\n'+
@@ -725,16 +727,12 @@ writeAtomic('dist/server/index.js',[
   'const {AVAILABILITY_PRIORITY_PAGE,availabilityPriorityFacts,openAvailabilityPriority}=CatalogEnrichmentAvailability;\n'+
   'const {processFilm,CODE_VERSION}=CatalogEnrichmentProducer;\n'+
   'const {filmFailure,logFilmFailure}=CatalogEnrichmentProducer;\n'+
-  'const {addCounts:addProvenance,emptyCounts:emptyProvenanceCounts}=FilmMetadataProvenance;\n'+
-  'const {scopeOn:personScopeOn,consumeSignals:consumePersonSignals,consumeSignalsOf:consumePersonSignalsOf,peekDue:peekPersonDue,settleNameReceipts:settlePersonReceipts,runUnit:runPersonUnit,unitKey:personUnitKey,aiPage:personAiPage,runAi:runPersonAi}=PersonEnrichmentLane;\n'+
-  'const {readAiCursor,writeAiCursor,AI_REST_MS,mootSignals:mootPersonSignals,rearmRechecks:rearmPersonRechecks,nextWake:nextPersonWake,hasRunnable:hasPersonRunnable,metrics:personMetrics,claimMetrics:claimPersonMetrics,deferThrownWork}=PersonEnrichmentStore;\n'+
-  'const {nextLane,pickInLane}=PersonEnrichmentPlan;\n'+
-  'const {priorityWork:priorityPersonWork}=PersonEnrichmentPriority;\n'),
+  'const {addCounts:addProvenance,emptyCounts:emptyProvenanceCounts}=FilmMetadataProvenance;\n'),
 scopedImports('src/person-enrichment-executor.js','PersonEnrichmentRunner','const {backgroundHeld,backgroundPaused,ownerRunEnv}=BackgroundPause;\n'+'const {createGateReuse,database,many,one}=FilmPersonAuthority;\n'+
   'const {countingEnv,rateOf,epgPublicationWindow,EPG_RECHECK_MS}=CatalogEnrichmentDrain;\n'+
   'const {readControl}=CatalogEnrichmentStore;\n'+
   'const {reportTick}=CatalogEnrichmentEpisodeD1;\n'+
-  'const {scopeOn,consumeSignals,consumeSignalsOf,peekDue,settleNameReceipts,runUnit,unitKey,aiPage,runAi,personExecutorSelected}=PersonEnrichmentLane;\n'+
+  'const {scopeOn,consumeSignals,consumeSignalsOf,peekDue,settleNameReceipts,runUnit,unitKey,aiPage,runAi}=PersonEnrichmentLane;\n'+
   'const {readAiCursor,writeAiCursor,AI_REST_MS,mootSignals,rearmRechecks,metrics,claimMetrics,deferThrownWork}=PersonEnrichmentStore;\n'+
   'const {nextLane}=PersonEnrichmentPlan;\n'+
   'const {priorityWork}=PersonEnrichmentPriority;\n'+

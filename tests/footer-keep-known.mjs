@@ -17,6 +17,11 @@ for(const file of ['public/app.js','public/status-footer.js']){
  kept={at:now,data:merged};
  assert.deepEqual(keep(bad,now+HOUR).keptAt,merged.keptAt,file+': the age is that of the read, not of the last copy');
  assert.equal(keep(bad,now+24*HOUR),bad,file+': a day old number is dropped');
+ const read={part:'recognition',people:{total:7,queued:2},epgTmdb:{finds:null}},unread={part:'recognition',degraded:['person_counts'],epgTmdb:{finds:null}};
+ kept={at:now-HOUR,data:read};
+ assert.deepEqual([keep(unread,now).people,keep(unread,now).keptAt],[read.people,{people:now-HOUR}],file+': unread people counts keep the last read ones');
+ assert.equal(keep(read,now),read,file);
+ assert.equal(keep(unread,now+23*HOUR),unread,file+': a day old people count is dropped');
 }
 for(const file of ['public/app.js','public/status-footer.js']){
  const source=fs.readFileSync(file,'utf8'),from=source.indexOf('function dropExpiredFooter'),to=source.indexOf('function storeFooterPart');

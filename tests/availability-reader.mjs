@@ -280,12 +280,8 @@ const canonOf=(file,run='run-1')=>rows(file,`SELECT film_id,channel_id,canonical
  const out=await read(file,['film:a','film:b']);
  assert.equal(out.films[1].shows.length,1,'the corrected row reads under its corrected Film');
  assert.ok(out.films[0].reasons.includes('stale_binding'),'the contradictory row stays stale under A');
- // inert paths: setting off, absent columns, invalid old film — moved 0, rows byte-identical
+ // inert paths: absent columns, invalid old film — moved 0
  const off=world();film(off,'film:a',{tmdb:'101'});film(off,'film:b',{tmdb:'202'});
- show(off,{filmId:'AAA1',start:NOW-2*H,end:NOW-H,canon:'film:a',tmdb:'202'});
- const before=canonOf(off);
- assert.deepEqual(await Binding.correctAvailabilityBinding(envOf(off),{oldFilmId:'film:a',tuples:[{lid:null,tmdb:'202'}],pin:PIN,lease:LEASE}),{moved:0,survivor:null,reason:'inert_setting_off'});
- assert.deepEqual(canonOf(off),before);
  const legacy=legacyWorld();film(legacy,'film:a',{tmdb:'101'});film(legacy,'film:b',{tmdb:'202'});
  assert.equal((await Binding.correctAvailabilityBinding(envOn(legacy),{oldFilmId:'film:a',tuples:[{lid:null,tmdb:'202'}],pin:PIN,lease:LEASE})).reason,'inert_schema_absent');
  assert.equal((await Binding.correctAvailabilityBinding(envOn(off),{oldFilmId:'tmdb_1',tuples:[{lid:null,tmdb:'202'}],pin:PIN,lease:LEASE})).reason,'invalid_old_film');

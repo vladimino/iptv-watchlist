@@ -8,7 +8,7 @@ const properties={
  channelIds:mcpAdminChannelIds,changes:mcpAdminChannelChanges,
  note:{type:'string',maxLength:500},
  enrichmentControl:{type:'string',enum:['pause','resume']},enrichmentFilmId:{type:'string',pattern:'^film:[A-Za-z0-9:._-]{1,190}$'},enrichmentPart:{type:'string',enum:['core','credits','localization']},
- enrichmentSource:{type:'string',enum:['letterboxd','tmdb','wikidata']},enrichmentRows:objects(60),personExecutor:{type:'string',enum:['on','off']},
+ enrichmentSource:{type:'string',enum:['letterboxd','tmdb','wikidata']},enrichmentRows:objects(60),
  lane:{type:'string',enum:['diary_identity','diary_backlog','watchlist_admission']},lids:{type:'array',minItems:1,maxItems:50,items:{type:'string',pattern:'^[A-Za-z0-9_-]{1,80}$'}},
  ownerDecision:{type:'string',enum:['requeue','dismiss']},why:text(200),checkVersion:text(200),ledgerRows:objects(50),slugs:{type:'object'},lid:{type:'string',pattern:'^[A-Za-z0-9_-]{1,80}$'},
 };
@@ -176,27 +176,6 @@ register({
   return input.error?refuse(input.error,400):catalogEnrichmentApply(env,input,owner(env));
  },
  readback:(confirmation,env,stored)=>enrichmentRows(stored.args.enrichmentFilmId,env),
-});
-
-const executorRead=async env=>{const {error,state}=await settingsRead(env);return error||(state.personExecutor?Response.json({personExecutor:state.personExecutor}):refuse('unavailable',503));};
-register({
- name:'person_enrichment_executor',summary:'switch the Person enrichment executor on or off (personExecutor is "on" or "off")',
- preview:{read:(args,env)=>executorRead(env)},
- confirm:{required:['personExecutor']},
- capability:capability('person_enrichment_executor'),
- async observe({personExecutor},env){
-  const response=await executorRead(env),body=await response.json();
-  if(!response.ok)return Response.json(body,{status:response.status});
-  const selected=body.personExecutor.selected;
-  return {...await observed('person_enrichment_executor','person_executor',selected?'selected.on':'selected.off',[personExecutor,selected],body),state:{selected}};
- },
- applied:executed,
- async run(confirmation,env,stored){
-  if(stored.executedAt)return replayed();
-  const input=catalogEnrichmentRequest({action:'person_executor_'+stored.args.personExecutor,requestId:confirmation.idempotencyKey});
-  return input.error?refuse(input.error,400):catalogEnrichmentApply(env,{...input,expectedSelected:stored.state.selected},owner(env));
- },
- readback:(confirmation,env)=>executorRead(env),
 });
 
 // ---- identity work: owner requeue / dismiss of the shared Letterboxd check (ADR 0207 decision 4b) ----

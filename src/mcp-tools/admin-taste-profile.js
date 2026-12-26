@@ -16,7 +16,6 @@ const dryRun=async(args,env)=>{
  const current=await readLiveProfile(env),response=await publishProfile(env,{...command(args),dryRun:true});
  if(!response.ok)return refusalOf(response,current);
  const body=await response.json();
- // The number of predictions that would be recalculated is not computed: no count is read or estimated here.
  return Response.json({...body,...summary(current),scope:current?args.changeImpact?.scope??null:null,recalculation:{state:'unknown'}});
 };
 // Proof that exactly this body was published: the current version or one of its lineage links carries the same number, profile hash and change impact.
@@ -25,12 +24,20 @@ const published=async(args,current)=>{
  const hash=await contentHash(args.profile),impact=JSON.stringify(canonical(args.changeImpact??null));
  return [current,...(current.lineage||[])].some(link=>link.version===args.profileVersion&&link.profileHash===hash&&JSON.stringify(canonical(link.changeImpact??null))===impact);
 };
+// The preview step only: the reach of the publication over the current predictions. The confirm and run steps do not count (nothing of the count is pinned).
+const previewRead=async(args,env)=>{
+ const response=await dryRun(args,env),body=await response.json();
+ const waiting=['selective_requires_owner_approval','approval_mismatch'].includes(body.refusal);
+ if(!response.ok&&!waiting)return Response.json(body,{status:response.status});
+ const current=await readLiveProfile(env);
+ return Response.json({...body,recalculation:await profilePublicationImpact(env,current,{version:args.profileVersion,profile:args.profile,changeImpact:args.changeImpact})},{status:response.status});
+};
 const done=(outcome,current,args,extra={})=>Response.json({ok:true,outcome,version:args.profileVersion,...summary(current),...extra});
 
 mcpAdminAction({
  name:'taste_profile_publish',summary:'publish a new Taste Profile version (read taste_profile first; changeImpact is needed after the first version; expectedProfileVersion is the current version, 0 when none)',
  properties,
- preview:{required:['profile','profileVersion'],optional:['changeImpact'],read:dryRun},
+ preview:{required:['profile','profileVersion'],optional:['changeImpact'],read:previewRead},
  confirm:{required:['profile','profileVersion','expectedProfileVersion'],optional:['changeImpact']},
  capability:{id:'taste_profile_publish',version:1,subjectKinds:['taste_profile'],healthActionCode:'taste_profile_publish',budget:{maxRecords:1,maxWritesPerRecord:3},compensation:{kind:'manual'}},
  async observe(args,env){

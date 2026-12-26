@@ -3,8 +3,7 @@
 // exactly current. Used by the EPG publish commit, by Discovery's guarded slot insert and replay, and by the Discovery binder. There is no second resolver, no Availability-only veto evaluator and no
 // SQL re-implementation of a verdict: a guard is the SQL twin of `identityDigest` (`captureGuardSql` in src/film-aggregate-resolver.js), nothing here evaluates a verdict again.
 //
-// INERT BY DEFAULT. Nothing here runs unless the Worker setting AVAILABILITY_SOURCE_REFS is `on` AND the columns of the staged availability-source-refs migration are present (the E1a predicate, evaluated by
-// each caller). It never creates a Film, never calls an external service, never guesses from a title, never writes NULL back over an attached row and never moves a generation (INV-2, INV-3, ADR 0248 decision 5).
+// Every caller first probes for the typed columns of migration 0069 (the E1a predicate) and does nothing without them. It never creates a Film, never calls an external service, never guesses from a title, never writes NULL back over an attached row and never moves a generation (INV-2, INV-3, ADR 0248 decision 5).
 //
 // What a row attaches to. A row has up to two typed references: `source_lid` (a Letterboxd id) and `source_tmdb` (a TMDB movie id). Each is resolved on its own; BOTH must resolve to the SAME survivor
 // (a lid/TMDB disagreement is no attachment), and each reference must be among the survivor's authorized claims of the very result (the same contract E1c validates a stored row with, so a row is never written
@@ -197,10 +196,9 @@ export const AVAILABILITY_COLUMNS_PROBE_SQL="SELECT (SELECT COUNT(*) FROM sqlite
 // Corrects the rows attached to `oldFilmId` whose typed references all resolve to one corrected survivor, pinned to the caller's `{programmeRunId, generation}`
 // from its fenced decision and to the caller's already-held Discovery `lease` ({id}), re-required at commit. `tuples` are the corrected Film's typed references
 // ([{lid, tmdb}]); they are resolved through the shared resolver with the same contract as attachment.
-// Returns {moved, survivor, reason?, skipped} and never throws: inert (setting off / columns absent), an invalid pin or lease and every refusal
+// Returns {moved, survivor, reason?, skipped} and never throws: inert (columns absent), an invalid pin or lease and every refusal
 // are typed outcomes with moved=0, so a caller that already applied its own batch keeps its receipt.
 export async function correctAvailabilityBinding(env,{oldFilmId,tuples,pin,lease,nowMs,budget}={}){
- if(env?.AVAILABILITY_SOURCE_REFS!=='on')return {moved:0,survivor:null,reason:'inert_setting_off'};
  if(typeof oldFilmId!=='string'||!/^film:[\x21-\x7e]{1,200}$/.test(oldFilmId))return {moved:0,survivor:null,reason:'invalid_old_film'};
  if(!validPin(pin))return {moved:0,survivor:null,reason:'invalid_pin'};
  if(!validLease(lease))return {moved:0,survivor:null,reason:'invalid_lease'};

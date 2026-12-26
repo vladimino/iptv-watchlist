@@ -1170,7 +1170,6 @@ assert.equal(count(published.db,"SELECT COUNT(*) AS n FROM discovery_observation
  await httpBucket.put('epg/published-generation.json',JSON.stringify({phase:'published',programmeRunId:RUN}));
  const corrCall=async(path,init,env)=>{const response=await httpContext.worker.fetch(new Request(origin+path,init),env,{waitUntil(){}});return {status:response.status,body:await response.json()};}
  const corrOn={...routeEnv,DB:corrDb.db,AVAILABILITY_SOURCE_REFS:'on'};
- const corrOff={...routeEnv,DB:corrDb.db};
  const corrRun=async(item,env,idempotencyKey)=>{
   const view=await corrCall('/api/admin/discovery-recovery?key='+encodeURIComponent(item.key),undefined,env);
   assert.equal(view.status,200,JSON.stringify(view.body));
@@ -1178,11 +1177,6 @@ assert.equal(count(published.db,"SELECT COUNT(*) AS n FROM discovery_observation
   assert.equal(confirmed.status,200,JSON.stringify(confirmed.body));
   return corrCall('/api/admin/discovery-recovery/identity-correct',{method:'POST',headers:ownerHeaders('discovery_identity_correct'),body:JSON.stringify({confirmation:confirmed.body.confirmation})},env);
  };
- const offExecuted=await corrRun(corrOffItem,corrOff,'availability-corr-off-01');
- assert.equal(offExecuted.status,200,JSON.stringify(offExecuted.body));
- assert.equal(offExecuted.body.receipt?.state,'applied');
- assert.equal(offExecuted.body.availabilityCorrection,null,'with the setting off the route reports no correction');
- assert.deepEqual(corrCanon(),['film:old99','film:old99','film:old99'],'with the setting off no show row is touched');
  const onExecuted=await corrRun(corrItem,corrOn,'availability-corr-on-0001');
  assert.equal(onExecuted.status,200,JSON.stringify(onExecuted.body));
  assert.equal(onExecuted.body.receipt?.state,'applied','the durable identity receipt stands');

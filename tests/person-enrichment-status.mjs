@@ -21,7 +21,7 @@ const world=({base=full,scope='on',bootstrap='done',rows=[],persons=3,signals=0}
  return file;
 };
 const read=(file,opts={})=>Status.readPersonEnrichmentStatus({DB:d1Standin(file)},{now:NOW,...opts});
-const lane=(over={})=>({configured:true,control:{state:'active',generation:7},leaseUntil:null,lastTick:{state:'finished',startedAt:T(-5*MIN),finishedAt:T(-4*MIN)},progressAt:T(-5*MIN),...over});
+const lane=(over={})=>({configured:true,control:{state:'active',generation:7},lastTick:{state:'finished',startedAt:T(-5*MIN),finishedAt:T(-4*MIN)},progressAt:T(-5*MIN),...over});
 const due=n=>Array.from({length:n},(_,i)=>({person:1+i%3,part:i<n/2?'name':'portrait',source:i%2?'tmdb':'wikidata'}));
 
 // -- scope states
@@ -45,10 +45,6 @@ s=await read(world({bootstrap:'running',rows:due(4)}),{sharedLane:lane({progress
 assert.deepEqual([s.state,s.reasonCode,s.bootstrap.state],['bootstrapping','progressing','running']);
 // -- paused (shared control)
 s=await read(world({rows:due(2)}),{sharedLane:lane({control:{state:'paused'}})});assert.deepEqual([s.state,s.reasonCode],['paused','control_paused']);
-// -- waiting_film: hold and lease, never failure
-s=await read(world({rows:due(2)}),{sharedLane:lane({leaseUntil:T(5*MIN),filmHold:{until:T(MIN)}})});assert.deepEqual([s.state,s.reasonCode],['waiting_film','film_hold']);
-s=await read(world({rows:due(2)}),{sharedLane:lane({leaseUntil:T(5*MIN)})});assert.deepEqual([s.state,s.reasonCode],['waiting_film','lease_held']);
-// -- active: shallow, lease free, work pending, progress not read -> active/work_pending; deep recent progress -> progressing
 s=await read(world({rows:due(4)}),{sharedLane:lane()});assert.deepEqual([s.state,s.reasonCode,s.names.backlog,s.portraits.backlog],['active','work_pending',2,2]);
 assert.equal(s.names.complete,null,'complete is unknown without a deep read');assert.equal(s.lastProgressAt,null);
 s=await read(world({rows:[...due(4),{person:1,part:'name',source:'ai',status:'complete',updated:T(-MIN)}]}),{sharedLane:lane(),deep:true});
@@ -58,7 +54,6 @@ assert.deepEqual([s.state,s.reasonCode,s.names.complete,s.lastProgressAt],['acti
 const aged=ageMs=>[...due(2).map(r=>({...r,updated:T(-ageMs),due:T(-ageMs)})),{person:3,part:'name',source:'ai',status:'complete',updated:T(-ageMs)}];
 s=await read(world({rows:aged(3*H)}),{sharedLane:lane(),deep:true});assert.deepEqual([s.state,s.reasonCode],['stale','person_progress_old']);
 s=await read(world({rows:aged(8*H)}),{sharedLane:lane(),deep:true});assert.deepEqual([s.state,s.reasonCode],['stuck','no_person_progress']);
-s=await read(world({rows:aged(8*H)}),{sharedLane:lane({leaseUntil:T(MIN)}),deep:true});assert.equal(s.state,'waiting_film','a live lease is never stuck');
 s=await read(world({rows:[{person:3,part:'name',source:'ai',status:'complete',updated:T(-8*H)}]}),{sharedLane:lane(),deep:true});assert.equal(s.state,'idle','no due work is never stuck');
 s=await read(world({rows:due(2).map(r=>({...r,due:T(-9*H)}))}),{sharedLane:lane()});assert.deepEqual([s.state,s.reasonCode],['unknown','progress_unread'],'stuck is never claimed from unread progress');
 // -- failing / retry: all remaining rows backed off after failures
@@ -71,8 +66,6 @@ s=await read(world({rows:[{status:'due',retry:T(20*MIN)}]}),{sharedLane:lane()})
  s=await Status.readPersonEnrichmentStatus(env,{now:NOW,sharedLane:lane()});assert.deepEqual([s.state,s.reasonCode,s.inbox.pending],['unknown','signals_unreadable',null]);
  const f2=world({rows:due(2)});s=await Status.readPersonEnrichmentStatus({DB:d1Standin(f2,{onQuery:async t=>{if(/enrichment_signal/.test(t))throw new Error('x');}})},{now:NOW,sharedLane:lane()});assert.equal(s.state,'active');}
 // -- an expired Film hold is not a wait
-s=await read(world({rows:due(2)}),{sharedLane:lane({filmHold:{until:T(-MIN)}})});assert.equal(s.state,'active');
-// -- inbox work counts as work
 s=await read(world({signals:2}),{sharedLane:lane()});assert.deepEqual([s.state,s.inbox.pending],['active',2]);
 // -- deep portrait coverage: per Person, effective class; unknown without the table
 // the portrait table itself is unnumbered-staged in some tests; here the full schema has it
@@ -106,20 +99,19 @@ assert.deepEqual(s.deltas,{known:false});
 }
 {const big=world({rows:due(4)});s=await read(big,{sharedLane:lane()});assert.equal(s.bounds.lowerBound,false);}
 // -- the shared lane is input: absent / unreadable never reads as free
-for(const [label,opts] of [['null',{}],['non-object',{sharedLane:'x'}],['control null',{sharedLane:lane({control:null})}],['unconfigured',{sharedLane:{configured:false}}],['bad lease',{sharedLane:lane({leaseUntil:'garbage'})}],['bad hold',{sharedLane:lane({filmHold:{until:'garbage'}})}]]){
+for(const [label,opts] of [['null',{}],['non-object',{sharedLane:'x'}],['control null',{sharedLane:lane({control:null})}],['unconfigured',{sharedLane:{configured:false}}]]){
  for(const rows of [[],due(2)]){s=await read(world({rows}),opts);assert.deepEqual([s.state,s.reasonCode],['unknown','shared_lane_unreadable'],label+' '+rows.length);}}
 s=await read(world({rows:[{status:'deferred_repair',failures:3,retry:T(20*MIN)}]}));assert.equal(s.state,'failing','person-only failing may stay without the lane');
 s=await read(world({scope:'off'}));assert.equal(s.state,'disabled');
-s=await read(world({rows:due(2)}),{sharedLane:lane({filmHold:true})});assert.equal(s.state,'waiting_film','a hold object/flag without until is active');
 // -- the validation gate: table-driven. Base facts judge to active/progressing; every verdict-relevant field replaced by an invalid value must give `unknown`.
 const base=()=>({now:NOW,scope:{read:'ok',present:true,activated:1,enabled:1,bootstrapState:'done',cursor:null},state:{read:'ok'},
  backlog:{total:2,capped:false,name:{backlog:1,failing:0},portrait:{backlog:1,failing:0}},head:{dueNow:true,oldestDueAt:T(-MIN),nextRetryAt:null},signals:{pending:0,oldestAt:null,capped:false,read:'ok'},
- lastProgressAt:T(-MIN),progress:{read:'ok',at:T(-MIN)},shared:{configured:true,controlState:'active',leaseUntil:null,filmHold:null,lastTickAt:null}});
+ lastProgressAt:T(-MIN),progress:{read:'ok',at:T(-MIN)},shared:{configured:true,controlState:'active',lastTickAt:null}});
 assert.deepEqual(Status.classify(base()),{state:'active',reasonCode:'progressing'});
 const set=(obj,path,value)=>{const parts=path.split('.');let o=obj;for(const k of parts.slice(0,-1)){if(o[k]===null||typeof o[k]!=='object')return false;o=o[k];}o[parts.at(-1)]=value;return true;};
 const BAD=[undefined,null,NaN,'garbage',-1,1.5,{},[],'2026-13-45T99:00:00.000Z',Infinity];
-const ISO_PATHS={'head.oldestDueAt':[undefined,null],'head.nextRetryAt':[undefined,null],'shared.leaseUntil':[undefined,null],'shared.filmHold':[undefined,null],'lastProgressAt':[undefined,null],'signals.pending':[null],'signals.capped':[undefined],'backlog.capped':[undefined],'shared.configured':[undefined]};
-const PATHS=['now','scope.read','scope.present','scope.activated','scope.enabled','scope.bootstrapState','state.read','backlog.total','backlog.capped','backlog.name.backlog','backlog.name.failing','backlog.portrait.backlog','backlog.portrait.failing','head.dueNow','head.oldestDueAt','head.nextRetryAt','signals.pending','signals.capped','shared.configured','shared.controlState','shared.leaseUntil','shared.filmHold','lastProgressAt','progress.read'];
+const ISO_PATHS={'head.oldestDueAt':[undefined,null],'head.nextRetryAt':[undefined,null],'lastProgressAt':[undefined,null],'signals.pending':[null],'signals.capped':[undefined],'backlog.capped':[undefined],'shared.configured':[undefined]};
+const PATHS=['now','scope.read','scope.present','scope.activated','scope.enabled','scope.bootstrapState','state.read','backlog.total','backlog.capped','backlog.name.backlog','backlog.name.failing','backlog.portrait.backlog','backlog.portrait.failing','head.dueNow','head.oldestDueAt','head.nextRetryAt','signals.pending','signals.capped','shared.configured','shared.controlState','lastProgressAt','progress.read'];
 for(const path of PATHS)for(const bad of BAD){
  if((ISO_PATHS[path]||[]).some(v=>Object.is(v,bad)))continue;
  // a typed non-boolean for a boolean-or-absent flag and the rest: all must be refused
@@ -129,12 +121,6 @@ for(const path of PATHS)for(const bad of BAD){
  for(const n of [m.names.backlog,m.names.failing,m.portraits.backlog,m.portraits.failing,m.inbox.pending])assert.ok(n===null||Number.isInteger(n)&&n>=0,'sanitized count at '+path);
  if(path.startsWith('backlog.')&&!path.endsWith('capped'))assert.ok(m.names.backlog===null||m.names.backlog===(path==='backlog.name.backlog'?null:1),'no garbage shown as a count');
 }
-// invalid filmHold shapes
-for(const hold of ['yes',1,{},{until:'garbage'},[],'true'])assert.equal(Status.classify({...base(),shared:{...base().shared,filmHold:hold}}).state,'unknown','hold '+JSON.stringify(hold));
-const noProg={lastProgressAt:null,progress:{read:'ok',at:null}};
-assert.equal(Status.classify({...base(),...noProg,shared:{...base().shared,filmHold:true}}).state,'waiting_film');
-assert.equal(Status.classify({...base(),...noProg,shared:{...base().shared,filmHold:{until:T(MIN)}}}).state,'waiting_film');
-assert.equal(Status.classify({...base(),shared:{...base().shared,filmHold:{until:T(MIN)}}}).reasonCode,'progressing');
 for(const c of ['ACTIVE','stopped',1,null])assert.equal(Status.classify({...base(),shared:{...base().shared,controlState:c}}).reasonCode,'shared_lane_unreadable');
 assert.equal(Status.classify({...base(),shared:null}).reasonCode,'shared_lane_unreadable');
 // future progress is never "progressing"

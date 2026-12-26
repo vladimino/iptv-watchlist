@@ -3888,9 +3888,13 @@ function letterboxdPorts(env){
 async function handlePersonSearchIndexOperatorTool(env,args){
  return PersonSearchIndexOperator.personSearchIndexOperator()(env,args);
 }
+// AIR-1192: the owner-only switch of the taste-profile authority (MCP tool taste_profile_store_operator). Nothing calls it but the owner's tool call.
+async function handleTasteProfileStoreOperatorTool(env,args){
+ return TasteProfileStoreOperator.tasteProfileStoreOperator(env,args);
+}
 const SCHEDULED_RECONCILE_HEAD_MS=45000;
 // AIR-605: the body of one Catalog Enrichment drainer instance. Dormant: with no control row in `active` it returns before any request or write.
-async function runCatalogEnrichmentWorkflow(env,payload,step){return CatalogEnrichmentRunner.run(env,payload,step,{tools:typeof letterboxdPageTools==='function'?letterboxdPageTools():undefined,fetchImpl:(url,init)=>fetch(url,init),coordinator:()=>UpstreamCooldown.createCoordinator(env,{caller:'catalog_enrichment'}),personAi:PersonEnrichmentAi.nativeRunner(env)});}
+async function runCatalogEnrichmentWorkflow(env,payload,step){return CatalogEnrichmentRunner.run(env,payload,step,{tools:typeof letterboxdPageTools==='function'?letterboxdPageTools():undefined,fetchImpl:(url,init)=>fetch(url,init),coordinator:()=>UpstreamCooldown.createCoordinator(env,{caller:'catalog_enrichment'})});}
 // ADR 0290: the Person Enrichment executor runs in its own Workflow instance, independent of the Film queue
 async function runPersonEnrichmentWorkflow(env,payload,step){return PersonEnrichmentRunner.runPersonWorkflow(env,payload,step,{instanceId:payload?.instanceId,fetchImpl:(url,init)=>fetch(url,init),coordinator:()=>UpstreamCooldown.createCoordinator(env,{caller:'person_enrichment'}),personAi:PersonEnrichmentAi.nativeRunner(env)});}
 // AIR-811 (ADR 0244, node D5a): the ADR 0232 occurrence reader of the universal Film enrichment lifecycle, registered ONCE so the drain, the wake and the safety net read the same capability (same schema probe and summary as the
@@ -3906,12 +3910,17 @@ async scheduled(controller,env,execution){const at=controller.scheduledTime||Dat
 // AIR-1157 (ADR 0303): every branch below asks the owner's pause first (one two-row read per branch). The Monitor alone never asks.
 const unlessHeld=(process,fn)=>Promise.resolve().then(()=>typeof BackgroundPause!=='undefined'?BackgroundPause.backgroundHeld(env,process):null).then(held=>held?undefined:fn());
 // AIR-605/AIR-607: the Catalog Enrichment reconcile cron (declared in wrangler.jsonc by AIR-607, delivered before the activation; inert while the control is not active). It wakes the drainer only while the control is active and work is runnable.
-if(typeof CatalogEnrichmentRunner!=='undefined'&&controller.cron===CatalogEnrichmentRunner.CRON){execution.waitUntil(unlessHeld('enrichment',()=>CatalogEnrichmentRunner.reconcile(env,{})).catch(()=>{}));execution.waitUntil(unlessHeld('people',()=>typeof PersonEnrichmentRunner!=='undefined'?PersonEnrichmentRunner.reconcilePerson(env):undefined).catch(()=>{}));return;}
-// AIR-534 (ADR 0174): the Discovery-only fast cron reconciles the Workflow and nothing else: no hourly report, no EPG, Ratings or Monitor.
+if(typeof CatalogEnrichmentRunner!=='undefined'&&controller.cron===CatalogEnrichmentRunner.CRON){execution.waitUntil(unlessHeld('enrichment',()=>CatalogEnrichmentRunner.reconcile(env,{})).catch(()=>{}));
+// AIR-993: a daily EPG start that the hourly tick missed (D1 overload) is taken here within minutes instead of an hour later.
+if(typeof EpgOrchestration!=='undefined')execution.waitUntil(unlessHeld('epg',()=>EpgOrchestration.startMissed(env,{now:Date.now()})).catch(()=>{}));
+execution.waitUntil(unlessHeld('people',()=>typeof PersonEnrichmentRunner!=='undefined'?PersonEnrichmentRunner.reconcilePerson(env):undefined).catch(()=>{}));return;}
+// AIR-534 (ADR 0174): the Discovery-only fast cron reconciles the Workflow and nothing else: no hourly report, no EPG or Ratings, and of the Monitor only the AIR-1193 repeat of a failed hourly run.
 if(typeof CatalogPosterWeekly!=='undefined'&&controller.cron===CatalogPosterWeekly.CRON){execution.waitUntil(unlessHeld('posters',()=>{const firing=()=>CatalogPosterWeekly.run(env,{now:at,events:typeof CatalogPosterEventsD1!=='undefined'&&typeof EventAuthority!=='undefined'?{deliver:CatalogPosterEventsD1.deliverOwedPosterEvents,guard:EventAuthority.guardLegacyEventWrite,bracket:EventAuthority.withLegacyEventWrite}:null});return typeof BackgroundRun==='undefined'?firing():BackgroundRun.scheduledRun(env,'posters',firing);}).catch(()=>{}));return;}
 // AIR-571 E: the Letterboxd Sync cron (dormant: the trigger is added by the activation step, never by a deploy). It runs `ensure` only: nothing of the hourly EPG, Ratings, Discovery or Monitor work.
 if(typeof LetterboxdSync!=='undefined'&&controller.cron===LetterboxdSync.CRON){execution.waitUntil(unlessHeld('letterboxd',()=>LetterboxdSync.ensure(env,{now:at,ports:letterboxdPorts(env)})).catch(error=>LetterboxdSync.tickLog({started:false,reason:LetterboxdSync.classifyThrown(error),stage:'ports'})));return;}
 if(typeof DISCOVERY_FAST_CRON==='string'&&controller.cron===DISCOVERY_FAST_CRON){execution.waitUntil(unlessHeld('discovery',()=>typeof reconcileDiscoveryRecovery==='function'?reconcileDiscoveryRecovery(env,{now:at}):undefined).catch(()=>{}));
+// AIR-1193: a failed hourly Monitor run is repeated on the SAME firing (three minutes of the hour; no other firing reads anything). Like the hourly run, it never asks the owner's pause.
+execution.waitUntil(Promise.resolve().then(()=>typeof Monitor==='undefined'?undefined:Monitor.retry(env,{now:at})).catch(()=>{}));
 // AIR-1078 (ADR 0292 section 3): the same firing restarts a dead archive import instance, as an independent promise with its own catch. While LETTERBOXD_ARCHIVE_IMPORT is not `on` it reads nothing.
 if(typeof LetterboxdArchiveJob!=='undefined'&&LetterboxdArchiveJob.importEnabled(env))execution.waitUntil(Promise.resolve().then(()=>LetterboxdArchiveJob.ensureImport(env,{})).catch(()=>{}));
 // AIR-772 / ADR 0238 decision 6: the Producer fast path rides the SAME firing as an independent promise with its own catch (an exception of one never reaches the other; no new cron, Task or flag). The Producer path reads the REAL execution clock at its decision and at its CAS (ADR 0238 decision 5), never the nominal fire time.

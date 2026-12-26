@@ -25,7 +25,7 @@ export const OPERATOR_PATH=fileURLToPath(import.meta.url);
 const ROOT=path.resolve(path.dirname(OPERATOR_PATH),'..');
 import {readStartedAuthority,setStartedWrites} from '../src/started-window-d1.js';
 import {readOwedCensus} from '../src/events-owed-census.js';
-export const PINNED_FILES=Object.freeze(['scripts/events-authority-switch-production.mjs','src/started-window-d1.js','src/events-owed-census.js','src/catalog-poster-weekly.js','src/discovery-workflow.js','scripts/events-history-import-production.mjs','src/event-history-import.js','src/event-authority.js','scripts/d1-adapter.mjs','scripts/published-epg-production.mjs','scripts/identity-evidence-writer-production.mjs','scripts/r2-snapshot-export.mjs','migrations/0082_event_write_admission.sql']);
+export const PINNED_FILES=Object.freeze(['scripts/events-authority-switch-production.mjs','src/started-window-d1.js','src/events-owed-census.js','src/prediction-profile-store.js','src/sha256-sync.js','src/catalog-poster-weekly.js','src/discovery-workflow.js','scripts/events-history-import-production.mjs','src/event-history-import.js','src/event-authority.js','scripts/d1-adapter.mjs','scripts/published-epg-production.mjs','scripts/identity-evidence-writer-production.mjs','scripts/r2-snapshot-export.mjs','migrations/0082_event_write_admission.sql']);
 const R2_TIMEOUT_MS=30000,MAX_OBJECT_BYTES=4*1024*1024;
 const OWED_R2_KEY=/^(?:events\/discovery-report-faults(?:-v2|-v3)?\.json|epg\/catalog-poster-weekly\.json|epg\/discovery-workflow\.json|enrichment\/profile\/current\.json|enrichment\/profile\/versions\/[1-9][0-9]*\.json|events\/pub\/taste-profile-[1-9][0-9]*\.json|events\/items\/[0-9]{13}-taste-profile-[1-9][0-9]*\.json)$/;
 async function readText(body){

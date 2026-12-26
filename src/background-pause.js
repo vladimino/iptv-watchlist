@@ -19,7 +19,7 @@ export async function backgroundHeld(env,process,{ownerAt=null,instanceId=null}=
   return paused.some(row=>row.process===BACKGROUND_PAUSE_ALL)?'all':paused.length?'process':null;
  }catch(error){
   if(tableAbsent(error))return null;
-  try{console.warn(JSON.stringify({event:'background_pause_unreadable',process}));}catch{/* a log line never changes the decision */}
+  try{console.warn(JSON.stringify({event:'background_pause_unreadable',process,...(typeof readRefusalCauseClass==='function'?{class:readRefusalCauseClass({cause:error})}:{})}));}catch{/* a log line never changes the decision */}
   return 'unreadable';
  }
 }

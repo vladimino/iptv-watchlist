@@ -257,7 +257,7 @@ async function closeHourlyDiscoveryReport(env,outcome,options){
  const hourMs=Math.floor(options.now/3600000)*3600000,hourKey=discoveryHourStamp(hourMs),at=new Date(hourMs).toISOString();
  const generationOf=record=>outcome?.programmeRunId||record?.programmeRunId||null;
 
- let incompleteReason='state_unreadable',record=null,lastQueue=null,lastReport=null;
+ let incompleteReason='state_unreadable',record=null,lastQueue=null,lastReport=null,closeError=null;
  try{
   for(let attempt=0;attempt<DISCOVERY_REPORT_CLOSE_ATTEMPTS;attempt++){
    const state=await readWorkflowState(env);record=state.record;
@@ -292,7 +292,7 @@ async function closeHourlyDiscoveryReport(env,outcome,options){
    if(written.priorityBusy){incompleteReason='epg_priority';break;}
    incompleteReason='write_conflict';
   }
- }catch{incompleteReason='state_unreadable';}
+ }catch(error){incompleteReason='state_unreadable';closeError=error;}
  // Not persisted: the hour still gets one truthful line, a compact notice that its REPORT could not be completed (ADR 0118). It carries no counters and no
  // queue facts, so it can neither show unknowns nor imply that Discovery failed (only a Discovery state confirmed by the reconcile is named). The accumulator is
  // untouched, so the next successful report carries the deltas once. The notice does not travel through the record whose write failed: it is a direct D1 Event
@@ -312,7 +312,7 @@ async function closeHourlyDiscoveryReport(env,outcome,options){
  // AIR-1108: the EPG-priority pause is planned. With no new film, no other confirmed problem and no failed read it has nothing to say; the hour stays unclosed and its deltas reach a later report.
  const planned=discoveryPauseIsPlanned({reason:incompleteReason,fault,report:lastReport,status:samePause?null:confirmed.status});
  const delivery=planned?'not_needed':await deliverDiscoveryReportFailure(env,notice);
- logDiscoveryReportClose({hourKey,reason:incompleteReason,generation,delivery,fault});
+ logDiscoveryReportClose({hourKey,reason:incompleteReason,generation,delivery,fault,error:closeError});
  return {closed:false,reason:incompleteReason,hourKey,notice:delivery};
 }
 function discoveryPauseIsPlanned({reason,fault,report,status}){return reason==='epg_priority'&&!fault&&!!report&&!(report.added>0)&&(!status||['running','idle','empty'].includes(status));}
@@ -334,8 +334,8 @@ const DISCOVERY_REPORT_FAULT_ATTEMPTS=3;
 const DISCOVERY_REPORT_FAULT_STATUSES=[null,'failed','waiting','blocked','stalled'];
 // Append only: a ledger tuple stores the index. `epg_priority` (AIR-595) is last so the tuples written before it decode unchanged.
 const DISCOVERY_REPORT_REASON_LIST=['no_record','state_unreadable','outbox_full','projector_window','write_conflict','epg_priority'];
-function logDiscoveryReportClose({hourKey,reason,generation,delivery,fault=null}){
- try{console.warn(JSON.stringify({event:'discovery_hour_close_failed',hourKey:String(hourKey||'').slice(0,12),reason:DISCOVERY_REPORT_CLOSE_REASONS.has(reason)?reason:'other',generation:String(generation||'').replace(/[^0-9A-Za-z]/g,'').slice(0,12)||null,notice:['delivered','queued','lost','not_needed'].includes(delivery)?delivery:'lost',...(DISCOVERY_REPORT_FAULT_KINDS.includes(fault)&&fault?{fault}:{})}));}catch{}
+function logDiscoveryReportClose({hourKey,reason,generation,delivery,fault=null,error=null}){
+ try{console.warn(JSON.stringify({event:'discovery_hour_close_failed',hourKey:String(hourKey||'').slice(0,12),reason:DISCOVERY_REPORT_CLOSE_REASONS.has(reason)?reason:'other',generation:String(generation||'').replace(/[^0-9A-Za-z]/g,'').slice(0,12)||null,notice:['delivered','queued','lost','not_needed'].includes(delivery)?delivery:'lost',...(DISCOVERY_REPORT_FAULT_KINDS.includes(fault)&&fault?{fault}:{}),...(error&&typeof readRefusalCauseClass==='function'?{class:readRefusalCauseClass({cause:error})}:{})}));}catch{}
 }
 // The notice of an hour whose report could not be completed. It has the SAME identity as the report of that hour (`discovery-hour-<generation>-<UTC hour>`), so the
 // Events Log can never hold two events for one hourly firing: the notice is put create-only and never replaces anything, and a report that comes later replaces the notice

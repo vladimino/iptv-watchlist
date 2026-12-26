@@ -499,9 +499,11 @@ await nonFunctional('film-prediction-computed-diagnostics-heap',async()=>{
  footer.PredictionComputedDiagnostics={readerFor:()=>live.reader};
  keys.length=0;
  const success=await footer.footerStatus({});
- assert.equal(success.predictions.pendingHot,1);
+ // The footer never runs the computed census at film_id (it overloaded D1): the counts are unknown, which is not a failed read.
+ assert.equal(success.predictions.pendingHot,null);
  assert.equal(success.predictions.pendingCold,null);
  assert.equal(success.predictions.nextBatchSize,null);
+ assert.equal(success.degraded.includes('queue'),false);
  assert.equal(keys.some(key=>key.includes('prediction-queue.json')),false);
  footer.PredictionComputedDiagnostics={readerFor:()=>null};
  const missing=await footer.footerStatus({});

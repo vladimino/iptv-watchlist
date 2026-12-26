@@ -522,6 +522,9 @@ export const FILES={
  "canonical-person-name-link-producer.mjs": {
   "suite": "core"
  },
+ "person-credit-names-rearm.mjs": {
+  "suite": "core"
+ },
  "original-title-g2-rearm.mjs": {
   "suite": "core"
  },
@@ -733,9 +736,6 @@ export const FILES={
  "person-enrichment-ai.mjs": {
   "suite": "core"
  },
- "person-enrichment-starvation.mjs": {
-  "suite": "core"
- },
  "person-enrichment-sources.mjs": {
   "suite": "core"
  },
@@ -843,6 +843,10 @@ export const FILES={
  },
  "schema-template-contract.mjs": {
   "suite": "core"
+ },
+ "typed-refs-fixture.mjs": {
+  "suite": "support",
+  "note": "AIR-861 library: typed source reference columns on partial scratch chains and stand-in binders. Executing this file runs no check."
  },
  "schema-template.mjs": {
   "suite": "support",
@@ -1409,9 +1413,6 @@ export const FILES={
   "suite": "core"
  },
  "catalog-enrichment-film-throw.mjs": {
-  "suite": "core"
- },
- "catalog-enrichment-person-admission-bound.mjs": {
   "suite": "core"
  },
  "worker-bundle-scope-names.mjs": {
@@ -2932,6 +2933,12 @@ export const FILES={
  "film-prediction-runtime-canary-lib.mjs": {
   "suite": "core"
  },
+ "taste-profile-preview-lib.mjs": {
+  "suite": "core"
+ },
+ "taste-profile-store-switch.mjs": {
+  "suite": "core"
+ },
  "film-prediction-runner.mjs": {
   "suite": "core"
  },
@@ -3079,7 +3086,13 @@ export const FILES={
  "footer-canonical-producer.mjs": {
   "suite": "core"
  },
+ "footer-coverage-movie-key.mjs": {
+  "suite": "core"
+ },
  "footer-collection.mjs": {
+  "suite": "core"
+ },
+ "log-storage-cause-class.mjs": {
   "suite": "core"
  },
  "footer-keep-known.mjs": {
@@ -3089,9 +3102,6 @@ export const FILES={
   "suite": "split",
   "kind": "performance",
   "note": "AIR-519. Equivalence of the indexed D1 identity claims, the copy-free coverage and the projected footer blocks, and the degraded malformed record stay in core. The production-sized heap and CPU reproduction is scenario footer-memory-production-size; the owner Limb pair under a heap cap is scenario owner-limbo-memory-production-size."
- },
- "footer-queue-cache.mjs": {
-  "suite": "core"
  },
  "footer-resilience.mjs": {
   "suite": "split",

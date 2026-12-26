@@ -1,6 +1,6 @@
 // AIR-756: the pure Person Enrichment planner (keys, name hierarchy, AI eligibility, fairness, retry). Offline.
 import assert from 'node:assert/strict';
-import {candidateOfFact,personKeys,PERSON_KEY_PREFIX,decideName,sufficient,mayReplace,aiEligible,rankOf,cohortOf,personClass,nextLane,pickInLane,retryAt,recheckAt,causeDigest,planWork,TRANSPORT_DELAYS_MS} from '../src/person-enrichment-plan.js';
+import {candidateOfFact,personKeys,PERSON_KEY_PREFIX,decideName,sufficient,mayReplace,aiEligible,rankOf,cohortOf,personClass,nextLane,retryAt,recheckAt,causeDigest,planWork,TRANSPORT_DELAYS_MS} from '../src/person-enrichment-plan.js';
 import {unitKeys} from '../src/catalog-enrichment-units.js';
 
 // disjoint receipt namespace
@@ -132,20 +132,16 @@ assert.equal(cohortOf({admittedAt:'2026-12-02T00:00:00.000Z',cutoffAt:'2026-12-0
 assert.equal(cohortOf({admittedAt:'2026-11-01T00:00:00.000Z',cutoffAt:'2026-12-01T00:00:00.000Z'}),'history');
 assert.equal(personClass('live'),'live');assert.equal(personClass('new'),'live');assert.equal(personClass('history'),'background');
 {
- // a million history Persons and a steady stream of live Films: simulate 800 committed units
- let live=0,background=0,filmBackgroundWins=0;
+ // a million history Persons and a steady stream of live Persons: simulate 800 committed units
+ let live=0,background=0;
  for(let i=0;i<800;i++){
-  const lane=nextLane({filmLive:true,filmBackground:true,personLive:false,personHistory:true,committedLive:live,committedBackground:background});
+  const lane=nextLane({personLive:true,personHistory:true,committedLive:live,committedBackground:background});
   if(lane==='background')background++;else live++;
  }
  assert.ok(background>=90&&background<=110,'about one unit in eight is background: '+background);
- assert.equal(nextLane({filmLive:false,filmBackground:false,personLive:false,personHistory:false}),null);
- assert.equal(nextLane({filmLive:false,filmBackground:false,personLive:false,personHistory:true}),'background');
+ assert.equal(nextLane({personLive:false,personHistory:false}),null);
+ assert.equal(nextLane({personLive:false,personHistory:true}),'background');
  // inside a lane a Film is never starved by Person work
- let film=0,person=0;
- for(let i=0;i<400;i++){const who=pickInLane({filmDue:true,personDue:true,committedFilm:film,committedPerson:person});if(who==='person')person++;else film++;}
- assert.ok(film>person*2,'films keep the larger share: '+film+'/'+person);
- assert.equal(pickInLane({filmDue:false,personDue:false}),null);assert.equal(pickInLane({filmDue:true,personDue:false}),'film');assert.equal(pickInLane({filmDue:false,personDue:true}),'person');
 }
 
 // retry and recheck

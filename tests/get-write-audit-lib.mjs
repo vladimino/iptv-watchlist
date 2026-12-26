@@ -19,6 +19,7 @@ import {d1Standin} from './d1-standin.mjs';
 import {MemoryBucket} from './memory-bucket.mjs';
 import * as PublishedEpg from '../src/published-epg.js';
 import {standins} from './local-standins.mjs';
+import {addRefColumns} from './typed-refs-fixture.mjs';
 
 export const TEAM='https://audit-team.cloudflareaccess.com',AUD='c3'.repeat(32),SITE='https://iptv.vladimino.workers.dev';
 // AIR-648: the Access application and owner the Worker-side check of the internal Film aggregate route is configured with in the audit (the same `ADMIN_ACCESS_AUD` / `ADMIN_OWNER_EMAIL` the other owner routes read).
@@ -132,6 +133,7 @@ export async function buildScenario(name,{hold=false}={}){
  const seeded=new Map();spec.seed(seeded);
  const db=d1Standin(dbFile);
  for(const migration of hold?holdNames():migrations)db.sql(hold?holdRead(migration):fs.readFileSync('migrations/'+migration,'utf8'));
+ addRefColumns(dbFile);
  // ADR 0162: a ratings marker that is not d1/open is refused. These scenarios audit the published EPG, Discovery and owner-review reads,
  // so the ratings domain is not installed (its local stand-in: no tables, RATINGS_DB_REQUIRED unset) and keeps the R2 view index.
  db.sql('DROP TABLE IF EXISTS ratings_view;DROP TABLE IF EXISTS ratings_document;DROP TABLE ratings_domain_cas;DROP TABLE ratings_domain_authority;');
