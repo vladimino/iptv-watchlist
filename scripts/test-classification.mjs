@@ -3076,6 +3076,9 @@ export const FILES={
  "footer-collection.mjs": {
   "suite": "core"
  },
+ "log-storage-cause-class.mjs": {
+  "suite": "core"
+ },
  "footer-keep-known.mjs": {
   "suite": "core"
  },

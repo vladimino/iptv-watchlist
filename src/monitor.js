@@ -47,7 +47,9 @@ const Monitor=(()=>{
   return row;
  }
  const database=env=>{if(!env?.DB)throw fault(UNAVAILABLE);return env.DB;};
- const query=async work=>{try{return await work();}catch(error){if(error?.monitorCode)throw error;throw fault(UNAVAILABLE);}};
+ const query=async work=>{try{return await work();}catch(error){if(error?.monitorCode)throw error;throw Object.assign(fault(UNAVAILABLE),{cause:error});}};
+ // AIR-993: the class of the storage error behind a failure, from the fixed vocabulary of `readRefusalCauseClass`; never its text.
+ const causeOf=error=>error?.cause&&typeof readRefusalCauseClass==='function'?{class:readRefusalCauseClass(error)}:{};
  async function readControl(env){return checkControl(await query(()=>database(env).prepare(CONTROL_SQL).first()));}
  async function readState(env){
   const control=await readControl(env);
@@ -447,7 +449,7 @@ const personEnrichmentFacts=(env,now,catalogEnrichment)=>guarded(async()=>{
    return {ran:true,mode:'on',overall:evaluation.overall,sent:delivered.size,failed:failedIds.size,pending:queued.length-delivered.size,saved};
   }catch(error){
    const reason={[UNAVAILABLE]:'unavailable',[INVALID]:'invalid_state',[NOT_IMPORTED]:'not_imported'}[error?.monitorCode]||'error';
-   log({mode:current,error:error?.monitorCode||String(error?.message||'error').slice(0,120)});return {ran:false,reason};
+   log({mode:current,error:error?.monitorCode||String(error?.message||'error').slice(0,120),...causeOf(error)});return {ran:false,reason};
   }finally{
    if(lease&&!keepLease)await releaseLease(env,lease).catch(()=>null);
   }
@@ -473,7 +475,7 @@ const personEnrichmentFacts=(env,now,catalogEnrichment)=>guarded(async()=>{
    log({mode:'on',retry:'confirm',saved:released});
    return {ran:false,reason:'confirmed',saved:released};
   }catch(error){
-   log({mode:'on',retry:'failed',error:error?.monitorCode||'error'});return {ran:false,reason:'unavailable'};
+   log({mode:'on',retry:'failed',error:error?.monitorCode||'error',...causeOf(error)});return {ran:false,reason:'unavailable'};
   }
  }
 
