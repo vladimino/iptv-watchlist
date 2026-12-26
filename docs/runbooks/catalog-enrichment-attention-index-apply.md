@@ -1,6 +1,6 @@
 # Apply migration 0111 (Catalog Enrichment attention index, AIR-1181)
 
-**Status: numbered, not applied.** The Product Owner assigned number 0111 and gave GO for this production apply on 26 December 2026 ([record](https://github.com/vladimino/iptv-watchlist/pull/2332#issuecomment-8080861018)). The Controller applies it; merge and deploy never do. It follows the [global D1 schema delivery gate](../process/agent-workflow.md#global-d1-schema-delivery-from-migration-0068).
+**Status: applied 26 December 2026 08:26 UTC, schema accepted the same day ([evidence](../evidence/d1-migration/air-1182-0111-apply-acceptance-2026-12-26.md)); do not re-apply.** The `?view=attention` answer is not yet checked. The apply used the D1 query API instead of the command below; the text below is the plan as approved. The Product Owner assigned number 0111 and gave GO for this production apply on 26 December 2026 ([record](https://github.com/vladimino/iptv-watchlist/pull/2332#issuecomment-8080861018)). The Controller applies it; merge and deploy never do. It follows the [global D1 schema delivery gate](../process/agent-workflow.md#global-d1-schema-delivery-from-migration-0068).
 
 ## Scope and pins
 

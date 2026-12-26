@@ -1272,9 +1272,9 @@ A row means "a run published at or after the start time still listed this Film i
 
 `person_duplicate_dismissal` holds one row per pair the owner declared different: `person_low`, `person_high` (ordered, `person_low < person_high`, together the key) and `dismissed_at`. It is a queue preference, not identity evidence.
 
-## Attention index (migration 0111, not applied)
+## Attention index (migration 0111, applied 26 Dec 2026)
 
-[`migrations/0111_catalog_enrichment_attention_index.sql`](../../../migrations/0111_catalog_enrichment_attention_index.sql) (AIR-1181) adds the partial index `catalog_enrichment_state_attention` on `catalog_enrichment_state (updated_at DESC, film_id)` for the statuses `identity_disagreement`, `needs_attention` and `deferred_repair`. No table or row changes. The status list is the query's list in `src/admin/settings.js`: change both together. Schema version 111; [apply runbook](../../runbooks/catalog-enrichment-attention-index-apply.md).
+[`migrations/0111_catalog_enrichment_attention_index.sql`](../../../migrations/0111_catalog_enrichment_attention_index.sql) (AIR-1181) adds the partial index `catalog_enrichment_state_attention` on `catalog_enrichment_state (updated_at DESC, film_id)` for the statuses `identity_disagreement`, `needs_attention` and `deferred_repair`. No table or row changes. The status list is the query's list in `src/admin/settings.js`: change both together. Schema version 111; [apply runbook](../../runbooks/catalog-enrichment-attention-index-apply.md). Applied and accepted 26 December 2026 ([evidence](../../evidence/d1-migration/air-1182-0111-apply-acceptance-2026-12-26.md)).
 
 ## Background pause (migration 0110, applied 25 Dec 2026)
 
