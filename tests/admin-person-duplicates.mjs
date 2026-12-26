@@ -30,22 +30,26 @@ exec(file, "UPDATE person_search_state SET state='open';");
 const sources = ['client', 'person-name-client', 'person-client', 'person-owner-client', 'person-view', 'person-merge-view', 'person-merge-client', 'person-duplicates'].map(f => fs.readFileSync('src/admin/' + f + '.js', 'utf8')).join('\n');
 const escapeSource = fs.readFileSync('public/admin.js', 'utf8').match(/function adminEscape\(value\) \{[\s\S]*?\n\}/)[0];
 const ctx = vm.createContext({console, URL, URLSearchParams, Promise, JSON, Object, Array, Number, String, Map, Set, Intl, Date, encodeURIComponent, setTimeout, clearTimeout, AbortController});
-vm.runInContext(escapeSource + '\n' + sources + '\nglobalThis.api={adminPersonMergeMount,adminDuplicatesDismiss,adminPersonDetailView,adminDuplicates,adminDuplicatesBind,adminDuplicatesSync,adminDuplicatesClick};', ctx);
+vm.runInContext(escapeSource + '\n' + sources + '\nglobalThis.api={adminDuplicatesRefresh,adminPersonMergeMount,adminDuplicatesDismiss,adminPersonDetailView,adminDuplicates,adminDuplicatesBind,adminDuplicatesSync,adminDuplicatesClick};', ctx);
 const api = ctx.api;
 const settle = () => new Promise(resolve => setTimeout(resolve, 300));
 const until = async done => { for (let i = 0; i < 500 && !done(); i += 1) await new Promise(resolve => setTimeout(resolve, 20)); };
 
 const opened = [];
 const listHost = {innerHTML: '', hidden: true, addEventListener() {}};
-api.adminDuplicatesBind(listHost, (id, partner) => opened.push([id, partner]), {fetch});
+let listReads = 0;
+api.adminDuplicatesBind(listHost, (id, partner) => opened.push([id, partner]), {fetch: (path, init) => { if (path === '/api/admin/people/duplicates') listReads += 1; return fetch(path, init); }});
 const duplicateReads = () => access.seen.statements.filter(text => text.includes('person_search_term')).length;
 const press = name => api.adminDuplicatesClick({target: {closest: selector => (selector === name ? {} : null)}});
-const unopened = duplicateReads();
-api.adminDuplicatesSync({view: 'people', q: ''});
+api.adminDuplicatesSync({view: 'films', q: ''});
 await settle();
-assert.match(listHost.innerHTML, /Показать возможные дубли/);
-assert.equal(duplicateReads(), unopened, 'nothing is computed until the block is opened');
-await press('[data-duplicates-open]');
+assert.equal(listReads, 0, 'nothing is computed outside «Люди»');
+api.adminDuplicatesSync({view: 'people', q: ''});
+await until(() => /pl-row/.test(listHost.innerHTML));
+assert.equal(listReads, 1, 'read by itself, once');
+for (const q of ['John', '', 'x', '']) api.adminDuplicatesSync({view: 'people', q});
+await settle();
+assert.equal(listReads, 1, 'a search and coming back read nothing again');
 assert.equal(listHost.hidden, false);
 assert.match(listHost.innerHTML, /Возможные дубли/);
 assert.match(listHost.innerHTML, /<span class="pl-name">John Doe<\/span><span class="pl-role">актёр<\/span>/, 'one name when both are the same');
@@ -240,4 +244,31 @@ await failing.press({'data-merge-act': 'different'});
 assert.match(failing.html(), /Не получилось\. Нажмите ещё раз\.[\s\S]*data-merge-act="different"/);
 assert.deepEqual(stored(), []);
 api.adminDuplicates.deps.fetch = fetch;
+// Unread names are not «no duplicates».
+api.adminDuplicates.people = new Map();
+api.adminDuplicates.deps.fetch = (path, init = {}) => (String(path).includes('/person-id/') ? Promise.resolve({ok: false, status: 503, json: async () => ({})}) : fetch(path, init));
+await press('[data-duplicates-restart]');
+assert.match(listHost.innerHTML, /Имена не прочитаны/);
+assert.doesNotMatch(listHost.innerHTML, /дублей нет/);
+api.adminDuplicates.deps.fetch = fetch;
+// A refresh goes back to one page of names, and the names are read two at a time.
+{
+  let flying = 0, most = 0, reads = 0;
+  api.adminDuplicates.deps.fetch = async path => {
+    const url = new URL(String(path), 'https://admin.test');
+    if (url.pathname === '/api/admin/people/duplicates') return {ok: true, status: 200, json: async () => ({pairs: Array.from({length: 12}, (_, i) => ['person:l' + i, 'person:r' + i]), dismissed: []})};
+    reads += 1;
+    flying += 1;
+    most = Math.max(most, flying);
+    await new Promise(done => setTimeout(done, 2));
+    flying -= 1;
+    return {ok: false, status: 503, json: async () => ({})};
+  };
+  api.adminDuplicates.shown = 10;
+  api.adminDuplicates.status = 'ready';
+  await api.adminDuplicatesRefresh();
+  assert.equal(reads, 10, 'one page of pairs');
+  assert.equal(most, 2);
+}
+
 console.log('admin person duplicates OK');

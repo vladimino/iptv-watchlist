@@ -313,6 +313,7 @@ Product Owner decision of 2026-12-23 for slice S8 ([AIR-1031](https://trello.com
 - **Dated verification.** 26,193 rows read, 0 written (production, 25 December 2026, the route's statements run read-only, authority gates not counted): run 1, members 399, claims 1,194, casts 7,270, name rows 17,049, records 280.
 - **Why not under the limit:** the pairs are a property of all programme People (ADR 0296 decision 5), so the name rows of all of them are read. Matching preferred names only would read less and miss matches on an original or stored name.
 - **Frequency (engineering choice):** only when the owner opens the block, and again after a merge or an undo made with the block open.
+- **Note, 26 December 2026 ([AIR-1196](https://trello.com/c/RQ3fbg30)).** The frequency above is no longer true: «Люди» reads the duplicates by itself, once per page visit, and again after a merge or an undo. The owner decision on the row limit is unchanged.
 
 ## Amendment 2026-12-25 (9): no Admin read of the programme document
 
