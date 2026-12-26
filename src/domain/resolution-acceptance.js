@@ -184,6 +184,15 @@ function verifyTmdbDetail(detail,tmdbId,observation,competitors,structural){
  if(rival)return {ok:false,hold:'candidate',status:'ambiguous',reason:'detail_competing_version'};
  return {ok:true,runtime,releaseYear,matchedTitle:detailNorm(matched),structural:form};
 }
+// ADR 0304: a machine creates a NEW catalog Film only on a full match: the exact title (no structural form), a known EPG year within one (the
+// detail check above bounds it) and a broadcast duration within max(10 minutes, 12%) of the TMDB runtime. Anything less waits for the owner.
+// A Film the catalog already holds keeps the wider rules of the detail check.
+function newFilmHold(observation,detail){
+ if(detail.structural)return 'new_film_title_not_exact';
+ if(detailNumber(observation?.year)==null)return 'new_film_year_unknown';
+ const tolerance=Math.max(10,detail.runtime*0.12),durations=[...(observation?.durations||[])].map(detailNumber).filter(value=>value!=null);
+ return durations.some(duration=>Math.abs(detail.runtime-duration)<=tolerance)?null:'new_film_runtime_mismatch';
+}
 function acceptScoredIdentity(input={}){
  const score=input.score||{},observationKey=input.observationKey??null,scoredKey=score.observationKey??null;
  const pinned=input.pinnedProgrammeRunId??null,observed=input.observationProgrammeRunId??null;
@@ -224,6 +233,8 @@ function acceptScoredIdentity(input={}){
    const competingEditions=(input.competitors||[]).filter(film=>String(film?.tmdbId)!==tmdbId&&detailTitles(film).some(title=>detailNorm(title)===detail.matchedTitle)).map(film=>({tmdbId:String(film.tmdbId),year:detailNumber(film.year)}));
    return {...result,outcome:'needs_verification',reason:'short_title_adjacent_year',...(competingEditions.length?{competingEditions}:{})};
   }
+  const hold=input.newFilm===true?newFilmHold(input.observation,detail):null;
+  if(hold)return {...result,outcome:'needs_verification',reason:hold};
   return {...result,outcome:'detail_verified',reason:'tmdb_detail',transition:{kind:'identity_transition',observationKey,tmdbId,programmeRunId:pinned,provenance,authority:'tmdb_detail',detail:{movieId:tmdbId,runtime:detail.runtime,releaseYear:detail.releaseYear,matchedTitle:detail.matchedTitle}}};
  }
  if(!film&&ownerPolicyExcludedTmdb(tmdbId))return retiredFilmDecision(result,observationKey,score,provenance,'owner_policy_excluded');

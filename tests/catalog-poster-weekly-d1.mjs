@@ -98,8 +98,9 @@ const noR2Catalog=h=>{assert.deepEqual(h.r2Writes.filter(key=>key.includes('disc
 // 2. A zero-due week while Discovery HOLDS the lease: no lease write, no TMDB, no catalog write, one successful weekly report (one checkpoint CAS and, AIR-1108, no Event).
 {
  const h=await harness({tmdb_2:film('tmdb_2',2,{poster:POSTER+'/kept.jpg'}),tmdb_3:film('tmdb_3',3)});
- // tmdb_3 has no poster and a held 90-day verdict: nothing is due.
- await h.bucket.put(NEG,JSON.stringify({schemaVersion:1,entries:{'3':{status:'no_poster_on_tmdb',checkedAt:'2026-11-10T00:00:00.000Z',nextCheckAt:'2027-02-08T00:00:00.000Z'}}}));
+ // tmdb_3 has no poster and a 90-day verdict that is still held at the real clock: nothing is due.
+ const daysFromNow=days=>new Date(Date.now()+days*86400000).toISOString();
+ await h.bucket.put(NEG,JSON.stringify({schemaVersion:1,entries:{'3':{status:'no_poster_on_tmdb',checkedAt:daysFromNow(-5),nextCheckAt:daysFromNow(85)}}}));
  h.db.sql("UPDATE discovery_lease SET lease_id='discovery-chunk-owner', expires_at="+(Date.now()+3600000)+", programme_run_id='"+RUN+"' WHERE id=1");
  const before=leaseRow(h.db),admissions=JSON.stringify(h.db.sql('SELECT * FROM discovery_admission ORDER BY film_id'));
  h.r2Writes.length=0;

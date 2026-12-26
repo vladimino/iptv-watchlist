@@ -42,6 +42,8 @@ export async function canonicalRecoveryProvider(db,{nowMs=Date.now()}={}){
   deniesPrediction:({filmId,versionId})=>denied.get(filmId)?.version_id===versionId,
   deniesFingerprint:({filmId})=>denied.get(filmId)?.mode==='fingerprint_and_prediction',
   materiallyStale:({filmId,versionId})=>stale.get(filmId)===versionId,
+  // The same verdicts as one list, for a page that must exclude them before its LIMIT.
+  staleVersions:()=>[...stale].map(([filmId,versionId])=>filmId+'|'+versionId),
   observe:async()=>({...observed,revision:await revisionOf()}),
  });
 }
@@ -111,13 +113,13 @@ export function observationSources(db){
 
 // ---- the runner ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 // `rule()`: {target,usable} of the code (the compatibility provider). `verdictRule()`: the freshness rule of `profile` (the planner). `lazy` planner: hold, submit and complete never select.
-export async function createFilmRuntime(env,{contracts,rule,verdictRule,profile,now=()=>Date.now()}){
+export async function createFilmRuntime(env,{contracts,presentation,rule,verdictRule,profile,now=()=>Date.now()}){
  const db=env?.DB;
  if(!db||typeof db.prepare!=='function')throw new FilmRuntimeError('d1_binding_required');
  const repository=createFilmPredictionRepository(db),recovery=await canonicalRecoveryProvider(db,{nowMs:now()});
  const context=await selectionContext(db,{profile,target:(await rule()).target,nowMs:now()});
  let built=null;const planner=()=>built??=buildPlanner(db,{context,rule:verdictRule,now});
- const runner=createFilmPredictionRunner({db,repository,contracts,now,
+ const runner=createFilmPredictionRunner({db,repository,contracts,presentation,now,
   planner:{select:async args=>(await planner()).select(args),inspect:async(...args)=>(await planner()).inspect(...args)},
   readInputs:createInputReader(db),compat:createCompatibilityProvider({db,repository,rule,recovery}),cutover:createServingCutover(db),
   observation:createObservationProvider({db,sources:observationSources(db)})});

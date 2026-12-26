@@ -10,6 +10,21 @@ export const FALLBACK_MS=72*3600*1000; // 0211-7 = B: unavailable through upstre
 export const RUNTIME_TOLERANCE_MIN=5;
 export const CHUNK_SIZE=50; // the existing credits unit cap, kept as the chunk size (ADR 0219 decision 8)
 export const REPAIR_AFTER_FAILURES=6;
+// ADR 0219, amendment of 2026-12-26: the one repairable failure that ends. A part that still answers `not found` at this many failures stops in `needs_attention` and waits for the owner or a changed anchor.
+export const NOT_FOUND_STOP_AFTER=20;
+export const NOT_FOUND_STOPPED='not_found_stopped';
+export const notFoundStopped=row=>row?.status==='needs_attention'&&row.reason===NOT_FOUND_STOPPED;
+// A credits chunk with its persisted expected set is completed from D1 without its source, so a `not found` never stops it (a pending name link still needs the sources).
+export const resumableChunk=row=>row?.part==='credits'&&row.reason!=='name_link_pending'&&Array.isArray(row.expected?.items)&&row.expected.items.every(item=>item.length>2);
+// Only CONSECUTIVE `not found` answers count towards the stop: `film.notFoundFrom` is the shared failure count at which the current run of them began (absent: from zero), so the backoff keeps its own count.
+function notFoundRun(row){
+ const failures=row.failures||0;
+ let from=row.failureSignature==='not_found'?row.film?.notFoundFrom||0:failures;
+ if(from>failures)from=0; // the counter was reset since
+ const {notFoundFrom:_old,...rest}=row.film||{};
+ const film=from?{...rest,notFoundFrom:from}:row.film?.notFoundFrom===undefined?row.film:Object.keys(rest).length?rest:null;
+ return {from,film};
+}
 const MINUTE=60000,HOUR=3600000;
 // SHA-256 of canonical JSON (object keys sorted, undefined dropped, no clocks): the planner imports nothing, so it stays outside the receipt modules' dormancy surface.
 const canonical=value=>Array.isArray(value)?'['+value.map(canonical).join(',')+']':plain(value)?'{'+Object.keys(value).filter(key=>value[key]!==undefined).sort().map(key=>JSON.stringify(key)+':'+canonical(value[key])).join(',')+'}':JSON.stringify(value??null);
@@ -66,8 +81,8 @@ export function epochGuard(filmId,{part,source,slot=0,refreshEpoch,planEpoch}){
 }
 // The lease and control guards every batch of the producer asserts.
 export function leaseGuard(leaseId,now){return {sql:`EXISTS (SELECT 1 FROM projection_run WHERE projection='catalog_enrichment' AND lease_id=? AND lease_until>?)`,params:[leaseId,now]};}
-// ADR 0290: a Person write holds only under the lease of the selected owner: the executor's when the selector row says `executor`, else the drain's. A switch refuses every later write of the previous owner.
-export function personLeaseGuard(leaseId,now){return {sql:`EXISTS (SELECT 1 FROM projection_run l WHERE l.lease_id=? AND l.lease_until>? AND l.projection=CASE WHEN EXISTS (SELECT 1 FROM projection_run o WHERE o.projection='person_enrichment_executor' AND o.outcome='executor') THEN 'person_enrichment' ELSE 'catalog_enrichment' END)`,params:[leaseId,now]};}
+// ADR 0290: a Person write holds only under the lease of the Person executor (`projection_run` `person_enrichment`), the one owner of Person work.
+export function personLeaseGuard(leaseId,now){return {sql:`EXISTS (SELECT 1 FROM projection_run WHERE projection='person_enrichment' AND lease_id=? AND lease_until>?)`,params:[leaseId,now]};}
 export function controlGuard(generation){return {sql:`EXISTS (SELECT 1 FROM catalog_enrichment_control WHERE id=1 AND state='active' AND generation=?)`,params:[generation]};}
 // One per-field blank guard of the core batch: the stored value is still blank (fill-only, re-asserted in the batch).
 const FIELD_COLUMN={year:'year',runtime:'runtime',synopsis:'synopsis',poster:'poster',url:'url',genres:'genres_json'};
@@ -107,7 +122,12 @@ export function afterOutcome(row,outcome,now){
  }
  if(outcome.type==='owner_required')return {...row,status:'needs_attention',failureClass:'owner_required',pendingSince:null};
  const failures=(row.failures||0)+1;
- return {...row,failures,status:failures>=REPAIR_AFTER_FAILURES?'deferred_repair':row.status,failureClass:'repairable',failureSignature:outcome.signature||null,responseDigest:outcome.responseDigest||null,transportStreak:0,pendingSince:null,retryAt:new Date(at+repairDelayMs(failures)).toISOString()};
+ const next={...row,failures,status:failures>=REPAIR_AFTER_FAILURES?'deferred_repair':row.status,failureClass:'repairable',failureSignature:outcome.signature||null,responseDigest:outcome.responseDigest||null,transportStreak:0,pendingSince:null,retryAt:new Date(at+repairDelayMs(failures)).toISOString()};
+ if(outcome.signature!=='not_found')return next;
+ const run=notFoundRun(row);
+ if(run.film!==undefined)next.film=run.film;
+ const stops=failures-run.from>=NOT_FOUND_STOP_AFTER&&['due','deferred_repair'].includes(row.status)&&!resumableChunk(row);
+ return stops?{...next,status:'needs_attention',reason:NOT_FOUND_STOPPED,retryAt:null}:next;
 }
 export const fallbackElapsed=(pendingSince,now)=>!!pendingSince&&Date.parse(now)-Date.parse(pendingSince)>=FALLBACK_MS;
 
@@ -460,4 +480,4 @@ export function examineWindow(rows,now,k=50){
 }
 
 // One namespace for the modules that use the planner as a whole (the Worker bundle strips named imports, so the producer takes `Plan` from the scope).
-export const Plan=Object.freeze({universalPriorityClass,planReplacements,declarationOf,unresolvedFields,coreVersion,localizationVersion,creditsVersion,SOURCES,CORE_FIELDS,blank,computeAnchors,anchorDigest,applicableSources,anchorSetGuard,epochGuard,leaseGuard,personLeaseGuard,controlGuard,blankFieldGuard,afterOutcome,fallbackElapsed,decideCore,creditSource,namespaceOf,expectedCredits,chunkCredits,expectedDigest,missingForChunk,creditsComplete,digestOf,transportDelayMs,repairDelayMs,classifyFailure});
+export const Plan=Object.freeze({universalPriorityClass,planReplacements,declarationOf,unresolvedFields,coreVersion,localizationVersion,creditsVersion,SOURCES,CORE_FIELDS,blank,computeAnchors,anchorDigest,applicableSources,anchorSetGuard,epochGuard,leaseGuard,personLeaseGuard,controlGuard,blankFieldGuard,afterOutcome,fallbackElapsed,decideCore,creditSource,namespaceOf,expectedCredits,chunkCredits,expectedDigest,missingForChunk,creditsComplete,digestOf,transportDelayMs,repairDelayMs,classifyFailure,NOT_FOUND_STOPPED,notFoundStopped,resumableChunk});

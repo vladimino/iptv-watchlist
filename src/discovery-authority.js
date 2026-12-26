@@ -1678,6 +1678,21 @@ export async function readActiveDecision(env,key){
  if(!row)return null;
  return {observation:JSON.parse(row.payload_json),decision:row.decision_json?decisionFromRow({payload_json:row.decision_json}):null,decisionHash:row.decision_hash??null};
 }
+// The «Застряло» list of the Limb (ADR 0306): one primary-key window of the active observations with their decisions. The
+// statement reads at most `limit` observation rows and one decision row for each, whatever the table holds (ADR 0273 bound).
+export const STUCK_WINDOW_SQL="SELECT o.observation_key, o.residence, o.payload_json, d.payload_json AS decision_json FROM discovery_observation o LEFT JOIN discovery_decision d ON d.observation_key=o.observation_key WHERE o.source_key='active' AND o.observation_key>? ORDER BY o.observation_key LIMIT ?";
+export async function readStuckWindow(env,{after='',limit}){
+ const gate=await readAuthority(env);
+ if(!gate.ready)return {handled:false};
+ assertOpen(gate);
+ const rows=await many(database(env),STUCK_WINDOW_SQL,[after,limit]);
+ const items=[];
+ for(const row of rows){
+  if(row.residence!=='active'||!row.decision_json)continue;
+  items.push({key:row.observation_key,observation:JSON.parse(row.payload_json),decision:JSON.parse(row.decision_json)});
+ }
+ return {handled:true,items,scanned:rows.length,next:rows.length===limit?rows[rows.length-1].observation_key:null};
+}
 export async function writeDecisionDelta(env,changes,context={}){
  const lease=context.lease||leaseOf(env);
  if(!lease)throw failed('discovery_lease');

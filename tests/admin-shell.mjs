@@ -20,19 +20,17 @@ const movie = fs.readFileSync('public/app.js', 'utf8');
 const movieHtml = fs.readFileSync('public/index.html', 'utf8');
 const worker = fs.readFileSync('src/worker.js', 'utf8');
 const build = fs.readFileSync('build.mjs', 'utf8');
-const healthView = fs.readFileSync('src/admin/health-view.js', 'utf8');
 const nameClient = fs.readFileSync('src/admin/person-name-client.js', 'utf8');
 const metadataClient = fs.readFileSync('src/admin/film-metadata-client.js', 'utf8');
 const personClient = fs.readFileSync('src/admin/person-client.js', 'utf8');
 const personView = fs.readFileSync('src/admin/person-view.js', 'utf8');
 const mergeParts = ['src/admin/person-owner-view.js', 'src/admin/person-owner-client.js', 'src/admin/person-merge-view.js', 'src/admin/person-merge-client.js'].map(f => fs.readFileSync(f, 'utf8')).join('\n');
-const bundle = bundleAdmin([client, titleClient, metadataClient, fs.readFileSync('src/admin/film-letterboxd-check-client.js', 'utf8'), nameClient, personClient, personView, mergeParts, healthView, page]);
+const bundle = bundleAdmin([client, titleClient, metadataClient, fs.readFileSync('src/admin/film-letterboxd-check-client.js', 'utf8'), fs.readFileSync('src/admin/film-tmdb-replace-client.js', 'utf8'), nameClient, personClient, personView, mergeParts, page]);
 
 // Static boundary: the page is owner-only through the existing Access session. The catalogue reads are GET. The one
 // write in this bundle is the confirmed film title. No token, no other API.
 assert.doesNotMatch(html, /демонстрационные|Это демонстрационные данные/i);
-assert.match(html, /ТОЛЬКО ЧТЕНИЕ/);
-for (const id of ['admin-search', 'admin-results', 'admin-detail', 'admin-empty', 'admin-empty-text', 'admin-error', 'admin-loading', 'admin-snapshot', 'admin-snapshot-text']) assert.match(html, new RegExp(`id="${id}"`), id);
+for (const id of ['admin-search', 'admin-results', 'admin-detail', 'admin-empty', 'admin-empty-text', 'admin-error', 'admin-loading']) assert.match(html, new RegExp(`id="${id}"`), id);
 assert.ok(html.indexOf('id="admin-search"') < html.indexOf('id="admin-results"'));
 assert.doesNotMatch(html, /admin-queues|admin-population|admin-stale|Очеред|Снимок программы|внешний id/i, 'no queue panel, population switch, snapshot line or ids (AIR-1110)');
 assert.match(html, /<script src="\/admin\.js"><\/script>/);
@@ -42,7 +40,7 @@ assert.match(build, /src\/admin\/film-title-client\.js/);
 assert.match(build, /src\/admin\/film-metadata-client\.js/);
 assert.match(build, /src\/admin\/person-name-client\.js/);
 assert.doesNotMatch(client, /method:\s*['"]POST/, 'the shared read client stays GET');
-assert.equal((bundle.match(/method:\s*'POST'/g) || []).length, 4, 'the catalogue bundle posts the film title, the film metadata, the Film Letterboxd check and the person name');
+assert.equal((bundle.match(/method:\s*'POST'/g) || []).length, 5, 'the catalogue bundle posts the film title, the film metadata, the Film Letterboxd check, the TMDB id replacement and the person name');
 assert.match(bundle, /X-IPTV-Admin-Action':'film_metadata_owner'/);
 assert.match(bundle, /X-IPTV-Admin-Action':'film_title_review'/);
 assert.match(bundle, /\/name-review/);
@@ -50,29 +48,14 @@ assert.match(bundle, /X-IPTV-Admin-Action':'person_name_review'/);
 const bundleWithoutWrites = bundle.replaceAll("method:'POST'", 'method:read');
 assert.doesNotMatch(bundleWithoutWrites, /admin-query|\/api\/enrichment|\/api\/sync|\/mcp|localStorage|sessionStorage|Authorization|Bearer|programme\.json|method:\s*['"](?:POST|PUT|PATCH|DELETE)/);
 assert.doesNotMatch(page, /\bfetch\(/, 'the page script reaches the API only through the client');
-assert.doesNotMatch(healthView, /\bfetch\(|\/api\//, 'the health view renders answers and makes no request of its own');
-for (const id of ['admin-health', 'admin-catalog', 'admin-view-films', 'admin-view-people', 'admin-view-health', 'admin-health-refresh', 'admin-health-summary', 'admin-health-sources', 'admin-health-subsystems', 'admin-health-issues', 'admin-health-empty', 'admin-health-loading', 'admin-health-error', 'admin-catalog-page-title', 'admin-health-page-title', 'admin-catalog-page-intro', 'admin-health-page-intro', 'admin-health-title']) assert.match(html, new RegExp(`id="${id}"`), id);
-const healthDescription = 'Страница владельца: ограниченное чтение текущей программы: что требует внимания и какие источники эта страница не читает. Чтение ничего не меняет.';
-const healthIntro = 'Ограниченное чтение текущей программы: что требует внимания и какие источники эта страница не читает. Чтение ничего не меняет.';
 assert.match(html, /<title>Админка: Фильмы · В эфире<\/title>/);
 assert.match(html, /<h1 id="admin-catalog-page-title"><span class="admin-title-films">Фильмы<\/span><span class="admin-title-people">Люди<\/span><\/h1>/);
-assert.match(html, /<h1 id="admin-health-page-title">Здоровье данных<\/h1>/);
-assert.match(html, new RegExp(healthIntro.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
-assert.ok(html.includes(healthDescription), 'the first-paint script uses the health description');
-assert.ok(page.includes(healthDescription), 'the view switch uses the same health description');
 assert.match(html, /var path = location\.pathname/);
-assert.match(html, /path === '\/admin\/health' \|\| params\.get\('view'\) === 'health'/);
-assert.match(html, /documentElement\.classList\.add\(health \? 'admin-is-health' : 'admin-is-catalog'\)/);
 assert.match(build, /assets\['\/admin\/films'\]=assets\['\/admin'\]/);
 assert.match(build, /assets\['\/admin\/people'\]=assets\['\/admin'\]/);
 assert.ok(html.indexOf('<title>Админка: Фильмы · В эфире</title>') < html.indexOf('documentElement.classList.add'), 'the route class is set from the head, before the body');
-assert.ok(html.indexOf('id="admin-catalog-page-title"') < html.indexOf('class="admin-views"') && html.indexOf('id="admin-health-page-title"') < html.indexOf('class="admin-views"') && html.indexOf('class="admin-views"') < html.indexOf('id="admin-health-title"'), 'both page headings sit above the nav; the section heading stays inside the health view');
-assert.ok(html.indexOf('id="admin-health-summary"') < html.indexOf('id="admin-health-issues"') && html.indexOf('id="admin-health-issues"') < html.indexOf('id="admin-health-subsystems"') && html.indexOf('id="admin-health-subsystems"') < html.indexOf('id="admin-health-sources"'), 'issues come before subsystem cards and sources');
-assert.match(css, /html\.admin-is-health \.admin-catalog-heading\{display:none\}/);
-assert.match(css, /html\.admin-is-health \.admin-health-heading\{display:block\}/);
-assert.match(css, /html\.admin-is-health #admin-health-title\{display:none\}/);
-assert.doesNotMatch(html, /<button[^>]*(?:retry|hydrat|import|запустить|повторить)/i, 'no execution buttons on the health view');
-assert.match(css, /\.health-group-critical/);
+assert.ok(html.indexOf('id="admin-catalog-page-title"') < html.indexOf('class="admin-views"'), 'the page heading sits above the nav');
+assert.doesNotMatch(html, /admin-health|Здоровье данных/, 'the data health page is retired');
 assert.match(bundle, /credentials:'same-origin'/);
 assert.doesNotMatch(movie, /admin-query|\/admin/);
 assert.doesNotMatch(movieHtml, /id="admin-search"|admin-query/);
@@ -80,16 +63,15 @@ assert.match(worker, /const filmDocument=\/\^\\\/film\\\/\(\[\^\/\]\{1,1024\}\)\
 assert.match(worker, /\/api\/admin\//);
 assert.doesNotMatch(worker, /pathname==='\/admin'\?'\/'/);
 assert.match(worker, /request\.method==='GET'\|\|request\.method==='HEAD'\)&&url\.pathname==='\/admin\/limbo'/);
-assert.match(build, /assets\['\/admin\/health'\]=assets\['\/admin'\]/);
+assert.match(build, /assets\['\/admin'\]=\{body:fs\.readFileSync\('public\/admin-overview\.html'/);
 assert.match(build, /assets\['\/admin\/limb'\]/);
 assert.doesNotMatch(build, /assets\['\/admin\/limbo'\]/);
-assert.match(build, /bundleAdmin\(\[fs\.readFileSync\('src\/admin\/client\.js','utf8'\),fs\.readFileSync\('src\/admin\/film-title-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/film-metadata-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/film-letterboxd-check-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-name-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-view\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-owner-view\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-owner-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-merge-view\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-merge-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-missing-names\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-duplicates\.js','utf8'\),fs\.readFileSync\('src\/admin\/health-view\.js','utf8'\),fs\.readFileSync\('public\/admin\.js','utf8'\)\]\)/);
+assert.match(build, /bundleAdmin\(\[appScript\.slice\(letterboxdFrom,letterboxdTo\),fs\.readFileSync\('src\/admin\/client\.js','utf8'\),fs\.readFileSync\('src\/admin\/film-title-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/film-metadata-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/film-letterboxd-check-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/film-tmdb-replace-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-name-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-view\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-owner-view\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-owner-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-merge-view\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-merge-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-missing-names\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-duplicates\.js','utf8'\),fs\.readFileSync\('public\/admin\.js','utf8'\)\]\)/);
 const limboHtml = fs.readFileSync('public/admin-limbo.html', 'utf8');
 const letterboxdHtml = fs.readFileSync('public/admin-letterboxd.html', 'utf8');
-const postersHtml = fs.readFileSync('public/admin-posters.html', 'utf8');
 const identityHtml = fs.readFileSync('public/admin-identity.html', 'utf8');
-const expectedNav = [['/admin/films', 'Фильмы'], ['/admin/people', 'Люди'], ['/admin/health', 'Здоровье данных'], ['/admin/letterboxd', 'Архив Letterboxd'], ['/admin/limb', 'Лимб'], ['/admin/identity', 'Идентификация'], ['/admin/posters', 'Постеры'], ['/admin/channels', 'Каналы'], ['/admin/settings', 'Настройки']];
-for (const [name, source] of [['admin', html], ['letterboxd', letterboxdHtml], ['limb', limboHtml], ['identity', identityHtml], ['posters', postersHtml]]) {
+const expectedNav = [['/admin', 'Панель управления'], ['/admin/films', 'Фильмы'], ['/admin/people', 'Люди'], ['/admin/letterboxd', 'Архив Letterboxd'], ['/admin/limb', 'Лимб'], ['/admin/identity', 'Идентификация'], ['/admin/channels', 'Каналы'], ['/admin/settings', 'Настройки']];
+for (const [name, source] of [['admin', html], ['letterboxd', letterboxdHtml], ['limb', limboHtml], ['identity', identityHtml]]) {
   const nav = source.match(/<nav class="admin-views"[^>]*>[\s\S]*?<\/nav>/);
   assert.ok(nav, name);
   const links = [...nav[0].matchAll(/<a\b([^>]*)>([^<]*)<\/a>/g)].map(match => [match[1].match(/href="([^"]+)"/)[1], match[2]]);
@@ -240,27 +222,29 @@ workerContext.AdminLiveReader = {
   async readAdminLiveFilms(_env, members) { return {items: members, unavailable: {}}; },
 };
 workerContext.ASSETS['/admin'] = {body: html, type: 'text/html'};
-workerContext.ASSETS['/admin/health'] = workerContext.ASSETS['/admin'];
-workerContext.ASSETS['/admin/limb'] = {body: limboHtml, type: 'text/html'};
+workerContext.ASSETS['/admin/limb/all'] = {body: limboHtml, type: 'text/html'};
 const aliasBucket = {async get() {throw new Error('the page alias reads nothing');}, async put() {throw new Error('the page alias writes nothing');}, async list() {throw new Error('the page alias lists nothing');}};
 const aliasExecution = {waitUntil() {throw new Error('the page alias does no background work');}};
 const pageResponse = (path, method = 'GET') => workerContext.worker.fetch(new Request('https://iptv.example' + path, {method}), {BUCKET: aliasBucket}, aliasExecution);
-const catalogPage = await pageResponse('/admin?q=мост');
-assert.equal(catalogPage.status, 200);
-assert.equal(catalogPage.headers.get('location'), null);
-assert.equal(await catalogPage.text(), html);
-const healthPage = await pageResponse('/admin/health');
-assert.equal(healthPage.status, 200);
-assert.match(healthPage.headers.get('content-type'), /text\/html/);
-assert.equal(healthPage.headers.get('location'), null);
-assert.equal(await healthPage.text(), html, 'health is the same document, not a second page');
-const limbPage = await pageResponse('/admin/limb?cause=stalled');
+for (const [from, to] of [['/admin?q=мост', '/admin/films?q=%D0%BC%D0%BE%D1%81%D1%82'], ['/admin?kind=person&id=x', '/admin/people?kind=person&id=x'], ['/admin/health', '/admin']]) {
+  const moved = await pageResponse(from);
+  assert.equal(moved.status, 302, from);
+  assert.equal(moved.headers.get('location'), to, from);
+}
+const home = await pageResponse('/admin');
+assert.equal(home.status, 200);
+assert.equal(await home.text(), html, 'the admin home is served as its own asset');
+// ADR 0306: a filtered Limb link moves to the queues page with its filter.
+const filtered = await pageResponse('/admin/limb?cause=stalled');
+assert.equal(filtered.status, 302);
+assert.equal(filtered.headers.get('location'), '/admin/limb/all?cause=stalled');
+const limbPage = await pageResponse('/admin/limb/all?cause=stalled');
 assert.equal(limbPage.status, 200);
 assert.equal(limbPage.headers.get('location'), null);
 assert.equal(await limbPage.text(), limboHtml);
 const alias = await pageResponse('/admin/limbo?kind=observation&cause=stalled&age=14');
 assert.equal(alias.status, 302);
-assert.equal(alias.headers.get('location'), '/admin/limb?kind=observation&cause=stalled&age=14');
+assert.equal(alias.headers.get('location'), '/admin/limb/all?kind=observation&cause=stalled&age=14');
 assert.equal(alias.headers.get('cache-control'), 'no-store');
 const followed = await pageResponse(alias.headers.get('location'));
 assert.equal(followed.status, 200);
@@ -268,7 +252,7 @@ assert.equal(followed.headers.get('location'), null, 'the canonical path does no
 assert.equal(await followed.text(), limboHtml);
 const headAlias = await pageResponse('/admin/limbo?kind=film', 'HEAD');
 assert.equal(headAlias.status, 302);
-assert.equal(headAlias.headers.get('location'), '/admin/limb?kind=film');
+assert.equal(headAlias.headers.get('location'), '/admin/limb/all?kind=film');
 const headFollowed = await pageResponse(headAlias.headers.get('location'), 'HEAD');
 assert.equal(headFollowed.status, 200, 'HEAD of the canonical page is not a 404');
 assert.equal(headFollowed.headers.get('location'), null);
@@ -341,61 +325,7 @@ function element(selector) {
     },
   };
 }
-const nodes = new Map(['#admin-search', '#admin-population', '#admin-queues', '#admin-results', '#admin-results-section', '#admin-detail', '#admin-loading', '#admin-error', '#admin-stale', '#admin-refresh', '#admin-empty', '#admin-snapshot', '#admin-snapshot-text', '#admin-detail-title', '#admin-health', '#admin-catalog', '#admin-view-films', '#admin-view-people', '#admin-view-health', '#admin-empty-text', '.admin-views', '#admin-health-refresh', '#admin-health-stale-refresh', '#admin-health-summary', '#admin-health-sources', '#admin-health-subsystems', '#admin-health-issues', '#admin-health-empty', '#admin-health-loading', '#admin-health-error', '#admin-health-stale', '#admin-health-kpis', '#admin-health-detail', '#admin-health-detail-body', '#admin-health-wait', '#admin-health-wait-list', '.health-master', 'meta[name="description"]'].map(selector => [selector, element(selector)]));
-function detachNode(node) {
-  const parent = node && node.parentElement;
-  if (!parent || !parent.childNodes) return;
-  parent.childNodes = parent.childNodes.filter(child => child !== node);
-}
-function attachNode(parent, node, index) {
-  detachNode(node);
-  if (!parent.childNodes) parent.childNodes = [];
-  node.parentElement = parent;
-  parent.childNodes.splice(index === undefined ? parent.childNodes.length : index, 0, node);
-}
-function mountOptions(host) {
-  host.childNodes = [];
-  host.querySelector = selector => host.childNodes.find(child => child.matches && child.matches(selector)) || null;
-  host.querySelectorAll = selector => host.childNodes.filter(child => child.matches && child.matches(selector));
-  let html = '';
-  Object.defineProperty(host, 'innerHTML', {
-    get() {return html;},
-    set(value) {
-      html = String(value);
-      host.childNodes = [];
-      const pattern = /<button\b([^>]*)>/g;
-      let match;
-      while ((match = pattern.exec(html))) {
-        const attrs = match[1];
-        const className = (/class="([^"]*)"/.exec(attrs) || [])[1] || '';
-        const key = (/data-issue-key="([^"]*)"/.exec(attrs) || [])[1] || '';
-        const button = {
-          className,
-          parentElement: host,
-          getAttribute(name) {return name === 'data-issue-key' ? key : null;},
-          matches(selector) {
-            if (selector === '.is-selected') return className.split(/\s+/).includes('is-selected');
-            if (selector === '[data-issue-key]') return true;
-            return false;
-          },
-          closest(selector) {return this.matches(selector) ? this : null;},
-          focus() {document.activeElement = this;},
-          after(node) {
-            const at = host.childNodes.indexOf(this);
-            attachNode(host, node, at + 1);
-          },
-        };
-        host.childNodes.push(button);
-      }
-    },
-  });
-}
-mountOptions(nodes.get('#admin-health-issues'));
-mountOptions(nodes.get('#admin-health-wait-list'));
-const healthMaster = nodes.get('.health-master');
-healthMaster.childNodes = [];
-healthMaster.append = function(node) {attachNode(this, node);};
-healthMaster.append(nodes.get('#admin-health-detail'));
+const nodes = new Map(['#admin-search', '#admin-population', '#admin-queues', '#admin-results', '#admin-results-section', '#admin-detail', '#admin-loading', '#admin-error', '#admin-stale', '#admin-refresh', '#admin-empty', '#admin-detail-title', '#admin-catalog', '#admin-view-films', '#admin-view-people', '#admin-empty-text', '.admin-views', 'meta[name="description"]'].map(selector => [selector, element(selector)]));
 const moreButton = element('[data-admin-more="film"]');
 const filmGroup = element('[data-admin-group="film"] .admin-group-items');
 const searchNode = nodes.get('#admin-search');
@@ -415,7 +345,6 @@ const document = {
   querySelector(selector) {
     if (selector === '[data-admin-more="film"]') return nodes.get('#admin-results').innerHTML.includes('data-admin-more="film"') || moreButton.removed === false ? moreButton : null;
     if (selector === '[data-admin-group="film"] .admin-group-items') return filmGroup;
-    if (selector === '#admin-health-issues .is-selected, #admin-health-wait-list .is-selected') return nodes.get('#admin-health-issues').querySelector('.is-selected') || nodes.get('#admin-health-wait-list').querySelector('.is-selected');
     return nodes.get(selector) || null;
   },
 };
@@ -487,16 +416,12 @@ vm.runInContext(bundle, ctx);
 const run = code => vm.runInContext(code, ctx);
 const settle = async () => {await run('adminLive.pending'); await new Promise(resolve => setTimeout(resolve, 0));};
 const url = () => new URL(window.location.href);
-const HEALTH_DESCRIPTION = 'Страница владельца: ограниченное чтение текущей программы: что требует внимания и какие источники эта страница не читает. Чтение ничего не меняет.';
 const CATALOG_DESCRIPTION = 'Страница владельца: поиск фильмов по всему каталогу и карточка фильма. Название по-русски добавляется кнопкой «Добавить».';
 const PEOPLE_DESCRIPTION = 'Страница владельца: поиск людей по всему каталогу и карточка человека. Русское имя добавляется кнопкой «Добавить».';
 const open = id => `onAdminResult({target:{closest(selector){return selector==='[data-admin-id]'?{getAttribute(name){return {'data-admin-id':'${id}','data-admin-kind':'${id.startsWith('person:') ? 'person' : 'film'}'}[name]||null;},closest(){return null;}}:null;}},preventDefault(){this.defaultPrevented=true;},metaKey:false,ctrlKey:false,shiftKey:false,altKey:false,button:0})`;
 function chrome() {
   return {
     title: document.title,
-    health: document.documentElement.classList.contains('admin-is-health'),
-    catalog: document.documentElement.classList.contains('admin-is-catalog'),
-    label: attrs.get('#admin-health:aria-labelledby'),
     description: attrs.get('meta[name="description"]:content'),
   };
 }
@@ -506,10 +431,10 @@ const results = nodes.get('#admin-results'), detail = nodes.get('#admin-detail')
 await settle();
 assert.match(detail.innerHTML, /data-admin-person-detail="unavailable"/);
 assert.equal(detail.hidden, false);
-assert.equal(nodes.get('#admin-snapshot').hidden, true);
+
 assert.deepEqual([...new Set(requests.map(request => request.path.split('?')[0].replace(/person-id\/.*/, 'person-id')))].sort(), ['/api/admin/person-id', '/api/admin/person-search']);
 assert.ok(requests.every(request => request.method === 'GET' && request.credentials === 'same-origin'), JSON.stringify(requests));
-assert.deepEqual(chrome(), {title: 'Админка: Люди · В эфире', health: false, catalog: true, label: 'admin-health-title', description: PEOPLE_DESCRIPTION});
+assert.deepEqual(chrome(), {title: 'Админка: Люди · В эфире', description: PEOPLE_DESCRIPTION});
 assert.equal(attrs.get('#admin-view-people:aria-current'), 'page');
 assert.equal(attrs.get('#admin-view-films:aria-current'), 'false');
 assert.equal(attrs.get('#admin-search:aria-label'), 'Найти: имя человека');
@@ -771,378 +696,6 @@ assert.deepEqual(requests.map(request => request.path.split('?')[0]), ['/api/adm
 assert.doesNotMatch(requests[0].path, /queue|population/);
 assert.match(css, /\.admin-state-stale\[hidden\]\{display:none\}/, 'a flex banner still honours hidden');
 
-// 9c. Health view: one GET /api/admin/health, subsystem cards, grouped issues, unknown sources named, links back to the catalogue, stale and error states.
-const healthNode = nodes.get('#admin-health'), catalogNode = nodes.get('#admin-catalog');
-requests = [];
-window.history.pushState(null, '', '/admin?view=health');
-await run('adminRender()');
-await settle();
-assert.equal(healthNode.hidden, false);
-assert.equal(catalogNode.hidden, true);
-assert.equal(attrs.get('#admin-view-health:aria-current'), 'page');
-assert.equal(attrs.get('#admin-view-films:aria-current'), 'false');
-assert.deepEqual(chrome(), {title: 'Админка: Здоровье данных · В эфире', health: true, catalog: false, label: 'admin-health-page-title', description: HEALTH_DESCRIPTION}, 'the old health alias paints the health title before it is canonicalised');
-assert.deepEqual(requests.map(request => request.path.split('?')[0]), ['/api/admin/health']);
-assert.ok(requests.every(request => request.method === 'GET'));
-const healthSummary = nodes.get('#admin-health-summary').innerHTML;
-assert.match(healthSummary, /data-lead="act"/);
-assert.match(healthSummary, /<b>Разобраться<\/b><span>[1-9]/);
-assert.match(healthSummary, /Источники<\/dt><dd>прочитано [1-9] из [1-9]/);
-assert.match(healthSummary, /Фильмы<\/dt>/);
-assert.match(healthSummary, /Не прочитано:/);
-assert.match(healthSummary, /Сводного балла нет/);
-assert.doesNotMatch(healthSummary, /поколение/, 'the generation stays on the snapshot line, not in the summary paragraph');
-assert.match(nodes.get('#admin-snapshot-text').textContent, /^Поколение 11111111 · прочитано 29\.10\.2026.*Madrid\.$/, 'the health answer writes its own live line');
-assert.match(html, /Ссылки открывают другую страницу админки и ничего не запускают/);
-assert.ok(html.indexOf('id="admin-health-summary"') < html.indexOf('id="admin-health-kpis"') && html.indexOf('id="admin-health-kpis"') < html.indexOf('Что требует внимания') && html.indexOf('Что требует внимания') < html.indexOf('id="admin-health-detail"') && html.indexOf('Выбранная проблема') < html.indexOf('id="admin-health-detail-body"') && html.indexOf('id="admin-health-detail-body"') < html.indexOf('Штатное ожидание') && html.indexOf('Штатное ожидание') < html.indexOf('Подсистемы и источники'));
-assert.match(html, /aria-labelledby="admin-health-detail-title admin-health-detail-subject"/);
-assert.match(css, /\.health-detail \.health-group-title\{[^}]*font-size:22px/, 'the selected name is the panel headline');
-assert.match(nodes.get('#admin-health-sources').textContent, /нерешённые наблюдения: не читается здесь/);
-assert.match(nodes.get('#admin-health-sources').textContent, /baseline Letterboxd: не читается здесь/);
-const cards = nodes.get('#admin-health-subsystems').innerHTML;
-assert.match(cards, /Архив Letterboxd<\/span><span class="health-card-status">неизвестно/);
-assert.match(cards, /Отпечатки<\/span><span class="health-card-status">неизвестно/, 'no view index in the store, so the dimension is unknown');
-assert.match(cards, /выводится из индекса отпечатков и прогнозов/);
-assert.match(cards, /Метаданные<\/span><span class="health-card-status">требует внимания/);
-assert.match(cards, /Очередь прогнозов<\/span><span class="health-card-status">требует внимания/, 'a queued film is pending work, reported as information');
-assert.match(cards, /Discovery<\/span><span class="health-card-status">в порядке/);
-assert.match(cards, /Постеры<\/span><span class="health-card-status">требует внимания/, 'the poster coverage was not read here, so posters are never claimed clear');
-assert.match(nodes.get('#admin-health-sources').textContent, /канонические постеры \(D1\): не читается здесь/);
-const kpis = nodes.get('#admin-health-kpis').innerHTML;
-assert.match(kpis, /data-critical="0"/);
-assert.match(kpis, /data-warning="[1-9]/);
-assert.match(kpis, /data-unknown="[1-9]/);
-assert.match(kpis, /Критично/);
-assert.match(kpis, /Предупреждения/);
-assert.match(kpis, /Неизвестно/);
-assert.match(kpis, /источников не прочитано/);
-const issuesHtml = nodes.get('#admin-health-issues').innerHTML;
-assert.match(issuesHtml, /role="option"/);
-assert.match(issuesHtml, /Метаданные/);
-assert.match(issuesHtml, /Источник не входит в это ограниченное чтение/);
-assert.doesNotMatch(issuesHtml, /type="submit"|<form/, 'the queue selects a problem and does not submit a writer');
-assert.doesNotMatch(issuesHtml, /Открыть фильм|Технические подробности/, 'the queue stays compact; the chosen problem carries the detail');
-assert.doesNotMatch(issuesHtml, /Дальше само:/, 'routine waiting is not an incident in the queue');
-const waitHtml = nodes.get('#admin-health-wait-list').innerHTML;
-assert.match(waitHtml, /role="option"/);
-assert.doesNotMatch(waitHtml, /Метаданные отсутствуют|Объект-источник отсутствует/);
-const detailHtml = nodes.get('#admin-health-detail-body').innerHTML;
-assert.match(detailHtml, /<h4 id="admin-health-detail-subject" class="health-group-title">[^<]+<\/h4>/);
-assert.ok(detailHtml.indexOf('admin-health-detail-subject') < detailHtml.indexOf('health-group-why') && detailHtml.indexOf('health-group-why') < detailHtml.indexOf('Технические подробности'), 'the selected name is a heading above the reason, and the disclosure stays below it');
-assert.doesNotMatch(detailHtml.slice(0, detailHtml.indexOf('health-group-why')), /film:|<\/h4>[^]*<\/h4>/);
-assert.match(detailHtml, /Технические подробности/);
-assert.ok(detailHtml.indexOf('health-group-why') < detailHtml.indexOf('Технические подробности'), 'the reason stays outside the technical disclosure');
-assert.match(detailHtml, /Неизвестно, сколько затронуто|Обновить оценку можно кнопкой|Подтверждённого результата в этом чтении нет/);
-assert.doesNotMatch(detailHtml, /На другой странице|Сейчас:/);
-assert.doesNotMatch(detailHtml, /href="\/admin\/discovery|href="\/api\//);
-// The row of the Films without metadata (the first warning, so selected on load): another row first, then back.
-run(`healthApplySelection(${JSON.stringify([...issuesHtml.matchAll(/data-issue-key="([^"]+)"/g)].at(-1)[1])})`);
-const otherHtml = nodes.get('#admin-health-detail-body').innerHTML;
-const metadataKey = [...issuesHtml.matchAll(/data-issue-key="([^"]+)"/g)].map(match => match[1]).find(key => key.startsWith('metadata|incomplete|metadata_missing|'));
-const requestsBeforeSelect = requests.length;
-run(`healthApplySelection(${JSON.stringify(metadataKey)})`);
-assert.equal(requests.length, requestsBeforeSelect, 'choosing a problem does not read again');
-const chosen = nodes.get('#admin-health-detail-body').innerHTML;
-assert.notEqual(chosen.match(/<h4 id="admin-health-detail-subject" class="health-group-title">([^<]*)<\/h4>/)[1], otherHtml.match(/<h4 id="admin-health-detail-subject" class="health-group-title">([^<]*)<\/h4>/)[1], 'changing the row replaces the selected heading');
-assert.match(chosen, /Метаданные отсутствуют|Обновления метаданных там нет/);
-assert.match(chosen, /Открыть фильм/);
-assert.match(chosen, /aria-label="Открыть фильм"/);
-assert.match(chosen, /<details class="health-tech">[\s\S]*?film:/);
-const issuesVisibleText = chosen.replace(/<details class="health-tech">[\s\S]*?<\/details>/g, '').replace(/<[^>]+>/g, ' ');
-assert.match(issuesVisibleText, /Открыть фильм/);
-assert.doesNotMatch(issuesVisibleText, /film:/, 'a stored film id is not visible text above the disclosure');
-assert.match(chosen, /<details class="health-tech">[\s\S]*?film:blank/, 'the stored film id stays inside the disclosure');
-assert.match(issuesVisibleText, /Неизвестно, сколько затронуто|Обновления метаданных там нет/);
-assert.doesNotMatch(issuesVisibleText, /Затронуто записей: 0/);
-assert.doesNotMatch(issuesVisibleText, /сведение|Эта страница ничего не выполняет|не запуск|не выполняет|сейчас недоступно/);
-assert.doesNotMatch(issuesVisibleText, /(^|[^а-яё])готово([^а-яё]|$)/i);
-assert.match(issuesVisibleText, /Обновления метаданных там нет/);
-assert.match(nodes.get('#admin-health-issues').innerHTML, /aria-selected="true"/);
-run(`onAdminHealthOptionKey({key:' ',target:{closest(sel){if(sel==='input, textarea, select')return null;if(sel==='[data-issue-key]')return {getAttribute(name){return name==='data-issue-key'?${JSON.stringify(metadataKey)}:null;}};return null;}},preventDefault(){globalThis.__healthKey=true;}})`);
-assert.equal(run('globalThis.__healthKey'), true, 'Enter or Space selects the focused problem');
-run(`onAdminHealthOptionKey({key:'ArrowDown',target:{closest(sel){if(sel==='input, textarea, select')return {tag:'input'};return null;}},preventDefault(){globalThis.__healthArrow=true;}})`);
-assert.equal(run('typeof globalThis.__healthArrow'), 'undefined', 'arrows inside a field are not taken by the queue');
-const healthDetail = nodes.get('#admin-health-detail');
-const selectedInbox = nodes.get('#admin-health-issues').querySelector('.is-selected');
-run('healthPlaceDetail(true)');
-assert.equal(healthDetail.getAttribute('data-placement'), 'under-selected');
-assert.equal(healthDetail.parentElement, nodes.get('#admin-health-issues'), 'a narrow inbox selection sits in the inbox, not beside an empty column');
-assert.equal(nodes.get('#admin-health-issues').childNodes[nodes.get('#admin-health-issues').childNodes.indexOf(selectedInbox) + 1], healthDetail);
-run('healthPlaceDetail(false)');
-assert.equal(healthDetail.getAttribute('data-placement'), 'beside');
-assert.equal(healthDetail.parentElement, nodes.get('.health-master'), 'widening puts the panel back in the second column');
-const placedRequests = requests.length;
-const waitKey = nodes.get('#admin-health-wait-list').innerHTML.match(/data-issue-key="([^"]+)"/)[1];
-const waitRow = nodes.get('#admin-health-wait-list').querySelector('[data-issue-key]');
-document.activeElement = waitRow;
-run(`healthApplySelection(${JSON.stringify(waitKey)})`);
-assert.equal(requests.length, placedRequests, 'choosing a waiting row does not read or write');
-const repaintedWait = nodes.get('#admin-health-wait-list').querySelector('.is-selected');
-assert.equal(document.activeElement, repaintedWait, 'focus follows the repainted waiting row');
-assert.equal(repaintedWait.getAttribute('data-issue-key'), waitKey);
-run('healthPlaceDetail(true)');
-assert.equal(healthDetail.parentElement, nodes.get('#admin-health-wait-list'));
-assert.equal(nodes.get('#admin-health-wait-list').childNodes[nodes.get('#admin-health-wait-list').childNodes.indexOf(repaintedWait) + 1], healthDetail, 'a narrow waiting selection is under that row, not under the inbox');
-assert.match(nodes.get('#admin-health-detail-body').innerHTML, /<h4 id="admin-health-detail-subject"/);
-run('healthPlaceDetail(false)');
-assert.equal(healthDetail.parentElement, nodes.get('.health-master'));
-run(`renderAdminHealth({health:{now:'2026-11-02T21:00:00.000Z',published:{programmeRunId:'11111111-1111-4111-8111-111111111111'},scope:{coverage:{films:'complete'},subjects:{films:1}},subsystems:{prediction:{status:'attention',evidence:'observed'}},groups:[{severity:'info',subsystem:'prediction',category:'incomplete',reason:'work_queued',subjectKind:'film',issues:1,affected:1,sample:['film:q'],action:{suggested:'wait',code:'prediction_retry',eligible:false,reason:'already_queued'},evidence:{complete:1},progress:{},freshness:{}}]},sources:{}})`);
-assert.match(nodes.get('#admin-health-issues').innerHTML, /Срочных проблем нет/);
-assert.equal(nodes.get('#admin-health-issues').querySelector('.is-selected'), null);
-const onlyWait = nodes.get('#admin-health-wait-list').querySelector('.is-selected');
-assert.ok(onlyWait, 'a waiting-only answer selects the waiting row');
-run('healthPlaceDetail(true)');
-assert.equal(healthDetail.parentElement, nodes.get('#admin-health-wait-list'));
-assert.equal(nodes.get('#admin-health-wait-list').childNodes[nodes.get('#admin-health-wait-list').childNodes.indexOf(onlyWait) + 1], healthDetail, 'the only waiting row keeps the panel, rather than the empty inbox');
-run('healthPlaceDetail(false)');
-assert.equal(healthDetail.parentElement, nodes.get('.health-master'));
-assert.doesNotMatch(issuesVisibleText, /На другой странице|Запись к этому готова/);
-assert.equal(nodes.get('#admin-health-empty').hidden, true);
-assert.equal(nodes.get('#admin-health-loading').hidden, true);
-assert.equal(nodes.get('#admin-health-error').hidden, true);
-assert.doesNotMatch(html, /admin-health-stale/, 'Health is a live read: there is no stale state to show');
-await run(`onAdminHealthLink({target:{closest(selector){return selector==='[data-admin-id]'?{getAttribute(name){return {'data-admin-id':'film:blank','data-admin-kind':'film'}[name]||null;}}:null;}},preventDefault(){},metaKey:false,ctrlKey:false,shiftKey:false,altKey:false,button:0})`);
-await settle();
-assert.equal(url().searchParams.get('view'), null);
-assert.equal(url().searchParams.get('id'), 'film:blank');
-assert.equal(healthNode.hidden, true);
-assert.equal(catalogNode.hidden, false);
-assert.equal(chrome().title, 'Админка: Фильмы · В эфире');
-assert.equal(chrome().catalog, true);
-assert.equal(chrome().health, false);
-assert.match(detail.innerHTML, /Blank Reel/);
-window.history.back();
-await settle();
-assert.equal(url().searchParams.get('view'), 'health');
-assert.equal(healthNode.hidden, false);
-assert.equal(chrome().title, 'Админка: Здоровье данных · В эфире', 'Back restores the health title');
-assert.equal(chrome().health, true);
-await run(`onAdminView({target:{closest(){return {getAttribute(){return 'films';}};}},preventDefault(){},metaKey:false,ctrlKey:false,shiftKey:false,altKey:false,button:0})`);
-await settle();
-assert.equal(url().searchParams.get('view'), null);
-assert.equal(catalogNode.hidden, false);
-assert.equal(chrome().title, 'Админка: Фильмы · В эфире');
-assert.equal(chrome().catalog, true);
-window.location.href = 'http://127.0.0.1/admin?view=health';
-await run('adminRender()');
-await settle();
-// A second read sends no pin and repaints over the first.
-const readsBefore = requests.length;
-await run('onAdminHealthRefresh()');
-await settle();
-assert.deepEqual(requests.slice(readsBefore).map(request => request.path), ['/api/admin/health']);
-assert.match(nodes.get('#admin-health-summary').innerHTML, /Разобраться/);
-liveHealthFailure = 'programme_unavailable';
-records.delete('epg/published-generation.json');
-await run('onAdminHealthRefresh()');
-await settle();
-assert.equal(nodes.get('#admin-health-error').hidden, false);
-assert.match(nodes.get('#admin-health-error').textContent, /Опубликованная программа сейчас недоступна/);
-seed();
-run(`onAdminKey({key:'Escape',preventDefault(){}})`);
-const snapshotText = nodes.get('#admin-snapshot-text').textContent;
-nodes.get('#admin-health-stale').hidden = false;
-run(`renderAdminHealth({health:{now:'2026-11-02T21:00:00.000Z',published:{programmeRunId:'11111111-1111-4111-8111-111111111111'},scope:{programmeRunId:'11111111-1111-4111-8111-111111111111',coverage:{films:'partial'},subjects:{films:2}},subsystems:{metadata:{status:'clear_in_scope',evidence:'observed',issues:0}},groups:[]},sources:{}})`) ;
-assert.equal(nodes.get('#admin-health-stale').hidden, false, 'ranking the answer does not hide the stale banner');
-assert.equal(nodes.get('#admin-snapshot-text').textContent, snapshotText, 'ranking the answer does not clear the pinned snapshot line');
-assert.equal(nodes.get('#admin-health-empty').hidden, false);
-assert.match(nodes.get('#admin-health-empty').textContent, /Покрытие фильмов неполное/);
-assert.equal(attrs.get('#admin-health-empty:data-verdict'), 'scoped');
-assert.doesNotMatch(nodes.get('#admin-health-empty').textContent, /В пределах проверенного всё хорошо/);
-run(`renderAdminHealth({health:{now:'2026-11-02T21:00:00.000Z',published:{programmeRunId:'11111111-1111-4111-8111-111111111111'},scope:{coverage:{films:'complete'},subjects:{films:2}},subsystems:{metadata:{status:'unknown',evidence:'not_supplied'}},groups:[]},sources:{}})`) ;
-assert.match(nodes.get('#admin-health-summary').innerHTML, /<b>Недостаточно данных<\/b><span>1 подсистема/);
-assert.match(nodes.get('#admin-health-summary').innerHTML, /data-lead="unknown"/);
-assert.match(nodes.get('#admin-health-empty').textContent, /неизвестным, а не здоровым/);
-assert.equal(attrs.get('#admin-health-empty:data-verdict'), 'unknown');
-run(`renderAdminHealth({health:{now:'2026-11-02T21:00:00.000Z',published:{programmeRunId:'11111111-1111-4111-8111-111111111111'},scope:{coverage:{films:'complete'},subjects:{films:2}},subsystems:{metadata:{status:'clear',evidence:'observed'}},groups:[]},sources:{}})`) ;
-assert.equal(nodes.get('#admin-health-empty').textContent, 'В пределах проверенного всё хорошо.');
-assert.equal(attrs.get('#admin-health-empty:data-verdict'), 'clear');
-const situation = run(`({
-  unknown: healthSituation({reason:'evidence_not_supplied',category:'incomplete',progress:{},freshness:{},evidence:{}}),
-  waiting: healthSituation({reason:'retry_waiting',category:'incomplete',progress:{waiting:1},freshness:{},evidence:{}}),
-  stale: healthSituation({reason:'metadata_stale',category:'stale',progress:{},freshness:{stale:1},evidence:{}}),
-  partial: healthSituation({reason:'metadata_partial',category:'incomplete',progress:{},freshness:{},evidence:{partial:1}}),
-})`);
-assert.equal(situation.unknown, 'неизвестно');
-assert.equal(situation.waiting, 'ожидание');
-assert.equal(situation.stale, 'устарело');
-assert.equal(situation.partial, 'частично');
-const links = run(`({
-  poster: healthNextStep({subsystem:'poster',reason:'posters_missing',action:{suggested:'wait',code:'metadata_refresh',eligible:false,reason:'already_queued'}}),
-  archive: healthNextStep({subsystem:'letterboxd_archive',action:{suggested:'bounded_action',code:'archive_import',eligible:true,reason:'eligible'}}),
-  metadata: healthNextStep({subsystem:'metadata',reason:'metadata_missing',action:{suggested:'bounded_action',code:'metadata_refresh',eligible:true,reason:'eligible'}}),
-  prediction: healthNextStep({subsystem:'prediction',reason:'prediction_missing',action:{suggested:'bounded_action',code:'prediction_retry',eligible:true,reason:'eligible'}}),
-  discovery: healthNextStep({subsystem:'discovery',reason:'work_pending',action:{suggested:'bounded_action',code:'discovery_retry',eligible:true,reason:'eligible'}}),
-  limb: healthNextStep({subsystem:'metadata',action:{suggested:'investigate',code:'manual_review',eligible:null,reason:'evidence_incomplete'}}),
-  programme: healthNextStep({subsystem:'programme',action:{suggested:'investigate',code:'check_scheduled_tasks',eligible:null,reason:'evidence_incomplete'}}),
-  queue: healthNextStep({subsystem:'prediction_queue',reason:'work_queued',action:{suggested:'wait',code:'prediction_retry',eligible:false,reason:'already_queued'}}),
-  retry: healthNextStep({subsystem:'prediction_queue',reason:'all_deferred_by_retry',retryAt:{earliest:'2026-11-03T00:00:00.000Z'},action:{suggested:'wait',code:'prediction_retry',eligible:false,reason:'in_backoff'}}),
-  reread: healthNextStep({subsystem:'programme',reason:'projection_generation_differs',action:{suggested:'wait',code:'reread_snapshot',eligible:false,reason:'generation_changed'}}),
-})`);
-assert.equal(links.poster, 'Дальше само: уже в очереди. <a href="/admin/posters">Постеры</a>');
-assert.doesNotMatch(links.poster, /На другой странице|Запись к этому готова|запускает|выполнит|<button/);
-assert.equal(links.archive, 'На странице «Архив Letterboxd» есть свой запуск со своей проверкой. Ссылка только открывает страницу. <a href="/admin/letterboxd">Архив Letterboxd</a>');
-assert.doesNotMatch(links.archive, /На другой странице|Запись к этому готова|<button/);
-assert.equal(links.metadata, 'Лимб только показывает записи. Обновления метаданных там нет. Ссылка только открывает страницу. <a href="/admin/limb?subsystem=metadata">Лимб</a>');
-assert.doesNotMatch(links.metadata, /На другой странице|Запись к этому готова/);
-assert.equal(links.prediction, 'Лимб только показывает записи. Повтора прогноза там нет. Ссылка только открывает страницу. <a href="/admin/limb?subsystem=prediction">Лимб</a>');
-assert.doesNotMatch(links.prediction, /На другой странице|Запись к этому готова/);
-assert.equal(links.discovery, 'Повтор discovery делает следующий шаг пайплайна. Страницы с этим действием нет.');
-assert.doesNotMatch(links.discovery, /На другой странице|href=/);
-assert.equal(links.limb, 'Разобраться вручную: ручная проверка. Хватит ли данных, неизвестно. <a href="/admin/limb?subsystem=metadata">Лимб</a>');
-assert.equal(links.programme, 'Разобраться вручную: проверить Scheduled Tasks. Хватит ли данных, неизвестно.');
-assert.doesNotMatch(links.programme, /href=/);
-assert.equal(links.queue, 'Дальше само: прогноз уже в очереди.');
-assert.doesNotMatch(links.queue, /повтор прогноза|недоступно|href=/);
-assert.equal(links.retry, 'Дальше само: в паузе. Ближайший повтор 03.11.2026, 01:00 Madrid.');
-assert.equal(links.reread, 'Поколение сменилось. Обновить оценку можно кнопкой «Перечитать».');
-assert.doesNotMatch(links.reread, /недоступно|Сейчас:/);
-assert.doesNotMatch(links.poster + links.archive + links.limb, /<button/);
-const rows = run(`({
-  supplied: healthGroupRow({severity:'warning',subsystem:'observations',category:'incomplete',reason:'evidence_not_supplied',subjectKind:'subsystem',issues:1,affected:0,sample:['observations'],action:{suggested:'investigate',code:'supply_evidence',eligible:null,reason:'evidence_incomplete'},evidence:{missing:1},progress:{},freshness:{}}, '2026-11-02T21:00:00.000Z'),
-  absent: healthGroupRow({severity:'warning',subsystem:'letterboxd_archive',category:'incomplete',reason:'evidence_object_missing',subjectKind:'archive',issues:1,affected:0,sample:['letterboxd'],action:{suggested:'investigate',code:'supply_evidence',eligible:false,reason:'evidence_incomplete'},evidence:{missing:1},progress:{},freshness:{}}, '2026-11-02T21:00:00.000Z'),
-  zero: healthGroupRow({severity:'info',subsystem:'metadata',category:'incomplete',reason:'work_pending',subjectKind:'film',issues:0,affected:0,sample:[],action:{suggested:'wait',code:'reread_snapshot',eligible:true,reason:'eligible'},evidence:{complete:1},progress:{},freshness:{}}, '2026-11-02T21:00:00.000Z'),
-  film: healthGroupRow({severity:'warning',subsystem:'metadata',category:'incomplete',reason:'metadata_missing',subjectKind:'film',issues:2,affected:2,sample:['film:blank','film:other'],action:{suggested:'investigate',code:'metadata_refresh',eligible:false,reason:'identity_unverified'},evidence:{complete:2},progress:{},freshness:{}}, '2026-11-02T21:00:00.000Z'),
-  queueRow: healthGroupRow({severity:'info',subsystem:'prediction_queue',category:'incomplete',reason:'work_queued',subjectKind:'queue',issues:1,affected:1,sample:['prediction-queue'],action:{suggested:'wait',code:'check_scheduled_tasks',eligible:false,reason:'already_queued'},evidence:{complete:1},progress:{},freshness:{}}, '2026-11-02T21:00:00.000Z'),
-})`);
-const outside = html => html.replace(/<details class="health-tech">[\s\S]*?<\/details>/g, '');
-const shown = html => outside(html).replace(/<[^>]+>/g, ' ');
-assert.match(shown(rows.supplied), /Неизвестно, сколько затронуто/);
-assert.doesNotMatch(shown(rows.supplied), /Затронуто: 0/);
-assert.match(shown(rows.absent), /Неизвестно, сколько затронуто/);
-assert.doesNotMatch(shown(rows.absent), /Затронуто: 0/);
-assert.match(rows.supplied, /<details[\s\S]*supply_evidence/);
-assert.match(rows.absent, /<details[\s\S]*letterboxd/);
-assert.doesNotMatch(shown(rows.absent), /letterboxd/);
-assert.match(shown(rows.zero), /0 фильмов/);
-assert.doesNotMatch(shown(rows.zero), /фильм: 0/);
-assert.match(shown(rows.film), /Открыть фильм 1/);
-assert.match(shown(rows.film), /Открыть фильм 2/);
-assert.match(outside(rows.film), /aria-label="Открыть фильм 1 в этой проблеме"/);
-assert.match(outside(rows.film), /aria-label="Открыть фильм 2 в этой проблеме"/);
-assert.doesNotMatch(outside(rows.film), /aria-label="[^"]*film:/);
-assert.match(outside(rows.film), /data-admin-id="film:blank"/);
-assert.match(outside(rows.film), /href="\/admin\/films\?id=film%3Ablank"/);
-assert.doesNotMatch(shown(rows.film), /film:/);
-assert.match(rows.film, /<details[\s\S]*film:blank/);
-assert.match(rows.film, /<details[\s\S]*film:other/);
-assert.match(rows.film, /<details[\s\S]*metadata_refresh/);
-assert.doesNotMatch(shown(rows.queueRow), /prediction-queue/);
-assert.match(rows.queueRow, /<details[\s\S]*prediction-queue/);
-assert.match(shown(rows.queueRow), /Дальше само: прогноз уже в очереди/);
-assert.doesNotMatch(shown(rows.queueRow), /проверить Scheduled Tasks|сейчас недоступно/);
-assert.match(rows.queueRow, /<details[\s\S]*check_scheduled_tasks/);
-assert.doesNotMatch(shown(rows.film) + shown(rows.queueRow), /сведение|не выполняет|не запуск/);
-const bands = run(`healthIssuesHtml([
-  {severity:'warning',subsystem:'metadata',category:'incomplete',reason:'metadata_missing',subjectKind:'film',issues:1,affected:1,sample:['film:blank'],action:{suggested:'investigate',code:'metadata_refresh',eligible:false,reason:'identity_unverified'},evidence:{complete:1},progress:{},freshness:{}},
-  {severity:'info',subsystem:'prediction',category:'incomplete',reason:'work_queued',subjectKind:'film',issues:1,affected:1,sample:['film:queued'],action:{suggested:'wait',code:'prediction_retry',eligible:false,reason:'already_queued'},evidence:{complete:1},progress:{waiting:1},freshness:{}},
-  {severity:'info',subsystem:'discovery',category:'incomplete',reason:'work_pending',subjectKind:'subsystem',issues:1,affected:1,sample:['discovery'],action:{suggested:'wait',code:'check_scheduled_tasks',eligible:null,reason:'awaiting_progress'},evidence:{complete:1},progress:{waiting:1},freshness:{}},
-  {severity:'info',subsystem:'letterboxd_archive',category:'incomplete',reason:'evidence_not_supplied',subjectKind:'archive',issues:1,affected:0,sample:['letterboxd'],action:{suggested:'investigate',code:'supply_evidence',eligible:null,reason:'evidence_incomplete'},evidence:{missing:1},progress:{},freshness:{}},
-], '2026-11-02T21:00:00.000Z')`);
-const queueHtml = bands.slice(bands.indexOf('health-queue'), bands.indexOf('health-detail-slot'));
-const detailSlot = bands.slice(bands.indexOf('health-detail-slot'), bands.indexOf('health-wait-slot'));
-const waitSlot = bands.slice(bands.indexOf('health-wait-slot'));
-assert.match(queueHtml, /Метаданные отсутствуют/);
-assert.match(queueHtml, /Источник не входит в это ограниченное чтение/);
-assert.doesNotMatch(queueHtml, /Фильм стоит в очереди|Работа ожидается/);
-assert.match(detailSlot, /1 фильм/);
-assert.doesNotMatch(detailSlot, /уже в очереди/);
-assert.match(waitSlot, /Фильм стоит в очереди/);
-assert.match(waitSlot, /Работа ожидается, прогресс недавний/);
-assert.doesNotMatch(waitSlot, /Метаданные отсутствуют/);
-assert.equal(run(`healthBand({severity:'info',reason:'work_queued',action:{suggested:'wait',eligible:false,reason:'already_queued'}})`), 'wait');
-assert.equal(run(`healthBand({severity:'warning',reason:'work_queued',action:{suggested:'wait',eligible:false,reason:'already_queued'}})`), 'act');
-assert.equal(run(`healthBand({severity:'info',reason:'work_pending',action:{suggested:'wait',eligible:true,reason:'eligible'}})`), 'act');
-assert.equal(run(`healthBand({severity:'info',reason:'evidence_not_supplied',action:{suggested:'investigate',eligible:null,reason:'evidence_incomplete'}})`), 'gap');
-assert.equal(run(`healthBand({severity:'critical',reason:'evidence_object_missing',action:{suggested:'investigate',code:'reread_snapshot',eligible:null,reason:'evidence_incomplete'}})`), 'act');
-assert.equal(run(`healthBand({severity:'warning',reason:'progress_unknown',action:{suggested:'investigate',code:'supply_evidence',eligible:null,reason:'evidence_incomplete'}})`), 'act');
-const buried = run(`healthIssuesHtml([
-  {severity:'info',subsystem:'prediction',category:'incomplete',reason:'work_queued',subjectKind:'film',issues:1,affected:1,sample:['film:q'],action:{suggested:'wait',code:'prediction_retry',eligible:false,reason:'already_queued'},evidence:{complete:1},progress:{},freshness:{}},
-  {severity:'critical',subsystem:'programme',category:'incomplete',reason:'evidence_object_missing',subjectKind:'subsystem',issues:1,affected:0,sample:['programme'],action:{suggested:'investigate',code:'reread_snapshot',eligible:null,reason:'evidence_incomplete'},evidence:{missing:1},progress:{},freshness:{}},
-  {severity:'warning',subsystem:'prediction_queue',category:'incomplete',reason:'progress_unknown',subjectKind:'queue',issues:1,affected:4,sample:['prediction'],action:{suggested:'investigate',code:'supply_evidence',eligible:null,reason:'evidence_incomplete'},evidence:{partial:1},progress:{},freshness:{}},
-  {severity:'info',subsystem:'letterboxd_archive',category:'incomplete',reason:'evidence_not_supplied',subjectKind:'archive',issues:1,affected:0,sample:['letterboxd'],action:{suggested:'investigate',code:'supply_evidence',eligible:null,reason:'evidence_incomplete'},evidence:{missing:1},progress:{},freshness:{}},
-], '2026-11-02T21:00:00.000Z')`);
-const buriedQueue = buried.slice(buried.indexOf('health-queue'), buried.indexOf('health-detail-slot'));
-const buriedDetail = buried.slice(buried.indexOf('health-detail-slot'), buried.indexOf('health-wait-slot'));
-const buriedWait = buried.slice(buried.indexOf('health-wait-slot'));
-assert.ok(buriedQueue.indexOf('Программа') < buriedQueue.indexOf('Очередь прогнозов'), 'a critical missing source stays above a warning and above routine waiting');
-assert.doesNotMatch(buriedQueue, /Фильм стоит в очереди/);
-assert.match(buriedWait, /Фильм стоит в очереди/);
-assert.match(buriedDetail, /Программа/);
-assert.match(buriedDetail, /Обновить оценку можно кнопкой/);
-assert.doesNotMatch(buriedDetail, /Затронуто: 4/);
-assert.equal(run(`healthGroupBody({severity:'warning',subsystem:'prediction_queue',reason:'progress_unknown',subjectKind:'queue',affected:4,sample:['prediction'],action:{suggested:'investigate',code:'supply_evidence',eligible:null,reason:'evidence_incomplete'},evidence:{partial:1},progress:{},freshness:{},category:'incomplete'}, '2026-11-02T21:00:00.000Z').includes('Затронуто: 4 (очередь)')`), true);
-assert.equal(run(`healthAffectedText({reason:'progress_unknown',subjectKind:'catalog',affected:0,evidence:{partial:1,missing:1}})`), 'Неизвестно, сколько затронуто.');
-assert.equal(run(`healthAffectedText({reason:'progress_unknown',subjectKind:'queue',affected:4,evidence:{partial:1}})`), 'Затронуто: 4 (очередь).');
-assert.equal(run(`healthAffectedText({reason:'metadata_age_unknown',subjectKind:'subsystem',affected:0,evidence:{complete:1}})`), 'Неизвестно, сколько затронуто.', 'the unevaluated metadata age has no affected count');
-run(`renderAdminHealth({health:{now:'2026-11-02T21:00:00.000Z',published:{programmeRunId:'11111111-1111-4111-8111-111111111111'},scope:{coverage:{films:'complete'},subjects:{films:2}},subsystems:{prediction:{status:'attention',evidence:'observed'},letterboxd_archive:{status:'unknown',evidence:'not_supplied'}},groups:[{severity:'info',subsystem:'prediction',category:'incomplete',reason:'work_queued',subjectKind:'film',issues:1,affected:1,sample:['film:q'],action:{suggested:'wait',code:'prediction_retry',eligible:false,reason:'already_queued'},evidence:{complete:1},progress:{},freshness:{}},{severity:'info',subsystem:'letterboxd_archive',category:'incomplete',reason:'evidence_not_supplied',subjectKind:'archive',issues:1,affected:0,sample:['letterboxd'],action:{suggested:'investigate',code:'supply_evidence',eligible:null,reason:'evidence_incomplete'},evidence:{missing:1},progress:{},freshness:{}}]},sources:{letterboxd:{evidence:'not_supplied'}}})`);
-const calm = nodes.get('#admin-health-summary').innerHTML;
-assert.match(calm, /data-lead="calm"/);
-assert.match(calm, /<b>Срочного шага нет<\/b>/);
-assert.doesNotMatch(calm, /<b>Требует внимания<\/b>/);
-const calmKpis = nodes.get('#admin-health-kpis').innerHTML;
-assert.match(calmKpis, /data-critical="0"/);
-assert.match(calmKpis, /data-warning="0"/);
-assert.match(calmKpis, /data-unknown="1"/);
-assert.match(nodes.get('#admin-health-issues').innerHTML, /Архив Letterboxd/);
-assert.doesNotMatch(nodes.get('#admin-health-issues').innerHTML, /Фильм стоит в очереди/);
-assert.match(nodes.get('#admin-health-wait-list').innerHTML, /Фильм стоит в очереди/);
-nodes.get('#admin-health-stale').hidden = true;
-assert.equal(url().searchParams.get('view'), 'health', 'Escape does not leave the health view');
-assert.deepEqual(['1 подсистема', '3 подсистемы', '5 подсистем', '11 подсистем', '21 подсистема'], [1, 3, 5, 11, 21].map(count => run(`healthPlural(${count}, 'подсистема', 'подсистемы', 'подсистем')`)));
-
-// 9d. Canonical health path. The alias is replaced once and is not written again. A direct /admin/health stays there.
-// Switching views pushes, so Back restores the catalogue search. Ctrl-click is left to the real link.
-window.location.href = 'http://127.0.0.1/admin?view=health&q=мост&queue=title_missing&kind=film&id=film:blank';
-run('adminWrite(adminState(), "replace")');
-assert.equal(url().pathname, '/admin/health');
-assert.equal(url().searchParams.get('view'), null);
-assert.equal(url().searchParams.get('q'), 'мост');
-assert.equal(url().searchParams.get('queue'), null);
-assert.equal(url().searchParams.get('kind'), null);
-assert.equal(url().searchParams.get('id'), null);
-const canonicalHealth = window.location.href;
-run('adminWrite(adminState(), "replace")');
-assert.equal(window.location.href, canonicalHealth, 'a second replace does not move the address');
-window.location.href = 'http://127.0.0.1/admin/health?q=мост';
-run('adminWrite(adminState(), "replace")');
-assert.equal(url().pathname, '/admin/health');
-assert.equal(url().searchParams.get('view'), null);
-assert.equal(url().searchParams.get('q'), 'мост');
-requests = [];
-await run('adminRender()');
-await settle();
-assert.equal(url().pathname, '/admin/health', 'rendering a direct health URL does not rewrite it to /admin');
-assert.equal(url().searchParams.get('q'), 'мост');
-assert.deepEqual(chrome(), {title: 'Админка: Здоровье данных · В эфире', health: true, catalog: false, label: 'admin-health-page-title', description: HEALTH_DESCRIPTION}, 'a direct /admin/health load uses the health title, heading class and description');
-assert.deepEqual(requests.map(request => request.path.split('?')[0]), ['/api/admin/health']);
-window.history.pushState(null, '', '/admin?q=одинаковый');
-await run('onAdminHistory()');
-await settle();
-assert.equal(url().pathname, '/admin');
-assert.equal(url().searchParams.get('q'), 'одинаковый', 'an old /admin address is read as it is');
-assert.equal(chrome().title, 'Админка: Фильмы · В эфире', 'a catalogue history entry restores its title');
-assert.equal(chrome().catalog, true);
-await run(`onAdminView({target:{closest(){return {getAttribute(){return 'health';}};}},preventDefault(){},metaKey:false,ctrlKey:false,shiftKey:false,altKey:false,button:0})`);
-await settle();
-assert.equal(url().pathname, '/admin/health');
-assert.equal(url().searchParams.get('q'), null, 'each section starts clean; Back restores the search');
-assert.equal(url().searchParams.get('view'), null);
-assert.equal(chrome().title, 'Админка: Здоровье данных · В эфире');
-assert.equal(chrome().health, true);
-assert.equal(attrs.get('#admin-view-health:aria-current'), 'page');
-window.history.back();
-await settle();
-assert.equal(url().pathname, '/admin');
-assert.equal(url().searchParams.get('q'), 'одинаковый', 'Back restores the catalogue search');
-assert.equal(chrome().title, 'Админка: Фильмы · В эфире');
-assert.equal(chrome().health, false);
-assert.equal(attrs.get('#admin-view-films:aria-current'), 'page');
-const modifiedClick = run(`(() => { const event = {target:{closest(){return {getAttribute(){return 'health';}};}},preventDefault(){this.prevented=true;},metaKey:false,ctrlKey:true,shiftKey:false,altKey:false,button:0}; const before = window.location.href; const result = onAdminView(event); return {prevented: event.prevented === true, same: window.location.href === before, untouched: result == null}; })()`);
-assert.equal(modifiedClick.prevented, false);
-assert.equal(modifiedClick.same, true);
-assert.equal(modifiedClick.untouched, true);
-
 // 10. Escape clears the query and keeps focus in the field.
 window.location.href = 'http://127.0.0.1/admin?q=мост';
 await run('adminRender()');
@@ -1185,4 +738,4 @@ assert.match(detail.innerHTML, /Аферистка → Мошенница · 01\
 assert.match(detail.innerHTML, /Мошенница → Аферистка · 01\.11\.2026, 15:53 \(Мадрид\) · Это и есть главный вариант/);
 assert.doesNotMatch(detail.innerHTML, /2026-11-01T|Invalid Date/);
 assert.match(css, /\.title-review-journal summary/);
-console.log('Admin shell: URL state, sections, history, pagination, empty, error and health view states passed');
+console.log('Admin shell: URL state, sections, history, pagination, empty and error states passed');

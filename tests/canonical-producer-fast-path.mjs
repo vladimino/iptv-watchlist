@@ -312,7 +312,7 @@ const tick=(i)=>Date.parse(AT)+i*60000;
  const at=worker.indexOf("controller.cron===DISCOVERY_FAST_CRON");
  const block=worker.slice(at,worker.indexOf('return;}',at)+8);
  assert.match(block,/reconcileDiscoveryRecovery\(env,\{now:at\}\)/,'Discovery path unchanged');
- assert.match(block,/execution\.waitUntil\(Promise\.resolve\(\)\.then\(\(\)=>typeof CanonicalProducerWorkflow!=='undefined'&&typeof CanonicalProducerWorkflow\.reconcileProducerRecovery==='function'\?CanonicalProducerWorkflow\.reconcileProducerRecovery\(env,\{\}\):undefined\)\.catch\(\(\)=>\{\}\)\)/,'Producer path an independent promise with its own catch and no nominal time');
+ assert.match(block,/execution\.waitUntil\(unlessHeld\('producer',\(\)=>typeof CanonicalProducerWorkflow!=='undefined'&&typeof CanonicalProducerWorkflow\.reconcileProducerRecovery==='function'\?CanonicalProducerWorkflow\.reconcileProducerRecovery\(env,\{\}\):undefined\)\.catch\(\(\)=>\{\}\)\)/,'Producer path an independent promise with its own catch and no nominal time');
  assert.ok(!/reconcileProducerRecovery\(env,\{now/.test(block),'the nominal fire time is never passed to the Producer path');
  assert.ok(!/cron[^\n]*reconcileProducerRecovery/i.test(fs.readFileSync('wrangler.jsonc','utf8')),'no new cron entry');
 }

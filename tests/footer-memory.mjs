@@ -181,11 +181,11 @@ const whole={report:programme,catalog,watchlist,index,metadata};
  assert.equal(ctx.footerMetadataIds([wide,watchlist]).length,footerIds.filter(id=>watchlistFilms.some(f=>String(f.id)===id)).length,'21,000 catalog ids ask nothing of the reader beyond the Letterboxd ids');
 }
 assert.deepEqual(answer.body.collection,{...ctx.footerCollection(whole)},'collection');
-assert.deepEqual(answer.body.recommendations.newUnseen,{...ctx.footerNewUnseen({...whole,profile,freshness})},'new and interesting');
+
 const coverage=ctx.canonicalCoverageSummary(programme,catalog,index,profile,Date.now(),freshness,false);
 for(const [key,value] of Object.entries(coverage))assert.equal(answer.body.coverage[key],value,'coverage.'+key);
 assert.equal(answer.body.collection.state,'ok');assert.ok(answer.body.collection.total>N,'a real union: '+answer.body.collection.total);
-assert.ok(answer.body.recommendations.newUnseen.rating40to44+answer.body.recommendations.newUnseen.rating45plus>0,'some films pass the recommendation floor');
+
 assert.equal(answer.body.watchlist.films,watchlistFilms.length);assert.equal(answer.body.epgTmdb.checkedTransmissions,900);
 
 // The projections keep what the blocks read and drop the rest.
@@ -280,7 +280,7 @@ assert.equal(counted.body.lastRun.added,2);assert.equal(counted.body.lastRun.fai
  const factIndex=await vm.runInContext('RatingsD1',world).overlayFactView(env2,fullIndex);
  const whole2={report:fullReport,catalog:fullCatalog,watchlist:fullWatchlist,index:factIndex,metadata:fullMetadata};
  assert.deepEqual(got.body.collection,{...vm.runInContext('footerCollection',world)(whole2)},'collection, production authorities');
- assert.deepEqual(got.body.recommendations.newUnseen,{...vm.runInContext('footerNewUnseen',world)({...whole2,profile:profile2,freshness:freshness2})},'new and interesting, production authorities');
+ 
  const coverage2=vm.runInContext('canonicalCoverageSummary',world)(fullReport,fullCatalog,fullIndex,profile2,Date.now(),freshness2,true);
  for(const [key,value] of Object.entries(coverage2))assert.equal(got.body.coverage[key],value,'coverage.'+key+', completed-only rule');
  assert.ok(got.body.collection.rated>0&&got.body.coverage.currentPredictionsTotal>0&&got.body.coverage.windowFilmsTotal>0,'the fixture reaches the ratings, the forecasts and the window');

@@ -952,6 +952,7 @@ function findsPageInput(publication,query,now,predictionScope){
   period:query.period,
   lastChanceOnly:query.lastChanceOnly,
   showFilmIds:query.anticipatedShowIds,
+  staleVersions:query.staleVersions,
   minRating:Math.max(AVAILABLE_MIN_RATING,query.minPrediction||0),
   minProbability:Math.max(AVAILABLE_MIN_PROBABILITY,query.minProbability||0),
   limit:availablePageSqlLimit(query),
@@ -1075,6 +1076,7 @@ async function catalogAvailableRoute(env,request,options={}){
     query.anticipatedShowIds=query.anticipatedShowIds?query.anticipatedShowIds.filter(id=>ids.includes(id)):ids;
    }
    try{
+    if(predictionScope)query.staleVersions=await predictionScope.staleVersions();
     const page=await PublishedEpg.readFindsPage(env,findsPageInput(publication,query,now,predictionScope));
     if(options.observe)options.observe.capped=new Set(page.shows.map(show=>show.film_id)).size>=availablePageSqlLimit(query);
     logFindsStage(findsStage,'end');
@@ -1823,13 +1825,19 @@ function recountCanonicalPosterCoverage(answer){
 async function presentEventFilmTitles(env,events){
  try{
   if(!env?.DB||typeof CanonicalCatalogReader==='undefined'||typeof CanonicalCatalogReader.catalogEventFilmTitles!=='function'||typeof CanonicalReadModel==='undefined')return;
-  const refs=[],queries=[];
+  const refs=[],queries=[],canonical=[];
   for(const ref of eventFilmRefs(events)){
    const id=typeof ref.id==='string'?ref.id:'',tmdb=/^tmdb_([1-9]\d{0,11})$/.exec(id),stated=ref.film.tmdb!=null&&/^[1-9]\d{0,11}$/.test(String(ref.film.tmdb))?String(ref.film.tmdb):null;
+   // A film_id prediction Event names the canonical film.id itself: its current title is read directly.
+   if(ref.eventType==='enrichment'&&id.startsWith('film:')){canonical.push(ref);continue;}
    if(tmdb){if(stated!==null&&stated!==tmdb[1])continue;ref.key=CanonicalCatalogReader.eventFilmKey('tmdb',tmdb[1]);queries.push({scheme:'tmdb',value:tmdb[1]});}
    else if(/^[A-Za-z0-9_-]{1,80}$/.test(id)&&!id.startsWith('tmdb_')){ref.key=CanonicalCatalogReader.eventFilmKey('letterboxd',id,stated);queries.push({scheme:'letterboxd',value:id,tmdb:stated});}
    else continue;
    refs.push(ref);
+  }
+  for(let i=0;i<canonical.length;i+=200){
+   const page=canonical.slice(i,i+200),{titles}=await canonicalDisplayTitles(env,[...new Set(page.map(ref=>ref.id))]);
+   for(const ref of page){const title=titles.get(ref.id)?.value;if(typeof title==='string'&&title)ref.film.title=title;}
   }
   if(!refs.length)return;
   const seen=new Set();for(let i=queries.length-1;i>=0;i--){const q=queries[i],key=CanonicalCatalogReader.eventFilmKey(q.scheme,q.value,q.tmdb);if(seen.has(key))queries.splice(i,1);else seen.add(key);}
@@ -3881,37 +3889,46 @@ async function handlePersonSearchIndexOperatorTool(env,args){
 }
 const SCHEDULED_RECONCILE_HEAD_MS=45000;
 // AIR-605: the body of one Catalog Enrichment drainer instance. Dormant: with no control row in `active` it returns before any request or write.
-async function runCatalogEnrichmentWorkflow(env,payload,step){return CatalogEnrichmentRunner.run(env,payload,step,{tools:typeof letterboxdPageTools==='function'?letterboxdPageTools():undefined,fetchImpl:(url,init)=>fetch(url,init),coordinator:()=>UpstreamCooldown.createCoordinator(env,{caller:'catalog_enrichment'}),personAi:PersonEnrichmentAi.nativeRunner(env)});}
+async function runCatalogEnrichmentWorkflow(env,payload,step){return CatalogEnrichmentRunner.run(env,payload,step,{tools:typeof letterboxdPageTools==='function'?letterboxdPageTools():undefined,fetchImpl:(url,init)=>fetch(url,init),coordinator:()=>UpstreamCooldown.createCoordinator(env,{caller:'catalog_enrichment'})});}
 // ADR 0290: the Person Enrichment executor runs in its own Workflow instance, independent of the Film queue
 async function runPersonEnrichmentWorkflow(env,payload,step){return PersonEnrichmentRunner.runPersonWorkflow(env,payload,step,{instanceId:payload?.instanceId,fetchImpl:(url,init)=>fetch(url,init),coordinator:()=>UpstreamCooldown.createCoordinator(env,{caller:'person_enrichment'}),personAi:PersonEnrichmentAi.nativeRunner(env)});}
 // AIR-811 (ADR 0244, node D5a): the ADR 0232 occurrence reader of the universal Film enrichment lifecycle, registered ONCE so the drain, the wake and the safety net read the same capability (same schema probe and summary as the
 // Discovery re-arm). The reader receives the caller's handle, so a read inside a run is charged to that run. Inert until the staged schema exists and the flag is on.
 if(typeof CatalogEnrichmentDrain!=='undefined'&&typeof WatchlistDiscoveryAck!=='undefined')CatalogEnrichmentDrain.registerOccurrenceReader((opts,source)=>Array.isArray(opts?.filmIds)?WatchlistDiscoveryAck.readOccurrencesFor(source,opts):WatchlistDiscoveryAck.readUnsettledOccurrences(source,opts));
+const adminPageRedirect=(url,path)=>new Response(null,{status:302,headers:{Location:path+url.search,'Cache-Control':'no-store'}});
 export default {
 // AIR-308 (ADR 0155): the cron trigger does not call the D1 enrichment projector. D1_ENRICHMENT_WRITE is ignored.
 // AIR-580: the firing no longer calls the legacy Ratings executor's `ensure` (the Letterboxd Sync owns the Ratings phase, cron `:30`); the Workflow body and its binding stay until the owner-approved L3 slice.
 // AIR-324 (ADR 0093): the same firing also calls reconcileDiscoveryWorkflow; it creates instances only while the admission gate passes.
 // AIR-588 (ADR 0204): the hourly tick also runs the Prediction ordering writer, which rebuilds the queue only for ordering drift of its own generation and only while no start or commit holds the runner lease.
 async scheduled(controller,env,execution){const at=controller.scheduledTime||Date.now();
+// AIR-1157 (ADR 0303): every branch below asks the owner's pause first (one two-row read per branch). The Monitor alone never asks.
+const unlessHeld=(process,fn)=>Promise.resolve().then(()=>typeof BackgroundPause!=='undefined'?BackgroundPause.backgroundHeld(env,process):null).then(held=>held?undefined:fn());
 // AIR-605/AIR-607: the Catalog Enrichment reconcile cron (declared in wrangler.jsonc by AIR-607, delivered before the activation; inert while the control is not active). It wakes the drainer only while the control is active and work is runnable.
-if(typeof CatalogEnrichmentRunner!=='undefined'&&controller.cron===CatalogEnrichmentRunner.CRON){execution.waitUntil(Promise.resolve().then(()=>CatalogEnrichmentRunner.reconcile(env,{})).catch(()=>{}));execution.waitUntil(Promise.resolve().then(()=>typeof PersonEnrichmentRunner!=='undefined'?PersonEnrichmentRunner.reconcilePerson(env):undefined).catch(()=>{}));return;}
-// AIR-534 (ADR 0174): the Discovery-only fast cron reconciles the Workflow and nothing else: no hourly report, no EPG, Ratings or Monitor.
-if(typeof CatalogPosterWeekly!=='undefined'&&controller.cron===CatalogPosterWeekly.CRON){execution.waitUntil(Promise.resolve().then(()=>CatalogPosterWeekly.run(env,{now:at,events:typeof CatalogPosterEventsD1!=='undefined'&&typeof EventAuthority!=='undefined'?{deliver:CatalogPosterEventsD1.deliverOwedPosterEvents,guard:EventAuthority.guardLegacyEventWrite,bracket:EventAuthority.withLegacyEventWrite}:null})).catch(()=>{}));return;}
+if(typeof CatalogEnrichmentRunner!=='undefined'&&controller.cron===CatalogEnrichmentRunner.CRON){execution.waitUntil(unlessHeld('enrichment',()=>CatalogEnrichmentRunner.reconcile(env,{})).catch(()=>{}));
+// AIR-993: a daily EPG start that the hourly tick missed (D1 overload) is taken here within minutes instead of an hour later.
+if(typeof EpgOrchestration!=='undefined')execution.waitUntil(unlessHeld('epg',()=>EpgOrchestration.startMissed(env,{now:Date.now()})).catch(()=>{}));
+execution.waitUntil(unlessHeld('people',()=>typeof PersonEnrichmentRunner!=='undefined'?PersonEnrichmentRunner.reconcilePerson(env):undefined).catch(()=>{}));return;}
+// AIR-534 (ADR 0174): the Discovery-only fast cron reconciles the Workflow and nothing else: no hourly report, no EPG or Ratings, and of the Monitor only the AIR-1193 repeat of a failed hourly run.
+if(typeof CatalogPosterWeekly!=='undefined'&&controller.cron===CatalogPosterWeekly.CRON){execution.waitUntil(unlessHeld('posters',()=>{const firing=()=>CatalogPosterWeekly.run(env,{now:at,events:typeof CatalogPosterEventsD1!=='undefined'&&typeof EventAuthority!=='undefined'?{deliver:CatalogPosterEventsD1.deliverOwedPosterEvents,guard:EventAuthority.guardLegacyEventWrite,bracket:EventAuthority.withLegacyEventWrite}:null});return typeof BackgroundRun==='undefined'?firing():BackgroundRun.scheduledRun(env,'posters',firing);}).catch(()=>{}));return;}
 // AIR-571 E: the Letterboxd Sync cron (dormant: the trigger is added by the activation step, never by a deploy). It runs `ensure` only: nothing of the hourly EPG, Ratings, Discovery or Monitor work.
-if(typeof LetterboxdSync!=='undefined'&&controller.cron===LetterboxdSync.CRON){execution.waitUntil(Promise.resolve().then(()=>LetterboxdSync.ensure(env,{now:at,ports:letterboxdPorts(env)})).catch(error=>LetterboxdSync.tickLog({started:false,reason:LetterboxdSync.classifyThrown(error),stage:'ports'})));return;}
-if(typeof DISCOVERY_FAST_CRON==='string'&&controller.cron===DISCOVERY_FAST_CRON){execution.waitUntil(Promise.resolve().then(()=>typeof reconcileDiscoveryRecovery==='function'?reconcileDiscoveryRecovery(env,{now:at}):undefined).catch(()=>{}));
+if(typeof LetterboxdSync!=='undefined'&&controller.cron===LetterboxdSync.CRON){execution.waitUntil(unlessHeld('letterboxd',()=>LetterboxdSync.ensure(env,{now:at,ports:letterboxdPorts(env)})).catch(error=>LetterboxdSync.tickLog({started:false,reason:LetterboxdSync.classifyThrown(error),stage:'ports'})));return;}
+if(typeof DISCOVERY_FAST_CRON==='string'&&controller.cron===DISCOVERY_FAST_CRON){execution.waitUntil(unlessHeld('discovery',()=>typeof reconcileDiscoveryRecovery==='function'?reconcileDiscoveryRecovery(env,{now:at}):undefined).catch(()=>{}));
+// AIR-1193: a failed hourly Monitor run is repeated on the SAME firing (three minutes of the hour; no other firing reads anything). Like the hourly run, it never asks the owner's pause.
+execution.waitUntil(Promise.resolve().then(()=>typeof Monitor==='undefined'?undefined:Monitor.retry(env,{now:at})).catch(()=>{}));
 // AIR-1078 (ADR 0292 section 3): the same firing restarts a dead archive import instance, as an independent promise with its own catch. While LETTERBOXD_ARCHIVE_IMPORT is not `on` it reads nothing.
 if(typeof LetterboxdArchiveJob!=='undefined'&&LetterboxdArchiveJob.importEnabled(env))execution.waitUntil(Promise.resolve().then(()=>LetterboxdArchiveJob.ensureImport(env,{})).catch(()=>{}));
 // AIR-772 / ADR 0238 decision 6: the Producer fast path rides the SAME firing as an independent promise with its own catch (an exception of one never reaches the other; no new cron, Task or flag). The Producer path reads the REAL execution clock at its decision and at its CAS (ADR 0238 decision 5), never the nominal fire time.
-execution.waitUntil(Promise.resolve().then(()=>typeof CanonicalProducerWorkflow!=='undefined'&&typeof CanonicalProducerWorkflow.reconcileProducerRecovery==='function'?CanonicalProducerWorkflow.reconcileProducerRecovery(env,{}):undefined).catch(()=>{}));
+execution.waitUntil(unlessHeld('producer',()=>typeof CanonicalProducerWorkflow!=='undefined'&&typeof CanonicalProducerWorkflow.reconcileProducerRecovery==='function'?CanonicalProducerWorkflow.reconcileProducerRecovery(env,{}):undefined).catch(()=>{}));
 // AIR-814 / ADR 0259: Catalog Enrichment's domain-owned fast recovery rides the SAME firing as a third independent promise with its own catch (no new cron, Task or flag); the periodic `11-59/15` reconcile is unchanged.
-execution.waitUntil(Promise.resolve().then(()=>typeof CatalogEnrichmentRunner!=='undefined'&&typeof CatalogEnrichmentRunner.reconcileFast==='function'?CatalogEnrichmentRunner.reconcileFast(env,{}):undefined).catch(()=>{}));
+execution.waitUntil(unlessHeld('enrichment',()=>typeof CatalogEnrichmentRunner!=='undefined'&&typeof CatalogEnrichmentRunner.reconcileFast==='function'?CatalogEnrichmentRunner.reconcileFast(env,{}):undefined).catch(()=>{}));
 // AIR-980: the owner-started Person search parity pass takes one portion on the SAME firing, as its own promise with its own catch. With no run started it is one R2 read.
 execution.waitUntil(Promise.resolve().then(()=>typeof PersonSearchIndexOperator!=='undefined'?PersonSearchIndexOperator.advancePersonSearchAutorun(env):undefined).catch(()=>{}));return;}
-execution.waitUntil(Promise.resolve().then(()=>clearFinishedStartedMarks(env,{now:at})).catch(()=>{}));
-const reconcile=Promise.resolve().then(()=>typeof reconcileDiscoveryWorkflow==='function'?reconcileDiscoveryWorkflow(env,{scheduled:true,now:at}):undefined);const settled=reconcile.then(()=>{},()=>{});const head=new Promise(resolve=>{const timer=setTimeout(resolve,SCHEDULED_RECONCILE_HEAD_MS);settled.then(()=>{clearTimeout(timer);resolve();});});execution.waitUntil((async()=>{await head;await Promise.allSettled([reconcile,typeof EpgOrchestration==='undefined'?Promise.resolve():EpgOrchestration.ensure(env,{now:Date.now()}),typeof Monitor==='undefined'?Promise.resolve():Monitor.run(env,{now:controller.scheduledTime||Date.now()}),typeof reconcilePredictionOrdering==='function'?reconcilePredictionOrdering(env,{now:Date.now()}):Promise.resolve()]);})());
-// AIR-1070 (ADR 0291): the Notification Center step is an independent promise of the hourly tick with its own catch, after the same head start.
-execution.waitUntil(head.then(()=>typeof NotificationReconciler!=='undefined'?NotificationReconciler.reconcileNotifications(env,{predictions:typeof PredictionWiring!=='undefined'?{readRoute:()=>PredictionWiring.route(env),repository:PredictionWiring.repositoryFor(env)}:{}}):undefined).catch(()=>{}));},
+execution.waitUntil(unlessHeld('housekeeping',()=>clearFinishedStartedMarks(env,{now:at})).catch(()=>{}));
+const reconcile=unlessHeld('discovery',()=>typeof reconcileDiscoveryWorkflow==='function'?reconcileDiscoveryWorkflow(env,{scheduled:true,now:at}):undefined);const settled=reconcile.then(()=>{},()=>{});const head=new Promise(resolve=>{const timer=setTimeout(resolve,SCHEDULED_RECONCILE_HEAD_MS);settled.then(()=>{clearTimeout(timer);resolve();});});const hourly=(async()=>{await head;await Promise.allSettled([reconcile,typeof EpgOrchestration==='undefined'?Promise.resolve():unlessHeld('epg',()=>EpgOrchestration.ensure(env,{now:Date.now()})),typeof Monitor==='undefined'?Promise.resolve():Monitor.run(env,{now:controller.scheduledTime||Date.now()}),typeof reconcilePredictionOrdering==='function'?unlessHeld('predictions',()=>reconcilePredictionOrdering(env,{now:Date.now()})):Promise.resolve()]);})();execution.waitUntil(hourly);
+// AIR-1070 (ADR 0291): the Notification Center step is an independent promise of the hourly tick with its own catch.
+// AIR-993: it starts when the rest of the hourly work has settled. Run together, the pass and that work overloaded D1 at :00 and the Monitor and this pass both failed.
+execution.waitUntil(hourly.catch(()=>{}).then(()=>unlessHeld('notifications',()=>typeof NotificationReconciler!=='undefined'?NotificationReconciler.reconcileNotifications(env,{predictions:typeof PredictionWiring!=='undefined'?{readRoute:()=>PredictionWiring.route(env),repository:PredictionWiring.repositoryFor(env)}:{}}):undefined)).catch(()=>{}));},
 async fetch(request,env,execution){return observeUserRead(request,await routeRequest(request,env,execution));}
 };
 // AIR-586. A 503 the Worker answers itself on one of the four user reads of the page or (AIR-649) on one of the two single-Film reads (Workers Logs show it with outcome `ok`, unlike an isolate that ran
@@ -3958,21 +3975,26 @@ async function routeRequest(request,env,execution){
   if(['POST','PUT'].includes(request.method)&&request.headers.get('Origin')&&request.headers.get('Origin')!==url.origin)return json({error:'Origin not allowed'},403);
   if(url.pathname.startsWith('/api/enrichment/'))return await enrichmentRoute(request,env,url,execution);
   if(url.pathname.startsWith('/api/d1/'))return await catalogD1Route(request,env,url);
+  if(url.pathname==='/api/admin/dashboard')return await adminDashboardRoute(request,env); // «Панель управления»: the bounded traffic-light read
   if(url.pathname==='/api/admin/health')return await adminHealthRoute(request,env,url);
   if(url.pathname==='/api/admin/channels'||url.pathname.startsWith('/api/admin/channels/'))return await adminChannelsRoute(request,env,url);
   if(url.pathname==='/api/admin/limbo')return await adminLimboRoute(request,env,url);
+  if(url.pathname.startsWith('/api/admin/limb/'))return await adminLimbRoute(request,env,url); // ADR 0306: the «Застряло» list and its candidates, pure reads
   if(url.pathname==='/api/admin/identity-work')return await adminIdentityWorkRoute(request,env,url);
   if(url.pathname==='/api/admin/identity-work/owner-action')return await adminIdentityOwnerActionRoute(request,env,url); // AIR-599: owner requeue/dismiss of the shared Letterboxd check
   if(url.pathname==='/api/admin/letterboxd/lid-recheck')return await adminLidRecheckRoute(request,env,url); // AIR-675: owner re-check and TMDB attach of a lid-only Film (dormant: refuses before any effect until the writer is on)
+  if(url.pathname==='/api/admin/background')return await adminBackgroundRoute(request,env,url); // AIR-1157 (ADR 0303): pause of background processes
+  if(url.pathname==='/api/admin/background/run')return await adminBackgroundRunRoute(request,env,url,execution); // ADR 0307: the owner's run-now
   if(url.pathname==='/api/admin/settings')return await adminSettingsRoute(request,env,url); // AIR-605: the effective state of the Catalog Enrichment Producer (a pure read)
   if(url.pathname==='/api/admin/settings/catalog-enrichment')return await adminSettingsRoute(request,env,url); // AIR-605: its owner control (pause, resume, retry), POST only
-  if(url.pathname==='/api/admin/posters')return await adminPostersRoute(request,env);
+  if(url.pathname==='/api/admin/settings/values')return await adminSettingsRoute(request,env,url); // AIR-1188: the owner-only values of /admin/settings
   if(url.pathname==='/api/admin/prediction-recovery')return await adminPredictionRecoveryRoute(request,env,url);
   if(url.pathname.startsWith('/api/admin/prediction-recovery-intent/'))return await adminPredictionRecoveryIntentRoute(request,env,url);
   if(url.pathname.startsWith('/api/admin/letterboxd-archive/'))return await adminLetterboxdArchiveRoute(request,env,url);
   if(url.pathname==='/api/admin/discovery-recovery')return await adminDiscoveryRecoveryRoute(request,env,url);
   if(url.pathname.startsWith('/api/admin/discovery-recovery/'))return await adminDiscoveryReconsiderRoute(request,env,url);
   if(url.pathname.startsWith('/api/admin/films/')&&url.pathname.endsWith('/letterboxd-check'))return await adminFilmLetterboxdCheckRoute(request,env,url); // AIR-1121 (ADR 0300): «Это не тот фильм», GET is a pure read, POST is owner-only
+  if(url.pathname.startsWith('/api/admin/films/')&&url.pathname.endsWith('/tmdb-replace'))return await adminFilmTmdbReplaceRoute(request,env,url); // AIR-1190 (ADR 0305): another TMDB id for a stopped Film, GET is a pure read, POST is owner-only
   if(url.pathname.startsWith('/api/admin/films/')&&url.pathname.endsWith('/metadata'))return await adminFilmMetadataRoute(request,env,url); // AIR-634 (PV3): the owner metadata API of one Film, GET is a pure read, POST is owner-only
   if(request.method==='POST'&&url.pathname.startsWith('/api/admin/films/')&&url.pathname.endsWith('/title-review'))return await filmTitleReviewRoute(request,env,url);
   if(url.pathname.startsWith('/api/admin/people/')&&url.pathname.endsWith('/name-review'))return await adminPersonNameRoute(request,env,url);
@@ -4140,7 +4162,12 @@ async function routeRequest(request,env,execution){
   if(['/api/sync/metadata','/api/sync/epg'].includes(url.pathname)&&request.method==='POST'){const body=await request.json();return await postSync(env,execution,url.pathname,body);}
   return json({error:'Not found'},404);
  }
- if((request.method==='GET'||request.method==='HEAD')&&url.pathname==='/admin/limbo'){const target=new URL(request.url);target.pathname='/admin/limb';return new Response(null,{status:302,headers:{Location:target.pathname+target.search,'Cache-Control':'no-store'}});}
+ if((request.method==='GET'||request.method==='HEAD')&&url.pathname==='/admin/limbo'){const target=new URL(request.url);target.pathname=['kind','subsystem','cause','causes','age','attention'].some(name=>target.searchParams.has(name))?'/admin/limb/all':'/admin/limb';return new Response(null,{status:302,headers:{Location:target.pathname+target.search,'Cache-Control':'no-store'}});}
+ // ADR 0306: a filtered Limb link written before «Застряло» still opens the queues it names.
+ if((request.method==='GET'||request.method==='HEAD')&&url.pathname==='/admin/limb'&&['kind','subsystem','cause','causes','age','attention'].some(name=>url.searchParams.has(name)))return adminPageRedirect(url,'/admin/limb/all');
+ // «Панель управления» is the admin home. An older `/admin?kind=…&id=…` or `?q=` link still opens its section, and the former data health page leads here.
+ if((request.method==='GET'||request.method==='HEAD')&&url.pathname==='/admin/health')return adminPageRedirect(url,'/admin');
+ if((request.method==='GET'||request.method==='HEAD')&&url.pathname==='/admin'&&['kind','q','id'].some(name=>url.searchParams.has(name)))return adminPageRedirect(url,url.searchParams.get('kind')==='person'?'/admin/people':'/admin/films');
  const filmDocument=/^\/film\/([^/]{1,1024})$/.exec(url.pathname);
  const page=url.pathname==='/events'?'/':filmDocument?'/':url.pathname==='/films'||url.pathname==='/guide'?'/':url.pathname,personDocument=/^\/person\/([^/]{1,1024})$/.exec(url.pathname),asset=ASSETS[url.pathname==='/people'||personDocument?'/':page];
  if(asset&&(request.method==='GET'||request.method==='HEAD')){

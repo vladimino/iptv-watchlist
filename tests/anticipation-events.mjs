@@ -8,7 +8,7 @@ import {sqliteSync} from './sqlite-session.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {workerBundle} from './worker-bundle.mjs';
 import {uiHarness} from './event-film-titles-ui-lib.mjs';
-import {setAnticipationVisible} from '../src/anticipation-events.js';
+import {setAnticipationVisible, setAnticipationsVisible} from '../src/anticipation-events.js';
 
 const T = '2026-12-01T00:00:00.000Z';
 const ORIGIN = 'https://iptv.vladimino.workers.dev';
@@ -171,5 +171,28 @@ const subscriptions = file => sql(file, 'SELECT * FROM film_anticipation ORDER B
   const ref = {id: 'lidA', title: 'Film a', year: null, tmdb: '10'};
   for (const filmId of [undefined, 'tmdb_10']) assert.deepEqual(hrefs(card({id: 'x', type: 'anticipated', at: T, film: ref, filmId})), ['/film/tmdb_10']);
   assert.deepEqual(hrefs(card({id: 'y', type: 'started', at: T, film: ref, filmId: 'film:a'})), ['/film/tmdb_10']);
+}
+// ---- the list writer ----
+const describeOf = filmId => () => ({filmId, lid: null, tmdb: '10', title: 'Film', year: null});
+{
+  // A Film asked "off" and already off, turned on while the list is being prepared: the bell and its Event stay.
+  const {file, env} = world();
+  const late = async () => { await setAnticipationVisible(env, 'film:a', true, describeOf('film:a')); return describeOf('film:b')(); };
+  const answer = await setAnticipationsVisible(env, [{filmId: 'film:a', anticipated: false, describe: describeOf('film:a')}, {filmId: 'film:b', anticipated: true, describe: late}]);
+  assert.deepEqual(answer.map(item => item.anticipated), [true, true]);
+  assert.deepEqual(subscriptions(file).map(row => row.film_id), ['film:a', 'film:b']);
+  assert.deepEqual(types(file), ['anticipated', 'anticipated']);
+}
+{
+  // The reply of the committed list batch is lost: the asked state holds, so it is a success with one Event per Film.
+  const {file, env} = world();
+  let lost = 0;
+  const DB = {...env.DB, prepare: sql => env.DB.prepare(sql), async batch(statements) {
+    const result = await env.DB.batch(statements);
+    if (statements.some(statement => /INSERT INTO event_record/.test(statement.text))) { lost++; throw new Error('reply lost'); }
+    return result;
+  }};
+  const answer = await setAnticipationsVisible({...env, DB}, ['film:a', 'film:b'].map(filmId => ({filmId, anticipated: true, describe: describeOf(filmId)})));
+  assert.deepEqual([lost, answer.map(item => item.anticipated), types(file)], [1, [true, true], ['anticipated', 'anticipated']]);
 }
 console.log('PASS anticipation events (AIR-1066, AIR-1075)');

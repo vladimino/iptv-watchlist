@@ -221,3 +221,20 @@ const identityRows=file=>rows(file,"SELECT unit_id,state,code,kind FROM canonica
  assert.equal(hourly.identityRepair,1,JSON.stringify(hourly));
  assert.equal(created.length,1);
 }
+
+// ADR 0305: a repair pass that resolves a removed movie id to the moved Film writes none of the removed record's facts.
+{
+ const file=database();syncOwned(file);receipts(file);
+ addFilm(file,'film:tmdb:70');addClaim(file,'film:tmdb:70','healthy');
+ sqlite(file,"INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:tmdb:70','tmdb','55',0,0)");
+ publish(file,['healthy','tmdb_55'],{films:[{id:'healthy',title:'Healthy'},{id:'tmdb_55',title:'Removed record',original:'Removed record',canonicalIdentity:'tmdb:55'}]});
+ const env={...envOf(file),PRODUCER_WORKFLOW:{create:async()=>{}}};
+ const launched=await Chain.launchChain(env,{programmeRunId:P,generation:G,at:AT,nowMs:Date.parse(AT)});
+ assert.equal((await runEpoch(env,launched.epoch||1,'ded')).state,'complete');
+ sqlite(file,"DELETE FROM film_external_id WHERE scheme='tmdb' AND value='55';INSERT INTO film (id,contract_version,updated_at) VALUES ('film:tmdb:90',1,'"+AT+"');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:tmdb:90','tmdb_dead','55',0,0)");
+ await reconcileProducerRecovery(env,{now:Date.parse(AT)+240000,hold:false});
+ const second=await runEpoch(env,2,'dfx');
+ assert.deepEqual([second.state,second.repair],['complete',true]);
+ assert.equal(identityRows(file)[0].state,'settled');
+ assert.deepEqual(rows(file,"SELECT original_title,canonical_identity FROM film WHERE id='film:tmdb:90'"),[{original_title:null,canonical_identity:null}]);
+}

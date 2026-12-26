@@ -10,7 +10,7 @@ import {allowedHop,isFilmPage,isChallenge,pageEvidence} from './letterboxd-ident
 import {UpstreamCooldownSkip} from './upstream-cooldown.js';
 import {selectRussianTitle,selectSynopsis,selectPoster,mapGenres,readYear,readRuntime,readOriginalTitle} from './catalog-enrichment-plan.js';
 
-export const TIMEOUT_MS=Object.freeze({tmdb:12000,letterboxd:15000,wikidata:15000});
+export const TIMEOUT_MS=Object.freeze({tmdb:12000,letterboxd:15000,wikidata:15000,imdb:10000});
 export const WIKIDATA_USER_AGENT='WatchlistAirtime/1.0 (personal film programme)';
 export const POSTER_BASE='https://image.tmdb.org/t/p/w500';
 const LID=/^[A-Za-z0-9]{1,16}$/;
@@ -108,6 +108,72 @@ export async function fetchTmdb(env,{id,coordinator=null,fetchImpl=fetch,timeout
  return {status:'ok',httpStatus:response.status,...parsed,hints:[]};
 }
 
+// ---- the successor of a dead TMDB movie id (ADR 0305): the IMDb id of the dead record from Wikidata and from its Letterboxd page, and TMDB /find ----
+const IMDB=/^tt\d{7,10}$/;
+export async function fetchImdbFromWikidata(env,{tmdbId,coordinator=null,fetchImpl=fetch,timeoutMs=TIMEOUT_MS.wikidata}){
+ if(!/^[1-9]\d{0,11}$/.test(String(tmdbId)))return failedAnswer('invalid_anchor');
+ const query='SELECT DISTINCT ?imdb WHERE { ?film wdt:P4947 "'+tmdbId+'"; wdt:P345 ?imdb. } LIMIT 10';
+ const url='https://query.wikidata.org/sparql?format=json&query='+encodeURIComponent(query);
+ const sent=await send({coordinator,fetchImpl,url,init:{headers:{accept:'application/sparql-results+json','user-agent':WIKIDATA_USER_AGENT}},timeoutMs});
+ if(sent.answer)return sent.answer;
+ const {response}=sent;
+ if(!response.ok)return failureOf(response.status);
+ let json;
+ try{json=JSON.parse(await textOf(response));}catch{return failedAnswer('unparsable_response',{httpStatus:response.status});}
+ const bindings=json?.results?.bindings;
+ if(!Array.isArray(bindings))return failedAnswer('unexpected_document',{httpStatus:response.status});
+ return {status:'ok',ids:[...new Set(bindings.map(item=>item?.imdb?.value).filter(value=>IMDB.test(String(value))))]};
+}
+// A merged IMDb title id answers with a redirect to the surviving one. Only that id is read, from `Location`; the page is never followed or parsed. A refusal, a non-redirect or an unreadable target is no evidence.
+export async function fetchImdbRedirect(env,{imdbId,coordinator=null,fetchImpl=fetch,timeoutMs=TIMEOUT_MS.imdb}){
+ if(!IMDB.test(String(imdbId)))return failedAnswer('invalid_anchor');
+ const url='https://www.imdb.com/title/'+imdbId+'/';
+ const sent=await send({coordinator,fetchImpl,url,init:{redirect:'manual',headers:{accept:'text/html','user-agent':WIKIDATA_USER_AGENT}},timeoutMs});
+ if(sent.answer)return sent.answer;
+ const {response}=sent;
+ if(!(response.status>=300&&response.status<400))return response.ok?failedAnswer('no_redirect',{httpStatus:response.status}):failureOf(response.status);
+ let target=null;
+ try{target=new URL(response.headers?.get?.('location')||'',url);}catch{target=null;}
+ const id=target&&target.protocol==='https:'&&target.hostname==='www.imdb.com'?/^\/title\/(tt\d{7,10})\/?$/.exec(target.pathname)?.[1]:null;
+ return id&&id!==imdbId?{status:'ok',id}:failedAnswer('unexpected_redirect',{httpStatus:response.status});
+}
+// TMDB's own answer for one IMDb id: how many movies and how many TV records (shows, seasons, episodes) carry it.
+export async function findTmdbByImdb(env,{imdbId,coordinator=null,fetchImpl=fetch,timeoutMs=TIMEOUT_MS.tmdb}){
+ if(!IMDB.test(String(imdbId)))return failedAnswer('invalid_anchor');
+ const token=typeof env?.TMDB_API_READ_ACCESS_TOKEN==='string'?env.TMDB_API_READ_ACCESS_TOKEN:'';
+ const url='https://api.themoviedb.org/3/find/'+imdbId+'?external_source=imdb_id';
+ const sent=await send({coordinator,fetchImpl,url,init:{headers:{accept:'application/json',...(token?{authorization:'Bearer '+token}:{})}},timeoutMs});
+ if(sent.answer)return sent.answer;
+ const {response}=sent;
+ if(!response.ok)return failureOf(response.status);
+ let json;
+ try{json=JSON.parse(await textOf(response));}catch{return failedAnswer('unparsable_response',{httpStatus:response.status});}
+ const lists=['movie_results','tv_results','tv_season_results','tv_episode_results'].map(name=>json?.[name]);
+ if(!Array.isArray(lists[0])||!Array.isArray(lists[1]))return failedAnswer('unexpected_document',{httpStatus:response.status});
+ return {status:'ok',movies:lists[0].map(item=>String(item?.id)),tv:lists.slice(1).reduce((sum,list)=>sum+(Array.isArray(list)?list.length:0),0)};
+}
+
+// What a successor record says about itself, to check it against the Film before a move (ADR 0305): every title it carries, its year and every director and cast member.
+export async function fetchTmdbIdentity(env,{id,coordinator=null,fetchImpl=fetch,timeoutMs=TIMEOUT_MS.tmdb}){
+ if(!/^[1-9]\d{0,11}$/.test(String(id)))return failedAnswer('invalid_anchor');
+ const token=typeof env?.TMDB_API_READ_ACCESS_TOKEN==='string'?env.TMDB_API_READ_ACCESS_TOKEN:'';
+ const url='https://api.themoviedb.org/3/movie/'+id+'?language=ru-RU&append_to_response=credits,translations,alternative_titles';
+ const sent=await send({coordinator,fetchImpl,url,init:{headers:{accept:'application/json',...(token?{authorization:'Bearer '+token}:{})}},timeoutMs});
+ if(sent.answer)return sent.answer;
+ const {response}=sent;
+ if(!response.ok)return failureOf(response.status);
+ let json;
+ try{json=JSON.parse(await textOf(response));}catch{return failedAnswer('unparsable_response',{httpStatus:response.status});}
+ if(!plainObject(json)||String(json.id)!==String(id))return failedAnswer('unexpected_document',{httpStatus:response.status});
+ const list=value=>Array.isArray(value)?value.filter(plainObject):[];
+ const titles=[json.title,json.original_title,...list(json.translations?.translations).map(item=>item.data?.title),...list(json.alternative_titles?.titles).map(item=>item.title)];
+ const people=[...list(json.credits?.cast),...list(json.credits?.crew).filter(isDirector)].map(item=>({id:String(item.id),names:[item.name,item.original_name].filter(value=>typeof value==='string')}));
+ // what the owner is shown before a manual replacement of the id; the automatic path does not read it
+ const summary={title:json.title||json.original_title||'',original:json.original_title||null,year:isoYear(json.release_date),runtime:Number(json.runtime)>0?Number(json.runtime):null,
+  directors:list(json.credits?.crew).filter(isDirector).map(item=>item.name).filter(Boolean).slice(0,3),poster:typeof json.poster_path==='string'&&json.poster_path?'https://image.tmdb.org/t/p/w185'+json.poster_path:null};
+ return {status:'ok',titles:titles.filter(value=>typeof value==='string'&&value),year:summary.year,people,summary};
+}
+
 // ---- TMDB TV: evidence of the name link only (ADR 0283) ----
 // `aggregate_credits` holds the cast of every regular season, guest and single-episode players included (specials of season 0 are not all there); crew entries carry `jobs`, and a director of ANY episode is a director.
 // Nothing here is stored or written as a credit, so a list without a director is simply a list without one.
@@ -157,14 +223,15 @@ export async function fetchWikidata(env,{tmdbId,coordinator=null,fetchImpl=fetch
 // 1. request boxd.it/<lid>, at most one redirect to a letterboxd.com/film/<slug>/ page; 2. the page's shortlink code equals the anchor lid, or (no shortlink) the redirect from boxd.it/<lid> is the link;
 // 3. the canonical path equals the landing path and the page parses as a film; 4. only when the Film holds a TMDB anchor: exactly one data-tmdb-id, of type movie, equal to that anchor.
 // A Letterboxd-only Film's page TMDB id is an identity HINT, never a claim. -> {agreed, reasons:[...]}
-export function agreement({lid,evidence,tmdbAnchor}){
+export function agreement({lid,evidence,tmdbAnchor,replaced=[]}){
  const reasons=[];
  if(evidence.kind!=='page')return {agreed:false,reasons:[evidence.kind]};
  if(evidence.shortlinkPresent){if(evidence.shortCode!==lid)reasons.push('shortlink_mismatch');}
  if(evidence.canonicalPath&&evidence.canonicalPath!==evidence.path)reasons.push('canonical_mismatch');
  if(tmdbAnchor){
   if(evidence.tmdbIds.length!==1)reasons.push(evidence.tmdbIds.length?'tmdb_multiple':'tmdb_missing');
-  else if(evidence.tmdbIds[0]!==String(tmdbAnchor))reasons.push('tmdb_differs');
+  // ADR 0305: a page still naming an id this Film has left (`tmdb_dead`) is the same work, not a disagreement
+  else if(evidence.tmdbIds[0]!==String(tmdbAnchor)&&!replaced.includes(evidence.tmdbIds[0]))reasons.push('tmdb_differs');
   if(evidence.tmdbIds.length&&!(evidence.tmdbTypes.length===1&&evidence.tmdbTypes[0]==='movie'))reasons.push('tmdb_not_movie');
  }
  return {agreed:reasons.length===0,reasons};
@@ -181,7 +248,7 @@ function lbObservation(fields){
   genres:{value:fields.genres||[],ids:[],unmapped:[],coverage:'verified',language:null,languageBasis:null},
  };
 }
-export async function fetchLetterboxd(env,{lid,tmdbAnchor=null,coordinator=null,fetchImpl=fetch,tools,timeoutMs=TIMEOUT_MS.letterboxd}){
+export async function fetchLetterboxd(env,{lid,tmdbAnchor=null,replaced=[],coordinator=null,fetchImpl=fetch,tools,timeoutMs=TIMEOUT_MS.letterboxd}){
  if(!LID.test(String(lid||''))||!tools||typeof tools.parseFilm!=='function')return failedAnswer('invalid_anchor');
  const start='https://boxd.it/'+lid;
  const first=await send({coordinator,fetchImpl,url:start,init:{redirect:'manual',headers:{accept:'text/html'}},timeoutMs});
@@ -207,7 +274,7 @@ export async function fetchLetterboxd(env,{lid,tmdbAnchor=null,coordinator=null,
  if(!isFilmPage(landing))return failedAnswer('not_a_film_page',{httpStatus:response.status});
  const evidence=pageEvidence(html,landing,tools);
  if(evidence.kind==='page')evidence.redirectCode=redirectCode;
- const verdict=agreement({lid,evidence,tmdbAnchor});
+ const verdict=agreement({lid,evidence,tmdbAnchor,replaced});
  // A page that does not parse as a film is an invalid page: repairable availability, no fallback; a page that parses but breaks a rule is a verified disagreement.
  if(evidence.kind!=='page')return failedAnswer(evidence.kind,{httpStatus:response.status});
  const hints=[];

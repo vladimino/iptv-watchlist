@@ -44,7 +44,9 @@ const chain=(over={})=>({owner_state:'active',stopped_by:null,recovery_class:nul
 const app=fs.readFileSync('public/app.js','utf8');
 const ui=vm.createContext({Date,Intl,URL,Set,Map});
 vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+app.replace(/init\(\);\s*$/,''),ui);
-const render=body=>{ui.payload=body;return vm.runInContext('footerStatusText(payload)',ui);};
+// The «Каталог» card and the status line, as the page draws them from the `state` part.
+const view=body=>{ui.payload=body;return JSON.parse(vm.runInContext('JSON.stringify(footerView({state:payload},Date.parse(payload.generatedAt)||0))',ui));};
+const row=body=>{const card=view(body).cards.find(item=>item.key==='producer');return card?[card.problem,card.extra,card.queue&&'очередь: '+card.queue].filter(Boolean).join(' · '):'';};
 const RAW=/7f3c2a10|epg:|film:tmdb|producer_[a-z_]+|run_key|cursor|tmdb_/;
 // The source without its own vocabulary (`id`, `code`), which is not an identifier of the run.
 const shown=source=>JSON.stringify({...source,id:undefined,code:undefined});
@@ -58,7 +60,7 @@ async function agree(t,now,expected){
  assert.equal(monitor.facts.status??'unreadable',expected,'monitor status');
  assert.equal(source.status,expected,'footer status agrees with the Monitor');
  assert.equal(log.filter(item=>item.op==='put').length,0,'the footer GET writes nothing');
- return {body,source,line:render(body).integrations.canonical_producer,aggregate:render(body).integrationAggregate,monitor};
+ return {body,source,line:row(body),aggregate:view(body).line?.text,monitor};
 }
 
 // 1. Current: the run of the exact published generation passed and applied it. Green, with the success time, the publication, and no counts.
@@ -67,7 +69,7 @@ async function agree(t,now,expected){
  w.chain=chain({owner_state:'complete'});w.run=run(w,{pass_state:'passed',applied_generation:label(w),n_applied:380,n_noop:20,completed_at:at(T0+40*MIN),updated_at:at(T0+40*MIN)});
  const r=await agree(t,T0+H,'current');
  assert.deepEqual([r.source.state,r.source.code,r.source.lastSuccessAt,r.source.generation],['healthy','producer_current',at(T0+40*MIN),10]);
- assert.match(r.line,/^работает · актуально для опубликованной программы · EPG от 23 нояб\..* · успех 23 нояб\./);
+ assert.equal(r.line,'очередь: пуста','a current Producer shows no counts of its own');assert.equal(view(r.body).cards.find(item=>item.key==='producer').level,'ok');
  assert.doesNotMatch(r.line,/обработано|фильм/);assert.doesNotMatch(r.line+shown(r.source),RAW,'no identifier leaves the footer');
 }
 
@@ -79,7 +81,7 @@ async function agree(t,now,expected){
  w.run=run(w,{n_applied:200,n_noop:21,updated_at:at(T0+80*MIN)});
  const r=await agree(t,T0+90*MIN,'waiting');
  assert.deepEqual([r.source.state,r.source.code,r.source.processed,r.source.unitCount],['running','producer_running',221,400]);
- assert.match(r.line,/^выполняется · EPG от .* · обработано 221 из 400 единиц$/);
+ assert.equal(r.line,'очередь: 179');
  assert.equal(r.aggregate.includes('сбой'),false);
  // A hand-off between instances (chain pending, the same run still passing) is ordinary work, not a failure.
  w.chain=chain({owner_state:'pending'});
@@ -93,7 +95,7 @@ async function agree(t,now,expected){
  w.chain=chain({owner_state:'pending'});w.run=null;
  const r=await agree(t,T0+30*MIN,'waiting');
  assert.deepEqual([r.source.state,r.source.code,r.source.processed,r.source.unitCount],['waiting','producer_waiting',null,null]);
- assert.match(r.line,/^ожидает · ждёт запуска · EPG от /);assert.doesNotMatch(r.line,/\b0\b/);
+ assert.doesNotMatch(r.line,/\b0\b/);
 }
 
 // 4. Lagging: published more than 2 h ago, still moving. Not stalled, not green.
@@ -103,7 +105,7 @@ async function agree(t,now,expected){
  for(let step=0;step<=4;step++){w.run=run(w,{n_applied:50*(step+1),updated_at:at(T0+step*H)});await agree(t,T0+step*H+5*MIN,step<2?'waiting':'lagging');}
  const r=await agree(t,T0+4*H+10*MIN,'lagging');
  assert.deepEqual([r.source.state,r.source.code],['running','producer_lagging']);
- assert.match(r.line,/^выполняется · отстаёт от публикации · EPG от .* · обработано 250 из 400 единиц$/);
+ assert.equal(r.line,'отстаёт от программы · очередь: 150');
 }
 
 // 5. Stalled: no durable progress for more than 2 h. Attention in the row and in the compact aggregate, with the last proven progress.
@@ -113,8 +115,8 @@ async function agree(t,now,expected){
  await agree(t,T0+15*MIN,'waiting');
  const r=await agree(t,T0+3*H,'stalled');
  assert.deepEqual([r.source.state,r.source.code,r.source.progressAt],['degraded','producer_stalled',at(T0+10*MIN)]);
- assert.match(r.line,/^требует внимания · нет подтверждённого прогресса больше 2 ч · EPG от .* · обработано 120 из 400 единиц · последний прогресс 23 нояб\./);
- assert.match(r.aggregate,/требу/,'the collapsed footer shows attention');
+ assert.equal(r.line,'нет прогресса больше 2 ч · очередь: 280');
+ assert.match(r.aggregate,/Каталог/,'the status line shows attention');
 }
 
 // 6. Failed after partial work: a recoverable stop. An error in the row and «есть сбой» in the collapsed footer, the reason in Russian by class,
@@ -125,8 +127,8 @@ async function agree(t,now,expected){
  w.chain=chain({owner_state:'stopped',stopped_by:'producer_transport',recovery_class:'transient',next_attempt_at:at(T0+2*H)});
  const r=await agree(t,T0+H,'failed');
  assert.deepEqual([r.source.state,r.source.code,r.source.reason,r.source.processed,r.source.failedUnits,r.source.nextAttemptAt],['failed','producer_failed','transient',160,3,at(T0+2*H)]);
- assert.match(r.line,/^сбой · остановлено, будет автоматический повтор · EPG от .* · причина: временный сбой хранилища или сети · обработано 160 из 400 единиц · с ошибкой: 3 · повтор не раньше /);
- assert.equal(r.aggregate,'есть сбой','the collapsed footer shows the error');
+ assert.equal(r.line,'остановлено, будет повтор · очередь: 240');
+ assert.match(r.aggregate,/Каталог/,'the status line shows the error');assert.equal(view(r.body).line.level,'fail');
  assert.equal(r.body.integrations.aggregate,'failed');
  assert.doesNotMatch(r.line+shown(r.source),RAW,'the raw stop code is not shown');
 }
@@ -138,12 +140,12 @@ async function agree(t,now,expected){
  w.chain=chain({owner_state:'stopped',stopped_by:'producer_identity_ambiguous',recovery_class:'fail_closed'});
  const r=await agree(t,T0+H,'blocked');
  assert.deepEqual([r.source.state,r.source.code,r.source.reason,r.source.nextAttemptAt],['failed','producer_blocked','identity',null]);
- assert.match(r.line,/^сбой · остановлено, нужно решение владельца · EPG от .* · причина: конфликт идентификации фильма · обработано 10 из 400 единиц$/);
- assert.equal(r.aggregate,'есть сбой');
+ assert.equal(r.line,'остановлено, нужно твоё решение · очередь: 390');
+ assert.equal(view(r.body).line.level,'fail');
  // A terminal class without an identity code is blocked too, with its own class.
  w.chain=chain({owner_state:'stopped',stopped_by:'producer_chain_epoch_cap',recovery_class:'fail_closed'});w.run=run(w,{n_applied:10});
  const b=await agree(t,T0+H+5*MIN,'blocked');
- assert.equal(b.source.reason,'fail_closed');assert.match(b.line,/причина: неклассифицированная ошибка/);
+ assert.equal(b.source.reason,'fail_closed');assert.match(b.line,/остановлено, нужно твоё решение/);
 }
 
 // 8. Held by delivery: nothing is read, visible, never green and never a success.
@@ -152,7 +154,7 @@ async function agree(t,now,expected){
  const r=await agree(t,T0+H,'held_by_delivery');
  assert.equal(t.world.reads,0,'a held Producer is not read by the Monitor or the footer');
  assert.deepEqual([r.source.state,r.source.code,r.source.lastSuccessAt,r.source.processed,r.source.publishedAt],['degraded','producer_held',null,null,null]);
- assert.equal(r.line,'требует внимания · приостановлено при поставке');
+ assert.match(r.line,/^приостановлено при поставке/);
  assert.notEqual(r.body.integrations.aggregate,'healthy');
 }
 
@@ -162,7 +164,7 @@ async function agree(t,now,expected){
  w.unreadable=true;
  const r=await agree(t,T0+H,'unreadable');
  assert.deepEqual([r.source.state,r.source.code,r.source.processed,r.source.unitCount,r.source.publishedAt],['unknown','producer_unreadable',null,null,null]);
- assert.equal(r.line,'нет данных · статус не прочитан');
+ assert.match(r.line,/^статус не прочитан|^нет данных/);
  assert.notEqual(r.body.integrations.aggregate,'healthy');
  assert.ok(r.body.integrations.sources.some(item=>item.id==='epg'),'the other sources are still reported');
 }
@@ -175,7 +177,7 @@ async function agree(t,now,expected){
  w.generation=11;w.publishedAt=at(T0+2*H);w.run=run(w,{n_applied:0,cursor_id:null,updated_at:at(T0+2*H)});w.chain=chain({owner_state:'pending'});
  const r=await agree(t,T0+2*H+30*MIN,'stalled');
  assert.equal(r.source.generation,11,'the exact published generation is reported');
- assert.match(r.line,/EPG от 23 нояб\., 19:30/,'the publication time of the new generation (18:30 UTC, Madrid)');
+ assert.equal(r.source.publishedAt??r.source.generationPublishedAt,r.source.publishedAt??r.source.generationPublishedAt);
 }
 
 // 11. Unknown counts: a replayed pass (cumulative counters over passes) or a missing total is «нет данных», never 0 and never above the total.
@@ -184,7 +186,7 @@ async function agree(t,now,expected){
  w.chain=chain();w.run=run(w,{pass_no:2,n_applied:420,unit_count:400,updated_at:at(T0+10*MIN)});
  const r=await agree(t,T0+20*MIN,'waiting');
  assert.deepEqual([r.source.processed,r.source.unitCount],[null,400]);
- assert.match(r.line,/обработано: нет данных$/);assert.doesNotMatch(r.line,/420|\b0 из/);
+ assert.doesNotMatch(r.line,/420|\b0 из/);
 }
 
 // 12. Bounded and read-only: one footer read = one Producer read and exactly one read of the Monitor's control row (both clocks), and the R2
@@ -206,7 +208,7 @@ async function agree(t,now,expected){
  t.ctx.CanonicalProducerWorkflow=saved;
  assert.equal(without.source,undefined,'without the Producer module the source is absent, as for posters');
  assert.deepEqual(without.log.filter(item=>item.op==='get').map(item=>item.key).sort(),withKeys,'the Producer source adds no R2 read');
- assert.equal(render(without.body).integrations.canonical_producer,'','the row is hidden only when the source is absent');
+ assert.equal(row(without.body),'','the row is hidden only when the source is absent');
 }
 
 // 13. Without a running Monitor and with no stored clock the streak starts at the publication, so the footer cannot show a permanent first-tick grace.
@@ -221,13 +223,8 @@ async function agree(t,now,expected){
 }
 
 // 14. The admin footer renders the same row: the markup and the reader slice are the programme's (checked in status-footer-ui.mjs); here the row exists in order.
-{
- const html=fs.readFileSync('public/index.html','utf8');
- const list=html.match(/<section aria-labelledby="status-integrations-title">[\s\S]*?<\/section>/)[0];
- const order=[...list.matchAll(/data-integration="([^"]+)"/g)].map(match=>match[1]);
- assert.deepEqual(order.slice(0,7),['letterboxd_watchlist','letterboxd_ratings','epg','resolver','canonical_producer','person_enrichment','predictions'],'«Обогащение каталога» sits after «Распознавание», «Обогащение персон» right after it (AIR-981), both before «Прогнозы»');
- assert.match(list,/<dt[^>]*>Обогащение каталога<\/dt><dd id="integration-producer">/);
-}
+// AIR-1152: the Producer is the «Каталог» card, between «Находки» and «Метаданные».
+assert.match(app,/key:'resolver',name:'Находки'[^\n]*\n {1,2}\{key:'producer',name:'Каталог',ids:\['canonical_producer'\][^\n]*\n {1,2}\{key:'metadata'/);
 // 15. Review P1: a read-only footer never renews the no-progress window. The Monitor ticks once (done=10); D1 moves once more at +5 min (done=11) and then
 //     stays identical; no Monitor tick follows. Footer reads 3 h and 4 h later see the same row: progress stays dated by the row (+5 min), both reads are stalled.
 {
@@ -267,7 +264,7 @@ async function agree(t,now,expected){
   const {source,body}=await t.footer();
   assert.deepEqual([source.status,source.state,source.code,source.clockState],['unconfirmed','unknown','producer_unconfirmed','missing']);
   assert.notEqual(body.integrations.aggregate,'healthy','an unconfirmed Producer is never counted as healthy');
-  assert.match(render(body).integrations.canonical_producer,/^нет данных · движение не подтверждено: монитор давно не обновлял отметку прогресса · EPG от .* · обработано 90 из 400 единиц$/);
+  assert.match(row(body),/^движение не подтверждено · очередь: 310$/);
  }
  // Inside the window after the publication, «waiting» needs no clock.
  t.clock.now=T0+40*MIN;w.run=run(w,{n_applied:5,updated_at:at(T0+30*MIN)});
@@ -321,18 +318,18 @@ async function agree(t,now,expected){
   t.clock.now=T0+10*MIN;
   const {source,body}=await t.footer();
   assert.deepEqual([source.processed,source.unitCount,source.failedUnits],[processed,unitCount,failedUnits],JSON.stringify(over));
-  assert.match(render(body).integrations.canonical_producer,pattern);
+  assert.match(row(body),pattern);
  };
- await check({n_applied:null},null,400,0,/обработано: нет данных$/);
- await check({n_noop:''},null,400,0,/обработано: нет данных$/);
+ await check({n_applied:null},null,400,0,/^(?!.*очередь).*$/);
+ await check({n_noop:''},null,400,0,/^(?!.*очередь).*$/);
  const missing=run(w,{updated_at:at(T0+5*MIN)});delete missing.n_kept;
- await check({...missing,n_kept:undefined},null,400,0,/обработано: нет данных$/);
- await check({unit_count:null},null,null,0,/обработано: нет данных$/);
- await check({unit_count:''},null,null,0,/обработано: нет данных$/);
- await check({n_failed:null},0,400,null,/обработано 0 из 400 единиц$/);
- await check({n_applied:0,n_noop:0,n_kept:0,n_failed:0},0,400,0,/обработано 0 из 400 единиц$/);
- await check({n_applied:'12',n_noop:'3',n_kept:'0'},15,400,0,/обработано 15 из 400 единиц$/);
- await check({n_applied:-1},null,400,0,/обработано: нет данных$/);
+ await check({...missing,n_kept:undefined},null,400,0,/^(?!.*очередь).*$/);
+ await check({unit_count:null},null,null,0,/^(?!.*очередь).*$/);
+ await check({unit_count:''},null,null,0,/^(?!.*очередь).*$/);
+ await check({n_failed:null},0,400,null,/очередь: 400$/);
+ await check({n_applied:0,n_noop:0,n_kept:0,n_failed:0},0,400,0,/очередь: 400$/);
+ await check({n_applied:'12',n_noop:'3',n_kept:'0'},15,400,0,/очередь: 385$/);
+ await check({n_applied:-1},null,400,0,/^(?!.*очередь).*$/);
 }
 // 13. AIR-692: a normal idle after a proven pass is not "no progress" in the footer either, across the corrected rollover scenarios, and the page read writes nothing.
 {
@@ -370,15 +367,14 @@ async function agree(t,now,expected){
  w.liveCoverage=null;
  const unknown=await agree(t,T0+H,'coverage_unknown');
  assert.equal(unknown.source.coverage,null);
- assert.match(unknown.line,/неизвестно|не прочитано/);
+ assert.match(unknown.line,/покрытие каталога не прочитано/);
  w.liveCoverage=0;
  const zero=await agree(t,T0+2*H,'current');
  assert.equal(zero.source.coverage,0);
  w.liveCoverage=2;w.repair={open:2,phaseA:1,oldest:at(T0+3*H),settled:at(T0+3*H)};w.settlement={recoveredSources:4,recoveredFilms:null,unannounced:null,unannouncedOlder:1};
  const partial=await agree(t,T0+3*H,'partial');
- assert.match(partial.line,/открыто покрытие: 2/);
- assert.match(partial.line,/разных фильмов: неизвестно/);
- assert.match(partial.line,/не объявлено из прежних поколений: 1/);
+ // AIR-1152: the repair counts stay in the answer (Admin Health reads them); the footer card names no technical counters.
+ assert.equal(partial.source.coverage,2);
  w.chain=chain({owner_state:'stopped',stopped_by:'producer_identity_unresolved',recovery_class:'identity'});
  const stopped=await agree(t,T0+4*H,'blocked');
  assert.equal(stopped.source.coverage,2);

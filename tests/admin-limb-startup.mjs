@@ -19,13 +19,13 @@ assert.ok(start >= 'const ASSETS='.length && end > start, 'the served assets are
 const ASSETS = JSON.parse(bundleText.slice(start, end));
 const returnHome = ASSETS['/return-home.js'].body;
 const PAGES = {
-  limb: {route: '/admin/limb', script: '/admin-limbo.js', own: 'limbo', other: 'identity-work', ownPath: /^\/api\/admin\/limbo\?/},
+  limb: {route: '/admin/limb/all', script: '/admin-limbo.js', own: 'limbo', other: 'identity-work', ownPath: /^\/api\/admin\/limbo\?/},
   identity: {route: '/admin/identity', script: '/admin-identity.js', own: 'identity-work', other: 'limbo', ownPath: /^\/api\/admin\/identity-work\?limit=25$/},
 };
 
 // ---- the served pages: routes, nav, no identity queue on the Limb page ----
-const NAV = [['/admin/films', 'Фильмы'], ['/admin/people', 'Люди'], ['/admin/health', 'Здоровье данных'], ['/admin/letterboxd', 'Архив Letterboxd'], ['/admin/limb', 'Лимб'], ['/admin/identity', 'Идентификация'], ['/admin/posters', 'Постеры'], ['/admin/channels', 'Каналы'], ['/admin/settings', 'Настройки']];
-for (const route of ['/admin', '/admin/health', '/admin/letterboxd', '/admin/limb', '/admin/identity', '/admin/posters', '/admin/channels']) {
+const NAV = [['/admin', 'Панель управления'], ['/admin/films', 'Фильмы'], ['/admin/people', 'Люди'], ['/admin/letterboxd', 'Архив Letterboxd'], ['/admin/limb', 'Лимб'], ['/admin/identity', 'Идентификация'], ['/admin/channels', 'Каналы'], ['/admin/settings', 'Настройки']];
+for (const route of ['/admin', '/admin/films', '/admin/letterboxd', '/admin/limb', '/admin/limb/all', '/admin/identity', '/admin/channels']) {
   const asset = ASSETS[route];
   assert.ok(asset, route + ' is a served page');
   const nav = asset.body.match(/<nav class="admin-views"[^>]*>[\s\S]*?<\/nav>/);
@@ -33,11 +33,10 @@ for (const route of ['/admin', '/admin/health', '/admin/letterboxd', '/admin/lim
   const links = [...nav[0].matchAll(/<a\b([^>]*)>([^<]*)<\/a>/g)].map(match => [match[1].match(/href="([^"]+)"/)[1], match[2]]);
   assert.deepEqual(links, NAV, route + ': the same nine tabs in the same order');
   const current = [...nav[0].matchAll(/<a\b([^>]*aria-current="page"[^>]*)>([^<]*)<\/a>/g)].map(match => match[1].match(/href="([^"]+)"/)[1]);
-  // /admin/health is the catalog document (the page script marks the health tab at runtime), so its served markup marks the catalog tab.
-  assert.deepEqual(current, [route === '/admin/health' || route === '/admin' ? '/admin/films' : route], route + ': exactly its own tab is current');
+  assert.deepEqual(current, [route.replace('/limb/all', '/limb')], route + ': exactly its own tab is current');
 }
 {
-  const identity = ASSETS['/admin/identity'].body, limb = ASSETS['/admin/limb'].body;
+  const identity = ASSETS['/admin/identity'].body, limb = ASSETS['/admin/limb/all'].body;
   assert.match(identity, /<h1>Единая очередь идентификации<\/h1>/);
   assert.match(identity, /<script src="\/admin-identity\.js"><\/script>/);
   assert.doesNotMatch(identity, /admin-limbo\.js|id="limbo-/, 'the identity page holds nothing of the Limb page');
@@ -54,7 +53,7 @@ for (const route of ['/admin', '/admin/health', '/admin/letterboxd', '/admin/lim
 // ---- the built Worker serves both routes, owner pages only through the same Access application ----
 {
   const worker = (await import(pathToFileURL(WB.index).href + '?startup=' + process.pid)).default;
-  for (const [route, key] of [['/admin/identity', '/admin/identity'], ['/admin/limb', '/admin/limb']]) {
+  for (const [route, key] of [['/admin/identity', '/admin/identity'], ['/admin/limb', '/admin/limb'], ['/admin/limb/all', '/admin/limb/all']]) {
     for (const method of ['GET', 'HEAD']) {
       const response = await worker.fetch(new Request('https://iptv.example' + route, {method}), {BUCKET: {}}, {waitUntil() {}});
       assert.equal(response.status, 200, method + ' ' + route);

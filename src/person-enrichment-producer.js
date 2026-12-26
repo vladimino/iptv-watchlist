@@ -1,4 +1,4 @@
-// AIR-756 (ADR 0236 section 5-7). ONE unit of Person Enrichment against INJECTED ports. Runs only inside the drain's Person lane, and nothing here reads or writes while the `person` scope is off (the default).
+// AIR-756 (ADR 0236 section 5-7). ONE unit of Person Enrichment against INJECTED ports. Runs only inside the Person executor's lane, and nothing here reads or writes while the `person` scope is off (the default).
 //
 // The WRITER PORT contract (`deps.commit`) mirrors the approved conditional receipt+state batch: the port receives the effect AND the exact guarded outcome statement and MUST execute both in ONE fenced batch (the outcome
 // applies only when its guards hold: lease, control generation, plan and refresh epochs, parent Person epoch, no pending causal signal, not retired), under an idempotent request id. It answers one of
@@ -12,7 +12,7 @@ const keptAsVariant=(decision,replaced,current)=>decision.display&&!replaced&&de
 import {decideName,mayReplace,rankOf,aiEligible,candidateOfFact,clean,retryAt as backoff,recheckAt,causeDigest} from './person-enrichment-plan.js';
 import {declaredLanguage} from './localization-resolution.js';
 import {lookup,lookupPortrait} from './person-enrichment-sources.js';
-import {runBatch,ATTEMPT_CAP,BROKEN_CAP,PROMPT_VERSION,DEFAULT_MODEL,inputDigest,scriptOf} from './person-enrichment-ai.js';
+import {runBatch,ATTEMPT_CAP,BROKEN_CAP,PROMPT_VERSION,DEFAULT_MODEL,STRONG_MODEL,inputDigest,scriptOf} from './person-enrichment-ai.js';
 import {readScope,recordOutcome,outcomeStatement,aiOutcomeStatement,readAiState,answeredDigestOf} from './person-enrichment-store.js';
 
 export const CODE_VERSION='pn-1';
@@ -112,11 +112,21 @@ export async function stepWork(env,{work,deps,generation,leaseId,now}){
 // The AI row snapshot (revision, terminal answer) is read HERE, before the model call, and travels in every outcome's guards: a late or replayed response of an older attempt no longer matches and writes nothing.
 // Eligibility is decided per person from those facts and the exact input digest (model + prompt version + input line); a failed, stale or already answered input is never sent. Every item (accepted, null or retry) is ONE conditional
 // outcome through the same fenced port (`effect:null` for state-only), under an idempotent request id.
-// the counts of one input, kept in `gaps_json`: answered attempts and broken single-Person answers
-const countGaps=(attempts,broken)=>[...(attempts?['attempts:'+attempts]:[]),...(broken?['broken:'+broken]:[])];
+// the counts of one input, kept in `gaps_json`: answered attempts, broken single-Person answers and whether the stronger model has answered
+const countGaps=(attempts,broken,strong=false)=>[...(attempts?['attempts:'+attempts]:[]),...(broken?['broken:'+broken]:[]),...(strong?['strong']:[])];
 const exhaustedReason=(attempts,broken)=>attempts>=ATTEMPT_CAP?'model_exhausted':broken>=BROKEN_CAP?'model_broken_exhausted':null;
-const exhaustedOutcome=(reason,digest,attempts,broken)=>({status:'complete_with_gaps',reason,sourceVersion:digest,codeVersion:PROMPT_VERSION,gaps:[reason,...countGaps(attempts,broken)]});
-export async function stepAi(env,{persons,deps,generation,leaseId,now,model=DEFAULT_MODEL}){
+const closedOutcome=(reason,digest,attempts,broken,strong)=>({status:'complete_with_gaps',reason,sourceVersion:digest,codeVersion:PROMPT_VERSION,gaps:[reason,...countGaps(attempts,broken,strong)]});
+const REASKED=new Set(['model_null','model_exhausted']);
+// Which model is asked (owner decision 2026-12-25, ADR 0236 amendment). The INPUT digest stays bound to the first model, so escalation never changes it and never restarts the counts: only the row state of that digest says whether
+// an ask already failed. `reask` is the reason of a row closed before the stronger model existed (or without ever asking it): it is asked once and closed again whatever the answer says.
+function routeOf(row,digest){
+ const same=Boolean(row)&&row.sourceVersion===digest;
+ const reask=same&&row.status==='complete_with_gaps'&&REASKED.has(row.reason)&&!row.strong?row.reason:null;
+ const unsettled=same&&(row.attempts>0||row.broken>0||((row.status==='due'||row.status==='deferred_repair')&&row.failures>0));
+ return {same,reask,strong:unsettled||Boolean(reask)};
+}
+const sumCost=costs=>costs.every(cost=>cost.known)?{known:true,...Object.fromEntries(['inputTokens','outputTokens','usd','neurons'].map(key=>[key,costs.reduce((sum,cost)=>sum+cost[key],0)])),usage:null}:{known:false,inputTokens:null,outputTokens:null,usd:null,neurons:null,usage:null};
+export async function stepAi(env,{persons,deps,generation,leaseId,now,model=DEFAULT_MODEL,strongModel=STRONG_MODEL}){
  const scope=await readScope(env);
  if(!scope.activated||!scope.enabled)return {ran:false,reason:'scope_off'};
  const eligible=[],skippedSettled=[];
@@ -130,65 +140,95 @@ export async function stepAi(env,{persons,deps,generation,leaseId,now,model=DEFA
  };
  for(const base of persons){
   const row=await readAiState(env,base.personId);
-  const person={...base,aiRevision:row?row.revision:null,answeredDigest:answeredDigestOf(row),aiFailures:row?.failures||0,aiAttempts:0,aiBroken:0};
+  const person={...base,aiRevision:row?row.revision:null,aiFailures:row?.failures||0,aiAttempts:0,aiBroken:0};
   const item={id:person.personId,original:person.original,aliases:person.aliases,script:scriptOf(person.original)};
   const digest=await inputDigest({model,promptVersion:PROMPT_VERSION,items:[item]});
   // the count belongs to one exact input: a changed input, model or prompt version starts again
-  if(row&&row.sourceVersion===digest){person.aiAttempts=row.attempts;person.aiBroken=row.broken;}
+  const route=routeOf(row,digest);
+  if(route.same){person.aiAttempts=row.attempts;person.aiBroken=row.broken;person.aiStrong=row.strong;}
+  person.answeredDigest=route.reask?null:answeredDigestOf(row);
   const verdict=aiEligible({cohort:person.cohort,effectiveFact:person.effective,keys:person.keys,lookups:person.lookups,original:person.original,inputDigest:digest,answeredDigest:person.answeredDigest});
   // a causal re-arm reopens an exhausted row with the same input: it is closed again without asking the model
-  const spent=verdict.eligible&&exhaustedReason(person.aiAttempts,person.aiBroken);
-  if(spent)skippedSettled.push(await stateOnly({person,digest},exhaustedOutcome(spent,digest,person.aiAttempts,person.aiBroken)));
-  else if(verdict.eligible)eligible.push({person,item,digest});
+  const spent=verdict.eligible&&!route.reask&&exhaustedReason(person.aiAttempts,person.aiBroken);
+  if(spent)skippedSettled.push(await stateOnly({person,digest},closedOutcome(spent,digest,person.aiAttempts,person.aiBroken,person.aiStrong)));
+  else if(verdict.eligible)eligible.push({person,item,digest,strong:route.strong,reask:route.reask});
   // An AI row that is due (a retry) but whose Person no longer needs the model is settled by the typed state itself: a sufficient name, a non-historical Person, no original or an answer that is already current is `not_applicable`
   // (a causal re-arm reopens it). Without this a due row of an ineligible Person would be picked again and again. Unanswered lookups are a wait, not a verdict: the row stays due.
   else if(row&&(row.status==='due'||row.status==='deferred_repair')&&verdict.reason!=='lookups_unanswered'&&verdict.reason!=='inventory_unknown')skippedSettled.push(await stateOnly({person,digest},{status:'not_applicable',reason:verdict.reason,sourceVersion:digest,codeVersion:PROMPT_VERSION}));
  }
  const closed=skippedSettled.filter(item=>item.status==='applied').length; // rows closed `not_applicable` by this call, without asking the model
  if(!eligible.length)return {ran:false,reason:'none_eligible',skipped:persons.length,settled:skippedSettled.length,closed};
- const batch=await runBatch({runner:deps.aiRunner,model,items:eligible.map(entry=>entry.item)});
- const byId=new Map(eligible.map(entry=>[entry.item.id,entry]));
+ // At most TWO bounded requests: the first asks to the cheap model, the repeated ones to the stronger model. A thrown call of the second group, after the first one was committed, is left unwritten and asked again.
+ const results=[],writtenByAttempt={},calls=[],retry=[],rejected=[];let exhausted=0,brokenExhausted=0,strongAsked=0,strongWritten=0;
+ const acceptedIds=new Set();
+ for(const [strong,group] of [[false,eligible.filter(entry=>!entry.strong)],[true,eligible.filter(entry=>entry.strong)]]){
+  if(!group.length)continue;
+  const asked=strong?strongModel:model;
+  let batch;
+  try{batch=await runBatch({runner:deps.aiRunner,model:asked,items:group.map(entry=>entry.item)});}
+  catch(error){
+   if(!calls.length)throw error;
+   try{console.warn(JSON.stringify({event:'person_ai_call_failed',model:asked,items:group.length}));}catch{/* logging never changes the outcome */}
+   continue;
+  }
+  calls.push({...batch,model:asked});
+  if(strong){strongAsked+=group.length;try{console.log(JSON.stringify({event:'person_ai_escalated',model:asked,items:group.length}));}catch{/* logging never changes the outcome */}}
+  await settleGroup(group,batch,asked,strong);
+ }
+ const costs=calls.map(call=>call.cost),unusableCalls=calls.filter(call=>call.unusable);
+ return {ran:true,results,closed,written:results.filter(item=>item.status==='applied'&&acceptedIds.has(item.id)&&!item.outcome).map(item=>item.id),retry,rejected,cost:sumCost(costs),costs,unusable:unusableCalls[0]?.unusable??null,unusableCalls:unusableCalls.length,writtenByAttempt,exhausted,brokenExhausted,strongAsked,strongWritten,model:calls[0].model,inputDigest:calls[0].inputDigest};
+
+ async function settleGroup(group,batch,asked,strong){
+ const byId=new Map(group.map(entry=>[entry.item.id,entry]));
  // AIR-1003: a billed call that settled nothing must not be silent. Counts and a fixed reason only: no payload, no ids, no names.
- if(batch.unusable)try{console.warn(JSON.stringify({event:'person_ai_batch_unusable',reason:batch.unusable,model,items:eligible.length,outputTokens:batch.cost.outputTokens}));}catch{/* logging never changes the outcome */}
- const results=[],writtenByAttempt={};let exhausted=0,brokenExhausted=0;
- const acceptedIds=new Set(batch.accepted.map(item=>item.id));
+ if(batch.unusable)try{console.warn(JSON.stringify({event:'person_ai_batch_unusable',reason:batch.unusable,model:asked,items:group.length,outputTokens:batch.cost.outputTokens}));}catch{/* logging never changes the outcome */}
+ for(const item of batch.accepted)acceptedIds.add(item.id);
+ retry.push(...batch.retry);rejected.push(...batch.rejected);
  for(const accepted of batch.accepted){
   const entry=byId.get(accepted.id);
   const candidate={value:accepted.value,source:'ai',kind:'ru_translation',validated:true};
   const decision=decideName({original:entry.person.original,candidates:[candidate]});
   const replaceDisplay=Boolean(decision.display)&&mayReplace(entry.person.effective,candidate);
-  const names=effectNames(decision,replaceDisplay,entry.person.effective,{ai:{model,promptVersion:PROMPT_VERSION,inputDigest:entry.digest,confidence:accepted.confidence,quality:accepted.quality}});
+  const names=effectNames(decision,replaceDisplay,entry.person.effective,{ai:{model:asked,promptVersion:PROMPT_VERSION,inputDigest:entry.digest,confidence:accepted.confidence,quality:accepted.quality}});
   const attempt=entry.person.aiAttempts+1;
-  const outcome={status:'complete',reason:names.display?'written':'display_kept',sourceVersion:entry.digest,codeVersion:PROMPT_VERSION,gaps:countGaps(attempt,entry.person.aiBroken)};
+  const outcome={status:'complete',reason:names.display?'written':'display_kept',sourceVersion:entry.digest,codeVersion:PROMPT_VERSION,gaps:countGaps(attempt,entry.person.aiBroken,strong||entry.person.aiStrong)};
   const unitKey=`enrich:pn:${entry.person.personId}:name:ai:${PROMPT_VERSION}`;
   const requestId=await causeDigest({unitKey,inputDigest:entry.digest,planEpoch:entry.person.planEpoch,aiRevision:entry.person.aiRevision,status:'complete'});
   const result=await deps.commit(env,{personId:entry.person.personId,unitKey,requestId,at:now,source:'ai',guards:{generation,leaseId,planEpoch:entry.person.planEpoch,parentEpoch:entry.person.parentEpoch,personRevision:entry.person.revision,aiRevision:entry.person.aiRevision},
-   effect:{display:names.display,variants:names.variants,original:entry.person.original,conflicts:[],proof:{source:'ai',model,promptVersion:PROMPT_VERSION,inputDigest:entry.digest,confidence:accepted.confidence,quality:accepted.quality},sourceVersion:entry.digest},
+   effect:{display:names.display,variants:names.variants,original:entry.person.original,conflicts:[],proof:{source:'ai',model:asked,promptVersion:PROMPT_VERSION,inputDigest:entry.digest,confidence:accepted.confidence,quality:accepted.quality},sourceVersion:entry.digest},
    outcomeStatement:aiOutcomeStatement({personId:entry.person.personId,parentEpoch:entry.person.parentEpoch,planEpoch:entry.person.planEpoch,outcome,generation,leaseId,now,cohort:entry.person.cohort,expectedRevision:entry.person.aiRevision,personRevision:entry.person.revision})});
   const status=checked(result);
-  if(status==='applied')writtenByAttempt[attempt]=(writtenByAttempt[attempt]||0)+1;
+  if(status==='applied'){writtenByAttempt[attempt]=(writtenByAttempt[attempt]||0)+1;if(strong)strongWritten++;}
   results.push({id:accepted.id,state:outcome.status,status});
  }
- for(const rejected of batch.rejected){
-  const entry=byId.get(rejected.id);
-  if(!entry)continue;
-  if(rejected.reason==='null_name')results.push(await stateOnly(entry,{status:'complete_with_gaps',reason:'model_null',sourceVersion:entry.digest,codeVersion:PROMPT_VERSION,gaps:['model_null',...countGaps(entry.person.aiAttempts+1,entry.person.aiBroken)]}));
- }
- for(const id of batch.retry){
+ // every other item: a null entry of the right shape, or one the response did not settle
+ const nulls=batch.rejected.filter(item=>item.reason==='null_name').map(item=>item.id);
+ for(const id of [...nulls,...batch.retry]){
   const entry=byId.get(id);
   if(!entry)continue;
-  const reason=(batch.rejected.find(item=>item.id===id)||{}).reason||batch.batchFailure||'unanswered';
-  // only a well-formed answer about this Person is an attempt (`batch.attempted`); a broken answer counts apart, and only when this Person was asked alone. The backoff is unchanged
-  const attempts=entry.person.aiAttempts+(batch.attempted.includes(id)?1:0);
-  const broken=entry.person.aiBroken+(batch.unusable&&eligible.length===1?1:0);
+  const isNull=nulls.includes(id);
+  const reason=isNull?'model_null':(batch.rejected.find(item=>item.id===id)||{}).reason||batch.batchFailure||'unanswered';
+  // only a well-formed answer about this Person is an attempt (a null or `batch.attempted`); a broken answer counts apart, and only when this Person was asked alone. The backoff is unchanged
+  const answered=isNull||batch.attempted.includes(id),alone=Boolean(batch.unusable)&&group.length===1;
+  const attempts=entry.person.aiAttempts+(answered?1:0);
+  const broken=entry.person.aiBroken+(alone?1:0);
+  const askedStrong=entry.person.aiStrong||(strong&&answered);
+  if(entry.reask){
+   // a re-asked closed row never goes back to `due`: an answer closes it for good; broken single answers are counted up to their cap; anything else writes nothing
+   if(answered||alone)results.push(await stateOnly(entry,closedOutcome(entry.reask,entry.digest,attempts,broken,askedStrong||broken>=BROKEN_CAP)));
+   continue;
+  }
+  // a null of the cheap model is not final: the stronger model is asked next
+  if(isNull&&strong){results.push(await stateOnly(entry,closedOutcome(reason,entry.digest,attempts,broken,true)));continue;}
   const spent=exhaustedReason(attempts,broken);
   if(spent){
-   const closedRow=await stateOnly(entry,exhaustedOutcome(spent,entry.digest,attempts,broken));
+   const closedRow=await stateOnly(entry,closedOutcome(spent,entry.digest,attempts,broken,askedStrong));
    if(closedRow.status==='applied'){if(spent==='model_exhausted')exhausted++;else brokenExhausted++;}
    results.push(closedRow);
    continue;
   }
-  results.push(await stateOnly(entry,{status:'due',reason,failureClass:'repairable',failureSignature:reason,retryAt:backoff(now,entry.person.aiFailures+1),sourceVersion:entry.digest,codeVersion:PROMPT_VERSION,gaps:attempts||broken?countGaps(attempts,broken):null}));
+  const gaps=countGaps(attempts,broken,askedStrong);
+  results.push(await stateOnly(entry,{status:'due',reason,failureClass:'repairable',failureSignature:reason,retryAt:backoff(now,entry.person.aiFailures+1),sourceVersion:entry.digest,codeVersion:PROMPT_VERSION,gaps:gaps.length?gaps:null}));
  }
- return {ran:true,results,closed,written:results.filter(item=>item.status==='applied'&&acceptedIds.has(item.id)&&!item.outcome).map(item=>item.id),retry:batch.retry,rejected:batch.rejected,cost:batch.cost,unusable:batch.unusable,writtenByAttempt,exhausted,brokenExhausted,model,inputDigest:batch.inputDigest};
+ }
 }

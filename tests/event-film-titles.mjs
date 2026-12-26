@@ -228,3 +228,9 @@ const canonical=async(file,filmId)=>{const answer=(await ReadModel.displayTitles
  assert.equal(JSON.stringify([...records]),before,'the stored payloads are unchanged');
 }
 console.log('event-film-titles ok');
+{// A film_id prediction Event names the canonical film.id: its rows show the current title too, and a Film without one keeps the stored text.
+ const file=world(),event={id:'fid',type:'enrichment',at:AT,details:{success:[{filmId:'film:tmdb:100',title:'Stored EN',rating:4}],failure:[{filmId:'film:tmdb:104',title:'Stored 104'}]}};
+ const {body}=await route(file,await seed(file,[event])).get();
+ assert.deepEqual([by(body,'fid').details.success[0].title,by(body,'fid').details.failure[0].title],['Рецензированное','Stored 104']);
+ console.log('event film titles: canonical film.id rows ok');
+}

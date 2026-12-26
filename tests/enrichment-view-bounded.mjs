@@ -14,7 +14,7 @@ import {installViewIndexFixture} from './view-index-fixture.mjs';
 const workerSrc=fs.readFileSync('src/worker.js','utf8');
 const enrichmentSrc=fs.readFileSync('src/enrichment.js','utf8');
 const appSrc=fs.readFileSync('public/app.js','utf8');
-const viewStart=enrichmentSrc.indexOf('async function enrichmentView');
+const viewStart=enrichmentSrc.indexOf('async function viewScreen');
 const viewEnd=enrichmentSrc.indexOf('\nasync function attachEnrichmentPersonal');
 assert.ok(viewStart>0&&viewEnd>viewStart,'enrichmentView is present');
 const viewFn=enrichmentSrc.slice(viewStart,viewEnd);

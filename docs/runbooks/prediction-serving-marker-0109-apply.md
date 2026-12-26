@@ -1,6 +1,6 @@
 # Predictions serving marker, migration 0109: apply plan (AIR-891, ADR 0245 P11a)
 
-**Status: not applied; the owner assigned number 0109 on 25 Dec 2026; that is not an apply GO.** The apply needs its own owner GO under the [schema delivery gate](../process/agent-workflow.md#global-d1-schema-delivery-from-migration-0068). A merge or deploy does not run it. Present schema state is read live before any apply. This plan does not cover the flip to `film_id`, which is a separate owner operation.
+**Status: applied 25 Dec 2026 17:18:36 UTC ([evidence](../evidence/d1-migration/air-891-0109-apply-2026-12-25.md)); do not re-apply. Accepted by an independent readback on 26 Dec 2026 ([evidence](../evidence/d1-migration/schema-0108-0110-acceptance-2026-12-26.md)).** The apply needs its own owner GO under the [schema delivery gate](../process/agent-workflow.md#global-d1-schema-delivery-from-migration-0068). A merge or deploy does not run it. Present schema state is read live before any apply. This plan does not cover the flip to `film_id`, which is a separate owner operation.
 
 ## Scope and pins
 

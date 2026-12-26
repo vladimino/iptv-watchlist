@@ -100,11 +100,9 @@ assert.equal(records.get('epg/resolver-continuation.json').nextCatchUpAt,'2026-1
 
 const app=fs.readFileSync('public/app.js','utf8'),ui=vm.createContext({Date,Intl,URL,Set,Map});
 vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+app.replace(/init\(\);\s*$/,''),ui);
-ui.input={...footer,lastRun:null};
-assert.equal(vm.runInContext('footerStatusText(input)',ui).nextLine,'Следующий запуск по расписанию: —');
-assert.equal(vm.runInContext('footerStatusText(input)',ui).nextRun,'—');
-ui.input={...footer,predictions:{...footer.predictions,nextScheduledRun:'2026-10-28T06:20:00.000Z'},lastRun:null};
-assert.equal(vm.runInContext('footerStatusText(input)',ui).nextLine,'Следующий запуск по расписанию: —','a leftover wire time is not shown as a next Task run');
+const predictionsNext=facts=>{ui.input={state:{...facts,integrations:{sources:[{id:'predictions',state:'healthy',code:'ok'}]}}};return vm.runInContext('footerView(input).cards[0].next',ui);};
+assert.equal(predictionsNext(footer),null,'no next Task run is shown');
+assert.equal(predictionsNext({...footer,predictions:{...footer.predictions,nextScheduledRun:'2026-10-28T06:20:00.000Z'}}),null,'a leftover wire time is not shown as a next Task run');
 state.now=at('2026-07-01T05:33:00Z');footer=await get('/api/enrichment/footer/status');
 assert.equal(footer.predictions.nextScheduledRun,null);
 state.now=at('2026-07-01T05:00:00Z');

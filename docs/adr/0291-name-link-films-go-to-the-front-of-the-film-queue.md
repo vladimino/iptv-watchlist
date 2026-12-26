@@ -7,6 +7,7 @@
 **Related work:** [AIR-1013](https://trello.com/c/v0KwICCg)
 **Supersedes:** None. It temporarily amends points 2 and 4 of [ADR 0282](0282-films-without-core-go-before-all-other-film-work.md).
 **Superseded by:** None
+**Amended by ADR 0308:** Amended in part by [ADR 0308](0308-a-name-link-film-stays-at-the-front-while-any-needed-credits-row-runs.md) (Accepted 2026-12-26; [Approval source](https://github.com/vladimino/iptv-watchlist/pull/2337#issuecomment-8088680452)): point 1 counts any runnable credits row the name link needs, not only `letterboxd` rows.
 
 ## Context
 

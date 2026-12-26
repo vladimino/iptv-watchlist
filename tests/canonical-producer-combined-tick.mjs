@@ -87,7 +87,7 @@ const note=(label,w,run)=>{const entry={label,d1Statements:w.meter.statements,d1
 {
  const w=worldOf();
  const run=await fire(w);
- assert.deepEqual(run.settled.map(s=>s.status),['fulfilled','fulfilled','fulfilled','fulfilled']);
+ assert.deepEqual(run.settled.map(s=>s.status),['fulfilled','fulfilled','fulfilled','fulfilled','fulfilled']);
  note('producer idle + discovery',w,run);
  assert.equal(w.created.producer.length,0);
  assert.equal(rows(w.file,"SELECT COUNT(*) AS n FROM canonical_producer_chain")[0].n,0,'the idle Producer path writes nothing');
@@ -97,7 +97,7 @@ const note=(label,w,run)=>{const entry={label,d1Statements:w.meter.statements,d1
  const w=worldOf();await stopDue(w);
  const base=w.meter.statements;w.meter.statements=0;w.meter.batches=0;
  const run=await fire(w,{when:Date.now()});
- assert.deepEqual(run.settled.map(s=>s.status),['fulfilled','fulfilled','fulfilled','fulfilled']);
+ assert.deepEqual(run.settled.map(s=>s.status),['fulfilled','fulfilled','fulfilled','fulfilled','fulfilled']);
  assert.equal(w.created.producer.length,1,'the recover created the deterministic successor');
  note('producer recover+create + discovery',w,run);void base;
 }
@@ -139,7 +139,7 @@ const seedDiscovery=async w=>{
  const w=worldOf();await seedDiscovery(w);await stopDue(w);
  w.meter.statements=0;w.meter.batches=0;w.meter.r2=0;
  const run=await fire(w);
- assert.deepEqual(run.settled.map(s=>s.status),['fulfilled','fulfilled','fulfilled','fulfilled']);
+ assert.deepEqual(run.settled.map(s=>s.status),['fulfilled','fulfilled','fulfilled','fulfilled','fulfilled']);
  assert.deepEqual(discoveryTicks(run.logs),soloTicks,'the Discovery outcome of the combined firing equals its standalone outcome');
  assert.equal(w.created.producer.length,1,'the Producer recovered its own due chain in the same firing');
  const entry=note('eligible discovery recovery + producer recover+create',w,run);
@@ -155,7 +155,7 @@ const seedDiscovery=async w=>{
  w.env.PRODUCER_WORKFLOW={create:async({id})=>{attempts++;if(attempts===1)throw new Error('Network connection lost.');w.created.producer.push(id);}};
  w.meter.statements=0;w.meter.batches=0;w.meter.r2=0;
  const run=await fire(w);
- assert.deepEqual(run.settled.map(s=>s.status),['fulfilled','fulfilled','fulfilled','fulfilled']);
+ assert.deepEqual(run.settled.map(s=>s.status),['fulfilled','fulfilled','fulfilled','fulfilled','fulfilled']);
  assert.equal(attempts,2,'one lost create answer and one revalidated retry of the same id');
  assert.equal(new Set(w.created.producer).size,1);
  assert.deepEqual(discoveryTicks(run.logs),soloTicks,'the Discovery outcome is unchanged next to the uncertain-create series');
@@ -178,7 +178,7 @@ const seedDiscovery=async w=>{
  const w=worldOf();await seedDiscovery(w);await stopDue(w);seedEnrichment(w);
  w.meter.statements=0;w.meter.batches=0;w.meter.r2=0;
  const run=await fire(w);
- assert.deepEqual(run.settled.map(s=>s.status),['fulfilled','fulfilled','fulfilled','fulfilled']);
+ assert.deepEqual(run.settled.map(s=>s.status),['fulfilled','fulfilled','fulfilled','fulfilled','fulfilled']);
  assert.deepEqual(w.enrichmentCreated,['ce-00000002'],'the Enrichment recovery claimed the next seq and created the deterministic instance in the same firing');
  assert.equal(w.created.producer.length,1,'the Producer recovered its own due chain in the same firing');
  assert.equal(w.created.discovery.length,base.created.discovery.length,'the Discovery recovery is unchanged by the Enrichment participant');
@@ -209,7 +209,7 @@ const seedDiscovery=async w=>{
   await seedDiscovery(w);
   w.meter.statements=0;w.meter.batches=0;w.meter.r2=0;
   const run=await fire(w,{clock:Clock});
-  assert.deepEqual(run.settled.map(s=>s.status),['fulfilled','fulfilled','fulfilled','fulfilled']);
+  assert.deepEqual(run.settled.map(s=>s.status),['fulfilled','fulfilled','fulfilled','fulfilled','fulfilled']);
   const entry=note(label,w,run);
   const autorun=(await call({})).autorun;
   assert.deepEqual([autorun.stopped,autorun.portions,autorun.progress.examined,autorun.progress.gate.ok],['complete',1,250,true],JSON.stringify(autorun));
@@ -235,7 +235,7 @@ const seedDiscovery=async w=>{
  w.env.BUCKET={get:async()=>{throw new Error('r2 down');},put:async()=>{throw new Error('r2 down');},list:async()=>{throw new Error('r2 down');}};
  w.env.DISCOVERY_WORKFLOW={create:async()=>{throw new Error('discovery workflow down');},get:async()=>{throw new Error('down');}};
  const run=await fire(w);
- assert.deepEqual(run.settled.map(s=>s.status),['fulfilled','fulfilled','fulfilled','fulfilled'],'neither promise rejects the firing');
+ assert.deepEqual(run.settled.map(s=>s.status),['fulfilled','fulfilled','fulfilled','fulfilled','fulfilled'],'neither promise rejects the firing');
  assert.equal(w.created.producer.length,1,'a failing Discovery path never prevents the Producer recovery');
  assert.ok(discoveryTicks(run.logs).every(t=>t.state==='failed'||t.state==='refused'||t.reason==='fast_tick_error'||t.reason==='workflow_unavailable')||discoveryTicks(run.logs).length===0,'the Discovery failure is its own typed outcome');
 }
@@ -244,7 +244,7 @@ const seedDiscovery=async w=>{
  const w=worldOf();await seedDiscovery(w);await stopDue(w);
  w.env.PRODUCER_WORKFLOW={create:()=>{throw new Error('producer workflow down');}};
  const run=await fire(w);
- assert.deepEqual(run.settled.map(s=>s.status),['fulfilled','fulfilled','fulfilled','fulfilled']);
+ assert.deepEqual(run.settled.map(s=>s.status),['fulfilled','fulfilled','fulfilled','fulfilled','fulfilled']);
  assert.deepEqual(discoveryTicks(run.logs),soloTicks,'the Discovery outcome equals its standalone outcome although the Producer path failed');
  assert.equal(w.created.discovery.length,1,'the Discovery recovery created its instance: the Producer failure stayed inside its own promise');
  assert.ok(rows(w.file,"SELECT COUNT(*) AS n FROM canonical_producer_chain")[0].n===1,'the chain row exists: the Producer failure stayed inside its own promise');

@@ -1,4 +1,4 @@
-// AIR-697 (ADR 0290): the separate Person executor. Owner selector and switch, write fence, lease, time share of signal admission with slow statements, and the selection rules it took from the drain. Real migrated schema, injected providers.
+// AIR-697 (ADR 0290): the separate Person executor. Sole ownership of Person work, write fence, lease, time share of signal admission with slow statements, and the selection rules it took from the drain. Real migrated schema, injected providers.
 import {SIGNAL_PENDING_INDEX} from './support/enrichment-signal-index.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -41,7 +41,6 @@ async function world({scope=true}={}){
  const file=path.join(root,'w-'+(n++)+'.sqlite');fs.copyFileSync(template,file);
  for(const text of [VERIFY,"UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1","UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1",BASELINE,
   `INSERT INTO catalog_enrichment_control (id,state,generation,revision,updated_at,updated_by) VALUES (1,'inactive',0,1,'${T}','owner');UPDATE catalog_enrichment_control SET state='active',generation=1,revision=2;`])assert.equal(sqlite(file,text).status,0);
- assert.equal(sqlite(file,`INSERT INTO projection_run (projection,finished_at,outcome,summary_json) VALUES ('person_enrichment_executor','${T}','executor','{}')`).status,0);
  if(scope)assert.equal(sqlite(file,`INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('person',1,1,1,'${T}');`).status,0);
  const env={DB:d1Standin(file)};
  assert.equal(sqlite(file,`INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('${PID}','tmdb_actor/62',1,'${T}');`).status,0);
@@ -72,6 +71,13 @@ const run=(w,fetchImpl,over={})=>E.drainPerson(w.env,{runId:'run-'+(tick++)+'-'+
 const exec=(w,text)=>{const r=sqlite(w.file,text);assert.equal(r.status,0,r.stderr);};
 const one=(w,text)=>rows(w.file,text)[0].n;
 const STEP={statements:2500,sliceMs:1e9}; // the test clock moves per reading: the statement budget bounds a slice
+// AIR-1157 (ADR 0303): only the pause read fails; the instance must go on as running.
+const brokenPause=DB=>({prepare:sql=>{if(sql.includes('background_pause'))throw new Error('D1_ERROR: overloaded');return DB.prepare(sql);},batch:statements=>DB.batch(statements),exec:sql=>DB.exec(sql)});
+{
+ const w=await world();
+ const out=await run({env:{...w.env,DB:brokenPause(w.env.DB)}},provider());
+ assert.notEqual(out.stop,'paused','a failed pause read does not stop a running people slice');
+}
 const BIG={statements:20000,sliceMs:1e9};
 const UNITS=5;
 // `history` Persons with a key, already admitted; `backlog` bootstrap admissions still pending
@@ -131,15 +137,12 @@ async function starved({history=0,backlog=0,films=[]}={}){
  assert.ok(events.length>=1);assert.deepEqual(Object.keys(events[0]).sort(),['class','code','event','name','stage']);
  assert.equal(logged.some(line=>/person_enrichment_state|SELECT|no such table/i.test(line)),false);
 }
-// 12. Nothing is written under a publication hold, and an executor that is not selected does nothing
+// 12. Nothing is written under a publication hold
 {
  const w=await starved({history:10});
  const fetchImpl=provider();
  const result=await run(w,fetchImpl,{shouldYield:async()=>({evidence:'epg_stage'})});
  assert.equal(result.stop,'held');assert.equal(result.counts.personUnits,0);assert.equal(fetchImpl.persons().length,0);
- await Lane.setPersonExecutor(w.env,{on:false,by:'owner',at:T});
- assert.equal((await run(w,fetchImpl)).stop,'not_selected');assert.equal(fetchImpl.persons().length,0);
- await Lane.setPersonExecutor(w.env,{on:true,by:'owner',at:T});
  assert.ok((await run(w,fetchImpl)).counts.personUnits>0);
 }
 // 13. A failing priority read is logged once, is not repeated in the run, and the ordinary Person picks go on
@@ -187,15 +190,22 @@ async function starved({history=0,backlog=0,films=[]}={}){
  await assert.rejects(E.runPersonWorkflow(w2.env,{},{do:async(name,fn)=>fn(),sleep:async(name,ms)=>{healthy.push(ms);throw new Error('stop');}},{instanceId:'person-1',clock,fetchImpl:provider(),budget:STEP}),/stop/);
  assert.ok(healthy[0]>=E.MIN_SLEEP_MS,String(healthy));
 }
-// 14b. ADR 0290: one live lease admits one instance; the reconcile creates none while it lives, and none while not selected
+// 14b. ADR 0290: one live lease admits one instance; the reconcile creates none while it lives, and none while enrichment is paused
 {
  const w=await starved({history:10});
  assert.equal(await E.acquirePersonLease(w.env,{leaseId:'person-a',now:clock()}),true);
  assert.equal((await run(w,provider())).stop,'lease_held');
  const created=[],reconcile=at=>E.reconcilePerson(w.env,{clock:()=>Date.parse(at),create:async id=>{created.push(id);}});
  assert.equal((await reconcile(clock())).result,'running');
+ // ADR 0307: the owner's press looks up the live holder, which permits it under a pause; the schedule does not.
+ {
+  const seen=[],env={...w.env,PERSON_ENRICHMENT_WORKFLOW:{create:async()=>assert.fail('no second instance'),get:async id=>{seen.push(id);return {id};}}};
+  const press=at=>E.reconcilePerson(env,{clock:()=>Date.parse(clock()),ownerAt:at});
+  assert.equal((await press(null)).result,'running');assert.deepEqual(seen,[]);
+  assert.equal((await press(clock())).result,'running');assert.deepEqual(seen,['person-a']);
+ }
  assert.equal((await reconcile('2027-01-06T10:00:00.000Z')).result,'created');
- await Lane.setPersonExecutor(w.env,{on:false,by:'owner',at:T});
+ exec(w,"UPDATE catalog_enrichment_control SET state='paused',generation=generation+1,revision=revision+1");
  assert.equal((await reconcile('2027-01-06T10:00:00.000Z')).result,'held');
  assert.equal(created.length,1);
 }
@@ -307,35 +317,28 @@ async function unanswered(){
  assert.notEqual(result.stop,'error_backoff',JSON.stringify(result.counts));
  assert.ok(fetchImpl.persons().some(n=>Number(n)>=100&&Number(n)<110),'history still runs: '+fetchImpl.persons().join(','));
 }
-// 30. ADR 0290 (amendment): exactly one owner does Person work, switched by one row without a deploy
-const drainRun=(w,fetchImpl)=>D.drain(w.env,{runId:'drain-'+(tick++),clock,tools:{},fetchImpl});
+// 30. ADR 0290 (amendment 2026-12-26): the executor owns Person work unconditionally. The dormant selector row of the retired switch changes nothing, whatever it says; the Film drain does no Person work
 const signals=w=>one(w,"SELECT COUNT(*) n FROM enrichment_signal WHERE kind='person_admitted' AND state='pending'");
-{
+for(const outcome of [null,'executor','drain']){
  const w=await starved({history:10,backlog:50});
- // selected: the drain neither admits nor enriches a Person, and pending Person work is no reason for it to run
- let fetchImpl=provider();const pending=signals(w);
- const idle=await drainRun(w,fetchImpl);
- assert.equal(signals(w),pending);assert.equal(fetchImpl.persons().length,0);assert.equal(idle.counts.personSignals,0);assert.equal(idle.counts.personUnits,0);
- assert.equal(await D.hasRunnableWork(w.env,{now:clock()}),false);
- assert.ok((await run(w,fetchImpl)).counts.personUnits>0);
- // switched off: the executor does nothing and the drain lane works as before
- await Lane.setPersonExecutor(w.env,{on:false,by:'owner',at:T});
- fetchImpl=provider();
- assert.equal((await run(w,fetchImpl)).stop,'not_selected');assert.equal(fetchImpl.persons().length,0);
- assert.equal((await E.reconcilePerson(w.env,{create:async()=>assert.fail('no instance')})).reason,'not_selected');
- await addPerson(w,{id:'person:tmdb_actor/400',roleId:'tmdb_actor/400',tmdb:'400'});
- assert.ok((await drainRun(w,fetchImpl)).counts.personSignals>0,'the drain lane admits again');
+ if(outcome)exec(w,`INSERT INTO projection_run (projection,finished_at,outcome,summary_json) VALUES ('person_enrichment_executor','${T}','${outcome}','{}')`);
+ const fetchImpl=provider();const pending=signals(w);
+ await D.drain(w.env,{runId:'drain-'+(tick++),clock,tools:{},fetchImpl});
+ assert.equal(signals(w),pending);assert.equal(fetchImpl.persons().length,0);
+ assert.equal(await D.hasRunnableWork(w.env,{now:clock()}),false,'pending Person work is no reason for the Film drain to run');
+ assert.ok((await run(w,fetchImpl)).counts.personUnits>0,String(outcome));
 }
-// 31. A switch in the middle of a unit refuses the write of the previous owner: the fence is in the write batch itself
+// 31. A lease lost in the middle of a unit refuses the write; the Film drain's lease never admits a Person write. The fence is in the write batch itself
 {
  const w=await starved({history:5});
- let switched=false;
+ let lost=false;
  const inner=provider();
- const fetchImpl=async url=>{if(!switched&&String(url).includes('/3/person/')){switched=true;await Lane.setPersonExecutor(w.env,{on:false,by:'owner',at:T});}return inner(url);};
+ const fetchImpl=async url=>{if(!lost&&String(url).includes('/3/person/')){lost=true;
+   exec(w,`INSERT INTO projection_run (projection,lease_id,lease_until,started_at) SELECT 'catalog_enrichment',lease_id,lease_until,started_at FROM projection_run WHERE projection='person_enrichment' ON CONFLICT(projection) DO UPDATE SET lease_id=excluded.lease_id,lease_until=excluded.lease_until;UPDATE projection_run SET lease_id='other' WHERE projection='person_enrichment';`);}return inner(url);};
  const before=one(w,"SELECT COUNT(*) n FROM person_localization_source WHERE source='tmdb'");
- const result=await run(w,fetchImpl);
- assert.equal(switched,true);assert.equal(result.stop,'not_selected',JSON.stringify(result));
- assert.equal(one(w,"SELECT COUNT(*) n FROM person_localization_source WHERE source='tmdb'"),before,'nothing written after the switch');
+ await run(w,fetchImpl,{budget:{...STEP,guardMs:1e9}});
+ assert.equal(lost,true);
+ assert.equal(one(w,"SELECT COUNT(*) n FROM person_localization_source WHERE source='tmdb'"),before,'nothing written after the lease was lost');
 }
 // 32. Statements of 60 ms (the placement measured on 24 Dec 2026): signal admission keeps to its TIME share and units take most of the slice; the tick records the rate
 {
@@ -358,7 +361,7 @@ const signals=w=>one(w,"SELECT COUNT(*) n FROM enrichment_signal WHERE kind='per
  const stored=JSON.parse(rows(w.file,"SELECT counts_json j FROM catalog_enrichment_tick WHERE tick_id='person:slow-1'")[0].j);
  assert.equal(stored.msPerStatement,c.msPerStatement);
 }
-// 33. The Worker hands the Catalog Enrichment drain its AI runner (the drain lane is the default owner), and the executor gets one too
+// 33. The Worker hands the executor its AI runner
 {
  const source=fs.readFileSync('src/worker.js','utf8');
  const runner=()=>{};
@@ -370,7 +373,7 @@ const signals=w=>one(w,"SELECT COUNT(*) n FROM enrichment_signal WHERE kind='per
  assert.equal(out.slices,5,'5 x 1200 = 6000 calls');
  assert.equal(names.at(-1),'handover');
 }
- for(const [name,target,method] of [['runCatalogEnrichmentWorkflow','CatalogEnrichmentRunner','run'],['runPersonEnrichmentWorkflow','PersonEnrichmentRunner','runPersonWorkflow']]){
+ for(const [name,target,method] of [['runPersonEnrichmentWorkflow','PersonEnrichmentRunner','runPersonWorkflow']]){
   const line=source.split('\n').find(text=>text.startsWith('async function '+name+'('));
   let deps;
   const call=new Function(target,'PersonEnrichmentAi','UpstreamCooldown','return '+line)({[method]:async(env,payload,step,handed)=>{deps=handed;}},{nativeRunner:()=>runner},{createCoordinator:()=>null});
@@ -379,31 +382,81 @@ const signals=w=>one(w,"SELECT COUNT(*) n FROM enrichment_signal WHERE kind='per
  }
 }
 // 34. A slice that stops the instance before its first unit frees the lease the instance took in an earlier slice
-for(const [stop,off] of [['not_selected',w=>Lane.setPersonExecutor(w.env,{on:false,by:'owner',at:T})],['paused',w=>exec(w,"UPDATE catalog_enrichment_control SET state='paused',generation=generation+1,revision=revision+1")],['scope_off',w=>exec(w,"UPDATE catalog_enrichment_scope SET enabled=0 WHERE scope='person'")]]){
+for(const [stop,off] of [['paused',w=>exec(w,"UPDATE catalog_enrichment_control SET state='paused',generation=generation+1,revision=revision+1")],['scope_off',w=>exec(w,"UPDATE catalog_enrichment_scope SET enabled=0 WHERE scope='person'")]]){
  const w=await starved({history:10});
  assert.equal(await E.acquirePersonLease(w.env,{leaseId:'person-x',now:clock()}),true);
  await off(w);
  assert.equal((await run(w,provider(),{leaseId:'person-x',release:false})).stop,stop);
  assert.equal(rows(w.file,"SELECT lease_id FROM projection_run WHERE projection='person_enrichment'")[0].lease_id,null,stop+' releases the lease');
 }
-// 35. The drain's share baseline is its own ticks: the executor's rows, newer and many, do not displace them
+// 21. ADR 0287 order: the most watched Persons first, whether or not a Watchlist Film credits them; then the other Watchlist Persons; the rest of history is not priority work. TMDB units (portrait, then name) precede Wikidata ones
 {
- const w=await starved({history:10});
- await addPerson(w,{id:'person:tmdb_actor/960',roleId:'tmdb_actor/960',tmdb:'960'});
- const lease='lease-seed4';
- exec(w,`INSERT INTO projection_run (projection,lease_id,lease_until,started_at) VALUES ('person_enrichment','${lease}','2099-01-01T00:00:00.000Z','${T}') ON CONFLICT(projection) DO UPDATE SET lease_id='${lease}',lease_until='2099-01-01T00:00:00.000Z';`);
- await PStore.consumeSignal(w.env,{signal:{kind:'person_admitted',subject:'person:tmdb_actor/960',source:'',part:'',version:1,cause:'x'},generation:Number(rows(w.file,'SELECT generation g FROM catalog_enrichment_control')[0].g),leaseId:lease,now:clock(),cohort:'live'});
- await Lane.setPersonExecutor(w.env,{on:false,by:'owner',at:T});
- const tickRow=(id,at,counts)=>`INSERT INTO catalog_enrichment_tick (tick_id,started_at,finished_at,state,counts_json) VALUES ('${id}','${at}','${at}','finished','${JSON.stringify(counts)}');`;
- const ago=s=>new Date(Date.parse(T)-s*1000).toISOString();
- // the drain's ticks say history is far behind; the executor's newer rows say the opposite
- exec(w,'DELETE FROM catalog_enrichment_tick;'+[...Array(20)].map((_,i)=>tickRow('run-'+i,ago(3600+i),{committedLive:100})+tickRow('person:i-'+i,ago(60+i),{committedBackground:1000})).join(''));
- const fetchImpl=provider();
- await D.drain(w.env,{runId:'drain-base',clock,tools:{},fetchImpl,budget:{...D.BUDGET,personFloor:0}});
- assert.notEqual(fetchImpl.persons()[0],'960','history takes the first pick: '+fetchImpl.persons().join(','));
+ const w=await starved({history:40,films:[860,861,862,863]});
+ const credit=(n,ordinal=0)=>({filmId:'film:tmdb:'+n,role:'actor',source:'tmdb',sourceOrdinal:ordinal});
+ // 971 is watched three times, 972 twice; 970 is on the Watchlist only; 973 is watched once, outside the first set of 500
+ await addPerson(w,{id:'person:tmdb_actor/970',roleId:'tmdb_actor/970',tmdb:'970',credits:[credit(860,0)]});
+ await addPerson(w,{id:'person:tmdb_actor/971',roleId:'tmdb_actor/971',tmdb:'971',credits:[credit(861),credit(862),credit(863)]});
+ await addPerson(w,{id:'person:tmdb_actor/972',roleId:'tmdb_actor/972',tmdb:'972',credits:[credit(860,1),credit(861,1),credit(862,1)]});
+ // 499 more Persons with two watched Films: with 971 and 972 that is 501, the last tied with the 500th, and 973 falls outside
+ exec(w,[...Array(499)].map((_,i)=>`INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('person:tmdb_actor/${7000+i}','tmdb_actor/${7000+i}',1,'${T}');`).join(''));
+ for(let i=0;i<499;i++)await Members.writeRecordEvidence(w.env,{at:T,personId:'person:tmdb_actor/'+(7000+i),expectedRevision:0,records:[{recordId:'person:tmdb_actor/'+(7000+i),source:'tmdb',externalIds:[],aliases:[],credits:[credit(861,2+i),credit(862,2+i)]}]});
+ await addPerson(w,{id:'person:tmdb_actor/973',roleId:'tmdb_actor/973',tmdb:'973',credits:[credit(861,200)]});
+ exec(w,`INSERT INTO watchlist_film (film_id,updated_at) VALUES ('film:tmdb:860','2026-11-01T00:00:00.000Z');`);
+ exec(w,['861','862','863'].map(n=>`INSERT INTO personal_fact (film_id,kind,value,observed_at,source,source_key,observation_id,rev,updated_at) VALUES ('film:tmdb:${n}','watched',1,'${T}','owner','k','${n.padStart(64,'0')}',1,'${T}');`).join(''));
+ const generation=Number(rows(w.file,'SELECT generation g FROM catalog_enrichment_control')[0].g);
+ const select=()=>Priority.priorityWork(w.env,{now:clock(),skip:new Set(),key:Lane.unitKey,consume:async ids=>{
+  const lease='lease-p';
+  exec(w,`UPDATE projection_run SET lease_id='${lease}',lease_until='2099-01-01T00:00:00.000Z' WHERE projection='person_enrichment'`);
+  return Lane.consumeSignalsOf(w.env,{ids,generation,leaseId:lease,now:clock(),canStart:()=>true,limit:1000});}});
+ const done=ids=>exec(w,`UPDATE person_enrichment_state SET status='complete' WHERE person_id IN (${ids.map(id=>`'person:tmdb_actor/${id}'`).join(',')}) AND part<>'person'`);
+ // a ranking cached by the previous set size is recomputed at once after deployment, not after `RANK_MS`
+ exec(w,`INSERT INTO projection_run (projection,summary_json) VALUES ('person_enrichment_priority_cursor','${JSON.stringify({band:0,rankedAt:clock(),aiTop:'',aiAfter:'',top:['person:tmdb_actor/973'],tier1:[],others:[]})}') ON CONFLICT(projection) DO UPDATE SET summary_json=excluded.summary_json`);
+ const first=(await select()).queue;
+ assert.equal(first[0].personId,'person:tmdb_actor/971','the most watched first, on the Watchlist or not');
+ assert.deepEqual(first.slice(0,3).map(u=>u.personId.slice(-3)+':'+u.part+':'+u.source),['971:portrait:tmdb','971:name:tmdb','000:portrait:tmdb']);
+ assert.ok(!first.some(u=>/97[03]$/.test(u.personId)),'the others wait');
+ done([971,972,...Array.from({length:499},(_,i)=>7000+i)]);
+ assert.equal((await select()).queue[0].personId,'person:tmdb_actor/970','then the Watchlist Persons');
+ done([970]);
+ let rest=[];for(let i=0;i<8&&!rest.length;i++)rest=(await select()).queue;
+ assert.deepEqual(rest,[],'a Person outside the first set with no Watchlist or programme Film is history');
+ // a merge retires a ranked Person: the cached ranking follows the redirect at once
+ await addPerson(w,{id:'person:tmdb_actor/974',roleId:'tmdb_actor/974',tmdb:'974'});
+ await select(); // admits 974
+ exec(w,"UPDATE person_enrichment_state SET status='due',retry_at=NULL WHERE person_id='person:tmdb_actor/971' AND part<>'person'");
+ exec(w,`INSERT INTO person_redirect (from_id,to_person_id,at) VALUES ('person:tmdb_actor/971','person:tmdb_actor/974','${T}')`);
+ assert.equal((await select()).queue[0]?.personId,'person:tmdb_actor/974','the survivor takes the rank of the retired Person');
+ // bounded access: every Person, credit and signal table is reached by an index, never scanned
+ for(const sql of [Priority.WORK_SQL,Priority.personsSql(true),Priority.PROGRAMME_PAGE_SQL,Priority.WATCHLIST_PAGE_SQL]){
+  const explained=sqlite(w.file,'EXPLAIN QUERY PLAN '+sql.replaceAll('?',"'1'")+';');assert.equal(explained.status,0,explained.stderr);const plan=String(explained.stdout);
+  assert.ok(!/SCAN (person_enrichment_state|film_person_credit_record|enrichment_signal|published_epg_member|person_record|c|w|g|k|m)\b/.test(plan),plan);
+ }
+}
+// The AI page walk advances while history units are due: a name closed before the stronger model existed (owner decision 2026-12-25) is asked again, one page per slice, and history units still run
+{
+ const {w,now,count}=await (async()=>{const w=await starved({history:40});return {w,now:manual(),count:where=>one(w,`SELECT COUNT(*) n FROM person_enrichment_state WHERE ${where}`)};})();
+ const CLOSED='person:tmdb_actor/107';
+ exec(w,`UPDATE person_enrichment_state SET status='complete_with_gaps' WHERE person_id='${CLOSED}' AND part='name';
+  INSERT INTO person_enrichment_state (person_id,part,source,status,reason,cohort,gaps_json,due_since,updated_at) VALUES ('${CLOSED}','name','ai','complete_with_gaps','model_null','history','["model_null","attempts:1"]','${T}','${T}');`);
+ let pages=0;const prepare=w.env.DB.prepare.bind(w.env.DB);
+ w.env.DB.prepare=text=>{if(text.includes('ORDER BY p.person_id LIMIT ?'))pages++;return prepare(text);};
+ const runner=model();
+ const due=count("status='due' AND source='tmdb'");
+ const result=await run(w,nameless,{personAi:runner,clock:now});
+ assert.equal(result.stop,'budget');
+ assert.ok(runner.asked.flat().includes(CLOSED),'the closed name is asked again: '+JSON.stringify(result.counts));
+ assert.equal(count("status='due' AND source='tmdb'")<due,true,'the history units went on');
+ assert.equal(pages,1,'one AI page per slice while history units are due');
+}
+// The page beside due history units is small, so it does not take the whole slice
+{
+ const w=await starved({history:40}),now=manual(),runner=model();
+ for(let n=101;n<=112;n++)exec(w,`UPDATE person_enrichment_state SET status='complete_with_gaps' WHERE person_id='person:tmdb_actor/${n}' AND part='name';`);
+ await run(w,nameless,{personAi:runner,clock:now});
+ assert.ok(runner.asked.length&&runner.asked[0].length<=5,'small page: '+JSON.stringify(runner.asked.map(ids=>ids.length)));
 }
 if(!APPLIED){
  const second=spawnSync(process.execPath,[fileURLToPath(import.meta.url)],{env:{...process.env,PERSON_SEARCH_0092:'1'},stdio:'inherit'});
  assert.equal(second.status,0,'the same guarantees with 0092 applied');
 }
-console.log('person enrichment starvation ok'+(APPLIED?' (0092 applied)':''));
+console.log('person enrichment executor ok'+(APPLIED?' (0092 applied)':''));

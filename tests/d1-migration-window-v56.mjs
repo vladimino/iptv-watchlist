@@ -122,7 +122,7 @@ const world=upTo=>{
  sql(file,"INSERT INTO projection_run (projection, lease_id, lease_until) VALUES ('catalog_enrichment','held','2026-11-30T14:00:00.000Z') ON CONFLICT(projection) DO UPDATE SET lease_id='held', lease_until='2026-11-30T14:00:00.000Z'");
  await stop(run(db,params(57,56)),'enrichment_lease_held');
  const busy=world(56);
- await stop(run(busy.db,params(57,56),{clock:at(Date.parse('2026-11-30T13:58:00.000Z'))}),'hourly_tick_window');
+ await stop(run(busy.db,params(57,56),{clock:at(Date.parse('2026-11-30T13:09:00.000Z'))}),'hourly_tick_window');
 }
 
 {
@@ -325,12 +325,12 @@ await run(db,params(57,56));
 // AIR-742 review: the send boundary is judged after the last read.
 {
  const seq=(...values)=>{let i=0;return ()=>values[Math.min(i++,values.length-1)];};
- // Every clock() call advances by `step` ms from `from`, so a slow read can carry the operator across :55.
+ // Every clock() call advances by `step` ms from `from`, so a slow read can carry the operator across :03.
  const ticking=(from,step)=>{let t=from;return ()=>{const v=t;t+=step;return v;};};
- const T54=Date.parse('2026-11-30T13:54:59.000Z');
+ const T54=Date.parse('2026-11-30T13:02:59.000Z');
  const {file,db}=world(56);
  await stop(run(db,params(57,56),{clock:ticking(T54,400)}),'hourly_tick_window');
- assert.equal(version(file),56,'a clock that crosses :55 during the final read sends nothing');
+ assert.equal(version(file),56,'a clock that crosses :03 during the final read sends nothing');
  const stale=world(56);
  await stop(run(stale.db,params(57,56),{clock:ticking(MID,25000)}),'preflight_stale');
  assert.equal(version(stale.file),56,'a final read older than 60 s at the send boundary sends nothing');

@@ -17,8 +17,8 @@ import crypto from 'node:crypto';
 const legacyOf=texts=>texts.filter(t=>L.LEGACY_TABLES.test(t)&&!/sqlite_master/.test(t));
 const relationalOf=texts=>texts.filter(t=>L.RELATIONAL_TABLES.test(t));
 const LEGACY_R2=/^(head:)?enrichment\/(films\/|prediction-queue\.json|view-index\.json)/;
-async function call(bundle,file,fn){
- const e=L.envOf(file);let out,error=null;
+async function call(bundle,file,fn,options={}){
+ const e=L.envOf(file,options);let out,error=null;
  try{out=L.plain(await fn(bundle,e.env));}catch(err){error=err.code||err.message;}
  return {out,error,legacy:legacyOf(e.texts),relational:relationalOf(e.texts),legacyR2:e.gets.filter(key=>LEGACY_R2.test(key)),texts:e.texts};
 }
@@ -198,8 +198,8 @@ const CLOCK=new Set(['generatedAt','evaluatedAt','observedAt','checkedAt','nextS
  assert.equal(queue.out.profileVersion,1);assert.equal(queue.out.programmeRunId,'run-1');
  assert.deepEqual(queue.legacy,[]);assert.deepEqual(queue.legacyR2,[]);assert.ok(queue.relational.length>0);
  const footer=await call(bundle,file,(b,env)=>b.footerStatus(env));
- assert.equal(footer.error,null);assert.equal(footer.out.predictions.pendingHot,0);assert.equal(footer.out.predictions.deferredByRetry,0);
- assert.deepEqual(footer.legacy,[]);assert.deepEqual(footer.legacyR2,[]);assert.ok(footer.relational.length>0);
+ assert.equal(footer.error,null);assert.equal(footer.out.predictions.pendingHot,null,'the public footer never runs the queue census');
+ assert.deepEqual(footer.legacy,[]);assert.deepEqual(footer.legacyR2,[]);
 }
 // Public pipeline status under `film_id`: Hot and Cold counts the computed reader cannot prove stay null (never a false zero); the next Hot ids are canonical film.id values of the hot provider.
 {
@@ -285,7 +285,8 @@ const CLOCK=new Set(['generatedAt','evaluatedAt','observedAt','checkedAt','nextS
  const old=await call(legacy,file,(b,env)=>b.moodDiagnosticsRead(env));
  assert.equal(old.error,null);assert.deepEqual(old.relational,[]);
 }
-// `/api/enrichment/view` under `film_id`, successful: canonical prediction facts by film.id projected under proven public keys, Personal facts from the Ratings domain, no phantom holder.
+// `/api/enrichment/view` under `film_id`, successful: canonical prediction facts by film.id projected under proven public keys, Personal facts from the Ratings domain, no phantom holder, and only
+// for the screen of the request (the Finds page UNION the current Watchlist, AIR-891).
 {
  const RECOVERY={coverage:'canonical',ready:true,revision:'r1',size:0,deniesPrediction:()=>false,deniesFingerprint:()=>false,materiallyStale:()=>false,observe:async()=>({coverage:'canonical',ready:true,revision:'r1'})};
  const seamOf=(extra={})=>L.loadBundle('seam',{seam:{route:async()=>({route:'film_id',token:'t1'}),recovery:async()=>RECOVERY,...extra}});
@@ -298,7 +299,16 @@ const CLOCK=new Set(['generatedAt','evaluatedAt','observedAt','checkedAt','nextS
  L.film(file,'film:tmdb:6',[['tmdb','6']]);await L.relational(file,'film:tmdb:6',{rating:3,content:'c6'});
  L.film(file,'film:orphan:1');await L.relational(file,'film:orphan:1',{rating:2,content:'co'});
  L.film(file,'film:tmdb:8',[['tmdb','8']]);await L.relational(file,'film:tmdb:8',{content:'c8',conflict:true});
- const v=await call(seamOf(),file,(b,env)=>b.enrichmentView(env));
+ // Off screen: a predicted and rated Film outside the Watchlist and the Finds page.
+ L.film(file,'film:tmdb:4',[['tmdb','4']]);await L.relational(file,'film:tmdb:4',{rating:3,content:'c4'});L.sqlite(file,ratedFactSql('film:tmdb:4',3));
+ // The current Watchlist (one snapshot) is the screen: l5 and l9 by their Letterboxd ids, tmdb_6 and tmdb_8 by their TMDB spelling.
+ const listed=['l5','l9','tmdb_6','tmdb_8'],H='a'.repeat(64);
+ L.sqlite(file,`INSERT INTO watchlist_staging (snapshot_id,attempt_id,expected_count,expected_sha256,started_at) VALUES ('snap-1','a-1',${listed.length},'${H}','${L.AT}');`
+  +`INSERT INTO watchlist_snapshot (snapshot_id,version,scan_id,observed_at,committed_at,film_count,list_sha256,prev_version) VALUES ('snap-1',1,'scan','${L.AT}','${L.AT}',${listed.length},'${H}',0);`
+  +listed.map((lid,i)=>`INSERT INTO watchlist_member (snapshot_id,ordinal,lid,title,url) VALUES ('snap-1',${i},'${lid}','T','https://letterboxd.com/film/x/');`).join('')
+  +`UPDATE watchlist_current SET version=1,snapshot_id='snap-1',list_sha256='${H}',film_count=${listed.length},revision=revision+1 WHERE id=1;`);
+ const view=(bundle,world=file)=>call(bundle,world,(b,env)=>b.enrichmentView(env));
+ const v=await view(seamOf());
  assert.equal(v.error,null,String(v.error));
  const films=v.out.films;
  assert.equal(films.tmdb_5.prediction.predictedRating,4,'dual holder: the relational answer, never the legacy 1');assert.equal(films.l5.prediction.predictedRating,4,'the Letterboxd alias of the same Film');
@@ -306,23 +316,22 @@ const CLOCK=new Set(['generatedAt','evaluatedAt','observedAt','checkedAt','nextS
  for(const key of ['l9','tmdb_9'])assert.deepEqual([films[key]?.prediction,films[key]?.actualRating,films[key]?.watched,films[key]?.personal?.coverage?.state],[null,5,true,'complete'],key+': a Personal-only Film is listed from its `personal_fact` rows, without a prediction');
  assert.equal(films.tmdb_6.prediction.predictedRating,3,'prediction-only Film under its proven TMDB key');assert.equal(films.tmdb_6.actualRating,null);
  assert.equal(Object.keys(films).some(key=>/orphan/.test(key)),false,'no phantom key for a Film with no public id');
+ assert.equal(films.tmdb_4,undefined,'a Film off the screen is not listed, whatever facts it has');
  assert.equal(films.tmdb_8,undefined,'a conflicted prediction with no Personal facts lists nothing');
  assert.deepEqual(v.legacy,[]);assert.deepEqual(v.legacyR2,[]);assert.ok(v.relational.length>0);
- // The same world on the legacy route lists the legacy holders only: the visible difference is the authority of the prediction facts, not the Personal facts.
- const old=await call(L.loadBundle('dormant'),file,(b,env)=>b.enrichmentView(env));
+ // The same screen on the legacy route: its own authority for the predictions.
+ const old=await view(L.loadBundle('dormant'));
  assert.equal(old.error,null,String(old.error));
- assert.equal(old.out.films.tmdb_5,undefined,'legacy view does not dump Personal keys outside the sealed programme and current Watchlist');
- assert.equal(old.out.films.l5,undefined,'the Letterboxd alias is off the page without membership');
- assert.equal(old.out.films.tmdb_6,undefined,'legacy cannot see the relational-only Film');
- assert.equal(old.out.films.l9,undefined,'Personal-only is not listed on the page-bounded overlay');
+ assert.equal(old.out.films.tmdb_4,undefined,'the legacy view is bounded by the same screen');
+ assert.equal(old.out.films.tmdb_6?.prediction??null,null,'legacy cannot see the relational-only prediction');
  assert.deepEqual(old.relational,[]);
  // Fences: a re-token during the response, a missing recovery provider and an unreadable route refuse; nothing falls back.
  const retoken=seamOf({route:(()=>{let n=0;return async()=>({route:'film_id',token:n++?'t2':'t1'});})()});
- assert.equal((await call(retoken,file,(b,env)=>b.enrichmentView(env))).error,'prediction_view_route_moved');
- assert.equal((await call(L.loadBundle('seam',{seam:routeOf('film_id')}),file,(b,env)=>b.enrichmentView(env))).error,'prediction_view_recovery_unproven');
- // A recorded Stage A flip that is not open refuses the view; it is never answered without the Personal keys.
+ assert.equal((await view(retoken)).error,'prediction_view_route_moved');
+ assert.equal((await view(L.loadBundle('seam',{seam:routeOf('film_id')}))).error,'prediction_view_recovery_unproven');
+ // A recorded Stage A flip that is not open refuses the view; it is never answered without the Personal keys (the Finds page refuses first, as on the legacy route).
  const held=L.copyWorld(file);L.sqlite(held,"UPDATE personal_stage SET state='held' WHERE stage='A';");
- assert.equal((await call(seamOf(),held,(b,env)=>b.enrichmentView(env))).error,'ratings_domain_unavailable');
+ assert.equal((await view(seamOf(),held)).error,'published_epg_unavailable');
 }
 // The footer under `film_id`, successful and complete: the view blocks from the canonical index (proven public keys, Personal from Ratings), the queue blocks from the real P5 planner, currency from the canonical recovery provider.
 {
@@ -344,7 +353,7 @@ const CLOCK=new Set(['generatedAt','evaluatedAt','observedAt','checkedAt','nextS
  // Both routes take the watched and rated Films from `personal_fact` (Stage A open): film 5 is published, the watched film 9 is in no published document.
  assert.deepEqual(old.out.collection,{state:'ok',total:4,watched:2,rated:1,watchlist:0});
  assert.deepEqual(now.out.collection,old.out.collection,'the collection is Personal and catalog only: the same on both routes');
- assert.equal(now.out.predictions.pendingHot,0);assert.equal(now.out.predictions.pendingCold,null,'unclassified Cold Films: unknown, not zero');
+ assert.equal(now.out.predictions.pendingHot,null);assert.equal(now.out.predictions.pendingCold,null,'unclassified Cold Films: unknown, not zero');
  assert.deepEqual(now.legacy,[]);assert.deepEqual(now.legacyR2,[]);assert.ok(now.relational.length>0);assert.deepEqual(old.relational,[]);
  // A recorded flip that is not open, a facts table that cannot be read and a hold that lands while the facts are paged leave the collection unknown (null), never zero.
  const unknownCollection=async(label,change,during=null)=>{

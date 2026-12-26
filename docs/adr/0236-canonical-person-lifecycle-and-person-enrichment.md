@@ -273,3 +273,21 @@ Direction choices are recorded on the card (see above). The final disposition is
 **Consequences.** Retries end, so the cost of a Person the model cannot answer is bounded. A provider format fault that breaks single-Person requests can close rows after 20 tries each; with the retry backoff of at most 6 hours that takes several days, during which the fault is visible in the logs and run counters. Recovery for rows already closed is a changed input or prompt version followed by a re-arm.
 
 **Unchanged.** Everything else in decisions 5 and 7, and the lookups and portraits, which have no cap. No migration.
+
+## Amendment (Accepted 2026-12-25): a stronger model after one refusal
+
+**Status:** Accepted 2026-12-25. Option: stronger model after one refusal. Approval source: https://github.com/vladimino/iptv-watchlist/pull/2314#issuecomment-8075821723
+
+**Problem.** Every retry of the AI fallback asked the same small model the same question, so a retry rarely changed the answer, and a `ru: null` of that model was final.
+
+**Decision.**
+
+1. The first ask of one input stays with the cheap model (`gemma-4-26b-a4b-it`). After an answer that does not settle the Person (null, low confidence, invalid name, omitted id or a broken response), the next ask of the same input goes to the stronger model, the first voice of the name check of ADR 0296 (`deepseek-v4.1-flash`, `reasoning_effort: "none"`).
+2. A `ru: null` is final only from the stronger model. From the cheap model it counts as one unsuccessful answer and is retried with the backoff.
+3. A row already closed as `model_null` or `model_exhausted` that the stronger model has not answered is asked exactly once more. An answer (accepted or not) closes it for good. A broken single-Person answer counts toward 20 and leaves it closed; a thrown call writes nothing. `model_broken_exhausted` rows are not reopened.
+
+This amends the AIR-1003 amendment above in two places: "a `ru: null` entry of the right shape stays the final answer" now holds for the stronger model only, and a closed row is asked again once without a causal re-arm in the case of point 3.
+
+**Unchanged.** Both caps (5 and 20) count over one input across both models. The input digest stays computed with the first model, so escalation does not start the counts again; the name's provenance records the model that actually answered. Stored state gets one token, `strong`, in `gaps_json`. No migration and no manual write.
+
+**Consequences.** A Person the cheap model cannot name costs up to four requests to the dearer model. One Person AI step sends at most two requests (one per model).

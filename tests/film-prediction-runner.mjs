@@ -297,6 +297,7 @@ assert.equal(Run.retryAtOf({failedAtMs:1000,attempts:9}),1000+6*3600000);
  const prev=await runOf(w,'run1');
  assert.equal(prev.status,'partial');assert.equal(prev.recoveredByRunId,'run2');assert.equal(prev.retryHeal,undefined);
  assert.equal(count(w.file,'prediction_event_outbox',"run_id='run1'"),1);
+ {const failed=JSON.parse(sql(w.file,"SELECT event_json FROM prediction_event_outbox WHERE run_id='run1'")[0].event_json).details.failure;assert.deepEqual(failed.map(row=>[row.filmId,row.kind,row.attempts]),[['film:1','parse_error',1]],'the terminal Event names the failed Film with its stored attempts');}
  assert.equal(sql(w.file,"SELECT run_id FROM prediction_run WHERE latest=1")[0].run_id,'run2');
  // a lease that moves before the recovery close closes nothing
  const f=world();
@@ -610,7 +611,7 @@ assert.equal(Run.retryAtOf({failedAtMs:1000,attempts:9}),1000+6*3600000);
 {
  const walk=d=>fs.readdirSync(d,{withFileTypes:true}).flatMap(e=>e.isDirectory()?walk(path.join(d,e.name)):/\.(js|mjs)$/.test(e.name)?[path.join(d,e.name)]:[]);
  const importers=[...walk('src'),...walk('scripts')].filter(f=>f!==path.join('src','film-prediction-runner.js')&&fs.readFileSync(f,'utf8').includes('film-prediction-runner'));
- assert.deepEqual(importers.filter(f=>!/test-classification/.test(f)).sort(),['scripts/bundle-scope.mjs','src/enrichment.js','src/film-prediction-runtime.js'],'the runtime assembly, its bundle scope and the typed errors the routed handlers answer');
+ assert.deepEqual(importers.filter(f=>!/test-classification/.test(f)).sort(),['scripts/bundle-scope.mjs','scripts/prediction-cutover-production.mjs','src/enrichment.js','src/film-prediction-runtime.js'],'the runtime assembly, its bundle scope, the typed errors the routed handlers answer and the offline cutover operator (the open-foreign-run predicate)');
  const source=fs.readFileSync('src/film-prediction-runner.js','utf8').replace(/\/\/.*$/gm,'');
  assert.equal(/film_prediction_/.test(source),false);
  assert.equal(/\bfetch\(|\bR2\b|BUCKET/.test(source),false);

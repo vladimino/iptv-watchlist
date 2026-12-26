@@ -1,5 +1,7 @@
 # ADR XXXX: [single architectural decision]
 
+Architecture only, never presentation: pass the test in [what an ADR records](../process/documentation-governance.md#what-an-adr-records) first, then delete this line.
+
 **Status:** Proposed | Accepted | Superseded | Rejected  
 **Original decision date:** YYYY-MM-DD or `unknown (retrospective)`  
 **Recorded at:** YYYY-MM-DD  

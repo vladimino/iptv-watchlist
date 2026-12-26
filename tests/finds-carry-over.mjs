@@ -1,5 +1,6 @@
 // AIR-976 (ADR 0267, Accepted). Finds carry-over between the programme pin and the first replay of the pinned run.
 // Offline sqlite stand-in over the real migration chain; the staged column migration is applied explicitly. Nothing here calls Cloudflare, TMDB, R2 or production D1.
+import {filmPredictionSql} from './finds-film-id-seed.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import * as PublishedEpg from '../src/published-epg.js';
@@ -73,9 +74,13 @@ assert.ok(!carried.shows.some(row => String(row.film_id) === 'tmdb_1005'), 'the 
 const sorted = [...carried.shows].sort((a, b) => Number(a.start_ms) - Number(b.start_ms) || String(a.channel_id).localeCompare(String(b.channel_id)));
 assert.deepEqual(carried.shows.map(row => row.start_ms), sorted.map(row => row.start_ms), 'shows are ordered by start');
 
-// 3b. film_id authority route returns the same Films in film_id order.
+// 3b. The film_id authority route returns the same Films in the same order, from the relational predictions of the same verdicts.
+const relational = (target, n, rating) => sql(target, `INSERT OR IGNORE INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:${n}','tmdb','${n}',1,0);` + filmPredictionSql('film:' + n, n, {rating}));
+// Version ratings are half stars: the legacy order of this world (by id) is the same at one rating.
+for (let n = 1001; n <= 1012; n++) relational(file, n, 4.5);
 const byFilmId = await PublishedEpg.readFindsPage(env, {...input, predictionAuthority: 'film_id'});
-assert.equal(byFilmId.tmdbIds.length >= 9, true);
+assert.equal(ids(byFilmId), ids(carried));
+assert.deepEqual(byFilmId.shows, carried.shows);
 
 // 4. The pinned run wins an address: B assigns tmdb_2001 at A's tmdb_1001 address. The carried 1001 row disappears, the pinned row stays.
 const a1 = at(1);
@@ -126,6 +131,8 @@ assert.deepEqual(stored().map(row => row.at), [null, 'first'], 'write-once: the 
  sql(file3, `UPDATE published_epg_authority SET mode='d1',cutover='open',programme_run_id=${q(B)},generation=2,watchlist_generation=2`);
  sql(file3, `INSERT INTO published_epg_show (programme_run_id,film_id,channel_id,start_ms,end_ms,channel,basis,match_reason) VALUES (${q(B)},'tmdb_2001','c-x',${now - hour},${now + hour},'X','discovery','slot')`);
  sql(file3, `INSERT INTO prediction_pointer (film_id,r2_key,content_sha256,updated_at,display_json,predicted_rating) VALUES ('tmdb_2001','pv/2001','sha','2026-12-20T00:00:00.000Z',${q(display(4.9))},4.9),('tmdb_1006','pv/1006','sha','2026-12-20T00:00:00.000Z',${q(display(4.8))},4.8)`);
+ relational(file3, 2001, 4.5);
+ relational(file3, 1006, 4.5);
  let separateShowsStatements = 0, statements = [];
  const hook = text => { statements.push(text); if (/film_id IN \(SELECT value FROM json_each\(\?\)\)/.test(text)) { separateShowsStatements++; sql(file3, `UPDATE published_epg_show SET film_id='tmdb_1006' WHERE programme_run_id=${q(B)}`); } };
  const hooked = {DB: d1Standin(file3, {onQuery: hook})};

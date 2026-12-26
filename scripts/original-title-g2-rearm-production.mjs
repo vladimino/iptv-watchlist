@@ -17,7 +17,6 @@ import {createD1Adapter} from './d1-adapter.mjs';
 import {createPublishedBinding,normalize,OperatorStop,PRODUCTION_ACCOUNT_ID,PRODUCTION_DATABASE_ID,PRODUCTION_DATABASE_NAME,productionTarget,readBookmark,trackProductionWrites} from './published-epg-production.mjs';
 import {accountedFetch,exactBinding} from './identity-evidence-writer-production.mjs';
 import {pacedFetch} from './canonical-person-o2-production.mjs';
-import {readOnly,unbound} from './canonical-person-name-link-production.mjs';
 import {emitStatement,readControl,readUniversal} from '../src/catalog-enrichment-store.js';
 import {computeAnchors} from '../src/catalog-enrichment-plan.js';
 import {TITLE_SOURCE_ORDER,readTitleSource,titleSourceValueBound} from '../src/title-source-carrier.js';
@@ -51,6 +50,11 @@ const FACTS="SELECT f.id AS film_id,f.original_title AS original_title,"+
  `(SELECT s.cause_digest FROM enrichment_signal s WHERE ${OURS} AND s.subject=f.id) AS signal_digest,`+
  `(SELECT s.state FROM enrichment_signal s WHERE ${OURS} AND s.subject=f.id) AS signal_state `+
  `FROM film f JOIN catalog_enrichment_state t ON t.film_id=f.id AND t.part='core' AND t.source='tmdb' AND t.slot=0 AND t.status IN ${TERMINAL} WHERE f.id IN (SELECT value FROM json_each(?))`;
+// The production binding prepares only with bind(); the shared cooldown also calls first()/all()/run() unbound, and an
+// error there reads as "coordination off".
+const unbound=db=>({prepare:sql=>{const bind=(...params)=>db.prepare(sql).bind(...params);return {bind,first:()=>bind().first(),all:()=>bind().all(),run:()=>bind().run()};},batch:statements=>db.batch(statements)});
+const refuse=()=>{throw stop('dry_run_write');};
+const readOnly=db=>({prepare:sql=>{const inner=db.prepare(sql);const guard=statement=>({first:()=>statement.first(),all:()=>statement.all(),run:refuse});return {...guard(inner),bind:(...params)=>guard(inner.bind(...params))};},batch:refuse});
 // every trusted anchor row with the two facts computeAnchors needs (another owner, an active retirement)
 const ANCHORS="SELECT e.film_id AS film_id,e.scheme AS scheme,e.value AS value,e.trusted AS trusted,e.conflicting AS conflicting,EXISTS (SELECT 1 FROM film_external_id o WHERE o.scheme=e.scheme AND o.value=e.value AND o.trusted=1 AND o.film_id<>e.film_id) AS other_owner,EXISTS (SELECT 1 FROM tmdb_retirement_decision r WHERE e.scheme='tmdb' AND r.film_id=e.film_id AND r.movie_id=e.value AND r.kind='retire' AND NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision s WHERE s.supersedes_seq=r.seq)) AS retired FROM film_external_id e WHERE e.film_id IN (SELECT value FROM json_each(?)) AND e.scheme IN ('tmdb','letterboxd') AND e.trusted=1";
 

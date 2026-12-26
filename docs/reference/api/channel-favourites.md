@@ -35,10 +35,10 @@ The id is not checked against the guide or `epg_channel`. `true` inserts a row a
 
 ## MCP (`/mcp/site`)
 
-Owner decision of 25 December 2026 ([AIR-1125](https://trello.com/c/8qbovUNE)): the owner's assistant reads and changes the favourites and searches the programme within them. All three use the service of these routes (`src/channel-favourites.js`); there is no second writer.
+Owner decision of 25 December 2026 ([AIR-1125](https://trello.com/c/8qbovUNE)): the owner's assistant reads and changes the favourites and searches the programme within them. All three use the service of these routes (`src/channel-favourites.js`); there is no second writer: the route writes a list of one through `setChannelFavourites`.
 
 - `favourite_channels_get {limit?, cursor?}` (read only, at most 200 a page, default 100): `{total, channels: [{channelId, addedAt, name, inProgramme}], nextCursor}` in the order above. `name` is `null` when neither the channel catalog nor the programme names the id; `inProgramme` is `null` when the programme window is unreadable.
-- The action `channel_favourite` of [`admin_preview` / `admin_execute`](admin-actions.md#favourite-channels-air-1125).
+- The action `channel_favourite` of [`admin_preview` / `admin_execute`](admin-actions.md#favourite-channels-air-1125): add or remove up to 200 channels at once, all or nothing.
 - `programme_search {favouritesOnly: true}` keeps only shows on favourite channels, together with the other filters. A cursor belongs to the list it was issued for: after a change it is refused. A readable empty list gives an empty result.
 
 An unreadable list is the refusal `channel_favourites_unavailable` in all three, never an empty list, an empty search or `favourite: false`.

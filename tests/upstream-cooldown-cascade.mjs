@@ -36,7 +36,7 @@ for (const mode of ['enforce', 'observe', 'off']) {
   // 1. the Diary page is challenged: the Diary caller (its own coordinator) records the challenge into the shared scope
   answer = () => challenge();
   const diary = run("upstreamCoordinator(env,'letterboxd-diary')");
-  const response = await diary.guard(fetch)(DIARY, {});
+  const response = await diary.guard(context.fetch)(DIARY, {});
   assert.equal(response.status, 403);
   const signal = await diary.after('letterboxd', {status: 403, headers: response.headers, html: ''});
   if (mode === 'off') {

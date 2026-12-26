@@ -63,3 +63,17 @@ This amendment changes the decision above as follows; the rest stands.
 **Rate (estimate from a simulation at 60 ms a round trip, not measured in production):** about 1,000 to 1,900 Person units an hour. The 35,000 a day above stands only in that range's lower part.
 
 **Implementation note 2026-12-24 (subrequest limit).** Cloudflare allows one Workflow instance 10,000 subrequests by default. The first activation reached it on the ninth slice. An instance now also hands over once its slices have made 6,000 D1 and upstream calls.
+
+## Amendment 2026-12-26: rollback path closed, the executor is the only owner
+
+**Status of this amendment:** Accepted 2026-12-26 (owner: the separate executor is stable; close the rollback path)  
+**Approval source:** https://github.com/vladimino/iptv-watchlist/pull/2365#issuecomment-8097924212
+
+This is the second stage of point 5 of the amendment of 2026-12-24. It replaces points 2, 5, 6 and 8 of that amendment and restores decision 2 above; the rest stands.
+
+1. **Sole owner.** The Film drain does no Person work: its Person lane, admission share, unit share, floor, Person wake reasons and Person counters are removed. The selector, the owner actions `person_executor_on` / `person_executor_off`, the MCP action `person_enrichment_executor`, `personExecutor.selected` and every check of the row are removed. The `projection_run` row `person_enrichment_executor` is left in the database, dormant and unread. No migration.
+2. **Fences.** Every guarded Person write asserts the live `person_enrichment` lease, the control generation and the `person` scope in its own batch. A lease of the Film drain admits no Person write. The owner's pause of people (ADR 0303), the Catalog Enrichment control and the scope row stop the executor as before. The dormant offline function `bootstrapPage` still asserts the drain lease; production has no caller of it.
+3. **Rolling deploy.** Where the row says `executor`, as production was set, the previous code already kept the drain out of Person work and already required the executor's lease, so old and new instances agree during the deploy: Person work neither stops nor has two owners.
+4. **Waiting on the Film lease is retired.** The Person status state `waiting_film` and the lane fields `leaseUntil` and `filmHold` no longer exist.
+5. **Reporting gap, now standing.** Point 6 of the amendment of 2026-12-24 is no longer a staging limit: executor errors and failed statements raise no Catalog Enrichment Warning or error Event, and Person progress appears in an hourly Event only for an hour the Film drain publishes. Watch it through `personExecutor`, the `person:` ticks, the Person status and the `person_enrichment_failed` log. Point 7 (the ADR 0211 total stop counts Person progress) also stands. Changing either needs its own decision.
+6. **Rollback.** There is no switch. A code revert brings back the previous code, which reads the surviving row and keeps the executor selected; Person state and signals are shared, so nothing is converted.

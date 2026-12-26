@@ -10,6 +10,15 @@ import path from 'node:path';
 // A name containing budget, memory or mutation is not itself the classification.
 export const CORE_REASON='Result, contract, integrity, CAS/fence/replay, boundedness, call or SQL counts, timeout semantics, or a resource hard cap a safe deploy needs. No runner wall-clock, percentile latency, throughput, heap profile, or mutant-kill check.';
 export const FILES={
+ "person-footer-counts.mjs": {
+  "suite": "core"
+ },
+ "admin-dashboard.mjs": {
+  "suite": "core"
+ },
+ "film-tmdb-replace.mjs": {
+  "suite": "core"
+ },
  "film-letterboxd-check.mjs": {
   "suite": "core"
  },
@@ -145,16 +154,16 @@ export const FILES={
  "admin-channels-page.mjs": {
   "suite": "core"
  },
+ "background-pause.mjs": {
+  "suite": "core"
+ },
+ "background-run.mjs": {
+  "suite": "core"
+ },
  "admin-settings-page.mjs": {
   "suite": "core"
  },
  "admin-posters-api.mjs": {
-  "suite": "core"
- },
- "admin-posters-page.mjs": {
-  "suite": "core"
- },
- "admin-posters-run.mjs": {
   "suite": "core"
  },
  "admin-prediction-recovery-api.mjs": {
@@ -513,10 +522,7 @@ export const FILES={
  "canonical-person-name-link-producer.mjs": {
   "suite": "core"
  },
- "canonical-person-name-link-production.mjs": {
-  "suite": "core"
- },
- "canonical-person-name-link-rearm.mjs": {
+ "person-credit-names-rearm.mjs": {
   "suite": "core"
  },
  "original-title-g2-rearm.mjs": {
@@ -728,9 +734,6 @@ export const FILES={
   "suite": "core"
  },
  "person-enrichment-ai.mjs": {
-  "suite": "core"
- },
- "person-enrichment-starvation.mjs": {
   "suite": "core"
  },
  "person-enrichment-sources.mjs": {
@@ -978,6 +981,14 @@ export const FILES={
    "suite": "core",
    "note": "AIR-1115. Numbered 0108 Person name check storage (ADR 0296): refusals (version 106, missing contract, trigger or predecessor, taken names, repeat), two empty STRICT tables and their constraints, no downgrade. Assignment is not an apply GO."
   },
+  "migration-0112-person-footer-counts.mjs": {
+   "suite": "core",
+   "note": "AIR-1184. Numbered 0112 Person footer counts: refusals, the staged statements unchanged, sixteen objects, no backfill, no downgrade."
+  },
+  "migration-0111-catalog-enrichment-attention-index.mjs": {
+   "suite": "core",
+   "note": "AIR-1181. Numbered 0111 attention index: refusals (version 109, missing contract, trigger or predecessor, taken name, repeat), one partial index, no downgrade."
+  },
   "migration-0107-enrichment-signal-pending.mjs": {
    "suite": "core",
    "note": "AIR-946. Numbered 0107 enrichment_signal_pending: refusals (version 105, missing contract, trigger or predecessor, taken name, repeat), one partial index and its plan, no downgrade. Assignment is not an apply GO."
@@ -1122,6 +1133,9 @@ export const FILES={
   "suite": "core"
  },
  "stage-a-consumed.mjs": {
+  "suite": "core"
+ },
+ "finds-film-id-seed.mjs": {
   "suite": "core"
  },
  "started-window-d1.mjs": {
@@ -1338,6 +1352,9 @@ export const FILES={
  "catalog-enrichment-producer.mjs": {
   "suite": "core"
  },
+ "catalog-enrichment-dead-tmdb.mjs": {
+  "suite": "core"
+ },
  "film-external-id-conflict-seek.mjs": {
   "suite": "core"
  },
@@ -1396,9 +1413,6 @@ export const FILES={
   "suite": "core"
  },
  "catalog-enrichment-film-throw.mjs": {
-  "suite": "core"
- },
- "catalog-enrichment-person-admission-bound.mjs": {
   "suite": "core"
  },
  "worker-bundle-scope-names.mjs": {
@@ -2910,6 +2924,12 @@ export const FILES={
  "film-prediction-runtime-e2e-lib.mjs": {
   "suite": "core"
  },
+ "film-prediction-runtime-consumers-lib.mjs": {
+  "suite": "core"
+ },
+ "film-prediction-runtime-canary-lib.mjs": {
+  "suite": "core"
+ },
  "film-prediction-runner.mjs": {
   "suite": "core"
  },
@@ -3051,10 +3071,16 @@ export const FILES={
  "fingerprint-source-derivation.mjs": {
   "suite": "core"
  },
+ "footer-background-pause.mjs": {
+  "suite": "core"
+ },
  "footer-canonical-producer.mjs": {
   "suite": "core"
  },
  "footer-collection.mjs": {
+  "suite": "core"
+ },
+ "footer-keep-known.mjs": {
   "suite": "core"
  },
  "footer-memory.mjs": {

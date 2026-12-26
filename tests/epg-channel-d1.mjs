@@ -58,7 +58,7 @@ bad("UPDATE epg_channel_revision SET import_revision=9 WHERE id=1");
 // ===== 2. the scan path reads the policy only behind EPG_CHANNEL_POLICY (AIR-564): the owner Channel admin and the one gated Worker loader name the module =====
 const holders=[];
 for(const dir of ['src','src/admin','src/domain']){for(const name of fs.readdirSync(dir)){if(!name.endsWith('.js')||name==='epg-channel-d1.js')continue;const text=fs.readFileSync(path.join(dir,name),'utf8');if(/epg_channel|epg-channel-d1|EpgChannel/.test(text))holders.push(path.join(dir,name));}}
-assert.deepEqual(holders.sort(),['src/admin/channels-client.js','src/admin/channels.js','src/guide-route.js','src/worker.js'],'only the owner-only Channel admin route (and its browser client, which names just the action header), the read-only «Программа» index (ADR 0284) and the Worker loader mention the Channel module and tables');
+assert.deepEqual(holders.sort(),['src/admin/channels-client.js','src/admin/channels.js','src/admin/dashboard.js','src/guide-route.js','src/worker.js'],'only the owner-only Channel admin route (and its browser client, which names just the action header), the read-only count of «Обзор», the read-only «Программа» index (ADR 0284) and the Worker loader mention the Channel module and tables');
 for(const scan of ['src/discovery.js','src/epg-orchestration.js','src/enrichment.js','src/published-epg.js','src/discovery-workflow.js','src/mcp.js','src/monitor.js','src/continuation.js'])assert.ok(!/epg_channel|EpgChannel/.test(fs.readFileSync(scan,'utf8')),scan+' never reads the Channel policy: it is staged, not active');
 assert.ok(/scoped\('src\/epg-channel-d1\.js','EpgChannelD1'\)/.test(fs.readFileSync('build.mjs','utf8')),'the bundle includes the module for the admin route');
 {const worker=fs.readFileSync('src/worker.js','utf8');
@@ -347,6 +347,9 @@ assert.equal((await Channel.setOverride(sneaky,{expectedRevision:1,channelId:'ch
  const lossyBulk={prepare:sql=>bulk.db.prepare(sql),batch:async statements=>{await bulk.db.batch(statements);throw new Error('reply lost');}};
  assert.deepEqual(await Channel.setDecisions(lossyBulk,{expectedRevision:2,kind:'category',changes:listed(200,'movies'),note:'n',now:T}),{ok:true,revision:3},'an applied list whose reply was lost is success');
  assert.deepEqual(await Channel.setDecisions(bulk.db,{expectedRevision:3,kind:'override',changes:listed(200,null),now:T}),{ok:true,revision:4});
+ // keepNote: a lost reply is still recognised against the notes read before the write.
+ assert.deepEqual(await Channel.setDecisions(bulk.db,{expectedRevision:4,kind:'category',changes:listed(200,'movies'),note:'m',now:T}),{ok:true,revision:5});
+ assert.deepEqual(await Channel.setDecisions(lossyBulk,{expectedRevision:5,kind:'category',changes:listed(200,'movies'),keepNote:true,now:T}),{ok:true,revision:6},'kept notes');
  assert.equal(stored(),0);
 }
 

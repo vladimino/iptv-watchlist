@@ -26,9 +26,10 @@ A writing statement is refused locally. stdout is the summary; progress goes to 
 | `counts.ownersWithoutGeneratedAt` | Owners with no generation time: no history can be dated against them, so nothing is proven stale |
 | `unknownFactsByField` | Facts written with state `unknown` (never compared as same or changed) |
 | `counts.unproven`, `unprovenReasons` | Owners left without a basis (not committable input); they stay `basis_unknown` |
+| `counts.alreadyBaseline`, `counts.alreadyGenerated` | Present owners skipped because a basis row of that role exists; their model inputs are not read, so no other count covers them |
 | `digest` | The binding of the plan file; the owner GO names it |
 
-A dry run costs about 15 D1 requests per Film and is paced under the REST API limit, so the whole corpus takes hours, and it shares that limit with any other operator using the same token. Run it in slices: `--film-limit N --after <lastFilmId of the previous slice>`. Each slice is its own plan with its own digest; the plan file is written only when the slice finishes.
+A dry run reads model inputs only for Films with a present owner that has no basis; the others cost two set-based reads per page of 50 Films. Pending Films are read in batches of 50 at about 45 D1 requests per batch plus about 14 per pending Film (more with larger casts; the per-Film figure is an estimate from the first whole-corpus run, about 15 requests per Film over 5944 Films). Requests are paced under the REST API limit, which is shared with any other operator using the same token. A first run over the whole corpus therefore takes hours: run it in slices, `--film-limit N --after <lastFilmId of the previous slice>`. Each slice is its own plan with its own digest; the plan file is written only when the slice finishes. A coverage re-run over a corpus that already has its baseline is one unsliced run of minutes (roughly 240 requests for the pages, plus the pending Films at the rate above).
 
 ## Limits of the proof
 
@@ -48,4 +49,4 @@ node scripts/prediction-baseline-production.mjs --apply --target iptv --confirm 
 
 ## Readback and completion
 
-`written + notWritten` equals the plan size. Then take a new dry run: `counts.planned` should cover only Films that moved in between (apply that plan under its own GO), and `alreadyBaseline` should match the rows written. At the P11 fence the same two commands re-establish coverage (ADR 0245 decision 16).
+`written + notWritten` equals the plan size. `notWrittenByReason` splits `notWritten`: `already_has_basis` (a replay or an earlier write), `pointer_moved`, `film_revision_moved`, `person_authority_moved`, `unexplained` (no guard fails at readback: stop and investigate) and `reason_unread` (the readback failed; the writes stand). It is read after each batch, so it reports the state at readback; where several guards fail, the first in that order is counted. Then take a new dry run: `counts.planned` should cover only Films that moved in between (apply that plan under its own GO), and `alreadyBaseline` should match the rows written. At the P11 fence the same two commands re-establish coverage (ADR 0245 decision 16); the apply works under the fence ([closure runbook](prediction-cutover-closure.md#baseline-dry-run-under-the-fence-shows-planned-above-0)).

@@ -213,12 +213,13 @@ export async function commitImport(source,{expectedRevision,sourceSha256,plan,no
 }
 
 // The owner decisions of one or many known channels: the policy override (`override`) or the owner category (`category`), value null clears. All changes land in one
-// batch under one compare-and-swap and ONE new revision, or none does. The batch is set-based (the changes travel as one JSON object, `{channelId: value}`), so its
+// batch under one compare-and-swap and ONE new revision, or none does. `keepNote` leaves each channel's stored note
+// (`note` is then ignored); a cleared value drops its note either way. The batch is set-based (the changes travel as one JSON object, `{channelId: value}`), so its
 // statement and bound-parameter counts do not grow with the list; the fence also demands that every listed row was updated. MAX_DECISIONS bounds the callers'
 // request and answer size, not D1. -> {ok:true,revision} | {ok:false,reason:'invalid'|'unknown_channel'|'unknown_category'|'conflict'|'unavailable',channelIds?}
 export const MAX_DECISIONS=200;
 const DECISIONS={override:['override_policy','override_note','override_at'],category:['owner_category_key','owner_category_note','owner_category_at']};
-export async function setDecisions(source,{expectedRevision,kind,changes,note=null,now}){
+export async function setDecisions(source,{expectedRevision,kind,changes,note=null,keepNote=false,now}){
  const db=database(source);
  if(!db)return {ok:false,reason:'unavailable'};
  const valid=value=>value===null||(kind==='override'?isPolicy(value):typeof value==='string'&&value!=='');
@@ -245,7 +246,7 @@ export async function setDecisions(source,{expectedRevision,kind,changes,note=nu
  const outcome=await fenced(db,[
   ['UPDATE epg_channel_revision SET revision=?, updated_at=? WHERE id=1 AND revision=?',[revision,now,expectedRevision]],
   [FENCE_SQL,[]],
-  [`UPDATE epg_channel SET ${valueColumn}=change.value, ${noteColumn}=CASE WHEN change.value IS NULL THEN NULL ELSE ? END, ${atColumn}=CASE WHEN change.value IS NULL THEN NULL ELSE ? END, revision=? FROM json_each(?) AS change WHERE epg_channel.channel_id=change.key`,[note,now,revision,JSON.stringify(Object.fromEntries(changes.map(change=>[change.channelId,change.value])))]],
+  [`UPDATE epg_channel SET ${valueColumn}=change.value, ${noteColumn}=CASE WHEN change.value IS NULL THEN NULL WHEN ? THEN ${noteColumn} ELSE ? END, ${atColumn}=CASE WHEN change.value IS NULL THEN NULL ELSE ? END, revision=? FROM json_each(?) AS change WHERE epg_channel.channel_id=change.key`,[keepNote?1:0,note,now,revision,JSON.stringify(Object.fromEntries(changes.map(change=>[change.channelId,change.value])))]],
   ['UPDATE epg_channel_cas SET ok=(changes()=?) WHERE id=1',[changes.length]],
  ]);
  if(outcome==='conflict')return {ok:false,reason:'conflict'};
@@ -253,16 +254,54 @@ export async function setDecisions(source,{expectedRevision,kind,changes,note=nu
   // Success only when every stored decision is exactly this request, note and time included; another writer's same-value decision is not ours.
   const after=await readMarker(db);
   if(after&&after.revision===revision){
+   const before=new Map(rows.map(row=>[row.channel_id,row.note??null]));
    let landed;try{landed=new Map((await stored()).map(row=>[row.channel_id,row]));}catch{return {ok:false,reason:'unavailable'};}
    const ours=changes.every(({channelId,value})=>{
     const row=landed.get(channelId);
-    return row&&Number(row.revision)===revision&&(row.value??null)===value&&(row.note??null)===(value===null?null:note)&&(row.at??null)===(value===null?null:now);
+    return row&&Number(row.revision)===revision&&(row.value??null)===value&&(row.note??null)===(value===null?null:keepNote?before.get(channelId):note)&&(row.at??null)===(value===null?null:now);
    });
    return ours?{ok:true,revision}:{ok:false,reason:'conflict'};
   }
   return {ok:false,reason:'unavailable'};
  }
  return {ok:true,revision};
+}
+
+// Sets (or clears, policy null) the owner override of MANY known channels as one revision: one fenced batch of a bounded, fixed number of statements, however
+// many channels (the ids travel as one JSON parameter). A channel whose override already is `policy` is not rewritten; nothing is written when none differs.
+// An existing override note is kept (and dropped with a cleared override). One unknown id refuses the whole request.
+// -> {ok:true,revision,changed} | {ok:false,reason:'invalid'|'unknown_channel'|'conflict'|'unavailable'}
+export async function setOverrides(source,{expectedRevision,channelIds,policy,now}){
+ const db=database(source);
+ if(!db)return {ok:false,reason:'unavailable'};
+ if(!Array.isArray(channelIds)||!channelIds.length||channelIds.length>MAX_CHANNELS||!channelIds.every(isChannelId)||new Set(channelIds).size!==channelIds.length||(policy!==null&&!isPolicy(policy))||!Number.isInteger(expectedRevision)||expectedRevision<1||typeof now!=='string')return {ok:false,reason:'invalid'};
+ const marker=await readMarker(db);
+ if(!marker)return {ok:false,reason:'unavailable'};
+ if(marker.revision!==expectedRevision)return {ok:false,reason:'conflict'};
+ const ids=JSON.stringify(channelIds);
+ let counts;
+ try{counts=await one(db,'SELECT COUNT(*) AS known, COALESCE(SUM(override_policy IS NOT ?),0) AS changed FROM epg_channel WHERE channel_id IN (SELECT value FROM json_each(?))',[policy,ids]);}catch{return {ok:false,reason:'unavailable'};}
+ if(Number(counts?.known)!==channelIds.length)return {ok:false,reason:'unknown_channel'};
+ const changed=Number(counts.changed);
+ if(!changed)return {ok:true,revision:marker.revision,changed:0};
+ const revision=expectedRevision+1,at=policy===null?null:now;
+ const outcome=await fenced(db,[
+  ['UPDATE epg_channel_revision SET revision=?, updated_at=? WHERE id=1 AND revision=?',[revision,now,expectedRevision]],
+  [FENCE_SQL,[]],
+  ['UPDATE epg_channel SET override_policy=?, override_note=CASE WHEN ? IS NULL THEN NULL ELSE override_note END, override_at=?, revision=? WHERE channel_id IN (SELECT value FROM json_each(?)) AND override_policy IS NOT ?',[policy,policy,at,revision,ids,policy]],
+  ['UPDATE epg_channel_cas SET ok=(changes()=?) WHERE id=1',[changed]],
+ ]);
+ if(outcome==='conflict')return {ok:false,reason:'conflict'};
+ if(outcome!=='ok'){
+  // A lost reply: success only when exactly these rows carry this request at the next revision.
+  const after=await readMarker(db);
+  if(after&&after.revision===revision){
+   let stored;try{stored=await one(db,'SELECT COUNT(*) AS n FROM epg_channel WHERE revision=? AND override_policy IS ? AND override_at IS ? AND channel_id IN (SELECT value FROM json_each(?))',[revision,policy,at,ids]);}catch{return {ok:false,reason:'unavailable'};}
+   return Number(stored?.n)===changed?{ok:true,revision,changed}:{ok:false,reason:'conflict'};
+  }
+  return {ok:false,reason:'unavailable'};
+ }
+ return {ok:true,revision,changed};
 }
 
 // The single-channel forms (the Admin route). -> {ok:true,revision} | {ok:false,reason:'invalid'|'unknown_channel'|'unknown_category'|'conflict'|'unavailable'}

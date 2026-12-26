@@ -1,11 +1,12 @@
 // AIR-697 (ADR 0290). The Person Enrichment executor: its own Workflow instance, lease, statement budget and tick rows, independent of the Film queue of the Catalog Enrichment drain. The typed Person state, producer, writer,
-// signals, selection order (ADR 0287) and cooldowns are the drain's. It works only while the owner selector row says `executor` (amendment: staged activation); the Catalog Enrichment control (pause) and the `person` scope row stop it too.
+// signals, selection order (ADR 0287) and cooldowns are shared with the rest of Catalog Enrichment. It is the only owner of Person work; the Catalog Enrichment control (pause), the owner's pause of people (ADR 0303) and the `person` scope row stop it.
 // Load: one instance, a fixed duty cycle (`DUTY`: it sleeps as long as it worked), a doubling pause while D1 answers `overloaded`, and no write under an EPG publication hold.
+import {backgroundHeld,backgroundPaused,ownerRunEnv} from './background-pause.js';
 import {createGateReuse,database,many,one} from './film-person-authority.js';
 import {countingEnv,rateOf,epgPublicationWindow,EPG_RECHECK_MS} from './catalog-enrichment-drain.js';
 import {readControl} from './catalog-enrichment-store.js';
 import {reportTick} from './catalog-enrichment-episode-d1.js';
-import {scopeOn,consumeSignals,consumeSignalsOf,peekDue,settleNameReceipts,runUnit,unitKey,aiPage,runAi,personExecutorSelected} from './person-enrichment-lane.js';
+import {scopeOn,consumeSignals,consumeSignalsOf,peekDue,settleNameReceipts,runUnit,unitKey,aiPage,runAi} from './person-enrichment-lane.js';
 import {readAiCursor,writeAiCursor,AI_REST_MS,mootSignals,rearmRechecks,metrics,claimMetrics,deferThrownWork} from './person-enrichment-store.js';
 import {nextLane} from './person-enrichment-plan.js';
 import {priorityWork} from './person-enrichment-priority.js';
@@ -45,6 +46,8 @@ function logFailure(stage,error){
  try{console.warn(JSON.stringify({event:'person_enrichment_failed',stage,code:SAFE_CODE.test(String(error?.code??''))?String(error.code):null,name:SAFE_CODE.test(String(error?.name??''))?String(error.name):null,class:failureClass(error)}));}catch{/* logging never changes the outcome */}
 }
 
+// A page beside due history units is small: a full page costs about 40 s of D1 round trips and model time, more than a whole slice, and stalled the history queue.
+const BESIDE_PAGE=5;
 // ---- ONE slice ----
 // opts: {runId, clock:()=>iso, fetchImpl, coordinator, personAi, budget, shouldYield?, leaseId?, release?, gateReuse?} -> {stop, until?, workMs, counts}
 export async function drainPerson(rawEnv,{runId,clock=()=>new Date().toISOString(),fetchImpl:rawFetch,coordinator=null,personAi=null,budget=PERSON_BUDGET,shouldYield=null,leaseId='person-lease-'+runId,release=true,gateReuse=true}){
@@ -61,7 +64,7 @@ export async function drainPerson(rawEnv,{runId,clock=()=>new Date().toISOString
  const stopped=async stop=>{try{await releasePersonLease(env,{leaseId,now:clock()});}catch{/* the lease expires */}return finish(stop);};
  const control=await readControl(env);
  if(control.state!=='active')return stopped(control.state==='paused'?'paused':'not_active');
- if(!await personExecutorSelected(env))return stopped('not_selected');
+ if(await backgroundPaused(env,'people',{instanceId:leaseId}))return stopped('paused'); // AIR-1157 (ADR 0303): the owner's pause of people, or «stop all»
  const generation=control.generation;
  const scope=await scopeOn(env);
  if(!scope)return stopped('scope_off');
@@ -83,7 +86,7 @@ export async function drainPerson(rawEnv,{runId,clock=()=>new Date().toISOString
  }finally{
   if(tick)await reportTick(env,{tickId,attemptGen:null,state:['idle','budget'].includes(result?.stop)?'finished':'stopped',finishedAt:clock(),counts:result?.counts||counts,stop:result?.stop||'error',budget:{statements:limits.statements}}).catch(()=>false);
   // a slice that stops the instance frees the lease at once; between the slices of one instance it stays
-  if(release||['idle','paused','not_active','scope_off','not_selected','lease_lost'].includes(result?.stop))try{await releasePersonLease(env,{leaseId,now:clock()});}catch{/* the lease expires */}
+  if(release||['idle','paused','not_active','scope_off','lease_lost'].includes(result?.stop))try{await releasePersonLease(env,{leaseId,now:clock()});}catch{/* the lease expires */}
  }
  return result;
 
@@ -92,11 +95,13 @@ export async function drainPerson(rawEnv,{runId,clock=()=>new Date().toISOString
   const room=()=>counter.statements+limits.reserve<limits.statements&&Date.parse(clock())-startedMs<limits.sliceMs;
   const aiCost=cost=>{if(!cost)return;if(cost.known){counts.personAiTokens+=cost.inputTokens+cost.outputTokens;counts.personAiMicroUsd+=Math.round(cost.usd*1e6);}else counts.personAiUnknown++;};
   const addAi=ran=>{
-   if(ran.unusable)counts.personAiUnusable++;
+   if(ran.unusable)counts.personAiUnusable+=ran.unusableCalls||1;
+   if(ran.strongAsked)counts.personAiStrongAsked=(counts.personAiStrongAsked||0)+ran.strongAsked;
+   if(ran.strongWritten)counts.personAiStrongWritten=(counts.personAiStrongWritten||0)+ran.strongWritten;
    counts.personAiExhausted+=ran.exhausted||0;
    counts.personAiBrokenExhausted+=ran.brokenExhausted||0;
    for(const [attempt,n] of Object.entries(ran.writtenByAttempt||{})){const by=counts.personAiWrittenByAttempt||={};by[attempt]=(by[attempt]||0)+n;}
-   aiCost(ran.cost);
+   for(const cost of ran.costs||[ran.cost])aiCost(cost);
   };
   // the background (history) share is measured in committed units across slices: the newest ticks of this executor BY TIME are the baseline (tick ids carry unpadded slice numbers)
   let baseLive=0,baseBackground=0;
@@ -121,7 +126,7 @@ export async function drainPerson(rawEnv,{runId,clock=()=>new Date().toISOString
   },options);
   await inbox();
   await overhead(async canStart=>{
-   // AIR-946: signals of merged-away Persons are closed by the selected owner; the drain skips its whole Person lane while this executor is selected
+   // AIR-946: signals of merged-away Persons are closed here
    if(canStart())try{await mootSignals(env,{generation,leaseId,now:clock()});}catch{counts.personErrors++;spared++;}
    if(canStart())try{counts.personSettled+=await settleNameReceipts(env,{now:clock()});}catch{counts.personErrors++;spared++;/* a settlement failure never blocks the units: they are re-driven by their own state */}
    if(canStart())counts.personRearmed+=await rearmRechecks(env,{generation,leaseId,now:clock()});
@@ -143,9 +148,12 @@ export async function drainPerson(rawEnv,{runId,clock=()=>new Date().toISOString
   };
   // one step walks the AI page list at most once: from where it began to the end, then from the head up to that place
   const walk={start:undefined,wrapped:false};
+  // the walk must advance although history units are (nearly) always due: the first background pick of a slice is one AI page, the history unit waits for the next pick
+  let paged=false;
+  const aiPageItem=()=>({source:'ai-page',personId:'',part:'name',dueSince:'',aiPage:true});
   const resting=()=>{const w=aiCursor.ordinary;return w.after===null&&w.restUntil!==null&&w.restUntil>clock();};
 
-  // The stop controls, the lease and the publication hold are re-read every `guardMs`, not before every unit: every write batch asserts control, lease, owner and scope itself
+  // The stop controls, the lease and the publication hold are re-read every `guardMs`, not before every unit: every write batch asserts control, lease and scope itself
   let checkedAt=null;
   for(;;){
    if(overloaded)return finish('overloaded');
@@ -154,8 +162,8 @@ export async function drainPerson(rawEnv,{runId,clock=()=>new Date().toISOString
     checkedAt=now();
     const fresh=await readControl(env);
     if(fresh.state!=='active')return finish(fresh.state==='paused'?'paused':'not_active');
+    if(await backgroundPaused(env,'people',{instanceId:leaseId}))return finish('paused');
     if(fresh.generation!==generation)return finish('generation_moved');
-    if(!await personExecutorSelected(env))return finish('not_selected');
     if(!await acquirePersonLease(env,{leaseId,now:clock()}))return finish('lease_lost');
     const hold=await held();
     if(hold)return finish('held',{until:Number.isFinite(hold.until)?hold.until:Date.parse(clock())+EPG_RECHECK_MS});
@@ -165,9 +173,10 @@ export async function drainPerson(rawEnv,{runId,clock=()=>new Date().toISOString
    if(!priority.queue.length&&!priority.done)await loadPriority();
    const due=await peekDue(env,{now:clock(),skip,aiOn:aiOn()});
    if(priority.queue[0])due.live=priority.queue[0];
-   if(aiOn()&&!aiSettled&&!due.background&&!resting())due.background={source:'ai-page',personId:'',part:'name',dueSince:'',aiPage:true};
+   if(aiOn()&&!aiSettled&&!due.background&&!resting())due.background=aiPageItem();
    const klass=nextLane({personLive:!!due.live,personHistory:!!due.background,committedLive:baseLive+counts.committedLive,committedBackground:baseBackground+counts.committedBackground});
-   const pick=klass?due[klass]:null;
+   const beside=klass==='background'&&!paged&&!due.background.aiPage&&aiOn()&&!aiSettled&&!resting();
+   const pick=beside?{...aiPageItem(),beside}:klass?due[klass]:null;
    if(!pick){
     // no unit is due: the share lapses, the rest of the slice admits signals
     await inbox({lapsed:true});
@@ -193,11 +202,12 @@ export async function drainPerson(rawEnv,{runId,clock=()=>new Date().toISOString
      if(ran.ran===true||ran.settled>0)commit();
     }else if(pick.aiPage){
      // one page of the AI fallback; the walk continues where the last slice left it (stored before the model call, so a thrown page is passed by it too)
+     paged=true;
      const w=aiCursor.ordinary;
      if(walk.start===undefined)walk.start=w.after;
      const from=w.after;
      if(from===null)w.asked=false;
-     const page=await aiPage(env,{now:clock(),after:from,until:walk.wrapped?walk.start:null});
+     const page=await aiPage(env,{now:clock(),after:from,until:walk.wrapped?walk.start:null,...(pick.beside?{limit:BESIDE_PAGE}:{})});
      w.after=page.next??(walk.wrapped?walk.start:null);
      await writeAiCursor(env,aiCursor);
      let ran;
@@ -205,7 +215,9 @@ export async function drainPerson(rawEnv,{runId,clock=()=>new Date().toISOString
      finally{
       const asked=w.asked;
       if(!ran||ran.ran)w.asked=true;
-      if(page.next===null){
+      // a page beside due history units only moves the cursor: it neither wraps, rests nor closes the walk of this slice, which goes on as before once nothing else is due
+      if(pick.beside){if(page.next===null)walk.start=undefined;}
+      else if(page.next===null){
        // the end of the list: a whole pass that asked nothing rests; else a walk that began past the head goes on from the head
        if(!walk.wrapped&&!w.asked)w.restUntil=new Date(Date.parse(clock())+AI_REST_MS).toISOString();
        if(!walk.wrapped&&w.asked&&walk.start!==null)walk.wrapped=true;
@@ -244,16 +256,23 @@ const releasedOrExpired=async(env,now)=>{
  const row=await one(database(env),'SELECT lease_id,lease_until FROM projection_run WHERE projection=?',[LEASE_PROJECTION]);
  return !row?.lease_id||row.lease_until<=now;
 };
-// The reconcile (the periodic cron and the owner resume): creates an instance when the executor is selected and no live lease exists. Two instances are harmless: the lease admits one.
-export async function reconcilePerson(env,{clock=Date.now,create=null}={}){
+// The reconcile (the periodic cron, the owner resume and the activation wake): creates an instance when no live lease exists. Two instances are harmless: the lease admits one.
+export async function reconcilePerson(env,{clock=Date.now,create=null,ownerAt=null,parent=null}={}){
  const workflow=env?.PERSON_ENRICHMENT_WORKFLOW;
  if(!create&&typeof workflow?.create!=='function')return {result:'no_binding'};
  try{
-  if(!await personExecutorSelected(env))return {result:'held',reason:'not_selected'};
   const control=await readControl(env);
   if(control.state!=='active')return {result:'held',reason:'control'};
+  if(await backgroundHeld(env,'people',{ownerAt,instanceId:parent}))return {result:'held',reason:'background_paused'};
   if(!await scopeOn(env))return {result:'held',reason:'scope_off'};
-  if(!await releasedOrExpired(env,new Date(clock()).toISOString()))return {result:'running'};
+  if(!await releasedOrExpired(env,new Date(clock()).toISOString())){
+   // ADR 0307: a run that is still live from before the pause would stop at its next boundary; the owner's press looks it up, which permits it.
+   if(ownerAt){
+    const holder=(await one(database(env),'SELECT lease_id FROM projection_run WHERE projection=?',[LEASE_PROJECTION]))?.lease_id;
+    if(holder)await env.PERSON_ENRICHMENT_WORKFLOW?.get?.(holder)?.catch?.(()=>{});
+   }
+   return {result:'running'};
+  }
   const id=instanceId(clock());
   await (create?create(id):workflow.create({id}));
   return {result:'created',id};
@@ -262,6 +281,7 @@ export async function reconcilePerson(env,{clock=Date.now,create=null}={}){
 export async function runPersonWorkflow(env,payload,step,deps={}){
  const id=String(deps.instanceId??payload?.id??'');
  const clock=deps.clock||(()=>new Date().toISOString());
+ env=ownerRunEnv(env,'PERSON_ENRICHMENT_WORKFLOW','people',{parent:id});
  let overloads=0,calls=0,slices=SLICES_PER_INSTANCE;
  for(let slice=0;slice<SLICES_PER_INSTANCE;slice++){
   const out=await step.do('slice-'+slice,async()=>{
@@ -273,7 +293,7 @@ export async function runPersonWorkflow(env,payload,step,deps={}){
     return {stop:failureClass(error)==='d1_overloaded'?'overloaded':'error_backoff',workMs:0,until:null};
    }
   });
-  if(['idle','paused','not_active','scope_off','not_selected','lease_held','lease_lost'].includes(out.stop))return {stop:out.stop,slices:slice+1};
+  if(['idle','paused','not_active','scope_off','lease_held','lease_lost'].includes(out.stop))return {stop:out.stop,slices:slice+1};
   overloads=out.stop==='overloaded'||out.stop==='error_backoff'?overloads+1:0;
   const pause=overloads?OVERLOAD_DELAYS_MS[Math.min(overloads,OVERLOAD_DELAYS_MS.length)-1]
    :out.stop==='held'?EPG_RECHECK_MS
@@ -286,7 +306,7 @@ export async function runPersonWorkflow(env,payload,step,deps={}){
  // the step history of one instance is bounded: hand over to a fresh one
  await step.do('handover',async()=>{
   await releasePersonLease(env,{leaseId:id,now:clock()});
-  return reconcilePerson(env,{clock:()=>Date.parse(clock())});
+  return reconcilePerson(env,{clock:()=>Date.parse(clock()),parent:id});
  });
  return {stop:'handover',slices};
 }

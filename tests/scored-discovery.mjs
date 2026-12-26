@@ -196,6 +196,38 @@ assert.equal(contradicted.records.get('epg/discovery-resolution.json')['brand ne
 assert.equal(contradicted.records.get('epg/discovered-films.json').tmdb_77,undefined);
 assert.equal(contradicted.calls(),2);
 
+// ADR 0304: same-title catalog Films of other years do not stop the TMDB search; the acceptance rules are unchanged.
+const hit=(id,year)=>({id,title:'Dune',original_title:'Dune',release_date:year+'-01-01'});
+const searchOf=(results,detail)=>url=>url.includes('/movie/')?detail():new Response(JSON.stringify({total_pages:1,results}));
+const otherYear=await run('on',candidate('Dune',1933),structuredClone(films),searchOf([hit(77,1933)],()=>detailOf(77,'Dune','Dune',1933,137)));
+assert.equal(otherYear.records.get('epg/discovery-resolution.json')['dune|1933'].tmdbId,'77');
+assert.equal(otherYear.records.get('epg/discovery-resolution.json')['dune|1933'].provenance.searchHit,true);
+assert.equal(otherYear.calls,2,'one search and one detail read');
+assert.equal(otherYear.records.get('epg/discovered-films.json').tmdb_11.shows.length,0);
+// Nothing compatible upstream either: the same contradicted decision as before, after at most two searches.
+for(const results of [[],[hit(77,1950)]]){
+ const none=await run('on',candidate('Dune',1933),structuredClone(films),searchOf(results,()=>{throw new Error('no detail read');}));
+ const decision=none.records.get('epg/discovery-resolution.json')['dune|1933'];
+ assert.equal(decision.status,'no_confident_match');
+ assert.equal(decision.reason,'contradicted_year');
+ assert.equal(none.calls,2);
+}
+// A searched hit passes the same detail gate: a runtime that does not fit is still refused.
+const wrongRuntime=await run('on',candidate('Dune',1933),structuredClone(films),searchOf([hit(77,1933)],()=>detailOf(77,'Dune','Dune',1933,40)));
+assert.equal(wrongRuntime.records.get('epg/discovery-resolution.json')['dune|1933'].status,'duration_mismatch');
+assert.equal(wrongRuntime.records.get('epg/discovered-films.json').tmdb_77,undefined);
+// ADR 0304: no new Film on a runtime outside max(10 minutes, 12%) or without a year; the observation waits for the owner.
+for(const [year,runtime,reason] of [[1933,118,'new_film_runtime_mismatch'],[null,137,'new_film_year_unknown']]){
+ const held=await run('on',candidate('Brand New Film',year),{},searchOf([{id:77,title:'Brand New Film',original_title:'Brand New Film',release_date:'1933-01-01'}],()=>detailOf(77,'Brand New Film','Brand New Film',1933,runtime)));
+ const decision=Object.values(held.records.get('epg/discovery-resolution.json'))[0];
+ if(year!=null){assert.equal(decision.status,'needs_verification');assert.equal(decision.reason,reason);}
+ else assert.notEqual(decision.status,'verified');
+ assert.equal(held.records.get('epg/discovered-films.json').tmdb_77,undefined);
+}
+// A catalog Film within one year still answers without a search.
+const nearYear=await run('on',candidate('Dune',1985),structuredClone(films),url=>{assert.ok(url.includes('/movie/'),url);return detailOf(11,'Дюна','Dune',1984,137);});
+assert.equal(nearYear.calls,1);
+
 const collidedFilms=structuredClone(films);
 collidedFilms.tmdb_11.conflictingTmdbIds=['999'];
 const collided=await run('on',candidate('Dune',1984),collidedFilms,url=>{throw new Error('detail should not be requested');});
@@ -284,12 +316,12 @@ assert.equal(near.records.get('epg/discovery-resolution.json')['dune|1984'].stat
 assert.equal(near.records.get('epg/discovery-score-preview.json').items['dune|1984'].outcome,'candidate_decision');
 assert.equal(near.calls,0);
 
-// A long unique title without a year is verified once the detail card agrees.
+// A long unique title without a year passes the detail card, but a new Film needs a known year (ADR 0304).
 const uniqueSearch=()=>new Response(JSON.stringify({total_pages:1,results:[{id:21283,title:'The Straight Story',original_title:'The Straight Story',release_date:'1999-01-01'}]}));
 const unique=await run(null,{...candidate('The Straight Story',null),duration:111,durations:[111]},{},url=>url.includes('/movie/')?detailOf(21283,'The Straight Story','The Straight Story',1999,111):uniqueSearch());
-assert.equal(unique.records.get('epg/discovery-resolution.json')['the straight story|'].status,'verified');
-assert.equal(unique.records.get('epg/discovery-resolution.json')['the straight story|'].identitySource,'tmdb_detail');
-assert.equal(unique.records.get('epg/discovered-films.json').tmdb_21283.canonicalIdentity,'tmdb:21283');
+assert.equal(unique.records.get('epg/discovery-resolution.json')['the straight story|'].status,'needs_verification');
+assert.equal(unique.records.get('epg/discovery-resolution.json')['the straight story|'].reason,'new_film_year_unknown');
+assert.equal(unique.records.get('epg/discovered-films.json').tmdb_21283,undefined);
 assert.equal(unique.calls,2);
 
 // A 429 on the detail read of a known alias pauses the chunk: retryAt is set, no decision is written, and a call

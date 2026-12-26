@@ -34,7 +34,7 @@ const baseEnv=extra=>({MCP_ACCESS_TEAM_DOMAIN:TEAM,MCP_ACCESS_AUD:MCP_AUD,ADMIN_
 const T='2026-11-26T10:00:00.000Z';
 const sql=(file,text)=>{const r=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8'});if(r.status!==0)throw new Error(r.stderr);};
 const rows=(file,text)=>{const r=sqliteSync(['-json','-bail',file],{input:text+';',encoding:'utf8'});if(r.status!==0)throw new Error(r.stderr);const o=r.stdout.trim();return o?JSON.parse(o):[];};
-function world(){const file=migrated();sql(file,`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:a',2,NULL,'A','${T}');DELETE FROM enrichment_signal WHERE kind='present';`);return {file,env:baseEnv({DB:d1Standin(file)})};}
+function world(upTo){const file=migrated(upTo);sql(file,`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:a',2,NULL,'A','${T}');DELETE FROM enrichment_signal WHERE kind='present';`);return {file,env:baseEnv({DB:d1Standin(file)})};}
 const activate=file=>sql(file,`INSERT INTO catalog_enrichment_control (id,state,generation,revision,updated_at,updated_by) VALUES (1,'inactive',0,1,'${T}','owner');UPDATE catalog_enrichment_control SET state='active',generation=1,revision=2;`);
 async function call(env,path,{method='POST',payload,headers={},token=good,origin=SITE,type='application/json',action='catalog_enrichment_settings'}={}){
  const init={method,headers:{...(origin?{Origin:origin}:{}),...(type?{'Content-Type':type}:{}),...(action?{'X-IPTV-Admin-Action':action}:{}),...(token?{'Cf-Access-Jwt-Assertion':token}:{}),...headers}};
@@ -145,6 +145,7 @@ const req=over=>({action:'pause',expectedRevision:2,requestId:'req-00000001',...
  // a failed read is reported as unavailable, never as zero
  const broken=await call(baseEnv({DB:d1Standin(file,{rewrite:text=>/FROM catalog_enrichment_tick WHERE tick_id NOT LIKE 'person:%' AND state IN/.test(text)?'SELECT * FROM no_such_table_x':text})}),'/api/admin/settings',{method:'GET',payload:undefined,type:null,action:null,token:null,origin:null});
  assert.equal(broken.body.provenance?.outcomes?.unavailable,true,'an unreadable outbox is "unavailable", not zeros');
+ assert.ok(active.body.attention.every(row=>'title' in row),'every attention row carries its title or null');
  const list=active.body.attention;
  assert.deepEqual(list.map(item=>item.part+':'+item.status),['film:identity_disagreement','credits:deferred_repair'].sort((a,b)=>list.findIndex(x=>x.part+':'+x.status===a)-list.findIndex(x=>x.part+':'+x.status===b)));
  const film=list.find(item=>item.part==='film');
@@ -383,5 +384,33 @@ const req=over=>({action:'pause',expectedRevision:2,requestId:'req-00000001',...
  const resumed=await call(env,WRITE,{payload:req({action:'resume',expectedRevision:rows(file,'SELECT revision FROM catalog_enrichment_control')[0].revision})});
  assert.deepEqual([paused.body.outcome,resumed.status,resumed.body.outcome],['applied',200,'applied'],'a wake that throws is swallowed: the owner action still answers applied');
  quiet.kick=original;
+}
+// ---- AIR-1181: the attention index of migration 0111. Without it the earlier read stays and `?view=attention` scans nothing; with it the same list comes from the index ----
+{
+ const {file,env}=world(110);activate(file);
+ const get=query=>call(env,'/api/admin/settings'+query,{method:'GET',payload:undefined,type:null,action:null,token:null,origin:null});
+ const later='2026-11-26T11:00:00.000Z';
+ sql(file,`INSERT INTO catalog_enrichment_state (film_id,part,source,slot,status,due_since,updated_at) VALUES ('film:a','film','*',0,'identity_disagreement','${T}','${T}'),('film:a','credits','tmdb',0,'deferred_repair','${T}','${later}'),('film:a','core','tmdb',0,'due','${T}','${T}');`);
+ const before=(await get('')).body;
+ assert.deepEqual((await get('?view=attention')).body,{available:false,reason:'index_missing',films:null},'no index: unknown, never an empty list');
+ assert.deepEqual(before.due,{films:1,oldestDueSince:T});
+ sql(file,fs.readFileSync('migrations/0111_catalog_enrichment_attention_index.sql','utf8'));
+ const after=(await get('')).body;
+ assert.deepEqual([after.attention,after.attentionTruncated,after.due],[before.attention,before.attentionTruncated,before.due],'the index changes the cost, not the answer');
+ const view=(await get('?view=attention')).body;
+ assert.deepEqual([view.available,view.truncated,view.films.length,view.films[0].filmId],[true,false,1,'film:a']);
+ assert.ok(view.films[0].rows.every(row=>Number.isInteger(row.failures)),'«Обзор» shows the attempts of each row');
+ assert.deepEqual(view.films[0].rows.map(row=>[row.part,row.status,row.updatedAt]),[['credits','deferred_repair',later],['film','identity_disagreement',T]]);
+ const retried=await call(env,WRITE,{payload:{action:'retry',requestId:'req-00000009',filmId:'film:a',expectedRows:view.films[0].rows.map(({part,source,slot,status,updatedAt})=>({part,source,slot,status,updatedAt}))}});
+ assert.deepEqual([retried.status,retried.body.outcome],[200,'applied'],'the rows of one Film are the expectedRows of one retry');
+ assert.deepEqual((await get('?view=attention')).body.films,[],'a retried Film leaves the list');
+ // with the index the due count leaves held rows out, also far below the cap
+ sql(file,`UPDATE catalog_enrichment_state SET held=1 WHERE film_id='film:a' AND part<>'film';`);
+ assert.deepEqual((await get('')).body.due,{films:0,oldestDueSince:null},'held rows are not due once the index exists');
+ // the due count stops at its cap and says so
+ sql(file,`WITH RECURSIVE g(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM g WHERE n<5002) INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) SELECT 'film:n'||n,2,NULL,'N','${T}' FROM g;
+  INSERT INTO catalog_enrichment_state (film_id,part,source,slot,status,due_since,updated_at) SELECT id,'core','tmdb',0,'due','${T}','${T}' FROM film WHERE id LIKE 'film:n%';`);
+ const capped=(await get('')).body.due;
+ assert.deepEqual([capped.capped,capped.oldestDueSince,capped.films<=5001],[true,null,true],'a lower bound is marked, and no oldest date is claimed from a partial read');
 }
 console.log('catalog enrichment settings: ok');

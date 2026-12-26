@@ -352,7 +352,7 @@ const canonicalOpen=file=>{
  sqlite(file,"UPDATE catalog_enrichment_state SET transport_streak="+Drain.DIARY_FAST_ATTEMPTS+" WHERE film_id='film:tmdb_443'");
  assert.deepEqual(await Drain.addressedFilms(db,{now:CLOSED,occurrences:absent}),[],'ordinary work after the fast attempts');
 }
-{ // a persistent TMDB 500 (with Letterboxd down) and a persistent throw: a few immediate attempts, then the ordinary ladder, no Person hold
+{ // a persistent TMDB 500 (with Letterboxd down) and a persistent throw: a few immediate attempts, then the ordinary ladder, released as outstanding
  for(const [label,failing] of [['500',async()=>res(500)],['throw',async()=>{throw new Error('boom');}]]){
   const {file,db}=await world();
   canonicalOpen(file);
@@ -362,9 +362,9 @@ const canonicalOpen=file=>{
   for(let i=0;i<8;i++){await Drain.drain(db,{runId:'diary-'+label+'-'+i,clock:()=>new Date(nowMs).toISOString(),tools:noPage,fetchImpl});nowMs+=2*60000;}
   const row=rows(file,"SELECT retry_at,transport_streak FROM catalog_enrichment_state WHERE film_id='film:tmdb_450' AND part='core'")[0];
   assert.ok(asked<=Drain.DIARY_FAST_ATTEMPTS+2,label+': no hot loop over eight ticks, asked '+asked);
-  assert.ok(Date.parse(row.retry_at)-nowMs>Drain.DIARY_PERSON_HOLD_MS,label+': the ordinary backoff ladder '+JSON.stringify(row));
-  // LB fails once (its credits row no longer asks it again), so its retry is 15 min out: released while that is further than the 10 min Diary hold
- assert.deepEqual(idsOf(await Drain.outstandingWatchlistCore(db,{now:new Date(CLOSED_MS+2*60000).toISOString(),occurrences:absent})),[],label+': the Person lane is released');
+  assert.ok(Date.parse(row.retry_at)-nowMs>Drain.DIARY_OUTSTANDING_MS,label+': the ordinary backoff ladder '+JSON.stringify(row));
+  // LB fails once (its credits row no longer asks it again), so its retry is 15 min out: released while that is further than the 10 min Diary window
+ assert.deepEqual(idsOf(await Drain.outstandingWatchlistCore(db,{now:new Date(CLOSED_MS+2*60000).toISOString(),occurrences:absent})),[],label+': no longer outstanding');
  }
 }
 { // ADR 0280 share: other live work is served while many Diary obligations wait
@@ -392,8 +392,8 @@ for(const [label,page] of [['404',()=>res(404)],['unreadable page',()=>res(200,'
  const tick=async i=>{await Drain.drain(db,{runId:'page-'+i+'-'+label.slice(0,3),clock:()=>new Date(nowMs).toISOString(),tools:{parseFilm:()=>{throw new Error('unreadable');}},fetchImpl});nowMs+=2*60000;};
  for(let i=0;i<7;i++)await tick(i);
  assert.ok(tmdb<=2,label+': TMDB waits with the backed-off page, asked '+tmdb);
- // LB fails once (its credits row no longer asks it again), so its retry is 15 min out: released while that is further than the 10 min Diary hold
- assert.deepEqual(idsOf(await Drain.outstandingWatchlistCore(db,{now:new Date(CLOSED_MS+2*60000).toISOString(),occurrences:absent})),[],label+': the Person lane is released');
+ // LB fails once (its credits row no longer asks it again), so its retry is 15 min out: released while that is further than the 10 min Diary window
+ assert.deepEqual(idsOf(await Drain.outstandingWatchlistCore(db,{now:new Date(CLOSED_MS+2*60000).toISOString(),occurrences:absent})),[],label+': no longer outstanding');
  const before={tmdb,letterboxd};
  nowMs+=40*60000;
  await tick('later');

@@ -10,7 +10,7 @@ One run on canonical `film.id`: `start`, `hold`, `submit` and `complete`. It is 
 
 ## Authority seam (P11)
 
-The film_id cutover marker is the one row of migration 0109 (`createServingCutover` of `src/film-prediction-serving.js` implements the provider; nothing wires it yet). Every entry re-reads `cutover.read()` and requires `{state:'open', keyScheme:'film_id'}` plus the auxiliary D1 marker; the generation is pinned on the run, so a moved or closed authority is `authority_moved` / `authority_closed` with zero writes. An in-batch SQL guard on that marker is a P11 obligation (the table is not here).
+The film_id cutover marker is the one row of migration 0109 (`createServingCutover` of `src/film-prediction-serving.js` implements the provider; `createFilmRuntime` of `src/film-prediction-runtime.js` wires it). Every entry re-reads `cutover.read()` and requires `{state:'open', keyScheme:'film_id'}` plus the auxiliary D1 marker; the generation is pinned on the run, so a moved or closed authority is `authority_moved` / `authority_closed` with zero writes. The in-batch SQL guard of the provider (`cutover.guard`) travels in every write batch of the runner.
 
 ## Run lifecycle
 
@@ -82,7 +82,7 @@ A whole-catalog selection page is still proportional to the catalog (the planner
 - `dryRun` of a submit is read-only (no lease, gate, run or storage write): the item validators against the stored manifest, `already_current` for a settled Film, `not_in_manifest`, and `liveInput` from the Film's current input digest.
 - A repeat of the live run's start with the same Task label or `invocationKey` and the same arguments returns that run (`start_pending` before its manifest is stored); other arguments answer `task_args_mismatch` / `key_args_mismatch`. `capacity.remainingPercent: 0` answers `quota` and takes no lease.
 - Refused: a pinned dry-run start (`pin_not_served`: the film.id planner has no pinned selection), and manifest `part=item` (`item_not_served`: a held item of this runner is committed from the stage by `prediction_batch_submit` with `useHeld`, never handed back to the model).
-- Not adapted: queue refresh, `enrichment_queue`, the queue and pipeline status routes and the run telemetry of the legacy runner. The computed queue status of P17d answers only its own consumers.
+- The legacy queue document is retired at this route: nothing rebuilds it, and `enrichment_queue`, the status, monitor and Admin queue counts are computed (ADR 0245 P17d). The public footer does not compute them: the census reads about a million rows per call and overloaded D1, so the legacy `predictions` queue fields of its `state` part are null and predictions health there comes from the run history; stalled work stays the Monitor's finding. The film.id runner writes no per-run diagnostics, so `recentRuns` of `enrichment_status` holds legacy runs only; the latest run and its committed counts are reported from the run record.
 - The bulk readers of the legacy route read the serving marker once per operation plus one closing re-check.
 - Observation tokens name the authority each selection relation is read from, not its data revision; per-Film input, pointer and basis are re-pinned at commit.
 - The canonical material-change fact compares stored year, runtime, synopsis and genres digests; credits and original title are not compared.

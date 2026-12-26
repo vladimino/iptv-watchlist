@@ -6,18 +6,13 @@
 // There are NO throughput quotas here (no 2-Film bound, no tick deadline): the only budgets are safety budgets: statements (failing and replayed calls included), steps and the lease. A local stop never counts toward the
 // 72 h fallback and sets no cooldown: the producer step handles outcomes, this module only schedules.
 import {createGateReuse,database,many,one} from './film-person-authority.js';
-import {ANCHOR_WHERE,DISAGREES,FRONT_CAUSE,LOCKED_CORE,OCCUPANCY_PART_WHERE,RUNNABLE_PART_WHERE,UNIVERSAL_SQL,acquireLease,catchupMarkedPreference,catchupStep,consumeSignal,justifiedFilms,mootPending,mootPresent,readCatchup,readControl,readUniversal,releaseLease,renewLease,runnableSignals,seedAhead} from './catalog-enrichment-store.js';
+import {ANCHOR_WHERE,DISAGREES,LOCKED_CORE,OCCUPANCY_PART_WHERE,RUNNABLE_PART_WHERE,UNIVERSAL_SQL,acquireLease,catchupMarkedPreference,catchupStep,consumeSignal,justifiedFilms,mootPending,mootPresent,readCatchup,readControl,readUniversal,releaseLease,renewLease,runnableSignals,seedAhead} from './catalog-enrichment-store.js';
 import {anchorDigest,applicableSources,computeAnchors,nextClass,priorityClass,universalPriorityClass} from './catalog-enrichment-plan.js';
 import {usableCoreField,usableCoreReadiness} from './film-readiness.js';
 import {AVAILABILITY_PRIORITY_PAGE,availabilityPriorityFacts,openAvailabilityPriority} from './catalog-enrichment-availability.js';
 import {reportTick,admissionOpen} from './catalog-enrichment-episode-d1.js';
 import {processFilm,CODE_VERSION} from './catalog-enrichment-producer.js';
-import {scopeOn as personScopeOn,consumeSignals as consumePersonSignals,consumeSignalsOf as consumePersonSignalsOf,peekDue as peekPersonDue,settleNameReceipts as settlePersonReceipts,runUnit as runPersonUnit,unitKey as personUnitKey,aiPage as personAiPage,runAi as runPersonAi} from './person-enrichment-lane.js';
-import {readAiCursor,writeAiCursor,AI_REST_MS,mootSignals as mootPersonSignals,rearmRechecks as rearmPersonRechecks,nextWake as nextPersonWake,hasRunnable as hasPersonRunnable,metrics as personMetrics,claimMetrics as claimPersonMetrics,deferThrownWork} from './person-enrichment-store.js';
-import {nextLane,pickInLane} from './person-enrichment-plan.js';
-import {priorityWork as priorityPersonWork} from './person-enrichment-priority.js';
-import {initPersonTick,tallyPersonUnit,tallyPersonAi,tallyNameCheck} from './person-enrichment-counters.js';
-import {runNameCheck} from './person-name-check.js';
+import {DEAD_IDS_PER_RUN} from './catalog-enrichment-dead-tmdb.js';
 import {addCounts as addProvenance,emptyCounts as emptyProvenanceCounts} from './film-metadata-provenance.js';
 import {filmFailure,logFilmFailure} from './catalog-enrichment-producer.js';
 
@@ -25,17 +20,7 @@ import {filmFailure,logFilmFailure} from './catalog-enrichment-producer.js';
 // 10,000; a step starts only when the remaining budget covers its own work plus the finalize-and-successor reserve.
 // `requests` is the UPSTREAM subrequest budget of one drain (every fetch the sources actually send, redirect hops included): a Worker invocation has a fixed subrequest ceiling, and the drain hands over at `requestsHandoverAt`, which
 // leaves headroom for the D1 and orchestration calls of the same invocation. It is a conservative engineering placeholder, not a product limit: a Film that needs more resumes from its persisted state in the next run.
-export const BUDGET=Object.freeze({statements:6000,handoverAt:5000,reserve:1000,window:50,stepEstimate:150,unitEstimate:60,requests:400,requestsHandoverAt:350,
- // AIR-816: one drain step's Person signal admission stops at this share of the step's handover budget while Film work is due (ADR 0236 section 5: Person work takes a bounded share of a run). Not a quota: with no Film due it lapses.
- // AIR-1003: `personFloor` committed Person units run ahead of the Film pick while Person work is due (outside the ADR 0236 shares, which order every other pick).
- personSignalShare:1/3,personFloor:5,prioritySignals:10});
-// A fixed vocabulary for a swallowed Person lane failure: never a message, a payload or an id.
-const personFailureClass=error=>{const text=String(error?.message??'')+' '+String(error?.cause?.message??'');return /overloaded/i.test(text)?'d1_overloaded':/D1_|\bD1\b|SQLITE|database|no such/i.test(text)?'d1_error':'other';};
-const SAFE_CODE=/^[a-z0-9_]{1,60}$/i;
-function logPersonFailure(stage,error){
- try{console.warn(JSON.stringify({event:'catalog_enrichment_person_lane_failed',stage,code:SAFE_CODE.test(String(error?.code??''))?String(error.code):null,name:SAFE_CODE.test(String(error?.name??''))?String(error.name):null,class:personFailureClass(error)}));}catch{/* logging never changes the outcome */}
-}
-
+export const BUDGET=Object.freeze({statements:6000,handoverAt:5000,reserve:1000,window:50,stepEstimate:150,unitEstimate:60,requests:400,requestsHandoverAt:350});
 async function repairGuard(handle,leaseId,generation,now){
  const lease=`EXISTS (SELECT 1 FROM projection_run WHERE projection='catalog_enrichment' AND lease_id=? AND lease_until>?) AND EXISTS (SELECT 1 FROM catalog_enrichment_control WHERE id=1 AND state='active' AND generation=?)`;
  void handle;
@@ -221,10 +206,10 @@ export async function relevanceFacts(env,filmIds,{universal=false,occurrences=nu
 // already earned a terminal core with usable fields is READY: a refresh, another source's due core row, credits and localization earn no precedence (the ordinary service still works them), and neither does an occurrence pending solely
 // for availability. Backed-off rows, typed blockers (an identity disagreement, an owner lock) and redirected Films are not
 // addressed either. Ordered by the occurrence's due time, then Film. Bounded by the page. -> [{filmId, personal:true, available:null, addressed:true}]
-// `ignoreRetry`: Person-lane deferral (AIR-815 22:30) still treats a future `retry_at` as an outstanding Watchlist core obligation. The pick keeps `ignoreRetry` off, so a backed-off Film is not fetched.
+// `ignoreRetry`: the outstanding list (`outstandingWatchlistCore`) still counts a future `retry_at` as a first-core obligation. The pick keeps `ignoreRetry` off, so a backed-off Film is not fetched.
 // ADR 0281: the bounds of a Diary obligation. Only a viewing FIRST observed within a day (history and imports keep their original observation time), read from the newest `DIARY_TAIL` stored viewings only (rowid order,
 // so the cost does not grow with history), at most `DIARY_WINDOW` Films, and only until the Film's core work has failed `DIARY_FAST_ATTEMPTS` times in a row (transport or throw), after which it is ordinary work.
-export const DIARY_PERSON_HOLD_MS=10*60000;
+export const DIARY_OUTSTANDING_MS=10*60000;
 export const DIARY_FRESH_MS=24*3600000;
 export const DIARY_TAIL=100;
 export const DIARY_WINDOW=10;
@@ -235,15 +220,6 @@ async function diaryCoreWork(handle,{now,until,skip}){
  try{
   const rows=await many(handle,`SELECT v.film_id AS film_id,MAX(v.first_observed_at) AS seen FROM (SELECT film_id,first_observed_at FROM personal_viewing ORDER BY rowid DESC LIMIT ${DIARY_TAIL}) v WHERE v.first_observed_at>? AND v.film_id NOT IN (SELECT value FROM json_each(?)) AND EXISTS (SELECT 1 FROM catalog_enrichment_state s WHERE s.film_id=v.film_id AND s.held=0 AND COALESCE(s.retry_at,'')<=? AND ((s.part='film' AND s.status='active' AND s.reason='check_anchors') OR (s.part='core' AND s.status='due' AND NOT ${LOCKED_CORE})) AND NOT ${DISAGREES}) AND NOT EXISTS (SELECT 1 FROM catalog_enrichment_state t WHERE t.film_id=v.film_id AND t.part IN ('core','film') AND t.transport_streak>=${DIARY_FAST_ATTEMPTS} AND t.status IN ('due','deferred_repair','active')) AND NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=v.film_id) GROUP BY v.film_id ORDER BY seen DESC,v.film_id`,[new Date(Date.parse(now)-DIARY_FRESH_MS).toISOString(),JSON.stringify([...skip]),until]);
   return rows.map(row=>({filmId:row.film_id,dueAt:row.seen}));
- }catch{return [];}
-}
-// AIR-1013 (ADR 0291, temporary): the Films at the FRONT of the Film queue, derived from the operator's signals and the state rows; nothing is stored. It reads every `source_changed` signal row by key (the cost grows with all of them,
-// marked or not) and each marked one's `letterboxd` credits rows by primary key, never the state table as a whole. A row that is backed off, held, `owner_blocked`, in needs_attention or in identity disagreement gives no place, so
-// the list empties by itself when the rows settle. An unreadable source selects nothing. -> [filmId], by Film id (a Film cut by a handover is resumed first).
-export const FRONT_LIMIT=2000;
-export async function frontFilms(env,{now,limit=FRONT_LIMIT}){
- try{
-  return (await many(database(env),`SELECT g.subject AS film_id FROM enrichment_signal g INDEXED BY sqlite_autoindex_enrichment_signal_1 WHERE g.kind='source_changed' AND g.source='letterboxd' AND g.part='credits' AND g.cause_ref=? AND EXISTS (SELECT 1 FROM catalog_enrichment_state s WHERE s.film_id=g.subject AND s.part='credits' AND s.source='letterboxd' AND s.status IN ('due','deferred_repair') AND s.held=0 AND COALESCE(s.retry_at,'')<=? AND COALESCE(s.reason,'')<>'owner_blocked' AND NOT ${DISAGREES}) AND NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=g.subject) ORDER BY g.subject LIMIT ?`,[FRONT_CAUSE,now,limit])).map(row=>row.film_id);
  }catch{return [];}
 }
 // ADR 0286: a recent Watchlist add stays addressed for its titles and credits after its showings receipt settled. Derived from the change facts and nothing stored: a `letterboxd` id `added` by a snapshot committed inside
@@ -273,8 +249,8 @@ export async function addressedFilms(env,{now,occurrences,skip=new Set(),limit=B
    rows=await many(handle,`SELECT DISTINCT s.film_id AS film_id FROM catalog_enrichment_state s WHERE s.film_id IN (SELECT value FROM json_each(?)) AND s.held=0 ${retrySql} AND ((s.part='film' AND s.status='active' AND s.reason='check_anchors') OR (s.part='core' AND s.status IN ('due','deferred_repair') AND NOT ${LOCKED_CORE})) AND NOT ${DISAGREES} AND NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=s.film_id)`,ignoreRetry?[JSON.stringify(ids)]:[JSON.stringify(ids),now]);
   }catch{rows=[];}
  }
- // The Person lane defers for a Diary Film only while its next attempt is near, so a long backoff never holds Person work.
- const diary=await diaryCoreWork(handle,{now,until:ignoreRetry?new Date(Date.parse(now)+DIARY_PERSON_HOLD_MS).toISOString():now,skip});
+ // A Diary Film stays outstanding only while its next attempt is near.
+ const diary=await diaryCoreWork(handle,{now,until:ignoreRetry?new Date(Date.parse(now)+DIARY_OUTSTANDING_MS).toISOString():now,skip});
  // Readiness is the ONE canonical derivation (ADR 0244 decision 7, `usableCoreReadiness`), evaluated per candidate from indexed facts keyed by `film.id`: a stable alias, the `core` rows across sources and the usable fields. A terminal
  // core row alone is not readiness: terminal-but-empty metadata with another core still due stays an obligation, while a ready Film with only a refresh or another source's due core row earns no precedence. An unreadable fact is unsettled
  // and never selects (the ordinary service still works the Film).
@@ -333,7 +309,7 @@ export async function addressedFilms(env,{now,occurrences,skip=new Set(),limit=B
    }
   }catch{return [];}
  }
- // ADR 0279: an unsettled occurrence whose TMDB or Wikidata title was never fetched is addressed too, behind every first-core obligation. Not for `ignoreRetry`: the Person lane defers for a first core only.
+ // ADR 0279: an unsettled occurrence whose TMDB or Wikidata title was never fetched is addressed too, behind every first-core obligation. Not for `ignoreRetry`: that list holds first cores only.
  const titles=new Set();
  if(!ignoreRetry&&ids.length){
   // ADR 0286: the credits of a recent add are addressed with its titles; a parked (future retry), held or needs_attention row is not
@@ -345,11 +321,9 @@ export async function addressedFilms(env,{now,occurrences,skip=new Set(),limit=B
  const taken=new Set(watchlist.map(item=>item.filmId));
  return [...watchlist,...diary.filter(item=>due.has(item.filmId)&&!taken.has(item.filmId)).slice(0,DIARY_WINDOW).map(item=>({...item,diary:true}))].slice(0,limit).map(item=>({filmId:item.filmId,dueSince:item.dueAt??now,personal:true,available:null,addressed:true,...(item.diary?{diary:true}:{}),...(recent.has(item.filmId)?{recent:true}:{})}));
 }
-// ADR 0281: a Diary Film's first core is outstanding in the same way (while its next attempt is within ten minutes).
-// Person skip must hold while a Watchlist occurrence's FIRST core is outstanding, not only while that core is currently runnable. The pick used to key the skip on `addressedFilms` (`retry_at<=now`). After a `processFilm` error the
-// Film is deferred; a future `retry_at` stays an obligation here so the Person inbox cannot take the step slice. Availability-only pending (usable core already present) does not. The pick still uses `addressedFilms` and will not
-// fetch a backed-off row. A listed occurrence with no enrichment row is not treated as outstanding: that would hold Person and the idle proof over every pending ack that is not C1 work (the oversized occurrence walk).
-// Watchlist first-core itself retries on the next tick (`deferFilm` `nextTick`, and a transport outcome with `immediate`); ordinary Films keep the 1/5/15 minute ladder. -> same shape as addressedFilms.
+// The first-core obligations the drain retries on the next tick (`deferFilm` `nextTick`, and a transport outcome with `immediate`); ordinary Films keep the 1/5/15 minute ladder. A Watchlist first core stays outstanding
+// while it is backed off; a Diary one (ADR 0281) only while its next attempt is within ten minutes. Availability-only pending (usable core already present) is not one, nor is a listed occurrence with no enrichment row.
+// -> same shape as addressedFilms.
 export async function outstandingWatchlistCore(env,{now,occurrences,limit=BUDGET.window}){
  try{return (await addressedFilms(env,{now,occurrences,skip:new Set(),limit,ignoreRetry:true})).map(item=>({...item,missing:false}));}catch{return [];}
 }
@@ -553,7 +527,7 @@ export async function deferBlocked(env,{blocked,leaseId,generation,now}){
 }
 // The earliest time a deferred item becomes runnable again, or null: the due time of a parked run.
 // `aiOn`: whether the AI step is configured (an injected runner, or the Worker's own `env.AI` binding by default); an AI retry row is only runnable then.
-export async function earliestWake(env,{now,universal=false,strict=false,aiOn=typeof env?.AI?.run==='function',reader=undefined}){
+export async function earliestWake(env,{now,universal=false,strict=false,reader=undefined}){
  // AIR-811: the SAME eligibility as the pick, with the retry reversed: a due row (part or anchor-check) that is not held, not locked, not blocked and not redirected and whose retry is in the future, and a runnable signal that
  // is waiting for its retry. Nothing that can never run is a wake time (a held, locked, disagreeing or `owner_blocked` row, a signal of a merged-away Film or of a disabled scope).
  const justified=justifiedFilms(universal),handle=database(env);
@@ -564,24 +538,14 @@ export async function earliestWake(env,{now,universal=false,strict=false,aiOn=ty
  // an open catch-up that is waiting between passes is a due time too (the parked run wakes for it); an absent table or row is nothing.
  let pass=null;
  if(universal){try{pass=await one(handle,"SELECT next_at AS at FROM catalog_enrichment_catchup WHERE id=1 AND closed_at IS NULL AND next_at IS NOT NULL AND next_at>?",[now]);}catch(error){if(strict)throw error;pass=null;}}
- // the Person lane (AIR-756): a backed-off retry or a recheck of a finished unit; scope off or an absent table is nothing.
- // AIR-815 22:30: while a Watchlist first-core obligation is outstanding (including backoff), Person is not a wake reason — otherwise park recheck sees Person runnable, cancels the park, and the inbox eats the next slice.
- let personWake=null,deferPerson=false;
- if(universal){
-  try{
-   const occurrences=await readAllOccurrences(reader===undefined?registeredReader:reader,{limit:BUDGET.window,source:env});
-   if((await outstandingWatchlistCore(env,{now,occurrences})).length)deferPerson=true;
-  }catch(error){if(strict)throw error;}
- }
- try{if(!deferPerson)personWake=await nextPersonWake(env,{now,aiOn});}catch(error){if(strict)throw error;personWake=null;}
- const times=[part?.at,anchor?.at,signal,pass?.at,personWake].filter(Boolean).sort();
+ const times=[part?.at,anchor?.at,signal,pass?.at].filter(Boolean).sort();
  return times[0]??null;
 }
 
 // RUNNABLE WORK for the wake, the reconcile cron and the park and retire re-checks: the SAME facts as the drain pick, in one function. A runnable signal (the universal predicate while the flag is on), a pending `present` of a
 // merged-away Film (moot work), a code-version repair wake, a due open catch-up page, a due Film (the universal predicate while on, the scoped one while off) or an addressed obligation of a known occurrence, or a stream that
 // stopped at its page budget (maybe runnable). An UNKNOWN capability (a partial schema, an unreadable control) is not runnable and never falls back to the scoped behaviour; the Monitor reports it. -> boolean
-export async function hasRunnableWork(env,{now,reader=undefined,state=null,aiOn=typeof env?.AI?.run==='function'}){
+export async function hasRunnableWork(env,{now,reader=undefined,state=null}){
  state=state||await readUniversal(env);
  if(state.schema==='malformed'||state.schema==='unavailable')return false;
  const universal=state.enabled;
@@ -592,12 +556,6 @@ export async function hasRunnableWork(env,{now,reader=undefined,state=null,aiOn=
   if(catchup.state==='open'&&(!catchup.nextAt||catchup.nextAt<=now))return true;
  }
  const occurrences=universal?await readAllOccurrences(reader===undefined?registeredReader:reader,{limit:BUDGET.window,source:env}):null;
- let outstanding=[];
- if(universal){
-  try{outstanding=await outstandingWatchlistCore(env,{now,occurrences});}catch{outstanding=[];}
- }
- // Person is not a reason to stay runnable while a Watchlist first-core obligation exists (including backoff); otherwise park recheck cancels a backoff park and the inbox eats the next slice
- if(!outstanding.length&&await hasPersonRunnable(env,{now,aiOn}))return true; // scope off or a pre-0065 schema reads false inside the store; any other failure makes the proof unknown, as for the Film side
  const due=await dueFilms(env,{now,universal,occurrences,availability:'none'});
  // The leased drain always performs the version wake. Only probe it here if it could change the decision.
  return due.live.length+due.background.length+due.core.live.length+due.core.background.length+due.addressed.length>0||due.incomplete||repairPending(env);
@@ -623,7 +581,7 @@ export async function idleProof(env,{now,reader=undefined,scheduling=false}){
 }
 
 // One run. opts: {runId, clock:()=>iso, tools, fetchImpl, coordinator, budget, shouldYield?:async()=>boolean, maxFilms?}. -> {stop, wakeAt?, counts}
-export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),tools,fetchImpl:rawFetch,coordinator=null,budget=BUDGET,shouldYield=null,personAi=null,maxFilms=Infinity,gateReuse=true,handoff=null,occurrenceAfter=null,ownerInstance=null}){
+export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),tools,fetchImpl:rawFetch,coordinator=null,budget=BUDGET,shouldYield=null,maxFilms=Infinity,gateReuse=true,handoff=null,occurrenceAfter=null,ownerInstance=null}){
  // every request the sources actually send, a redirect hop included, is counted at the fetch boundary (a cooldown skip sends none)
  const sent={n:0};
  const fetchImpl=rawFetch?(...args)=>{sent.n++;return rawFetch(...args);}:rawFetch;
@@ -634,7 +592,7 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
  let baseLive=0,baseBackground=0,baseCore=0,baseRest=0;
  let holdSuspected=false,newest=true;
  try{for(const row of await many(database(rawEnv),"SELECT counts_json FROM catalog_enrichment_tick WHERE tick_id NOT LIKE 'person:%' ORDER BY started_at DESC LIMIT 20")){try{const c=JSON.parse(row.counts_json);if(newest){holdSuspected=c.stop==='yield';newest=false;}baseLive+=Number(c.committedLive)||0;baseBackground+=Number(c.committedBackground)||0;baseCore+=Number(c.committedCore)||0;baseRest+=Number(c.committedRest)||0;}catch{/* a malformed entry counts as nothing */}}}catch{/* no outbox: no baseline */}
- const counts={personUnits:0,personSignals:0,personRearmed:0,personSettled:0,personAi:0,personErrors:0,personAiTokens:0,personAiMicroUsd:0,personAiUnknown:0,personAiUnusable:0,personAiExhausted:0,personAiBrokenExhausted:0,films:0,signals:0,units:0,addressed:0,catchupPages:0,moot:0,committedLive:0,committedBackground:0,committedCore:0,committedRest:0,statements:0,failedStatements:0,requests:0,transport:0,failed:0,disagreements:0,steps:0,errors:0,yields:0,deferred:0,stepStates:{},gapSettled:0,zeroUnitSteps:0,provenance:emptyProvenanceCounts(),bySource:{}};
+ const counts={films:0,signals:0,units:0,addressed:0,catchupPages:0,moot:0,committedLive:0,committedBackground:0,committedCore:0,committedRest:0,statements:0,failedStatements:0,requests:0,transport:0,failed:0,disagreements:0,steps:0,errors:0,yields:0,deferred:0,stepStates:{},gapSettled:0,zeroUnitSteps:0,provenance:emptyProvenanceCounts(),bySource:{}};
  const holdCache={at:null,value:null},cursors=new Map();
  // The occurrence list is read forward from a CURSOR that survives iterations, steps and handovers (the run record carries it): a head of ineligible, availability-only or backed-off occurrences is passed over, never re-read forever.
  let occAfter=typeof occurrenceAfter==='string'||(occurrenceAfter&&typeof occurrenceAfter==='object')?occurrenceAfter:null;
@@ -664,29 +622,8 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
  }catch{/* a repair wake never blocks the run */}
  let result;
  // Films this run processed without any progress (blocked, waiting, nothing due): not picked again in this run, so a deferred or blocked Film can never keep a run spinning.
- const personSkip=new Set();let aiCursor=null,aiSettled=false,receiptsSettled=false,personDown=false,personMeasured=false,namesChecked=false;
- // measured tokens and cost of a model batch are summed as they are; an unknown usage is counted as unknown, never as zero (ADR 0236: measured/unknown token and cost contract)
- // AIR-1003: `personAiWrittenByAttempt` {"1".."5": committed answers} appears only once one was written
- const addPersonAi=ran=>{
-  if(ran.unusable)counts.personAiUnusable++;
-  counts.personAiExhausted+=ran.exhausted||0;
-  counts.personAiBrokenExhausted+=ran.brokenExhausted||0;
-  for(const [attempt,n] of Object.entries(ran.writtenByAttempt||{})){const by=counts.personAiWrittenByAttempt||={};by[attempt]=(by[attempt]||0)+n;}
-  addPersonCost(ran.cost);
- };
- const addPersonCost=cost=>{if(!cost)return;if(cost.known){counts.personAiTokens+=cost.inputTokens+cost.outputTokens;counts.personAiMicroUsd+=Math.round(cost.usd*1e6);}else counts.personAiUnknown++;};
- // AIR-1003: the step's Person floor.
- let floorUnits=0,floorAttempts=0,sparedErrors=0,aiThrows=0;
- // ADR 0287: the queue of the Persons of Watchlist and programme Films; `done` once a load found nothing (or failed) in this step
- let priority={queue:[],done:false};
- // a thrown AI unit leaves its row unchanged (no `retry_at`, no failure count): the first one of a step only skips that row or page, so one bad input does not hold back the others; the second turns AI off for the step
- const aiOn=()=>typeof personAi==='function'&&aiThrows<2;
- // AIR-1003: one step walks the AI page list at most once: from where this step began to the end, then from the head up to that place
- const walk={start:undefined,wrapped:false};
- const resting=()=>{const w=aiCursor.ordinary;return w.after===null&&w.restUntil!==null&&w.restUntil>clock();};
+ const deadIds={left:DEAD_IDS_PER_RUN}; // ADR 0305: the successor lookups one run may make
  const skip=new Set(),addressedSkip=new Set(); // `addressedSkip`: a core-only (addressed) pick that came back idle is not a reason to skip the Film's other runnable parts
- // AIR-816: what Person signal admission has spent in this step, and whether the last pick saw Film work (assumed until the first pick has looked)
- let signalStatements=0,filmWaiting=true;
  try{
   result=await loop();
  }finally{
@@ -705,78 +642,7 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
   return holdCache.value;
  }
 
- // ONE Person pick. `klass` null is a floor unit: committed, but not charged to a class share. -> progressed
- async function runPersonPick(personPick,klass){
-  let progressed=false;
-  priority.queue=priority.queue.filter(work=>work!==personPick&&(work.aiPage||personUnitKey(work)!==personUnitKey(personPick)));
-  const commit=()=>{counts.personUnits++;if(klass==='live')counts.committedLive++;else if(klass)counts.committedBackground++;};
-  try{
-   if(personPick.priority&&personPick.aiPage){
-    const ran=await runPersonAi(env,{persons:personPick.persons,aiRunner:personAi,generation,leaseId,now:clock()});
-    if(ran.ran){counts.personAi+=ran.results.length;addPersonAi(ran);}
-    tallyPersonAi(counts,{ran,at:clock()});
-    progressed=ran.ran===true||ran.settled>0;
-    counts.steps++;
-    if(progressed)commit();
-   }else if(personPick.aiPage){
-    // one page of the AI fallback (historical Persons the lookups left without a name), as the unit of the historical share
-    // the walk continues where the last step left it (stored before the model call, so a thrown page is passed by it too)
-    const w=aiCursor.ordinary;
-    if(walk.start===undefined)walk.start=w.after;
-    const from=w.after;
-    if(from===null)w.asked=false;
-    const page=await personAiPage(env,{now:clock(),after:from,until:walk.wrapped?walk.start:null});
-    w.after=page.next??(walk.wrapped?walk.start:null);
-    await writeAiCursor(env,aiCursor);
-    let ran;
-    try{ran=await runPersonAi(env,{persons:page.persons,aiRunner:personAi,generation,leaseId,now:clock()});}
-    finally{
-     const asked=w.asked;
-     if(!ran||ran.ran)w.asked=true;
-     if(page.next===null){
-      // the end of the list: a whole pass that asked nothing rests; else a walk that began past the head goes on from the head
-      if(!walk.wrapped&&!w.asked)w.restUntil=new Date(Date.parse(clock())+AI_REST_MS).toISOString();
-      if(!walk.wrapped&&w.asked&&walk.start!==null)walk.wrapped=true;
-      else aiSettled=true;
-     }
-     if(asked!==w.asked||(page.next===null&&w.restUntil!==null))await writeAiCursor(env,aiCursor);
-    }
-    if(ran.ran){counts.personAi+=ran.results.length;addPersonAi(ran);progressed=true;}
-    tallyPersonAi(counts,{ran,at:clock()});
-    if(ran.settled>0)progressed=true;
-    counts.steps++;
-    if(progressed)commit();
-   }else{
-    const result=await runPersonUnit(env,{work:personPick,generation,leaseId,now:clock(),fetchImpl,coordinator,aiRunner:typeof personAi==='function'?personAi:null});
-    counts.steps++;
-    if(personPick.source==='ai'){if(result.ran){counts.personAi+=result.results?.length||0;addPersonAi(result);}tallyPersonAi(counts,{ran:result,at:clock()});}
-    else tallyPersonUnit(counts,{work:personPick,result,at:clock()});
-    progressed=personPick.source==='ai'?(result.ran===true&&result.results?.some(item=>item.status==='applied'))||result.settled>0:result.recorded===true||result.status==='applied';
-    if(progressed)commit();
-    else personSkip.add(personUnitKey(personPick));
-   }
-  }catch(error){
-   // a Person failure is its own: the lane stops for this run after three, and the Film work (and the run) carry on; it never ends the drain through the Film error count
-   counts.personErrors++;
-   if(personPick.source==='ai'||personPick.aiPage){
-    aiThrows++;sparedErrors++; // counted and logged, not one of the three that stop the lane
-    if(!aiOn())priority.queue=priority.queue.filter(work=>work.source!=='ai'&&!work.aiPage);
-    if(!personPick.aiPage)personSkip.add(personUnitKey(personPick)); // a thrown page is passed by its cursor
-   }else{
-    personSkip.add(personUnitKey(personPick));
-    try{await deferThrownWork(env,{work:personPick,generation,now:clock()});}catch{/* the in-run skip still holds */}
-   }
-   counts.lastError=String(error?.code||'person_unit').slice(0,80);
-   logPersonFailure('unit',error);
-   if(counts.personErrors-sparedErrors>=3)personDown=true;
-  }
-  return progressed;
- }
-
  async function loop(){
-  // AIR-1013: the front list is read once per run, and again when this run consumed one of its signals. A Film gets one step per run; a Letterboxd transport outcome or cooldown ends the priority for the run.
-  let front=null,frontOff=false;
-  const frontDone=new Set();
   for(;;){
    // a step starts only when the remaining budget covers its own work plus the reserve (no whole-Film-fit rule: a Film spans as many steps and runs as it needs)
    if(counter.statements+budget.stepEstimate+budget.reserve>budget.statements||counter.statements>=budget.handoverAt||(budget.requestsHandoverAt&&sent.n>=budget.requestsHandoverAt))return finish('handover');
@@ -803,7 +669,7 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
     // the inbox is budgeted like every other statement: what the budget cannot cover stays pending for the successor (it is durable and re-armed by nothing)
     if(counter.statements+budget.reserve>=budget.statements||counter.statements>=budget.handoverAt)break;
     const outcome=await consumeSignal(env,{signal,generation,leaseId,now:clock(),pick:capability});
-    if(outcome.consumed){consumed++;counts.signals++;if(signal.cause===FRONT_CAUSE)front=null;}
+    if(outcome.consumed){consumed++;counts.signals++;}
    }
    if(universal&&counter.statements+budget.reserve<budget.statements&&counter.statements<budget.handoverAt){
     // the moot rule closes a `present` signal of a merged-away Film; the catch-up (when its row is open) first seeds the live tail AHEAD of the pass, then advances ONE page. Both are guarded batches that write only the
@@ -818,67 +684,10 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
      }
     }catch{/* the catch-up never blocks ordinary work: it resumes from its durable cursor */}
    }
-   // AIR-815 / ADR 0244 O-2a: probe outstanding Watchlist first-core AFTER Film inbox/catch-up and BEFORE the Person inbox. `#1836` used currently-runnable `addressedFilms` (`retry_at<=now`); a deferred Watchlist Film then
-   // opened the Person inbox (`g1369` personSignals=150 during backoff). Person signals stay durable. The pick still uses `addressedFilms` and will not fetch a backed-off row. Scope off is still ONE read; a lane failure never
-   // blocks Film work. In-run skip/addressedSkip do not reopen Person: a failed pick must not donate the rest of the slice to the inbox.
+   // ADR 0244 O-2a: the outstanding Watchlist first cores; a picked Film that is one retries on the next tick.
    let outstanding=[];
    if(universal){
     try{outstanding=await outstandingWatchlistCore(handle,{now:clock(),occurrences,limit:budget.window||BUDGET.window});}catch{outstanding=[];}
-   }
-   let personPicks={live:null,background:null},personScope=null,personStage='scope',admissionCapped=false;
-   const room=()=>counter.statements+budget.reserve<budget.statements&&counter.statements<budget.handoverAt;
-   try{
-    personScope=await personScopeOn(env);
-    if(personScope?.executor)personScope=null; // ADR 0290: the Person executor is selected
-    if(personScope&&!outstanding.length){
-     initPersonTick(counts); // AIR-981: the proven Person counters exist only in a tick whose lane ran
-     personStage='signals';
-     // AIR-816: admission is inside its share of the step while Film work waits; past it the inbox is not even read
-     const share=budget.handoverAt*(budget.personSignalShare??BUDGET.personSignalShare),before=counter.statements;
-     const inShare=()=>{if(filmWaiting&&signalStatements+counter.statements-before>=share){admissionCapped=true;return false;}return true;};
-     const signals=inShare()?await consumePersonSignals(env,{scope:personScope,generation,leaseId,now:clock(),canStart:()=>room()&&inShare()}):0;
-     signalStatements+=counter.statements-before;
-     counts.personSignals+=signals;consumed+=signals;
-     // one bounded settlement pass of the name receipts per run (a lost acknowledgment or a restart leaves them pending)
-     personStage='maintenance';
-     if(!receiptsSettled&&room()){receiptsSettled=true;try{await mootPersonSignals(env,{generation,leaseId,now:clock(),limit:50});}catch{counts.personErrors++;/* signals of merged-away Persons stay for the next run */}try{counts.personSettled+=await settlePersonReceipts(env,{now:clock()});}catch{counts.personErrors++;/* a settlement failure never blocks the units: they are re-driven by their own state */}}
-     if(room()){const rearmed=await rearmPersonRechecks(env,{generation,leaseId,now:clock()});counts.personRearmed+=rearmed;consumed+=rearmed;}
-     // coverage, retries and backlog of the Person state by the existing `metrics` read. It scans the whole state table, so it runs at most about once an hour across instances (`claimMetrics`). A tick without the keys was not measured: never 0.
-     if(!personMeasured&&room()){personMeasured=true;try{if(await claimPersonMetrics(env,{now:clock()})){const m=await personMetrics(env);counts.personBacklog=m.backlog;counts.personComplete=m.complete;counts.personTotal=m.total;counts.personRetries=m.rows.reduce((sum,row)=>sum+row.retries,0);counts.personPortraitPresent=m.portrait?.present??0;counts.personPortraitAbsent=m.portrait?.absent??0;counts.personPortraitUnusable=m.portrait?.unusable??0;counts.personPortraitFailing=m.portrait?.failing??0;counts.personPortraitSourcesPresent=m.portraitSources?.present??0;counts.personPortraitSourcesAbsent=m.portraitSources?.absent??0;counts.personPortraitSourcesUnusable=m.portraitSources?.unusable??0;}}catch{/* a failed measurement is simply not reported */}}
-     // ADR 0296: one bounded pass of the name check per run; off unless its switch is on. A failure is its own and stops nothing.
-     if(!namesChecked&&room()){namesChecked=true;try{const checked=await runNameCheck(env,{runner:personAi,generation,leaseId,now:clock()});tallyNameCheck(counts,checked);addPersonCost(checked.cost);}catch(error){counts.personErrors++;sparedErrors++;logPersonFailure('name_check',error);}}
-     personStage='select';
-     if(aiOn()&&!aiCursor)aiCursor=await readAiCursor(env);
-     personPicks=await peekPersonDue(env,{now:clock(),skip:personSkip,aiOn:aiOn()});
-     priority.queue=priority.queue.filter(work=>work.aiPage||!personSkip.has(personUnitKey(work)));
-     // while Film work waits the selection follows the step's first Film: its reads must not cost that Film its unit (AIR-816)
-     const spare=counts.films||!filmWaiting;
-     if(!priority.queue.length&&!priority.done&&spare&&room())try{
-      const loaded=await priorityPersonWork(env,{now:clock(),aiOn:aiOn(),skip:personSkip,key:personUnitKey,
-       consume:async ids=>{const n=await consumePersonSignalsOf(env,{ids,generation,leaseId,now:clock(),canStart:room,limit:budget.prioritySignals??BUDGET.prioritySignals});counts.personSignals+=n;consumed+=n;return n;},
-       aiItem:async(ids,after)=>{const {persons,next}=await personAiPage(env,{now:clock(),ids,after});return {next,item:persons.length?{source:'ai-page',personId:'',part:'name',dueSince:'',aiPage:true,priority:true,persons}:null};}});
-      priority.queue=loaded.queue;priority.done=!loaded.queue.length;
-     }catch(error){
-      // a failed priority read turns the priority off for this step; the ordinary picks go on
-      priority.done=true;sparedErrors++;counts.personErrors++;counts.lastError=String(error?.code||'person_priority').slice(0,80);
-      logPersonFailure('priority',error);
-     }
-     if(priority.queue.length)personPicks.live=priority.queue[0];
-     // the Workers AI fallback takes its turn through the SAME class pick, as a unit of the historical share (a Person the lookups left without a name; only with an injected runner, none while AI is off)
-     if(aiOn()&&!aiSettled&&!personPicks.background&&room()&&!resting())personPicks.background={source:'ai-page',personId:'',part:'name',dueSince:'',aiPage:true};
-    }
-   }catch(error){counts.personErrors++;counts.lastError=String(error?.code||'person_lane').slice(0,80);logPersonFailure(personStage,error);personPicks={live:null,background:null};}
-   if(personDown)personPicks={live:null,background:null};
-   // AIR-1003: the Person floor of this step. It runs ahead of the Film pick (a long Film ends its step) and is charged to no class share; Watchlist first-core still defers Person altogether, and a lane that stopped stays stopped.
-   const floorPick=personScope&&!outstanding.length?personPicks.live||personPicks.background:null;
-   // AIR-816: the Film keeps the head of the step. Ahead of the step's first Film only ONE floor unit runs; the rest of the floor follows it.
-   const floor=Math.min(budget.personFloor??BUDGET.personFloor,counts.films?Infinity:1);
-   // The request handover needs no check of its own here: it is taken at the top of the iteration and nothing between sends a request. The floor respects the EPG publication hold: without it a floor unit would write ahead of
-   // the Film step that yields.
-   if(floorPick&&!personDown&&floorUnits<floor&&floorAttempts<floor*2&&counts.films<maxFilms&&room()&&!await publicationHold()){
-    floorAttempts++;
-    if(await runPersonPick(floorPick,null))floorUnits++;
-    continue;
    }
    const due=await dueFilms(env,{now:clock(),skip,addressedSkip,cursors,universal,occurrences,window:budget.window||BUDGET.window,availability:'heads'});
    // forward progress: a window with no addressed candidate is passed over (the cursor moves to the continuation; the end of the list wraps to the head), a window with one stays until it is worked
@@ -890,43 +699,27 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
    // The precedence lives INSIDE the live class: the class is chosen first by the committed-unit share (a due background Film keeps its guaranteed share however many obligations are added), and only a `live` pick takes the
    // addressed Film ahead of the paged live head. No hard quota is invented: with no background work due the live class runs as before.
    // ADR 0280: the other work keeps its share of committed units. A Diary obligation yields it (ADR 0281); a Watchlist one stays ahead.
-   if(!frontOff&&front===null)front=await frontFilms(env,{now:clock()});
-   const frontHead=(!frontOff&&front?.find(id=>!skip.has(id)&&!frontDone.has(id)))||null;
    const restTurn=(baseRest+counts.committedRest)*7<baseCore+counts.committedCore;
    const yieldDiary=restTurn&&due.live.some(item=>!item.core);
    const addressed=due.addressed.find(item=>!skip.has(item.filmId)&&!(item.diary&&yieldDiary))||null;
-   const waiting=lane=>due[lane].length>0||due.core[lane].length>0;
-   filmWaiting=waiting('live')||waiting('background')||!!addressed||!!frontHead;
    // ADR 0281: Films that lack core, of either class, go before any other Film work; while other work waits too, it keeps about one committed unit (or attempt) in eight. The tier is chosen before the class, so the
    // live/background share applies inside the tier and a background Film that lacks core never waits on live credits or translations. The addressed obligation stays ahead of both.
    const lackingOf=lane=>{const lacking=[...due[lane].filter(item=>item.core),...due.core[lane]];if(!due.preferMarked)lacking.sort(byDueSince);return lacking[0]||null;};
    const restOf=lane=>due[lane].find(item=>!item.core)||null;
-   const restTier=!(lackingOf('live')||lackingOf('background'))||(restTurn&&!!(frontHead||restOf('live')||restOf('background')));
-   // AIR-1013: in the other work's tier the front Film stands for both classes (offered as `background`), ahead of every other Film there, live ones included
-   const frontPick=frontHead&&{filmId:frontHead,front:true};
-   const ordinaryHead=lane=>!restTier?lackingOf(lane):frontPick?(lane==='background'?frontPick:null):restOf(lane);
+   const restTier=!(lackingOf('live')||lackingOf('background'))||(restTurn&&!!(restOf('live')||restOf('background')));
+   const ordinaryHead=lane=>restTier?restOf(lane):lackingOf(lane);
    const headOf=lane=>(lane==='live'&&addressed)||ordinaryHead(lane);
-   const klass=nextLane({filmLive:!!headOf('live'),filmBackground:!!headOf('background'),personLive:!!personPicks.live,personHistory:!!personPicks.background,committedLive:baseLive+counts.committedLive,committedBackground:baseBackground+counts.committedBackground});
+   const klass=nextClass({hasLive:!!headOf('live'),hasBackground:!!headOf('background'),committedLive:baseLive+counts.committedLive,committedBackground:baseBackground+counts.committedBackground});
    if(!klass){
-    if(consumed||caught||admissionCapped)continue; // new work may have become due by the signals just consumed, or by the catch-up page just written; a capped inbox is admitted now that no Film waits
+    if(consumed||caught)continue; // new work may have become due by the signals just consumed, or by the catch-up page just written
     // progress without a pick is still progress: rows were deferred out of the head, or a stream stopped at its page budget and continues from its cursor; both are bounded by the statement budget, which hands over
     if(cleared>0||due.incomplete||occurrencesMore)continue;
-    const wakeAt=await earliestWake(env,{now:clock(),universal,aiOn:typeof personAi==='function',reader:handoff!==null?handoff:undefined});
+    const wakeAt=await earliestWake(env,{now:clock(),universal,reader:handoff!==null?handoff:undefined});
     return wakeAt?finish('parked',{wakeAt}):finish('idle');
    }
    if(counts.films>=maxFilms)return finish('handover');
-   const personPick=personPicks[klass];
-   // AIR-816: Person units never hold due Films (ADR 0236 section 5). The class may be chosen for a Person alone while the only due Films are of the OTHER class; the Person bound is then measured against those Films too.
-   const filmClass=headOf(klass)?klass:headOf(klass==='live'?'background':'live')?(klass==='live'?'background':'live'):klass;
-   const filmPick=headOf(filmClass);
-   // fairness: with Film work due in the class the Person lane takes at most one unit in four (pickInLane); a Person unit never waits behind Films that are not there
-   // AIR-1013: while front Films wait, the Person lane keeps its floor only, not its share of the picks
-   if(personPick&&!frontHead&&!personDown&&pickInLane({filmDue:!!filmPick,personDue:true,committedFilm:counts.units,committedPerson:counts.personUnits-floorUnits})==='person'){
-    await runPersonPick(personPick,klass);
-    continue;
-   }
-   const pickAddressed=filmClass==='live'&&addressed?addressed:null;
-   const pick=pickAddressed||ordinaryHead(filmClass);
+   const pickAddressed=klass==='live'&&addressed?addressed:null;
+   const pick=pickAddressed||ordinaryHead(klass);
    // a Film that lacks core gets core only (its credits and translations wait their turn as ordinary work)
    const coreTurn=!pickAddressed&&!!pick.core;
    const firstCore=outstanding.some(item=>item.filmId===pick.filmId);
@@ -945,7 +738,7 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
      if(hold){held=hold;return true;}
      gate.holdSuspected=false;return false;}};
    const progress={};
-   try{step=await processFilm(env,{progress,filmId:pick.filmId,leaseId,generation,now:clock(),tools,fetchImpl,coordinator,budget:gate,universal,firstCore,...(pickAddressed?{parts:pickAddressed.recent?RECENT_ADD_PARTS:ADDRESSED_PARTS}:coreTurn?{parts:['core'],coreTurn}:{})});}
+   try{step=await processFilm(env,{progress,deadIds,filmId:pick.filmId,leaseId,generation,now:clock(),tools,fetchImpl,coordinator,budget:gate,universal,firstCore,...(pickAddressed?{parts:pickAddressed.recent?RECENT_ADD_PARTS:ADDRESSED_PARTS}:coreTurn?{parts:['core'],coreTurn}:{})});}
    catch(error){
     // Reactive yield (ADR 0219 decision 6): a storage or authority failure defers THIS Film for the rest of the run and the independent work continues; repeated failures back the whole run off. Never a crash.
     // AIR-816: the tick keeps `<code or error name>@<stage>` and each throw is one log line, so a defect that repeats is not the bare word "error".
@@ -957,11 +750,6 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
     continue;
    }
    counts.steps++;
-   if(pick.front){
-    counts.front=(counts.front||0)+1;
-    if(step.state!=='partial')frontDone.add(pick.filmId);
-    if(step.report?.transport?.some(item=>item.source==='letterboxd'))frontOff=true;
-   }
    // AIR-814 observability (bounded: the producer's own step states, never a per-Film payload): how many steps ended in each state, how many credits rows were settled locally by the accepted credits outcome, and how many
    // steps made no unit at all, so a zero-unit slice is distinguishable from real work
    counts.stepStates[step.state]=(counts.stepStates[step.state]||0)+1;
@@ -972,12 +760,10 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
     counts.films++;
     const committed=step.report.units.filter(unit=>['applied'].includes(unit.state)).length;
     counts.units+=committed;
-    // AIR-1013: a front Film is one turn in both shares, whatever its cast committed, so it does not push the other work away
-    const turns=pick.front?1:committed;
-    if(filmClass==='live')counts.committedLive+=turns;else counts.committedBackground+=turns;
+    if(klass==='live')counts.committedLive+=committed;else counts.committedBackground+=committed;
     // an attempt counts as one, so a blocked head of either kind cannot hold the turn
     // ADR 0286: an addressed pick is one turn of the eighth, whatever it committed: a large cast must not hand the other work a long run ahead of the Films that lack core
-    if(pickAddressed||coreTurn)counts.committedCore+=pickAddressed?1:Math.max(1,committed);else counts.committedRest+=Math.max(1,turns);
+    if(pickAddressed||coreTurn)counts.committedCore+=pickAddressed?1:Math.max(1,committed);else counts.committedRest+=Math.max(1,committed);
     addProvenance(counts.provenance,step.report.provenance);
     counts.transport+=step.report.transport.length;counts.failed+=step.report.failed.length;if(step.report.disagreement)counts.disagreements++;
     // per SOURCE: requests actually asked (a cooldown skip sends none), transport outcomes, definite failures and cooldown skips

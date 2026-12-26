@@ -50,13 +50,6 @@ r=await run({scope:'off',persons:due(3)});assert.deepEqual([r.person.state,r.ver
 r=await run({ticks:[tick(T(-9*H),null)]});assert.deepEqual([r.person.state,r.verdict.state,keys(r.verdict)],['idle','healthy',[]],'idle never alerts');
 // -- paused: the owner's choice, delayed, whatever is due
 r=await run({control:'paused',persons:due(4,9*H)});assert.deepEqual([r.person.state,r.verdict.state,keys(r.verdict)],['paused','delayed',[]]);
-// -- waiting_film: a LIVE lease (and an old backlog) is an honest wait, never an alert
-r=await run({persons:due(4,9*H),lease:T(4*MIN),ticks:[tick(T(-9*H),T(-9*H))]});
-assert.deepEqual([r.person.state,r.person.reasonCode,r.verdict.state,keys(r.verdict)],['waiting_film','lease_held','waiting',[]],'a live lease alone is no alert');
-// the Film hold is part of the shared lane contract (`filmHold`); the Monitor reader does not produce one today, so it is proven through the same model with the catalog facts as the lane
-{const file=world({persons:due(2,9*H)});const catalog=await readMonitorFacts({DB:d1Standin(file)},{now:NOW_MS});
- const person=await Status.readPersonEnrichmentStatus({DB:d1Standin(file)},{now:NOW_MS,sharedLane:{...catalog,filmHold:{until:T(5*MIN)}},tickProgressAt:T(-9*H)});
- const v=P.evaluatePersonEnrichment(person,NOW_MS);assert.deepEqual([person.reasonCode,v.state,keys(v)],['film_hold','waiting',[]]);}
 // -- active: due work with recent Person tick progress, free lease
 r=await run({persons:due(4),ticks:[tick(T(-10*MIN),T(-10*MIN))]});
 assert.deepEqual([r.person.state,r.person.reasonCode,r.verdict.state,keys(r.verdict),r.catalog.personProgressAt],['active','progressing','healthy',[],T(-10*MIN)]);

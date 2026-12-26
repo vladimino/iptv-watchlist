@@ -21,7 +21,7 @@
       </div>
     </section>
     <div class="admin-workspace">
-      <nav class="admin-views" aria-label="Разделы"><a href="/admin/films" data-return-carry>Фильмы</a><a href="/admin/people" data-return-carry>Люди</a><a href="/admin/health" data-return-carry>Здоровье данных</a><a href="/admin/letterboxd" data-return-carry>Архив Letterboxd</a><a href="/admin/limb" aria-current="page" data-return-carry>Лимб</a><a href="/admin/identity" data-return-carry>Идентификация</a><a href="/admin/posters" data-return-carry>Постеры</a><a href="/admin/channels" data-return-carry>Каналы</a><a href="/admin/settings" data-return-carry>Настройки</a></nav>
+      <nav class="admin-views" aria-label="Разделы"><a href="/admin" data-return-carry>Панель управления</a><a href="/admin/films" data-return-carry>Фильмы</a><a href="/admin/people" data-return-carry>Люди</a><a href="/admin/letterboxd" data-return-carry>Архив Letterboxd</a><a href="/admin/limb" aria-current="page" data-return-carry>Лимб</a><a href="/admin/identity" data-return-carry>Идентификация</a><a href="/admin/channels" data-return-carry>Каналы</a><a href="/admin/settings" data-return-carry>Настройки</a></nav>
       <div class="admin-main">
     <p id="limbo-loading" class="admin-state" role="status" aria-busy="true" hidden>Читаем факты программы и очередь прогнозов…</p>
     <section class="limbo-work" aria-labelledby="limbo-results-title">
@@ -47,7 +47,7 @@
     </section>
     <details class="limbo-tech" id="limbo-filters-panel">
       <summary>Фильтры</summary>
-      <form id="limbo-find-form" class="limbo-find" action="/admin/limb" role="search">
+      <form id="limbo-find-form" class="limbo-find" action="/admin/limb/all" role="search">
         <label class="limbo-field limbo-find-field" for="limbo-find">Найти запись<input id="limbo-find" type="search" autocomplete="off" spellcheck="false" placeholder="название среди показанных строк"></label>
         <div id="limbo-causes" class="limbo-causes" role="group" aria-label="Причины"></div>
         <div class="limbo-cause-actions">
@@ -70,7 +70,7 @@
       <section aria-labelledby="limbo-filters-title" class="limbo-filters">
         <h2 id="limbo-filters-title">Дополнительные фильтры</h2>
         <div id="limbo-subsystems" class="admin-queues" role="group" aria-label="Подсистема"></div>
-        <form id="limbo-form" class="limbo-form" action="/admin/limb">
+        <form id="limbo-form" class="limbo-form" action="/admin/limb/all">
           <label class="limbo-field">Вид<select id="limbo-kind" name="kind"><option value="">фильмы и наблюдения</option><option value="film">только фильмы</option><option value="observation">только наблюдения</option></select></label>
           <label class="limbo-field">Без прогресса не менее, дней<input id="limbo-age" name="age" type="number" inputmode="numeric" min="0" max="365" step="1" placeholder="любой срок"></label>
           <button type="submit" class="admin-refresh limbo-apply">Применить</button>

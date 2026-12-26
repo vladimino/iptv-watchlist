@@ -18,7 +18,6 @@ assert.equal(fs.readFileSync('public/app.js', 'utf8').includes('data-health'), f
 assert.equal(fs.readFileSync('src/admin/client.js', 'utf8').includes('data-health'), false);
 assert.equal(fs.readFileSync('src/admin/read.js', 'utf8').includes('data-health'), false);
 assert.equal(fs.readFileSync('public/admin.js', 'utf8').includes('data-health'), false);
-assert.equal(fs.readFileSync('src/admin/health-view.js', 'utf8').includes('data-health'), false, 'the page renders the evaluated answer and never evaluates itself');
 
 const NOW = '2026-10-30T12:00:00.000Z';
 const H = 3600000, D = 86400000;

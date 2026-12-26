@@ -78,7 +78,8 @@ function importUnrecognisedHtml(list) {
   const rows = list.map(item => {
     const title = item.name ? item.name + (item.year ? ' (' + item.year + ')' : '')
       : (item.file || 'Файл архива') + (Number.isInteger(item.record) ? ', строка ' + item.record : '');
-    return '<li><b>' + importEscape(title) + '</b><span>' + importEscape(item.message) + '</span></li>';
+    const link = item.url ? '<a href="' + importEscape(item.url) + '" target="_blank" rel="noopener noreferrer">Открыть в Letterboxd</a>' : '';
+    return '<li><b>' + importEscape(title) + '</b><span>' + importEscape(item.message) + '</span>' + link + '</li>';
   }).join('');
   return '<div class="import-unknown"><p>Не удалось распознать: ' + list.length + '</p><details><summary>Показать список</summary><ul>' + rows + '</ul></details></div>';
 }

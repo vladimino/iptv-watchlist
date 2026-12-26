@@ -148,7 +148,7 @@ flowchart LR
 
 ### Person Enrichment stream (AIR-981 U3)
 
-The hourly Monitor judges the Person lane of the shared Catalog Enrichment drain from the one shared read-only status model (the same facts as the Events Person line and the footer), never from a second classification: honest waiting (a live lease, a Film hold, a pause, an absent or disabled scope) is not an alert; `stuck`, `failing` and an unreadable status are ordinary issues confirmed on a second snapshot. A Film lane wedged while holding the lease is the Film `catalog_enrichment` stream's to catch. Contract and verdict table: [Person Enrichment stream](../reference/api/monitor.md#person-enrichment-stream).
+The hourly Monitor judges the Person executor from the one shared read-only status model (the same facts as the Events Person line and the footer), never from a second classification: honest waiting (a pause, an absent or disabled scope) is not an alert; `stuck`, `failing` and an unreadable status are ordinary issues confirmed on a second snapshot. A stuck Film drain is the Film `catalog_enrichment` stream's to catch and does not affect this one. Contract and verdict table: [Person Enrichment stream](../reference/api/monitor.md#person-enrichment-stream).
 
 ## Canonical Producer outcomes in the user Events Log (AIR-594)
 
@@ -187,14 +187,14 @@ flowchart LR
 
 ## Catalog posters: coverage and the weekly retry are two facts
 
-**Coverage** is a derived fact of the canonical catalogue: how many Films have a displayable poster, wait for their core metadata, have none at the source, or have no proved reason. `canonicalPosterCoverage` computes it from D1 on every read, stores nothing and answers unknown, never zero, when a fact is unreadable. `/admin/posters`, Admin health and the Monitor stream `catalog_posters` use it ([classes](../reference/api/admin.md#the-classes)).
+**Coverage** is a derived fact of the canonical catalogue: how many Films have a displayable poster, wait for their core metadata, have none at the source, or have no proved reason. `canonicalPosterCoverage` computes it from D1 on every read, stores nothing and answers unknown, never zero, when a fact is unreadable. The MCP `posters` view, Admin health and the Monitor stream `catalog_posters` use it ([classes](../reference/api/admin.md#the-classes)).
 
 **The weekly retry** ([ADR 0179](../adr/0179-weekly-automatic-catalog-poster-retry.md)) records its operational facts in one R2 object, `epg/catalog-poster-weekly.json` (run status, week, retry time, last summary and a bounded outbox of frozen events). Until its retirement only the footer source `posters` and the Events Log type `catalog_posters` derive from it. It writes `discovery_admission.poster`, which no proven Film shows, so its health is not the poster health of the catalogue and the Monitor does not alert on it.
 
 ```mermaid
 flowchart LR
     facts[("D1: film, film_metadata,<br/>enrichment state")] -->|"SELECT only"| cov["canonicalPosterCoverage()"]
-    cov --> admin["/api/admin/posters"]
+    cov --> admin["MCP admin_inventory: posters"]
     cov --> health["GET /api/admin/health<br/>posters"]
     cov --> monitor["Monitor stream catalog_posters"]
     cron["Daily poster cron"] -->|"CAS: result and outbox"| cp[("R2 checkpoint<br/>catalog-poster-weekly.json")]

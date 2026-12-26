@@ -6,17 +6,23 @@
 // Every prefix (or by-path route) the dispatcher uses, with the GET samples that stand for the reads it serves. An empty list says the prefix serves no GET.
 export const PREFIX_ROUTES={
  '/api/admin/':['/api/admin/overview','/api/admin/films?q=hot','/api/admin/people?queue=localization-missing','/api/admin/films?q=hot&queue=localization-missing','/api/admin/films?queue=identity-unresolved','/api/admin/films/film:w1','/api/admin/people/person:director/one','/api/admin/person-search?q=hot','/api/admin/person-id/person%3Aactor%2Fone','/api/admin/person-id/person%3Aactor%2Fone/filmography'],
- '/api/admin/films/':['/api/admin/films/film:w1/metadata','/api/admin/films/film:w1/letterboxd-check'],
+ '/api/admin/films/':['/api/admin/films/film:w1/metadata','/api/admin/films/film:w1/letterboxd-check','/api/admin/films/film:w1/tmdb-replace'],
  '/api/admin/people/':[],
+ '/api/admin/dashboard':['/api/admin/dashboard'],
  '/api/admin/health':['/api/admin/health'],
+ '/api/admin/limb/':[], // ADR 0306: its two reads are registered below
+ '/api/admin/limb/stuck':['/api/admin/limb/stuck'],
+ '/api/admin/limb/candidates':['/api/admin/limb/candidates?key=hot%20film%7C2020'],
  '/api/admin/limbo':['/api/admin/limbo','/api/admin/limbo?cause=backoff&subsystem=prediction&kind=film&age=14&limit=5'],
  '/api/admin/identity-work/owner-action':['/api/admin/identity-work/owner-action'],
  '/api/admin/letterboxd/lid-recheck':['/api/admin/letterboxd/lid-recheck'], // AIR-675: POST-only owner re-check; a GET answers 405 and does nothing
  '/api/admin/identity-work':['/api/admin/identity-work','/api/admin/identity-work?type=letterboxd_rated_candidate&limit=5'],
  '/api/admin/channels/':['/api/admin/channels','/api/admin/channels?q=sport&queue=unclassified&limit=5'],
+ '/api/admin/background':['/api/admin/background'], // AIR-1157 (ADR 0303): the pause switches, a pure read
+ '/api/admin/background/run':['/api/admin/background/run'], // ADR 0307: POST-only owner run-now; a GET answers 405 and does nothing
  '/api/admin/settings':['/api/admin/settings'],
  '/api/admin/settings/catalog-enrichment':['/api/admin/settings/catalog-enrichment'],
- '/api/admin/posters':['/api/admin/posters'],
+ '/api/admin/settings/values':['/api/admin/settings/values'], // AIR-1188: owner-verified pure read; without a credential it refuses and touches nothing
  '/api/admin/prediction-recovery':['/api/admin/prediction-recovery?film=w1'],
  '/api/admin/prediction-recovery-intent/':['/api/admin/prediction-recovery-intent/preview?films=w1,w2&mode=prediction_only','/api/admin/prediction-recovery-intent/preview?films=w1&mode=fingerprint_and_prediction&ttlHours=24','/api/admin/prediction-recovery-intent/cohort?id=pr_000000000000000000000000'],
  '/api/admin/discovery-recovery':['/api/admin/discovery-recovery?key=hot%20film%7C2020'],
@@ -42,7 +48,7 @@ export const SAMPLES=['/api/enrichment/pipeline/status?view=operational','/api/e
 // A query a route needs to reach its real code (without it the route answers 400).
 export const QUERY={'/api/catalog/film-cards':'?id=film%3Aone','/api/enrichment/history':'?filmId=w1','/api/letterboxd/diary':'?filmId=w1'};
 // Static pages: assets, never storage.
-export const PAGES=['/','/admin','/admin/health','/admin/limb','/admin/limbo','/admin/identity','/admin/posters','/admin/channels','/admin/settings','/admin/letterboxd','/admin/actions','/events','/films','/film/w1','/styles.css','/filters.css','/filters.js','/scenarios.js','/app.js','/admin.js','/return-home.js','/anticipated.js','/status-footer.js','/people','/person/person%3Aactor%2Fone','/person-card.js','/person-card.css','/person-catalog.js','/person-catalog.css','/person-page.js','/person-page.css','/person-bell.js'];
+export const PAGES=['/','/admin','/admin/health','/admin/films','/admin/people','/admin-overview.js','/admin/limb','/admin/limb/all','/admin-limb.js','/admin/limbo','/admin/identity','/admin/channels','/admin/settings','/admin/letterboxd','/admin/actions','/events','/films','/film/w1','/styles.css','/filters.css','/filters.js','/scenarios.js','/app.js','/admin.js','/return-home.js','/anticipated.js','/status-footer.js','/people','/person/person%3Aactor%2Fone','/person-card.js','/person-card.css','/person-catalog.js','/person-catalog.css','/person-page.js','/person-page.css','/person-bell.js'];
 // MCP: every tool in tools/list is one of these. A read tool is called with these arguments in every scenario; a write tool is never called (it writes by contract).
 export const MCP_READ_TOOLS={
  probe_read:{},enrichment_schema:{},enrichment_profile:{},enrichment_runner:{},enrichment_queue:{},enrichment_status:{},

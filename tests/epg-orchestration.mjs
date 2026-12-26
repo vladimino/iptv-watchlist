@@ -31,7 +31,7 @@ let databases=0;
  assert.equal(Policy.EPG_SCHEDULE.hour,17);assert.equal(Policy.EPG_SCHEDULE.minute,0);
  assert.deepEqual(plain(Policy.EPG_SCHEDULE),plain(MonitorPolicyModule.EPG_SCHEDULE),'one EPG due time for the executor and the monitor');
  const wrangler=fs.readFileSync('wrangler.jsonc','utf8');
- assert.match(wrangler,/"crons": \["0 \* \* \* \*", "1-59\/2 \* \* \* \*", "24 3 \* \* \*", "30 \* \* \* \*", "11-59\/15 \* \* \* \*"\]/,'the hourly minute-0 expression (the owner-approved AIR-348 change; it was 37 * * * *), the Discovery-only fast cron of AIR-534 (ADR 0174) the daily poster cron of AIR-543 (ADR 0179) and the Catalog Enrichment reconcile cron of AIR-607 (ADR 0219)');
+ assert.match(wrangler,/"crons": \["8 \* \* \* \*", "1-59\/2 \* \* \* \*", "24 3 \* \* \*", "30 \* \* \* \*", "11-59\/15 \* \* \* \*"\]/,'the hourly minute-8 expression (owner-approved AIR-993 change; before it minute 0, AIR-348), the Discovery-only fast cron of AIR-534 (ADR 0174) the daily poster cron of AIR-543 (ADR 0179) and the Catalog Enrichment reconcile cron of AIR-607 (ADR 0219)');
  assert.match(wrangler,/"binding": "EPG_WORKFLOW"[\s\S]*"class_name": "EpgWorkflow"/);
  const build=fs.readFileSync('build.mjs','utf8');
  assert.match(build,/src\/epg-orchestration\.js/);assert.match(build,/export class EpgWorkflow extends WorkflowEntrypoint/);assert.match(build,/runEpgWorkflow/);
@@ -44,6 +44,9 @@ let databases=0;
 // 2. The migration: refused below a complete version 16, applied on one, writes no row, and the version never goes down.
 const chain=['0001_schema_v1','0002_generation_stage','0003_candidate_show_identity','0004_projection_state','0005_film_sync_state','0006_metadata_cache','0007_prediction_authority','0008_published_epg_authority','0009_owner_review_authority','0010_ratings_authority','0011_discovery_authority','0012_discovery_seal','0013_film_person_authority','0014_localization_source','0015_film_admission','0016_tmdb_retirement_decision'];
 const migration=fs.readFileSync('migrations/0017_epg_orchestration.sql','utf8');
+// AIR-1157 (ADR 0303): only the pause read fails; the instance must go on as running.
+const brokenPause=DB=>({prepare:sql=>{if(sql.includes('background_pause'))throw new Error('D1_ERROR: overloaded');return DB.prepare(sql);},batch:statements=>DB.batch(statements),exec:sql=>DB.exec(sql)});
+
 function database(upTo=chain.length,{apply=true}={}){
  const file=path.join(root,'e-'+(databases++)+'.sqlite');
  const db=d1Standin(file);
@@ -961,6 +964,34 @@ for(const stage of ['epg','seal']){
   assert.notEqual(ran.reason,'step_lease_held');assert.ok(h.state.calls.length>=1);
   assert.ok(h.state.calls.every(c=>c.fence&&c.fence.revision===1));
   const after=(await h.epg.readLease(h.env)).record;assert.equal(after.released,true,'the executor releases its lease after the action');
+ }
+ // AIR-1157: a failed pause read does not put a running programme to sleep.
+ {
+  const due=Date.parse('2026-11-07T16:00:00Z');
+  const h=cloudflare({pipeline:pipeline({metadataSteps:1})});
+  h.context.BackgroundPause=await import('../src/background-pause.js');
+  await h.epg.ensure(h.env,{now:due});
+  const out=await h.epg.act({...h.env,DB:brokenPause(h.env.DB)},{runKey:'2026-11-07',series:0,epoch:1,id:'epg_20261107_0',now:()=>due+1000,random:()=>0.5});
+  assert.notEqual(out.reason,'background_paused');assert.ok(h.state.calls.length>=1,'the step ran');
+ }
+ // ADR 0307: the owner's run under «stop all». The permitted instance works; another one sleeps; a pause set after the press holds it again.
+ {
+  const due=Date.parse('2026-11-07T16:00:00Z'),pause=await import('../src/background-pause.js');
+  const h=cloudflare({pipeline:pipeline({metadataSteps:2})});
+  h.context.BackgroundPause=pause;
+  const rows=[{process:'all',paused:1,changed_at:'2026-11-07T10:00:00.000Z'}],permits=new Map();
+  const DB={batch:statements=>h.env.DB.batch(statements),exec:text=>h.env.DB.exec(text),prepare:text=>{
+   if(text.includes('background_pause'))return {bind:()=>({all:async()=>({results:rows})})};
+   if(text.includes('SELECT started_at FROM projection_run'))return {bind:key=>({first:async()=>permits.has(key)?{started_at:permits.get(key)}:null})};
+   return h.env.DB.prepare(text);
+  }};
+  await h.epg.ensure(h.env,{now:due,chain:false});
+  const ctx={runKey:'2026-11-07',series:0,epoch:1,id:'epg_20261107_0',now:()=>due+1000,random:()=>0.5};
+  assert.equal((await h.epg.act({...h.env,DB},ctx)).reason,'background_paused');assert.equal(h.state.calls.length,0);
+  permits.set('owner_permit:epg:epg_20261107_0','2026-11-07T16:00:00.000Z');
+  assert.notEqual((await h.epg.act({...h.env,DB},ctx)).reason,'background_paused');assert.ok(h.state.calls.length>=1,'the permitted instance runs under the pause');
+  rows[0].changed_at='2026-11-07T16:00:00.500Z';ctx.now=()=>due+3*3600000;
+  assert.equal((await h.epg.act({...h.env,DB},ctx)).reason,'background_paused','pressing «Остановить всё» again holds the run');
  }
  // (h) Review of 9cdb66a: a renewal that loses to close_admission must not let the old holder through. The mode revision moves between the
  // first read and the renewal while the holder and the release flag stay intact; an expired lease in the fallback read fails too; a

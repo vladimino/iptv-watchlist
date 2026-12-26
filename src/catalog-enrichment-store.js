@@ -61,8 +61,6 @@ export const ANCHOR_WHERE="s.part='film' AND s.status='active' AND s.reason='che
 // An owner-locked core part and a Film whose anchors disagree are typed blockers: the ordinary pass defers them durably, they are never due work and never a wake time.
 export const LOCKED_CORE="(s.part='core' AND EXISTS (SELECT 1 FROM film_dimension d WHERE d.film_id=s.film_id AND d.dimension='metadata' AND (d.status='reviewed' OR COALESCE(d.authority,'')='owner')))";
 export const DISAGREES="EXISTS (SELECT 1 FROM catalog_enrichment_state f WHERE f.film_id=s.film_id AND f.part='film' AND f.status='identity_disagreement')";
-// AIR-1013 (ADR 0291): the `cause_ref` of the re-arm operator. A Film whose `letterboxd` credits signal carries it goes to the front of the Film queue until those rows settle.
-export const FRONT_CAUSE='air_1013_name_link';
 // The Films whose due work is justified: the control predicate while the universal flag is on, an enabled membership while it is off.
 export const justifiedFilms=universal=>universal?UNIVERSAL_SQL:'s.film_id IN (SELECT m.film_id FROM catalog_enrichment_member m JOIN catalog_enrichment_scope c ON c.scope=m.scope AND c.enabled=1)';
 const ISO=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
@@ -670,19 +668,17 @@ export async function readMonitorFacts(env,{now}){
    ...(delivery?.publication?{publication:delivery.publication}:{})}};
 }
 
-// ADR 0290: the lane of the Person executor as the Person status model reads it (the `readMonitorFacts` shape): its newest tick and the Catalog Enrichment control. Null while the drain is the selected owner. Its lease
-// spans the pauses between slices, so it is no evidence of an honest wait and is never handed in: progress and waiting work alone decide stale and stuck.
+// ADR 0290: the lane of the Person executor as the Person status model reads it: its newest tick and the Catalog Enrichment control. Its lease spans the pauses between slices, so it is never handed in: progress and waiting
+// work alone decide stale and stuck.
 export async function readPersonLane(env,controlState){
  const handle=db(env);
- const owner=await one(handle,"SELECT outcome FROM projection_run WHERE projection='person_enrichment_executor'");
- if(owner?.outcome!=='executor')return null;
  // bounded to the last day of the started_at index: tick rows are not pruned, so an unbounded read would sort or walk all of them
  const tick=await one(handle,"SELECT started_at FROM catalog_enrichment_tick INDEXED BY catalog_enrichment_tick_recent WHERE started_at>=? AND tick_id>='person:' AND tick_id<'person;' ORDER BY started_at DESC LIMIT 1",[new Date(Date.now()-86400000).toISOString()]);
- return {configured:true,control:{state:controlState},leaseUntil:null,lastTick:tick?{startedAt:tick.started_at}:null};
+ return {configured:true,control:{state:controlState},lastTick:tick?{startedAt:tick.started_at}:null};
 }
 
-// AIR-981 U2: the SHARED LANE input of the Person status model for the footer (the `readMonitorFacts` shape: `configured`, `control.state`, `leaseUntil`, `lastTick.startedAt`; `{configured:false}` when the schema or the control row
-// is absent; no Film hold), from three bounded read-only statements, plus `tickProgressAt` from the ONE shared time-window reader `readPersonProgressAt` above (`undefined`, a failed read, is passed on as null: the model says unknown).
+// AIR-981 U2: the LANE input of the Person status model for the footer (`configured`, `control.state`, `lastTick.startedAt`; `{configured:false}` when the schema or the control row is absent), from bounded read-only
+// statements, plus `tickProgressAt` from the ONE shared time-window reader `readPersonProgressAt` above (`undefined`, a failed read, is passed on as null: the model says unknown).
 export async function readPersonStatusInputs(env,{now}){
  const handle=db(env);
  const first=(sql,params=[])=>one(handle,sql,params);
@@ -698,18 +694,31 @@ export async function readPersonStatusInputs(env,{now}){
  catch(error){if(absentTable(error))return {sharedLane:{configured:false,reason:'schema_missing'},tickProgressAt:null};throw failed('film_person_unavailable',error);}
  if(!control)return {sharedLane:{configured:false,reason:'no_control'},tickProgressAt:null};
  let lane;
- try{
-  lane=await readPersonLane(env,control.state);
-  if(!lane){
-   const [lease,tick]=await Promise.all([
-    first("SELECT lease_until FROM projection_run WHERE projection='catalog_enrichment' AND lease_id IS NOT NULL"),
-    first('SELECT started_at FROM catalog_enrichment_tick ORDER BY started_at DESC LIMIT 1'),
-   ]);
-   lane={configured:true,control:{state:control.state},leaseUntil:lease?.lease_until??null,lastTick:tick?{startedAt:tick.started_at}:null};
-  }
- }catch(error){throw failed('film_person_unavailable',error);}
+ try{lane=await readPersonLane(env,control.state);}catch(error){throw failed('film_person_unavailable',error);}
  const clocks=await readPersonClocks(env,{now:Date.parse(now)});
  return {sharedLane:lane,tickProgressAt:clocks?.settledAt??null,tickClosedAt:clocks?.closedAt??null};
+}
+
+// AIR-1152: the footer's bounded read of Catalog Enrichment: the control row, the latest run among the last 200 ticks (Person ticks are skipped) and the number of
+// the Monitor's open incidents of this stream. Undefined where the schema or the control row is absent.
+// The newest Person backlog the drain measured (work rows that are due or deferred, about once an hour), from a bounded read of the newest ticks. null = none among them or no tick table; a failed read throws.
+export async function readFooterPersonBacklog(env){
+ let row;
+ try{row=await one(db(env),"SELECT started_at,json_extract(counts_json,'$.personBacklog') AS n FROM (SELECT started_at,counts_json FROM catalog_enrichment_tick ORDER BY started_at DESC LIMIT 500) WHERE json_extract(counts_json,'$.personBacklog') IS NOT NULL ORDER BY started_at DESC LIMIT 1");}
+ catch(error){if(absentTable(error))return null;throw new Error('catalog_enrichment_footer_unread',{cause:error});}
+ return Number.isInteger(row?.n)&&row.n>=0?{count:row.n,at:row.started_at}:null;
+}
+export async function readFooterFacts(env){
+ const handle=db(env);
+ let control;
+ try{control=await one(handle,'SELECT state FROM catalog_enrichment_control WHERE id=1');}
+ catch(error){if(absentTable(error))return undefined;throw new Error('catalog_enrichment_footer_unread',{cause:error});}
+ if(!control)return undefined;
+ const tick=await one(handle,"SELECT state,finished_at,json_extract(counts_json,'$.stop') AS stop FROM (SELECT tick_id,state,finished_at,started_at,counts_json FROM catalog_enrichment_tick ORDER BY started_at DESC LIMIT 200) WHERE tick_id NOT LIKE 'person:%' ORDER BY started_at DESC LIMIT 1");
+ let incidents=0;
+ try{incidents=Number((await one(handle,"SELECT COUNT(*) AS n FROM monitor_incident WHERE stream='catalog_enrichment' AND phase='open'"))?.n??0);}
+ catch(error){if(!absentTable(error))throw new Error('catalog_enrichment_footer_unread',{cause:error});}
+ return {state:control.state,tickState:tick?.state??null,tickStop:tick?.stop??null,finishedAt:tick?.finished_at??null,incidents};
 }
 
 // ---- the run outbox (ADR 0211 decision 5 as amended by ADR 0219, ADR 0233 and ADR 0247; AIR-927) ----

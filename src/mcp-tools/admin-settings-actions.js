@@ -3,16 +3,12 @@
 // Not here: a playlist that does not fit the 64 KiB request, every step that uploads the Letterboxd ZIP, and the identity steps of the archive flow that ADR 0292 retires.
 const text=max=>({type:'string',minLength:1,maxLength:max});
 const objects=max=>({type:'array',maxItems:max,items:{type:'object'}});
-// The list cap of the channel decisions (EpgChannelD1.MAX_DECISIONS, declared later in the bundle). It fits the 64 KiB request and, with the compact rows below,
-// the 512 KiB answer at the longest names and notes (tests/mcp-admin-settings-actions.mjs); D1 does not bound it (the write is a fixed number of set-based statements).
-const CHANNEL_LIST_MAX=200;
 const properties={
  groups:objects(100),entries:objects(4000),sourceSha256:{type:'string',pattern:'^[0-9a-f]{64}$'},expectedRevision:{type:'integer',minimum:0,maximum:Number.MAX_SAFE_INTEGER},
- channelIds:{type:'array',minItems:1,maxItems:CHANNEL_LIST_MAX,items:text(200)},
- changes:{type:'array',minItems:1,maxItems:CHANNEL_LIST_MAX,items:{type:'object',properties:{channelId:{type:'string'},value:{type:'string'}},required:['channelId','value'],additionalProperties:false}},
+ channelIds:mcpAdminChannelIds,changes:mcpAdminChannelChanges,
  note:{type:'string',maxLength:500},
  enrichmentControl:{type:'string',enum:['pause','resume']},enrichmentFilmId:{type:'string',pattern:'^film:[A-Za-z0-9:._-]{1,190}$'},enrichmentPart:{type:'string',enum:['core','credits','localization']},
- enrichmentSource:{type:'string',enum:['letterboxd','tmdb','wikidata']},enrichmentRows:objects(60),personExecutor:{type:'string',enum:['on','off']},
+ enrichmentSource:{type:'string',enum:['letterboxd','tmdb','wikidata']},enrichmentRows:objects(60),
  lane:{type:'string',enum:['diary_identity','diary_backlog','watchlist_admission']},lids:{type:'array',minItems:1,maxItems:50,items:{type:'string',pattern:'^[A-Za-z0-9_-]{1,80}$'}},
  ownerDecision:{type:'string',enum:['requeue','dismiss']},why:text(200),checkVersion:text(200),ledgerRows:objects(50),slugs:{type:'object'},lid:{type:'string',pattern:'^[A-Za-z0-9_-]{1,80}$'},
 };
@@ -46,6 +42,8 @@ register({
  run:(confirmation,env,stored)=>{const {groups,entries,sourceSha256,expectedRevision}=stored.args;return channelImport(env,{groups,entries,sourceSha256,expectedRevision,requestId:confirmation.idempotencyKey,confirm:true});},
  readback:async(confirmation,env)=>{const {error,snapshot}=await snapshotOf(env);return error||Response.json({revision:snapshot.revision,channels:snapshot.channels.size,categories:snapshot.categories.size});},
 });
+// note: omitted (undefined) keeps each stored note, "" clears (stored as null), any other string replaces.
+const noteOf=note=>note===''?null:note;
 // Owner decisions of a LIST of channels (one entry is the ordinary case): one confirm, one run, one new revision, all or nothing.
 // The answer must stay under the 512 KiB cap with 200 channels, or a successful write would look failed. So a listed channel is compact: category keys only (names
 // and policies are in `categories`), notes cut to 80 characters, and the run readback carries neither names nor notes (the receipt holds the written note).
@@ -82,14 +80,15 @@ const channelChanges=(entries,kind)=>{
  }
  return {changes};
 };
-for(const [name,kind,summary] of [['channel_override','override','set the owner policy of up to '+CHANNEL_LIST_MAX+' channels at once, all or nothing: changes is [{channelId, value}], value deny_all, discover, known_only or "" to clear; note applies to every entry, and omitting it clears the existing notes of the listed channels'],
- ['channel_category','category','set the owner category of up to '+CHANNEL_LIST_MAX+' channels at once, all or nothing: changes is [{channelId, value}], value a category key of the preview or "" to clear; note applies to every entry, and omitting it clears the existing notes of the listed channels']]){
+for(const [name,kind,summary] of [['channel_override','override','set the owner policy of up to '+MCP_ADMIN_CHANNEL_LIST_MAX+' channels at once, all or nothing: changes is [{channelId, value}], value deny_all, discover, known_only or "" to clear; note applies to every entry: omitted keeps the stored note of each channel, "" clears it; a cleared value drops its note'],
+ ['channel_category','category','set the owner category of up to '+MCP_ADMIN_CHANNEL_LIST_MAX+' channels at once, all or nothing: changes is [{channelId, value}], value a category key of the preview or "" to clear; note applies to every entry: omitted keeps the stored note of each channel, "" clears it; a cleared value drops its note']]){
  register({
   name,summary,
   preview:{required:['channelIds'],read:({channelIds},env)=>channelsRead(channelIds,env)},
   confirm:{required:['changes','expectedRevision'],optional:['note']},
   capability:capability(name),
-  async observe({changes:entries,expectedRevision,note=null},env){
+  async observe({changes:entries,expectedRevision,note:given},env){
+   const note=noteOf(given);
    const input=channelChanges(entries,kind);
    if(input.error)return input.error;
    if(!EpgChannelAdmin.validateNote(note))return refuse('invalid_note',400);
@@ -99,12 +98,12 @@ for(const [name,kind,summary] of [['channel_override','override','set the owner 
    const response=await channelsRead(input.changes.map(change=>change.channelId),env),state=await response.json();
    if(!response.ok)return Response.json(state,{status:response.status});
    const pending=new Set(plan.pending.map(change=>change.channelId));
-   return observed(name,'channels','revision.'+expectedRevision,[input.changes,note,expectedRevision],
+   return observed(name,'channels','revision.'+expectedRevision,[input.changes,given??null,expectedRevision],
     {...state,changedChannelIds:[...pending],unchangedChannelIds:input.changes.map(change=>change.channelId).filter(channelId=>!pending.has(channelId))});
   },
   applied:executed,
   async run(confirmation,env,stored){
-   const {changes:entries,expectedRevision,note=null}=stored.args;
+   const {changes:entries,expectedRevision}=stored.args,note=noteOf(stored.args.note);
    // A confirmation of the earlier single-channel contract has no list; it expires within ten minutes of the deploy.
    if(!entries)return refuse('confirmation_mismatch',409);
    const {changes,error}=channelChanges(entries,kind);
@@ -177,27 +176,6 @@ register({
   return input.error?refuse(input.error,400):catalogEnrichmentApply(env,input,owner(env));
  },
  readback:(confirmation,env,stored)=>enrichmentRows(stored.args.enrichmentFilmId,env),
-});
-
-const executorRead=async env=>{const {error,state}=await settingsRead(env);return error||(state.personExecutor?Response.json({personExecutor:state.personExecutor}):refuse('unavailable',503));};
-register({
- name:'person_enrichment_executor',summary:'switch the Person enrichment executor on or off (personExecutor is "on" or "off")',
- preview:{read:(args,env)=>executorRead(env)},
- confirm:{required:['personExecutor']},
- capability:capability('person_enrichment_executor'),
- async observe({personExecutor},env){
-  const response=await executorRead(env),body=await response.json();
-  if(!response.ok)return Response.json(body,{status:response.status});
-  const selected=body.personExecutor.selected;
-  return {...await observed('person_enrichment_executor','person_executor',selected?'selected.on':'selected.off',[personExecutor,selected],body),state:{selected}};
- },
- applied:executed,
- async run(confirmation,env,stored){
-  if(stored.executedAt)return replayed();
-  const input=catalogEnrichmentRequest({action:'person_executor_'+stored.args.personExecutor,requestId:confirmation.idempotencyKey});
-  return input.error?refuse(input.error,400):catalogEnrichmentApply(env,{...input,expectedSelected:stored.state.selected},owner(env));
- },
- readback:(confirmation,env)=>executorRead(env),
 });
 
 // ---- identity work: owner requeue / dismiss of the shared Letterboxd check (ADR 0207 decision 4b) ----

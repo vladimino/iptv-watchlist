@@ -226,11 +226,13 @@ async function move(env,{from,to,lid,claim,provenance,reassignmentId,undo=null,a
 // ---- the check ----
 const unavailable=reason=>({result:'unavailable',reason});
 // The one Letterboxd page of the code (boxd.it and its redirect), then the TMDB document of the id the page names.
-async function readPage(env,lid,{net,tools,at}){
+async function readPage(env,lid,{filmId,net,tools,at}){
  const page=await LetterboxdRatedCandidates.follow(net,lid);
  if(!page.html)return unavailable(page.status===404?'page_missing':'page_unreadable');
  const fetched={html:page.html,landing:page.landing,followCode:lid};
  const seen=pageTmdbObservation(fetched,pageEvidence(page.html,page.landing,tools));
+ // ADR 0305: a page still naming a movie id this Film has left names this Film
+ if(seen?.state==='page_movie'&&await one(database(env),"SELECT 1 AS x FROM film_external_id WHERE film_id=? AND scheme='tmdb_dead' AND value=?",[filmId,String(seen.tmdbId)]))return {result:'correct'};
  let detail;
  if(seen?.state==='page_movie'||seen?.state==='page_tv')detail=await(seen.state==='page_tv'?LetterboxdRatedCandidates.tvDetail:LetterboxdRatedCandidates.movieDetail)(env,seen.tmdbId,net);
  const verdict=await classifyRatedArchiveCheck({code:lid,archiveSha256:'0'.repeat(64)},{fetched,detail,observedAt:at},{tools});
@@ -255,7 +257,7 @@ export async function checkLetterboxdFilm(env,filmId,{fetchImpl,tools,now=()=>ne
  if(current.state==='moved')return {result:'fixed',...current};
  const db=database(env),subject=subjectOf(await claimsOf(db,filmId));
  if(!subject)return unavailable('no_code');
- const at=now(),read=await readPage(env,subject.lid,{net:fetchImpl,tools,at});
+ const at=now(),read=await readPage(env,subject.lid,{filmId,net:fetchImpl,tools,at});
  if(read.result)return read;
  const {verdict,detail}=read,scheme=verdict.scheme,tmdb=verdict.tmdb;
  if(scheme===subject.scheme&&tmdb===subject.tmdb)return {result:'correct'};

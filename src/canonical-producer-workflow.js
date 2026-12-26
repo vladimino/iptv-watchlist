@@ -1,5 +1,6 @@
 // AIR-497 / ADR 0141. Bounded Producer Workflow chain. Dormant unless the Film/Person marker is d1/open
 // AND env.PRODUCER_WORKFLOW exists. Launched ONLY from hourly reconcileProducerChain. No new cron, flag or Task.
+import {ownerRunEnv,parkWhileHeld} from './background-pause.js';
 import {database,many,one,readAuthority} from './film-person-authority.js';
 import {readDocument,readMembers,readAuthority as readPublished} from './published-epg.js';
 import {buildEpgPlan,runEpgProducerPass,retryEpgProducerResults,readCanonicalFreshness,classifyProducerError,createCauseRecorder,diagnoseFailure,interpretApply,applyEpgUnits,planEpgUnitsWithRefusals,epgEvent} from './canonical-producer-driver.js';
@@ -120,7 +121,7 @@ const DIRECT=/^(film:|tmdb_|tmdb:)/;
 // canonical Film id (`film:...`) is a permanent entity key and is never reinterpreted, whatever its spelling.
 const MOVIE_REF=/^(?:tmdb_|tmdb:)([1-9]\d{0,11})$/;
 export const movieOf=raw=>MOVIE_REF.exec(String(raw??''))?.[1]??null;
-export function resolveIdentity(raw,{claims=[],films=new Set(),redirects=new Map(),trustedMovies=new Map()}={}){
+export function resolveIdentity(raw,{claims=[],films=new Set(),redirects=new Map(),trustedMovies=new Map(),moved=new Map()}={}){
  // `via` is the provenance of the decision; `guardsOf` turns it into write-time proofs.
  const follow=(id,via)=>{
   if(!redirects.has(id))return {target:id,via,owner:id};
@@ -135,6 +136,13 @@ export function resolveIdentity(raw,{claims=[],films=new Set(),redirects=new Map
   const found=[...new Set(rows.map(row=>row.film_id))];
   if(found.length>1||(found.length===1&&claims.length>rows.length)||(found.length===0&&claims.length>0))return {refused:'producer_identity_ambiguous'};
   if(found.length===1){const decided=follow(found[0],'movie_claim');return decided.refused?decided:{...decided,movie};}
+  // ADR 0305: an id its Film left because TMDB removed it names that Film.
+  const left=claims.length?[]:moved.get(movie)||[];
+  if(left.length){
+   if(left.length>1)return {refused:'producer_identity_ambiguous'};
+   const decided=follow(left[0],'movie_retired');
+   return decided.refused?decided:{...decided,movie};
+  }
   // Unclaimed: the minting spelling is only the target of a genuinely unclaimed, eligible Film. The spelling is not current identity (ADR 0217 I1): a redirect, or a Film that already holds a DIFFERENT trusted movie id,
   // is refused, as the Discovery admission refuses both (`planAdmissionFilm`). It is never followed.
   const candidate='film:tmdb:'+movie;
@@ -163,7 +171,10 @@ export function guardsOf(raw,decision){
  // A typed movie reference (ADR 0217 decision 8d): the exact owner proof, asserted INSIDE the fenced batch of every write to the target (replay included). `movie_claim`: the owner still holds the movie id as its one trusted,
  // non-conflicting claim and no other row of the movie id exists on any Film. `movie_unclaimed`: see below.
  if(decision.movie!==undefined){
-  if(decision.via==='movie_claim'){
+  if(decision.via==='movie_retired'){
+   out.push({sql:"EXISTS (SELECT 1 FROM film_external_id WHERE film_id=? AND scheme='tmdb_dead' AND value=?)",params:[decision.owner,decision.movie]});
+   out.push({sql:"NOT EXISTS (SELECT 1 FROM film_external_id WHERE scheme='tmdb' AND value=?)",params:[decision.movie]});
+  }else if(decision.via==='movie_claim'){
    out.push({sql:"EXISTS (SELECT 1 FROM film_external_id WHERE film_id=? AND scheme='tmdb' AND value=? AND trusted=1 AND conflicting=0)",params:[decision.owner,decision.movie]});
    out.push({sql:"NOT EXISTS (SELECT 1 FROM film_external_id WHERE scheme='tmdb' AND value=? AND NOT (film_id=? AND trusted=1 AND conflicting=0))",params:[decision.movie,decision.owner]});
   }else{
@@ -196,7 +207,7 @@ export async function resolveSourceIdentitiesEach(env,rawIds,{onError}={}){
  const lids=unique.filter(id=>!DIRECT.test(id));
  const movies=unique.filter(id=>movieOf(id)!==null);
  if(lids.length>IDENTITY_LOOKUP_CAP)return {ok:false,code:'producer_identity_bounded'};
- const claims=new Map(),films=new Set(),redirects=new Map(),trustedMovies=new Map();
+ const claims=new Map(),films=new Set(),redirects=new Map(),trustedMovies=new Map(),moved=new Map();
  const db=database(env);
  try{
   // The typed movie references: ALL rows of each movie id, of any trust (the resolution must see an untrusted or conflicting claim, not ignore it). One statement per chunk.
@@ -208,6 +219,13 @@ export async function resolveSourceIdentitiesEach(env,rawIds,{onError}={}){
     byMovie.get(row.value).push(row);
    }
    for(const id of movies.slice(i,i+IDENTITY_CHUNK))claims.set(id,byMovie.get(movieOf(id))||[]);
+  }
+  const unclaimed=[...new Set(movies.filter(id=>!claims.get(id).length).map(movieOf))];
+  for(let i=0;i<unclaimed.length;i+=IDENTITY_CHUNK){
+   for(const row of await many(db,"SELECT film_id,value FROM film_external_id WHERE scheme='tmdb_dead' AND value IN (SELECT value FROM json_each(?))",[JSON.stringify(unclaimed.slice(i,i+IDENTITY_CHUNK))])){
+    if(!moved.has(row.value))moved.set(row.value,[]);
+    moved.get(row.value).push(row.film_id);
+   }
   }
   // The unclaimed candidates: the trusted movie ids their minting spelling already holds (a Film holding a DIFFERENT trusted movie is another identity). One statement per chunk.
   const candidates=[...new Set(movies.filter(id=>!claims.get(id).length).map(id=>'film:tmdb:'+movieOf(id)))];
@@ -232,19 +250,21 @@ export async function resolveSourceIdentitiesEach(env,rawIds,{onError}={}){
    else for(const row of claims.get(id)||[])targets.add(row.film_id);
   }
   for(const id of lids)targets.add('film:'+id);
+  for(const owners of moved.values())for(const owner of owners)targets.add(owner);
   const list=[...targets];
   for(let i=0;i<list.length;i+=IDENTITY_CHUNK){
    const chunk=JSON.stringify(list.slice(i,i+IDENTITY_CHUNK));
    for(const row of await many(db,"SELECT from_id,to_film_id FROM film_redirect WHERE from_id IN (SELECT value FROM json_each(?))",[chunk]))redirects.set(row.from_id,row.to_film_id);
   }
  }catch(error){try{onError?.(error);}catch{/* a diagnostic seam never changes the answer */}return {ok:false,code:'producer_identity_unreadable'};}
- const resolved=new Map(),refused=[],guards=new Map(),byId=new Map();
+ const resolved=new Map(),refused=[],guards=new Map(),byId=new Map(),left=new Set();
  for(const id of unique){
-  const out=resolveIdentity(id,{claims:claims.get(id)||[],films,redirects,trustedMovies});
+  const out=resolveIdentity(id,{claims:claims.get(id)||[],films,redirects,trustedMovies,moved});
+  if(out.via==='movie_retired')left.add(out.target);
   if(out.target){resolved.set(id,out.target);const g=guardsOf(id,out);byId.set(id,{target:out.target,guards:g});if(g.length){if(!guards.has(out.target))guards.set(out.target,[]);guards.get(out.target).push(...g);}}
   else{refused.push({id,code:out.refused});byId.set(id,{refused:out.refused});}
  }
- return {ok:true,resolved,guards,refused,byId};
+ return {ok:true,resolved,guards,refused,byId,left};
 }
 function peopleOf(film){
  const out=[];
@@ -263,7 +283,7 @@ function uniqueGuards(list=[]){
  for(const guard of list){const key=JSON.stringify(guard);if(!seen.has(key)){seen.add(key);out.push(guard);}}
  return out;
 }
-function planFromSealed({programme,watchlist,watchMembers,previousIds=[],resolved,guards=new Map(),membershipOwned=false}){
+function planFromSealed({programme,watchlist,watchMembers,previousIds=[],resolved,guards=new Map(),membershipOwned=false,left=new Set()}){
  const listed=idsOf(watchlist,watchMembers,resolved);
  const byFilm=new Map();
  for(const film of [...(programme?.films||[]),...(watchlist?.films||[])]){
@@ -275,14 +295,17 @@ function planFromSealed({programme,watchlist,watchMembers,previousIds=[],resolve
   if(seen.has(id))continue;
   seen.add(id);
   const proofs=uniqueGuards(guards.get(id));
-  films.push({id,facts:{...filmFactsOf(byFilm.get(id)||{id},membershipOwned?undefined:true),...(proofs.length?{guards:proofs}:{})}});
+  const facts=filmFactsOf(byFilm.get(id)||{id},membershipOwned?undefined:true);
+  // ADR 0305: a source that still spells the removed movie id carries the removed record's facts. Only membership applies to the moved Film.
+  if(left.has(id)){facts.film.canonicalIdentity=null;facts.film.originalTitle=null;delete facts.metadata;delete facts.dimensions;delete facts.sync;}
+  films.push({id,facts:{...facts,...(proofs.length?{guards:proofs}:{})}});
  }
  const listedSet=new Set(listed);
  // Under the Letterboxd Sync membership projection (ADR 0203) the Producer releases nothing: removal is the Sync's `membership` effect, never a diff of the EPG copy.
  const departed=membershipOwned?[]:[...new Set(previousIds.map(id=>canonicalFilmId(id)).filter(id=>id&&!listedSet.has(id)))].sort();
  const personRows=[],persons=[],credits=[],personSeen=new Set(),names=new Map();
  for(const item of films){
-  const people=peopleOf(byFilm.get(item.id)||{});
+  const people=left.has(item.id)?[]:peopleOf(byFilm.get(item.id)||{});
   if(!people.length)continue;
   const unitCredits=[];
   for(const person of people){
@@ -340,7 +363,7 @@ export async function acquireSealedSnapshot(env,programmeRunId,{previousIds,onEr
   const code=identity.refused.some(item=>item.code==='producer_identity_ambiguous')?'producer_identity_ambiguous':identity.refused[0].code;
   return {ok:false,code,refused:identity.refused.slice(0,20),refusedCount:identity.refused.length};
  }
- const planned=planFromSealed({programme,watchlist,watchMembers:members,previousIds:prior,resolved:identity.resolved,guards:identity.guards,membershipOwned});
+ const planned=planFromSealed({programme,watchlist,watchMembers:members,previousIds:prior,resolved:identity.resolved,guards:identity.guards,membershipOwned,left:identity.left});
  return {ok:true,generation:g0,programmeRunId,membershipOwned,...planned,label:snapshotLabel(programmeRunId,g0),members,watchlist,programme,identityRefused:identity.refused||[]};
 }
 async function identityPrereqSnapshot(env,id){
@@ -485,7 +508,7 @@ async function runIdentityRepair(env,{snap,fence,at,P,epoch,chain,noteEnd,stopWi
   const g=identity.byId.get(row.unit_id)?.guards||[];
   if(g.length){if(!guards.has(target))guards.set(target,[]);guards.get(target).push(...g);}
  }
- const planned=planFromSealed({programme:snap.programme,watchlist:snap.watchlist,watchMembers:snap.members,previousIds:[],resolved,guards,membershipOwned:snap.membershipOwned===true});
+ const planned=planFromSealed({programme:snap.programme,watchlist:snap.watchlist,watchMembers:snap.members,previousIds:[],resolved,guards,membershipOwned:snap.membershipOwned===true,left:identity.left});
  const targets=new Set(resolved.values());
  const films=planned.films.filter(item=>targets.has(item.id));
  const credits=planned.credits.filter(item=>targets.has(item.filmId));
@@ -528,7 +551,7 @@ async function runIdentityRepair(env,{snap,fence,at,P,epoch,chain,noteEnd,stopWi
 }
 
 // `clock` is the real execution clock: the decision and the CAS of a new-schema recover/takeover read it at that moment (never the time taken before the publication/chain/outcome reads); `now` pins it for a test.
-export async function reconcileProducerChain(env,{now:nowPin,clock=Date.now,hold=PRODUCER_DELIVERY_HOLD}={}){
+export async function reconcileProducerChain(env,{now:nowPin,clock=Date.now,hold=PRODUCER_DELIVERY_HOLD,wake=false}={}){
  if(hold!==false)return {ran:false,reason:HELD_BY_DELIVERY};
  const tick=()=>Number.isFinite(nowPin)?nowPin:clock();
  let now=tick();
@@ -592,6 +615,11 @@ export async function reconcileProducerChain(env,{now:nowPin,clock=Date.now,hold
   }
   // The decision time is read NOW (after the reads above), on the real clock.
   now=tick();at=iso(now);
+  // ADR 0307: the owner's run under a pause looks up the pending instance, which permits and so wakes one that sleeps at its start.
+  if(wake&&chain.owner_state==='pending'&&chain.owner_instance){
+   const found=await env.PRODUCER_WORKFLOW.get?.(chain.owner_instance)?.then?.(()=>true,()=>false);
+   if(found)counts.woken=1;
+  }
   const expired=leaseExpired(chain,now);
   if((chain.owner_state==='pending'||chain.owner_state==='active')&&expired){
    const t=await takeoverChain(env,{chain,generation:g,at,nowMs:now,run:dueRun});if(t.state==='pending'){counts.takeover++;tele('takeover',t);await start(t);}else if(t.state==='wait')counts.wait=(counts.wait||0)+1;
@@ -854,6 +882,9 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
  // AIR-572: `step` is a Cloudflare RPC stub. Its methods are callable but expose no `.bind`/`.call`/`.apply`, so the method is
  // invoked directly on the stub (`step.do(...)`), never detached or bound. Without a step (an offline run) the callback runs inline.
  const doStep=(name,fn)=>step&&step.do?step.do(name,fn):fn();
+ // AIR-1157 (ADR 0303): a paused catalog processing sleeps before it claims anything.
+ if(!await parkWhileHeld(env,'producer',step,{count:0},{instanceId:producerInstanceId(P,epoch)}))return {state:'background_paused'};
+ env=ownerRunEnv(env,'PRODUCER_WORKFLOW','producer',{parent:producerInstanceId(P,epoch)});
  // ADR 0141 D5 (AIR-572): ONE meter for the whole instance, from its first read through the claim, every invocation and the end path. Every Producer operation is admitted
  // first at its a-priori ceiling with the end reserve kept (`admitOperation`), so the instance never leaves its headroom and always has room to stop or hand over.
  const instance={calls:0,statements:0,batches:0};

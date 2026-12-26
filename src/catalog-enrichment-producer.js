@@ -9,6 +9,7 @@ import {runUnit as runUnitRaw,unitKeys} from './catalog-enrichment-units.js';
 import {mutateFilm} from './canonical-mutations.js';
 import {aliasGaps,sourceNameAliases} from './canonical-person-mutation-producer.js';
 import {fetchLetterboxd,fetchTmdb,fetchTmdbTv,fetchWikidata} from './catalog-enrichment-sources.js';
+import {DEAD_SCHEME,deadTmdbDue,followDeadTmdbId} from './catalog-enrichment-dead-tmdb.js';
 import {linkFilmCreditNames,readTvLinkAnchor} from './canonical-person-name-link.js';
 import {readPersonSchema} from './canonical-person-key.js';
 import {readProvenance,confidenceOf,storedValue,valueDigest,addCounts as addProvenance,emptyCounts as emptyProvenanceCounts} from './film-metadata-provenance.js';
@@ -16,6 +17,7 @@ import {readTitleSource,classifyStoredOriginalTitleG2} from './title-source-carr
 
 export const CODE_VERSION='c1-2';
 export const REPAIR_WAKE_LIMIT=20;
+const STOPPED_PAGE_PARK_MS=24*3600000;
 export const REPAIR_WAKE_MIN_AGE_MS=15*60000;
 const CORE_FIELDS=Plan.CORE_FIELDS;
 const db=env=>{const handle=database(env);if(!handle)throw failed('film_person_unavailable');return handle;};
@@ -148,7 +150,7 @@ export const NAME_LINK_LIMIT=50;
 // predicate. `parts` (an ADDRESSED pick) restricts the units this step may run to those parts; every other due row stays due for the ordinary service. Anchor planning always runs.
 // `firstCore` (Watchlist first-core outstanding, no usable core): a transport outcome uses afterOutcome `immediate` even when this pick is ordinary live, so a follow-up Wikidata pick cannot apply 15 min · 2^(streak−1). A successful TMDB observation may fill while Letterboxd is pending transport, without waiting 72 h.
 // `progress` (optional): an object whose `stage` always names the stage the step is in (FILM_STAGES), so the caller of a step that threw can say where.
-export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetchImpl=fetch,coordinator=null,budget=null,sources=REAL_SOURCES,universal=false,parts:onlyParts=null,firstCore=false,coreTurn=false,progress={}}){
+export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetchImpl=fetch,coordinator=null,budget=null,sources=REAL_SOURCES,universal=false,parts:onlyParts=null,firstCore=false,coreTurn=false,progress={},deadIds={left:1}}){
  progress.stage='read';
  const canStart=()=>!budget||budget.canStart();
  const partial=(report,reason='budget')=>({state:'partial',report:{...report,partial:reason}});
@@ -194,10 +196,12 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
   delete next.supersededKept; // the finding belongs to the OLD anchor set: invalidated here, re-derived by the next settled evaluation under the new one
   if(corrected){
    next.agreedAnchorDigest=null;next.disagreement=null;
+   // ADR 0305: a dead movie id replaced by its proven successor is the same work, so credits written under it are not held for the owner
+   const sameWork=!!previous.tmdb&&!!await one(db(env),'SELECT 1 AS x FROM film_external_id WHERE film_id=? AND scheme=? AND value=?',[filmId,DEAD_SCHEME,previous.tmdb])&&previous.letterboxd===nowAnchors.letterboxd;
    const superseded=context.rows.filter(row=>row.part==='credits'&&row.status!=='not_applicable'&&row.film?.wroteCredits);
    next.writtenUnderSupersededAnchor=[...(known.writtenUnderSupersededAnchor||[]),...(known.writtenFields||[]).map(field=>({field,anchor:previous}))];
    for(const row of context.rows.filter(item=>item.part!=='film')){
-    const held=row.part==='credits'&&row.film?.wroteCredits;
+    const held=!sameWork&&row.part==='credits'&&row.film?.wroteCredits;
     await putRow(env,ctx,{...row,status:held?'needs_attention':'due',reason:held?'superseded_credits':null,failures:0,transportStreak:0,pendingSince:null,retryAt:null,expected:null,refreshEpoch:row.refreshEpoch+1},{expectEpoch:row.refreshEpoch});
    }
    void superseded;
@@ -267,7 +271,7 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
  const lbStored=applicable.includes('letterboxd')&&context.credits.some(item=>Plan.namespaceOf(item.person_id)==='letterboxd');
  // a settled row with no stored Letterboxd credit (an empty list) is no answer
  const lbSettled=row=>(lbStored&&['complete','complete_with_gaps'].includes(row.status)&&row.reason!=='credits_other_namespace')||(row.status==='due'&&row.reason==='name_link_pending');
- const letterboxdKept=!lbRows.some(row=>row.status==='needs_attention')&&(!!plans.letterboxd||lbRows.some(row=>row.film?.wroteCredits)||(lbRows.length>0&&lbRows.every(lbSettled)));
+ const letterboxdKept=!lbRows.some(row=>row.status==='needs_attention'&&!Plan.notFoundStopped(row))&&(!!plans.letterboxd||lbRows.some(row=>row.film?.wroteCredits)||(lbRows.length>0&&lbRows.every(lbSettled)));
  const tmdbEmpty=[...byKey.values()].some(row=>row.part==='credits'&&row.source==='tmdb'&&row.status==='complete_with_gaps'&&row.reason==='tmdb_no_credits');
  const choice=Plan.creditSource(context.credits.map(item=>item.person_id),applicable,{publishedSource,letterboxdKept,tmdbEmpty});
  let gapSettled=0;
@@ -349,7 +353,8 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
  const immediateCore=!!firstCore||!!(!coreTurn&&onlyParts&&onlyParts.length===1&&onlyParts[0]==='core');
  await Promise.all(toFetch.map(async source=>{
   try{
-   if(source==='letterboxd')answers.letterboxd=await sources.fetchLetterboxd(env,{lid:lbAnchor.value,tmdbAnchor:tmdbAnchor?.value??null,coordinator,fetchImpl,tools});
+   if(source==='letterboxd')answers.letterboxd=await sources.fetchLetterboxd(env,{lid:lbAnchor.value,tmdbAnchor:tmdbAnchor?.value??null,
+    replaced:tmdbAnchor?(await many(db(env),'SELECT value FROM film_external_id WHERE film_id=? AND scheme=?',[filmId,DEAD_SCHEME])).map(row=>row.value):[],coordinator,fetchImpl,tools});
    else if(source==='tmdb')answers.tmdb=await sources.fetchTmdb(env,{id:tmdbAnchor.value,coordinator,fetchImpl});
    else answers.wikidata=await sources.fetchWikidata(env,{tmdbId:tmdbAnchor.value,coordinator,fetchImpl});
   }catch(error){
@@ -362,6 +367,7 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
  // outcomes onto every row of the source
  progress.stage='outcomes';
  const recovered=[];
+ const priorTmdbFailure=rowOf('core','tmdb')?.failureSignature??null; // ADR 0305: what put the part in repair, read before this run's outcome
  for(const [source,answer] of Object.entries(answers)){
   const rows=[...byKey.values()].filter(row=>row.source===source&&row.part!=='film'&&(!onlyParts||onlyParts.includes(row.part))&&['due','deferred_repair'].includes(row.status));
   const outcome=answer.status==='ok'?{type:'success'}:answer.status==='transport'?{type:'transport',cooldownUntil:answer.cooldownUntil,immediate:immediateCore}:answer.status==='disagreement'?{type:'owner_required'}:{type:'repairable',signature:answer.reason,responseDigest:await sha({source,reason:answer.reason,status:answer.httpStatus??null})};
@@ -380,16 +386,23 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
    if(readable.localization)recovered.push(['localization',source]);
    if(answer.credits?.status==='ok')recovered.push(['credits',source]);
   }
+  let notFoundEnded=false;
   for(const row of rows){
    if(ok&&!readable[row.part])continue;
    const next=Plan.afterOutcome(row,outcome,now);
    if(answer.status==='disagreement')next.status='due'; // the Film row carries the disagreement; the part rows stay due until the owner retries
+   if(Plan.notFoundStopped(next))notFoundEnded=true;
    if(JSON.stringify(next)!==JSON.stringify(row)){await putRow(env,ctx,next,{expectEpoch:row.refreshEpoch});byKey.set(key(row),next);}
+  }
+  // ADR 0219, amendment of 2026-12-26: one answer covers every part of the source, so a part that has just stopped takes the source's other runnable parts with it, a pick restricted to some parts included.
+  if(notFoundEnded)for(const row of [...byKey.values()].filter(item=>item.source===source&&item.part!=='film'&&['due','deferred_repair'].includes(item.status)&&!Plan.resumableChunk(item))){
+   const next={...row,status:'needs_attention',reason:Plan.NOT_FOUND_STOPPED,failureClass:'repairable',failureSignature:'not_found',pendingSince:null,retryAt:null};
+   await putRow(env,ctx,next,{expectEpoch:row.refreshEpoch});byKey.set(key(row),next);
   }
   // Agreement still open: a Letterboxd transport or repair outcome must land on the core row even when core is already settled, so the existing 72 h fallback clock can start and its retry_at can park credits. Status stays settled.
   if(source==='letterboxd'&&agreementNeeded&&answer.status!=='ok'&&answer.status!=='disagreement'){
    const core=rowOf('core','letterboxd');
-   if(core&&!['due','deferred_repair'].includes(core.status)){
+   if(core&&!['due','deferred_repair'].includes(core.status)&&!Plan.notFoundStopped(core)){
     const next=Plan.afterOutcome(core,outcome,now);
     const kept={...next,status:core.status,reason:core.reason};
     if(JSON.stringify(kept)!==JSON.stringify(core)){await putRow(env,ctx,kept,{expectEpoch:core.refreshEpoch});byKey.set(key(core),kept);}
@@ -397,14 +410,25 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
   }
  }
  // SOURCE RECOVERY (ADR 0219 decision 7), classified per part and BOUNDED: a valid section of a source wakes only the deferred repairable items of THAT part and source in other Films, at most REPAIR_WAKE_LIMIT per success, and
- // only items whose last attempt is older than REPAIR_WAKE_MIN_AGE_MS, so repeated unrelated successes cannot create a hot loop; settled parts are untouched.
+ // only items whose last attempt is older than REPAIR_WAKE_MIN_AGE_MS, so repeated unrelated successes cannot create a hot loop; settled parts are untouched. An item that answers `not found` is never woken (amendment of 2026-12-26):
+// another Film's success says nothing about an entity its source does not have.
  // One statement for the whole fetch round, not one per section. Each valid pair seeks the repair index and keeps its own oldest LIMIT, including held rows (a wake does not unhold them).
  if(recovered.length){
   const guard=guardSql(ctx),cutoff=new Date(Date.parse(now)-REPAIR_WAKE_MIN_AGE_MS).toISOString();
-  const ordered=`SELECT rowid AS id FROM catalog_enrichment_state WHERE part=? AND source=? AND status='deferred_repair' AND failure_class='repairable' AND retry_at IS NOT NULL AND retry_at>? AND film_id<>? AND updated_at<=? ORDER BY updated_at,rowid LIMIT ?`;
+  const ordered=`SELECT rowid AS id FROM catalog_enrichment_state WHERE part=? AND source=? AND status='deferred_repair' AND failure_class='repairable' AND COALESCE(failure_signature,'')<>'not_found' AND retry_at IS NOT NULL AND retry_at>? AND film_id<>? AND updated_at<=? ORDER BY updated_at,rowid LIMIT ?`;
   const arms=recovered.map(()=>`SELECT id FROM (${ordered})`).join(' UNION ALL ');
   await db(env).prepare(`UPDATE catalog_enrichment_state SET retry_at=NULL,updated_at=? WHERE rowid IN (SELECT id FROM (${arms})) AND ${guard.sql}`)
    .bind(now,...recovered.flatMap(([part,source])=>[part,source,now,filmId,cutoff,REPAIR_WAKE_LIMIT]),...guard.params).run().catch(()=>{});
+ }
+ // ADR 0305: the trusted TMDB movie id answers 404 and the core part is already in deferred repair. A paced, bounded look for the successor record of the same work.
+ if(deadTmdbDue({answer:answers.tmdb,row:rowOf('core','tmdb'),priorFailure:priorTmdbFailure,anchor:tmdbAnchor,state:filmRow.film?.deadTmdb,now})&&deadIds.left>0){
+  const stop=await mayWrite();if(stop)return partial(report,stop);
+  deadIds.left--;
+  const found=await followDeadTmdbId(env,{filmId,tmdbId:tmdbAnchor.value,contractVersion:context.film.contractVersion,now,coordinator,fetchImpl,tools,
+   guards:[Plan.anchorSetGuard(filmId,context.anchors),Plan.leaseGuard(leaseId,now),Plan.controlGuard(generation)],
+   record:async deadTmdb=>{filmRow={...filmRow,film:{...filmRow.film,deadTmdb}};writeWait.filmRow=filmRow;writeWait.known=filmRow.film;await putRow(env,ctx,filmRow,{expectEpoch:filmRow.planEpoch});}});
+  report.deadTmdb=found;
+  if(found.moved)return {state:'replan',reason:'tmdb_successor',report};
  }
  // a page disagreement stops every source for this Film (decision 2): nothing is written
  const disagreement=Object.values(answers).find(answer=>answer.status==='disagreement');
@@ -820,14 +844,15 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
    }
   }
  }
- // AIR-1036: a Letterboxd page that fails for itself (404, unreadable) holds the whole core while its own row backs off. The TMDB core row waits until the same time, so TMDB is not asked again every tick and the
- // Person lane is not held. ADR 0269 amendment 2026-12-24: a TRANSPORT failure parks it the same way, except for a Watchlist first core (next-tick retry): without the park the core turn re-asks TMDB forever.
+ // AIR-1036: a Letterboxd page that fails for itself (404, unreadable) holds the whole core while its own row backs off. The TMDB core row waits until the same time, so TMDB is not asked again every tick. ADR 0269 amendment 2026-12-24: a TRANSPORT failure parks it the same way, except for a Watchlist first core (next-tick retry): without the park the core turn re-asks TMDB forever.
  // The park changes `retry_at` only, so it starts from the STORED rows: the settle writes above do not update `byKey`, and writing back a stale copy would erase what they stored.
  if(hasLb&&!agreed&&!core.complete){
   const stored=await readRows(env,filmId);
   const [lbCore,tmdbCore]=['letterboxd','tmdb'].map(source=>stored.find(row=>row.part==='core'&&row.source===source));
-  if((lbCore?.failureClass==='repairable'||(!firstCore&&lbCore?.failureClass==='transport'))&&lbCore.retryAt>now&&['due','deferred_repair'].includes(tmdbCore?.status)&&(!tmdbCore.retryAt||tmdbCore.retryAt<=now)){
-   await putRow(env,ctx,{...tmdbCore,retryAt:lbCore.retryAt},{expectEpoch:tmdbCore.refreshEpoch});
+  // ADR 0219, amendment of 2026-12-26: a page that stopped as `not found` has no retry time and will not confirm the agreement by waiting. The TMDB core waiting for it is not stopped (it did not fail): it is parked for a day at a time.
+  const lbUntil=Plan.notFoundStopped(lbCore)?new Date(Date.parse(now)+STOPPED_PAGE_PARK_MS).toISOString():(lbCore?.failureClass==='repairable'||(!firstCore&&lbCore?.failureClass==='transport'))&&lbCore.retryAt>now?lbCore.retryAt:null;
+  if(lbUntil&&['due','deferred_repair'].includes(tmdbCore?.status)&&(!tmdbCore.retryAt||tmdbCore.retryAt<=now)){
+   await putRow(env,ctx,{...tmdbCore,retryAt:lbUntil},{expectEpoch:tmdbCore.refreshEpoch});
   }
  }
  return {state:'done',report};

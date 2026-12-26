@@ -7,7 +7,7 @@ import {sqliteSync} from './sqlite-session.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import * as Store from '../src/person-enrichment-store.js';
 import {stepWork,stepAi} from '../src/person-enrichment-producer.js';
-import {inputDigest,scriptOf,PROMPT_VERSION,DEFAULT_MODEL} from '../src/person-enrichment-ai.js';
+import {inputDigest,scriptOf,PROMPT_VERSION,DEFAULT_MODEL,STRONG_MODEL} from '../src/person-enrichment-ai.js';
 import {candidateOfFact,tierOf,decideName} from '../src/person-enrichment-plan.js';
 
 const AT='2026-12-05T10:00:00.000Z',LEASE='lease-1';
@@ -17,7 +17,7 @@ const world=(scope=true)=>{
  const file=base.replace(/\.sqlite$/,'-p'+(n++)+'.sqlite');fs.copyFileSync(base,file);
  exec(file,`UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1; UPDATE film_person_baseline SET state='verified' WHERE id=1;UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1; UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;`);
  if(scope)exec(file,`INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('person',1,1,1,'${AT}');`);
- exec(file,`INSERT INTO catalog_enrichment_control (id,state,generation,revision,updated_at,updated_by) VALUES (1,'active',7,3,'${AT}','owner');INSERT INTO projection_run (projection,lease_id,lease_until,started_at) VALUES ('catalog_enrichment','${LEASE}','2026-12-05T12:00:00.000Z','${AT}');INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('person:tmdb_actor/62','tmdb_actor/62',1,'${AT}');`);
+ exec(file,`INSERT INTO catalog_enrichment_control (id,state,generation,revision,updated_at,updated_by) VALUES (1,'active',7,3,'${AT}','owner');INSERT INTO projection_run (projection,lease_id,lease_until,started_at) VALUES ('person_enrichment','${LEASE}','2026-12-05T12:00:00.000Z','${AT}');INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('person:tmdb_actor/62','tmdb_actor/62',1,'${AT}');`);
  exec(file,"CREATE TABLE test_name_effect (request_id TEXT PRIMARY KEY, person_id TEXT NOT NULL, display TEXT, variants_json TEXT NOT NULL, unit_key TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'effect');CREATE TABLE test_name_fact (request_id TEXT NOT NULL, role TEXT NOT NULL, value TEXT NOT NULL, source TEXT NOT NULL, kind TEXT NOT NULL, language TEXT, provenance_json TEXT NOT NULL);");
  return file;
 };
@@ -198,7 +198,7 @@ const aiFacts=async(over={})=>{
  assert.equal(seen.guards.personRevision,0);assert.equal(seen.guards.parentEpoch,0);
  assert.deepEqual(result.written,['person:tmdb_actor/62']);
 }
-// partial batch: null is a final durable outcome, an unanswered item gets a retry outcome, a stale parent epoch writes nothing
+// partial batch: a null of the cheap model is retried, an unanswered item gets a retry outcome, a stale parent epoch writes nothing
 {
  const file=world();const env=await prime(file);
  exec(file,"INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('person:tmdb_actor/63','tmdb_actor/63',1,'"+AT+"'),('person:tmdb_actor/64','tmdb_actor/64',1,'"+AT+"');");
@@ -209,7 +209,7 @@ const aiFacts=async(over={})=>{
  const result=await stepAi(env,{persons,deps:{aiRunner,commit:portOf(file)},generation:7,leaseId:LEASE,now:AT});
  assert.deepEqual(result.written,[ids[0]]);assert.equal(result.cost.known,false,'a response without usage reports unknown cost, not zero');
  const rows=sql(file,"SELECT person_id,status,reason FROM person_enrichment_state WHERE part='name' AND source='ai' ORDER BY person_id");
- assert.deepEqual(rows,[{person_id:ids[0],status:'complete',reason:'written'},{person_id:ids[1],status:'complete_with_gaps',reason:'model_null'},{person_id:ids[2],status:'due',reason:'unanswered'}]);
+ assert.deepEqual(rows,[{person_id:ids[0],status:'complete',reason:'written'},{person_id:ids[1],status:'due',reason:'model_null'},{person_id:ids[2],status:'due',reason:'unanswered'}]);
  assert.ok(sql(file,"SELECT retry_at FROM person_enrichment_state WHERE person_id='"+ids[2]+"' AND source='ai'")[0].retry_at>AT);
  // stale parent epoch (a membership change moved the Person since the facts were read): neither the effect nor a state outcome is written
  const file2=world();const env2=await prime(file2);
@@ -253,12 +253,12 @@ const aiFacts=async(over={})=>{
   logged.length=0;
   for(const [i,answer] of [low,'[]',JSON.stringify([{id,ru:'Song',confidence:'high'}]),low].entries()){
    const result=await step(answer);
-   assert.equal(result.unusable,null);assert.deepEqual([row().status,row().gaps_json],['due',JSON.stringify(['attempts:'+(i+1),'broken:6'])]);
+   assert.equal(result.unusable,null);assert.deepEqual([row().status,row().gaps_json],['due',JSON.stringify(['attempts:'+(i+1),'broken:6','strong'])]);
   }
   assert.deepEqual(logged,[],'a low-confidence or unanswered single retry is not a broken response');
   const fifth=await step(low);
   assert.equal(fifth.exhausted,1);
-  assert.deepEqual([row().status,row().reason,row().gaps_json,row().retry_at],['complete_with_gaps','model_exhausted','["model_exhausted","attempts:5","broken:6"]',null]);
+  assert.deepEqual([row().status,row().reason,row().gaps_json,row().retry_at],['complete_with_gaps','model_exhausted','["model_exhausted","attempts:5","broken:6","strong"]',null]);
   const asked=calls;
   assert.equal((await step(low)).reason,'none_eligible');assert.equal(calls,asked,'never asked again');
   // a re-arm with the same input reopens the row and closes it again without a call
@@ -271,7 +271,7 @@ const aiFacts=async(over={})=>{
   assert.equal(calls,asked+1);assert.equal(row().gaps_json,'["attempts:1"]');
   const written=await step(JSON.stringify([{id,ru:'Сон Кан Хо',confidence:'high'}]),{original:'송강호 배우'});
   assert.deepEqual(written.writtenByAttempt,{2:1});
-  assert.deepEqual([row().status,row().gaps_json],['complete','["attempts:2"]']);
+  assert.deepEqual([row().status,row().gaps_json],['complete','["attempts:2","strong"]']);
  }finally{console.warn=warn;}
 }
 
@@ -396,5 +396,44 @@ const aiFacts=async(over={})=>{
  const f6=world();const e6=await prime(f6);
  const r6=await stepAi(e6,{persons:[await aiFacts({keys:{tmdb_person:'',wikidata:''}})],deps:{aiRunner:async()=>{throw new Error('must not run');},commit:async()=>{throw new Error('no');}},generation:7,leaseId:LEASE,now:AT});
  assert.equal(r6.reason,'none_eligible');
+}
+// Owner decision 2026-12-25 (ADR 0236 amendment): the first ask is the cheap model, a repeated one the stronger model with its own request shape; the input digest does not move, so the counts keep growing to the cap
+{
+ const file=world();const env=await prime(file);
+ const id='person:tmdb_actor/62';
+ const asked=[];let hour=0;
+ const step=async(ru,confidence='high')=>stepAi(env,{persons:[await aiFacts()],deps:{aiRunner:async(model,body)=>{asked.push([model,body.reasoning_effort??null,body.chat_template_kwargs??null]);return {response:JSON.stringify([{id,ru,confidence}]),usage:{prompt_tokens:100,completion_tokens:10}};},commit:portOf(file)},generation:7,leaseId:LEASE,now:new Date(Date.parse(AT)+(hour++)*60e3).toISOString()});
+ const row=()=>sql(file,"SELECT status,reason,gaps_json,source_version FROM person_enrichment_state WHERE source='ai'")[0];
+ const first=await step('Сон','low');
+ const digest=row().source_version;
+ assert.deepEqual([first.strongAsked,row().status,row().gaps_json],[0,'due','["attempts:1"]']);
+ for(let i=2;i<=5;i++){const result=await step('Сон','low');assert.equal(result.strongAsked,1);assert.equal(result.cost.usd,(100*0.3+10*1.2)/1e6,'priced by the model asked');assert.equal(row().source_version,digest);}
+ assert.deepEqual([row().status,row().reason,row().gaps_json],['complete_with_gaps','model_exhausted','["model_exhausted","attempts:5","strong"]']);
+ assert.equal((await step('Сон Кан Хо')).reason,'none_eligible');
+ assert.deepEqual(asked,[[DEFAULT_MODEL,null,{enable_thinking:false}],...Array(4).fill([STRONG_MODEL,'none',null])]);
+}
+
+// names refused before the stronger model existed are asked exactly once more, without a reset write; whatever the answer, the row is closed for good
+{
+ const id='person:tmdb_actor/62';
+ for(const [reason,gaps] of [['model_null','["model_null","attempts:1"]'],['model_exhausted','["model_exhausted","attempts:5"]']]){
+  for(const [ru,confidence,expected] of [['Сон Кан Хо','high',['complete','written']],[null,'high',['complete_with_gaps',reason]],['Сон Кан Хо','low',['complete_with_gaps',reason]]]){
+   const file=world();const env=await prime(file);const asked=[];
+   const step=async(answer)=>stepAi(env,{persons:[await aiFacts()],deps:{aiRunner:async model=>{asked.push(model);return answer;},commit:portOf(file)},generation:7,leaseId:LEASE,now:AT});
+   const reply=(value,level)=>({response:JSON.stringify([{id,ru:value,confidence:level}])});
+   await step(reply('Сон','low'));
+   sql(file,"SELECT 1");
+   exec(file,"UPDATE person_enrichment_state SET status='complete_with_gaps',reason='"+reason+"',gaps_json='"+gaps+"',retry_at=NULL,failures=0 WHERE source='ai';");
+   // a broken single answer is not the one ask: it is counted and the row stays closed and selectable
+   await step({response:'Sorry'});
+   const kept=sql(file,"SELECT status,reason,gaps_json FROM person_enrichment_state WHERE source='ai'")[0];
+   assert.deepEqual([kept.status,kept.reason,kept.gaps_json.includes('"broken:1"'),kept.gaps_json.includes('strong')],['complete_with_gaps',reason,true,false]);
+   await step(reply(ru,confidence));
+   const done=sql(file,"SELECT status,reason,gaps_json FROM person_enrichment_state WHERE source='ai'")[0];
+   assert.deepEqual([done.status,done.reason,done.gaps_json.includes('"strong"')],[...expected,true]);
+   assert.equal((await step(reply('Сон Кан Хо','high'))).reason,'none_eligible');
+   assert.deepEqual(asked,[DEFAULT_MODEL,STRONG_MODEL,STRONG_MODEL]);
+  }
+ }
 }
 console.log('person enrichment producer: ok');

@@ -45,8 +45,8 @@ These pages describe maintained operational boundaries under [authorization leve
 - [Discovery replayed-mark schema, migration 0091: applied 21 Dec 2026 (v91, AIR-976; ADR 0267 Accepted). Do not re-apply](discovery-replayed-mark-schema-0091-apply.md)
 - [`film.personal_updated_at`, migration 0096: applied 23 Dec 23:48 UTC, backfill pending (AIR-1035)](film-personal-updated-0096-apply.md)
 - [Retirement of `ratings_view` and `ratings_document`, migration 0103: applied (AIR-1040). Do not re-apply](ratings-tables-retirement-0103-apply.md)
-- [Person name check storage, migration 0108: not applied (AIR-1115, AIR-1116)](person-name-check-0108-apply.md)
-- [Predictions serving marker, migration 0109: not applied (AIR-891)](prediction-serving-marker-0109-apply.md)
+- [Person name check storage, migration 0108: applied, Controller acceptance pending (AIR-1115, AIR-1116). Do not re-apply](person-name-check-0108-apply.md)
+- [Predictions serving marker, migration 0109: applied (AIR-891). Do not re-apply](prediction-serving-marker-0109-apply.md)
 - [Pending enrichment signal index, migration 0107: applied (AIR-946). Do not re-apply](enrichment-signal-pending-0107-apply.md)
 - [Airing history table, migration 0106: applied 25 December 2026 (AIR-1132). Do not re-apply](airing-history-0106-apply.md)
 - [Airing history one-time backfill: run 25 December 2026 (AIR-1132)](airing-history-backfill.md)
@@ -71,7 +71,8 @@ These pages describe maintained operational boundaries under [authorization leve
 - [Producer progress baseline and identity ledger, migration 0067: preflight, apply order, readback, rollback compatibility and decision 9 telemetry, natural-event read plan and the AIR-873 apply delivery (applied 7 Dec 2026; ADR 0238)](producer-progress-ledger-migration.md)
 - [Canonical Person inert schema, migration 0058: prerequisites, operator, readback, validation and forward-only rollback (applied to production on 5 Dec 2026, see the dated evidence; its operator is dormant and refuses a second apply)](canonical-person-0058-apply.md)
 - [Canonical Person historical reconciliation (O2): baseline, causal delta, validation and rollback contract (offline proof delivered by AIR-754; the operation itself needs its own owner-approved L3 plan)](canonical-person-reconciliation.md)
-- [Canonical Person name link over already enriched Films (ADR 0276, AIR-1013; dormant operators, including the Catalog Enrichment re-arm; a run needs its own owner GO)](canonical-person-name-link.md)
+- [Canonical Person name link: the retired AIR-1013 backlog run (ADR 0276; operators removed; readback and per-link rollback)](canonical-person-name-link.md)
+- [TMDB credits re-read for Persons without a name (AIR-1194): dormant re-arm operator; a run needs its own owner GO](person-credit-names-rearm.md)
 - [Original title re-read from TMDB for settled Films (AIR-933 G2 residual, AIR-1101): dormant re-arm operator; a run needs its own owner GO](original-title-g2-rearm.md)
 - [Person dictionary retirement: S9 code retirement of the static Person-name dictionary, the AIR-980 retirement of the historical name bridge and of the O5 demotion operator ([ADR 0236](../adr/0236-canonical-person-lifecycle-and-person-enrichment.md) S9/O5; code only, no production operation)](person-dictionary-retirement.md)
 - [Film redirect target index, migration 0043: prerequisites, window, readback and forward-only rollback (**applied 28 Nov 2026** within the AIR-603 window, see [the evidence](../evidence/d1-migration/air-603-window-apply-2026-11-28.md); the page below keeps the preparation; any further apply needed its own owner GO)](film-redirect-target-index-0043-apply.md)
@@ -158,5 +159,6 @@ These pages describe maintained operational boundaries under [authorization leve
 - [Identity evidence manifest import: dry run, owner GO, load, seal, chunks, resume and stop](identity-evidence-manifest-import.md) (AIR-639, ADR 0215 decision 7; the operator contract of the reconstruction import path; dormant, no production dry run or import without its own GO)
 - [Personal G1: relational schema and Watchlist listing capture as one atomic D1 batch](personal-g1-apply.md) (AIR-900, ADR 0246 sections 6.4 and 7.1; numbered 0073, applied 10 Dec 2026; consumes only the admitted numbered file, no hold; exact pins, recovery decision tree and GO template; authorizes nothing)
 - [Watchlist listing evidence: freeze, seed (G2), catch-up and seal (G3) operator package](watchlist-listing-evidence-seed-seal.md) (AIR-901, ADR 0246 7.1; prepared offline, exact GO envelopes, stop rules and lost-reply reconciliation; authorizes nothing)
+- [Footer Person counts: apply, backfill, drift check (AIR-1184, applied 26 Dec 2026)](person-footer-counts-apply.md)
 
 Historical, non-authoritative Sites and R2 migration steps are in [archive](../archive/README.md). Contracts, ADRs and dated experiments have separate roles in the [documentation index](../README.md).

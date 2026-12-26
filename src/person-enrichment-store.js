@@ -1,5 +1,5 @@
 // AIR-756 (ADR 0236 section 5-7). The STORAGE side of Person Enrichment inside the existing Catalog Enrichment: the typed Person signals of the shared inbox, their guarded consumption, the bootstrap page, the indexed
-// due selection and the guarded outcome of one unit of work. Inert while the `person` scope row is off; its callers are the Person lane of the drain and the Person executor. Every function reads the `person` scope row first; a missing, inactive or disabled scope means no effect.
+// due selection and the guarded outcome of one unit of work. Inert while the `person` scope row is off; its callers are the Person executor and its lane glue. Every function reads the `person` scope row first; a missing, inactive or disabled scope means no effect.
 // Writes touch only `enrichment_signal`, `person_enrichment_state` and the scope cursor; the canonical name write is the producer's, through the existing fenced Person writers.
 import {database,failed,many,one} from './film-person-authority.js';
 import {controlGuard,leaseGuard as drainLeaseGuard,personLeaseGuard as leaseGuard} from './catalog-enrichment-plan.js';
@@ -15,9 +15,9 @@ export const WORK_SOURCES=Object.freeze(['tmdb','wikidata']);
 // -> {activated, enabled, bootstrapState, cursor, cutoffAt}; an absent row or table reads as off.
 export async function readScope(env){
  try{
-  const row=await one(db(env),"SELECT activated,enabled,bootstrap_state,bootstrap_cursor,cutoff_at,(SELECT outcome FROM projection_run WHERE projection='person_enrichment_executor') AS owner FROM catalog_enrichment_scope WHERE scope='person'");
+  const row=await one(db(env),"SELECT activated,enabled,bootstrap_state,bootstrap_cursor,cutoff_at FROM catalog_enrichment_scope WHERE scope='person'");
   if(!row)return {present:false,activated:0,enabled:0,bootstrapState:'none',cursor:null,cutoffAt:null};
-  return {present:true,activated:Number(row.activated),enabled:Number(row.enabled),bootstrapState:row.bootstrap_state,cursor:row.bootstrap_cursor??null,cutoffAt:row.cutoff_at??null,...(row.owner==='executor'?{executor:true}:{})};
+  return {present:true,activated:Number(row.activated),enabled:Number(row.enabled),bootstrapState:row.bootstrap_state,cursor:row.bootstrap_cursor??null,cutoffAt:row.cutoff_at??null};
  }catch(error){if(absent(error))return {present:false,activated:0,enabled:0,bootstrapState:'none',cursor:null,cutoffAt:null};throw failed('film_person_unavailable',error);}
 }
 const SCOPE_ON="EXISTS (SELECT 1 FROM catalog_enrichment_scope WHERE scope='person' AND activated=1 AND enabled=1)";
@@ -161,9 +161,11 @@ export async function deferThrownWork(env,{work,generation,now}){
 // The AI row of one Person, as the caller read it: {revision, status, sourceVersion, planEpoch, failures, attempts, broken} or null.
 // `attempts` (AIR-1003) counts the readable model answers for `sourceVersion`, kept as `attempts:N` in `gaps_json`: unlike `failures` it survives a causal re-arm, and rows written before it read as 0. `broken` counts, the same way, the broken answers to requests for this Person alone.
 const countOf=(row,name)=>Number(new RegExp('"'+name+':(\\d+)"').exec(row.gaps_json||'')?.[1]||0);
+// The `strong` token of `gaps_json`: the stronger model (owner decision 2026-12-25) has already answered for this `sourceVersion`.
+const askedStrong=row=>(row.gaps_json||'').includes('"strong"');
 export async function readAiState(env,personId){
- const row=await one(db(env),"SELECT revision,status,source_version,plan_epoch,failures,gaps_json FROM person_enrichment_state WHERE person_id=? AND part='name' AND source='ai'",[personId]);
- return row?{revision:Number(row.revision),status:row.status,sourceVersion:row.source_version??null,planEpoch:Number(row.plan_epoch),failures:Number(row.failures),attempts:countOf(row,'attempts'),broken:countOf(row,'broken')}:null;
+ const row=await one(db(env),"SELECT revision,status,reason,source_version,plan_epoch,failures,gaps_json FROM person_enrichment_state WHERE person_id=? AND part='name' AND source='ai'",[personId]);
+ return row?{revision:Number(row.revision),status:row.status,reason:row.reason??null,strong:askedStrong(row),sourceVersion:row.source_version??null,planEpoch:Number(row.plan_epoch),failures:Number(row.failures),attempts:countOf(row,'attempts'),broken:countOf(row,'broken')}:null;
 }
 // A TERMINAL answer only: a due / deferred_repair row is a failed attempt, never an answer, so it never suppresses a retry.
 export const answeredDigestOf=row=>row&&(row.status==='complete'||row.status==='complete_with_gaps')?row.sourceVersion:null;
@@ -197,27 +199,8 @@ export async function rearmRechecks(env,{generation,leaseId,now,limit=50}){
  const sql=`UPDATE person_enrichment_state SET refresh_epoch=refresh_epoch+1,status='due',reason='recheck',failures=0,retry_at=NULL,recheck_at=NULL,due_since=?,updated_at=? WHERE rowid IN (SELECT rowid FROM person_enrichment_state WHERE part<>'person' AND status IN ('complete','complete_with_gaps') AND recheck_at IS NOT NULL AND recheck_at<=? ORDER BY recheck_at LIMIT ?) AND ${PENDING_CAUSE_ROW} AND ${control.sql} AND ${lease.sql} AND ${SCOPE_ON} RETURNING person_id`;
  try{return (await db(env).prepare(sql).bind(now,now,now,limit,...control.params,...lease.params).all()).results?.length??0;}catch(error){throw failed('film_person_unavailable',error);}
 }
-// The earliest future time something of the Person lane becomes runnable (a backed-off retry or a recheck), or null. Scope off: null.
-export async function nextWake(env,{now,aiOn=false}){
- instant(now);
- try{
- if((await readScope(env)).executor)return null;
- const row=await one(db(env),`SELECT MIN(t) AS at FROM (SELECT MIN(retry_at) AS t FROM person_enrichment_state WHERE part<>'person'${aiOn?'':" AND source<>'ai'"} AND status IN ('due','deferred_repair') AND retry_at>? UNION ALL SELECT MIN(recheck_at) FROM person_enrichment_state WHERE part<>'person' AND status IN ('complete','complete_with_gaps') AND recheck_at>?) WHERE ${SCOPE_ON}`,[now,now]);
- return row?.at??null;
- }catch(error){if(absent(error))return null;throw error;}
-}
-// Is anything of the lane runnable now (a signal, a due unit or a reopen)? Used by the drain's runnable proof.
-export async function hasRunnable(env,{now,aiOn=false}){
- instant(now);
- try{
- if((await readScope(env)).executor)return false;
- if((await runnableSignals(env,{now,limit:1})).length)return true;
- const row=await one(db(env),`SELECT 1 AS found WHERE ${SCOPE_ON} AND (EXISTS (SELECT 1 FROM person_enrichment_state WHERE part<>'person'${aiOn?'':" AND source<>'ai'"} AND status IN ('due','deferred_repair') AND COALESCE(retry_at,'')<=?) OR EXISTS (SELECT 1 FROM person_enrichment_state WHERE part<>'person' AND status IN ('complete','complete_with_gaps') AND recheck_at IS NOT NULL AND recheck_at<=?))`,[now,now]);
- return Boolean(row);
- }catch(error){if(absent(error))return false;throw error;}
-}
 // ---- metrics: coverage, retries, backlog per cohort and status ----
-// `metrics` reads the whole state table, so the drain runs it at most about once an hour across all instances. The time of the last CLAIMED measurement is one row of the existing `projection_run` table (no schema change; older
+// `metrics` reads the whole state table, so the executor runs it at most about once an hour across all instances. The time of the last CLAIMED measurement is one row of the existing `projection_run` table (no schema change; older
 // code never reads it). One conditional statement claims the hour BEFORE the read, so two instances never both measure, and a measurement that fails, is replayed or loses its reply waits for the next hour.
 export const METRICS_PROJECTION='person_enrichment_metrics';
 export const METRICS_INTERVAL_MS=3600000;
@@ -228,7 +211,7 @@ export async function claimMetrics(env,{now}){
  return reply?.results?.length===1;
 }
 // AIR-1003: where the Workers AI page walk stands, `{ordinary}`: `after` (a person id, or null = the head), `asked` (the pass from the head has asked the model) and `restUntil` (no new pass
-// before it, set when a whole pass asked nothing). Without it every drain step restarted at the head. One `projection_run` row of its own, not the run record: the record is rebuilt by kick, park and retire, and no
+// before it, set when a whole pass asked nothing). Without it every slice restarted at the head. One `projection_run` row of its own, not the run record: the record is rebuilt by kick, park and retire, and no
 // migration is needed. Older code never reads it. A missing or unreadable body is the head.
 export const AI_CURSOR_PROJECTION='person_enrichment_ai_cursor';
 export const AI_REST_MS=3600000;

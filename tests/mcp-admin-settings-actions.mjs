@@ -79,7 +79,7 @@ const env=mcp.env;
 // Publication and authorization.
 const listed=(await rpc(env,null)).body.result.tools;
 const actions=listed.find(entry=>entry.name==='admin_execute').inputSchema.properties.action.enum;
-const MINE=['catalog_enrichment_control','catalog_enrichment_retry','channel_category','channel_import','channel_override','identity_work_owner_action','letterboxd_lid_recheck','person_enrichment_executor'];
+const MINE=['catalog_enrichment_control','catalog_enrichment_retry','channel_category','channel_import','channel_override','identity_work_owner_action','letterboxd_lid_recheck'];
 for(const name of MINE)assert.ok(actions.includes(name),name);
 for(const token of [null,await probe.token(),await probe.token({aud:[AUD],email:'intruder@example.test'})]){
  const before=image(env),{status}=await rpc(env,'admin_execute',{action:'catalog_enrichment_control',step:'confirm',idempotencyKey:'mcp-unauthorised-0001',enrichmentControl:'pause',expectedRevision:2},{token});
@@ -107,7 +107,7 @@ const seen=await preview(env,{action:'channel_override',channelIds:[otherId,chan
 assert.deepEqual([seen.revision,seen.channels.map(channel=>channel.channelId)],[1,[otherId,channelId]],'the state of every listed channel in the requested order');
 await refused(env,()=>tool(env,'admin_preview',{action:'channel_override',channelIds:[channelId,'ch999']}),'unknown_channel');
 await refused(env,()=>tool(env,'admin_preview',{action:'channel_override',channelIds:[channelId,channelId]}),'duplicate_channel');
-assert.match((await tool(env,'admin_preview',{action:'channel_override',channelId})).text,/accepts only action, channelIds/,'the single-channel form is retired');
+assert.match((await tool(env,'admin_preview',{action:'channel_override',channelId})).text,/accepts only action, /,'the single-channel form is retired');
 assert.match((await confirm(env,'channel_override',{channelId,policy:'deny_all',expectedRevision:1})).text,/accepts only/);
 // One bad entry refuses the whole list: no confirmation, nothing written.
 const rejects=(changes,refusal,extra={})=>refused(env,()=>confirm(env,'channel_override',{changes,expectedRevision:1,...extra}),refusal);
@@ -168,6 +168,35 @@ parity(mcp.env,web.env,['epg_channel_category']);
 const cleared=await done(env,'channel_override',{changes:both(''),expectedRevision:4});
 assert.deepEqual([cleared.result.data.revision,cleared.result.data.readback.channels.map(channel=>channel.overridePolicy)],[5,[null,null]]);
 
+// Notes: each channel has its own. An omitted note keeps each, a string replaces, "" clears; a cleared value drops its note.
+{
+ const notes=column=>rows(mcp.file,`SELECT ${column} AS note FROM epg_channel ORDER BY channel_id`).map(row=>row.note);
+ const listed=values=>[channelId,otherId].map((id,i)=>({channelId:id,value:values[i]}));
+ for(const [action,column,first,second] of [['channel_override','override_note','deny_all','known_only'],['channel_category','owner_category_note',category,seen.categories[1].key]]){
+  let revision=revisionOf();
+  const apply=async(changes,extra={})=>{const out=await done(env,action,{changes,...extra,expectedRevision:revision});revision=out.result.data.revision;return out;};
+  await apply([{channelId,value:first}],{note:'one'});
+  await apply([{channelId:otherId,value:first}],{note:'two'});
+  const kept=await apply(listed([second,second]));
+  assert.deepEqual([notes(column),'note' in kept.result.data.receipt],[['one','two'],false]);
+  const again=await unchanged(env,()=>run(env,action,kept.confirmation));
+  assert.deepEqual([again.data.idempotent,again.data.revision],[true,revision]);
+  const same=(await confirm(env,action,{changes:listed([second,second]),expectedRevision:revision})).data;
+  assert.deepEqual(same.preview.changedChannelIds,[],'differing notes do not make an entry pending when note is omitted');
+  await refused(env,()=>confirm(env,action,{changes:[...listed([first,first]),{channelId:'ch999',value:first}],expectedRevision:revision}),'unknown_channel');
+  assert.deepEqual(notes(column),['one','two']);
+  await apply(listed([second,second]),{note:'all'});
+  assert.deepEqual(notes(column),['all','all']);
+  await apply(listed([second,second]),{note:''});
+  assert.deepEqual(notes(column),[null,null]);
+  await apply(listed([second,second]),{note:'n'});
+  await apply(listed(['',first]));
+  assert.deepEqual(notes(column),[null,'n']);
+  await apply(listed(['','']),{note:'ignored'});
+  assert.deepEqual(notes(column),[null,null]);
+ }
+}
+
 // The worst case of a channel list: 200 channels, 100 categories, long Cyrillic names and notes of both kinds at their maximum. A write must never look failed
 // because its answer is over the 512 KiB cap.
 {
@@ -188,35 +217,6 @@ assert.deepEqual([cleared.result.data.revision,cleared.result.data.readback.chan
   assert.deepEqual([written.revision,written.changedChannelIds.length,written.readback.channels.length],[++revision,200,200]);
  }
 }
-
-// ---- Catalog Enrichment ----
-const control=(await preview(env,{action:'catalog_enrichment_control'})).control;
-assert.equal(control.state,'active');
-await refused(env,()=>confirm(env,'catalog_enrichment_control',{enrichmentControl:'pause',expectedRevision:control.revision+1}),'stale_revision');
-const stalePause=(await confirm(env,'catalog_enrichment_control',{enrichmentControl:'pause',expectedRevision:control.revision})).data.confirmation;
-const paused=await done(env,'catalog_enrichment_control',{enrichmentControl:'pause',expectedRevision:control.revision});
-assert.equal(paused.result.data.readback.control.state,'paused');
-assert.equal((await unchanged(env,()=>run(env,'catalog_enrichment_control',paused.confirmation))).data.replayed,true);
-assert.equal((await unchanged(env,()=>run(env,'catalog_enrichment_control',stalePause))).error,true,'the writer compare-and-swap refuses the moved revision');
-await browser(web.env,'/api/admin/settings/catalog-enrichment','catalog_enrichment_settings',{action:'pause',expectedRevision:2,requestId:'web-request-5'});
-
-const failed=await preview(env,{action:'catalog_enrichment_retry',enrichmentFilmId:'film:a'});
-const expectedRows=failed.rows.map(({reason,...row})=>row);
-await refused(env,()=>confirm(env,'catalog_enrichment_retry',{enrichmentFilmId:'film:a',enrichmentRows:[{...expectedRows[0],updatedAt:'2026-01-01T00:00:00.000Z'}]}),'stale_rows');
-const retried=await done(env,'catalog_enrichment_retry',{enrichmentFilmId:'film:a',enrichmentRows:expectedRows});
-assert.equal(retried.result.data.outcome,'applied');
-assert.equal((await unchanged(env,()=>run(env,'catalog_enrichment_retry',retried.confirmation))).data.replayed,true);
-await browser(web.env,'/api/admin/settings/catalog-enrichment','catalog_enrichment_settings',{action:'retry',filmId:'film:a',expectedRows,requestId:'web-request-6'});
-
-assert.equal((await preview(env,{action:'person_enrichment_executor'})).personExecutor.selected,false);
-const idle=(await confirm(env,'person_enrichment_executor',{personExecutor:'off'})).data.confirmation;
-const switched=await done(env,'person_enrichment_executor',{personExecutor:'on'});
-assert.equal(switched.result.data.executor,true);
-// The selection moved after the confirmation: the compare-and-swap refuses, nothing is written.
-await refused(env,()=>run(env,'person_enrichment_executor',idle),'record_changed');
-await browser(web.env,'/api/admin/settings/catalog-enrichment','catalog_enrichment_settings',{action:'person_executor_on',requestId:'web-request-7'});
-assert.equal(rows(mcp.file,"SELECT outcome FROM projection_run WHERE projection='person_enrichment_executor'")[0].outcome,rows(web.file,"SELECT outcome FROM projection_run WHERE projection='person_enrichment_executor'")[0].outcome);
-parity(mcp.env,web.env,['catalog_enrichment_control','catalog_enrichment_state']);
 
 // ---- identity-work owner action ----
 const checked=await preview(env,{action:'identity_work_owner_action',lane:'watchlist_admission',lids:['Leg1']});

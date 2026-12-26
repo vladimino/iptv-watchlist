@@ -141,6 +141,11 @@ export function createFilmHistorySources(env,{predictionRead=null}={}){
  const MIN_ALLOWANCE=POINTER_OCTETS_MAX+(WINDOW_ROWS+1)*64+1;
  const facadeOf=budget=>predictionRead(dbOf(budget));
  const lineageToken=row=>[row.version_id,row.replaced_at,row.reason,Number(row.detail_bytes)||0,row.payload_sha256,row.bound_fingerprint_generation_id??null];
+ // The model's own text fields of one version: absent stays absent (the history names it missing), never an empty value.
+ const narrativeOf=row=>{
+  const list=value=>{const parsed=typeof value==='string'?parsedJson(value):undefined;return Array.isArray(parsed)?parsed:null;};
+  return {matchSignals:list(row?.match_signals_json),mainRisk:row?.main_risk??null,moodLabels:list(row?.mood_labels_json)};
+ };
  const detailOf=row=>{
   if(!row.detail_bytes)return {};
   if(typeof row.detail_json!=='string')return {lineageDetailOmitted:true,lineageDetailBytes:Number(row.detail_bytes)};
@@ -188,7 +193,7 @@ export function createFilmHistorySources(env,{predictionRead=null}={}){
    tasteProfileVersion:row.profile_version??null,tasteProfileHash:row.profile_hash??null,predictionPromptVersion:row.prediction_prompt_version??null,runId:row.run_id??null,
    fingerprintHash:row.bound_fingerprint_hash??null,fingerprintSchemaVersion:row.bound_fingerprint_schema_version??null,boundGenerationId:row.bound_fingerprint_generation_id??null,
    boundGeneration:generationOf(map,row.bound_fingerprint_generation_id),
-   contentSha256:row.payload_sha256??null,replacedAt:row.replaced_at??null,lineageReason:row.reason??null,...detailOf(row)}));
+   contentSha256:row.payload_sha256??null,replacedAt:row.replaced_at??null,lineageReason:row.reason??null,...detailOf(row),...narrativeOf(row)}));
   const independent=state==='present'||state==='conflict'?generationOf(map,outcome.currentGenerationId):{state:'absent'};
   const bound=state==='present'?generationOf(map,outcome.boundGenerationId):null;
   const current=state==='present'?{versionId:outcome.versionId,predictedRating:outcome.predictedRating,probability4Plus:outcome.probability4Plus,confidence:outcome.confidence,generatedAt:outcome.generatedAt??null,
@@ -196,7 +201,7 @@ export function createFilmHistorySources(env,{predictionRead=null}={}){
    fingerprintHash:outcome.boundFingerprintHash??null,fingerprintSchemaVersion:outcome.boundSchemaVersion??null,boundGenerationId:outcome.boundGenerationId??null,
    currentGenerationId:outcome.currentGenerationId??null,boundGeneration:bound,
    currentGeneration:{...independent,...(independent.state==='present'&&bound?.state==='present'?{sameOccurrenceAsBound:independent.id===bound.id,sameContentAsBound:independent.fingerprintHash===bound.fingerprintHash}:{})},
-   contentSha256:outcome.payloadSha256??null}:null;
+   contentSha256:outcome.payloadSha256??null,...narrativeOf(read.bundle.lineage.currentNarrative)}:null;
   const value={state,current,history,total,...(state==='conflict'?{conflict:outcome.reason??'conflict',currentGenerationId:outcome.currentGenerationId??null,currentGeneration:independent}:{})};
   return {status:'recorded',token,bytes:measured,scanned,value};
  }

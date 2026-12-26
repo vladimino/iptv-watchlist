@@ -12,6 +12,11 @@
 const MCP_ADMIN_ACTIONS=new Map();
 const MCP_ADMIN_PREFIX='admin/actions/mcp/v1/';
 const MCP_ADMIN_MAX_BYTES=512*1024;
+// Lists of channel ids and of channel changes: one published schema for the actions that take them (a property name has one schema across actions). 200 entries is the cap of the
+// channel decisions (their writer's MAX_DECISIONS) and of the favourites; it fits the 64 KiB request and, with compact answer rows, the 512 KiB answer.
+const MCP_ADMIN_CHANNEL_LIST_MAX=200;
+const mcpAdminChannelIds={type:'array',minItems:1,maxItems:MCP_ADMIN_CHANNEL_LIST_MAX,items:{type:'string',minLength:1,maxLength:200}};
+const mcpAdminChannelChanges={type:'array',minItems:1,maxItems:MCP_ADMIN_CHANNEL_LIST_MAX,items:{type:'object',properties:{channelId:{type:'string'},value:{type:'string'}},required:['channelId','value'],additionalProperties:false}};
 const mcpAdminKey={type:'string',pattern:'^[A-Za-z0-9_-]{16,80}$'};
 const mcpAdminPreviewSchema={action:{type:'string',enum:[]}};
 const mcpAdminExecuteSchema={action:{type:'string',enum:[]},step:{type:'string',enum:['confirm','run']},idempotencyKey:mcpAdminKey,confirmation:{type:'object'}};
