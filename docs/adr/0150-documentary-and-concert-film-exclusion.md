@@ -40,6 +40,14 @@ These automatic paths were checked and left as they are:
 
 Not decided: deleting or reclassifying Films, queue rows and predictions that were verified before this gate. That stays with the separate audit and cleanup cards.
 
+## Amendment 2026-12-26: a likely TV show is held for the owner
+
+**Status:** **Accepted** 2026-12-26. **Selected option:** hold for review («Задерживать на проверку»), not refuse. **Approval source:** https://github.com/vladimino/iptv-watchlist/pull/2394#issuecomment-8102996114
+
+After the exclusions and holds above, a TMDB card is `needs_verification` / `tv_show_cast` when one of its ten top-billed cast roles names both the person themself (`Self`, `Himself`, `Herself`, `Themselves`, `себя`) and `Host`, `Judge` or `Contestant` (`ведущий`/`ведущая`, `судья`, `жюри`, `участник`/`участница`, `конкурсант`/`конкурсантка`). A bare `Self`, or `Judge` or `Host` without it, does not hold the card. Owner confirmation of the observation then verifies it. The role names come from the credits of the existing movie-detail request; there is no extra TMDB request.
+
+Limits: Films already in the catalog are not re-examined or removed, although a later detail check of one can be held like any other observation. A held card is listed on `/admin/limb` under «Фильм найден, ждёт подтверждения», but the existing owner action assigns only a Film the catalog already holds (or an id the observation already carries as confirmed). A new held Film therefore has no confirmation action yet, the same limit as [ADR 0304](0304-search-tmdb-when-no-catalogue-year-is-compatible.md).
+
 ## Alternatives considered
 
 - **Keep ADR 0149's false-negative for theatrical concert films and documentaries.** Rejected: the product policy is that those works are not Films in this catalog.
