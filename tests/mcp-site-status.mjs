@@ -1,6 +1,9 @@
 // AIR-1085 (ADR 0293): system_info, system_status and automation_status of /mcp/site over the production bundle and the migrated D1 schema (the get-write-audit harness): the acceptance scenario
 // "why did an automation fail", a source that cannot be read (unknown, never healthy), no provider text or secret in an answer, closed arguments, and no write, fetch or dispatch.
+import fs from 'node:fs';
+import vm from 'node:vm';
 import assert from 'node:assert/strict';
+import {d1Standin} from './d1-standin.mjs';
 import {loadBundle,buildScenario,Probe,effectsOf,AUD,OWNER} from './get-write-audit-lib.mjs';
 
 const probe=Probe(await loadBundle());
@@ -55,6 +58,25 @@ assert.deepEqual([predictions.detail.lastRun.status,predictions.detail.lastRun.r
 // ---- no stored Monitor state is unknown, never zero ----
 const unmonitored=(await call(failed,'system_status')).body.monitor;
 assert.deepEqual([unmonitored.stored,unmonitored.state,unmonitored.openIssueCount,unmonitored.openIssues,unmonitored.outbox],[false,'unknown',null,null,null]);
+
+// ---- the owner's pause (ADR 0303): «stop all» is never healthy, and Catalog Enrichment is marked although it has no footer verdict here ----
+const stoppedWorld=await buildScenario('d1');
+{const db=d1Standin(stoppedWorld.dbFile);db.sql(`INSERT INTO background_pause (process,paused,revision,changed_at,changed_by) VALUES ('all',1,1,'${at}','owner')`);db.sql('SELECT 1');}
+const stopAll=(await call(stoppedWorld,'system_status')).body;
+assert.equal(stopAll.stoppedAll,true);assert.notEqual(stopAll.overall,'healthy');
+for(const name of ['catalog_enrichment','epg','producer'])assert.equal(stopAll.components.find(row=>row.component===name).paused,true,name);
+assert.equal(stopAll.components.find(row=>row.component==='recovery').paused,undefined);
+// The verdict words on fixed rows: nothing worse to report is `paused`, a broken paused row keeps its verdict, an unread pause is never calm.
+{const context=vm.createContext({mcpPublish:()=>{},mcpPayload:()=>null,MCP_READ:{}});vm.runInContext(fs.readFileSync('src/mcp-tools/status.js','utf8'),context);
+ const run=code=>JSON.parse(vm.runInContext('JSON.stringify('+code+')',context));
+ assert.equal(run("overall([{state:'off'},{state:'healthy'}],{mode:'off'},true)"),'paused');
+ assert.equal(run("overall([{state:'off'},{state:'healthy'}],{mode:'off'},false)"),'healthy');
+ for(const state of ['failed','degraded','unknown'])assert.equal(run(`overall([{state:'${state}'}],{mode:'off'},true)`),state);
+ const stopped="{answer:{integrations:{stoppedAll:true}},unreadable:[]}",unread="{answer:{},unreadable:['background_pause']}";
+ assert.deepEqual(run(`pausedEnrichment({state:'healthy',code:'ok'},${stopped})`),{state:'off',code:'background_paused',paused:true});
+ assert.deepEqual(run(`pausedEnrichment({state:'degraded',code:'x'},${stopped})`),{state:'degraded',code:'x',paused:true});
+ assert.deepEqual(run(`pausedEnrichment({state:'healthy',code:'ok'},${unread})`),{state:'unknown',code:'background_pause_unreadable'});
+}
 
 // ---- system_info and closed arguments ----
 const info=(await call(failed,'system_info')).body;

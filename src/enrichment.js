@@ -2717,6 +2717,38 @@ function integrationHealth({posters,producer,person,enrichment=null,sync,ratings
  const failed=sources.filter(item=>item.state==='failed').length,attention=sources.filter(item=>!['healthy','off','running','waiting'].includes(item.state)).length;
  return {aggregate:failed?'failed':attention?'attention':'healthy',attentionCount:attention,failedCount:failed,sources};
 }
+// AIR-1157 (ADR 0303, ADR 0302 decision 3): which pause holds each footer source. `enrichment` has no row of its own: only «stop all» holds it. A source
+// that is not listed (`metadata`, derived from the published programme) is not a process and is never marked.
+const FOOTER_PAUSE_PROCESS=Object.freeze({letterboxd_watchlist:'letterboxd',letterboxd_ratings:'letterboxd',epg:'epg',resolver:'discovery',canonical_producer:'producer',person_enrichment:'people',catalog_enrichment:'enrichment',posters:'posters',predictions:'predictions'});
+// The footer rows under the owner's pause. `read` is the answer of BackgroundPause.readBackgroundPause, or null when the read failed or timed out. A held row that
+// was calm is `off`/`background_paused`; a failed, degraded, stale or unknown row keeps its state and code and is also marked `paused`, so a pause never hides
+// that something is broken. A row already off keeps its own reason.
+// An unread pause takes every calm state away. No table (0110 not applied): nothing is held, as the Worker behaves.
+function footerPauseHeld(read,id){
+ const process=FOOTER_PAUSE_PROCESS[id],rows=read?.rows;
+ return !!process&&(rows?.all?.paused===true||rows?.[process]?.paused===true);
+}
+function footerPausedIntegrations(integrations,read){
+ const unread=read===null,stoppedAll=read?.rows?.all?.paused===true;
+ const sources=integrations.sources.map(source=>{
+  if(!FOOTER_PAUSE_PROCESS[source.id]||source.state==='off')return source;
+  if(footerPauseHeld(read,source.id)){const {nextAttemptAt:_next,...row}=source;return ['healthy','running','waiting'].includes(source.state)?{...row,state:'off',code:'background_paused',paused:true}:{...row,paused:true};}
+  return unread&&['healthy','running','waiting'].includes(source.state)?{...source,state:'unknown',code:'background_pause_unreadable'}:source;
+ });
+ const failed=sources.filter(item=>item.state==='failed').length,attention=sources.filter(item=>!['healthy','off','running','waiting'].includes(item.state)).length;
+ return {...integrations,aggregate:integrations.aggregate==='unknown'?'unknown':failed?'failed':attention?'attention':'healthy',attentionCount:integrations.attentionCount===null?null:attention,failedCount:integrations.failedCount===null?null:failed,sources,...(stoppedAll?{stoppedAll:true}:{})};
+}
+// No planned time for a held row: nothing starts it. An unread pause holds every start (ADR 0303), so no time is promised then.
+function footerPausedSchedule(next,read,sources){
+ if(read===null)return {};
+ const keys={watchlist:'letterboxd_watchlist',ratings:'letterboxd_ratings',epg:'epg',resolver:'resolver',producer:'canonical_producer',posters:'posters',metadata:'catalog_enrichment'};
+ const out=Object.fromEntries(Object.entries(next).filter(([key])=>!footerPauseHeld(read,keys[key])));
+ // The «Метаданные» card mixes Films and people: with people held, the Films' time would read as the whole card's.
+ if((sources||[]).find(source=>source.id==='person_enrichment')?.paused)delete out.metadata;
+ // The Producer's fallback time is the next EPG publication: a held programme brings none.
+ if(footerPauseHeld(read,'epg')&&!(sources||[]).find(source=>source.id==='canonical_producer')?.nextAttemptAt)delete out.producer;
+ return out;
+}
 // A source the footer reads. The footer is a dashboard of many sources and must stay readable when one of them is not: a read that fails or does not answer
 // in time leaves that source `null` and is named in `degraded`, and everything that needs it becomes unknown (null, shown as «нет данных»), never 0. Without
 // the guard one closed source (for example the Discovery ledger while its transfer is `loading`, which fails closed with `discovery_incomplete` by design)
@@ -2997,12 +3029,14 @@ async function footerStatus(env,part=null,backlogCapped=false){
  const ledgerBudget=Date.now()+(Number(env?.FOOTER_SOURCE_TIMEOUT_MS)>0?Number(env.FOOTER_SOURCE_TIMEOUT_MS):FOOTER_SOURCE_TIMEOUT_MS);
  const ledger=!recognitionRead?null:await guard('ledger',()=>ledgerStatusAggregates(pinned,decisions||{},Date.now(),{deadline:ledgerBudget}));
  // The small records are read together; the four large documents are then read one at a time and projected as each arrives (AIR-519).
- const [profile,queueLoad,run,lease,sync,ratings,discoveryRead,watchlistIngest,predictionRuns]=await Promise.all([
+ // AIR-1157: the owner's pauses, one statement over at most nine rows, in the `state` part only. Undefined: no pause module here. Null: not read.
+ const [profile,queueLoad,run,lease,sync,ratings,discoveryRead,watchlistIngest,predictionRuns,pause]=await Promise.all([
   (stateRead||indexRead)&&guard('profile',()=>loadJSON(env,profileKey)),
   stateRead&&guard('queue',()=>footerQueueLoad(env)),stateRead&&guard('run',()=>loadJSON(env,ENRICHMENT_KEY+'latest-run.json')),stateRead&&guard('lease',()=>loadJSON(env,RUNNER_LEASE_KEY)),stateRead&&guard('sync',()=>loadJSON(env,'sync.json')),stateRead&&guard('ratings_status',()=>loadJSON(env,RATINGS_STATUS_KEY)),
   // AIR-598: the Discovery records of one consistent snapshot through the shared reader, classified once (src/discovery.js `readDiscoveryQueue`).
   stateRead&&guard('discovery_queue',()=>readDiscoveryQueue(env)),stateRead&&guard('watchlist_ingest',()=>loadJSON(env,'watchlist-ingest.json')),
-  stateRead&&guard('prediction_runs',async()=>(await diagnosticHistory(env,8)).runs)
+  stateRead&&guard('prediction_runs',async()=>(await diagnosticHistory(env,8)).runs),
+  stateRead&&typeof BackgroundPause!=='undefined'?guard('background_pause',()=>BackgroundPause.readBackgroundPause(env)):undefined
  ]);
  const discoveryStatus=discoveryRead?.evidence?.records?.status??null,continuation=discoveryRead?.evidence?.records?.continuation??null,discoveryQueue=discoveryRead?.queue??null;
  const completedOnly=pinned?.epgPin?.authority==='d1';
@@ -3089,8 +3123,9 @@ async function footerStatus(env,part=null,backlogCapped=false){
   if(!watchlistMembership)watchlistMembership={authority:'unreadable'};
  }
  const answer=footerPartAnswer(part,{schemaVersion:1,generatedAt:new Date().toISOString(),profile:profile?{version:profile.version,updatedAt:profile.updatedAt}:null,collection,coverage:coverageKnown?{...coverage,localPercent:coveragePercent(coverage.currentPredictionsTotal,coverage.confirmedFilmsTotal),windowPercent:coveragePercent(coverage.windowCurrentPredictions,coverage.windowFilmsTotal),windowPendingTotal:coverage.windowFilmsTotal-coverage.windowCurrentPredictions}:{...coverage,localPercent:null,windowPercent:null,windowPendingTotal:null},predictions:{pendingHot:filmIdQueue?(queue?.hotRemaining??null):(queue?.hotRemaining??difference(coverage.windowFilmsTotal,coverage.windowCurrentPredictions)),pendingCold:filmIdQueue?(queue?.coldRemaining??null):(queue?.coldRemaining??coverage.pendingOffWindowTotal),outstanding:slices.outstanding,eligibleNow:slices.eligibleNow,deferredByRetry:slices.deferredByRetry,retryExhausted:slices.retryExhausted,nextRetryAt:slices.nextRetryAt,pendingOffWindow:coverage.pendingOffWindowTotal,currentBatch:live?{size:run.batchSize??run.selectedIds?.length??null}:null,nextBatchSize:filmIdQueue?null:(queue?.adaptiveBatch?.batchSize??0),nextScheduledRun:null},epgTmdb:{recognizedFilms:recognized?recognized.size:null,pendingRecognition,historicalUnresolved,ledgerTotal:counts?counts.ledgerTotal:null,confirmedMovies:coverage.confirmedFilmsTotal,cacheOffWindow:coverage.cacheOffWindowTotal,epgStart:report?.stats?.epgStart??null,epgEnd:report?.stats?.epgEnd??null,channels:report?.stats?.channels??null,checkedTransmissions:report?.stats?.scanned??null},watchlist:{films:report?(report.watchlistCount??report.films?.length??0):null,updatedAt:report?.watchlistUpdatedAt||report?.updatedAt||null,titleMissing:report?.stats?.titleMissing??0,titleProvisional:report?.stats?.titleProvisional??0,metadataMissing:report?.stats?.metadataMissing??0},lastRun:run?{status:runStatus,reason,startedAt:run.createdAt||null,finishedAt:run.completedAt||null,added:summary?summary.added:null,failed:summary?summary.failed:null}:null,integrations:!stateRead?null:footerCompute(degraded,'integrations',()=>integrationHealth({posters,producer,person,enrichment:catalogEnrichmentIntegration(enrichmentFacts,env?.MONITOR==='on'),sync,ratings,enabled:false,report,continuation,discoveryStatus,discoveryQueue,run,live,now:Date.now(),watchlistIngest,watchlistMembership,ratingsRun,ratingsBlocked,ratingsUnread,recentRuns:predictionRuns,queue:filmIdQueue?{lastBatch:null}:storedQueue,slices:filmIdQueue?slices:null,predictionClock}),{aggregate:'unknown',attentionCount:null,failedCount:null,sources:[]}),...(degraded.length?{degraded:[...degraded]}:{})});
+ if(stateRead&&answer.integrations)answer.integrations=footerPausedIntegrations(answer.integrations,pause);
  // AIR-1152: the planned starts ride in their own field of the `state` part.
- if(stateRead){const started=Date.now();answer.schedule=await footerSchedule(env,{now:started,sources:answer.integrations?.sources,continuation});stages.schedule=Date.now()-started;}
+ if(stateRead){const started=Date.now();answer.schedule=await footerSchedule(env,{now:started,sources:answer.integrations?.sources,continuation});answer.schedule=footerPausedSchedule(answer.schedule,pause,answer.integrations?.sources);stages.schedule=Date.now()-started;}
  // ADR 0302 amendment 1 (Proposed): the drain's last Person measurement is read only with the details, and only when the page saw its own Person count capped.
  if(part==='recognition'&&backlogCapped&&typeof CatalogEnrichmentStore!=='undefined'&&!!env?.DB){answer.personBacklog=await guard('person_backlog',()=>CatalogEnrichmentStore.readFooterPersonBacklog(env))??null;if(degraded.includes('person_backlog'))answer.degraded=[...degraded];}
  if(recognitionRead&&answer.epgTmdb)answer.epgTmdb.finds=footerFinds(counts,ledger?.statuses);

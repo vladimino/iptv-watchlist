@@ -51,9 +51,15 @@ function footerComponent(name,{rows,unreadable}){
  const [id,sources]=ROWS[name],row=rows.get(id),failed=sources.filter(source=>unreadable.includes(source));
  if(!row)return {component:name,state:'unknown',code:'not_observed',lastSuccessAt:null,lastFailureAt:null,...(failed.length?{unreadable:failed}:{})};
  const {id:_id,role:_role,state,code:rowCode,lastSuccessAt,lastFailureAt,...rest}=row,voided=failed.length&&CALM.includes(state);
- return {component:name,state:voided?'unknown':code(state)??'unknown',code:voided?'source_unreadable':code(rowCode)??'no_data',lastSuccessAt:safe(lastSuccessAt),lastFailureAt:safe(lastFailureAt),...(failed.length?{unreadable:failed}:{}),observation:safe(rest)};
+ return {component:name,...(row.paused?{paused:true}:{}),state:voided?'unknown':code(state)??'unknown',code:voided?'source_unreadable':code(rowCode)??'no_data',lastSuccessAt:safe(lastSuccessAt),lastFailureAt:safe(lastFailureAt),...(failed.length?{unreadable:failed}:{}),observation:safe(rest)};
 }
 const FAILING_HEALTH=['failed','failed_permanent','stalled','degraded'];
+// Catalog Enrichment has no footer-row verdict here (the Monitor's is used), so the owner's pause is applied to it from the footer read: only «stop all» holds it.
+function pausedEnrichment(row,{answer,unreadable}){
+ const calm=['healthy','running','waiting'].includes(row.state);
+ if(answer?.integrations?.stoppedAll)return {...row,paused:true,...(calm?{state:'off',code:'background_paused'}:{})};
+ return calm&&unreadable.some(source=>source==='background_pause'||source==='status_footer')?{...row,state:'unknown',code:'background_pause_unreadable'}:row;
+}
 // Recovery and quarantine as the executor read models report them. An unreadable model keeps the answer unknown.
 async function recovery(env){
  const names=['epg','discovery','letterboxd_ratings','letterboxd_watchlist'];
@@ -81,8 +87,8 @@ async function monitor(env){
 }
 async function components(env,names,withDetail){
  const footer=await footerRows(env);
- return Promise.all(names.map(async name=>{
-  if(name==='catalog_enrichment'){const {detail,...row}=await catalogEnrichment(env);return withDetail?{...row,detail}:row;}
+ const rows=await Promise.all(names.map(async name=>{
+  if(name==='catalog_enrichment'){const {detail,...own}=await catalogEnrichment(env),row=pausedEnrichment(own,footer);return withDetail?{...row,detail}:row;}
   if(name==='recovery'){const {detail,...row}=await recovery(env);return withDetail?{...row,detail}:row;}
   if(name==='external_tasks'){const {detail,...row}=externalTasks(footer);return withDetail?{...row,detail}:row;}
   const {observation,...row}=footerComponent(name,footer);
@@ -90,12 +96,14 @@ async function components(env,names,withDetail){
   const detail=name==='predictions'?{lastRun:predictionRun(footer)}:DETAILS[name]?await DETAILS[name](env):undefined;
   return {...row,observation,...(detail===undefined?{}:{detail})};
  }));
+ return {rows,stoppedAll:footer.answer?.integrations?.stoppedAll===true};
 }
-// external_tasks is permanently unobserved, so it does not make the whole system unknown. An open issue of a running Monitor keeps the system from reading healthy.
-function overall(rows,stored){
+// external_tasks is permanently unobserved, so it does not make the whole system unknown. An open issue of a running Monitor keeps the system from reading healthy,
+// and so does «stop all»: with nothing worse to report the system is `paused`.
+function overall(rows,stored,stoppedAll){
  const judged=rows.filter(row=>row.component!=='external_tasks').map(row=>row.state);
  const openIssue=stored.mode==='on'&&stored.openIssueCount>0;
- return judged.includes('failed')?'failed':openIssue||judged.some(state=>state==='degraded'||state==='stale')?'degraded':judged.includes('unknown')?'unknown':'healthy';
+ return judged.includes('failed')?'failed':openIssue||judged.some(state=>state==='degraded'||state==='stale')?'degraded':judged.includes('unknown')?'unknown':stoppedAll?'paused':'healthy';
 }
 const answer=body=>mcpPayload(200,{...body,sideEffects:'none'});
 const tool=(name,title,description,properties,handler)=>({definition:{name,title,description,inputSchema:{type:'object',properties,additionalProperties:false},annotations:MCP_READ},handler});
@@ -106,12 +114,12 @@ mcpPublish('/mcp/site',{instructions:'system_info describes the deployed Worker,
   return answer({readAt:report.readAt,server:{name:'iptv-watchlist',workerVersion:pick(version,['id','tag','timestamp'])??null},flags:report.flags.map(flag=>pick(flag,['name','state','valid','issue','effective','retired','unmetRequirements'])),summary:report.summary});
  }),
  tool('system_status','System status','Read one health line per automation (EPG, Discovery, Letterboxd Ratings and Watchlist, Producer, Catalog and Person Enrichment, Posters, Predictions, recovery, external Tasks) and the stored Monitor verdict. The external Scheduled Task registry is not observed by the Worker and is unknown.',{},async(_args,{env})=>{
-  const [rows,stored]=await Promise.all([components(env,COMPONENTS,false),monitor(env)]);
-  return answer({observedAt:new Date().toISOString(),overall:overall(rows,stored),components:rows,monitor:stored});
+  const [{rows,stoppedAll},stored]=await Promise.all([components(env,COMPONENTS,false),monitor(env)]);
+  return answer({observedAt:new Date().toISOString(),overall:overall(rows,stored,stoppedAll),...(stoppedAll?{stoppedAll}:{}),components:rows,monitor:stored});
  }),
  tool('automation_status','Automation status','Explain why an automation failed or is late: state, code, last success and failure times and the stored causes (failure class and code, stop reason, quarantine, open Monitor issues). Pass component for one automation; without it every automation is listed. Codes, times and counts only, no provider text.',{component:{type:'string',enum:COMPONENTS}},async(args,{env})=>{
   if(args.component!==undefined&&!COMPONENTS.includes(args.component))return {result:mcpToolError('"component" must be one of '+COMPONENTS.join(', ')+'.')};
-  const [rows,stored]=await Promise.all([components(env,args.component?[args.component]:COMPONENTS,true),monitor(env)]);
-  return answer({observedAt:new Date().toISOString(),components:rows,monitor:stored});
+  const [{rows,stoppedAll},stored]=await Promise.all([components(env,args.component?[args.component]:COMPONENTS,true),monitor(env)]);
+  return answer({observedAt:new Date().toISOString(),...(stoppedAll?{stoppedAll}:{}),components:rows,monitor:stored});
  })
 ]});

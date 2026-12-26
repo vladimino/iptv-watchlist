@@ -3056,6 +3056,9 @@ export const FILES={
  "fingerprint-source-derivation.mjs": {
   "suite": "core"
  },
+ "footer-background-pause.mjs": {
+  "suite": "core"
+ },
  "footer-canonical-producer.mjs": {
   "suite": "core"
  },
