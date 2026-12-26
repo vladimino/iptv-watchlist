@@ -1,7 +1,7 @@
 // AIR-1113 (ADR 0296 decisions 1 and 5): «Возможные дубли» of «Люди»: pairs of programme People with the same name, one line per pair. A line opens the card of one of them with the merge confirmation of the other
 // (the owner merge of src/admin/person-merge-client.js). It never merges by itself. «Это разные люди» on a line (AIR-1119)
 // asks once with the films of both and then stores the pair as a queue preference; «Вернуть» takes it back. POST /api/admin/people/duplicates through `adminPost` is its only write.
-// The pairs are computed over all programme People, so they are read only after the owner opens the block: until then it is one line and costs nothing.
+// The pairs are computed over all programme People (about 26,000 rows), so they are read once per page visit, by themselves and beside the rest of the page (AIR-1196); a search hides the block and reads nothing again.
 // `adminEscape` comes from the page script and `adminCall` and the person reads from the modules bundled with it.
 const ADMIN_DUPLICATES_PAGE = 5;
 const adminDuplicates = {seq: 0, host: null, visible: false, pairs: [], dismissed: [], people: new Map(), shown: ADMIN_DUPLICATES_PAGE, status: 'idle',
@@ -52,12 +52,15 @@ function adminDuplicatesRemoved(model) {
 }
 function adminDuplicatesMarkup(model) {
   const title = '<h2 id="admin-duplicates-title" class="pl-title">Возможные дубли</h2>';
-  if (model.status === 'idle') return '<button type="button" id="admin-duplicates-title" class="pc-link pl-more" data-duplicates-open>Показать возможные дубли</button>';
+  if (model.status === 'idle') return '';
   if (model.status === 'loading') return title + '<p class="pl-note" role="status">Читаю…</p>';
   if (model.status === 'unavailable') return title + '<p class="pl-note" role="status">Список сейчас недоступен.</p>';
   if (model.status === 'error') return title + '<p class="pl-note" role="alert">Список не прочитан. <button type="button" class="pc-link" data-duplicates-restart>Повторить</button></p>';
   const rows = model.pairs.slice(0, model.shown).map(adminDuplicatesRow).join('');
-  const list = !rows ? '<p class="pl-note" role="status">Возможных дублей нет.</p>'
+  // Pairs whose People could not be read are not «no duplicates». The answer covers the People of the programme only.
+  const empty = model.pairs.length ? '<p class="pl-note" role="alert">Имена не прочитаны. <button type="button" class="pc-link" data-duplicates-restart>Повторить</button></p>'
+    : '<p class="pl-note" role="status">Среди людей из программы возможных дублей нет.</p>';
+  const list = !rows ? empty
     : `<ul class="pl-list">${rows}</ul>` + (model.pairs.length > model.shown ? '<button type="button" class="pc-link pl-more" data-duplicates-more>Показать ещё</button>' : '');
   return title + list + adminDuplicatesRemoved(model);
 }
@@ -152,7 +155,7 @@ async function adminDuplicatesRestore(key) {
 async function adminDuplicatesClick(event) {
   const target = event.target;
   if (!target || !target.closest) return null;
-  if (target.closest('[data-duplicates-open]') || target.closest('[data-duplicates-restart]')) return adminDuplicatesLoad();
+  if (target.closest('[data-duplicates-restart]')) return adminDuplicatesLoad();
   if (target.closest('[data-duplicates-more]')) {
     adminDuplicates.shown += ADMIN_DUPLICATES_PAGE;
     if (await adminDuplicatesNames(adminDuplicates.seq)) adminDuplicatesPaint();
@@ -187,9 +190,11 @@ function adminDuplicatesBind(host, open, deps) {
 function adminDuplicatesRefresh() {
   return adminDuplicates.status === 'idle' ? null : adminDuplicatesLoad();
 }
-// On screen in «Люди» without a search. Coming back reads nothing.
+// On screen in «Люди» without a search. The first time it is shown it is read; coming back reads nothing.
 function adminDuplicatesSync(state) {
   if (!adminDuplicates.host) return;
   adminDuplicates.visible = state.view === 'people' && !state.q;
-  adminDuplicatesPaint();
+  // Not awaited: the page and the search do not wait for it.
+  if (adminDuplicates.visible && adminDuplicates.status === 'idle') adminDuplicatesLoad();
+  else adminDuplicatesPaint();
 }

@@ -12,7 +12,7 @@ const ctx = vm.createContext({console, URL, URLSearchParams, Promise, JSON, Obje
 vm.runInContext(pick('adminEscape') + '\nfunction adminUrl(state){return "/admin/people?id="+encodeURIComponent(state.id||"");}\n' + sources
   + '\nlet adminOwnerKept=null,current="";const calls=[];function adminNote(text){calls.push("note:"+text)}function adminState(){return {view:"people",q:"",id:current}}function adminOpenPerson(id){calls.push("open:"+id)}function adminRender(){calls.push("render")}function adminRefreshSaved(p){calls.push("refresh:"+p.personId)}\n'
   + pick('adminNameSaved')
-  + '\nglobalThis.api={adminNameless,adminNamelessBind,adminNamelessSync,adminNameSaved,calls,open:id=>{current=id}};', ctx);
+  + '\nglobalThis.api={adminNameless,adminNamelessBind,adminNamelessLoad,adminNamelessClick,adminNamelessSync,adminNameSaved,calls,open:id=>{current=id}};', ctx);
 const api = ctx.api;
 
 const people = {'person:a': {original: 'Эбби Ли', aliases: ['Эбби Ли', 'Abbey Lee']}, 'person:b': {original: 'Jane <b>Doe</b>', aliases: []}, 'person:c': {original: 'Name C', aliases: []}, 'person:named': {original: 'Old', aliases: [], name: 'Есть'}};
@@ -74,7 +74,51 @@ api.calls.length = 0;
 api.open('person:b');
 api.adminNameSaved({personId: 'person:c'}, {value: 'В'}, true);
 assert.deepEqual([...api.calls], ['note:Сохранено: В']);
-assert.match(html, /Здесь нечего разбирать/);
+assert.match(html, /Вручную называть некого/);
+// AIR-1196: empty batches are walked without a press; the end, a stop, a failure and the cap each say what they are.
+{
+  let plan, asked = [];
+  const answer = body => ({ok: true, status: 200, json: async () => body});
+  const walk = async (path, init) => {
+    const url = new URL(String(path), 'https://admin.test');
+    if (url.pathname !== '/api/admin/people/name-dead-end') return fetch(path, init);
+    asked.push(url.searchParams.get('cursor'));
+    return plan(asked.length, answer);
+  };
+  const press = name => api.adminNamelessClick({target: {closest: selector => (selector === name ? {} : null)}});
+  api.adminNameless.deps.fetch = walk;
+  const run = async next => { plan = next; asked = []; await api.adminNamelessLoad(true); await settle(); };
+  await run((n, ok) => ok({items: [], nextCursor: n < 9 ? 'c' + n : null}));
+  assert.equal(asked.length, 9, 'read to the end without a press');
+  assert.deepEqual(asked.slice(0, 3), [null, 'c1', 'c2'], 'every request goes on from the last cursor');
+  assert.match(html, /Вручную называть некого/);
+  assert.doesNotMatch(html, /data-nameless-more/);
+  // Coming back after an empty walk to the end reads nothing again.
+  asked = [];
+  api.adminNamelessSync({view: 'people', q: 'x', id: ''});
+  api.adminNamelessSync({view: 'people', q: '', id: ''});
+  await settle();
+  assert.equal(asked.length, 0);
+  await run((n, ok) => ok({items: [], nextCursor: 'c' + n}));
+  assert.equal(asked.length, 200, 'the cap on automatic requests');
+  assert.match(html, /Прочитана только часть[\s\S]*Продолжить/);
+  assert.doesNotMatch(html, /некого/);
+  await run((n, ok) => (n < 3 ? ok({items: [], nextCursor: 'c' + n}) : {ok: false, status: 503, json: async () => ({})}));
+  assert.equal(asked.length, 3, 'a failure is not repeated by itself');
+  assert.match(html, /Список не прочитан до конца[\s\S]*Повторить/);
+  assert.doesNotMatch(html, /некого/);
+  plan = (n, ok) => ok({items: [], nextCursor: null});
+  asked = [];
+  await press('[data-nameless-restart]');
+  assert.deepEqual(asked, ['c2'], '«Повторить» goes on from where it failed');
+  await run((n, ok) => { if (n === 2) { assert.match(html, /прочитано порций: 1\.[\s\S]*Остановить/); press('[data-nameless-stop]'); } return ok({items: [], nextCursor: 'c' + n}); });
+  assert.equal(asked.length, 2, 'stopped');
+  assert.match(html, /Прочитана только часть/);
+  // A search ends a walk.
+  await run((n, ok) => { if (n === 2) api.adminNamelessSync({view: 'people', q: 'x', id: ''}); return ok({items: [], nextCursor: 'c' + n}); });
+  assert.equal(asked.length, 2);
+  api.adminNamelessSync({view: 'people', q: '', id: ''});
+}
 // The page script itself: the card is emptied before the next one is read, a refresh after a save keeps the field, and Escape in the merge search does not reach the page.
 {
   const nodes = {};

@@ -37,15 +37,19 @@ const until = async done => { for (let i = 0; i < 500 && !done(); i += 1) await 
 
 const opened = [];
 const listHost = {innerHTML: '', hidden: true, addEventListener() {}};
-api.adminDuplicatesBind(listHost, (id, partner) => opened.push([id, partner]), {fetch});
+let listReads = 0;
+api.adminDuplicatesBind(listHost, (id, partner) => opened.push([id, partner]), {fetch: (path, init) => { if (path === '/api/admin/people/duplicates') listReads += 1; return fetch(path, init); }});
 const duplicateReads = () => access.seen.statements.filter(text => text.includes('person_search_term')).length;
 const press = name => api.adminDuplicatesClick({target: {closest: selector => (selector === name ? {} : null)}});
-const unopened = duplicateReads();
-api.adminDuplicatesSync({view: 'people', q: ''});
+api.adminDuplicatesSync({view: 'films', q: ''});
 await settle();
-assert.match(listHost.innerHTML, /Показать возможные дубли/);
-assert.equal(duplicateReads(), unopened, 'nothing is computed until the block is opened');
-await press('[data-duplicates-open]');
+assert.equal(listReads, 0, 'nothing is computed outside «Люди»');
+api.adminDuplicatesSync({view: 'people', q: ''});
+await until(() => /pl-row/.test(listHost.innerHTML));
+assert.equal(listReads, 1, 'read by itself, once');
+for (const q of ['John', '', 'x', '']) api.adminDuplicatesSync({view: 'people', q});
+await settle();
+assert.equal(listReads, 1, 'a search and coming back read nothing again');
 assert.equal(listHost.hidden, false);
 assert.match(listHost.innerHTML, /Возможные дубли/);
 assert.match(listHost.innerHTML, /<span class="pl-name">John Doe<\/span><span class="pl-role">актёр<\/span>/, 'one name when both are the same');
@@ -203,5 +207,12 @@ api.adminDuplicates.deps.fetch = (path, init = {}) => (init.method === 'POST' ? 
 await at('[data-different]', LB + ' ' + TMDB);
 await press('[data-different-confirm]');
 assert.match(listHost.innerHTML, /Не получилось\. Нажмите ещё раз\.[\s\S]*Да, разные люди/);
+api.adminDuplicates.deps.fetch = fetch;
+// Unread names are not «no duplicates».
+api.adminDuplicates.people = new Map();
+api.adminDuplicates.deps.fetch = (path, init = {}) => (String(path).includes('/person-id/') ? Promise.resolve({ok: false, status: 503, json: async () => ({})}) : fetch(path, init));
+await press('[data-duplicates-restart]');
+assert.match(listHost.innerHTML, /Имена не прочитаны/);
+assert.doesNotMatch(listHost.innerHTML, /дублей нет/);
 api.adminDuplicates.deps.fetch = fetch;
 console.log('admin person duplicates OK');
