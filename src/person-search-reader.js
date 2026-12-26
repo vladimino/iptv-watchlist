@@ -31,6 +31,7 @@
 import {normalizeFilmSearchText,parseFilmSearchQuery,filmSearchNameTier,filmSearchBestMatch,FILM_SEARCH_SUBSTRING_MIN} from './domain/film-search.js';
 import {personSearchNames,PERSON_SEARCH_SOURCE,PERSON_SEARCH_MAX_NAME_LENGTH,truncateName} from './domain/person-search-names.js';
 import {database,many} from './film-person-authority.js';
+import {notRemoved,removalAware} from './film-removal-sql.js';
 import {readPersonGate,resolvePersonByKey} from './canonical-person-reader.js';
 import {resolvePersonId,validKey} from './canonical-person-key.js';
 import {declaredLanguage} from './localization-sources.js';
@@ -189,8 +190,10 @@ export async function personSearchReads(ctx,statements,bucket){
  if(!statements.length)return [];
  let results;
  try{
-  const prepared=statements.map(({sql,params})=>ctx.db.prepare(sql).bind(...params));
-  results=prepared.length===1?[await prepared[0].all()]:await ctx.db.batch(prepared);
+  results=await removalAware(async text=>{
+   const prepared=statements.map(({sql,params})=>ctx.db.prepare(text(sql)).bind(...params));
+   return prepared.length===1?[await prepared[0].all()]:ctx.db.batch(prepared);
+  });
  }catch{throw unavailable('person_search_unavailable');}
  if(!Array.isArray(results)||results.length!==statements.length)throw unavailable('person_search_unavailable');
  ctx.stats.roundTrips+=1;
@@ -528,7 +531,7 @@ const HYDRATE_ROWS=PERSON_SEARCH_HYDRATION_ROWS;
 const FACT_DIMENSION="SELECT r.person_id AS person_id,d.person_id AS record_id,d.status,d.source,d.authority,d.value,d.provenance_json,d.updated_at AS observed_at FROM json_each(?) j JOIN person_record r ON r.person_id=j.value JOIN person_dimension d ON d.person_id=r.record_id AND d.dimension='localization' ORDER BY r.person_id,r.record_id LIMIT "+HYDRATE_ROWS;
 const FACT_SOURCE="SELECT r.person_id AS person_id,s.person_id AS record_id,s.source,s.value,s.source_version,s.provenance_json,s.observed_at,CASE WHEN json_valid(s.provenance_json) AND json_type(s.provenance_json,'$.scope')='array' AND EXISTS (SELECT 1 FROM json_each(s.provenance_json,'$.scope') x WHERE x.value NOT IN (SELECT m.record_id FROM person_record m WHERE m.person_id=r.person_id)) THEN 1 ELSE 0 END AS scope_spans FROM json_each(?) j JOIN person_record r ON r.person_id=j.value JOIN person_localization_source s ON s.person_id=r.record_id ORDER BY r.person_id,r.record_id,s.source LIMIT "+HYDRATE_ROWS;
 const NAME_ALIASES="SELECT r.person_id AS person_id,a.record_id,a.value,a.type,a.source FROM json_each(?) j JOIN person_record r ON r.person_id=j.value JOIN person_record_alias a ON a.record_id=r.record_id AND a.kind='name' ORDER BY r.person_id,a.record_id,a.value,a.source LIMIT "+HYDRATE_ROWS;
-const LIVE_AND_ROLES="SELECT j.value AS person_id,EXISTS (SELECT 1 FROM person_record WHERE person_id=j.value) AS present,EXISTS (SELECT 1 FROM person_redirect WHERE from_id=j.value) AS redirected,EXISTS (SELECT 1 FROM film_person_credit_record WHERE person_id=j.value AND role='director') AS director,EXISTS (SELECT 1 FROM film_person_credit_record WHERE person_id=j.value AND role='actor') AS actor FROM json_each(?) j";
+const LIVE_AND_ROLES="SELECT j.value AS person_id,EXISTS (SELECT 1 FROM person_record WHERE person_id=j.value) AS present,EXISTS (SELECT 1 FROM person_redirect WHERE from_id=j.value) AS redirected,EXISTS (SELECT 1 FROM film_person_credit_record c WHERE c.person_id=j.value AND c.role='director' AND "+notRemoved('c.film_id')+") AS director,EXISTS (SELECT 1 FROM film_person_credit_record c WHERE c.person_id=j.value AND c.role='actor' AND "+notRemoved('c.film_id')+") AS actor FROM json_each(?) j";
 
 const group=(rows,key='person_id')=>{const out=new Map();for(const row of rows){if(!out.has(row[key]))out.set(row[key],[]);out.get(row[key]).push(row);}return out;};
 const adminPath=personId=>'/api/admin/person-id/'+encodeURIComponent(personId);

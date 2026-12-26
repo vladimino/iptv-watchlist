@@ -11,6 +11,7 @@
 // - The Person, its films and their order come from the S7 reader; the facts from src/person-film-facts.js. A mark that cannot be read is its typed `unavailable`/null on a normal answer; a FILTER whose
 //   authority cannot be read refuses the request, because an empty list would be a false statement.
 // - Unfiltered, the programme marks are read for the Films of the page only. With `programme=1` the whole pinned window decides (ADR 0271 decision 3), and it refuses when that window cannot be read.
+import {notRemoved,removalAware} from './film-removal-sql.js';
 import {database,many,one,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL} from './film-person-authority.js';
 import {canonicalCreditName} from './domain/canonical-person-read-model.js';
 import {declaredLanguage} from './localization-resolution.js';
@@ -74,10 +75,10 @@ const head=(person,rest)=>person.redirected?{requestedId:person.requestedId,pers
 
 // ---- detail ----
 // One pass over this Person's credits. `films` counts distinct canonical Films in any role; a credit of a retired Film makes both counts unknown (it may name a Film already counted).
-const countersSql=watched=>'SELECT COUNT(*) AS films,SUM('+(watched?watchedFilmSql(PERSON_FILM_ID_SQL):'0')+') AS watched,SUM(EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=f.id)) AS retired FROM (SELECT DISTINCT film_id AS id FROM film_person_credit_record WHERE person_id=?) f';
+const countersSql=watched=>'SELECT COUNT(*) AS films,SUM('+(watched?watchedFilmSql(PERSON_FILM_ID_SQL):'0')+') AS watched,SUM(EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=f.id)) AS retired FROM (SELECT DISTINCT film_id AS id FROM film_person_credit_record c WHERE c.person_id=? AND '+notRemoved('c.film_id')+') f';
 async function counters(env,personId){
  const db=database(env),before=await readFactAuthorities(env);
- const count=watched=>one(db,countersSql(watched),[personId]);
+ const count=watched=>removalAware(sql=>one(db,sql(countersSql(watched)),[personId]));
  let watched=before.personal.ok,row;
  try{row=await count(watched);}
  catch{watched=false;try{row=await count(false);}catch{return {films:null,watched:null};}}
@@ -162,7 +163,7 @@ async function filtersOf(env,query,authorities,nowMs){
  }
  return {filters,authorities,programme};
 }
-const FILM_ROWS_SQL='SELECT f.id AS film_id,f.original_title,m.poster,m.genres_json FROM film f LEFT JOIN film_metadata m ON m.film_id=f.id WHERE f.id IN (SELECT value FROM json_each(?))';
+const FILM_ROWS_SQL='SELECT f.id AS film_id,f.original_title,m.poster,m.genres_json,'+notRemoved('f.id')+' AS live FROM film f LEFT JOIN film_metadata m ON m.film_id=f.id WHERE f.id IN (SELECT value FROM json_each(?))';
 const genresOf=value=>{try{const list=JSON.parse(value);return Array.isArray(list)?list:[];}catch{return [];}};
 // AIR-1030. The directors of the page Films in ONE statement with one bind: the source order of the canonical credit selection (legacy rows first), one row per holder, at most
 // PERSON_PAGE_DIRECTOR_CAP per Film; the name is the shared credit name policy (canonicalCreditName), as on the Film page. A holder without a usable name is left out.
@@ -204,7 +205,7 @@ async function factsOf(env,ids,rows,{authorities,programme,nowMs,predictions,dir
   ...personal.get(filmId),prediction:forecast?.get(filmId)||{...UNREAD_PREDICTION},watchlist:listed.get(filmId),programme:marks.marks.get(filmId)??null});
  return {programme:marks,of,linksRead:!!links};
 }
-const filmRowsOf=(env,ids)=>many(database(env),FILM_ROWS_SQL,[JSON.stringify(ids)]).then(list=>new Map(list.map(row=>[row.film_id,row])));
+const filmRowsOf=(env,ids)=>removalAware(sql=>many(database(env),sql(FILM_ROWS_SQL),[JSON.stringify(ids)])).then(list=>new Map(list.map(row=>[row.film_id,row])));
 async function filmsOf(env,page,options){
  const ids=page.map(film=>film.filmId);
  if(!ids.length)return {films:[],programme:options.programme||{state:'complete'}};
@@ -229,11 +230,14 @@ export async function filmCardFacts(rawEnv,params,{predictions=null,nowMs=Date.n
   const ids=[...new Set(params.getAll('id'))];
   if(!ids.length||ids.length>FILM_CARDS_MAX||!ids.every(id=>FILM_CARD_ID.test(id)))throw refuse('invalid','invalid_id');
   const gate=await orNull(opening(rawEnv)),env=gate?.env??rawEnv,authorities=await readFactAuthorities(env);
-  const facts=await factsOf(env,ids,filmRowsOf(env,ids),{authorities,nowMs,predictions,directors:!!gate});
+  const filmRows=filmRowsOf(env,ids);
+  const facts=await factsOf(env,ids,filmRows,{authorities,nowMs,predictions,directors:!!gate});
+  // ADR 0311: a removed Film gets no card facts.
+  const gone=new Set([...(await filmRows).values()].filter(row=>row.live!==undefined&&Number(row.live)===0).map(row=>row.film_id));
   const [factsNow,moved]=await Promise.all([readFactAuthorities(env),gate?gate.unmoved().then(same=>!same):false]);
   if(!sameFactAuthorities(authorities,factsNow))throw refuse('unavailable','film_facts_moved');
   if(moved)throw refuse('unavailable','person_authority_moved');
-  return reply(contract,'found',{films:ids.map(filmId=>({filmId,...facts.of(filmId)})),programme:programmeState(facts.programme)});
+  return reply(contract,'found',{films:ids.filter(filmId=>!gone.has(filmId)).map(filmId=>({filmId,...facts.of(filmId)})),programme:programmeState(facts.programme)});
  }catch(error){return refusalOf(contract,error);}
 }
 
@@ -351,7 +355,7 @@ async function overFilmography(contract,rawEnv,segment,filtersFor,build){
 // Titles of a handful of Films, in the given order.
 async function namedFilms(env,filmIds){
  if(!filmIds.length)return [];
- const [rows,titled]=await Promise.all([many(database(env),FILM_ROWS_SQL,[JSON.stringify(filmIds)]).then(list=>new Map(list.map(row=>[row.film_id,row]))),orNull(canonicalDisplayTitles(env,filmIds))]);
+ const [rows,titled]=await Promise.all([filmRowsOf(env,filmIds),orNull(canonicalDisplayTitles(env,filmIds))]);
  return filmIds.map(filmId=>({filmId,...(titled?titleOf(titled.titles.get(filmId)):{title:null,titleState:'unavailable'}),originalTitle:text(rows.get(filmId)?.original_title)}));
 }
 const unreadWatched=mark=>mark.watched.mark!=='watched'&&mark.watched.coverage!=='complete';
@@ -447,7 +451,7 @@ export async function filmPredictionMarks(env,films,{scope,freshnessOf,presentat
 export const GUIDE_CARDS_MAX=24;
 export const GUIDE_CARD_ACTOR_CAP=10;
 const ACTORS_SQL=creditsSql('actor',GUIDE_CARD_ACTOR_CAP);
-const CARD_ROWS_SQL='SELECT f.id AS film_id,f.original_title,m.poster,m.genres_json,m.year,m.runtime,m.synopsis,m.film_id AS metadata_id FROM film f LEFT JOIN film_metadata m ON m.film_id=f.id WHERE f.id IN (SELECT value FROM json_each(?))';
+const CARD_ROWS_SQL='SELECT f.id AS film_id,f.original_title,m.poster,m.genres_json,m.year,m.runtime,m.synopsis,m.film_id AS metadata_id FROM film f LEFT JOIN film_metadata m ON m.film_id=f.id WHERE f.id IN (SELECT value FROM json_each(?)) AND '+notRemoved('f.id');
 const UNREAD=Object.freeze({state:'unavailable'});
 function cardTitle(titled,filmId){
  if(!titled)return {state:'unavailable',value:null,titleState:'unavailable'};
@@ -495,7 +499,7 @@ export async function guideFilmCards(rawEnv,filmIds,{predictions=null}={}){
  try{
   redirects=await resolveRedirects(env,requested);
   ids=[...new Set([...redirects.values()].filter(item=>item.state==='direct'||item.state==='redirected').map(item=>item.id))];
-  rows=ids.length?new Map((await many(database(env),CARD_ROWS_SQL,[JSON.stringify(ids)])).map(row=>[row.film_id,row])):new Map();
+  rows=ids.length?new Map((await removalAware(sql=>many(database(env),sql(CARD_ROWS_SQL),[JSON.stringify(ids)]))).map(row=>[row.film_id,row])):new Map();
  }catch{return failed();}
  const found=ids.filter(id=>rows.has(id));
  let cards=new Map();

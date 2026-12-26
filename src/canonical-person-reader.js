@@ -22,6 +22,7 @@
 //
 // Canonical Films. The shadow credits are written against canonical film ids. The legacy Film merge moves only `film_person_credit`, so a shadow credit can still name a RETIRED Film. The reader never serves a
 // retired id as a second Film and never guesses its survivor's roles: a page that meets one fails closed with `person_filmography_noncanonical` (the invariant is coordinated with the Film merge and S4, not repaired on GET).
+import {notRemoved,removalAware} from './film-removal-sql.js';
 import {createGateReuse,database,failed,many,one,readAuthority,readServedMarker} from './film-person-authority.js';
 import {externalIdProjection,holderSql,nativeKeyOf,readPersonSchema,resolvePersonId,SCHEMES,validKey} from './canonical-person-key.js';
 import {declaredLanguage} from './localization-sources.js';
@@ -143,8 +144,8 @@ export async function readCanonicalPerson(env, id, {portraitOptional = false} = 
     aliasPage(db, person, null, PERSON_ALIAS_CAP),
     many(db, 'SELECT e.record_id,e.scheme,e.value,e.trusted,e.conflicting,e.source,e.obtained,e.observed_at FROM person_record r JOIN person_record_external_id e ON e.record_id=r.record_id WHERE r.person_id=? ORDER BY r.record_id,e.scheme,e.value LIMIT ?', [person, PERSON_KEY_CAP + 1]),
     many(db, 'SELECT from_id FROM person_redirect WHERE to_person_id=? ORDER BY from_id LIMIT ?', [person, PERSON_REDIRECT_CAP + 1]),
-    one(db, "SELECT EXISTS (SELECT 1 FROM film_person_credit_record WHERE person_id=? AND role='director') AS present", [person]),
-    one(db, "SELECT EXISTS (SELECT 1 FROM film_person_credit_record WHERE person_id=? AND role='actor') AS present", [person]),
+    removalAware(sql => one(db, sql("SELECT EXISTS (SELECT 1 FROM film_person_credit_record c WHERE c.person_id=? AND c.role='director' AND " + notRemoved('c.film_id') + ") AS present"), [person])),
+    removalAware(sql => one(db, sql("SELECT EXISTS (SELECT 1 FROM film_person_credit_record c WHERE c.person_id=? AND c.role='actor' AND " + notRemoved('c.film_id') + ") AS present"), [person])),
     portraitFacts(db, person).catch(error => { if (portraitOptional) return null; throw error; }),
   ]);
   const recordPage = bound(located.recordIds, PERSON_RECORD_CAP), assertionPage = bound(assertions, PERSON_KEY_CAP), formerPage = bound(formerIds, PERSON_REDIRECT_CAP);
