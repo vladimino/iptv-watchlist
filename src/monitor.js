@@ -7,7 +7,7 @@
 // URL (owner decision 1): there is no other store and no fallback. Concatenated into the Worker: one global, no exports.
 const Monitor=(()=>{
  const CONTRACT_VERSION=1,SEND_TIMEOUT_MS=10000,TEST_COOLDOWN_MS=10*60000,SEND_BUDGET=5,SEND_FAIL_STOP=2;
- const LEASE_MS=10*60000,TEXT_MAX=2000;
+ const LEASE_MS=10*60000,TEXT_MAX=2000,REREAD_MS=5000;
  // AIR-1193: the minutes of the hour at which the 2-minute cron may repeat a failed hourly run: all inside the dead-man grace and more than the lease apart, so a repeat
  // that keeps its lease never blocks the next one.
  const HOURLY_MINUTE=8,RETRY_MINUTES=[11,23,35];
@@ -276,10 +276,19 @@ const personEnrichmentFacts=(env,now,catalogEnrichment)=>guarded(async()=>{
  const lane=catalog?.configured&&typeof CatalogEnrichmentStore?.readPersonLane==='function'?await CatalogEnrichmentStore.readPersonLane(env,catalog.control?.state):catalog;
  return PersonEnrichmentStatus.readPersonEnrichmentStatus(env,{now,sharedLane:lane,tickProgressAt:typeof catalog?.personProgressAt==='string'?catalog.personProgressAt:null,tickClosedAt:catalog?.personClosedAt??null});
 });
+ // AIR-993: a source that could not be read is read once more, after the storage overload window (10 s is its length; reads already queue behind it), before it is
+ // judged. One failed read otherwise shows the component as broken until the next hourly run. Only the failed sources are read again, and only once.
+ const unread=value=>value?.error===true||value?.health==='unreadable'||value?.authority==='unreadable'||value?.identityCheck?.error==='unreadable';
+ const twice=async read=>{
+  const value=await read();
+  if(!unread(value)||typeof setTimeout!=='function')return value;
+  await new Promise(resolve=>setTimeout(resolve,REREAD_MS));
+  return read();
+ };
  async function collect(env,now,state){
-  const epg=await epgFacts(env);
-  const [discovery,ratings,predictions,catalogPosters,letterboxd,canonicalProducer,catalogEnrichment]=await Promise.all([discoveryFacts(env,now,epg?.publishedRunId||null),ratingsFacts(env,now),predictionFacts(env,now,state?.predictions||null),catalogPosterFacts(env),letterboxdFacts(env,now),canonicalProducerFacts(env,now,state?.canonicalProducer||null),catalogEnrichmentFacts(env,now)]);
-  const personEnrichment=await personEnrichmentFacts(env,now,catalogEnrichment);
+  const epg=await twice(()=>epgFacts(env));
+  const [discovery,ratings,predictions,catalogPosters,letterboxd,canonicalProducer,catalogEnrichment]=await Promise.all([twice(()=>discoveryFacts(env,now,epg?.publishedRunId||null)),twice(()=>ratingsFacts(env,now)),twice(()=>predictionFacts(env,now,state?.predictions||null)),twice(()=>catalogPosterFacts(env)),twice(()=>letterboxdFacts(env,now)),twice(()=>canonicalProducerFacts(env,now,state?.canonicalProducer||null)),twice(()=>catalogEnrichmentFacts(env,now))]);
+  const personEnrichment=await twice(()=>personEnrichmentFacts(env,now,catalogEnrichment));
   return {epg,discovery,ratings,predictions,...(catalogPosters===null?{}:{catalogPosters}),...(letterboxd?.mode==='external'?{letterboxdExternal:true}:letterboxd===null?{}:{letterboxd}),...(canonicalProducer===null?{}:{canonicalProducer}),...(catalogEnrichment===null?{}:{catalogEnrichment}),...(personEnrichment===null?{}:{personEnrichment})};
  }
 
