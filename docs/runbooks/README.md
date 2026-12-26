@@ -162,6 +162,6 @@ These pages describe maintained operational boundaries under [authorization leve
 - [Watchlist listing evidence: freeze, seed (G2), catch-up and seal (G3) operator package](watchlist-listing-evidence-seed-seal.md) (AIR-901, ADR 0246 7.1; prepared offline, exact GO envelopes, stop rules and lost-reply reconciliation; authorizes nothing)
 - [Footer Person counts: apply, backfill, drift check (AIR-1184, applied 26 Dec 2026)](person-footer-counts-apply.md)
 - [Catalogue removal decisions: apply migration 0113 (AIR-1195, applied 26 Dec 2026)](film-catalog-removal-apply.md)
-- [Owner settings, migration 0114: prepared apply (ADR 0291 amendment 5; not applied, needs its own owner GO)](owner-setting-0114-apply.md)
+- [Owner settings: apply migration 0114 (AIR-1199, ADR 0291 amendment 5; applied 26 Dec 2026)](owner-setting-0114-apply.md)
 
 Historical, non-authoritative Sites and R2 migration steps are in [archive](../archive/README.md). Contracts, ADRs and dated experiments have separate roles in the [documentation index](../README.md).
