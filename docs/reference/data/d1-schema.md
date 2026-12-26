@@ -1253,7 +1253,7 @@ A row means "a run published at or after the start time still listed this Film i
 
 ## Person name check (migration 0108)
 
-[`migrations/0108_person_name_check.sql`](../../../migrations/0108_person_name_check.sql) (AIR-1115; [ADR 0296](../../adr/0296-owner-film-and-people-admin-with-platform-checked-person-names.md) decisions 2 to 5, Accepted) adds two empty STRICT tables and follows a complete version 107. Applied 25 December 2026 ([evidence](../../evidence/d1-migration/air-1116-0108-apply-2026-12-25.md)); independent Controller acceptance is pending. The only runtime user is the name check pass of AIR-1117 ([`src/person-name-check.js`](../../../src/person-name-check.js), [person name review](../domain/person-name-review.md)), which reads and writes `person_name_check` only with the [`PERSON_NAME_CHECK`](../feature-flags.md) flag on; it is delivered off and treats a missing table as absent. No runtime code uses `person_duplicate_dismissal` yet. Neither has a foreign key to `person`: merges are resolved through `person_redirect`.
+[`migrations/0108_person_name_check.sql`](../../../migrations/0108_person_name_check.sql) (AIR-1115; [ADR 0296](../../adr/0296-owner-film-and-people-admin-with-platform-checked-person-names.md) decisions 2 to 5, Accepted) adds two empty STRICT tables and follows a complete version 107. Applied 25 December 2026 ([evidence](../../evidence/d1-migration/air-1116-0108-apply-2026-12-25.md)); accepted 26 December 2026. The only runtime user is the name check pass of AIR-1117 ([`src/person-name-check.js`](../../../src/person-name-check.js), [person name review](../domain/person-name-review.md)), which reads and writes `person_name_check` only with the [`PERSON_NAME_CHECK`](../feature-flags.md) flag on; it is delivered off and treats a missing table as absent. No runtime code uses `person_duplicate_dismissal` yet. Neither has a foreign key to `person`: merges are resolved through `person_redirect`.
 
 `person_name_check` holds one row per checked Person, key `person_id`.
 
@@ -1272,7 +1272,7 @@ A row means "a run published at or after the start time still listed this Film i
 
 `person_duplicate_dismissal` holds one row per pair the owner declared different: `person_low`, `person_high` (ordered, `person_low < person_high`, together the key) and `dismissed_at`. It is a queue preference, not identity evidence.
 
-## Background pause (migration 0110, not applied)
+## Background pause (migration 0110, applied 25 Dec 2026)
 
 [`migrations/0110_background_pause.sql`](../../../migrations/0110_background_pause.sql) ([ADR 0303](../../adr/0303-owner-pause-of-background-work.md)) adds the STRICT table `background_pause`: `process` (primary key: `all`, `epg`, `discovery`, `letterboxd`, `people`, `producer`, `posters`, `predictions`, `notifications`), `paused` (0/1), `revision`, `changed_at`, `changed_by`. No row means not paused. The only writer is `POST /api/admin/background` (`src/background-pause.js`); every background start reads at most two rows. An absent table holds nothing; a failed read holds the process. Schema version 110; [apply runbook](../../runbooks/background-pause-0110-apply.md).
 

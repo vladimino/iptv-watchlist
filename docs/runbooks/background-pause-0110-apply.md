@@ -1,5 +1,7 @@
 # Apply migration 0110 (background pause)
 
+**Status: applied 25 Dec 2026, schema accepted 26 Dec 2026 ([evidence](../evidence/d1-migration/schema-0108-0110-acceptance-2026-12-26.md)); do not re-apply.** The sections below are the plan as written for the apply.
+
 Production D1 is changed only after a separate owner GO for this operation. Merge and deploy never apply it.
 
 Before the apply the Worker behaves as before: nothing is paused, the Settings buttons of the new processes are off and the page says why. No Worker change or deploy is needed after the apply.
