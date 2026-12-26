@@ -218,8 +218,10 @@ export function appliedIdentityDecision(previous, command, {at, requestId, progr
   if (typeof identityBasis === 'string' && /^[0-9a-f]{64}$/.test(identityBasis)) ownerIdentity.identityBasis = identityBasis;
   if (command.effect === 'assign' && command.manualChoice === true) ownerIdentity.manualChoice = true;
   if (command.effect === 'assign') {
+    // ADR 0312: naming the film lifts the owner's «Не фильм».
+    const {ownerNotFilm, ...unmarked} = clearRevokedFence(prior, command.tmdbId);
     return {
-      ...clearRevokedFence(prior, command.tmdbId),
+      ...unmarked,
       status: 'verified', tmdbId: command.tmdbId, filmId: 'tmdb_' + command.tmdbId, canonicalIdentity: 'tmdb:' + command.tmdbId,
       identitySource: 'owner', terminalReason: null, retryAt: null, checkedAt: at, ownerIdentity,
       rejectedTmdbIds: rejected,
