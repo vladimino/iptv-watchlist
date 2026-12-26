@@ -661,6 +661,7 @@ The route does not write `programme.json`, `titles.json`, `people.json`, `epg/pu
   - `{"action": "preview", "input"}` (an id or a themoviedb.org address) reads one TMDB movie and writes nothing to the catalog: `{result: "found", from, to, revision, current, found, match, ownerHeld}`.
   - `{"action": "replace", "from", "to", "revision"}` checks everything again and writes one fenced batch: `{result: "replaced", from, to, paused}`.
   - Both may answer `{result: "refused", reason}` with nothing written: `bad_input`, `series`, `same_id`, `taken` (with `other`), `removed_id`, `not_found`, `tmdb_unavailable`, `changed`, `unavailable_for_film` (with `why`).
+- A Film from a Letterboxd import is allowed: its `film_rated_admission` row (`tmdb`, `receipt_film_key`) moves in the same batch. `why` is `rated_admission_differs` when that row names another id, and `import_in_progress` when a Letterboxd import chunk without a receipt holds the id.
 
 ## Film metadata owner API: `/api/admin/films/<id>/metadata`
 
