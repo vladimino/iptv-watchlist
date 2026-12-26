@@ -6,6 +6,7 @@ import path from 'node:path';
 import * as MC from '../src/prediction-migration-control.js';
 import * as SB from '../src/prediction-shadow-backfill.js';
 import {readServing} from '../src/film-prediction-serving.js';
+import {isOpenForeignRun} from '../src/film-prediction-runner.js';
 import {finalParity} from './prediction-shadow-final-parity.mjs';
 import {PREDICTION_WIRING_LINE} from './bundle-scope.mjs';
 import {createHttpD1Env} from './events-d1-http-env.mjs';
@@ -21,6 +22,11 @@ export const RUNTIME_BLOCKERS=Object.freeze(PREDICTION_WIRING_LINE.includes('MAR
 // Documented D1 bounds the flip batch is checked against before it is sent (queries per invocation on Workers Paid, bound parameters per query, statement text, one value).
 export const FLIP_LIMITS=Object.freeze({statements:1000,parametersPerStatement:100,sqlBytes:100000,valueBytes:2000000});
 const bytes=text=>new TextEncoder().encode(text).length;
+// Current owners (a present pointer's version and fingerprint generation) with no basis row. ADR 0245 decision 16 requires baseline coverage before the writers reopen; an owner whose current inputs cannot be proven
+// gets no row (`counts.unproven` of the P10 dry run), so the flip names that reviewed number (--unbased-owners) and refuses any other.
+export const UNBASED_OWNERS_SQL=`(SELECT COUNT(*) FROM film_prediction_pointer p WHERE p.state='present' AND p.version_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM film_prediction_basis b WHERE b.film_id=p.film_id AND b.version_id=p.version_id))
+ +(SELECT COUNT(*) FROM film_prediction_pointer p WHERE p.state='present' AND p.current_fingerprint_generation_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM film_prediction_basis b WHERE b.film_id=p.film_id AND b.generation_event_id=p.current_fingerprint_generation_id))`;
+
 export function measureBatch(statements,limits=FLIP_LIMITS){
  const seen={statements:statements.length,parametersPerStatement:0,sqlBytes:0,valueBytes:0};
  for(const [sql,params=[]] of statements){
@@ -38,16 +44,16 @@ const rows=async(db,sql,...params)=>(await db.prepare(sql).bind(...params).all()
 const batch=(db,statements)=>db.batch(statements.map(([sql,params])=>db.prepare(sql).bind(...(params||[]))));
 
 export function parseArgs(argv){
- const out={mode:'inert',target:null,confirm:null,epoch:null,journalHead:null,generation:null,stageRows:0};
+ const out={mode:'inert',target:null,confirm:null,epoch:null,journalHead:null,generation:null,stageRows:0,unbasedOwners:0};
  for(let i=0;i<argv.length;i++){
   const arg=argv[i];
   if(['--status','--verify','--advance-markers','--fence','--reopen','--flip','--unflip'].includes(arg)){if(out.mode!=='inert')stop('argument_conflict',arg);out.mode=arg.slice(2);}
   else if(arg==='--target')out.target=argv[++i];
   else if(arg==='--confirm')out.confirm=argv[++i];
-  else if(['--epoch','--journal-head','--generation','--stage-rows'].includes(arg)){
+  else if(['--epoch','--journal-head','--generation','--stage-rows','--unbased-owners'].includes(arg)){
    const raw=argv[++i],value=Number(raw);
    if(!/^\d+$/.test(raw??'')||!Number.isSafeInteger(value))stop('argument_invalid',arg);
-   out[{'--epoch':'epoch','--journal-head':'journalHead','--generation':'generation','--stage-rows':'stageRows'}[arg]]=value;
+   out[{'--epoch':'epoch','--journal-head':'journalHead','--generation':'generation','--stage-rows':'stageRows','--unbased-owners':'unbasedOwners'}[arg]]=value;
   }else stop('argument_unknown',arg);
  }
  return out;
@@ -62,7 +68,11 @@ async function observe(db,nowMs){
  const tail=ack?await rows(db,'SELECT family, COUNT(*) AS n FROM prediction_change_journal WHERE seq>? GROUP BY family ORDER BY family',ack.appliedSeq):[];
  const [{n:liveLeases}]=await rows(db,'SELECT COUNT(*) AS n FROM prediction_lease WHERE expires_at>?',nowMs);
  const stage=await rows(db,'SELECT film_id AS filmId, item_digest AS itemDigest, held_by_run_id AS heldByRunId FROM prediction_batch_stage ORDER BY position');
- return {control,passId,ack,head:head||{seq:0,kind:null},tail,liveLeases:Number(liveLeases),stage,serving:await readServing(db)};
+ const [latest]=await rows(db,'SELECT run_id AS runId, document_json AS document FROM prediction_run WHERE latest=1');
+ const run=latest&&JSON.parse(latest.document);
+ const openLegacyRun=run&&isOpenForeignRun(run)?{runId:latest.runId,status:run.status}:null;
+ const [{n:unbasedOwners}]=await rows(db,'SELECT '+UNBASED_OWNERS_SQL+' AS n');
+ return {control,passId,ack,head:head||{seq:0,kind:null},tail,liveLeases:Number(liveLeases),stage,openLegacyRun,unbasedOwners:Number(unbasedOwners),serving:await readServing(db)};
 }
 
 // What stands between the live state and the fence. An unacknowledged tail of commit markers is fixed by --advance-markers; any typed event needs the absorbing supplement.
@@ -79,13 +89,14 @@ export function fenceBlockers(seen,{stageRows=0}={}){
  // a stream counter that moved without its commit marker being acknowledged is not caught by the sequence alone
  else if(MC.STREAMS.some(k=>ack.applied[k]!==control.counters[k]))out.push('counters_past_acknowledgement');
  if(liveLeases)out.push('live_lease');
+ if(seen.openLegacyRun)out.push('legacy_run_open');
  if(stage.length!==stageRows)out.push('stage_count_differs');
  return out;
 }
 
 const report=(mode,seen,extra)=>({kind:'prediction_cutover_'+mode,wrote:false,
  control:{state:seen.control.state,journalActive:seen.control.journalActive,fenceEpoch:seen.control.fenceEpoch,newCommits:seen.control.newCommits,modes:seen.control.modes,counters:seen.control.counters},
- journalHead:seen.head.seq,serving:seen.serving,ack:seen.ack?{appliedSeq:seen.ack.appliedSeq,applied:seen.ack.applied}:null,tail:seen.tail,liveLeases:seen.liveLeases,stage:seen.stage,flipBlockers:RUNTIME_BLOCKERS,...extra});
+ journalHead:seen.head.seq,serving:seen.serving,ack:seen.ack?{appliedSeq:seen.ack.appliedSeq,applied:seen.ack.applied}:null,tail:seen.tail,liveLeases:seen.liveLeases,stage:seen.stage,openLegacyRun:seen.openLegacyRun,unbasedOwners:seen.unbasedOwners,flipBlockers:RUNTIME_BLOCKERS,...extra});
 
 // The acknowledgement moves over commits that carry no event at all (lease and queue-document saves): there is nothing to import, so no corpus pass is needed. One typed event anywhere past the position refuses it in the same batch.
 async function advanceMarkers(db,seen,at){
@@ -120,12 +131,13 @@ function fenceBatch(seen,{epoch,journalHead,stageRows},nowMs){
 }
 
 // The flip is ONE batch: the completion token is re-proved fact by fact, the marker moves while the closure is still fenced, and the same batch reopens the writers. Any moved fact rolls all of it back.
-export function flipBatch(token,{generation,stageRows},nowMs){
+export function flipBatch(token,{generation,stageRows,unbasedOwners=0},nowMs){
  return [
   ...MC.completionFence(token),
   cas("COUNT(*) FROM prediction_serving WHERE id=1 AND key_scheme='legacy' AND generation=? AND new_commits=0",[generation]),
   cas('COUNT(*)=0 FROM prediction_lease WHERE expires_at>?',[nowMs]),
   cas('COUNT(*)=? FROM prediction_batch_stage',[stageRows]),
+  cas('('+UNBASED_OWNERS_SQL+')=?',[unbasedOwners]),
   ["UPDATE prediction_serving SET key_scheme='film_id', generation=generation+1 WHERE id=1 AND key_scheme='legacy' AND generation=?",[generation]],
   ...MC.reopenStatements(token.control.fenceEpoch),
   cas("COUNT(*) FROM prediction_serving WHERE id=1 AND key_scheme='film_id' AND generation=?",[generation+1]),
@@ -219,10 +231,12 @@ export async function runCutover({args,db,now=()=>Date.now(),runtimeBlockers=RUN
   else if(MC.STREAMS.some(k=>seen.ack.applied[k]!==seen.control.counters[k]))blockers.push('counters_past_acknowledgement');
   if(seen.liveLeases)blockers.push('live_lease');
   if(seen.stage.length!==args.stageRows)blockers.push('stage_count_differs');
+  if(seen.openLegacyRun)blockers.push('legacy_run_open');
+  if(seen.unbasedOwners!==args.unbasedOwners)blockers.push('unbased_owner_count_differs');
   if(blockers.length)return report(mode,seen,{problem:'flip_refused',blockers});
   const proof=await proveCompletion(db,seen);
   if(proof.refused)return report(mode,seen,{problem:proof.refused,blockers:proof.blockers});
-  const statements=flipBatch(proof.token,{generation:seen.serving.generation,stageRows:args.stageRows},now());
+  const statements=flipBatch(proof.token,{generation:seen.serving.generation,stageRows:args.stageRows,unbasedOwners:args.unbasedOwners},now());
   const measured=measureBatch(statements,limits);
   if(measured.over.length)return report(mode,seen,{problem:'batch_exceeds_limits',blockers:measured.over,batch:measured});
   await batch(db,statements);

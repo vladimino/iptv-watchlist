@@ -25,7 +25,7 @@ Loader stop reasons to treat as a restart of the offline pass (not a retry loop)
 
 **The runtime is assembled behind the marker.** The bundle names the marker seam completed with the providers of [`src/film-prediction-runtime.js`](../../src/film-prediction-runtime.js), so the script no longer adds `runtime_not_assembled`. While the marker is absent or `legacy` the Worker answers as before, with one indexed marker read more. See [film.id runtime at the `film_id` route](../reference/data/film-prediction-runner.md#filmid-runtime-at-the-film_id-route) for what is not adapted.
 
-`--flip --confirm flip --epoch E [--stage-rows N]` (E is the epoch the fence produced) runs the final parity and `completion()` itself, then sends one batch: the completion token re-proved fact by fact, no live lease, the reviewed stage count, the marker to `film_id`, and the reopen of the writers. Any moved fact rolls all of it back. The batch is measured against the D1 bounds first (`batch_exceeds_limits`).
+`--flip --confirm flip --epoch E [--stage-rows N] [--unbased-owners U]` (E is the epoch the fence produced) runs the final parity and `completion()` itself, then sends one batch: the completion token re-proved fact by fact, no live lease, the reviewed stage count, the reviewed count of owners without a baseline, the marker to `film_id`, and the reopen of the writers. Any moved fact rolls all of it back. The batch is measured against the D1 bounds first (`batch_exceeds_limits`).
 
 `--unflip --confirm unflip --generation G [--stage-rows N]` returns to the legacy scheme in one batch, only while `new_commits` is 0. The first relational prediction write under `film_id` sets it, and from then there is no way back through this script.
 
@@ -33,11 +33,17 @@ Loader stop reasons to treat as a restart of the offline pass (not a retry loop)
 
 **What the flip hides.** Unproven versions are not imported. After the flip Film history reads the relational lineage only, so they no longer appear there. Nothing is deleted: the frozen `prediction_pointer` / `prediction_lineage` rows, the R2 objects and the reconciliation rows (object key and content hash) remain. Retiring any of them needs its own authorization. The GO for step 8 names the `accounting.unprovenVersions` count.
 
-**Not judged by the final parity, and who owns it.** An empty `prediction_batch_stage`: the drain before the fence (steps 3 and 5; rows left are reviewed with `--stage-rows`, and `completion()` binds them, it does not require none). Baseline coverage: P10 (step 2) and its dry run under the fence (step 7). Profile records: the first `prediction_batch_start` at `film_id` saves the record of the active profile (idempotent), so no operator step is needed before the fence.
+**Not judged by the final parity, and who owns it.** An empty `prediction_batch_stage`: the drain before the fence (steps 3 and 5; rows left are reviewed with `--stage-rows`, and `completion()` binds them, it does not require none). Baseline coverage is judged by the flip itself, not by the parity: P10 (step 2), its dry run under the fence (step 7) and `--unbased-owners`. Profile records: the first `prediction_batch_start` at `film_id` saves the record of the active profile (idempotent), so no operator step is needed before the fence.
 
 While fenced, every legacy prediction read and write is refused: predictions disappear from the pages, and the queue refresh of an EPG publication fails (the publication records `enrichmentQueueError` and completes). A fence ends with `--flip` or `--reopen`. Do not run it without a GO that names that effect.
 
 **After the flip** the legacy queue document stays behind, frozen. No writer rebuilds it: the refresh of an EPG publication and of the other callers returns without writing, the hourly ordering writer logs `skipped` / `queue_retired`, `POST /api/enrichment/queue/reconcile` answers `409 prediction_queue_retired`, and the policy exclusion of a Film has no queue to clean. Queue counts (`enrichment_queue`, status, footer, monitor, Admin) are computed from the database; a count that cannot be proven is `null`.
+
+### Legacy run left open
+
+The film.id runner refuses every start with `predecessor_foreign` while the `latest` run is a legacy run that is not `complete`, `partial` or `stopped` and was not recovered (`running` or `interrupted`, also with an expired lease). After the flip nothing can settle it, so `--fence` and `--flip` refuse it (`legacy_run_open`) and `--status` shows it as `openLegacyRun`.
+
+Settle it while the legacy runner still serves, before step 1: with an owner GO, one manual legacy `prediction_batch_start` (`manifestSize` 1) and `prediction_complete` with a stop reason, then `--status` again. A started run replaces the open one as `latest`, and its writes are journal events, which is why this precedes the catch-up. If the start answers `idle` or refuses, no run was created and the blocker stays: stop P11, there is no operator command for it. Under a fence, reopen first.
 
 ### Order of the final catch-up and the fence
 
@@ -46,14 +52,15 @@ The absorbing supplement (`--commit --supplement --absorb-journal`, [shadow oper
 | # | Step | Command (all with `--target iptv`) | Expected duration | Holdpoint |
 | --- | --- | --- | --- | --- |
 | 0 | Prediction Tasks stay paused; no Taste Profile publication (MCP included), no recovery confirm, no queue reconcile | none | whole window | owner |
+| 0a | No legacy run left open | `--status` | seconds | `openLegacyRun` is `null`; otherwise [settle it](#legacy-run-left-open) before step 1 |
 | 1 | Final catch-up: `--review`, GO, `--commit --supplement --absorb-journal` | shadow operator | hours (the supplement of 24 December 2026 was estimated at 3.5 h; run it detached) | result `supplemented`; any refusal stops P11 |
 | 2 | P10 baseline for what moved | [baseline runbook](prediction-baseline.md) | minutes for a coverage re-run over a baselined corpus (one unsliced run); a first whole-corpus run takes hours | plan digest reviewed, GO |
-| 3 | Preflight | `--status` (add `--stage-rows N` after reviewing the listed rows) | seconds | `fenceBlockers` empty; note `journalHead`, `control.fenceEpoch`, the stage rows |
+| 3 | Preflight | `--status` (add `--stage-rows N` after reviewing the listed rows) | seconds | `fenceBlockers` empty; note `journalHead`, `control.fenceEpoch`, the stage rows and `unbasedOwners` |
 | 4 | Only if the blocker is `unacknowledged_commit_markers` | `--advance-markers --confirm ack-advance` | seconds | repeat step 3 |
 | 5 | Fence | `--fence --confirm fence --epoch E --journal-head S [--stage-rows N]` | seconds | owner GO naming E, S and N; a moved head or stream counter, a live lease or another stage count rolls the batch back |
 | 6 | Readback | `--verify --epoch E+1` | seconds | `problems` empty |
-| 7 | Final parity and baseline coverage under the fence | `node scripts/prediction-shadow-final-parity.mjs --verify <result.json>`, baseline `--dry-run` | parity about 1 minute; the baseline dry run over a baselined corpus takes minutes, unsliced | `done: false`, any blocker or any unexplained difference: reopen. `counts.planned` above 0: [apply under the fence](#baseline-dry-run-under-the-fence-shows-planned-above-0) |
-| 8 | Flip | `--flip --confirm flip --epoch E+1 [--stage-rows N]` (runs the final parity and `completion()` again, and reopens the writers in the same batch) | minutes (two or more passes over the whole corpus), hard [600 s limit](#wall-clock-limit-of-the-operator) | owner GO; any blocker or refusal leaves the fence in place: fix and repeat, or reopen |
+| 7 | Final parity and baseline coverage under the fence | `node scripts/prediction-shadow-final-parity.mjs --verify <result.json>`, baseline `--dry-run` | parity about 1 minute; the baseline dry run over a baselined corpus takes minutes, unsliced | `done: false`, any blocker or any unexplained difference: reopen. `counts.planned` above 0: [apply under the fence](#baseline-dry-run-under-the-fence-shows-planned-above-0). Note `counts.unproven` as U |
+| 8 | Flip | `--flip --confirm flip --epoch E+1 [--stage-rows N] [--unbased-owners U]` (runs the final parity and `completion()` again, and reopens the writers in the same batch) | minutes (two or more passes over the whole corpus), hard [600 s limit](#wall-clock-limit-of-the-operator) | owner GO; any blocker or refusal leaves the fence in place: fix and repeat, or reopen |
 | 9 | Instead of 8, when the flip does not happen: reopen | `--reopen --confirm reopen --epoch E+1` | seconds | `state` open, modes `d1` |
 
 **Coverage checkpoint.** `--advance-markers` moves the acknowledged position and the applied vector but carries the stored coverage checkpoint (`coverage_json`) forward unchanged; it walks no coverage and certifies none. The checkpoint therefore lags the position until the next journal consumption walks it from where it stood. Each walk step covers one page (at most 500 commits), so after a tail longer than that the next consumption can stop with `generation_not_verified` or `coverage_incomplete` and must be run again. A final parity or completion step must read fresh coverage, never the stored checkpoint.
@@ -64,13 +71,13 @@ Held stage rows are not touched by the fence or the reopen: they are preserved a
 
 ## Baseline dry run under the fence shows `planned` above 0
 
-`planned` counts present current owners with no basis row, for example a pointer that a supplement wrote after the last baseline. The flip does **not** check this: neither the final parity nor `completion()` reads basis rows. Holding the flip is the operator's duty.
+`planned` counts present current owners with no basis row, for example a pointer that a supplement wrote after the last baseline. ADR 0245 decision 16 requires the coverage before the writers reopen, and the flip checks it: it counts the current versions and fingerprint generations of present pointers that have no basis row (`unbasedOwners` in `--status`) and refuses (`unbased_owner_count_differs`) unless that number equals `--unbased-owners` (default 0). The same count is re-proved inside the flip batch. Neither the final parity nor `completion()` reads basis rows.
 
 The [baseline apply](prediction-baseline.md) **works under the fence**. Its insert is guarded only by the pointer, the absence of a basis for that owner, the Film revision and the Person authority ([`baselineInsertStatement`](../../src/film-prediction-baseline.js)); no statement or trigger on `film_prediction_basis` reads the migration control row or the domain modes. It does not set `serving.new_commits` and is not part of the completion token.
 
 1. Keep the fence. Review the dry run (`counts`, `provenStaleByField`, the digest). Basis rows cannot be changed or deleted, also after a reopen.
 2. With an owner GO naming the digest, run `--apply`. Expect `written` = planned and `notWritten` 0.
-3. Take a new dry run. `planned` must be 0 before the flip. `unproven` owners are not planned: they stay `basis_unknown` and do not block.
+3. Take a new dry run. `planned` must be 0 before the flip. `unproven` owners are not planned: they stay `basis_unknown`. Pass their number, `counts.unproven`, as `--unbased-owners`; the GO for step 8 names it. It must equal `unbasedOwners` of `--status`; a difference means an owner that was neither baselined nor reviewed. The script compares counts only, it does not judge why an owner has no row.
 4. `film_revision_moved` or `person_authority_moved` (metadata writers are not fenced): dry run again and apply the new digest. `pointer_moved` or `unexplained` under a fence: stop and reopen.
 
 Predictions stay hidden while the fence holds. If the owner does not give the GO now, reopen.
@@ -104,7 +111,7 @@ Runs after the flip, by the owner or under the owner's GO. It authorizes no Task
 
 ### Before the fence
 
-Read `enrichment_status`: `lastRun.status` must not be `running`. A legacy run left `running` (also with an expired lease) is `predecessor_foreign` for every film.id start, and after the flip nothing can settle it; only `--unflip` returns to the runner that can. The fence preflight checks live leases, not this.
+`--status` must show `openLegacyRun` `null` ([why](#legacy-run-left-open)); the fence and the flip refuse otherwise.
 
 ### Canary
 
@@ -133,7 +140,7 @@ Then enable the one Task. Accept its first natural run by the same four facts ov
 
 `serving.newCommits` decides. A trigger of migration 0109 sets it on the first insert or change of a relational version, fingerprint generation, pointer, lineage **or retry** row.
 
-- **`newCommits` 0** (rollback open): on any unexpected answer, do not submit. `prediction_complete` the run so the lease is released and no film.id run stays `running` (or wait for the 12-minute lease to expire; then the run stays `running`), pause `predictions`, then with an owner GO `--unflip --confirm unflip --generation G [--stage-rows N]`. It refuses while a lease is live. Legacy behaviour after a film.id run record has not been exercised in production: read `enrichment_status` and take a legacy dry-run start before resuming anything.
+- **`newCommits` 0** (rollback open): on any unexpected answer, do not submit. `prediction_complete` the run so the lease is released and no film.id run stays `running` (or wait for the 12-minute lease to expire; then the run stays `running`), pause `predictions`, then with an owner GO `--unflip --confirm unflip --generation G [--stage-rows N]`. It refuses while a lease is live. The legacy runner starting after a completed or abandoned film.id canary run is tested offline (`tests/film-prediction-runtime-canary-lib.mjs`), not exercised in production: read `enrichment_status` and take a legacy dry-run start before resuming anything.
 - **`newCommits` 1** (no way back): `--unflip` is refused. Stop issuance by pausing `predictions` and keeping or disabling the Tasks (owner), let a live run finish or expire, and fix forward. `--fence` is refused at `film_id` (`serving_film_id`).
 - **Lost or unclear submit answer:** send the same body again; do not generate anew. Then read `--status` before deciding which of the two cases applies.
 
@@ -143,7 +150,7 @@ The operator table above is the procedure. It differs from the generic closure c
 
 - It does not take the runner lease or bump its epoch: the Tasks stay paused (step 0), and the fence, flip and unflip batches refuse a live lease. Held stage rows are preserved and named with `--stage-rows`.
 - It does not drain the journal page by page: the supplement and `--advance-markers` move the acknowledgement, and `--flip` itself runs the final parity, coverage and `completion()`, with `completionFence(token)` at the front of its one batch, which also reopens the writers.
-- Baseline coverage (P10) is not part of `completion()`.
+- Baseline coverage (P10) is not part of `completion()`; the flip checks it beside it, as the reviewed count of owners without a basis row.
 - Nothing calls `newAuthorityCommitStatements`. The irreversibility point is `prediction_serving.new_commits`, set by the triggers above.
 
 An unknown receipt does not prove no side effect: read the target before deciding on a retry.
