@@ -85,7 +85,7 @@ export async function resolveStorageKeysSetWise(env,keys,{budget=null}={}){
 export async function closeIdentity(env,captures){
  for(const capture of captures.filter(item=>item.setWise)){
   let now;
-  try{now=await classifyStorageKeys(env,capture.keys);}catch{throw new PredictionViewError('prediction_view_identity_moved','canonical_read_unavailable');}
+  try{now=await classifyStorageKeys(env,capture.keys);}catch{throw new PredictionViewError('prediction_view_identity_unread','canonical_read_unavailable');}
   if(now.digest!==capture.digest)throw new PredictionViewError('prediction_view_identity_moved','identity_moved');
  }
  captures=captures.filter(item=>!item.setWise);
@@ -94,7 +94,7 @@ export async function closeIdentity(env,captures){
  budget.reserve(captures.length);
  const fences=await fenceFilmIdentities(env,captures.map(capture=>({keys:capture.keys,digest:capture.digest,generation:capture.generation})),budget);
  const moved=fences.find(fence=>!fence.ok);
- if(moved)throw new PredictionViewError('prediction_view_identity_moved',moved.reason);
+ if(moved)throw new PredictionViewError(moved.reason==='canonical_read_unavailable'?'prediction_view_identity_unread':'prediction_view_identity_moved',moved.reason);
  return true;
 }
 

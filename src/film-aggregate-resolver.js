@@ -587,7 +587,7 @@ export function identityOfSet([markerRow,films,redirects,claims,decisions,ledger
 // The footer's set-wise identity (incident of 26 December 2026): the storage keys of a whole-catalogue reader, classified by ONE D1 batch instead of one snapshot per few keys. It answers only the two cases that
 // need no evaluation, and is deliberately narrower than `evaluate`; every other key is left out and the caller resolves it with `resolveFilmIdentityBatch` as before.
 //  - `clean`: the authority is open and the key has a claim whose Film exists, is no redirect source, has at most SET_CLEAN_CLAIMS claims, ALL of them trusted, not conflicting, claimed by no other Film and
-//    naming no movie id of the retirement ledger, and no (lid, movie) pair with a ledger row. `evaluate` with the pair veto answers `found` with that Film. `facts`: `flag`: the value of the caller's SQL expression over `e.film_id`.
+//    naming no movie id of the retirement ledger, and no (lid, movie) pair that the identity-mode ledger reduction refuses (asserting and lifted-restriction rows are no refusal). `evaluate` with the pair veto answers `found` with that Film. `facts`: `flag`: the value of the caller's SQL expression over `e.film_id`.
 //  - `absent`: the authority is open and no Film claims the key: no Film, so no facts.
 export const SET_CLEAN_CLAIMS=8;
 export const SET_CLEAN_KEY_CHUNK=4000;
@@ -598,12 +598,38 @@ const setKeysStatement=flag=>'SELECT json_extract(j.value,\'$[0]\') AS k,e.film_
  +' OR EXISTS (SELECT 1 FROM film_external_id o WHERE o.film_id=e.film_id AND (o.trusted<>1 OR o.conflicting<>0'
  +' OR EXISTS (SELECT 1 FROM film_external_id x WHERE x.scheme=o.scheme AND x.value=o.value AND x.film_id<>o.film_id)'
  +" OR (o.scheme='tmdb' AND EXISTS (SELECT 1 FROM tmdb_retirement_decision d WHERE d.movie_id=o.value))))"
- +" OR EXISTS (SELECT 1 FROM film_external_id l CROSS JOIN film_external_id t ON t.film_id=l.film_id AND t.scheme='tmdb' CROSS JOIN film_identity_evidence v ON v.subject_kind='letterboxd_lid' AND v.subject_value=l.value"
- +" AND v.relation='same_work' AND v.object_kind='tmdb_movie' AND v.object_value=t.value WHERE l.film_id=e.film_id AND l.scheme='letterboxd')"
  +' THEN 1 ELSE 0 END AS other,'
  +'CASE WHEN e.film_id IS NULL THEN 0 ELSE '+flag+' END AS flag'
  +' FROM (SELECT generation FROM film_person_authority WHERE id=1 AND mode=\'d1\' AND cutover=\'open\') a CROSS JOIN json_each(?) j'
  +' LEFT JOIN film_external_id e ON e.scheme=json_extract(j.value,\'$[1]\') AND e.value=json_extract(j.value,\'$[2]\')';
+// The pair ledger of the Films those keys claim: the rows `evaluate` reads for them, one Film's (lid, movie) pairs at a time. The verdict is NOT written in SQL: the rows are judged by `classifyClaimLedger`.
+const SET_LEDGER_STATEMENT='SELECT f.film AS film,'+LEDGER_COLUMNS.split(',').filter(name=>name!=='lid'&&name!=='tmdb').map(name=>'v.'+name+' AS '+name).join(',')+',l.value AS lid,t.value AS tmdb'
+ +' FROM (SELECT DISTINCT e.film_id AS film FROM json_each(?) j CROSS JOIN film_external_id e ON e.scheme=json_extract(j.value,\'$[1]\') AND e.value=json_extract(j.value,\'$[2]\')) f'
+ +" CROSS JOIN film_external_id l ON l.film_id=f.film AND l.scheme='letterboxd' CROSS JOIN film_external_id t ON t.film_id=f.film AND t.scheme='tmdb'"
+ +" CROSS JOIN film_identity_evidence v ON v.subject_kind='letterboxd_lid' AND v.subject_value=l.value AND v.relation='same_work' AND v.object_kind='tmdb_movie' AND v.object_value=t.value";
+// The Films whose ledger does not let a clean key stand: a damaged row, more rows than the resolver's cap, or a pair the identity-mode reduction refuses.
+function ledgerRefused(rows){
+ const films=new Map(),refused=new Set();
+ for(const row of rows){
+  let pairs=films.get(row.film);
+  if(!pairs)films.set(row.film,pairs=new Map());
+  const pair=ledgerPairKey(row.lid,row.tmdb);
+  let list=pairs.get(pair);
+  if(!list)pairs.set(pair,list=new Map());
+  list.set(row.seq,row);
+ }
+ for(const [film,pairs] of films){
+  let total=0;
+  for(const list of pairs.values()){
+   total+=list.size;
+   const ordered=[...list.values()].sort((a,b)=>a.seq-b.seq);
+   const sound=ordered.every(r=>Number.isSafeInteger(r.seq)&&r.seq>=1&&ledgerRowShapeValid({key:r.evidence_key,polarity:r.polarity,route:r.route,method:r.method,sourceRoot:r.source_root,scopeKey:r.scope_evidence_key,supersedesKey:r.supersedes_key,origin:r.origin}));
+   if(!sound||classifyClaimLedger(ordered,{mode:'identity'}))refused.add(film);
+  }
+  if(total>IDENTITY_MAX_LEDGER_ROWS)refused.add(film);
+ }
+ return refused;
+}
 // `keys` are storage keys (`tmdb_<n>` or a Letterboxd id). Returns {byKey: Map key -> {state:'clean',filmId,flag}|{state:'absent'}, digest}. All statements travel in one batch (one snapshot).
 export async function classifyStorageKeys(env,keys,{flag='0'}={}){
  const typed=[];
@@ -613,13 +639,16 @@ export async function classifyStorageKeys(env,keys,{flag='0'}={}){
  const byKey=new Map();
  if(!typed.length)return {byKey,digest:'sha256:'+sha256Hex('[]')};
  const db=database(env),statements=[];
- for(let at=0;at<typed.length;at+=SET_CLEAN_KEY_CHUNK)statements.push(db.prepare(setKeysStatement(flag)).bind(JSON.stringify(typed.slice(at,at+SET_CLEAN_KEY_CHUNK))));
+ for(let at=0;at<typed.length;at+=SET_CLEAN_KEY_CHUNK){
+  const chunk=JSON.stringify(typed.slice(at,at+SET_CLEAN_KEY_CHUNK));
+  statements.push(db.prepare(setKeysStatement(flag)).bind(chunk),db.prepare(SET_LEDGER_STATEMENT).bind(chunk));
+ }
  const answers=await db.batch(statements);
- const rows=new Map(),other=new Set();
- for(const answer of answers){
-  if(!Array.isArray(answer?.results))throw new Error('canonical_read_unavailable');
-  for(const row of answer.results){
-   if(Number(row.other)!==0||rows.has(row.k))other.add(row.k);
+ if(answers.length!==statements.length||answers.some(answer=>!Array.isArray(answer?.results)))throw new Error('canonical_read_unavailable');
+ const rows=new Map(),other=new Set(),refused=ledgerRefused(answers.filter((_,at)=>at%2===1).flatMap(answer=>answer.results));
+ for(let at=0;at<answers.length;at+=2){
+  for(const row of answers[at].results){
+   if(Number(row.other)!==0||rows.has(row.k)||(row.film!=null&&refused.has(row.film)))other.add(row.k);
    rows.set(row.k,row);
   }
  }
