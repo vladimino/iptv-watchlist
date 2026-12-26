@@ -28,10 +28,10 @@ Owner direction of 2026-12-26: displays need approximate volumes; eventual consi
    | Group | Counts |
    | --- | --- |
    | `catalogue` | collection total, watched, rated and Watchlist (today's footer definitions); confirmed Films (the coverage denominator), of them with a current prediction, with a stale prediction only, and with none; programme window total and without a current prediction; off-window total and pending |
-   | `queue` | eligible now (null while any Film is unclassified) with its proven part and unclassified part, by hot and cold; deferred and `nextRetryAt`; exhausted; held; recovery waiting |
+   | `queue` | eligible now (null while any Film is unclassified) with its proven part and unclassified part, by hot and cold; deferred and `nextRetryAt`; exhausted; held; recovery waiting; by hot and cold the waiting-work diagnostics of [ADR 0245](0245-d1-native-predictions-film-id-ownership-computed-selection-and-retirement-of-the-queue-document.md) decision 3 that the status reads answer today (possibly waiting, unknown age, oldest-ready time), from which the age is derived at read time |
 
    Only counts are stored. No Film id, list or per-Film state is stored, and nothing reads the summary to choose, order, admit or write work.
-2. **One percentage function.** A percentage is derived at read time by one shared function: whole percent, rounded down; 100 only when the two counts are equal; no percentage when either count is unknown or the total is zero.
+2. **One percentage function.** A percentage is derived at read time by one shared function of two stored counts; there is no percentage when either count is unknown or the total is zero.
 3. **Named writer.** A summary step of the scheduled handler is the only writer. No GET, HEAD or MCP read computes or repairs the summary ([ADR 0107](0107-get-head-read-side-effect-boundary.md)).
 4. **Trigger and staleness.** The step runs on the hourly tick, with no change detection. The maximum age is one value, default 60 minutes, changed by the owner in the Admin settings; until the owner settings store is delivered, the default applies. A lower value (not below 15) makes the existing 15-minute firing recompute a group that is older than it. A higher value makes the hourly tick skip the `catalogue` group until it is due. No new cron, Task or flag.
 5. **The census the Monitor already pays for.** On the hourly tick the census is computed once. The Monitor judges from that fresh result, never from the stored row, and the same result is stored as the `queue` group. If the summary step did not run or failed, the Monitor reads the census itself, as today.
@@ -92,20 +92,24 @@ Until then the present paths stay as they are. This temporary state ends with th
 - The `catalogue` group counts current predictions from the view index, the `queue` group from the prediction pointers. The two need not add up.
 - The hourly tick gains one more step. The implementation must keep it from running beside the other heavy hourly work.
 - One new table. Its number is assigned by the owner; the apply is a separate owner operation approval.
-- On acceptance this amends ADR 0245 (display counts are persisted as a summary; selection still stores nothing) and ADR 0302 decisions 1 and 2 (the footer reads stored counts; no counting pass per footer read).
+- This amends ADR 0245 (display counts are persisted as a summary; selection still stores nothing) and ADR 0302 decisions 1 and 2 (the footer reads stored counts; no counting pass per footer read).
+- It also amends [ADR 0113](0113-prediction-runner-advances-persisted-queue.md) decision 5 (an Event's coverage comes from the summary and `predictionGain` is no longer computed) and [ADR 0303](0303-owner-pause-of-background-work.md) (the summary step, like monitoring, is not held by the pause).
 
 ## Owner choices
+
+The choices of the approval source:
 
 | Choice | Decision |
 | --- | --- |
 | One stored summary, amending ADR 0245 and ADR 0302 | accepted |
-| Recomputation | hourly, with a configurable maximum age |
-| Where the maximum age is set | an owner setting in Admin |
-| What the Monitor judges from | its own fresh census |
-| Numbers that stopped updating, or of the previous profile version | show the last numbers with their time; marked stale after three times the maximum age; a previous profile version is marked |
+| Recomputation | hourly to start, the interval configurable |
+| Where the interval is set | an owner setting in Admin |
+| Numbers that stopped updating | shown with their as-of time |
 | Watched, rated and Watchlist counts | from the summary |
 | Coverage gain in run Events | removed |
 | Owner's "stop all" | does not stop the summary |
+
+The Monitor judging from its own fresh census, the stale threshold and the marking of a previous profile version are engineering choices of this record.
 
 ## Recovery and migration boundary
 
