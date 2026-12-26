@@ -41,6 +41,9 @@ const digestOf=value=>sha256Hex(canonicalJson(value));
 const bytesOf=value=>encoder.encode(value).length;
 const refuse=(refusal,detail,extra)=>({ok:false,refusal,detail:detail??null,wrote:false,...(extra||{})});
 const TERMINAL=new Set(['complete','partial','stopped']);
+// A run of another key scheme (a legacy run record) that did not end and was not recovered. The film_id runner never closes it, so while it is `latest` every start is refused `predecessor_foreign`;
+// the cutover operator reads the same predicate before it lets the fence or the flip through.
+export const isOpenForeignRun=run=>run.keyScheme!==KEY_SCHEME&&!TERMINAL.has(run.status)&&!run.recoveredByRunId;
 const journalKeyOf=event=>'events/items/'+String(9999999999999-Date.parse(event.at)).padStart(13,'0')+'-'+event.id+'.json';   // the shape `removalEventKey` gives an Event of the legacy runner
 const runKey=runId=>'enrichment/runs/'+runId+'.json';
 const LATEST_KEY='enrichment/latest-run.json';
@@ -235,7 +238,7 @@ export function createFilmPredictionRunner({db,repository,planner,readInputs,con
   if(!row||row.id===runId)return null;
   const run=JSON.parse(row.doc);
   if(run.keyScheme!==KEY_SCHEME){
-   if(TERMINAL.has(run.status)||run.recoveredByRunId)return null;
+   if(!isOpenForeignRun(run))return null;
    throw new Refusal('predecessor_foreign',row.id,{status:'blocked'});
   }
   if(TERMINAL.has(run.status)&&run.retryHeal!=='pending')return null;
