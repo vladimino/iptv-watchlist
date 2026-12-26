@@ -81,7 +81,7 @@ Migration `0021_d1_glob_pattern_limit.sql` ([AIR-374](https://trello.com/c/ha7ai
 - `1-59/2 * * * *` — Discovery recovery only ([ADR 0174](../adr/0174-discovery-only-fast-recovery-cron.md)).
 - `24 3 * * *` — catalog-poster retry ([ADR 0179](../adr/0179-weekly-automatic-catalog-poster-retry.md)).
 - `30 * * * *` — Letterboxd `ensure` only. Activation E through F2 is done ([evidence](../evidence/d1-migration/air-571-letterboxd-sync-activation-2026-11-22-23.md)): mode `cloudflare`, epoch 1, no canary hold.
-- `11-59/15 * * * *` — Catalog Enrichment reconcile ([ADR 0219](../adr/0219-discovery-film-enrichment-and-refresh.md); rated-scope evidence [AIR-607](../evidence/catalog-enrichment/air-607-rated-scope-activation-2026-11-28.md)).
+- `11-59/15 * * * *` — Catalog Enrichment reconcile, and since AIR-993 a start-only retry of a missed daily EPG run ([ADR 0219](../adr/0219-discovery-film-enrichment-and-refresh.md); rated-scope evidence [AIR-607](../evidence/catalog-enrichment/air-607-rated-scope-activation-2026-11-28.md)).
 
 **Historical activation instructions, not the current step.** The sentences that say the fourth trigger is not deployed, that exactly three or four entries must be counted, or that the fifth trigger still awaits its deploy, describe the plans before those activations. Do not run them. A deploy replaces the live schedule with the five expressions above. Never roll back to `37 * * * *`.
 

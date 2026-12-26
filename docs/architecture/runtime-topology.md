@@ -39,6 +39,7 @@ flowchart TB
     discovery <--> store
     catalogD1 -->|SELECT only| d1
     cron15["Cloudflare cron trigger: 11-59/15 * * * *"] -.->|reconcile when selected and no live lease| persons
+    cron15 -.->|start a missed daily EPG run| epgwf["EPG Workflow"]
     persons -->|"guarded Person writes, own lease"| d1
     cron -.->|reconcileDiscoveryWorkflow when admission passes| workflow
     fastCron -.->|reconcileDiscoveryRecovery: recover a stopped or dead Workflow, or a missed EPG handoff| workflow
@@ -83,4 +84,4 @@ One more tick on the existing hourly cron, two D1 tables (`monitor_control`, `mo
 
 The Worker declares a third cron entry, `24 3 * * *` UTC, that runs only the automatic catalog-poster retry ([ADR 0179](../adr/0179-weekly-automatic-catalog-poster-retry.md)); `src/worker.js` dispatches on the exact `controller.cron` and the poster branch runs none of the EPG, Ratings, Monitor or Discovery recovery work. The entry is declared in `wrangler.jsonc`; it takes effect on a deploy of that configuration, and its production activation is a separate owner decision that has not been taken.
 
-The Worker declares a fifth cron entry, `11-59/15 * * * *` UTC, that runs only the Catalog Enrichment reconcile ([ADR 0219](../adr/0219-discovery-film-enrichment-and-refresh.md), [reconcile in the contract](../reference/domain/catalog-enrichment.md), [activation runbook](../runbooks/catalog-enrichment-producer.md#activating-the-rated-scope-c2-air-607)); `src/worker.js` dispatches the exact expression first and the branch runs none of the EPG, Ratings, Monitor, Discovery or poster work. It is idle while the producer's control is not `active`. The diagram above is not exhaustive and is unchanged. See [scheduling](scheduling-and-orchestration.md#daily-catalog-poster-retry-cron).
+The Worker declares a fifth cron entry, `11-59/15 * * * *` UTC, that runs the Catalog Enrichment reconcile and, since AIR-993, a start-only retry of a missed daily EPG run ([ADR 0219](../adr/0219-discovery-film-enrichment-and-refresh.md), [reconcile in the contract](../reference/domain/catalog-enrichment.md), [activation runbook](../runbooks/catalog-enrichment-producer.md#activating-the-rated-scope-c2-air-607)); `src/worker.js` dispatches the exact expression first and the branch runs none of the EPG, Ratings, Monitor, Discovery or poster work. It is idle while the producer's control is not `active`. The diagram above is not exhaustive and is unchanged. See [scheduling](scheduling-and-orchestration.md#daily-catalog-poster-retry-cron).

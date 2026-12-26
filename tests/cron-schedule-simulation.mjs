@@ -125,6 +125,15 @@ for(const [label,day] of DAYS){
  db.sql("UPDATE epg_orchestration_document SET body='"+JSON.stringify({...control.record,doneAt:at(d1+30*MIN),phase:'done'})+"', revision=revision+1 WHERE key='control'");
  state.now=d2;await epg.ensure(env,{now:d2});
  assert.deepEqual(wf.creates.map(c=>c.params.runKey),['2026-11-09','2026-11-10']);
+ // AIR-993: the retry from the 11-59/15 tick starts only a due run that nothing has claimed.
+ const d3=Policy.madridInstant('2026-11-11',17,0),before=wf.creates.length;
+ state.now=d3-MIN;assert.equal((await epg.startMissed(env,{now:state.now})).reason,'not_due');
+ const claimed=await epg.readControl(env);
+ db.sql("UPDATE epg_orchestration_document SET body='"+JSON.stringify({...claimed.record,doneAt:at(d2+30*MIN),phase:'done'})+"', revision=revision+1 WHERE key='control'");
+ state.now=d3+11*MIN;await epg.startMissed(env,{now:state.now});
+ assert.deepEqual(wf.creates.slice(before).map(c=>c.params.runKey),['2026-11-11'],'the missed start is taken');
+ assert.equal((await epg.startMissed(env,{now:d3+26*MIN})).reason,'claimed');
+ assert.equal(wf.creates.length,before+1,'no second start and no retry of a claimed run');
 }
 
 // 4. Independence of the tick's members (static, on the real handler): five calls in one Promise.allSettled, each already an async call that

@@ -781,6 +781,16 @@ function frozenDay(run){
   }catch(error){producer={ran:false,reason:error?.code||'error'};}
   return {...result,mirrors,...(certificate&&(certificate.ran===true||certificate.owed===true||certificate.unreadable===true||certificate.reason==='step_lease_held')?{certificate}:{}),producer};
  }
+ // AIR-993: start only. Acts when today's run is due and nothing has claimed it; a failed or running instance, the certificate and the Producer chain stay with the hourly `ensure`.
+ async function startMissed(env,{now=Date.now(),random=Math.random}={}){
+  const {dayKey,due}=policy().dailyDue(now,schedule());
+  if(!due)return {started:false,reason:'not_due'};
+  const stored=await readControl(env);
+  if(stored.malformed||stored.record?.runKey===dayKey)return {started:false,reason:'claimed'};
+  const result=await ensureWorkflow(env,{now,random});
+  console.log(JSON.stringify({event:'epg_missed_start',started:result.started===true,reason:result.reason||null}));
+  return result;
+ }
  async function ensureWorkflow(env,{now=Date.now(),random=Math.random}={}){
   let mode;
   try{mode=await readMode(env);}catch{return {started:false,reason:'mode_unreadable'};}
@@ -1077,7 +1087,7 @@ function frozenDay(run){
    failure:{class:c.failure?.class??null,code:c.failure?.code??null,fingerprint:c.budget?.fingerprint??null,consecutive:c.budget?.consecutive??0,total:c.budget?.total??0,caps:policy().BUDGET_CAPS},
    cooldownUntil:c.cooldownUntil,quarantine:c.quarantine,lastStep:c.lastStep,...(c.handoff?{handoff:{fromSeries:c.handoff.fromSeries??null,toSeries:c.handoff.toSeries??null,at:c.handoff.at??null,successorPending:c.phase==='starting'&&!c.doneAt&&liveness==='absent'}}:{}),health,sideEffects:'none'};
  }
- return {TABLE,LEASE_MS,BOUNDARY_MARGIN_MS,readLease,acquireStep,endStep,assertStep,beginExternalStep,instanceId,readMode,readControl,switchMode,clearQuarantine,handle,validate,externalGate,admit,act,run,ensure,certifyComplete,reconcileMirrors,readModel,drainState,rolloverPreflight,epgWorkflowRollover,handleRolloverTool,workerVersion,classifyThrown,checkpointKey,progressCount,sealClaimPending,createSuccessor};
+ return {TABLE,LEASE_MS,BOUNDARY_MARGIN_MS,readLease,acquireStep,endStep,assertStep,beginExternalStep,instanceId,readMode,readControl,switchMode,clearQuarantine,handle,validate,externalGate,admit,act,run,ensure,startMissed,certifyComplete,reconcileMirrors,readModel,drainState,rolloverPreflight,epgWorkflowRollover,handleRolloverTool,workerVersion,classifyThrown,checkpointKey,progressCount,sealClaimPending,createSuccessor};
 })();
 async function handleEpgRolloverTool(env,args){return EpgOrchestration.handleRolloverTool(env,args);}
 async function runEpgWorkflow(env,payload,step){return EpgOrchestration.run(env,payload,step);}

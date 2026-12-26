@@ -88,7 +88,7 @@ Version equals the file's `to` with exactly one `schema_contract` row; the whole
 | `state_unreadable` / `unknown_state` | A required quiet-window fact is missing, or a read answer is malformed. Stop; nothing is inferred as idle. |
 | `schema_unexpected` / `schema_contract_unexpected` | Version outside 38-54, or the contract is not one integer row. |
 | `producer_busy` / `prediction_busy` / `discovery_busy` / `discovery_transfer_loading` / `projector_busy` / `import_in_flight` | A live Producer chain (a `pending` chain, or an `active` lease within its boundary margin), an unexpired prediction lease, an unexpired Discovery lease, a loading Discovery transfer, an open identity evidence import run. Wait for quiet; **no forced drain, reset, pause or Task change** without separate authorization. |
-| `hourly_tick_window` | :55:00-:05:00 UTC inclusive, at the decision or at the write boundary. |
+| `hourly_tick_window` | :03:00-:13:00 UTC inclusive (around the :08 hourly tick; :55-:05 before AIR-993), at the decision or at the write boundary. |
 | `defer_0054` | `0054` only: a retired table has a row, is missing, or an object depends on or is attached to it. **Stop without undoing the verified predecessors**; the owner decides. |
 | `file_not_pinned` / `manifest_sha256_mismatch` / `operator_sha256_mismatch` | Bytes or pins differ from the approved ones. |
 | `statement_failed` / `write_uncertain` | See above. After `write_uncertain` run `--status` first; never re-run blindly. |
