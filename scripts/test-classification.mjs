@@ -984,6 +984,10 @@ export const FILES={
    "suite": "core",
    "note": "AIR-1115. Numbered 0108 Person name check storage (ADR 0296): refusals (version 106, missing contract, trigger or predecessor, taken names, repeat), two empty STRICT tables and their constraints, no downgrade. Assignment is not an apply GO."
   },
+  "migration-0113-film-catalog-removal.mjs": {
+   "suite": "core",
+   "note": "AIR-1195. Numbered 0113 catalogue removal decisions (ADR 0311): refusals, the objects, append only, one open remove per Film, no downgrade."
+  },
   "migration-0112-person-footer-counts.mjs": {
    "suite": "core",
    "note": "AIR-1184. Numbered 0112 Person footer counts: refusals, the staged statements unchanged, sixteen objects, no backfill, no downgrade."
