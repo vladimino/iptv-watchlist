@@ -121,3 +121,18 @@ async function loadAdminPersonDetail(segment,options={}){
  if(films.state==='aborted')return {state:'aborted',error:'aborted'};
  return {state:'ready',detail,films};
 }
+
+// AIR-1196: the People lists read their lines' cards through one gate, at most two at a time over all of them (D1 load).
+const ADMIN_LIST_READS = 2;
+const adminListGate = {active: 0, waiting: []};
+async function adminListRead(task) {
+  if (adminListGate.active >= ADMIN_LIST_READS) await new Promise(free => adminListGate.waiting.push(free));
+  else adminListGate.active += 1;
+  try {
+    return await task();
+  } finally {
+    const next = adminListGate.waiting.shift();
+    if (next) next();
+    else adminListGate.active -= 1;
+  }
+}

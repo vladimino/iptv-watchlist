@@ -6,10 +6,12 @@
 const ADMIN_NAMELESS_PAGE = 20;
 // Once the list has a line, one walk reads at most this many batches to fill the page.
 const ADMIN_NAMELESS_BATCHES = 6;
-// One walk makes at most this many requests by itself (6,000 scope Films); «Продолжить» starts the next walk from there.
-const ADMIN_NAMELESS_REQUESTS = 200;
-const ADMIN_NAMELESS_PARALLEL = 4;
-const adminNameless = {seq: 0, host: null, visible: false, rows: [], next: null, status: 'loading', read: 0, stop: false, current: '', deps: {}};
+// One walk makes at most this many requests by itself (900 scope Films); «Продолжить» starts the next walk from there.
+const ADMIN_NAMELESS_REQUESTS = 30;
+// Between two requests of a walk, so that the walk does not press on D1.
+const ADMIN_NAMELESS_PAUSE_MS = 400;
+const ADMIN_NAMELESS_PARALLEL = 2;
+const adminNameless = {seq: 0, host: null, visible: false, rows: [], next: null, status: 'loading', read: 0, stop: false, started: false, interrupted: false, current: '', deps: {}};
 
 function adminNamelessRow(row) {
   const href = adminUrl({view: 'people', kind: 'person', id: row.id, q: '', sort: ''});
@@ -79,7 +81,7 @@ async function adminNamelessHydrate(rows, seq) {
   await Promise.all(Array.from({length: ADMIN_NAMELESS_PARALLEL}, async () => {
     while (queue.length && seq === adminNameless.seq) {
       const row = queue.shift();
-      const outcome = await adminNamelessRead(row);
+      const outcome = await adminListRead(() => (seq === adminNameless.seq ? adminNamelessRead(row) : null));
       if (seq !== adminNameless.seq) return;
       if (outcome === 'named') adminNamelessDrop(row.id);
       else adminNamelessPaintRow(row);
@@ -87,16 +89,27 @@ async function adminNamelessHydrate(rows, seq) {
   }));
 }
 
+// Every answer is kept as it comes (its lines and its cursor), so an interrupted walk goes on from there.
 async function adminNamelessLoad(restart) {
   const seq = restart ? ++adminNameless.seq : adminNameless.seq;
   if (restart) Object.assign(adminNameless, {rows: [], next: null});
   let cursor = restart ? null : adminNameless.next;
-  Object.assign(adminNameless, {status: 'loading', read: 0, stop: false});
+  Object.assign(adminNameless, {status: 'loading', read: 0, stop: false, started: true, interrupted: false});
   if (restart) adminNamelessPaint();
   else adminNamelessPaintFoot();
-  const found = [];
+  if (adminNameless.deps.after) {
+    await adminNameless.deps.after();
+    if (seq !== adminNameless.seq) return;
+  }
+  const pause = adminNameless.deps.pause || (ms => new Promise(done => setTimeout(done, ms)));
+  let added = 0;
   let status = 'ready';
   for (let request = 1; request <= ADMIN_NAMELESS_REQUESTS; request += 1) {
+    if (request > 1) {
+      await pause(ADMIN_NAMELESS_PAUSE_MS);
+      if (seq !== adminNameless.seq) return;
+      if (adminNameless.stop) break;
+    }
     const result = await adminCall('/people/name-dead-end', {limit: ADMIN_NAMELESS_PAGE, cursor}, {fetch: adminNameless.deps.fetch});
     if (seq !== adminNameless.seq) return;
     const body = result.body;
@@ -108,22 +121,24 @@ async function adminNamelessLoad(restart) {
       break;
     }
     if (body.unavailable) { status = 'unavailable'; break; }
-    for (const item of body.items) if (item && item.personId) found.push({id: item.personId, name: item.original || null, roles: [], phase: 'loading'});
+    const known = new Set(adminNameless.rows.map(row => row.id));
+    const fresh = body.items.filter(item => item && item.personId && !known.has(item.personId)).map(item => ({id: item.personId, name: item.original || null, roles: [], phase: 'loading'}));
+    adminNameless.rows.push(...fresh);
+    added += fresh.length;
+    const list = adminNamelessNode('[data-nameless-list]');
+    if (list && fresh.length) list.insertAdjacentHTML('beforeend', fresh.map(adminNamelessRow).join(''));
     cursor = body.nextCursor || null;
-    if (!cursor || adminNameless.stop || found.length >= ADMIN_NAMELESS_PAGE || (found.length && request >= ADMIN_NAMELESS_BATCHES)) break;
+    adminNameless.next = cursor;
+    if (!cursor || adminNameless.stop || added >= ADMIN_NAMELESS_PAGE || (added && request >= ADMIN_NAMELESS_BATCHES)) break;
     adminNameless.read = request;
     adminNamelessPaintFoot();
   }
-  const known = new Set(adminNameless.rows.map(row => row.id));
-  const fresh = found.filter(row => !known.has(row.id));
-  adminNameless.rows.push(...fresh);
   adminNameless.next = cursor;
   adminNameless.status = status;
-  const list = adminNamelessNode('[data-nameless-list]');
-  if (list) list.insertAdjacentHTML('beforeend', fresh.map(adminNamelessRow).join(''));
   adminNamelessPaintFoot();
-  if (restart && fresh.length && adminNameless.deps.ready) adminNameless.deps.ready(fresh[0]);
-  await adminNamelessHydrate(fresh, seq);
+  if (restart && added && adminNameless.deps.ready) adminNameless.deps.ready(adminNameless.rows[0]);
+  // Also the lines an interrupted walk left unread.
+  await adminNamelessHydrate(adminNameless.rows.filter(row => row.phase === 'loading'), seq);
 }
 
 function adminNamelessClick(event) {
@@ -153,7 +168,7 @@ function adminNamelessMark(id) {
     else link.removeAttribute('aria-current');
   }
 }
-// The list is on screen in «Люди» without a search; each time it comes back it is read again, unless this visit already read it to the end and found nobody. Leaving it ends a walk.
+// The list is on screen in «Люди» without a search. It is read once per visit: coming back shows what was read, and a walk that leaving interrupted goes on from its cursor.
 function adminNamelessSync(state) {
   if (!adminNameless.host) return;
   const show = state.view === 'people' && !state.q;
@@ -162,10 +177,12 @@ function adminNamelessSync(state) {
   if (show === adminNameless.visible) return;
   adminNameless.visible = show;
   if (!show) {
-    // A walk or a hydration on its way is dropped; the list is read again when it comes back.
-    if (adminNameless.status === 'loading') adminNameless.seq += 1;
+    // A walk on its way is dropped.
+    if (adminNameless.status === 'loading' && adminNameless.started) {
+      adminNameless.seq += 1;
+      adminNameless.interrupted = true;
+    }
     return;
   }
-  if (adminNameless.status === 'ready' && !adminNameless.next && !adminNameless.rows.length) return;
-  adminNamelessLoad(true);
+  if (!adminNameless.started || adminNameless.interrupted) adminNamelessLoad(!adminNameless.next);
 }

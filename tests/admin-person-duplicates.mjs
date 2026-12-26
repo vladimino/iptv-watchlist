@@ -30,7 +30,7 @@ exec(file, "UPDATE person_search_state SET state='open';");
 const sources = ['client', 'person-name-client', 'person-client', 'person-owner-client', 'person-view', 'person-merge-view', 'person-merge-client', 'person-duplicates'].map(f => fs.readFileSync('src/admin/' + f + '.js', 'utf8')).join('\n');
 const escapeSource = fs.readFileSync('public/admin.js', 'utf8').match(/function adminEscape\(value\) \{[\s\S]*?\n\}/)[0];
 const ctx = vm.createContext({console, URL, URLSearchParams, Promise, JSON, Object, Array, Number, String, Map, Set, Intl, Date, encodeURIComponent, setTimeout, clearTimeout, AbortController});
-vm.runInContext(escapeSource + '\n' + sources + '\nglobalThis.api={adminPersonMergeMount,adminDuplicatesDismiss,adminPersonDetailView,adminDuplicates,adminDuplicatesBind,adminDuplicatesSync,adminDuplicatesClick};', ctx);
+vm.runInContext(escapeSource + '\n' + sources + '\nglobalThis.api={adminDuplicatesRefresh,adminPersonMergeMount,adminDuplicatesDismiss,adminPersonDetailView,adminDuplicates,adminDuplicatesBind,adminDuplicatesSync,adminDuplicatesClick};', ctx);
 const api = ctx.api;
 const settle = () => new Promise(resolve => setTimeout(resolve, 300));
 const until = async done => { for (let i = 0; i < 500 && !done(); i += 1) await new Promise(resolve => setTimeout(resolve, 20)); };
@@ -251,4 +251,24 @@ await press('[data-duplicates-restart]');
 assert.match(listHost.innerHTML, /Имена не прочитаны/);
 assert.doesNotMatch(listHost.innerHTML, /дублей нет/);
 api.adminDuplicates.deps.fetch = fetch;
+// A refresh goes back to one page of names, and the names are read two at a time.
+{
+  let flying = 0, most = 0, reads = 0;
+  api.adminDuplicates.deps.fetch = async path => {
+    const url = new URL(String(path), 'https://admin.test');
+    if (url.pathname === '/api/admin/people/duplicates') return {ok: true, status: 200, json: async () => ({pairs: Array.from({length: 12}, (_, i) => ['person:l' + i, 'person:r' + i]), dismissed: []})};
+    reads += 1;
+    flying += 1;
+    most = Math.max(most, flying);
+    await new Promise(done => setTimeout(done, 2));
+    flying -= 1;
+    return {ok: false, status: 503, json: async () => ({})};
+  };
+  api.adminDuplicates.shown = 10;
+  api.adminDuplicates.status = 'ready';
+  await api.adminDuplicatesRefresh();
+  assert.equal(reads, 10, 'one page of pairs');
+  assert.equal(most, 2);
+}
+
 console.log('admin person duplicates OK');

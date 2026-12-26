@@ -8,11 +8,11 @@ import vm from 'node:vm';
 const sources = ['client', 'person-client', 'person-view', 'person-missing-names'].map(f => fs.readFileSync('src/admin/' + f + '.js', 'utf8')).join('\n');
 const page = fs.readFileSync('public/admin.js', 'utf8');
 const pick = name => page.match(new RegExp('function ' + name + '\\([^)]*\\) \\{[\\s\\S]*?\\n\\}'))[0];
-const ctx = vm.createContext({console, URL, URLSearchParams, Promise, JSON, Object, Array, Number, String, Map, Set, encodeURIComponent, AbortController});
+const ctx = vm.createContext({console, setTimeout, URL, URLSearchParams, Promise, JSON, Object, Array, Number, String, Map, Set, encodeURIComponent, AbortController});
 vm.runInContext(pick('adminEscape') + '\nfunction adminUrl(state){return "/admin/people?id="+encodeURIComponent(state.id||"");}\n' + sources
   + '\nlet adminOwnerKept=null,current="";const calls=[];function adminNote(text){calls.push("note:"+text)}function adminState(){return {view:"people",q:"",id:current}}function adminOpenPerson(id){calls.push("open:"+id)}function adminRender(){calls.push("render")}function adminRefreshSaved(p){calls.push("refresh:"+p.personId)}\n'
   + pick('adminNameSaved')
-  + '\nglobalThis.api={adminNameless,adminNamelessBind,adminNamelessLoad,adminNamelessClick,adminNamelessSync,adminNameSaved,calls,open:id=>{current=id}};', ctx);
+  + '\nglobalThis.api={adminListRead,adminNameless,adminNamelessBind,adminNamelessLoad,adminNamelessClick,adminNamelessSync,adminNameSaved,calls,open:id=>{current=id}};', ctx);
 const api = ctx.api;
 
 const people = {'person:a': {original: 'Эбби Ли', aliases: ['Эбби Ли', 'Abbey Lee']}, 'person:b': {original: 'Jane <b>Doe</b>', aliases: []}, 'person:c': {original: 'Name C', aliases: []}, 'person:named': {original: 'Old', aliases: [], name: 'Есть'}};
@@ -46,11 +46,18 @@ const host = {
 };
 const settle = () => new Promise(resolve => setTimeout(resolve, 10));
 const ready = [];
-api.adminNamelessBind(host, () => {}, {fetch, ready: row => ready.push(row.id)});
+const pauses = [];
+let release;
+const duplicates = new Promise(done => { release = done; });
+api.adminNamelessBind(host, () => {}, {fetch, ready: row => ready.push(row.id), after: () => duplicates, pause: async ms => { pauses.push(ms); }});
 api.adminNamelessSync({view: 'people', q: 'x', id: ''});
 assert.equal(requests.length, 0, 'a search shows no list');
 api.adminNamelessSync({view: 'people', q: '', id: ''});
 await settle();
+assert.equal(requests.length, 0, 'the walk waits for the answer of the duplicates');
+release();
+await settle();
+assert.deepEqual(pauses, [400], 'a pause between two requests of a walk');
 assert.equal(host.hidden, false);
 assert.match(html, /Без русского имени/);
 assert.ok(requests.some(item => item.query.includes('cursor=c1')), 'the next batch is read on its own');
@@ -100,7 +107,7 @@ assert.match(html, /Вручную называть некого/);
   await settle();
   assert.equal(asked.length, 0);
   await run((n, ok) => ok({items: [], nextCursor: 'c' + n}));
-  assert.equal(asked.length, 200, 'the cap on automatic requests');
+  assert.equal(asked.length, 30, 'the cap on automatic requests');
   assert.match(html, /Прочитана только часть[\s\S]*Продолжить/);
   assert.doesNotMatch(html, /некого/);
   await run((n, ok) => (n < 3 ? ok({items: [], nextCursor: 'c' + n}) : {ok: false, status: 503, json: async () => ({})}));
@@ -122,6 +129,35 @@ assert.match(html, /Вручную называть некого/);
   await run((n, ok) => { if (n === 2) api.adminNamelessSync({view: 'people', q: 'x', id: ''}); return ok({items: [], nextCursor: 'c' + n}); });
   assert.equal(asked.length, 2);
   api.adminNamelessSync({view: 'people', q: '', id: ''});
+  await settle();
+  // Coming back goes on from the saved cursor, and what was read stays.
+  plan = (n, ok) => ok({items: [], nextCursor: null});
+  asked = [];
+  await run((n, ok) => {
+    if (n === 2) api.adminNamelessSync({view: 'people', q: 'x', id: ''});
+    return ok({items: n === 1 ? [{personId: 'person:c', original: 'Name C'}] : [], nextCursor: 'c' + n});
+  });
+  assert.match(html, /data-nameless-row="person:c"[\s\S]*Name C[\s\S]*<span class="pl-role"><\/span>/, 'not read yet');
+  plan = (n, ok) => ok({items: [], nextCursor: null});
+  asked = [];
+  api.adminNamelessSync({view: 'people', q: '', id: ''});
+  await settle();
+  assert.deepEqual(asked, ['c1'], 'from the saved cursor, not from the start');
+  assert.match(html, /data-nameless-row="person:c"[\s\S]*Name C[\s\S]*актёр/, 'the line left unread is read');
+  // Never more than two card reads at once, however many lines there are.
+  let flying = 0, most = 0;
+  api.adminNameless.deps.fetch = async (path, init) => {
+    const url = new URL(String(path), 'https://admin.test');
+    if (url.pathname === '/api/admin/people/name-dead-end') return answer({items: Array.from({length: 12}, (_, i) => ({personId: 'person:a' + i, original: 'N' + i})), nextCursor: null});
+    flying += 1;
+    most = Math.max(most, flying);
+    await new Promise(done => setTimeout(done, 2));
+    flying -= 1;
+    return {ok: false, status: 503, json: async () => ({})};
+  };
+  // Two hydrations at once share the same two places.
+  await Promise.all([api.adminNamelessLoad(true), api.adminListRead(() => api.adminNameless.deps.fetch('/api/admin/person-id/x')), api.adminListRead(() => api.adminNameless.deps.fetch('/api/admin/person-id/y'))]);
+  assert.equal(most, 2);
 }
 // The page script itself: the card is emptied before the next one is read, a refresh after a save keeps the field, and Escape in the merge search does not reach the page.
 {

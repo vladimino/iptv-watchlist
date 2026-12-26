@@ -1344,6 +1344,7 @@ function startAdmin() {
   document.querySelector('#admin-search').addEventListener('input', onAdminSearch);
   document.querySelector('#admin-results').addEventListener('click', onAdminResult);
   if (typeof adminNamelessBind === 'function') adminNamelessBind(document.querySelector('#admin-nameless'), onAdminResult, {
+    after: typeof adminDuplicatesSettled === 'function' ? adminDuplicatesSettled : null,
     // On a wide screen the first line is opened at once, without moving the caret.
     ready: row => {
       const state = adminState();

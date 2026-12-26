@@ -6,7 +6,7 @@
 const ADMIN_DUPLICATES_PAGE = 5;
 const adminDuplicates = {seq: 0, host: null, visible: false, pairs: [], people: new Map(), shown: ADMIN_DUPLICATES_PAGE, status: 'idle', dismissed: [],
   // The pair just removed {pair, name}, whether all removed pairs are on screen, and a refused «Вернуть».
-  said: null, listed: false, failed: null, restoring: false, deps: {}};
+  said: null, listed: false, failed: null, restoring: false, loading: null, deps: {}};
 // The two ids of a pair in either order.
 const adminDuplicatesKey = pair => [...pair].sort().join(' ');
 
@@ -67,12 +67,22 @@ function adminDuplicatesPaint() {
 async function adminDuplicatesNames(seq) {
   const removed = adminDuplicates.listed ? adminDuplicates.dismissed : [];
   const wanted = [...new Set([...adminDuplicates.pairs.slice(0, adminDuplicates.shown), ...removed].flat())].filter(id => !adminDuplicates.people.has(id));
-  const read = await Promise.all(wanted.map(adminDuplicatesPerson));
+  // A read still waiting for the gate is not made once a newer list was asked.
+  const read = await Promise.all(wanted.map(id => adminListRead(() => (seq === adminDuplicates.seq ? adminDuplicatesPerson(id) : null))));
   if (seq !== adminDuplicates.seq) return false;
   wanted.forEach((id, at) => { if (read[at]) adminDuplicates.people.set(id, read[at]); });
   return true;
 }
-async function adminDuplicatesLoad() {
+function adminDuplicatesLoad() {
+  adminDuplicates.loading = adminDuplicatesFetch();
+  return adminDuplicates.loading;
+}
+// Settles when the list asked for last is answered, with its names: the other list of the page starts only then.
+async function adminDuplicatesSettled() {
+  let waited = null;
+  while (waited !== adminDuplicates.loading) { waited = adminDuplicates.loading; await waited; }
+}
+async function adminDuplicatesFetch() {
   if (!adminDuplicates.host) return;
   const seq = ++adminDuplicates.seq;
   adminDuplicates.status = 'loading';
@@ -155,6 +165,9 @@ function adminDuplicatesBind(host, open, deps) {
 // After a merge or an undo the pairs have changed: an opened block is read again, a closed one stays unread.
 function adminDuplicatesRefresh() {
   adminDuplicates.said = adminDuplicates.failed = null;
+  // Back to one page: a refresh does not read again every name that was once unfolded.
+  adminDuplicates.shown = ADMIN_DUPLICATES_PAGE;
+  adminDuplicates.listed = false;
   return adminDuplicates.status === 'idle' ? null : adminDuplicatesLoad();
 }
 // On screen in «Люди» without a search. The first time it is shown it is read; coming back reads nothing.
