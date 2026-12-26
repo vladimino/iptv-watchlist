@@ -60,9 +60,22 @@ assert.doesNotMatch(JSON.stringify(v.line)+v.cards.map(card=>card.problem).join(
 v=view({state:{integrations:{sources:[source('person_enrichment'),source('catalog_enrichment',{state:'degraded',code:'enrichment_attention'})]}}});
 assert.equal(v.cards[0].problem,'дозаполнение фильмов требует внимания');
 // Queue blocks: only read numbers, a known zero included.
-v=view({recognition:{generatedAt:'2026-11-08T13:00:00Z',epgTmdb:{finds:{known:100,recognized:80,ready:0,retry:null,ambiguous:3}}}});
-assert.deepEqual(v.finds.map(row=>[row.label,row.value]),[['Названий известно','100'],['распознано','80'],['в очереди сейчас','0'],['неоднозначные','3']]);
+v=view({recognition:{generatedAt:'2026-11-08T13:00:00Z',epgTmdb:{finds:{active:100,recognized:80,ready:0,retry:null,ambiguous:3}}}});
+assert.deepEqual(v.finds.map(row=>[row.label,row.value]),[['Названий в работе','100'],['распознано кандидатов','80'],['неоднозначные','3']],'a half-read retry sum is not shown');
 assert.equal(v.findsAt,'на 14:00');
+v=view({recognition:{epgTmdb:{finds:{active:100,recognized:80,ready:20,retry:565,ambiguous:204,notFound:2330}}}});
+assert.deepEqual(v.finds.map(row=>[row.label,row.value.replace(/[\u00a0\u202f]/g,' '),row.tone]),[['Названий в работе','100',''],['распознано кандидатов','80',''],['ждут попытки','585',''],['неоднозначные','204','warn'],['не найдены после 5 попыток','2 330','warn']]);
+// A candidate that was never tried has no decision; it is counted in «ждут попытки» together with the backoff ones.
+{
+ const ledger=vm.createContext({Date,Map,Set,JSON});
+ for(const file of ['src/sources.js','src/discovery.js'])vm.runInContext(fs.readFileSync(file,'utf8'),ledger);
+ const server=fs.readFileSync('src/enrichment.js','utf8'),start=server.indexOf('function footerFinds(');
+ vm.runInContext(server.slice(start,server.indexOf('\n}',start)+2),ledger);
+ const finds=JSON.parse(vm.runInContext(`(()=>{const now=Date.parse('2026-11-08T13:00:00Z'),candidate=key=>({key,title:key,normalizedTitle:key,year:2020,seenInLatestSnapshot:true,shows:[{channelId:'x',channel:'X',start:now,end:now+3600000}],lastAiring:now});
+  return JSON.stringify(footerFinds(discoveryCounts([candidate('never|'),candidate('later|')],{'later|':{status:'no_confident_match',attempts:1,retryAt:new Date(now+86400000).toISOString()}},now),{}));})()`,ledger));
+ assert.deepEqual([finds.ready,finds.retry],[1,1],'never tried is ready now');
+ assert.equal(view({recognition:{epgTmdb:{finds}}}).finds.find(row=>row.label==='ждут попытки').value,'2');
+}
 // «Находки» counts titles ready to be looked up now; «пуста» only for a known zero of a working automation.
 const resolver=(finds,extra={})=>view({state:{integrations:{sources:[source('resolver',extra)]}},recognition:{epgTmdb:{finds}}}).cards[0].queue.replace(/[\u00a0\u202f]/g,' ');
 assert.equal(resolver({ready:341}),'341 название');assert.equal(resolver({ready:1002}),'1 002 названия');assert.equal(resolver({ready:0}),'пуста');
@@ -106,11 +119,17 @@ assert.match(v.cards[0].extra,/^проверено 5 · отметка вчер�
  const partContext=vm.createContext({Intl,Date,document:{querySelector(selector){if(!shown.has(selector))shown.set(selector,{textContent:'загрузка…',innerHTML:'',hidden:false,classList:{add(){},remove(){}}});return shown.get(selector);}}});
  const from=app.indexOf('const FOOTER_STATE_TEXT='),to=app.indexOf('async function loadPredictionQueue');
  vm.runInContext('const $=selector=>document.querySelector(selector);'+['madridStamp','madridDay'].map(name=>app.slice(app.indexOf(`function ${name}(`),app.indexOf('\n',app.indexOf(`function ${name}(`)))).join('\n')+'\n'+app.slice(from,to),partContext);
- vm.runInContext("renderFooterStatus({part:'recognition',epgTmdb:{finds:{known:5}}})",partContext);
- assert.match(shown.get('#footer-queues').innerHTML,/Названий известно/);
+ vm.runInContext("renderFooterStatus({part:'recognition',epgTmdb:{finds:{active:5}}})",partContext);
+ assert.match(shown.get('#footer-queues').innerHTML,/Названий в работе/);
  assert.equal(shown.has('#footer-total'),false,'the recognition part leaves the collection alone');
  assert.equal(shown.has('#footer-line'),false,'and the status line');
  assert.doesNotMatch(shown.get('#footer-queues').innerHTML,/Люди/);
+ const queues=()=>shown.get('#footer-queues').innerHTML;
+ vm.runInContext("delete footerFacts.recognition;renderFooterStatus({part:'state'})",partContext);
+ assert.match(queues(),/Фильмы из «Находок»[\s\S]*читаю…/,'before the first recognition answer the block says it is reading');
+ assert.equal(shown.get('#footer-queues-title').hidden,false);
+ vm.runInContext("renderFooterStatus({part:'recognition',degraded:['ledger'],epgTmdb:{finds:null}})",partContext);
+ assert.match(queues(),/не прочитано/,'an answer without counts is said, not hidden');assert.doesNotMatch(queues(),/<dd>/);
 }
 const adminFooterJs=fs.readFileSync('public/status-footer.js','utf8');
 const sliceStart='const FOOTER_STATE_TEXT=';
