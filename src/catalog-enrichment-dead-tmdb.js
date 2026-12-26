@@ -2,7 +2,7 @@
 // as an untrusted `tmdb_dead` row (never a `tmdb` claim again), so the old address still resolves. No claim is changed on any doubt: every refusal is typed and logged.
 import {database,failed,many,one} from './film-person-authority.js';
 import {mutateFilm} from './canonical-mutations.js';
-import {fetchImdbFromWikidata,fetchImdbFromLetterboxd,findTmdbByImdb,fetchImdbRedirect,fetchTmdbIdentity} from './catalog-enrichment-sources.js';
+import {fetchImdbFromWikidata,findTmdbByImdb,fetchImdbRedirect,fetchTmdbIdentity} from './catalog-enrichment-sources.js';
 
 export const DEAD_SCHEME='tmdb_dead';
 export const RECHECK_MS=7*24*3600000;
@@ -56,7 +56,7 @@ async function successorMismatch(db,filmId,identity){
 }
 
 // -> {moved, reason, successor?}. `record(state)` persists the pacing state BEFORE any identity write, so a failing write is not retried in a loop.
-export async function followDeadTmdbId(env,{filmId,tmdbId,contractVersion,now,coordinator=null,fetchImpl=fetch,tools,guards,record}){
+export async function followDeadTmdbId(env,{filmId,tmdbId,contractVersion,now,coordinator=null,fetchImpl=fetch,guards,record}){
  const db=database(env);
  if(!db)throw failed('film_person_unavailable');
  const sources={};
@@ -67,15 +67,12 @@ export async function followDeadTmdbId(env,{filmId,tmdbId,contractVersion,now,co
  };
  const outside=await outsideScope(db,filmId,tmdbId);
  if(outside)return end(outside);
- const [wikidata,letterboxd]=await Promise.all([
-  fetchImdbFromWikidata(env,{tmdbId,coordinator,fetchImpl}),
-  fetchImdbFromLetterboxd(env,{tmdbId,coordinator,fetchImpl,tools}),
- ]);
- sources.wikidata=answerOf(wikidata);sources.letterboxd=answerOf(letterboxd);
- const evidence=Object.entries({wikidata,letterboxd}).filter(([,answer])=>answer.status==='ok'&&answer.ids.length);
- const ids=[...new Set(evidence.flatMap(([,answer])=>answer.ids))];
+ // Wikidata only: Letterboxd refuses the Worker on this address, and each refusal paused its other Letterboxd requests (ADR 0305, amendment of 2026-12-26)
+ const wikidata=await fetchImdbFromWikidata(env,{tmdbId,coordinator,fetchImpl});
+ sources.wikidata=answerOf(wikidata);
+ const ids=wikidata.status==='ok'?[...new Set(wikidata.ids)]:[];
  // a refusal is an answer of its own (no evidence) and waits the full interval; an outage or a cooldown is asked again sooner
- const unavailable=[wikidata,letterboxd].some(answer=>answer.status==='transport'&&!['forbidden','challenge'].includes(answer.reason));
+ const unavailable=wikidata.status==='transport'&&!['forbidden','challenge'].includes(wikidata.reason);
  if(!ids.length)return end('no_imdb_evidence',{retry:unavailable?UNAVAILABLE_RECHECK_MS:RECHECK_MS});
  if(ids.length>1)return end('imdb_ids_disagree');
  let imdb=ids[0],redirectedFrom=null;
@@ -101,7 +98,7 @@ export async function followDeadTmdbId(env,{filmId,tmdbId,contractVersion,now,co
  await record({tmdbId,checkedAt:now,nextAt:new Date(Date.parse(now)+UNAVAILABLE_RECHECK_MS).toISOString(),reason:'moving'});
  const stored=await one(db,'SELECT canonical_identity FROM film WHERE id=?',[filmId]);
  const revision=Number((await one(db,"SELECT revision FROM canonical_revision WHERE kind='film' AND id=?",[filmId]))?.revision??0);
- const proof={adr:'0305',imdb,...(redirectedFrom?{imdbRedirectedFrom:redirectedFrom}:{}),evidence:evidence.map(([name])=>name),observedAt:now};
+ const proof={adr:'0305',imdb,...(redirectedFrom?{imdbRedirectedFrom:redirectedFrom}:{}),evidence:['wikidata'],observedAt:now};
  try{
  await mutateFilm(env,{id:filmId,expectedRevision:revision,at:now,requireExisting:true,
   film:{contractVersion,...(stored?.canonical_identity?{canonicalIdentity:'tmdb:'+successor}:{}),
