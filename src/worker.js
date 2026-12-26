@@ -643,11 +643,12 @@ function catalogFingerprintView(fingerprint,facet){return {plotMechanics:fingerp
 const catalogItemFingerprint=item=>item?.fingerprint&&typeof item.fingerprint==='object'&&item.fingerprint.fingerprintHash===item.fingerprintHash?item.fingerprint:null;
 // AIR-940 (ADR 0243 S10): HTTP status of the HTML document `/film/<id>` is the identity verdict's HTML status (decision 5). Membership of a
 // published generation is not the HTTP decision. A bundle that has not scoped FilmDetailRoute fails closed as HTML 200 (absence is not proven).
+// ADR 0243 decision 5: a found or redirected Film also names its canonical permalink, so the document can redirect every other spelling to it.
 async function filmDocumentStatus(env,id){
- if(typeof FilmDetailRoute==='undefined'||typeof FilmDetailRoute.parseFilmDetailSegment!=='function'||typeof FilmDetailRoute.filmDetailVerdict!=='function')return 200;
- if(!FilmDetailRoute.parseFilmDetailSegment(id))return 404;
- const verdict=await FilmDetailRoute.filmDetailVerdict(env,id,{statusOnly:true});
- return verdict.htmlStatus;
+ if(typeof FilmDetailRoute==='undefined'||typeof FilmDetailRoute.filmPageVerdict!=='function')return {status:200};
+ const verdict=await FilmDetailRoute.filmPageVerdict(env,id);
+ if(!verdict)return {status:404};
+ return {status:verdict.htmlStatus,permalink:verdict.permalink??null};
 }
 // AIR-649: `GET|HEAD /api/catalog/film-id/<segment>?sections=…`. The verdict is the ordinary typed Film read; the requested domain sections are one more D1 batch (src/film-page-sections.js).
 const filmPagePresent=()=>({
@@ -1846,8 +1847,8 @@ async function presentEventFilmTitles(env,events){
    const year=titles.years instanceof Map?titles.years.get(ref.key):undefined;
    if(ref.eventType==='ratings'&&!Number.isInteger(ref.film.year)&&Number.isInteger(year))ref.film.year=year;
    const title=titles.get(ref.key);
-   // The mark's Event links the canonical Film page: the proven Film id travels with the response only (the stored Event is unchanged).
-   const filmId=(ref.eventType==='started'||ref.eventType==='unstarted')&&titles.films instanceof Map?titles.films.get(ref.key):null;
+   // Every Event links the canonical Film page: the proven Film id travels with the response only (the stored Event is unchanged).
+   const filmId=titles.films instanceof Map?titles.films.get(ref.key):null;
    if(filmId)ref.film.filmId=filmId;
    if(typeof title==='string'&&title)ref.film.title=title;
    const blank=!(typeof ref.film.title==='string'&&ref.film.title.trim());
@@ -4170,7 +4171,9 @@ async function routeRequest(request,env,execution){
   // ADR 0271: the Person document's status (and a redirect's location) is decided by its own module.
   const person=personDocument&&typeof PersonDocumentRoute!=='undefined'?await PersonDocumentRoute.personDocumentStatus(env,personDocument[1],url):null;
   if(person?.location)return new Response(null,{status:person.status,headers:{Location:person.location,'Cache-Control':'no-store'}});
-  const status=filmDocument?await filmDocumentStatus(env,filmDocument[1]):person?.status??200;
+  const film=filmDocument?await filmDocumentStatus(env,filmDocument[1]):null;
+  if(film?.permalink&&url.pathname!==film.permalink)return new Response(null,{status:302,headers:{Location:film.permalink+url.search,'Cache-Control':'no-store'}});
+  const status=film?.status??person?.status??200;
   return new Response(request.method==='HEAD'?null:asset.body,{status,headers:{'Content-Type':asset.type+'; charset=utf-8','Cache-Control':status===200?'no-cache':'no-store'}});
  }
  return json({error:'Not found'},404);

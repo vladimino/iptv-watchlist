@@ -521,6 +521,7 @@ function limboItemHtml(item) {
   const links = [];
   if (item.links?.film) links.push(`<a class="limbo-link" href="${limboEscape(item.links.film)}">Открыть в каталоге данных</a>`);
   else if (item.links?.filmUnavailable === 'not_in_programme') links.push('<span class="muted limbo-unlinked">Фильма нет в опубликованной программе: карточки в каталоге данных для него нет.</span>');
+  else if (item.links?.filmUnavailable === 'not_in_catalog') links.push('<span class="muted limbo-unlinked">Фильм не сопоставлен с каталогом: карточки для него нет.</span>');
   else if (item.links?.filmUnavailable === 'record_not_observed') links.push('<span class="muted limbo-unlinked">Запись фильма в этом снимке не прочитана: карточку открыть нельзя.</span>');
   let recovery = '';
   const recoveryFilm = limboRecoveryFilm(item);

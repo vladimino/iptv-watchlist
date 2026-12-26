@@ -1029,6 +1029,12 @@ function adminRender() {
       adminLive.person = view.personCanonical || null;
       adminLive.personFilms = view.personDetail ? {segment: state.id, detail: view.personDetail.detail, films: view.personDetail.films, shown: view.personDetail.shown, next: view.personDetail.next, busy: false} : null;
     }
+    // ADR 0243 decision 5: a card opened by another spelling of the Film (an old link) takes the Film's own `film.id` address, in place.
+    const canonicalId = state.kind === 'film' && state.id && view.mode === 'ready' ? (adminNavigation(view) || {}).canonicalId : null;
+    if (canonicalId && canonicalId !== state.id && canonicalId.indexOf('film:') === 0) {
+      state.id = canonicalId;
+      adminWrite(state, 'replace');
+    }
     adminShow(view, state);
     return view;
   });

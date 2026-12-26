@@ -151,7 +151,7 @@ const subscriptions = file => sql(file, 'SELECT * FROM film_anticipation ORDER B
   const stored = sql(file, 'SELECT * FROM event_ref ORDER BY event_id');
   const {card, hrefs, region, ctx} = uiHarness();
   const served = (await call(env, '/api/events')).body.events.filter(event => event.type.endsWith('anticipated'));
-  assert.deepEqual(served.map(event => hrefs(card(event))).sort(), [['/film/film%3Aa'], ['/film/film%3Aa'], ['/film/film%3Ab'], ['/film/film%3At']]);
+  assert.deepEqual(served.map(event => hrefs(card(event))).sort(), [['/film/a'], ['/film/a'], ['/film/b'], ['/film/t']]);
   assert.deepEqual(sql(file, 'SELECT * FROM event_ref ORDER BY event_id'), stored);
   // The toast opens the same page on click; Escape only closes it.
   const opened = [];
@@ -167,10 +167,10 @@ const subscriptions = file => sql(file, 'SELECT * FROM film_anticipation ORDER B
   assert.equal(opened.length, 1);
   assert.match(opened[0], /^film:[abt]$/);
   assert.equal(region.children.length, 2, 'the other toasts stay');
-  // Without a usable `filmId` the stored reference is linked as before; other types never take it.
+  // Without a canonical `filmId` the stored reference is plain text (ADR 0243 decision 5): no TMDB or Letterboxd spelling is linked.
   const ref = {id: 'lidA', title: 'Film a', year: null, tmdb: '10'};
-  for (const filmId of [undefined, 'tmdb_10']) assert.deepEqual(hrefs(card({id: 'x', type: 'anticipated', at: T, film: ref, filmId})), ['/film/tmdb_10']);
-  assert.deepEqual(hrefs(card({id: 'y', type: 'started', at: T, film: ref, filmId: 'film:a'})), ['/film/tmdb_10']);
+  for (const filmId of [undefined, 'tmdb_10']) assert.deepEqual(hrefs(card({id: 'x', type: 'anticipated', at: T, film: ref, filmId})), []);
+  assert.deepEqual(hrefs(card({id: 'y', type: 'started', at: T, film: ref, filmId: 'film:a'})), []);
 }
 // ---- the list writer ----
 const describeOf = filmId => () => ({filmId, lid: null, tmdb: '10', title: 'Film', year: null});

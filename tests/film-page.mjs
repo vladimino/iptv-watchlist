@@ -39,7 +39,8 @@ const live=vm.createContext({
  fetch(url,options){
   const text=String(url);fetches.push({url:text,method:options?.method||'GET'});
   if(text.includes('/api/catalog/film-id/')){
-   const segment=decodeURIComponent((text.split('/film-id/')[1]||'').split('?')[0]);
+   // The page asks by the Film's own id (`film:…`); the fixtures are keyed by the older spelling of the same Film.
+   const segment=decodeURIComponent((text.split('/film-id/')[1]||'').split('?')[0]).replace(/^film:tmdb:/,'tmdb_').replace(/^film:/,'');
    if(segment==='missing')return Promise.resolve({ok:false,status:404,json:async()=>({contract:'film-detail/1',verdict:'absent'}),headers:{get(){return null;}}});
    const movie=/^tmdb_([1-9]\d{0,11})$/.exec(segment);
    const body=movie?{contract:'film-detail/1',verdict:'found',filmId:'film:tmdb:'+movie[1],requested:{scheme:'tmdb_movie',value:movie[1]},display:{state:'resolved',title:{value:''}},claims:[{scheme:'tmdb',value:movie[1]}]}:{contract:'film-detail/1',verdict:'found',filmId:'film:'+segment,requested:{scheme:'letterboxd_lid',value:segment},display:{state:'resolved',title:{value:''}},claims:[{scheme:'letterboxd',value:segment}]};
@@ -57,7 +58,7 @@ const rerender=async()=>{run('typedFilmReads.clear();renderFilmShell()');for(let
 const programmeRow=id=>run(`films.find(item=>String(item.id)===${JSON.stringify(id)})||{catalogOnly:true,shows:[]}`);
 run(`viewClock=${clock};CUTOFF=${clock};WINDOW_START=${clock-72*hour};WINDOW_END=${clock+24*hour};report={window:{from:${clock-72*hour},to:${clock+24*hour}},updatedAt:'2026-10-24T12:00:00Z',people:{directors:[{id:'d1',name:'Манн'}],actors:[{id:'a1',name:'Де Ниро'},{id:'a2',name:'Пакчино'}]}};urlReady=true`);
 const show=(offset,channel,duration=2)=>({channelId:'id-'+channel,channel,start:clock+offset*hour,end:clock+(offset+duration)*hour});
-const full={id:'heat-1995',title:'Жара',original:'Heat',year:1995,runtime:170.4,genres:['Драма','Криминал'],poster:'https://image.example/heat.jpg',url:'https://letterboxd.com/film/heat-1995/',synopsis:'Полный синопсис без сокращения.',directors:[{id:'d1',name:'Манн'}],actors:[{id:'a1',name:'Де Ниро'},{id:'a2',name:'Пакчино'}],shows:[show(-80,'Старый'),show(-72,'Граница'),show(-2,'Архив'),show(3,'Премьера'),show(5,'Вечер')],catalogOnly:false};
+const full={id:'heat-1995',filmId:'film:heat-1995',title:'Жара',original:'Heat',year:1995,runtime:170.4,genres:['Драма','Криминал'],poster:'https://image.example/heat.jpg',url:'https://letterboxd.com/film/heat-1995/',synopsis:'Полный синопсис без сокращения.',directors:[{id:'d1',name:'Манн'}],actors:[{id:'a1',name:'Де Ниро'},{id:'a2',name:'Пакчино'}],shows:[show(-80,'Старый'),show(-72,'Граница'),show(-2,'Архив'),show(3,'Премьера'),show(5,'Вечер')],catalogOnly:false};
 const catalog={id:'tmdb_42',tmdbId:'42',canonicalIdentity:'tmdb:42',title:'Убежище',original:'Refuge',year:2023,runtime:90,genres:['Триллер'],directors:[],actors:[],shows:[show(-70,'Ночной')],catalogOnly:true,synopsis:''};
 const partial={id:'bare',title:'Без данных',original:'Без данных',genres:[],directors:[],actors:[],shows:[]};
 live.full=full;live.catalog=catalog;live.partial=partial;
@@ -217,7 +218,7 @@ assert.equal(new URL(window.location.href).searchParams.get('return'),'/?q=zara'
 assert.equal(run('filmScreen'),null);
 window.history.back();
 assert.equal(new URL(window.location.href).pathname,'/film/heat-1995');
-assert.equal(run('filmScreen'),'heat-1995');
+assert.equal(run('filmScreen'),'film:heat-1995');
 assert.equal(run('guideScreen'),false);
 assert.equal(run('state.channels.size'),0);
 assert.match(run(`filmChannelLink({channel:'Без <id>'})`),/^<span class="channel">Без &lt;id&gt;<\/span>$/,'a show without channelId stays plain text');
@@ -269,7 +270,8 @@ await run(`toggleStarted('heat-1995')`);
 live.fetch=(url,options)=>{
  const text=String(url);
  if(text.includes('/api/catalog/film-id/')){
-  const segment=decodeURIComponent((text.split('/film-id/')[1]||'').split('?')[0]);
+  // The page asks by the Film's own id (`film:…`); the fixtures are keyed by the older spelling of the same Film.
+   const segment=decodeURIComponent((text.split('/film-id/')[1]||'').split('?')[0]).replace(/^film:tmdb:/,'tmdb_').replace(/^film:/,'');
   const movie=/^tmdb_([1-9]\d{0,11})$/.exec(segment);
   const body=movie?{contract:'film-detail/1',verdict:'found',filmId:'film:tmdb:'+movie[1],requested:{scheme:'tmdb_movie',value:movie[1]},display:{state:'resolved',title:{value:''}},claims:[{scheme:'tmdb',value:movie[1]}]}:{contract:'film-detail/1',verdict:'found',filmId:'film:'+segment,requested:{scheme:'letterboxd_lid',value:segment},display:{state:'resolved',title:{value:''}},claims:[{scheme:'letterboxd',value:segment}]};
   body.sections=sectionsOf(programmeRow(segment),run(`enrichment.films[${JSON.stringify(segment)}]||{}`));
@@ -291,7 +293,7 @@ function openFromList(){
  stack.splice(0,stack.length,{href:'https://iptv.example/?q=zara',state:null});
  index=0;
  window.location.href=stack[0].href;
- run(`state.query='zara';state.directors='';state.actors='';state.channels=new Set();filmScreen=null;openFilm('heat-1995')`);
+ run(`state.query='zara';state.directors='';state.actors='';state.channels=new Set();filmScreen=null;openFilm('film:heat-1995')`);
 }
 function choosePerson(kind,id){
  run(`onMovieClick({target:{closest(selector){return selector==='[data-credit-id]'?{dataset:{creditKind:'${kind}',creditId:'${id}'}}:null;}},preventDefault(){},stopPropagation(){}})`);
@@ -304,7 +306,7 @@ for(const [kind,id,param] of [['directors','d1','director'],['actors','a1','acto
  const filmEntry=window.location.href;
  choosePerson(kind,id);
  assert.equal(new URL(window.location.href).pathname,'/film/heat-1995','a person stays on the film page');
- assert.equal(run('filmScreen'),'heat-1995');
+ assert.equal(run('filmScreen'),'film:heat-1995');
  assert.equal(run('state.'+kind),id,'the sidebar filter state follows at once');
  const home=new URL('https://iptv.example'+returnOf());
  assert.equal(home.searchParams.get(param),id,'the return target carries the chosen person');
@@ -403,9 +405,9 @@ stack.splice(0,stack.length,{href:'https://iptv.example/film/heat-1995',state:{i
 index=0;
 window.location.href=stack[0].href;
 window.scrollY=480;
-run(`filmScreen='heat-1995';filmCompareFilm='heat-1995';filmCompareIds=['film:other-1'];filmCompareById=new Map();filmScrollById=new Map()`);
+run(`filmScreen='film:heat-1995';filmCompareFilm='film:heat-1995';filmCompareIds=['film:other-1'];filmCompareById=new Map();filmScrollById=new Map()`);
 run(`onMovieClick({target:{closest(selector){return selector==='[data-compare-open]'?{dataset:{compareOpen:'film:other-1'}}:null;}},preventDefault(){}})`);
-assert.equal(new URL(window.location.href).pathname,'/film/film%3Aother-1');
+assert.equal(new URL(window.location.href).pathname,'/film/other-1');
 assert.equal(window.scrollY,0);
 window.history.back();
 assert.equal(new URL(window.location.href).pathname,'/film/heat-1995');

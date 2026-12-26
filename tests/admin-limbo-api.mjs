@@ -173,7 +173,7 @@ const find=id=>all.find(item=>item.id===id);
 // 14+ days without progress: a queued film whose last prediction is 20 days old and has no retry is stalled.
 const stalled=find('prediction/stuck/film:film:stalled4');
 assert.ok(stalled,JSON.stringify(all.map(item=>item.id)));
-assert.deepEqual([stalled.cause,stalled.kind,stalled.subsystem,stalled.reason,stalled.progress.status,stalled.age.days,stalled.film.title,stalled.film.storedId,stalled.film.inProgramme,stalled.links.film],['stalled','film','prediction','no_progress','stalled',20,'Застрявший','stalled4',true,'/admin?kind=film&id=stalled4']);
+assert.deepEqual([stalled.cause,stalled.kind,stalled.subsystem,stalled.reason,stalled.progress.status,stalled.age.days,stalled.film.title,stalled.film.storedId,stalled.film.inProgramme,stalled.links.film],['stalled','film','prediction','no_progress','stalled',20,'Застрявший','stalled4',true,'/admin?kind=film&id=film%3Astalled4']);
 assert.equal(stalled.age.lastProgressAt,at(-20*D));
 assert.deepEqual(stalled.action,{suggested:'investigate',code:'prediction_retry',eligible:false,reason:'already_queued'},'a queued film is not re-queued; the queue itself is the question');
 assert.equal(stalled.film.identity.canonicalIdentity,'tmdb:1004');
@@ -204,7 +204,7 @@ assert.equal(all.some(item=>item.subsystem==='poster'),false,'posters are not li
 const catalog=find('prediction/stuck/film:film:tmdb:5551');
 assert.deepEqual([catalog.cause,catalog.film.storedId,catalog.film.inProgramme,catalog.film.title,catalog.film.identity.status,catalog.age.days],['stalled','tmdb_5551',false,null,null,30]);
 assert.deepEqual([catalog.links.film,catalog.links.filmUnavailable],[null,'not_in_programme'],'the catalogue detail reads the programme only: no link that would answer 404');
-assert.deepEqual([stalled.links.film,stalled.links.filmUnavailable],['/admin?kind=film&id=stalled4',null]);
+assert.deepEqual([stalled.links.film,stalled.links.filmUnavailable],['/admin?kind=film&id=film%3Astalled4',null]);
 // Counts cover the whole inventory and agree with the items.
 assert.equal(r.body.counts.total,all.length);
 assert.equal(r.body.counts.byCause.stalled,all.filter(item=>item.cause==='stalled').length);

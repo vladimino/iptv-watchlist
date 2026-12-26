@@ -12,7 +12,7 @@ function element(selector){
  return {selector,innerHTML:'',textContent:'',hidden:false,value:'',checked:false,disabled:false,open:false,dataset:{},style:{},classList:{toggle(){},add(){},remove(){},contains(){return false;}},setAttribute(){},getAttribute(){return null;},removeAttribute(){},focus(){focused.push(selector);},scrollIntoView(){},closest(){return null;},contains(){return false;},querySelector(){return null;},querySelectorAll(){return [];},addEventListener(){}};
 }
 function query(selector){
- if(typeof selector==='string'&&selector.startsWith('a.film-open[data-film-id=')&&!selector.includes('heat-1995')&&!selector.includes('tmdb_42'))return null;
+ if(typeof selector==='string'&&selector.startsWith('a.film-open[data-film-id=')&&!selector.includes('heat-1995')&&!selector.includes('tmdb:42'))return null;
  if(!nodes.has(selector))nodes.set(selector,element(selector));
  return nodes.get(selector);
 }
@@ -47,9 +47,9 @@ const live=vm.createContext({
   const text=String(url);fetches.push({url:text,method:options?.method||'GET'});
   if(text.includes('/api/catalog/film-id/')){
    const segment=decodeURIComponent((text.split('/film-id/')[1]||'').split('?')[0]);
-   const movie=/^tmdb_([1-9]\d{0,11})$/.exec(segment);
-   const body=movie?{contract:'film-detail/1',verdict:'found',filmId:'film:tmdb:'+movie[1],requested:{scheme:'tmdb_movie',value:movie[1]},display:{state:'resolved',title:{value:''}},claims:[{scheme:'tmdb',value:movie[1]}]}:{contract:'film-detail/1',verdict:'found',filmId:'film:'+segment,requested:{scheme:'letterboxd_lid',value:segment},display:{state:'resolved',title:{value:''}},claims:[{scheme:'letterboxd',value:segment}]};
-   body.sections=sectionsOf({shows:[],catalogOnly:segment==='tmdb_42'});
+   const movie=/^(?:tmdb_|film:tmdb:)([1-9]\d{0,11})$/.exec(segment);
+   const body=movie?{contract:'film-detail/1',verdict:'found',filmId:'film:tmdb:'+movie[1],requested:{scheme:'tmdb_movie',value:movie[1]},display:{state:'resolved',title:{value:''}},claims:[{scheme:'tmdb',value:movie[1]}]}:{contract:'film-detail/1',verdict:'found',filmId:segment.startsWith('film:')?segment:'film:'+segment,requested:{scheme:'letterboxd_lid',value:segment},display:{state:'resolved',title:{value:''}},claims:[{scheme:'letterboxd',value:segment}]};
+   body.sections=sectionsOf({shows:[],catalogOnly:segment.endsWith('tmdb_42')||segment.endsWith('tmdb:42')});
    return Promise.resolve({ok:true,status:200,json:async()=>body,headers:{get(){return null;}}});
   }
   return Promise.resolve({ok:false,status:500,json:async()=>({}),headers:{get(){return null;}}});
@@ -57,8 +57,8 @@ const live=vm.createContext({
 });
 vm.runInContext(source,live);
 const run=code=>vm.runInContext(code,live);
-const film={id:'heat-1995',title:'Жара',original:'Heat',year:1995,runtime:170,genres:['Драма'],directors:[{id:'d1',name:'Манн'}],actors:[{id:'a1',name:'Де Ниро'}],shows:[],synopsis:'секретный сюжет',catalogOnly:false};
-const catalog={id:'tmdb_42',tmdbId:'42',canonicalIdentity:'tmdb:42',title:'Жара',original:'Refuge',year:2023,runtime:90,genres:['Драма'],directors:[],actors:[],shows:[],synopsis:'каталожный сюжет',catalogOnly:true};
+const film={id:'heat-1995',filmId:'film:heat-1995',title:'Жара',original:'Heat',year:1995,runtime:170,genres:['Драма'],directors:[{id:'d1',name:'Манн'}],actors:[{id:'a1',name:'Де Ниро'}],shows:[],synopsis:'секретный сюжет',catalogOnly:false};
+const catalog={id:'tmdb_42',filmId:'film:tmdb:42',tmdbId:'42',canonicalIdentity:'tmdb:42',title:'Жара',original:'Refuge',year:2023,runtime:90,genres:['Драма'],directors:[],actors:[],shows:[],synopsis:'каталожный сюжет',catalogOnly:true};
 live.film=film;live.catalog=catalog;
 run(`films=[film,catalog];report={people:{directors:[],actors:[]},updatedAt:'2026-10-24T12:00:00Z',window:{from:${Date.parse('2026-10-21T12:00:00Z')},to:${Date.parse('2026-10-25T12:00:00Z')}}};enrichment={films:{}};urlReady=true`);
 run(`state.period='archive';state.query='жара';state.sort='personal';state.sortExplicit=true;state.shortlistMode='soon';state.genres=new Set(['Драма']);state.channels=new Set(['Первый'])`);
@@ -78,15 +78,15 @@ async function click(resolver){
  run(`onMovieClick({target:{closest(selector){return (${resolver})(selector);}},preventDefault(){},stopPropagation(){this.stopped=true;}})`);
  await tick();await tick();
 }
-await click(`selector=>selector==='article.movie-card'?{dataset:{filmId:'heat-1995'}}:null`);
+await click(`selector=>selector==='article.movie-card'?{dataset:{filmId:'heat-1995',filmRoute:'film:heat-1995'}}:null`);
 assert.equal(fetches.length,1,'opening a programme film asks the typed detail read');
-assert.match(fetches[0].url,/\/api\/catalog\/film-id\/heat-1995/);
+assert.match(fetches[0].url,/\/api\/catalog\/film-id\/film%3Aheat-1995/);
 fetches.length=0;
 assert.equal(new URL(window.location.href).pathname,'/film/heat-1995');
-assert.equal(run('window.history.state.iptvFilm'),'heat-1995');
+assert.equal(run('window.history.state.iptvFilm'),'film:heat-1995');
 assert.equal(query('#film-screen-title').textContent,'Жара');
-assert.equal(query('#film-screen-identity').textContent,'heat-1995');
-assert.equal(query('#film-screen').dataset.filmId,'heat-1995');
+assert.equal(query('#film-screen-identity').textContent,'film:heat-1995');
+assert.equal(query('#film-screen').dataset.filmId,'film:heat-1995');
 assert.equal(query('#film-screen-status').textContent,'');
 assert.doesNotMatch(query('#film-screen-title').textContent+query('#film-screen-identity').textContent+query('#film-screen-status').textContent,/секретный|каталожный|прогноз|показ/i);
 assert.equal(classes.has('film-screen'),true);
@@ -104,7 +104,7 @@ assert.equal(run('state.query'),'жара');
 window.history.back();
 assert.equal(window.location.href,listHref);
 assert.equal(window.scrollY,720);
-assert.equal(focused.at(-1),'a.film-open[data-film-id="heat-1995"]');
+assert.equal(focused.at(-1),'a.film-open[data-film-id="film:heat-1995"]');
 assert.notEqual(focused.at(-1),'#activity-expand');
 assert.equal(classes.has('film-screen'),false);
 assert.equal(run('state.period'),'archive');
@@ -114,57 +114,59 @@ assert.equal(fetches.length,0,'returning to the list does not fetch');
 window.history.forward();
 assert.equal(new URL(window.location.href).pathname,'/film/heat-1995');
 assert.equal(window.scrollY,0);
-assert.equal(query('#film-screen-identity').textContent,'heat-1995');
+assert.equal(query('#film-screen-identity').textContent,'film:heat-1995');
 assert.equal(fetches.length,0,'forward does not fetch');
 window.history.back();
 
 const beforeControls=stack.length;
-await click(`selector=>selector==='a,button,summary,input,select,label,textarea'?{tag:'a'}:selector==='article.movie-card'?{dataset:{filmId:'heat-1995'}}:null`);
+await click(`selector=>selector==='a,button,summary,input,select,label,textarea'?{tag:'a'}:selector==='article.movie-card'?{dataset:{filmId:'heat-1995',filmRoute:'film:heat-1995'}}:null`);
 assert.equal(stack.length,beforeControls,'a nested link does not open the film');
 assert.equal(window.location.href,listHref);
 await click(`selector=>selector==='[data-channel]'?{dataset:{channel:'Второй'}}:null`);
 assert.equal(new URL(window.location.href).pathname,'/');
 assert.equal(run("state.channels.has('Второй')"),true);
 assert.equal(fetches.length,0);
-await click(`selector=>selector==='[data-credit-id]'?{dataset:{creditKind:'actors',creditId:'missing'}}:selector==='article.movie-card'?{dataset:{filmId:'heat-1995'}}:null`);
+await click(`selector=>selector==='[data-credit-id]'?{dataset:{creditKind:'actors',creditId:'missing'}}:selector==='article.movie-card'?{dataset:{filmId:'heat-1995',filmRoute:'film:heat-1995'}}:null`);
 assert.equal(new URL(window.location.href).pathname,'/');
 await click(`selector=>selector==='a,button,summary,input,select,label,textarea'?{tag:'summary'}:null`);
 assert.equal(new URL(window.location.href).pathname,'/');
-await click(`selector=>selector==='[data-started-id]'?{dataset:{startedId:'heat-1995'}}:selector==='article.movie-card'?{dataset:{filmId:'heat-1995'}}:null`);
+await click(`selector=>selector==='[data-started-id]'?{dataset:{startedId:'heat-1995'}}:selector==='article.movie-card'?{dataset:{filmId:'heat-1995',filmRoute:'film:heat-1995'}}:null`);
 assert.equal(new URL(window.location.href).pathname,'/','the started control keeps its own action');
 assert.equal(fetches.some(item=>String(item.url).includes('/film/')),false);
 
 window.history.replaceState(null,'',listHref);
 run(`state.channels=new Set(['Первый'])`);
 fetches.length=0;
-await click(`selector=>selector==='article.movie-card'?{dataset:{filmId:'tmdb_42'}}:null`);
-assert.equal(new URL(window.location.href).pathname,'/film/tmdb_42');
-assert.equal(query('#film-screen-identity').textContent,'tmdb_42');
+await click(`selector=>selector==='article.movie-card'?{dataset:{filmId:'tmdb_42',filmRoute:'film:tmdb:42'}}:null`);
+assert.equal(new URL(window.location.href).pathname,'/film/tmdb:42');
+assert.equal(query('#film-screen-identity').textContent,'film:tmdb:42');
 assert.equal(query('#film-screen-status').textContent,'Только в каталоге');
 assert.equal(query('#film-screen-title').textContent,'Жара');
 assert.doesNotMatch(query('#film-screen-identity').textContent,/heat-1995/);
 assert.equal(fetches.length,1);
-assert.match(fetches[0].url,/\/api\/catalog\/film-id\/tmdb_42/);
+assert.match(fetches[0].url,/\/api\/catalog\/film-id\/film%3Atmdb%3A42/);
 fetches.length=0;
 run('render()');
-assert.equal(new URL(window.location.href).pathname,'/film/tmdb_42','a list refresh does not replace the film address');
+assert.equal(new URL(window.location.href).pathname,'/film/tmdb:42','a list refresh does not replace the film address');
 assert.equal(fetches.length,0);
 
 window.location.href='https://iptv.example/film/tmdb_42';
 run(`filmScreen=null;applyFilmScreen(filmIdFromLocation())`);
 await tick();await tick();
-assert.equal(query('#film-screen').dataset.filmId,'tmdb_42');
+assert.equal(query('#film-screen').dataset.filmId,'film:tmdb:42');
+assert.equal(new URL(window.location.href).pathname,'/film/tmdb:42','a legacy address moves to the canonical one');
 assert.equal(query('#film-screen-status').textContent,'Только в каталоге');
-assert.notEqual(query('#film-screen').dataset.filmId,'heat-1995');
+assert.notEqual(query('#film-screen').dataset.filmId,'film:heat-1995');
 
+fetches.length=0;
 window.location.href='https://iptv.example/film/tmdb_0';
 assert.equal(run('filmIdFromLocation()'),null,'a malformed tmdb segment is not a film route');
 run(`filmScreen=null;applyFilmScreen(filmIdFromLocation())`);
 assert.equal(run('filmScreen'),null);
 assert.equal(fetches.length,0);
 
-assert.equal(run(`filmIdFromLocation('https://iptv.example/film/film%3Atmdb%3A603')`),'film:tmdb:603');
-assert.equal(run(`filmIdFromLocation('https://iptv.example/film/tmdb_tv%3A88')`),'tmdb_tv:88');
+assert.equal(run(`filmIdFromLocation('https://iptv.example/film/tmdb:603')`),'film:tmdb:603');
+assert.equal(run(`filmIdFromLocation('https://iptv.example/film/tmdb_tv:88')`),'film:tmdb_tv:88');
 assert.equal(run(`filmIdFromLocation('https://iptv.example/film/%2574mdb_603')`),null);
 assert.equal(run(`filmIdFromLocation('https://iptv.example/film/${encodeURIComponent('Жара')}')`),null);
 assert.equal(run(`filmIdFromLocation('https://iptv.example/film/tmdb_42/title')`),null);
@@ -196,7 +198,7 @@ const openAt=cardHtml.indexOf('class="film-open"');
 const openEnd=cardHtml.indexOf('</a>',openAt);
 assert.ok(openAt>=0&&openEnd>openAt);
 assert.match(cardHtml,/href="\/film\/heat-1995"/);
-assert.match(cardHtml,/data-film-id="heat-1995"/);
+assert.match(cardHtml,/data-film-id="film:heat-1995"/);
 assert.equal(cardHtml.slice(openAt,openEnd).includes('<a'),false,'the film link does not contain another link');
 assert.ok(cardHtml.indexOf('letterboxd-link')===-1||cardHtml.indexOf('letterboxd-link')>openEnd);
 assert.ok(cardHtml.indexOf('data-channel')===-1||cardHtml.indexOf('data-channel')>openEnd);
@@ -216,16 +218,16 @@ function activate(extra,resolver){
 }
 window.history.replaceState(null,'',listHref);
 run(`filmScreen=null`);
-const entered=activate({},selector=>selector==='a.film-open'?{dataset:{filmId:'heat-1995'},href:'/film/heat-1995'}:null);
+const entered=activate({},selector=>selector==='a.film-open'?{dataset:{filmId:'film:heat-1995'},href:'/film/heat-1995'}:null);
 assert.equal(entered.prevented,true,'Enter on the film link stays in the page');
 assert.equal(new URL(window.location.href).pathname,'/film/heat-1995');
 assert.equal(fetches.length,0);
 window.history.back();
-assert.equal(focused.at(-1),'a.film-open[data-film-id="heat-1995"]');
-const modified=activate({metaKey:true},selector=>selector==='a.film-open'?{dataset:{filmId:'tmdb_42'},href:'/film/tmdb_42'}:selector==='article.movie-card'?{dataset:{filmId:'tmdb_42'}}:null);
+assert.equal(focused.at(-1),'a.film-open[data-film-id="film:heat-1995"]');
+const modified=activate({metaKey:true},selector=>selector==='a.film-open'?{dataset:{filmId:'tmdb_42'},href:'/film/tmdb:42'}:selector==='article.movie-card'?{dataset:{filmId:'tmdb_42',filmRoute:'film:tmdb:42'}}:null);
 assert.equal(modified.prevented,false,'a modified click follows the real link');
 assert.equal(new URL(window.location.href).pathname,'/','a new-tab click does not replace the list');
-const nested=activate({},selector=>selector==='a.film-open'?null:selector==='a,button,summary,input,select,label,textarea'?{tag:'a'}:selector==='article.movie-card'?{dataset:{filmId:'heat-1995'}}:null);
+const nested=activate({},selector=>selector==='a.film-open'?null:selector==='a,button,summary,input,select,label,textarea'?{tag:'a'}:selector==='article.movie-card'?{dataset:{filmId:'heat-1995',filmRoute:'film:heat-1995'}}:null);
 assert.equal(nested.prevented,false);
 assert.equal(new URL(window.location.href).pathname,'/');
 

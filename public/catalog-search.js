@@ -1,5 +1,5 @@
 // AIR-935 (ADR 0243 decisions 4, 5, 7 and 10, slice S7): the Main «Весь каталог» surface, since AIR-1035 only on `/films`. It is the consumer of the read contract that AIR-934 registered
-// (`GET /api/catalog/search`, `film-search/1`) and of the compatible permalink route (`/film/film%3A<id>`, `film-detail/1`). It adds no endpoint, no query shape,
+// (`GET /api/catalog/search`, `film-search/1`) and of the compatible permalink route (`/film/<id without film:>`, `film-detail/1`). It adds no endpoint, no query shape,
 // no ranking, no cap and no storage of its own: every Film, its order, its typed title state and its match provenance come from the reader, and this file only
 // asks for pages and presents them. AIR-940 (S10) retired the temporary consumer constant: the surface is ordinary Main search.
 //
@@ -110,8 +110,8 @@ const CatalogSearch=(()=>{
   if(matched.kind==='alias')return 'Совпало с другим названием';
   return '';
  }
- // The permalink is `film.id`, always: the reader's `permalink` seam is null by design, so the link is built from the id with the same one-segment encoding as the route.
- function filmLink(filmId){return typeof filmId==='string'&&FILM_ID.test(filmId)?'/film/'+encodeURIComponent(filmId):null;}
+ // The permalink is `film.id`, always: the reader's `permalink` seam is null by design, so the link is built from the id by the one page address builder (`ReturnHome.filmPath`).
+ function filmLink(filmId){return typeof filmId==='string'&&FILM_ID.test(filmId)?ReturnHome.filmPath(filmId):null;}
  function posterSrc(value){return typeof value==='string'&&/^https:\/\/[^\s"'<>]+$/.test(value)?value:null;}
  const VERDICT_TEXT={
   absent:'Фильма с таким идентификатором в каталоге нет.',

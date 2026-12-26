@@ -935,7 +935,7 @@ const coverageOf=out=>out.body.predictions.coverage;
  for(const out of [byFilm,byLid]){
   assert.equal(out.http,200);
   assert.equal(out.body.identity.filmId,'film:lb:lo1');
-  assert.equal(out.body.identity.permalink,'/film/lo1','the permalink goes through the lid\'s trusted claim');
+  assert.equal(out.body.identity.permalink,'/film/lb:lo1','the permalink is the Film\'s own id');
   assert.deepEqual(out.body.predictions.eligibility,{status:'not_eligible',reason:'lid_only_deferred'});
   assert.notEqual(out.body.predictions.status,undefined,'the read value status is still stated by the read itself');
  }
@@ -968,7 +968,7 @@ const coverageOf=out=>out.body.predictions.coverage;
  const attached=await read(file,'film:lb:lo1');
  assert.equal(attached.http,200);
  assert.equal(attached.body.identity.filmId,'film:lb:lo1','the minted id never changes');
- assert.equal(attached.body.identity.permalink,'/film/tmdb_603');
+ assert.equal(attached.body.identity.permalink,'/film/lb:lo1');
  assert.ok(!('eligibility' in attached.body.predictions),'no eligibility statement after the attach');
  assert.equal((await read(file,'tmdb_603')).body.identity.filmId,'film:lb:lo1','found by the movie as well');
 }

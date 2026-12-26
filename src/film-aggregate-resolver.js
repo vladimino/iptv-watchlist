@@ -59,6 +59,10 @@ export function parseTypedFilmId(input){
  throw new FilmAggregateInvalid();
 }
 
+// The one server builder of a Film page address (ADR 0243 decision 5): `/film/` plus the `film.id` without its `film:` prefix, as one path segment with
+// its colons written literally (`/film/tmdb:643413`). The page segment reads back by `filmPageInputs` (film-detail-route.js).
+export const filmPagePath=filmId=>'/film/'+encodeURIComponent(filmId.slice('film:'.length)).replace(/%3A/g,':');
+
 // The request's statement budget (decision 7): the final identity fence is reserved first, so no section read can consume it.
 export function createStatementBudget(limit=REQUEST_STATEMENT_BUDGET){
  let used=0,reserved=0;
@@ -313,8 +317,8 @@ export function evaluate(request,keys,snapshot,generation){
  }
  const overflow=Object.entries(authorized).filter(([,list])=>list.length>AUTHORIZED_ALIASES_PER_SCHEME).map(([scheme])=>scheme);
  for(const scheme of overflow)authorized[scheme]=authorized[scheme].slice(0,AUTHORIZED_ALIASES_PER_SCHEME);
- // AIR-387: /film/tmdb_<n> for the one trusted TMDB movie, else /film/<lid> for the one verified lid; otherwise no permalink.
- const permalink=authorized.tmdb_movie.length===1?'/film/tmdb_'+authorized.tmdb_movie[0]:authorized.tmdb_movie.length===0&&authorized.letterboxd_lid.length===1?'/film/'+authorized.letterboxd_lid[0]:null;
+ // ADR 0243 decision 5: the permalink of a Film is its own `film.id`, never an alias spelling.
+ const permalink=filmPagePath(survivor);
  claims.sort((a,b)=>a.scheme<b.scheme?-1:a.scheme>b.scheme?1:a.value<b.value?-1:a.value>b.value?1:0);
  return {result:{verdict:chain.length?'redirected':'found',reason:null,filmId:survivor,redirectedFrom:chain,claims,authorized,aliasOverflow:overflow,permalink}};
 }

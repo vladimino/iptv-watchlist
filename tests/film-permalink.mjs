@@ -1,5 +1,5 @@
-// AIR-387: one permanent URL per film. `/film/tmdb_<n>` is the permalink of a TMDB movie, the Letterboxd id stays an alias that opens the same
-// page, and a verified catalog-only film has a full internal page whatever its shows or prediction say. Local stand-ins only: no network, no TMDB.
+// AIR-387, ADR 0243 decision 5: one permanent URL per film, `/film/film%3A…` built from the server-proved `film.id`. The Letterboxd id and `tmdb_<n>` stay spellings
+// that open the same page and move to it, and a verified catalog-only film has a full internal page whatever its shows or prediction say. Local stand-ins only: no network, no TMDB.
 import {sectionsOf,FILM_SECTIONS_QUERY} from './support/film-page-sections-fixture.mjs';
 import fs from 'node:fs';
 import vm from 'node:vm';
@@ -32,9 +32,9 @@ const live=vm.createContext({Date,Intl,Set,Map,URL,URLSearchParams,JSON,window,d
   if(path.startsWith('/api/catalog/film-id/')&&!plan.has(path)){
    const segment=decodeURIComponent(path.split('/film-id/')[1]||'');
    const movie=/^tmdb_([1-9]\d{0,11})$/.exec(segment);
-   const row=programmeFilms.find(item=>String(item.id)===segment);
+   const row=programmeFilms.find(item=>String(item.id)===segment||item.filmId===segment);
    const proven=row?.tmdbLink?.status==='resolved'&&row.tmdbLink.link?.type==='movie'?String(row.tmdbLink.link.id):null;
-   const body=movie?{contract:'film-detail/1',verdict:'found',filmId:'film:tmdb:'+movie[1],requested:{scheme:'tmdb_movie',value:movie[1]},display:{state:'resolved',title:{value:''}},claims:[{scheme:'tmdb',value:movie[1]}]}:{contract:'film-detail/1',verdict:'found',filmId:'film:'+segment,requested:{scheme:'letterboxd_lid',value:segment},display:{state:'resolved',title:{value:''}},claims:proven?[{scheme:'letterboxd',value:segment},{scheme:'tmdb',value:proven}]:[{scheme:'letterboxd',value:segment}]};
+   const body=movie?{contract:'film-detail/1',verdict:'found',filmId:'film:tmdb:'+movie[1],requested:{scheme:'tmdb_movie',value:movie[1]},display:{state:'resolved',title:{value:''}},claims:[{scheme:'tmdb',value:movie[1]}]}:{contract:'film-detail/1',verdict:'found',filmId:row?.filmId||'film:'+segment,requested:{scheme:'letterboxd_lid',value:segment},display:{state:'resolved',title:{value:''}},claims:proven?[{scheme:'letterboxd',value:segment},{scheme:'tmdb',value:proven}]:[{scheme:'letterboxd',value:segment}]};
    body.sections=sectionsOf(row||{catalogOnly:true,shows:[]},row?vm.runInContext('enrichment',live).films?.[row.id]||{}:{});
    return Promise.resolve({ok:true,status:200,json:async()=>body,headers:{get(){return null;}}});
   }
@@ -50,7 +50,7 @@ const html=id=>query(id).innerHTML;
 
 const movie=n=>({status:'resolved',reason:null,link:{type:'movie',id:String(n)},links:[],attributes:{types:['movie'],ids:[String(n)]}});
 const tv=n=>({status:'resolved',reason:null,link:{type:'tv',id:String(n)},links:[],attributes:{types:['tv'],ids:[String(n)]}});
-const lid=(id,tmdbId,tmdbLink,extra={})=>({id,title:'Фильм '+id,original:'Original '+id,year:2001,runtime:100,genres:['Драма'],directors:[],actors:[],shows:[],synopsis:'секретный сюжет',tmdbId,...(tmdbLink===undefined?{}:{tmdbLink}),...extra});
+const lid=(id,tmdbId,tmdbLink,extra={})=>({id,title:'Фильм '+id,original:'Original '+id,year:2001,runtime:100,genres:['Драма'],directors:[],actors:[],shows:[],synopsis:'секретный сюжет',tmdbId,...(tmdbLink===undefined?{}:{tmdbLink}),filmId:tmdbId&&/^[1-9]\d*$/.test(tmdbId)?'film:tmdb:'+tmdbId:'film:'+id,...extra});
 const realNow=Date.now,now=Date.now(),hour=3600000;
 const setFilms=list=>{programmeFilms=list;live.listFilms=list;run('films=listFilms');};
 const reset=({programmeReady=true}={})=>{
@@ -58,34 +58,30 @@ const reset=({programmeReady=true}={})=>{
  run(`films=[];report={runId:'G1',people:{directors:[],actors:[]},updatedAt:'2026-10-24T12:00:00Z',window:{from:${now-72*hour},to:${now+24*hour}}};enrichment={profile:null,films:{}};urlReady=true;typedFilmReads.clear();findsSource={films:[],programmeRunId:null,generatedAt:null,ready:false,error:false,watchedMarkEnabled:false};programmeReady=${programmeReady};programmeRefreshError=false;filmScreen=null;filmHistory={filmId:null,status:'idle',events:[],data:null,error:null,truncated:false,token:0};similarMarkup=''`);
 };
 
-// ---- 1. Which films earn the TMDB permalink ----
+// ---- 1. Which films have a link: only a proven canonical film.id, never a spelling built from a TMDB number or a Letterboxd id ----
 reset();
-assert.equal(run('routeTmdb("tmdb_42")'),'42');
-for(const bad of ['tmdb_0','tmdb_042','tmdb_tv_42','tmdb_4.2','TMDB_42','tmdb_','tmdb_1234567890123','heat-1995','tmdb_42x',null,undefined,''])assert.equal(run('routeTmdb(input)',bad),null,'not a permalink: '+String(bad));
 setFilms([lid('heat-1995','42',movie(42))]);
-assert.equal(run('filmPermalinkId(listFilms[0])'),'tmdb_42','a record that proves a movie gets the permalink');
-assert.equal(run('filmPath(listFilms[0])'),'/film/tmdb_42');
-for(const [name,film] of [
- ['no tmdbLink (a record from before the field)',lid('a','42',undefined)],['tv link',lid('a','42',tv(42))],['link disagrees with the id',lid('a','42',movie(43))],
- ['unresolved',lid('a','42',{status:'unresolved',reason:'no_tmdb_link',link:null,links:[],attributes:{types:[],ids:[]}})],['review',lid('a','42',{status:'review',reason:'multiple_tmdb_links',link:null,links:[],attributes:{}})],
- ['no tmdbId',lid('a',null,movie(42))],['zero id',lid('a','0',movie(0))],['leading zero',lid('a','042',movie(42))],['not a number',lid('a','4x',movie(4))],['too long',lid('a','1234567890123',movie('1234567890123'))],
- ['link without a type',lid('a','42',{status:'resolved',link:{id:'42'}})],['link id as a number',lid('a','42',{status:'resolved',link:{type:'movie',id:43}})]]){
- setFilms([film]);
- assert.equal(run('filmPermalinkId(listFilms[0])'),'a','keeps the Letterboxd id: '+name);
- assert.equal(run('filmPath(listFilms[0])'),'/film/a');
+assert.equal(run('filmPermalinkId(listFilms[0])'),'film:tmdb:42');
+assert.equal(run('filmPath(listFilms[0])'),'/film/tmdb:42');
+for(const [name,film,expected] of [
+ ['a canonical id on the row itself',{id:'film:20o6',title:'x'},'film:20o6'],['filmId wins over a legacy id',{id:'a',filmId:'film:a'},'film:a'],
+ ['no filmId, a proven movie link',{...lid('a','42',movie(42)),filmId:undefined},''],['no filmId, a tmdb_ id',{id:'tmdb_42',tmdbId:'42',canonicalIdentity:'tmdb:42'},''],['a filmId that is not canonical',{id:'a',filmId:'tmdb_42'},'']]){
+ assert.equal(run('filmPermalinkId(input)',film),expected,name);
+ assert.equal(run('filmPath(input)',film),expected?'/film/'+expected.slice(5):null,name);
 }
-setFilms([lid('a','42',movie(42)),lid('b','42',movie(42))]);
-assert.deepEqual([run('filmPermalinkId(listFilms[0])'),run('filmPermalinkId(listFilms[1])')],['a','b'],'a number held by two loaded films is ambiguous: both keep their ids');
-setFilms([lid('a','42',movie(42)),lid('b','42',tv(42))]);
-assert.deepEqual([run('filmPermalinkId(listFilms[0])'),run('filmPermalinkId(listFilms[1])')],['tmdb_42','b'],'a TV record of the same number is another namespace and does not block the movie');
-setFilms([lid('tmdb_42','7',movie(7))]);
-assert.equal(run('filmPermalinkId(listFilms[0])'),'tmdb_42','a film whose own id is already a TMDB route keeps it');
+setFilms([{...lid('a','42',movie(42)),filmId:undefined}]);
+{
+ const bare=run('card(listFilms[0])');
+ assert.doesNotMatch(bare,/film-open|data-film-route|href="\/film\//,'an unproven row renders as plain text');
+ assert.match(bare,/Фильм a/);
+}
 
 // ---- 2. The programme card links to the permalink; the alias route opens the same film ----
 setFilms([lid('heat-1995','42',movie(42)),lid('plain','77',undefined)]);
 const card=run('card(listFilms[0])'),plain=run('card(listFilms[1])');
-assert.match(card,/<a class="film-open" href="\/film\/tmdb_42" data-film-id="tmdb_42">/,'a proven movie links to its permalink');
-assert.match(plain,/<a class="film-open" href="\/film\/plain" data-film-id="plain">/,'an unproven one keeps its Letterboxd id');
+assert.match(card,/<a class="film-open" href="\/film\/tmdb:42" data-film-id="film:tmdb:42">/,'the card links the canonical id');
+assert.match(card,/data-film-route="film:tmdb:42"/);
+assert.match(plain,/<a class="film-open" href="\/film\/tmdb:77" data-film-id="film:tmdb:77">/);
 {
  run('resolveFilm("tmdb_42")');run('resolveFilm("heat-1995")');run('resolveFilm("tmdb_77")');
  await tick();await tick();
@@ -118,12 +114,12 @@ const before=stack.length;
 plan.set('/api/catalog/film-id/heat-1995',{status:200,body:{contract:'film-detail/1',verdict:'found',filmId:'film:tmdb:42',requested:{scheme:'letterboxd_lid',value:'heat-1995'},display:{state:'resolved',title:{value:'Фильм heat-1995'}},claims:[{scheme:'letterboxd',value:'heat-1995'},{scheme:'tmdb',value:'42'}]}});
 run('filmScreen=null;applyFilmScreen("heat-1995")');
 await tick();await tick();
-assert.equal(new URL(window.location.href).pathname,'/film/tmdb_42','the visible URL is the permanent one');
+assert.equal(new URL(window.location.href).pathname,'/film/tmdb:42','the visible URL is the permanent one');
 assert.equal(new URL(window.location.href).searchParams.get('return'),'/?q=heat','the return target survives');
 assert.equal(stack.length,before,'no new history entry');
-assert.equal(run('filmScreen'),'tmdb_42');
+assert.equal(run('filmScreen'),'film:tmdb:42');
 assert.equal(query('#film-screen-title').textContent,'Фильм heat-1995');
-assert.equal(query('#film-screen').dataset.filmId,'tmdb_42');
+assert.equal(query('#film-screen').dataset.filmId,'film:tmdb:42');
 // An unproven film is not rewritten, and a reload of the alias still opens it.
 reset();
 setFilms([lid('plain','77',undefined)]);
@@ -132,13 +128,13 @@ run('filmScreen=null;applyFilmScreen("plain")');
 assert.equal(new URL(window.location.href).pathname,'/film/plain');
 
 // ---- 3. A catalog-only film: the permanent read, every state ----
-const entry=(n,extra={})=>({id:'tmdb_'+n,tmdbId:String(n),canonicalIdentity:'tmdb:'+n,title:'Каталожный '+n,original:'Catalog '+n,year:2020,runtime:101,genres:['Триллер'],poster:null,url:'https://www.themoviedb.org/movie/'+n,directors:[{id:'tmdb_director/1',name:'Режиссёр'}],actors:[{id:'tmdb_actor/2',name:'Актёр'}],shows:[],availableNow:false,nextStart:null,availableUntil:null,prediction:{predictedRating:4.6,probability4Plus:.8,confidence:'high',matchSignals:['Расследование'],mainRisk:'Медленный старт',moodIds:['dark']},fingerprint:{plotMechanics:['investigation'],moodIds:['dark'],execution:{}},...extra});
+const entry=(n,extra={})=>({id:'tmdb_'+n,filmId:'film:tmdb:'+n,tmdbId:String(n),canonicalIdentity:'tmdb:'+n,title:'Каталожный '+n,original:'Catalog '+n,year:2020,runtime:101,genres:['Триллер'],poster:null,url:'https://www.themoviedb.org/movie/'+n,directors:[{id:'tmdb_director/1',name:'Режиссёр'}],actors:[{id:'tmdb_actor/2',name:'Актёр'}],shows:[],availableNow:false,nextStart:null,availableUntil:null,prediction:{predictedRating:4.6,probability4Plus:.8,confidence:'high',matchSignals:['Расследование'],mainRisk:'Медленный старт',moodIds:['dark']},fingerprint:{plotMechanics:['investigation'],moodIds:['dark'],execution:{}},...extra});
 const answerOf=(n,extra={},runId='G1')=>{
  const film=entry(n,extra),sections=sectionsOf({catalogOnly:true,shows:film.shows},{prediction:film.prediction,fingerprint:film.fingerprint,actualRating:film.actualRating,watched:film.watched});
  return {contract:'film-detail/1',verdict:'found',filmId:'film:tmdb:'+n,requested:{scheme:'tmdb_movie',value:String(n)},display:{state:'resolved',title:{value:film.title}},claims:[{scheme:'tmdb',value:String(n)}],sections:{metadata:{state:'resolved',year:film.year,runtime:film.runtime,genres:film.genres,originalTitle:film.original,poster:film.poster,synopsis:null,url:film.url},credits:{state:'resolved',people:[{personId:'person:1',role:'director',name:'Режиссёр'},{personId:'person:2',role:'actor',name:'Актёр'}]},...sections,availability:{...sections.availability,programmeRunId:runId}}};
 };
 const found=(n,extra,runId)=>({status:200,body:answerOf(n,extra,runId)});
-const planFilm=(n,extra,runId)=>plan.set('/api/catalog/film-id/tmdb_'+n,found(n,extra,runId));
+const planFilm=(n,extra,runId)=>{const answer=found(n,extra,runId);plan.set('/api/catalog/film-id/tmdb_'+n,answer);plan.set('/api/catalog/film-id/film%3Atmdb%3A'+n,answer);};
 const open=async id=>{run(`filmScreen=null;applyFilmScreen("${id}")`);for(let i=0;i<4;i++)await tick();};
 
 reset();
@@ -185,11 +181,11 @@ await open('tmdb_50');assert.equal(fetches.length,1,'the keyed read is not repea
 // AIR-935: a canonical `film:` permalink reads its own sections; it needs no TMDB claim and no second read.
 {
  reset();
- window.history.replaceState(null,'','https://iptv.example/film/film%3A20o6');
+ window.history.replaceState(null,'','https://iptv.example/film/20o6');
  plan.set('/api/catalog/film-id/film%3A20o6',{status:200,body:{...answerOf(8292,{original:'Four Brothers'}),filmId:'film:20o6',requested:{scheme:'film',value:'20o6'},display:{state:'resolved',title:{value:'Кровь за кровь'}}}});
  await open('film:20o6');
  assert.deepEqual(fetches.map(f=>f.url),['/api/catalog/film-id/film%3A20o6'+FILM_SECTIONS_QUERY]);
- assert.equal(new URL(window.location.href).pathname,'/film/film%3A20o6','the film: permalink is not rewritten to tmdb_');
+ assert.equal(new URL(window.location.href).pathname,'/film/20o6','the film: permalink is not rewritten to tmdb_');
  assert.equal(run('filmScreen'),'film:20o6');
  assert.equal(query('#film-screen-title').textContent,'Кровь за кровь');
  assert.match(html('#film-screen-score'),/прогноз<\/p><strong>4\.6<\/strong>/);
@@ -350,27 +346,27 @@ const failedReads=fetches.length;run('renderFilmShell()');await tick();await tic
 // ---- 5. Finds and Similar open the internal page, never TMDB ----
 reset();
 {
- const verified=entry(71),unverified=entry(72,{canonicalIdentity:null}),otherNamespace=entry(73,{canonicalIdentity:'tmdb_tv:73'});
+ const verified=entry(71),unverified=entry(72,{canonicalIdentity:null,filmId:undefined}),otherNamespace=entry(73,{canonicalIdentity:'tmdb_tv:73',filmId:undefined});
  const finds=film=>run('findsCard(input,now)',{...film,prediction:{predictedRating:4.6,probability4Plus:.8,confidence:'high',matchSignals:[]},shows:[{channelId:'c',channel:'К',start:now-hour,end:now+hour}]});
  live.now=now;
- assert.match(finds(verified),/<h3><a class="film-open" href="\/film\/tmdb_71" data-film-id="tmdb_71">Каталожный 71<\/a>/);
- for(const bad of [unverified,otherNamespace]){const markup=finds(bad);assert.doesNotMatch(markup,/class="film-open"/,'no internal link without a verified movie identity');assert.doesNotMatch(markup,/themoviedb\.org/);}
- assert.match(run('similarTitle(input)',verified),/<button type="button" class="film-similar-open" data-similar-open="tmdb_71">/);
- for(const bad of [unverified,otherNamespace])assert.equal(run('similarTitle(input)',bad),bad.title,'plain text without a verified identity');
+ assert.match(finds(verified),/<h3><a class="film-open" href="\/film\/tmdb:71" data-film-id="film:tmdb:71">Каталожный 71<\/a>/);
+ for(const bad of [unverified,otherNamespace]){const markup=finds(bad);assert.doesNotMatch(markup,/class="film-open"/,'no internal link without a canonical film.id');assert.doesNotMatch(markup,/themoviedb\.org/);}
+ assert.match(run('similarTitle(input)',verified),/<button type="button" class="film-similar-open" data-similar-open="film:tmdb:71">/);
+ for(const bad of [unverified,otherNamespace])assert.equal(run('similarTitle(input)',bad),bad.title,'plain text without a canonical film.id');
  setFilms([lid('heat-1995','74',movie(74))]);
- assert.match(run('similarTitle(input)',{id:'heat-1995',title:'Жара'}),/data-similar-open="tmdb_74"/,'a loaded film opens by its permalink');
+ assert.match(run('similarTitle(input)',{id:'heat-1995',title:'Жара'}),/data-similar-open="film:tmdb:74"/,'a loaded film opens by its permalink');
 }
 // Clicking a find opens the internal film page and keeps the way home.
 reset();
 {
  window.history.replaceState(null,'','https://iptv.example/?q=find');
  let prevented=0;
- const link={dataset:{filmId:'tmdb_71'},href:'https://iptv.example/film/tmdb_71'};
+ const link={dataset:{filmId:'film:tmdb:71'},href:'https://iptv.example/film/tmdb:71'};
  live.clickEvent={target:{closest(selector){return selector==='a.film-open'?link:selector==='[data-finds-watched]'||selector==='[data-finds-undo]'?null:null;}},button:0,preventDefault(){prevented++;}};
  planFilm(71);
  run('onFindsClick(clickEvent)');await tick();await tick();
  assert.equal(prevented,1,'the click does not follow the link');
- assert.equal(new URL(window.location.href).pathname,'/film/tmdb_71');
+ assert.equal(new URL(window.location.href).pathname,'/film/tmdb:71');
  assert.equal(new URL(window.location.href).searchParams.get('return'),'/?q=find','the return target is the programme the click came from');
  assert.equal(query('#film-screen-title').textContent,'Каталожный 71');
  // A modified click is left to the browser.
@@ -400,19 +396,20 @@ reset();
 // ---- AIR-697: the composed upgrade of a sealed placeholder (the server emits the typed movie-link proof of the verified sole owner) ----
 reset();
 {
- const upgraded={id:'new1',title:'New Film',tmdbId:90,tmdbLink:{status:'resolved',link:{type:'movie',id:'90'}},genres:['Drama'],directors:[],actors:[],shows:[],scheduleKnown:false};
- const bare={...upgraded};delete bare.tmdbLink;
+ const upgraded={id:'new1',filmId:'film:lid:new1',title:'New Film',tmdbId:90,tmdbLink:{status:'resolved',link:{type:'movie',id:'90'}},genres:['Drama'],directors:[],actors:[],shows:[],scheduleKnown:false};
+ const bare={...upgraded};delete bare.filmId;
  setFilms([bare]);
- assert.equal(run('filmPermalinkId(listFilms[0])'),'new1','without the typed proof the Letterboxd id stays');
+ assert.equal(run('filmPermalinkId(listFilms[0])'),'','without a proven film.id there is no link');
  setFilms([upgraded]);
- assert.equal(run('filmPermalinkId(listFilms[0])'),'tmdb_90','with the typed proof the member earns the permalink');
+ assert.equal(run('filmPermalinkId(listFilms[0])'),'film:lid:new1','the proven member links its Film');
  run('resolveFilm("new1")');run('resolveFilm("tmdb_90")');await tick();await tick();
  assert.equal(run('resolveFilm("new1").film.id'),'new1');
  const alias=run('resolveFilm("tmdb_90")');
  assert.deepEqual([alias.film.id,alias.status,alias.alias],['new1','ready',true],'the permalink opens the same member, not a second card');
- setFilms([upgraded,{...upgraded,id:'other'}]);
+ setFilms([upgraded,{...upgraded,id:'other',filmId:'film:lid:other'}]);
  const both=run('resolveFilm("tmdb_90")');
- assert.equal(both.film.id,'film:tmdb:90','two members claiming the number do not pick one');
+ assert.equal(both.film.filmId,'film:tmdb:90','two members claiming the number do not pick one');
+ assert.equal(both.film.id,'tmdb_90','the page keys its stored facts by the storage id, never by the film.id');
  assert.notEqual(both.source,'programme');
 }
 
@@ -421,7 +418,7 @@ reset();
  reset();
  const placeholder={id:'new1',title:'New Film',url:'https://letterboxd.com/film/new1/',poster:null,genres:[],directors:[],actors:[],tmdbLink:{status:'unresolved'},shows:[],scheduleKnown:false};
  const composed=composeWatchlist({snapshot:{version:1,snapshotId:'s',lastSuccessAt:null,stale:false,films:[{lid:'new1',title:'New Film',url:placeholder.url}]},generation:{watchlist:{updatedAt:'x',films:[placeholder]},programme:{films:[],catalogFilms:[]}},identityByLid:new Map([['new1',90]]),enrichmentByLid:new Map([['new1',{tmdbId:90,poster:'/p.jpg',genres:['Drama'],synopsis:'S',runtime:118}]])}).doc.films;
- setFilms(JSON.parse(JSON.stringify(composed)));
+ setFilms(JSON.parse(JSON.stringify(composed)).map(row=>({...row,filmId:'film:lid:new1'})));
  window.history.replaceState(null,'','https://iptv.example/film/new1?return=%2F%3Fq%3Dnew');
  const proved={contract:'film-detail/1',verdict:'found',filmId:'film:lid:new1',requested:{scheme:'letterboxd_lid',value:'new1'},display:{state:'resolved',title:{value:'New Film'}},claims:[{scheme:'letterboxd',value:'new1'},{scheme:'tmdb',value:'90'}]};
  plan.set('/api/catalog/film-id/new1',{status:200,body:proved});
@@ -429,12 +426,12 @@ reset();
  const before=stack.length;
  run('filmScreen=null;applyFilmScreen("new1")');
  await tick();await tick();
- assert.equal(new URL(window.location.href).pathname,'/film/tmdb_90','the visible URL becomes the permanent one');
+ assert.equal(new URL(window.location.href).pathname,'/film/lid:new1','the visible URL becomes the permanent one');
  assert.equal(new URL(window.location.href).searchParams.get('return'),'/?q=new','the return target survives');
  assert.equal(stack.length,before,'no new history entry');
- assert.equal(query('#film-screen').dataset.filmId,'tmdb_90');
+ assert.equal(query('#film-screen').dataset.filmId,'film:lid:new1');
  reset();
- setFilms(JSON.parse(JSON.stringify(composed)));
+ setFilms(JSON.parse(JSON.stringify(composed)).map(row=>({...row,filmId:'film:lid:new1'})));
  window.history.replaceState(null,'','https://iptv.example/film/tmdb_90');
  run('filmScreen=null;applyFilmScreen("tmdb_90")');
  await tick();await tick();
@@ -458,7 +455,7 @@ plan.set('/api/catalog/film-id/old-lid',{status:200,body:{contract:'film-detail/
 window.history.replaceState(null,'','https://iptv.example/film/old-lid');
 run('filmScreen=null;applyFilmScreen("old-lid")');
 await tick();await tick();
-assert.equal(new URL(window.location.href).pathname,'/film/tmdb_9','the address follows the survivor movie claim, not the programme link');
+assert.equal(new URL(window.location.href).pathname,'/film/lid:A','the address is the survivor Film of the typed read, not the programme link');
 assert.equal(query('#film-screen-title').textContent,'Фильм A');
 assert.notEqual(run('resolveFilm("old-lid").source'),'programme');
 // The same survivor keeps the programme shows and takes the canonical title.
@@ -508,18 +505,18 @@ run("report.runId='G2'");
 window.history.replaceState(null,'','https://iptv.example/film/old-lid');
 run('filmScreen=null;applyFilmScreen("old-lid")');
 await tick();
-assert.equal(new URL(window.location.href).pathname,'/film/old-lid','a stale movie claim does not change the address');
+assert.equal(new URL(window.location.href).pathname,'/film/old-lid','a stale verdict does not change the address');
 assert.equal(run('filmScreen'),'old-lid');
 lidReleases[0]({contract:'film-detail/1',verdict:'found',filmId:'film:tmdb:8',display:{state:'resolved',title:{value:'Канон B'}},claims:[{scheme:'letterboxd',value:'old-lid'},{scheme:'tmdb',value:'8'}]});
 await tick();await tick();
-assert.equal(new URL(window.location.href).pathname,'/film/tmdb_8','the address follows only the fresh movie claim');
+assert.equal(new URL(window.location.href).pathname,'/film/tmdb:8','the address follows only the fresh survivor');
 assert.equal(query('#film-screen-title').textContent,'Канон B');
 
-// A «Начал просмотр» Event links the canonical Film page when the read proved the Film; the stored TMDB link is the fallback.
-assert.match(run("eventHTML({type:'started',at:'2026-12-01T00:00:00.000Z',film:{id:'FQ2',title:'John Carter',tmdb:'49529',filmId:'film:tmdb:49529'}})"),/href="\/film\/film%3Atmdb%3A49529"/);
-assert.match(run("eventFilmHTML({id:'FQ2',title:'John Carter',tmdb:'49529'})"),/href="\/film\/tmdb_49529"/);
+// A «Начал просмотр» Event links only the canonical Film page; a stored TMDB number is no link.
+assert.match(run("eventHTML({type:'started',at:'2026-12-01T00:00:00.000Z',film:{id:'FQ2',title:'John Carter',tmdb:'49529',filmId:'film:tmdb:49529'}})"),/href="\/film\/tmdb:49529"/);
+assert.equal(run("eventFilmHTML({id:'FQ2',title:'John Carter',tmdb:'49529'})"),'John Carter');
 
 // The permanent read never writes and never asks a provider.
 assert.ok(fetches.every(f=>f.method==='GET'));
 assert.ok(!fetches.some(f=>/themoviedb|letterboxd\.com/.test(f.url)));
-console.log('Film permalink: proven-movie permalink and Letterboxd alias, in-place canonicalization with the return kept, one keyed typed read with sections, instant paint then proved sections, retry without stale data, film: permalink, no started/compare/synopsis, no flicker or mixed generations, internal Finds and Similar links, similar films from a catalog source, and no write or provider request passed');
+console.log('Film permalink: canonical film.id links, legacy spellings, in-place canonicalization with the return kept, one keyed typed read with sections, instant paint then proved sections, retry without stale data, film: permalink, no started/compare/synopsis, no flicker or mixed generations, internal Finds and Similar links, similar films from a catalog source, and no write or provider request passed');

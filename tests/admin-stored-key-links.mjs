@@ -32,7 +32,8 @@ const opened = href => new URL(href, 'https://iptv.example').searchParams.get('i
 assert.deepEqual(await resolve('film:Ab1x'), ['absent', null]);
 
 // The programme holds one record keyed by a lid and one keyed by a movie id.
-const records = [{id: 'film:Ab1x', storedId: 'Ab1x', inProgramme: true}, {id: 'film:tmdb:7', storedId: 'tmdb_7', inProgramme: true}];
+// ADR 0243 decision 5: the reader gives each record the Film its stored keys prove; the links use that canonical id, never a record id or a stored key.
+const records = [{id: 'film:Ab1x', storedId: 'Ab1x', filmId: 'film:tmdb:5', inProgramme: true}, {id: 'film:tmdb:7', storedId: 'tmdb_7', filmId: 'film:Cd2y', inProgramme: true}];
 const expected = new Map([['film:Ab1x', 'film:tmdb:5'], ['film:tmdb:7', 'film:Cd2y']]);
 const issue = id => ({id: 'metadata/incomplete/film:' + id, subject: {kind: 'film', id}, subsystem: 'metadata', category: 'incomplete', reason: 'metadata_missing', severity: 'warning', action: {}, progress: {}});
 const items = limboItems({issues: records.map(record => issue(record.id))}, {films: records});
