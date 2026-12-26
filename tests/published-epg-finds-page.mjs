@@ -2,6 +2,8 @@
 // never materializes the 96h catalogFilms dump. Offline sqlite stand-in; no Cloudflare.
 import assert from 'node:assert/strict';
 import * as PublishedEpg from '../src/published-epg.js';
+import {canonicalRecoveryProvider} from '../src/film-prediction-runtime.js';
+import {createPredictionViewRead} from '../src/prediction-view-reader.js';
 import {d1Standin} from './d1-standin.mjs';
 import {migrated,sql} from './prediction-d1-flow-lib.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
@@ -296,6 +298,34 @@ assert.equal(scalePage.tmdbIds.length,16);
  const statements=[];
  await PublishedEpg.readFindsPage({DB:d1Standin(parityFile,{onQuery:async text=>{statements.push(text);}})},{...input,predictionAuthority:'film_id'});
  assert.equal(statements.filter(text=>/published_epg_show/.test(text)).length,1,'the page and its shows stay one statement');
+ // Materially stale versions leave before the LIMIT: the page stays full with the next best Films, at the cost of one bound list in the same statement.
+ const staleVersions=legacy.tmdbIds.slice(0,8).map(tmdb=>'film:tmdb:'+tmdb+'|'+Number(tmdb).toString(16).padStart(64,'0'));
+ const full=await PublishedEpg.readFindsPage(env,{...input,predictionAuthority:'film_id',limit:80});
+ const refilled=await PublishedEpg.readFindsPage(env,{...input,predictionAuthority:'film_id',staleVersions});
+ assert.equal(refilled.tmdbIds.length,16,'stale Films take no page slot');
+ assert.deepEqual(refilled.tmdbIds,full.tmdbIds.slice(8,24),'the same order over what remains');
+ assert.deepEqual((await PublishedEpg.readFindsPage(env,{...input,staleVersions})).tmdbIds,legacy.tmdbIds,'legacy has no such list');
+ const excluding=PublishedEpg.findsPageQuery({...input,predictionAuthority:'film_id',staleVersions});
+ assert.equal(excluding.params.length,built.params.length+1,'one bound parameter however many versions');
+ const excludingPlan=sqliteSync([parityFile],{input:'EXPLAIN QUERY PLAN '+bind(excluding.sql,excluding.params)+';\n',encoding:'utf8'});
+ assert.equal(excludingPlan.status,0,excludingPlan.stderr);
+ assert.match(excludingPlan.stdout,/LIST SUBQUERY/,excludingPlan.stdout);
+ assert.doesNotMatch(excludingPlan.stdout,/CORRELATED LIST SUBQUERY/,'the list is built once, not per show');
+ // The list the runtime provider builds is in the form the page matches: a Film whose stored year differs from the current one leaves the page.
+ const top=Number(legacy.tmdbIds[0]),topFilm='film:tmdb:'+top,version=top.toString(16).padStart(64,'0');
+ sql(parityFile,`INSERT INTO film_prediction_basis (film_id,version_id,role,year_state,year_digest,year_digest_source,recorded_at) VALUES (${q(topFilm)},'${version}','generated_with','present','${'b'.repeat(64)}','field_row','${AT}');`
+  +`INSERT INTO film_metadata_field (film_id,field,tier,source,origin,observed_at,checked_at,value_digest,write_key,written_revision,updated_at) VALUES (${q(topFilm)},'year','released','tmdb','catalog_enrichment','${AT}','${AT}','${'c'.repeat(64)}','k',1,'${AT}');`);
+ const fromRuntime=(await canonicalRecoveryProvider(env.DB)).staleVersions();
+ assert.deepEqual(fromRuntime,[topFilm+'|'+version]);
+ assert.deepEqual((await PublishedEpg.readFindsPage(env,{...input,predictionAuthority:'film_id',staleVersions:fromRuntime})).tmdbIds,full.tmdbIds.slice(1,17));
+ // The request pays for one recovery read: the list and the later verdicts come from the same provider.
+ let providers=0;
+ const provider={coverage:'canonical',ready:true,revision:'r1',deniesPrediction:()=>false,deniesFingerprint:()=>false,materiallyStale:()=>false,staleVersions:()=>staleVersions,observe:async()=>({coverage:'canonical',ready:true,revision:'r1'})};
+ const scope=await createPredictionViewRead({facadeFor:()=>({route:async()=>({route:'film_id',token:'t'})}),recoveryFor:async()=>{providers++;return provider;}}).select({});
+ assert.deepEqual(await scope.staleVersions(),staleVersions);
+ await scope.recovery();
+ assert.equal(providers,1);
+ await scope.still();
 }
 
 // Without an open Stage A there is no source of consumed facts: the page is refused, never served as if nothing was watched.

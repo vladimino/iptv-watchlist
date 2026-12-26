@@ -499,11 +499,14 @@ export function findsPageQuery(input={}){
  const consumed=FINDS_CONSUMED_PERSONAL;
  const carry=typeof input.carryRunId==='string'&&input.carryRunId&&input.carryRunId!==programmeRunId?input.carryRunId:null;
  const head=carry?effectiveRows('s'):'s.programme_run_id=?',lead=carry?effectiveParams(programmeRunId,carry):[programmeRunId];
- const params=[...lead,from,to,minRating,minProbability,programmeRunId,programmeRunId];
+ // AIR-891: versions whose Film's material input has changed are not current (`film_id` only), so they leave before the LIMIT, not after it.
+ const stale=filmId&&Array.isArray(input.staleVersions)&&input.staleVersions.length?input.staleVersions:null;
+ const notStale=stale?" AND p.film_id||'|'||p.version_id NOT IN (SELECT value FROM json_each(?))":'';
+ const params=[...lead,from,to,minRating,minProbability,...(stale?[JSON.stringify(stale)]:[]),programmeRunId,programmeRunId];
  // AIR-946: in the floor page the exclusions correlate on `p.film_id` (equal to `s.film_id` by the join), so they run only for the shows whose prediction passes the floor, not for every show of the window.
  const onPointer=sql=>sql.replaceAll('s.film_id','p.film_id');
  const floor=filmId
-  ?FINDS_FILM_PREDICTION+" WHERE "+head+" AND s.start_ms>? AND s.start_ms<? AND s.basis='discovery' AND v.predicted_rating>=? AND v.probability_4plus>=? AND v.confidence<>'low' AND json_extract(v.payload_json,'$.stale') IS NOT 1"+FINDS_GENERATION_MEMBER+FINDS_CURRENT_MEMBER+consumed
+  ?FINDS_FILM_PREDICTION+" WHERE "+head+" AND s.start_ms>? AND s.start_ms<? AND s.basis='discovery' AND v.predicted_rating>=? AND v.probability_4plus>=? AND v.confidence<>'low' AND json_extract(v.payload_json,'$.stale') IS NOT 1"+notStale+FINDS_GENERATION_MEMBER+FINDS_CURRENT_MEMBER+consumed
   :"JOIN prediction_pointer p ON p.film_id=s.film_id WHERE "+head+" AND s.start_ms>? AND s.start_ms<? AND s.basis='discovery' AND p.predicted_rating>=? AND CAST(json_extract(p.display_json,'$.probability4Plus') AS REAL)>=? AND IFNULL(json_extract(p.display_json,'$.confidence'),'') NOT IN ('','low') AND json_extract(p.display_json,'$.stale') IS NOT 1"+onPointer(FINDS_GENERATION_MEMBER+FINDS_CURRENT_MEMBER+consumed);
  // The page selects its two sort keys, so the combined statement of `readFindsPage` can order the page Films itself.
  const rating=filmId?'MAX(v.predicted_rating)':'MAX(p.predicted_rating)',chance=filmId?'MAX(v.probability_4plus)':"MAX(CAST(json_extract(p.display_json,'$.probability4Plus') AS REAL))";

@@ -952,6 +952,7 @@ function findsPageInput(publication,query,now,predictionScope){
   period:query.period,
   lastChanceOnly:query.lastChanceOnly,
   showFilmIds:query.anticipatedShowIds,
+  staleVersions:query.staleVersions,
   minRating:Math.max(AVAILABLE_MIN_RATING,query.minPrediction||0),
   minProbability:Math.max(AVAILABLE_MIN_PROBABILITY,query.minProbability||0),
   limit:availablePageSqlLimit(query),
@@ -1075,6 +1076,7 @@ async function catalogAvailableRoute(env,request,options={}){
     query.anticipatedShowIds=query.anticipatedShowIds?query.anticipatedShowIds.filter(id=>ids.includes(id)):ids;
    }
    try{
+    if(predictionScope)query.staleVersions=await predictionScope.staleVersions();
     const page=await PublishedEpg.readFindsPage(env,findsPageInput(publication,query,now,predictionScope));
     if(options.observe)options.observe.capped=new Set(page.shows.map(show=>show.film_id)).size>=availablePageSqlLimit(query);
     logFindsStage(findsStage,'end');
