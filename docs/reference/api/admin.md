@@ -653,7 +653,7 @@ The route does not write `programme.json`, `titles.json`, `people.json`, `epg/pu
 
 ## Another TMDB id for a stopped Film: `/api/admin/films/<id>/tmdb-replace`
 
-[ADR 0305](../../adr/0305-a-dead-tmdb-movie-id-moves-to-its-imdb-proven-successor.md), amendment of 2026-12-26 (AIR-1190). Source: [`src/film-tmdb-replace.js`](../../../src/film-tmdb-replace.js), [`src/admin/film-tmdb-replace.js`](../../../src/admin/film-tmdb-replace.js). Test: [`tests/film-tmdb-replace.mjs`](../../../tests/film-tmdb-replace.mjs). The Film card shows it, and «Панель управления» links to it (`/admin/films?id=<id>#tmdb`).
+[ADR 0305](../../adr/0305-a-dead-tmdb-movie-id-moves-to-its-imdb-proven-successor.md), amendment of 2026-12-26. Source: [`src/film-tmdb-replace.js`](../../../src/film-tmdb-replace.js), [`src/admin/film-tmdb-replace.js`](../../../src/admin/film-tmdb-replace.js). Test: [`tests/film-tmdb-replace.mjs`](../../../tests/film-tmdb-replace.mjs). The Film card shows it, and «Панель управления» links to it (`/admin/films?id=<id>#tmdb`).
 
 - **GET** is a pure read: `{state: "none"}`, `{state: "stopped", tmdbId, failures}` or `{state: "blocked", tmdbId, failures, reason}`.
 - **POST** needs the owner's Access assertion, the site `Origin` and `X-IPTV-Admin-Action: film_tmdb_replace`.

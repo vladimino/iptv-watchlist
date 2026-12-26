@@ -44,7 +44,7 @@ In production Letterboxd answered `forbidden` to the Worker for `letterboxd.com/
 ## Amendment of 2026-12-26: the owner may choose the successor
 
 **Status:** Accepted 2026-12-26  
-**Approval source:** APPROVAL_URL (Product Owner, choice picker)  
+**Approval source:** https://github.com/vladimino/iptv-watchlist/pull/2352#issuecomment-8093079381 (Product Owner, choice picker)  
 **Related:** the [ADR 0219 amendment of 2026-12-26](0219-discovery-film-enrichment-and-refresh.md#amendment-of-2026-12-26-not-found-is-not-woken-and-stops-after-20-failures) (a stopped part reopens on a changed anchor or an owner's choice)
 
 An IMDb proof does not exist for every removed record. The owner's explicit choice is a **second ground** to move the id, beside the proof of decisions 2 to 5. The automatic path is unchanged.
