@@ -60,6 +60,12 @@ export async function setwiseStart({file,profileHash}){
    assert.equal(start.data.status,'running',start.text);assert.equal(start.data.filmsSelected,size);
    trips[size]=db.calls.queries-before.queries+db.calls.batches-before.batches;
    assert.equal(sql(copy,'SELECT COUNT(*) n FROM prediction_run_manifest')[0].n,1);
+   if(size!==1)return;
+   // a live holder whose manifest is not stored yet is pending, not an unknown run; another run id stays unknown
+   sql(copy,"UPDATE prediction_lease SET document_json=json_set(document_json,'$.runId','preparing-run') WHERE name='runner'");
+   const read=runId=>tool('prediction_batch_manifest',{runId,taskId:'task00',part:'envelope'});
+   const pending=await read('preparing-run');assert.equal(pending.data.status,'manifest_pending',pending.text);assert.equal(pending.isError,false);
+   const unknown=await read('no-such-run');assert.equal(unknown.isError,true,unknown.text);assert.match(unknown.text,/unknown_run/);
   }});
  }
  // D1 round trips are bounded whatever the number of Films (before: about 17 more for every Film, 1900 at 100 Films)

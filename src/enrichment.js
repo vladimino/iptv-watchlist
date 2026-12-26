@@ -4636,7 +4636,12 @@ async function filmBatchStart(env,body){
 }
 async function filmManifestPart(env,runId,{part='envelope',filmId,taskId}={}){
  const found=await filmManifest(env,runId,taskId);
- if(found.refused)return {status:found.refused.status,body:await found.refused.json()};
+ if(found.refused){
+  // the live holder's start may still be preparing (the `start_pending` answer points here): not stored yet is `manifest_pending`, not an unknown run
+  const holder=found.refused.status===404?await loadJSON(env,RUNNER_LEASE_KEY):null;
+  if(holder?.runId===runId&&Number(holder.expiresAt)>Date.now()&&(holder.taskId??'manual')===(taskId??'manual'))return {status:409,body:{error:'manifest_pending',code:'manifest_pending',retryAfterMs:START_POLL_MS}};
+  return {status:found.refused.status,body:await found.refused.json()};
+ }
  const {manifest}=found,live=await loadJSON(env,RUNNER_LEASE_KEY);
  if(live?.runId!==runId||!(Number(live.expiresAt)>Date.now()))return {status:409,body:{error:'The run no longer holds the lease',code:'lease_lost',runId}};
  if(part==='hold'){const stage=await PredictionAux.readStage(auxDb(env));return {status:200,body:{kind:'hold',runId,filmIds:stage.items.filter(item=>manifest.selectedIds.includes(item.filmId)).map(item=>filmWireId(item.filmId))}};}
