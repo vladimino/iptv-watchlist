@@ -38,10 +38,15 @@ const FAMILY_SQL='WITH RECURSIVE f(root,id,depth) AS (SELECT value,value,0 FROM 
 const EPISODE_SQL='SELECT film_id,episode_at,silent,last_show_start_ms,merged_episode_ats FROM film_show_episode WHERE film_id IN (SELECT value FROM json_each(?))';
 const claim=(scheme,column)=>'(s.'+column+' IS NULL OR EXISTS (SELECT 1 FROM film_external_id e WHERE e.film_id=p.root AND e.scheme=\''+scheme+'\' AND e.value=s.'+column+' AND e.trusted=1 AND e.conflicting=0))';
 // The latest ACCEPTED stored show of each Film (or of a Film merged into it) before the given start. A stale attachment (a source reference the Film does not hold) does not count.
+// ADR 0314: stored history is the show rows AND the airing history, because old generations lose their show rows.
+const historyOf=table=>'SELECT p.root AS root,s.start_ms AS start FROM p CROSS JOIN '+table+' s ON s.canonical_film_id=p.id AND s.canonical_film_id IS NOT NULL '
+ +'WHERE s.start_ms<p.before AND '+claim('letterboxd','source_lid')+' AND '+claim('tmdb','source_tmdb');
 const HISTORY_SQL="WITH p(root,id,before) AS (SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]'),json_extract(value,'$[2]') FROM json_each(?)) "
- +'SELECT p.root AS root,MAX(s.start_ms) AS start FROM p CROSS JOIN published_epg_show s ON s.canonical_film_id=p.id AND s.canonical_film_id IS NOT NULL '
- +'WHERE s.start_ms<p.before AND '+claim('letterboxd','source_lid')+' AND '+claim('tmdb','source_tmdb')+' GROUP BY p.root';
-const COVERAGE_SQL="SELECT COALESCE(g.published_at,g.created_at) AS at,(SELECT MAX(start_ms) FROM published_epg_show INDEXED BY published_epg_show_by_generation WHERE programme_run_id=g.programme_run_id) AS maxStart "
+ +'SELECT root,MAX(start) AS start FROM ('+historyOf('published_epg_show')+' UNION ALL '+historyOf('airing_history')+') GROUP BY root';
+// ADR 0314: a generation without documents is pruned; its publication time stands in for its latest show start. A kept generation without show rows still covers nothing.
+const COVERAGE_SQL="SELECT COALESCE(g.published_at,g.created_at) AS at,CASE WHEN EXISTS (SELECT 1 FROM published_epg_document d WHERE d.programme_run_id=g.programme_run_id) "
+ +"THEN (SELECT MAX(start_ms) FROM published_epg_show INDEXED BY published_epg_show_by_generation WHERE programme_run_id=g.programme_run_id) "
+ +"ELSE CAST(ROUND((julianday(COALESCE(g.published_at,g.created_at))-2440587.5)*86400000) AS INTEGER) END AS maxStart "
  +"FROM published_epg_generation g WHERE g.phase='published' AND g.discovery_replayed_at IS NOT NULL AND COALESCE(g.published_at,g.created_at)>=?";
 const FIND_DONE_SQL="SELECT DISTINCT n.film_id AS film_id FROM notification n JOIN notification_reason r ON r.notification_id=n.id AND r.kind='find' WHERE n.film_id IN (SELECT value FROM json_each(?))";
 const NOTES_SQL='SELECT n.id,n.film_id,n.episode_at,(SELECT json_group_array(json_array(r.kind,r.subject_id)) FROM notification_reason r WHERE r.notification_id=n.id) AS reasons FROM notification n WHERE n.film_id IN (SELECT value FROM json_each(?))';

@@ -1009,7 +1009,11 @@ export const FILES={
    "suite": "core",
    "note": "AIR-1132 / ADR 0298. Airing history capture in the pointer batch (inert without the table, outgoing started slots, latest capture wins, never blocks a publication) and the gated one-off backfill."
   },
-  "airing-history-attach.mjs": {
+  "published-epg-prune.mjs": {
+  "suite": "core",
+  "note": "AIR-1202 / ADR 0314. Bounded deletion of old published generations: off by default, kept set, history proof, partial steps, re-check inside the batch, never throws."
+ },
+ "airing-history-attach.mjs": {
    "suite": "core",
    "note": "AIR-1132. The gated one-off attach of unattached airing_history rows on the real migration chain: only unambiguous keys, dry run writes nothing, bounded statements seeking the primary key, resumable, verified, revertible from its manifest."
   },
