@@ -1,4 +1,4 @@
-// Browser client of the /admin/settings page (card CU, AIR-611), behind the same Cloudflare Access session as the page. `loadCatalogSettings` is one GET of the effective state at /api/admin/settings; `catalogSettingsAction` is one
+// Browser client of the Catalog Enrichment control of the control panel (card CU, AIR-611), behind the same Cloudflare Access session as the page. `catalogSettingsAction` is one
 // explicit POST to the existing owner route /api/admin/settings/catalog-enrichment (pause, resume or retry only: activation is not reachable from here). It sends no credential and no token: the browser session is the only
 // authorization, and the route's own guards (Access JWT, owner, Origin, action header) decide what is written. It never resubmits.
 const CATALOG_SETTINGS_ROUTE='/api/admin/settings/catalog-enrichment';
@@ -7,9 +7,6 @@ const CATALOG_SETTINGS_ACTIONS=['pause','resume','retry'];
 // Pre-write refusals the route itself types (method, Origin, action header, content type, Access, body validation) and the three 503 codes it answers before any statement runs.
 const CATALOG_SETTINGS_REFUSAL_STATUS=[400,401,403,404,405,415];
 const CATALOG_SETTINGS_PREWRITE_503=['schema_missing','control_unavailable','unavailable'];
-async function loadCatalogSettings(options={}){
- return adminCall('/settings',{},{fetch:options.fetch,signal:options.signal});
-}
 // One POST. `evidence` is what the ANSWER proves about the command, never what a later read shows:
 //   applied   a well-formed 200 `outcome: applied` that echoes this action and request id (a known commit; `readbackUnavailable` says only the server's own readback failed)
 //   rejected  a 409 `outcome: rejected` (a compare-and-swap refusal: nothing was written)

@@ -24,7 +24,7 @@ const PAGES = {
 };
 
 // ---- the served pages: routes, nav, no identity queue on the Limb page ----
-const NAV = [['/admin', 'Обзор'], ['/admin/films', 'Фильмы'], ['/admin/people', 'Люди'], ['/admin/letterboxd', 'Архив Letterboxd'], ['/admin/limb', 'Лимб'], ['/admin/identity', 'Идентификация'], ['/admin/channels', 'Каналы'], ['/admin/settings', 'Настройки']];
+const NAV = [['/admin', 'Панель управления'], ['/admin/films', 'Фильмы'], ['/admin/people', 'Люди'], ['/admin/letterboxd', 'Архив Letterboxd'], ['/admin/limb', 'Лимб'], ['/admin/identity', 'Идентификация'], ['/admin/channels', 'Каналы'], ['/admin/settings', 'Настройки']];
 for (const route of ['/admin', '/admin/films', '/admin/letterboxd', '/admin/limb', '/admin/limb/all', '/admin/identity', '/admin/channels']) {
   const asset = ASSETS[route];
   assert.ok(asset, route + ' is a served page');

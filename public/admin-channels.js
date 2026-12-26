@@ -58,7 +58,7 @@ function channelsRenderFilters() {
   const current = select.value;
   select.innerHTML = '<option value="">Все категории</option><option value="none">Без категории</option>' + data.categories.map(c => `<option value="${channelsEscape(c.key)}">${channelsEscape(c.name)}</option>`).join('');
   select.value = [...select.options].some(o => o.value === current) ? current : '';
-  // The queue «Обзор» links to (`?queue=unclassified`): no category and no policy of its own. Pressed, it says how to clear it.
+  // The queue «Панель управления» links to (`?queue=unclassified`): no category and no policy of its own. Pressed, it says how to clear it.
   const queue = channelsEl('#channels-unclassified');
   queue.innerHTML = `Без категории и своей политики <small>${data.totals.unclassified}</small>${channelsState.unclassified ? ' ✕' : ''}`;
   queue.setAttribute('aria-pressed', String(channelsState.unclassified));

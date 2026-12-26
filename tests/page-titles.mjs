@@ -23,7 +23,7 @@ assert.equal(PageTitle.admin('Фильмы'),'Админка: Фильмы · В
 const ENTRYPOINTS={
  'index.html':PageTitle.of(''),
  'notifications.html':PageTitle.of('Уведомления'),
- 'admin.html':PageTitle.admin('Фильмы'),'admin-overview.html':PageTitle.admin('Обзор'),
+ 'admin.html':PageTitle.admin('Фильмы'),'admin-overview.html':PageTitle.admin('Панель управления'),
  'admin-actions.html':PageTitle.admin('Ручные операции'),
  'admin-channels.html':PageTitle.admin('Каналы'),
  'admin-identity.html':PageTitle.admin('Идентификация'),
@@ -36,7 +36,7 @@ const ENTRYPOINTS={
 assert.deepEqual(fs.readdirSync('public').filter(name=>name.endsWith('.html')).sort(),Object.keys(ENTRYPOINTS).sort(),'a new page needs a title here');
 for(const [name,title] of Object.entries(ENTRYPOINTS))assert.equal(read('public/'+name).match(/<title>(.*)<\/title>/)[1],title,name);
 // The section names are the ones of the admin navigation, and every section uses the same convention.
-for(const section of ['Обзор','Фильмы','Люди','Архив Letterboxd','Лимб','Идентификация','Каналы','Настройки'])assert.ok(read('public/admin.html').includes('>'+section+'</a>'),section);
+for(const section of ['Панель управления','Фильмы','Люди','Архив Letterboxd','Лимб','Идентификация','Каналы','Настройки'])assert.ok(read('public/admin.html').includes('>'+section+'</a>'),section);
 
 // 3. The programme page: direct load, navigation, loading, failure and late answers.
 const source=scoped('src/domain/film-availability.js','FilmAvailability')+'\n'+scoped('src/domain/film-search.js','FilmSearch')+'\n'
