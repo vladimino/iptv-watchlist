@@ -66,7 +66,7 @@ A timeout or a lost answer: repeat the **same** request. With the same `requestI
 
 ## Fast recovery tick: read-only checks
 
-[ADR 0174](../adr/0174-discovery-only-fast-recovery-cron.md) (AIR-534). The Worker has a second cron, `1-59/2 * * * *`, whose Discovery path only reconciles the Discovery Workflow: it runs no chunk and writes no report. Other recovery paths ride the same firing, including the repeat of a failed Monitor tick ([ADR 0310](../adr/0310-monitor-repeats-a-failed-hourly-tick-within-the-hour.md), Proposed).
+[ADR 0174](../adr/0174-discovery-only-fast-recovery-cron.md) (AIR-534). The Worker has a second cron, `1-59/2 * * * *`, whose Discovery path only reconciles the Discovery Workflow: it runs no chunk and writes no report. Other recovery paths ride the same firing, including the repeat of a failed Monitor tick ([ADR 0310](../adr/0310-monitor-repeats-a-failed-hourly-tick-within-the-hour.md), Accepted).
 
 - **Schedules.** The live schedule must list `0 * * * *` and `1-59/2 * * * *` (read-only Cloudflare schedules readout), plus `24 3 * * *` once the poster retry cron ([ADR 0179](../adr/0179-weekly-automatic-catalog-poster-retry.md)) is activated; it is unrelated to Discovery. Change it only by pull request; each deploy replaces it with `wrangler.jsonc`.
 - **Status.** `epg_pipeline_status` / `GET /api/enrichment/pipeline/status` `discoveryExecutor`: `recoveryState` `waiting` is normal until `recoveryDue`; `overdue` means the due time passed with no successor; `recoveryIncident` true means more than five minutes overdue and is an operational incident.

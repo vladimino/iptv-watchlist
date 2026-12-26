@@ -1,9 +1,9 @@
 # ADR 0310: A Monitor tick that did not complete is repeated within the same hour
 
-**Status:** Proposed  
-**Original decision date:** `unknown (not decided)`  
+**Status:** Accepted  
+**Original decision date:** 2026-12-26  
 **Recorded at:** 2026-12-26  
-**Approval source:** `not documented`  
+**Approval source:** [Product Owner decision of 2026-12-26, recorded on the pull request](https://github.com/vladimino/iptv-watchlist/pull/2362#issuecomment-8098597288)  
 **Related work:** AIR-1193; [PR #2362](https://github.com/vladimino/iptv-watchlist/pull/2362)  
 **Supersedes:** None (amends [ADR 0272](0272-monitor-control-state-in-d1-and-silence-when-d1-is-unavailable.md) decisions 3 and 4, and [ADR 0174](0174-discovery-only-fast-recovery-cron.md) decisions 1 and 2)  
 **Superseded by:** None
@@ -47,7 +47,7 @@ Code only; reverting it restores ADR 0272 behaviour. No production operation is 
 
 ## Evidence
 
-- **Original decision:** none yet
+- **Original decision:** [Product Owner decision](https://github.com/vladimino/iptv-watchlist/pull/2362#issuecomment-8098597288)
 - **Implementation:** [PR #2362](https://github.com/vladimino/iptv-watchlist/pull/2362)
 - **Dated verification:** offline tests only
 - **Uncertainty:** how long a D1 overload lasts; the last repeat is 27 minutes after the hour, 3 minutes before the grace ends.
