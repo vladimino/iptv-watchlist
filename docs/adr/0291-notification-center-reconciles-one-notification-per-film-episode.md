@@ -293,7 +293,9 @@ Rare-guest calibration; «Сначала редкие» sorting is outside this 
 
 ## Amendment 2026-12-26: the type settings move to «Настройки»
 
-**Status:** Proposed. The coordinating session reports the owner's choice to move the switches («Да, перенести»); it is recorded as Accepted, with its approval source, before merge.
+**Status:** Accepted
+**Decision date:** 2026-12-26 (option: «Да, перенести»: the notification switches move to «Настройки» and notifications keeps a link)
+**Approval source:** [Controller record of the Product Owner decision](https://github.com/vladimino/iptv-watchlist/pull/2344#issuecomment-8090195039)
 
 - The type switches (`anticipated`, `find`, `person`) are on `/admin/settings`. The history page and the header list keep a link there and no longer read or write the settings. This replaces the settings surface of section 9 and of delivery steps 5 and 9.
 - `GET` and `POST /api/notification-settings` and the stored settings are unchanged, including their authorization: the Worker-wide Cloudflare Access application and the same-origin `Origin` of a `POST`, with no owner check of its own.
