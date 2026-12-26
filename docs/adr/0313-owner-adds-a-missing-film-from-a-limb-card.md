@@ -1,18 +1,18 @@
 # ADR 0313: «Это он» adds a missing film through the Discovery admission, and undo removes it
 
-**Status:** Proposed  
-**Original decision date:** 2026-12-26 (product choice: add at once, with undo); the technical design is not yet decided  
+**Status:** Accepted  
+**Original decision date:** 2026-12-26  
 **Recorded at:** 2026-12-26  
-**Approval source:** not documented (the product choice was given in an agent session; no pull request comment records it yet)  
+**Approval source:** https://github.com/vladimino/iptv-watchlist/pull/2385#issuecomment-8101710236  
 **Related work:** [AIR-1200](https://trello.com/c/LR2RoREZ), [AIR-1195](https://trello.com/c/4QvKeuxD), [AIR-1197](https://trello.com/c/Joe4q8Ty)  
-**Supersedes:** None (on acceptance it narrows the `film_absent` refusal of [ADR 0306](0306-owner-manual-choice-may-cross-a-year-mismatch.md) for one owner action)  
+**Supersedes:** None (it narrows the `film_absent` refusal of [ADR 0306](0306-owner-manual-choice-may-cross-a-year-mismatch.md) for one owner action)  
 **Superseded by:** None
 
 ## Context
 
 The owner answers a «Лимб» card with «Это он» for a TMDB movie. The identity confirmation refuses `film_absent` when that movie has no current `discovery_admission` row. In a production sample reported to this design, 5 of 38 confident matches were in the catalogue, so without adding most of these cards cannot be answered. The sample was not re-measured here.
 
-The owner chose on 26 December 2026: the film is added at once and the answer can be undone. ADR 0306 allows adding only together with full removal; [ADR 0311](https://github.com/vladimino/iptv-watchlist/pull/2372) defines removal as hiding with restore.
+The owner chose on 26 December 2026: the film is added at once and the answer can be undone; documentaries and concerts are refused with an explanation; the add waits for the complete removal of ADR 0311. ADR 0306 allows adding only together with full removal; [ADR 0311](https://github.com/vladimino/iptv-watchlist/pull/2372) defines removal as hiding with restore.
 
 Read on `origin/main` `bfc419bd`:
 
@@ -20,7 +20,7 @@ Read on `origin/main` `bfc419bd`:
 - `upsertAdmissions` writes such a row under the Discovery lease and then runs the canonical admission of [ADR 0256](0256-tmdb-first-admission-and-historical-inferred-letterboxd-adoption.md), which mints or finds the Film from that committed row.
 - The replay of assigned programme rows needs the Film to resolve.
 
-## Decision (proposed)
+## Decision
 
 1. **No new admission path.** The owner's execute step builds the same movie entry the resolver builds, from a TMDB movie document read at that moment, writes it with `upsertAdmissions`, settles it with `reconcileDiscoveryMovie`, and only then writes the ordinary owner identity decision. No new proof kind, table, column or migration.
 2. **Order.** Every gate of the identity command is evaluated against the built entry before any write. Then: Discovery lease, admission row, canonical Film, read-back that the movie id resolves to a Film, owner decision. If the Film does not resolve, no decision is written and the answer says so.
@@ -52,7 +52,7 @@ No migration of its own. It depends on migration 0113 of ADR 0311 being applied,
 
 ## Evidence
 
-- **Original decision:** not recorded in the repository (see Approval source)
+- **Original decision:** https://github.com/vladimino/iptv-watchlist/pull/2385#issuecomment-8101710236
 - **Implementation:** not in the pull request that adds this record
 - **Dated verification:** not recorded
 - **Uncertainty:** the design is from reading code, nothing was run. To be proven by test: the owner-held Discovery lease passes the fence of `upsertAdmissions`, and the entry builder accepts an observation in place of a resolver candidate.
