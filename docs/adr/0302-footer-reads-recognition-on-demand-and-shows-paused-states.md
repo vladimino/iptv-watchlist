@@ -41,3 +41,14 @@ Reverting the code restores the previous footer. No migration, flag or data writ
 2. Below 10,000 the number comes from the capped Person status read the footer already makes. Above it the card shows the drain's existing hourly measurement (`personBacklog` of a `catalog_enrichment_tick` row) with its time, when it is at most 3 hours old, and otherwise «больше 10 000».
 3. The measurement is read only with the details open and only while the capped read is at its cap. **Read cost:** at most the newest 500 tick rows per such read, every 60 seconds while the details stay open. A failed read is logged and named in `degraded`.
 4. An empty queue is «очередь: по людям пуста», only when the card is working.
+
+## Amendment 2 (2026-12-26, AIR-1152): the «Фильмы из „Находок“» block is never hidden
+
+**Status:** Proposed. **Approval source:** none yet.
+
+1. This narrows decision 2 for one block. «Фильмы из „Находок“» is shown even without rows: «читаю…» until the first `recognition` answer, «не прочитано» when that read failed or the answer carries no counts. It never shows a zero for an unread number.
+2. Numbers already on screen stay after a later failed read, with their time and a note that the queue was not read.
+3. Rows without a number stay absent. No read is added.
+
+**Reason:** the owner saw the block missing altogether; a hidden block does not tell an unread ledger from a removed feature.
+

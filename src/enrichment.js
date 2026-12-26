@@ -2942,11 +2942,11 @@ function footerCompute(degraded,name,compute,fallback){
  try{return compute();}
  catch{if(!degraded.includes(name))degraded.push(name);return fallback;}
 }
-// AIR-1152: the «Фильмы из „Находок“» funnel of the footer details, from the one ledger pass the recognition part already makes. `known` is absent when the
-// archive part of the total is not proven; every other number counts the active ledger. Null is unknown, never zero.
+// AIR-1152: the «Фильмы из „Находок“» funnel of the footer details, from the one ledger pass the recognition part already makes. Every number counts the
+// active ledger, without the archive (`active`: the archive block's `activeItems`, or the total of a ledger that has no archive). Null is unknown, never zero.
 function footerFinds(counts,statuses){
  if(!counts)return null;
- return {known:counts.ledgerTotalScope==='active_only'?null:counts.ledgerTotal,recognized:statuses?.verified??0,ready:counts.readyNow,retry:counts.retryBackoff,ambiguous:counts.ambiguous,notFound:counts.terminalNoMatch,nonfilm:counts.rejectedNonfilm};
+ return {active:counts.archive?.activeItems??counts.ledgerTotal,recognized:statuses?.verified??0,ready:counts.readyNow,retry:counts.retryBackoff,ambiguous:counts.ambiguous,notFound:counts.terminalNoMatch};
 }
 // AIR-1152: the next planned start of each automation, only where one is known from a fixed schedule or a stored time. An automation without one has no key.
 // Predictions start from external Scheduled Tasks the Worker does not observe, so they have none. Reads: one Letterboxd mode row, the EPG mode and control records.
