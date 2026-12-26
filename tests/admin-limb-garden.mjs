@@ -24,7 +24,7 @@ async function boot({rows, cards, next = null, later, execute = {state: 'applied
     const call = {path: url.pathname.replace('/api/admin', ''), method: init.method || 'GET', params: url.searchParams, body: init.body && JSON.parse(init.body)};
     sent.push(call);
     if (call.path === '/limb/stuck') return stuck ? stuck(call) : reply({rows, next});
-    if (call.path === '/limb/candidates') return reply(cards[call.params.get('key')]);
+    if (call.path === '/limb/candidates') return cards[call.params.get('key')] ? reply(cards[call.params.get('key')]) : reply({error: 'storage_unavailable'}, 503);
     if (call.path === '/discovery-recovery') return reply({pin: 'pin-1'});
     if (call.path === '/discovery-recovery/identity-confirm') return reply({confirmation: {idempotencyKey: call.body.idempotencyKey}});
     if (call.path === '/discovery-recovery/identity-correct') { if (execute === 'lost') throw new Error('lost'); return reply(execute, execute.state === 'applied' ? 200 : 409); }
@@ -136,6 +136,15 @@ for (const [execute, message] of [[{refusal: 'lease_held'}, /Занято/], ['l
     await page.click('data-act', 'drop');
     assert.match(page.html(), /Ничего не застряло/);
   } else assert.match(page.html(), /data-pick="2"/);
+}
+
+// A candidates read that fails keeps the card: try again or postpone, nothing is written.
+{
+  const page = await boot({rows: [rows[0]], cards: {}});
+  assert.match(page.html(), /Не получилось прочитать запись/);
+  assert.match(page.html(), /data-act="retry"[\s\S]*data-act="later"/);
+  await page.click('data-act', 'retry');
+  assert.deepEqual([page.count('/limb/candidates'), page.writes().length], [2, 0]);
 }
 
 // Empty windows are walked at most five at a time, then only on request.

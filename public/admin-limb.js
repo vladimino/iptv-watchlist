@@ -5,8 +5,8 @@ const GARDEN_BED = 10;
 const GARDEN_WINDOWS = 5;
 const GARDEN_LATER = 'limb-later';
 const GARDEN_BASIS = 'Выбрано владельцем в Лимбе';
-// Groups most likely to have a ready answer come first.
-const GARDEN_ORDER = ['year', 'runtime', 'same', 'held', 'title', 'other'];
+// Groups most likely to have a ready answer come first, within the rows read so far.
+const GARDEN_ORDER = ['held', 'year', 'runtime', 'other', 'same', 'title'];
 const GARDEN_ERRORS = {
   writer_active: 'Занято: идёт проверка программы. Ничего не изменено, попробуй чуть позже.',
   lease_held: 'Занято: идёт проверка программы. Ничего не изменено, попробуй чуть позже.',
