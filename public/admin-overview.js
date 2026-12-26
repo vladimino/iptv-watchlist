@@ -118,6 +118,14 @@ function overviewFilmsCard(state){
 function overviewRetryBody(film,requestId){
  return {action:'retry',filmId:film.filmId,expectedRows:film.rows.map(({part,source,slot,status,updatedAt})=>({part,source,slot,status,updatedAt})),requestId};
 }
+// What a confirmed retry will really do: it is always stored, but runs only while enrichment does.
+function overviewRetryNote(state){
+ const control=state.data?.control?.state,stopped=state.background?.stopAll?.paused;
+ const held=stopped===true?'всё фоновое остановлено':control==='paused'?'обогащение на паузе':control&&control!=='active'?'обогащение не активировано':'';
+ if(held)return `Повтор будет записан, но обновление не начнётся, пока ${held}.`;
+ if(control!=='active'||stopped!==false)return 'Повтор будет записан. Когда начнётся обновление, неизвестно: состояние обогащения не прочитано.';
+ return 'Обновление начнётся заново с новыми попытками.';
+}
 // Films one by one. A refusal is counted and the next Film is still sent; an unknown answer stops the run and nothing is sent twice.
 async function overviewRetry(films,send){
  let done=0,refused=0;
@@ -283,16 +291,23 @@ if(typeof document!=='undefined'){
   else{journal.events=[...(journal.events||[]),...page.events];journal.cursor=page.cursor;}
   render();
  }
+ // Every part of one read is assigned together, right before the render: what a click resolves against is what is on screen.
+ // A read that a newer one overtook assigns nothing.
+ let loadAsked=0;
  async function load(){
+  const asked=++loadAsked;
   const [data,background,,attention]=await Promise.all([get('/api/admin/dashboard'),get('/api/admin/background'),loadEvents(),get('/api/admin/settings?view=attention')]);
-  state.attention=attention?.available===true&&Array.isArray(attention.films)?attention:null;
-  state.data=data?.contract==='admin-dashboard/2'?data:null;
-  state.background=background?.processes?background:null;
-  state.channels=null;
-  if(state.data?.todo.some(item=>item.kind==='channels')){
+  const dashboard=data?.contract==='admin-dashboard/2'?data:null;
+  let channels=null;
+  if(dashboard?.todo.some(item=>item.kind==='channels')){
    const list=await getChannels({ids:1,queue:'unclassified',limit:3});
-   if(list.ok&&list.body.available)state.channels=list.body;
+   if(list.ok&&list.body.available)channels=list.body;
   }
+  if(asked!==loadAsked)return;
+  state.attention=attention?.available===true&&Array.isArray(attention.films)?attention:null;
+  state.data=dashboard;
+  state.background=background?.processes?background:null;
+  state.channels=channels;
   render();
   if(state.tab==='journal')loadJournal(false);
  }
@@ -321,7 +336,7 @@ if(typeof document!=='undefined'){
   if(!films.length||state.busy)return;
   state.pending={kind:'retry',films};
   const count=films.length;
-  confirmDialog(count===1?'Повторить «'+overviewFilmName(films[0])+'»?':`Повторить ${count} ${overviewPlural(count,'фильм','фильма','фильмов')}?`,'Обновление начнётся заново с новыми попытками.','Повторить','ov-btn main','');
+  confirmDialog(count===1?'Повторить «'+overviewFilmName(films[0])+'»?':`Повторить ${count} ${overviewPlural(count,'фильм','фильма','фильмов')}?`,overviewRetryNote(state),'Повторить','ov-btn main','');
  }
  function ask(key){
   const row=key==='all'?{action:{kind:'background',process:'all',paused:false},confirm:backgroundConfirm('all','',true)}:overviewSwitches(state.data,state.background).find(item=>item.key===key);

@@ -192,6 +192,54 @@ for (const [answers, sent, text] of [
   assert.match(await run('overviewRetry(films.films,send)'), text);
   assert.equal(calls.length, sent);
 }
+// The confirmation does not promise a start that a pause, a stop-all or an unread state holds back.
+const note = (control, stopped) => run(`overviewRetryNote({data:{control:${JSON.stringify(control)}},background:${stopped === null ? 'null' : `{stopAll:{paused:${stopped}}}`}})`);
+assert.match(note({state: 'active'}, false), /начнётся заново/);
+assert.match(note({state: 'paused'}, false), /записан, но обновление не начнётся, пока обогащение на паузе/);
+assert.match(note({state: 'active'}, true), /пока всё фоновое остановлено/);
+assert.match(note({state: 'inactive'}, false), /не активировано/);
+for (const [control, stopped] of [[null, false], [{state: 'active'}, null]]) assert.match(note(control, stopped), /неизвестно/);
+// Re-reads on the running page: while a newer list is still being read, a click resolves against the list on screen; an overtaken read is dropped.
+{
+  const listeners = {}, nodes = {};
+  const node = selector => nodes[selector] ||= {innerHTML: '', textContent: '', hidden: false, setAttribute() {}, showModal() {}, close() {}, addEventListener(type, handler) { listeners[selector + ' ' + type] = handler; }};
+  const list = (...names) => ({available: true, truncated: false, films: names.map(name => ({filmId: 'film:' + name, title: 'Film ' + name, rows: [{part: 'core', source: 'tmdb', slot: 0, status: 'needs_attention', failures: 1, updatedAt: T1}]}))});
+  let films = list('A', 'B'), gate = null;
+  const answer = body => ({ok: true, status: 200, json: async () => body});
+  const live = vm.createContext({Intl, Date, URL, URLSearchParams, crypto: webcrypto, TextEncoder,
+    document: {querySelector: node}, window: {location: {search: '', href: 'https://admin.test/admin'}}, localStorage: {getItem: () => null, setItem() {}},
+    fetch: async path => {
+      if (path.startsWith('/api/admin/dashboard')) return answer({contract: 'admin-dashboard/2', checkedAt: T2, unread: [], processes: [], control: {state: 'active', revision: 1}, todo: [{kind: 'channels', state: 'y', total: 2, count: 1}]});
+      if (path.startsWith('/api/admin/settings')) return answer(films);
+      if (path.startsWith('/api/admin/channels')) { const held = gate; gate = null; await held; return answer({available: true, revision: 1, categories: [], channels: []}); }
+      return answer({head: {seq: 1}, events: []});
+    }});
+  vm.runInContext(bundle, live);
+  const settle = () => new Promise(resolve => setTimeout(resolve, 20));
+  const click = (name, value) => listeners['#overview click']({preventDefault() {}, target: {closest: selector => selector === `[${name}]` ? {getAttribute: () => value} : null}});
+  const hold = () => { let release; gate = new Promise(resolve => { release = resolve; }); return release; };
+  const asked = () => node('#background-confirm-title').textContent;
+  await settle();
+  assert.match(node('#overview').innerHTML, /Film A[\s\S]*Film B/);
+  let release = hold();
+  films = list('NEW', 'A', 'B');
+  click('data-reread'); await settle();
+  assert.doesNotMatch(node('#overview').innerHTML, /Film NEW/);
+  click('data-retry-film', '0');
+  assert.match(asked(), /«Film A»/);
+  click('data-retry-all');
+  assert.match(asked(), /Повторить 2 фильма/);
+  release(); await settle();
+  assert.match(node('#overview').innerHTML, /Film NEW/);
+  release = hold();
+  films = list('OLD');
+  click('data-reread'); await settle();
+  films = list('LAST');
+  click('data-reread'); await settle();
+  release(); await settle();
+  assert.match(node('#overview').innerHTML, /Film LAST/);
+  assert.doesNotMatch(node('#overview').innerHTML, /Film OLD/);
+}
 const processes = run('overviewProcessesHtml(overviewState)');
 assert.equal(processes.match(/class="ov-row ov-proc/g).length, 10);
 // «Запустить сейчас»: every startable process that is not paused; never predictions, the Monitor or a paused one.
