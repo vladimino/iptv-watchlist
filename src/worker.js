@@ -727,7 +727,7 @@ async function anticipatedRoute(request,env,url){
  if(found.verdict==='unavailable'){logAnticipatedFault('resolve',{code:found.reason});return fault();}
  if(found.verdict!=='found'&&found.verdict!=='redirected')return json({error:'Film is not a canonical Film',code:'film_not_in_catalog'},409);
  // ADR 0311: the bell cannot be set on a removed Film. Read only when setting it.
- if(body.anticipated){
+ if(body.anticipated&&typeof FilmRemoval!=='undefined'){
   let removed;try{removed=await FilmRemoval.removedFilmIds(env,[found.filmId]);}catch(error){logAnticipatedFault('resolve',error);return fault();}
   if(removed.has(found.filmId))return json({error:'Film is not a canonical Film',code:'film_not_in_catalog'},409);
  }
@@ -1993,7 +1993,7 @@ async function setStarted(env,body,{onlyStartedAt}={}){
   // Identity and the Film/Person marker only. The title reader is not called here: a same-state replay must deliver the stored event without a title lookup, and a title-only fault must not block that delivery.
   lookup=await CanonicalCatalogReader.catalogStartedFilm(env,body.id);
   // ADR 0311: a removed Film takes no new mark; an existing one is still cleared through its own stored event. Read only for a new mark.
-  if(body.started&&lookup.state==='found'&&(await FilmRemoval.removedFilmIds(env,[lookup.film.filmId])).has(lookup.film.filmId))lookup={...lookup,state:'not_found'};
+  if(typeof FilmRemoval!=='undefined'&&body.started&&lookup.state==='found'&&(await FilmRemoval.removedFilmIds(env,[lookup.film.filmId])).has(lookup.film.filmId))lookup={...lookup,state:'not_found'};
  }catch(error){const refused=titleReadRefusal(error);if(refused)return refused;throw error;}
  for(let attempt=0;;attempt++){
   const wasStarted=!!previous&&previous.started!==false;
