@@ -66,6 +66,8 @@ if (process.argv.includes('--build')) {
   const R2 = new Map();
   const put = (key, value) => R2.set(key, Buffer.from(typeof value === 'string' ? value : JSON.stringify(value)));
   put('enrichment/view-index.json', index);
+  // AIR-891: WATCHLIST=1 also publishes the current Watchlist document, so `/api/enrichment/view` has its Watchlist overlay (the screen it answers for).
+  if (process.env.WATCHLIST === '1') put('watchlist.json', watchlist);
   const profileKey = 'enrichment/profile/versions/7.json'; put(profileKey, profile);
   put('sync.json', {stage: 'complete', runId: G1, completedAt: T, updatedAt: T});
 

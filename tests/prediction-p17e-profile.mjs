@@ -4,6 +4,7 @@
 //     Both routes compute the WHOLE footer (no degraded block, the same collection, coverage from each route's own authority, no legacy prediction table under `film_id`), within the
 //     128 MB Worker heap and under D1's 1,000 queries per invocation. 21,000 Discovery rows: only `catalog` is degraded, the same on both routes (existing Discovery bound).
 //  2. GET /api/admin/health on both routes at --max-old-space-size=70: 200, no degraded block, under 1,000 invocations, no legacy prediction table under `film_id`.
+//  4. GET /api/enrichment/view on both routes: D1 invocations and body bytes bounded by the screen (AIR-891).
 //  3. The owner Limb scenario: /api/admin/limbo, /api/admin/identity-work and the sequential pair at --max-old-space-size=70 on both routes, each request under 1,000 invocations,
 //     with full counts. Under `film_id` the computed queue makes every outstanding canonical Film a Limb subject (~7,700 Film states against ~800).
 // Recorded in docs/evidence/prediction/air-921-p17e-bundle-integration-2026-12-13.md.
@@ -30,9 +31,9 @@ nonFunctional('prediction-p17e-production-size',()=>{
  assert.equal(built.status,0,built.stderr);
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-p17e-profile-'));
  const script=path.resolve('scripts/footer-memory-profile.mjs');
- const fixtures=catalog=>{
-  const dir=path.join(root,'fx-'+catalog);
-  const out=spawnSync(process.execPath,['--no-warnings',script,'--build','--fixtures',dir],{encoding:'utf8',maxBuffer:1<<24,env:{...process.env,CATALOG:String(catalog),RELATIONAL:'1'}});
+ const fixtures=(catalog,extra={})=>{
+  const dir=path.join(root,'fx-'+catalog+Object.keys(extra).join(''));
+  const out=spawnSync(process.execPath,['--no-warnings',script,'--build','--fixtures',dir],{encoding:'utf8',maxBuffer:1<<24,env:{...process.env,CATALOG:String(catalog),RELATIONAL:'1',...extra}});
   assert.equal(out.status,0,out.stderr);return dir;
  };
  const run=(dir,args,{heap=128,gc=false}={})=>{
@@ -70,6 +71,19 @@ nonFunctional('prediction-p17e-production-size',()=>{
    assert.deepEqual(cold.statuses,[200]);
    assert.deepEqual(cold.degraded,['catalog'],'21,000 Discovery rows exceed the Discovery READ_CAP: only the catalog block is unknown, the same on both routes, never a prediction block');
    if(route==='film_id')assert.equal(cold.legacyPredictionQueries,0);
+  }
+ }
+ // AIR-891: the enrichment view answers for the screen (Finds page UNION current Watchlist), so its D1 calls and body do not follow the prediction population or the Personal keys (before: 420 invocations and
+ // 5.7 MB at `film_id`; the Watchlist of this fixture is 1,100 Films).
+ {
+  const dir=fixtures(9300,{WATCHLIST:'1'});
+  for(const route of ['legacy','film_id']){
+   const view=run(dir,['--path','/api/enrichment/view','--route',route]);
+   report['view '+route]={statuses:view.statuses,statements:view.d1Queries,invocations:view.d1Invocations,rows:view.d1Rows,bytes:view.bodyBytes,peakMB:view.sampledPeakHeapMB};
+   assert.deepEqual(view.statuses,[200],route+' view');assert.equal(view.writes,0);
+   assert.ok(view.d1Invocations<200,route+' view: D1 calls bounded by the screen: '+view.d1Invocations);
+   assert.ok(view.bodyBytes[0]<1e6,route+' view: body bounded by the screen: '+view.bodyBytes[0]);
+   if(route==='film_id')assert.equal(view.legacyPredictionQueries,0,'view: no legacy prediction table');
   }
  }
  const limboDir=path.join(root,'fx-9300');

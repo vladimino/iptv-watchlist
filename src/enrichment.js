@@ -2911,8 +2911,9 @@ async function footerViewIndex(env,docs){
 // The Personal keys and facts of the `film_id` readers (footer index, enrichment view): the watched and rated Films of the relational Personal facts under their trusted keys, from the reader the legacy footer uses
 // (`RatingsD1.overlayFactView`, pages of 300). `derivedViewIndex({ratingsOnly:true})` holds no fact: it is the gate, asked before and after the pages, so a Ratings domain that is not open or a recorded Stage A
 // flip that is not open refuses with its typed code and is never counted as "no facts".
-async function personalFactIndex(env){
- const index=await RatingsD1.overlayFactView(env,await derivedViewIndex(env,{ratingsOnly:true}));
+async function personalFactIndex(env,keys=null){
+ const base=await derivedViewIndex(env,{ratingsOnly:true});
+ const index=keys?await RatingsD1.factViewOfKeys(env,base,keys):await RatingsD1.overlayFactView(env,base);
  await derivedViewIndex(env,{ratingsOnly:true});
  return index;
 }
@@ -5121,9 +5122,34 @@ async function watchlistPredictionAliases(env,index,{programme,watchlist,memberI
  }
  return {index:next,box:pin.gate?pin:null};
 }
+// The screen both Predictions routes answer for: the Finds page (the same input as GET /api/catalog/available) and the current Watchlist overlay. `memberIds` is their union of ids.
+async function viewScreen(pinned,request,predictionScope){
+ const query=typeof availablePageQuery==='function'?availablePageQuery(request):null;
+ const now=Date.now();
+ const wbox={};
+ const pin=pinned.epgPin;
+ const d1Page=pin?.authority==='d1'&&!!pin.programmeRunId&&pin.generation!=null&&typeof PublishedEpg!=='undefined'&&typeof PublishedEpg.readFindsPage==='function';
+ let pageFilms=[];
+ if(d1Page&&typeof pinWatchlistForFinds==='function')await pinWatchlistForFinds(pinned,wbox);
+ if(!(typeof availablePageEmpty==='function'&&availablePageEmpty(query))&&d1Page){
+  const page=await PublishedEpg.readFindsPage(pinned,typeof findsPageInput==='function'?findsPageInput(pin,query||{},now,predictionScope):{programmeRunId:pin.programmeRunId,generation:pin.generation,from:now-(typeof CATALOG_ARCHIVE_MS==='number'?CATALOG_ARCHIVE_MS:72*3600000),to:now+(typeof CATALOG_FUTURE_MS==='number'?CATALOG_FUTURE_MS:24*3600000),now,limit:16});
+  pageFilms=typeof findsPageOverlayFilms==='function'?findsPageOverlayFilms(page):(page?.tmdbIds||[]).map(tmdb=>({id:'tmdb_'+tmdb,tmdbId:String(tmdb)}));
+ }
+ const watchlistOverlay=typeof viewWatchlistOverlayFilms==='function'?await viewWatchlistOverlayFilms(pinned,wbox):{films:[],lids:[]};
+ const memberIds=[...new Set([
+  ...pageFilms.map(film=>film&&film.id!=null?String(film.id):null).filter(Boolean),
+  ...(watchlistOverlay.lids||[]).map(id=>String(id))
+ ])];
+ return {pageFilms,watchlistOverlay,memberIds,wbox,d1Page};
+}
+function viewAliasHolders(index){
+ const holders=new Map();
+ for(const [id,item] of Object.entries(index||{}))if(item?.aliasHolder){holders.set(id,{holder:item.aliasHolder,genreId:id});if(!holders.has(item.aliasHolder))holders.set(item.aliasHolder,{holder:item.aliasHolder,genreId:id});}
+ return holders;
+}
 async function enrichmentView(env,request){
  const scope=typeof PredictionViewRead!=='undefined'?await PredictionViewRead.select(env):null;
- if(scope&&!scope.legacy)return canonicalEnrichmentView(env,scope);
+ if(scope&&!scope.legacy)return canonicalEnrichmentView(env,scope,request);
  const pinned=await pinEpg(env);
  // AIR-903. Do not page prediction_fingerprint (`film_id>?`) or the whole Personal key set for this GET,
  // and do not dump epg/discovered-films.json, composeWatchlistRead, the completed programme
@@ -5140,26 +5166,10 @@ async function enrichmentView(env,request){
  // does not prune planted watched:null shells. Freshness genres on that seam come from
  // programme.json so a planted key is not fail-closed stale; live viewItems SEARCH the on-screen
  // ids (Finds page UNION current lids). GET writes nothing.
- const query=typeof availablePageQuery==='function'?availablePageQuery(request):null;
- const now=Date.now();
- const wbox={};
- const pin=pinned.epgPin;
- const d1Page=pin?.authority==='d1'&&!!pin.programmeRunId&&pin.generation!=null&&typeof PublishedEpg!=='undefined'&&typeof PublishedEpg.readFindsPage==='function';
- let pageFilms=[];
- if(d1Page&&typeof pinWatchlistForFinds==='function')await pinWatchlistForFinds(pinned,wbox);
- if(!(typeof availablePageEmpty==='function'&&availablePageEmpty(query))&&d1Page){
-  const predictionScope=scope&&!scope.legacy?scope:null;
-  const page=await PublishedEpg.readFindsPage(pinned,typeof findsPageInput==='function'?findsPageInput(pin,query||{},now,predictionScope):{programmeRunId:pin.programmeRunId,generation:pin.generation,from:now-(typeof CATALOG_ARCHIVE_MS==='number'?CATALOG_ARCHIVE_MS:72*3600000),to:now+(typeof CATALOG_FUTURE_MS==='number'?CATALOG_FUTURE_MS:24*3600000),now,limit:16});
-  pageFilms=typeof findsPageOverlayFilms==='function'?findsPageOverlayFilms(page):(page?.tmdbIds||[]).map(tmdb=>({id:'tmdb_'+tmdb,tmdbId:String(tmdb)}));
- }
- const watchlistOverlay=typeof viewWatchlistOverlayFilms==='function'?await viewWatchlistOverlayFilms(pinned,wbox):{films:[],lids:[]};
+ const {pageFilms,watchlistOverlay,memberIds,wbox,d1Page}=await viewScreen(pinned,request,null);
  const profile=await loadJSON(pinned,profileKey);
  const programme={films:pageFilms};
  const stored=overlayRatingsSeed(typeof overlayFindsRatings==='function'&&typeof overlayViewFactPredictions==='function'?await overlayViewFactPredictions(pinned,{pageFilms,watchlistFilms:watchlistOverlay.films}):typeof overlayFindsRatings==='function'?await overlayFindsRatings(pinned,{catalog:{},programme,watchlist:{films:watchlistOverlay.films||[]},metadata:{}}):await readViewIndex(pinned));
- const memberIds=[...new Set([
-  ...pageFilms.map(film=>film&&film.id!=null?String(film.id):null).filter(Boolean),
-  ...(watchlistOverlay.lids||[]).map(id=>String(id))
- ])];
  const alias=await watchlistPredictionAliases(pinned,stored,{programme,watchlist:{films:watchlistOverlay.films||[]},memberIds,box:wbox});
  // Empty viewItems shells are dropped only on the live overlay. The derivedViewIndex / fixture
  // seam already emits keys with facts, including planted watched:null shells that must stay.
@@ -5173,8 +5183,7 @@ async function enrichmentView(env,request){
  // not a dump of every Personal key and not sealed programme members.
  const genreReport=d1Page||liveOverlay?programme:(await loadJSON(pinned,'programme.json'))||programme;
  const films=await viewGenreFilms(pinned,freshness,genreReport,index,{lids:memberIds,screenOnly:true});
- const holders=new Map();
- for(const [id,item] of Object.entries(index||{}))if(item?.aliasHolder){holders.set(id,{holder:item.aliasHolder,genreId:id});if(!holders.has(item.aliasHolder))holders.set(item.aliasHolder,{holder:item.aliasHolder,genreId:id});}
+ const holders=viewAliasHolders(index);
  const body=await attachEnrichmentPersonal(pinned,enrichmentViewBody(index,profile,freshness,id=>filmContext(films,holders,id)));
  if(alias.box&&typeof watchlistStill==='function')await watchlistStill(pinned,alias.box);
  if(scope?.legacy)await scope.still();
@@ -5216,35 +5225,44 @@ async function viewGenreFilms(pinned,freshness,report,index,{lids,screenOnly=fal
 function enrichmentViewBody(index,profile,freshness,contextOf){
 return {moodVocabulary:{version:MOOD_MAPPING_VERSION,labels:MOOD_LABELS,groups:MOOD_GROUPS},profile:profile?{version:profile.version,updatedAt:profile.updatedAt}:null,compatibility:{profileMode:freshness.mode,fingerprintMode:freshness.fingerprintMode,...fingerprintTarget()},films:Object.fromEntries(Object.entries(index||{}).map(([id,item])=>{const p=item.prediction,f=item.fingerprint,facet=canonicalMoodFacet(f,p);return [id,{moodIds:facet.moodIds,moodGroups:moodPresentationGroups(facet.mapping),fingerprint:f&&f.fingerprintHash===item.fingerprintHash?{plotMechanics:f.plotMechanics||[],moodIds:facet.moodIds,execution:executionFacet(f.execution)}:null,prediction:p?{predictedRating:p.predictedRating,probability4Plus:p.probability4Plus,confidence:p.confidence,matchSignals:p.matchSignals,mainRisk:p.mainRisk,moodIds:facet.moodIds,...(Object.hasOwn(p,'confidenceAssessment')?{confidenceAssessment:p.confidenceAssessment,fingerprintHash:p.fingerprintHash??null}:{}),stale:!freshness.indexed(item,contextOf(id))}:null,actualRating:item.actualRating??null,watched:item.watched===true?true:item.watched===false?false:null}];}))};
 }
-// AIR-921 (ADR 0245 P17e): `/api/enrichment/view` at the `film_id` route. Ownership is canonical: the Personal facts (watched, actual rating, watchlist) come from the Ratings domain and the prediction facts from the 0064
-// tables by canonical `film.id`; neither needs the other. The public key set is the Personal keys plus the Film's own trusted TMDB / Letterboxd candidates of every Film in the canonical traversal (`readViewPage`), and a
-// key is projected only after the shared identity contract proves it resolves to THAT Film (`scope.read`). A Personal-only key keeps its facts without a prediction pointer; a Film whose candidates prove no public key
-// contributes no phantom entry. Currency is the pure rule over the canonical recovery provider. `scope.still()` closes identity, recovery and LAST the route: any movement refuses the whole response.
-async function canonicalEnrichmentView(env,scope){
+// AIR-921 (ADR 0245 P17e), bounded by AIR-891: `/api/enrichment/view` at the `film_id` route. The key set is the screen of the legacy route (the Finds page UNION the current Watchlist lids and their verified movie
+// TMDB holders), never the whole prediction population or every Personal key. Ownership is canonical: the prediction facts come from the 0064 tables by canonical `film.id` (`scope.read`, the shared identity
+// contract) and the Personal facts (watched, actual rating) of exactly those keys from the Ratings domain; neither needs the other, and a key with neither fact is not listed. Currency is the pure rule over the
+// canonical recovery provider. `scope.still()` closes identity, recovery and LAST the route: any movement refuses the whole response. GET writes nothing.
+async function canonicalEnrichmentView(env,scope,request){
  const pinned=await pinEpg(env);
- const [profile,personal]=await Promise.all([loadJSON(pinned,profileKey),personalViewIndex(env)]);
- const keys=new Set(Object.keys(personal));
- const repository=PredictionWiring.repositoryFor(env);
- for(let after=null;;){
-  const page=await repository.readViewPage(after);
-  for(const item of page.items)for(const key of [...item.candidateKeys.tmdb,...item.candidateKeys.lid])keys.add(key);
-  if(page.next==null)break;
-  after=page.next;
- }
- const answer=await scope.read([...keys],canonicalMoodFacet);
- const index={};
+ const {pageFilms,watchlistOverlay,memberIds,wbox}=await viewScreen(pinned,request,scope);
+ const keys=findsRatingsAliasIds({},{films:pageFilms},{films:watchlistOverlay.films||[]},{});
+ const [profile,personal]=await Promise.all([loadJSON(pinned,profileKey),personalViewIndex(env,keys)]);
+ const answer=await scope.read(keys,canonicalMoodFacet);
+ const stored={};
  for(const key of [...keys].sort()){
   const entry=answer.byKey[key]?.entry??null,own=personal[key];
-  if(entry||own)index[key]={...(entry||{}),...(own||{})};
+  if(entry||own)stored[key]={...(entry||{}),...(own||{})};
  }
+ const alias=await watchlistPredictionAliases(pinned,stored,{programme:{films:pageFilms},watchlist:{films:watchlistOverlay.films||[]},memberIds,box:wbox});
+ const index=alias.index;
  const freshness=await predictionFreshnessWith(await scope.recovery(),profile);
- const films=await viewGenreFilms(pinned,freshness,null,index);
- // The recovery adapter is keyed by the public key the scope proved, so the context always names it, with the genres where the published documents carry the Film.
- const body=await attachEnrichmentPersonal(env,enrichmentViewBody(index,profile,freshness,id=>({...(films?.get(id)||{}),id})));
+ const films=await viewGenreFilms(pinned,freshness,{films:pageFilms},index,{lids:memberIds});
+ // The genres of a Film may be published under only one of its keys (a `tmdb_<n>` admission of a Watchlist lid), so a key without them takes those of the same canonical Film.
+ const genresOf=new Map();
+ for(const key of keys){const id=answer.byKey[key]?.filmId,genres=films?.get(key)?.genres;if(id&&genres&&!genresOf.has(id))genresOf.set(id,genres);}
+ const holders=viewAliasHolders(index);
+ // The recovery adapter is keyed by the public key the scope proved, so the context always names it (the holder key for an AIR-697 alias copy).
+ const contextOf=id=>{
+  const own=filmContext(films,holders,id),key=own?.id==null?id:String(own.id),genres=own?.genres||genresOf.get(answer.byKey[key]?.filmId);
+  return {...(own||{}),id:key,...(genres?{genres}:{})};
+ };
+ const body=await attachEnrichmentPersonal(env,enrichmentViewBody(index,profile,freshness,contextOf));
+ if(alias.box&&typeof watchlistStill==='function')await watchlistStill(pinned,alias.box);
  await scope.still();
  return body;
 }
-async function personalViewIndex(env){return overlayRatingsSeed(await personalFactIndex(env));}
+// The Personal facts of the listed keys only; the ratings seed adds nothing outside them.
+async function personalViewIndex(env,keys){
+ const index=overlayRatingsSeed(await personalFactIndex(env,keys));
+ return Object.fromEntries(keys.filter(key=>Object.hasOwn(index,key)).map(key=>[key,index[key]]));
+}
 const predictionBenchmarkKey=id=>ENRICHMENT_KEY+'benchmarks/'+encodeURIComponent(id)+'.json';
 async function predictionBenchmarkStart(env){
  const [profile,index,report,catalog]=await Promise.all([loadJSON(env,profileKey),loadJSON(env,ENRICHMENT_KEY+'view-index.json'),loadJSON(env,'programme.json'),loadJSON(env,'epg/discovered-films.json')]);if(!profile)return json({error:'No profile'},409);
