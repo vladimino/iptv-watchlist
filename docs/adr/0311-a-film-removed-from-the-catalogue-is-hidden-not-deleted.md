@@ -10,7 +10,7 @@
 
 ## Context
 
-The owner cannot take a junk record out of the catalogue. The first case is `film:tmdb:49426`, a mini-series stored as a film whose TMDB movie record is gone. `DELETE FROM film` runs only inside a Film merge, and about fifty migration files declare references to `film`. `catalog_policy_exclude` ([ADR 0153](0153-owner-reversible-catalog-policy-exclusion.md)) only withdraws Discovery admission. The code list of [ADR 0172](0172-retired-films-are-not-re-admitted.md) cannot serve a button. `tmdb_retirement_decision` requires a TV id and a Letterboxd code. A deleted record would be created again by the next admission of the same number.
+The owner cannot take a junk record out of the catalogue. The first case is `film:tmdb:49426`, a mini-series stored as a film whose TMDB movie record is gone. `DELETE FROM film` runs only inside a Film merge, and 51 `REFERENCES film(` clauses in 13 migration files refer to `film`. `catalog_policy_exclude` ([ADR 0153](0153-owner-reversible-catalog-policy-exclusion.md)) only withdraws Discovery admission. The code list of [ADR 0172](0172-retired-films-are-not-re-admitted.md) cannot serve a button. `tmdb_retirement_decision` requires a TV id and a Letterboxd code. A deleted record would be created again by the next admission of the same number.
 
 Line numbers and file names below were read on `origin/main` `ea291b8c`, schema version 112.
 
@@ -25,7 +25,7 @@ Line numbers and file names below were read on `origin/main` `ea291b8c`, schema 
 
 ### Accepted with this record
 
-The owner accepted the technical part, and assigned migration number 0113, on the same day.
+The owner accepted the technical part, and assigned migration number 0113, on the same day. The question put to the owner named: hidden rather than deleted; refusal for a rating, a viewing, a Watchlist membership or «Особо жду»; removal by the owner only. It did **not** name: the storage design (decision 5), identity and the internal `removed` state (6 and 7), who stops (8 and the matrix), the refusals for an unsettled Watchlist handoff, a pending archive import row, unreadable facts and a redirect source (9), the merge refusal (10), or behaviour while the state is absent or unreadable (12). These stand as the author's design until the owner confirms them.
 
 5. **Storage.** An append-only decision table, `film_catalog_removal_decision`, and the view `film_removed` (the Films with a `remove` that no `restore` supersedes). Every reader and writer asks the view. No column of any existing table changes.
 6. **Identity is untouched.** The `film` row, its claims, aliases, credits, metadata and history stay. Identity resolution and admissions keep answering the removed Film for its numbers, and may attach a further proven claim to it. So a later arrival finds this Film: no second Film, and no restore. Suppression is by the stored claims, never by title: an arrival under a number the Film does not hold is a different Film.
