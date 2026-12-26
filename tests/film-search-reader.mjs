@@ -64,6 +64,8 @@ for (const [id, film] of films) {
 }
 script += `INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('film:t1','letterboxd_slug','fog',0,0,NULL),('film:t3','letterboxd_slug','fog',0,0,NULL),('film:z00','tmdb','603',1,0,NULL);\n`;
 exec(file, script);
+// ADR 0311: the reader's statements ask `film_removed`; an empty stand-in for the view of migration 0113, which production has.
+exec(file, 'CREATE TABLE film_removed (film_id TEXT);');
 
 // ---- stand-ins and counters -------------------------------------------------------------------------------------------------------------------------------------------------
 const seen = [];
@@ -405,8 +407,6 @@ console.log(`film-search-reader alphabetical: ${alphaChecks} traversals equal th
   for (const text of seen) if (!shapes.has(shape(text))) shapes.set(shape(text), text);
   const plans = [];
   for (const [key, text] of shapes) {
-    // ADR 0311: the removal read runs against a view this hand-built world does not have (tests/migration-0113 builds it).
-    if (text.includes('FROM film_removed')) continue;
     const result = sqliteSync(['-bail', file], {input: 'EXPLAIN QUERY PLAN ' + text + ';', encoding: 'utf8'});
     assert.equal(result.status, 0, result.stderr + '\n' + text);
     const lines = String(result.stdout).split('\n').map(l => l.replace(/^[|`\\\-\s]+/, '')).filter(l => l && l !== 'QUERY PLAN').join(' ; ');
@@ -841,8 +841,7 @@ console.log(`film-search-reader alphabetical: ${alphaChecks} traversals equal th
 {
   const all = async () => { const ids = []; let cursor = null; do { const body = (await run({limit: 50, cursor})).body; ids.push(...body.items.map(item => item.filmId)); cursor = body.next ?? null; } while (cursor); return ids; };
   const before = await all(), gone = before[0];
-  // This world is not built from the migrations: a stand-in for the view of migration 0113.
-  sql(file, "CREATE TABLE film_removed (film_id TEXT); INSERT INTO film_removed VALUES ('" + gone + "')");
+  sql(file, "INSERT INTO film_removed VALUES ('" + gone + "')");
   assert.deepEqual(await all(), before.slice(1));
   const [item] = (await run({q: gone})).body.items;
   assert.equal(item.verdict, 'absent');

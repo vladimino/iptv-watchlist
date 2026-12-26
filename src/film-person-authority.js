@@ -5,6 +5,7 @@
 // only readMarker and transitionAuthority still see. The Worker bundles it for its readers; nothing here moves the marker on its own or writes a Film or a Person.
 export const FILM_PERSON_MIN_VERSION=13;
 export const FILM_PERSON_TABLES=['film_person_authority','film_person_cas','film_person_baseline','canonical_revision'];
+import {removalAware} from './film-removal-sql.js';
 const STATES=['legacy','r2','prepared','open','held'];
 // The states a caller may be in and the single move each allows. The migration's trigger enforces the same table in SQL.
 export const FILM_PERSON_TRANSITIONS={r2:['prepared'],prepared:['r2','open'],open:['held'],held:['open']};
@@ -57,7 +58,7 @@ export async function readAuthority(env){return readState(env,{servedOnly:true})
 export async function readAuthorityWith(env,specs){
  const db=database(env);
  if(db)try{
-  const [read,contract,...answers]=await readBatch(db,[[MARKER_ROWS_SQL,[],'one'],['SELECT version FROM schema_contract WHERE id=1',[],'one'],...specs]);
+  const [read,contract,...answers]=await removalAware(text=>readBatch(db,[[MARKER_ROWS_SQL,[],'one'],['SELECT version FROM schema_contract WHERE id=1',[],'one'],...specs.map(([sql,...rest])=>[text(sql),...rest])]));
   const version=Number(contract?.version);
   if(Number.isFinite(version)&&version>=FILM_PERSON_MIN_VERSION)return {gate:servedFrom(read,{servedOnly:true,version,reused:false}),answers};
  }catch{/* the separate read below decides */}

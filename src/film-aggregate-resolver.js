@@ -18,6 +18,7 @@
 import {sha256Hex} from './sha256-sync.js';
 import {database,many,readAuthority,readAuthorityWith,readBatch} from './film-person-authority.js';
 import {classifyClaimLedger} from './claim-ledger-veto.js';
+import {notRemoved} from './film-removal-sql.js';
 import {ledgerRowShapeValid} from './identity-evidence-vocabulary.js';
 
 export const FILM_AGGREGATE_CONTRACT='film-aggregate/v1';
@@ -421,7 +422,9 @@ function identitySeedSpec(request){
   +'survivor(id) AS (SELECT c.id FROM chain c WHERE NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=c.id) LIMIT 1),'
   +'own(scheme,value) AS MATERIALIZED (SELECT e.scheme,e.value FROM survivor s CROSS JOIN film_external_id e ON e.film_id=s.id LIMIT '+ROW_LIMIT+')'
   +' SELECT (SELECT json_group_array(id) FROM chain) AS films,(SELECT json_group_array(json_array(scheme,value)) FROM own) AS pairs,'
-  +'(SELECT json_group_array(film) FROM (SELECT DISTINCT e.film_id AS film FROM own o CROSS JOIN film_external_id e ON e.scheme=o.scheme AND e.value=o.value LIMIT '+(IDENTITY_MAX_FILMS+1)+')) AS claimants)',
+  +'(SELECT json_group_array(film) FROM (SELECT DISTINCT e.film_id AS film FROM own o CROSS JOIN film_external_id e ON e.scheme=o.scheme AND e.value=o.value LIMIT '+(IDENTITY_MAX_FILMS+1)+')) AS claimants,'
+  // ADR 0311: which Films of the chain are removed, in the same statement. Only the answer's presentation reads it; the key proposal and the verdict do not.
+  +'(SELECT json_group_array(c.id) FROM chain c WHERE NOT '+notRemoved('c.id')+') AS removed)',
   external?[DB_SCHEME[request.scheme],request.value]:[request.value],'one'];
 }
 function seeded(keys,row){
@@ -433,6 +436,12 @@ function seeded(keys,row){
   for(const [scheme,value] of pairs){next.pairs.add(pairKey(scheme,value));if(String(scheme)==='tmdb')next.movies.add(String(value));}
   return keysOverflow(next)?keys:next;
  }catch{return keys;}
+}
+
+// {removed} for a survivor the seed statement covered, else nothing: the caller then asks by itself.
+function removalOf(row,filmId){
+ try{return parseColumn(row?.films).map(String).includes(filmId)?{removed:parseColumn(row.removed).map(String).includes(filmId)}:{};}
+ catch{return {};}
 }
 
 // `seed:{specs}` (the typed Film detail read) sends the authority read, the key proposal above and the caller's `specs` in one round trip; a found result then carries their answers as `seedAnswers`.
@@ -461,7 +470,7 @@ export async function resolveFilmIdentity(env,input,{budget=createStatementBudge
   const {result}=step;
   if(result.verdict!=='found'&&result.verdict!=='redirected')return failure(result.verdict,result.reason);
   const digest=identityDigest(keys,snapshot);
-  return {...result,http:200,requested,token:{generation:gate.generation,readSet:digest},fence:{keys:keyLists(keys,pairVeto),digest,generation:gate.generation,...(pairVeto?{ledger:ledgerContract(snapshot,keys)}:{})},...(answers?{seedAnswers:answers.slice(1)}:{})};
+  return {...result,http:200,requested,token:{generation:gate.generation,readSet:digest},fence:{keys:keyLists(keys,pairVeto),digest,generation:gate.generation,...(pairVeto?{ledger:ledgerContract(snapshot,keys)}:{})},...(answers?{seedAnswers:answers.slice(1),...removalOf(answers[0],result.filmId)}:{})};
  }
  return failure('conflict','identity_fanout');
 }

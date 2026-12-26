@@ -171,7 +171,7 @@ async function detailBase(env,result,fence){
 // read, so a malformed spelling is `invalid` even when no database answers. A verdict outside the ADR table (a broken injected
 // read) is refused as `unavailable`, never passed through as a success. `deps.statusOnly` (the HTML document) stops at the identity: no later read can change `htmlStatus`
 // of a found Film, because `unavailable` is 200 too.
-// AIR-649: with no injected read, a found Film costs four round trips (authority with the key proposal, the identity snapshot, the removed Films, the base batch).
+// AIR-649: with no injected read, a found Film costs three round trips (authority with the key proposal, the identity snapshot, the base batch).
 export async function filmDetailVerdict(env,segment,deps={}){
  const parsed=parseFilmDetailSegment(segment);
  const base={contract:FILM_DETAIL_ROUTE_CONTRACT,requested:parsed?{scheme:parsed.scheme,value:parsed.value}:null};
@@ -190,7 +190,8 @@ export async function filmDetailVerdict(env,segment,deps={}){
   return {...base,verdict,reason:result.reason??null,apiStatus:FILM_DETAIL_API_STATUS[verdict],htmlStatus:FILM_DETAIL_HTML_STATUS[verdict]};
  // ADR 0311 (decisions 4 and 7): a removed Film answers like an unknown id. The resolver and the writers are untouched.
  let removed;
- try{removed=await removedFilmIds(env,[result.filmId]);}
+ // The identity statement answers it (`result.removed`); only an identity that could not is asked separately.
+ try{removed=typeof result.removed==='boolean'?new Set(result.removed?[result.filmId]:[]):await removedFilmIds(env,[result.filmId]);}
  catch{return {...base,verdict:'unavailable',reason:'canonical_read_unavailable',apiStatus:FILM_DETAIL_API_STATUS.unavailable,htmlStatus:FILM_DETAIL_HTML_STATUS.unavailable};}
  if(removed.has(result.filmId))return {...base,verdict:'absent',reason:null,apiStatus:FILM_DETAIL_API_STATUS.absent,htmlStatus:FILM_DETAIL_HTML_STATUS.absent};
  if(deps.statusOnly)return {...base,verdict,filmId:result.filmId,permalink:canonicalFilmPermalink(result.filmId),htmlStatus:FILM_DETAIL_HTML_STATUS[verdict]};

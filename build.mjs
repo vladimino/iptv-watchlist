@@ -398,7 +398,7 @@ writeAtomic('dist/server/index.js',[
  scopedFilmAggregate(),
  scopedCanonicalPosters(),
  personalStageBundle(),
- scopedImports('src/film-search-reader.js','FilmSearchReader','const {removedFilmIds}=FilmRemoval;\n'+'const {personalUpdatedPresent}=PersonalUpdated;\n'+
+ scopedImports('src/film-search-reader.js','FilmSearchReader','const {personalUpdatedPresent}=PersonalUpdated;\n'+
  'const {normalizeFilmSearchText,parseFilmSearchQuery,filmSearchNameTier,filmSearchBestMatch,FILM_SEARCH_SUBSTRING_MIN}=FilmSearch;\n'+
   'const {parseTypedFilmId,resolveFilmIdentity}=FilmAggregateResolver;\n'+
   'const {readAuthority,readServedMarker}=FilmPersonAuthority;\n'+

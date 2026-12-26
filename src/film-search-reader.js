@@ -46,7 +46,7 @@ import {readAuthority,readServedMarker} from './film-person-authority.js';
 import {displayTitles as canonicalDisplayTitles} from './canonical-read-model.js';
 import {listAnticipated} from './film-anticipation.js';
 import {personalUpdatedPresent} from './personal-updated.js';
-import {removedFilmIds} from './film-removal.js';
+import {notRemoved,removalAware} from './film-removal-sql.js';
 
 export const FILM_SEARCH_CONTRACT='film-search/1';
 export const FILM_SEARCH_QUERY_MAX_CHARS=200;
@@ -270,8 +270,10 @@ async function reads(ctx,statements,bucket){
  if(!statements.length)return [];
  let results;
  try{
-  const prepared=statements.map(({sql,params})=>ctx.db.prepare(sql).bind(...params));
-  results=prepared.length===1?[await prepared[0].all()]:await ctx.db.batch(prepared);
+  results=await removalAware(async text=>{
+   const prepared=statements.map(({sql,params})=>ctx.db.prepare(text(sql)).bind(...params));
+   return prepared.length===1?[await prepared[0].all()]:ctx.db.batch(prepared);
+  });
  }catch{throw unavailable('film_search_unavailable');}
  if(!Array.isArray(results)||results.length!==statements.length)throw unavailable('film_search_unavailable');
  ctx.stats.roundTrips+=1;
@@ -857,11 +859,12 @@ const KINDS_OF=mask=>[mask&1?'title':null,mask&2?'original':null,mask&4?'alias':
 
 async function hydrate(ctx,found){
  const ids=[...new Set(found.map(item=>item.filmId))];
- const info=new Map();
+ const info=new Map(),removed=new Set();
  for(const group of chunks(ids)){
   const marks=placeholders(group);
   const [films,aliases,meta,watch,redirects]=await reads(ctx,[
-   {sql:`SELECT id,original_title FROM film WHERE id IN (${marks})`,params:group},
+   // `deps.removal:false` is a measurement harness whose database holds only the search tables: its statement stays the plain one.
+   {sql:`SELECT id,original_title${ctx.deps.removal===false?'':','+notRemoved('film.id')+' AS live'} FROM film WHERE id IN (${marks})`,params:group},
    {sql:`SELECT film_id,value FROM film_alias WHERE film_id IN (${marks})`,params:group},
    {sql:`SELECT film_id,year,poster FROM film_metadata WHERE film_id IN (${marks})`,params:group},
    {sql:`SELECT film_id FROM watchlist_film WHERE film_id IN (${marks})`,params:group},
@@ -870,7 +873,8 @@ async function hydrate(ctx,found){
   const redirected=new Set(redirects.map(row=>row.from_id)),inWatch=new Set(watch.map(row=>row.film_id));
   const byAlias=new Map(),byMeta=new Map(meta.map(row=>[row.film_id,row]));
   for(const row of aliases){if(!byAlias.has(row.film_id))byAlias.set(row.film_id,[]);byAlias.get(row.film_id).push(row.value);}
-  for(const row of films)if(!redirected.has(row.id))info.set(row.id,{originalTitle:row.original_title??null,aliases:byAlias.get(row.id)||[],year:byMeta.get(row.id)?.year??null,poster:byMeta.get(row.id)?.poster??null,inWatchlist:inWatch.has(row.id)});
+  // ADR 0311: a removed Film is dropped where its row is read, so no read is added.
+  for(const row of films)if(row.live!==undefined&&Number(row.live)===0)removed.add(row.id);else if(!redirected.has(row.id))info.set(row.id,{originalTitle:row.original_title??null,aliases:byAlias.get(row.id)||[],year:byMeta.get(row.id)?.year??null,poster:byMeta.get(row.id)?.poster??null,inWatchlist:inWatch.has(row.id)});
  }
  const live=[...info.keys()];
  let titles=new Map(),resolverVersion=null;
@@ -882,7 +886,7 @@ async function hydrate(ctx,found){
   resolverVersion=answer?.resolverVersion??null;
  }
  ctx.resolverVersion=resolverVersion;
- return {info,titles};
+ return {info,titles,removed};
 }
 
 function titleOf(entry,original){
@@ -1022,16 +1026,8 @@ export async function searchFilms(env,input,deps={}){
   }
  }
  const foundAll=[...identity.items.filter(item=>item.filmId).map(item=>({filmId:item.filmId,kind:'identity',name:null,tier:null})),...traversal.emitted];
- // ADR 0311: the removed ones among the Films about to be answered are dropped, so a page may be short, as with any row the catalogue no longer
- // answers. `deps.removed` is the injected read of a measurement harness whose database holds only the search tables.
- let removed=new Set();
- if(foundAll.length){
-  const ids=[...new Set(foundAll.map(item=>item.filmId))];
-  try{removed=await (ctx.deps.removed?ctx.deps.removed(ids):removedFilmIds(env,ids));}catch{throw unavailable('film_search_removal_unavailable');}
-  if(!ctx.deps.removed){ctx.stats.roundTrips+=1;ctx.stats.statements+=1;ctx.stats.probeStatements+=1;ctx.stats.rowsRead+=removed.size;}
- }
- const kept=foundAll.filter(item=>!removed.has(item.filmId));
- const {info,titles}=kept.length?await hydrate(ctx,kept):{info:new Map(),titles:new Map()};
+ // ADR 0311: the removed Films are dropped at hydration, so a page may be short, as with any row the catalogue no longer answers.
+ const {info,titles,removed}=foundAll.length?await hydrate(ctx,foundAll):{info:new Map(),titles:new Map(),removed:new Set()};
  const items=[];
  for(const entry of identity.items){
   // A removed Film answers its own id like an unknown one and is no owner of a slug claim.
