@@ -1,9 +1,9 @@
 # ADR 0312: The owner can mark an unresolved observation «Не фильм», and take it back
 
-**Status:** Proposed  
+**Status:** Accepted  
 **Original decision date:** 2026-12-26  
 **Recorded at:** 2026-12-26  
-**Approval source:** None yet  
+**Approval source:** https://github.com/vladimino/iptv-watchlist/pull/2383#issuecomment-8101586577  
 **Related work:** https://trello.com/c/Joe4q8Ty  
 **Supersedes:** None  
 **Superseded by:** None
@@ -26,7 +26,7 @@ A list of non-film titles in code: every mark would need a release. A new table:
 
 ## Consequences
 
-The mark covers every showing under the observation key (title and year). Where different programmes share a key without a year, all of them are marked. The observation stays in the ledger; the mark stops search and readers treat it as having no Film.
+The mark covers every showing under the observation key (title and year, or the title alone without a year) until it is taken back. Where different programmes share a key without a year, all of them are marked. The observation stays in the ledger; the mark stops search and readers treat it as having no Film.
 
 ## Recovery and migration boundary
 
@@ -34,7 +34,7 @@ No migration. Reverting the code leaves stored `excluded_nonfilm` decisions, whi
 
 ## Evidence
 
-- **Original decision:** none yet
+- **Original decision:** https://github.com/vladimino/iptv-watchlist/pull/2383#issuecomment-8101586577
 - **Implementation:** the related pull request
 - **Dated verification:** local tests only
 - **Uncertainty:** not measured in production how often a marked key later carries a real film
