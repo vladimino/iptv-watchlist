@@ -41,6 +41,25 @@ In production Letterboxd answered `forbidden` to the Worker for `letterboxd.com/
 
 [ADR 0219](0219-discovery-film-enrichment-and-refresh.md) (amendment of 2026-12-26) stops a part that still answers `not found` at its 20th failure. The lookup of this record runs until then, the stopping answer included, and not afterwards unless the Film is reopened.
 
+## Amendment of 2026-12-26: the owner may choose the successor
+
+**Status:** Accepted 2026-12-26  
+**Approval source:** https://github.com/vladimino/iptv-watchlist/pull/2352#issuecomment-8093079381 (Product Owner, choice picker)  
+**Related:** the [ADR 0219 amendment of 2026-12-26](0219-discovery-film-enrichment-and-refresh.md#amendment-of-2026-12-26-not-found-is-not-woken-and-stops-after-20-failures) (a stopped part reopens on a changed anchor or an owner's choice)
+
+An IMDb proof does not exist for every removed record. The owner's explicit choice is a **second ground** to move the id, beside the proof of decisions 2 to 5. The automatic path is unchanged.
+
+1. **Scope.** A Film whose TMDB core part is `needs_attention` / `not_found_stopped` and which holds exactly one `tmdb`/`tmdb_tv` claim, trusted and non-conflicting. The owner names one TMDB movie by id or address. TV entries are not accepted, and two Films are never merged. A stop is not read as the stop of an id the Film took after it: while the `anchor_changed` signal of an id change is unconsumed, the Film is not stopped.
+2. **What the choice replaces.** No IMDb proof is required, and the similarity check of decision 5 only warns. A Film with a Letterboxd claim is allowed. An identity the owner confirmed earlier is replaced by the newer choice.
+3. **What still refuses.** The new id is held by any claim, Film id or redirect (decision 6); it is an id a Film has left (`tmdb_dead`) or one under a live owner retirement; TMDB has no movie under it or does not answer; the Film has an owner retirement, a rated admission record, another TMDB claim or a `canonical_identity` of another record.
+4. **Write.** The one fenced batch of decision 6, shared with the automatic path: `film.id` is unchanged, the old id stays only as an untrusted `tmdb_dead` row, never again a `tmdb` claim. The conditions of items 1 and 3 and the revision the owner saw are asserted inside the batch; a refusal writes nothing.
+5. **The Letterboxd page may still name the old id.** A page naming an id the Film holds as `tmdb_dead` agrees with the Film: it raises no `identity_disagreement`, and the owner's one-Film check ([ADR 0300](0300-owner-checks-one-film-against-letterboxd-and-moves-its-marks.md)) answers that the Film is right. A page naming any other id disagrees as before. Nothing is looked up on Letterboxd to choose the successor.
+6. **Control.** Owner only, on the Admin page; a preview precedes the confirmation. There is no undo action; the kept row and provenance allow a reversal by hand.
+
+This replaces, for the owner's choice only, the consequence below that a Film with a Letterboxd claim is not moved and that `494058` needs an owner action outside this record. No migration.
+
+A Letterboxd admission of the same code that reads a page still naming the old id is refused `tmdb_retired` and writes nothing: the claims of the Film stand.
+
 ## Amendments
 
 - **ADR 0256:** an automatic reverse lookup is allowed for this one case: reading the Letterboxd page of a dead TMDB id **as evidence of its IMDb id**. It never adds a Letterboxd claim. The ban stands everywhere else.

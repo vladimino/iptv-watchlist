@@ -262,6 +262,14 @@ async function catalogAttentionFilms(env){
   if(!films.has(row.filmId))films.set(row.filmId,{filmId:row.filmId,title:row.title??null,rows:[]});
   films.get(row.filmId).rows.push({part:row.part,source:row.source,slot:row.slot,status:row.status,reason:row.reason,failures:row.failures,updatedAt:row.updatedAt});
  }
+ // AIR-1190: a Film stopped as not found names the TMDB id that is not found. A failed read leaves it out, never the list.
+ try{
+  const dead=[...films.values()].filter(film=>film.rows.some(row=>row.part==='core'&&row.source==='tmdb'&&row.reason==='not_found_stopped'));
+  if(dead.length){
+   const ids=(await env.DB.prepare("SELECT film_id,value FROM film_external_id WHERE scheme='tmdb' AND trusted=1 AND conflicting=0 AND film_id IN (SELECT value FROM json_each(?)) AND NOT EXISTS (SELECT 1 FROM enrichment_signal g WHERE g.kind='anchor_changed' AND g.subject=film_external_id.film_id AND g.acked_version<g.version)").bind(JSON.stringify(dead.map(film=>film.filmId))).all()).results||[];
+   for(const row of ids)films.get(row.film_id).missingTmdbId=String(row.value);
+  }
+ }catch{/* the row is shown without the id */}
  return {available:true,films:[...films.values()],truncated:bounded.rows.length>CATALOG_ENRICHMENT_ATTENTION_LIMIT};
 }
 // AIR-1188: the values shown on /admin/settings. Owner only, verified in the Worker, a pure read of configuration and code constants. A secret or an address answers only whether it is set; no other binding is read.

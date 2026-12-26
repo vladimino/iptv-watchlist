@@ -168,7 +168,10 @@ export async function fetchTmdbIdentity(env,{id,coordinator=null,fetchImpl=fetch
  const list=value=>Array.isArray(value)?value.filter(plainObject):[];
  const titles=[json.title,json.original_title,...list(json.translations?.translations).map(item=>item.data?.title),...list(json.alternative_titles?.titles).map(item=>item.title)];
  const people=[...list(json.credits?.cast),...list(json.credits?.crew).filter(isDirector)].map(item=>({id:String(item.id),names:[item.name,item.original_name].filter(value=>typeof value==='string')}));
- return {status:'ok',titles:titles.filter(value=>typeof value==='string'&&value),year:isoYear(json.release_date),people};
+ // what the owner is shown before a manual replacement of the id; the automatic path does not read it
+ const summary={title:json.title||json.original_title||'',original:json.original_title||null,year:isoYear(json.release_date),runtime:Number(json.runtime)>0?Number(json.runtime):null,
+  directors:list(json.credits?.crew).filter(isDirector).map(item=>item.name).filter(Boolean).slice(0,3),poster:typeof json.poster_path==='string'&&json.poster_path?'https://image.tmdb.org/t/p/w185'+json.poster_path:null};
+ return {status:'ok',titles:titles.filter(value=>typeof value==='string'&&value),year:summary.year,people,summary};
 }
 
 // ---- TMDB TV: evidence of the name link only (ADR 0283) ----
@@ -220,14 +223,15 @@ export async function fetchWikidata(env,{tmdbId,coordinator=null,fetchImpl=fetch
 // 1. request boxd.it/<lid>, at most one redirect to a letterboxd.com/film/<slug>/ page; 2. the page's shortlink code equals the anchor lid, or (no shortlink) the redirect from boxd.it/<lid> is the link;
 // 3. the canonical path equals the landing path and the page parses as a film; 4. only when the Film holds a TMDB anchor: exactly one data-tmdb-id, of type movie, equal to that anchor.
 // A Letterboxd-only Film's page TMDB id is an identity HINT, never a claim. -> {agreed, reasons:[...]}
-export function agreement({lid,evidence,tmdbAnchor}){
+export function agreement({lid,evidence,tmdbAnchor,replaced=[]}){
  const reasons=[];
  if(evidence.kind!=='page')return {agreed:false,reasons:[evidence.kind]};
  if(evidence.shortlinkPresent){if(evidence.shortCode!==lid)reasons.push('shortlink_mismatch');}
  if(evidence.canonicalPath&&evidence.canonicalPath!==evidence.path)reasons.push('canonical_mismatch');
  if(tmdbAnchor){
   if(evidence.tmdbIds.length!==1)reasons.push(evidence.tmdbIds.length?'tmdb_multiple':'tmdb_missing');
-  else if(evidence.tmdbIds[0]!==String(tmdbAnchor))reasons.push('tmdb_differs');
+  // ADR 0305: a page still naming an id this Film has left (`tmdb_dead`) is the same work, not a disagreement
+  else if(evidence.tmdbIds[0]!==String(tmdbAnchor)&&!replaced.includes(evidence.tmdbIds[0]))reasons.push('tmdb_differs');
   if(evidence.tmdbIds.length&&!(evidence.tmdbTypes.length===1&&evidence.tmdbTypes[0]==='movie'))reasons.push('tmdb_not_movie');
  }
  return {agreed:reasons.length===0,reasons};
@@ -244,7 +248,7 @@ function lbObservation(fields){
   genres:{value:fields.genres||[],ids:[],unmapped:[],coverage:'verified',language:null,languageBasis:null},
  };
 }
-export async function fetchLetterboxd(env,{lid,tmdbAnchor=null,coordinator=null,fetchImpl=fetch,tools,timeoutMs=TIMEOUT_MS.letterboxd}){
+export async function fetchLetterboxd(env,{lid,tmdbAnchor=null,replaced=[],coordinator=null,fetchImpl=fetch,tools,timeoutMs=TIMEOUT_MS.letterboxd}){
  if(!LID.test(String(lid||''))||!tools||typeof tools.parseFilm!=='function')return failedAnswer('invalid_anchor');
  const start='https://boxd.it/'+lid;
  const first=await send({coordinator,fetchImpl,url:start,init:{redirect:'manual',headers:{accept:'text/html'}},timeoutMs});
@@ -270,7 +274,7 @@ export async function fetchLetterboxd(env,{lid,tmdbAnchor=null,coordinator=null,
  if(!isFilmPage(landing))return failedAnswer('not_a_film_page',{httpStatus:response.status});
  const evidence=pageEvidence(html,landing,tools);
  if(evidence.kind==='page')evidence.redirectCode=redirectCode;
- const verdict=agreement({lid,evidence,tmdbAnchor});
+ const verdict=agreement({lid,evidence,tmdbAnchor,replaced});
  // A page that does not parse as a film is an invalid page: repairable availability, no fallback; a page that parses but breaks a rule is a verified disagreement.
  if(evidence.kind!=='page')return failedAnswer(evidence.kind,{httpStatus:response.status});
  const hints=[];

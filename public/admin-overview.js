@@ -92,8 +92,15 @@ function overviewTodoItem(item,state,rows){
 }
 // Films whose enrichment stopped (GET /api/admin/settings?view=attention). `attention` is null when the list was not read.
 const overviewFilmName=film=>film.title||'Название не прочитано';
+// AIR-1190: stopped because TMDB does not find the record: the card offers another id.
+const overviewMissingTmdb=film=>film.rows.find(row=>row.part==='core'&&row.source==='tmdb'&&row.reason==='not_found_stopped');
 // The stored rows of one Film in plain words: what, from where, how many times it failed and when the row was last written.
 function overviewFilmReason(film,now){
+ const missing=film.missingTmdbId&&overviewMissingTmdb(film);
+ if(missing){
+  const last=film.rows.map(row=>row.updatedAt).filter(Boolean).sort().pop();
+  return `TMDB не находит запись ${film.missingTmdbId} · ${missing.failures} ${overviewPlural(missing.failures,'неудача','неудачи','неудач')}`+(last?', последняя отметка '+overviewDate(last,now,true):'');
+ }
  const lines=film.rows.map(row=>{
   const what=CATALOG_SETTINGS_PART_TEXT[row.part]||'сведения',source=row.source&&row.source!=='*'?({tmdb:'TMDB',letterboxd:'Letterboxd',wikidata:'Wikidata'}[row.source]||row.source):'';
   const problem=row.status==='identity_disagreement'?'источники расходятся':row.status==='needs_attention'?'нужна проверка':row.failures>0?'':'не удалось обновить';
@@ -111,7 +118,7 @@ function overviewFilmsCard(state){
  const all=count>1?`<button type="button" class="ov-btn" data-retry-all${busy}>${list.truncated?'Повторить показанные':count===2?'Повторить оба':'Повторить все'}</button>`:'';
  const rows=list.films.map((film,index)=>{
   const href='/admin/films?id='+encodeURIComponent(film.filmId),name=overviewFilmName(film);
-  return `<li class="ov-row ov-wrap"><span class="ov-title"><a href="${overviewEscape(href)}" data-return-carry>${overviewEscape(name)}</a><small>${overviewEscape(overviewFilmReason(film,now))}</small></span><span class="ov-controls">${overviewLink(href,'Открыть фильм')}<button type="button" class="ov-btn" data-retry-film="${index}" aria-label="${overviewEscape('Повторить: '+name)}"${busy}>↻ Повторить</button></span></li>`;
+  return `<li class="ov-row ov-wrap"><span class="ov-title"><a href="${overviewEscape(href)}" data-return-carry>${overviewEscape(name)}</a><small>${overviewEscape(overviewFilmReason(film,now))}</small></span><span class="ov-controls">${overviewMissingTmdb(film)?overviewLink(href+'#tmdb','Другой TMDB ID','main'):''}${overviewLink(href,'Открыть фильм')}<button type="button" class="ov-btn" data-retry-film="${index}" aria-label="${overviewEscape('Повторить: '+name)}"${busy}>↻ Повторить</button></span></li>`;
  }).join('');
  return overviewCard('y',title,'обогащение исчерпало попытки',all,`<ul class="ov-rows">${rows}</ul>`);
 }

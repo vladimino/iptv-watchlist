@@ -25,7 +25,7 @@ const metadataClient = fs.readFileSync('src/admin/film-metadata-client.js', 'utf
 const personClient = fs.readFileSync('src/admin/person-client.js', 'utf8');
 const personView = fs.readFileSync('src/admin/person-view.js', 'utf8');
 const mergeParts = ['src/admin/person-owner-view.js', 'src/admin/person-owner-client.js', 'src/admin/person-merge-view.js', 'src/admin/person-merge-client.js'].map(f => fs.readFileSync(f, 'utf8')).join('\n');
-const bundle = bundleAdmin([client, titleClient, metadataClient, fs.readFileSync('src/admin/film-letterboxd-check-client.js', 'utf8'), nameClient, personClient, personView, mergeParts, page]);
+const bundle = bundleAdmin([client, titleClient, metadataClient, fs.readFileSync('src/admin/film-letterboxd-check-client.js', 'utf8'), fs.readFileSync('src/admin/film-tmdb-replace-client.js', 'utf8'), nameClient, personClient, personView, mergeParts, page]);
 
 // Static boundary: the page is owner-only through the existing Access session. The catalogue reads are GET. The one
 // write in this bundle is the confirmed film title. No token, no other API.
@@ -40,7 +40,7 @@ assert.match(build, /src\/admin\/film-title-client\.js/);
 assert.match(build, /src\/admin\/film-metadata-client\.js/);
 assert.match(build, /src\/admin\/person-name-client\.js/);
 assert.doesNotMatch(client, /method:\s*['"]POST/, 'the shared read client stays GET');
-assert.equal((bundle.match(/method:\s*'POST'/g) || []).length, 4, 'the catalogue bundle posts the film title, the film metadata, the Film Letterboxd check and the person name');
+assert.equal((bundle.match(/method:\s*'POST'/g) || []).length, 5, 'the catalogue bundle posts the film title, the film metadata, the Film Letterboxd check, the TMDB id replacement and the person name');
 assert.match(bundle, /X-IPTV-Admin-Action':'film_metadata_owner'/);
 assert.match(bundle, /X-IPTV-Admin-Action':'film_title_review'/);
 assert.match(bundle, /\/name-review/);
@@ -66,7 +66,7 @@ assert.match(worker, /request\.method==='GET'\|\|request\.method==='HEAD'\)&&url
 assert.match(build, /assets\['\/admin'\]=\{body:fs\.readFileSync\('public\/admin-overview\.html'/);
 assert.match(build, /assets\['\/admin\/limb'\]/);
 assert.doesNotMatch(build, /assets\['\/admin\/limbo'\]/);
-assert.match(build, /bundleAdmin\(\[appScript\.slice\(letterboxdFrom,letterboxdTo\),fs\.readFileSync\('src\/admin\/client\.js','utf8'\),fs\.readFileSync\('src\/admin\/film-title-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/film-metadata-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/film-letterboxd-check-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-name-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-view\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-owner-view\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-owner-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-merge-view\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-merge-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-missing-names\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-duplicates\.js','utf8'\),fs\.readFileSync\('public\/admin\.js','utf8'\)\]\)/);
+assert.match(build, /bundleAdmin\(\[appScript\.slice\(letterboxdFrom,letterboxdTo\),fs\.readFileSync\('src\/admin\/client\.js','utf8'\),fs\.readFileSync\('src\/admin\/film-title-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/film-metadata-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/film-letterboxd-check-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/film-tmdb-replace-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-name-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-view\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-owner-view\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-owner-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-merge-view\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-merge-client\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-missing-names\.js','utf8'\),fs\.readFileSync\('src\/admin\/person-duplicates\.js','utf8'\),fs\.readFileSync\('public\/admin\.js','utf8'\)\]\)/);
 const limboHtml = fs.readFileSync('public/admin-limbo.html', 'utf8');
 const letterboxdHtml = fs.readFileSync('public/admin-letterboxd.html', 'utf8');
 const identityHtml = fs.readFileSync('public/admin-identity.html', 'utf8');

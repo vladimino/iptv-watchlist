@@ -383,7 +383,8 @@ function adminDetail(view) {
   }
   if (!view.entity && view.canonicalDetail) {
     const own = adminNavigation(view);
-    host.innerHTML = `<div class="pc">${adminCanonicalPanel(view.canonicalDetail)}${own && view.kind !== 'person' ? adminFilmCheckSlot(own.canonicalId) : ''}</div>`;
+    host.innerHTML = `<div class="pc">${adminCanonicalPanel(view.canonicalDetail)}${own && view.kind !== 'person' ? adminTmdbReplaceSlot(own.canonicalId) + adminFilmCheckSlot(own.canonicalId) : ''}</div>`;
+    adminBindTmdbReplace(host);
     adminBindFilmCheck(host);
     adminPlaceCatalog();
     return;
@@ -397,11 +398,16 @@ function adminDetail(view) {
   const navigation = adminNavigation(view);
   const form = adminTitleForm(record, navigation);
   const head = view.canonicalDetail ? adminCanonicalPanel(view.canonicalDetail, form) : `<h2 id="admin-detail-title" tabindex="-1">${adminEscape(record.preferred || record.originalTitle || 'без названия')}</h2>${form}`;
-  host.innerHTML = `<div class="pc pc-film-card">${head}${navigation ? adminFilmCheckSlot(navigation.canonicalId) : ''}${adminTitleJournal(record)}${adminFilmMetadataSection(record, navigation && navigation.canonicalId)}</div>`;
+  host.innerHTML = `<div class="pc pc-film-card">${head}${navigation ? adminTmdbReplaceSlot(navigation.canonicalId) + adminFilmCheckSlot(navigation.canonicalId) : ''}${adminTitleJournal(record)}${adminFilmMetadataSection(record, navigation && navigation.canonicalId)}</div>`;
   adminBindTitleReview(host);
+  adminBindTmdbReplace(host);
   adminBindFilmCheck(host);
   adminBindFilmMetadata(host);
   adminPlaceCatalog();
+}
+
+function adminTmdbReplaceSlot(filmId) {
+  return `<section class="pc-check" data-tmdb-replace="${adminEscape(filmId)}" hidden></section>`;
 }
 
 function adminFilmCheckSlot(filmId) {

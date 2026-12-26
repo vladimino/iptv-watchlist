@@ -489,6 +489,9 @@ a.pl-row:hover,button.pl-row:hover{background:var(--surface)}
 .pc-button.is-quiet:hover{background:var(--surface)}
 @media(max-width:800px){.pc-check-actions .pc-button{width:100%}}
 .pc-ok{margin:10px 0 0;color:var(--lime);font-size:14px}
+.pc-stopped{margin:16px 0 0;font-size:14px;color:#e3c48e}
+.pc-check .pc-field{margin-top:10px}.pc-check h3{margin:0;font-size:17px}
+.pc-confirm>p{margin:12px 0 0;font-size:14px;color:var(--muted)}.pc-confirm>p.pc-warn{color:#e3c48e}
 .pc-error{margin:12px 0 0;padding:12px 14px;border-radius:10px;background:#2a1d19;color:#ffcfbd;font-size:14px}
 .pc-error p{margin:0}
 .pc-error .pc-link,.pc-error .pc-link:hover{color:#ffcfbd}

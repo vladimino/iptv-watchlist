@@ -353,7 +353,8 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
  const immediateCore=!!firstCore||!!(!coreTurn&&onlyParts&&onlyParts.length===1&&onlyParts[0]==='core');
  await Promise.all(toFetch.map(async source=>{
   try{
-   if(source==='letterboxd')answers.letterboxd=await sources.fetchLetterboxd(env,{lid:lbAnchor.value,tmdbAnchor:tmdbAnchor?.value??null,coordinator,fetchImpl,tools});
+   if(source==='letterboxd')answers.letterboxd=await sources.fetchLetterboxd(env,{lid:lbAnchor.value,tmdbAnchor:tmdbAnchor?.value??null,
+    replaced:tmdbAnchor?(await many(db(env),'SELECT value FROM film_external_id WHERE film_id=? AND scheme=?',[filmId,DEAD_SCHEME])).map(row=>row.value):[],coordinator,fetchImpl,tools});
    else if(source==='tmdb')answers.tmdb=await sources.fetchTmdb(env,{id:tmdbAnchor.value,coordinator,fetchImpl});
    else answers.wikidata=await sources.fetchWikidata(env,{tmdbId:tmdbAnchor.value,coordinator,fetchImpl});
   }catch(error){
