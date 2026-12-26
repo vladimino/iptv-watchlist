@@ -3095,7 +3095,7 @@ async function footerStatus(env,part=null,backlogCapped=false,compute=null){
   stateRead&&guard('queue',()=>footerQueueLoad(env)),stateRead&&guard('run',()=>loadJSON(env,ENRICHMENT_KEY+'latest-run.json')),stateRead&&guard('lease',()=>loadJSON(env,RUNNER_LEASE_KEY)),stateRead&&guard('sync',()=>loadJSON(env,'sync.json')),stateRead&&guard('ratings_status',()=>loadJSON(env,RATINGS_STATUS_KEY)),
   // AIR-598: the Discovery records of one consistent snapshot through the shared reader, classified once (src/discovery.js `readDiscoveryQueue`).
   stateRead&&guard('discovery_queue',()=>readDiscoveryQueue(env)),stateRead&&guard('watchlist_ingest',()=>loadJSON(env,'watchlist-ingest.json')),
-  stateRead&&guard('prediction_runs',async()=>(await diagnosticHistory(env,8)).runs),
+  stateRead&&guard('prediction_runs',()=>predictionRunHistory(env,8)),
   stateRead&&typeof BackgroundPause!=='undefined'?guard('background_pause',()=>BackgroundPause.readBackgroundPause(env)):undefined
  ]);
  const discoveryStatus=discoveryRead?.evidence?.records?.status??null,continuation=discoveryRead?.evidence?.records?.continuation??null,discoveryQueue=discoveryRead?.queue??null;
@@ -3286,6 +3286,12 @@ async function settleExpiredDiagnostics(env,now=Date.now()){
   if(next===null&&!state.cursor)return;
   await saveJSON(env,RUN_DIAGNOSTICS_SETTLE_KEY,{cursor:next,at:new Date(now).toISOString()});
  }catch{}
+}
+// The run history `predictionRunEvidence` judges. In D1 authority the run records themselves (every runner writes them; the film_id runner writes no R2
+// diagnostic, so the diagnostics would hide every success but the latest run's). Only the R2 stand-in outside D1 authority still reads the diagnostics.
+async function predictionRunHistory(env,limit){
+ const stored=typeof PredictionD1==='undefined'?null:await PredictionD1.recentRuns(env,limit);
+ return stored?.handled?stored.value:(await diagnosticHistory(env,limit)).runs;
 }
 async function diagnosticHistory(env,limit=10){
  const page=await env.BUCKET.list({prefix:RUN_DIAGNOSTICS_PREFIX,limit}),rows=[];
