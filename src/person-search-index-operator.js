@@ -9,6 +9,7 @@
 //   parity       one pass over all Persons, continued over calls, held in a private R2 checkpoint written only here. Persons are cut into id ranges; BEFORE a range is read, its fingerprint is stored (Person
 //                count, record count, sum of the Person revisions, sum of the member records' revisions). Writers may run: at the end every fingerprint is recomputed in one query, only moved ranges are walked
 //                again and their counts REPLACED, until none moved. Only a change of a hard pin (authority, Film/Person gate, the schema the verdicts depend on, builder version, marker) ends the pass.
+//                A schema version newer than the deployed Worker knows does not: nothing is examined until that Worker is deployed (`schema_ahead_of_worker`).
 //                The schema pin is not the global version (src/person-search-schema-pin.js): an unrelated migration leaves the pass running.
 //   open_marker  confirmGo, requestId, the expect pins and the passId of a complete clean pass at most 60 minutes old. It settles again (at most 20 walks), then ONE batch asserts the hard pins (the schema by its definitions), the global
 //                count and revision sums of that last fingerprint read and the structure of the index, and opens.
@@ -38,7 +39,7 @@ const PARITY_SETTLES_MAX = 2;
 const OPEN_ATTEMPTS = 3;
 // The self-running pass (AIR-980). One portion per cron firing; the lease covers the longest possible cron invocation, so a portion never overlaps another.
 const AUTORUN_KEY = PERSON_SEARCH_PASS_PREFIX + 'autorun.json';
-export const PERSON_SEARCH_AUTORUN = Object.freeze({limit: 50, pages: 5, leaseMs: 15 * 60 * 1000, backoffMs: 5 * 60 * 1000, overloadsMax: 6, unfinishedMax: 3, movedPortionsMax: 40, stalledPortionsMax: 40});
+export const PERSON_SEARCH_AUTORUN = Object.freeze({limit: 50, pages: 5, leaseMs: 15 * 60 * 1000, backoffMs: 5 * 60 * 1000, overloadsMax: 6, schemaWaitsMax: 24, unfinishedMax: 3, movedPortionsMax: 40, stalledPortionsMax: 40});
 // 15:30 to 17:30 UTC is left to the EPG run.
 const PAUSE_FROM = 15 * 60 + 30, PAUSE_TO = 17 * 60 + 30;
 const DEFECTS = ['missing', 'stale', 'extra', 'unavailable', 'retiredWithoutRedirect', 'strays'];
@@ -99,11 +100,28 @@ async function pinsHold(from, context, migrations) {
   if (from.schemaPinForm === SCHEMA_PIN_FORM) return from.schemaDigest === context.schemaPin.digest;
   return from.schemaPinForm === undefined && (await personSearchFormerDigest({...move, digest: from.schemaDigest, pin: context.schemaPin, migrations})).holds;
 }
-// An ended pass that may continue: stored by an earlier form of the schema pin, ended by nothing but a forward version move that the current form shows to be unrelated. A pass that ended under the
-// current form stays ended.
+// A migration applied before the Worker of its commit is deployed: this Worker cannot say what the newer versions write. When nothing else moved (the other pins, the live definitions, and every newer
+// migration this Worker does know), that is no verdict about the pass: it waits for the deploy, and the Worker that knows the version judges the move.
+function schemaAhead(from, context, migrations) {
+  const known = Math.max(0, ...Object.keys(migrations).map(Number));
+  if (!(context.schemaVersion > known)) return false;
+  const rest = ({schemaVersion, schemaDigest, schemaPinForm, ...pins}) => pins;
+  if (!same(rest(hardPins(context)), rest(from))) return false;
+  if (from.schemaPinForm === SCHEMA_PIN_FORM && from.schemaDigest !== context.schemaPin.digest) return false;
+  return personSearchSchemaMoveIsUnrelated({from: from.schemaVersion, to: Math.max(known, from.schemaVersion), names: context.schemaPin.names, migrations, strict: from.schemaDigest === undefined});
+}
+// What ended a pass: the names of the hard pins that differ (the digest includes a change of the pinned definitions), and the versions. `schemaVersion` alone: a migration after `from` writes a pinned table or is in no file.
+function endReason(from, context, at) {
+  const to = hardPins(context);
+  return {moved: Object.keys(to).filter(key => from[key] !== undefined && !same(from[key], to[key])), from: from.schemaVersion, to: context.schemaVersion, at};
+}
+// An ended pass that may continue. Only a checkpoint with no `endReason` (written before reasons were stored), ended by nothing this code can see: a forward version move that is now shown to be unrelated.
+// Either it has the digest of an earlier form of the schema pin, or it has the current one and ended under a Worker that did not yet know the newer version. A pass that stores a reason stays ended.
 async function revivable(pass, context, migrations) {
   const from = pass.hard;
-  if (pass.pinsStable || from.schemaPinForm !== undefined || !(context.schemaVersion > from.schemaVersion) || !await pinsHold(from, context, migrations)) return false;
+  if (pass.pinsStable || pass.endReason || !(context.schemaVersion > from.schemaVersion) || !await pinsHold(from, context, migrations)) return false;
+  if (from.schemaPinForm === SCHEMA_PIN_FORM) return !pass.strays && !DEFECTS.some(key => totalsOf(pass)[key]);
+  if (from.schemaPinForm !== undefined) return false;
   // With a digest, the move must have left something for the earlier form to trip over: otherwise it does not explain the end.
   return from.schemaDigest === undefined
     || (await personSearchFormerDigest({digest: from.schemaDigest, pin: context.schemaPin, from: from.schemaVersion, to: context.schemaVersion, migrations})).left > 0;
@@ -270,7 +288,7 @@ export function personSearchPassVerdict(pass) {
     pins: {authorityMode: pass.hard.authorityMode}, ...totalsOf(pass), strays: pass.strays, failures: 0});
 }
 const newPass = context => ({version: 2, hard: hardPins(context), pinsStable: true, ranges: [{f: '', t: END, p: null, c: null}], strays: 0, completedAt: null});
-const passView = (passId, pass) => ({passId, complete: !!pass.completedAt, pinsStable: pass.pinsStable, ranges: pass.ranges.length, pendingRanges: pendingCount(pass), counts: {...totalsOf(pass), strays: pass.strays}, completedAt: pass.completedAt});
+const passView = (passId, pass) => ({passId, complete: !!pass.completedAt, pinsStable: pass.pinsStable, ranges: pass.ranges.length, pendingRanges: pendingCount(pass), counts: {...totalsOf(pass), strays: pass.strays}, completedAt: pass.completedAt, ...(pass.endReason ? {endReason: pass.endReason} : {})});
 
 async function parity(env, db, context, args, {limit, pages, now, migrations}) {
   if (!env.BUCKET) return refuse(503, 'parity', 'storage_unavailable');
@@ -284,16 +302,22 @@ async function parity(env, db, context, args, {limit, pages, now, migrations}) {
     if (!stored || stored.pass.version !== 2) return refuse(404, 'parity', 'pass_unknown');
     ({pass, etag} = stored);
   }
+  const ahead = () => refuse(409, 'parity', 'schema_ahead_of_worker', {passId, writes: 0});
+  // Nothing is examined or saved: a pass not yet in storage is not created.
+  if (!pass.endReason && schemaAhead(pass.hard, context, migrations)) return args.passId === undefined ? refuse(409, 'parity', 'schema_ahead_of_worker', {writes: 0}) : ahead();
   // Counted once per pass and kept in the checkpoint: the count reads every Person. The cap leaves about three times headroom in what the settle query can bind, so growth during a pass does not matter.
   pass.minimumLimit ??= Math.ceil(Number((await one(db, 'SELECT COUNT(*) AS n FROM person')).n) / PERSON_SEARCH_PASS_RANGES_MAX);
   if (limit < pass.minimumLimit) return refuse(400, 'parity', 'invalid_limit', {minimumLimit: pass.minimumLimit});
   let done = 0, rewalked = 0, settles = 0, movedSettles = 0, failure = null;
+  let behind = false;
   // The one revival (`revivable`). The walked ranges are still settled against their fingerprints.
   if (await revivable(pass, context, migrations)) pass.pinsStable = true;
   const judge = async current => {
-    pass.pinsStable &&= await pinsHold(pass.hard, current, migrations);
-    // The pass now stands on the newer pins.
-    if (pass.pinsStable) pass.hard = hardPins(current);
+    if (!pass.pinsStable) return;
+    // A migration that arrived during this portion: the portion is dropped whole.
+    if (schemaAhead(pass.hard, current, migrations)) { behind = true; return; }
+    if (await pinsHold(pass.hard, current, migrations)) pass.hard = hardPins(current); // The pass now stands on the newer pins.
+    else { pass.pinsStable = false; pass.endReason = endReason(pass.hard, current, new Date(now()).toISOString()); }
   };
   await judge(context);
   try {
@@ -318,6 +342,7 @@ async function parity(env, db, context, args, {limit, pages, now, migrations}) {
     failure = personSearchFailureClass(error);
     pass.completedAt = null;
   }
+  if (behind) return ahead();
   if (!pass.pinsStable) pass.completedAt = null;
   const saved = await env.BUCKET.put(passKey(passId), JSON.stringify(pass), {httpMetadata: {contentType: 'application/json'}, onlyIf: etag ? {etagMatches: etag} : {etagDoesNotMatch: '*'}});
   if (!saved) return refuse(409, 'parity', 'pass_changed_concurrently', {passId});
@@ -339,6 +364,7 @@ async function openMarker(env, db, context, args, {now, migrations}) {
   const verdict = personSearchPassVerdict(pass);
   if (!verdict.ok) return refuse(409, mode, 'gate_refused', {gate: verdict.reasons, writes: 0});
   if (!(now() - Date.parse(pass.completedAt) <= PERSON_SEARCH_PASS_MAX_AGE_MS)) return refuse(409, mode, 'pass_expired', {writes: 0});
+  if (schemaAhead(pass.hard, context, migrations)) return refuse(409, mode, 'schema_ahead_of_worker', {writes: 0});
   if (!await pinsHold(pass.hard, context, migrations)) return refuse(409, mode, 'pins_moved_since_pass', {writes: 0});
   let walks = 0, failure = {}, broken = [];
   for (let attempt = 1; attempt <= OPEN_ATTEMPTS; attempt += 1) {
@@ -370,6 +396,7 @@ async function openMarker(env, db, context, args, {now, migrations}) {
       failure = {failureClass: personSearchFailureClass(error), attempt};
       const current = await readContext(db).catch(() => null);
       if (current && filmRefusal(current)) return refuse(409, mode, filmRefusal(current), {...failure, writes: null, marker: current.marker});
+      if (current && schemaAhead(pass.hard, current, migrations)) return refuse(409, mode, 'schema_ahead_of_worker', {...failure, writes: null, marker: current.marker});
       if (current && !await pinsHold(pass.hard, current, migrations)) return refuse(409, mode, 'pins_moved_since_pass', {...failure, writes: null, marker: current.marker});
       // A change that leaves the pins (a trigger or index that can change no row) moved the fenced definitions: the next attempt fences what is there now.
       if (current) context = current;
@@ -433,7 +460,7 @@ async function startAutorun(env, context, args, {now, migrations}) {
   const passId = args.passId ?? crypto.randomUUID();
   if (args.passId === undefined && !await env.BUCKET.put(passKey(passId), JSON.stringify(newPass(context)), {httpMetadata: {contentType: 'application/json'}, onlyIf: {etagDoesNotMatch: '*'}})) return refuse(409, mode, 'pass_changed_concurrently', {writes: 0});
   const state = {running: true, stopped: null, passId, requestId: args.requestId, startedAt: new Date(now()).toISOString(), updatedAt: null,
-    portions: 0, overloads: 0, unfinished: 0, movedPortions: 0, stalledPortions: 0, notBefore: 0, leaseUntil: stored?.state.leaseUntil ?? 0, progress: null};
+    portions: 0, overloads: 0, schemaWaits: 0, unfinished: 0, movedPortions: 0, stalledPortions: 0, notBefore: 0, leaseUntil: stored?.state.leaseUntil ?? 0, progress: null};
   if (!await writeAutorun(env, state, stored?.etag)) return refuse(409, mode, 'autorun_changed_concurrently', {writes: 0});
   log({mode, requestId: args.requestId, outcome: 'started'});
   return reply(200, {ok: true, mode, autorun: autorunView(state), writes: 1});
@@ -454,12 +481,18 @@ async function stopAutorun(env, {now}) {
 
 // The state after one portion, from the parity answer.
 function afterPortion(state, {body}, at) {
-  const next = {...state, updatedAt: new Date(at).toISOString(), portions: state.portions + 1, unfinished: 0};
+  const next = {...state, updatedAt: new Date(at).toISOString(), portions: state.portions + 1, unfinished: 0, schemaWaits: 0};
   if (body.counts) next.progress = {examined: body.counts.examined, ranges: body.ranges, pendingRanges: body.pendingRanges, defects: Object.fromEntries(DEFECTS.map(key => [key, body.counts[key]])), gate: body.gate ?? null};
   const stop = reason => ({...next, running: false, stopped: reason});
   if (body.reason === 'pins_moved') return stop('pins_moved');
   if (body.counts && DEFECTS.some(key => body.counts[key])) return stop('defects');
   if (!body.ok) {
+    // The migration is applied and its Worker is not deployed yet: wait. The stop is resumable (`start` with the passId).
+    if (body.reason === 'schema_ahead_of_worker') {
+      next.schemaWaits = (state.schemaWaits || 0) + 1;
+      next.notBefore = at + PERSON_SEARCH_AUTORUN.backoffMs;
+      return next.schemaWaits >= PERSON_SEARCH_AUTORUN.schemaWaitsMax ? stop(body.reason) : next;
+    }
     // A manual parity call saved the pass first: this portion is simply lost.
     if (body.reason === 'pass_changed_concurrently') return next;
     const transient = body.reason === 'authority_unreadable' || body.failureClass === 'overloaded' || body.failureClass === 'transport';

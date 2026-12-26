@@ -4243,7 +4243,7 @@ function canonicalProducerCard(event){
   if(failed>0)lines.push(countRu(failed,'ошибка','ошибки','ошибок'));
   else if(open>0)lines.push('Остались незакрытые результаты');
   else if(failed===null||open===null)lines.push('Итог не подтверждён');
- }else if(outcome==='stopped'){title='Обновление каталога остановлено';lines.push(event.recovery==='eligible'?'Допускает автоматический повтор':event.recovery==='owner'?'Нужно решение владельца':null);}
+ }else if(outcome==='stopped'){title='Обновление каталога остановлено';lines.push(event.recovery==='eligible'?'Запуск может продолжиться сам — об итоге придёт отдельное сообщение. Если раньше выйдет новая программа, он не продолжится и сообщения не будет.':event.recovery==='owner'?'Нужно решение владельца':null);}
  else if(outcome==='held'){title='Автоматический повтор обновления каталога не состоялся';lines.push('Нужно решение владельца');}
  else if(outcome==='superseded'){title='Обновление каталога прервано';lines.push('Вышла новая программа');}
  else if(outcome==='repaired')title=event.coverageOpen===0?'Обновление каталога: идентификация восстановлена':'Обновление каталога: восстановлена часть, покрытие открыто';
@@ -4259,7 +4259,7 @@ function canonicalProducerCard(event){
  if(event.runRecorded===false)notes.push('Проход остановился до записи прогона: числа неизвестны.');
  if(outcome==='stopped'){
   notes.push(`Код остановки: ${reason?`<code>${reason}</code>`:'не указан'}${klass?` · класс: <code>${klass}</code>`:''}.`);
-  notes.push(event.recovery==='eligible'?'На момент остановки допускала повтор с сохранённого места (в пределах лимита попыток и окна повторов). Это не обещание: если часовой запуск откажет в повторе этой программы, будет отдельное событие; программа, вытесненная новой публикацией, не повторяется и отдельного события не получает.':event.recovery==='owner'?'Автоматически не продолжится.':'Возможность восстановления не определена.');
+  if(event.recovery!=='eligible')notes.push(event.recovery==='owner'?'Автоматически не продолжится.':'Возможность восстановления не определена.');
  }
  if(outcome==='held')notes.push(`Остановка ${reason?`<code>${reason}</code> `:''}больше не повторяется автоматически: лимит попыток или окно повторов исчерпаны.${klass?` Класс: <code>${klass}</code>.`:''}`);
  if(eventInt(event.passNo)&&event.passNo>1)notes.push('Счётчики включают более ранние проходы этого поколения.');

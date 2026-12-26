@@ -3,6 +3,7 @@
 //  GET  /api/admin/settings                         the EFFECTIVE state, a pure read (registered in the GET write baseline): control, the last run, whether a run is still draining after a pause, counts, active upstream cooldowns,
 //                                                   the Films in `identity_disagreement` or with a part in `needs_attention` / `deferred_repair`, with the lists the producer keeps for owner review.
 //  GET  /api/admin/settings/values                  what /admin/settings shows, owner verified (AIR-1188)
+//  POST /api/admin/settings/values                  {key, value|null, expectedRevision}: one owner setting (ADR 0291 amendment 5)
 //  GET  /api/admin/settings?view=attention          those rows grouped per Film for «Панель управления», only once the attention index exists (AIR-1178)
 //  POST /api/admin/settings/catalog-enrichment      {action:'pause'|'resume', expectedRevision, requestId}  or  {action:'retry', filmId, part?, source?, expectedRows, requestId}
 // The Worker ITSELF verifies the Access JWT (signature, issuer, audience `ADMIN_ACCESS_AUD`, expiry, through the verifier `/mcp` uses) and the owner (`ADMIN_OWNER_EMAIL`), plus its own Origin, the action header and a JSON
@@ -266,24 +267,63 @@ async function catalogAttentionFilms(env){
  }catch{/* the row is shown without the id */}
  return {available:true,films:[...films.values()],truncated:bounded.rows.length>CATALOG_ENRICHMENT_ATTENTION_LIMIT};
 }
-// AIR-1188: the values shown on /admin/settings. Owner only, verified in the Worker, a pure read of configuration and code constants. A secret or an address answers only whether it is set; no other binding is read.
-function adminSettingsValuesOf(env,owner){
+// AIR-1188: the values shown on /admin/settings. Owner only, verified in the Worker. A secret or an address answers only whether it is set; no other binding is read.
+// ADR 0291 amendment 5: the thresholds, the reminder days and the programme address are the owner's to change (table `owner_setting`). `editable` carries the revision of each
+// and, for a number, the value in force and its default; the address itself is never answered. An unreadable store is said, and no value is guessed.
+const OWNER_SETTING_ACTION='owner_setting';
+const OWNER_RULE_KEYS={'find.rating':'findRating','find.high_rating':'findHighRating','reminder.gap_days':'gapDays','reminder.anticipated_gap_days':'anticipatedGapDays'};
+const ownerRuleDefault=key=>NotificationReconciler.NOTIFICATION_RULE_DEFAULTS[OWNER_RULE_KEYS[key]];
+async function ownerSettingsState(env){
+ try{return await OwnerSettings.readOwnerSettings(env);}catch{return {available:false,reason:'unreadable',rows:{}};}
+}
+async function adminSettingsValuesOf(env,owner){
  const text=name=>typeof env[name]==='string'?env[name].trim():'',https=name=>/^https:\/\/\S+$/.test(text(name));
  const flag=name=>FEATURE_FLAGS.find(item=>item.name===name).effective(env),username=text('LETTERBOXD_USERNAME');
+ const stored=await ownerSettingsState(env),row=key=>stored.rows[key],unread=stored.reason==='unreadable';
+ const effective=key=>row(key)?.value??ownerRuleDefault(key);
+ const items=Object.fromEntries(Object.keys(OWNER_RULE_KEYS).map(key=>[key,{value:effective(key),default:ownerRuleDefault(key),custom:row(key)?.value!=null,revision:row(key)?.revision??0}]));
+ items['epg.xml_url']={custom:row('epg.xml_url')?.value!=null,revision:row('epg.xml_url')?.revision??0};
  return {contract:'admin-settings-values/1',owner,
-  set:{access:!!(text('ADMIN_ACCESS_AUD')&&text('MCP_ACCESS_TEAM_DOMAIN')),epgXmlUrl:https('EPG_XML_URL'),tmdbToken:!!text('TMDB_API_READ_ACCESS_TOKEN'),telegram:!!(text('MONITOR_TELEGRAM_BOT_TOKEN')&&text('MONITOR_TELEGRAM_CHAT_ID')),heartbeat:https('MONITOR_HEARTBEAT_URL')},
+  set:{access:!!(text('ADMIN_ACCESS_AUD')&&text('MCP_ACCESS_TEAM_DOMAIN')),epgXmlUrl:row('epg.xml_url')?.value!=null?true:unread?null:https('EPG_XML_URL'),tmdbToken:!!text('TMDB_API_READ_ACCESS_TOKEN'),telegram:!!(text('MONITOR_TELEGRAM_BOT_TOKEN')&&text('MONITOR_TELEGRAM_CHAT_ID')),heartbeat:https('MONITOR_HEARTBEAT_URL')},
   letterboxdUsername:/^[a-zA-Z0-9_-]{1,80}$/.test(username)?username:null,
   schedule:{epg:{...OrchestrationPolicy.EPG_SCHEDULE},letterboxd:LetterboxdSlots.LETTERBOXD_SLOT_TIMES.map(time=>({...time}))},
-  rules:{findRating:NotificationReconciler.NOTIFICATION_FIND_RATING,findHighRating:NotificationReconciler.NOTIFICATION_FIND_HIGH_RATING,gapDays:NotificationReconciler.NOTIFICATION_GAP_DAYS,anticipatedGapDays:NotificationReconciler.NOTIFICATION_ANTICIPATED_GAP_DAYS},
+  rules:unread?null:Object.fromEntries(Object.entries(OWNER_RULE_KEYS).map(([key,name])=>[name,effective(key)])),
+  editable:stored.available?{available:true,items}:{available:false,reason:stored.reason},
   features:{monitor:flag('MONITOR'),monitorTransport:flag('MONITOR_TRANSPORT'),archiveImport:flag('LETTERBOXD_ARCHIVE_IMPORT'),personNameCheck:flag('PERSON_NAME_CHECK'),localization:flag('LIFECYCLE_LOCALIZATION')},
   technical:{footerTimeoutMs:Number(env.FOOTER_SOURCE_TIMEOUT_MS)>0?Number(env.FOOTER_SOURCE_TIMEOUT_MS):FOOTER_SOURCE_TIMEOUT_MS}};
 }
+// One owner change of one setting: {key, value (null: back to the default), expectedRevision}. Answers with the values read back.
+async function adminSettingsWrite(request,env,url){
+ if(request.headers.get('Origin')!==url.origin)return adminError('origin_not_allowed',403);
+ if(request.headers.get('X-IPTV-Admin-Action')!==OWNER_SETTING_ACTION)return adminError('action_not_allowed',403);
+ if(mcpMediaType(request.headers.get('Content-Type'))!=='application/json')return adminError('content_type_not_json',415);
+ const access=await identityOwnerAccess(request,env);
+ if(!access.ok)return adminError(access.code,access.status);
+ const parsed=await identityOwnerBody(request);
+ if(parsed.error)return adminError(parsed.error,400);
+ const body=parsed.value,keys=body&&typeof body==='object'&&!Array.isArray(body)?Object.keys(body).sort().join():'';
+ const {key,value,expectedRevision}=keys==='expectedRevision,key,value'?body:{};
+ if(typeof key!=='string'||!Object.hasOwn(OwnerSettings.OWNER_SETTINGS,key)||!Number.isSafeInteger(expectedRevision)||expectedRevision<0)return adminError('invalid_request',400);
+ if(value!==null&&!OwnerSettings.validOwnerSetting(key,value))return adminError('invalid_value',400);
+ const before=await ownerSettingsState(env);
+ if(!before.available)return adminError(before.reason,before.reason==='schema_missing'?409:503);
+ if(key in OWNER_RULE_KEYS){
+  const others=Object.fromEntries(Object.keys(OWNER_RULE_KEYS).map(name=>[name,before.rows[name]?.value??ownerRuleDefault(name)]));
+  const other=OwnerSettings.ownerSettingConflict(key,value??ownerRuleDefault(key),others);
+  if(other)return json({error:'conflicting_values',code:'conflicting_values',other,otherValue:others[other]},400);
+ }
+ let outcome;
+ try{outcome=await OwnerSettings.writeOwnerSetting(env,{key,value,expectedRevision,by:access.by});}
+ catch{return json({ok:false,outcome:'unknown'},503);}
+ return json({ok:outcome==='applied',outcome:outcome==='applied'?'applied':'rejected',values:await adminSettingsValuesOf(env,access.by)},outcome==='applied'?200:409);
+}
 async function adminSettingsRoute(request,env,url){
  if(url.pathname==='/api/admin/settings/values'){
+  if(request.method==='POST')return adminSettingsWrite(request,env,url);
   if(request.method!=='GET'&&request.method!=='HEAD')return adminError('method_not_allowed',405);
   const access=await identityOwnerAccess(request,env);
   if(!access.ok)return adminError(access.code,access.status);
-  return json(adminSettingsValuesOf(env,access.by));
+  return json(await adminSettingsValuesOf(env,access.by));
  }
  if(url.pathname==='/api/admin/settings'){
   if(request.method!=='GET'&&request.method!=='HEAD')return adminError('method_not_allowed',405);

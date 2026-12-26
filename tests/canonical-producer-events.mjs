@@ -14,7 +14,7 @@ import {makeBucket} from './ratings-harness.mjs';
 import * as Chain from '../src/canonical-producer-chain.js';
 import * as Store from '../src/canonical-producer-store.js';
 import * as Events from '../src/canonical-producer-events.js';
-import {reconcileProducerChain,runProducerWorkflow} from '../src/canonical-producer-workflow.js';
+import {deliverProducerOutcomes,reconcileProducerChain,runProducerWorkflow} from '../src/canonical-producer-workflow.js';
 import {scoped} from '../scripts/bundle-scope.mjs';
 
 const H=3600000,iso=ms=>new Date(ms).toISOString();
@@ -139,13 +139,13 @@ async function claimed(env,{nonce='bbbbbbbb-0000-0000-0000-000000000000',generat
  assert.equal(result.state,'complete');
  const [row]=outcomes(file);
  const run=rows(file,"SELECT * FROM canonical_producer_run WHERE origin='epg'")[0];
- assert.equal(row.id,id('passed',10));assert.equal(row.outcome,'passed');assert.equal(row.state,'pending');assert.equal(row.attempts,0);
+ assert.equal(row.id,id('passed',10));assert.equal(row.outcome,'passed');assert.equal(row.state,'delivered','published at the transition, without a reconcile');assert.equal(row.attempts,1);
  assert.equal(row.at,run.completed_at,'the row reads the completion time the run update just wrote');
  assert.equal(row.open_at_completion,run.open_at_completion,'and the open count, written in the same batch before it');
  assert.deepEqual([row.run_recorded,row.unit_count,row.n_applied+row.n_noop+row.n_kept+row.n_failed],[1,run.unit_count,run.n_applied+run.n_noop+run.n_kept+run.n_failed]);
  assert.equal(row.owner_epoch,1);
  assert.ok(Date.parse(row.at)>=T0&&Date.parse(row.at)<T0+H&&row.next_attempt_at===row.at,'the Workflow ran on the test clock: its row is due before the T0+H reconcile');
- // The hourly reconcile delivers it once; later ticks write nothing.
+ // Already delivered at the transition; the hourly ticks write nothing more.
  const bucket=env.BUCKET;
  await reconcileProducerChain(env,{now:T0+H,hold:false});
  const event=itemOf(bucket,row.id);
@@ -477,6 +477,32 @@ async function claimed(env,{nonce='bbbbbbbb-0000-0000-0000-000000000000',generat
  assert.equal((await Events.drainOutcomes(env,{nowMs:T0+2*H})).taken,0,'never retried');assert.equal(items(bucket).length,3);
 }
 
+// ---- 7c. Delivery at the transition (ADR 0208, amendment of 2026-12-26) ------------------------------------------------------
+{
+ // A journal outage at the stop: the Producer result is unchanged, the row is left untouched (no attempt, no backoff), and the next hourly step delivers it though no reconcile runs.
+ const file=database();seedPass(file,{lid:'lidx'});
+ const env=envOf(file),bucket=env.BUCKET;
+ await Chain.launchChain(env,{programmeRunId:P,generation:10,at:AT,nowMs:T0});
+ bucket.hooks.beforePut=async key=>{if(key.startsWith('events/items/'))throw new Error('journal down');};
+ const result=await runProducerWorkflow(env,{programmeRunId:P,epoch:1},step('55555555-5555-5555-5555-555555555555'),{hold:false});
+ assert.equal(result.state,'stopped');
+ const [row]=outcomes(file);
+ assert.deepEqual([row.state,row.attempts,row.next_attempt_at],['pending',0,row.at]);
+ bucket.hooks.beforePut=null;
+ await deliverProducerOutcomes(env,{now:T0+H,hold:false});
+ assert.equal(itemOf(bucket,row.id).at,row.at,'the Event carries the time of the stop');
+ assert.equal(outcomes(file)[0].state,'delivered');
+}
+{
+ // The first pass after a stop is news even when it changed nothing; the next quiet pass is not.
+ const file=database(),env=envOf(file),bucket=env.BUCKET;
+ const add=(outcome,k,at)=>sqlite(file,"INSERT INTO canonical_producer_outcome (id,programme_run_id,input_generation,outcome,owner_epoch,at,run_recorded,n_applied,n_failed,open_at_completion,state,attempts,next_attempt_at,created_at) VALUES ('"+id(outcome,k)+"','run-p',10,'"+outcome+"',"+k+",'"+at+"',1,0,0,0,'pending',0,'"+at+"','"+at+"')");
+ add('stopped',1,AT);add('passed',2,iso(T0+1000));add('passed',3,iso(T0+2000));
+ const stats=await Events.drainOutcomes(env,{nowMs:T0+H});
+ assert.deepEqual([stats.delivered,stats.suppressed],[2,1]);
+ assert.ok(itemOf(bucket,id('passed',2)));assert.equal(itemOf(bucket,id('passed',3)),null);
+}
+
 // ---- 8. The Monitor fact: visibility only ------------------------------------------------------------------------------------
 {
  const file=database();
@@ -511,7 +537,7 @@ async function claimed(env,{nonce='bbbbbbbb-0000-0000-0000-000000000000',generat
  let h=card(base);
  assert.match(h,/Обновлено 5 записей каталога<\/p><p class="event-line">Проверено 10 за 1 ч 45 мин</);assert.match(h,/<dt>Обработано<\/dt><dd>10<\/dd>/);assert.match(h,/<dt>Поколение программы<\/dt><dd>10 · проход 1<\/dd>/);assert.match(h,/<dt>Длительность<\/dt><dd>1 ч 45 мин<\/dd>/);assert.doesNotMatch(h,/фильм/i);
  h=card(stop);
- assert.match(h,/Допускает автоматический повтор/);assert.doesNotMatch(h,/продолжится автоматически/,'eligibility, never a promise');assert.doesNotMatch(h,/Если повтор не состоится, появится отдельное событие/,'no unconditional promise of a future event');assert.match(h,/Это не обещание/);
+ assert.match(h,/Запуск может продолжиться сам — об итоге придёт отдельное сообщение\. Если раньше выйдет новая программа, он не продолжится и сообщения не будет\./);assert.doesNotMatch(h,/Это не обещание/);
  assert.match(h,/<dt>Обработано<\/dt><dd>неизвестно<\/dd>/);assert.match(h,/<code>producer_cas_lost<\/code>/);
  h=card({...stop,outcome:'held',recovery:'owner'});assert.match(h,/Автоматический повтор обновления каталога не состоялся/);assert.match(h,/event-status-error/);
  for(const variant of [base,{...base,failed:2},{...base,openResults:3},{...base,failed:null,openResults:null},stop,{...stop,recovery:'owner'},{...stop,recovery:null},{...stop,outcome:'held',recovery:'owner'},{...base,outcome:'superseded'},{...base,outcome:'mystery'}]){const text=card(variant);assert.match(text,/<p class="event-title">[^<]*(Обновление каталога|обновления каталога|записей каталога)/,'every outcome title uses the product name');assert.doesNotMatch(text,/[Оо]богащени/,'no «Обогащение» in the Canonical Producer card');}

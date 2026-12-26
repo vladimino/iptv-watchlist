@@ -53,7 +53,7 @@ const events=file=>sql(file,'SELECT id,type,origin,occurred_at,child_count,sourc
  const source=fs.readFileSync('src/canonical-producer-events.js','utf8');
  const drain=source.split('export async function drainOutcomes')[1].split('export async function readOutcomeDelivery')[0];
  const monitor=source.split('export async function readOutcomeDelivery')[1];
- assert.ok(drain.includes("SELECT * FROM canonical_producer_outcome WHERE state='pending' AND next_attempt_at<=?"),'the drain reads the pending index');
+ assert.ok(drain.includes("SELECT * FROM canonical_producer_outcome WHERE state='pending' AND \"+(fresh?'attempts=0':'next_attempt_at<=?')"),'the drain reads the pending index');
  assert.ok(!/FROM\s+event_record/i.test(drain),'the drain never anti-joins event_record');
  assert.ok(drain.includes("UPDATE canonical_producer_outcome SET attempts=attempts+1,next_attempt_at=?"),'a failed row still backs off on attempts and next_attempt_at');
  assert.ok(monitor.includes("SELECT COUNT(*) AS pending,MIN(at) AS oldest FROM canonical_producer_outcome WHERE state='pending'"),'the Monitor counts pending rows, not missing Events');
