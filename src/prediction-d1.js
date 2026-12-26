@@ -11,6 +11,8 @@
 // nothing (their statements carry that condition), so serving behaviour is unchanged; the statements only fail closed
 // when the closure is fenced (or the S1 schema is absent, which is why S2 deploys only after S1_APPLY's read-back).
 import {writerGuardStatement,commitHeadStatement,eventStatements} from './prediction-migration-control.js';
+import {sha256Hex} from './sha256-sync.js';
+import {ACTIVE_PROFILE_SQL,chunkText,lineageWithPublication,readStoreHeader,readStoreProfile} from './prediction-profile-store.js';
 
 export const PREDICTION_CONTRACT=7;
 // AIR-438: hands the D1 binding to the step timer's wrapper. This module is where the prediction domain reaches D1, so the one place the timer
@@ -379,6 +381,7 @@ export async function fingerprintPointerAgrees(record){
  if(await sha256(hashed)!==record.fingerprintHash)return null;
  return body;
 }
+export async function canonicalContentHash(value){return sha256(value);}
 export async function sameCanonical(left,right){return await sha256(left)===await sha256(right);}
 function profileKey(version){return 'enrichment/profile/versions/'+version+'.json';}
 
@@ -486,6 +489,9 @@ async function loadQueue(db){
  return decodeQueueDocument(doc);
 }
 async function loadProfile(env){
+ // AIR-1192: a switched store answers from D1 alone; no R2 object is read.
+ const stored=await readStoreProfile(env.DB);
+ if(stored)return stored;
  const row=await one(env.DB,'SELECT version, profile_hash AS profileHash, created_at AS createdAt, r2_key AS r2Key, content_sha256 AS contentSha256, lineage_json AS lineage FROM prediction_profile WHERE active=1');
  if(!row)return null;
  const body=await verified(env.BUCKET,row.r2Key,row.contentSha256);
@@ -656,9 +662,37 @@ async function savePredictions(env,filmId,bundle,authority){
  await fenced(env.DB,statements);
  await mirror(env.BUCKET,'enrichment/films/'+encodeURIComponent(filmId)+'/predictions.json',bundle);
 }
+// AIR-1192: a publication on the switched store is one fenced D1 batch over the record tables. It writes no R2 object and no legacy `prediction_profile` row.
+async function saveStoreProfile(env,value,authority){
+ const {version,profileHash,profile}=value;
+ if(await one(env.DB,'SELECT version FROM prediction_profile_record WHERE version=?',[version]))throw failed('prediction_profile_version_exists');
+ const body=JSON.stringify(profile),chunks=chunkText(body);
+ const publication={updatedAt:value.updatedAt,...(value.publicationMode===2?{publicationMode:2}:{})};
+ const lineage=JSON.stringify(lineageWithPublication(value.lineage,publication));
+ const record={version,profile_hash:profileHash,origin:'d1',legacy_r2_key:null,content_sha256:sha256Hex(body),total_bytes:encoder.encode(body).length,chunk_count:chunks.length,lineage_json:lineage,active:1,created_at:value.updatedAt};
+ const events=authority.journalActive===true?chunkedRowEvents('profile','added',{version},record,'lineage_json'):[];
+ await commitProfileStore(env,authority,'prediction-d1:saveProfile',[
+  ['UPDATE prediction_profile_record SET active=0 WHERE active=1',[]],
+  ['INSERT INTO prediction_profile_record (version,profile_hash,origin,legacy_r2_key,content_sha256,total_bytes,chunk_count,lineage_json,active,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)',Object.values(record)],
+  ...chunks.map((chunk,ordinal)=>['INSERT INTO prediction_profile_chunk (version,ordinal,chunk_text) VALUES (?,?,?)',[version,ordinal,chunk]]),
+ ],events);
+}
+// The one fenced profile batch of the switched store (publication, owner switch, owner rollback): the domain and profile generations move by compare-and-swap.
+export async function commitProfileStore(env,authority,writer,statements,events=[]){
+ const next=authority.generation+1,profileNext=authority.profileGeneration+1;
+ const head=headFor(authority,next,writer,events);
+ await fenced(env.DB,[
+  ...head.statements,
+  ['UPDATE prediction_domain_authority SET generation=?, profile_generation=? WHERE id=1 AND mode=\'d1\' AND generation=? AND profile_generation=?',[next,profileNext,authority.generation,authority.profileGeneration]],
+  [FENCE_SQL,[]],
+  ...statements,
+  ...journalTail(head.commitId,events),
+ ]);
+}
 async function saveProfile(env,value,authority){
  const version=value?.version,hash=value?.profileHash;
  if(!Number.isInteger(version)||typeof hash!=='string')throw failed('prediction_domain_body_missing');
+ if(await readStoreHeader(env.DB))return saveStoreProfile(env,value,authority);
  const key=profileKey(version);
  const body=await readBody(env.BUCKET,key);
  if(body.profileHash!==hash||body.version!==version)throw failed('prediction_domain_body_mismatch');
@@ -849,7 +883,7 @@ export async function writeLease(env,head,value){
 }
 export async function openProfile(env){
  const authority=await readPredictionAuthority(env?.DB,env);
- if(authority.mode==='d1')return {mode:'d1',version:authority.version,generation:authority.generation,profileGeneration:authority.profileGeneration,journalActive:authority.journalActive,value:await loadProfile(env),object:null};
+ if(authority.mode==='d1'){const store=!!await readStoreHeader(env.DB);return {mode:'d1',store,version:authority.version,generation:authority.generation,profileGeneration:authority.profileGeneration,journalActive:authority.journalActive,value:await loadProfile(env),object:null};}
  const object=await env.BUCKET.get(PROFILE_KEY);
  return {mode:'r2',version:authority.version,generation:authority.generation,object,value:object?await object.json():null};
 }
@@ -1015,7 +1049,7 @@ export async function projectItems(env,ids,base,moodFacet,shared={}){
 // ---- one Film by key (AIR-649, the Film page) ----
 // Two statements of a caller's own D1 batch. The head is the marker and the ACTIVE profile's currency facts: the freshness rule uses only the version, the hash and the lineage, all of them in the row, so the
 // profile body (an R2 object) is not needed. The rows are the stored keys joined to their pointer and fingerprint by primary key.
-export const FILM_PREDICTION_HEAD_SQL='SELECT a.mode AS mode,p.version AS version,p.profile_hash AS profileHash,p.lineage_json AS lineage FROM prediction_domain_authority a LEFT JOIN prediction_profile p ON p.active=1 WHERE a.id=1';
+export const FILM_PREDICTION_HEAD_SQL='SELECT a.mode AS mode,active_profile.version AS version,active_profile.profile_hash AS profileHash,active_profile.lineage_json AS lineage FROM prediction_domain_authority a LEFT JOIN '+ACTIVE_PROFILE_SQL+' active_profile ON 1 WHERE a.id=1';
 export const FILM_PREDICTION_ROWS_SQL='SELECT k.value AS storageId,p.display_json AS display,f.features_json AS features FROM json_each(?) k LEFT JOIN prediction_pointer p ON p.film_id=k.value LEFT JOIN prediction_fingerprint f ON f.film_id=k.value ORDER BY k.key';
 export const filmPredictionHeadStatement=()=>[FILM_PREDICTION_HEAD_SQL,[]];
 // analytics_query (AIR-1127): every kept version (current and lineage) of the given storage ids with its generation time, and their current fingerprints. Field-narrow, no R2.

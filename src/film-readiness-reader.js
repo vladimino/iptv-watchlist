@@ -22,13 +22,14 @@ import {database} from './film-person-authority.js';
 import {countedDatabase,fenceOf,row,digestOf,aliases,pointerRow} from './film-aggregate.js';
 import {predictionEvidence} from './film-readiness.js';
 import {predictionFacts} from './domain/film-dimension-parity.js';
+import {ACTIVE_PROFILE_SQL} from './prediction-profile-store.js';
 
 export const PREDICTION_EVIDENCE_STATEMENTS=2;
 // One statement, one snapshot. Every table is read by its primary key or the partial unique index of the active profile (prediction_profile_active); the id lists are bound
 // as JSON so the statement shape never changes with the number of aliases, and each list is capped at its own length + 1 (a primary key cannot return more rows than ids).
 export const PREDICTION_EVIDENCE_SQL=
  "SELECT (SELECT json_object('mode',mode,'writes',writes,'generation',generation,'profileGeneration',profile_generation) FROM prediction_domain_authority WHERE id=1) AS marker,"
- +"(SELECT json_object('version',version,'profileHash',profile_hash,'lineage',json(CASE WHEN json_valid(lineage_json) THEN lineage_json END),'lineageValid',CASE WHEN lineage_json IS NULL OR json_valid(lineage_json) THEN 1 ELSE 0 END) FROM prediction_profile WHERE active=1) AS profile,"
+ +"(SELECT json_object('version',version,'profileHash',profile_hash,'lineage',json(CASE WHEN json_valid(lineage_json) THEN lineage_json END),'lineageValid',CASE WHEN lineage_json IS NULL OR json_valid(lineage_json) THEN 1 ELSE 0 END) FROM "+ACTIVE_PROFILE_SQL+") AS profile,"
  +"(SELECT json_group_array(json_array(film_id,fingerprint_hash,schema_version,prompt_version,invalidated_at,content_sha256,json(CASE WHEN json_valid(features_json) THEN features_json END))) FROM (SELECT film_id,fingerprint_hash,schema_version,prompt_version,invalidated_at,content_sha256,features_json FROM prediction_fingerprint WHERE film_id IN (SELECT value FROM json_each(?)) ORDER BY film_id LIMIT ?)) AS fingerprints,"
  +"(SELECT json_group_array(json_array(film_id,predicted_rating,content_sha256,updated_at,r2_key,taste_profile_version,fingerprint_hash,display_json,taste_profile_hash,fingerprint_schema_version,prediction_prompt_version)) FROM (SELECT film_id,predicted_rating,content_sha256,updated_at,r2_key,taste_profile_version,fingerprint_hash,display_json,taste_profile_hash,fingerprint_schema_version,prediction_prompt_version FROM prediction_pointer WHERE film_id IN (SELECT value FROM json_each(?)) ORDER BY film_id LIMIT ?)) AS pointers,"
  +'(SELECT genres_json FROM film_metadata WHERE film_id=?) AS genres';

@@ -476,7 +476,9 @@ writeAtomic('dist/server/index.js',[
  scoped('src/domain/watchlist-composition.js','WatchlistComposition'),
  scoped('src/watchlist-d1.js','WatchlistD1'),
  personalConsumerBundle(),
- scopedImports('src/prediction-d1.js','PredictionD1','const {writerGuardStatement,commitHeadStatement,eventStatements}=PredictionMigrationControl;'),
+ scopedImports('src/prediction-d1.js','PredictionD1','const {sha256Hex}=Sha256Sync;\nconst {ACTIVE_PROFILE_SQL,chunkText,lineageWithPublication,readStoreHeader,readStoreProfile}=PredictionProfileStore;\nconst {writerGuardStatement,commitHeadStatement,eventStatements}=PredictionMigrationControl;'),
+ // AIR-1192: the owner-only taste-profile store switch (MCP ops tool).
+ scopedImports('src/taste-profile-store-operator.js','TasteProfileStoreOperator','const {sha256Hex}=Sha256Sync;\nconst {chunkText,readStoreHeader,readStoreProfile,storeAbsent}=PredictionProfileStore;\nconst {canonicalContentHash,commitProfileStore,readPredictionAuthority}=PredictionD1;'),
  scopedImports('src/started-finished-d1.js','StartedFinished','const {database,many}=FilmPersonAuthority;\n'+
   'const {readPersonalConsumerAuthority}=PersonalConsumers;\n'+
   'const {listMarks}=StartedD1;'),
@@ -513,7 +515,8 @@ writeAtomic('dist/server/index.js',[
   'const {readRatingsAuthority}=RatingsD1;\n'+
   'const {readPredictionAuthority}=PredictionD1;\n'+
   'const {HISTORY_SOURCE_LIMITS}=FilmHistoryAggregate;\n'+
-  'const {stageBMarker,readOwned:readStageBOwned}=PersonalStageB;\n'),
+  'const {stageBMarker,readOwned:readStageBOwned}=PersonalStageB;\n'+
+  'const {readStoreProfile}=PredictionProfileStore;\n'),
  scopedImports('src/prediction-aux-d1.js','PredictionAux','const {writerGuardStatement,commitHeadStatement,eventStatements}=PredictionMigrationControl;'),
  scopedPredictionReaders(),
  // AIR-1070 (ADR 0291): the reconciling step of the Notification Center.
