@@ -1,6 +1,6 @@
 # Apply migration 0114 (owner settings)
 
-**Status: applied 26 December 2026 21:15 UTC; do not re-apply** ([evidence](../evidence/d1-migration/air-1199-0114-apply-2026-12-26.md)). A second-session readback and step 5 are pending. Production D1 was changed only under a separate owner GO for this operation ([delivery record](#delivery-record)). Merge and deploy never apply it. Migration 0113 had to be applied and accepted first ([rule](../process/agent-workflow.md#global-d1-schema-delivery-from-migration-0068)).
+**Status: applied 26 December 2026 21:15 UTC; do not re-apply** ([evidence](../evidence/d1-migration/air-1199-0114-apply-2026-12-26.md)). A second session confirmed the readback at 21:25 UTC; step 5 is pending. Production D1 was changed only under a separate owner GO for this operation ([delivery record](#delivery-record)). Merge and deploy never apply it. Migration 0113 had to be applied and accepted first ([rule](../process/agent-workflow.md#global-d1-schema-delivery-from-migration-0068)).
 
 The steps below are kept as the record of the procedure. Before the apply the Worker behaves as before: the defaults apply and `/admin/settings` says that values cannot be changed yet. No deploy is needed after the apply.
 
