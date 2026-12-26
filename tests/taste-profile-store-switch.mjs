@@ -2,6 +2,8 @@
 import assert from 'node:assert/strict';
 import {flowWorld,sql,onceOnWrite} from './prediction-d1-flow-lib.mjs';
 import * as PredictionD1 from '../src/prediction-d1.js';
+import {createFilmPredictionRepository} from '../src/film-prediction-repository.js';
+import {readOwedCensus} from '../src/events-owed-census.js';
 import {tasteProfileStoreOperator} from '../src/taste-profile-store-operator.js';
 
 const PROFILE={ratingScale:'Half stars',positiveSignals:['Good plans'],negativeSignals:['Stupid choices'],characterLogic:'Characters reason clearly',pace:'Prefer momentum',payoffEnding:'Payoff matters',genrePreferences:'Mysteries welcome',comedyPreferences:'Smart humor',horrorPreferences:'Rules matter',scifiAdventurePreferences:'Concept driven',actionPreferences:'Readable action',anchorFilms:[{title:'Example',rating:4.5,reason:'Clever'}],hardSkips:['Gross-out'],calibration:'Be calibrated'};
@@ -84,5 +86,25 @@ onceOnWrite(w,/INSERT INTO prediction_profile_record/,()=>{throw new Error('inje
 await w.publish(5,{pace:'Never lands'}).catch(()=>{});
 assert.equal((await w.call('GET')).data.version,4);
 assert.equal(sql(w.file,'SELECT COUNT(*) AS n FROM prediction_profile_record WHERE active=1')[0].n,1);
+
+// ---- Two publications validated against one version: the later commit is refused, never overwrites the earlier one. ----
+onceOnWrite(w,/INSERT INTO prediction_profile_record/,async()=>{assert.equal((await w.publish(6,{pace:'Won the race'})).status,200);});
+const lost=await w.publish(5,{pace:'Lost the race'});
+assert.deepEqual([lost.status,lost.data.code],[409,'profile_changed'],JSON.stringify(lost.data));
+const winner=(await w.call('GET')).data;
+assert.deepEqual([winner.version,winner.profile.pace],[6,'Won the race']);
+assert.equal(sql(w.file,'SELECT COUNT(*) AS n FROM prediction_profile_record WHERE version=5')[0].n,0);
+
+// ---- The publication marker stays inside the store: the repository read that feeds the model view does not carry it. ----
+assert.match(sql(w.file,'SELECT lineage_json AS l FROM prediction_profile_record WHERE version=6')[0].l,/"publication"/);
+const read=await createFilmPredictionRepository(w.db).readProfile(6);
+assert.equal(read.state,'present',JSON.stringify(read));
+assert.ok(read.lineage.length>1&&read.lineage.every(link=>!('publication' in link)),JSON.stringify(read.lineage));
+
+// ---- The Events census reads the switched store, not the frozen legacy row and its R2 body. ----
+w.reads.length=0;
+const census=await readOwedCensus(w.env);
+assert.notEqual(census.carriers.taste_owed.state,'unknown',JSON.stringify(census.carriers.taste_owed));
+assert.deepEqual(w.reads,[],'the census reads no profile object');
 
 console.log('taste profile store switch: ok');

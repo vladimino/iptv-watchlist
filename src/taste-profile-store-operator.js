@@ -42,6 +42,9 @@ async function plan(env,db){
   const read=await legacyBody(env,row);
   if(row.active===1)currentEventExpected=read.body?read.body.tasteProfileEventExpected===true:null;
   if(read.problem){note(read.problem);continue;}
+  // the switched store derives `changeImpact` from the newest lineage link: it must be what the body states
+  if(row.active===1){const lineage=parse(row.lineage_json),last=Array.isArray(lineage)?lineage.at(-1):null;
+   if(!await sameJson(last?.version===row.version&&last?.profileHash===row.profile_hash?last.changeImpact??null:null,read.body.changeImpact??null)){note('change_impact_mismatch');continue;}}
   if(!record)imports.push({row,profile:read.body.profile});
  }
  if(!active)problems.push({version:null,problem:'no_active_profile'});

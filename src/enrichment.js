@@ -156,7 +156,7 @@ async function publishProfile(env,body){
  }
  const value={...saved,lineage:profileLineage(current,saved)};
  let routed={handled:false};
- try{if(head)routed=await PredictionD1.saveMutable(env,profileKey,value);}
+ try{if(head)routed=await PredictionD1.saveMutable(env,profileKey,value,{predecessor:current?{version:current.version,profileHash:current.profileHash}:null});}
  catch(error){if(error?.code==='prediction_domain_cas')return json({error:'Current profile changed during publication; read it and publish again',code:'profile_changed'},409);if(error?.code==='prediction_profile_version_exists')return json({error:'Version record already exists',code:'version_exists'},409);throw error;}
  const moved=routed.handled?{etag:'d1'}:await env.BUCKET.put(profileKey,JSON.stringify(value),{httpMetadata:{contentType:'application/json'},onlyIf:currentEtag?{etagMatches:currentEtag}:{etagDoesNotMatch:'*'}});
  if(moved===null)return json({error:'Current profile changed during publication; read it and publish again',code:'profile_changed'},409);

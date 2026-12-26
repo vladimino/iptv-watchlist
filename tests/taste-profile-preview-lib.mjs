@@ -23,5 +23,13 @@ export async function tasteProfilePreviewCounts({file,env,worker,jwt,site}){
  assert.equal(counts.affected+counts.unaffected+counts.unknownFeatures+counts.alreadyStale,present,JSON.stringify(counts));
  assert.ok(counts.affected>0&&counts.unaffected===0,'a global change reaches every prediction that is current today: '+JSON.stringify(counts));
  assert.equal(snapshot(),before,'the preview stores nothing');
+ // A selective declaration without its approval is counted as if approved, and says so.
+ const stored=JSON.parse(await (await env.BUCKET.get('enrichment/profile/versions/'+current.version+'.json')).text()).profile;
+ const asked=await preview({profileVersion:current.version+1,profile:{...stored,horrorPreferences:stored.horrorPreferences+' Also dread.'},changeImpact:{impactSchemaVersion:1,from:{version:current.version,profileHash:current.hash},scope:'selective',changedFields:['horrorPreferences'],selectors:[{kind:'genre',values:['horror']}]}}),reached=asked.recalculation;
+ assert.equal(reached?.state,'computed',JSON.stringify(asked));
+ assert.equal(reached.assumesApproval,true,JSON.stringify(asked));
+ assert.equal(reached.affected+reached.unaffected+reached.unknownFeatures+reached.alreadyStale,present);
+ assert.equal(snapshot(),before,'the preview stores nothing');
+ console.log('selective: '+JSON.stringify(reached));
  console.log('taste profile preview counts: ok '+JSON.stringify(counts));
 }

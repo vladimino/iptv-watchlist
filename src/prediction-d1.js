@@ -663,7 +663,11 @@ async function savePredictions(env,filmId,bundle,authority){
  await mirror(env.BUCKET,'enrichment/films/'+encodeURIComponent(filmId)+'/predictions.json',bundle);
 }
 // AIR-1192: a publication on the switched store is one fenced D1 batch over the record tables. It writes no R2 object and no legacy `prediction_profile` row.
-async function saveStoreProfile(env,value,authority){
+// A publication validated against one version commits only while that version is still active: the generation read at write time cannot say so.
+const predecessorGuard=predecessor=>predecessor===undefined?[]:[predecessor===null
+ ?['UPDATE prediction_domain_cas SET ok=(SELECT NOT EXISTS(SELECT 1 FROM '+ACTIVE_PROFILE_SQL+')) WHERE id=1',[]]
+ :['UPDATE prediction_domain_cas SET ok=(SELECT COUNT(*) FROM '+ACTIVE_PROFILE_SQL+' WHERE version=? AND profile_hash=?) WHERE id=1',[predecessor.version,predecessor.profileHash]]];
+async function saveStoreProfile(env,value,authority,predecessor){
  const {version,profileHash,profile}=value;
  if(await one(env.DB,'SELECT version FROM prediction_profile_record WHERE version=?',[version]))throw failed('prediction_profile_version_exists');
  const body=JSON.stringify(profile),chunks=chunkText(body);
@@ -672,6 +676,7 @@ async function saveStoreProfile(env,value,authority){
  const record={version,profile_hash:profileHash,origin:'d1',legacy_r2_key:null,content_sha256:sha256Hex(body),total_bytes:encoder.encode(body).length,chunk_count:chunks.length,lineage_json:lineage,active:1,created_at:value.updatedAt};
  const events=authority.journalActive===true?chunkedRowEvents('profile','added',{version},record,'lineage_json'):[];
  await commitProfileStore(env,authority,'prediction-d1:saveProfile',[
+  ...predecessorGuard(predecessor),
   ['UPDATE prediction_profile_record SET active=0 WHERE active=1',[]],
   ['INSERT INTO prediction_profile_record (version,profile_hash,origin,legacy_r2_key,content_sha256,total_bytes,chunk_count,lineage_json,active,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)',Object.values(record)],
   ...chunks.map((chunk,ordinal)=>['INSERT INTO prediction_profile_chunk (version,ordinal,chunk_text) VALUES (?,?,?)',[version,ordinal,chunk]]),
@@ -689,10 +694,10 @@ export async function commitProfileStore(env,authority,writer,statements,events=
   ...journalTail(head.commitId,events),
  ]);
 }
-async function saveProfile(env,value,authority){
+async function saveProfile(env,value,authority,predecessor){
  const version=value?.version,hash=value?.profileHash;
  if(!Number.isInteger(version)||typeof hash!=='string')throw failed('prediction_domain_body_missing');
- if(await readStoreHeader(env.DB))return saveStoreProfile(env,value,authority);
+ if(await readStoreHeader(env.DB))return saveStoreProfile(env,value,authority,predecessor);
  const key=profileKey(version);
  const body=await readBody(env.BUCKET,key);
  if(body.profileHash!==hash||body.version!==version)throw failed('prediction_domain_body_mismatch');
@@ -715,6 +720,7 @@ async function saveProfile(env,value,authority){
   ...head.statements,
   ['UPDATE prediction_domain_authority SET generation=?, profile_generation=? WHERE id=1 AND mode=\'d1\' AND generation=? AND profile_generation=?',[next,profileNext,authority.generation,authority.profileGeneration]],
   [FENCE_SQL,[]],
+  ...predecessorGuard(predecessor),
   ['UPDATE prediction_profile SET active=0 WHERE active=1',[]],
   ['INSERT INTO prediction_profile (version,profile_hash,active,created_at,r2_key,content_sha256,lineage_json) VALUES (?,?,1,?,?,?,?) ON CONFLICT(version) DO UPDATE SET profile_hash=excluded.profile_hash,active=1,created_at=excluded.created_at,r2_key=excluded.r2_key,content_sha256=excluded.content_sha256,lineage_json=excluded.lineage_json',[version,hash,createdAt,key,digest,lineage]],
   ...journalTail(head.commitId,events),
@@ -825,14 +831,15 @@ async function saveLease(env,name,value,previousToken,authority){
  return token;
 }
 
-export async function saveMutable(env,key,value){
+// `predecessor` (profile only): the {version,profileHash} the publisher validated against, or null for a first publication. `undefined` states none.
+export async function saveMutable(env,key,value,{predecessor}={}){
  const kind=predictionMutableKey(key);
  if(!kind)return {handled:false};
  const authority=await readPredictionAuthority(env?.DB,env);
  if(authority.mode!=='d1')return {handled:false};
  if(kind==='fingerprint')await saveFingerprint(env,filmIdFrom(key,'fingerprint'),value,authority);
  else if(kind==='predictions')await savePredictions(env,filmIdFrom(key,'predictions'),value,authority);
- else if(kind==='profile')await saveProfile(env,value,authority);
+ else if(kind==='profile')await saveProfile(env,value,authority,predecessor);
  else if(kind==='queue')await saveQueueDocument(env,value,authority);
  else if(kind==='run')await saveRun(env,value,authority,false);
  else if(kind==='latest')await saveRun(env,value,authority,true);

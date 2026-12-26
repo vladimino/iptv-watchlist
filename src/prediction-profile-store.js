@@ -28,6 +28,7 @@ const broken=code=>{const error=new Error(code);error.code=code;return error;};
 export function lineageWithPublication(lineage,publication){
  return lineage.map((link,index)=>index===lineage.length-1?{...link,publication}:link);
 }
+export const lineageWithoutPublication=lineage=>Array.isArray(lineage)?lineage.map(({publication:_publication,...link})=>link):lineage;
 // -> the current record in the one shape every consumer of the profile reads, or null when the store is not switched. A body that does not match its header is refused, never returned in part.
 export function profileOfStoreRows(rows){
  if(!rows.length)return null;
@@ -38,7 +39,7 @@ export function profileOfStoreRows(rows){
  const last=Array.isArray(lineage)?lineage[lineage.length-1]:null,own=last?.version===head.version&&last?.profileHash===head.profile_hash?last:null,publication=own?.publication??null;
  return {version:head.version,schemaVersion:1,updatedAt:publication?.updatedAt??head.legacy_created_at??head.created_at,profileHash:head.profile_hash,profile,changeImpact:own?.changeImpact??null,
   ...(publication?{tasteProfileEventExpected:true}:{}),...(publication?.publicationMode===2?{publicationMode:2}:{}),
-  lineage:Array.isArray(lineage)?lineage.map(({publication:_publication,...link})=>link):lineage};
+  lineage:lineageWithoutPublication(lineage)};
 }
 // A schema below 64 has no record table: the store is not switched there.
 export const storeAbsent=error=>/no such table: (main\.)?prediction_profile_record/.test(String(error?.cause?.message||error?.message||error));

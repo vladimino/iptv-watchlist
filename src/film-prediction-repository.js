@@ -37,7 +37,7 @@ import {markerGuard,stageSettleStatements} from './prediction-aux-d1.js';
 import {BASIS_COLUMNS,BASIS_VERSION} from './prediction-model-input.js';
 import {verifyOperation,ACK_BATCH_STATEMENTS} from './prediction-shadow-backfill.js';
 import * as Rec from './film-prediction-reconciler.js';
-import {chunkText,PROFILE_CHUNK_BYTES} from './prediction-profile-store.js';
+import {chunkText,PROFILE_CHUNK_BYTES,lineageWithoutPublication} from './prediction-profile-store.js';
 
 export const BIND_LIMIT=100;                    // equals PREDICTION_BIND_LIMIT of the legacy writer (asserted by the test)
 export const STATEMENT_BYTES=100*1024;          // equals PREDICTION_STATEMENT_BYTES
@@ -1128,7 +1128,7 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
    const chunks=await many(READ_STATEMENTS.profileChunks,[version]);
    const body=chunks.map(chunk=>chunk.chunk_text).join('');
    if(chunks.length!==header.chunk_count||chunks.some((chunk,index)=>chunk.ordinal!==index)||bytesOf(body)!==header.total_bytes||sha256Hex(body)!==header.content_sha256)return {state:'unknown',reason:'profile_integrity'};
-   return {state:'present',version,profileHash:header.profile_hash,origin:header.origin,body,active:header.active===1,chunkCount:chunks.length,totalBytes:header.total_bytes,contentSha256:header.content_sha256,lineage:header.lineage_json==null?null:JSON.parse(header.lineage_json)};
+   return {state:'present',version,profileHash:header.profile_hash,origin:header.origin,body,active:header.active===1,chunkCount:chunks.length,totalBytes:header.total_bytes,contentSha256:header.content_sha256,lineage:header.lineage_json==null?null:lineageWithoutPublication(JSON.parse(header.lineage_json))};
   }catch(error){if(isBudgetError(error))throw error;return {state:'unknown',reason:'read_failed',detail:String(error?.message||error).slice(0,160)};}
  }
 
