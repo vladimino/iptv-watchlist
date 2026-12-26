@@ -22,6 +22,8 @@ Target: production D1 `iptv` (`3fba0e0a-44e9-4a3a-a7ba-edaee6bcafcb`). All times
 
 **Concurrent writer.** A Predictions run was writing to the database at the same time (reported by the owner). Whether the apply delayed or affected that run was not checked.
 
+**Owner's request to hold (reported by the Controller).** The owner asked to hold the apply until Predictions had finished. The Controller saw that request only after the apply had completed (08:26:36) and told the owner so. The owner then replied that it was fine («а, ну и ладно тогда»).
+
 ## Independent readback
 
 Two read-only metadata queries, after the apply:
