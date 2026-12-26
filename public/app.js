@@ -189,7 +189,7 @@ function filmRouteId(id){if(/^tmdb_[1-9]\d{0,11}$/.test(id)||/^tmdb_tv:[1-9]\d{0
 function filmIdFromLocation(href=window.location.href){const path=new URL(href,'https://iptv.local').pathname.replace(/\/+$/,'')||'/';const match=path.match(/^\/film\/([^/]+)$/);if(!match)return null;let id;try{id=decodeURIComponent(match[1]);}catch{return null;}if(id.startsWith('tmdb_')&&!id.startsWith('tmdb_tv:')||id.startsWith('film:'))return filmRouteId(id);return !id.includes('%')&&/^[\x21-\x7e]{1,200}$/.test(id)?'film:'+id:null;}
 function filmSearchFrom(href){const url=new URL(href);url.searchParams.delete('screen');return url.search;}
 // AIR-380: the way back to the programme is the home target carried in the URL of the screen (`return`, see return-home.js), never remembered in
-// storage: a bookmark or a deep link goes to the canonical home, and a reload keeps the target.
+// storage: a bookmark or a deep link goes to the canonical home, and a reload keeps the target. The filters a bare home shows are AIR-1204 (below).
 function currentPathname(){return new URL(window.location.href).pathname.replace(/\/+$/,'')||'/';}
 function onHomeScreen(){return currentPathname()==='/'&&!eventsRequested()&&!filmIdFromLocation();}
 function homeTarget(){const here=new URL(window.location.href);return onHomeScreen()?ReturnHome.ofHomeLocation(here):ReturnHome.fromSearch(here.search);}
@@ -365,7 +365,7 @@ function openFilmsScreen(){
  const fromHome=fromStartScreen(),target=originTarget();
  saveGuide();
  if(filmScreen)filmScrollById.set(String(filmScreen),window.scrollY||0);
- window.history.pushState({iptvFilms:true,iptvHome:fromHome?target:null},'',ReturnHome.withReturn('/films',target));
+ window.history.pushState({iptvFilms:true,iptvHome:fromHome?target:null},'',ReturnHome.withReturn(typeof recalledFilms==='function'?recalledFilms('/films'):'/films',target));
  if(filmScreen)applyFilmScreen(null);
  if(eventsScreen)applyEventsScreen(false);
  applyPersonScreen(null);
@@ -609,7 +609,7 @@ function focusFilmReturn(id){
 function filmFiltersChanged(){return filmFiltersAtOpen!=null&&filmFiltersAtOpen!==filterStateKey(state);}
 function showHome(target){
  // A real navigation to the target: Back returns to the screen that was left.
- const next=ReturnHome.parseTarget(target)||ReturnHome.HOME;
+ const wanted=ReturnHome.parseTarget(target)||ReturnHome.HOME,next=typeof recalledHome==='function'?recalledHome(wanted):wanted;
  const leavingFilm=!!filmScreen,returnId=filmReturnId,filtersChanged=filmFiltersChanged();
  saveGuide();
  window.history.pushState({iptvHome:true},'',next);
@@ -768,6 +768,32 @@ function syncUrl(){
  refreshReturnLinks();
  markCurrentPreset();
 }
+// AIR-1204: the programme filters are remembered between visits (filter-memory.js). `rememberedMain` is what the address brought; only a later change is
+// the owner's own and is saved, so a link is shown without replacing the memory.
+let rememberedMain=null;
+const mainFilters=()=>FilterMemory.pick('main',urlForState('https://iptv.local/').search);
+function rememberMain(always=false){
+ if(typeof FilterMemory==='undefined'||!urlReady||urlRestoring)return;
+ const current=mainFilters();
+ if(always||rememberedMain!==null&&current!==rememberedMain)FilterMemory.save('main',current);
+ rememberedMain=current;
+}
+// A home address that names no filter gets the remembered ones.
+function recalledHome(href){
+ if(typeof FilterMemory==='undefined')return href;
+ const url=new URL(href,window.location.href);
+ if(url.pathname!=='/')return href;
+ const saved=FilterMemory.recall('main',url.search);
+ if(!saved)return href;
+ for(const [key,value] of new URLSearchParams(saved))url.searchParams.append(key,value);
+ return url.pathname+url.search+url.hash;
+}
+function recalledFilms(href){return typeof CatalogSearch==='undefined'?href:CatalogSearch.recalledHref(href);}
+function recallOnLoad(){
+ const here=new URL(window.location.href),current=here.pathname+here.search+here.hash;
+ const next=onHomeScreen()?recalledHome(current):currentPathname()==='/films'?recalledFilms(current):current;
+ if(next!==current)window.history.replaceState(window.history.state,'',next);
+}
 function restoreUrl(){
  urlRestoring=true;
  Object.assign(state,readUrlState(new URL(window.location.href)));
@@ -778,6 +804,7 @@ function restoreUrl(){
  updateFacetOptions();
  for(const key of ['directors','actors']){const input=$('#'+key+'-input');const known=report?.people?.[key]?.find(person=>person.id===state[key]);input.value=known?.name||state[key]||'';input.setAttribute('aria-expanded','false');input.removeAttribute('aria-activedescendant');$('#'+key+'-options').hidden=true;}
  render();urlRestoring=false;
+ if(typeof FilterMemory!=='undefined')rememberedMain=mainFilters();
 }
 let films = [];
 let eventCursor=null,eventLoading=false,eventLoadingMore=false,activityShownCount=0;const loadedEvents=new Map();
@@ -3073,13 +3100,14 @@ function render(){
   const sortBox=$('#sort');if(sortBox)sortBox.value=state.sort;
  syncSearchControls();
   syncUrl();
+  rememberMain();
   // AIR-935: the programme's search box is the catalog's input too; before the first URL restore `state.query` is not yet the URL's, so only the input event feeds it then.
   if(urlReady&&!filmScreen&&!eventsScreen)catalogSearch?.sync(state.query);
   if(filmScreen)renderFilmShell();
   noteTimeView(valid?visible:[]);
   return {period:state.period,query:state.query,genres:[...state.genres],mechanics:[...state.mechanics],moods:[...state.moods],years:[state.from,state.to],maxRuntime:state.maxRuntime,minPrediction:state.minPrediction,minProbability:state.minProbability,myRating:state.myRating,films:visible.map(f=>({id:f.id,title:f.title,year:f.year,shows:periodShows(f)}))};
 }
-function reset(){state.shortlistMode='available';state.viewing='any';state.minPrediction=null;state.minProbability=null;state.myRating=null;state.includeUnscheduled=false;state.startedOnly=false;state.lastChanceOnly=false;for(const key of ['directors','actors']){state[key]='';$('#'+key+'-input').value='';$('#'+key+'-options').hidden=true;$('#'+key+'-input').setAttribute('aria-expanded','false');}state.period='all';state.sort='personal';state.sortExplicit=false;state.anticipatedOnly=false;state.query='';state.searchScopes=defaultSearchScopes();state.genres.clear();state.mechanics.clear();state.moods.clear();state.channels.clear();for(const selected of Object.values(state.execution))selected.clear();closeFacet();state.from=1900;state.to=MAX_YEAR;state.maxRuntime=null;$('#year-from').value=1900;$('#year-to').value=MAX_YEAR;$('#runtime-max').value='';for(const selector of ['#genres input','#mechanics input','#moods input','#execution input'])document.querySelectorAll(selector).forEach(i=>i.checked=false);render();}
+function reset(){state.shortlistMode='available';state.viewing='any';state.minPrediction=null;state.minProbability=null;state.myRating=null;state.includeUnscheduled=false;state.startedOnly=false;state.lastChanceOnly=false;for(const key of ['directors','actors']){state[key]='';$('#'+key+'-input').value='';$('#'+key+'-options').hidden=true;$('#'+key+'-input').setAttribute('aria-expanded','false');}state.period='all';state.sort='personal';state.sortExplicit=false;state.anticipatedOnly=false;state.query='';state.searchScopes=defaultSearchScopes();state.genres.clear();state.mechanics.clear();state.moods.clear();state.channels.clear();for(const selected of Object.values(state.execution))selected.clear();closeFacet();state.from=1900;state.to=MAX_YEAR;state.maxRuntime=null;$('#year-from').value=1900;$('#year-to').value=MAX_YEAR;$('#runtime-max').value='';for(const selector of ['#genres input','#mechanics input','#moods input','#execution input'])document.querySelectorAll(selector).forEach(i=>i.checked=false);render();rememberMain(true);}
 function applyFilters(input){
  if(!input||typeof input!=='object'||Array.isArray(input))throw new Error('Expected a filters object');
  if(input.includeUnscheduled!==undefined&&typeof input.includeUnscheduled!=='boolean')throw new Error('Invalid watchlist scope');
@@ -3195,6 +3223,7 @@ function applyPresetQuery(query){
  window.history.replaceState(window.history.state,'',url.pathname+url.search+url.hash);
  restoreUrl();
  syncUrl();
+ rememberMain(true);
 }
 // A saved scenario is "current" only when its canonical app parameters equal the filters on screen. A manual change drops the mark.
 // The key is canonical: the old values of a preset saved before AIR-434 (`period=future`, `shortlist=today|now`) read as the same state as `period=soon` / `shortlist=soon`, and a default is absent.
@@ -3557,6 +3586,7 @@ function initCatalogSearch(){
 }
 async function init(){
  redirectCatalogLink();
+ recallOnLoad();
  decorateEventFilters();
  bindControls();
  initCatalogSearch();

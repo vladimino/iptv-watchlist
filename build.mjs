@@ -11,6 +11,7 @@ for(const [path,file,type] of [['/','index.html','text/html'],['/styles.css','st
 assets['/filters.css']={body:fs.readFileSync('public/filters.css','utf8'),type:'text/css'};
 assets['/filters.js']={body:fs.readFileSync('public/filters.js','utf8'),type:'text/javascript'};
 assets['/scenarios.js']={body:fs.readFileSync('public/scenarios.js','utf8'),type:'text/javascript'};
+assets['/filter-memory.js']={body:fs.readFileSync('public/filter-memory.js','utf8'),type:'text/javascript'};
 assets['/scroll-tail.js']={body:fs.readFileSync('public/scroll-tail.js','utf8'),type:'text/javascript'};
 assets['/return-home.js']={body:fs.readFileSync('public/return-home.js','utf8'),type:'text/javascript'};
 assets['/anticipated.js']={body:fs.readFileSync('public/anticipated.js','utf8'),type:'text/javascript'};
