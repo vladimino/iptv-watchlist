@@ -10,7 +10,7 @@
 
 ## Context
 
-ADR 0291 defines a front Film by its `letterboxd` credits rows. Under TMDB credits ([ADR 0269](0269-finish-c1-universal-enrichment-and-converge-worker-fallback-writers.md)) those rows settle, for example as `not_applicable`/`other_credit_source`, while the link still waits on the `tmdb` rows. A read-only production check, reported with this work, found 28 marked Films in that state that the ordinary queue was not reaching.
+ADR 0291 defines a front Film by its `letterboxd` credits rows. Under TMDB credits ([ADR 0269](0269-c1-owns-automatic-film-credits-and-epg-credits-child-retires.md)) those rows settle, for example as `not_applicable`/`other_credit_source`, while the link still waits on the `tmdb` rows. A read-only production check, reported with this work, found 28 marked Films in that state that the ordinary queue was not reaching.
 
 ## Decision
 
