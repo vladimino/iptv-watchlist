@@ -27,6 +27,8 @@ import {workerBundle} from './worker-bundle.mjs';
 
 const rejects=async(promise,code,detail)=>{await assert.rejects(promise,error=>{assert.ok(error instanceof PersonalControlError,String(error));assert.equal(error.code,code);if(detail!==undefined)assert.equal(error.detail,detail);return true;});};
 const HOUR=3600000,MINUTE=60000;
+// An attempt window that is still open. The write batch judges it against the database clock, so a fixed date would expire.
+const ATTEMPT_OPEN_UNTIL=new Date(Date.now()+24*HOUR).toISOString();
 
 // ---- A  routing and the proven inert state ----
 {
@@ -252,7 +254,7 @@ const HOUR=3600000,MINUTE=60000;
  assert.equal((await applyRatedTerminal(env,{archiveSha:SHA,code:'code5',expectedRev:row5.rev,state:'verified',tmdb:'777',history:histOf('code5'),manifestId:MANIFEST,now})).outcome,'applied');
  // owned attempt: a live pending attempt inside its window holds; an expired one does not
  sql(w.file,receiptSql({requestId:'req-hist-code6-a',operationKey:'admission:lid:code6'}));
- sql(w.file,receiptSql({requestId:'own-req-6',operationKey:'admission:lid:code6',state:'pending',nextAttemptAt:'2027-01-01T00:00:00.000Z'}));
+ sql(w.file,receiptSql({requestId:'own-req-6',operationKey:'admission:lid:code6',state:'pending',nextAttemptAt:ATTEMPT_OPEN_UNTIL}));
  const row6=candidateRow(w.file,'code6');
  await rejects(applyRatedTerminal(env,{archiveSha:SHA,code:'code6',expectedRev:row6.rev,state:'verified',tmdb:'606',history:histOf('code6'),manifestId:MANIFEST,ownedAttempt:{origin:'rated_admission_retention',operationKey:'admission:lid:code7',requestId:'own-req-6',attempt:1},now}),'attempt_scope_mismatch','admission:lid:code6');
  const owned=await applyRatedTerminal(env,{archiveSha:SHA,code:'code6',expectedRev:row6.rev,state:'verified',tmdb:'606',history:histOf('code6'),manifestId:MANIFEST,ownedAttempt:{origin:'rated_admission_retention',operationKey:'admission:lid:code6',requestId:'own-req-6',attempt:1},now});
@@ -307,7 +309,7 @@ const HOUR=3600000,MINUTE=60000;
  await registerRatedCandidates(wd.env,{archiveSha:SHA,generatedAt:T0,now,candidates:[cand('code8')]});
  await publishDocumentsManifest(wd.env,{keys:[`letterboxd/imports/${SHA}/rated-candidates.json`],now});
  sql(wd.file,receiptSql({requestId:'req-hist-code8-a',operationKey:'admission:lid:code8'}));
- sql(wd.file,receiptSql({requestId:'own-req-8',operationKey:'admission:lid:code8',state:'pending',nextAttemptAt:'2027-01-01T00:00:00.000Z'}));
+ sql(wd.file,receiptSql({requestId:'own-req-8',operationKey:'admission:lid:code8',state:'pending',nextAttemptAt:ATTEMPT_OPEN_UNTIL}));
  const delayed=await applyRatedTerminal(wd.env,{archiveSha:SHA,code:'code8',expectedRev:1,state:'verified',tmdb:'808',history:histOf('code8'),manifestId:MANIFEST,ownedAttempt:{origin:'rated_admission_retention',operationKey:'admission:lid:code8',requestId:'own-req-8',attempt:1},now});
  assert.deepEqual([delayed.outcome,delayed.reason,candidateRow(wd.file,'code8').state],['refused','attempt_not_owned','pending']);
  // the batch envelope: 1000 fresh candidates register in constant statements
