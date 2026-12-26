@@ -27,7 +27,7 @@ const off = {paused: false, changedAt: null};
 const names = ['epg', 'discovery', 'letterboxd', 'people', 'producer', 'posters', 'predictions', 'notifications'];
 const pauses = {available: true, stopAll: off, processes: Object.fromEntries(names.map(name => [name, off]))};
 const control = state => ({state, revision: 3, updatedAt: at});
-function run({state = 'active', background = pauses, answer = null} = {}) {
+function run({state = 'active', background = pauses, answer = null, timer = setTimeout} = {}) {
   const nodes = {}, listeners = {}, requests = [];
   const node = selector => nodes[selector] ||= {innerHTML: '', textContent: '', hidden: false, setAttribute() {}, showModal() {this.open = true;}, close() {this.open = false;}, addEventListener(type, handler) {listeners[selector + ' ' + type] = handler;}};
   const json = (body, status = 200) => new Response(typeof body === 'string' ? body : JSON.stringify(body), {status});
@@ -40,7 +40,7 @@ function run({state = 'active', background = pauses, answer = null} = {}) {
     if (url.pathname === '/api/admin/settings') return json({available: true, truncated: false, films: []});
     return json({head: {seq: 1}, events: []});
   };
-  const context = vm.createContext({Intl, Date, URL, URLSearchParams, Response, Headers, AbortController, AbortSignal, setTimeout, clearTimeout, crypto: webcrypto, TextEncoder, fetch,
+  const context = vm.createContext({Intl, Date, URL, URLSearchParams, Response, Headers, AbortController, AbortSignal, setTimeout: timer, clearTimeout, crypto: webcrypto, TextEncoder, fetch,
     document: {querySelector: node}, window: {location: {search: '?tab=processes', href: 'https://admin.test/admin?tab=processes'}, history: {replaceState() {}}}, localStorage: {getItem: () => null, setItem() {}}});
   vm.runInContext(bundle, context);
   const click = (name, value = '') => listeners['#overview click']({preventDefault() {}, target: {closest: selector => selector === `[${name}]` ? {getAttribute: () => value} : null}});
@@ -442,3 +442,16 @@ const rows = view => view.panel().split('<li ').slice(1);
   assert.doesNotMatch(JSON.stringify(answer.body), /secret/);
 }
 console.log('admin settings page ok');
+// An answer that is not a good one stays; only a good one gets the 8 s timer; the close button removes either.
+for (const [body, fades] of [[{ok: true, outcome: 'started', text: 'Запущено.'}, true], [{ok: true, outcome: 'failed', text: 'Проход не удался.'}, false]]) {
+  const timers = [];
+  const view = run({background: {...pauses, runNow: {epg: {available: true}}}, answer: () => ({body}), timer: (work, ms) => timers.push(ms)});
+  await settle();
+  view.click('data-run', 'epg');
+  view.press('#background-confirm-yes');
+  await settle();
+  assert.equal(view.node('#overview-status').textContent, body.text);
+  assert.equal(timers.includes(8000), fades, body.outcome);
+  view.press('#overview-notice-close');
+  assert.equal(view.node('#overview-notice').hidden, true);
+}

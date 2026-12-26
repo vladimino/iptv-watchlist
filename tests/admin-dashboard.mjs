@@ -293,6 +293,8 @@ assert.match(processes, /Логи в Cloudflare/);
 assert.match(processes, /data-process="notifications"><span class="pr-dot none"/, 'no verdict is never green');
 run('overviewState.background=null;overviewState.data.control=null');
 assert.doesNotMatch(run('overviewProcessesHtml(overviewState)').split('<li ').filter(row => !row.includes('data-process="monitor"')).join(), /class="pr-dot "/, 'unread switches are never green');
+// The Monitor's failed delivery keeps its own time beside the last heartbeat.
+assert.match(run(`overviewProcessesHtml({...overviewState,data:{checkedAt:'2026-11-27T12:00:00Z',processes:[{id:'monitoring',state:'r',value:'не доставляет',sub:{prefix:'сбой ',at:'2026-11-27T07:00:00Z'},lastAt:'2026-11-27T11:00:00Z'}]}})`), /<b>Не доставляет\.<\/b>[\s\S]*?Сбой 08:00\./);
 assert.match(run('overviewTabsHtml(overviewState)'), /Разобрать · \d+[\s\S]*Журнал[\s\S]*Процессы/);
 // «Журнал»: the stored run record in technical words, escaped, with what is not stored said.
 page.record = {id: 'r1', type: 'enrichment', stage: 'partial', stopReason: 'api_error', runId: 'run-<7>', trigger: 'scheduled', startedAt: '2026-12-25T10:00:00.000Z', at: '2026-12-25T10:02:05.000Z', added: 3, failed: 1, error: '<script>'};

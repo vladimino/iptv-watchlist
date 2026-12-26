@@ -22,7 +22,7 @@
       <nav class="admin-views" aria-label="Разделы"><a href="/admin" aria-current="page" data-return-carry>Панель управления</a><a href="/admin/films" data-return-carry>Фильмы</a><a href="/admin/people" data-return-carry>Люди</a><a href="/admin/letterboxd" data-return-carry>Архив Letterboxd</a><a href="/admin/limb" data-return-carry>Лимб</a><a href="/admin/identity" data-return-carry>Идентификация</a><a href="/admin/channels" data-return-carry>Каналы</a><a href="/admin/settings" data-return-carry>Настройки</a></nav>
       <div class="admin-main">
         <nav id="overview-tabs" class="ov-tabs" role="tablist" aria-label="Панель управления"></nav>
-        <p id="overview-status" class="admin-state admin-state-stale" role="status">Читаем…</p>
+        <div id="overview-notice" class="admin-state admin-state-stale"><p id="overview-status" role="status">Читаем…</p><button type="button" id="overview-notice-close" aria-label="Закрыть сообщение" hidden>×</button></div>
         <div id="overview" class="ov" role="tabpanel"></div>
         <dialog id="background-confirm" class="background-dialog" aria-labelledby="background-confirm-title">
           <h3 id="background-confirm-title"></h3>

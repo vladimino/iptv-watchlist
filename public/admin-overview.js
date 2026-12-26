@@ -12,7 +12,7 @@ const OVERVIEW_WORD={g:'хорошо',y:'нужно внимание',r:'не р
 const OVERVIEW_ROWS={epg:{tiles:['epg'],runs:'epg'},discovery:{tiles:['discovery'],runs:'discovery'},letterboxd:{tiles:['ratings','watchlist'],runs:'ratings'},
  enrichment:{tiles:['enrichment'],runs:'catalog_enrichment'},people:{tiles:['people']},producer:{tiles:['producer'],runs:'canonical_producer'},posters:{tiles:['posters'],runs:'catalog_posters'},
  predictions:{tiles:['predictions'],runs:'enrichment'},notifications:{tiles:[]},monitor:{tiles:['monitoring']}};
-const overviewState={tab:'todo',data:null,background:null,attention:null,channels:null,head:null,fresh:null,journal:{type:'all',failed:false,events:null,cursor:null,error:false,loading:false},busy:false,running:null,pending:null,notice:''};
+const overviewState={tab:'todo',data:null,background:null,attention:null,channels:null,head:null,fresh:null,journal:{type:'all',failed:false,events:null,cursor:null,error:false,loading:false},busy:false,running:null,pending:null,notice:'',fades:false};
 const overviewEscape=value=>String(value??'').replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
 function overviewDate(at,now,time){
  const date=new Date(at);
@@ -275,7 +275,8 @@ function overviewProcess(row,state){
  const facts=values.filter(value=>OVERVIEW_FACTS.includes(value));
  const word=values.find((value,i)=>value&&tiles[i]===worst&&!OVERVIEW_PLAIN.includes(value)&&!OVERVIEW_FACTS.includes(value));
  const held=own||waits||stopped;
- return {info,monitor,stopped,own,waits,health,held,times,facts,word,since,switching:values.includes('переключается'),
+ const failed=tiles.map(tile=>tile.sub?.prefix==='сбой '?tile.sub.at:null).find(Boolean);
+ return {info,monitor,stopped,own,waits,health,held,times,facts,word,since,failed:failed?overviewWhen(failed,now):'',switching:values.includes('переключается'),
   bad:!held&&health==='r',warn:!held&&health==='y'};
 }
 function overviewProcessNote(row,item,state,runnable){
@@ -286,6 +287,7 @@ function overviewProcessNote(row,item,state,runnable){
   else notes.push(`<b>${item.since?'Не обновляется'+item.since:'Не работает'}.</b> ${runnable?'Нажми «Запустить сейчас». Не поможет — ':'Проверь: '}${overviewLogs()}`);
  }else if(item.warn)notes.push(`<b>${overviewEscape(capital(item.word||'нужно внимание'))}.</b>`);
  else if(item.switching)notes.push('Watchlist переключается.');
+ if(item.failed)notes.push(`Сбой ${item.failed}.`);
  if(row.state==='не активировано')notes.push('Обогащение не активировано.');
  if(row.state==='состояние не прочитано'&&state.background)notes.push('Состояние паузы не прочитано.');
  if(row.state.includes('новые сканы Watchlist выключены отдельно'))notes.push('Новые сканы Watchlist выключены отдельно.');
@@ -358,23 +360,25 @@ const overviewPanelHtml=state=>OVERVIEW_TABS.find(item=>item[0]===state.tab)[2](
 
 // ---- page -----------------------------------------------------------------------------------------------------------------------------------------
 if(typeof document!=='undefined'){
- const el=selector=>document.querySelector(selector),root=el('#overview'),status=el('#overview-status'),state=overviewState;
+ const el=selector=>document.querySelector(selector),root=el('#overview'),status=el('#overview-status'),notice=el('#overview-notice'),close=el('#overview-notice-close'),state=overviewState;
  const get=async path=>{try{const response=await fetch(path,{credentials:'same-origin',cache:'no-store',headers:{Accept:'application/json'}});return response.ok?await response.json():null;}catch{return null;}};
  const post=async(path,headers,body)=>{try{const response=await fetch(path,{method:'POST',credentials:'same-origin',headers:{Accept:'application/json','Content-Type':'application/json',...headers},body:JSON.stringify(body)});return await response.json();}catch{return null;}};
  const seenRead=()=>{try{const value=JSON.parse(localStorage.getItem(OVERVIEW_SEEN_KEY));return Number.isInteger(value?.seq)?value:null;}catch{return null;}};
  const seenWrite=seq=>{try{localStorage.setItem(OVERVIEW_SEEN_KEY,JSON.stringify({seq,at:new Date().toISOString()}));}catch{/* this visit only */}};
  let toasted='',toastTimer;
+ function dismiss(){clearTimeout(toastTimer);state.notice='';toasted='';status.textContent='';notice.hidden=true;}
  function render(){
   el('#overview-tabs').innerHTML=overviewTabsHtml(state);
   root.setAttribute('aria-labelledby','overview-tab-'+state.tab);
   root.innerHTML=overviewPanelHtml(state);
-  status.textContent=state.notice;status.hidden=!state.notice;
-  // On «Процессы» the answer of a click is a toast at the bottom, so no row moves under the pointer; it leaves by itself.
-  const toast=state.tab==='processes';
-  status.className=toast?'pr-toast':'admin-state admin-state-stale';
+  status.textContent=state.notice;
+  // On «Процессы» the answer of a click is a toast at the bottom, so no row moves under the pointer.
+  notice.className=state.tab==='processes'?'pr-toast':'admin-state admin-state-stale';
+  notice.hidden=!state.notice;close.hidden=state.busy;
+  // Only a good answer leaves by itself, on any tab. Anything else stays until it is closed or the next action.
   if(state.notice!==toasted){
    toasted=state.notice;clearTimeout(toastTimer);
-   if(toast&&state.notice&&!state.busy)toastTimer=setTimeout(()=>{state.notice='';toasted='';status.textContent='';status.hidden=true;},8000);
+   if(state.fades&&state.notice&&!state.busy)toastTimer=setTimeout(dismiss,8000);
   }
   if(typeof ReturnHome!=='undefined')ReturnHome.init();
  }
@@ -405,7 +409,7 @@ if(typeof document!=='undefined'){
   const page=await get('/api/admin/dashboard?journal='+journal.type+(more&&journal.cursor?'&cursor='+encodeURIComponent(journal.cursor):''));
   if(asked!==journalAsked)return;
   journal.loading=false;
-  if(page?.contract!=='admin-journal/1'){journal.error=true;if(more)state.notice='Следующая страница не прочитана.';}
+  if(page?.contract!=='admin-journal/1'){journal.error=true;if(more){state.notice='Следующая страница не прочитана.';state.fades=false;}}
   else{journal.events=[...(journal.events||[]),...page.events];journal.cursor=page.cursor;}
   render();
  }
@@ -432,8 +436,9 @@ if(typeof document!=='undefined'){
  // One write at a time; what follows every answer is a read.
  async function write(work,waiting=''){
   if(state.busy)return;
-  state.busy=true;state.notice=waiting;render();
-  try{state.notice=await work()||'';await load();}
+  state.busy=true;state.notice=waiting;state.fades=false;render();
+  // `work` answers a sentence that stays, or {text,fades:true} for a good answer.
+  try{const answer=await work()||'';state.fades=!!answer.fades;state.notice=typeof answer==='string'?answer:answer.text;await load();}
   finally{state.busy=false;state.running=null;toasted='';render();}
  }
  // One confirmation dialog for a switch and for a run.
@@ -471,7 +476,10 @@ if(typeof document!=='undefined'){
   state.pending=null;el('#background-confirm').close();
   if(!action)return;
   if(action.kind==='retry')return write(()=>overviewRetry(action.films,catalogSettingsAction),'Отправляем…');
-  if(action.kind==='run'){state.running=action.process;return write(async()=>overviewRunText(await post('/api/admin/background/run',{'X-IPTV-Admin-Action':'background_run'},{process:action.process}),new Date().toISOString()),'Запускаем…');}
+  if(action.kind==='run'){state.running=action.process;return write(async()=>{
+   const answer=await post('/api/admin/background/run',{'X-IPTV-Admin-Action':'background_run'},{process:action.process}),text=overviewRunText(answer,new Date().toISOString());
+   return ['started','done'].includes(answer?.outcome)?{text,fades:true}:text;
+  },'Запускаем…');}
   write(async()=>{
    if(action.kind==='catalog'){
     const result=await catalogSettingsAction({action:action.action,expectedRevision:action.revision,requestId:catalogSettingsRequestId()});
@@ -510,13 +518,14 @@ if(typeof document!=='undefined'){
   if(hit('data-run'))return askRun(hit('data-run').getAttribute('data-run'));
   if(hit('data-switch'))return ask(hit('data-switch').getAttribute('data-switch'));
   if(hit('data-channel-save'))return saveChannel(Number(hit('data-channel-save').getAttribute('data-channel-save')));
-  if(hit('data-monitor-test'))return write(async()=>testText(await post('/api/monitor/test',{},{})));
+  if(hit('data-monitor-test'))return write(async()=>{const answer=await post('/api/monitor/test',{},{});return answer?.sent?{text:testText(answer),fades:true}:testText(answer);});
   if(hit('data-journal-failed')){state.journal.failed=!state.journal.failed;return render();}
   if(hit('data-journal-reread'))return loadJournal(false);
   if(hit('data-journal-more'))return loadJournal(true);
   if(hit('data-mark-read')){seenWrite(state.head);state.fresh=null;return render();}
  });
  root.addEventListener('change',event=>{if(event.target.matches('[data-journal-type]')){state.journal.type=event.target.value;loadJournal(false);}});
+ close.addEventListener('click',dismiss);
  el('#background-cancel').addEventListener('click',()=>{state.pending=null;el('#background-confirm').close();});
  el('#background-confirm-yes').addEventListener('click',confirmed);
  state.tab=new URLSearchParams(window.location.search).get('tab')||'todo';
