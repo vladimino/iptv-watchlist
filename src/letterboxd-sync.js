@@ -53,6 +53,21 @@ export function classifyThrown(error) {
   if (['epoch_mismatch', 'schema_absent', 'slot_closed', 'write_contention', 'd1_unavailable'].includes(code)) return code === 'write_contention' ? 'd1_unavailable' : code;
   return 'step_failed';
 }
+// What a thrown step leaves behind beside its reason: which pipeline call failed and the class of the error. Allow-listed words only; no error text is kept.
+const FAILURE_STEPS = ['run_read', 'run_start', 'run_step'];
+const FAILURE_PHASES = ['diary', 'removal'];
+const FAILURE_CLASSES = ['d1_overloaded', 'd1_unavailable', 'd1_error', 'epoch_mismatch', 'schema_absent', 'slot_closed', 'write_contention', 'authority_held', 'program_error', 'other'];
+const FAILURE_CODES = {d1_unavailable: 'd1_unavailable', ratings_domain_unavailable: 'd1_unavailable', ratings_domain_fence: 'epoch_mismatch', ratings_domain_not_authoritative: 'authority_held', epoch_mismatch: 'epoch_mismatch', schema_absent: 'schema_absent', slot_closed: 'slot_closed', write_contention: 'write_contention'};
+function failureClass(error) {
+  const text = String(error?.message || '') + ' ' + String(error?.cause?.message || '');
+  if (/overloaded/i.test(text)) return 'd1_overloaded';
+  const code = String(error?.code || '');
+  if (Object.hasOwn(FAILURE_CODES, code)) return FAILURE_CODES[code];
+  if (/D1_|\bD1\b|SQLITE|database/i.test(text)) return 'd1_error';
+  return ['TypeError', 'ReferenceError', 'RangeError', 'SyntaxError'].includes(error?.name) ? 'program_error' : 'other';
+}
+const boundedFailure = value => value && typeof value === 'object' && FAILURE_CLASSES.includes(value.class) ? {...(FAILURE_STEPS.includes(value.step) ? {step: value.step} : {}), ...(FAILURE_PHASES.includes(value.runPhase) ? {runPhase: value.runPhase} : {}), class: value.class} : null;
+const thrownFailure = error => boundedFailure({step: error?.slotStep, runPhase: error?.slotRunPhase, class: failureClass(error)});
 // The guard statement: ok = 0 (CHECK ok = 1) aborts the whole batch when the mode row no longer admits this epoch.
 export const FENCE_GUARD_SQL = "INSERT INTO letterboxd_sync_fence (id, ok) SELECT 1, CASE WHEN EXISTS (SELECT 1 FROM letterboxd_sync_mode WHERE id = 1 AND mode = 'cloudflare' AND epoch = ?) THEN 1 ELSE 0 END WHERE true ON CONFLICT (id) DO UPDATE SET ok = excluded.ok";
 // The env of every authoritative write of a Letterboxd step: the Ratings documents (facts, removal queue, Diary identity) assert the epoch in their own batch through `ratingsFence.guard`, and the canonical
@@ -171,7 +186,7 @@ export function slotEventPayloads(slot, {ratings, watchlist, closedAt, pub = nul
   const added = filmsOf(watchlist?.added), removed = filmsOf(watchlist?.removed);
   const addedCount = watchlist?.addedCount ?? (watchlist?.added?.length ?? 0), removedCount = watchlist?.removedCount ?? (watchlist?.removed?.length ?? 0);
   return {
-    ratings: {at: ratingsAt, payload: fitPayload({type: 'ratings', slot: slot.key, status: RATINGS_STATUS[rOutcome] || 'error', outcome: rOutcome, at: ratingsAt, ...contract, runId: contract.runId ?? slot.runId ?? null, counts: bounded(ratings?.counts ?? null), reason: (ratings?.reason || interruption?.reason) ? String(ratings?.reason || interruption.reason).slice(0, 60) : null, block: boundedBlock(ratings?.block)})},
+    ratings: {at: ratingsAt, payload: fitPayload({type: 'ratings', slot: slot.key, status: RATINGS_STATUS[rOutcome] || 'error', outcome: rOutcome, at: ratingsAt, ...contract, runId: contract.runId ?? slot.runId ?? null, counts: bounded(ratings?.counts ?? null), reason: (ratings?.reason || interruption?.reason) ? String(ratings?.reason || interruption.reason).slice(0, 60) : null, block: boundedBlock(ratings?.block), ...(boundedFailure(ratings?.failure) ? {failure: boundedFailure(ratings.failure)} : {})})},
     watchlist: {at: watchlistAt, payload: fitPayload({type: 'watchlist', slot: slot.key, status: WATCHLIST_STATUS[wOutcome] || 'error', outcome: wOutcome, at: watchlistAt, snapshotVersion: watchlist?.snapshotVersion ?? null, lastSuccessAt: watchlist?.lastSuccessAt ?? null, total: watchlist?.total ?? null, baseline: watchlist?.baseline === true, added, removed, addedCount, removedCount, reason: watchlist?.reason ? String(watchlist.reason).slice(0, 60) : null, block: boundedBlock(watchlist?.block)})}
   };
 }
@@ -884,7 +899,7 @@ async function runPhase(env, port, ctx, name, allowed, step, nameOf, parks) {
     // AIR-1157 (ADR 0303): a step boundary. A pause longer than the slot window ends the phase as interrupted.
     if (!await parkWhileHeld(env, 'letterboxd', step, parks, {instanceId: slotInstanceId(ctx.slotKey, ctx.series)})) return {outcome: 'interrupted', at: iso(ctx.now()), reason: 'background_paused'};
     if (ctx.now() >= ctx.deadline) return {outcome: 'interrupted', at: iso(ctx.now()), reason: 'window_elapsed'};
-    const result = await step.do(nameOf(name), () => port.run(ctx).catch(error => ({done: true, outcome: 'error', reason: classifyThrown(error)})));
+    const result = await step.do(nameOf(name), () => port.run(ctx).catch(error => ({done: true, outcome: 'error', reason: classifyThrown(error), failure: thrownFailure(error)})));
     if (result?.done !== false) {
       const outcome = allowed.includes(result?.outcome) ? result.outcome : 'error';
       return {...result, outcome, at: result?.at || iso(ctx.now())};

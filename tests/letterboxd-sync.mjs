@@ -989,4 +989,36 @@ for(const [what,fails] of [['the marker read only',(method,sql)=>/event_authorit
  await Sync.run(long.e,{slotKey:long.started.slot,series:1,epoch:1},step(),{now:()=>long.now+3660000,ports:{ratings:okPort('finished'),watchlist:{run:async()=>{scans++;return {done:true,outcome:'no_change'};}},reconcile:okPort('done')}});
  assert.equal(scans,0,what);assert.deepEqual(events(long.f)[0].added.map(x=>x.id),['3oAs'],what);
 }
+// A slot step that threw while a later phase finished the same pipeline run: the Event keeps a bounded fact of the failed step, and the card is a warning that names it.
+{
+ const vm=(await import('node:vm')).default;
+ const {ratingsSlotPhase}=await import('../src/letterboxd-sync-ratings.js');
+ const guard=()=>['INSERT INTO letterboxd_sync_fence (id, ok) SELECT 1, 1 WHERE true ON CONFLICT (id) DO UPDATE SET ok = excluded.ok',[1]];
+ const contract={state:'finished',cause:null,diary:{pages:1,rows:10,added:0,updated:0,written:0,unchanged:0,skipped:10,conflicts:0},removal:{pending:0,checked:0,rated:0,resolved:0}};
+ let current={runId:'r1',state:'running',phase:'diary',slotKey:'2026-11-21T1030',checkpoint:{diaryPagesRead:0,removalChecked:0}},calls=0;
+ const api={async readRun(){return structuredClone(current);},async start(){return {created:false,reason:'busy'};},
+  async step(){if(!calls++)throw Object.assign(new Error('Ratings D1 authority is not open'),{code:'ratings_domain_unavailable',cause:new Error('D1_ERROR: D1 DB is overloaded. secret-text')});current={...current,state:'finished',phase:'done'};return {nextAction:'stop'};},
+  ratingsEventOf:()=>contract};
+ const port=phase=>ratingsSlotPhase({ratings:api,fenceGuard:guard,phase});
+ const r=await wholeRun({ratings:port('diary'),watchlist:okPort('no_change'),reconcile:port('removal')});
+ const slot=await Sync.readSlot(r.e,r.started.slot);assert.equal(slot.ratings.outcome,'error');assert.equal(slot.status,'finished');
+ const key=[...r.b.map.keys()].find(k=>k.includes('ratings')),raw=r.b.map.get(key),text=typeof raw==='string'?raw:raw.body??raw,ev=JSON.parse(text);
+ assert.deepEqual([ev.status,ev.outcome,ev.reason,ev.state],['error','error','step_failed','finished']);
+ assert.deepEqual(ev.failure,{step:'run_step',runPhase:'diary',class:'d1_overloaded'});
+ assert.doesNotMatch(text,/secret-text|D1_ERROR/,'no error text is kept');
+ const html=vm.createContext({URL,URLSearchParams,Set,Map,Date,Intl,document:{querySelector:()=>null,querySelectorAll:()=>[]},window:{location:{href:'https://iptv.example/'}}});
+ vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+fs.readFileSync('public/return-home.js','utf8')+'\n'+fs.readFileSync('public/app.js','utf8').replace(/init\(\);\s*$/,''),html);
+ const show=event=>{html.ev=event;return {card:vm.runInContext('eventHTML(ev)',html),status:vm.runInContext('eventPresentationStatus(ev)',html),toast:vm.runInContext('eventToastDetail(ev)',html)};};
+ const now=show(ev);
+ assert.equal(now.status,'warning');assert.match(now.card,/Новых оценок нет/);assert.match(now.card,/Diary прочитан, но один из шагов запуска не выполнен/);
+ assert.match(now.card,/Не выполнен шаг: шаг обработки запуска \(этап: чтение Diary\)\./);assert.match(now.card,/Ошибка: база данных перегружена\./);assert.match(now.toast,/шаг запуска не выполнен/);
+ // An event stored before the fact existed: nothing is guessed.
+ const {failure,...old}=ev,before=show(old);
+ assert.equal(before.status,'warning');assert.match(before.card,/Какой именно шаг не выполнен и почему, не записано\./);assert.doesNotMatch(before.card,/перегружена/);
+ // Without a confirmed Diary read the failure keeps its own class; a foreign code is never printed.
+ assert.equal(show({...old,diary:null}).status,'error');
+ assert.equal(show({...old,outcome:'interrupted'}).status,'warning');
+ assert.doesNotMatch(show({...old,reason:'<b>x',failure:{class:'<b>y'}}).card,/<b>[xy]/);
+ assert.equal(Sync.slotEventPayloads({key:'2026-11-21T1030'},{ratings:{outcome:'error',failure:{class:'raw text',step:'run_step'}},watchlist:{outcome:'no_change'},closedAt:'2026-11-21T09:50:00.000Z'}).ratings.payload.failure,undefined);
+}
 console.log('letterboxd-sync ok');
