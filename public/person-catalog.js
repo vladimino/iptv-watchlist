@@ -58,6 +58,8 @@ const PersonCatalog=(()=>{
  }
  const withParams=(path,query)=>{const text=query.toString();return path+(text?'?'+text:'');};
  const pageHref=state=>withParams(PAGE,params(state));
+ // AIR-1204: saved on the owner's own change of a filter or the order; the search text is not part of it (filter-memory.js).
+ function keep(state){if(typeof FilterMemory!=='undefined')FilterMemory.save('people',params(state.sort==='relevance'?{...state,sort:defaultSort(state.q)}:state).toString());}
  const storageOf=owner=>{try{return (owner??globalThis).localStorage??null;}catch{return null;}};
  function rememberList(state,owner){try{storageOf(owner)?.setItem(LAST_KEY,params(state).toString());}catch{}}
  function lastHref(owner){let stored='';try{stored=storageOf(owner)?.getItem(LAST_KEY)||'';}catch{}return pageHref(parse(stored));}
@@ -196,7 +198,7 @@ const PersonCatalog=(()=>{
     for(const button of bound.role)button.addEventListener('click',()=>pick({role:button.dataset.peopleRole}));
     for(const button of bound.presence)button.addEventListener('click',()=>{if(model)pick({[button.dataset.peoplePresence]:!model.state[button.dataset.peoplePresence]});});
     for(const button of bound.shows)button.addEventListener('click',()=>pick({...Object.fromEntries(SHOWS.map(id=>[id,id===button.dataset.peopleShows]))}));
-    bound.reset.addEventListener('click',()=>pick(NO_FILTERS));
+    bound.reset.addEventListener('click',()=>{if(model){pick(NO_FILTERS);keep(model.state);}});
     const scenarios=deps.scenarios??(typeof Scenarios==='undefined'?null:Scenarios);
     bound.scenarios=scenarios?.mount(panel.querySelector('[data-scenarios]'),{page:'people',
      getQuery:()=>model?scenarioQuery(model.state):null,
@@ -280,12 +282,13 @@ const PersonCatalog=(()=>{
   function cancelTimer(){if(timer!==null)clearTimer(timer);timer=null;}
   function apply(patch){
    cancelTimer();
-   const next=change(model.state,patch);
+   const before=model.state,next=change(before,patch);
    // Choosing the default order again while names stand in for it asks for it anew.
    const again=model.fallback&&patch.sort==='watched';
    if(pageHref(next)===pageHref(model.state)&&!again)return paintControls();
    model.state=next;if(again)model.fallback=false;paintControls();
    rememberList(next,deps.window);
+   if(Object.keys(patch).some(id=>id!=='q'&&next[id]!==before[id]))keep(next);
    context.replace(pageHref(next));
    load({reset:true});
   }
@@ -295,7 +298,7 @@ const PersonCatalog=(()=>{
    if(action==='retry')load({reset:model.next===null});
    else if(action==='by-name')choose({sort:'name',dir:'asc'});
    else if(action==='clear'){view.query.value='';choose({});}
-   else if(action==='reset')choose(NO_FILTERS);
+   else if(action==='reset'){choose(NO_FILTERS);keep(model.state);}
    else return;
    // The pressed button is gone: keep the keyboard position beside the result.
    view.status.focus({preventScroll:true});
@@ -332,7 +335,11 @@ const PersonCatalog=(()=>{
    hide();
    root=target;context=next;scrollY=0;
    // 'back' is «К списку» of a Person page: a new history entry that restores the loaded pages and the scroll like Back.
-   const state=parse(next.url.search),held=next.navigation==='pop'||next.navigation==='back'?memory.get(pageHref(state)):null;
+   // AIR-1204: an address without filters shows the remembered ones and names them.
+   let search=next.url.search;
+   const saved=next.navigation==='pop'||typeof FilterMemory==='undefined'?'':FilterMemory.recall('people',search);
+   if(saved){const href=pageHref(parse(saved));search=href.slice(PAGE.length);if(search)next.replace(href);}
+   const state=parse(search),held=next.navigation==='pop'||next.navigation==='back'?memory.get(pageHref(state)):null;
    rememberList(state,deps.window);
    // A bell pressed since the «Особо жду» list was left makes that list out of date: it is read again.
    const kept=held&&!(state.subscribed&&held.bell!==(bell?.version()??0))?held:null;

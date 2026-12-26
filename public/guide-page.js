@@ -114,7 +114,7 @@ const GuidePage = (() => {
   const M = GuideModel;
   const HORIZON = 'Дальше суток в программе только фильмы из Watchlist: другие фильмы пока известны лишь на сутки после обновления программы';
   const PARTIAL = new Set(['replay_not_complete', 'reference_less_run', 'unbound_rows', 'stale_binding', 'identity_fanout', 'channel_catalog_unavailable']);
-  const CATEGORY_KEY = 'guide.categories', CHANNEL_KEY = 'guide.channel', FILTER_KEY = 'guide.filters', NONE = '';
+  const CATEGORY_KEY = 'guide.categories', CHANNEL_KEY = 'guide.channel', FILTER_KEY = 'guide.filters', ONLY_KEY = 'guide.anticipated', NONE = '';
   // ADR 0294: the owner's favourite channels.
   const FAVOURITES_URL = '/api/channel-favourites', FAVOURITES_CONTRACT = 'channel-favourites/1', FAVOURITES_TIMEOUT_MS = 10000;
   const LISTED = [['all', 'Все'], ['yes', 'В списке'], ['no', 'Не в списке']], SEEN = [['all', 'Все'], ['no', 'Не смотрел'], ['yes', 'Смотрел']];
@@ -428,7 +428,8 @@ const GuidePage = (() => {
   function address() {
     if (window.location.pathname.replace(/\/+$/, '') !== '/guide') return;
     const url = new URL(window.location.href);
-    url.searchParams.set('channel', channel);
+    if (channel) url.searchParams.set('channel', channel);
+    if (only) url.searchParams.set('anticipated', '1');
     window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash);
     hooks.addressed?.();
   }
@@ -737,6 +738,7 @@ const GuidePage = (() => {
   // The «Особо жду» filter rewrites the current history entry and starts the view at now, on top of the page.
   function filter(on) {
     applying++;
+    store(ONLY_KEY, on ? '1' : '');
     if (on === only) return;
     only = on;
     release();
@@ -790,6 +792,7 @@ const GuidePage = (() => {
     filters = {watchlist: choiceOf(params.get('watchlist')), watched: choiceOf(params.get('watched'))};
     only = params.get('anticipated') === '1';
     store(FILTER_KEY, JSON.stringify(filters));
+    store(ONLY_KEY, only ? '1' : '');
     if (named && !missing) {channel = named; picked = false; choosing = false; openSelected = true; store(CHANNEL_KEY, channel);}
     if (window.location.pathname.replace(/\/+$/, '') === '/guide') {
       const url = new URL(window.location.href);
@@ -864,6 +867,9 @@ const GuidePage = (() => {
     picked = !named;
     channel = named || stored(CHANNEL_KEY) || null;
     only = options.url.searchParams.get('anticipated') === '1';
+    // AIR-1204: «Особо жду» is remembered like the other filters. An address that names a channel or the filter is taken as it is.
+    const recalled = !only && !named && options.navigation !== 'pop' && stored(ONLY_KEY) === '1';
+    if (recalled) only = true;
     const saved = options.navigation === 'push' ? null : window.history.state?.guide;
     filters = {watchlist: 'all', watched: 'all', ...storedFilters(), ...saved?.filters};
     // Filters returned by Back are the current choice again, also for the next visit.
@@ -872,7 +878,7 @@ const GuidePage = (() => {
     noPast = false;
     panelOpen = false;
     openSelected = true;
-    if (channel && !named) address();
+    if (channel && !named || recalled) address();
     chooseChannel();
     view = restore ? restore.view : index ? M.initialView(list(), now()) : null;
     opening = !restore;

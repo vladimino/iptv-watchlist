@@ -361,9 +361,11 @@ const PersonPage=(()=>{
   link?.focus({preventScroll:true});
   return !!link;
  }
+ const remember=()=>{if(typeof FilterMemory!=='undefined')FilterMemory.save('person',query(model.filters));};
  function setFilters(change){
   model.filters={...model.filters,...change};
   model.context.replace(pageHref(model.personId,model.filters));
+  remember();
   paintFilters();
   loadFilms();
  }
@@ -396,7 +398,11 @@ const PersonPage=(()=>{
    bound.add(root);
    root.addEventListener('click',onClick);root.addEventListener('change',onChange);root.addEventListener('error',onImageError,true);
   }
-  const personId=text(context.personId)?context.personId:null,filters=readFilters(context.url.search);
+  const personId=text(context.personId)?context.personId:null;
+  // AIR-1204: one remembered state for every Person page, shown when the address names no filter.
+  const saved=context.navigation==='pop'||personId===null||typeof FilterMemory==='undefined'?'':FilterMemory.recall('person',context.url.search);
+  const filters=readFilters(saved||context.url.search);
+  if(saved&&query(filters))context.replace(pageHref(personId,filters));
   const memory=context.navigation==='pop'&&personId!==null?remembered.get(pageHref(personId,filters)):null;
   model={root,context,personId,filters,state:'loading',person:null,list:noFilms(),loading:'',failure:'',notice:'',moved:false,page:0,run:0,scroll:0};
   root.innerHTML=SHELL;
