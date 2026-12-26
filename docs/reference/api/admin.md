@@ -96,7 +96,7 @@ Parameters are validated before the facts are read, so a bad `limit`, `q`, `queu
 
 ## Admin home: `GET /api/admin/dashboard`
 
-Answers the «Обзор» page `/admin` ([ADR 0273 amendment 11](../../adr/0273-admin-reads-owning-d1-facts-live-and-by-bounded-reads.md#amendment-2026-12-25-11-обзор-in-three-tabs)). Source: [`src/admin/dashboard.js`](../../../src/admin/dashboard.js).
+Answers the «Обзор» page `/admin` ([ADR 0273 amendment 11](../../adr/0273-admin-reads-owning-d1-facts-live-and-by-bounded-reads.md#amendment-2026-12-25-11-обзор-in-tabs)). Source: [`src/admin/dashboard.js`](../../../src/admin/dashboard.js).
 
 `{contract: "admin-dashboard/2", checkedAt, todo, unread, processes, control}`.
 

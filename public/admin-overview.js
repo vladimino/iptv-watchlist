@@ -1,6 +1,6 @@
-// «Обзор», the admin home, in three tabs. «Разобрать»: what waits for the owner, with its action in place. «Журнал»: the Events feed in short. «Процессы»: the
-// background processes and their switches. Reads: the dashboard, the pauses, the Events feed and, for unsorted channels, three of them. Every write is one click
-// through an existing owner route; a pause and a resume ask first. Only the last seen Event number is stored in the browser.
+// «Обзор», the admin home, in two tabs. «Разобрать»: what waits for the owner, with its action in place, and what is new in «События». «Процессы»: the background
+// processes, their switches and «Запустить сейчас». Reads: the dashboard, the pauses, the Events after the last seen number and, for unsorted channels, three of them.
+// Every write is one click through an existing owner route; a pause, a resume and a run ask first. Only the last seen Event number is stored in the browser.
 // Bundled after the clients of /admin/settings and /admin/channels and the event helpers of public/app.js (build.mjs).
 const OVERVIEW_SEEN_KEY='overview.seen';
 const OVERVIEW_AFTER_PAGES=5;
@@ -11,7 +11,7 @@ const OVERVIEW_WORD={g:'хорошо',y:'нужно внимание',r:'не р
 const OVERVIEW_ROWS={epg:{tiles:['epg'],runs:'epg'},discovery:{tiles:['discovery'],runs:'discovery'},letterboxd:{tiles:['ratings','watchlist'],runs:'ratings'},
  enrichment:{tiles:['enrichment'],runs:'catalog_enrichment'},people:{tiles:['people']},producer:{tiles:['producer'],runs:'canonical_producer'},posters:{tiles:['posters'],runs:'catalog_posters'},
  predictions:{tiles:['predictions'],runs:'enrichment'},notifications:{tiles:[]},monitor:{tiles:['monitoring']}};
-const overviewState={tab:'todo',data:null,background:null,channels:null,events:null,head:null,cursor:null,fresh:null,filter:'all',busy:false,pending:null,notice:''};
+const overviewState={tab:'todo',data:null,background:null,channels:null,head:null,fresh:null,busy:false,pending:null,notice:''};
 const overviewEscape=value=>String(value??'').replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
 function overviewDate(at,now,time){
  const date=new Date(at);
@@ -37,8 +37,18 @@ function overviewSwitch(rows,key,busy){
  if(!row?.action)return '';
  return `<button type="button" class="background-button ${row.resume?'is-resume':'is-pause'}" data-switch="${key}" aria-label="${overviewEscape(row.button+': '+row.name)}"${busy?' disabled':''}>${BACKGROUND_ICON[row.resume?'resume':'pause']}<span>${row.button}</span></button>`;
 }
-// The place of «Запустить сейчас»: the button of one process, once the server has that action.
-const overviewRunControl=()=>'';
+// «Запустить сейчас» (ADR 0307): only where the server says it can start the process (never predictions), and not while it is paused.
+const overviewRunName=(key,state)=>overviewSwitches(state.data,state.background).find(row=>row.key===key)?.name||key;
+function overviewRunControl(key,state){
+ const background=state.background;
+ if(!background?.runNow?.[key]?.available||background.stopAll?.paused||overviewSwitches(state.data,background).find(row=>row.key===key)?.paused)return '';
+ return `<button type="button" class="ov-btn" data-run="${key}" aria-label="${overviewEscape('Запустить сейчас: '+overviewRunName(key,state))}"${state.busy?' disabled':''}>Запустить сейчас</button>`;
+}
+// The server's own sentence; a lost answer proves nothing and is never resent.
+function overviewRunText(answer,now){
+ if(!answer?.text)return 'Ответ не получен. Проверь статус перед повтором.';
+ return answer.text+(answer.until?' Не раньше '+overviewDate(answer.until,now,true)+'.':'');
+}
 
 // ---- «Разобрать» ----------------------------------------------------------------------------------------------------------------------------------
 function overviewCard(state,title,sub,control,body=''){
@@ -62,14 +72,14 @@ function overviewTodoItem(item,state,rows){
   case 'predictions':{
    const title=item.days!==null?`${item.title} ${item.days} ${overviewPlural(item.days,'день','дня','дней')}`:item.state==='y'?'Прогнозы задерживаются':item.title;
    const happened=item.runAt?`${overviewDate(item.runAt,now)} запуск ${item.runEnd}`:'';
-   return overviewCard(item.state,title,item.lastSuccessAt?'последний успех '+overviewDate(item.lastSuccessAt,now):'',overviewRunControl('predictions'),
+   return overviewCard(item.state,title,item.lastSuccessAt?'последний успех '+overviewDate(item.lastSuccessAt,now):'',overviewRunControl('predictions',state),
     body(overviewFacts([['Что случилось',happened||problems],['Причина',item.reason],['Что сделать','проверь, включены ли задачи в ChatGPT']])+acts(overviewExternal(OVERVIEW_CHATGPT,'Открыть задачи ChatGPT','main'),overviewLink('/events?type=enrichment','Запуски прогнозов'),overviewSwitch(rows,'predictions',state.busy))));
   }
   case 'monitoring':return overviewCard(item.state,item.title,item.at?'сбой '+overviewDate(item.at,now,true):'','',
    body(overviewFacts([['Причина',item.reason],['Что случилось',problems]])+acts('<button type="button" class="ov-btn main" data-monitor-test>Проверить связь</button>',overviewExternal(OVERVIEW_LOGS,'Логи в Cloudflare'))));
   case 'process':{
    const info=OVERVIEW_ROWS[item.key]||{};
-   return overviewCard(item.state,item.title,item.lastAt?'последний успех '+overviewDate(item.lastAt,now,true):'',overviewRunControl(item.key),
+   return overviewCard(item.state,item.title,item.lastAt?'последний успех '+overviewDate(item.lastAt,now,true):'',overviewRunControl(item.key,state),
     body(overviewFacts([['Что случилось',problems]])+acts(info.runs?overviewLink('/events?type='+info.runs,'Запуски'):'',overviewExternal(OVERVIEW_LOGS,'Логи в Cloudflare'),overviewSwitch(rows,item.key,state.busy))));
   }
   case 'issue':return overviewCard(item.state,item.title,since,overviewExternal(OVERVIEW_LOGS,'Логи в Cloudflare'));
@@ -79,41 +89,31 @@ function overviewTodoItem(item,state,rows){
  }
 }
 // What is new since the last visit, counted by the verdict of «События». `more`: the pages read did not reach the head, so each number is a lower bound.
+// `failed`: the read did not answer, so no number is shown at all.
 function overviewSinceHtml(state){
  const fresh=state.fresh;
- if(!fresh||!fresh.events.length&&!fresh.more)return '';
+ if(!fresh)return '';
+ const title='<h2 class="ov-h">Пока тебя не было</h2>';
+ if(fresh.failed)return title+'<p class="muted">События не прочитаны.</p>';
+ if(!fresh.events.length&&!fresh.more)return '';
  const count=wanted=>fresh.events.filter(event=>wanted.includes(eventPresentationStatus(event))).length;
  const chip=(result,dot,n,words)=>n?`<a class="ov-chip" href="/events?result=${result}" data-return-carry>${overviewDot(dot)}${n}${fresh.more?'+':''} ${overviewPlural(n,...words)}</a>`:'';
  const chips=chip('error','r',count(['error']),['ошибка','ошибки','ошибок'])+chip('warning','y',count(['warning']),['предупреждение','предупреждения','предупреждений'])
   +chip('interrupted','y',count(['interrupted']),['прерывание','прерывания','прерываний'])+chip('success','g',count(['success']),['изменение','изменения','изменений']);
  const total=fresh.events.length;
- return `<h2 class="ov-h">Пока тебя не было</h2><div class="ov-since">${chips||`<a class="ov-chip" href="/events" data-return-carry>${total}${fresh.more?'+':''} ${overviewPlural(total,'событие','события','событий')}</a>`}<span class="ov-seen">${fresh.at?'с '+overviewDate(fresh.at,state.data?.checkedAt??fresh.at,true)+' · ':''}<button type="button" data-mark-read>отметить прочитанным</button></span></div>`;
+ const all=total?`${total}${fresh.more?'+':''} ${overviewPlural(total,'событие','события','событий')}`:'есть новые события';
+ return `${title}<div class="ov-since">${chips||`<a class="ov-chip" href="/events" data-return-carry>${all}</a>`}<span class="ov-seen">${fresh.at?'с '+overviewDate(fresh.at,state.data?.checkedAt??fresh.at,true)+' · ':''}<button type="button" data-mark-read>отметить прочитанным</button></span></div>`;
 }
 function overviewTodoHtml(state){
  const data=state.data;
  if(!data)return '<p class="admin-state admin-state-error">Не прочитано.</p><button type="button" class="ov-btn" data-reread>Проверить снова</button>';
  const rows=overviewSwitches(data,state.background);
  const unread=data.unread.length?`<p class="admin-state admin-state-stale">Не прочитано: ${overviewEscape(data.unread.join(', '))}.</p>`:'';
- const list=data.todo.length?`<ul class="ov-cards">${data.todo.map(item=>overviewTodoItem(item,state,rows)).join('')}</ul>`:data.unread.length?'':'<p class="muted">Разбирать нечего.</p>';
- return unread+list+overviewSinceHtml(state)+`<p class="ov-foot"><a href="/admin/settings" data-return-carry>Фильмы, которые не удалось обновить →</a><button type="button" data-reread>проверить снова</button></p>`;
-}
-
-// ---- «Журнал» -------------------------------------------------------------------------------------------------------------------------------------
-const OVERVIEW_ICON={success:['g','✓','Успех'],warning:['y','!','Предупреждение'],interrupted:['y','■','Прервано'],error:['r','✕','Ошибка']};
-const OVERVIEW_FILTERS=[['all','Всё',null],['errors','Ошибки',['error','interrupted']],['changes','Изменения',['success']]];
-function overviewJournalRow(event,now){
- const status=eventPresentationStatus(event),[dot,icon,word]=OVERVIEW_ICON[status]||['n','·','Без итога'];
- const title=event.type==='enrichment'&&event.presentation==='batch_v2_skipped'?'Прогнозы':EVENT_TOAST_TITLES[event.type]||'Событие';
- const type=EVENT_TYPE_FILTERS.find(item=>item.types?.includes(event.type));
- return `<li class="ov-row"><time>${overviewEscape(overviewDate(event.at,now,true))}</time><span class="ov-ic ov-${dot}" role="img" aria-label="${word}">${icon}</span><span class="ov-title">${overviewEscape(title)}<small>${overviewEscape(eventToastDetail(event))}</small></span>${overviewLink('/events'+(type?'?type='+type.id:''),'Открыть')}</li>`;
-}
-function overviewJournalHtml(state){
- if(!state.events)return '<p class="admin-state admin-state-error">Журнал не прочитан.</p><button type="button" class="ov-btn" data-reread>Проверить снова</button>';
- const now=state.data?.checkedAt??new Date().toISOString(),wanted=OVERVIEW_FILTERS.find(item=>item[0]===state.filter)[2];
- const shown=state.events.filter(event=>KNOWN_EVENT_TYPES.has(event.type)&&(!wanted||wanted.includes(eventPresentationStatus(event))));
- const chips=OVERVIEW_FILTERS.map(([id,label])=>`<button type="button" class="ov-chip" data-filter="${id}" aria-pressed="${state.filter===id}">${label}</button>`).join('');
- return `<div class="ov-since">${chips}</div><div class="ov-box">${shown.length?`<ul class="ov-rows ov-log">${shown.map(event=>overviewJournalRow(event,now)).join('')}</ul>`:'<p class="ov-inline muted">Здесь пусто.</p>'}`
-  +`<p class="ov-more">${state.cursor?'<button type="button" data-more>Ещё</button>':''}<a href="/events" data-return-carry>Все события →</a></p></div>`;
+ // A process with no verdict is named: it is neither a row to sort nor proof that there is nothing to sort.
+ const unknown=data.processes.filter(tile=>tile.state==='n').map(tile=>tile.name);
+ const silent=unknown.length?`<p class="admin-state admin-state-stale">Нет данных: ${overviewEscape(unknown.join(', '))}. <a href="/admin?tab=processes" data-show="processes">Процессы</a></p>`:'';
+ const list=data.todo.length?`<ul class="ov-cards">${data.todo.map(item=>overviewTodoItem(item,state,rows)).join('')}</ul>`:data.unread.length||unknown.length?'':'<p class="muted">Разбирать нечего.</p>';
+ return unread+silent+list+overviewSinceHtml(state)+`<p class="ov-foot"><a href="/admin/settings" data-return-carry>Фильмы, которые не удалось обновить →</a><button type="button" data-reread>проверить снова</button></p>`;
 }
 
 // ---- «Процессы» -----------------------------------------------------------------------------------------------------------------------------------
@@ -128,16 +128,16 @@ function overviewProcessRow(row,state){
  const word=row.paused||row.state!=='включено'?row.state:dot==='r'?'не работает':dot==='y'?'нужно внимание':dot==='n'?'нет данных':'';
  const sub=[word?`<b>${overviewEscape(word)}</b>`:'',overviewEscape([...new Set(times)].join(' и ')),row.key==='monitor'?'':overviewEscape(row.schedule)].filter(Boolean).join(' · ');
  const action=row.key==='monitor'?'<button type="button" class="ov-btn" data-monitor-test>Проверить связь</button>':overviewSwitch([row],row.key,state.busy);
- return `<li class="ov-row ov-proc${row.paused?' ov-hold':''}">${overviewDot(dot)}<span class="ov-title">${overviewEscape(row.name)}<small>${sub}</small></span><span class="ov-controls">${info.runs?overviewLink('/events?type='+info.runs,'Запуски'):''}${overviewRunControl(row.key)}${action}</span></li>`;
+ return `<li class="ov-row ov-proc${row.paused?' ov-hold':''}">${overviewDot(dot)}<span class="ov-title">${overviewEscape(row.name)}<small>${sub}</small></span><span class="ov-controls">${info.runs?overviewLink('/events?type='+info.runs,'Запуски'):''}${overviewRunControl(row.key,state)}${action}</span></li>`;
 }
 function overviewProcessesHtml(state){
  const notice=backgroundNotice(state.background);
  return (notice?`<p class="admin-state admin-state-stale">${overviewEscape(notice)}</p>`:'')+`<div class="ov-box"><ul class="ov-rows">${overviewSwitches(state.data,state.background).map(row=>overviewProcessRow(row,state)).join('')}</ul></div>`
   +`<p class="ov-foot">${overviewExternal(OVERVIEW_LOGS,'Логи в Cloudflare','plain')}<a href="/admin/settings" data-return-carry>Все паузы и «Остановить всё»</a></p>`;
 }
-const OVERVIEW_TABS=[['todo','Разобрать',overviewTodoHtml],['journal','Журнал',overviewJournalHtml],['processes','Процессы',overviewProcessesHtml]];
+const OVERVIEW_TABS=[['todo','Разобрать',overviewTodoHtml],['processes','Процессы',overviewProcessesHtml]];
 function overviewTabsHtml(state){
- const fresh=state.fresh,counts={todo:state.data?.todo.length||0,journal:fresh?.events.length?fresh.events.length+(fresh.more?'+':''):0};
+ const counts={todo:state.data?.todo.length||0};
  return OVERVIEW_TABS.map(([id,label])=>`<button type="button" role="tab" id="overview-tab-${id}" aria-selected="${state.tab===id}" aria-controls="overview" data-tab="${id}">${label}${counts[id]?' · '+counts[id]:''}</button>`).join('');
 }
 const overviewPanelHtml=state=>OVERVIEW_TABS.find(item=>item[0]===state.tab)[2](state);
@@ -156,17 +156,18 @@ if(typeof document!=='undefined'){
   status.textContent=state.notice;status.hidden=!state.notice;
   if(typeof ReturnHome!=='undefined')ReturnHome.init();
  }
- // The Events feed, then what is newer than the last seen number. The first visit only remembers where the feed is.
+ // What is newer than the last seen Event number. The first visit only remembers where the feed is.
  async function loadEvents(){
   const page=await get('/api/events');
-  if(!page?.head){state.events=null;state.fresh=null;return;}
-  state.events=page.events;state.cursor=page.cursor??null;state.head=page.head.seq;
+  if(!page?.head){state.fresh={failed:true};return;}
+  state.head=page.head.seq;
   const seen=seenRead();
   if(!seen||seen.seq>state.head){seenWrite(state.head);state.fresh=null;return;}
   const events=[];let after=seen.seq,more=after<state.head;
   for(let i=0;more&&i<OVERVIEW_AFTER_PAGES;i++){
    const next=await get('/api/events?after='+after);
-   if(!next){break;}
+   // The first page unread: nothing is known, not «0+».
+   if(!next){if(!i){state.fresh={failed:true};return;}break;}
    events.push(...next.events);
    after=next.events.length?next.events[next.events.length-1].seq:after;
    more=!!next.more&&next.events.length>0;
@@ -185,27 +186,37 @@ if(typeof document!=='undefined'){
   render();
  }
  // One write at a time; what follows every answer is a read.
- async function write(work){
+ async function write(work,waiting=''){
   if(state.busy)return;
-  state.busy=true;state.notice='';render();
+  state.busy=true;state.notice=waiting;render();
   try{state.notice=await work()||'';await load();}
   finally{state.busy=false;render();}
+ }
+ // One confirmation dialog for a switch and for a run.
+ function confirmDialog(title,text,label,cls,icon){
+  el('#background-confirm-title').textContent=title;
+  el('#background-confirm-text').textContent=text;
+  const yes=el('#background-confirm-yes');
+  yes.innerHTML=icon+'<span>'+label+'</span>';
+  yes.className=cls;
+  el('#background-confirm').showModal();
+ }
+ function askRun(key){
+  if(!state.background?.runNow?.[key]?.available||state.busy)return;
+  state.pending={kind:'run',process:key};
+  confirmDialog('Запустить «'+overviewRunName(key,state)+'» сейчас?','Тот же запуск, что по расписанию, один раз.','Запустить','ov-btn main','');
  }
  function ask(key){
   const row=key==='all'?{action:{kind:'background',process:'all',paused:false},confirm:backgroundConfirm('all','',true)}:overviewSwitches(state.data,state.background).find(item=>item.key===key);
   if(!row?.action||state.busy)return;
   state.pending=row.action;
-  el('#background-confirm-title').textContent=row.confirm.title;
-  el('#background-confirm-text').textContent=row.confirm.text;
-  const yes=el('#background-confirm-yes');
-  yes.innerHTML=BACKGROUND_ICON[row.confirm.resume?'resume':'pause']+'<span>'+row.confirm.button+'</span>';
-  yes.className='background-button '+(row.confirm.resume?'is-resume':'is-pause');
-  el('#background-confirm').showModal();
+  confirmDialog(row.confirm.title,row.confirm.text,row.confirm.button,'background-button '+(row.confirm.resume?'is-resume':'is-pause'),BACKGROUND_ICON[row.confirm.resume?'resume':'pause']);
  }
  function confirmed(){
   const action=state.pending;
   state.pending=null;el('#background-confirm').close();
   if(!action)return;
+  if(action.kind==='run')return write(async()=>overviewRunText(await post('/api/admin/background/run',{'X-IPTV-Admin-Action':'background_run'},{process:action.process}),new Date().toISOString()),'Запускаем…');
   write(async()=>{
    const ok=action.kind==='catalog'?(await catalogSettingsAction({action:action.action,expectedRevision:action.revision,requestId:catalogSettingsRequestId()})).evidence==='applied'
     :(await post('/api/admin/background',{'X-IPTV-Admin-Action':'background_pause'},{process:action.process,paused:action.paused}))?.outcome==='applied';
@@ -217,7 +228,7 @@ if(typeof document!=='undefined'){
   if(!channel||!categoryKey)return;
   const revision=state.channels.revision;
   write(async()=>{
-   const answer=await saveChannelCategory({channelId:channel.channelId,categoryKey,note:channel.note,expectedRevision:revision,requestId:channelsRequestId()});
+   const answer=await saveChannelCategory({channelId:channel.channelId,categoryKey,note:channel.ownerCategoryNote??null,expectedRevision:revision,requestId:channelsRequestId()});
    return answer.ok?'':answer.error==='stale_revision'?'Каналы изменились после чтения. Ничего не записано.':'Категория не подтверждена сервером. Проверь «Каналы».';
   });
  }
@@ -233,17 +244,12 @@ if(typeof document!=='undefined'){
  root.addEventListener('click',async event=>{
   const hit=name=>event.target.closest(`[${name}]`);
   if(hit('data-reread'))return load();
+  if(hit('data-show')){event.preventDefault();return show(hit('data-show').getAttribute('data-show'));}
+  if(hit('data-run'))return askRun(hit('data-run').getAttribute('data-run'));
   if(hit('data-switch'))return ask(hit('data-switch').getAttribute('data-switch'));
   if(hit('data-channel-save'))return saveChannel(Number(hit('data-channel-save').getAttribute('data-channel-save')));
   if(hit('data-monitor-test'))return write(async()=>testText(await post('/api/monitor/test',{},{})));
-  if(hit('data-filter')){state.filter=hit('data-filter').getAttribute('data-filter');return render();}
   if(hit('data-mark-read')){seenWrite(state.head);state.fresh=null;return render();}
-  if(hit('data-more')&&state.cursor){
-   const page=await get('/api/events?cursor='+encodeURIComponent(state.cursor));
-   if(!page){state.notice='Следующая страница не прочитана.';return render();}
-   const seen=new Set(state.events.map(item=>item.id));
-   state.events.push(...page.events.filter(item=>!seen.has(item.id)));state.cursor=page.cursor??null;render();
-  }
  });
  el('#background-cancel').addEventListener('click',()=>{state.pending=null;el('#background-confirm').close();});
  el('#background-confirm-yes').addEventListener('click',confirmed);

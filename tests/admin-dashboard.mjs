@@ -132,7 +132,7 @@ assert.equal(context.__build(facts({monitor: healthy, pause: pauseRows('notifica
 const pausedWithIssue = context.__build(facts({monitor: monitor({streams: [{stream: 'predictions', state: 'degraded', issues: [{key: 'predictions_no_progress'}]}], openIssues: [{key: 'predictions_no_progress', critical: true, firstSeenAt: recent}]}), clocks: ok({}), pause: pauseRows('predictions')}), {MONITOR: 'on'}, now);
 assert.ok(pausedWithIssue.todo.some(row => row.kind === 'issue' && row.state === 'r'), 'a critical issue of a paused process stays listed');
 
-// The page, built as served: the three tabs, escaped text, the switches of «Настройки», and the verdicts and lines of «События».
+// The page, built as served: the two tabs, escaped text, the switches of «Настройки», and the verdicts and lines of «События».
 const WB = workerBundle();
 const served = vm.createContext({module: {}});
 vm.runInContext(fs.readFileSync(WB.index, 'utf8').replace(/^export default /m, 'module.exports=').replace(/^export\s*\{[^}]*\};?/gm, '').replace(/^export\s+/gm, '') + '\nglobalThis.__assets=ASSETS;', Object.assign(served, {console, crypto: webcrypto, TextEncoder, TextDecoder, URL, URLSearchParams, Response, Request, Headers, setTimeout, clearTimeout, AbortController, AbortSignal, atob, btoa, structuredClone}));
@@ -146,8 +146,9 @@ page.input = {
   background: {available: true, stopAll: off, processes: Object.fromEntries(['epg', 'discovery', 'letterboxd', 'people', 'producer', 'posters', 'predictions', 'notifications'].map(name => [name, name === 'discovery' ? {paused: true, changedAt: recent} : off]))},
   channels: {revision: 7, categories: [{key: 'movies', name: 'Фильмы'}], channels: [{channelId: 'a', name: '<b>ES: AMC</b>'}]},
   events: [{id: '1', type: 'catalog_enrichment', outcome: 'stopped', stop: 'error', counts: {}, at: recent}, {id: '2', type: 'watchlist', outcome: 'committed', status: 'success', added: [{title: 'Flow'}], removed: [], at: recent}],
+  runNow: {...Object.fromEntries(['epg', 'discovery', 'letterboxd', 'enrichment', 'people', 'producer', 'posters', 'notifications'].map(name => [name, {available: true}])), predictions: {available: false, reason: 'external_runner'}},
 };
-run('Object.assign(overviewState,input,{fresh:{events:input.events,more:true,at:input.data.checkedAt},cursor:"c"})');
+run('input.background.runNow=input.runNow;Object.assign(overviewState,input,{fresh:{events:input.events,more:true,at:input.data.checkedAt}})');
 const todo = run('overviewTodoHtml(overviewState)');
 assert.match(todo, /Прогнозы не считаются 23 дня/);
 assert.match(todo, /ошибка API на стороне ChatGPT/);
@@ -157,14 +158,16 @@ assert.match(todo, /data-channel-save="0"/);
 assert.match(todo, /&lt;b&gt;ES: AMC/);
 assert.match(todo, /href="\/admin\/channels\?queue=unclassified"/);
 assert.match(todo, /href="\/events\?result=error"[^>]*>.*1\+ ошибка/);
-assert.doesNotMatch(todo, /Скопировать|Запустить сейчас|Проверить и вернуть|predictions_no_progress/);
-const journal = run('overviewJournalHtml(overviewState)');
-assert.match(journal, /метаданных[\s\S]*Обновлён watchlist[\s\S]*добавлено 1/i);
-assert.match(journal, /data-more/);
-run('overviewState.filter="errors"');
-assert.doesNotMatch(run('overviewJournalHtml(overviewState)'), /Обновлён watchlist/);
+assert.doesNotMatch(todo, /data-run="predictions"|data-run="enrichment"|Скопировать|Проверить и вернуть|predictions_no_progress/);
 const processes = run('overviewProcessesHtml(overviewState)');
 assert.equal(processes.match(/class="ov-row ov-proc/g).length, 10);
+// «Запустить сейчас»: every startable process that is not paused; never predictions, the Monitor or a paused one.
+assert.deepEqual([...processes.matchAll(/data-run="(\w+)"/g)].map(match => match[1]).sort(), ['epg', 'letterboxd', 'notifications', 'posters', 'producer']);
+assert.equal(run('overviewRunText(null,input.data.checkedAt)'), 'Ответ не получен. Проверь статус перед повтором.');
+assert.equal(run('overviewRunText({ok:true,outcome:"paused",text:"Процесс на паузе."},input.data.checkedAt)'), 'Процесс на паузе.');
+run('overviewState.background.stopAll={paused:true}');
+assert.doesNotMatch(run('overviewProcessesHtml(overviewState)'), /data-run/);
+run('overviewState.background.stopAll={paused:false}');
 assert.match(processes, /ov-proc ov-hold"><span class="ov-dot ov-y"[^>]*><\/span><span class="ov-title">Находки/);
 assert.match(processes, /data-monitor-test/);
 assert.doesNotMatch(processes, /—/, 'a text value of a row is never read as a time');
@@ -172,6 +175,23 @@ assert.match(processes, /Логи в Cloudflare/);
 assert.doesNotMatch(processes, /ov-dot ov-g[^>]*><\/span><span class="ov-title">Центр уведомлений/, 'no verdict is never green');
 run('overviewState.background=null;overviewState.data.control=null');
 assert.doesNotMatch(run('overviewProcessesHtml(overviewState)').split('<li ').filter(row => !row.includes('Мониторинг и сообщения')).join(), /ov-dot ov-g/, 'unread switches are never green');
-assert.match(run('overviewTabsHtml(overviewState)'), /Разобрать · \d+[\s\S]*Журнал · 2\+[\s\S]*Процессы/);
+assert.match(run('overviewTabsHtml(overviewState)'), /Разобрать · \d+[\s\S]*Процессы/);
+assert.doesNotMatch(run('overviewTabsHtml(overviewState)'), /Журнал/);
+// Processes with no verdict are named, and «nothing to sort» is said only when there is none.
+const quiet = extra => JSON.parse(JSON.stringify(context.__build(facts({channels: ok({total: 3, unclassified: 0}), archive: ok({job: null}), ...extra}), {MONITOR: 'on'}, now)));
+for (const [name, extra] of [['process reads failed', {monitor: healthy}], ['monitor never stored', {monitor: monitor({stored: false})}]]) {
+  page.body = quiet(extra);
+  const html = run('overviewState.data=body;overviewState.background=null;overviewState.fresh=null;overviewTodoHtml(overviewState)');
+  assert.deepEqual([page.body.todo.length, page.body.unread.length], [0, 0], name);
+  assert.match(html, /Нет данных: [^.]*Программа передач[^.]*Прогнозы/, name);
+  assert.doesNotMatch(html, /Разбирать нечего/, name);
+}
+page.body.processes.forEach(tile => { tile.state = 'g'; });
+assert.match(run('overviewState.data=body;overviewTodoHtml(overviewState)'), /Разбирать нечего/);
+// An unread Events page says so and counts nothing.
+const lost = run('overviewState.fresh={failed:true};overviewSinceHtml(overviewState)');
+assert.match(lost, /События не прочитаны/);
+assert.doesNotMatch(lost, /0\+/);
+assert.doesNotMatch(run('overviewState.fresh={events:[],more:true,at:null};overviewSinceHtml(overviewState)'), /0\+/);
 assert.match(fs.readFileSync('public/admin-overview.html', 'utf8'), /<a href="\/admin" aria-current="page"[^>]*>Обзор<\/a>/);
 console.log('admin-dashboard: ok');

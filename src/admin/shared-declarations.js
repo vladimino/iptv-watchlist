@@ -1,5 +1,5 @@
 // Build step: copies top-level declarations of a browser script, with everything they name, into another bundle. «Обзор» takes the event verdict and the short
-// event line from public/app.js this way, so «Журнал» and «События» judge one event by one function. A declaration starts at column 0 and ends before the next
+// event line from public/app.js this way, so «Обзор» and «События» judge one event by one function. A declaration starts at column 0 and ends before the next
 // line that starts at column 0 with a new statement or comment.
 const DECLARATION=/^(?:async )?(?:function|const|let|var) ([A-Za-z_$][\w$]*)/;
 export function sharedDeclarations(source,names){
