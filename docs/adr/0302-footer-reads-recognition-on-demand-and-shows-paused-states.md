@@ -35,7 +35,7 @@ Reverting the code restores the previous footer. No migration, flag or data writ
 
 ## Amendment 1 (2026-12-25, AIR-1152): the Person work-row queue
 
-**Status:** Proposed, 2026-12-25. **Approval source:** not documented (the owner asked for a queue on the «Метаданные» card; acceptance of this amendment is pending).
+**Status:** Accepted, 2026-12-26. **Approval source:** [owner decision, recorded on the PR](https://github.com/vladimino/iptv-watchlist/pull/2318#issuecomment-8080882219).
 
 1. The «Метаданные» card may show the Person **work rows** that are due or deferred, named as tasks («задач по людям»), never as people. This narrows «Person counts are absent» under Consequences: counts of people stay absent until the trigger-maintained aggregate exists, and decision 2 (no count pass for the footer) stands.
 2. Below 10,000 the number comes from the capped Person status read the footer already makes. Above it the card shows the drain's existing hourly measurement (`personBacklog` of a `catalog_enrichment_tick` row) with its time, when it is at most 3 hours old, and otherwise «больше 10 000».
