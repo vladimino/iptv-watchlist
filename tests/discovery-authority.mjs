@@ -1277,5 +1277,15 @@ assert.equal(count(published.db,"SELECT COUNT(*) AS n FROM discovery_observation
   assert.equal(undone.status,200,JSON.stringify(undone.body));
   assert.notEqual((await read()).status,'verified',row.title+' is unresolved again after undo');
  }
+ // Undo of the assign that crossed a year mismatch, made above.
+ {
+  const preview=await api('/api/admin/discovery-recovery/revoke-preview?key='+encodeURIComponent(other.key)+'&requestId=limb-manual-000001');
+  assert.equal(preview.status,200,JSON.stringify(preview.body));
+  const agreed=await post('revoke-confirm',{key:other.key,requestId:'limb-manual-000001',pin:preview.body.pin,idempotencyKey:'limb-undo-year-000001',accepted:true,basis:'Выбрано владельцем в Лимбе'});
+  assert.equal(agreed.status,200,JSON.stringify(agreed.body));
+  const undone=await post('revoke-execute',{confirmation:agreed.body.confirmation});
+  assert.equal(undone.status,200,JSON.stringify(undone.body));
+  assert.equal((await api('/api/admin/limb/stuck')).body.rows.find(row=>row.key===other.key)?.group,'year','the row is stuck again');
+ }
 
 }

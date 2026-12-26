@@ -18,7 +18,7 @@ const LIMB_ERRORS = {
   network: 'Ответа не было. Неизвестно, сохранилось ли: обнови страницу, прежде чем повторять.',
   in_progress: 'Неизвестно, сохранилось ли: обнови страницу, прежде чем повторять.',
 };
-const limbState = {rows: [], next: null, open: null, shown: {}, opened: new Set(['title']), detail: null, solved: new Map(), busy: false, turn: 0, loaded: false};
+const limbState = {rows: [], next: null, open: null, shown: {}, opened: new Set(['title']), detail: null, solved: new Map(), failed: new Map(), busy: false, turn: 0, loaded: false};
 const limbEl = selector => document.querySelector(selector);
 function limbEscape(value) {
   return String(value ?? '').replace(/[&<>"']/g, char => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[char]));
@@ -29,6 +29,11 @@ function limbCountry(code) {
   try { return new Intl.DisplayNames(['ru'], {type: 'region'}).of(code) || code; } catch { return code; }
 }
 
+// Only a clear contradiction is named: the two years differ by more than one.
+function limbYearWarning(item) {
+  const aired = Number(limbState.detail?.programme?.year), year = Number(item.year);
+  return aired && year && Math.abs(aired - year) > 1 ? `<em class="lb-warn">Год не совпадает: в программе ${aired}</em>` : '';
+}
 function limbCandidateHtml(item) {
   const id = limbEscape(item.tmdbId);
   const facts = [item.original, item.year, item.runtime ? item.runtime + ' мин' : null, item.countries.map(limbCountry).join(', ')].filter(Boolean);
@@ -38,7 +43,7 @@ function limbCandidateHtml(item) {
     : `<button type="button" class="pc-button" data-pick="${id}"${limbState.busy ? ' disabled' : ''}>Это он</button>`;
   return `<article class="lb-film">
     ${item.poster ? `<img src="${limbEscape(item.poster)}" alt="" width="62" height="93" loading="lazy">` : '<span class="lb-poster"></span>'}
-    <div class="lb-body"><b>${limbEscape(item.title)}</b><small>${limbEscape(facts.join(' · '))}</small>
+    <div class="lb-body"><b>${limbEscape(item.title)}</b><small>${limbEscape(facts.join(' · '))}</small>${item.refusal ? '' : limbYearWarning(item)}
       ${people ? `<dl>${people}</dl>` : ''}${item.overview ? `<p>${limbEscape(item.overview)}</p>` : ''}
       <div class="lb-foot"><a href="https://www.themoviedb.org/movie/${id}" target="_blank" rel="noopener">TMDB ↗</a><a href="https://letterboxd.com/tmdb/${id}" target="_blank" rel="noopener">Letterboxd ↗</a>${action}</div>
     </div></article>`;
@@ -63,8 +68,9 @@ function limbRowHtml(row) {
     return `<li data-key="${key}"><div class="lb-row is-solved"><span class="lb-name">✓ ${limbEscape(row.title)}<i>${limbEscape(solved.text)}</i></span>${solved.requestId ? `<button type="button" class="pc-link" data-undo${limbState.busy ? ' disabled' : ''}>Отменить</button>` : ''}</div></li>`;
   }
   const open = limbState.open === row.key;
+  const failed = limbState.failed.get(row.key);
   return `<li data-key="${key}"><div class="lb-row"><span class="lb-name">${limbEscape(row.title)}<i>${limbEscape(limbMeta(row.year, row.minutes))}</i></span>
-    <button type="button" class="pc-button is-quiet" data-open aria-expanded="${open}">${open ? 'Закрыть' : 'Указать фильм'}</button></div>${open ? `<div class="lb-detail">${limbDetailHtml()}</div>` : ''}</li>`;
+    <button type="button" class="pc-button is-quiet" data-open aria-expanded="${open}">${open ? 'Закрыть' : 'Указать фильм'}</button></div>${failed ? `<p class="admin-note is-failed" role="alert">${limbEscape(failed)}</p>` : ''}${open ? `<div class="lb-detail">${limbDetailHtml()}</div>` : ''}</li>`;
 }
 function limbRender() {
   limbEl('#limb-groups').innerHTML = LIMB_GROUPS.map(([group, name]) => {
@@ -108,25 +114,27 @@ async function limbSearchFor(key, query) {
   limbState.detail = result.ok ? {...result.body, loading: false, error: null} : {...limbState.detail, loading: false, candidates: limbState.detail.candidates || [], error: limbErrorText(result.error)};
   limbRender();
 }
-function limbFail(code) {
-  if (limbState.detail) limbState.detail.error = limbErrorText(code);
+function limbFail(key, code) {
+  limbState.failed.set(key, limbErrorText(code));
 }
 async function limbPick(key, tmdbId) {
   if (limbState.busy) return;
   const film = limbState.detail.candidates.find(item => item.tmdbId === tmdbId);
   limbState.busy = true;
-  limbState.detail.error = null;
+  limbState.failed.delete(key);
   limbRender();
   try {
     const read = await loadDiscoveryRecovery(key);
-    if (read.mode !== 'ready') return limbFail(read.error);
+    if (read.mode !== 'ready') return limbFail(key, read.error);
     const confirmed = await confirmDiscoveryIdentity({key, pin: read.answer.pin, effect: 'assign', tmdbId, basis: LIMB_BASIS, manualChoice: true});
-    if (!confirmed.ok) return limbFail(confirmed.body?.reason || confirmed.error);
+    if (!confirmed.ok) return limbFail(key, confirmed.body?.reason || confirmed.error);
     const done = await executeDiscoveryIdentity(confirmed.body.confirmation);
-    if (!done.ok || done.body.state !== 'applied' && done.body.state !== 'succeeded') return limbFail(done.body?.reason || done.error || 'in_progress');
+    if (!done.ok || done.body.state !== 'applied' && done.body.state !== 'succeeded') return limbFail(key, done.body?.reason || done.error || 'in_progress');
     limbState.solved.set(key, {text: [film.title, film.year].filter(Boolean).join(' · '), requestId: confirmed.body.confirmation.idempotencyKey});
-    limbState.open = null;
-    limbState.detail = null;
+    if (limbState.open === key) {
+      limbState.open = null;
+      limbState.detail = null;
+    }
   } finally {
     limbState.busy = false;
     limbRender();
