@@ -17,6 +17,7 @@ import {compareParity, readSnapshot} from '../scripts/prediction-shadow-interim-
 import {canonicalJson} from '../src/catalog-enrichment-plan.js';
 import {fingerprintKey} from '../src/prediction-d1.js';
 import {sha256Hex} from '../src/sha256-sync.js';
+import {unflipAfterCanary} from './film-prediction-runtime-canary-lib.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {migrated, sql} from './prediction-d1-flow-lib.mjs';
 import {assess as assessRaw, fingerprintFixture} from './prediction-p0/assessor.mjs';
@@ -62,7 +63,7 @@ function legacyWorld(){
   put(p.key, p.payload);
   insert('prediction_pointer', {film_id: id, taste_profile_version: 3, taste_profile_hash: p.profile, fingerprint_hash: fp.hash, fingerprint_schema_version: 1, prediction_prompt_version: 2, predicted_rating: p.payload.predictedRating, r2_key: p.key, content_sha256: p.digest, updated_at: p.at, display_json: JSON.stringify(p.payload)});
  };
- return {file, db, readObject, fingerprintOf, writeFingerprintRow, predictionOf, writePointer, objectsPut: put};
+ return {file, db, objects, readObject, fingerprintOf, writeFingerprintRow, predictionOf, writePointer, objectsPut: put};
 }
 
 const IDENTITY = {tmdb_1: 'film:1', tmdb_2: 'film:2'};
@@ -194,7 +195,30 @@ assert.deepEqual(await serving(db), {installed: true, keyScheme: 'legacy', gener
 await assert.rejects(() => run(db, ['--flip', '--epoch', '1']), /go_required/);
 // the bundle names the marker seam, so the runtime no longer blocks the flip
 assert.deepEqual(CUT.RUNTIME_BLOCKERS, []);
+// ADR 0245 decision 16: a current owner without a basis holds the flip until the P10 baseline covers it
+const uncovered = await run(db, FLIP);
+assert.equal(uncovered.wrote, false);
+assert.deepEqual(uncovered.blockers, ['unbased_owner_count_differs']);
+assert.equal(uncovered.unbasedOwners, 4);
+// what a P10 apply leaves: one observed baseline per current owner (the P10 operator itself is covered by its own test)
+for(const [column, owner] of [['version_id', 'version_id'], ['generation_event_id', 'current_fingerprint_generation_id']])
+ sql(world.file, 'INSERT INTO film_prediction_basis (film_id,' + column + ",role,basis_status,observed_at,recorded_at) SELECT film_id," + owner + ",'observed_baseline','observed_unproven_interval','" + T + "','" + T + "' FROM film_prediction_pointer WHERE " + owner + ' IS NOT NULL');
+assert.equal((await run(db, ['--status'])).unbasedOwners, 0);
+// the reviewed number of owners that cannot be proven is named exactly
+assert.deepEqual((await run(db, [...FLIP, '--unbased-owners', '1'])).blockers, ['unbased_owner_count_differs']);
 assert.deepEqual((await run(db, ['--flip', '--confirm', 'flip', '--epoch', '2'])).blockers, ['epoch_differs']);
+// a legacy run left `running` (its lease expired) would refuse every film.id start: neither the fence nor the flip lets it through
+const stuck = copy('stuck');
+sql(stuck.file, "INSERT INTO prediction_run (run_id,latest,updated_at,document_json) VALUES ('legacy-run',1,'" + T + "','" + JSON.stringify({runId: 'legacy-run', status: 'running', protocol: 'batch_v2'}) + "')");
+const blocked = await run(stuck.db, FLIP);
+assert.equal(blocked.wrote, false);
+assert.ok(blocked.blockers.includes('legacy_run_open'), blocked.blockers.join());
+assert.deepEqual(blocked.openLegacyRun, {runId: 'legacy-run', status: 'running'});
+assert.ok((await run(stuck.db, ['--status'])).fenceBlockers.includes('legacy_run_open'));
+for(const ended of [{status: 'complete'}, {status: 'partial'}, {status: 'interrupted', recoveredByRunId: 'next'}]){
+ sql(stuck.file, "UPDATE prediction_run SET document_json='" + JSON.stringify(ended) + "' WHERE run_id='legacy-run'");
+ assert.equal((await run(stuck.db, ['--status'])).openLegacyRun, null, ended.status);
+}
 const small = await run(db, FLIP, {limits: {...CUT.FLIP_LIMITS, statements: 5}});
 assert.equal(small.problem, 'batch_exceeds_limits');
 assert.equal(small.wrote, false);
@@ -268,6 +292,10 @@ const back = await run(reversible.db, ['--unflip', '--confirm', 'unflip', '--gen
 assert.deepEqual(back.serving, {installed: true, keyScheme: 'legacy', generation: 2, newCommits: 0});
 sql(reversible.file, 'UPDATE prediction_pointer SET updated_at=updated_at');
 assert.deepEqual(await createServingCutover(reversible.db).read(), {state: 'closed', keyScheme: 'legacy', generation: 2});
+for(const ending of ['completed','abandoned']){
+ const canary=copy('canary-'+ending);
+ await unflipAfterCanary({file:canary.file,db:canary.db,profileHash:PROFILE,ending,bodies:world.objects,unflip:()=>run(canary.db,['--unflip','--confirm','unflip','--generation','1'],{now:()=>Date.now()})});
+}
 // after the first new commit there is no way back
 sql(world.file, 'UPDATE film_prediction_pointer SET updated_at=updated_at');
 assert.equal((await serving(db)).newCommits, 1);

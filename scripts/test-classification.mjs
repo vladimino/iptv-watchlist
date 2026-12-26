@@ -2919,6 +2919,9 @@ export const FILES={
  "film-prediction-runtime-consumers-lib.mjs": {
   "suite": "core"
  },
+ "film-prediction-runtime-canary-lib.mjs": {
+  "suite": "core"
+ },
  "film-prediction-runner.mjs": {
   "suite": "core"
  },

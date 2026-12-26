@@ -401,7 +401,8 @@ if(typeof document!=='undefined'){
  el('#overview-tabs').addEventListener('click',event=>{const tab=event.target.closest('[data-tab]');if(tab)show(tab.getAttribute('data-tab'));});
  root.addEventListener('click',async event=>{
   const hit=name=>event.target.closest(`[${name}]`);
-  if(hit('data-reread'))return load();
+  // While a write and the read that follows it are running, a re-read would overtake that read and show the switches as they were before the write.
+  if(hit('data-reread'))return state.busy?undefined:load();
   if(hit('data-show')){event.preventDefault();return show(hit('data-show').getAttribute('data-show'));}
   if(hit('data-retry-all'))return askRetry(state.attention?.films||[]);
   if(hit('data-retry-film')){const film=state.attention?.films[Number(hit('data-retry-film').getAttribute('data-retry-film'))];return askRetry(film?[film]:[]);}
