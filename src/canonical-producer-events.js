@@ -246,22 +246,30 @@ async function publishOutcomeD1(env,row,event,now){
 export function outcomeHasNews(row){
  return !(row.outcome==='passed'&&Number(row.run_recorded)===1&&row.n_applied===0&&row.n_failed===0&&row.open_at_completion===0);
 }
-export async function drainOutcomes(env,{nowMs=Date.now(),limit=OUTCOME_DRAIN_MAX}={}){
+// A stop says the run may resume and that its result will be reported (ADR 0208, amendment of 2026-12-26), so the first pass after a stop of the same programme run is news even when it changed nothing.
+const ENDS_A_STOP="SELECT 1 AS n FROM canonical_producer_outcome s WHERE s.programme_run_id=? AND s.outcome='stopped' AND s.at<=? AND NOT EXISTS (SELECT 1 FROM canonical_producer_outcome p WHERE p.programme_run_id=s.programme_run_id AND p.outcome='passed' AND p.at>s.at AND p.at<?) LIMIT 1";
+// `fresh` is the delivery at the transition (ADR 0208, amendment of 2026-12-26): only rows never tried, and a failure leaves the row untouched, so the next hourly drain takes it without a backoff.
+export async function drainOutcomes(env,{nowMs=Date.now(),limit=OUTCOME_DRAIN_MAX,fresh=false}={}){
  const stats={taken:0,delivered:0,failed:0,conflicts:0};
  const hasBucket=typeof env?.BUCKET?.put==='function';
  let route;
  try{route=eventRoute(await readEventAuthority(env));}catch{return {...stats,skipped:hasBucket?'authority_unavailable':'bucket_unavailable'};}
  if(route==='legacy'&&!hasBucket)return {...stats,skipped:'bucket_unavailable'};
  const now=iso(nowMs),cap=Math.max(1,Math.min(OUTCOME_DRAIN_MAX,Number(limit)||OUTCOME_DRAIN_MAX));
- const due=(await env.DB.prepare("SELECT * FROM canonical_producer_outcome WHERE state='pending' AND next_attempt_at<=? ORDER BY next_attempt_at,at,id LIMIT ?").bind(now,cap).all())?.results||[];
+ const due=(await env.DB.prepare("SELECT * FROM canonical_producer_outcome WHERE state='pending' AND "+(fresh?'attempts=0':'next_attempt_at<=?')+" ORDER BY next_attempt_at,at,id LIMIT ?").bind(...(fresh?[]:[now]),cap).all())?.results||[];
  for(const row of due){
   stats.taken++;
-  const news=outcomeHasNews(row);
+  let news=outcomeHasNews(row);
+  if(!news){
+   // An unreadable answer is news: a promised result is never dropped.
+   try{news=!!(await env.DB.prepare(ENDS_A_STOP).bind(row.programme_run_id,row.at,row.at).first());}catch{news=true;}
+  }
   const event=news?outcomeEvent(row):null;
   let ok=!news; // no news: the row is acknowledged by the flip below and nothing is published
   if(news&&route==='d1'){
    ok=event?await publishOutcomeD1(env,row,event,now):false;
    if(ok){stats.delivered++;continue;}
+   if(fresh){stats.failed++;continue;}
   }else if(event){
    // The legacy effect is an R2 put: a FRESH precheck before EVERY attempt (see putEvent), so a switch that landed during this pass stops it before the next write.
    // A refused guard is not a failed delivery: the pass ends, the row stays pending and untouched.
@@ -271,6 +279,7 @@ export async function drainOutcomes(env,{nowMs=Date.now(),limit=OUTCOME_DRAIN_MA
     stats.failed++;return {...stats,skipped:error.guardRefusal?.code==='event_authority_unavailable'?'authority_unavailable':error.guardRefusal?.code==='event_write_closed'?'write_closed':'authority_d1'};
    }
   }
+  if(fresh&&!ok){stats.failed++;continue;}
   const update=ok
    ?["UPDATE canonical_producer_outcome SET state='delivered',delivered_at=?,attempts=attempts+1 WHERE id=? AND state='pending' AND attempts=? RETURNING id",[now,row.id,row.attempts]]
    :["UPDATE canonical_producer_outcome SET attempts=attempts+1,next_attempt_at=? WHERE id=? AND state='pending' AND attempts=? RETURNING id",[iso(nowMs+OUTCOME_RETRY_MS),row.id,row.attempts]];

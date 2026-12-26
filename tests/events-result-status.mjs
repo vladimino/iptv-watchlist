@@ -443,7 +443,7 @@ assert.equal(run("withEventResult('/events?result=error&result=warning','success
  assert.doesNotMatch(producer({outcome:'passed',passNo:1,applied:1}),/более ранние проходы/);
  assert.match(producer({outcome:'superseded'}),/работу продолжит цепочка новой программы/);
  assert.match(producer({outcome:'repaired',coverageOpen:2}),/не означает, что весь каталог актуален/);
- assert.match(producer({outcome:'stopped',recovery:'eligible'}),/будет отдельное событие; программа, вытесненная новой публикацией, не повторяется и отдельного события не получает/);
+ assert.match(producer({outcome:'stopped',recovery:'eligible'}),/об итоге придёт отдельное сообщение\. Если раньше выйдет новая программа, он не продолжится и сообщения не будет/);
  const card=event=>{ctx.ev=event;return run('eventHTML(ev)');};
  const epg={id:'h',type:'epg',at:'2026-12-20T10:00:00Z',films:21,archive:2,future:3,broadcasts:40};
  const html=card({...epg,...fields});

@@ -46,7 +46,7 @@ function genreId(value){const id=typeof value==='number'?value:value&&typeof val
 const TMDB_GENRE_MUSIC=10402,TMDB_GENRE_DOCUMENTARY=99,TMDB_GENRE_TV_MOVIE=10770;
 const MUSIC_GENRE_NAMES=new Set(['music','музыка','музыкальный','музика']);
 const DOCUMENTARY_GENRE_NAMES=new Set(['documentary','документальный','документальний']);
-const TV_MOVIE_GENRE_NAMES=new Set(['tv movie','телефильм','телефільм']);
+const TV_MOVIE_GENRE_NAMES=new Set(['tv movie','телефильм','телефільм','телевизионный фильм']);
 const NON_FEATURE_GENRE_NAMES=new Set([...MUSIC_GENRE_NAMES,...DOCUMENTARY_GENRE_NAMES,...TV_MOVIE_GENRE_NAMES]);
 const FILM_EPG_CATEGORY=new Set(['фильм','фільм','кино','кіно','телефильм','телефільм','movie','film','cinema']);
 const CONCERT_EPG_CATEGORY=new Set(['концерт','concert','concerts','live','музыка','музика','music']);

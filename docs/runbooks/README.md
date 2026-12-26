@@ -50,6 +50,7 @@ These pages describe maintained operational boundaries under [authorization leve
 - [Pending enrichment signal index, migration 0107: applied (AIR-946). Do not re-apply](enrichment-signal-pending-0107-apply.md)
 - [Airing history table, migration 0106: applied 25 December 2026 (AIR-1132). Do not re-apply](airing-history-0106-apply.md)
 - [Airing history one-time backfill: run 25 December 2026 (AIR-1132)](airing-history-backfill.md)
+- [Pruning old published EPG generations: activation (ADR 0314)](published-epg-prune-activation.md)
 - [Airing history: attach unattached rows, one-off (AIR-1132): run 25 December 2026](airing-history-attach.md)
 - [Person subscription table, migration 0105: applied 25 December 2026 (AIR-1134)](person-subscription-0105-apply.md)
 - [Retirement of the legacy projector tables, migration 0104: applied 24 Dec 2026 (AIR-1065). Do not re-apply](legacy-projector-retirement-0104-apply.md)
@@ -162,6 +163,7 @@ These pages describe maintained operational boundaries under [authorization leve
 - [Watchlist listing evidence: freeze, seed (G2), catch-up and seal (G3) operator package](watchlist-listing-evidence-seed-seal.md) (AIR-901, ADR 0246 7.1; prepared offline, exact GO envelopes, stop rules and lost-reply reconciliation; authorizes nothing)
 - [Footer Person counts: apply, backfill, drift check (AIR-1184, applied 26 Dec 2026)](person-footer-counts-apply.md)
 - [Catalogue removal decisions: apply migration 0113 (AIR-1195, applied 26 Dec 2026)](film-catalog-removal-apply.md)
-- [Owner settings, migration 0114: prepared apply (ADR 0291 amendment 5; not applied, needs its own owner GO)](owner-setting-0114-apply.md)
+- [Display count summary: number, apply and read back (migration 0115, not applied)](display-count-summary-apply.md)
+- [Owner settings: apply migration 0114 (AIR-1199, ADR 0291 amendment 5; applied 26 Dec 2026)](owner-setting-0114-apply.md)
 
 Historical, non-authoritative Sites and R2 migration steps are in [archive](../archive/README.md). Contracts, ADRs and dated experiments have separate roles in the [documentation index](../README.md).

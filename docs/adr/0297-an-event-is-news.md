@@ -61,3 +61,11 @@ Code only; reverting the code restores the earlier writers. Suppressed Events ar
 ## Follow-ups
 
 The dormant film-prediction runner (`eventOf`) needs the same gate before it is activated.
+
+## Amendment of 2026-12-26: the result after a Producer stop is news
+
+**Status:** Accepted  
+**Decision date:** 2026-12-26  
+**Approval source:** https://github.com/vladimino/iptv-watchlist/pull/2397#issuecomment-8103739476  
+
+The first `canonical_producer` pass of a programme run after a recorded stop writes its Event even when it applied nothing, failed nothing and left nothing open: the stop announced a possible resumption and its result ([ADR 0208, amendment](0208-producer-outcome-events-delivery-store.md#amendment-of-2026-12-26-an-outcome-is-published-when-it-happens)). Every other no-news rule is unchanged.

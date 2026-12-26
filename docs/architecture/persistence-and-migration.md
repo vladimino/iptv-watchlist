@@ -54,6 +54,8 @@ Assigned Discovery rows live in the same published-EPG tables as the sealed scan
 
 The published-EPG staging rows (`published_epg_stage_row`) are transient: the commit batch that copies them into the live tables deletes them ([contract](../reference/data/d1-schema.md#published-epg-schema-v8)).
 
+Old published generations lose their show, member and document rows only while `PUBLISHED_EPG_PRUNE` is on ([ADR 0314](../adr/0314-old-published-epg-generations-lose-their-content-rows.md); delivered off, [activation runbook](../runbooks/published-epg-prune-activation.md)); `airing_history` stays as the long-term record of airings.
+
 A Letterboxd lid whose Personal `watchlist` fact is a boolean stays in the enrichment view after the current programme and watchlist drop it ([ADR 0086](../adr/0086-durable-watchlist-film-retention.md), Accepted). Historical (the enrichment projector was removed in AIR-537 slice 3; no deploy upserts a Film from this view now): while the projector was enabled, a deploy of this view would have upserted a Film that view newly contained and would still have removed only watchlist membership when a Film left the view. An admitted lid with no usable metadata does not replace credits, metadata, trusted external ids or identity dimensions already stored. At `open` the Film is D1-authoritative; this retention view is not a second R2 authority. The flowchart labels current authority. Rows with no watchlist boolean are not imported by that run.
 
 User reads of the D1 catalog (`discovered-films.json`) close on authority, programme run and transfer, not on every bump of `discovery_authority.generation`. Continuation and status writers still increment that generation for paged ledger and decision walks (historically also for the projector, removed in AIR-537 slice 3). The flowchart above is unchanged ([ADR 0147](../adr/0147-discovery-user-read-snapshot-fence.md)).
@@ -131,6 +133,10 @@ Code that must work before and after a migration asks the schema catalogue (`sql
 - Only a **positive** answer about a fact that a migration moves forward is kept (`keep` names it). Absent, partial, invalid, unreadable and failed answers are read every time, so an applied migration is seen at once. An object removed or damaged by hand, or by a later retirement migration, can stay proven for up to the TTL: do not use it for an object a migration is going to drop.
 - Never keep a mutable value: authority markers, modes, generations, seals and control rows stay fresh. A probe that mixes them with schema facts is split (receipts status) or left uncached. The Event authority install check, the prediction authority table list and the Watchlist listing-evidence catalogue stay uncached: all three are tested to refuse a domain damaged after an earlier good read.
 - Assertions inside a write batch are SQL in that batch and are not served from the cache.
+
+## Display count summary
+
+Display counts have one stored summary, `display_count_summary` ([ADR 0315](../adr/0315-display-counts-come-from-one-stored-summary.md), [schema](../reference/data/d1-schema.md#display-count-summary-migration-0115-not-applied)). It is derived display state, not a domain authority: nothing chooses, orders, admits or writes work from it. The hourly scheduled step is its only writer ([scheduling](scheduling-and-orchestration.md#display-count-summary-step)); reads are pure `SELECT`s. Today the stored group is `catalogue` and its reader is the footer's `part=index`; the other consumers still compute on read. While the table or the row is absent, that reader computes on read too.
 
 ## Repair outcome schema (on hold, formerly schema v60, not applied)
 
@@ -337,7 +343,7 @@ flowchart LR
 
 ## Owner settings ([ADR 0291](../adr/0291-notification-center-reconciles-one-notification-per-film-episode.md) amendment 5)
 
-`owner_setting` (migration 0114, [schema](../reference/data/d1-schema.md#owner-settings-migration-0114), not applied) is the authority of the values the owner changed. A value without a row comes from the Worker variable or code constant.
+`owner_setting` (migration 0114, [schema](../reference/data/d1-schema.md#owner-settings-migration-0114), applied 26 Dec 2026) is the authority of the values the owner changed. A value without a row comes from the Worker variable or code constant.
 
 ```mermaid
 flowchart LR

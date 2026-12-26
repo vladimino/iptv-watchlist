@@ -180,7 +180,7 @@ const rewrite = (env, key, change) => { const object = env.BUCKET.objects.get(ke
 }
 
 // Anything that can change a verdict ends the pass: a redefinition of a pinned table, a UNIQUE index on one, a trigger that writes one or aborts a write of one (with no version move), a migration
-// that writes one, a version this code does not know.
+// that writes one. (A version this code does not know waits: section 17.)
 {
   for (const sql of [
     'ALTER TABLE person_record_alias ADD COLUMN extra TEXT',
@@ -189,7 +189,6 @@ const rewrite = (env, key, change) => { const object = env.BUCKET.objects.get(ke
     'CREATE TRIGGER probe_on_dimension AFTER UPDATE ON person_dimension BEGIN DELETE FROM person_search_term WHERE 0; END',
     'DROP TRIGGER person_record_immutable',
     'CREATE TABLE probe (id TEXT); CREATE TRIGGER probe_writes AFTER INSERT ON probe BEGIN DELETE FROM person_localization_source WHERE person_id=new.id; END',
-    'UPDATE schema_contract SET version=' + (LATEST + 1) + ' WHERE id=1',
   ]) {
     const file = copy(v104), {env, passId} = await startPass(file);
     exec(file, sql);
@@ -230,10 +229,10 @@ const rewrite = (env, key, change) => { const object = env.BUCKET.objects.get(ke
   for (const sql of ['DROP TRIGGER film_person_authority_no_delete', 'DROP INDEX unrelated_index', 'UPDATE person_record SET person_id=person_id WHERE 0']) {
     await refused(sql, undefined, numbered(105), {migrations: {...PERSON_SEARCH_MIGRATIONS, 105: personSearchMigrationTargets(sql)}});
   }
-  // a pass of the current code that ended stays ended
+  // a pass that stored why it ended stays ended
   const file = copy(v104), {env, passId, key} = await startPass(file);
   exec(file, numbered(105));
-  rewrite(env, key, pass => { pass.pinsStable = false; });
+  rewrite(env, key, pass => { pass.pinsStable = false; pass.endReason = {moved: ['authorityGeneration']}; });
   assert.equal((await resume(env, passId)).body.reason, 'pins_moved');
 }
 
@@ -314,12 +313,11 @@ const FOOTER_TABLES = ['person_footer_flags', 'person_footer_totals'];
   await refused('another builder', {change: pass => { pass.hard.builderVersion = 0; }});
   const current = copy(v111), stays = await startPass(current);
   exec(current, numbered(112));
-  rewrite(stays.env, stays.key, pass => { pass.pinsStable = false; });
-  assert.equal((await resume(stays.env, stays.passId)).body.reason, 'pins_moved', 'ended under the current form');
+  rewrite(stays.env, stays.key, pass => { pass.pinsStable = false; pass.endReason = {moved: ['schemaDigest']}; });
+  assert.equal((await resume(stays.env, stays.passId)).body.reason, 'pins_moved', 'ended with a stored reason');
   assert.equal((await run(stays.env, await write(stays.env, {mode: 'start', passId: stays.passId}))).body.reason, 'pass_pins_moved');
   await refused('no version move explains the end', {change: pass => { pass.hard.schemaVersion = 112; }});
   await refused('a later migration writes a pinned table', {sql: 'UPDATE schema_contract SET version=113 WHERE id=1'}, {migrations: {...PERSON_SEARCH_MIGRATIONS, 113: personSearchMigrationTargets('UPDATE person_search_sort SET sort_key=sort_key WHERE 0')}});
-  await refused('a later version this code does not know', {sql: 'UPDATE schema_contract SET version=' + (LATEST + 1) + ' WHERE id=1'});
   // nothing to leave out: no object of the migrations in between explains why it ended
   const after = copy(v111);
   exec(after, numbered(112));
@@ -330,6 +328,101 @@ const FOOTER_TABLES = ['person_footer_flags', 'person_footer_totals'];
   assert.equal((await resume(unexplained.env, unexplained.passId, {migrations: {...PERSON_SEARCH_MIGRATIONS, 113: personSearchMigrationTargets('SELECT 1')}})).body.reason, 'pins_moved');
   const defective = await ended({change: pass => { pass.ranges.find(range => range.c).c[3] = 1; }});
   assert.equal((await run(defective.env, await write(defective.env, {mode: 'start', passId: defective.passId}))).body.reason, 'pass_has_defects');
+}
+
+// ---- 17. a migration applied before its Worker is deployed (the real 0113 and 0114): the pass waits; the one such a Worker ended is taken up again ----
+{
+  const KEY = PERSON_SEARCH_PASS_PREFIX + 'autorun.json';
+  const until = last => Object.fromEntries(Object.entries(PERSON_SEARCH_MIGRATIONS).filter(([version]) => Number(version) <= last));
+  const old = {migrations: until(113)};
+  const v113 = copy(v111);
+  exec(v113, numbered(112));
+  exec(v113, numbered(113));
+  const stored = (env, key) => env.BUCKET.objects.get(key).body;
+
+  const file = copy(v113), {env, passId, key} = await startPass(file);
+  const complete = copy(v113), done = await startPass(complete);
+  assert.equal((await resume(done.env, done.passId, old)).body.complete, true);
+  const before = stored(env, key);
+  exec(file, numbered(114));
+  exec(complete, numbered(114));
+  const waits = await resume(env, passId, old);
+  assert.deepEqual([waits.status, waits.body.reason, waits.body.writes, stored(env, key)], [409, 'schema_ahead_of_worker', 0, before]);
+  const objects = env.BUCKET.objects.size;
+  assert.equal((await run(env, {mode: 'parity'}, old)).body.reason, 'schema_ahead_of_worker');
+  assert.equal(env.BUCKET.objects.size, objects, 'no new pass is created');
+  assert.equal((await run(done.env, await write(done.env, {mode: 'open_marker', passId: done.passId}), old)).body.reason, 'schema_ahead_of_worker');
+  assert.equal(marker(complete), 'closed');
+  assert.equal((await run(done.env, await write(done.env, {mode: 'open_marker', passId: done.passId}))).body.marker, 'open', 'the deployed Worker opens with the same pass');
+
+  // anything else that moved still ends it, and the reason is stored
+  const moved = copy(v113), other = await startPass(moved);
+  exec(moved, numbered(114));
+  exec(moved, MOVE_GENERATION);
+  assert.equal((await resume(other.env, other.passId, old)).body.reason, 'pins_moved');
+  const reason = checkpoint(other.env, other.key).endReason;
+  assert.ok(reason.moved.includes('authorityGeneration') && reason.from === 113 && reason.to === 114 && reason.at, JSON.stringify(reason));
+  assert.equal((await run(other.env, await write(other.env, {mode: 'start', passId: other.passId}))).body.reason, 'pass_pins_moved');
+
+  const redefined = copy(v113), changed = await startPass(redefined);
+  exec(redefined, numbered(114));
+  exec(redefined, 'ALTER TABLE person_record_alias ADD COLUMN extra TEXT');
+  assert.equal((await resume(changed.env, changed.passId, old)).body.reason, 'pins_moved', 'a changed definition is not waited for');
+
+  // the self-running pass waits, stops resumably after the bound, and `start` adopts it
+  let at = Date.parse('2026-12-27T01:00:00Z');
+  const state = () => JSON.parse(env.BUCKET.objects.get(KEY).body);
+  const tick = deps => advancePersonSearchAutorun(env, {now: () => at, operator: personSearchIndexOperator({now: () => at, ...deps})});
+  const start = async deps => run(env, await write(env, {mode: 'start', passId}), {now: () => at, ...deps});
+  assert.equal((await start(old)).body.ok, true);
+  for (let i = 1; i < PERSON_SEARCH_AUTORUN.schemaWaitsMax; i += 1) { await tick(old); at += PERSON_SEARCH_AUTORUN.backoffMs; }
+  assert.deepEqual([state().running, state().schemaWaits, stored(env, key)], [true, PERSON_SEARCH_AUTORUN.schemaWaitsMax - 1, before]);
+  await tick(old);
+  assert.deepEqual([state().running, state().stopped], [false, 'schema_ahead_of_worker']);
+  assert.equal((await start(old)).body.ok, true);
+  await tick(old);
+  assert.deepEqual([state().running, state().schemaWaits], [true, 1]);
+  at += PERSON_SEARCH_AUTORUN.backoffMs;
+  await tick();
+  assert.deepEqual([state().stopped, state().progress.gate.ok], ['complete', true], JSON.stringify(state()));
+
+  // the migration lands during a portion: the portion is dropped whole
+  const mid = copy(v113);
+  let armed = false;
+  const midEnv = envOf(mid, {onQuery: async text => { if (armed && text.startsWith('WITH r AS')) { armed = false; exec(mid, numbered(114)); } }});
+  const first = await run(midEnv, {mode: 'parity', limit: 2}, old), midKey = PERSON_SEARCH_PASS_PREFIX + first.body.passId + '.json', saved = stored(midEnv, midKey);
+  armed = true;
+  assert.equal((await run(midEnv, {mode: 'parity', passId: first.body.passId, limit: 2}, old)).body.reason, 'schema_ahead_of_worker');
+  assert.equal(stored(midEnv, midKey), saved);
+
+  // what the Worker without 0114 stored before this change: ended, no reason
+  const ended = async (change = () => {}, sql = '') => {
+    const database = copy(v113), pass = await startPass(database);
+    exec(database, numbered(114));
+    if (sql) exec(database, sql);
+    rewrite(pass.env, pass.key, checkpoint => { checkpoint.pinsStable = false; change(checkpoint); });
+    return pass;
+  };
+  const revived = await ended();
+  assert.equal((await run(revived.env, await write(revived.env, {mode: 'start', passId: revived.passId}))).body.ok, true);
+  await advancePersonSearchAutorun(revived.env, {now: () => Date.parse('2026-12-27T01:00:00Z')});
+  assert.deepEqual([JSON.parse(revived.env.BUCKET.objects.get(KEY).body).stopped, checkpoint(revived.env, revived.key).pinsStable], ['complete', true]);
+  // an old Worker behind again does not spoil it
+  const behind = await ended(), kept = stored(behind.env, behind.key);
+  assert.equal((await resume(behind.env, behind.passId, old)).body.reason, 'schema_ahead_of_worker');
+  assert.equal(stored(behind.env, behind.key), kept);
+  for (const [label, change, sql] of [
+    ['a stored reason', checkpoint => { checkpoint.endReason = {moved: ['marker']}; }],
+    ['another generation', checkpoint => { checkpoint.hard.authorityGeneration -= 2; }],
+    ['another digest', checkpoint => { checkpoint.hard.schemaDigest = '0'.repeat(64); }],
+    ['no version move', checkpoint => { checkpoint.hard.schemaVersion = 114; }],
+    ['a defect', checkpoint => { checkpoint.ranges.find(range => range.c).c[3] = 1; }],
+    ['strays', checkpoint => { checkpoint.strays = 1; }],
+    ['a changed pinned table', undefined, 'ALTER TABLE person_record_alias ADD COLUMN extra TEXT'],
+  ]) {
+    const pass = await ended(change, sql);
+    assert.equal((await resume(pass.env, pass.passId)).body.reason, 'pins_moved', label);
+  }
 }
 
 // Every table the operator and the planner read is pinned.

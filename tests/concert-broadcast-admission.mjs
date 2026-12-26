@@ -184,6 +184,9 @@ for(const watchlist of [[],[{id:'tmdb_450202',tmdbId:'450202',title:'Britney Spe
 }
 const tvTitleOnly=await resolve(candidate('Hall Live at the Arena',1998,90,{categories:['Фильм']}),[{id:7109,title:'Hall Live at the Arena',year:1998,runtime:90,genres:[{id:10770,name:'TV Movie'}],overview:'A synopsis.'}]);
 admitted(tvTitleOnly.records,'hall live at the arena|1998','7109');
+const tvRussian=await resolve(candidate('Hall Live at the Arena',1998,90,{categories:['Фильм']}),[{id:7110,title:'Hall Live at the Arena',year:1998,runtime:90,genres:[{name:'телевизионный фильм'}],overview:'A filmed live performance of the tour.'}]);
+assert.equal(tvRussian.records.get('epg/discovery-resolution.json')['hall live at the arena|1998'].reason,'concert_recording','an id-less Russian TV Movie name is not a feature genre');
+assert.equal(tvRussian.records.get('epg/discovered-films.json').tmdb_7110,undefined);
 const summer=await resolve(candidate('Summer Notes',2014,102,{categories:['Фильм']}),[{id:88011,title:'Summer Notes',year:2014,runtime:102,genres:[{id:10402,name:'Music'}],overview:'Two musicians live in Paris and form a band.'}]);
 admitted(summer.records,'summer notes|2014','88011');
 const quiet=await resolve(candidate('Quiet Days',2014,102,{categories:['Фильм']}),[{id:88012,title:'Quiet Days',year:2014,runtime:102,genres:[{id:10402,name:'Music'}],overview:'The singers live above the club and write songs.'}]);
