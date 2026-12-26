@@ -199,6 +199,40 @@ function newFilmHold(observation,detail){
  const tolerance=Math.max(10,detail.runtime*0.12),durations=[...(observation?.durations||[])].map(detailNumber).filter(value=>value!=null);
  return durations.some(duration=>Math.abs(detail.runtime-duration)<=tolerance)?null:'new_film_runtime_mismatch';
 }
+// ADR 0316: a long EPG description that is almost verbatim the TMDB overview is independent evidence for the short-title adjacent-year hold, and for that hold only.
+const DESCRIPTION_MIN_CHARS=150,DESCRIPTION_MIN_WORDS=25,DESCRIPTION_MIN_SIMILARITY=.9;
+// The EPG ingest (src/sources.js) keeps this much of a programme description, so a description of that length is compared with the same length of the overview.
+const DESCRIPTION_INGEST_LIMIT=700;
+function descriptionWords(value){
+ const text=detailNorm(value),words=text?text.split(' '):[];
+ return text.length>=DESCRIPTION_MIN_CHARS&&words.length>=DESCRIPTION_MIN_WORDS?words:null;
+}
+// Dice coefficient over word bigrams with repeats. Null when either text is too short to prove anything.
+function descriptionSimilarity(description,overview){
+ const flat=value=>typeof value==='string'?value.replace(/\s+/g,' ').trim():'';
+ let epg=flat(description),summary=flat(overview);
+ // A cut description ends inside a word: both sides are cut at the ingest length and lose that last piece.
+ if(epg.length>=DESCRIPTION_INGEST_LIMIT-1){
+  const cut=text=>text.length<DESCRIPTION_INGEST_LIMIT-1?text:text.slice(0,DESCRIPTION_INGEST_LIMIT).replace(/ [^ ]*$/,'');
+  epg=cut(epg);summary=cut(summary);
+ }
+ const left=descriptionWords(epg),right=descriptionWords(summary);
+ if(!left||!right)return null;
+ const pairs=new Map();
+ for(let index=1;index<left.length;index++){const pair=left[index-1]+' '+left[index];pairs.set(pair,(pairs.get(pair)||0)+1);}
+ let shared=0;
+ for(let index=1;index<right.length;index++){const pair=right[index-1]+' '+right[index],count=pairs.get(pair)||0;if(count){shared++;pairs.set(pair,count-1);}}
+ return 2*shared/(left.length+right.length-2);
+}
+// The similarity when the description confirms this identity so far, otherwise null. Exact title, the strict new-film runtime and no other known film of the
+// same title (from the catalog or from the scored search hits, whatever its year) are all required. `input.namesakes`, the TMDB search without a year, is
+// checked by the caller of this function.
+function descriptionProof(input,score,tmdbId,detail,competingEditions){
+ if(competingEditions.length||newFilmHold(input.observation,detail))return null;
+ if((score.considered||[]).some(row=>String(row?.tmdbId)!==tmdbId&&row?.title?.quality===1))return null;
+ const similarity=descriptionSimilarity(input.observation?.description,input.tmdbDetail.evidence.movie.overview);
+ return similarity!=null&&similarity>=DESCRIPTION_MIN_SIMILARITY?Math.round(similarity*1000)/1000:null;
+}
 function acceptScoredIdentity(input={}){
  const score=input.score||{},observationKey=input.observationKey??null,scoredKey=score.observationKey??null;
  const pinned=input.pinnedProgrammeRunId??null,observed=input.observationProgrammeRunId??null;
@@ -236,13 +270,21 @@ function acceptScoredIdentity(input={}){
   if(policy==='unclassified'&&!confirmed)return {...result,outcome:'needs_verification',reason:'genre_evidence_missing'};
   if(!confirmed&&selfShowRole(input.tmdbDetail.evidence.movie))return {...result,outcome:'needs_verification',reason:'tv_show_cast'};
   const observationYear=detailNumber(input.observation?.year),yearGap=observationYear==null||detail.releaseYear==null?null:Math.abs(observationYear-detail.releaseYear);
+  let descriptionMatch=null;
+  // True when only the TMDB namesake search is missing.
+  let namesakeSearch=false;
   if(!confirmed&&yearGap===1&&shortTitle(input.observation?.normalizedTitle||input.observation?.title)){
    const competingEditions=(input.competitors||[]).filter(film=>String(film?.tmdbId)!==tmdbId&&detailTitles(film).some(title=>detailNorm(title)===detail.matchedTitle)).map(film=>({tmdbId:String(film.tmdbId),year:detailNumber(film.year)}));
-   return {...result,outcome:'needs_verification',reason:'short_title_adjacent_year',...(competingEditions.length?{competingEditions}:{})};
+   descriptionMatch=descriptionProof(input,score,tmdbId,detail,competingEditions);
+   if(descriptionMatch!=null){
+    namesakeSearch=!Array.isArray(input.namesakes);
+    if(namesakeSearch||input.namesakes.some(film=>String(film?.tmdbId)!==tmdbId))descriptionMatch=null;
+   }
+   if(descriptionMatch==null)return {...result,outcome:'needs_verification',reason:'short_title_adjacent_year',...(competingEditions.length?{competingEditions}:{}),...(namesakeSearch?{namesakeSearch:true}:{})};
   }
   const hold=input.newFilm===true?newFilmHold(input.observation,detail):null;
   if(hold)return {...result,outcome:'needs_verification',reason:hold};
-  return {...result,outcome:'detail_verified',reason:'tmdb_detail',transition:{kind:'identity_transition',observationKey,tmdbId,programmeRunId:pinned,provenance,authority:'tmdb_detail',detail:{movieId:tmdbId,runtime:detail.runtime,releaseYear:detail.releaseYear,matchedTitle:detail.matchedTitle}}};
+  return {...result,outcome:'detail_verified',reason:'tmdb_detail',transition:{kind:'identity_transition',observationKey,tmdbId,programmeRunId:pinned,provenance,authority:'tmdb_detail',detail:{movieId:tmdbId,runtime:detail.runtime,releaseYear:detail.releaseYear,matchedTitle:detail.matchedTitle,...(descriptionMatch==null?{}:{descriptionMatch})}}};
  }
  if(!film&&ownerPolicyExcludedTmdb(tmdbId))return retiredFilmDecision(result,observationKey,score,provenance,'owner_policy_excluded');
  if(!confirmed)return {...result,outcome:'needs_verification',reason:'needs_verification'};
