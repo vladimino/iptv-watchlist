@@ -3677,13 +3677,13 @@ function footerProblem(source){return FOOTER_PROBLEM[footerUncovered(source)&&fo
 function footerPlural(n,[one,few,many]){const ten=n%10,hundred=n%100;return `${n.toLocaleString('ru')} ${ten===1&&hundred!==11?one:ten>=2&&ten<=4&&(hundred<12||hundred>14)?few:many}`;}
 // Open Person work rows (tasks, not people), as {queue,note}. The footer's own bounded read is exact below its cap; above it the drain's last hourly measurement is shown with its time, and without a fresh one «больше N».
 function footerPersonTasks(facts,sources,level,now){
- const answer=(queue,note='')=>({queue,note});
- const words=['задача по людям','задачи по людям','задач по людям'],s=sources.person_enrichment,names=footerInt(s?.names?.backlog),portraits=footerInt(s?.portraits?.backlog);
+ const answer=(queue,note='',queueLabel='задач по людям в очереди')=>({queue,note,queueLabel});
+ const s=sources.person_enrichment,names=footerInt(s?.names?.backlog),portraits=footerInt(s?.portraits?.backlog);
  if(names===null||portraits===null)return answer('');
- if(!s.lowerBound)return answer(names+portraits?footerPlural(names+portraits,words):level==='ok'?'по людям пуста':'');
+ if(!s.lowerBound)return names+portraits?answer((names+portraits).toLocaleString('ru')):answer(level==='ok'?'по людям пуста':'','','очередь');
  const measured=facts.recognition?.personBacklog,count=footerInt(measured?.count),age=now-Date.parse(measured?.at);
- if(count!==null&&count>=names+portraits&&age<FOOTER_MEASURE_MAX_AGE_MS)return answer(footerPlural(count,words),`на ${footerWhen(measured.at,now)}`);
- return answer(`больше ${footerPlural(names+portraits-1,words)}`);
+ if(count!==null&&count>=names+portraits&&age<FOOTER_MEASURE_MAX_AGE_MS)return answer(count.toLocaleString('ru'),`замер ${footerWhen(measured.at,now)}`);
+ return answer(`больше ${(names+portraits-1).toLocaleString('ru')}`);
 }
 // What one automation still has to do, only from numbers that were read: `queue` follows «очередь:», `extra` is its other counts. «пуста» only for one that works.
 function footerRemainder(key,facts,sources,level,now,last){
@@ -3742,7 +3742,7 @@ function footerEscape(value){return String(value).replace(/[&<>"]/g,c=>({'&':'&a
 function footerBadge(level){const [glyph,label]=FOOTER_BADGE[level];return `<span class="footer-badge is-${level}" role="img" aria-label="${label}">${glyph}</span>`;}
 function footerCard(card){
  const e=footerEscape,times=(card.last?`<span>последнее <b>${e(card.last)}</b></span>`:'')+(card.next?`<span class="footer-next">следующее <b>${e(card.next)}</b></span>`:'');
- const body=[`<span>${e(card.text)}</span>`,card.problem?`<span class="footer-problem">${e(card.problem)}</span>`:'',card.extra?`<span>${e(card.extra)}</span>`:'',card.queue?`<span>очередь: <b>${e(card.queue)}</b>${card.note?` · <span class="footer-nowrap">${e(card.note)}</span>`:''}</span>`:''].join('');
+ const body=[`<span>${e(card.text)}</span>`,card.problem?`<span class="footer-problem">${e(card.problem)}</span>`:'',card.extra?`<span>${e(card.extra)}</span>`:'',card.queue?`<span>${e(card.queueLabel||'очередь')}: <b class="footer-nowrap">${e(card.queue)}</b></span>`:'',card.queue&&card.note?`<span class="footer-note">${e(card.note)}</span>`:''].join('');
  return `<li class="footer-card is-${card.level}" data-automation="${card.key}" style="--c:${card.color}"><div class="footer-card-head"><span class="footer-tile"><svg aria-hidden="true" viewBox="0 0 24 24">${card.icon}</svg></span><span class="footer-card-name">${e(card.name)}</span>${footerBadge(card.level)}</div>${body}${times?`<span class="footer-times">${times}</span>`:''}</li>`;
 }
 function footerQueueBlock(title,help,rows){return rows.length?`<section class="footer-box"><h3>${title}</h3><p>${help}</p><dl>${rows.map(row=>`<div${row.tone?` class="is-${row.tone}"`:''}><dt>${footerEscape(row.label)}</dt><dd>${footerEscape(row.value)}</dd></div>`).join('')}</dl></section>`:'';}
